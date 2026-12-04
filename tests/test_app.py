@@ -773,6 +773,9 @@ def test_main_full_startup_sequence_and_finally_cleanup(
     monkeypatch.setattr(app_mod, "ProfileStore", _FakeStore)
     monkeypatch.setattr(app_mod, "TrayController", _FakeTray)
     monkeypatch.setattr(app_mod, "HotkeyManager", _FakeHotkeys)
+    from wm import uia
+
+    monkeypatch.setattr(uia, "prewarm", lambda: order.append("uia_prewarm"))
 
     app_mod.main()
 
@@ -789,6 +792,8 @@ def test_main_full_startup_sequence_and_finally_cleanup(
     assert order.index("register:save") < order.index("qapp_exec")
     assert order.index("register:undo") < order.index("qapp_exec")
     assert order.index("register:reprobe") < order.index("qapp_exec")
+    # 托盘显示后、进入事件循环前预热 UIA
+    assert order.index("tray_show") < order.index("uia_prewarm") < order.index("qapp_exec")
     # 退出后兜底释放顺序
     assert order[-4:] == [
         "hotkeys_unregister_all",

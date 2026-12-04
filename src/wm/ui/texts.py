@@ -16,7 +16,7 @@ MSG_PROBE_START_FAILED = "无法开始探测，请稍后重试"
 # 微调卡片上的按键说明：方向键像拖动窗口右下角一样改尺寸
 FINE_TUNE_HINT = (
     "← 变窄  → 变宽  ↑ 变矮  ↓ 变高（每次 10 px，按住 Shift 每次 1 px）\n"
-    "Enter 保存为我的尺寸 · Esc 回到探测结果"
+    "Enter 保存为我的尺寸 · Esc 回到探测结果卡片"
 )
 
 
@@ -40,11 +40,14 @@ def format_toast_text(original: Rect, new: Rect) -> str:
     return f"已适配 {format_size(new)}，{format_change(original, new)}"
 
 
-def format_progress_text(step: int, max_steps: int, rect: Rect) -> str:
-    """探测浮层小卡片文案，例如 ``正在测量 3/24 · 1280×860 · Esc 取消``。"""
+def format_progress_text(step: int, rect: Rect) -> str:
+    """探测浮层小卡片文案，例如 ``正在测量 第 3 步 · 1280×860 · Esc 取消``。
+
+    不显示总步数：探测通常因为 5 秒时长上限提前结束，写“3/24”会让人以为还要很久。
+    """
     if step <= 0:
         return f"准备测量 · {format_size(rect)} · Esc 取消"
-    return f"正在测量 {step}/{max_steps} · {format_size(rect)} · Esc 取消"
+    return f"正在测量 第 {step} 步 · {format_size(rect)} · Esc 取消"
 
 
 def format_countdown(remaining_ms: int) -> str:

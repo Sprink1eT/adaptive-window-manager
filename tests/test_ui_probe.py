@@ -145,9 +145,9 @@ class _FakeUi:
         self.progress_visible = False
         self.result_visible = False
 
-    def show_progress(self, rect: Rect, step: int, max_steps: int) -> None:
+    def show_progress(self, rect: Rect, step: int) -> None:
         self.progress_visible = True
-        self.calls.append(("progress", rect, step, max_steps))
+        self.calls.append(("progress", rect, step))
 
     def hide_progress(self) -> None:
         self.progress_visible = False
@@ -158,6 +158,7 @@ class _FakeUi:
         self.calls.append(("result", text, work_area, timeout_ms))
 
     def show_fine_tune(self, rect: Rect) -> None:
+        self.progress_visible = True  # 微调边框与探测浮层是同一个窗口
         self.calls.append(("fine_tune", rect))
 
     def update_fine_tune(self, rect: Rect) -> None:
@@ -182,6 +183,7 @@ class _FakeUndo:
     def __init__(self) -> None:
         self.stack: list[list[int]] = []
         self.restored: list[list[int]] = []
+        self.discarded: list[list[int]] = []
         self.raise_on_pop: BaseException | None = None
 
     def __len__(self) -> int:
@@ -198,6 +200,12 @@ class _FakeUndo:
             raise self.raise_on_pop
         return True
 
+    def discard_top(self) -> bool:
+        if not self.stack:
+            return False
+        self.discarded.append(self.stack.pop())
+        return True
+
 
 class _FakeOps:
     """假窗口操作：set_rect 记录，read_rect 返回最近一次设置的矩形（可模拟应用最小宽度）。"""
@@ -207,6 +215,8 @@ class _FakeOps:
         self.min_width = min_width
         self.set_calls: list[tuple[int, Rect]] = []
         self.current: Rect | None = None
+        self.alive = True
+        self.foreground = 0x3001
 
     def is_minimized(self, hwnd: int) -> bool:
         del hwnd
@@ -219,6 +229,21 @@ class _FakeOps:
     def read_rect(self, hwnd: int) -> Rect | None:
         del hwnd
         return self.current
+
+    def exists(self, hwnd: int) -> bool:
+        del hwnd
+        return self.alive
+
+    def foreground_hwnd(self) -> int:
+        return self.foreground
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
 
 
 def _make_win(
@@ -271,6 +296,7 @@ class _Env:
         self.runner = _FakeRunner()
         self.ui = _FakeUi()
         self.ops = ops or _FakeOps()
+        self.clock = _Clock()
         self.messages: list[str] = []
         self.registered: dict[int, tuple[int, int]] = {}
         self.hotkeys = HotkeyManager(
@@ -288,6 +314,7 @@ class _Env:
             window_ops=self.ops,
             friendly_name=lambda _w: "微信",
             defer=lambda cb: cb,  # 测试里热键回调直接执行
+            clock=self.clock,
         )
 
     def _register(self, _hwnd: int, hotkey_id: int, mods: int, vk: int) -> bool:
@@ -420,10 +447,10 @@ def test_texts_toast_progress_countdown() -> None:
     )
     assert texts.format_change(Rect(0, 0, 1000, 1000), Rect(0, 0, 1100, 1000)) == "比原来大 10%"
     assert texts.format_change(original, original) == "与原来大小相同"
-    assert texts.format_progress_text(3, 24, Rect(0, 0, 1280, 860)) == (
-        "正在测量 3/24 · 1280×860 · Esc 取消"
+    assert texts.format_progress_text(3, Rect(0, 0, 1280, 860)) == (
+        "正在测量 第 3 步 · 1280×860 · Esc 取消"
     )
-    assert texts.format_progress_text(0, 24, Rect(0, 0, 1280, 860)).startswith("准备测量")
+    assert texts.format_progress_text(0, Rect(0, 0, 1280, 860)).startswith("准备测量")
     assert texts.format_countdown(8000) == "8 秒后自动保留"
     assert texts.format_countdown(7001) == "8 秒后自动保留"
     assert texts.format_countdown(7000) == "7 秒后自动保留"
@@ -452,7 +479,7 @@ def test_overlay_flags_geometry_and_paint(qapp: QApplication) -> None:
     assert overlay.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
 
     target = Rect(100, 100, 400, 300)
-    overlay.show_target(target, "正在测量 3/24 · 400×300 · Esc 取消")
+    overlay.show_target(target, "正在测量 第 3 步 · 400×300 · Esc 取消")
     qapp.processEvents()
     assert overlay.isVisible()
     border = QRect(
@@ -644,15 +671,17 @@ def test_probe_success_shows_toast_and_writes_nothing_until_keep(env: _Env) -> N
     # 临时 Esc：无修饰键（只有 MOD_NOREPEAT）
     assert CANCEL_HOTKEY_NAME in env.names()
     assert (MOD_NOREPEAT, 0x1B) in env.registered.values()
-    assert env.ui.calls[0] == ("progress", win.rect, 0, 24)
+    assert env.ui.calls[0] == ("progress", win.rect, 0)
+    assert env.flow.watchdog_active
 
     env.runner.progress.emit(3, 24, Rect(100, 80, 1440, 1000))
-    assert env.ui.calls[-1] == ("progress", Rect(100, 80, 1440, 1000), 3, 24)
+    assert env.ui.calls[-1] == ("progress", Rect(100, 80, 1440, 1000), 3)
 
     best = Rect(100, 80, 1280, 860)
     env.runner.finish(win, _ok_result(win, best))
     assert not env.flow.busy
     assert env.flow.has_pending
+    assert not env.flow.watchdog_active
     assert CANCEL_HOTKEY_NAME not in env.names()
     assert env.registered == {}
     assert not env.ui.progress_visible
@@ -736,6 +765,9 @@ def test_esc_cancel_unregisters_and_writes_nothing(env: _Env) -> None:
     assert not env.ui.progress_visible
     assert "result" not in env.ui.kinds()  # 不显示提示卡片
     assert env.undo.stack == []  # 撤销记录已弹出，之后 Ctrl+Alt+Z 不会重复还原
+    # Prober 已还原过：只丢弃记录，不再还原一次（避免最大化窗口闪烁）
+    assert env.undo.restored == []
+    assert env.undo.discarded == [[win.hwnd]]
     assert env.store.list_all() == []
     assert env.messages == [texts.MSG_PROBE_CANCELLED]
     assert not env.flow.busy
@@ -761,6 +793,11 @@ def test_probe_failure_paths(env: _Env, outcome: Any, expected: str) -> None:
     assert env.messages == [expected]
     assert env.store.list_all() == []
     assert env.undo.stack == []
+    # 状态结果：Prober 已还原 → 只丢弃；异常：不知道还原是否成功 → 再还原一次
+    if isinstance(outcome, str):
+        assert env.undo.restored == [] and env.undo.discarded == [[win.hwnd]]
+    else:
+        assert env.undo.restored == [[win.hwnd]] and env.undo.discarded == []
     assert env.registered == {}
     assert not env.ui.progress_visible
     assert not env.flow.busy and not env.flow.has_pending
@@ -772,7 +809,99 @@ def test_drop_undo_entry_tolerates_restore_failure(env: _Env) -> None:
     env.undo.raise_on_pop = WindowAccessDenied(win.hwnd)
     env.runner.fail(win, WindowAccessDenied(win.hwnd))
     assert env.undo.stack == []
-    assert "管理员权限" in env.messages[-1]
+    # 只弹一条说明（还原失败不再额外弹气泡）
+    assert env.messages == ["无法调整「微信」：该窗口可能以管理员权限运行"]
+
+
+def test_restore_failed_result_uses_pop_and_restore(env: _Env) -> None:
+    """Prober 报告还原失败时，用撤销栈再还原一次。"""
+    win = _make_win()
+    env.flow.start(win, reprobe=False)
+    result = _status_result(win, "cancelled")
+    result.restore_failed = True
+    env.runner.finish(win, result)
+    assert env.undo.restored == [[win.hwnd]]
+    assert env.undo.discarded == []
+    assert env.messages == [texts.MSG_PROBE_CANCELLED]
+
+
+def test_late_cancel_ok_result_is_undone(env: _Env) -> None:
+    """取消后工作线程仍返回 ok（取消来得太晚）：按撤销处理，不写缓存、不弹卡片。"""
+    win = _make_win()
+    env.flow.start(win, reprobe=False)
+    env.fire(CANCEL_HOTKEY_NAME)
+    env.runner.finish(win, _ok_result(win, Rect(100, 80, 1280, 860)))
+    assert env.undo.restored == [[win.hwnd]]
+    assert env.store.list_all() == []
+    assert "result" not in env.ui.kinds()
+    assert not env.flow.has_pending
+    assert env.messages == [texts.MSG_PROBE_CANCELLED]
+
+
+def test_runner_start_exception_cleans_up(env: _Env) -> None:
+    def _boom(_win: WindowInfo) -> bool:
+        raise RuntimeError("thread start failed")
+
+    env.runner.start = _boom  # type: ignore[method-assign]
+    win = _make_win()
+    assert env.flow.start(win, reprobe=False) is False
+    assert not env.flow.busy
+    assert env.registered == {}
+    assert not env.ui.progress_visible
+    assert env.undo.stack == [] and env.undo.restored == []
+    assert env.messages == [texts.MSG_PROBE_START_FAILED]
+    assert not env.flow.watchdog_active
+
+
+def test_watchdog_cancels_probe_when_target_closes(env: _Env) -> None:
+    win = _make_win()
+    env.flow.start(win, reprobe=False)
+    env.flow.check_target()
+    assert env.runner.cancel_calls == 0
+    env.ops.alive = False
+    env.flow.check_target()
+    assert env.runner.cancel_calls == 1
+    env.flow.check_target()  # 已请求取消，不重复
+    assert env.runner.cancel_calls == 1
+    env.runner.finish(win, _status_result(win, "cancelled"))
+    assert env.registered == {}
+    assert not env.flow.watchdog_active
+
+
+def _enter_fine_tune(env: _Env, win: WindowInfo, best: Rect) -> None:
+    env.flow.start(win, reprobe=False)
+    env.runner.finish(win, _ok_result(win, best))
+    env.ops.current = best
+    env.ui.fine_tune_requested.emit()
+    assert env.flow.fine_tuning
+    assert env.flow.watchdog_active
+
+
+@pytest.mark.parametrize("trigger", ["foreground", "closed", "idle"])
+def test_watchdog_leaves_fine_tune(env: _Env, trigger: str) -> None:
+    """微调中目标失去前台 / 被关闭 / 30 秒无操作：按“返回”退出，临时热键全部注销。"""
+    win = _make_win()
+    best = Rect(100, 80, 1280, 860)
+    _enter_fine_tune(env, win, best)
+    env.fire("fine_right")
+    env.clock.now += 20
+    env.ops.foreground = 0  # 切换瞬间返回 0：忽略
+    env.flow.check_target()
+    assert env.flow.fine_tuning
+    env.ops.foreground = win.hwnd
+    if trigger == "foreground":
+        env.ops.foreground = 0x9999
+    elif trigger == "closed":
+        env.ops.alive = False
+    else:
+        env.clock.now += 30
+    env.flow.check_target()
+    assert not env.flow.fine_tuning
+    assert env.flow.has_pending  # 回到结果卡片
+    assert env.registered == {}
+    assert env.ui.kinds()[-1] == "result"
+    assert env.ops.set_calls[-1] == (win.hwnd, best)
+    assert not env.flow.watchdog_active
 
 
 def test_minimized_window_is_refused(qapp: QApplication) -> None:
@@ -822,9 +951,10 @@ def test_fine_tune_keys_resize_and_enter_saves_manual(env: _Env) -> None:
     expected_names = {n for n, *_ in FINE_TUNE_NUDGES} | {FINE_TUNE_SAVE_NAME, FINE_TUNE_BACK_NAME}
     assert env.names() == expected_names
     combos = set(env.registered.values())
-    assert (MOD_NOREPEAT, 0x25) in combos  # Left，无修饰键
-    assert (MOD_SHIFT | MOD_NOREPEAT, 0x28) in combos  # Shift+Down
-    assert (MOD_NOREPEAT, 0x0D) in combos  # Enter
+    assert (0, 0x25) in combos  # Left：无修饰键，且允许按住连发（不带 MOD_NOREPEAT）
+    assert (MOD_SHIFT, 0x28) in combos  # Shift+Down
+    assert (MOD_NOREPEAT, 0x0D) in combos  # Enter 不连发
+    assert (MOD_NOREPEAT, 0x1B) in combos  # Esc 不连发
     assert env.ui.calls[-1] == ("fine_tune", best)
 
     # 微调中倒计时结束 / 点保留不应生效
@@ -875,20 +1005,30 @@ def test_fine_tune_uses_read_back_size_at_app_minimum(qapp: QApplication) -> Non
         e.close()
 
 
-def test_fine_tune_esc_returns_to_result_and_keeps_auto(env: _Env) -> None:
+def test_fine_tune_esc_returns_to_result_card(env: _Env) -> None:
+    """微调中 Esc：窗口回到探测结果尺寸，重新显示结果卡片（倒计时重新开始），暂不写缓存。"""
     win = _make_win()
     best = Rect(100, 80, 1280, 860)
-    env.flow.start(win, reprobe=False)
-    env.runner.finish(win, _ok_result(win, best))
-    env.ops.current = best
-    env.ui.fine_tune_requested.emit()
+    _enter_fine_tune(env, win, best)
     env.fire("fine_down")
     env.fire(FINE_TUNE_BACK_NAME)  # Esc
     assert env.ops.set_calls[-1] == (win.hwnd, best)
+    assert env.registered == {}
+    assert env.flow.has_pending and not env.flow.fine_tuning
+    assert not env.ui.progress_visible  # 微调边框已去掉
+    assert env.ui.calls[-1] == (
+        "result",
+        "已适配 1280×860，比原来小 31%",
+        win.monitor.work_area,
+        8000,
+    )
+    assert env.store.list_all() == []
+
+    # 回到卡片后可以再次保留 / 撤销 / 微调
+    env.ui.keep_requested.emit(True)
     saved = env.store.get(make_key(win))
     assert saved is not None and saved.source is ProfileSource.AUTO
     assert (saved.width, saved.height) == (1280, 860)
-    assert env.registered == {}
     assert not env.flow.has_pending
 
 
@@ -958,7 +1098,7 @@ def test_flow_with_real_ui_auto_keeps_after_timeout(qapp: QApplication) -> None:
         assert flow.start(win, reprobe=False)
         assert ui.overlay is not None and ui.overlay.isVisible()
         runner.progress.emit(2, 24, Rect(100, 100, 450, 400))
-        assert ui.overlay.caption == "正在测量 2/24 · 450×400 · Esc 取消"
+        assert ui.overlay.caption == "正在测量 第 2 步 · 450×400 · Esc 取消"
         runner.finish(win, _ok_result(win, Rect(100, 100, 450, 380)))
         assert not ui.overlay.isVisible()
         assert ui.toast is not None and ui.toast.isVisible()
@@ -1013,12 +1153,12 @@ def test_app_cache_miss_starts_probe_and_hit_keeps_phase1(
         assert e.controller.fit_foreground() is True
         assert e.runner.started == [win]
         assert e.set_calls == []
-        # 探测中再按 Ctrl+Alt+F / 重新探测 / 保存 / 撤销：全部忽略
+        # 探测中再按 Ctrl+Alt+F / 重新探测 / 保存：全部忽略
         assert e.controller.fit_foreground() is False
         assert e.controller.reprobe_foreground() is False
         assert e.controller.save_foreground() is False
-        assert e.controller.undo_last() is False
         assert len(e.runner.started) == 1
+        assert e.runner.cancel_calls == 0
 
         e.runner.finish(win, _ok_result(win, Rect(100, 80, 1280, 860)))
         e.ui.keep_requested.emit(False)
@@ -1098,6 +1238,42 @@ def test_app_undo_hotkey_with_pending_result_and_after_keep(
         assert e.controller.undo_last() is True
         assert e.undo.stack == []
         assert len(e.store.list_all()) == 1  # 撤销窗口尺寸不删缓存
+    finally:
+        e.close()
+
+
+def test_app_undo_hotkey_during_probe_cancels(
+    qapp: QApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    e = _AppEnv(qapp, monkeypatch)
+    try:
+        win = _make_win()
+        monkeypatch.setattr(winapi, "get_foreground_window", lambda: win)
+        e.controller.fit_foreground()
+        assert e.controller.undo_last() is True
+        assert e.runner.cancel_calls == 1
+        e.runner.finish(win, _status_result(win, "cancelled"))
+        assert e.undo.stack == []
+        assert e.store.list_all() == []
+    finally:
+        e.close()
+
+
+def test_app_undo_hotkey_reports_restore_failure(
+    qapp: QApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    e = _AppEnv(qapp, monkeypatch)
+    try:
+        win = _make_win()
+        monkeypatch.setattr(winapi, "get_foreground_window", lambda: win)
+        e.controller.fit_foreground()
+        e.runner.finish(win, _ok_result(win, Rect(100, 80, 1280, 860)))
+        e.undo.raise_on_pop = WindowAccessDenied(win.hwnd)
+        assert e.controller.undo_last() is False
+        # 失败说明由探测流程弹出（_Env 把流程的气泡记在 messages 里），不会再弹“已撤销”
+        assert "管理员权限" in e.messages[-1]
+        assert all(msg != MSG_UNDO_DONE for _t, msg in e.app_messages)
+        assert e.store.list_all() == []
     finally:
         e.close()
 

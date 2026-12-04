@@ -1002,6 +1002,21 @@ class UndoStack:
             self._restore_snapshot(snap)
         return True
 
+    def discard_top(self) -> bool:
+        """只弹出栈顶记录、不还原任何窗口。
+
+        用于“窗口已经被别人还原过”的场景：例如自动探测被取消或失败时，Prober 已在
+        ``finally`` 里把窗口恢复到探测前状态；此时再 ``pop_and_restore`` 会对最大化窗口
+        再执行一次“先还原普通尺寸、再最大化”，造成一次可见的闪烁。
+
+        Returns:
+            撤销栈非空并已丢弃栈顶记录返回 ``True``；撤销栈为空返回 ``False``。
+        """
+        if not self._stack:
+            return False
+        self._stack.pop()
+        return True
+
     def _restore_snapshot(self, snap: _WindowSnapshot) -> None:
         """恢复单个窗口快照对应的尺寸与显示状态。"""
         libs = _get_libs()

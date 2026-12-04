@@ -289,6 +289,19 @@ def _defer_to_event_loop(callback: Callable[[], object]) -> Callable[[], None]:
     return _wrapped
 
 
+def _prewarm_uia() -> None:
+    """后台预热 UI Automation，避免第一次探测时 UIA 初始化太慢、读到空信号。
+
+    延迟导入 ``wm.uia``（启动阶段不强制加载它）；任何失败都只记日志，不影响启动。
+    """
+    try:
+        from wm import uia
+
+        uia.prewarm()
+    except Exception:
+        logger.exception("UIA 预热失败（忽略）")
+
+
 class AppController:
     """核心业务控制器，在 Qt 主线程内串联热键、托盘、存储、窗口控制与自动探测。
 
@@ -564,14 +577,18 @@ class AppController:
     def undo_last(self) -> bool:
         """响应 ``Ctrl+Alt+Z``：从撤销栈恢复最近一次窗口位置、尺寸与显示状态。
 
-        探测结果还在等待确认（提示卡片或微调中）时，等同于点卡片上的“撤销”：
-        恢复探测前尺寸且不写缓存。
+        探测进行中时等同于按 Esc（取消探测）；探测结果还在等待确认（提示卡片或微调中）时，
+        等同于点卡片上的“撤销”：恢复探测前尺寸且不写缓存。
         """
         started_at = time.perf_counter()
-        if self._probe_busy("撤销"):
-            return False
+        if self._probe.busy:
+            # 探测中按撤销 = 取消探测（Prober 会把窗口还原到探测前）
+            logger.info("探测进行中收到撤销快捷键，取消探测")
+            self._probe.cancel()
+            return True
         if self._probe.has_pending:
-            self._probe.undo_pending()
+            if not self._probe.undo_pending():
+                return False  # 失败原因已由探测流程弹气泡说明
             logger.info("撤销探测结果（未写缓存）")
             self._tray.show_message(APP_NAME, MSG_UNDO_DONE)
             return True
@@ -710,6 +727,7 @@ def main() -> None:
         controller.wire_signals()
         tray.show()
         controller.register_default_hotkeys()
+        _prewarm_uia()
 
         logger.info("自适应窗口管理器已就绪，进入主事件循环。")
         app.exec()

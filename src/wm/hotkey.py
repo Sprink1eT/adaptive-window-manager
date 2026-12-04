@@ -231,6 +231,7 @@ class _RegisteredHotkey:
     modifiers: int
     vk: int
     callback: Callable[[], None]
+    repeat: bool = False
 
 
 class _WinHotkeyEventFilter(QAbstractNativeEventFilter):
@@ -382,6 +383,7 @@ class HotkeyManager:
         callback: Callable[[], None],
         *,
         allow_no_modifier: bool = False,
+        repeat: bool = False,
     ) -> bool:
         """注册一个全局快捷键并绑定触发回调。
 
@@ -396,6 +398,8 @@ class HotkeyManager:
                 modifiers 只剩 ``MOD_NOREPEAT``）。注册成功后该键在所有程序里都会被本程序截走，
                 所以只用于探测期间的 Esc、微调期间的方向键 / Enter 这类“临时热键”，
                 并且调用方必须在用完后立刻 ``unregister``。
+            repeat: 是否允许按住不放时连续触发。默认 ``False``（附带 ``MOD_NOREPEAT``，
+                避免长按 Ctrl+Alt+F 连续适配）；微调时的方向键传 ``True``，按住即可连续调整。
 
         Returns:
             注册成功返回 ``True``；若热键已被系统或其他应用占用或格式非法返回 ``False``。
@@ -411,19 +415,28 @@ class HotkeyManager:
             return False
 
         existing = self._by_name.get(name)
-        if existing is not None and existing.modifiers == modifiers and existing.vk == vk:
+        if (
+            existing is not None
+            and existing.modifiers == modifiers
+            and existing.vk == vk
+            and existing.repeat == repeat
+        ):
             existing.combo = combo
             existing.callback = callback
             self._ensure_event_filter_installed()
             return True
+        if existing is not None and existing.modifiers == modifiers and existing.vk == vk:
+            # 只改了 repeat：系统不允许同一组合键注册两次，必须先注销旧的再重新注册
+            self.unregister(name)
+            existing = None
 
         hotkey_id = self._allocate_id()
         if hotkey_id is None:
             logger.error("可用热键 ID 已耗尽，无法注册 %s（%s）", name, combo)
             return False
 
-        # 附带 MOD_NOREPEAT，避免长按快捷键时系统连续派发多次 WM_HOTKEY
-        fs_modifiers = modifiers | MOD_NOREPEAT
+        # 默认附带 MOD_NOREPEAT，避免长按快捷键时系统连续派发多次 WM_HOTKEY
+        fs_modifiers = modifiers if repeat else modifiers | MOD_NOREPEAT
         if not self._register_fn(0, hotkey_id, fs_modifiers, vk):
             logger.warning("全局快捷键 %s（%s）注册失败，可能已被其他程序占用", name, combo)
             return False
@@ -435,6 +448,7 @@ class HotkeyManager:
             modifiers=modifiers,
             vk=vk,
             callback=callback,
+            repeat=repeat,
         )
         self._by_name[name] = entry
         self._by_id[hotkey_id] = entry

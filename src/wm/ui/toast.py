@@ -14,6 +14,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from PySide6.QtCore import QElapsedTimer, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter, QPaintEvent, QPen
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
@@ -55,7 +57,7 @@ class ResultToast(QWidget):
         undo_requested (): 点“撤销”。
         fine_tune_requested (): 点“微调”。
         save_requested (): 微调模式下点“保存”（等同 Enter）。
-        back_requested (): 微调模式下点“返回”（等同 Esc）。
+        back_requested (): 微调模式下点“返回”（等同 Esc：回到探测结果，重新显示本卡片）。
     """
 
     keep_requested = Signal(bool)
@@ -114,7 +116,7 @@ class ResultToast(QWidget):
         layout.addWidget(self._detail)
         layout.addLayout(buttons)
 
-    def _make_button(self, text: str, slot: object) -> QPushButton:
+    def _make_button(self, text: str, slot: Callable[[], object]) -> QPushButton:
         btn = QPushButton(text, self)
         # 按钮不接受焦点：点击时不会把键盘焦点从目标窗口拉过来
         btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)

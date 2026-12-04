@@ -396,3 +396,26 @@ def test_hotkey_manager_register_bare_key_only_with_flag(qapp: QApplication) -> 
     assert mgr.unregister("probe_cancel") is True
     assert unregistered == [hotkey_id]
     mgr.unregister_all()
+
+
+def test_hotkey_manager_repeat_flag_omits_norepeat(qapp: QApplication) -> None:
+    """repeat=True 时不附带 MOD_NOREPEAT（按住方向键可连续触发）；默认仍附带。"""
+    registered: list[tuple[int, int, int]] = []
+
+    def fake_register(_hwnd: int, hotkey_id: int, modifiers: int, vk: int) -> bool:
+        registered.append((hotkey_id, modifiers, vk))
+        return True
+
+    mgr = HotkeyManager(qapp, register_fn=fake_register, unregister_fn=lambda _h, _i: True)
+    assert mgr.register("fine_left", "Left", lambda: None, allow_no_modifier=True, repeat=True)
+    assert mgr.register("fine_shift_left", "Shift+Left", lambda: None, repeat=True)
+    assert mgr.register("fit", "Ctrl+Alt+F", lambda: None)
+    assert [(m, vk) for _i, m, vk in registered] == [
+        (0, 0x25),
+        (MOD_SHIFT, 0x25),
+        (MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, ord("F")),
+    ]
+    # 同名同组合键但 repeat 改变：重新向系统注册
+    assert mgr.register("fit", "Ctrl+Alt+F", lambda: None, repeat=True)
+    assert registered[-1][1:] == (MOD_CONTROL | MOD_ALT, ord("F"))
+    mgr.unregister_all()

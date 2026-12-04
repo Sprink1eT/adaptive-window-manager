@@ -64,19 +64,19 @@ class ProbeUi(QObject):
 
     # -- 探测进度 ----------------------------------------------------------
 
-    def show_progress(self, rect: Rect, step: int, max_steps: int) -> None:
-        """显示 / 刷新探测浮层（``rect`` 为物理像素）。"""
-        self._ensure_overlay().show_target(rect, format_progress_text(step, max_steps, rect))
+    def show_progress(self, rect: Rect, step: int) -> None:
+        """显示 / 刷新探测浮层（``rect`` 为物理像素，``step`` 为 0 表示还没开始第一步）。"""
+        self._ensure_overlay().show_target(rect, format_progress_text(step, rect))
 
     def hide_progress(self) -> None:
-        """隐藏探测浮层。"""
+        """隐藏浮层（探测进度浮层和微调边框是同一个窗口）。"""
         if self._overlay is not None:
             self._overlay.hide()
 
     # -- 结果与微调 --------------------------------------------------------
 
     def show_result(self, text: str, work_area: Rect, timeout_ms: int = DEFAULT_TIMEOUT_MS) -> None:
-        """显示结果提示卡片（只会有一张：重复调用会复用同一个窗口）。"""
+        """显示结果提示卡片（只会有一张：重复调用会复用同一个窗口，倒计时重新开始）。"""
         self._ensure_toast().show_result(text, work_area, timeout_ms)
 
     def show_fine_tune(self, rect: Rect) -> None:
