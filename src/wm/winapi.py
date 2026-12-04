@@ -40,7 +40,9 @@ _DWMWA_CLOAKED = 14
 
 # 窗口样式
 _GWL_EXSTYLE = -20
+_WS_EX_TOPMOST = 0x00000008
 _WS_EX_TOOLWINDOW = 0x00000080
+_WS_EX_NOACTIVATE = 0x08000000
 
 # ShowWindow / WINDOWPLACEMENT.showCmd 常量
 _SW_SHOWNORMAL = 1
@@ -679,6 +681,87 @@ def get_window_info(hwnd: int) -> WindowInfo:
         monitor=monitor,
         min_size=None,
     )
+
+
+def is_window_maximized(hwnd: int) -> bool:
+    """判断指定窗口当前是否处于最大化状态。
+
+    封装 Win32 ``IsZoomed``；当句柄非正或已失效时直接返回 ``False``，
+    避免把系统无效句柄误判为有效状态。
+
+    Args:
+        hwnd: 目标窗口句柄（HWND 整数值）。
+
+    Returns:
+        窗口有效且处于最大化状态时返回 ``True``，否则返回 ``False``。
+    """
+    if hwnd <= 0:
+        return False
+    libs = _get_libs()
+    if not libs.user32.IsWindow(hwnd):
+        return False
+    return bool(libs.user32.IsZoomed(hwnd))
+
+
+def is_window_minimized(hwnd: int) -> bool:
+    """判断指定窗口当前是否处于最小化状态。
+
+    封装 Win32 ``IsIconic``；当句柄非正或已失效时直接返回 ``False``。
+
+    Args:
+        hwnd: 目标窗口句柄（HWND 整数值）。
+
+    Returns:
+        窗口有效且处于最小化状态时返回 ``True``，否则返回 ``False``。
+    """
+    if hwnd <= 0:
+        return False
+    libs = _get_libs()
+    if not libs.user32.IsWindow(hwnd):
+        return False
+    return bool(libs.user32.IsIconic(hwnd))
+
+
+def is_window_topmost(hwnd: int) -> bool:
+    """判断指定窗口是否带有置顶扩展样式（``WS_EX_TOPMOST``）。
+
+    用于托盘回退枚举目标窗口时过滤悬浮置顶小窗（如画中画、悬浮工具条等），
+    避免误把置顶浮窗当作用户最近操作的普通业务窗口。
+
+    Args:
+        hwnd: 目标窗口句柄（HWND 整数值）。
+
+    Returns:
+        窗口有效且扩展样式包含 ``WS_EX_TOPMOST`` 时返回 ``True``，否则返回 ``False``。
+    """
+    if hwnd <= 0:
+        return False
+    libs = _get_libs()
+    if not libs.user32.IsWindow(hwnd):
+        return False
+    ex_style = int(libs.user32.GetWindowLongW(hwnd, _GWL_EXSTYLE))
+    return bool(ex_style & _WS_EX_TOPMOST)
+
+
+def is_window_noactivate(hwnd: int) -> bool:
+    """判断指定窗口是否带有不可激活扩展样式（``WS_EX_NOACTIVATE``）。
+
+    带有 ``WS_EX_NOACTIVATE`` 的窗口通常是输入法候选栏、系统浮层或通知气泡等
+    不接收前台焦点的辅助窗体，托盘回退查找目标窗口时应将其跳过。
+
+    Args:
+        hwnd: 目标窗口句柄（HWND 整数值）。
+
+    Returns:
+        窗口有效且扩展样式包含 ``WS_EX_NOACTIVATE`` 时返回 ``True``，否则返回 ``False``。
+    """
+    if hwnd <= 0:
+        return False
+    libs = _get_libs()
+    if not libs.user32.IsWindow(hwnd):
+        return False
+    ex_style = int(libs.user32.GetWindowLongW(hwnd, _GWL_EXSTYLE))
+    return bool(ex_style & _WS_EX_NOACTIVATE)
 
 
 def get_foreground_window() -> WindowInfo | None:

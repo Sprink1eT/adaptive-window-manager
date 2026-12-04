@@ -866,6 +866,67 @@ def test_get_monitor_for_window_dpi_fallback(fake_win32: _FakeWin32Libs) -> None
     assert mon.work_area == Rect(0, 0, 1920, 1040)
 
 
+def test_window_state_query_helpers(fake_win32: _FakeWin32Libs) -> None:
+    """验证最大化、最小化、置顶与不可激活 4 个只读状态查询函数及其无效句柄保护。"""
+    assert winapi._WS_EX_TOPMOST == 0x00000008
+    assert winapi._WS_EX_NOACTIVATE == 0x08000000
+
+    fake_win32.windows = {
+        0x701: _FakeWindow(hwnd=0x701, title="普通窗口"),
+        0x702: _FakeWindow(hwnd=0x702, zoomed=True, title="最大化窗口"),
+        0x703: _FakeWindow(hwnd=0x703, iconic=True, title="最小化窗口"),
+        0x704: _FakeWindow(
+            hwnd=0x704,
+            ex_style=winapi._WS_EX_TOPMOST,
+            title="置顶窗口",
+        ),
+        0x705: _FakeWindow(
+            hwnd=0x705,
+            ex_style=winapi._WS_EX_NOACTIVATE,
+            title="不可激活浮层",
+        ),
+        0x706: _FakeWindow(
+            hwnd=0x706,
+            ex_style=winapi._WS_EX_TOPMOST | winapi._WS_EX_NOACTIVATE | winapi._WS_EX_TOOLWINDOW,
+            title="组合扩展样式窗口",
+        ),
+        0x707: _FakeWindow(
+            hwnd=0x707,
+            ex_style=winapi._WS_EX_TOOLWINDOW,
+            title="仅工具样式窗口",
+        ),
+    }
+
+    # 普通窗口全部为 False
+    assert winapi.is_window_maximized(0x701) is False
+    assert winapi.is_window_minimized(0x701) is False
+    assert winapi.is_window_topmost(0x701) is False
+    assert winapi.is_window_noactivate(0x701) is False
+
+    # 最大化与最小化状态
+    assert winapi.is_window_maximized(0x702) is True
+    assert winapi.is_window_minimized(0x702) is False
+    assert winapi.is_window_minimized(0x703) is True
+    assert winapi.is_window_maximized(0x703) is False
+
+    # 置顶与不可激活扩展样式（单独与组合）
+    assert winapi.is_window_topmost(0x704) is True
+    assert winapi.is_window_noactivate(0x704) is False
+    assert winapi.is_window_noactivate(0x705) is True
+    assert winapi.is_window_topmost(0x705) is False
+    assert winapi.is_window_topmost(0x706) is True
+    assert winapi.is_window_noactivate(0x706) is True
+    assert winapi.is_window_topmost(0x707) is False
+    assert winapi.is_window_noactivate(0x707) is False
+
+    # 非正或无效句柄一律返回 False，不抛异常
+    for invalid_hwnd in (0, -1, 0x9999):
+        assert winapi.is_window_maximized(invalid_hwnd) is False
+        assert winapi.is_window_minimized(invalid_hwnd) is False
+        assert winapi.is_window_topmost(invalid_hwnd) is False
+        assert winapi.is_window_noactivate(invalid_hwnd) is False
+
+
 # ---------------------------------------------------------------------------
 # 4. UndoStack（20 步上限、GetWindowPlacement、先普通后最大化/最小化、跳过已关闭窗口）
 # ---------------------------------------------------------------------------

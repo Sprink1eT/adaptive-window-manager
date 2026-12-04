@@ -86,6 +86,9 @@ def test_capture_target_window_hwnd_delegates_to_winapi_and_falls_back(
     # 场景 1：前台窗口有效 -> 直接返回其 hwnd，不触发全量枚举
     monkeypatch.setattr(winapi, "get_foreground_window", lambda: fg_win)
     monkeypatch.setattr(winapi, "list_visible_windows", _fake_list_visible)
+    monkeypatch.setattr(winapi, "is_window_minimized", lambda _hwnd: False)
+    monkeypatch.setattr(winapi, "is_window_topmost", lambda _hwnd: False)
+    monkeypatch.setattr(winapi, "is_window_noactivate", lambda _hwnd: False)
     assert tray_mod._capture_target_window_hwnd() == 0x501
     assert list_calls == []
 
@@ -96,6 +99,50 @@ def test_capture_target_window_hwnd_delegates_to_winapi_and_falls_back(
 
     # 场景 3：桌面无任何可见业务窗口 -> 返回 None
     monkeypatch.setattr(winapi, "list_visible_windows", lambda: [])
+    assert tray_mod._capture_target_window_hwnd() is None
+
+
+def test_capture_target_window_hwnd_fallback_skips_minimized_topmost_and_noactivate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """回退遍历 list_visible_windows 时应跳过最小化、置顶与 WS_EX_NOACTIVATE 窗口。"""
+    minimized_win = _make_window_info(0x701, "最小化窗口")
+    topmost_win = _make_window_info(0x702, "置顶悬浮窗")
+    noactivate_win = _make_window_info(0x703, "不可激活浮层")
+    normal_win = _make_window_info(0x704, "Edge 普通窗口")
+    other_normal = _make_window_info(0x705, "次位普通窗口")
+
+    monkeypatch.setattr(winapi, "get_foreground_window", lambda: None)
+    monkeypatch.setattr(winapi, "is_window_minimized", lambda hwnd: hwnd == 0x701)
+    monkeypatch.setattr(winapi, "is_window_topmost", lambda hwnd: hwnd == 0x702)
+    monkeypatch.setattr(winapi, "is_window_noactivate", lambda hwnd: hwnd == 0x703)
+
+    # 1) 单独跳过最小化窗口
+    monkeypatch.setattr(winapi, "list_visible_windows", lambda: [minimized_win, normal_win])
+    assert tray_mod._capture_target_window_hwnd() == 0x704
+
+    # 2) 单独跳过置顶窗口
+    monkeypatch.setattr(winapi, "list_visible_windows", lambda: [topmost_win, normal_win])
+    assert tray_mod._capture_target_window_hwnd() == 0x704
+
+    # 3) 单独跳过 WS_EX_NOACTIVATE 窗口
+    monkeypatch.setattr(winapi, "list_visible_windows", lambda: [noactivate_win, normal_win])
+    assert tray_mod._capture_target_window_hwnd() == 0x704
+
+    # 4) 组合跳过三类窗口并命中后续首个普通窗口
+    monkeypatch.setattr(
+        winapi,
+        "list_visible_windows",
+        lambda: [minimized_win, topmost_win, noactivate_win, normal_win, other_normal],
+    )
+    assert tray_mod._capture_target_window_hwnd() == 0x704
+
+    # 5) 所有候选窗口均不符合时返回 None
+    monkeypatch.setattr(
+        winapi,
+        "list_visible_windows",
+        lambda: [minimized_win, topmost_win, noactivate_win],
+    )
     assert tray_mod._capture_target_window_hwnd() is None
 
 
