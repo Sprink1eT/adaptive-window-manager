@@ -42,6 +42,14 @@ _TERMINAL_CLASSES = frozenset({"CASCADIA_HOSTING_WINDOW_CLASS", "ConsoleWindowCl
 _CANNY_LOW = 20
 _CANNY_HIGH = 50
 
+# 行 / 列占用率统计时，填平的最大空隙（96 DPI 下的像素，按 DPI 缩放）。
+# 正文行距通常 4–12px、段落间距 12–20px、字间距更小；24px 能把同一段内容连成一片，
+# 又不会把“内容”和“下面几百像素的大空白”连起来。
+_GAP_FILL_PX_96DPI = 24
+# 连续长度超过对应边长这个比例的横线 / 竖线视为窗口框架线（标题栏下沿、侧栏分隔线），
+# 不计入内容。
+_LINE_MIN_FRACTION = 0.5
+
 # 标准 SSIM 中的稳定常数（Wang et al. 2004）：C1=(K1·L)^2，C2=(K2·L)^2，L=255。
 _SSIM_C1 = (0.01 * 255) ** 2
 _SSIM_C2 = (0.03 * 255) ** 2
@@ -71,7 +79,8 @@ class ScoreWeights:
             结构相似度低于它，且元素数变化超过 ``element_change_veto``，视为“网页切成了
             手机布局 / 侧栏收起”之类的突变而否决。
         element_change_veto: 布局突变判定的元素数相对变化下限（0.30 表示 30%）。
-        ssim_only_veto: 拿不到元素数（任一侧 UIA 缺失或元素数为 0）时，仅凭 SSIM 判定
+            相对变化按 ``|当前 − 上一个| / max(当前, 上一个)`` 计算，增多和减少对称。
+        ssim_only_veto: 拿不到可信元素数（任一侧 UIA 缺失、元素数为 0 或读取超时）时，仅凭 SSIM 判定
             突变的上限。故意设得比 ``ssim_veto`` 低很多：很多正常页面在变窄时文字会重排
             （换行位置全变），SSIM 会明显下降但内容并没有丢；只有在没有第二个信号佐证时，
             必须是“几乎完全不像了”才否决，避免把正常重排误判为突变。
@@ -89,8 +98,9 @@ class ScoreWeights:
             120 列以下会折行难看。
         terminal_char_width_96dpi: 100% 缩放（96 DPI）下终端单个字符宽度（像素）。
             Windows Terminal 默认字体 Cascadia Mono 12pt = 16px，字形步进宽度约
-            1200/2048 em ≈ 9.38px，这里取 9.4；故意略偏大，宁可要求窗口宽一点，也不要
-            估多了列数导致实际不足 120 列。会按 ``dpi / 96`` 放大。
+            1200/2048 em ≈ 9.38px，但 Windows Terminal 可能把单元格宽度向上取整，这里取
+            10.0；故意偏大：宁可窗口宽出几列，也不要估多了列数，让 Claude Code 的界面
+            实际不足 120 列而折行。会按 ``dpi / 96`` 放大。
         terminal_padding_px: 96 DPI 下终端窗口里不显示字符的水平宽度（左右内边距约
             8px×2 + 滚动条约 17px + 边框，取整为 40px）。会按 ``dpi / 96`` 放大。
         fallback_work_area_width: 未提供工作区时用作参考的宽度（像素），默认开发者显示器 2560。
@@ -109,7 +119,7 @@ class ScoreWeights:
     w_truncated: float = 0.05
     truncated_cap: int = 10
     terminal_min_cols: int = 120
-    terminal_char_width_96dpi: float = 9.4
+    terminal_char_width_96dpi: float = 10.0
     terminal_padding_px: float = 40.0
     fallback_work_area_width: int = 2560
     fallback_work_area_height: int = 1440
@@ -219,15 +229,21 @@ class ScoreInput:
 def _to_gray_u8(image: np.ndarray[Any, Any]) -> np.ndarray[Any, Any]:
     """把任意常见格式的图像转成 2 维 uint8 灰度图。
 
-    支持灰度 ``(h, w)``、单通道 ``(h, w, 1)``、BGR ``(h, w, 3)``、BGRA ``(h, w, 4)``。
-    非 uint8 的数据会先裁剪到 0–255 再转换（截图模块给的就是 uint8，这里只是兜底）。
+    约定的输入是截图模块给出的 **uint8、0–255** 图像：灰度 ``(h, w)``、单通道
+    ``(h, w, 1)``、BGR ``(h, w, 3)`` 或 BGRA ``(h, w, 4)``。其它类型只做兜底处理：
+
+    - 浮点图：若所有有效值都在 ``[0, 1]`` 内，视为归一化图像，先乘 255；否则直接裁剪到 0–255。
+    - ``NaN`` / ``±inf`` 先当作 0（黑色），避免转换 uint8 时出现未定义值。
     """
     arr = np.asarray(image)
     if arr.size == 0 and arr.ndim in (2, 3):
         # 空图像：OpenCV 的 cvtColor 不接受空输入，直接给一张同尺寸的空灰度图
         return np.zeros(arr.shape[:2], dtype=np.uint8)
     if arr.dtype != np.uint8:
-        arr = np.clip(arr, 0, 255).astype(np.uint8)
+        as_float = np.nan_to_num(arr.astype(np.float64), nan=0.0, posinf=0.0, neginf=0.0)
+        if np.issubdtype(arr.dtype, np.floating) and as_float.min() >= 0 and as_float.max() <= 1:
+            as_float = as_float * 255.0
+        arr = np.clip(np.rint(as_float), 0, 255).astype(np.uint8)
     if arr.ndim == 2:
         return np.ascontiguousarray(arr)
     if arr.ndim == 3:
@@ -241,99 +257,131 @@ def _to_gray_u8(image: np.ndarray[Any, Any]) -> np.ndarray[Any, Any]:
     raise ValueError(f"不支持的图像形状：{arr.shape}")
 
 
-def _blank_margins(image: np.ndarray[Any, Any]) -> tuple[int, int, int, int, int, int]:
-    """统计图像四周“没有任何边缘”的连续行 / 列数。
+def _remove_long_lines(edges: np.ndarray[Any, Any], horizontal: bool) -> np.ndarray[Any, Any]:
+    """去掉边缘图里贯穿大半个窗口的直线（标题栏下沿、状态栏上沿、侧栏分隔线等）。
 
-    做法：灰度 → Canny 边缘 → 找出至少含一个边缘像素的行和列，第一行 / 最后一行、
-    第一列 / 最后一列之外的部分就是外围空白。用边缘而不是“颜色是否等于背景色”，
-    是因为深色主题、渐变背景下背景色并不固定，而“有没有笔画轮廓”与主题无关。
+    这些“框架线”不代表内容：一条横贯全宽的标题栏下沿会让每一列都“有边缘”，
+    列占用率直接变成 100%；一条贯穿全高的侧栏分隔线同理会让每一行都“有内容”。
+    做法是用 1×L（或 L×1）的长条结构元素做形态学开运算：只有连续长度 ≥ L 的线段
+    才能“幸存”，把幸存部分从边缘图中减掉即可。文字笔画都很短，不会被误删。
+    """
+    height, width = edges.shape
+    length = max(1, int(round((width if horizontal else height) * _LINE_MIN_FRACTION)))
+    ksize = (length, 1) if horizontal else (1, length)  # OpenCV 的 ksize 是 (宽, 高)
+    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, ksize)
+    lines = cv2.morphologyEx(edges, cv2.MORPH_OPEN, kernel)
+    return np.asarray(cv2.subtract(edges, lines))
 
-    Canny 不会在图像边界本身产生边缘，所以“紧贴窗口左边的深色侧栏”只会在它的右侧
-    轮廓处有边缘，侧栏本身会被误当成留白。为此先在四周补 1 像素的“背景色”再检测：
-    背景色取图像最外一圈像素中出现最多的灰度值（大多数情况下就是页面底色），这样与底色
-    不同的内容贴边时，在补边处也会产生边缘。
+
+def _occupancy(image: np.ndarray[Any, Any], dpi: int = 96) -> tuple[float, float]:
+    """计算截图的“行占用率”和“列占用率”。
+
+    步骤：
+
+    1. 灰度 → Canny 边缘图（深色 / 浅色主题都只看“笔画轮廓”，与背景色无关）。
+    2. 行剖面：先去掉贯穿全高的竖线，再沿竖直方向做闭运算（先膨胀再腐蚀），把同一段
+       文字里行与行之间不超过约 24px（按 DPI 缩放）的空隙填上，然后统计“有边缘的行”占比。
+       用闭运算而不是单纯膨胀，是为了只填空隙、不把内容块向上下各“撑胖”一截。
+    3. 列剖面：同理，去掉贯穿全宽的横线，沿水平方向闭运算填上字间 / 词间空隙，统计列占比。
+
+    与“只数四周连续空白”的做法相比，这种剖面统计不会被窗口框架打败：标题栏、状态栏、
+    Win11 圆角只占几行，算作内容也只是几个百分点；而内容与状态栏之间的大片空白
+    能被正确算成空白。
 
     Returns:
-        ``(top, bottom, left, right, height, width)``：上 / 下 / 左 / 右空白的行数或列数，
-        以及图像高宽。整张图没有边缘时 ``top = bottom = height``、``left = right = width``。
+        ``(rows_frac, cols_frac)``：有内容的行、列占比，均在 ``[0, 1]``；纯色图或空图为 ``(0, 0)``。
     """
     gray = _to_gray_u8(image)
     height, width = gray.shape
     if height == 0 or width == 0:
-        return 0, 0, 0, 0, height, width
-    ring = np.concatenate((gray[0, :], gray[-1, :], gray[:, 0], gray[:, -1]))
-    background = int(np.bincount(ring, minlength=256).argmax())
-    padded = cv2.copyMakeBorder(gray, 1, 1, 1, 1, cv2.BORDER_CONSTANT, value=background)
-    edges = cv2.Canny(padded, _CANNY_LOW, _CANNY_HIGH)
-    rows = np.flatnonzero(edges.any(axis=1))
-    cols = np.flatnonzero(edges.any(axis=0))
-    if rows.size == 0:
-        return height, height, width, width, height, width
-    # 补边后的坐标减 1 才是原图坐标；落在补边上的边缘归到最近的原图行 / 列
-    first_row = min(max(int(rows[0]) - 1, 0), height - 1)
-    last_row = min(max(int(rows[-1]) - 1, 0), height - 1)
-    first_col = min(max(int(cols[0]) - 1, 0), width - 1)
-    last_col = min(max(int(cols[-1]) - 1, 0), width - 1)
-    top = first_row
-    bottom = height - 1 - last_row
-    left = first_col
-    right = width - 1 - last_col
-    return top, bottom, left, right, height, width
+        return 0.0, 0.0
+    edges = cv2.Canny(gray, _CANNY_LOW, _CANNY_HIGH)
+    if not edges.any():
+        return 0.0, 0.0
+    gap = max(1, int(round(_GAP_FILL_PX_96DPI * (dpi if dpi > 0 else 96) / 96.0)))
+
+    for_rows = _remove_long_lines(edges, horizontal=False)
+    for_rows = cv2.morphologyEx(
+        for_rows, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (1, gap))
+    )
+    for_cols = _remove_long_lines(edges, horizontal=True)
+    for_cols = cv2.morphologyEx(
+        for_cols, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (gap, 1))
+    )
+    rows_frac = float(np.count_nonzero(for_rows.any(axis=1))) / height
+    cols_frac = float(np.count_nonzero(for_cols.any(axis=0))) / width
+    return rows_frac, cols_frac
 
 
-def whitespace_ratio(image: np.ndarray[Any, Any]) -> float:
-    """计算截图外围留白占整张图的比例。
+def _whitespace_from_occupancy(rows_frac: float, cols_frac: float) -> float:
+    """由行 / 列占用率得到留白比例：1 − 行占比 × 列占比。"""
+    return float(min(1.0, max(0.0, 1.0 - rows_frac * cols_frac)))
 
-    先求出“所有边缘像素的外接矩形”（内容包围盒），留白比例 = 1 − 包围盒面积 / 总面积。
-    这样上下空白行和左右空白列重叠的四个角只算一次，不会重复扣。
 
-    窗口越宽、越高而内容不变，外围空白就越多，所以它用来惩罚“窗口比内容大”。
+def whitespace_ratio(image: np.ndarray[Any, Any], dpi: int = 96) -> float:
+    """计算截图中留白占整张图的比例。
+
+    留白比例 = 1 − 有内容的行占比 × 有内容的列占比（见 ``_occupancy``）。
+    窗口越宽、越高而内容不变，空白行 / 列就越多，所以它用来惩罚“窗口比内容大”。
 
     Args:
-        image: BGR / BGRA / 灰度图像数组。
+        image: uint8（0–255）的 BGR / BGRA / 灰度图像数组。
+        dpi: 显示器 DPI，用于缩放“行间 / 字间空隙”的填充距离；默认 96。
 
     Returns:
-        ``[0, 1]`` 区间的留白比例：纯色图（无任何内容）为 ``1.0``；内容贴满四边为 ``0.0``；
-        空图像（高或宽为 0）按“没有内容”返回 ``1.0``。
+        ``[0, 1]`` 区间的留白比例：纯色图或空图（没有任何内容）为 ``1.0``；
+        内容铺满整张图为 ``0.0``。
     """
-    top, bottom, left, right, height, width = _blank_margins(image)
-    total = height * width
-    if total == 0:
-        return 1.0
-    if top >= height:  # 没有任何边缘
-        return 1.0
-    content_area = (height - top - bottom) * (width - left - right)
-    return float(min(1.0, max(0.0, 1.0 - content_area / total)))
+    return _whitespace_from_occupancy(*_occupancy(image, dpi))
 
 
-def vertical_blank_fraction(image: np.ndarray[Any, Any]) -> float:
-    """计算截图上下两端空白行占图像高度的比例（用于估算真正有内容的高度）。
+def vertical_blank_fraction(image: np.ndarray[Any, Any], dpi: int = 96) -> float:
+    """计算截图中没有内容的行占图像高度的比例（用于估算真正有内容的高度）。
 
     Args:
-        image: BGR / BGRA / 灰度图像数组。
+        image: uint8（0–255）的 BGR / BGRA / 灰度图像数组。
+        dpi: 显示器 DPI；默认 96。
 
     Returns:
         ``[0, 1]`` 区间的比例；纯色图或空图像为 ``1.0``。
     """
-    top, bottom, _left, _right, height, _width = _blank_margins(image)
-    if height == 0 or top >= height:
-        return 1.0
-    return float((top + bottom) / height)
+    rows_frac, _cols_frac = _occupancy(image, dpi)
+    return 1.0 - rows_frac
 
 
-def _prepare_for_ssim(image: np.ndarray[Any, Any], size: int) -> np.ndarray[Any, Any]:
-    """灰度化 → 轻微模糊 → 缩放到 ``size × size`` → float64。
+def _prepare_pair_for_ssim(
+    a: np.ndarray[Any, Any], b: np.ndarray[Any, Any], size: int
+) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]] | None:
+    """把两张图裁成相同的左上角重叠区域，再按同一比例缩小并轻微模糊。
 
-    先模糊再缩小，是为了让文字这类高频细节被抹平，SSIM 只反映大块结构（侧栏、栏数、
-    卡片网格）是否变化；否则窗口每变窄一点、文字换行位置一变，相似度就会大幅波动。
+    - 只比较左上角重叠部分：探测时窗口左上角固定、只改宽高，同一页面在不同高度下，
+      上面那一截是完全一样的；若把两张图各自硬拉成正方形，长宽比一变，同样的内容也会
+      被拉伸得面目全非，SSIM 掉到 0.2 左右，误判为突变。
+    - 两张图用同一个缩放比例（长边 ≤ ``size``），保证像素一一对应。
+    - 先缩小再模糊：缩小后像素少得多，模糊几乎不花时间；模糊用来抹平文字这类细节，
+      让 SSIM 只反映大块结构（侧栏、栏数、卡片网格）。
+
+    Returns:
+        两张 float64 灰度图；重叠区域为空时返回 ``None``。
     """
-    gray = _to_gray_u8(image)
-    if gray.size == 0:
-        return np.zeros((size, size), dtype=np.float64)
-    if min(gray.shape) >= 3:
-        gray = cv2.GaussianBlur(gray, (3, 3), 0)
-    small = cv2.resize(gray, (size, size), interpolation=cv2.INTER_AREA)
-    return np.asarray(small, dtype=np.float64)
+    ga = _to_gray_u8(a)
+    gb = _to_gray_u8(b)
+    h = min(ga.shape[0], gb.shape[0])
+    w = min(ga.shape[1], gb.shape[1])
+    if h == 0 or w == 0:
+        return None
+    ga = ga[:h, :w]
+    gb = gb[:h, :w]
+    factor = min(1.0, size / max(h, w))
+    out_w = max(1, int(round(w * factor)))
+    out_h = max(1, int(round(h * factor)))
+    result: list[np.ndarray[Any, Any]] = []
+    for g in (ga, gb):
+        small = g if factor >= 1.0 else cv2.resize(g, (out_w, out_h), interpolation=cv2.INTER_AREA)
+        if min(small.shape) >= 3:
+            small = cv2.GaussianBlur(small, (3, 3), 0)
+        result.append(np.asarray(small, dtype=np.float64))
+    return result[0], result[1]
 
 
 def structural_similarity(
@@ -341,22 +389,25 @@ def structural_similarity(
 ) -> float:
     """计算两张图（尺寸可以不同）的结构相似度 SSIM。
 
-    两张图先各自缩到同样的 ``size × size`` 灰度图，再用 7×7 高斯窗口（σ=1.5）计算
-    局部 SSIM，最后取平均。没有依赖 scikit-image，用 OpenCV 的高斯滤波求局部均值 /
-    方差 / 协方差即可。
+    两张图先裁成左上角的公共区域，再按同一比例缩到长边 ≤ ``size`` 的灰度图
+    （见 ``_prepare_pair_for_ssim``），然后用 7×7 高斯窗口（σ=1.5）计算局部 SSIM 并取平均。
+    没有依赖 scikit-image，用 OpenCV 的高斯滤波求局部均值 / 方差 / 协方差即可。
 
     Args:
-        a: 第一张图（BGR / BGRA / 灰度）。
-        b: 第二张图（BGR / BGRA / 灰度），尺寸可与 ``a`` 不同。
-        size: 缩放后的边长（像素），必须 ≥ 1。
+        a: 第一张图（uint8 的 BGR / BGRA / 灰度）。
+        b: 第二张图，尺寸可与 ``a`` 不同。
+        size: 缩小后长边的上限（像素），必须 ≥ 1。
 
     Returns:
         ``[-1, 1]`` 区间的平均 SSIM：完全相同为 ``1.0``，越不相似越小。
+        两图没有重叠区域（有一张是空图）时无从比较，返回 ``1.0``，即“没有突变的证据”。
     """
     if size < 1:
         raise ValueError(f"size 必须 ≥ 1，实际为 {size}")
-    x = _prepare_for_ssim(a, size)
-    y = _prepare_for_ssim(b, size)
+    pair = _prepare_pair_for_ssim(a, b, size)
+    if pair is None:
+        return 1.0
+    x, y = pair
 
     def blur(m: np.ndarray[Any, Any]) -> np.ndarray[Any, Any]:
         # 局部加权平均：等价于 SSIM 论文里的高斯窗口
@@ -430,6 +481,22 @@ def _veto(breakdown: dict[str, float], key: str) -> tuple[float, dict[str, float
     return float("-inf"), breakdown
 
 
+def _element_change(cur: UiaSignals | None, prev: UiaSignals | None) -> float | None:
+    """计算前后两次 UIA 元素数的对称相对变化；数据不可信时返回 ``None``。
+
+    以下情况视为不可信：任一侧缺失；任一侧元素数为 0（多半是 UIA 读取失败得到的空树）；
+    任一侧 ``timed_out`` 为真（超时只遍历了部分控件树，元素数偏少且每次不同）。
+    ``timed_out`` 用 ``getattr`` 读取，兼容还没有该字段的旧版 ``UiaSignals``。
+    """
+    if cur is None or prev is None:
+        return None
+    if getattr(cur, "timed_out", False) or getattr(prev, "timed_out", False):
+        return None
+    if cur.element_count <= 0 or prev.element_count <= 0:
+        return None
+    return abs(cur.element_count - prev.element_count) / max(cur.element_count, prev.element_count)
+
+
 def score(inp: ScoreInput, weights: ScoreWeights | None = None) -> tuple[float, dict[str, float]]:
     """根据结构信号与视觉信号对单个候选尺寸打分。
 
@@ -439,8 +506,9 @@ def score(inp: ScoreInput, weights: ScoreWeights | None = None) -> tuple[float, 
     - ``veto_h_scrollbar``：UIA 检测到横向滚动条（非终端）。
     - ``veto_h_view``：``h_view_pct < h_view_min_pct``（非终端）。
     - ``veto_layout_mutation``：与上一候选相比布局突变（非终端，需要两张截图）：
-      有元素数时 SSIM < ``ssim_veto`` 且元素数相对变化 > ``element_change_veto``；
-      没有元素数时 SSIM < ``ssim_only_veto``。
+      有可信元素数时 SSIM < ``ssim_veto`` 且元素数相对变化 > ``element_change_veto``；
+      否则（任一侧 UIA 缺失、元素数为 0，或 ``timed_out`` 为真——超时时只遍历了部分控件树，
+      元素数不能比较）SSIM < ``ssim_only_veto``。
     - ``veto_terminal_columns``：终端估算列数 < ``terminal_min_cols``。
 
     终端窗口不做滚动条类否决（终端没有横向滚动，“装下”由列数规则代替），也不做 SSIM
@@ -456,8 +524,10 @@ def score(inp: ScoreInput, weights: ScoreWeights | None = None) -> tuple[float, 
     - UIA 报告纵向溢出（``v_view_pct < 100``）时，视口里塞满了内容，内容高度 ≈ 窗口高度。
       不直接用 ``v_view_pct`` 当奖励：两万像素长的网页上，窗口加高几百像素 ``v_view_pct``
       几乎不变，面积惩罚就会把窗口一路压到最矮。
-    - 否则（装得下或不知道），内容高度 ≈ 窗口高度 × (1 − 截图上下空白行比例)；
+    - 否则（装得下或不知道），内容高度 ≈ 窗口高度 × (1 − 截图中空白行比例)；
       窗口越高只会多出空白行，内容高度不变，于是面积惩罚让它不要无谓地变高。
+      空白行按“行占用率剖面”统计（见 ``whitespace_ratio``），标题栏、状态栏等窗口框架
+      只占几行，不会让整张图都被当成内容。
     - 既非溢出又没有截图时无法估计，记 0 并置 ``content_frac_unknown = 1``。
 
     **明细键**（``breakdown``）：
@@ -471,6 +541,14 @@ def score(inp: ScoreInput, weights: ScoreWeights | None = None) -> tuple[float, 
       ``content_frac_unknown``、``whitespace``、``whitespace_missing``，以及各项带符号的
       贡献值 ``score_content``、``score_whitespace``、``score_area``、``score_truncated``
       （它们相加即 ``total``）。
+
+    **已知限制**：
+
+    - 响应式网站变窄时，只要还没触发任何否决（横向滚动条、布局突变等），更窄总是更优
+      （面积更小、留白更少），会一直缩下去；兜底靠探测器的最小宽度，权重会根据手动测试调整。
+    - 是否“纵向溢出”完全取决于 ``wm.uia`` 选出的主滚动区域的 ``v_view_pct``；
+      若它选错了区域（例如选中了侧栏的滚动条），内容高度的估计也会跟着错。
+    - 截图包含标题栏、状态栏等窗口框架，它们会被算成少量“内容行”，留白比例因此略偏低。
 
     Args:
         inp: 包含候选矩形、UIA 信号、截图与上下文的 ``ScoreInput``。
@@ -522,10 +600,8 @@ def score(inp: ScoreInput, weights: ScoreWeights | None = None) -> tuple[float, 
         if inp.image is not None and inp.prev_image is not None:
             ssim = structural_similarity(inp.image, inp.prev_image, w.ssim_size)
             breakdown["ssim"] = ssim
-            element_change: float | None = None
-            if uia is not None and inp.prev_uia is not None and inp.prev_uia.element_count > 0:
-                prev_count = inp.prev_uia.element_count
-                element_change = abs(uia.element_count - prev_count) / prev_count
+            element_change = _element_change(uia, inp.prev_uia)
+            if element_change is not None:
                 breakdown["element_change"] = element_change
             if element_change is not None:
                 mutated = ssim < w.ssim_veto and element_change > w.element_change_veto
@@ -536,8 +612,10 @@ def score(inp: ScoreInput, weights: ScoreWeights | None = None) -> tuple[float, 
 
     # ---- 加减分 ----
     if inp.image is not None:
-        whitespace = whitespace_ratio(inp.image)
-        vertical_blank = vertical_blank_fraction(inp.image)
+        # 行 / 列剖面只算一次，留白和空白行比例都从它推出
+        rows_frac, cols_frac = _occupancy(inp.image, inp.dpi)
+        whitespace = _whitespace_from_occupancy(rows_frac, cols_frac)
+        vertical_blank = 1.0 - rows_frac
         breakdown["whitespace_missing"] = 0.0
     else:
         whitespace = 0.0

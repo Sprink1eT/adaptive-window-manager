@@ -34,12 +34,67 @@ def _blank(h: int, w: int, value: int = 255) -> np.ndarray[Any, Any]:
     return np.full((h, w, 3), value, dtype=np.uint8)
 
 
+def _draw_text(
+    img: np.ndarray[Any, Any],
+    top: int,
+    left: int,
+    bh: int,
+    bw: int,
+    *,
+    line_h: int = 10,
+    line_gap: int = 6,
+    value: int = 0,
+) -> None:
+    """在 ``img`` 的指定区域画“文字”：一行行 5px 宽的小黑块（字形），字间隔 3px。
+
+    纯色实心块只在轮廓处有边缘，不像真实内容；用一排排小字形模拟正文更接近截图。
+    """
+    y = top
+    while y < top + bh:
+        y_end = min(y + line_h, top + bh)
+        x = left
+        while x < left + bw:
+            img[y:y_end, x : min(x + 5, left + bw)] = value
+            x += 8
+        y += line_h + line_gap
+
+
 def _with_block(
-    h: int, w: int, top: int, left: int, bh: int, bw: int, value: int = 0
+    h: int, w: int, top: int, left: int, bh: int, bw: int, **kw: Any
 ) -> np.ndarray[Any, Any]:
-    """白底上画一个实心黑块。"""
+    """白底上一块“文字”区域。"""
     img = _blank(h, w)
-    img[top : top + bh, left : left + bw] = value
+    _draw_text(img, top, left, bh, bw, **kw)
+    return img
+
+
+def _window(h: int, w: int, content_h: int = 300) -> np.ndarray[Any, Any]:
+    """模拟一张真实的窗口截图：标题栏 + 正文 + 状态栏 + 1px 边框 + Win11 圆角。
+
+    正文高度固定为 ``content_h``，窗口加高时只会在正文和状态栏之间多出空白。
+    """
+    img = _blank(h, w)
+    # 标题栏（浅灰底）+ 左侧标题文字 + 右侧三个按钮
+    img[:32] = 235
+    _draw_text(img, 11, 12, 10, 200, value=40)
+    _draw_text(img, 11, w - 130, 10, 120, value=40)
+    # 正文
+    _draw_text(img, 60, 40, content_h, w - 80)
+    # 状态栏（深色底）+ 两端文字
+    img[h - 24 :] = 90
+    _draw_text(img, h - 17, 10, 10, 150, value=230)
+    _draw_text(img, h - 17, w - 160, 10, 150, value=230)
+    # 1px 窗口边框（贯穿全高的竖线）
+    img[:, 0] = 160
+    img[:, w - 1] = 160
+    # Win11 圆角：四角半径 8px 之外的像素被截成黑色
+    r = 8
+    yy, xx = np.indices((r, r))
+    outside = (yy - r + 0.5) ** 2 + (xx - r + 0.5) ** 2 > r * r
+    img[:r, :r][outside] = 0
+    img[:r, -r:][outside[:, ::-1]] = 0
+    img[-r:, :r][outside[::-1, :]] = 0
+    img[-r:, -r:][outside[::-1, ::-1]] = 0
     return img
 
 
@@ -94,14 +149,40 @@ def test_whitespace_corner_overlap_counted_once() -> None:
 
 
 def test_whitespace_content_flush_with_border_counts_as_content() -> None:
-    # 紧贴左边、占满整高的深色侧栏（40/200 宽）是内容，不是留白
-    img = _blank(100, 200)
-    img[:, :40] = 40
-    assert whitespace_ratio(img) == pytest.approx(0.8, abs=0.02)
-    # 占满整宽、贴着顶部的标题栏 + 下方空白：只有标题栏那一段是内容
-    img = _blank(100, 200)
-    img[:20, :] = 40
-    assert vertical_blank_fraction(img) == pytest.approx(0.8, abs=0.02)
+    # 紧贴左边、占满整高的侧栏（有图标 / 文字，40/200 宽）是内容
+    img = _with_block(100, 200, 0, 0, 100, 40)
+    assert whitespace_ratio(img) == pytest.approx(0.8, abs=0.03)
+
+
+def test_text_lines_with_gaps_count_as_content() -> None:
+    # 8 行文字，行高 12、行距 14px：中间的行距要算作内容，不算空白
+    img = _with_block(400, 300, 50, 20, 8 * 12 + 7 * 14, 260, line_h=12, line_gap=14)
+    assert vertical_blank_fraction(img) == pytest.approx(1 - 194 / 400, abs=0.02)
+    # 两段文字之间隔着 200px 的大空白：大空白算留白
+    img = _blank(400, 300)
+    _draw_text(img, 20, 20, 50, 260)
+    _draw_text(img, 270, 20, 50, 260)
+    assert vertical_blank_fraction(img) == pytest.approx(1 - 100 / 400, abs=0.03)
+
+
+def test_gap_fill_scales_with_dpi() -> None:
+    # 行距 30px：96 DPI 下（填 24px）算空白，192 DPI 下（填 48px）连成一片
+    img = _with_block(300, 200, 20, 20, 2 * 10 + 30, 160, line_gap=30)
+    assert vertical_blank_fraction(img, dpi=96) > vertical_blank_fraction(img, dpi=192) + 0.08
+
+
+def test_window_chrome_does_not_hide_whitespace() -> None:
+    # 标题栏、状态栏、边框、圆角都在最外圈，但正文下方的大片空白仍要被统计出来
+    img = _window(900, 800, content_h=300)
+    vb = vertical_blank_fraction(img)
+    # 内容行 ≈ 标题栏文字 + 正文 300 + 状态栏文字 + 圆角，约 360 行
+    assert 0.5 < vb < 0.65
+    # 正文几乎占满整宽，所以列占用率接近 100%，留白主要来自空白行
+    assert whitespace_ratio(img) >= vb
+    # 正文只占左半边时，右半边的空白列也计入留白
+    narrow = _blank(900, 800)
+    _draw_text(narrow, 60, 40, 300, 360)
+    assert whitespace_ratio(narrow) > vertical_blank_fraction(narrow) + 0.1
 
 
 def test_whitespace_blank_and_uniform_dark() -> None:
@@ -110,9 +191,8 @@ def test_whitespace_blank_and_uniform_dark() -> None:
 
 
 def test_whitespace_full_content() -> None:
-    # 棋盘格：每一行每一列都有边缘
-    yy, xx = np.indices((64, 64))
-    img = (((yy // 4 + xx // 4) % 2) * 255).astype(np.uint8)
+    # “文字”铺满整张图
+    img = _with_block(96, 96, 0, 0, 96, 96)
     assert whitespace_ratio(img) == pytest.approx(0.0, abs=0.05)
 
 
@@ -129,8 +209,12 @@ def test_whitespace_accepts_gray_bgra_and_float() -> None:
     bgra = np.dstack([bgr, np.full((100, 100), 255, np.uint8)])
     single = gray[:, :, None]
     as_float = bgr.astype(np.float32)
-    for img in (gray, bgra, single, as_float):
+    normalized = bgr.astype(np.float64) / 255.0  # [0, 1] 浮点图会被放大回 0–255
+    for img in (gray, bgra, single, as_float, normalized):
         assert whitespace_ratio(img) == pytest.approx(ref)
+    with_nan = normalized.copy()
+    with_nan[0, 0, :] = np.nan
+    assert 0.0 <= whitespace_ratio(with_nan) <= 1.0
 
 
 def test_whitespace_rejects_bad_shape() -> None:
@@ -172,10 +256,21 @@ def test_ssim_mismatched_sizes() -> None:
     assert s > ScoreWeights().ssim_veto
 
 
+def test_ssim_same_page_at_two_heights_and_widths() -> None:
+    w = ScoreWeights()
+    # 同一页面、两个高度：只比较上方重叠区域，应高度相似
+    assert structural_similarity(_window(600, 800), _window(900, 800)) > w.ssim_veto
+    # 同一页面、两个宽度（左侧不变，右侧按钮和正文宽度变了）
+    assert structural_similarity(_window(600, 800), _window(600, 700)) > w.ssim_veto
+    # 尺寸大于 size 时会缩小；小于 size 时不放大
+    big = _window(700, 1200)
+    assert structural_similarity(big, big, size=32) == pytest.approx(1.0, abs=1e-9)
+
+
 def test_ssim_tiny_empty_and_bad_size() -> None:
     assert structural_similarity(_blank(2, 2), _blank(2, 2)) == pytest.approx(1.0)
     empty = np.zeros((0, 0, 3), dtype=np.uint8)
-    assert structural_similarity(empty, empty) == pytest.approx(1.0)
+    assert structural_similarity(empty, _blank(10, 10)) == 1.0  # 没有重叠区域：不算突变
     with pytest.raises(ValueError):
         structural_similarity(_blank(4, 4), _blank(4, 4), size=0)
 
@@ -300,6 +395,47 @@ def test_veto_layout_mutation_ssim_only() -> None:
     assert "veto_layout_mutation" not in bd
 
 
+def _timed_out(sig: UiaSignals) -> UiaSignals:
+    # 任务 11 会给 UiaSignals 加 timed_out 字段；这里先用动态属性模拟
+    sig.timed_out = True  # type: ignore[attr-defined]
+    return sig
+
+
+@pytest.mark.parametrize("which", ["cur", "prev"])
+def test_timed_out_uia_ignores_element_counts(which: str) -> None:
+    # 元素数变化 50% 且 SSIM 介于两个阈值之间：可信元素数时会否决，超时则改用 SSIM-only 不否决
+    prev_img = _two_column(100, 160)
+    cur_img = prev_img.copy()
+    cur_img[:, 40:] = 255  # 卡片全没了：结构有变化，但没到“完全不像”
+    cur = _uia(elements=50)
+    prev = _uia(elements=100)
+    rect = Rect(0, 0, 1400, 1000)
+    total, bd = score(_inp(rect, uia=cur, prev_uia=prev, image=cur_img, prev_image=prev_img))
+    w = ScoreWeights()
+    assert w.ssim_only_veto <= bd["ssim"] < w.ssim_veto
+    assert bd["veto_layout_mutation"] == 1.0
+    if which == "cur":
+        cur = _timed_out(cur)
+    else:
+        prev = _timed_out(prev)
+    total, bd = score(_inp(rect, uia=cur, prev_uia=prev, image=cur_img, prev_image=prev_img))
+    assert math.isfinite(total)
+    assert "element_change" not in bd
+
+
+def test_element_change_is_symmetric() -> None:
+    img = _two_column(100, 160)
+    rect = Rect(0, 0, 1400, 1000)
+    _, bd_down = score(
+        _inp(rect, uia=_uia(elements=50), prev_uia=_uia(elements=100), image=img, prev_image=img)
+    )
+    _, bd_up = score(
+        _inp(rect, uia=_uia(elements=100), prev_uia=_uia(elements=50), image=img, prev_image=img)
+    )
+    assert bd_down["element_change"] == pytest.approx(0.5)
+    assert bd_up["element_change"] == pytest.approx(0.5)
+
+
 def test_prev_uia_with_zero_elements_falls_back_to_ssim_only() -> None:
     prev = _two_column(100, 160)
     total, bd = score(
@@ -370,6 +506,16 @@ def test_fitting_content_prefers_shorter_window() -> None:
     assert bd_tall["whitespace"] > bd_short["whitespace"]
 
 
+def test_real_window_taller_scores_lower_when_content_fits() -> None:
+    # 带标题栏 / 状态栏 / 圆角的“真实”截图：内容装得下时，更高的窗口只多出空白，应得分更低
+    uia = _uia(v_view=100.0)
+    short, bd_short = score(_inp(Rect(0, 0, 800, 500), uia=uia, image=_window(500, 800)))
+    tall, bd_tall = score(_inp(Rect(0, 0, 800, 1000), uia=uia, image=_window(1000, 800)))
+    assert short > tall
+    assert bd_short["content_frac"] == pytest.approx(bd_tall["content_frac"], abs=0.01)
+    assert bd_tall["vertical_blank"] > bd_short["vertical_blank"]
+
+
 def test_truncated_penalty_is_capped() -> None:
     rect = Rect(0, 0, 1000, 800)
     base, _ = score(_inp(rect, uia=_uia(truncated=0)))
@@ -395,7 +541,7 @@ def test_none_image_and_none_uia_paths() -> None:
     img = _with_block(100, 100, 5, 5, 45, 90)
     total, bd = score(_inp(Rect(0, 0, 1000, 1000), image=img))
     assert bd["content_frac_unknown"] == 0.0
-    assert bd["content_frac"] == pytest.approx(450 / 1440, abs=0.02)
+    assert bd["content_frac"] == pytest.approx(450 / 1440, abs=0.03)
 
     # 只有前一张截图（首个候选之后截图失败）：不算 SSIM
     _, bd = score(_inp(Rect(0, 0, 1000, 1000), prev_image=img))
