@@ -4,24 +4,22 @@
 打开配置库（阶段 1 置灰）、设置（阶段 1 置灰）与退出等入口。
 
 注意：点击托盘图标时 Windows 会先把焦点切换到任务栏（``Shell_TrayWnd``）或溢出面板，
-因此本模块在菜单弹出前通过轻量、零轮询的私有 Win32 Z-order 遍历辅助函数捕获最近一个
-可见非工具、非本进程、非任务栏/桌面的顶层目标窗口 ``hwnd``，不依赖未合并的 ``wm.winapi``。
+因此本模块在菜单弹出前通过 ``wm.winapi`` 的前台窗口查询与 Z-order 枚举回退机制
+捕获最近一个可见业务窗口的 ``hwnd``，零轮询且避免重复封装 Win32 API。
 """
 
 from __future__ import annotations
 
-import contextlib
-import ctypes
 import logging
-import os
 import sys
 from collections.abc import Callable
-from ctypes import wintypes
 from typing import Final
 
 from PySide6.QtCore import QObject, QRectF, Qt, Signal
 from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QMenu, QSystemTrayIcon
+
+from wm import winapi
 
 logger = logging.getLogger(__name__)
 
@@ -36,215 +34,30 @@ MENU_TEXT_LIBRARY: Final[str] = "打开配置库"
 MENU_TEXT_SETTINGS: Final[str] = "设置"
 MENU_TEXT_QUIT: Final[str] = "退出"
 
-# Win32 窗口样式与 DWM 常量（私有最小集合，不依赖 wm.winapi）
-_GWL_EXSTYLE: Final[int] = -20
-_WS_EX_TOOLWINDOW: Final[int] = 0x00000080
-_WS_EX_NOACTIVATE: Final[int] = 0x08000000
-_DWMWA_CLOAKED: Final[int] = 14
-
-# 需要跳过的系统外壳窗口类名（任务栏、托盘溢出面板、桌面、开始/搜索浮层等）
-_EXCLUDED_WINDOW_CLASSES: Final[frozenset[str]] = frozenset(
-    {
-        "Shell_TrayWnd",
-        "Shell_SecondaryTrayWnd",
-        "NotifyIconOverflowWindow",
-        "TopLevelWindowForOverflowXamlIsland",
-        "Progman",
-        "WorkerW",
-        "Windows.UI.Core.CoreWindow",
-        "Shell_InputSwitchTopLevelWindow",
-        "TaskListThumbnailWnd",
-        "Shell_Dim",
-    }
-)
-
 # 托盘图标多尺寸列表，保证在 100%/125%/150%/200% DPI 下均清晰锐利
 _ICON_SIZES: Final[tuple[int, ...]] = (16, 24, 32, 64)
 
 TargetWindowFinder = Callable[[], int | None]
 
-_WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-
-_user32_dll: ctypes.WinDLL | None = None
-_dwmapi_dll: ctypes.WinDLL | None = None
-_dwmapi_checked: bool = False
-
-
-def _get_user32() -> ctypes.WinDLL:
-    """惰性加载独立的 user32 实例并配置所需最小 API 签名。"""
-    global _user32_dll
-    if sys.platform != "win32":
-        raise RuntimeError("窗口句柄捕获仅支持 Windows 平台")
-    if _user32_dll is None:
-        dll = ctypes.WinDLL("user32", use_last_error=True)
-        dll.GetForegroundWindow.argtypes = []
-        dll.GetForegroundWindow.restype = wintypes.HWND
-        dll.IsWindowVisible.argtypes = [wintypes.HWND]
-        dll.IsWindowVisible.restype = wintypes.BOOL
-        dll.IsIconic.argtypes = [wintypes.HWND]
-        dll.IsIconic.restype = wintypes.BOOL
-        dll.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
-        dll.GetWindowLongW.restype = wintypes.LONG
-        dll.GetWindowThreadProcessId.argtypes = [
-            wintypes.HWND,
-            ctypes.POINTER(wintypes.DWORD),
-        ]
-        dll.GetWindowThreadProcessId.restype = wintypes.DWORD
-        dll.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
-        dll.GetClassNameW.restype = ctypes.c_int
-        dll.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
-        dll.GetWindowRect.restype = wintypes.BOOL
-        dll.EnumWindows.argtypes = [_WNDENUMPROC, wintypes.LPARAM]
-        dll.EnumWindows.restype = wintypes.BOOL
-        _user32_dll = dll
-    return _user32_dll
-
-
-def _get_dwmapi() -> ctypes.WinDLL | None:
-    """惰性加载 dwmapi 用于检测 DWM 隐匿（cloaked）的 UWP/后台虚拟桌面窗口。"""
-    global _dwmapi_dll, _dwmapi_checked
-    if sys.platform != "win32":
-        return None
-    if not _dwmapi_checked:
-        _dwmapi_checked = True
-        try:
-            dll = ctypes.WinDLL("dwmapi", use_last_error=True)
-            dll.DwmGetWindowAttribute.argtypes = [
-                wintypes.HWND,
-                wintypes.DWORD,
-                ctypes.c_void_p,
-                wintypes.DWORD,
-            ]
-            dll.DwmGetWindowAttribute.restype = ctypes.c_long
-            _dwmapi_dll = dll
-        except OSError:
-            _dwmapi_dll = None
-    return _dwmapi_dll
-
-
-def _is_window_cloaked(hwnd: int) -> bool:
-    """判断窗口是否处于 DWM cloaked 状态（例如后台挂起的 UWP 窗口）。"""
-    dwmapi = _get_dwmapi()
-    if dwmapi is None:
-        return False
-    cloaked = wintypes.DWORD(0)
-    hr = int(
-        dwmapi.DwmGetWindowAttribute(
-            hwnd,
-            _DWMWA_CLOAKED,
-            ctypes.byref(cloaked),
-            ctypes.sizeof(cloaked),
-        )
-    )
-    return hr == 0 and cloaked.value != 0
-
-
-def _is_eligible_target_window(
-    *,
-    hwnd: int,
-    class_name: str,
-    pid: int,
-    current_pid: int,
-    is_visible: bool,
-    is_iconic: bool,
-    is_cloaked: bool,
-    ex_style: int,
-    width: int,
-    height: int,
-) -> bool:
-    """纯函数判定某个顶层窗口是否可作为托盘“一键适配”的目标窗口。
-
-    过滤掉不可见窗口、最小化窗口、DWM 隐匿窗口、本进程窗口、工具窗口、
-    任务栏/桌面等系统外壳窗口以及零面积辅助窗口。
-    """
-    if hwnd <= 0:
-        return False
-    if not is_visible or is_iconic or is_cloaked:
-        return False
-    if pid <= 0 or pid == current_pid:
-        return False
-    if ex_style & (_WS_EX_TOOLWINDOW | _WS_EX_NOACTIVATE):
-        return False
-    if class_name in _EXCLUDED_WINDOW_CLASSES:
-        return False
-    return width > 0 and height > 0
-
-
-def _inspect_hwnd_eligible(user32: ctypes.WinDLL, hwnd: int, current_pid: int) -> bool:
-    """读取单个 hwnd 的 Win32 属性并判断是否符合目标窗口条件。"""
-    if hwnd <= 0:
-        return False
-    if not bool(user32.IsWindowVisible(hwnd)):
-        return False
-    if bool(user32.IsIconic(hwnd)):
-        return False
-
-    pid_val = wintypes.DWORD(0)
-    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid_val))
-    pid = int(pid_val.value)
-    if pid <= 0 or pid == current_pid:
-        return False
-
-    ex_style = int(user32.GetWindowLongW(hwnd, _GWL_EXSTYLE))
-    if ex_style & (_WS_EX_TOOLWINDOW | _WS_EX_NOACTIVATE):
-        return False
-
-    class_buf = ctypes.create_unicode_buffer(256)
-    class_len = int(user32.GetClassNameW(hwnd, class_buf, len(class_buf)))
-    class_name = class_buf.value if class_len > 0 else ""
-
-    rect = wintypes.RECT()
-    if not bool(user32.GetWindowRect(hwnd, ctypes.byref(rect))):
-        return False
-    width = int(rect.right - rect.left)
-    height = int(rect.bottom - rect.top)
-
-    is_cloaked = _is_window_cloaked(hwnd)
-    return _is_eligible_target_window(
-        hwnd=hwnd,
-        class_name=class_name,
-        pid=pid,
-        current_pid=current_pid,
-        is_visible=True,
-        is_iconic=False,
-        is_cloaked=is_cloaked,
-        ex_style=ex_style,
-        width=width,
-        height=height,
-    )
-
 
 def _capture_target_window_hwnd() -> int | None:
     """捕获托盘菜单弹出前最近一次活动的目标窗口句柄（零轮询）。
 
-    优先检查当前前台窗口；若焦点已被任务栏（``Shell_TrayWnd``）或托盘溢出面板抢走，
-    则按 Z-order 从上到下枚举顶层窗口，返回第一个满足条件的业务窗口 ``hwnd``。
+    优先调用 ``wm.winapi.get_foreground_window()``；若焦点已被任务栏、托盘溢出面板
+    或本进程抢走（返回 ``None``），则回退调用 ``wm.winapi.list_visible_windows()``，
+    返回 Z-order 最靠前的首个可见业务窗口句柄。
     """
     if sys.platform != "win32":
         return None
 
-    user32 = _get_user32()
-    current_pid = os.getpid()
+    fg = winapi.get_foreground_window()
+    if fg is not None:
+        return fg.hwnd
 
-    # 若前台窗口本身就是合法业务窗口（例如通过非任务栏触发），直接返回
-    fg_hwnd = int(user32.GetForegroundWindow() or 0)
-    if fg_hwnd > 0 and _inspect_hwnd_eligible(user32, fg_hwnd, current_pid):
-        return fg_hwnd
-
-    found: int | None = None
-
-    def _callback(hwnd_val: int, _lparam: int) -> bool:
-        nonlocal found
-        hwnd = int(hwnd_val or 0)
-        if _inspect_hwnd_eligible(user32, hwnd, current_pid):
-            found = hwnd
-            # 命中 Z-order 最靠前的目标窗口后立即停止枚举
-            return False
-        return True
-
-    callback = _WNDENUMPROC(_callback)
-    user32.EnumWindows(callback, 0)
-    return found
+    visible_windows = winapi.list_visible_windows()
+    if visible_windows:
+        return visible_windows[0].hwnd
+    return None
 
 
 def create_tray_icon(*, paused: bool = False) -> QIcon:
@@ -554,28 +367,18 @@ class TrayController(QObject):
         self.quit_requested.emit()
 
 
-def _enable_per_monitor_dpi_v2() -> None:
-    """自测入口专用：在创建 QApplication 前启用 Per-Monitor DPI V2。"""
-    if sys.platform != "win32":
-        return
-    with contextlib.suppress(AttributeError, OSError):
-        user32 = ctypes.WinDLL("user32", use_last_error=True)
-        user32.SetProcessDpiAwarenessContext.argtypes = [ctypes.c_void_p]
-        user32.SetProcessDpiAwarenessContext.restype = wintypes.BOOL
-        # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = (DPI_AWARENESS_CONTEXT)-4
-        user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
-
-
 def _describe_hwnd_for_selftest(hwnd: int) -> str:
-    """自测入口辅助：读取窗口类名和标题便于终端打印核对。"""
+    """自测入口辅助：通过 ``wm.winapi.get_window_info`` 读取窗口信息便于终端核对。"""
     if sys.platform != "win32" or hwnd <= 0:
         return f"hwnd={hwnd}"
-    user32 = ctypes.WinDLL("user32", use_last_error=True)
-    class_buf = ctypes.create_unicode_buffer(256)
-    title_buf = ctypes.create_unicode_buffer(256)
-    user32.GetClassNameW(hwnd, class_buf, len(class_buf))
-    user32.GetWindowTextW(hwnd, title_buf, len(title_buf))
-    return f"hwnd=0x{hwnd:X} class={class_buf.value!r} title={title_buf.value!r}"
+    try:
+        info = winapi.get_window_info(hwnd)
+    except (OSError, ValueError):
+        return f"hwnd=0x{hwnd:X}"
+    return (
+        f"hwnd=0x{info.hwnd:X} process={info.process_name!r} "
+        f"class={info.class_name!r} title={info.title!r}"
+    )
 
 
 def _run_self_test() -> int:
@@ -584,7 +387,7 @@ def _run_self_test() -> int:
 
     from wm.hotkey import DEFAULT_HOTKEYS, HotkeyManager
 
-    _enable_per_monitor_dpi_v2()
+    winapi.enable_dpi_awareness()
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
 
