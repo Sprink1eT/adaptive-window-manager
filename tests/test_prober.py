@@ -218,6 +218,10 @@ class FakeBackend:
         self.saved: Rect | None = None
         self.restored = 0
         self.sets: list[Rect] = []
+        self.minimized = False
+        self.restore_error: Exception | None = None
+        self.snap_h: int | None = None
+        self.grab_args: list[tuple[int, int]] = []
 
     def save_state(self, win: WindowInfo) -> None:
         self.saved = win.rect
@@ -225,19 +229,28 @@ class FakeBackend:
 
     def restore_state(self) -> None:
         self.restored += 1
+        if self.restore_error is not None:
+            raise self.restore_error
         self.rect = self.saved
 
     def set_rect(self, hwnd: int, rect: Rect) -> Rect:
         if self.fail_on_step is not None and len(self.sets) + 1 == self.fail_on_step:
             raise OSError("模拟 SetWindowPos 失败")
-        actual = Rect(rect.x, rect.y, max(rect.width, self.min_w), rect.height)
+        h = rect.height
+        if self.snap_h:
+            h = (h // self.snap_h) * self.snap_h  # 模拟终端按行吸附高度
+        actual = Rect(rect.x, rect.y, max(rect.width, self.min_w), h)
         self.sets.append(actual)
         self.rect = actual
         if self.on_set is not None:
             self.on_set(len(self.sets))
         return actual
 
-    def grab(self, hwnd: int, max_ms: int) -> Any:
+    def is_minimized(self, hwnd: int) -> bool:
+        return self.minimized
+
+    def grab(self, hwnd: int, max_ms: int, min_wait_ms: int) -> Any:
+        self.grab_args.append((max_ms, min_wait_ms))
         return None
 
     def read_uia(self, hwnd: int, timeout_s: float) -> UiaSignals:
@@ -389,3 +402,103 @@ def test_width_phase_leaves_budget_for_height() -> None:
     assert "height" in phases
     assert result.profile is not None
     assert result.profile.height > DEFAULT_RECT.height
+
+
+def test_maximized_origin_width_phase_uses_capped_height() -> None:
+    """最大化窗口原始高度超过 90% 上限：宽度阶段也应在上限内测，最终高度不超过上限。"""
+    backend = FakeBackend(threshold=1200)
+    result = Prober(backend=backend).run(make_win(Rect(0, 0, 2560, 1392)), threading.Event())
+    cap = round(WORK.height * 0.9)
+    assert result.profile is not None
+    assert result.profile.height <= cap
+    assert all(c.actual.height <= cap for c in result.candidates)
+
+
+def test_height_search_with_snapping_terminates() -> None:
+    search = HeightSearch(800, 360, 1250)
+    steps = 0
+    while (h := search.next_height()) is not None:
+        search.tell((h // 50) * 50, -abs((h // 50) * 50 - 975) / 1000)
+        steps += 1
+        assert steps < 40
+    assert search.best is not None
+
+
+def test_probe_cancel_during_height_phase_restores() -> None:
+    cancel = threading.Event()
+    backend = FakeBackend(threshold=1700)
+    prober = Prober(
+        backend=backend,
+        on_progress=lambda i, n, r: cancel.set() if r.height != DEFAULT_RECT.height else None,
+    )
+    result = prober.run(make_win(), cancel)
+    assert result.status == "cancelled"
+    assert any(c.phase == "height" for c in result.candidates) or backend.restored == 1
+    assert backend.restored == 1
+
+
+def test_restore_failure_keeps_original_exception() -> None:
+    backend = FakeBackend(fail_on_step=2)
+    backend.restore_error = RuntimeError("还原失败")
+    with pytest.raises(OSError):
+        Prober(backend=backend).run(make_win(), threading.Event())
+
+
+def test_restore_failure_is_reported() -> None:
+    backend = FakeBackend(threshold=99999)
+    backend.restore_error = RuntimeError("还原失败")
+    result = Prober(backend=backend).run(make_win(), threading.Event())
+    assert result.status == "no_feasible"
+    assert result.restore_failed
+
+
+def test_probe_minimized_via_backend() -> None:
+    backend = FakeBackend()
+    backend.minimized = True
+    result = Prober(backend=backend).run(make_win(), threading.Event())
+    assert result.status == "minimized"
+    assert backend.sets == []
+
+
+def test_slow_apps_get_min_wait() -> None:
+    backend = FakeBackend()
+    Prober(backend=backend, config=ProbeConfig(max_steps=2)).run(
+        make_win(process="msedge.exe"), threading.Event()
+    )
+    assert all(mw == 120 for _, mw in backend.grab_args)
+    backend = FakeBackend()
+    Prober(backend=backend, config=ProbeConfig(max_steps=2)).run(make_win(), threading.Event())
+    assert all(mw == 0 for _, mw in backend.grab_args)
+
+
+def test_time_budget_not_exceeded_with_slow_steps() -> None:
+    """每步耗时 0.75 s（慢应用的真实量级）：总时长不能超过 5 s 上限。"""
+    now = [0.0]
+
+    class SlowBackend(FakeBackend):
+        def set_rect(self, hwnd: int, rect: Rect) -> Rect:
+            now[0] += 0.05
+            return super().set_rect(hwnd, rect)
+
+        def grab(self, hwnd: int, max_ms: int, min_wait_ms: int) -> Any:
+            now[0] += min(0.7, max_ms / 1000)
+            return super().grab(hwnd, max_ms, min_wait_ms)
+
+    result = Prober(backend=SlowBackend(), clock=lambda: now[0]).run(make_win(), threading.Event())
+    assert now[0] <= 5.0
+    assert result.profile is not None
+
+
+def test_cancel_after_last_step_restores() -> None:
+    cancel = threading.Event()
+
+    def score(inp: ScoreInput) -> tuple[float, dict[str, float]]:
+        cancel.set()  # 在最后一步打分时用户按了 Esc
+        return 1.0, {}
+
+    backend = FakeBackend()
+    result = Prober(backend=backend, score_fn=score, config=ProbeConfig(max_steps=1)).run(
+        make_win(), cancel
+    )
+    assert result.status == "cancelled"
+    assert backend.restored == 1

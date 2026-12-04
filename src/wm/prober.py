@@ -67,7 +67,9 @@ class ProbeConfig:
     """探测参数。默认值对应计划书：粗扫 10%、细化到 16 px、高度上限 90%、24 步、5 秒。
 
     Attributes:
-        coarse_step: 粗扫时每一步缩放的比例（0.10 表示每次缩 10%）。
+        coarse_step: 粗扫时每一步缩放的比例（0.20 表示每次缩 20%）。计划书写的是 10%，
+            但实测每步要 0.4–1 秒（等重绘 + 读 UIA），10% 粗扫在 5 秒内走不完；
+            20% 粗扫再二分，总步数更少，而二分仍能细化到 ``tolerance_px``。
         tolerance_px: 二分 / 细化停止的间隔阈值，单位：物理像素。
         height_max_frac: 高度上限占工作区高度的比例。
         max_steps: 总共最多试多少个候选尺寸（含起始尺寸）。
@@ -79,12 +81,16 @@ class ProbeConfig:
         slow_processes: 被视为重绘较慢的进程名（小写）。
         uia_timeout_s: 每一步读取 UIA 信号的超时，单位：秒。比默认 0.5 s 短，
             因为 24 步 × 0.5 s 就超出 5 s 的总预算了。
+        min_step_s: 一步的最低预计耗时。开始新一步前会按“已完成步骤的平均耗时”（不低于
+            这个值）估算，剩余时间不够就不再开始，避免最后一步把总时长拖过上限。
+        slow_min_wait_ms: “慢应用”改尺寸后至少等多久才允许判定画面稳定（给网页 / Electron
+            重新排版留时间），单位：毫秒。
         width_budget_frac: 宽度阶段最多占用的步数 / 时长比例。每步实际要 0.3–0.8 s
             （等重绘 + 读 UIA），宽度粗扫 + 二分很容易把 5 秒用光，导致高度阶段一步都
             跑不了；给宽度设个上限，保证高度也能被优化。
     """
 
-    coarse_step: float = 0.10
+    coarse_step: float = 0.20
     tolerance_px: int = 16
     height_max_frac: float = 0.90
     max_steps: int = 24
@@ -95,6 +101,8 @@ class ProbeConfig:
     slow_stable_max_ms: int = 700
     slow_processes: frozenset[str] = _DEFAULT_SLOW_PROCESSES
     uia_timeout_s: float = 0.3
+    min_step_s: float = 0.25
+    slow_min_wait_ms: int = 120
     width_budget_frac: float = 0.6
 
     def __post_init__(self) -> None:
@@ -335,6 +343,9 @@ class HeightSearch:
         self._tol = max(1, tolerance)
         self._start = _clamp(start, lower, upper)
         self.scores: dict[int, float] = {}
+        # 请求过的高度：应用可能把高度“吸附”到固定间隔（终端按行、Qt 最小尺寸），
+        # 读回的实际高度和请求不同；记住请求过的值，避免反复请求同一个中点死循环
+        self._tried: set[int] = set()
         self._phase = "baseline"
         self._cursor = self._start
         self._up_improved = False
@@ -342,6 +353,7 @@ class HeightSearch:
         if start_score is not None:
             # 起始高度已在宽度阶段测过，直接复用，省一步
             self.scores[self._start] = start_score
+            self._tried.add(self._start)
             self._phase = "up"
 
     @property
@@ -363,6 +375,8 @@ class HeightSearch:
         self._pending = nxt
         if nxt is None:
             self._phase = "done"
+        else:
+            self._tried.add(nxt)
         return nxt
 
     def _propose(self) -> int | None:
@@ -372,13 +386,13 @@ class HeightSearch:
                 return self._start
             if self._phase == "up":
                 nxt = min(self._upper, round(self._cursor * (1.0 + self._step)))
-                if nxt > self._cursor and nxt not in self.scores:
+                if nxt > self._cursor and nxt not in self.scores and nxt not in self._tried:
                     return nxt
                 self._enter_down_or_refine()
                 continue
             if self._phase == "down":
                 nxt = max(self._lower, round(self._cursor * (1.0 - self._step)))
-                if nxt < self._cursor and nxt not in self.scores:
+                if nxt < self._cursor and nxt not in self.scores and nxt not in self._tried:
                     return nxt
                 self._phase = "refine"
                 continue
@@ -411,7 +425,7 @@ class HeightSearch:
                 gaps.append((right - h_best, (h_best + right) // 2))
         # 先细化更大的那一侧间隔
         for _gap, mid in sorted(gaps, reverse=True):
-            if mid not in self.scores:
+            if mid not in self.scores and mid not in self._tried:
                 return mid
         return None
 
@@ -457,12 +471,16 @@ class ProbeBackend(Protocol):
     def restore_state(self) -> None:
         """把窗口还原到 ``save_state`` 时的状态。"""
 
+    def is_minimized(self, hwnd: int) -> bool:
+        """窗口当前是否最小化（最小化窗口的矩形是 -32000 处的小图标，不能探测）。"""
+        ...
+
     def set_rect(self, hwnd: int, rect: Rect) -> Rect:
         """把窗口调整到 ``rect``，返回读回的实际可见边框。"""
         ...
 
-    def grab(self, hwnd: int, max_ms: int) -> np.ndarray[Any, Any] | None:
-        """等待重绘稳定后截图；失败返回 ``None``（打分自动降级）。"""
+    def grab(self, hwnd: int, max_ms: int, min_wait_ms: int) -> np.ndarray[Any, Any] | None:
+        """等待重绘稳定后截图（至少等 ``min_wait_ms``）；失败返回 ``None``（打分自动降级）。"""
         ...
 
     def read_uia(self, hwnd: int, timeout_s: float) -> UiaSignals | None:
@@ -474,6 +492,7 @@ class WindowsProbeBackend:
     """基于 ``wm.winapi`` / ``wm.capture`` / ``wm.uia`` 的真实后端（仅 Windows）。"""
 
     def __init__(self) -> None:
+        # 一个后端实例同一时间只服务一次探测（Prober 不可重入，见 Prober 文档）
         self._undo: UndoStack | None = None
 
     def save_state(self, win: WindowInfo) -> None:
@@ -488,17 +507,22 @@ class WindowsProbeBackend:
             self._undo.pop_and_restore()
             self._undo = None
 
+    def is_minimized(self, hwnd: int) -> bool:
+        from wm import winapi
+
+        return winapi.is_window_minimized(hwnd)
+
     def set_rect(self, hwnd: int, rect: Rect) -> Rect:
         from wm import winapi
 
         winapi.set_window_rect(hwnd, rect)
         return winapi.get_window_info(hwnd).rect
 
-    def grab(self, hwnd: int, max_ms: int) -> np.ndarray[Any, Any] | None:
+    def grab(self, hwnd: int, max_ms: int, min_wait_ms: int) -> np.ndarray[Any, Any] | None:
         from wm import capture
 
         try:
-            return capture.wait_for_stable(hwnd, max_ms=max_ms)
+            return capture.wait_for_stable(hwnd, max_ms=max_ms, min_wait_ms=min_wait_ms)
         except Exception as exc:  # 截图失败不致命：scorer 会只用结构信号
             logger.warning("探测截图失败 (hwnd=0x%X): %s", hwnd, exc)
             return None
@@ -537,6 +561,7 @@ class ProbeResult:
         status: ``"ok"`` / ``"cancelled"`` / ``"no_feasible"`` / ``"minimized"``。
         elapsed_s: 总耗时，单位：秒。
         budget_hit: 是否因为步数或时长上限提前结束。
+        restore_failed: 取消 / 失败后尝试还原窗口时出错（窗口可能停在某个候选尺寸）。
     """
 
     profile: Profile | None
@@ -546,6 +571,7 @@ class ProbeResult:
     status: str = "ok"
     elapsed_s: float = 0.0
     budget_hit: bool = False
+    restore_failed: bool = False
 
 
 class _ProbeCancelled(Exception):
@@ -558,6 +584,10 @@ class Prober:
     必须在工作线程中调用 ``probe`` / ``run``。无论被取消还是中途报错，都会在
     ``finally`` 里把窗口还原到探测前状态（AGENTS.md 规则 7）；只有成功时才把窗口
     留在最优尺寸。
+
+    注意：探测成功后内部记录的原始状态会被丢弃。想让用户之后还能“撤销到探测前”，
+    调用方需要在探测前自己把窗口压入全局 ``UndoStack``。同一个 ``Prober`` 不可重入，
+    不要在两个线程里同时调用 ``run``。
     """
 
     def __init__(
@@ -603,15 +633,23 @@ class Prober:
         started = self._clock()
         result = ProbeResult(profile=None, original_rect=win.rect, best_rect=None)
         cfg = self._config
-        if win.rect.width <= 0 or win.rect.height <= 0:
+        if win.rect.width <= 0 or win.rect.height <= 0 or self._backend.is_minimized(win.hwnd):
             result.status = "minimized"
             return result
 
         min_w, max_w, min_h, max_h = size_bounds(win, cfg)
         slow = win.process_name.strip().lower() in cfg.slow_processes
-        stable_ms = cfg.slow_stable_max_ms if slow else cfg.stable_max_ms
+        state = _RunState(
+            win=win,
+            origin=win.rect,
+            started=started,
+            stable_ms=cfg.slow_stable_max_ms if slow else cfg.stable_max_ms,
+            min_wait_ms=cfg.slow_min_wait_ms if slow else 0,
+            # 最大化窗口的原始高度可能超过 90% 上限：宽度阶段直接在上限内的高度上测，
+            # 否则这些“超高”候选的内容分会压过高度阶段的所有候选，高度阶段白做
+            base_height=_clamp(win.rect.height, min_h, max_h),
+        )
         work = win.monitor.work_area
-        state = _RunState(win=win, origin=win.rect, started=started, stable_ms=stable_ms)
 
         self._backend.save_state(win)
         success = False
@@ -633,6 +671,9 @@ class Prober:
                 result.status = "no_feasible"
                 return result
 
+            if cancel.is_set():
+                result.status = "cancelled"
+                return result
             final = place_rect(state.origin, best.actual.width, best.actual.height, work)
             if state.last_actual != best.actual:
                 final = self._backend.set_rect(win.hwnd, final)
@@ -648,6 +689,7 @@ class Prober:
                 try:
                     self._backend.restore_state()
                 except Exception:
+                    result.restore_failed = True
                     logger.exception("探测结束后还原窗口失败 (hwnd=0x%X)", win.hwnd)
             logger.info(
                 "探测结束: status=%s, 步数=%d, 耗时 %.2f s, 最优=%s",
@@ -666,7 +708,7 @@ class Prober:
         cancel: threading.Event,
     ) -> int | None:
         cfg = self._config
-        height = state.origin.height
+        height = state.base_height
         search = WidthSearch(
             state.origin.width, min_w, max_w, step=cfg.coarse_step, tolerance=cfg.tolerance_px
         )
@@ -694,7 +736,7 @@ class Prober:
     ) -> None:
         cfg = self._config
         # 宽度阶段在原始高度上测过这个宽度时，直接复用它的分数
-        start_h = _clamp(state.origin.height, min_h, max_h)
+        start_h = state.base_height
         known = [
             c.score
             for c in result.candidates
@@ -726,7 +768,10 @@ class Prober:
         if cancel.is_set():
             raise _ProbeCancelled("cancel")
         elapsed = self._clock() - state.started
-        if len(result.candidates) >= cfg.max_steps or elapsed >= cfg.max_duration_s:
+        # 预计这一步要花多久：取已完成步骤的平均耗时（至少 min_step_s），做不完就别开始
+        done_ms = [c.elapsed_ms for c in result.candidates]
+        est_step_s = max(cfg.min_step_s, sum(done_ms) / len(done_ms) / 1000.0 if done_ms else 0.0)
+        if len(result.candidates) >= cfg.max_steps or elapsed + est_step_s > cfg.max_duration_s:
             raise _ProbeCancelled("budget")
 
         win = state.win
@@ -742,9 +787,12 @@ class Prober:
         actual = self._backend.set_rect(win.hwnd, requested)
         state.last_actual = actual
         # 等待时间不超过剩余预算，避免最后一步把 5 秒上限拖穿
-        remaining_ms = int((cfg.max_duration_s - (t0 - state.started)) * 1000)
-        image = self._backend.grab(win.hwnd, max(50, min(state.stable_ms, remaining_ms)))
-        signals = self._backend.read_uia(win.hwnd, cfg.uia_timeout_s)
+        # 截图等待与 UIA 都受剩余时间约束；UIA 至少留 0.1 s，否则基本读不到东西
+        remaining_s = cfg.max_duration_s - (t0 - state.started)
+        uia_s = max(0.1, min(cfg.uia_timeout_s, remaining_s / 2))
+        grab_ms = int(max(50.0, min(state.stable_ms, (remaining_s - uia_s) * 1000)))
+        image = self._backend.grab(win.hwnd, grab_ms, min(state.min_wait_ms, grab_ms))
+        signals = self._backend.read_uia(win.hwnd, uia_s)
         if cancel.is_set():
             raise _ProbeCancelled("cancel")
 
@@ -835,6 +883,8 @@ class _RunState:
     origin: Rect
     started: float
     stable_ms: int
+    min_wait_ms: int
+    base_height: int
     best: ProbeCandidate | None = None
     last_actual: Rect | None = None
     ref_image: Any = None
@@ -897,6 +947,9 @@ def _cli_main(argv: list[str] | None = None) -> int:
     if args.max_seconds is not None:
         overrides["max_duration_s"] = args.max_seconds
     prober = Prober(config=ProbeConfig(**overrides))
+    # 自己再记一份探测前状态，--restore 时连同最大化状态一起还原
+    undo = winapi.UndoStack(max_steps=1)
+    undo.push([win])
 
     print(
         f"目标: {win.process_name} | {win.class_name} | {win.title[:40]!r} | "
@@ -942,12 +995,12 @@ def _cli_main(argv: list[str] | None = None) -> int:
         print(f"最优: {r.width}x{r.height}（面积{'减少' if pct >= 0 else '增加'} {abs(pct):.0f}%）")
         o = result.original_rect
         if args.restore:
-            winapi.set_window_rect(win.hwnd, o)
-            print("已还原到原尺寸")
+            undo.pop_and_restore()
+            print("已还原到探测前状态")
         else:
             print(
                 f"想还原可以运行: uv run python -m wm.winapi --set 0x{win.hwnd:X} "
-                f"{o.width}x{o.height}"
+                f"{o.width}x{o.height}（原来是最大化的话手动最大化即可）"
             )
     return 0
 
