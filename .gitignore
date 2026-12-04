@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# 打包产物
+build/
+dist/
+*.spec
+
+# 本地数据与调试
+*.db
+*.sqlite
+debug/
+screenshots/
+*.png
+!docs/**/*.png
+
+# 密钥与本地配置
+.env
+config.local.toml
+
+# 编辑器
+.vscode/
+.idea/
