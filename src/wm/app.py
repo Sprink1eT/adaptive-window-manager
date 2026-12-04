@@ -50,6 +50,7 @@ ERROR_ALREADY_EXISTS: Final[int] = 183
 MSG_NO_PROFILE: Final[str] = "还没有记录，先按 Ctrl+Alt+S 保存"
 MSG_REPROBE_PLACEHOLDER: Final[str] = "自动探测将在阶段 2 启用，当前请先按 Ctrl+Alt+S 保存"
 MSG_NO_TARGET_WINDOW: Final[str] = "未找到可操作的目标窗口"
+MSG_RESTORE_BEFORE_SAVE: Final[str] = "请先还原窗口再保存"
 MSG_UNDO_EMPTY: Final[str] = "没有可撤销的记录"
 MSG_UNDO_DONE: Final[str] = "已撤销上一步窗口调整"
 
@@ -362,7 +363,7 @@ class AppController:
         """响应托盘“一键适配当前窗口”菜单项。
 
         Args:
-            hwnd: 菜单弹出前由托盘捕获的目标窗口句柄；为 0 时回退读取当前前台窗口。
+            hwnd: 菜单弹出前由托盘捕获的目标窗口句柄；为 0 或句柄已失效时回退读取当前前台窗口。
         """
         started_at = time.perf_counter()
         win: WindowInfo | None = None
@@ -370,10 +371,10 @@ class AppController:
             try:
                 win = winapi.get_window_info(hwnd)
             except (OSError, ValueError) as exc:
-                logger.warning("按句柄 0x%X 读取窗口信息失败: %s", hwnd, exc)
-                self._tray.show_message(APP_NAME, MSG_NO_TARGET_WINDOW)
-                return False
-        else:
+                logger.warning("按句柄 0x%X 读取窗口信息失败，回退读取当前前台窗口: %s", hwnd, exc)
+                win = None
+
+        if win is None:
             win = winapi.get_foreground_window()
 
         if win is None:
@@ -459,6 +460,16 @@ class AppController:
         if win is None:
             logger.info("记住尺寸取消：未获取到有效前台窗口")
             self._tray.show_message(APP_NAME, MSG_NO_TARGET_WINDOW)
+            return False
+
+        # 最大化或最小化状态的窗口尺寸不能代表用户期望的普通态偏好尺寸，先提示用户还原
+        if winapi.is_window_maximized(win.hwnd) or winapi.is_window_minimized(win.hwnd):
+            logger.info(
+                "记住尺寸取消：窗口处于最大化或最小化状态 (hwnd=0x%X, process=%s)",
+                win.hwnd,
+                win.process_name,
+            )
+            self._tray.show_message(APP_NAME, MSG_RESTORE_BEFORE_SAVE)
             return False
 
         if win.rect.width <= 0 or win.rect.height <= 0:

@@ -18,7 +18,9 @@ from wm.app import (
     APP_NAME,
     ERROR_ALREADY_EXISTS,
     MSG_NO_PROFILE,
+    MSG_NO_TARGET_WINDOW,
     MSG_REPROBE_PLACEHOLDER,
+    MSG_RESTORE_BEFORE_SAVE,
     MSG_UNDO_DONE,
     MSG_UNDO_EMPTY,
     AppController,
@@ -333,6 +335,8 @@ def test_save_foreground_writes_manual_profile_and_shows_bubble(
         rect=Rect(200, 150, 1280, 860),
     )
     monkeypatch.setattr(winapi, "get_foreground_window", lambda: wechat)
+    monkeypatch.setattr(winapi, "is_window_maximized", lambda _hwnd: False)
+    monkeypatch.setattr(winapi, "is_window_minimized", lambda _hwnd: False)
 
     assert controller.save_foreground() is True
 
@@ -356,6 +360,98 @@ def test_save_foreground_writes_manual_profile_and_shows_bubble(
     monkeypatch.setattr(winapi, "get_foreground_window", lambda: custom_app)
     assert controller.save_foreground() is True
     assert messages[-1] == (APP_NAME, "已记住 customtool 960×720")
+    controller.shutdown()
+
+
+def test_save_foreground_rejects_maximized_window(
+    qapp: QApplication,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """目标窗口最大化时按 Ctrl+Alt+S 仅提示“请先还原窗口再保存”，不写入 store。"""
+    controller, store, _undo, _tray, _hotkeys, messages, _quit = _build_controller(qapp)
+    edge = _make_win(
+        hwnd=0x2311,
+        process_name="msedge.exe",
+        class_name="Chrome_WidgetWin_1",
+        title="Edge",
+        rect=Rect(0, 0, 2560, 1392),
+    )
+    monkeypatch.setattr(winapi, "get_foreground_window", lambda: edge)
+    monkeypatch.setattr(winapi, "is_window_maximized", lambda hwnd: hwnd == 0x2311)
+    monkeypatch.setattr(winapi, "is_window_minimized", lambda _hwnd: False)
+
+    assert controller.save_foreground() is False
+    assert store.get(make_key(edge)) is None
+    assert messages == [(APP_NAME, MSG_RESTORE_BEFORE_SAVE)]
+    controller.shutdown()
+
+
+def test_save_foreground_rejects_minimized_window_before_size_check(
+    qapp: QApplication,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """目标窗口最小化时按 Ctrl+Alt+S 先于尺寸校验提示“请先还原窗口再保存”，不写入 store。"""
+    controller, store, _undo, _tray, _hotkeys, messages, _quit = _build_controller(qapp)
+    minimized = _make_win(
+        hwnd=0x2312,
+        process_name="msedge.exe",
+        class_name="Chrome_WidgetWin_1",
+        title="Edge",
+        # 故意给非正宽高，验证最小化检查在尺寸 <= 0 校验之前执行
+        rect=Rect(-32000, -32000, 0, 0),
+    )
+    monkeypatch.setattr(winapi, "get_foreground_window", lambda: minimized)
+    monkeypatch.setattr(winapi, "is_window_maximized", lambda _hwnd: False)
+    monkeypatch.setattr(winapi, "is_window_minimized", lambda hwnd: hwnd == 0x2312)
+
+    assert controller.save_foreground() is False
+    assert store.get(make_key(minimized)) is None
+    assert messages == [(APP_NAME, MSG_RESTORE_BEFORE_SAVE)]
+    controller.shutdown()
+
+
+@pytest.mark.parametrize(
+    "exc_factory",
+    [
+        lambda: ValueError("无效的窗口句柄"),
+        lambda: OSError("窗口读取失败"),
+    ],
+    ids=["ValueError", "OSError"],
+)
+def test_fit_window_by_hwnd_falls_back_to_foreground_on_stale_handle(
+    qapp: QApplication,
+    monkeypatch: pytest.MonkeyPatch,
+    exc_factory: Any,
+) -> None:
+    """托盘锁存句柄失效（抛 ValueError / OSError）时回退当前前台窗口并成功适配、不报错。"""
+    controller, store, undo_stack, _tray, _hotkeys, messages, _quit = _build_controller(qapp)
+    fg_win = _make_win(
+        hwnd=0x2320,
+        process_name="msedge.exe",
+        class_name="Chrome_WidgetWin_1",
+        title="Edge",
+        rect=Rect(100, 100, 1600, 1000),
+    )
+    store.put(_make_profile(fg_win, width=1200, height=820))
+
+    resized: list[tuple[int, Rect]] = []
+
+    def _raise_stale(_hwnd: int) -> WindowInfo:
+        raise exc_factory()
+
+    monkeypatch.setattr(winapi, "get_window_info", _raise_stale)
+    monkeypatch.setattr(winapi, "get_foreground_window", lambda: fg_win)
+    monkeypatch.setattr(undo_stack, "push", lambda _wins: None)
+    monkeypatch.setattr(winapi, "set_window_rect", lambda hwnd, r: resized.append((hwnd, r)))
+
+    assert controller.fit_window_by_hwnd(0xDEAD) is True
+    assert resized == [(0x2320, Rect(100, 100, 1200, 820))]
+    assert messages == []
+
+    # 回退读取当前前台窗口仍返回 None 时，才提示 MSG_NO_TARGET_WINDOW 并返回 False
+    monkeypatch.setattr(winapi, "get_foreground_window", lambda: None)
+    assert controller.fit_window_by_hwnd(0xDEAD) is False
+    assert messages == [(APP_NAME, MSG_NO_TARGET_WINDOW)]
     controller.shutdown()
 
 

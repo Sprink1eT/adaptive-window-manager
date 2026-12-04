@@ -44,8 +44,9 @@ def _capture_target_window_hwnd() -> int | None:
     """捕获托盘菜单弹出前最近一次活动的目标窗口句柄（零轮询）。
 
     优先调用 ``wm.winapi.get_foreground_window()``；若焦点已被任务栏、托盘溢出面板
-    或本进程抢走（返回 ``None``），则回退调用 ``wm.winapi.list_visible_windows()``，
-    返回 Z-order 最靠前的首个可见业务窗口句柄。
+    或本进程抢走（返回 ``None``），则回退遍历 ``wm.winapi.list_visible_windows()``，
+    依次跳过最小化、置顶（``WS_EX_TOPMOST``）与不可激活浮层（``WS_EX_NOACTIVATE``）窗口，
+    返回 Z-order 最靠前的首个合格业务窗口句柄。
     """
     if sys.platform != "win32":
         return None
@@ -54,9 +55,14 @@ def _capture_target_window_hwnd() -> int | None:
     if fg is not None:
         return fg.hwnd
 
-    visible_windows = winapi.list_visible_windows()
-    if visible_windows:
-        return visible_windows[0].hwnd
+    for win in winapi.list_visible_windows():
+        if (
+            winapi.is_window_minimized(win.hwnd)
+            or winapi.is_window_topmost(win.hwnd)
+            or winapi.is_window_noactivate(win.hwnd)
+        ):
+            continue
+        return win.hwnd
     return None
 
 
