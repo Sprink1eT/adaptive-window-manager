@@ -348,12 +348,12 @@ def test_probe_minimized_window_is_skipped() -> None:
 
 
 def test_probe_terminal_column_rule_with_real_scorer() -> None:
-    """终端：没有横向滚动条信号，靠 120 列规则收敛到约 120 × 9.4 + 40 px。"""
+    """终端：没有横向滚动条信号，靠 120 列规则收敛到约 120 × 10 + 40 px。"""
     backend = FakeBackend(threshold=0)
     win = make_win(process="WindowsTerminal.exe", cls="CASCADIA_HOSTING_WINDOW_CLASS")
     result = Prober(backend=backend).run(win, threading.Event())
     assert result.profile is not None
-    assert 1168 <= result.profile.width < 1168 + 16
+    assert 1240 <= result.profile.width < 1240 + 16
 
 
 def test_probe_uses_injected_score_fn_and_passes_context() -> None:
