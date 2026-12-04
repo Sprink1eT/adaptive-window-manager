@@ -79,8 +79,9 @@ class ProbeConfig:
         slow_processes: 被视为重绘较慢的进程名（小写）。
         uia_timeout_s: 每一步读取 UIA 信号的超时，单位：秒。比默认 0.5 s 短，
             因为 24 步 × 0.5 s 就超出 5 s 的总预算了。
-        size_mismatch_px: 读回尺寸与请求尺寸相差超过多少像素，就认为应用自己限制了尺寸
-            （例如到了最小宽度），单位：物理像素。
+        width_budget_frac: 宽度阶段最多占用的步数 / 时长比例。每步实际要 0.3–0.8 s
+            （等重绘 + 读 UIA），宽度粗扫 + 二分很容易把 5 秒用光，导致高度阶段一步都
+            跑不了；给宽度设个上限，保证高度也能被优化。
     """
 
     coarse_step: float = 0.10
@@ -94,7 +95,7 @@ class ProbeConfig:
     slow_stable_max_ms: int = 700
     slow_processes: frozenset[str] = _DEFAULT_SLOW_PROCESSES
     uia_timeout_s: float = 0.3
-    size_mismatch_px: int = 8
+    width_budget_frac: float = 0.6
 
     def __post_init__(self) -> None:
         if not 0.0 < self.coarse_step < 1.0:
@@ -107,6 +108,8 @@ class ProbeConfig:
             raise ValueError(f"max_steps 必须 >= 1，收到 {self.max_steps}")
         if self.max_duration_s <= 0:
             raise ValueError(f"max_duration_s 必须 > 0，收到 {self.max_duration_s}")
+        if not 0.0 < self.width_budget_frac <= 1.0:
+            raise ValueError(f"width_budget_frac 必须在 (0, 1] 之间，收到 {self.width_budget_frac}")
 
 
 # ---------------------------------------------------------------------------
@@ -667,7 +670,15 @@ class Prober:
         search = WidthSearch(
             state.origin.width, min_w, max_w, step=cfg.coarse_step, tolerance=cfg.tolerance_px
         )
+        max_steps = max(1, int(cfg.max_steps * cfg.width_budget_frac))
+        max_s = cfg.max_duration_s * cfg.width_budget_frac
         while (w := search.next_width()) is not None:
+            if search.result is not None and (
+                len(result.candidates) >= max_steps or self._clock() - state.started >= max_s
+            ):
+                # 宽度预算用完：停止细化，用已知最窄的可行宽度，把剩余预算留给高度
+                logger.info("宽度阶段达到预算上限，停止细化 (hwnd=0x%X)", state.win.hwnd)
+                break
             cand = self._evaluate(state, result, "width", w, height, cancel)
             search.tell(cand.actual.width, cand.score != NEG_INF)
         return search.result
@@ -828,3 +839,120 @@ class _RunState:
     last_actual: Rect | None = None
     ref_image: Any = None
     ref_uia: Any = None
+
+
+# ---------------------------------------------------------------------------
+# 命令行自测入口：不用启动托盘程序，就能在真实窗口上跑一次探测
+# ---------------------------------------------------------------------------
+
+
+def _format_candidate(i: int, c: ProbeCandidate) -> str:
+    score = "  -inf" if c.score == NEG_INF else f"{c.score:+.4f}"
+    vetoes = ",".join(k for k, v in c.breakdown.items() if k.startswith("veto_") and v)
+    return (
+        f"{i:>2}. [{c.phase:<6}] {c.actual.width:>4}x{c.actual.height:<4} "
+        f"分数 {score}  {c.elapsed_ms:>4.0f} ms  {vetoes}"
+    )
+
+
+def _cli_main(argv: list[str] | None = None) -> int:
+    """``uv run python -m wm.prober --delay 3``：3 秒后探测前台窗口并打印每一步。"""
+    import argparse
+
+    from wm import winapi
+
+    parser = argparse.ArgumentParser(
+        prog="python -m wm.prober",
+        description="自动尺寸探测自测工具：对前台窗口（或指定句柄）跑一次探测并打印每一步",
+    )
+    parser.add_argument("--hwnd", help="目标窗口句柄（如 0x102A4）；不填则取前台窗口")
+    parser.add_argument("--delay", type=float, default=3.0, help="开始前等待秒数，用来切换窗口")
+    parser.add_argument("--restore", action="store_true", help="探测完把窗口还原到原尺寸")
+    parser.add_argument("--max-steps", type=int, default=None, help="覆盖步数上限（默认 24）")
+    parser.add_argument("--max-seconds", type=float, default=None, help="覆盖时长上限（默认 5）")
+    parser.add_argument("-v", "--verbose", action="store_true", help="打印每一步的打分明细")
+    args = parser.parse_args(argv)
+
+    logging.basicConfig(
+        level=logging.INFO if args.verbose else logging.WARNING,
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    )
+    winapi.enable_dpi_awareness()
+
+    if args.delay > 0:
+        print(f"{args.delay:.0f} 秒后开始，请切换到要探测的窗口……")
+        time.sleep(args.delay)
+
+    if args.hwnd:
+        win: WindowInfo | None = winapi.get_window_info(winapi._parse_hwnd(args.hwnd))
+    else:
+        win = winapi.get_foreground_window()
+    if win is None:
+        print("没有找到目标窗口")
+        return 1
+
+    overrides: dict[str, Any] = {}
+    if args.max_steps is not None:
+        overrides["max_steps"] = args.max_steps
+    if args.max_seconds is not None:
+        overrides["max_duration_s"] = args.max_seconds
+    prober = Prober(config=ProbeConfig(**overrides))
+
+    print(
+        f"目标: {win.process_name} | {win.class_name} | {win.title[:40]!r} | "
+        f"原尺寸 {win.rect.width}x{win.rect.height} | dpi={win.monitor.dpi}"
+    )
+    print("探测中……（按 Ctrl+C 取消，窗口会还原）")
+
+    # 探测放到工作线程，主线程只负责等待和响应 Ctrl+C（与托盘程序里的用法一致）
+    cancel = threading.Event()
+    box: dict[str, Any] = {}
+
+    def _worker() -> None:
+        try:
+            box["result"] = prober.run(win, cancel)
+        except Exception as exc:  # 交给主线程打印
+            box["error"] = exc
+
+    thread = threading.Thread(target=_worker, name="probe-cli", daemon=True)
+    thread.start()
+    try:
+        while thread.is_alive():
+            thread.join(0.1)
+    except KeyboardInterrupt:
+        cancel.set()
+        thread.join(10)
+
+    if "error" in box:
+        print(f"探测出错（窗口已尝试还原）: {box['error']!r}")
+        return 2
+    if "result" not in box:
+        print("探测线程 10 秒内没有结束，请检查窗口状态")
+        return 3
+    result: ProbeResult = box["result"]
+    for i, cand in enumerate(result.candidates, start=1):
+        print(_format_candidate(i, cand))
+    print(
+        f"结果: {result.status} | 步数 {len(result.candidates)} | 耗时 {result.elapsed_s:.2f} s"
+        f"{' | 触发预算上限' if result.budget_hit else ''}"
+    )
+    if result.best_rect is not None:
+        r = result.best_rect
+        pct = area_reduction_pct(result.original_rect, r)
+        print(f"最优: {r.width}x{r.height}（面积{'减少' if pct >= 0 else '增加'} {abs(pct):.0f}%）")
+        o = result.original_rect
+        if args.restore:
+            winapi.set_window_rect(win.hwnd, o)
+            print("已还原到原尺寸")
+        else:
+            print(
+                f"想还原可以运行: uv run python -m wm.winapi --set 0x{win.hwnd:X} "
+                f"{o.width}x{o.height}"
+            )
+    return 0
+
+
+if __name__ == "__main__":
+    import sys
+
+    raise SystemExit(_cli_main(sys.argv[1:]))

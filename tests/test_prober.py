@@ -376,3 +376,16 @@ def test_probe_uses_injected_score_fn_and_passes_context() -> None:
         for c, cand in zip(seen, result.candidates, strict=True)
         if cand.phase == "height"
     )
+
+
+def test_width_phase_leaves_budget_for_height() -> None:
+    """宽度阶段最多用 60% 的步数，剩下的留给高度搜索。"""
+    backend = FakeBackend(threshold=700)
+    result = Prober(backend=backend, config=ProbeConfig(max_steps=12)).run(
+        make_win(), threading.Event()
+    )
+    phases = [c.phase for c in result.candidates]
+    assert phases.count("width") <= 7
+    assert "height" in phases
+    assert result.profile is not None
+    assert result.profile.height > DEFAULT_RECT.height
