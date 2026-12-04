@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 import importlib
-import threading
 from dataclasses import FrozenInstanceError
 
 import pytest
 
-from wm import app, capture, hotkey, prober, scorer, store, uia, winapi
+from wm import scorer, uia
 from wm.types import (
     Anchor,
     MonitorInfo,
@@ -139,78 +138,3 @@ def test_frozen_types_immutable_and_hashable() -> None:
         win.title = "changed"  # type: ignore[misc]
     with pytest.raises(FrozenInstanceError):
         key.dpi = 96  # type: ignore[misc]
-
-
-def test_interface_stubs_raise_not_implemented() -> None:
-    """验证所有接口桩函数与方法均按约定抛出 NotImplementedError。"""
-    win = _sample_window()
-    prof = _sample_profile()
-    key = prof.key
-
-    # wm.app
-    with pytest.raises(NotImplementedError):
-        app.main()
-
-    # wm.winapi
-    with pytest.raises(NotImplementedError):
-        winapi.enable_dpi_awareness()
-    with pytest.raises(NotImplementedError):
-        winapi.get_foreground_window()
-    with pytest.raises(NotImplementedError):
-        winapi.get_window_info(win.hwnd)
-    with pytest.raises(NotImplementedError):
-        winapi.list_visible_windows()
-    with pytest.raises(NotImplementedError):
-        winapi.set_window_rect(win.hwnd, win.rect)
-    with pytest.raises(NotImplementedError):
-        winapi.get_monitor_for_window(win.hwnd)
-
-    undo_stack = winapi.UndoStack()
-    with pytest.raises(NotImplementedError):
-        undo_stack.push([win])
-    with pytest.raises(NotImplementedError):
-        undo_stack.pop_and_restore()
-
-    # wm.store
-    with pytest.raises(NotImplementedError):
-        store.ProfileStore(":memory:")
-    with pytest.raises(NotImplementedError):
-        store.make_key(win)
-
-    profile_store = store.ProfileStore.__new__(store.ProfileStore)
-    with pytest.raises(NotImplementedError):
-        profile_store.get(key)
-    with pytest.raises(NotImplementedError):
-        profile_store.put(prof)
-    with pytest.raises(NotImplementedError):
-        profile_store.delete(key)
-    with pytest.raises(NotImplementedError):
-        profile_store.list_all()
-    with pytest.raises(NotImplementedError):
-        profile_store.export_json("out.json")
-    with pytest.raises(NotImplementedError):
-        profile_store.import_json("in.json")
-
-    # wm.hotkey
-    hotkey_mgr = hotkey.HotkeyManager()
-    with pytest.raises(NotImplementedError):
-        hotkey_mgr.register("fit", "Ctrl+Alt+F", lambda: None)
-    with pytest.raises(NotImplementedError):
-        hotkey_mgr.unregister_all()
-
-    # wm.capture
-    with pytest.raises(NotImplementedError):
-        capture.capture_window(win.hwnd)
-
-    # wm.uia
-    with pytest.raises(NotImplementedError):
-        uia.read_signals(win.hwnd)
-
-    # wm.scorer
-    score_inp = scorer.ScoreInput(rect=win.rect, uia=None, image=None, prev_image=None)
-    with pytest.raises(NotImplementedError):
-        scorer.score(score_inp)
-
-    # wm.prober
-    with pytest.raises(NotImplementedError):
-        prober.Prober().probe(win, threading.Event())
