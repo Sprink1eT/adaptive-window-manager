@@ -25,6 +25,7 @@ from wm.capture import (
     crop_to_visible,
     frame_diff,
     frame_matches_window,
+    is_diff_plateau,
     is_mostly_black,
     save_debug_image,
 )
@@ -40,9 +41,11 @@ def _reset_module_state() -> Any:
     """每个测试前后清空模块级会话缓存，避免测试之间互相影响。"""
     capture.close_all()
     capture._wgc_globally_unavailable = False
+    capture._working_option_index = 0
     yield
     capture.close_all()
     capture._wgc_globally_unavailable = False
+    capture._working_option_index = 0
 
 
 def _text_like_image(width: int = 1280, height: int = 720) -> np.ndarray[Any, Any]:
@@ -374,18 +377,104 @@ def test_stable_skips_stale_size_frames_and_waits_for_repaint() -> None:
     assert clock.now <= 0.4
 
 
-def test_stable_continuous_changes_times_out_with_latest_frame() -> None:
+def test_stable_irregular_changes_time_out_with_latest_frame() -> None:
+    # 每 70 ms 一帧、变化幅度忽大忽小（真正的重排/加载中），既不收敛也不成平台期
     clock = FakeClock()
+    levels = [0, 200, 180, 30, 40, 240, 230, 20, 30, 250]  # 帧差大小交替
     frames: list[tuple[float, Any]] = []
-    for i in range(60):  # 60 fps 持续剧烈变化，比如播放视频
-        frames.append((i / 60, np.full((50, 80, 3), (i * 37) % 256, np.uint8)))
+    t = 0.0
+    for level in levels:
+        frames.append((t, np.full((50, 80, 3), level, np.uint8)))
+        t += 0.07
     source = FakeSource(clock, frames)
     result = _run(source, clock, max_ms=400)
     assert clock.now == pytest.approx(0.4, abs=0.02)
     assert result is not None
     # 返回的是超时前拿到的最近一帧
-    latest_seen = [img for t, img in frames if t <= clock.now][-1]
+    latest_seen = [img for ts, img in frames if ts <= clock.now][-1]
     assert np.array_equal(result, latest_seen)
+
+
+def _video_tile_frames(count: int, interval: float) -> list[tuple[float, Any]]:
+    """文字页面中嵌一个每帧都在变的“视频小窗”（随机噪声），模拟 B 站播放器或动态缩略图。"""
+    base = _text_like_image(640, 400)
+    rng = np.random.default_rng(7)
+    frames: list[tuple[float, Any]] = []
+    for i in range(count):
+        img = base.copy()
+        img[50:200, 300:560] = rng.integers(0, 256, size=(150, 260, 3), dtype=np.uint8)
+        frames.append((i * interval, img))
+    return frames
+
+
+def test_stable_video_tile_plateau_returns_early() -> None:
+    clock = FakeClock()
+    source = FakeSource(clock, _video_tile_frames(60, 1 / 60))
+    result = _run(source, clock, max_ms=1000)
+    assert result is not None and result.shape == (400, 640, 3)
+    # 需要 3 次比较（每次间隔 settle 80 ms），远早于 1000 ms 的上限
+    assert 0.2 <= clock.now < 0.4
+
+
+def test_stable_video_plateau_respects_hard_cap() -> None:
+    clock = FakeClock()
+    source = FakeSource(clock, _video_tile_frames(60, 1 / 60))
+    result = _run(source, clock, max_ms=150)
+    assert result is not None
+    assert clock.now == pytest.approx(0.15, abs=0.02)
+
+
+def _run_min_wait(source: Any, clock: FakeClock, max_ms: float, min_wait_ms: float) -> Any:
+    return _wait_for_stable_core(
+        source,
+        max_ms=max_ms,
+        diff_threshold=DEFAULT_DIFF_THRESHOLD,
+        settle_ms=80,
+        clock=clock,
+        sleep=clock.sleep,
+        min_wait_ms=min_wait_ms,
+    )
+
+
+def test_stable_min_wait_delays_static_result() -> None:
+    clock = FakeClock()
+    a = _text_like_image(320, 200)
+    assert _run_min_wait(FakeSource(clock, [(0.0, a)]), clock, 400, 120) is a
+    assert clock.now == pytest.approx(0.12)
+
+
+def test_stable_min_wait_catches_late_reflow() -> None:
+    a = _text_like_image(320, 200)
+    reflowed = np.full_like(a, 255)
+    reflowed[30:, :] = a[:-30, :]
+    schedule: list[tuple[float, Any]] = [(0.0, a), (0.1, reflowed)]  # 100 ms 后才重排
+
+    clock = FakeClock()
+    early = _run(FakeSource(clock, schedule), clock)
+    assert early is a  # 不设最短等待：在重排之前就判定稳定了
+
+    clock = FakeClock()
+    late = _run_min_wait(FakeSource(clock, schedule), clock, 400, 120)
+    assert late is not None and np.array_equal(late, reflowed)
+    assert clock.now == pytest.approx(0.18)
+
+
+def test_stable_min_wait_longer_than_max_is_capped() -> None:
+    clock = FakeClock()
+    a = _text_like_image(320, 200)
+    assert _run_min_wait(FakeSource(clock, [(0.0, a)]), clock, 200, 1000) is a
+    assert clock.now <= 0.2 + 1e-9
+
+
+def test_is_diff_plateau() -> None:
+    assert is_diff_plateau([0.05, 0.06, 0.055])
+    assert is_diff_plateau([0.9, 0.2, 0.05, 0.06, 0.055])  # 只看最近 3 次
+    assert not is_diff_plateau([0.05, 0.06])  # 次数不够
+    assert not is_diff_plateau([0.2, 0.05, 0.02])  # 逐渐收敛（重排）不是平台期
+    assert not is_diff_plateau([0.05, 0.1, 0.05])
+    assert not is_diff_plateau([0.0, 0.0, 0.0])
+    assert is_diff_plateau([0.1, 0.13, 0.1], tolerance=0.3)
+    assert not is_diff_plateau([0.1, 0.2, 0.1], tolerance=0.3)
 
 
 def test_stable_blinking_cursor_is_stable() -> None:
@@ -559,18 +648,22 @@ def test_capturer_missing_package_raises(monkeypatch: pytest.MonkeyPatch) -> Non
     assert isinstance(info.value.__cause__, ImportError)
 
 
-def test_capturer_copies_frame_and_counts(fake_wc: FakeWindowsCaptureModule) -> None:
+def test_capturer_keeps_zero_copy_reference_and_counts(
+    fake_wc: FakeWindowsCaptureModule,
+) -> None:
     cap = WindowCapturer(0x10)
     cap.start()
     assert cap.latest() is None
     buffer = np.full((4, 6, 4), 7, np.uint8)
     fake_wc.deliver(buffer)
-    buffer[:] = 0  # 回调返回后底层缓冲区被复用
     frame = cap.latest()
     assert frame is not None
     assert frame.seq == 1 and cap.frame_count == 1
-    assert np.all(frame.bgra == 7)
-    assert frame.bgra.shape == (4, 6, 4)
+    # 回调里不复制：windows-capture 2.0.1 的视图自己持有映射内存
+    assert frame.bgra is buffer
+    # 需要独立副本时由 crop_to_visible 复制
+    out = crop_to_visible(frame.bgra, Rect(0, 0, 6, 4), Rect(0, 0, 6, 4))
+    assert not np.shares_memory(out, buffer)
 
     assert cap.wait_new_frame(0, 0) is frame
     assert cap.wait_new_frame(1, 0) is None
@@ -578,6 +671,30 @@ def test_capturer_copies_frame_and_counts(fake_wc: FakeWindowsCaptureModule) -> 
     second = cap.wait_new_frame(1, 0)
     assert second is not None and second.seq == 2
     cap.close()
+
+
+def test_capturer_remembers_working_option_index(fake_wc: FakeWindowsCaptureModule) -> None:
+    WindowCapturer(0x10).start()
+    assert len(fake_wc.attempts) == 2  # Win10：先失败一次再降级
+    WindowCapturer(0x20).start()
+    assert len(fake_wc.attempts) == 3  # 第二个会话直接用能工作的组合
+    assert fake_wc.attempts[-1]["draw_border"] is None
+
+
+def test_capturer_start_keeps_closed_if_window_closed_during_start(
+    fake_wc: FakeWindowsCaptureModule,
+) -> None:
+    original = fake_wc.WindowsCapture.start_free_threaded
+
+    def start_and_close(self: Any) -> FakeCaptureControl:
+        control: FakeCaptureControl = original(self)
+        self.closed_handler()  # 窗口在启动过程中就关闭了
+        return control
+
+    fake_wc.WindowsCapture.start_free_threaded = start_and_close  # type: ignore[method-assign]
+    cap = WindowCapturer(0x10)
+    cap.start()
+    assert not cap.is_alive
 
 
 def test_capturer_wait_new_frame_wakes_on_arrival(fake_wc: FakeWindowsCaptureModule) -> None:
@@ -813,7 +930,7 @@ def test_capture_window_stale_size_only_falls_back(
     win_stubs: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(capture, "_FIRST_FRAME_TIMEOUT_MS", 30.0)
+    monkeypatch.setattr(capture, "_WGC_GIVE_UP_MS", 30.0)
     _started_capturer(fake_wc, np.full((900, 1400, 4), 200, np.uint8))
     image, backend = capture._capture_with_backend(0x10)
     assert backend == "printwindow"
@@ -895,3 +1012,156 @@ def test_check_capturable_rejects_invalid(monkeypatch: pytest.MonkeyPatch) -> No
 def test_check_capturable_accepts_normal_window(monkeypatch: pytest.MonkeyPatch) -> None:
     _fake_winapi(monkeypatch, valid=True, minimized=False)
     capture._check_capturable(0x10)
+
+
+# ---------------------------------------------------------------------------
+# WGC 尺寸始终不符：本次改用 PrintWindow，连续 3 次后停用
+# ---------------------------------------------------------------------------
+
+
+class ClockedCapturer:
+    """只会送“旧尺寸帧”的假会话，等待时推进假时钟。"""
+
+    def __init__(self, clock: FakeClock) -> None:
+        self.clock = clock
+        self.frames = [RawFrame(seq=1, timestamp=0.0, bgra=np.zeros((900, 1400, 4), np.uint8))]
+
+    @property
+    def frame_count(self) -> int:
+        return len(self.frames)
+
+    def wait_new_frame(self, after_seq: int, timeout_ms: float) -> RawFrame | None:
+        newer = [f for f in self.frames if f.seq > after_seq]
+        if newer:
+            return newer[-1]
+        self.clock.now += max(timeout_ms, 0) / 1000
+        return None
+
+
+def test_hybrid_switches_to_printwindow_when_wgc_size_never_matches() -> None:
+    clock = FakeClock()
+    nudges: list[int] = []
+    wgc = _WgcSource(
+        ClockedCapturer(clock),  # type: ignore[arg-type]
+        0x10,
+        rects_fn=lambda hwnd: (OUTER, VISIBLE),
+        nudge_fn=nudges.append,
+    )
+    pw_image = _text_like_image(1200, 800)
+    pw_calls: list[float] = []
+
+    def grab(hwnd: int) -> Any:
+        pw_calls.append(clock.now)
+        return pw_image
+
+    pw = capture._PrintWindowSource(0x10, grab_fn=grab, clock=clock)
+    source = capture._HybridSource(wgc, pw, give_up_ms=capture._WGC_GIVE_UP_MS, clock=clock)
+    result = _run(source, clock)
+    assert result is pw_image
+    assert source.switched
+    assert nudges == [0x10]  # 先推过一次重绘
+    assert pw_calls[0] == pytest.approx(0.22)  # 推重绘 120 ms + 再等 100 ms 后才切换
+    assert clock.now == pytest.approx(0.30)  # 再等一个 settle 确认稳定，仍在 max_ms 内
+    assert not wgc.matched_any and wgc.frames_seen >= 1
+    assert wgc.last_mismatch is not None and wgc.last_mismatch[:2] == (1400, 900)
+
+
+def test_hybrid_keeps_wgc_once_matched() -> None:
+    clock = FakeClock()
+    cap = ClockedCapturer(clock)
+    cap.frames = [RawFrame(seq=1, timestamp=0.0, bgra=np.zeros((807, 1214, 4), np.uint8))]
+    wgc = _WgcSource(
+        cap,  # type: ignore[arg-type]
+        0x10,
+        rects_fn=lambda hwnd: (OUTER, VISIBLE),
+        nudge_fn=lambda hwnd: None,
+    )
+
+    def grab(hwnd: int) -> Any:
+        raise AssertionError("不应调用 PrintWindow")
+
+    pw = capture._PrintWindowSource(0x10, grab_fn=grab, clock=clock)
+    source = capture._HybridSource(wgc, pw, give_up_ms=10, clock=clock)
+    result = _run(source, clock)
+    assert result is not None and result.shape == (800, 1200, 3)
+    assert not source.switched
+
+
+def test_wait_for_stable_disables_wgc_after_three_mismatched_waits(
+    fake_wc: FakeWindowsCaptureModule,
+    win_stubs: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setattr(capture, "_WGC_GIVE_UP_MS", 20.0)
+    _started_capturer(fake_wc, np.full((900, 1400, 4), 200, np.uint8))
+
+    for attempt in range(1, 4):
+        # 每次等待都有新的（尺寸仍不符的）帧到来
+        fake_wc.deliver(np.full((900, 1400, 4), 200, np.uint8))
+        image = capture.wait_for_stable(0x10, max_ms=200, settle_ms=10)
+        assert image is win_stubs["pw_image"]
+        disabled = 0x10 in capture._wgc_disabled_hwnds
+        assert disabled == (attempt == 3)
+
+    assert "frame=1400x900 outer=1214x807 visible=1200x800" in caplog.text
+    assert fake_wc.controls[-1].stop_calls == 1
+
+
+def test_mismatch_streak_resets_after_a_match(
+    fake_wc: FakeWindowsCaptureModule,
+    win_stubs: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(capture, "_WGC_GIVE_UP_MS", 20.0)
+    _started_capturer(fake_wc, np.full((900, 1400, 4), 200, np.uint8))
+    for _ in range(2):
+        fake_wc.deliver(np.full((900, 1400, 4), 200, np.uint8))
+        capture.wait_for_stable(0x10, max_ms=200, settle_ms=10)
+    assert capture._wgc_mismatch_streak[0x10] == 2
+    fake_wc.deliver(cv2.cvtColor(_text_like_image(1214, 807), cv2.COLOR_BGR2BGRA))
+    capture.wait_for_stable(0x10, max_ms=200, settle_ms=10)
+    assert 0x10 not in capture._wgc_mismatch_streak
+    assert 0x10 not in capture._wgc_disabled_hwnds
+
+
+# ---------------------------------------------------------------------------
+# PrintWindow：无响应窗口
+# ---------------------------------------------------------------------------
+
+
+class _FakeGdiUser32:
+    def __init__(self, hung: bool) -> None:
+        self.hung = hung
+        self.get_dc_calls = 0
+
+    def IsHungAppWindow(self, hwnd: int) -> int:  # noqa: N802 - 与 Win32 函数同名
+        return 1 if self.hung else 0
+
+    def GetDC(self, hwnd: Any) -> int:  # noqa: N802
+        self.get_dc_calls += 1
+        return 0  # 让后续流程以 CaptureError 结束，无需真实 GDI
+
+
+class _FakeGdi:
+    def __init__(self, hung: bool) -> None:
+        self.user32 = _FakeGdiUser32(hung)
+        self.gdi32 = object()
+
+
+def test_printwindow_refuses_hung_window(monkeypatch: pytest.MonkeyPatch) -> None:
+    gdi = _FakeGdi(hung=True)
+    monkeypatch.setattr(capture, "_get_gdi", lambda: gdi)
+    monkeypatch.setattr(capture, "_get_window_rects", lambda hwnd: (OUTER, VISIBLE))
+    with pytest.raises(capture.CaptureError, match="无响应"):
+        capture._capture_printwindow(0x10)
+    assert gdi.user32.get_dc_calls == 0
+
+
+def test_printwindow_checks_hung_then_proceeds(monkeypatch: pytest.MonkeyPatch) -> None:
+    gdi = _FakeGdi(hung=False)
+    monkeypatch.setattr(capture, "_get_gdi", lambda: gdi)
+    monkeypatch.setattr(capture, "_get_window_rects", lambda hwnd: (OUTER, VISIBLE))
+    with pytest.raises(capture.CaptureError, match="GetDC"):
+        capture._capture_printwindow(0x10)
+    assert gdi.user32.get_dc_calls == 1

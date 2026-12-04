@@ -38,7 +38,7 @@ requires-dist = [
     { name = "pyside6", specifier = ">=6.8" },
     { name = "pywin32", marker = "sys_platform == 'win32'", specifier = ">=308" },
     { name = "uiautomation", marker = "sys_platform == 'win32'", specifier = ">=2.0" },
-    { name = "windows-capture", marker = "sys_platform == 'win32'", specifier = ">=1.5" },
+    { name = "windows-capture", marker = "sys_platform == 'win32'", specifier = ">=2.0.1" },
 ]
 
 [package.metadata.requires-dev]

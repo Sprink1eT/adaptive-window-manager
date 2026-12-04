@@ -13,7 +13,7 @@
 - Python 3.12，依赖管理用 **uv**（`uv sync`、`uv run`），不要用 pip/poetry/conda。
 - GUI：**PySide6**。Windows 接口：`ctypes` 优先，必要时 `pywin32`。
 - UI Automation：`uiautomation` 包（备选 `pywinauto`）。截图：`windows-capture`（Windows Graphics Capture），备选 `PrintWindow`。
-- 图像：`numpy`、`opencv-python-headless`。存储：标准库 `sqlite3`。
+- 图像：`numpy`、`opencv-python`（Windows，windows-capture 依赖）/ `opencv-python-headless`（其他平台）。存储：标准库 `sqlite3`。
 - 视觉模型：只通过 OpenAI 兼容接口（`openai` 包）调用，`base_url` / `model` / `api_key` 来自配置，本地默认 Ollama。
 - 代码风格 `ruff`（format + check），测试 `pytest`，类型标注必须写，`mypy --strict` 尽量通过。
 - 仅支持 Windows 10/11。开发者硬件：RTX 4080 Laptop（12 GB），单屏 2560×1440。

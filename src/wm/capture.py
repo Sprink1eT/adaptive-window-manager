@@ -35,7 +35,7 @@ import re
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from ctypes import wintypes
 from dataclasses import dataclass
 from pathlib import Path
@@ -70,10 +70,15 @@ _RDW_INVALIDATE = 0x0001
 _RDW_ALLCHILDREN = 0x0080
 _RDW_FRAME = 0x0400
 
-# 等待 WGC 首帧 / 尺寸正确的新帧的超时时间（毫秒）
+# 新建 WGC 会话后等待首帧的超时时间（毫秒）
 _FIRST_FRAME_TIMEOUT_MS = 300.0
 # 多久拿不到新帧就“推”窗口重绘一次（毫秒），见 _WgcSource
 _NUDGE_AFTER_MS = 120.0
+# 推过之后再等多久仍没有尺寸正确的帧，就在本次等待中改用 PrintWindow（毫秒）
+_GIVE_UP_AFTER_NUDGE_MS = 100.0
+_WGC_GIVE_UP_MS = _NUDGE_AFTER_MS + _GIVE_UP_AFTER_NUDGE_MS
+# 连续多少次等待“收到了帧但尺寸始终对不上”后，对该窗口停用 WGC
+_MISMATCH_DISABLE_STREAK = 3
 # WGC 会话空闲多少秒后自动停止
 _IDLE_STOP_S = 10.0
 
@@ -92,6 +97,10 @@ DEFAULT_DIFF_THRESHOLD = 0.002
 """两帧灰度平均绝对差（0–1）低于该值视为“没变化”。闪烁光标约 1e-4，排版变化通常 > 0.005。"""
 DEFAULT_SETTLE_MS = 80
 """两次比较之间至少间隔的毫秒数；这段时间内没有新帧也视为稳定。"""
+
+# 帧差“平台期”判定：连续 3 次帧差彼此相差不超过 ±30%，视为稳定动画（视频、动图）而非重排
+_PLATEAU_COUNT = 3
+_PLATEAU_TOLERANCE = 0.3
 
 _DEBUG_DIR_PARTS = ("AdaptiveWM", "debug")
 
@@ -248,6 +257,33 @@ def is_mostly_black(
     return float(np.mean(brightness <= level)) >= fraction
 
 
+def is_diff_plateau(
+    diffs: Sequence[float],
+    *,
+    count: int = _PLATEAU_COUNT,
+    tolerance: float = _PLATEAU_TOLERANCE,
+) -> bool:
+    """判断最近 ``count`` 次帧差是否进入“平台期”（彼此都在均值的 ±``tolerance`` 以内）。
+
+    为什么需要它：窗口里有视频或动图（B 站播放器、动态缩略图）时，画面永远在变，
+    单看“帧差 < 阈值”永远等不到稳定，只能白白耗到 ``max_ms``。而重新排版的帧差是
+    “一次大、然后归零”，视频的帧差则是“持续且幅度差不多”。连续几次帧差大小接近，
+    说明变化来自稳定的动画而不是排版，可以认为布局已经稳定。
+
+    Args:
+        diffs: 按时间顺序的帧差序列（只取最后 ``count`` 个）。
+        count: 需要的连续次数。
+        tolerance: 相对均值允许的偏差比例。
+    """
+    if count <= 0 or len(diffs) < count:
+        return False
+    recent = list(diffs[-count:])
+    mean = sum(recent) / count
+    if mean <= 0:
+        return False
+    return all(abs(d - mean) <= tolerance * mean for d in recent)
+
+
 # ---------------------------------------------------------------------------
 # 调试图片输出
 # ---------------------------------------------------------------------------
@@ -316,12 +352,14 @@ def save_debug_image(img: np.ndarray[Any, Any], tag: str) -> Path | None:
 
 @dataclass(frozen=True)
 class RawFrame:
-    """WGC 送来的一帧（已复制到普通内存）。
+    """WGC 送来的一帧。
 
     Attributes:
         seq: 帧序号，从 1 开始单调递增，用于判断“有没有新帧”。
         timestamp: 帧到达时间（``time.monotonic()`` 秒）。
-        bgra: 整窗画面，形状 ``(H, W, 4)``，尚未裁剪。
+        bgra: 整窗画面，形状 ``(H, W, 4)``，尚未裁剪。这是指向 windows-capture
+            映射内存的零拷贝视图（见 ``WindowCapturer._on_frame_arrived``），请当作只读；
+            需要长期保存或修改时用 :func:`crop_to_visible` 得到独立副本。
     """
 
     seq: int
@@ -337,6 +375,9 @@ _SESSION_OPTION_ATTEMPTS: tuple[tuple[bool | None, bool | None], ...] = (
     (False, None),
     (None, None),
 )
+
+# 上一次成功启动所用的组合下标：Win10 上 (False, False) 必定失败，记住后新会话直接从可用的开始
+_working_option_index = 0
 
 
 class WindowCapturer:
@@ -407,8 +448,11 @@ class WindowCapturer:
         except Exception as exc:  # ImportError，或其依赖 cv2 导入失败
             raise CaptureUnavailableError(f"windows-capture 不可用: {exc}") from exc
 
+        global _working_option_index
         errors: list[str] = []
-        for cursor_capture, draw_border in _SESSION_OPTION_ATTEMPTS:
+        first_index = _working_option_index
+        for index in range(first_index, len(_SESSION_OPTION_ATTEMPTS)):
+            cursor_capture, draw_border = _SESSION_OPTION_ATTEMPTS[index]
             try:
                 capture = wc_module.WindowsCapture(
                     cursor_capture=cursor_capture,
@@ -425,8 +469,9 @@ class WindowCapturer:
             with self._cond:
                 self._control = control
                 self._started = True
-                self._closed = False
+                # 不重置 _closed：若窗口在启动过程中就关闭了，_on_closed 已把它置为 True
                 self._last_used = self._clock()
+            _working_option_index = index
             if errors:
                 logger.debug("WGC 以降级选项启动 hwnd=0x%X，之前失败: %s", self._hwnd, errors)
             return
@@ -487,25 +532,31 @@ class WindowCapturer:
     # -- 回调（运行在 WGC 后台线程） ----------------------------------------
 
     def _on_frame_arrived(self, frame: Any, control: Any) -> None:
-        """WGC 帧回调：把映射的 GPU 缓冲区复制到普通内存后保存。
+        """WGC 帧回调：保存最新帧的引用（零拷贝）。
 
-        ``frame.frame_buffer`` 指向映射出来的显存副本，回调返回后可能被释放或复用，
-        因此必须在这里复制（``np.array(..., copy=True)``），绝不能只保存引用。
-        这里只复制 BGRA 原图，不做裁剪/转色：裁剪需要查询窗口矩形，放到真正取图时再做，
-        回调越短，持有 GIL 的时间越短。
+        为什么可以不复制：windows-capture 2.0.1 的 Rust 源码（windows-capture-python/src/lib.rs
+        ``NativeMappedFrame``）为每一帧新建一张 staging 纹理并保持映射，直到这个对象被释放；
+        ``frame.frame_buffer`` 这个 NumPy 视图通过 memoryview → ctypes 数组的
+        ``_windows_capture_owner`` 属性一路引用着它。所以只要我们持有视图，内存就一直有效，
+        也不会被下一帧复用。真正的复制（裁剪 + 去 Alpha）推迟到有人取图时才做，
+        播放视频的窗口每秒 60 帧也只是换个引用，几乎不占 CPU。
+        （更早的 1.x 版本会复用缓冲区，因此 pyproject 要求 windows-capture>=2.0.1。）
         """
         try:
-            bgra = np.array(frame.frame_buffer, dtype=np.uint8, order="C", copy=True)
-            now = self._clock()
             with self._cond:
                 if self._closed:
                     return
+                bgra = frame.frame_buffer
+                now = self._clock()
                 self._seq += 1
+                previous = self._latest
                 self._latest = RawFrame(seq=self._seq, timestamp=now, bgra=bgra)
                 idle = self._idle_stop_s is not None and now - self._last_used > self._idle_stop_s
                 if idle:
                     self._closed = True
                 self._cond.notify_all()
+            # 旧帧在锁外释放：释放时 Rust 侧会 Unmap 纹理，不必占着我们的锁
+            del previous
             if idle:
                 # InternalCaptureControl.stop() 只是设置标志，可以在回调中安全调用
                 logger.debug("WGC 会话空闲，自动停止 hwnd=0x%X", self._hwnd)
@@ -587,6 +638,8 @@ class _GdiLibs:
         u32.PrintWindow.restype = wintypes.BOOL
         u32.RedrawWindow.argtypes = [wintypes.HWND, ctypes.c_void_p, wintypes.HANDLE, wintypes.UINT]
         u32.RedrawWindow.restype = wintypes.BOOL
+        u32.IsHungAppWindow.argtypes = [wintypes.HWND]
+        u32.IsHungAppWindow.restype = wintypes.BOOL
 
         g32.CreateCompatibleDC.argtypes = [wintypes.HDC]
         g32.CreateCompatibleDC.restype = wintypes.HDC
@@ -641,15 +694,19 @@ def _capture_printwindow(hwnd: int) -> ImageU8:
     （GDI 句柄是进程级有限资源，泄漏多了整个程序会画不出东西）。
 
     Raises:
-        CaptureError: 窗口尺寸无效或 GDI / PrintWindow 调用失败。
+        CaptureError: 窗口无响应、尺寸无效或 GDI / PrintWindow 调用失败。
     """
+    gdi = _get_gdi()
+    u32, g32 = gdi.user32, gdi.gdi32
+    # PrintWindow 本质上是给目标窗口发 WM_PRINT 并等它画完；窗口“未响应”时会一直卡住，
+    # 所以先用 IsHungAppWindow（系统判定“5 秒没处理消息”）挡掉
+    if u32.IsHungAppWindow(hwnd):
+        raise CaptureError(f"窗口无响应，跳过 PrintWindow (hwnd=0x{hwnd:X})")
     outer, visible = _get_window_rects(hwnd)
     width, height = outer.width, outer.height
     if width <= 0 or height <= 0:
         raise CaptureError(f"窗口尺寸无效 {width}x{height} (hwnd=0x{hwnd:X})")
 
-    gdi = _get_gdi()
-    u32, g32 = gdi.user32, gdi.gdi32
     screen_dc = mem_dc = bitmap = old_obj = None
     try:
         screen_dc = u32.GetDC(None)
@@ -736,6 +793,10 @@ class _WgcSource:
         self._rects_fn = rects_fn or _get_window_rects
         self._nudge_fn = nudge_fn or _nudge_redraw
         self._nudged = False
+        # 统计信息：用于决定是否对该窗口停用 WGC，以及在日志里报告真实的帧尺寸
+        self.frames_seen = 0
+        self.matched_any = False
+        self.last_mismatch: tuple[int, int, Rect, Rect] | None = None
 
     def wait_new_frame(self, after_seq: int, timeout_ms: float) -> _SourceFrame | None:
         raw: RawFrame | None
@@ -755,7 +816,9 @@ class _WgcSource:
     def _convert(self, raw: RawFrame) -> _SourceFrame:
         outer, visible = self._rects_fn(self._hwnd)
         height, width = int(raw.bgra.shape[0]), int(raw.bgra.shape[1])
+        self.frames_seen += 1
         if not frame_matches_window(width, height, outer, visible):
+            self.last_mismatch = (width, height, outer, visible)
             logger.debug(
                 "丢弃尺寸不符的帧 #%d: frame=%dx%d outer=%dx%d visible=%dx%d",
                 raw.seq,
@@ -767,6 +830,7 @@ class _WgcSource:
                 visible.height,
             )
             return _SourceFrame(raw.seq, raw.timestamp, None)
+        self.matched_any = True
         return _SourceFrame(raw.seq, raw.timestamp, crop_to_visible(raw.bgra, outer, visible))
 
 
@@ -789,6 +853,46 @@ class _PrintWindowSource:
         return _SourceFrame(self._seq, self._clock(), self._grab_fn(self._hwnd))
 
 
+class _HybridSource:
+    """先用 WGC；若迟迟拿不到尺寸正确的帧，本次等待剩余时间改用 PrintWindow。
+
+    “迟迟”= 从创建起 ``give_up_ms``（默认推重绘后再等 100 ms）。探测要在 5 s 内
+    调用 10–20 次 wait_for_stable，不能每次都把 ``max_ms`` 耗光在等不来的 WGC 帧上。
+    一旦 WGC 给过一张尺寸正确的帧就不再切换。
+    """
+
+    def __init__(
+        self,
+        wgc: _WgcSource,
+        printwindow: _FrameSource,
+        *,
+        give_up_ms: float,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._wgc = wgc
+        self._printwindow = printwindow
+        self._clock = clock
+        self._give_up_ms = give_up_ms
+        self._give_up_at = clock() + give_up_ms / 1000.0
+        self.switched = False
+
+    def wait_new_frame(self, after_seq: int, timeout_ms: float) -> _SourceFrame | None:
+        if not self.switched and not self._wgc.matched_any:
+            remaining_ms = (self._give_up_at - self._clock()) * 1000.0
+            if remaining_ms > 0:
+                # 最多等到放弃时刻；返回 None 后调用方会再来，届时切换
+                return self._wgc.wait_new_frame(after_seq, min(timeout_ms, remaining_ms))
+            self.switched = True
+            logger.debug(
+                "WGC 在 %.0f ms 内没有尺寸正确的帧（最后一张不符: %s），本次改用 PrintWindow",
+                self._give_up_ms,
+                self._wgc.last_mismatch,
+            )
+        if self.switched:
+            return self._printwindow.wait_new_frame(after_seq, timeout_ms)
+        return self._wgc.wait_new_frame(after_seq, timeout_ms)
+
+
 def _wait_for_stable_core(
     source: _FrameSource,
     *,
@@ -797,6 +901,7 @@ def _wait_for_stable_core(
     settle_ms: float,
     clock: Callable[[], float],
     sleep: Callable[[float], None],
+    min_wait_ms: float = 0.0,
 ) -> ImageU8 | None:
     """``wait_for_stable`` 的控制流（与 Win32 无关，可用假来源 + 假时钟测试）。
 
@@ -805,14 +910,36 @@ def _wait_for_stable_core(
     2. 从参照帧产生时刻起等 ``settle_ms``，再取最新帧：
        - 没有新帧：WGC 只在内容变化时才送帧，说明画面已经静止 → 稳定，返回参照帧；
        - 新帧与参照帧差异 < 阈值 → 稳定，返回新帧；
+       - 最近 3 次差异大小接近（:func:`is_diff_plateau`，视频/动画）→ 视为稳定；
        - 否则新帧成为参照帧，重复第 2 步；
-    3. 总耗时到 ``max_ms`` 仍未稳定：返回最近一张尺寸正确的帧（可能为 ``None``）。
+    3. 判定稳定时若距开始还不到 ``min_wait_ms``，先等到那个时刻再重新确认一次
+       （有些应用改尺寸后过一会儿才重排，见 :func:`wait_for_stable`）；
+    4. 总耗时到 ``max_ms`` 仍未稳定：返回最近一张尺寸正确的帧（可能为 ``None``）。
     """
-    deadline = clock() + max_ms / 1000.0
+    start = clock()
+    deadline = start + max_ms / 1000.0
+    earliest = min(start + max(min_wait_ms, 0.0) / 1000.0, deadline)
+    min_wait_done = min_wait_ms <= 0
     settle_s = settle_ms / 1000.0
     seen_seq = -1
     ref: _SourceFrame | None = None
     best: ImageU8 | None = None
+    diffs: list[float] = []
+
+    def stable_allowed() -> bool:
+        """是否已过了最短等待时间。"""
+        nonlocal min_wait_done
+        if not min_wait_done and clock() >= earliest - _MIN_REMAINING_S:
+            min_wait_done = True
+        return min_wait_done
+
+    def wait_until_earliest() -> None:
+        """睡到最短等待时间。之后直接认为已满足，不再重新测量，避免浮点误差导致空转。"""
+        nonlocal min_wait_done
+        delay = earliest - clock()
+        if delay > 0:
+            sleep(delay)
+        min_wait_done = True
 
     while True:
         before = clock()
@@ -843,17 +970,35 @@ def _wait_for_stable_core(
             sleep(delay)
         frame = source.wait_new_frame(seen_seq, 0.0)
         if frame is None:
-            if not cut_by_deadline:
-                return ref_image  # 整个 settle 期间没有新帧 → 稳定
-            break
+            if cut_by_deadline:
+                break
+            # 整个 settle 期间没有新帧 → 稳定
+            if stable_allowed():
+                return ref_image
+            wait_until_earliest()
+            continue
         seen_seq = frame.seq
         if frame.image is None:
             ref = None  # 窗口尺寸又变了，重新找参照帧
-        else:
-            best = frame.image
-            if frame_diff(ref_image, frame.image) < diff_threshold:
+            diffs.clear()
+            if cut_by_deadline:
+                break
+            continue
+
+        best = frame.image
+        diff = frame_diff(ref_image, frame.image)
+        ref = frame
+        stable = diff < diff_threshold
+        if not stable:
+            diffs.append(diff)
+            stable = is_diff_plateau(diffs)
+            if stable:
+                logger.debug("帧差进入平台期 %s，按稳定动画处理", [round(d, 4) for d in diffs[-3:]])
+        if stable:
+            if stable_allowed():
                 return frame.image
-            ref = frame
+            wait_until_earliest()
+            continue
         if cut_by_deadline:
             break
 
@@ -868,6 +1013,7 @@ def _wait_for_stable_core(
 _CACHE_LOCK = threading.Lock()
 _cached_capturer: WindowCapturer | None = None
 _wgc_disabled_hwnds: set[int] = set()
+_wgc_mismatch_streak: dict[int, int] = {}
 _wgc_globally_unavailable = False
 _atexit_registered = False
 
@@ -914,9 +1060,45 @@ def _disable_wgc_for(hwnd: int, capturer: WindowCapturer, reason: str) -> None:
     logger.info("hwnd=0x%X 的 WGC %s，此后改用 PrintWindow", hwnd, reason)
     with _CACHE_LOCK:
         _wgc_disabled_hwnds.add(hwnd)
+        _wgc_mismatch_streak.pop(hwnd, None)
         if _cached_capturer is capturer:
             _cached_capturer = None
     capturer.close()
+
+
+def _record_wgc_outcome(hwnd: int, capturer: WindowCapturer, source: _WgcSource) -> None:
+    """一次取图/等待结束后，根据 WGC 的表现决定是否对该窗口停用 WGC。
+
+    - 拿到过尺寸正确的帧：清零“连续失败”计数；
+    - 一帧都没收到：直接停用（多半是 WGC 对这个窗口不工作）；
+    - 收到了帧但尺寸始终对不上：连续 3 次后停用，并把帧尺寸、外框、可见边框写进日志——
+      这能告诉我们最大化窗口或无边框窗口（微信 4.x、Antigravity）上 WGC 帧的真实尺寸。
+    """
+    if source.matched_any:
+        with _CACHE_LOCK:
+            _wgc_mismatch_streak.pop(hwnd, None)
+        return
+    if capturer.frame_count == 0:
+        _disable_wgc_for(hwnd, capturer, "一帧都没有送来")
+        return
+    if source.frames_seen == 0:
+        return  # 本次没看到新帧（例如超时太短），不算尺寸问题
+    with _CACHE_LOCK:
+        streak = _wgc_mismatch_streak.get(hwnd, 0) + 1
+        _wgc_mismatch_streak[hwnd] = streak
+    if streak >= _MISMATCH_DISABLE_STREAK:
+        mismatch = source.last_mismatch
+        detail = ""
+        if mismatch is not None:
+            fw, fh, outer, visible = mismatch
+            detail = (
+                f"frame={fw}x{fh} outer={outer.width}x{outer.height} "
+                f"visible={visible.width}x{visible.height}"
+            )
+        logger.warning(
+            "hwnd=0x%X 连续 %d 次 WGC 帧尺寸与窗口不符（%s），停用 WGC", hwnd, streak, detail
+        )
+        _disable_wgc_for(hwnd, capturer, "帧尺寸始终与窗口不符")
 
 
 def close_all() -> None:
@@ -926,6 +1108,7 @@ def close_all() -> None:
         capturer = _cached_capturer
         _cached_capturer = None
         _wgc_disabled_hwnds.clear()
+        _wgc_mismatch_streak.clear()
     if capturer is not None:
         capturer.close()
 
@@ -935,9 +1118,13 @@ def close_all() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _grab_wgc(capturer: WindowCapturer, hwnd: int, timeout_ms: float) -> ImageU8 | None:
+def _wgc_give_up_ms(capturer: WindowCapturer) -> float:
+    """新会话要多给一点时间等首帧；已在收帧的会话推一次重绘后再等 100 ms 就放弃。"""
+    return _FIRST_FRAME_TIMEOUT_MS if capturer.frame_count == 0 else _WGC_GIVE_UP_MS
+
+
+def _grab_wgc(source: _WgcSource, timeout_ms: float) -> ImageU8 | None:
     """从会话中取一张尺寸正确的帧；最新帧已合格就直接用，否则最多等 ``timeout_ms``。"""
-    source = _WgcSource(capturer, hwnd)
     deadline = time.monotonic() + timeout_ms / 1000.0
     seen = -1
     while True:
@@ -970,9 +1157,9 @@ def _capture_with_backend(hwnd: int) -> tuple[ImageU8, Backend]:
     capturer = _get_cached_capturer(hwnd)
     image: ImageU8 | None = None
     if capturer is not None:
-        image = _grab_wgc(capturer, hwnd, _FIRST_FRAME_TIMEOUT_MS)
-        if image is None and capturer.frame_count == 0:
-            _disable_wgc_for(hwnd, capturer, f"{_FIRST_FRAME_TIMEOUT_MS:.0f} ms 内没有首帧")
+        source = _WgcSource(capturer, hwnd)
+        image = _grab_wgc(source, _wgc_give_up_ms(capturer))
+        _record_wgc_outcome(hwnd, capturer, source)
         if image is not None and not is_mostly_black(image):
             return image, "wgc"
     return _prefer_non_black(hwnd, image)
@@ -1006,26 +1193,34 @@ def wait_for_stable(
     *,
     diff_threshold: float = DEFAULT_DIFF_THRESHOLD,
     settle_ms: int = DEFAULT_SETTLE_MS,
+    min_wait_ms: int = 0,
 ) -> np.ndarray[Any, Any]:
     """改尺寸后等待窗口重绘完成，返回稳定下来的画面。
 
-    判定稳定：拿到与窗口当前尺寸相符的帧后，间隔至少 ``settle_ms`` 再看一次，
-    两帧差异（:func:`frame_diff`）小于 ``diff_threshold``，或这段时间里 WGC 根本没送新帧
-    （WGC 只在画面变化时送帧）。到 ``max_ms`` 仍未稳定则返回最近一帧并记 debug 日志。
-    会阻塞调用线程，请在工作线程中调用。
+    判定稳定：拿到与窗口当前尺寸相符的帧后，间隔至少 ``settle_ms`` 再看一次，满足任一即可：
+    两帧差异（:func:`frame_diff`）小于 ``diff_threshold``；这段时间里 WGC 根本没送新帧
+    （WGC 只在画面变化时送帧）；或最近 3 次帧差大小接近（视频、动图等稳定动画，
+    见 :func:`is_diff_plateau`）。到 ``max_ms`` 仍未稳定则返回最近一帧并记 debug 日志——
+    ``max_ms`` 是硬上限。
+
+    WGC 迟迟（约 220 ms）拿不到尺寸正确的帧时，本次剩余时间改用 PrintWindow 继续同样的判断；
+    连续 3 次如此则对该窗口停用 WGC。会阻塞调用线程，请在工作线程中调用。
 
     Args:
         hwnd: 目标窗口句柄。
-        max_ms: 最长等待时间（毫秒）。
+        max_ms: 最长等待时间（毫秒），硬上限。
         diff_threshold: 视为“没变化”的帧差上限，范围 0–1。
-        settle_ms: 两次比较之间的最短间隔（毫秒）。
+        settle_ms: 两次比较之间的最短间隔（毫秒）；PrintWindow 也按这个间隔轮询。
+        min_wait_ms: 从调用起至少等多久才允许判定稳定（毫秒）。Electron / Chromium / Qt
+            应用改尺寸后常常先把旧画面拉伸或原样显示，过几十到上百毫秒才真正重排，
+            期间画面“看起来”是静止的；探测器对这类应用传约 120，其他应用传 0（默认）。
 
     Returns:
         与 :func:`capture_window` 相同格式的 BGR 图像。
 
     Raises:
         ValueError: 句柄无效或窗口已最小化。
-        CaptureError: 所有后端都失败。
+        CaptureError: 所有后端都失败，或回退 PrintWindow 时窗口无响应。
     """
     _check_capturable(hwnd)
     capturer = _get_cached_capturer(hwnd)
@@ -1033,18 +1228,21 @@ def wait_for_stable(
         "max_ms": max_ms,
         "diff_threshold": diff_threshold,
         "settle_ms": settle_ms,
+        "min_wait_ms": min_wait_ms,
         "clock": time.monotonic,
         "sleep": time.sleep,
     }
+    printwindow_source = _PrintWindowSource(hwnd)
     if capturer is not None:
-        image = _wait_for_stable_core(_WgcSource(capturer, hwnd), **options)
-        if image is None and capturer.frame_count == 0:
-            _disable_wgc_for(hwnd, capturer, f"{max_ms} ms 内没有任何帧")
-        if image is not None and not is_mostly_black(image):
+        wgc_source = _WgcSource(capturer, hwnd)
+        source = _HybridSource(wgc_source, printwindow_source, give_up_ms=_wgc_give_up_ms(capturer))
+        image = _wait_for_stable_core(source, **options)
+        _record_wgc_outcome(hwnd, capturer, wgc_source)
+        if image is not None and (source.switched or not is_mostly_black(image)):
             return image
         return _prefer_non_black(hwnd, image)[0]
 
-    image = _wait_for_stable_core(_PrintWindowSource(hwnd), **options)
+    image = _wait_for_stable_core(printwindow_source, **options)
     return image if image is not None else _capture_printwindow(hwnd)
 
 
@@ -1068,6 +1266,12 @@ def _cli_main(argv: list[str] | None = None) -> int:
         "--save", action="store_true", help="把最后一张图保存到 %%LOCALAPPDATA%%\\AdaptiveWM\\debug"
     )
     parser.add_argument("--stable", action="store_true", help="额外测一次 wait_for_stable")
+    parser.add_argument(
+        "--min-wait",
+        type=int,
+        default=0,
+        help="配合 --stable：最短等待毫秒数（Electron/Chromium/Qt 应用建议 120）",
+    )
     args = parser.parse_args(argv)
 
     from wm.winapi import _parse_hwnd, enable_dpi_awareness, get_foreground_window, get_window_info
@@ -1109,7 +1313,7 @@ def _cli_main(argv: list[str] | None = None) -> int:
             )
         if args.stable:
             start = time.perf_counter()
-            image = wait_for_stable(hwnd)
+            image = wait_for_stable(hwnd, min_wait_ms=args.min_wait)
             elapsed_ms = (time.perf_counter() - start) * 1000.0
             print(f"wait_for_stable shape={image.shape} {elapsed_ms:.1f} ms")
         if args.save and image is not None:
