@@ -1,0 +1,662 @@
+"""wm.app 阶段 1 整合入口与业务控制器单元测试。"""
+
+from __future__ import annotations
+
+import logging
+import sys
+import uuid
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+from PySide6.QtWidgets import QApplication
+
+from wm import app as app_mod
+from wm import winapi
+from wm.app import (
+    APP_NAME,
+    ERROR_ALREADY_EXISTS,
+    MSG_NO_PROFILE,
+    MSG_REPROBE_PLACEHOLDER,
+    MSG_UNDO_DONE,
+    MSG_UNDO_EMPTY,
+    AppController,
+    SingleInstanceGuard,
+    compute_target_rect,
+    configure_logging,
+)
+from wm.hotkey import HotkeyManager
+from wm.store import ProfileStore, make_key
+from wm.tray import TrayController
+from wm.types import (
+    Anchor,
+    MonitorInfo,
+    Profile,
+    ProfileSource,
+    Rect,
+    WindowInfo,
+)
+from wm.winapi import UndoStack, WindowAccessDenied
+
+
+@pytest.fixture(scope="module")
+def qapp() -> QApplication:
+    """复用或创建无头 QApplication 实例。"""
+    existing = QApplication.instance()
+    if isinstance(existing, QApplication):
+        return existing
+    return QApplication([])
+
+
+@pytest.fixture(autouse=True)
+def _cleanup_wm_log_handlers() -> Iterator[None]:
+    """测试结束后释放由 configure_logging 挂载的日志句柄并恢复 propagate，避免影响 caplog。"""
+    yield
+    wm_logger = logging.getLogger("wm")
+    for handler in list(wm_logger.handlers):
+        if getattr(handler, "_awm_managed", False):
+            wm_logger.removeHandler(handler)
+            handler.close()
+    wm_logger.propagate = True
+
+
+def _make_win(
+    *,
+    hwnd: int = 0x1234,
+    process_name: str = "wechat.exe",
+    class_name: str = "WeChatMainWndForPC",
+    title: str = "微信",
+    rect: Rect | None = None,
+    work_area: Rect | None = None,
+    resolution: tuple[int, int] = (2560, 1440),
+    dpi: int = 120,
+) -> WindowInfo:
+    """构造测试用 WindowInfo 快照。"""
+    resolved_rect = rect if rect is not None else Rect(100, 120, 1280, 860)
+    resolved_work = work_area if work_area is not None else Rect(0, 0, 2560, 1392)
+    monitor = MonitorInfo(
+        handle=0x10001,
+        work_area=resolved_work,
+        dpi=dpi,
+        resolution=resolution,
+    )
+    return WindowInfo(
+        hwnd=hwnd,
+        process_name=process_name,
+        class_name=class_name,
+        title=title,
+        rect=resolved_rect,
+        monitor=monitor,
+        min_size=None,
+    )
+
+
+def _make_profile(
+    win: WindowInfo,
+    *,
+    width: int = 1280,
+    height: int = 860,
+    anchor: Anchor = Anchor.KEEP,
+    source: ProfileSource = ProfileSource.MANUAL,
+) -> Profile:
+    """构造与窗口匹配的 Profile。"""
+    return Profile(
+        key=make_key(win),
+        width=width,
+        height=height,
+        anchor=anchor,
+        source=source,
+        score=None,
+        updated_at=1700000000.0,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 1. compute_target_rect 纯函数测试
+# ---------------------------------------------------------------------------
+
+
+def test_compute_target_rect_anchors() -> None:
+    """验证 KEEP / CENTER / LEFT 三种锚点在非零原点工作区下的定位结果。"""
+    win = _make_win(
+        rect=Rect(300, 200, 1400, 900),
+        work_area=Rect(60, 40, 2500, 1360),
+    )
+
+    keep_rect = compute_target_rect(
+        win,
+        _make_profile(win, width=1000, height=700, anchor=Anchor.KEEP),
+    )
+    assert keep_rect == Rect(300, 200, 1000, 700)
+
+    center_rect = compute_target_rect(
+        win,
+        _make_profile(win, width=1000, height=700, anchor=Anchor.CENTER),
+    )
+    assert center_rect == Rect(
+        60 + (2500 - 1000) // 2,
+        40 + (1360 - 700) // 2,
+        1000,
+        700,
+    )
+
+    left_rect = compute_target_rect(
+        win,
+        _make_profile(win, width=1000, height=700, anchor=Anchor.LEFT),
+    )
+    assert left_rect == Rect(60, 200, 1000, 700)
+
+
+def test_compute_target_rect_clamps_oversized_and_shifts_out_of_bounds() -> None:
+    """目标宽高超出工作区时应钳制；新位置越过四边边界时应平移回工作区内。"""
+    work = Rect(0, 40, 2000, 1200)
+
+    # 1) 目标尺寸大于工作区 -> 钳制为工作区宽高并贴合工作区原点
+    win_center = _make_win(rect=Rect(500, 300, 1000, 800), work_area=work)
+    clamped = compute_target_rect(
+        win_center,
+        _make_profile(win_center, width=3000, height=1800, anchor=Anchor.KEEP),
+    )
+    assert clamped == Rect(0, 40, 2000, 1200)
+
+    # 2) 右边与下边越界 -> 向左向上平移回工作区内
+    win_br = _make_win(rect=Rect(1600, 900, 800, 600), work_area=work)
+    shifted_br = compute_target_rect(
+        win_br,
+        _make_profile(win_br, width=1000, height=700, anchor=Anchor.KEEP),
+    )
+    assert shifted_br == Rect(1000, 540, 1000, 700)
+
+    # 3) 左边与上边越界（例如半屏外或被顶栏遮挡）-> 平移回工作区左/上边
+    win_tl = _make_win(rect=Rect(-200, -50, 800, 600), work_area=work)
+    shifted_tl = compute_target_rect(
+        win_tl,
+        _make_profile(win_tl, width=900, height=600, anchor=Anchor.KEEP),
+    )
+    assert shifted_tl == Rect(0, 40, 900, 600)
+
+    # 4) 非正尺寸抛出 ValueError
+    with pytest.raises(ValueError):
+        compute_target_rect(win_center, _make_profile(win_center, width=0, height=600))
+
+
+# ---------------------------------------------------------------------------
+# 2. AppController 核心流程测试（适配、保存、撤销、提权兜底、信号与暂停联动）
+# ---------------------------------------------------------------------------
+
+
+def _build_controller(
+    qapp: QApplication,
+    *,
+    register_results: dict[str, bool] | None = None,
+) -> tuple[
+    AppController,
+    ProfileStore,
+    UndoStack,
+    TrayController,
+    HotkeyManager,
+    list[tuple[str, str]],
+    list[bool],
+]:
+    """构造使用内存 SQLite 与可观测 mock 托盘气泡/热键的 AppController。"""
+    store = ProfileStore(":memory:")
+    undo_stack = UndoStack()
+    tray = TrayController(target_window_finder=lambda: 0x1234)
+    messages: list[tuple[str, str]] = []
+    quit_called: list[bool] = []
+
+    def _capture_message(title: str, message: str, duration_ms: int = 3000) -> None:
+        del duration_ms
+        messages.append((title, message))
+
+    tray.show_message = _capture_message  # type: ignore[method-assign]
+
+    results = register_results or {}
+    registered_names: dict[int, str] = {}
+
+    def _fake_register(_hwnd: int, hotkey_id: int, _mods: int, _vk: int) -> bool:
+        # 从 results 中按热键顺序或默认成功返回
+        if not results:
+            return True
+        idx = len(registered_names)
+        order = ("fit", "save", "undo", "reprobe")
+        name = order[idx] if idx < len(order) else f"hk_{idx}"
+        registered_names[hotkey_id] = name
+        return results.get(name, True)
+
+    hotkeys = HotkeyManager(
+        qapp,
+        register_fn=_fake_register,
+        unregister_fn=lambda _h, _i: True,
+    )
+    controller = AppController(
+        store=store,
+        undo_stack=undo_stack,
+        tray=tray,
+        hotkeys=hotkeys,
+        quit_callback=lambda: quit_called.append(True),
+    )
+    return controller, store, undo_stack, tray, hotkeys, messages, quit_called
+
+
+def test_fit_hit_pushes_undo_before_set_window_rect_and_logs_ms(
+    qapp: QApplication,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """一键适配命中缓存时，必须先 push 撤销栈再调 set_window_rect，并记录毫秒耗时。"""
+    controller, store, undo_stack, _tray, _hotkeys, messages, _quit = _build_controller(qapp)
+    win = _make_win(hwnd=0x2201, rect=Rect(150, 120, 1800, 1100))
+    store.put(_make_profile(win, width=1280, height=860, anchor=Anchor.KEEP))
+
+    events: list[tuple[str, Any]] = []
+
+    def _fake_push(windows: list[WindowInfo]) -> None:
+        events.append(("push", [w.hwnd for w in windows]))
+
+    def _fake_set_rect(hwnd: int, rect: Rect) -> None:
+        events.append(("set_window_rect", (hwnd, rect)))
+
+    monkeypatch.setattr(winapi, "get_foreground_window", lambda: win)
+    monkeypatch.setattr(undo_stack, "push", _fake_push)
+    monkeypatch.setattr(winapi, "set_window_rect", _fake_set_rect)
+
+    with caplog.at_level(logging.INFO, logger="wm.app"):
+        ok = controller.fit_foreground()
+
+    assert ok is True
+    assert events == [
+        ("push", [0x2201]),
+        ("set_window_rect", (0x2201, Rect(150, 120, 1280, 860))),
+    ]
+    assert messages == []
+    assert any("一键适配完成" in rec.message and "ms" in rec.message for rec in caplog.records)
+    controller.shutdown()
+
+
+def test_fit_miss_shows_bubble_without_moving(
+    qapp: QApplication,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """缓存未命中时气泡提示“还没有记录，先按 Ctrl+Alt+S 保存”，不移动窗口。"""
+    controller, _store, undo_stack, _tray, _hotkeys, messages, _quit = _build_controller(qapp)
+    win = _make_win(hwnd=0x2202)
+    set_called: list[int] = []
+
+    monkeypatch.setattr(winapi, "get_foreground_window", lambda: win)
+    monkeypatch.setattr(winapi, "set_window_rect", lambda hwnd, _r: set_called.append(hwnd))
+
+    assert controller.fit_foreground() is False
+    assert set_called == []
+    assert len(undo_stack) == 0
+    assert messages == [(APP_NAME, MSG_NO_PROFILE)]
+    controller.shutdown()
+
+
+def test_fit_handles_elevated_window_access_denied(
+    qapp: QApplication,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """管理员提权窗口触发 WindowAccessDenied 时不崩溃，弹出友好气泡提示。"""
+    controller, store, undo_stack, _tray, _hotkeys, messages, _quit = _build_controller(qapp)
+    win = _make_win(hwnd=0x2203, process_name="msedge.exe", title="Edge")
+    store.put(_make_profile(win, width=1200, height=800))
+
+    monkeypatch.setattr(winapi, "get_foreground_window", lambda: win)
+    monkeypatch.setattr(undo_stack, "push", lambda _wins: None)
+
+    def _raise_denied(hwnd: int, _rect: Rect) -> None:
+        raise WindowAccessDenied(hwnd)
+
+    monkeypatch.setattr(winapi, "set_window_rect", _raise_denied)
+
+    assert controller.fit_foreground() is False
+    assert len(messages) == 1
+    assert messages[0][0] == APP_NAME
+    assert "管理员权限" in messages[0][1]
+    assert "Edge" in messages[0][1]
+    controller.shutdown()
+
+
+def test_save_foreground_writes_manual_profile_and_shows_bubble(
+    qapp: QApplication,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ctrl+Alt+S 将当前窗口保存为 MANUAL / KEEP Profile，并弹出友好气泡提示。"""
+    controller, store, _undo, _tray, _hotkeys, messages, _quit = _build_controller(qapp)
+    wechat = _make_win(
+        hwnd=0x2301,
+        process_name="WeChat.exe",
+        class_name="WeChatMainWndForPC",
+        title="微信",
+        rect=Rect(200, 150, 1280, 860),
+    )
+    monkeypatch.setattr(winapi, "get_foreground_window", lambda: wechat)
+
+    assert controller.save_foreground() is True
+
+    saved = store.get(make_key(wechat))
+    assert saved is not None
+    assert saved.source is ProfileSource.MANUAL
+    assert saved.anchor is Anchor.KEEP
+    assert saved.width == 1280
+    assert saved.height == 860
+    assert saved.score is None
+    assert messages == [(APP_NAME, "已记住 微信 1280×860")]
+
+    # 未在内置映射表中的应用名应自动去掉 .exe 后缀
+    custom_app = _make_win(
+        hwnd=0x2302,
+        process_name="CustomTool.exe",
+        class_name="CustomWnd",
+        title="自定义工具",
+        rect=Rect(50, 50, 960, 720),
+    )
+    monkeypatch.setattr(winapi, "get_foreground_window", lambda: custom_app)
+    assert controller.save_foreground() is True
+    assert messages[-1] == (APP_NAME, "已记住 customtool 960×720")
+    controller.shutdown()
+
+
+def test_undo_last_with_and_without_history_and_access_denied(
+    qapp: QApplication,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """验证撤销在空栈、有记录以及遇到权限拒绝时的返回值与气泡文案。"""
+    controller, _store, undo_stack, _tray, _hotkeys, messages, _quit = _build_controller(qapp)
+
+    # 1) 空撤销栈
+    monkeypatch.setattr(undo_stack, "pop_and_restore", lambda: False)
+    assert controller.undo_last() is False
+    assert messages[-1] == (APP_NAME, MSG_UNDO_EMPTY)
+
+    # 2) 有记录并成功恢复
+    monkeypatch.setattr(undo_stack, "pop_and_restore", lambda: True)
+    assert controller.undo_last() is True
+    assert messages[-1] == (APP_NAME, MSG_UNDO_DONE)
+
+    # 3) 恢复时遇到提权窗口拒绝，不崩溃并提示
+    def _raise_denied() -> bool:
+        raise WindowAccessDenied(0x2401)
+
+    monkeypatch.setattr(undo_stack, "pop_and_restore", _raise_denied)
+    assert controller.undo_last() is False
+    assert "管理员权限" in messages[-1][1]
+    controller.shutdown()
+
+
+def test_tray_signals_pause_fit_quit_and_hotkey_dispatch(
+    qapp: QApplication,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """验证托盘信号、暂停联动、热键经 QTimer.singleShot(0) 异步派发与安全退出清理。"""
+    controller, store, undo_stack, tray, hotkeys, messages, quit_called = _build_controller(
+        qapp,
+        register_results={"fit": True, "save": True, "undo": False, "reprobe": True},
+    )
+    controller.wire_signals()
+
+    # 部分快捷键注册失败时应通过气泡提示用户
+    failed = controller.register_default_hotkeys()
+    assert len(failed) == 1
+    assert "Ctrl+Alt+Z" in failed[0]
+    assert len(messages) == 1
+    assert "Ctrl+Alt+Z" in messages[0][1]
+
+    # 触发 reprobe 热键：原生事件回调内仅排入 QTimer.singleShot(0)，不立即同步执行
+    reprobe_id = hotkeys._by_name["reprobe"].hotkey_id
+    messages.clear()
+    assert hotkeys._handle_hotkey_id(reprobe_id) is True
+    assert messages == []
+    qapp.processEvents()
+    assert messages == [(APP_NAME, MSG_REPROBE_PLACEHOLDER)]
+
+    # 托盘点击“暂停” -> 热键暂停，触发热键不再排入回调
+    messages.clear()
+    tray.pause_action.trigger()
+    assert hotkeys.paused is True
+    assert hotkeys._handle_hotkey_id(reprobe_id) is True
+    qapp.processEvents()
+    assert messages == []
+
+    # 恢复后重新生效
+    tray.pause_action.trigger()
+    assert hotkeys.paused is False
+
+    # 托盘“一键适配”信号按捕获的 hwnd 调用 get_window_info 并恢复尺寸
+    win = _make_win(hwnd=0x1234, rect=Rect(100, 100, 1600, 1000))
+    store.put(_make_profile(win, width=1100, height=750))
+    resized: list[tuple[int, Rect]] = []
+    monkeypatch.setattr(winapi, "get_window_info", lambda hwnd: win if hwnd == 0x1234 else None)
+    monkeypatch.setattr(undo_stack, "push", lambda _wins: None)
+    monkeypatch.setattr(winapi, "set_window_rect", lambda hwnd, r: resized.append((hwnd, r)))
+
+    tray.menu.aboutToShow.emit()
+    tray.fit_action.trigger()
+    assert resized == [(0x1234, Rect(100, 100, 1100, 750))]
+
+    # 托盘“退出”信号：注销热键、隐藏托盘、关闭数据库并调用 quit_callback
+    unregister_called: list[bool] = []
+    orig_unregister_all = hotkeys.unregister_all
+    monkeypatch.setattr(
+        hotkeys,
+        "unregister_all",
+        lambda: (unregister_called.append(True), orig_unregister_all())[1],
+    )
+    tray.quit_action.trigger()
+    assert unregister_called == [True]
+    assert quit_called == [True]
+    # 重复调用 shutdown 应幂等不抛错
+    controller.shutdown()
+
+
+# ---------------------------------------------------------------------------
+# 3. SingleInstanceGuard、日志初始化与 main() 启动顺序测试
+# ---------------------------------------------------------------------------
+
+
+def test_single_instance_guard_second_launch_exits_and_closes_handle() -> None:
+    """mock CreateMutexW 返回 ERROR_ALREADY_EXISTS 时应关闭重复句柄并返回 False。"""
+    closed: list[int] = []
+    calls = 0
+
+    def _fake_create(_name: str) -> tuple[int, int]:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return (1001, 0)
+        return (1002, ERROR_ALREADY_EXISTS)
+
+    def _fake_close(handle: int) -> bool:
+        closed.append(handle)
+        return True
+
+    first = SingleInstanceGuard(
+        "Local\\TestGuardMock",
+        create_mutex_fn=_fake_create,
+        close_handle_fn=_fake_close,
+    )
+    second = SingleInstanceGuard(
+        "Local\\TestGuardMock",
+        create_mutex_fn=_fake_create,
+        close_handle_fn=_fake_close,
+    )
+
+    assert first.acquire() is True
+    assert first.acquired is True
+
+    # 第二次启动检测到 ERROR_ALREADY_EXISTS，立刻释放 1002 并返回 False
+    assert second.acquire() is False
+    assert second.acquired is False
+    assert closed == [1002]
+
+    # 首个实例退出时释放 1001（幂等）
+    first.release()
+    first.release()
+    assert first.acquired is False
+    assert closed == [1002, 1001]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="仅在 Windows 上测试真实命名互斥量")
+def test_single_instance_guard_real_win32_mutex() -> None:
+    """在真实 Windows 环境下验证同名命名互斥量阻止双开、释放后可再次获取。"""
+    mutex_name = f"Local\\AdaptiveWM_Test_{uuid.uuid4().hex}"
+    g1 = SingleInstanceGuard(mutex_name)
+    g2 = SingleInstanceGuard(mutex_name)
+    try:
+        assert g1.acquire() is True
+        assert g2.acquire() is False
+    finally:
+        g1.release()
+        g2.release()
+
+    g3 = SingleInstanceGuard(mutex_name)
+    try:
+        assert g3.acquire() is True
+    finally:
+        g3.release()
+
+
+def test_main_startup_order_and_exits_early_when_already_running(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """验证 main() 先调用 enable_dpi_awareness -> 日志 -> 单实例检查，双开时不建 QApplication。"""
+    order: list[str] = []
+    qapp_created: list[bool] = []
+
+    monkeypatch.setattr(winapi, "enable_dpi_awareness", lambda: order.append("dpi"))
+
+    def _fake_configure_logging() -> Path:
+        order.append("logging")
+        return configure_logging(tmp_path / "awm.log")
+
+    class _BusyGuard:
+        def acquire(self) -> bool:
+            order.append("guard_acquire")
+            return False
+
+        def release(self) -> None:
+            order.append("guard_release")
+
+    def _fail_if_qapp(*_args: Any, **_kwargs: Any) -> Any:
+        qapp_created.append(True)
+        raise AssertionError("双开退出时不应创建 QApplication")
+
+    monkeypatch.setattr(app_mod, "configure_logging", _fake_configure_logging)
+    monkeypatch.setattr(app_mod, "SingleInstanceGuard", _BusyGuard)
+    monkeypatch.setattr(app_mod, "QApplication", _fail_if_qapp)
+
+    app_mod.main()
+
+    assert order == ["dpi", "logging", "guard_acquire"]
+    assert qapp_created == []
+    assert (tmp_path / "awm.log").exists()
+
+
+def test_main_full_startup_sequence_and_finally_cleanup(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """验证 main() 完整启动顺序及异常退出时 finally 兜底清理全部资源。"""
+    order: list[str] = []
+
+    monkeypatch.setattr(winapi, "enable_dpi_awareness", lambda: order.append("dpi"))
+    monkeypatch.setattr(
+        app_mod,
+        "configure_logging",
+        lambda: (order.append("logging"), configure_logging(tmp_path / "awm_full.log"))[1],
+    )
+
+    class _FakeGuard:
+        def acquire(self) -> bool:
+            order.append("guard_acquire")
+            return True
+
+        def release(self) -> None:
+            order.append("guard_release")
+
+    class _FakeQApp:
+        def __init__(self, _argv: list[str]) -> None:
+            order.append("qapp_init")
+
+        def setQuitOnLastWindowClosed(self, flag: bool) -> None:
+            order.append(f"quit_on_last={flag}")
+
+        def quit(self) -> None:
+            order.append("qapp_quit")
+
+        def exec(self) -> int:
+            order.append("qapp_exec")
+            return 0
+
+    class _FakeStore:
+        def __init__(self) -> None:
+            order.append("store_init")
+
+        def close(self) -> None:
+            order.append("store_close")
+
+    class _FakeSignal:
+        def connect(self, _cb: Any) -> None:
+            return None
+
+    class _FakeTray:
+        def __init__(self) -> None:
+            self.fit_requested = _FakeSignal()
+            self.pause_toggled = _FakeSignal()
+            self.quit_requested = _FakeSignal()
+            order.append("tray_init")
+
+        def show(self) -> None:
+            order.append("tray_show")
+
+        def hide(self) -> None:
+            order.append("tray_hide")
+
+        def show_message(self, _t: str, _m: str, _d: int = 3000) -> None:
+            return None
+
+    class _FakeHotkeys:
+        def __init__(self, _app: Any) -> None:
+            order.append("hotkeys_init")
+
+        def register(self, name: str, _combo: str, _cb: Any) -> bool:
+            order.append(f"register:{name}")
+            return True
+
+        def set_paused(self, _paused: bool) -> None:
+            return None
+
+        def unregister_all(self) -> None:
+            order.append("hotkeys_unregister_all")
+
+    monkeypatch.setattr(app_mod, "SingleInstanceGuard", _FakeGuard)
+    monkeypatch.setattr(app_mod, "QApplication", _FakeQApp)
+    monkeypatch.setattr(app_mod, "ProfileStore", _FakeStore)
+    monkeypatch.setattr(app_mod, "TrayController", _FakeTray)
+    monkeypatch.setattr(app_mod, "HotkeyManager", _FakeHotkeys)
+
+    app_mod.main()
+
+    # 关键启动顺序断言
+    assert order[:5] == [
+        "dpi",
+        "logging",
+        "guard_acquire",
+        "qapp_init",
+        "quit_on_last=False",
+    ]
+    assert order.index("tray_show") < order.index("qapp_exec")
+    assert order.index("register:fit") < order.index("qapp_exec")
+    assert order.index("register:save") < order.index("qapp_exec")
+    assert order.index("register:undo") < order.index("qapp_exec")
+    assert order.index("register:reprobe") < order.index("qapp_exec")
+    # 退出后兜底释放顺序
+    assert order[-4:] == [
+        "hotkeys_unregister_all",
+        "tray_hide",
+        "store_close",
+        "guard_release",
+    ]

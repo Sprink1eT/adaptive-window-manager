@@ -17,6 +17,7 @@ import ctypes
 import os
 import subprocess
 import sys
+from collections.abc import Callable
 from ctypes import wintypes
 from dataclasses import dataclass, field
 from typing import Any
@@ -56,6 +57,7 @@ class _FakeWindow:
     access_denied_on_set: bool = False
     access_denied_on_show: bool = False
     set_pos_error: int = 0
+    set_pos_hook: Callable[[_FakeWindow, int, int, int, int], None] | None = None
 
 
 @dataclass
@@ -187,6 +189,10 @@ class _FakeUser32:
         if win.set_pos_error:
             ctypes.set_last_error(win.set_pos_error)
             return 0
+
+        if win.set_pos_hook is not None:
+            win.set_pos_hook(win, x, y, cx, cy)
+            return 1
 
         # 模拟移动后保持相同隐形边距，便于后续回读验证
         if win.visible_rect is not None and win.dwm_frame_hr == 0:
@@ -552,20 +558,15 @@ def test_set_window_rect_restores_maximized_before_reading_margins(
 
     winapi.set_window_rect(0x104, Rect(x=100, y=100, width=1200, height=800))
 
-    # 验证严格顺序：ShowWindow(SW_RESTORE) 在读取矩形与 SetWindowPos 之前
+    # 验证严格顺序：ShowWindow(SW_RESTORE) 发生在任何矩形查询与 SetWindowPos 之前
     call_names = [name for name, _ in fake_win32.calls]
-    assert call_names == [
-        "ShowWindow",
-        "GetWindowRect",
-        "DwmGetWindowAttribute",
-        "SetWindowPos",
-    ]
+    assert call_names[0] == "ShowWindow"
     assert fake_win32.calls[0] == ("ShowWindow", (0x104, winapi._SW_RESTORE))
-    # 使用的是还原后的 (7, 0, 7, 7) 边距，而非最大化时的 (8, 8, 8, 8)
-    assert fake_win32.calls[-1] == (
-        "SetWindowPos",
+    set_pos_calls = [arg for name, arg in fake_win32.calls if name == "SetWindowPos"]
+    # 还原后已在工作区内且读回一致，仅调用 1 次 SetWindowPos，且使用还原后的 (7, 0, 7, 7) 边距
+    assert set_pos_calls == [
         (0x104, 93, 100, 1214, 807, winapi._SWP_NOZORDER | winapi._SWP_NOACTIVATE),
-    )
+    ]
 
 
 def test_set_window_rect_restores_minimized_first(fake_win32: _FakeWin32Libs) -> None:
@@ -582,10 +583,124 @@ def test_set_window_rect_restores_minimized_first(fake_win32: _FakeWin32Libs) ->
     winapi.set_window_rect(0x105, Rect(x=120, y=80, width=1000, height=600))
 
     assert fake_win32.calls[0] == ("ShowWindow", (0x105, winapi._SW_RESTORE))
-    assert fake_win32.calls[-1] == (
-        "SetWindowPos",
+    set_pos_calls = [arg for name, arg in fake_win32.calls if name == "SetWindowPos"]
+    assert set_pos_calls == [
         (0x105, 113, 80, 1014, 607, winapi._SWP_NOZORDER | winapi._SWP_NOACTIVATE),
+    ]
+
+
+def test_set_window_rect_in_work_area_and_exact_readback_calls_once(
+    fake_win32: _FakeWin32Libs,
+) -> None:
+    """窗口完全在工作区内且首次设置后读回尺寸一致时，仅调用 1 次 SetWindowPos。"""
+    fake_win32.windows[0x106] = _FakeWindow(
+        hwnd=0x106,
+        outer_rect=(193, 100, 1207, 807),
+        visible_rect=(200, 100, 1200, 800),
     )
+
+    winapi.set_window_rect(0x106, Rect(x=300, y=120, width=900, height=650))
+
+    set_pos_calls = [arg for name, arg in fake_win32.calls if name == "SetWindowPos"]
+    assert len(set_pos_calls) == 1
+    assert set_pos_calls[0] == (
+        0x106,
+        293,
+        120,
+        914,
+        657,
+        winapi._SWP_NOZORDER | winapi._SWP_NOACTIVATE,
+    )
+
+
+def test_set_window_rect_offscreen_moves_into_work_area_before_resize(
+    fake_win32: _FakeWin32Libs,
+) -> None:
+    """窗口一半在屏幕外（且超出工作区宽度）时，先钳制挪入工作区，再重算边距设目标尺寸。"""
+
+    def _on_set_pos(win: _FakeWindow, x: int, y: int, cx: int, cy: int) -> None:
+        # 模拟窗口挪入工作区后，DWM 隐形边距由失真值 (0,0,0,0) 恢复为真实值 (7,0,7,7)
+        win.outer_rect = (x, y, x + cx, y + cy)
+        win.visible_rect = (x + 7, y, x + cx - 7, y + cy - 7)
+
+    fake_win32.windows[0x107] = _FakeWindow(
+        hwnd=0x107,
+        # 初始位于工作区右侧与上方越界，且宽度 2800 大于工作区宽度 2560
+        outer_rect=(2000, -100, 4800, 700),
+        visible_rect=(2000, -100, 4800, 700),
+        set_pos_hook=_on_set_pos,
+    )
+
+    winapi.set_window_rect(0x107, Rect(x=100, y=100, width=1200, height=800))
+
+    set_pos_calls = [arg for name, arg in fake_win32.calls if name == "SetWindowPos"]
+    # 第 1 次：先按工作区 (0, 0, 2560, 1392) 钳制宽高与位置挪入工作区
+    # 第 2 次：重算真实隐形边距 (7, 0, 7, 7) 后设置目标 1200x800，读回一致不再重试
+    assert set_pos_calls == [
+        (0x107, 0, 0, 2560, 800, winapi._SWP_NOZORDER | winapi._SWP_NOACTIVATE),
+        (0x107, 93, 100, 1214, 807, winapi._SWP_NOZORDER | winapi._SWP_NOACTIVATE),
+    ]
+    assert winapi.get_window_info(0x107).rect == Rect(x=100, y=100, width=1200, height=800)
+
+
+def test_set_window_rect_retries_once_on_readback_mismatch(
+    fake_win32: _FakeWin32Libs,
+) -> None:
+    """首次设置后读回宽高不一致时，重新读取隐形边距并重试 1 次后精确匹配。"""
+    attempt = 0
+
+    def _on_set_pos(win: _FakeWindow, x: int, y: int, cx: int, cy: int) -> None:
+        nonlocal attempt
+        attempt += 1
+        win.outer_rect = (x, y, x + cx, y + cy)
+        # 模拟首次设置时因跨 DPI 边距从 (7,0,7,7) 变为 (10,0,10,10)，导致首次可见宽高少 6x3
+        win.visible_rect = (x + 10, y, x + cx - 10, y + cy - 10)
+
+    fake_win32.windows[0x108] = _FakeWindow(
+        hwnd=0x108,
+        outer_rect=(93, 100, 1307, 907),
+        visible_rect=(100, 100, 1300, 900),
+        set_pos_hook=_on_set_pos,
+    )
+
+    winapi.set_window_rect(0x108, Rect(x=200, y=150, width=1000, height=700))
+
+    set_pos_calls = [arg for name, arg in fake_win32.calls if name == "SetWindowPos"]
+    assert attempt == 2
+    assert set_pos_calls == [
+        # 首次按旧边距 (7, 0, 7, 7) 补偿
+        (0x108, 193, 150, 1014, 707, winapi._SWP_NOZORDER | winapi._SWP_NOACTIVATE),
+        # 读回发现实际为 994x697 != 1000x700，重读新边距 (10, 0, 10, 10) 并重试 1 次
+        (0x108, 190, 150, 1020, 710, winapi._SWP_NOZORDER | winapi._SWP_NOACTIVATE),
+    ]
+    assert winapi.get_window_info(0x108).rect == Rect(x=200, y=150, width=1000, height=700)
+
+
+def test_set_window_rect_stops_after_single_retry_on_min_size(
+    fake_win32: _FakeWin32Libs,
+) -> None:
+    """遇到应用 min_size 限制导致重试后仍不一致时，最多只重试 1 次，不会死循环。"""
+
+    def _on_set_pos(win: _FakeWindow, x: int, y: int, cx: int, cy: int) -> None:
+        # 模拟应用强制最小可见宽度 900、最小高度 650
+        actual_cx = max(cx, 914)
+        actual_cy = max(cy, 657)
+        win.outer_rect = (x, y, x + actual_cx, y + actual_cy)
+        win.visible_rect = (x + 7, y, x + actual_cx - 7, y + actual_cy - 7)
+
+    fake_win32.windows[0x109] = _FakeWindow(
+        hwnd=0x109,
+        outer_rect=(93, 100, 1307, 907),
+        visible_rect=(100, 100, 1300, 900),
+        set_pos_hook=_on_set_pos,
+    )
+
+    winapi.set_window_rect(0x109, Rect(x=200, y=150, width=500, height=400))
+
+    set_pos_calls = [arg for name, arg in fake_win32.calls if name == "SetWindowPos"]
+    # 首次设置 + 最多 1 次重试 = 共 2 次
+    assert len(set_pos_calls) == 2
+    assert winapi.get_window_info(0x109).rect == Rect(x=200, y=150, width=900, height=650)
 
 
 def test_set_window_rect_raises_window_access_denied(fake_win32: _FakeWin32Libs) -> None:
@@ -685,12 +800,19 @@ def test_list_visible_windows_filters_and_closes_handles(fake_win32: _FakeWin32L
 
 
 def test_get_foreground_window_and_shell_filtering(fake_win32: _FakeWin32Libs) -> None:
-    """前台为常规窗口返回 WindowInfo，为 0 或桌面/任务栏时返回 None。"""
+    """前台为常规窗口返回 WindowInfo，为 0、本进程或桌面/任务栏/溢出面板时返回 None。"""
+    own_pid = os.getpid()
     fake_win32.windows[0x401] = _FakeWindow(hwnd=0x401, title="Edge")
     fake_win32.windows[0x402] = _FakeWindow(
         hwnd=0x402,
         class_name="Shell_TrayWnd",
         title="任务栏",
+    )
+    fake_win32.windows[0x404] = _FakeWindow(
+        hwnd=0x404,
+        pid=own_pid,
+        class_name="Qt6120QWindowIcon",
+        title="自身托盘菜单",
     )
 
     fake_win32.foreground_hwnd = 0
@@ -698,6 +820,26 @@ def test_get_foreground_window_and_shell_filtering(fake_win32: _FakeWin32Libs) -
 
     fake_win32.foreground_hwnd = 0x402
     assert winapi.get_foreground_window() is None
+
+    # 本进程自身窗口必须被过滤
+    fake_win32.foreground_hwnd = 0x404
+    assert winapi.get_foreground_window() is None
+
+    # 托盘溢出面板与系统浮层类名必须全部被过滤
+    for idx, cls_name in enumerate(
+        (
+            "NotifyIconOverflowWindow",
+            "TopLevelWindowForOverflowXamlIsland",
+            "Windows.UI.Core.CoreWindow",
+            "Shell_InputSwitchTopLevelWindow",
+            "TaskListThumbnailWnd",
+            "Shell_Dim",
+        ),
+        start=0x410,
+    ):
+        fake_win32.windows[idx] = _FakeWindow(hwnd=idx, class_name=cls_name, title=cls_name)
+        fake_win32.foreground_hwnd = idx
+        assert winapi.get_foreground_window() is None
 
     fake_win32.foreground_hwnd = 0x401
     fg = winapi.get_foreground_window()

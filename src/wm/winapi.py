@@ -60,13 +60,19 @@ _DEFAULT_DPI = 96
 # OpenProcess 最小信息查询权限（可跨权限查询普通与提权进程的可执行文件路径）
 _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 
-# 桌面与任务栏等系统外壳窗口类名，不作为可调节应用窗口返回
+# 桌面、任务栏、托盘溢出面板与系统浮层等系统外壳窗口类名，不作为可调节应用窗口返回
 _SHELL_WINDOW_CLASSES = frozenset(
     {
         "Progman",
         "WorkerW",
         "Shell_TrayWnd",
         "Shell_SecondaryTrayWnd",
+        "NotifyIconOverflowWindow",
+        "TopLevelWindowForOverflowXamlIsland",
+        "Windows.UI.Core.CoreWindow",
+        "Shell_InputSwitchTopLevelWindow",
+        "TaskListThumbnailWnd",
+        "Shell_Dim",
     }
 )
 
@@ -387,6 +393,59 @@ def _get_invisible_margins(hwnd: int) -> tuple[int, int, int, int]:
     )
 
 
+def _is_rect_within(inner: Rect, bounds: Rect) -> bool:
+    """判断矩形 ``inner`` 是否完全落在 ``bounds`` 内部（含边界贴齐）。"""
+    return (
+        inner.x >= bounds.x
+        and inner.y >= bounds.y
+        and inner.x + inner.width <= bounds.x + bounds.width
+        and inner.y + inner.height <= bounds.y + bounds.height
+    )
+
+
+def _clamp_rect_to_bounds(rect: Rect, bounds: Rect) -> Rect:
+    """将矩形钳制并平移到 ``bounds`` 内部。
+
+    若原始宽高大于 ``bounds``，会一并把宽高钳制到 ``bounds`` 范围内，
+    确保返回矩形的宽高均为正且四边均处于工作区内。
+    """
+    from wm.types import Rect
+
+    width = min(max(rect.width, 1), bounds.width)
+    height = min(max(rect.height, 1), bounds.height)
+    max_x = bounds.x + bounds.width - width
+    max_y = bounds.y + bounds.height - height
+    x = min(max(rect.x, bounds.x), max_x)
+    y = min(max(rect.y, bounds.y), max_y)
+    return Rect(x=x, y=y, width=width, height=height)
+
+
+def _apply_window_rect(hwnd: int, rect: Rect) -> None:
+    """读取当前隐形阴影边距并调用一次 ``SetWindowPos`` 设置窗口可见边框。"""
+    libs = _get_libs()
+    left_margin, top_margin, right_margin, bottom_margin = _get_invisible_margins(hwnd)
+    outer_x = rect.x - left_margin
+    outer_y = rect.y - top_margin
+    outer_w = rect.width + left_margin + right_margin
+    outer_h = rect.height + top_margin + bottom_margin
+
+    ctypes.set_last_error(0)
+    ok = libs.user32.SetWindowPos(
+        hwnd,
+        None,
+        outer_x,
+        outer_y,
+        outer_w,
+        outer_h,
+        _SWP_NOZORDER | _SWP_NOACTIVATE,
+    )
+    if not ok:
+        err = ctypes.get_last_error()
+        if err == _ERROR_ACCESS_DENIED:
+            raise WindowAccessDenied(hwnd, "设置窗口位置/尺寸失败（可能为管理员提权窗口）")
+        raise ctypes.WinError(err)
+
+
 def _is_cloaked(hwnd: int) -> bool:
     """判断窗口是否被 DWM 隐藏（如后台 UWP 应用或其它虚拟桌面上的窗口）。"""
     libs = _get_libs()
@@ -626,8 +685,8 @@ def get_foreground_window() -> WindowInfo | None:
     """获取当前前台活动窗口的信息快照。
 
     Returns:
-        当前前台窗口对应的 ``WindowInfo``；若无有效前台窗口（如桌面、任务栏或
-        权限不足无法读取的特殊窗口）则返回 ``None``。
+        当前前台窗口对应的 ``WindowInfo``；若无有效前台窗口（如桌面、任务栏、
+        托盘溢出面板、本进程自身窗口或权限不足无法读取的特殊窗口）则返回 ``None``。
     """
     libs = _get_libs()
     hwnd = libs.user32.GetForegroundWindow()
@@ -640,6 +699,10 @@ def get_foreground_window() -> WindowInfo | None:
     if (shell_hwnd and hwnd_int == int(shell_hwnd)) or (
         desktop_hwnd and hwnd_int == int(desktop_hwnd)
     ):
+        return None
+
+    # 过滤本进程自身窗口（如托盘菜单或未来浮层），避免误将自身当作适配目标
+    if _get_window_pid(hwnd_int) == os.getpid():
         return None
 
     try:
@@ -739,10 +802,14 @@ def set_window_rect(hwnd: int, rect: Rect) -> None:
     实现步骤：
     1. 若窗口处于最大化或最小化状态，先调用 ``ShowWindow(hwnd, SW_RESTORE)`` 还原，
        避免最大化溢出边或最小化虚拟坐标导致边距计算错误；
-    2. 在还原后的普通状态下计算 ``GetWindowRect`` 与 ``DWMWA_EXTENDED_FRAME_BOUNDS``
-       的隐形阴影边差值并补偿；
-    3. 调用 ``SetWindowPos(..., SWP_NOZORDER | SWP_NOACTIVATE)`` 移动并缩放窗口；
-    4. 若系统返回 ``ERROR_ACCESS_DENIED``（如管理员提权窗口），抛出 ``WindowAccessDenied``。
+    2. 正式调整前检查当前可见边框是否完全处于所在显示器工作区内；若任意一边超出
+       工作区（例如窗口被拖到半屏外），先平移/钳制进工作区，避免跨屏/越界导致
+       DWM 隐形阴影边距失真或缩放被系统截断；
+    3. 重新计算 ``GetWindowRect`` 与 ``DWMWA_EXTENDED_FRAME_BOUNDS`` 的隐形阴影边差值，
+       调用 ``SetWindowPos(..., SWP_NOZORDER | SWP_NOACTIVATE)`` 移动并缩放窗口；
+    4. 设置后立即读回实际可见边框；若宽高与目标不一致（如 DPI 缩放切换后边距变化），
+       重新读取隐形边距并最多重试一次 ``SetWindowPos``，避免碰到应用最小尺寸时死循环；
+    5. 若系统返回 ``ERROR_ACCESS_DENIED``（如管理员提权窗口），抛出 ``WindowAccessDenied``。
 
     Args:
         hwnd: 目标窗口句柄（HWND 整数值）。
@@ -770,27 +837,23 @@ def set_window_rect(hwnd: int, rect: Rect) -> None:
         if not prev_visible and err == _ERROR_ACCESS_DENIED:
             raise WindowAccessDenied(hwnd, "还原窗口失败（可能为管理员提权窗口）")
 
-    left_margin, top_margin, right_margin, bottom_margin = _get_invisible_margins(hwnd)
-    outer_x = rect.x - left_margin
-    outer_y = rect.y - top_margin
-    outer_w = rect.width + left_margin + right_margin
-    outer_h = rect.height + top_margin + bottom_margin
+    # 窗口位于屏幕外或跨工作区边界时，先将其挪入当前显示器工作区再计算隐形边距
+    current_rect = _get_visible_rect(hwnd)
+    work_area = get_monitor_for_window(hwnd).work_area
+    if (
+        work_area.width > 0
+        and work_area.height > 0
+        and not _is_rect_within(current_rect, work_area)
+    ):
+        in_bounds_rect = _clamp_rect_to_bounds(current_rect, work_area)
+        _apply_window_rect(hwnd, in_bounds_rect)
 
-    ctypes.set_last_error(0)
-    ok = libs.user32.SetWindowPos(
-        hwnd,
-        None,
-        outer_x,
-        outer_y,
-        outer_w,
-        outer_h,
-        _SWP_NOZORDER | _SWP_NOACTIVATE,
-    )
-    if not ok:
-        err = ctypes.get_last_error()
-        if err == _ERROR_ACCESS_DENIED:
-            raise WindowAccessDenied(hwnd, "设置窗口位置/尺寸失败（可能为管理员提权窗口）")
-        raise ctypes.WinError(err)
+    _apply_window_rect(hwnd, rect)
+
+    # 读回校验：若首次缩放后可见宽高与预期不符，重算隐形边距并最多重试一次
+    actual_rect = _get_visible_rect(hwnd)
+    if (actual_rect.width, actual_rect.height) != (rect.width, rect.height):
+        _apply_window_rect(hwnd, rect)
 
 
 class UndoStack:
