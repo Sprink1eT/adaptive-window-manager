@@ -15,6 +15,20 @@
 注意：``uiautomation`` 包在 import 时会调用一次 ``SetProcessDpiAwareness``。
 程序入口必须先调用 ``wm.winapi.enable_dpi_awareness()``（Per-Monitor V2），
 之后 ``uiautomation`` 的那次调用会失败且无副作用，UIA 返回的坐标才是物理像素。
+
+COM 线程模型的假设（改动线程代码前请先读）：
+
+- 每个工作线程以单线程套间（STA）初始化 COM。``uiautomation`` 在进程里只创建一个
+  ``IUIAutomation`` 单例（CUIAutomation），它在注册表里的线程模型是 "Both"、内部是
+  自由线程的，因此可以被后来替换上来的其他 STA 工作线程直接共用，不需要跨套间封送。
+  这也是 ``uiautomation`` 包自己的用法（每个线程先 InitializeUIAutomationInCurrentThread）。
+- 但单个控件对象（Control / Pattern）只在创建它的线程里使用，绝不跨线程传递；
+  跨线程传递的只有纯 Python 的 ``NodeInfo``。
+- 工作线程从不 CoUninitialize：如果创建单例的线程反初始化了 COM，单例所在的
+  UIAutomationCore.dll 可能被卸载，之后其他线程再用就会崩溃。
+- 工作线程都是守护线程（daemon）：进程退出时不会等待卡在目标应用里的 UIA 调用。
+  comtypes 在 import 时注册了 atexit 钩子（CoUninitialize），退出时可能在日志里留下
+  无害的报错；守护线程在解释器退出时被直接终止，不做任何清理，这是预期行为。
 """
 
 from __future__ import annotations
@@ -59,6 +73,10 @@ _CT_SCROLLBAR = 50014
 _CT_SLIDER = 50015
 _CT_SPINNER = 50016
 _CT_TEXT = 50020
+_CT_CUSTOM = 50025
+_CT_DOCUMENT = 50030
+_CT_WINDOW = 50032
+_CT_PANE = 50033
 _CT_TOOLTIP = 50022
 _CT_THUMB = 50027
 _CT_SPLITBUTTON = 50031
@@ -114,6 +132,11 @@ _FULL_VIEW_PCT = 100.0
 # （常见情况：一个不能滚的外层 Pane 和内层真正滚动的 Document 边框几乎重合）
 _MAIN_AREA_TIE_RATIO = 0.98
 
+# 主内容区至少要占窗口可见面积的 30%。更小的可滚动区域（下拉框、侧栏列表、小输入框）
+# 不能代表“窗口内容是否装下”，此时宁可报告“没有主内容区”（view_pct 为 None），
+# 让 scorer 退回视觉信号，也不要拿一个小控件的滚动比例误导评分。
+_MIN_MAIN_AREA_RATIO = 0.30
+
 # 判定“看得见的横向滚动条”的最小尺寸（物理像素）：太短的多半是装饰或折叠状态
 _MIN_SCROLLBAR_LENGTH_PX = 32
 _MIN_SCROLLBAR_THICKNESS_PX = 2
@@ -128,6 +151,10 @@ _DEFAULT_MAX_DEPTH = 12
 _WORKER_GRACE_S = 0.05
 # 同时存活的“卡死线程”上限。目标应用彻底挂起时不能无限开线程。
 _MAX_STUCK_WORKERS = 4
+# prewarm 任务没有调用方在等，给它一个很宽松的截止时间（comtypes 首次生成代码可能要几秒）
+_PREWARM_DEADLINE_S = 60.0
+# 记录过超时/出错告警的窗口数量上限（超过后清空重来，防止长期运行时无限增长）
+_WARNED_HWNDS_MAX = 256
 
 # --- Chromium / Electron 无障碍唤醒 ---
 _WM_GETOBJECT = 0x003D
@@ -143,6 +170,8 @@ _CHROMIUM_TOP_CLASS_PREFIX = "Chrome_WidgetWin_"
 _CHROMIUM_RENDER_CLASS = "Chrome_RenderWidgetHostHWND"
 _MAX_RENDER_TARGETS = 4
 _MAX_CHILD_ENUM = 512
+# 可能对应一个原生 HWND 的控件类型：只对这些类型读 NativeWindowHandle 来去重
+_HWND_BACKED_TYPES = frozenset({_CT_PANE, _CT_DOCUMENT, _CT_WINDOW, _CT_CUSTOM})
 # IAccessible 接口 IID，用于把 WM_GETOBJECT 返回的 LRESULT 换回对象并立即释放
 _IID_IACCESSIBLE = "{618736E0-3C3D-11CF-810C-00AA00389B71}"
 
@@ -196,6 +225,8 @@ class NodeInfo:
         v_view_size: ScrollPattern.VerticalViewSize（0–100，%），读取失败为 ``None``。
         orientation: UIA ``Orientation``（0 无 / 1 水平 / 2 垂直），只对 ScrollBar 读取。
         class_name: 控件类名，只对滚动相关控件读取，供命令行自测打印。
+        is_enabled: UIA ``IsEnabled``，只对 ScrollBar 读取；被禁用的滚动条（内容不溢出时
+            有的程序仍画出一根灰色滚动条）不算“有横向滚动条”。
     """
 
     depth: int
@@ -210,6 +241,7 @@ class NodeInfo:
     v_view_size: float | None = None
     orientation: int = _ORIENTATION_NONE
     class_name: str = ""
+    is_enabled: bool = True
 
 
 # ---------------------------------------------------------------------------
@@ -261,6 +293,7 @@ def _pick_main_area(nodes: Iterable[NodeInfo], clip: Rect | None) -> NodeInfo | 
 
     规则：可见面积（裁剪到窗口后）最大的那个；面积相差不到 2% 的几个候选里，
     优先选真正能滚动的，再优先选面积更大的，最后优先选更深（更具体）的控件。
+    有窗口边框时，候选必须至少占窗口可见面积的 30%（见 ``_MIN_MAIN_AREA_RATIO``）。
 
     Args:
         nodes: 遍历得到的控件列表。
@@ -277,6 +310,9 @@ def _pick_main_area(nodes: Iterable[NodeInfo], clip: Rect | None) -> NodeInfo | 
         if visible is None:
             continue
         candidates.append((node, visible.width * visible.height))
+    if clip is not None:
+        min_area = clip.width * clip.height * _MIN_MAIN_AREA_RATIO
+        candidates = [(n, a) for n, a in candidates if a >= min_area]
     if not candidates:
         return None
     max_area = max(area for _, area in candidates)
@@ -303,10 +339,12 @@ def _view_pct(scrollable: bool, view_size: float | None) -> float | None:
 def _is_visible_h_scrollbar(node: NodeInfo, region: Rect | None) -> bool:
     """判断一个控件是不是“看得见的横向滚动条”。
 
-    条件：控件类型是 ScrollBar、不在屏幕外、方向为水平（Orientation 缺失时按宽是高的
+    条件：控件类型是 ScrollBar、不在屏幕外、未被禁用、方向为水平（Orientation 缺失时按宽是高的
     两倍以上推断）、尺寸不是一条细线，且与 ``region``（主内容区或整个窗口）有足够重叠。
     """
-    if node.control_type != _CT_SCROLLBAR or node.is_offscreen or node.rect is None:
+    if node.control_type != _CT_SCROLLBAR or node.is_offscreen or not node.is_enabled:
+        return False
+    if node.rect is None:
         return False
     rect = node.rect
     if node.orientation == _ORIENTATION_VERTICAL:
@@ -418,6 +456,9 @@ class _Collector:
         self.deadline = deadline
         self.done = threading.Event()
         self.error: Exception | None = None
+        # 遍历是否因为到达截止时间而提前结束。工作线程可能恰好在截止时刻自己收尾并
+        # 设置 done，调用方会以为“正常完成”；这个标志避免把截断的结果误报为完整结果。
+        self.hit_deadline = False
         self._stop = threading.Event()
         self._lock = threading.Lock()
         self._nodes: list[NodeInfo] = []
@@ -425,7 +466,12 @@ class _Collector:
 
     def should_stop(self) -> bool:
         """调用方已取走结果，或已过截止时间。遍历循环在每个控件之间检查一次。"""
-        return self._stop.is_set() or time.monotonic() >= self.deadline
+        if self._stop.is_set():
+            return True
+        if time.monotonic() >= self.deadline:
+            self.hit_deadline = True
+            return True
+        return False
 
     def add(self, node: NodeInfo) -> bool:
         """追加一个控件；调用方已取走结果时返回 ``False``，遍历应立即结束。"""
@@ -477,6 +523,7 @@ class _Worker(threading.Thread):
     ``IUIAutomation`` 单例是在第一个使用它的线程里创建的。让少数几个线程长期存活、
     从不 ``CoUninitialize``，可以保证这个单例所在的 COM 环境一直有效，也避免每次
     探测都新建线程、重复初始化 COM。只有当前线程卡死时才换新线程。
+    （COM 线程模型的完整假设见模块文档字符串。）
     """
 
     def __init__(self, index: int) -> None:
@@ -547,6 +594,8 @@ class _ReadResult:
 
 
 _import_warned = False
+_warn_lock = threading.Lock()
+_warned_hwnds: set[tuple[int, str]] = set()
 
 
 def _warn_unavailable_once(reason: str) -> None:
@@ -555,6 +604,22 @@ def _warn_unavailable_once(reason: str) -> None:
     if not _import_warned:
         _import_warned = True
         logger.warning("UI Automation 不可用，UIA 信号将为空：%s", reason)
+
+
+def _log_per_hwnd(hwnd: int, kind: str, message: str, *args: object) -> None:
+    """同一窗口同一类问题只在第一次用 WARNING 级别记录，之后降为 DEBUG。
+
+    探测过程会对同一个窗口连续读取几十次，大型 Electron 窗口每次都可能超时，
+    不限流的话日志会被刷屏。
+    """
+    key = (hwnd, kind)
+    with _warn_lock:
+        first = key not in _warned_hwnds
+        if first:
+            if len(_warned_hwnds) >= _WARNED_HWNDS_MAX:
+                _warned_hwnds.clear()
+            _warned_hwnds.add(key)
+    logger.log(logging.WARNING if first else logging.DEBUG, message, *args)
 
 
 def _read(
@@ -576,16 +641,31 @@ def _read(
 
     finished = collector.done.wait(max(0.0, deadline - time.monotonic()))
     nodes, info = collector.stop_and_snapshot()
+    timed_out = not finished or collector.hit_deadline
     error = collector.error
     if error is not None:
         if isinstance(error, ImportError):
             _warn_unavailable_once(str(error))
         else:
-            logger.warning(
-                "读取窗口 0x%X 的 UIA 树出错（已收集 %d 个控件）：%r", hwnd, len(nodes), error
+            _log_per_hwnd(
+                hwnd,
+                "error",
+                "读取窗口 0x%X 的 UIA 树出错（已收集 %d 个控件）：%r",
+                hwnd,
+                len(nodes),
+                error,
             )
+    elif timed_out:
+        _log_per_hwnd(
+            hwnd,
+            "timeout",
+            "读取窗口 0x%X 的 UIA 树超时（%.2f s），只用已收集的 %d 个控件",
+            hwnd,
+            timeout_s,
+            len(nodes),
+        )
     return _ReadResult(
-        signals=summarize(nodes, window_rect, timed_out=not finished),
+        signals=summarize(nodes, window_rect, timed_out=timed_out),
         nodes=nodes,
         info=info,
     )
@@ -616,8 +696,14 @@ def _uia_available() -> bool:
     return _uia_available_cache
 
 
-def _import_uia() -> ModuleType:
-    """在工作线程里延迟导入 ``uiautomation``，并关掉它默认写到当前目录的日志文件。"""
+def _get_uia() -> ModuleType:
+    """在工作线程里准备好 ``uiautomation``：导入、关闭文件日志、创建 COM 单例。
+
+    整个初始化过程都在 ``_UIA_LOCK`` 里完成。第一次在一台电脑上使用时，comtypes 要为
+    UIAutomationCore.dll 生成 Python 包装代码（可能要几秒）；加锁保证即使有多个工作线程
+    （例如 prewarm 线程被判定卡住后又开了新线程）同时进来，也只会生成一次，后来者等待即可。
+    之后每个线程只需各自初始化一次 COM。
+    """
     global _uia_module
     with _UIA_LOCK:
         if _uia_module is None:
@@ -628,8 +714,26 @@ def _import_uia() -> ModuleType:
                 module.Logger.SetLogFile("")
             except Exception:
                 logger.debug("关闭 uiautomation 文件日志失败", exc_info=True)
+            _ensure_com_initialized(module)
+            _create_automation_client()
             _uia_module = module
-        return _uia_module
+    _ensure_com_initialized(_uia_module)
+    return _uia_module
+
+
+def _create_automation_client() -> None:
+    """提前创建 uiautomation 的全局 IUIAutomation 单例（触发 comtypes 代码生成）。
+
+    ``_AutomationClient`` 是 uiautomation 的内部类；拿不到时（包版本变化）就跳过，
+    第一次 ``ControlFromHandle`` 时它会自己创建，只是不再受锁保护。
+    """
+    try:
+        inner = importlib.import_module("uiautomation.uiautomation")
+        client_cls = getattr(inner, "_AutomationClient", None)
+        if client_cls is not None:
+            client_cls.instance()
+    except ImportError:
+        logger.debug("找不到 uiautomation 内部模块，跳过预创建单例", exc_info=True)
 
 
 def _ensure_com_initialized(auto: ModuleType) -> None:
@@ -678,15 +782,47 @@ def _to_float(value: Any) -> float | None:
         return None
 
 
-def _read_node(ctrl: Any, depth: int, scroll_pattern_id: int) -> NodeInfo | None:
+_MISSING = object()
+
+
+def _control_type_of(ctrl: Any) -> int | None:
+    """取得控件类型，尽量不发起跨进程调用。
+
+    uiautomation 创建 Control 对象时已经读过一次 ControlType（用它选择 ButtonControl、
+    TextControl 等子类），并把值存在 ``searchProperties["ControlType"]`` 里，直接复用即可；
+    取不到时才再调用一次 ``ControlType`` 属性。控件已消失时返回 ``None``。
+    """
+    props = getattr(ctrl, "searchProperties", None)
+    if isinstance(props, dict):
+        cached = props.get("ControlType")
+        if isinstance(cached, int):
+            return cached
+    value = _safe_get(lambda: int(ctrl.ControlType))
+    return value if isinstance(value, int) else None
+
+
+def _native_handle(ctrl: Any) -> int:
+    """读取控件对应的原生窗口句柄；不是 HWND 控件或读取失败时为 0。"""
+    value = _safe_get(lambda: int(ctrl.NativeWindowHandle), 0)
+    return value if isinstance(value, int) else 0
+
+
+def _read_node(
+    ctrl: Any, depth: int, scroll_pattern_id: int, control_type: int | None = None
+) -> NodeInfo | None:
     """读取单个控件的属性。每个属性都是一次跨进程 COM 调用，因此按需读取。
 
-    屏幕外的控件只读 ControlType 和 IsOffscreen 两个属性就返回，调用方据此跳过整棵子树。
+    屏幕外的控件只读 IsOffscreen 就返回，调用方据此跳过整棵子树。
+    控件在读取过程中消失（IsOffscreen 都读不到）时返回 ``None``。
     """
-    control_type = _safe_get(lambda: int(ctrl.ControlType))
+    if control_type is None:
+        control_type = _control_type_of(ctrl)
     if control_type is None:
         return None  # 控件已经消失
-    is_offscreen = bool(_safe_get(lambda: ctrl.IsOffscreen, False))
+    offscreen_raw = _safe_get(lambda: ctrl.IsOffscreen, _MISSING)
+    if offscreen_raw is _MISSING:
+        return None  # 控件已经消失
+    is_offscreen = bool(offscreen_raw)
     if is_offscreen:
         return NodeInfo(depth=depth, control_type=control_type, is_offscreen=True)
 
@@ -707,8 +843,10 @@ def _read_node(ctrl: Any, depth: int, scroll_pattern_id: int) -> NodeInfo | None
         v_view = _to_float(_safe_get(lambda: pattern.VerticalViewSize))
 
     orientation = _ORIENTATION_NONE
+    is_enabled = True
     if control_type == _CT_SCROLLBAR:
         orientation = int(_safe_get(lambda: ctrl.Orientation, _ORIENTATION_NONE) or 0)
+        is_enabled = bool(_safe_get(lambda: ctrl.IsEnabled, True))
 
     class_name = ""
     if has_scroll or control_type == _CT_SCROLLBAR:
@@ -727,6 +865,7 @@ def _read_node(ctrl: Any, depth: int, scroll_pattern_id: int) -> NodeInfo | None
         v_view_size=v_view,
         orientation=orientation,
         class_name=str(class_name),
+        is_enabled=is_enabled,
     )
 
 
@@ -744,29 +883,55 @@ def _uia_walk(
         max_depth: 最大深度（根为 0）；该深度的控件会被读取，但不再展开其子节点。
         wake_chromium: 是否先给 Chromium/Electron 窗口发送无障碍唤醒消息。
     """
-    auto = _import_uia()
-    _ensure_com_initialized(auto)
+    auto = _get_uia()
 
-    if wake_chromium and not collector.should_stop():
-        try:
-            sent = _wake_chromium_accessibility(hwnd, collector.deadline)
+    render_hwnds: list[int] = []
+    try:
+        api = _get_user32()
+        targets = _wake_targets(hwnd, api.class_name(hwnd), api.child_windows(hwnd))
+        render_hwnds = [h for h in targets if h != hwnd]
+        if wake_chromium and targets and not collector.should_stop():
+            sent = _wake_chromium_accessibility(api, hwnd, targets, collector.deadline)
             collector.set_info("chromium_wake", str(sent))
-        except Exception:  # 唤醒只是锦上添花，失败不影响遍历
-            logger.debug("Chromium 无障碍唤醒失败", exc_info=True)
+    except Exception:  # 唤醒只是锦上添花，失败不影响遍历
+        logger.debug("检测/唤醒 Chromium 窗口失败", exc_info=True)
 
     if collector.should_stop():
         return
-    root = auto.ControlFromHandle(hwnd)
-    if root is None:
-        return
     scroll_pattern_id = int(auto.PatternId.ScrollPattern)
 
-    pending: deque[tuple[Any, int]] = deque([(root, 0)])
+    # 队列元素：(控件, 深度, 是否为 Chromium 渲染窗口子树的根)
+    pending: deque[tuple[Any, int, bool]] = deque()
+    # Chromium/Electron 的网页 Document（带 ScrollPattern）藏在很深的层级，前面还有大量
+    # 浏览器外壳控件（标签栏、地址栏、书签栏）。直接从渲染窗口 Chrome_RenderWidgetHostHWND
+    # 开始、并放在队首，约 0.3 s 内就能读到网页文档；深度记为 1（真实深度未知）。
+    for render_hwnd in render_hwnds:
+        render_root = _safe_get(functools.partial(auto.ControlFromHandle, render_hwnd))
+        if render_root is not None:
+            pending.append((render_root, 1, True))
+    # 根窗口取不到（例如窗口刚关闭）时不抛异常，至少保留已放进队列的渲染窗口子树
+    root = _safe_get(functools.partial(auto.ControlFromHandle, hwnd))
+    if root is not None:
+        pending.append((root, 0, False))
+    render_set = set(render_hwnds)
+
     while pending:
         if collector.should_stop():
             return
-        ctrl, depth = pending.popleft()
-        node = _read_node(ctrl, depth, scroll_pattern_id)
+        ctrl, depth, is_render_root = pending.popleft()
+        control_type = _control_type_of(ctrl)
+        if control_type is None:
+            continue
+        # 去重：从根窗口遍历时又走到了已经作为队首单独遍历过的渲染窗口，整棵跳过。
+        # 只对可能对应 HWND 的控件类型多读一次 NativeWindowHandle，其余控件不额外花费。
+        if (
+            render_set
+            and not is_render_root
+            and control_type in _HWND_BACKED_TYPES
+            and _native_handle(ctrl) in render_set
+        ):
+            continue
+        node = _read_node(ctrl, depth, scroll_pattern_id, control_type)
         if node is None or node.is_offscreen:
             continue  # 屏幕外的子树整棵跳过，既省时间又符合“只看用户能看到的”
         if not collector.add(node):
@@ -775,7 +940,7 @@ def _uia_walk(
             continue
         child = _safe_get(ctrl.GetFirstChildControl)
         while child is not None:
-            pending.append((child, depth + 1))
+            pending.append((child, depth + 1, False))
             if collector.should_stop():
                 return
             child = _safe_get(child.GetNextSiblingControl)
@@ -813,16 +978,19 @@ def _wake_targets(top_hwnd: int, top_class: str, children: Sequence[tuple[int, s
     return [top_hwnd, *renders]
 
 
-def _should_wake(top_hwnd: int, now: float) -> bool:
-    """限频：同一顶层窗口 ``_WAKE_INTERVAL_S`` 秒内只唤醒一次。"""
+def _wake_due(top_hwnd: int, now: float) -> bool:
+    """限频检查：同一顶层窗口 ``_WAKE_INTERVAL_S`` 秒内只唤醒一次（只检查，不记录）。"""
     with _wake_lock:
         last = _wake_history.get(top_hwnd)
-        if last is not None and now - last < _WAKE_INTERVAL_S:
-            return False
+        return last is None or now - last >= _WAKE_INTERVAL_S
+
+
+def _record_wake(top_hwnd: int, now: float) -> None:
+    """记录一次成功发送的唤醒。只有真的发出了消息才记录，否则下次还会重试。"""
+    with _wake_lock:
         if len(_wake_history) >= _WAKE_HISTORY_MAX:
             _wake_history.clear()
         _wake_history[top_hwnd] = now
-        return True
 
 
 class _User32:
@@ -849,7 +1017,7 @@ class _User32:
             wintypes.LPARAM,
             wintypes.UINT,
             wintypes.UINT,
-            ctypes.POINTER(ctypes.c_size_t),
+            ctypes.POINTER(ctypes.c_ssize_t),
         ]
         u32.SendMessageTimeoutW.restype = ctypes.c_ssize_t
         self.user32 = u32
@@ -886,7 +1054,8 @@ class _User32:
 
         SMTO_ABORTIFHUNG：目标进程已被系统判定为“未响应”时立即返回，不白等。
         """
-        result = self.ctypes.c_size_t(0)
+        # LRESULT 是有符号的指针宽度整数，按 c_ssize_t 读取，失败时的负值不会被误当成大正数
+        result = self.ctypes.c_ssize_t(0)
         ok = self.user32.SendMessageTimeoutW(
             hwnd,
             _WM_GETOBJECT,
@@ -925,20 +1094,22 @@ def _get_user32() -> _User32:
     return _user32_cache
 
 
-def _wake_chromium_accessibility(hwnd: int, deadline: float) -> int:
+def _wake_chromium_accessibility(
+    api: _User32, hwnd: int, targets: Sequence[int], deadline: float
+) -> int:
     """给 Chromium/Electron 窗口发送无障碍唤醒消息。
 
     Args:
-        hwnd: 顶层窗口句柄。
+        api: user32/oleacc 封装（测试时可替换为假对象）。
+        hwnd: 顶层窗口句柄（限频按它计算）。
+        targets: ``_wake_targets`` 选出的目标窗口。
         deadline: ``time.monotonic()`` 截止时间。每条消息的超时不超过 100 ms，
             全部消息合计不超过 150 ms，也不会越过该截止时间。
 
     Returns:
         实际发送了消息的窗口个数；不是 Chromium 窗口或处于限频期内时为 ``0``。
     """
-    api = _get_user32()
-    targets = _wake_targets(hwnd, api.class_name(hwnd), api.child_windows(hwnd))
-    if not targets or not _should_wake(hwnd, time.monotonic()):
+    if not targets or not _wake_due(hwnd, time.monotonic()):
         return 0
     wake_deadline = min(deadline, time.monotonic() + _WAKE_TOTAL_BUDGET_S)
     sent = 0
@@ -952,6 +1123,8 @@ def _wake_chromium_accessibility(hwnd: int, deadline: float) -> int:
             api.release_lresult(lresult)
         except Exception:
             logger.debug("释放 WM_GETOBJECT 返回对象失败", exc_info=True)
+    if sent:
+        _record_wake(hwnd, time.monotonic())
     return sent
 
 
@@ -968,6 +1141,42 @@ def _get_window_rect(hwnd: int) -> Rect | None:
         return _get_visible_rect(hwnd)
     except Exception:
         return None
+
+
+_prewarm_lock = threading.Lock()
+_prewarm_started = False
+
+
+def _prewarm_walker(hwnd: int, collector: _Collector, max_depth: int) -> None:
+    """prewarm 任务：只做初始化，不遍历任何窗口。没有调用方等待，所以错误在这里记录。"""
+    try:
+        _get_uia()
+    except ImportError as exc:
+        _warn_unavailable_once(str(exc))
+    except Exception:
+        logger.warning("UIA 预热失败", exc_info=True)
+
+
+def prewarm() -> None:
+    """在后台预先初始化 UI Automation（导入包、生成 comtypes 包装、创建 COM 单例）。
+
+    程序启动时调用一次。立即返回、不阻塞调用线程；重复调用无副作用；UIA 不可用时什么也不做。
+    第一次在一台电脑上使用 UIA 时初始化可能要几秒，所以即使调用了 prewarm，如果用户
+    很快就触发探测，第一次 ``read_signals`` 仍可能超时并返回空信号；之后的读取正常。
+    """
+    global _prewarm_started
+    try:
+        with _prewarm_lock:
+            if _prewarm_started or _uia_module is not None or not _uia_available():
+                return
+            _prewarm_started = True
+        collector = _Collector(time.monotonic() + _PREWARM_DEADLINE_S)
+        job = _Job(hwnd=0, max_depth=0, walker=_prewarm_walker, collector=collector)
+        if not _submit(job, 0.0):
+            with _prewarm_lock:
+                _prewarm_started = False
+    except Exception:  # 契约：预热失败不能影响程序启动
+        logger.exception("启动 UIA 预热失败")
 
 
 def read_signals(
@@ -992,6 +1201,8 @@ def read_signals(
 
     Returns:
         提取得到的 ``UiaSignals`` 实例；超时时 ``timed_out`` 为 ``True``。
+        注意：进程内第一次读取可能是空的（UIA 初始化尚未完成，建议启动时调用
+        ``prewarm()``；Chromium 网页树也要唤醒后下一次读取才出现）。
     """
     try:
         if not _uia_available():
@@ -1074,6 +1285,14 @@ def _is_interesting(node: NodeInfo) -> bool:
     return node.has_scroll_pattern or node.control_type == _CT_SCROLLBAR or _looks_truncated(node)
 
 
+def _parse_hwnd_arg(text: str) -> int:
+    """解析十进制或 0x 十六进制的窗口句柄；格式不对时返回 0（由调用方提示用户）。"""
+    try:
+        return int(text.strip(), 0)
+    except ValueError:
+        return 0
+
+
 def _cli_main(argv: list[str] | None = None) -> int:
     """命令行自测：读取指定窗口（默认前台窗口）的 UIA 信号并打印。"""
     import argparse
@@ -1103,14 +1322,23 @@ def _cli_main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-wake", action="store_true", help="不发送 Chromium 无障碍唤醒消息")
     args = parser.parse_args(argv)
 
-    from wm.winapi import _parse_hwnd, enable_dpi_awareness, get_foreground_window, get_window_info
+    # 先校验参数再导入 wm.winapi：参数写错时给出友好提示，而不是一大段异常堆栈
+    hwnd = 0
+    if args.hwnd:
+        hwnd = _parse_hwnd_arg(args.hwnd)
+        if hwnd <= 0:
+            print(
+                f"--hwnd 参数无效：{args.hwnd!r}，应为大于 0 的十进制或 0x 十六进制整数"
+                "（示例：--hwnd 0x1A2B3C 或 --hwnd 1715004）"
+            )
+            return 2
+
+    from wm.winapi import enable_dpi_awareness, get_foreground_window, get_window_info
 
     # 必须在导入 uiautomation 之前启用 Per-Monitor V2，否则坐标可能被系统缩放
     enable_dpi_awareness()
 
-    if args.hwnd:
-        hwnd = _parse_hwnd(args.hwnd)
-    else:
+    if not hwnd:
         print(f"请在 {args.delay:g} 秒内切换到要测试的窗口……", flush=True)
         time.sleep(max(0.0, args.delay))
         fg = get_foreground_window()
@@ -1119,7 +1347,14 @@ def _cli_main(argv: list[str] | None = None) -> int:
             return 1
         hwnd = fg.hwnd
 
-    info = get_window_info(hwnd)
+    try:
+        info = get_window_info(hwnd)
+    except (OSError, ValueError) as exc:
+        print(
+            f"无法读取窗口 0x{hwnd:X}：{exc}"
+            "（窗口可能已关闭，可用 python -m wm.winapi --list 查看）"
+        )
+        return 1
     r = info.rect
     print(
         f"hwnd=0x{hwnd:08X} | process={info.process_name or '<unknown>'} | "

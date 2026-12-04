@@ -253,6 +253,37 @@ def test_timed_out_pass_through(flag: bool) -> None:
     assert summarize([], WINDOW, timed_out=flag).timed_out is flag
 
 
+def test_small_scroll_area_is_not_main() -> None:
+    # 只占窗口 25% 的可滚动列表（如下拉框、侧栏）不能代表整个窗口
+    small = scroll_node(Rect(0, 0, 500, 400), h=True, h_view=50.0, v=True, v_view=10.0)
+    s = summarize([small], WINDOW)
+    assert (s.h_view_pct, s.v_view_pct) == (None, None)
+    # 没有主内容区时，模式上的横向溢出不算数，只看窗口里的横向滚动条控件
+    assert s.has_h_scrollbar is False
+
+
+def test_scroll_area_at_min_ratio_is_main() -> None:
+    area_30pct = scroll_node(Rect(0, 0, 300, 800), v=True, v_view=10.0)  # 正好 30%
+    assert summarize([area_30pct], WINDOW).v_view_pct == 10.0
+
+
+def test_min_ratio_uses_visible_part_only() -> None:
+    # 原始边框很大，但裁剪到窗口后只剩 20%
+    mostly_outside = scroll_node(Rect(800, 0, 5000, 800), v=True, v_view=10.0)
+    assert summarize([mostly_outside], WINDOW).v_view_pct is None
+
+
+def test_disabled_scrollbar_is_ignored() -> None:
+    bar = NodeInfo(
+        depth=3,
+        control_type=SCROLLBAR,
+        rect=Rect(0, 780, 980, 17),
+        orientation=1,
+        is_enabled=False,
+    )
+    assert summarize([bar], WINDOW).has_h_scrollbar is False
+
+
 # ---------------------------------------------------------------------------
 # 线程 / 超时机制
 # ---------------------------------------------------------------------------
@@ -261,13 +292,18 @@ def test_timed_out_pass_through(flag: bool) -> None:
 @pytest.fixture(autouse=True)
 def reset_worker_state() -> Iterator[None]:
     """每个测试使用全新的工作线程池与告警状态。"""
-    uia._current_worker = None
-    uia._stuck_workers.clear()
-    uia._import_warned = False
+
+    def reset() -> None:
+        uia._current_worker = None
+        uia._stuck_workers.clear()
+        uia._import_warned = False
+        uia._warned_hwnds.clear()
+        uia._wake_history.clear()
+        uia._prewarm_started = False
+
+    reset()
     yield
-    uia._current_worker = None
-    uia._stuck_workers.clear()
-    uia._import_warned = False
+    reset()
 
 
 def node(i: int) -> NodeInfo:
@@ -299,13 +335,13 @@ def test_stuck_walker_returns_partial_result_on_time() -> None:
         elapsed = time.monotonic() - started
         assert result.signals.timed_out is True
         assert result.signals.element_count == 3
-        assert elapsed < 0.6
+        assert elapsed < 0.2 * 3
 
         # 上一个线程仍卡着：新请求不能排队等它，应换新线程并按时完成
         stuck = uia._current_worker
         started = time.monotonic()
         quick = uia._read(1, 1.0, 12, lambda h, c, d: None, WINDOW)
-        assert time.monotonic() - started < 0.5
+        assert time.monotonic() - started < 1.0  # 远小于卡住线程的 5 s
         assert quick.signals.timed_out is False
         assert uia._current_worker is not stuck
         assert stuck in uia._stuck_workers
@@ -325,13 +361,53 @@ def test_cooperative_walker_stops_and_worker_is_reused() -> None:
         stopped.set()
 
     result = uia._read(1, 0.1, 12, endless_walker, WINDOW)
+    # 工作线程可能恰好在截止时刻自己收尾（done 已设置），timed_out 仍必须为 True
     assert result.signals.timed_out is True
     assert result.signals.element_count > 0
-    assert stopped.wait(1.0)
+    assert stopped.wait(3.0)
 
     first = uia._current_worker
+    assert first is not None
+    assert first.idle.wait(3.0)  # 等它真正空闲，避免依赖 50 ms 宽限期的时序
     uia._read(1, 0.5, 12, lambda h, c, d: None, WINDOW)
     assert uia._current_worker is first  # 已正常收尾的线程会被复用
+
+
+def test_walker_that_stops_at_deadline_reports_timed_out() -> None:
+    def walker(hwnd: int, collector: uia._Collector, max_depth: int) -> None:
+        collector.add(node(0))
+        # 模拟“遍历到一半发现已到截止时间，于是正常返回”，且返回早于调用方的等待结束
+        collector.deadline = time.monotonic() - 1.0
+        assert collector.should_stop()
+
+    result = uia._read(1, 5.0, 12, walker, WINDOW)
+    assert result.signals.timed_out is True
+    assert result.signals.element_count == 1
+
+
+def test_collector_stop_by_caller_is_not_deadline() -> None:
+    collector = uia._Collector(time.monotonic() + 10)
+    collector.stop_and_snapshot()
+    assert collector.should_stop() is True
+    assert collector.hit_deadline is False
+
+
+def test_timeout_warning_is_rate_limited_per_hwnd(caplog: pytest.LogCaptureFixture) -> None:
+    def walker(hwnd: int, collector: uia._Collector, max_depth: int) -> None:
+        collector.deadline = time.monotonic() - 1.0
+        collector.should_stop()
+
+    with caplog.at_level(logging.DEBUG, logger="wm.uia"):
+        for _ in range(3):
+            uia._read(0x10, 1.0, 12, walker, WINDOW)
+        uia._read(0x20, 1.0, 12, walker, WINDOW)
+    timeouts = [r for r in caplog.records if "超时" in r.getMessage()]
+    assert [r.levelno for r in timeouts] == [
+        logging.WARNING,
+        logging.DEBUG,
+        logging.DEBUG,
+        logging.WARNING,
+    ]
 
 
 def test_nodes_added_after_snapshot_are_rejected() -> None:
@@ -382,7 +458,7 @@ def test_too_many_stuck_workers_returns_empty_immediately() -> None:
             uia._read(1, 0.05, 12, stuck, WINDOW)
         started = time.monotonic()
         result = uia._read(1, 0.5, 12, stuck, WINDOW)
-        assert time.monotonic() - started < 0.3
+        assert time.monotonic() - started < 0.4  # 不等满 0.5 s 超时，立即放弃
         assert result.signals.timed_out is True
         assert result.signals.element_count == 0
     finally:
@@ -445,6 +521,27 @@ def test_uia_available_checks(monkeypatch: pytest.MonkeyPatch) -> None:
 # ---------------------------------------------------------------------------
 
 
+class FakeUser32:
+    def __init__(self, top_class: str, children: list[tuple[int, str]]) -> None:
+        self.top_class = top_class
+        self.children = children
+        self.sent: list[tuple[int, int]] = []
+        self.released: list[int] = []
+
+    def class_name(self, hwnd: int) -> str:
+        return self.top_class
+
+    def child_windows(self, hwnd: int) -> list[tuple[int, str]]:
+        return self.children
+
+    def send_get_object(self, hwnd: int, timeout_ms: int) -> int:
+        self.sent.append((hwnd, timeout_ms))
+        return 1234
+
+    def release_lresult(self, lresult: int) -> None:
+        self.released.append(lresult)
+
+
 class FakePattern:
     def __init__(self, h: bool, h_view: float, v: bool, v_view: float) -> None:
         self.HorizontallyScrollable = h
@@ -470,6 +567,9 @@ class FakeControl:
         orientation: int = 0,
         children: list[FakeControl] | None = None,
         broken_name: bool = False,
+        enabled: bool = True,
+        native_handle: int = 0,
+        cache_type: bool = False,
     ) -> None:
         self.tag = tag
         self._control_type = control_type
@@ -482,16 +582,23 @@ class FakeControl:
         self.children = children or []
         self._next: FakeControl | None = None
         self._broken_name = broken_name
+        self.IsEnabled = enabled
+        self.NativeWindowHandle = native_handle
+        self.control_type_reads = 0
+        if cache_type:
+            # 与 uiautomation 一样：创建 Control 时已把 ControlType 存进 searchProperties
+            self.searchProperties = {"ControlType": control_type}
         for a, b in zip(self.children, self.children[1:], strict=False):
             a._next = b
 
     @property
     def ControlType(self) -> int:
-        FakeControl.visited.append(self.tag)
+        self.control_type_reads += 1
         return self._control_type
 
     @property
     def IsOffscreen(self) -> bool:
+        FakeControl.visited.append(self.tag)
         return self._offscreen
 
     @property
@@ -514,14 +621,23 @@ class FakeControl:
         return self._next
 
 
-def install_fake_uia(monkeypatch: pytest.MonkeyPatch, root: FakeControl) -> None:
+def install_fake_uia(
+    monkeypatch: pytest.MonkeyPatch,
+    root: FakeControl,
+    *,
+    handles: dict[int, FakeControl] | None = None,
+    user32: FakeUser32 | None = None,
+) -> None:
     FakeControl.visited = []
+    by_handle = handles or {}
     fake = SimpleNamespace(
-        ControlFromHandle=lambda hwnd: root,
+        ControlFromHandle=lambda hwnd: by_handle.get(hwnd, root),
         PatternId=SimpleNamespace(ScrollPattern=10004),
         InitializeUIAutomationInCurrentThread=lambda: None,
     )
     monkeypatch.setattr(uia, "_uia_module", fake)
+    api = user32 or FakeUser32("TestWindowClass", [])
+    monkeypatch.setattr(uia, "_get_user32", lambda: api)
 
 
 def walk(root_hwnd: int = 1, max_depth: int = 12, deadline_s: float = 5.0) -> list[NodeInfo]:
@@ -611,7 +727,142 @@ def test_walk_handles_missing_root(monkeypatch: pytest.MonkeyPatch) -> None:
         InitializeUIAutomationInCurrentThread=lambda: None,
     )
     monkeypatch.setattr(uia, "_uia_module", fake)
+    monkeypatch.setattr(uia, "_get_user32", lambda: FakeUser32("X", []))
     assert walk() == []
+
+
+def test_walk_reuses_cached_control_type(monkeypatch: pytest.MonkeyPatch) -> None:
+    child = FakeControl("child", TEXT, cache_type=True)
+    root = FakeControl("root", WINDOW_CT, children=[child], cache_type=True)
+    install_fake_uia(monkeypatch, root)
+    assert len(walk()) == 2
+    assert root.control_type_reads == 0
+    assert child.control_type_reads == 0
+
+
+def test_walk_reads_is_enabled_for_scrollbars(monkeypatch: pytest.MonkeyPatch) -> None:
+    root = FakeControl(
+        "root",
+        WINDOW_CT,
+        (0, 0, 1000, 800),
+        children=[FakeControl("hbar", SCROLLBAR, (0, 780, 980, 797), orientation=1, enabled=False)],
+    )
+    install_fake_uia(monkeypatch, root)
+    nodes = walk()
+    bar = next(n for n in nodes if n.control_type == SCROLLBAR)
+    assert bar.is_enabled is False
+    assert summarize(nodes, WINDOW).has_h_scrollbar is False
+
+
+def test_walk_starts_with_chromium_render_windows_and_dedupes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    render_hwnd = 0x200
+    web_doc = FakeControl(
+        "web-doc",
+        DOCUMENT,
+        (0, 120, 1000, 800),
+        pattern=FakePattern(False, 100.0, True, 20.0),
+        native_handle=render_hwnd,
+        cache_type=True,
+        children=[FakeControl("web-text", TEXT, name="视频标题…", cache_type=True)],
+    )
+    # 浏览器外壳：很多控件，网页文档藏在深处，并且通过同一个 HWND 再次出现
+    shell = [FakeControl(f"tab{i}", 50019, cache_type=True) for i in range(20)]
+    host_pane = FakeControl(
+        "host-pane",
+        PANE,
+        (0, 120, 1000, 800),
+        native_handle=render_hwnd,
+        cache_type=True,
+        children=[FakeControl("dup-doc", DOCUMENT, cache_type=True)],
+    )
+    root = FakeControl(
+        "root", WINDOW_CT, (0, 0, 1000, 800), children=[*shell, host_pane], cache_type=True
+    )
+    api = FakeUser32("Chrome_WidgetWin_1", [(render_hwnd, "Chrome_RenderWidgetHostHWND")])
+    install_fake_uia(monkeypatch, root, handles={render_hwnd: web_doc}, user32=api)
+
+    nodes = walk()
+    assert FakeControl.visited[0] == "web-doc"  # 渲染窗口在队首
+    assert "host-pane" not in FakeControl.visited  # 同一 HWND 的子树不重复遍历
+    assert "dup-doc" not in FakeControl.visited
+    assert sum(1 for n in nodes if n.control_type == DOCUMENT) == 1
+    assert api.sent == []  # walk() 关闭了唤醒
+    s = summarize(nodes, WINDOW)
+    assert s.v_view_pct == 20.0
+    assert s.truncated_text_count == 1
+
+
+def test_walk_sends_wake_when_enabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    root = FakeControl("root", WINDOW_CT, (0, 0, 1000, 800))
+    api = FakeUser32("Chrome_WidgetWin_1", [])
+    install_fake_uia(monkeypatch, root, user32=api)
+    collector = uia._Collector(time.monotonic() + 5.0)
+    uia._uia_walk(1, collector, 12, wake_chromium=True)
+    _, info = collector.stop_and_snapshot()
+    assert info["chromium_wake"] == "1"
+    assert [h for h, _ in api.sent] == [1]
+
+
+def test_get_uia_creates_singleton_once_under_lock(monkeypatch: pytest.MonkeyPatch) -> None:
+    created: list[int] = []
+
+    class FakeClient:
+        @classmethod
+        def instance(cls) -> None:
+            created.append(1)
+            time.sleep(0.05)  # 模拟 comtypes 首次生成代码很慢
+
+    fake_module = SimpleNamespace(
+        Logger=SimpleNamespace(SetLogFile=lambda path: None),
+        InitializeUIAutomationInCurrentThread=lambda: None,
+    )
+    modules = {
+        "uiautomation": fake_module,
+        "uiautomation.uiautomation": SimpleNamespace(_AutomationClient=FakeClient),
+    }
+    monkeypatch.setattr(uia, "_uia_module", None)
+    monkeypatch.setattr(uia.importlib, "import_module", lambda name: modules[name])
+    results: list[object] = []
+    threads = [threading.Thread(target=lambda: results.append(uia._get_uia())) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(5.0)
+    assert created == [1]
+    assert results == [fake_module] * 4
+
+
+def test_prewarm_is_non_blocking_and_idempotent(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[int] = []
+    gate = threading.Event()
+
+    def slow_init() -> SimpleNamespace:
+        calls.append(1)
+        gate.wait(5.0)
+        return SimpleNamespace()
+
+    monkeypatch.setattr(uia, "_uia_available", lambda: True)
+    monkeypatch.setattr(uia, "_uia_module", None)
+    monkeypatch.setattr(uia, "_get_uia", slow_init)
+    try:
+        started = time.monotonic()
+        uia.prewarm()
+        uia.prewarm()
+        assert time.monotonic() - started < 1.0
+        deadline = time.monotonic() + 3.0
+        while not calls and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert calls == [1]
+    finally:
+        gate.set()
+
+
+def test_prewarm_does_nothing_without_uia(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(uia, "_uia_available", lambda: False)
+    uia.prewarm()
+    assert uia._current_worker is None
 
 
 # ---------------------------------------------------------------------------
@@ -641,58 +892,40 @@ def test_wake_targets_are_capped() -> None:
 
 
 def test_wake_is_rate_limited() -> None:
-    uia._wake_history.clear()
-    assert uia._should_wake(5, 1000.0) is True
-    assert uia._should_wake(5, 1010.0) is False
-    assert uia._should_wake(6, 1010.0) is True
-    assert uia._should_wake(5, 1000.0 + uia._WAKE_INTERVAL_S + 1) is True
-    uia._wake_history.clear()
+    assert uia._wake_due(5, 1000.0) is True
+    uia._record_wake(5, 1000.0)
+    assert uia._wake_due(5, 1010.0) is False
+    assert uia._wake_due(6, 1010.0) is True
+    assert uia._wake_due(5, 1000.0 + uia._WAKE_INTERVAL_S + 1) is True
 
 
-class FakeUser32:
-    def __init__(self, top_class: str, children: list[tuple[int, str]]) -> None:
-        self.top_class = top_class
-        self.children = children
-        self.sent: list[tuple[int, int]] = []
-        self.released: list[int] = []
-
-    def class_name(self, hwnd: int) -> str:
-        return self.top_class
-
-    def child_windows(self, hwnd: int) -> list[tuple[int, str]]:
-        return self.children
-
-    def send_get_object(self, hwnd: int, timeout_ms: int) -> int:
-        self.sent.append((hwnd, timeout_ms))
-        return 1234
-
-    def release_lresult(self, lresult: int) -> None:
-        self.released.append(lresult)
+def wake(api: FakeUser32, hwnd: int, deadline: float) -> int:
+    targets = uia._wake_targets(hwnd, api.class_name(hwnd), api.child_windows(hwnd))
+    return uia._wake_chromium_accessibility(api, hwnd, targets, deadline)  # type: ignore[arg-type]
 
 
-def test_wake_sends_bounded_messages_and_releases(monkeypatch: pytest.MonkeyPatch) -> None:
-    uia._wake_history.clear()
+def test_wake_sends_bounded_messages_and_releases() -> None:
     api = FakeUser32("Chrome_WidgetWin_1", [(2, "Chrome_RenderWidgetHostHWND")])
-    monkeypatch.setattr(uia, "_get_user32", lambda: api)
-    assert uia._wake_chromium_accessibility(1, time.monotonic() + 0.5) == 2
+    assert wake(api, 1, time.monotonic() + 0.5) == 2
     assert [h for h, _ in api.sent] == [1, 2]
     assert all(0 < t <= uia._WAKE_TIMEOUT_MS for _, t in api.sent)
     assert api.released == [1234, 1234]
     # 限频期内不再发送
-    assert uia._wake_chromium_accessibility(1, time.monotonic() + 0.5) == 0
-    uia._wake_history.clear()
+    assert wake(api, 1, time.monotonic() + 0.5) == 0
 
 
-def test_wake_skips_non_chromium_and_expired_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
-    uia._wake_history.clear()
+def test_wake_skips_non_chromium() -> None:
     api = FakeUser32("Notepad", [])
-    monkeypatch.setattr(uia, "_get_user32", lambda: api)
-    assert uia._wake_chromium_accessibility(1, time.monotonic() + 0.5) == 0
-    api2 = FakeUser32("Chrome_WidgetWin_1", [])
-    monkeypatch.setattr(uia, "_get_user32", lambda: api2)
-    assert uia._wake_chromium_accessibility(3, time.monotonic() - 1.0) == 0
-    assert api2.sent == []
-    uia._wake_history.clear()
+    assert wake(api, 1, time.monotonic() + 0.5) == 0
+    assert api.sent == []
+
+
+def test_wake_not_recorded_when_nothing_sent() -> None:
+    api = FakeUser32("Chrome_WidgetWin_1", [])
+    assert wake(api, 3, time.monotonic() - 1.0) == 0  # 截止时间已过，一条也没发
+    assert api.sent == []
+    # 没有真正发出消息就不记入限频，下次仍会尝试
+    assert wake(api, 3, time.monotonic() + 0.5) == 1
 
 
 # ---------------------------------------------------------------------------
@@ -708,3 +941,9 @@ def test_format_node_marks_interesting_nodes() -> None:
     assert uia._is_interesting(bar)
     assert "SCROLLBAR-H" in uia._format_node(bar, is_main=False)
     assert not uia._is_interesting(NodeInfo(depth=1, control_type=TEXT, name="plain"))
+
+
+def test_cli_rejects_bad_hwnd(capsys: pytest.CaptureFixture[str]) -> None:
+    assert uia._cli_main(["--hwnd", "not-a-handle"]) == 2
+    assert "--hwnd 参数无效" in capsys.readouterr().out
+    assert uia._cli_main(["--hwnd", "0"]) == 2
