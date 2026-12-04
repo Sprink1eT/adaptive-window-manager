@@ -333,3 +333,66 @@ def test_hotkey_manager_default_win32_hooks_via_monkeypatch(
     assert len(calls) == 2
     assert calls[0].startswith("reg:0:1:")
     assert calls[1] == "unreg:0:1"
+
+
+# ---------------------------------------------------------------------------
+# 任务 14：探测 / 微调期间临时注册的无修饰键热键（allow_no_modifier）
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("combo", "expected_vk"),
+    [
+        ("Esc", 0x1B),
+        ("Enter", 0x0D),
+        ("Left", 0x25),
+        ("Right", 0x27),
+        ("Up", 0x26),
+        ("Down", 0x28),
+    ],
+)
+def test_parse_hotkey_allow_no_modifier_accepts_bare_keys(combo: str, expected_vk: int) -> None:
+    """开启 allow_no_modifier 后单键可解析为 modifiers=0；默认行为仍然拒绝单键。"""
+    assert parse_hotkey(combo, allow_no_modifier=True) == (0, expected_vk)
+    with pytest.raises(ValueError):
+        parse_hotkey(combo)
+
+
+def test_parse_hotkey_allow_no_modifier_keeps_other_validation() -> None:
+    """allow_no_modifier 只放宽“必须有修饰键”，其余校验（缺主键、未知键）照旧。"""
+    assert parse_hotkey("Shift+Left", allow_no_modifier=True) == (MOD_SHIFT, 0x25)
+    for bad in ("", "Shift", "UnknownKey", "Esc+Enter"):
+        with pytest.raises(ValueError):
+            parse_hotkey(bad, allow_no_modifier=True)
+
+
+def test_hotkey_manager_register_bare_key_only_with_flag(qapp: QApplication) -> None:
+    """单键默认注册失败；传 allow_no_modifier=True 时以 MOD_NOREPEAT 注册并能正常注销。"""
+    registered: list[tuple[int, int, int]] = []
+    unregistered: list[int] = []
+
+    def fake_register(_hwnd: int, hotkey_id: int, modifiers: int, vk: int) -> bool:
+        registered.append((hotkey_id, modifiers, vk))
+        return True
+
+    def fake_unregister(_hwnd: int, hotkey_id: int) -> bool:
+        unregistered.append(hotkey_id)
+        return True
+
+    mgr = HotkeyManager(qapp, register_fn=fake_register, unregister_fn=fake_unregister)
+    assert mgr.register("probe_cancel", "Esc", lambda: None) is False
+    assert registered == []
+
+    fired: list[str] = []
+    assert mgr.register("probe_cancel", "Esc", lambda: fired.append("esc"), allow_no_modifier=True)
+    assert len(registered) == 1
+    hotkey_id, modifiers, vk = registered[0]
+    assert modifiers == MOD_NOREPEAT
+    assert vk == 0x1B
+
+    assert mgr._handle_hotkey_id(hotkey_id) is True
+    assert fired == ["esc"]
+
+    assert mgr.unregister("probe_cancel") is True
+    assert unregistered == [hotkey_id]
+    mgr.unregister_all()

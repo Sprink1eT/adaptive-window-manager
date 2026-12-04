@@ -162,7 +162,7 @@ def _parse_primary_key(token: str) -> int | None:
     return None
 
 
-def parse_hotkey(combo: str) -> tuple[int, int]:
+def parse_hotkey(combo: str, *, allow_no_modifier: bool = False) -> tuple[int, int]:
     """将人类可读的组合键字符串解析为 Win32 ``(modifiers, vk)``。
 
     支持的修饰键包括 ``Ctrl``（``Control``）、``Alt``、``Shift``、``Win``（``Meta``/``Super``）；
@@ -175,12 +175,16 @@ def parse_hotkey(combo: str) -> tuple[int, int]:
 
     Args:
         combo: 组合键字符串，例如 ``"Ctrl+Alt+F"``、``"Ctrl+Alt+Shift+F"``。
+        allow_no_modifier: 是否允许不带修饰键的单键（如 ``"Esc"``、``"Left"``、``"Enter"``）。
+            默认 ``False``：常驻快捷键必须带修饰键，否则会把普通按键从所有程序里“抢走”。
+            只有探测 / 微调期间临时注册、用完立刻注销的按键才应传 ``True``。
 
     Returns:
         二元组 ``(modifiers, vk)``，分别为 Win32 修饰键位掩码和虚拟键码。
 
     Raises:
-        ValueError: 当组合键为空、包含非法键名、重复修饰键、缺少修饰键或主键数量不为 1 时抛出。
+        ValueError: 当组合键为空、包含非法键名、重复修饰键、缺少修饰键
+            （且未开启 ``allow_no_modifier``）或主键数量不为 1 时抛出。
     """
     if not isinstance(combo, str) or not combo.strip():
         raise ValueError("组合键不能为空")
@@ -209,7 +213,7 @@ def parse_hotkey(combo: str) -> tuple[int, int]:
             raise ValueError(f"组合键只能包含一个主键: {combo!r}")
         vk = parsed_vk
 
-    if modifiers == 0:
+    if modifiers == 0 and not allow_no_modifier:
         raise ValueError(f"全局组合键必须至少包含一个修饰键: {combo!r}")
     if vk is None:
         raise ValueError(f"组合键缺少主键: {combo!r}")
@@ -371,7 +375,14 @@ class HotkeyManager:
             logger.exception("执行热键 %s（%s）回调时发生未捕获异常", entry.name, entry.combo)
         return True
 
-    def register(self, name: str, combo: str, callback: Callable[[], None]) -> bool:
+    def register(
+        self,
+        name: str,
+        combo: str,
+        callback: Callable[[], None],
+        *,
+        allow_no_modifier: bool = False,
+    ) -> bool:
         """注册一个全局快捷键并绑定触发回调。
 
         若 ``name`` 已注册相同组合键，会原地更新其回调；若更换为新组合键，
@@ -381,6 +392,10 @@ class HotkeyManager:
             name: 热键的唯一逻辑名称（例如 ``"fit"``、``"reprobe"``、``"save"``、``"undo"``）。
             combo: 组合键字符串（例如 ``"Ctrl+Alt+F"``、``"Ctrl+Alt+Shift+F"``）。
             callback: 按下该快捷键时在主线程触发的无参回调函数。
+            allow_no_modifier: 是否允许注册不带修饰键的单键（``RegisterHotKey`` 的
+                modifiers 只剩 ``MOD_NOREPEAT``）。注册成功后该键在所有程序里都会被本程序截走，
+                所以只用于探测期间的 Esc、微调期间的方向键 / Enter 这类“临时热键”，
+                并且调用方必须在用完后立刻 ``unregister``。
 
         Returns:
             注册成功返回 ``True``；若热键已被系统或其他应用占用或格式非法返回 ``False``。
@@ -390,7 +405,7 @@ class HotkeyManager:
             return False
 
         try:
-            modifiers, vk = parse_hotkey(combo)
+            modifiers, vk = parse_hotkey(combo, allow_no_modifier=allow_no_modifier)
         except ValueError as exc:
             logger.warning("解析快捷键 %r 失败: %s", combo, exc)
             return False
