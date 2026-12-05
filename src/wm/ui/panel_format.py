@@ -96,6 +96,35 @@ def format_source(source_value: str) -> str:
     return "手动" if source_value == "manual" else "自动"
 
 
+# Anchor.value → 中文（配置库详情面板与屏幕占比预览共用）
+ANCHOR_TEXTS: Final[dict[str, str]] = {
+    "keep": "保持原位",
+    "center": "居中",
+    "left": "贴左",
+}
+
+
+def format_anchor(anchor_value: str) -> str:
+    """``Anchor.value`` → 中文（未知值原样返回）。"""
+    return ANCHOR_TEXTS.get(anchor_value, anchor_value)
+
+
+def format_area_ratio(width: int, height: int, resolution: tuple[int, int]) -> str:
+    """窗口占屏幕面积比，例如 ``占屏 29.8%``；分辨率异常时显示破折号。"""
+    res_w, res_h = resolution
+    area = res_w * res_h
+    if area <= 0 or width <= 0 or height <= 0:
+        return EMPTY_TEXT
+    return f"占屏 {width * height / area * 100:.1f}%"
+
+
+def format_dpi_scale(dpi: int) -> str:
+    """DPI → 缩放百分比，例如 ``144 DPI`` → ``150%``（96 DPI 为 100%）。"""
+    if dpi <= 0:
+        return EMPTY_TEXT
+    return f"{round(dpi / 96 * 100)}%"
+
+
 def format_steps(steps: int) -> str:
     return str(steps) if steps > 0 else EMPTY_TEXT
 

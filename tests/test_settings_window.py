@@ -130,9 +130,20 @@ def _select_row(win: SettingsWindow, name: str) -> None:
 
 
 def test_four_tabs_build(window: SettingsWindow) -> None:
-    titles = [window._tabs.tabText(i) for i in range(window._tabs.count())]
-    assert titles == ["运行状态", "已记住的尺寸", "快捷键", "选项"]
+    keys = ["dashboard", "profiles", "rules", "settings"]
+    assert list(window.nav_items) == keys
+    assert [window.nav_items[key].text() for key in keys] == [
+        "概览与状态",
+        "应用配置库",
+        "规则与策略",
+        "通用与快捷键",
+    ]
     assert window.windowTitle() == "自适应窗口管理器 · 设置"
+    # 四个页面都能切过去，且页头标题跟着变
+    for key in keys:
+        window.select_page(key)
+        assert window.current_page() == key
+        assert window.pages[key].title != ""
 
 
 def test_status_page_refresh(window: SettingsWindow, backend: FakeBackend) -> None:
@@ -160,12 +171,12 @@ def test_pause_button_toggles(window: SettingsWindow, backend: FakeBackend) -> N
 
 
 def test_open_buttons_call_backend(window: SettingsWindow, backend: FakeBackend) -> None:
-    from PySide6.QtWidgets import QPushButton
-
-    for btn in window.findChildren(QPushButton):
-        if btn.text() in ("打开日志", "打开数据目录"):
-            btn.click()
-    assert backend.calls == ["log", "dir"]
+    # 概览页与设置页各有一组“打开日志 / 打开数据目录”，四个按钮都要能调通后端
+    window.dashboard_page.open_log_button.click()
+    window.dashboard_page.open_data_dir_button.click()
+    window.settings_page.open_log_button.click()
+    window.settings_page.open_data_dir_button.click()
+    assert backend.calls == ["log", "dir", "log", "dir"]
 
 
 def test_timer_runs_only_while_visible(window: SettingsWindow) -> None:
@@ -213,13 +224,19 @@ def test_empty_profiles_hint(qapp: QApplication, backend: FakeBackend) -> None:
 
 def test_size_sort_is_numeric(window: SettingsWindow) -> None:
     table = window._profile_table
-    table.sortByColumn(3, Qt.SortOrder.AscendingOrder)
-    sizes = [table.item(r, 3).text() for r in range(table.rowCount())]
+    table.sortByColumn(2, Qt.SortOrder.AscendingOrder)
+    sizes = [table.item(r, 2).text() for r in range(table.rowCount())]
     assert sizes == ["900×700", "1300×900", "1500×1000"]
 
 
 def test_buttons_follow_selection(window: SettingsWindow) -> None:
+    # 新设计默认选中首条配置，所以按钮一开始就是可用的
+    assert window._delete_btn.isEnabled()
+    assert window._reprobe_btn.isEnabled()
+    # 取消选中后必须置灰，避免对“看不见的选中行”执行删除
+    window._profile_table.clearSelection()
     assert not window._delete_btn.isEnabled()
+    assert not window._reprobe_btn.isEnabled()
     _select_row(window, "msedge.exe")
     assert window._delete_btn.isEnabled()
     assert window._reprobe_btn.isEnabled()
@@ -279,17 +296,17 @@ def test_apply_blocked_by_invalid_hotkeys(window: SettingsWindow, backend: FakeB
     window._hotkey_edits["undo"].setKeySequence(pf.combo_to_sequence("Ctrl+Alt+F"))
     window._apply_btn.click()
     assert backend.applied == []
-    assert window._tabs.currentIndex() == 2
+    assert window.current_page() == "settings"
 
 
 def test_apply_collects_settings(window: SettingsWindow, backend: FakeBackend) -> None:
     window._hotkey_edits["fit"].setKeySequence(pf.combo_to_sequence("Ctrl+Shift+G"))
-    window._style_combo.setCurrentIndex(window._style_combo.findData("ratio"))
+    window._select_height_style("ratio")
     window._ratio_spin.setValue(1.35)
     window._timeout_spin.setValue(12)
     window._overlay_check.setChecked(False)
-    window._tabs.setCurrentIndex(1)  # 切换标签不丢修改
-    window._tabs.setCurrentIndex(3)
+    window.select_page("profiles")  # 切页不丢修改
+    window.select_page("rules")
     window._apply_btn.click()
     assert len(backend.applied) == 1
     got = backend.applied[0]
@@ -311,9 +328,9 @@ def test_apply_reports_failed_hotkeys(window: SettingsWindow, backend: FakeBacke
 
 
 def test_ratio_enabled_only_for_ratio_style(window: SettingsWindow) -> None:
-    window._style_combo.setCurrentIndex(window._style_combo.findData("aspect"))
+    window._select_height_style("aspect")
     assert not window._ratio_spin.isEnabled()
-    window._style_combo.setCurrentIndex(window._style_combo.findData("ratio"))
+    window._select_height_style("ratio")
     assert window._ratio_spin.isEnabled()
     assert window._ratio_spin.singleStep() == pytest.approx(0.05)
 
