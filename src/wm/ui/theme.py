@@ -1,4 +1,14 @@
-"""界面配色：Windows 强调色 + 亮 / 暗主题。
+"""主题：把设计令牌（``wm.ui.tokens``）和系统状态（亮 / 暗、强调色）合成一个 ``Theme``。
+
+本文件分两部分：
+
+1. **读系统状态**：Windows 强调色、是否暗色模式。
+2. **合成主题**：``Theme.build(dark, accent)`` 返回当前界面该用的全部颜色（``Theme.p`` 是中性色，
+   ``Theme.accent`` 是由系统强调色派生出的一组颜色）。组件和样式表只读 ``Theme``。
+
+强调色派生规则照搬 Windows 11：亮色主题用“深一档”的强调色做按钮底（白字），
+暗色主题用“浅一档”的强调色（黑字）；悬停 / 按下是在底色上混入白 / 黑。
+派生后会校验文字对比度（WCAG ≥ 4.5），不够就自动微调，避免系统强调色选成黄色时按钮上的字看不清。
 
 强调色来源（都在 ``HKCU\\Software\\Microsoft\\Windows\\DWM``，类型 DWORD）：
 
@@ -12,14 +22,16 @@
 
 from __future__ import annotations
 
+import colorsys
 import logging
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from wm.ui.tokens import DARK, DEFAULT_ACCENT, LIGHT, Palette
+
 logger = logging.getLogger(__name__)
 
-DEFAULT_ACCENT = "#0078D4"
 _DWM_KEY = r"Software\Microsoft\Windows\DWM"
 
 # 读取注册表 DWORD 的函数：参数是值名，读不到返回 None（单元测试可替换）
@@ -106,37 +118,160 @@ def is_dark_lightness(lightness: int) -> bool:
     return lightness < 128
 
 
+# --------------------------------------------------------------------------- 颜色小工具（纯函数）
+
+
+def _parse(color: str) -> tuple[int, int, int, int]:
+    """``#RRGGBB`` / ``#AARRGGBB`` → ``(r, g, b, a)``，各 0–255。"""
+    h = color.lstrip("#")
+    if len(h) == 6:
+        return int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16), 255
+    if len(h) == 8:
+        return int(h[2:4], 16), int(h[4:6], 16), int(h[6:8], 16), int(h[0:2], 16)
+    raise ValueError(f"无法解析颜色：{color!r}")
+
+
+def _fmt(r: float, g: float, b: float, a: int = 255) -> str:
+    def clamp(v: float) -> int:
+        return max(0, min(255, round(v)))
+
+    if a >= 255:
+        return f"#{clamp(r):02X}{clamp(g):02X}{clamp(b):02X}"
+    return f"#{a:02X}{clamp(r):02X}{clamp(g):02X}{clamp(b):02X}"
+
+
+def css(color: str) -> str:
+    """把 Qt 写法的 ``#AARRGGBB`` 转成样式表里一定正确的 ``rgba(r, g, b, a)``。
+
+    为什么要转：CSS 里 8 位十六进制是 ``#RRGGBBAA``（透明度在后），和 Qt 的 ``#AARRGGBB`` 正好相反，
+    直接写进样式表会得到完全错误的颜色。
+    """
+    r, g, b, a = _parse(color)
+    return f"rgba({r}, {g}, {b}, {a})"
+
+
+def with_alpha(color: str, alpha: int) -> str:
+    """保持 RGB 不变，替换透明度（0–255）。"""
+    r, g, b, _ = _parse(color)
+    return _fmt(r, g, b, alpha)
+
+
+def mix(a: str, b: str, t: float) -> str:
+    """在 ``a`` 和 ``b`` 之间线性混合（``t=0`` 全是 a，``t=1`` 全是 b），结果不透明。"""
+    ar, ag, ab, _ = _parse(a)
+    br, bg, bb, _ = _parse(b)
+    return _fmt(ar + (br - ar) * t, ag + (bg - ag) * t, ab + (bb - ab) * t)
+
+
+def _channel(v: int) -> float:
+    c = v / 255
+    return c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+
+
+def luminance(color: str) -> float:
+    """WCAG 相对亮度（0 黑 – 1 白）。"""
+    r, g, b, _ = _parse(color)
+    return 0.2126 * _channel(r) + 0.7152 * _channel(g) + 0.0722 * _channel(b)
+
+
+def contrast_ratio(fg: str, bg: str) -> float:
+    """WCAG 对比度（1–21）；正文要求 ≥ 4.5，大字 / 图标 ≥ 3。半透明前景请先和背景混合。"""
+    la, lb = luminance(fg), luminance(bg)
+    hi, lo = max(la, lb), min(la, lb)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def flatten(fg: str, bg: str) -> str:
+    """把半透明的 ``fg`` 叠在不透明的 ``bg`` 上，得到最终看到的不透明颜色。"""
+    r, g, b, a = _parse(fg)
+    br, bg_, bb, _ = _parse(bg)
+    t = a / 255
+    return _fmt(br + (r - br) * t, bg_ + (g - bg_) * t, bb + (b - bb) * t)
+
+
+def _ensure_contrast(color: str, bg: str, target: float, *, lighten: bool) -> str:
+    """沿“变亮 / 变暗”方向一步步调整 ``color``，直到对 ``bg`` 的对比度 ≥ ``target``。"""
+    r, g, b, _ = _parse(color)
+    h, lightness, s = colorsys.rgb_to_hls(r / 255, g / 255, b / 255)
+    for _ in range(40):
+        current = _fmt(*(v * 255 for v in colorsys.hls_to_rgb(h, lightness, s)))
+        if contrast_ratio(current, bg) >= target:
+            return current
+        lightness = min(1.0, lightness + 0.02) if lighten else max(0.0, lightness - 0.02)
+    return current
+
+
+# --------------------------------------------------------------------------- 主题
+
+
 @dataclass(frozen=True)
-class CardColors:
-    """卡片配色（CSS 颜色字符串，可直接给 ``QColor`` 或样式表使用）。"""
+class AccentSet:
+    """由系统强调色派生出的一组颜色。"""
 
-    background: str
-    text: str
-    secondary: str
-    border: str
-    button: str
-    button_hover: str
-    accent: str
+    base: str  # 系统原始强调色（诊断 / 取色用）
+    fill: str  # 主按钮 / 开关打开 / 进度条的底色
+    fill_hover: str
+    fill_pressed: str
+    on_fill: str  # 压在 fill 上的文字 / 图标色（黑或白，保证对比度）
+    text: str  # 强调色文字（链接、选中标签），对窗口底色对比度 ≥ 4.5
+    selection: str  # 表格选中行 / 文本选区底色（半透明）
 
 
-def card_colors(dark: bool, accent: str = DEFAULT_ACCENT) -> CardColors:
-    """按亮 / 暗主题返回卡片配色，配色参考 Windows 11 的浮出面板。"""
+def derive_accent(accent: str, dark: bool, window: str) -> AccentSet:
+    """从系统强调色派生出 ``AccentSet``（规则见模块文档）。"""
+    r, g, b, _ = _parse(accent)
+    h, lightness, s = colorsys.rgb_to_hls(r / 255, g / 255, b / 255)
     if dark:
-        return CardColors(
-            background="#F02B2B2B",
-            text="#FFFFFF",
-            secondary="#C8C8C8",
-            border="#40FFFFFF",
-            button="#3A3A3A",
-            button_hover="#4A4A4A",
-            accent=accent,
+        # 暗色主题：浅一档（Windows 的 AccentLight2）
+        target_l = min(0.78, max(0.62, lightness + 0.25))
+        fill = _fmt(*(v * 255 for v in colorsys.hls_to_rgb(h, target_l, s)))
+        hover = mix(fill, "#000000", 0.10)
+        pressed = mix(fill, "#000000", 0.20)
+        on_fill = "#000000"
+        text = _ensure_contrast(fill, window, 4.5, lighten=True)
+    else:
+        # 亮色主题：深一档（Windows 的 AccentDark1）
+        fill = mix(accent, "#000000", 0.18)
+        hover = mix(fill, "#FFFFFF", 0.10)
+        pressed = mix(fill, "#FFFFFF", 0.20)
+        on_fill = "#FFFFFF"
+        text = _ensure_contrast(mix(accent, "#000000", 0.30), window, 4.5, lighten=False)
+    # 强调色太亮 / 太暗时默认的黑白字可能看不清：改用对比度更高的那个
+    if contrast_ratio(on_fill, fill) < 4.5:
+        on_fill = (
+            "#000000"
+            if contrast_ratio("#000000", fill) >= contrast_ratio("#FFFFFF", fill)
+            else "#FFFFFF"
         )
-    return CardColors(
-        background="#F7F9F9F9",
-        text="#1A1A1A",
-        secondary="#5C5C5C",
-        border="#24000000",
-        button="#FFFFFF",
-        button_hover="#EDEDED",
-        accent=accent,
+    return AccentSet(
+        base=accent,
+        fill=fill,
+        fill_hover=hover,
+        fill_pressed=pressed,
+        on_fill=on_fill,
+        text=text,
+        selection=with_alpha(fill, 0x38 if dark else 0x2E),
     )
+
+
+@dataclass(frozen=True)
+class Theme:
+    """界面当前使用的完整主题：中性色 ``p`` + 强调色 ``accent``。"""
+
+    dark: bool
+    p: Palette
+    accent: AccentSet
+
+    @property
+    def name(self) -> str:
+        return self.p.name
+
+    @classmethod
+    def build(cls, dark: bool, accent: str = DEFAULT_ACCENT) -> Theme:
+        palette = DARK if dark else LIGHT
+        return cls(dark=dark, p=palette, accent=derive_accent(accent, dark, palette.window))
+
+    @classmethod
+    def current(cls) -> Theme:
+        """按当前系统设置（需要已创建 ``QGuiApplication``）构造主题。"""
+        return cls.build(is_dark_mode(), read_accent_color())
