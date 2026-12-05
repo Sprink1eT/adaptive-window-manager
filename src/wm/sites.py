@@ -215,6 +215,11 @@ def _match_url(url: str) -> SiteRule | None:
     return UNKNOWN
 
 
+# GitHub 仓库页标题常常不带 "GitHub"（实测："Sprink1eT/adaptive-window-manager: 简介"），
+# 但有固定格式："owner/repo: 简介"、"Issues · owner/repo"、"标题 · Pull Request #12 · owner/repo"
+_GITHUB_TITLE = re.compile(r"^[A-Za-z0-9][\w.-]*/[\w.-]+(: |$)|· [A-Za-z0-9][\w.-]*/[\w.-]+$")
+
+
 def _match_title(title: str) -> SiteRule:
     """按网页标题匹配站点。
 
@@ -237,7 +242,7 @@ def _match_title(title: str) -> SiteRule:
         return XIAOHONGSHU
     if "微博" in title:
         return WEIBO
-    if "GitHub" in title:
+    if "GitHub" in title or _GITHUB_TITLE.search(title):
         return GITHUB
     return UNKNOWN
 

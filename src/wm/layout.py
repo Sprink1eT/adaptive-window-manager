@@ -94,8 +94,9 @@ _SEPARATOR_MATCH_RATIO = 0.015
 # 一个 x 至少在多少比例的行里有前景才算“有内容的列”
 _MIN_COL_COVERAGE = 0.02
 # keeps_layout：每个窗格至少保留的宽度（96 DPI）。依据调研报告：正文栏舒适宽度 560–780 px，
-# 480 px 是“还能正常读”的下限；起始就比这窄的窗格（侧栏）只要求不比起始更窄。
-MIN_PANE_PX = 480
+# 取下限 560（实测 480 时微信聊天区、Antigravity 编辑区都偏窄）；
+# 起始就比这窄的窗格（侧栏）只要求不比起始更窄。
+MIN_PANE_PX = 560
 
 
 @dataclass(frozen=True)

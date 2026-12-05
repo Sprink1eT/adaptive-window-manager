@@ -197,3 +197,25 @@ def test_site_title_rule(process_name: str, title: str, expected: str | None) ->
 )
 def test_scale(px: int, dpi: int, expected: int) -> None:
     assert scale(px, dpi) == expected
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Sprink1eT/adaptive-window-manager: 内容感知 和另外 1 个页面 - 个人 - Microsoft Edge",
+        "Pull requests · Sprink1eT/adaptive-window-manager - Microsoft Edge",
+        "tier_probe · Pull Request #12 · Sprink1eT/adaptive-window-manager - Microsoft Edge",
+    ],
+)
+def test_github_titles_without_brand(title: str) -> None:
+    """实测：GitHub 仓库页标题不带 "GitHub"，按 owner/repo 格式识别。"""
+    assert match_site(None, title).site_id == "github"
+
+
+def test_bilibili_search_title_is_grid() -> None:
+    assert (
+        match_site(
+            None, "ai 多鼠标-哔哩哔哩_bilibili 和另外 1 个页面 - 个人 - Microsoft Edge"
+        ).site_id
+        == "bilibili"
+    )

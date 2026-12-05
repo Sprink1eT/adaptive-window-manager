@@ -415,8 +415,8 @@ def test_keeps_layout_same_count_with_moved_separators() -> None:
 def test_keeps_layout_rejects_squeezed_middle_pane() -> None:
     """实测 Claude 第三轮：三栏都在，但对话栏被挤到 117 px，必须判为掉档。"""
     ref = _sig(1917, (330, 1092))  # 侧栏 330、对话栏 762、右面板 825
-    assert keeps_layout(ref, _sig(1366, (330, 827)))  # 对话栏 497 ≥ 480
-    assert not keeps_layout(ref, _sig(1280, (330, 786)))  # 对话栏 456 < 480
+    assert keeps_layout(ref, _sig(1500, (330, 900)))  # 对话栏 570、右栏 600，都 ≥ 560
+    assert not keeps_layout(ref, _sig(1366, (330, 827)))  # 对话栏 497 < 560
     assert not keeps_layout(ref, _sig(728, (330, 447)))  # 117 px
     # 起始就比 480 窄的侧栏：只要不比起始更窄就行
     assert not keeps_layout(ref, _sig(1600, (200, 900)))

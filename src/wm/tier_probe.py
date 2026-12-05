@@ -306,6 +306,7 @@ class _State:
     s0: Any = None  # 第一步记下的起始布局签名：“要保住的布局”
     ok_widths: set[int] = field(default_factory=set)  # 亲自验证过“布局没变”的宽度
     prev: tuple[int, Any] | None = None  # 上一步的 (实际宽度, 签名)，用来发现“旧画面”
+    fixed_seps: bool = False  # 已确认分隔线本来就不随宽度移动，不再做“旧画面”复截
     ref_w: int = 0  # 起始签名所在的宽度（复核都失败时退回这里）
     notes: dict[str, float] = field(default_factory=dict)
 
@@ -668,7 +669,9 @@ class TierProber:
             logger.exception("计算布局签名失败（按无截图处理）")
             sig = None
         stale_retry = False
-        if _looks_stale(state.prev, sig, actual.width, scale_px(self._config.tolerance_px, 96)):
+        if not state.fixed_seps and _looks_stale(
+            state.prev, sig, actual.width, scale_px(self._config.tolerance_px, 96)
+        ):
             # 实测 Claude 第三轮：宽度变了，分隔线却和上一步一模一样——截到的是应用还没
             # 重新排版的旧画面。多等一会儿再截一次。
             stale_retry = True
@@ -678,6 +681,10 @@ class TierProber:
             except Exception:
                 logger.exception("复截的布局签名失败（按无截图处理）")
                 sig = None
+            if _looks_stale(state.prev, sig, actual.width, scale_px(self._config.tolerance_px, 96)):
+                # 多等了一会儿分隔线还是不动：这个应用的窗格本来就固定贴左（实测微信：图标栏
+                # 61 px + 会话列表 216 px），不是旧画面。之后不再复截，省下每步 250 ms
+                state.fixed_seps = True
         state.prev = (actual.width, sig)
 
         if state.s0 is None and phase == "start":

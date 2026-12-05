@@ -421,3 +421,26 @@ def test_stale_frame_is_regrabbed() -> None:
     result = prober.run(make_win(Rect(0, 0, 1917, 1000)), threading.Event())
     assert 250 in backend.waits
     assert any(c.breakdown.get("stale_retry") for c in result.candidates)
+
+
+def test_fixed_left_panes_stop_regrabbing() -> None:
+    """微信：图标栏 + 会话列表都贴左、分隔线从不移动。复截一次确认后不再每步复截。"""
+    from wm.layout import LayoutSignature
+
+    waits: list[int] = []
+
+    class Wechat(FakeTierBackend):
+        def grab(self, hwnd: int, max_ms: int, min_wait_ms: int) -> Any:
+            waits.append(min_wait_ms)
+            return super().grab(hwnd, max_ms, min_wait_ms)
+
+    def analyze(image: Any, dpi: int) -> LayoutSignature:
+        return LayoutSignature(image, (61, 277), 3, 0, image)
+
+    backend = Wechat()
+    prober = TierProber(backend=backend, config=TierConfig(), analyze=analyze)
+    result = prober.run(make_win(process="weixin.exe", cls="Qt51514QWindowIcon"), threading.Event())
+    assert result.best_rect is not None
+    assert waits.count(250) == 1
+    # 聊天区至少 560：277 + 560 + 16 附近
+    assert 277 + 560 <= result.best_rect.width <= 277 + 560 + 8 + 16
