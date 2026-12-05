@@ -79,6 +79,11 @@ _SCROLL_PROCESSES = frozenset(
     }
 )
 
+# 已知的多栏应用：起始宽度太窄时先放宽到参考宽度再探测
+_WIDE_REFERENCE_PROCESSES = frozenset(
+    {"antigravity.exe", "claude.exe", "code.exe", "weixin.exe", "wechat.exe"}
+)
+
 # 宽度阶梯（96 DPI 下的像素，按 DPI 放大）：来自调研报告里各大厂断点的并集
 _DEFAULT_LADDER = (2304, 1920, 1728, 1600, 1440, 1366, 1280, 1216, 1100, 1024, 960, 840, 768, 640)
 
@@ -91,6 +96,8 @@ class TierConfig:
         ladder_px: 扫宽时依次尝试的宽度阶梯，从宽到窄。
         tolerance_px: 断点二分停止的间隔。
         margin_px: 在“档位起点”上额外加的余量，防止滚动条出现、缩放误差导致掉档。
+        wide_reference_px / wide_reference_processes: 名单里的多栏应用起始宽度比参考宽度窄时，
+            先放宽到参考宽度取“完整布局”再往窄扫（防止从已经挤塌的窄条出发）。
         app_min_width_px: 一路缩到底布局都没变（单栏应用，例如记事本）时的宽度下限。
             依据：WCAG 建议中文每行不超过 40 字（16 px 字号约 640 px），再加上应用自己的
             边距和工具栏，800 px 左右读起来最舒服；再窄就是“窄条”了。
@@ -103,12 +110,15 @@ class TierConfig:
         stable_max_ms / slow_stable_max_ms: 改尺寸后等重绘稳定的最长时间（普通 / 慢应用）。
         slow_min_wait_ms: 慢应用改尺寸后至少等多久再判断画面稳定。
         uia_timeout_s: 读取 UIA / 浏览器地址的超时。
+        stale_wait_ms: 截到“还没重新排版的旧画面”时，复截前至少等多久。
     """
 
     ladder_px: tuple[int, ...] = _DEFAULT_LADDER
     tolerance_px: int = 8
     margin_px: int = 16
     app_min_width_px: int = 800
+    wide_reference_px: int = 1600
+    wide_reference_processes: frozenset[str] = _WIDE_REFERENCE_PROCESSES
     min_width_px: int = 480
     min_height_px: int = 480
     terminal_cols: int = 120
@@ -118,6 +128,7 @@ class TierConfig:
     slow_stable_max_ms: int = 700
     slow_min_wait_ms: int = 120
     uia_timeout_s: float = 0.3
+    stale_wait_ms: int = 250
     slow_processes: frozenset[str] = _SLOW_PROCESSES
     scroll_processes: frozenset[str] = _SCROLL_PROCESSES
 
@@ -247,7 +258,12 @@ def _default_analyze(image: Any, dpi: int) -> LayoutSignature | None:
         return None
     from wm.layout import analyze_layout
 
-    return analyze_layout(image, dpi=dpi)
+    sig = analyze_layout(image, dpi=dpi)
+    if sig.columns == 0 and not sig.separators:
+        # 全黑 / 全白的截图（捕获失败、窗口还没画出来）：看不出布局，按“没有截图”处理。
+        # 否则空白和空白“布局相同”，扫描会一路缩到底（审核 B1）
+        return None
+    return sig
 
 
 def _default_same(ref: Any, cur: Any, dpi: int) -> bool:
@@ -289,6 +305,8 @@ class _State:
     last_actual: Rect | None = None
     s0: Any = None  # 第一步记下的起始布局签名：“要保住的布局”
     ok_widths: set[int] = field(default_factory=set)  # 亲自验证过“布局没变”的宽度
+    prev: tuple[int, Any] | None = None  # 上一步的 (实际宽度, 签名)，用来发现“旧画面”
+    ref_w: int = 0  # 起始签名所在的宽度（复核都失败时退回这里）
     notes: dict[str, float] = field(default_factory=dict)
 
 
@@ -373,7 +391,10 @@ class TierProber:
                 result.status = "cancelled"
                 return result
 
-            final = self._apply_final(state, result, target, cancel)
+            try:
+                final = self._apply_final(state, result, target, cancel)
+            except _Stop:
+                final = None  # 复核时被取消：和其他取消一样还原窗口（审核 B3）
             if final is None:
                 result.status = "cancelled"
                 return result
@@ -433,7 +454,10 @@ class TierProber:
         from wm.sites import match_site
 
         _min_w, _max_w, min_h, _max_h = self._bounds(win)
-        url = self._backend.read_url(win.hwnd, self._config.uia_timeout_s)
+        # 只按标题判断站点：缓存键（store.make_key）也只看标题，两边必须一致，否则
+        # YouTube 播放页按地址算出的尺寸会被存进“YouTube 列表页”的缓存（审核 S1）。
+        # 地址栏读取（browser.read_url）留给以后按网址细分缓存时再用。
+        url = None
         rule = match_site(url, win.title)
         viewport = self._backend.viewport_rect(win.hwnd)
         extra = chrome_size(win.rect, viewport, win.monitor.dpi)
@@ -445,7 +469,7 @@ class TierProber:
             "浏览器站点规则: %s (%s)，地址=%s，视口宽 %d（96 DPI），外壳 %s，目标 %dx%d",
             rule.site_id,
             rule.kind.value,
-            url or "读不到，按标题判断",
+            "按标题判断",
             vw,
             extra,
             width,
@@ -463,14 +487,24 @@ class TierProber:
         min_w, max_w, min_h, max_h = self._bounds(win)
         tol = scale_px(cfg.tolerance_px, dpi)
         start_w = max(min_w, min(win.rect.width, max_w))
+        proc = win.process_name.strip().lower()
+        wide = scale_px(cfg.wide_reference_px, dpi)
+        if proc in cfg.wide_reference_processes and start_w < wide:
+            # 已知的多栏应用（Claude、IDE、微信）比参考宽度窄：可能已经被挤塌了（例如旧版
+            # 探测器留下的 500 px 窄条）。先放宽到参考宽度看“完整布局”，以它为准往窄扫，
+            # 这样重新探测能把窄条恢复过来（审核 B2）。小工具类应用不在名单里，不会被放大。
+            start_w = min(wide, max_w)
         height = max_h
 
         # 第 1 步：起始宽度 + 全高，记录“要保住的布局” S0；顺便读一次 UIA 判断内容类型
         first = self._measure(state, result, "start", start_w, height, cancel, read_uia=True)
-        s0 = first.sig
         scroll = self._is_scroll(win, first.signals)
         if not scroll:
             height = self._fixed_height(state, result, first.actual.width, min_h, max_h, cancel)
+            # 布局签名和高度有关：在选定的高度上重新取起始签名，后面扫宽也在这个高度上
+            state.s0 = None
+            first = self._measure(state, result, "start", first.actual.width, height, cancel)
+        s0 = first.sig
         if s0 is None:
             # 没有截图就看不出布局：宽度一点都不动，只按内容类型调整高度
             logger.info("没有截图，无法判断布局档位，保持宽度 %d px", first.actual.width)
@@ -478,6 +512,7 @@ class TierProber:
 
         start_w = first.actual.width  # 以读回的实际宽度为准（应用可能有自己的最小 / 吸附）
         state.ok_widths.add(start_w)
+        state.ref_w = start_w
         ladder = ladder_below(start_w, min_w, [scale_px(w, dpi) for w in cfg.ladder_px], tol)
         last_ok = start_w
         first_bad: int | None = None
@@ -632,6 +667,18 @@ class TierProber:
         except Exception:
             logger.exception("计算布局签名失败（按无截图处理）")
             sig = None
+        stale_retry = False
+        if _looks_stale(state.prev, sig, actual.width, scale_px(self._config.tolerance_px, 96)):
+            # 实测 Claude 第三轮：宽度变了，分隔线却和上一步一模一样——截到的是应用还没
+            # 重新排版的旧画面。多等一会儿再截一次。
+            stale_retry = True
+            image = self._backend.grab(win.hwnd, state.stable_ms, self._config.stale_wait_ms)
+            try:
+                sig = self._analyze(image, win.monitor.dpi)
+            except Exception:
+                logger.exception("复截的布局签名失败（按无截图处理）")
+                sig = None
+        state.prev = (actual.width, sig)
 
         if state.s0 is None and phase == "start":
             state.s0 = sig
@@ -642,6 +689,8 @@ class TierProber:
             breakdown["same_layout"] = 1.0 if same else 0.0
         if signals is not None and signals.v_view_pct is not None:
             breakdown["v_view_pct"] = float(signals.v_view_pct)
+        if stale_retry:
+            breakdown["stale_retry"] = 1.0
         cand = ProbeCandidate(
             phase=phase,
             requested=requested,
@@ -677,11 +726,13 @@ class TierProber:
         final = place_rect(win.rect, width, height, win.monitor.work_area)
         if cancel.is_set():
             return None
-        if state.last_actual is not None and (
-            state.last_actual.width,
-            state.last_actual.height,
-        ) == (final.width, final.height):
-            return state.last_actual
+        last = state.last_actual
+        if (
+            last is not None
+            and (last.width, last.height) == (final.width, final.height)
+            and (state.s0 is None or last.width in state.ok_widths)
+        ):
+            return last
         s0 = state.s0
         if s0 is None:
             actual = self._backend.set_rect(win.hwnd, final)
@@ -696,10 +747,9 @@ class TierProber:
             m = self._measure(state, result, "verify", w, height, cancel, check_budget=False)
             if self._keeps(state, m):
                 return m.actual
-        logger.warning("已验证的宽度也对不上，退回起始宽度 %d px", win.rect.width)
-        m = self._measure(
-            state, result, "verify", win.rect.width, height, cancel, check_budget=False
-        )
+        back = state.ref_w or win.rect.width
+        logger.warning("已验证的宽度也对不上，退回起始宽度 %d px", back)
+        m = self._measure(state, result, "verify", back, height, cancel, check_budget=False)
         return m.actual
 
     def _keeps(self, state: _State, m: _Measure) -> bool:
@@ -725,6 +775,22 @@ class TierProber:
             state.ok_widths.add(m.actual.width)
             return True
         return False
+
+
+def _looks_stale(prev: tuple[int, Any] | None, sig: Any, width: int, tol: int) -> bool:
+    """这一步的截图是不是“旧画面”：宽度明显变了，至少两条分隔线却分毫不差。
+
+    两条以上的分隔线全都不动，说明连弹性窗格也没变——几乎只会发生在应用还没来得及
+    重新排版的时候。（两条线都贴左的应用会被误判，代价只是多截一次图。）
+    """
+    if prev is None or sig is None:
+        return False
+    prev_w, prev_sig = prev
+    seps = getattr(sig, "separators", None)
+    prev_seps = getattr(prev_sig, "separators", None)
+    if not seps or seps != prev_seps or len(seps) < 2:
+        return False
+    return abs(width - prev_w) > 2 * tol
 
 
 def _saturation_width(samples: list[tuple[int, Any]]) -> int:

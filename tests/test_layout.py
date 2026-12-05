@@ -261,9 +261,10 @@ def test_blank_image_has_no_columns() -> None:
 def test_title_band_excluded_by_default() -> None:
     img = _card_grid(5)
     assert analyze_layout(img).columns == 5
-    # 把标题栏也算进来：横贯全宽的标签文字把沟槽全部填平
+    # 把标题栏也算进来：标题栏只占很少几行，不足以把沟槽填平（至少 2% 的行才算内容），
+    # 但默认区域的起点确实不同
     whole = analyze_layout(img, region=(0, 0, img.shape[1], img.shape[0]))
-    assert whole.columns == 1
+    assert whole.columns == 5
 
 
 def test_region_crop() -> None:
@@ -389,8 +390,8 @@ def _sig(width: int, seps: tuple[int, ...], cols: int = 3) -> LayoutSignature:
 def test_keeps_layout_ignores_extra_separator() -> None:
     """实测 Claude：某个宽度下正文里多出一条长竖边，不算布局变化。"""
     ref = _sig(1917, (260, 1300))  # 左栏贴左，右面板宽 617 贴右
-    assert keeps_layout(ref, _sig(1152, (260, 535, 700)))  # 多了一条 700：忽略
-    assert keeps_layout(ref, _sig(1152, (260, 535)))
+    assert keeps_layout(ref, _sig(1500, (260, 883, 1100)))  # 多了一条 1100：忽略
+    assert keeps_layout(ref, _sig(1500, (260, 883)))
 
 
 def test_keeps_layout_detects_missing_pane() -> None:
@@ -409,3 +410,24 @@ def test_keeps_layout_same_count_with_moved_separators() -> None:
     """实测 Claude 1600–1660 px：分隔线数量不变、位置不规则移动，仍是同一档。"""
     ref = _sig(1917, (260, 1300))
     assert keeps_layout(ref, _sig(1640, (300, 900)))
+
+
+def test_keeps_layout_rejects_squeezed_middle_pane() -> None:
+    """实测 Claude 第三轮：三栏都在，但对话栏被挤到 117 px，必须判为掉档。"""
+    ref = _sig(1917, (330, 1092))  # 侧栏 330、对话栏 762、右面板 825
+    assert keeps_layout(ref, _sig(1366, (330, 827)))  # 对话栏 497 ≥ 480
+    assert not keeps_layout(ref, _sig(1280, (330, 786)))  # 对话栏 456 < 480
+    assert not keeps_layout(ref, _sig(728, (330, 447)))  # 117 px
+    # 起始就比 480 窄的侧栏：只要不比起始更窄就行
+    assert not keeps_layout(ref, _sig(1600, (200, 900)))
+
+
+def test_status_bar_row_does_not_merge_columns() -> None:
+    """一整行横贯全宽的状态栏不应把两列内容合成一列（审核 S4）。"""
+    img = _canvas(1200, 800, (255, 255, 255))
+    _paragraph(img, 40, 60, 480, (30, 30, 30), lines=28, seed=1)
+    _paragraph(img, 640, 60, 480, (30, 30, 30), lines=28, seed=2)
+    assert analyze_layout(img).columns == 2
+    for x in range(20, 1180, 70):  # 底部状态栏：散开的一排小字
+        cv2.putText(img, "Ln 1", (x, 785), cv2.FONT_HERSHEY_SIMPLEX, 0.4, (60, 60, 60), 1)
+    assert analyze_layout(img).columns == 2

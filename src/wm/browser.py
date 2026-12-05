@@ -134,6 +134,11 @@ def chrome_size(window: Rect, viewport: Rect | None, dpi: int) -> tuple[int, int
     extra_h = window.height - viewport.height
     if 0 <= extra_w <= _MAX_EXTRA_W * dpi / 96 and 0 <= extra_h <= _MAX_EXTRA_H * dpi / 96:
         return (extra_w, extra_h)
+    if 0 <= extra_w <= window.width // 2 and 0 <= extra_h <= window.height // 2:
+        # 比常见外壳大，但仍然合理：竖排标签页展开、Copilot 侧栏、停靠的开发者工具。
+        # 这时更要相信实测值——用兜底的 2 px 会让网页视口比目标窄几百像素，正好把
+        # 网页挤进更窄的一档（审核 S3）
+        return (extra_w, extra_h)
     return fallback
 
 

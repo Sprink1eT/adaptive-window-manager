@@ -173,7 +173,8 @@ def test_three_pane_app_keeps_three_panes() -> None:
 def test_two_pane_start_keeps_two_panes() -> None:
     """用户起始就是两栏（1100）：保持两栏，取 900 断点 + 余量。"""
     backend = FakeTierBackend()
-    result = make_prober(backend).run(make_win(Rect(0, 0, 1100, 900)), threading.Event())
+    win = make_win(Rect(0, 0, 1100, 900), process="someapp.exe", cls="SomeApp")
+    result = make_prober(backend).run(win, threading.Event())
     assert result.best_rect is not None
     assert 916 <= result.best_rect.width <= 932
 
@@ -188,10 +189,23 @@ def test_single_column_app_does_not_become_a_strip() -> None:
     assert result.best_rect.width == 800
 
 
-def test_narrow_start_never_widens_or_shrinks_below_start_layout() -> None:
+def test_narrow_start_of_known_multipane_app_is_widened_first() -> None:
+    """Claude 已被旧探测器挤成 602 px：先放宽到 1600 看完整布局，结果恢复成三栏。"""
     backend = FakeTierBackend()
     narrow = Rect(0, 0, 602, 900)
     result = make_prober(backend).run(make_win(narrow), threading.Event())
+    assert result.best_rect is not None
+    assert panes_by_width(result.best_rect.width) == 3
+    assert result.candidates[0].actual.width == 1600
+
+
+def test_narrow_start_of_unknown_app_is_not_widened() -> None:
+    """不在名单里的小工具：不放大，保持起始布局。"""
+    backend = FakeTierBackend()
+    narrow = Rect(0, 0, 602, 900)
+    result = make_prober(backend).run(
+        make_win(narrow, process="calc.exe", cls="CalcFrame"), threading.Event()
+    )
     assert result.best_rect is not None
     assert result.best_rect.width == 602
 
@@ -267,7 +281,12 @@ def test_terminal_uses_120_columns_and_full_height() -> None:
 def test_browser_bilibili_video_uses_bound_height() -> None:
     from wm.sites import match_site
 
-    win = make_win(Rect(0, 0, 1400, 900), process="msedge.exe", cls="Chrome_WidgetWin_1")
+    win = make_win(
+        Rect(0, 0, 1400, 900),
+        process="msedge.exe",
+        cls="Chrome_WidgetWin_1",
+        title="某视频_哔哩哔哩_bilibili 和另外 3 个页面 - 个人 - Microsoft\u200b Edge",
+    )
     viewport = Rect(1, 88, 1398, 811)  # 外壳：宽 2、高 89
     backend = FakeTierBackend(url="https://www.bilibili.com/video/BV1xx", viewport=viewport)
     result = make_prober(backend).run(win, threading.Event())
@@ -337,3 +356,68 @@ def test_verify_failure_falls_back_to_verified_wider_width() -> None:
     assert result.best_rect is not None
     assert result.best_rect.width == 1323  # 扫描时验证过的下一个更宽宽度
     assert [c.phase for c in result.candidates][-2:] == ["verify", "verify"]
+
+
+def test_blank_capture_keeps_width() -> None:
+    """截图全黑：真实的布局分析给出空签名，按“没有截图”处理，不会一路缩到底（审核 B1）。"""
+    import numpy as np
+
+    class Black(FakeTierBackend):
+        def grab(self, hwnd: int, max_ms: int, min_wait_ms: int) -> Any:
+            assert self.rect is not None
+            return np.zeros((self.rect.height, self.rect.width, 3), np.uint8)
+
+    backend = Black()
+    prober = TierProber(backend=backend, config=TierConfig())
+    result = prober.run(make_win(), threading.Event())
+    assert result.best_rect is not None
+    assert result.best_rect.width == START.width
+
+
+def test_cancel_during_verify_reports_cancelled() -> None:
+    """复核那一步被取消：返回 cancelled 并还原，而不是把内部异常抛出去（审核 B3）。"""
+    cancel = threading.Event()
+    backend = FakeTierBackend()
+    prober = make_prober(backend)
+    original = prober._apply_final
+
+    def cancel_then_apply(*args: Any, **kw: Any) -> Any:
+        cancel.set()
+        return original(*args, **kw)
+
+    prober._apply_final = cancel_then_apply  # type: ignore[method-assign]
+    result = prober.run(make_win(), cancel)
+    assert result.status == "cancelled"
+    assert backend.restored == 1
+
+
+def test_stale_frame_is_regrabbed() -> None:
+    """宽度变了但两条分隔线分毫不差：当作旧画面，多等一会儿再截一次。"""
+    from wm.layout import LayoutSignature
+
+    class Stale(FakeTierBackend):
+        def __init__(self) -> None:
+            super().__init__()
+            self.waits: list[int] = []
+            self.fresh = False
+
+        def grab(self, hwnd: int, max_ms: int, min_wait_ms: int) -> Any:
+            self.waits.append(min_wait_ms)
+            assert self.rect is not None
+            w = self.rect.width
+            # 每个新宽度第一次截图返回上一步的画面
+            if min_wait_ms < 250 and w != 1800:
+                return ("old", w)
+            return ("new", w)
+
+    def analyze(image: Any, dpi: int) -> LayoutSignature:
+        kind, w = image
+        if kind == "old":
+            return LayoutSignature(w, (330, 1092), 3, 0, w)
+        return LayoutSignature(w, (330, w - 825), 3, 0, w)
+
+    backend = Stale()
+    prober = TierProber(backend=backend, config=TierConfig(), analyze=analyze)
+    result = prober.run(make_win(Rect(0, 0, 1917, 1000)), threading.Event())
+    assert 250 in backend.waits
+    assert any(c.breakdown.get("stale_retry") for c in result.candidates)

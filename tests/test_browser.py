@@ -62,9 +62,11 @@ def test_chrome_size_scaled_limits() -> None:
     # 150% 缩放：上限是 96 和 360
     window = Rect(0, 0, 2000, 1500)
     assert chrome_size(window, Rect(0, 0, 1904, 1140), 144) == (96, 360)
-    # 超出 1 px 就用兜底值
-    assert chrome_size(window, Rect(0, 0, 1903, 1140), 144) == (2, 132)
-    assert chrome_size(window, Rect(0, 0, 1904, 1139), 144) == (2, 132)
+    # 超出常见范围但不到窗口一半（侧栏、竖排标签）：仍然相信实测值
+    assert chrome_size(window, Rect(0, 0, 1903, 1140), 144) == (97, 360)
+    assert chrome_size(window, Rect(0, 0, 1500, 1139), 144) == (500, 361)
+    # 超过窗口一半：多半找错了窗口，用兜底值
+    assert chrome_size(window, Rect(0, 0, 900, 1140), 144) == (2, 132)
 
 
 @pytest.mark.parametrize(
@@ -75,8 +77,8 @@ def test_chrome_size_scaled_limits() -> None:
         # 视口比窗口还大（数据错乱）
         (Rect(0, 0, 1700, 900), 96, (2, 88)),
         (Rect(0, 0, 1600, 1100), 96, (2, 88)),
-        # 外壳过宽，多半是开着侧边栏 / 开发者工具时找错了窗口
-        (Rect(0, 0, 1200, 900), 96, (2, 88)),
+        # 外壳超过窗口一半：多半找错了窗口
+        (Rect(0, 0, 700, 900), 96, (2, 88)),
     ],
 )
 def test_chrome_size_fallback(viewport: Rect | None, dpi: int, expected: tuple[int, int]) -> None:

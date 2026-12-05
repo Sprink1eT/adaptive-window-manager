@@ -24,6 +24,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -90,6 +91,11 @@ _FAR = 10
 # keeps_layout：分隔线“还在原位”的容差（96 DPI 像素 / 相对位置）
 _SEPARATOR_MATCH_PX = 8
 _SEPARATOR_MATCH_RATIO = 0.015
+# 一个 x 至少在多少比例的行里有前景才算“有内容的列”
+_MIN_COL_COVERAGE = 0.02
+# keeps_layout：每个窗格至少保留的宽度（96 DPI）。依据调研报告：正文栏舒适宽度 560–780 px，
+# 480 px 是“还能正常读”的下限；起始就比这窄的窗格（侧栏）只要求不比起始更窄。
+MIN_PANE_PX = 480
 
 
 @dataclass(frozen=True)
@@ -257,7 +263,9 @@ def _content_runs(diff: np.ndarray[Any, Any], scale: float) -> list[tuple[int, i
     line_like = (fg_coverage >= _LINE_MIN_COVERAGE) & (
         fg_coverage >= _LINE_RATIO * _side_means(fg_coverage, _NEAR, _FAR)
     )
-    has_content = (fg_coverage > 0) & ~line_like
+    # 至少在 2% 的行里出现才算“这一列有内容”：一整行横贯全宽的状态栏 / 工具栏只占
+    # 很少几行，不该把所有列之间的沟槽都填上（审核发现：一行状态栏就让列数恒为 1）
+    has_content = (fg_coverage >= _MIN_COL_COVERAGE) & ~line_like
 
     gap = max(1, int(round(_GAP_PX * scale)))
     min_run = max(1, int(round(_MIN_RUN_PX * scale)))
@@ -349,8 +357,18 @@ def same_layout(a: LayoutSignature, b: LayoutSignature) -> bool:
     return len(a.separators) == len(b.separators) and a.columns == b.columns
 
 
-def keeps_layout(ref: LayoutSignature, cur: LayoutSignature, *, dpi: int = 96) -> bool:
-    """``cur`` 是否保住了 ``ref`` 的布局：内容列数相同，且窗格分隔线没有变少。
+def keeps_layout(
+    ref: LayoutSignature,
+    cur: LayoutSignature,
+    *,
+    dpi: int = 96,
+    min_pane_px: int = MIN_PANE_PX,
+) -> bool:
+    """``cur`` 是否保住了 ``ref`` 的布局：列数相同、窗格没少，而且每个窗格都没被挤扁。
+
+    “挤扁”是 2026-12-05 第三轮实测发现的：Claude 桌面版缩到 728 px 时三栏都还在，
+    但中间的对话栏只剩 117 px，根本没法用。所以除了数窗格，还要求每个窗格的宽度
+    不低于 ``min(它在起始布局里的宽度, min_pane_px)``。
 
     为什么不直接用 ``same_layout`` 比数量（2026-12-05 在 Claude 桌面版上实测）：宽度在
     1100–1160 px 之间来回试时，分隔线数在 3 和 4 之间跳——某一宽度下正文里恰好有一条
@@ -364,25 +382,46 @@ def keeps_layout(ref: LayoutSignature, cur: LayoutSignature, *, dpi: int = 96) -
     """
     if ref.columns != cur.columns:
         return False
-    if len(cur.separators) == len(ref.separators):
-        # 数量相同就算同一档：同一档里弹性窗格、居中内容的边界会不规则地移动
-        # （实测 Claude 在 1600–1660 px 之间分隔线位置会跳），比位置反而误判
-        return True
-    if len(cur.separators) < len(ref.separators) or ref.width <= 0 or cur.width <= 0:
-        return False
-    # 分隔线变多了：只有原来的每条线都还在原位（多出来的是正文里的长竖边）才算没变
     tol = max(2, round(_SEPARATOR_MATCH_PX * max(dpi, 1) / 96))
-    for x0 in ref.separators:
-        right0 = ref.width - x0
-        ratio0 = x0 / ref.width
-        if not any(
+    if len(cur.separators) == len(ref.separators):
+        # 数量相同：同一档里弹性窗格的边界会不规则地移动（实测 Claude 在 1600–1660 px
+        # 之间分隔线位置会跳），按顺序一一对应，不比位置
+        matched = list(cur.separators)
+    elif len(cur.separators) < len(ref.separators) or ref.width <= 0 or cur.width <= 0:
+        return False
+    else:
+        # 分隔线变多了：原来的每条线都要还在原位（多出来的是正文里的长竖边）
+        found = [_find_separator(x0, ref.width, cur, tol) for x0 in ref.separators]
+        if any(x is None for x in found):
+            return False
+        matched = [x for x in found if x is not None]
+    floor = round(min_pane_px * max(dpi, 1) / 96)
+    for w0, w1 in zip(
+        _pane_widths(ref.separators, ref.width), _pane_widths(matched, cur.width), strict=True
+    ):
+        if w1 < min(w0, floor) - tol:
+            return False
+    return True
+
+
+def _find_separator(x0: int, width0: int, cur: LayoutSignature, tol: int) -> int | None:
+    """在 ``cur`` 里找和起始分隔线 ``x0`` 对应的那条：贴左、贴右或按比例不变。"""
+    right0 = width0 - x0
+    ratio0 = x0 / width0
+    for x in cur.separators:
+        if (
             abs(x - x0) <= tol
             or abs((cur.width - x) - right0) <= tol
             or abs(x / cur.width - ratio0) <= _SEPARATOR_MATCH_RATIO
-            for x in cur.separators
         ):
-            return False
-    return True
+            return x
+    return None
+
+
+def _pane_widths(separators: Sequence[int], width: int) -> list[int]:
+    """分隔线把宽度切成的各个窗格的宽度（从左到右）。"""
+    edges = [0, *sorted(separators), width]
+    return [b - a for a, b in zip(edges, edges[1:], strict=False)]
 
 
 def describe(sig: LayoutSignature) -> dict[str, float]:
