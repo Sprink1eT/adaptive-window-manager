@@ -14,6 +14,7 @@ from pathlib import Path
 from types import TracebackType
 from typing import Any
 
+from wm.sites import site_title_rule
 from wm.types import (
     Anchor,
     Profile,
@@ -25,7 +26,6 @@ from wm.types import (
 _APP_DIR_NAME = "AdaptiveWM"
 _DEFAULT_DB_FILENAME = "profiles.db"
 _CURRENT_SCHEMA_VERSION = 1
-_BROWSER_PROCESSES = frozenset({"msedge.exe", "chrome.exe"})
 
 # 统一在写入前/读取后复用同一份 upsert SQL，避免 put 与 import_json 逻辑重复
 _UPSERT_SQL = """
@@ -495,12 +495,13 @@ class ProfileStore:
 
 
 def _extract_title_rule(process_name: str, title: str) -> str | None:
-    """预留按窗口标题区分站点或子上下文的钩子。"""
-    if process_name in _BROWSER_PROCESSES:
-        # TODO(能力A扩展): 后续通过 UIA 读取地址栏或解析标题域名以区分浏览器站点，
-        # 本阶段统一返回 None 表示不按标题细分。
-        return None
-    return None
+    """按窗口标题区分浏览器站点，返回写进缓存键的站点 id。
+
+    同一个浏览器里，B 站视频页和 GitHub 需要的宽度差很多，所以浏览器的缓存按站点分开存；
+    只看标题（不读地址栏），保证缓存命中路径足够快。未收录的站点和非浏览器进程返回
+    ``None``，即不按标题细分。
+    """
+    return site_title_rule(process_name, title)
 
 
 def make_key(win: WindowInfo) -> ProfileKey:

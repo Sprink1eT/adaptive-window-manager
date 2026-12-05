@@ -43,7 +43,7 @@ def format_toast_text(original: Rect, new: Rect) -> str:
 def format_progress_text(step: int, rect: Rect) -> str:
     """探测浮层小卡片文案，例如 ``正在测量 第 3 步 · 1280×860 · Esc 取消``。
 
-    不显示总步数：探测通常因为 5 秒时长上限提前结束，写“3/24”会让人以为还要很久。
+    不显示总步数：探测常常提前结束（找到断点 / 时长上限），写“3/30”会让人以为还要很久。
     """
     if step <= 0:
         return f"准备测量 · {format_size(rect)} · Esc 取消"
