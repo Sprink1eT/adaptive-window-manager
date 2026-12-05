@@ -38,7 +38,9 @@ from wm.ui.settings_window import SettingsWindow
 from wm.ui.texts import MSG_PROBE_PAUSED
 from wm.winapi import UndoStack, WindowAccessDenied
 
-logger = logging.getLogger(__name__)
+# 固定名字而不是 __name__：用 `python -m wm.app` 启动时 __name__ 是 "__main__"，
+# 日志就挂不到 "wm" 下面，无控制台时全部丢失
+logger = logging.getLogger("wm.app")
 
 # 应用基础常量
 APP_NAME: Final[str] = "自适应窗口管理器"
@@ -301,6 +303,9 @@ def _notify_existing_instance() -> None:
         from PySide6.QtCore import QCoreApplication
 
         _core = QCoreApplication.instance() or QCoreApplication(sys.argv)
+        if sys.platform == "win32":
+            # 允许被通知的旧实例把设置面板抢到前台（否则 Windows 前台锁只会让任务栏闪一下）
+            ctypes.windll.user32.AllowSetForegroundWindow(-1)  # type: ignore[attr-defined]
         if notify_running_instance():
             logger.info("已通知运行中的实例打开设置面板。")
         del _core
@@ -412,6 +417,11 @@ class AppController:
             "undo": self.undo_last,
             "reprobe": self.reprobe_foreground,
         }
+        # 先注销所有组合键有变化的动作：否则“互换”两个快捷键时，新组合会被另一个动作的旧绑定挡住
+        for name in callbacks:
+            prev = self._hotkey_state.get(name)
+            if prev is not None and prev[0] != self.settings.hotkeys[name]:
+                self._hotkeys.unregister(name)
         failed: list[str] = []
         for name, callback in callbacks.items():
             combo = self.settings.hotkeys[name]

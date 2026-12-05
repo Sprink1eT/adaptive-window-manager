@@ -682,8 +682,12 @@ def test_main_startup_order_and_exits_early_when_already_running(
     monkeypatch.setattr(app_mod, "configure_logging", _fake_configure_logging)
     monkeypatch.setattr(app_mod, "SingleInstanceGuard", _BusyGuard)
     monkeypatch.setattr(app_mod, "QApplication", _fail_if_qapp)
+    notified: list[bool] = []
+    # 不能真的去通知开发机上正在运行的实例
+    monkeypatch.setattr(app_mod, "notify_running_instance", lambda: notified.append(True) or False)
 
     app_mod.main()
+    assert notified == [True]
 
     assert order == ["dpi", "logging", "guard_acquire"]
     assert qapp_created == []

@@ -12,13 +12,14 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QCoreApplication  # noqa: E402
 from PySide6.QtTest import QSignalSpy  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from wm import instance  # noqa: E402
 
 
 @pytest.fixture(scope="module")
 def qapp() -> Iterator[QCoreApplication]:
-    app = QCoreApplication.instance() or QCoreApplication([])
+    app = QApplication.instance() or QApplication([])
     yield app  # type: ignore[misc]
 
 

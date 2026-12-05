@@ -349,3 +349,10 @@ def test_show_and_raise_makes_window_visible(window: SettingsWindow) -> None:
     window.show_and_raise()
     assert not window.isMinimized()
     assert window.isVisible()
+
+
+def test_shift_only_hotkey_is_rejected(window: SettingsWindow) -> None:
+    from PySide6.QtGui import QKeySequence
+
+    window._hotkey_edits["fit"].setKeySequence(QKeySequence("Shift+F"))
+    assert window.validate_hotkeys() is False

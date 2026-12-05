@@ -41,7 +41,7 @@ from PySide6.QtWidgets import (
 )
 
 from wm import settings as settings_mod
-from wm.hotkey import parse_hotkey
+from wm.hotkey import MOD_ALT, MOD_CONTROL, MOD_WIN, parse_hotkey
 from wm.settings import Settings
 from wm.status import HotkeyStatus, PanelBackend, ProbeRecord, RuntimeStatus
 from wm.types import Profile
@@ -206,6 +206,7 @@ class SettingsWindow(QWidget):
     def show_and_raise(self) -> None:
         """显示、取消最小化并置前（托盘“打开设置”调用）。"""
         self._apply_theme()
+        self.refresh_profiles()
         if self.isMinimized():
             self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
         self.show()
@@ -267,7 +268,11 @@ class SettingsWindow(QWidget):
                 except ValueError as exc:
                     error = f"不能使用这个组合：{exc}"
                 else:
-                    if parsed in seen:
+                    if not parsed[0] & (MOD_CONTROL | MOD_ALT | MOD_WIN):
+                        error = (
+                            "必须包含 Ctrl、Alt 或 Win 之一（只用 Shift 会让该字母无法正常输入）"
+                        )
+                    elif parsed in seen:
                         other = settings_mod.HOTKEY_LABELS.get(seen[parsed], seen[parsed])
                         error = f"与“{other}”重复，请换一个组合"
                     else:

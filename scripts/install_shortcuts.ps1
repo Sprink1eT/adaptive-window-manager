@@ -13,7 +13,7 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $name = '自适应窗口管理器'
-$repo = (Get-Location).Path
+$repo = (Split-Path -Parent $PSScriptRoot)
 $pythonw = Join-Path $repo '.venv\Scripts\pythonw.exe'
 
 # 两个位置：桌面 和 开始菜单“程序”文件夹

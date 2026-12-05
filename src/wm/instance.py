@@ -7,8 +7,8 @@
 from __future__ import annotations
 
 import getpass
+import hashlib
 import logging
-import re
 from typing import Final
 
 from PySide6.QtCore import QObject, Signal
@@ -25,7 +25,8 @@ def _server_name() -> str:
         user = getpass.getuser()
     except (OSError, KeyError):
         user = "unknown"
-    safe = re.sub(r"[^A-Za-z0-9_.-]", "_", user)
+    # 用户名可能是中文，直接替换非法字符会让不同用户撞名，所以取哈希
+    safe = hashlib.sha1(user.encode("utf-8")).hexdigest()[:12]
     return f"AdaptiveWM-activate-{safe}"
 
 
