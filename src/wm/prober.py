@@ -86,8 +86,8 @@ class ProbeConfig:
             这个值）估算，剩余时间不够就不再开始，避免最后一步把总时长拖过上限。
         slow_min_wait_ms: “慢应用”改尺寸后至少等多久才允许判定画面稳定（给网页 / Electron
             重新排版留时间），单位：毫秒。
-        overflow_pct: ``v_view_pct`` 低于它才算“纵向溢出”。有溢出信号的应用可以做“重排”
-            判定（见 ``wm.scorer`` 的 ``veto_reflow``），没有的应用只允许去掉两侧空白。
+        uia_reread_delay_s: 需要“再读一次 UIA”时先等多久，单位：秒。无障碍树刚被唤醒
+            或刚重排时立刻重读，大概率还是旧结果；等这一下的时间计入这一步的耗时。
         blank_margin_px: 无溢出信号的应用按“有内容的列宽”算宽度下限时额外留的余量
             （96 DPI 下的像素，按 DPI 放大），避免内容紧贴窗口边缘。
         width_budget_frac: 宽度阶段最多占用的步数 / 时长比例。每步实际要 0.3–0.8 s
@@ -108,7 +108,7 @@ class ProbeConfig:
     uia_timeout_s: float = 0.3
     min_step_s: float = 0.25
     slow_min_wait_ms: int = 120
-    overflow_pct: float = 99.5
+    uia_reread_delay_s: float = 0.12
     blank_margin_px: int = 24
     width_budget_frac: float = 0.6
 
@@ -606,6 +606,7 @@ class Prober:
         weights: ScoreWeights | None = None,
         on_progress: ProgressCallback | None = None,
         clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         self._config = config or ProbeConfig()
         self._backend: ProbeBackend = backend or WindowsProbeBackend()
@@ -613,6 +614,12 @@ class Prober:
         self._score_fn = score_fn
         self._on_progress = on_progress
         self._clock = clock
+        self._sleep = sleep
+        # “纵向溢出”阈值只有一个来源：评分权重。探测器判断“有没有溢出信号”和评分器做
+        # 重排否决必须用同一个数，否则两边对同一次读取的结论会不一致。
+        from wm.scorer import ScoreWeights
+
+        self._overflow_pct = (weights or ScoreWeights()).overflow_pct
 
     @property
     def config(self) -> ProbeConfig:
@@ -746,6 +753,11 @@ class Prober:
         实测（2026-12-05）：Antigravity、微信、Claude 桌面版都拿不到纵向溢出信号，评分里
         面积越小越好，结果被一路缩到 500 px 左右，侧栏和正文都被挤坏了。没有信号判断
         “变窄会不会把内容挤乱”时，保守做法是只去掉截图里两侧确实空白的部分。
+
+        说实话：真实截图里标题栏、菜单、侧栏边框几乎总是横跨整个宽度，“有内容的列”
+        占比通常接近 100%，所以这类应用的下限实际上就等于起始宽度——宽度基本不动，只
+        优化高度。这是有意的取舍：宁可不缩，也不能把多栏布局挤塌。真正能“去两侧空白”
+        的场景（比如内容居中、两边大片留白）才会缩一点。
         """
         if state.base_uia is not None or cand.score == NEG_INF:
             return None
@@ -831,16 +843,25 @@ class Prober:
         grab_ms = int(max(50.0, min(state.stable_ms, (remaining_s - uia_s) * 1000)))
         image = self._backend.grab(win.hwnd, grab_ms, min(state.min_wait_ms, grab_ms))
         signals = self._backend.read_uia(win.hwnd, uia_s)
-        if not result.candidates and not self._overflowing(signals):
-            # 第一步再读一次：Edge / Electron 的无障碍树要被“唤醒”后下一次读取才完整，
-            # 实测第一次读到的 v_view_pct 常常是 100（选中了外壳而不是网页）
+        width_phase = phase == "width"
+        # 已经有“重排”基准、又比基准更窄时，这次读取必须可靠，否则没法判断内容有没有被挤长
+        needs_overflow = (
+            width_phase
+            and state.base_uia is not None
+            and state.base_rect is not None
+            and actual.width < state.base_rect.width
+        )
+        if (not result.candidates or needs_overflow) and not self._overflowing(signals):
+            # 再读一次：Edge / Electron 的无障碍树要被“唤醒”后下一次读取才完整，
+            # 实测第一次读到的 v_view_pct 常常是 100（选中了外壳而不是网页）；
+            # 刚改完尺寸时也可能还没重排完。先等一小会儿，否则重读大概率还是旧结果。
+            self._sleep(cfg.uia_reread_delay_s)
             signals = self._backend.read_uia(win.hwnd, uia_s)
         if cancel.is_set():
             raise _ProbeCancelled("cancel")
 
         # 只在宽度阶段做“布局突变”比较：参照物是上一个可行候选（已知正常的布局）。
         # 高度变化时内容被拉长 / 压扁属于正常现象，不做这项比较。
-        width_phase = phase == "width"
         inp = self._build_input(
             state,
             actual,
@@ -851,7 +872,14 @@ class Prober:
             state.base_uia if width_phase else None,
             state.base_rect if width_phase else None,
         )
-        score, breakdown = self._score(inp)
+        if needs_overflow and not self._overflowing(signals):
+            # 宁可不缩也不冒险：基准时能读到溢出，现在更窄反而读不到（超时 / 选错控件 /
+            # 内容恰好全显示），无法证明没有重排，按不可行处理，搜索会停在已验证的宽度
+            v = signals.v_view_pct if signals is not None else None
+            score = NEG_INF
+            breakdown = {"veto_reflow_unknown": 1.0, "v_view_pct": -1.0 if v is None else v}
+        else:
+            score, breakdown = self._score(inp)
         cand = ProbeCandidate(
             phase=phase,
             requested=requested,
@@ -889,7 +917,7 @@ class Prober:
         if signals is None or getattr(signals, "timed_out", False):
             return False
         v = signals.v_view_pct
-        return v is not None and 0.0 < v < self._config.overflow_pct
+        return v is not None and 0.0 < v < self._overflow_pct
 
     def _build_input(
         self,
