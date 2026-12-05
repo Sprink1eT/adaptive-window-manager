@@ -941,6 +941,25 @@ def test_undo_stack_empty_returns_false(fake_win32: _FakeWin32Libs) -> None:
     assert stack.pop_and_restore() is False
 
 
+def test_undo_stack_discard_top_pops_without_restoring(fake_win32: _FakeWin32Libs) -> None:
+    """discard_top 只丢弃栈顶记录，不调用任何改窗口的 API；空栈返回 False。"""
+    fake_win32.windows[0x509] = _FakeWindow(hwnd=0x509)
+    stack = winapi.UndoStack()
+    assert stack.discard_top() is False
+    stack.push([_make_window_info(0x509, Rect(100, 100, 1200, 800))])
+    stack.push([_make_window_info(0x509, Rect(150, 120, 1000, 700))])
+
+    fake_win32.calls.clear()
+    assert stack.discard_top() is True
+    assert len(stack) == 1
+    assert fake_win32.calls == []
+
+    # 剩下的是更早的那一步
+    assert stack.pop_and_restore() is True
+    assert winapi.get_window_info(0x509).rect == Rect(100, 100, 1200, 800)
+    assert stack.discard_top() is False
+
+
 def test_undo_stack_normal_window_lifo_restore(fake_win32: _FakeWin32Libs) -> None:
     """连续记录 3 步普通窗口尺寸并撤销 3 次，按 LIFO 顺序精确恢复。"""
     fake_win32.windows[0x501] = _FakeWindow(hwnd=0x501)

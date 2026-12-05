@@ -2,7 +2,8 @@
 
 按规范在最早期启用 Per-Monitor DPI V2 感知，初始化日志与单实例互斥锁，
 随后串联系统托盘、全局快捷键、窗口控制与 SQLite 配置缓存，提供阶段 1 的
-“手动记忆尺寸 + 一键恢复 + 撤销安全网”日常可用版本。
+“手动记忆尺寸 + 一键恢复 + 撤销安全网”日常可用版本；阶段 2（任务 14）起，
+缓存未命中或按“重新探测”时启动自动探测（流程见 ``wm.ui.probe_flow``）。
 
 对应 ``pyproject.toml`` 中的控制台脚本入口 ``awm = "wm.app:main"``。
 """
@@ -33,6 +34,8 @@ from wm.hotkey import (
 from wm.store import ProfileStore, make_key
 from wm.tray import TrayController
 from wm.types import Anchor, Profile, ProfileSource, Rect, WindowInfo
+from wm.ui.probe_flow import ProbeFlow
+from wm.ui.texts import MSG_PROBE_PAUSED
 from wm.winapi import UndoStack, WindowAccessDenied
 
 logger = logging.getLogger(__name__)
@@ -47,8 +50,6 @@ SINGLE_INSTANCE_MUTEX_NAME: Final[str] = "Local\\AdaptiveWindowManager_SingleIns
 ERROR_ALREADY_EXISTS: Final[int] = 183
 
 # 托盘气泡提示文案
-MSG_NO_PROFILE: Final[str] = "还没有记录，先按 Ctrl+Alt+S 保存"
-MSG_REPROBE_PLACEHOLDER: Final[str] = "自动探测将在阶段 2 启用，当前请先按 Ctrl+Alt+S 保存"
 MSG_NO_TARGET_WINDOW: Final[str] = "未找到可操作的目标窗口"
 MSG_RESTORE_BEFORE_SAVE: Final[str] = "请先还原窗口再保存"
 MSG_UNDO_EMPTY: Final[str] = "没有可撤销的记录"
@@ -288,10 +289,24 @@ def _defer_to_event_loop(callback: Callable[[], object]) -> Callable[[], None]:
     return _wrapped
 
 
-class AppController:
-    """阶段 1 核心业务控制器，在 Qt 主线程内串联热键、托盘、存储与窗口控制。
+def _prewarm_uia() -> None:
+    """后台预热 UI Automation，避免第一次探测时 UIA 初始化太慢、读到空信号。
 
-    注意：``ProfileStore`` 的 SQLite 连接非线程安全，本控制器所有方法均应在 Qt 主线程调用。
+    延迟导入 ``wm.uia``（启动阶段不强制加载它）；任何失败都只记日志，不影响启动。
+    """
+    try:
+        from wm import uia
+
+        uia.prewarm()
+    except Exception:
+        logger.exception("UIA 预热失败（忽略）")
+
+
+class AppController:
+    """核心业务控制器，在 Qt 主线程内串联热键、托盘、存储、窗口控制与自动探测。
+
+    注意：``ProfileStore`` 的 SQLite 连接非线程安全，本控制器所有方法均应在 Qt 主线程调用
+    （探测本身在工作线程跑，但结果经 Qt 信号回到主线程后才写缓存）。
     """
 
     def __init__(
@@ -302,13 +317,39 @@ class AppController:
         tray: TrayController,
         hotkeys: HotkeyManager,
         quit_callback: Callable[[], None],
+        probe_flow: ProbeFlow | None = None,
     ) -> None:
+        """
+        Args:
+            probe_flow: 自动探测流程；默认按本控制器的存储、撤销栈、热键与托盘气泡新建。
+                单元测试可注入假对象，避免真的起工作线程和创建窗口。
+        """
         self._store = store
         self._undo_stack = undo_stack
         self._tray = tray
         self._hotkeys = hotkeys
         self._quit_callback = quit_callback
         self._shutdown_done: bool = False
+        self._probe: ProbeFlow = (
+            probe_flow
+            if probe_flow is not None
+            else ProbeFlow(
+                store=store,
+                undo_stack=undo_stack,
+                hotkeys=hotkeys,
+                notify=self._notify,
+                friendly_name=_friendly_window_name,
+            )
+        )
+
+    @property
+    def probe_flow(self) -> ProbeFlow:
+        """自动探测流程控制器。"""
+        return self._probe
+
+    def _notify(self, message: str) -> None:
+        """弹出托盘气泡（探测流程用）。"""
+        self._tray.show_message(APP_NAME, message)
 
     def wire_signals(self) -> None:
         """连接托盘图标信号到控制器槽函数。"""
@@ -329,7 +370,7 @@ class AppController:
             ("fit", DEFAULT_HOTKEY_FIT, "一键适配", self.fit_foreground),
             ("save", DEFAULT_HOTKEY_SAVE, "记住当前尺寸", self.save_foreground),
             ("undo", DEFAULT_HOTKEY_UNDO, "撤销", self.undo_last),
-            ("reprobe", DEFAULT_HOTKEY_REPROBE, "重新探测", self.reprobe_placeholder),
+            ("reprobe", DEFAULT_HOTKEY_REPROBE, "重新探测", self.reprobe_foreground),
         )
 
         failed: list[str] = []
@@ -384,15 +425,36 @@ class AppController:
 
         return self._fit_window(win, started_at=started_at)
 
+    def _probe_busy(self, action: str) -> bool:
+        """探测进行中时忽略其他改窗口的操作（只记日志），避免和探测线程抢着改尺寸。"""
+        if self._probe.busy:
+            logger.info("正在自动探测，忽略本次%s请求", action)
+            return True
+        return False
+
+    def _start_probe(self, win: WindowInfo, *, reprobe: bool) -> bool:
+        """启动自动探测；托盘“暂停”时拒绝（托盘菜单路径不经过热键暂停开关）。"""
+        if self._hotkeys.paused:
+            logger.info("已暂停，拒绝自动探测 (hwnd=0x%X)", win.hwnd)
+            self._tray.show_message(APP_NAME, MSG_PROBE_PAUSED)
+            return False
+        return self._probe.start(win, reprobe=reprobe)
+
     def _fit_window(self, win: WindowInfo, *, started_at: float) -> bool:
-        """执行查缓存、压撤销栈并恢复窗口尺寸的核心流程。"""
+        """执行查缓存、压撤销栈并恢复窗口尺寸的核心流程；未命中缓存时启动自动探测。"""
+        if self._probe_busy("一键适配"):
+            return False
+        # 上一次探测的提示卡片还开着：先按“保留”收尾，保证撤销栈顺序清晰
+        self._probe.finalize_pending()
+
         friendly = _friendly_window_name(win)
         key = make_key(win)
         profile = self._store.get(key)
         if profile is None:
             elapsed_ms = (time.perf_counter() - started_at) * 1000.0
             logger.info(
-                "一键适配未命中缓存: %s (process=%s, class=%s, res=%s, dpi=%d), 耗时 %.2f ms",
+                "一键适配未命中缓存，启动自动探测: %s (process=%s, class=%s, res=%s, dpi=%d), "
+                "耗时 %.2f ms",
                 friendly,
                 key.process_name,
                 key.class_name,
@@ -400,8 +462,7 @@ class AppController:
                 key.dpi,
                 elapsed_ms,
             )
-            self._tray.show_message(APP_NAME, MSG_NO_PROFILE)
-            return False
+            return self._start_probe(win, reprobe=False)
 
         try:
             target_rect = compute_target_rect(win, profile)
@@ -456,6 +517,9 @@ class AppController:
     def save_foreground(self) -> bool:
         """响应 ``Ctrl+Alt+S``：将当前前台窗口可见尺寸保存为手动偏好（MANUAL / KEEP）。"""
         started_at = time.perf_counter()
+        if self._probe_busy("记住尺寸"):
+            return False
+        self._probe.finalize_pending()
         win = winapi.get_foreground_window()
         if win is None:
             logger.info("记住尺寸取消：未获取到有效前台窗口")
@@ -511,8 +575,23 @@ class AppController:
         return True
 
     def undo_last(self) -> bool:
-        """响应 ``Ctrl+Alt+Z``：从撤销栈恢复最近一次窗口位置、尺寸与显示状态。"""
+        """响应 ``Ctrl+Alt+Z``：从撤销栈恢复最近一次窗口位置、尺寸与显示状态。
+
+        探测进行中时等同于按 Esc（取消探测）；探测结果还在等待确认（提示卡片或微调中）时，
+        等同于点卡片上的“撤销”：恢复探测前尺寸且不写缓存。
+        """
         started_at = time.perf_counter()
+        if self._probe.busy:
+            # 探测中按撤销 = 取消探测（Prober 会把窗口还原到探测前）
+            logger.info("探测进行中收到撤销快捷键，取消探测")
+            self._probe.cancel()
+            return True
+        if self._probe.has_pending:
+            if not self._probe.undo_pending():
+                return False  # 失败原因已由探测流程弹气泡说明
+            logger.info("撤销探测结果（未写缓存）")
+            self._tray.show_message(APP_NAME, MSG_UNDO_DONE)
+            return True
         try:
             restored = self._undo_stack.pop_and_restore()
         except WindowAccessDenied as exc:
@@ -536,14 +615,31 @@ class AppController:
         self._tray.show_message(APP_NAME, MSG_UNDO_EMPTY)
         return False
 
-    def reprobe_placeholder(self) -> None:
-        """响应 ``Ctrl+Alt+Shift+F``：阶段 1 占位气泡提示，阶段 2 接入自动探测。"""
-        logger.info("收到重新探测快捷键（阶段 1 占位提示）")
-        self._tray.show_message(APP_NAME, MSG_REPROBE_PLACEHOLDER)
+    def reprobe_foreground(self) -> bool:
+        """响应 ``Ctrl+Alt+Shift+F``：忽略缓存，对当前前台窗口重新自动探测。
+
+        Returns:
+            已开始探测返回 ``True``，否则返回 ``False``。
+        """
+        if self._probe_busy("重新探测"):
+            return False
+        win = winapi.get_foreground_window()
+        if win is None:
+            logger.info("重新探测取消：未获取到有效前台窗口")
+            self._tray.show_message(APP_NAME, MSG_NO_TARGET_WINDOW)
+            return False
+        logger.info("收到重新探测请求: %s (hwnd=0x%X)", _friendly_window_name(win), win.hwnd)
+        return self._start_probe(win, reprobe=True)
 
     def on_pause_toggled(self, paused: bool) -> None:
-        """响应托盘“暂停 / 恢复”切换并同步热键管理器状态。"""
+        """响应托盘“暂停 / 恢复”切换并同步热键管理器状态。
+
+        暂停时同时取消进行中的探测并收尾提示卡片：暂停后临时热键（Esc、方向键）
+        也会被忽略，不能让用户卡在探测或微调里。
+        """
         self._hotkeys.set_paused(paused)
+        if paused:
+            self._probe.on_paused()
         logger.info("全局热键状态已切换: %s", "已暂停" if paused else "已恢复")
 
     def shutdown(self) -> None:
@@ -551,7 +647,12 @@ class AppController:
         if self._shutdown_done:
             return
         self._shutdown_done = True
-        logger.info("正在清理热键、托盘与存储连接...")
+        logger.info("正在清理探测、热键、托盘与存储连接...")
+        # 必须最先处理：取消探测（工作线程会还原窗口）并收尾提示卡片，此时数据库还开着
+        try:
+            self._probe.shutdown()
+        except Exception:
+            logger.exception("结束自动探测时发生异常")
         try:
             self._hotkeys.unregister_all()
         except Exception:
@@ -626,6 +727,7 @@ def main() -> None:
         controller.wire_signals()
         tray.show()
         controller.register_default_hotkeys()
+        _prewarm_uia()
 
         logger.info("自适应窗口管理器已就绪，进入主事件循环。")
         app.exec()

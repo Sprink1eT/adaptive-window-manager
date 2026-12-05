@@ -17,9 +17,7 @@ from wm import winapi
 from wm.app import (
     APP_NAME,
     ERROR_ALREADY_EXISTS,
-    MSG_NO_PROFILE,
     MSG_NO_TARGET_WINDOW,
-    MSG_REPROBE_PLACEHOLDER,
     MSG_RESTORE_BEFORE_SAVE,
     MSG_UNDO_DONE,
     MSG_UNDO_EMPTY,
@@ -188,6 +186,33 @@ def test_compute_target_rect_clamps_oversized_and_shifts_out_of_bounds() -> None
 # ---------------------------------------------------------------------------
 
 
+class _FakeProbeFlow:
+    """记录调用的假探测流程：不起工作线程、不建窗口（真实流程见 tests/test_ui_probe.py）。"""
+
+    def __init__(self) -> None:
+        self.started: list[tuple[int, bool]] = []
+        self.calls: list[str] = []
+        self.busy = False
+        self.has_pending = False
+
+    def start(self, win: WindowInfo, *, reprobe: bool) -> bool:
+        self.started.append((win.hwnd, reprobe))
+        return True
+
+    def finalize_pending(self) -> None:
+        self.calls.append("finalize")
+
+    def undo_pending(self) -> bool:
+        self.calls.append("undo")
+        return True
+
+    def on_paused(self) -> None:
+        self.calls.append("paused")
+
+    def shutdown(self) -> None:
+        self.calls.append("shutdown")
+
+
 def _build_controller(
     qapp: QApplication,
     *,
@@ -238,6 +263,7 @@ def _build_controller(
         tray=tray,
         hotkeys=hotkeys,
         quit_callback=lambda: quit_called.append(True),
+        probe_flow=_FakeProbeFlow(),  # type: ignore[arg-type]
     )
     return controller, store, undo_stack, tray, hotkeys, messages, quit_called
 
@@ -277,23 +303,31 @@ def test_fit_hit_pushes_undo_before_set_window_rect_and_logs_ms(
     controller.shutdown()
 
 
-def test_fit_miss_shows_bubble_without_moving(
+def test_fit_miss_starts_auto_probe(
     qapp: QApplication,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """缓存未命中时气泡提示“还没有记录，先按 Ctrl+Alt+S 保存”，不移动窗口。"""
+    """缓存未命中时启动自动探测（交给探测流程），控制器自己不移动窗口也不弹气泡。"""
     controller, _store, undo_stack, _tray, _hotkeys, messages, _quit = _build_controller(qapp)
+    flow = controller.probe_flow
     win = _make_win(hwnd=0x2202)
     set_called: list[int] = []
 
     monkeypatch.setattr(winapi, "get_foreground_window", lambda: win)
     monkeypatch.setattr(winapi, "set_window_rect", lambda hwnd, _r: set_called.append(hwnd))
 
-    assert controller.fit_foreground() is False
+    assert controller.fit_foreground() is True
+    assert flow.started == [(0x2202, False)]  # type: ignore[attr-defined]
     assert set_called == []
     assert len(undo_stack) == 0
-    assert messages == [(APP_NAME, MSG_NO_PROFILE)]
+    assert messages == []
+
+    # 探测进行中再按 Ctrl+Alt+F：忽略（只记日志）
+    flow.busy = True  # type: ignore[misc]
+    assert controller.fit_foreground() is False
+    assert flow.started == [(0x2202, False)]  # type: ignore[attr-defined]
     controller.shutdown()
+    assert flow.calls[-1] == "shutdown"  # type: ignore[attr-defined]
 
 
 def test_fit_handles_elevated_window_access_denied(
@@ -501,19 +535,25 @@ def test_tray_signals_pause_fit_quit_and_hotkey_dispatch(
     assert "Ctrl+Alt+Z" in messages[0][1]
 
     # 触发 reprobe 热键：原生事件回调内仅排入 QTimer.singleShot(0)，不立即同步执行
+    flow = controller.probe_flow
+    fg_win = _make_win(hwnd=0x2501)
+    monkeypatch.setattr(winapi, "get_foreground_window", lambda: fg_win)
     reprobe_id = hotkeys._by_name["reprobe"].hotkey_id
     messages.clear()
     assert hotkeys._handle_hotkey_id(reprobe_id) is True
-    assert messages == []
+    assert flow.started == []  # type: ignore[attr-defined]
     qapp.processEvents()
-    assert messages == [(APP_NAME, MSG_REPROBE_PLACEHOLDER)]
+    # 重新探测忽略缓存，直接交给探测流程（reprobe=True）
+    assert flow.started == [(0x2501, True)]  # type: ignore[attr-defined]
+    assert messages == []
 
-    # 托盘点击“暂停” -> 热键暂停，触发热键不再排入回调
-    messages.clear()
+    # 托盘点击“暂停” -> 热键暂停（并取消探测 / 收尾结果），触发热键不再排入回调
     tray.pause_action.trigger()
     assert hotkeys.paused is True
+    assert "paused" in flow.calls  # type: ignore[attr-defined]
     assert hotkeys._handle_hotkey_id(reprobe_id) is True
     qapp.processEvents()
+    assert flow.started == [(0x2501, True)]  # type: ignore[attr-defined]
     assert messages == []
 
     # 恢复后重新生效
@@ -733,6 +773,9 @@ def test_main_full_startup_sequence_and_finally_cleanup(
     monkeypatch.setattr(app_mod, "ProfileStore", _FakeStore)
     monkeypatch.setattr(app_mod, "TrayController", _FakeTray)
     monkeypatch.setattr(app_mod, "HotkeyManager", _FakeHotkeys)
+    from wm import uia
+
+    monkeypatch.setattr(uia, "prewarm", lambda: order.append("uia_prewarm"))
 
     app_mod.main()
 
@@ -749,6 +792,8 @@ def test_main_full_startup_sequence_and_finally_cleanup(
     assert order.index("register:save") < order.index("qapp_exec")
     assert order.index("register:undo") < order.index("qapp_exec")
     assert order.index("register:reprobe") < order.index("qapp_exec")
+    # 托盘显示后、进入事件循环前预热 UIA
+    assert order.index("tray_show") < order.index("uia_prewarm") < order.index("qapp_exec")
     # 退出后兜底释放顺序
     assert order[-4:] == [
         "hotkeys_unregister_all",
