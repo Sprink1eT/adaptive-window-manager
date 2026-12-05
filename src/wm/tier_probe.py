@@ -1,0 +1,811 @@
+"""按“布局档位”探测窗口尺寸（任务 15，取代旧的“边缩边打分”）。
+
+为什么要换思路（2026-12-05 实测反馈）：旧探测器把窗口一点点缩窄、每一步打分，评分里
+“面积越小越好”，结果 Claude、Antigravity、微信都被缩成 500 px 左右的窄条，多栏布局
+塌成一栏；加了保守兜底后又几乎不改宽度。调研报告（官方设计规范 + 主流网站实测）的结论是：
+
+- 界面是按**宽度断点**分档设计的：跨过断点，窗格数 / 栅格列数会离散地跳变；
+- 同一档里，多出来的宽度只会变成空白；
+- 所以好的宽度 = “想保住的那一档”的起点 + 一点余量；高度按内容类型单独决定。
+
+本模块的做法：
+
+1. **终端**（Windows Terminal 里的 Claude Code / Codex）：直接按 120 列算宽度，高度取整列。
+2. **浏览器**（Edge / Chrome）：读地址（读不到就看标题）匹配 ``wm.sites`` 的站点规则表，
+   直接用实测的推荐视口宽度；视频播放页的高度和宽度绑定，其余页面取整列高度。
+3. **其他桌面应用**：在工作区全高下，从当前宽度往窄按阶梯试几个宽度，每一步截图算
+   “布局签名”（``wm.layout``：几个窗格、几列内容）。签名一变就说明跨过了断点，
+   在断点附近二分到 8 px，取“仍保持起始布局的最窄宽度 + 16 px”。**永远不比起始布局
+   少一个窗格或一列**，这是用户定的硬约束。
+
+无论成功、取消还是出错，窗口都会被还原或停在最终结果（和 ``wm.prober.Prober`` 相同的
+安全网）。``run`` 会阻塞若干秒，必须在工作线程里调用。
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any, Protocol
+
+from wm.prober import (
+    NEG_INF,
+    HeightSearch,
+    ProbeBackend,
+    ProbeCandidate,
+    ProbeResult,
+    ProgressCallback,
+    ScoreFn,
+    WindowsProbeBackend,
+    area_reduction_pct,
+    place_rect,
+)
+from wm.types import Anchor, Profile, ProfileSource, Rect, WindowInfo
+
+if TYPE_CHECKING:
+    from wm.layout import LayoutSignature
+    from wm.scorer import ScoreInput
+    from wm.sites import SiteRule
+    from wm.uia import UiaSignals
+
+logger = logging.getLogger(__name__)
+
+# 重绘较慢的应用（Electron / Chromium / Qt），改尺寸后多等一会儿再截图
+_SLOW_PROCESSES = frozenset(
+    {
+        "antigravity.exe",
+        "claude.exe",
+        "code.exe",
+        "msedge.exe",
+        "chrome.exe",
+        "weixin.exe",
+        "wechat.exe",
+    }
+)
+
+# 内容会滚动的应用（IDE、聊天、AI 对话）：高度没有断点，越高一屏看到越多，取整列高度。
+# 不在这个名单里的应用，读到 UIA 滚动信息（v_view_pct 不是 None）也按滚动型处理。
+_SCROLL_PROCESSES = frozenset(
+    {
+        "antigravity.exe",
+        "claude.exe",
+        "code.exe",
+        "weixin.exe",
+        "wechat.exe",
+        "notepad.exe",
+    }
+)
+
+# 宽度阶梯（96 DPI 下的像素，按 DPI 放大）：来自调研报告里各大厂断点的并集
+_DEFAULT_LADDER = (2304, 1920, 1728, 1600, 1440, 1366, 1280, 1216, 1100, 1024, 960, 840, 768, 640)
+
+
+@dataclass(frozen=True)
+class TierConfig:
+    """档位探测参数（像素都是 96 DPI 下的值，运行时按 DPI 放大）。
+
+    Attributes:
+        ladder_px: 扫宽时依次尝试的宽度阶梯，从宽到窄。
+        tolerance_px: 断点二分停止的间隔。
+        margin_px: 在“档位起点”上额外加的余量，防止滚动条出现、缩放误差导致掉档。
+        app_min_width_px: 一路缩到底布局都没变（单栏应用，例如记事本）时的宽度下限。
+            依据：WCAG 建议中文每行不超过 40 字（16 px 字号约 640 px），再加上应用自己的
+            边距和工具栏，800 px 左右读起来最舒服；再窄就是“窄条”了。
+        min_width_px: 任何窗口的最小宽度。
+        min_height_px: 任何窗口的最小高度（Material 规范里高度 < 480 就算“紧凑”）。
+        terminal_cols: 终端要放下的列数（Claude Code / Codex 至少 120 列）。
+        max_steps: 最多尝试多少个尺寸。
+        max_duration_s: 最长耗时。比旧探测器（5 s）长：扫断点要试十几个宽度，但只在第一次
+            探测时做，之后直接用缓存。
+        stable_max_ms / slow_stable_max_ms: 改尺寸后等重绘稳定的最长时间（普通 / 慢应用）。
+        slow_min_wait_ms: 慢应用改尺寸后至少等多久再判断画面稳定。
+        uia_timeout_s: 读取 UIA / 浏览器地址的超时。
+    """
+
+    ladder_px: tuple[int, ...] = _DEFAULT_LADDER
+    tolerance_px: int = 8
+    margin_px: int = 16
+    app_min_width_px: int = 800
+    min_width_px: int = 480
+    min_height_px: int = 480
+    terminal_cols: int = 120
+    max_steps: int = 30
+    max_duration_s: float = 20.0
+    stable_max_ms: int = 400
+    slow_stable_max_ms: int = 700
+    slow_min_wait_ms: int = 120
+    uia_timeout_s: float = 0.3
+    slow_processes: frozenset[str] = _SLOW_PROCESSES
+    scroll_processes: frozenset[str] = _SCROLL_PROCESSES
+
+    def __post_init__(self) -> None:
+        if self.tolerance_px < 1:
+            raise ValueError(f"tolerance_px 必须 >= 1，收到 {self.tolerance_px}")
+        if self.max_steps < 1:
+            raise ValueError(f"max_steps 必须 >= 1，收到 {self.max_steps}")
+        if self.max_duration_s <= 0:
+            raise ValueError(f"max_duration_s 必须 > 0，收到 {self.max_duration_s}")
+        if any(a <= b for a, b in zip(self.ladder_px, self.ladder_px[1:], strict=False)):
+            raise ValueError("ladder_px 必须从宽到窄严格递减")
+
+
+# ---------------------------------------------------------------------------
+# 纯逻辑（不碰真实窗口，Linux 上可测）
+# ---------------------------------------------------------------------------
+
+
+def scale_px(px: float, dpi: int) -> int:
+    """96 DPI 下的像素换算成当前 DPI 的物理像素。"""
+    return round(px * max(dpi, 1) / 96.0)
+
+
+def classify_window(win: WindowInfo) -> str:
+    """把窗口分成 ``"terminal"`` / ``"browser"`` / ``"app"`` 三类，决定用哪种探测方式。"""
+    from wm.browser import is_browser
+    from wm.scorer import is_terminal
+
+    if is_terminal(win.process_name, win.class_name):
+        return "terminal"
+    if is_browser(win.process_name):
+        return "browser"
+    return "app"
+
+
+def terminal_width(dpi: int, cols: int) -> int:
+    """终端放下 ``cols`` 列需要的窗口宽度（字符宽、内边距沿用评分器里的估算）。"""
+    from wm.scorer import ScoreWeights
+
+    w = ScoreWeights()
+    return scale_px(cols * w.terminal_char_width_96dpi + w.terminal_padding_px, dpi)
+
+
+def ladder_below(start: int, lower: int, ladder: list[int], tolerance: int) -> list[int]:
+    """阶梯里比起始宽度窄、又不低于下限的那些宽度（从宽到窄）。
+
+    离起始宽度太近（小于两个二分步长）的阶梯值跳过：比如起始 1442 时没必要再试 1440。
+    """
+    return [w for w in ladder if lower <= w <= start - 2 * tolerance]
+
+
+def browser_target(
+    rule: SiteRule,
+    extra: tuple[int, int],
+    dpi: int,
+    work: Rect,
+    min_height: int,
+) -> tuple[int, int, int]:
+    """按站点规则算浏览器窗口的目标尺寸 ``(宽, 高, 采用的视口宽@96dpi)``。
+
+    规则表里是网页视口的尺寸（96 DPI）；窗口外框 = 视口 + 浏览器外壳（标签栏、地址栏、
+    边框），外壳大小 ``extra`` 由调用方实测。屏幕放不下默认档时退到紧凑档，再放不下就用
+    整个工作区宽度。
+    """
+    extra_w, extra_h = extra
+    scale = max(dpi, 1) / 96.0
+    work_w = work.width if work.width > 0 else 10**6
+    work_h = work.height if work.height > 0 else 10**6
+    vw = rule.viewport_width
+    if scale_px(vw, dpi) + extra_w > work_w:
+        vw = rule.compact_width
+    width = min(scale_px(vw, dpi) + extra_w, work_w)
+    vh = rule.viewport_height(round((width - extra_w) / scale), round(work_h / scale))
+    height = work_h if vh is None else scale_px(vh, dpi) + extra_h
+    height = max(min(height, work_h), min(min_height, work_h))
+    return width, height, vw
+
+
+# ---------------------------------------------------------------------------
+# 执行层
+# ---------------------------------------------------------------------------
+
+
+class TierBackend(ProbeBackend, Protocol):
+    """在 ``ProbeBackend`` 基础上，再加浏览器相关的两项能力。"""
+
+    def viewport_rect(self, hwnd: int) -> Rect | None:
+        """浏览器网页视口（Chrome_RenderWidgetHostHWND）的屏幕矩形；不是浏览器或失败时 ``None``。"""
+        ...
+
+    def read_url(self, hwnd: int, timeout_s: float) -> str | None:
+        """浏览器当前标签页的地址；读不到返回 ``None``。"""
+        ...
+
+
+class WindowsTierBackend(WindowsProbeBackend):
+    """真实后端：窗口操作沿用 ``WindowsProbeBackend``，浏览器部分交给 ``wm.browser``。"""
+
+    def viewport_rect(self, hwnd: int) -> Rect | None:
+        from wm import browser
+
+        try:
+            return browser.viewport_rect(hwnd)
+        except Exception as exc:
+            logger.warning("读取浏览器视口失败 (hwnd=0x%X): %s", hwnd, exc)
+            return None
+
+    def read_url(self, hwnd: int, timeout_s: float) -> str | None:
+        from wm import browser
+
+        try:
+            return browser.read_url(hwnd, timeout_s=timeout_s)
+        except Exception as exc:
+            logger.warning("读取浏览器地址失败 (hwnd=0x%X): %s", hwnd, exc)
+            return None
+
+
+# 截图 → 布局签名；单元测试可替换成假的
+AnalyzeFn = Callable[[Any, int], "LayoutSignature | None"]
+SameFn = Callable[[Any, Any], bool]
+
+
+def _default_analyze(image: Any, dpi: int) -> LayoutSignature | None:
+    if image is None:
+        return None
+    from wm.layout import analyze_layout
+
+    return analyze_layout(image, dpi=dpi)
+
+
+def _default_same(a: Any, b: Any) -> bool:
+    from wm.layout import same_layout
+
+    return same_layout(a, b)
+
+
+def _describe(sig: Any) -> dict[str, float]:
+    if sig is None:
+        return {"no_image": 1.0}
+    if not hasattr(sig, "content_width"):
+        return {}  # 单元测试里的假签名
+    from wm.layout import describe
+
+    return describe(sig)
+
+
+class _Stop(Exception):
+    """内部用：取消（args[0] == "cancel"）或预算用完（"budget"）时跳出。"""
+
+
+@dataclass
+class _Measure:
+    """试一个尺寸得到的结果。"""
+
+    actual: Rect
+    sig: Any
+    image: Any
+    signals: UiaSignals | None = None
+
+
+@dataclass
+class _State:
+    win: WindowInfo
+    started: float
+    stable_ms: int
+    min_wait_ms: int
+    last_actual: Rect | None = None
+    s0: Any = None  # 第一步记下的起始布局签名：“要保住的布局”
+    notes: dict[str, float] = field(default_factory=dict)
+
+
+class TierProber:
+    """按布局档位探测最优尺寸，接口和 ``wm.prober.Prober`` 一致（run / probe / config）。
+
+    注意：成功时窗口停在结果尺寸，探测前状态不会保留；想让用户“撤销到探测前”，调用方
+    要在探测前自己把窗口压入全局 ``UndoStack``。同一个实例不可重入。
+    """
+
+    def __init__(
+        self,
+        *,
+        config: TierConfig | None = None,
+        backend: TierBackend | None = None,
+        on_progress: ProgressCallback | None = None,
+        clock: Callable[[], float] = time.monotonic,
+        analyze: AnalyzeFn | None = None,
+        same: SameFn | None = None,
+        score_fn: ScoreFn | None = None,
+    ) -> None:
+        self._config = config or TierConfig()
+        self._backend: TierBackend = backend or WindowsTierBackend()
+        self._on_progress = on_progress
+        self._clock = clock
+        self._analyze: AnalyzeFn = analyze or _default_analyze
+        self._same: SameFn = same or _default_same
+        self._score_fn = score_fn
+
+    def _score(self, inp: ScoreInput) -> tuple[float, dict[str, float]]:
+        if self._score_fn is not None:
+            return self._score_fn(inp)
+        from wm.scorer import score
+
+        return score(inp)
+
+    @property
+    def config(self) -> TierConfig:
+        return self._config
+
+    def probe(self, win: WindowInfo, cancel: threading.Event) -> Profile | None:
+        """执行探测，返回 AUTO 配置；取消或失败时窗口已还原并返回 ``None``。"""
+        return self.run(win, cancel).profile
+
+    def run(self, win: WindowInfo, cancel: threading.Event) -> ProbeResult:
+        """执行探测并返回包含全部候选与状态的 ``ProbeResult``。"""
+        cfg = self._config
+        started = self._clock()
+        result = ProbeResult(profile=None, original_rect=win.rect, best_rect=None)
+        if win.rect.width <= 0 or win.rect.height <= 0 or self._backend.is_minimized(win.hwnd):
+            result.status = "minimized"
+            return result
+        if cancel.is_set():
+            result.status = "cancelled"
+            return result
+
+        slow = win.process_name.strip().lower() in cfg.slow_processes
+        state = _State(
+            win=win,
+            started=started,
+            stable_ms=cfg.slow_stable_max_ms if slow else cfg.stable_max_ms,
+            min_wait_ms=cfg.slow_min_wait_ms if slow else 0,
+        )
+        kind = classify_window(win)
+        self._backend.save_state(win)
+        success = False
+        try:
+            try:
+                if kind == "terminal":
+                    target = self._plan_terminal(win)
+                elif kind == "browser":
+                    target = self._plan_browser(state, win)
+                else:
+                    target = self._plan_app(state, result, cancel)
+            except _Stop as stop:
+                if stop.args and stop.args[0] == "cancel":
+                    result.status = "cancelled"
+                    logger.info("探测已取消 (hwnd=0x%X)", win.hwnd)
+                    return result
+                raise
+            if cancel.is_set():
+                result.status = "cancelled"
+                return result
+
+            final = self._apply_final(state, result, target, cancel)
+            if final is None:
+                result.status = "cancelled"
+                return result
+            result.best_rect = final
+            result.profile = Profile(
+                key=_make_key(win),
+                width=final.width,
+                height=final.height,
+                anchor=Anchor.KEEP,
+                source=ProfileSource.AUTO,
+                score=None,
+                updated_at=time.time(),
+            )
+            success = True
+            return result
+        finally:
+            result.elapsed_s = self._clock() - started
+            if not success:
+                try:
+                    self._backend.restore_state()
+                except Exception:
+                    result.restore_failed = True
+                    logger.exception("探测结束后还原窗口失败 (hwnd=0x%X)", win.hwnd)
+            logger.info(
+                "档位探测结束 [%s]: status=%s, 步数=%d, 耗时 %.2f s, 结果=%s",
+                kind,
+                result.status,
+                len(result.candidates),
+                result.elapsed_s,
+                result.best_rect,
+            )
+
+    # -- 三种窗口的规划 ----------------------------------------------------
+
+    def _bounds(self, win: WindowInfo) -> tuple[int, int, int, int]:
+        """允许的 ``(min_w, max_w, min_h, max_h)``：下限取配置与应用声明最小尺寸的较大者。"""
+        cfg = self._config
+        dpi = win.monitor.dpi
+        min_w, min_h = scale_px(cfg.min_width_px, dpi), scale_px(cfg.min_height_px, dpi)
+        if win.min_size is not None:
+            min_w, min_h = max(min_w, win.min_size[0]), max(min_h, win.min_size[1])
+        work = win.monitor.work_area
+        max_w = work.width if work.width > 0 else win.rect.width
+        max_h = work.height if work.height > 0 else win.rect.height
+        return min(min_w, max_w), max_w, min(min_h, max_h), max_h
+
+    def _plan_terminal(self, win: WindowInfo) -> tuple[int, int]:
+        """终端：宽度 = 放下 120 列，高度 = 工作区全高（滚动型内容，越高看到的历史越多）。"""
+        min_w, max_w, _min_h, max_h = self._bounds(win)
+        width = max(min_w, min(terminal_width(win.monitor.dpi, self._config.terminal_cols), max_w))
+        logger.info("终端窗口：按 %d 列定宽 %d px，高度取整列", self._config.terminal_cols, width)
+        return width, max_h
+
+    def _plan_browser(self, state: _State, win: WindowInfo) -> tuple[int, int]:
+        """浏览器：按站点规则表直接给出尺寸，不逐步试探（网页断点已在调研里实测）。"""
+        from wm.browser import chrome_size
+        from wm.sites import match_site
+
+        _min_w, _max_w, min_h, _max_h = self._bounds(win)
+        url = self._backend.read_url(win.hwnd, self._config.uia_timeout_s)
+        rule = match_site(url, win.title)
+        viewport = self._backend.viewport_rect(win.hwnd)
+        extra = chrome_size(win.rect, viewport, win.monitor.dpi)
+        width, height, vw = browser_target(
+            rule, extra, win.monitor.dpi, win.monitor.work_area, min_h
+        )
+        state.notes.update({"viewport_width_96": float(vw), "chrome_w": float(extra[0])})
+        logger.info(
+            "浏览器站点规则: %s (%s)，地址=%s，视口宽 %d（96 DPI），外壳 %s，目标 %dx%d",
+            rule.site_id,
+            rule.kind.value,
+            url or "读不到，按标题判断",
+            vw,
+            extra,
+            width,
+            height,
+        )
+        return width, height
+
+    def _plan_app(
+        self, state: _State, result: ProbeResult, cancel: threading.Event
+    ) -> tuple[int, int]:
+        """桌面应用：全高下从当前宽度往窄扫阶梯，找出保持起始布局的最窄宽度。"""
+        cfg = self._config
+        win = state.win
+        dpi = win.monitor.dpi
+        min_w, max_w, min_h, max_h = self._bounds(win)
+        tol = scale_px(cfg.tolerance_px, dpi)
+        start_w = max(min_w, min(win.rect.width, max_w))
+        height = max_h
+
+        # 第 1 步：起始宽度 + 全高，记录“要保住的布局” S0；顺便读一次 UIA 判断内容类型
+        first = self._measure(state, result, "start", start_w, height, cancel, read_uia=True)
+        s0 = first.sig
+        scroll = self._is_scroll(win, first.signals)
+        if not scroll:
+            height = self._fixed_height(state, result, first.actual.width, min_h, max_h, cancel)
+        if s0 is None:
+            # 没有截图就看不出布局：宽度一点都不动，只按内容类型调整高度
+            logger.info("没有截图，无法判断布局档位，保持宽度 %d px", first.actual.width)
+            return first.actual.width, height
+
+        start_w = first.actual.width  # 以读回的实际宽度为准（应用可能有自己的最小 / 吸附）
+        ladder = ladder_below(start_w, min_w, [scale_px(w, dpi) for w in cfg.ladder_px], tol)
+        last_ok = start_w
+        first_bad: int | None = None
+        samples: list[tuple[int, Any]] = [(start_w, s0)]
+        try:
+            for w in ladder:
+                m = self._measure(state, result, "scan", w, height, cancel)
+                if m.actual.width >= last_ok:
+                    logger.info("应用拒绝继续变窄（最小宽度约 %d px），停止扫宽", m.actual.width)
+                    break
+                if m.sig is not None and self._same(m.sig, s0):
+                    last_ok = m.actual.width
+                    samples.append((last_ok, m.sig))
+                else:
+                    first_bad = m.actual.width
+                    break
+
+            # 签名在 first_bad 和 last_ok 之间变化：二分到 tolerance
+            if first_bad is not None:
+                lo, hi = first_bad, last_ok
+                while hi - lo > tol:
+                    mid = (lo + hi) // 2
+                    m = self._measure(state, result, "bisect", mid, height, cancel)
+                    if m.actual.width >= hi or m.actual.width <= lo:
+                        break  # 应用吸附到了已测过的宽度，再分也没意义
+                    if m.sig is not None and self._same(m.sig, s0):
+                        hi = m.actual.width
+                        samples.append((hi, m.sig))
+                    else:
+                        lo = m.actual.width
+                last_ok = hi
+        except _Stop as stop:
+            if stop.args and stop.args[0] == "cancel":
+                raise
+            # 预算用完：用已经验证过的最窄宽度（不加余量也安全，因为它亲自测过）
+            result.budget_hit = True
+            logger.info("档位探测达到步数或时长上限，用已验证的最窄宽度 %d px", last_ok)
+            return last_ok, height
+
+        state.notes["saturation"] = float(_saturation_width(samples))
+        if first_bad is not None:
+            width = min(start_w, last_ok + scale_px(cfg.margin_px, dpi))
+            logger.info("找到断点：窄于 %d px 布局会变化，取 %d px（起点 + 余量）", last_ok, width)
+        else:
+            # 一路缩到底布局都没变（单栏应用）：不缩成窄条，至少留到阅读舒适宽度
+            width = min(start_w, max(last_ok, scale_px(cfg.app_min_width_px, dpi)))
+            logger.info("布局在 %d px 以上都没变化（单栏应用），取 %d px", last_ok, width)
+        return width, height
+
+    def _is_scroll(self, win: WindowInfo, signals: UiaSignals | None) -> bool:
+        """内容会不会滚动：已知的 IDE / 聊天 / AI 应用，或 UIA 读到了纵向滚动信息。"""
+        if win.process_name.strip().lower() in self._config.scroll_processes:
+            return True
+        if signals is None or getattr(signals, "timed_out", False):
+            return True  # 读不到时按滚动型处理：取整列高度不会裁掉内容
+        return signals.v_view_pct is not None
+
+    def _fixed_height(
+        self,
+        state: _State,
+        result: ProbeResult,
+        width: int,
+        min_h: int,
+        max_h: int,
+        cancel: threading.Event,
+    ) -> int:
+        """固定内容（设置页、工具窗口）：用评分器找“刚好不浪费空白”的高度。"""
+        from wm.scorer import ScoreInput
+
+        cfg = self._config
+        start_h = max(min_h, min(state.win.rect.height, max_h))
+        search = HeightSearch(
+            start_h,
+            min_h,
+            max_h,
+            step=0.2,
+            tolerance=scale_px(cfg.tolerance_px * 2, state.win.monitor.dpi),
+        )
+        best_h, best_score = max_h, NEG_INF
+        try:
+            while (h := search.next_height()) is not None:
+                m = self._measure(state, result, "height", width, h, cancel, read_uia=True)
+                inp = ScoreInput(
+                    rect=m.actual,
+                    uia=m.signals,
+                    image=m.image,
+                    prev_image=None,
+                    work_area=state.win.monitor.work_area,
+                    process_name=state.win.process_name,
+                    class_name=state.win.class_name,
+                    dpi=state.win.monitor.dpi,
+                )
+                s, _ = self._score(inp)
+                result.candidates[-1].score = s
+                search.tell(m.actual.height, s)
+                if s > best_score:
+                    best_h, best_score = m.actual.height, s
+        except _Stop as stop:
+            if stop.args and stop.args[0] == "cancel":
+                raise
+            result.budget_hit = True
+        logger.info("固定内容：高度取 %d px", best_h)
+        return best_h
+
+    # -- 每一步 ------------------------------------------------------------
+
+    def _check_budget(self, state: _State, result: ProbeResult, cancel: threading.Event) -> None:
+        cfg = self._config
+        if cancel.is_set():
+            raise _Stop("cancel")
+        elapsed = self._clock() - state.started
+        done = [c.elapsed_ms for c in result.candidates]
+        est = max(0.25, sum(done) / len(done) / 1000.0 if done else 0.0)
+        if len(result.candidates) >= cfg.max_steps or elapsed + est > cfg.max_duration_s:
+            raise _Stop("budget")
+
+    def _measure(
+        self,
+        state: _State,
+        result: ProbeResult,
+        phase: str,
+        width: int,
+        height: int,
+        cancel: threading.Event,
+        *,
+        read_uia: bool = False,
+        check_budget: bool = True,
+    ) -> _Measure:
+        """试一个尺寸：改尺寸 → 等重绘截图 → 算布局签名（可选读 UIA）。"""
+        if check_budget:
+            self._check_budget(state, result, cancel)
+        elif cancel.is_set():
+            raise _Stop("cancel")
+        win = state.win
+        requested = place_rect(win.rect, width, height, win.monitor.work_area)
+        step_no = len(result.candidates) + 1
+        if self._on_progress is not None:
+            try:
+                self._on_progress(step_no, self._config.max_steps, requested)
+            except Exception:
+                logger.exception("探测进度回调出错（忽略）")
+
+        t0 = self._clock()
+        actual = self._backend.set_rect(win.hwnd, requested)
+        state.last_actual = actual
+        image = self._backend.grab(win.hwnd, state.stable_ms, state.min_wait_ms)
+        signals = self._backend.read_uia(win.hwnd, self._config.uia_timeout_s) if read_uia else None
+        if cancel.is_set():
+            raise _Stop("cancel")
+        try:
+            sig = self._analyze(image, win.monitor.dpi)
+        except Exception:
+            logger.exception("计算布局签名失败（按无截图处理）")
+            sig = None
+
+        if state.s0 is None and phase == "start":
+            state.s0 = sig
+        same = None
+        breakdown = _describe(sig)
+        if state.s0 is not None and sig is not None and phase != "start":
+            same = self._same(sig, state.s0)
+            breakdown["same_layout"] = 1.0 if same else 0.0
+        if signals is not None and signals.v_view_pct is not None:
+            breakdown["v_view_pct"] = float(signals.v_view_pct)
+        cand = ProbeCandidate(
+            phase=phase,
+            requested=requested,
+            actual=actual,
+            score=NEG_INF if same is False else 0.0,
+            breakdown=breakdown,
+            elapsed_ms=(self._clock() - t0) * 1000.0,
+        )
+        result.candidates.append(cand)
+        logger.info(
+            "探测第 %d 步 [%s] 请求 %dx%d 实际 %dx%d 耗时 %.0f ms 签名 %s",
+            step_no,
+            phase,
+            requested.width,
+            requested.height,
+            actual.width,
+            actual.height,
+            cand.elapsed_ms,
+            breakdown,
+        )
+        return _Measure(actual=actual, sig=sig, image=image, signals=signals)
+
+    def _apply_final(
+        self,
+        state: _State,
+        result: ProbeResult,
+        target: tuple[int, int],
+        cancel: threading.Event,
+    ) -> Rect | None:
+        """把窗口设到最终尺寸；桌面应用再取一次签名确认没有掉档，掉档就退回起始宽度。"""
+        win = state.win
+        width, height = target
+        final = place_rect(win.rect, width, height, win.monitor.work_area)
+        if cancel.is_set():
+            return None
+        if state.last_actual is not None and (
+            state.last_actual.width,
+            state.last_actual.height,
+        ) == (final.width, final.height):
+            return state.last_actual
+        s0 = state.s0
+        if s0 is None:
+            actual = self._backend.set_rect(win.hwnd, final)
+            state.last_actual = actual
+            return actual
+        m = self._measure(state, result, "verify", width, height, cancel, check_budget=False)
+        if m.sig is not None and not self._same(m.sig, s0):
+            logger.warning("最终尺寸 %dx%d 布局和起始不同，退回起始宽度", width, height)
+            m = self._measure(
+                state, result, "verify", win.rect.width, height, cancel, check_budget=False
+            )
+        return m.actual
+
+
+def _saturation_width(samples: list[tuple[int, Any]]) -> int:
+    """同一档位的样本里，内容宽度不再增长的最窄窗口宽度（只做记录，供以后切换档位用）。
+
+    样本 = (窗口宽, 签名)，签名带 ``content_width``。从窄往宽看，内容宽增长不到窗口宽
+    增长的一半时，说明多出来的宽度主要变成了两侧空白。
+    """
+    pts = sorted((w, int(getattr(s, "content_width", 0))) for w, s in samples if s is not None)
+    if len(pts) < 2:
+        return pts[-1][0] if pts else 0
+    for (w1, c1), (w2, c2) in zip(pts, pts[1:], strict=False):
+        if w2 > w1 and (c2 - c1) < 0.5 * (w2 - w1):
+            return w1
+    return pts[-1][0]
+
+
+def _make_key(win: WindowInfo) -> Any:
+    from wm.store import make_key
+
+    return make_key(win)
+
+
+# ---------------------------------------------------------------------------
+# 命令行自测：uv run python -m wm.tier_probe --delay 3
+# ---------------------------------------------------------------------------
+
+
+def _cli_main(argv: list[str] | None = None) -> int:
+    """3 秒后对前台窗口跑一次档位探测，打印每一步的布局签名。"""
+    import argparse
+
+    from wm import winapi
+
+    parser = argparse.ArgumentParser(
+        prog="python -m wm.tier_probe",
+        description="档位探测自测：对前台窗口（或指定句柄）找布局断点并打印每一步",
+    )
+    parser.add_argument("--hwnd", help="目标窗口句柄（如 0x102A4）；不填则取前台窗口")
+    parser.add_argument("--delay", type=float, default=3.0, help="开始前等待秒数，用来切换窗口")
+    parser.add_argument("--restore", action="store_true", help="探测完把窗口还原到原尺寸")
+    parser.add_argument("-v", "--verbose", action="store_true", help="打印详细日志")
+    args = parser.parse_args(argv)
+
+    logging.basicConfig(
+        level=logging.INFO if args.verbose else logging.WARNING,
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    )
+    winapi.enable_dpi_awareness()
+    if args.delay > 0:
+        print(f"{args.delay:.0f} 秒后开始，请切换到要探测的窗口……")
+        time.sleep(args.delay)
+    if args.hwnd:
+        win: WindowInfo | None = winapi.get_window_info(winapi._parse_hwnd(args.hwnd))
+    else:
+        win = winapi.get_foreground_window()
+    if win is None:
+        print("没有找到目标窗口")
+        return 1
+
+    undo = winapi.UndoStack(max_steps=1)
+    undo.push([win])
+    print(
+        f"目标: {win.process_name} | {win.class_name} | {win.title[:40]!r} | "
+        f"原尺寸 {win.rect.width}x{win.rect.height} | 类型 {classify_window(win)}"
+    )
+    print("探测中……（按 Ctrl+C 取消，窗口会还原）")
+    cancel = threading.Event()
+    box: dict[str, Any] = {}
+
+    def _worker() -> None:
+        try:
+            box["result"] = TierProber().run(win, cancel)
+        except Exception as exc:
+            box["error"] = exc
+
+    thread = threading.Thread(target=_worker, name="tier-probe-cli", daemon=True)
+    thread.start()
+    try:
+        while thread.is_alive():
+            thread.join(0.1)
+    except KeyboardInterrupt:
+        cancel.set()
+        thread.join(30)
+    if "error" in box:
+        print(f"探测出错（窗口已尝试还原）: {box['error']!r}")
+        return 2
+    if "result" not in box:
+        print("探测线程 30 秒内没有结束，请检查窗口状态")
+        return 3
+    result: ProbeResult = box["result"]
+    for i, c in enumerate(result.candidates, start=1):
+        same = c.breakdown.get("same_layout")
+        mark = "" if same is None else ("  布局相同" if same else "  布局变了")
+        info = ", ".join(
+            f"{k}={v:g}"
+            for k, v in c.breakdown.items()
+            if k in ("panes", "columns", "content_width")
+        )
+        print(
+            f"{i:>2}. [{c.phase:<6}] {c.actual.width:>4}x{c.actual.height:<4} "
+            f"{c.elapsed_ms:>4.0f} ms  {info}{mark}"
+        )
+    print(f"结果: {result.status} | 步数 {len(result.candidates)} | 耗时 {result.elapsed_s:.2f} s")
+    if result.best_rect is not None:
+        r = result.best_rect
+        pct = area_reduction_pct(result.original_rect, r)
+        print(f"最终: {r.width}x{r.height}（面积{'减少' if pct >= 0 else '增加'} {abs(pct):.0f}%）")
+        if args.restore:
+            undo.pop_and_restore()
+            print("已还原到探测前状态")
+    return 0
+
+
+if __name__ == "__main__":
+    import sys
+
+    raise SystemExit(_cli_main(sys.argv[1:]))

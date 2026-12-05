@@ -24,17 +24,24 @@ from typing import Protocol
 
 from PySide6.QtCore import QObject, Qt, Signal, Slot
 
-from wm.prober import ProbeConfig, ProbeResult, ProgressCallback
+from wm.prober import ProbeResult, ProgressCallback
 from wm.types import Rect, WindowInfo
 
 logger = logging.getLogger(__name__)
+
+
+class _ConfigLike(Protocol):
+    """只用到配置里的步数上限（``ProbeConfig`` 和 ``TierConfig`` 都有）。"""
+
+    @property
+    def max_steps(self) -> int: ...
 
 
 class ProberLike(Protocol):
     """``ProbeRunner`` 需要的最小 Prober 接口（单元测试可用假对象）。"""
 
     @property
-    def config(self) -> ProbeConfig: ...
+    def config(self) -> _ConfigLike: ...
 
     def run(self, win: WindowInfo, cancel: threading.Event) -> ProbeResult: ...
 
@@ -44,10 +51,13 @@ ProberFactory = Callable[[ProgressCallback], ProberLike]
 
 
 def default_prober_factory(on_progress: ProgressCallback) -> ProberLike:
-    """创建真实的 ``wm.prober.Prober``（Windows 后端 + 默认 scorer）。"""
-    from wm.prober import Prober
+    """创建真实的探测器：按布局档位探测的 ``wm.tier_probe.TierProber``。
 
-    return Prober(on_progress=on_progress)
+    旧的 ``wm.prober.Prober``（边缩边打分）会把多栏布局挤塌，已不再默认使用。
+    """
+    from wm.tier_probe import TierProber
+
+    return TierProber(on_progress=on_progress)
 
 
 _COINIT_APARTMENTTHREADED = 0x2
@@ -114,7 +124,7 @@ class ProbeRunner(QObject):
         self._thread: threading.Thread | None = None
         self._cancel = threading.Event()
         self._busy = False
-        self._max_steps = ProbeConfig().max_steps
+        self._max_steps = 0  # 真正的上限在 start() 创建探测器后读取
         self._bridge = _WorkerBridge(self)
         queued = Qt.ConnectionType.QueuedConnection
         self._bridge.progress.connect(self._relay_progress, queued)

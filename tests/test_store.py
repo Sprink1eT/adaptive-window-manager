@@ -508,8 +508,27 @@ def test_make_key_normalization_and_browser_hook() -> None:
     for browser in ("MSEdge.exe", "CHROME.EXE"):
         win_browser = _make_window(
             process_name=browser,
-            title="bilibili.com - Microsoft Edge",
+            title="某个没有收录的网站 - Microsoft Edge",
         )
         key_browser = make_key(win_browser)
         assert key_browser.process_name == browser.lower()
         assert key_browser.title_rule is None
+
+
+def test_make_key_browser_site_title_rule() -> None:
+    """浏览器窗口按站点区分缓存键；未收录站点与非浏览器不细分。"""
+    edge_bilibili = _make_window(
+        process_name="msedge.exe",
+        title="【4K】某视频标题_哔哩哔哩_bilibili 和另外 3 个页面 - 个人 - Microsoft\u200b Edge",
+    )
+    assert make_key(edge_bilibili).title_rule == "bilibili-video"
+
+    edge_unknown = _make_window(
+        process_name="msedge.exe",
+        title="Example Domain - Microsoft Edge",
+    )
+    assert make_key(edge_unknown).title_rule is None
+
+    # 非浏览器进程即使标题看起来像 B 站视频也不细分
+    notepad = _make_window(process_name="notepad.exe", title="笔记_哔哩哔哩_bilibili - 记事本")
+    assert make_key(notepad).title_rule is None
