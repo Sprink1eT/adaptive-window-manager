@@ -822,7 +822,7 @@ def _cli_main(argv: list[str] | None = None) -> int:
         info = ", ".join(
             f"{k}={v:g}"
             for k, v in c.breakdown.items()
-            if k in ("panes", "columns", "content_width")
+            if k in ("panes", "columns", "content_width") or k.startswith("sep")
         )
         print(
             f"{i:>2}. [{c.phase:<6}] {c.actual.width:>4}x{c.actual.height:<4} "

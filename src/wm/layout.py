@@ -350,7 +350,7 @@ def same_layout(a: LayoutSignature, b: LayoutSignature) -> bool:
 
 
 def keeps_layout(ref: LayoutSignature, cur: LayoutSignature, *, dpi: int = 96) -> bool:
-    """``cur`` 是否保住了 ``ref`` 的布局：内容列数相同，且 ``ref`` 的每条窗格分隔线都还在。
+    """``cur`` 是否保住了 ``ref`` 的布局：内容列数相同，且窗格分隔线没有变少。
 
     为什么不直接用 ``same_layout`` 比数量（2026-12-05 在 Claude 桌面版上实测）：宽度在
     1100–1160 px 之间来回试时，分隔线数在 3 和 4 之间跳——某一宽度下正文里恰好有一条
@@ -364,8 +364,13 @@ def keeps_layout(ref: LayoutSignature, cur: LayoutSignature, *, dpi: int = 96) -
     """
     if ref.columns != cur.columns:
         return False
-    if ref.width <= 0 or cur.width <= 0:
-        return len(cur.separators) >= len(ref.separators)
+    if len(cur.separators) == len(ref.separators):
+        # 数量相同就算同一档：同一档里弹性窗格、居中内容的边界会不规则地移动
+        # （实测 Claude 在 1600–1660 px 之间分隔线位置会跳），比位置反而误判
+        return True
+    if len(cur.separators) < len(ref.separators) or ref.width <= 0 or cur.width <= 0:
+        return False
+    # 分隔线变多了：只有原来的每条线都还在原位（多出来的是正文里的长竖边）才算没变
     tol = max(2, round(_SEPARATOR_MATCH_PX * max(dpi, 1) / 96))
     for x0 in ref.separators:
         right0 = ref.width - x0
@@ -387,4 +392,5 @@ def describe(sig: LayoutSignature) -> dict[str, float]:
         "columns": float(sig.columns),
         "content_width": float(sig.content_width),
         "width": float(sig.width),
+        **{f"sep{i}": float(x) for i, x in enumerate(sig.separators, start=1)},
     }

@@ -351,6 +351,8 @@ def test_describe_and_properties() -> None:
         "columns": 3.0,
         "content_width": 1140.0,
         "width": 1200.0,
+        "sep1": 260.0,
+        "sep2": 900.0,
     }
 
 
@@ -394,10 +396,16 @@ def test_keeps_layout_ignores_extra_separator() -> None:
 def test_keeps_layout_detects_missing_pane() -> None:
     ref = _sig(1917, (260, 1300))
     assert not keeps_layout(ref, _sig(1100, (260,)))  # 右面板没了
-    assert not keeps_layout(ref, _sig(1100, (48, 483)))  # 侧栏收成图标条
+    assert not keeps_layout(ref, _sig(1100, (48, 483, 700)))  # 多一条线但原来的线没了
     assert not keeps_layout(ref, _sig(1100, (260, 483), cols=2))  # 列数变了
 
 
 def test_keeps_layout_proportional_split() -> None:
     ref = _sig(2000, (1000,))
     assert keeps_layout(ref, _sig(1200, (600,)))
+
+
+def test_keeps_layout_same_count_with_moved_separators() -> None:
+    """实测 Claude 1600–1660 px：分隔线数量不变、位置不规则移动，仍是同一档。"""
+    ref = _sig(1917, (260, 1300))
+    assert keeps_layout(ref, _sig(1640, (300, 900)))
