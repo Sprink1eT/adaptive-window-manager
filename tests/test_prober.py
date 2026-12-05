@@ -519,26 +519,37 @@ class ImageBackend(FakeBackend):
         return None
 
 
-def _image_score(inp: ScoreInput) -> tuple[float, dict[str, float]]:
-    # 面积越小分越高（模拟评分的倾向），并报告有内容的列占比
-    return -inp.rect.width * inp.rect.height / 1e6, {"h_content_frac": _COLS[0]}
+def _image_score_fn(cols: float) -> Callable[[ScoreInput], tuple[float, dict[str, float]]]:
+    """面积越小分越高（模拟评分的倾向），并报告有内容的列占比 ``cols``。"""
 
+    def fn(inp: ScoreInput) -> tuple[float, dict[str, float]]:
+        return -inp.rect.width * inp.rect.height / 1e6, {"h_content_frac": cols}
 
-_COLS = [1.0]
+    return fn
 
 
 @pytest.mark.parametrize("cols, expect_min", [(1.0, 1800 - 16), (0.5, 900)])
 def test_no_overflow_signal_only_removes_blank_columns(cols: float, expect_min: int) -> None:
     """三栏布局占满宽度（cols=1）→ 宽度几乎不缩；一半空白 → 最多缩到约一半 + 余量。"""
-    _COLS[0] = cols
     backend = ImageBackend(cols, threshold=0)
-    result = Prober(backend=backend, score_fn=_image_score).run(make_win(), threading.Event())
+    prober = Prober(backend=backend, score_fn=_image_score_fn(cols), sleep=lambda s: None)
+    result = prober.run(make_win(), threading.Event())
     assert result.profile is not None
     assert result.profile.width >= expect_min
     assert result.profile.width <= round(1800 * cols) + 24 + 16
     # 比下限窄的宽度不会真的去试
     floor = min(1800, round(1800 * cols) + 24)
     assert all(c.actual.width >= floor - 16 for c in result.candidates)
+
+
+def test_narrow_start_without_overflow_does_not_shrink_further() -> None:
+    """已经被缩窄的窗口（实测 Claude 602 px）再探测时不会继续变窄。"""
+    backend = ImageBackend(1.0, threshold=0)
+    narrow = Rect(DEFAULT_RECT.x, DEFAULT_RECT.y, 602, DEFAULT_RECT.height)
+    prober = Prober(backend=backend, score_fn=_image_score_fn(1.0), sleep=lambda s: None)
+    result = prober.run(make_win(rect=narrow), threading.Event())
+    assert result.profile is not None
+    assert result.profile.width == 602
 
 
 def test_no_image_no_overflow_keeps_width() -> None:
@@ -567,8 +578,39 @@ def test_first_step_reads_uia_twice_when_no_overflow() -> None:
                 sig.v_view_pct = 100.0  # 第一次读取树还没唤醒
             return sig
 
-    result = Prober(backend=Cold(threshold=1200), config=ProbeConfig(max_steps=1)).run(
-        make_win(), threading.Event()
-    )
+    sleeps: list[float] = []
+    result = Prober(
+        backend=Cold(threshold=1200), config=ProbeConfig(max_steps=1), sleep=sleeps.append
+    ).run(make_win(), threading.Event())
     assert len(calls) == 2
+    assert sleeps == [ProbeConfig().uia_reread_delay_s]  # 重读前先等一下
     assert result.candidates[0].breakdown["v_view_pct"] < 100
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        None,
+        UiaSignals(False, 100.0, 100.0, 0, 50),  # 选错控件 / 读不到滚动
+        UiaSignals(False, 100.0, 40.0, 0, 50, timed_out=True),
+    ],
+)
+def test_unreliable_read_after_base_vetoes_narrower_width(bad: UiaSignals | None) -> None:
+    """有了重排基准后，更窄宽度读不到可靠的溢出信号 → 按不可行处理，不会继续缩。"""
+    sleeps: list[float] = []
+
+    class Flaky(FakeBackend):
+        def read_uia(self, hwnd: int, timeout_s: float) -> UiaSignals | None:
+            assert self.rect is not None
+            if self.rect.width < 1800:
+                return bad
+            return super().read_uia(hwnd, timeout_s)
+
+    backend = Flaky(threshold=0)
+    result = Prober(backend=backend, sleep=sleeps.append).run(make_win(), threading.Event())
+    assert result.profile is not None
+    assert result.profile.width == DEFAULT_RECT.width
+    narrower = [c for c in result.candidates if c.actual.width < DEFAULT_RECT.width]
+    assert narrower and all(c.breakdown.get("veto_reflow_unknown") == 1.0 for c in narrower)
+    # 每个更窄的候选都先等一下再重读
+    assert len(sleeps) >= len(narrower)
