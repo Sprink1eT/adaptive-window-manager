@@ -184,10 +184,10 @@ def test_tray_controller_menu_structure_and_pause_toggle(qapp: QApplication) -> 
     assert tray.pause_action.isEnabled() is True
 
     assert tray.library_action.text() == MENU_TEXT_LIBRARY
-    assert tray.library_action.isEnabled() is False
+    assert tray.library_action.isEnabled() is True
 
     assert tray.settings_action.text() == MENU_TEXT_SETTINGS
-    assert tray.settings_action.isEnabled() is False
+    assert tray.settings_action.isEnabled() is True
 
     assert tray.quit_action.text() == MENU_TEXT_QUIT
     assert tray.quit_action.isEnabled() is True

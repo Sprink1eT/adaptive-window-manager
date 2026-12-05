@@ -24,21 +24,23 @@ from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication
 
 from wm import winapi
-from wm.hotkey import (
-    DEFAULT_HOTKEY_FIT,
-    DEFAULT_HOTKEY_REPROBE,
-    DEFAULT_HOTKEY_SAVE,
-    DEFAULT_HOTKEY_UNDO,
-    HotkeyManager,
-)
-from wm.store import ProfileStore, make_key
+from wm.app_panel import AppPanelBackend
+from wm.hotkey import HotkeyManager
+from wm.instance import InstanceServer, notify_running_instance
+from wm.settings import HOTKEY_LABELS, Settings, default_settings_path, load_settings
+from wm.status import HotkeyStatus, ProbeHistory
+from wm.store import ProfileStore, default_db_path, make_key
 from wm.tray import TrayController
 from wm.types import Anchor, Profile, ProfileSource, Rect, WindowInfo
 from wm.ui.probe_flow import ProbeFlow
+from wm.ui.probe_runner import ProbeRunner, make_prober_factory
+from wm.ui.settings_window import SettingsWindow
 from wm.ui.texts import MSG_PROBE_PAUSED
 from wm.winapi import UndoStack, WindowAccessDenied
 
-logger = logging.getLogger(__name__)
+# 固定名字而不是 __name__：用 `python -m wm.app` 启动时 __name__ 是 "__main__"，
+# 日志就挂不到 "wm" 下面，无控制台时全部丢失
+logger = logging.getLogger("wm.app")
 
 # 应用基础常量
 APP_NAME: Final[str] = "自适应窗口管理器"
@@ -137,11 +139,13 @@ def configure_logging(log_path: Path | None = None) -> Path:
         datefmt="%Y-%m-%d %H:%M:%S",
     )
 
-    stream_handler = logging.StreamHandler()
-    stream_handler.setLevel(logging.INFO)
-    stream_handler.setFormatter(formatter)
-    stream_handler._awm_managed = True  # type: ignore[attr-defined]
-    wm_logger.addHandler(stream_handler)
+    # 用 pythonw / 快捷方式无控制台启动时 sys.stderr 是 None，此时只写文件
+    if sys.stderr is not None:
+        stream_handler = logging.StreamHandler()
+        stream_handler.setLevel(logging.INFO)
+        stream_handler.setFormatter(formatter)
+        stream_handler._awm_managed = True  # type: ignore[attr-defined]
+        wm_logger.addHandler(stream_handler)
 
     try:
         target_path.parent.mkdir(parents=True, exist_ok=True)
@@ -289,6 +293,26 @@ def _defer_to_event_loop(callback: Callable[[], object]) -> Callable[[], None]:
     return _wrapped
 
 
+def _notify_existing_instance() -> None:
+    """双开时通知已运行的实例弹出设置面板，然后本进程退出。
+
+    只需要一个最轻量的 ``QCoreApplication``（``QLocalSocket`` 要求进程里有 Qt 应用对象）；
+    任何失败都只记日志，不影响“本次直接退出”。
+    """
+    try:
+        from PySide6.QtCore import QCoreApplication
+
+        _core = QCoreApplication.instance() or QCoreApplication(sys.argv)
+        if sys.platform == "win32":
+            # 允许被通知的旧实例把设置面板抢到前台（否则 Windows 前台锁只会让任务栏闪一下）
+            ctypes.windll.user32.AllowSetForegroundWindow(-1)  # type: ignore[attr-defined]
+        if notify_running_instance():
+            logger.info("已通知运行中的实例打开设置面板。")
+        del _core
+    except Exception:
+        logger.exception("通知已运行实例失败（忽略）")
+
+
 def _prewarm_uia() -> None:
     """后台预热 UI Automation，避免第一次探测时 UIA 初始化太慢、读到空信号。
 
@@ -318,6 +342,8 @@ class AppController:
         hotkeys: HotkeyManager,
         quit_callback: Callable[[], None],
         probe_flow: ProbeFlow | None = None,
+        settings: Settings | None = None,
+        history: ProbeHistory | None = None,
     ) -> None:
         """
         Args:
@@ -330,6 +356,10 @@ class AppController:
         self._hotkeys = hotkeys
         self._quit_callback = quit_callback
         self._shutdown_done: bool = False
+        self.settings: Settings = settings if settings is not None else Settings()
+        self.history: ProbeHistory = history if history is not None else ProbeHistory()
+        # 每个动作当前的 (组合键, 是否注册成功)，设置面板“运行状态”页显示用
+        self._hotkey_state: dict[str, tuple[str, bool]] = {}
         self._probe: ProbeFlow = (
             probe_flow
             if probe_flow is not None
@@ -339,8 +369,12 @@ class AppController:
                 hotkeys=hotkeys,
                 notify=self._notify,
                 friendly_name=_friendly_window_name,
+                runner=ProbeRunner(prober_factory=make_prober_factory(lambda: self.settings)),
+                on_record=self.history.add,
+                toast_timeout_ms=self.settings.toast_timeout_s * 1000,
             )
         )
+        self._probe.show_progress_overlay = self.settings.show_progress_overlay
 
     @property
     def probe_flow(self) -> ProbeFlow:
@@ -351,6 +385,13 @@ class AppController:
         """弹出托盘气泡（探测流程用）。"""
         self._tray.show_message(APP_NAME, message)
 
+    def reprobe_window(self, win: WindowInfo) -> bool:
+        """对指定窗口重新探测（设置面板“重新探测”按钮用）。"""
+        if self._probe_busy("重新探测"):
+            return False
+        logger.info("面板请求重新探测: %s (hwnd=0x%X)", _friendly_window_name(win), win.hwnd)
+        return self._start_probe(win, reprobe=True)
+
     def wire_signals(self) -> None:
         """连接托盘图标信号到控制器槽函数。"""
         self._tray.fit_requested.connect(self.fit_window_by_hwnd)
@@ -358,37 +399,62 @@ class AppController:
         self._tray.quit_requested.connect(self.on_quit_requested)
 
     def register_default_hotkeys(self) -> list[str]:
-        """注册阶段 1 默认全局快捷键，失败时通过托盘气泡提示用户。
+        """按当前设置注册全局快捷键（启动时调用）。见 ``apply_settings``。"""
+        return self._register_hotkeys(notify=True)
 
-        所有热键回调均通过 ``QTimer.singleShot(0, ...)`` 延后到下一事件循环拍执行，
+    def _register_hotkeys(self, *, notify: bool) -> list[str]:
+        """注册（或按新设置重绑）全部全局快捷键。
+
+        所有回调都通过 ``QTimer.singleShot(0, ...)`` 延后到下一事件循环拍执行，
         避免在 Win32 ``WM_HOTKEY`` 原生消息过滤器内执行窗口操作或弹窗导致重入阻塞。
 
         Returns:
-            注册失败的热键描述列表（全部成功时为空列表）。
+            注册失败的动作名列表（``fit`` / ``reprobe`` / ``save`` / ``undo``），全部成功为空。
         """
-        specs: tuple[tuple[str, str, str, Callable[[], object]], ...] = (
-            ("fit", DEFAULT_HOTKEY_FIT, "一键适配", self.fit_foreground),
-            ("save", DEFAULT_HOTKEY_SAVE, "记住当前尺寸", self.save_foreground),
-            ("undo", DEFAULT_HOTKEY_UNDO, "撤销", self.undo_last),
-            ("reprobe", DEFAULT_HOTKEY_REPROBE, "重新探测", self.reprobe_foreground),
-        )
-
+        callbacks: dict[str, Callable[[], object]] = {
+            "fit": self.fit_foreground,
+            "save": self.save_foreground,
+            "undo": self.undo_last,
+            "reprobe": self.reprobe_foreground,
+        }
+        # 先注销所有组合键有变化的动作：否则“互换”两个快捷键时，新组合会被另一个动作的旧绑定挡住
+        for name in callbacks:
+            prev = self._hotkey_state.get(name)
+            if prev is not None and prev[0] != self.settings.hotkeys[name]:
+                self._hotkeys.unregister(name)
         failed: list[str] = []
-        for name, combo, label, callback in specs:
+        for name, callback in callbacks.items():
+            combo = self.settings.hotkeys[name]
+            label = HOTKEY_LABELS[name]
             ok = self._hotkeys.register(name, combo, _defer_to_event_loop(callback))
-            if ok:
-                logger.info("快捷键注册成功: %s (%s)", label, combo)
+            if not ok:
+                # 新组合键注册失败时旧绑定会保留；这里主动注销，让界面显示和实际一致
+                self._hotkeys.unregister(name)
+                failed.append(name)
+                logger.warning("快捷键注册失败（可能已被其他程序占用）: %s (%s)", label, combo)
             else:
-                desc = f"{label} ({combo})"
-                failed.append(desc)
-                logger.warning("快捷键注册失败（可能已被其他程序占用）: %s", desc)
+                logger.info("快捷键注册成功: %s (%s)", label, combo)
+            self._hotkey_state[name] = (combo, ok)
 
-        if failed:
-            self._tray.show_message(
-                APP_NAME,
-                f"以下快捷键注册失败（可能已被占用）：{', '.join(failed)}",
-            )
+        if failed and notify:
+            desc = "、".join(f"{HOTKEY_LABELS[n]} ({self.settings.hotkeys[n]})" for n in failed)
+            self._tray.show_message(APP_NAME, f"以下快捷键注册失败（可能已被占用）：{desc}")
         return failed
+
+    def hotkey_status(self) -> list[HotkeyStatus]:
+        """各快捷键当前状态（设置面板用）。"""
+        return [
+            HotkeyStatus(action=name, combo=combo, registered=ok)
+            for name, (combo, ok) in self._hotkey_state.items()
+        ]
+
+    def apply_settings(self, settings: Settings) -> list[str]:
+        """设置面板点“应用”后生效：重绑快捷键、更新探测参数。返回注册失败的动作名。"""
+        self.settings = settings
+        self._probe.set_toast_timeout_ms(settings.toast_timeout_s * 1000)
+        self._probe.show_progress_overlay = settings.show_progress_overlay
+        logger.info("设置已更新: 高度风格=%s", settings.height_style)
+        return self._register_hotkeys(notify=False)
 
     def fit_foreground(self) -> bool:
         """响应 ``Ctrl+Alt+F``：一键适配当前前台窗口。"""
@@ -631,6 +697,16 @@ class AppController:
         logger.info("收到重新探测请求: %s (hwnd=0x%X)", _friendly_window_name(win), win.hwnd)
         return self._start_probe(win, reprobe=True)
 
+    @property
+    def hotkeys_paused(self) -> bool:
+        """全局热键是否处于暂停（托盘“暂停”开关的状态）。"""
+        return self._hotkeys.paused
+
+    def set_paused_from_panel(self, paused: bool) -> None:
+        """设置面板里的“暂停/恢复”按钮：和托盘菜单保持同一份状态。"""
+        self._tray.set_paused(paused)
+        self.on_pause_toggled(paused)
+
     def on_pause_toggled(self, paused: bool) -> None:
         """响应托盘“暂停 / 恢复”切换并同步热键管理器状态。
 
@@ -696,12 +772,14 @@ def main() -> None:
     guard = SingleInstanceGuard()
     if not guard.acquire():
         logger.info("检测到自适应窗口管理器已在运行，本次启动直接退出。")
+        _notify_existing_instance()
         return
 
     controller: AppController | None = None
     store: ProfileStore | None = None
     hotkeys: HotkeyManager | None = None
     tray: TrayController | None = None
+    instance_server: InstanceServer | None = None
 
     try:
         logger.info("自适应窗口管理器启动中，日志文件: %s", log_path)
@@ -715,15 +793,41 @@ def main() -> None:
         undo_stack = UndoStack()
         tray = TrayController()
         hotkeys = HotkeyManager(app)
+        settings = load_settings()
         controller = AppController(
             store=store,
             undo_stack=undo_stack,
             tray=tray,
             hotkeys=hotkeys,
             quit_callback=app.quit,
+            settings=settings,
         )
 
-        # 6. 连接托盘信号、显示托盘图标并注册默认快捷键
+        # 设置面板：建一次长期持有（关闭只隐藏）；双击托盘 / 菜单 / 再次启动程序都会把它弹出来
+        panel_backend = AppPanelBackend(
+            store=store,
+            history=controller.history,
+            settings=settings,
+            db_path=default_db_path(),
+            log_path=log_path,
+            settings_path=default_settings_path(),
+            hotkey_status=controller.hotkey_status,
+            is_paused=lambda: controller.hotkeys_paused,
+            is_probing=lambda: controller.probe_flow.busy,
+            set_paused=controller.set_paused_from_panel,
+            apply_settings=controller.apply_settings,
+            list_windows=winapi.list_visible_windows,
+            start_reprobe=controller.reprobe_window,
+        )
+        settings_window = SettingsWindow(panel_backend)
+        tray.settings_requested.connect(settings_window.show_and_raise)
+        instance_server = InstanceServer(app)
+        if instance_server.listen():
+            instance_server.activated.connect(settings_window.show_and_raise)
+        else:
+            logger.warning("单实例激活通道启动失败：再次启动程序将无法自动弹出设置面板")
+
+        # 6. 连接托盘信号、显示托盘图标并注册快捷键
         controller.wire_signals()
         tray.show()
         controller.register_default_hotkeys()
@@ -731,8 +835,14 @@ def main() -> None:
 
         logger.info("自适应窗口管理器已就绪，进入主事件循环。")
         app.exec()
+    except Exception:
+        # 无控制台启动时异常不会显示出来，必须写进日志才查得到
+        logger.exception("程序启动或运行中发生未处理异常")
+        raise
     finally:
         # 兜底清理：无论正常退出还是启动中途异常，确保全部系统资源被释放
+        if instance_server is not None:
+            instance_server.close()
         if controller is not None:
             controller.shutdown()
         else:

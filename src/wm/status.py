@@ -1,0 +1,108 @@
+"""设置面板需要的“运行状态”数据结构与接口（纯 Python，不依赖 Qt / Windows）。
+
+面板（``wm.ui.settings_window``）只通过 ``PanelBackend`` 协议和应用交互，
+这样面板能脱离真实窗口单独测试，应用侧（``wm.app``）负责提供真实实现。
+"""
+
+from __future__ import annotations
+
+from collections import deque
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Protocol
+
+from wm.settings import Settings
+from wm.types import Profile
+
+
+@dataclass(frozen=True)
+class ProbeRecord:
+    """一次探测（成功或失败）的摘要，用于“最近探测记录”列表。
+
+    Attributes:
+        timestamp: Unix 时间戳（秒）。
+        app_name: 友好应用名（如“微信”）。
+        status: ``ok`` / ``cancelled`` / ``no_feasible`` / ``minimized`` / ``failed``。
+        original_size / best_size: ``(宽, 高)``，没有则为 ``None``。
+        elapsed_s: 探测耗时（秒）。
+        steps: 试过的候选数。
+    """
+
+    timestamp: float
+    app_name: str
+    status: str
+    original_size: tuple[int, int] | None
+    best_size: tuple[int, int] | None
+    elapsed_s: float
+    steps: int
+
+
+class ProbeHistory:
+    """内存里保留最近 N 条探测记录（重启后清空，足够查看运行状态）。"""
+
+    def __init__(self, limit: int = 50) -> None:
+        self._items: deque[ProbeRecord] = deque(maxlen=limit)
+
+    def add(self, record: ProbeRecord) -> None:
+        self._items.appendleft(record)
+
+    def recent(self) -> list[ProbeRecord]:
+        """最新的在前。"""
+        return list(self._items)
+
+
+@dataclass(frozen=True)
+class HotkeyStatus:
+    """一个快捷键的当前状态。"""
+
+    action: str
+    combo: str
+    registered: bool
+
+
+@dataclass(frozen=True)
+class RuntimeStatus:
+    """面板“运行状态”页的快照。"""
+
+    paused: bool
+    probing: bool
+    hotkeys: list[HotkeyStatus]
+    profile_count: int
+    uptime_s: float
+    db_path: str
+    log_path: str
+    autostart_enabled: bool
+
+
+class PanelBackend(Protocol):
+    """设置面板与应用之间的接口；``wm.app`` 提供真实实现，测试里用假对象。"""
+
+    def runtime_status(self) -> RuntimeStatus: ...
+
+    def recent_records(self) -> list[ProbeRecord]: ...
+
+    def set_paused(self, paused: bool) -> None: ...
+
+    def list_profiles(self) -> list[Profile]: ...
+
+    def delete_profile(self, profile: Profile) -> None: ...
+
+    def reprobe_profile(self, profile: Profile) -> bool:
+        """对该配置对应的、当前已打开的窗口重新探测；找不到窗口返回 ``False``。"""
+        ...
+
+    def get_settings(self) -> Settings: ...
+
+    def apply_settings(self, settings: Settings) -> list[str]:
+        """保存并生效；返回注册失败的快捷键动作名（全部成功时为空）。"""
+        ...
+
+    def set_autostart(self, enabled: bool) -> bool: ...
+
+    def open_log(self) -> None: ...
+
+    def open_data_dir(self) -> None: ...
+
+
+# 面板用的回调类型别名
+Callback = Callable[[], None]

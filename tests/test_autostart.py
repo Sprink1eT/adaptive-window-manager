@@ -1,0 +1,95 @@
+"""wm.autostart 的单元测试：用内存假注册表，Linux 上也能跑。"""
+
+from __future__ import annotations
+
+from wm import autostart
+
+
+class FakeRegistry:
+    """内存版注册表；``fail`` 为 True 时所有操作抛 OSError。"""
+
+    def __init__(self, fail: bool = False) -> None:
+        self.values: dict[str, str] = {}
+        self.fail = fail
+
+    def get(self, name: str) -> str | None:
+        if self.fail:
+            raise OSError("boom")
+        return self.values.get(name)
+
+    def set(self, name: str, value: str) -> None:
+        if self.fail:
+            raise OSError("boom")
+        self.values[name] = value
+
+    def delete(self, name: str) -> None:
+        if self.fail:
+            raise OSError("boom")
+        self.values.pop(name, None)
+
+
+def test_build_command_quotes_path_and_uses_module() -> None:
+    cmd = autostart.build_command(r"C:\Program Files\py\pythonw.exe")
+    assert cmd == r'"C:\Program Files\py\pythonw.exe" -m wm.app'
+
+
+def test_build_command_default_ends_with_module() -> None:
+    cmd = autostart.build_command()
+    assert cmd.startswith('"')
+    assert cmd.endswith('" -m wm.app')
+
+
+def test_enable_then_disable() -> None:
+    reg = FakeRegistry()
+    assert autostart.set_enabled(True, reg) is True
+    assert autostart.VALUE_NAME in reg.values
+    assert autostart.is_enabled(reg, exists=lambda _p: True) is True
+    assert autostart.set_enabled(False, reg) is True
+    assert autostart.is_enabled(reg, exists=lambda _p: True) is False
+
+
+def test_disable_when_missing_is_ok() -> None:
+    assert autostart.set_enabled(False, FakeRegistry()) is True
+
+
+def test_is_enabled_false_when_exe_missing() -> None:
+    reg = FakeRegistry()
+    reg.values[autostart.VALUE_NAME] = r'"C:\gone\pythonw.exe" -m wm.app'
+    assert autostart.is_enabled(reg, exists=lambda _p: False) is False
+
+
+def test_is_enabled_true_for_different_command() -> None:
+    reg = FakeRegistry()
+    reg.values[autostart.VALUE_NAME] = r'"D:\other\pythonw.exe" -m wm.app'
+    seen: list[str] = []
+
+    def exists(path: str) -> bool:
+        seen.append(path)
+        return True
+
+    assert autostart.is_enabled(reg, exists=exists) is True
+    assert seen == [r"D:\other\pythonw.exe"]
+
+
+def test_is_enabled_unquoted_command() -> None:
+    reg = FakeRegistry()
+    reg.values[autostart.VALUE_NAME] = r"C:\py\pythonw.exe -m wm.app"
+    seen: list[str] = []
+    autostart.is_enabled(reg, exists=lambda p: seen.append(p) or True)
+    assert seen == [r"C:\py\pythonw.exe"]
+
+
+def test_failures_return_false() -> None:
+    reg = FakeRegistry(fail=True)
+    assert autostart.set_enabled(True, reg) is False
+    assert autostart.set_enabled(False, reg) is False
+    assert autostart.is_enabled(reg) is False
+
+
+def test_default_backend_on_non_windows_fails_gracefully() -> None:
+    import sys
+
+    if sys.platform == "win32":
+        return
+    assert autostart.set_enabled(True) is False
+    assert autostart.is_enabled() is False

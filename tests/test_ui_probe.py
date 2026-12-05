@@ -298,6 +298,7 @@ class _Env:
         self.ops = ops or _FakeOps()
         self.clock = _Clock()
         self.messages: list[str] = []
+        self.records: list[Any] = []
         self.registered: dict[int, tuple[int, int]] = {}
         self.hotkeys = HotkeyManager(
             qapp,
@@ -315,6 +316,7 @@ class _Env:
             friendly_name=lambda _w: "微信",
             defer=lambda cb: cb,  # 测试里热键回调直接执行
             clock=self.clock,
+            on_record=self.records.append,
         )
 
     def _register(self, _hwnd: int, hotkey_id: int, mods: int, vk: int) -> bool:
@@ -1311,3 +1313,33 @@ def test_app_shutdown_cancels_probe_before_closing_store(
     assert e.runner.cancel_calls == 1
     assert e.registered == {}
     e.hotkeys.unregister_all()
+
+
+def test_records_success_cancel_and_failure(env: _Env) -> None:
+    """成功 / 无可行尺寸 / 异常都会留下一条摘要，供设置面板“最近探测记录”显示。"""
+    win = _make_win()
+    env.flow.start(win, reprobe=False)
+    env.runner.finish(win, _ok_result(win, Rect(100, 80, 1280, 860)))
+    rec = env.records[-1]
+    assert rec.status == "ok" and rec.app_name == "微信"
+    assert rec.best_size == (1280, 860)
+    env.flow.finalize_pending()
+
+    env.flow.start(win, reprobe=False)
+    env.runner.finish(win, _status_result(win, "no_feasible"))
+    assert env.records[-1].status == "no_feasible"
+    assert env.records[-1].best_size is None
+
+    env.flow.start(win, reprobe=False)
+    env.runner.fail(win, RuntimeError("boom"))
+    assert env.records[-1].status == "failed"
+
+
+def test_progress_overlay_can_be_disabled_and_timeout_changed(env: _Env) -> None:
+    env.flow.show_progress_overlay = False
+    win = _make_win()
+    env.flow.start(win, reprobe=False)
+    assert "progress" not in env.ui.kinds()
+    env.flow.set_toast_timeout_ms(3000)
+    env.runner.finish(win, _ok_result(win, Rect(100, 80, 1280, 860)))
+    assert env.ui.calls[-1][-1] == 3000
