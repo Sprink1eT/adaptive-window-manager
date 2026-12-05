@@ -11,8 +11,10 @@
 ```powershell
 uv sync
 uv run pytest
-uv run awm        # 阶段 1 完成后可用
+uv run awm        # 带控制台，开发调试用
 ```
+
+日常使用（无控制台窗口）：在仓库根目录运行 `powershell -ExecutionPolicy Bypass -File scripts\install_shortcuts.ps1`，会在桌面和开始菜单生成快捷方式；双击托盘图标或再次启动程序即可打开设置面板，开机自启在面板“选项”页里开关。
 
 ## 给 AI Agent
 

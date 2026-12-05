@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+import threading
+import time
 import uuid
 from collections.abc import Iterator
 
@@ -37,9 +39,20 @@ def test_notify_triggers_activated(qapp: QCoreApplication) -> None:
     assert server.listen() is True
     spy = QSignalSpy(server.activated)
     try:
-        # client 的阻塞等待期间服务端事件循环不会跑，所以消息在 wait 里才被处理
-        assert instance.notify_running_instance(1000, name=name) is True
-        assert spy.wait(2000) or spy.count() >= 1
+        # Windows 命名管道要求服务端事件循环在跑才能完成连接，所以客户端放到子线程，
+        # 主线程负责处理服务端事件（真实使用时它们本来就是两个进程）
+        result: list[bool] = []
+        worker = threading.Thread(
+            target=lambda: result.append(instance.notify_running_instance(2000, name=name))
+        )
+        worker.start()
+        deadline = time.monotonic() + 5
+        while worker.is_alive() and time.monotonic() < deadline:
+            QCoreApplication.processEvents()
+            time.sleep(0.01)
+        worker.join(1)
+        spy.wait(500) if spy.count() == 0 else None
+        assert result == [True]
         assert spy.count() == 1
     finally:
         server.close()
