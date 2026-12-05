@@ -341,7 +341,9 @@ def _default_analyze(image: Any, dpi: int) -> LayoutSignature | None:
 def _default_same(ref: Any, cur: Any, dpi: int) -> bool:
     from wm.layout import keeps_layout
 
-    return keeps_layout(ref, cur, dpi=dpi)
+    # 有窗格分隔线的应用只看窗格（列数会随聊天记录、代码内容抖动）；
+    # 没有分隔线的单窗格页面（卡片网格）才靠列数判断
+    return keeps_layout(ref, cur, dpi=dpi, use_columns=not ref.separators)
 
 
 def _describe(sig: Any) -> dict[str, float]:
@@ -379,6 +381,7 @@ class _State:
     ok_widths: set[int] = field(default_factory=set)  # 亲自验证过“布局没变”的宽度
     prev: tuple[int, Any] | None = None  # 上一步的 (实际宽度, 签名)，用来发现“旧画面”
     scroll: bool = False  # 内容会滚动：宽度定好后按长宽比（或整列）定高度
+    scan_height: int = 0  # 扫宽时用的高度（复核也在这个高度上做）
     fixed_seps: bool = False  # 已确认分隔线本来就不随宽度移动，不再做“旧画面”复截
     ref_w: int = 0  # 起始签名所在的宽度（复核都失败时退回这里）
     notes: dict[str, float] = field(default_factory=dict)
@@ -593,6 +596,7 @@ class TierProber:
             # 布局签名和高度有关：在选定的高度上重新取起始签名，后面扫宽也在这个高度上
             state.s0 = None
             first = self._measure(state, result, "start", first.actual.width, height, cancel)
+        state.scan_height = height
         s0 = first.sig
         if s0 is None:
             # 没有截图就看不出布局：宽度一点都不动，只按内容类型调整高度
@@ -842,19 +846,29 @@ class TierProber:
             actual = self._backend.set_rect(win.hwnd, final)
             state.last_actual = actual
             return actual
-        m = self._measure(state, result, "verify", width, height, cancel, check_budget=False)
-        if self._keeps(state, m):
+        # 复核在扫描时的高度上做：布局签名和高度有关（实测 Antigravity 改高度后列数从 7
+        # 变成 4），换了高度再比会误判掉档。复核通过后再把高度设成最终值。
+        scan_h = state.scan_height or height
+        m = self._measure(state, result, "verify", width, scan_h, cancel, check_budget=False)
+        if not self._keeps(state, m):
+            # 掉档了：依次退到更宽的、扫描时亲自验证过的宽度（最多试两个），都不行才回起始宽度
+            for w in [w for w in sorted(state.ok_widths) if w > m.actual.width][:2]:
+                logger.warning("最终宽度 %d 布局和起始不同，退到已验证的 %d px", m.actual.width, w)
+                m = self._measure(state, result, "verify", w, scan_h, cancel, check_budget=False)
+                if self._keeps(state, m):
+                    break
+            else:
+                back = state.ref_w or win.rect.width
+                logger.warning("已验证的宽度也对不上，退回起始宽度 %d px", back)
+                m = self._measure(state, result, "verify", back, scan_h, cancel, check_budget=False)
+        if m.actual.height == height:
             return m.actual
-        # 掉档了：依次退到更宽的、扫描时亲自验证过的宽度（最多试两个），都不行才回起始宽度
-        for w in [w for w in sorted(state.ok_widths) if w > m.actual.width][:2]:
-            logger.warning("最终宽度 %d 布局和起始不同，退到已验证的 %d px", m.actual.width, w)
-            m = self._measure(state, result, "verify", w, height, cancel, check_budget=False)
-            if self._keeps(state, m):
-                return m.actual
-        back = state.ref_w or win.rect.width
-        logger.warning("已验证的宽度也对不上，退回起始宽度 %d px", back)
-        m = self._measure(state, result, "verify", back, height, cancel, check_budget=False)
-        return m.actual
+        if cancel.is_set():
+            raise _Stop("cancel")
+        final = place_rect(win.rect, m.actual.width, height, win.monitor.work_area)
+        actual = self._backend.set_rect(win.hwnd, final)
+        state.last_actual = actual
+        return actual
 
     def _keeps(self, state: _State, m: _Measure) -> bool:
         """这一步是否保住了起始布局；看起来变了就再截一次图确认，排除重绘到一半的瞬间。

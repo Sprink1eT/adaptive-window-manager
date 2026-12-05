@@ -472,3 +472,30 @@ def test_height_style_full_keeps_whole_column() -> None:
 def test_height_style_validation() -> None:
     with pytest.raises(ValueError):
         TierConfig(height_style="tall")
+
+
+def test_column_jitter_and_height_change_do_not_fake_a_breakpoint() -> None:
+    """实测微信 / Antigravity：列数随内容在 5/6、7/8 间跳，改高度后列数又变。
+
+    有窗格分隔线时只看窗格；复核在扫描高度上做，最后才改成按比例算出的高度。
+    """
+    from wm.layout import LayoutSignature
+
+    class Jitter(FakeTierBackend):
+        def grab(self, hwnd: int, max_ms: int, min_wait_ms: int) -> Any:
+            assert self.rect is not None
+            return (self.rect.width, self.rect.height, len(self.sets))
+
+    def analyze(image: Any, dpi: int) -> LayoutSignature:
+        w, h, n = image
+        cols = (5 + n % 2) if h > 1300 else 4  # 列数抖动，矮的时候更少
+        return LayoutSignature(w, (61, 277), cols, 0, w)
+
+    backend = Jitter()
+    prober = TierProber(backend=backend, config=TierConfig(), analyze=analyze)
+    result = prober.run(make_win(process="weixin.exe", cls="Qt51514QWindowIcon"), threading.Event())
+    assert result.best_rect is not None
+    assert 277 + 560 <= result.best_rect.width <= 277 + 560 + 8 + 16
+    assert result.best_rect.height < WORK.height  # 最后按长宽比定高
+    verify = [c for c in result.candidates if c.phase == "verify"]
+    assert len(verify) == 1 and verify[0].actual.height == WORK.height

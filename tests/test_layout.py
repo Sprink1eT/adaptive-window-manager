@@ -431,3 +431,9 @@ def test_status_bar_row_does_not_merge_columns() -> None:
     for x in range(20, 1180, 70):  # 底部状态栏：散开的一排小字
         cv2.putText(img, "Ln 1", (x, 785), cv2.FONT_HERSHEY_SIMPLEX, 0.4, (60, 60, 60), 1)
     assert analyze_layout(img).columns == 2
+
+
+def test_keeps_layout_can_ignore_column_jitter() -> None:
+    ref = _sig(1600, (61, 277), cols=6)
+    assert not keeps_layout(ref, _sig(1000, (61, 277), cols=5))
+    assert keeps_layout(ref, _sig(1000, (61, 277), cols=5), use_columns=False)
