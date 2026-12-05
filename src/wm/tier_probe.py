@@ -43,7 +43,17 @@ from wm.prober import (
     area_reduction_pct,
     place_rect,
 )
-from wm.types import Anchor, Profile, ProfileSource, Rect, WindowInfo
+from wm.types import (
+    Anchor,
+    EnvelopeSource,
+    HeightRule,
+    Profile,
+    ProfileSource,
+    Rect,
+    SizeEnvelope,
+    SizeTier,
+    WindowInfo,
+)
 
 if TYPE_CHECKING:
     from wm.layout import LayoutSignature
@@ -922,6 +932,16 @@ def _looks_stale(prev: tuple[int, Any] | None, sig: Any, width: int, tol: int) -
     return abs(width - prev_w) > 2 * tol
 
 
+def _saturation_width_from_points(pts: list[tuple[int, int]]) -> int:
+    """从已排序的 ``(窗口宽, 内容宽)`` 序列中计算饱和宽度。"""
+    if len(pts) < 2:
+        return pts[-1][0] if pts else 0
+    for (w1, c1), (w2, c2) in zip(pts, pts[1:], strict=False):
+        if w2 > w1 and (c2 - c1) < 0.5 * (w2 - w1):
+            return w1
+    return pts[-1][0]
+
+
 def _saturation_width(samples: list[tuple[int, Any]]) -> int:
     """同一档位的样本里，内容宽度不再增长的最窄窗口宽度（只做记录，供以后切换档位用）。
 
@@ -929,12 +949,160 @@ def _saturation_width(samples: list[tuple[int, Any]]) -> int:
     增长的一半时，说明多出来的宽度主要变成了两侧空白。
     """
     pts = sorted((w, int(getattr(s, "content_width", 0))) for w, s in samples if s is not None)
-    if len(pts) < 2:
-        return pts[-1][0] if pts else 0
-    for (w1, c1), (w2, c2) in zip(pts, pts[1:], strict=False):
-        if w2 > w1 and (c2 - c1) < 0.5 * (w2 - w1):
-            return w1
-    return pts[-1][0]
+    return _saturation_width_from_points(pts)
+
+
+def build_envelope_from_probe(
+    win: WindowInfo,
+    result: ProbeResult,
+    *,
+    app_id: str | None = None,
+    height_rule: HeightRule | None = None,
+    now: float | None = None,
+) -> SizeEnvelope:
+    """从 ``TierProber`` 的扫描结果构造 ``MEASURED`` 尺寸包络（纯函数，不触碰窗口）。
+
+    以探测结果中的不塌缩宽度（``result.best_rect.width`` 或扫描中保住布局的最窄宽度）作为
+    第一档硬门槛，并结合扫描候选里的布局签名变化点与内容饱和宽度生成升序档位。
+
+    Args:
+        win: 探测时的窗口只读快照。
+        result: ``TierProber.run`` 返回的完整探测结果。
+        app_id: 可选覆盖应用标识；未提供时自动按进程名（浏览器附站点 ID）生成。
+        height_rule: 可选覆盖高度规则；未提供时若存在 ``height`` 阶段则判为 ``FIXED``，
+            否则判为 ``ASPECT``。
+        now: 可选当前 Unix 时间戳（秒），单元测试可注入。
+
+    Returns:
+        来源为 ``EnvelopeSource.MEASURED`` 的不可变 ``SizeEnvelope``。
+    """
+    from wm.sites import site_title_rule
+
+    if app_id is None:
+        proc = win.process_name.strip().lower()
+        if not proc:
+            resolved_app_id = f"hwnd:{win.hwnd}"
+        else:
+            site_id = site_title_rule(proc, win.title)
+            resolved_app_id = f"{proc}:{site_id}" if site_id else proc
+    else:
+        resolved_app_id = app_id
+
+    dpi = win.monitor.dpi
+    work_h = win.monitor.work_area.height
+    sys_min_w, sys_min_h = win.min_size if win.min_size is not None else (0, 0)
+
+    if height_rule is None:
+        has_fixed_height = any(c.phase == "height" for c in result.candidates)
+        resolved_rule = HeightRule.FIXED if has_fixed_height else HeightRule.ASPECT
+    else:
+        resolved_rule = height_rule
+
+    ok_cands = [
+        c
+        for c in result.candidates
+        if c.phase in ("start", "scan", "bisect", "verify")
+        and (c.phase == "start" or c.breakdown.get("same_layout") == 1.0)
+    ]
+
+    if result.best_rect is not None and result.best_rect.width > 0:
+        base_w = result.best_rect.width
+    elif ok_cands:
+        base_w = min(c.actual.width for c in ok_cands)
+    else:
+        base_w = max(1, win.rect.width)
+    base_w = max(base_w, sys_min_w)
+
+    # 提取起始布局的栏数用于第一档标签
+    base_label = "min"
+    for cand in ok_cands:
+        panes_val = cand.breakdown.get("panes")
+        if panes_val is not None and int(panes_val) >= 2:
+            base_label = f"{int(panes_val)}栏"
+            break
+
+    # 计算饱和宽度：优先用扫描记录里的 content_width 曲线，无该字段时取已验证的最宽宽度
+    cw_by_width: dict[int, int] = {}
+    for cand in ok_cands:
+        w = cand.actual.width
+        if w < base_w:
+            continue
+        cw = cand.breakdown.get("content_width")
+        if cw is not None:
+            cw_int = int(cw)
+            if w not in cw_by_width or cw_int > cw_by_width[w]:
+                cw_by_width[w] = cw_int
+
+    if len(cw_by_width) >= 2:
+        sat_w = max(base_w, _saturation_width_from_points(sorted(cw_by_width.items())))
+    elif ok_cands:
+        sat_w = max(base_w, max(c.actual.width for c in ok_cands))
+    else:
+        sat_w = base_w
+
+    # 收集 base_w 与 sat_w 之间的布局签名变化点（例如列数或栏数上升的宽度）
+    tier_specs: list[tuple[int, str]] = [(base_w, base_label)]
+    seen_widths: set[int] = {base_w}
+    last_sig_key: tuple[int, int] | None = None
+    for cand in sorted(ok_cands, key=lambda c: c.actual.width):
+        w = cand.actual.width
+        if w <= base_w or w >= sat_w or w in seen_widths:
+            continue
+        panes_raw = cand.breakdown.get("panes")
+        cols_raw = cand.breakdown.get("columns")
+        if panes_raw is None and cols_raw is None:
+            continue
+        sig_key = (int(panes_raw or 0), int(cols_raw or 0))
+        if last_sig_key is not None and sig_key != last_sig_key:
+            label = f"{sig_key[0]}栏" if sig_key[0] >= 2 else f"{sig_key[1]}列"
+            tier_specs.append((w, label))
+            seen_widths.add(w)
+        last_sig_key = sig_key
+
+    if sat_w > base_w and sat_w not in seen_widths:
+        tier_specs.append((sat_w, "saturation"))
+
+    floor_h = max(scale_px(480, dpi), sys_min_h)
+    if work_h > 0:
+        floor_h = min(floor_h, work_h)
+
+    tiers: list[SizeTier] = []
+    total = len(tier_specs)
+    for idx, (width, label) in enumerate(tier_specs):
+        quality = 1.0 if total == 1 else round(0.8 + 0.2 * (idx / (total - 1)), 4)
+        if resolved_rule is HeightRule.FIXED:
+            fixed_h = result.best_rect.height if result.best_rect is not None else win.rect.height
+            fixed_h = max(1, fixed_h, sys_min_h)
+            min_h, max_h = fixed_h, fixed_h
+        else:
+            min_h = floor_h
+            max_h = max(min_h, work_h) if work_h > 0 else max(min_h, aspect_height(width, dpi, 0))
+        tiers.append(
+            SizeTier(
+                width=width,
+                min_height=min_h,
+                max_height=max_h,
+                label=label,
+                quality=quality,
+            )
+        )
+
+    if resolved_rule is HeightRule.FIXED:
+        aspect_ratio = round(tiers[0].width / max(1, tiers[0].min_height), 4)
+    else:
+        aspect_ratio = round(harmonious_ratio(tiers[0].width / (max(dpi, 1) / 96.0)), 4)
+
+    return SizeEnvelope(
+        app_id=resolved_app_id,
+        tiers=tuple(tiers),
+        height_rule=resolved_rule,
+        source=EnvelopeSource.MEASURED,
+        min_size=(max(sys_min_w, tiers[0].width), max(sys_min_h, tiers[0].min_height)),
+        saturation_width=tiers[-1].width,
+        aspect_ratio=aspect_ratio,
+        dpi=dpi,
+        updated_at=time.time() if now is None else now,
+    )
 
 
 def _make_key(win: WindowInfo) -> Any:
