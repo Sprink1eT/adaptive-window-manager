@@ -12,7 +12,9 @@ from wm.tier_probe import (
     TierConfig,
     TierProber,
     _saturation_width,
+    aspect_height,
     browser_target,
+    harmonious_ratio,
     ladder_below,
     scale_px,
     terminal_width,
@@ -167,7 +169,7 @@ def test_three_pane_app_keeps_three_panes() -> None:
     assert 1300 + 16 <= result.best_rect.width <= 1300 + 8 + 16
     assert panes_by_width(result.best_rect.width) == 3
     # 高度取工作区全高（Claude 是滚动型）
-    assert result.best_rect.height == WORK.height
+    assert result.best_rect.height == aspect_height(result.best_rect.width, 96, WORK.height)
 
 
 def test_two_pane_start_keeps_two_panes() -> None:
@@ -274,7 +276,7 @@ def test_terminal_uses_120_columns_and_full_height() -> None:
     backend = FakeTierBackend()
     win = make_win(process="WindowsTerminal.exe", cls="CASCADIA_HOSTING_WINDOW_CLASS")
     result = make_prober(backend).run(win, threading.Event())
-    assert result.best_rect == Rect(200, 0, 1240, WORK.height)
+    assert result.best_rect == Rect(200, 100, 1240, 850)  # 3:2 是 824，不够 40 行，加到 850
     assert len(backend.sets) == 1
 
 
@@ -306,7 +308,7 @@ def test_browser_unknown_site_defaults_to_1280_viewport() -> None:
     result = make_prober(backend).run(win, threading.Event())
     assert result.best_rect is not None
     assert result.best_rect.width == 1280 + 2
-    assert result.best_rect.height == WORK.height
+    assert result.best_rect.height == 928  # 1282/1.49 ≈ 860，接近工作区 2/3（928）就吸附过去
 
 
 def test_browser_target_falls_back_to_compact_on_small_screen() -> None:
@@ -444,3 +446,29 @@ def test_fixed_left_panes_stop_regrabbing() -> None:
     assert waits.count(250) == 1
     # 聊天区至少 560：277 + 560 + 16 附近
     assert 277 + 560 <= result.best_rect.width <= 277 + 560 + 8 + 16
+
+
+def test_harmonious_ratio_and_aspect_height() -> None:
+    """调研报告给的算例：微信 768→1088、Antigravity 788→1112、GitHub 1290→928。"""
+    assert harmonious_ratio(700) == 0.707
+    assert harmonious_ratio(2000) == 1.6
+    assert 0.707 < harmonious_ratio(1100) < 1.6
+    assert aspect_height(768, 96, 1392) == 1088
+    assert aspect_height(788, 96, 1392) == 1112
+    assert aspect_height(1290, 96, 1392) == 928
+    assert aspect_height(1440, 96, 1392) == 928  # 900 离工作区 2/3（928）不到 3%，吸附
+    assert aspect_height(1440, 96, 1440) == 904  # 16:10 → 900，按 8 取整
+    assert aspect_height(500, 96, 600) == 600  # 不超过工作区
+    assert aspect_height(1600, 96, 1392, ratio=2.0) == 800
+
+
+def test_height_style_full_keeps_whole_column() -> None:
+    backend = FakeTierBackend()
+    result = make_prober(backend, height_style="full").run(make_win(), threading.Event())
+    assert result.best_rect is not None
+    assert result.best_rect.height == WORK.height
+
+
+def test_height_style_validation() -> None:
+    with pytest.raises(ValueError):
+        TierConfig(height_style="tall")

@@ -104,6 +104,11 @@ class TierConfig:
         min_width_px: 任何窗口的最小宽度。
         min_height_px: 任何窗口的最小高度（Material 规范里高度 < 480 就算“紧凑”）。
         terminal_cols: 终端要放下的列数（Claude Code / Codex 至少 120 列）。
+        terminal_rows: 终端至少放下的行数。
+        height_style: 滚动型内容的高度风格。``"aspect"``（默认）= 按协调长宽比；
+            ``"full"`` = 整列全高；``"ratio"`` = 固定比例 ``custom_ratio``（宽 ÷ 高）。
+            用户 2026-12-05 决定：不要拉满屏幕，按调好的宽度配一个协调的比例。
+        custom_ratio: ``height_style == "ratio"`` 时使用的宽高比。
         max_steps: 最多尝试多少个尺寸。
         max_duration_s: 最长耗时。比旧探测器（5 s）长：扫断点要试十几个宽度，但只在第一次
             探测时做，之后直接用缓存。
@@ -122,6 +127,9 @@ class TierConfig:
     min_width_px: int = 480
     min_height_px: int = 480
     terminal_cols: int = 120
+    terminal_rows: int = 40
+    height_style: str = "aspect"
+    custom_ratio: float = 1.6
     max_steps: int = 30
     max_duration_s: float = 20.0
     stable_max_ms: int = 400
@@ -139,6 +147,10 @@ class TierConfig:
             raise ValueError(f"max_steps 必须 >= 1，收到 {self.max_steps}")
         if self.max_duration_s <= 0:
             raise ValueError(f"max_duration_s 必须 > 0，收到 {self.max_duration_s}")
+        if self.height_style not in ("aspect", "full", "ratio"):
+            raise ValueError(
+                f"height_style 只能是 aspect / full / ratio，收到 {self.height_style!r}"
+            )
         if any(a <= b for a, b in zip(self.ladder_px, self.ladder_px[1:], strict=False)):
             raise ValueError("ladder_px 必须从宽到窄严格递减")
 
@@ -187,6 +199,9 @@ def browser_target(
     dpi: int,
     work: Rect,
     min_height: int,
+    *,
+    full_height: bool = False,
+    ratio: float | None = None,
 ) -> tuple[int, int, int]:
     """按站点规则算浏览器窗口的目标尺寸 ``(宽, 高, 采用的视口宽@96dpi)``。
 
@@ -203,9 +218,66 @@ def browser_target(
         vw = rule.compact_width
     width = min(scale_px(vw, dpi) + extra_w, work_w)
     vh = rule.viewport_height(round((width - extra_w) / scale), round(work_h / scale))
-    height = work_h if vh is None else scale_px(vh, dpi) + extra_h
+    if vh is not None:
+        height = scale_px(vh, dpi) + extra_h  # 视频页：高度和播放器绑定
+    elif full_height:
+        height = work_h
+    else:
+        height = aspect_height(width, dpi, work_h, ratio=ratio)
     height = max(min(height, work_h), min(min_height, work_h))
     return width, height, vw
+
+
+def _round8(value: float) -> int:
+    """四舍五入到 8 的倍数（微软建议尺寸取 4 的倍数；Python 的 round 是“银行家舍入”，不用它）。"""
+    return int(value / 8 + 0.5) * 8
+
+
+def harmonious_ratio(width_96: float) -> float:
+    """“协调长宽比” r = 宽 ÷ 高，随宽度平滑变化（宽度是 96 DPI 下的像素）。
+
+    来自调研报告“按协调长宽比定高度”一节：
+    - 窄窗口（≤ 800）用竖向 1:√2（A4 纸，r ≈ 0.707），像一页文档；
+    - 宽窗口（≥ 1440）用 16:10（r = 1.6），VS Code 打开工作区的默认尺寸就是 1440×900；
+    - 中间线性过渡，避免高度在某个宽度上突然跳变。
+    黄金比 1.618 和 16:10 只差 1%，不单列；黄金比本身的偏好实证也很弱。
+    """
+    if width_96 <= 800:
+        return 0.707
+    if width_96 >= 1440:
+        return 1.6
+    return 0.707 + (width_96 - 800) / 640 * (1.6 - 0.707)
+
+
+def aspect_height(width: int, dpi: int, work_height: int, *, ratio: float | None = None) -> int:
+    """按协调长宽比算窗口高度（物理像素），按 8 取整，限制在 [600, 工作区高]。
+
+    结果和工作区高度的 2/3 或 1/2 相差不到 3% 时吸附过去：以后多窗口上下拼排
+    （能力 B）时正好对齐。``ratio`` 给定时用固定比例（用户自定义风格）。
+    """
+    scale = max(dpi, 1) / 96.0
+    r = ratio if ratio is not None and ratio > 0 else harmonious_ratio(width / scale)
+    height = _round8(width / r)
+    if work_height > 0:
+        for frac in (2 / 3, 1 / 2):
+            target = round(work_height * frac)
+            if abs(height - target) <= 0.03 * target:
+                height = target
+                break
+    low = scale_px(600, dpi)
+    if work_height > 0:
+        return max(min(low, work_height), min(height, work_height))
+    return max(low, height)
+
+
+def terminal_height(width: int, dpi: int, work_height: int, rows: int) -> int:
+    """终端高度：3:2（VS Code 空窗口默认 1200×800 的比例），但至少放下 ``rows`` 行。
+
+    行高按 12 号字约 19.5 px（96 DPI）估算，另加标签栏 + 标题栏约 70 px。
+    """
+    need = scale_px(rows * 19.5 + 70, dpi)
+    height = max(_round8(width / 1.5), need)
+    return min(height, work_height) if work_height > 0 else height
 
 
 # ---------------------------------------------------------------------------
@@ -306,6 +378,7 @@ class _State:
     s0: Any = None  # 第一步记下的起始布局签名：“要保住的布局”
     ok_widths: set[int] = field(default_factory=set)  # 亲自验证过“布局没变”的宽度
     prev: tuple[int, Any] | None = None  # 上一步的 (实际宽度, 签名)，用来发现“旧画面”
+    scroll: bool = False  # 内容会滚动：宽度定好后按长宽比（或整列）定高度
     fixed_seps: bool = False  # 已确认分隔线本来就不随宽度移动，不再做“旧画面”复截
     ref_w: int = 0  # 起始签名所在的宽度（复核都失败时退回这里）
     notes: dict[str, float] = field(default_factory=dict)
@@ -382,6 +455,8 @@ class TierProber:
                     target = self._plan_browser(state, win)
                 else:
                     target = self._plan_app(state, result, cancel)
+                    if state.scroll:
+                        target = (target[0], self._scroll_height(win, target[0]))
             except _Stop as stop:
                 if stop.args and stop.args[0] == "cancel":
                     result.status = "cancelled"
@@ -443,11 +518,17 @@ class TierProber:
         return min(min_w, max_w), max_w, min(min_h, max_h), max_h
 
     def _plan_terminal(self, win: WindowInfo) -> tuple[int, int]:
-        """终端：宽度 = 放下 120 列，高度 = 工作区全高（滚动型内容，越高看到的历史越多）。"""
-        min_w, max_w, _min_h, max_h = self._bounds(win)
-        width = max(min_w, min(terminal_width(win.monitor.dpi, self._config.terminal_cols), max_w))
-        logger.info("终端窗口：按 %d 列定宽 %d px，高度取整列", self._config.terminal_cols, width)
-        return width, max_h
+        """终端：宽度 = 放下 120 列；高度按 3:2 且至少 40 行（或整列，见 height_style）。"""
+        cfg = self._config
+        min_w, max_w, min_h, max_h = self._bounds(win)
+        width = max(min_w, min(terminal_width(win.monitor.dpi, cfg.terminal_cols), max_w))
+        if cfg.height_style == "full":
+            height = max_h
+        else:
+            height = terminal_height(width, win.monitor.dpi, max_h, cfg.terminal_rows)
+        height = max(min_h, height)
+        logger.info("终端窗口：按 %d 列定宽 %d px，高 %d px", cfg.terminal_cols, width, height)
+        return width, height
 
     def _plan_browser(self, state: _State, win: WindowInfo) -> tuple[int, int]:
         """浏览器：按站点规则表直接给出尺寸，不逐步试探（网页断点已在调研里实测）。"""
@@ -463,7 +544,13 @@ class TierProber:
         viewport = self._backend.viewport_rect(win.hwnd)
         extra = chrome_size(win.rect, viewport, win.monitor.dpi)
         width, height, vw = browser_target(
-            rule, extra, win.monitor.dpi, win.monitor.work_area, min_h
+            rule,
+            extra,
+            win.monitor.dpi,
+            win.monitor.work_area,
+            min_h,
+            full_height=self._config.height_style == "full",
+            ratio=self._config.custom_ratio if self._config.height_style == "ratio" else None,
         )
         state.notes.update({"viewport_width_96": float(vw), "chrome_w": float(extra[0])})
         logger.info(
@@ -500,6 +587,7 @@ class TierProber:
         # 第 1 步：起始宽度 + 全高，记录“要保住的布局” S0；顺便读一次 UIA 判断内容类型
         first = self._measure(state, result, "start", start_w, height, cancel, read_uia=True)
         scroll = self._is_scroll(win, first.signals)
+        state.scroll = scroll
         if not scroll:
             height = self._fixed_height(state, result, first.actual.width, min_h, max_h, cancel)
             # 布局签名和高度有关：在选定的高度上重新取起始签名，后面扫宽也在这个高度上
@@ -562,6 +650,15 @@ class TierProber:
             width = min(start_w, max(last_ok, scale_px(cfg.app_min_width_px, dpi)))
             logger.info("布局在 %d px 以上都没变化（单栏应用），取 %d px", last_ok, width)
         return width, height
+
+    def _scroll_height(self, win: WindowInfo, width: int) -> int:
+        """滚动型内容的高度：默认按协调长宽比；风格设为 full 时整列全高。"""
+        cfg = self._config
+        _min_w, _max_w, min_h, max_h = self._bounds(win)
+        if cfg.height_style == "full":
+            return max_h
+        ratio = cfg.custom_ratio if cfg.height_style == "ratio" else None
+        return max(min_h, aspect_height(width, win.monitor.dpi, max_h, ratio=ratio))
 
     def _is_scroll(self, win: WindowInfo, signals: UiaSignals | None) -> bool:
         """内容会不会滚动：已知的 IDE / 聊天 / AI 应用，或 UIA 读到了纵向滚动信息。"""
