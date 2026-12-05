@@ -256,7 +256,8 @@ class FakeBackend:
     def read_uia(self, hwnd: int, timeout_s: float) -> UiaSignals:
         assert self.rect is not None
         w, h = self.rect.width, self.rect.height
-        content_h = self.content_h * 1800 / max(w, 1)  # 越窄内容越高（重排）
+        # 内容总长度在“装得下”时不变；比阈值还窄时网页重排，内容变长
+        content_h = self.content_h * (1.0 if w >= self.threshold else 1.3)
         return UiaSignals(
             has_h_scrollbar=w < self.threshold,
             h_view_pct=100.0 if w >= self.threshold else 100.0 * w / self.threshold,
@@ -502,3 +503,72 @@ def test_cancel_after_last_step_restores() -> None:
     )
     assert result.status == "cancelled"
     assert backend.restored == 1
+
+
+class ImageBackend(FakeBackend):
+    """返回截图、UIA 不报告纵向溢出（模拟 Claude 桌面版 / Antigravity / 微信）。"""
+
+    def __init__(self, content_cols: float, **kw: Any) -> None:
+        super().__init__(**kw)
+        self.content_cols = content_cols
+
+    def grab(self, hwnd: int, max_ms: int, min_wait_ms: int) -> Any:
+        return "img"
+
+    def read_uia(self, hwnd: int, timeout_s: float) -> UiaSignals | None:
+        return None
+
+
+def _image_score(inp: ScoreInput) -> tuple[float, dict[str, float]]:
+    # 面积越小分越高（模拟评分的倾向），并报告有内容的列占比
+    return -inp.rect.width * inp.rect.height / 1e6, {"h_content_frac": _COLS[0]}
+
+
+_COLS = [1.0]
+
+
+@pytest.mark.parametrize("cols, expect_min", [(1.0, 1800 - 16), (0.5, 900)])
+def test_no_overflow_signal_only_removes_blank_columns(cols: float, expect_min: int) -> None:
+    """三栏布局占满宽度（cols=1）→ 宽度几乎不缩；一半空白 → 最多缩到约一半 + 余量。"""
+    _COLS[0] = cols
+    backend = ImageBackend(cols, threshold=0)
+    result = Prober(backend=backend, score_fn=_image_score).run(make_win(), threading.Event())
+    assert result.profile is not None
+    assert result.profile.width >= expect_min
+    assert result.profile.width <= round(1800 * cols) + 24 + 16
+    # 比下限窄的宽度不会真的去试
+    floor = min(1800, round(1800 * cols) + 24)
+    assert all(c.actual.width >= floor - 16 for c in result.candidates)
+
+
+def test_no_image_no_overflow_keeps_width() -> None:
+    backend = FakeBackend(threshold=0, content_h=10)  # v_view 恒为 100：没有溢出信号
+    result = Prober(backend=backend).run(make_win(), threading.Event())
+    assert result.profile is not None
+    assert result.profile.width == DEFAULT_RECT.width
+
+
+def test_reflow_stops_width_for_overflowing_content() -> None:
+    """有溢出信号：比阈值窄时内容变长 30% → 重排否决，收敛到阈值附近。"""
+    backend = FakeBackend(threshold=1200)
+    result = Prober(backend=backend).run(make_win(), threading.Event())
+    assert result.profile is not None
+    assert 1200 <= result.profile.width < 1216
+
+
+def test_first_step_reads_uia_twice_when_no_overflow() -> None:
+    calls: list[int] = []
+
+    class Cold(FakeBackend):
+        def read_uia(self, hwnd: int, timeout_s: float) -> UiaSignals:
+            calls.append(1)
+            sig = super().read_uia(hwnd, timeout_s)
+            if len(calls) == 1:
+                sig.v_view_pct = 100.0  # 第一次读取树还没唤醒
+            return sig
+
+    result = Prober(backend=Cold(threshold=1200), config=ProbeConfig(max_steps=1)).run(
+        make_win(), threading.Event()
+    )
+    assert len(calls) == 2
+    assert result.candidates[0].breakdown["v_view_pct"] < 100
