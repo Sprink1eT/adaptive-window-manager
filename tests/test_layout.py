@@ -436,4 +436,12 @@ def test_status_bar_row_does_not_merge_columns() -> None:
 def test_keeps_layout_can_ignore_column_jitter() -> None:
     ref = _sig(1600, (61, 277), cols=6)
     assert not keeps_layout(ref, _sig(1000, (61, 277), cols=5))
-    assert keeps_layout(ref, _sig(1000, (61, 277), cols=5), use_columns=False)
+    assert keeps_layout(ref, _sig(1000, (61, 277), cols=5), column_tolerance=1)
+    assert keeps_layout(ref, _sig(1000, (61, 277), cols=7), column_tolerance=1)
+
+
+def test_keeps_layout_column_tolerance_still_catches_big_drop() -> None:
+    """有分隔线时容忍列数 ±1 抖动，但少两列以上仍算掉档（审核 S3）。"""
+    ref = _sig(1600, (61, 277), cols=6)
+    assert not keeps_layout(ref, _sig(1000, (61, 277), cols=4), column_tolerance=1)
+    assert not keeps_layout(ref, _sig(1000, (61, 277), cols=1), column_tolerance=1)

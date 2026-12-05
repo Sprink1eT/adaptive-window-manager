@@ -443,7 +443,7 @@ def test_fixed_left_panes_stop_regrabbing() -> None:
     prober = TierProber(backend=backend, config=TierConfig(), analyze=analyze)
     result = prober.run(make_win(process="weixin.exe", cls="Qt51514QWindowIcon"), threading.Event())
     assert result.best_rect is not None
-    assert waits.count(250) == 1
+    assert waits.count(250) == 3  # 微信算慢应用：连续三步复截都不动才认定（审核 S4）
     # 聊天区至少 560：277 + 560 + 16 附近
     assert 277 + 560 <= result.best_rect.width <= 277 + 560 + 8 + 16
 
@@ -499,3 +499,49 @@ def test_column_jitter_and_height_change_do_not_fake_a_breakpoint() -> None:
     assert result.best_rect.height < WORK.height  # 最后按长宽比定高
     verify = [c for c in result.candidates if c.phase == "verify"]
     assert len(verify) == 1 and verify[0].actual.height == WORK.height
+
+
+def test_stale_detection_needs_consecutive_evidence() -> None:
+    """普通应用连续两步复截都不动才关掉复截（审核 S4）。"""
+    from wm.layout import LayoutSignature
+
+    waits: list[int] = []
+
+    class Slow(FakeTierBackend):
+        def grab(self, hwnd: int, max_ms: int, min_wait_ms: int) -> Any:
+            waits.append(min_wait_ms)
+            return super().grab(hwnd, max_ms, min_wait_ms)
+
+    def analyze(image: Any, dpi: int) -> LayoutSignature:
+        return LayoutSignature(image, (61, 277), 3, 0, image)
+
+    backend = Slow()
+    prober = TierProber(backend=backend, config=TierConfig(), analyze=analyze)
+    prober.run(make_win(process="someapp.exe", cls="X"), threading.Event())
+    assert waits.count(250) == 2
+
+
+def test_fallback_width_gets_its_own_height() -> None:
+    """复核掉档退到更宽的宽度后，高度按新宽度重新算（审核 S2）。"""
+    verifying = threading.Event()
+
+    class BadWhenVerifying(FakeTierBackend):
+        def grab(self, hwnd: int, max_ms: int, min_wait_ms: int) -> Any:
+            assert self.rect is not None
+            if verifying.is_set() and self.rect.width < 1700:
+                return 1000
+            return self.rect.width
+
+    backend = BadWhenVerifying()
+    prober = make_prober(backend)
+    original = prober._apply_final
+
+    def flag_then_apply(*args: Any, **kw: Any) -> Any:
+        verifying.set()
+        return original(*args, **kw)
+
+    prober._apply_final = flag_then_apply  # type: ignore[method-assign]
+    result = prober.run(make_win(), threading.Event())
+    assert result.best_rect is not None
+    assert result.best_rect.width >= 1700
+    assert result.best_rect.height == aspect_height(result.best_rect.width, 96, WORK.height)

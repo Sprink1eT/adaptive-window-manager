@@ -217,7 +217,19 @@ def _match_url(url: str) -> SiteRule | None:
 
 # GitHub 仓库页标题常常不带 "GitHub"（实测："Sprink1eT/adaptive-window-manager: 简介"），
 # 但有固定格式："owner/repo: 简介"、"Issues · owner/repo"、"标题 · Pull Request #12 · owner/repo"
-_GITHUB_TITLE = re.compile(r"^[A-Za-z0-9][\w.-]*/[\w.-]+(: |$)|· [A-Za-z0-9][\w.-]*/[\w.-]+$")
+# 收紧（审核 S1）：只认 ASCII；owner 不能全是数字（排除 "12/05: 会议记录"）；
+# "owner/repo: 简介" 要求 repo 至少 3 个字符且含字母（排除 "TCP/IP: 入门"）；
+# "· owner/repo" 结尾的形式要求前面有 GitHub 固定的页面名（排除 "News · 24/7"）。
+_GH_OWNER = r"(?![0-9]+/)[A-Za-z0-9][A-Za-z0-9-]*"
+_GH_REPO = r"(?=[A-Za-z0-9._-]*[A-Za-z])[A-Za-z0-9._-]{3,}"
+_GH_PAGES = (
+    r"Issues|Issue #\d+|Pull requests|Pull Request #\d+|Actions|Commits|Releases"
+    r"|Discussions|Branches|Tags|Settings|Insights"
+)
+_GITHUB_TITLE = re.compile(
+    rf"^{_GH_OWNER}/{_GH_REPO}: |(?:^|· )(?:{_GH_PAGES})\b.*· {_GH_OWNER}/[A-Za-z0-9._-]+$",
+    re.ASCII,
+)
 
 
 def _match_title(title: str) -> SiteRule:

@@ -364,7 +364,7 @@ def keeps_layout(
     *,
     dpi: int = 96,
     min_pane_px: int = MIN_PANE_PX,
-    use_columns: bool = True,
+    column_tolerance: int = 0,
 ) -> bool:
     """``cur`` 是否保住了 ``ref`` 的布局：列数相同、窗格没少，而且每个窗格都没被挤扁。
 
@@ -372,8 +372,10 @@ def keeps_layout(
     但中间的对话栏只剩 117 px，根本没法用。所以除了数窗格，还要求每个窗格的宽度
     不低于 ``min(它在起始布局里的宽度, min_pane_px)``。
 
-    ``use_columns=False`` 时不比内容列数：多窗格应用里“列数”随正文内容抖动（实测微信
-    聊天记录 5/6 列、Antigravity 代码 7/8 列来回跳），有分隔线时靠窗格判断更可靠。
+    ``column_tolerance`` 是允许内容列数**减少**的数量（增加不算掉档）。默认 0 要求列数
+    完全相同。多窗格应用里“列数”随正文内容抖动（实测微信聊天记录 5/6 列、Antigravity
+    代码 7/8 列来回跳），有分隔线时传 1：少一列算抖动，少两列以上仍算布局变了
+    （比如没有分隔线、只靠背景色分开的窗格消失，或网格从 4 列变 2 列）。
 
     为什么不直接用 ``same_layout`` 比数量（2026-12-05 在 Claude 桌面版上实测）：宽度在
     1100–1160 px 之间来回试时，分隔线数在 3 和 4 之间跳——某一宽度下正文里恰好有一条
@@ -385,7 +387,10 @@ def keeps_layout(
     - 贴右：右侧面板宽度固定，分隔线到右边缘的距离不变；
     - 按比例：两栏按比例分配（如 50/50），分隔线的相对位置不变。
     """
-    if use_columns and ref.columns != cur.columns:
+    if column_tolerance <= 0:
+        if ref.columns != cur.columns:
+            return False
+    elif ref.columns - cur.columns > column_tolerance:
         return False
     tol = max(2, round(_SEPARATOR_MATCH_PX * max(dpi, 1) / 96))
     if len(cur.separators) == len(ref.separators):

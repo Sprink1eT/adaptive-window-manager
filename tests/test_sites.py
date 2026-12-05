@@ -212,6 +212,25 @@ def test_github_titles_without_brand(title: str) -> None:
     assert match_site(None, title).site_id == "github"
 
 
+@pytest.mark.parametrize(
+    "title",
+    [
+        "12/05: meeting notes",
+        "TCP/IP: basics",
+        "AI/大模型: 入门",
+        "I/O",
+        "km/h",
+        "and/or",
+        "Photos · 2026/12",
+        "News · 24/7",
+        "a/b testing: guide",
+    ],
+)
+def test_ordinary_titles_are_not_github(title: str) -> None:
+    """带斜杠的普通标题不能被当成 GitHub（审核 S1）。"""
+    assert match_site(None, title).site_id != "github"
+
+
 def test_bilibili_search_title_is_grid() -> None:
     assert (
         match_site(

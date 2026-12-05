@@ -343,7 +343,7 @@ def _default_same(ref: Any, cur: Any, dpi: int) -> bool:
 
     # 有窗格分隔线的应用只看窗格（列数会随聊天记录、代码内容抖动）；
     # 没有分隔线的单窗格页面（卡片网格）才靠列数判断
-    return keeps_layout(ref, cur, dpi=dpi, use_columns=not ref.separators)
+    return keeps_layout(ref, cur, dpi=dpi, column_tolerance=1 if ref.separators else 0)
 
 
 def _describe(sig: Any) -> dict[str, float]:
@@ -383,6 +383,7 @@ class _State:
     scroll: bool = False  # 内容会滚动：宽度定好后按长宽比（或整列）定高度
     scan_height: int = 0  # 扫宽时用的高度（复核也在这个高度上做）
     fixed_seps: bool = False  # 已确认分隔线本来就不随宽度移动，不再做“旧画面”复截
+    stale_streak: int = 0  # 连续几步“复截后仍像旧画面”
     ref_w: int = 0  # 起始签名所在的宽度（复核都失败时退回这里）
     notes: dict[str, float] = field(default_factory=dict)
 
@@ -783,9 +784,16 @@ class TierProber:
                 logger.exception("复截的布局签名失败（按无截图处理）")
                 sig = None
             if _looks_stale(state.prev, sig, actual.width, scale_px(self._config.tolerance_px, 96)):
-                # 多等了一会儿分隔线还是不动：这个应用的窗格本来就固定贴左（实测微信：图标栏
-                # 61 px + 会话列表 216 px），不是旧画面。之后不再复截，省下每步 250 ms
-                state.fixed_seps = True
+                # 多等了一会儿分隔线还是不动：可能这个应用的窗格本来就固定贴左（实测微信：
+                # 图标栏 61 px + 会话列表 216 px），不是旧画面。连续两步都这样才认定（慢应用
+                # 要三步：它重绘可能真的比 250 ms 慢，太早关掉检测会把旧画面当成“布局没变”，
+                # 放过太窄的宽度，审核 S4）。认定后不再复截，省下每步 250 ms。
+                state.stale_streak += 1
+                slow = state.win.process_name.strip().lower() in self._config.slow_processes
+                if state.stale_streak >= (3 if slow else 2):
+                    state.fixed_seps = True
+            else:
+                state.stale_streak = 0
         state.prev = (actual.width, sig)
 
         if state.s0 is None and phase == "start":
@@ -861,6 +869,9 @@ class TierProber:
                 back = state.ref_w or win.rect.width
                 logger.warning("已验证的宽度也对不上，退回起始宽度 %d px", back)
                 m = self._measure(state, result, "verify", back, scan_h, cancel, check_budget=False)
+        if state.scroll and m.actual.width != width:
+            # 退到了更宽的宽度：高度按新宽度重新算，才符合 r(W)（审核 S2）
+            height = self._scroll_height(win, m.actual.width)
         if m.actual.height == height:
             return m.actual
         if cancel.is_set():
