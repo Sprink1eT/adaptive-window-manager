@@ -1,0 +1,99 @@
+"""单实例“激活”通道：第二次启动时唤醒已运行的实例。
+
+为什么用 QLocalServer：它在 Windows 上就是命名管道，同用户内无需端口、
+无需防火墙授权，且与 Qt 事件循环天然集成（信号槽，不用额外线程）。
+"""
+
+from __future__ import annotations
+
+import getpass
+import logging
+import re
+from typing import Final
+
+from PySide6.QtCore import QObject, Signal
+from PySide6.QtNetwork import QLocalServer, QLocalSocket
+
+logger = logging.getLogger(__name__)
+
+_MESSAGE_SHOW: Final[bytes] = b"show"
+
+
+def _server_name() -> str:
+    """服务名带用户名：同一台机器多用户（如快速切换用户）同时运行时互不冲突。"""
+    try:
+        user = getpass.getuser()
+    except (OSError, KeyError):
+        user = "unknown"
+    safe = re.sub(r"[^A-Za-z0-9_.-]", "_", user)
+    return f"AdaptiveWM-activate-{safe}"
+
+
+SERVER_NAME: Final[str] = _server_name()
+
+
+class InstanceServer(QObject):
+    """已运行实例一侧：监听激活请求，收到 "show" 就发出 ``activated``。"""
+
+    activated = Signal()
+
+    def __init__(self, parent: QObject | None = None, name: str = SERVER_NAME) -> None:
+        super().__init__(parent)
+        self._name = name
+        self._server = QLocalServer(self)
+        self._server.newConnection.connect(self._on_new_connection)
+        # 保存仍在读取中的 socket，避免被垃圾回收
+        self._sockets: list[QLocalSocket] = []
+
+    def listen(self) -> bool:
+        """开始监听；先 removeServer 清掉上次崩溃遗留的同名文件（Unix 下会残留）。"""
+        QLocalServer.removeServer(self._name)
+        ok = self._server.listen(self._name)
+        if not ok:
+            logger.warning("单实例激活通道监听失败：%s", self._server.errorString())
+        return ok
+
+    def close(self) -> None:
+        """停止监听并断开所有连接。"""
+        self._server.close()
+        for sock in list(self._sockets):
+            sock.disconnectFromServer()
+        self._sockets.clear()
+
+    def _on_new_connection(self) -> None:
+        while (sock := self._server.nextPendingConnection()) is not None:
+            self._sockets.append(sock)
+            sock.readyRead.connect(lambda s=sock: self._on_ready_read(s))
+            sock.disconnected.connect(lambda s=sock: self._drop(s))
+            # 客户端可能在连接建立前就已写入，主动读一次避免漏消息
+            if sock.bytesAvailable() > 0:
+                self._on_ready_read(sock)
+
+    def _on_ready_read(self, sock: QLocalSocket) -> None:
+        while sock.canReadLine():
+            line = bytes(sock.readLine().data()).strip()
+            if line == _MESSAGE_SHOW:
+                self.activated.emit()
+
+    def _drop(self, sock: QLocalSocket) -> None:
+        if sock in self._sockets:
+            self._sockets.remove(sock)
+        sock.deleteLater()
+
+
+def notify_running_instance(timeout_ms: int = 500, name: str = SERVER_NAME) -> bool:
+    """新进程一侧：连接已运行实例并发送 "show"；成功返回 True。
+
+    为什么用阻塞等待：此时新进程马上要退出，没有事件循环可用，
+    且超时很短（默认 500 ms），不会造成可感知的卡顿。
+    """
+    sock = QLocalSocket()
+    sock.connectToServer(name)
+    if not sock.waitForConnected(timeout_ms):
+        return False
+    sock.write(_MESSAGE_SHOW + b"\n")
+    ok = sock.waitForBytesWritten(timeout_ms)
+    sock.disconnectFromServer()
+    if sock.state() != QLocalSocket.LocalSocketState.UnconnectedState:
+        sock.waitForDisconnected(timeout_ms)
+    return ok

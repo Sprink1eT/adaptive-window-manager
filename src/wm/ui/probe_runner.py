@@ -25,6 +25,7 @@ from typing import Protocol
 from PySide6.QtCore import QObject, Qt, Signal, Slot
 
 from wm.prober import ProbeResult, ProgressCallback
+from wm.settings import Settings
 from wm.types import Rect, WindowInfo
 
 logger = logging.getLogger(__name__)
@@ -58,6 +59,19 @@ def default_prober_factory(on_progress: ProgressCallback) -> ProberLike:
     from wm.tier_probe import TierProber
 
     return TierProber(on_progress=on_progress)
+
+
+def make_prober_factory(get_settings: Callable[[], Settings]) -> ProberFactory:
+    """按“当前设置”创建探测器的工厂：每次探测都重新读设置，改了设置下次探测就生效。"""
+
+    def factory(on_progress: ProgressCallback) -> ProberLike:
+        from wm.tier_probe import TierConfig, TierProber
+
+        st = get_settings()
+        config = TierConfig(height_style=st.height_style, custom_ratio=st.custom_ratio)
+        return TierProber(config=config, on_progress=on_progress)
+
+    return factory
 
 
 _COINIT_APARTMENTTHREADED = 0x2

@@ -35,6 +35,7 @@ from typing import TYPE_CHECKING, Protocol
 from PySide6.QtCore import QTimer
 
 from wm.prober import ProbeResult
+from wm.status import ProbeRecord
 from wm.store import make_key
 from wm.types import Anchor, Profile, ProfileKey, ProfileSource, Rect, WindowInfo
 from wm.ui.geometry import fine_tune_rect
@@ -188,9 +189,11 @@ class ProbeFlow:
         shutdown_wait_s: float = DEFAULT_SHUTDOWN_WAIT_S,
         defer: Callable[[Callable[[], object]], Callable[[], None]] = defer_to_event_loop,
         clock: Callable[[], float] = time.monotonic,
+        on_record: Callable[[ProbeRecord], None] | None = None,
     ) -> None:
         """
         Args:
+            on_record: 每次探测结束后收到一条摘要（设置面板的“最近探测记录”）。
             store: 配置缓存。
             undo_stack: 应用共用的撤销栈（Ctrl+Alt+Z 用的同一个）。
             hotkeys: 热键管理器，用来临时注册 Esc / 方向键 / Enter。
@@ -216,6 +219,9 @@ class ProbeFlow:
         self._shutdown_wait_s = shutdown_wait_s
         self._defer = defer
         self._clock = clock
+        self._on_record = on_record
+        # 设置面板可改：探测时是否显示进度浮层
+        self.show_progress_overlay = True
 
         self._job: _Job | None = None
         self._pending: _Pending | None = None
@@ -233,6 +239,38 @@ class ProbeFlow:
         self._ui.fine_tune_requested.connect(self._on_fine_tune_requested)
         self._ui.save_requested.connect(self._on_fine_tune_save)
         self._ui.back_requested.connect(self._on_fine_tune_back)
+
+    def set_toast_timeout_ms(self, timeout_ms: int) -> None:
+        """修改结果卡片自动保留的倒计时（设置面板应用后立即生效）。"""
+        self._toast_timeout_ms = max(1000, int(timeout_ms))
+
+    def _record(
+        self,
+        win: WindowInfo,
+        status: str,
+        *,
+        original: Rect | None = None,
+        best: Rect | None = None,
+        elapsed_s: float = 0.0,
+        steps: int = 0,
+    ) -> None:
+        """把一次探测摘要交给 ``on_record``；回调出错不能影响探测流程。"""
+        if self._on_record is None:
+            return
+        try:
+            self._on_record(
+                ProbeRecord(
+                    timestamp=time.time(),
+                    app_name=self._friendly(win),
+                    status=status,
+                    original_size=(original.width, original.height) if original else None,
+                    best_size=(best.width, best.height) if best else None,
+                    elapsed_s=elapsed_s,
+                    steps=steps,
+                )
+            )
+        except Exception:
+            logger.exception("记录探测摘要失败（忽略）")
 
     # -- 状态查询 ----------------------------------------------------------
 
@@ -294,7 +332,8 @@ class ProbeFlow:
         # 先登记状态再启动：假执行器可能在 start() 里就同步回调 finished
         self._job = _Job(win=win, key=key, reprobe=reprobe)
         self._register_cancel_hotkey()
-        self._safe_ui(lambda: self._ui.show_progress(win.rect, 0))
+        if self.show_progress_overlay:
+            self._safe_ui(lambda: self._ui.show_progress(win.rect, 0))
         logger.info(
             "开始自动探测: %s (hwnd=0x%X, %s, 起始 %s, 重新探测=%s)",
             self._friendly(win),
@@ -332,7 +371,7 @@ class ProbeFlow:
 
     def _on_progress(self, step: int, max_steps: int, rect: Rect) -> None:
         del max_steps  # 预算多半提前用完（时长上限），显示总步数会误导用户
-        if self._job is None:
+        if self._job is None or not self.show_progress_overlay:
             return
         self._safe_ui(lambda: self._ui.show_progress(rect, step))
 
@@ -341,6 +380,14 @@ class ProbeFlow:
         if job is None or self._shut_down:
             return
         ok = result.status == "ok" and result.profile is not None and result.best_rect is not None
+        self._record(
+            win,
+            result.status if result.status != "ok" or ok else "failed",
+            original=result.original_rect,
+            best=result.best_rect,
+            elapsed_s=result.elapsed_s,
+            steps=len(result.candidates),
+        )
 
         if ok and job.cancel_requested:
             # 迟到的取消：用户已经按了 Esc（或暂停），但工作线程在看到取消信号之前就
@@ -392,6 +439,7 @@ class ProbeFlow:
         job = self._end_job()
         if job is None or self._shut_down:
             return
+        self._record(win, "failed")
         # Prober 抛异常时虽然也会在 finally 里尝试还原，但异常路径拿不到 ProbeResult，
         # 不知道那次还原是否成功；异常很少见，宁可再还原一次（可能闪一下）也要保证复原。
         self._restore_pre_probe(job.win, quiet=True)

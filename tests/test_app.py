@@ -529,8 +529,7 @@ def test_tray_signals_pause_fit_quit_and_hotkey_dispatch(
 
     # 部分快捷键注册失败时应通过气泡提示用户
     failed = controller.register_default_hotkeys()
-    assert len(failed) == 1
-    assert "Ctrl+Alt+Z" in failed[0]
+    assert failed == ["undo"]
     assert len(messages) == 1
     assert "Ctrl+Alt+Z" in messages[0][1]
 
@@ -743,6 +742,7 @@ def test_main_full_startup_sequence_and_finally_cleanup(
             self.fit_requested = _FakeSignal()
             self.pause_toggled = _FakeSignal()
             self.quit_requested = _FakeSignal()
+            self.settings_requested = _FakeSignal()
             order.append("tray_init")
 
         def show(self) -> None:
@@ -773,6 +773,29 @@ def test_main_full_startup_sequence_and_finally_cleanup(
     monkeypatch.setattr(app_mod, "ProfileStore", _FakeStore)
     monkeypatch.setattr(app_mod, "TrayController", _FakeTray)
     monkeypatch.setattr(app_mod, "HotkeyManager", _FakeHotkeys)
+
+    class _FakeWindow:
+        def __init__(self, _backend: Any) -> None:
+            pass
+
+        def show_and_raise(self) -> None:
+            return None
+
+    class _FakeInstanceServer:
+        activated = _FakeSignal()
+
+        def __init__(self, _parent: Any) -> None:
+            pass
+
+        def listen(self) -> bool:
+            return True
+
+        def close(self) -> None:
+            order.append("instance_close")
+
+    monkeypatch.setattr(app_mod, "SettingsWindow", _FakeWindow)
+    monkeypatch.setattr(app_mod, "InstanceServer", _FakeInstanceServer)
+    monkeypatch.setattr(app_mod, "load_settings", lambda: app_mod.Settings())
     from wm import uia
 
     monkeypatch.setattr(uia, "prewarm", lambda: order.append("uia_prewarm"))

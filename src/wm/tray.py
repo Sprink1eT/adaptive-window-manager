@@ -30,8 +30,8 @@ PAUSED_TOOLTIP: Final[str] = "自适应窗口管理器（已暂停）"
 MENU_TEXT_FIT: Final[str] = "一键适配当前窗口"
 MENU_TEXT_PAUSE: Final[str] = "暂停"
 MENU_TEXT_RESUME: Final[str] = "恢复"
-MENU_TEXT_LIBRARY: Final[str] = "打开配置库"
-MENU_TEXT_SETTINGS: Final[str] = "设置"
+MENU_TEXT_LIBRARY: Final[str] = "已记住的尺寸…"
+MENU_TEXT_SETTINGS: Final[str] = "设置与状态…"
 MENU_TEXT_QUIT: Final[str] = "退出"
 
 # 托盘图标多尺寸列表，保证在 100%/125%/150%/200% DPI 下均清晰锐利
@@ -173,6 +173,7 @@ class TrayController(QObject):
     fit_requested = Signal(int)
     pause_toggled = Signal(bool)
     quit_requested = Signal()
+    settings_requested = Signal()
 
     def __init__(
         self,
@@ -212,9 +213,7 @@ class TrayController(QObject):
         self._settings_action = QAction(MENU_TEXT_SETTINGS, self._menu)
         self._quit_action = QAction(MENU_TEXT_QUIT, self._menu)
 
-        # 阶段 1 暂未实现配置库与设置页，菜单项置灰禁用
-        self._library_action.setEnabled(False)
-        self._settings_action.setEnabled(False)
+        # “配置库”和“设置”共用同一个面板（面板里有“已记住的尺寸”页）
 
         self._menu.addAction(self._fit_action)
         self._menu.addAction(self._pause_action)
@@ -235,6 +234,8 @@ class TrayController(QObject):
         self._fit_action.triggered.connect(self._on_fit_triggered)
         self._pause_action.triggered.connect(self._on_pause_triggered)
         self._quit_action.triggered.connect(self._on_quit_triggered)
+        self._library_action.triggered.connect(self.settings_requested)
+        self._settings_action.triggered.connect(self.settings_requested)
 
     @property
     def paused(self) -> bool:
@@ -340,6 +341,9 @@ class TrayController(QObject):
 
     def _on_tray_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
         """在右键激活托盘图标瞬间提前捕获目标窗口句柄。"""
+        if reason == QSystemTrayIcon.ActivationReason.DoubleClick:
+            self.settings_requested.emit()
+            return
         if reason == QSystemTrayIcon.ActivationReason.Context and not self._menu.isVisible():
             self._capture_target_window()
             self._captured_before_menu = True
