@@ -643,3 +643,90 @@ def test_weights_defaults_relationships() -> None:
     w = ScoreWeights()
     assert w.w_content > w.w_area  # 长内容时加高必须划算
     assert w.ssim_only_veto < w.ssim_veto
+
+
+# ---------------------------------------------------------------------------
+# 重排否决（实测反馈：B 站被挤成单栏也不否决）
+# ---------------------------------------------------------------------------
+
+
+def _sig(v: float | None, *, timed_out: bool = False) -> UiaSignals:
+    s = UiaSignals(
+        has_h_scrollbar=False,
+        h_view_pct=100.0,
+        v_view_pct=v,
+        truncated_text_count=0,
+        element_count=100,
+    )
+    if timed_out:
+        s.timed_out = True  # type: ignore[attr-defined]
+    return s
+
+
+def _reflow_input(
+    cur_v: float | None, base_v: float | None, *, h: int = 1296, **kw: Any
+) -> ScoreInput:
+    return ScoreInput(
+        rect=Rect(0, 0, 1048, h),
+        uia=_sig(cur_v, timed_out=kw.get("cur_timeout", False)),
+        image=None,
+        prev_image=None,
+        work_area=Rect(0, 0, 2560, 1392),
+        base_uia=None
+        if base_v is None and not kw.get("force_base")
+        else _sig(base_v, timed_out=kw.get("base_timeout", False)),
+        base_rect=Rect(0, 0, 1310, kw.get("base_h", 1296)),
+    )
+
+
+def test_reflow_veto_from_real_bilibili_log() -> None:
+    """实测：1310 px 时 v=31.6%，1048 px 时 27.3%（内容变长 16%）→ 否决；不变时不否决。"""
+    total, bd = score(_reflow_input(27.26, 31.65))
+    assert total == float("-inf")
+    assert bd["veto_reflow"] == 1.0
+    assert bd["content_growth"] == pytest.approx(31.65 / 27.26 - 1, rel=1e-6)
+    total, bd = score(_reflow_input(31.65, 31.65))
+    assert total != float("-inf")
+    assert bd["content_growth"] == pytest.approx(0.0)
+
+
+def test_reflow_normalizes_by_height() -> None:
+    # 基准高 1000、可视 50%；当前高 1296、可视 64.8% → 内容总长度相同
+    total, bd = score(_reflow_input(64.8, 50.0, base_h=1000))
+    assert total != float("-inf")
+    assert bd["content_growth"] == pytest.approx(0.0, abs=1e-9)
+
+
+@pytest.mark.parametrize(
+    "cur_v, base_v, kw",
+    [
+        (None, 31.6, {}),
+        (27.0, None, {"force_base": True}),
+        (100.0, 31.6, {}),
+        (27.0, 100.0, {}),
+        (27.0, 31.6, {"cur_timeout": True}),
+        (27.0, 31.6, {"base_timeout": True}),
+    ],
+)
+def test_reflow_skipped_without_reliable_signal(
+    cur_v: float | None, base_v: float | None, kw: dict[str, Any]
+) -> None:
+    _, bd = score(_reflow_input(cur_v, base_v, **kw))
+    assert "content_growth" not in bd
+    assert "veto_reflow" not in bd
+
+
+def test_reflow_not_applied_to_terminals() -> None:
+    inp = _reflow_input(20.0, 31.6)
+    inp.process_name = "WindowsTerminal.exe"
+    inp.rect = Rect(0, 0, 1400, 1296)
+    _, bd = score(inp)
+    assert "veto_reflow" not in bd
+
+
+def test_h_content_frac_in_breakdown() -> None:
+    img = np.full((200, 400, 3), 255, np.uint8)
+    img[50:150, 100:300] = 0
+    img[60:140:10, 110:290] = 255
+    _, bd = score(ScoreInput(rect=Rect(0, 0, 400, 200), uia=None, image=img, prev_image=None))
+    assert 0.3 < bd["h_content_frac"] < 0.8

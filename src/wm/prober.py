@@ -44,6 +44,7 @@ ProgressCallback = Callable[[int, int, Rect], None]
 _DEFAULT_SLOW_PROCESSES = frozenset(
     {
         "antigravity.exe",
+        "claude.exe",
         "code.exe",
         "msedge.exe",
         "chrome.exe",
@@ -85,6 +86,10 @@ class ProbeConfig:
             这个值）估算，剩余时间不够就不再开始，避免最后一步把总时长拖过上限。
         slow_min_wait_ms: “慢应用”改尺寸后至少等多久才允许判定画面稳定（给网页 / Electron
             重新排版留时间），单位：毫秒。
+        overflow_pct: ``v_view_pct`` 低于它才算“纵向溢出”。有溢出信号的应用可以做“重排”
+            判定（见 ``wm.scorer`` 的 ``veto_reflow``），没有的应用只允许去掉两侧空白。
+        blank_margin_px: 无溢出信号的应用按“有内容的列宽”算宽度下限时额外留的余量
+            （96 DPI 下的像素，按 DPI 放大），避免内容紧贴窗口边缘。
         width_budget_frac: 宽度阶段最多占用的步数 / 时长比例。每步实际要 0.3–0.8 s
             （等重绘 + 读 UIA），宽度粗扫 + 二分很容易把 5 秒用光，导致高度阶段一步都
             跑不了；给宽度设个上限，保证高度也能被优化。
@@ -103,6 +108,8 @@ class ProbeConfig:
     uia_timeout_s: float = 0.3
     min_step_s: float = 0.25
     slow_min_wait_ms: int = 120
+    overflow_pct: float = 99.5
+    blank_margin_px: int = 24
     width_budget_frac: float = 0.6
 
     def __post_init__(self) -> None:
@@ -721,9 +728,40 @@ class Prober:
                 # 宽度预算用完：停止细化，用已知最窄的可行宽度，把剩余预算留给高度
                 logger.info("宽度阶段达到预算上限，停止细化 (hwnd=0x%X)", state.win.hwnd)
                 break
+            floor = state.width_floor
+            if state.base_uia is None and floor is not None and w < floor:
+                # 没有“重排”信号的应用：比下限还窄就直接当作不可行，不真的去试（省步数），
+                # 搜索会在下限附近收敛
+                search.tell(w, False)
+                continue
             cand = self._evaluate(state, result, "width", w, height, cancel)
+            if len(result.candidates) == 1:
+                state.width_floor = self._blank_floor(state, cand)
             search.tell(cand.actual.width, cand.score != NEG_INF)
         return search.result
+
+    def _blank_floor(self, state: _RunState, cand: ProbeCandidate) -> int | None:
+        """第一个候选之后决定：拿不到溢出信号时，宽度最多缩到“有内容的列宽 + 余量”。
+
+        实测（2026-12-05）：Antigravity、微信、Claude 桌面版都拿不到纵向溢出信号，评分里
+        面积越小越好，结果被一路缩到 500 px 左右，侧栏和正文都被挤坏了。没有信号判断
+        “变窄会不会把内容挤乱”时，保守做法是只去掉截图里两侧确实空白的部分。
+        """
+        if state.base_uia is not None or cand.score == NEG_INF:
+            return None
+        cfg = self._config
+        frac = cand.breakdown.get("h_content_frac")
+        if frac is None:
+            floor = cand.actual.width  # 没截图：一点都不缩，只优化高度
+        else:
+            margin = round(cfg.blank_margin_px * max(state.win.monitor.dpi, 1) / 96)
+            floor = min(cand.actual.width, round(cand.actual.width * frac) + margin)
+        logger.info(
+            "未检测到纵向溢出信号，宽度下限设为 %d px（只去掉两侧空白）(hwnd=0x%X)",
+            floor,
+            state.win.hwnd,
+        )
+        return floor
 
     def _search_height(
         self,
@@ -793,6 +831,10 @@ class Prober:
         grab_ms = int(max(50.0, min(state.stable_ms, (remaining_s - uia_s) * 1000)))
         image = self._backend.grab(win.hwnd, grab_ms, min(state.min_wait_ms, grab_ms))
         signals = self._backend.read_uia(win.hwnd, uia_s)
+        if not result.candidates and not self._overflowing(signals):
+            # 第一步再读一次：Edge / Electron 的无障碍树要被“唤醒”后下一次读取才完整，
+            # 实测第一次读到的 v_view_pct 常常是 100（选中了外壳而不是网页）
+            signals = self._backend.read_uia(win.hwnd, uia_s)
         if cancel.is_set():
             raise _ProbeCancelled("cancel")
 
@@ -806,6 +848,8 @@ class Prober:
             image,
             state.ref_image if width_phase else None,
             state.ref_uia if width_phase else None,
+            state.base_uia if width_phase else None,
+            state.base_rect if width_phase else None,
         )
         score, breakdown = self._score(inp)
         cand = ProbeCandidate(
@@ -820,6 +864,10 @@ class Prober:
         if score != NEG_INF and width_phase:
             state.ref_image = image
             state.ref_uia = signals
+            if state.base_uia is None and self._overflowing(signals):
+                # 重排判定的基准：第一个纵向溢出、未超时的可行候选（通常是最宽的那个）
+                state.base_uia = signals
+                state.base_rect = actual
         if state.best is None or score > state.best.score:
             state.best = cand
         logger.info(
@@ -836,6 +884,13 @@ class Prober:
         )
         return cand
 
+    def _overflowing(self, signals: UiaSignals | None) -> bool:
+        """UIA 是否可靠地报告了纵向溢出（能滚动、且这次读取没超时）。"""
+        if signals is None or getattr(signals, "timed_out", False):
+            return False
+        v = signals.v_view_pct
+        return v is not None and 0.0 < v < self._config.overflow_pct
+
     def _build_input(
         self,
         state: _RunState,
@@ -844,6 +899,8 @@ class Prober:
         image: np.ndarray[Any, Any] | None,
         prev_image: np.ndarray[Any, Any] | None,
         prev_uia: UiaSignals | None,
+        base_uia: UiaSignals | None = None,
+        base_rect: Rect | None = None,
     ) -> ScoreInput:
         from wm.scorer import ScoreInput
 
@@ -858,6 +915,8 @@ class Prober:
             process_name=win.process_name,
             class_name=win.class_name,
             dpi=win.monitor.dpi,
+            base_uia=base_uia,
+            base_rect=base_rect,
         )
 
     @staticmethod
@@ -889,6 +948,9 @@ class _RunState:
     last_actual: Rect | None = None
     ref_image: Any = None
     ref_uia: Any = None
+    base_uia: Any = None
+    base_rect: Rect | None = None
+    width_floor: int | None = None
 
 
 # ---------------------------------------------------------------------------

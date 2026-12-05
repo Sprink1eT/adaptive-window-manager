@@ -105,6 +105,13 @@ class ScoreWeights:
             8px×2 + 滚动条约 17px + 边框，取整为 40px）。会按 ``dpi / 96`` 放大。
         fallback_work_area_width: 未提供工作区时用作参考的宽度（像素），默认开发者显示器 2560。
         fallback_work_area_height: 未提供工作区时用作参考的高度（像素），默认 1440。
+        reflow_veto: “内容被挤得重新排版”的否决阈值（0.08 表示 8%）。拿当前候选与基准候选
+            （宽度阶段第一个纵向溢出的可行候选，通常是最宽的那个）比较“内容总长度”：
+            总长度 ≈ 视口高度 ÷ ``v_view_pct``。只是裁掉两侧空白时，内容总长度不变；
+            网页从多栏挤成单栏、卡片换行变多时，总长度会变长。超过这个比例就否决。
+            实测 B 站首页从 1310 px 缩到 1048 px 时总长度变长约 16%，缩到 670 px 变长约 35%。
+        overflow_pct: ``v_view_pct`` 低于它才算“纵向溢出”（可以滚动），用于重排判定。
+            取 99.5 而不是 100，避免舍入误差把装得下的内容当成溢出。
         ssim_size: 计算 SSIM 前把两张图缩到的边长（像素）。64×64 足够捕捉“侧栏没了 / 变成
             单栏”这种大结构变化，又能忽略文字细节，而且计算只要不到 1 ms。
     """
@@ -124,6 +131,8 @@ class ScoreWeights:
     fallback_work_area_width: int = 2560
     fallback_work_area_height: int = 1440
     ssim_size: int = 64
+    reflow_veto: float = 0.08
+    overflow_pct: float = 99.5
 
     # 必须为正数的字段：为 0 或负数会导致除零或无意义的缩放。
     _POSITIVE_FIELDS: ClassVar[frozenset[str]] = frozenset(
@@ -132,6 +141,8 @@ class ScoreWeights:
             "fallback_work_area_width",
             "fallback_work_area_height",
             "ssim_size",
+            "reflow_veto",
+            "overflow_pct",
         }
     )
 
@@ -207,6 +218,9 @@ class ScoreInput:
         dpi: 窗口所在显示器的 DPI（96 = 100% 缩放），用于估算终端字符宽度。
         char_width_px: 已知的终端字符宽度（物理像素，例如从截图测得或来自配置）；
             ``None`` 时按 ``ScoreWeights.terminal_char_width_96dpi × dpi/96`` 估算。
+        base_uia: 重排判定的基准候选的 UIA 信号（探测器在宽度阶段提供：第一个纵向溢出、
+            未超时的可行候选）；``None`` 时不做重排判定。
+        base_rect: 基准候选的矩形，用来按视口高度换算内容总长度。
     """
 
     rect: Rect
@@ -219,6 +233,8 @@ class ScoreInput:
     class_name: str = ""
     dpi: int = 96
     char_width_px: float | None = None
+    base_uia: UiaSignals | None = None
+    base_rect: Rect | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -481,6 +497,30 @@ def _veto(breakdown: dict[str, float], key: str) -> tuple[float, dict[str, float
     return float("-inf"), breakdown
 
 
+def _content_growth(inp: ScoreInput, overflow_pct: float) -> float | None:
+    """当前候选相对基准候选的内容总长度变化比例；条件不满足时返回 ``None``。
+
+    内容总长度 ≈ 视口高度 ÷ 可视比例。用窗口高度代替视口高度（两者只差固定的标题栏、
+    工具栏），所以即使两次高度不同也能比较。只在两边都纵向溢出、且都没超时（超时时
+    选出的主滚动区域可能不同）时才计算。
+    """
+    cur, base, base_rect = inp.uia, inp.base_uia, inp.base_rect
+    if cur is None or base is None or base_rect is None:
+        return None
+    if getattr(cur, "timed_out", False) or getattr(base, "timed_out", False):
+        return None
+    cur_v, base_v = cur.v_view_pct, base.v_view_pct
+    if cur_v is None or base_v is None:
+        return None
+    if not (0.0 < cur_v < overflow_pct and 0.0 < base_v < overflow_pct):
+        return None
+    if inp.rect.height <= 0 or base_rect.height <= 0:
+        return None
+    cur_len = inp.rect.height / cur_v
+    base_len = base_rect.height / base_v
+    return cur_len / base_len - 1.0
+
+
 def _element_change(cur: UiaSignals | None, prev: UiaSignals | None) -> float | None:
     """计算前后两次 UIA 元素数的对称相对变化；数据不可信时返回 ``None``。
 
@@ -509,6 +549,8 @@ def score(inp: ScoreInput, weights: ScoreWeights | None = None) -> tuple[float, 
       有可信元素数时 SSIM < ``ssim_veto`` 且元素数相对变化 > ``element_change_veto``；
       否则（任一侧 UIA 缺失、元素数为 0，或 ``timed_out`` 为真——超时时只遍历了部分控件树，
       元素数不能比较）SSIM < ``ssim_only_veto``。
+    - ``veto_reflow``：与基准候选相比内容总长度变长超过 ``reflow_veto``（非终端，需要
+      当前与基准都纵向溢出且 UIA 未超时）——说明网页被挤得重新排版（多栏变单栏等）。
     - ``veto_terminal_columns``：终端估算列数 < ``terminal_min_cols``。
 
     终端窗口不做滚动条类否决（终端没有横向滚动，“装下”由列数规则代替），也不做 SSIM
@@ -544,8 +586,8 @@ def score(inp: ScoreInput, weights: ScoreWeights | None = None) -> tuple[float, 
 
     **已知限制**：
 
-    - 响应式网站变窄时，只要还没触发任何否决（横向滚动条、布局突变等），更窄总是更优
-      （面积更小、留白更少），会一直缩下去；兜底靠探测器的最小宽度，权重会根据手动测试调整。
+    - 拿不到纵向溢出信号的应用（UIA 没有滚动区域）无法做重排判定，变窄时只要没触发其它
+      否决就总是更优；探测器对这类应用另设宽度下限（只允许去掉两侧空白）。
     - 是否“纵向溢出”完全取决于 ``wm.uia`` 选出的主滚动区域的 ``v_view_pct``；
       若它选错了区域（例如选中了侧栏的滚动条），内容高度的估计也会跟着错。
     - 截图包含标题栏、状态栏等窗口框架，它们会被算成少量“内容行”，留白比例因此略偏低。
@@ -609,6 +651,11 @@ def score(inp: ScoreInput, weights: ScoreWeights | None = None) -> tuple[float, 
                 mutated = ssim < w.ssim_only_veto
             if mutated:
                 return _veto(breakdown, "veto_layout_mutation")
+        growth = _content_growth(inp, w.overflow_pct)
+        if growth is not None:
+            breakdown["content_growth"] = growth
+            if growth > w.reflow_veto:
+                return _veto(breakdown, "veto_reflow")
 
     # ---- 加减分 ----
     if inp.image is not None:
@@ -617,6 +664,8 @@ def score(inp: ScoreInput, weights: ScoreWeights | None = None) -> tuple[float, 
         whitespace = _whitespace_from_occupancy(rows_frac, cols_frac)
         vertical_blank = 1.0 - rows_frac
         breakdown["whitespace_missing"] = 0.0
+        # 有内容的列占比：探测器用它估算“只去掉两侧空白”时最窄能到多少
+        breakdown["h_content_frac"] = cols_frac
     else:
         whitespace = 0.0
         vertical_blank = 0.0
