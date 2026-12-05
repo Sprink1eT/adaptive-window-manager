@@ -1,0 +1,177 @@
+{
+  "name": "05_five_windows_coding",
+  "title": "五窗口编码工作流",
+  "description": "五窗口全枚举上限测试：Antigravity（主角）+ Claude Code 终端（伴随）+ Codex 终端（伴随）+ Edge 文档（参考）+ 微信（背景）。",
+  "tags": ["five-windows", "coding"],
+  "work_area": {"x": 0, "y": 0, "width": 2560, "height": 1392},
+  "dpi": 120,
+  "resolution": [2560, 1440],
+  "margin": 8,
+  "gap": 8,
+  "slack_strategy": "compact_center",
+  "max_candidates": 3,
+  "obstacles": [],
+  "associations": [
+    ["antigravity.exe", "windowsterminal.exe:claude", 0.9],
+    ["antigravity.exe", "windowsterminal.exe:codex", 0.7]
+  ],
+  "windows": [
+    {
+      "hwnd": 501,
+      "process_name": "Antigravity.exe",
+      "class_name": "Chrome_WidgetWin_1",
+      "title": "adaptive-window-manager - Antigravity",
+      "app_id": "antigravity.exe",
+      "role": "primary",
+      "weight": 1.0,
+      "current_rect": {"x": 40, "y": 40, "width": 1280, "height": 840},
+      "min_size": [1280, 680],
+      "traits": {
+        "role_hint": "primary",
+        "shape": "multipane",
+        "interaction": "typing",
+        "privacy": "normal",
+        "confidence": 1.0,
+        "source": "rule",
+        "pane_count": 3
+      },
+      "envelope": {
+        "height_rule": "aspect",
+        "source": "measured",
+        "min_size": [1280, 680],
+        "saturation_width": 1800,
+        "aspect_ratio": 1.6,
+        "tiers": [
+          {"width": 1280, "min_height": 720, "max_height": 1376, "label": "最小三栏", "quality": 0.9},
+          {"width": 1520, "min_height": 840, "max_height": 1376, "label": "舒适三栏", "quality": 1.0}
+        ]
+      }
+    },
+    {
+      "hwnd": 502,
+      "process_name": "WindowsTerminal.exe",
+      "class_name": "CASCADIA_HOSTING_WINDOW_CLASS",
+      "title": "Claude Code",
+      "app_id": "windowsterminal.exe:claude",
+      "role": "companion",
+      "weight": 0.75,
+      "current_rect": {"x": 1340, "y": 40, "width": 1216, "height": 680},
+      "min_size": [1216, 420],
+      "traits": {
+        "role_hint": "companion",
+        "shape": "text_stream",
+        "interaction": "typing",
+        "privacy": "normal",
+        "confidence": 1.0,
+        "source": "rule",
+        "pane_count": 1
+      },
+      "envelope": {
+        "height_rule": "free",
+        "source": "preset",
+        "min_size": [1216, 420],
+        "saturation_width": 1360,
+        "aspect_ratio": null,
+        "tiers": [
+          {"width": 1216, "min_height": 440, "max_height": 1376, "label": "120列", "quality": 1.0}
+        ]
+      }
+    },
+    {
+      "hwnd": 503,
+      "process_name": "WindowsTerminal.exe",
+      "class_name": "CASCADIA_HOSTING_WINDOW_CLASS",
+      "title": "Codex CLI",
+      "app_id": "windowsterminal.exe:codex",
+      "role": "companion",
+      "weight": 0.6,
+      "current_rect": {"x": 1340, "y": 730, "width": 1216, "height": 440},
+      "min_size": [1216, 420],
+      "traits": {
+        "role_hint": "companion",
+        "shape": "text_stream",
+        "interaction": "typing",
+        "privacy": "normal",
+        "confidence": 1.0,
+        "source": "rule",
+        "pane_count": 1
+      },
+      "envelope": {
+        "height_rule": "free",
+        "source": "preset",
+        "min_size": [1216, 420],
+        "saturation_width": 1360,
+        "aspect_ratio": null,
+        "tiers": [
+          {"width": 1216, "min_height": 440, "max_height": 1376, "label": "120列", "quality": 1.0}
+        ]
+      }
+    },
+    {
+      "hwnd": 504,
+      "process_name": "msedge.exe",
+      "class_name": "Chrome_WidgetWin_1",
+      "title": "API Docs - Microsoft Edge",
+      "app_id": "msedge.exe:docs",
+      "role": "reference",
+      "weight": 0.45,
+      "current_rect": {"x": 1340, "y": 900, "width": 780, "height": 460},
+      "min_size": [720, 420],
+      "traits": {
+        "role_hint": "reference",
+        "shape": "document",
+        "interaction": "reading",
+        "privacy": "normal",
+        "confidence": 0.9,
+        "source": "rule",
+        "pane_count": 1
+      },
+      "envelope": {
+        "height_rule": "free",
+        "source": "preset",
+        "min_size": [720, 420],
+        "saturation_width": 1128,
+        "aspect_ratio": null,
+        "tiers": [
+          {"width": 780, "min_height": 440, "max_height": 1376, "label": "紧凑文档", "quality": 1.0}
+        ]
+      }
+    },
+    {
+      "hwnd": 505,
+      "process_name": "WeChat.exe",
+      "class_name": "WeChatMainWndForPC",
+      "title": "微信",
+      "app_id": "wechat.exe",
+      "role": "ambient",
+      "weight": 0.2,
+      "current_rect": {"x": 40, "y": 800, "width": 860, "height": 580},
+      "min_size": [860, 560],
+      "traits": {
+        "role_hint": "ambient",
+        "shape": "fixed",
+        "interaction": "glancing",
+        "privacy": "local_only",
+        "confidence": 1.0,
+        "source": "rule",
+        "pane_count": 2
+      },
+      "envelope": {
+        "height_rule": "fixed",
+        "source": "measured",
+        "min_size": [860, 560],
+        "saturation_width": 960,
+        "aspect_ratio": 1.5,
+        "tiers": [
+          {"width": 860, "min_height": 580, "max_height": 640, "label": "标准双栏", "quality": 1.0}
+        ]
+      }
+    }
+  ],
+  "expectations": {
+    "max_hard_violations": 0,
+    "expected_relaxation_level": 0,
+    "min_space_utilization": 0.6,
+    "notes": "左列 Antigravity+微信，右列三层堆叠（两终端+Edge），n=5 全枚举应在 100ms 内完成。"
+  }
+}

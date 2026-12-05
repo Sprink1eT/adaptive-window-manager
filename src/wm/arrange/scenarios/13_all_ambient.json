@@ -1,0 +1,111 @@
+{
+  "name": "13_all_ambient",
+  "title": "全背景角色场景",
+  "description": "桌面上仅有背景类应用（微信 + 音乐播放器 + 日历小工具），无主角窗口，全部应按最小可用档贴边排列。",
+  "tags": ["all-ambient", "edge-case"],
+  "work_area": {"x": 0, "y": 0, "width": 2560, "height": 1392},
+  "dpi": 120,
+  "resolution": [2560, 1440],
+  "margin": 8,
+  "gap": 8,
+  "slack_strategy": "compact_center",
+  "max_candidates": 3,
+  "obstacles": [],
+  "windows": [
+    {
+      "hwnd": 1301,
+      "process_name": "WeChat.exe",
+      "class_name": "WeChatMainWndForPC",
+      "title": "微信",
+      "app_id": "wechat.exe",
+      "role": "ambient",
+      "weight": 0.25,
+      "current_rect": {"x": 40, "y": 40, "width": 900, "height": 600},
+      "min_size": [900, 600],
+      "traits": {
+        "role_hint": "ambient",
+        "shape": "fixed",
+        "interaction": "glancing",
+        "privacy": "local_only",
+        "confidence": 1.0,
+        "source": "rule",
+        "pane_count": 2
+      },
+      "envelope": {
+        "height_rule": "fixed",
+        "source": "measured",
+        "min_size": [900, 600],
+        "saturation_width": 960,
+        "aspect_ratio": 1.5,
+        "tiers": [
+          {"width": 900, "min_height": 600, "max_height": 680, "label": "标准双栏", "quality": 1.0}
+        ]
+      }
+    },
+    {
+      "hwnd": 1302,
+      "process_name": "cloudmusic.exe",
+      "class_name": "OrpheusBrowserHost",
+      "title": "网易云音乐",
+      "app_id": "cloudmusic.exe",
+      "role": "ambient",
+      "weight": 0.2,
+      "current_rect": {"x": 1000, "y": 60, "width": 760, "height": 540},
+      "min_size": [720, 500],
+      "traits": {
+        "role_hint": "ambient",
+        "shape": "fixed",
+        "interaction": "glancing",
+        "privacy": "normal",
+        "confidence": 0.9,
+        "source": "rule",
+        "pane_count": 2
+      },
+      "envelope": {
+        "height_rule": "fixed",
+        "source": "measured",
+        "min_size": [720, 500],
+        "saturation_width": 840,
+        "aspect_ratio": 1.4,
+        "tiers": [
+          {"width": 720, "min_height": 500, "max_height": 600, "label": "迷你播放列表", "quality": 1.0}
+        ]
+      }
+    },
+    {
+      "hwnd": 1303,
+      "process_name": "TickTick.exe",
+      "class_name": "HwndWrapper",
+      "title": "滴答清单",
+      "app_id": "ticktick.exe",
+      "role": "ambient",
+      "weight": 0.2,
+      "current_rect": {"x": 1820, "y": 80, "width": 520, "height": 640},
+      "min_size": [480, 560],
+      "traits": {
+        "role_hint": "ambient",
+        "shape": "text_stream",
+        "interaction": "glancing",
+        "privacy": "normal",
+        "confidence": 0.85,
+        "source": "rule",
+        "pane_count": 1
+      },
+      "envelope": {
+        "height_rule": "free",
+        "source": "preset",
+        "min_size": [480, 560],
+        "saturation_width": 640,
+        "aspect_ratio": null,
+        "tiers": [
+          {"width": 480, "min_height": 560, "max_height": 900, "label": "待办清单", "quality": 1.0}
+        ]
+      }
+    }
+  ],
+  "expectations": {
+    "max_hard_violations": 0,
+    "expected_relaxation_level": 0,
+    "notes": "无主角时 M5 主角占比为 0.0，所有背景窗口不应被过度拉伸。"
+  }
+}

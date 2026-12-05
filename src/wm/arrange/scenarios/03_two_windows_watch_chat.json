@@ -1,0 +1,87 @@
+{
+  "name": "03_two_windows_watch_chat",
+  "title": "两窗口：边看边聊",
+  "description": "方案 §1 典型场景“边看边聊”：Bilibili 视频页（主角）+ 微信（背景），默认 compact_center 策略。",
+  "tags": ["two-windows", "watch-chat", "compact_center"],
+  "work_area": {"x": 0, "y": 0, "width": 2560, "height": 1392},
+  "dpi": 120,
+  "resolution": [2560, 1440],
+  "margin": 8,
+  "gap": 8,
+  "slack_strategy": "compact_center",
+  "max_candidates": 3,
+  "obstacles": [],
+  "associations": [
+    ["msedge.exe:bilibili", "wechat.exe", 0.5]
+  ],
+  "windows": [
+    {
+      "hwnd": 301,
+      "process_name": "msedge.exe",
+      "class_name": "Chrome_WidgetWin_1",
+      "title": "哔哩哔哩 (゜-゜)つロ 干杯~ - Microsoft Edge",
+      "app_id": "msedge.exe:bilibili",
+      "role": "primary",
+      "weight": 0.9,
+      "current_rect": {"x": 80, "y": 80, "width": 1440, "height": 900},
+      "min_size": [1080, 640],
+      "traits": {
+        "role_hint": "primary",
+        "shape": "media",
+        "interaction": "reading",
+        "privacy": "normal",
+        "confidence": 0.95,
+        "source": "rule",
+        "pane_count": 2
+      },
+      "envelope": {
+        "height_rule": "bound",
+        "source": "preset",
+        "min_size": [1080, 640],
+        "saturation_width": 1520,
+        "aspect_ratio": 1.6,
+        "tiers": [
+          {"width": 1080, "min_height": 680, "max_height": 840, "label": "紧凑播放", "quality": 0.8},
+          {"width": 1360, "min_height": 820, "max_height": 980, "label": "标准播放", "quality": 1.0},
+          {"width": 1520, "min_height": 900, "max_height": 1080, "label": "宽屏播放", "quality": 1.0}
+        ]
+      }
+    },
+    {
+      "hwnd": 302,
+      "process_name": "WeChat.exe",
+      "class_name": "WeChatMainWndForPC",
+      "title": "微信",
+      "app_id": "wechat.exe",
+      "role": "ambient",
+      "weight": 0.25,
+      "current_rect": {"x": 1600, "y": 200, "width": 900, "height": 680},
+      "min_size": [900, 600],
+      "traits": {
+        "role_hint": "ambient",
+        "shape": "fixed",
+        "interaction": "glancing",
+        "privacy": "local_only",
+        "confidence": 1.0,
+        "source": "rule",
+        "pane_count": 2
+      },
+      "envelope": {
+        "height_rule": "fixed",
+        "source": "measured",
+        "min_size": [900, 600],
+        "saturation_width": 960,
+        "aspect_ratio": 1.4,
+        "tiers": [
+          {"width": 900, "min_height": 600, "max_height": 760, "label": "标准双栏", "quality": 1.0}
+        ]
+      }
+    }
+  ],
+  "expectations": {
+    "max_hard_violations": 0,
+    "expected_relaxation_level": 0,
+    "min_preferred_tier_rate": 0.9,
+    "notes": "两窗口左右并排，总宽不超过饱和宽度之和，剩余空间居中留白。"
+  }
+}

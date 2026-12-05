@@ -1,0 +1,82 @@
+{
+  "name": "14_estimated_envelope",
+  "title": "含 estimated 未探测包络窗口",
+  "description": "包含一个尚未经过能力 A 探测的未知应用（source=estimated，单档位即当前尺寸），应只移动不强行缩放该窗口。",
+  "tags": ["estimated", "fallback"],
+  "work_area": {"x": 0, "y": 0, "width": 2560, "height": 1392},
+  "dpi": 120,
+  "resolution": [2560, 1440],
+  "margin": 8,
+  "gap": 8,
+  "slack_strategy": "compact_center",
+  "max_candidates": 3,
+  "obstacles": [],
+  "windows": [
+    {
+      "hwnd": 1401,
+      "process_name": "Antigravity.exe",
+      "class_name": "Chrome_WidgetWin_1",
+      "title": "IDE - Antigravity",
+      "app_id": "antigravity.exe",
+      "role": "primary",
+      "weight": 1.0,
+      "current_rect": {"x": 40, "y": 40, "width": 1360, "height": 900},
+      "min_size": [1280, 720],
+      "traits": {
+        "role_hint": "primary",
+        "shape": "multipane",
+        "interaction": "typing",
+        "privacy": "normal",
+        "confidence": 1.0,
+        "source": "rule",
+        "pane_count": 3
+      },
+      "envelope": {
+        "height_rule": "aspect",
+        "source": "measured",
+        "min_size": [1280, 720],
+        "saturation_width": 1600,
+        "aspect_ratio": 1.6,
+        "tiers": [
+          {"width": 1280, "min_height": 720, "max_height": 1376, "label": "最小三栏", "quality": 0.9},
+          {"width": 1440, "min_height": 840, "max_height": 1376, "label": "舒适三栏", "quality": 1.0}
+        ]
+      }
+    },
+    {
+      "hwnd": 1402,
+      "process_name": "Figma.exe",
+      "class_name": "Chrome_WidgetWin_1",
+      "title": "Wireframe - Figma",
+      "app_id": "figma.exe",
+      "role": "reference",
+      "weight": 0.5,
+      "current_rect": {"x": 1420, "y": 100, "width": 1080, "height": 840},
+      "min_size": [1080, 840],
+      "traits": {
+        "role_hint": "reference",
+        "shape": "unknown",
+        "interaction": "reading",
+        "privacy": "normal",
+        "confidence": 0.4,
+        "source": "fallback",
+        "pane_count": 1
+      },
+      "envelope": {
+        "height_rule": "fixed",
+        "source": "estimated",
+        "min_size": [1080, 840],
+        "saturation_width": 1080,
+        "aspect_ratio": 1.2857,
+        "tiers": [
+          {"width": 1080, "min_height": 840, "max_height": 840, "label": "当前尺寸(未测)", "quality": 1.0}
+        ]
+      }
+    }
+  ],
+  "expectations": {
+    "max_hard_violations": 0,
+    "expected_relaxation_level": 0,
+    "notes": "Figma 为 estimated 单档位，保持 1080x840 不被缩小，与 Antigravity 并排。"
+  }
+}

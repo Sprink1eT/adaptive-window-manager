@@ -1,0 +1,115 @@
+{
+  "name": "10_pinned_window",
+  "title": "包含锁定（pinned）窗口",
+  "description": "用户已将微信锁定在左侧下方（pinned=true），锁定窗口不得被移动，其余窗口绕避该锁定区域排布。",
+  "tags": ["pinned"],
+  "work_area": {"x": 0, "y": 0, "width": 2560, "height": 1392},
+  "dpi": 120,
+  "resolution": [2560, 1440],
+  "margin": 8,
+  "gap": 8,
+  "slack_strategy": "compact_center",
+  "max_candidates": 3,
+  "obstacles": [],
+  "windows": [
+    {
+      "hwnd": 1001,
+      "process_name": "Antigravity.exe",
+      "class_name": "Chrome_WidgetWin_1",
+      "title": "IDE - Antigravity",
+      "app_id": "antigravity.exe",
+      "role": "primary",
+      "weight": 1.0,
+      "current_rect": {"x": 880, "y": 40, "width": 1280, "height": 900},
+      "min_size": [1120, 680],
+      "pinned": false,
+      "traits": {
+        "role_hint": "primary",
+        "shape": "multipane",
+        "interaction": "typing",
+        "privacy": "normal",
+        "confidence": 1.0,
+        "source": "rule",
+        "pane_count": 3
+      },
+      "envelope": {
+        "height_rule": "aspect",
+        "source": "measured",
+        "min_size": [1120, 680],
+        "saturation_width": 1600,
+        "aspect_ratio": 1.5,
+        "tiers": [
+          {"width": 1120, "min_height": 680, "max_height": 1376, "label": "最小三栏", "quality": 0.9},
+          {"width": 1440, "min_height": 840, "max_height": 1376, "label": "舒适三栏", "quality": 1.0}
+        ]
+      }
+    },
+    {
+      "hwnd": 1002,
+      "process_name": "WindowsTerminal.exe",
+      "class_name": "CASCADIA_HOSTING_WINDOW_CLASS",
+      "title": "Claude Code",
+      "app_id": "windowsterminal.exe",
+      "role": "companion",
+      "weight": 0.7,
+      "current_rect": {"x": 1200, "y": 760, "width": 1216, "height": 580},
+      "min_size": [1216, 480],
+      "pinned": false,
+      "traits": {
+        "role_hint": "companion",
+        "shape": "text_stream",
+        "interaction": "typing",
+        "privacy": "normal",
+        "confidence": 1.0,
+        "source": "rule",
+        "pane_count": 1
+      },
+      "envelope": {
+        "height_rule": "free",
+        "source": "preset",
+        "min_size": [1216, 480],
+        "saturation_width": 1360,
+        "aspect_ratio": null,
+        "tiers": [
+          {"width": 1216, "min_height": 500, "max_height": 1376, "label": "120列", "quality": 1.0}
+        ]
+      }
+    },
+    {
+      "hwnd": 1003,
+      "process_name": "WeChat.exe",
+      "class_name": "WeChatMainWndForPC",
+      "title": "微信",
+      "app_id": "wechat.exe",
+      "role": "ambient",
+      "weight": 0.2,
+      "current_rect": {"x": 8, "y": 784, "width": 840, "height": 600},
+      "min_size": [840, 600],
+      "pinned": true,
+      "traits": {
+        "role_hint": "ambient",
+        "shape": "fixed",
+        "interaction": "glancing",
+        "privacy": "local_only",
+        "confidence": 1.0,
+        "source": "rule",
+        "pane_count": 2
+      },
+      "envelope": {
+        "height_rule": "fixed",
+        "source": "measured",
+        "min_size": [840, 600],
+        "saturation_width": 840,
+        "aspect_ratio": 1.4,
+        "tiers": [
+          {"width": 840, "min_height": 600, "max_height": 600, "label": "锁定双栏", "quality": 1.0}
+        ]
+      }
+    }
+  ],
+  "expectations": {
+    "max_hard_violations": 0,
+    "expected_relaxation_level": 0,
+    "notes": "hwnd=1003 为 pinned 窗口，应保持在 (8, 784, 840, 600) 不动，其余窗口在右侧 1704x1376 空闲区排布。"
+  }
+}
