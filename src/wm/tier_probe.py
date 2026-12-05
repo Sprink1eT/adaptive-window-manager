@@ -238,7 +238,8 @@ class WindowsTierBackend(WindowsProbeBackend):
 
 # 截图 → 布局签名；单元测试可替换成假的
 AnalyzeFn = Callable[[Any, int], "LayoutSignature | None"]
-SameFn = Callable[[Any, Any], bool]
+# (起始签名, 当前签名, dpi) → 当前是否保住了起始布局
+SameFn = Callable[[Any, Any, int], bool]
 
 
 def _default_analyze(image: Any, dpi: int) -> LayoutSignature | None:
@@ -249,10 +250,10 @@ def _default_analyze(image: Any, dpi: int) -> LayoutSignature | None:
     return analyze_layout(image, dpi=dpi)
 
 
-def _default_same(a: Any, b: Any) -> bool:
-    from wm.layout import same_layout
+def _default_same(ref: Any, cur: Any, dpi: int) -> bool:
+    from wm.layout import keeps_layout
 
-    return same_layout(a, b)
+    return keeps_layout(ref, cur, dpi=dpi)
 
 
 def _describe(sig: Any) -> dict[str, float]:
@@ -287,6 +288,7 @@ class _State:
     min_wait_ms: int
     last_actual: Rect | None = None
     s0: Any = None  # 第一步记下的起始布局签名：“要保住的布局”
+    ok_widths: set[int] = field(default_factory=set)  # 亲自验证过“布局没变”的宽度
     notes: dict[str, float] = field(default_factory=dict)
 
 
@@ -475,6 +477,7 @@ class TierProber:
             return first.actual.width, height
 
         start_w = first.actual.width  # 以读回的实际宽度为准（应用可能有自己的最小 / 吸附）
+        state.ok_widths.add(start_w)
         ladder = ladder_below(start_w, min_w, [scale_px(w, dpi) for w in cfg.ladder_px], tol)
         last_ok = start_w
         first_bad: int | None = None
@@ -485,7 +488,7 @@ class TierProber:
                 if m.actual.width >= last_ok:
                     logger.info("应用拒绝继续变窄（最小宽度约 %d px），停止扫宽", m.actual.width)
                     break
-                if m.sig is not None and self._same(m.sig, s0):
+                if self._keeps(state, m):
                     last_ok = m.actual.width
                     samples.append((last_ok, m.sig))
                 else:
@@ -500,7 +503,7 @@ class TierProber:
                     m = self._measure(state, result, "bisect", mid, height, cancel)
                     if m.actual.width >= hi or m.actual.width <= lo:
                         break  # 应用吸附到了已测过的宽度，再分也没意义
-                    if m.sig is not None and self._same(m.sig, s0):
+                    if self._keeps(state, m):
                         hi = m.actual.width
                         samples.append((hi, m.sig))
                     else:
@@ -635,7 +638,7 @@ class TierProber:
         same = None
         breakdown = _describe(sig)
         if state.s0 is not None and sig is not None and phase != "start":
-            same = self._same(sig, state.s0)
+            same = self._same(state.s0, sig, win.monitor.dpi)
             breakdown["same_layout"] = 1.0 if same else 0.0
         if signals is not None and signals.v_view_pct is not None:
             breakdown["v_view_pct"] = float(signals.v_view_pct)
@@ -685,12 +688,43 @@ class TierProber:
             state.last_actual = actual
             return actual
         m = self._measure(state, result, "verify", width, height, cancel, check_budget=False)
-        if m.sig is not None and not self._same(m.sig, s0):
-            logger.warning("最终尺寸 %dx%d 布局和起始不同，退回起始宽度", width, height)
-            m = self._measure(
-                state, result, "verify", win.rect.width, height, cancel, check_budget=False
-            )
+        if self._keeps(state, m):
+            return m.actual
+        # 掉档了：依次退到更宽的、扫描时亲自验证过的宽度（最多试两个），都不行才回起始宽度
+        for w in [w for w in sorted(state.ok_widths) if w > m.actual.width][:2]:
+            logger.warning("最终宽度 %d 布局和起始不同，退到已验证的 %d px", m.actual.width, w)
+            m = self._measure(state, result, "verify", w, height, cancel, check_budget=False)
+            if self._keeps(state, m):
+                return m.actual
+        logger.warning("已验证的宽度也对不上，退回起始宽度 %d px", win.rect.width)
+        m = self._measure(
+            state, result, "verify", win.rect.width, height, cancel, check_budget=False
+        )
         return m.actual
+
+    def _keeps(self, state: _State, m: _Measure) -> bool:
+        """这一步是否保住了起始布局；看起来变了就再截一次图确认，排除重绘到一半的瞬间。
+
+        实测 Claude 桌面版：同一宽度两次读数可能不同（动画、光标、正在加载的内容）。
+        误判“变了”只会让结果偏宽（安全），但会让二分停在错误的位置，所以多花一次截图确认。
+        """
+        if state.s0 is None or m.sig is None:
+            return False
+        dpi = state.win.monitor.dpi
+        if self._same(state.s0, m.sig, dpi):
+            state.ok_widths.add(m.actual.width)
+            return True
+        image = self._backend.grab(state.win.hwnd, state.stable_ms, 0)
+        try:
+            sig = self._analyze(image, dpi)
+        except Exception:
+            logger.exception("复核截图的布局签名失败")
+            return False
+        if sig is not None and self._same(state.s0, sig, dpi):
+            logger.info("宽度 %d 第一次读数像是变了，复核后布局相同", m.actual.width)
+            state.ok_widths.add(m.actual.width)
+            return True
+        return False
 
 
 def _saturation_width(samples: list[tuple[int, Any]]) -> int:

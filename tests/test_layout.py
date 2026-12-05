@@ -9,7 +9,7 @@ import cv2
 import numpy as np
 import pytest
 
-from wm.layout import LayoutSignature, analyze_layout, describe, same_layout
+from wm.layout import LayoutSignature, analyze_layout, describe, keeps_layout, same_layout
 
 Image = np.ndarray[Any, Any]
 
@@ -378,3 +378,26 @@ def test_speed_on_large_screenshot() -> None:
         analyze_layout(img)
     elapsed = (time.perf_counter() - start) / runs
     assert elapsed < 0.150, f"analyze_layout took {elapsed * 1000:.1f} ms"
+
+
+def _sig(width: int, seps: tuple[int, ...], cols: int = 3) -> LayoutSignature:
+    return LayoutSignature(width, seps, cols, 0, width)
+
+
+def test_keeps_layout_ignores_extra_separator() -> None:
+    """实测 Claude：某个宽度下正文里多出一条长竖边，不算布局变化。"""
+    ref = _sig(1917, (260, 1300))  # 左栏贴左，右面板宽 617 贴右
+    assert keeps_layout(ref, _sig(1152, (260, 535, 700)))  # 多了一条 700：忽略
+    assert keeps_layout(ref, _sig(1152, (260, 535)))
+
+
+def test_keeps_layout_detects_missing_pane() -> None:
+    ref = _sig(1917, (260, 1300))
+    assert not keeps_layout(ref, _sig(1100, (260,)))  # 右面板没了
+    assert not keeps_layout(ref, _sig(1100, (48, 483)))  # 侧栏收成图标条
+    assert not keeps_layout(ref, _sig(1100, (260, 483), cols=2))  # 列数变了
+
+
+def test_keeps_layout_proportional_split() -> None:
+    ref = _sig(2000, (1000,))
+    assert keeps_layout(ref, _sig(1200, (600,)))

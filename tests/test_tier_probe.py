@@ -118,7 +118,7 @@ def make_prober(
         backend=backend,
         config=TierConfig(**cfg),
         analyze=lambda image, dpi: None if image is None else layout_fn(image),
-        same=lambda a, b: a == b,
+        same=lambda ref, cur, dpi: ref == cur,
         # 固定内容的高度搜索：越接近 700 分越高
         score_fn=lambda inp: (-abs(inp.rect.height - 700) / 1000.0, {}),
     )
@@ -299,3 +299,41 @@ def test_browser_target_falls_back_to_compact_on_small_screen() -> None:
     assert vw == rule.compact_width
     assert w == min(rule.compact_width + 2, 1500)
     assert 480 <= h <= 900
+
+
+def test_flaky_reading_is_confirmed_by_second_grab() -> None:
+    """同一宽度第一次读数像是变了、第二次正常：按“没变”处理（实测 Claude 1152 px）。"""
+
+    class Flaky(FakeTierBackend):
+        def __init__(self) -> None:
+            super().__init__()
+            self.grabs = 0
+
+        def grab(self, hwnd: int, max_ms: int, min_wait_ms: int) -> Any:
+            self.grabs += 1
+            assert self.rect is not None
+            # 1440 宽第一次截图给出一个“噪声”宽度（读成两栏），复核时正常
+            if self.rect.width == 1440 and self.grabs % 2 == 0:
+                return 1000
+            return self.rect.width
+
+    backend = Flaky()
+    result = make_prober(backend).run(make_win(), threading.Event())
+    assert result.best_rect is not None
+    assert 1316 <= result.best_rect.width <= 1324 + 8
+
+
+def test_verify_failure_falls_back_to_verified_wider_width() -> None:
+    """最终尺寸复核掉档时，退到扫描验证过的更宽宽度，而不是直接回起始宽度。"""
+
+    class BadAtFinal(FakeTierBackend):
+        def grab(self, hwnd: int, max_ms: int, min_wait_ms: int) -> Any:
+            assert self.rect is not None
+            # 最终宽度 1317（断点 1301 + 16）在这个假应用里总是读成两栏
+            return 1000 if self.rect.width == 1317 else self.rect.width
+
+    backend = BadAtFinal()
+    result = make_prober(backend).run(make_win(), threading.Event())
+    assert result.best_rect is not None
+    assert result.best_rect.width == 1323  # 扫描时验证过的下一个更宽宽度
+    assert [c.phase for c in result.candidates][-2:] == ["verify", "verify"]

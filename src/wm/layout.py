@@ -87,6 +87,11 @@ _FAR = 10
 # ---------------------------------------------------------------------------
 
 
+# keeps_layout：分隔线“还在原位”的容差（96 DPI 像素 / 相对位置）
+_SEPARATOR_MATCH_PX = 8
+_SEPARATOR_MATCH_RATIO = 0.015
+
+
 @dataclass(frozen=True)
 class LayoutSignature:
     """一张截图的布局签名。所有 x 坐标都是相对分析区域左边缘的像素（原始分辨率）。"""
@@ -342,6 +347,37 @@ def same_layout(a: LayoutSignature, b: LayoutSignature) -> bool:
     网格少一列，这正好体现在数量上。比位置反而会把每一步宽度变化都误判成断点。
     """
     return len(a.separators) == len(b.separators) and a.columns == b.columns
+
+
+def keeps_layout(ref: LayoutSignature, cur: LayoutSignature, *, dpi: int = 96) -> bool:
+    """``cur`` 是否保住了 ``ref`` 的布局：内容列数相同，且 ``ref`` 的每条窗格分隔线都还在。
+
+    为什么不直接用 ``same_layout`` 比数量（2026-12-05 在 Claude 桌面版上实测）：宽度在
+    1100–1160 px 之间来回试时，分隔线数在 3 和 4 之间跳——某一宽度下正文里恰好有一条
+    够长的竖边（代码块、输入框边框）被当成了分隔线。多出来的线不代表布局变了；
+    真正的断点是**原来的窗格消失**（分隔线没了）或网格少了一列。
+
+    “还在”的判定：改窗口宽度时窗格分隔线有三种移动方式，满足任一即可——
+    - 贴左：左侧栏宽度固定，分隔线的 x 不变；
+    - 贴右：右侧面板宽度固定，分隔线到右边缘的距离不变；
+    - 按比例：两栏按比例分配（如 50/50），分隔线的相对位置不变。
+    """
+    if ref.columns != cur.columns:
+        return False
+    if ref.width <= 0 or cur.width <= 0:
+        return len(cur.separators) >= len(ref.separators)
+    tol = max(2, round(_SEPARATOR_MATCH_PX * max(dpi, 1) / 96))
+    for x0 in ref.separators:
+        right0 = ref.width - x0
+        ratio0 = x0 / ref.width
+        if not any(
+            abs(x - x0) <= tol
+            or abs((cur.width - x) - right0) <= tol
+            or abs(x / cur.width - ratio0) <= _SEPARATOR_MATCH_RATIO
+            for x in cur.separators
+        ):
+            return False
+    return True
 
 
 def describe(sig: LayoutSignature) -> dict[str, float]:
