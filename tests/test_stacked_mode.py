@@ -43,6 +43,7 @@ from wm.types import (
     WindowRole,
     WindowTraits,
 )
+from wm.ui import motion
 from wm.winapi import UndoStack, WindowAccessDenied
 
 WORK_AREA = Rect(0, 0, 2560, 1392)
@@ -491,6 +492,7 @@ def test_apply_plan_registers_stack_groups_and_controller_cycles(
     )
 
     events: list[tuple[str, Any]] = []
+    monkeypatch.setattr(motion, "animations_enabled", lambda: False)
     monkeypatch.setattr(winapi, "get_foreground_window", lambda: w1)
     monkeypatch.setattr(winapi, "list_visible_windows", lambda: [w1, w2, w3])
     monkeypatch.setattr(winapi, "is_window_minimized", lambda _h: False)
