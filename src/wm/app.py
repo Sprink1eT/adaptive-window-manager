@@ -27,7 +27,7 @@ from wm import winapi
 from wm.app_panel import AppPanelBackend
 from wm.arrange.apply import get_shared_stack_cycler, set_move_listener
 from wm.arrange.runner import ArrangeRunner
-from wm.arrange.stack_cycle import StackCycler
+from wm.arrange.stack_cycle import StackCycler, StackCycleTarget
 from wm.hotkey import HotkeyManager
 from wm.instance import InstanceServer, notify_running_instance
 from wm.settings import HOTKEY_LABELS, Settings, default_settings_path, load_settings
@@ -40,6 +40,7 @@ from wm.ui.app_icon import app_icon
 from wm.ui.probe_flow import ProbeFlow
 from wm.ui.probe_runner import ProbeRunner, make_prober_factory
 from wm.ui.settings_window import SettingsWindow
+from wm.ui.stack_dock import StackDock, make_item
 from wm.ui.texts import MSG_PROBE_PAUSED
 from wm.ui.theme_manager import ensure_installed
 from wm.winapi import UndoStack, WindowAccessDenied
@@ -388,6 +389,10 @@ class AppController:
         self._stack_cycler: StackCycler = (
             stack_cycler if stack_cycler is not None else get_shared_stack_cycler()
         )
+        self._stack_dock: StackDock | None = None  # 叠放切换坞，首次轮换时才创建
+        self._stack_dock_group: tuple[int, ...] = ()
+        self._stack_dock_timer = QTimer()  # AppController 不是 QObject，不能传 parent
+        self._stack_dock_timer.setInterval(600)
         # 每个动作当前的 (组合键, 是否注册成功)，设置面板“运行状态”页显示用
         self._hotkey_state: dict[str, tuple[str, bool]] = {}
         self._probe: ProbeFlow = (
@@ -482,6 +487,7 @@ class AppController:
             "undo": self.undo_last,
             "reprobe": self.reprobe_foreground,
             "cycle_stack": self.cycle_stack,
+            "cycle_stack_back": self.cycle_stack_back,
         }
         if self.settings.arrange_enabled:
             callbacks["arrange"] = self.arrange_desktop
@@ -822,18 +828,12 @@ class AppController:
             logger.debug("推导叠放窗口最佳尺寸失败，回退当前尺寸 (hwnd=0x%X)", win.hwnd)
             return None
 
-    def cycle_stack(self) -> bool:
-        """响应 ``Ctrl+Alt+` ``：在当前叠放组内轮换下一个窗口，将其置前并恢复最佳尺寸。"""
-        started_at = time.perf_counter()
-        if self._probe_busy("轮换叠放窗口"):
-            return False
-        self._probe.finalize_pending()
-
+    def _stack_candidates(self) -> tuple[WindowInfo | None, list[WindowInfo]]:
+        """前台窗口 + 可参与叠放轮换的窗口（排除最小化 / 置顶 / 不可激活窗口）。"""
         fg = winapi.get_foreground_window()
-        raw_visible = winapi.list_visible_windows()
         candidates: list[WindowInfo] = []
         seen_hwnds: set[int] = set()
-        for w in raw_visible:
+        for w in winapi.list_visible_windows():
             if (
                 winapi.is_window_minimized(w.hwnd)
                 or winapi.is_window_topmost(w.hwnd)
@@ -844,17 +844,48 @@ class AppController:
             seen_hwnds.add(w.hwnd)
         if fg is not None and fg.hwnd not in seen_hwnds and not winapi.is_window_minimized(fg.hwnd):
             candidates.append(fg)
+        return fg, candidates
 
+    def cycle_stack(self, reverse: bool = False) -> bool:
+        """响应 ``Ctrl+Alt+` ``（``reverse`` 为 Shift 版）：轮换叠放组窗口，并唤出切换坞。"""
+        if self._probe_busy("轮换叠放窗口"):
+            return False
+        self._probe.finalize_pending()
+        fg, candidates = self._stack_candidates()
         target = self._stack_cycler.resolve_next(
             fg.hwnd if fg is not None else None,
             candidates,
             optimal_size_lookup=self._lookup_optimal_size,
+            reverse=reverse,
         )
         if target is None:
             logger.info("叠放轮换跳过：未找到至少 2 个窗口的叠放组")
             self._tray.show_message(APP_NAME, MSG_NO_STACK_GROUP)
             return False
+        return self._activate_stack_target(target, candidates)
 
+    def cycle_stack_back(self) -> bool:
+        """响应 ``Ctrl+Alt+Shift+` ``：反向轮换。"""
+        return self.cycle_stack(reverse=True)
+
+    def pick_stack_window(self, hwnd: int) -> bool:
+        """切换坞上点击 / 滚轮选中某个窗口：直接跳过去。"""
+        fg, candidates = self._stack_candidates()
+        target = self._stack_cycler.resolve_hwnd(
+            hwnd,
+            fg.hwnd if fg is not None else None,
+            candidates,
+            optimal_size_lookup=self._lookup_optimal_size,
+        )
+        if target is None:
+            return False
+        return self._activate_stack_target(target, candidates)
+
+    def _activate_stack_target(
+        self, target: StackCycleTarget, candidates: list[WindowInfo]
+    ) -> bool:
+        """把目标窗口恢复最佳尺寸并置前，然后刷新切换坞。"""
+        started_at = time.perf_counter()
         by_hwnd = {w.hwnd: w for w in candidates}
         target_win = by_hwnd[target.hwnd]
         friendly = _friendly_window_name(target_win)
@@ -893,7 +924,49 @@ class AppController:
             target.rect.y,
             elapsed_ms,
         )
+        self._show_stack_dock(target.group, target.hwnd, by_hwnd)
         return True
+
+    def _show_stack_dock(
+        self, group: tuple[int, ...], current: int, by_hwnd: dict[int, WindowInfo]
+    ) -> None:
+        """显示 / 刷新叠放切换坞；失败只记日志，不能影响切换本身。"""
+        try:
+            wins = [by_hwnd[h] for h in group if h in by_hwnd]
+            if len(wins) < 2:
+                return
+            if self._stack_dock is None:
+                self._stack_dock = StackDock(self.pick_stack_window_deferred)
+                self._stack_dock_timer.timeout.connect(self._poll_stack_dock)
+            items = [
+                make_item(w.hwnd, _friendly_window_name(w), w.process_name or w.class_name)
+                for w in wins
+            ]
+            dock = self._stack_dock
+            dock.set_items(items, current)
+            self._stack_dock_group = tuple(w.hwnd for w in wins)
+            rects = [w.rect for w in wins]
+            dock.place(rects, wins[0].monitor.work_area)
+            self._stack_dock_timer.start()
+        except Exception:
+            logger.exception("显示叠放切换坞失败")
+
+    def pick_stack_window_deferred(self, hwnd: int) -> None:
+        """坞的点击 / 滚轮回调：延后到下一事件循环再动窗口，避免在绘制事件里重入。"""
+        QTimer.singleShot(0, lambda: self.pick_stack_window(hwnd))
+
+    def _poll_stack_dock(self) -> None:
+        """前台窗口离开叠放组（或组已拆散）后收起坞。"""
+        dock = self._stack_dock
+        if dock is None or not dock.isVisible():
+            self._stack_dock_timer.stop()
+            return
+        if dock.underMouse():
+            return
+        fg = winapi.get_foreground_window()
+        if fg is None or fg.hwnd not in self._stack_dock_group:
+            dock.hide()
+            self._stack_dock_timer.stop()
 
     @property
     def hotkeys_paused(self) -> bool:
