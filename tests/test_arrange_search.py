@@ -15,6 +15,7 @@ from wm.types import (
     HeightRule,
     InteractionMode,
     LayoutCandidate,
+    LayoutMode,
     MonitorInfo,
     PrivacyLevel,
     Rect,
@@ -139,7 +140,8 @@ def _assert_zero_m1_violations(
                 continue
             if pb.hwnd in stack_peers.get(pa.hwnd, set()):
                 assert pa.stacked and pb.stacked
-                assert pa.rect == pb.rect
+                if not candidate.structure_signature.startswith("stacked_center("):
+                    assert pa.rect == pb.rect
                 continue
             assert not rects_overlap(pa.rect, pb.rect), (
                 f"窗口非法重叠: {pa.app_id}({pa.rect}) vs {pb.app_id}({pb.rect})"
@@ -200,8 +202,10 @@ def _golden_windows(antigravity_min_w: int = 1280) -> tuple[ArrangeWindowInput, 
 
 
 def test_golden_quad_layout_section_9_6() -> None:
-    """§9.6 黄金用例：1280 最小档应产生成立的 0 级田字四宫格布局且主角涨到 1320。"""
-    req = ArrangeRequest(work_area=WORK_AREA, windows=_golden_windows(1280))
+    """§9.6 黄金用例：平铺模式下 1280 最小档应产生成立的 0 级田字四宫格布局且主角涨到 1320。"""
+    req = ArrangeRequest(
+        work_area=WORK_AREA, windows=_golden_windows(1280), layout_mode=LayoutMode.TILED
+    )
     plan = solve(req)
 
     assert 1 <= len(plan.candidates) <= 3
@@ -243,6 +247,7 @@ def test_golden_quad_1360_triggers_level2_stacking() -> None:
     )
     req_1280 = ArrangeRequest(
         work_area=WORK_AREA,
+        layout_mode=LayoutMode.TILED,
         windows=(
             _golden_windows(1280)[0],
             _win_input(
@@ -263,6 +268,7 @@ def test_golden_quad_1360_triggers_level2_stacking() -> None:
 
     req = ArrangeRequest(
         work_area=WORK_AREA,
+        layout_mode=LayoutMode.TILED,
         windows=(base[0], req_1280.windows[1], edge_taller, base[3]),
     )
     plan = solve(req)
@@ -317,7 +323,7 @@ def test_window_counts_1_2_3_5_8_and_overflow() -> None:
             )
             for i in range(count)
         )
-        req = ArrangeRequest(work_area=WORK_AREA, windows=wins)
+        req = ArrangeRequest(work_area=WORK_AREA, windows=wins, layout_mode=LayoutMode.TILED)
         plan = solve(req)
         assert len(plan.candidates) >= 1
         sigs = [c.structure_signature for c in plan.candidates]
@@ -396,7 +402,9 @@ def test_relaxation_level_1_browser_compact_and_terminal_rows() -> None:
         height_rule=HeightRule.FREE,
         source=EnvelopeSource.PRESET,
     )
-    req_browser = ArrangeRequest(work_area=WORK_AREA, windows=(ide, browser))
+    req_browser = ArrangeRequest(
+        work_area=WORK_AREA, windows=(ide, browser), layout_mode=LayoutMode.TILED
+    )
     plan_b = solve(req_browser)
     assert plan_b.candidates[0].relaxation_level == 1
     by_app_b = {p.app_id: p for p in plan_b.candidates[0].placements}
@@ -426,7 +434,7 @@ def test_relaxation_level_1_browser_compact_and_terminal_rows() -> None:
         height_rule=HeightRule.FREE,
         source=EnvelopeSource.PRESET,
     )
-    req_term = ArrangeRequest(work_area=WORK_AREA, windows=(t1, t2))
+    req_term = ArrangeRequest(work_area=WORK_AREA, windows=(t1, t2), layout_mode=LayoutMode.TILED)
     plan_t = solve(req_term)
     assert plan_t.candidates[0].relaxation_level == 1
     for p in plan_t.candidates[0].placements:

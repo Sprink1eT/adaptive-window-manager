@@ -385,6 +385,7 @@ class SceneMemory:
 # 权重学习
 # ---------------------------------------------------------------------------
 
+# 全部可学习代价维度（含任务 42 新增的 overlap 遮挡惩罚项），与 ArrangeWeights 字段严格同步
 _WEIGHT_NAMES = tuple(ArrangeWeights().to_dict())
 HISTORY_CAP = 500  # 最多保留最近 500 次选择
 _EPOCHS = 60  # 重放轮数：历史很短（几十次）时也要能收敛
@@ -520,7 +521,7 @@ class WeightLearner:
 
     @staticmethod
     def _vec(cand: LayoutCandidate) -> dict[str, float]:
-        """只取数值分项，丢弃其余一切。"""
+        """提取候选的归一化特征向量（含 overlap 遮挡项），丢弃非数值字段。"""
         return {n: float(cand.cost_breakdown.get(n, 0.0)) for n in _WEIGHT_NAMES}
 
     @property

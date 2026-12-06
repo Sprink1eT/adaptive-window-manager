@@ -25,7 +25,9 @@ from PySide6.QtWidgets import QApplication
 
 from wm import winapi
 from wm.app_panel import AppPanelBackend
+from wm.arrange.apply import get_shared_stack_cycler
 from wm.arrange.runner import ArrangeRunner
+from wm.arrange.stack_cycle import StackCycler
 from wm.hotkey import HotkeyManager
 from wm.instance import InstanceServer, notify_running_instance
 from wm.settings import HOTKEY_LABELS, Settings, default_settings_path, load_settings
@@ -59,6 +61,7 @@ MSG_NO_TARGET_WINDOW: Final[str] = "未找到可操作的目标窗口"
 MSG_RESTORE_BEFORE_SAVE: Final[str] = "请先还原窗口再保存"
 MSG_UNDO_EMPTY: Final[str] = "没有可撤销的记录"
 MSG_UNDO_DONE: Final[str] = "已撤销上一步窗口调整"
+MSG_NO_STACK_GROUP: Final[str] = "当前没有可轮换的叠放窗口组"
 
 # 常见软件进程名到简短中文/友好名称的映射（仅用于托盘气泡展示）
 _FRIENDLY_APP_NAMES: Final[dict[str, str]] = {
@@ -366,6 +369,7 @@ class AppController:
         arrange_runner: ArrangeRunner | None = None,
         settings: Settings | None = None,
         history: ProbeHistory | None = None,
+        stack_cycler: StackCycler | None = None,
     ) -> None:
         """
         Args:
@@ -380,6 +384,9 @@ class AppController:
         self._shutdown_done: bool = False
         self.settings: Settings = settings if settings is not None else Settings()
         self.history: ProbeHistory = history if history is not None else ProbeHistory()
+        self._stack_cycler: StackCycler = (
+            stack_cycler if stack_cycler is not None else get_shared_stack_cycler()
+        )
         # 每个动作当前的 (组合键, 是否注册成功)，设置面板“运行状态”页显示用
         self._hotkey_state: dict[str, tuple[str, bool]] = {}
         self._probe: ProbeFlow = (
@@ -464,6 +471,7 @@ class AppController:
             "save": self.save_foreground,
             "undo": self.undo_last,
             "reprobe": self.reprobe_foreground,
+            "cycle_stack": self.cycle_stack,
         }
         if self.settings.arrange_enabled:
             callbacks["arrange"] = self.arrange_desktop
@@ -772,6 +780,107 @@ class AppController:
             return False
         logger.info("收到重新探测请求: %s (hwnd=0x%X)", _friendly_window_name(win), win.hwnd)
         return self._start_probe(win, reprobe=True)
+
+    def _lookup_optimal_size(self, win: WindowInfo) -> tuple[int, int] | None:
+        """查询单个窗口的能力 A 缓存最佳尺寸；未命中缓存时按包络推导舒适尺寸。"""
+        profile = self._store.get(make_key(win))
+        if profile is not None and profile.width > 0 and profile.height > 0:
+            return (profile.width, profile.height)
+        registered = self._stack_cycler.registered_optimal_size(win.hwnd)
+        if registered is not None:
+            return registered
+        try:
+            from wm.arrange.search import optimal_window_size
+            from wm.classify import WindowClassifier
+            from wm.envelope import EnvelopeProvider
+            from wm.types import ArrangeWindowInput
+
+            traits = WindowClassifier().classify(win)
+            envelope = EnvelopeProvider(self._store).get_envelope(win, traits)
+            inp = ArrangeWindowInput(
+                window=win,
+                traits=traits,
+                envelope=envelope,
+                role=traits.role_hint,
+                weight=1.0,
+                current_rect=win.rect,
+            )
+            return optimal_window_size(inp, win.monitor.work_area)
+        except Exception:
+            logger.debug("推导叠放窗口最佳尺寸失败，回退当前尺寸 (hwnd=0x%X)", win.hwnd)
+            return None
+
+    def cycle_stack(self) -> bool:
+        """响应 ``Ctrl+Alt+` ``：在当前叠放组内轮换下一个窗口，将其置前并恢复最佳尺寸。"""
+        started_at = time.perf_counter()
+        if self._probe_busy("轮换叠放窗口"):
+            return False
+        self._probe.finalize_pending()
+
+        fg = winapi.get_foreground_window()
+        raw_visible = winapi.list_visible_windows()
+        candidates: list[WindowInfo] = []
+        seen_hwnds: set[int] = set()
+        for w in raw_visible:
+            if (
+                winapi.is_window_minimized(w.hwnd)
+                or winapi.is_window_topmost(w.hwnd)
+                or winapi.is_window_noactivate(w.hwnd)
+            ):
+                continue
+            candidates.append(w)
+            seen_hwnds.add(w.hwnd)
+        if fg is not None and fg.hwnd not in seen_hwnds and not winapi.is_window_minimized(fg.hwnd):
+            candidates.append(fg)
+
+        target = self._stack_cycler.resolve_next(
+            fg.hwnd if fg is not None else None,
+            candidates,
+            optimal_size_lookup=self._lookup_optimal_size,
+        )
+        if target is None:
+            logger.info("叠放轮换跳过：未找到至少 2 个窗口的叠放组")
+            self._tray.show_message(APP_NAME, MSG_NO_STACK_GROUP)
+            return False
+
+        by_hwnd = {w.hwnd: w for w in candidates}
+        target_win = by_hwnd[target.hwnd]
+        friendly = _friendly_window_name(target_win)
+
+        needs_resize = target_win.rect != target.rect or winapi.is_window_maximized(target.hwnd)
+        if needs_resize:
+            self._undo_stack.push([target_win])
+            try:
+                winapi.set_window_rect(target.hwnd, target.rect)
+            except WindowAccessDenied:
+                self._undo_stack.discard_top()
+                logger.warning("叠放轮换调整尺寸被权限拒绝: %s (hwnd=0x%X)", friendly, target.hwnd)
+                self._tray.show_message(
+                    APP_NAME, f"无法调整「{friendly}」：该窗口可能以管理员权限运行"
+                )
+                return False
+            except (OSError, ValueError) as exc:
+                self._undo_stack.discard_top()
+                logger.warning(
+                    "叠放轮换调整尺寸失败: %s (hwnd=0x%X): %s", friendly, target.hwnd, exc
+                )
+                return False
+
+        winapi.activate_window(target.hwnd)
+        elapsed_ms = (time.perf_counter() - started_at) * 1000.0
+        logger.info(
+            "叠放轮换完成: %s (hwnd=0x%X, %d/%d) -> %dx%d @ (%d, %d), 耗时 %.2f ms",
+            friendly,
+            target.hwnd,
+            target.index + 1,
+            len(target.group),
+            target.rect.width,
+            target.rect.height,
+            target.rect.x,
+            target.rect.y,
+            elapsed_ms,
+        )
+        return True
 
     @property
     def hotkeys_paused(self) -> bool:

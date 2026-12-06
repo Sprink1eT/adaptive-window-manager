@@ -13,6 +13,7 @@ from PySide6.QtWidgets import QApplication
 from wm import hotkey
 from wm.hotkey import (
     DEFAULT_HOTKEY_ARRANGE,
+    DEFAULT_HOTKEY_CYCLE_STACK,
     DEFAULT_HOTKEY_FIT,
     DEFAULT_HOTKEY_REPROBE,
     DEFAULT_HOTKEY_SAVE,
@@ -44,12 +45,14 @@ def test_default_hotkeys_constants_and_parseable() -> None:
     assert DEFAULT_HOTKEY_REPROBE == "Ctrl+Alt+Shift+F"
     assert DEFAULT_HOTKEY_SAVE == "Ctrl+Alt+S"
     assert DEFAULT_HOTKEY_UNDO == "Ctrl+Alt+Z"
+    assert DEFAULT_HOTKEY_CYCLE_STACK == "Ctrl+Alt+`"
     assert DEFAULT_HOTKEY_ARRANGE == "Ctrl+Alt+L"
     assert DEFAULT_HOTKEYS == {
         "fit": "Ctrl+Alt+F",
         "reprobe": "Ctrl+Alt+Shift+F",
         "save": "Ctrl+Alt+S",
         "undo": "Ctrl+Alt+Z",
+        "cycle_stack": "Ctrl+Alt+`",
         "arrange": "Ctrl+Alt+L",
     }
 
@@ -60,6 +63,7 @@ def test_default_hotkeys_constants_and_parseable() -> None:
     )
     assert parse_hotkey(DEFAULT_HOTKEY_SAVE) == (MOD_CONTROL | MOD_ALT, ord("S"))
     assert parse_hotkey(DEFAULT_HOTKEY_UNDO) == (MOD_CONTROL | MOD_ALT, ord("Z"))
+    assert parse_hotkey(DEFAULT_HOTKEY_CYCLE_STACK) == (MOD_CONTROL | MOD_ALT, 0xC0)
     assert parse_hotkey(DEFAULT_HOTKEY_ARRANGE) == (MOD_CONTROL | MOD_ALT, ord("L"))
 
 

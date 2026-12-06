@@ -153,6 +153,15 @@ class _Win32Libs:
         u32.GetForegroundWindow.argtypes = []
         u32.GetForegroundWindow.restype = wintypes.HWND
 
+        u32.SetForegroundWindow.argtypes = [wintypes.HWND]
+        u32.SetForegroundWindow.restype = wintypes.BOOL
+
+        u32.BringWindowToTop.argtypes = [wintypes.HWND]
+        u32.BringWindowToTop.restype = wintypes.BOOL
+
+        u32.AttachThreadInput.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
+        u32.AttachThreadInput.restype = wintypes.BOOL
+
         u32.GetShellWindow.argtypes = []
         u32.GetShellWindow.restype = wintypes.HWND
 
@@ -265,6 +274,9 @@ class _Win32Libs:
 
         k32.CloseHandle.argtypes = [wintypes.HANDLE]
         k32.CloseHandle.restype = wintypes.BOOL
+
+        k32.GetCurrentThreadId.argtypes = []
+        k32.GetCurrentThreadId.restype = wintypes.DWORD
 
 
 _LIBS: _Win32Libs | None = None
@@ -968,6 +980,55 @@ def set_window_rect(hwnd: int, rect: Rect) -> None:
     actual_rect = _get_visible_rect(hwnd)
     if (actual_rect.width, actual_rect.height) != (rect.width, rect.height):
         _apply_window_rect(hwnd, rect)
+
+
+def activate_window(hwnd: int) -> bool:
+    """将目标窗口置前并设为前台活动窗口（不修改系统原生 Alt+Tab 行为）。
+
+    实现步骤：
+    1. 若窗口处于最小化状态，先调用 ``ShowWindow(SW_RESTORE)`` 还原；
+    2. 调用 ``SetWindowPos(HWND_TOP, SWP_NOMOVE | SWP_NOSIZE)`` 与 ``BringWindowToTop``
+       抬升 Z 序到顶层；
+    3. 调用 ``SetForegroundWindow`` 赋予输入焦点；若受前台锁限制未能直接切换，
+       短暂通过 ``AttachThreadInput`` 借用当前前台线程输入队列完成置前，随后立即解绑。
+
+    Args:
+        hwnd: 目标窗口句柄（HWND 整数值）。
+
+    Returns:
+        成功抬升并激活返回 ``True``；句柄无效或被系统拒绝时返回 ``False``。
+    """
+    if hwnd <= 0:
+        return False
+    libs = _get_libs()
+    if not libs.user32.IsWindow(hwnd):
+        return False
+
+    if libs.user32.IsIconic(hwnd):
+        libs.user32.ShowWindow(hwnd, _SW_RESTORE)
+
+    swp_nomove_nosize = 0x0001 | 0x0002
+    z_ok = bool(libs.user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0, swp_nomove_nosize))
+    libs.user32.BringWindowToTop(hwnd)
+    if libs.user32.SetForegroundWindow(hwnd):
+        return True
+
+    fg_hwnd = int(libs.user32.GetForegroundWindow() or 0)
+    if fg_hwnd and fg_hwnd != hwnd:
+        dummy_pid = wintypes.DWORD(0)
+        fg_tid = int(libs.user32.GetWindowThreadProcessId(fg_hwnd, ctypes.byref(dummy_pid)) or 0)
+        cur_tid = int(libs.kernel32.GetCurrentThreadId() or 0)
+        if fg_tid and cur_tid and fg_tid != cur_tid:
+            attached = bool(libs.user32.AttachThreadInput(cur_tid, fg_tid, True))
+            try:
+                libs.user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0, swp_nomove_nosize)
+                libs.user32.BringWindowToTop(hwnd)
+                libs.user32.SetForegroundWindow(hwnd)
+            finally:
+                if attached:
+                    libs.user32.AttachThreadInput(cur_tid, fg_tid, False)
+
+    return bool(int(libs.user32.GetForegroundWindow() or 0) == hwnd or z_ok)
 
 
 class UndoStack:

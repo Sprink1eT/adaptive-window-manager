@@ -1,0 +1,122 @@
+{
+  "name": "19_stacked_stability_base",
+  "title": "居中叠放 M8 稳定性序列（步骤 0：无背景窗口）",
+  "description": "居中叠放模式下增删背景窗口稳定性测试基准步：Antigravity + 终端 + 文档三窗口处于居中叠放态。",
+  "tags": ["stacked", "stability", "m8", "sequence"],
+  "work_area": {"x": 0, "y": 0, "width": 2560, "height": 1392},
+  "dpi": 120,
+  "resolution": [2560, 1440],
+  "margin": 8,
+  "gap": 8,
+  "slack_strategy": "compact_center",
+  "layout_mode": "auto",
+  "max_candidates": 3,
+  "obstacles": [],
+  "associations": [
+    ["antigravity.exe", "windowsterminal.exe", 0.85]
+  ],
+  "windows": [
+    {
+      "hwnd": 1901,
+      "process_name": "Antigravity.exe",
+      "class_name": "Chrome_WidgetWin_1",
+      "title": "IDE - Antigravity",
+      "app_id": "antigravity.exe",
+      "role": "primary",
+      "weight": 1.0,
+      "current_rect": {"x": 480, "y": 196, "width": 1600, "height": 1000},
+      "min_size": [1280, 680],
+      "traits": {
+        "role_hint": "primary",
+        "shape": "multipane",
+        "interaction": "typing",
+        "privacy": "normal",
+        "confidence": 1.0,
+        "source": "rule",
+        "pane_count": 3
+      },
+      "envelope": {
+        "height_rule": "aspect",
+        "source": "measured",
+        "min_size": [1280, 680],
+        "saturation_width": 1800,
+        "aspect_ratio": 1.6,
+        "tiers": [
+          {"width": 1280, "min_height": 720, "max_height": 1376, "label": "最小三栏", "quality": 0.9},
+          {"width": 1600, "min_height": 860, "max_height": 1376, "label": "舒适三栏", "quality": 1.0}
+        ]
+      }
+    },
+    {
+      "hwnd": 1902,
+      "process_name": "WindowsTerminal.exe",
+      "class_name": "CASCADIA_HOSTING_WINDOW_CLASS",
+      "title": "Claude Code",
+      "app_id": "windowsterminal.exe",
+      "role": "companion",
+      "weight": 0.72,
+      "current_rect": {"x": 440, "y": 156, "width": 1216, "height": 811},
+      "min_size": [1216, 560],
+      "traits": {
+        "role_hint": "companion",
+        "shape": "text_stream",
+        "interaction": "typing",
+        "privacy": "normal",
+        "confidence": 1.0,
+        "source": "rule",
+        "pane_count": 1
+      },
+      "envelope": {
+        "height_rule": "free",
+        "source": "preset",
+        "min_size": [1216, 560],
+        "saturation_width": 1360,
+        "aspect_ratio": 1.5,
+        "tiers": [
+          {"width": 1216, "min_height": 760, "max_height": 1376, "label": "120列", "quality": 1.0}
+        ]
+      }
+    },
+    {
+      "hwnd": 1903,
+      "process_name": "msedge.exe",
+      "class_name": "Chrome_WidgetWin_1",
+      "title": "Docs - Microsoft Edge",
+      "app_id": "msedge.exe:docs",
+      "role": "reference",
+      "weight": 0.45,
+      "current_rect": {"x": 400, "y": 116, "width": 1128, "height": 752},
+      "min_size": [780, 480],
+      "traits": {
+        "role_hint": "reference",
+        "shape": "document",
+        "interaction": "reading",
+        "privacy": "normal",
+        "confidence": 0.95,
+        "source": "rule",
+        "pane_count": 1
+      },
+      "envelope": {
+        "height_rule": "free",
+        "source": "preset",
+        "min_size": [780, 480],
+        "saturation_width": 1216,
+        "aspect_ratio": null,
+        "tiers": [
+          {"width": 1128, "min_height": 480, "max_height": 1376, "label": "文档阅读", "quality": 1.0}
+        ]
+      }
+    }
+  ],
+  "sequence": {
+    "group": "stacked_ambient_toggle",
+    "step": 0,
+    "ignored_hwnds": []
+  },
+  "expectations": {
+    "max_hard_violations": 0,
+    "expected_relaxation_level": 0,
+    "min_preferred_tier_rate": 1.0,
+    "notes": "居中叠放稳定性基准步。"
+  }
+}

@@ -39,6 +39,7 @@ DEFAULT_HOTKEYS: Final[dict[str, str]] = {
     "reprobe": "Ctrl+Alt+Shift+F",
     "save": "Ctrl+Alt+S",
     "undo": "Ctrl+Alt+Z",
+    "cycle_stack": "Ctrl+Alt+`",
     "arrange": "Ctrl+Alt+L",
 }
 HOTKEY_LABELS: Final[dict[str, str]] = {
@@ -46,6 +47,7 @@ HOTKEY_LABELS: Final[dict[str, str]] = {
     "reprobe": "重新探测当前窗口",
     "save": "记住当前窗口尺寸",
     "undo": "撤销上一步",
+    "cycle_stack": "轮换当前叠放组窗口",
     "arrange": "排布当前桌面",
 }
 

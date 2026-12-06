@@ -38,6 +38,7 @@ from wm.types import (
     HeightRule,
     InteractionMode,
     LayoutCandidate,
+    LayoutMode,
     MonitorInfo,
     PrivacyLevel,
     Rect,
@@ -238,6 +239,7 @@ def load_scenario(path: Path) -> ScenarioSpec:
     previous_rects = {int(k): _parse_rect(v) for k, v in data.get("previous_rects", {}).items()}
     preferred_sides = {str(k): str(v) for k, v in data.get("preferred_sides", {}).items()}
     scene_rects = {str(k): _parse_rect(v) for k, v in data.get("scene_rects", {}).items()}
+    layout_mode = LayoutMode(str(data.get("layout_mode", "auto")))
 
     request = ArrangeRequest(
         work_area=work_area,
@@ -252,6 +254,7 @@ def load_scenario(path: Path) -> ScenarioSpec:
         previous_rects=previous_rects,
         preferred_sides=preferred_sides,
         scene_rects=scene_rects,
+        layout_mode=layout_mode,
     )
 
     seq_raw = data.get("sequence")
