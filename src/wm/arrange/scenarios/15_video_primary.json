@@ -1,0 +1,85 @@
+{
+  "name": "15_video_primary",
+  "title": "视频页主角（无输入型窗口）",
+  "description": "方案 §7 规则 3：桌面上没有输入型应用时，前台 Bilibili 视频页升为 PRIMARY（HeightRule.BOUND），右侧搭配维基/文档参考窗口。",
+  "tags": ["video-primary", "media"],
+  "work_area": {"x": 0, "y": 0, "width": 2560, "height": 1392},
+  "dpi": 120,
+  "resolution": [2560, 1440],
+  "margin": 8,
+  "gap": 8,
+  "slack_strategy": "compact_center",
+  "max_candidates": 3,
+  "obstacles": [],
+  "windows": [
+    {
+      "hwnd": 1501,
+      "process_name": "msedge.exe",
+      "class_name": "Chrome_WidgetWin_1",
+      "title": "算法可视化讲解 - 哔哩哔哩 - Microsoft Edge",
+      "app_id": "msedge.exe:bilibili",
+      "role": "primary",
+      "weight": 1.0,
+      "current_rect": {"x": 100, "y": 80, "width": 1600, "height": 960},
+      "min_size": [1120, 680],
+      "traits": {
+        "role_hint": "primary",
+        "shape": "media",
+        "interaction": "reading",
+        "privacy": "normal",
+        "confidence": 0.95,
+        "source": "rule",
+        "pane_count": 2
+      },
+      "envelope": {
+        "height_rule": "bound",
+        "source": "preset",
+        "min_size": [1120, 680],
+        "saturation_width": 1680,
+        "aspect_ratio": 1.68,
+        "tiers": [
+          {"width": 1120, "min_height": 680, "max_height": 760, "label": "紧凑播放器", "quality": 0.8},
+          {"width": 1440, "min_height": 840, "max_height": 940, "label": "标准播放器", "quality": 0.95},
+          {"width": 1680, "min_height": 960, "max_height": 1060, "label": "大屏播放器", "quality": 1.0}
+        ]
+      }
+    },
+    {
+      "hwnd": 1502,
+      "process_name": "msedge.exe",
+      "class_name": "Chrome_WidgetWin_1",
+      "title": "Wikipedia - Microsoft Edge",
+      "app_id": "msedge.exe:wiki",
+      "role": "reference",
+      "weight": 0.45,
+      "current_rect": {"x": 1720, "y": 80, "width": 780, "height": 960},
+      "min_size": [720, 560],
+      "traits": {
+        "role_hint": "reference",
+        "shape": "document",
+        "interaction": "reading",
+        "privacy": "normal",
+        "confidence": 0.9,
+        "source": "rule",
+        "pane_count": 1
+      },
+      "envelope": {
+        "height_rule": "free",
+        "source": "preset",
+        "min_size": [720, 560],
+        "saturation_width": 840,
+        "aspect_ratio": null,
+        "tiers": [
+          {"width": 720, "min_height": 600, "max_height": 1376, "label": "阅读列", "quality": 1.0}
+        ]
+      }
+    }
+  ],
+  "expectations": {
+    "max_hard_violations": 0,
+    "expected_relaxation_level": 0,
+    "min_primary_area_share": 0.55,
+    "max_aspect_deviation": 0.15,
+    "notes": "视频页主角应保持接近 1.68 长宽比并占主导面积。"
+  }
+}

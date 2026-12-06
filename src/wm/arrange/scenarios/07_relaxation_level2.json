@@ -1,0 +1,141 @@
+{
+  "name": "07_relaxation_level2",
+  "title": "松弛阶梯 2：叠放格合并",
+  "description": "方案 §9.6 变体：Antigravity 最小档提升至 1360，与终端 1216 并排需 2584 > 2544，且三个大窗无法在 1376 高内上下全放，需将低权重窗口并入叠放格。",
+  "tags": ["relaxation", "level-2", "stack"],
+  "work_area": {"x": 0, "y": 0, "width": 2560, "height": 1392},
+  "dpi": 120,
+  "resolution": [2560, 1440],
+  "margin": 8,
+  "gap": 8,
+  "slack_strategy": "compact_center",
+  "max_candidates": 3,
+  "obstacles": [],
+  "windows": [
+    {
+      "hwnd": 701,
+      "process_name": "Antigravity.exe",
+      "class_name": "Chrome_WidgetWin_1",
+      "title": "IDE - Antigravity",
+      "app_id": "antigravity.exe",
+      "role": "primary",
+      "weight": 1.0,
+      "current_rect": {"x": 20, "y": 20, "width": 1360, "height": 840},
+      "min_size": [1360, 720],
+      "traits": {
+        "role_hint": "primary",
+        "shape": "multipane",
+        "interaction": "typing",
+        "privacy": "normal",
+        "confidence": 1.0,
+        "source": "rule",
+        "pane_count": 3
+      },
+      "envelope": {
+        "height_rule": "aspect",
+        "source": "measured",
+        "min_size": [1360, 720],
+        "saturation_width": 1800,
+        "aspect_ratio": 1.6,
+        "tiers": [
+          {"width": 1360, "min_height": 720, "max_height": 1376, "label": "最小三栏", "quality": 1.0}
+        ]
+      }
+    },
+    {
+      "hwnd": 702,
+      "process_name": "WindowsTerminal.exe",
+      "class_name": "CASCADIA_HOSTING_WINDOW_CLASS",
+      "title": "Claude Code",
+      "app_id": "windowsterminal.exe",
+      "role": "companion",
+      "weight": 0.75,
+      "current_rect": {"x": 1200, "y": 20, "width": 1216, "height": 720},
+      "min_size": [1216, 700],
+      "traits": {
+        "role_hint": "companion",
+        "shape": "text_stream",
+        "interaction": "typing",
+        "privacy": "normal",
+        "confidence": 1.0,
+        "source": "rule",
+        "pane_count": 1
+      },
+      "envelope": {
+        "height_rule": "free",
+        "source": "preset",
+        "min_size": [1216, 700],
+        "saturation_width": 1360,
+        "aspect_ratio": null,
+        "tiers": [
+          {"width": 1216, "min_height": 700, "max_height": 1376, "label": "120列", "quality": 1.0}
+        ]
+      }
+    },
+    {
+      "hwnd": 703,
+      "process_name": "msedge.exe",
+      "class_name": "Chrome_WidgetWin_1",
+      "title": "Docs - Microsoft Edge",
+      "app_id": "msedge.exe:docs",
+      "role": "reference",
+      "weight": 0.45,
+      "current_rect": {"x": 1200, "y": 600, "width": 1128, "height": 680},
+      "min_size": [1128, 660],
+      "traits": {
+        "role_hint": "reference",
+        "shape": "document",
+        "interaction": "reading",
+        "privacy": "normal",
+        "confidence": 0.9,
+        "source": "rule",
+        "pane_count": 1
+      },
+      "envelope": {
+        "height_rule": "free",
+        "source": "preset",
+        "min_size": [1128, 660],
+        "saturation_width": 1360,
+        "aspect_ratio": null,
+        "tiers": [
+          {"width": 1128, "min_height": 660, "max_height": 1376, "label": "文档阅读", "quality": 1.0}
+        ]
+      }
+    },
+    {
+      "hwnd": 704,
+      "process_name": "WeChat.exe",
+      "class_name": "WeChatMainWndForPC",
+      "title": "微信",
+      "app_id": "wechat.exe",
+      "role": "ambient",
+      "weight": 0.2,
+      "current_rect": {"x": 20, "y": 720, "width": 1000, "height": 660},
+      "min_size": [1000, 660],
+      "traits": {
+        "role_hint": "ambient",
+        "shape": "fixed",
+        "interaction": "glancing",
+        "privacy": "local_only",
+        "confidence": 1.0,
+        "source": "rule",
+        "pane_count": 2
+      },
+      "envelope": {
+        "height_rule": "fixed",
+        "source": "measured",
+        "min_size": [1000, 660],
+        "saturation_width": 1080,
+        "aspect_ratio": 1.5,
+        "tiers": [
+          {"width": 1000, "min_height": 660, "max_height": 720, "label": "标准双栏", "quality": 1.0}
+        ]
+      }
+    }
+  ],
+  "expectations": {
+    "max_hard_violations": 0,
+    "expected_relaxation_level": 2,
+    "notes": "不塌缩硬门槛下两列无法同时放下四个窗口，应触发第 2 级把低权重窗口并入叠放格。"
+  }
+}

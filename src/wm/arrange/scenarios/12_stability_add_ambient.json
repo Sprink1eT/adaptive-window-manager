@@ -1,0 +1,155 @@
+{
+  "name": "12_stability_add_ambient",
+  "title": "M8 稳定性序列（步骤 1：新增背景窗口）",
+  "description": "在 11_stability_base 基础上新增微信（背景角色，hwnd=1104）并传入 previous_rects，其余 3 个核心窗口平均位移应 ≤ 8 px。",
+  "tags": ["stability", "m8", "sequence"],
+  "work_area": {"x": 0, "y": 0, "width": 2560, "height": 1392},
+  "dpi": 120,
+  "resolution": [2560, 1440],
+  "margin": 8,
+  "gap": 8,
+  "slack_strategy": "compact_center",
+  "max_candidates": 3,
+  "obstacles": [],
+  "associations": [
+    ["antigravity.exe", "windowsterminal.exe", 0.85]
+  ],
+  "previous_rects": {
+    "1101": {"x": 8, "y": 8, "width": 1320, "height": 768},
+    "1102": {"x": 1336, "y": 8, "width": 1216, "height": 808},
+    "1103": {"x": 1336, "y": 824, "width": 1216, "height": 560}
+  },
+  "windows": [
+    {
+      "hwnd": 1101,
+      "process_name": "Antigravity.exe",
+      "class_name": "Chrome_WidgetWin_1",
+      "title": "IDE - Antigravity",
+      "app_id": "antigravity.exe",
+      "role": "primary",
+      "weight": 1.0,
+      "current_rect": {"x": 8, "y": 8, "width": 1320, "height": 768},
+      "min_size": [1280, 680],
+      "traits": {
+        "role_hint": "primary",
+        "shape": "multipane",
+        "interaction": "typing",
+        "privacy": "normal",
+        "confidence": 1.0,
+        "source": "rule",
+        "pane_count": 3
+      },
+      "envelope": {
+        "height_rule": "aspect",
+        "source": "measured",
+        "min_size": [1280, 680],
+        "saturation_width": 1320,
+        "aspect_ratio": 1.6,
+        "tiers": [
+          {"width": 1280, "min_height": 720, "max_height": 840, "label": "最小三栏", "quality": 1.0}
+        ]
+      }
+    },
+    {
+      "hwnd": 1102,
+      "process_name": "WindowsTerminal.exe",
+      "class_name": "CASCADIA_HOSTING_WINDOW_CLASS",
+      "title": "Claude Code",
+      "app_id": "windowsterminal.exe",
+      "role": "companion",
+      "weight": 0.72,
+      "current_rect": {"x": 1336, "y": 8, "width": 1216, "height": 808},
+      "min_size": [1216, 560],
+      "traits": {
+        "role_hint": "companion",
+        "shape": "text_stream",
+        "interaction": "typing",
+        "privacy": "normal",
+        "confidence": 1.0,
+        "source": "rule",
+        "pane_count": 1
+      },
+      "envelope": {
+        "height_rule": "free",
+        "source": "preset",
+        "min_size": [1216, 560],
+        "saturation_width": 1216,
+        "aspect_ratio": 1.5,
+        "tiers": [
+          {"width": 1216, "min_height": 760, "max_height": 860, "label": "120列", "quality": 1.0}
+        ]
+      }
+    },
+    {
+      "hwnd": 1103,
+      "process_name": "msedge.exe",
+      "class_name": "Chrome_WidgetWin_1",
+      "title": "Docs - Microsoft Edge",
+      "app_id": "msedge.exe:docs",
+      "role": "reference",
+      "weight": 0.45,
+      "current_rect": {"x": 1336, "y": 824, "width": 1216, "height": 560},
+      "min_size": [780, 480],
+      "traits": {
+        "role_hint": "reference",
+        "shape": "document",
+        "interaction": "reading",
+        "privacy": "normal",
+        "confidence": 0.95,
+        "source": "rule",
+        "pane_count": 1
+      },
+      "envelope": {
+        "height_rule": "free",
+        "source": "preset",
+        "min_size": [780, 480],
+        "saturation_width": 1216,
+        "aspect_ratio": null,
+        "tiers": [
+          {"width": 1128, "min_height": 480, "max_height": 600, "label": "文档阅读", "quality": 1.0}
+        ]
+      }
+    },
+    {
+      "hwnd": 1104,
+      "process_name": "WeChat.exe",
+      "class_name": "WeChatMainWndForPC",
+      "title": "微信",
+      "app_id": "wechat.exe",
+      "role": "ambient",
+      "weight": 0.2,
+      "current_rect": {"x": 8, "y": 784, "width": 900, "height": 600},
+      "min_size": [900, 600],
+      "traits": {
+        "role_hint": "ambient",
+        "shape": "fixed",
+        "interaction": "glancing",
+        "privacy": "local_only",
+        "confidence": 1.0,
+        "source": "rule",
+        "pane_count": 2
+      },
+      "envelope": {
+        "height_rule": "fixed",
+        "source": "measured",
+        "min_size": [900, 600],
+        "saturation_width": 900,
+        "aspect_ratio": 1.5,
+        "tiers": [
+          {"width": 900, "min_height": 600, "max_height": 600, "label": "标准双栏", "quality": 1.0}
+        ]
+      }
+    }
+  ],
+  "sequence": {
+    "group": "ambient_toggle",
+    "step": 1,
+    "ignored_hwnds": [1104]
+  },
+  "expectations": {
+    "max_hard_violations": 0,
+    "expected_relaxation_level": 0,
+    "max_stability_shift_px": 8.0,
+    "notes": "新增微信应直接落入左下方空闲区，1101/1102/1103 位移接近 0。"
+  }
+}
