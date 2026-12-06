@@ -32,10 +32,12 @@ from wm.status import HotkeyStatus, ProbeHistory
 from wm.store import ProfileStore, default_db_path, make_key
 from wm.tray import TrayController
 from wm.types import Anchor, Profile, ProfileSource, Rect, WindowInfo
+from wm.ui.app_icon import app_icon
 from wm.ui.probe_flow import ProbeFlow
 from wm.ui.probe_runner import ProbeRunner, make_prober_factory
 from wm.ui.settings_window import SettingsWindow
 from wm.ui.texts import MSG_PROBE_PAUSED
+from wm.ui.theme_manager import ensure_installed
 from wm.winapi import UndoStack, WindowAccessDenied
 
 # 固定名字而不是 __name__：用 `python -m wm.app` 启动时 __name__ 是 "__main__"，
@@ -787,6 +789,10 @@ def main() -> None:
         # 4. 创建 Qt 应用并允许无主窗口常驻托盘
         app = QApplication(sys.argv)
         app.setQuitOnLastWindowClosed(False)
+        # 安装 Fluent 主题（Fusion 基础样式 + 全局样式表）并设置品牌图标；
+        # 必须早于任何窗口 / 托盘菜单的创建，它们构造时就会读取当前主题
+        ensure_installed(app)
+        app.setWindowIcon(app_icon())
 
         # 5. 初始化核心模块与业务控制器（全部在主线程使用）
         store = ProfileStore()

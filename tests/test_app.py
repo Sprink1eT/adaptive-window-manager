@@ -723,6 +723,9 @@ def test_main_full_startup_sequence_and_finally_cleanup(
         def setQuitOnLastWindowClosed(self, flag: bool) -> None:
             order.append(f"quit_on_last={flag}")
 
+        def setWindowIcon(self, _icon: Any) -> None:
+            return None
+
         def quit(self) -> None:
             order.append("qapp_quit")
 
@@ -800,6 +803,8 @@ def test_main_full_startup_sequence_and_finally_cleanup(
     monkeypatch.setattr(app_mod, "SettingsWindow", _FakeWindow)
     monkeypatch.setattr(app_mod, "InstanceServer", _FakeInstanceServer)
     monkeypatch.setattr(app_mod, "load_settings", lambda: app_mod.Settings())
+    # 假 QApplication 没有 setStyle / setFont 等；主题安装另有 test_theme 覆盖，这里桩掉
+    monkeypatch.setattr(app_mod, "ensure_installed", lambda _app: None)
     from wm import uia
 
     monkeypatch.setattr(uia, "prewarm", lambda: order.append("uia_prewarm"))
