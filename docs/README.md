@@ -1,0 +1,24 @@
+# 文档索引
+
+文档按“现行 / 归档（按版本号）/ 调研”分类。代码按功能分包，见 [AGENTS.md](../AGENTS.md) 的模块表。
+
+## 现行文档（`current/`）
+
+| 文件 | 内容 |
+| --- | --- |
+| [plan.md](current/plan.md) | 产品计划书（意图，冲突时以它为准） |
+| [plan-b.md](current/plan-b.md) | 能力 B（多窗口排布）方案 |
+| [design-system.md](current/design-system.md) | Fluent 2 设计系统：令牌、组件、动效 |
+
+## 归档（`archive/`，已完成阶段，仅供查阅）
+
+| 版本 | 功能 | 内容 |
+| --- | --- | --- |
+| v0.1 | 能力 A：单窗口最优尺寸与缓存 | `archive/v0.1-capability-a/tasks/`（任务 00–04 阶段 1、10–14 阶段 2、20 后续概要）、`SWARM_KICKOFF.md`、早期交接稿 `smart_window_layout_handoff.md` |
+| v0.2 | 能力 B：多窗口排布、学习、叠放、视频适配 | `archive/v0.2-capability-b/tasks/`（任务 30–39 状态与各任务、45 叠放打磨）、`review/38-preview/`（排布预览评审截图） |
+
+> 归档文件里的相对路径和快捷键等是当时的写法，可能与现状不同；以 `current/` 和代码为准。
+
+## 调研（`research/`）
+
+窗口最优尺寸设计规范研究、能力 B 方案调研等报告。

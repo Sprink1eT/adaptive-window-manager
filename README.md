@@ -2,7 +2,7 @@
 
 一个 Windows 托盘小工具：按 `Ctrl+Alt+F`，当前窗口变成“内容刚好装下、面积尽量小”的尺寸，并按应用记住，下次一键恢复。
 
-> 状态：规划完成，开发尚未开始。计划见 [docs/plan.md](docs/plan.md)，任务见 [docs/tasks/](docs/tasks/)。
+> 状态：v0.2（能力 A 单窗口 + 能力 B 多窗口排布）已可日常使用。计划见 [docs/current/plan.md](docs/current/plan.md)，全部文档索引见 [docs/README.md](docs/README.md)。
 
 ## 开发
 
@@ -18,7 +18,7 @@ uv run awm        # 带控制台，开发调试用
 
 ## 界面与设计语言
 
-界面统一采用 **Windows 11 Fluent 2** 设计语言（Mica 材质、分层卡片、系统强调色、跟随系统亮 / 暗）。设计令牌、组件库、样式表约定、“怎么新增一个界面”的清单都写在 [docs/design-system.md](docs/design-system.md)。
+界面统一采用 **Windows 11 Fluent 2** 设计语言（Mica 材质、分层卡片、系统强调色、跟随系统亮 / 暗）。设计令牌、组件库、样式表约定、“怎么新增一个界面”的清单都写在 [docs/current/design-system.md](docs/current/design-system.md)。
 
 改了界面之后，用图库脚本把所有组件和界面渲染成亮 / 暗两套截图，肉眼检查一致性（Linux 上也能跑）：
 

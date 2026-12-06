@@ -32,7 +32,7 @@ from wm.ui.theme import (  # noqa: E402
 from wm.ui.theme_manager import current_theme, ensure_installed, theme_manager  # noqa: E402
 from wm.ui.tokens import DARK, LIGHT, PALETTES, Palette  # noqa: E402
 
-DOC = Path(__file__).resolve().parent.parent / "docs" / "design-system.md"
+DOC = Path(__file__).resolve().parent.parent / "docs" / "current" / "design-system.md"
 
 ACCENTS = ["#0078D4", "#FFB900", "#10137C", "#E3008C", "#107C10", "#FF8C00", "#000000", "#FFFFFF"]
 
@@ -517,7 +517,7 @@ def test_theme_manager_override_roundtrip(qapp: QApplication, restore_theme: Non
 
 
 def test_design_doc_mentions_every_token_key() -> None:
-    assert DOC.exists(), "缺少 docs/design-system.md"
+    assert DOC.exists(), "缺少 docs/current/design-system.md"
     text = DOC.read_text(encoding="utf-8")
     for table_name, table in (
         ("TYPE", tokens.TYPE),

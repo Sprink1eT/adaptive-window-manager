@@ -56,7 +56,7 @@
 
 ## 技术选型与架构
 
-Python 3.12 + PySide6（已确认）。模块与职责见 `AGENTS.md`，任务拆分见 `docs/tasks/`。
+Python 3.12 + PySide6（已确认）。模块与职责见 `AGENTS.md`，任务拆分见 `docs/archive/`（已完成阶段的任务文件，索引见 `docs/README.md`）。
 
 ## 能力 B 与视觉模型后端
 
