@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import random
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -86,6 +87,7 @@ class _Pending:
 
     response: SurveyResponse
     candidates: tuple[LayoutCandidate, ...]
+    order: tuple[int, ...] = ()  # 展示顺序（元素是求解器候选下标），随机打乱以避免位置偏差
 
 
 def _css(color: str) -> str:
@@ -281,7 +283,9 @@ class SurveyWindow(QWidget):
         if not cands:  # 求解器给不出方案：只记录用户排布
             self._finish(resp)
             return
-        self._pending = _Pending(resp, cands)
+        order = list(range(len(cands)))
+        random.Random(f"{self._pid}:{spec.name}").shuffle(order)  # 确定性打乱，便于复现
+        self._pending = _Pending(resp, cands, tuple(order))
         self._show_step2()
 
     def _show_step2(self) -> None:
@@ -319,12 +323,13 @@ class SurveyWindow(QWidget):
             make_canvas(from_normalized(self._pending.response.user_rects, req.work_area)), 1, 0
         )
         names = "ABC"
-        for i, cand in enumerate(self._pending.candidates):
-            col = (i + 1) % 2
-            row = ((i + 1) // 2) * 2
+        for pos, i in enumerate(self._pending.order):
+            cand = self._pending.candidates[i]
+            col = (pos + 1) % 2
+            row = ((pos + 1) // 2) * 2
             head = QHBoxLayout()
-            radio = QRadioButton(f"方案 {names[i]}")
-            self._group.addButton(radio, i)
+            radio = QRadioButton(f"方案 {names[pos]}")
+            self._group.addButton(radio, i)  # id 用求解器下标，分析时无需再换算
             rating = QComboBox()
             rating.addItems(RATING_CHOICES)
             self._ratings.append(rating)
@@ -351,11 +356,14 @@ class SurveyWindow(QWidget):
         if choice == -1:
             self._error.setText("请先选出你最喜欢的方案，或选“都不如我的”。")
             return
-        ratings = [r.currentIndex() for r in self._ratings]
-        if 0 in ratings:
+        shown = [r.currentIndex() for r in self._ratings]  # 按展示顺序
+        if 0 in shown:
             self._error.setText("请给每个方案打分（1–5）。")
             return
         resp = self._pending.response
+        ratings = [0] * len(shown)
+        for pos, i in enumerate(self._pending.order):
+            ratings[i] = shown[pos]  # 还原成求解器顺序
         resp.ratings = ratings
         resp.none_better = choice == -2
         resp.favourite = None if choice == -2 else choice

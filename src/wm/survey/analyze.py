@@ -125,21 +125,37 @@ def favourite_is_first_rate(responses: Sequence[SurveyResponse]) -> tuple[int, i
 
 # ---- 权重拟合与留一法 ---------------------------------------------------
 
-# 假定 wm.learn.fit_weights 的签名：
-#   fit_weights(samples: Sequence[tuple[LayoutCandidate, Sequence[LayoutCandidate]]])
-#       -> ArrangeWeights
-# 其中每个样本是（被选中的候选，未被选中的候选们）。
+# 对外统一成“（被选中的候选，未被选中的候选们）”的样本；
+# ``load_fit_weights`` 负责转成 ``wm.learn.Choice``。
 FitFn = Callable[[Sequence[tuple[LayoutCandidate, Sequence[LayoutCandidate]]]], ArrangeWeights]
 
 
 def load_fit_weights() -> FitFn | None:
-    """延迟导入 ``wm.learn.fit_weights``；模块或函数缺失时返回 None。"""
+    """延迟导入 ``wm.learn.fit_weights`` 并适配成（被选候选，落选候选们）的签名。"""
     try:
         mod = importlib.import_module("wm.learn")
     except ImportError:
         return None
     fn = getattr(mod, "fit_weights", None)
-    return fn if callable(fn) else None
+    choice_cls = getattr(mod, "Choice", None)
+    if not callable(fn) or choice_cls is None:
+        return None
+
+    def adapted(
+        samples: Sequence[tuple[LayoutCandidate, Sequence[LayoutCandidate]]],
+    ) -> ArrangeWeights:
+        choices = [
+            choice_cls(
+                chosen=dict(win.cost_breakdown),
+                skipped=[dict(c.cost_breakdown) for c in lost],
+                timestamp=float(i),
+            )
+            for i, (win, lost) in enumerate(samples)
+        ]
+        result: ArrangeWeights = fn(choices)
+        return result
+
+    return adapted
 
 
 @dataclass(frozen=True)
