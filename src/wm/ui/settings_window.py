@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
+from dataclasses import replace
 
 from PySide6.QtCore import Qt, QTimer, QVariantAnimation
 from PySide6.QtGui import QCloseEvent, QHideEvent, QResizeEvent, QShowEvent
@@ -168,6 +169,7 @@ class SettingsWindow(FluentWindow):
         self._autostart_state = False  # 开机自启的“最后一次已知状态”，失败回滚时用
         self._dirty = False
         self._loading = False
+        self._base_settings = Settings()
         self._tier = ""
         self._fade_anim: object = None
         self._fade_page: QWidget | None = None
@@ -258,6 +260,7 @@ class SettingsWindow(FluentWindow):
         self._ratio_spin = self._rules.ratio_spin
         self._timeout_spin = self._rules.timeout_spin
         self._overlay_check = self._rules.overlay_check
+        self._arrange_enabled_check = self._rules.arrange_enabled_check
         self._autostart_check = self._general.autostart_check
         self._info_labels: dict[str, QLabel] = {
             **self._overview.info_labels,
@@ -330,12 +333,14 @@ class SettingsWindow(FluentWindow):
             name: pf.sequence_to_combo(edit.keySequence())
             for name, edit in self._hotkey_edits.items()
         }
-        return Settings(
+        return replace(
+            self._base_settings,
             hotkeys=hotkeys,
             height_style=self._rules.height_style(),
             custom_ratio=round(self._ratio_spin.value(), 2),
             toast_timeout_s=self._timeout_spin.value(),
             show_progress_overlay=self._overlay_check.isChecked(),
+            arrange_enabled=self._arrange_enabled_check.isChecked(),
         )
 
     def validate_hotkeys(self) -> bool:
@@ -562,6 +567,7 @@ class SettingsWindow(FluentWindow):
     def _load_settings_into_widgets(self, settings: Settings) -> None:
         """把 Settings 放进控件（不包含开机自启，它不属于 Settings）；不会标记“未应用”。"""
         settings = Settings.from_dict(settings.to_dict())  # 过一遍 validate，不改传入对象
+        self._base_settings = settings
         self._loading = True
         try:
             for name, card in self._general.hotkey_cards.items():
@@ -571,6 +577,7 @@ class SettingsWindow(FluentWindow):
             self._ratio_spin.setValue(settings.custom_ratio)
             self._timeout_spin.setValue(settings.toast_timeout_s)
             self._overlay_check.setChecked(settings.show_progress_overlay)
+            self._arrange_enabled_check.setChecked(settings.arrange_enabled)
         finally:
             self._loading = False
         self._general.refresh_badges()

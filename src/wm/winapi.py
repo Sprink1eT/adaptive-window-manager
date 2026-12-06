@@ -715,6 +715,37 @@ def is_window_maximized(hwnd: int) -> bool:
     return bool(libs.user32.IsZoomed(hwnd))
 
 
+def get_window_normal_rect(hwnd: int) -> Rect | None:
+    """通过 ``GetWindowPlacement`` 读取窗口还原后的普通态矩形（``rcNormalPosition``）。
+
+    最大化窗口当前的可见边框等于整个工作区，若直接交给多窗口排布求解器，
+    兜底包络会以为该窗口“至少要占满整屏”从而被求解器跳过。通过读取
+    ``rcNormalPosition`` 可在不闪烁还原窗口的前提下拿到其普通态尺寸。
+
+    Args:
+        hwnd: 目标窗口句柄（HWND 整数值）。
+
+    Returns:
+        有效普通态矩形 ``Rect``；句柄无效或查询失败返回 ``None``。
+    """
+    if hwnd <= 0:
+        return None
+    libs = _get_libs()
+    if not libs.user32.IsWindow(hwnd):
+        return None
+    data = _get_window_placement(hwnd)
+    if data is None:
+        return None
+    left, top, right, bottom = data.normal_rect
+    width = right - left
+    height = bottom - top
+    if width <= 0 or height <= 0:
+        return None
+    from wm.types import Rect
+
+    return Rect(x=left, y=top, width=width, height=height)
+
+
 def is_window_minimized(hwnd: int) -> bool:
     """判断指定窗口当前是否处于最小化状态。
 

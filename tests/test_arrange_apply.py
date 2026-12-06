@@ -134,6 +134,7 @@ def test_normal_apply() -> None:
     assert res.rounds == 1 and not res.re_solved
     assert set(res.applied_hwnds) == {1, 2}
     assert be.rects[1] == t1 and be.rects[2] == t2
+    assert res.final_rects == {1: t1, 2: t2}
     assert res.undo_group_id is not None
     assert be.undo_pushed == [[1, 2]]
 
@@ -171,6 +172,7 @@ def test_min_size_triggers_resolve() -> None:
     assert len(seen) == 1
     assert be.rects[1] == Rect(0, 0, 700, 500)
     assert be.rects[2] == Rect(720, 0, 600, 500)
+    assert res.final_rects == {1: Rect(0, 0, 700, 500), 2: Rect(720, 0, 600, 500)}
     assert set(res.applied_hwnds) == {1, 2}
     assert res.failed_hwnds == ()
 
@@ -194,6 +196,7 @@ def test_access_denied_becomes_obstacle() -> None:
     assert [w.hwnd for w in captured[0].windows] == [1]
     assert res.applied_hwnds == (1,)
     assert be.rects[1] == Rect(0, 0, 580, 500)
+    assert res.final_rects == {1: Rect(0, 0, 580, 500)}
     assert be.rects[2] == start[2]
 
 
@@ -226,6 +229,7 @@ def test_exception_rolls_back_group() -> None:
     res = apply_plan(cand, _request(start), backend=be)
     assert res.undo_group_id is None
     assert res.applied_hwnds == ()
+    assert res.final_rects == {}
     assert be.undo_popped == 1
     assert be.rects == start
 

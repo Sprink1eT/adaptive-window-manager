@@ -20,12 +20,13 @@ from ctypes import wintypes
 from pathlib import Path
 from typing import Final
 
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtWidgets import QApplication
 
 from wm import winapi
 from wm.app_panel import AppPanelBackend
 from wm.arrange.apply import get_shared_stack_cycler
+from wm.arrange.runner import ArrangeRunner
 from wm.arrange.stack_cycle import StackCycler
 from wm.hotkey import HotkeyManager
 from wm.instance import InstanceServer, notify_running_instance
@@ -331,6 +332,24 @@ def _prewarm_uia() -> None:
         logger.exception("UIA 预热失败（忽略）")
 
 
+class _MainThreadDispatcher(QObject):
+    """通过 Qt 信号把工作线程回调安全派发回 Qt 主线程。"""
+
+    _invoke = Signal(object)
+
+    def __init__(self, parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self._invoke.connect(self._run)
+
+    def post(self, fn: Callable[[], None]) -> None:
+        self._invoke.emit(fn)
+
+    @staticmethod
+    def _run(fn: object) -> None:
+        if callable(fn):
+            fn()
+
+
 class AppController:
     """核心业务控制器，在 Qt 主线程内串联热键、托盘、存储、窗口控制与自动探测。
 
@@ -347,6 +366,7 @@ class AppController:
         hotkeys: HotkeyManager,
         quit_callback: Callable[[], None],
         probe_flow: ProbeFlow | None = None,
+        arrange_runner: ArrangeRunner | None = None,
         settings: Settings | None = None,
         history: ProbeHistory | None = None,
         stack_cycler: StackCycler | None = None,
@@ -384,11 +404,36 @@ class AppController:
             )
         )
         self._probe.show_progress_overlay = self.settings.show_progress_overlay
+        self._arrange_dispatcher = _MainThreadDispatcher()
+        self._arrange: ArrangeRunner = (
+            arrange_runner
+            if arrange_runner is not None
+            else ArrangeRunner(
+                settings_getter=lambda: self.settings,
+                store=store,
+                undo_stack=undo_stack,
+                notify=self._notify,
+                dispatch_to_main=self._arrange_dispatcher.post,
+                list_windows_fn=winapi.list_visible_windows,
+                get_foreground_fn=winapi.get_foreground_window,
+                is_minimized_fn=winapi.is_window_minimized,
+                is_maximized_fn=winapi.is_window_maximized,
+                is_topmost_fn=winapi.is_window_topmost,
+                is_noactivate_fn=winapi.is_window_noactivate,
+                get_normal_rect_fn=winapi.get_window_normal_rect,
+            )
+        )
+        self._tray.set_arrange_enabled(self.settings.arrange_enabled)
 
     @property
     def probe_flow(self) -> ProbeFlow:
         """自动探测流程控制器。"""
         return self._probe
+
+    @property
+    def arrange_runner(self) -> ArrangeRunner:
+        """多窗口自动排布运行器（能力 B）。"""
+        return self._arrange
 
     def _notify(self, message: str) -> None:
         """弹出托盘气泡（探测流程用）。"""
@@ -404,6 +449,7 @@ class AppController:
     def wire_signals(self) -> None:
         """连接托盘图标信号到控制器槽函数。"""
         self._tray.fit_requested.connect(self.fit_window_by_hwnd)
+        self._tray.arrange_requested.connect(self.arrange_desktop)
         self._tray.pause_toggled.connect(self.on_pause_toggled)
         self._tray.quit_requested.connect(self.on_quit_requested)
 
@@ -427,6 +473,12 @@ class AppController:
             "reprobe": self.reprobe_foreground,
             "cycle_stack": self.cycle_stack,
         }
+        if self.settings.arrange_enabled:
+            callbacks["arrange"] = self.arrange_desktop
+        else:
+            # 能力 B 关闭时立即注销排布快捷键，避免抢占 Ctrl+Alt+L
+            self._hotkeys.unregister("arrange")
+            self._hotkey_state.pop("arrange", None)
         # 先注销所有组合键有变化的动作：否则“互换”两个快捷键时，新组合会被另一个动作的旧绑定挡住
         for name in callbacks:
             prev = self._hotkey_state.get(name)
@@ -459,12 +511,34 @@ class AppController:
         ]
 
     def apply_settings(self, settings: Settings) -> list[str]:
-        """设置面板点“应用”后生效：重绑快捷键、更新探测参数。返回注册失败的动作名。"""
+        """设置面板点“应用”后生效：重绑快捷键、更新探测参数与能力 B 开关。返回注册失败的动作名。"""
         self.settings = settings
         self._probe.set_toast_timeout_ms(settings.toast_timeout_s * 1000)
         self._probe.show_progress_overlay = settings.show_progress_overlay
-        logger.info("设置已更新: 高度风格=%s", settings.height_style)
+        self._tray.set_arrange_enabled(settings.arrange_enabled)
+        logger.info(
+            "设置已更新: 高度风格=%s, 能力B=%s",
+            settings.height_style,
+            "开启" if settings.arrange_enabled else "关闭",
+        )
         return self._register_hotkeys(notify=False)
+
+    def arrange_desktop(self) -> bool:
+        """响应 ``Ctrl+Alt+L`` 与托盘“排布当前桌面”：触发多窗口自动排布（能力 B）。"""
+        if not self.settings.arrange_enabled:
+            logger.info("能力 B 已关闭，忽略本次多窗口排布请求")
+            return False
+        if self._hotkeys.paused:
+            logger.info("已暂停，拒绝多窗口排布")
+            self._tray.show_message(APP_NAME, MSG_PROBE_PAUSED)
+            return False
+        if self._probe_busy("多窗口排布"):
+            return False
+        if self._arrange.busy:
+            logger.info("正在计算多窗口排布，忽略重复触发")
+            return False
+        self._probe.finalize_pending()
+        return self._arrange.start()
 
     def fit_foreground(self) -> bool:
         """响应 ``Ctrl+Alt+F``：一键适配当前前台窗口。"""
@@ -840,6 +914,10 @@ class AppController:
             self._probe.shutdown()
         except Exception:
             logger.exception("结束自动探测时发生异常")
+        try:
+            self._arrange.shutdown()
+        except Exception:
+            logger.exception("结束多窗口排布运行器时发生异常")
         try:
             self._hotkeys.unregister_all()
         except Exception:
