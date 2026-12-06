@@ -1,7 +1,7 @@
 {
   "name": "11_stability_base",
   "title": "M8 稳定性序列（步骤 0：无背景窗口）",
-  "description": "增删背景窗口稳定性测试序列的基准步：3 个核心窗口（Antigravity + 终端 + Edge）。",
+  "description": "增删背景窗口稳定性测试序列的基准步：3 个核心窗口（Antigravity + 终端 + Edge）。传入 previous_rects（即用户当前已摆好的布局），稳定优先应使求解结果保持原位，作为 12 号场景增加背景窗口前的上一次排布；此前缺少该字段，基准步输出与 12 号的 previous_rects 不一致，导致 M8 把两套无关布局相比（449.8 px）而非求解器不稳定。",
   "tags": ["stability", "m8", "sequence"],
   "work_area": {"x": 0, "y": 0, "width": 2560, "height": 1392},
   "dpi": 120,
@@ -10,6 +10,11 @@
   "gap": 8,
   "slack_strategy": "compact_center",
   "max_candidates": 3,
+  "previous_rects": {
+    "1101": {"x": 8, "y": 8, "width": 1320, "height": 768},
+    "1102": {"x": 1336, "y": 8, "width": 1216, "height": 808},
+    "1103": {"x": 1336, "y": 824, "width": 1216, "height": 560}
+  },
   "obstacles": [],
   "associations": [
     ["antigravity.exe", "windowsterminal.exe", 0.85]
