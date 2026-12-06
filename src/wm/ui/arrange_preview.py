@@ -1184,12 +1184,14 @@ class ArrangePreviewOverlay(QWidget, ThemeAware):
         if not self._boxes:
             return
         painter = QPainter(self)
-        # 先压暗桌面，再画幽灵框
-        painter.fillRect(self.rect(), QColor(with_alpha(self._theme.p.shadow, DIM_ALPHA)))
-        boxes = [(box, self._shown.get(box.hwnd, self._map(box.target))) for box in self._boxes]
-        self._art.paint(painter, boxes, self._selected, self._theme)
-        self._paint_swarm(painter)
-        painter.end()
+        try:
+            # 先压暗桌面，再画幽灵框
+            painter.fillRect(self.rect(), QColor(with_alpha(self._theme.p.shadow, DIM_ALPHA)))
+            boxes = [(box, self._shown.get(box.hwnd, self._map(box.target))) for box in self._boxes]
+            self._art.paint(painter, boxes, self._selected, self._theme)
+            self._paint_swarm(painter)
+        finally:
+            painter.end()  # 绘制中途抛异常也必须结束画笔，否则整屏浮层会黑屏卡死
 
     def _paint_swarm(self, painter: QPainter) -> None:
         """蜂群：每个正在移动的窗口带一个强调色小点和渐隐拖尾，到位后消失。"""
@@ -1205,7 +1207,9 @@ class ArrangePreviewOverlay(QWidget, ThemeAware):
                 age = i / n
                 line = QColor(base)
                 line.setAlphaF(0.55 * age)
-                painter.setPen(QPen(line, 1.0 + 3.0 * age, cap=Qt.PenCapStyle.RoundCap))
+                pen = QPen(line, 1.0 + 3.0 * age)
+                pen.setCapStyle(Qt.PenCapStyle.RoundCap)  # 注意 QPen 构造函数没有 cap= 关键字
+                painter.setPen(pen)
                 painter.drawLine(trail[i - 1], trail[i])
             painter.setPen(Qt.PenStyle.NoPen)
             for i, pt in enumerate(trail):

@@ -828,3 +828,31 @@ def test_swarm_trails_grow_during_slide_and_clear_after(
     assert not view._trails
     view.hide_preview()
     view.deleteLater()
+
+
+def test_paint_during_slide_raises_nothing(
+    qapp: QApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """回归：滑动途中真正绘制（含蜂群拖尾）不能抛异常。
+
+    Qt 会吞掉 ``paintEvent`` 里的 Python 异常，只在 stderr 打印，pytest 看不出来；
+    所以这里临时挂 ``sys.excepthook`` 抓它。曾因 ``QPen(cap=...)`` 关键字不存在，
+    真机第一次预览就黑屏、第二次卡死。
+    """
+    import sys
+
+    errors: list[BaseException] = []
+    monkeypatch.setattr(sys, "excepthook", lambda _t, v, _tb: errors.append(v))
+    monkeypatch.setattr(motion, "animations_enabled", lambda: True)
+    plan, windows = _plan_and_windows()
+    view = ArrangePreviewOverlay(hotkeys=_FakeGrabber())
+    view.show_plan(plan, windows, WORK_AREA, screens=SCREENS_100)
+    deadline = time.monotonic() + 1.0
+    while time.monotonic() < deadline and not any(len(t) >= 3 for t in view._trails.values()):
+        qapp.processEvents()
+    assert any(len(t) >= 3 for t in view._trails.values())  # 拖尾确实有点
+    view.grab()  # 同步绘制一帧（此时有拖尾）
+    qapp.processEvents()
+    assert not errors, errors
+    view.hide_preview()
+    view.deleteLater()
