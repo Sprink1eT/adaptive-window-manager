@@ -23,6 +23,11 @@ def _font_stack(families: tuple[str, ...]) -> str:
     return ", ".join(f'"{f}"' if " " in f else f for f in families)
 
 
+# Fusion 的表格单元格在样式表内边距之外还会给文字加 3 px 边距
+# （PM_FocusFrameHMargin 2 px + 1 px）；表头没有，要补上才能让表头和单元格文字左对齐
+_ITEM_TEXT_MARGIN = 3
+
+
 def build_stylesheet(t: Theme) -> str:
     """生成完整样式表（字符串）。"""
     p, a = t.p, t.accent
@@ -69,6 +74,7 @@ QFrame#InfoBar[tone="accent"] {{ background: {css(a.selection)}; }}
 /* ---- 徽章 / 键帽 ---- */
 QLabel#Badge {{ border: 1px solid transparent; border-radius: 10px; padding: 1px 10px; font-size: {caption.size}px;
     font-weight: 600; background: {css(p.control)}; color: {css(p.text_secondary)}; }}
+QLabel#Badge[tone="neutral"] {{ background: {css(p.subtle_hover)}; border-color: {css(p.control_stroke)}; }}
 QLabel#Badge[tone="accent"] {{ background: {css(a.selection)}; color: {css(a.text)}; }}
 QLabel#Badge[tone="success"] {{ background: {css(p.success_bg)}; color: {css(p.success)}; }}
 QLabel#Badge[tone="caution"] {{ background: {css(p.caution_bg)}; color: {css(p.caution)}; }}
@@ -163,7 +169,8 @@ QTableView::item:hover {{ background: {css(p.subtle_hover)}; }}
 QTableView::item:selected {{ background: {css(a.selection)}; color: {css(p.text)}; }}
 QHeaderView {{ background: transparent; }}
 QHeaderView::section {{ background: transparent; color: {css(p.text_secondary)}; border: none;
-    border-bottom: 1px solid {css(p.divider)}; padding: 8px 12px; font-size: {caption.size}px;
+    border-bottom: 1px solid {css(p.divider)}; padding: 8px 12px 8px {12 + _ITEM_TEXT_MARGIN}px;
+    font-size: {caption.size}px;
     font-weight: 600; }}
 QTableCornerButton::section {{ background: transparent; border: none; }}
 

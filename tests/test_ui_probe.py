@@ -42,8 +42,8 @@ from wm.types import (  # noqa: E402
     Rect,
     WindowInfo,
 )
-from wm.ui import geometry, texts, theme  # noqa: E402
-from wm.ui.overlay import BORDER_WIDTH, ProbeOverlay  # noqa: E402
+from wm.ui import geometry, motion, texts, theme  # noqa: E402
+from wm.ui.overlay import BORDER_WIDTH, HALO, ProbeOverlay, compute_layout  # noqa: E402
 from wm.ui.probe_flow import (  # noqa: E402
     CANCEL_HOTKEY_NAME,
     FINE_TUNE_BACK_NAME,
@@ -53,7 +53,7 @@ from wm.ui.probe_flow import (  # noqa: E402
 )
 from wm.ui.probe_runner import ProbeRunner  # noqa: E402
 from wm.ui.probe_ui import ProbeUi  # noqa: E402
-from wm.ui.toast import ResultToast  # noqa: E402
+from wm.ui.toast import TOAST_WIDTH, ResultToast, preview_toast  # noqa: E402
 from wm.winapi import WindowAccessDenied  # noqa: E402
 
 
@@ -431,14 +431,18 @@ def test_accent_color_parsing_and_reader_fallbacks() -> None:
     assert theme.read_accent_color(_boom) == theme.DEFAULT_ACCENT
 
 
-def test_theme_lightness_and_card_colors() -> None:
+def test_theme_lightness_and_build() -> None:
+    """亮 / 暗判断；Theme.build 按亮暗选中性色，强调色派生出按钮底和其上的字色。"""
     assert theme.is_dark_lightness(30) is True
     assert theme.is_dark_lightness(240) is False
-    dark = theme.card_colors(True, "#123456")
-    light = theme.card_colors(False, "#123456")
-    assert dark.text != light.text
-    assert dark.background != light.background
-    assert dark.accent == light.accent == "#123456"
+    dark = theme.Theme.build(True, "#123456")
+    light = theme.Theme.build(False, "#123456")
+    assert dark.dark and not light.dark
+    assert dark.p.text != light.p.text
+    assert dark.p.flyout != light.p.flyout
+    assert dark.accent.base == light.accent.base == "#123456"
+    for t in (dark, light):
+        assert theme.contrast_ratio(t.accent.on_fill, t.accent.fill) >= 4.5
 
 
 def test_texts_toast_progress_countdown() -> None:
@@ -450,9 +454,20 @@ def test_texts_toast_progress_countdown() -> None:
     assert texts.format_change(Rect(0, 0, 1000, 1000), Rect(0, 0, 1100, 1000)) == "比原来大 10%"
     assert texts.format_change(original, original) == "与原来大小相同"
     assert texts.format_progress_text(3, Rect(0, 0, 1280, 860)) == (
-        "正在测量 第 3 步 · 1280×860 · Esc 取消"
+        "正在测量 · 第 3 步 · 1280×860 · Esc 取消"
     )
     assert texts.format_progress_text(0, Rect(0, 0, 1280, 860)).startswith("准备测量")
+    assert texts.split_progress_caption("正在测量 · 第 3 步 · 1280×860 · Esc 取消") == (
+        "正在测量",
+        " · 第 3 步 · 1280×860",
+        True,
+    )
+    assert texts.split_progress_caption("准备测量") == ("准备测量", "", False)
+    assert texts.split_toast_text("已适配 1280×860，比原来小 23%") == (
+        "已适配 1280×860",
+        "比原来小 23%",
+    )
+    assert texts.split_toast_text("已适配 1280×860") == ("已适配 1280×860", "")
     assert texts.format_countdown(8000) == "8 秒后自动保留"
     assert texts.format_countdown(7001) == "8 秒后自动保留"
     assert texts.format_countdown(7000) == "7 秒后自动保留"
@@ -481,7 +496,7 @@ def test_overlay_flags_geometry_and_paint(qapp: QApplication) -> None:
     assert overlay.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
 
     target = Rect(100, 100, 400, 300)
-    overlay.show_target(target, "正在测量 第 3 步 · 400×300 · Esc 取消")
+    overlay.show_target(target, "正在测量 · 第 3 步 · 400×300 · Esc 取消")
     qapp.processEvents()
     assert overlay.isVisible()
     border = QRect(
@@ -491,9 +506,24 @@ def test_overlay_flags_geometry_and_paint(qapp: QApplication) -> None:
     assert overlay.geometry().top() < border.top()  # 卡片放在了窗口外的上方
     assert not overlay.grab().isNull()
 
-    overlay.show_target(target, None)  # 微调时只画边框
-    assert overlay.geometry() == border
+    capsule = overlay.capsule_rect()
+    assert capsule is not None and overlay.geometry().contains(capsule)  # 窗口范围包含胶囊
+    assert capsule.bottom() < border.top()
+
+    overlay.show_target(target, None)  # 微调：只画边框 + 尺寸标签，不画胶囊
+    ring = border.adjusted(
+        -(HALO - BORDER_WIDTH), -(HALO - BORDER_WIDTH), HALO - BORDER_WIDTH, HALO - BORDER_WIDTH
+    )
+    assert overlay.geometry().contains(ring)
     assert overlay.caption is None
+    assert overlay.capsule_rect() is None
+    assert overlay.size_tags == ("400", "300")
+    w_tag, h_tag = overlay.tag_rects()
+    assert w_tag is not None and h_tag is not None
+    assert overlay.geometry().contains(w_tag) and overlay.geometry().contains(h_tag)
+    assert abs(w_tag.center().x() - border.center().x()) <= 1  # 顶边中点
+    assert abs(h_tag.center().y() - border.center().y()) <= 1  # 右边中点
+    assert not overlay.grab().isNull()
     overlay.hide()
     overlay.deleteLater()
 
@@ -518,13 +548,16 @@ def test_toast_buttons_signals_and_fine_tune_mode(qapp: QApplication) -> None:
     qapp.processEvents()
     assert toast.mode == "result"
     assert toast.isVisible()
-    assert toast.title_text == "已适配 1280×860，比原来小 23%"
-    assert toast.detail_text == "8 秒后自动保留"
+    assert toast.title_text == "已适配 1280×860"
+    assert toast.detail_text == "比原来小 23% · 8 秒后自动保留"
     assert toast.countdown_running
-    # 右下角
-    geo = toast.geometry()
-    assert geo.right() <= 800 and geo.bottom() <= 600
-    assert geo.right() > 800 - 40 and geo.bottom() > 600 - 40
+    assert toast.glyph_icon == "check"
+    # 右下角：卡片本体（不含阴影外圈）距工作区右 / 下边正好 16 px，宽 380
+    card = toast.card_rect()
+    assert round(card.right()) == 800 - 16
+    assert round(card.bottom()) == 600 - 16
+    assert round(card.width()) == TOAST_WIDTH
+    assert toast.geometry().contains(card.toAlignedRect())  # 阴影外圈在窗口里
     for text in ("保留", "撤销", "微调"):
         btn = toast.button(text)
         assert btn is not None and not btn.isHidden()
@@ -544,6 +577,9 @@ def test_toast_buttons_signals_and_fine_tune_mode(qapp: QApplication) -> None:
     assert toast.mode == "fine_tune"
     assert not toast.countdown_running
     assert "Enter" in toast.detail_text
+    assert toast.countdown_bar_rect() is None  # 微调模式隐藏倒计时
+    assert toast.glyph_icon == "resize"
+    assert not toast.key_hints.isHidden()
     toast.update_fine_tune("微调中 1290×860")
     assert toast.title_text == "微调中 1290×860"
     for text in ("保存", "返回"):
@@ -552,8 +588,9 @@ def test_toast_buttons_signals_and_fine_tune_mode(qapp: QApplication) -> None:
         btn.click()
     assert got[-2:] == ["save", "back"]
 
-    toast.close_toast()
-    assert not toast.isVisible()
+    toast.close_toast()  # 淡出后隐藏
+    assert toast.mode == "hidden"
+    assert _wait_until(qapp, lambda: not toast.isVisible(), timeout_s=3.0)
     toast.deleteLater()
 
 
@@ -569,6 +606,134 @@ def test_toast_auto_keep_after_timeout(qapp: QApplication) -> None:
     assert not toast.countdown_running
     toast.close_toast()
     toast.deleteLater()
+
+
+def test_overlay_breathing_follows_visibility(
+    qapp: QApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """探测中呼吸；隐藏即停（不空转）；微调模式不呼吸；系统关闭动画时不呼吸。"""
+    overlay = ProbeOverlay()
+    target = Rect(200, 200, 400, 300)
+    overlay.show_target(target, "正在测量 · 第 1 步 · 400×300 · Esc 取消")
+    assert overlay.breathing
+    assert _wait_until(qapp, lambda: overlay.breath < 0.99, timeout_s=3.0)
+    assert 0.65 - 1e-6 <= overlay.breath <= 1.0
+    overlay.hide()
+    assert not overlay.breathing
+    assert overlay.breath == 1.0
+    overlay.show()
+    assert overlay.breathing  # 重新显示后继续
+    overlay.show_target(target, None)
+    assert not overlay.breathing  # 微调：实线不呼吸
+    overlay.hide()
+
+    monkeypatch.setattr(motion, "animations_enabled", lambda: False)
+    overlay.show_target(target, "正在测量 · 第 1 步 · 400×300 · Esc 取消")
+    assert overlay.isVisible() and not overlay.breathing
+    assert overlay.breath == 1.0
+    overlay.hide()
+    overlay.deleteLater()
+
+
+def test_overlay_layout_flips_capsule_inside_near_screen_edge() -> None:
+    """胶囊放不到窗口外（贴屏幕顶 / 最大化）时翻到内侧；窗口范围总是包含胶囊和光晕。"""
+    screen = Rect(0, 0, 1920, 1080)
+    normal = compute_layout(Rect(300, 300, 800, 500), screen, (300, 32), None)
+    assert normal.capsule is not None
+    assert normal.capsule.bottom() < 300 - HALO  # 在窗口外上方，不压住光晕
+    near_top = compute_layout(Rect(300, 10, 800, 500), screen, (300, 32), None)
+    assert near_top.capsule is not None and near_top.capsule.top() > 10 + 500  # 翻到下方
+    maxed = compute_layout(Rect(0, 0, 1920, 1080), screen, (300, 32), None)
+    assert maxed.capsule is not None
+    assert maxed.capsule.left() > 0 and maxed.capsule.top() > 0  # 窗口内左上角
+    for lay in (normal, near_top, maxed):
+        assert lay.capsule is not None
+        whole = lay.window
+        assert whole.contains(lay.capsule.toAlignedRect())
+        assert whole.contains(lay.ring().toAlignedRect())
+    # 尺寸标签贴边时被钳回屏幕内
+    tags = compute_layout(Rect(0, 0, 1920, 1080), screen, None, (40, 32))
+    assert tags.width_tag is not None and tags.width_tag.top() >= 0
+    assert tags.height_tag is not None and tags.height_tag.right() <= 1920
+
+
+def test_toast_countdown_bar_fraction_and_clip(qapp: QApplication) -> None:
+    """倒计时细线长度 = 卡片宽 × 剩余比例，贴在卡片底边内侧；悬停暂停倒计时。"""
+    toast = ResultToast()
+    toast.show_result("已适配 1280×860，比原来小 23%", Rect(0, 0, 1600, 900), 8000)
+    bar = toast.countdown_bar_rect()
+    card = toast.surface_rect()
+    assert bar is not None
+    assert bar.width() == pytest.approx(card.width())
+    assert bar.bottom() == pytest.approx(card.bottom())
+    assert bar.height() == 2
+    toast._remaining_ms = 2000  # noqa: SLF001 - 直接设剩余时间看比例
+    assert toast.countdown_fraction == pytest.approx(0.25)
+    bar = toast.countdown_bar_rect()
+    assert bar is not None and bar.width() == pytest.approx(card.width() * 0.25)
+    assert bar.left() == pytest.approx(card.left())
+    assert not toast.grab().isNull()
+
+    # 鼠标移入暂停、移出继续
+    from PySide6.QtCore import QEvent, QPointF
+    from PySide6.QtGui import QEnterEvent
+
+    pos = QPointF(10, 10)
+    toast.enterEvent(QEnterEvent(pos, pos, pos))
+    assert not toast.countdown_running
+    toast.leaveEvent(QEvent(QEvent.Type.Leave))
+    assert toast.countdown_running
+    toast.close_toast()
+    toast.deleteLater()
+
+
+def test_toast_fine_tune_key_rows_and_no_truncation(qapp: QApplication) -> None:
+    """微调模式：两行键帽说明都在；按钮不换行、不截断；卡片至少 380 宽。"""
+    from wm.ui.widgets import KeyCaps
+
+    toast = preview_toast("fine_tune")
+    caps = [c.combo for c in toast.key_hints.findChildren(KeyCaps)]
+    assert caps == [combo for row in texts.FINE_TUNE_KEYS for combo, _ in row]
+    assert len(texts.FINE_TUNE_KEYS) == 2
+    assert round(toast.surface_rect().width()) >= TOAST_WIDTH
+    toast.show()
+    qapp.processEvents()
+    for text in ("返回", "保存"):
+        btn = toast.button(text)
+        assert btn is not None and btn.width() >= btn.sizeHint().width()
+    ys = {toast.button(t).y() for t in ("返回", "保存")}  # type: ignore[union-attr]
+    assert len(ys) == 1  # 同一行
+    toast.hide()
+
+    result = preview_toast("result")
+    result.show()
+    qapp.processEvents()
+    buttons = [result.button(t) for t in ("撤销", "微调", "保留")]
+    assert all(b is not None for b in buttons)
+    assert len({b.y() for b in buttons if b is not None}) == 1
+    xs = [b.x() for b in buttons if b is not None]
+    assert xs == sorted(xs)  # 层级从左到右递增，主要按钮在最右
+    assert buttons[-1] is not None and buttons[-1].property("variant") == "primary"
+    for b in buttons:
+        assert b is not None and b.width() >= b.sizeHint().width()
+    result.hide()
+    toast.deleteLater()
+    result.deleteLater()
+
+
+def test_probe_ui_gallery_screens_render(qapp: QApplication) -> None:
+    """图库四个构造器都能离线渲染。"""
+    from wm.ui.probe_ui import gallery_screens
+
+    screens = gallery_screens()
+    assert set(screens) == {"toast-result", "toast-finetune", "overlay-probing", "overlay-finetune"}
+    for build in screens.values():
+        widget = build()
+        widget.show()
+        qapp.processEvents()
+        assert not widget.grab().isNull()
+        widget.close()
+        widget.deleteLater()
 
 
 # ---------------------------------------------------------------------------
@@ -1100,12 +1265,12 @@ def test_flow_with_real_ui_auto_keeps_after_timeout(qapp: QApplication) -> None:
         assert flow.start(win, reprobe=False)
         assert ui.overlay is not None and ui.overlay.isVisible()
         runner.progress.emit(2, 24, Rect(100, 100, 450, 400))
-        assert ui.overlay.caption == "正在测量 第 2 步 · 450×400 · Esc 取消"
+        assert ui.overlay.caption == "正在测量 · 第 2 步 · 450×400 · Esc 取消"
         runner.finish(win, _ok_result(win, Rect(100, 100, 450, 380)))
         assert not ui.overlay.isVisible()
         assert ui.toast is not None and ui.toast.isVisible()
         assert _wait_until(qapp, lambda: store.get(make_key(win)) is not None, timeout_s=3.0)
-        assert not ui.toast.isVisible()
+        assert _wait_until(qapp, lambda: not ui.toast.isVisible(), timeout_s=3.0)  # 淡出
     finally:
         flow.shutdown()
         hotkeys.unregister_all()

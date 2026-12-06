@@ -408,6 +408,99 @@ def test_widgets_smoke(qapp: QApplication, restore_theme: None) -> None:
             w.grab()
 
 
+def test_confirm_dialog_smoke(qapp: QApplication, restore_theme: None) -> None:
+    from wm.ui.widgets import ConfirmDialog
+
+    dlg = ConfirmDialog("删除这条配置？", "将删除记住的尺寸。", "删除", danger=True)
+    dlg.show()
+    assert dlg.confirm_button.property("variant") == "danger"
+    assert dlg.cancel_button.isDefault()  # 危险操作默认落在“取消”
+    dlg.grab()
+    dlg.confirm_button.click()
+    assert dlg.result() == dlg.DialogCode.Accepted
+    safe = ConfirmDialog("保存？", "", "保存", danger=False)
+    assert safe.confirm_button.isDefault() and safe.message_label.isHidden()
+    theme_manager().set_override(dark=True)
+    dlg.grab()
+    cancelled = ConfirmDialog("x")
+    cancelled.cancel_button.click()
+    assert cancelled.result() == cancelled.DialogCode.Rejected
+
+
+def test_progress_ring_spins_only_when_visible(qapp: QApplication) -> None:
+    from PySide6.QtCore import QVariantAnimation
+
+    from wm.ui.widgets import ProgressRing
+
+    host = QWidget()
+    ring = ProgressRing(16, host)
+    running = QVariantAnimation.State.Running
+    ring.set_value(None)
+    assert ring._spin.state() != running  # 还没显示：不转
+    assert ring._spin.duration() % tokens.MOTION["slow"] != 1  # 时长来自动效令牌
+    assert ring._spin.duration() == tokens.MOTION["slow"] * 11 // 4
+    host.show()
+    assert ring._spin.state() == running
+    host.hide()
+    assert ring._spin.state() != running
+    host.show()
+    ring.set_value(0.5)
+    assert ring._spin.state() != running
+    host.close()
+
+
+def test_progress_ring_respects_animation_switch(
+    qapp: QApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from PySide6.QtCore import QVariantAnimation
+
+    from wm.ui.widgets import ProgressRing
+
+    monkeypatch.setattr(motion, "animations_enabled", lambda: False)
+    host = QWidget()
+    ring = ProgressRing(16, host)
+    host.show()
+    ring.set_value(None)
+    assert ring._spin.state() != QVariantAnimation.State.Running
+    host.close()
+
+
+def test_flyout_hides_immediately_without_animations(
+    qapp: QApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from wm.ui.widgets import FlyoutSurface
+
+    monkeypatch.setattr(motion, "animations_enabled", lambda: False)
+    fly = FlyoutSurface(Qt.WindowType.ToolTip)
+    fly.show_animated()
+    fly.hide_animated()
+    assert not fly.isVisible()
+
+
+def test_neutral_badge_and_table_header_style(qapp: QApplication) -> None:
+    for dark in (False, True):
+        sheet = qss.build_stylesheet(Theme.build(dark))
+        assert 'QLabel#Badge[tone="neutral"]' in sheet  # 中性徽章在卡片上也要看得见
+        assert f"8px 12px 8px {12 + qss._ITEM_TEXT_MARGIN}px" in sheet  # 表头与单元格文字左对齐
+
+
+def test_style_menu_does_not_leak_connections(qapp: QApplication) -> None:
+    import gc
+
+    from PySide6.QtWidgets import QMenu
+
+    from wm.ui.tray_menu import style_menu
+
+    signal = "2changed(PyObject)"
+    before = theme_manager().receivers(signal)
+    menu = QMenu()
+    style_menu(menu)
+    assert theme_manager().receivers(signal) == before + 1
+    del menu
+    gc.collect()
+    assert theme_manager().receivers(signal) == before
+
+
 def test_theme_manager_override_roundtrip(qapp: QApplication, restore_theme: None) -> None:
     mgr = theme_manager()
     seen: list[Theme] = []

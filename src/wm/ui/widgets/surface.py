@@ -148,6 +148,9 @@ class KeyCaps(QWidget):
             item = self._layout.takeAt(0)
             widget = item.widget() if item is not None else None
             if widget is not None:
+                # 先隐藏再延迟删除：deleteLater 要等回到事件循环才执行，
+                # 期间旧键帽仍会叠在新键帽下面绘制（半透明底色叠加后发灰）
+                widget.hide()
                 widget.deleteLater()
         for key in [k.strip() for k in combo.split("+") if k.strip()]:
             cap = QLabel(key)

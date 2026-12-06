@@ -250,7 +250,7 @@ def derive_accent(accent: str, dark: bool, window: str) -> AccentSet:
         fill_pressed=pressed,
         on_fill=on_fill,
         text=text,
-        selection=with_alpha(fill, 0x38 if dark else 0x2E),
+        selection=with_alpha(fill, 0x38 if dark else 0x1C),
     )
 
 

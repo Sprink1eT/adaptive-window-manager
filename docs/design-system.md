@@ -152,7 +152,7 @@ gallery_screens.py + scripts/ui_gallery.py   离线截图，肉眼检查一致�
 | `icon_card` | 20 | 设置卡片左侧图标 |
 | `nav_item_h` | 40 | 导航项高度 |
 | `nav_width` | 220 | 导航栏展开宽度 |
-| `nav_width_compact` | 56 | 导航栏收起宽度（预留） |
+| `nav_width_compact` | 56 | 导航栏收起宽度（仅图标，见第 9 节 NavRail） |
 | `setting_card_h` | 64 | 设置卡片最小高度 |
 | `page_margin_x` | 36 | 页面左右边距 |
 | `page_max_width` | 960 | 页面内容列最大宽度 |
@@ -289,6 +289,8 @@ rail.currentChanged.connect(on_key)             # 参数是 key
 ```
 
 注意：第一项自动选中；重复选同一项不发信号；底部可 `add_widget` 放版本号等。
+`rail.set_compact(True)` 收起为仅图标（宽 `SIZE["nav_width_compact"]`），导航项文字进 tooltip 和无障碍名称；
+导航项只在键盘（Tab）获得焦点时画焦点环，窗口激活时自动落上的焦点不画。
 
 ### Card
 
@@ -416,7 +418,17 @@ class MyToast(FlyoutSurface):
 
 ### ConfirmDialog
 
-`widgets/dialog.py` 的 `ConfirmDialog`：Fluent 风格确认对话框。（具体用法见该文件。）
+Fluent 风格确认对话框（对应 WinUI `ContentDialog`）：标题（`subtitle` 字阶）+ 说明 + 底部灰色按钮区（`window` 底色），
+确认 / 取消两个按钮等宽平分。无边框透明窗口 + 自绘阴影（与 `FlyoutSurface` 同一套 `ELEVATION["flyout"]`），
+显示时居中到父窗口。
+
+```python
+if ConfirmDialog.ask(self, "删除这条配置？", "下次适配时会重新探测。", "删除", danger=True):
+    ...
+```
+
+注意：`danger=True`（默认）时确认按钮用 `danger` 变体、默认按钮落在“取消”上，误按回车不会执行危险操作；
+`danger=False` 时确认按钮用 `primary`。`Esc` 永远等于取消。测试里 monkeypatch `ConfirmDialog.ask` 即可。
 
 ### 辅助函数
 
@@ -445,6 +457,24 @@ class MyToast(FlyoutSurface):
 - `set_action_icon(action, name)`：给菜单项配图标（名字来自 `icons`），主题切换时自动重新上色。
 - `menu_icon(name)`：渲染一个菜单图标。
 - 取舍：自绘阴影（无边框透明窗口）在远程桌面 / 部分显卡下可能花屏，所以用系统阴影；代价是阴影仍是矩形，圆角外侧有极淡的直角阴影。
+
+## 11.5 响应式布局（设置面板）
+
+设置面板按**窗口宽度**分三档（`wm.ui.pages.common.layout_tier`，纯函数，有单测），在 `resizeEvent` 里切换。
+按窗口宽度而不是内容宽度判定，是因为导航栏收起本身会改变内容宽度，按内容判定会在临界点来回抖动。
+
+| 档位 | 窗口宽度 | 导航栏 | 卡片网格（KPI） | 主从视图 | 其他 |
+| --- | --- | --- | --- | --- | --- |
+| `wide` | ≥ 1000 | 展开 `nav_width` | 3 列 | 左右并排（详情卡 304） | 表格省掉详情卡里已有的列 |
+| `medium` | 760–999 | 收起 `nav_width_compact` | 2 列 | 上下排 | 表格列全显示 |
+| `narrow` | < 760 | 收起 | 1 列 | 上下排 | 次要列隐藏；单选卡片竖排；“更改”按钮只留图标 |
+
+规则：
+
+- 间距只用 `SPACE`（4 px 栅格）；窗口默认 1040×700、最小 640×480。
+- **文字不截断**：表格主列 `Stretch`、其余 `ResizeToContents`；放不下时优先隐藏次要列，省略号只出现在主列且带 tooltip。
+  设置卡片的标题允许换行；长路径插零宽空格在分隔符处折行；状态栏这类单行文字用 `ElidedLabel`（省略号 + tooltip）。
+- 新页面实现 `set_tier(tier)`，网格用 `common.reflow_grid` 重排（只移动控件，不重建，状态不丢）。
 
 ## 12. 怎么新增一个界面 / 控件（清单）
 
@@ -487,7 +517,6 @@ class MyToast(FlyoutSurface):
 - Windows 高对比度主题不适配（见第 8 节）。
 - 托盘菜单的系统阴影是矩形的（见第 11 节）；Win10 没有 Mica，用纯色 `window`。
 - Fusion 样式下 `QComboBox` 的下拉列表、`QMessageBox` 的按钮靠全局样式表近似，和原生控件仍有细微差别。
-- 导航栏的“收起”模式（`SIZE["nav_width_compact"]`）只留了令牌，尚未实现。
 
 后续路线——**能力 B（多窗口排布）的界面方向**，沿用同一套令牌，不另起炉灶：
 

@@ -15,11 +15,13 @@
 ``SegmentedControl``    分段选择器
 ``ProgressRing``        进度环
 ``FlyoutSurface``       浮出层基类（阴影 + 圆角卡片 + 淡入淡出）
+``ConfirmDialog``       确认对话框（标题 + 说明 + 灰色按钮区）
 ======================  ==========================================================
 """
 
 from wm.ui.widgets.base import Button, IconButton, ThemeAware, repolish, set_props, text_label
 from wm.ui.widgets.controls import NavButton, NavRail, SegmentedControl, ToggleSwitch
+from wm.ui.widgets.dialog import ConfirmDialog
 from wm.ui.widgets.flyout import FlyoutSurface, paint_shadow
 from wm.ui.widgets.page import Page
 from wm.ui.widgets.progress import ProgressRing
@@ -30,6 +32,7 @@ __all__ = [
     "Badge",
     "Button",
     "Card",
+    "ConfirmDialog",
     "Divider",
     "EmptyState",
     "FlyoutSurface",

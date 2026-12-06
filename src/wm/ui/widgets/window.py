@@ -53,6 +53,9 @@ class FluentWindow(QWidget, ThemeAware):
         self._theme = theme
         if self._backdrop_wanted and self.isVisible():
             self._apply_backdrop()
+        elif sys.platform == "win32" and self.isVisible():
+            # 没有 Mica 时标题栏也要跟着亮 / 暗切换
+            effects.set_dark_titlebar(int(self.winId()), theme.dark)
         self.update()
 
     def showEvent(self, event: QShowEvent) -> None:  # noqa: N802

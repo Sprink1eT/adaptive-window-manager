@@ -6,6 +6,7 @@ from collections.abc import Callable
 from typing import Any
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QLabel, QPushButton, QToolButton, QWidget
 
 from wm.ui import icons
@@ -76,6 +77,14 @@ class Button(QPushButton, ThemeAware):
 
     def set_variant(self, variant: str) -> None:
         set_props(self, variant=variant if variant != "standard" else None)
+        self.on_theme_changed(theme_manager().theme)
+
+    def set_icon(self, icon: str | None) -> None:
+        """换图标（名字来自 ``wm.ui.icons``，``None`` 去掉图标），颜色仍随变体和主题。"""
+        self._icon_name = icon
+        if icon is None:
+            self.setIcon(QIcon())
+            return
         self.on_theme_changed(theme_manager().theme)
 
     def on_theme_changed(self, theme: Theme) -> None:

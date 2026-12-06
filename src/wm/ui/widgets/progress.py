@@ -9,7 +9,11 @@ from PySide6.QtWidgets import QWidget
 from wm.ui import motion
 from wm.ui.theme import Theme
 from wm.ui.theme_manager import theme_manager
+from wm.ui.tokens import MOTION
 from wm.ui.widgets.base import ThemeAware
+
+# 转一圈的时长：基于动效令牌（slow 的 2.75 倍 = 1.1 s），不另写死毫秒数
+_SPIN_PERIOD_MS = MOTION["slow"] * 11 // 4
 
 
 class ProgressRing(QWidget, ThemeAware):
@@ -24,19 +28,24 @@ class ProgressRing(QWidget, ThemeAware):
         self._spin = QVariantAnimation(self)
         self._spin.setStartValue(0.0)
         self._spin.setEndValue(360.0)
-        self._spin.setDuration(1100)
+        self._spin.setDuration(_SPIN_PERIOD_MS)
         self._spin.setLoopCount(-1)
         self._spin.valueChanged.connect(self._on_spin)
         self._watch_theme()
 
     def set_value(self, value: float | None) -> None:
         self._value = None if value is None else max(0.0, min(1.0, value))
-        if self._value is None and motion.animations_enabled():
-            if self._spin.state() != QVariantAnimation.State.Running:
-                self._spin.start()
-        else:
-            self._spin.stop()
+        self._sync_spin()
         self.update()
+
+    def _sync_spin(self) -> None:
+        """只在“不确定模式 + 可见 + 系统允许动画”时转；其余情况停掉，不空转耗电。"""
+        wants = self._value is None and self.isVisible() and motion.animations_enabled()
+        running = self._spin.state() == QVariantAnimation.State.Running
+        if wants and not running:
+            self._spin.start()
+        elif not wants and self._spin.state() != QVariantAnimation.State.Stopped:
+            self._spin.stop()
 
     def on_theme_changed(self, theme: Theme) -> None:
         self._theme = theme
@@ -48,13 +57,12 @@ class ProgressRing(QWidget, ThemeAware):
             self.update()
 
     def hideEvent(self, event: object) -> None:  # noqa: N802
-        self._spin.pause() if self._spin.state() == QVariantAnimation.State.Running else None
         super().hideEvent(event)  # type: ignore[arg-type]
+        self._sync_spin()
 
     def showEvent(self, event: object) -> None:  # noqa: N802
-        if self._value is None and self._spin.state() == QVariantAnimation.State.Paused:
-            self._spin.resume()
         super().showEvent(event)  # type: ignore[arg-type]
+        self._sync_spin()
 
     def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802
         del event

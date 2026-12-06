@@ -10,7 +10,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QFontMetrics, QKeyEvent, QPainter, QPaintEvent, QPen
+from PySide6.QtGui import QColor, QFocusEvent, QFontMetrics, QKeyEvent, QPainter, QPaintEvent, QPen
 from PySide6.QtWidgets import QAbstractButton, QSizePolicy, QVBoxLayout, QWidget
 
 from wm.ui import icons, motion
@@ -104,6 +104,10 @@ class ToggleSwitch(QAbstractButton, ThemeAware):
         w, h = SIZE["toggle_w"], SIZE["toggle_h"]
         track = QRectF(0.5, (self.height() - h) / 2 + 0.5, w - 1, h - 1)
 
+        if self._anim.state() != self._anim.State.Running:
+            # 没在动画时以勾选状态为准：blockSignals 下 setChecked 不会发 toggled，
+            # 滑块位置要在这里纠正，否则会出现“开关显示关、文字显示开”
+            self._pos = 1.0 if self.isChecked() else 0.0
         on = self._pos  # 0..1：用位置同时驱动颜色过渡
         if on > 0.5:
             fill = t.accent.fill_hover if self._hover else t.accent.fill
@@ -261,7 +265,9 @@ class SegmentedControl(QWidget, ThemeAware):
         seg = (self.width() - 4) / len(self._items)
         thumb = QRectF(2 + self._slide * seg, 2, seg, self.height() - 4)
         painter.setPen(QPen(_qcolor(p.control_stroke), 1))
-        painter.setBrush(_qcolor(flatten(p.control_hover if t.dark else "#FFFFFFFF", p.window)))
+        painter.setBrush(
+            _qcolor(flatten(p.control_hover if t.dark else p.control_active, p.window))
+        )
         painter.drawRoundedRect(thumb, radius - 2, radius - 2)
 
         for i, (_k, label) in enumerate(self._items):
@@ -282,7 +288,11 @@ class SegmentedControl(QWidget, ThemeAware):
 
 
 class NavButton(QAbstractButton, ThemeAware):
-    """导航栏的一项：图标 + 文字，选中时左侧有强调色指示条（滑入动画）。"""
+    """导航栏的一项：图标 + 文字，选中时左侧有强调色指示条（滑入动画）。
+
+    ``set_compact(True)`` 进入“仅图标”模式（导航栏收起时）：图标居中、不画文字，
+    文字改放进 tooltip 和无障碍名称，鼠标悬停 / 读屏仍能知道这是哪一页。
+    """
 
     def __init__(self, icon_name: str, text: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -291,7 +301,10 @@ class NavButton(QAbstractButton, ThemeAware):
         self._icon_name = icon_name
         self._hover = False
         self._bar = 0.0  # 指示条高度比例 0–1
+        self._compact = False
+        self._keyboard_focus = False
         self._theme = theme_manager().theme
+        self.setAccessibleName(text)
         self.setFixedHeight(SIZE["nav_item_h"])
         self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self._anim = motion.make_animation(self, 0, 0, speed="fast")
@@ -303,8 +316,30 @@ class NavButton(QAbstractButton, ThemeAware):
         self._theme = theme
         self.update()
 
+    def focusInEvent(self, event: QFocusEvent) -> None:  # noqa: N802
+        # 只有键盘（Tab / Shift+Tab）带来的焦点才画焦点环；窗口激活时自动落到第一项的焦点不画，
+        # 否则每次打开窗口第一项都套着一个框（Win11 的行为也是这样）
+        self._keyboard_focus = event.reason() in (
+            Qt.FocusReason.TabFocusReason,
+            Qt.FocusReason.BacktabFocusReason,
+            Qt.FocusReason.ShortcutFocusReason,
+        )
+        super().focusInEvent(event)
+
+    @property
+    def compact(self) -> bool:
+        return self._compact
+
+    def set_compact(self, compact: bool) -> None:
+        """切换“仅图标”模式；文字在收起时进 tooltip。"""
+        self._compact = compact
+        self.setToolTip(self.text() if compact else "")
+        self.updateGeometry()
+        self.update()
+
     def sizeHint(self) -> QSize:  # noqa: N802
-        return QSize(SIZE["nav_width"], SIZE["nav_item_h"])
+        width = SIZE["nav_width_compact"] if self._compact else SIZE["nav_width"]
+        return QSize(width, SIZE["nav_item_h"])
 
     def _on_toggled(self, checked: bool) -> None:
         self._anim.stop()
@@ -352,18 +387,22 @@ class NavButton(QAbstractButton, ThemeAware):
             painter.drawRoundedRect(QRectF(0, body.center().y() - bar_h / 2, 3, bar_h), 1.5, 1.5)
 
         color = flatten(p.text if self.isChecked() else p.text_secondary, p.window)
-        pm = icons.pixmap(self._icon_name, color, SIZE["icon"] + 2, dpr=self.devicePixelRatioF())
-        painter.drawPixmap(14, int(body.center().y() - (SIZE["icon"] + 2) / 2), pm)
-        painter.setPen(_qcolor(flatten(p.text, p.window)))
-        font = painter.font()
-        font.setWeight(font.Weight.DemiBold if self.isChecked() else font.Weight.Normal)
-        painter.setFont(font)
-        painter.drawText(
-            QRectF(44, 0, self.width() - 52, self.height()),
-            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
-            self.text(),
-        )
-        if self.hasFocus():
+        icon_px = SIZE["icon"] + 2
+        pm = icons.pixmap(self._icon_name, color, icon_px, dpr=self.devicePixelRatioF())
+        # 收起时图标水平居中；展开时与文字一起左对齐（14 = 指示条 3 + 留白，与 WinUI 一致）
+        icon_x = (self.width() - icon_px) // 2 if self._compact else 14
+        painter.drawPixmap(icon_x, int(body.center().y() - icon_px / 2), pm)
+        if not self._compact:
+            painter.setPen(_qcolor(flatten(p.text, p.window)))
+            font = painter.font()
+            font.setWeight(font.Weight.DemiBold if self.isChecked() else font.Weight.Normal)
+            painter.setFont(font)
+            painter.drawText(
+                QRectF(44, 0, self.width() - 52, self.height()),
+                Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                self.text(),
+            )
+        if self.hasFocus() and self._keyboard_focus:
             painter.setPen(QPen(_qcolor(t.accent.text), SIZE["focus_stroke"]))
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawRoundedRect(
@@ -373,7 +412,10 @@ class NavButton(QAbstractButton, ThemeAware):
 
 
 class NavRail(QWidget):
-    """左侧导航栏：一组互斥的 ``NavButton``，信号 ``currentChanged(key)``。"""
+    """左侧导航栏：一组互斥的 ``NavButton``，信号 ``currentChanged(key)``。
+
+    ``set_compact(True)`` 把宽度收到 ``SIZE["nav_width_compact"]``，所有导航项只显示图标。
+    """
 
     currentChanged = Signal(str)  # noqa: N815
 
@@ -384,9 +426,24 @@ class NavRail(QWidget):
         self._layout.setContentsMargins(SPACE["sm"], SPACE["sm"], SPACE["sm"], SPACE["sm"])
         self._layout.setSpacing(SPACE["xxs"])
         self._buttons: dict[str, NavButton] = {}
+        self._compact = False
+
+    @property
+    def compact(self) -> bool:
+        return self._compact
+
+    def set_compact(self, compact: bool) -> None:
+        """收起 / 展开导航栏（宽度在 ``nav_width`` 与 ``nav_width_compact`` 之间切换）。"""
+        if compact == self._compact:
+            return
+        self._compact = compact
+        self.setFixedWidth(SIZE["nav_width_compact"] if compact else SIZE["nav_width"])
+        for btn in self._buttons.values():
+            btn.set_compact(compact)
 
     def add_item(self, key: str, icon_name: str, text: str) -> NavButton:
         btn = NavButton(icon_name, text)
+        btn.set_compact(self._compact)
         btn.clicked.connect(lambda _c=False, k=key: self.set_current(k))
         self._layout.addWidget(btn)
         self._buttons[key] = btn

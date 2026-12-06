@@ -20,7 +20,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen") if sys.platform != "win32"
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-from PySide6.QtWidgets import QApplication, QHBoxLayout, QVBoxLayout, QWidget  # noqa: E402
+from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QVBoxLayout, QWidget  # noqa: E402
 
 from wm.ui import icons  # noqa: E402
 from wm.ui.theme_manager import ensure_installed  # noqa: E402
@@ -28,6 +28,7 @@ from wm.ui.widgets import (  # noqa: E402
     Badge,
     Button,
     Card,
+    ConfirmDialog,
     EmptyState,
     FluentWindow,
     IconButton,
@@ -111,6 +112,28 @@ def build_components_window() -> FluentWindow:
         InfoBar("caution", "快捷键被占用", "Ctrl+Alt+Z 已被其他程序注册，请换一个组合。")
     )
     root.addWidget(InfoBar("critical", "探测失败", "窗口已还原，详情见日志。"))
+
+    root.addSpacing(8)
+    root.addWidget(text_label("对话框", "section"))
+    dialogs = QHBoxLayout()
+    for danger, title, text, confirm in [
+        (
+            True,
+            "删除这条配置？",
+            "将删除“Weixin.exe”记住的尺寸。下次适配该应用时会重新探测。",
+            "删除",
+        ),
+        (False, "保存更改？", "新的快捷键将立即生效。", "保存"),
+    ]:
+        dialog = ConfirmDialog(title, text, confirm, danger=danger)
+        dialog.show()  # 显示后才有真实尺寸；这里只截图，不进入模态循环
+        shot = QLabel()
+        shot.setPixmap(dialog.grab())
+        dialog.hide()
+        dialog.deleteLater()
+        dialogs.addWidget(shot)
+    dialogs.addStretch(1)
+    root.addLayout(dialogs)
 
     root.addSpacing(8)
     root.addWidget(text_label("导航 · 空状态", "section"))

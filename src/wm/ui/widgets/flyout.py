@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import math
+
 from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QColor, QPainter, QPaintEvent, QPen
 from PySide6.QtWidgets import QWidget
@@ -13,7 +15,7 @@ from PySide6.QtWidgets import QWidget
 from wm.ui import motion
 from wm.ui.theme import Theme
 from wm.ui.theme_manager import theme_manager
-from wm.ui.tokens import ELEVATION, MOTION, RADIUS
+from wm.ui.tokens import ELEVATION, RADIUS
 from wm.ui.widgets.base import ThemeAware
 
 
@@ -26,18 +28,35 @@ def paint_shadow(
     color: str,
     strength: float = 1.0,
 ) -> None:
-    """在 ``rect`` 下方画一圈柔和阴影（``blur`` 为扩散半径，``dy`` 为向下偏移）。"""
+    """在 ``rect`` 下方画一圈柔和阴影（``blur`` 为扩散半径，``dy`` 为向下偏移）。
+
+    做法：从外到内叠 ``blur`` 层圆角矩形。每层的不透明度不是随手取的，而是**反推**出来的：
+    目标是“离卡片边缘 k px 处叠加后的总不透明度 = ``peak · exp(-3 (k/blur)²)``”（近似高斯模糊），
+    第 k 层只需补上第 k 圈与第 k+1 圈之间的差。
+    ``peak`` 取 ``Palette.shadow`` 的 alpha × ``strength`` 的一半——真实的高斯模糊在原矩形边缘处
+    正好是 50% 覆盖。这样无论 ``blur`` 多大，阴影浓度都可控，
+    不会因为层数多而叠成一块发灰的“板子”。
+    """
     base = QColor(color)
+    peak = min(1.0, base.alphaF() * strength * 0.5)
     steps = max(1, blur)
+    if peak <= 0:
+        return
+
+    def accumulated(k: int) -> float:
+        if k > steps:
+            return 0.0
+        return peak * math.exp(-3.0 * (k / steps) ** 2)
+
     painter.save()
     painter.setPen(Qt.PenStyle.NoPen)
     for i in range(steps, 0, -1):
-        t = 1 - i / (steps + 1)  # 越靠近卡片越浓
-        alpha = int(base.alpha() * strength * (t**2.2) * 0.35)
+        outer = accumulated(i + 1)
+        alpha = 1.0 - (1.0 - accumulated(i)) / (1.0 - outer) if outer < 1.0 else 0.0
         if alpha <= 0:
             continue
         shade = QColor(base)
-        shade.setAlpha(min(255, alpha))
+        shade.setAlphaF(min(1.0, alpha))
         painter.setBrush(shade)
         grow = float(i)
         painter.drawRoundedRect(
@@ -107,7 +126,7 @@ class FlyoutSurface(QWidget, ThemeAware):
         self._fade.stop()
         self._fade.setStartValue(self.windowOpacity())
         self._fade.setEndValue(0.0)
-        self._fade.setDuration(motion.duration("faster") + MOTION["faster"])
+        self._fade.setDuration(motion.duration("faster") * 2)
         self._fade.start()
         if self._fade.duration() == 0:
             self._on_fade_finished()

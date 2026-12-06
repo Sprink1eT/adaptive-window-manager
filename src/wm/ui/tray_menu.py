@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtCore import QObject, QPointF, QRectF, Qt
 from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPaintEvent, QPixmap
 from PySide6.QtWidgets import QMenu, QWidget
 
@@ -56,6 +56,19 @@ def _refresh_icons(menu: QMenu, theme: Theme) -> None:
             action.setIcon(menu_icon(name, theme))
 
 
+class _MenuIconWatcher(QObject):
+    """主题变化时给菜单项重新上色；生命周期跟随菜单。"""
+
+    def __init__(self, menu: QMenu) -> None:
+        super().__init__(menu)
+        self._menu = menu
+        theme_manager().changed.connect(self.on_changed)
+
+    def on_changed(self, theme: object) -> None:
+        if isinstance(theme, Theme):
+            _refresh_icons(self._menu, theme)
+
+
 def style_menu(menu: QMenu) -> None:
     """把 ``menu`` 变成 Fluent 风格：透明背景（圆角生效）+ 保留系统阴影 + 图标随主题。
 
@@ -69,12 +82,9 @@ def style_menu(menu: QMenu) -> None:
     menu.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
     menu.setSeparatorsCollapsible(True)
 
-    def on_changed(theme: object) -> None:
-        if isinstance(theme, Theme):
-            _refresh_icons(menu, theme)
-
-    # 连接绑定到菜单对象：菜单销毁后 Qt 自动断开
-    theme_manager().changed.connect(on_changed)
+    # 监听器是菜单的子对象，连接的是它的方法：菜单销毁时 Qt 自动断开
+    # （连接普通函数 / lambda 不会自动断开，会一直持有菜单并在销毁后回调）
+    _MenuIconWatcher(menu)
     _refresh_icons(menu, current_theme())
 
 
