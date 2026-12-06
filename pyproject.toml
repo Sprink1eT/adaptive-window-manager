@@ -36,6 +36,11 @@ extend-exclude = ["*.md"]
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "SIM"]
 
+[tool.ruff.lint.per-file-ignores]
+# 样式表模板和 SVG 路径是“数据”，一行一条规则更易读，不强制折行
+"src/wm/ui/qss.py" = ["E501"]
+"src/wm/ui/icons.py" = ["E501"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]

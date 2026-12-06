@@ -28,3 +28,5 @@ config.local.toml
 # 编辑器
 .vscode/
 .idea/
+
+gallery-out/

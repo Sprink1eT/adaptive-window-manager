@@ -1,52 +1,71 @@
-"""设置面板：常驻托盘程序的主界面（运行状态 / 已记住的尺寸 / 快捷键 / 选项）。
+"""设置面板：常驻托盘程序的主界面（Windows 11 Fluent 2 风格）。
+
+结构（WinUI ``NavigationView`` 形态）::
+
+    ┌──────────────┬──────────────────────────────────────────────┐
+    │ [图标] 名称   │ ╭ 内容层（layer 底色，左上圆角）─────────────── │
+    │ ● 运行中      │ │  Page：标题 / 副标题 / 内容列（最宽 960）     │
+    │ 概览          │ │                                              │
+    │ 配置库        │ │                                              │
+    │ 规则与策略    │ ├──────────────────────────────────────────────┤
+    │ 通用与快捷键  │ │ 状态消息   [有未应用的更改] [恢复默认] [应用]  │
+    │ v0.0.1        │ │                                              │
+    └──────────────┴──────────────────────────────────────────────┘
 
 设计要点：
 
 - 面板只依赖 ``wm.status.PanelBackend`` 协议，不直接碰 winapi / store，
   所以 Linux offscreen 下用假 backend 就能完整测试。
 - 关闭按钮只“隐藏”：托盘程序要常驻，销毁窗口后再打开还得重建，状态也丢了。
-- 刷新用 1 秒 ``QTimer``，且只在窗口可见时运行；表格内容没变化就不重建，
+- 刷新用 1 秒 ``QTimer``，且只在窗口可见时运行；内容没变化就不重建，
   避免每秒闪烁、也避免丢掉用户当前的选中行。
-- 快捷键页和选项页的修改在点“应用”前只存在于控件里，切换标签不会丢。
+- 规则页和快捷键的修改在点“应用”前只存在于控件里，切换页面不会丢；
+  改动后命令栏出现“有未应用的更改”徽章。开机自启是即时生效的，不算“未应用”。
+- 响应式：按窗口宽度分三档（``wm.ui.pages.common.layout_tier``），在 ``resizeEvent`` 里切换。
 """
 
 from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from typing import Any
 
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QCloseEvent, QHideEvent, QShowEvent
+from PySide6.QtCore import Qt, QTimer, QVariantAnimation
+from PySide6.QtGui import QCloseEvent, QHideEvent, QResizeEvent, QShowEvent
 from PySide6.QtWidgets import (
-    QAbstractItemView,
-    QCheckBox,
-    QComboBox,
-    QDoubleSpinBox,
-    QGridLayout,
-    QGroupBox,
+    QGraphicsOpacityEffect,
     QHBoxLayout,
-    QHeaderView,
-    QKeySequenceEdit,
     QLabel,
-    QLineEdit,
-    QMessageBox,
-    QPushButton,
-    QSpinBox,
-    QTableWidget,
-    QTableWidgetItem,
-    QTabWidget,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
 
+import wm
 from wm import settings as settings_mod
 from wm.hotkey import MOD_ALT, MOD_CONTROL, MOD_WIN, parse_hotkey
 from wm.settings import Settings
 from wm.status import HotkeyStatus, PanelBackend, ProbeRecord, RuntimeStatus
-from wm.types import Profile
+from wm.types import Anchor, Profile, ProfileKey, ProfileSource
+from wm.ui import motion
 from wm.ui import panel_format as pf
-from wm.ui.theme import DEFAULT_ACCENT, is_dark_mode, read_accent_color
+from wm.ui.app_icon import app_icon, render_app_icon
+from wm.ui.pages.common import TIER_WIDE, layout_tier, nav_compact
+from wm.ui.pages.general import GeneralPage
+from wm.ui.pages.overview import OverviewPage, runtime_state
+from wm.ui.pages.profiles import MSG_EMPTY_ALL, MSG_EMPTY_FILTERED, ProfilesPage
+from wm.ui.pages.rules import RulesPage
+from wm.ui.pages.visuals import ContentLayer, ElidedLabel, StatusDot
+from wm.ui.tokens import SIZE, SPACE
+from wm.ui.widgets import (
+    Badge,
+    Button,
+    ConfirmDialog,
+    Divider,
+    FluentWindow,
+    NavRail,
+    Page,
+    text_label,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -54,150 +73,215 @@ WINDOW_TITLE = "自适应窗口管理器 · 设置"
 REFRESH_INTERVAL_MS = 1000
 STATUS_CLEAR_MS = 6000
 
+# 默认 / 最小窗口尺寸（逻辑像素，4 px 栅格）
+DEFAULT_SIZE = (1040, 700)
+MIN_SIZE = (640, 480)
+
 MSG_NO_WINDOW = "该应用当前没有打开的窗口"
 MSG_SAVED = "已保存"
 MSG_REPROBE_STARTED = "已开始重新探测"
 MSG_DEFAULTS_LOADED = "已恢复默认值，点击“应用”后生效"
-MSG_FIX_HOTKEYS = "快捷键有问题，请先在“快捷键”页修正"
-MSG_EMPTY_ALL = "还没有记住任何应用的尺寸。\n用快捷键适配一个窗口后，结果会出现在这里。"
-MSG_EMPTY_FILTERED = "没有匹配的结果，换个关键词试试。"
+MSG_FIX_HOTKEYS = "快捷键有问题，请先在“通用与快捷键”页修正"
+MSG_DIRTY = "有未应用的更改"
 
-_SORT_ROLE = Qt.ItemDataRole.UserRole + 1
-_INDEX_ROLE = Qt.ItemDataRole.UserRole
+# 导航：(key, 图标, 文字)
+NAV_ITEMS: list[tuple[str, str, str]] = [
+    ("overview", "overview", "概览"),
+    ("profiles", "library", "配置库"),
+    ("rules", "ruler", "规则与策略"),
+    ("general", "settings", "通用与快捷键"),
+]
 
-
-class _SortItem(QTableWidgetItem):
-    """按 ``_SORT_ROLE`` 里的数值排序的表格项（默认按文字排序会把 "900" 排在 "1200" 后面）。"""
-
-    def __lt__(self, other: QTableWidgetItem) -> bool:
-        mine = self.data(_SORT_ROLE)
-        theirs = other.data(_SORT_ROLE)
-        if mine is not None and theirs is not None:
-            try:
-                return bool(mine < theirs)
-            except TypeError:
-                pass
-        return super().__lt__(other)
-
-
-def _make_table(headers: list[str]) -> QTableWidget:
-    """统一风格的只读表格。"""
-    table = QTableWidget(0, len(headers))
-    table.setHorizontalHeaderLabels(headers)
-    table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-    table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-    table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-    table.setAlternatingRowColors(True)
-    table.setShowGrid(False)
-    table.verticalHeader().setVisible(False)
-    table.horizontalHeader().setHighlightSections(False)
-    return table
+__all__ = [
+    "MSG_DEFAULTS_LOADED",
+    "MSG_DIRTY",
+    "MSG_EMPTY_ALL",
+    "MSG_EMPTY_FILTERED",
+    "MSG_FIX_HOTKEYS",
+    "MSG_NO_WINDOW",
+    "MSG_REPROBE_STARTED",
+    "MSG_SAVED",
+    "SettingsWindow",
+    "gallery_screens",
+]
 
 
-def _item(text: str, sort_key: Any = None, tooltip: str = "") -> QTableWidgetItem:
-    item = _SortItem(text)
-    if sort_key is not None:
-        item.setData(_SORT_ROLE, sort_key)
-    if tooltip:
-        item.setToolTip(tooltip)
-    return item
+class _NavHeader(QWidget):
+    """导航栏顶部：应用图标 + 名称 + 运行状态（小圆点 + 文字）。收起时只留图标。"""
+
+    ICON = 24
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._icon = QLabel()
+        self._icon.setFixedSize(self.ICON, self.ICON)
+        self._paused: bool | None = None
+        self.name_label = text_label("自适应窗口管理器", "section")
+        self.dot = StatusDot("success")
+        self.state_label = text_label("运行中", "caption")
+        state = QHBoxLayout()
+        state.setContentsMargins(0, 0, 0, 0)
+        state.setSpacing(SPACE["sm"] - SPACE["xxs"])
+        state.addWidget(self.dot, 0, Qt.AlignmentFlag.AlignVCenter)
+        state.addWidget(self.state_label, 1)
+        self._texts = QWidget()
+        texts = QVBoxLayout(self._texts)
+        texts.setContentsMargins(0, 0, 0, 0)
+        texts.setSpacing(0)
+        texts.addWidget(self.name_label)
+        texts.addLayout(state)
+        self._layout = QHBoxLayout(self)
+        self._layout.setSpacing(SPACE["md"])
+        self._layout.addWidget(self._icon, 0, Qt.AlignmentFlag.AlignVCenter)
+        self._layout.addWidget(self._texts, 1)
+        self.set_compact(False)
+        self.set_state("运行中", "success", paused=False)
+
+    def set_compact(self, compact: bool) -> None:
+        # 图标中心与导航项图标中心对齐：展开时导航图标中心在 14 + 9 = 23，收起时在正中
+        rail_inner = SIZE["nav_width_compact"] - 2 * SPACE["sm"]
+        left = (rail_inner - self.ICON) // 2 if compact else 14 + 9 - self.ICON // 2
+        self._layout.setContentsMargins(left, SPACE["md"], 0, SPACE["md"])
+        self._texts.setVisible(not compact)
+
+    def set_state(self, text: str, tone: str, *, paused: bool) -> None:
+        self.state_label.setText(text)
+        self.dot.set_tone(tone)
+        self._icon.setToolTip(f"自适应窗口管理器 · {text}")
+        if paused != self._paused:
+            self._paused = paused
+            dpr = self.devicePixelRatioF()
+            pm = render_app_icon(round(self.ICON * dpr), paused=paused)
+            pm.setDevicePixelRatio(dpr)
+            self._icon.setPixmap(pm)
 
 
-def build_stylesheet(dark: bool, accent: str) -> str:
-    """按亮 / 暗主题生成样式表。
-
-    为什么自己写而不是完全依赖系统：Qt 在 Windows 上对暗色主题的支持并不完整
-    （标签页、表格常常仍是亮色），显式指定颜色才能保证和 toast 卡片风格一致。
-    """
-    if dark:
-        bg, panel, text, sub = "#202020", "#2B2B2B", "#FFFFFF", "#B8B8B8"
-        border, button, hover, alt = "#454545", "#3A3A3A", "#4A4A4A", "#262626"
-    else:
-        bg, panel, text, sub = "#F3F3F3", "#FFFFFF", "#1A1A1A", "#5C5C5C"
-        border, button, hover, alt = "#D6D6D6", "#FFFFFF", "#EDEDED", "#F7F7F7"
-    return f"""
-    QWidget#SettingsWindow {{ background: {bg}; color: {text}; }}
-    QWidget#SettingsWindow QLabel {{ color: {text}; }}
-    QWidget#SettingsWindow QLabel[role="secondary"] {{ color: {sub}; }}
-    QTabWidget::pane {{ border: 1px solid {border}; background: {bg}; top: -1px; }}
-    QTabBar::tab {{ padding: 8px 18px; color: {sub}; background: transparent; }}
-    QTabBar::tab:selected {{ color: {text}; border-bottom: 2px solid {accent}; }}
-    QGroupBox {{ border: 1px solid {border}; border-radius: 6px; margin-top: 12px;
-        padding: 10px; color: {text}; background: {panel}; }}
-    QGroupBox::title {{ subcontrol-origin: margin; left: 10px; padding: 0 4px; color: {sub}; }}
-    QTableWidget {{ background: {panel}; alternate-background-color: {alt}; color: {text};
-        border: 1px solid {border}; selection-background-color: {accent};
-        selection-color: #FFFFFF; }}
-    QHeaderView::section {{ background: {bg}; color: {sub}; border: none; padding: 5px; }}
-    QPushButton {{ background: {button}; color: {text}; border: 1px solid {border};
-        border-radius: 4px; padding: 5px 14px; }}
-    QPushButton:hover {{ background: {hover}; }}
-    QPushButton:disabled {{ color: {sub}; }}
-    QPushButton[primary="true"] {{ background: {accent}; color: #FFFFFF; border: none; }}
-    QPushButton[primary="true"]:hover {{ background: {accent}; }}
-    QLineEdit, QComboBox, QKeySequenceEdit {{
-        background: {panel}; color: {text}; border: 1px solid {border};
-        border-radius: 4px; padding: 3px 6px; }}
-    QSpinBox, QDoubleSpinBox {{ background: {panel}; color: {text}; }}
-    QCheckBox {{ color: {text}; }}
-    QWidget#SettingsWindow QLabel[role="error"] {{ color: #E5484D; }}
-    """
-
-
-class SettingsWindow(QWidget):
+class SettingsWindow(FluentWindow):
     """设置面板顶层窗口。"""
 
-    def __init__(self, backend: PanelBackend) -> None:
-        super().__init__()
+    def __init__(self, backend: PanelBackend, *, backdrop: bool = True) -> None:
+        super().__init__(backdrop=backdrop)
         self._backend = backend
         self._paused = False
         self._profiles: list[Profile] = []
-        self._status_signature: object = None
         self._records_signature: object = None
-        # 开机自启的“最后一次已知状态”，失败回滚时用它还原勾选
-        self._autostart_state = False
+        self._autostart_state = False  # 开机自启的“最后一次已知状态”，失败回滚时用
+        self._dirty = False
+        self._loading = False
+        self._tier = ""
+        self._fade_anim: object = None
+        self._fade_page: QWidget | None = None
 
         self.setObjectName("SettingsWindow")
         self.setWindowTitle(WINDOW_TITLE)
-        self.resize(860, 600)
+        self.setWindowIcon(app_icon())
+        self.setMinimumSize(*MIN_SIZE)
+        self.resize(*DEFAULT_SIZE)
 
-        self._tabs = QTabWidget()
-        self._tabs.addTab(self._build_status_tab(), "运行状态")
-        self._tabs.addTab(self._build_profiles_tab(), "已记住的尺寸")
-        self._tabs.addTab(self._build_hotkeys_tab(), "快捷键")
-        self._tabs.addTab(self._build_options_tab(), "选项")
+        # -- 页面
+        self._overview = OverviewPage(
+            on_toggle_pause=self._on_toggle_pause, on_navigate=self.navigate
+        )
+        self._profiles_page = ProfilesPage(
+            on_reprobe=self._on_reprobe, on_delete=self._on_delete, on_refresh=self.refresh_profiles
+        )
+        self._rules = RulesPage(on_changed=self._mark_dirty)
+        self._general = GeneralPage(
+            on_hotkey_changed=self._on_hotkey_changed,
+            on_reset_hotkey=self._reset_hotkey,
+            on_open_log=lambda: self._safe_call(self._backend.open_log),
+            on_open_data_dir=lambda: self._safe_call(self._backend.open_data_dir),
+        )
+        self._pages: dict[str, Page] = {
+            "overview": self._overview,
+            "profiles": self._profiles_page,
+            "rules": self._rules,
+            "general": self._general,
+        }
+        self._stack = QStackedWidget()
+        for page in self._pages.values():
+            self._stack.addWidget(page)
 
-        self._status_bar = QLabel("")
-        self._status_bar.setProperty("role", "secondary")
-        self._defaults_btn = QPushButton("恢复默认设置")
-        self._apply_btn = QPushButton("应用")
-        self._apply_btn.setProperty("primary", True)
-        bottom = QHBoxLayout()
-        bottom.addWidget(self._status_bar, 1)
-        bottom.addWidget(self._defaults_btn)
-        bottom.addWidget(self._apply_btn)
+        # -- 导航栏
+        self._nav = NavRail()
+        self._nav_header = _NavHeader()
+        self._nav.add_widget(self._nav_header)
+        self._nav.layout().addSpacing(SPACE["xs"])  # type: ignore[union-attr]
+        for key, icon, text in NAV_ITEMS:
+            self._nav.add_item(key, icon, text)
+        self._nav.add_stretch()
+        self._version_label = text_label(f"v{wm.__version__}", "caption")
+        self._version_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._nav.add_widget(self._version_label)
+        self._nav.currentChanged.connect(self._on_nav_changed)
 
-        layout = QVBoxLayout(self)
-        layout.addWidget(self._tabs, 1)
-        layout.addLayout(bottom)
+        # -- 命令栏
+        self._status_bar = ElidedLabel("", "secondary")
+        self._dirty_badge = Badge(MSG_DIRTY, "caution")
+        self._dirty_badge.setVisible(False)
+        self._defaults_btn = Button("恢复默认设置", on_click=self._on_restore_defaults)
+        self._apply_btn = Button("应用", "primary", on_click=self._on_apply)
+        command = QHBoxLayout()
+        command.setContentsMargins(SPACE["xl"], SPACE["lg"], SPACE["xl"], SPACE["lg"])
+        command.setSpacing(SPACE["sm"])
+        command.addWidget(self._status_bar, 1)
+        command.addWidget(self._dirty_badge, 0, Qt.AlignmentFlag.AlignVCenter)
+        command.addSpacing(SPACE["xs"])
+        command.addWidget(self._defaults_btn)
+        command.addWidget(self._apply_btn)
 
-        self._defaults_btn.clicked.connect(self._on_restore_defaults)
-        self._apply_btn.clicked.connect(self._on_apply)
+        self._content = ContentLayer()
+        content = QVBoxLayout(self._content)
+        content.setContentsMargins(0, 0, 0, 0)
+        content.setSpacing(0)
+        content.addWidget(self._stack, 1)
+        content.addWidget(Divider())
+        content.addLayout(command)
 
+        root = QHBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+        root.addWidget(self._nav)
+        root.addWidget(self._content, 1)
+
+        # -- 兼容旧测试 / 调用方的内部属性名
+        self._hotkey_edits = {n: c.edit for n, c in self._general.hotkey_cards.items()}
+        self._hotkey_errors = {n: c.error_label for n, c in self._general.hotkey_cards.items()}
+        self._profile_table = self._profiles_page.table
+        self._search = self._profiles_page.search
+        self._reprobe_btn = self._profiles_page.reprobe_btn
+        self._delete_btn = self._profiles_page.delete_btn
+        self._empty_label = self._profiles_page.empty_state.title_label
+        self._records_table = self._overview.records_table
+        self._light_label = self._overview.light_label
+        self._pause_btn = self._overview.pause_btn
+        self._ratio_spin = self._rules.ratio_spin
+        self._timeout_spin = self._rules.timeout_spin
+        self._overlay_check = self._rules.overlay_check
+        self._autostart_check = self._general.autostart_check
+        self._info_labels: dict[str, QLabel] = {
+            **self._overview.info_labels,
+            "db": self._general.db_label,
+            "log": self._general.log_label,
+        }
+        for name in self._hotkey_edits:
+            self._hotkey_edits[name].editingFinished.connect(self.validate_hotkeys)
+        self._autostart_check.toggled.connect(self._on_autostart_toggled)
+
+        # -- 定时器
         self._status_clear_timer = QTimer(self)
         self._status_clear_timer.setSingleShot(True)
         self._status_clear_timer.timeout.connect(lambda: self._status_bar.setText(""))
-
         # 只在可见时运行，隐藏到托盘后不占 CPU
         self._timer = QTimer(self)
         self._timer.setInterval(REFRESH_INTERVAL_MS)
         self._timer.timeout.connect(self.refresh_status)
 
+        self._apply_tier(layout_tier(self.width()))
         self._load_settings_into_widgets(self._backend.get_settings())
-        self._apply_theme()
         self.refresh_status()
         self.refresh_profiles()
-        # 开机自启只在启动时从后端读一次；之后以用户操作为准，避免定时刷新冲掉勾选
+        # 开机自启只在启动时从后端读一次；之后以用户操作为准，避免定时刷新冲掉开关
         self._autostart_state = self._backend.runtime_status().autostart_enabled
         self._set_autostart_checked(self._autostart_state)
 
@@ -205,7 +289,6 @@ class SettingsWindow(QWidget):
 
     def show_and_raise(self) -> None:
         """显示、取消最小化并置前（托盘“打开设置”调用）。"""
-        self._apply_theme()
         self.refresh_profiles()
         if self.isMinimized():
             self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
@@ -215,7 +298,7 @@ class SettingsWindow(QWidget):
         self.refresh_status()
 
     def refresh_status(self) -> None:
-        """刷新“运行状态”页；内容没变就不重建表格。"""
+        """刷新运行状态（概览、导航栏状态、快捷键徽章、路径）；内容没变就不重建。"""
         try:
             status = self._backend.runtime_status()
             records = self._backend.recent_records()
@@ -223,38 +306,40 @@ class SettingsWindow(QWidget):
             logger.exception("刷新运行状态失败")
             return
         self._update_status(status)
-        self._update_records(records)
+        self._overview.update_records(records)
 
     def refresh_profiles(self) -> None:
-        """重新读取已记住的尺寸并按搜索框过滤显示。"""
+        """重新读取已记住的尺寸并按搜索框 / 来源筛选显示。"""
         try:
             self._profiles = list(self._backend.list_profiles())
         except Exception:
             logger.exception("读取已记住的尺寸失败")
             self._profiles = []
-        self._render_profiles()
+        self._profiles_page.set_profiles(self._profiles)
+        manual = sum(1 for p in self._profiles if p.source is ProfileSource.MANUAL)
+        self._overview.set_profile_stats(len(self._profiles), manual)
 
     def show_message(self, text: str) -> None:
-        """在底部状态栏显示一条几秒后自动消失的提示。"""
+        """在底部命令栏显示一条几秒后自动消失的提示。"""
         self._status_bar.setText(text)
         self._status_clear_timer.start(STATUS_CLEAR_MS)
 
     def collect_settings(self) -> Settings:
-        """把快捷键页 + 选项页的控件内容收集成 ``Settings``。"""
+        """把快捷键 + 规则页的控件内容收集成 ``Settings``。"""
         hotkeys = {
             name: pf.sequence_to_combo(edit.keySequence())
             for name, edit in self._hotkey_edits.items()
         }
         return Settings(
             hotkeys=hotkeys,
-            height_style=str(self._style_combo.currentData()),
+            height_style=self._rules.height_style(),
             custom_ratio=round(self._ratio_spin.value(), 2),
             toast_timeout_s=self._timeout_spin.value(),
             show_progress_overlay=self._overlay_check.isChecked(),
         )
 
     def validate_hotkeys(self) -> bool:
-        """校验快捷键页：合法、带修饰键、互不重复；错误显示在对应行下方。"""
+        """校验快捷键：合法、带修饰键、互不重复；错误显示在对应行的说明位置。"""
         seen: dict[tuple[int, int], str] = {}
         ok = True
         for name, edit in self._hotkey_edits.items():
@@ -277,10 +362,84 @@ class SettingsWindow(QWidget):
                         error = f"与“{other}”重复，请换一个组合"
                     else:
                         seen[parsed] = name
-            self._hotkey_errors[name].setText(error)
-            self._hotkey_errors[name].setVisible(bool(error))
+            self._general.hotkey_cards[name].set_error(error)
             ok = ok and not error
         return ok
+
+    # ------------------------------------------------------------------ 导航
+
+    def navigate(self, key: str, *, animate: bool = True) -> None:
+        """切到某一页（``overview`` / ``profiles`` / ``rules`` / ``general``）。"""
+        if key not in self._pages:
+            return
+        if self._nav.current_key() != key:
+            # 屏蔽信号：这里自己决定要不要动画，不走 currentChanged 的默认（有动画）路径
+            blocked = self._nav.blockSignals(True)
+            self._nav.set_current(key)
+            self._nav.blockSignals(blocked)
+        self._show_page(key, animate=animate)
+
+    def current_page_key(self) -> str:
+        return self._nav.current_key()
+
+    def _on_nav_changed(self, key: str) -> None:
+        self._show_page(key, animate=True)
+
+    def _show_page(self, key: str, *, animate: bool) -> None:
+        page = self._pages[key]
+        if self._stack.currentWidget() is page:
+            return
+        self._stack.setCurrentWidget(page)
+        duration = motion.duration("slow") if animate else 0
+        if duration <= 0 or not self.isVisible():
+            return
+        # 上一次淡入还没结束就切页：先收尾，否则它的 step 回调会去操作已被替换（销毁）的效果对象
+        self._finish_fade()
+        # 新页淡入（Fluent 的“页面进入”）；结束后去掉效果，避免一直离屏渲染
+        effect = QGraphicsOpacityEffect(page)
+        effect.setOpacity(0.0)
+        page.setGraphicsEffect(effect)
+        anim = motion.make_animation(page, 0.0, 1.0, speed="slow")
+
+        def step(value: object) -> None:
+            if isinstance(value, float):
+                effect.setOpacity(value)
+
+        anim.valueChanged.connect(step)
+        anim.finished.connect(self._finish_fade)
+        anim.start()
+        self._fade_anim = anim
+        self._fade_page = page
+
+    def _finish_fade(self) -> None:
+        anim, page = self._fade_anim, self._fade_page
+        self._fade_anim = self._fade_page = None
+        if isinstance(anim, QVariantAnimation):
+            anim.stop()
+            anim.deleteLater()
+        if page is not None:
+            page.setGraphicsEffect(None)  # type: ignore[arg-type]
+
+    # ------------------------------------------------------------------ 响应式
+
+    @property
+    def layout_tier(self) -> str:
+        return self._tier
+
+    def resizeEvent(self, event: QResizeEvent) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._apply_tier(layout_tier(event.size().width()))
+
+    def _apply_tier(self, tier: str) -> None:
+        if tier == self._tier:
+            return
+        self._tier = tier
+        compact = nav_compact(tier)
+        self._nav.set_compact(compact)
+        self._nav_header.set_compact(compact)
+        self._version_label.setVisible(tier == TIER_WIDE)
+        for page in (self._overview, self._profiles_page, self._rules, self._general):
+            page.set_tier(tier)
 
     # ------------------------------------------------------------------ 窗口事件
 
@@ -297,87 +456,7 @@ class SettingsWindow(QWidget):
         super().hideEvent(event)
         self._timer.stop()
 
-    # ------------------------------------------------------------------ 主题
-
-    def _apply_theme(self) -> None:
-        try:
-            dark = is_dark_mode()
-            accent = read_accent_color()
-        except Exception:
-            dark, accent = False, DEFAULT_ACCENT
-        self._accent = accent
-        self.setStyleSheet(build_stylesheet(dark, accent))
-
-    # ------------------------------------------------------------------ 运行状态页
-
-    def _build_status_tab(self) -> QWidget:
-        page = QWidget()
-        self._light_label = QLabel("● 正在探测")
-        font = self._light_label.font()
-        font.setPointSize(20)
-        font.setBold(True)
-        self._light_label.setFont(font)
-        self._pause_btn = QPushButton("暂停")
-        self._pause_btn.clicked.connect(self._on_toggle_pause)
-        head = QHBoxLayout()
-        head.addWidget(self._light_label)
-        head.addStretch(1)
-        head.addWidget(self._pause_btn)
-
-        self._hotkey_status_table = _make_table(["动作", "组合键", "状态"])
-        self._hotkey_status_table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
-        self._hotkey_status_table.horizontalHeader().setSectionResizeMode(
-            QHeaderView.ResizeMode.Stretch
-        )
-        self._hotkey_status_table.setMaximumHeight(34 + 30 * len(settings_mod.HOTKEY_LABELS))
-        hk_box = QGroupBox("快捷键")
-        QVBoxLayout(hk_box).addWidget(self._hotkey_status_table)
-
-        self._info_labels: dict[str, QLabel] = {}
-        info_box = QGroupBox("基本信息")
-        grid = QGridLayout(info_box)
-        for row, (key, title) in enumerate(
-            [
-                ("count", "已记住应用数"),
-                ("uptime", "已运行时长"),
-                ("db", "数据库路径"),
-                ("log", "日志路径"),
-            ]
-        ):
-            caption = QLabel(title)
-            caption.setProperty("role", "secondary")
-            value = QLabel("")
-            value.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            grid.addWidget(caption, row, 0)
-            grid.addWidget(value, row, 1)
-            self._info_labels[key] = value
-        grid.setColumnStretch(1, 1)
-
-        self._records_table = _make_table(["时间", "应用", "结果", "尺寸变化", "耗时", "步数"])
-        self._records_table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
-        header = self._records_table.horizontalHeader()
-        header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
-        self._records_table.setMinimumHeight(140)
-        rec_box = QGroupBox("最近探测记录")
-        QVBoxLayout(rec_box).addWidget(self._records_table)
-
-        open_log = QPushButton("打开日志")
-        open_log.clicked.connect(lambda: self._safe_call(self._backend.open_log))
-        open_dir = QPushButton("打开数据目录")
-        open_dir.clicked.connect(lambda: self._safe_call(self._backend.open_data_dir))
-        buttons = QHBoxLayout()
-        buttons.addStretch(1)
-        buttons.addWidget(open_log)
-        buttons.addWidget(open_dir)
-
-        layout = QVBoxLayout(page)
-        layout.addLayout(head)
-        layout.addWidget(hk_box)
-        layout.addWidget(info_box)
-        layout.addWidget(rec_box, 1)
-        layout.addLayout(buttons)
-        return page
+    # ------------------------------------------------------------------ 运行状态
 
     def _safe_call(self, func: Callable[[], None]) -> None:
         try:
@@ -388,177 +467,20 @@ class SettingsWindow(QWidget):
 
     def _update_status(self, status: RuntimeStatus) -> None:
         self._paused = status.paused
-        if status.paused:
-            text, color = "● 已暂停", "#D18B00"
-        elif status.probing:
-            text, color = "● 正在探测", self._accent
-        else:
-            text, color = "● 运行中", "#2E9B4F"
-        self._light_label.setText(text)
-        self._light_label.setStyleSheet(f"color: {color};")
-        self._pause_btn.setText("恢复" if status.paused else "暂停")
-
-        self._info_labels["count"].setText(f"{status.profile_count} 个")
-        self._info_labels["uptime"].setText(pf.format_duration(status.uptime_s))
-        self._info_labels["db"].setText(status.db_path)
-        self._info_labels["log"].setText(status.log_path)
-
-        signature = tuple(status.hotkeys)
-        if signature != self._status_signature:
-            self._status_signature = signature
-            self._fill_hotkey_status(status.hotkeys)
-
-    def _fill_hotkey_status(self, hotkeys: list[HotkeyStatus]) -> None:
-        table = self._hotkey_status_table
-        table.setRowCount(len(hotkeys))
-        for row, hk in enumerate(hotkeys):
-            table.setItem(row, 0, _item(settings_mod.HOTKEY_LABELS.get(hk.action, hk.action)))
-            table.setItem(row, 1, _item(hk.combo))
-            if hk.registered:
-                state = _item("✓ 已注册")
-            else:
-                state = _item("✗ 注册失败，可能被其他程序占用")
-                state.setForeground(Qt.GlobalColor.red)
-            table.setItem(row, 2, state)
-
-    def _update_records(self, records: list[ProbeRecord]) -> None:
-        signature = tuple(records)
-        if signature == self._records_signature:
-            return
-        self._records_signature = signature
-        table = self._records_table
-        table.setRowCount(len(records))
-        for row, rec in enumerate(records):
-            table.setItem(row, 0, _item(pf.format_timestamp(rec.timestamp)))
-            table.setItem(row, 1, _item(rec.app_name))
-            table.setItem(row, 2, _item(pf.format_status(rec.status)))
-            table.setItem(row, 3, _item(pf.format_size_change(rec.original_size, rec.best_size)))
-            table.setItem(row, 4, _item(pf.format_elapsed(rec.elapsed_s)))
-            table.setItem(row, 5, _item(pf.format_steps(rec.steps)))
+        text, tone, _title = runtime_state(status)
+        self._nav_header.set_state(text, tone, paused=status.paused)
+        self._overview.update_status(status)
+        self._general.set_paths(status.db_path, status.log_path)
+        self._general.set_hotkey_statuses(status.hotkeys)
 
     def _on_toggle_pause(self) -> None:
         self._safe_call(lambda: self._backend.set_paused(not self._paused))
         self.refresh_status()
 
-    # ------------------------------------------------------------------ 已记住的尺寸页
-
-    def _build_profiles_tab(self) -> QWidget:
-        page = QWidget()
-        self._search = QLineEdit()
-        self._search.setPlaceholderText("搜索应用名、窗口类或站点规则…")
-        self._search.setClearButtonEnabled(True)
-        self._search.textChanged.connect(lambda _text: self._render_profiles())
-
-        self._profile_table = _make_table(
-            ["应用", "站点/标题规则", "分辨率@DPI", "尺寸", "来源", "更新时间"]
-        )
-        header = self._profile_table.horizontalHeader()
-        header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        header.setSortIndicatorShown(True)
-        self._profile_table.itemSelectionChanged.connect(self._update_profile_buttons)
-
-        self._empty_label = QLabel("")
-        self._empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._empty_label.setProperty("role", "secondary")
-
-        self._reprobe_btn = QPushButton("重新探测")
-        self._delete_btn = QPushButton("删除")
-        self._refresh_btn = QPushButton("刷新")
-        self._reprobe_btn.clicked.connect(self._on_reprobe)
-        self._delete_btn.clicked.connect(self._on_delete)
-        self._refresh_btn.clicked.connect(self.refresh_profiles)
-        buttons = QHBoxLayout()
-        buttons.addWidget(self._reprobe_btn)
-        buttons.addWidget(self._delete_btn)
-        buttons.addStretch(1)
-        buttons.addWidget(self._refresh_btn)
-
-        layout = QVBoxLayout(page)
-        layout.addWidget(self._search)
-        layout.addWidget(self._profile_table, 1)
-        layout.addWidget(self._empty_label, 1)
-        layout.addLayout(buttons)
-        self._sorted_once = False
-        self._update_profile_buttons()
-        return page
-
-    def _filtered_profiles(self) -> list[tuple[int, Profile]]:
-        needle = self._search.text().strip().lower()
-        result: list[tuple[int, Profile]] = []
-        for index, profile in enumerate(self._profiles):
-            key = profile.key
-            haystack = f"{key.process_name} {key.class_name} {key.title_rule or ''}".lower()
-            if needle in haystack:
-                result.append((index, profile))
-        return result
-
-    def _render_profiles(self) -> None:
-        table = self._profile_table
-        shown = self._filtered_profiles()
-        table.setSortingEnabled(False)
-        table.setRowCount(len(shown))
-        for row, (index, profile) in enumerate(shown):
-            key = profile.key
-            first = _item(key.process_name, key.process_name.lower(), f"窗口类：{key.class_name}")
-            first.setData(_INDEX_ROLE, index)
-            table.setItem(row, 0, first)
-            table.setItem(row, 1, _item(key.title_rule or pf.EMPTY_TEXT, key.title_rule or ""))
-            table.setItem(
-                row,
-                2,
-                _item(
-                    pf.format_resolution_dpi(key.resolution, key.dpi),
-                    (key.resolution[0] * key.resolution[1], key.dpi),
-                ),
-            )
-            table.setItem(
-                row,
-                3,
-                _item(
-                    pf.format_size((profile.width, profile.height)),
-                    profile.width * profile.height,
-                ),
-            )
-            table.setItem(
-                row, 4, _item(pf.format_source(profile.source.value), profile.source.value)
-            )
-            table.setItem(
-                row,
-                5,
-                _item(pf.format_timestamp(profile.updated_at), profile.updated_at),
-            )
-        table.setSortingEnabled(True)
-        if not self._sorted_once:
-            # 默认最近更新的在最上面；之后尊重用户点的表头
-            table.sortByColumn(5, Qt.SortOrder.DescendingOrder)
-            self._sorted_once = True
-
-        empty = not shown
-        table.setVisible(not empty)
-        self._empty_label.setVisible(empty)
-        if empty:
-            self._empty_label.setText(MSG_EMPTY_FILTERED if self._profiles else MSG_EMPTY_ALL)
-        self._update_profile_buttons()
+    # ------------------------------------------------------------------ 配置库
 
     def _selected_profile(self) -> Profile | None:
-        row = self._profile_table.currentRow()
-        if row < 0:
-            return None
-        if not self._profile_table.selectedItems():
-            return None
-        item = self._profile_table.item(row, 0)
-        if item is None:
-            return None
-        index = item.data(_INDEX_ROLE)
-        if not isinstance(index, int) or not 0 <= index < len(self._profiles):
-            return None
-        return self._profiles[index]
-
-    def _update_profile_buttons(self) -> None:
-        has = self._selected_profile() is not None
-        self._reprobe_btn.setEnabled(has)
-        self._delete_btn.setEnabled(has)
+        return self._profiles_page.selected_profile()
 
     def _on_reprobe(self) -> None:
         profile = self._selected_profile()
@@ -578,14 +500,13 @@ class SettingsWindow(QWidget):
             return
         name = profile.key.process_name
         rule = f"（{profile.key.title_rule}）" if profile.key.title_rule else ""
-        answer = QMessageBox.question(
+        if not ConfirmDialog.ask(
             self,
-            "删除已记住的尺寸",
-            f"确定要删除“{name}”{rule}记住的尺寸吗？\n下次适配时会重新探测。",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        if answer != QMessageBox.StandardButton.Yes:
+            "删除这条配置？",
+            f"将删除“{name}”{rule}记住的尺寸。下次适配该应用时会重新探测。",
+            "删除",
+            danger=True,
+        ):
             return
         try:
             self._backend.delete_profile(profile)
@@ -596,94 +517,32 @@ class SettingsWindow(QWidget):
         self.refresh_profiles()
         self.show_message("已删除")
 
-    # ------------------------------------------------------------------ 快捷键页
+    # ------------------------------------------------------------------ 快捷键 / 设置
 
-    def _build_hotkeys_tab(self) -> QWidget:
-        page = QWidget()
-        layout = QVBoxLayout(page)
-        hint = QLabel(
-            "点击输入框后按下新的组合键。全局快捷键必须包含 Ctrl / Alt / Shift / Win 之一。"
-        )
-        hint.setProperty("role", "secondary")
-        layout.addWidget(hint)
-
-        self._hotkey_edits: dict[str, QKeySequenceEdit] = {}
-        self._hotkey_errors: dict[str, QLabel] = {}
-        for name, label in settings_mod.HOTKEY_LABELS.items():
-            edit = QKeySequenceEdit()
-            # 只取一个组合：全局热键不支持“和弦”（Ctrl+K, Ctrl+C）
-            set_max = getattr(edit, "setMaximumSequenceLength", None)
-            if set_max is not None:
-                set_max(1)
-            edit.setMinimumWidth(220)
-            reset = QPushButton("恢复默认")
-            reset.clicked.connect(lambda _checked=False, n=name: self._reset_hotkey(n))
-            error = QLabel("")
-            error.setProperty("role", "error")
-            error.setVisible(False)
-            row = QHBoxLayout()
-            title = QLabel(label)
-            title.setMinimumWidth(180)
-            row.addWidget(title)
-            row.addWidget(edit)
-            row.addWidget(reset)
-            row.addStretch(1)
-            layout.addLayout(row)
-            layout.addWidget(error)
-            self._hotkey_edits[name] = edit
-            self._hotkey_errors[name] = error
-            edit.editingFinished.connect(self.validate_hotkeys)
-        layout.addStretch(1)
-        return page
+    def _on_hotkey_changed(self, name: str) -> None:
+        del name
+        self._general.refresh_badges()
+        self._mark_dirty()
 
     def _reset_hotkey(self, name: str) -> None:
-        self._hotkey_edits[name].setKeySequence(
-            pf.combo_to_sequence(settings_mod.DEFAULT_HOTKEYS[name])
-        )
+        self._general.hotkey_cards[name].set_combo(settings_mod.DEFAULT_HOTKEYS[name])
         self.validate_hotkeys()
 
-    # ------------------------------------------------------------------ 选项页
+    def _mark_dirty(self) -> None:
+        if self._loading:
+            return
+        self._set_dirty(True)
 
-    def _build_options_tab(self) -> QWidget:
-        page = QWidget()
-        layout = QVBoxLayout(page)
+    def _set_dirty(self, dirty: bool) -> None:
+        self._dirty = dirty
+        self._dirty_badge.setVisible(dirty)
 
-        self._style_combo = QComboBox()
-        for key in settings_mod.HEIGHT_STYLES:
-            self._style_combo.addItem(settings_mod.HEIGHT_STYLE_LABELS[key], key)
-        self._ratio_spin = QDoubleSpinBox()
-        self._ratio_spin.setRange(settings_mod.RATIO_MIN, settings_mod.RATIO_MAX)
-        self._ratio_spin.setSingleStep(0.05)
-        self._ratio_spin.setDecimals(2)
-        self._timeout_spin = QSpinBox()
-        self._timeout_spin.setRange(2, 60)
-        self._timeout_spin.setSuffix(" 秒")
-        self._overlay_check = QCheckBox("探测时显示进度浮层")
-        self._autostart_check = QCheckBox("开机自动启动")
-
-        grid = QGridLayout()
-        grid.addWidget(QLabel("窗口高度风格"), 0, 0)
-        grid.addWidget(self._style_combo, 0, 1)
-        grid.addWidget(QLabel("固定宽高比（宽 ÷ 高）"), 1, 0)
-        grid.addWidget(self._ratio_spin, 1, 1)
-        grid.addWidget(QLabel("结果卡片倒计时"), 2, 0)
-        grid.addWidget(self._timeout_spin, 2, 1)
-        grid.setColumnStretch(2, 1)
-        layout.addLayout(grid)
-        layout.addWidget(self._overlay_check)
-        layout.addWidget(self._autostart_check)
-        layout.addStretch(1)
-
-        self._style_combo.currentIndexChanged.connect(self._sync_ratio_enabled)
-        self._autostart_check.toggled.connect(self._on_autostart_toggled)
-        return page
-
-    def _sync_ratio_enabled(self) -> None:
-        """宽高比数值只在“固定宽高比”风格下有意义，其他风格置灰避免误解。"""
-        self._ratio_spin.setEnabled(self._style_combo.currentData() == "ratio")
+    @property
+    def has_unapplied_changes(self) -> bool:
+        return self._dirty
 
     def _set_autostart_checked(self, checked: bool) -> None:
-        # 程序改勾选时屏蔽信号，否则会反过来触发 set_autostart
+        # 程序改开关时屏蔽信号，否则会反过来触发 set_autostart
         blocked = self._autostart_check.blockSignals(True)
         self._autostart_check.setChecked(checked)
         self._autostart_check.blockSignals(blocked)
@@ -701,27 +560,35 @@ class SettingsWindow(QWidget):
         self.show_message("设置开机自启失败，请检查权限或杀毒软件拦截")
 
     def _load_settings_into_widgets(self, settings: Settings) -> None:
-        """把 Settings 放进控件（不包含开机自启，它不属于 Settings）。"""
+        """把 Settings 放进控件（不包含开机自启，它不属于 Settings）；不会标记“未应用”。"""
         settings = Settings.from_dict(settings.to_dict())  # 过一遍 validate，不改传入对象
-        for name, edit in self._hotkey_edits.items():
-            edit.setKeySequence(pf.combo_to_sequence(settings.hotkeys.get(name, "")))
-            self._hotkey_errors[name].setVisible(False)
-        index = self._style_combo.findData(settings.height_style)
-        self._style_combo.setCurrentIndex(max(index, 0))
-        self._ratio_spin.setValue(settings.custom_ratio)
-        self._timeout_spin.setValue(settings.toast_timeout_s)
-        self._overlay_check.setChecked(settings.show_progress_overlay)
-        self._sync_ratio_enabled()
-
-    # ------------------------------------------------------------------ 底部按钮
+        self._loading = True
+        try:
+            for name, card in self._general.hotkey_cards.items():
+                card.set_combo(settings.hotkeys.get(name, ""))
+                card.set_error("")
+            self._rules.set_height_style(settings.height_style)
+            self._ratio_spin.setValue(settings.custom_ratio)
+            self._timeout_spin.setValue(settings.toast_timeout_s)
+            self._overlay_check.setChecked(settings.show_progress_overlay)
+        finally:
+            self._loading = False
+        self._general.refresh_badges()
 
     def _on_restore_defaults(self) -> None:
         self._load_settings_into_widgets(Settings())
+        # 默认值和已保存的设置不同才算“未应用”：提示用户还要点“应用”
+        try:
+            saved = Settings.from_dict(self._backend.get_settings().to_dict())
+        except Exception:
+            logger.exception("读取已保存设置失败")
+            saved = None
+        self._set_dirty(saved is None or self.collect_settings() != saved)
         self.show_message(MSG_DEFAULTS_LOADED)
 
     def _on_apply(self) -> None:
         if not self.validate_hotkeys():
-            self._tabs.setCurrentIndex(2)
+            self.navigate("general")
             self.show_message(MSG_FIX_HOTKEYS)
             return
         try:
@@ -730,9 +597,161 @@ class SettingsWindow(QWidget):
             logger.exception("应用设置失败")
             self.show_message("保存失败，详情见日志")
             return
+        self._set_dirty(False)
         if failed:
             names = "、".join(settings_mod.HOTKEY_LABELS.get(n, n) for n in failed)
             self.show_message(f"以下快捷键注册失败（可能被占用）：{names}")
         else:
             self.show_message(MSG_SAVED)
         self.refresh_status()
+
+
+# --------------------------------------------------------------------------- 图库
+
+
+class _DemoBackend:
+    """图库用的假后端：8 条配置、5 条探测记录、4 个快捷键（1 个注册失败）。"""
+
+    def __init__(self, *, empty: bool = False) -> None:
+        import time
+
+        now = time.time()
+        res, dpi = (2560, 1440), 144
+
+        def prof(
+            name: str, cls: str, rule: str | None, w: int, h: int, manual: bool, age_h: float
+        ) -> Profile:
+            source = ProfileSource.MANUAL if manual else ProfileSource.AUTO
+            score = None if manual else 0.82 + (w % 13) / 100
+            anchor = Anchor.CENTER if rule else Anchor.KEEP
+            return Profile(
+                ProfileKey(name, cls, rule, res, dpi),
+                w,
+                h,
+                anchor,
+                source,
+                score,
+                now - age_h * 3600,
+            )
+
+        self.profiles: list[Profile] = (
+            []
+            if empty
+            else [
+                prof("msedge.exe", "Chrome_WidgetWin_1", "bilibili-video", 1640, 1020, False, 0.2),
+                prof("msedge.exe", "Chrome_WidgetWin_1", "github", 1420, 1320, True, 1.5),
+                prof("Weixin.exe", "WeChatMainWndForPC", None, 1040, 820, False, 3),
+                prof("Code.exe", "Chrome_WidgetWin_1", None, 1720, 1180, False, 26),
+                prof(
+                    "WindowsTerminal.exe",
+                    "CASCADIA_HOSTING_WINDOW_CLASS",
+                    None,
+                    1180,
+                    760,
+                    True,
+                    30,
+                ),
+                prof("explorer.exe", "CabinetWClass", None, 1320, 900, False, 50),
+                prof("chrome.exe", "Chrome_WidgetWin_1", "youtube-watch", 1600, 960, False, 72),
+                prof("Notion.exe", "Chrome_WidgetWin_1", None, 1280, 1100, False, 120),
+            ]
+        )
+        self.records: list[ProbeRecord] = (
+            []
+            if empty
+            else [
+                ProbeRecord(now - 60, "Microsoft Edge", "ok", (2200, 1300), (1640, 1020), 2.4, 9),
+                ProbeRecord(now - 900, "微信", "ok", (1600, 1000), (1040, 820), 1.8, 7),
+                ProbeRecord(now - 3600, "记事本", "cancelled", (800, 600), None, 0.6, 2),
+                ProbeRecord(
+                    now - 7200, "Visual Studio Code", "no_feasible", (1720, 1180), None, 3.1, 12
+                ),
+                ProbeRecord(now - 9000, "文件资源管理器", "ok", (1900, 1200), (1320, 900), 2.0, 8),
+            ]
+        )
+        self.hotkeys = [
+            HotkeyStatus("fit", "Ctrl+Alt+F", True),
+            HotkeyStatus("reprobe", "Ctrl+Alt+Shift+F", True),
+            HotkeyStatus("save", "Ctrl+Alt+S", True),
+            HotkeyStatus("undo", "Ctrl+Alt+Z", empty),
+        ]
+        self.settings = Settings()
+        self.paused = False
+
+    def runtime_status(self) -> RuntimeStatus:
+        return RuntimeStatus(
+            paused=self.paused,
+            probing=False,
+            hotkeys=list(self.hotkeys),
+            profile_count=len(self.profiles),
+            uptime_s=3 * 3600 + 25 * 60,
+            db_path=r"C:\Users\demo\AppData\Local\AdaptiveWM\profiles.db",
+            log_path=r"C:\Users\demo\AppData\Local\AdaptiveWM\logs\app.log",
+            autostart_enabled=True,
+        )
+
+    def recent_records(self) -> list[ProbeRecord]:
+        return list(self.records)
+
+    def set_paused(self, paused: bool) -> None:
+        self.paused = paused
+
+    def list_profiles(self) -> list[Profile]:
+        return list(self.profiles)
+
+    def delete_profile(self, profile: Profile) -> None:
+        self.profiles.remove(profile)
+
+    def reprobe_profile(self, profile: Profile) -> bool:
+        del profile
+        return True
+
+    def get_settings(self) -> Settings:
+        return self.settings
+
+    def apply_settings(self, settings: Settings) -> list[str]:
+        self.settings = settings
+        return []
+
+    def set_autostart(self, enabled: bool) -> bool:
+        del enabled
+        return True
+
+    def open_log(self) -> None:
+        pass
+
+    def open_data_dir(self) -> None:
+        pass
+
+
+def _demo_window(
+    page: str, *, width: int = DEFAULT_SIZE[0], empty: bool = False, select: str | None = None
+) -> SettingsWindow:
+    win = SettingsWindow(_DemoBackend(empty=empty), backdrop=False)
+    win.resize(width, DEFAULT_SIZE[1])
+    # 隐藏窗口的 resize 要等 show 时才发 resizeEvent；图库 / 测试里先把布局档位定好
+    win._apply_tier(layout_tier(width))  # noqa: SLF001
+    win.navigate(page, animate=False)
+    if select is not None:
+        win._profiles_page.select_row_by_name(select)  # noqa: SLF001
+    return win
+
+
+def gallery_screens() -> dict[str, Callable[[], QWidget]]:
+    """图库渲染器（假数据，不依赖 Windows）。"""
+
+    def general() -> QWidget:
+        win = _demo_window("general")
+        # 演示“改了一个快捷键还没应用”的状态
+        win._general.hotkey_cards["save"].set_combo("Ctrl+Alt+D")  # noqa: SLF001
+        win.show_message("已开始重新探测")
+        return win
+
+    return {
+        "settings-overview": lambda: _demo_window("overview"),
+        "settings-profiles": lambda: _demo_window("profiles", select="Weixin.exe"),
+        "settings-rules": lambda: _demo_window("rules"),
+        "settings-general": general,
+        "settings-empty": lambda: _demo_window("profiles", empty=True),
+        "settings-narrow": lambda: _demo_window("overview", width=720),
+    }
