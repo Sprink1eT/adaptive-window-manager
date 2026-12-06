@@ -78,7 +78,7 @@ class ProbeUi(QObject):
     def hide_progress(self) -> None:
         """隐藏浮层（探测进度浮层和微调边框是同一个窗口）。"""
         if self._overlay is not None:
-            self._overlay.hide()
+            self._overlay.hide_animated()
 
     # -- 结果与微调 --------------------------------------------------------
 
@@ -103,7 +103,7 @@ class ProbeUi(QObject):
         if self._toast is not None:
             self._toast.close_toast()
         if self._overlay is not None:
-            self._overlay.hide()
+            self._overlay.hide_animated()
 
     def close_all(self) -> None:
         """退出程序前关闭全部界面。"""

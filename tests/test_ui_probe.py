@@ -1267,7 +1267,7 @@ def test_flow_with_real_ui_auto_keeps_after_timeout(qapp: QApplication) -> None:
         runner.progress.emit(2, 24, Rect(100, 100, 450, 400))
         assert ui.overlay.caption == "正在测量 · 第 2 步 · 450×400 · Esc 取消"
         runner.finish(win, _ok_result(win, Rect(100, 100, 450, 380)))
-        assert not ui.overlay.isVisible()
+        assert _wait_until(qapp, lambda: not ui.overlay.isVisible(), timeout_s=2.0)  # 淡出后隐藏
         assert ui.toast is not None and ui.toast.isVisible()
         assert _wait_until(qapp, lambda: store.get(make_key(win)) is not None, timeout_s=3.0)
         assert _wait_until(qapp, lambda: not ui.toast.isVisible(), timeout_s=3.0)  # 淡出

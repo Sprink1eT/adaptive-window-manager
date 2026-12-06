@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import time
 import uuid
 from collections.abc import Callable, Sequence
@@ -227,6 +228,23 @@ class _RoundOutcome:
     errors: dict[int, str] = field(default_factory=dict)
 
 
+# 窗口移动监听：界面层注册后，每次批量落位会收到 [(旧矩形, 新矩形), ...]（用于轨迹幻影）
+_move_listener: Callable[[list[tuple[Rect, Rect]]], None] | None = None
+
+
+def set_move_listener(listener: Callable[[list[tuple[Rect, Rect]]], None] | None) -> None:
+    """注册（或取消）窗口移动监听；监听器的任何异常都不会影响落位。"""
+    global _move_listener  # noqa: PLW0603 - 进程级单例
+    _move_listener = listener
+
+
+def _notify_moves(moves: list[tuple[Rect, Rect]]) -> None:
+    if _move_listener is None or not moves:
+        return
+    with contextlib.suppress(Exception):  # 动画不能拖垮排布
+        _move_listener(moves)
+
+
 def _within(a: Rect, b: Rect, tol: int = _VERIFY_TOLERANCE_PX) -> bool:
     """两个矩形四项差值是否都在容差内。"""
     return (
@@ -267,6 +285,7 @@ def _apply_round(
             pending.append((hwnd, target, current))
         originals.setdefault(hwnd, current)
     ordered = _move_order(pending)
+    _currents = {hwnd: cur for hwnd, _t, cur in pending}
 
     batch = getattr(backend, "set_window_rects", None)
     done: dict[int, bool] = batch(ordered) if batch is not None and ordered else {}
@@ -285,6 +304,8 @@ def _apply_round(
         else:
             out.denied.append(hwnd)
             out.errors[hwnd] = "set_window_rect 返回失败"
+    moved_now = {hwnd for hwnd, _t in ordered if hwnd in out.moved}
+    _notify_moves([(_currents[h], t) for h, t in ordered if h in moved_now])
     return out
 
 
