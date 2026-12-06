@@ -31,7 +31,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Protocol
 
-from PySide6.QtCore import QRect, QRectF, Qt, Signal
+from PySide6.QtCore import QEasingCurve, QRect, QRectF, Qt, Signal
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -71,7 +71,7 @@ GHOST_RADIUS = RADIUS["control"]  # 幽灵框圆角
 GHOST_STROKE = SIZE["stroke"]  # 幽灵框描边 1 px
 FOCUS_RING = SIZE["focus_stroke"]  # 选中项焦点环 2 px
 SLIDE_SPEED = "fast"  # 167 ms，落在任务要求的 150–200 ms 之间
-SLIDE_CURVE = "standard"  # 位置 / 大小变化
+SLIDE_CURVE = "emphasized_decel"  # 起步猛、收尾软：被连切打断后也不显“粘”
 LABEL_INSET = SPACE["sm"]  # 标签离幽灵框边缘 8 px
 STACK_INSET = SPACE["sm"]  # 叠放格里的窗口逐层内缩 8 px
 HUD_CONTENT_WIDTH = SIZE["page_max_width"] // 2  # 提示面板内容宽下限 480（8 px 栅格）
@@ -849,6 +849,8 @@ class ArrangePreviewOverlay(QWidget, ThemeAware):
         self._theme = theme_manager().theme
         self._slide = motion.make_animation(self, 0.0, 1.0, speed=SLIDE_SPEED, curve=SLIDE_CURVE)
         self._slide.valueChanged.connect(self._on_slide)
+        self._delays_ms: dict[int, float] = {}
+        self._slide_ms = float(motion.duration(SLIDE_SPEED))
         self._hud: _HudPanel | None = None
         self._watch_theme()
 
@@ -1124,22 +1126,41 @@ class ArrangePreviewOverlay(QWidget, ThemeAware):
             self._shown = dict(self._to)
             self.update()
             return
+        # FLIP + 错峰：离目标近的窗口先动（每个窗口晚 24 ms，总延迟封顶 120 ms）
+        dist = {
+            hwnd: abs(t.x() - self._from.get(hwnd, t).x())
+            + abs(t.y() - self._from.get(hwnd, t).y())
+            for hwnd, t in self._to.items()
+        }
+        order = sorted(self._to, key=lambda h: (dist[h], h))
+        stagger = motion.rich_motion()
+        self._delays_ms = {
+            hwnd: (motion.stagger_delay(rank, len(order)) * 1000.0 if stagger else 0.0)
+            for rank, hwnd in enumerate(order)
+        }
+        self._slide_ms = float(motion.duration(SLIDE_SPEED))
+        total = self._slide_ms + max(self._delays_ms.values(), default=0.0)
         self._slide.stop()
         self._slide.setStartValue(0.0)
         self._slide.setEndValue(1.0)
-        self._slide.setDuration(motion.duration(SLIDE_SPEED))
+        self._slide.setDuration(round(total))
+        self._slide.setEasingCurve(QEasingCurve(QEasingCurve.Type.Linear))  # 缓动在每个窗口内部做
         self._slide.start()
 
     def _on_slide(self, value: object) -> None:
         if not isinstance(value, float):
             return
+        elapsed = value * self._slide.duration()
+        curve = motion.easing(SLIDE_CURVE)
         for hwnd, target in self._to.items():
             start = self._from.get(hwnd, target)
+            local = (elapsed - self._delays_ms.get(hwnd, 0.0)) / max(1.0, self._slide_ms)
+            k = curve.valueForProgress(min(1.0, max(0.0, local)))
             self._shown[hwnd] = QRectF(
-                start.x() + (target.x() - start.x()) * value,
-                start.y() + (target.y() - start.y()) * value,
-                start.width() + (target.width() - start.width()) * value,
-                start.height() + (target.height() - start.height()) * value,
+                start.x() + (target.x() - start.x()) * k,
+                start.y() + (target.y() - start.y()) * k,
+                start.width() + (target.width() - start.width()) * k,
+                start.height() + (target.height() - start.height()) * k,
             )
         self.update()
 

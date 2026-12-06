@@ -25,7 +25,7 @@ from PySide6.QtWidgets import QApplication
 
 from wm import winapi
 from wm.app_panel import AppPanelBackend
-from wm.arrange.apply import get_shared_stack_cycler
+from wm.arrange.apply import get_shared_stack_cycler, set_move_listener
 from wm.arrange.runner import ArrangeRunner
 from wm.arrange.stack_cycle import StackCycler
 from wm.hotkey import HotkeyManager
@@ -35,6 +35,7 @@ from wm.status import HotkeyStatus, ProbeHistory
 from wm.store import ProfileStore, default_db_path, make_key
 from wm.tray import TrayController
 from wm.types import Anchor, Profile, ProfileSource, Rect, WindowInfo
+from wm.ui import ghost
 from wm.ui.app_icon import app_icon
 from wm.ui.probe_flow import ProbeFlow
 from wm.ui.probe_runner import ProbeRunner, make_prober_factory
@@ -424,6 +425,8 @@ class AppController:
                 get_normal_rect_fn=winapi.get_window_normal_rect,
             )
         )
+        if arrange_runner is None:
+            set_move_listener(ghost.play_moves)  # 排布落位后播放轨迹幻影（可从工作线程调用）
         self._tray.set_arrange_enabled(self.settings.arrange_enabled)
 
     def _show_arrange_preview(self, plan, request, on_confirm, on_cancel) -> None:  # type: ignore[no-untyped-def]
@@ -630,8 +633,10 @@ class AppController:
 
         # 硬性规则：移动或缩放窗口前必须先将原始矩形与显示状态压入撤销栈
         self._undo_stack.push([win])
+        old_rect = win.rect
         try:
             winapi.set_window_rect(win.hwnd, target_rect)
+            ghost.play_moves([(old_rect, target_rect)])
         except WindowAccessDenied:
             elapsed_ms = (time.perf_counter() - started_at) * 1000.0
             logger.warning(
@@ -859,6 +864,7 @@ class AppController:
             self._undo_stack.push([target_win])
             try:
                 winapi.set_window_rect(target.hwnd, target.rect)
+                ghost.play_moves([(target_win.rect, target.rect)])
             except WindowAccessDenied:
                 self._undo_stack.discard_top()
                 logger.warning("叠放轮换调整尺寸被权限拒绝: %s (hwnd=0x%X)", friendly, target.hwnd)
