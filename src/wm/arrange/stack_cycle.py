@@ -203,7 +203,51 @@ class StackCycler:
         else:
             next_idx = 0
 
-        target_hwnd = group[next_idx]
+        return self._build_target(group, next_idx, by_hwnd, optimal_size_lookup)
+
+    def peek_group(
+        self,
+        foreground_hwnd: int | None,
+        windows: Sequence[WindowInfo],
+    ) -> tuple[tuple[int, ...], int]:
+        """只读查询当前叠放组及前台窗口在其中的位置（切换坞用来画 chip 与高亮）。
+
+        不会移动轮换指针；不存在叠放组时返回 ``((), -1)``。
+        """
+        by_hwnd = {w.hwnd: w for w in windows if w.rect.width > 0 and w.rect.height > 0}
+        group = self._select_group(foreground_hwnd, by_hwnd, windows)
+        if len(group) < 2:
+            return (), -1
+        if foreground_hwnd in group:
+            return group, group.index(foreground_hwnd)
+        if self._last_hwnd in group:
+            return group, group.index(self._last_hwnd)
+        return group, 0
+
+    def resolve_hwnd(
+        self,
+        target_hwnd: int,
+        foreground_hwnd: int | None,
+        windows: Sequence[WindowInfo],
+        *,
+        optimal_size_lookup: Callable[[WindowInfo], tuple[int, int] | None] | None = None,
+    ) -> StackCycleTarget | None:
+        """直接跳到叠放组里指定窗口（点击切换坞 chip 时用）；不在组内返回 ``None``。"""
+        by_hwnd = {w.hwnd: w for w in windows if w.rect.width > 0 and w.rect.height > 0}
+        group = self._select_group(foreground_hwnd, by_hwnd, windows)
+        if target_hwnd not in group:
+            return None
+        return self._build_target(group, group.index(target_hwnd), by_hwnd, optimal_size_lookup)
+
+    def _build_target(
+        self,
+        group: tuple[int, ...],
+        index: int,
+        by_hwnd: dict[int, WindowInfo],
+        optimal_size_lookup: Callable[[WindowInfo], tuple[int, int] | None] | None,
+    ) -> StackCycleTarget:
+        """把组内第 ``index`` 个窗口解析成“置前 + 恢复最佳尺寸”的目标。"""
+        target_hwnd = group[index]
         self._last_hwnd = target_hwnd
         target_win = by_hwnd[target_hwnd]
 
@@ -228,5 +272,5 @@ class StackCycler:
             hwnd=target_hwnd,
             rect=target_rect,
             group=group,
-            index=next_idx,
+            index=index,
         )

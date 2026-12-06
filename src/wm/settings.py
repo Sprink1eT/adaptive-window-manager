@@ -40,6 +40,7 @@ DEFAULT_HOTKEYS: Final[dict[str, str]] = {
     "save": "Ctrl+Alt+S",
     "undo": "Ctrl+Alt+Z",
     "cycle_stack": "Ctrl+Alt+`",
+    "cycle_stack_back": "Ctrl+Alt+Shift+`",
     "arrange": "Ctrl+Alt+L",
 }
 HOTKEY_LABELS: Final[dict[str, str]] = {
@@ -48,6 +49,7 @@ HOTKEY_LABELS: Final[dict[str, str]] = {
     "save": "记住当前窗口尺寸",
     "undo": "撤销上一步",
     "cycle_stack": "轮换当前叠放组窗口",
+    "cycle_stack_back": "反向轮换叠放组窗口",
     "arrange": "排布当前桌面",
 }
 
