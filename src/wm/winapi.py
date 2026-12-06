@@ -1074,6 +1074,17 @@ class UndoStack:
             )
         self._stack.append(snapshots)
 
+    def discard_last(self) -> bool:
+        """丢弃栈顶记录而不还原窗口（用于“压栈后发现什么都没动”的空操作）。
+
+        Returns:
+            栈非空并成功丢弃返回 ``True``，否则 ``False``。
+        """
+        if not self._stack:
+            return False
+        self._stack.pop()
+        return True
+
     def pop_and_restore(self) -> bool:
         """弹出栈顶记录并依次恢复对应窗口的原始位置、尺寸与显示状态。
 

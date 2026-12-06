@@ -203,6 +203,10 @@ class Win32Backend:
 
         self._undo().push([winapi.get_window_info(h) for h in hwnds])
 
+    def discard_undo(self) -> bool:
+        """丢弃最近一步撤销记录（本次排布实际没有移动任何窗口时使用）。"""
+        return self._undo().discard_last()
+
     def pop_undo(self) -> bool:
         """整组撤销最近一步。"""
         return self._undo().pop_and_restore()
@@ -503,13 +507,20 @@ def apply_plan(
         for p in current.placements
         if not p.unplaced and p.hwnd not in denied_all
     }
+    undo_group_id: str | None = uuid.uuid4().hex
+    if has_undo and not applied:
+        # 什么都没动（已是最优位置）：撤销记录没有意义，丢掉以免“撤销”变成空操作。
+        discard = getattr(be, "discard_undo", None)
+        if discard is not None:
+            discard()
+            undo_group_id = None
     return ApplyResult(
         applied_hwnds=applied,
         failed_hwnds=failed_hwnds,
         skipped_hwnds=skipped,
         rounds=rounds,
         re_solved=re_solved,
-        undo_group_id=uuid.uuid4().hex,
+        undo_group_id=undo_group_id,
         errors={**notes, **failed},
         final_rects=final_rects,
     )

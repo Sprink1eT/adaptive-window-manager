@@ -240,24 +240,42 @@ def terminal_envelope(
     )
 
 
+# 无探测数据时的可缩小阶梯：空间不足时允许窗口缩到这些宽度，但绝不小于 800 px（避免被挤成窄条）
+_ESTIMATED_LADDER_WIDTHS = (800, 1000, 1280)
+_ESTIMATED_MIN_QUALITY = 0.5
+_ESTIMATED_RATIO = 1.5
+
+
 def estimated_envelope(
     win: WindowInfo,
     *,
     now: float | None = None,
 ) -> SizeEnvelope:
-    """为未探测应用生成单档 ``ESTIMATED`` 兜底包络（不缩放只移动，尊重 ``min_size``）。"""
+    """为未探测应用生成 ``ESTIMATED`` 兜底包络。
+
+    以当前尺寸为最舒适档（quality=1），再补一组更窄的备选档（800/1000/1280 px，3:2 高度），
+    空间不足时求解器可缩小窗口而不是把所有窗口叠在一起；备选档质量更低，空间够时仍保持当前尺寸。
+    窗口自身最小尺寸（``min_size``）总是被尊重。
+    """
     sys_min_w, sys_min_h = win.min_size if win.min_size is not None else (0, 0)
     width = max(1, win.rect.width, sys_min_w)
     height = max(1, win.rect.height, sys_min_h)
-    eff_min_size = (max(width, sys_min_w), max(height, sys_min_h))
+    widths = sorted({w for w in _ESTIMATED_LADDER_WIDTHS if max(sys_min_w, 1) <= w < width})
+    tiers: list[SizeTier] = []
+    for w in widths:
+        min_h = min(height, max(sys_min_h, round(w / _ESTIMATED_RATIO)))
+        quality = max(_ESTIMATED_MIN_QUALITY, w / width)
+        label = f"est-{w}"
+        tiers.append(SizeTier(w, min_h, height, label=label, quality=quality))
+    tiers.append(SizeTier(width=width, min_height=height, max_height=height, label="current"))
     return SizeEnvelope(
         app_id=make_app_id(win),
-        tiers=(SizeTier(width=width, min_height=height, max_height=height, label="current"),),
-        height_rule=HeightRule.FIXED,
+        tiers=tuple(tiers),
+        height_rule=HeightRule.FREE,
         source=EnvelopeSource.ESTIMATED,
-        min_size=eff_min_size,
+        min_size=(tiers[0].width, tiers[0].min_height),
         saturation_width=width,
-        aspect_ratio=round(width / height, 4),
+        aspect_ratio=None,
         dpi=win.monitor.dpi,
         updated_at=time.time() if now is None else now,
     )

@@ -759,7 +759,9 @@ class ArrangeRunner:
         result = apply_plan(candidate, request, backend=backend, re_solver=self._solver)
         self._last_result = result
 
-        if result.undo_group_id is not None:
+        # 无位移时 apply_plan 会丢弃撤销记录（undo_group_id 为 None），但有 final_rects，仍属成功；
+        # 整组回滚时 final_rects 为空。
+        if result.undo_group_id is not None or result.final_rects:
             if result.final_rects:
                 self._previous_rects = dict(result.final_rects)
                 self._recent_moves.record_applied(result.final_rects)
