@@ -116,3 +116,16 @@ def test_suppress_starts_cooldown() -> None:
     w = env.watcher()
     w.suppress(env.win.hwnd)
     assert w.tick() is None and env.captures == 0
+
+
+def test_skip_reason_is_logged_once_per_minute(caplog: pytest.LogCaptureFixture) -> None:
+    env = Env(letterbox=False)
+    watcher = env.watcher()
+    with caplog.at_level("INFO", logger="wm.videofit.hint"):
+        watcher.tick()
+        env.now += 10
+        watcher.tick()
+        assert sum("未触发" in r.message for r in caplog.records) == 1
+        env.now += 61
+        watcher.tick()
+        assert sum("未触发" in r.message for r in caplog.records) == 2

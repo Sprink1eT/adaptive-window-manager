@@ -35,6 +35,8 @@ REQUIRED_HITS: Final[int] = 2
 COOLDOWN_S: Final[float] = 15 * 60
 # 省下的窗口面积不到这个比例就不值得打扰
 MIN_SAVING: Final[float] = 0.08
+# 同一窗口同一原因的诊断日志最短间隔（秒），避免每 4 秒刷一条
+LOG_INTERVAL_S: Final[float] = 60.0
 
 _VIDEO_PROCESSES: Final[frozenset[str]] = frozenset(
     {
@@ -119,6 +121,7 @@ class VideoHintWatcher:
         self._sleep = sleep_fn
         self._hits: dict[int, int] = {}
         self._cooldown_until: dict[int, float] = {}
+        self._last_logged: dict[tuple[int, str], float] = {}
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -147,6 +150,15 @@ class VideoHintWatcher:
         self._cooldown_until[hwnd] = self._clock() + COOLDOWN_S
         self._hits.pop(hwnd, None)
 
+    def _note(self, hwnd: int, reason: str) -> None:
+        """记一条“这一轮为什么没提示”的诊断日志（同窗口同原因 60 秒一条）。"""
+        now = self._clock()
+        key = (hwnd, reason)
+        if now - self._last_logged.get(key, -LOG_INTERVAL_S) < LOG_INTERVAL_S:
+            return
+        self._last_logged[key] = now
+        logger.info("视频黑边提示未触发 hwnd=0x%X：%s", hwnd, reason)
+
     # -- 一轮检测 -----------------------------------------------------------
 
     def tick(self) -> VideoHint | None:
@@ -164,6 +176,7 @@ class VideoHintWatcher:
             return None
         res = win.monitor.resolution
         if self._is_maximized(hwnd) or (win.rect.width >= res[0] and win.rect.height >= res[1]):
+            self._note(hwnd, "窗口已最大化或铺满屏幕")
             return None  # 最大化 / 全屏改不了窗口大小
 
         frames: list[np.ndarray[Any, Any]] = []
@@ -172,18 +185,25 @@ class VideoHintWatcher:
                 self._sleep(FRAME_INTERVAL_S)
             frames.append(self._capture(hwnd))
         det = detect_video_rect(frames)
-        if det is None or not det.has_bars or det.confidence < MIN_CONFIDENCE:
+        if det is None:
             self._hits.pop(hwnd, None)
+            self._note(hwnd, "没找到画面（画面静止、整屏黑或页面不像播放器）")
+            return None
+        if not det.has_bars or det.confidence < MIN_CONFIDENCE:
+            self._hits.pop(hwnd, None)
+            self._note(hwnd, f"无黑边或置信度低（has_bars={det.has_bars} 置信度={det.confidence}）")
             return None
         rect = plan_window_rect(
             win.rect, det.region, det.video, det.snapped_ratio, win.monitor.work_area
         )
         if rect is None:
             self._hits.pop(hwnd, None)
+            self._note(hwnd, "算不出更合适的窗口尺寸")
             return None
         saving = 1.0 - (rect.width * rect.height) / max(1, win.rect.width * win.rect.height)
         if saving < MIN_SAVING:
             self._hits.pop(hwnd, None)
+            self._note(hwnd, f"省下的面积只有 {saving:.0%}，不值得打扰")
             return None
         hits = self._hits.get(hwnd, 0) + 1
         if hits < REQUIRED_HITS:
