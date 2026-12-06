@@ -23,6 +23,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QVBoxLayout, QWidget  # noqa: E402
 
 from wm.ui import icons  # noqa: E402
+from wm.ui.arrange_preview import preview_canvas  # noqa: E402 - 能力 B 排布预览（离线渲染）
+from wm.ui.arrange_toast import preview_arrange_toast  # noqa: E402 - 能力 B 结果卡片
 from wm.ui.theme_manager import ensure_installed  # noqa: E402
 from wm.ui.widgets import (  # noqa: E402
     Badge,
@@ -40,6 +42,15 @@ from wm.ui.widgets import (  # noqa: E402
     SettingCard,
     ToggleSwitch,
     text_label,
+)
+
+# 能力 B 排布预览的截图档位（任务 38：640×480 与 1280×800，亮 / 暗各一张，共四张）。
+# 画布尺寸是截图需求，属于本脚本；界面模块只提供渲染器，不写死尺寸。
+# 四张都收着“为什么这样排”（按 ? 才展开），这样两张尺寸可比、提示面板也不会盖住幽灵框标签；
+# 展开后的代价分项由 tests/test_arrange_preview.py 检查“不截断、不重叠”。
+ARRANGE_PREVIEW_SHOTS: tuple[tuple[str, tuple[int, int]], ...] = (
+    ("arrange-preview-640x480", (640, 480)),
+    ("arrange-preview-1280x800", (1280, 800)),
 )
 
 
@@ -198,6 +209,13 @@ def main(argv: list[str] | None = None) -> int:
         "components": build_components_window,
         "icons": build_icons_window,
         **collect_screens(),
+        # 能力 B：排布预览两档尺寸 + 排布结果卡片（同样亮 / 暗各出一张）
+        # unmeasured=True：把一个窗口标成“未测量”，截图里能看到右上角的角标
+        **{
+            name: (lambda size=size: preview_canvas(size, unmeasured=True))
+            for name, size in ARRANGE_PREVIEW_SHOTS
+        },
+        "arrange-toast": preview_arrange_toast,
     }
     for dark in (False, True):
         manager.set_override(dark=dark, accent=args.accent)
