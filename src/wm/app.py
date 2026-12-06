@@ -18,7 +18,7 @@ import time
 from collections.abc import Callable
 from ctypes import wintypes
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
 from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtWidgets import QApplication
@@ -428,9 +428,18 @@ class AppController:
         self._tray.set_arrange_enabled(self.settings.arrange_enabled)
         self._observer: ObserverService | None = None
 
+    def learner(self) -> Any:
+        """排布运行器持有的学习器（设置页“偏好学习”用）。"""
+        return self._arrange.learner
+
     def sync_observer(self) -> None:
-        """按“能力 B 是否开启”启停日常摆放观察（隐式学习）；失败只记日志。"""
-        want = self.settings.arrange_enabled
+        """按“能力 B 与偏好学习总开关是否都开启”启停日常摆放观察（隐式学习）；失败只记日志。
+
+        总开关同时写进学习器的 ``observe_enabled``：观察线程每轮都会查它，
+        即使观察器还没来得及停，也不会再有样本入库。
+        """
+        want = self.settings.arrange_enabled and self.settings.observe_enabled
+        self._set_learner_observe(self.settings.observe_enabled)
         if want and self._observer is None:
             self._observer = start_observer(
                 self._arrange, dispatch_to_main=self._arrange_dispatcher.post
@@ -439,6 +448,14 @@ class AppController:
             self._observer.stop()
             self._observer = None
             self._arrange.set_apply_state_handler(None)
+
+    def _set_learner_observe(self, enabled: bool) -> None:
+        try:
+            learner = self._arrange.learner
+            if hasattr(learner, "observe_enabled"):
+                learner.observe_enabled = enabled
+        except Exception:
+            logger.exception("同步偏好学习开关失败（忽略）")
 
     def _show_arrange_preview(self, plan, request, on_confirm, on_cancel) -> None:  # type: ignore[no-untyped-def]
         """排布预览：用应用共用的热键管理器，预览期间 Tab/Enter/Esc 才能不抢焦点地生效。"""
@@ -1039,6 +1056,7 @@ def main() -> None:
             apply_settings=controller.apply_settings,
             list_windows=winapi.list_visible_windows,
             start_reprobe=controller.reprobe_window,
+            get_learner=controller.learner,
         )
         settings_window = SettingsWindow(panel_backend)
         tray.settings_requested.connect(settings_window.show_and_raise)

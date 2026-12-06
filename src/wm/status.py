@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Any, Protocol
 
 from wm.settings import Settings
 from wm.types import Profile
@@ -102,6 +102,22 @@ class PanelBackend(Protocol):
     def open_log(self) -> None: ...
 
     def open_data_dir(self) -> None: ...
+
+
+class LearningBackend(Protocol):
+    """“偏好学习”页用的可选接口；后端不实现时该页只读且按钮置灰。"""
+
+    def learning_summary(self) -> dict[str, Any]:
+        """``Learner.recent_summary()`` 的结果（只含应用名与数字）。"""
+        ...
+
+    def pause_learning(self, seconds: float) -> None: ...
+
+    def clear_learning(self) -> None: ...
+
+    def import_survey(self, path: str) -> int:
+        """导入问卷结果，返回导入的样本数。"""
+        ...
 
 
 # 面板用的回调类型别名

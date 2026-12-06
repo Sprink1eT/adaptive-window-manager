@@ -12,6 +12,7 @@ import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 from wm import autostart
 from wm.settings import Settings, save_settings
@@ -52,6 +53,7 @@ class AppPanelBackend:
         apply_settings: Callable[[Settings], list[str]],
         list_windows: Callable[[], list[WindowInfo]],
         start_reprobe: Callable[[WindowInfo], bool],
+        get_learner: Callable[[], Any] | None = None,
         opener: Callable[[Path], None] = open_path,
         clock: Callable[[], float] = time.time,
     ) -> None:
@@ -68,6 +70,7 @@ class AppPanelBackend:
         self._apply = apply_settings
         self._list_windows = list_windows
         self._start_reprobe = start_reprobe
+        self._get_learner = get_learner
         self._opener = opener
         self._started_at = clock()
         self._clock = clock
@@ -124,3 +127,25 @@ class AppPanelBackend:
 
     def open_data_dir(self) -> None:
         self._opener(self._log_path.parent)
+
+    # --- 偏好学习（LearningBackend） ---
+
+    def _learner(self) -> Any:
+        """真实学习器；``NullLearner`` 或未接入时抛错，窗口会显示失败提示而不是静默。"""
+        learner = self._get_learner() if self._get_learner is not None else None
+        if learner is None or not hasattr(learner, "recent_summary"):
+            raise RuntimeError("学习器不可用")
+        return learner
+
+    def learning_summary(self) -> dict[str, Any]:
+        summary: dict[str, Any] = self._learner().recent_summary()
+        return summary
+
+    def pause_learning(self, seconds: float) -> None:
+        self._learner().pause(seconds)
+
+    def clear_learning(self) -> None:
+        self._learner().clear_all()
+
+    def import_survey(self, path: str) -> int:
+        return int(self._learner().import_survey_jsonl(path))

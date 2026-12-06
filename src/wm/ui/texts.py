@@ -96,3 +96,57 @@ def format_countdown(remaining_ms: int) -> str:
 def format_fine_tune_text(rect: Rect) -> str:
     """微调卡片主文案，例如 ``微调中 1280×860``。"""
     return f"微调中 {format_size(rect)}"
+
+
+# ---- 偏好学习页 ----
+LEARN_PAGE_TITLE = "偏好学习"
+LEARN_PAGE_SUBTITLE = "根据你日常摆放窗口的习惯，让自动排布越用越顺手。"
+LEARN_PRIVACY = "只在本机记录应用名和窗口位置的数字，不记录窗口标题、网址和截图，也不会上传。"
+LEARN_TOGGLE_TITLE = "在日常使用中学习我的摆放习惯"
+LEARN_TOGGLE_DESC = "你手动调整窗口后，软件会悄悄记下偏好；关闭后不再记录，已学到的内容保留"
+LEARN_PAUSE_TITLE = "暂停观察"
+LEARN_PAUSE_IDLE = "临时不想被记录时使用，到时间自动恢复"
+LEARN_PAUSE_BTN = "暂停观察 1 小时"
+LEARN_PAUSE_RESUME_BTN = "立即恢复"
+LEARN_PAUSE_SECONDS = 3600
+LEARN_COUNT_TITLE = "已观察样本"
+LEARN_RECENT_TITLE = "最近学到了什么"
+LEARN_RECENT_EMPTY = "还没有学到内容。正常使用并手动调整窗口后，这里会出现记录。"
+LEARN_IMPORT_TITLE = "导入问卷结果"
+LEARN_IMPORT_DESC = "用之前问卷的结果作为起点，让新装的软件更快摸清你的喜好"
+LEARN_IMPORT_BTN = "选择文件…"
+LEARN_IMPORT_FILTER = "问卷结果 (*.jsonl);;所有文件 (*)"
+LEARN_CLEAR_TITLE = "清除学习数据"
+LEARN_CLEAR_DESC = "删除全部已观察的样本和学到的权重，排布恢复到默认偏好"
+LEARN_CLEAR_BTN = "一键清除"
+LEARN_CLEAR_CONFIRM_TITLE = "清除全部学习数据？"
+LEARN_CLEAR_CONFIRM_TEXT = "将删除已观察的样本和学到的偏好，无法恢复。不影响已记住的窗口尺寸。"
+LEARN_CLEARED = "学习数据已清除"
+LEARN_UNAVAILABLE = "学习功能当前不可用"
+LEARN_IMPORT_FAILED = "导入失败，请确认选择的是问卷结果文件"
+
+_LEARN_KIND_LABELS = {
+    "auto_adjust": "微调了自动排布",
+    "from_scratch": "自己摆放",
+    "undo": "撤销了自动排布",
+}
+
+
+def format_learn_count(observations: int, alpha: float) -> str:
+    """``12 条 · 已采信 100%``：采信度随样本增多升到 100%（冷启动平滑）。"""
+    return f"{observations} 条{SEP}已采信 {round(alpha * 100)}%"
+
+
+def format_learn_item(kind: str, gain: float, app_ids: list[str] | tuple[str, ...]) -> str:
+    """一条最近样本：``chrome.exe、code.exe · 自己摆放 · 强度 1.0``，只含应用名与数字。"""
+    apps = "、".join(app_ids[:3]) + ("等" if len(app_ids) > 3 else "")
+    label = _LEARN_KIND_LABELS.get(kind, kind)
+    return f"{apps or '未知应用'}{SEP}{label}{SEP}强度 {gain:.1f}"
+
+
+def format_pause_until(paused_until: float, now: float) -> str:
+    """暂停状态说明；未暂停返回空串。"""
+    remaining = paused_until - now
+    if remaining <= 0:
+        return ""
+    return f"已暂停，约 {max(1, round(remaining / 60))} 分钟后自动恢复"
