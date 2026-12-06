@@ -44,6 +44,7 @@ from wm.ui.settings_window import SettingsWindow
 from wm.ui.stack_dock import StackDock, make_item
 from wm.ui.texts import MSG_PROBE_PAUSED
 from wm.ui.theme_manager import ensure_installed
+from wm.videofit.runner import VideoFitRunner
 from wm.winapi import UndoStack, WindowAccessDenied
 
 # 固定名字而不是 __name__：用 `python -m wm.app` 启动时 __name__ 是 "__main__"，
@@ -293,6 +294,13 @@ def _friendly_window_name(win: WindowInfo) -> str:
     return "当前窗口"
 
 
+def _capture_window(hwnd: int):  # type: ignore[no-untyped-def]
+    """延迟导入截图模块（Windows 专用依赖，启动阶段不强制加载）。"""
+    from wm import capture
+
+    return capture.capture_window(hwnd)
+
+
 def _defer_to_event_loop(callback: Callable[[], object]) -> Callable[[], None]:
     """将热键回调包装为 ``QTimer.singleShot(0, ...)``，避免在 ``nativeEventFilter`` 内重入阻塞。"""
 
@@ -434,6 +442,13 @@ class AppController:
         if arrange_runner is None:
             set_move_listener(ghost.play_moves)  # 排布落位后播放轨迹幻影（可从工作线程调用）
         self._tray.set_arrange_enabled(self.settings.arrange_enabled)
+        self._video_fit = VideoFitRunner(
+            capture_fn=_capture_window,
+            set_rect_fn=winapi.set_window_rect,
+            get_window_fn=winapi.get_window_info,
+            is_maximized_fn=winapi.is_window_maximized,
+            notify=lambda msg: self._arrange_dispatcher.post(lambda: self._notify(msg)),
+        )
         self._observer: ObserverService | None = None
 
     def learner(self) -> Any:
@@ -518,6 +533,7 @@ class AppController:
             "undo": self.undo_last,
             "reprobe": self.reprobe_foreground,
             "cycle_stack": self.cycle_stack,
+            "video_fit": self.video_fit_foreground,
             "cycle_stack_back": self.cycle_stack_back,
         }
         if self.settings.arrange_enabled:
@@ -587,6 +603,30 @@ class AppController:
             return False
         self._probe.finalize_pending()
         return self._arrange.start()
+
+    def _discard_undo_top(self) -> None:
+        self._undo_stack.discard_top()
+
+    def video_fit_foreground(self) -> bool:
+        """响应 ``Ctrl+Alt+V``：按视频画面比例调整前台窗口，让黑边消失。"""
+        if self._hotkeys.paused:
+            self._tray.show_message(APP_NAME, MSG_PROBE_PAUSED)
+            return False
+        if self._probe_busy("视频适配") or self._video_fit.busy:
+            return False
+        win = winapi.get_foreground_window()
+        if win is None:
+            self._tray.show_message(APP_NAME, MSG_NO_TARGET_WINDOW)
+            return False
+        self._probe.finalize_pending()
+        # 先压撤销栈；没改动窗口时在结束回调里丢掉这一步
+        self._undo_stack.push([win])
+
+        def _done(outcome: object) -> None:
+            if getattr(outcome, "status", "") != "applied":
+                self._arrange_dispatcher.post(self._discard_undo_top)
+
+        return self._video_fit.start(win, _done)
 
     def fit_foreground(self) -> bool:
         """响应 ``Ctrl+Alt+F``：一键适配当前前台窗口。"""

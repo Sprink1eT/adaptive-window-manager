@@ -39,6 +39,7 @@ DEFAULT_HOTKEY_UNDO: Final[str] = "Ctrl+Alt+Z"
 DEFAULT_HOTKEY_CYCLE_STACK: Final[str] = "Ctrl+Alt+`"
 DEFAULT_HOTKEY_CYCLE_STACK_BACK: Final[str] = "Ctrl+Alt+Shift+`"
 DEFAULT_HOTKEY_ARRANGE: Final[str] = "Ctrl+Alt+L"
+DEFAULT_HOTKEY_VIDEO_FIT: Final[str] = "Ctrl+Alt+V"
 
 DEFAULT_HOTKEYS: Final[dict[str, str]] = {
     "fit": DEFAULT_HOTKEY_FIT,
@@ -48,6 +49,7 @@ DEFAULT_HOTKEYS: Final[dict[str, str]] = {
     "cycle_stack": DEFAULT_HOTKEY_CYCLE_STACK,
     "cycle_stack_back": DEFAULT_HOTKEY_CYCLE_STACK_BACK,
     "arrange": DEFAULT_HOTKEY_ARRANGE,
+    "video_fit": DEFAULT_HOTKEY_VIDEO_FIT,
 }
 
 # 修饰键别名映射表（统一转为小写匹配）

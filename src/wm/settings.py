@@ -42,6 +42,7 @@ DEFAULT_HOTKEYS: Final[dict[str, str]] = {
     "cycle_stack": "Ctrl+Alt+`",
     "cycle_stack_back": "Ctrl+Alt+Shift+`",
     "arrange": "Ctrl+Alt+L",
+    "video_fit": "Ctrl+Alt+V",
 }
 HOTKEY_LABELS: Final[dict[str, str]] = {
     "fit": "一键适配当前窗口",
@@ -51,6 +52,7 @@ HOTKEY_LABELS: Final[dict[str, str]] = {
     "cycle_stack": "轮换当前叠放组窗口",
     "cycle_stack_back": "反向轮换叠放组窗口",
     "arrange": "排布当前桌面",
+    "video_fit": "按视频比例适配窗口",
 }
 
 

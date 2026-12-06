@@ -55,6 +55,7 @@ def test_default_hotkeys_constants_and_parseable() -> None:
         "cycle_stack": "Ctrl+Alt+`",
         "cycle_stack_back": "Ctrl+Alt+Shift+`",
         "arrange": "Ctrl+Alt+L",
+        "video_fit": "Ctrl+Alt+V",
     }
 
     assert parse_hotkey(DEFAULT_HOTKEY_FIT) == (MOD_CONTROL | MOD_ALT, ord("F"))
