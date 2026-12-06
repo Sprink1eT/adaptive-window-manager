@@ -22,6 +22,8 @@ import numpy as np
 
 from wm.types import Rect
 
+# 窗口截图自带 1px 左右的灰色边框（DWM），会让“整行全黑”的判断失败，先裁掉最外一圈
+_EDGE_TRIM: Final[int] = 2
 # 缩小后的检测宽度：既够分辨 1% 级别的黑边，又让 8 帧的统计在几毫秒内完成
 _SMALL_WIDTH: Final[int] = 480
 # 灰度低于它算“黑”（0-255）。视频黑边通常是 0~16，留余量给压缩噪点
@@ -160,6 +162,25 @@ def detect_video_rect(frames: Sequence[np.ndarray[Any, Any]]) -> VideoDetection 
     shape = frames[0].shape[:2]
     if any(f.shape[:2] != shape for f in frames):
         return None
+    if min(shape) <= 8 * _EDGE_TRIM:
+        return None
+    t = _EDGE_TRIM
+    det = _detect_trimmed([f[t:-t, t:-t] for f in frames])
+    if det is None:
+        return None
+    return VideoDetection(
+        region=Rect(det.region.x + t, det.region.y + t, det.region.width, det.region.height),
+        video=Rect(det.video.x + t, det.video.y + t, det.video.width, det.video.height),
+        ratio=det.ratio,
+        snapped_ratio=det.snapped_ratio,
+        has_bars=det.has_bars,
+        confidence=det.confidence,
+    )
+
+
+def _detect_trimmed(frames: Sequence[np.ndarray[Any, Any]]) -> VideoDetection | None:
+    """``detect_video_rect`` 的主体：帧已去掉最外一圈边框，坐标相对裁剪后的帧。"""
+    shape = frames[0].shape[:2]
     full_h, full_w = shape
     stack = _to_small_gray_stack(frames)
     small_h, small_w = stack.shape[1:]

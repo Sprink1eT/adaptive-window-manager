@@ -98,6 +98,7 @@ class VideoFitRunner:
                 outcome = FitOutcome("error", "视频适配失败，请查看日志")
             finally:
                 self._busy = False
+            logger.info("视频适配结果: %s - %s", outcome.status, outcome.message)
             self._notify(outcome.message)
             if on_done is not None:
                 on_done(outcome)

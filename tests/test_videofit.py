@@ -50,7 +50,7 @@ def test_pillarbox_detected() -> None:
 def test_no_bars_when_video_fills_window() -> None:
     det = detect_video_rect(_frames((0, 0, W, H)))
     assert det is not None and not det.has_bars
-    assert det.video.width == W
+    assert det.video.width == pytest.approx(W, abs=4)
 
 
 def test_dark_scene_does_not_widen_bars() -> None:
@@ -62,6 +62,18 @@ def test_dark_scene_does_not_widen_bars() -> None:
         f[top : top + 40] = 0  # 暗场景：画面最上 40 行全黑
     det = detect_video_rect(frames)
     assert det is not None
+    assert det.video.height == pytest.approx(vh, abs=6)
+
+
+def test_window_border_does_not_break_detection() -> None:
+    # 真机问题：截图四周有 1px 灰色窗口边框，曾导致整行/整列都不算黑
+    vh = round(W * 9 / 16)
+    top = (H - vh) // 2
+    frames = _frames((0, top, W, vh))
+    for f in frames:
+        f[0, :] = f[-1, :] = f[:, 0] = f[:, -1] = 90
+    det = detect_video_rect(frames)
+    assert det is not None and det.has_bars
     assert det.video.height == pytest.approx(vh, abs=6)
 
 
