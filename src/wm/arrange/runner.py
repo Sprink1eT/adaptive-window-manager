@@ -31,6 +31,7 @@ from wm.classify import (
     refine_roles,
 )
 from wm.envelope import EnvelopeProvider
+from wm.observe.samples import ApplyContext
 from wm.settings import Settings
 from wm.types import (
     ArrangePlan,
@@ -506,6 +507,7 @@ class ArrangeRunner:
         solver: Callable[[ArrangeRequest], ArrangePlan] | None = None,
         preview_handler: PreviewHandler | None = None,
         on_applied: Callable[[ApplyResult, LayoutCandidate], None] | None = None,
+        on_apply_state: Callable[[bool], None] | None = None,
         clock: Callable[[], float] = time.time,
     ) -> None:
         self._settings_getter = settings_getter
@@ -539,6 +541,8 @@ class ArrangeRunner:
         self._previous_primary_hwnd: int | None = None
         self._recent_moves = RecentMoveTracker(clock=clock)
         self._last_result: ApplyResult | None = None
+        self._last_apply: ApplyContext | None = None
+        self._on_apply_state = on_apply_state
 
     @property
     def busy(self) -> bool:
@@ -559,9 +563,21 @@ class ArrangeRunner:
         """注入或替换预览界面回调（供任务 38 接入）。"""
         self._preview_handler = handler
 
+    def set_apply_state_handler(self, handler: Callable[[bool], None] | None) -> None:
+        """注入“正在应用排布/应用结束”回调（日常观察用它忽略我们自己造成的位移）。"""
+        self._on_apply_state = handler
+
     def mark_window_moved(self, hwnd: int) -> None:
         """外部通知某窗口被用户手动移动/吸附，记入 30 秒保护期。"""
         self._recent_moves.mark_moved(hwnd)
+
+    def _notify_apply_state(self, applying: bool) -> None:
+        if self._on_apply_state is None:
+            return
+        try:
+            self._on_apply_state(applying)
+        except Exception:
+            logger.exception("通知观察器排布状态失败（忽略）")
 
     def _ensure_learner(self) -> Any:
         if self._learner is None:
@@ -602,6 +618,35 @@ class ArrangeRunner:
     def plan_sync(self, *, envelope_store: Any | None = None) -> ArrangePlanReady | None:
         """同步执行一次“采集 → 分类/VLM → 包络 → 求解”（供工作线程与单测调用）。"""
         started = time.perf_counter()
+        request = self.build_request_sync(envelope_store=envelope_store)
+        if request is None:
+            return None
+        plan = self._solver(request)
+        elapsed_ms = (time.perf_counter() - started) * 1000.0
+        return ArrangePlanReady(plan=plan, request=request, elapsed_ms=elapsed_ms)
+
+    def snapshot_envelopes(self) -> Any | None:
+        """在主线程拍包络缓存快照，供后台线程构造请求（SQLite 连接不能跨线程）。"""
+        return _snapshot_envelope_store(self._store)
+
+    @property
+    def learner(self) -> Any:
+        """本运行器使用的学习器（必要时创建），与日常观察共用同一份权重。"""
+        return self._ensure_learner()
+
+    @property
+    def last_apply(self) -> ApplyContext | None:
+        """最近一次自动排布的“排布前/后矩形”，供日常观察判断用户是在纠正还是撤销。"""
+        return self._last_apply
+
+    def build_request_sync(
+        self, *, envelope_store: Any | None = None, for_observation: bool = False
+    ) -> ArrangeRequest | None:
+        """采集当前桌面并构造求解请求（不求解）；没有可排布窗口返回 ``None``。
+
+        ``for_observation=True`` 给日常观察用：不改动“最近手动移动”追踪状态，
+        也不触发 VLM（不截图、不联网）——观察是后台静默行为，不能有可见副作用。
+        """
         settings = self._settings_getter()
         (
             list_windows,
@@ -630,8 +675,8 @@ class ArrangeRunner:
         if desktop is None or not desktop.windows:
             return None
 
-        recent = self._recent_moves.observe(desktop.windows)
-        vlm_labeler = self._ensure_vlm(settings)
+        recent = set() if for_observation else self._recent_moves.observe(desktop.windows)
+        vlm_labeler = None if for_observation else self._ensure_vlm(settings)
         cache_lookup = (
             vlm_labeler.as_cache_lookup()
             if vlm_labeler is not None and hasattr(vlm_labeler, "as_cache_lookup")
@@ -642,7 +687,7 @@ class ArrangeRunner:
         classifier = _VlmAssistedClassifier(
             base_classifier,
             vlm_labeler=vlm_labeler,
-            vlm_enabled=settings.vlm_enabled,
+            vlm_enabled=settings.vlm_enabled and not for_observation,
             capture_fn=capture_fn,
             local_only_apps=settings.local_only_apps,
         )
@@ -665,12 +710,7 @@ class ArrangeRunner:
             recently_moved=recent,
             previous_primary_hwnd=self._previous_primary_hwnd,
         )
-        if not request.windows:
-            return None
-
-        plan = self._solver(request)
-        elapsed_ms = (time.perf_counter() - started) * 1000.0
-        return ArrangePlanReady(plan=plan, request=request, elapsed_ms=elapsed_ms)
+        return request if request.windows else None
 
     def start(self) -> bool:
         """在后台线程启动一次多窗口排布规划；忙碌或能力 B 关闭时返回 ``False``。"""
@@ -756,8 +796,19 @@ class ArrangeRunner:
             if self._backend is not None
             else Win32Backend(undo_stack=self._undo_stack)
         )
-        result = apply_plan(candidate, request, backend=backend, re_solver=self._solver)
+        # 通知日常观察：接下来的窗口位移是我们自己造成的，不是用户的摆放行为
+        self._notify_apply_state(True)
+        try:
+            result = apply_plan(candidate, request, backend=backend, re_solver=self._solver)
+        finally:
+            self._notify_apply_state(False)
         self._last_result = result
+        if result.final_rects:
+            self._last_apply = ApplyContext(
+                applied_at=self._clock(),
+                before_rects={w.hwnd: w.current_rect for w in request.windows},
+                after_rects=dict(result.final_rects),
+            )
 
         # 无位移时 apply_plan 会丢弃撤销记录（undo_group_id 为 None），但有 final_rects，仍属成功；
         # 整组回滚时 final_rects 为空。

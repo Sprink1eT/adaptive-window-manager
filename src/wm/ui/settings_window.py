@@ -27,12 +27,14 @@
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Callable
 from dataclasses import replace
 
 from PySide6.QtCore import Qt, QTimer, QVariantAnimation
 from PySide6.QtGui import QCloseEvent, QHideEvent, QResizeEvent, QShowEvent
 from PySide6.QtWidgets import (
+    QFileDialog,
     QGraphicsOpacityEffect,
     QHBoxLayout,
     QLabel,
@@ -45,13 +47,14 @@ import wm
 from wm import settings as settings_mod
 from wm.hotkey import MOD_ALT, MOD_CONTROL, MOD_WIN, parse_hotkey
 from wm.settings import Settings
-from wm.status import HotkeyStatus, PanelBackend, ProbeRecord, RuntimeStatus
+from wm.status import HotkeyStatus, LearningBackend, PanelBackend, ProbeRecord, RuntimeStatus
 from wm.types import Anchor, Profile, ProfileKey, ProfileSource
-from wm.ui import motion
+from wm.ui import motion, texts
 from wm.ui import panel_format as pf
 from wm.ui.app_icon import app_icon, render_app_icon
 from wm.ui.pages.common import TIER_WIDE, layout_tier, nav_compact
 from wm.ui.pages.general import GeneralPage
+from wm.ui.pages.learning import LearningPage
 from wm.ui.pages.overview import OverviewPage, runtime_state
 from wm.ui.pages.profiles import MSG_EMPTY_ALL, MSG_EMPTY_FILTERED, ProfilesPage
 from wm.ui.pages.rules import RulesPage
@@ -90,6 +93,7 @@ NAV_ITEMS: list[tuple[str, str, str]] = [
     ("overview", "overview", "概览"),
     ("profiles", "library", "配置库"),
     ("rules", "ruler", "规则与策略"),
+    ("learning", "sparkle", "偏好学习"),
     ("general", "settings", "通用与快捷键"),
 ]
 
@@ -188,6 +192,12 @@ class SettingsWindow(FluentWindow):
             on_reprobe=self._on_reprobe, on_delete=self._on_delete, on_refresh=self.refresh_profiles
         )
         self._rules = RulesPage(on_changed=self._mark_dirty)
+        self._learning = LearningPage(
+            on_changed=self._mark_dirty,
+            on_pause=self._on_learn_pause,
+            on_import=self._on_learn_import,
+            on_clear=self._on_learn_clear,
+        )
         self._general = GeneralPage(
             on_hotkey_changed=self._on_hotkey_changed,
             on_reset_hotkey=self._reset_hotkey,
@@ -198,6 +208,7 @@ class SettingsWindow(FluentWindow):
             "overview": self._overview,
             "profiles": self._profiles_page,
             "rules": self._rules,
+            "learning": self._learning,
             "general": self._general,
         }
         self._stack = QStackedWidget()
@@ -310,6 +321,74 @@ class SettingsWindow(FluentWindow):
             return
         self._update_status(status)
         self._overview.update_records(records)
+        self.refresh_learning()
+
+    def _learning_backend(self) -> LearningBackend | None:
+        """后端实现了 ``LearningBackend`` 才返回它（假后端 / 无学习器时为 ``None``）。"""
+        need = ("learning_summary", "pause_learning", "clear_learning", "import_survey")
+        if all(callable(getattr(self._backend, n, None)) for n in need):
+            return self._backend  # type: ignore[return-value]
+        return None
+
+    def refresh_learning(self) -> None:
+        """刷新“偏好学习”页的统计；页面不可见时跳过，避免每秒查库。"""
+        backend = self._learning_backend()
+        self._learning.set_available(backend is not None)
+        if backend is None or self._stack.currentWidget() is not self._learning:
+            return
+        try:
+            summary = backend.learning_summary()
+        except Exception:
+            logger.exception("读取学习摘要失败")
+            return
+        self._learning.set_summary(summary, time.time())
+
+    def _on_learn_pause(self) -> None:
+        backend = self._learning_backend()
+        if backend is None:
+            return
+        seconds = 0.0 if self._learning.paused else float(texts.LEARN_PAUSE_SECONDS)
+        self._safe_call(lambda: backend.pause_learning(seconds))
+        self.refresh_learning()
+
+    def _on_learn_import(self) -> None:
+        backend = self._learning_backend()
+        if backend is None:
+            return
+        path, _ = QFileDialog.getOpenFileName(
+            self, texts.LEARN_IMPORT_TITLE, "", texts.LEARN_IMPORT_FILTER
+        )
+        if not path:
+            return
+        try:
+            count = backend.import_survey(path)
+        except Exception:
+            logger.exception("导入问卷结果失败")
+            self.show_message(texts.LEARN_IMPORT_FAILED)
+            return
+        self.show_message(f"已导入 {count} 条样本")
+        self.refresh_learning()
+
+    def _on_learn_clear(self) -> None:
+        backend = self._learning_backend()
+        if backend is None:
+            return
+        if not ConfirmDialog.ask(
+            self,
+            texts.LEARN_CLEAR_CONFIRM_TITLE,
+            texts.LEARN_CLEAR_CONFIRM_TEXT,
+            texts.LEARN_CLEAR_BTN,
+            danger=True,
+        ):
+            return
+        try:
+            backend.clear_learning()
+        except Exception:
+            logger.exception("清除学习数据失败")
+            self.show_message("清除失败，详情见日志")
+            return
+        self.show_message(texts.LEARN_CLEARED)
+        self.refresh_learning()
 
     def refresh_profiles(self) -> None:
         """重新读取已记住的尺寸并按搜索框 / 来源筛选显示。"""
@@ -341,6 +420,7 @@ class SettingsWindow(FluentWindow):
             toast_timeout_s=self._timeout_spin.value(),
             show_progress_overlay=self._overlay_check.isChecked(),
             arrange_enabled=self._arrange_enabled_check.isChecked(),
+            observe_enabled=self._learning.observe_check.isChecked(),
         )
 
     def validate_hotkeys(self) -> bool:
@@ -395,6 +475,8 @@ class SettingsWindow(FluentWindow):
         if self._stack.currentWidget() is page:
             return
         self._stack.setCurrentWidget(page)
+        if page is self._learning:
+            self.refresh_learning()
         duration = motion.duration("slow") if animate else 0
         if duration <= 0 or not self.isVisible():
             return
@@ -578,6 +660,7 @@ class SettingsWindow(FluentWindow):
             self._timeout_spin.setValue(settings.toast_timeout_s)
             self._overlay_check.setChecked(settings.show_progress_overlay)
             self._arrange_enabled_check.setChecked(settings.arrange_enabled)
+            self._learning.observe_check.setChecked(settings.observe_enabled)
         finally:
             self._loading = False
         self._general.refresh_badges()

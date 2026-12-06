@@ -18,7 +18,7 @@ import time
 from collections.abc import Callable
 from ctypes import wintypes
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
 from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtWidgets import QApplication
@@ -30,6 +30,7 @@ from wm.arrange.runner import ArrangeRunner
 from wm.arrange.stack_cycle import StackCycler, StackCycleTarget
 from wm.hotkey import HotkeyManager
 from wm.instance import InstanceServer, notify_running_instance
+from wm.observe.service import ObserverService, start_observer
 from wm.settings import HOTKEY_LABELS, Settings, default_settings_path, load_settings
 from wm.status import HotkeyStatus, ProbeHistory
 from wm.store import ProfileStore, default_db_path, make_key
@@ -433,6 +434,36 @@ class AppController:
         if arrange_runner is None:
             set_move_listener(ghost.play_moves)  # 排布落位后播放轨迹幻影（可从工作线程调用）
         self._tray.set_arrange_enabled(self.settings.arrange_enabled)
+        self._observer: ObserverService | None = None
+
+    def learner(self) -> Any:
+        """排布运行器持有的学习器（设置页“偏好学习”用）。"""
+        return self._arrange.learner
+
+    def sync_observer(self) -> None:
+        """按“能力 B 与偏好学习总开关是否都开启”启停日常摆放观察（隐式学习）；失败只记日志。
+
+        总开关同时写进学习器的 ``observe_enabled``：观察线程每轮都会查它，
+        即使观察器还没来得及停，也不会再有样本入库。
+        """
+        want = self.settings.arrange_enabled and self.settings.observe_enabled
+        self._set_learner_observe(self.settings.observe_enabled)
+        if want and self._observer is None:
+            self._observer = start_observer(
+                self._arrange, dispatch_to_main=self._arrange_dispatcher.post
+            )
+        elif not want and self._observer is not None:
+            self._observer.stop()
+            self._observer = None
+            self._arrange.set_apply_state_handler(None)
+
+    def _set_learner_observe(self, enabled: bool) -> None:
+        try:
+            learner = self._arrange.learner
+            if hasattr(learner, "observe_enabled"):
+                learner.observe_enabled = enabled
+        except Exception:
+            logger.exception("同步偏好学习开关失败（忽略）")
 
     def _show_arrange_preview(self, plan, request, on_confirm, on_cancel) -> None:  # type: ignore[no-untyped-def]
         """排布预览：用应用共用的热键管理器，预览期间 Tab/Enter/Esc 才能不抢焦点地生效。"""
@@ -532,6 +563,7 @@ class AppController:
         self._probe.set_toast_timeout_ms(settings.toast_timeout_s * 1000)
         self._probe.show_progress_overlay = settings.show_progress_overlay
         self._tray.set_arrange_enabled(settings.arrange_enabled)
+        self.sync_observer()
         logger.info(
             "设置已更新: 高度风格=%s, 能力B=%s",
             settings.height_style,
@@ -1001,6 +1033,12 @@ class AppController:
         except Exception:
             logger.exception("结束自动探测时发生异常")
         try:
+            if self._observer is not None:
+                self._observer.stop()  # 先于 arrange.shutdown：后者会关闭学习器的数据库
+                self._observer = None
+        except Exception:
+            logger.exception("停止日常摆放观察时发生异常")
+        try:
             self._arrange.shutdown()
         except Exception:
             logger.exception("结束多窗口排布运行器时发生异常")
@@ -1097,6 +1135,7 @@ def main() -> None:
             apply_settings=controller.apply_settings,
             list_windows=winapi.list_visible_windows,
             start_reprobe=controller.reprobe_window,
+            get_learner=controller.learner,
         )
         settings_window = SettingsWindow(panel_backend)
         tray.settings_requested.connect(settings_window.show_and_raise)
@@ -1110,6 +1149,7 @@ def main() -> None:
         controller.wire_signals()
         tray.show()
         controller.register_default_hotkeys()
+        controller.sync_observer()
         _prewarm_uia()
 
         logger.info("自适应窗口管理器已就绪，进入主事件循环。")
