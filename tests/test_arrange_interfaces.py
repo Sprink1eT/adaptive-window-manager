@@ -277,8 +277,14 @@ def test_pipeline_noop_end_to_end() -> None:
 
     plan, apply_result = pipeline.run(windows, work_area, auto_apply=True)
     assert isinstance(plan, ArrangePlan)
-    # 骨架 solve 返回空候选列表，auto_apply 不会崩溃且 apply_result 为 None
-    assert apply_result is None
+    assert len(plan.candidates) >= 1
+    assert isinstance(apply_result, ApplyResult)
+
+    # 显式注入空 solver 时，auto_apply 不会崩溃且 apply_result 为 None
+    empty_pipeline = ArrangePipeline(solver=lambda _req: ArrangePlan(candidates=()))
+    empty_plan, empty_apply_result = empty_pipeline.run(windows, work_area, auto_apply=True)
+    assert empty_plan.candidates == ()
+    assert empty_apply_result is None
 
 
 def test_pipeline_with_custom_slots_and_excluded_window() -> None:

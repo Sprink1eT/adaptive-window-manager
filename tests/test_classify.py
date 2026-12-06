@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-import sys
+import ast
+from pathlib import Path
 
 import pytest
 
@@ -54,12 +55,26 @@ def _make_window(
 
 
 def test_no_windows_api_or_pyside6_imported() -> None:
-    """确认 wm.classify 不依赖任何 Windows API 或 PySide6。"""
-    import wm.classify  # noqa: F401
-
-    assert "PySide6" not in sys.modules
-    assert "win32gui" not in sys.modules
-    assert "uiautomation" not in sys.modules
+    """确认 wm.classify 不依赖任何 Windows API 或 PySide6（静态 AST 检查，不受其他测试污染）。"""
+    classify_path = Path(__file__).resolve().parents[1] / "src" / "wm" / "classify.py"
+    tree = ast.parse(classify_path.read_text(encoding="utf-8"), filename=str(classify_path))
+    forbidden = {
+        "PySide6",
+        "ctypes",
+        "win32gui",
+        "win32api",
+        "win32con",
+        "uiautomation",
+        "wm.winapi",
+    }
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                assert alias.name.split(".")[0] not in forbidden
+                assert alias.name not in forbidden
+        elif isinstance(node, ast.ImportFrom) and node.module is not None:
+            assert node.module.split(".")[0] not in forbidden
+            assert node.module not in forbidden
 
 
 # ---------------------------------------------------------------------------
