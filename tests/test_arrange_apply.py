@@ -1,0 +1,299 @@
+"""wm.arrange.apply 单元测试：全部使用假后端，Linux 可运行。"""
+
+from __future__ import annotations
+
+from dataclasses import replace
+
+import pytest
+
+from wm.arrange import apply as apply_mod
+from wm.arrange.apply import ApplyResult, apply_plan
+from wm.types import (
+    ArrangePlan,
+    ArrangeRequest,
+    ArrangeWindowInput,
+    ContentShape,
+    EnvelopeSource,
+    HeightRule,
+    InteractionMode,
+    LayoutCandidate,
+    MonitorInfo,
+    PrivacyLevel,
+    Rect,
+    SizeEnvelope,
+    SizeTier,
+    WindowInfo,
+    WindowPlacement,
+    WindowRole,
+    WindowTraits,
+)
+
+WORK = Rect(0, 0, 2000, 1000)
+
+
+@pytest.fixture(autouse=True)
+def _no_settle_sleep(monkeypatch: pytest.MonkeyPatch) -> None:
+    """测试里不要真的等待窗口稳定。"""
+    monkeypatch.setattr(apply_mod, "_SETTLE_INTERVAL_S", 0.0)
+
+
+class FakeBackend:
+    """记录调用顺序的假后端，可配置最小尺寸、拒绝访问与异常注入。"""
+
+    def __init__(self, rects: dict[int, Rect]) -> None:
+        self.rects = dict(rects)
+        self.calls: list[tuple[str, int]] = []
+        self.min_sizes: dict[int, tuple[int, int]] = {}
+        self.denied: set[int] = set()
+        self.boom_on: int | None = None
+        self.maximized: set[int] = set()
+        self.undo_pushed: list[list[int]] = []
+        self.undo_popped = 0
+        self._snapshot: dict[int, Rect] = {}
+
+    def get_window_rect(self, hwnd: int) -> Rect:
+        return self.rects[hwnd]
+
+    def set_window_rect(self, hwnd: int, rect: Rect) -> bool:
+        self.calls.append(("set", hwnd))
+        if hwnd in self.denied:
+            raise PermissionError("access denied")
+        if hwnd == self.boom_on:
+            raise OSError("boom")
+        mw, mh = self.min_sizes.get(hwnd, (0, 0))
+        self.rects[hwnd] = Rect(rect.x, rect.y, max(rect.width, mw), max(rect.height, mh))
+        return True
+
+    def is_maximized(self, hwnd: int) -> bool:
+        return hwnd in self.maximized
+
+    def restore_window(self, hwnd: int) -> None:
+        self.calls.append(("restore", hwnd))
+        self.maximized.discard(hwnd)
+
+    def raise_window(self, hwnd: int) -> None:
+        self.calls.append(("raise", hwnd))
+
+    def push_undo(self, hwnds: list[int]) -> None:
+        self.undo_pushed.append(list(hwnds))
+        self._snapshot = {h: self.rects[h] for h in hwnds}
+
+    def pop_undo(self) -> bool:
+        self.undo_popped += 1
+        self.rects.update(self._snapshot)
+        return True
+
+
+def _placement(hwnd: int, rect: Rect, **kw: bool) -> WindowPlacement:
+    return WindowPlacement(
+        hwnd=hwnd, app_id=f"app{hwnd}", rect=rect, role=WindowRole.PRIMARY, tier_index=0, **kw
+    )
+
+
+def _cand(
+    *placements: WindowPlacement, stacks: tuple[tuple[int, ...], ...] = ()
+) -> LayoutCandidate:
+    return LayoutCandidate(
+        placements=placements,
+        total_cost=0.0,
+        cost_breakdown={},
+        relaxation_level=0,
+        structure_signature="sig",
+        explanation="",
+        stack_groups=stacks,
+    )
+
+
+def _win_input(hwnd: int, rect: Rect) -> ArrangeWindowInput:
+    mon = MonitorInfo(handle=1, work_area=WORK, dpi=96, resolution=(2000, 1000))
+    info = WindowInfo(hwnd, "a.exe", "C", "t", rect, mon, None)
+    traits = WindowTraits(
+        WindowRole.PRIMARY,
+        ContentShape.DOCUMENT,
+        InteractionMode.READING,
+        PrivacyLevel.NORMAL,
+        1.0,
+        "rule",
+    )
+    env = SizeEnvelope(
+        f"app{hwnd}", (SizeTier(400, 300, 1000),), HeightRule.FREE, EnvelopeSource.PRESET
+    )
+    return ArrangeWindowInput(info, traits, env, WindowRole.PRIMARY, 1.0, rect)
+
+
+def _request(rects: dict[int, Rect]) -> ArrangeRequest:
+    return ArrangeRequest(work_area=WORK, windows=tuple(_win_input(h, r) for h, r in rects.items()))
+
+
+def test_normal_apply() -> None:
+    start = {1: Rect(0, 0, 500, 500), 2: Rect(600, 0, 500, 500)}
+    be = FakeBackend(start)
+    t1, t2 = Rect(10, 10, 900, 900), Rect(950, 10, 900, 900)
+    res = apply_plan(_cand(_placement(1, t1), _placement(2, t2)), _request(start), backend=be)
+    assert isinstance(res, ApplyResult)
+    assert res.rounds == 1 and not res.re_solved
+    assert set(res.applied_hwnds) == {1, 2}
+    assert be.rects[1] == t1 and be.rects[2] == t2
+    assert res.undo_group_id is not None
+    assert be.undo_pushed == [[1, 2]]
+
+
+def test_unplaced_untouched() -> None:
+    start = {1: Rect(0, 0, 500, 500), 2: Rect(600, 0, 500, 500)}
+    be = FakeBackend(start)
+    cand = _cand(
+        _placement(1, Rect(5, 5, 400, 400)), _placement(2, Rect(0, 0, 1, 1), unplaced=True)
+    )
+    res = apply_plan(cand, _request(start), backend=be)
+    assert be.rects[2] == start[2]
+    assert res.skipped_hwnds == (2,)
+    assert be.undo_pushed == [[1]]
+
+
+def test_min_size_triggers_resolve() -> None:
+    start = {1: Rect(0, 0, 500, 500), 2: Rect(600, 0, 500, 500)}
+    be = FakeBackend(start)
+    be.min_sizes[1] = (700, 500)
+    seen: list[ArrangeRequest] = []
+
+    def resolver(req: ArrangeRequest) -> ArrangePlan:
+        seen.append(req)
+        w1 = next(w for w in req.windows if w.hwnd == 1)
+        assert w1.envelope.min_size == (700, 500)
+        assert w1.window.min_size == (700, 500)
+        return ArrangePlan(
+            (_cand(_placement(1, Rect(0, 0, 700, 500)), _placement(2, Rect(720, 0, 600, 500))),)
+        )
+
+    first = _cand(_placement(1, Rect(0, 0, 400, 500)), _placement(2, Rect(420, 0, 600, 500)))
+    res = apply_plan(first, _request(start), backend=be, re_solver=resolver)
+    assert res.rounds == 2 and res.re_solved
+    assert len(seen) == 1
+    assert be.rects[1] == Rect(0, 0, 700, 500)
+    assert be.rects[2] == Rect(720, 0, 600, 500)
+    assert set(res.applied_hwnds) == {1, 2}
+    assert res.failed_hwnds == ()
+
+
+def test_access_denied_becomes_obstacle() -> None:
+    start = {1: Rect(0, 0, 500, 500), 2: Rect(600, 0, 500, 500)}
+    be = FakeBackend(start)
+    be.denied.add(2)
+    captured: list[ArrangeRequest] = []
+
+    def resolver(req: ArrangeRequest) -> ArrangePlan:
+        captured.append(req)
+        return ArrangePlan((_cand(_placement(1, Rect(0, 0, 580, 500))),))
+
+    first = _cand(_placement(1, Rect(0, 0, 800, 500)), _placement(2, Rect(820, 0, 600, 500)))
+    res = apply_plan(first, _request(start), backend=be, re_solver=resolver)
+    assert res.failed_hwnds == (2,)
+    assert 2 in res.errors
+    assert res.re_solved and res.rounds == 2
+    assert captured[0].obstacles == (start[2],)
+    assert [w.hwnd for w in captured[0].windows] == [1]
+    assert res.applied_hwnds == (1,)
+    assert be.rects[1] == Rect(0, 0, 580, 500)
+    assert be.rects[2] == start[2]
+
+
+def test_shrink_before_grow_and_restore_first() -> None:
+    start = {
+        1: Rect(0, 0, 400, 400),  # 要放大
+        2: Rect(0, 0, 1800, 900),  # 要缩小
+        3: Rect(0, 0, 1900, 950),  # 最大化
+    }
+    be = FakeBackend(start)
+    be.maximized.add(3)
+    cand = _cand(
+        _placement(1, Rect(0, 0, 1000, 800)),
+        _placement(2, Rect(0, 0, 600, 600)),
+        _placement(3, Rect(0, 0, 500, 500)),
+    )
+    apply_plan(cand, _request(start), backend=be)
+    order = [c for c in be.calls if c[0] in ("set", "restore")]
+    assert order[0] == ("restore", 3)
+    sets = [h for kind, h in order if kind == "set"]
+    assert sets.index(2) < sets.index(1)
+    assert sets.index(3) < sets.index(1)
+
+
+def test_exception_rolls_back_group() -> None:
+    start = {1: Rect(0, 0, 500, 500), 2: Rect(600, 0, 500, 500)}
+    be = FakeBackend(start)
+    be.boom_on = 2
+    cand = _cand(_placement(1, Rect(10, 10, 300, 300)), _placement(2, Rect(400, 10, 300, 300)))
+    res = apply_plan(cand, _request(start), backend=be)
+    assert res.undo_group_id is None
+    assert res.applied_hwnds == ()
+    assert be.undo_popped == 1
+    assert be.rects == start
+
+
+def test_exception_rollback_without_undo_support() -> None:
+    """后端没有 push_undo/pop_undo 时按记录的原始矩形手工还原。"""
+
+    class Plain:
+        def __init__(self) -> None:
+            self.rects = {1: Rect(0, 0, 500, 500), 2: Rect(600, 0, 500, 500)}
+
+        def get_window_rect(self, hwnd: int) -> Rect:
+            return self.rects[hwnd]
+
+        def set_window_rect(self, hwnd: int, rect: Rect) -> bool:
+            if hwnd == 2 and rect.width == 300:
+                raise OSError("boom")
+            self.rects[hwnd] = rect
+            return True
+
+    be = Plain()
+    orig = dict(be.rects)
+    cand = _cand(_placement(1, Rect(10, 10, 300, 300)), _placement(2, Rect(400, 10, 300, 300)))
+    res = apply_plan(cand, backend=be)
+    assert res.undo_group_id is None
+    assert be.rects == orig
+
+
+def test_stack_group_raised_recent_on_top() -> None:
+    start = {1: Rect(0, 0, 500, 500), 2: Rect(600, 0, 500, 500)}
+    be = FakeBackend(start)
+    r = Rect(10, 10, 700, 700)
+    cand = _cand(_placement(1, r, stacked=True), _placement(2, r, stacked=True), stacks=((1, 2),))
+    apply_plan(cand, _request(start), backend=be)
+    raised = [h for kind, h in be.calls if kind == "raise"]
+    assert raised == [2, 1]  # 最近使用的 1 最后抬起，位于最上
+
+
+def test_max_rounds_limits_resolves() -> None:
+    start = {1: Rect(0, 0, 500, 500)}
+    be = FakeBackend(start)
+    be.min_sizes[1] = (900, 900)
+    calls = 0
+
+    def resolver(req: ArrangeRequest) -> ArrangePlan:
+        nonlocal calls
+        calls += 1
+        return ArrangePlan((_cand(_placement(1, Rect(0, 0, 100, 100))),))
+
+    res = apply_plan(
+        _cand(_placement(1, Rect(0, 0, 100, 100))),
+        _request(start),
+        backend=be,
+        re_solver=resolver,
+        max_rounds=2,
+    )
+    assert res.rounds == 2 and calls == 1
+    assert 1 in res.errors  # 最终仍有偏差，被记录
+
+
+def test_empty_candidate_needs_no_backend() -> None:
+    res = apply_plan(_cand())
+    assert res == ApplyResult()
+
+
+def test_signature_preserved() -> None:
+    import inspect
+
+    sig = inspect.signature(apply_plan)
+    assert list(sig.parameters) == ["candidate", "request", "backend", "re_solver", "max_rounds"]
+    assert replace(ApplyResult(), rounds=1).rounds == 1
