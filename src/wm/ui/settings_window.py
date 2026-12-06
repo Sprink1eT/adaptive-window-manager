@@ -32,10 +32,10 @@ from collections.abc import Callable
 from dataclasses import replace
 
 from PySide6.QtCore import Qt, QTimer, QVariantAnimation
-from PySide6.QtGui import QCloseEvent, QHideEvent, QResizeEvent, QShowEvent
+from PySide6.QtGui import QCloseEvent, QHideEvent, QPainter, QResizeEvent, QShowEvent
 from PySide6.QtWidgets import (
     QFileDialog,
-    QGraphicsOpacityEffect,
+    QGraphicsEffect,
     QHBoxLayout,
     QLabel,
     QStackedWidget,
@@ -59,7 +59,7 @@ from wm.ui.pages.overview import OverviewPage, runtime_state
 from wm.ui.pages.profiles import MSG_EMPTY_ALL, MSG_EMPTY_FILTERED, ProfilesPage
 from wm.ui.pages.rules import RulesPage
 from wm.ui.pages.visuals import ContentLayer, ElidedLabel, StatusDot
-from wm.ui.tokens import SIZE, SPACE
+from wm.ui.tokens import OFFSET, SIZE, SPACE
 from wm.ui.widgets import (
     Badge,
     Button,
@@ -109,6 +109,29 @@ __all__ = [
     "SettingsWindow",
     "gallery_screens",
 ]
+
+
+class _SlideFadeEffect(QGraphicsEffect):
+    """页面进入效果：整页按进度淡入并从下方上浮（共享轴 Y）。"""
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent)
+        self._progress = 0.0
+
+    def set_progress(self, value: float) -> None:
+        self._progress = min(1.0, max(0.0, value))
+        self.update()
+
+    def draw(self, painter: QPainter) -> None:
+        pixmap = self.sourcePixmap(Qt.CoordinateSystem.LogicalCoordinates)
+        offset = self.sourceBoundingRect(Qt.CoordinateSystem.LogicalCoordinates).topLeft()
+        if pixmap.isNull():
+            return
+        dy = round((1.0 - self._progress) * OFFSET["enter"])
+        painter.save()
+        painter.setOpacity(self._progress)
+        painter.drawPixmap(round(offset.x()), round(offset.y()) + dy, pixmap)
+        painter.restore()
 
 
 class _NavHeader(QWidget):
@@ -477,20 +500,21 @@ class SettingsWindow(FluentWindow):
         self._stack.setCurrentWidget(page)
         if page is self._learning:
             self.refresh_learning()
-        duration = motion.duration("slow") if animate else 0
+        duration = motion.duration("normal") if animate else 0
         if duration <= 0 or not self.isVisible():
             return
         # 上一次淡入还没结束就切页：先收尾，否则它的 step 回调会去操作已被替换（销毁）的效果对象
         self._finish_fade()
         # 新页淡入（Fluent 的“页面进入”）；结束后去掉效果，避免一直离屏渲染
-        effect = QGraphicsOpacityEffect(page)
-        effect.setOpacity(0.0)
+        effect = _SlideFadeEffect(page)
+        effect.set_progress(0.0)
         page.setGraphicsEffect(effect)
-        anim = motion.make_animation(page, 0.0, 1.0, speed="slow")
+        # 共享轴 Y：新页从下方 8 px 上浮并淡入（强调减速，250 ms）
+        anim = motion.make_animation(page, 0.0, 1.0, speed="normal", curve="emphasized_decel")
 
         def step(value: object) -> None:
             if isinstance(value, float):
-                effect.setOpacity(value)
+                effect.set_progress(value)
 
         anim.valueChanged.connect(step)
         anim.finished.connect(self._finish_fade)
