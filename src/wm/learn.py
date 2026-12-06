@@ -1,0 +1,662 @@
+"""前台追踪、场景记忆与偏好权重学习（任务 34，可选插槽）。
+
+本模块实现 ``wm.arrange.pipeline.LearnerSlot``。设计原则：
+
+* 全部可解释：只存 ``app_id``、归一化矩形、计数与权重，**不存窗口标题和截图**。
+* 可关闭（``Learner.enabled``）、可一键清除（``clear_all``）。
+* 纯逻辑部分（``FocusTracker`` / ``SceneMemory`` / ``WeightLearner``）的时间一律由参数传入，
+  不读系统时钟，因此能在 Linux 上直接做单元测试；Win32 钩子只放在 ``WinEventFocusSource`` 里，
+  ctypes 在方法内部才导入。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import os
+import sqlite3
+import threading
+import time
+from collections.abc import Callable, Mapping, Sequence
+from enum import IntEnum
+from pathlib import Path
+from typing import Any
+
+from wm.types import ArrangeWeights, LayoutCandidate, Rect
+
+# 归一化矩形：相对工作区的 (x, y, w, h)，范围大致在 0–1
+NormRect = tuple[float, float, float, float]
+
+_FOCUS_WINDOW_S = 30 * 60.0  # 占比统计的时间常数：30 分钟
+_SWITCH_WINDOW_S = 60.0  # 60 秒内的来回切换才算“关联”
+_ASSOC_HALF_LIFE_S = 7 * 86400.0  # 关联计数每周减半
+_ASSOC_SATURATION = 3.0  # association = 1 - exp(-count / 3)，约 3 次来回后接近 0.63
+_SIDE_MIN_COUNT = 5.0  # 同一应用某侧边被确认 ≥5 次才生效
+_SIDE_HALF_LIFE_S = 86400.0  # 侧边计数每天减半
+_VALID_SIDES = ("left", "center", "right")
+
+
+# ---------------------------------------------------------------------------
+# 前台追踪
+# ---------------------------------------------------------------------------
+
+
+class FocusTracker:
+    """前台应用停留占比与切换关联度（纯逻辑，时间由参数传入）。
+
+    为什么用指数滑动平均：用户关心的是“最近在用什么”，30 分钟前的停留应当自然淡出，
+    且不需要保存完整历史，只需一个按应用的累加器。
+    """
+
+    def __init__(self) -> None:
+        self._dwell: dict[str, float] = {}  # 指数衰减后的停留秒数
+        self._current: str | None = None
+        self._last_t: float | None = None  # 当前应用开始/上次结算的时间
+        self._switch_t: float | None = None  # 当前应用开始获得焦点的时间
+        self._pairs: dict[tuple[str, str], float] = {}  # 排序后的应用对 -> 衰减计数
+        self._pair_t: dict[tuple[str, str], float] = {}  # 该计数最后更新的时间
+
+    def _advance(self, now: float) -> None:
+        """把时间推进到 ``now``：整体衰减旧停留，并把区间积分计给当前应用。"""
+        if self._last_t is None or now <= self._last_t:
+            return
+        dt = now - self._last_t
+        decay = math.exp(-dt / _FOCUS_WINDOW_S)
+        for key in self._dwell:
+            self._dwell[key] *= decay
+        if self._current is not None:
+            # ∫0..dt exp(-(dt-s)/τ) ds：区间内停留本身也要按距今远近衰减
+            gain = _FOCUS_WINDOW_S * (1.0 - decay)
+            self._dwell[self._current] = self._dwell.get(self._current, 0.0) + gain
+        self._last_t = now
+
+    def record_focus(self, app_id: str, now: float) -> None:
+        """记录 ``now`` 时刻前台切换到 ``app_id``。"""
+        if not app_id:
+            return
+        self._advance(now)
+        prev = self._current
+        # 上一个应用只停留了不到 60 秒就切走 → 两者很可能在“配合使用”
+        if (
+            prev is not None
+            and prev != app_id
+            and self._switch_t is not None
+            and now - self._switch_t <= _SWITCH_WINDOW_S
+        ):
+            key = (prev, app_id) if prev < app_id else (app_id, prev)
+            self._bump_pair(key, now)
+        if prev != app_id:
+            self._switch_t = now
+        self._current = app_id
+        if self._last_t is None or now > self._last_t:
+            self._last_t = now
+        self._dwell.setdefault(app_id, 0.0)
+
+    def _bump_pair(self, key: tuple[str, str], now: float) -> None:
+        self._pairs[key] = self._decayed_pair(key, now) + 1.0
+        self._pair_t[key] = now
+
+    def _decayed_pair(self, key: tuple[str, str], now: float) -> float:
+        count = self._pairs.get(key, 0.0)
+        if count <= 0.0:
+            return 0.0
+        dt = max(0.0, now - self._pair_t.get(key, now))
+        return count * 0.5 ** (dt / _ASSOC_HALF_LIFE_S)
+
+    def focus_share(self, now: float) -> dict[str, float]:
+        """近 30 分钟各应用的停留占比（和为 1；无记录时为空字典）。"""
+        self._advance(now)
+        total = sum(self._dwell.values())
+        if total <= 0.0:
+            return {}
+        return {k: v / total for k, v in self._dwell.items() if v > 0.0}
+
+    def association(self, a: str, b: str, now: float | None = None) -> float:
+        """两应用 60 秒内互相切换的关联度（0–1）；``now`` 缺省时不做时间衰减。"""
+        if a == b:
+            return 0.0
+        key = (a, b) if a < b else (b, a)
+        count = self._decayed_pair(key, now) if now is not None else self._pairs.get(key, 0.0)
+        return 1.0 - math.exp(-count / _ASSOC_SATURATION)
+
+    def known_apps(self) -> set[str]:
+        """出现过的全部应用。"""
+        apps = set(self._dwell)
+        for a, b in self._pairs:
+            apps.add(a)
+            apps.add(b)
+        return apps
+
+    def export_state(self) -> dict[str, Any]:
+        """导出可序列化状态（只含 app_id 与数值）。"""
+        return {
+            "dwell": dict(self._dwell),
+            "last_t": self._last_t,
+            "pairs": [
+                [a, b, c, self._pair_t.get((a, b), 0.0)] for (a, b), c in self._pairs.items()
+            ],
+        }
+
+    def load_state(self, state: Mapping[str, Any]) -> None:
+        """从 ``export_state`` 的结果恢复；当前前台与切换时间不恢复。"""
+        self._dwell = {str(k): float(v) for k, v in dict(state.get("dwell", {})).items()}
+        last_t = state.get("last_t")
+        self._last_t = float(last_t) if last_t is not None else None
+        self._current = None
+        self._switch_t = None
+        self._pairs = {}
+        self._pair_t = {}
+        for a, b, c, t in state.get("pairs", []):
+            key = (str(a), str(b))
+            self._pairs[key] = float(c)
+            self._pair_t[key] = float(t)
+
+
+class WinEventFocusSource:
+    """Win32 前台窗口变化来源（薄封装）。
+
+    优先 ``SetWinEventHook(EVENT_SYSTEM_FOREGROUND)``；钩子安装失败或不在 Windows 上
+    运行时，退回 500 ms 轮询 ``GetForegroundWindow``。回调参数是窗口句柄 ``hwnd``，
+    由调用方映射成 ``app_id`` 再交给 ``FocusTracker``。ctypes 一律在方法内部才导入，
+    保证 Linux 上 ``import wm.learn`` 不报错。
+    """
+
+    _POLL_INTERVAL_S = 0.5
+
+    def __init__(self) -> None:
+        self._on_focus: Callable[[int], None] | None = None
+        self._thread: threading.Thread | None = None
+        self._stop_event = threading.Event()
+        self._hook_handle: int = 0
+        self._using_hook = False
+
+    @property
+    def using_hook(self) -> bool:
+        """当前是否用事件钩子（否则为轮询）。"""
+        return self._using_hook
+
+    def start(self, on_focus: Callable[[int], None]) -> None:
+        """开始监听；重复调用会先停止旧的监听。"""
+        self.stop()
+        self._on_focus = on_focus
+        self._stop_event.clear()
+        ready = threading.Event()
+        self._thread = threading.Thread(
+            target=self._run, args=(ready,), name="wm-learn-focus", daemon=True
+        )
+        self._thread.start()
+        ready.wait(timeout=2.0)
+
+    def stop(self) -> None:
+        """停止监听并等待线程退出。"""
+        self._stop_event.set()
+        thread = self._thread
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=2.0)
+        self._thread = None
+        self._using_hook = False
+
+    def _run(self, ready: threading.Event) -> None:
+        """线程入口：先试钩子，失败则轮询。"""
+        try:
+            if self._run_hook(ready):
+                return
+        except Exception:  # noqa: BLE001 - 任何钩子失败都应当退回轮询
+            pass
+        self._using_hook = False
+        ready.set()
+        self._run_poll()
+
+    def _run_hook(self, ready: threading.Event) -> bool:
+        """安装 WinEvent 钩子并泵消息；失败返回 False。"""
+        import ctypes  # 延迟导入：非 Windows 平台没有 ctypes.windll
+        from ctypes import wintypes
+
+        windll = getattr(ctypes, "windll", None)
+        if windll is None:
+            return False
+        user32 = windll.user32
+        event_system_foreground = 0x0003
+        winevent_outofcontext = 0x0000
+        winevent_skipownprocess = 0x0002
+        callback_type = getattr(ctypes, "WINFUNCTYPE")(  # noqa: B009 - 仅 Windows 存在
+            None,
+            wintypes.HANDLE,
+            wintypes.DWORD,
+            wintypes.HWND,
+            wintypes.LONG,
+            wintypes.LONG,
+            wintypes.DWORD,
+            wintypes.DWORD,
+        )
+
+        def _callback(
+            _hook: int, _event: int, hwnd: int, _obj: int, _child: int, _tid: int, _time: int
+        ) -> None:
+            handler = self._on_focus
+            if handler is not None and hwnd:
+                handler(int(hwnd))
+
+        # 回调对象必须在钩子存活期间保持引用，否则会被 GC 导致崩溃
+        c_callback = callback_type(_callback)
+        handle = user32.SetWinEventHook(
+            event_system_foreground,
+            event_system_foreground,
+            0,
+            c_callback,
+            0,
+            0,
+            winevent_outofcontext | winevent_skipownprocess,
+        )
+        if not handle:
+            return False
+        self._hook_handle = int(handle)
+        self._using_hook = True
+        ready.set()
+        msg = wintypes.MSG()
+        try:
+            while not self._stop_event.is_set():
+                # PeekMessage + 短睡眠：既能让 WinEvent 回调被派发，也能及时响应 stop()
+                while user32.PeekMessageW(ctypes.byref(msg), 0, 0, 0, 1):
+                    user32.TranslateMessage(ctypes.byref(msg))
+                    user32.DispatchMessageW(ctypes.byref(msg))
+                self._stop_event.wait(0.05)
+        finally:
+            user32.UnhookWinEvent(handle)
+            self._hook_handle = 0
+        return True
+
+    def _run_poll(self) -> None:
+        """退路：每 500 ms 读一次前台窗口，变化时回调。"""
+        import ctypes
+
+        windll = getattr(ctypes, "windll", None)
+        if windll is None:
+            return
+        last = 0
+        while not self._stop_event.wait(self._POLL_INTERVAL_S):
+            hwnd = int(windll.user32.GetForegroundWindow())
+            if hwnd and hwnd != last:
+                last = hwnd
+                handler = self._on_focus
+                if handler is not None:
+                    handler(hwnd)
+
+
+# ---------------------------------------------------------------------------
+# 场景记忆
+# ---------------------------------------------------------------------------
+
+
+def scene_key(app_ids: Sequence[str], resolution: tuple[int, int], dpi: int) -> str:
+    """生成场景键：应用集合（与顺序无关、去重）+ 分辨率 + DPI 的哈希。
+
+    分辨率或 DPI 不同视为不同场景，因为归一化比例在不同屏幕上不一定合适。
+    """
+    payload = "|".join(sorted(set(app_ids))) + f"#{resolution[0]}x{resolution[1]}@{dpi}"
+    return hashlib.sha1(payload.encode("utf-8")).hexdigest()[:20]
+
+
+def normalize_rect(rect: Rect, work_area: Rect) -> NormRect:
+    """物理像素矩形 → 相对工作区的比例矩形。"""
+    w = max(1, work_area.width)
+    h = max(1, work_area.height)
+    return (
+        (rect.x - work_area.x) / w,
+        (rect.y - work_area.y) / h,
+        rect.width / w,
+        rect.height / h,
+    )
+
+
+def denormalize_rect(norm: NormRect, work_area: Rect) -> Rect:
+    """比例矩形 → 物理像素矩形（四舍五入）。"""
+    return Rect(
+        x=work_area.x + round(norm[0] * work_area.width),
+        y=work_area.y + round(norm[1] * work_area.height),
+        width=round(norm[2] * work_area.width),
+        height=round(norm[3] * work_area.height),
+    )
+
+
+def side_of(rect: Rect, work_area: Rect) -> str:
+    """按窗口中心落在工作区的左/中/右三分之一判断停靠侧边。"""
+    cx = (rect.x + rect.width / 2 - work_area.x) / max(1, work_area.width)
+    if cx < 1 / 3:
+        return "left"
+    if cx > 2 / 3:
+        return "right"
+    return "center"
+
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS scenes (
+    key TEXT PRIMARY KEY, rects TEXT NOT NULL, updated REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS weights (name TEXT PRIMARY KEY, value REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS sides (
+    app_id TEXT NOT NULL, side TEXT NOT NULL, count REAL NOT NULL, updated REAL NOT NULL,
+    PRIMARY KEY (app_id, side));
+CREATE TABLE IF NOT EXISTS focus_state (id INTEGER PRIMARY KEY CHECK (id = 1), state TEXT NOT NULL);
+"""
+
+_TABLES = ("scenes", "weights", "sides", "focus_state")
+
+
+def _connect(path: str | os.PathLike[str]) -> sqlite3.Connection:
+    """打开（必要时创建）sqlite 文件；跨线程使用，调用方自行加锁。"""
+    if str(path) != ":memory:":
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(path), check_same_thread=False)
+    conn.executescript(_SCHEMA)
+    return conn
+
+
+class SceneMemory:
+    """场景记忆：按场景键保存归一化矩形（工作区比例）。"""
+
+    def __init__(self, conn: sqlite3.Connection | None = None, *, now: float = 0.0) -> None:
+        self._conn = conn if conn is not None else _connect(":memory:")
+        self._now = now
+
+    def put(self, key: str, rects: dict[str, NormRect], now: float | None = None) -> None:
+        """写入（覆盖）一个场景。"""
+        payload = json.dumps({k: list(v) for k, v in rects.items()}, ensure_ascii=False)
+        self._conn.execute(
+            "INSERT OR REPLACE INTO scenes(key, rects, updated) VALUES (?, ?, ?)",
+            (key, payload, self._now if now is None else now),
+        )
+        self._conn.commit()
+
+    def get(self, key: str) -> dict[str, NormRect] | None:
+        """读取场景；未命中返回 ``None``。"""
+        row = self._conn.execute("SELECT rects FROM scenes WHERE key = ?", (key,)).fetchone()
+        if row is None:
+            return None
+        raw: dict[str, list[float]] = json.loads(row[0])
+        return {k: (float(v[0]), float(v[1]), float(v[2]), float(v[3])) for k, v in raw.items()}
+
+
+# ---------------------------------------------------------------------------
+# 权重学习
+# ---------------------------------------------------------------------------
+
+_WEIGHT_NAMES = tuple(ArrangeWeights().to_dict())
+_MARGIN = 0.05  # 要求被选者领先落选者至少这么多总代价，否则仍视为排错
+
+
+class Signal(IntEnum):
+    """反馈信号强度，数值越大优先级越高。
+
+    显式操作（设为主角 / 锁定 / 排除）> 预览中选候选 > 应用后手动微调 > 默认接受。
+    默认接受不计为正信号：用户可能只是懒得改，不代表满意。
+    """
+
+    DEFAULT_ACCEPT = 0
+    MANUAL_ADJUST = 1
+    PREVIEW_PICK = 2
+    EXPLICIT = 3
+
+
+_SIGNAL_GAIN: dict[Signal, float] = {
+    Signal.DEFAULT_ACCEPT: 0.0,
+    Signal.MANUAL_ADJUST: 0.5,
+    Signal.PREVIEW_PICK: 1.0,
+    Signal.EXPLICIT: 2.0,
+}
+
+
+class WeightLearner:
+    """从“选了谁、没选谁”的候选对比里在线学习代价权重。
+
+    更新式：``w ← w + η·(mean(φ_skipped) − φ_chosen)``。直觉：被选中的候选在某一项上的代价
+    比落选者更高，说明用户容忍这一项，其权重应下调；反之上调。φ 取候选的 ``cost_breakdown``
+    （未加权的分项代价）。每次更新后：
+
+    1. 向默认值衰减 ``decay``，避免权重被少量噪声推到极端；
+    2. 每项裁剪到默认值的 0.5–2 倍，保证求解器行为始终可预期。
+
+    落选者用均值而非求和，这样“预览里给 2 个还是 5 个候选”不会改变步长。
+    """
+
+    def __init__(
+        self,
+        *,
+        eta: float = 0.25,
+        decay: float = 0.005,
+        conn: sqlite3.Connection | None = None,
+    ) -> None:
+        self._defaults = ArrangeWeights().to_dict()
+        self._eta = eta
+        self._decay = decay
+        self._conn = conn
+        self._w = dict(self._defaults)
+        self._load()
+
+    def _load(self) -> None:
+        if self._conn is None:
+            return
+        rows = self._conn.execute("SELECT name, value FROM weights").fetchall()
+        for name, value in rows:
+            if name in self._w:
+                self._w[name] = self._clip(name, float(value))
+
+    def _save(self) -> None:
+        if self._conn is None:
+            return
+        self._conn.executemany(
+            "INSERT OR REPLACE INTO weights(name, value) VALUES (?, ?)", list(self._w.items())
+        )
+        self._conn.commit()
+
+    def _clip(self, name: str, value: float) -> float:
+        base = self._defaults[name]
+        return min(2.0 * base, max(0.5 * base, value))
+
+    @property
+    def weights(self) -> ArrangeWeights:
+        """当前权重。"""
+        return ArrangeWeights.from_dict(self._w)
+
+    def update(
+        self,
+        chosen: LayoutCandidate,
+        skipped: Sequence[LayoutCandidate],
+        gain: float = 1.0,
+    ) -> ArrangeWeights:
+        """用一次选择更新权重并返回新权重；``gain`` 为信号强度倍率。"""
+        if skipped and gain > 0.0:
+            # 只用“按当前权重排在被选者前面或持平”的落选者（感知机式）：
+            # 已经排对的候选不该再推动权重，否则会把权重拖向与排序无关的均值点
+            cur = self._w
+            c_cost = sum(cur[n] * chosen.cost_breakdown.get(n, 0.0) for n in _WEIGHT_NAMES)
+            skipped = [
+                c
+                for c in skipped
+                if sum(cur[n] * c.cost_breakdown.get(n, 0.0) for n in _WEIGHT_NAMES)
+                <= c_cost + _MARGIN
+            ]
+        if skipped and gain > 0.0:
+            n = len(skipped)
+            for name in _WEIGHT_NAMES:
+                phi_chosen = chosen.cost_breakdown.get(name, 0.0)
+                phi_skipped = sum(c.cost_breakdown.get(name, 0.0) for c in skipped) / n
+                base = self._defaults[name]
+                value = self._w[name] + self._eta * gain * (phi_skipped - phi_chosen)
+                value += self._decay * (base - value)  # 向默认值衰减
+                self._w[name] = self._clip(name, value)
+            self._save()
+        return self.weights
+
+    def reset(self) -> None:
+        """恢复默认权重（M17）。"""
+        self._w = dict(self._defaults)
+        if self._conn is not None:
+            self._conn.execute("DELETE FROM weights")
+            self._conn.commit()
+
+
+# ---------------------------------------------------------------------------
+# 组合
+# ---------------------------------------------------------------------------
+
+
+def default_db_path() -> Path:
+    """``%LOCALAPPDATA%\\AdaptiveWM\\learn.db``；非 Windows 回退到 ``~/.local/share``。"""
+    base = os.environ.get("LOCALAPPDATA")
+    root = Path(base) if base else Path.home() / ".local" / "share"
+    return root / "AdaptiveWM" / "learn.db"
+
+
+class Learner:
+    """组合前台追踪、场景记忆、侧边先验与权重学习，实现 ``LearnerSlot``。"""
+
+    def __init__(
+        self,
+        path: str | os.PathLike[str] | None = None,
+        *,
+        clock: Callable[[], float] = time.time,
+        enabled: bool = True,
+        eta: float = 0.25,
+    ) -> None:
+        self._clock = clock
+        self.enabled = enabled
+        self._conn = _connect(path if path is not None else default_db_path())
+        self._lock = threading.RLock()
+        self.focus = FocusTracker()
+        self.scenes = SceneMemory(self._conn)
+        self.weights_learner = WeightLearner(eta=eta, conn=self._conn)
+        row = self._conn.execute("SELECT state FROM focus_state WHERE id = 1").fetchone()
+        if row is not None:
+            self.focus.load_state(json.loads(row[0]))
+
+    # --- 记录接口 ---
+
+    def record_focus(self, app_id: str, now: float | None = None) -> None:
+        """记录前台切换并持久化追踪状态。"""
+        if not self.enabled:
+            return
+        with self._lock:
+            self.focus.record_focus(app_id, self._clock() if now is None else now)
+            self._conn.execute(
+                "INSERT OR REPLACE INTO focus_state(id, state) VALUES (1, ?)",
+                (json.dumps(self.focus.export_state(), ensure_ascii=False),),
+            )
+            self._conn.commit()
+
+    def record_choice(
+        self,
+        chosen: LayoutCandidate,
+        skipped: Sequence[LayoutCandidate],
+        signal: Signal = Signal.PREVIEW_PICK,
+    ) -> ArrangeWeights:
+        """记录一次候选选择；信号越强步长越大，默认接受不更新。"""
+        with self._lock:
+            if not self.enabled:
+                return self.weights_learner.weights
+            return self.weights_learner.update(chosen, skipped, _SIGNAL_GAIN[signal])
+
+    def record_side(self, app_id: str, side: str, now: float | None = None) -> None:
+        """记录用户确认 ``app_id`` 停靠在某侧（带每日衰减的计数）。"""
+        if not self.enabled or side not in _VALID_SIDES:
+            return
+        t = self._clock() if now is None else now
+        with self._lock:
+            current = self._side_count(app_id, side, t)
+            self._conn.execute(
+                "INSERT OR REPLACE INTO sides(app_id, side, count, updated) VALUES (?, ?, ?, ?)",
+                (app_id, side, current + 1.0, t),
+            )
+            self._conn.commit()
+
+    def record_scene(
+        self,
+        app_ids: Sequence[str],
+        work_area: Rect,
+        dpi: int,
+        rects: Mapping[str, Rect],
+        now: float | None = None,
+    ) -> None:
+        """保存用户确认后的场景布局（以工作区尺寸作为分辨率键）。"""
+        if not self.enabled:
+            return
+        key = scene_key(app_ids, (work_area.width, work_area.height), dpi)
+        norm = {a: normalize_rect(r, work_area) for a, r in rects.items()}
+        with self._lock:
+            self.scenes.put(key, norm, now=self._clock() if now is None else now)
+
+    def _side_count(self, app_id: str, side: str, now: float) -> float:
+        row = self._conn.execute(
+            "SELECT count, updated FROM sides WHERE app_id = ? AND side = ?", (app_id, side)
+        ).fetchone()
+        if row is None:
+            return 0.0
+        dt = max(0.0, now - float(row[1]))
+        return float(row[0]) * 0.5 ** (dt / _SIDE_HALF_LIFE_S)
+
+    def clear_all(self) -> None:
+        """一键清除全部学习数据（含内存中的追踪状态与权重）。"""
+        with self._lock:
+            for table in _TABLES:
+                self._conn.execute(f"DELETE FROM {table}")
+            self._conn.commit()
+            self.focus = FocusTracker()
+            self.weights_learner.reset()
+
+    def close(self) -> None:
+        """关闭数据库连接。"""
+        with self._lock:
+            self._conn.close()
+
+    # --- LearnerSlot ---
+
+    def get_weights(self) -> ArrangeWeights:
+        """当前学习后的权重（关闭时返回默认值）。"""
+        if not self.enabled:
+            return ArrangeWeights()
+        return self.weights_learner.weights
+
+    def get_associations(self, app_ids: Sequence[str]) -> dict[tuple[str, str], float]:
+        """给定应用之间两两的切换关联度（仅返回 >0 的）。"""
+        if not self.enabled:
+            return {}
+        now = self._clock()
+        ids = list(dict.fromkeys(app_ids))
+        out: dict[tuple[str, str], float] = {}
+        with self._lock:
+            for i, a in enumerate(ids):
+                for b in ids[i + 1 :]:
+                    value = self.focus.association(a, b, now)
+                    if value > 0.0:
+                        out[(a, b)] = value
+        return out
+
+    def get_preferred_sides(self, app_ids: Sequence[str]) -> dict[str, str]:
+        """衰减后计数 ≥5 的最高频侧边才生效。"""
+        if not self.enabled:
+            return {}
+        now = self._clock()
+        out: dict[str, str] = {}
+        with self._lock:
+            for app_id in dict.fromkeys(app_ids):
+                counts = {s: self._side_count(app_id, s, now) for s in _VALID_SIDES}
+                best = max(counts, key=lambda s: counts[s])
+                if counts[best] >= _SIDE_MIN_COUNT:
+                    out[app_id] = best
+        return out
+
+    def get_scene_rects(
+        self,
+        app_ids: Sequence[str],
+        work_area: Rect,
+        dpi: int,
+    ) -> dict[str, Rect]:
+        """命中场景记忆时，把归一化矩形还原为当前工作区的像素矩形。"""
+        if not self.enabled:
+            return {}
+        key = scene_key(app_ids, (work_area.width, work_area.height), dpi)
+        with self._lock:
+            norm = self.scenes.get(key)
+        if norm is None:
+            return {}
+        return {a: denormalize_rect(r, work_area) for a, r in norm.items() if a in set(app_ids)}
