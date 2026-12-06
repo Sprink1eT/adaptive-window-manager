@@ -316,6 +316,13 @@ class NavButton(QAbstractButton, ThemeAware):
         self._theme = theme
         self.update()
 
+    def nextCheckState(self) -> None:  # noqa: N802 - Qt 命名
+        """点击不自己切换选中状态：选中由 ``NavRail.set_current`` 统一决定。
+
+        否则点击一个未选中的按钮会先让它自己变成选中，此时旧按钮还没取消，
+        导航栏上同时出现两个指示条（像多选），要再点一次才真正切页。
+        """
+
     def focusInEvent(self, event: QFocusEvent) -> None:  # noqa: N802
         # 只有键盘（Tab / Shift+Tab）带来的焦点才画焦点环；窗口激活时自动落到第一项的焦点不画，
         # 否则每次打开窗口第一项都套着一个框（Win11 的行为也是这样）
@@ -468,11 +475,13 @@ class NavRail(QWidget):
         return ""
 
     def set_current(self, key: str) -> None:
-        if key not in self._buttons or self.current_key() == key:
+        if key not in self._buttons:
             return
+        changed = self.current_key() != key
         for k, btn in self._buttons.items():
-            btn.setChecked(k == key)
-        self.currentChanged.emit(key)
+            btn.setChecked(k == key)  # 同步修正：保证任何时候只有一项选中
+        if changed:
+            self.currentChanged.emit(key)
 
 
 __all__ = ["NavButton", "NavRail", "SegmentedControl", "ToggleSwitch"]
