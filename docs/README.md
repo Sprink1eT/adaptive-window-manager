@@ -21,4 +21,9 @@
 
 ## 调研（`research/`）
 
-窗口最优尺寸设计规范研究、能力 B 方案调研等报告。
+| 文件 | 内容 |
+| --- | --- |
+| [window-size-research.md](research/window-size-research.md) | 窗口最优尺寸：设计规范、排版学与主流网站实测 |
+| [capability-b-plan.md](research/capability-b-plan.md) | 能力 B：多窗口自动排布方案 |
+
+问卷原始数据不进 git，放在仓库外的 `窗口管理器-data\survey`。
