@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from typing import NamedTuple
 
 from wm.arrange.cost import (
+    STABILITY_DIAG_FRACTION,
     evaluate_candidate,
     harmonious_ratio,
     preferred_tier_index,
@@ -1114,7 +1115,7 @@ def _fast_score_tuples(
                     (ry + rh * 0.5) - (ref.y + ref.height * 0.5),
                 )
                 ss = 0.5 * (abs(rw - ref.width) + abs(rh - ref.height))
-                stab_sum += min(1.0, mult * (cs + ss) / diag)
+                stab_sum += min(1.0, mult * (cs + ss) / (diag * STABILITY_DIAG_FRACTION))
         c_stab = stab_sum / n
 
     c_pref = 0.0
@@ -1858,6 +1859,137 @@ def _build_slots_with_stacking(
     return slots
 
 
+def _incremental_candidate(
+    movable: Sequence[ArrangeWindowInput],
+    pinned_inputs: Sequence[ArrangeWindowInput],
+    unplaced_inputs: Sequence[ArrangeWindowInput],
+    request: ArrangeRequest,
+    usable_rect: Rect,
+    eff_gap: int,
+) -> LayoutCandidate | None:
+    """构造"保持上次排布、新来的窗口只占空闲区"的增量候选（原则 4：稳定优先）。
+
+    为什么需要它：切分树求解会把整列的剩余空间重新分配（拉高到比例目标），
+    产出的矩形永远不会恰好等于上次结果，于是增删一个背景窗口就会牵动全部窗口。
+    这里直接沿用 ``previous_rects`` 中仍然合法的矩形，只为没有历史记录的新窗口
+    在空闲区里找位置；任何一步不合法就返回 ``None``，由完整求解兜底。
+    """
+    prev = request.previous_rects
+    if not prev:
+        return None
+    kept = [w for w in movable if w.hwnd in prev]
+    newcomers = [w for w in movable if w.hwnd not in prev]
+    # 没有可沿用的旧位置时增量没有意义；没有新窗口时只在全部沿用时才有意义
+    if not kept:
+        return None
+
+    win_map = {w.hwnd: w for w in request.windows}
+    slot_min_map: dict[int, tuple[int, int]] = {}
+    slot_by_hwnd: dict[int, _SlotSpec] = {}
+    for w in movable:
+        sl = _build_single_slot(w, usable_rect, soft_relax=False)
+        if not sl.curve:
+            return None
+        slot_min_map[w.hwnd] = (sl.hard_min_w, sl.hard_min_h)
+        slot_by_hwnd[w.hwnd] = sl
+
+    rects: dict[int, Rect] = {}
+    for w in sorted(kept, key=lambda x: x.hwnd):
+        r = prev[w.hwnd]
+        mw, mh = slot_min_map[w.hwnd]
+        if r.width < mw or r.height < mh or not rect_contains(usable_rect, r):
+            return None
+        rects[w.hwnd] = r
+
+    def _free(r: Rect) -> bool:
+        """r 与已占矩形（含间距）和障碍物都不相交。"""
+        for o in rects.values():
+            grown = Rect(
+                x=o.x - eff_gap,
+                y=o.y - eff_gap,
+                width=o.width + 2 * eff_gap,
+                height=o.height + 2 * eff_gap,
+            )
+            if rects_overlap(r, grown):
+                return False
+        return not any(rects_overlap(r, ob) for ob in request.obstacles) and not any(
+            rects_overlap(r, p.current_rect) for p in pinned_inputs
+        )
+
+    # 新窗口按权重降序依次落位；候选锚点取已占矩形的右/下邻位与可用区原点
+    for w in sorted(newcomers, key=lambda x: (-x.weight, x.hwnd)):
+        sl = slot_by_hwnd[w.hwnd]
+        xs = {usable_rect.x, *(o.x for o in rects.values())}
+        ys = {usable_rect.y, *(o.y for o in rects.values())}
+        for o in rects.values():
+            xs.add(o.x + o.width + eff_gap)
+            ys.add(o.y + o.height + eff_gap)
+        best: tuple[tuple[int, int, int, int], Rect] | None = None
+        for cw, ch in sl.curve:
+            for ax in sorted(xs):
+                for ay in sorted(ys):
+                    r = Rect(x=ax, y=ay, width=cw, height=ch)
+                    if not rect_contains(usable_rect, r) or not _free(r):
+                        continue
+                    # 偏好：面积小、再靠上靠左，保证确定性
+                    key = (cw * ch, ay, ax, cw)
+                    if best is None or key < best[0]:
+                        best = (key, r)
+        if best is None:
+            return None
+        rects[w.hwnd] = best[1]
+
+    by_hwnd: dict[int, WindowPlacement] = {}
+    for w in movable:
+        r = rects[w.hwnd]
+        by_hwnd[w.hwnd] = WindowPlacement(
+            hwnd=w.hwnd,
+            app_id=w.app_id,
+            rect=r,
+            role=w.role,
+            tier_index=_select_tier_index(w.envelope, r.width),
+            stacked=False,
+            unplaced=False,
+            reason="沿用上次位置" if w.hwnd in prev else "新窗口落入空闲区",
+        )
+    for p_inp in pinned_inputs:
+        by_hwnd[p_inp.hwnd] = WindowPlacement(
+            hwnd=p_inp.hwnd,
+            app_id=p_inp.app_id,
+            rect=p_inp.current_rect,
+            role=p_inp.role,
+            tier_index=_select_tier_index(p_inp.envelope, p_inp.current_rect.width),
+            stacked=False,
+            unplaced=False,
+            reason="已锁定原位",
+        )
+    for u_inp in unplaced_inputs:
+        by_hwnd[u_inp.hwnd] = WindowPlacement(
+            hwnd=u_inp.hwnd,
+            app_id=u_inp.app_id,
+            rect=u_inp.current_rect,
+            role=u_inp.role,
+            tier_index=-1,
+            stacked=False,
+            unplaced=True,
+            reason="空间不足，保持原位不参与排布",
+        )
+    placements = tuple(by_hwnd[w.hwnd] for w in request.windows)
+    if _has_hard_violation(
+        placements, win_map, slot_min_map, request.work_area, request.obstacles, ()
+    ):
+        return None
+    total_cost, breakdown = evaluate_candidate(placements, request, effective_area=usable_rect)
+    return LayoutCandidate(
+        placements=placements,
+        total_cost=total_cost,
+        cost_breakdown=breakdown,
+        relaxation_level=0,
+        structure_signature="incremental",
+        explanation="沿用上次排布，新窗口仅占用空闲区（松弛 0 级）。",
+    )
+
+
 def _attempt_up_to_level2(
     movable: Sequence[ArrangeWindowInput],
     pinned_inputs: Sequence[ArrangeWindowInput],
@@ -1887,6 +2019,19 @@ def _attempt_up_to_level2(
             relaxation_level=max(0, force_min_level),
             eff_gap=eff_gap,
         )
+        # 增量候选：与完整求解的候选一起按总代价排序，稳定性代价会让它在集合只增减
+        # 少量窗口时胜出；放置不合法时返回 None，不影响原有流程
+        inc = (
+            _incremental_candidate(
+                movable, pinned_inputs, unplaced_inputs, request, usable_rect, eff_gap
+            )
+            if force_min_level == 0
+            else None
+        )
+        if inc is not None:
+            cands_l0 = sorted(
+                [*cands_l0, inc], key=lambda c: (round(c.total_cost, 12), c.structure_signature)
+            )[: max(1, request.max_candidates)]
         if cands_l0:
             return cands_l0
 
