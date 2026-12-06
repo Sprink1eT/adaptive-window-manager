@@ -201,6 +201,8 @@ SIZE: Final = {
     "toggle_h": 20,
     "stroke": 1,
     "focus_stroke": 2,
+    "stack_preview_w": 240,
+    "stack_preview_h": 135,
 }
 
 # --------------------------------------------------------------------------- 动效
@@ -214,6 +216,7 @@ MOTION: Final = {
     "stagger_cap": 120,  # 错峰总延迟上限（元素再多，最后一个也不会晚于此）
     "ghost": 200,  # 窗口轨迹幻影：从旧矩形走到新矩形
     "ghost_hold": 120,  # 幻影到位后停留再淡出
+    "stack_preview_delay": 250,  # 悬停确认，关闭系统动画后仍保留
 }
 # 三次贝塞尔：(x1, y1, x2, y2)
 EASING: Final = {
@@ -234,8 +237,9 @@ SPRING: Final = {
 }
 SPRING_REST: Final = (0.5, 5.0)  # 判定静止：位置误差 < 0.5 px 且速度 < 5 px/s
 # 位移距离（逻辑像素）与缩放起点
-OFFSET: Final = {"enter": 8, "toast": 12, "exit": 4}
+OFFSET: Final = {"enter": 8, "toast": 12, "exit": 4, "stack_lift": 6}
 SCALE_ENTER: Final = 0.96
+SCALE_STACK_LIFT: Final = 1.01
 
 # --------------------------------------------------------------------------- 阴影
 

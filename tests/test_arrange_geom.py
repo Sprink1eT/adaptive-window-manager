@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from random import Random
+
 import pytest
 
 from wm.arrange.geom import (
@@ -142,6 +144,44 @@ class TestLargestFreeRect:
         work = Rect(0, 0, 10, 10)
         res = largest_free_rect(work, [], margin=8)
         assert res.width == 0 and res.height == 0
+
+
+def test_free_grid_matches_pixel_reference() -> None:
+    # 逐像素穷举作独立对照，覆盖越界、重叠、退化障碍与面积相同的候选。
+    rng = Random(523)
+    bounds = Rect(-3, 2, 6, 5)
+    bx, by = bounds.x, bounds.y
+    for _ in range(80):
+        obstacles = [
+            Rect(
+                rng.randrange(bx - 2, bx + 8),
+                rng.randrange(by - 2, by + 7),
+                rng.randrange(-1, 8),
+                rng.randrange(-1, 7),
+            )
+            for _ in range(rng.randrange(9))
+        ]
+        free = {
+            (x, y)
+            for x in range(bx, bx + bounds.width)
+            for y in range(by, by + bounds.height)
+            if not any(
+                obs.x <= x < obs.x + obs.width and obs.y <= y < obs.y + obs.height
+                for obs in obstacles
+            )
+        }
+        best = (0, -by, -bx, 0, 0)
+        for x, y in free:
+            for w in range(1, bx + bounds.width - x + 1):
+                for h in range(1, by + bounds.height - y + 1):
+                    candidate = (w * h, -y, -x, w, h)
+                    if candidate > best and all(
+                        (xx, yy) in free for xx in range(x, x + w) for yy in range(y, y + h)
+                    ):
+                        best = candidate
+        area, neg_y, neg_x, w, h = best
+        assert largest_free_rect(bounds, obstacles, margin=0) == Rect(-neg_x, -neg_y, w, h)
+        assert free_space_continuity(bounds, obstacles) == (area / len(free) if free else 1.0)
 
 
 class TestFreeSpaceContinuity:
