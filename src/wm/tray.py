@@ -15,11 +15,13 @@ import sys
 from collections.abc import Callable
 from typing import Final
 
-from PySide6.QtCore import QObject, QRectF, Qt, Signal
-from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPen, QPixmap
+from PySide6.QtCore import QObject, Signal
+from PySide6.QtGui import QAction, QIcon
 from PySide6.QtWidgets import QMenu, QSystemTrayIcon
 
 from wm import winapi
+from wm.ui.app_icon import app_icon
+from wm.ui.tray_menu import set_action_icon, style_menu
 
 logger = logging.getLogger(__name__)
 
@@ -33,9 +35,6 @@ MENU_TEXT_RESUME: Final[str] = "恢复"
 MENU_TEXT_LIBRARY: Final[str] = "已记住的尺寸…"
 MENU_TEXT_SETTINGS: Final[str] = "设置与状态…"
 MENU_TEXT_QUIT: Final[str] = "退出"
-
-# 托盘图标多尺寸列表，保证在 100%/125%/150%/200% DPI 下均清晰锐利
-_ICON_SIZES: Final[tuple[int, ...]] = (16, 24, 32, 64)
 
 TargetWindowFinder = Callable[[], int | None]
 
@@ -67,90 +66,18 @@ def _capture_target_window_hwnd() -> int | None:
 
 
 def create_tray_icon(*, paused: bool = False) -> QIcon:
-    """使用 ``QPainter`` 动态绘制托盘图标，不依赖任何外部图片文件。
+    """返回托盘图标（多尺寸 ``QIcon``，适配 100%/125%/150%/200% DPI）。
 
-    绘制包含外框与内部“内容适配窗口”示意的矢量风格图标，生成多尺寸位图以适配高 DPI；
-    暂停状态使用灰度配色并叠加双竖线暂停徽标，便于在通知区域一眼区分状态。
+    图标由 ``wm.ui.app_icon`` 统一绘制（托盘、窗口标题栏、任务栏共用同一个品牌图形），
+    不依赖任何外部图片文件；暂停状态为灰度配色并带双竖线，便于在通知区域一眼区分。
 
     Args:
-        paused: ``False`` 绘制正常启用图标（蓝白主题），``True`` 绘制暂停灰色图标。
+        paused: ``False`` 为正常启用图标（品牌蓝），``True`` 为暂停灰色图标。
 
     Returns:
         包含多档像素尺寸的 ``QIcon`` 对象。
     """
-    icon = QIcon()
-    bg_color = QColor("#7A7A7A") if paused else QColor("#0078D4")
-    border_color = QColor("#555555") if paused else QColor("#005A9E")
-    inner_fill = QColor("#E2E2E2") if paused else QColor("#FFFFFF")
-    accent_color = QColor("#B0B0B0") if paused else QColor("#7CC4FA")
-
-    for size in _ICON_SIZES:
-        pixmap = QPixmap(size, size)
-        pixmap.fill(Qt.GlobalColor.transparent)
-
-        painter = QPainter(pixmap)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-
-        margin = max(1.0, size * 0.08)
-        radius = max(2.0, size * 0.18)
-        outer = QRectF(margin, margin, size - 2 * margin, size - 2 * margin)
-
-        # 外层圆角窗口底板
-        painter.setPen(QPen(border_color, max(1.0, size * 0.06)))
-        painter.setBrush(bg_color)
-        painter.drawRoundedRect(outer, radius, radius)
-
-        # 内部“适配后内容区”示意矩形
-        inner_left = outer.left() + outer.width() * 0.16
-        inner_top = outer.top() + outer.height() * 0.28
-        inner_w = outer.width() * 0.68
-        inner_h = outer.height() * 0.54
-        inner_rect = QRectF(inner_left, inner_top, inner_w, inner_h)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(inner_fill)
-        painter.drawRoundedRect(inner_rect, max(1.0, radius * 0.4), max(1.0, radius * 0.4))
-
-        # 内部右下角缩放指示块或暂停双竖条
-        if paused:
-            bar_w = max(1.5, size * 0.10)
-            bar_h = max(4.0, size * 0.34)
-            gap = max(1.5, size * 0.08)
-            start_x = inner_rect.center().x() - bar_w - gap * 0.5
-            start_y = inner_rect.center().y() - bar_h * 0.5
-            painter.setBrush(border_color)
-            painter.drawRoundedRect(QRectF(start_x, start_y, bar_w, bar_h), 0.8, 0.8)
-            painter.drawRoundedRect(QRectF(start_x + bar_w + gap, start_y, bar_w, bar_h), 0.8, 0.8)
-        else:
-            # 顶部标题栏横条点缀 + 右下角目标尺寸高亮块
-            bar_h = max(1.2, outer.height() * 0.09)
-            painter.setBrush(accent_color)
-            painter.drawRoundedRect(
-                QRectF(
-                    inner_left,
-                    outer.top() + outer.height() * 0.12,
-                    inner_w * 0.55,
-                    bar_h,
-                ),
-                0.8,
-                0.8,
-            )
-            fit_w = inner_w * 0.52
-            fit_h = inner_h * 0.56
-            painter.drawRoundedRect(
-                QRectF(
-                    inner_rect.left() + inner_w * 0.08,
-                    inner_rect.top() + inner_h * 0.14,
-                    fit_w,
-                    fit_h,
-                ),
-                max(0.8, radius * 0.25),
-                max(0.8, radius * 0.25),
-            )
-
-        painter.end()
-        icon.addPixmap(pixmap)
-
-    return icon
+    return app_icon(paused=paused)
 
 
 class TrayController(QObject):
@@ -214,6 +141,13 @@ class TrayController(QObject):
         self._quit_action = QAction(MENU_TEXT_QUIT, self._menu)
 
         # “配置库”和“设置”共用同一个面板（面板里有“已记住的尺寸”页）
+        # 菜单项图标名对应 wm.ui.icons；暂停 / 恢复的图标在 set_paused 里随状态切换
+        set_action_icon(self._fit_action, "resize")
+        set_action_icon(self._pause_action, "pause")
+        set_action_icon(self._library_action, "library")
+        set_action_icon(self._settings_action, "settings")
+        set_action_icon(self._quit_action, "power")
+        style_menu(self._menu)
 
         self._menu.addAction(self._fit_action)
         self._menu.addAction(self._pause_action)
@@ -322,10 +256,12 @@ class TrayController(QObject):
         self._paused = new_state
         if new_state:
             self._pause_action.setText(MENU_TEXT_RESUME)
+            set_action_icon(self._pause_action, "play")
             self._tray_icon.setIcon(self._paused_icon)
             self._tray_icon.setToolTip(self._paused_tooltip)
         else:
             self._pause_action.setText(MENU_TEXT_PAUSE)
+            set_action_icon(self._pause_action, "pause")
             self._tray_icon.setIcon(self._active_icon)
             self._tray_icon.setToolTip(self._tooltip)
 
