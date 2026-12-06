@@ -138,15 +138,26 @@ def test_filter_too_few_windows() -> None:
     assert det.last_reject == "too_few_windows"
 
 
-def test_filter_maximized_fullscreen_minimized() -> None:
-    for flag in ("maximized", "fullscreen", "minimized"):
+def test_filter_maximized_fullscreen() -> None:
+    for flag in ("maximized", "fullscreen"):
         det = StabilityDetector()
         start(det)
         state = desk(
             win(1, Rect(100, 100, 1000, 700), **{flag: True}), win(2, Rect(1300, 200, 1000, 700))
         )
         assert _settle_and_get(det, state) is None, flag
-        assert det.last_reject == "maximized_or_fullscreen_or_minimized"
+        assert det.last_reject == "maximized_or_fullscreen"
+
+
+def test_minimized_windows_are_ignored() -> None:
+    """桌面上常驻的最小化窗口既不触发拒绝，也不被当作窗口计数/位移。"""
+    det = StabilityDetector()
+    mini = Rect(-31993, -32000, 146, 28)
+    start(det, desk(win(1, A0), win(2, B0), win(3, mini, minimized=True)))
+    state = desk(win(1, A1), win(2, B1), win(3, mini, minimized=True))
+    snap = _settle_and_get(det, state)
+    assert snap is not None, det.last_reject
+    assert {w.hwnd for w in snap.windows} == {1, 2}
 
 
 def test_filter_resolution_dpi_workarea_change() -> None:
@@ -237,6 +248,21 @@ def test_filter_duplicate_with_previous_snapshot() -> None:
     snap = drive(det, jump, 30.5, 45.0)
     assert snap is None
     assert det.last_reject == "duplicate"
+
+
+def test_undo_after_self_arrange_is_not_duplicate() -> None:
+    """排布前的摆法已被记过；排布后用户撤销回到同样的摆法，仍应产出快照（作为“撤销”样本）。"""
+    det = StabilityDetector()
+    start(det)
+    assert _settle_and_get(det, moved()) is not None
+    det.set_self_moving(True, 20.0)
+    arranged = desk(win(1, A0), win(2, B0))
+    det.tick(20.5, arranged)
+    det.set_self_moving(False, 21.0)
+    det.tick(30.0, arranged)
+    det.tick(32.0, moved())  # 用户撤销，回到上一条快照的摆法
+    snap = drive(det, moved(), 32.5, 50.0)
+    assert snap is not None, det.last_reject
 
 
 def test_filter_excluded_apps() -> None:

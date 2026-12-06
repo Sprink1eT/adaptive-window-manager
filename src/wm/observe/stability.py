@@ -146,8 +146,9 @@ def _too_few(_d: StabilityDetector, _s: DesktopState, wins: list[DesktopWindow])
 
 
 def _bad_state(_d: StabilityDetector, _s: DesktopState, wins: list[DesktopWindow]) -> str | None:
-    bad = any(w.maximized or w.fullscreen or w.minimized for w in wins)
-    return "maximized_or_fullscreen_or_minimized" if bad else None
+    # 最小化窗口在 _sync_windows/_emit 里已被整体忽略（常驻后台的应用很多，不能因它们拒绝取样）
+    bad = any(w.maximized or w.fullscreen for w in wins)
+    return "maximized_or_fullscreen" if bad else None
 
 
 def _small_move(d: StabilityDetector, _s: DesktopState, wins: list[DesktopWindow]) -> str | None:
@@ -189,7 +190,10 @@ class StabilityDetector:
     def set_self_moving(self, moving: bool, now: float) -> None:
         """本软件正在 apply 窗口排布；期间及结束后一小会儿的位移不算用户行为。"""
         self._self_moving = moving
-        if not moving:
+        if moving:
+            # 排布后桌面已不是上一条快照的样子：用户之后撤销回去的摆法不能被当成“重复”丢掉
+            self._last_snapshot = None
+        else:
             self._self_until = now + SELF_TAIL_S
 
     def _is_self(self, now: float) -> bool:
@@ -279,8 +283,8 @@ class StabilityDetector:
         self._initialized = True
         alive = set()
         for w in desktop.windows:
-            if _proc(w.app_id) in self._excluded:
-                continue
+            if _proc(w.app_id) in self._excluded or w.minimized:
+                continue  # 最小化窗口的矩形是 (-32000,-32000)，最小化/还原都不是用户的“摆放”
             alive.add(w.hwnd)
             state = self._known.get(w.hwnd)
             if state is None:
@@ -317,7 +321,7 @@ class StabilityDetector:
         wins = [
             w
             for w in desktop.windows
-            if _proc(w.app_id) not in self._excluded and w.hwnd in self._known
+            if _proc(w.app_id) not in self._excluded and w.hwnd in self._known and not w.minimized
         ]
         reason = next((r for f in _FILTERS if (r := f(self, desktop, wins)) is not None), None)
         first = self._first_change_t if self._first_change_t is not None else now
