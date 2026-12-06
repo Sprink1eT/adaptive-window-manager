@@ -31,11 +31,11 @@ import time
 from collections.abc import Callable
 from dataclasses import replace
 
-from PySide6.QtCore import Qt, QTimer, QVariantAnimation
-from PySide6.QtGui import QCloseEvent, QHideEvent, QResizeEvent, QShowEvent
+from PySide6.QtCore import QPoint, Qt, QTimer, QVariantAnimation
+from PySide6.QtGui import QCloseEvent, QHideEvent, QPainter, QPixmap, QResizeEvent, QShowEvent
 from PySide6.QtWidgets import (
     QFileDialog,
-    QGraphicsOpacityEffect,
+    QGraphicsEffect,
     QHBoxLayout,
     QLabel,
     QStackedWidget,
@@ -59,7 +59,7 @@ from wm.ui.pages.overview import OverviewPage, runtime_state
 from wm.ui.pages.profiles import MSG_EMPTY_ALL, MSG_EMPTY_FILTERED, ProfilesPage
 from wm.ui.pages.rules import RulesPage
 from wm.ui.pages.visuals import ContentLayer, ElidedLabel, StatusDot
-from wm.ui.tokens import SIZE, SPACE
+from wm.ui.tokens import OFFSET, SIZE, SPACE
 from wm.ui.widgets import (
     Badge,
     Button,
@@ -72,6 +72,8 @@ from wm.ui.widgets import (
 )
 
 logger = logging.getLogger(__name__)
+_SLOW_SWITCH_S = 0.04  # 换页同步部分的告警阈值
+_SLOW_FRAME_S = 0.08  # 换页动画单帧间隔的告警阈值
 
 WINDOW_TITLE = "自适应窗口管理器 · 设置"
 REFRESH_INTERVAL_MS = 1000
@@ -109,6 +111,33 @@ __all__ = [
     "SettingsWindow",
     "gallery_screens",
 ]
+
+
+class _SlideFadeEffect(QGraphicsEffect):
+    """页面进入效果：整页按进度淡入并从下方上浮（共享轴 Y）。"""
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent)
+        self._progress = 0.0
+        self._snapshot: tuple[QPixmap, QPoint] | None = None  # 动画期间页面内容不变：只截一次
+
+    def set_progress(self, value: float) -> None:
+        self._progress = min(1.0, max(0.0, value))
+        self.update()
+
+    def draw(self, painter: QPainter) -> None:
+        if self._snapshot is None:
+            pixmap = self.sourcePixmap(Qt.CoordinateSystem.LogicalCoordinates)
+            offset = self.sourceBoundingRect(Qt.CoordinateSystem.LogicalCoordinates).topLeft()
+            self._snapshot = (pixmap, offset.toPoint())
+        pixmap, offset = self._snapshot
+        if pixmap.isNull():
+            return
+        dy = round((1.0 - self._progress) * OFFSET["enter"])
+        painter.save()
+        painter.setOpacity(self._progress)
+        painter.drawPixmap(offset.x(), offset.y() + dy, pixmap)
+        painter.restore()
 
 
 class _NavHeader(QWidget):
@@ -474,23 +503,42 @@ class SettingsWindow(FluentWindow):
         page = self._pages[key]
         if self._stack.currentWidget() is page:
             return
+        t0 = time.perf_counter()
         self._stack.setCurrentWidget(page)
+        t1 = time.perf_counter()
         if page is self._learning:
             self.refresh_learning()
-        duration = motion.duration("slow") if animate else 0
+        t2 = time.perf_counter()
+        if t2 - t0 > _SLOW_SWITCH_S:  # 换页同步部分超过 40 ms 才记，便于定位“偶发卡顿”
+            logger.warning(
+                "设置页换页偏慢: %s 切换 %.0f ms，刷新学习页 %.0f ms",
+                key,
+                (t1 - t0) * 1000,
+                (t2 - t1) * 1000,
+            )
+        duration = motion.duration("normal") if animate else 0
         if duration <= 0 or not self.isVisible():
             return
         # 上一次淡入还没结束就切页：先收尾，否则它的 step 回调会去操作已被替换（销毁）的效果对象
         self._finish_fade()
         # 新页淡入（Fluent 的“页面进入”）；结束后去掉效果，避免一直离屏渲染
-        effect = QGraphicsOpacityEffect(page)
-        effect.setOpacity(0.0)
+        effect = _SlideFadeEffect(page)
+        effect.set_progress(0.0)
         page.setGraphicsEffect(effect)
-        anim = motion.make_animation(page, 0.0, 1.0, speed="slow")
+        # 共享轴 Y：新页从下方 8 px 上浮并淡入（强调减速，250 ms）
+        anim = motion.make_animation(page, 0.0, 1.0, speed="normal", curve="emphasized_decel")
+
+        last = [time.perf_counter()]
 
         def step(value: object) -> None:
             if isinstance(value, float):
-                effect.setOpacity(value)
+                now = time.perf_counter()
+                if now - last[0] > _SLOW_FRAME_S:
+                    logger.warning(
+                        "设置页换页动画掉帧: %s 帧间隔 %.0f ms", key, (now - last[0]) * 1000
+                    )
+                last[0] = now
+                effect.set_progress(value)
 
         anim.valueChanged.connect(step)
         anim.finished.connect(self._finish_fade)

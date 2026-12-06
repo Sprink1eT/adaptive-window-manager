@@ -1143,6 +1143,39 @@ class AppController:
         self._quit_callback()
 
 
+_hang_log_file: Any = None  # 看门狗的日志文件句柄（进程生命周期内保持打开）
+_HANG_SECONDS = 8
+
+
+def _install_hang_watchdog(path: Path) -> None:
+    """界面线程卡死 8 秒以上时，把所有线程的调用栈写进 ``awm-hang.log``（排查“卡死”用）。
+
+    做法：``faulthandler.dump_traceback_later`` 设一个 8 秒的定时炸弹，界面线程每秒重置一次；
+    界面线程正常运转时永远不会爆，卡住了就会从后台线程把栈写出来。失败不影响程序运行。
+    """
+    global _hang_log_file  # noqa: PLW0603 - 进程级单例
+    try:
+        import faulthandler
+
+        _hang_log_file = path.open("a", encoding="utf-8")
+        timer = QTimer()
+        timer.setInterval(1000)
+
+        def rearm() -> None:
+            faulthandler.cancel_dump_traceback_later()
+            faulthandler.dump_traceback_later(_HANG_SECONDS, repeat=False, file=_hang_log_file)
+
+        timer.timeout.connect(rearm)
+        timer.start()
+        rearm()
+        _hang_timer_holder.append(timer)
+    except Exception:  # noqa: BLE001 - 诊断工具不能拖垮主程序
+        logger.warning("卡死看门狗启动失败", exc_info=True)
+
+
+_hang_timer_holder: list[QTimer] = []
+
+
 def main() -> None:
     """启动自适应窗口管理器托盘应用。
 
@@ -1182,6 +1215,7 @@ def main() -> None:
         # 4. 创建 Qt 应用并允许无主窗口常驻托盘
         app = QApplication(sys.argv)
         app.setQuitOnLastWindowClosed(False)
+        _install_hang_watchdog(log_path.parent / "awm-hang.log")
         # 安装 Fluent 主题（Fusion 基础样式 + 全局样式表）并设置品牌图标；
         # 必须早于任何窗口 / 托盘菜单的创建，它们构造时就会读取当前主题
         ensure_installed(app)

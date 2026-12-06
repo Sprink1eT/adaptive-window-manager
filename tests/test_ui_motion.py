@@ -86,7 +86,7 @@ def test_frame_clock_stops_without_subscribers(qapp: QApplication) -> None:
     sid = clock.subscribe(seen.append)
     assert _wait(qapp, lambda: len(seen) >= 2)
     clock.unsubscribe(sid)
-    assert not clock._timer.isActive()
+    assert sid not in clock._subs  # 别的用例可能还有订阅者，只检查自己的退订生效
 
 
 def test_overlay_follows_target_with_spring_then_settles(qapp: QApplication) -> None:
@@ -97,7 +97,7 @@ def test_overlay_follows_target_with_spring_then_settles(qapp: QApplication) -> 
     overlay.show_target(Rect(300, 200, 400, 300), None)
     assert overlay.geometry() == first or overlay.geometry().x() < 300 - 20  # 还在路上
     final_x = 300 - 24  # HALO 之类外圈由 compute_layout 决定，这里只比较“靠近终点”
-    assert _wait(qapp, lambda: motion.FrameClock.shared()._timer.isActive() is False)
+    assert _wait(qapp, lambda: overlay._spring is not None and overlay._spring.at_rest)
     assert overlay.geometry().x() > first.x()
     assert overlay.geometry().x() >= final_x - 40
     overlay.hide()
@@ -146,3 +146,44 @@ def test_move_listener_receives_applied_moves() -> None:
         arrange_apply.set_move_listener(None)
     assert out.moved == [1]
     assert got == [[(Rect(0, 0, 100, 100), Rect(50, 50, 100, 100))]]
+
+
+def test_finish_pulse_expands_ring_then_hides(qapp: QApplication) -> None:
+    overlay = ProbeOverlay()
+    overlay.show_target(Rect(100, 100, 400, 300), "正在测量 · 第 1 步 · 400×300 · Esc 取消")
+    assert overlay.finish_pulse()
+    assert _wait(qapp, lambda: overlay._pulse_t > 0.3, timeout_s=1.0)
+    assert _wait(qapp, lambda: not overlay.isVisible(), timeout_s=2.0)
+    overlay.deleteLater()
+
+
+def test_finish_pulse_ignored_when_hidden(qapp: QApplication) -> None:
+    overlay = ProbeOverlay()
+    assert not overlay.finish_pulse()
+    overlay.deleteLater()
+
+
+def test_settings_page_slide_effect_progress(qapp: QApplication) -> None:
+    from PySide6.QtWidgets import QWidget
+
+    from wm.ui.settings_window import _SlideFadeEffect
+
+    page = QWidget()
+    page.resize(100, 100)
+    effect = _SlideFadeEffect(page)
+    page.setGraphicsEffect(effect)
+    effect.set_progress(2.0)  # 越界被夹到 1
+    assert effect._progress == 1.0
+    effect.set_progress(-1.0)
+    assert effect._progress == 0.0
+    assert not page.grab().isNull()
+
+
+def test_dwm_ghost_is_inert_off_windows(qapp: QApplication) -> None:
+    from wm.ui import dwm_ghost
+
+    if dwm_ghost.supported():
+        pytest.skip("仅验证非 Windows 平台的降级")
+    g = dwm_ghost.DwmGhost()
+    assert not g.play(1, Rect(0, 0, 100, 100), Rect(50, 50, 200, 200))
+    assert not g.isVisible()

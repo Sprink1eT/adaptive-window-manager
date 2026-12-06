@@ -84,7 +84,11 @@ class ProbeUi(QObject):
 
     def show_result(self, text: str, work_area: Rect, timeout_ms: int = DEFAULT_TIMEOUT_MS) -> None:
         """显示结果提示卡片（只会有一张：重复调用会复用同一个窗口，倒计时重新开始）。"""
-        self._ensure_toast().show_result(text, work_area, timeout_ms)
+        toast = self._ensure_toast()
+        toast.show_result(text, work_area, timeout_ms)
+        overlay = self._overlay
+        if overlay is not None and overlay.isVisible():
+            overlay.finish_pulse()
 
     def show_fine_tune(self, rect: Rect) -> None:
         """进入微调：卡片切到微调模式，窗口外画边框（不带进度卡片）。"""

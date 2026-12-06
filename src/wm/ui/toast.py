@@ -281,7 +281,9 @@ class ResultToast(FlyoutSurface):
 
     def card_rect(self) -> QRectF:
         """卡片本体在屏幕上的矩形（逻辑坐标，不含阴影外圈）。"""
-        return self.surface_rect().translated(self.x(), self.y())
+        # 用静止位置而不是当前位置：入场上浮动画中途读取也得到同一个答案
+        x, y = self._rest_pos if self._rest_pos is not None else (self.x(), self.y())
+        return self.surface_rect().translated(x, y)
 
     def countdown_bar_rect(self) -> QRectF | None:
         """倒计时细线在窗口内的矩形（未裁圆角前）；不显示时为 ``None``。"""
@@ -390,6 +392,7 @@ class ResultToast(FlyoutSurface):
         card_h = round(self.height() - inset.top() - inset.bottom())
         card = bottom_right_rect(self._area, card_w, card_h, SPACE["lg"])
         self.move(card.x - round(inset.left()), card.y - round(inset.top()))
+        self._rest_pos = (self.x(), self.y())  # 入场动画的终点（show_animated 也会重新记录）
 
     # -- 倒计时 ------------------------------------------------------------
 

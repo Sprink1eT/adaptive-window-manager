@@ -31,7 +31,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Protocol
 
-from PySide6.QtCore import QEasingCurve, QRect, QRectF, Qt, Signal
+from PySide6.QtCore import QEasingCurve, QPointF, QRect, QRectF, Qt, Signal
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -70,7 +70,9 @@ DIM_ALPHA = 0x66
 GHOST_RADIUS = RADIUS["control"]  # 幽灵框圆角
 GHOST_STROKE = SIZE["stroke"]  # 幽灵框描边 1 px
 FOCUS_RING = SIZE["focus_stroke"]  # 选中项焦点环 2 px
-SLIDE_SPEED = "fast"  # 167 ms，落在任务要求的 150–200 ms 之间
+_TRAIL_LEN = 16  # 蜂群拖尾点数
+_TRAIL_RADIUS = 7.0
+SLIDE_SPEED = "normal"  # 250 ms：蜂群拖尾要有足够的时间被看见
 SLIDE_CURVE = "emphasized_decel"  # 起步猛、收尾软：被连切打断后也不显“粘”
 LABEL_INSET = SPACE["sm"]  # 标签离幽灵框边缘 8 px
 STACK_INSET = SPACE["sm"]  # 叠放格里的窗口逐层内缩 8 px
@@ -843,12 +845,14 @@ class ArrangePreviewOverlay(QWidget, ThemeAware):
         self._boxes: tuple[GhostBox, ...] = ()
         self._selected: int | None = None
         self._shown: dict[int, QRectF] = {}  # 当前画在屏幕上的矩形（动画中间态）
+        self._trails: dict[int, list[QPointF]] = {}  # 蜂群：每个窗口一个带拖尾的点
         self._from: dict[int, QRectF] = {}
         self._to: dict[int, QRectF] = {}
         self._art = _PreviewArt()
         self._theme = theme_manager().theme
         self._slide = motion.make_animation(self, 0.0, 1.0, speed=SLIDE_SPEED, curve=SLIDE_CURVE)
         self._slide.valueChanged.connect(self._on_slide)
+        self._slide.finished.connect(self._clear_trails)
         self._delays_ms: dict[int, float] = {}
         self._slide_ms = float(motion.duration(SLIDE_SPEED))
         self._hud: _HudPanel | None = None
@@ -1140,12 +1144,17 @@ class ArrangePreviewOverlay(QWidget, ThemeAware):
         }
         self._slide_ms = float(motion.duration(SLIDE_SPEED))
         total = self._slide_ms + max(self._delays_ms.values(), default=0.0)
+        self._trails.clear()
         self._slide.stop()
         self._slide.setStartValue(0.0)
         self._slide.setEndValue(1.0)
         self._slide.setDuration(round(total))
         self._slide.setEasingCurve(QEasingCurve(QEasingCurve.Type.Linear))  # 缓动在每个窗口内部做
         self._slide.start()
+
+    def _clear_trails(self) -> None:
+        self._trails.clear()  # 就地清空：不要换成新字典，否则别处持有的引用会失效
+        self.update()
 
     def _on_slide(self, value: object) -> None:
         if not isinstance(value, float):
@@ -1162,6 +1171,10 @@ class ArrangePreviewOverlay(QWidget, ThemeAware):
                 start.width() + (target.width() - start.width()) * k,
                 start.height() + (target.height() - start.height()) * k,
             )
+            if 0.0 < local < 1.0 and motion.rich_motion():
+                trail = self._trails.setdefault(hwnd, [])
+                trail.append(self._shown[hwnd].center())
+                del trail[:-_TRAIL_LEN]
         self.update()
 
     # -- 绘制 --------------------------------------------------------------
@@ -1171,11 +1184,42 @@ class ArrangePreviewOverlay(QWidget, ThemeAware):
         if not self._boxes:
             return
         painter = QPainter(self)
-        # 先压暗桌面，再画幽灵框
-        painter.fillRect(self.rect(), QColor(with_alpha(self._theme.p.shadow, DIM_ALPHA)))
-        boxes = [(box, self._shown.get(box.hwnd, self._map(box.target))) for box in self._boxes]
-        self._art.paint(painter, boxes, self._selected, self._theme)
-        painter.end()
+        try:
+            # 先压暗桌面，再画幽灵框
+            painter.fillRect(self.rect(), QColor(with_alpha(self._theme.p.shadow, DIM_ALPHA)))
+            boxes = [(box, self._shown.get(box.hwnd, self._map(box.target))) for box in self._boxes]
+            self._art.paint(painter, boxes, self._selected, self._theme)
+            self._paint_swarm(painter)
+        finally:
+            painter.end()  # 绘制中途抛异常也必须结束画笔，否则整屏浮层会黑屏卡死
+
+    def _paint_swarm(self, painter: QPainter) -> None:
+        """蜂群：每个正在移动的窗口带一个强调色小点和渐隐拖尾，到位后消失。"""
+        if not self._trails:
+            return
+        base = QColor(self._theme.accent.fill)
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(Qt.PenStyle.NoPen)
+        for trail in self._trails.values():
+            n = len(trail)
+            for i in range(1, n):  # 先画一条渐粗渐亮的连线，拖尾才看得清走向
+                age = i / n
+                line = QColor(base)
+                line.setAlphaF(0.55 * age)
+                pen = QPen(line, 1.0 + 3.0 * age)
+                pen.setCapStyle(Qt.PenCapStyle.RoundCap)  # 注意 QPen 构造函数没有 cap= 关键字
+                painter.setPen(pen)
+                painter.drawLine(trail[i - 1], trail[i])
+            painter.setPen(Qt.PenStyle.NoPen)
+            for i, pt in enumerate(trail):
+                age = (i + 1) / n  # 越新越亮越大
+                c = QColor(base)
+                c.setAlphaF(0.95 * age)
+                painter.setBrush(c)
+                r = _TRAIL_RADIUS * (0.4 + 0.6 * age)
+                painter.drawEllipse(pt, r, r)
+        painter.restore()
 
 
 # --------------------------------------------------------------------------- 图库 / 演示
