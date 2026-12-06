@@ -31,7 +31,7 @@ MOD_NOREPEAT: Final[int] = 0x4000
 _MIN_HOTKEY_ID: Final[int] = 1
 _MAX_HOTKEY_ID: Final[int] = 0xBFFF
 
-# 默认快捷键常量（与 docs/plan.md、docs/tasks/03-hotkey-tray.md 保持一致）
+# 默认快捷键常量（与 docs/current/plan.md 及归档任务 03-hotkey-tray 保持一致）
 DEFAULT_HOTKEY_FIT: Final[str] = "Ctrl+Alt+F"
 DEFAULT_HOTKEY_REPROBE: Final[str] = "Ctrl+Alt+Shift+F"
 DEFAULT_HOTKEY_SAVE: Final[str] = "Ctrl+Alt+S"

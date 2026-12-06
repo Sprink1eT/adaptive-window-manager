@@ -6,7 +6,7 @@
 
 按一个快捷键，当前窗口变成“内容刚好装下、面积尽量小”的尺寸，结果按应用缓存，下次 100 ms 内恢复。先做能力 A（单窗口），能力 B（多窗口 + 本地视觉模型排布）只做预研。
 
-> 项目根目录的 `smart_window_layout_handoff.md` 是更早的一版规格，里面的工程坑点和撤销栈设计已吸收进本仓库的任务文件。两者冲突时（例如快捷键、目录结构、依赖选型），**以 `AGENTS.md`、`docs/plan.md` 和 `docs/tasks/` 为准**。
+> `docs/archive/v0.1-capability-a/smart_window_layout_handoff.md` 是更早的一版规格，里面的工程坑点和撤销栈设计已吸收进本仓库的任务文件。两者冲突时（例如快捷键、目录结构、依赖选型），**以 `AGENTS.md`、`docs/plan.md` 和 `docs/tasks/` 为准**。
 
 ## 最重要的 8 条（先看这里）
 
@@ -34,8 +34,9 @@
 ```
 src/wm/            包根，模块名见下表
 tests/             pytest，与模块同名：tests/test_store.py
-docs/plan.md       计划书（产品意图，冲突时以它为准）
-docs/tasks/        任务文件，一个文件一个任务，含验收标准
+docs/current/      现行文档：plan.md 计划书（产品意图，冲突时以它为准）、plan-b.md、design-system.md
+docs/archive/      已完成阶段的任务文件与交接稿，按版本号分档（v0.1 能力 A、v0.2 能力 B），索引见 docs/README.md
+docs/research/     调研报告
 ```
 
 | 模块 | 职责 | 阶段 |
@@ -49,7 +50,7 @@ docs/tasks/        任务文件，一个文件一个任务，含验收标准
 | `wm.uia` | 控件树、滚动条状态、文字截断 | 2 |
 | `wm.scorer` | 信号合成分数（纯函数） | 2 |
 | `wm.prober` | 候选尺寸搜索、等待重绘、取消 | 2 |
-| `wm.ui` | 设计令牌 / 主题 / 组件库 / 界面（见 `docs/design-system.md`）：浮层、结果提示、配置库、设置页 | 2–3 |
+| `wm.ui` | 设计令牌 / 主题 / 组件库 / 界面（见 `docs/current/design-system.md`）：浮层、结果提示、配置库、设置页 | 2–3 |
 | `wm.vlm` | 窗口截图打标签，可插拔后端 | 3（任务 33） |
 | `wm.classify` / `wm.envelope` | 窗口理解、尺寸包络 | 3（#15） |
 | `wm.arrange` | 排布求解、基准、应用、管线 | 3（#15、37、39） |
@@ -58,7 +59,7 @@ docs/tasks/        任务文件，一个文件一个任务，含验收标准
 ## 硬性规则
 
 1. **只改自己任务范围内的文件。** 需要改 `wm.types` 或别人的模块接口时，不要直接改，在 PR 描述里写“接口变更请求”。
-2. **接口先行。** 公共函数签名以 `docs/tasks/00-interfaces.md` 为准；实现可以加私有函数，不要改公共签名。
+2. **接口先行。** 公共函数签名以 `docs/archive/v0.1-capability-a/tasks/00-interfaces.md` 为准；实现可以加私有函数，不要改公共签名。
 3. **DPI：** 程序入口最先调用 `SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)`；所有坐标都是物理像素。
 4. **尺寸以可见边框为准：** 用 `DwmGetWindowAttribute(DWMWA_EXTENDED_FRAME_BOUNDS)` 读，设置时补偿隐形阴影边。
 5. **不阻塞 UI 线程：** 探测、截图、模型调用都放到工作线程，用 Qt 信号回到主线程。
@@ -67,7 +68,7 @@ docs/tasks/        任务文件，一个文件一个任务，含验收标准
 8. **可测试：** 纯逻辑（`store`、`scorer`、`prober` 的搜索策略）必须有单元测试；依赖真实窗口的部分写进任务文件里的“手动测试清单”，并在 PR 里勾选。
 9. **注释用中文，标识符用英文。** 开发者在借这个项目学习编程，关键函数写清“为什么这样做”。
 10. 不要提交：虚拟环境、`dist/`、`build/`、`*.db`、截图、`.env`、任何 API Key。
-11. 界面代码只用 `wm.ui.widgets` 组件和 `wm.ui.tokens` 令牌，禁止颜色字面量，详见 `docs/design-system.md`。
+11. 界面代码只用 `wm.ui.widgets` 组件和 `wm.ui.tokens` 令牌，禁止颜色字面量，详见 `docs/current/design-system.md`。
 
 ## 代码质量
 
@@ -98,4 +99,4 @@ docs/tasks/        任务文件，一个文件一个任务，含验收标准
 1. `00-interfaces` 单独完成并合并（串行，其余任务都依赖它）。
 2. 阶段 1 并行：`01-winapi`、`02-store`、`03-hotkey-tray`；全部合并后做 `04-app-mvp`。
 3. 阶段 2 并行：`10-capture`、`11-uia`、`12-scorer`；合并后做 `13-prober`，再做 `14-ui-probe`。
-4. 阶段 3 = 能力 B，见 `docs/plan-b.md` 与 `docs/tasks/30-39-status.md`、`33`–`40`；日常化与打磨顺延为阶段 4（概要在 `20-later.md`）。
+4. 阶段 3 = 能力 B，见 `docs/current/plan-b.md` 与 `docs/archive/v0.2-capability-b/tasks/30-39-status.md`、`33`–`40`；日常化与打磨顺延为阶段 4（概要在 `docs/archive/v0.1-capability-a/tasks/20-later.md`）。

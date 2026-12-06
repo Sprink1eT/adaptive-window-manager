@@ -577,7 +577,7 @@ def _set_window_placement_normal(hwnd: int, data: _PlacementData) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 公共接口（签名与 docs/tasks/00-interfaces.md 严格一致）
+# 公共接口（签名与 docs/archive/v0.1-capability-a/tasks/00-interfaces.md 严格一致）
 # ---------------------------------------------------------------------------
 
 
