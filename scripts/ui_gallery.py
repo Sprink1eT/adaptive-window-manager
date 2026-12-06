@@ -1,0 +1,216 @@
+"""界面图库：把全部组件和界面渲染成 PNG（亮 / 暗两套），用来肉眼检查设计是否一致。
+
+用法::
+
+    uv run python scripts/ui_gallery.py                 # 输出到 ./gallery-out/
+    uv run python scripts/ui_gallery.py --out D:\\tmp\\g   # 指定目录
+    uv run python scripts/ui_gallery.py --accent "#E3008C"  # 换一种强调色看看
+
+在 Linux 上也能跑（offscreen），Windows 上会用真实字体。截图不进仓库（见 .gitignore）。
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+from pathlib import Path
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen") if sys.platform != "win32" else None
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+
+from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QVBoxLayout, QWidget  # noqa: E402
+
+from wm.ui import icons  # noqa: E402
+from wm.ui.theme_manager import ensure_installed  # noqa: E402
+from wm.ui.widgets import (  # noqa: E402
+    Badge,
+    Button,
+    Card,
+    ConfirmDialog,
+    EmptyState,
+    FluentWindow,
+    IconButton,
+    InfoBar,
+    KeyCaps,
+    NavRail,
+    ProgressRing,
+    SegmentedControl,
+    SettingCard,
+    ToggleSwitch,
+    text_label,
+)
+
+
+def build_components_window() -> FluentWindow:
+    """一页放下所有基础组件。"""
+    win = FluentWindow(backdrop=False)
+    win.resize(980, 1180)
+    root = QVBoxLayout(win)
+    root.setContentsMargins(36, 28, 36, 28)
+    root.setSpacing(8)
+    root.addWidget(text_label("组件图库", "title"))
+    root.addWidget(text_label("Fluent 2 · 全部基础组件", "secondary"))
+
+    root.addSpacing(8)
+    root.addWidget(text_label("字阶", "section"))
+    for role, text in [
+        ("title", "页面标题 Title 28"),
+        ("subtitle", "小节标题 Subtitle 20"),
+        ("section", "强调正文 Body Strong 14"),
+        (None, "正文 Body 14 — 窗口 1280×860，比原来小 31%"),
+        ("secondary", "次要文字 Secondary"),
+        ("caption", "说明文字 Caption 12"),
+    ]:
+        root.addWidget(text_label(text, role))
+
+    root.addSpacing(8)
+    root.addWidget(text_label("按钮", "section"))
+    row = QHBoxLayout()
+    row.addWidget(Button("主要按钮", "primary", "check"))
+    row.addWidget(Button("标准按钮", icon="refresh"))
+    row.addWidget(Button("无底按钮", "subtle", "folder"))
+    row.addWidget(Button("危险操作", "danger", "trash"))
+    disabled = Button("已禁用")
+    disabled.setEnabled(False)
+    row.addWidget(disabled)
+    row.addWidget(IconButton("search", "搜索"))
+    row.addStretch(1)
+    root.addLayout(row)
+
+    root.addSpacing(8)
+    root.addWidget(text_label("设置卡片与控件", "section"))
+    c1 = SettingCard("开机自动启动", "登录 Windows 后在托盘常驻", icon="power")
+    c1.add_control(ToggleSwitch(True))
+    root.addWidget(c1)
+    c2 = SettingCard("窗口高度风格", "按宽度自动选择长宽比", icon="ruler")
+    c2.add_control(
+        SegmentedControl([("aspect", "自适应"), ("ratio", "固定比例"), ("full", "满高")])
+    )
+    root.addWidget(c2)
+    c3 = SettingCard("探测快捷键", icon="keyboard")
+    c3.add_control(KeyCaps("Ctrl+Alt+F"))
+    root.addWidget(c3)
+
+    root.addSpacing(8)
+    root.addWidget(text_label("徽章 · 信息条 · 进度", "section"))
+    badges = QHBoxLayout()
+    for tone, text in [
+        ("neutral", "未启用"),
+        ("accent", "正在探测"),
+        ("success", "运行中"),
+        ("caution", "已暂停"),
+        ("critical", "注册失败"),
+    ]:
+        badges.addWidget(Badge(text, tone))
+    badges.addWidget(ProgressRing(16))
+    badges.addStretch(1)
+    root.addLayout(badges)
+    root.addWidget(InfoBar("success", "已保存", "新的快捷键已生效。", closable=True))
+    root.addWidget(
+        InfoBar("caution", "快捷键被占用", "Ctrl+Alt+Z 已被其他程序注册，请换一个组合。")
+    )
+    root.addWidget(InfoBar("critical", "探测失败", "窗口已还原，详情见日志。"))
+
+    root.addSpacing(8)
+    root.addWidget(text_label("对话框", "section"))
+    dialogs = QHBoxLayout()
+    for danger, title, text, confirm in [
+        (
+            True,
+            "删除这条配置？",
+            "将删除“Weixin.exe”记住的尺寸。下次适配该应用时会重新探测。",
+            "删除",
+        ),
+        (False, "保存更改？", "新的快捷键将立即生效。", "保存"),
+    ]:
+        dialog = ConfirmDialog(title, text, confirm, danger=danger)
+        dialog.show()  # 显示后才有真实尺寸；这里只截图，不进入模态循环
+        shot = QLabel()
+        shot.setPixmap(dialog.grab())
+        dialog.hide()
+        dialog.deleteLater()
+        dialogs.addWidget(shot)
+    dialogs.addStretch(1)
+    root.addLayout(dialogs)
+
+    root.addSpacing(8)
+    root.addWidget(text_label("导航 · 空状态", "section"))
+    bottom = QHBoxLayout()
+    rail = NavRail()
+    rail.add_item("a", "overview", "概览")
+    rail.add_item("b", "library", "已记住的尺寸")
+    rail.add_item("c", "keyboard", "快捷键")
+    rail.add_item("d", "settings", "设置")
+    card = Card()
+    card.body.addWidget(
+        EmptyState("library", "还没有记住任何应用", "用快捷键适配一个窗口后，结果会出现在这里。")
+    )
+    bottom.addWidget(rail)
+    bottom.addWidget(card, 1)
+    root.addLayout(bottom)
+    root.addStretch(1)
+    return win
+
+
+def build_icons_window() -> QWidget:
+    win = FluentWindow(backdrop=False)
+    from PySide6.QtWidgets import QGridLayout, QLabel
+
+    grid = QGridLayout(win)
+    grid.setContentsMargins(24, 24, 24, 24)
+    grid.setSpacing(16)
+    theme_color = "#E4000000"
+    from wm.ui.theme_manager import current_theme
+
+    theme_color = current_theme().p.text
+    for i, name in enumerate(icons.icon_names()):
+        cell = QVBoxLayout()
+        pix = QLabel()
+        pix.setPixmap(icons.pixmap(name, theme_color, 28, dpr=2.0))
+        cap = text_label(name, "caption")
+        cell.addWidget(pix)
+        cell.addWidget(cap)
+        host = QWidget()
+        host.setLayout(cell)
+        grid.addWidget(host, i // 8, i % 8)
+    return win
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawTextHelpFormatter
+    )
+    parser.add_argument("--out", default="gallery-out", help="输出目录")
+    parser.add_argument("--accent", default=None, help="强调色，如 #0078D4")
+    args = parser.parse_args(argv)
+
+    app = QApplication.instance() or QApplication(sys.argv[:1])
+    assert isinstance(app, QApplication)
+    manager = ensure_installed(app)
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+
+    from wm.ui.gallery_screens import collect_screens  # 各界面模块登记的离线渲染器
+
+    builders = {
+        "components": build_components_window,
+        "icons": build_icons_window,
+        **collect_screens(),
+    }
+    for dark in (False, True):
+        manager.set_override(dark=dark, accent=args.accent)
+        for name, build in builders.items():
+            widget = build()
+            widget.show()
+            app.processEvents()
+            path = out / f"{name}-{'dark' if dark else 'light'}.png"
+            widget.grab().save(str(path))
+            widget.close()
+            print(path)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

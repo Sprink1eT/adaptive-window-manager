@@ -16,6 +16,16 @@ uv run awm        # 带控制台，开发调试用
 
 日常使用（无控制台窗口）：在仓库根目录运行 `powershell -ExecutionPolicy Bypass -File scripts\install_shortcuts.ps1`，会在桌面和开始菜单生成快捷方式；双击托盘图标或再次启动程序即可打开设置面板，开机自启在面板“选项”页里开关。
 
+## 界面与设计语言
+
+界面统一采用 **Windows 11 Fluent 2** 设计语言（Mica 材质、分层卡片、系统强调色、跟随系统亮 / 暗）。设计令牌、组件库、样式表约定、“怎么新增一个界面”的清单都写在 [docs/design-system.md](docs/design-system.md)。
+
+改了界面之后，用图库脚本把所有组件和界面渲染成亮 / 暗两套截图，肉眼检查一致性（Linux 上也能跑）：
+
+```powershell
+uv run python scripts/ui_gallery.py --out gallery-out
+```
+
 ## 给 AI Agent
 
 开始任何任务前先读 [AGENTS.md](AGENTS.md)。

@@ -8,15 +8,38 @@ from typing import Any
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest  # noqa: E402
-from PySide6.QtCore import Qt  # noqa: E402
-from PySide6.QtGui import QCloseEvent  # noqa: E402
-from PySide6.QtWidgets import QApplication, QMessageBox  # noqa: E402
+from PySide6.QtCore import QCoreApplication, QEvent, Qt  # noqa: E402
+from PySide6.QtGui import (
+    QCloseEvent,  # noqa: E402
+    QResizeEvent,  # noqa: E402
+)
+from PySide6.QtWidgets import QApplication, QDialog, QPushButton  # noqa: E402
 
 from wm.settings import DEFAULT_HOTKEYS, Settings  # noqa: E402
 from wm.status import HotkeyStatus, ProbeRecord, RuntimeStatus  # noqa: E402
 from wm.types import Anchor, Profile, ProfileKey, ProfileSource  # noqa: E402
 from wm.ui import panel_format as pf  # noqa: E402
-from wm.ui.settings_window import MSG_NO_WINDOW, MSG_SAVED, SettingsWindow  # noqa: E402
+from wm.ui.pages.common import (  # noqa: E402
+    BREAK_MEDIUM,
+    BREAK_WIDE,
+    grid_columns,
+    layout_tier,
+    master_detail_side_by_side,
+    nav_compact,
+)
+from wm.ui.pages.profiles import COL_SIZE, filter_profiles, split_message  # noqa: E402
+from wm.ui.pages.rules import filter_rules  # noqa: E402
+from wm.ui.settings_window import (  # noqa: E402
+    MSG_DEFAULTS_LOADED,
+    MSG_EMPTY_ALL,
+    MSG_EMPTY_FILTERED,
+    MSG_FIX_HOTKEYS,
+    MSG_NO_WINDOW,
+    MSG_SAVED,
+    SettingsWindow,
+    gallery_screens,
+)
+from wm.ui.widgets import ConfirmDialog  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -27,9 +50,15 @@ def qapp() -> QApplication:
     return QApplication([])
 
 
-def _profile(name: str, title: str | None = None, w: int = 1200, h: int = 800) -> Profile:
+def _profile(
+    name: str,
+    title: str | None = None,
+    w: int = 1200,
+    h: int = 800,
+    source: ProfileSource = ProfileSource.AUTO,
+) -> Profile:
     key = ProfileKey(name, f"{name}Class", title, (2560, 1440), 144)
-    return Profile(key, w, h, Anchor.KEEP, ProfileSource.AUTO, 0.9, 1_700_000_000.0)
+    return Profile(key, w, h, Anchor.KEEP, source, 0.9, 1_700_000_000.0)
 
 
 class FakeBackend:
@@ -39,7 +68,7 @@ class FakeBackend:
         self.paused = False
         self.profiles = [
             _profile("msedge.exe", "github.com", 1300, 900),
-            _profile("WeChat.exe", None, 900, 700),
+            _profile("WeChat.exe", None, 900, 700, ProfileSource.MANUAL),
             _profile("Code.exe", None, 1500, 1000),
         ]
         self.settings = Settings()
@@ -106,6 +135,22 @@ class FakeBackend:
         self.calls.append("dir")
 
 
+@pytest.fixture(autouse=True)
+def _cleanup_windows(qapp: QApplication) -> Any:
+    """每个测试后真正销毁创建过的窗口。
+
+    ``deleteLater`` 要回到事件循环才执行，测试里没有事件循环，窗口会一直活着；
+    之后其他测试切换主题时，全局样式表会对这些“僵尸”窗口里的上千个控件重新套样式，非常慢。
+    """
+    yield
+    for widget in QApplication.topLevelWidgets():
+        if isinstance(widget, (SettingsWindow, ConfirmDialog)):
+            widget.hide()
+            widget.deleteLater()
+            # 只处理这个窗口自己的延迟删除，不碰其他测试模块遗留的对象
+            QCoreApplication.sendPostedEvents(widget, QEvent.Type.DeferredDelete)
+
+
 @pytest.fixture
 def backend() -> FakeBackend:
     return FakeBackend()
@@ -113,46 +158,114 @@ def backend() -> FakeBackend:
 
 @pytest.fixture
 def window(qapp: QApplication, backend: FakeBackend) -> Any:
-    win = SettingsWindow(backend)
+    win = SettingsWindow(backend, backdrop=False)
     yield win
     win.hide()
     win.deleteLater()
 
 
 def _select_row(win: SettingsWindow, name: str) -> None:
-    table = win._profile_table
-    for row in range(table.rowCount()):
-        item = table.item(row, 0)
-        if item is not None and item.text() == name:
-            table.selectRow(row)
-            return
-    raise AssertionError(f"没有找到行 {name}")
+    if not win._profiles_page.select_row_by_name(name):
+        raise AssertionError(f"没有找到行 {name}")
 
 
-def test_four_tabs_build(window: SettingsWindow) -> None:
-    titles = [window._tabs.tabText(i) for i in range(window._tabs.count())]
-    assert titles == ["运行状态", "已记住的尺寸", "快捷键", "选项"]
+def _resize(win: SettingsWindow, width: int, height: int = 600) -> None:
+    """offscreen 下不 show 也能触发 resizeEvent：直接 resize 再补发事件。"""
+    old = win.size()
+    win.resize(width, height)
+    win.resizeEvent(QResizeEvent(win.size(), old))
+
+
+# ---------------------------------------------------------------- 结构 / 导航
+
+
+def test_window_structure(window: SettingsWindow) -> None:
     assert window.windowTitle() == "自适应窗口管理器 · 设置"
+    assert (window.width(), window.height()) == (1040, 700)
+    assert (window.minimumWidth(), window.minimumHeight()) == (640, 480)
+    assert not window.windowIcon().isNull()
+    texts = [window._nav.button(k).text() for k in ("overview", "profiles", "rules", "general")]
+    assert texts == ["概览", "配置库", "规则与策略", "通用与快捷键"]
+    assert window.current_page_key() == "overview"
+    assert window._stack.currentWidget() is window._overview
+
+
+def test_nav_switches_pages(window: SettingsWindow) -> None:
+    window._nav.button("rules").click()
+    assert window.current_page_key() == "rules"
+    assert window._stack.currentWidget() is window._rules
+    window.navigate("profiles", animate=False)
+    assert window._nav.current_key() == "profiles"
+    assert window._stack.currentWidget() is window._profiles_page
+    window.navigate("不存在")  # 未知页面忽略
+    assert window.current_page_key() == "profiles"
+
+
+def test_overview_alert_navigates_to_general(window: SettingsWindow) -> None:
+    # FakeBackend 里 undo 注册失败 → 概览出现信息条，“去修改”跳到通用页
+    assert not window._overview._alert_host.isHidden()
+    assert "撤销上一步" in window._overview.hotkey_alert._message.text()
+    go = [
+        b for b in window._overview.hotkey_alert.findChildren(QPushButton) if b.text() == "去修改"
+    ]
+    go[0].click()
+    assert window.current_page_key() == "general"
+
+
+# ---------------------------------------------------------------- 运行状态
 
 
 def test_status_page_refresh(window: SettingsWindow, backend: FakeBackend) -> None:
-    assert window._light_label.text() == "● 运行中"
-    assert window._hotkey_status_table.rowCount() == 2
-    assert "注册失败" in window._hotkey_status_table.item(1, 2).text()
+    assert window._light_label.text() == "运行中"
+    assert window._light_label.property("tone") == "success"
+    rows = window._overview.hotkey_rows
+    assert set(rows) == {"fit", "undo"}
+    assert rows["fit"][0].combo == "Ctrl+Alt+F"
+    assert rows["fit"][1].property("tone") == "success"
+    assert rows["undo"][1].text() == "注册失败"
+    assert rows["undo"][1].property("tone") == "critical"
+    assert window._overview.kpi_hotkeys.value.text() == "1 / 2"
     assert window._info_labels["uptime"].text() == "1 小时 2 分"
+    assert window._info_labels["count"].text() == "3"
+    assert window._info_labels["db"].text().replace("\u200b", "") == "C:/data/profiles.db"
+    assert window._info_labels["log"].text().replace("\u200b", "") == "C:/data/app.log"
     assert window._records_table.rowCount() == 2
     assert window._records_table.item(0, 2).text() == "已适配"
     assert "→" in window._records_table.item(0, 3).text()
+    assert window._overview.kpi_recent.value.text() == "已适配"
+    assert window._nav_header.state_label.text() == "运行中"
 
     backend.probing = True
     window.refresh_status()
-    assert window._light_label.text() == "● 正在探测"
+    assert window._light_label.text() == "正在探测"
+    assert window._light_label.property("tone") == "accent"
+    assert window._nav_header.dot.tone == "accent"
+    assert not window._overview.probe_ring.isHidden()
+
+
+def test_profile_stats_on_overview(window: SettingsWindow) -> None:
+    assert "1 个是手动保存" in window._overview.kpi_profiles.caption.text()
+
+
+def test_records_not_rebuilt_when_unchanged(window: SettingsWindow) -> None:
+    item = window._records_table.item(0, 1)
+    window.refresh_status()
+    assert window._records_table.item(0, 1) is item  # 内容没变就不重建
+
+
+def test_empty_records_show_empty_state(qapp: QApplication, backend: FakeBackend) -> None:
+    backend.records.clear()
+    win = SettingsWindow(backend, backdrop=False)
+    assert win._records_table.isHidden()
+    assert not win._overview.records_empty.isHidden()
+    assert win._overview.kpi_recent.value.text() == pf.EMPTY_TEXT
 
 
 def test_pause_button_toggles(window: SettingsWindow, backend: FakeBackend) -> None:
     window._pause_btn.click()
     assert backend.paused is True
-    assert window._light_label.text() == "● 已暂停"
+    assert window._light_label.text() == "已暂停"
+    assert window._light_label.property("tone") == "caution"
     assert window._pause_btn.text() == "恢复"
     window._pause_btn.click()
     assert backend.paused is False
@@ -160,12 +273,10 @@ def test_pause_button_toggles(window: SettingsWindow, backend: FakeBackend) -> N
 
 
 def test_open_buttons_call_backend(window: SettingsWindow, backend: FakeBackend) -> None:
-    from PySide6.QtWidgets import QPushButton
-
     for btn in window.findChildren(QPushButton):
         if btn.text() in ("打开日志", "打开数据目录"):
             btn.click()
-    assert backend.calls == ["log", "dir"]
+    assert sorted(backend.calls) == ["dir", "log"]
 
 
 def test_timer_runs_only_while_visible(window: SettingsWindow) -> None:
@@ -197,25 +308,103 @@ def test_profiles_table_and_search(window: SettingsWindow) -> None:
     assert window._profile_table.rowCount() == 1
     window._search.setText("不存在")
     assert window._profile_table.rowCount() == 0
-    assert not window._empty_label.isHidden()
+    assert not window._profiles_page.empty_state.isHidden()
     assert "没有匹配" in window._empty_label.text()
     window._search.setText("")
     assert window._profile_table.rowCount() == 3
+    assert window._profiles_page.empty_state.isHidden()
+
+
+def test_profiles_source_filter(window: SettingsWindow) -> None:
+    window._profiles_page.source_filter.set_current("manual", animate=False)
+    assert window._profile_table.rowCount() == 1
+    assert window._profile_table.item(0, 0).text() == "WeChat.exe"
+    window._profiles_page.source_filter.set_current("auto", animate=False)
+    assert window._profile_table.rowCount() == 2
+    window._profiles_page.source_filter.set_current("all", animate=False)
+    assert window._profile_table.rowCount() == 3
+
+
+def test_filter_profiles_pure() -> None:
+    items = [_profile("a.exe", "github"), _profile("b.exe", None, source=ProfileSource.MANUAL)]
+    assert [i for i, _p in filter_profiles(items, "")] == [0, 1]
+    assert [i for i, _p in filter_profiles(items, "GITHUB")] == [0]
+    assert [i for i, _p in filter_profiles(items, "", "manual")] == [1]
+    assert filter_profiles(items, "a.exe", "manual") == []
+
+
+def test_split_message() -> None:
+    assert split_message(MSG_EMPTY_ALL)[0] == "还没有记住任何应用的尺寸"
+    assert split_message(MSG_EMPTY_FILTERED) == ("没有匹配的结果", "换个关键词试试。")
+    assert split_message("单句") == ("单句", "")
 
 
 def test_empty_profiles_hint(qapp: QApplication, backend: FakeBackend) -> None:
     backend.profiles.clear()
-    win = SettingsWindow(backend)
+    win = SettingsWindow(backend, backdrop=False)
     assert win._profile_table.rowCount() == 0
     assert "还没有记住" in win._empty_label.text()
     assert not win._reprobe_btn.isEnabled()
+    assert win._profiles_page.detail_card.isHidden()  # 没有配置时不显示详情卡
 
 
 def test_size_sort_is_numeric(window: SettingsWindow) -> None:
     table = window._profile_table
-    table.sortByColumn(3, Qt.SortOrder.AscendingOrder)
-    sizes = [table.item(r, 3).text() for r in range(table.rowCount())]
+    table.sortByColumn(COL_SIZE, Qt.SortOrder.AscendingOrder)
+    sizes = [table.item(r, COL_SIZE).text() for r in range(table.rowCount())]
     assert sizes == ["900×700", "1300×900", "1500×1000"]
+
+
+def test_detail_follows_selection(window: SettingsWindow) -> None:
+    page = window._profiles_page
+    assert not page.detail_placeholder.isHidden()
+    _select_row(window, "msedge.exe")
+    assert page.detail_placeholder.isHidden()
+    assert page.detail_name.text() == "msedge.exe"
+    assert page.detail_values["rule"].text() == "github.com"
+    assert page.preview_caption.text().startswith("1300×900 · 占屏")
+    assert page.detail_source.property("tone") == "neutral"
+    _select_row(window, "WeChat.exe")
+    assert page.detail_source.text() == "手动"
+    assert page.detail_source.property("tone") == "accent"
+
+
+def test_selection_kept_after_refresh(window: SettingsWindow) -> None:
+    _select_row(window, "Code.exe")
+    window.refresh_profiles()
+    profile = window._selected_profile()
+    assert profile is not None and profile.key.process_name == "Code.exe"
+
+
+def test_selection_follows_profile_when_list_changes(
+    window: SettingsWindow, backend: FakeBackend
+) -> None:
+    """列表前面多了一条：选中项要按“配置”找回，而不是按旧下标错认成别的行。"""
+    _select_row(window, "Code.exe")
+    backend.profiles.insert(0, _profile("notepad.exe"))
+    window.refresh_profiles()
+    profile = window._selected_profile()
+    assert profile is not None and profile.key.process_name == "Code.exe"
+    # 选中项被删掉后不应该“滑”到邻居身上
+    backend.profiles = [p for p in backend.profiles if p.key.process_name != "Code.exe"]
+    window.refresh_profiles()
+    assert window._selected_profile() is None
+
+
+def test_fast_page_switch_does_not_touch_deleted_effect(
+    qapp: QApplication, backend: FakeBackend
+) -> None:
+    """淡入动画没结束就切页再切回来：旧动画必须被收尾，不能去操作已销毁的效果对象。"""
+    win = SettingsWindow(backend, backdrop=False)
+    win.show()
+    for key in ("profiles", "rules", "profiles", "general", "profiles"):
+        win.navigate(key)
+    for _ in range(5):
+        qapp.processEvents()
+    win._finish_fade()
+    assert win._stack.currentWidget().graphicsEffect() is None
+    win.hide()
+    win.deleteLater()
 
 
 def test_buttons_follow_selection(window: SettingsWindow) -> None:
@@ -239,12 +428,20 @@ def test_delete_confirm_yes_and_no(
     window: SettingsWindow, backend: FakeBackend, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _select_row(window, "WeChat.exe")
-    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.No)
+    asked: list[tuple[Any, ...]] = []
+
+    def no(*args: Any, **kwargs: Any) -> bool:
+        asked.append((args, kwargs))
+        return False
+
+    monkeypatch.setattr(ConfirmDialog, "ask", staticmethod(no))
     window._delete_btn.click()
     assert backend.deleted == []
     assert window._profile_table.rowCount() == 3
+    assert asked and asked[0][1].get("danger") is True
+    assert "WeChat.exe" in asked[0][0][2]
 
-    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    monkeypatch.setattr(ConfirmDialog, "ask", staticmethod(lambda *a, **k: True))
     window._delete_btn.click()
     assert [p.key.process_name for p in backend.deleted] == ["WeChat.exe"]
     assert window._profile_table.rowCount() == 2
@@ -275,21 +472,49 @@ def test_hotkey_validation(window: SettingsWindow) -> None:
     assert window._hotkey_errors["save"].isHidden()
 
 
+def test_hotkey_card_caps_and_recording(window: SettingsWindow) -> None:
+    card = window._general.hotkey_cards["fit"]
+    assert card.caps.combo == "Ctrl+Alt+F"
+    assert card.edit.isHidden()
+    card.change_btn.click()
+    assert not card.edit.isHidden()
+    assert card.caps.isHidden()
+    assert not card.change_btn.isEnabled()
+    card.edit.setKeySequence(pf.combo_to_sequence("Ctrl+Alt+G"))
+    assert card.caps.combo == "Ctrl+Alt+G"  # 键帽跟着录制结果走
+    card.stop_recording()
+    assert card.edit.isHidden() and not card.caps.isHidden()
+    assert card.change_btn.isEnabled()
+
+
+def test_hotkey_card_badges(window: SettingsWindow) -> None:
+    cards = window._general.hotkey_cards
+    assert cards["fit"].badge.text() == "已注册"
+    assert cards["fit"].badge.property("tone") == "success"
+    assert cards["undo"].badge.text() == "注册失败"
+    assert cards["undo"].badge.property("tone") == "critical"
+    assert cards["save"].badge.isHidden()  # 后端没报这个热键的状态
+    cards["fit"].set_combo("Ctrl+Alt+G")
+    window._general.refresh_badges()
+    assert cards["fit"].badge.text() == "未应用"
+
+
 def test_apply_blocked_by_invalid_hotkeys(window: SettingsWindow, backend: FakeBackend) -> None:
     window._hotkey_edits["undo"].setKeySequence(pf.combo_to_sequence("Ctrl+Alt+F"))
     window._apply_btn.click()
     assert backend.applied == []
-    assert window._tabs.currentIndex() == 2
+    assert window.current_page_key() == "general"
+    assert window._status_bar.text() == MSG_FIX_HOTKEYS
 
 
 def test_apply_collects_settings(window: SettingsWindow, backend: FakeBackend) -> None:
     window._hotkey_edits["fit"].setKeySequence(pf.combo_to_sequence("Ctrl+Shift+G"))
-    window._style_combo.setCurrentIndex(window._style_combo.findData("ratio"))
+    window._rules.style_cards["ratio"].click()
     window._ratio_spin.setValue(1.35)
     window._timeout_spin.setValue(12)
     window._overlay_check.setChecked(False)
-    window._tabs.setCurrentIndex(1)  # 切换标签不丢修改
-    window._tabs.setCurrentIndex(3)
+    window.navigate("profiles")  # 切换页面不丢修改
+    window.navigate("overview")
     window._apply_btn.click()
     assert len(backend.applied) == 1
     got = backend.applied[0]
@@ -311,11 +536,46 @@ def test_apply_reports_failed_hotkeys(window: SettingsWindow, backend: FakeBacke
 
 
 def test_ratio_enabled_only_for_ratio_style(window: SettingsWindow) -> None:
-    window._style_combo.setCurrentIndex(window._style_combo.findData("aspect"))
+    rules = window._rules
+    rules.style_cards["aspect"].click()
+    assert rules.height_style() == "aspect"
     assert not window._ratio_spin.isEnabled()
-    window._style_combo.setCurrentIndex(window._style_combo.findData("ratio"))
+    rules.style_cards["ratio"].click()
+    assert rules.height_style() == "ratio"
+    assert rules.style_cards["ratio"].isChecked()
+    assert not rules.style_cards["aspect"].isChecked()  # 单选
     assert window._ratio_spin.isEnabled()
     assert window._ratio_spin.singleStep() == pytest.approx(0.05)
+
+
+def test_site_rules_table_filter(window: SettingsWindow) -> None:
+    from wm.sites import ALL_RULES
+
+    rules = window._rules
+    table = rules.rules_table
+    assert table.rowCount() == len(ALL_RULES)
+    rules.rule_search.setText("bili")
+    assert [table.item(r, 0).text() for r in range(table.rowCount())] == [
+        "bilibili-video",
+        "bilibili",
+    ]
+    rules.rule_search.setText("")
+    rules.kind_combo.setCurrentIndex(rules.kind_combo.findData("video"))
+    assert table.rowCount() == 2
+    assert table.item(0, 4).text() == "随宽度插值"
+    assert table.item(0, 3).data(Qt.ItemDataRole.UserRole) == (1400, 1600, 2270)
+    rules.rule_search.setText("github")
+    assert table.isHidden()
+    assert not rules.rules_empty.isHidden()
+
+
+def test_filter_rules_pure() -> None:
+    from wm.sites import ALL_RULES
+
+    assert len(filter_rules(ALL_RULES, "")) == len(ALL_RULES)
+    assert [r.site_id for r in filter_rules(ALL_RULES, "", "code")] == ["github"]
+    assert [r.site_id for r in filter_rules(ALL_RULES, "信息流")] == ["x", "weibo"]
+    assert filter_rules(ALL_RULES, "zzz") == []
 
 
 def test_restore_defaults_does_not_apply(window: SettingsWindow, backend: FakeBackend) -> None:
@@ -324,6 +584,50 @@ def test_restore_defaults_does_not_apply(window: SettingsWindow, backend: FakeBa
     window._defaults_btn.click()
     assert window.collect_settings() == Settings()
     assert backend.applied == []
+    assert window._status_bar.text() == MSG_DEFAULTS_LOADED
+
+
+# ---------------------------------------------------------------- 脏标记
+
+
+def test_dirty_badge_lifecycle(window: SettingsWindow) -> None:
+    badge = window._dirty_badge
+    assert badge.isHidden() and not window.has_unapplied_changes  # 载入设置不算改动
+    window._timeout_spin.setValue(20)
+    assert not badge.isHidden() and window.has_unapplied_changes
+    window._apply_btn.click()
+    assert badge.isHidden()
+
+    window._hotkey_edits["fit"].setKeySequence(pf.combo_to_sequence("Ctrl+Shift+G"))
+    assert not badge.isHidden()
+    window._defaults_btn.click()
+    assert badge.isHidden()
+
+    for touch in (
+        lambda: window._rules.style_cards["full"].click(),
+        lambda: window._overlay_check.setChecked(not window._overlay_check.isChecked()),
+        lambda: window._ratio_spin.setValue(2.0),
+    ):
+        window._set_dirty(False)
+        touch()
+        assert window.has_unapplied_changes
+
+
+def test_restore_defaults_marks_dirty_when_saved_differs(window: SettingsWindow) -> None:
+    window._backend.settings = Settings(toast_timeout_s=30)
+    window._defaults_btn.click()
+    assert window.has_unapplied_changes
+
+
+def test_autostart_is_not_dirty(window: SettingsWindow) -> None:
+    window._autostart_check.setChecked(True)  # 即时生效，不算“未应用”
+    assert not window.has_unapplied_changes
+
+
+def test_dirty_kept_when_apply_blocked(window: SettingsWindow) -> None:
+    window._hotkey_edits["undo"].setKeySequence(pf.combo_to_sequence("Ctrl+Alt+F"))
+    window._apply_btn.click()
+    assert window.has_unapplied_changes
 
 
 def test_reset_single_hotkey(window: SettingsWindow) -> None:
@@ -356,3 +660,135 @@ def test_shift_only_hotkey_is_rejected(window: SettingsWindow) -> None:
 
     window._hotkey_edits["fit"].setKeySequence(QKeySequence("Shift+F"))
     assert window.validate_hotkeys() is False
+
+
+# ---------------------------------------------------------------- 响应式
+
+
+@pytest.mark.parametrize(
+    ("width", "tier"),
+    [
+        (2560, "wide"),
+        (BREAK_WIDE, "wide"),
+        (BREAK_WIDE - 1, "medium"),
+        (BREAK_MEDIUM, "medium"),
+        (BREAK_MEDIUM - 1, "narrow"),
+        (640, "narrow"),
+        (0, "narrow"),
+    ],
+)
+def test_layout_tier(width: int, tier: str) -> None:
+    assert layout_tier(width) == tier
+
+
+def test_tier_helpers() -> None:
+    assert [grid_columns(t) for t in ("wide", "medium", "narrow")] == [3, 2, 1]
+    assert grid_columns("narrow", narrow=2) == 2
+    assert [nav_compact(t) for t in ("wide", "medium", "narrow")] == [False, True, True]
+    assert master_detail_side_by_side("wide")
+    assert not master_detail_side_by_side("medium")
+
+
+def _kpi_columns(win: SettingsWindow) -> int:
+    grid = win._overview._kpi_grid
+    cols = {grid.getItemPosition(grid.indexOf(card))[1] for card in win._overview._kpis}
+    return len(cols)
+
+
+def test_resize_switches_layout(window: SettingsWindow) -> None:
+    from PySide6.QtWidgets import QBoxLayout
+
+    from wm.ui.tokens import SIZE
+
+    page = window._profiles_page
+    assert window.layout_tier == "wide"
+    assert window._nav.width() == SIZE["nav_width"] and not window._nav.compact
+    assert _kpi_columns(window) == 3
+    assert page._split.direction() == QBoxLayout.Direction.LeftToRight
+
+    _resize(window, 900)
+    assert window.layout_tier == "medium"
+    assert window._nav.compact and window._nav.width() == SIZE["nav_width_compact"]
+    nav_btn = window._nav.button("profiles")
+    assert nav_btn.compact and nav_btn.toolTip() == "配置库"
+    assert _kpi_columns(window) == 2
+    assert page._split.direction() == QBoxLayout.Direction.TopToBottom
+
+    _resize(window, 700)
+    assert window.layout_tier == "narrow"
+    assert _kpi_columns(window) == 1
+    assert window._records_table.isColumnHidden(5)  # 窄窗口隐藏“步数”
+    assert window._general.hotkey_cards["fit"].change_btn.isHidden()
+    assert not window._general.hotkey_cards["fit"].change_icon_btn.isHidden()
+    assert window._rules.rules_table.isColumnHidden(3)  # 宽度条
+
+    _resize(window, 1200)
+    assert window.layout_tier == "wide"
+    assert not window._nav.compact and nav_btn.toolTip() == ""
+    assert _kpi_columns(window) == 3
+    assert not window._records_table.isColumnHidden(5)
+
+
+def test_no_horizontal_overflow_at_min_width(window: SettingsWindow) -> None:
+    """最小宽度下每一页的内容都不比可视宽度更宽（没有被裁掉的控件）。"""
+    window.resize(640, 480)
+    window.show()
+    QApplication.processEvents()
+    for key, page in window._pages.items():
+        window.navigate(key, animate=False)
+        QApplication.processEvents()
+        inner = page.widget()
+        assert inner.minimumSizeHint().width() <= page.viewport().width(), key
+    window.hide()
+
+
+# ---------------------------------------------------------------- 确认对话框
+
+
+def test_confirm_dialog_buttons(qapp: QApplication) -> None:
+    danger = ConfirmDialog("删除？", "说明文字", "删除", danger=True)
+    assert danger.title_label.text() == "删除？"
+    assert danger.title_label.property("role") == "subtitle"
+    assert danger.confirm_button.property("variant") == "danger"
+    assert danger.cancel_button.isDefault() and not danger.confirm_button.isDefault()
+    normal = ConfirmDialog("覆盖？", "", "覆盖", danger=False)
+    assert normal.confirm_button.property("variant") == "primary"
+    assert normal.confirm_button.isDefault()
+    assert normal.message_label.isHidden()
+
+    danger.confirm_button.click()
+    assert danger.result() == QDialog.DialogCode.Accepted
+    normal.cancel_button.click()
+    assert normal.result() == QDialog.DialogCode.Rejected
+
+
+@pytest.mark.parametrize("accept", [True, False])
+def test_confirm_dialog_ask(
+    qapp: QApplication, monkeypatch: pytest.MonkeyPatch, accept: bool
+) -> None:
+    code = QDialog.DialogCode.Accepted if accept else QDialog.DialogCode.Rejected
+    monkeypatch.setattr(ConfirmDialog, "exec", lambda self: code)
+    assert ConfirmDialog.ask(None, "标题", "正文", "确定", danger=False) is accept
+
+
+# ---------------------------------------------------------------- 图库
+
+
+def test_gallery_screens_build(qapp: QApplication) -> None:
+    screens = gallery_screens()
+    assert set(screens) == {
+        "settings-overview",
+        "settings-profiles",
+        "settings-rules",
+        "settings-general",
+        "settings-empty",
+        "settings-narrow",
+    }
+    narrow = screens["settings-narrow"]()
+    assert isinstance(narrow, SettingsWindow)
+    assert narrow.width() == 720 and narrow.layout_tier == "narrow"
+    profiles = screens["settings-profiles"]()
+    assert isinstance(profiles, SettingsWindow)
+    assert profiles.current_page_key() == "profiles"
+    assert profiles._profile_table.rowCount() == 8
+    assert profiles._selected_profile() is not None

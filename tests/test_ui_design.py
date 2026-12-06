@@ -1,0 +1,543 @@
+"""设计系统测试：令牌 / 主题 / 样式表 / 图标 / 动效 / 组件冒烟 / 文档一致性。
+
+大部分是纯逻辑（不需要显示器）；组件冒烟测试用 offscreen 平台，Linux 也能跑。
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import os
+import re
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtWidgets import QApplication, QLabel, QWidget  # noqa: E402
+
+from wm.ui import app_icon, icons, motion, qss, tokens  # noqa: E402
+from wm.ui.theme import (  # noqa: E402
+    Theme,
+    _parse,
+    contrast_ratio,
+    css,
+    derive_accent,
+    flatten,
+    mix,
+    with_alpha,
+)
+from wm.ui.theme_manager import current_theme, ensure_installed, theme_manager  # noqa: E402
+from wm.ui.tokens import DARK, LIGHT, PALETTES, Palette  # noqa: E402
+
+DOC = Path(__file__).resolve().parent.parent / "docs" / "design-system.md"
+
+ACCENTS = ["#0078D4", "#FFB900", "#10137C", "#E3008C", "#107C10", "#FF8C00", "#000000", "#FFFFFF"]
+
+
+@pytest.fixture(scope="module")
+def qapp() -> Iterator[QApplication]:
+    existing = QApplication.instance()
+    app = existing if isinstance(existing, QApplication) else QApplication([])
+    ensure_installed(app)
+    yield app
+
+
+@pytest.fixture
+def restore_theme(qapp: QApplication) -> Iterator[None]:
+    """测试里可以随意切换主题，结束后还原为“跟随系统”。"""
+    yield
+    theme_manager().set_override()
+
+
+# --------------------------------------------------------------------------- 令牌
+
+
+def _color_fields(p: Palette) -> dict[str, str]:
+    return {f.name: getattr(p, f.name) for f in dataclasses.fields(p) if f.name != "name"}
+
+
+@pytest.mark.parametrize("palette", [LIGHT, DARK], ids=["light", "dark"])
+def test_palette_fields_nonempty_and_parseable(palette: Palette) -> None:
+    fields = _color_fields(palette)
+    assert len(fields) >= 30
+    for name, value in fields.items():
+        assert value, name
+        r, g, b, a = _parse(value)
+        assert all(0 <= v <= 255 for v in (r, g, b, a)), name
+
+
+def test_palettes_have_same_fields_and_registry() -> None:
+    assert _color_fields(LIGHT).keys() == _color_fields(DARK).keys()
+    assert PALETTES == {"light": LIGHT, "dark": DARK}
+    assert LIGHT.name == "light" and DARK.name == "dark"
+
+
+def test_scale_tokens_are_sane() -> None:
+    # 间距按 4 px 栅格（xxs=2 是唯一例外）
+    for key, value in tokens.SPACE.items():
+        assert value % 4 == 0 or key == "xxs", key
+    # 字阶：行高不小于字号，且单调不减
+    sizes = [
+        tokens.TYPE[k].size
+        for k in ("caption", "body", "body_large", "subtitle", "title", "display")
+    ]
+    assert sizes == sorted(sizes)
+    for style in tokens.TYPE.values():
+        assert style.line >= style.size
+    # 动效时长递增，且不超过 400 ms
+    durations = [tokens.MOTION[k] for k in ("faster", "fast", "normal", "slow")]
+    assert durations == sorted(durations)
+    assert max(durations) <= 400
+    # 缓动曲线的控制点横坐标必须在 0–1 之间
+    for x1, _y1, x2, _y2 in tokens.EASING.values():
+        assert 0 <= x1 <= 1 and 0 <= x2 <= 1
+
+
+# --------------------------------------------------------------------------- 对比度
+
+
+@pytest.mark.parametrize("palette", [LIGHT, DARK], ids=["light", "dark"])
+def test_text_contrast_on_window(palette: Palette) -> None:
+    bg = flatten(palette.window, palette.window)
+    assert contrast_ratio(flatten(palette.text, bg), bg) >= 4.5
+    assert contrast_ratio(flatten(palette.text_secondary, bg), bg) >= 4.5
+    assert contrast_ratio(flatten(palette.text_tertiary, bg), bg) >= 3.0
+
+
+@pytest.mark.parametrize("palette", [LIGHT, DARK], ids=["light", "dark"])
+def test_semantic_colors_on_their_background(palette: Palette) -> None:
+    for fg, bg in (
+        (palette.success, palette.success_bg),
+        (palette.caution, palette.caution_bg),
+        (palette.critical, palette.critical_bg),
+    ):
+        assert contrast_ratio(flatten(fg, bg), flatten(bg, palette.window)) >= 4.5, (fg, bg)
+
+
+@pytest.mark.parametrize("dark", [False, True], ids=["light", "dark"])
+@pytest.mark.parametrize("accent", ACCENTS)
+def test_derive_accent_contrast(accent: str, dark: bool) -> None:
+    window = PALETTES["dark" if dark else "light"].window
+    a = derive_accent(accent, dark, window)
+    assert a.base == accent
+    assert contrast_ratio(a.on_fill, a.fill) >= 4.5, (accent, dark, a)
+    assert contrast_ratio(a.text, flatten(window, window)) >= 4.5, (accent, dark, a)
+    # 悬停 / 按下是在底色上混入白 / 黑，必须和 fill 不同
+    assert a.fill_hover != a.fill and a.fill_pressed != a.fill
+    assert _parse(a.selection)[3] < 255  # 选区色是半透明的
+
+
+def test_theme_build_and_name() -> None:
+    light, dark = Theme.build(False), Theme.build(True, "#E3008C")
+    assert light.name == "light" and dark.name == "dark"
+    assert light.p is LIGHT and dark.p is DARK
+    assert dark.accent.base == "#E3008C"
+
+
+# --------------------------------------------------------------------------- 颜色工具
+
+
+def test_css_converts_argb_to_rgba() -> None:
+    assert css("#80FF0000") == "rgba(255, 0, 0, 128)"
+    assert css("#FF102030") == "rgba(16, 32, 48, 255)"
+    assert css("#0078D4") == "rgba(0, 120, 212, 255)"
+    assert css("#00FFFFFF") == "rgba(255, 255, 255, 0)"
+    with pytest.raises(ValueError):
+        css("#12345")
+
+
+def test_mix_with_alpha_flatten() -> None:
+    assert mix("#000000", "#FFFFFF", 0.0) == "#000000"
+    assert mix("#000000", "#FFFFFF", 1.0) == "#FFFFFF"
+    assert mix("#000000", "#FFFFFF", 0.5) in {"#7F7F7F", "#808080"}
+    assert with_alpha("#FF336699", 0x80) == "#80336699"
+    assert with_alpha("#336699", 255) == "#336699"
+    assert flatten("#FFFF0000", "#FF0000FF") == "#FF0000"  # 不透明前景直接覆盖
+    assert flatten("#00FF0000", "#FF0000FF") == "#0000FF"  # 全透明前景留下背景
+    half = _parse(flatten("#80FFFFFF", "#000000"))
+    assert 126 <= half[0] <= 130 and half[3] == 255
+    assert contrast_ratio("#000000", "#FFFFFF") == pytest.approx(21.0)
+    assert contrast_ratio("#777777", "#777777") == pytest.approx(1.0)
+
+
+# --------------------------------------------------------------------------- 样式表
+
+
+@pytest.mark.parametrize("dark", [False, True], ids=["light", "dark"])
+def test_stylesheet_has_no_unconverted_argb(dark: bool, qapp: QApplication) -> None:
+    sheet = qss.build_stylesheet(Theme.build(dark))
+    assert len(sheet) > 4000
+    assert not re.search(r"#[0-9A-Fa-f]{8}", sheet)
+    for selector in (
+        "QPushButton",
+        "QLineEdit",
+        "QMenu",
+        "QFrame#SettingCard",
+        'QLabel[role="title"]',
+    ):
+        assert selector in sheet
+
+
+def test_stylesheet_uses_token_values() -> None:
+    sheet = qss.build_stylesheet(Theme.build(False))
+    assert f"border-radius: {tokens.RADIUS['card']}px" in sheet
+    assert css(LIGHT.card_stroke) in sheet
+
+
+# --------------------------------------------------------------------------- 图标
+
+
+def test_every_icon_renders(qapp: QApplication) -> None:
+    names = icons.icon_names()
+    assert len(names) >= 30
+    for name in names:
+        pm = icons.pixmap(name, "#202020", 24)
+        assert not pm.isNull(), name
+        image = pm.toImage()
+        alphas = [
+            image.pixelColor(x, y).alpha()
+            for x in range(image.width())
+            for y in range(image.height())
+        ]
+        assert max(alphas) > 0, f"{name} 渲染结果全透明"
+
+
+def test_icon_url_writes_file_and_is_cached(qapp: QApplication) -> None:
+    for name in icons.icon_names():
+        path = Path(icons.icon_url(name, "#112233"))
+        assert path.exists() and path.read_text(encoding="utf-8").startswith("<svg"), name
+    assert icons.icon_url("check", "#112233") == icons.icon_url("check", "#112233")
+    # 半透明色写进 stroke-opacity
+    assert "stroke-opacity" in Path(icons.icon_url("check", "#80112233")).read_text(
+        encoding="utf-8"
+    )
+    assert not icons.icon("check", "#112233", 16).isNull()
+
+
+def test_icon_svg_markup_follows_spec() -> None:
+    markup = icons.svg_markup("check", "#000000")
+    assert 'viewBox="0 0 24 24"' in markup and 'stroke-width="1.5"' in markup
+
+
+# --------------------------------------------------------------------------- 应用图标 / 动效
+
+
+@pytest.mark.parametrize("paused", [False, True])
+def test_app_icon_sizes(paused: bool, qapp: QApplication) -> None:
+    for size in (16, 20, 24, 32, 48, 64, 128, 256):
+        image = app_icon.render_app_icon(size, paused=paused).toImage()
+        assert image.width() == size
+        assert any(image.pixelColor(x, y).alpha() > 0 for x in range(size) for y in range(size)), (
+            size
+        )
+    assert not app_icon.app_icon(paused=paused).isNull()
+
+
+def test_paused_app_icon_is_gray(qapp: QApplication) -> None:
+    image = app_icon.render_app_icon(32, paused=True).toImage()
+    for y in range(32):
+        for x in range(32):
+            c = image.pixelColor(x, y)
+            if c.alpha() > 0:
+                assert c.red() == c.green() == c.blue()
+
+
+def test_motion_easing_and_duration(qapp: QApplication) -> None:
+    for kind in tokens.EASING:
+        curve = motion.easing(kind)
+        assert curve.valueForProgress(0.0) == pytest.approx(0.0, abs=1e-3)
+        assert curve.valueForProgress(1.0) == pytest.approx(1.0, abs=1e-3)
+        assert 0.0 <= curve.valueForProgress(0.5) <= 1.0
+    for name, ms in tokens.MOTION.items():
+        assert motion.duration(name) in (0, ms)  # 系统关闭动画时为 0
+    assert motion.animations_enabled() is True  # 非 Windows 默认允许
+    host = QWidget()
+    anim = motion.make_animation(host, 0, 1, speed="fast")
+    assert anim.duration() == tokens.MOTION["fast"]
+
+
+# --------------------------------------------------------------------------- 组件冒烟
+
+
+def test_widgets_smoke(qapp: QApplication, restore_theme: None) -> None:
+    from wm.ui.widgets import (
+        Badge,
+        Button,
+        Card,
+        EmptyState,
+        FluentWindow,
+        FlyoutSurface,
+        IconButton,
+        InfoBar,
+        KeyCaps,
+        NavRail,
+        Page,
+        ProgressRing,
+        SegmentedControl,
+        SettingCard,
+        ToggleSwitch,
+        repolish,
+        set_props,
+        text_label,
+    )
+
+    win = FluentWindow(backdrop=False)
+    assert win.backdrop_active is False
+    win.resize(600, 400)
+
+    # 按钮
+    clicks: list[int] = []
+    for variant in ("standard", "primary", "subtle", "danger"):
+        btn = Button("按钮", variant, "check", on_click=lambda: clicks.append(1))
+        btn.click()
+    assert len(clicks) == 4
+    btn.set_variant("primary")
+    assert btn.property("variant") == "primary"
+    assert btn.focusPolicy() == Qt.FocusPolicy.TabFocus
+    assert IconButton("close", "关闭").accessibleName() == "关闭"
+
+    # 开关
+    toggle = ToggleSwitch(False)
+    seen: list[bool] = []
+    toggle.toggled.connect(seen.append)
+    toggle.toggle()
+    assert toggle.isChecked() and seen == [True]
+    toggle.setChecked(False)
+    assert seen == [True, False]
+    toggle.grab()
+
+    # 分段选择器
+    seg = SegmentedControl([("a", "甲"), ("b", "乙"), ("c", "丙")])
+    keys: list[str] = []
+    seg.currentChanged.connect(keys.append)
+    seg.set_current("b")
+    seg.set_current("c", animate=False)
+    assert keys == ["b", "c"] and seg.current_key() == "c"
+    seg.grab()
+    with pytest.raises(ValueError):
+        SegmentedControl([])
+
+    # 导航栏
+    rail = NavRail()
+    rail.add_item("one", "overview", "概览")
+    rail.add_item("two", "settings", "设置")
+    rail.add_stretch()
+    changed: list[str] = []
+    rail.currentChanged.connect(changed.append)
+    assert rail.current_key() == "one"
+    rail.set_current("two")
+    assert rail.current_key() == "two" and changed == ["two"]
+    rail.set_current("two")  # 重复切换不重复发信号
+    assert changed == ["two"]
+    rail.grab()
+
+    # 键帽：三个键 -> 三个 KeyCap
+    caps = KeyCaps("Ctrl+Alt+F")
+    assert [c.text() for c in caps.findChildren(QLabel) if c.objectName() == "KeyCap"] == [
+        "Ctrl",
+        "Alt",
+        "F",
+    ]
+    caps.set_combo("Win+Shift+S")
+    qapp.processEvents()  # 让 deleteLater 的旧键帽真正销毁
+    assert caps.combo == "Win+Shift+S"
+
+    # 设置卡片
+    card = SettingCard("标题", "说明", icon="power")
+    card.add_control(ToggleSwitch())
+    card.add_control(Button("操作"))
+    card.set_description("")
+    assert card.description_label.isHidden()
+    card.set_title("新标题")
+    assert card.title_label.text() == "新标题"
+
+    # 信息条 / 徽章
+    bar = InfoBar("neutral", "标题", "消息", closable=True)
+    bar.add_action(Button("重试"))
+    for tone in ("success", "caution", "critical", "accent", "neutral"):
+        bar.set_tone(tone)
+        assert bar.property("tone") == tone
+    bar.set_text("", "")
+    badge = Badge("运行中", "success")
+    badge.set_tone("critical")
+    assert badge.property("tone") == "critical"
+
+    # 页面
+    page = Page("标题", "副标题")
+    page.section("小节")
+    page.add(card)
+    page.add(bar)
+    page.spacing(8)
+    page.remove_tail_stretch()
+    page.resize(800, 500)
+    page.grab()
+
+    # 空状态 / 进度环 / 卡片
+    empty = EmptyState("library", "没有数据", "说明")
+    empty.add_action(Button("新建", "primary"))
+    empty.set_text("别的标题")
+    assert empty.title_label.text() == "别的标题"
+    ring = ProgressRing(16)
+    ring.set_value(0.5)
+    ring.set_value(None)
+    ring.set_value(None)
+    ring.grab()
+    ring.set_value(2.0)  # 越界被夹到 1
+    plain = Card()
+    plain.body.addWidget(text_label("内容", "secondary"))
+
+    # 浮出层
+    fly = FlyoutSurface(Qt.WindowType.ToolTip)
+    fly.resize(200, 100)
+    fly.grab()
+    assert fly.surface_rect().width() < fly.width()
+
+    # 属性 / 重新套样式
+    label = text_label("x")
+    set_props(label, role="title")
+    repolish(label)
+
+    # 主题切换不崩，且组件拿到新主题
+    for dark in (True, False, True):
+        theme_manager().set_override(dark=dark, accent="#E3008C")
+        assert current_theme().dark is dark
+        for w in (toggle, seg, rail, card, bar, empty, ring, fly, win):
+            w.grab()
+
+
+def test_confirm_dialog_smoke(qapp: QApplication, restore_theme: None) -> None:
+    from wm.ui.widgets import ConfirmDialog
+
+    dlg = ConfirmDialog("删除这条配置？", "将删除记住的尺寸。", "删除", danger=True)
+    dlg.show()
+    assert dlg.confirm_button.property("variant") == "danger"
+    assert dlg.cancel_button.isDefault()  # 危险操作默认落在“取消”
+    dlg.grab()
+    dlg.confirm_button.click()
+    assert dlg.result() == dlg.DialogCode.Accepted
+    safe = ConfirmDialog("保存？", "", "保存", danger=False)
+    assert safe.confirm_button.isDefault() and safe.message_label.isHidden()
+    theme_manager().set_override(dark=True)
+    dlg.grab()
+    cancelled = ConfirmDialog("x")
+    cancelled.cancel_button.click()
+    assert cancelled.result() == cancelled.DialogCode.Rejected
+
+
+def test_progress_ring_spins_only_when_visible(qapp: QApplication) -> None:
+    from PySide6.QtCore import QVariantAnimation
+
+    from wm.ui.widgets import ProgressRing
+
+    host = QWidget()
+    ring = ProgressRing(16, host)
+    running = QVariantAnimation.State.Running
+    ring.set_value(None)
+    assert ring._spin.state() != running  # 还没显示：不转
+    assert ring._spin.duration() % tokens.MOTION["slow"] != 1  # 时长来自动效令牌
+    assert ring._spin.duration() == tokens.MOTION["slow"] * 11 // 4
+    host.show()
+    assert ring._spin.state() == running
+    host.hide()
+    assert ring._spin.state() != running
+    host.show()
+    ring.set_value(0.5)
+    assert ring._spin.state() != running
+    host.close()
+
+
+def test_progress_ring_respects_animation_switch(
+    qapp: QApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from PySide6.QtCore import QVariantAnimation
+
+    from wm.ui.widgets import ProgressRing
+
+    monkeypatch.setattr(motion, "animations_enabled", lambda: False)
+    host = QWidget()
+    ring = ProgressRing(16, host)
+    host.show()
+    ring.set_value(None)
+    assert ring._spin.state() != QVariantAnimation.State.Running
+    host.close()
+
+
+def test_flyout_hides_immediately_without_animations(
+    qapp: QApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from wm.ui.widgets import FlyoutSurface
+
+    monkeypatch.setattr(motion, "animations_enabled", lambda: False)
+    fly = FlyoutSurface(Qt.WindowType.ToolTip)
+    fly.show_animated()
+    fly.hide_animated()
+    assert not fly.isVisible()
+
+
+def test_neutral_badge_and_table_header_style(qapp: QApplication) -> None:
+    for dark in (False, True):
+        sheet = qss.build_stylesheet(Theme.build(dark))
+        assert 'QLabel#Badge[tone="neutral"]' in sheet  # 中性徽章在卡片上也要看得见
+        assert f"8px 12px 8px {12 + qss._ITEM_TEXT_MARGIN}px" in sheet  # 表头与单元格文字左对齐
+
+
+def test_style_menu_does_not_leak_connections(qapp: QApplication) -> None:
+    import gc
+
+    from PySide6.QtWidgets import QMenu
+
+    from wm.ui.tray_menu import style_menu
+
+    signal = "2changed(PyObject)"
+    before = theme_manager().receivers(signal)
+    menu = QMenu()
+    style_menu(menu)
+    assert theme_manager().receivers(signal) == before + 1
+    del menu
+    gc.collect()
+    assert theme_manager().receivers(signal) == before
+
+
+def test_theme_manager_override_roundtrip(qapp: QApplication, restore_theme: None) -> None:
+    mgr = theme_manager()
+    seen: list[Theme] = []
+    mgr.changed.connect(seen.append)
+    mgr.set_override(dark=True, accent="#FFB900")
+    assert mgr.theme.dark and mgr.theme.accent.base == "#FFB900"
+    assert seen and seen[-1] is mgr.theme
+    assert qapp.styleSheet() == qss.build_stylesheet(mgr.theme)
+    mgr.set_override()  # 还原为跟随系统
+    mgr.changed.disconnect(seen.append)
+
+
+# --------------------------------------------------------------------------- 文档一致性
+
+
+def test_design_doc_mentions_every_token_key() -> None:
+    assert DOC.exists(), "缺少 docs/design-system.md"
+    text = DOC.read_text(encoding="utf-8")
+    for table_name, table in (
+        ("TYPE", tokens.TYPE),
+        ("SPACE", tokens.SPACE),
+        ("RADIUS", tokens.RADIUS),
+        ("MOTION", tokens.MOTION),
+        ("SIZE", tokens.SIZE),
+    ):
+        for key in table:
+            assert f"`{key}`" in text, f"设计文档没有提到 {table_name}[{key!r}]"
+
+
+def test_design_doc_mentions_every_palette_field() -> None:
+    text = DOC.read_text(encoding="utf-8")
+    for name in _color_fields(LIGHT):
+        assert f"`{name}`" in text, f"设计文档没有提到颜色令牌 {name}"
+
+
+def test_design_doc_mentions_every_icon() -> None:
+    """图标总表要和 icons._PATHS 同步：新增图标必须同时更新文档。"""
+    text = DOC.read_text(encoding="utf-8")
+    for name in icons.icon_names():
+        assert f"`{name}`" in text, f"设计文档没有列出图标 {name}"

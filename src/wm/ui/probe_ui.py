@@ -6,12 +6,19 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QObject, Signal
+from collections.abc import Callable
+
+from PySide6.QtCore import QObject, QRect, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QPainter, QPaintEvent, QPen
+from PySide6.QtWidgets import QWidget
 
 from wm.types import Rect
 from wm.ui.overlay import ProbeOverlay
 from wm.ui.texts import format_fine_tune_text, format_progress_text
-from wm.ui.toast import DEFAULT_TIMEOUT_MS, ResultToast
+from wm.ui.theme import Theme
+from wm.ui.toast import DEFAULT_TIMEOUT_MS, ResultToast, preview_toast
+from wm.ui.tokens import RADIUS, SIZE, SPACE, TYPE
+from wm.ui.widgets import ThemeAware
 
 
 class ProbeUi(QObject):
@@ -102,3 +109,115 @@ class ProbeUi(QObject):
         """退出程序前关闭全部界面。"""
         self.close_result()
         self.hide_progress()
+
+
+# ---------------------------------------------------------------------------
+# 图库（scripts/ui_gallery.py）：离线渲染，不建真实浮层窗口、不依赖 Windows
+# ---------------------------------------------------------------------------
+
+
+class _PreviewCanvas(QWidget, ThemeAware):
+    """图库画布：画 ``window`` 底色；可选画一个模拟的“被测窗口”并叠上浮层效果。"""
+
+    def __init__(
+        self,
+        size: QSize,
+        *,
+        target: QRect | None = None,
+        caption: str | None = None,
+        fine_tune: bool = False,
+    ) -> None:
+        super().__init__()
+        self.setFixedSize(size)
+        self._target = target
+        self._caption = caption
+        self._fine_tune = fine_tune
+        self._theme: Theme | None = None
+        self._watch_theme()
+
+    def on_theme_changed(self, theme: Theme) -> None:
+        self._theme = theme
+        self.update()
+
+    def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802 - Qt 命名
+        del event
+        t = self._theme
+        if t is None:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.fillRect(self.rect(), QColor(t.p.window))
+        if self._target is not None:
+            self._paint_mock_window(painter, QRectF(self._target), t)
+            if self._caption is not None or self._fine_tune:
+                ProbeOverlay.render_preview(
+                    painter,
+                    self._target,
+                    self._caption,
+                    self.rect(),
+                    size_text=("1280", "860") if self._fine_tune else None,
+                    theme=t,
+                )
+        painter.end()
+
+    @staticmethod
+    def _paint_mock_window(painter: QPainter, rect: QRectF, t: Theme) -> None:
+        """模拟被测窗口：卡片底 + 标题栏 + 几行骨架条（只用主题色）。"""
+        p = t.p
+        r = float(RADIUS["window"])
+        painter.save()
+        painter.setPen(QPen(QColor(p.card_stroke), SIZE["stroke"]))
+        painter.setBrush(QColor(p.control_active))
+        painter.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), r, r)
+        bar_h = SIZE["control_h"]
+        painter.setPen(QColor(p.text_secondary))
+        font = painter.font()
+        font.setPixelSize(TYPE["caption"].size)
+        painter.setFont(font)
+        painter.drawText(
+            QRectF(rect.left() + SPACE["md"], rect.top(), rect.width(), bar_h),
+            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+            "被测窗口",
+        )
+        painter.fillRect(
+            QRectF(rect.left(), rect.top() + bar_h, rect.width(), SIZE["stroke"]), QColor(p.divider)
+        )
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(p.divider))
+        y = rect.top() + bar_h + SPACE["lg"]
+        widths = (0.62, 0.84, 0.48, 0.76, 0.55)
+        for frac in widths:
+            if y + SPACE["md"] > rect.bottom() - SPACE["lg"]:
+                break
+            line = QRectF(
+                rect.left() + SPACE["lg"], y, (rect.width() - SPACE["xxl"]) * frac, SPACE["sm"]
+            )
+            painter.drawRoundedRect(line, SPACE["xs"], SPACE["xs"])
+            y += SPACE["lg"] + SPACE["xs"]
+        painter.restore()
+
+
+def _toast_screen(mode: str) -> QWidget:
+    toast = preview_toast(mode)
+    pad = SPACE["sm"]
+    canvas = _PreviewCanvas(QSize(toast.width() + pad * 2, toast.height() + pad * 2))
+    toast.setParent(canvas, Qt.WindowType.Widget)
+    toast.move(pad, pad)
+    toast.show()
+    return canvas
+
+
+def _overlay_screen(fine_tune: bool) -> QWidget:
+    target = QRect(160, 136, 480, 320)
+    caption = None if fine_tune else "正在测量 · 第 3 步 · 1280×860 · Esc 取消"
+    return _PreviewCanvas(QSize(800, 540), target=target, caption=caption, fine_tune=fine_tune)
+
+
+def gallery_screens() -> dict[str, Callable[[], QWidget]]:
+    """图库渲染器：结果卡片 / 微调卡片 / 探测浮层 / 微调浮层（全部假数据）。"""
+    return {
+        "toast-result": lambda: _toast_screen("result"),
+        "toast-finetune": lambda: _toast_screen("fine_tune"),
+        "overlay-probing": lambda: _overlay_screen(False),
+        "overlay-finetune": lambda: _overlay_screen(True),
+    }
