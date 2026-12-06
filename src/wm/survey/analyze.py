@@ -251,9 +251,7 @@ def build_report(
         if c is not None:
             closest_total += 1
             closest_first += c == 0
-        lines.append(
-            f"| {r.scenario} | {r.participant_id[:6]} | {' | '.join(cells[:3])} | {near} |"
-        )
+        lines.append(f"| {r.scenario} | {r.participant_id} | {' | '.join(cells[:3])} | {near} |")
     if closest_total:
         lines.append("")
         lines.append(f"用户排布最接近候选 #1 的比例：{_pct(closest_first / closest_total)}")
@@ -267,7 +265,7 @@ def build_report(
             continue
         m = user_metrics(spec, r.user_rects)
         lines.append(
-            f"| {r.scenario} | {r.participant_id[:6]} | {_pct(m['utilisation'])} | "
+            f"| {r.scenario} | {r.participant_id} | {_pct(m['utilisation'])} | "
             f"{_pct(m['primary_share'])} | {_pct(m['alignment'])} | "
             f"{m['stability_px']:.0f} | {r.seconds:.0f} | {r.drags} |"
         )

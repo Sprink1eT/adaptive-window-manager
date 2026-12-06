@@ -9,9 +9,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QPointF, QRectF, QSizeF, Qt, Signal
 from PySide6.QtGui import (
     QColor,
     QCursor,
@@ -32,10 +33,11 @@ from wm.survey.logic import (
     validate_window,
 )
 from wm.types import Rect, WindowRole
-from wm.ui.theme import DEFAULT_ACCENT, is_dark_mode, read_accent_color
+from wm.ui.theme import DEFAULT_ACCENT, Theme, is_dark_mode, read_accent_color
+from wm.ui.tokens import RADIUS, SPACE
 
 _HANDLE_PX = 7  # 边缘缩放热区（逻辑像素）
-_RADIUS = 8.0
+_RADIUS = float(RADIUS["card"])
 
 # 角色配色：(亮色填充, 亮色边框, 暗色填充, 暗色边框)
 _ROLE_COLORS: dict[WindowRole, tuple[str, str, str, str]] = {
@@ -45,7 +47,55 @@ _ROLE_COLORS: dict[WindowRole, tuple[str, str, str, str]] = {
     WindowRole.AMBIENT: ("#E5E7EB", "#6B7280", "#374151", "#9CA3AF"),
     WindowRole.EXCLUDED: ("#F3F4F6", "#9CA3AF", "#1F2937", "#6B7280"),
 }
-_BAD = "#DC2626"
+
+
+def _overlap_area(a: QRectF, b: QRectF) -> float:
+    inter = a.intersected(b)
+    if inter.isEmpty():
+        return 0.0
+    return float(inter.width() * inter.height())
+
+
+def place_label_rect(
+    inner: QRectF,
+    size: QSizeF,
+    occupied: Sequence[QRectF],
+    *,
+    gap: float = float(SPACE["xs"]),
+) -> QRectF:
+    """在 ``inner`` 内为标签块寻找尽量不与 ``occupied`` 重叠的位置。"""
+    w = min(size.width(), inner.width())
+    h = min(size.height(), inner.height())
+    candidates: list[tuple[float, float]] = [(inner.left(), inner.top())]
+    for occ in sorted(occupied, key=lambda r: r.bottom()):
+        candidates.append((inner.left(), occ.bottom() + gap))
+    for occ in sorted(occupied, key=lambda r: r.right()):
+        candidates.append((occ.right() + gap, inner.top()))
+    candidates.extend(
+        [
+            (inner.left(), inner.bottom() - h),
+            (inner.right() - w, inner.top()),
+            (inner.right() - w, inner.bottom() - h),
+        ]
+    )
+    best_rect: QRectF | None = None
+    best_area = float("inf")
+    for x, y in candidates:
+        if (
+            x < inner.left() - 0.5
+            or y < inner.top() - 0.5
+            or x + w > inner.right() + 0.5
+            or y + h > inner.bottom() + 0.5
+        ):
+            continue
+        cand = QRectF(x, y, w, h)
+        area = sum(_overlap_area(cand, occ) for occ in occupied)
+        if area == 0.0:
+            return cand
+        if area < best_area:
+            best_area = area
+            best_rect = cand
+    return best_rect if best_rect is not None else QRectF(inner.left(), inner.top(), w, h)
 
 
 @dataclass
@@ -100,8 +150,9 @@ class SurveyCanvas(QWidget):
         self._guides = _Guides()
         self._dark = False
         self._accent = DEFAULT_ACCENT
+        self._theme = Theme.build(self._dark, self._accent)
         self.setMouseTracking(True)
-        self.setMinimumSize(280, 160)
+        self.setMinimumSize(320, 180)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.refresh_theme()
 
@@ -111,6 +162,7 @@ class SurveyCanvas(QWidget):
         """重新读取系统亮 / 暗主题与强调色。"""
         self._dark = is_dark_mode()
         self._accent = read_accent_color()
+        self._theme = Theme.build(self._dark, self._accent)
         self.update()
 
     def set_scene(
@@ -273,9 +325,8 @@ class SurveyCanvas(QWidget):
 
     def _palette(self) -> tuple[QColor, QColor, QColor]:
         """(控件背景, 工作区背景, 文字色)。"""
-        if self._dark:
-            return QColor("#202020"), QColor("#2B2B2B"), QColor("#F3F3F3")
-        return QColor("#F3F3F3"), QColor("#FFFFFF"), QColor("#1A1A1A")
+        p = self._theme.p
+        return QColor(p.window), QColor(p.flyout), QColor(p.text)
 
     def paintEvent(self, event: QPaintEvent) -> None:
         p = QPainter(self)
@@ -284,25 +335,34 @@ class SurveyCanvas(QWidget):
         p.fillRect(self.rect(), bg)
         v = self._view()
         work_rect = self._screen_rect(self._work, v)
-        p.setPen(QPen(QColor(128, 128, 128, 90), 1))
+        p.setPen(QPen(QColor(self._theme.p.card_stroke), 1))
         p.setBrush(work_bg)
         p.drawRoundedRect(work_rect, 6, 6)
 
         # 边距线：工作区内缩 margin 的虚线框
         m = self._margin * v.scale
-        dash = QPen(QColor(128, 128, 128, 110), 1, Qt.PenStyle.DashLine)
+        dash = QPen(QColor(self._theme.p.divider), 1, Qt.PenStyle.DashLine)
         p.setPen(dash)
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawRect(work_rect.adjusted(m, m, -m, -m))
 
         for ob in self._obstacles:
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor(128, 128, 128, 70))
-            p.drawRoundedRect(self._screen_rect(ob, v), 4, 4)
+            p.setBrush(QColor(self._theme.p.control_alt))
+            p.drawRoundedRect(
+                self._screen_rect(ob, v), float(RADIUS["control"]), float(RADIUS["control"])
+            )
 
         issues = self.issues()
         for win in self._windows:
-            self._paint_window(p, win, v, issues.get(win.hwnd, []), text)
+            self._paint_window_box(p, win, v, issues.get(win.hwnd, []))
+
+        # 标签按从上到下 Z 序摆放，优先保住顶层窗口标签，底层重叠窗口自动错开位置
+        occupied: list[QRectF] = []
+        for win in reversed(self._windows):
+            placed = self._paint_window_label(p, win, v, issues.get(win.hwnd, []), text, occupied)
+            if placed is not None:
+                occupied.append(placed)
 
         accent = QColor(self._accent)
         p.setPen(QPen(accent, 1, Qt.PenStyle.DashLine))
@@ -314,13 +374,12 @@ class SurveyCanvas(QWidget):
             p.drawLine(QPointF(work_rect.left(), sy), QPointF(work_rect.right(), sy))
         p.end()
 
-    def _paint_window(
+    def _paint_window_box(
         self,
         p: QPainter,
         win: CanvasWindow,
         v: ViewTransform,
         issues: list[Issue],
-        text: QColor,
     ) -> None:
         light_fill, light_edge, dark_fill, dark_edge = _ROLE_COLORS.get(
             win.role, _ROLE_COLORS[WindowRole.AMBIENT]
@@ -328,7 +387,8 @@ class SurveyCanvas(QWidget):
         fill = QColor(dark_fill if self._dark else light_fill)
         edge = QColor(dark_edge if self._dark else light_edge)
         if issues:
-            fill, edge = QColor(_BAD), QColor(_BAD)
+            bad = QColor(self._theme.p.critical)
+            fill, edge = QColor(bad), QColor(bad)
             fill.setAlpha(70 if not self._dark else 110)
         r = self._screen_rect(win.rect, v)
         p.setBrush(fill)
@@ -338,36 +398,86 @@ class SurveyCanvas(QWidget):
             p.setPen(QPen(edge, 1, Qt.PenStyle.DotLine))
             p.drawRoundedRect(r.adjusted(3, 3, -3, -3), _RADIUS - 2, _RADIUS - 2)
 
-        font = p.font()
-        font.setPointSizeF(max(8.0, self.font().pointSizeF()))
-        font.setBold(True)
-        p.setFont(font)
-        fm = QFontMetrics(font)
-        inner = r.adjusted(8, 6, -8, -6)
-        if inner.width() < 24 or inner.height() < fm.height():
-            return
-        p.setPen(QColor(_BAD) if issues and not self._dark else text)
+    def _paint_window_label(
+        self,
+        p: QPainter,
+        win: CanvasWindow,
+        v: ViewTransform,
+        issues: list[Issue],
+        text: QColor,
+        occupied: Sequence[QRectF],
+    ) -> QRectF | None:
+        r = self._screen_rect(win.rect, v)
+        pad = float(SPACE["xs"])
+        inner = r.adjusted(SPACE["sm"], SPACE["xs"] + 2, -SPACE["sm"], -(SPACE["xs"] + 2))
+
+        title_font = p.font()
+        title_font.setPointSizeF(max(8.0, self.font().pointSizeF()))
+        title_font.setBold(True)
+        title_fm = QFontMetrics(title_font)
+        if inner.width() < 24 or inner.height() < title_fm.height():
+            return None
+
+        body_font = p.font()
+        body_font.setPointSizeF(title_font.pointSizeF())
+        body_font.setBold(False)
+        body_fm = QFontMetrics(body_font)
+
+        max_text_w = max(1.0, inner.width() - 2 * pad)
+        title_text = title_fm.elidedText(win.label, Qt.TextElideMode.ElideRight, int(max_text_w))
+        size_text = f"{win.rect.width}×{win.rect.height}"
+        issue_texts = [
+            body_fm.elidedText(issue.message, Qt.TextElideMode.ElideRight, int(max_text_w))
+            for issue in issues
+        ]
+
+        # 计算标签块所需宽高，确保能包住标题与可见辅助信息
+        block_w = min(
+            inner.width(),
+            max(
+                [title_fm.horizontalAdvance(title_text), body_fm.horizontalAdvance(size_text)]
+                + [body_fm.horizontalAdvance(t) for t in issue_texts]
+            )
+            + 2 * pad,
+        )
+        block_h = title_fm.height() + 2 * pad
+        show_size = inner.height() >= block_h + body_fm.height()
+        if show_size:
+            block_h += body_fm.height()
+        shown_issues: list[str] = []
+        for it in issue_texts:
+            if block_h + body_fm.height() > inner.height():
+                break
+            shown_issues.append(it)
+            block_h += body_fm.height()
+
+        box = place_label_rect(inner, QSizeF(block_w, block_h), occupied)
         p.save()
         p.setClipRect(inner)
-        p.drawText(
-            QPointF(inner.left(), inner.top() + fm.ascent()),
-            fm.elidedText(win.label, Qt.TextElideMode.ElideRight, int(inner.width())),
-        )
-        font.setBold(False)
-        p.setFont(font)
-        fm = QFontMetrics(font)
-        y = inner.top() + 2 * fm.height() + 2
-        if inner.height() >= 3 * fm.height():
-            p.setPen(QColor(text.red(), text.green(), text.blue(), 170))
-            size = f"{win.rect.width}×{win.rect.height}"
-            p.drawText(QPointF(inner.left(), y - fm.height() + fm.ascent()), size)
-        for issue in issues:
-            if y + fm.height() > inner.bottom():
-                break
-            p.setPen(QColor("#FCA5A5") if self._dark else QColor(_BAD))
-            p.drawText(
-                QPointF(inner.left(), y + fm.ascent()),
-                fm.elidedText(issue.message, Qt.TextElideMode.ElideRight, int(inner.width())),
-            )
-            y += fm.height()
+
+        # 绘制半透明背景胶囊，避免重叠窗口下的文字相互干扰
+        capsule_bg = QColor(self._theme.p.flyout)
+        capsule_bg.setAlpha(235)
+        p.setBrush(capsule_bg)
+        p.setPen(QPen(QColor(self._theme.p.flyout_stroke), 1))
+        p.drawRoundedRect(box, float(RADIUS["control"]), float(RADIUS["control"]))
+
+        tx = box.left() + pad
+        ty = box.top() + pad
+        bad_color = QColor(self._theme.p.critical)
+        p.setFont(title_font)
+        p.setPen(bad_color if issues and not self._dark else text)
+        p.drawText(QPointF(tx, ty + title_fm.ascent()), title_text)
+        ty += title_fm.height()
+
+        p.setFont(body_font)
+        if show_size:
+            p.setPen(QColor(self._theme.p.text_secondary))
+            p.drawText(QPointF(tx, ty + body_fm.ascent()), size_text)
+            ty += body_fm.height()
+        for it in shown_issues:
+            p.setPen(bad_color)
+            p.drawText(QPointF(tx, ty + body_fm.ascent()), it)
+            ty += body_fm.height()
         p.restore()
+        return box
