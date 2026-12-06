@@ -784,3 +784,32 @@ def test_arrange_toast_gallery_canvas(qapp: QApplication) -> None:
     qapp.processEvents()
     assert not canvas.grab().isNull()
     canvas.close()
+
+
+def test_show_arrange_preview_confirms_selected_candidate(
+    qapp: QApplication, no_animations: None
+) -> None:
+    """runner 的预览入口：显示全部候选，Tab 切到第 2 个后 Enter，回调的是第 2 个候选。"""
+    from wm.types import ArrangeRequest
+
+    plan, windows = _plan_and_windows()
+    request = ArrangeRequest(work_area=WORK_AREA, windows=windows)
+    confirmed: list[object] = []
+    cancelled: list[bool] = []
+    grabber = _FakeGrabber()
+    view = ap.show_arrange_preview(
+        plan, request, confirmed.append, lambda: cancelled.append(True), hotkeys=grabber
+    )
+    assert view.isVisible()
+    assert view.candidate_count == len(plan.candidates) >= 2
+    view.handle_key(Qt.Key.Key_Tab)
+    view.handle_key(Qt.Key.Key_Return)
+    assert confirmed == [plan.candidates[1]]
+    assert not cancelled and not view.isVisible()
+
+    view2 = ap.show_arrange_preview(
+        plan, request, confirmed.append, lambda: cancelled.append(True), hotkeys=grabber
+    )
+    view2.handle_key(Qt.Key.Key_Escape)
+    assert cancelled == [True]
+    view2.deleteLater()

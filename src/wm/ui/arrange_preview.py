@@ -46,6 +46,7 @@ from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QSizePolicy, QVBoxLayout
 
 from wm.types import (
     ArrangePlan,
+    ArrangeRequest,
     ArrangeWindowInput,
     EnvelopeSource,
     LayoutCandidate,
@@ -1338,3 +1339,41 @@ __all__ = [
     "preview_canvas",
     "preview_window_flags",
 ]
+
+
+# ---------------------------------------------------------------------------
+# 接入点：供 ``wm.arrange.runner`` 的 ``preview_handler`` 使用
+# ---------------------------------------------------------------------------
+
+_ACTIVE_OVERLAY: ArrangePreviewOverlay | None = None
+
+
+def show_arrange_preview(
+    plan: ArrangePlan,
+    request: ArrangeRequest,
+    on_confirm: Callable[[LayoutCandidate], None],
+    on_cancel: Callable[[], None],
+    *,
+    hotkeys: KeyGrabber | None = None,
+) -> ArrangePreviewOverlay:
+    """显示排布预览浮层；用户按 Enter 时用选中的候选回调 ``on_confirm``，Esc 回调 ``on_cancel``。
+
+    同一时间只保留一个浮层：再次调用会先关闭上一个（视为取消，不回调）。
+    ``hotkeys`` 传应用共用的 ``HotkeyManager``，预览期间 Tab/Enter/Esc 才能在不抢焦点时生效。
+    """
+    global _ACTIVE_OVERLAY
+    if _ACTIVE_OVERLAY is not None:
+        _ACTIVE_OVERLAY.hide_preview()
+        _ACTIVE_OVERLAY.deleteLater()
+    overlay = ArrangePreviewOverlay(hotkeys=hotkeys)
+    candidates = plan.candidates
+
+    def _accepted(index: int) -> None:
+        if 0 <= index < len(candidates):
+            on_confirm(candidates[index])
+
+    overlay.accepted.connect(_accepted)
+    overlay.cancelled.connect(on_cancel)
+    _ACTIVE_OVERLAY = overlay
+    overlay.show_plan(plan, request.windows, request.work_area)
+    return overlay

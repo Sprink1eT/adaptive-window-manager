@@ -413,6 +413,7 @@ class AppController:
                 store=store,
                 undo_stack=undo_stack,
                 notify=self._notify,
+                preview_handler=self._show_arrange_preview,
                 dispatch_to_main=self._arrange_dispatcher.post,
                 list_windows_fn=winapi.list_visible_windows,
                 get_foreground_fn=winapi.get_foreground_window,
@@ -424,6 +425,12 @@ class AppController:
             )
         )
         self._tray.set_arrange_enabled(self.settings.arrange_enabled)
+
+    def _show_arrange_preview(self, plan, request, on_confirm, on_cancel) -> None:  # type: ignore[no-untyped-def]
+        """排布预览：用应用共用的热键管理器，预览期间 Tab/Enter/Esc 才能不抢焦点地生效。"""
+        from wm.ui.arrange_preview import show_arrange_preview
+
+        show_arrange_preview(plan, request, on_confirm, on_cancel, hotkeys=self._hotkeys)
 
     @property
     def probe_flow(self) -> ProbeFlow:
