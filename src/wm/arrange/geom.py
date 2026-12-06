@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import math
+from bisect import bisect_left
 from collections.abc import Sequence
 
 from wm.types import Rect
@@ -94,6 +95,23 @@ def clamp(value: float, lo: float, hi: float) -> float:
     return value
 
 
+def _single_obstacle_stats(bounds: Rect, obstacle: tuple[int, int, int, int]) -> tuple[Rect, int]:
+    # 只有一个障碍时，任一空闲矩形都包含在其四侧的某条带中，不必建网格。
+    x1, y1, x2, y2 = obstacle
+    x, y, width, height = bounds.x, bounds.y, bounds.width, bounds.height
+    strips = (
+        (x, y, width, y1 - y),
+        (x, y, x1 - x, height),
+        (x2, y, x + width - x2, height),
+        (x, y2, width, y + height - y2),
+    )
+    # 保持直方图算法的平局顺序：靠上、靠左、较宽。
+    area, neg_y, neg_x, w, h = max((w * h, -sy, -sx, w, h) for sx, sy, w, h in strips)
+    if not area:
+        return Rect(x, y, 0, 0), 0
+    return Rect(-neg_x, -neg_y, w, h), width * height - (x2 - x1) * (y2 - y1)
+
+
 def _free_grid_stats(bounds: Rect, obstacles: Sequence[Rect]) -> tuple[Rect, int]:
     """在 ``bounds`` 内扣除 ``obstacles``，精确计算最大空闲矩形和总空闲面积。
 
@@ -130,22 +148,24 @@ def _free_grid_stats(bounds: Rect, obstacles: Sequence[Rect]) -> tuple[Rect, int
     if not clipped:
         return bounds, bounds.width * bounds.height
 
+    if len(clipped) == 1:
+        return _single_obstacle_stats(bounds, clipped[0])
+
     xs = sorted(xs_set)
     ys = sorted(ys_set)
     n_cols = len(xs) - 1
     n_rows = len(ys) - 1
 
-    # 标记每个离散单元格是否被任意障碍物覆盖
+    # 裁剪后的边界一定在坐标轴上，直接定位网格范围，避免逐个障碍扫描无关单元格。
     blocked = [[False] * n_cols for _ in range(n_rows)]
     for x1, y1, x2, y2 in clipped:
-        for r in range(n_rows):
-            if ys[r] >= y2 or ys[r + 1] <= y1:
-                continue
-            for c in range(n_cols):
-                if xs[c] >= x2 or xs[c + 1] <= x1:
-                    continue
-                blocked[r][c] = True
+        left, right = bisect_left(xs, x1), bisect_left(xs, x2)
+        top, bottom = bisect_left(ys, y1), bisect_left(ys, y2)
+        covered = [True] * (right - left)
+        for row in blocked[top:bottom]:
+            row[left:right] = covered
 
+    col_widths = [right - left for left, right in zip(xs, xs[1:], strict=False)]
     heights = [0] * n_cols
     total_free = 0
     best_area = 0
@@ -158,7 +178,7 @@ def _free_grid_stats(bounds: Rect, obstacles: Sequence[Rect]) -> tuple[Rect, int
                 heights[c] = 0
             else:
                 heights[c] += row_h
-                total_free += (xs[c + 1] - xs[c]) * row_h
+                total_free += col_widths[c] * row_h
 
         # 非均匀列宽上的单调递增栈：末尾追加 0 强制清空栈
         stack: list[int] = []
