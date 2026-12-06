@@ -1,7 +1,7 @@
 {
   "name": "01_golden_tianzi",
   "title": "§9.6 田字黄金用例",
-  "description": "方案 §9.6 经典四窗口编码场景：Antigravity（主角）+ 终端（伴随）+ Edge 文档（参考）+ 微信（背景），2560x1392 工作区下可形成田字布局。",
+  "description": "方案 §9.6 经典四窗口编码场景：Antigravity（主角）+ 终端（伴随）+ Edge 文档（参考）+ 微信（背景），2560x1392 工作区下可形成田字布局。M2 上限说明：Antigravity 的偏好档为 1600 宽“舒适三栏”（高 ≥ 860），但可用区 2544x1376 内终端硬最小为 1216x560，Antigravity 取 1600x860 后右侧剩余宽 936 < 1216、下方剩余高 508 < 560，终端无处可放，因此 1600 档与终端同屏不可达；Antigravity 只能取 1320 宽（权重 1.0/2.37 = 42% 落空），M2 理论最高即 58%，不是 shortfall 计算错误，故不要求 ≥ 85%。",
   "tags": ["golden", "coding", "4-windows"],
   "work_area": {"x": 0, "y": 0, "width": 2560, "height": 1392},
   "dpi": 120,
@@ -146,6 +146,7 @@
     "max_hard_violations": 0,
     "expected_relaxation_level": 0,
     "min_space_utilization": 0.6,
+    "min_preferred_tier_rate": 0.55,
     "min_primary_area_share": 0.3,
     "notes": "田字结构：左列 Antigravity+微信，右列 终端+Edge，零硬违例。"
   }
