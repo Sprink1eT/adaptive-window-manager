@@ -391,7 +391,7 @@ class AppController:
         )
         self._stack_dock: StackDock | None = None  # 叠放切换坞，首次轮换时才创建
         self._stack_dock_group: tuple[int, ...] = ()
-        self._stack_dock_timer = QTimer(self)
+        self._stack_dock_timer = QTimer()  # AppController 不是 QObject，不能传 parent
         self._stack_dock_timer.setInterval(600)
         # 每个动作当前的 (组合键, 是否注册成功)，设置面板“运行状态”页显示用
         self._hotkey_state: dict[str, tuple[str, bool]] = {}
