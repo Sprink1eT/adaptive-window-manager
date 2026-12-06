@@ -172,7 +172,7 @@ gallery_screens.py + scripts/ui_gallery.py   离线截图，肉眼检查一致�
 
 ### 4.7 动效（`tokens.MOTION` / `tokens.EASING`）
 
-只用这四档时长和三条缓动，不要在控件里写毫秒数。通过 `motion.duration(name)` 取时长、`motion.easing(kind)` 取曲线、`motion.make_animation(...)` 建动画——它们会自动尊重系统“动画效果”开关。
+只用令牌表里的时长、缓动和弹簧，不要在控件里写毫秒数。通过 `motion.duration(name)` 取时长、`motion.easing(kind)` 取曲线、`motion.make_animation(...)` 建动画——它们会自动尊重系统“动画效果”开关。
 
 | 令牌 | 时长 (ms) | 用于 |
 | --- | --- | --- |
@@ -180,12 +180,29 @@ gallery_screens.py + scripts/ui_gallery.py   离线截图，肉眼检查一致�
 | `fast` | 167 | 开关滑块、分段选择器底块、导航指示条 |
 | `normal` | 250 | 卡片淡入 / 上浮 |
 | `slow` | 400 | 浮层出现、页面切换 |
+| `stagger` | 24 | 多元素错峰：相邻两个元素的启动间隔（`motion.stagger_delay`） |
+| `stagger_cap` | 120 | 错峰总延迟上限，元素再多最后一个也不晚于它 |
+| `ghost` | 200 | 窗口轨迹幻影：从旧矩形走到新矩形 |
+| `ghost_hold` | 120 | 幻影到位后停留再淡出 |
 
 | 令牌 | 三次贝塞尔 (x1, y1, x2, y2) | 用于 |
 | --- | --- | --- |
 | `decelerate` | (0.0, 0.0, 0.0, 1.0) | 元素进入屏幕（默认） |
 | `accelerate` | (0.9, 0.1, 1.0, 0.2) | 元素离开屏幕 |
-| `standard` | (0.8, 0.0, 0.2, 1.0) | 位置 / 大小变化 |
+| `standard` | (0.8, 0.0, 0.2, 1.0) | 位置 / 大小变化（一次性、不会被打断的） |
+| `emphasized_decel` | (0.05, 0.7, 0.1, 1.0) | Material 3 强调减速：Toast / 胶囊进场 |
+| `emphasized_accel` | (0.3, 0.0, 0.8, 0.15) | Material 3 强调加速：快速退场 |
+| `exit` | (1.0, 0.0, 1.0, 1.0) | Windows 官方 Slow-Out-Fast-In：退场 |
+
+**弹簧（`tokens.SPRING`，`motion.Spring` / `motion.RectSpring`）**：会被打断的位置 / 尺寸变化（浮层跟随窗口、微调、幻影）用弹簧而不是贝塞尔，中途换目标时保留速度，连按快捷键不会急刹再起步。
+
+| 令牌 | (刚度, 阻尼, 质量) | 用于 |
+| --- | --- | --- |
+| `snappy` | (632, 42.7, 1) | 响应 0.25 s，轻微过冲：跟随目标、微调 |
+| `smooth` | (439, 41.9, 1) | 响应 0.30 s，无过冲：矩形插值、幻影 |
+| `gentle` | (247, 31.4, 1) | 响应 0.40 s：整页级切换 |
+
+所有弹簧由全局唯一的 `motion.FrameClock`（16 ms）驱动，无订阅者时自动停表；连续 10 帧平均 > 25 ms、远程桌面会话或系统关动画时，`motion.rich_motion()` 返回 `False`，调用方只保留淡入淡出。动画永远不推迟真实结果。
 
 ## 5. 强调色派生规则（`theme.derive_accent`）
 

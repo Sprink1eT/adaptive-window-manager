@@ -210,13 +210,32 @@ MOTION: Final = {
     "fast": 167,  # 开关滑块、导航指示条
     "normal": 250,  # 卡片淡入 / 滑入
     "slow": 400,  # 浮层出现 / 页面切换
+    "stagger": 24,  # 多元素错峰：相邻两个元素的启动间隔
+    "stagger_cap": 120,  # 错峰总延迟上限（元素再多，最后一个也不会晚于此）
+    "ghost": 200,  # 窗口轨迹幻影：从旧矩形走到新矩形
+    "ghost_hold": 120,  # 幻影到位后停留再淡出
 }
 # 三次贝塞尔：(x1, y1, x2, y2)
 EASING: Final = {
     "decelerate": (0.0, 0.0, 0.0, 1.0),  # Fluent 的 FastInvoke：元素进入屏幕
     "accelerate": (0.9, 0.1, 1.0, 0.2),  # 元素离开屏幕
-    "standard": (0.8, 0.0, 0.2, 1.0),  # 位置 / 大小变化
+    "standard": (0.8, 0.0, 0.2, 1.0),  # 位置 / 大小变化（一次性、不会被打断）
+    "emphasized_decel": (0.05, 0.7, 0.1, 1.0),  # Material 3 强调减速：Toast / 胶囊进场
+    "emphasized_accel": (0.3, 0.0, 0.8, 0.15),  # Material 3 强调加速：快速退场
+    "exit": (1.0, 0.0, 1.0, 1.0),  # Windows 官方 Slow-Out-Fast-In：退场
 }
+
+# 弹簧：(刚度 stiffness, 阻尼 damping, 质量 mass)。
+# 由“响应时间 response”和“阻尼比 ζ”换算：k = (2π/response)², c = 4πζ/response, m = 1。
+SPRING: Final = {
+    "snappy": (632.0, 42.7, 1.0),  # response 0.25 s, ζ 0.85（轻微过冲）：跟随目标、微调
+    "smooth": (439.0, 41.9, 1.0),  # response 0.30 s, ζ 1.0（无过冲）：矩形插值、幻影
+    "gentle": (247.0, 31.4, 1.0),  # response 0.40 s, ζ 1.0：整页级切换
+}
+SPRING_REST: Final = (0.5, 5.0)  # 判定静止：位置误差 < 0.5 px 且速度 < 5 px/s
+# 位移距离（逻辑像素）与缩放起点
+OFFSET: Final = {"enter": 8, "toast": 12, "exit": 4}
+SCALE_ENTER: Final = 0.96
 
 # --------------------------------------------------------------------------- 阴影
 

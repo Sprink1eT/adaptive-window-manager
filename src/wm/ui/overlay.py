@@ -30,7 +30,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-from PySide6.QtCore import QElapsedTimer, QRect, QRectF, Qt, QTimer
+from PySide6.QtCore import QElapsedTimer, QPointF, QRect, QRectF, Qt, QTimer
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -209,6 +209,29 @@ def compute_layout(
     return OverlayLayout(whole.toAlignedRect(), t, capsule, width_tag, height_tag)
 
 
+_PROBE_COUNT = 3  # 探针点个数（相位互差 1/3 圈）
+_PROBE_TAIL = 6  # 每个点的拖尾段数
+_PROBE_TAIL_STEP = 7.0  # 拖尾段间距（逻辑像素）
+_PROBE_RADIUS = 3.0
+_PROBE_PERIOD_MS = MOTION["slow"] * 5  # 巡游一圈 2 s
+
+
+def _point_on_rect(rect: QRectF, dist: float) -> QPointF:
+    """沿矩形周长（顺时针，从左上角出发）走 ``dist`` 后的点。"""
+    w, h = rect.width(), rect.height()
+    d = dist % (2 * (w + h))
+    if d < w:
+        return QPointF(rect.left() + d, rect.top())
+    d -= w
+    if d < h:
+        return QPointF(rect.right(), rect.top() + d)
+    d -= h
+    if d < w:
+        return QPointF(rect.right() - d, rect.bottom())
+    d -= w
+    return QPointF(rect.left(), rect.bottom() - d)
+
+
 class _OverlayArt:
     """浮层的全部绘制（窗口和图库预览共用一份代码，保证截图就是真实效果）。"""
 
@@ -260,12 +283,37 @@ class _OverlayArt:
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
         self._paint_frame(painter, layout.target, theme, breath)
+        if spinning and layout.capsule is not None:
+            self._paint_probes(painter, layout.target, theme, phase_ms)
         if layout.capsule is not None:
             self._paint_capsule(painter, layout.capsule, theme, phase_ms, spinning)
         if self.tags is not None:
             for rect, text in ((layout.width_tag, self.tags[0]), (layout.height_tag, self.tags[1])):
                 if rect is not None:
                     self._paint_tag(painter, rect, text, theme)
+
+    def _paint_probes(
+        self, painter: QPainter, target: QRectF, theme: Theme, phase_ms: float
+    ) -> None:
+        """探针点：几个强调色小点沿边框巡游（拖着渐隐的尾巴），表达“正在逐边测量”。"""
+        ring = target.adjusted(-1, -1, 1, 1)
+        perimeter = 2 * (ring.width() + ring.height())
+        if perimeter <= 0:
+            return
+        base = QColor(theme.accent.fill)
+        painter.save()
+        painter.setPen(Qt.PenStyle.NoPen)
+        for k in range(_PROBE_COUNT):
+            head = (phase_ms / _PROBE_PERIOD_MS + k / _PROBE_COUNT) % 1.0
+            for j in range(_PROBE_TAIL):
+                u = (head - j * _PROBE_TAIL_STEP / perimeter) % 1.0
+                pt = _point_on_rect(ring, u * perimeter)
+                c = QColor(base)
+                c.setAlphaF(1.0 - j / _PROBE_TAIL)
+                painter.setBrush(c)
+                r = _PROBE_RADIUS * (1.0 - 0.6 * j / _PROBE_TAIL)
+                painter.drawEllipse(pt, r, r)
+        painter.restore()
 
     def _paint_frame(self, painter: QPainter, target: QRectF, theme: Theme, breath: float) -> None:
         """边框画笔中心线落在目标外 1 px，正好填满 2 px 宽的一圈；光晕再一层层往外。"""
@@ -397,6 +445,16 @@ class ProbeOverlay(QWidget, ThemeAware):
         self._frame_timer = QTimer(self)
         self._frame_timer.setInterval(_FRAME_MS)
         self._frame_timer.timeout.connect(self._on_frame)
+        # 动画：边框跟随（四边弹簧）+ 淡入淡出
+        self._bounds: Rect | None = None
+        self._capsule_size: tuple[int, int] | None = None
+        self._tag_widths: tuple[int, int] | None = None
+        self._spring: motion.RectSpring | None = None
+        self._clock_id: int | None = None
+        self._fade = motion.make_animation(self, 0.0, 1.0, speed="fast")
+        self._fade.valueChanged.connect(self._on_fade)
+        self._fade.finished.connect(self._on_fade_finished)
+        self._fading_out = False
         self._watch_theme()
 
     # -- 只读状态（测试用） ------------------------------------------------
@@ -458,13 +516,88 @@ class ProbeOverlay(QWidget, ThemeAware):
         else:
             # 标签写物理像素，与卡片标题里的 1280×860 一致
             tag_widths = self._art.set_tags(str(rect.width), str(rect.height))
-        layout = compute_layout(target, bounds, capsule_size, tag_widths)
-        self._layout = layout.translated(-layout.window.x(), -layout.window.y())
-        self.setGeometry(layout.window)
-        if not self.isVisible():
-            self.show()
+        self._bounds = bounds
+        self._capsule_size = capsule_size
+        self._tag_widths = tag_widths
+        goal = (target.x, target.y, target.x + target.width, target.y + target.height)
+        goal_f = (float(goal[0]), float(goal[1]), float(goal[2]), float(goal[3]))
+        was_visible = self.isVisible() and not self._fading_out
+        if was_visible and self._spring is not None and motion.rich_motion():
+            far = max(abs(a - b) for a, b in zip(self._spring.value, goal_f, strict=True)) > 60
+            self._spring.retarget(goal_f, stagger=far)
+            if not self._spring.at_rest and self._clock_id is None:
+                self._clock_id = motion.FrameClock.shared().subscribe(self._on_spring_frame)
+            self._apply_target(self._spring.value)
+        else:
+            self._spring = motion.RectSpring(goal_f)
+            self._apply_target(goal_f)
+        if not self.isVisible() or self._fading_out:
+            self._begin_fade_in()
         self._sync_animation()
         self.update()
+
+    def hide_animated(self) -> None:
+        """淡出后隐藏（系统关动画时等同 ``hide()``）。"""
+        if not self.isVisible() or self._fading_out:
+            return
+        if motion.duration("fast") == 0:
+            self.hide()
+            return
+        self._fading_out = True
+        self._fade.stop()
+        self._fade.setStartValue(self.windowOpacity())
+        self._fade.setEndValue(0.0)
+        self._fade.setDuration(motion.duration("fast"))
+        self._fade.setEasingCurve(motion.easing("accelerate"))
+        self._fade.start()
+
+    def _begin_fade_in(self) -> None:
+        self._fading_out = False
+        self._fade.stop()
+        if motion.duration("fast") == 0:
+            self.setWindowOpacity(1.0)
+            self.show()
+            return
+        if not self.isVisible():
+            self.setWindowOpacity(0.0)
+        self._fade.setStartValue(self.windowOpacity())
+        self._fade.setEndValue(1.0)
+        self._fade.setDuration(motion.duration("fast"))
+        self._fade.setEasingCurve(motion.easing("decelerate"))
+        self.show()
+        self._fade.start()
+
+    def _on_fade(self, value: object) -> None:
+        self.setWindowOpacity(float(value))  # type: ignore[arg-type]
+
+    def _on_fade_finished(self) -> None:
+        if self._fading_out:
+            self._fading_out = False
+            self.hide()
+            self.setWindowOpacity(1.0)
+
+    def _apply_target(self, edges: tuple[float, float, float, float]) -> None:
+        """按给定的四条边（屏幕逻辑坐标）重算布局并摆放窗口。"""
+        assert self._bounds is not None
+        left, top, right, bottom = (round(v) for v in edges)
+        interim = Rect(left, top, max(1, right - left), max(1, bottom - top))
+        layout = compute_layout(interim, self._bounds, self._capsule_size, self._tag_widths)
+        self._layout = layout.translated(-layout.window.x(), -layout.window.y())
+        self.setGeometry(layout.window)
+        self.update()
+
+    def _on_spring_frame(self, dt: float) -> None:
+        if self._spring is None or not self.isVisible():
+            self._release_clock()
+            return
+        self._apply_target(self._spring.step(dt))
+        if self._spring.at_rest:
+            self._release_clock()
+
+    def _release_clock(self) -> None:
+        if self._clock_id is not None:
+            motion.FrameClock.shared().unsubscribe(self._clock_id)
+            self._clock_id = None
 
     # -- 主题 / 动画 -------------------------------------------------------
 
@@ -519,6 +652,9 @@ class ProbeOverlay(QWidget, ThemeAware):
 
     def hideEvent(self, event: QHideEvent) -> None:  # noqa: N802 - Qt 命名
         self._stop_animation()  # 隐藏后不空转
+        self._release_clock()
+        self._fade.stop()
+        self._fading_out = False
         super().hideEvent(event)
 
     # -- 绘制 --------------------------------------------------------------

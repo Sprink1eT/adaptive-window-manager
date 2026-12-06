@@ -53,6 +53,7 @@ def test_default_hotkeys_constants_and_parseable() -> None:
         "save": "Ctrl+Alt+S",
         "undo": "Ctrl+Alt+Z",
         "cycle_stack": "Ctrl+Alt+`",
+        "cycle_stack_back": "Ctrl+Alt+Shift+`",
         "arrange": "Ctrl+Alt+L",
     }
 

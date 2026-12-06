@@ -40,6 +40,7 @@ DEFAULT_HOTKEYS: Final[dict[str, str]] = {
     "save": "Ctrl+Alt+S",
     "undo": "Ctrl+Alt+Z",
     "cycle_stack": "Ctrl+Alt+`",
+    "cycle_stack_back": "Ctrl+Alt+Shift+`",
     "arrange": "Ctrl+Alt+L",
     "video_fit": "Ctrl+Alt+V",
 }
@@ -49,6 +50,7 @@ HOTKEY_LABELS: Final[dict[str, str]] = {
     "save": "记住当前窗口尺寸",
     "undo": "撤销上一步",
     "cycle_stack": "轮换当前叠放组窗口",
+    "cycle_stack_back": "反向轮换叠放组窗口",
     "arrange": "排布当前桌面",
     "video_fit": "按视频比例适配窗口",
 }
@@ -74,6 +76,7 @@ class Settings:
         arrange_enabled: 是否启用能力 B（多窗口自动排布）与对应快捷键。
         arrange_slack_strategy: 多窗口排布的剩余空间策略（``compact`` / ``fill``）。
         arrange_auto: 是否跳过预览直接应用（默认 ``False``，先预览再应用）。
+        observe_enabled: 是否在日常使用中观察窗口摆放并学习偏好（默认开；只存数字与应用名）。
         vlm_enabled: 规则兜底窗口是否允许调用本地 VLM 辅助打标签。
         vlm_allow_cloud: 是否允许云端 VLM 兜底（默认 ``False``）。
         local_only_apps: 强制仅本地处理的隐私应用进程名列表（永不截图、不上云）。
@@ -87,6 +90,7 @@ class Settings:
     arrange_enabled: bool = True
     arrange_slack_strategy: str = "compact"
     arrange_auto: bool = False
+    observe_enabled: bool = True
     vlm_enabled: bool = False
     vlm_allow_cloud: bool = False
     local_only_apps: list[str] = field(default_factory=lambda: list(DEFAULT_LOCAL_ONLY_APPS))
@@ -114,6 +118,7 @@ class Settings:
         if self.arrange_slack_strategy not in ARRANGE_SLACK_STRATEGIES:
             self.arrange_slack_strategy = "compact"
         self.arrange_auto = bool(self.arrange_auto)
+        self.observe_enabled = bool(self.observe_enabled)
         self.vlm_enabled = bool(self.vlm_enabled)
         self.vlm_allow_cloud = bool(self.vlm_allow_cloud)
         if isinstance(self.local_only_apps, (list, tuple)):

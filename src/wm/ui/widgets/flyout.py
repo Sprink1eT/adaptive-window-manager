@@ -15,7 +15,7 @@ from PySide6.QtWidgets import QWidget
 from wm.ui import motion
 from wm.ui.theme import Theme
 from wm.ui.theme_manager import theme_manager
-from wm.ui.tokens import ELEVATION, RADIUS
+from wm.ui.tokens import ELEVATION, OFFSET, RADIUS
 from wm.ui.widgets.base import ThemeAware
 
 
@@ -114,6 +114,7 @@ class FlyoutSurface(QWidget, ThemeAware):
         self._fade.setStartValue(0.0 if not self.isVisible() else self.windowOpacity())
         self._fade.setEndValue(1.0)
         self._fade.setDuration(motion.duration("normal"))
+        self._fade.setEasingCurve(motion.easing("emphasized_decel"))
         self.setWindowOpacity(0.0 if not self.isVisible() else self.windowOpacity())
         self.show()
         self._fade.start()
@@ -127,6 +128,7 @@ class FlyoutSurface(QWidget, ThemeAware):
         self._fade.setStartValue(self.windowOpacity())
         self._fade.setEndValue(0.0)
         self._fade.setDuration(motion.duration("faster") * 2)
+        self._fade.setEasingCurve(motion.easing("exit"))
         self._fade.start()
         if self._fade.duration() == 0:
             self._on_fade_finished()
@@ -135,8 +137,12 @@ class FlyoutSurface(QWidget, ThemeAware):
         if not isinstance(value, float):
             return
         self.setWindowOpacity(value)
-        if self._rest_pos is not None and not self._fade_hiding:
-            self.move(self._rest_pos[0], self._rest_pos[1] + round((1 - value) * 8))
+        if self._rest_pos is None:
+            return
+        if self._fade_hiding:  # 退场：淡出同时下沉 4 px，比进场更轻更快
+            self.move(self._rest_pos[0], self._rest_pos[1] + round((1 - value) * OFFSET["exit"]))
+        elif motion.rich_motion():  # 进场：从下方 12 px 上浮
+            self.move(self._rest_pos[0], self._rest_pos[1] + round((1 - value) * OFFSET["toast"]))
 
     def _on_fade_finished(self) -> None:
         if self._fade_hiding:

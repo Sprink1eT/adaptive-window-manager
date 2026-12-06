@@ -24,6 +24,7 @@ from enum import IntEnum
 from pathlib import Path
 from typing import Any
 
+from wm.observe.store import Observation, ObservationStore
 from wm.types import ArrangeWeights, LayoutCandidate, Rect
 
 # 归一化矩形：相对工作区的 (x, y, w, h)，范围大致在 0–1
@@ -342,9 +343,13 @@ CREATE TABLE IF NOT EXISTS focus_state (id INTEGER PRIMARY KEY CHECK (id = 1), s
 CREATE TABLE IF NOT EXISTS choices (
     id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL,
     chosen TEXT NOT NULL, skipped TEXT NOT NULL, gain REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS observations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, app_hash TEXT NOT NULL,
+    kind TEXT NOT NULL, gain REAL NOT NULL, chosen TEXT NOT NULL, skipped TEXT NOT NULL,
+    rects TEXT NOT NULL);
 """
 
-_TABLES = ("scenes", "weights", "sides", "focus_state", "choices")
+_TABLES = ("scenes", "weights", "sides", "focus_state", "choices", "observations")
 
 
 def _connect(path: str | os.PathLike[str]) -> sqlite3.Connection:
@@ -387,11 +392,13 @@ class SceneMemory:
 
 # 全部可学习代价维度（含任务 42 新增的 overlap 遮挡惩罚项），与 ArrangeWeights 字段严格同步
 _WEIGHT_NAMES = tuple(ArrangeWeights().to_dict())
+RECENT_KEEP = 20  # 内存里保留最近多少条观察用于展示
 HISTORY_CAP = 500  # 最多保留最近 500 次选择
 _EPOCHS = 60  # 重放轮数：历史很短（几十次）时也要能收敛
 _LAMBDA = 0.02  # 每步向默认值回拉的 L2 强度
 _SHARPNESS = 6.0  # logistic 的陡度：代价差 d 以相对单位计，乘它再过 sigmoid
 _GRAD_SCALE = 24.0  # 梯度整体放大倍数（经验值，使默认 eta 下 30 次选择即可收敛）
+COLD_START_SAMPLES = 10  # 样本少于它时，拟合权重只按 n/10 的比例掺进默认权重
 _RECENCY_HALF_LIFE = 250.0  # 以“第几次选择”计的温和半衰期，最旧的权重仍有 ~0.25 以上
 
 
@@ -517,7 +524,7 @@ class WeightLearner:
             Choice(json.loads(c), json.loads(s), float(ts), float(g)) for ts, c, s, g in rows
         ]
         if self._history:
-            self._w = fit_weights(self._history, eta=self._eta).to_dict()
+            self._w = self._refit()
 
     @staticmethod
     def _vec(cand: LayoutCandidate) -> dict[str, float]:
@@ -545,20 +552,45 @@ class WeightLearner:
         if not skipped or gain <= 0.0:
             return self.weights
         ts = time.time() if now is None else now
-        choice = Choice(self._vec(chosen), [self._vec(c) for c in skipped], ts, gain)
-        self._history.append(choice)
+        return self.add_choice(Choice(self._vec(chosen), [self._vec(c) for c in skipped], ts, gain))
+
+    def add_choice(self, choice: Choice) -> ArrangeWeights:
+        """直接加入一条数值样本（日常观察用），并重放历史。"""
+        return self.add_choices([choice])
+
+    def add_choices(self, choices: Sequence[Choice]) -> ArrangeWeights:
+        """批量加入数值样本（问卷导入用），只重放一次；无有效落选者或 gain<=0 的会被跳过。"""
+        valid = [c for c in choices if c.skipped and c.gain > 0.0]
+        if not valid:
+            return self.weights
+        self._history.extend(valid)
         del self._history[:-HISTORY_CAP]
         if self._conn is not None:
-            self._conn.execute(
+            self._conn.executemany(
                 "INSERT INTO choices(ts, chosen, skipped, gain) VALUES (?, ?, ?, ?)",
-                (ts, json.dumps(choice.chosen), json.dumps(choice.skipped), gain),
+                [(c.timestamp, json.dumps(c.chosen), json.dumps(c.skipped), c.gain) for c in valid],
             )
             self._conn.execute(
                 "DELETE FROM choices WHERE id <= (SELECT MAX(id) FROM choices) - ?", (HISTORY_CAP,)
             )
-        self._w = fit_weights(self._history, eta=self._eta).to_dict()
+        self._w = self._refit()
         self._save()
         return self.weights
+
+    @property
+    def cold_start_alpha(self) -> float:
+        """拟合结果的采信比例 ``n / COLD_START_SAMPLES``（封顶 1）。"""
+        return min(1.0, len(self._history) / COLD_START_SAMPLES)
+
+    def _refit(self) -> dict[str, float]:
+        """重放历史并按冷启动比例与默认权重平滑：``w = (1-α)·默认 + α·拟合``。
+
+        为什么平滑：样本很少时拟合结果噪声大，一两次误操作就会把权重推到极端；
+        随样本增多 α 升到 1，平滑自然消失。``fit_weights`` 本身不变。
+        """
+        fitted = fit_weights(self._history, eta=self._eta).to_dict()
+        a = self.cold_start_alpha
+        return {n: (1.0 - a) * self._defaults[n] + a * fitted[n] for n in self._defaults}
 
     def _save(self) -> None:
         if self._conn is None:
@@ -600,14 +632,19 @@ class Learner:
         clock: Callable[[], float] = time.time,
         enabled: bool = True,
         eta: float = 0.25,
+        observe_enabled: bool = True,
     ) -> None:
         self._clock = clock
         self.enabled = enabled
+        self.observe_enabled = observe_enabled  # 日常摆放观察的总开关
+        self._paused_until = 0.0
+        self._recent_apps: list[tuple[float, str, float, tuple[str, ...]]] = []
         self._conn = _connect(path if path is not None else default_db_path())
         self._lock = threading.RLock()
         self.focus = FocusTracker()
         self.scenes = SceneMemory(self._conn)
         self.weights_learner = WeightLearner(eta=eta, conn=self._conn)
+        self.observations = ObservationStore(self._conn)
         row = self._conn.execute("SELECT state FROM focus_state WHERE id = 1").fetchone()
         if row is not None:
             self.focus.load_state(json.loads(row[0]))
@@ -684,6 +721,67 @@ class Learner:
             self._conn.commit()
             self.focus = FocusTracker()
             self.weights_learner.reset()
+            self._recent_apps.clear()
+
+    # --- 日常摆放观察（隐式学习） ---
+
+    def pause(self, seconds: float, now: float | None = None) -> None:
+        """暂停观察学习 ``seconds`` 秒（0 表示立刻恢复）。"""
+        t = self._clock() if now is None else now
+        self._paused_until = t + max(0.0, seconds) if seconds > 0 else 0.0
+
+    def observing(self, now: float | None = None) -> bool:
+        """当前是否应当采集/学习日常摆放。"""
+        t = self._clock() if now is None else now
+        return self.enabled and self.observe_enabled and t >= self._paused_until
+
+    def recent_observations(
+        self, limit: int = 20, app_hash: str | None = None
+    ) -> list[Observation]:
+        """最近的观察样本（新的在前），供重复摆法判断。"""
+        with self._lock:
+            return self.observations.recent(limit, app_hash)
+
+    def record_observation(self, obs: Observation, now: float | None = None) -> bool:
+        """把一条日常摆放样本入库并纳入权重学习；暂停/关闭时丢弃，返回是否采纳。"""
+        if not self.observing(now):
+            return False
+        with self._lock:
+            self.observations.add(obs)
+            self.weights_learner.add_choice(Choice(obs.chosen, obs.skipped, obs.ts, obs.gain))
+            self._recent_apps.append((obs.ts, obs.kind, obs.gain, obs.app_ids))
+            del self._recent_apps[:-RECENT_KEEP]
+        return True
+
+    def import_survey_jsonl(self, path: str | os.PathLike[str]) -> int:
+        """把问卷结果文件灌进学习器，返回导入的样本数（冷启动用）。"""
+        from wm.observe.importer import survey_choices
+
+        choices = survey_choices(Path(path))
+        with self._lock:
+            self.weights_learner.add_choices(choices)
+        return len(choices)
+
+    def recent_summary(self, limit: int = 5) -> dict[str, Any]:
+        """“最近学到了什么”：只含数字、gain、时间戳与 app_id，不含标题/截图。
+
+        ``weight_ratio`` 是当前权重相对默认值的倍率；``recent`` 是本次运行里最近采纳的样本。
+        """
+        with self._lock:
+            weights = self.weights_learner.weights.to_dict()
+            base = ArrangeWeights().to_dict()
+            return {
+                "observe_enabled": self.observe_enabled,
+                "paused_until": self._paused_until,
+                "observations": self.observations.count(),
+                "samples": self.weights_learner.history_size,
+                "alpha": self.weights_learner.cold_start_alpha,
+                "weight_ratio": {n: round(weights[n] / base[n], 3) for n in base if base[n]},
+                "recent": [
+                    {"ts": ts, "kind": kind, "gain": round(gain, 3), "app_ids": list(apps)}
+                    for ts, kind, gain, apps in reversed(self._recent_apps[-limit:])
+                ],
+            }
 
     def close(self) -> None:
         """关闭数据库连接。"""
