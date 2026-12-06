@@ -1,0 +1,152 @@
+{
+  "name": "01_golden_tianzi",
+  "title": "§9.6 田字黄金用例",
+  "description": "方案 §9.6 经典四窗口编码场景：Antigravity（主角）+ 终端（伴随）+ Edge 文档（参考）+ 微信（背景），2560x1392 工作区下可形成田字布局。",
+  "tags": ["golden", "coding", "4-windows"],
+  "work_area": {"x": 0, "y": 0, "width": 2560, "height": 1392},
+  "dpi": 120,
+  "resolution": [2560, 1440],
+  "margin": 8,
+  "gap": 8,
+  "slack_strategy": "compact_center",
+  "max_candidates": 3,
+  "obstacles": [],
+  "associations": [
+    ["antigravity.exe", "windowsterminal.exe", 0.85],
+    ["antigravity.exe", "msedge.exe:docs", 0.65]
+  ],
+  "preferred_sides": {"wechat.exe": "left"},
+  "windows": [
+    {
+      "hwnd": 101,
+      "process_name": "Antigravity.exe",
+      "class_name": "Chrome_WidgetWin_1",
+      "title": "adaptive-window-manager - Antigravity",
+      "app_id": "antigravity.exe",
+      "role": "primary",
+      "weight": 1.0,
+      "current_rect": {"x": 120, "y": 80, "width": 1600, "height": 960},
+      "min_size": [1280, 680],
+      "traits": {
+        "role_hint": "primary",
+        "shape": "multipane",
+        "interaction": "typing",
+        "privacy": "normal",
+        "confidence": 1.0,
+        "source": "rule",
+        "pane_count": 3
+      },
+      "envelope": {
+        "height_rule": "aspect",
+        "source": "measured",
+        "min_size": [1280, 680],
+        "saturation_width": 2000,
+        "aspect_ratio": 1.6,
+        "tiers": [
+          {"width": 1280, "min_height": 720, "max_height": 1376, "label": "最小三栏", "quality": 0.9},
+          {"width": 1600, "min_height": 860, "max_height": 1376, "label": "舒适三栏", "quality": 1.0},
+          {"width": 2000, "min_height": 1000, "max_height": 1376, "label": "饱和三栏", "quality": 1.0}
+        ]
+      }
+    },
+    {
+      "hwnd": 102,
+      "process_name": "WindowsTerminal.exe",
+      "class_name": "CASCADIA_HOSTING_WINDOW_CLASS",
+      "title": "Claude Code - PowerShell",
+      "app_id": "windowsterminal.exe",
+      "role": "companion",
+      "weight": 0.72,
+      "current_rect": {"x": 1300, "y": 40, "width": 1216, "height": 840},
+      "min_size": [1216, 560],
+      "traits": {
+        "role_hint": "companion",
+        "shape": "text_stream",
+        "interaction": "typing",
+        "privacy": "normal",
+        "confidence": 1.0,
+        "source": "rule",
+        "pane_count": 1
+      },
+      "envelope": {
+        "height_rule": "free",
+        "source": "preset",
+        "min_size": [1216, 560],
+        "saturation_width": 1408,
+        "aspect_ratio": 1.5,
+        "tiers": [
+          {"width": 1216, "min_height": 760, "max_height": 1376, "label": "120列", "quality": 1.0},
+          {"width": 1408, "min_height": 760, "max_height": 1376, "label": "140列", "quality": 1.0}
+        ]
+      }
+    },
+    {
+      "hwnd": 103,
+      "process_name": "msedge.exe",
+      "class_name": "Chrome_WidgetWin_1",
+      "title": "Python 3.12 Documentation - Microsoft Edge",
+      "app_id": "msedge.exe:docs",
+      "role": "reference",
+      "weight": 0.45,
+      "current_rect": {"x": 1320, "y": 860, "width": 1128, "height": 520},
+      "min_size": [780, 480],
+      "traits": {
+        "role_hint": "reference",
+        "shape": "document",
+        "interaction": "reading",
+        "privacy": "normal",
+        "confidence": 0.95,
+        "source": "rule",
+        "pane_count": 1
+      },
+      "envelope": {
+        "height_rule": "free",
+        "source": "preset",
+        "min_size": [780, 480],
+        "saturation_width": 1448,
+        "aspect_ratio": null,
+        "tiers": [
+          {"width": 1128, "min_height": 480, "max_height": 1376, "label": "文档阅读", "quality": 1.0},
+          {"width": 1448, "min_height": 560, "max_height": 1376, "label": "宽文档", "quality": 1.0}
+        ]
+      }
+    },
+    {
+      "hwnd": 104,
+      "process_name": "WeChat.exe",
+      "class_name": "WeChatMainWndForPC",
+      "title": "微信",
+      "app_id": "wechat.exe",
+      "role": "ambient",
+      "weight": 0.2,
+      "current_rect": {"x": 40, "y": 760, "width": 900, "height": 600},
+      "min_size": [900, 600],
+      "traits": {
+        "role_hint": "ambient",
+        "shape": "fixed",
+        "interaction": "glancing",
+        "privacy": "local_only",
+        "confidence": 1.0,
+        "source": "rule",
+        "pane_count": 2
+      },
+      "envelope": {
+        "height_rule": "fixed",
+        "source": "measured",
+        "min_size": [900, 600],
+        "saturation_width": 1000,
+        "aspect_ratio": 1.5,
+        "tiers": [
+          {"width": 900, "min_height": 600, "max_height": 680, "label": "标准双栏", "quality": 1.0}
+        ]
+      }
+    }
+  ],
+  "expectations": {
+    "max_hard_violations": 0,
+    "expected_relaxation_level": 0,
+    "min_space_utilization": 0.6,
+    "min_primary_area_share": 0.3,
+    "notes": "田字结构：左列 Antigravity+微信，右列 终端+Edge，零硬违例。"
+  }
+}

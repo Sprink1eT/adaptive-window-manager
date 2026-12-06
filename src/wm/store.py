@@ -17,9 +17,13 @@ from typing import Any
 from wm.sites import site_title_rule
 from wm.types import (
     Anchor,
+    EnvelopeSource,
+    HeightRule,
     Profile,
     ProfileKey,
     ProfileSource,
+    SizeEnvelope,
+    SizeTier,
     WindowInfo,
 )
 
@@ -39,6 +43,26 @@ DO UPDATE SET
     height = excluded.height,
     anchor = excluded.anchor,
     score = excluded.score,
+    updated_at = excluded.updated_at
+"""
+
+
+# 尺寸包络缓存的 upsert SQL，按 app_id 主键覆盖更新
+_UPSERT_ENVELOPE_SQL = """
+INSERT INTO envelopes (
+    app_id, tiers_json, height_rule, source,
+    min_width, min_height, saturation_width, aspect_ratio, dpi, updated_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT (app_id)
+DO UPDATE SET
+    tiers_json = excluded.tiers_json,
+    height_rule = excluded.height_rule,
+    source = excluded.source,
+    min_width = excluded.min_width,
+    min_height = excluded.min_height,
+    saturation_width = excluded.saturation_width,
+    aspect_ratio = excluded.aspect_ratio,
+    dpi = excluded.dpi,
     updated_at = excluded.updated_at
 """
 
@@ -216,6 +240,61 @@ def _dict_to_profile(item: Any, index: int) -> Profile:
     )
 
 
+def _envelope_to_params(envelope: SizeEnvelope) -> tuple[Any, ...]:
+    """将 SizeEnvelope 序列化为 _UPSERT_ENVELOPE_SQL 所需的参数元组。"""
+    tiers_payload = [
+        {
+            "width": tier.width,
+            "min_height": tier.min_height,
+            "max_height": tier.max_height,
+            "label": tier.label,
+            "quality": tier.quality,
+        }
+        for tier in envelope.tiers
+    ]
+    tiers_json = json.dumps(tiers_payload, ensure_ascii=False, separators=(",", ":"))
+    return (
+        envelope.app_id,
+        tiers_json,
+        envelope.height_rule.value,
+        envelope.source.value,
+        envelope.min_size[0],
+        envelope.min_size[1],
+        envelope.saturation_width,
+        envelope.aspect_ratio,
+        envelope.dpi,
+        envelope.updated_at,
+    )
+
+
+def _row_to_envelope(row: sqlite3.Row) -> SizeEnvelope:
+    """将 envelopes 表查询行反序列化为 SizeEnvelope 对象。"""
+    raw_tiers = json.loads(str(row["tiers_json"]))
+    tiers = tuple(
+        SizeTier(
+            width=int(item["width"]),
+            min_height=int(item["min_height"]),
+            max_height=int(item["max_height"]),
+            label=str(item.get("label", "")),
+            quality=float(item.get("quality", 1.0)),
+        )
+        for item in raw_tiers
+    )
+    raw_sat = row["saturation_width"]
+    raw_ar = row["aspect_ratio"]
+    return SizeEnvelope(
+        app_id=str(row["app_id"]),
+        tiers=tiers,
+        height_rule=HeightRule(str(row["height_rule"])),
+        source=EnvelopeSource(str(row["source"])),
+        min_size=(int(row["min_width"]), int(row["min_height"])),
+        saturation_width=int(raw_sat) if raw_sat is not None else None,
+        aspect_ratio=float(raw_ar) if raw_ar is not None else None,
+        dpi=int(row["dpi"]),
+        updated_at=float(row["updated_at"]),
+    )
+
+
 class ProfileStore:
     """基于本地 SQLite 的窗口尺寸配置存储库。"""
 
@@ -293,6 +372,23 @@ class ProfileStore:
                         source
                     )
                 ) WITHOUT ROWID
+                """
+            )
+
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS envelopes (
+                    app_id TEXT PRIMARY KEY,
+                    tiers_json TEXT NOT NULL,
+                    height_rule TEXT NOT NULL,
+                    source TEXT NOT NULL,
+                    min_width INTEGER NOT NULL,
+                    min_height INTEGER NOT NULL,
+                    saturation_width INTEGER,
+                    aspect_ratio REAL,
+                    dpi INTEGER NOT NULL,
+                    updated_at REAL NOT NULL
+                )
                 """
             )
 
@@ -492,6 +588,70 @@ class ProfileStore:
                 [_profile_to_params(profile) for profile in profiles],
             )
         return len(profiles)
+
+    def save_envelope(self, envelope: SizeEnvelope) -> None:
+        """写入或更新指定应用的尺寸包络缓存。
+
+        Args:
+            envelope: 待保存的不可变 ``SizeEnvelope`` 对象。
+
+        Returns:
+            None。
+        """
+        with self._conn:
+            self._conn.execute(_UPSERT_ENVELOPE_SQL, _envelope_to_params(envelope))
+
+    def get_envelope(self, app_id: str) -> SizeEnvelope | None:
+        """按应用标识查询已缓存的尺寸包络。
+
+        Args:
+            app_id: 稳定应用标识。
+
+        Returns:
+            命中的 ``SizeEnvelope``；若不存在则返回 ``None``。
+        """
+        row = self._conn.execute(
+            """
+            SELECT app_id, tiers_json, height_rule, source,
+                   min_width, min_height, saturation_width, aspect_ratio, dpi, updated_at
+            FROM envelopes
+            WHERE app_id = ?
+            """,
+            (app_id,),
+        ).fetchone()
+        return _row_to_envelope(row) if row is not None else None
+
+    def list_envelopes(self) -> list[SizeEnvelope]:
+        """列出数据库中保存的全部尺寸包络记录（按 ``app_id`` 升序）。
+
+        Returns:
+            全部 ``SizeEnvelope`` 记录组成的列表。
+        """
+        rows = self._conn.execute(
+            """
+            SELECT app_id, tiers_json, height_rule, source,
+                   min_width, min_height, saturation_width, aspect_ratio, dpi, updated_at
+            FROM envelopes
+            ORDER BY app_id
+            """
+        ).fetchall()
+        return [_row_to_envelope(row) for row in rows]
+
+    def delete_envelope(self, app_id: str) -> bool:
+        """删除指定应用标识对应的尺寸包络缓存。
+
+        Args:
+            app_id: 目标应用标识。
+
+        Returns:
+            实际删除了记录时返回 ``True``，未命中任何记录时返回 ``False``。
+        """
+        with self._conn:
+            cursor = self._conn.execute(
+                "DELETE FROM envelopes WHERE app_id = ?",
+                (app_id,),
+            )
+        return cursor.rowcount > 0
 
 
 def _extract_title_rule(process_name: str, title: str) -> str | None:

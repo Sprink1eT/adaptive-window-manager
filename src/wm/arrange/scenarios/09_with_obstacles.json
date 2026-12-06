@@ -1,0 +1,84 @@
+{
+  "name": "09_with_obstacles",
+  "title": "障碍物绕避场景",
+  "description": "右侧存在置顶悬浮窗障碍物（如录屏面板或任务管理器），求解器需扣除障碍物并在最大空闲矩形内排布两个窗口。",
+  "tags": ["obstacles"],
+  "work_area": {"x": 0, "y": 0, "width": 2560, "height": 1392},
+  "dpi": 120,
+  "resolution": [2560, 1440],
+  "margin": 8,
+  "gap": 8,
+  "slack_strategy": "compact_center",
+  "max_candidates": 3,
+  "obstacles": [
+    {"x": 2080, "y": 992, "width": 472, "height": 392}
+  ],
+  "windows": [
+    {
+      "hwnd": 901,
+      "process_name": "Antigravity.exe",
+      "class_name": "Chrome_WidgetWin_1",
+      "title": "IDE - Antigravity",
+      "app_id": "antigravity.exe",
+      "role": "primary",
+      "weight": 1.0,
+      "current_rect": {"x": 80, "y": 80, "width": 1280, "height": 860},
+      "min_size": [1120, 680],
+      "traits": {
+        "role_hint": "primary",
+        "shape": "multipane",
+        "interaction": "typing",
+        "privacy": "normal",
+        "confidence": 1.0,
+        "source": "rule",
+        "pane_count": 3
+      },
+      "envelope": {
+        "height_rule": "aspect",
+        "source": "measured",
+        "min_size": [1120, 680],
+        "saturation_width": 1440,
+        "aspect_ratio": 1.5,
+        "tiers": [
+          {"width": 1120, "min_height": 680, "max_height": 1376, "label": "紧凑三栏", "quality": 0.9},
+          {"width": 1280, "min_height": 760, "max_height": 1376, "label": "舒适三栏", "quality": 1.0}
+        ]
+      }
+    },
+    {
+      "hwnd": 902,
+      "process_name": "msedge.exe",
+      "class_name": "Chrome_WidgetWin_1",
+      "title": "Docs - Microsoft Edge",
+      "app_id": "msedge.exe:docs",
+      "role": "reference",
+      "weight": 0.5,
+      "current_rect": {"x": 1300, "y": 80, "width": 840, "height": 860},
+      "min_size": [760, 560],
+      "traits": {
+        "role_hint": "reference",
+        "shape": "document",
+        "interaction": "reading",
+        "privacy": "normal",
+        "confidence": 0.9,
+        "source": "rule",
+        "pane_count": 1
+      },
+      "envelope": {
+        "height_rule": "free",
+        "source": "preset",
+        "min_size": [760, 560],
+        "saturation_width": 960,
+        "aspect_ratio": null,
+        "tiers": [
+          {"width": 760, "min_height": 600, "max_height": 1376, "label": "阅读列", "quality": 1.0}
+        ]
+      }
+    }
+  ],
+  "expectations": {
+    "max_hard_violations": 0,
+    "expected_relaxation_level": 0,
+    "notes": "所有放置窗口不得与右下角 472x392 障碍物重叠。"
+  }
+}

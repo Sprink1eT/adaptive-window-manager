@@ -1,0 +1,54 @@
+{
+  "name": "02_single_window",
+  "title": "单窗口紧凑居中",
+  "description": "仅打开 Antigravity 主角窗口，应扩展至饱和宽度 2000 并在工作区内紧凑居中，不拉伸铺满 2560。",
+  "tags": ["single", "compact_center"],
+  "work_area": {"x": 0, "y": 0, "width": 2560, "height": 1392},
+  "dpi": 120,
+  "resolution": [2560, 1440],
+  "margin": 8,
+  "gap": 8,
+  "slack_strategy": "compact_center",
+  "max_candidates": 3,
+  "obstacles": [],
+  "windows": [
+    {
+      "hwnd": 201,
+      "process_name": "Antigravity.exe",
+      "class_name": "Chrome_WidgetWin_1",
+      "title": "adaptive-window-manager - Antigravity",
+      "app_id": "antigravity.exe",
+      "role": "primary",
+      "weight": 1.0,
+      "current_rect": {"x": 60, "y": 40, "width": 1440, "height": 900},
+      "min_size": [1280, 720],
+      "traits": {
+        "role_hint": "primary",
+        "shape": "multipane",
+        "interaction": "typing",
+        "privacy": "normal",
+        "confidence": 1.0,
+        "source": "rule",
+        "pane_count": 3
+      },
+      "envelope": {
+        "height_rule": "aspect",
+        "source": "measured",
+        "min_size": [1280, 720],
+        "saturation_width": 2000,
+        "aspect_ratio": 1.6,
+        "tiers": [
+          {"width": 1280, "min_height": 720, "max_height": 1376, "label": "最小三栏", "quality": 0.85},
+          {"width": 1600, "min_height": 860, "max_height": 1376, "label": "舒适三栏", "quality": 0.95},
+          {"width": 2000, "min_height": 1000, "max_height": 1376, "label": "饱和三栏", "quality": 1.0}
+        ]
+      }
+    }
+  ],
+  "expectations": {
+    "max_hard_violations": 0,
+    "expected_relaxation_level": 0,
+    "min_preferred_tier_rate": 1.0,
+    "notes": "单窗口应满足最高偏好档且紧凑居中。"
+  }
+}

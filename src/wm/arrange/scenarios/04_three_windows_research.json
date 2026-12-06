@@ -1,0 +1,119 @@
+{
+  "name": "04_three_windows_research",
+  "title": "三窗口：多页调研",
+  "description": "方案 §1 典型场景“多页调研”：Obsidian 笔记（主角）+ 2 个 Edge 文档/论文窗口（参考）。",
+  "tags": ["three-windows", "research"],
+  "work_area": {"x": 0, "y": 0, "width": 2560, "height": 1392},
+  "dpi": 120,
+  "resolution": [2560, 1440],
+  "margin": 8,
+  "gap": 8,
+  "slack_strategy": "compact_center",
+  "max_candidates": 3,
+  "obstacles": [],
+  "associations": [
+    ["obsidian.exe", "msedge.exe:arxiv", 0.8],
+    ["obsidian.exe", "msedge.exe:github", 0.7]
+  ],
+  "windows": [
+    {
+      "hwnd": 401,
+      "process_name": "Obsidian.exe",
+      "class_name": "Chrome_WidgetWin_1",
+      "title": "研究笔记 - Obsidian",
+      "app_id": "obsidian.exe",
+      "role": "primary",
+      "weight": 0.95,
+      "current_rect": {"x": 100, "y": 80, "width": 1100, "height": 960},
+      "min_size": [860, 600],
+      "traits": {
+        "role_hint": "primary",
+        "shape": "document",
+        "interaction": "typing",
+        "privacy": "normal",
+        "confidence": 0.95,
+        "source": "rule",
+        "pane_count": 2
+      },
+      "envelope": {
+        "height_rule": "free",
+        "source": "measured",
+        "min_size": [860, 600],
+        "saturation_width": 1280,
+        "aspect_ratio": 1.1,
+        "tiers": [
+          {"width": 860, "min_height": 680, "max_height": 1376, "label": "双栏笔记", "quality": 0.85},
+          {"width": 1120, "min_height": 800, "max_height": 1376, "label": "舒适写作", "quality": 1.0}
+        ]
+      }
+    },
+    {
+      "hwnd": 402,
+      "process_name": "msedge.exe",
+      "class_name": "Chrome_WidgetWin_1",
+      "title": "arXiv Paper - Microsoft Edge",
+      "app_id": "msedge.exe:arxiv",
+      "role": "reference",
+      "weight": 0.55,
+      "current_rect": {"x": 1220, "y": 40, "width": 820, "height": 900},
+      "min_size": [720, 520],
+      "traits": {
+        "role_hint": "reference",
+        "shape": "document",
+        "interaction": "reading",
+        "privacy": "normal",
+        "confidence": 0.9,
+        "source": "rule",
+        "pane_count": 1
+      },
+      "envelope": {
+        "height_rule": "free",
+        "source": "preset",
+        "min_size": [720, 520],
+        "saturation_width": 1080,
+        "aspect_ratio": null,
+        "tiers": [
+          {"width": 720, "min_height": 540, "max_height": 1376, "label": "窄文档", "quality": 0.85},
+          {"width": 900, "min_height": 640, "max_height": 1376, "label": "标准阅读", "quality": 1.0}
+        ]
+      }
+    },
+    {
+      "hwnd": 403,
+      "process_name": "msedge.exe",
+      "class_name": "Chrome_WidgetWin_1",
+      "title": "GitHub Repo - Microsoft Edge",
+      "app_id": "msedge.exe:github",
+      "role": "reference",
+      "weight": 0.45,
+      "current_rect": {"x": 1600, "y": 300, "width": 820, "height": 700},
+      "min_size": [720, 480],
+      "traits": {
+        "role_hint": "reference",
+        "shape": "document",
+        "interaction": "reading",
+        "privacy": "normal",
+        "confidence": 0.9,
+        "source": "rule",
+        "pane_count": 1
+      },
+      "envelope": {
+        "height_rule": "free",
+        "source": "preset",
+        "min_size": [720, 480],
+        "saturation_width": 1080,
+        "aspect_ratio": null,
+        "tiers": [
+          {"width": 720, "min_height": 500, "max_height": 1376, "label": "紧凑代码页", "quality": 0.9},
+          {"width": 960, "min_height": 600, "max_height": 1376, "label": "宽代码页", "quality": 1.0}
+        ]
+      }
+    }
+  ],
+  "expectations": {
+    "max_hard_violations": 0,
+    "expected_relaxation_level": 0,
+    "min_primary_area_share": 0.35,
+    "notes": "三窗口可横向三栏或主+右侧上下堆叠，主角占比 ≥ 0.35。"
+  }
+}

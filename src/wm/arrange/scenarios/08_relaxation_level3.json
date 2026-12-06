@@ -1,0 +1,83 @@
+{
+  "name": "08_relaxation_level3",
+  "title": "松弛阶梯 3：极端空间不足部分未放置",
+  "description": "工作区被大面积置顶障碍物占据，仅剩 1420x1376 空闲区；存在最小宽度大于空闲区的低权重窗口，应触发松弛等级 3 将其标记 unplaced 留在原位。",
+  "tags": ["relaxation", "level-3", "unplaced"],
+  "work_area": {"x": 0, "y": 0, "width": 2560, "height": 1392},
+  "dpi": 120,
+  "resolution": [2560, 1440],
+  "margin": 8,
+  "gap": 8,
+  "slack_strategy": "compact_center",
+  "max_candidates": 3,
+  "obstacles": [
+    {"x": 1440, "y": 0, "width": 1120, "height": 1392}
+  ],
+  "windows": [
+    {
+      "hwnd": 801,
+      "process_name": "Antigravity.exe",
+      "class_name": "Chrome_WidgetWin_1",
+      "title": "IDE - Antigravity",
+      "app_id": "antigravity.exe",
+      "role": "primary",
+      "weight": 1.0,
+      "current_rect": {"x": 20, "y": 20, "width": 1300, "height": 900},
+      "min_size": [1280, 720],
+      "traits": {
+        "role_hint": "primary",
+        "shape": "multipane",
+        "interaction": "typing",
+        "privacy": "normal",
+        "confidence": 1.0,
+        "source": "rule",
+        "pane_count": 3
+      },
+      "envelope": {
+        "height_rule": "aspect",
+        "source": "measured",
+        "min_size": [1280, 720],
+        "saturation_width": 1400,
+        "aspect_ratio": 1.5,
+        "tiers": [
+          {"width": 1280, "min_height": 720, "max_height": 1376, "label": "最小三栏", "quality": 1.0}
+        ]
+      }
+    },
+    {
+      "hwnd": 802,
+      "process_name": "Blender.exe",
+      "class_name": "GHOST_WindowClass",
+      "title": "Scene - Blender",
+      "app_id": "blender.exe",
+      "role": "reference",
+      "weight": 0.3,
+      "current_rect": {"x": 200, "y": 100, "width": 1680, "height": 960},
+      "min_size": [1680, 900],
+      "traits": {
+        "role_hint": "reference",
+        "shape": "multipane",
+        "interaction": "reading",
+        "privacy": "normal",
+        "confidence": 0.9,
+        "source": "rule",
+        "pane_count": 4
+      },
+      "envelope": {
+        "height_rule": "fixed",
+        "source": "measured",
+        "min_size": [1680, 900],
+        "saturation_width": 1800,
+        "aspect_ratio": 1.75,
+        "tiers": [
+          {"width": 1680, "min_height": 900, "max_height": 1080, "label": "四视口", "quality": 1.0}
+        ]
+      }
+    }
+  ],
+  "expectations": {
+    "max_hard_violations": 0,
+    "expected_relaxation_level": 3,
+    "notes": "Blender 最小宽 1680 超过最大空闲区宽 1432，即使叠放也放不下，必须退至第 3 级标为 unplaced。"
+  }
+}

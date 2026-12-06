@@ -1,0 +1,202 @@
+{
+  "name": "17_stress_8_windows",
+  "title": "8 窗口压力与束搜索场景",
+  "description": "方案 §9.1 / M10 上限压力测试：8 个混合角色窗口同时打开，检验束搜索路径性能（p95 <= 300 ms）与叠放格降级。",
+  "tags": ["stress", "8-windows", "beam-search"],
+  "work_area": {"x": 0, "y": 0, "width": 2560, "height": 1392},
+  "dpi": 120,
+  "resolution": [2560, 1440],
+  "margin": 8,
+  "gap": 8,
+  "slack_strategy": "compact_center",
+  "max_candidates": 3,
+  "obstacles": [],
+  "associations": [
+    ["antigravity.exe", "windowsterminal.exe:claude", 0.9],
+    ["antigravity.exe", "msedge.exe:docs", 0.7]
+  ],
+  "windows": [
+    {
+      "hwnd": 1701,
+      "process_name": "Antigravity.exe",
+      "class_name": "Chrome_WidgetWin_1",
+      "title": "IDE - Antigravity",
+      "app_id": "antigravity.exe",
+      "role": "primary",
+      "weight": 1.0,
+      "current_rect": {"x": 20, "y": 20, "width": 1280, "height": 840},
+      "min_size": [1280, 680],
+      "traits": {"role_hint": "primary", "shape": "multipane", "interaction": "typing", "privacy": "normal", "confidence": 1.0, "source": "rule", "pane_count": 3},
+      "envelope": {
+        "height_rule": "aspect",
+        "source": "measured",
+        "min_size": [1280, 680],
+        "saturation_width": 1600,
+        "aspect_ratio": 1.6,
+        "tiers": [
+          {"width": 1280, "min_height": 720, "max_height": 1376, "label": "最小三栏", "quality": 0.9},
+          {"width": 1600, "min_height": 860, "max_height": 1376, "label": "舒适三栏", "quality": 1.0}
+        ]
+      }
+    },
+    {
+      "hwnd": 1702,
+      "process_name": "WindowsTerminal.exe",
+      "class_name": "CASCADIA_HOSTING_WINDOW_CLASS",
+      "title": "Claude Code",
+      "app_id": "windowsterminal.exe:claude",
+      "role": "companion",
+      "weight": 0.78,
+      "current_rect": {"x": 1320, "y": 20, "width": 1216, "height": 680},
+      "min_size": [1216, 440],
+      "traits": {"role_hint": "companion", "shape": "text_stream", "interaction": "typing", "privacy": "normal", "confidence": 1.0, "source": "rule", "pane_count": 1},
+      "envelope": {
+        "height_rule": "free",
+        "source": "preset",
+        "min_size": [1216, 440],
+        "saturation_width": 1360,
+        "aspect_ratio": null,
+        "tiers": [
+          {"width": 1216, "min_height": 480, "max_height": 1376, "label": "120列", "quality": 1.0}
+        ]
+      }
+    },
+    {
+      "hwnd": 1703,
+      "process_name": "WindowsTerminal.exe",
+      "class_name": "CASCADIA_HOSTING_WINDOW_CLASS",
+      "title": "Codex CLI",
+      "app_id": "windowsterminal.exe:codex",
+      "role": "companion",
+      "weight": 0.65,
+      "current_rect": {"x": 1320, "y": 720, "width": 1216, "height": 480},
+      "min_size": [1216, 440],
+      "traits": {"role_hint": "companion", "shape": "text_stream", "interaction": "typing", "privacy": "normal", "confidence": 1.0, "source": "rule", "pane_count": 1},
+      "envelope": {
+        "height_rule": "free",
+        "source": "preset",
+        "min_size": [1216, 440],
+        "saturation_width": 1360,
+        "aspect_ratio": null,
+        "tiers": [
+          {"width": 1216, "min_height": 480, "max_height": 1376, "label": "120列", "quality": 1.0}
+        ]
+      }
+    },
+    {
+      "hwnd": 1704,
+      "process_name": "msedge.exe",
+      "class_name": "Chrome_WidgetWin_1",
+      "title": "Python Docs - Microsoft Edge",
+      "app_id": "msedge.exe:docs",
+      "role": "reference",
+      "weight": 0.5,
+      "current_rect": {"x": 80, "y": 800, "width": 960, "height": 540},
+      "min_size": [780, 440],
+      "traits": {"role_hint": "reference", "shape": "document", "interaction": "reading", "privacy": "normal", "confidence": 0.9, "source": "rule", "pane_count": 1},
+      "envelope": {
+        "height_rule": "free",
+        "source": "preset",
+        "min_size": [780, 440],
+        "saturation_width": 1128,
+        "aspect_ratio": null,
+        "tiers": [
+          {"width": 780, "min_height": 460, "max_height": 1376, "label": "文档阅读", "quality": 1.0}
+        ]
+      }
+    },
+    {
+      "hwnd": 1705,
+      "process_name": "msedge.exe",
+      "class_name": "Chrome_WidgetWin_1",
+      "title": "GitHub PR - Microsoft Edge",
+      "app_id": "msedge.exe:github",
+      "role": "reference",
+      "weight": 0.42,
+      "current_rect": {"x": 200, "y": 820, "width": 960, "height": 520},
+      "min_size": [780, 440],
+      "traits": {"role_hint": "reference", "shape": "document", "interaction": "reading", "privacy": "normal", "confidence": 0.9, "source": "rule", "pane_count": 1},
+      "envelope": {
+        "height_rule": "free",
+        "source": "preset",
+        "min_size": [780, 440],
+        "saturation_width": 1128,
+        "aspect_ratio": null,
+        "tiers": [
+          {"width": 780, "min_height": 460, "max_height": 1376, "label": "代码评审", "quality": 1.0}
+        ]
+      }
+    },
+    {
+      "hwnd": 1706,
+      "process_name": "Obsidian.exe",
+      "class_name": "Chrome_WidgetWin_1",
+      "title": "Notes - Obsidian",
+      "app_id": "obsidian.exe",
+      "role": "reference",
+      "weight": 0.35,
+      "current_rect": {"x": 300, "y": 840, "width": 860, "height": 520},
+      "min_size": [760, 440],
+      "traits": {"role_hint": "reference", "shape": "document", "interaction": "reading", "privacy": "normal", "confidence": 0.9, "source": "rule", "pane_count": 2},
+      "envelope": {
+        "height_rule": "free",
+        "source": "measured",
+        "min_size": [760, 440],
+        "saturation_width": 1020,
+        "aspect_ratio": null,
+        "tiers": [
+          {"width": 760, "min_height": 460, "max_height": 1376, "label": "紧凑笔记", "quality": 1.0}
+        ]
+      }
+    },
+    {
+      "hwnd": 1707,
+      "process_name": "WeChat.exe",
+      "class_name": "WeChatMainWndForPC",
+      "title": "微信",
+      "app_id": "wechat.exe",
+      "role": "ambient",
+      "weight": 0.2,
+      "current_rect": {"x": 40, "y": 780, "width": 900, "height": 600},
+      "min_size": [900, 600],
+      "traits": {"role_hint": "ambient", "shape": "fixed", "interaction": "glancing", "privacy": "local_only", "confidence": 1.0, "source": "rule", "pane_count": 2},
+      "envelope": {
+        "height_rule": "fixed",
+        "source": "measured",
+        "min_size": [900, 600],
+        "saturation_width": 960,
+        "aspect_ratio": 1.5,
+        "tiers": [
+          {"width": 900, "min_height": 600, "max_height": 640, "label": "标准双栏", "quality": 1.0}
+        ]
+      }
+    },
+    {
+      "hwnd": 1708,
+      "process_name": "cloudmusic.exe",
+      "class_name": "OrpheusBrowserHost",
+      "title": "网易云音乐",
+      "app_id": "cloudmusic.exe",
+      "role": "ambient",
+      "weight": 0.15,
+      "current_rect": {"x": 1600, "y": 820, "width": 720, "height": 500},
+      "min_size": [720, 500],
+      "traits": {"role_hint": "ambient", "shape": "fixed", "interaction": "glancing", "privacy": "normal", "confidence": 0.9, "source": "rule", "pane_count": 2},
+      "envelope": {
+        "height_rule": "fixed",
+        "source": "measured",
+        "min_size": [720, 500],
+        "saturation_width": 800,
+        "aspect_ratio": 1.44,
+        "tiers": [
+          {"width": 720, "min_height": 500, "max_height": 560, "label": "迷你播放列表", "quality": 1.0}
+        ]
+      }
+    }
+  ],
+  "expectations": {
+    "max_hard_violations": 0,
+    "max_p95_solve_ms": 300.0,
+    "notes": "8 窗口压力场景，验证束搜索与叠放格降级下零硬违例且 p95 <= 300 ms。"
+  }
+}
