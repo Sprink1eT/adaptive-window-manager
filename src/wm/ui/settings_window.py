@@ -72,6 +72,8 @@ from wm.ui.widgets import (
 )
 
 logger = logging.getLogger(__name__)
+_SLOW_SWITCH_S = 0.04  # 换页同步部分的告警阈值
+_SLOW_FRAME_S = 0.08  # 换页动画单帧间隔的告警阈值
 
 WINDOW_TITLE = "自适应窗口管理器 · 设置"
 REFRESH_INTERVAL_MS = 1000
@@ -501,9 +503,19 @@ class SettingsWindow(FluentWindow):
         page = self._pages[key]
         if self._stack.currentWidget() is page:
             return
+        t0 = time.perf_counter()
         self._stack.setCurrentWidget(page)
+        t1 = time.perf_counter()
         if page is self._learning:
             self.refresh_learning()
+        t2 = time.perf_counter()
+        if t2 - t0 > _SLOW_SWITCH_S:  # 换页同步部分超过 40 ms 才记，便于定位“偶发卡顿”
+            logger.warning(
+                "设置页换页偏慢: %s 切换 %.0f ms，刷新学习页 %.0f ms",
+                key,
+                (t1 - t0) * 1000,
+                (t2 - t1) * 1000,
+            )
         duration = motion.duration("normal") if animate else 0
         if duration <= 0 or not self.isVisible():
             return
@@ -516,8 +528,16 @@ class SettingsWindow(FluentWindow):
         # 共享轴 Y：新页从下方 8 px 上浮并淡入（强调减速，250 ms）
         anim = motion.make_animation(page, 0.0, 1.0, speed="normal", curve="emphasized_decel")
 
+        last = [time.perf_counter()]
+
         def step(value: object) -> None:
             if isinstance(value, float):
+                now = time.perf_counter()
+                if now - last[0] > _SLOW_FRAME_S:
+                    logger.warning(
+                        "设置页换页动画掉帧: %s 帧间隔 %.0f ms", key, (now - last[0]) * 1000
+                    )
+                last[0] = now
                 effect.set_progress(value)
 
         anim.valueChanged.connect(step)
