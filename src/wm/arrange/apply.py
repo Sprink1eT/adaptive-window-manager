@@ -1,28 +1,54 @@
-"""多窗口布局方案应用接口（骨架实现）。
+"""多窗口布局方案应用：批量移动、回读校验、重解与整组撤销（任务 37）。
 
-通过 Protocol / 回调与底层 Win32 窗口操作解耦，避免在导入阶段强依赖
-Windows API 或 Qt，从而保证在无窗口环境下也能进行单元测试。
-完整的批量移动、回读校验、重解与整组撤销由任务 37（``feat/37-apply``）实现。
+通过 Protocol 与底层 Win32 窗口操作解耦：本模块顶层不 import ctypes / wm.winapi / Qt，
+只有 ``Win32Backend`` 在真正被使用时才惰性导入，因此 Linux 上用假后端即可完整测试。
+
+流程概览（为什么这样做见各函数注释）：
+1. 把所有受影响窗口一次性压入撤销栈，保证“整组一次撤销”；
+2. 先还原最大化窗口，再按“先缩小后放大”的顺序批量移动；
+3. 叠放格窗口按最近使用顺序抬起，不最小化；
+4. 等窗口稳定后回读可见边框，与目标差 >4 px 说明窗口有自己的最小尺寸，
+   把实测值写回请求并重解，最多 ``max_rounds`` 轮；
+5. 提权窗口拒绝移动：记入 ``failed_hwnds``，把它当障碍物重解；
+6. 任何异常都整组还原，不留半成品。
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from dataclasses import dataclass, field
-from typing import Protocol
+import time
+import uuid
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING, Any, Protocol
 
 from wm.types import ArrangePlan, ArrangeRequest, LayoutCandidate, Rect
 
+if TYPE_CHECKING:
+    from wm.winapi import UndoStack
+
+# 回读时位置/尺寸偏差超过该像素数，视为窗口未能到位。
+_VERIFY_TOLERANCE_PX = 4
+# 等待窗口稳定（重绘、动画）的轮询间隔与最大次数；测试可把间隔改成 0。
+_SETTLE_INTERVAL_S = 0.03
+_SETTLE_MAX_POLLS = 6
+
 
 class WindowBackend(Protocol):
-    """应用层与操作系统窗口 API 之间的最小抽象协议。"""
+    """应用层与操作系统窗口 API 之间的最小抽象协议。
+
+    以下为可选扩展方法（后端有则用，没有则跳过），均通过 ``getattr`` 探测：
+    ``set_window_rects(items) -> dict[int, bool]`` 批量移动；
+    ``is_maximized(hwnd) -> bool`` / ``restore_window(hwnd)`` 还原最大化窗口；
+    ``raise_window(hwnd)`` 抬到最上层（叠放格用）；
+    ``push_undo(hwnds)`` / ``pop_undo() -> bool`` 整组撤销（含 showCmd）。
+    """
 
     def get_window_rect(self, hwnd: int) -> Rect:
         """读取窗口当前可见边框矩形（物理像素）。"""
         ...
 
     def set_window_rect(self, hwnd: int, rect: Rect) -> bool:
-        """设置窗口可见边框矩形，返回是否成功。"""
+        """设置窗口可见边框矩形，返回是否成功；无权限时可抛 ``PermissionError``。"""
         ...
 
 
@@ -49,6 +75,282 @@ class ApplyResult:
     errors: dict[int, str] = field(default_factory=dict)
 
 
+# 全局共享的撤销栈：默认后端每次 apply 都是新实例，撤销栈必须跨实例存活。
+_SHARED_UNDO: UndoStack | None = None
+
+
+def _shared_undo() -> UndoStack:
+    """惰性创建共享撤销栈（导入 wm.winapi 只在真正用到 Win32 时发生）。"""
+    global _SHARED_UNDO
+    if _SHARED_UNDO is None:
+        from wm.winapi import UndoStack
+
+        _SHARED_UNDO = UndoStack()
+    return _SHARED_UNDO
+
+
+class Win32Backend:
+    """基于 ``wm.winapi`` 与 ``DeferWindowPos`` 的真实窗口后端（仅 Windows）。"""
+
+    def get_window_rect(self, hwnd: int) -> Rect:
+        """读取可见边框（DWM 扩展边框，物理像素）。"""
+        from wm import winapi
+
+        return winapi.get_window_info(hwnd).rect
+
+    def set_window_rect(self, hwnd: int, rect: Rect) -> bool:
+        """单窗口设置；沿用 ``winapi.set_window_rect`` 的阴影边补偿，无权限抛 PermissionError。"""
+        from wm import winapi
+
+        winapi.set_window_rect(hwnd, rect)
+        return True
+
+    def set_window_rects(self, items: Sequence[tuple[int, Rect]]) -> dict[int, bool]:
+        """用 ``DeferWindowPos`` 一次提交整批移动，减少中间态闪烁。
+
+        任何一步失败（句柄失效、DeferWindowPos 返回 0）都会终止批处理，
+        未处理的窗口返回 ``False``，由调用方逐个回退到单窗口接口。
+        """
+        import ctypes
+        from ctypes import wintypes
+
+        from wm import winapi
+
+        results = {hwnd: False for hwnd, _ in items}
+        if not items:
+            return results
+        user32: Any = winapi._get_libs().user32
+        user32.BeginDeferWindowPos.argtypes = [ctypes.c_int]
+        user32.BeginDeferWindowPos.restype = ctypes.c_void_p
+        user32.DeferWindowPos.argtypes = [
+            ctypes.c_void_p,
+            wintypes.HWND,
+            wintypes.HWND,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_uint,
+        ]
+        user32.DeferWindowPos.restype = ctypes.c_void_p
+        user32.EndDeferWindowPos.argtypes = [ctypes.c_void_p]
+        user32.EndDeferWindowPos.restype = wintypes.BOOL
+
+        hdwp = user32.BeginDeferWindowPos(len(items))
+        if not hdwp:
+            return results
+        queued: list[int] = []
+        for hwnd, rect in items:
+            left, top, right, bottom = winapi._get_invisible_margins(hwnd)
+            new_hdwp = user32.DeferWindowPos(
+                hdwp,
+                hwnd,
+                None,
+                rect.x - left,
+                rect.y - top,
+                rect.width + left + right,
+                rect.height + top + bottom,
+                winapi._SWP_NOZORDER | winapi._SWP_NOACTIVATE,
+            )
+            if not new_hdwp:
+                # 失败后旧句柄已被系统释放，只能停止；已排队的窗口仍会提交。
+                break
+            hdwp = new_hdwp
+            queued.append(hwnd)
+        if user32.EndDeferWindowPos(hdwp):
+            for hwnd in queued:
+                results[hwnd] = True
+        return results
+
+    def is_maximized(self, hwnd: int) -> bool:
+        """窗口是否处于最大化或最小化状态（需要先还原）。"""
+        from wm import winapi
+
+        return winapi.is_window_maximized(hwnd) or winapi.is_window_minimized(hwnd)
+
+    def restore_window(self, hwnd: int) -> None:
+        """还原最大化/最小化窗口（SW_RESTORE）。"""
+        from wm import winapi
+
+        winapi._get_libs().user32.ShowWindow(hwnd, 9)
+
+    def raise_window(self, hwnd: int) -> None:
+        """不激活地把窗口抬到 Z 序最上（SWP_NOMOVE|NOSIZE|NOACTIVATE，置于 HWND_TOP）。"""
+        from wm import winapi
+
+        winapi._get_libs().user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)
+
+    def push_undo(self, hwnds: Sequence[int]) -> None:
+        """把整组窗口的当前状态（含 showCmd）作为一步压入共享撤销栈。"""
+        from wm import winapi
+
+        _shared_undo().push([winapi.get_window_info(h) for h in hwnds])
+
+    def pop_undo(self) -> bool:
+        """整组撤销最近一步。"""
+        return _shared_undo().pop_and_restore()
+
+
+def undo_last_group() -> bool:
+    """撤销最近一次由默认 ``Win32Backend`` 应用的整组排布。"""
+    return _shared_undo().pop_and_restore()
+
+
+@dataclass
+class _RoundOutcome:
+    """单轮应用的内部记录。"""
+
+    moved: list[int] = field(default_factory=list)
+    unchanged: list[int] = field(default_factory=list)
+    denied: list[int] = field(default_factory=list)
+    errors: dict[int, str] = field(default_factory=dict)
+
+
+def _within(a: Rect, b: Rect, tol: int = _VERIFY_TOLERANCE_PX) -> bool:
+    """两个矩形四项差值是否都在容差内。"""
+    return (
+        abs(a.x - b.x) <= tol
+        and abs(a.y - b.y) <= tol
+        and abs(a.width - b.width) <= tol
+        and abs(a.height - b.height) <= tol
+    )
+
+
+def _move_order(items: list[tuple[int, Rect, Rect]]) -> list[tuple[int, Rect]]:
+    """先缩小后放大：按“目标面积 - 当前面积”升序，避免放大窗口时短暂重叠或越界。"""
+    ordered = sorted(
+        items, key=lambda it: (it[1].width * it[1].height - it[2].width * it[2].height, it[0])
+    )
+    return [(hwnd, target) for hwnd, target, _ in ordered]
+
+
+def _apply_round(
+    backend: WindowBackend,
+    targets: dict[int, Rect],
+    originals: dict[int, Rect],
+) -> _RoundOutcome:
+    """执行一轮移动：还原最大化 -> 先缩后放 -> 批量提交 -> 失败者逐个回退。"""
+    out = _RoundOutcome()
+    is_max = getattr(backend, "is_maximized", None)
+    restore = getattr(backend, "restore_window", None)
+    pending: list[tuple[int, Rect, Rect]] = []
+    for hwnd, target in targets.items():
+        if is_max is not None and restore is not None and is_max(hwnd):
+            restore(hwnd)
+            current = backend.get_window_rect(hwnd)
+        else:
+            current = backend.get_window_rect(hwnd)
+        if _within(current, target, 0):
+            out.unchanged.append(hwnd)
+        else:
+            pending.append((hwnd, target, current))
+        originals.setdefault(hwnd, current)
+    ordered = _move_order(pending)
+
+    batch = getattr(backend, "set_window_rects", None)
+    done: dict[int, bool] = batch(ordered) if batch is not None and ordered else {}
+    for hwnd, target in ordered:
+        if done.get(hwnd):
+            out.moved.append(hwnd)
+            continue
+        try:
+            ok = backend.set_window_rect(hwnd, target)
+        except PermissionError as exc:  # 提权窗口：记下来当障碍物重解
+            out.denied.append(hwnd)
+            out.errors[hwnd] = f"拒绝访问: {exc}"
+            continue
+        if ok:
+            out.moved.append(hwnd)
+        else:
+            out.denied.append(hwnd)
+            out.errors[hwnd] = "set_window_rect 返回失败"
+    return out
+
+
+def _read_settled(backend: WindowBackend, hwnd: int) -> Rect:
+    """轮询读取可见边框，直到连续两次一致（窗口重绘/动画结束）或达到上限。"""
+    last = backend.get_window_rect(hwnd)
+    for _ in range(_SETTLE_MAX_POLLS):
+        if _SETTLE_INTERVAL_S > 0:
+            time.sleep(_SETTLE_INTERVAL_S)
+        cur = backend.get_window_rect(hwnd)
+        if cur == last:
+            return cur
+        last = cur
+    return last
+
+
+def _raise_stacks(backend: WindowBackend, candidate: LayoutCandidate, skip: set[int]) -> None:
+    """叠放格：约定组内元组按“最近使用在前”，从后往前抬起，最近使用的最终在最上。"""
+    raise_fn = getattr(backend, "raise_window", None)
+    if raise_fn is None:
+        return
+    for group in candidate.stack_groups:
+        for hwnd in reversed(group):
+            if hwnd not in skip:
+                raise_fn(hwnd)
+
+
+def _rollback(backend: WindowBackend, originals: dict[int, Rect], has_undo: bool) -> None:
+    """整组还原：优先用后端撤销栈（含 showCmd），否则按记录的原始矩形逐个恢复。"""
+    pop = getattr(backend, "pop_undo", None)
+    if has_undo and pop is not None:
+        try:
+            pop()
+            return
+        except Exception:  # noqa: BLE001 - 撤销失败时退回到手工还原
+            pass
+    for hwnd, rect in originals.items():
+        try:
+            backend.set_window_rect(hwnd, rect)
+        except Exception:  # noqa: BLE001, S112 - 尽力而为，继续还原其余窗口
+            continue
+
+
+def _re_solve_request(
+    request: ArrangeRequest,
+    backend: WindowBackend,
+    too_big: dict[int, Rect],
+    denied: set[int],
+) -> ArrangeRequest:
+    """把实测最小尺寸写回请求；提权窗口移出求解并作为障碍物。"""
+    windows = []
+    obstacles = list(request.obstacles)
+    for w in request.windows:
+        if w.hwnd in denied:
+            obstacles.append(backend.get_window_rect(w.hwnd))
+            continue
+        actual = too_big.get(w.hwnd)
+        if actual is not None:
+            old_w, old_h = w.envelope.min_size
+            new_min = (max(old_w, actual.width), max(old_h, actual.height))
+            win_min = w.window.min_size or (0, 0)
+            w = replace(
+                w,
+                envelope=replace(w.envelope, min_size=new_min),
+                window=replace(
+                    w.window, min_size=(max(win_min[0], new_min[0]), max(win_min[1], new_min[1]))
+                ),
+            )
+        windows.append(w)
+    return replace(request, windows=tuple(windows), obstacles=tuple(obstacles))
+
+
+def _pick_candidate(plan: ArrangePlan, previous: LayoutCandidate) -> LayoutCandidate | None:
+    """重解后优先选结构签名与上一轮相同的候选（保持用户预览过的样子），否则取最优。"""
+    for cand in plan.candidates:
+        if cand.structure_signature == previous.structure_signature:
+            return cand
+    return plan.candidates[0] if plan.candidates else None
+
+
+def _default_solver(request: ArrangeRequest) -> ArrangePlan:
+    """默认重解回调：惰性导入求解器。"""
+    from wm.arrange.search import solve
+
+    return solve(request)
+
+
 def apply_plan(
     candidate: LayoutCandidate,
     request: ArrangeRequest | None = None,
@@ -57,17 +359,126 @@ def apply_plan(
     re_solver: Callable[[ArrangeRequest], ArrangePlan] | None = None,
     max_rounds: int = 2,
 ) -> ApplyResult:
-    """将选中的候选布局方案批量应用到真实窗口（空实现骨架）。
+    """将选中的候选布局方案批量应用到真实窗口，并回读校验。
 
     Args:
         candidate: 用户确认的候选布局。
-        request: 可选的原始排布请求，用于回读发现最小尺寸冲突或障碍物时重解。
-        backend: 可选的底层窗口操作后端；缺省时由任务 37 接入 ``wm.winapi``。
-        re_solver: 可选的重解回调；缺省时使用 ``wm.arrange.search.solve``。
-        max_rounds: 最大回读重解轮次，默认 ``2``。
+        request: 可选的原始排布请求，用于回读发现最小尺寸冲突或障碍物时重解；
+            为 ``None`` 时不重解，只做一轮应用与校验。
+        backend: 底层窗口操作后端；缺省为 ``Win32Backend``。
+        re_solver: 重解回调；缺省使用 ``wm.arrange.search.solve``。
+        max_rounds: 最大“应用 + 回读”轮次，默认 ``2``（即最多重解 1 次后到位）。
 
     Returns:
-        批量应用结果 ``ApplyResult``（骨架阶段返回空结果）。
+        ``ApplyResult``。出现不可恢复异常时整组还原，``undo_group_id`` 为 ``None``，
+        异常信息写入 ``errors``，不向外抛出。
     """
-    _ = candidate, request, backend, re_solver, max_rounds
-    return ApplyResult()
+    first_targets = {p.hwnd: p.rect for p in candidate.placements if not p.unplaced}
+    skipped_unplaced = tuple(p.hwnd for p in candidate.placements if p.unplaced)
+    if not first_targets:
+        return ApplyResult(skipped_hwnds=skipped_unplaced)
+
+    be: WindowBackend = backend if backend is not None else Win32Backend()
+    solver = re_solver if re_solver is not None else _default_solver
+    originals: dict[int, Rect] = {}
+    has_undo = False
+    current = candidate
+    cur_request = request
+    failed: dict[int, str] = {}  # 拒绝访问的错误说明
+    notes: dict[int, str] = {}  # 最近一轮回读偏差说明
+    status: dict[int, str] = {}  # hwnd -> "moved" / "unchanged"，以最近一轮结果为准
+    denied_all: set[int] = set()
+    rounds = 0
+    re_solved = False
+    culprit = 0
+
+    try:
+        # 1. 先整组压撤销栈、记录原始矩形，之后任何失败都能整体还原。
+        for hwnd in first_targets:
+            originals[hwnd] = be.get_window_rect(hwnd)
+        push = getattr(be, "push_undo", None)
+        if push is not None:
+            push(list(first_targets))
+            has_undo = True
+
+        for round_no in range(1, max(1, max_rounds) + 1):
+            rounds = round_no
+            targets = {p.hwnd: p.rect for p in current.placements if not p.unplaced}
+            out = _apply_round(be, targets, originals)
+            for h in out.moved:
+                status[h] = "moved"
+            for h in out.unchanged:
+                # 前一轮已经动过的窗口，后一轮“无需再动”仍算已应用。
+                status.setdefault(h, "unchanged")
+            for h in out.denied:
+                status.pop(h, None)
+            denied_all.update(out.denied)
+            failed.update(out.errors)
+            notes = {}
+            _raise_stacks(be, current, set(out.denied))
+
+            # 2. 回读校验：尺寸与目标差 >4 px 说明窗口有自己的最小尺寸。
+            too_big: dict[int, Rect] = {}
+            for hwnd in out.moved + out.unchanged:
+                culprit = hwnd
+                actual = _read_settled(be, hwnd)
+                target = targets[hwnd]
+                if _within(actual, target):
+                    continue
+                size_off = (
+                    abs(actual.width - target.width) > _VERIFY_TOLERANCE_PX
+                    or abs(actual.height - target.height) > _VERIFY_TOLERANCE_PX
+                )
+                if size_off and (actual.width > target.width or actual.height > target.height):
+                    too_big[hwnd] = actual
+                failed_note = f"回读偏差: 目标 {target} 实际 {actual}"
+                notes[hwnd] = failed_note
+            denied = set(out.denied)
+            if not (too_big or denied) or cur_request is None or round_no >= max(1, max_rounds):
+                break
+
+            # 3. 重解：写入实测最小尺寸 / 把拒绝访问的窗口当障碍物。
+            cur_request = _re_solve_request(cur_request, be, too_big, denied)
+            re_solved = True
+            plan = solver(cur_request)
+            nxt = _pick_candidate(plan, current)
+            if nxt is None:
+                break
+            current = nxt
+            # 重解后新增的目标窗口也要有原始记录（理论上都在第一轮集合内）。
+            for p in current.placements:
+                if not p.unplaced and p.hwnd not in originals:
+                    originals[p.hwnd] = be.get_window_rect(p.hwnd)
+    except Exception as exc:  # noqa: BLE001 - 任何异常都整组还原，不留半成品
+        _rollback(be, originals, has_undo)
+        return ApplyResult(
+            failed_hwnds=tuple(first_targets),
+            skipped_hwnds=skipped_unplaced,
+            rounds=rounds,
+            re_solved=re_solved,
+            undo_group_id=None,
+            errors={culprit: f"{type(exc).__name__}: {exc}"},
+        )
+
+    final_targets = [p.hwnd for p in current.placements if not p.unplaced]
+    final_unplaced = tuple(p.hwnd for p in current.placements if p.unplaced)
+    applied = tuple(h for h in final_targets if status.get(h) == "moved")
+    skipped = tuple(
+        dict.fromkeys(
+            [
+                *skipped_unplaced,
+                *final_unplaced,
+                *(h for h in final_targets if status.get(h) == "unchanged"),
+            ]
+        )
+    )
+    failed_hwnds = tuple(sorted(denied_all))
+    return ApplyResult(
+        applied_hwnds=applied,
+        failed_hwnds=failed_hwnds,
+        skipped_hwnds=skipped,
+        rounds=rounds,
+        re_solved=re_solved,
+        undo_group_id=uuid.uuid4().hex,
+        errors={**notes, **failed},
+    )
