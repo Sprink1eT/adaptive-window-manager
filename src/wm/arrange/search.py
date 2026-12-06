@@ -2185,38 +2185,26 @@ def _stack_cascade_rect(
     win_h: int,
     step_px: int,
     usable_rect: Rect,
+    min_size: tuple[int, int],
 ) -> Rect:
-    """计算居中叠放组中第 ``step_index``（>=1）个后景窗口的目标矩形。
+    """优先保留左上等距锚点；尺寸超出右下时只收掉超出的部分。"""
+    offset = step_index * step_px
+    x, y = lead_rect.x - offset, lead_rect.y - offset
+    right = usable_rect.x + usable_rect.width
+    bottom = usable_rect.y + usable_rect.height
+    min_w, min_h = min_size
+    if usable_rect.x <= x <= right - min_w and usable_rect.y <= y <= bottom - min_h:
+        return Rect(x, y, min(win_w, right - x), min(win_h, bottom - y))
 
-    默认相对居中主窗口向左上逐级错开 ``step_px``（24–48 px），使无论后景窗口比主窗口大或小，
-    其顶部标题栏与左侧边框始终露出 ``step_px`` 宽的可点击区域；若左上空间不足（例如贴近障碍物），
-    自动改向右下外露。坐标仅依赖 ``(lead_rect, step_index)``，保证增删末尾背景窗口时其余窗口零位移。
-    """
-    ux1, uy1 = usable_rect.x, usable_rect.y
-    ux2, uy2 = usable_rect.x + usable_rect.width, usable_rect.y + usable_rect.height
-
-    cand_x = lead_rect.x - step_index * step_px
-    if cand_x < ux1:
-        # 左侧空间不足时向右外露可点击边缘
-        right_protrude = (lead_rect.x + lead_rect.width) + step_index * step_px - win_w
-        if right_protrude + win_w <= ux2 and right_protrude >= ux1:
-            cand_x = right_protrude
-        else:
-            cand_x = int(clamp(float(cand_x), float(ux1), float(max(ux1, ux2 - win_w))))
-    else:
-        cand_x = min(cand_x, max(ux1, ux2 - win_w))
-
-    cand_y = lead_rect.y - step_index * step_px
-    if cand_y < uy1:
-        bottom_protrude = (lead_rect.y + lead_rect.height) + step_index * step_px - win_h
-        if bottom_protrude + win_h <= uy2 and bottom_protrude >= uy1:
-            cand_y = bottom_protrude
-        else:
-            cand_y = int(clamp(float(cand_y), float(uy1), float(max(uy1, uy2 - win_h))))
-    else:
-        cand_y = min(cand_y, max(uy1, uy2 - win_h))
-
-    return Rect(x=cand_x, y=cand_y, width=win_w, height=win_h)
+    # 左上放不下时延续右 / 下边缘向外露出的规则，再钳回工作区。
+    x = lead_rect.x + lead_rect.width + offset - win_w
+    y = lead_rect.y + lead_rect.height + offset - win_h
+    return Rect(
+        min(max(x, usable_rect.x), right - win_w),
+        min(max(y, usable_rect.y), bottom - win_h),
+        win_w,
+        win_h,
+    )
 
 
 def _previous_rects_has_overlap(
@@ -2247,7 +2235,7 @@ def _centered_stacked_candidate(
     """构造“居中叠放”候选布局（任务 42）：
 
     - 主窗口按能力 A 最佳尺寸在可用工作区内水平+垂直居中；
-    - 其余可移动窗口按各自最佳尺寸逐级错开 24–48 px 叠放在主窗口后面，露出边缘可点击；
+    - 其余窗口左上角逐级错开 24–48 px，优先保留最佳尺寸与等距可点击边缘；
     - 若 ``previous_rects`` 已是一组叠放布局，则保持已有窗口原位不动（M8 = 0 位移），
       仅将新增窗口按错开步长排入后景。
     """
@@ -2324,7 +2312,7 @@ def _centered_stacked_candidate(
                 rects[w.hwnd] = pr
                 continue
         wk, hk = sizes[w.hwnd]
-        rects[w.hwnd] = _stack_cascade_rect(lead_rect, idx, wk, hk, step, usable_rect)
+        rects[w.hwnd] = _stack_cascade_rect(lead_rect, idx, wk, hk, step, usable_rect, (mw, mh))
 
     stack_group = tuple(w.hwnd for w in ordered_movable)
     stack_groups = (stack_group,)

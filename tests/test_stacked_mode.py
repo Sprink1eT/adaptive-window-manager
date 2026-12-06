@@ -15,7 +15,12 @@ from wm.arrange.bench import load_scenarios, run_benchmark
 from wm.arrange.cost import evaluate_candidate, is_simultaneous_view_task
 from wm.arrange.geom import intersection_area, rect_center, rects_overlap
 from wm.arrange.metrics import hard_violations, irrelevant_change_displacement
-from wm.arrange.search import select_default_layout_mode, solve, stack_offset_px
+from wm.arrange.search import (
+    _stack_cascade_rect,
+    select_default_layout_mode,
+    solve,
+    stack_offset_px,
+)
 from wm.arrange.stack_cycle import StackCycler, find_overlapping_stack_group
 from wm.hotkey import HotkeyManager
 from wm.learn import Choice, WeightLearner, fit_weights
@@ -293,6 +298,53 @@ def test_centered_stacked_geometry_and_exposed_clickable_edges(dpi: int) -> None
     assert rects_overlap(pri_rect, term_rect)
     assert intersection_area(pri_rect, term_rect) < term_rect.width * term_rect.height
     assert intersection_area(term_rect, docs_rect) < docs_rect.width * docs_rect.height
+
+
+def test_centered_stack_keeps_five_varied_windows_on_the_same_staircase() -> None:
+    work = Rect(100, 50, 1000, 800)
+    windows = tuple(
+        _make_win_input(
+            hwnd,
+            f"app{hwnd}",
+            WindowRole.COMPANION,
+            1.0,
+            (SizeTier(320, 240, 760, "最小"), SizeTier(width, 240, 760, "偏好", quality=1.0)),
+            aspect_ratio=width / height,
+            dpi=96,
+        )
+        for hwnd, (width, height) in enumerate(
+            [(640, 480), (980, 750), (720, 520), (560, 360), (480, 320)], start=1
+        )
+    )
+    request = ArrangeRequest(work_area=work, windows=windows, layout_mode=LayoutMode.STACKED)
+
+    def placements(req: ArrangeRequest) -> dict[int, Rect]:
+        candidate = solve(req).candidates[0]
+        assert candidate.stack_groups == (tuple(w.hwnd for w in req.windows),)
+        assert hard_violations(req, candidate) == 0
+        return {p.hwnd: p.rect for p in candidate.placements}
+
+    full = placements(request)
+    lead = full[1]
+    step = stack_offset_px(96)
+    for index, rect in enumerate(full.values()):
+        assert (rect.x, rect.y) == (lead.x - index * step, lead.y - index * step)
+    assert len({(r.width, r.height) for r in full.values()}) == len(windows)
+
+    short = placements(replace(request, windows=windows[:-1], previous_rects=full))
+    assert short == {hwnd: full[hwnd] for hwnd in short}
+    assert placements(replace(request, previous_rects=short)) == full
+
+
+@pytest.mark.parametrize("lead", [Rect(20, 140, 300, 220), Rect(160, 20, 300, 220)])
+def test_stack_cascade_falls_back_to_bottom_right_when_either_edge_is_close(
+    lead: Rect,
+) -> None:
+    usable = Rect(10, 10, 900, 700)
+    step = stack_offset_px(96)
+    rect = _stack_cascade_rect(lead, 1, 280, 200, step, usable, (200, 160))
+    assert rect.x + rect.width == lead.x + lead.width + step
+    assert rect.y + rect.height == lead.y + lead.height + step
 
 
 # ---------------------------------------------------------------------------
