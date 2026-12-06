@@ -1,0 +1,119 @@
+{
+  "name": "21_auto_watch_chat_tiled",
+  "title": "默认模式对比：视频+参考+聊天并行观看自动平铺",
+  "description": "任务 42 任务类型对比场景（默认 auto 模式）：Bilibili 视频（MEDIA 主角）+ Edge 课程讲义（REFERENCE）+ 微信（AMBIENT），因需要同时观看，默认优先选择零重叠平铺方案。",
+  "tags": ["watch-chat", "media", "tiled-default", "auto-mode"],
+  "work_area": {"x": 0, "y": 0, "width": 2560, "height": 1392},
+  "dpi": 120,
+  "resolution": [2560, 1440],
+  "margin": 8,
+  "gap": 8,
+  "slack_strategy": "compact_center",
+  "layout_mode": "auto",
+  "max_candidates": 3,
+  "obstacles": [],
+  "associations": [
+    ["msedge.exe:bilibili", "msedge.exe:slides", 0.7],
+    ["msedge.exe:bilibili", "wechat.exe", 0.5]
+  ],
+  "windows": [
+    {
+      "hwnd": 2101,
+      "process_name": "msedge.exe",
+      "class_name": "Chrome_WidgetWin_1",
+      "title": "公开课视频 - 哔哩哔哩 - Microsoft Edge",
+      "app_id": "msedge.exe:bilibili",
+      "role": "primary",
+      "weight": 1.0,
+      "current_rect": {"x": 100, "y": 80, "width": 1440, "height": 900},
+      "min_size": [1120, 680],
+      "traits": {
+        "role_hint": "primary",
+        "shape": "media",
+        "interaction": "reading",
+        "privacy": "normal",
+        "confidence": 0.95,
+        "source": "rule",
+        "pane_count": 2
+      },
+      "envelope": {
+        "height_rule": "bound",
+        "source": "preset",
+        "min_size": [1120, 680],
+        "saturation_width": 1520,
+        "aspect_ratio": 1.6,
+        "tiers": [
+          {"width": 1120, "min_height": 680, "max_height": 780, "label": "紧凑播放", "quality": 0.85},
+          {"width": 1440, "min_height": 840, "max_height": 960, "label": "标准播放", "quality": 1.0}
+        ]
+      }
+    },
+    {
+      "hwnd": 2102,
+      "process_name": "msedge.exe",
+      "class_name": "Chrome_WidgetWin_1",
+      "title": "课程讲义 - Microsoft Edge",
+      "app_id": "msedge.exe:slides",
+      "role": "reference",
+      "weight": 0.5,
+      "current_rect": {"x": 1560, "y": 60, "width": 900, "height": 620},
+      "min_size": [780, 480],
+      "traits": {
+        "role_hint": "reference",
+        "shape": "document",
+        "interaction": "reading",
+        "privacy": "normal",
+        "confidence": 0.9,
+        "source": "rule",
+        "pane_count": 1
+      },
+      "envelope": {
+        "height_rule": "free",
+        "source": "preset",
+        "min_size": [780, 480],
+        "saturation_width": 1040,
+        "aspect_ratio": null,
+        "tiers": [
+          {"width": 900, "min_height": 520, "max_height": 1376, "label": "讲义列", "quality": 1.0}
+        ]
+      }
+    },
+    {
+      "hwnd": 2103,
+      "process_name": "WeChat.exe",
+      "class_name": "WeChatMainWndForPC",
+      "title": "微信",
+      "app_id": "wechat.exe",
+      "role": "ambient",
+      "weight": 0.25,
+      "current_rect": {"x": 1560, "y": 720, "width": 900, "height": 600},
+      "min_size": [900, 600],
+      "traits": {
+        "role_hint": "ambient",
+        "shape": "fixed",
+        "interaction": "glancing",
+        "privacy": "local_only",
+        "confidence": 1.0,
+        "source": "rule",
+        "pane_count": 2
+      },
+      "envelope": {
+        "height_rule": "fixed",
+        "source": "measured",
+        "min_size": [900, 600],
+        "saturation_width": 960,
+        "aspect_ratio": 1.5,
+        "tiers": [
+          {"width": 900, "min_height": 600, "max_height": 680, "label": "标准双栏", "quality": 1.0}
+        ]
+      }
+    }
+  ],
+  "expectations": {
+    "max_hard_violations": 0,
+    "expected_relaxation_level": 0,
+    "min_preferred_tier_rate": 1.0,
+    "min_space_utilization": 0.65,
+    "notes": "含 MEDIA 视频窗口的并行观看场景，auto 模式默认优先平铺，空间利用率 >= 65%。"
+  }
+}

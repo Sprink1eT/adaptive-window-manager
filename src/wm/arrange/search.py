@@ -31,6 +31,7 @@ from wm.arrange.cost import (
     STABILITY_DIAG_FRACTION,
     evaluate_candidate,
     harmonious_ratio,
+    is_simultaneous_view_task,
     preferred_tier_index,
     target_aspect_ratio,
 )
@@ -43,6 +44,7 @@ from wm.types import (
     EnvelopeSource,
     HeightRule,
     LayoutCandidate,
+    LayoutMode,
     Rect,
     SizeEnvelope,
     SlackStrategy,
@@ -70,6 +72,96 @@ _FAST_FILTER_THRESHOLD = 24
 _EXACT_RESCORE_LIMIT = 24
 _SNAP_FRACTIONS: tuple[float, ...] = (2.0 / 3.0, 1.0 / 2.0, 1.0 / 3.0)
 _SNAP_TOLERANCE = 0.03
+STACK_OFFSET_MIN_PX = 24
+STACK_OFFSET_MAX_PX = 48
+_STACK_OFFSET_BASE_96_PX = 32.0
+
+
+def select_default_layout_mode(windows: Sequence[ArrangeWindowInput]) -> LayoutMode:
+    """根据窗口集合的任务形态选择默认布局模式（任务 42）。
+
+    - 需要同时看的场景（如“视频 + 聊天” / 含 ``MEDIA`` 媒体窗口、无主角或纯浏览场景）
+      默认返回 ``LayoutMode.TILED``（平铺）；
+    - 专注工作场景（编码、写作等，含 ``PRIMARY`` 主角且存在持续输入或多栏工作台）
+      默认返回 ``LayoutMode.STACKED``（居中叠放）。
+    """
+    if is_simultaneous_view_task(windows):
+        return LayoutMode.TILED
+    return LayoutMode.STACKED
+
+
+def stack_offset_px(dpi: int) -> int:
+    """按显示器 DPI 计算居中叠放模式的逐级错开步长，严格落在 ``[24, 48]`` 物理像素内。"""
+    scaled = _round8_bounded(
+        _STACK_OFFSET_BASE_96_PX * max(dpi, 1) / 96.0,
+        STACK_OFFSET_MIN_PX,
+        STACK_OFFSET_MAX_PX,
+    )
+    return int(clamp(float(scaled), float(STACK_OFFSET_MIN_PX), float(STACK_OFFSET_MAX_PX)))
+
+
+def optimal_window_size(
+    inp: ArrangeWindowInput,
+    usable_rect: Rect,
+) -> tuple[int, int] | None:
+    """计算单个窗口在可用工作区内的能力 A 最佳尺寸（偏好档/高舒适度档）。
+
+    若可用工作区连该窗口的不塌缩硬最小尺寸都无法容纳，返回 ``None``。
+    """
+    bw, bh = usable_rect.width, usable_rect.height
+    if bw <= 0 or bh <= 0:
+        return None
+
+    env = inp.envelope
+    sys_min_w = inp.window.min_size[0] if inp.window.min_size is not None else 0
+    sys_min_h = inp.window.min_size[1] if inp.window.min_size is not None else 0
+    hard_min_w = max(1, env.min_size[0], sys_min_w, env.tiers[0].width if env.tiers else 1)
+    hard_min_h = max(1, env.min_size[1], sys_min_h, env.tiers[0].min_height if env.tiers else 1)
+    if hard_min_w > bw or hard_min_h > bh:
+        return None
+
+    fixed_size = env.source is EnvelopeSource.ESTIMATED or env.height_rule is HeightRule.FIXED
+    chosen_idx = 0
+    if env.tiers:
+        if inp.role is WindowRole.AMBIENT:
+            chosen_idx = 0
+        else:
+            cost_pref = preferred_tier_index(env, inp.role)
+            max_q = max(t.quality for t in env.tiers)
+            qual_pref = next(
+                (i for i, t in enumerate(env.tiers) if t.quality >= max_q - 1e-9),
+                cost_pref,
+            )
+            ideal_idx = max(cost_pref, qual_pref)
+            chosen_idx = 0
+            for idx in range(ideal_idx, -1, -1):
+                if env.tiers[idx].width <= bw and max(hard_min_h, env.tiers[idx].min_height) <= bh:
+                    chosen_idx = idx
+                    break
+
+    tier = env.tiers[chosen_idx] if env.tiers else None
+    raw_w = max(hard_min_w, tier.width if tier is not None else hard_min_w)
+    capped_w = min(bw, raw_w)
+    opt_w = capped_w if fixed_size else _round8_bounded(capped_w, capped_w, bw)
+
+    tier_min_h = tier.min_height if tier is not None else hard_min_h
+    lo_h = min(bh, max(hard_min_h, tier_min_h))
+    tier_max_h = tier.max_height if tier is not None else bh
+    hi_h = max(lo_h, min(bh, tier_max_h))
+
+    if fixed_size:
+        if env.aspect_ratio is not None and env.aspect_ratio > 0.0:
+            ideal_h = round(opt_w / env.aspect_ratio)
+            opt_h = int(clamp(float(ideal_h), float(lo_h), float(hi_h)))
+        else:
+            opt_h = lo_h
+    else:
+        ratio = target_aspect_ratio(env, opt_w, tier)
+        # 自由高度窗口无显式宽高比时采用 3:2 舒适阅读比例（与切分树倒水第 1 阶段一致）
+        ideal_h = round(opt_w / ratio) if ratio is not None and ratio > 0.0 else round(opt_w / 1.5)
+        opt_h = int(clamp(float(ideal_h), float(lo_h), float(hi_h)))
+
+    return opt_w, opt_h
 
 
 @dataclass(frozen=True)
@@ -2082,6 +2174,229 @@ def _attempt_up_to_level2(
     return []
 
 
+def _stack_cascade_rect(
+    lead_rect: Rect,
+    step_index: int,
+    win_w: int,
+    win_h: int,
+    step_px: int,
+    usable_rect: Rect,
+) -> Rect:
+    """计算居中叠放组中第 ``step_index``（>=1）个后景窗口的目标矩形。
+
+    默认相对居中主窗口向左上逐级错开 ``step_px``（24–48 px），使无论后景窗口比主窗口大或小，
+    其顶部标题栏与左侧边框始终露出 ``step_px`` 宽的可点击区域；若左上空间不足（例如贴近障碍物），
+    自动改向右下外露。坐标仅依赖 ``(lead_rect, step_index)``，保证增删末尾背景窗口时其余窗口零位移。
+    """
+    ux1, uy1 = usable_rect.x, usable_rect.y
+    ux2, uy2 = usable_rect.x + usable_rect.width, usable_rect.y + usable_rect.height
+
+    cand_x = lead_rect.x - step_index * step_px
+    if cand_x < ux1:
+        # 左侧空间不足时向右外露可点击边缘
+        right_protrude = (lead_rect.x + lead_rect.width) + step_index * step_px - win_w
+        if right_protrude + win_w <= ux2 and right_protrude >= ux1:
+            cand_x = right_protrude
+        else:
+            cand_x = int(clamp(float(cand_x), float(ux1), float(max(ux1, ux2 - win_w))))
+    else:
+        cand_x = min(cand_x, max(ux1, ux2 - win_w))
+
+    cand_y = lead_rect.y - step_index * step_px
+    if cand_y < uy1:
+        bottom_protrude = (lead_rect.y + lead_rect.height) + step_index * step_px - win_h
+        if bottom_protrude + win_h <= uy2 and bottom_protrude >= uy1:
+            cand_y = bottom_protrude
+        else:
+            cand_y = int(clamp(float(cand_y), float(uy1), float(max(uy1, uy2 - win_h))))
+    else:
+        cand_y = min(cand_y, max(uy1, uy2 - win_h))
+
+    return Rect(x=cand_x, y=cand_y, width=win_w, height=win_h)
+
+
+def _previous_rects_has_overlap(
+    movable: Sequence[ArrangeWindowInput],
+    previous_rects: dict[int, Rect],
+) -> bool | None:
+    """检查 ``previous_rects`` 中已记录的可移动窗口布局是平铺（False）还是叠放（True）。
+
+    少于 2 个历史窗口时返回 ``None``（不构成既有模式约束）。
+    """
+    kept_rects = [previous_rects[w.hwnd] for w in movable if w.hwnd in previous_rects]
+    if len(kept_rects) < 2:
+        return None
+    for i in range(len(kept_rects)):
+        for j in range(i + 1, len(kept_rects)):
+            if rects_overlap(kept_rects[i], kept_rects[j]):
+                return True
+    return False
+
+
+def _centered_stacked_candidate(
+    ordered_movable: Sequence[ArrangeWindowInput],
+    pinned_inputs: Sequence[ArrangeWindowInput],
+    unplaced_inputs: Sequence[ArrangeWindowInput],
+    request: ArrangeRequest,
+    usable_rect: Rect,
+) -> LayoutCandidate | None:
+    """构造“居中叠放”候选布局（任务 42）：
+
+    - 主窗口按能力 A 最佳尺寸在可用工作区内水平+垂直居中；
+    - 其余可移动窗口按各自最佳尺寸逐级错开 24–48 px 叠放在主窗口后面，露出边缘可点击；
+    - 若 ``previous_rects`` 已是一组叠放布局，则保持已有窗口原位不动（M8 = 0 位移），
+      仅将新增窗口按错开步长排入后景。
+    """
+    if len(ordered_movable) < 2 or usable_rect.width <= 0 or usable_rect.height <= 0:
+        return None
+
+    sizes: dict[int, tuple[int, int]] = {}
+    slot_min_map: dict[int, tuple[int, int]] = {}
+    for w in ordered_movable:
+        opt = optimal_window_size(w, usable_rect)
+        if opt is None:
+            return None
+        sizes[w.hwnd] = opt
+        sys_min_w = w.window.min_size[0] if w.window.min_size is not None else 0
+        sys_min_h = w.window.min_size[1] if w.window.min_size is not None else 0
+        env = w.envelope
+        slot_min_map[w.hwnd] = (
+            max(1, env.min_size[0], sys_min_w, env.tiers[0].width if env.tiers else 1),
+            max(1, env.min_size[1], sys_min_h, env.tiers[0].min_height if env.tiers else 1),
+        )
+
+    lead = ordered_movable[0]
+    lead_w, lead_h = sizes[lead.hwnd]
+    lead_area = lead_w * lead_h
+    # 主角存在时，自由伸缩的后景伴随/参考窗口面积不超过主角面积（保持不低于硬最小高）
+    if lead.role is WindowRole.PRIMARY:
+        for w in ordered_movable[1:]:
+            if w.role in (WindowRole.AMBIENT, WindowRole.EXCLUDED):
+                continue
+            wk, hk = sizes[w.hwnd]
+            if wk * hk > lead_area and wk > 0:
+                _, min_hk = slot_min_map[w.hwnd]
+                capped_hk = max(min_hk, lead_area // wk)
+                if capped_hk < hk:
+                    sizes[w.hwnd] = (wk, capped_hk)
+    step = stack_offset_px(lead.envelope.dpi)
+
+    # 若 previous_rects 已处于合法叠放态，优先沿用已有窗口矩形以保证增删背景窗口时 M8 = 0
+    prev = request.previous_rects
+    use_prev_stack = _previous_rects_has_overlap(ordered_movable, prev) is True
+    rects: dict[int, Rect] = {}
+    if use_prev_stack and lead.hwnd in prev:
+        prev_lead = prev[lead.hwnd]
+        mw0, mh0 = slot_min_map[lead.hwnd]
+        if (
+            prev_lead.width >= mw0
+            and prev_lead.height >= mh0
+            and rect_contains(usable_rect, prev_lead)
+        ):
+            lead_rect = prev_lead
+        else:
+            use_prev_stack = False
+            lead_rect = Rect(
+                x=usable_rect.x + (usable_rect.width - lead_w) // 2,
+                y=usable_rect.y + (usable_rect.height - lead_h) // 2,
+                width=lead_w,
+                height=lead_h,
+            )
+    else:
+        use_prev_stack = False
+        lead_rect = Rect(
+            x=usable_rect.x + (usable_rect.width - lead_w) // 2,
+            y=usable_rect.y + (usable_rect.height - lead_h) // 2,
+            width=lead_w,
+            height=lead_h,
+        )
+
+    rects[lead.hwnd] = lead_rect
+    for idx, w in enumerate(ordered_movable[1:], start=1):
+        mw, mh = slot_min_map[w.hwnd]
+        if use_prev_stack and w.hwnd in prev:
+            pr = prev[w.hwnd]
+            if pr.width >= mw and pr.height >= mh and rect_contains(usable_rect, pr):
+                rects[w.hwnd] = pr
+                continue
+        wk, hk = sizes[w.hwnd]
+        rects[w.hwnd] = _stack_cascade_rect(lead_rect, idx, wk, hk, step, usable_rect)
+
+    stack_group = tuple(w.hwnd for w in ordered_movable)
+    stack_groups = (stack_group,)
+    by_hwnd: dict[int, WindowPlacement] = {}
+    for idx, w in enumerate(ordered_movable):
+        r = rects[w.hwnd]
+        if use_prev_stack and w.hwnd in prev and r == prev[w.hwnd]:
+            reason = "沿用上次叠放位置"
+        elif idx == 0:
+            reason = "主角按最佳尺寸居中"
+        else:
+            reason = f"居中叠放（错开 {step}px 露边可点）"
+        by_hwnd[w.hwnd] = WindowPlacement(
+            hwnd=w.hwnd,
+            app_id=w.app_id,
+            rect=r,
+            role=w.role,
+            tier_index=_select_tier_index(w.envelope, r.width),
+            stacked=True,
+            unplaced=False,
+            reason=reason,
+        )
+
+    for p_inp in pinned_inputs:
+        by_hwnd[p_inp.hwnd] = WindowPlacement(
+            hwnd=p_inp.hwnd,
+            app_id=p_inp.app_id,
+            rect=p_inp.current_rect,
+            role=p_inp.role,
+            tier_index=_select_tier_index(p_inp.envelope, p_inp.current_rect.width),
+            stacked=False,
+            unplaced=False,
+            reason="已锁定原位",
+        )
+
+    for u_inp in unplaced_inputs:
+        by_hwnd[u_inp.hwnd] = WindowPlacement(
+            hwnd=u_inp.hwnd,
+            app_id=u_inp.app_id,
+            rect=u_inp.current_rect,
+            role=u_inp.role,
+            tier_index=-1,
+            stacked=False,
+            unplaced=True,
+            reason="空间不足，保持原位不参与排布",
+        )
+
+    win_map = {w.hwnd: w for w in request.windows}
+    placements = tuple(by_hwnd[w.hwnd] for w in request.windows)
+    if _has_hard_violation(
+        placements,
+        win_map,
+        slot_min_map,
+        request.work_area,
+        request.obstacles,
+        stack_groups,
+    ):
+        return None
+
+    total_cost, breakdown = evaluate_candidate(placements, request, effective_area=usable_rect)
+    sig = f"stacked_center({','.join(w.role.value for w in ordered_movable)})"
+    explanation = (
+        f"居中叠放布局；主角 {lead.app_id} 位于居中（{lead_rect.width}×{lead_rect.height}），"
+        f"其余 {len(ordered_movable) - 1} 个窗口错开 {step}px 叠放在后并露边可点（松弛 0 级）。"
+    )
+    return LayoutCandidate(
+        placements=placements,
+        total_cost=total_cost,
+        cost_breakdown=breakdown,
+        relaxation_level=0,
+        structure_signature=sig,
+        explanation=explanation,
+        stack_groups=stack_groups,
+    )
+
+
 def solve(request: ArrangeRequest) -> ArrangePlan:
     """根据排布请求求解多样化、确定性的候选布局方案。
 
@@ -2142,6 +2457,22 @@ def solve(request: ArrangeRequest) -> ArrangePlan:
         key=lambda w: (-w.weight, _ROLE_SORT_ORDER.get(w.role, 9), w.app_id, w.hwnd),
     )
 
+    stacked_cand: LayoutCandidate | None = None
+    if (
+        request.layout_mode is not LayoutMode.TILED
+        and request.slack_strategy is not SlackStrategy.FILL
+        and len(ordered_movable) >= 2
+        and usable_rect.width > 0
+        and usable_rect.height > 0
+    ):
+        stacked_cand = _centered_stacked_candidate(
+            ordered_movable,
+            pinned_inputs,
+            (),
+            request,
+            usable_rect,
+        )
+
     # 先尝试 0 -> 1 -> 2 级松弛（全员放置）
     if usable_rect.width > 0 and usable_rect.height > 0:
         candidates = _attempt_up_to_level2(
@@ -2153,6 +2484,24 @@ def solve(request: ArrangeRequest) -> ArrangePlan:
             all_obstacles,
             eff_gap,
         )
+        if stacked_cand is not None:
+            max_k = max(1, request.max_candidates)
+            if request.layout_mode is LayoutMode.STACKED:
+                merged = [stacked_cand, *candidates][:max_k]
+                return ArrangePlan(candidates=tuple(merged), request_summary=summary)
+            # LayoutMode.AUTO：若 previous_rects 已处于平铺会话，增量候选凭低 stability 代价排第 1；
+            # 否则按含 overlap 权重的总代价统一排序，并在 max_k >= 2 时保留两种模式供切换学习。
+            combined = sorted(
+                [stacked_cand, *candidates],
+                key=lambda c: (round(c.total_cost, 12), c.structure_signature),
+            )
+            top = combined[:max_k]
+            if max_k >= 2 and candidates and stacked_cand not in top:
+                top = sorted(
+                    [*top[: max_k - 1], stacked_cand],
+                    key=lambda c: (round(c.total_cost, 12), c.structure_signature),
+                )
+            return ArrangePlan(candidates=tuple(top), request_summary=summary)
         if candidates:
             return ArrangePlan(candidates=tuple(candidates), request_summary=summary)
 

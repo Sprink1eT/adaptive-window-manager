@@ -1,10 +1,11 @@
-"""多窗口布局 11 项归一化代价函数（对应方案 §9.3）。
+"""多窗口布局 12 项归一化代价函数（对应方案 §9.3 + 任务 42 可学习遮挡项）。
 
 本模块严格保持纯 Python，不依赖任何 Windows API、OpenCV 或 PySide6，
-确保跨平台确定性回归测试与偏好学习层（感知机权重更新）可直接复用。
+确保跨平台确定性回归测试与偏好学习层（历史重放权重拟合）可直接复用。
 
 设计约定：
-- 前 10 项代价均归一化到闭区间 ``[0.0, 1.0]``，数值越小表示布局越优；
+- ``shortfall`` .. ``stability`` 与 ``overlap`` 共 11 项惩罚均归一化到闭区间 ``[0.0, 1.0]``，
+  数值越小表示布局越优；
 - ``preference`` 项归一化到闭区间 ``[-1.0, 0.0]``，命中历史偏好侧边或场景记忆时为负值（减分奖励）；
 - ``cost_breakdown`` 保存**未乘权重**的归一化特征值 ``phi_k``，便于偏好学习层直接按
   ``w <- w + eta * (phi_skipped - phi_chosen)`` 更新权重，同时“为什么这样排”面板可直观展示。
@@ -28,8 +29,10 @@ from wm.arrange.geom import (
 from wm.types import (
     ArrangeRequest,
     ArrangeWindowInput,
+    ContentShape,
     EnvelopeSource,
     HeightRule,
+    InteractionMode,
     Rect,
     SizeEnvelope,
     SizeTier,
@@ -499,12 +502,129 @@ def _compute_preference(
     return -clamp(bonus, 0.0, 1.0)
 
 
+def is_simultaneous_view_task(windows: Sequence[ArrangeWindowInput]) -> bool:
+    """判断当前待排布窗口集合是否属于“需要同时并行观看”的任务场景。
+
+    规则：
+    1. 可移动非排除窗口少于 2 个时无需叠放，视为常规平铺；
+    2. 含有视频媒体窗口（``ContentShape.MEDIA``，如“视频 + 聊天 / 笔记”）时，
+       用户需要一边看视频一边看聊天或参考资料，遮挡会直接打断任务，优先平铺；
+    3. 没有主角（``PRIMARY``）窗口时（如全背景小组件），应平铺贴边展示；
+    4. 没有任何持续输入（``InteractionMode.TYPING``）且主角不是多栏工作台（``MULTIPANE``）时，
+       属于纯阅读/浏览对照场景，优先平铺；
+    5. 其余含 ``PRIMARY`` 的编码、写作等专注工作场景返回 ``False``（适合居中叠放）。
+    """
+    active = [w for w in windows if not w.pinned and w.role is not WindowRole.EXCLUDED]
+    if len(active) < 2:
+        return True
+    if any(w.traits.shape is ContentShape.MEDIA for w in active):
+        return True
+    primaries = [w for w in active if w.role is WindowRole.PRIMARY]
+    if not primaries:
+        return True
+    has_typing = any(w.traits.interaction is InteractionMode.TYPING for w in active)
+    has_multipane_primary = any(p.traits.shape is ContentShape.MULTIPANE for p in primaries)
+    return not (has_typing or has_multipane_primary)
+
+
+def _covered_area_in_rect(target: Rect, occluders: Sequence[Rect]) -> int:
+    """用坐标离散化精确计算 ``target`` 内部被 ``occluders`` 并集遮挡的像素面积。"""
+    if target.width <= 0 or target.height <= 0 or not occluders:
+        return 0
+    tx1, ty1 = target.x, target.y
+    tx2, ty2 = target.x + target.width, target.y + target.height
+    clipped: list[tuple[int, int, int, int]] = []
+    xs_set: set[int] = set()
+    ys_set: set[int] = set()
+    for occ in occluders:
+        if occ.width <= 0 or occ.height <= 0:
+            continue
+        x1 = max(tx1, occ.x)
+        y1 = max(ty1, occ.y)
+        x2 = min(tx2, occ.x + occ.width)
+        y2 = min(ty2, occ.y + occ.height)
+        if x1 < x2 and y1 < y2:
+            clipped.append((x1, y1, x2, y2))
+            xs_set.add(x1)
+            xs_set.add(x2)
+            ys_set.add(y1)
+            ys_set.add(y2)
+    if not clipped:
+        return 0
+    xs = sorted(xs_set)
+    ys = sorted(ys_set)
+    covered = 0
+    for r in range(len(ys) - 1):
+        y1, y2 = ys[r], ys[r + 1]
+        row_h = y2 - y1
+        for c in range(len(xs) - 1):
+            x1, x2 = xs[c], xs[c + 1]
+            if any(
+                rx1 <= x1 and x2 <= rx2 and ry1 <= y1 and y2 <= ry2
+                for rx1, ry1, rx2, ry2 in clipped
+            ):
+                covered += (x2 - x1) * row_h
+    return covered
+
+
+def _compute_overlap(
+    movable_pairs: Sequence[tuple[WindowPlacement, ArrangeWindowInput | None]],
+    request: ArrangeRequest,
+) -> float:
+    """12. overlap：叠放/重叠造成的遮挡惩罚，范围 ``[0.0, 1.0]``。
+
+    平铺布局无任何窗口重叠，``overlap`` 恒为 ``0.0``；
+    允许叠放时按前→后 Z 序（主角最前，其余按权重降序）计算后方窗口的平均被遮挡比例，
+    并结合任务类型调节：
+    - 并行观看场景（如视频+聊天）：全额计入遮挡比例（``1.0 * raw_occ``），使默认优先平铺；
+    - 专注工作场景（如编码/写作）：露出可点击边缘的错开叠放按温和系数（``0.35 * raw_occ``）计入，
+      完全同矩形覆盖按较高系数（``0.80 * raw_occ``）计入，同时保留足够梯度供 ``wm.learn`` 学习。
+    """
+    placed = [
+        (p, inp)
+        for p, inp in movable_pairs
+        if not p.unplaced and p.rect.width > 0 and p.rect.height > 0
+    ]
+    if len(placed) < 2:
+        return 0.0
+
+    ordered = sorted(
+        placed,
+        key=lambda item: (
+            0 if item[0].role is WindowRole.PRIMARY else 1,
+            -(item[1].weight if item[1] is not None else 0.5),
+            item[0].hwnd,
+        ),
+    )
+    front_rects: list[Rect] = [ordered[0][0].rect]
+    occ_ratios: list[float] = []
+    for p, _ in ordered[1:]:
+        area = p.rect.width * p.rect.height
+        covered = _covered_area_in_rect(p.rect, front_rects)
+        occ_ratios.append(clamp(covered / float(max(1, area)), 0.0, 1.0))
+        front_rects.append(p.rect)
+
+    raw_occ = sum(occ_ratios) / float(len(occ_ratios))
+    if raw_occ <= 0.0:
+        return 0.0
+
+    if is_simultaneous_view_task(request.windows):
+        factor = 1.0
+    elif all(r < 0.995 for r in occ_ratios):
+        # 居中错开叠放且每个后景窗口均露出可点击边缘
+        factor = 0.20
+    else:
+        # 完全重合的共享叠放格（后景窗口无外露边缘）
+        factor = 0.80
+    return clamp(factor * raw_occ, 0.0, 1.0)
+
+
 def evaluate_candidate(
     placements: Sequence[WindowPlacement],
     request: ArrangeRequest,
     effective_area: Rect | None = None,
 ) -> tuple[float, dict[str, float]]:
-    """计算单个候选布局的总代价及 11 项归一化代价明细。
+    """计算单个候选布局的总代价及 12 项归一化代价明细。
 
     Args:
         placements: 候选布局中所有窗口的放置结果。为空序列时返回 ``(0.0, {})``。
@@ -515,7 +635,7 @@ def evaluate_candidate(
     Returns:
         二元组 ``(total_cost, cost_breakdown)``：
         - ``total_cost``：按 ``request.weights`` 加权求和后的总代价，越小越优；
-        - ``cost_breakdown``：11 项未加权的归一化代价字典，键名与 ``ArrangeWeights`` 一致。
+        - ``cost_breakdown``：12 项未加权的归一化代价字典，键名与 ``ArrangeWeights`` 一致。
     """
     if not placements:
         return 0.0, {}
@@ -558,7 +678,14 @@ def evaluate_candidate(
     aspect = _compute_aspect(movable_pairs)
     eccentricity = _compute_eccentricity(placements, request.work_area)
     adjacency = _compute_adjacency(placements, request.associations, diag)
-    free_space = clamp(1.0 - free_space_continuity(area_rect, movable_placed_rects), 0.0, 1.0)
+    active_movable = [
+        p for p, _ in movable_pairs if not p.unplaced and p.rect.width > 0 and p.rect.height > 0
+    ]
+    if len(active_movable) >= 2 and all(p.stacked for p in active_movable):
+        # 居中叠放模式下所有可移动窗口聚合成单一中心簇，无切分碎缝，对称四周留白不计碎片惩罚
+        free_space = 0.0
+    else:
+        free_space = clamp(1.0 - free_space_continuity(area_rect, movable_placed_rects), 0.0, 1.0)
     edge_dock = _compute_edge_dock(movable_pairs, area_rect)
     alignment = clamp(
         1.0 - shared_edge_alignment_rate(all_placed_rects, gap=request.gap, tolerance=4),
@@ -573,6 +700,7 @@ def evaluate_candidate(
         area_rect,
         diag,
     )
+    overlap = _compute_overlap(movable_pairs, request)
 
     breakdown: dict[str, float] = {
         "shortfall": shortfall,
@@ -586,6 +714,7 @@ def evaluate_candidate(
         "alignment": alignment,
         "stability": stability,
         "preference": preference,
+        "overlap": overlap,
     }
 
     w = request.weights
@@ -601,5 +730,6 @@ def evaluate_candidate(
         + w.alignment * alignment
         + w.stability * stability
         + w.preference * preference
+        + w.overlap * overlap
     )
     return total_cost, breakdown

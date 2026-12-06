@@ -21,6 +21,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Protocol
 
+from wm.arrange.stack_cycle import StackCycler
 from wm.types import ArrangePlan, ArrangeRequest, LayoutCandidate, Rect
 
 if TYPE_CHECKING:
@@ -75,8 +76,14 @@ class ApplyResult:
     errors: dict[int, str] = field(default_factory=dict)
 
 
-# 全局共享的撤销栈：默认后端每次 apply 都是新实例，撤销栈必须跨实例存活。
+# 全局共享的撤销栈与叠放轮换器：默认后端每次 apply 都是新实例，状态必须跨实例存活。
 _SHARED_UNDO: UndoStack | None = None
+_SHARED_STACK_CYCLER: StackCycler = StackCycler()
+
+
+def get_shared_stack_cycler() -> StackCycler:
+    """获取进程内共享的叠放组轮换状态器。"""
+    return _SHARED_STACK_CYCLER
 
 
 def _shared_undo() -> UndoStack:
@@ -473,6 +480,10 @@ def apply_plan(
         )
     )
     failed_hwnds = tuple(sorted(denied_all))
+    if current.stack_groups:
+        _SHARED_STACK_CYCLER.register_candidate(current)
+    else:
+        _SHARED_STACK_CYCLER.clear()
     return ApplyResult(
         applied_hwnds=applied,
         failed_hwnds=failed_hwnds,

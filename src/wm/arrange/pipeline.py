@@ -22,6 +22,7 @@ from wm.types import (
     HeightRule,
     InteractionMode,
     LayoutCandidate,
+    LayoutMode,
     PrivacyLevel,
     Rect,
     SizeEnvelope,
@@ -144,6 +145,7 @@ class ArrangePipeline:
         margin: int = 8,
         gap: int = 8,
         slack_strategy: SlackStrategy = SlackStrategy.COMPACT_CENTER,
+        layout_mode: LayoutMode = LayoutMode.AUTO,
         max_candidates: int = 3,
         previous_rects: Mapping[int, Rect] | None = None,
     ) -> ArrangeRequest:
@@ -209,6 +211,7 @@ class ArrangePipeline:
             previous_rects=dict(previous_rects) if previous_rects is not None else {},
             preferred_sides=preferred_sides,
             scene_rects=scene_rects,
+            layout_mode=layout_mode,
         )
 
     def plan(
@@ -220,6 +223,7 @@ class ArrangePipeline:
         margin: int = 8,
         gap: int = 8,
         slack_strategy: SlackStrategy = SlackStrategy.COMPACT_CENTER,
+        layout_mode: LayoutMode = LayoutMode.AUTO,
         max_candidates: int = 3,
         previous_rects: Mapping[int, Rect] | None = None,
     ) -> ArrangePlan:
@@ -231,6 +235,7 @@ class ArrangePipeline:
             margin=margin,
             gap=gap,
             slack_strategy=slack_strategy,
+            layout_mode=layout_mode,
             max_candidates=max_candidates,
             previous_rects=previous_rects,
         )
@@ -254,6 +259,7 @@ class ArrangePipeline:
         margin: int = 8,
         gap: int = 8,
         slack_strategy: SlackStrategy = SlackStrategy.COMPACT_CENTER,
+        layout_mode: LayoutMode = LayoutMode.AUTO,
         max_candidates: int = 3,
         previous_rects: Mapping[int, Rect] | None = None,
     ) -> tuple[ArrangePlan, ApplyResult | None]:
@@ -269,6 +275,7 @@ class ArrangePipeline:
             margin=margin,
             gap=gap,
             slack_strategy=slack_strategy,
+            layout_mode=layout_mode,
             max_candidates=max_candidates,
             previous_rects=previous_rects,
         )

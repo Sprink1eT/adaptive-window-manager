@@ -9,6 +9,7 @@
   "margin": 8,
   "gap": 8,
   "slack_strategy": "compact_center",
+  "layout_mode": "tiled",
   "max_candidates": 3,
   "obstacles": [],
   "windows": [

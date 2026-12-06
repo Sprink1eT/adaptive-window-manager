@@ -213,6 +213,14 @@ class SlackStrategy(Enum):
     FILL = "fill"  # 忽略饱和宽度上限，继续扩展窗口以铺满工作区
 
 
+class LayoutMode(Enum):
+    """多窗口自动排布的布局模式策略。"""
+
+    AUTO = "auto"  # 按当前窗口集合的任务类型自动选择默认优先模式（并行观看平铺、专注工作居中叠放）
+    TILED = "tiled"  # 平铺切分模式（严格不重叠切分树，空间不足时按松弛阶梯降级）
+    STACKED = "stacked"  # 居中叠放模式（主角按最佳尺寸居中，其余窗口错开 24–48px 叠放在后）
+
+
 @dataclass(frozen=True)
 class WindowTraits:
     """窗口理解层产出的静态与半静态特征标签。
@@ -285,7 +293,7 @@ class SizeEnvelope:
 
 @dataclass(frozen=True)
 class ArrangeWeights:
-    """多窗口布局求解器的 11 项归一化代价权重。
+    """多窗口布局求解器的 12 项归一化代价权重（含可学习的窗口重叠/遮挡惩罚项）。
 
     所有权重均可序列化与持久化，供偏好学习层微调及“为什么这样排”面板展示。
     """
@@ -301,6 +309,7 @@ class ArrangeWeights:
     alignment: float = 0.5
     stability: float = 2.0
     preference: float = 2.0
+    overlap: float = 2.5
 
     def to_dict(self) -> dict[str, float]:
         """将权重序列化为纯浮点数字典，便于 JSON 或 SQLite 存储。"""
@@ -316,6 +325,7 @@ class ArrangeWeights:
             "alignment": self.alignment,
             "stability": self.stability,
             "preference": self.preference,
+            "overlap": self.overlap,
         }
 
     @classmethod
@@ -334,6 +344,7 @@ class ArrangeWeights:
             alignment=float(data.get("alignment", defaults.alignment)),
             stability=float(data.get("stability", defaults.stability)),
             preference=float(data.get("preference", defaults.preference)),
+            overlap=float(data.get("overlap", defaults.overlap)),
         )
 
 
@@ -389,6 +400,7 @@ class ArrangeRequest:
         previous_rects: 上一次排布时的窗口矩形映射（按 ``hwnd`` 索引），用于稳定性惩罚。
         preferred_sides: 应用偏好停靠侧边映射（``app_id -> "left" | "center" | "right"``）。
         scene_rects: 命中历史场景记忆时的参考矩形映射（按 ``app_id`` 索引）。
+        layout_mode: 布局模式策略（默认 ``LayoutMode.AUTO`` 按任务类型自动选择默认优先模式）。
     """
 
     work_area: Rect
@@ -403,6 +415,7 @@ class ArrangeRequest:
     previous_rects: dict[int, Rect] = field(default_factory=dict)
     preferred_sides: dict[str, str] = field(default_factory=dict)
     scene_rects: dict[str, Rect] = field(default_factory=dict)
+    layout_mode: LayoutMode = LayoutMode.AUTO
 
 
 @dataclass(frozen=True)

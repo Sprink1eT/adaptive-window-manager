@@ -28,6 +28,7 @@ from wm.types import (
     HeightRule,
     InteractionMode,
     LayoutCandidate,
+    LayoutMode,
     MonitorInfo,
     PrivacyLevel,
     Rect,
@@ -45,6 +46,7 @@ ARRANGE_MODULES = [
     "wm.arrange.geom",
     "wm.arrange.cost",
     "wm.arrange.search",
+    "wm.arrange.stack_cycle",
     "wm.arrange.metrics",
     "wm.arrange.apply",
     "wm.arrange.pipeline",
@@ -136,6 +138,7 @@ def test_enums_values() -> None:
     assert {h.value for h in HeightRule} == {"aspect", "free", "bound", "fixed"}
     assert {e.value for e in EnvelopeSource} == {"measured", "preset", "estimated"}
     assert {s.value for s in SlackStrategy} == {"compact_center", "fill"}
+    assert {m.value for m in LayoutMode} == {"auto", "tiled", "stacked"}
 
 
 def test_arrange_weights_defaults_and_serialization() -> None:
@@ -153,6 +156,7 @@ def test_arrange_weights_defaults_and_serialization() -> None:
         "alignment": 0.5,
         "stability": 2.0,
         "preference": 2.0,
+        "overlap": 2.5,
     }
     assert w.to_dict() == expected
     assert ArrangeWeights.from_dict(w.to_dict()) == w

@@ -37,6 +37,7 @@ EXPECTED_KEYS = {
     "alignment",
     "stability",
     "preference",
+    "overlap",
 }
 
 
