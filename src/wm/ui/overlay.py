@@ -59,6 +59,7 @@ FRAME_RADIUS = RADIUS["window"]  # 边框内圆角 = Win11 窗口圆角
 GLOW_LAYERS = 4  # 光晕层数
 GLOW_STEP = SPACE["xxs"]  # 每层光晕宽 2 px
 HALO = BORDER_WIDTH + GLOW_LAYERS * GLOW_STEP  # 边框 + 光晕总宽（目标窗口外侧）
+PULSE_REACH = 28  # 完成回响的细环最远扩到目标窗口外 28 px（浮层窗口要留出这圈）
 # 每层光晕相对边框的不透明度（由内向外渐隐）
 _GLOW_ALPHA = (0.30, 0.16, 0.07, 0.025)
 
@@ -175,7 +176,7 @@ def compute_layout(
         tag_widths: 微调尺寸标签 (宽度标签宽, 高度标签宽)；``None`` 表示不显示。
     """
     t = QRectF(target.x, target.y, target.width, target.height)
-    parts: list[QRectF] = [t.adjusted(-HALO, -HALO, HALO, HALO)]
+    parts: list[QRectF] = [t.adjusted(-PULSE_REACH, -PULSE_REACH, PULSE_REACH, PULSE_REACH)]
     capsule: QRectF | None = None
     if capsule_size is not None:
         cw, ch = capsule_size
@@ -209,6 +210,7 @@ def compute_layout(
     return OverlayLayout(whole.toAlignedRect(), t, capsule, width_tag, height_tag)
 
 
+PULSE_MS = 700  # 完成回响总时长
 _PROBE_COUNT = 3  # 探针点个数（相位互差 1/3 圈）
 _PROBE_TAIL = 6  # 每个点的拖尾段数
 _PROBE_TAIL_STEP = 7.0  # 拖尾段间距（逻辑像素）
@@ -293,16 +295,21 @@ class _OverlayArt:
                     self._paint_tag(painter, rect, text, theme)
 
     def paint_pulse(self, painter: QPainter, target: QRectF, theme: Theme, t: float) -> None:
-        """完成回响：一圈强调色细环从边框向外扩到光晕边缘，边扩边淡。"""
-        grow = BORDER_WIDTH + (HALO - BORDER_WIDTH - 1) * t
-        c = QColor(theme.accent.fill)
-        c.setAlphaF(0.9 * (1.0 - t))
+        """完成回响：两圈强调色环从边框先后向外扩到 ``PULSE_REACH``，边扩边淡（像声呐的“叮”）。"""
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.setPen(QPen(c, BORDER_WIDTH))
-        r = FRAME_RADIUS + grow
-        painter.drawRoundedRect(target.adjusted(-grow, -grow, grow, grow), r, r)
+        for delay in (0.0, 0.25):
+            u = (t - delay) / (1.0 - delay)
+            if u <= 0.0:
+                continue
+            u = min(1.0, u)
+            grow = BORDER_WIDTH + (PULSE_REACH - BORDER_WIDTH - 2) * u
+            c = QColor(theme.accent.fill)
+            c.setAlphaF(1.0 * (1.0 - u) ** 1.5)
+            painter.setPen(QPen(c, BORDER_WIDTH + 1.5 * (1.0 - u)))
+            r = FRAME_RADIUS + grow
+            painter.drawRoundedRect(target.adjusted(-grow, -grow, grow, grow), r, r)
         painter.restore()
 
     def _paint_probes(
@@ -463,7 +470,7 @@ class ProbeOverlay(QWidget, ThemeAware):
         self._capsule_size: tuple[int, int] | None = None
         self._tag_widths: tuple[int, int] | None = None
         self._spring: motion.RectSpring | None = None
-        self._pulse = motion.make_animation(self, 0.0, 1.0, speed="slow", curve="emphasized_decel")
+        self._pulse = motion.make_animation(self, 0.0, 1.0, speed="slow", curve="decelerate")
         self._pulse.valueChanged.connect(self._on_pulse)
         self._pulse_t = 0.0  # 0 = 没有回响；(0, 1] = 进行中
         self._clock_id: int | None = None
@@ -555,7 +562,7 @@ class ProbeOverlay(QWidget, ThemeAware):
         self.update()
 
     def finish_pulse(self) -> bool:
-        """完成回响：边框向外扩一圈并淡出（像声呐一圈“叮”），同时整个浮层淡出。
+        """完成回响：原有边框和胶囊在前半程淡掉，两圈细环向外扩散，放完后隐藏。
 
         结果卡片由调用方立即显示，这里只负责“探测完成”的反馈，不推迟任何结果。
 
@@ -564,10 +571,12 @@ class ProbeOverlay(QWidget, ThemeAware):
         """
         if not self.isVisible() or self._layout is None or not motion.rich_motion():
             return False
+        self._fade.stop()  # 取消 hide_animated 已经开始的整体淡出：回响要自己掌握不透明度
+        self._fading_out = False
+        self.setWindowOpacity(1.0)
         self._pulse.stop()
-        self._pulse.setDuration(motion.duration("slow"))
+        self._pulse.setDuration(PULSE_MS)
         self._pulse.start()
-        self.hide_animated(speed="normal")
         return True
 
     def hide_animated(self, speed: str = "fast") -> None:
@@ -607,6 +616,11 @@ class ProbeOverlay(QWidget, ThemeAware):
 
     def _on_pulse(self, value: object) -> None:
         self._pulse_t = float(value)  # type: ignore[arg-type]
+        if self._pulse_t >= 1.0:
+            self._pulse_t = 0.0
+            self.hide()
+            self.setWindowOpacity(1.0)
+            return
         self.update()
 
     def _on_fade(self, value: object) -> None:
@@ -706,6 +720,8 @@ class ProbeOverlay(QWidget, ThemeAware):
         if self._layout is None:
             return
         painter = QPainter(self)
+        if self._pulse_t > 0.0:
+            painter.setOpacity(max(0.0, 1.0 - 2.0 * self._pulse_t))  # 原有边框和胶囊前半程淡掉
         self._art.paint(
             painter,
             self._layout,
@@ -714,6 +730,7 @@ class ProbeOverlay(QWidget, ThemeAware):
             phase_ms=self._phase_ms,
             spinning=self.breathing,
         )
+        painter.setOpacity(1.0)
         if self._pulse_t > 0.0:
             self._art.paint_pulse(painter, self._layout.target, self._theme, self._pulse_t)
         painter.end()

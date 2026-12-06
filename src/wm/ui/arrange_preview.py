@@ -70,8 +70,8 @@ DIM_ALPHA = 0x66
 GHOST_RADIUS = RADIUS["control"]  # 幽灵框圆角
 GHOST_STROKE = SIZE["stroke"]  # 幽灵框描边 1 px
 FOCUS_RING = SIZE["focus_stroke"]  # 选中项焦点环 2 px
-_TRAIL_LEN = 8  # 蜂群拖尾点数
-_TRAIL_RADIUS = 4.0
+_TRAIL_LEN = 16  # 蜂群拖尾点数
+_TRAIL_RADIUS = 7.0
 SLIDE_SPEED = "normal"  # 250 ms：蜂群拖尾要有足够的时间被看见
 SLIDE_CURVE = "emphasized_decel"  # 起步猛、收尾软：被连切打断后也不显“粘”
 LABEL_INSET = SPACE["sm"]  # 标签离幽灵框边缘 8 px
@@ -1201,10 +1201,17 @@ class ArrangePreviewOverlay(QWidget, ThemeAware):
         painter.setPen(Qt.PenStyle.NoPen)
         for trail in self._trails.values():
             n = len(trail)
+            for i in range(1, n):  # 先画一条渐粗渐亮的连线，拖尾才看得清走向
+                age = i / n
+                line = QColor(base)
+                line.setAlphaF(0.55 * age)
+                painter.setPen(QPen(line, 1.0 + 3.0 * age, cap=Qt.PenCapStyle.RoundCap))
+                painter.drawLine(trail[i - 1], trail[i])
+            painter.setPen(Qt.PenStyle.NoPen)
             for i, pt in enumerate(trail):
                 age = (i + 1) / n  # 越新越亮越大
                 c = QColor(base)
-                c.setAlphaF(0.85 * age)
+                c.setAlphaF(0.95 * age)
                 painter.setBrush(c)
                 r = _TRAIL_RADIUS * (0.4 + 0.6 * age)
                 painter.drawEllipse(pt, r, r)
