@@ -81,7 +81,9 @@ class LearningPage(Page):
         """用 ``Learner.recent_summary()`` 刷新统计、最近记录与暂停状态。"""
         self.count_card.set_description(
             texts.format_learn_count(
-                int(summary.get("observations", 0)), float(summary.get("alpha", 0.0))
+                int(summary.get("observations", 0)),
+                float(summary.get("alpha", 0.0)),
+                int(summary["samples"]) if "samples" in summary else None,
             )
         )
         items = [
@@ -95,6 +97,7 @@ class LearningPage(Page):
         self.pause_btn.setText(
             texts.LEARN_PAUSE_RESUME_BTN if self._paused else texts.LEARN_PAUSE_BTN
         )
+        self.relayout()  # 描述 / 最近记录的行数会变，窄窗口下要刷新滚动范围
 
     @property
     def paused(self) -> bool:

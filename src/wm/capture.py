@@ -412,6 +412,7 @@ class WindowCapturer:
         self._control: Any = None
         self._started = False
         self._closed = False
+        self._watchdog_stop = threading.Event()
 
     # -- 属性 -------------------------------------------------------------
 
@@ -472,13 +473,41 @@ class WindowCapturer:
                 # 不重置 _closed：若窗口在启动过程中就关闭了，_on_closed 已把它置为 True
                 self._last_used = self._clock()
             _working_option_index = index
+            self._start_watchdog()
             if errors:
                 logger.debug("WGC 以降级选项启动 hwnd=0x%X，之前失败: %s", self._hwnd, errors)
             return
         raise CaptureUnavailableError(f"WGC 会话启动失败 (hwnd=0x{self._hwnd:X}): {errors}")
 
+    def _start_watchdog(self) -> None:
+        """启动空闲看门狗：窗口画面静止时 WGC 不再送帧，帧回调里的空闲判断就永远不会触发，
+        黄色截图边框会一直留着，所以需要一个独立的定时检查。"""
+        if self._idle_stop_s is None:
+            return
+        self._watchdog_stop.clear()
+        interval = min(max(self._idle_stop_s / 4.0, 0.25), 2.0)
+
+        def _loop() -> None:
+            while not self._watchdog_stop.wait(interval):
+                if self.stop_if_idle():
+                    return
+
+        threading.Thread(target=_loop, name="wgc-idle-watchdog", daemon=True).start()
+
+    def stop_if_idle(self) -> bool:
+        """空闲超时就停止会话并返回 ``True``（看门狗周期调用；也便于单元测试）。"""
+        with self._cond:
+            if self._closed or not self._started or self._idle_stop_s is None:
+                return self._closed
+            idle = self._clock() - self._last_used > self._idle_stop_s
+        if idle:
+            logger.debug("WGC 会话空闲，看门狗停止 hwnd=0x%X", self._hwnd)
+            self.close()
+        return idle
+
     def close(self) -> None:
         """停止会话并等待后台线程退出；可重复调用。"""
+        self._watchdog_stop.set()
         with self._cond:
             control = self._control
             self._control = None

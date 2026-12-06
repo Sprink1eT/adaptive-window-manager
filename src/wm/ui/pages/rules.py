@@ -163,6 +163,18 @@ class RulesPage(Page):
         overlay_card.title_label.setWordWrap(True)
         overlay_card.add_control(self.overlay_check)
         self.add(overlay_card)
+        self.spacing(SPACE["xs"])
+
+        self.video_hint_check = ToggleSwitch(True)
+        self.video_hint_check.toggled.connect(lambda _c: self._on_changed())
+        video_card = SettingCard(
+            "视频黑边提示",
+            "前台浏览器或播放器在播视频且出现持续黑边时，弹出卡片询问是否按视频比例适配（Ctrl+Alt+V）",
+            icon="resize",
+        )
+        video_card.title_label.setWordWrap(True)
+        video_card.add_control(self.video_hint_check)
+        self.add(video_card)
 
     # ------------------------------------------------------------------ 能力 B：多窗口排布
 

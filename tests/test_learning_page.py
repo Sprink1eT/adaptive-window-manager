@@ -192,3 +192,34 @@ def test_panel_backend_without_learner_raises(tmp_path: Path) -> None:
     )
     with pytest.raises(RuntimeError):
         panel.clear_learning()
+
+
+def test_format_learn_count_shows_survey_samples() -> None:
+    assert texts.format_learn_count(
+        0, 1.0, 30
+    ) == "0 条 · 问卷等其他样本 30 条 · 已采信 100%".replace(" · ", texts.SEP)
+    assert "问卷" not in texts.format_learn_count(5, 0.5, 5)
+    assert "问卷" not in texts.format_learn_count(5, 0.5)
+
+
+def test_summary_relayouts_scroll_range(qapp: QApplication) -> None:  # noqa: F811
+    """窄窗口下摘要变长后，滚动范围要跟着变，否则末尾卡片被底栏遮住一半。"""
+    win = SettingsWindow(LearnBackend(), backdrop=False)
+    win.resize(620, 560)
+    win._stack.setCurrentWidget(win._learning)
+    win.show()
+    qapp.processEvents()
+    page = win._learning
+    page.set_summary({"observations": 0, "alpha": 0.0, "recent": [], "paused_until": 0.0}, 0.0)
+    before = page.verticalScrollBar().maximum()
+    recent = [{"kind": "manual", "gain": 1.0, "app_ids": ["a.exe", "b.exe", "c.exe", "d.exe"]}] * 5
+    page.set_summary({"observations": 0, "alpha": 0.0, "recent": recent, "paused_until": 0.0}, 0.0)
+    qapp.processEvents()
+    assert page.verticalScrollBar().maximum() > before
+    clear = page.clear_card
+    bottom = clear.mapTo(page.viewport(), clear.rect().bottomLeft()).y()
+    page.verticalScrollBar().setValue(page.verticalScrollBar().maximum())
+    qapp.processEvents()
+    assert clear.mapTo(page.viewport(), clear.rect().bottomLeft()).y() <= page.viewport().height()
+    assert bottom > 0
+    win.hide()
