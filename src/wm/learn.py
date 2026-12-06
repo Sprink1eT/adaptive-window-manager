@@ -19,6 +19,7 @@ import sqlite3
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
 from enum import IntEnum
 from pathlib import Path
 from typing import Any
@@ -338,9 +339,12 @@ CREATE TABLE IF NOT EXISTS sides (
     app_id TEXT NOT NULL, side TEXT NOT NULL, count REAL NOT NULL, updated REAL NOT NULL,
     PRIMARY KEY (app_id, side));
 CREATE TABLE IF NOT EXISTS focus_state (id INTEGER PRIMARY KEY CHECK (id = 1), state TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS choices (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL,
+    chosen TEXT NOT NULL, skipped TEXT NOT NULL, gain REAL NOT NULL);
 """
 
-_TABLES = ("scenes", "weights", "sides", "focus_state")
+_TABLES = ("scenes", "weights", "sides", "focus_state", "choices")
 
 
 def _connect(path: str | os.PathLike[str]) -> sqlite3.Connection:
@@ -382,7 +386,12 @@ class SceneMemory:
 # ---------------------------------------------------------------------------
 
 _WEIGHT_NAMES = tuple(ArrangeWeights().to_dict())
-_MARGIN = 0.05  # 要求被选者领先落选者至少这么多总代价，否则仍视为排错
+HISTORY_CAP = 500  # 最多保留最近 500 次选择
+_EPOCHS = 60  # 重放轮数：历史很短（几十次）时也要能收敛
+_LAMBDA = 0.02  # 每步向默认值回拉的 L2 强度
+_SHARPNESS = 6.0  # logistic 的陡度：代价差 d 以相对单位计，乘它再过 sigmoid
+_GRAD_SCALE = 24.0  # 梯度整体放大倍数（经验值，使默认 eta 下 30 次选择即可收敛）
+_RECENCY_HALF_LIFE = 250.0  # 以“第几次选择”计的温和半衰期，最旧的权重仍有 ~0.25 以上
 
 
 class Signal(IntEnum):
@@ -406,17 +415,79 @@ _SIGNAL_GAIN: dict[Signal, float] = {
 }
 
 
+@dataclass(frozen=True)
+class Choice:
+    """一次选择的纯数值记录：被选者与落选者的 ``cost_breakdown``（未加权分项代价）。
+
+    只含数字，不含标题与截图；``gain`` 为信号强度倍率，``timestamp`` 仅作记录。
+    """
+
+    chosen: dict[str, float]
+    skipped: list[dict[str, float]] = field(default_factory=list)
+    timestamp: float = 0.0
+    gain: float = 1.0
+
+
+def fit_weights(
+    choices: Sequence[Choice],
+    defaults: ArrangeWeights | None = None,
+    *,
+    eta: float = 0.25,
+) -> ArrangeWeights:
+    """对整段选择历史做确定性重放，拟合代价权重（可离线复用，如问卷分析）。
+
+    为什么重放整段历史：在线单遍更新每条样本只看一眼，30 次选择学不动；
+    重放则把同一批样本反复使用，直到权重在“尽量复现这些选择”与“别离默认值太远”之间平衡。
+
+    做法（全部确定，无随机数）：
+    1. 参数化为相对默认值的倍率 ``u_k = w_k / base_k``，使各项步长量级一致；
+    2. 每次选择对每个落选者构成一个成对样本：期望 ``cost(落选) - cost(被选) > 0``，
+       用 logistic 损失，梯度只在“还没排对”的样本上显著（已排对时 sigmoid 趋近 0）；
+    3. 多轮按时间顺序重放，步长逐轮递减；近期样本权重略高（温和的指数）；
+    4. 每步向默认值做 L2 回拉，并把每项裁剪到默认值的 0.5–2 倍。
+    """
+    base = (defaults if defaults is not None else ArrangeWeights()).to_dict()
+    names = tuple(base)
+    u = {n: 1.0 for n in names}
+    pairs: list[tuple[float, list[tuple[float, ...]]]] = []
+    total = len(choices)
+    for i, ch in enumerate(choices):
+        if ch.gain <= 0.0 or not ch.skipped:
+            continue
+        recency = 0.5 ** ((total - 1 - i) / _RECENCY_HALF_LIFE)
+        c_vec = [base[n] * ch.chosen.get(n, 0.0) for n in names]
+        # 每个落选者只保存“落选 - 被选”的加权特征差
+        diffs = [
+            tuple(base[n] * s.get(n, 0.0) - c_vec[j] for j, n in enumerate(names))
+            for s in ch.skipped
+        ]
+        pairs.append((ch.gain * recency / len(diffs), diffs))
+    if not pairs:
+        return ArrangeWeights.from_dict(base)
+    for epoch in range(_EPOCHS):
+        step = eta / (1.0 + epoch / 10.0)
+        for scale, diffs in pairs:
+            grad = [0.0] * len(names)
+            for diff in diffs:
+                d = sum(u[n] * f for n, f in zip(names, diff, strict=True))
+                # 期望 d>0；p = 1 - sigmoid(k·d)，越是排错越大
+                z = max(-30.0, min(30.0, _SHARPNESS * d))
+                p = 1.0 / (1.0 + math.exp(z))
+                for j, f in enumerate(diff):
+                    grad[j] += p * f
+            for j, n in enumerate(names):
+                value = u[n] + step * scale * _GRAD_SCALE * grad[j]
+                value += _LAMBDA * (1.0 - value)
+                u[n] = min(2.0, max(0.5, value))
+    return ArrangeWeights.from_dict({n: base[n] * u[n] for n in names})
+
+
 class WeightLearner:
-    """从“选了谁、没选谁”的候选对比里在线学习代价权重。
+    """从“选了谁、没选谁”的历史里学习代价权重：每次选择入库后对全部历史重放。
 
-    更新式：``w ← w + η·(mean(φ_skipped) − φ_chosen)``。直觉：被选中的候选在某一项上的代价
-    比落选者更高，说明用户容忍这一项，其权重应下调；反之上调。φ 取候选的 ``cost_breakdown``
-    （未加权的分项代价）。每次更新后：
-
-    1. 向默认值衰减 ``decay``，避免权重被少量噪声推到极端；
-    2. 每项裁剪到默认值的 0.5–2 倍，保证求解器行为始终可预期。
-
-    落选者用均值而非求和，这样“预览里给 2 个还是 5 个候选”不会改变步长。
+    历史以数值向量保存（最近 ``HISTORY_CAP`` 条），权重 = ``fit_weights(历史)``，
+    因此同一份历史总得到同一组权重（确定性），重开程序后也一致。
+    φ 取候选的 ``cost_breakdown``（未加权的分项代价）。
     """
 
     def __init__(
@@ -426,20 +497,67 @@ class WeightLearner:
         decay: float = 0.005,
         conn: sqlite3.Connection | None = None,
     ) -> None:
+        # decay 参数保留以兼容旧签名；回拉强度现由模块常量 _LAMBDA 决定
+        del decay
         self._defaults = ArrangeWeights().to_dict()
         self._eta = eta
-        self._decay = decay
         self._conn = conn
+        self._history: list[Choice] = []
         self._w = dict(self._defaults)
         self._load()
 
     def _load(self) -> None:
         if self._conn is None:
             return
-        rows = self._conn.execute("SELECT name, value FROM weights").fetchall()
-        for name, value in rows:
-            if name in self._w:
-                self._w[name] = self._clip(name, float(value))
+        rows = self._conn.execute(
+            "SELECT ts, chosen, skipped, gain FROM choices ORDER BY id"
+        ).fetchall()
+        self._history = [
+            Choice(json.loads(c), json.loads(s), float(ts), float(g)) for ts, c, s, g in rows
+        ]
+        if self._history:
+            self._w = fit_weights(self._history, eta=self._eta).to_dict()
+
+    @staticmethod
+    def _vec(cand: LayoutCandidate) -> dict[str, float]:
+        """只取数值分项，丢弃其余一切。"""
+        return {n: float(cand.cost_breakdown.get(n, 0.0)) for n in _WEIGHT_NAMES}
+
+    @property
+    def weights(self) -> ArrangeWeights:
+        """当前权重。"""
+        return ArrangeWeights.from_dict(self._w)
+
+    @property
+    def history_size(self) -> int:
+        """当前保留的历史条数。"""
+        return len(self._history)
+
+    def update(
+        self,
+        chosen: LayoutCandidate,
+        skipped: Sequence[LayoutCandidate],
+        gain: float = 1.0,
+        now: float | None = None,
+    ) -> ArrangeWeights:
+        """记录一次选择，并对全部历史重放得到新权重；``gain`` 为信号强度倍率。"""
+        if not skipped or gain <= 0.0:
+            return self.weights
+        ts = time.time() if now is None else now
+        choice = Choice(self._vec(chosen), [self._vec(c) for c in skipped], ts, gain)
+        self._history.append(choice)
+        del self._history[:-HISTORY_CAP]
+        if self._conn is not None:
+            self._conn.execute(
+                "INSERT INTO choices(ts, chosen, skipped, gain) VALUES (?, ?, ?, ?)",
+                (ts, json.dumps(choice.chosen), json.dumps(choice.skipped), gain),
+            )
+            self._conn.execute(
+                "DELETE FROM choices WHERE id <= (SELECT MAX(id) FROM choices) - ?", (HISTORY_CAP,)
+            )
+        self._w = fit_weights(self._history, eta=self._eta).to_dict()
+        self._save()
+        return self.weights
 
     def _save(self) -> None:
         if self._conn is None:
@@ -449,50 +567,13 @@ class WeightLearner:
         )
         self._conn.commit()
 
-    def _clip(self, name: str, value: float) -> float:
-        base = self._defaults[name]
-        return min(2.0 * base, max(0.5 * base, value))
-
-    @property
-    def weights(self) -> ArrangeWeights:
-        """当前权重。"""
-        return ArrangeWeights.from_dict(self._w)
-
-    def update(
-        self,
-        chosen: LayoutCandidate,
-        skipped: Sequence[LayoutCandidate],
-        gain: float = 1.0,
-    ) -> ArrangeWeights:
-        """用一次选择更新权重并返回新权重；``gain`` 为信号强度倍率。"""
-        if skipped and gain > 0.0:
-            # 只用“按当前权重排在被选者前面或持平”的落选者（感知机式）：
-            # 已经排对的候选不该再推动权重，否则会把权重拖向与排序无关的均值点
-            cur = self._w
-            c_cost = sum(cur[n] * chosen.cost_breakdown.get(n, 0.0) for n in _WEIGHT_NAMES)
-            skipped = [
-                c
-                for c in skipped
-                if sum(cur[n] * c.cost_breakdown.get(n, 0.0) for n in _WEIGHT_NAMES)
-                <= c_cost + _MARGIN
-            ]
-        if skipped and gain > 0.0:
-            n = len(skipped)
-            for name in _WEIGHT_NAMES:
-                phi_chosen = chosen.cost_breakdown.get(name, 0.0)
-                phi_skipped = sum(c.cost_breakdown.get(name, 0.0) for c in skipped) / n
-                base = self._defaults[name]
-                value = self._w[name] + self._eta * gain * (phi_skipped - phi_chosen)
-                value += self._decay * (base - value)  # 向默认值衰减
-                self._w[name] = self._clip(name, value)
-            self._save()
-        return self.weights
-
     def reset(self) -> None:
-        """恢复默认权重（M17）。"""
+        """恢复默认权重并清空选择历史（M17）。"""
         self._w = dict(self._defaults)
+        self._history = []
         if self._conn is not None:
             self._conn.execute("DELETE FROM weights")
+            self._conn.execute("DELETE FROM choices")
             self._conn.commit()
 
 

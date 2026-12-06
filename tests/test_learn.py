@@ -13,6 +13,8 @@ import pytest
 from wm.arrange.bench import load_scenarios
 from wm.arrange.search import solve
 from wm.learn import (
+    HISTORY_CAP,
+    Choice,
     FocusTracker,
     Learner,
     SceneMemory,
@@ -20,6 +22,7 @@ from wm.learn import (
     WeightLearner,
     WinEventFocusSource,
     denormalize_rect,
+    fit_weights,
     normalize_rect,
     scene_key,
     side_of,
@@ -251,9 +254,12 @@ def test_update_direction_single_feature() -> None:
     lr2.record_choice(chosen, [skipped], Signal.DEFAULT_ACCEPT)
     assert lr2.get_weights() == ArrangeWeights()
     # 显式操作步长更大
+    # 差异取小一点，避免两者都被裁剪到 0.5 倍而分不出强弱
+    weak = dataclasses.replace(base, cost_breakdown={"adjacency": 0.12})
+    near = dataclasses.replace(base, cost_breakdown={"adjacency": 0.1})
     a, b = Learner(":memory:"), Learner(":memory:")
-    a.record_choice(chosen, [skipped], Signal.MANUAL_ADJUST)
-    b.record_choice(chosen, [skipped], Signal.EXPLICIT)
+    a.record_choice(weak, [near], Signal.MANUAL_ADJUST)
+    b.record_choice(weak, [near], Signal.EXPLICIT)
     assert b.get_weights().adjacency < a.get_weights().adjacency
 
 
@@ -313,7 +319,7 @@ def test_clear_all_empties_every_table(tmp_path: Path) -> None:
     lr.clear_all()
     lr.close()
     conn = sqlite3.connect(path)
-    for table in ("scenes", "weights", "sides", "focus_state"):
+    for table in ("scenes", "weights", "sides", "focus_state", "choices"):
         assert conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0
     conn.close()
 
@@ -326,3 +332,90 @@ def test_no_titles_or_screenshots_stored(tmp_path: Path) -> None:
     raw = path.read_bytes()
     assert b"app.exe" in raw  # 只有 app_id
     assert b"PNG" not in raw
+
+
+# --- 历史重放（任务 34b） ---
+
+
+def _sim_choices(truth: dict[str, float], idxs: list[int]) -> list[Choice]:
+    pool = _contested_pool()
+    out: list[Choice] = []
+    for i in idxs:
+        cands = pool[i]
+        best = min(cands, key=lambda c: _cost(truth, c))
+        out.append(
+            Choice(
+                dict(best.cost_breakdown), [dict(c.cost_breakdown) for c in cands if c is not best]
+            )
+        )
+    return out
+
+
+def test_m16_heldout_generalizes() -> None:
+    """留出集：30 次训练选择之外的候选集上，学习后一致率平均不低于初始且明显提升。"""
+    pool = _contested_pool()
+    gains = []
+    for s in range(12):
+        truth = _hidden_weights(s)
+        idx = random.Random(s).sample(range(len(pool)), 30)
+        rest = [i for i in range(len(pool)) if i not in set(idx)]
+        w = fit_weights(_sim_choices(truth, idx)).to_dict()
+
+        def agree(weights: dict[str, float], ids: list[int], tw: dict[str, float] = truth) -> float:
+            return sum(
+                min(pool[i], key=lambda c: _cost(weights, c))
+                is min(pool[i], key=lambda c: _cost(tw, c))
+                for i in ids
+            ) / len(ids)
+
+        gains.append(agree(w, rest) - agree(DEFAULTS, rest))
+    assert sum(gains) / len(gains) >= 0.08
+    assert min(gains) > -0.2
+
+
+def test_fit_weights_deterministic_and_clipped() -> None:
+    ch = _sim_choices(_hidden_weights(4), list(range(30)))
+    a, b = fit_weights(ch), fit_weights(ch)
+    assert a == b
+    assert fit_weights([]) == ArrangeWeights()
+    for k, v in a.to_dict().items():
+        assert 0.5 * DEFAULTS[k] - 1e-9 <= v <= 2.0 * DEFAULTS[k] + 1e-9
+
+
+def test_history_cap_and_persistence(tmp_path: Path) -> None:
+    import sqlite3
+
+    pool = _contested_pool()
+    path = tmp_path / "learn.db"
+    lr = Learner(path)
+    truth = _hidden_weights(5)
+    for n in range(HISTORY_CAP + 20):
+        cands = pool[n % len(pool)]
+        chosen = min(cands, key=lambda c: _cost(truth, c))
+        lr.record_choice(chosen, [c for c in cands if c is not chosen])
+    assert lr.weights_learner.history_size == HISTORY_CAP
+    w = lr.get_weights()
+    lr.close()
+    conn = sqlite3.connect(path)
+    assert conn.execute("SELECT COUNT(*) FROM choices").fetchone()[0] == HISTORY_CAP
+    conn.close()
+    # 重新打开：历史与权重都在，且重放结果与关闭前一致（确定性）
+    lr2 = Learner(path)
+    assert lr2.weights_learner.history_size == HISTORY_CAP
+    assert lr2.get_weights() == w
+    lr2.clear_all()
+    assert lr2.weights_learner.history_size == 0
+    assert lr2.get_weights() == ArrangeWeights()
+
+
+def test_reset_clears_history(tmp_path: Path) -> None:
+    pool = _contested_pool()
+    lr = Learner(tmp_path / "learn.db")
+    truth = _hidden_weights(2)
+    for cands in pool[:5]:
+        chosen = min(cands, key=lambda c: _cost(truth, c))
+        lr.record_choice(chosen, [c for c in cands if c is not chosen])
+    lr.weights_learner.reset()
+    assert lr.weights_learner.history_size == 0
+    lr.close()
+    assert Learner(tmp_path / "learn.db").get_weights() == ArrangeWeights()
