@@ -3,7 +3,14 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLayout, QScrollArea, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QFrame,
+    QHBoxLayout,
+    QLayout,
+    QScrollArea,
+    QVBoxLayout,
+    QWidget,
+)
 
 from wm.ui.tokens import SIZE, SPACE
 from wm.ui.widgets.base import text_label
@@ -68,6 +75,21 @@ class Page(QScrollArea):
             self._column.insertWidget(index, item, stretch)
         else:
             self._column.insertLayout(index, item, stretch)
+
+    def relayout(self) -> None:
+        """内容里有自动换行的文字被改写后调用：重算各层的“宽度换高度”缓存和滚动范围。
+
+        Qt 不会因为换行标签的文字变了就重算外层布局缓存，滚动区的范围会停在旧值，
+        窄窗口下末尾的卡片会被底栏遮住一半，要手动改一次窗口大小才恢复。
+        """
+        inner = self.widget()
+        if inner is None:
+            return
+        for child in [inner, *inner.findChildren(QWidget)]:
+            child_layout = child.layout()
+            if child_layout is not None:
+                child_layout.invalidate()
+            child.updateGeometry()
 
     def section(self, title: str) -> None:
         """追加小节标题（“快捷键”“选项”……），上方留出较大间距。"""

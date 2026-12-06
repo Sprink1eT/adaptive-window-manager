@@ -300,6 +300,7 @@ class SettingsWindow(FluentWindow):
         self._ratio_spin = self._rules.ratio_spin
         self._timeout_spin = self._rules.timeout_spin
         self._overlay_check = self._rules.overlay_check
+        self._video_hint_check = self._rules.video_hint_check
         self._arrange_enabled_check = self._rules.arrange_enabled_check
         self._autostart_check = self._general.autostart_check
         self._info_labels: dict[str, QLabel] = {
@@ -448,6 +449,7 @@ class SettingsWindow(FluentWindow):
             custom_ratio=round(self._ratio_spin.value(), 2),
             toast_timeout_s=self._timeout_spin.value(),
             show_progress_overlay=self._overlay_check.isChecked(),
+            video_hint_enabled=self._video_hint_check.isChecked(),
             arrange_enabled=self._arrange_enabled_check.isChecked(),
             observe_enabled=self._learning.observe_check.isChecked(),
         )
@@ -707,6 +709,7 @@ class SettingsWindow(FluentWindow):
             self._ratio_spin.setValue(settings.custom_ratio)
             self._timeout_spin.setValue(settings.toast_timeout_s)
             self._overlay_check.setChecked(settings.show_progress_overlay)
+            self._video_hint_check.setChecked(settings.video_hint_enabled)
             self._arrange_enabled_check.setChecked(settings.arrange_enabled)
             self._learning.observe_check.setChecked(settings.observe_enabled)
         finally:

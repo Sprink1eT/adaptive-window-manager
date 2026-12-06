@@ -203,3 +203,23 @@ def test_runner_maximized_and_fullscreen() -> None:
     frames = iter(_frames((0, 0, W, H), n=7))
     runner2._capture = lambda _h: next(frames)  # type: ignore[method-assign]
     assert runner2.run(_win(Rect(0, 0, 2560, 1440))).status == "fullscreen"
+
+
+def test_letterbox_with_danmaku_progress_line_and_scrollbar() -> None:
+    """真实播放器：黑边里有弹幕文字、底部进度细线、右侧滚动条，仍要认出上下黑边。"""
+    vh = round(W * 9 / 16)
+    top = (H - vh) // 2
+    frames = _frames((0, top, W, vh))
+    for i, f in enumerate(frames):
+        f[10:22, 40 + 30 * i : 300 + 30 * i] = 200  # 顶部黑边里漂过的弹幕
+        f[H - 2 :, : W * 3 // 4] = (200, 120, 0)  # 底部进度条
+        f[:, W - 12 :] = 210  # 滚动条
+    det = detect_video_rect(frames)
+    assert det is not None and det.has_bars
+    assert det.snapped_ratio == pytest.approx(16 / 9, rel=0.03)
+
+
+def test_snap_ratio_tolerates_dark_edges_widening_the_picture() -> None:
+    assert snap_ratio(1.866) == pytest.approx(16 / 9)  # 暗场景让画面看起来偏宽
+    assert snap_ratio(1.75) == pytest.approx(16 / 9)
+    assert snap_ratio(1.70) == pytest.approx(1.70)  # 偏窄超过 2%：不吸附

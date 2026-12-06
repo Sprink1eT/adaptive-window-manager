@@ -757,6 +757,19 @@ def test_capturer_idle_auto_stop(fake_wc: FakeWindowsCaptureModule) -> None:
     cap.close()
 
 
+def test_capturer_idle_watchdog_stops_without_frames(fake_wc: FakeWindowsCaptureModule) -> None:
+    """窗口静止、没有新帧时，看门狗也要关掉会话（黄框不能一直留着）。"""
+    clock = FakeClock()
+    cap = WindowCapturer(0x10, idle_stop_s=10.0, clock=clock)
+    cap.start()
+    clock.now = 5.0
+    assert not cap.stop_if_idle() and cap.is_alive
+    clock.now = 16.0
+    assert cap.stop_if_idle()
+    assert not cap.is_alive
+    cap.close()
+
+
 def test_capturer_callback_errors_are_swallowed(fake_wc: FakeWindowsCaptureModule) -> None:
     cap = WindowCapturer(0x10)
     cap.start()

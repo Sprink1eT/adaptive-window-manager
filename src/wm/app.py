@@ -47,6 +47,7 @@ from wm.ui.stack_preview import StackCaptures, StackPreview, screenshot_allowed
 from wm.ui.stack_transition import StackTransition
 from wm.ui.texts import MSG_PROBE_PAUSED
 from wm.ui.theme_manager import ensure_installed
+from wm.videofit.hint import VideoHint, VideoHintWatcher
 from wm.videofit.runner import VideoFitRunner
 from wm.winapi import UndoStack, WindowAccessDenied
 
@@ -455,7 +456,46 @@ class AppController:
             is_maximized_fn=winapi.is_window_maximized,
             notify=lambda msg: self._arrange_dispatcher.post(lambda: self._notify(msg)),
         )
+        self._video_toast: Any = None  # 黑边提示卡片，首次提示时才创建
+        self._hinted_win: WindowInfo | None = None
+        self._video_hint = VideoHintWatcher(
+            capture_fn=_capture_window,
+            get_foreground_fn=winapi.get_foreground_window,
+            is_maximized_fn=winapi.is_window_maximized,
+            on_hint=lambda hint: self._arrange_dispatcher.post(lambda: self._show_video_hint(hint)),
+            enabled_getter=lambda: self.settings.video_hint_enabled and not self._hotkeys.paused,
+            busy_getter=lambda: self._probe.busy or self._video_fit.busy or self._arrange.busy,
+            local_only_getter=lambda: frozenset(self.settings.local_only_apps),
+        )
         self._observer: ObserverService | None = None
+
+    def start_video_hint(self) -> None:
+        """启动视频黑边提示的后台轮询（开关在设置里，轮询线程每轮自己查）。"""
+        self._video_hint.start()
+
+    def _show_video_hint(self, hint: VideoHint) -> None:
+        """主线程：弹出黑边提示卡片。"""
+        from wm.ui.videofit_toast import VideoFitToast
+
+        if self._video_toast is None:
+            toast = VideoFitToast()
+            toast.fit_requested.connect(lambda: self._fit_hinted_video())
+            self._video_toast = toast
+        self._hinted_win = hint.win
+        self._video_toast.show_hint(
+            hint.detection.snapped_ratio, hint.saving, hint.win.monitor.work_area
+        )
+
+    def _fit_hinted_video(self) -> None:
+        win = self._hinted_win
+        if win is None:
+            return
+        try:
+            current = winapi.get_window_info(win.hwnd)
+        except Exception:
+            logger.info("提示的视频窗口已不存在")
+            return
+        self._start_video_fit(current)
 
     def learner(self) -> Any:
         """排布运行器持有的学习器（设置页“偏好学习”用）。"""
@@ -624,6 +664,13 @@ class AppController:
         if win is None:
             self._tray.show_message(APP_NAME, MSG_NO_TARGET_WINDOW)
             return False
+        return self._start_video_fit(win)
+
+    def _start_video_fit(self, win: WindowInfo) -> bool:
+        """适配指定窗口的视频比例（热键与黑边提示卡片共用）。"""
+        if self._probe_busy("视频适配") or self._video_fit.busy:
+            return False
+        self._video_hint.suppress(win.hwnd)
         self._probe.finalize_pending()
         # 先压撤销栈；没改动窗口时在结束回调里丢掉这一步
         self._undo_stack.push([win])
@@ -1114,6 +1161,7 @@ class AppController:
             self._probe.shutdown()
         except Exception:
             logger.exception("结束自动探测时发生异常")
+        self._video_hint.stop()
         try:
             if self._observer is not None:
                 self._observer.stop()  # 先于 arrange.shutdown：后者会关闭学习器的数据库
@@ -1266,6 +1314,7 @@ def main() -> None:
         tray.show()
         controller.register_default_hotkeys()
         controller.sync_observer()
+        controller.start_video_hint()
         _prewarm_uia()
 
         logger.info("自适应窗口管理器已就绪，进入主事件循环。")

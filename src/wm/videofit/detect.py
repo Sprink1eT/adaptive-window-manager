@@ -26,10 +26,14 @@ from wm.types import Rect
 _EDGE_TRIM: Final[int] = 2
 # 缩小后的检测宽度：既够分辨 1% 级别的黑边，又让 8 帧的统计在几毫秒内完成
 _SMALL_WIDTH: Final[int] = 480
-# 灰度低于它算“黑”（0-255）。视频黑边通常是 0~16，留余量给压缩噪点
-_BLACK_LEVEL: Final[int] = 24
-# 一整行/列里允许有多大比例的像素“不黑”仍算黑边（容忍字幕、角标、水印）
-_BLACK_ROW_TOLERANCE: Final[float] = 0.02
+# 灰度低于它算“黑”（0-255）。播放器的黑边是纯 0；阈值再大，深色画面（约 15~25）会被当成黑边
+_BLACK_LEVEL: Final[int] = 8
+# 一行/列里亮像素占比达到它才算“画面”（黑边里的弹幕、字幕、进度条都远低于它）
+_VIDEO_ROW_FRACTION: Final[float] = 0.3
+# 画面段至少占该方向长度的这个比例，否则当作没找到
+_MIN_VIDEO_FRACTION: Final[float] = 0.15
+# 画面段之后紧贴尽头的窄亮线（进度条、滚动条）不超过该方向长度的这个比例，不算黑边
+_THIN_TAIL_FRACTION: Final[float] = 0.04
 # 黑边占该方向长度小于它视为没有黑边（缩放取整误差）
 _MIN_BAR_FRACTION: Final[float] = 0.015
 # 两侧黑边厚度之差不超过该比例才算对称
@@ -42,8 +46,9 @@ _PLAYING_STD: Final[float] = 0.8
 _ALL_BLACK_MEAN: Final[float] = 4.0
 # 黑边总厚度超过该比例视为异常（几乎整屏都是黑）
 _MAX_BAR_TOTAL: Final[float] = 0.8
-# 吸附到常见比例的相对误差上限
-_SNAP_TOLERANCE: Final[float] = 0.02
+# 吸附到常见比例的相对误差上限（测得值比标准值小 / 大）
+_SNAP_BELOW: Final[float] = 0.02
+_SNAP_ABOVE: Final[float] = 0.06
 
 COMMON_RATIOS: Final[tuple[float, ...]] = (
     9 / 16,
@@ -51,7 +56,6 @@ COMMON_RATIOS: Final[tuple[float, ...]] = (
     4 / 3,
     16 / 10,
     16 / 9,
-    1.85,
     21 / 9,
     2.39,
 )
@@ -79,9 +83,14 @@ class VideoDetection:
 
 
 def snap_ratio(ratio: float) -> float:
-    """把比例吸附到最近的常见比例（相对误差 <2%），否则原样返回。"""
+    """把比例吸附到最近的常见比例，否则原样返回。
+
+    容差不对称：画面边缘偏暗只会让黑边“看起来更厚”、画面“看起来更宽”，
+    所以测得的比例允许比标准比例大 6%，只允许小 2%。
+    """
     best = min(COMMON_RATIOS, key=lambda r: abs(r - ratio) / r)
-    if abs(best - ratio) / best <= _SNAP_TOLERANCE:
+    err = (ratio - best) / best
+    if -_SNAP_BELOW <= err <= _SNAP_ABOVE:
         return best
     return ratio
 
@@ -116,19 +125,50 @@ def _chrome_top_rows(stack: np.ndarray[Any, Any]) -> int:
     return _leading_run(row_bright & row_static)
 
 
+def _video_span(bright_frac: np.ndarray[Any, Any]) -> tuple[int, int] | None:
+    """逐行/列“亮像素比例”里最长的一段连续“画面”区间 ``[start, end)``。
+
+    为什么不用“整行全黑”：真实播放器的黑边里有弹幕文字、进度条细线、滚动条，
+    整行全黑的判断会被它们打断。画面行的亮像素占比很高（>= ``_VIDEO_ROW_FRACTION``），
+    而弹幕行、细线都远低于它或者很窄，取最长连续段就能把它们排除。
+    """
+    mask = np.concatenate(([False], bright_frac >= _VIDEO_ROW_FRACTION, [False]))
+    edges = np.flatnonzero(mask[1:] != mask[:-1])
+    if edges.size == 0:
+        return None
+    starts, ends = edges[0::2], edges[1::2]
+    best = int(np.argmax(ends - starts))
+    if ends[best] - starts[best] < _MIN_VIDEO_FRACTION * bright_frac.size:
+        return None
+    return int(starts[best]), int(ends[best])
+
+
+def _span_bars(bright_frac: np.ndarray[Any, Any]) -> tuple[int, int]:
+    """(近侧, 远侧) 黑边厚度。找不到画面段（全黑帧）时按整段算黑边，交给跨帧取最小值淘汰。
+
+    远侧尽头的窄亮线（进度条、滚动条）不算画面，也不算黑边：有效长度截到它的起点。
+    """
+    length = bright_frac.size
+    span = _video_span(bright_frac)
+    if span is None:
+        return length, length
+    start, end = span
+    effective_end = length
+    thin = np.flatnonzero(bright_frac[end:] >= _VIDEO_ROW_FRACTION)
+    if thin.size and length - (end + int(thin[0])) <= (_THIN_TAIL_FRACTION * length):
+        effective_end = end + int(thin[0])
+    return start, effective_end - end
+
+
 def _bars_per_frame(
     region: np.ndarray[Any, Any],
 ) -> tuple[int, int, int, int]:
     """单帧在检测区域内的 (上, 下, 左, 右) 黑边厚度（缩小后的像素）。"""
     bright = region > _BLACK_LEVEL
-    row_black = bright.mean(axis=1) <= _BLACK_ROW_TOLERANCE
-    col_black = bright.mean(axis=0) <= _BLACK_ROW_TOLERANCE
-    return (
-        _leading_run(row_black),
-        _leading_run(row_black[::-1]),
-        _leading_run(col_black),
-        _leading_run(col_black[::-1]),
-    )
+    top, bottom = _span_bars(bright.mean(axis=1))
+    rows = bright[top : region.shape[0] - bottom] if top + bottom < region.shape[0] else bright
+    left, right = _span_bars(rows.mean(axis=0))
+    return top, bottom, left, right
 
 
 def _axis_bars(thickness: np.ndarray[Any, Any], length: int) -> tuple[int, int, float]:
@@ -143,7 +183,9 @@ def _axis_bars(thickness: np.ndarray[Any, Any], length: int) -> tuple[int, int, 
     if abs(near - far) > _SYMMETRY_TOLERANCE * length:
         return 0, 0, 0.0  # 只有一侧有黑边：更像控制条/侧栏，不采纳
     spread = float((thickness.max(axis=0) - thickness.min(axis=0)).max()) / length
-    return near, far, spread
+    # 播放器的黑边两侧一样厚；画面边缘偏暗只会让某一侧“看起来更厚”，取小的那侧
+    thin = min(near, far)
+    return thin, thin, spread
 
 
 def detect_video_rect(frames: Sequence[np.ndarray[Any, Any]]) -> VideoDetection | None:

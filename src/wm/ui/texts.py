@@ -132,9 +132,17 @@ _LEARN_KIND_LABELS = {
 }
 
 
-def format_learn_count(observations: int, alpha: float) -> str:
-    """``12 条 · 已采信 100%``：采信度随样本增多升到 100%（冷启动平滑）。"""
-    return f"{observations} 条{SEP}已采信 {round(alpha * 100)}%"
+def format_learn_count(observations: int, alpha: float, samples: int | None = None) -> str:
+    """``12 条 · 问卷等其他样本 30 条 · 已采信 100%``。
+
+    ``observations`` 是日常摆放观察到的条数；``samples`` 是学习器里用于拟合的样本总数，
+    多出来的部分来自导入的问卷等。采信度随样本增多升到 100%（冷启动平滑）。
+    """
+    parts = [f"{observations} 条"]
+    if samples is not None and samples > observations:
+        parts.append(f"问卷等其他样本 {samples - observations} 条")
+    parts.append(f"已采信 {round(alpha * 100)}%")
+    return SEP.join(parts)
 
 
 def format_learn_item(kind: str, gain: float, app_ids: list[str] | tuple[str, ...]) -> str:

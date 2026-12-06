@@ -792,3 +792,9 @@ def test_gallery_screens_build(qapp: QApplication) -> None:
     assert profiles.current_page_key() == "profiles"
     assert profiles._profile_table.rowCount() == 8
     assert profiles._selected_profile() is not None
+
+
+def test_video_hint_toggle_round_trips(window: Any, backend: FakeBackend) -> None:
+    assert window._video_hint_check.isChecked()
+    window._video_hint_check.setChecked(False)
+    assert window.collect_settings().video_hint_enabled is False
