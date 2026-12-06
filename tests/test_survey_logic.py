@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from wm.arrange.bench import load_scenarios
+from wm.arrange.geom import rects_overlap
 from wm.survey.analyze import (
     Sample,
     build_report,
@@ -31,7 +32,7 @@ from wm.survey.logic import (
     to_normalized,
     validate_window,
 )
-from wm.survey.scenarios import friendly_name, select_scenarios
+from wm.survey.scenarios import friendly_name, non_overlapping_initial_rects, select_scenarios
 from wm.survey.store import SurveyResponse, SurveyStore, load_or_create_participant
 from wm.types import ArrangeWeights, Rect
 
@@ -213,6 +214,21 @@ def test_user_metrics_and_report_on_real_scenario() -> None:
     report = build_report([resp], {spec.name: spec}, fit=None)
     assert spec.name in report and "最爱是候选 #1：1/1" in report
     assert "0.000" in report
+    assert "abcdef123" in report
+    assert report.count("| abcdef123 |") == 2
+
+
+def test_non_overlapping_initial_rects_for_all_survey_scenarios() -> None:
+    specs = select_scenarios("tester") + load_scenarios(
+        names=["01_golden_tianzi", "10_pinned_window"]
+    )
+    for spec in specs:
+        rects = non_overlapping_initial_rects(spec)
+        vals = list(rects.values())
+        assert len(vals) == len(spec.request.windows)
+        for i, a in enumerate(vals):
+            for b in vals[i + 1 :]:
+                assert not rects_overlap(a, b), spec.name
 
 
 def test_leave_one_out_with_fake_fit() -> None:

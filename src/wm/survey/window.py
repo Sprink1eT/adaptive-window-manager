@@ -31,7 +31,7 @@ from wm.arrange.bench import ScenarioSpec
 from wm.arrange.search import solve
 from wm.survey.canvas import CanvasWindow, SurveyCanvas
 from wm.survey.logic import from_normalized, to_normalized
-from wm.survey.scenarios import select_scenarios, window_label
+from wm.survey.scenarios import non_overlapping_initial_rects, select_scenarios, window_label
 from wm.survey.store import (
     IDENTITY_CHOICES,
     SurveyResponse,
@@ -41,6 +41,10 @@ from wm.survey.store import (
 )
 from wm.types import LayoutCandidate, Rect, WindowRole
 from wm.ui.theme import Theme, css, is_dark_mode, read_accent_color
+from wm.ui.tokens import RADIUS, SPACE
+
+_ERR_NO_CHOICE = "请先选出你最喜欢的方案，或选“都不如我的”。"
+_ERR_NO_RATING = "请给每个方案打分（1–5）。"
 
 INSTRUCTION_STEP1 = "请按你最习惯的方式排布这些窗口，不用考虑对错。可拖动窗口，也可拖边缘缩放。"
 INSTRUCTION_STEP2 = (
@@ -59,16 +63,18 @@ RATING_CHOICES = (
 
 def build_canvas_windows(spec: ScenarioSpec) -> list[CanvasWindow]:
     """场景里的窗口转成画布窗口；排除角色或锁定的窗口不可拖动。"""
+    rects = non_overlapping_initial_rects(spec)
     out = []
     for w in spec.request.windows:
+        rect = rects.get(w.hwnd, w.current_rect)
         out.append(
             CanvasWindow(
                 hwnd=w.hwnd,
                 label=window_label(w),
                 role=w.role,
                 min_width=w.envelope.tiers[0].width if w.envelope.tiers else w.envelope.min_size[0],
-                rect=w.current_rect,
-                home=w.current_rect,
+                rect=rect,
+                home=rect,
                 locked=w.pinned or w.role is WindowRole.EXCLUDED,
             )
         )
@@ -98,9 +104,10 @@ def stylesheet(dark: bool, accent: str) -> str:
     SurveyWindow {{ background: {css(p.window)}; }}
     QLabel#title {{ font-size: 15pt; font-weight: 600; }}
     QLabel#hint {{ color: {css(p.text_secondary)}; }}
-    QLabel#error {{ color: #DC2626; }}
+    QLabel#error {{ color: {css(p.critical)}; }}
     QPushButton {{
-        background: {css(p.control)}; border: 1px solid {css(p.control_stroke)}; border-radius: 6px;
+        background: {css(p.control)}; border: 1px solid {css(p.control_stroke)};
+        border-radius: {RADIUS["control"]}px;
         padding: 7px 18px; min-height: 1.4em;
     }}
     QPushButton:hover {{ background: {css(p.control_hover)}; }}
@@ -124,8 +131,8 @@ class SurveyWindow(QWidget):
         super().__init__()
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setWindowTitle("排布偏好调查")
-        self.resize(1100, 760)
-        self.setMinimumSize(760, 560)
+        self.resize(1280, 880)
+        self.setMinimumSize(840, 620)
         self._scenarios = scenarios
         self._store = store
         self._pid = participant_id
@@ -178,7 +185,8 @@ class SurveyWindow(QWidget):
         # 第 2 页：候选对比
         self._cmp = QWidget()
         self._cmp_grid = QGridLayout(self._cmp)
-        self._cmp_grid.setSpacing(12)
+        self._cmp_grid.setContentsMargins(0, 0, 0, 0)
+        self._cmp_grid.setSpacing(SPACE["md"])
         self._pages.addWidget(self._cmp)
 
         # 第 3 页：完成
@@ -302,6 +310,7 @@ class SurveyWindow(QWidget):
 
         def make_canvas(rects: dict[int, Rect]) -> SurveyCanvas:
             c = SurveyCanvas(editable=False)
+            c.setMinimumSize(420, 250)
             wins = [
                 CanvasWindow(
                     w.hwnd, w.label, w.role, w.min_width, rects.get(w.hwnd, w.rect), w.rect, False
@@ -327,6 +336,7 @@ class SurveyWindow(QWidget):
             self._group.addButton(radio, i)  # id 用求解器下标，分析时无需再换算
             rating = QComboBox()
             rating.addItems(RATING_CHOICES)
+            rating.currentIndexChanged.connect(lambda _: self._on_step2_input_changed())
             self._ratings.append(rating)
             head.addWidget(radio)
             head.addStretch(1)
@@ -338,22 +348,38 @@ class SurveyWindow(QWidget):
             self._cmp_grid.addWidget(make_canvas(candidate_rects(cand)), row + 1, col)
         self._none = QRadioButton("都不如我的")
         self._group.addButton(self._none, -2)
+        self._group.idClicked.connect(lambda _: self._on_step2_input_changed())
         self._cmp_grid.addWidget(self._none, 4, 0, 1, 2)
+        self._cmp_grid.setColumnStretch(0, 1)
+        self._cmp_grid.setColumnStretch(1, 1)
         self._cmp_grid.setRowStretch(1, 1)
         self._cmp_grid.setRowStretch(3, 1)
         self._pages.setCurrentWidget(self._cmp)
         self._reset_btn.setEnabled(False)
         self._next_btn.setText("提交并下一个")
 
+    def _on_step2_input_changed(self) -> None:
+        """补选了缺失选项后立即清除红色校验提示。"""
+        if self._step != 2 or not self._error.text():
+            return
+        choice = self._group.checkedId()
+        shown = [r.currentIndex() for r in self._ratings]
+        if (
+            (choice != -1 and 0 not in shown)
+            or (choice != -1 and self._error.text() == _ERR_NO_CHOICE)
+            or (0 not in shown and self._error.text() == _ERR_NO_RATING)
+        ):
+            self._error.setText("")
+
     def _submit_step2(self) -> None:
         assert self._pending is not None
         choice = self._group.checkedId()
         if choice == -1:
-            self._error.setText("请先选出你最喜欢的方案，或选“都不如我的”。")
+            self._error.setText(_ERR_NO_CHOICE)
             return
         shown = [r.currentIndex() for r in self._ratings]  # 按展示顺序
         if 0 in shown:
-            self._error.setText("请给每个方案打分（1–5）。")
+            self._error.setText(_ERR_NO_RATING)
             return
         resp = self._pending.response
         ratings = [0] * len(shown)
