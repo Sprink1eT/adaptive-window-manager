@@ -271,7 +271,7 @@ def test_adjacency_free_space_and_alignment() -> None:
 def test_stability_recently_moved_10x_multiplier() -> None:
     """用户近 30s 手动移动过的窗口（recently_moved=True）位移代价应精确放大 10 倍。"""
     prev_rect = Rect(100, 100, 1280, 800)
-    moved_rect = Rect(180, 120, 1280, 800)
+    moved_rect = Rect(110, 105, 1280, 800)  # 位移取小，保证 ×10 后仍未触及 1.0 的截断
 
     w_normal = _make_input(
         1, "ide", WindowRole.PRIMARY, current_rect=prev_rect, recently_moved=False

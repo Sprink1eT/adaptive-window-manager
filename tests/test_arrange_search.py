@@ -573,3 +573,65 @@ def test_m10_latency_budget_n5_and_n8() -> None:
     samples_8.sort()
     p95_n8 = samples_8[int(len(samples_8) * 0.95) - 1]
     assert p95_n8 < 300.0, f"n=8 求解 p95 超出 300ms 预算: {p95_n8:.2f} ms"
+
+
+def _stability_requests() -> tuple[ArrangeRequest, ArrangeRequest]:
+    """读取 11（三窗口）与 12（加入背景微信）两个基准场景的请求。"""
+    from pathlib import Path
+
+    from wm.arrange.bench import load_scenario
+
+    base_dir = Path(__file__).resolve().parents[1] / "src" / "wm" / "arrange" / "scenarios"
+    base = load_scenario(base_dir / "11_stability_base.json").request
+    added = load_scenario(base_dir / "12_stability_add_ambient.json").request
+    return base, added
+
+
+def test_same_input_with_previous_rects_is_deterministic() -> None:
+    """带 previous_rects 的增量候选路径同样必须对相同输入输出逐位一致。"""
+    base, added = _stability_requests()
+    for req in (base, added):
+        baseline = solve(req)
+        for _ in range(20):
+            assert solve(req) == baseline
+
+
+def test_adding_ambient_window_moves_only_newcomer() -> None:
+    """集合只多出一个背景窗口时，已有窗口保持上次位置，新窗口落在空闲区。"""
+    base, added = _stability_requests()
+    prev_best = solve(base).candidates[0]
+    prev = {p.hwnd: p.rect for p in prev_best.placements}
+
+    req = ArrangeRequest(
+        work_area=added.work_area,
+        windows=added.windows,
+        margin=added.margin,
+        gap=added.gap,
+        previous_rects=prev,
+        associations=added.associations,
+    )
+    best = solve(req).candidates[0]
+    after = {p.hwnd: p.rect for p in best.placements}
+    for hwnd, rect in prev.items():
+        assert after[hwnd] == rect, f"窗口 {hwnd} 不应移动"
+    newcomer = after[1104]
+    assert not any(rects_overlap(newcomer, r) for r in prev.values())
+    _assert_zero_m1_violations(req, best)
+
+
+def test_removing_ambient_window_moves_nobody() -> None:
+    """去掉背景窗口后，其余窗口保持原位，只是空出一块空闲区。"""
+    base, added = _stability_requests()
+    first = solve(added).candidates[0]
+    prev = {p.hwnd: p.rect for p in first.placements}
+    req = ArrangeRequest(
+        work_area=base.work_area,
+        windows=base.windows,
+        margin=base.margin,
+        gap=base.gap,
+        previous_rects={h: r for h, r in prev.items() if h != 1104},
+        associations=base.associations,
+    )
+    best = solve(req).candidates[0]
+    for p in best.placements:
+        assert p.rect == prev[p.hwnd], f"窗口 {p.hwnd} 不应移动"

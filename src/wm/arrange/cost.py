@@ -384,11 +384,17 @@ def _compute_edge_dock(
     return clamp(total_pen / len(ambients), 0.0, 1.0)
 
 
+# 稳定性归一化尺度：位移只要达到屏幕对角线的 1/4 即视为"完全不稳定"（代价 1.0）。
+# 原先按整条对角线归一化，几十像素的位移只贡献 0.01 量级的代价，被其他项轻易压过，
+# 导致增删背景窗口时求解器为了微小的比例收益而重排整屏（原则 4 稳定优先形同虚设）。
+STABILITY_DIAG_FRACTION = 0.25
+
+
 def _rect_shift_norm(a: Rect, b: Rect, diag: float) -> float:
-    """计算两个矩形中心位移与尺寸变化之和相对屏幕对角线的归一化比例。"""
+    """计算两个矩形中心位移与尺寸变化之和相对稳定性尺度的归一化比例。"""
     c_shift = center_distance(a, b)
     s_shift = 0.5 * (abs(a.width - b.width) + abs(a.height - b.height))
-    return (c_shift + s_shift) / diag
+    return (c_shift + s_shift) / (diag * STABILITY_DIAG_FRACTION)
 
 
 def _compute_stability(
