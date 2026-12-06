@@ -12,7 +12,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -41,7 +40,7 @@ from wm.survey.store import (
     load_or_create_participant,
 )
 from wm.types import LayoutCandidate, Rect, WindowRole
-from wm.ui.theme import card_colors, is_dark_mode, read_accent_color
+from wm.ui.theme import Theme, css, is_dark_mode, read_accent_color
 
 INSTRUCTION_STEP1 = "请按你最习惯的方式排布这些窗口，不用考虑对错。可拖动窗口，也可拖边缘缩放。"
 INSTRUCTION_STEP2 = (
@@ -90,29 +89,25 @@ class _Pending:
     order: tuple[int, ...] = ()  # 展示顺序（元素是求解器候选下标），随机打乱以避免位置偏差
 
 
-def _css(color: str) -> str:
-    """``#AARRGGBB`` 转成样式表认识的 ``rgba(...)``（QSS 里 8 位十六进制的顺序容易混）。"""
-    c = QColor(color)
-    return f"rgba({c.red()}, {c.green()}, {c.blue()}, {c.alpha()})"
-
-
 def stylesheet(dark: bool, accent: str) -> str:
     """跟随系统亮 / 暗主题的样式表；留足内边距，125% / 150% 缩放下文字不被裁切。"""
-    c = card_colors(dark, accent)
-    bg = "#202020" if dark else "#F3F3F3"
+    t = Theme.build(dark, accent)
+    p, a = t.p, t.accent
     return f"""
-    QWidget {{ color: {c.text}; }}
-    SurveyWindow {{ background: {bg}; }}
+    QWidget {{ color: {css(p.text)}; }}
+    SurveyWindow {{ background: {css(p.window)}; }}
     QLabel#title {{ font-size: 15pt; font-weight: 600; }}
-    QLabel#hint {{ color: {c.secondary}; }}
+    QLabel#hint {{ color: {css(p.text_secondary)}; }}
     QLabel#error {{ color: #DC2626; }}
     QPushButton {{
-        background: {c.button}; border: 1px solid {_css(c.border)}; border-radius: 6px;
+        background: {css(p.control)}; border: 1px solid {css(p.control_stroke)}; border-radius: 6px;
         padding: 7px 18px; min-height: 1.4em;
     }}
-    QPushButton:hover {{ background: {c.button_hover}; }}
-    QPushButton:disabled {{ color: {c.secondary}; }}
-    QPushButton#primary {{ background: {c.accent}; color: white; border: none; font-weight: 600; }}
+    QPushButton:hover {{ background: {css(p.control_hover)}; }}
+    QPushButton:disabled {{ color: {css(p.text_secondary)}; }}
+    QPushButton#primary {{
+        background: {css(a.fill)}; color: {css(a.on_fill)}; border: none; font-weight: 600;
+    }}
     QComboBox {{ padding: 5px 10px; min-height: 1.4em; }}
     """
 
