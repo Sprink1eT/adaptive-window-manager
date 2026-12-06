@@ -17,6 +17,7 @@ import sys
 import time
 from collections.abc import Callable
 from ctypes import wintypes
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Final
 
@@ -42,6 +43,8 @@ from wm.ui.probe_flow import ProbeFlow
 from wm.ui.probe_runner import ProbeRunner, make_prober_factory
 from wm.ui.settings_window import SettingsWindow
 from wm.ui.stack_dock import StackDock, make_item
+from wm.ui.stack_preview import StackCaptures, StackPreview, screenshot_allowed
+from wm.ui.stack_transition import StackTransition
 from wm.ui.texts import MSG_PROBE_PAUSED
 from wm.ui.theme_manager import ensure_installed
 from wm.videofit.runner import VideoFitRunner
@@ -399,6 +402,9 @@ class AppController:
             stack_cycler if stack_cycler is not None else get_shared_stack_cycler()
         )
         self._stack_dock: StackDock | None = None  # 叠放切换坞，首次轮换时才创建
+        self._stack_captures = StackCaptures()
+        self._stack_transition = StackTransition(self._stack_captures)
+        self._stack_preview: StackPreview | None = None
         self._stack_dock_group: tuple[int, ...] = ()
         self._stack_dock_timer = QTimer()  # AppController 不是 QObject，不能传 parent
         self._stack_dock_timer.setInterval(600)
@@ -920,9 +926,10 @@ class AppController:
 
     def cycle_stack(self, reverse: bool = False) -> bool:
         """响应 ``Ctrl+Alt+` ``（``reverse`` 为 Shift 版）：轮换叠放组窗口，并唤出切换坞。"""
-        if self._probe_busy("轮换叠放窗口"):
+        if self._shutdown_done or self._probe_busy("轮换叠放窗口"):
             return False
         self._probe.finalize_pending()
+        self._stack_transition.finish_pending()
         fg, candidates = self._stack_candidates()
         target = self._stack_cycler.resolve_next(
             fg.hwnd if fg is not None else None,
@@ -942,6 +949,9 @@ class AppController:
 
     def pick_stack_window(self, hwnd: int) -> bool:
         """切换坞上点击 / 滚轮选中某个窗口：直接跳过去。"""
+        if self._shutdown_done:
+            return False
+        self._stack_transition.finish_pending()
         fg, candidates = self._stack_candidates()
         target = self._stack_cycler.resolve_hwnd(
             hwnd,
@@ -956,10 +966,23 @@ class AppController:
     def _activate_stack_target(
         self, target: StackCycleTarget, candidates: list[WindowInfo]
     ) -> bool:
-        """把目标窗口恢复最佳尺寸并置前，然后刷新切换坞。"""
-        started_at = time.perf_counter()
+        """截图使用切换前的原矩形，落位和置前合在同一回调里。"""
         by_hwnd = {w.hwnd: w for w in candidates}
         target_win = by_hwnd[target.hwnd]
+        return self._stack_transition.play_transition(
+            target.hwnd,
+            target_win.rect,
+            target.rect,
+            lambda: self._commit_stack_target(target, by_hwnd),
+            animated=screenshot_allowed(target_win.process_name, self.settings.local_only_apps),
+            on_settled=lambda: self._refresh_stack_dock(target, by_hwnd),
+        )
+
+    def _commit_stack_target(
+        self, target: StackCycleTarget, by_hwnd: dict[int, WindowInfo]
+    ) -> bool:
+        target_win = by_hwnd[target.hwnd]
+        started_at = time.perf_counter()
         friendly = _friendly_window_name(target_win)
 
         needs_resize = target_win.rect != target.rect or winapi.is_window_maximized(target.hwnd)
@@ -967,7 +990,6 @@ class AppController:
             self._undo_stack.push([target_win])
             try:
                 winapi.set_window_rect(target.hwnd, target.rect)
-                ghost.play_moves([(target_win.rect, target.rect)])
             except WindowAccessDenied:
                 self._undo_stack.discard_top()
                 logger.warning("叠放轮换调整尺寸被权限拒绝: %s (hwnd=0x%X)", friendly, target.hwnd)
@@ -996,8 +1018,20 @@ class AppController:
             target.rect.y,
             elapsed_ms,
         )
-        self._show_stack_dock(target.group, target.hwnd, by_hwnd)
         return True
+
+    def _refresh_stack_dock(self, target: StackCycleTarget, by_hwnd: dict[int, WindowInfo]) -> None:
+        if self._shutdown_done:
+            return
+        # 过渡层已经收起，坞再根据落位后的组矩形定位。
+        by_hwnd[target.hwnd] = replace(by_hwnd[target.hwnd], rect=target.rect)
+        self._show_stack_dock(target.group, target.hwnd, by_hwnd)
+        if self._stack_dock is not None and self._stack_preview is None:
+            self._stack_preview = StackPreview(
+                self._stack_dock, self._stack_captures, lambda: self.settings.local_only_apps
+            )
+        if self._stack_preview is not None:
+            self._stack_preview.set_windows([by_hwnd[h] for h in target.group if h in by_hwnd])
 
     def _show_stack_dock(
         self, group: tuple[int, ...], current: int, by_hwnd: dict[int, WindowInfo]
@@ -1066,6 +1100,14 @@ class AppController:
         if self._shutdown_done:
             return
         self._shutdown_done = True
+        self._stack_transition.cancel()
+        if self._stack_dock is not None:
+            self._stack_dock.hide()
+            self._stack_dock.deleteLater()
+            self._stack_dock = None
+            self._stack_preview = None
+        self._stack_dock_timer.stop()
+        self._stack_captures.shutdown()
         logger.info("正在清理探测、热键、托盘与存储连接...")
         # 必须最先处理：取消探测（工作线程会还原窗口）并收尾提示卡片，此时数据库还开着
         try:

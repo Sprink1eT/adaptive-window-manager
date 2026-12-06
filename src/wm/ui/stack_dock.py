@@ -20,12 +20,13 @@ import hashlib
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
+from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
     QEnterEvent,
     QFont,
     QFontMetrics,
+    QHideEvent,
     QMouseEvent,
     QPainter,
     QPaintEvent,
@@ -135,6 +136,8 @@ class StackDock(QWidget, ThemeAware):
     调用方切换完成后再调用 ``set_current`` 让指示块滑过去。
     """
 
+    hover_changed = Signal(object, QPoint)
+
     def __init__(self, on_pick: Callable[[int], object]) -> None:
         super().__init__()
         self._on_pick = on_pick
@@ -174,6 +177,8 @@ class StackDock(QWidget, ThemeAware):
         """设置窗口列表；若列表没变只更新当前项（带滑动动画）。"""
         new = list(items)
         same_list = [i.hwnd for i in new] == [i.hwnd for i in self._items]
+        if not same_list:
+            self._set_hover(-1)
         self._items = new
         self._chip_w = self._measure(new)
         idx = next((i for i, it in enumerate(new) if it.hwnd == current_hwnd), 0)
@@ -320,11 +325,13 @@ class StackDock(QWidget, ThemeAware):
         self._hovering = True
         self._idle.stop()
         self._fade(ACTIVE_OPACITY)
+        pos = event.position()
+        self._set_hover(self.chip_at(pos.x(), pos.y()))
         super().enterEvent(event)
 
     def leaveEvent(self, event: object) -> None:  # noqa: N802 - Qt 命名
         self._hovering = False
-        self._hover = -1
+        self._set_hover(-1)
         self._wheel.reset()
         self._idle.start()
         self.update()
@@ -332,11 +339,27 @@ class StackDock(QWidget, ThemeAware):
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:  # noqa: N802 - Qt 命名
         pos = event.position()
-        idx = self.chip_at(pos.x(), pos.y())
-        if idx != self._hover:
-            self._hover = idx
-            self.update()
+        self._set_hover(self.chip_at(pos.x(), pos.y()))
         super().mouseMoveEvent(event)
+
+    def hideEvent(self, event: QHideEvent) -> None:  # noqa: N802 - Qt 命名
+        self._set_hover(-1)
+        self._hovering = False
+        self._idle.stop()
+        self._wheel.reset()
+        super().hideEvent(event)
+
+    def _set_hover(self, index: int) -> None:
+        if index == self._hover:
+            return
+        self._hover = index
+        if index < 0:
+            self.hover_changed.emit(None, QPoint())
+        else:
+            chip = self._chip_rect(index)
+            anchor = self.mapToGlobal(QPoint(round(chip.center().x()), round(chip.top())))
+            self.hover_changed.emit(self._items[index], anchor)
+        self.update()
 
     def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802 - Qt 命名
         if event.button() == Qt.MouseButton.LeftButton:

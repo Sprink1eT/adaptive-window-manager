@@ -13,7 +13,7 @@ from collections.abc import Callable
 from PySide6.QtWidgets import QWidget
 
 # 登记过 ``gallery_screens`` 的模块（模块不存在时跳过，方便分步开发）
-_MODULES = ("wm.ui.settings_window", "wm.ui.probe_ui", "wm.ui.tray_menu")
+_MODULES = ("wm.ui.settings_window", "wm.ui.probe_ui", "wm.ui.tray_menu", "wm.ui.stack_preview")
 
 
 def collect_screens() -> dict[str, Callable[[], QWidget]]:

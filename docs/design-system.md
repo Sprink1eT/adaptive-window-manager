@@ -160,6 +160,8 @@ gallery_screens.py + scripts/ui_gallery.py   离线截图，肉眼检查一致�
 | `toggle_h` | 20 | 开关轨道高 |
 | `stroke` | 1 | 标准描边宽度 |
 | `focus_stroke` | 2 | 键盘焦点环宽度 |
+| `stack_preview_w` | 240 | 叠放预览图宽度 |
+| `stack_preview_h` | 135 | 叠放预览图高度 |
 
 ### 4.6 阴影（`tokens.ELEVATION`）
 
@@ -184,6 +186,7 @@ gallery_screens.py + scripts/ui_gallery.py   离线截图，肉眼检查一致�
 | `stagger_cap` | 120 | 错峰总延迟上限，元素再多最后一个也不晚于它 |
 | `ghost` | 200 | 窗口轨迹幻影：从旧矩形走到新矩形 |
 | `ghost_hold` | 120 | 幻影到位后停留再淡出 |
+| `stack_preview_delay` | 250 | 叠放预览的悬停确认 |
 
 | 令牌 | 三次贝塞尔 (x1, y1, x2, y2) | 用于 |
 | --- | --- | --- |
@@ -203,6 +206,14 @@ gallery_screens.py + scripts/ui_gallery.py   离线截图，肉眼检查一致�
 | `gentle` | (247, 31.4, 1) | 响应 0.40 s：整页级切换 |
 
 所有弹簧由全局唯一的 `motion.FrameClock`（16 ms）驱动，无订阅者时自动停表；连续 10 帧平均 > 25 ms、远程桌面会话或系统关动画时，`motion.rich_motion()` 返回 `False`，调用方只保留淡入淡出。动画永远不推迟真实结果。
+
+### 4.8 叠放切换动效
+
+- 以截图的原窗口矩形为起点，按 `OFFSET["stack_lift"]` 上浮 6 个逻辑像素，围绕中心放大到 `SCALE_STACK_LIFT`（1.01）。
+- 上浮用 `faster`（83 ms）和 `standard`，滑向目标矩形用 `faster` 和 `decelerate`。
+  截图等待最多取 `fast`（167 ms），截图加动效按 `normal`（250 ms）分配时间，给最终切换留出余量。
+- 悬停预览按 `MOTION["stack_preview_delay"]`（250 ms）确认悬停，缩略图按 `SIZE["stack_preview_w"]`
+  和 `SIZE["stack_preview_h"]` 等比缩放。悬停确认后先显示应用名和占位图标，截图返回时替换图标。关闭系统动画时切换立即完成，预览仍保留悬停确认时间。
 
 ## 5. 强调色派生规则（`theme.derive_accent`）
 
