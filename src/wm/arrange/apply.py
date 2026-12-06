@@ -64,6 +64,8 @@ class ApplyResult:
         re_solved: 过程中是否因最小尺寸限制或权限拒绝触发了重解。
         undo_group_id: 整组撤销栈记录标识；未写入撤销栈时为 ``None``。
         errors: 失败窗口句柄到错误说明的映射。
+        final_rects: 最终生效的窗口可见边框映射（含回读校验与重解后的结果），
+            供预览/结果提示卡片与场景记忆使用。
     """
 
     applied_hwnds: tuple[int, ...] = ()
@@ -73,6 +75,7 @@ class ApplyResult:
     re_solved: bool = False
     undo_group_id: str | None = None
     errors: dict[int, str] = field(default_factory=dict)
+    final_rects: dict[int, Rect] = field(default_factory=dict)
 
 
 # 全局共享的撤销栈：默认后端每次 apply 都是新实例，撤销栈必须跨实例存活。
@@ -91,6 +94,13 @@ def _shared_undo() -> UndoStack:
 
 class Win32Backend:
     """基于 ``wm.winapi`` 与 ``DeferWindowPos`` 的真实窗口后端（仅 Windows）。"""
+
+    def __init__(self, undo_stack: UndoStack | None = None) -> None:
+        self._undo_stack = undo_stack
+
+    def _undo(self) -> UndoStack:
+        """优先使用调用方传入的撤销栈，缺省回退到模块级共享撤销栈。"""
+        return self._undo_stack if self._undo_stack is not None else _shared_undo()
 
     def get_window_rect(self, hwnd: int) -> Rect:
         """读取可见边框（DWM 扩展边框，物理像素）。"""
@@ -181,14 +191,14 @@ class Win32Backend:
         winapi._get_libs().user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)
 
     def push_undo(self, hwnds: Sequence[int]) -> None:
-        """把整组窗口的当前状态（含 showCmd）作为一步压入共享撤销栈。"""
+        """把整组窗口的当前状态（含 showCmd）作为一步压入撤销栈。"""
         from wm import winapi
 
-        _shared_undo().push([winapi.get_window_info(h) for h in hwnds])
+        self._undo().push([winapi.get_window_info(h) for h in hwnds])
 
     def pop_undo(self) -> bool:
         """整组撤销最近一步。"""
-        return _shared_undo().pop_and_restore()
+        return self._undo().pop_and_restore()
 
 
 def undo_last_group() -> bool:
@@ -387,6 +397,7 @@ def apply_plan(
     failed: dict[int, str] = {}  # 拒绝访问的错误说明
     notes: dict[int, str] = {}  # 最近一轮回读偏差说明
     status: dict[int, str] = {}  # hwnd -> "moved" / "unchanged"，以最近一轮结果为准
+    settled_rects: dict[int, Rect] = {}  # 最近一轮回读后的最终生效矩形
     denied_all: set[int] = set()
     rounds = 0
     re_solved = False
@@ -419,9 +430,11 @@ def apply_plan(
 
             # 2. 回读校验：尺寸与目标差 >4 px 说明窗口有自己的最小尺寸。
             too_big: dict[int, Rect] = {}
+            round_settled: dict[int, Rect] = {}
             for hwnd in out.moved + out.unchanged:
                 culprit = hwnd
                 actual = _read_settled(be, hwnd)
+                round_settled[hwnd] = actual
                 target = targets[hwnd]
                 if _within(actual, target):
                     continue
@@ -433,6 +446,7 @@ def apply_plan(
                     too_big[hwnd] = actual
                 failed_note = f"回读偏差: 目标 {target} 实际 {actual}"
                 notes[hwnd] = failed_note
+            settled_rects = round_settled
             denied = set(out.denied)
             if not (too_big or denied) or cur_request is None or round_no >= max(1, max_rounds):
                 break
@@ -473,6 +487,11 @@ def apply_plan(
         )
     )
     failed_hwnds = tuple(sorted(denied_all))
+    final_rects = {
+        p.hwnd: settled_rects.get(p.hwnd, p.rect)
+        for p in current.placements
+        if not p.unplaced and p.hwnd not in denied_all
+    }
     return ApplyResult(
         applied_hwnds=applied,
         failed_hwnds=failed_hwnds,
@@ -481,4 +500,5 @@ def apply_plan(
         re_solved=re_solved,
         undo_group_id=uuid.uuid4().hex,
         errors={**notes, **failed},
+        final_rects=final_rects,
     )

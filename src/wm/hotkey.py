@@ -36,12 +36,14 @@ DEFAULT_HOTKEY_FIT: Final[str] = "Ctrl+Alt+F"
 DEFAULT_HOTKEY_REPROBE: Final[str] = "Ctrl+Alt+Shift+F"
 DEFAULT_HOTKEY_SAVE: Final[str] = "Ctrl+Alt+S"
 DEFAULT_HOTKEY_UNDO: Final[str] = "Ctrl+Alt+Z"
+DEFAULT_HOTKEY_ARRANGE: Final[str] = "Ctrl+Alt+L"
 
 DEFAULT_HOTKEYS: Final[dict[str, str]] = {
     "fit": DEFAULT_HOTKEY_FIT,
     "reprobe": DEFAULT_HOTKEY_REPROBE,
     "save": DEFAULT_HOTKEY_SAVE,
     "undo": DEFAULT_HOTKEY_UNDO,
+    "arrange": DEFAULT_HOTKEY_ARRANGE,
 }
 
 # 修饰键别名映射表（统一转为小写匹配）
