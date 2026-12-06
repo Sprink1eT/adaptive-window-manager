@@ -88,7 +88,7 @@ class ProbeUi(QObject):
         toast.show_result(text, work_area, timeout_ms)
         overlay = self._overlay
         if overlay is not None and overlay.isVisible():
-            overlay.collapse_into(toast.card_rect().toAlignedRect())
+            overlay.finish_pulse()
 
     def show_fine_tune(self, rect: Rect) -> None:
         """进入微调：卡片切到微调模式，窗口外画边框（不带进度卡片）。"""

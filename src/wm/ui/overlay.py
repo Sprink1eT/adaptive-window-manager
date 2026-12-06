@@ -28,7 +28,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
 from PySide6.QtCore import QElapsedTimer, QPointF, QRect, QRectF, Qt, QTimer
 from PySide6.QtGui import (
@@ -292,6 +292,19 @@ class _OverlayArt:
                 if rect is not None:
                     self._paint_tag(painter, rect, text, theme)
 
+    def paint_pulse(self, painter: QPainter, target: QRectF, theme: Theme, t: float) -> None:
+        """完成回响：一圈强调色细环从边框向外扩到光晕边缘，边扩边淡。"""
+        grow = BORDER_WIDTH + (HALO - BORDER_WIDTH - 1) * t
+        c = QColor(theme.accent.fill)
+        c.setAlphaF(0.9 * (1.0 - t))
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(c, BORDER_WIDTH))
+        r = FRAME_RADIUS + grow
+        painter.drawRoundedRect(target.adjusted(-grow, -grow, grow, grow), r, r)
+        painter.restore()
+
     def _paint_probes(
         self, painter: QPainter, target: QRectF, theme: Theme, phase_ms: float
     ) -> None:
@@ -450,9 +463,9 @@ class ProbeOverlay(QWidget, ThemeAware):
         self._capsule_size: tuple[int, int] | None = None
         self._tag_widths: tuple[int, int] | None = None
         self._spring: motion.RectSpring | None = None
-        self._collapse_spring: motion.RectSpring | None = None
-        self._collapse_base: OverlayLayout | None = None
-        self._collapse_dxy = (0.0, 0.0)
+        self._pulse = motion.make_animation(self, 0.0, 1.0, speed="slow", curve="emphasized_decel")
+        self._pulse.valueChanged.connect(self._on_pulse)
+        self._pulse_t = 0.0  # 0 = 没有回响；(0, 1] = 进行中
         self._clock_id: int | None = None
         self._fade = motion.make_animation(self, 0.0, 1.0, speed="fast")
         self._fade.valueChanged.connect(self._on_fade)
@@ -524,11 +537,8 @@ class ProbeOverlay(QWidget, ThemeAware):
         self._tag_widths = tag_widths
         goal = (target.x, target.y, target.x + target.width, target.y + target.height)
         goal_f = (float(goal[0]), float(goal[1]), float(goal[2]), float(goal[3]))
-        if self._collapse_spring is not None:  # 新一轮探测打断了收拢
-            self._release_clock()
-            self._collapse_spring = None
-            self._collapse_base = None
-            self._spring = None
+        self._pulse.stop()  # 新一轮探测打断了回响
+        self._pulse_t = 0.0
         was_visible = self.isVisible() and not self._fading_out
         if was_visible and self._spring is not None and motion.rich_motion():
             far = max(abs(a - b) for a, b in zip(self._spring.value, goal_f, strict=True)) > 60
@@ -544,58 +554,29 @@ class ProbeOverlay(QWidget, ThemeAware):
         self._sync_animation()
         self.update()
 
-    def collapse_into(self, card: QRect) -> bool:
-        """容器变换：进度胶囊飞向结果卡片并随淡出消失（卡片本身立即显示，不被推迟）。
+    def finish_pulse(self) -> bool:
+        """完成回响：边框向外扩一圈并淡出（像声呐一圈“叮”），同时整个浮层淡出。
 
-        Args:
-            card: 结果卡片在屏幕上的矩形（逻辑坐标）。
+        结果卡片由调用方立即显示，这里只负责“探测完成”的反馈，不推迟任何结果。
 
         Returns:
-            是否开始了动画；浮层不可见、没有胶囊或系统关动画时返回 ``False``（调用方照常淡出）。
+            是否开始了动画；浮层不可见或系统关动画时返回 ``False``（调用方照常淡出）。
         """
-        layout = self._layout
-        if (
-            not self.isVisible()
-            or layout is None
-            or layout.capsule is None
-            or not motion.rich_motion()
-        ):
+        if not self.isVisible() or self._layout is None or not motion.rich_motion():
             return False
-        cap = layout.capsule
-        origin = self.geometry().topLeft()
-        cap_global = cap.translated(origin.x(), origin.y())
-        dx = card.center().x() - cap_global.center().x()
-        dy = card.center().y() - cap_global.center().y()
-        # 窗口扩成“原窗口 ∪ 胶囊终点”，布局整体平移到新原点
-        dest = cap_global.translated(dx, dy).adjusted(-24, -24, 24, 24).toAlignedRect()
-        window = self.geometry().united(dest)
-        shift = origin - window.topLeft()
-        base = layout.translated(shift.x(), shift.y())
-        self._release_clock()
-        self.setGeometry(window)
-        self._collapse_base = base
-        self._collapse_spring = motion.RectSpring((0.0, 0.0, 1.0, 1.0), "snappy")
-        self._collapse_spring.retarget((dx, dy, dx + 1.0, dy + 1.0), stagger=False)
-        self._collapse_dxy = (dx, dy)
-        self._layout = base
-        self._clock_id = motion.FrameClock.shared().subscribe(self._on_collapse_frame)
-        self.hide_animated()
+        self._pulse.stop()
+        self._pulse.setDuration(motion.duration("slow"))
+        self._pulse.start()
+        self.hide_animated(speed="normal")
         return True
 
-    def _on_collapse_frame(self, dt: float) -> None:
-        spring, base = self._collapse_spring, self._collapse_base
-        if spring is None or base is None or not self.isVisible() or base.capsule is None:
-            self._release_clock()
-            return
-        x, y, _r, _b = spring.step(dt)
-        self._layout = replace(base, capsule=base.capsule.translated(x, y))
-        self.update()
-        if spring.at_rest:
-            self._release_clock()
-
-    def hide_animated(self) -> None:
+    def hide_animated(self, speed: str = "fast") -> None:
         """淡出后隐藏（系统关动画时等同 ``hide()``）。"""
-        if not self.isVisible() or self._fading_out:
+        if not self.isVisible():
+            return
+        if self._fading_out:
+            if speed != "fast":  # 已在淡出：只允许“回响”把它拉长，保证回响放得完
+                self._fade.setDuration(motion.duration(speed))
             return
         if motion.duration("fast") == 0:
             self.hide()
@@ -604,7 +585,7 @@ class ProbeOverlay(QWidget, ThemeAware):
         self._fade.stop()
         self._fade.setStartValue(self.windowOpacity())
         self._fade.setEndValue(0.0)
-        self._fade.setDuration(motion.duration("fast"))
+        self._fade.setDuration(motion.duration(speed))
         self._fade.setEasingCurve(motion.easing("accelerate"))
         self._fade.start()
 
@@ -623,6 +604,10 @@ class ProbeOverlay(QWidget, ThemeAware):
         self._fade.setEasingCurve(motion.easing("decelerate"))
         self.show()
         self._fade.start()
+
+    def _on_pulse(self, value: object) -> None:
+        self._pulse_t = float(value)  # type: ignore[arg-type]
+        self.update()
 
     def _on_fade(self, value: object) -> None:
         self.setWindowOpacity(float(value))  # type: ignore[arg-type]
@@ -729,6 +714,8 @@ class ProbeOverlay(QWidget, ThemeAware):
             phase_ms=self._phase_ms,
             spinning=self.breathing,
         )
+        if self._pulse_t > 0.0:
+            self._art.paint_pulse(painter, self._layout.target, self._theme, self._pulse_t)
         painter.end()
 
     @staticmethod

@@ -31,8 +31,8 @@ import time
 from collections.abc import Callable
 from dataclasses import replace
 
-from PySide6.QtCore import Qt, QTimer, QVariantAnimation
-from PySide6.QtGui import QCloseEvent, QHideEvent, QPainter, QResizeEvent, QShowEvent
+from PySide6.QtCore import QPoint, Qt, QTimer, QVariantAnimation
+from PySide6.QtGui import QCloseEvent, QHideEvent, QPainter, QPixmap, QResizeEvent, QShowEvent
 from PySide6.QtWidgets import (
     QFileDialog,
     QGraphicsEffect,
@@ -117,20 +117,24 @@ class _SlideFadeEffect(QGraphicsEffect):
     def __init__(self, parent: QWidget) -> None:
         super().__init__(parent)
         self._progress = 0.0
+        self._snapshot: tuple[QPixmap, QPoint] | None = None  # 动画期间页面内容不变：只截一次
 
     def set_progress(self, value: float) -> None:
         self._progress = min(1.0, max(0.0, value))
         self.update()
 
     def draw(self, painter: QPainter) -> None:
-        pixmap = self.sourcePixmap(Qt.CoordinateSystem.LogicalCoordinates)
-        offset = self.sourceBoundingRect(Qt.CoordinateSystem.LogicalCoordinates).topLeft()
+        if self._snapshot is None:
+            pixmap = self.sourcePixmap(Qt.CoordinateSystem.LogicalCoordinates)
+            offset = self.sourceBoundingRect(Qt.CoordinateSystem.LogicalCoordinates).topLeft()
+            self._snapshot = (pixmap, offset.toPoint())
+        pixmap, offset = self._snapshot
         if pixmap.isNull():
             return
         dy = round((1.0 - self._progress) * OFFSET["enter"])
         painter.save()
         painter.setOpacity(self._progress)
-        painter.drawPixmap(round(offset.x()), round(offset.y()) + dy, pixmap)
+        painter.drawPixmap(offset.x(), offset.y() + dy, pixmap)
         painter.restore()
 
 

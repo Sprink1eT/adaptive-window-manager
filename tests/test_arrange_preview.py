@@ -813,3 +813,18 @@ def test_show_arrange_preview_confirms_selected_candidate(
     view2.handle_key(Qt.Key.Key_Escape)
     assert cancelled == [True]
     view2.deleteLater()
+
+
+def test_swarm_trails_grow_during_slide_and_clear_after(
+    qapp: QApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """蜂群拖尾：滑动途中有点，滑完清空（回归：曾因换了字典，清空永远清不到）。"""
+    monkeypatch.setattr(motion, "animations_enabled", lambda: True)
+    plan, windows = _plan_and_windows()
+    view = ArrangePreviewOverlay(hotkeys=_FakeGrabber())
+    view.show_plan(plan, windows, WORK_AREA, screens=SCREENS_100)
+    assert _wait_until(qapp, lambda: any(len(t) >= 2 for t in view._trails.values()), 2.0)
+    assert _wait_until(qapp, lambda: view._slide.state() == view._slide.State.Stopped, 3.0)
+    assert not view._trails
+    view.hide_preview()
+    view.deleteLater()

@@ -148,26 +148,18 @@ def test_move_listener_receives_applied_moves() -> None:
     assert got == [[(Rect(0, 0, 100, 100), Rect(50, 50, 100, 100))]]
 
 
-def test_overlay_capsule_collapses_toward_card(qapp: QApplication) -> None:
-    from PySide6.QtCore import QRect
-
+def test_finish_pulse_expands_ring_then_hides(qapp: QApplication) -> None:
     overlay = ProbeOverlay()
     overlay.show_target(Rect(100, 100, 400, 300), "正在测量 · 第 1 步 · 400×300 · Esc 取消")
-    start = overlay.capsule_rect()
-    assert start is not None
-    card = QRect(700, 500, 300, 80)
-    assert overlay.collapse_into(card)
+    assert overlay.finish_pulse()
+    assert _wait(qapp, lambda: overlay._pulse_t > 0.3, timeout_s=1.0)
     assert _wait(qapp, lambda: not overlay.isVisible(), timeout_s=2.0)
     overlay.deleteLater()
 
 
-def test_collapse_needs_capsule(qapp: QApplication) -> None:
-    from PySide6.QtCore import QRect
-
+def test_finish_pulse_ignored_when_hidden(qapp: QApplication) -> None:
     overlay = ProbeOverlay()
-    overlay.show_target(Rect(100, 100, 400, 300), None)  # 微调模式没有胶囊
-    assert not overlay.collapse_into(QRect(700, 500, 300, 80))
-    overlay.hide()
+    assert not overlay.finish_pulse()
     overlay.deleteLater()
 
 

@@ -72,7 +72,7 @@ GHOST_STROKE = SIZE["stroke"]  # 幽灵框描边 1 px
 FOCUS_RING = SIZE["focus_stroke"]  # 选中项焦点环 2 px
 _TRAIL_LEN = 8  # 蜂群拖尾点数
 _TRAIL_RADIUS = 4.0
-SLIDE_SPEED = "fast"  # 167 ms，落在任务要求的 150–200 ms 之间
+SLIDE_SPEED = "normal"  # 250 ms：蜂群拖尾要有足够的时间被看见
 SLIDE_CURVE = "emphasized_decel"  # 起步猛、收尾软：被连切打断后也不显“粘”
 LABEL_INSET = SPACE["sm"]  # 标签离幽灵框边缘 8 px
 STACK_INSET = SPACE["sm"]  # 叠放格里的窗口逐层内缩 8 px
@@ -852,7 +852,7 @@ class ArrangePreviewOverlay(QWidget, ThemeAware):
         self._theme = theme_manager().theme
         self._slide = motion.make_animation(self, 0.0, 1.0, speed=SLIDE_SPEED, curve=SLIDE_CURVE)
         self._slide.valueChanged.connect(self._on_slide)
-        self._slide.finished.connect(self._trails.clear)
+        self._slide.finished.connect(self._clear_trails)
         self._delays_ms: dict[int, float] = {}
         self._slide_ms = float(motion.duration(SLIDE_SPEED))
         self._hud: _HudPanel | None = None
@@ -1144,13 +1144,17 @@ class ArrangePreviewOverlay(QWidget, ThemeAware):
         }
         self._slide_ms = float(motion.duration(SLIDE_SPEED))
         total = self._slide_ms + max(self._delays_ms.values(), default=0.0)
-        self._trails = {}
+        self._trails.clear()
         self._slide.stop()
         self._slide.setStartValue(0.0)
         self._slide.setEndValue(1.0)
         self._slide.setDuration(round(total))
         self._slide.setEasingCurve(QEasingCurve(QEasingCurve.Type.Linear))  # 缓动在每个窗口内部做
         self._slide.start()
+
+    def _clear_trails(self) -> None:
+        self._trails.clear()  # 就地清空：不要换成新字典，否则别处持有的引用会失效
+        self.update()
 
     def _on_slide(self, value: object) -> None:
         if not isinstance(value, float):
