@@ -210,7 +210,7 @@ def test_provider_cache_hit_and_stale_fallback() -> None:
         # 超过 30 天 -> 降级为 ESTIMATED
         stale_got = provider.get_envelope(win, now=NOW + 31 * 86400)
         assert stale_got.source is EnvelopeSource.ESTIMATED
-        assert stale_got.tiers[0].width == 1500
+        assert stale_got.tiers[-1].width == 1500  # 最后一档是当前尺寸
 
         # DPI 变化 -> 降级为 ESTIMATED
         win_hidpi = _make_win(process_name="Claude.exe", rect=Rect(0, 0, 1500, 900), dpi=144)
@@ -374,7 +374,7 @@ def test_terminal_envelope_respects_window_min_size() -> None:
 
 
 def test_estimated_envelope_fallback_and_min_size() -> None:
-    """未知应用生成单档 ESTIMATED 包络（不缩放只移动），并尊重 min_size。"""
+    """未知应用生成带可缩小阶梯的 ESTIMATED 包络，并尊重 min_size。"""
     win = _make_win(
         process_name="MyCustomApp.exe",
         rect=Rect(50, 60, 1080, 720),
@@ -385,11 +385,14 @@ def test_estimated_envelope_fallback_and_min_size() -> None:
 
     assert env.app_id == "mycustomapp.exe"
     assert env.source is EnvelopeSource.ESTIMATED
-    assert env.height_rule is HeightRule.FIXED
-    assert len(env.tiers) == 1
-    assert env.tiers[0].width == 1080
-    assert env.tiers[0].min_height == 720
-    assert env.tiers[0].max_height == 720
+    assert env.height_rule is HeightRule.FREE
+    # 可缩小阶梯：800 / 1000 为备选档，最后一档是当前尺寸（质量最高）
+    assert [t.width for t in env.tiers] == [800, 1000, 1080]
+    assert env.tiers[-1].min_height == 720
+    assert env.tiers[-1].max_height == 720
+    assert env.tiers[-1].quality == 1.0
+    assert all(t.quality < 1.0 for t in env.tiers[:-1])
+    assert env.tiers[0].min_height == round(800 / 1.5)
     assert env.saturation_width == 1080
 
     # 当前矩形比 min_size 还小时，提升到 min_size
@@ -578,3 +581,15 @@ def test_build_envelope_from_probe_fixed_height_and_intermediate_tiers() -> None
     for tier in env.tiers:
         assert tier.min_height == 700
         assert tier.max_height == 700
+
+
+def test_estimated_envelope_ladder_respects_system_min_width() -> None:
+    """备选缩小档不低于窗口自身最小宽度；本身已很窄时只有当前一档。"""
+    win = _make_win(process_name="A.exe", rect=Rect(0, 0, 1500, 900), min_size=(900, 500))
+    env = estimated_envelope(win, now=NOW)
+    assert [t.width for t in env.tiers] == [1000, 1280, 1500]
+    assert env.min_size[0] == 1000
+
+    narrow = _make_win(process_name="B.exe", rect=Rect(0, 0, 700, 600))
+    env2 = estimated_envelope(narrow, now=NOW)
+    assert [t.width for t in env2.tiers] == [700]

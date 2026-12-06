@@ -49,6 +49,7 @@ class FakeBackend:
         self.maximized: set[int] = set()
         self.undo_pushed: list[list[int]] = []
         self.undo_popped = 0
+        self.undo_discarded = 0
         self._snapshot: dict[int, Rect] = {}
 
     def get_window_rect(self, hwnd: int) -> Rect:
@@ -77,6 +78,10 @@ class FakeBackend:
     def push_undo(self, hwnds: list[int]) -> None:
         self.undo_pushed.append(list(hwnds))
         self._snapshot = {h: self.rects[h] for h in hwnds}
+
+    def discard_undo(self) -> bool:
+        self.undo_discarded += 1
+        return True
 
     def pop_undo(self) -> bool:
         self.undo_popped += 1
@@ -123,6 +128,17 @@ def _win_input(hwnd: int, rect: Rect) -> ArrangeWindowInput:
 
 def _request(rects: dict[int, Rect]) -> ArrangeRequest:
     return ArrangeRequest(work_area=WORK, windows=tuple(_win_input(h, r) for h, r in rects.items()))
+
+
+def test_noop_apply_discards_undo_record() -> None:
+    """窗口已在目标位置时不留撤销记录（否则“撤销”是空操作）。"""
+    start = {1: Rect(10, 10, 900, 900), 2: Rect(950, 10, 900, 900)}
+    be = FakeBackend(start)
+    cand = _cand(_placement(1, start[1]), _placement(2, start[2]))
+    res = apply_plan(cand, _request(start), backend=be)
+    assert not res.applied_hwnds
+    assert res.undo_group_id is None
+    assert be.undo_discarded == 1
 
 
 def test_normal_apply() -> None:

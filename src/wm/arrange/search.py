@@ -120,7 +120,9 @@ def optimal_window_size(
     if hard_min_w > bw or hard_min_h > bh:
         return None
 
-    fixed_size = env.source is EnvelopeSource.ESTIMATED or env.height_rule is HeightRule.FIXED
+    fixed_size = (
+        env.source is EnvelopeSource.ESTIMATED and len(env.tiers) <= 1
+    ) or env.height_rule is HeightRule.FIXED
     chosen_idx = 0
     if env.tiers:
         if inp.role is WindowRole.AMBIENT:
@@ -291,7 +293,9 @@ def _build_single_slot(
     sys_min_h = inp.window.min_size[1] if inp.window.min_size is not None else 0
     base_min_w = max(1, env.min_size[0], sys_min_w, env.tiers[0].width if env.tiers else 1)
     base_min_h = max(1, env.min_size[1], sys_min_h)
-    fixed_size = env.source is EnvelopeSource.ESTIMATED or env.height_rule is HeightRule.FIXED
+    fixed_size = (
+        env.source is EnvelopeSource.ESTIMATED and len(env.tiers) <= 1
+    ) or env.height_rule is HeightRule.FIXED
 
     raw_points: list[tuple[int, int]] = []
     relaxed_used = False
