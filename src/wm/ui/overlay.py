@@ -59,7 +59,7 @@ FRAME_RADIUS = RADIUS["window"]  # 边框内圆角 = Win11 窗口圆角
 GLOW_LAYERS = 4  # 光晕层数
 GLOW_STEP = SPACE["xxs"]  # 每层光晕宽 2 px
 HALO = BORDER_WIDTH + GLOW_LAYERS * GLOW_STEP  # 边框 + 光晕总宽（目标窗口外侧）
-PULSE_REACH = 28  # 完成回响的细环最远扩到目标窗口外 28 px（浮层窗口要留出这圈）
+PULSE_REACH = 44  # 完成回响的细环最远扩到目标窗口外 44 px（浮层窗口要留出这圈）
 # 每层光晕相对边框的不透明度（由内向外渐隐）
 _GLOW_ALPHA = (0.30, 0.16, 0.07, 0.025)
 
@@ -307,7 +307,7 @@ class _OverlayArt:
             grow = BORDER_WIDTH + (PULSE_REACH - BORDER_WIDTH - 2) * u
             c = QColor(theme.accent.fill)
             c.setAlphaF(1.0 * (1.0 - u) ** 1.5)
-            painter.setPen(QPen(c, BORDER_WIDTH + 1.5 * (1.0 - u)))
+            painter.setPen(QPen(c, BORDER_WIDTH + 3.0 * (1.0 - u)))
             r = FRAME_RADIUS + grow
             painter.drawRoundedRect(target.adjusted(-grow, -grow, grow, grow), r, r)
         painter.restore()
