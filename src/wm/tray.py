@@ -30,6 +30,7 @@ DEFAULT_TOOLTIP: Final[str] = "自适应窗口管理器"
 PAUSED_TOOLTIP: Final[str] = "自适应窗口管理器（已暂停）"
 
 MENU_TEXT_FIT: Final[str] = "一键适配当前窗口"
+MENU_TEXT_ARRANGE: Final[str] = "排布当前桌面"
 MENU_TEXT_PAUSE: Final[str] = "暂停"
 MENU_TEXT_RESUME: Final[str] = "恢复"
 MENU_TEXT_LIBRARY: Final[str] = "已记住的尺寸…"
@@ -98,6 +99,7 @@ class TrayController(QObject):
     """
 
     fit_requested = Signal(int)
+    arrange_requested = Signal()
     pause_toggled = Signal(bool)
     quit_requested = Signal()
     settings_requested = Signal()
@@ -135,6 +137,7 @@ class TrayController(QObject):
 
         self._menu = QMenu()
         self._fit_action = QAction(MENU_TEXT_FIT, self._menu)
+        self._arrange_action = QAction(MENU_TEXT_ARRANGE, self._menu)
         self._pause_action = QAction(MENU_TEXT_PAUSE, self._menu)
         self._library_action = QAction(MENU_TEXT_LIBRARY, self._menu)
         self._settings_action = QAction(MENU_TEXT_SETTINGS, self._menu)
@@ -143,6 +146,7 @@ class TrayController(QObject):
         # “配置库”和“设置”共用同一个面板（面板里有“已记住的尺寸”页）
         # 菜单项图标名对应 wm.ui.icons；暂停 / 恢复的图标在 set_paused 里随状态切换
         set_action_icon(self._fit_action, "resize")
+        set_action_icon(self._arrange_action, "layers")
         set_action_icon(self._pause_action, "pause")
         set_action_icon(self._library_action, "library")
         set_action_icon(self._settings_action, "settings")
@@ -150,6 +154,7 @@ class TrayController(QObject):
         style_menu(self._menu)
 
         self._menu.addAction(self._fit_action)
+        self._menu.addAction(self._arrange_action)
         self._menu.addAction(self._pause_action)
         self._menu.addSeparator()
         self._menu.addAction(self._library_action)
@@ -166,6 +171,7 @@ class TrayController(QObject):
         self._menu.aboutToShow.connect(self._on_menu_about_to_show)
         self._menu.aboutToHide.connect(self._on_menu_about_to_hide)
         self._fit_action.triggered.connect(self._on_fit_triggered)
+        self._arrange_action.triggered.connect(self._on_arrange_triggered)
         self._pause_action.triggered.connect(self._on_pause_triggered)
         self._quit_action.triggered.connect(self._on_quit_triggered)
         self._library_action.triggered.connect(self.settings_requested)
@@ -195,6 +201,11 @@ class TrayController(QObject):
     def fit_action(self) -> QAction:
         """“一键适配当前窗口”菜单项。"""
         return self._fit_action
+
+    @property
+    def arrange_action(self) -> QAction:
+        """“排布当前桌面”菜单项。"""
+        return self._arrange_action
 
     @property
     def pause_action(self) -> QAction:
@@ -296,12 +307,20 @@ class TrayController(QObject):
         """菜单关闭时复位捕获标记，避免信号时序差异留下过期状态。"""
         self._captured_before_menu = False
 
+    def set_arrange_enabled(self, enabled: bool) -> None:
+        """按能力 B 开关同步“排布当前桌面”菜单项的可用状态。"""
+        self._arrange_action.setEnabled(bool(enabled))
+
     def _on_fit_triggered(self) -> None:
         """响应“一键适配当前窗口”点击，将先前捕获的目标窗口句柄传出。"""
         hwnd = self._last_target_hwnd
         if hwnd is None:
             hwnd = self._capture_target_window()
         self.fit_requested.emit(hwnd if hwnd is not None else 0)
+
+    def _on_arrange_triggered(self) -> None:
+        """响应“排布当前桌面”点击。"""
+        self.arrange_requested.emit()
 
     def _on_pause_triggered(self) -> None:
         """响应“暂停 / 恢复”点击，切换状态并通知上层。"""

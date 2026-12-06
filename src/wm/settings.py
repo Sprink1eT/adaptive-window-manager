@@ -30,18 +30,23 @@ HEIGHT_STYLE_LABELS: Final[dict[str, str]] = {
 RATIO_MIN: Final[float] = 0.5
 RATIO_MAX: Final[float] = 2.5
 
+ARRANGE_SLACK_STRATEGIES: Final[tuple[str, ...]] = ("compact", "fill")
+DEFAULT_LOCAL_ONLY_APPS: Final[tuple[str, ...]] = ("wechat.exe", "weixin.exe")
+
 # 与 wm.hotkey.DEFAULT_HOTKEYS 保持一致（这里不导入 hotkey，避免 settings 依赖 Qt）
 DEFAULT_HOTKEYS: Final[dict[str, str]] = {
     "fit": "Ctrl+Alt+F",
     "reprobe": "Ctrl+Alt+Shift+F",
     "save": "Ctrl+Alt+S",
     "undo": "Ctrl+Alt+Z",
+    "arrange": "Ctrl+Alt+L",
 }
 HOTKEY_LABELS: Final[dict[str, str]] = {
     "fit": "一键适配当前窗口",
     "reprobe": "重新探测当前窗口",
     "save": "记住当前窗口尺寸",
     "undo": "撤销上一步",
+    "arrange": "排布当前桌面",
 }
 
 
@@ -62,6 +67,12 @@ class Settings:
         custom_ratio: ``height_style == "ratio"`` 时的宽 ÷ 高。
         toast_timeout_s: 探测结果卡片自动保留的倒计时秒数。
         show_progress_overlay: 探测时是否显示进度浮层。
+        arrange_enabled: 是否启用能力 B（多窗口自动排布）与对应快捷键。
+        arrange_slack_strategy: 多窗口排布的剩余空间策略（``compact`` / ``fill``）。
+        arrange_auto: 是否跳过预览直接应用（默认 ``False``，先预览再应用）。
+        vlm_enabled: 规则兜底窗口是否允许调用本地 VLM 辅助打标签。
+        vlm_allow_cloud: 是否允许云端 VLM 兜底（默认 ``False``）。
+        local_only_apps: 强制仅本地处理的隐私应用进程名列表（永不截图、不上云）。
     """
 
     hotkeys: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_HOTKEYS))
@@ -69,6 +80,12 @@ class Settings:
     custom_ratio: float = 1.6
     toast_timeout_s: int = 8
     show_progress_overlay: bool = True
+    arrange_enabled: bool = True
+    arrange_slack_strategy: str = "compact"
+    arrange_auto: bool = False
+    vlm_enabled: bool = False
+    vlm_allow_cloud: bool = False
+    local_only_apps: list[str] = field(default_factory=lambda: list(DEFAULT_LOCAL_ONLY_APPS))
 
     def validate(self) -> Settings:
         """把非法值纠正为默认值 / 合法范围，返回自己（方便链式调用）。"""
@@ -89,6 +106,23 @@ class Settings:
         except (TypeError, ValueError):
             self.toast_timeout_s = 8
         self.show_progress_overlay = bool(self.show_progress_overlay)
+        self.arrange_enabled = bool(self.arrange_enabled)
+        if self.arrange_slack_strategy not in ARRANGE_SLACK_STRATEGIES:
+            self.arrange_slack_strategy = "compact"
+        self.arrange_auto = bool(self.arrange_auto)
+        self.vlm_enabled = bool(self.vlm_enabled)
+        self.vlm_allow_cloud = bool(self.vlm_allow_cloud)
+        if isinstance(self.local_only_apps, (list, tuple)):
+            cleaned = [
+                item.strip().lower()
+                for item in self.local_only_apps
+                if isinstance(item, str) and item.strip()
+            ]
+            # 微信等内置隐私应用始终强制保留在仅本地列表中
+            merged_apps = list(dict.fromkeys([*DEFAULT_LOCAL_ONLY_APPS, *cleaned]))
+            self.local_only_apps = merged_apps
+        else:
+            self.local_only_apps = list(DEFAULT_LOCAL_ONLY_APPS)
         return self
 
     def to_dict(self) -> dict[str, Any]:

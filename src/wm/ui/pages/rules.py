@@ -84,6 +84,7 @@ class RulesPage(Page):
         self._tier = ""
         self._build_height_style()
         self._build_feedback()
+        self._build_arrange()
         self._build_site_rules()
 
     # ------------------------------------------------------------------ 高度风格
@@ -162,6 +163,21 @@ class RulesPage(Page):
         overlay_card.title_label.setWordWrap(True)
         overlay_card.add_control(self.overlay_check)
         self.add(overlay_card)
+
+    # ------------------------------------------------------------------ 能力 B：多窗口排布
+
+    def _build_arrange(self) -> None:
+        self.section("多窗口排布（能力 B）")
+        self.arrange_enabled_check = ToggleSwitch(True)
+        self.arrange_enabled_check.toggled.connect(lambda _c: self._on_changed())
+        arrange_card = SettingCard(
+            "启用多窗口自动排布",
+            "按快捷键（默认 Ctrl+Alt+L）一键排布当前桌面多个窗口；关闭后将停用该快捷键与托盘入口",
+            icon="layers",
+        )
+        arrange_card.title_label.setWordWrap(True)
+        arrange_card.add_control(self.arrange_enabled_check)
+        self.add(arrange_card)
 
     # ------------------------------------------------------------------ 站点规则
 

@@ -747,6 +747,7 @@ def test_main_full_startup_sequence_and_finally_cleanup(
     class _FakeTray:
         def __init__(self) -> None:
             self.fit_requested = _FakeSignal()
+            self.arrange_requested = _FakeSignal()
             self.pause_toggled = _FakeSignal()
             self.quit_requested = _FakeSignal()
             self.settings_requested = _FakeSignal()
@@ -757,6 +758,9 @@ def test_main_full_startup_sequence_and_finally_cleanup(
 
         def hide(self) -> None:
             order.append("tray_hide")
+
+        def set_arrange_enabled(self, _enabled: bool) -> None:
+            return None
 
         def show_message(self, _t: str, _m: str, _d: int = 3000) -> None:
             return None
@@ -824,6 +828,7 @@ def test_main_full_startup_sequence_and_finally_cleanup(
     assert order.index("register:save") < order.index("qapp_exec")
     assert order.index("register:undo") < order.index("qapp_exec")
     assert order.index("register:reprobe") < order.index("qapp_exec")
+    assert order.index("register:arrange") < order.index("qapp_exec")
     # 托盘显示后、进入事件循环前预热 UIA
     assert order.index("tray_show") < order.index("uia_prewarm") < order.index("qapp_exec")
     # 退出后兜底释放顺序
