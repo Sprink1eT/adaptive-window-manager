@@ -239,74 +239,56 @@ def test_app_icon_sizes(paused: bool, qapp: QApplication) -> None:
     assert not app_icon.app_icon(paused=paused).isNull()
 
 
-def test_paused_app_icon_is_gray(qapp: QApplication) -> None:
-    image = app_icon.render_app_icon(32, paused=True).toImage()
-    for y in range(32):
-        for x in range(32):
-            c = image.pixelColor(x, y)
-            if c.alpha() > 0:
-                assert c.red() == c.green() == c.blue()
+@pytest.mark.parametrize(
+    ("size", "grid", "expected"),
+    [
+        (16, 16, [(2, 2, 12), (2, 6, 8), (2, 9, 5)]),
+        (20, 20, [(3, 3, 14), (3, 7, 10), (3, 11, 6)]),
+        (24, 24, [(3, 3, 18), (3, 8, 13), (3, 13, 8)]),
+        (48, 48, [(8, 8, 32), (8, 17, 23), (8, 25, 15)]),
+    ],
+)
+def test_app_icon_matches_final_design(
+    size: int, grid: int, expected: list[tuple[int, int, int]]
+) -> None:
+    normal = app_icon.svg_markup(size)
+    paused = app_icon.svg_markup(size, paused=True)
+    assert f'viewBox="0 0 {grid} {grid}"' in normal
+    assert normal.startswith("<svg") and normal.endswith("</svg>")
+    assert "currentColor" not in normal and "href" not in normal
+    paths = re.findall(r'<path d="([^"]+)"', normal)
+    assert len(paths) == 6  # 底板、三个窗口、两处缝
+    assert paths == re.findall(r'<path d="([^"]+)"', paused)
+    assert len(re.findall(r"<circle [^>]*/>", normal)) == (0 if size <= 20 else 3)
+    assert "#6D6BF5" in normal and "#3F37C9" in normal
+    assert "#A3A8B4" in paused and "#5F6573" in paused
+
+    def bounds(path: str) -> tuple[float, float, float, float]:
+        coords = re.findall(r"[ML]([\d.]+) ([\d.]+)", path)
+        xs = [float(x) for x, _ in coords]
+        ys = [float(y) for _, y in coords]
+        return min(xs), min(ys), max(xs), max(ys)
+
+    for path, (x, y, side) in zip(paths[1::2], expected, strict=True):
+        assert bounds(path) == (x, y, x + side, y + side)
+        assert path.count(" L") == 99  # 四个超椭圆角，每角 24 段
+    gap = 1 if size <= 24 else 0.8
+    for outline, (x, y, side) in zip(paths[2::2], expected[1:], strict=True):
+        assert bounds(outline) == pytest.approx((x - gap, y - gap, x + side + gap, y + side + gap))
 
 
-# --------------------------------------------------------------------------- 应用图标候选概念
-
-
-def test_concept_svg_markup_is_self_contained() -> None:
-    """三套候选的 SVG 必须是自包含的：固定 64 网格、不引用外部资源、简化 / 暂停态各不相同。"""
-    for concept in app_icon.CONCEPTS:
-        for paused in (False, True):
-            for simplified in (False, True):
-                markup = app_icon.svg_markup(concept, paused=paused, simplified=simplified)
-                assert markup.startswith("<svg") and markup.endswith("</svg>")
-                assert 'viewBox="0 0 64 64"' in markup
-                assert "currentColor" not in markup and "href" not in markup
-        assert app_icon.svg_markup(concept, simplified=True) != app_icon.svg_markup(concept)
-        assert app_icon.svg_markup(concept, paused=True) != app_icon.svg_markup(concept)
-    with pytest.raises(KeyError):
-        app_icon.svg_markup("没有这个概念")
-
-
-@pytest.mark.parametrize("concept", app_icon.CONCEPTS)
-def test_every_concept_renders_at_all_sizes(concept: str, qapp: QApplication) -> None:
-    for size in (16, 20, 24, 32, 48, 64, 128, 256):
-        image = app_icon.render_concept(concept, size).toImage()
-        assert image.width() == size and image.height() == size
-        step = max(1, size // 8)  # 稀疏采样就够了：只关心“不是一张空白图”
-        assert any(
-            image.pixelColor(x, y).alpha() > 0
-            for x in range(0, size, step)
-            for y in range(0, size, step)
-        ), size
-    assert not app_icon.concept_icon(concept).isNull()
-
-
-def test_paused_concept_is_gray(qapp: QApplication) -> None:
-    for concept in app_icon.CONCEPTS:
-        image = app_icon.render_concept(concept, 48, paused=True).toImage()
-        for y in range(48):
-            for x in range(48):
-                c = image.pixelColor(x, y)
-                if c.alpha() > 0:
-                    assert c.red() == c.green() == c.blue(), concept
-
-
-def test_tray_sizes_use_simplified_variant(qapp: QApplication) -> None:
-    """≤ 24 px 自动用简化版并按该尺寸对齐，更大的尺寸用完整版。"""
-    for concept in app_icon.CONCEPTS:
+def test_tray_icon_returns_exact_raster_for_each_windows_scale(qapp: QApplication) -> None:
+    for paused in (False, True):
+        icon = app_icon.app_icon(paused=paused)
         for size in (16, 20, 24):
-            auto = app_icon.render_concept(concept, size).toImage()
-            assert auto == app_icon.render_concept(concept, size, simplified=True).toImage()
-            assert auto != app_icon.render_concept(concept, size, simplified=False).toImage()
-            # 简化版按目标尺寸对齐：同一套几何放大到别的尺寸就不是这个像素结果了
-            other = 16 if size != 16 else 24
-            assert app_icon.render_concept(concept, size, align_px=other).toImage() != auto, (
-                concept,
-                size,
+            assert (
+                icon.pixmap(size).toImage()
+                == app_icon.render_app_icon(size, paused=paused).toImage()
             )
-        assert (
-            app_icon.render_concept(concept, 48).toImage()
-            == app_icon.render_concept(concept, 48, simplified=False).toImage()
-        )
+    assert (
+        app_icon.render_app_icon(16).toImage()
+        != app_icon.render_app_icon(16, paused=True).toImage()
+    )
 
 
 def _export_script() -> ModuleType:
@@ -321,10 +303,16 @@ def _export_script() -> ModuleType:
 
 def test_export_writes_svg_png_and_multi_size_ico(tmp_path: Path, qapp: QApplication) -> None:
     script = _export_script()
-    written = script.export_concept("snap", tmp_path)
-    assert {path.name for path in written} >= {"app-icon.svg", "app-icon-tray.svg", "app-icon.ico"}
-    assert "stroke-dasharray" in (tmp_path / "app-icon.svg").read_text(encoding="utf-8")
-    assert "stroke-dasharray" not in (tmp_path / "app-icon-tray.svg").read_text(encoding="utf-8")
+    written = script.export_icon(tmp_path)
+    for stem, size in (("app-icon", 48), ("tray-16", 16), ("tray-20", 20), ("tray-24", 24)):
+        assert (tmp_path / f"{stem}.svg").read_text(encoding="utf-8") == app_icon.svg_markup(size)
+        assert (tmp_path / f"{stem}-paused.svg").read_text(encoding="utf-8") == app_icon.svg_markup(
+            size, paused=True
+        )
+    assert {path.name for path in written} >= {
+        "app-icon.ico",
+        *(f"app-icon-{size}.png" for size in script.ICO_SIZES),
+    }
     # 打包出来的 .ico 必须能被读回去，且每个尺寸都在
     reader = QImageReader(str(tmp_path / "app-icon.ico"))
     assert bytes(reader.format()).decode() == "ico"

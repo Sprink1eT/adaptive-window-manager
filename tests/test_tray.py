@@ -27,6 +27,7 @@ from wm.tray import (
     create_tray_icon,
 )
 from wm.types import MonitorInfo, Rect, WindowInfo
+from wm.ui.app_icon import render_app_icon
 
 
 @pytest.fixture(scope="module")
@@ -164,15 +165,14 @@ def test_create_tray_icon_active_and_paused_distinct(qapp: QApplication) -> None
     # 两套图标像素内容必须不同
     assert active_img != paused_img
 
-    # 暂停图标所有不透明像素应为灰色（R == G == B）
-    opaque_count = 0
-    for y in range(paused_img.height()):
-        for x in range(paused_img.width()):
-            color = paused_img.pixelColor(x, y)
-            if color.alpha() > 0:
-                opaque_count += 1
-                assert color.red() == color.green() == color.blue()
-    assert opaque_count > 0
+    # 采用设计稿的蓝灰色，而不是 RGB 通道完全相同的旧灰度图。
+    assert paused_img == render_app_icon(32, paused=True).toImage()
+    assert active_img == render_app_icon(32).toImage()
+    assert all(
+        active_img.pixelColor(x, y).alpha() == paused_img.pixelColor(x, y).alpha()
+        for x in range(paused_img.width())
+        for y in range(paused_img.height())
+    )
 
 
 def test_tray_controller_menu_structure_and_pause_toggle(qapp: QApplication) -> None:
