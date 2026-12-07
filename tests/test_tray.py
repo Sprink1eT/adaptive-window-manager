@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import ast
+import dataclasses
 import inspect
 
 import pytest
-from PySide6.QtCore import QSize
+from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
 from wm import tray as tray_mod
 from wm import winapi
 from wm.hotkey import HotkeyManager
+from wm.settings import Settings
 from wm.tray import (
     DEFAULT_TOOLTIP,
     MENU_TEXT_FIT,
@@ -290,3 +292,36 @@ def test_tray_pause_integrates_with_hotkey_manager(qapp: QApplication) -> None:
     assert called == ["fit", "fit"]
 
     hotkeys.unregister_all()
+
+
+def test_tray_menu_uses_translucent_frameless_flags(qapp: QApplication) -> None:
+    """托盘右键菜单应使用无边框去阴影 + 透明背景，避免 Win11 圆角外围出现黑框。"""
+    tray = TrayController(target_window_finder=lambda: 0x2001)
+    flags = tray.menu.windowFlags()
+    assert flags & Qt.WindowType.FramelessWindowHint
+    assert flags & Qt.WindowType.NoDropShadowWindowHint
+    assert tray.menu.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+
+
+def test_tray_left_click_and_double_click_open_settings(qapp: QApplication) -> None:
+    """左键单击（Trigger）与双击（DoubleClick）均应发射 settings_requested，且无自定义配置。"""
+    finder_calls: list[bool] = []
+
+    def _finder() -> int | None:
+        finder_calls.append(True)
+        return 0x2001
+
+    tray = TrayController(target_window_finder=_finder)
+    opened: list[bool] = []
+    tray.settings_requested.connect(lambda: opened.append(True))
+
+    tray._on_tray_activated(QSystemTrayIcon.ActivationReason.Trigger)
+    tray._on_tray_activated(QSystemTrayIcon.ActivationReason.DoubleClick)
+    tray.tray_icon.activated.emit(QSystemTrayIcon.ActivationReason.Trigger)
+
+    assert len(opened) == 3
+    assert finder_calls == []
+
+    # 确认 Settings 不含左键动作自定义配置项
+    setting_names = {f.name for f in dataclasses.fields(Settings)}
+    assert not any("left_click" in name or "tray_click" in name for name in setting_names)

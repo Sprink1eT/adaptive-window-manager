@@ -504,6 +504,100 @@ def test_style_menu_does_not_leak_connections(qapp: QApplication) -> None:
     assert theme_manager().receivers(signal) == before
 
 
+def test_style_menu_sets_translucent_frameless_flags(qapp: QApplication) -> None:
+    from PySide6.QtWidgets import QMenu
+
+    from wm.ui.tray_menu import style_menu
+
+    menu = QMenu()
+    style_menu(menu)
+    flags = menu.windowFlags()
+    assert flags & Qt.WindowType.Popup
+    assert flags & Qt.WindowType.FramelessWindowHint
+    assert flags & Qt.WindowType.NoDropShadowWindowHint
+    assert menu.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+    assert menu.separatorsCollapsible() is True
+
+    # 重复调用保持幂等
+    style_menu(menu)
+    assert menu.windowFlags() & Qt.WindowType.FramelessWindowHint
+    assert menu.windowFlags() & Qt.WindowType.NoDropShadowWindowHint
+
+
+@pytest.mark.parametrize("dark", [False, True], ids=["light", "dark"])
+def test_style_menu_renders_transparent_rounded_corners(
+    dark: bool, qapp: QApplication, restore_theme: None
+) -> None:
+    from PySide6.QtWidgets import QMenu
+
+    from wm.ui.tray_menu import set_action_icon, style_menu
+
+    theme_manager().set_override(dark=dark)
+    menu = QMenu()
+    style_menu(menu)
+    action = menu.addAction("一键适配当前窗口")
+    set_action_icon(action, "resize")
+    menu.addSeparator()
+    menu.addAction("退出")
+    menu.ensurePolished()
+    menu.resize(menu.sizeHint())
+
+    image = menu.grab().toImage()
+    w, h = image.width(), image.height()
+    assert w > 20 and h > 20
+    # 四个外角必须在圆角外完全透明，不能出现直角黑框
+    for x, y in ((0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)):
+        assert image.pixelColor(x, y).alpha() == 0
+    assert image.pixelColor(w // 2, h // 2).alpha() == 255
+
+
+@pytest.mark.parametrize("dark", [False, True], ids=["light", "dark"])
+def test_qmenu_stylesheet_has_rounded_and_transparent_rules(dark: bool, qapp: QApplication) -> None:
+    theme = Theme.build(dark)
+    sheet = qss.build_stylesheet(theme)
+    qmenu_match = re.search(r"QMenu\s*\{([^}]*)\}", sheet)
+    item_match = re.search(r"QMenu::item\s*\{([^}]*)\}", sheet)
+    assert qmenu_match is not None
+    assert item_match is not None
+
+    qmenu_body = qmenu_match.group(1)
+    item_body = item_match.group(1)
+    assert f"border-radius: {tokens.RADIUS['flyout']}px" in qmenu_body
+    assert f"border: {tokens.SIZE['stroke']}px solid {css(theme.p.flyout_stroke)}" in qmenu_body
+    assert f"background: {css(flatten(theme.p.flyout, theme.p.window))}" in qmenu_body
+    assert "background: transparent" in item_body
+    assert f"border-radius: {tokens.RADIUS['control']}px" in item_body
+
+
+def test_apply_dwm_round_corner_fallback_guards(
+    qapp: QApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sys
+
+    from PySide6.QtWidgets import QMenu
+
+    from wm.ui import effects, tray_menu
+
+    menu = QMenu()
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert tray_menu._apply_dwm_round_corner(menu) is False
+
+    # 模拟 Win11 已创建句柄的场景：验证会透传 hwnd 到 DWM 调用
+    seen: list[int] = []
+
+    def _fake_set_dwm(hwnd: int) -> bool:
+        seen.append(hwnd)
+        return True
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(effects, "mica_supported", lambda: True)
+    monkeypatch.setattr(menu, "testAttribute", lambda _attr: True)
+    monkeypatch.setattr(menu, "winId", lambda: 0x1234)
+    monkeypatch.setattr(tray_menu, "_set_dwm_round_corner", _fake_set_dwm)
+    assert tray_menu._apply_dwm_round_corner(menu) is True
+    assert seen == [0x1234]
+
+
 def test_theme_manager_override_roundtrip(qapp: QApplication, restore_theme: None) -> None:
     mgr = theme_manager()
     seen: list[Theme] = []

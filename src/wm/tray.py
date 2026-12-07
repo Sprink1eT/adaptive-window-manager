@@ -287,8 +287,11 @@ class TrayController(QObject):
         return self._last_target_hwnd
 
     def _on_tray_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
-        """在右键激活托盘图标瞬间提前捕获目标窗口句柄。"""
-        if reason == QSystemTrayIcon.ActivationReason.DoubleClick:
+        """左键单击/双击托盘打开应用窗口；右键激活前提前捕获目标窗口句柄。"""
+        if reason in (
+            QSystemTrayIcon.ActivationReason.Trigger,
+            QSystemTrayIcon.ActivationReason.DoubleClick,
+        ):
             self.settings_requested.emit()
             return
         if reason == QSystemTrayIcon.ActivationReason.Context and not self._menu.isVisible():
