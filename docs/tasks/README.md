@@ -18,8 +18,9 @@
 
 ## 推荐执行顺序
 
+0. 风格已定：方案 A（M3E 叠 Fluent 2），任务 50 令牌可直接做。
 1. **先做不依赖风格的**：52、53（只修 bug）、56、57、59、50（先做 UIA 夹具与图标工作，令牌等风格确认后补）。
-2. **风格确认后**：50 令牌部分 → 51 → 54、55 → 58 → 60。
+2. **之后**：50 令牌部分 → 51 → 54、55 → 58 → 60。
 3. 每个任务完成后：`uv run ruff format --check . && uv run ruff check . && uv run pytest`；需要真机的部分在 Windows 实测并在 PR 勾选；每个 PR 贴 3 张截图 + 本次 Trae Session ID（比赛要用，见 [handoff/trae-competition.md](../handoff/trae-competition.md)）。
 
 ## 所有任务共用的验收（不再逐个重复）
