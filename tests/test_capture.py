@@ -778,28 +778,37 @@ def test_capturer_idle_timer_auto_stops_static_window(fake_wc: FakeWindowsCaptur
     cap.start()
     fake_wc.deliver(np.zeros((4, 4, 4), np.uint8))
     deadline = time.monotonic() + 1.5
-    while cap.is_alive and time.monotonic() < deadline:
+    control = fake_wc.controls[-1]
+    while not control.stop_calls and time.monotonic() < deadline:
         time.sleep(0.01)
     assert not cap.is_alive
-    assert fake_wc.controls[-1].stop_calls == 1
+    assert control.stop_calls == 1
     assert cap._latest is None
 
 
 def test_capturer_idle_timer_reschedules_after_touch(fake_wc: FakeWindowsCaptureModule) -> None:
-    """touch() 会推迟空闲定时器：到期发现距上次使用未满期限时自动按剩余时间重排。"""
-    import time
-
-    cap = WindowCapturer(0x10, idle_stop_s=0.10)
+    """到达原截止时间时，根据最近一次取用时间安排新的截止。"""
+    now = 0.0
+    cap = WindowCapturer(0x10, idle_stop_s=60.0, clock=lambda: now)
     cap.start()
-    time.sleep(0.05)
-    cap.touch()
-    time.sleep(0.07)
-    assert cap.is_alive  # 自 touch 起仅经过 ~70 ms，尚未满 100 ms
-    deadline = time.monotonic() + 1.5
-    while cap.is_alive and time.monotonic() < deadline:
-        time.sleep(0.01)
-    assert not cap.is_alive
-    cap.close()
+    try:
+        first = cap._idle_timer
+        assert first is not None and first.interval == 60.0
+        now = 30.0
+        cap.touch()
+        now = 60.0
+        cap._on_idle_timer()
+        second = cap._idle_timer
+        assert cap.is_alive
+        assert first.finished.is_set() and second is not first
+        assert second is not None and second.interval == 30.0
+
+        now = 90.0
+        cap._on_idle_timer()
+        assert not cap.is_alive and cap._idle_timer is None
+        assert fake_wc.controls[-1].stop_calls == 1
+    finally:
+        cap.close()
 
 
 def test_idle_timer_clears_cached_capturer(
