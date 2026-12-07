@@ -62,7 +62,8 @@ class Page(QScrollArea):
         self.title_label = text_label(title, "title")
         self._column.addWidget(self.title_label)
         self.subtitle_label = text_label(subtitle, "secondary", wrap=True)
-        self.subtitle_label.setVisible(bool(subtitle))
+        if not subtitle:
+            self.subtitle_label.hide()
         self._column.addWidget(self.subtitle_label)
         self._column.addSpacing(SPACE["md"])
         self._tail_stretch = True

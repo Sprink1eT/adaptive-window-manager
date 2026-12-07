@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING, Any
+
 from wm.arrange.apply import (
     ApplyResult,
     WindowBackend,
@@ -35,18 +37,41 @@ from wm.arrange.pipeline import (
     EnvelopeProviderSlot,
     LearnerSlot,
 )
-from wm.arrange.search import (
-    optimal_window_size,
-    select_default_layout_mode,
-    solve,
-    stack_offset_px,
-)
 from wm.arrange.stack_cycle import (
     StackCycler,
     StackCycleTarget,
     clamp_rect_to_work_area,
     find_overlapping_stack_group,
 )
+
+if TYPE_CHECKING:
+    from wm.arrange.search import (
+        optimal_window_size,
+        select_default_layout_mode,
+        solve,
+        stack_offset_px,
+    )
+
+_SEARCH_EXPORTS = frozenset(
+    {
+        "optimal_window_size",
+        "select_default_layout_mode",
+        "solve",
+        "stack_offset_px",
+    }
+)
+
+
+def __getattr__(name: str) -> Any:
+    """延迟导出求解器符号，避免仅导入子模块（如 runner/apply）时预热整套 search。"""
+    if name in _SEARCH_EXPORTS:
+        from wm.arrange import search as _search
+
+        value = getattr(_search, name)
+        globals()[name] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 __all__ = [
     "ApplyResult",

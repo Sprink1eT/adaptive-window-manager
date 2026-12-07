@@ -16,7 +16,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from wm.prober import place_rect
 from wm.types import Rect
 
 # 微调时窗口宽高的下限（物理像素）。再小的窗口几乎没法用，也避免按住方向键缩没了。
@@ -192,4 +191,6 @@ def fine_tune_rect(
     """
     width = max(min_size, current.width + dw)
     height = max(min_size, current.height + dh)
+    from wm.prober import place_rect
+
     return place_rect(current, width, height, work_area)

@@ -14,7 +14,6 @@ from PySide6.QtCore import QEvent, QObject, QPoint, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication, QImage, QPixmap
 from PySide6.QtWidgets import QVBoxLayout, QWidget
 
-from wm import capture
 from wm.ui import icons
 from wm.ui.overlay import overlay_window_flags
 from wm.ui.theme_manager import theme_manager
@@ -39,10 +38,13 @@ def screenshot_allowed(process: str, local_only_apps: Sequence[str]) -> bool:
 def _warm_backend() -> None:
     # WGC 依赖首次加载可能超过切换预算。先加载模块，不打开捕获会话。
     with suppress(ImportError, OSError):
+        importlib.import_module("wm.capture")
         importlib.import_module("windows_capture")
 
 
 def _grab_image(hwnd: int) -> QImage | None:
+    from wm import capture
+
     try:
         pixels = capture.capture_window(hwnd)
         if capture.is_mostly_black(pixels):
@@ -55,6 +57,12 @@ def _grab_image(hwnd: int) -> QImage | None:
         return None
 
 
+def _close_capture() -> None:
+    from wm import capture
+
+    capture.close_all()
+
+
 class StackCaptures(QObject):
     """串行使用 WGC 的共享会话，截图和清理都离开 GUI 线程。"""
 
@@ -65,8 +73,16 @@ class StackCaptures(QObject):
         self._worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="stack-capture")
         self._ready.connect(self._deliver, Qt.ConnectionType.QueuedConnection)
         self._closed = False
-        if QGuiApplication.platformName() == "windows":
+        self._warmup = (
             self._worker.submit(_warm_backend)
+            if QGuiApplication.platformName() == "windows"
+            else None
+        )
+
+    @property
+    def ready(self) -> bool:
+        """首次切换无需在截图队列里等待后端导入。"""
+        return self._warmup is None or self._warmup.done()
 
     def request(
         self, hwnd: int, callback: _PreviewResult, *, thumbnail: QSize | None = None
@@ -86,7 +102,7 @@ class StackCaptures(QObject):
             try:
                 self._ready.emit(callback, image)
             finally:
-                capture.close_all()
+                _close_capture()
 
         return self._worker.submit(run)
 
@@ -97,7 +113,7 @@ class StackCaptures(QObject):
     def release(self) -> None:
         # 在同一个线程排队，确保坞收起时尚在进行的截图不会把黄框重新打开。
         if not self._closed:
-            self._worker.submit(capture.close_all)
+            self._worker.submit(_close_capture)
 
     def shutdown(self) -> None:
         self._closed = True

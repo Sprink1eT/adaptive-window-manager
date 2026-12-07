@@ -20,37 +20,39 @@ from collections.abc import Callable
 from ctypes import wintypes
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtWidgets import QApplication
 
 from wm import winapi
-from wm.app_panel import AppPanelBackend
 from wm.arrange.apply import get_shared_stack_cycler, set_move_listener
 from wm.arrange.runner import ArrangeRunner
 from wm.arrange.stack_cycle import StackCycler, StackCycleTarget
 from wm.hotkey import HotkeyManager
 from wm.instance import MESSAGE_QUIT, InstanceServer, notify_running_instance
-from wm.observe.service import ObserverService, start_observer
 from wm.settings import HOTKEY_LABELS, Settings, default_settings_path, load_settings
 from wm.status import HotkeyStatus, ProbeHistory
 from wm.store import ProfileStore, default_db_path, make_key
 from wm.tray import TrayController
 from wm.types import Anchor, Profile, ProfileSource, Rect, WindowInfo
-from wm.ui import ghost
 from wm.ui.app_icon import app_icon
 from wm.ui.probe_flow import ProbeFlow
 from wm.ui.probe_runner import ProbeRunner, make_prober_factory
-from wm.ui.settings_window import SettingsWindow
-from wm.ui.stack_dock import StackDock, make_item
-from wm.ui.stack_preview import StackCaptures, StackPreview, screenshot_allowed
-from wm.ui.stack_transition import StackTransition
 from wm.ui.texts import MSG_PROBE_PAUSED
 from wm.ui.theme_manager import ensure_installed
 from wm.videofit.hint import VideoHint, VideoHintWatcher
 from wm.videofit.runner import VideoFitRunner
 from wm.winapi import UndoStack, WindowAccessDenied
+
+if TYPE_CHECKING:
+    from wm.observe.service import ObserverService
+    from wm.ui.stack_dock import StackDock
+    from wm.ui.stack_preview import StackCaptures, StackPreview
+    from wm.ui.stack_transition import StackTransition
+
+# 供单元测试 monkeypatch 替换设置窗口类；为 None 时首次打开设置面板再延迟导入
+SettingsWindow: Any = None
 
 # 固定名字而不是 __name__：用 `python -m wm.app` 启动时 __name__ 是 "__main__"，
 # 日志就挂不到 "wm" 下面，无控制台时全部丢失
@@ -365,6 +367,13 @@ def _prewarm_uia() -> None:
         logger.exception("UIA 预热失败（忽略）")
 
 
+def _play_moves(moves: list[tuple[Rect, Rect]]) -> None:
+    """延迟导入并播放窗口轨迹幻影，避免冷启动提前拉起幻影浮层模块。"""
+    from wm.ui import ghost
+
+    ghost.play_moves(moves)
+
+
 class _MainThreadDispatcher(QObject):
     """通过 Qt 信号把工作线程回调安全派发回 Qt 主线程。"""
 
@@ -421,8 +430,8 @@ class AppController:
             stack_cycler if stack_cycler is not None else get_shared_stack_cycler()
         )
         self._stack_dock: StackDock | None = None  # 叠放切换坞，首次轮换时才创建
-        self._stack_captures = StackCaptures()
-        self._stack_transition = StackTransition(self._stack_captures)
+        self._stack_captures: StackCaptures | None = None
+        self._stack_transition: StackTransition | None = None
         self._stack_preview: StackPreview | None = None
         self._stack_dock_group: tuple[int, ...] = ()
         self._stack_dock_timer = QTimer()  # AppController 不是 QObject，不能传 parent
@@ -465,7 +474,7 @@ class AppController:
             )
         )
         if arrange_runner is None:
-            set_move_listener(ghost.play_moves)  # 排布落位后播放轨迹幻影（可从工作线程调用）
+            set_move_listener(_play_moves)  # 排布落位后播放轨迹幻影（可从工作线程调用）
         self._tray.set_arrange_enabled(self.settings.arrange_enabled)
         self._video_fit = VideoFitRunner(
             capture_fn=_capture_window,
@@ -486,6 +495,17 @@ class AppController:
             local_only_getter=lambda: frozenset(self.settings.local_only_apps),
         )
         self._observer: ObserverService | None = None
+
+    def _ensure_stack_transition(self) -> StackTransition:
+        if self._stack_captures is None:
+            from wm.ui.stack_preview import StackCaptures
+
+            self._stack_captures = StackCaptures()
+        if self._stack_transition is None:
+            from wm.ui.stack_transition import StackTransition
+
+            self._stack_transition = StackTransition(self._stack_captures)
+        return self._stack_transition
 
     def start_video_hint(self) -> None:
         """启动视频黑边提示的后台轮询（开关在设置里，轮询线程每轮自己查）。"""
@@ -528,6 +548,8 @@ class AppController:
         want = self.settings.arrange_enabled and self.settings.observe_enabled
         self._set_learner_observe(self.settings.observe_enabled)
         if want and self._observer is None:
+            from wm.observe.service import start_observer
+
             self._observer = start_observer(
                 self._arrange, dispatch_to_main=self._arrange_dispatcher.post
             )
@@ -785,7 +807,7 @@ class AppController:
         old_rect = win.rect
         try:
             winapi.set_window_rect(win.hwnd, target_rect)
-            ghost.play_moves([(old_rect, target_rect)])
+            _play_moves([(old_rect, target_rect)])
         except WindowAccessDenied:
             elapsed_ms = (time.perf_counter() - started_at) * 1000.0
             logger.warning(
@@ -994,7 +1016,8 @@ class AppController:
         if self._shutdown_done or self._probe_busy("轮换叠放窗口"):
             return False
         self._probe.finalize_pending()
-        self._stack_transition.finish_pending()
+        if self._stack_transition is not None:
+            self._stack_transition.finish_pending()
         fg, candidates = self._stack_candidates()
         target = self._stack_cycler.resolve_next(
             fg.hwnd if fg is not None else None,
@@ -1016,7 +1039,8 @@ class AppController:
         """切换坞上点击 / 滚轮选中某个窗口：直接跳过去。"""
         if self._shutdown_done:
             return False
-        self._stack_transition.finish_pending()
+        if self._stack_transition is not None:
+            self._stack_transition.finish_pending()
         fg, candidates = self._stack_candidates()
         target = self._stack_cycler.resolve_hwnd(
             hwnd,
@@ -1032,9 +1056,11 @@ class AppController:
         self, target: StackCycleTarget, candidates: list[WindowInfo]
     ) -> bool:
         """截图使用切换前的原矩形，落位和置前合在同一回调里。"""
+        from wm.ui.stack_preview import screenshot_allowed
+
         by_hwnd = {w.hwnd: w for w in candidates}
         target_win = by_hwnd[target.hwnd]
-        return self._stack_transition.play_transition(
+        return self._ensure_stack_transition().play_transition(
             target.hwnd,
             target_win.rect,
             target.rect,
@@ -1092,6 +1118,10 @@ class AppController:
         by_hwnd[target.hwnd] = replace(by_hwnd[target.hwnd], rect=target.rect)
         self._show_stack_dock(target.group, target.hwnd, by_hwnd)
         if self._stack_dock is not None and self._stack_preview is None:
+            from wm.ui.stack_preview import StackCaptures, StackPreview
+
+            if self._stack_captures is None:
+                self._stack_captures = StackCaptures()
             self._stack_preview = StackPreview(
                 self._stack_dock, self._stack_captures, lambda: self.settings.local_only_apps
             )
@@ -1106,6 +1136,8 @@ class AppController:
             wins = [by_hwnd[h] for h in group if h in by_hwnd]
             if len(wins) < 2:
                 return
+            from wm.ui.stack_dock import StackDock, make_item
+
             if self._stack_dock is None:
                 self._stack_dock = StackDock(self.pick_stack_window_deferred)
                 self._stack_dock_timer.timeout.connect(self._poll_stack_dock)
@@ -1165,14 +1197,16 @@ class AppController:
         if self._shutdown_done:
             return
         self._shutdown_done = True
-        self._stack_transition.cancel()
+        if self._stack_transition is not None:
+            self._stack_transition.cancel()
         if self._stack_dock is not None:
             self._stack_dock.hide()
             self._stack_dock.deleteLater()
             self._stack_dock = None
             self._stack_preview = None
         self._stack_dock_timer.stop()
-        self._stack_captures.shutdown()
+        if self._stack_captures is not None:
+            self._stack_captures.shutdown()
         logger.info("正在清理探测、热键、托盘与存储连接...")
         # 必须最先处理：取消探测（工作线程会还原窗口）并收尾提示卡片，此时数据库还开着
         try:
@@ -1335,7 +1369,10 @@ def main() -> None:
             settings=settings,
         )
 
-        # 设置面板：建一次长期持有（关闭只隐藏）；双击托盘 / 菜单 / 再次启动程序都会把它弹出来
+        # 设置面板后端很轻，立刻构造以从启动时刻准确计 uptime；
+        # 窗口本体与 5 个页面等到首次双击托盘 / 点菜单 / 再次启动程序时再延迟导入和构建
+        from wm.app_panel import AppPanelBackend
+
         panel_backend = AppPanelBackend(
             store=store,
             history=controller.history,
@@ -1352,11 +1389,23 @@ def main() -> None:
             start_reprobe=controller.reprobe_window,
             get_learner=controller.learner,
         )
-        settings_window = SettingsWindow(panel_backend)
-        tray.settings_requested.connect(settings_window.show_and_raise)
+        settings_window: Any = None
+
+        def _show_settings() -> None:
+            nonlocal settings_window
+            if settings_window is None:
+                window_cls = SettingsWindow
+                if window_cls is None:
+                    from wm.ui.settings_window import SettingsWindow as _SettingsWindow
+
+                    window_cls = _SettingsWindow
+                settings_window = window_cls(panel_backend)
+            settings_window.show_and_raise()
+
+        tray.settings_requested.connect(_show_settings)
         instance_server = InstanceServer(app)
         if instance_server.listen():
-            instance_server.activated.connect(settings_window.show_and_raise)
+            instance_server.activated.connect(_show_settings)
             instance_server.quit_requested.connect(controller.on_quit_requested)
         else:
             logger.warning("单实例激活通道启动失败：再次启动程序将无法自动弹出设置面板")

@@ -34,7 +34,6 @@ from typing import TYPE_CHECKING, Protocol
 
 from PySide6.QtCore import QTimer
 
-from wm.prober import ProbeResult
 from wm.status import ProbeRecord
 from wm.store import make_key
 from wm.types import Anchor, Profile, ProfileKey, ProfileSource, Rect, WindowInfo
@@ -42,6 +41,7 @@ from wm.ui.geometry import fine_tune_rect
 from wm.ui.probe_runner import ProbeRunner
 from wm.ui.probe_ui import ProbeUi
 from wm.ui.texts import (
+    DEFAULT_TIMEOUT_MS,
     MSG_PROBE_CANCELLED,
     MSG_PROBE_FAILED,
     MSG_PROBE_MINIMIZED,
@@ -50,10 +50,10 @@ from wm.ui.texts import (
     format_size,
     format_toast_text,
 )
-from wm.ui.toast import DEFAULT_TIMEOUT_MS
 
 if TYPE_CHECKING:
     from wm.hotkey import HotkeyManager
+    from wm.prober import ProbeResult
     from wm.store import ProfileStore
     from wm.winapi import UndoStack
 

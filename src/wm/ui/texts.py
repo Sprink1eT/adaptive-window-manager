@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from wm.prober import area_reduction_pct
 from wm.types import Rect
+
+DEFAULT_TIMEOUT_MS = 8000
 
 # 托盘气泡文案
 MSG_PROBE_CANCELLED = "已取消探测，窗口已还原"
@@ -43,6 +44,8 @@ def format_size(rect: Rect) -> str:
 
 def format_change(original: Rect, new: Rect) -> str:
     """面积变化描述：``比原来小 23%`` / ``比原来大 5%`` / ``与原来大小相同``。"""
+    from wm.prober import area_reduction_pct
+
     pct = round(area_reduction_pct(original, new))
     if pct > 0:
         return f"比原来小 {pct}%"
