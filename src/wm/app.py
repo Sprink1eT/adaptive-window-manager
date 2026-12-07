@@ -16,7 +16,7 @@ import logging
 import os
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from ctypes import wintypes
 from dataclasses import replace
 from pathlib import Path
@@ -29,9 +29,15 @@ from wm import winapi
 from wm.arrange.apply import get_shared_stack_cycler, set_move_listener
 from wm.arrange.runner import ArrangeRunner
 from wm.arrange.stack_cycle import StackCycler, StackCycleTarget
-from wm.hotkey import HotkeyManager
+from wm.hotkey import HotkeyManager, HotkeyProbe
 from wm.instance import MESSAGE_QUIT, InstanceServer, notify_running_instance
-from wm.settings import HOTKEY_LABELS, Settings, default_settings_path, load_settings
+from wm.settings import (
+    HOTKEY_LABELS,
+    Settings,
+    default_settings_path,
+    load_settings,
+    save_settings,
+)
 from wm.status import HotkeyStatus, ProbeHistory
 from wm.store import ProfileStore, default_db_path, make_key
 from wm.tray import TrayController
@@ -412,6 +418,8 @@ class AppController:
         settings: Settings | None = None,
         history: ProbeHistory | None = None,
         stack_cycler: StackCycler | None = None,
+        open_settings_callback: Callable[[], object] | None = None,
+        toggle_capsule_callback: Callable[[], object] | None = None,
     ) -> None:
         """
         Args:
@@ -423,6 +431,8 @@ class AppController:
         self._tray = tray
         self._hotkeys = hotkeys
         self._quit_callback = quit_callback
+        self._open_settings_callback = open_settings_callback
+        self._toggle_capsule_callback = toggle_capsule_callback
         self._shutdown_done: bool = False
         self.settings: Settings = settings if settings is not None else Settings()
         self.history: ProbeHistory = history if history is not None else ProbeHistory()
@@ -600,6 +610,67 @@ class AppController:
         self._tray.pause_toggled.connect(self.on_pause_toggled)
         self._tray.quit_requested.connect(self.on_quit_requested)
 
+    def set_open_settings_handler(self, callback: Callable[[], object] | None) -> None:
+        """设置热键触发“打开设置与状态”时的主线程回调。"""
+        self._open_settings_callback = callback
+
+    def set_toggle_capsule_handler(self, callback: Callable[[], object] | None) -> None:
+        """设置热键触发“显示/隐藏边缘条”时的主线程回调（待 51a/51b 接入）。"""
+        self._toggle_capsule_callback = callback
+
+    def open_settings(self) -> bool:
+        """响应 ``Ctrl+Alt+O``：打开并置前设置与状态窗口。"""
+        if self._open_settings_callback is not None:
+            self._open_settings_callback()
+            return True
+        # 未单独注入回调时，复用托盘信号打开设置窗口（两者指向同一个槽函数）
+        self._tray.settings_requested.emit()
+        return True
+
+    def toggle_capsule(self) -> bool:
+        """响应 ``Ctrl+Alt+E``：显示/隐藏边缘条（51a/51b 未接入前作为安全占位）。"""
+        if self._toggle_capsule_callback is not None:
+            self._toggle_capsule_callback()
+            return True
+        logger.info("边缘条尚未启用或未接入，忽略显示/隐藏切换")
+        return False
+
+    def probe_hotkey_combo(
+        self,
+        combo: str,
+        ignore: str | None = None,
+        draft_hotkeys: Mapping[str, str] | None = None,
+    ) -> HotkeyProbe:
+        """代理到 HotkeyManager.probe_combo，供设置面板实时校验使用。"""
+        return self._hotkeys.probe_combo(combo, ignore=ignore, draft_hotkeys=draft_hotkeys)
+
+    def suggest_hotkey_alternatives(
+        self,
+        combo: str,
+        limit: int = 3,
+        ignore: str | None = None,
+        draft_hotkeys: Mapping[str, str] | None = None,
+    ) -> list[str]:
+        """代理到 HotkeyManager.suggest_alternatives，返回就近 75% 安全推荐。"""
+        return self._hotkeys.suggest_alternatives(
+            combo, limit=limit, ignore=ignore, draft_hotkeys=draft_hotkeys
+        )
+
+    def suspend_hotkeys_for_recording(self) -> None:
+        """录制期暂挂持久热键，避免本程序截走按下的键。"""
+        self._hotkeys.suspend_for_recording()
+
+    def resume_hotkeys_after_recording(self) -> list[str]:
+        """录制结束后恢复持久热键，并把恢复失败同步进 _hotkey_state 供界面反馈。"""
+        failed = self._hotkeys.resume_after_recording()
+        failed_set = set(failed)
+        for name, (combo, _ok) in list(self._hotkey_state.items()):
+            if name in failed_set:
+                self._hotkey_state[name] = (combo, False)
+            elif name in self._hotkeys._by_name:
+                self._hotkey_state[name] = (combo, True)
+        return failed
+
     def register_default_hotkeys(self) -> list[str]:
         """按当前设置注册全局快捷键（启动时调用）。见 ``apply_settings``。"""
         return self._register_hotkeys(notify=True)
@@ -611,7 +682,7 @@ class AppController:
         避免在 Win32 ``WM_HOTKEY`` 原生消息过滤器内执行窗口操作或弹窗导致重入阻塞。
 
         Returns:
-            注册失败的动作名列表（``fit`` / ``reprobe`` / ``save`` / ``undo``），全部成功为空。
+            注册失败的动作名列表（见 ``DEFAULT_HOTKEYS``），全部成功为空。
         """
         callbacks: dict[str, Callable[[], object]] = {
             "fit": self.fit_foreground,
@@ -621,6 +692,8 @@ class AppController:
             "cycle_stack": self.cycle_stack,
             "video_fit": self.video_fit_foreground,
             "cycle_stack_back": self.cycle_stack_back,
+            "toggle_capsule": self.toggle_capsule,
+            "open_settings": self.open_settings,
         }
         if self.settings.arrange_enabled:
             callbacks["arrange"] = self.arrange_desktop
@@ -1372,6 +1445,12 @@ def main() -> None:
         tray = TrayController()
         hotkeys = HotkeyManager(app)
         settings = load_settings()
+        if settings.hotkey_migration_notice:
+            # 迁移后的新默认键立即写回磁盘，同时保留标记供设置面板首次提示一次
+            try:
+                save_settings(settings)
+            except OSError:
+                logger.warning("写回迁移后的默认快捷键配置失败（忽略）")
         controller = AppController(
             store=store,
             undo_stack=undo_stack,
@@ -1400,6 +1479,10 @@ def main() -> None:
             list_windows=winapi.list_visible_windows,
             start_reprobe=controller.reprobe_window,
             get_learner=controller.learner,
+            probe_combo_fn=controller.probe_hotkey_combo,
+            suggest_alternatives_fn=controller.suggest_hotkey_alternatives,
+            suspend_for_recording=controller.suspend_hotkeys_for_recording,
+            resume_after_recording=controller.resume_hotkeys_after_recording,
         )
         settings_window: Any = None
 
@@ -1414,6 +1497,7 @@ def main() -> None:
                 settings_window = window_cls(panel_backend)
             settings_window.show_and_raise()
 
+        controller.set_open_settings_handler(_show_settings)
         tray.settings_requested.connect(_show_settings)
         instance_server = InstanceServer(app)
         if instance_server.listen():

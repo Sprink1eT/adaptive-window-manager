@@ -10,36 +10,45 @@ import contextlib
 import ctypes
 import logging
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Collection, Mapping
 from ctypes import wintypes
-from dataclasses import dataclass
-from typing import Final
+from dataclasses import dataclass, replace
+from typing import Any, Final
 
 from PySide6.QtCore import QAbstractNativeEventFilter, QByteArray, QCoreApplication
 
-logger = logging.getLogger(__name__)
+from wm._hotkey_probe import (
+    ERROR_HOTKEY_ALREADY_REGISTERED,
+    MOD_ALT,
+    MOD_CONTROL,
+    MOD_NOREPEAT,
+    MOD_SHIFT,
+    MOD_WIN,
+    WM_HOTKEY,
+    HotkeyProbe,
+    candidate_combos,
+    find_internal_conflict,
+    parse_hotkey,
+    parse_persistent_hotkey,
+)
 
-# Win32 热键消息与修饰键常量
-WM_HOTKEY: Final[int] = 0x0312
-MOD_ALT: Final[int] = 0x0001
-MOD_CONTROL: Final[int] = 0x0002
-MOD_SHIFT: Final[int] = 0x0004
-MOD_WIN: Final[int] = 0x0008
-MOD_NOREPEAT: Final[int] = 0x4000
+logger = logging.getLogger(__name__)
 
 # Win32 应用程序可用热键 ID 合法区间：0x0000 ~ 0xBFFF（预留 0 不用）
 _MIN_HOTKEY_ID: Final[int] = 1
 _MAX_HOTKEY_ID: Final[int] = 0xBFFF
 
-# 默认快捷键常量（与 docs/current/plan.md 及归档任务 03-hotkey-tray 保持一致）
+# 默认快捷键常量（全部位于主键区，兼容 75% 及更小键盘，与 settings.py 保持一致）
 DEFAULT_HOTKEY_FIT: Final[str] = "Ctrl+Alt+F"
 DEFAULT_HOTKEY_REPROBE: Final[str] = "Ctrl+Alt+Shift+F"
 DEFAULT_HOTKEY_SAVE: Final[str] = "Ctrl+Alt+S"
 DEFAULT_HOTKEY_UNDO: Final[str] = "Ctrl+Alt+Z"
-DEFAULT_HOTKEY_CYCLE_STACK: Final[str] = "Ctrl+Alt+`"
-DEFAULT_HOTKEY_CYCLE_STACK_BACK: Final[str] = "Ctrl+Alt+Shift+`"
+DEFAULT_HOTKEY_CYCLE_STACK: Final[str] = "Ctrl+Alt+."
+DEFAULT_HOTKEY_CYCLE_STACK_BACK: Final[str] = "Ctrl+Alt+,"
 DEFAULT_HOTKEY_ARRANGE: Final[str] = "Ctrl+Alt+L"
 DEFAULT_HOTKEY_VIDEO_FIT: Final[str] = "Ctrl+Alt+V"
+DEFAULT_HOTKEY_TOGGLE_CAPSULE: Final[str] = "Ctrl+Alt+E"
+DEFAULT_HOTKEY_OPEN_SETTINGS: Final[str] = "Ctrl+Alt+O"
 
 DEFAULT_HOTKEYS: Final[dict[str, str]] = {
     "fit": DEFAULT_HOTKEY_FIT,
@@ -50,76 +59,19 @@ DEFAULT_HOTKEYS: Final[dict[str, str]] = {
     "cycle_stack_back": DEFAULT_HOTKEY_CYCLE_STACK_BACK,
     "arrange": DEFAULT_HOTKEY_ARRANGE,
     "video_fit": DEFAULT_HOTKEY_VIDEO_FIT,
+    "toggle_capsule": DEFAULT_HOTKEY_TOGGLE_CAPSULE,
+    "open_settings": DEFAULT_HOTKEY_OPEN_SETTINGS,
 }
 
-# 修饰键别名映射表（统一转为小写匹配）
-_MODIFIER_MAP: Final[dict[str, int]] = {
-    "ctrl": MOD_CONTROL,
-    "control": MOD_CONTROL,
-    "alt": MOD_ALT,
-    "shift": MOD_SHIFT,
-    "win": MOD_WIN,
-    "meta": MOD_WIN,
-    "super": MOD_WIN,
-}
-
-# 常用功能键与命名主键的 Win32 虚拟键码（VK_*）映射
-_NAMED_VK_MAP: Final[dict[str, int]] = {
-    "space": 0x20,
-    "enter": 0x0D,
-    "return": 0x0D,
-    "tab": 0x09,
-    "esc": 0x1B,
-    "escape": 0x1B,
-    "backspace": 0x08,
-    "back": 0x08,
-    "delete": 0x2E,
-    "del": 0x2E,
-    "insert": 0x2D,
-    "ins": 0x2D,
-    "home": 0x24,
-    "end": 0x23,
-    "pageup": 0x21,
-    "pgup": 0x21,
-    "pagedown": 0x22,
-    "pgdn": 0x22,
-    "up": 0x26,
-    "down": 0x28,
-    "left": 0x25,
-    "right": 0x27,
-    "plus": 0xBB,
-    "equal": 0xBB,
-    "=": 0xBB,
-    "minus": 0xBD,
-    "-": 0xBD,
-    "comma": 0xBC,
-    ",": 0xBC,
-    "period": 0xBE,
-    ".": 0xBE,
-    "slash": 0xBF,
-    "/": 0xBF,
-    "backslash": 0xDC,
-    "\\": 0xDC,
-    "semicolon": 0xBA,
-    ";": 0xBA,
-    "quote": 0xDE,
-    "'": 0xDE,
-    "backquote": 0xC0,
-    "`": 0xC0,
-    "lbracket": 0xDB,
-    "[": 0xDB,
-    "rbracket": 0xDD,
-    "]": 0xDD,
-}
-
-# 类型别名：便于单元测试注入 mock 注册/注销函数
+# 类型别名：便于单元测试注入 mock 注册/注销/错误码读取函数
 RegisterHotKeyFn = Callable[[int, int, int, int], bool]
 UnregisterHotKeyFn = Callable[[int, int], bool]
+LastErrorFn = Callable[[], int]
 
-_user32_dll: ctypes.WinDLL | None = None
+_user32_dll: Any = None
 
 
-def _get_user32() -> ctypes.WinDLL:
+def _get_user32() -> Any:
     """惰性加载独立的 user32 句柄并配置参数类型，避免污染全局 ctypes.windll。"""
     global _user32_dll
     if sys.platform != "win32":
@@ -140,8 +92,11 @@ def _get_user32() -> ctypes.WinDLL:
 
 
 def _win32_register_hotkey(hwnd: int, hotkey_id: int, modifiers: int, vk: int) -> bool:
-    """调用 Win32 RegisterHotKey 注册热键。"""
-    return bool(_get_user32().RegisterHotKey(hwnd, hotkey_id, modifiers, vk))
+    """调用 Win32 RegisterHotKey 注册热键，并在调用前清零线程错误码以便准确区分 1409。"""
+    dll = _get_user32()
+    if sys.platform == "win32":
+        ctypes.set_last_error(0)
+    return bool(dll.RegisterHotKey(hwnd, hotkey_id, modifiers, vk))
 
 
 def _win32_unregister_hotkey(hwnd: int, hotkey_id: int) -> bool:
@@ -149,84 +104,11 @@ def _win32_unregister_hotkey(hwnd: int, hotkey_id: int) -> bool:
     return bool(_get_user32().UnregisterHotKey(hwnd, hotkey_id))
 
 
-def _parse_primary_key(token: str) -> int | None:
-    """将单个主键名称解析为 Win32 虚拟键码（VK_*），无法识别时返回 None。"""
-    lower = token.lower()
-    if lower in _NAMED_VK_MAP:
-        return _NAMED_VK_MAP[lower]
-
-    # 单个 ASCII 字母或数字：Win32 虚拟键码与其大写 ASCII 码一致
-    if len(token) == 1 and token.isascii():
-        upper = token.upper()
-        if "A" <= upper <= "Z" or "0" <= upper <= "9":
-            return ord(upper)
-
-    # 功能键 F1 ~ F24（VK_F1 = 0x70）
-    if lower.startswith("f") and lower[1:].isascii() and lower[1:].isdigit():
-        num = int(lower[1:])
-        if 1 <= num <= 24:
-            return 0x70 + (num - 1)
-
-    return None
-
-
-def parse_hotkey(combo: str, *, allow_no_modifier: bool = False) -> tuple[int, int]:
-    """将人类可读的组合键字符串解析为 Win32 ``(modifiers, vk)``。
-
-    支持的修饰键包括 ``Ctrl``（``Control``）、``Alt``、``Shift``、``Win``（``Meta``/``Super``）；
-    支持的主键包括英文字母 ``A-Z``、数字 ``0-9``、功能键 ``F1-F24`` 及常见命名键
-    （如 ``Space``、``Enter``、``Tab``、``Esc``、方向键等）。
-
-    注意：本函数返回的 ``modifiers`` 仅包含按键修饰位（``MOD_CONTROL`` 等），
-    不包含 ``MOD_NOREPEAT``；``HotkeyManager.register`` 在调用 ``RegisterHotKey``
-    时会自动附带 ``MOD_NOREPEAT`` 以避免长按重复触发。
-
-    Args:
-        combo: 组合键字符串，例如 ``"Ctrl+Alt+F"``、``"Ctrl+Alt+Shift+F"``。
-        allow_no_modifier: 是否允许不带修饰键的单键（如 ``"Esc"``、``"Left"``、``"Enter"``）。
-            默认 ``False``：常驻快捷键必须带修饰键，否则会把普通按键从所有程序里“抢走”。
-            只有探测 / 微调期间临时注册、用完立刻注销的按键才应传 ``True``。
-
-    Returns:
-        二元组 ``(modifiers, vk)``，分别为 Win32 修饰键位掩码和虚拟键码。
-
-    Raises:
-        ValueError: 当组合键为空、包含非法键名、重复修饰键、缺少修饰键
-            （且未开启 ``allow_no_modifier``）或主键数量不为 1 时抛出。
-    """
-    if not isinstance(combo, str) or not combo.strip():
-        raise ValueError("组合键不能为空")
-
-    raw_parts = combo.split("+")
-    modifiers = 0
-    vk: int | None = None
-
-    for raw in raw_parts:
-        token = raw.strip()
-        if not token:
-            raise ValueError(f"组合键包含空项: {combo!r}")
-
-        lower = token.lower()
-        if lower in _MODIFIER_MAP:
-            flag = _MODIFIER_MAP[lower]
-            if modifiers & flag:
-                raise ValueError(f"组合键包含重复修饰键 {token!r}: {combo!r}")
-            modifiers |= flag
-            continue
-
-        parsed_vk = _parse_primary_key(token)
-        if parsed_vk is None:
-            raise ValueError(f"不支持的按键 {token!r}: {combo!r}")
-        if vk is not None:
-            raise ValueError(f"组合键只能包含一个主键: {combo!r}")
-        vk = parsed_vk
-
-    if modifiers == 0 and not allow_no_modifier:
-        raise ValueError(f"全局组合键必须至少包含一个修饰键: {combo!r}")
-    if vk is None:
-        raise ValueError(f"组合键缺少主键: {combo!r}")
-
-    return modifiers, vk
+def _win32_last_error() -> int:
+    """读取最近一次 Win32 调用的错误码。"""
+    if sys.platform != "win32":
+        return 0
+    return int(ctypes.get_last_error())
 
 
 @dataclass
@@ -240,14 +122,11 @@ class _RegisteredHotkey:
     vk: int
     callback: Callable[[], None]
     repeat: bool = False
+    allow_no_modifier: bool = False
 
 
 class _WinHotkeyEventFilter(QAbstractNativeEventFilter):
-    """接入 Qt 主事件循环的 Win32 原生消息过滤器。
-
-    在 64 位 Windows 上直接从 ``windows_generic_MSG`` 的指针地址还原
-    ``ctypes.wintypes.MSG``，仅拦截属于本管理器的 ``WM_HOTKEY``。
-    """
+    """接入 Qt 主事件循环的 Win32 原生消息过滤器。"""
 
     def __init__(self, manager: HotkeyManager) -> None:
         super().__init__()
@@ -259,7 +138,6 @@ class _WinHotkeyEventFilter(QAbstractNativeEventFilter):
         message: int,
     ) -> object:
         """处理 Qt 分发的底层平台事件。"""
-        # 仅关注 Windows 通用消息结构体（MSG*）
         event_bytes = (
             bytes(eventType.data()) if isinstance(eventType, QByteArray) else bytes(eventType)
         )
@@ -275,8 +153,7 @@ class _WinHotkeyEventFilter(QAbstractNativeEventFilter):
         if msg.message != WM_HOTKEY:
             return False, 0
 
-        hotkey_id = int(msg.wParam)
-        if self._manager._handle_hotkey_id(hotkey_id):
+        if self._manager._handle_hotkey_id(int(msg.wParam)):
             return True, 0
         return False, 0
 
@@ -294,22 +171,24 @@ class HotkeyManager:
         *,
         register_fn: RegisterHotKeyFn | None = None,
         unregister_fn: UnregisterHotKeyFn | None = None,
+        last_error_fn: LastErrorFn | None = None,
     ) -> None:
-        """初始化热键管理器。
-
-        Args:
-            app: 可选的 Qt 应用实例；为 ``None`` 时在首次注册热键时自动使用
-                ``QCoreApplication.instance()``。
-            register_fn: 可选底层注册函数（供测试 mock），默认调用 Win32 ``RegisterHotKey``。
-            unregister_fn: 可选底层注销函数（供测试 mock），默认调用 Win32 ``UnregisterHotKey``。
-        """
+        """初始化热键管理器。"""
         self._app = app
         self._register_fn: RegisterHotKeyFn = register_fn or _win32_register_hotkey
         self._unregister_fn: UnregisterHotKeyFn = unregister_fn or _win32_unregister_hotkey
+        if last_error_fn is not None:
+            self._last_error_fn: LastErrorFn = last_error_fn
+        elif register_fn is not None:
+            # 单元测试只注入假 register_fn 时，默认把失败视为外部占用（1409）
+            self._last_error_fn = lambda: ERROR_HOTKEY_ALREADY_REGISTERED
+        else:
+            self._last_error_fn = _win32_last_error
         self._paused: bool = False
         self._next_id: int = _MIN_HOTKEY_ID
         self._by_name: dict[str, _RegisteredHotkey] = {}
         self._by_id: dict[int, _RegisteredHotkey] = {}
+        self._suspended: dict[str, _RegisteredHotkey] = {}
         self._event_filter: _WinHotkeyEventFilter | None = None
         self._installed_app: QCoreApplication | None = None
 
@@ -319,13 +198,7 @@ class HotkeyManager:
         return self._paused
 
     def set_paused(self, paused: bool) -> None:
-        """设置热键暂停状态。
-
-        暂停时保留系统热键注册（避免恢复时被其他软件抢占），仅在分发层静默忽略触发。
-
-        Args:
-            paused: ``True`` 表示暂停响应快捷键，``False`` 表示恢复响应。
-        """
+        """设置热键暂停状态（保留系统注册，仅在分发层静默忽略）。"""
         self._paused = bool(paused)
 
     def _allocate_id(self) -> int | None:
@@ -365,12 +238,7 @@ class HotkeyManager:
             app.removeNativeEventFilter(event_filter)
 
     def _handle_hotkey_id(self, hotkey_id: int) -> bool:
-        """按系统热键 ID 分发回调。
-
-        Returns:
-            若 ``hotkey_id`` 属于本管理器返回 ``True``（暂停时亦消费但不调用回调）；
-            否则返回 ``False``，交由其他过滤器继续处理。
-        """
+        """按系统热键 ID 分发回调。"""
         entry = self._by_id.get(hotkey_id)
         if entry is None:
             return False
@@ -393,25 +261,7 @@ class HotkeyManager:
         allow_no_modifier: bool = False,
         repeat: bool = False,
     ) -> bool:
-        """注册一个全局快捷键并绑定触发回调。
-
-        若 ``name`` 已注册相同组合键，会原地更新其回调；若更换为新组合键，
-        会先尝试注册新组合键成功后再注销旧组合键，保证失败时不破坏原有绑定。
-
-        Args:
-            name: 热键的唯一逻辑名称（例如 ``"fit"``、``"reprobe"``、``"save"``、``"undo"``）。
-            combo: 组合键字符串（例如 ``"Ctrl+Alt+F"``、``"Ctrl+Alt+Shift+F"``）。
-            callback: 按下该快捷键时在主线程触发的无参回调函数。
-            allow_no_modifier: 是否允许注册不带修饰键的单键（``RegisterHotKey`` 的
-                modifiers 只剩 ``MOD_NOREPEAT``）。注册成功后该键在所有程序里都会被本程序截走，
-                所以只用于探测期间的 Esc、微调期间的方向键 / Enter 这类“临时热键”，
-                并且调用方必须在用完后立刻 ``unregister``。
-            repeat: 是否允许按住不放时连续触发。默认 ``False``（附带 ``MOD_NOREPEAT``，
-                避免长按 Ctrl+Alt+F 连续适配）；微调时的方向键传 ``True``，按住即可连续调整。
-
-        Returns:
-            注册成功返回 ``True``；若热键已被系统或其他应用占用或格式非法返回 ``False``。
-        """
+        """注册一个全局快捷键并绑定触发回调；改绑失败时不破坏原有绑定。"""
         if not isinstance(name, str) or not name.strip():
             logger.warning("热键名称不能为空")
             return False
@@ -428,13 +278,14 @@ class HotkeyManager:
             and existing.modifiers == modifiers
             and existing.vk == vk
             and existing.repeat == repeat
+            and existing.allow_no_modifier == allow_no_modifier
         ):
             existing.combo = combo
             existing.callback = callback
             self._ensure_event_filter_installed()
             return True
         if existing is not None and existing.modifiers == modifiers and existing.vk == vk:
-            # 只改了 repeat：系统不允许同一组合键注册两次，必须先注销旧的再重新注册
+            # 只改了 repeat / allow_no_modifier：必须先注销旧绑定再重新注册
             self.unregister(name)
             existing = None
 
@@ -443,7 +294,6 @@ class HotkeyManager:
             logger.error("可用热键 ID 已耗尽，无法注册 %s（%s）", name, combo)
             return False
 
-        # 默认附带 MOD_NOREPEAT，避免长按快捷键时系统连续派发多次 WM_HOTKEY
         fs_modifiers = modifiers if repeat else modifiers | MOD_NOREPEAT
         if not self._register_fn(0, hotkey_id, fs_modifiers, vk):
             logger.warning("全局快捷键 %s（%s）注册失败，可能已被其他程序占用", name, combo)
@@ -457,11 +307,12 @@ class HotkeyManager:
             vk=vk,
             callback=callback,
             repeat=repeat,
+            allow_no_modifier=allow_no_modifier,
         )
         self._by_name[name] = entry
         self._by_id[hotkey_id] = entry
+        self._suspended.pop(name, None)
 
-        # 同名热键更换组合键成功后再注销旧 ID
         if existing is not None:
             self._by_id.pop(existing.hotkey_id, None)
             self._unregister_fn(0, existing.hotkey_id)
@@ -470,36 +321,182 @@ class HotkeyManager:
         return True
 
     def unregister(self, name: str) -> bool:
-        """按逻辑名称注销单个已注册的全局快捷键。
-
-        Args:
-            name: 注册时使用的热键逻辑名称。
-
-        Returns:
-            若该名称存在并已尝试注销返回 ``True``，否则返回 ``False``。
-        """
+        """按逻辑名称注销单个已注册或已暂挂的全局快捷键。"""
         entry = self._by_name.pop(name, None)
         if entry is None:
-            return False
+            return self._suspended.pop(name, None) is not None
         self._by_id.pop(entry.hotkey_id, None)
         self._unregister_fn(0, entry.hotkey_id)
         return True
 
     def unregister_all(self) -> None:
-        """注销当前已注册的全部全局快捷键并释放系统热键 ID。
-
-        同时安全移除挂载在 Qt 应用上的原生事件过滤器；本方法可重复调用（幂等）。
-        应在应用退出或重新加载快捷键配置前调用，避免残留热键占用。
-
-        Returns:
-            None。
-        """
+        """注销当前已注册的全部全局快捷键并释放系统热键 ID（幂等）。"""
         entries = list(self._by_name.values())
         self._by_name.clear()
         self._by_id.clear()
+        self._suspended.clear()
         for entry in entries:
             try:
                 self._unregister_fn(0, entry.hotkey_id)
             except Exception:
                 logger.exception("注销热键 %s（id=%d）失败", entry.name, entry.hotkey_id)
         self._remove_event_filter()
+
+    def probe_combo(
+        self,
+        combo: str,
+        *,
+        ignore: str | None = None,
+        draft_hotkeys: Mapping[str, str] | None = None,
+    ) -> HotkeyProbe:
+        """探测组合键是否可用（格式合法性 → 软件内部冲突 → 临时试探系统注册）。"""
+        parsed = parse_persistent_hotkey(combo)
+        if parsed is None:
+            return HotkeyProbe.INVALID
+        mods, vk = parsed
+
+        active_map = {n: (e.modifiers, e.vk) for n, e in self._by_name.items()}
+        suspended_map = {n: (e.modifiers, e.vk) for n, e in self._suspended.items()}
+        if find_internal_conflict(
+            mods,
+            vk,
+            ignore=ignore,
+            active_entries=active_map,
+            suspended_entries=suspended_map,
+            draft_hotkeys=draft_hotkeys,
+        ):
+            return HotkeyProbe.INTERNAL
+
+        # 若该组合当前正由本管理器自身持有（例如 ignore 动作未暂挂时），无需再向系统试探
+        if any(e.modifiers == mods and e.vk == vk for e in self._by_name.values()):
+            return HotkeyProbe.OK
+
+        temp_id = self._allocate_id()
+        if temp_id is None:
+            return HotkeyProbe.ERROR
+        return self._probe_system_slot(temp_id, mods, vk)
+
+    def _probe_system_slot(self, temp_id: int, mods: int, vk: int) -> HotkeyProbe:
+        """用临时 ID 调用底层 register_fn 试探，成功后立即注销，不留进 _by_id。"""
+        try:
+            ok = self._register_fn(0, temp_id, mods | MOD_NOREPEAT, vk)
+        except (OSError, RuntimeError):
+            logger.exception("试探快捷键注册时发生系统异常")
+            return HotkeyProbe.ERROR
+        if ok:
+            try:
+                self._unregister_fn(0, temp_id)
+            except Exception:
+                logger.exception("试探快捷键临时注销失败 (id=%d)", temp_id)
+            return HotkeyProbe.OK
+        err = self._last_error_fn()
+        return HotkeyProbe.EXTERNAL if err == ERROR_HOTKEY_ALREADY_REGISTERED else HotkeyProbe.ERROR
+
+    def suggest_alternatives(
+        self,
+        combo: str,
+        limit: int = 3,
+        *,
+        ignore: str | None = None,
+        draft_hotkeys: Mapping[str, str] | None = None,
+    ) -> list[str]:
+        """优先给出就近、75% 键盘安全的可用替代组合（避开 F 区/`/导航区/方向键）。"""
+        if limit <= 0:
+            return []
+        suggestions: list[str] = []
+        for candidate in candidate_combos(combo):
+            if (
+                self.probe_combo(candidate, ignore=ignore, draft_hotkeys=draft_hotkeys)
+                is HotkeyProbe.OK
+            ):
+                suggestions.append(candidate)
+                if len(suggestions) >= limit:
+                    break
+        return suggestions
+
+    def suspend_for_recording(self) -> None:
+        """录制期仅暂挂持久具名热键，保留探测/微调期临时单键热键（如 Esc/方向键）。"""
+        persistent = [e for e in self._by_name.values() if not e.allow_no_modifier]
+        for entry in persistent:
+            self._by_name.pop(entry.name, None)
+            self._by_id.pop(entry.hotkey_id, None)
+            self._suspended[entry.name] = entry
+            try:
+                self._unregister_fn(0, entry.hotkey_id)
+            except Exception:
+                logger.exception("暂挂热键 %s 失败", entry.name)
+
+    def resume_after_recording(self) -> list[str]:
+        """恢复此前暂挂的持久热键，返回恢复失败的动作名列表（全部成功返回空列表）。"""
+        pending = list(self._suspended.values())
+        self._suspended.clear()
+        failed: list[str] = []
+        for entry in pending:
+            new_id = self._allocate_id()
+            fs_mods = entry.modifiers if entry.repeat else entry.modifiers | MOD_NOREPEAT
+            if new_id is None or not self._register_fn(0, new_id, fs_mods, entry.vk):
+                logger.warning("录制结束恢复热键失败: %s (%s)", entry.name, entry.combo)
+                failed.append(entry.name)
+                continue
+            restored = replace(entry, hotkey_id=new_id)
+            self._by_name[entry.name] = restored
+            self._by_id[new_id] = restored
+            self._ensure_event_filter_installed()
+        return failed
+
+    def reset_hotkeys(self, names: Collection[str] | None = None) -> list[str]:
+        """将指定或全部已知持久热键重置为 ``DEFAULT_HOTKEYS``，返回失败动作名。"""
+        if names is None:
+            targets = [n for n in DEFAULT_HOTKEYS if n in self._by_name or n in self._suspended]
+        else:
+            targets = [n for n in names if n in DEFAULT_HOTKEYS]
+
+        failed: list[str] = []
+        for name in targets:
+            default_combo = DEFAULT_HOTKEYS[name]
+            if name in self._suspended:
+                mods, vk = parse_hotkey(default_combo)
+                self._suspended[name] = replace(
+                    self._suspended[name], combo=default_combo, modifiers=mods, vk=vk
+                )
+                continue
+            entry = self._by_name.get(name)
+            if entry is None:
+                continue
+            if not self.register(
+                name,
+                default_combo,
+                entry.callback,
+                allow_no_modifier=entry.allow_no_modifier,
+                repeat=entry.repeat,
+            ):
+                failed.append(name)
+        return failed
+
+
+__all__ = [
+    "DEFAULT_HOTKEYS",
+    "DEFAULT_HOTKEY_ARRANGE",
+    "DEFAULT_HOTKEY_CYCLE_STACK",
+    "DEFAULT_HOTKEY_CYCLE_STACK_BACK",
+    "DEFAULT_HOTKEY_FIT",
+    "DEFAULT_HOTKEY_OPEN_SETTINGS",
+    "DEFAULT_HOTKEY_REPROBE",
+    "DEFAULT_HOTKEY_SAVE",
+    "DEFAULT_HOTKEY_TOGGLE_CAPSULE",
+    "DEFAULT_HOTKEY_UNDO",
+    "DEFAULT_HOTKEY_VIDEO_FIT",
+    "ERROR_HOTKEY_ALREADY_REGISTERED",
+    "HotkeyManager",
+    "HotkeyProbe",
+    "LastErrorFn",
+    "MOD_ALT",
+    "MOD_CONTROL",
+    "MOD_NOREPEAT",
+    "MOD_SHIFT",
+    "MOD_WIN",
+    "RegisterHotKeyFn",
+    "UnregisterHotKeyFn",
+    "WM_HOTKEY",
+    "parse_hotkey",
+]

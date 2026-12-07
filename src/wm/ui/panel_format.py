@@ -8,7 +8,7 @@
 from __future__ import annotations
 
 import time
-from typing import Final
+from typing import Any, Final, cast
 
 from PySide6.QtGui import QKeySequence
 
@@ -109,9 +109,9 @@ def sequence_to_combo(sequence: QKeySequence) -> str:
     """
     if sequence.isEmpty():
         return ""
-    text = sequence.toString(QKeySequence.SequenceFormat.PortableText)
-    # 多个组合以 ", " 分隔，取第一个
-    return text.split(",")[0].strip()
+    # 直接取第一拍：多和弦会以 ", " 拼在一起，按 "," 切分会把 "Ctrl+Alt+," 截断成 "Ctrl+Alt+"
+    first = cast(Any, sequence)[0]
+    return QKeySequence(first).toString(QKeySequence.SequenceFormat.PortableText)
 
 
 def combo_to_sequence(combo: str) -> QKeySequence:
