@@ -20,6 +20,7 @@ import sys
 from collections.abc import Callable
 from ctypes import wintypes
 from dataclasses import dataclass, field
+from statistics import median
 from typing import Any
 
 import pytest
@@ -1167,7 +1168,7 @@ def test_cli_set_executes_resize(
 
 
 def test_cold_import_time_and_no_heavy_dependencies() -> None:
-    """独立子进程验证 import wm.winapi 耗时 < 50 ms 且未导入重型依赖。"""
+    """独立子进程验证 import wm.winapi 的耗时中位数 < 50 ms 且未导入重型依赖。"""
     probe_code = (
         "import sys, time\n"
         "t0 = time.perf_counter()\n"
@@ -1178,13 +1179,17 @@ def test_cold_import_time_and_no_heavy_dependencies() -> None:
         "loaded = [m for m in forbidden if m in sys.modules]\n"
         "print(f'{elapsed_ms:.3f}|{','.join(loaded)}')\n"
     )
-    proc = subprocess.run(
-        [sys.executable, "-c", probe_code],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    elapsed_str, loaded_str = proc.stdout.strip().split("|", maxsplit=1)
-    elapsed_ms = float(elapsed_str)
-    assert loaded_str == "", f"不应导入重型依赖: {loaded_str}"
-    assert elapsed_ms < 50.0, f"wm.winapi 冷导入耗时 {elapsed_ms:.2f} ms，超过 50 ms 上限"
+    measurements: list[float] = []
+    # 共享 runner 的一次调度或磁盘抖动不能代表模块性能；每次仍是独立冷导入。
+    for _ in range(5):
+        proc = subprocess.run(
+            [sys.executable, "-c", probe_code],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        elapsed_str, loaded_str = proc.stdout.strip().split("|", maxsplit=1)
+        assert loaded_str == "", f"不应导入重型依赖: {loaded_str}"
+        measurements.append(float(elapsed_str))
+    elapsed_ms = median(measurements)
+    assert elapsed_ms < 50.0, f"wm.winapi 冷导入耗时 {measurements} ms，中位数 {elapsed_ms:.2f} ms"

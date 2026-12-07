@@ -245,6 +245,7 @@ def test_paused_app_icon_is_gray(qapp: QApplication) -> None:
                 assert c.red() == c.green() == c.blue()
 
 
+@pytest.mark.usefixtures("enable_animations")
 def test_motion_easing_and_duration(qapp: QApplication) -> None:
     for kind in tokens.EASING:
         curve = motion.easing(kind)
@@ -252,8 +253,7 @@ def test_motion_easing_and_duration(qapp: QApplication) -> None:
         assert curve.valueForProgress(1.0) == pytest.approx(1.0, abs=1e-3)
         assert 0.0 <= curve.valueForProgress(0.5) <= 1.0
     for name, ms in tokens.MOTION.items():
-        assert motion.duration(name) in (0, ms)  # 系统关闭动画时为 0
-    assert motion.animations_enabled() is True  # 非 Windows 默认允许
+        assert motion.duration(name) == ms
     host = QWidget()
     anim = motion.make_animation(host, 0, 1, speed="fast")
     assert anim.duration() == tokens.MOTION["fast"]
@@ -427,6 +427,7 @@ def test_confirm_dialog_smoke(qapp: QApplication, restore_theme: None) -> None:
     assert cancelled.result() == cancelled.DialogCode.Rejected
 
 
+@pytest.mark.usefixtures("enable_animations")
 def test_progress_ring_spins_only_when_visible(qapp: QApplication) -> None:
     from PySide6.QtCore import QVariantAnimation
 
@@ -492,6 +493,8 @@ def test_style_menu_does_not_leak_connections(qapp: QApplication) -> None:
     from wm.ui.tray_menu import style_menu
 
     signal = "2changed(PyObject)"
+    # 先回收其它测试留下的控件，基准值只衡量本例创建的菜单。
+    gc.collect()
     before = theme_manager().receivers(signal)
     menu = QMenu()
     style_menu(menu)

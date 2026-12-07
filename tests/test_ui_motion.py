@@ -112,6 +112,7 @@ def test_overlay_hide_animated_fades_out(qapp: QApplication) -> None:
     overlay.deleteLater()
 
 
+@pytest.mark.usefixtures("enable_animations")
 def test_ghost_plays_then_hides(qapp: QApplication) -> None:
     g = ghost.TrailGhost()
     assert g.play([(Rect(100, 100, 400, 300), Rect(300, 200, 500, 400))])
@@ -148,6 +149,7 @@ def test_move_listener_receives_applied_moves() -> None:
     assert got == [[(Rect(0, 0, 100, 100), Rect(50, 50, 100, 100))]]
 
 
+@pytest.mark.usefixtures("enable_animations")
 def test_finish_pulse_expands_ring_then_hides(qapp: QApplication) -> None:
     overlay = ProbeOverlay()
     overlay.show_target(Rect(100, 100, 400, 300), "正在测量 · 第 1 步 · 400×300 · Esc 取消")
