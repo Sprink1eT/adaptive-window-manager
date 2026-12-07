@@ -136,13 +136,17 @@ def _paused_glyph() -> str:
 
 
 def _snap_detail() -> str:
-    """吸附：虚线大窗口 + 右下角实心小窗口（带标题栏横条）。"""
+    """吸附：虚线大窗口 + 右下角实心小窗口（带标题栏横条）。
+
+    两个细节是为了不“粘连”：
+    - 虚线用平头端点、间隔取线宽的两倍。圆头端点会往两边各伸半个线宽，间隔看起来就没了。
+    - 小窗口收在虚线框里面，右下角留约 2.5 格空隙，不再压住虚线框的角。
+    """
     return (
         f'<rect x="12" y="12" width="40" height="40" rx="5" fill="none" stroke="{_WHITE}" '
-        'stroke-opacity="0.78" stroke-width="3.2" stroke-linecap="round" '
-        'stroke-dasharray="5 4"/>'
-        f'<rect x="26" y="26" width="26" height="26" rx="4" fill="{_WHITE}"/>'
-        f'<rect x="29.5" y="29.5" width="12" height="2.6" rx="1.3" fill="{_BRAND_BOTTOM}"/>'
+        'stroke-opacity="0.75" stroke-width="3" stroke-dasharray="6 6"/>'
+        f'<rect x="26" y="26" width="22" height="22" rx="3.5" fill="{_WHITE}"/>'
+        f'<rect x="29" y="29" width="10" height="2.4" rx="1.2" fill="{_BRAND_BOTTOM}"/>'
     )
 
 
