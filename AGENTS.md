@@ -35,6 +35,7 @@
 src/wm/            包根，模块名见下表
 tests/             pytest，与模块同名：tests/test_store.py
 docs/current/      现行文档：plan.md 计划书（产品意图，冲突时以它为准）、plan-b.md、design-system.md
+docs/tasks/        进行中的任务规格（v0.3：50–60），docs/handoff/ 为交接材料
 docs/archive/      已完成阶段的任务文件与交接稿，按版本号分档（v0.1 能力 A、v0.2 能力 B），索引见 docs/README.md
 docs/research/     调研报告
 ```
