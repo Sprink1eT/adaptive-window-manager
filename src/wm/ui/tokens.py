@@ -1,6 +1,7 @@
 """设计令牌（Design Tokens）：整套界面的“单一事实来源”。
 
-这里只放**数据**，不依赖 Qt、不读系统状态，因此可以在任何平台直接单元测试。
+这里只放**数据**和几个不依赖 Qt、不读系统状态的**纯函数**（弹簧换算、容器色派生），
+因此可以在任何平台直接单元测试。
 界面里任何颜色 / 字号 / 间距 / 圆角 / 动效时长，都必须来自本文件，不要在控件代码里写字面量。
 
 设计语言：Windows 11 **Fluent 2**（WinUI 3 同源），分三层：
@@ -12,10 +13,16 @@
 颜色统一写成 Qt 习惯的 ``#AARRGGBB``（透明度在前）；
 写进样式表前用 ``wm.ui.theme.css`` 转成 ``rgba()``。
 色值取自 WinUI 3 的 ``Common_themeresources``（亮 / 暗两套），命名也沿用 WinUI，方便对照官方文档。
+
+v0.3 起叠加 **Material 3 Expressive** 的三样东西（见 ``docs/current/design-language.md`` 第 4 节）：
+形状令牌 ``SHAPE``、弹簧令牌 ``SPRING_SPATIAL`` / ``SPRING_EFFECTS`` / ``SPRING_BOUNCY``、
+强调色容器色对 ``derive_containers``。原有的 Fluent 2 令牌一个都没删。
 """
 
 from __future__ import annotations
 
+import colorsys
+import math
 from dataclasses import dataclass
 from typing import Final
 
@@ -186,6 +193,18 @@ RADIUS: Final = {
 # 胶囊形（徽章、开关）：圆角 = 高度的一半，这里给一个足够大的值
 RADIUS_PILL: Final = 999
 
+# M3 Expressive 的形状阶梯：圆角随控件尺寸变大，胶囊用 full。
+# 变形规则（由 ``motion.Spring`` 驱动半径）：按下 → sm；悬停 → 当前值 + 4；选中 ↔ 胶囊互换。
+SHAPE: Final = {
+    "xs": 4,  # 键帽、徽章
+    "sm": 8,  # 输入框、小按钮
+    "md": 12,  # 卡片
+    "lg": 16,  # Flyout、对话框
+    "xl": 28,  # 大面板、边缘菜单
+    "full": 999,  # 胶囊（隐藏条、Toast、按钮）
+}
+SHAPE_HOVER_BUMP: Final = 4  # 悬停时圆角加大的量
+
 SIZE: Final = {
     "control_h": 32,  # 按钮 / 输入框 / 下拉框高度
     "control_h_compact": 28,
@@ -240,6 +259,73 @@ SPRING_REST: Final = (0.5, 5.0)  # 判定静止：位置误差 < 0.5 px 且速�
 OFFSET: Final = {"enter": 8, "toast": 12, "exit": 4, "stack_lift": 6}
 SCALE_ENTER: Final = 0.96
 SCALE_STACK_LIFT: Final = 1.01
+
+
+def _spring(stiffness: float, zeta: float) -> tuple[float, float, float]:
+    """``(刚度, 阻尼比)`` → ``SPRING`` 用的 ``(刚度, 阻尼, 质量)``；质量固定为 1。
+
+    M3 Expressive 的弹簧表给的是“刚度 / 阻尼比”，我们自己的 ``motion.Spring`` 用的是
+    “刚度 / 阻尼 / 质量”，所以在这里换算一次（c = 2ζ√(k·m)），别处不要再手算。
+    """
+    return (stiffness, 2.0 * zeta * math.sqrt(stiffness), 1.0)
+
+
+# M3 Expressive 的两类弹簧。规则：位置 / 尺寸一律走空间弹簧，透明度 / 颜色走效果弹簧。
+SPRING_SPATIAL: Final = {
+    "fast": _spring(1400.0, 0.9),  # 小控件位移、按钮形变
+    "default": _spring(700.0, 0.9),  # 边缘菜单飞出、卡片移动
+    "slow": _spring(300.0, 0.9),  # 整页、大面板、网格飞入
+}
+SPRING_EFFECTS: Final = {
+    "fast": _spring(3800.0, 1.0),  # 透明度、颜色、高光扫过（不过冲）
+    "default": _spring(1600.0, 1.0),
+    "slow": _spring(800.0, 1.0),
+}
+# 需要“明显弹性”的场景（飞出、吸附）：阻尼比取 0.6–0.75，刚度沿用空间弹簧的 default。
+SPRING_BOUNCY: Final = {
+    "soft": _spring(700.0, 0.75),
+    "strong": _spring(700.0, 0.6),
+}
+
+# --------------------------------------------------------------------------- 强调色容器色对
+
+
+@dataclass(frozen=True)
+class ContainerPair:
+    """强调色的容器色对：容器底色 + 压在上面的文字 / 图标色。"""
+
+    container: str
+    on_container: str
+
+
+def _hls(color: str) -> tuple[float, float, float]:
+    """``#RRGGBB`` / ``#AARRGGBB`` → ``(色相, 亮度, 饱和度)``，各 0–1。"""
+    digits = color.lstrip("#")
+    if len(digits) == 8:  # Qt 写法是透明度在前
+        digits = digits[2:]
+    if len(digits) != 6:
+        raise ValueError(f"无法解析颜色：{color!r}")
+    r, g, b = (int(digits[i : i + 2], 16) / 255 for i in (0, 2, 4))
+    return colorsys.rgb_to_hls(r, g, b)
+
+
+def _hex(hue: float, lightness: float, saturation: float) -> str:
+    r, g, b = colorsys.hls_to_rgb(hue, lightness, saturation)
+    return "#" + "".join(f"{round(min(1.0, max(0.0, c)) * 255):02X}" for c in (r, g, b))
+
+
+def derive_containers(accent: str, dark: bool) -> ContainerPair:
+    """由强调色派生容器色对（用于胶囊、选中项、Toast 底）。
+
+    做法照 M3 的色调对：亮色主题用“很淡的强调色底 + 深色字”，暗色主题反过来。
+    饱和度按固定比例收一点，免得系统强调色选成高饱和色时容器刺眼。
+    纯函数：只做颜色换算，不读系统状态，所以能在任何平台直接测试。
+    """
+    hue, _lightness, saturation = _hls(accent)
+    if dark:
+        return ContainerPair(_hex(hue, 0.28, saturation * 0.55), _hex(hue, 0.92, saturation * 0.40))
+    return ContainerPair(_hex(hue, 0.90, saturation * 0.60), _hex(hue, 0.15, saturation))
+
 
 # --------------------------------------------------------------------------- 阴影
 

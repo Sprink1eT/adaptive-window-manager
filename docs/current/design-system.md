@@ -142,6 +142,19 @@ gallery_screens.py + scripts/ui_gallery.py   离线截图，肉眼检查一致�
 
 胶囊形（徽章、开关）用 `RADIUS_PILL`（999，即“足够大”，实际圆角 = 高度的一半）。
 
+**形状阶梯（`tokens.SHAPE`，v0.3 新增，M3 Expressive）**：新界面用这一套，圆角随控件尺寸变大。
+
+| 令牌 | 值 (px) | 用于 |
+| --- | --- | --- |
+| `xs` | 4 | 键帽、徽章 |
+| `sm` | 8 | 输入框、小按钮 |
+| `md` | 12 | 卡片 |
+| `lg` | 16 | Flyout、对话框 |
+| `xl` | 28 | 大面板、边缘菜单 |
+| `full` | 999 | 胶囊（隐藏条、Toast、按钮） |
+
+变形规则（圆角半径由 `motion.Spring` 驱动，不要直接跳变）：按下 → `sm`；悬停 → 当前值 + `SHAPE_HOVER_BUMP`（4）；选中 ↔ 胶囊互换。
+
 ### 4.5 尺寸（`tokens.SIZE`）
 
 | 令牌 | 值 (px) | 用于 |
@@ -205,6 +218,18 @@ gallery_screens.py + scripts/ui_gallery.py   离线截图，肉眼检查一致�
 | `smooth` | (439, 41.9, 1) | 响应 0.30 s，无过冲：矩形插值、幻影 |
 | `gentle` | (247, 31.4, 1) | 响应 0.40 s：整页级切换 |
 
+**M3 Expressive 弹簧（v0.3 新增）**：M3 的表给的是“刚度 / 阻尼比”，`tokens._spring()` 统一换算成上面的 `(刚度, 阻尼, 质量)`（质量固定 1，c = 2ζ√k），别处不要手算。
+
+| 令牌 | (刚度, 阻尼比) | 用于 |
+| --- | --- | --- |
+| `SPRING_SPATIAL["fast"]` | 1400 / 0.9 | 小控件位移、按钮形变 |
+| `SPRING_SPATIAL["default"]` | 700 / 0.9 | 边缘菜单飞出、卡片移动 |
+| `SPRING_SPATIAL["slow"]` | 300 / 0.9 | 整页、大面板、网格飞入 |
+| `SPRING_EFFECTS["fast"/"default"/"slow"]` | 3800 / 1600 / 800，阻尼比都是 1.0 | 透明度、颜色、高光扫过（不过冲） |
+| `SPRING_BOUNCY["soft"]` / `["strong"]` | 700 / 0.75、700 / 0.6 | 需要明显弹性的飞出、吸附 |
+
+规则：**位置 / 尺寸一律走空间弹簧，透明度 / 颜色走效果弹簧**；真实窗口只 `SetWindowPos` 一次，弹性只用在我们自己的浮层 / 幻影上。
+
 所有弹簧由全局唯一的 `motion.FrameClock`（16 ms）驱动，无订阅者时自动停表；连续 10 帧平均 > 25 ms、远程桌面会话或系统关动画时，`motion.rich_motion()` 返回 `False`，调用方只保留淡入淡出。动画永远不推迟真实结果。
 
 ### 4.8 叠放切换动效
@@ -236,6 +261,17 @@ gallery_screens.py + scripts/ui_gallery.py   离线截图，肉眼检查一致�
 
 组件里要用强调色，一律读 `theme.accent.*`，不要自己 `mix`。
 
+**容器色对（`tokens.derive_containers`，v0.3 新增）**：胶囊、选中项、Toast 底这类“强调色的淡底”用这一对，不属于 `AccentSet`（它是纯函数，组件直接调 `tokens.derive_containers(accent, dark)`）。
+
+| 字段 | 亮色主题 | 暗色主题 |
+| --- | --- | --- |
+| `container` | 亮度 0.90、饱和度 ×0.60 | 亮度 0.28、饱和度 ×0.55 |
+| `on_container` | 亮度 0.15、原饱和度 | 亮度 0.92、饱和度 ×0.40 |
+
+- `on_container` 对 `container` 的对比度在全部测试强调色下 ≥ 4.5（实测最低 5.8）。
+- **容器底和窗口底很接近**（亮色主题对比度只有 1.1–1.2），这是 M3 的“淡底”取向；直接放在 `window` 上时要配 1 px 描边（`Palette.card_stroke`）或阴影，否则看不出形状。
+- `AccentSet` 暂未暴露这两个字段（`theme.py` 归后端半），需要时在 PR 里提“接口变更请求”。
+
 ## 6. 图标规范（`wm.ui.icons`）
 
 - 全部是**内置 SVG**，没有图片文件，不依赖 Segoe Fluent Icons 字体（那只有 Win11 才有，Win10 是 Segoe MDL2 Assets，码点不完全一致）。
@@ -248,12 +284,23 @@ gallery_screens.py + scripts/ui_gallery.py   离线截图，肉眼检查一致�
 - `color` 必须是不透明的 `#RRGGBB`，或 `#AARRGGBB`（透明度会转成 `stroke-opacity`）。半透明主题色先用 `theme.flatten(color, theme.p.window)` 压平。
 - 当前全部图标（与 `icons._PATHS` 同步，测试会检查）：
 
-`check`、`chevron_down`、`chevron_right`、`chevron_up`、`clock`、`close`、`edit`、`error`、`file`、`folder`、`info`、`keyboard`、`layers`、`library`、`monitor`、`overview`、`pause`、`play`、`power`、`refresh`、`resize`、`ruler`、`search`、`settings`、`shrink`、`sparkle`、`timer`、`trash`、`undo`、`warning`
+`check`、`chevron_down`、`chevron_right`、`chevron_up`、`clock`、`close`、`edit`、`error`、`file`、`folder`、`grid_view`、`info`、`keyboard`、`layers`、`library`、`monitor`、`notifications`、`overview`、`pause`、`play`、`power`、`record`、`refresh`、`resize`、`restart_alt`、`ruler`、`search`、`settings`、`shield`、`shrink`、`sparkle`、`speed`、`timer`、`trash`、`undo`、`warning`
 
 **新增图标**：在 `icons._PATHS` 里加一行 `"名字": '<path d="..."/>'`（子元素字符串，24 网格，描边 1.5，需要的话可用 `M x y h.01` 画点），然后：
 
 1. 运行 `uv run python scripts/ui_gallery.py`，看 `icons-light.png` / `icons-dark.png` 里是否和其他图标视觉重量一致；
 2. 把名字补进本节的图标清单（`tests/test_ui_design.py::test_design_doc_mentions_every_icon` 会提醒）。
+
+**出处与协议**：形状取自 **Material Symbols Rounded**（Google，Apache-2.0，<https://fonts.google.com/icons>）。Material 官方 SVG 是填充路径，而本文件统一用 1.5 px 描边，所以做法是“照它的形状在 24 网格上重画”，不是直接复制路径。新增图标要在下表登记用途；`record` 是唯一用 `fill` 的例外（中心圆点要实心）。
+
+| 图标 | Material Symbols 名称 | 用途（任务） |
+| --- | --- | --- |
+| `restart_alt` | `restart_alt` | 重置全部快捷键（52b）、恢复默认（56） |
+| `record` | `radio_button_checked` | 快捷键录制状态（52b） |
+| `shield` | `shield` | 隐私小节（57） |
+| `grid_view` | `grid_view` | 排布预览网格、网格吸附（55b / 60） |
+| `speed` | `speed` | 动画速度档（60） |
+| `notifications` | `notifications` | 通知入口（58） |
 
 应用图标（托盘 / 标题栏 / 任务栏）由 `wm.ui.app_icon` 共用渲染。定稿是靛蓝底板上左下角对齐的三个窗口，配标题栏三圆点，几何和配色见[应用图标定稿](../design/app-icon/README.md)。
 
@@ -275,8 +322,37 @@ gallery_screens.py + scripts/ui_gallery.py   离线截图，肉眼检查一致�
 - **键盘**：按钮 / 开关 / 分段选择器 / 导航项都是 `TabFocus`（Tab 能聚焦，鼠标点击不出现焦点框，和 Win11 一致），焦点环宽 `SIZE["focus_stroke"]`，用 `accent.text` 画。开关支持空格 / 回车，分段选择器支持左右方向键。
 - **系统“动画效果”开关**：`motion.animations_enabled()` 读 `SPI_GETCLIENTAREAANIMATION`，关闭后 `motion.duration()` 返回 0，`ProgressRing` 不再转圈。
 - **高 DPI**：所有尺寸是逻辑像素；位图一律带 `devicePixelRatio`（`icons.pixmap(dpr=...)`、`icons.icon` 三档）。
-- **屏幕阅读器**：纯图标按钮必须有文字说明（`IconButton` 的 `tooltip` 同时设成 `accessibleName`）。
+- **屏幕阅读器**：纯图标按钮必须有文字说明（`IconButton` 的 `tooltip` 同时设成 `accessibleName`；`Button` 纯图标时传 `label=`）。
 - **范围声明：Windows 高对比度主题不在本期范围。** 高对比度模式下我们仍按亮 / 暗主题绘制，不会切换到系统高对比度配色。
+
+### 8.1 组件在无障碍树里的样子（任务 50b 实测）
+
+Qt 6 默认暴露 + 我们补的部分（`tests/test_ui_design.py` 会断言）：
+
+| 组件 | 角色 | 名称 | 状态 / 动作 | 我们补了什么 |
+| --- | --- | --- | --- | --- |
+| `Button` | 按钮 | 文字；纯图标时用 `label=` | 可按压 | `setObjectName("Button")`；`label` 参数 |
+| `IconButton` | 按钮 | `tooltip` | 可按压 | `setObjectName("IconButton")` |
+| `ToggleSwitch` | 复选框 | 所在 `SettingCard` 的标题 | `checked` 随开关变化 | 状态变化时发 `QAccessible` 状态事件 |
+| `SegmentedControl` | 分组，里面每项是单选按钮 | 分组名来自 `SettingCard` 标题；每项是选项文字 | 每项有 `checked`，可 `Invoke`（不需要焦点） | 见 8.2 |
+| `KeyCaps` | 容器（Qt 的 `Client`），里面是 3 个文本 | 组合键文本（`Ctrl+Alt+F`） | — | `setAccessibleName(combo)` |
+| `Badge` | 静态文本 | 徽章文字 | — | 无（Qt 默认够用） |
+| `NavButton` | 复选框 | 导航项文字 | `checked` | 状态变化时发事件 |
+
+`SettingCard.add_control()` 会把卡片标题借给“自己没起名字”的控件（开关、分段选择器），所以读屏器读的是“开机自动启动 开关”而不是一个没名字的开关；改标题时跟着改。
+
+### 8.2 新增自绘控件的无障碍清单
+
+自绘控件（用 `paintEvent` 画的）Qt 默认只当它是一个空容器，**必须**按下面走：
+
+1. **能挂真实子控件就挂**：需要“角色 + 状态 + 可 Invoke”的控件，用一个不画东西、不抢鼠标和焦点的真实子控件承载（分段选择器就是这么做的：每项一个 `QRadioButton`，`paintEvent` 留空、`WA_TransparentForMouseEvents`、`NoFocus`）。Qt 会白送正确的角色、状态和动作，比自己实现 `QAccessibleInterface` 稳。
+2. **角色不对就装工厂**：`QAccessible.installFactory(工厂函数)` 返回 `QAccessibleWidget(obj, 角色)`（分段选择器整组报“分组”）。工厂对别的控件返回 `None`，不影响它们。
+3. **名称走 `wm.ui.texts`**，不要在控件里散落字符串；`setObjectName()` 给稳定的英文 id（自动化脚本靠它定位），默认是类型名，实例需要定位时由调用方覆盖成 `capsule.fit` 这类。
+4. **状态变化发事件**：选中 / 禁用 / 数值变化时调用 `QAccessible.updateAccessibility(QAccessibleEvent(widget, QAccessible.Event.StateChanged))`，否则读屏器和 AI 看到的是旧状态。
+5. **只有鼠标能触发的功能不算做完**：浮层（`WindowDoesNotAcceptFocus`）里的功能必须同时有快捷键或托盘入口。
+6. **装饰性元素不暴露**：分隔线、背景卡片、动画幻影不要起名字、不要给角色。
+
+Windows 上的 UIA 树由后端半的 `scripts/ui_a11y_dump.py` / `tests/test_a11y.py` 验证（任务 50a）；本节只保证 Qt 层面的角色、名称和状态正确。
 
 ## 9. 组件目录（`wm.ui.widgets`）
 

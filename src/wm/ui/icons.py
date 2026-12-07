@@ -3,7 +3,8 @@
 为什么自带而不用系统图标字体：Segoe Fluent Icons 只有 Win11 才有（Win10 是 Segoe MDL2 Assets，
 字形码点不完全一致），自带矢量图标在任何机器上都一样，而且可以在 Linux 上截图验证。
 
-风格统一：1.5 px 描边、圆头圆角、不填充（少数“实心”图标单独标注），与 Fluent 的 Regular 线性图标一致。
+风格统一：1.5 px 描边、圆头圆角、不填充（唯一例外是 ``record`` 的中心圆点，单独标注为“实心”），
+与 Fluent 的 Regular 线性图标一致。
 新增图标只需往 ``_PATHS`` 里加一行（SVG 子元素字符串，``currentColor`` 会被替换成目标颜色）。
 """
 
@@ -52,6 +53,14 @@ _PATHS: dict[str, str] = {
     "edit": '<path d="M4.5 19.5 5 15 15.5 4.5a2 2 0 0 1 3 3L8 18z"/><path d="m13.5 6.5 3 3"/>',
     "monitor": '<rect x="3" y="4.5" width="18" height="12" rx="2"/><path d="M9 20h6M12 16.5V20"/>',
     "sparkle": '<path d="M12 3.5 13.8 10 20.5 12 13.8 14 12 20.5 10.2 14 3.5 12 10.2 10z"/>',
+    # v0.3 新增（任务 50b）：形状取自 Material Symbols Rounded（Apache-2.0），
+    # 按本文件统一的 24 网格 / 1.5 描边重画；用途见 docs/current/design-system.md 第 6 节。
+    "restart_alt": '<path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3"/><path d="M4.5 4.5v4h4"/>',
+    "record": '<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="2.8" fill="currentColor" stroke="none"/>',
+    "shield": '<path d="M12 3.5 19.5 6.5v5.3c0 4.3-3 7.5-7.5 8.7-4.5-1.2-7.5-4.4-7.5-8.7V6.5z"/>',
+    "grid_view": '<rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/>',
+    "speed": '<path d="M3.5 17.5a8.5 8.5 0 1 1 17 0"/><path d="M12 17.5 16 10.5"/>',
+    "notifications": '<path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/>',
 }
 
 
@@ -120,7 +129,11 @@ def icon_url(name: str, color: str, stroke: float = 1.5) -> str:
     rgb, alpha = _rgb(color)
     markup = svg_markup(name, rgb, stroke)
     if alpha < 1.0:
-        markup = markup.replace("<svg ", f'<svg stroke-opacity="{alpha:.3f}" ', 1)
+        # 描边和填充都要跟着变透明：只写 stroke-opacity 的话，实心图标（record 的中心圆点）
+        # 会比描边更实，和 pixmap() 的整体透明度不一致。
+        markup = markup.replace(
+            "<svg ", f'<svg stroke-opacity="{alpha:.3f}" fill-opacity="{alpha:.3f}" ', 1
+        )
     digest = hashlib.sha1(markup.encode("utf-8")).hexdigest()[:12]
     path = _cache_dir() / f"{name}-{digest}.svg"
     if not path.exists():

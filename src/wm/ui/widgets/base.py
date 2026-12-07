@@ -56,6 +56,9 @@ class Button(QPushButton, ThemeAware):
 
     只接受键盘 Tab 焦点（``TabFocus``）：鼠标点击后不出现焦点框，和 Windows 11 一致，
     同时对“不抢目标窗口焦点”的浮层按钮也没有副作用。
+
+    ``label`` 是给读屏器 / 自动化用的名称：有文字时不用填；**纯图标按钮必须填**，
+    否则无障碍树里这个按钮没有名字（Qt 不会自己从图标猜）。
     """
 
     def __init__(
@@ -65,10 +68,15 @@ class Button(QPushButton, ThemeAware):
         icon: str | None = None,
         on_click: Callable[[], object] | None = None,
         parent: QWidget | None = None,
+        *,
+        label: str = "",
     ) -> None:
         super().__init__(text, parent)
         self._icon_name = icon
+        self.setObjectName("Button")
         self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        if label:
+            self.setAccessibleName(label)
         if variant != "standard":
             self.setProperty("variant", variant)
         if on_click is not None:
@@ -112,6 +120,7 @@ class IconButton(QToolButton, ThemeAware):
     ) -> None:
         super().__init__(parent)
         self._icon_name = icon
+        self.setObjectName("IconButton")
         self.setProperty("variant", "subtle")
         self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.setToolTip(tooltip)
