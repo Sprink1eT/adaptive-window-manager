@@ -86,7 +86,7 @@
 
 ### 4.5 图标
 
-- **应用图标（矢量）**：已定稿为“层叠窗口”（三块错开的窗口、单色系前→后退向白/黑、透明底），几何与颜色见 [docs/design/app-icon](../design/app-icon/README.md)；一份主 SVG，导出 ICO（16/20/24/32/48/64/256）；托盘用 16/20/24 的**简化版**（线更粗、细节更少）；在 `ui/app_icon.py` 里用 `QSvgRenderer` 渲染，`scripts/` 里放导出脚本。深浅色托盘都要看得清。
+- **应用图标（矢量）**：已定稿为“尺寸阶梯 + 标题栏三圆点”（靛蓝圆角底板，大中小三个窗口左下对齐，圆点颜色对应三层），几何与颜色见 [docs/design/app-icon](../design/app-icon/README.md)；一份主 SVG，导出 ICO（16/20/24/32/48/64/256）；托盘用 16/20/24 的逐像素版（20 px 及以下去掉圆点）；在 `ui/app_icon.py` 里用 `QSvgRenderer` 渲染，`scripts/` 里放导出脚本。深浅色托盘都要看得清。
 - **应用内图标集**：继续 `icons.py` 的 SVG path 方案（`currentColor` 着色、含 `devicePixelRatio`）；新增图标统一取自 **Material Symbols（Rounded，Apache-2.0）**，保持 24 px 网格、2 px 线宽感；每个新图标在 PR 里写出处与协议；禁止混用多套图标风格。
 
 ### 4.6 材质
