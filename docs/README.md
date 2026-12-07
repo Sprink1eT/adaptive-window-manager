@@ -18,7 +18,6 @@
 | --- | --- |
 | [tasks/README.md](tasks/README.md) | v0.3 界面与交互阶段：任务 50–60 的索引、顺序、共用验收 |
 | [handoff/trae-kickoff.md](handoff/trae-kickoff.md) | 交给 Trae 的启动提示词与协作约定 |
-| [handoff/trae-competition.md](handoff/trae-competition.md) | TRAE 创造力大赛：参赛判断、风险与提交清单 |
 
 ## 归档（`archive/`，已完成阶段，仅供查阅）
 
