@@ -12,6 +12,11 @@
 | Apple [Adopting Liquid Glass](https://developer.apple.com/documentation/technologyoverviews/adopting-liquid-glass)、WWDC25 #219 | 玻璃的核心是实时折射/高光/随内容明暗自适应，依赖系统渲染器；形状大量用胶囊与同心圆角 |
 | Google [M3 Expressive](https://developer.android.com/design/ui/wear/guides/get-started/design-language) | 用**颜色（更深的色调调色板）、形状（圆角随状态变形的 shape morphing）、可变字体轴、动效**四件事表达情绪；动效基于**弹簧**，分“空间弹簧（位置/大小，可过冲）”与“效果弹簧（透明度/颜色，不过冲）”两类 |
 | Microsoft Learn [无障碍基础](https://learn.microsoft.com/en-us/windows/uwp/accessibility/basic-accessibility-information)、[UI Automation](https://learn.microsoft.com/en-us/windows/win32/WinAuto/entry-uiauto-win32) | 每个有意义/可交互的元素要有 Name（不要重复角色词）、正确的 Control Type、可键盘操作；容器不必起名；可用 Control/Content/Raw 视图过滤噪声节点；名称要本地化 |
+| Microsoft Learn [App icon design](https://learn.microsoft.com/windows/apps/design/iconography/app-icon-design) | 图标是 App 的隐喻，**一个元素、简单形状**，隐喻不超过两个；不放文字；以 **48×48 网格**设计；颜色可用**单色系**（一个色相派生明暗阶梯），渐变/叠加/色调“保持最少”，渐变只用一两级；**至少一半面积在浅色和深色主题上对比度 ≥ 3:1**，明/中/暗三档都要用；层越少越好；正视角、平面层 |
+| Microsoft Learn [App icon construction](https://learn.microsoft.com/windows/apps/design/iconography/app-icon-construction) | 至少提供 16/24/32/48/256（Windows 找不到精确尺寸时取更大的缩小，所以要有 256）；**透明底效果最好**，有底板也可以但要自己处理主题；可为任务栏/开始菜单提供浅色、深色两套 |
+| Microsoft Learn [通知区域（托盘）](https://learn.microsoft.com/windows/win32/uxguide/winenv-notification) | 托盘图标提供 16/20/24；**优先独特外轮廓而不是方块**；符号优于写实；避免大片纯红/黄/绿（留给状态）；状态用图标变体或右下角叠加，不禁用、不闪烁、不长时间动画（Win7 时代文档，原则仍适用） |
+| [Fluent 2 · Iconography](https://fluent2.microsoft.design/iconography) | Fluent 2 应用内图标体系（线性/填充两种风格、统一网格），本项目应用内图标改用 Material Symbols，只借它的“同一网格、同一线宽、不混风格”原则 |
+| Android Developers [MotionScheme](https://developer.android.com/reference/kotlin/androidx/compose/material3/MotionScheme) | M3E 动效的官方实现：standard / expressive 两套方案，每套分空间（defaultSpatialSpec 等，可过冲）与效果（defaultEffectsSpec 等，不过冲）的 fast/default/slow 弹簧；4.3 的令牌即按此划分 |
 
 > 注意：官方页面更新很快。M3E 的弹簧刚度/阻尼数值和 Windows 平台细节，Trae 落地前请以 [m3.material.io/styles/motion](https://m3.material.io/styles/motion/overview/specs) 与 Qt 文档为准，本文数值是起点不是真理。
 
@@ -81,7 +86,7 @@
 
 ### 4.5 图标
 
-- **应用图标（矢量）**：一份主 SVG（建议元素：圆角矩形窗口 + 一块被“吸附”的小窗/网格线，识别度高），导出 ICO（16/20/24/32/48/64/256）；托盘用 16/20/24 的**简化版**（线更粗、细节更少）；在 `ui/app_icon.py` 里用 `QSvgRenderer` 渲染，`scripts/` 里放导出脚本。深浅色托盘都要看得清。
+- **应用图标（矢量）**：已定稿为“层叠窗口”（三块错开的窗口、单色系前→后退向白/黑、透明底），几何与颜色见 [docs/design/app-icon](../design/app-icon/README.md)；一份主 SVG，导出 ICO（16/20/24/32/48/64/256）；托盘用 16/20/24 的**简化版**（线更粗、细节更少）；在 `ui/app_icon.py` 里用 `QSvgRenderer` 渲染，`scripts/` 里放导出脚本。深浅色托盘都要看得清。
 - **应用内图标集**：继续 `icons.py` 的 SVG path 方案（`currentColor` 着色、含 `devicePixelRatio`）；新增图标统一取自 **Material Symbols（Rounded，Apache-2.0）**，保持 24 px 网格、2 px 线宽感；每个新图标在 PR 里写出处与协议；禁止混用多套图标风格。
 
 ### 4.6 材质
