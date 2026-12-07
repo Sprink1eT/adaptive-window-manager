@@ -69,7 +69,7 @@
 
 **状态机与手势流转**：
 1. **展开**：鼠标进入贴边热区 `180 ms` → 调用 `FlyoutSurface` 展开动画（`MOTION["fast"]` 167 ms + `EASING["emphasized_decel"]`，展开方向与停靠边相反），卡片紧贴边缘内侧留 `SPACE["sm"]`（8 px）间距。
-2. **捕获当前目标窗口**：和小窗内部无焦点机制天然一致——因为小窗带 `WS_EX_NOACTIVATE`（`WindowDoesNotAcceptFocus`），用户鼠标移入或点击小窗按钮时，**前台焦点窗口从未切换**；小窗只在即将展开和点击按钮瞬间读取最近非工具前台窗口 `hwnd`（并主动排除自身 `hwnd` 与 `StackDock`），零轮询后台窗口列表！
+2. **捕获当前目标窗口**：和小窗内部无焦点机制天然一致——因为小窗带 `WS_EX_NOACTIVATE`（`WindowDoesNotAcceptFocus`），用户鼠标移入或点击小窗按钮时，**前台焦点窗口从未切换**；小窗在展开和前台切换时更新所显示的目标与 `hwnd`，过滤本进程窗口。点击时复核该句柄仍对应所显示的窗口；目标已变更时刷新卡片，由用户再次点击确认。
 3. **点击动作**：
    - 点「适配当前」→ 发出 `fit_requested(target_hwnd)`（若正在探测中则按钮变成「取消探测」`critical` 语气）；
    - 点「排布桌面」→ 发出 `arrange_requested()`；
@@ -92,7 +92,7 @@
 
 #### 风险与应对
 - **风险 1（误触与全屏游戏/视频遮挡）**：全屏看视频或打游戏时鼠标甩到屏幕右边缘可能误触弹出。
-  - **应对**：展开前做全屏窗口判定（沿用 `arrange._runner_request.is_fullscreen_window` 逻辑），全屏态自动彻底隐藏小窗；增加 `180 ms` 悬停延迟而非瞬间弹出。
+  - **应对**：在展开前、前台变化或前台窗口进入/退出全屏时重判（沿用 `arrange._runner_request.is_fullscreen_window` 逻辑）。全屏时隐藏小窗并撤掉鼠标命中区，离开全屏时恢复贴边态；恢复后仍保留 `180 ms` 悬停延迟。验收覆盖鼠标静止时 Alt+Tab 切进和切出全屏。
 - **风险 2（点击按钮抢焦点导致适配目标变成小窗自己）**：如果窗口标志漏设激活属性，点击时会让前台窗口变成小窗。
   - **应对**：严格复用 `toast_window_flags()`（`WindowDoesNotAcceptFocus` + `WA_ShowWithoutActivating` + `Qt.Tool`），并在捕获目标 `hwnd` 时过滤掉本进程全部窗口（`winapi` 按 PID 排除），单元测试对 flags 做显式断言。
 - **风险 3（与其他浮层视觉碰撞）**：和右下角 `ResultToast` 或底部 `StackDock` 重叠。
@@ -148,13 +148,13 @@
 
 **核心机制流转（四层配合）**：
 1. **自动暂挂本程序热键（解决“自己挡自己”）**：
-   - 在 `HotkeyManager` 新增轻量状态方法 `suspend_for_recording() -> dict[str, ...]` 与 `resume_after_recording()`：进入任意 `HotkeyCard` 录制态时，临时注销本程序所有已注册全局热键（记住原列表），退出录制（录完、点取消、按单 `Esc`、窗口失焦、关闭设置窗口）在 `finally` / `hideEvent` 里保证全部立即重新注册恢复，避免热键残留或失踪。
+   - 在 `HotkeyManager` 新增轻量状态方法 `suspend_for_recording() -> dict[str, ...]` 与 `resume_after_recording()`：进入任意 `HotkeyCard` 录制态时，只暂挂设置中的持久具名绑定，探测或微调期间暂停录制入口，保留这些流程动态注册的 Esc 和方向键。退出录制（录完、取消、Esc、失焦或关闭）立即尝试恢复本次暂挂的绑定，并通过现有注册状态反馈恢复失败。验收覆盖探测期间的 Esc 回滚及结束后无临时绑定残留。
 2. **自定义 `HotkeyRecorder`（取代原始 `QKeySequenceEdit`）+ 焦点限定临时捕获**：
    - 使用 Fluent 2 样式化的焦点激活框 + 实时 `KeyCaps` 渲染（按下 `Ctrl+Alt` 时立刻亮起两颗强调色边框键帽，显示清晰可读）。
    - 对于系统保留键（例如 `Win+L`）或外部程序 `RegisterHotKey` 占用的键，在设置窗口拥有焦点且某一行处于 `recording == True` 的极短窗口期内，可选通过 Win32 `WH_KEYBOARD_LL` 低级钩子（仅在本进程窗口激活且处于录制态时安装，记录完 / 失焦瞬间立刻 `UnhookWindowsHookEx`，**绝不常驻后台、绝不捕获其他应用输入**）识别用户实际按下的物理组合并放进录框，随后立刻走 `probe_available` 探测给出“为什么用不了”的明确解释，而非无声吞掉按键。
    - 同时保留每行右侧 `[手选▾]` 轻量弹出菜单（复用标准控件：`Ctrl / Alt / Shift / Win` 复选 + 主键下拉），彻底兜底 `Win+...` 系统硬拦截快捷键与残障/远程桌面键盘场景。
 3. **即时可用性探测与智能冲突解决**：
-   - 在 `HotkeyManager` 新增只读探测接口 `probe_combo(combo: str) -> Literal["ok", "invalid", "internal", "external"]`：利用临时原子 `id` 试调一次 `RegisterHotKey` 并在同函数内立刻 `UnregisterHotKey`（因为本软件热键在录制期已暂挂，所以任何 `RegisterHotKey` 失败 100% 真实代表**被 Windows 系统或其它正在运行的第三方软件占用**）。
+   - 在 `HotkeyManager` 新增只读探测接口 `probe_combo(combo: str) -> Literal["ok", "invalid", "internal", "external", "error"]`：先根据标准化的设置草稿区分本软件内部重复，再用临时 `id` 试调 `RegisterHotKey`，成功后立即注销。用 `GetLastError` 区分明确的占用和其他系统错误，接口另返回 `error`；成功只表示试探时可用，点击「应用」后以实际注册结果为准。
    - **内部重复** → 卡片下方显示内联操作按钮 `[ 与「xxx」互换 ]`（一键把对方调成旧组合，自己用新组合）；
    - **外部占用** → 诚实文案提示“已被系统或其他程序占用（Windows API 不允许直接读取占用进程名）”，同时自动对同主键变换修饰键候选（如 `+Shift`、换 `Ctrl+Win+...`）试探 2–3 个空闲组合，以胶囊操作按钮 `[ 使用推荐：... ]` 呈现在错误行旁，点一下即可完成避让。
 4. **精细还原默认值**：
@@ -163,7 +163,7 @@
 #### Fluent 2 视觉规范与代码落点
 - **新控件与规范**：在 `src/wm/ui/widgets/hotkey_recorder.py`（或拓展 `widgets/inputs.py`）封装 `HotkeyRecorder`，使用 `palette.control_active` 底色、`accent.text` `2 px` 录制焦点边框、内置 `KeyCaps` 与提示文案；冲突/推荐行使用 `caution` / `critical` 语义色或内联小号 `InfoBar`，全部颜色来自 `Theme`，**不写任何硬编码色**。
 - **涉及模块**：
-  - `src/wm/hotkey.py`：新增 `suspend_all` / `resume_all`、`probe_combo`（可在 Linux 下由注入的 mock `register_fn` / `unregister_fn` 完整测试）以及可选焦点限定录制钩子；
+  - `src/wm/hotkey.py`：新增 `suspend_for_recording` / `resume_after_recording`、`probe_combo`（可在 Linux 下由注入的 mock `register_fn` / `unregister_fn` 完整测试）以及可选焦点限定录制钩子；
   - `src/wm/status.py` / `src/wm/app_panel.py`：`PanelBackend` 增补可选协议（暂挂/恢复热键、探测热键可用性），保证现有测试里的 `FakeBackend` 平滑兼容；
   - `src/wm/ui/pages/general.py` 与 `src/wm/ui/settings_window.py`：接入实时探测、内部互换、推荐替代组合与“重置全部快捷键”。
 
@@ -210,7 +210,7 @@
 
 #### Fluent 2 视觉规范与代码落点
 - 沿用 `wm.ui.tray_menu.style_menu` 与 `set_action_icon`（已有 `resize`、`layers`、`undo`、`pause`、`library`、`settings`、`power`），顶部只读目标窗口项通过 `action.setEnabled(False)` 呈现次要标题感；快捷键右对齐使用 Qt 原生 `\t快捷键` 或自定义 widget action 前先评估原生阴影兼容性。
-- 代码落点：`src/wm/tray.py`（`ActivationReason.Trigger` 信号与动态更新菜单快捷键文案）、`src/wm/settings.py`（`tray_click_action` 字段）、`src/wm/ui/pages/general.py`。
+- 代码落点：`src/wm/tray.py`（收到首次 `ActivationReason.Trigger` 时记录前台目标，等系统双击间隔后才执行单击操作。若收到 `DoubleClick`，取消待执行的单击并打开设置。执行前复核目标，并动态更新菜单快捷键文案）、`src/wm/settings.py`（`tray_click_action` 字段）、`src/wm/ui/pages/general.py`。
 
 #### 实现难度
 - **低**（约 80–120 行，低改动高收益）。
@@ -319,7 +319,7 @@
 ### 7. 【操作逻辑】隐私应用列表（`local_only_apps`）可视化管理
 
 #### 解决什么痛点
-`Settings.local_only_apps`（[settings.py](../../src/wm/settings.py#L34-L98)）决定了哪些应用**强制永不截图、不上云、不触发图像探测/VLM 打标**。目前代码和文档都反复强调隐私，但在 `SettingsWindow` 中用户完全找不到可以添加“企业微信 / 钉钉 / 密码管理器 / 网银浏览器”的地方，只能去 `%LOCALAPPDATA%\AdaptiveWM\settings.json` 手写进程名。
+`Settings.local_only_apps`（[settings.py](../../src/wm/settings.py#L34-L98)）保存用户的隐私应用规则。当前单窗口自动探测和手动视频适配仍可能截图，必须先补齐这些路径的隐私检查。目前代码和文档都反复强调隐私，但在 `SettingsWindow` 中用户完全找不到可以添加“企业微信 / 钉钉 / 密码管理器 / 网银浏览器”的地方，只能去 `%LOCALAPPDATA%\AdaptiveWM\settings.json` 手写进程名。
 
 #### 交互草图
 
@@ -340,10 +340,11 @@
 
 #### Fluent 2 视觉规范与代码落点
 - 卡片使用 `Card` + 胶囊标签组（流式布局 + `Badge` 变体样式），下拉使用菜单/弹出框，颜色走 `theme.p.info_bg` / `theme.p.control_stroke`。
+- 上线前置：统一进程名匹配和截图前检查，覆盖单窗口首次适配/强制重探、手动与自动视频适配、叠放与排布。已保存尺寸可走几何恢复；依赖图像的操作在截图前给出提示。回归测试对内置项和用户新增项验证截图函数从未被调用。
 - 代码落点：`src/wm/ui/pages/rules.py`、`src/wm/ui/settings_window.py`（收集 `local_only_apps`）、`src/wm/app_panel.py`。
 
 #### 实现难度
-- **低**（约 140 行）。
+- **低**（设置界面约 140 行，截图路径的前置修复单独评估）。
 
 #### 风险与应对
 - **风险**：用户误把常用软件（例如 `Code.exe`）加进 `local_only_apps` 后疑惑为何不再做精细内容探测。
@@ -449,7 +450,7 @@
 - **风险 1（UWP / 现代应用用 `WM_GETICON` 取不到图标或取得黑色遮罩）**：比如记事本、设置、终端在 Win11 下是 UWP/WinUI3 包装进程（`ApplicationFrameHost.exe`），传统句柄可能为空。
   - **应对**：提取链按 `WM_GETICON(SMALL2/SMALL/BIG)` → `GCLP_HICONSM` → `SHGetFileInfoW(SHGFI_ICON)` 分级回退；全部拿不到时**无缝回退现有字母徽章**，绝不显示空白方块或黑框，也绝不卡顿主线程（异步后台提取完成后发信号局部重绘）。
 - **风险 2（`GDI HICON` 资源句柄泄漏）**：`CopyIcon` / `ExtractIcon` 返回的 `HICON` 忘记销毁会导致 GDI 对象上涨。
-  - **应对**：提取后立即转为独立 `QPixmap` 并用 `try ... finally: DestroyIcon(hicon)` 释放原生 GDI 句柄，配合固定容量 LRU 缓存控制内存。
+  - **应对**：`WM_GETICON` 和类图标返回借用句柄，原句柄保留给其所有者。需要保留时先复制。转换为独立图像后，在 `finally` 中只释放自己持有的副本或提取 API 交给调用方的句柄，配合固定容量 LRU 缓存控制内存。
 
 ---
 
