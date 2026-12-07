@@ -137,6 +137,15 @@ class Settings:
             self.local_only_apps = list(DEFAULT_LOCAL_ONLY_APPS)
         return self
 
+    def allows_window_capture(self, process_name: str) -> bool:
+        """进程名无法确认时也跳过截图，避免误捕获隐私应用。"""
+        name = process_name.strip().casefold()
+        return (
+            bool(name)
+            and name not in DEFAULT_LOCAL_ONLY_APPS
+            and all(name != app.strip().casefold() for app in self.local_only_apps)
+        )
+
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 

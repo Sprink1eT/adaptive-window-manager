@@ -1318,7 +1318,7 @@ def test_app_cache_miss_starts_probe_and_hit_keeps_phase1(
 ) -> None:
     e = _AppEnv(qapp, monkeypatch)
     try:
-        win = _make_win()
+        win = replace(_make_win(), process_name="notepad.exe", class_name="Notepad", title="test")
         monkeypatch.setattr(winapi, "get_foreground_window", lambda: win)
         assert e.controller.fit_foreground() is True
         assert e.runner.started == [win]
@@ -1344,7 +1344,7 @@ def test_app_cache_miss_starts_probe_and_hit_keeps_phase1(
 def test_app_reprobe_ignores_cache(qapp: QApplication, monkeypatch: pytest.MonkeyPatch) -> None:
     e = _AppEnv(qapp, monkeypatch)
     try:
-        win = _make_win()
+        win = replace(_make_win(), process_name="notepad.exe", class_name="Notepad", title="test")
         e.store.put(Profile(make_key(win), 1000, 700, Anchor.KEEP, ProfileSource.MANUAL, None, 1.0))
         monkeypatch.setattr(winapi, "get_foreground_window", lambda: win)
         assert e.controller.reprobe_foreground() is True
@@ -1368,7 +1368,7 @@ def test_app_fine_tune_save_makes_next_fit_use_manual(
     """验收：微调保存后，下次一键适配使用 MANUAL 尺寸。"""
     e = _AppEnv(qapp, monkeypatch)
     try:
-        win = _make_win()
+        win = replace(_make_win(), process_name="notepad.exe", class_name="Notepad", title="test")
         monkeypatch.setattr(winapi, "get_foreground_window", lambda: win)
         best = Rect(100, 80, 1280, 860)
         e.controller.fit_foreground()
@@ -1390,7 +1390,7 @@ def test_app_undo_hotkey_with_pending_result_and_after_keep(
 ) -> None:
     e = _AppEnv(qapp, monkeypatch)
     try:
-        win = _make_win()
+        win = replace(_make_win(), process_name="notepad.exe", class_name="Notepad", title="test")
         monkeypatch.setattr(winapi, "get_foreground_window", lambda: win)
         # 提示卡片还在时按 Ctrl+Alt+Z：等同“撤销”，不写缓存
         e.controller.fit_foreground()
@@ -1417,7 +1417,7 @@ def test_app_undo_hotkey_during_probe_cancels(
 ) -> None:
     e = _AppEnv(qapp, monkeypatch)
     try:
-        win = _make_win()
+        win = replace(_make_win(), process_name="notepad.exe", class_name="Notepad", title="test")
         monkeypatch.setattr(winapi, "get_foreground_window", lambda: win)
         e.controller.fit_foreground()
         assert e.controller.undo_last() is True
@@ -1434,7 +1434,7 @@ def test_app_undo_hotkey_reports_restore_failure(
 ) -> None:
     e = _AppEnv(qapp, monkeypatch)
     try:
-        win = _make_win()
+        win = replace(_make_win(), process_name="notepad.exe", class_name="Notepad", title="test")
         monkeypatch.setattr(winapi, "get_foreground_window", lambda: win)
         e.controller.fit_foreground()
         e.runner.finish(win, _ok_result(win, Rect(100, 80, 1280, 860)))
@@ -1453,7 +1453,7 @@ def test_app_pause_blocks_probe_from_tray(
 ) -> None:
     e = _AppEnv(qapp, monkeypatch)
     try:
-        win = _make_win()
+        win = replace(_make_win(), process_name="notepad.exe", class_name="Notepad", title="test")
         monkeypatch.setattr(winapi, "get_window_info", lambda _h: win)
         e.controller.on_pause_toggled(True)
         assert e.controller.fit_window_by_hwnd(win.hwnd) is False
@@ -1474,7 +1474,7 @@ def test_app_shutdown_cancels_probe_before_closing_store(
     qapp: QApplication, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     e = _AppEnv(qapp, monkeypatch)
-    win = _make_win()
+    win = replace(_make_win(), process_name="notepad.exe", class_name="Notepad", title="test")
     monkeypatch.setattr(winapi, "get_foreground_window", lambda: win)
     e.controller.fit_foreground()
     e.controller.shutdown()

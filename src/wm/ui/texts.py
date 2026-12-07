@@ -12,6 +12,7 @@ MSG_PROBE_NO_FEASIBLE = "没找到能装下内容的更小尺寸，窗口已还�
 MSG_PROBE_FAILED = "自动探测出错，窗口已还原，详情见日志"
 MSG_PROBE_MINIMIZED = "窗口已最小化，请先还原再探测"
 MSG_PROBE_PAUSED = "已暂停，恢复后才能自动探测"
+MSG_CAPTURE_PRIVATE = "此窗口受隐私保护，已跳过截图"
 MSG_PROBE_START_FAILED = "无法开始探测，请稍后重试"
 
 # 微调卡片上的按键说明：方向键像拖动窗口右下角一样改尺寸。
