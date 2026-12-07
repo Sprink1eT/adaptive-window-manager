@@ -17,7 +17,9 @@
 | 文件 | 内容 |
 | --- | --- |
 | [tasks/README.md](tasks/README.md) | v0.3 界面与交互阶段：任务 50–60 的索引、顺序、共用验收 |
-| [handoff/trae-kickoff.md](handoff/trae-kickoff.md) | 交给 Trae 的启动提示词与协作约定 |
+| [handoff/assignment.md](handoff/assignment.md) | 前后端分工（MiniMax / 哈基米）、接口约定、文件边界 |
+| [handoff/trae-minimax-kickoff.md](handoff/trae-minimax-kickoff.md) | Trae × MiniMax M4（前端）启动提示词 |
+| [handoff/agy-kickoff.md](handoff/agy-kickoff.md) | 哈基米（后端）启动提示词 |
 
 ## 归档（`archive/`，已完成阶段，仅供查阅）
 
