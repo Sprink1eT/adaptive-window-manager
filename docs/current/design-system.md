@@ -255,7 +255,12 @@ gallery_screens.py + scripts/ui_gallery.py   离线截图，肉眼检查一致�
 1. 运行 `uv run python scripts/ui_gallery.py`，看 `icons-light.png` / `icons-dark.png` 里是否和其他图标视觉重量一致；
 2. 把名字补进本节的图标清单（`tests/test_ui_design.py::test_design_doc_mentions_every_icon` 会提醒）。
 
-应用图标（托盘 / 标题栏 / 任务栏）不走这套，由 `wm.ui.app_icon.app_icon(paused=...)` 用 `QPainter` 矢量绘制：Windows 蓝渐变的圆角方块，内含“大窗口虚线轮廓 + 缩进去的实心小窗口”；暂停时整体变灰并画两条竖线；≤ 20 px 去掉细节保证 16 px 托盘图标清晰。品牌色固定，不跟系统强调色走。
+应用图标（托盘 / 标题栏 / 任务栏）不走这套，由 `wm.ui.app_icon` 负责：Windows 蓝渐变的圆角方块（品牌色固定，不跟系统强调色走），暂停时整体变灰并画两条竖线。
+
+- **现役版本**：`app_icon.app_icon(paused=...)` / `render_app_icon(size, paused=...)`，用 `QPainter` 现场绘制，图形是“虚线大窗口 + 缩进去的实心小窗口”；≤ 20 px 去掉虚线和标题栏细节。
+- **候选概念（任务 50b）**：`app_icon.CONCEPTS` 里的 `snap`（吸附）/ `grid`（网格）/ `frame`（取景框），都是 64×64 网格的 SVG，用 `QSvgRenderer` 渲染。入口：`svg_markup(concept, paused=, simplified=, align_px=)`、`render_concept(concept, size, ...)`、`concept_icon(concept)`。用户选定后把现役版本换成对应概念，并删掉旧的 `QPainter` 实现。
+- **简化版与像素对齐**：候选概念在 ≤ 24 px（托盘的 16 / 20 / 24 三档）用简化版——线更粗、去掉虚线和标题栏细节。简化版按“1 px = 64 / 目标像素 格”画（`align_px`），线条和边界都落在整数像素上，不会被抗锯齿抹成灰边；16 / 20 / 24 三档各有一套对齐参数，所以每个尺寸都要单独渲染，不能拿 16 px 的位图去缩放。
+- **导出**：`uv run python scripts/export_icons.py --concept snap` 写出主 SVG、托盘简化版 SVG（按 16 px 对齐）、16/20/24/32/48/64/256 的 PNG 和一个多尺寸 `app-icon.ico`（Qt 一次只能写一张图，所以脚本自己按 ICO 容器格式把各尺寸 PNG 拼起来；条目全是 PNG，Win10/11 支持）。`--sheet` 画三个候选在浅 / 深任务栏上的对照图，`--sheet --zoom 6` 把托盘尺寸最近邻放大 6 倍，方便逐像素检查。输出默认在 `gallery-out/` 下，不进仓库。
 
 ## 7. 材质与降级
 

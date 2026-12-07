@@ -6,16 +6,19 @@
 from __future__ import annotations
 
 import dataclasses
+import importlib.util
 import os
 import re
 from collections.abc import Iterator
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtGui import QImageReader  # noqa: E402
 from PySide6.QtWidgets import QApplication, QLabel, QWidget  # noqa: E402
 
 from wm.ui import app_icon, icons, motion, qss, tokens  # noqa: E402
@@ -243,6 +246,94 @@ def test_paused_app_icon_is_gray(qapp: QApplication) -> None:
             c = image.pixelColor(x, y)
             if c.alpha() > 0:
                 assert c.red() == c.green() == c.blue()
+
+
+# --------------------------------------------------------------------------- 应用图标候选概念
+
+
+def test_concept_svg_markup_is_self_contained() -> None:
+    """三套候选的 SVG 必须是自包含的：固定 64 网格、不引用外部资源、简化 / 暂停态各不相同。"""
+    for concept in app_icon.CONCEPTS:
+        for paused in (False, True):
+            for simplified in (False, True):
+                markup = app_icon.svg_markup(concept, paused=paused, simplified=simplified)
+                assert markup.startswith("<svg") and markup.endswith("</svg>")
+                assert 'viewBox="0 0 64 64"' in markup
+                assert "currentColor" not in markup and "href" not in markup
+        assert app_icon.svg_markup(concept, simplified=True) != app_icon.svg_markup(concept)
+        assert app_icon.svg_markup(concept, paused=True) != app_icon.svg_markup(concept)
+    with pytest.raises(KeyError):
+        app_icon.svg_markup("没有这个概念")
+
+
+@pytest.mark.parametrize("concept", app_icon.CONCEPTS)
+def test_every_concept_renders_at_all_sizes(concept: str, qapp: QApplication) -> None:
+    for size in (16, 20, 24, 32, 48, 64, 128, 256):
+        image = app_icon.render_concept(concept, size).toImage()
+        assert image.width() == size and image.height() == size
+        step = max(1, size // 8)  # 稀疏采样就够了：只关心“不是一张空白图”
+        assert any(
+            image.pixelColor(x, y).alpha() > 0
+            for x in range(0, size, step)
+            for y in range(0, size, step)
+        ), size
+    assert not app_icon.concept_icon(concept).isNull()
+
+
+def test_paused_concept_is_gray(qapp: QApplication) -> None:
+    for concept in app_icon.CONCEPTS:
+        image = app_icon.render_concept(concept, 48, paused=True).toImage()
+        for y in range(48):
+            for x in range(48):
+                c = image.pixelColor(x, y)
+                if c.alpha() > 0:
+                    assert c.red() == c.green() == c.blue(), concept
+
+
+def test_tray_sizes_use_simplified_variant(qapp: QApplication) -> None:
+    """≤ 24 px 自动用简化版并按该尺寸对齐，更大的尺寸用完整版。"""
+    for concept in app_icon.CONCEPTS:
+        for size in (16, 20, 24):
+            auto = app_icon.render_concept(concept, size).toImage()
+            assert auto == app_icon.render_concept(concept, size, simplified=True).toImage()
+            assert auto != app_icon.render_concept(concept, size, simplified=False).toImage()
+            # 简化版按目标尺寸对齐：同一套几何放大到别的尺寸就不是这个像素结果了
+            other = 16 if size != 16 else 24
+            assert app_icon.render_concept(concept, size, align_px=other).toImage() != auto, (
+                concept,
+                size,
+            )
+        assert (
+            app_icon.render_concept(concept, 48).toImage()
+            == app_icon.render_concept(concept, 48, simplified=False).toImage()
+        )
+
+
+def _export_script() -> ModuleType:
+    """按路径加载 ``scripts/export_icons.py``（脚本不是包，不能直接 import）。"""
+    path = Path(__file__).resolve().parent.parent / "scripts" / "export_icons.py"
+    spec = importlib.util.spec_from_file_location("export_icons", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_export_writes_svg_png_and_multi_size_ico(tmp_path: Path, qapp: QApplication) -> None:
+    script = _export_script()
+    written = script.export_concept("snap", tmp_path)
+    assert {path.name for path in written} >= {"app-icon.svg", "app-icon-tray.svg", "app-icon.ico"}
+    assert "stroke-dasharray" in (tmp_path / "app-icon.svg").read_text(encoding="utf-8")
+    assert "stroke-dasharray" not in (tmp_path / "app-icon-tray.svg").read_text(encoding="utf-8")
+    # 打包出来的 .ico 必须能被读回去，且每个尺寸都在
+    reader = QImageReader(str(tmp_path / "app-icon.ico"))
+    assert bytes(reader.format()).decode() == "ico"
+    assert reader.imageCount() == len(script.ICO_SIZES)
+    sizes = []
+    for index in range(reader.imageCount()):
+        reader.jumpToImage(index)
+        sizes.append(reader.size().width())
+    assert sizes == list(script.ICO_SIZES)
 
 
 @pytest.mark.usefixtures("enable_animations")
