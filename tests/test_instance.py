@@ -1,9 +1,10 @@
-"""wm.instance 的测试：进程内同时起 server 和 client，用 QTest 等待信号。"""
+"""wm.instance 的测试：模拟第二个进程通知主进程，并验证激活信号。"""
 
 from __future__ import annotations
 
 import os
-import threading
+import subprocess
+import sys
 import time
 import uuid
 from collections.abc import Iterator
@@ -33,27 +34,58 @@ def test_notify_without_server_returns_false(qapp: QCoreApplication) -> None:
     assert instance.notify_running_instance(100, name=f"awm-none-{uuid.uuid4().hex}") is False
 
 
-def test_notify_triggers_activated(qapp: QCoreApplication) -> None:
+def test_notify_triggers_activated() -> None:
+    # 整个集成测试在子进程内运行，不把连接事件留给 pytest 后续的界面测试。
+    result = subprocess.run(
+        [sys.executable, __file__],
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def _check_activation_between_processes() -> None:
+    app = QApplication([])
     name = f"awm-test-{uuid.uuid4().hex}"
     server = instance.InstanceServer(name=name)
-    assert server.listen() is True
+    # 子进程由 Python 直接执行，优化模式下也必须执行这些检查。
+    if not server.listen():
+        raise AssertionError(f"Instance server failed to listen on {name}")
     spy = QSignalSpy(server.activated)
     try:
-        # Windows 命名管道要求服务端事件循环在跑才能完成连接，所以客户端放到子线程，
-        # 主线程负责处理服务端事件（真实使用时它们本来就是两个进程）
-        result: list[bool] = []
-        worker = threading.Thread(
-            target=lambda: result.append(instance.notify_running_instance(2000, name=name))
+        # 第二次启动发生在独立进程中，不能复用测试进程里的 Qt 状态。
+        worker = subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                "import sys; from PySide6.QtCore import QCoreApplication; "
+                "from wm.instance import notify_running_instance; "
+                "app = QCoreApplication([]); "
+                "sys.exit(0 if notify_running_instance(2000, name=sys.argv[1]) else 1)",
+                name,
+            ],
         )
-        worker.start()
-        deadline = time.monotonic() + 5
-        while worker.is_alive() and time.monotonic() < deadline:
-            QCoreApplication.processEvents()
-            time.sleep(0.01)
-        worker.join(1)
-        spy.wait(500) if spy.count() == 0 else None
-        assert result == [True]
-        assert spy.count() == 1
+        try:
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                app.processEvents()
+                if worker.poll() is not None and spy.count() != 0:
+                    break
+                if worker.poll() not in (None, 0):
+                    break
+                time.sleep(0.01)
+            returncode = worker.poll()
+            if returncode != 0:
+                raise AssertionError(f"Activation client did not succeed (exit code: {returncode})")
+            signal_count = spy.count()
+            if signal_count != 1:
+                raise AssertionError(f"Expected one activation signal, got {signal_count}")
+        finally:
+            if worker.poll() is None:
+                worker.kill()
+            worker.wait(timeout=5)
     finally:
         server.close()
 
@@ -68,3 +100,7 @@ def test_listen_twice_cleans_stale(qapp: QCoreApplication) -> None:
         assert second.listen() is True
     finally:
         second.close()
+
+
+if __name__ == "__main__":
+    _check_activation_between_processes()
