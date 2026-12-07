@@ -36,7 +36,9 @@ def test_startup_imports_defer_heavy_modules() -> None:
         f"{stub_win}"
         "import wm.app; "
         f"loaded = [m for m in {heavy!r} if m in sys.modules]; "
-        "assert not loaded, f'冷启动提前导入了重模块: {loaded}'"
+        "assert not loaded, f'冷启动提前导入了重模块: {loaded}'; "
+        "import wm.envelope, wm.ui.stack_transition; "
+        "assert not {'numpy', 'cv2', 'windows_capture'} & sys.modules.keys()"
     )
     proc = subprocess.run(
         [sys.executable, "-c", code],

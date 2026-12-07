@@ -91,7 +91,7 @@ class StackTransition(QObject):
     ) -> bool:
         """接受切换请求；瞬切时直接返回置前操作的结果。"""
         self.finish_pending()
-        if not animated or not motion.animations_enabled():
+        if not animated or not self._captures.ready or not motion.animations_enabled():
             activated = on_done()
             if activated and on_settled is not None:
                 on_settled()

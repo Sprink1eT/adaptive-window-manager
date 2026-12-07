@@ -211,7 +211,7 @@ gallery_screens.py + scripts/ui_gallery.py   离线截图，肉眼检查一致�
 
 - 以截图的原窗口矩形为起点，按 `OFFSET["stack_lift"]` 上浮 6 个逻辑像素，围绕中心放大到 `SCALE_STACK_LIFT`（1.01）。
 - 上浮用 `faster`（83 ms）和 `standard`，滑向目标矩形用 `faster` 和 `decelerate`。
-  截图等待最多取 `fast`（167 ms），截图加动效按 `normal`（250 ms）分配时间，给最终切换留出余量。
+  截图等待最多取 `fast`（167 ms），截图加动效按 `normal`（250 ms）分配时间，给最终切换留出余量。首次使用时，截图后端在工作线程准备；准备尚未完成则立即置前，下次切换再使用过渡。
 - 悬停预览按 `MOTION["stack_preview_delay"]`（250 ms）确认悬停，缩略图按 `SIZE["stack_preview_w"]`
   和 `SIZE["stack_preview_h"]` 等比缩放。悬停确认后先显示应用名和占位图标，截图返回时替换图标。关闭系统动画时切换立即完成，预览仍保留悬停确认时间。
 

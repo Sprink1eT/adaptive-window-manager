@@ -114,3 +114,22 @@ def test_capture_failure_and_timeout_commit_once_without_showing_layer(transitio
     requests[1](late)
     assert calls == [42, 42]
     assert player._layer is None
+
+
+def test_switch_does_not_wait_for_pending_capture_warmup(transition) -> None:
+    player, requests = transition
+    warmup: Future[None] = Future()
+    player._captures._warmup = warmup
+    calls: list[int] = []
+
+    def activate() -> bool:
+        calls.append(42)
+        return True
+
+    assert player.play_transition(42, START, END, activate)
+    assert calls == [42]
+    assert not requests
+
+    warmup.set_result(None)
+    assert player.play_transition(42, START, END, activate)
+    assert len(requests) == 1

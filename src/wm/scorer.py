@@ -19,10 +19,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass, fields
 from typing import TYPE_CHECKING, Any, ClassVar, get_type_hints
 
-import cv2
-import numpy as np
-
 if TYPE_CHECKING:
+    import numpy as np
+
     from wm.types import Rect
     from wm.uia import UiaSignals
 
@@ -251,6 +250,9 @@ def _to_gray_u8(image: np.ndarray[Any, Any]) -> np.ndarray[Any, Any]:
     - 浮点图：若所有有效值都在 ``[0, 1]`` 内，视为归一化图像，先乘 255；否则直接裁剪到 0–255。
     - ``NaN`` / ``±inf`` 先当作 0（黑色），避免转换 uint8 时出现未定义值。
     """
+    import cv2
+    import numpy as np
+
     arr = np.asarray(image)
     if arr.size == 0 and arr.ndim in (2, 3):
         # 空图像：OpenCV 的 cvtColor 不接受空输入，直接给一张同尺寸的空灰度图
@@ -281,6 +283,9 @@ def _remove_long_lines(edges: np.ndarray[Any, Any], horizontal: bool) -> np.ndar
     做法是用 1×L（或 L×1）的长条结构元素做形态学开运算：只有连续长度 ≥ L 的线段
     才能“幸存”，把幸存部分从边缘图中减掉即可。文字笔画都很短，不会被误删。
     """
+    import cv2
+    import numpy as np
+
     height, width = edges.shape
     length = max(1, int(round((width if horizontal else height) * _LINE_MIN_FRACTION)))
     ksize = (length, 1) if horizontal else (1, length)  # OpenCV 的 ksize 是 (宽, 高)
@@ -307,6 +312,9 @@ def _occupancy(image: np.ndarray[Any, Any], dpi: int = 96) -> tuple[float, float
     Returns:
         ``(rows_frac, cols_frac)``：有内容的行、列占比，均在 ``[0, 1]``；纯色图或空图为 ``(0, 0)``。
     """
+    import cv2
+    import numpy as np
+
     gray = _to_gray_u8(image)
     height, width = gray.shape
     if height == 0 or width == 0:
@@ -380,6 +388,9 @@ def _prepare_pair_for_ssim(
     Returns:
         两张 float64 灰度图；重叠区域为空时返回 ``None``。
     """
+    import cv2
+    import numpy as np
+
     ga = _to_gray_u8(a)
     gb = _to_gray_u8(b)
     h = min(ga.shape[0], gb.shape[0])
@@ -418,6 +429,9 @@ def structural_similarity(
         ``[-1, 1]`` 区间的平均 SSIM：完全相同为 ``1.0``，越不相似越小。
         两图没有重叠区域（有一张是空图）时无从比较，返回 ``1.0``，即“没有突变的证据”。
     """
+    import cv2
+    import numpy as np
+
     if size < 1:
         raise ValueError(f"size 必须 ≥ 1，实际为 {size}")
     pair = _prepare_pair_for_ssim(a, b, size)
