@@ -608,6 +608,7 @@ def test_toast_auto_keep_after_timeout(qapp: QApplication) -> None:
     toast.deleteLater()
 
 
+@pytest.mark.usefixtures("enable_animations")
 def test_overlay_breathing_follows_visibility(
     qapp: QApplication, monkeypatch: pytest.MonkeyPatch
 ) -> None:
