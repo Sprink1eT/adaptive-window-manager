@@ -1,4 +1,4 @@
-"""任务 57 隐私专项测试：只读数据清单、文案常量、日志无窗口标题、启动清理联动。"""
+"""任务 57 隐私专项测试：只读数据清单、文案常量、日志无窗口标题与定期清理。"""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ if sys.platform != "win32" and not hasattr(ctypes, "WINFUNCTYPE"):
     ctypes.WINFUNCTYPE = ctypes.CFUNCTYPE  # type: ignore[attr-defined]
 
 import pytest  # noqa: E402
+from PySide6.QtTest import QSignalSpy  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from wm import winapi  # noqa: E402
@@ -189,7 +190,8 @@ def test_inspect_stored_data_counts_sizes_and_omits_titles(tmp_path: Path) -> No
 
 
 def test_inspect_stored_data_handles_special_uri_chars_in_path(tmp_path: Path) -> None:
-    special_dir = tmp_path / "dir#1%20?x"
+    # # 和 % 需要 URI 转义且在 Windows 中可用；Windows 文件名不能含 ?。
+    special_dir = tmp_path / "目录 #1%20"
     special_dir.mkdir()
     profiles_path = special_dir / "profiles.db"
     store = ProfileStore(str(profiles_path))
@@ -312,7 +314,7 @@ def test_log_window_id_and_app_logs_never_contain_window_title(
         controller.shutdown()
 
 
-def test_sync_observer_runs_debug_and_learning_retention_cleanup(
+def test_retention_cleanup_runs_at_startup_and_during_an_idle_session(
     qapp: QApplication,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -349,6 +351,9 @@ def test_sync_observer_runs_debug_and_learning_retention_cleanup(
         busy = False
         has_pending = False
 
+        def set_toast_timeout_ms(self, _timeout_ms: int) -> None:
+            return None
+
         def finalize_pending(self) -> None:
             return None
 
@@ -366,11 +371,38 @@ def test_sync_observer_runs_debug_and_learning_retention_cleanup(
         quit_callback=lambda: None,
         probe_flow=_FakeProbeFlow(),  # type: ignore[arg-type]
         arrange_runner=_FakeArrangeRunner(),  # type: ignore[arg-type]
-        settings=Settings(arrange_enabled=False, learning_retention_days=30),
+        settings=Settings(arrange_enabled=False, learning_retention_days=90),
     )
     try:
-        controller.sync_observer()
+        # 不打开观察功能、不修改设置；启动和常驻清理都必须生效。
+        timer = controller._privacy_cleanup_timer
+        assert timer.interval() > 0
+        assert not timer.isActive()
+        timer.setInterval(10)
+        ticks = QSignalSpy(timer.timeout)
+        controller.start_privacy_cleanup()
         assert not old_png.exists()
-        assert pruned_days == [30]
+        assert pruned_days == [90]
+        assert timer.isActive()
+        assert not timer.isSingleShot()
+
+        # 模拟启动后才过期的图片，同时确认新图片不会被误删。
+        late_png = debug_dir / "expired_after_startup.png"
+        late_png.write_bytes(b"old")
+        os.utime(late_png, (1.0, 1.0))
+        fresh_png = debug_dir / "fresh.png"
+        fresh_png.write_bytes(b"fresh")
+        assert ticks.wait(2000)
+        assert not late_png.exists()
+        assert fresh_png.exists()
+        assert pruned_days == [90, 90]
+        assert ticks.wait(2000)
+        assert pruned_days == [90, 90, 90]
+
+        changed = Settings(arrange_enabled=False, learning_retention_days=30)
+        assert controller.apply_settings(changed) == []
+        assert pruned_days == [90, 90, 90, 30]
+        assert timer.isActive()
     finally:
         controller.shutdown()
+    assert not timer.isActive()

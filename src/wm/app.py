@@ -69,6 +69,7 @@ logger = logging.getLogger("wm.app")
 APP_NAME: Final[str] = "自适应窗口管理器"
 _APP_DIR_NAME: Final[str] = "AdaptiveWM"
 _LOG_FILENAME: Final[str] = "awm.log"
+_PRIVACY_CLEANUP_INTERVAL_MS: Final[int] = 15 * 60 * 1000
 
 # Windows 命名互斥量常量
 SINGLE_INSTANCE_MUTEX_NAME: Final[str] = "Local\\AdaptiveWindowManager_SingleInstance"
@@ -463,6 +464,9 @@ class AppController:
         self._stack_dock_group: tuple[int, ...] = ()
         self._stack_dock_timer = QTimer()  # AppController 不是 QObject，不能传 parent
         self._stack_dock_timer.setInterval(600)
+        self._privacy_cleanup_timer = QTimer()
+        self._privacy_cleanup_timer.setInterval(_PRIVACY_CLEANUP_INTERVAL_MS)
+        self._privacy_cleanup_timer.timeout.connect(self._prune_expired_data)
         # 每个动作当前的 (组合键, 是否注册成功)，设置面板“运行状态”页显示用
         self._hotkey_state: dict[str, tuple[str, bool]] = {}
         self._probe: ProbeFlow = (
@@ -570,11 +574,10 @@ class AppController:
         """按“能力 B 与偏好学习总开关是否都开启”启停日常摆放观察（隐式学习）；失败只记日志。
 
         总开关同时写进学习器的 ``observe_enabled``：观察线程每轮都会查它，
-        即使观察器还没来得及停，也不会再有样本入库。启动与设置同步时顺带清理过期数据。
+        即使观察器还没来得及停，也不会再有样本入库。
         """
         want = self.settings.arrange_enabled and self.settings.observe_enabled
         self._set_learner_observe(self.settings.observe_enabled)
-        self._prune_expired_data()
         if want and self._observer is None:
             from wm.observe.service import start_observer
 
@@ -586,8 +589,14 @@ class AppController:
             self._observer = None
             self._arrange.set_apply_state_handler(None)
 
+    def start_privacy_cleanup(self) -> None:
+        """启动时补做过期清理；常驻期间独立于设置改动与观察开关定期检查。"""
+        if not self._shutdown_done and not self._privacy_cleanup_timer.isActive():
+            self._prune_expired_data()
+            self._privacy_cleanup_timer.start()
+
     def _prune_expired_data(self) -> None:
-        """按保留期清理过期学习样本，并清理超过 24 小时的调试截图（异常不阻断启动）。"""
+        """按当前保留期清理学习样本与超过 24 小时的调试截图；失败只记日志。"""
         try:
             from wm._capture_image import cleanup_debug_images
 
@@ -767,6 +776,9 @@ class AppController:
 
     def apply_settings(self, settings: Settings) -> list[str]:
         """设置面板点“应用”后生效：重绑快捷键、更新探测参数与能力 B 开关。返回注册失败的动作名。"""
+        retention_changed = (
+            self.settings.learning_retention_days != settings.learning_retention_days
+        )
         self.settings = settings
         self._probe.set_toast_timeout_ms(settings.toast_timeout_s * 1000)
         self._probe.show_progress_overlay = settings.show_progress_overlay
@@ -777,7 +789,11 @@ class AppController:
             settings.height_style,
             "开启" if settings.arrange_enabled else "关闭",
         )
-        return self._register_hotkeys(notify=False)
+        failed = self._register_hotkeys(notify=False)
+        # 恢复默认等调用方可能因热键失败回滚设置；不要提前按临时保留期删除数据。
+        if retention_changed and not failed and not self._shutdown_done:
+            self._prune_expired_data()
+        return failed
 
     def arrange_desktop(self) -> bool:
         """响应 ``Ctrl+Alt+L`` 与托盘“排布当前桌面”：触发多窗口自动排布（能力 B）。"""
@@ -1315,6 +1331,7 @@ class AppController:
         if self._shutdown_done:
             return
         self._shutdown_done = True
+        self._privacy_cleanup_timer.stop()  # 先于学习器关闭，避免回调再访问已关闭的库
         if self._stack_transition is not None:
             self._stack_transition.cancel()
         if self._stack_dock is not None:
@@ -1543,6 +1560,7 @@ def main() -> None:
         controller.wire_signals()
         tray.show()
         controller.register_default_hotkeys()
+        controller.start_privacy_cleanup()
         controller.sync_observer()
         controller.start_video_hint()
         _prewarm_uia()
