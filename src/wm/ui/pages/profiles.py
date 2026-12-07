@@ -351,7 +351,7 @@ class ProfilesPage(Page):
         else:
             # 原选中项没了：Qt 会把“当前行”挪到邻居并顺手选中，这里清掉，
             # 免得删除按钮悄悄指向另一个应用
-            table.setCurrentItem(None)
+            table.setCurrentCell(-1, -1)
             table.clearSelection()
         table.blockSignals(blocked)
 

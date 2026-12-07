@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Sequence
+from functools import partial
 
 from PySide6.QtCore import QEasingCurve, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import (
@@ -380,7 +381,7 @@ class ArrangePreviewOverlay(QWidget, ThemeAware):
             ok = grabber.register(
                 name,
                 combo,
-                lambda action=action: self._run_action(action),
+                partial(self._run_action, action),
                 allow_no_modifier=True,
                 repeat=repeat,
             )

@@ -12,7 +12,7 @@ from PySide6.QtGui import (
     QPaintEvent,
     QPen,
 )
-from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 from wm.types import (
     LayoutCandidate,
@@ -145,7 +145,7 @@ class _PreviewArt:
         )
         name_h = name_box.height()
         sub_h = TYPE["caption"].line
-        chip_h = name_h + sub_h + 2 * pad_y
+        chip_h: float = name_h + sub_h + 2 * pad_y
         if chip_h > inner.height():
             # 高度只够一行：应用名退化成单行省略号，角色小字不画
             sub_h = 0
@@ -331,7 +331,7 @@ class _HudPanel(FluentWindow):
         self._cost_grid.setHorizontalSpacing(SPACE["md"])
         self._cost_grid.setVerticalSpacing(SPACE["xxs"])
         grid.addLayout(self._cost_grid, 1, 0, 1, WHY_COLUMNS)
-        self._cost_labels: dict[str, tuple[QWidget, QWidget]] = {
+        self._cost_labels: dict[str, tuple[QLabel, QLabel]] = {
             key: (text_label(name, "caption"), text_label("", "mono"))
             for key, name in COST_LABELS.items()
         }
