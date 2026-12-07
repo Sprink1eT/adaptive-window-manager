@@ -118,6 +118,22 @@ def test_expanded_rect_respects_margin_and_avoid_bottom() -> None:
     avoided = expanded_rect(screen, dock, width=256, height=160, margin=8, avoid_bottom=140)
     assert avoided.y + avoided.height <= 500 - 140
 
+    # 当 avoid_bottom 压缩可用高度小于期望卡片高度时，卡片必须缩高且不侵入底部禁区
+    tight = expanded_rect(screen, dock, width=256, height=160, margin=8, avoid_bottom=350)
+    assert tight.y >= 8
+    assert tight.y + tight.height <= 500 - 350
+    assert tight.height == 142
+
+    extreme = expanded_rect(screen, dock, width=256, height=160, margin=8, avoid_bottom=495)
+    assert extreme.height == 1
+    assert extreme.y + extreme.height <= 500 - 495
+
+    shifted = expanded_rect(
+        Rect(2560, 100, 1920, 500), dock, width=256, height=160, margin=8, avoid_bottom=350
+    )
+    assert shifted.y >= 108
+    assert shifted.y + shifted.height <= 100 + 500 - 350
+
     left_card = expanded_rect(screen, DockState(edge="left", y_ratio=0.5), width=256, height=160)
     assert left_card.x == 8
 
@@ -324,6 +340,52 @@ def test_controller_suppression_fullscreen_and_own_process_filter(
     assert ctrl.phase is CapsulePhase.SUPPRESSED
     ctrl.set_suppressed(False)
     assert ctrl.phase is CapsulePhase.HIDDEN
+
+
+def test_controller_fullscreen_checker_with_optional_positional_arg(qapp: QApplication) -> None:
+    del qapp
+    screen = Rect(0, 0, 2560, 1440)
+    received: list[int] = []
+    full_win = _make_window(hwnd=601, rect=Rect(0, 0, 2560, 1440), resolution=(2560, 1440))
+    normal_win = _make_window(hwnd=602, rect=Rect(100, 100, 1200, 800), resolution=(2560, 1440))
+    active_win = normal_win
+
+    def check_optional(win: TargetInfo | WindowInfo | None = None) -> bool:
+        if win is not None:
+            received.append(win.hwnd)
+        return isinstance(win, WindowInfo) and is_target_fullscreen(win)
+
+    ctrl = CapsuleController(
+        screen=screen,
+        target_finder=lambda: active_win,
+        fullscreen_checker=check_optional,
+    )
+    ctrl.refresh_target()
+    assert received == [602]
+    assert ctrl.phase is CapsulePhase.HIDDEN
+
+    active_win = full_win
+    ctrl.refresh_target()
+    assert received == [602, 601]
+    assert ctrl.phase is CapsulePhase.SUPPRESSED
+
+    # lambda 带默认参数同样能收到目标窗口并触发 SUPPRESSED
+    lambda_ctrl = CapsuleController(
+        screen=screen,
+        target_finder=lambda: full_win,
+        fullscreen_checker=lambda win=None: win is not None and is_target_fullscreen(win),
+    )
+    lambda_ctrl.refresh_target()
+    assert lambda_ctrl.phase is CapsulePhase.SUPPRESSED
+
+    # 仅关键字参数回调不可接收位置参数，仍走无参调用而不抛出 TypeError
+    kw_ctrl = CapsuleController(
+        screen=screen,
+        target_finder=lambda: normal_win,
+        fullscreen_checker=lambda *, flag=True: flag,
+    )
+    kw_ctrl.refresh_target()
+    assert kw_ctrl.phase is CapsulePhase.SUPPRESSED
 
 
 def test_controller_actions_drag_and_target_recheck(qapp: QApplication) -> None:

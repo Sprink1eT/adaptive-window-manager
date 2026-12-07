@@ -181,13 +181,15 @@ def expanded_rect(
 ) -> Rect:
     """展开态菜单卡片矩形：停靠在对应侧边内侧，避开底部任务栏或 Toast。"""
     m = max(0, margin)
-    lim_w = max(1, screen.width - 2 * m) if screen.width > 2 * m else screen.width
-    lim_h = max(1, screen.height - 2 * m) if screen.height > 2 * m else screen.height
-    w, h = _clamp_int(width, 1, max(1, lim_w)), _clamp_int(height, 1, max(1, lim_h))
+    bottom_pad = max(m, max(0, avoid_bottom))
+    lim_w = max(1, screen.width - 2 * m) if screen.width > 2 * m else max(1, screen.width)
+    safe_bottom = max(screen.y + 1, screen.y + screen.height - bottom_pad)
+    min_y = min(screen.y + m, safe_bottom - 1)
+    lim_h = max(1, safe_bottom - min_y)
+    w, h = _clamp_int(width, 1, lim_w), _clamp_int(height, 1, lim_h)
     raw_x = screen.x + m if dock.edge == "left" else screen.x + screen.width - m - w
     x = _clamp_int(raw_x, screen.x, screen.x + max(0, screen.width - w))
-    min_y = screen.y + m
-    max_y = max(min_y, screen.y + screen.height - max(m, max(0, avoid_bottom)) - h)
+    max_y = max(min_y, safe_bottom - h)
     y = _clamp_int(_dock_center_y(screen, dock) - h // 2, min_y, max_y)
     return Rect(x=x, y=y, width=w, height=h)
 
@@ -291,12 +293,12 @@ def _accepts_argument(fn: Callable[..., Any]) -> bool:
         params = inspect.signature(fn).parameters.values()
     except (TypeError, ValueError):
         return False
-    pos_kinds = (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
-    return any(
-        (p.kind in pos_kinds and p.default is inspect.Parameter.empty)
-        or p.kind is inspect.Parameter.VAR_POSITIONAL
-        for p in params
+    pos_kinds = (
+        inspect.Parameter.POSITIONAL_ONLY,
+        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+        inspect.Parameter.VAR_POSITIONAL,
     )
+    return any(p.kind in pos_kinds for p in params)
 
 
 def _call_safely[T](fn: Callable[..., T] | None, label: str, *args: Any) -> T | None:
