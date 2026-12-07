@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import logging
 import os
@@ -1212,6 +1213,31 @@ _hang_log_file: Any = None  # 看门狗的日志文件句柄（进程生命周�
 _HANG_SECONDS = 8
 
 
+def _uninstall_hang_watchdog() -> None:
+    """取消并清理卡死看门狗定时器与日志文件句柄（幂等）。
+
+    为什么必须清理：``faulthandler.dump_traceback_later`` 在后台线程直接遍历解释器帧栈，
+    如果 ``main()`` 退出后（尤其在测试套件里）没有取消定时器并关闭文件，8 秒后到期会在
+    ``pytest`` 后续纯 Python 计算期间从无 GIL 的后台线程读取正在修改的栈帧，偶发触发崩溃。
+    """
+    global _hang_log_file  # noqa: PLW0603 - 进程级单例
+    with contextlib.suppress(Exception):
+        import faulthandler
+
+        faulthandler.cancel_dump_traceback_later()
+    timers = list(_hang_timer_holder)
+    _hang_timer_holder.clear()
+    for timer in timers:
+        # 退出阶段 Qt 对象可能已随 QApplication 析构，忽略 RuntimeError
+        with contextlib.suppress(RuntimeError):
+            timer.stop()
+    log_file = _hang_log_file
+    _hang_log_file = None
+    if log_file is not None:
+        with contextlib.suppress(Exception):
+            log_file.close()
+
+
 def _install_hang_watchdog(path: Path) -> None:
     """界面线程卡死 8 秒以上时，把所有线程的调用栈写进 ``awm-hang.log``（排查“卡死”用）。
 
@@ -1219,6 +1245,7 @@ def _install_hang_watchdog(path: Path) -> None:
     界面线程正常运转时永远不会爆，卡住了就会从后台线程把栈写出来。失败不影响程序运行。
     """
     global _hang_log_file  # noqa: PLW0603 - 进程级单例
+    _uninstall_hang_watchdog()
     try:
         import faulthandler
 
@@ -1227,6 +1254,8 @@ def _install_hang_watchdog(path: Path) -> None:
         timer.setInterval(1000)
 
         def rearm() -> None:
+            if _hang_log_file is None or getattr(_hang_log_file, "closed", False):
+                return
             faulthandler.cancel_dump_traceback_later()
             faulthandler.dump_traceback_later(_HANG_SECONDS, repeat=False, file=_hang_log_file)
 
@@ -1348,6 +1377,7 @@ def main() -> None:
         raise
     finally:
         # 兜底清理：无论正常退出还是启动中途异常，确保全部系统资源被释放
+        _uninstall_hang_watchdog()
         if instance_server is not None:
             instance_server.close()
         if controller is not None:

@@ -839,3 +839,50 @@ def test_main_full_startup_sequence_and_finally_cleanup(
         "store_close",
         "guard_release",
     ]
+    assert app_mod._hang_timer_holder == []
+    assert app_mod._hang_log_file is None
+
+
+def test_hang_watchdog_install_and_uninstall_cleans_up(
+    qapp: QApplication,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """验证卡死看门狗安装与卸载：退出后必须停止 QTimer、取消 faulthandler 并关闭日志文件。"""
+    del qapp
+    import faulthandler
+
+    dump_calls: list[tuple[float, bool, Any]] = []
+    cancel_calls: list[bool] = []
+    monkeypatch.setattr(
+        faulthandler,
+        "dump_traceback_later",
+        lambda sec, repeat=False, file=None: dump_calls.append((sec, repeat, file)),
+    )
+    monkeypatch.setattr(
+        faulthandler,
+        "cancel_dump_traceback_later",
+        lambda: cancel_calls.append(True),
+    )
+
+    app_mod._install_hang_watchdog(tmp_path / "hang.log")
+    try:
+        assert len(app_mod._hang_timer_holder) == 1
+        timer = app_mod._hang_timer_holder[0]
+        log_file = app_mod._hang_log_file
+        assert timer.isActive()
+        assert log_file is not None and not log_file.closed
+        assert len(dump_calls) == 1
+
+        cancels_before = len(cancel_calls)
+        app_mod._uninstall_hang_watchdog()
+        assert len(cancel_calls) == cancels_before + 1
+        assert app_mod._hang_timer_holder == []
+        assert not timer.isActive()
+        assert log_file.closed
+        assert app_mod._hang_log_file is None
+
+        # 重复卸载保持幂等
+        app_mod._uninstall_hang_watchdog()
+    finally:
+        app_mod._uninstall_hang_watchdog()
