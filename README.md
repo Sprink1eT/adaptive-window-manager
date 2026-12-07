@@ -18,6 +18,7 @@ uv run awm        # 带控制台，开发调试用
 
 - **从源码启动，无控制台：** 运行 `uv sync` 后，在资源管理器里双击 `.venv\Scripts\awm-gui.exe`。也可以运行 `powershell -ExecutionPolicy Bypass -File scripts\install_shortcuts.ps1`，创建桌面和开始菜单快捷方式。
 - **单文件 exe：** 在 Windows 上按[打包说明](docs/current/packaging.md)构建 `dist\AdaptiveWM.exe`。直接双击这个文件即可启动，不需要 Python 或终端。
+- **安装包：** 运行 `scripts\build_installer.ps1` 生成 `dist\AdaptiveWM-Setup-<版本>.exe`，免管理员安装到用户目录，卸载项出现在 设置 → 应用，详见打包说明。
 
 双击托盘图标或再次启动程序可打开设置面板。需要登录时自动启动，再到“选项”页开启。
 
