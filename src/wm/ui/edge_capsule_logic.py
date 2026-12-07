@@ -291,11 +291,9 @@ def _accepts_argument(fn: Callable[..., Any]) -> bool:
         params = inspect.signature(fn).parameters.values()
     except (TypeError, ValueError):
         return False
+    pos_kinds = (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
     return any(
-        (
-            p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
-            and p.default is inspect.Parameter.empty
-        )
+        (p.kind in pos_kinds and p.default is inspect.Parameter.empty)
         or p.kind is inspect.Parameter.VAR_POSITIONAL
         for p in params
     )
@@ -348,8 +346,7 @@ class CapsuleController(QObject):
         super().__init__(parent)
         self._screen, self._dock = screen, _normalize_dock(dock if dock else DockState())
         self._enabled, self._avoid_bottom = bool(enabled), max(0, int(avoid_bottom))
-        self._hover_delay_ms = max(0, hover_delay_ms)
-        self._leave_delay_ms = max(0, leave_delay_ms)
+        self._hover_delay_ms, self._leave_delay_ms = max(0, hover_delay_ms), max(0, leave_delay_ms)
         self._expand_on_hover = bool(expand_on_hover)
         self._hover_hit_padding = max(0, hover_hit_padding)
         self._leave_buffer_px = max(0, leave_buffer_px)
@@ -364,11 +361,10 @@ class CapsuleController(QObject):
         self._external_suppressed = self._fullscreen_suppressed = False
         self._hover_entered_at: float | None = None
         self._leave_started_at: float | None = None
-        self._hover_timer = QTimer(self)
+        self._hover_timer, self._leave_timer = QTimer(self), QTimer(self)
         self._hover_timer.setSingleShot(True)
-        self._hover_timer.timeout.connect(self.on_hover_timeout)
-        self._leave_timer = QTimer(self)
         self._leave_timer.setSingleShot(True)
+        self._hover_timer.timeout.connect(self.on_hover_timeout)
         self._leave_timer.timeout.connect(self.on_leave)
 
     @property
@@ -471,7 +467,9 @@ class CapsuleController(QObject):
                 return
             self._transition(CapsulePhase.HOVER)
             self._hover_entered_at = self._clock()
-            if self._expand_on_hover and self._hover_delay_ms > 0:
+            if self._expand_on_hover and self._hover_delay_ms <= 0:
+                self.on_hover_timeout()
+            elif self._expand_on_hover:
                 self._hover_timer.start(self._hover_delay_ms)
             return
         if (

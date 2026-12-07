@@ -3,12 +3,25 @@
 from __future__ import annotations
 
 import math
+import os
+from collections.abc import Iterator
 
 import pytest
-from PySide6.QtCore import QCoreApplication
 
-from wm.types import Anchor, MonitorInfo, Profile, ProfileKey, ProfileSource, Rect, WindowInfo
-from wm.ui.edge_capsule_logic import (
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
+from wm.types import (  # noqa: E402
+    Anchor,
+    MonitorInfo,
+    Profile,
+    ProfileKey,
+    ProfileSource,
+    Rect,
+    WindowInfo,
+)
+from wm.ui.edge_capsule_logic import (  # noqa: E402
     CapsuleController,
     CapsulePhase,
     DockState,
@@ -26,12 +39,11 @@ from wm.ui.edge_capsule_logic import (
 )
 
 
-@pytest.fixture()
-def qapp() -> QCoreApplication:
-    app = QCoreApplication.instance()
-    if app is None:
-        app = QCoreApplication([])
-    return app
+@pytest.fixture(scope="module")
+def qapp() -> Iterator[QApplication]:
+    existing = QApplication.instance()
+    app = existing if isinstance(existing, QApplication) else QApplication([])
+    yield app
 
 
 def _make_window(
@@ -164,7 +176,7 @@ def test_privacy_and_target_metadata_never_allow_capture() -> None:
     assert allows_target_capture(edge) is True
 
 
-def test_controller_hover_click_and_leave_state_machine(qapp: QCoreApplication) -> None:
+def test_controller_hover_click_and_leave_state_machine(qapp: QApplication) -> None:
     del qapp
     now = 0.0
     screen = Rect(0, 0, 1920, 1000)
@@ -219,7 +231,7 @@ def test_controller_hover_click_and_leave_state_machine(qapp: QCoreApplication) 
     ]
 
 
-def test_controller_hover_timeout_and_explicit_leave(qapp: QCoreApplication) -> None:
+def test_controller_hover_timeout_and_explicit_leave(qapp: QApplication) -> None:
     del qapp
     now = 0.0
     screen = Rect(0, 0, 1920, 1000)
@@ -251,9 +263,19 @@ def test_controller_hover_timeout_and_explicit_leave(qapp: QCoreApplication) -> 
     ctrl.on_hover_timeout()
     assert ctrl.phase is CapsulePhase.EXPANDED
 
+    # hover_delay_ms <= 0 且开启 expand_on_hover 时进入热区立即展开
+    instant = CapsuleController(
+        screen=screen,
+        dock=DockState(edge="left", y_ratio=0.5),
+        expand_on_hover=True,
+        hover_delay_ms=0,
+    )
+    instant.on_mouse(pt)
+    assert instant.phase is CapsulePhase.EXPANDED
+
 
 def test_controller_suppression_fullscreen_and_own_process_filter(
-    qapp: QCoreApplication,
+    qapp: QApplication,
 ) -> None:
     del qapp
     screen = Rect(0, 0, 1920, 1000)
@@ -304,7 +326,7 @@ def test_controller_suppression_fullscreen_and_own_process_filter(
     assert ctrl.phase is CapsulePhase.HIDDEN
 
 
-def test_controller_actions_drag_and_target_recheck(qapp: QCoreApplication) -> None:
+def test_controller_actions_drag_and_target_recheck(qapp: QApplication) -> None:
     del qapp
     screen = Rect(0, 0, 1920, 1000)
     current = TargetInfo(hwnd=10, app_name="Edge", title="One")
@@ -353,7 +375,7 @@ def test_controller_actions_drag_and_target_recheck(qapp: QCoreApplication) -> N
     assert len(docks) == 1
 
 
-def test_controller_disable_and_dynamic_hwnd_registration(qapp: QCoreApplication) -> None:
+def test_controller_disable_and_dynamic_hwnd_registration(qapp: QApplication) -> None:
     del qapp
     win = _make_window(hwnd=333, process_name="msedge.exe")
     ctrl = CapsuleController(screen=Rect(0, 0, 1920, 1000), target_finder=lambda: win)
