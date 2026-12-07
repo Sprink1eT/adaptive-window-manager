@@ -55,7 +55,7 @@ def test_status_and_source_and_steps() -> None:
 
 
 def test_combo_roundtrip_is_parseable() -> None:
-    for combo in ("Ctrl+Alt+F", "Ctrl+Alt+Shift+F", "Ctrl+Alt+Z"):
+    for combo in ("Ctrl+Alt+F", "Ctrl+Alt+Shift+F", "Ctrl+Alt+Z", "Ctrl+Alt+.", "Ctrl+Alt+,"):
         seq = pf.combo_to_sequence(combo)
         assert pf.sequence_to_combo(seq) == combo
         parse_hotkey(pf.sequence_to_combo(seq))

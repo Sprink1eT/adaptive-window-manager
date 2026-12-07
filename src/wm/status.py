@@ -7,10 +7,11 @@
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from wm._hotkey_probe import HotkeyProbe
 from wm.settings import Settings
 from wm.types import Profile
 
@@ -103,6 +104,39 @@ class PanelBackend(Protocol):
 
     def open_data_dir(self) -> None: ...
 
+    def probe_combo(
+        self,
+        combo: str,
+        *,
+        ignore: str | None = None,
+        draft_hotkeys: Mapping[str, str] | None = None,
+    ) -> HotkeyProbe:
+        """实时探测组合键可用性（格式、内部冲突、外部占用与系统错误）。"""
+        ...
+
+    def suggest_alternatives(
+        self,
+        combo: str,
+        limit: int = 3,
+        *,
+        ignore: str | None = None,
+        draft_hotkeys: Mapping[str, str] | None = None,
+    ) -> list[str]:
+        """返回至多 ``limit`` 个就近且 75% 键盘安全的可用替代组合。"""
+        ...
+
+    def suspend_for_recording(self) -> None:
+        """进入快捷键录制时暂挂持久热键，避免本程序截走按下的键。"""
+        ...
+
+    def resume_after_recording(self) -> list[str]:
+        """退出录制后恢复此前暂挂的持久热键，返回恢复失败的动作名列表。"""
+        ...
+
+    def reset_hotkeys(self, names: Collection[str] | None = None) -> list[str]:
+        """将指定或全部快捷键恢复默认并生效，返回注册失败的动作名列表。"""
+        ...
+
 
 class LearningBackend(Protocol):
     """“偏好学习”页用的可选接口；后端不实现时该页只读且按钮置灰。"""
@@ -122,3 +156,14 @@ class LearningBackend(Protocol):
 
 # 面板用的回调类型别名
 Callback = Callable[[], None]
+
+__all__ = [
+    "Callback",
+    "HotkeyProbe",
+    "HotkeyStatus",
+    "LearningBackend",
+    "PanelBackend",
+    "ProbeHistory",
+    "ProbeRecord",
+    "RuntimeStatus",
+]

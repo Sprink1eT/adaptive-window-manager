@@ -112,3 +112,67 @@ def test_history_and_open(env: _Env) -> None:
     env.backend.open_log()
     env.backend.open_data_dir()
     assert env.opened[0].name == "awm.log" and env.opened[1] == env.opened[0].parent
+
+
+def test_hotkey_backend_methods_delegate_and_reset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AppPanelBackend 应转发探测/推荐/暂挂恢复，并支持单条或全部重置快捷键。"""
+    from wm.hotkey import HotkeyProbe
+    from wm.settings import DEFAULT_HOTKEYS
+
+    monkeypatch.setattr(app_panel.autostart, "is_enabled", lambda: False)
+    calls: list[str] = []
+    applied: list[Settings] = []
+    initial = Settings()
+    initial.hotkeys["fit"] = "Ctrl+Alt+G"
+    initial.hotkeys["undo"] = "Ctrl+Alt+U"
+
+    backend = AppPanelBackend(
+        store=ProfileStore(":memory:"),
+        history=ProbeHistory(),
+        settings=initial,
+        db_path="x.db",
+        log_path=tmp_path / "awm.log",
+        settings_path=tmp_path / "settings.json",
+        hotkey_status=lambda: [],
+        is_paused=lambda: False,
+        is_probing=lambda: False,
+        set_paused=lambda _p: None,
+        apply_settings=lambda s: (applied.append(s), [])[1],
+        list_windows=lambda: [],
+        start_reprobe=lambda _w: False,
+        probe_combo_fn=lambda c, ignore, draft: (
+            calls.append(f"probe:{c}:{ignore}:{bool(draft)}"),
+            HotkeyProbe.EXTERNAL,
+        )[1],
+        suggest_alternatives_fn=lambda c, limit, ignore, draft: (
+            calls.append(f"suggest:{c}:{limit}:{ignore}"),
+            ["Ctrl+Alt+Shift+F"],
+        )[1],
+        suspend_for_recording=lambda: calls.append("suspend"),
+        resume_after_recording=lambda: (calls.append("resume"), ["undo"])[1],
+    )
+
+    assert backend.probe_combo(
+        "Ctrl+Alt+W", ignore="fit", draft_hotkeys={"save": "Ctrl+Alt+S"}
+    ) is (HotkeyProbe.EXTERNAL)
+    assert backend.suggest_alternatives("Ctrl+Alt+W", limit=2, ignore="fit") == ["Ctrl+Alt+Shift+F"]
+    backend.suspend_for_recording()
+    assert backend.resume_after_recording() == ["undo"]
+    assert calls == [
+        "probe:Ctrl+Alt+W:fit:True",
+        "suggest:Ctrl+Alt+W:2:fit",
+        "suspend",
+        "resume",
+    ]
+
+    # 单条重置只重置 fit，保留 undo
+    assert backend.reset_hotkeys(["fit"]) == []
+    assert applied[-1].hotkeys["fit"] == DEFAULT_HOTKEYS["fit"]
+    assert applied[-1].hotkeys["undo"] == "Ctrl+Alt+U"
+
+    # 全部重置还原全部快捷键并持久化
+    assert backend.reset_hotkeys() == []
+    assert applied[-1].hotkeys == DEFAULT_HOTKEYS
+    assert load_settings(tmp_path / "settings.json").hotkeys == DEFAULT_HOTKEYS

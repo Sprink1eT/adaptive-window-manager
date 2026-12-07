@@ -14,11 +14,16 @@ from wm import hotkey
 from wm.hotkey import (
     DEFAULT_HOTKEY_ARRANGE,
     DEFAULT_HOTKEY_CYCLE_STACK,
+    DEFAULT_HOTKEY_CYCLE_STACK_BACK,
     DEFAULT_HOTKEY_FIT,
+    DEFAULT_HOTKEY_OPEN_SETTINGS,
     DEFAULT_HOTKEY_REPROBE,
     DEFAULT_HOTKEY_SAVE,
+    DEFAULT_HOTKEY_TOGGLE_CAPSULE,
     DEFAULT_HOTKEY_UNDO,
+    DEFAULT_HOTKEY_VIDEO_FIT,
     DEFAULT_HOTKEYS,
+    ERROR_HOTKEY_ALREADY_REGISTERED,
     MOD_ALT,
     MOD_CONTROL,
     MOD_NOREPEAT,
@@ -26,6 +31,7 @@ from wm.hotkey import (
     MOD_WIN,
     WM_HOTKEY,
     HotkeyManager,
+    HotkeyProbe,
     parse_hotkey,
 )
 
@@ -40,22 +46,28 @@ def qapp() -> QApplication:
 
 
 def test_default_hotkeys_constants_and_parseable() -> None:
-    """默认快捷键常量应与计划书一致且全部可被 parse_hotkey 正确解析。"""
+    """默认快捷键常量应与 52a/51a 规格一致、无 F 区/`/导航区且全部可解析。"""
     assert DEFAULT_HOTKEY_FIT == "Ctrl+Alt+F"
     assert DEFAULT_HOTKEY_REPROBE == "Ctrl+Alt+Shift+F"
     assert DEFAULT_HOTKEY_SAVE == "Ctrl+Alt+S"
     assert DEFAULT_HOTKEY_UNDO == "Ctrl+Alt+Z"
-    assert DEFAULT_HOTKEY_CYCLE_STACK == "Ctrl+Alt+`"
+    assert DEFAULT_HOTKEY_CYCLE_STACK == "Ctrl+Alt+."
+    assert DEFAULT_HOTKEY_CYCLE_STACK_BACK == "Ctrl+Alt+,"
     assert DEFAULT_HOTKEY_ARRANGE == "Ctrl+Alt+L"
+    assert DEFAULT_HOTKEY_VIDEO_FIT == "Ctrl+Alt+V"
+    assert DEFAULT_HOTKEY_TOGGLE_CAPSULE == "Ctrl+Alt+E"
+    assert DEFAULT_HOTKEY_OPEN_SETTINGS == "Ctrl+Alt+O"
     assert DEFAULT_HOTKEYS == {
         "fit": "Ctrl+Alt+F",
         "reprobe": "Ctrl+Alt+Shift+F",
         "save": "Ctrl+Alt+S",
         "undo": "Ctrl+Alt+Z",
-        "cycle_stack": "Ctrl+Alt+`",
-        "cycle_stack_back": "Ctrl+Alt+Shift+`",
+        "cycle_stack": "Ctrl+Alt+.",
+        "cycle_stack_back": "Ctrl+Alt+,",
         "arrange": "Ctrl+Alt+L",
         "video_fit": "Ctrl+Alt+V",
+        "toggle_capsule": "Ctrl+Alt+E",
+        "open_settings": "Ctrl+Alt+O",
     }
 
     assert parse_hotkey(DEFAULT_HOTKEY_FIT) == (MOD_CONTROL | MOD_ALT, ord("F"))
@@ -65,8 +77,12 @@ def test_default_hotkeys_constants_and_parseable() -> None:
     )
     assert parse_hotkey(DEFAULT_HOTKEY_SAVE) == (MOD_CONTROL | MOD_ALT, ord("S"))
     assert parse_hotkey(DEFAULT_HOTKEY_UNDO) == (MOD_CONTROL | MOD_ALT, ord("Z"))
-    assert parse_hotkey(DEFAULT_HOTKEY_CYCLE_STACK) == (MOD_CONTROL | MOD_ALT, 0xC0)
+    assert parse_hotkey(DEFAULT_HOTKEY_CYCLE_STACK) == (MOD_CONTROL | MOD_ALT, 0xBE)
+    assert parse_hotkey(DEFAULT_HOTKEY_CYCLE_STACK_BACK) == (MOD_CONTROL | MOD_ALT, 0xBC)
     assert parse_hotkey(DEFAULT_HOTKEY_ARRANGE) == (MOD_CONTROL | MOD_ALT, ord("L"))
+    assert parse_hotkey(DEFAULT_HOTKEY_VIDEO_FIT) == (MOD_CONTROL | MOD_ALT, ord("V"))
+    assert parse_hotkey(DEFAULT_HOTKEY_TOGGLE_CAPSULE) == (MOD_CONTROL | MOD_ALT, ord("E"))
+    assert parse_hotkey(DEFAULT_HOTKEY_OPEN_SETTINGS) == (MOD_CONTROL | MOD_ALT, ord("O"))
 
 
 @pytest.mark.parametrize(
@@ -428,4 +444,264 @@ def test_hotkey_manager_repeat_flag_omits_norepeat(qapp: QApplication) -> None:
     # 同名同组合键但 repeat 改变：重新向系统注册
     assert mgr.register("fit", "Ctrl+Alt+F", lambda: None, repeat=True)
     assert registered[-1][1:] == (MOD_CONTROL | MOD_ALT, ord("F"))
+    mgr.unregister_all()
+
+
+# ---------------------------------------------------------------------------
+# 任务 52a：可用性探测、就近推荐、录制暂挂/恢复与重置
+# ---------------------------------------------------------------------------
+
+
+def test_probe_combo_covers_all_statuses(qapp: QApplication) -> None:
+    """probe_combo 应准确区分 INVALID / INTERNAL / EXTERNAL / ERROR / OK。"""
+    external_occupied: set[tuple[int, int]] = {
+        (MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, ord("W")),
+    }
+    active_ids: dict[int, tuple[int, int]] = {}
+    probe_calls: list[tuple[str, int]] = []
+    last_err = 0
+
+    def fake_register(_hwnd: int, hotkey_id: int, modifiers: int, vk: int) -> bool:
+        nonlocal last_err
+        key = (modifiers, vk)
+        if key in external_occupied or key in active_ids.values():
+            last_err = ERROR_HOTKEY_ALREADY_REGISTERED
+            probe_calls.append(("reg_fail", hotkey_id))
+            return False
+        if vk == ord("Q"):
+            last_err = 5  # 模拟非 1409 的系统错误（例如 ERROR_ACCESS_DENIED）
+            probe_calls.append(("reg_err", hotkey_id))
+            return False
+        active_ids[hotkey_id] = key
+        probe_calls.append(("reg_ok", hotkey_id))
+        return True
+
+    def fake_unregister(_hwnd: int, hotkey_id: int) -> bool:
+        probe_calls.append(("unreg", hotkey_id))
+        return active_ids.pop(hotkey_id, None) is not None
+
+    mgr = HotkeyManager(
+        qapp,
+        register_fn=fake_register,
+        unregister_fn=fake_unregister,
+        last_error_fn=lambda: last_err,
+    )
+    assert mgr.register("fit", "Ctrl+Alt+F", lambda: None)
+    assert mgr.register("save", "Ctrl+Alt+S", lambda: None)
+
+    # 1. 非法格式与无修饰键 / 仅 Shift 均判为 INVALID
+    for bad in ("", "   ", "F", "Esc", "Shift+F", "Ctrl+UnknownKey"):
+        assert mgr.probe_combo(bad) is HotkeyProbe.INVALID
+
+    # 2. 本程序内部重复 -> INTERNAL（支持 ignore 与 draft_hotkeys）
+    assert mgr.probe_combo("Ctrl+Alt+F") is HotkeyProbe.INTERNAL
+    # 忽略自己时，因为当前已在管理器占用，直接返回 OK 且不重复试探 RegisterHotKey
+    calls_before = len(probe_calls)
+    assert mgr.probe_combo("Ctrl+Alt+F", ignore="fit") is HotkeyProbe.OK
+    assert len(probe_calls) == calls_before
+
+    # 草稿里把 fit 改成了 Ctrl+Alt+G，则 Ctrl+Alt+G 冲突而 Ctrl+Alt+F 不再冲突
+    draft = {"fit": "Ctrl+Alt+G", "save": "Ctrl+Alt+S"}
+    assert mgr.probe_combo("Ctrl+Alt+G", ignore="save", draft_hotkeys=draft) is HotkeyProbe.INTERNAL
+    assert mgr.probe_combo("Ctrl+Alt+F", ignore="save", draft_hotkeys=draft) is HotkeyProbe.OK
+
+    # 3. 外部占用 (1409) -> EXTERNAL；其他错误码 -> ERROR
+    assert mgr.probe_combo("Ctrl+Alt+W", ignore="fit") is HotkeyProbe.EXTERNAL
+    assert mgr.probe_combo("Ctrl+Alt+Q", ignore="fit") is HotkeyProbe.ERROR
+
+    # 4. 未被占用的新组合：用临时 ID 试探并立刻注销，不残留进管理器
+    count_before = len(active_ids)
+    assert mgr.probe_combo("Ctrl+Alt+K", ignore="fit") is HotkeyProbe.OK
+    assert len(active_ids) == count_before
+    assert probe_calls[-2][0] == "reg_ok"
+    assert probe_calls[-1] == ("unreg", probe_calls[-2][1])
+
+    mgr.unregister_all()
+
+
+def test_suggest_alternatives_are_available_and_75_safe(qapp: QApplication) -> None:
+    """suggest_alternatives 应返回指定数量的可用组合，且不含 F 区/`/导航区/方向键。"""
+    # 占用原组合与第一顺位备选，验证能继续往下找
+    occupied: set[tuple[int, int]] = {
+        (MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, ord("L")),
+        (MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, ord("L")),
+    }
+    active_ids: dict[int, tuple[int, int]] = {}
+
+    def fake_register(_hwnd: int, hotkey_id: int, modifiers: int, vk: int) -> bool:
+        key = (modifiers, vk)
+        if key in occupied or key in active_ids.values():
+            return False
+        active_ids[hotkey_id] = key
+        return True
+
+    mgr = HotkeyManager(
+        qapp,
+        register_fn=fake_register,
+        unregister_fn=lambda _h, hid: active_ids.pop(hid, None) is not None,
+    )
+    assert mgr.register("fit", "Ctrl+Alt+F", lambda: None)
+
+    alts = mgr.suggest_alternatives("Ctrl+Alt+L", limit=3, ignore="arrange")
+    assert len(alts) == 3
+    assert len(set(alts)) == 3
+    forbidden_vks = set(range(0x70, 0x88)) | {
+        0xC0,
+        0x21,
+        0x22,
+        0x23,
+        0x24,
+        0x25,
+        0x26,
+        0x27,
+        0x28,
+        0x2D,
+        0x2E,
+    }
+    for alt in alts:
+        mods, vk = parse_hotkey(alt)
+        assert mods & (MOD_CONTROL | MOD_ALT | MOD_WIN)
+        assert vk not in forbidden_vks
+        assert mgr.probe_combo(alt, ignore="arrange") is HotkeyProbe.OK
+
+    # 当原组合包含 F 区或反引号时，推荐结果也必须满足 75% 安全
+    from_f_key = mgr.suggest_alternatives("Ctrl+Alt+F1", limit=2)
+    assert len(from_f_key) == 2
+    for alt in from_f_key:
+        _, vk = parse_hotkey(alt)
+        assert vk not in forbidden_vks
+
+    mgr.unregister_all()
+
+
+def test_suspend_for_recording_keeps_temp_keys_and_reports_resume_failures(
+    qapp: QApplication,
+) -> None:
+    """录制期仅暂挂持久具名热键，保留探测/微调单键热键；恢复失败时返回失败列表。"""
+    active_ids: dict[int, tuple[int, int]] = {}
+    stolen: set[tuple[int, int]] = set()
+    fired: list[str] = []
+
+    def fake_register(_hwnd: int, hotkey_id: int, modifiers: int, vk: int) -> bool:
+        key = (modifiers, vk)
+        if key in stolen or key in active_ids.values():
+            return False
+        active_ids[hotkey_id] = key
+        return True
+
+    mgr = HotkeyManager(
+        qapp,
+        register_fn=fake_register,
+        unregister_fn=lambda _h, hid: active_ids.pop(hid, None) is not None,
+    )
+    assert mgr.register("fit", "Ctrl+Alt+F", lambda: fired.append("fit"))
+    assert mgr.register("save", "Ctrl+Alt+S", lambda: fired.append("save"))
+    # 探测期临时单键热键 Esc
+    assert mgr.register("probe_cancel", "Esc", lambda: fired.append("esc"), allow_no_modifier=True)
+    assert len(active_ids) == 3
+
+    mgr.suspend_for_recording()
+    # 重复暂挂幂等
+    mgr.suspend_for_recording()
+    # 持久热键已释放，Esc 仍保留
+    assert "fit" not in mgr._by_name
+    assert "save" not in mgr._by_name
+    assert "probe_cancel" in mgr._by_name
+    esc_id = mgr._by_name["probe_cancel"].hotkey_id
+    assert mgr._handle_hotkey_id(esc_id) is True
+    assert fired == ["esc"]
+
+    # 暂挂期间 Ctrl+Alt+F 可以被 probe_combo 试探出来（自己不再挡自己）
+    assert mgr.probe_combo("Ctrl+Alt+F", ignore="fit") is HotkeyProbe.OK
+    # 不忽略 fit 时仍然知道内部冲突
+    assert mgr.probe_combo("Ctrl+Alt+F") is HotkeyProbe.INTERNAL
+
+    # 模拟暂挂期间外部程序抢走了 Ctrl+Alt+S
+    stolen.add((MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, ord("S")))
+    failed = mgr.resume_after_recording()
+    assert failed == ["save"]
+    assert "fit" in mgr._by_name
+    assert "save" not in mgr._by_name
+    assert "probe_cancel" in mgr._by_name
+
+    # 恢复后的 fit 回调仍正常可用
+    fit_id = mgr._by_name["fit"].hotkey_id
+    assert mgr._handle_hotkey_id(fit_id) is True
+    assert fired == ["esc", "fit"]
+    assert mgr.resume_after_recording() == []
+
+    mgr.unregister_all()
+
+
+def test_reset_hotkeys_on_manager(qapp: QApplication) -> None:
+    """reset_hotkeys 应能恢复单个或全部已注册持久热键到 DEFAULT_HOTKEYS。"""
+    active_ids: dict[int, tuple[int, int]] = {}
+    occupied: set[tuple[int, int]] = set()
+
+    def fake_register(_hwnd: int, hotkey_id: int, modifiers: int, vk: int) -> bool:
+        key = (modifiers, vk)
+        if key in occupied or key in active_ids.values():
+            return False
+        active_ids[hotkey_id] = key
+        return True
+
+    mgr = HotkeyManager(
+        qapp,
+        register_fn=fake_register,
+        unregister_fn=lambda _h, hid: active_ids.pop(hid, None) is not None,
+    )
+    assert mgr.register("fit", "Ctrl+Alt+G", lambda: None)
+    assert mgr.register("cycle_stack", "Ctrl+Alt+J", lambda: None)
+
+    assert mgr.reset_hotkeys(["fit"]) == []
+    assert mgr._by_name["fit"].combo == DEFAULT_HOTKEY_FIT
+    assert mgr._by_name["cycle_stack"].combo == "Ctrl+Alt+J"
+
+    # 若默认键恰好被外部占用，reset_hotkeys 返回失败动作名
+    occupied.add((MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 0xBE))  # Ctrl+Alt+.
+    assert mgr.reset_hotkeys() == ["cycle_stack"]
+    mgr.unregister_all()
+
+
+def test_reset_hotkeys_handles_swapped_defaults(qapp: QApplication) -> None:
+    """两动作互换默认组合键后调用 reset_hotkeys() 应先统一释放再重绑并全部成功恢复。"""
+    active_ids: dict[int, tuple[int, int]] = {}
+    fired: list[str] = []
+
+    def fake_register(_hwnd: int, hotkey_id: int, modifiers: int, vk: int) -> bool:
+        key = (modifiers, vk)
+        if key in active_ids.values():
+            return False
+        active_ids[hotkey_id] = key
+        return True
+
+    mgr = HotkeyManager(
+        qapp,
+        register_fn=fake_register,
+        unregister_fn=lambda _h, hid: active_ids.pop(hid, None) is not None,
+    )
+    # 互换 fit <-> save，以及部分重置 cycle_stack <-> cycle_stack_back
+    assert mgr.register("fit", DEFAULT_HOTKEY_SAVE, lambda: fired.append("fit"))
+    assert mgr.register("save", DEFAULT_HOTKEY_FIT, lambda: fired.append("save"))
+    assert mgr.register(
+        "cycle_stack", DEFAULT_HOTKEY_CYCLE_STACK_BACK, lambda: fired.append("next")
+    )
+    assert mgr.register(
+        "cycle_stack_back", DEFAULT_HOTKEY_CYCLE_STACK, lambda: fired.append("prev")
+    )
+
+    assert mgr.reset_hotkeys(["fit", "save"]) == []
+    assert mgr._by_name["fit"].combo == DEFAULT_HOTKEY_FIT
+    assert mgr._by_name["save"].combo == DEFAULT_HOTKEY_SAVE
+    assert mgr._by_name["cycle_stack"].combo == DEFAULT_HOTKEY_CYCLE_STACK_BACK
+    assert mgr._by_name["cycle_stack_back"].combo == DEFAULT_HOTKEY_CYCLE_STACK
+
+    assert mgr.reset_hotkeys() == []
+    assert mgr._by_name["cycle_stack"].combo == DEFAULT_HOTKEY_CYCLE_STACK
+    assert mgr._by_name["cycle_stack_back"].combo == DEFAULT_HOTKEY_CYCLE_STACK_BACK
+
+    # 验证恢复后的回调仍正确对应原动作
+    assert mgr._handle_hotkey_id(mgr._by_name["fit"].hotkey_id) is True
+    assert mgr._handle_hotkey_id(mgr._by_name["save"].hotkey_id) is True
+    assert fired == ["fit", "save"]
     mgr.unregister_all()

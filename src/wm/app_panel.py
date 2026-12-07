@@ -10,12 +10,19 @@ import logging
 import os
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection, Mapping
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 from wm import autostart
-from wm.settings import Settings, save_settings
+from wm._hotkey_probe import (
+    HotkeyProbe,
+    candidate_combos,
+    find_internal_conflict,
+    parse_persistent_hotkey,
+)
+from wm.settings import DEFAULT_HOTKEYS, Settings, save_settings
 from wm.status import HotkeyStatus, ProbeHistory, ProbeRecord, RuntimeStatus
 from wm.store import ProfileStore, make_key
 from wm.types import Profile, WindowInfo
@@ -54,6 +61,14 @@ class AppPanelBackend:
         list_windows: Callable[[], list[WindowInfo]],
         start_reprobe: Callable[[WindowInfo], bool],
         get_learner: Callable[[], Any] | None = None,
+        probe_combo_fn: Callable[[str, str | None, Mapping[str, str] | None], HotkeyProbe]
+        | None = None,
+        suggest_alternatives_fn: Callable[
+            [str, int, str | None, Mapping[str, str] | None], list[str]
+        ]
+        | None = None,
+        suspend_for_recording: Callable[[], None] | None = None,
+        resume_after_recording: Callable[[], list[str]] | None = None,
         opener: Callable[[Path], None] = open_path,
         clock: Callable[[], float] = time.time,
     ) -> None:
@@ -71,6 +86,10 @@ class AppPanelBackend:
         self._list_windows = list_windows
         self._start_reprobe = start_reprobe
         self._get_learner = get_learner
+        self._probe_combo_fn = probe_combo_fn
+        self._suggest_alternatives_fn = suggest_alternatives_fn
+        self._suspend_for_recording_fn = suspend_for_recording
+        self._resume_after_recording_fn = resume_after_recording
         self._opener = opener
         self._started_at = clock()
         self._clock = clock
@@ -127,6 +146,82 @@ class AppPanelBackend:
 
     def open_data_dir(self) -> None:
         self._opener(self._log_path.parent)
+
+    # --- 快捷键探测 / 暂挂 / 重置（52a） ---
+
+    def probe_combo(
+        self,
+        combo: str,
+        *,
+        ignore: str | None = None,
+        draft_hotkeys: Mapping[str, str] | None = None,
+    ) -> HotkeyProbe:
+        """探测组合键是否可用；未注入热键管理器时退化为仅校验格式与内部冲突。"""
+        if self._probe_combo_fn is not None:
+            return self._probe_combo_fn(combo, ignore, draft_hotkeys)
+        parsed = parse_persistent_hotkey(combo)
+        if parsed is None:
+            return HotkeyProbe.INVALID
+        draft = draft_hotkeys if draft_hotkeys is not None else self._settings.hotkeys
+        if find_internal_conflict(
+            parsed[0],
+            parsed[1],
+            ignore=ignore,
+            active_entries={},
+            suspended_entries={},
+            draft_hotkeys=draft,
+        ):
+            return HotkeyProbe.INTERNAL
+        return HotkeyProbe.OK
+
+    def suggest_alternatives(
+        self,
+        combo: str,
+        limit: int = 3,
+        *,
+        ignore: str | None = None,
+        draft_hotkeys: Mapping[str, str] | None = None,
+    ) -> list[str]:
+        """给出至多 ``limit`` 个就近、75% 键盘安全的可用替代组合。"""
+        if self._suggest_alternatives_fn is not None:
+            return self._suggest_alternatives_fn(combo, limit, ignore, draft_hotkeys)
+        if limit <= 0:
+            return []
+        suggestions: list[str] = []
+        for candidate in candidate_combos(combo):
+            if (
+                self.probe_combo(candidate, ignore=ignore, draft_hotkeys=draft_hotkeys)
+                is HotkeyProbe.OK
+            ):
+                suggestions.append(candidate)
+                if len(suggestions) >= limit:
+                    break
+        return suggestions
+
+    def suspend_for_recording(self) -> None:
+        """录制开始时暂挂持久热键。"""
+        if self._suspend_for_recording_fn is not None:
+            self._suspend_for_recording_fn()
+
+    def resume_after_recording(self) -> list[str]:
+        """录制结束后恢复持久热键，返回失败动作名列表。"""
+        if self._resume_after_recording_fn is not None:
+            return self._resume_after_recording_fn()
+        return []
+
+    def reset_hotkeys(self, names: Collection[str] | None = None) -> list[str]:
+        """把指定或全部快捷键恢复到默认值，保存设置并重新注册。"""
+        targets = (
+            list(DEFAULT_HOTKEYS)
+            if names is None
+            else [name for name in names if name in DEFAULT_HOTKEYS]
+        )
+        if names is not None and not targets:
+            return []
+        updated = dict(self._settings.hotkeys)
+        for name in targets:
+            updated[name] = DEFAULT_HOTKEYS[name]
+        return self.apply_settings(replace(self._settings, hotkeys=updated))
 
     # --- 偏好学习（LearningBackend） ---
 

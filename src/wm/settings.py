@@ -12,9 +12,12 @@ from __future__ import annotations
 import json
 import logging
 import os
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any, Final
+
+from wm._hotkey_probe import parse_hotkey
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +35,7 @@ RATIO_MAX: Final[float] = 2.5
 
 ARRANGE_SLACK_STRATEGIES: Final[tuple[str, ...]] = ("compact", "fill")
 DEFAULT_LOCAL_ONLY_APPS: Final[tuple[str, ...]] = ("wechat.exe", "weixin.exe")
+KEYBOARD_PRESETS: Final[tuple[str, ...]] = ("standard", "compact_75")
 
 # 与 wm.hotkey.DEFAULT_HOTKEYS 保持一致（这里不导入 hotkey，避免 settings 依赖 Qt）
 DEFAULT_HOTKEYS: Final[dict[str, str]] = {
@@ -39,10 +43,12 @@ DEFAULT_HOTKEYS: Final[dict[str, str]] = {
     "reprobe": "Ctrl+Alt+Shift+F",
     "save": "Ctrl+Alt+S",
     "undo": "Ctrl+Alt+Z",
-    "cycle_stack": "Ctrl+Alt+`",
-    "cycle_stack_back": "Ctrl+Alt+Shift+`",
+    "cycle_stack": "Ctrl+Alt+.",
+    "cycle_stack_back": "Ctrl+Alt+,",
     "arrange": "Ctrl+Alt+L",
     "video_fit": "Ctrl+Alt+V",
+    "toggle_capsule": "Ctrl+Alt+E",
+    "open_settings": "Ctrl+Alt+O",
 }
 HOTKEY_LABELS: Final[dict[str, str]] = {
     "fit": "一键适配当前窗口",
@@ -53,7 +59,75 @@ HOTKEY_LABELS: Final[dict[str, str]] = {
     "cycle_stack_back": "反向轮换叠放组窗口",
     "arrange": "排布当前桌面",
     "video_fit": "按视频比例适配窗口",
+    "toggle_capsule": "显示/隐藏边缘条",
+    "open_settings": "打开设置与状态",
 }
+
+# 旧版本（v0.2 及之前）默认叠放快捷键，用于一次性平滑迁移
+_LEGACY_BACKQUOTE_DEFAULTS: Final[dict[str, tuple[frozenset[str], ...]]] = {
+    "cycle_stack": (
+        frozenset({"ctrl", "alt", "`"}),
+        frozenset({"control", "alt", "`"}),
+        frozenset({"ctrl", "alt", "backquote"}),
+        frozenset({"control", "alt", "backquote"}),
+    ),
+    "cycle_stack_back": (
+        frozenset({"ctrl", "alt", "shift", "`"}),
+        frozenset({"control", "alt", "shift", "`"}),
+        frozenset({"ctrl", "alt", "shift", "backquote"}),
+        frozenset({"control", "alt", "shift", "backquote"}),
+    ),
+}
+
+
+def default_hotkeys_for_preset(preset: str = "standard") -> dict[str, str]:
+    """返回指定键盘预设的默认快捷键映射（标准与 75% 预设均不含 F 区/`/导航区）。"""
+    del preset
+    return dict(DEFAULT_HOTKEYS)
+
+
+def _combo_signature(combo: str) -> tuple[int, int] | frozenset[str]:
+    """把组合键规范化为可比较签名，用于迁移前判重（兼容大小写、空格与键名别名）。"""
+    try:
+        return parse_hotkey(combo)
+    except ValueError:
+        return frozenset(part.strip().lower() for part in combo.split("+") if part.strip())
+
+
+def _occupied_hotkey_signatures(
+    hotkeys: Mapping[str, Any],
+    *,
+    exclude: str,
+) -> set[tuple[int, int] | frozenset[str]]:
+    """收集除 ``exclude`` 外所有已知动作当前占用的有效组合键签名。"""
+    occupied: set[tuple[int, int] | frozenset[str]] = set()
+    for name, default_combo in DEFAULT_HOTKEYS.items():
+        if name == exclude:
+            continue
+        raw_val = hotkeys.get(name)
+        combo = raw_val.strip() if isinstance(raw_val, str) and raw_val.strip() else default_combo
+        occupied.add(_combo_signature(combo))
+    return occupied
+
+
+def _migrate_legacy_hotkeys(raw_hotkeys: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    """仅把仍停留在旧默认值（反引号）的叠放绑定迁到新默认；目标键冲突或已自定义则原样保留。"""
+    updated = dict(raw_hotkeys)
+    migrated = False
+    for action, legacy_sets in _LEGACY_BACKQUOTE_DEFAULTS.items():
+        val = updated.get(action)
+        if not isinstance(val, str):
+            continue
+        tokens = frozenset(part.strip().lower() for part in val.split("+") if part.strip())
+        if tokens not in legacy_sets:
+            continue
+        target_combo = DEFAULT_HOTKEYS[action]
+        if _combo_signature(target_combo) in _occupied_hotkey_signatures(updated, exclude=action):
+            # 目标默认组合已被其他动作占用：保留旧绑定，避免制造内部冲突
+            continue
+        updated[action] = target_combo
+        migrated = True
+    return updated, migrated
 
 
 def default_settings_path() -> Path:
@@ -69,6 +143,8 @@ class Settings:
 
     Attributes:
         hotkeys: 动作名 → 组合键字符串（键同 ``DEFAULT_HOTKEYS``）。
+        keyboard_preset: 键盘预设（``standard`` / ``compact_75``）。
+        hotkey_migration_notice: 老版本 ``Ctrl+Alt+` `` 自动迁移后是否需要首次提示一次。
         height_style: ``aspect`` / ``ratio`` / ``full``，含义见 ``HEIGHT_STYLE_LABELS``。
         custom_ratio: ``height_style == "ratio"`` 时的宽 ÷ 高。
         toast_timeout_s: 探测结果卡片自动保留的倒计时秒数。
@@ -84,6 +160,8 @@ class Settings:
     """
 
     hotkeys: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_HOTKEYS))
+    keyboard_preset: str = "standard"
+    hotkey_migration_notice: bool = False
     height_style: str = "aspect"
     custom_ratio: float = 1.6
     toast_timeout_s: int = 8
@@ -104,6 +182,9 @@ class Settings:
             if name in merged and isinstance(combo, str) and combo.strip():
                 merged[name] = combo.strip()
         self.hotkeys = merged
+        if self.keyboard_preset not in KEYBOARD_PRESETS:
+            self.keyboard_preset = "standard"
+        self.hotkey_migration_notice = bool(self.hotkey_migration_notice)
         if self.height_style not in HEIGHT_STYLES:
             self.height_style = "aspect"
         try:
@@ -156,8 +237,15 @@ class Settings:
             return cls().validate()
         known = {f.name for f in fields(cls)}
         kwargs = {k: v for k, v in data.items() if k in known}
-        if not isinstance(kwargs.get("hotkeys", {}), dict):
+        raw_hotkeys = kwargs.get("hotkeys", {})
+        if not isinstance(raw_hotkeys, dict):
             kwargs.pop("hotkeys", None)
+        elif "hotkey_migration_notice" not in data:
+            # 仅老配置（尚未记录过迁移标记）才把旧反引号默认值自动迁到新默认
+            migrated_hotkeys, migrated = _migrate_legacy_hotkeys(raw_hotkeys)
+            if migrated:
+                kwargs["hotkeys"] = migrated_hotkeys
+                kwargs["hotkey_migration_notice"] = True
         return cls(**kwargs).validate()
 
 
