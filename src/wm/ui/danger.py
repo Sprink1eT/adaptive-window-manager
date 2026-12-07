@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
@@ -42,11 +43,37 @@ class DangerError(RuntimeError):
 
 
 @dataclass(frozen=True)
+class DangerContext:
+    """危险区默认执行上下文（通常由运行中的主程序或测试注册）。"""
+
+    settings_path: Path | None = None
+    apply_settings: Callable[[Settings], Any] | None = None
+    store: ProfileStore | None = None
+    learner: Any | None = None
+    clear_learning_fn: Callable[[], None] | None = None
+    clear_all_fn: Callable[[], None] | None = None
+
+
+@dataclass(frozen=True)
 class _FileBackup:
     """文件在内存里的回滚快照；``data is None`` 表示原文件不存在。"""
 
     path: Path
     data: bytes | None
+
+
+_DEFAULT_CONTEXT: DangerContext | None = None
+
+
+def set_default_context(context: DangerContext | None) -> None:
+    """注册或清除危险区默认执行上下文，使无参调用能路由到活跃实例。"""
+    global _DEFAULT_CONTEXT
+    _DEFAULT_CONTEXT = context
+
+
+def get_default_context() -> DangerContext | None:
+    """返回当前注册的危险区默认执行上下文（未注册时为 ``None``）。"""
+    return _DEFAULT_CONTEXT
 
 
 def _count_changed_settings(
@@ -78,11 +105,23 @@ def _count_learner_samples(learner: Any) -> int:
     return max(0, obs) + max(0, samples)
 
 
-def _default_learn_db_path() -> Path:
-    """延迟导入 ``wm.learn`` 获取默认学习库路径，避免顶层耦合。"""
-    from wm.learn import default_db_path as learn_default_db_path
-
-    return learn_default_db_path()
+def _count_learn_db_readonly(learn_file: Path) -> int:
+    """只读统计学习库中的样本数，避免另建 ``Learner`` 实例。"""
+    if not learn_file.exists():
+        return 0
+    uri = f"file:{learn_file}?mode=ro"
+    try:
+        conn = sqlite3.connect(uri, uri=True)
+    except sqlite3.Error:
+        return 0
+    try:
+        obs = int(conn.execute("SELECT COUNT(*) FROM observations").fetchone()[0])
+        choices = int(conn.execute("SELECT COUNT(*) FROM choices").fetchone()[0])
+        return max(0, obs) + max(0, choices)
+    except sqlite3.Error:
+        return 0
+    finally:
+        conn.close()
 
 
 def _count_store_items(
@@ -112,16 +151,9 @@ def _count_learning_samples(learner: Any | None, learning_count: int | None) -> 
         return max(0, learning_count)
     if learner is not None:
         return _count_learner_samples(learner)
-    learn_file = _default_learn_db_path()
-    if not learn_file.exists():
-        return 0
-    from wm.learn import Learner
+    from wm.learn import default_db_path as learn_default_db_path
 
-    tmp_learner = Learner(learn_file)
-    try:
-        return _count_learner_samples(tmp_learner)
-    finally:
-        tmp_learner.close()
+    return _count_learn_db_readonly(learn_default_db_path())
 
 
 def _describe_reset(settings: Settings | None, settings_path: Path | None) -> DangerInfo:
@@ -167,14 +199,19 @@ def describe(
     extra_count: int | None = None,
 ) -> DangerInfo:
     """生成指定危险操作的中文确认文案与影响数量（纯只读）。"""
+    ctx = _DEFAULT_CONTEXT
+    eff_path = settings_path if settings_path is not None else (ctx.settings_path if ctx else None)
+    eff_store = store if store is not None else (ctx.store if ctx else None)
+    eff_learner = learner if learner is not None else (ctx.learner if ctx else None)
+
     if action is DangerAction.RESET_SETTINGS:
-        return _describe_reset(settings, settings_path)
-    p_count, e_count = _count_store_items(store, profile_count, envelope_count)
-    l_count = _count_learning_samples(learner, learning_count)
+        return _describe_reset(settings, eff_path)
+    p_count, e_count = _count_store_items(eff_store, profile_count, envelope_count)
+    l_count = _count_learning_samples(eff_learner, learning_count)
     if action is DangerAction.CLEAR_LEARNING:
         return _describe_clear_learning(p_count, e_count, l_count)
     if action is DangerAction.CLEAR_ALL_DATA:
-        changed = _count_changed_settings(settings=settings, settings_path=settings_path)
+        changed = _count_changed_settings(settings=settings, settings_path=eff_path)
         total = changed + p_count + e_count + l_count + max(0, extra_count or 0)
         return DangerInfo(
             action=action,
@@ -274,71 +311,33 @@ def _clear_store_contents(
         store.delete_envelope(envelope.app_id)
 
 
-def _open_store_if_needed(store: ProfileStore | None) -> tuple[ProfileStore | None, bool]:
-    """未注入 ``store`` 时仅在默认库文件已存在时打开，避免平白创建空库文件。"""
-    if store is not None:
-        return store, False
-    db_file = Path(default_db_path())
-    if not db_file.exists():
-        return None, False
-    return ProfileStore(str(db_file)), True
-
-
-def _open_learner_if_needed(
-    learner: Any | None,
-    clear_learning_fn: Callable[[], None] | None,
-) -> tuple[Any | None, _FileBackup | None, bool]:
-    """未注入 ``learner`` 与回调时，仅在默认 ``learn.db`` 存在时打开并做内存备份。"""
-    if learner is not None or clear_learning_fn is not None:
-        return learner, None, False
-    candidate = _default_learn_db_path()
-    if not candidate.exists():
-        return None, None, False
-    from wm.learn import Learner
-
-    return Learner(candidate), _snapshot_file(candidate), True
-
-
 def _execute_clear_learning(
     *,
     store: ProfileStore | None = None,
     learner: Any | None = None,
     clear_learning_fn: Callable[[], None] | None = None,
 ) -> None:
-    """清空尺寸缓存与学习数据；先做内存备份，任一步失败即回滚并抛 ``DangerError``。"""
-    active_store, owns_store = _open_store_if_needed(store)
-    active_learner, learn_backup, owns_learner = (None, None, False)
+    """清空尺寸缓存与学习数据；必须路由到活跃实例或回调，不另建临时 ``Learner``。"""
+    if store is None and learner is None and clear_learning_fn is None:
+        raise DangerError("未配置或注入活跃配置库、学习器或清理回调，无法安全清空学习数据")
+
     backup_profiles: list[Profile] = []
     backup_envelopes: list[SizeEnvelope] = []
     try:
-        if active_store is not None:
-            backup_profiles = list(active_store.list_all())
-            backup_envelopes = list(active_store.list_envelopes())
-        active_learner, learn_backup, owns_learner = _open_learner_if_needed(
-            learner, clear_learning_fn
-        )
-        if active_store is not None:
-            _clear_store_contents(active_store, backup_profiles, backup_envelopes)
-        if active_learner is not None:
-            active_learner.clear_all()
+        if store is not None:
+            backup_profiles = list(store.list_all())
+            backup_envelopes = list(store.list_envelopes())
+            _clear_store_contents(store, backup_profiles, backup_envelopes)
+        if learner is not None:
+            learner.clear_all()
         if clear_learning_fn is not None:
             clear_learning_fn()
     except Exception as exc:
         try:
-            _restore_store(active_store, backup_profiles, backup_envelopes)
-            if owns_learner and active_learner is not None:
-                active_learner.close()
-                owns_learner = False
-            if learn_backup is not None:
-                _restore_file(learn_backup)
+            _restore_store(store, backup_profiles, backup_envelopes)
         except Exception as rb_exc:
             raise DangerError(f"清除学习与尺寸缓存失败且回滚失败: {rb_exc}") from exc
         raise DangerError(f"清除学习与尺寸缓存失败，已回滚原数据: {exc}") from exc
-    finally:
-        if owns_learner and active_learner is not None:
-            active_learner.close()
-        if owns_store and active_store is not None:
-            active_store.close()
 
 
 def _execute_clear_all(
@@ -361,26 +360,12 @@ def _execute_clear_all(
     target = settings_path if settings_path is not None else default_settings_path()
     settings_backup = _snapshot_file(target)
     backup_settings = load_settings(target) if settings_backup.data is not None else Settings()
-    file_backups = [
-        b
-        for b in (
-            _snapshot_file(Path(default_db_path())) if store is None else None,
-            _snapshot_file(_default_learn_db_path())
-            if learner is None and clear_learning_fn is None
-            else None,
-        )
-        if b is not None
-    ]
-    backup_profiles = list(store.list_all()) if store is not None else []
-    backup_envelopes = list(store.list_envelopes()) if store is not None else []
     try:
-        _execute_clear_learning(store=store, learner=learner, clear_learning_fn=clear_learning_fn)
+        # 先重置可字节回滚的设置，再清理不可逆的学习器，避免中途失败留下残缺状态
         _execute_reset_settings(settings_path=target, apply_settings=apply_settings)
+        _execute_clear_learning(store=store, learner=learner, clear_learning_fn=clear_learning_fn)
     except Exception as exc:
         with contextlib.suppress(Exception):
-            _restore_store(store, backup_profiles, backup_envelopes)
-            for item in file_backups:
-                _restore_file(item)
             _restore_settings(settings_backup, backup_settings, apply_settings)
         if isinstance(exc, DangerError):
             raise
@@ -397,24 +382,51 @@ def execute(
     clear_learning_fn: Callable[[], None] | None = None,
     clear_all_fn: Callable[[], None] | None = None,
 ) -> None:
-    """执行指定危险操作；执行前内存备份，失败时自动回滚并抛出 ``DangerError``。"""
+    """执行指定危险操作；优先用显式参数，缺省时复用已注册上下文，失败回滚并抛 ``DangerError``。"""
+    ctx = _DEFAULT_CONTEXT
+    eff_path = settings_path if settings_path is not None else (ctx.settings_path if ctx else None)
+    eff_apply = (
+        apply_settings if apply_settings is not None else (ctx.apply_settings if ctx else None)
+    )
+    eff_store = store if store is not None else (ctx.store if ctx else None)
+    eff_learner = learner if learner is not None else (ctx.learner if ctx else None)
+    eff_clear_learning = (
+        clear_learning_fn
+        if clear_learning_fn is not None
+        else (ctx.clear_learning_fn if ctx else None)
+    )
+    eff_clear_all = (
+        clear_all_fn if clear_all_fn is not None else (ctx.clear_all_fn if ctx else None)
+    )
+
     if action is DangerAction.RESET_SETTINGS:
-        _execute_reset_settings(settings_path=settings_path, apply_settings=apply_settings)
+        _execute_reset_settings(settings_path=eff_path, apply_settings=eff_apply)
         return
     if action is DangerAction.CLEAR_LEARNING:
-        _execute_clear_learning(store=store, learner=learner, clear_learning_fn=clear_learning_fn)
+        _execute_clear_learning(
+            store=eff_store, learner=eff_learner, clear_learning_fn=eff_clear_learning
+        )
         return
     if action is DangerAction.CLEAR_ALL_DATA:
         _execute_clear_all(
-            settings_path=settings_path,
-            apply_settings=apply_settings,
-            store=store,
-            learner=learner,
-            clear_learning_fn=clear_learning_fn,
-            clear_all_fn=clear_all_fn,
+            settings_path=eff_path,
+            apply_settings=eff_apply,
+            store=eff_store,
+            learner=eff_learner,
+            clear_learning_fn=eff_clear_learning,
+            clear_all_fn=eff_clear_all,
         )
         return
     raise DangerError(f"未知的危险操作: {action!r}")
 
 
-__all__ = ["DangerAction", "DangerError", "DangerInfo", "describe", "execute"]
+__all__ = [
+    "DangerAction",
+    "DangerContext",
+    "DangerError",
+    "DangerInfo",
+    "describe",
+    "execute",
+    "get_default_context",
+    "set_default_context",
+]

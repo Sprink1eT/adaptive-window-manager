@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -25,7 +26,24 @@ from wm.types import (
     WindowPlacement,
     WindowRole,
 )
-from wm.ui.danger import DangerAction, DangerError, DangerInfo, describe, execute
+from wm.ui.danger import (
+    DangerAction,
+    DangerContext,
+    DangerError,
+    DangerInfo,
+    describe,
+    execute,
+    get_default_context,
+    set_default_context,
+)
+
+
+@pytest.fixture(autouse=True)
+def _reset_danger_context() -> Any:
+    """每个测试结束后清空全局默认上下文，避免测试间互相污染。"""
+    set_default_context(None)
+    yield
+    set_default_context(None)
 
 
 def _make_profile(proc: str = "code.exe", source: ProfileSource = ProfileSource.MANUAL) -> Profile:
@@ -262,34 +280,41 @@ def test_clear_learning_clears_profiles_envelopes_and_learner(tmp_path: Path) ->
     assert load_settings(settings_file) == custom
 
 
-def test_clear_learning_uses_default_paths_when_uninjected(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """未显式传 store/learner 时，按 LOCALAPPDATA 默认路径清空数据库。"""
-    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
-    db_file = tmp_path / "AdaptiveWM" / "profiles.db"
-    learn_file = tmp_path / "AdaptiveWM" / "learn.db"
+def test_clear_learning_routes_through_registered_context(tmp_path: Path) -> None:
+    """通过 DangerContext 注册活跃实例后，无参 execute 会同步清空活跃 Learner 内存态。"""
+    db_file = tmp_path / "profiles.db"
+    learn_file = tmp_path / "learn.db"
 
     with ProfileStore(str(db_file)) as store:
         store.put(_make_profile("msedge.exe"))
         store.save_envelope(_make_envelope("msedge.exe"))
+        active_learner = Learner(learn_file)
+        try:
+            _seed_learner(active_learner)
+            set_default_context(DangerContext(store=store, learner=active_learner))
+            assert get_default_context() is not None
 
-    learner = Learner(learn_file)
-    _seed_learner(learner)
-    learner.close()
+            info = describe(DangerAction.CLEAR_LEARNING)
+            assert info.affected_count == 5
 
-    execute(DangerAction.CLEAR_LEARNING)
+            execute(DangerAction.CLEAR_LEARNING)
 
-    with ProfileStore(str(db_file)) as store:
-        assert store.list_all() == []
-        assert store.list_envelopes() == []
+            assert store.list_all() == []
+            assert store.list_envelopes() == []
+            assert active_learner.recent_summary()["observations"] == 0
+            assert active_learner.recent_summary()["samples"] == 0
+            # 回归：活跃 Learner 后续再次 record_focus 时，旧应用关联不会复活写回数据库
+            active_learner.record_focus("notepad.exe", now=500.0)
+            assert active_learner.focus.known_apps() == {"notepad.exe"}
+            assert active_learner.get_associations(["code.exe", "msedge.exe"]) == {}
+        finally:
+            active_learner.close()
 
-    reopened = Learner(learn_file)
-    try:
-        assert reopened.recent_summary()["observations"] == 0
-        assert reopened.recent_summary()["samples"] == 0
-    finally:
-        reopened.close()
+
+def test_clear_learning_requires_context_or_injection() -> None:
+    """未注册上下文且未注入任何存储/回调时，必须拒绝执行并抛出 DangerError。"""
+    with pytest.raises(DangerError, match="未配置或注入"):
+        execute(DangerAction.CLEAR_LEARNING)
 
 
 def test_clear_learning_rollback_on_partial_store_failure(
