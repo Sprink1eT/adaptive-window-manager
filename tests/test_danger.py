@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -314,7 +315,7 @@ def test_clear_learning_routes_through_registered_context(tmp_path: Path) -> Non
 def test_clear_learning_requires_context_or_injection(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """缺少任一端（store 或 learner/clear_learning_fn）时必须拒绝执行并抛 DangerError。"""
+    """缺少任一端（store 或 learner）时必须拒绝执行并抛 DangerError。"""
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     with pytest.raises(DangerError, match="store"):
         execute(DangerAction.CLEAR_LEARNING)
@@ -335,7 +336,7 @@ def test_clear_learning_requires_context_or_injection(
     finally:
         learner.close()
 
-    # 仅传 store 而缺少 learner / clear_learning_fn 时同样拒绝执行
+    # 仅传 store 而缺少 learner 时同样拒绝执行
     with ProfileStore(":memory:") as mem_store:
         with pytest.raises(DangerError, match="learner"):
             execute(DangerAction.CLEAR_LEARNING, store=mem_store)
@@ -361,8 +362,11 @@ def test_clear_learning_rollback_on_partial_store_failure(
 
         monkeypatch.setattr(store, "delete_envelope", broken_delete_envelope)
 
-        with pytest.raises(DangerError, match="回滚"):
-            execute(DangerAction.CLEAR_LEARNING, store=store, clear_learning_fn=lambda: None)
+        with (
+            closing(Learner(tmp_path / "learn.db")) as learner,
+            pytest.raises(DangerError, match="回滚"),
+        ):
+            execute(DangerAction.CLEAR_LEARNING, store=store, learner=learner)
 
         assert store.list_all() == [p1, p2]
         assert store.list_envelopes() == [env]
@@ -380,10 +384,14 @@ def test_clear_learning_rollback_when_learning_clear_fails(tmp_path: Path) -> No
         def fail_clear() -> None:
             raise RuntimeError("学习库被占用")
 
-        with pytest.raises(DangerError, match="回滚"):
+        with (
+            closing(Learner(tmp_path / "learn.db")) as learner,
+            pytest.raises(DangerError, match="回滚"),
+        ):
             execute(
                 DangerAction.CLEAR_LEARNING,
                 store=store,
+                learner=learner,
                 clear_learning_fn=fail_clear,
             )
 
@@ -409,12 +417,15 @@ def test_clear_all_data_hook_and_fallback_rollback(tmp_path: Path) -> None:
     p1 = _make_profile("code.exe")
     with ProfileStore(str(tmp_path / "profiles.db")) as store:
         store.put(p1)
-        with pytest.raises(DangerError):
+        with (
+            closing(Learner(tmp_path / "learn.db")) as learner,
+            pytest.raises(DangerError, match="应用失败"),
+        ):
             execute(
                 DangerAction.CLEAR_ALL_DATA,
                 settings_path=settings_file,
                 store=store,
-                clear_learning_fn=lambda: None,
+                learner=learner,
                 apply_settings=lambda _s: (_ for _ in ()).throw(RuntimeError("应用失败")),
             )
         assert store.list_all() == [p1]
@@ -515,3 +526,89 @@ def test_injected_learner_state_and_db_rollback_on_failure(tmp_path: Path) -> No
             assert reopened.get_weights() == expected_weights
         finally:
             reopened.close()
+
+
+@pytest.mark.parametrize("action", [DangerAction.CLEAR_LEARNING, DangerAction.CLEAR_ALL_DATA])
+def test_clear_rejects_callback_only_without_touching_state(
+    tmp_path: Path, action: DangerAction
+) -> None:
+    """回调不能替代可备份的活跃学习器；依赖不足时不得执行任何删除。"""
+    settings_file = tmp_path / "settings.json"
+    original = Settings(toast_timeout_s=32)
+    save_settings(original, settings_file)
+    profile = _make_profile("code.exe")
+    learn_path = tmp_path / "learn.db"
+    learner = Learner(learn_path)
+    try:
+        _seed_learner(learner)
+        with ProfileStore(str(tmp_path / "profiles.db")) as store:
+            store.put(profile)
+            with pytest.raises(DangerError, match="learner"):
+                execute(
+                    action,
+                    store=store,
+                    clear_learning_fn=learner.clear_all,
+                    settings_path=settings_file,
+                    apply_settings=lambda s: ["fit"] if s == Settings() else [],
+                )
+            assert store.list_all() == [profile]
+            assert load_settings(settings_file) == original
+            assert learner.focus.known_apps() == {"code.exe", "msedge.exe"}
+    finally:
+        learner.close()
+    reopened = Learner(learn_path)
+    try:
+        assert reopened.recent_summary()["observations"] == 1
+        assert reopened.recent_summary()["samples"] == 2
+    finally:
+        reopened.close()
+
+
+def test_clear_learning_rolls_back_partial_sqlite_delete(tmp_path: Path) -> None:
+    """学习库的删除事务未提交就报错时，应先回滚事务再恢复快照。"""
+    with (
+        ProfileStore(str(tmp_path / "profiles.db")) as store,
+        closing(Learner(tmp_path / "learn.db")) as learner,
+    ):
+        _seed_learner(learner)
+        learner._conn.execute(
+            "CREATE TRIGGER fail_delete BEFORE DELETE ON observations "
+            "BEGIN SELECT RAISE(ABORT, '模拟学习库写入失败'); END"
+        )
+        with pytest.raises(DangerError, match="已回滚原数据"):
+            execute(DangerAction.CLEAR_LEARNING, store=store, learner=learner)
+        assert not learner._conn.in_transaction
+        assert learner.recent_summary()["observations"] == 1
+        assert learner.recent_summary()["samples"] == 2
+        assert learner.focus.known_apps() == {"code.exe", "msedge.exe"}
+
+
+def test_clear_all_attempts_learning_rollback_if_profile_restore_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """配置库无法回滚时仍要恢复学习器，并明确报告没有完全恢复。"""
+    settings_file = tmp_path / "settings.json"
+    original = Settings(toast_timeout_s=27)
+    save_settings(original, settings_file)
+    with (
+        ProfileStore(str(tmp_path / "profiles.db")) as store,
+        closing(Learner(tmp_path / "learn.db")) as learner,
+    ):
+        store.put(_make_profile("code.exe"))
+        _seed_learner(learner)
+
+        def fail_put(_profile: Profile) -> None:
+            raise OSError("模拟配置库回写失败")
+
+        monkeypatch.setattr(store, "put", fail_put)
+        with pytest.raises(DangerError, match="回滚失败.*配置库"):
+            execute(
+                DangerAction.CLEAR_ALL_DATA,
+                settings_path=settings_file,
+                store=store,
+                learner=learner,
+                apply_settings=lambda s: ["fit"] if s == Settings() else [],
+            )
+        assert load_settings(settings_file) == original
+        assert learner.focus.known_apps() == {"code.exe", "msedge.exe"}
+        assert learner.recent_summary()["observations"] == 1
