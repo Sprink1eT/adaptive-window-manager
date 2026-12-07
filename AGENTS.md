@@ -86,6 +86,12 @@ docs/research/     调研报告
 - 文件放置：测试放 `tests/`，文档放 `docs/`，临时文件放明确的临时目录；不在仓库根目录新建测试、临时或多余的 md 文件。重要行为变化要同步更新 `docs/`，没有对应文档先问用户是否新增。
 - 文档里的日期用 `date` 命令取真实日期，不凭印象写。
 
+### 常见边界与交叉审核必查项
+
+- **热键迁移与批量重绑**：键位迁移或批量重绑前先检查目标组合是否已被其他动作占用（规范化对比），避免制造内部重复绑定；批量重置（如 `reset_hotkeys`）前先统一解绑需变更的旧键再逐个注册，防止互换键位时相互占坑失败。
+- **反射判定回调参数**：通过 `inspect.signature` 判定回调是否接受参数时，必须兼容带默认值的可选位置参数（`POSITIONAL_ONLY` / `POSITIONAL_OR_KEYWORD` / `VAR_POSITIONAL`），不能只认无默认值参数。
+- **浮层几何与避让区**：限制浮层或卡片最大尺寸时，必须同时扣除底部或边缘避让区（如 `avoid_bottom`），防止坐标夹紧后底边越界压入禁区。
+
 ## Git 工作流
 
 - 主分支 `main`，受保护：只通过 PR 合并。
@@ -94,6 +100,11 @@ docs/research/     调研报告
 - 发版（仅用户明确说“发版”时）：先提交业务代码，审查并修复、跑测试；有修复先单独提交；再改 `pyproject.toml` 的版本号并单独提交，打与版本号一致的 tag，推送提交和 tag。未指定版本号只递增补丁位。
 - PR 描述必须包含：做了什么、怎么测的（命令 + 手动清单勾选）、已知问题。
 - 合并前本地通过：`uv run ruff format --check . && uv run ruff check . && uv run pytest`。
+- **直接开 PR（不用 Draft 省额度）**：本地检查与交叉审核通过后直接开 PR，不用刻意用 Draft PR 省额度，也不用等打磨到完美才提 PR。
+- **Codex PR 自动审核闭环**：PR 创建或更新后，等待并检查 `chatgpt-codex-connector[bot]` 的审查结果（`gh pr view <n> --json comments,reviews` 与 `gh api repos/<owner>/<repo>/pulls/<n>/comments`）：
+  - 若有 finding，直接在对应分支修复、补回归测试，通过本地交叉审核与检查后 `git push` 更新 PR（必要时评论 `@codex review` 触发复检）；
+  - 若提示额度耗尽（`status == "failed"`），在总结中诚实标注即可，不阻塞交付。
+- **移交本地 Agent 真机验收**：云端完成每批或每项交付时，在汇总产物与工作总结末尾固定新增“移交本地 Windows Agent 验收提示词”章节，给出可直接复制给本地 Windows Agent 的检查与修正提示词（至少包含：分支名、本地检查命令、Windows 真机必测项、前后端文件边界）。
 
 ## 执行顺序
 
