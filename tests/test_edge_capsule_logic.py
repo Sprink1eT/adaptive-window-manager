@@ -146,9 +146,21 @@ def test_snap_dock_after_drag_picks_nearest_edge_and_clamps_ratio() -> None:
     snap_right = snap_dock_after_drag(screen, Point(950, 1200))
     assert snap_right == DockState(edge="right", y_ratio=0.9)
 
+    # avoid_bottom 必须同时扣除胶囊下半高与悬停跟随偏移，整条不侵入 y=800 禁区
     snap_avoid = snap_dock_after_drag(screen, Point(950, 1000), avoid_bottom=250)
     assert snap_avoid.edge == "right"
-    assert snap_avoid.y_ratio == pytest.approx(0.75)
+    assert snap_avoid.y_ratio == pytest.approx(0.714)
+    hidden = hidden_rect(screen, snap_avoid)
+    hovered = hover_rect(screen, snap_avoid, cursor_y=1000)
+    assert hidden.y + hidden.height <= screen.y + screen.height - 250
+    assert hovered.y + hovered.height <= screen.y + screen.height - 250
+
+    # 不计悬停偏移与奇数胶囊高度时同样贴合避让边界而不越界
+    snap_exact = snap_dock_after_drag(
+        screen, Point(950, 1000), avoid_bottom=250, capsule_length=57, hover_offset=0
+    )
+    odd_hidden = hidden_rect(screen, snap_exact, length=57)
+    assert odd_hidden.y + odd_hidden.height == screen.y + screen.height - 250
 
 
 def test_is_target_fullscreen() -> None:
@@ -435,6 +447,15 @@ def test_controller_actions_drag_and_target_recheck(qapp: QApplication) -> None:
     # 停靠状态未变化时不重复发信号
     ctrl.finish_drag(Point(15, 300))
     assert len(docks) == 1
+
+    # 设定底栏避让后，finish_drag 停靠的隐藏态与悬停态矩形均不得侵入禁区
+    ctrl.set_avoid_bottom(250)
+    ctrl.finish_drag(Point(1900, 1000))
+    hidden_bottom_rect = ctrl.current_rect()
+    assert hidden_bottom_rect is not None
+    assert hidden_bottom_rect.y + hidden_bottom_rect.height <= screen.y + screen.height - 250
+    hovered_bottom_rect = hover_rect(screen, ctrl.dock, cursor_y=1000)
+    assert hovered_bottom_rect.y + hovered_bottom_rect.height <= screen.y + screen.height - 250
 
 
 def test_controller_disable_and_dynamic_hwnd_registration(qapp: QApplication) -> None:

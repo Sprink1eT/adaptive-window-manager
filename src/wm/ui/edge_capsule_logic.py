@@ -15,6 +15,7 @@ import time
 from collections.abc import Callable, Collection
 from dataclasses import dataclass, replace
 from enum import Enum
+from inspect import Parameter
 from pathlib import Path
 from typing import Any, Final, Literal
 
@@ -194,17 +195,23 @@ def expanded_rect(
     return Rect(x=x, y=y, width=w, height=h)
 
 
-def snap_dock_after_drag(screen: Rect, pos: Point, *, avoid_bottom: int = 0) -> DockState:
-    """拖动松手后吸附到更近的左/右工作区边缘，并夹紧纵坐标以避让底栏区域。"""
-    edge: EdgeSide = (
-        "left" if abs(pos.x - screen.x) < abs((screen.x + screen.width) - pos.x) else "right"
-    )
+def snap_dock_after_drag(
+    screen: Rect,
+    pos: Point,
+    *,
+    avoid_bottom: int = 0,
+    capsule_length: int = DEFAULT_CAPSULE_LENGTH,
+    hover_offset: int = DEFAULT_HOVER_FOLLOW_OFFSET,
+) -> DockState:
+    """拖动松手后吸附到更近的左/右工作区边缘，并扣减胶囊半高与悬停余量以避让底栏。"""
+    edge: EdgeSide = "left" if pos.x < screen.x + screen.width / 2 else "right"
     height = max(1, screen.height)
     raw_ratio = (pos.y - screen.y) / height
     max_ratio = CAPSULE_Y_RATIO_MAX
     if avoid_bottom > 0:
-        safe_ratio = (height - avoid_bottom) / height
-        max_ratio = min(CAPSULE_Y_RATIO_MAX, max(CAPSULE_Y_RATIO_MIN, safe_ratio))
+        h = _clamp_int(capsule_length, 1, height)
+        safe_center = height - avoid_bottom - (h - h // 2) - max(0, hover_offset)
+        max_ratio = min(CAPSULE_Y_RATIO_MAX, max(CAPSULE_Y_RATIO_MIN, safe_center / height))
     return DockState(edge=edge, y_ratio=clamp_y_ratio(raw_ratio, max_ratio=max_ratio))
 
 
@@ -220,10 +227,8 @@ def point_in_rect(pos: Point, rect: Rect) -> bool:
 
 def inflate_rect(rect: Rect, padding: int) -> Rect:
     """将矩形四边向外扩展 ``padding`` 像素（可为负，最小宽高为 1）。"""
-    pad = int(padding)
-    return Rect(
-        rect.x - pad, rect.y - pad, max(1, rect.width + 2 * pad), max(1, rect.height + 2 * pad)
-    )
+    p = int(padding)
+    return Rect(rect.x - p, rect.y - p, max(1, rect.width + 2 * p), max(1, rect.height + 2 * p))
 
 
 def capsule_hot_zone(screen: Rect, dock: DockState, *, padding: int = DEFAULT_HIT_PADDING) -> Rect:
@@ -273,14 +278,13 @@ def target_from_window(
     private_apps: Collection[str] = DEFAULT_LOCAL_ONLY_APPS,
 ) -> TargetInfo:
     """由 ``WindowInfo`` 与可选缓存记录构造只读 ``TargetInfo``。"""
-    last_size = (profile.width, profile.height) if profile is not None else None
     return TargetInfo(
         hwnd=win.hwnd,
         app_name=friendly_app_name(win.process_name),
         title=win.title,
         cached=profile is not None,
         manual=profile is not None and profile.source is ProfileSource.MANUAL,
-        last_size=last_size,
+        last_size=(profile.width, profile.height) if profile is not None else None,
         process_name=win.process_name,
         rect=win.rect,
         updated_at=profile.updated_at if profile is not None else None,
@@ -293,12 +297,7 @@ def _accepts_argument(fn: Callable[..., Any]) -> bool:
         params = inspect.signature(fn).parameters.values()
     except (TypeError, ValueError):
         return False
-    pos_kinds = (
-        inspect.Parameter.POSITIONAL_ONLY,
-        inspect.Parameter.POSITIONAL_OR_KEYWORD,
-        inspect.Parameter.VAR_POSITIONAL,
-    )
-    return any(p.kind in pos_kinds for p in params)
+    return any(p.kind not in (Parameter.KEYWORD_ONLY, Parameter.VAR_KEYWORD) for p in params)
 
 
 def _call_safely[T](fn: Callable[..., T] | None, label: str, *args: Any) -> T | None:
@@ -552,13 +551,11 @@ class CapsuleController(QObject):
 
     def _update_fullscreen_suppression(self, raw: TargetInfo | WindowInfo | None) -> None:
         is_fs = False
-        if self._fullscreen_checker is not None:
-            if _accepts_argument(self._fullscreen_checker):
-                is_fs = (
-                    bool(_call_safely(self._fullscreen_checker, "全屏检测", raw)) if raw else False
-                )
+        if (fn := self._fullscreen_checker) is not None:
+            if _accepts_argument(fn):
+                is_fs = bool(_call_safely(fn, "全屏检测", raw)) if raw else False
             else:
-                is_fs = bool(_call_safely(self._fullscreen_checker, "全屏检测"))
+                is_fs = bool(_call_safely(fn, "全屏检测"))
         elif isinstance(raw, WindowInfo):
             is_fs = is_target_fullscreen(raw)
         self._fullscreen_suppressed = is_fs
