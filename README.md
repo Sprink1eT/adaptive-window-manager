@@ -41,3 +41,4 @@ uv run python scripts/ui_gallery.py --out gallery-out
 2. 自动探测最优尺寸（能力 A）
 3. 日常化与 UI 打磨
 4. 多窗口排布预研（能力 B，本地视觉模型）
+
