@@ -130,3 +130,46 @@ def test_legacy_backquote_hotkeys_migrate_once(tmp_path: Path) -> None:
     assert custom.hotkeys["cycle_stack"] == "Ctrl+Alt+N"
     assert custom.hotkeys["cycle_stack_back"] == "Ctrl+Alt+P"
     assert custom.hotkey_migration_notice is False
+
+
+def test_legacy_backquote_migration_skips_conflicting_targets(tmp_path: Path) -> None:
+    """目标默认组合已被其他动作占用（含大小写/空格/别名）时保留旧绑定，仅实际迁移才置 notice。"""
+    # 1. cycle_stack 目标被 fit 占用（带空格/小写/别名）：保留 cycle_stack，迁移 cycle_stack_back
+    partial_path = tmp_path / "partial_conflict.json"
+    partial_path.write_text(
+        json.dumps(
+            {
+                "hotkeys": {
+                    "fit": "  alt + ctrl + period ",
+                    "cycle_stack": "Ctrl+Alt+`",
+                    "cycle_stack_back": "Ctrl+Alt+Shift+`",
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    partial = load_settings(partial_path)
+    assert partial.hotkeys["fit"] == "alt + ctrl + period"
+    assert partial.hotkeys["cycle_stack"] == "Ctrl+Alt+`"
+    assert partial.hotkeys["cycle_stack_back"] == "Ctrl+Alt+,"
+    assert partial.hotkey_migration_notice is True
+
+    # 2. 两个目标都被占用时：均保留旧绑定，且不弹出迁移提示
+    all_conflict_path = tmp_path / "all_conflict.json"
+    all_conflict_path.write_text(
+        json.dumps(
+            {
+                "hotkeys": {
+                    "fit": "ctrl+alt+.",
+                    "save": "Ctrl+Alt+Comma",
+                    "cycle_stack": "Control+Alt+Backquote",
+                    "cycle_stack_back": "Ctrl+Alt+Shift+`",
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    all_conflict = load_settings(all_conflict_path)
+    assert all_conflict.hotkeys["cycle_stack"] == "Control+Alt+Backquote"
+    assert all_conflict.hotkeys["cycle_stack_back"] == "Ctrl+Alt+Shift+`"
+    assert all_conflict.hotkey_migration_notice is False

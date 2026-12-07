@@ -449,20 +449,30 @@ class HotkeyManager:
         if names is None:
             targets = [n for n in DEFAULT_HOTKEYS if n in self._by_name or n in self._suspended]
         else:
-            targets = [n for n in names if n in DEFAULT_HOTKEYS]
+            targets = list(dict.fromkeys(n for n in names if n in DEFAULT_HOTKEYS))
 
-        failed: list[str] = []
+        pending: list[tuple[str, str, _RegisteredHotkey]] = []
         for name in targets:
             default_combo = DEFAULT_HOTKEYS[name]
+            default_key = parse_hotkey(default_combo)
             if name in self._suspended:
-                mods, vk = parse_hotkey(default_combo)
                 self._suspended[name] = replace(
-                    self._suspended[name], combo=default_combo, modifiers=mods, vk=vk
+                    self._suspended[name],
+                    combo=default_combo,
+                    modifiers=default_key[0],
+                    vk=default_key[1],
                 )
                 continue
             entry = self._by_name.get(name)
             if entry is None:
                 continue
+            pending.append((name, default_combo, entry))
+            if (entry.modifiers, entry.vk) != default_key:
+                # 先统一释放组合键有变化的旧绑定，防止两动作互换默认键时逐个重绑彼此挡住
+                self.unregister(name)
+
+        failed: list[str] = []
+        for name, default_combo, entry in pending:
             if not self.register(
                 name,
                 default_combo,

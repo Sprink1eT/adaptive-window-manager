@@ -661,3 +661,47 @@ def test_reset_hotkeys_on_manager(qapp: QApplication) -> None:
     occupied.add((MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 0xBE))  # Ctrl+Alt+.
     assert mgr.reset_hotkeys() == ["cycle_stack"]
     mgr.unregister_all()
+
+
+def test_reset_hotkeys_handles_swapped_defaults(qapp: QApplication) -> None:
+    """两动作互换默认组合键后调用 reset_hotkeys() 应先统一释放再重绑并全部成功恢复。"""
+    active_ids: dict[int, tuple[int, int]] = {}
+    fired: list[str] = []
+
+    def fake_register(_hwnd: int, hotkey_id: int, modifiers: int, vk: int) -> bool:
+        key = (modifiers, vk)
+        if key in active_ids.values():
+            return False
+        active_ids[hotkey_id] = key
+        return True
+
+    mgr = HotkeyManager(
+        qapp,
+        register_fn=fake_register,
+        unregister_fn=lambda _h, hid: active_ids.pop(hid, None) is not None,
+    )
+    # 互换 fit <-> save，以及部分重置 cycle_stack <-> cycle_stack_back
+    assert mgr.register("fit", DEFAULT_HOTKEY_SAVE, lambda: fired.append("fit"))
+    assert mgr.register("save", DEFAULT_HOTKEY_FIT, lambda: fired.append("save"))
+    assert mgr.register(
+        "cycle_stack", DEFAULT_HOTKEY_CYCLE_STACK_BACK, lambda: fired.append("next")
+    )
+    assert mgr.register(
+        "cycle_stack_back", DEFAULT_HOTKEY_CYCLE_STACK, lambda: fired.append("prev")
+    )
+
+    assert mgr.reset_hotkeys(["fit", "save"]) == []
+    assert mgr._by_name["fit"].combo == DEFAULT_HOTKEY_FIT
+    assert mgr._by_name["save"].combo == DEFAULT_HOTKEY_SAVE
+    assert mgr._by_name["cycle_stack"].combo == DEFAULT_HOTKEY_CYCLE_STACK_BACK
+    assert mgr._by_name["cycle_stack_back"].combo == DEFAULT_HOTKEY_CYCLE_STACK
+
+    assert mgr.reset_hotkeys() == []
+    assert mgr._by_name["cycle_stack"].combo == DEFAULT_HOTKEY_CYCLE_STACK
+    assert mgr._by_name["cycle_stack_back"].combo == DEFAULT_HOTKEY_CYCLE_STACK_BACK
+
+    # 验证恢复后的回调仍正确对应原动作
+    assert mgr._handle_hotkey_id(mgr._by_name["fit"].hotkey_id) is True
+    assert mgr._handle_hotkey_id(mgr._by_name["save"].hotkey_id) is True
+    assert fired == ["fit", "save"]
+    mgr.unregister_all()

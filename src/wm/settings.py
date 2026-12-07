@@ -12,9 +12,12 @@ from __future__ import annotations
 import json
 import logging
 import os
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any, Final
+
+from wm._hotkey_probe import parse_hotkey
 
 logger = logging.getLogger(__name__)
 
@@ -83,8 +86,32 @@ def default_hotkeys_for_preset(preset: str = "standard") -> dict[str, str]:
     return dict(DEFAULT_HOTKEYS)
 
 
+def _combo_signature(combo: str) -> tuple[int, int] | frozenset[str]:
+    """把组合键规范化为可比较签名，用于迁移前判重（兼容大小写、空格与键名别名）。"""
+    try:
+        return parse_hotkey(combo)
+    except ValueError:
+        return frozenset(part.strip().lower() for part in combo.split("+") if part.strip())
+
+
+def _occupied_hotkey_signatures(
+    hotkeys: Mapping[str, Any],
+    *,
+    exclude: str,
+) -> set[tuple[int, int] | frozenset[str]]:
+    """收集除 ``exclude`` 外所有已知动作当前占用的有效组合键签名。"""
+    occupied: set[tuple[int, int] | frozenset[str]] = set()
+    for name, default_combo in DEFAULT_HOTKEYS.items():
+        if name == exclude:
+            continue
+        raw_val = hotkeys.get(name)
+        combo = raw_val.strip() if isinstance(raw_val, str) and raw_val.strip() else default_combo
+        occupied.add(_combo_signature(combo))
+    return occupied
+
+
 def _migrate_legacy_hotkeys(raw_hotkeys: dict[str, Any]) -> tuple[dict[str, Any], bool]:
-    """仅把仍停留在旧默认值（反引号）的叠放绑定迁到新默认；用户自定义绑定原样保留。"""
+    """仅把仍停留在旧默认值（反引号）的叠放绑定迁到新默认；目标键冲突或已自定义则原样保留。"""
     updated = dict(raw_hotkeys)
     migrated = False
     for action, legacy_sets in _LEGACY_BACKQUOTE_DEFAULTS.items():
@@ -92,9 +119,14 @@ def _migrate_legacy_hotkeys(raw_hotkeys: dict[str, Any]) -> tuple[dict[str, Any]
         if not isinstance(val, str):
             continue
         tokens = frozenset(part.strip().lower() for part in val.split("+") if part.strip())
-        if tokens in legacy_sets:
-            updated[action] = DEFAULT_HOTKEYS[action]
-            migrated = True
+        if tokens not in legacy_sets:
+            continue
+        target_combo = DEFAULT_HOTKEYS[action]
+        if _combo_signature(target_combo) in _occupied_hotkey_signatures(updated, exclude=action):
+            # 目标默认组合已被其他动作占用：保留旧绑定，避免制造内部冲突
+            continue
+        updated[action] = target_combo
+        migrated = True
     return updated, migrated
 
 
