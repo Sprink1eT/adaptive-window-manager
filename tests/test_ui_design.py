@@ -541,3 +541,44 @@ def test_design_doc_mentions_every_icon() -> None:
     text = DOC.read_text(encoding="utf-8")
     for name in icons.icon_names():
         assert f"`{name}`" in text, f"设计文档没有列出图标 {name}"
+
+
+def test_page_and_cards_do_not_show_unparented_labels_during_construction(
+    qapp: QApplication,
+) -> None:
+    from PySide6.QtCore import QEvent, QObject
+    from PySide6.QtWidgets import QLabel
+
+    from wm.ui.widgets import EmptyState, InfoBar, Page, SettingCard
+
+    shown: list[str] = []
+
+    class LabelShows(QObject):
+        def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802
+            if (
+                event.type() == QEvent.Type.Show
+                and isinstance(watched, QLabel)
+                and watched.isWindow()
+            ):
+                shown.append(watched.text())
+            return False
+
+    events = LabelShows()
+    qapp.installEventFilter(events)
+    try:
+        page = Page("测试", "标题说明")
+        card = SettingCard("设置", "说明", icon="info")
+        info = InfoBar(title="标题", message="信息")
+        empty = EmptyState("info", "空状态", "说明")
+        assert not shown
+
+        for widget in (card, info, empty):
+            page.add(widget)
+        page.show()
+        assert page.subtitle_label.isVisible()
+        assert card.description_label.isVisible()
+        assert info._title.isVisible() and info._message.isVisible()
+        assert empty.description_label.isVisible()
+        page.close()
+    finally:
+        qapp.removeEventFilter(events)

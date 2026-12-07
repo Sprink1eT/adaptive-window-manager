@@ -63,10 +63,13 @@ class SettingCard(QFrame, ThemeAware):
         self._icon_name = icon
         self._icon_label = QLabel()
         self._icon_label.setFixedSize(SIZE["icon_card"], SIZE["icon_card"])
-        self._icon_label.setVisible(icon is not None)
+        # 尚未入布局的标签默认随父控件显示，提前 show 会创建原生顶层窗口。
+        if icon is None:
+            self._icon_label.hide()
         self._title = text_label(title)
         self._desc = text_label(description, "caption", wrap=True)
-        self._desc.setVisible(bool(description))
+        if not description:
+            self._desc.hide()
 
         texts = QVBoxLayout()
         texts.setSpacing(0)
@@ -180,8 +183,10 @@ class InfoBar(QFrame, ThemeAware):
         self._icon_label.setFixedSize(SIZE["icon"] + 2, SIZE["icon"] + 2)
         self._title = text_label(title, "section")
         self._message = text_label(message, "secondary", wrap=True)
-        self._title.setVisible(bool(title))
-        self._message.setVisible(bool(message))
+        if not title:
+            self._title.hide()
+        if not message:
+            self._message.hide()
 
         texts = QVBoxLayout()
         texts.setSpacing(0)
@@ -248,7 +253,8 @@ class EmptyState(QWidget, ThemeAware):
         self._title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._desc = text_label(description, "secondary", wrap=True)
         self._desc.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._desc.setVisible(bool(description))
+        if not description:
+            self._desc.hide()
         self._layout = QVBoxLayout(self)
         self._layout.setContentsMargins(SPACE["xl"], SPACE["xxl"], SPACE["xl"], SPACE["xxl"])
         self._layout.setSpacing(SPACE["sm"])
