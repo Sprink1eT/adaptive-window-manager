@@ -770,6 +770,80 @@ def test_capturer_idle_watchdog_stops_without_frames(fake_wc: FakeWindowsCapture
     cap.close()
 
 
+def test_capturer_idle_timer_auto_stops_static_window(fake_wc: FakeWindowsCaptureModule) -> None:
+    """真实独立定时器：窗口静止不再送帧时，到达空闲期限自动停止并释放最近帧内存。"""
+    import time
+
+    cap = WindowCapturer(0x10, idle_stop_s=0.06)
+    cap.start()
+    fake_wc.deliver(np.zeros((4, 4, 4), np.uint8))
+    deadline = time.monotonic() + 1.5
+    while cap.is_alive and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert not cap.is_alive
+    assert fake_wc.controls[-1].stop_calls == 1
+    assert cap._latest is None
+
+
+def test_capturer_idle_timer_reschedules_after_touch(fake_wc: FakeWindowsCaptureModule) -> None:
+    """touch() 会推迟空闲定时器：到期发现距上次使用未满期限时自动按剩余时间重排。"""
+    import time
+
+    cap = WindowCapturer(0x10, idle_stop_s=0.10)
+    cap.start()
+    time.sleep(0.05)
+    cap.touch()
+    time.sleep(0.07)
+    assert cap.is_alive  # 自 touch 起仅经过 ~70 ms，尚未满 100 ms
+    deadline = time.monotonic() + 1.5
+    while cap.is_alive and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert not cap.is_alive
+    cap.close()
+
+
+def test_idle_timer_clears_cached_capturer(
+    fake_wc: FakeWindowsCaptureModule,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """空闲定时器自动停止会话时，应同步清理模块级 _cached_capturer 引用。"""
+    import time
+
+    orig_capturer = capture.WindowCapturer
+
+    def _short_idle(hwnd: int, **kwargs: Any) -> WindowCapturer:
+        kwargs.setdefault("idle_stop_s", 0.05)
+        return orig_capturer(hwnd, **kwargs)
+
+    monkeypatch.setattr(capture, "WindowCapturer", _short_idle)
+    cap = capture._get_cached_capturer(0x10)
+    assert cap is not None
+    assert capture._cached_capturer is cap
+    deadline = time.monotonic() + 1.5
+    while capture._cached_capturer is not None and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert capture._cached_capturer is None
+    assert not cap.is_alive
+
+
+def test_capturer_closed_during_start_does_not_schedule_timer(
+    fake_wc: FakeWindowsCaptureModule,
+) -> None:
+    """窗口在 start() 过程中已关闭时，不得再启动空闲定时器。"""
+    original = fake_wc.WindowsCapture.start_free_threaded
+
+    def start_and_close(self: Any) -> FakeCaptureControl:
+        control: FakeCaptureControl = original(self)
+        self.closed_handler()
+        return control
+
+    fake_wc.WindowsCapture.start_free_threaded = start_and_close  # type: ignore[method-assign]
+    cap = WindowCapturer(0x10, idle_stop_s=10.0)
+    cap.start()
+    assert not cap.is_alive
+    assert cap._idle_timer is None
+
+
 def test_capturer_callback_errors_are_swallowed(fake_wc: FakeWindowsCaptureModule) -> None:
     cap = WindowCapturer(0x10)
     cap.start()

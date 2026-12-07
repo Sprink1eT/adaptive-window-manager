@@ -16,8 +16,8 @@
 - 因此用 :class:`WindowCapturer` 长期持有一个会话，后台线程只负责把最新帧复制下来，
   取图时只做裁剪和去掉 Alpha 通道；
 - 模块级缓存只保留“一个窗口一个会话”（探测一次只针对一个窗口），换窗口时关闭旧会话；
-  会话空闲超过 ``_IDLE_STOP_S`` 秒会在收到下一帧时自动停止，避免播放视频的窗口
-  在后台持续占用 CPU。调用 :func:`close_all` 可立即释放。
+  会话空闲超过 ``_IDLE_STOP_S`` 秒会由独立定时器自动停止（窗口静止不送帧也能关闭），
+  并释放缓存引用与最近帧内存。调用 :func:`close_all` 可立即释放。
 
 本模块必须能在 Linux 上导入（单元测试在 Linux 上跑），因此 ``windows_capture``、
 ``ctypes.WinDLL`` 等 Windows 专属依赖全部在函数内部延迟加载。
@@ -192,12 +192,20 @@ def _capture_printwindow(hwnd: int) -> ImageU8:
 # 模块级会话缓存
 # ---------------------------------------------------------------------------
 
-_CACHE_LOCK = threading.Lock()
+_CACHE_LOCK = threading.RLock()
 _cached_capturer: WindowCapturer | None = None
 _wgc_disabled_hwnds: set[int] = set()
 _wgc_mismatch_streak: dict[int, int] = {}
 _wgc_globally_unavailable = False
 _atexit_registered = False
+
+
+def _on_capturer_closed(capturer: WindowCapturer) -> None:
+    """空闲定时器或窗口关闭回调停掉会话后，及时释放模块级缓存引用。"""
+    global _cached_capturer
+    with _CACHE_LOCK:
+        if _cached_capturer is capturer:
+            _cached_capturer = None
 
 
 def _get_cached_capturer(hwnd: int) -> WindowCapturer | None:
@@ -218,7 +226,7 @@ def _get_cached_capturer(hwnd: int) -> WindowCapturer | None:
         if current is not None:
             current.close()
 
-        capturer = WindowCapturer(hwnd)
+        capturer = WindowCapturer(hwnd, on_close=_on_capturer_closed)
         try:
             capturer.start()
         except CaptureUnavailableError as exc:
