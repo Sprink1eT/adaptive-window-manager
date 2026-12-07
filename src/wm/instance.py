@@ -16,7 +16,9 @@ from PySide6.QtNetwork import QLocalServer, QLocalSocket
 
 logger = logging.getLogger(__name__)
 
-_MESSAGE_SHOW: Final[bytes] = b"show"
+MESSAGE_SHOW: Final[bytes] = b"show"
+# 安装/卸载程序用它请求“优雅退出”，而不是直接强杀进程（强杀会跳过探测中的窗口还原）。
+MESSAGE_QUIT: Final[bytes] = b"quit"
 
 
 def _server_name() -> str:
@@ -34,9 +36,10 @@ SERVER_NAME: Final[str] = _server_name()
 
 
 class InstanceServer(QObject):
-    """已运行实例一侧：监听激活请求，收到 "show" 就发出 ``activated``。"""
+    """已运行实例一侧：监听请求，"show" 发出 ``activated``，"quit" 发出 ``quit_requested``。"""
 
     activated = Signal()
+    quit_requested = Signal()
 
     def __init__(self, parent: QObject | None = None, name: str = SERVER_NAME) -> None:
         super().__init__(parent)
@@ -73,8 +76,10 @@ class InstanceServer(QObject):
     def _on_ready_read(self, sock: QLocalSocket) -> None:
         while sock.canReadLine():
             line = bytes(sock.readLine().data()).strip()
-            if line == _MESSAGE_SHOW:
+            if line == MESSAGE_SHOW:
                 self.activated.emit()
+            elif line == MESSAGE_QUIT:
+                self.quit_requested.emit()
 
     def _drop(self, sock: QLocalSocket) -> None:
         if sock in self._sockets:
@@ -82,8 +87,10 @@ class InstanceServer(QObject):
         sock.deleteLater()
 
 
-def notify_running_instance(timeout_ms: int = 500, name: str = SERVER_NAME) -> bool:
-    """新进程一侧：连接已运行实例并发送 "show"；成功返回 True。
+def notify_running_instance(
+    timeout_ms: int = 500, name: str = SERVER_NAME, message: bytes = MESSAGE_SHOW
+) -> bool:
+    """新进程一侧：连接已运行实例并发送 ``message``（默认 "show"）；成功返回 True。
 
     为什么用阻塞等待：此时新进程马上要退出，没有事件循环可用，
     且超时很短（默认 500 ms），不会造成可感知的卡顿。
@@ -92,7 +99,7 @@ def notify_running_instance(timeout_ms: int = 500, name: str = SERVER_NAME) -> b
     sock.connectToServer(name)
     if not sock.waitForConnected(timeout_ms):
         return False
-    sock.write(_MESSAGE_SHOW + b"\n")
+    sock.write(message + b"\n")
     ok = sock.waitForBytesWritten(timeout_ms)
     sock.disconnectFromServer()
     if sock.state() != QLocalSocket.LocalSocketState.UnconnectedState:

@@ -53,41 +53,55 @@ def _check_activation_between_processes() -> None:
     # 子进程由 Python 直接执行，优化模式下也必须执行这些检查。
     if not server.listen():
         raise AssertionError(f"Instance server failed to listen on {name}")
-    spy = QSignalSpy(server.activated)
+    spies = {
+        instance.MESSAGE_SHOW: QSignalSpy(server.activated),
+        # 安装/卸载程序靠 quit 消息请求优雅退出，必须独立于 show 触发
+        instance.MESSAGE_QUIT: QSignalSpy(server.quit_requested),
+    }
     try:
-        # 第二次启动发生在独立进程中，不能复用测试进程里的 Qt 状态。
-        worker = subprocess.Popen(
-            [
-                sys.executable,
-                "-c",
-                "import sys; from PySide6.QtCore import QCoreApplication; "
-                "from wm.instance import notify_running_instance; "
-                "app = QCoreApplication([]); "
-                "sys.exit(0 if notify_running_instance(2000, name=sys.argv[1]) else 1)",
-                name,
-            ],
-        )
-        try:
-            deadline = time.monotonic() + 10
-            while time.monotonic() < deadline:
-                app.processEvents()
-                if worker.poll() is not None and spy.count() != 0:
-                    break
-                if worker.poll() not in (None, 0):
-                    break
-                time.sleep(0.01)
-            returncode = worker.poll()
-            if returncode != 0:
-                raise AssertionError(f"Activation client did not succeed (exit code: {returncode})")
-            signal_count = spy.count()
-            if signal_count != 1:
-                raise AssertionError(f"Expected one activation signal, got {signal_count}")
-        finally:
-            if worker.poll() is None:
-                worker.kill()
-            worker.wait(timeout=5)
+        for message, spy in spies.items():
+            _send_and_expect(app, name, message, spy)
+        # 两条消息互不串扰：每个信号恰好各触发一次
+        for spy in spies.values():
+            if spy.count() != 1:
+                raise AssertionError(f"Expected one signal, got {spy.count()}")
     finally:
         server.close()
+
+
+def _send_and_expect(app: QApplication, name: str, message: bytes, spy: QSignalSpy) -> None:
+    # 第二次启动发生在独立进程中，不能复用测试进程里的 Qt 状态。
+    worker = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import sys; from PySide6.QtCore import QCoreApplication; "
+            "from wm.instance import notify_running_instance; "
+            "app = QCoreApplication([]); "
+            "sys.exit(0 if notify_running_instance(2000, name=sys.argv[1], "
+            "message=sys.argv[2].encode()) else 1)",
+            name,
+            message.decode(),
+        ],
+    )
+    try:
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            app.processEvents()
+            if worker.poll() is not None and spy.count() != 0:
+                break
+            if worker.poll() not in (None, 0):
+                break
+            time.sleep(0.01)
+        returncode = worker.poll()
+        if returncode != 0:
+            raise AssertionError(f"Client did not succeed (exit code: {returncode})")
+        if spy.count() != 1:
+            raise AssertionError(f"Expected one signal for {message!r}, got {spy.count()}")
+    finally:
+        if worker.poll() is None:
+            worker.kill()
+        worker.wait(timeout=5)
 
 
 def test_listen_twice_cleans_stale(qapp: QCoreApplication) -> None:
