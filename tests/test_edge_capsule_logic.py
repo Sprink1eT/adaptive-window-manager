@@ -530,3 +530,13 @@ def test_avoid_bottom_reconciles_hidden_hover_and_hit_rect_without_drag(
     live.set_avoid_bottom(0)
     assert live.dock == dock
     assert live.current_rect() == hidden_rect(screen, dock)
+
+    # 4. 可用高度小于胶囊默认高度时，压缩胶囊高度而非突破 avoid_bottom 禁区
+    tight_screen = Rect(0, 0, 1920, 500)
+    tight_hidden = hidden_rect(tight_screen, dock, avoid_bottom=470)
+    assert tight_hidden == Rect(x=1912, y=0, width=8, height=30)
+    tight_hover = hover_rect(tight_screen, dock, cursor_y=450, avoid_bottom=470)
+    assert tight_hover.y == 0
+    assert tight_hover.y + tight_hover.height <= 30
+    tight_hot = capsule_hot_zone(tight_screen, dock, avoid_bottom=470)
+    assert tight_hot.y + tight_hot.height <= 30

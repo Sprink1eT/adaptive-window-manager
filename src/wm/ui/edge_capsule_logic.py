@@ -133,9 +133,8 @@ def _dock_center_y(screen: Rect, dock: DockState) -> int:
     return screen.y + round(screen.height * clamp_y_ratio(dock.y_ratio))
 
 
-def _capsule_max_y(screen: Rect, height: int, avoid_bottom: int) -> int:
-    safe_bottom = max(screen.y + height, screen.y + screen.height - max(0, avoid_bottom))
-    return safe_bottom - height
+def _safe_bottom(screen: Rect, avoid_bottom: int) -> int:
+    return max(screen.y + 1, screen.y + screen.height - max(0, avoid_bottom))
 
 
 def hidden_rect(
@@ -147,11 +146,11 @@ def hidden_rect(
     avoid_bottom: int = 0,
 ) -> Rect:
     """贴边隐藏态胶囊矩形：紧贴左/右边缘，纵向按 ``y_ratio`` 居中对齐并避让底栏。"""
+    safe_bottom = _safe_bottom(screen, avoid_bottom)
     w = _clamp_int(thickness, 1, max(1, screen.width))
-    h = _clamp_int(length, 1, max(1, screen.height))
+    h = _clamp_int(length, 1, max(1, safe_bottom - screen.y))
     x = screen.x if dock.edge == "left" else screen.x + screen.width - w
-    max_y = _capsule_max_y(screen, h, avoid_bottom)
-    y = _clamp_int(_dock_center_y(screen, dock) - h // 2, screen.y, max_y)
+    y = _clamp_int(_dock_center_y(screen, dock) - h // 2, screen.y, safe_bottom - h)
     return Rect(x=x, y=y, width=w, height=h)
 
 
@@ -175,7 +174,7 @@ def hover_rect(
     if cursor_y is not None and max_follow_offset > 0:
         offset = round((cursor_y - (base.y + base.height // 2)) * max(0.0, damping))
         dy = _clamp_int(offset, -max_follow_offset, max_follow_offset)
-    y = _clamp_int(base.y + dy, screen.y, _capsule_max_y(screen, base.height, avoid_bottom))
+    y = _clamp_int(base.y + dy, screen.y, _safe_bottom(screen, avoid_bottom) - base.height)
     return Rect(x=x, y=y, width=w, height=base.height)
 
 
@@ -247,7 +246,7 @@ def capsule_hot_zone(
     pad = max(0, padding)
     x = screen.x if dock.edge == "left" else max(screen.x, base.x - pad)
     right = min(screen.x + screen.width, base.x + base.width + pad)
-    safe_bottom = max(screen.y + 1, screen.y + screen.height - max(0, avoid_bottom))
+    safe_bottom = _safe_bottom(screen, avoid_bottom)
     top = min(max(screen.y, base.y - pad), safe_bottom - 1)
     bottom = min(safe_bottom, base.y + base.height + pad)
     return Rect(x=x, y=top, width=max(1, right - x), height=max(1, bottom - top))
