@@ -37,6 +37,7 @@ from wm.types import (
     Rect,
     WindowInfo,
 )
+from wm.ui.texts import MSG_CAPTURE_PRIVATE
 from wm.winapi import UndoStack, WindowAccessDenied
 
 
@@ -310,7 +311,7 @@ def test_fit_miss_starts_auto_probe(
     """缓存未命中时启动自动探测（交给探测流程），控制器自己不移动窗口也不弹气泡。"""
     controller, _store, undo_stack, _tray, _hotkeys, messages, _quit = _build_controller(qapp)
     flow = controller.probe_flow
-    win = _make_win(hwnd=0x2202)
+    win = _make_win(hwnd=0x2202, process_name="notepad.exe")
     set_called: list[int] = []
 
     monkeypatch.setattr(winapi, "get_foreground_window", lambda: win)
@@ -328,6 +329,42 @@ def test_fit_miss_starts_auto_probe(
     assert flow.started == [(0x2202, False)]  # type: ignore[attr-defined]
     controller.shutdown()
     assert flow.calls[-1] == "shutdown"  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize("process_name", [" WeChat.EXE ", "Weixin.Exe", " player.exe ", ""])
+def test_private_window_blocks_image_actions_but_allows_saved_geometry(
+    qapp: QApplication, monkeypatch: pytest.MonkeyPatch, process_name: str
+) -> None:
+    controller, store, undo_stack, _tray, _hotkeys, messages, _quit = _build_controller(qapp)
+    controller.settings.local_only_apps = [" Player.EXE "]
+    win = _make_win(process_name=process_name)
+    monkeypatch.setattr(winapi, "get_foreground_window", lambda: win)
+    monkeypatch.setattr(winapi, "get_window_info", lambda _hwnd: win)
+    moved: list[int] = []
+    monkeypatch.setattr(winapi, "set_window_rect", lambda hwnd, _rect: moved.append(hwnd))
+
+    def unexpected_video(*_args: object) -> bool:
+        pytest.fail("隐私窗口不应启动视频截图")
+
+    monkeypatch.setattr(controller._video_fit, "start", unexpected_video)
+    try:
+        assert not controller.fit_foreground()
+        assert not controller.reprobe_foreground()
+        assert not controller.reprobe_window(win)
+        assert not controller.video_fit_foreground()
+        controller._hinted_win = win
+        controller._fit_hinted_video()
+        assert controller.probe_flow.started == []  # type: ignore[attr-defined]
+        assert moved == [] and len(undo_stack) == 0
+        assert len(messages) == 5
+        assert all(message == MSG_CAPTURE_PRIVATE for _, message in messages)
+
+        store.put(_make_profile(win, width=1000, height=700))
+        assert controller.fit_foreground()
+        assert moved == [win.hwnd]
+        assert controller.probe_flow.started == []  # type: ignore[attr-defined]
+    finally:
+        controller.shutdown()
 
 
 def test_fit_handles_elevated_window_access_denied(
@@ -535,7 +572,7 @@ def test_tray_signals_pause_fit_quit_and_hotkey_dispatch(
 
     # 触发 reprobe 热键：原生事件回调内仅排入 QTimer.singleShot(0)，不立即同步执行
     flow = controller.probe_flow
-    fg_win = _make_win(hwnd=0x2501)
+    fg_win = _make_win(hwnd=0x2501, process_name="notepad.exe")
     monkeypatch.setattr(winapi, "get_foreground_window", lambda: fg_win)
     reprobe_id = hotkeys._by_name["reprobe"].hotkey_id
     messages.clear()

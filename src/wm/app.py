@@ -710,6 +710,8 @@ class AppController:
         """适配指定窗口的视频比例（热键与黑边提示卡片共用）。"""
         if self._probe_busy("视频适配") or self._video_fit.busy:
             return False
+        if not self._allow_window_capture(win):
+            return False
         self._video_hint.suppress(win.hwnd)
         self._probe.finalize_pending()
         # 先压撤销栈；没改动窗口时在结束回调里丢掉这一步
@@ -769,7 +771,17 @@ class AppController:
             logger.info("已暂停，拒绝自动探测 (hwnd=0x%X)", win.hwnd)
             self._tray.show_message(APP_NAME, MSG_PROBE_PAUSED)
             return False
+        if not self._allow_window_capture(win):
+            return False
         return self._probe.start(win, reprobe=reprobe)
+
+    def _allow_window_capture(self, win: WindowInfo) -> bool:
+        if self.settings.allows_window_capture(win.process_name):
+            return True
+        from wm.ui.texts import MSG_CAPTURE_PRIVATE
+
+        self._tray.show_message(APP_NAME, MSG_CAPTURE_PRIVATE)
+        return False
 
     def _fit_window(self, win: WindowInfo, *, started_at: float) -> bool:
         """执行查缓存、压撤销栈并恢复窗口尺寸的核心流程；未命中缓存时启动自动探测。"""
