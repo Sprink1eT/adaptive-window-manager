@@ -87,10 +87,12 @@ def _default_python_exe() -> str:
 
 
 def build_command(python_exe: str | None = None) -> str:
-    """生成写入注册表的命令行：``"<pythonw>" -m wm.app``。
+    """生成写入注册表的命令行：打包版只需 exe，源码版使用 ``"<pythonw>" -m wm.app``。
 
     路径必须加引号，否则安装在带空格目录（如 ``C:\\Users\\Some One``）时 Run 项会解析失败。
     """
+    if python_exe is None and getattr(sys, "frozen", False):
+        return f'"{sys.executable}"'
     exe = python_exe if python_exe is not None else _default_python_exe()
     return f'"{exe}" -m wm.app'
 

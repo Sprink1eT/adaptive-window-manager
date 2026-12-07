@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import sys
+
+import pytest
+
 from wm import autostart
 
 
@@ -37,6 +41,19 @@ def test_build_command_default_ends_with_module() -> None:
     cmd = autostart.build_command()
     assert cmd.startswith('"')
     assert cmd.endswith('" -m wm.app')
+
+
+def test_enable_packaged_app_writes_exe_without_module_args(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    exe = r"C:\Program Files\AdaptiveWM\AdaptiveWM.exe"
+    monkeypatch.setattr(sys, "executable", exe)
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    reg = FakeRegistry()
+
+    assert autostart.set_enabled(True, reg) is True
+    assert reg.values[autostart.VALUE_NAME] == f'"{exe}"'
+    assert autostart.is_enabled(reg, exists=lambda path: path == exe) is True
 
 
 def test_enable_then_disable() -> None:
@@ -87,8 +104,6 @@ def test_failures_return_false() -> None:
 
 
 def test_default_backend_on_non_windows_fails_gracefully() -> None:
-    import sys
-
     if sys.platform == "win32":
         return
     assert autostart.set_enabled(True) is False

@@ -18,6 +18,9 @@ dependencies = [
 [project.scripts]
 awm = "wm.app:main"
 
+[project.gui-scripts]
+awm-gui = "wm.app:main"
+
 [dependency-groups]
 dev = ["pytest>=8", "pytest-cov>=5", "ruff>=0.8", "mypy>=1.13"]
 
