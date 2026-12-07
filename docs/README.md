@@ -10,6 +10,14 @@
 | [plan-b.md](current/plan-b.md) | 能力 B（多窗口排布）方案 |
 | [design-system.md](current/design-system.md) | Fluent 2 设计系统：令牌、组件、动效 |
 | [packaging.md](current/packaging.md) | Windows 无控制台启动、单文件打包与验证 |
+| [design-language.md](current/design-language.md) | v0.3 设计语言选型（液态玻璃 vs M3 Expressive）、令牌增量、无障碍树规则 |
+
+## 进行中的任务与交接（`tasks/`、`handoff/`）
+
+| 文件 | 内容 |
+| --- | --- |
+| [tasks/README.md](tasks/README.md) | v0.3 界面与交互阶段：任务 50–60 的索引、顺序、共用验收 |
+| [handoff/trae-kickoff.md](handoff/trae-kickoff.md) | 交给 Trae 的启动提示词与协作约定 |
 
 ## 归档（`archive/`，已完成阶段，仅供查阅）
 
