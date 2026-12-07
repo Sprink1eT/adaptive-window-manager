@@ -50,7 +50,9 @@ def _check_activation_between_processes() -> None:
     app = QApplication([])
     name = f"awm-test-{uuid.uuid4().hex}"
     server = instance.InstanceServer(name=name)
-    assert server.listen() is True
+    # 子进程由 Python 直接执行，优化模式下也必须执行这些检查。
+    if not server.listen():
+        raise AssertionError(f"Instance server failed to listen on {name}")
     spy = QSignalSpy(server.activated)
     try:
         # 第二次启动发生在独立进程中，不能复用测试进程里的 Qt 状态。
@@ -74,8 +76,12 @@ def _check_activation_between_processes() -> None:
                 if worker.poll() not in (None, 0):
                     break
                 time.sleep(0.01)
-            assert worker.poll() == 0
-            assert spy.count() == 1
+            returncode = worker.poll()
+            if returncode != 0:
+                raise AssertionError(f"Activation client did not succeed (exit code: {returncode})")
+            signal_count = spy.count()
+            if signal_count != 1:
+                raise AssertionError(f"Expected one activation signal, got {signal_count}")
         finally:
             if worker.poll() is None:
                 worker.kill()
