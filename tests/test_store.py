@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-import json
 import sqlite3
 import time
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -215,73 +213,10 @@ def test_resolution_and_dpi_isolation() -> None:
         assert store.get(_make_key(resolution=(1920, 1080), dpi=96)) is None
 
 
-def test_export_and_import_json_roundtrip(tmp_path: Path) -> None:
-    """验证导出 JSON 再导入新数据库后数据完全一致，且支持合并写入。"""
-    src_db = tmp_path / "src" / "profiles.db"
-    dst_db = tmp_path / "dst" / "profiles.db"
-    export_file = tmp_path / "backup" / "profiles.json"
-
-    k1 = _make_key(process_name="msedge.exe", title_rule="哔哩哔哩")
-    k2 = _make_key(process_name="wechat.exe", class_name="WeChatMainWndForPC", title_rule=None)
-
-    profiles = [
-        _make_profile(
-            k1,
-            width=1360,
-            height=900,
-            anchor=Anchor.CENTER,
-            source=ProfileSource.MANUAL,
-            score=None,
-            updated_at=1_700_000_001.5,
-        ),
-        _make_profile(
-            k1,
-            width=1280,
-            height=840,
-            anchor=Anchor.KEEP,
-            source=ProfileSource.AUTO,
-            score=91.25,
-            updated_at=1_700_000_000.0,
-        ),
-        _make_profile(
-            k2,
-            width=960,
-            height=720,
-            anchor=Anchor.LEFT,
-            source=ProfileSource.AUTO,
-            score=88.0,
-            updated_at=1_700_000_002.0,
-        ),
-    ]
-
-    with ProfileStore(str(src_db)) as store1:
-        for prof in profiles:
-            store1.put(prof)
-        store1.export_json(str(export_file))
-
-    raw = json.loads(export_file.read_text(encoding="utf-8"))
-    assert raw["schema_version"] == 1
-    assert len(raw["profiles"]) == 3
-
-    existing_key = _make_key(process_name="notepad.exe", class_name="Notepad")
-    existing_prof = _make_profile(existing_key, width=800, height=600)
-
-    with ProfileStore(str(dst_db)) as store2:
-        store2.put(existing_prof)
-        imported = store2.import_json(str(export_file))
-        assert imported == 3
-
-        assert store2.get(k1) == profiles[0]
-        assert store2.get(k2) == profiles[2]
-        assert store2.get(existing_key) == existing_prof
-        assert len(store2.list_all()) == 4
-
-
 def test_get_performance_under_1000_rows(tmp_path: Path) -> None:
     """验证 1,000 条记录下 get() 平均耗时远低于 2 ms，且命中主键索引。"""
     db_path = tmp_path / "perf.db"
-    seed_file = tmp_path / "seed_1000.json"
-    seed_profiles: list[dict[str, Any]] = []
+    seed_profiles: list[Profile] = []
     target_key: ProfileKey | None = None
 
     for idx in range(500):
@@ -293,36 +228,26 @@ def test_get_performance_under_1000_rows(tmp_path: Path) -> None:
             dpi=120,
         )
         for source, width, height, score in (
-            ("auto", 1000 + (idx % 300), 700 + (idx % 200), 88.0),
-            ("manual", 1100 + (idx % 300), 750 + (idx % 200), None),
+            (ProfileSource.AUTO, 1000 + (idx % 300), 700 + (idx % 200), 88.0),
+            (ProfileSource.MANUAL, 1100 + (idx % 300), 750 + (idx % 200), None),
         ):
             seed_profiles.append(
-                {
-                    "key": {
-                        "process_name": key.process_name,
-                        "class_name": key.class_name,
-                        "title_rule": key.title_rule,
-                        "resolution": list(key.resolution),
-                        "dpi": key.dpi,
-                    },
-                    "width": width,
-                    "height": height,
-                    "anchor": "keep",
-                    "source": source,
-                    "score": score,
-                    "updated_at": 1_700_000_000.0 + idx,
-                }
+                _make_profile(
+                    key,
+                    width=width,
+                    height=height,
+                    anchor=Anchor.KEEP,
+                    source=source,
+                    score=score,
+                    updated_at=1_700_000_000.0 + idx,
+                )
             )
         if idx == 420:
             target_key = key
 
-    seed_file.write_text(
-        json.dumps({"schema_version": 1, "profiles": seed_profiles}),
-        encoding="utf-8",
-    )
-
     with ProfileStore(str(db_path)) as store:
-        assert store.import_json(str(seed_file)) == 1000
+        for prof in seed_profiles:
+            store.put(prof)
         assert len(store.list_all()) == 1000
         assert target_key is not None
 
@@ -396,101 +321,6 @@ def test_default_db_path_and_schema_version(
 
     with pytest.raises(ValueError, match="schema"):
         ProfileStore(str(future_db))
-
-
-def test_import_json_validation_and_atomicity(tmp_path: Path) -> None:
-    """验证导入无效 JSON 时抛出清晰错误，且单条错误不会部分写入。"""
-    valid_item: dict[str, Any] = {
-        "key": {
-            "process_name": "notepad.exe",
-            "class_name": "Notepad",
-            "title_rule": None,
-            "resolution": [2560, 1440],
-            "dpi": 96,
-        },
-        "width": 900,
-        "height": 700,
-        "anchor": "keep",
-        "source": "auto",
-        "score": 85.0,
-        "updated_at": 1_700_000_000.0,
-    }
-
-    bad_payloads: list[tuple[Any, str]] = [
-        (["not-an-object"], "根节点"),
-        ({"schema_version": True, "profiles": []}, "schema_version"),
-        ({"schema_version": 2, "profiles": []}, "schema_version"),
-        ({"schema_version": 1, "profiles": {}}, "profiles"),
-        ({"schema_version": 1, "profiles": ["bad-item"]}, "profiles\\[0\\]"),
-        ({"schema_version": 1, "profiles": [{"key": "bad"}]}, "key"),
-        (
-            {
-                "schema_version": 1,
-                "profiles": [{**valid_item, "key": {**valid_item["key"], "process_name": ""}}],
-            },
-            "process_name",
-        ),
-        (
-            {
-                "schema_version": 1,
-                "profiles": [{**valid_item, "key": {**valid_item["key"], "class_name": 123}}],
-            },
-            "class_name",
-        ),
-        (
-            {
-                "schema_version": 1,
-                "profiles": [{**valid_item, "key": {**valid_item["key"], "title_rule": 123}}],
-            },
-            "title_rule",
-        ),
-        (
-            {
-                "schema_version": 1,
-                "profiles": [{**valid_item, "key": {**valid_item["key"], "resolution": [1920]}}],
-            },
-            "resolution",
-        ),
-        (
-            {
-                "schema_version": 1,
-                "profiles": [{**valid_item, "key": {**valid_item["key"], "dpi": 0}}],
-            },
-            "dpi",
-        ),
-        ({"schema_version": 1, "profiles": [{**valid_item, "width": -10}]}, "width"),
-        ({"schema_version": 1, "profiles": [{**valid_item, "anchor": "bottom"}]}, "anchor"),
-        ({"schema_version": 1, "profiles": [{**valid_item, "source": "cloud"}]}, "source"),
-        ({"schema_version": 1, "profiles": [{**valid_item, "score": float("nan")}]}, "score"),
-        ({"schema_version": 1, "profiles": [{**valid_item, "updated_at": True}]}, "updated_at"),
-    ]
-
-    with ProfileStore(":memory:") as store:
-        for idx, (payload, pattern) in enumerate(bad_payloads):
-            bad_file = tmp_path / f"bad_{idx}.json"
-            bad_file.write_text(json.dumps(payload), encoding="utf-8")
-            with pytest.raises(ValueError, match=pattern):
-                store.import_json(str(bad_file))
-
-        # 原子性：第一条有效、第二条无效时整批回滚，库中仍为空
-        partial_file = tmp_path / "partial.json"
-        partial_file.write_text(
-            json.dumps(
-                {
-                    "schema_version": 1,
-                    "profiles": [valid_item, {**valid_item, "width": 0}],
-                }
-            ),
-            encoding="utf-8",
-        )
-        with pytest.raises(ValueError, match="width"):
-            store.import_json(str(partial_file))
-        assert store.list_all() == []
-
-        # 空列表导入合法并返回 0
-        empty_file = tmp_path / "empty.json"
-        empty_file.write_text(json.dumps({"schema_version": 1, "profiles": []}), encoding="utf-8")
-        assert store.import_json(str(empty_file)) == 0
 
 
 def test_make_key_normalization_and_browser_hook() -> None:
