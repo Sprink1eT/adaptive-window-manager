@@ -188,6 +188,39 @@ def test_inspect_stored_data_counts_sizes_and_omits_titles(tmp_path: Path) -> No
     assert "私密内容" not in serialized
 
 
+def test_inspect_stored_data_handles_special_uri_chars_in_path(tmp_path: Path) -> None:
+    special_dir = tmp_path / "dir#1%20?x"
+    special_dir.mkdir()
+    profiles_path = special_dir / "profiles.db"
+    store = ProfileStore(str(profiles_path))
+    win = _make_win(process_name="notepad.exe", title="t")
+    store.put(
+        Profile(
+            key=make_key(win),
+            width=800,
+            height=600,
+            anchor=Anchor.KEEP,
+            source=ProfileSource.MANUAL,
+            score=None,
+            updated_at=1000.0,
+        )
+    )
+    store.close()
+
+    items = {
+        item.key: item
+        for item in inspect_stored_data(
+            settings_path=special_dir / "settings.json",
+            profiles_db_path=profiles_path,
+            learn_db_path=special_dir / "learn.db",
+            log_path=special_dir / "awm.log",
+            debug_directory=special_dir / "debug",
+            survey_path=special_dir / "survey" / "responses.jsonl",
+        )
+    }
+    assert items["profiles"].exists and items["profiles"].count == 1
+
+
 def test_log_window_id_and_app_logs_never_contain_window_title(
     qapp: QApplication,
     monkeypatch: pytest.MonkeyPatch,

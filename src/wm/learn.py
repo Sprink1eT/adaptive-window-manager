@@ -621,6 +621,7 @@ class WeightLearner:
             self._load()
             if not self._history:
                 self._conn.execute("DELETE FROM weights")
+                self._conn.commit()
             else:
                 self._save()
             return removed

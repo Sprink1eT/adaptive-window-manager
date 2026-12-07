@@ -487,3 +487,26 @@ def test_prune_expired_respects_retention_and_boundary(tmp_path: Path) -> None:
     for table in ("observations", "choices", "scenes", "sides", "weights", "focus_state"):
         assert conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0
     conn.close()
+
+
+def test_weight_learner_prune_before_commits_when_emptied(tmp_path: Path) -> None:
+    """单独调用 WeightLearner.prune_before 清空全部历史时必须提交事务。"""
+    import sqlite3
+
+    from wm.learn import _connect
+
+    path = tmp_path / "weights.db"
+    conn = _connect(path)
+    wl = WeightLearner(conn=conn)
+    wl.add_choice(Choice({"adjacency": 0.9}, [{"adjacency": 0.1}], timestamp=100.0, gain=1.0))
+    assert wl.history_size == 1
+    assert wl.prune_before(200.0) == 1
+    assert wl.history_size == 0
+    assert wl.weights == ArrangeWeights()
+    conn.close()
+
+    # 重开新连接核对 choices 与 weights 均已落盘清空
+    reopened = sqlite3.connect(path)
+    assert reopened.execute("SELECT COUNT(*) FROM choices").fetchone()[0] == 0
+    assert reopened.execute("SELECT COUNT(*) FROM weights").fetchone()[0] == 0
+    reopened.close()

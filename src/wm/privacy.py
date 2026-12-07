@@ -110,7 +110,7 @@ def _count_sqlite_rows(db_path: Path, tables: Sequence[str]) -> int:
     """以只读 URI 模式统计指定表的总行数；文件不存在或不可读时返回 0。"""
     if not db_path.is_file():
         return 0
-    uri = f"file:{db_path.resolve().as_posix()}?mode=ro"
+    uri = f"{db_path.resolve().as_uri()}?mode=ro"
     try:
         conn = sqlite3.connect(uri, uri=True, timeout=1.0)
     except sqlite3.Error:
