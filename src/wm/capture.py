@@ -192,7 +192,9 @@ def _capture_printwindow(hwnd: int) -> ImageU8:
 # 模块级会话缓存
 # ---------------------------------------------------------------------------
 
-_CACHE_LOCK = threading.RLock()
+# 明确串行化换窗和显式关闭；原生关闭回调只短暂持有缓存状态锁。
+_CACHE_OPERATION_LOCK = threading.Lock()
+_CACHE_LOCK = threading.Lock()
 _cached_capturer: WindowCapturer | None = None
 _wgc_disabled_hwnds: set[int] = set()
 _wgc_mismatch_streak: dict[int, int] = {}
@@ -209,51 +211,60 @@ def _on_capturer_closed(capturer: WindowCapturer) -> None:
 
 
 def _get_cached_capturer(hwnd: int) -> WindowCapturer | None:
-    """取得（必要时新建）针对 ``hwnd`` 的 WGC 会话；WGC 不可用时返回 ``None``。
-
-    缓存策略：全局只保留一个会话（探测每次只针对一个窗口），目标换了就关掉旧的。
-    整个过程持有缓存锁：新建会话约 100 ms，期间其他线程等待即可，换来逻辑简单。
-    """
-    global _cached_capturer, _wgc_globally_unavailable, _atexit_registered
-    with _CACHE_LOCK:
-        if _wgc_globally_unavailable or hwnd in _wgc_disabled_hwnds:
-            return None
-        current = _cached_capturer
-        if current is not None and current.hwnd == hwnd and current.is_alive:
-            current.touch()
-            return current
-        _cached_capturer = None
+    """取得针对 hwnd 的 WGC 会话，必要时串行替换；WGC 不可用时返回 None。"""
+    global _cached_capturer
+    with _CACHE_OPERATION_LOCK:
+        with _CACHE_LOCK:
+            if _wgc_globally_unavailable or hwnd in _wgc_disabled_hwnds:
+                return None
+            current = _cached_capturer
+            if current is not None and current.hwnd == hwnd and current.try_touch():
+                return current
+            _cached_capturer = None
+        # stop() 等原生线程结束，原生线程的关闭回调还需要缓存状态锁。
         if current is not None:
             current.close()
+        return _start_cached_capturer(hwnd)
 
-        capturer = WindowCapturer(hwnd, on_close=_on_capturer_closed)
-        try:
-            capturer.start()
-        except CaptureUnavailableError as exc:
+
+def _start_cached_capturer(hwnd: int) -> WindowCapturer | None:
+    """在串行区内启动新会话；原生回调不能等待调用方持有的状态锁。"""
+    global _cached_capturer, _wgc_globally_unavailable, _atexit_registered
+    capturer = WindowCapturer(hwnd, on_close=_on_capturer_closed)
+    try:
+        capturer.start()
+    except CaptureUnavailableError as exc:
+        with _CACHE_LOCK:
             if isinstance(exc.__cause__, ImportError):
                 _wgc_globally_unavailable = True
             else:
                 _wgc_disabled_hwnds.add(hwnd)
-            logger.info("WGC 不可用，改用 PrintWindow: %s", exc)
-            return None
-        if not _atexit_registered:
-            # 解释器退出前停掉后台线程，避免它在 Python 关闭过程中回调
-            atexit.register(close_all)
-            _atexit_registered = True
-        _cached_capturer = capturer
-        return capturer
+        logger.info("WGC 不可用，改用 PrintWindow: %s", exc)
+        return None
+    with _CACHE_LOCK:
+        if capturer.is_alive:
+            if not _atexit_registered:
+                atexit.register(close_all)
+                _atexit_registered = True
+            _cached_capturer = capturer
+            return capturer
+    # 窗口可在 start() 返回前关闭；不能发布已关闭的会话。
+    capturer.close()
+    return None
 
 
 def _disable_wgc_for(hwnd: int, capturer: WindowCapturer, reason: str) -> None:
-    """该窗口的 WGC 一帧都没送来：本进程内不再对它使用 WGC，避免每次都白等。"""
+    """该窗口没有可用的 WGC 帧，本进程内切换到 PrintWindow。"""
     global _cached_capturer
-    logger.info("hwnd=0x%X 的 WGC %s，此后改用 PrintWindow", hwnd, reason)
-    with _CACHE_LOCK:
-        _wgc_disabled_hwnds.add(hwnd)
-        _wgc_mismatch_streak.pop(hwnd, None)
-        if _cached_capturer is capturer:
+    with _CACHE_OPERATION_LOCK:
+        with _CACHE_LOCK:
+            if _cached_capturer is not capturer:
+                return
+            _wgc_disabled_hwnds.add(hwnd)
+            _wgc_mismatch_streak.pop(hwnd, None)
             _cached_capturer = None
-    capturer.close()
+        logger.info("hwnd=0x%X 的 WGC %s，此后改用 PrintWindow", hwnd, reason)
+        capturer.close()
 
 
 def _record_wgc_outcome(hwnd: int, capturer: WindowCapturer, source: _WgcSource) -> None:
@@ -294,13 +305,14 @@ def _record_wgc_outcome(hwnd: int, capturer: WindowCapturer, source: _WgcSource)
 def close_all() -> None:
     """关闭缓存的 WGC 会话，并清除“某窗口 WGC 不可用”的记忆。"""
     global _cached_capturer
-    with _CACHE_LOCK:
-        capturer = _cached_capturer
-        _cached_capturer = None
-        _wgc_disabled_hwnds.clear()
-        _wgc_mismatch_streak.clear()
-    if capturer is not None:
-        capturer.close()
+    with _CACHE_OPERATION_LOCK:
+        with _CACHE_LOCK:
+            capturer = _cached_capturer
+            _cached_capturer = None
+            _wgc_disabled_hwnds.clear()
+            _wgc_mismatch_streak.clear()
+        if capturer is not None:
+            capturer.close()
 
 
 # ---------------------------------------------------------------------------
