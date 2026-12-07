@@ -22,8 +22,10 @@
 - settings.py 只由你改；新增字段要给默认值、迁移，并有测试。
 - 先跑 uv run ruff format --check . && uv run ruff check . && uv run pytest；mypy 能过就过。失败要贴输出，不要说“应该没问题”。
 - 动真实窗口、热键、托盘的代码必须在我的 Windows 上实测，列出手动清单，克劳德大小姐会在真机上验收。
+- 直接开 PR（不用刻意用 Draft 省额度，也不用等打磨到完美才提 PR）。PR 创建/更新后，等待并检查 `chatgpt-codex-connector[bot]` 的审查结果（`gh pr view <n> --json comments,reviews` 与 `gh api repos/<owner>/<repo>/pulls/<n>/comments`）：若有 finding，直接在原分支修复、补回归测试、通过本地交叉审核与检查后 `git push` 更新 PR（必要时评论 `@codex review` 复检）；若提示额度耗尽（`status == "failed"`），在总结里诚实标注即可，不阻塞交付。
+- 自查共性边界（详见 `AGENTS.md`）：① 键位迁移或批量重绑前先检查目标冲突并统一解绑再注册；② 通过 `inspect.signature` 判定回调参数时兼容带默认值的可选位置参数；③ 浮层几何限制最大尺寸时同步扣除底部/边缘避让区（如 `avoid_bottom`）。
 - 不提交截图、.env、密钥、数据库；不编造命令；新增依赖先说明必要性。
-- 结束时给我：改了哪些文件、怎么测的、已知问题。
+- 结束时给我：改了哪些文件、怎么测的、已知问题，并在总结末尾固定附带“移交本地 Windows Agent 验收提示词”章节（含分支名、本地命令、Windows 真机必测项、前后端文件边界）。
 
 第一步只输出计划（文件清单 + 接口 + 测试清单 + 风险），等我确认再动手。
 ```
@@ -36,3 +38,21 @@
 | 2 | 51a 边缘条逻辑、55a 预览拆分与几何、59a 自动保存/危险区后端、58a 通知逻辑、60a 动画时间轴 |
 
 排序建议：先 52a 和 53a（MiniMax 在等），再 56/57（59a 依赖它们），51a、55a 排在 50b 令牌合并前也可以做（纯逻辑）。
+
+## 交付末尾固定章节：移交本地 Windows Agent 验收提示词
+
+云端每批/每项交付的汇总产物与工作总结末尾，固定附带如下结构的可直接复制提示词：
+
+```text
+请切换到分支 `<branch>`（先 `git fetch origin` 并确认工作区干净），对任务 <编号> 进行本地检查与 Windows 真机验收；若发现真机问题仅在当前任务边界内修正。
+
+1. 本地命令：
+   - `uv run ruff format --check . && uv run ruff check .`
+   - `uv run pytest -q <相关测试文件>`
+   - `uv run mypy --strict <相关模块>`
+2. Windows 真机必测项：
+   - <逐条列出需在真实 Windows 桌面/托盘/热键/多 DPI 下验证的行为>
+3. 前后端文件边界：
+   - 允许修改：<本任务后端/指定范围文件>
+   - 严禁修改：<前端独占文件，如 `ui/widgets/`、`tokens.py`、`icons.py`、`ui/pages/general.py`、`stack_*.py` 等>
+```
