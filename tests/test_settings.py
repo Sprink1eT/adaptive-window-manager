@@ -220,3 +220,21 @@ def test_capsule_settings_invalid_values_are_corrected(tmp_path: Path) -> None:
 
     bool_st = Settings.from_dict({"floating_capsule_y_ratio": True})
     assert bool_st.floating_capsule_y_ratio == 0.65
+
+
+def test_privacy_settings_defaults_roundtrip_and_validation(tmp_path: Path) -> None:
+    """调试截图开关默认关闭，学习保留期仅接受 30/90/0（布尔与非法值回退 90）。"""
+    defaults = Settings()
+    assert defaults.debug_capture_enabled is False
+    assert defaults.learning_retention_days == 90
+
+    for days in (30, 90, 0):
+        path = tmp_path / f"retention_{days}.json"
+        save_settings(Settings(debug_capture_enabled=True, learning_retention_days=days), path)
+        loaded = load_settings(path)
+        assert loaded.debug_capture_enabled is True
+        assert loaded.learning_retention_days == days
+
+    for invalid in (True, False, 15, -1, 30.5, "bad", None):
+        st = Settings.from_dict({"learning_retention_days": invalid})
+        assert st.learning_retention_days == 90

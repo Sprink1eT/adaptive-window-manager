@@ -45,6 +45,9 @@ from wm._capture_frames import (
     _SourceFrame as _SourceFrame,
 )
 from wm._capture_image import (
+    cleanup_debug_images as cleanup_debug_images,
+)
+from wm._capture_image import (
     compute_crop_box as compute_crop_box,
 )
 from wm._capture_image import (

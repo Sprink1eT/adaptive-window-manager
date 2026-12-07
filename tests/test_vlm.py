@@ -156,3 +156,57 @@ def test_cache_has_no_title_and_works_with_classifier() -> None:
     cls = WindowClassifier(vlm_cache_lookup=lab.as_cache_lookup())
     traits = cls.classify(win, layout_sig="sig")
     assert traits.role_hint is WindowRole.REFERENCE
+
+
+def test_no_cloud_requests_constructed_when_cloud_disabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """默认 allow_cloud=False 时绝不构造云端 OpenAI 客户端（即使配置非回环 URL）。"""
+    import types
+
+    created_urls: list[str] = []
+
+    class FakeOpenAI:
+        def __init__(self, *, base_url: str, **_kw: Any) -> None:
+            created_urls.append(base_url)
+            self.chat = SimpleNamespace(
+                completions=SimpleNamespace(
+                    create=lambda **_c: (_ for _ in ()).throw(TimeoutError())
+                )
+            )
+
+    monkeypatch.setitem(
+        __import__("sys").modules,
+        "openai",
+        types.SimpleNamespace(OpenAI=FakeOpenAI),
+    )
+
+    lab_local = VlmLabeler(VlmConfig(allow_cloud=False))
+    assert lab_local.label(make_win(), IMG, "sig") is None
+    assert created_urls == ["http://localhost:11434/v1"]
+    assert lab_local.cloud_log == []
+
+    created_urls.clear()
+    lab_remote = VlmLabeler(VlmConfig(base_url="https://api.example.com/v1", allow_cloud=False))
+    assert lab_remote.label(make_win(), IMG, "sig") is None
+    assert created_urls == []
+    assert lab_remote.cloud_log == []
+
+
+@pytest.mark.parametrize("proc", ["", "PrivateApp.exe"])
+def test_custom_or_empty_process_never_constructs_openai_client(
+    proc: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import types
+
+    def fail_openai(**_kw: Any) -> Any:
+        raise AssertionError("隐私或未知进程绝不应构造 OpenAI 客户端")
+
+    monkeypatch.setitem(
+        __import__("sys").modules,
+        "openai",
+        types.SimpleNamespace(OpenAI=fail_openai),
+    )
+    lab = VlmLabeler(VlmConfig(allow_cloud=True), local_only_apps=["privateapp.exe"])
+    assert lab.label(make_win(proc=proc), IMG, "sig") is None
+    assert lab.cloud_log == []

@@ -609,6 +609,28 @@ class WeightLearner:
             self._conn.execute("DELETE FROM choices")
             self._conn.commit()
 
+    def prune_before(self, cutoff: float) -> int:
+        """删除 ``ts < cutoff`` 的选择历史并同步重算权重，返回删除条数。"""
+        if self._conn is not None:
+            removed = max(
+                0, int(self._conn.execute("DELETE FROM choices WHERE ts < ?", (cutoff,)).rowcount)
+            )
+            if removed <= 0:
+                return 0
+            self._w = dict(self._defaults)
+            self._load()
+            if not self._history:
+                self._conn.execute("DELETE FROM weights")
+            else:
+                self._save()
+            return removed
+        before = len(self._history)
+        self._history = [c for c in self._history if c.timestamp >= cutoff]
+        removed = before - len(self._history)
+        if removed > 0:
+            self._w = self._refit() if self._history else dict(self._defaults)
+        return removed
+
 
 # ---------------------------------------------------------------------------
 # 组合
@@ -722,6 +744,30 @@ class Learner:
             self.focus = FocusTracker()
             self.weights_learner.reset()
             self._recent_apps.clear()
+
+    def prune_expired(self, retention_days: int, now: float | None = None) -> int:
+        """清理超过 ``retention_days`` 天的过期学习样本；``retention_days <= 0`` 不清理。"""
+        if retention_days <= 0:
+            return 0
+        current = self._clock() if now is None else float(now)
+        cutoff = current - retention_days * 86400.0
+        with self._lock:
+            removed = self.observations.prune_expired(retention_days, now=current)
+            removed += self.weights_learner.prune_before(cutoff)
+            removed += max(
+                0,
+                int(self._conn.execute("DELETE FROM scenes WHERE updated < ?", (cutoff,)).rowcount),
+            )
+            removed += max(
+                0,
+                int(self._conn.execute("DELETE FROM sides WHERE updated < ?", (cutoff,)).rowcount),
+            )
+            if self.focus._last_t is not None and self.focus._last_t < cutoff:
+                self.focus = FocusTracker()
+                removed += max(0, int(self._conn.execute("DELETE FROM focus_state").rowcount))
+            self._recent_apps = [item for item in self._recent_apps if item[0] >= cutoff]
+            self._conn.commit()
+            return removed
 
     # --- 日常摆放观察（隐式学习） ---
 

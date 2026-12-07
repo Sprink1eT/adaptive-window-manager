@@ -420,3 +420,70 @@ def test_reset_clears_history(tmp_path: Path) -> None:
     assert lr.weights_learner.history_size == 0
     lr.close()
     assert Learner(tmp_path / "learn.db").get_weights() == ArrangeWeights()
+
+
+def test_prune_expired_respects_retention_and_boundary(tmp_path: Path) -> None:
+    """超过保留期的观察/选择/场景/侧边/焦点记录被清理，0 表示永久，边界恰好保留。"""
+    import sqlite3
+
+    from wm.observe.store import Observation
+
+    now = 100 * 86400.0
+    cutoff_30 = now - 30 * 86400.0
+    path = tmp_path / "learn.db"
+    lr = Learner(path, clock=lambda: now)
+
+    # 旧记录（31 天前）与边界/新记录（30 天整、1 天前）
+    old_ts = cutoff_30 - 1.0
+    lr.record_observation(
+        Observation(
+            old_ts, "h1", "from_scratch", 1.0, {"adjacency": 0.9}, [{"adjacency": 0.1}], (), ("a",)
+        ),
+        now=old_ts,
+    )
+    lr.record_observation(
+        Observation(
+            cutoff_30,
+            "h2",
+            "from_scratch",
+            1.0,
+            {"adjacency": 0.1},
+            [{"adjacency": 0.9}],
+            (),
+            ("b",),
+        ),
+        now=cutoff_30,
+    )
+    lr.record_scene(["a"], Rect(0, 0, 100, 100), 96, {"a": Rect(0, 0, 50, 50)}, now=old_ts)
+    lr.record_scene(["b"], Rect(0, 0, 100, 100), 96, {"b": Rect(0, 0, 50, 50)}, now=now - 86400.0)
+    lr.record_side("a", "left", now=old_ts)
+    lr.record_side("b", "right", now=now - 86400.0)
+    lr.record_focus("a", now=old_ts)
+
+    # 0 天表示永久保留，不清理
+    assert lr.prune_expired(0, now=now) == 0
+    assert lr.prune_expired(-10, now=now) == 0
+    assert lr.observations.count() == 2
+
+    # 30 天保留期：清理 old_ts 对应 observations/choices/scenes/sides/focus_state 共 5 条
+    removed = lr.prune_expired(30, now=now)
+    assert removed == 5
+    assert lr.observations.count() == 1
+    assert lr.observations.recent(10)[0].app_hash == "h2"
+    assert lr.weights_learner.history_size == 1
+    assert lr.get_scene_rects(["a"], Rect(0, 0, 100, 100), 96) == {}
+    assert lr.get_scene_rects(["b"], Rect(0, 0, 100, 100), 96) != {}
+    assert len(lr.recent_summary()["recent"]) == 1
+
+    # 继续推进到全部过期：choices 清空后权重恢复默认且 weights 表清空
+    removed_all = lr.prune_expired(30, now=now + 60 * 86400.0)
+    assert removed_all >= 4
+    assert lr.observations.count() == 0
+    assert lr.weights_learner.history_size == 0
+    assert lr.get_weights() == ArrangeWeights()
+    lr.close()
+
+    conn = sqlite3.connect(path)
+    for table in ("observations", "choices", "scenes", "sides", "weights", "focus_state"):
+        assert conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0
+    conn.close()

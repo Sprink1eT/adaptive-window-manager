@@ -278,6 +278,45 @@ def test_save_debug_image_write_failure_returns_none(
     assert save_debug_image(np.zeros((4, 4, 3), np.uint8), "x") is None
 
 
+def test_save_debug_image_disabled_writes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    assert save_debug_image(np.zeros((4, 4, 3), np.uint8), "x", enabled=False) is None
+    assert not (tmp_path / "AdaptiveWM").exists()
+
+
+def test_cleanup_debug_images_respects_24h_boundary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    # 目录不存在时不创建且返回 0
+    assert capture.cleanup_debug_images(now=100_000.0) == 0
+    debug = capture.debug_dir()
+    assert not debug.exists()
+
+    debug.mkdir(parents=True)
+    now = 200_000.0
+    expired = debug / "expired.png"
+    boundary = debug / "boundary.png"
+    fresh = debug / "fresh.png"
+    non_png = debug / "keep.txt"
+    for p in (expired, boundary, fresh, non_png):
+        p.write_bytes(b"data")
+    os.utime(expired, (now - 86401.0, now - 86401.0))
+    os.utime(boundary, (now - 86400.0, now - 86400.0))
+    os.utime(fresh, (now - 100.0, now - 100.0))
+    os.utime(non_png, (now - 99999.0, now - 99999.0))
+
+    assert capture.cleanup_debug_images(now=now) == 1
+    assert not expired.exists()
+    assert boundary.exists()
+    assert fresh.exists()
+    assert non_png.exists()
+
+
 # ---------------------------------------------------------------------------
 # wait_for_stable 控制流：假时钟 + 假帧来源
 # ---------------------------------------------------------------------------
@@ -1133,6 +1172,16 @@ def test_wait_for_stable_without_wgc_uses_printwindow(
     image = capture.wait_for_stable(0x10, max_ms=200, settle_ms=10)
     assert image.shape == (800, 1200, 3)
     assert win_stubs["pw_calls"] == 2
+
+
+def test_normal_capture_and_wait_never_write_to_disk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, win_stubs: dict[str, Any]
+) -> None:
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setitem(sys.modules, "windows_capture", None)
+    _ = capture.capture_window(0x10)
+    _ = capture.wait_for_stable(0x10, max_ms=200, settle_ms=10)
+    assert list(tmp_path.rglob("*")) == []
 
 
 # ---------------------------------------------------------------------------

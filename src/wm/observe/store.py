@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
@@ -89,3 +90,13 @@ class ObservationStore:
             )
             for ts, h, kind, gain, c, s, rects in rows
         ]
+
+    def prune_expired(self, retention_days: int, now: float | None = None) -> int:
+        """按保留期清理过期观察样本；``retention_days <= 0`` 表示永久保留，不做清理。"""
+        if retention_days <= 0:
+            return 0
+        current = time.time() if now is None else float(now)
+        cutoff = current - retention_days * 86400.0
+        cur = self._conn.execute("DELETE FROM observations WHERE ts < ?", (cutoff,))
+        self._conn.commit()
+        return max(0, int(cur.rowcount))
