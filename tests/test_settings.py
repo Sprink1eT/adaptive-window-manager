@@ -173,3 +173,50 @@ def test_legacy_backquote_migration_skips_conflicting_targets(tmp_path: Path) ->
     assert all_conflict.hotkeys["cycle_stack"] == "Control+Alt+Backquote"
     assert all_conflict.hotkeys["cycle_stack_back"] == "Ctrl+Alt+Shift+`"
     assert all_conflict.hotkey_migration_notice is False
+
+
+def test_capsule_settings_defaults_and_roundtrip(tmp_path: Path) -> None:
+    defaults = Settings()
+    assert defaults.floating_capsule_enabled is False
+    assert defaults.floating_capsule_edge == "right"
+    assert defaults.floating_capsule_y_ratio == 0.65
+
+    path = tmp_path / "capsule.json"
+    st = Settings(
+        floating_capsule_enabled=True,
+        floating_capsule_edge="left",
+        floating_capsule_y_ratio=0.35,
+    )
+    save_settings(st, path)
+    loaded = load_settings(path)
+    assert loaded.floating_capsule_enabled is True
+    assert loaded.floating_capsule_edge == "left"
+    assert loaded.floating_capsule_y_ratio == 0.35
+
+
+def test_capsule_settings_invalid_values_are_corrected(tmp_path: Path) -> None:
+    path = tmp_path / "bad_capsule.json"
+    path.write_text(
+        json.dumps(
+            {
+                "floating_capsule_enabled": 1,
+                "floating_capsule_edge": "bottom",
+                "floating_capsule_y_ratio": 1.8,
+            }
+        ),
+        encoding="utf-8",
+    )
+    st = load_settings(path)
+    assert st.floating_capsule_enabled is True
+    assert st.floating_capsule_edge == "right"
+    assert st.floating_capsule_y_ratio == 0.9
+
+    low = Settings(floating_capsule_edge=" LEFT ", floating_capsule_y_ratio=-2.0).validate()
+    assert low.floating_capsule_edge == "left"
+    assert low.floating_capsule_y_ratio == 0.1
+
+    nan_st = Settings(floating_capsule_y_ratio=float("nan")).validate()
+    assert nan_st.floating_capsule_y_ratio == 0.65
+
+    bool_st = Settings.from_dict({"floating_capsule_y_ratio": True})
+    assert bool_st.floating_capsule_y_ratio == 0.65

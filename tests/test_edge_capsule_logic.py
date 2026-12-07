@@ -1,0 +1,379 @@
+"""边缘隐藏条纯几何、停靠吸附与状态机控制器单元测试（Linux offscreen 可运行）。"""
+
+from __future__ import annotations
+
+import math
+
+import pytest
+from PySide6.QtCore import QCoreApplication
+
+from wm.types import Anchor, MonitorInfo, Profile, ProfileKey, ProfileSource, Rect, WindowInfo
+from wm.ui.edge_capsule_logic import (
+    CapsuleController,
+    CapsulePhase,
+    DockState,
+    Point,
+    TargetInfo,
+    allows_target_capture,
+    capsule_hot_zone,
+    expanded_rect,
+    hidden_rect,
+    hover_rect,
+    is_private_process,
+    is_target_fullscreen,
+    snap_dock_after_drag,
+    target_from_window,
+)
+
+
+@pytest.fixture()
+def qapp() -> QCoreApplication:
+    app = QCoreApplication.instance()
+    if app is None:
+        app = QCoreApplication([])
+    return app
+
+
+def _make_window(
+    *,
+    hwnd: int = 101,
+    process_name: str = "msedge.exe",
+    title: str = "Docs",
+    rect: Rect | None = None,
+    resolution: tuple[int, int] = (2560, 1440),
+) -> WindowInfo:
+    monitor = MonitorInfo(
+        handle=1,
+        work_area=Rect(0, 0, resolution[0], resolution[1] - 48),
+        dpi=96,
+        resolution=resolution,
+    )
+    return WindowInfo(
+        hwnd=hwnd,
+        process_name=process_name,
+        class_name="Chrome_WidgetWin_1",
+        title=title,
+        rect=rect if rect is not None else Rect(100, 100, 1200, 800),
+        monitor=monitor,
+        min_size=(400, 300),
+    )
+
+
+def test_hidden_rect_left_and_right_docking() -> None:
+    screen = Rect(0, 0, 2560, 1392)
+    right_rect = hidden_rect(screen, DockState(edge="right", y_ratio=0.5), thickness=8, length=56)
+    assert right_rect == Rect(x=2552, y=668, width=8, height=56)
+
+    left_rect = hidden_rect(screen, DockState(edge="left", y_ratio=0.5), thickness=8, length=56)
+    assert left_rect == Rect(x=0, y=668, width=8, height=56)
+
+    # 非主屏（带正偏移原点）也必须对齐到对应屏幕边缘
+    second = Rect(2560, 100, 1920, 1000)
+    clamped = hidden_rect(second, DockState(edge="right", y_ratio=1.5), thickness=8, length=56)
+    assert clamped.x == 2560 + 1920 - 8
+    # y_ratio 被夹紧到 0.9 -> center = 100 + 900 = 1000
+    assert clamped.y == 1000 - 28
+
+    nan_rect = hidden_rect(screen, DockState(edge="right", y_ratio=math.nan))
+    assert nan_rect == hidden_rect(screen, DockState(edge="right", y_ratio=0.65))
+
+
+def test_hover_rect_bulges_inward_and_magnetically_tracks_cursor_y() -> None:
+    screen = Rect(0, 0, 1920, 1000)
+    dock_right = DockState(edge="right", y_ratio=0.5)
+    base = hidden_rect(screen, dock_right)
+    hovered_far = hover_rect(screen, dock_right, cursor_y=base.y + 500)
+    assert hovered_far.width == base.width + 4
+    assert hovered_far.x + hovered_far.width == screen.x + screen.width
+    assert hovered_far.y - base.y == 8
+
+    hovered_near = hover_rect(screen, dock_right, cursor_y=base.y + base.height // 2 - 6)
+    assert hovered_near.y - base.y == -3
+
+    dock_left = DockState(edge="left", y_ratio=0.5)
+    left_hover = hover_rect(screen, dock_left, cursor_y=None)
+    assert left_hover.x == screen.x
+    assert left_hover.width == base.width + 4
+
+
+def test_expanded_rect_respects_margin_and_avoid_bottom() -> None:
+    screen = Rect(0, 0, 1920, 500)
+    dock = DockState(edge="right", y_ratio=0.9)
+    normal = expanded_rect(screen, dock, width=256, height=160, margin=8, avoid_bottom=0)
+    assert normal.x == 1920 - 8 - 256
+    assert normal.y + normal.height == 500 - 8
+
+    avoided = expanded_rect(screen, dock, width=256, height=160, margin=8, avoid_bottom=140)
+    assert avoided.y + avoided.height <= 500 - 140
+
+    left_card = expanded_rect(screen, DockState(edge="left", y_ratio=0.5), width=256, height=160)
+    assert left_card.x == 8
+
+
+def test_snap_dock_after_drag_picks_nearest_edge_and_clamps_ratio() -> None:
+    screen = Rect(100, 50, 1000, 1000)
+    snap_left = snap_dock_after_drag(screen, Point(200, 20))
+    assert snap_left == DockState(edge="left", y_ratio=0.1)
+
+    snap_right = snap_dock_after_drag(screen, Point(950, 1200))
+    assert snap_right == DockState(edge="right", y_ratio=0.9)
+
+    snap_avoid = snap_dock_after_drag(screen, Point(950, 1000), avoid_bottom=250)
+    assert snap_avoid.edge == "right"
+    assert snap_avoid.y_ratio == pytest.approx(0.75)
+
+
+def test_is_target_fullscreen() -> None:
+    full_win = _make_window(rect=Rect(0, 0, 2560, 1440), resolution=(2560, 1440))
+    assert is_target_fullscreen(full_win, is_maximized=False) is True
+    assert is_target_fullscreen(full_win, is_maximized=True) is False
+
+    normal_win = _make_window(rect=Rect(100, 100, 1200, 800), resolution=(2560, 1440))
+    assert is_target_fullscreen(normal_win, is_maximized=False) is False
+
+
+def test_privacy_and_target_metadata_never_allow_capture() -> None:
+    assert is_private_process("WeChat.exe") is True
+    assert is_private_process("weixin.exe") is True
+    assert is_private_process("custom.exe", ("custom.exe",)) is True
+    assert is_private_process("msedge.exe") is False
+
+    wechat = _make_window(hwnd=22, process_name="WeChat.exe", title="文件传输助手")
+    info = target_from_window(wechat)
+    assert info.is_private is True
+    assert info.app_name == "微信"
+    assert info.title == "文件传输助手"
+    assert allows_target_capture(info) is False
+
+    unknown = TargetInfo(hwnd=33, app_name="未知", title="无", process_name="")
+    assert allows_target_capture(unknown) is False
+
+    profile = Profile(
+        key=ProfileKey("msedge.exe", "Chrome_WidgetWin_1", None, (2560, 1440), 96),
+        width=1280,
+        height=860,
+        anchor=Anchor.CENTER,
+        source=ProfileSource.MANUAL,
+        score=None,
+        updated_at=1234.0,
+    )
+    edge = target_from_window(_make_window(), profile=profile)
+    assert edge.cached is True
+    assert edge.manual is True
+    assert edge.last_size == (1280, 860)
+    assert allows_target_capture(edge) is True
+
+
+def test_controller_hover_click_and_leave_state_machine(qapp: QCoreApplication) -> None:
+    del qapp
+    now = 0.0
+    screen = Rect(0, 0, 1920, 1000)
+    target = _make_window(hwnd=501, process_name="msedge.exe", title="GitHub")
+    ctrl = CapsuleController(
+        screen=screen,
+        dock=DockState(edge="right", y_ratio=0.5),
+        target_finder=lambda: target,
+        clock=lambda: now,
+    )
+    phases: list[CapsulePhase] = []
+    ctrl.phase_changed.connect(phases.append)
+
+    assert ctrl.phase is CapsulePhase.HIDDEN
+    hot = capsule_hot_zone(screen, ctrl.dock)
+    center = Point(hot.x + hot.width // 2, hot.y + hot.height // 2)
+
+    # 移入热区进入悬停态并吸附光标纵坐标
+    ctrl.on_mouse(Point(center.x, center.y + 4))
+    assert ctrl.phase is CapsulePhase.HOVER
+    rect_hover = ctrl.current_rect()
+    assert rect_hover is not None
+    assert rect_hover == hover_rect(screen, ctrl.dock, cursor_y=center.y + 4)
+
+    # 从悬停态移出热区立刻回弹
+    ctrl.on_mouse(Point(500, 500))
+    assert ctrl.phase is CapsulePhase.HIDDEN
+
+    # 悬停后点击展开
+    ctrl.on_mouse(center)
+    assert ctrl.phase is CapsulePhase.HOVER
+    ctrl.on_click()
+    assert ctrl.phase is CapsulePhase.EXPANDED
+    assert ctrl.current_target() is not None
+    assert ctrl.current_target().hwnd == 501  # type: ignore[union-attr]
+
+    # 移出展开卡片缓冲区，350 ms 内保持，超时后收起
+    ctrl.on_mouse(Point(200, 200))
+    assert ctrl.phase is CapsulePhase.EXPANDED
+    now += 0.20
+    ctrl.on_mouse(Point(200, 200))
+    assert ctrl.phase is CapsulePhase.EXPANDED
+    now += 0.20
+    ctrl.on_mouse(Point(200, 200))
+    assert ctrl.phase is CapsulePhase.HIDDEN
+    assert phases == [
+        CapsulePhase.HOVER,
+        CapsulePhase.HIDDEN,
+        CapsulePhase.HOVER,
+        CapsulePhase.EXPANDED,
+        CapsulePhase.HIDDEN,
+    ]
+
+
+def test_controller_hover_timeout_and_explicit_leave(qapp: QCoreApplication) -> None:
+    del qapp
+    now = 0.0
+    screen = Rect(0, 0, 1920, 1000)
+    ctrl = CapsuleController(
+        screen=screen,
+        dock=DockState(edge="left", y_ratio=0.5),
+        expand_on_hover=True,
+        hover_delay_ms=180,
+        clock=lambda: now,
+    )
+    hot = capsule_hot_zone(screen, ctrl.dock)
+    pt = Point(hot.x + 2, hot.y + hot.height // 2)
+
+    ctrl.on_mouse(pt)
+    assert ctrl.phase is CapsulePhase.HOVER
+    now += 0.10
+    ctrl.on_mouse(pt)
+    assert ctrl.phase is CapsulePhase.HOVER
+    now += 0.10
+    ctrl.on_mouse(pt)
+    assert ctrl.phase is CapsulePhase.EXPANDED
+
+    ctrl.on_leave()
+    assert ctrl.phase is CapsulePhase.HIDDEN
+
+    # 手动触发 on_hover_timeout 也可直接从悬停展开
+    ctrl.on_mouse(pt)
+    assert ctrl.phase is CapsulePhase.HOVER
+    ctrl.on_hover_timeout()
+    assert ctrl.phase is CapsulePhase.EXPANDED
+
+
+def test_controller_suppression_fullscreen_and_own_process_filter(
+    qapp: QCoreApplication,
+) -> None:
+    del qapp
+    screen = Rect(0, 0, 1920, 1000)
+    own_pid = 4242
+    current_win = _make_window(hwnd=888, process_name="awm.exe", title="Capsule")
+    is_fs = False
+
+    ctrl = CapsuleController(
+        screen=screen,
+        target_finder=lambda: current_win,
+        fullscreen_checker=lambda _w: is_fs,
+        window_pid_finder=lambda hwnd: own_pid if hwnd == 888 else 9999,
+        own_pid=own_pid,
+        own_hwnds=[777],
+    )
+    # 过滤本进程窗口
+    assert ctrl.refresh_target() is None
+
+    # 切到普通第三方窗口
+    current_win = _make_window(hwnd=900, process_name="wechat.exe", title="聊天")
+    target = ctrl.refresh_target()
+    assert target is not None
+    assert target.hwnd == 900
+    assert target.is_private is True
+    assert allows_target_capture(target) is False
+
+    # 全屏窗口触发避让态，退出全屏后回到 HIDDEN（不直接跳过延迟展开）
+    ctrl.on_click()
+    assert ctrl.phase is CapsulePhase.EXPANDED
+    is_fs = True
+    ctrl.refresh_target()
+    assert ctrl.phase is CapsulePhase.SUPPRESSED
+    assert ctrl.current_rect() is None
+
+    ctrl.on_click()
+    assert ctrl.phase is CapsulePhase.SUPPRESSED
+
+    is_fs = False
+    ctrl.refresh_target()
+    assert ctrl.phase is CapsulePhase.HIDDEN
+
+    # 外部抑制态（如排布预览中）不会因刷新到非全屏窗口而提前解除
+    ctrl.set_suppressed(True)
+    assert ctrl.phase is CapsulePhase.SUPPRESSED
+    ctrl.refresh_target()
+    assert ctrl.phase is CapsulePhase.SUPPRESSED
+    ctrl.set_suppressed(False)
+    assert ctrl.phase is CapsulePhase.HIDDEN
+
+
+def test_controller_actions_drag_and_target_recheck(qapp: QCoreApplication) -> None:
+    del qapp
+    screen = Rect(0, 0, 1920, 1000)
+    current = TargetInfo(hwnd=10, app_name="Edge", title="One")
+    ctrl = CapsuleController(screen=screen, target_finder=lambda: current)
+
+    fits: list[int] = []
+    arranges: list[bool] = []
+    undos: list[bool] = []
+    stacks: list[bool] = []
+    settings_hits: list[bool] = []
+    docks: list[DockState] = []
+
+    ctrl.fit_requested.connect(fits.append)
+    ctrl.arrange_requested.connect(lambda: arranges.append(True))
+    ctrl.undo_requested.connect(lambda: undos.append(True))
+    ctrl.cycle_stack_requested.connect(lambda: stacks.append(True))
+    ctrl.settings_requested.connect(lambda: settings_hits.append(True))
+    ctrl.dock_changed.connect(docks.append)
+
+    ctrl.on_click()
+    assert ctrl.trigger_fit() == 10
+    assert fits == [10]
+
+    # 若触发前后台目标已切换，首次复核只刷新卡片由用户再确认
+    current = TargetInfo(hwnd=20, app_name="Code", title="Two")
+    assert ctrl.trigger_fit() is None
+    assert ctrl.current_target() == current
+    assert fits == [10]
+    assert ctrl.trigger_fit() == 20
+    assert fits == [10, 20]
+
+    ctrl.trigger_arrange()
+    ctrl.trigger_undo()
+    ctrl.trigger_cycle_stack()
+    ctrl.trigger_settings()
+    assert arranges == [True]
+    assert undos == [True]
+    assert stacks == [True]
+    assert settings_hits == [True]
+
+    snapped = ctrl.finish_drag(Point(15, 300))
+    assert snapped == DockState(edge="left", y_ratio=0.3)
+    assert docks == [snapped]
+    # 停靠状态未变化时不重复发信号
+    ctrl.finish_drag(Point(15, 300))
+    assert len(docks) == 1
+
+
+def test_controller_disable_and_dynamic_hwnd_registration(qapp: QCoreApplication) -> None:
+    del qapp
+    win = _make_window(hwnd=333, process_name="msedge.exe")
+    ctrl = CapsuleController(screen=Rect(0, 0, 1920, 1000), target_finder=lambda: win)
+    ctrl.on_click()
+    assert ctrl.phase is CapsulePhase.EXPANDED
+
+    ctrl.set_enabled(False)
+    assert ctrl.phase is CapsulePhase.HIDDEN
+    assert ctrl.current_rect() is None
+    ctrl.on_click()
+    assert ctrl.phase is CapsulePhase.HIDDEN
+
+    ctrl.set_enabled(True)
+    ctrl.set_screen(Rect(0, 0, 1920, 500))
+    ctrl.set_avoid_bottom(120)
+    ctrl.set_dock(DockState(edge="right", y_ratio=0.9))
+    ctrl.on_click()
+    rect = ctrl.current_rect()
+    assert rect is not None
+    assert rect.y + rect.height <= 500 - 120
+
+    ctrl.register_own_hwnd(333)
+    assert ctrl.refresh_target() is None
