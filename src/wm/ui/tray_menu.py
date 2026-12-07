@@ -1,4 +1,4 @@
-"""托盘右键菜单的 Fluent 化：圆角、保留系统阴影、带图标，并跟随主题。
+"""托盘右键菜单的 Fluent 化：无边框透明圆角、带图标，并跟随主题。
 
 对外函数：
 
@@ -7,22 +7,24 @@
 - ``style_menu(menu)``：让一个 ``QMenu`` 变成 Win11 风格（圆角由全局样式表 ``QMenu`` 规则绘制）。
 - ``gallery_screens()``：图库用的离线渲染（见 ``wm.ui.gallery_screens``）。
 
-为什么这样做（而不是 ``FramelessWindowHint + NoDropShadowWindowHint`` 再自绘阴影）：
-自绘阴影需要透明窗口 + 多层半透明绘制，在远程桌面 / 部分显卡下容易花屏；
-这里保留系统给弹出菜单加的阴影，只打开 ``WA_TranslucentBackground`` 让样式表里的
-``border-radius`` 能露出圆角——代价是阴影仍是矩形的，圆角外侧能看到极淡的直角阴影，
-这和 Windows 10 菜单一致，可以接受。需要极致效果时再升级成自绘（后续路线）。
+为什么必须同时设置 ``FramelessWindowHint | NoDropShadowWindowHint``
+与 ``WA_TranslucentBackground``：
+Qt 在 Win11 上若保留系统弹窗阴影（``NoDropShadowWindowHint=False``）或缺少 ``FramelessWindowHint``，
+``WA_TranslucentBackground`` 透出的圆角外侧会被系统原生阴影/非客户区底框填成黑色直角矩形。
+因此必须关闭原生阴影并启用无边框透明背景，让样式表 ``QMenu`` 的 ``border-radius`` 干净生效，
+并在 Win11 上同步请求 DWM 圆角属性作为兜底。
 """
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable
 
-from PySide6.QtCore import QObject, QPointF, QRectF, Qt
+from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, Qt
 from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPaintEvent, QPixmap
 from PySide6.QtWidgets import QMenu, QWidget
 
-from wm.ui import icons
+from wm.ui import effects, icons
 from wm.ui.theme import Theme, flatten
 from wm.ui.theme_manager import current_theme, theme_manager
 from wm.ui.tokens import RADIUS, SIZE, SPACE
@@ -30,6 +32,10 @@ from wm.ui.tokens import RADIUS, SIZE, SPACE
 # 菜单项上记录图标名的动态属性；主题切换时据此重新上色
 ICON_PROPERTY = "awmIcon"
 _STYLED_FLAG = "awmMenuStyled"
+
+# Win11 DWM 圆角属性常量（DWMWA_WINDOW_CORNER_PREFERENCE = 33, DWMWCP_ROUND = 2）
+_DWMWA_WINDOW_CORNER_PREFERENCE = 33
+_DWMWCP_ROUND = 2
 
 
 def _menu_icon_color(theme: Theme) -> str:
@@ -56,21 +62,64 @@ def _refresh_icons(menu: QMenu, theme: Theme) -> None:
             action.setIcon(menu_icon(name, theme))
 
 
+def _set_dwm_round_corner(hwnd: int) -> bool:
+    """请求 Win11 系统窗口圆角属性（仅在 Win32 调用，失败静默返回 False）。"""
+    import ctypes
+    from ctypes import wintypes
+
+    windll = getattr(ctypes, "windll", None)
+    if windll is None:
+        return False
+    try:
+        data = ctypes.c_int(_DWMWCP_ROUND)
+        result = windll.dwmapi.DwmSetWindowAttribute(
+            wintypes.HWND(hwnd),
+            wintypes.DWORD(_DWMWA_WINDOW_CORNER_PREFERENCE),
+            ctypes.byref(data),
+            ctypes.sizeof(data),
+        )
+        return bool(result == 0)
+    except Exception:
+        return False
+
+
+def _apply_dwm_round_corner(menu: QMenu) -> bool:
+    """在 Win11 上为已创建原生窗口句柄的菜单同步设置 DWM 圆角属性。"""
+    if sys.platform != "win32" or not effects.mica_supported():
+        return False
+    if not menu.testAttribute(Qt.WidgetAttribute.WA_WState_Created):
+        return False
+    try:
+        hwnd = int(menu.winId())
+    except Exception:
+        return False
+    return hwnd > 0 and _set_dwm_round_corner(hwnd)
+
+
 class _MenuIconWatcher(QObject):
-    """主题变化时给菜单项重新上色；生命周期跟随菜单。"""
+    """主题变化时给菜单项重新上色，并在菜单创建/显示时补设 Win11 DWM 圆角；生命周期跟随菜单。"""
 
     def __init__(self, menu: QMenu) -> None:
         super().__init__(menu)
         self._menu = menu
         theme_manager().changed.connect(self.on_changed)
+        menu.installEventFilter(self)
 
     def on_changed(self, theme: object) -> None:
         if isinstance(theme, Theme):
             _refresh_icons(self._menu, theme)
 
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802
+        if watched is self._menu and event.type() in (
+            QEvent.Type.Show,
+            QEvent.Type.WinIdChange,
+        ):
+            _apply_dwm_round_corner(self._menu)
+        return False
+
 
 def style_menu(menu: QMenu) -> None:
-    """把 ``menu`` 变成 Fluent 风格：透明背景（圆角生效）+ 保留系统阴影 + 图标随主题。
+    """把 ``menu`` 变成 Fluent 风格：无边框去系统阴影 + 透明背景（圆角生效）+ 图标随主题。
 
     重复调用安全。菜单项的图标请用 ``set_action_icon`` 设置。
     """
@@ -78,13 +127,19 @@ def style_menu(menu: QMenu) -> None:
         _refresh_icons(menu, current_theme())
         return
     menu.setProperty(_STYLED_FLAG, True)
-    menu.setWindowFlag(Qt.WindowType.NoDropShadowWindowHint, False)  # 保留系统阴影
+    # 同时设置 FramelessWindowHint 与 NoDropShadowWindowHint，消除 Win11 透明圆角外围的黑框
+    menu.setWindowFlags(
+        menu.windowFlags()
+        | Qt.WindowType.FramelessWindowHint
+        | Qt.WindowType.NoDropShadowWindowHint
+    )
     menu.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
     menu.setSeparatorsCollapsible(True)
 
     # 监听器是菜单的子对象，连接的是它的方法：菜单销毁时 Qt 自动断开
     # （连接普通函数 / lambda 不会自动断开，会一直持有菜单并在销毁后回调）
     _MenuIconWatcher(menu)
+    _apply_dwm_round_corner(menu)
     _refresh_icons(menu, current_theme())
 
 

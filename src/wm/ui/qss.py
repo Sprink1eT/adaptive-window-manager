@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from wm.ui import icons
 from wm.ui.theme import Theme, css, flatten
-from wm.ui.tokens import FONT_FAMILIES, MONO_FAMILIES, RADIUS, SIZE, TYPE
+from wm.ui.tokens import FONT_FAMILIES, MONO_FAMILIES, RADIUS, SIZE, SPACE, TYPE
 
 
 def _font_stack(families: tuple[str, ...]) -> str:
@@ -187,13 +187,15 @@ QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
 
 /* ---- 菜单（托盘右键菜单） ---- */
 QMenu {{ background: {css(flatten(p.flyout, p.window))}; color: {css(text_solid)};
-    border: 1px solid {css(p.flyout_stroke)}; border-radius: {r_fly}px; padding: 4px; }}
-QMenu::item {{ padding: 8px 32px 8px 12px; margin: 1px 0; border-radius: {r_ctl}px;
-    background: transparent; }}
+    border: {SIZE["stroke"]}px solid {css(p.flyout_stroke)}; border-radius: {r_fly}px;
+    padding: {SPACE["xs"]}px; }}
+QMenu::item {{ padding: {SPACE["sm"]}px {SPACE["xxl"]}px {SPACE["sm"]}px {SPACE["md"]}px;
+    margin: {SIZE["stroke"]}px 0; border-radius: {r_ctl}px; background: transparent; }}
 QMenu::item:selected {{ background: {css(flatten(p.control_hover, flatten(p.flyout, p.window)))}; }}
 QMenu::item:disabled {{ color: {css(p.text_disabled)}; }}
-QMenu::separator {{ height: 1px; background: {css(p.divider)}; margin: 4px 8px; }}
-QMenu::icon {{ padding-left: 8px; }}
+QMenu::separator {{ height: {SIZE["stroke"]}px; background: {css(p.divider)};
+    margin: {SPACE["xs"]}px {SPACE["sm"]}px; }}
+QMenu::icon {{ padding-left: {SPACE["sm"]}px; }}
 
 /* ---- 对话框 ---- */
 QDialog, QMessageBox {{ background: {css(flatten(p.flyout, p.window))}; }}
