@@ -770,6 +770,157 @@ def test_capturer_idle_watchdog_stops_without_frames(fake_wc: FakeWindowsCapture
     cap.close()
 
 
+def test_capturer_idle_timer_auto_stops_static_window(fake_wc: FakeWindowsCaptureModule) -> None:
+    """真实独立定时器：窗口静止不再送帧时，到达空闲期限自动停止并释放最近帧内存。"""
+    import time
+
+    cap = WindowCapturer(0x10, idle_stop_s=0.06)
+    cap.start()
+    fake_wc.deliver(np.zeros((4, 4, 4), np.uint8))
+    deadline = time.monotonic() + 1.5
+    control = fake_wc.controls[-1]
+    while not control.stop_calls and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert not cap.is_alive
+    assert control.stop_calls == 1
+    assert cap._latest is None
+
+
+def test_capturer_idle_timer_reschedules_after_touch(fake_wc: FakeWindowsCaptureModule) -> None:
+    """到达原截止时间时，根据最近一次取用时间安排新的截止。"""
+    now = 0.0
+    cap = WindowCapturer(0x10, idle_stop_s=60.0, clock=lambda: now)
+    cap.start()
+    try:
+        first = cap._idle_timer
+        assert first is not None and first.interval == 60.0
+        now = 30.0
+        cap.touch()
+        now = 60.0
+        cap._on_idle_timer()
+        second = cap._idle_timer
+        assert cap.is_alive
+        assert first.finished.is_set() and second is not first
+        assert second is not None and second.interval == 30.0
+
+        now = 90.0
+        cap._on_idle_timer()
+        assert not cap.is_alive and cap._idle_timer is None
+        assert fake_wc.controls[-1].stop_calls == 1
+    finally:
+        cap.close()
+
+
+def test_idle_timer_clears_cached_capturer(
+    fake_wc: FakeWindowsCaptureModule,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """空闲定时器自动停止会话时，应同步清理模块级 _cached_capturer 引用。"""
+    import time
+
+    orig_capturer = capture.WindowCapturer
+
+    def _short_idle(hwnd: int, **kwargs: Any) -> WindowCapturer:
+        kwargs.setdefault("idle_stop_s", 0.05)
+        return orig_capturer(hwnd, **kwargs)
+
+    monkeypatch.setattr(capture, "WindowCapturer", _short_idle)
+    cap = capture._get_cached_capturer(0x10)
+    assert cap is not None
+    assert capture._cached_capturer is cap
+    deadline = time.monotonic() + 1.5
+    while capture._cached_capturer is not None and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert capture._cached_capturer is None
+    assert not cap.is_alive
+
+
+def test_capturer_closed_during_start_does_not_schedule_timer(
+    fake_wc: FakeWindowsCaptureModule,
+) -> None:
+    """窗口在 start() 过程中已关闭时，不得再启动空闲定时器。"""
+    original = fake_wc.WindowsCapture.start_free_threaded
+
+    def start_and_close(self: Any) -> FakeCaptureControl:
+        control: FakeCaptureControl = original(self)
+        self.closed_handler()
+        return control
+
+    fake_wc.WindowsCapture.start_free_threaded = start_and_close  # type: ignore[method-assign]
+    cap = WindowCapturer(0x10, idle_stop_s=10.0)
+    cap.start()
+    assert not cap.is_alive
+    assert cap._idle_timer is None
+
+
+def test_cache_replacement_can_wait_for_wgc_close_callback(
+    fake_wc: FakeWindowsCaptureModule, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session = capture._get_cached_capturer(0x10)
+    assert session is not None
+    ready = threading.Event()
+    allow_callback = threading.Event()
+    joined: list[bool] = []
+    callback = session._on_close
+    assert callback is not None
+
+    def delayed_callback(closed: WindowCapturer) -> None:
+        ready.set()
+        if allow_callback.wait(3):
+            callback(closed)
+
+    monkeypatch.setattr(session, "_on_close", delayed_callback)
+    close_thread = threading.Thread(target=session._on_closed, daemon=True)
+
+    def stop() -> None:
+        allow_callback.set()
+        close_thread.join(1)
+        joined.append(not close_thread.is_alive())
+
+    monkeypatch.setattr(fake_wc.controls[-1], "stop", stop)
+    close_thread.start()
+    try:
+        assert ready.wait(2)
+        assert capture._get_cached_capturer(0x20) is not None
+        assert joined == [True]
+    finally:
+        allow_callback.set()
+        close_thread.join(3)
+        capture.close_all()
+
+
+def test_idle_expiry_rejects_reuse_before_native_stop(
+    fake_wc: FakeWindowsCaptureModule, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from wm import _capture_wgc
+
+    now = 0.0
+    cap = WindowCapturer(0x10, idle_stop_s=60, clock=lambda: now)
+    cap.start()
+    fake_wc.deliver(np.zeros((4, 4, 4), np.uint8))
+    deadline_chosen = threading.Event()
+    allow_stop = threading.Event()
+
+    def pause_before_stop(*_args: object) -> None:
+        deadline_chosen.set()
+        allow_stop.wait(3)
+
+    monkeypatch.setattr(_capture_wgc.logger, "debug", pause_before_stop)
+    now = 60.0
+    timer = threading.Thread(target=cap._on_idle_timer, daemon=True)
+    timer.start()
+    try:
+        assert deadline_chosen.wait(2)
+        assert not cap.is_alive
+        assert not cap.try_touch()
+        assert cap.wait_new_frame(0, 0) is None
+    finally:
+        allow_stop.set()
+        timer.join(3)
+        cap.close()
+    assert fake_wc.controls[-1].stop_calls == 1
+
+
 def test_capturer_callback_errors_are_swallowed(fake_wc: FakeWindowsCaptureModule) -> None:
     cap = WindowCapturer(0x10)
     cap.start()

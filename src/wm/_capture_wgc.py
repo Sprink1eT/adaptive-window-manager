@@ -78,10 +78,12 @@ class WindowCapturer:
         *,
         idle_stop_s: float | None = _IDLE_STOP_S,
         clock: Callable[[], float] = time.monotonic,
+        on_close: Callable[[WindowCapturer], None] | None = None,
     ) -> None:
         self._hwnd = int(hwnd)
         self._idle_stop_s = idle_stop_s
         self._clock = clock
+        self._on_close = on_close
         self._cond = threading.Condition()
         self._latest: RawFrame | None = None
         self._seq = 0
@@ -89,7 +91,7 @@ class WindowCapturer:
         self._control: Any = None
         self._started = False
         self._closed = False
-        self._watchdog_stop = threading.Event()
+        self._idle_timer: threading.Timer | None = None
 
     # -- 属性 -------------------------------------------------------------
 
@@ -151,53 +153,92 @@ class WindowCapturer:
                 self._started = True
                 # 不重置 _closed：若窗口在启动过程中就关闭了，_on_closed 已把它置为 True
                 self._last_used = self._clock()
+                if not self._closed:
+                    self._schedule_idle_timer_locked()
             capture_module._working_option_index = index
-            self._start_watchdog()
             if errors:
                 logger.debug("WGC 以降级选项启动 hwnd=0x%X，之前失败: %s", self._hwnd, errors)
             return
         raise CaptureUnavailableError(f"WGC 会话启动失败 (hwnd=0x{self._hwnd:X}): {errors}")
 
-    def _start_watchdog(self) -> None:
-        """启动空闲看门狗：窗口画面静止时 WGC 不再送帧，帧回调里的空闲判断就永远不会触发，
-        黄色截图边框会一直留着，所以需要一个独立的定时检查。"""
-        if self._idle_stop_s is None:
+    def _cancel_idle_timer_locked(self) -> None:
+        if self._idle_timer is not None:
+            self._idle_timer.cancel()
+            self._idle_timer = None
+
+    def _schedule_idle_timer_locked(self) -> None:
+        """按距离空闲超时的剩余时间排期一次性后台定时器。
+
+        使用“惰性重排”：``touch()`` / ``latest()`` / ``wait_new_frame()`` 只更新 ``_last_used``，
+        不频繁销毁重建定时器；定时器到期时若又被使用过，再按剩余时间重新排期。
+        """
+        self._cancel_idle_timer_locked()
+        if self._closed or not self._started or self._idle_stop_s is None:
             return
-        self._watchdog_stop.clear()
-        interval = min(max(self._idle_stop_s / 4.0, 0.25), 2.0)
+        delay = max(0.0, self._idle_stop_s - (self._clock() - self._last_used))
+        timer = threading.Timer(delay, self._on_idle_timer)
+        timer.daemon = True
+        timer.name = "wgc-idle-timer"
+        self._idle_timer = timer
+        timer.start()
 
-        def _loop() -> None:
-            while not self._watchdog_stop.wait(interval):
-                if self.stop_if_idle():
-                    return
-
-        threading.Thread(target=_loop, name="wgc-idle-watchdog", daemon=True).start()
+    def _on_idle_timer(self) -> None:
+        self._stop_if_idle(reschedule=True)
 
     def stop_if_idle(self) -> bool:
-        """空闲超时就停止会话并返回 ``True``（看门狗周期调用；也便于单元测试）。"""
+        """空闲超时就停止会话并返回 ``True``。"""
+        return self._stop_if_idle(reschedule=False)
+
+    def _stop_if_idle(self, *, reschedule: bool) -> bool:
         with self._cond:
             if self._closed or not self._started or self._idle_stop_s is None:
                 return self._closed
-            idle = self._clock() - self._last_used > self._idle_stop_s
-        if idle:
-            logger.debug("WGC 会话空闲，看门狗停止 hwnd=0x%X", self._hwnd)
-            self.close()
-        return idle
+            if self._clock() - self._last_used < self._idle_stop_s:
+                if reschedule:
+                    self._schedule_idle_timer_locked()
+                return False
+            # 到期与停止接收新请求必须原子完成，之后再等待原生线程。
+            control, stale_frame, on_close = self._take_close_state_locked()
+        del stale_frame
+        logger.debug("WGC 会话空闲，停止 hwnd=0x%X", self._hwnd)
+        self._finish_close(control, on_close)
+        return True
 
     def close(self) -> None:
         """停止会话并等待后台线程退出；可重复调用。"""
-        self._watchdog_stop.set()
         with self._cond:
-            control = self._control
-            self._control = None
-            self._closed = True
-            self._cond.notify_all()
-        # 必须在锁外停止：stop() 会等待后台线程结束，而后台线程的帧回调需要这把锁
+            control, stale_frame, on_close = self._take_close_state_locked()
+        del stale_frame
+        self._finish_close(control, on_close)
+
+    def _take_close_state_locked(
+        self,
+    ) -> tuple[Any, RawFrame | None, Callable[[WindowCapturer], None] | None]:
+        self._cancel_idle_timer_locked()
+        control, self._control = self._control, None
+        stale_frame, self._latest = self._latest, None
+        on_close, self._on_close = self._on_close, None
+        self._closed = True
+        self._cond.notify_all()
+        return control, stale_frame, on_close
+
+    def _finish_close(
+        self, control: Any, on_close: Callable[[WindowCapturer], None] | None
+    ) -> None:
+        # 先在锁外释放旧帧，再等待后台线程：帧回调也需要会话锁。
         if control is not None:
             try:
                 control.stop()
             except Exception:
                 logger.debug("停止 WGC 会话时出错 hwnd=0x%X", self._hwnd, exc_info=True)
+        self._notify_closed(on_close)
+
+    def _notify_closed(self, on_close: Callable[[WindowCapturer], None] | None) -> None:
+        if on_close is not None:
+            try:
+                on_close(self)
+            except Exception:
+                logger.debug("执行 WGC 关闭回调时出错 hwnd=0x%X", self._hwnd, exc_info=True)
 
     def __enter__(self) -> WindowCapturer:
         self.start()
@@ -212,6 +253,14 @@ class WindowCapturer:
         """标记“刚被使用过”，推迟空闲自动停止。"""
         with self._cond:
             self._last_used = self._clock()
+
+    def try_touch(self) -> bool:
+        """复用尚未关闭的会话；检查和刷新使用时间必须在同一把锁内。"""
+        with self._cond:
+            if not self._started or self._closed:
+                return False
+            self._last_used = self._clock()
+            return True
 
     def latest(self) -> RawFrame | None:
         """返回最新一帧（没有收到过帧时为 ``None``），不等待。"""
@@ -251,6 +300,8 @@ class WindowCapturer:
         （更早的 1.x 版本会复用缓冲区，因此 pyproject 要求 windows-capture>=2.0.1。）
         """
         try:
+            on_close: Callable[[WindowCapturer], None] | None = None
+            dropped: Any = None
             with self._cond:
                 if self._closed:
                     return
@@ -258,17 +309,24 @@ class WindowCapturer:
                 now = self._clock()
                 self._seq += 1
                 previous = self._latest
-                self._latest = RawFrame(seq=self._seq, timestamp=now, bgra=bgra)
                 idle = self._idle_stop_s is not None and now - self._last_used > self._idle_stop_s
                 if idle:
                     self._closed = True
+                    self._cancel_idle_timer_locked()
+                    self._control = None
+                    self._latest = None
+                    dropped = bgra
+                    on_close = self._on_close
+                    self._on_close = None
+                else:
+                    self._latest = RawFrame(seq=self._seq, timestamp=now, bgra=bgra)
                 self._cond.notify_all()
             # 旧帧在锁外释放：释放时 Rust 侧会 Unmap 纹理，不必占着我们的锁
-            del previous
+            del previous, dropped
             if idle:
                 # InternalCaptureControl.stop() 只是设置标志，可以在回调中安全调用
                 logger.debug("WGC 会话空闲，自动停止 hwnd=0x%X", self._hwnd)
-                control.stop()
+                self._finish_close(control, on_close)
         except Exception:
             # 回调里抛出的异常会让后台线程终止并在 stop() 时再抛出，这里只记日志
             logger.exception("处理 WGC 帧时出错 hwnd=0x%X", self._hwnd)
@@ -277,4 +335,11 @@ class WindowCapturer:
         """目标窗口关闭（或会话结束）时由 WGC 调用。"""
         with self._cond:
             self._closed = True
+            self._cancel_idle_timer_locked()
+            stale_frame = self._latest
+            self._latest = None
+            on_close = self._on_close
+            self._on_close = None
             self._cond.notify_all()
+        del stale_frame
+        self._notify_closed(on_close)
