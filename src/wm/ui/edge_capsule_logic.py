@@ -133,18 +133,25 @@ def _dock_center_y(screen: Rect, dock: DockState) -> int:
     return screen.y + round(screen.height * clamp_y_ratio(dock.y_ratio))
 
 
+def _capsule_max_y(screen: Rect, height: int, avoid_bottom: int) -> int:
+    safe_bottom = max(screen.y + height, screen.y + screen.height - max(0, avoid_bottom))
+    return safe_bottom - height
+
+
 def hidden_rect(
     screen: Rect,
     dock: DockState,
     *,
     thickness: int = DEFAULT_CAPSULE_THICKNESS,
     length: int = DEFAULT_CAPSULE_LENGTH,
+    avoid_bottom: int = 0,
 ) -> Rect:
-    """贴边隐藏态胶囊矩形：紧贴左/右边缘，纵向按 ``y_ratio`` 居中对齐。"""
+    """贴边隐藏态胶囊矩形：紧贴左/右边缘，纵向按 ``y_ratio`` 居中对齐并避让底栏。"""
     w = _clamp_int(thickness, 1, max(1, screen.width))
     h = _clamp_int(length, 1, max(1, screen.height))
     x = screen.x if dock.edge == "left" else screen.x + screen.width - w
-    y = _clamp_int(_dock_center_y(screen, dock) - h // 2, screen.y, screen.y + screen.height - h)
+    max_y = _capsule_max_y(screen, h, avoid_bottom)
+    y = _clamp_int(_dock_center_y(screen, dock) - h // 2, screen.y, max_y)
     return Rect(x=x, y=y, width=w, height=h)
 
 
@@ -158,16 +165,17 @@ def hover_rect(
     protrusion: int = DEFAULT_HOVER_PROTRUSION,
     max_follow_offset: int = DEFAULT_HOVER_FOLLOW_OFFSET,
     damping: float = DEFAULT_HOVER_DAMPING,
+    avoid_bottom: int = 0,
 ) -> Rect:
-    """悬停态胶囊矩形：朝屏幕内侧鼓出，并带阻尼地轻微吸附光标纵坐标。"""
-    base = hidden_rect(screen, dock, thickness=thickness, length=length)
+    """悬停态胶囊矩形：朝屏幕内侧鼓出，带阻尼吸附光标纵坐标并避让底栏。"""
+    base = hidden_rect(screen, dock, thickness=thickness, length=length, avoid_bottom=avoid_bottom)
     w = _clamp_int(base.width + max(0, protrusion), 1, max(1, screen.width))
     x = screen.x if dock.edge == "left" else screen.x + screen.width - w
     dy = 0
     if cursor_y is not None and max_follow_offset > 0:
         offset = round((cursor_y - (base.y + base.height // 2)) * max(0.0, damping))
         dy = _clamp_int(offset, -max_follow_offset, max_follow_offset)
-    y = _clamp_int(base.y + dy, screen.y, screen.y + screen.height - base.height)
+    y = _clamp_int(base.y + dy, screen.y, _capsule_max_y(screen, base.height, avoid_bottom))
     return Rect(x=x, y=y, width=w, height=base.height)
 
 
@@ -231,14 +239,17 @@ def inflate_rect(rect: Rect, padding: int) -> Rect:
     return Rect(rect.x - p, rect.y - p, max(1, rect.width + 2 * p), max(1, rect.height + 2 * p))
 
 
-def capsule_hot_zone(screen: Rect, dock: DockState, *, padding: int = DEFAULT_HIT_PADDING) -> Rect:
-    """计算边缘条的鼠标悬停热区（比视觉胶囊略宽略高，便于触发）。"""
-    base = hover_rect(screen, dock)
+def capsule_hot_zone(
+    screen: Rect, dock: DockState, *, padding: int = DEFAULT_HIT_PADDING, avoid_bottom: int = 0
+) -> Rect:
+    """计算边缘条的鼠标悬停热区（比视觉胶囊略宽略高，便于触发且避让底栏）。"""
+    base = hover_rect(screen, dock, avoid_bottom=avoid_bottom)
     pad = max(0, padding)
     x = screen.x if dock.edge == "left" else max(screen.x, base.x - pad)
     right = min(screen.x + screen.width, base.x + base.width + pad)
-    top = max(screen.y, base.y - pad)
-    bottom = min(screen.y + screen.height, base.y + base.height + pad)
+    safe_bottom = max(screen.y + 1, screen.y + screen.height - max(0, avoid_bottom))
+    top = min(max(screen.y, base.y - pad), safe_bottom - 1)
+    bottom = min(safe_bottom, base.y + base.height + pad)
     return Rect(x=x, y=top, width=max(1, right - x), height=max(1, bottom - top))
 
 
@@ -257,17 +268,14 @@ def is_private_process(
     key = process_name.strip().casefold()
     if not key:
         return False
-    protected = {app.strip().casefold() for app in (*DEFAULT_LOCAL_ONLY_APPS, *private_apps) if app}
-    return key in protected
+    return key in {a.strip().casefold() for a in (*DEFAULT_LOCAL_ONLY_APPS, *private_apps) if a}
 
 
 def allows_target_capture(
     target: TargetInfo | None, private_apps: Collection[str] = DEFAULT_LOCAL_ONLY_APPS
 ) -> bool:
     """仅非隐私且能确认进程名的目标才允许截图；隐私应用只读元数据。"""
-    if target is None or target.is_private:
-        return False
-    name = target.process_name.strip()
+    name = "" if target is None or target.is_private else target.process_name.strip()
     return bool(name) and not is_private_process(name, private_apps)
 
 
@@ -383,22 +391,32 @@ class CapsuleController(QObject):
     def current_target(self) -> TargetInfo | None:
         return self._target
 
+    def _hot_zone(self) -> Rect:
+        return capsule_hot_zone(
+            self._screen,
+            self._dock,
+            padding=self._hover_hit_padding,
+            avoid_bottom=self._avoid_bottom,
+        )
+
     def current_rect(self) -> Rect | None:
         """按当前阶段返回对应视觉矩形；被抑制时返回 ``None``。"""
         if not self._enabled or self._phase is CapsulePhase.SUPPRESSED:
             return None
         if self._phase is CapsulePhase.HOVER:
-            return hover_rect(self._screen, self._dock, cursor_y=self._cursor_y)
+            return hover_rect(
+                self._screen, self._dock, self._cursor_y, avoid_bottom=self._avoid_bottom
+            )
         if self._phase is CapsulePhase.EXPANDED:
             return expanded_rect(self._screen, self._dock, avoid_bottom=self._avoid_bottom)
-        return hidden_rect(self._screen, self._dock)
+        return hidden_rect(self._screen, self._dock, avoid_bottom=self._avoid_bottom)
 
     def hit_rect(self) -> Rect:
         """返回当前阶段对应的鼠标有效命中区。"""
         if self._phase is CapsulePhase.EXPANDED:
             card = expanded_rect(self._screen, self._dock, avoid_bottom=self._avoid_bottom)
             return inflate_rect(card, self._leave_buffer_px)
-        return capsule_hot_zone(self._screen, self._dock, padding=self._hover_hit_padding)
+        return self._hot_zone()
 
     def set_screen(self, screen: Rect) -> None:
         self._screen = screen
@@ -416,11 +434,10 @@ class CapsuleController(QObject):
             self.dock_changed.emit(normalized)
 
     def set_enabled(self, enabled: bool) -> None:
-        flag = bool(enabled)
-        if flag == self._enabled:
+        if bool(enabled) == self._enabled:
             return
-        self._enabled = flag
-        if not flag:
+        self._enabled = bool(enabled)
+        if not self._enabled:
             self._cancel_timers()
             self._transition(CapsulePhase.SUPPRESSED if self.suppressed else CapsulePhase.HIDDEN)
 
@@ -446,6 +463,9 @@ class CapsuleController(QObject):
             self._phase = target
             self.phase_changed.emit(target)
 
+    def _elapsed(self, since: float | None, delay_ms: int) -> bool:
+        return since is not None and (self._clock() - since) * 1000.0 >= delay_ms
+
     def on_mouse(self, pos: Point) -> None:
         """响应鼠标坐标更新：驱动悬停吸附、展开保持与离开延迟回收。"""
         if not self._enabled or self._phase is CapsulePhase.SUPPRESSED:
@@ -453,8 +473,7 @@ class CapsuleController(QObject):
         self._cursor_y = pos.y
         if self._phase is CapsulePhase.EXPANDED:
             self._handle_mouse_in_expanded(pos)
-            return
-        if point_in_rect(pos, self.hit_rect()):
+        elif point_in_rect(pos, self.hit_rect()):
             self._handle_mouse_in_hot_zone()
         elif self._phase is CapsulePhase.HOVER:
             self.on_leave()
@@ -472,39 +491,30 @@ class CapsuleController(QObject):
                 self.on_hover_timeout()
             elif self._expand_on_hover:
                 self._hover_timer.start(self._hover_delay_ms)
-            return
-        if (
-            self._expand_on_hover
-            and self._hover_entered_at is not None
-            and (self._clock() - self._hover_entered_at) * 1000.0 >= self._hover_delay_ms
-        ):
+        elif self._expand_on_hover and self._elapsed(self._hover_entered_at, self._hover_delay_ms):
             self.on_hover_timeout()
 
     def _handle_mouse_in_expanded(self, pos: Point) -> None:
-        hot = capsule_hot_zone(self._screen, self._dock, padding=self._hover_hit_padding)
-        if point_in_rect(pos, self.hit_rect()) or point_in_rect(pos, hot):
+        if point_in_rect(pos, self.hit_rect()) or point_in_rect(pos, self._hot_zone()):
             self._leave_started_at = None
             self._leave_timer.stop()
             return
-        if self._leave_delay_ms <= 0:
+        if self._leave_delay_ms <= 0 or self._elapsed(self._leave_started_at, self._leave_delay_ms):
             self.on_leave()
-            return
-        now = self._clock()
-        if self._leave_started_at is None:
-            self._leave_started_at = now
+        elif self._leave_started_at is None:
+            self._leave_started_at = self._clock()
             self._leave_timer.start(self._leave_delay_ms)
-        elif (now - self._leave_started_at) * 1000.0 >= self._leave_delay_ms:
-            self.on_leave()
 
-    def on_hover_timeout(self) -> None:
-        """悬停停留计时到期：非避让态下从隐藏/悬停展开为菜单。"""
-        if not self._enabled or self._phase is CapsulePhase.SUPPRESSED:
-            return
-        self._hover_entered_at = None
-        self._hover_timer.stop()
+    def _expand_after_refresh(self) -> None:
+        self._cancel_timers()
         self.refresh_target()
         if not self.suppressed:
             self._transition(CapsulePhase.EXPANDED)
+
+    def on_hover_timeout(self) -> None:
+        """悬停停留计时到期：非避让态下从隐藏/悬停展开为菜单。"""
+        if self._enabled and self._phase is not CapsulePhase.SUPPRESSED:
+            self._expand_after_refresh()
 
     def on_leave(self) -> None:
         """离开确认：从悬停或展开态回收到贴边隐藏态。"""
@@ -518,11 +528,8 @@ class CapsuleController(QObject):
             return
         if self._phase is CapsulePhase.EXPANDED:
             self.on_leave()
-            return
-        self._cancel_timers()
-        self.refresh_target()
-        if not self.suppressed:
-            self._transition(CapsulePhase.EXPANDED)
+        else:
+            self._expand_after_refresh()
 
     def finish_drag(self, pos: Point) -> DockState:
         """结束拖动并吸附停靠侧边与高度，变化时发射 ``dock_changed``。"""
@@ -533,21 +540,16 @@ class CapsuleController(QObject):
         """刷新当前目标窗口（过滤本进程、更新全屏抑制状态，隐私应用只读元数据）。"""
         raw = _call_safely(self._target_finder, "获取边缘条目标窗口")
         if raw is None or self._is_own_window(raw.hwnd):
-            self._update_fullscreen_suppression(None)
-            self._set_target(None)
-            return None
+            raw = None
         self._update_fullscreen_suppression(raw)
-        target = self._normalize_target(raw)
+        target = None if raw is None else self._normalize_target(raw)
         self._set_target(target)
         return target
 
     def _is_own_window(self, hwnd: int) -> bool:
         if hwnd <= 0 or hwnd in self._own_hwnds:
             return True
-        if self._window_pid_finder is None:
-            return False
-        pid = _call_safely(self._window_pid_finder, "查询窗口 PID", hwnd)
-        return pid is not None and pid == self._own_pid
+        return _call_safely(self._window_pid_finder, "查询窗口 PID", hwnd) == self._own_pid
 
     def _update_fullscreen_suppression(self, raw: TargetInfo | WindowInfo | None) -> None:
         is_fs = False

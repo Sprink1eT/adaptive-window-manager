@@ -475,6 +475,9 @@ def test_controller_disable_and_dynamic_hwnd_registration(qapp: QApplication) ->
     ctrl.set_screen(Rect(0, 0, 1920, 500))
     ctrl.set_avoid_bottom(120)
     ctrl.set_dock(DockState(edge="right", y_ratio=0.9))
+    hidden_before_expand = ctrl.current_rect()
+    assert hidden_before_expand is not None
+    assert hidden_before_expand.y + hidden_before_expand.height <= 500 - 120
     ctrl.on_click()
     rect = ctrl.current_rect()
     assert rect is not None
@@ -482,3 +485,48 @@ def test_controller_disable_and_dynamic_hwnd_registration(qapp: QApplication) ->
 
     ctrl.register_own_hwnd(333)
     assert ctrl.refresh_target() is None
+
+
+def test_avoid_bottom_reconciles_hidden_hover_and_hit_rect_without_drag(
+    qapp: QApplication,
+) -> None:
+    del qapp
+    screen = Rect(0, 0, 1920, 1000)
+    dock = DockState(edge="right", y_ratio=0.9)
+
+    # 1. 纯几何函数在 avoid_bottom=250 时均不得越过 y=750
+    h_rect = hidden_rect(screen, dock, avoid_bottom=250)
+    assert h_rect.y + h_rect.height <= 750
+    hv_rect = hover_rect(screen, dock, cursor_y=960, avoid_bottom=250)
+    assert hv_rect.y + hv_rect.height <= 750
+    hot = capsule_hot_zone(screen, dock, avoid_bottom=250)
+    assert hot.y + hot.height <= 750
+
+    # 2. 构造时携带 avoid_bottom=250：隐藏态与命中区立刻避让
+    ctrl = CapsuleController(screen=screen, dock=dock, avoid_bottom=250)
+    init_rect = ctrl.current_rect()
+    assert init_rect is not None
+    assert init_rect.y + init_rect.height <= 750
+    assert ctrl.hit_rect().y + ctrl.hit_rect().height <= 750
+
+    # 3. 运行时 set_avoid_bottom 动态变化（无需重新拖拽）：避让并在归零后恢复原停靠位
+    live = CapsuleController(screen=screen, dock=dock)
+    assert live.current_rect() == hidden_rect(screen, dock)
+    live.set_avoid_bottom(250)
+    avoided_hidden = live.current_rect()
+    assert avoided_hidden is not None
+    assert avoided_hidden.y + avoided_hidden.height <= 750
+    assert live.hit_rect().y + live.hit_rect().height <= 750
+
+    # 悬停进入热区后，即使光标在最底端，悬停胶囊也不越界
+    hit = live.hit_rect()
+    live.on_mouse(Point(hit.x + hit.width // 2, hit.y + hit.height - 1))
+    assert live.phase is CapsulePhase.HOVER
+    avoided_hover = live.current_rect()
+    assert avoided_hover is not None
+    assert avoided_hover.y + avoided_hover.height <= 750
+
+    live.on_leave()
+    live.set_avoid_bottom(0)
+    assert live.dock == dock
+    assert live.current_rect() == hidden_rect(screen, dock)
