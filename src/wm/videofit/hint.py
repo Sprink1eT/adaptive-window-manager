@@ -17,14 +17,16 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Final
-
-import numpy as np
+from typing import TYPE_CHECKING, Any, Final
 
 from wm.types import Rect, WindowInfo
-from wm.videofit.detect import VideoDetection, detect_video_rect
 from wm.videofit.plan import plan_window_rect
 from wm.videofit.runner import FRAME_COUNT, FRAME_INTERVAL_S, MIN_CONFIDENCE
+
+if TYPE_CHECKING:
+    import numpy as np
+
+    from wm.videofit.detect import VideoDetection
 
 logger = logging.getLogger(__name__)
 
@@ -178,6 +180,8 @@ class VideoHintWatcher:
         if self._is_maximized(hwnd) or (win.rect.width >= res[0] and win.rect.height >= res[1]):
             self._note(hwnd, "窗口已最大化或铺满屏幕")
             return None  # 最大化 / 全屏改不了窗口大小
+
+        from wm.videofit.detect import detect_video_rect
 
         frames: list[np.ndarray[Any, Any]] = []
         for i in range(FRAME_COUNT):

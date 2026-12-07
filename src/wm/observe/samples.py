@@ -14,7 +14,6 @@ from enum import Enum
 
 from wm.arrange.cost import evaluate_candidate
 from wm.arrange.geom import denormalize_rect, normalize_rect
-from wm.arrange.search import solve
 from wm.observe.geometry import NRect, nrect_iou
 from wm.observe.stability import MIN_MOVE_PX, Snapshot, max_edge_shift
 from wm.observe.store import Observation, app_set_hash
@@ -162,7 +161,7 @@ def build_observation(
     *,
     ctx: ApplyContext | None = None,
     past: Sequence[Observation] = (),
-    solve_fn: Callable[[ArrangeRequest], ArrangePlan] = solve,
+    solve_fn: Callable[[ArrangeRequest], ArrangePlan] | None = None,
 ) -> Observation | None:
     """快照 + 实时请求 → 样本；信息不足（窗口对不上、无候选、gain=0）返回 ``None``。
 
@@ -182,6 +181,10 @@ def build_observation(
         assert ctx is not None
         rects = {h: ctx.before_rects.get(h, r) for h, r in rects.items()}
     total, chosen = evaluate_candidate(layout_placements(windows, rects), req)
+    if solve_fn is None:
+        from wm.arrange.search import solve
+
+        solve_fn = solve
     plan = solve_fn(req)
     others = [c for c in plan.candidates[:TOP_K] if not same_layout(rects, c, req.work_area)]
     if not chosen or not others:

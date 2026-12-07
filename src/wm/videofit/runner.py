@@ -11,13 +11,15 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Final
-
-import numpy as np
+from typing import TYPE_CHECKING, Any, Final
 
 from wm.types import Rect, WindowInfo
-from wm.videofit.detect import VideoDetection, detect_video_rect
 from wm.videofit.plan import FitMode, plan_window_rect
+
+if TYPE_CHECKING:
+    import numpy as np
+
+    from wm.videofit.detect import VideoDetection
 
 logger = logging.getLogger(__name__)
 
@@ -118,6 +120,8 @@ class VideoFitRunner:
         """同步执行适配（工作线程里调用）。"""
         if self._is_maximized(win.hwnd):
             return FitOutcome("maximized", "窗口已最大化，请先还原窗口再适配视频比例")
+        from wm.videofit.detect import detect_video_rect
+
         current = win
         outcome: FitOutcome | None = None
         for round_no in range(1 + MAX_REFINE_ROUNDS):

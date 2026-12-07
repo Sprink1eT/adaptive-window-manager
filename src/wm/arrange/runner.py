@@ -18,7 +18,7 @@ import threading
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from wm.arrange._runner_optional import NullLearner as NullLearner
 from wm.arrange._runner_optional import (
@@ -35,12 +35,10 @@ from wm.arrange._runner_request import build_arrange_request as build_arrange_re
 from wm.arrange._runner_request import collect_arrange_windows as collect_arrange_windows
 from wm.arrange._runner_request import is_fullscreen_window as is_fullscreen_window
 from wm.arrange.apply import ApplyResult, Win32Backend, WindowBackend, apply_plan
-from wm.arrange.search import solve
 from wm.classify import (
     WindowClassifier,
     compute_app_id,
 )
-from wm.envelope import EnvelopeProvider
 from wm.observe.samples import ApplyContext
 from wm.settings import Settings
 from wm.types import (
@@ -52,6 +50,10 @@ from wm.types import (
     WindowInfo,
     WindowRole,
 )
+
+if TYPE_CHECKING:
+    from wm.arrange.search import solve as solve  # noqa: F401
+    from wm.envelope import EnvelopeProvider as EnvelopeProvider  # noqa: F401
 
 logger = logging.getLogger(__name__)
 
@@ -143,7 +145,7 @@ class ArrangeRunner:
         self._learner = learner
         self._owns_learner = learner is None
         self._backend = backend
-        self._solver = solver if solver is not None else solve
+        self._solver = solver
         self._preview_handler = preview_handler
         self._on_applied = on_applied
         self._clock = clock
@@ -193,6 +195,13 @@ class ArrangeRunner:
         except Exception:
             logger.exception("通知观察器排布状态失败（忽略）")
 
+    def _get_solver(self) -> Callable[[ArrangeRequest], ArrangePlan]:
+        if self._solver is None:
+            from wm.arrange.search import solve
+
+            self._solver = solve
+        return self._solver
+
     def _ensure_learner(self) -> Any:
         if self._learner is None:
             self._learner = _try_create_learner()
@@ -235,7 +244,7 @@ class ArrangeRunner:
         request = self.build_request_sync(envelope_store=envelope_store)
         if request is None:
             return None
-        plan = self._solver(request)
+        plan = self._get_solver()(request)
         elapsed_ms = (time.perf_counter() - started) * 1000.0
         return ArrangePlanReady(plan=plan, request=request, elapsed_ms=elapsed_ms)
 
@@ -306,6 +315,8 @@ class ArrangeRunner:
             local_only_apps=settings.local_only_apps,
         )
         active_store = envelope_store if envelope_store is not None else self._store
+        from wm.envelope import EnvelopeProvider
+
         envelope_provider = EnvelopeProvider(store=active_store)
         learner = self._ensure_learner()
         slack = (
@@ -413,7 +424,7 @@ class ArrangeRunner:
         # 通知日常观察：接下来的窗口位移是我们自己造成的，不是用户的摆放行为
         self._notify_apply_state(True)
         try:
-            result = apply_plan(candidate, request, backend=backend, re_solver=self._solver)
+            result = apply_plan(candidate, request, backend=backend, re_solver=self._get_solver())
         finally:
             self._notify_apply_state(False)
         self._last_result = result

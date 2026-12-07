@@ -20,13 +20,15 @@ import logging
 import sys
 import threading
 from collections.abc import Callable
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from PySide6.QtCore import QObject, Qt, Signal, Slot
 
-from wm.prober import ProbeResult, ProgressCallback
 from wm.settings import Settings
 from wm.types import Rect, WindowInfo
+
+if TYPE_CHECKING:
+    from wm.prober import ProbeResult, ProgressCallback
 
 logger = logging.getLogger(__name__)
 
@@ -48,7 +50,7 @@ class ProberLike(Protocol):
 
 
 # 工厂函数：接收进度回调，返回一个 Prober。每次探测新建一个，避免状态残留。
-ProberFactory = Callable[[ProgressCallback], ProberLike]
+ProberFactory = Callable[["ProgressCallback"], ProberLike]
 
 
 def default_prober_factory(on_progress: ProgressCallback) -> ProberLike:

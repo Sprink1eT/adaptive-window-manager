@@ -7,18 +7,21 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QObject, QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPaintEvent, QPen
 from PySide6.QtWidgets import QWidget
 
 from wm.types import Rect
-from wm.ui.overlay import ProbeOverlay
-from wm.ui.texts import format_fine_tune_text, format_progress_text
+from wm.ui.texts import DEFAULT_TIMEOUT_MS, format_fine_tune_text, format_progress_text
 from wm.ui.theme import Theme
-from wm.ui.toast import DEFAULT_TIMEOUT_MS, ResultToast, preview_toast
 from wm.ui.tokens import RADIUS, SIZE, SPACE, TYPE
 from wm.ui.widgets import ThemeAware
+
+if TYPE_CHECKING:
+    from wm.ui.overlay import ProbeOverlay
+    from wm.ui.toast import ResultToast
 
 
 class ProbeUi(QObject):
@@ -55,11 +58,15 @@ class ProbeUi(QObject):
 
     def _ensure_overlay(self) -> ProbeOverlay:
         if self._overlay is None:
+            from wm.ui.overlay import ProbeOverlay
+
             self._overlay = ProbeOverlay()
         return self._overlay
 
     def _ensure_toast(self) -> ResultToast:
         if self._toast is None:
+            from wm.ui.toast import ResultToast
+
             toast = ResultToast()
             toast.keep_requested.connect(self.keep_requested.emit)
             toast.undo_requested.connect(self.undo_requested.emit)
@@ -154,6 +161,8 @@ class _PreviewCanvas(QWidget, ThemeAware):
         if self._target is not None:
             self._paint_mock_window(painter, QRectF(self._target), t)
             if self._caption is not None or self._fine_tune:
+                from wm.ui.overlay import ProbeOverlay
+
                 ProbeOverlay.render_preview(
                     painter,
                     self._target,
@@ -202,6 +211,8 @@ class _PreviewCanvas(QWidget, ThemeAware):
 
 
 def _toast_screen(mode: str) -> QWidget:
+    from wm.ui.toast import preview_toast
+
     toast = preview_toast(mode)
     pad = SPACE["sm"]
     canvas = _PreviewCanvas(QSize(toast.width() + pad * 2, toast.height() + pad * 2))

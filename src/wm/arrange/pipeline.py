@@ -11,7 +11,6 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import Protocol
 
 from wm.arrange.apply import ApplyResult, apply_plan
-from wm.arrange.search import solve
 from wm.types import (
     ArrangePlan,
     ArrangeRequest,
@@ -133,8 +132,15 @@ class ArrangePipeline:
         self._classifier = classifier
         self._envelope_provider = envelope_provider
         self._learner = learner
-        self._solver = solver if solver is not None else solve
+        self._solver: Callable[[ArrangeRequest], ArrangePlan] | None = solver
         self._applier = applier if applier is not None else apply_plan
+
+    def _get_solver(self) -> Callable[[ArrangeRequest], ArrangePlan]:
+        if self._solver is None:
+            from wm.arrange.search import solve
+
+            self._solver = solve
+        return self._solver
 
     def build_request(
         self,
@@ -239,7 +245,7 @@ class ArrangePipeline:
             max_candidates=max_candidates,
             previous_rects=previous_rects,
         )
-        return self._solver(request)
+        return self._get_solver()(request)
 
     def apply(
         self,
@@ -279,7 +285,7 @@ class ArrangePipeline:
             max_candidates=max_candidates,
             previous_rects=previous_rects,
         )
-        arrange_plan = self._solver(request)
+        arrange_plan = self._get_solver()(request)
         if auto_apply and arrange_plan.candidates:
             result = self._applier(arrange_plan.candidates[0], request)
             return arrange_plan, result

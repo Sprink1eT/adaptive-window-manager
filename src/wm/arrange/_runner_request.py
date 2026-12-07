@@ -5,14 +5,13 @@ from __future__ import annotations
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from wm.arrange.pipeline import LearnerSlot
 from wm.classify import (
     compute_weight,
     refine_roles,
 )
-from wm.envelope import EnvelopeProvider
 from wm.types import (
     ArrangeRequest,
     ArrangeWindowInput,
@@ -22,6 +21,9 @@ from wm.types import (
     WindowRole,
     WindowTraits,
 )
+
+if TYPE_CHECKING:
+    from wm.envelope import EnvelopeProvider
 
 # 用户手动移动/吸附后的保护窗口期（秒），对应方案原则 4
 RECENT_MOVE_WINDOW_S: float = 30.0

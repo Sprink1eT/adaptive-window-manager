@@ -35,6 +35,7 @@ from wm.types import Rect
 from wm.ui import icons
 from wm.ui.geometry import bottom_right_rect, physical_to_logical_rect, qt_screens
 from wm.ui.texts import (
+    DEFAULT_TIMEOUT_MS,
     FINE_TUNE_HINT,
     FINE_TUNE_KEYS,
     SEP,
@@ -46,7 +47,6 @@ from wm.ui.tokens import RADIUS, SIZE, SPACE
 from wm.ui.widgets import Button, FlyoutSurface, KeyCaps, ThemeAware, text_label
 
 TOAST_WIDTH = 380  # 卡片本体宽度（逻辑像素，不含阴影外圈）
-DEFAULT_TIMEOUT_MS = 8000
 # 倒计时刷新：30 帧 / 秒足够让 2 px 细线平滑缩短；只重画底边那一条，开销很小
 _TICK_MS = 1000 // 30
 _BAR_HEIGHT = SIZE["focus_stroke"]  # 倒计时细线 2 px
