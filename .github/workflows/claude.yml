@@ -37,4 +37,5 @@ jobs:
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           claude_args: |
+            --model claude-sonnet-5-5
             --append-system-prompt "请用中文回复。先读 AGENTS.md 并遵守其中规范（提交信息格式 `模块: 描述`，一个 PR 只做一件事，PR 目标分支为 main）。"
