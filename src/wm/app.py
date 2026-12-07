@@ -39,7 +39,7 @@ from wm.types import Anchor, Profile, ProfileSource, Rect, WindowInfo
 from wm.ui.app_icon import app_icon
 from wm.ui.probe_flow import ProbeFlow
 from wm.ui.probe_runner import ProbeRunner, make_prober_factory
-from wm.ui.texts import MSG_CAPTURE_PRIVATE, MSG_PROBE_PAUSED
+from wm.ui.texts import MSG_PROBE_PAUSED
 from wm.ui.theme_manager import ensure_installed
 from wm.videofit.hint import VideoHint, VideoHintWatcher
 from wm.videofit.runner import VideoFitRunner
@@ -778,6 +778,8 @@ class AppController:
     def _allow_window_capture(self, win: WindowInfo) -> bool:
         if self.settings.allows_window_capture(win.process_name):
             return True
+        from wm.ui.texts import MSG_CAPTURE_PRIVATE
+
         self._tray.show_message(APP_NAME, MSG_CAPTURE_PRIVATE)
         return False
 

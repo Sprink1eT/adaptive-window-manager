@@ -37,6 +37,7 @@ from wm.types import (
     Rect,
     WindowInfo,
 )
+from wm.ui.texts import MSG_CAPTURE_PRIVATE
 from wm.winapi import UndoStack, WindowAccessDenied
 
 
@@ -356,7 +357,7 @@ def test_private_window_blocks_image_actions_but_allows_saved_geometry(
         assert controller.probe_flow.started == []  # type: ignore[attr-defined]
         assert moved == [] and len(undo_stack) == 0
         assert len(messages) == 5
-        assert all(message == app_mod.MSG_CAPTURE_PRIVATE for _, message in messages)
+        assert all(message == MSG_CAPTURE_PRIVATE for _, message in messages)
 
         store.put(_make_profile(win, width=1000, height=700))
         assert controller.fit_foreground()
