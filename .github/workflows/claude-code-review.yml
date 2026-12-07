@@ -1,0 +1,41 @@
+name: Claude Code Review
+
+# 新 PR 打开（或从草稿转为就绪）时，Claude 自动审查并留下中文评论。
+# 之后想再审一次，在 PR 里评论 `@claude 请重新审查` 即可。
+on:
+  pull_request:
+    types: [opened, ready_for_review]
+
+jobs:
+  review:
+    # 只审查本仓库分支的 PR（fork 无法使用密钥），跳过草稿
+    if: github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+
+      - uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          track_progress: true
+          prompt: |
+            REPO: ${{ github.repository }}
+            PR NUMBER: ${{ github.event.pull_request.number }}
+
+            请用中文审查这个 PR。先读仓库根目录的 AGENTS.md，按其中的规范检查。重点看：
+            1. 是否只做了一件事（有没有顺手重构、混入无关改动）；
+            2. 正确性：逻辑错误、边界情况、Windows API 用法（句柄、DPI、线程）；
+            3. 测试：新增行为是否有测试，测试是否真的能失败；
+            4. 提交信息是否符合 `模块: 描述` 格式；
+            5. 过长文件、死代码、不必要的依赖。
+            动真实窗口的代码提醒作者需在 Windows 真机实测。
+            用行内评论指出具体问题，最后用一条简短总评论给出结论（可合并 / 建议修改 / 阻塞），不要罗列无关细节。
+          claude_args: |
+            --allowedTools "mcp__github_inline_comment__create_inline_comment,Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*)"
