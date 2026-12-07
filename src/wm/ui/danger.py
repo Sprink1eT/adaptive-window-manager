@@ -109,7 +109,7 @@ def _count_learn_db_readonly(learn_file: Path) -> int:
     """只读统计学习库中的样本数，避免另建 ``Learner`` 实例。"""
     if not learn_file.exists():
         return 0
-    uri = f"file:{learn_file}?mode=ro"
+    uri = f"{learn_file.resolve().as_uri()}?mode=ro"
     try:
         conn = sqlite3.connect(uri, uri=True)
     except sqlite3.Error:
@@ -311,30 +311,40 @@ def _clear_store_contents(
         store.delete_envelope(envelope.app_id)
 
 
+def _require_clear_learning_deps(
+    store: ProfileStore | None,
+    learner: Any | None,
+    clear_learning_fn: Callable[[], None] | None,
+) -> ProfileStore:
+    """校验清除学习与缓存所需的配置库与学习器/回调均已具备。"""
+    if store is None:
+        raise DangerError("未配置或注入活跃配置库（store），无法完整清空尺寸缓存")
+    if learner is None and clear_learning_fn is None:
+        raise DangerError("未配置或注入活跃学习器（learner）或清理回调，无法完整清空学习数据")
+    return store
+
+
 def _execute_clear_learning(
     *,
     store: ProfileStore | None = None,
     learner: Any | None = None,
     clear_learning_fn: Callable[[], None] | None = None,
 ) -> None:
-    """清空尺寸缓存与学习数据；必须路由到活跃实例或回调，不另建临时 ``Learner``。"""
-    if store is None and learner is None and clear_learning_fn is None:
-        raise DangerError("未配置或注入活跃配置库、学习器或清理回调，无法安全清空学习数据")
-
+    """清空尺寸缓存与学习数据；必须同时具备配置库与学习器/回调，不遗漏任一端。"""
+    active_store = _require_clear_learning_deps(store, learner, clear_learning_fn)
     backup_profiles: list[Profile] = []
     backup_envelopes: list[SizeEnvelope] = []
     try:
-        if store is not None:
-            backup_profiles = list(store.list_all())
-            backup_envelopes = list(store.list_envelopes())
-            _clear_store_contents(store, backup_profiles, backup_envelopes)
+        backup_profiles = list(active_store.list_all())
+        backup_envelopes = list(active_store.list_envelopes())
+        _clear_store_contents(active_store, backup_profiles, backup_envelopes)
         if learner is not None:
             learner.clear_all()
         if clear_learning_fn is not None:
             clear_learning_fn()
     except Exception as exc:
         try:
-            _restore_store(store, backup_profiles, backup_envelopes)
+            _restore_store(active_store, backup_profiles, backup_envelopes)
         except Exception as rb_exc:
             raise DangerError(f"清除学习与尺寸缓存失败且回滚失败: {rb_exc}") from exc
         raise DangerError(f"清除学习与尺寸缓存失败，已回滚原数据: {exc}") from exc
@@ -357,6 +367,7 @@ def _execute_clear_all(
             raise DangerError(f"清除全部本地数据失败: {exc}") from exc
         return
 
+    _require_clear_learning_deps(store, learner, clear_learning_fn)
     target = settings_path if settings_path is not None else default_settings_path()
     settings_backup = _snapshot_file(target)
     backup_settings = load_settings(target) if settings_backup.data is not None else Settings()

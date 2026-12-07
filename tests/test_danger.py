@@ -311,10 +311,36 @@ def test_clear_learning_routes_through_registered_context(tmp_path: Path) -> Non
             active_learner.close()
 
 
-def test_clear_learning_requires_context_or_injection() -> None:
-    """未注册上下文且未注入任何存储/回调时，必须拒绝执行并抛出 DangerError。"""
-    with pytest.raises(DangerError, match="未配置或注入"):
+def test_clear_learning_requires_context_or_injection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """缺少任一端（store 或 learner/clear_learning_fn）时必须拒绝执行并抛 DangerError。"""
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    with pytest.raises(DangerError, match="store"):
         execute(DangerAction.CLEAR_LEARNING)
+
+    # 仅传 learner 而缺少 store 时，绝不能跳过已存在的配置库并假装成功
+    with ProfileStore(str(tmp_path / "AdaptiveWM" / "profiles.db")) as default_store:
+        default_store.put(_make_profile("code.exe"))
+    learner = Learner(tmp_path / "learn.db")
+    try:
+        _seed_learner(learner)
+        assert describe(DangerAction.CLEAR_LEARNING, learner=learner).affected_count == 4
+        with pytest.raises(DangerError, match="store"):
+            execute(DangerAction.CLEAR_LEARNING, learner=learner)
+        with pytest.raises(DangerError, match="store"):
+            execute(DangerAction.CLEAR_ALL_DATA, learner=learner)
+        # 未执行半截：learner 保持原样
+        assert learner.recent_summary()["observations"] == 1
+    finally:
+        learner.close()
+
+    # 仅传 store 而缺少 learner / clear_learning_fn 时同样拒绝执行
+    with ProfileStore(":memory:") as mem_store:
+        with pytest.raises(DangerError, match="learner"):
+            execute(DangerAction.CLEAR_LEARNING, store=mem_store)
+        with pytest.raises(DangerError, match="learner"):
+            execute(DangerAction.CLEAR_ALL_DATA, store=mem_store)
 
 
 def test_clear_learning_rollback_on_partial_store_failure(
@@ -336,7 +362,7 @@ def test_clear_learning_rollback_on_partial_store_failure(
         monkeypatch.setattr(store, "delete_envelope", broken_delete_envelope)
 
         with pytest.raises(DangerError, match="回滚"):
-            execute(DangerAction.CLEAR_LEARNING, store=store)
+            execute(DangerAction.CLEAR_LEARNING, store=store, clear_learning_fn=lambda: None)
 
         assert store.list_all() == [p1, p2]
         assert store.list_envelopes() == [env]
@@ -388,6 +414,7 @@ def test_clear_all_data_hook_and_fallback_rollback(tmp_path: Path) -> None:
                 DangerAction.CLEAR_ALL_DATA,
                 settings_path=settings_file,
                 store=store,
+                clear_learning_fn=lambda: None,
                 apply_settings=lambda _s: (_ for _ in ()).throw(RuntimeError("应用失败")),
             )
         assert store.list_all() == [p1]
