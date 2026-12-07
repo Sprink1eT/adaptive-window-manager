@@ -724,19 +724,28 @@ def test_hud_reflows_hints_when_narrow(qapp: QApplication) -> None:
 
 
 @pytest.mark.parametrize(
-    ("module", "tokens"),
+    ("modules", "tokens"),
     [
-        ("arrange_preview.py", ("SPACE[", "SIZE[", "RADIUS[", "TYPE[")),
-        ("arrange_toast.py", ("SPACE[",)),  # 其余尺寸 / 颜色全部复用 ResultToast
+        (
+            (
+                "arrange_preview.py",
+                "_arrange_preview_common.py",
+                "_arrange_preview_panel.py",
+                "_arrange_preview_gallery.py",
+            ),
+            ("SPACE[", "SIZE[", "RADIUS[", "TYPE["),
+        ),
+        (("arrange_toast.py",), ("SPACE[",)),  # 其余尺寸 / 颜色全部复用 ResultToast
     ],
 )
-def test_no_hardcoded_colors_in_modules(module: str, tokens: tuple[str, ...]) -> None:
-    src = (Path(ap.__file__).parent / module).read_text(encoding="utf-8")
+def test_no_hardcoded_colors_in_modules(modules: tuple[str, ...], tokens: tuple[str, ...]) -> None:
+    folder = Path(ap.__file__).parent
+    src = "\n".join((folder / module).read_text(encoding="utf-8") for module in modules)
     assert not re.search(r"#[0-9A-Fa-f]{6}\b", src), "颜色必须来自主题令牌"
     assert not re.search(r"QColor\(\s*\d", src), "QColor 只能包主题色字符串"
     assert not re.search(r"\brgba?\(", src), "颜色必须来自主题令牌"
     for token in tokens:
-        assert token in src, f"{module} 的尺寸必须来自令牌（缺 {token}）"
+        assert token in src, f"{modules} 的尺寸必须来自令牌（缺 {token}）"
 
 
 # ---------------------------------------------------------------------------

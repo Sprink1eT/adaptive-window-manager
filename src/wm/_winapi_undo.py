@@ -1,0 +1,157 @@
+"""窗口尺寸、位置与显示状态的内存撤销栈。"""
+
+from __future__ import annotations
+
+import ctypes
+from collections import deque
+from typing import TYPE_CHECKING
+
+from wm._winapi_native import (
+    _DEFAULT_UNDO_MAX_STEPS,
+    _ERROR_ACCESS_DENIED,
+    _SW_SHOWMAXIMIZED,
+    _SW_SHOWMINIMIZED,
+    _SW_SHOWNORMAL,
+    WindowAccessDenied,
+)
+
+if TYPE_CHECKING:
+    from wm._winapi_native import _PlacementData
+    from wm.types import Rect, WindowInfo
+
+
+class _WindowSnapshot:
+    """撤销栈内部保存的单个窗口状态快照。"""
+
+    __slots__ = ("hwnd", "rect", "show_cmd", "placement")
+
+    def __init__(
+        self,
+        hwnd: int,
+        rect: Rect,
+        show_cmd: int,
+        placement: _PlacementData | None,
+    ) -> None:
+        self.hwnd = hwnd
+        self.rect = rect
+        self.show_cmd = show_cmd
+        self.placement = placement
+
+
+class UndoStack:
+    """窗口位置与尺寸操作的内存撤销栈（默认最多保留 20 步）。
+
+    作为撤销安全网，任何移动、缩放或自动探测开始前都应将受影响窗口压栈。
+    由于 ``WindowInfo`` 不包含窗口显示状态字段，压栈时会主动调用
+    ``GetWindowPlacement`` 记录 ``showCmd``（普通/最大化/最小化）与
+    ``rcNormalPosition``，还原时先恢复普通态尺寸，再恢复最大化/最小化状态。
+    """
+
+    def __init__(self, max_steps: int = _DEFAULT_UNDO_MAX_STEPS) -> None:
+        if max_steps <= 0:
+            raise ValueError(f"撤销栈容量必须大于 0，收到: {max_steps}")
+        self._stack: deque[list[_WindowSnapshot]] = deque(maxlen=max_steps)
+
+    def __len__(self) -> int:
+        """返回当前撤销栈中已保存的操作步数。"""
+        return len(self._stack)
+
+    def push(self, windows: list[WindowInfo]) -> None:
+        """将一批受影响窗口的当前状态压入撤销栈。
+
+        Args:
+            windows: 即将被修改的窗口快照列表（含句柄与原始可见边框，单位：物理像素）。
+
+        Returns:
+            None。
+        """
+        from wm.winapi import _get_window_placement
+
+        if not windows:
+            return
+        snapshots: list[_WindowSnapshot] = []
+        for win in windows:
+            placement = _get_window_placement(win.hwnd)
+            show_cmd = placement.show_cmd if placement is not None else _SW_SHOWNORMAL
+            snapshots.append(
+                _WindowSnapshot(
+                    hwnd=win.hwnd,
+                    rect=win.rect,
+                    show_cmd=show_cmd,
+                    placement=placement,
+                )
+            )
+        self._stack.append(snapshots)
+
+    def discard_last(self) -> bool:
+        """丢弃栈顶记录而不还原窗口（用于“压栈后发现什么都没动”的空操作）。
+
+        Returns:
+            栈非空并成功丢弃返回 ``True``，否则 ``False``。
+        """
+        if not self._stack:
+            return False
+        self._stack.pop()
+        return True
+
+    def pop_and_restore(self) -> bool:
+        """弹出栈顶记录并依次恢复对应窗口的原始位置、尺寸与显示状态。
+
+        已关闭的窗口会被安全跳过；最大化或最小化窗口先恢复普通态尺寸，再恢复
+        最大化/最小化状态。
+
+        Returns:
+            若撤销栈非空并完成本次出栈恢复返回 ``True``；若撤销栈为空则返回 ``False``。
+        """
+        if not self._stack:
+            return False
+
+        from wm.winapi import _get_libs
+
+        libs = _get_libs()
+        snapshots = self._stack.pop()
+        for snap in snapshots:
+            if not snap.hwnd or not libs.user32.IsWindow(snap.hwnd):
+                continue
+            self._restore_snapshot(snap)
+        return True
+
+    def discard_top(self) -> bool:
+        """只弹出栈顶记录、不还原任何窗口。
+
+        用于“窗口已经被别人还原过”的场景：例如自动探测被取消或失败时，Prober 已在
+        ``finally`` 里把窗口恢复到探测前状态；此时再 ``pop_and_restore`` 会对最大化窗口
+        再执行一次“先还原普通尺寸、再最大化”，造成一次可见的闪烁。
+
+        Returns:
+            撤销栈非空并已丢弃栈顶记录返回 ``True``；撤销栈为空返回 ``False``。
+        """
+        if not self._stack:
+            return False
+        self._stack.pop()
+        return True
+
+    def _restore_snapshot(self, snap: _WindowSnapshot) -> None:
+        """恢复单个窗口快照对应的尺寸与显示状态。"""
+        from wm.winapi import _get_libs, _set_window_placement_normal, set_window_rect
+
+        libs = _get_libs()
+        if snap.show_cmd in (_SW_SHOWMAXIMIZED, _SW_SHOWMINIMIZED):
+            # 先恢复普通态尺寸，再恢复最大化/最小化状态
+            if snap.placement is not None:
+                nr = snap.placement.normal_rect
+                if nr[2] > nr[0] and nr[3] > nr[1]:
+                    _set_window_placement_normal(snap.hwnd, snap.placement)
+                else:
+                    set_window_rect(snap.hwnd, snap.rect)
+            else:
+                set_window_rect(snap.hwnd, snap.rect)
+
+            ctypes.set_last_error(0)
+            prev_visible = libs.user32.ShowWindow(snap.hwnd, snap.show_cmd)
+            err = ctypes.get_last_error()
+            if not prev_visible and err == _ERROR_ACCESS_DENIED:
+                raise WindowAccessDenied(snap.hwnd, "恢复窗口显示状态失败（可能为管理员提权窗口）")
+            return
+
+        set_window_rect(snap.hwnd, snap.rect)
