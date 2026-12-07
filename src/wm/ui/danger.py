@@ -62,6 +62,20 @@ class _FileBackup:
     data: bytes | None
 
 
+@dataclass(frozen=True)
+class _LearnerBackup:
+    """活跃 ``Learner`` 的库表与内存态快照，用于失败回滚。"""
+
+    learner: Any
+    conn_backup: sqlite3.Connection | None
+    focus_state: dict[str, Any] | None
+    focus_current: str | None
+    focus_switch_t: float | None
+    wl_history: list[Any] | None
+    wl_weights: dict[str, float] | None
+    recent_apps: list[Any] | None
+
+
 _DEFAULT_CONTEXT: DangerContext | None = None
 
 
@@ -263,6 +277,19 @@ def _restore_settings(
             apply_settings(backup_settings)
 
 
+def _apply_and_verify_settings(
+    apply_settings: Callable[[Settings], Any],
+    settings: Settings,
+) -> None:
+    """调用设置生效回调；若返回非空失败热键列表或 ``False`` 则视为应用失败。"""
+    result = apply_settings(settings)
+    if isinstance(result, (list, tuple, set, frozenset)) and result:
+        failed = "、".join(str(item) for item in result)
+        raise RuntimeError(f"部分默认快捷键注册失败（可能被占用）: {failed}")
+    if result is False:
+        raise RuntimeError("应用默认设置返回失败")
+
+
 def _execute_reset_settings(
     *,
     settings_path: Path | None = None,
@@ -276,7 +303,7 @@ def _execute_reset_settings(
     try:
         save_settings(defaults, target)
         if apply_settings is not None:
-            apply_settings(defaults)
+            _apply_and_verify_settings(apply_settings, defaults)
     except Exception as exc:
         try:
             _restore_settings(backup, backup_settings, apply_settings)
@@ -311,6 +338,78 @@ def _clear_store_contents(
         store.delete_envelope(envelope.app_id)
 
 
+def _snapshot_learner(learner: Any | None) -> _LearnerBackup | None:
+    """在内存里备份活跃 ``Learner`` 的数据库与内存追踪状态。"""
+    if learner is None:
+        return None
+    lock = getattr(learner, "_lock", None)
+    guard = lock if lock is not None else contextlib.nullcontext()
+    conn_backup: sqlite3.Connection | None = None
+    try:
+        with guard:
+            conn = getattr(learner, "_conn", None)
+            if isinstance(conn, sqlite3.Connection):
+                conn_backup = sqlite3.connect(":memory:")
+                conn.backup(conn_backup)
+            focus = getattr(learner, "focus", None)
+            focus_state = (
+                focus.export_state()
+                if focus is not None and callable(getattr(focus, "export_state", None))
+                else None
+            )
+            wl = getattr(learner, "weights_learner", None)
+            wl_history = list(wl._history) if wl is not None and hasattr(wl, "_history") else None
+            wl_weights = dict(wl._w) if wl is not None and hasattr(wl, "_w") else None
+            recent = getattr(learner, "_recent_apps", None)
+            return _LearnerBackup(
+                learner=learner,
+                conn_backup=conn_backup,
+                focus_state=focus_state,
+                focus_current=getattr(focus, "_current", None),
+                focus_switch_t=getattr(focus, "_switch_t", None),
+                wl_history=wl_history,
+                wl_weights=wl_weights,
+                recent_apps=list(recent) if isinstance(recent, list) else None,
+            )
+    except Exception:
+        if conn_backup is not None:
+            conn_backup.close()
+        raise
+
+
+def _restore_learner(backup: _LearnerBackup | None) -> None:
+    """从内存快照恢复活跃 ``Learner`` 的库表与内存追踪状态。"""
+    if backup is None:
+        return
+    learner = backup.learner
+    lock = getattr(learner, "_lock", None)
+    guard = lock if lock is not None else contextlib.nullcontext()
+    with guard:
+        conn = getattr(learner, "_conn", None)
+        if backup.conn_backup is not None and isinstance(conn, sqlite3.Connection):
+            backup.conn_backup.backup(conn)
+        focus = getattr(learner, "focus", None)
+        if focus is not None and backup.focus_state is not None:
+            focus.load_state(backup.focus_state)
+            focus._current = backup.focus_current
+            focus._switch_t = backup.focus_switch_t
+        wl = getattr(learner, "weights_learner", None)
+        if wl is not None:
+            if backup.wl_history is not None:
+                wl._history = list(backup.wl_history)
+            if backup.wl_weights is not None:
+                wl._w = dict(backup.wl_weights)
+        recent = getattr(learner, "_recent_apps", None)
+        if isinstance(recent, list) and backup.recent_apps is not None:
+            recent[:] = backup.recent_apps
+
+
+def _close_learner_backup(backup: _LearnerBackup | None) -> None:
+    """释放内存 SQLite 快照连接。"""
+    if backup is not None and backup.conn_backup is not None:
+        backup.conn_backup.close()
+
+
 def _require_clear_learning_deps(
     store: ProfileStore | None,
     learner: Any | None,
@@ -330,13 +429,15 @@ def _execute_clear_learning(
     learner: Any | None = None,
     clear_learning_fn: Callable[[], None] | None = None,
 ) -> None:
-    """清空尺寸缓存与学习数据；必须同时具备配置库与学习器/回调，不遗漏任一端。"""
+    """清空尺寸缓存与学习数据；必须同时具备配置库与学习器/回调，失败全量回滚。"""
     active_store = _require_clear_learning_deps(store, learner, clear_learning_fn)
     backup_profiles: list[Profile] = []
     backup_envelopes: list[SizeEnvelope] = []
+    learner_backup: _LearnerBackup | None = None
     try:
         backup_profiles = list(active_store.list_all())
         backup_envelopes = list(active_store.list_envelopes())
+        learner_backup = _snapshot_learner(learner)
         _clear_store_contents(active_store, backup_profiles, backup_envelopes)
         if learner is not None:
             learner.clear_all()
@@ -345,9 +446,12 @@ def _execute_clear_learning(
     except Exception as exc:
         try:
             _restore_store(active_store, backup_profiles, backup_envelopes)
+            _restore_learner(learner_backup)
         except Exception as rb_exc:
             raise DangerError(f"清除学习与尺寸缓存失败且回滚失败: {rb_exc}") from exc
         raise DangerError(f"清除学习与尺寸缓存失败，已回滚原数据: {exc}") from exc
+    finally:
+        _close_learner_backup(learner_backup)
 
 
 def _execute_clear_all(
@@ -359,7 +463,7 @@ def _execute_clear_all(
     clear_learning_fn: Callable[[], None] | None = None,
     clear_all_fn: Callable[[], None] | None = None,
 ) -> None:
-    """执行清除全部本地数据；若未注入 ``clear_all_fn`` 则组合清空设置与学习缓存。"""
+    """执行清除全部本地数据；若未注入 ``clear_all_fn`` 则组合清空设置与学习缓存并支持跨步回滚。"""
     if clear_all_fn is not None:
         try:
             clear_all_fn()
@@ -367,20 +471,29 @@ def _execute_clear_all(
             raise DangerError(f"清除全部本地数据失败: {exc}") from exc
         return
 
-    _require_clear_learning_deps(store, learner, clear_learning_fn)
+    active_store = _require_clear_learning_deps(store, learner, clear_learning_fn)
     target = settings_path if settings_path is not None else default_settings_path()
     settings_backup = _snapshot_file(target)
     backup_settings = load_settings(target) if settings_backup.data is not None else Settings()
+    backup_profiles = list(active_store.list_all())
+    backup_envelopes = list(active_store.list_envelopes())
+    learner_backup: _LearnerBackup | None = None
     try:
-        # 先重置可字节回滚的设置，再清理不可逆的学习器，避免中途失败留下残缺状态
+        learner_backup = _snapshot_learner(learner)
+        _execute_clear_learning(
+            store=active_store, learner=learner, clear_learning_fn=clear_learning_fn
+        )
         _execute_reset_settings(settings_path=target, apply_settings=apply_settings)
-        _execute_clear_learning(store=store, learner=learner, clear_learning_fn=clear_learning_fn)
     except Exception as exc:
         with contextlib.suppress(Exception):
+            _restore_store(active_store, backup_profiles, backup_envelopes)
+            _restore_learner(learner_backup)
             _restore_settings(settings_backup, backup_settings, apply_settings)
         if isinstance(exc, DangerError):
             raise
         raise DangerError(f"清除全部本地数据失败，已回滚: {exc}") from exc
+    finally:
+        _close_learner_backup(learner_backup)
 
 
 def execute(

@@ -419,3 +419,99 @@ def test_clear_all_data_hook_and_fallback_rollback(tmp_path: Path) -> None:
             )
         assert store.list_all() == [p1]
         assert load_settings(settings_file) == original
+
+
+def test_reset_settings_rollback_when_apply_returns_failed_hotkeys(tmp_path: Path) -> None:
+    """apply_settings 返回非空失败快捷键列表（如默认键被占用）时必须回滚并抛 DangerError。"""
+    settings_file = tmp_path / "settings.json"
+    original = Settings(toast_timeout_s=26)
+    original.hotkeys["fit"] = "Ctrl+Alt+G"
+    save_settings(original, settings_file)
+
+    applied_calls: list[Settings] = []
+
+    def apply_with_conflict(new_settings: Settings) -> list[str]:
+        applied_calls.append(new_settings)
+        if new_settings == Settings():
+            return ["fit"]
+        return []
+
+    with pytest.raises(DangerError, match="fit"):
+        execute(
+            DangerAction.RESET_SETTINGS,
+            settings_path=settings_file,
+            apply_settings=apply_with_conflict,
+        )
+
+    assert load_settings(settings_file) == original
+    assert applied_calls == [Settings(), original]
+
+    # 返回空列表表示全部热键注册成功，应正常保存默认设置
+    execute(
+        DangerAction.RESET_SETTINGS,
+        settings_path=settings_file,
+        apply_settings=lambda _s: [],
+    )
+    assert load_settings(settings_file) == Settings()
+
+
+def test_injected_learner_state_and_db_rollback_on_failure(tmp_path: Path) -> None:
+    """注入真实 Learner 后任一后续步骤失败，库表与内存态（权重/焦点/场景）均完整回滚。"""
+    settings_file = tmp_path / "settings.json"
+    original = Settings(toast_timeout_s=31)
+    save_settings(original, settings_file)
+    p1 = _make_profile("code.exe")
+    env = _make_envelope("code.exe")
+
+    with ProfileStore(str(tmp_path / "profiles.db")) as store:
+        store.put(p1)
+        store.save_envelope(env)
+        learner = Learner(tmp_path / "learn.db")
+        try:
+            _seed_learner(learner)
+            expected_weights = learner.get_weights()
+            expected_summary = learner.recent_summary()
+
+            # 1) CLEAR_LEARNING 中 clear_learning_fn 在 learner.clear_all() 之后失败
+            with pytest.raises(DangerError, match="回滚"):
+                execute(
+                    DangerAction.CLEAR_LEARNING,
+                    store=store,
+                    learner=learner,
+                    clear_learning_fn=lambda: (_ for _ in ()).throw(RuntimeError("回调失败")),
+                )
+
+            assert store.list_all() == [p1]
+            assert store.list_envelopes() == [env]
+            assert learner.get_weights() == expected_weights
+            assert learner.recent_summary()["observations"] == expected_summary["observations"]
+            assert learner.recent_summary()["samples"] == expected_summary["samples"]
+            assert learner.focus.known_apps() == {"code.exe", "msedge.exe"}
+            assert learner.get_scene_rects(["code.exe"], Rect(0, 0, 2560, 1400), 120)
+
+            # 2) CLEAR_ALL_DATA 中 apply_settings 在 learner.clear_all() 之后返回冲突热键
+            with pytest.raises(DangerError, match="fit"):
+                execute(
+                    DangerAction.CLEAR_ALL_DATA,
+                    settings_path=settings_file,
+                    store=store,
+                    learner=learner,
+                    apply_settings=lambda s: ["fit"] if s == Settings() else [],
+                )
+
+            assert load_settings(settings_file) == original
+            assert store.list_all() == [p1]
+            assert learner.get_weights() == expected_weights
+            assert learner.recent_summary()["observations"] == 1
+            assert learner.recent_summary()["samples"] == 2
+        finally:
+            learner.close()
+
+        # 重开学习库校验持久化表也已完整恢复
+        reopened = Learner(tmp_path / "learn.db")
+        try:
+            assert reopened.recent_summary()["observations"] == 1
+            assert reopened.recent_summary()["samples"] == 2
+            assert reopened.get_weights() == expected_weights
+        finally:
+            reopened.close()
