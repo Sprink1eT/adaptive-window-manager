@@ -9,6 +9,7 @@
 | [plan.md](current/plan.md) | 产品计划书（意图，冲突时以它为准） |
 | [plan-b.md](current/plan-b.md) | 能力 B（多窗口排布）方案 |
 | [design-system.md](current/design-system.md) | Fluent 2 设计系统：令牌、组件、动效 |
+| [packaging.md](current/packaging.md) | Windows 无控制台启动、单文件打包与验证 |
 
 ## 归档（`archive/`，已完成阶段，仅供查阅）
 

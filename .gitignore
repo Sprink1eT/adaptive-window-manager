@@ -12,6 +12,7 @@ htmlcov/
 build/
 dist/
 *.spec
+!/scripts/AdaptiveWM.spec
 
 # 本地数据与调试
 *.db
