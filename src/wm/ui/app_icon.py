@@ -136,17 +136,21 @@ def _paused_glyph() -> str:
 
 
 def _snap_detail() -> str:
-    """吸附：虚线大窗口 + 右下角实心小窗口（带标题栏横条）。
+    """吸附：虚线大窗口 + 右下角实心小窗口（小窗口里画着标题栏）。
 
-    两个细节是为了不“粘连”：
+    三个细节：
     - 虚线用平头端点、间隔取线宽的两倍。圆头端点会往两边各伸半个线宽，间隔看起来就没了。
-    - 小窗口收在虚线框里面，右下角留约 2.5 格空隙，不再压住虚线框的角。
+      间隔周期取外框周长的 1/12（周长 = 4×30 + 2π×5 ≈ 151.4 格，周期 ≈ 12.62 格），
+      这样一圈正好 12 段虚线、首尾接得上，不会在接缝处多出半段。
+    - 小窗口收在虚线框里面，右下角与框内沿留 1.5 格空隙：贴死会压住框角，空隙太大又不像“吸在角上”。
+    - 标题栏画成“左边一条短横 + 右上角一个圆点”，比单独一条横杠更像窗口（单独一条像减号）。
     """
     return (
         f'<rect x="12" y="12" width="40" height="40" rx="5" fill="none" stroke="{_WHITE}" '
-        'stroke-opacity="0.75" stroke-width="3" stroke-dasharray="6 6"/>'
-        f'<rect x="26" y="26" width="22" height="22" rx="3.5" fill="{_WHITE}"/>'
-        f'<rect x="29" y="29" width="10" height="2.4" rx="1.2" fill="{_BRAND_BOTTOM}"/>'
+        'stroke-opacity="0.75" stroke-width="3" stroke-dasharray="6.31 6.31"/>'
+        f'<rect x="25" y="25" width="24" height="24" rx="4" fill="{_WHITE}"/>'
+        f'<rect x="28" y="28" width="9" height="2.4" rx="1.2" fill="{_BRAND_BOTTOM}"/>'
+        f'<circle cx="44.5" cy="29.2" r="1.3" fill="{_BRAND_BOTTOM}"/>'
     )
 
 
