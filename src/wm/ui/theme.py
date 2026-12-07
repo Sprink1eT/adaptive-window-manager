@@ -194,7 +194,8 @@ def _ensure_contrast(color: str, bg: str, target: float, *, lighten: bool) -> st
     r, g, b, _ = _parse(color)
     h, lightness, s = colorsys.rgb_to_hls(r / 255, g / 255, b / 255)
     for _ in range(40):
-        current = _fmt(*(v * 255 for v in colorsys.hls_to_rgb(h, lightness, s)))
+        cr, cg, cb = colorsys.hls_to_rgb(h, lightness, s)
+        current = _fmt(cr * 255, cg * 255, cb * 255)
         if contrast_ratio(current, bg) >= target:
             return current
         lightness = min(1.0, lightness + 0.02) if lighten else max(0.0, lightness - 0.02)
@@ -224,7 +225,8 @@ def derive_accent(accent: str, dark: bool, window: str) -> AccentSet:
     if dark:
         # 暗色主题：浅一档（Windows 的 AccentLight2）
         target_l = min(0.78, max(0.62, lightness + 0.25))
-        fill = _fmt(*(v * 255 for v in colorsys.hls_to_rgb(h, target_l, s)))
+        fr, fg, fb = colorsys.hls_to_rgb(h, target_l, s)
+        fill = _fmt(fr * 255, fg * 255, fb * 255)
         hover = mix(fill, "#000000", 0.10)
         pressed = mix(fill, "#000000", 0.20)
         on_fill = "#000000"

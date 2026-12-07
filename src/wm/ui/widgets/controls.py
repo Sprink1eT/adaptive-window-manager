@@ -9,7 +9,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFocusEvent, QFontMetrics, QKeyEvent, QPainter, QPaintEvent, QPen
 from PySide6.QtWidgets import QAbstractButton, QSizePolicy, QVBoxLayout, QWidget
 
@@ -88,7 +88,7 @@ class ToggleSwitch(QAbstractButton, ThemeAware):
         self.update()
         super().enterEvent(event)  # type: ignore[arg-type]
 
-    def leaveEvent(self, event: object) -> None:  # noqa: N802
+    def leaveEvent(self, event: QEvent) -> None:  # noqa: N802
         self._hover = False
         self.update()
         super().leaveEvent(event)
@@ -366,7 +366,7 @@ class NavButton(QAbstractButton, ThemeAware):
         self.update()
         super().enterEvent(event)  # type: ignore[arg-type]
 
-    def leaveEvent(self, event: object) -> None:  # noqa: N802
+    def leaveEvent(self, event: QEvent) -> None:  # noqa: N802
         self._hover = False
         self.update()
         super().leaveEvent(event)
@@ -377,6 +377,7 @@ class NavButton(QAbstractButton, ThemeAware):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         body = QRectF(self.rect()).adjusted(0, 2, 0, -2)
+        fill: str | None
         if self.isChecked():
             fill = p.subtle_hover if not self.isDown() else p.subtle_pressed
         elif self.isDown():

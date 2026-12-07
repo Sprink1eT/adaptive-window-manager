@@ -54,7 +54,9 @@ class ArrangeToast(ResultToast):
         """父类布局里的按钮行（``head`` 之后的第一行）。"""
         root = self.layout()
         assert isinstance(root, QVBoxLayout)
-        row = root.itemAt(1).layout()
+        item = root.itemAt(1)
+        assert item is not None
+        row = item.layout()
         assert isinstance(row, QHBoxLayout)
         return row
 

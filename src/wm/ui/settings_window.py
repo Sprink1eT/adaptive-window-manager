@@ -128,8 +128,8 @@ class _SlideFadeEffect(QGraphicsEffect):
     def draw(self, painter: QPainter) -> None:
         if self._snapshot is None:
             pixmap = self.sourcePixmap(Qt.CoordinateSystem.LogicalCoordinates)
-            offset = self.sourceBoundingRect(Qt.CoordinateSystem.LogicalCoordinates).topLeft()
-            self._snapshot = (pixmap, offset.toPoint())
+            top_left = self.sourceBoundingRect(Qt.CoordinateSystem.LogicalCoordinates).topLeft()
+            self._snapshot = (pixmap, top_left.toPoint())
         pixmap, offset = self._snapshot
         if pixmap.isNull():
             return
