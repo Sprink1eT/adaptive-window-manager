@@ -30,7 +30,7 @@ from wm.arrange.apply import get_shared_stack_cycler, set_move_listener
 from wm.arrange.runner import ArrangeRunner
 from wm.arrange.stack_cycle import StackCycler, StackCycleTarget
 from wm.hotkey import HotkeyManager
-from wm.instance import InstanceServer, notify_running_instance
+from wm.instance import MESSAGE_QUIT, InstanceServer, notify_running_instance
 from wm.observe.service import ObserverService, start_observer
 from wm.settings import HOTKEY_LABELS, Settings, default_settings_path, load_settings
 from wm.status import HotkeyStatus, ProbeHistory
@@ -332,6 +332,23 @@ def _notify_existing_instance() -> None:
         del _core
     except Exception:
         logger.exception("通知已运行实例失败（忽略）")
+
+
+def _request_running_instance_quit() -> None:
+    """``--quit``：请已运行的实例走正常退出流程（取消探测并还原窗口），本进程随即结束。
+
+    给安装/卸载程序用：直接强杀会跳过探测的 ``finally`` 还原，并丢掉撤销记录。
+    没有实例在运行时静默返回。
+    """
+    try:
+        from PySide6.QtCore import QCoreApplication
+
+        _core = QCoreApplication.instance() or QCoreApplication(sys.argv)
+        if notify_running_instance(message=MESSAGE_QUIT):
+            logger.info("已请求运行中的实例退出。")
+        del _core
+    except Exception:
+        logger.exception("请求运行实例退出失败（忽略）")
 
 
 def _prewarm_uia() -> None:
@@ -1244,6 +1261,11 @@ def main() -> None:
     # 2. 初始化日志（控制台 + %LOCALAPPDATA%\AdaptiveWM\awm.log）
     log_path = configure_logging()
 
+    # --quit 不启动应用，只通知旧实例退出
+    if "--quit" in sys.argv[1:]:
+        _request_running_instance_quit()
+        return
+
     # 3. 单实例保护：已有实例运行时直接退出，避免托盘图标与热键重复注册
     guard = SingleInstanceGuard()
     if not guard.acquire():
@@ -1306,6 +1328,7 @@ def main() -> None:
         instance_server = InstanceServer(app)
         if instance_server.listen():
             instance_server.activated.connect(settings_window.show_and_raise)
+            instance_server.quit_requested.connect(controller.on_quit_requested)
         else:
             logger.warning("单实例激活通道启动失败：再次启动程序将无法自动弹出设置面板")
 

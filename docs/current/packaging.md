@@ -25,7 +25,7 @@ uv run --locked --with "pyinstaller==6.22.3" pyinstaller --clean --noconfirm scr
 
 ## 生成安装包（Inno Setup）
 
-安装包把 `AdaptiveWM.exe` 装进当前用户目录 `%LOCALAPPDATA%\Programs\AdaptiveWM`，不需要管理员权限；会创建开始菜单项，安装时可勾选“桌面快捷方式”和“开机自启”，卸载项出现在 设置 → 应用。覆盖安装和卸载前会自动结束正在运行的 `AdaptiveWM.exe`；卸载会删除开机自启项，但保留 `%LOCALAPPDATA%\AdaptiveWM` 下的设置和缓存。
+安装包把 `AdaptiveWM.exe` 装进当前用户目录 `%LOCALAPPDATA%\Programs\AdaptiveWM`，不需要管理员权限；会创建开始菜单项，安装时可勾选“桌面快捷方式”和“开机自启”，卸载项出现在 设置 → 应用。覆盖安装和卸载前会先执行 `AdaptiveWM.exe --quit`，让运行中的程序走正常退出流程（取消探测并还原窗口），最多等 10 秒，超时才强制结束进程；`--quit` 只通知已运行的实例，没有实例时什么也不做。卸载一定会删除开机自启项（即使安装时没勾选、事后才在程序里开启），但保留 `%LOCALAPPDATA%\AdaptiveWM` 下的设置和缓存。
 
 ```powershell
 winget install JRSoftware.InnoSetup --scope user   # 只需一次
@@ -38,3 +38,5 @@ powershell -ExecutionPolicy Bypass -File scripts\build_installer.ps1
 - 在没有运行旧版的情况下，从资源管理器双击 `awm-gui.exe`、开始菜单快捷方式和单文件 `AdaptiveWM.exe`，启动不闪控制台，托盘图标可见。
 - 仅复制一个 exe 到另一个有空格的目录，在未安装 Python 的同架构 Windows 上运行；设置面板可打开，窗口探测和布局预览能用。
 - 启用开机自启后重新登录，确认启动的是 exe；验完可关闭该选项，取消自启。
+- 在非隐私窗口开始探测，同时运行安装包覆盖安装或卸载，确认程序正常退出、目标窗口已还原。
+- 安装时不勾选“开机自启”，安装后在程序“选项”里开启，再卸载，确认 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 下已没有 `AdaptiveWM`。

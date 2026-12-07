@@ -794,6 +794,7 @@ def test_main_full_startup_sequence_and_finally_cleanup(
 
     class _FakeInstanceServer:
         activated = _FakeSignal()
+        quit_requested = _FakeSignal()
 
         def __init__(self, _parent: Any) -> None:
             pass
