@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field, fields
@@ -36,6 +37,10 @@ RATIO_MAX: Final[float] = 2.5
 ARRANGE_SLACK_STRATEGIES: Final[tuple[str, ...]] = ("compact", "fill")
 DEFAULT_LOCAL_ONLY_APPS: Final[tuple[str, ...]] = ("wechat.exe", "weixin.exe")
 KEYBOARD_PRESETS: Final[tuple[str, ...]] = ("standard", "compact_75")
+CAPSULE_EDGES: Final[tuple[str, ...]] = ("left", "right")
+CAPSULE_Y_RATIO_MIN: Final[float] = 0.1
+CAPSULE_Y_RATIO_MAX: Final[float] = 0.9
+DEFAULT_CAPSULE_Y_RATIO: Final[float] = 0.65
 
 # 与 wm.hotkey.DEFAULT_HOTKEYS 保持一致（这里不导入 hotkey，避免 settings 依赖 Qt）
 DEFAULT_HOTKEYS: Final[dict[str, str]] = {
@@ -137,6 +142,19 @@ def default_settings_path() -> Path:
     return base / _APP_DIR_NAME / SETTINGS_FILENAME
 
 
+def _clamp_capsule_y_ratio(raw: Any) -> float:
+    """把边缘条纵向停靠比例校验为有限浮点数并夹紧到安全区间。"""
+    if isinstance(raw, bool):
+        return DEFAULT_CAPSULE_Y_RATIO
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return DEFAULT_CAPSULE_Y_RATIO
+    if not math.isfinite(value):
+        return DEFAULT_CAPSULE_Y_RATIO
+    return min(max(value, CAPSULE_Y_RATIO_MIN), CAPSULE_Y_RATIO_MAX)
+
+
 @dataclass
 class Settings:
     """全部用户可调选项。
@@ -157,6 +175,9 @@ class Settings:
         vlm_enabled: 规则兜底窗口是否允许调用本地 VLM 辅助打标签。
         vlm_allow_cloud: 是否允许云端 VLM 兜底（默认 ``False``）。
         local_only_apps: 强制仅本地处理的隐私应用进程名列表（永不截图、不上云）。
+        floating_capsule_enabled: 是否启用桌面边缘隐藏条（默认关闭）。
+        floating_capsule_edge: 边缘条停靠侧边（``"left"`` 或 ``"right"``）。
+        floating_capsule_y_ratio: 边缘条纵向停靠比例（夹紧到 ``[0.1, 0.9]``）。
     """
 
     hotkeys: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_HOTKEYS))
@@ -174,6 +195,9 @@ class Settings:
     vlm_enabled: bool = False
     vlm_allow_cloud: bool = False
     local_only_apps: list[str] = field(default_factory=lambda: list(DEFAULT_LOCAL_ONLY_APPS))
+    floating_capsule_enabled: bool = False
+    floating_capsule_edge: str = "right"
+    floating_capsule_y_ratio: float = DEFAULT_CAPSULE_Y_RATIO
 
     def validate(self) -> Settings:
         """把非法值纠正为默认值 / 合法范围，返回自己（方便链式调用）。"""
@@ -205,6 +229,7 @@ class Settings:
         self.video_hint_enabled = bool(self.video_hint_enabled)
         self.vlm_enabled = bool(self.vlm_enabled)
         self.vlm_allow_cloud = bool(self.vlm_allow_cloud)
+        self._validate_capsule_settings()
         if isinstance(self.local_only_apps, (list, tuple)):
             cleaned = [
                 item.strip().lower()
@@ -217,6 +242,16 @@ class Settings:
         else:
             self.local_only_apps = list(DEFAULT_LOCAL_ONLY_APPS)
         return self
+
+    def _validate_capsule_settings(self) -> None:
+        """校验边缘条相关设置项。"""
+        self.floating_capsule_enabled = bool(self.floating_capsule_enabled)
+        if isinstance(self.floating_capsule_edge, str):
+            edge = self.floating_capsule_edge.strip().lower()
+            self.floating_capsule_edge = edge if edge in CAPSULE_EDGES else "right"
+        else:
+            self.floating_capsule_edge = "right"
+        self.floating_capsule_y_ratio = _clamp_capsule_y_ratio(self.floating_capsule_y_ratio)
 
     def allows_window_capture(self, process_name: str) -> bool:
         """进程名无法确认时也跳过截图，避免误捕获隐私应用。"""

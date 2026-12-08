@@ -5,6 +5,8 @@ from __future__ import annotations
 import sys
 import threading
 import types
+from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -1251,6 +1253,26 @@ def test_hybrid_keeps_wgc_once_matched() -> None:
     assert not source.switched
 
 
+def _use_fake_wgc_wait_clock(cap: WindowCapturer, monkeypatch: pytest.MonkeyPatch) -> None:
+    """保留真实的帧队列；让超时不受 CI 线程调度影响。"""
+    clock = FakeClock()
+    poll_frame = cap.wait_new_frame
+
+    def wait_frame(after_seq: int, timeout_ms: float) -> RawFrame | None:
+        frame = poll_frame(after_seq, 0.0)
+        if frame is None:
+            clock.sleep(timeout_ms / 1000)
+            return None
+        return replace(frame, timestamp=clock())
+
+    monkeypatch.setattr(cap, "wait_new_frame", wait_frame)
+    monkeypatch.setattr(capture, "time", types.SimpleNamespace(monotonic=clock, sleep=clock.sleep))
+    monkeypatch.setattr(capture, "_HybridSource", partial(capture._HybridSource, clock=clock))
+    monkeypatch.setattr(
+        capture, "_PrintWindowSource", partial(capture._PrintWindowSource, clock=clock)
+    )
+
+
 def test_wait_for_stable_disables_wgc_after_three_mismatched_waits(
     fake_wc: FakeWindowsCaptureModule,
     win_stubs: dict[str, Any],
@@ -1258,7 +1280,8 @@ def test_wait_for_stable_disables_wgc_after_three_mismatched_waits(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     monkeypatch.setattr(capture, "_WGC_GIVE_UP_MS", 20.0)
-    _started_capturer(fake_wc, np.full((900, 1400, 4), 200, np.uint8))
+    cap = _started_capturer(fake_wc, np.full((900, 1400, 4), 200, np.uint8))
+    _use_fake_wgc_wait_clock(cap, monkeypatch)
 
     for attempt in range(1, 4):
         # 每次等待都有新的（尺寸仍不符的）帧到来
@@ -1278,7 +1301,8 @@ def test_mismatch_streak_resets_after_a_match(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(capture, "_WGC_GIVE_UP_MS", 20.0)
-    _started_capturer(fake_wc, np.full((900, 1400, 4), 200, np.uint8))
+    cap = _started_capturer(fake_wc, np.full((900, 1400, 4), 200, np.uint8))
+    _use_fake_wgc_wait_clock(cap, monkeypatch)
     for _ in range(2):
         fake_wc.deliver(np.full((900, 1400, 4), 200, np.uint8))
         capture.wait_for_stable(0x10, max_ms=200, settle_ms=10)
