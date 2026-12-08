@@ -911,6 +911,47 @@ def test_segmented_control_exposes_radio_group(qapp: QApplication) -> None:
     assert [bool(o.state().checked) for o in options] == [False, False, True]
 
 
+def test_segmented_control_follows_accessible_toggle_action(qapp: QApplication) -> None:
+    """无障碍 Toggle 动作只发 toggled 不发 clicked，父控件也必须跟着切换。"""
+    from wm.ui.widgets import SegmentedControl
+
+    seg = SegmentedControl([("aspect", "自适应"), ("ratio", "固定比例"), ("full", "满高")])
+    seg.resize(360, 32)
+    options = [c for c in seg.findChildren(QWidget) if c.objectName() == "SegmentOption"]
+    second = next(c for c in options if c.text() == "固定比例")
+
+    # Qt 的无障碍 Toggle 动作就是 QAbstractButton.toggle()
+    second.toggle()
+    assert seg.current_key() == "ratio"
+    assert second.isChecked()
+
+    # 当前项被取消勾选时要把选中态补回来，否则父控件与无障碍树会不一致
+    second.setChecked(False)
+    assert seg.current_key() == "ratio"
+    assert second.isChecked()
+    assert [bool(_interface(o).state().checked) for o in options] == [False, True, False]
+
+
+def test_state_change_events_carry_changed_state(qapp: QApplication) -> None:
+    """状态通知必须是带状态掩码的 QAccessibleStateChangeEvent，不能只发基类事件。"""
+    from PySide6.QtGui import QAccessible, QAccessibleStateChangeEvent
+
+    from wm.ui.widgets import ToggleSwitch
+
+    events: list[object] = []
+    original = QAccessible.updateAccessibility
+    QAccessible.updateAccessibility = lambda event: events.append(event)  # type: ignore[assignment]
+    try:
+        switch = ToggleSwitch()
+        switch.setChecked(True)
+    finally:
+        QAccessible.updateAccessibility = original  # type: ignore[assignment]
+
+    assert events, "切换开关后应当发出状态事件"
+    assert all(isinstance(e, QAccessibleStateChangeEvent) for e in events)
+    assert all(e.changedStates().checked for e in events)
+
+
 def test_keycaps_and_badge_expose_text(qapp: QApplication) -> None:
     from PySide6.QtGui import QAccessible
 

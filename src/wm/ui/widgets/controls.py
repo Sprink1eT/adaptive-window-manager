@@ -36,7 +36,7 @@ from wm.ui import icons, motion
 from wm.ui.theme import Theme, flatten
 from wm.ui.theme_manager import theme_manager
 from wm.ui.tokens import RADIUS, SIZE, SPACE
-from wm.ui.widgets.a11y import SegmentOption, notify_state_changed
+from wm.ui.widgets.a11y import CHECKED_STATE, SegmentOption, notify_state_changed
 from wm.ui.widgets.base import ThemeAware
 
 
@@ -104,7 +104,7 @@ class ToggleSwitch(QAbstractButton, ThemeAware):
         self._anim.setDuration(motion.duration("fast"))
         self._anim.start()
         self.update()
-        notify_state_changed(self)
+        notify_state_changed(self, CHECKED_STATE)
 
     def _on_anim(self, value: object) -> None:
         if isinstance(value, float):
@@ -196,6 +196,7 @@ class SegmentedControl(QWidget, ThemeAware):
         self._index = 0
         self._slide = 0.0  # 底块当前位置（以“第几段”为单位，动画中为小数）
         self._hover = -1
+        self._syncing = False  # _sync_options 改勾选态期间为 True，用来挡住 toggled 回环
         self._theme = theme_manager().theme
         self.setObjectName("SegmentedControl")
         self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
@@ -211,7 +212,22 @@ class SegmentedControl(QWidget, ThemeAware):
         option = SegmentOption(key, label, self)
         # UIA 的 Invoke 不需要焦点：读屏器 / Computer Use 点这一项就走这里
         option.clicked.connect(lambda _checked=False, k=key: self._select_key(k))
+        # 无障碍客户端还能走 Toggle 动作，它只发 toggled 不发 clicked，必须单独接
+        option.toggled.connect(lambda checked, k=key: self._on_option_toggled(k, checked))
         return option
+
+    def _on_option_toggled(self, key: str, checked: bool) -> None:
+        """无障碍 Toggle 动作改了某项勾选态时，把父控件的选中项同步过去。
+
+        ``_sync_options`` 自己改勾选态时会先立起 ``_syncing``，这里直接返回，避免回环。
+        """
+        if self._syncing:
+            return
+        if checked:
+            self._select_key(key)
+        elif key == self.current_key():
+            # 当前项被取消勾选：互斥组不该出现这种情况，补回来以免父控件与无障碍树不一致
+            self._sync_options()
 
     # -- 公共 API ---------------------------------------------------------
 
@@ -254,14 +270,18 @@ class SegmentedControl(QWidget, ThemeAware):
         先勾选当前项（互斥组会自动取消其它项），再把其余项补成未选；
         反过来先取消的话，互斥组会拒绝取消“当前唯一被选中的那项”。
         """
-        current = self._options[self._index]
-        if not current.isChecked():
-            current.setChecked(True)
-            notify_state_changed(current)
-        for i, option in enumerate(self._options):
-            if i != self._index and option.isChecked():
-                option.setChecked(False)
-                notify_state_changed(option)
+        self._syncing = True
+        try:
+            current = self._options[self._index]
+            if not current.isChecked():
+                current.setChecked(True)
+                notify_state_changed(current, CHECKED_STATE)
+            for i, option in enumerate(self._options):
+                if i != self._index and option.isChecked():
+                    option.setChecked(False)
+                    notify_state_changed(option, CHECKED_STATE)
+        finally:
+            self._syncing = False
 
     def resizeEvent(self, event: QResizeEvent) -> None:  # noqa: N802
         super().resizeEvent(event)
@@ -426,7 +446,7 @@ class NavButton(QAbstractButton, ThemeAware):
         self._anim.setDuration(motion.duration("fast"))
         self._anim.start()
         self.update()
-        notify_state_changed(self)
+        notify_state_changed(self, CHECKED_STATE)
 
     def _on_anim(self, value: object) -> None:
         if isinstance(value, float):
