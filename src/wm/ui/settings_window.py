@@ -620,8 +620,7 @@ class SettingsWindow(FluentWindow):
         self._timer.start()
 
     def hideEvent(self, event: QHideEvent) -> None:  # noqa: N802
-        for card in self._general.hotkey_cards.values():
-            card.edit.finish(cancel=True)
+        self._finish_recording()
         self._general.migration_notice.hide()
         super().hideEvent(event)
         self._timer.stop()
@@ -730,7 +729,12 @@ class SettingsWindow(FluentWindow):
     def _reset_all_hotkeys(self) -> None:
         self._reset_hotkeys(None)
 
+    def _finish_recording(self) -> None:
+        for card in self._general.hotkey_cards.values():
+            card.edit.finish(cancel=True)
+
     def _reset_hotkeys(self, names: list[str] | None) -> None:
+        self._finish_recording()
         targets = set(names if names is not None else settings_mod.DEFAULT_HOTKEYS)
         updated = dict(self._backend.get_settings().hotkeys)
         updated.update({name: settings_mod.DEFAULT_HOTKEYS[name] for name in targets})
@@ -826,6 +830,7 @@ class SettingsWindow(FluentWindow):
         self._general.refresh_badges()
 
     def _on_restore_defaults(self) -> None:
+        self._finish_recording()
         self._load_settings_into_widgets(Settings())
         # 默认值和已保存的设置不同才算“未应用”：提示用户还要点“应用”
         try:
@@ -837,6 +842,7 @@ class SettingsWindow(FluentWindow):
         self.show_message(MSG_DEFAULTS_LOADED)
 
     def _on_apply(self) -> None:
+        self._finish_recording()
         if not self.validate_hotkeys():
             self.navigate("general")
             self.show_message(MSG_FIX_HOTKEYS)

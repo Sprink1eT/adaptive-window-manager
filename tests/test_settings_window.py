@@ -982,3 +982,21 @@ def test_reset_rejects_conflict_with_unapplied_draft(
     assert backend.settings.hotkeys["fit"] == "Ctrl+Alt+G"
     assert window._general.hotkey_cards["fit"].combo() == "Ctrl+Alt+G"
     assert "冲突" in window._status_bar.text()
+
+
+@pytest.mark.parametrize("operation", ["single", "all", "apply", "defaults"])
+def test_actions_finish_recording_before_updating_settings(
+    window: SettingsWindow, backend: FakeBackend, operation: str
+) -> None:
+    card = window._general.hotkey_cards["fit"]
+    card.start_recording()
+    calls = {
+        "single": lambda: window._reset_hotkey("fit"),
+        "all": window._reset_all_hotkeys,
+        "apply": window._on_apply,
+        "defaults": window._on_restore_defaults,
+    }
+    calls[operation]()
+    assert not card.edit._recording
+    assert backend.calls[-1] == "resume"
+    assert card.combo() == DEFAULT_HOTKEYS["fit"]
