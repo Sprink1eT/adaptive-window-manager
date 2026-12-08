@@ -195,6 +195,7 @@ def _build_sample_menu() -> QMenu:
         None,
         ("已记住的尺寸…", "library", "", False),
         ("设置与状态…", "settings", "", False),
+        ("重新查看引导", "sparkle", "", False),
         None,
         ("退出", "power", "", False),
     ]

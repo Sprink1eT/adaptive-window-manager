@@ -18,6 +18,7 @@ from wm.app import (
     APP_NAME,
     ERROR_ALREADY_EXISTS,
     MSG_NO_TARGET_WINDOW,
+    MSG_ONBOARDING_COMING_SOON,
     MSG_RESTORE_BEFORE_SAVE,
     MSG_UNDO_DONE,
     MSG_UNDO_EMPTY,
@@ -789,6 +790,7 @@ def test_main_full_startup_sequence_and_finally_cleanup(
             self.quit_requested = _FakeSignal()
             self.undo_requested = _FakeSignal()
             self.settings_requested = _FakeSignal()
+            self.onboarding_requested = _FakeSignal()
             order.append("tray_init")
 
         def show(self) -> None:
@@ -937,4 +939,30 @@ def test_tray_undo_action_triggers_controller_undo(
     controller.wire_signals()
     tray.undo_action.trigger()
     assert calls == [True]
+    controller.shutdown()
+
+
+def test_tray_onboarding_requested_shows_friendly_message_without_crash(
+    qapp: QApplication,
+) -> None:
+    """托盘“重新查看引导”已接线：在 54b 窗口合入前弹友好气泡，重复触发也不报错。"""
+    controller, _store, _undo, tray, _hk, messages, _quit = _build_controller(qapp)
+    controller.wire_signals()
+
+    tray.onboarding_action.trigger()
+    assert messages == [(APP_NAME, MSG_ONBOARDING_COMING_SOON)]
+    assert "引导" in MSG_ONBOARDING_COMING_SOON
+
+    # 连续点击不应抛异常，也不改动暂停等窗口相关状态
+    tray.onboarding_action.trigger()
+    assert messages == [
+        (APP_NAME, MSG_ONBOARDING_COMING_SOON),
+        (APP_NAME, MSG_ONBOARDING_COMING_SOON),
+    ]
+    assert controller.hotkeys_paused is False
+
+    # 入口方法本身可被 54b 直接复用 / 替换
+    messages.clear()
+    assert controller.show_onboarding() is True
+    assert messages == [(APP_NAME, MSG_ONBOARDING_COMING_SOON)]
     controller.shutdown()

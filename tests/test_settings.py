@@ -252,3 +252,27 @@ def test_privacy_settings_defaults_roundtrip_and_validation(tmp_path: Path) -> N
     for invalid in (True, False, 15, -1, 30.5, "bad", None):
         st = Settings.from_dict({"learning_retention_days": invalid})
         assert st.learning_retention_days == 90
+
+
+def test_onboarding_done_defaults_normalization_and_legacy_json(tmp_path: Path) -> None:
+    """引导完成标记默认 False；非法值规范化为布尔；旧配置缺字段时兼容；可读写往返。"""
+    assert Settings().onboarding_done is False
+    assert Settings.from_dict({}).onboarding_done is False
+
+    # validate() 把真值/假值统一规范化为 bool
+    assert Settings.from_dict({"onboarding_done": 1}).onboarding_done is True
+    assert Settings(onboarding_done="yes").validate().onboarding_done is True  # type: ignore[arg-type]
+    assert Settings(onboarding_done=0).validate().onboarding_done is False
+    assert Settings(onboarding_done=None).validate().onboarding_done is False  # type: ignore[arg-type]
+
+    # 旧版本 JSON 没有该字段：反序列化不报错，默认未完成引导
+    legacy_path = tmp_path / "legacy_onboarding.json"
+    legacy_path.write_text(json.dumps({"height_style": "full"}), encoding="utf-8")
+    assert load_settings(legacy_path).onboarding_done is False
+
+    # 读写往返保留 True，且序列化字段名稳定
+    path = tmp_path / "onboarding.json"
+    save_settings(Settings(onboarding_done=True), path)
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    assert raw["onboarding_done"] is True
+    assert load_settings(path).onboarding_done is True

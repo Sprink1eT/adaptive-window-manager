@@ -82,6 +82,8 @@ MSG_RESTORE_BEFORE_SAVE: Final[str] = "请先还原窗口再保存"
 MSG_UNDO_EMPTY: Final[str] = "没有可撤销的记录"
 MSG_UNDO_DONE: Final[str] = "已撤销上一步窗口调整"
 MSG_NO_STACK_GROUP: Final[str] = "当前没有可轮换的叠放窗口组"
+# 54b 引导窗口合入前，“重新查看引导”先用托盘气泡给出友好提示
+MSG_ONBOARDING_COMING_SOON: Final[str] = "引导窗口正在准备中，敬请期待"
 
 # 常见软件进程名到简短中文/友好名称的映射（仅用于托盘气泡展示）
 _FRIENDLY_APP_NAMES: Final[dict[str, str]] = {
@@ -702,6 +704,16 @@ class AppController:
         self._tray.pause_toggled.connect(self.on_pause_toggled)
         self._tray.quit_requested.connect(self.on_quit_requested)
         self._tray.undo_requested.connect(self.undo_last)
+        self._tray.onboarding_requested.connect(self.show_onboarding)
+
+    def show_onboarding(self) -> bool:
+        """响应托盘“重新查看引导”。
+
+        54b 的引导窗口尚未合入：先弹托盘气泡给用户友好提示，不报错也不阻塞；
+        届时把这里替换成弹出引导窗口即可，信号接线不用动。
+        """
+        self._tray.show_message(APP_NAME, MSG_ONBOARDING_COMING_SOON)
+        return True
 
     def set_open_settings_handler(self, callback: Callable[[], object] | None) -> None:
         """设置热键触发“打开设置与状态”时的主线程回调。"""

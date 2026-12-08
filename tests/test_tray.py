@@ -21,6 +21,7 @@ from wm.tray import (
     ICON_REFRESH_DELAY_MS,
     MENU_TEXT_FIT,
     MENU_TEXT_LIBRARY,
+    MENU_TEXT_ONBOARDING,
     MENU_TEXT_PAUSE,
     MENU_TEXT_QUIT,
     MENU_TEXT_RESUME,
@@ -398,7 +399,7 @@ def test_tray_left_click_and_double_click_open_settings(qapp: QApplication) -> N
 
 
 def test_tray_menu_groups_and_readonly_target_row(qapp: QApplication) -> None:
-    """分组顺序：只读目标行 → 分隔 → 适配/排布/撤销/暂停 → 分隔 → 设置/退出。"""
+    """分组顺序：只读目标行 → 分隔 → 适配/排布/撤销/暂停 → 分隔 → 设置/引导 → 分隔 → 退出。"""
     tray = TrayController(
         target_window_finder=lambda: 0x3001,
         target_window_namer=lambda hwnd: "notepad",
@@ -415,6 +416,7 @@ def test_tray_menu_groups_and_readonly_target_row(qapp: QApplication) -> None:
         None,
         tray.library_action,
         tray.settings_action,
+        tray.onboarding_action,
         None,
         tray.quit_action,
     ]
@@ -442,3 +444,41 @@ def test_tray_menu_target_row_without_window_and_undo_signal(qapp: QApplication)
     tray.undo_requested.connect(lambda: fired.append(True))
     tray.undo_action.trigger()
     assert fired == [True]
+
+
+def test_tray_onboarding_action_position_a11y_and_signal(qapp: QApplication) -> None:
+    """“重新查看引导”位于设置组内、带无障碍标记，点击只发射 onboarding_requested。"""
+    tray = TrayController(target_window_finder=lambda: 0x3002)
+    action = tray.onboarding_action
+
+    assert MENU_TEXT_ONBOARDING == "重新查看引导"
+    assert action.text() == MENU_TEXT_ONBOARDING
+    assert action.isEnabled() is True
+    # QAction 没有 setAccessibleName：菜单项的无障碍名称取自 text；
+    # 这里断言 text 与 objectName（UIA 测试定位用）都有值，菜单本身有名字。
+    assert action.objectName() == "OnboardingAction"
+    assert tray.menu.accessibleName() == "托盘菜单"
+    assert not action.icon().isNull()
+
+    # 与“设置与状态…”同组：两者之间无分隔线，组后才是退出
+    actions = tray.menu.actions()
+    settings_index = actions.index(tray.settings_action)
+    onboarding_index = actions.index(action)
+    assert onboarding_index == settings_index + 1
+    assert not actions[onboarding_index - 1].isSeparator()
+    assert actions[onboarding_index + 1].isSeparator()
+
+    fired: list[bool] = []
+    settings_fired: list[bool] = []
+    pause_fired: list[bool] = []
+    tray.onboarding_requested.connect(lambda: fired.append(True))
+    tray.settings_requested.connect(lambda: settings_fired.append(True))
+    tray.pause_toggled.connect(pause_fired.append)
+
+    action.trigger()
+
+    assert fired == [True]
+    assert settings_fired == []
+    assert pause_fired == []
+    assert tray.paused is False
+    assert action.text() == MENU_TEXT_ONBOARDING
