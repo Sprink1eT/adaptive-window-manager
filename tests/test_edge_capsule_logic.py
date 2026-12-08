@@ -526,6 +526,11 @@ def test_avoid_bottom_reconciles_hidden_hover_and_hit_rect_without_drag(
     assert avoided_hover is not None
     assert avoided_hover.y + avoided_hover.height <= 750
 
+    live.on_click()
+    assert live.phase is CapsulePhase.EXPANDED
+    expanded = live.hit_rect()
+    assert expanded.y + expanded.height == 750
+
     live.on_leave()
     live.set_avoid_bottom(0)
     assert live.dock == dock

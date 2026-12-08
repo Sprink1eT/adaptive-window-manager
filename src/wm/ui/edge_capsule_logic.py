@@ -414,7 +414,12 @@ class CapsuleController(QObject):
         """返回当前阶段对应的鼠标有效命中区。"""
         if self._phase is CapsulePhase.EXPANDED:
             card = expanded_rect(self._screen, self._dock, avoid_bottom=self._avoid_bottom)
-            return inflate_rect(card, self._leave_buffer_px)
+            hit = inflate_rect(card, self._leave_buffer_px)
+            if self._avoid_bottom:
+                # 回收缓冲区也要让出底部，避免光标进入被保留的区域后菜单仍不收起。
+                safe_bottom = _safe_bottom(self._screen, self._avoid_bottom)
+                hit = replace(hit, height=min(hit.height, safe_bottom - hit.y))
+            return hit
         return self._hot_zone()
 
     def set_screen(self, screen: Rect) -> None:
