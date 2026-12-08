@@ -8,6 +8,7 @@ from __future__ import annotations
 import contextlib
 import os
 import sqlite3
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
@@ -552,11 +553,51 @@ def execute(
     raise DangerError(f"未知的危险操作: {action!r}")
 
 
+class HoldConfirm:
+    """按住指定时长后确认；松手前必须由调用方持续 tick。"""
+
+    def __init__(
+        self, duration: float = 2.0, *, clock: Callable[[], float] = time.monotonic
+    ) -> None:
+        if duration <= 0:
+            raise ValueError("确认时长必须大于零")
+        self.duration = duration
+        self._clock = clock
+        self.reset()
+
+    def press(self, now: float | None = None) -> None:
+        if not self.confirmed and not self.holding:
+            self.holding = True
+            self._started = self._clock() if now is None else now
+
+    def tick(self, now: float | None = None) -> bool:
+        if self.holding and not self.confirmed:
+            current = self._clock() if now is None else now
+            self.progress = min(1.0, max(0.0, (current - self._started) / self.duration))
+            if self.progress >= 1.0:
+                self.confirmed = True
+                self.holding = False
+                return True
+        return False
+
+    def release(self) -> None:
+        self.holding = False
+        if not self.confirmed:
+            self.progress = 0.0
+
+    def reset(self) -> None:
+        self.progress = 0.0
+        self.confirmed = False
+        self.holding = False
+        self._started = 0.0
+
+
 __all__ = [
     "DangerAction",
     "DangerContext",
     "DangerError",
     "DangerInfo",
+    "HoldConfirm",
     "describe",
     "execute",
     "get_default_context",

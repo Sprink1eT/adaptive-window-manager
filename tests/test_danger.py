@@ -612,3 +612,22 @@ def test_clear_all_attempts_learning_rollback_if_profile_restore_fails(
         assert load_settings(settings_file) == original
         assert learner.focus.known_apps() == {"code.exe", "msedge.exe"}
         assert learner.recent_summary()["observations"] == 1
+
+
+def test_hold_confirm_timing_and_reset() -> None:
+    from wm.ui.danger import HoldConfirm
+
+    hold = HoldConfirm()
+    hold.press(0.0)
+    assert not hold.tick(1.9)
+    assert hold.progress == 0.95 and hold.holding
+    hold.release()
+    assert hold.progress == 0 and not hold.confirmed
+    hold.press(3.0)
+    assert hold.tick(5.0)
+    assert hold.confirmed and hold.progress == 1 and not hold.holding
+    assert not hold.tick(6.0)
+    hold.release()
+    assert hold.confirmed
+    hold.reset()
+    assert not hold.confirmed and hold.progress == 0 and not hold.holding
