@@ -12,12 +12,36 @@ from __future__ import annotations
 import sys
 import time
 from collections.abc import Callable
+from typing import Final
 
 from PySide6.QtCore import QEasingCurve, QObject, QPointF, Qt, QTimer, QVariantAnimation
 
-from wm.ui.tokens import EASING, MOTION, SPRING, SPRING_REST
+from wm.ui.tokens import (
+    EASING,
+    MOTION,
+    SPRING,
+    SPRING_BOUNCY,
+    SPRING_EFFECTS,
+    SPRING_REST,
+    SPRING_SPATIAL,
+)
 
 _SPI_GETCLIENTAREAANIMATION = 0x1042
+
+# M3 弹簧令牌分三类；档位名见 tokens.py（spatial/effects：fast/default/slow，bouncy：soft/strong）
+_SPRING_TABLES: Final[dict[str, dict[str, tuple[float, float, float]]]] = {
+    "spatial": SPRING_SPATIAL,
+    "effects": SPRING_EFFECTS,
+    "bouncy": SPRING_BOUNCY,
+}
+
+# 用户动画速度档（``Settings.motion_style_speed``）→ 时长 / 弹簧响应倍率。
+# 只缩放我们自己的动画；真实窗口落位始终一次完成，不受此倍率影响。
+SPEED_SCALES: Final[dict[str, float]] = {
+    "fast": 0.6,  # 快速
+    "normal": 1.0,  # 适中（默认）
+    "lavish": 1.6,  # 华丽
+}
 
 
 def animations_enabled() -> bool:
@@ -116,6 +140,28 @@ class Spring:
         if self.at_rest:
             self.snap()
         return self.value
+
+
+def make_spring(kind: str = "spatial", size: str = "default", value: float = 0.0) -> Spring:
+    """按 M3 弹簧令牌构造 ``Spring``：``kind`` 是 spatial / effects / bouncy，``size`` 是表内档位。
+
+    位置 / 尺寸用 spatial，透明度 / 颜色用 effects，需要明显弹性时用 bouncy；
+    未知组合直接报错，避免动画悄悄用了错误的刚度。
+    """
+    table = _SPRING_TABLES.get(kind)
+    if table is None or size not in table:
+        raise ValueError(f"未知弹簧令牌：{kind!r}/{size!r}（可选 {sorted(_SPRING_TABLES)}）")
+    spring = Spring(value)
+    spring.stiffness, spring.damping, spring.mass = table[size]
+    return spring
+
+
+def speed_scale(speed: str = "normal") -> float:
+    """动画速度档 → 时长 / 弹簧响应倍率（快 0.6×、适中 1×、华丽 1.6×）。
+
+    非法值按 1× 处理：设置文件手改坏了也不该让动画停摆（``Settings.validate`` 也会兜底）。
+    """
+    return SPEED_SCALES.get(speed, SPEED_SCALES["normal"])
 
 
 class FrameClock(QObject):

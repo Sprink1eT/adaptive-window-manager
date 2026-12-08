@@ -37,6 +37,9 @@ RATIO_MAX: Final[float] = 2.5
 ARRANGE_SLACK_STRATEGIES: Final[tuple[str, ...]] = ("compact", "fill")
 DEFAULT_LOCAL_ONLY_APPS: Final[tuple[str, ...]] = ("wechat.exe", "weixin.exe")
 KEYBOARD_PRESETS: Final[tuple[str, ...]] = ("standard", "compact_75")
+# 动画速度档：快 0.6× / 适中 1× / 华丽 1.6×（倍率在 wm.ui.motion.SPEED_SCALES，单测保证两边一致）
+MOTION_STYLE_SPEEDS: Final[tuple[str, ...]] = ("fast", "normal", "lavish")
+DEFAULT_MOTION_STYLE_SPEED: Final[str] = "normal"
 CAPSULE_EDGES: Final[tuple[str, ...]] = ("left", "right")
 CAPSULE_Y_RATIO_MIN: Final[float] = 0.1
 CAPSULE_Y_RATIO_MAX: Final[float] = 0.9
@@ -180,6 +183,7 @@ class Settings:
     Attributes:
         hotkeys: 动作名 → 组合键字符串（键同 ``DEFAULT_HOTKEYS``）。
         keyboard_preset: 键盘预设（``standard`` / ``compact_75``）。
+        motion_style_speed: 动画速度档（``fast`` / ``normal`` / ``lavish``，默认适中）。
         hotkey_migration_notice: 老版本 ``Ctrl+Alt+` `` 自动迁移后是否需要首次提示一次。
         height_style: ``aspect`` / ``ratio`` / ``full``，含义见 ``HEIGHT_STYLE_LABELS``。
         custom_ratio: ``height_style == "ratio"`` 时的宽 ÷ 高。
@@ -204,6 +208,7 @@ class Settings:
     hotkeys: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_HOTKEYS))
     keyboard_preset: str = "standard"
     hotkey_migration_notice: bool = False
+    motion_style_speed: str = DEFAULT_MOTION_STYLE_SPEED
     height_style: str = "aspect"
     custom_ratio: float = 1.6
     toast_timeout_s: int = 8
@@ -231,6 +236,8 @@ class Settings:
         self.hotkeys = merged
         if self.keyboard_preset not in KEYBOARD_PRESETS:
             self.keyboard_preset = "standard"
+        if self.motion_style_speed not in MOTION_STYLE_SPEEDS:
+            self.motion_style_speed = DEFAULT_MOTION_STYLE_SPEED
         self.hotkey_migration_notice = bool(self.hotkey_migration_notice)
         if self.height_style not in HEIGHT_STYLES:
             self.height_style = "aspect"
