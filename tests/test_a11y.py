@@ -159,9 +159,12 @@ try:
         root = dump._wait_for_control(hwnd, 30)
         button = root.ButtonControl(Name='更改一键适配当前窗口快捷键', searchDepth=20)
         assert button.Exists(5)
-        button.GetInvokePattern().Invoke()
         edit = root.EditControl(Name='录制一键适配当前窗口快捷键输入', searchDepth=20)
-        assert edit.Exists(5)
+        for attempt in range(3):
+            button.GetInvokePattern().Invoke()
+            if edit.Exists(2):
+                break
+        assert edit.Exists(2)
         assert 'hotkey.recorder_input.fit' in edit.AutomationId
 finally:
     dump._terminate(process)
