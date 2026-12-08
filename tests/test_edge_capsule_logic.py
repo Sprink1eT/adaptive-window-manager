@@ -545,3 +545,26 @@ def test_avoid_bottom_reconciles_hidden_hover_and_hit_rect_without_drag(
     assert tight_hover.y + tight_hover.height <= 30
     tight_hot = capsule_hot_zone(tight_screen, dock, avoid_bottom=470)
     assert tight_hot.y + tight_hot.height <= 30
+
+
+@pytest.mark.parametrize("leave_buffer_px", [0, 12])
+@pytest.mark.parametrize("avoid_bottom", [95, 120])
+def test_hit_rect_extreme_avoid_bottom_keeps_positive_height(
+    qapp: QApplication, leave_buffer_px: int, avoid_bottom: int
+) -> None:
+    del qapp
+    screen = Rect(0, 0, 1000, 100)
+    ctrl = CapsuleController(
+        screen=screen,
+        dock=DockState(edge="right", y_ratio=0.9),
+        avoid_bottom=avoid_bottom,
+        leave_buffer_px=leave_buffer_px,
+    )
+    ctrl.on_click()
+    assert ctrl.phase is CapsulePhase.EXPANDED
+
+    hit = ctrl.hit_rect()
+    safe_bottom = max(screen.y + 1, screen.y + screen.height - avoid_bottom)
+    assert hit.height >= 1
+    assert hit.y < safe_bottom
+    assert hit.y + hit.height <= safe_bottom

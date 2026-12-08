@@ -189,16 +189,13 @@ def expanded_rect(
 ) -> Rect:
     """展开态菜单卡片矩形：停靠在对应侧边内侧，避开底部任务栏或 Toast。"""
     m = max(0, margin)
-    bottom_pad = max(m, max(0, avoid_bottom))
     lim_w = max(1, screen.width - 2 * m) if screen.width > 2 * m else max(1, screen.width)
-    safe_bottom = max(screen.y + 1, screen.y + screen.height - bottom_pad)
+    safe_bottom = _safe_bottom(screen, max(m, avoid_bottom))
     min_y = min(screen.y + m, safe_bottom - 1)
-    lim_h = max(1, safe_bottom - min_y)
-    w, h = _clamp_int(width, 1, lim_w), _clamp_int(height, 1, lim_h)
+    w, h = _clamp_int(width, 1, lim_w), _clamp_int(height, 1, max(1, safe_bottom - min_y))
     raw_x = screen.x + m if dock.edge == "left" else screen.x + screen.width - m - w
     x = _clamp_int(raw_x, screen.x, screen.x + max(0, screen.width - w))
-    max_y = max(min_y, safe_bottom - h)
-    y = _clamp_int(_dock_center_y(screen, dock) - h // 2, min_y, max_y)
+    y = _clamp_int(_dock_center_y(screen, dock) - h // 2, min_y, max(min_y, safe_bottom - h))
     return Rect(x=x, y=y, width=w, height=h)
 
 
@@ -391,24 +388,19 @@ class CapsuleController(QObject):
         return self._target
 
     def _hot_zone(self) -> Rect:
-        return capsule_hot_zone(
-            self._screen,
-            self._dock,
-            padding=self._hover_hit_padding,
-            avoid_bottom=self._avoid_bottom,
-        )
+        p, ab = self._hover_hit_padding, self._avoid_bottom
+        return capsule_hot_zone(self._screen, self._dock, padding=p, avoid_bottom=ab)
 
     def current_rect(self) -> Rect | None:
         """按当前阶段返回对应视觉矩形；被抑制时返回 ``None``。"""
         if not self._enabled or self._phase is CapsulePhase.SUPPRESSED:
             return None
+        ab = self._avoid_bottom
         if self._phase is CapsulePhase.HOVER:
-            return hover_rect(
-                self._screen, self._dock, self._cursor_y, avoid_bottom=self._avoid_bottom
-            )
+            return hover_rect(self._screen, self._dock, self._cursor_y, avoid_bottom=ab)
         if self._phase is CapsulePhase.EXPANDED:
-            return expanded_rect(self._screen, self._dock, avoid_bottom=self._avoid_bottom)
-        return hidden_rect(self._screen, self._dock, avoid_bottom=self._avoid_bottom)
+            return expanded_rect(self._screen, self._dock, avoid_bottom=ab)
+        return hidden_rect(self._screen, self._dock, avoid_bottom=ab)
 
     def hit_rect(self) -> Rect:
         """返回当前阶段对应的鼠标有效命中区。"""
@@ -418,7 +410,7 @@ class CapsuleController(QObject):
             if self._avoid_bottom:
                 # 回收缓冲区也要让出底部，避免光标进入被保留的区域后菜单仍不收起。
                 safe_bottom = _safe_bottom(self._screen, self._avoid_bottom)
-                hit = replace(hit, height=min(hit.height, safe_bottom - hit.y))
+                hit = replace(hit, height=max(1, min(hit.height, safe_bottom - hit.y)))
             return hit
         return self._hot_zone()
 
