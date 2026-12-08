@@ -11,12 +11,13 @@
 | [design-system.md](current/design-system.md) | Fluent 2 设计系统：令牌、组件、动效 |
 | [packaging.md](current/packaging.md) | Windows 无控制台启动、单文件打包与验证 |
 | [design-language.md](current/design-language.md) | v0.3 设计语言选型（液态玻璃 vs M3 Expressive）、令牌增量、无障碍树规则 |
+| [privacy.md](current/privacy.md) | 应用数据、保留期和清理行为 |
 
 ## 进行中的任务与交接（`tasks/`、`handoff/`）
 
 | 文件 | 内容 |
 | --- | --- |
-| [tasks/README.md](tasks/README.md) | v0.3 界面与交互阶段：任务 50–60 的索引、顺序、共用验收 |
+| [tasks/README.md](tasks/README.md) | v0.3 任务 50–61 的主分支进度、开发顺序和验收 |
 | [handoff/assignment.md](handoff/assignment.md) | 前后端分工（MiniMax / 哈基米）、接口约定、文件边界 |
 | [handoff/trae-minimax-kickoff.md](handoff/trae-minimax-kickoff.md) | Trae × MiniMax M4（前端）启动提示词 |
 | [handoff/agy-kickoff.md](handoff/agy-kickoff.md) | 哈基米（后端）启动提示词 |
