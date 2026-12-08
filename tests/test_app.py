@@ -6,6 +6,7 @@ import logging
 import sys
 import uuid
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -27,7 +28,7 @@ from wm.app import (
     compute_target_rect,
     configure_logging,
 )
-from wm.hotkey import HotkeyManager
+from wm.hotkey import MOD_SHIFT, HotkeyManager
 from wm.store import ProfileStore, make_key
 from wm.tray import TrayController
 from wm.types import (
@@ -268,6 +269,184 @@ def _build_controller(
         probe_flow=_FakeProbeFlow(),  # type: ignore[arg-type]
     )
     return controller, store, undo_stack, tray, hotkeys, messages, quit_called
+
+
+def test_apply_hotkey_failure_rolls_back_all_bindings(
+    qapp: QApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    controller, store, _, _, hotkeys, _, _ = _build_controller(qapp)
+    monkeypatch.setattr(controller._probe, "set_toast_timeout_ms", lambda _ms: None, raising=False)
+    monkeypatch.setattr(controller, "sync_observer", lambda: None)
+    active: dict[int, tuple[int, int]] = {}
+    blocked: set[int] = set()
+
+    def register(_h: int, hid: int, mods: int, vk: int) -> bool:
+        if vk in blocked or (mods, vk) in active.values():
+            return False
+        active[hid] = (mods, vk)
+        return True
+
+    hotkeys._register_fn = register
+    hotkeys._unregister_fn = lambda _h, hid: active.pop(hid, None) is not None
+    assert controller.register_default_hotkeys() == []
+    old = controller.settings
+    changed = replace(old, hotkeys={**old.hotkeys, "fit": "Ctrl+Alt+G", "save": "Ctrl+Alt+H"})
+    blocked.add(ord("G"))
+    assert controller.apply_settings(changed) == ["fit"]
+    assert controller.settings is old
+    assert hotkeys._by_name["fit"].combo == old.hotkeys["fit"]
+    assert hotkeys._by_name["save"].combo == old.hotkeys["save"]
+    blocked.clear()
+    swapped = replace(
+        old, hotkeys={**old.hotkeys, "fit": old.hotkeys["save"], "save": old.hotkeys["fit"]}
+    )
+    assert controller.apply_settings(swapped) == []
+    assert hotkeys._by_name["fit"].combo == old.hotkeys["save"]
+    assert hotkeys._by_name["save"].combo == old.hotkeys["fit"]
+    duplicate = replace(swapped, hotkeys={**swapped.hotkeys, "fit": "alt+ctrl+f"})
+    assert set(controller.apply_settings(duplicate)) == {"fit", "save"}
+    assert controller.settings is swapped
+    hotkeys.unregister_all()
+    store.close()
+
+
+def test_retention_cleanup_waits_for_settings_commit(
+    qapp: QApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    controller, store, _, _, hotkeys, _, _ = _build_controller(qapp)
+    monkeypatch.setattr(controller._probe, "set_toast_timeout_ms", lambda _ms: None, raising=False)
+    monkeypatch.setattr(controller, "sync_observer", lambda: None)
+    scheduled: list[Any] = []
+    cleaned: list[int] = []
+    monkeypatch.setattr(app_mod.QTimer, "singleShot", lambda _ms, fn: scheduled.append(fn))
+    monkeypatch.setattr(controller, "_schedule_privacy_cleanup", lambda: cleaned.append(1))
+    old = controller.settings
+    assert controller.apply_settings(replace(old, learning_retention_days=1)) == []
+    assert cleaned == []
+    assert controller.apply_settings(old) == []
+    for callback in scheduled:
+        callback()
+    assert cleaned == [1]
+    hotkeys.unregister_all()
+    store.close()
+
+
+@pytest.mark.parametrize("fit_unavailable_at_start", [False, True])
+def test_save_failure_restores_available_old_hotkeys_and_never_cleans_uncommitted(
+    qapp: QApplication,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    fit_unavailable_at_start: bool,
+) -> None:
+    from wm import app_panel
+    from wm.app_panel import AppPanelBackend
+    from wm.settings import load_settings, save_settings
+
+    controller, store, _, _, hotkeys, _, _ = _build_controller(qapp)
+    monkeypatch.setattr(controller._probe, "set_toast_timeout_ms", lambda _ms: None, raising=False)
+    monkeypatch.setattr(controller, "sync_observer", lambda: None)
+    active: dict[int, tuple[int, int]] = {}
+    blocked: set[int] = set()
+
+    def register(_h: int, hid: int, mods: int, vk: int) -> bool:
+        if (vk in blocked and not mods & MOD_SHIFT) or (mods, vk) in active.values():
+            return False
+        active[hid] = (mods, vk)
+        return True
+
+    hotkeys._register_fn = register
+    hotkeys._unregister_fn = lambda _h, hid: active.pop(hid, None) is not None
+    if fit_unavailable_at_start:
+        blocked.add(ord("F"))
+    assert controller.register_default_hotkeys() == (["fit"] if fit_unavailable_at_start else [])
+    old = controller.settings
+    path = tmp_path / "settings.json"
+    save_settings(old, path)
+    backend = AppPanelBackend(
+        store=store,
+        history=controller.history,
+        settings=old,
+        db_path=":memory:",
+        log_path=tmp_path / "log",
+        settings_path=path,
+        hotkey_status=controller.hotkey_status,
+        is_paused=lambda: False,
+        is_probing=lambda: False,
+        set_paused=lambda _p: None,
+        apply_settings=controller.apply_settings,
+        list_windows=lambda: [],
+        apply_transaction=controller._apply_settings_transaction,
+        start_reprobe=lambda _w: False,
+    )
+    cleaned: list[int] = []
+    monkeypatch.setattr(
+        controller, "_prune_expired_data", lambda _learner, days: cleaned.append(days)
+    )
+    controller._privacy_cleanup_settings = old
+
+    def fail_save(*_args: Any) -> None:
+        blocked.add(ord("F"))
+        qapp.processEvents()
+        controller._flush_settings_cleanup()
+        assert controller.wait_privacy_cleanup()
+        controller._schedule_privacy_cleanup()
+        assert controller.wait_privacy_cleanup()
+        assert 30 not in cleaned
+        raise OSError("disk failure")
+
+    monkeypatch.setattr(app_panel, "save_settings", fail_save)
+    changed = replace(
+        old,
+        hotkeys={**old.hotkeys, "fit": "Ctrl+Alt+G", "save": "Ctrl+Alt+H"},
+        learning_retention_days=30,
+    )
+    error = OSError if fit_unavailable_at_start else RuntimeError
+    with pytest.raises(error, match="disk failure|fit"):
+        backend.apply_settings(changed)
+    qapp.processEvents()
+    assert controller.settings is old
+    assert backend.get_settings() is old
+    assert load_settings(path).hotkeys == old.hotkeys
+    assert load_settings(path).learning_retention_days == 90
+    assert "fit" not in hotkeys._by_name
+    assert controller._hotkey_state["fit"] == ("Ctrl+Alt+F", False)
+    assert controller._hotkey_state["save"] == ("Ctrl+Alt+S", True)
+    assert hotkeys._by_name["save"].combo == "Ctrl+Alt+S"
+    assert all(
+        entry.combo not in ("Ctrl+Alt+G", "Ctrl+Alt+H") for entry in hotkeys._by_name.values()
+    )
+    assert cleaned == [90, 90]
+    hotkeys.unregister_all()
+    store.close()
+
+
+def test_transaction_cleanup_is_queued_only_after_save(
+    qapp: QApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    controller, store, _, _, hotkeys, _, _ = _build_controller(qapp)
+    monkeypatch.setattr(controller._probe, "set_toast_timeout_ms", lambda _ms: None, raising=False)
+    monkeypatch.setattr(controller, "sync_observer", lambda: None)
+    cleaned: list[int] = []
+    monkeypatch.setattr(
+        controller,
+        "_schedule_privacy_cleanup",
+        lambda: cleaned.append(controller.settings.learning_retention_days),
+    )
+
+    def save() -> None:
+        qapp.processEvents()
+        assert cleaned == []
+
+    assert (
+        controller._apply_settings_transaction(
+            replace(controller.settings, learning_retention_days=30), save
+        )
+        == []
+    )
+    qapp.processEvents()
+    assert cleaned == [30]
+    hotkeys.unregister_all()
+    store.close()
 
 
 def test_fit_hit_pushes_undo_before_set_window_rect_and_logs_ms(

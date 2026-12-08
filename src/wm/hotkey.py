@@ -434,7 +434,12 @@ class HotkeyManager:
         for entry in pending:
             new_id = self._allocate_id()
             fs_mods = entry.modifiers if entry.repeat else entry.modifiers | MOD_NOREPEAT
-            if new_id is None or not self._register_fn(0, new_id, fs_mods, entry.vk):
+            try:
+                ok = new_id is not None and self._register_fn(0, new_id, fs_mods, entry.vk)
+            except Exception:
+                logger.exception("恢复热键 %s 时发生异常", entry.name)
+                ok = False
+            if not ok:
                 logger.warning("录制结束恢复热键失败: %s (%s)", entry.name, entry.combo)
                 failed.append(entry.name)
                 continue
@@ -451,6 +456,24 @@ class HotkeyManager:
         else:
             targets = list(dict.fromkeys(n for n in names if n in DEFAULT_HOTKEYS))
 
+        old_active = dict(self._by_name)
+        old_suspended = dict(self._suspended)
+        current = {**old_active, **old_suspended}
+        desired = {
+            name: (
+                parse_hotkey(DEFAULT_HOTKEYS[name])
+                if name in targets
+                else (entry.modifiers, entry.vk)
+            )
+            for name, entry in current.items()
+        }
+        conflicts = [
+            name
+            for name in targets
+            if name in desired and list(desired.values()).count(desired[name]) > 1
+        ]
+        if conflicts:
+            return conflicts
         pending: list[tuple[str, str, _RegisteredHotkey]] = []
         for name in targets:
             default_combo = DEFAULT_HOTKEYS[name]
@@ -473,14 +496,56 @@ class HotkeyManager:
 
         failed: list[str] = []
         for name, default_combo, entry in pending:
-            if not self.register(
-                name,
-                default_combo,
-                entry.callback,
-                allow_no_modifier=entry.allow_no_modifier,
-                repeat=entry.repeat,
-            ):
+            try:
+                ok = self.register(
+                    name,
+                    default_combo,
+                    entry.callback,
+                    allow_no_modifier=entry.allow_no_modifier,
+                    repeat=entry.repeat,
+                )
+            except Exception:
+                logger.exception("重置热键 %s 时发生异常", name)
+                ok = False
+            if not ok:
                 failed.append(name)
+        if failed:
+            failed.extend(
+                n for n in self._restore_snapshot(old_active, old_suspended) if n not in failed
+            )
+        return failed
+
+    def _restore_snapshot(
+        self, active: dict[str, _RegisteredHotkey], suspended: dict[str, _RegisteredHotkey]
+    ) -> list[str]:
+        """回滚已变更的绑定；系统被其他程序抢占时明确报告恢复失败。"""
+        changed = {
+            name
+            for name in self._by_name.keys() | active.keys()
+            if self._by_name.get(name) != active.get(name)
+        }
+        for name in changed:
+            self.unregister(name)
+        failed: list[str] = []
+        for name in changed:
+            entry = active.get(name)
+            if entry is None:
+                continue
+            try:
+                ok = self.register(
+                    name,
+                    entry.combo,
+                    entry.callback,
+                    allow_no_modifier=entry.allow_no_modifier,
+                    repeat=entry.repeat,
+                )
+            except Exception:
+                logger.exception("回滚热键 %s 时发生异常", name)
+                ok = False
+            if not ok:
+                logger.error("回滚热键 %s 失败，组合键可能已被抢占", name)
+                failed.append(name)
+        self._suspended = suspended
         return failed
 
 

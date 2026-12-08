@@ -31,7 +31,7 @@ from wm import winapi
 from wm.arrange.apply import get_shared_stack_cycler, set_move_listener
 from wm.arrange.runner import ArrangeRunner
 from wm.arrange.stack_cycle import StackCycler, StackCycleTarget
-from wm.hotkey import HotkeyManager, HotkeyProbe
+from wm.hotkey import HotkeyManager, HotkeyProbe, parse_persistent_hotkey
 from wm.instance import MESSAGE_QUIT, InstanceServer, notify_running_instance
 from wm.settings import (
     HOTKEY_LABELS,
@@ -470,6 +470,8 @@ class AppController:
         self._privacy_cleanup_lock = threading.Lock()
         self._privacy_cleanup_thread: threading.Thread | None = None
         self._privacy_cleanup_pending: tuple[Any, int] | None = None
+        self._privacy_cleanup_settings: Settings | None = None
+        self._settings_transaction_previous: Settings | None = None
         self._privacy_cleanup_timer = QTimer()
         self._privacy_cleanup_timer.setInterval(_PRIVACY_CLEANUP_INTERVAL_MS)
         self._privacy_cleanup_timer.timeout.connect(self._schedule_privacy_cleanup)
@@ -607,7 +609,8 @@ class AppController:
             return
         # 先在主线程读取学习器与保留期，避免工作线程懒初始化 Learner 或读取到变化中的设置引用
         learner = self._arrange.learner
-        retention_days = self.settings.learning_retention_days
+        committed = self._settings_transaction_previous or self.settings
+        retention_days = committed.learning_retention_days
         with self._privacy_cleanup_lock:
             if self._shutdown_done:
                 return
@@ -624,6 +627,7 @@ class AppController:
 
     def wait_privacy_cleanup(self, timeout: float = 5.0) -> bool:
         """等待当前及排队的后台隐私清理任务完成（测试与协调用）。"""
+        self._flush_settings_cleanup()
         deadline = time.monotonic() + timeout
         while True:
             with self._privacy_cleanup_lock:
@@ -839,10 +843,41 @@ class AppController:
 
     def apply_settings(self, settings: Settings) -> list[str]:
         """设置面板点“应用”后生效：重绑快捷键、更新探测参数与能力 B 开关。返回注册失败的动作名。"""
+        parsed = {name: parse_persistent_hotkey(combo) for name, combo in settings.hotkeys.items()}
+        invalid = [
+            name
+            for name, key in parsed.items()
+            if key is None or list(parsed.values()).count(key) > 1
+        ]
+        if invalid:
+            return invalid
+        previous = self.settings
+        old_state = dict(self._hotkey_state)
+        active = dict(self._hotkeys._by_name)
+        suspended = dict(self._hotkeys._suspended)
         retention_changed = (
             self.settings.learning_retention_days != settings.learning_retention_days
         )
         self.settings = settings
+        try:
+            failed = self._register_hotkeys(notify=False)
+        except Exception:
+            logger.exception("应用快捷键时发生异常")
+            failed = list(settings.hotkeys)
+        if failed:
+            rollback_failed = self._hotkeys._restore_snapshot(active, suspended)
+            self._hotkey_state = old_state
+            for name in rollback_failed:
+                if name in self._hotkey_state:
+                    self._hotkey_state[name] = (self._hotkey_state[name][0], False)
+            self.settings = previous
+            return list(dict.fromkeys(failed + rollback_failed))
+        self._apply_runtime_settings(settings)
+        if retention_changed and self._settings_transaction_previous is None:
+            self._queue_settings_cleanup(settings)
+        return failed
+
+    def _apply_runtime_settings(self, settings: Settings) -> None:
         self._probe.set_toast_timeout_ms(settings.toast_timeout_s * 1000)
         self._probe.show_progress_overlay = settings.show_progress_overlay
         self._tray.set_arrange_enabled(settings.arrange_enabled)
@@ -852,11 +887,50 @@ class AppController:
             settings.height_style,
             "开启" if settings.arrange_enabled else "关闭",
         )
-        failed = self._register_hotkeys(notify=False)
-        # 恢复默认等调用方可能因热键失败回滚设置；不要提前按临时保留期删除数据。
-        if retention_changed and not failed and not self._shutdown_done:
+
+    def _queue_settings_cleanup(self, settings: Settings) -> None:
+        if not self._shutdown_done:
+            self._privacy_cleanup_settings = settings
+            QTimer.singleShot(0, self._flush_settings_cleanup)
+
+    def _apply_settings_transaction(
+        self, settings: Settings, save: Callable[[], None]
+    ) -> list[str]:
+        """先注册，持久化成功后才提交清理；失败时恢复实际热键快照。"""
+        previous = self.settings
+        old_state = dict(self._hotkey_state)
+        active = dict(self._hotkeys._by_name)
+        suspended = dict(self._hotkeys._suspended)
+        self._settings_transaction_previous = previous
+        try:
+            failed = self.apply_settings(settings)
+            if failed:
+                return failed
+            try:
+                save()
+            except OSError as exc:
+                rollback_failed = self._hotkeys._restore_snapshot(active, suspended)
+                self.settings = previous
+                self._hotkey_state = old_state
+                for name in rollback_failed:
+                    if name in self._hotkey_state:
+                        self._hotkey_state[name] = (self._hotkey_state[name][0], False)
+                self._apply_runtime_settings(previous)
+                if rollback_failed:
+                    raise RuntimeError(f"保存设置失败，热键回滚失败: {rollback_failed}") from exc
+                raise
+        finally:
+            self._settings_transaction_previous = None
+        if previous.learning_retention_days != settings.learning_retention_days:
+            self._queue_settings_cleanup(settings)
+        return []
+
+    def _flush_settings_cleanup(self) -> None:
+        settings = self._privacy_cleanup_settings
+        self._privacy_cleanup_settings = None
+        committed = self._settings_transaction_previous or self.settings
+        if settings is not None and committed is settings:
             self._schedule_privacy_cleanup()
-        return failed
 
     def arrange_desktop(self) -> bool:
         """响应 ``Ctrl+Alt+L`` 与托盘“排布当前桌面”：触发多窗口自动排布（能力 B）。"""
@@ -1594,6 +1668,7 @@ def main() -> None:
             is_probing=lambda: controller.probe_flow.busy,
             set_paused=controller.set_paused_from_panel,
             apply_settings=controller.apply_settings,
+            apply_transaction=controller._apply_settings_transaction,
             list_windows=winapi.list_visible_windows,
             start_reprobe=controller.reprobe_window,
             get_learner=controller.learner,
