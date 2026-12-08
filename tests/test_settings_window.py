@@ -856,6 +856,7 @@ def test_recording_probe_states(window: SettingsWindow, backend: FakeBackend, re
     assert card.swap_btn.isHidden() != (result == "internal")
     if result == "external":
         assert "Windows 不告诉我们是谁" in card.error_label.text()
+        backend.probe_combo = lambda _combo, **_kwargs: HotkeyProbe.OK
         card.suggestion_btns[0].click()
         assert card.combo() == "Ctrl+Alt+H"
     if result == "internal":
@@ -1000,3 +1001,28 @@ def test_actions_finish_recording_before_updating_settings(
     assert not card.edit._recording
     assert backend.calls[-1] == "resume"
     assert card.combo() == DEFAULT_HOTKEYS["fit"]
+
+
+def test_confirm_rechecks_candidate_after_other_draft_changes(
+    window: SettingsWindow, backend: FakeBackend
+) -> None:
+    from wm.status import HotkeyProbe
+
+    def probe(combo: str, *, ignore: str | None = None, **_kwargs: object) -> HotkeyProbe:
+        for name, value in window._draft_hotkeys().items():
+            if name != ignore and value == combo:
+                return HotkeyProbe.INTERNAL
+        return HotkeyProbe.OK
+
+    backend.probe_combo = probe
+    fit = window._general.hotkey_cards["fit"]
+    save = window._general.hotkey_cards["save"]
+    fit.start_recording()
+    fit.edit.setKeySequence(pf.combo_to_sequence("Ctrl+Alt+G"))
+    save.start_recording()
+    save.edit.setKeySequence(pf.combo_to_sequence("Ctrl+Alt+G"))
+    save.accept_btn.click()
+    fit.accept_btn.click()
+    assert fit.combo() == "Ctrl+Alt+F"
+    assert save.combo() == "Ctrl+Alt+G"
+    assert "重新录制" in fit.error_label.text()

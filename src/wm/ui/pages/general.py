@@ -231,11 +231,20 @@ class HotkeyCard(SettingCard):
             self._updating = False
 
     def accept_candidate(self) -> None:
-        if self._candidate:
-            self.set_combo(self._candidate)
+        if not self._candidate:
+            return
+        try:
+            result = self._probe(self._candidate, self.action)
+        except Exception:
+            result = HotkeyProbe.ERROR
+        if result is not HotkeyProbe.OK:
             self._clear_candidate()
-            self.set_error("")
-            self._on_changed(self.action)
+            self.set_error("快捷键状态已变化，请重新录制")
+            return
+        self.set_combo(self._candidate)
+        self._clear_candidate()
+        self.set_error("")
+        self._on_changed(self.action)
 
     def accept_suggestion(self, index: int) -> None:
         if index < len(self._suggestions):
