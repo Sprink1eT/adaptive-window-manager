@@ -431,6 +431,23 @@ def test_accent_color_parsing_and_reader_fallbacks() -> None:
     assert theme.read_accent_color(_boom) == theme.DEFAULT_ACCENT
 
 
+def test_transparency_enabled_reads_registry_and_falls_back() -> None:
+    """EnableTransparency=0 表示关闭透明效果；缺失或读取失败按 Windows 默认（开启）处理。"""
+    assert theme.transparency_enabled({"EnableTransparency": 1}.get) is True
+    assert theme.transparency_enabled({"EnableTransparency": 0}.get) is False
+    assert theme.transparency_enabled(lambda _name: None) is True
+
+    def _boom(_name: str) -> int | None:
+        raise OSError("registry unavailable")
+
+    assert theme.transparency_enabled(_boom) is True
+
+
+def test_transparency_enabled_defaults_on_non_windows(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(theme.sys, "platform", "linux")
+    assert theme.transparency_enabled() is True
+
+
 def test_theme_lightness_and_build() -> None:
     """亮 / 暗判断；Theme.build 按亮暗选中性色，强调色派生出按钮底和其上的字色。"""
     assert theme.is_dark_lightness(30) is True

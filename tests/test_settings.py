@@ -65,6 +65,20 @@ def test_invalid_values_are_corrected(tmp_path: Path) -> None:
     assert "unknown" not in st.hotkeys
 
 
+def test_motion_style_speed_default_validation_and_legacy_json(tmp_path: Path) -> None:
+    from wm.settings import DEFAULT_MOTION_STYLE_SPEED, MOTION_STYLE_SPEEDS
+
+    assert Settings().motion_style_speed == DEFAULT_MOTION_STYLE_SPEED == "normal"
+    for speed in MOTION_STYLE_SPEEDS:
+        assert Settings(motion_style_speed=speed).validate().motion_style_speed == speed
+    assert Settings(motion_style_speed="slow").validate().motion_style_speed == "normal"
+    assert Settings(motion_style_speed=2).validate().motion_style_speed == "normal"  # type: ignore[arg-type]
+    # 旧配置没有该字段：反序列化后取默认值，不能报错
+    path = tmp_path / "legacy.json"
+    path.write_text(json.dumps({"height_style": "full"}), encoding="utf-8")
+    assert load_settings(path).motion_style_speed == "normal"
+
+
 def test_default_hotkeys_match_hotkey_module() -> None:
     from wm.hotkey import DEFAULT_HOTKEYS as HK
 

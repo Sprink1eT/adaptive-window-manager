@@ -15,7 +15,13 @@ from wm.arrange import apply as arrange_apply  # noqa: E402
 from wm.types import Rect  # noqa: E402
 from wm.ui import ghost, motion  # noqa: E402
 from wm.ui.overlay import ProbeOverlay  # noqa: E402
-from wm.ui.tokens import MOTION, SPRING  # noqa: E402
+from wm.ui.tokens import (  # noqa: E402
+    MOTION,
+    SPRING,
+    SPRING_BOUNCY,
+    SPRING_EFFECTS,
+    SPRING_SPATIAL,
+)
 
 
 @pytest.fixture(scope="module")
@@ -61,6 +67,58 @@ def test_spring_survives_huge_dt() -> None:
     s.retarget(10.0)
     s.step(5.0)  # 卡顿后的超大 dt 被截断，不爆炸
     assert abs(s.value) < 100
+
+
+def test_make_spring_uses_m3_spring_tokens() -> None:
+    for kind, table, size in (
+        ("spatial", SPRING_SPATIAL, "fast"),
+        ("effects", SPRING_EFFECTS, "default"),
+        ("bouncy", SPRING_BOUNCY, "strong"),
+    ):
+        spring = motion.make_spring(kind, size, value=3.0)
+        assert (spring.stiffness, spring.damping, spring.mass) == table[size]
+        assert spring.value == spring.target == 3.0
+
+
+def test_effect_spring_rest_tolerances_fit_unit_range() -> None:
+    # 效果弹簧处理 0–1 的透明度：沿用像素级阈值会在第一帧就判定“到位”
+    spring = motion.make_spring("effects", "default")
+    spring.retarget(0.2)
+    spring.step(0.016)
+    assert not spring.at_rest
+    assert spring.value < 0.2
+
+
+def test_effect_spring_full_fade_does_not_snap_early() -> None:
+    spring = motion.make_spring("effects", "default")
+    spring.retarget(1.0)
+    for _ in range(5):  # 约 80 ms 时还在半路，不能直接跳到终点
+        spring.step(0.016)
+    assert not spring.at_rest and spring.value < 0.99
+    for _ in range(400):
+        if spring.at_rest:
+            break
+        spring.step(0.016)
+    assert spring.at_rest and spring.value == 1.0
+
+
+def test_make_spring_rejects_unknown_tokens() -> None:
+    with pytest.raises(ValueError):
+        motion.make_spring("warp", "fast")
+    with pytest.raises(ValueError):
+        motion.make_spring("spatial", "soft")
+
+
+def test_speed_scale_matches_settings_and_falls_back() -> None:
+    from wm.settings import DEFAULT_MOTION_STYLE_SPEED, MOTION_STYLE_SPEEDS
+
+    # 两处常量必须同源同序：motion 是动画语义，settings 是持久化校验
+    assert tuple(motion.SPEED_SCALES) == MOTION_STYLE_SPEEDS
+    assert motion.speed_scale(DEFAULT_MOTION_STYLE_SPEED) == pytest.approx(1.0)
+    assert motion.speed_scale("fast") == pytest.approx(0.6)
+    assert motion.speed_scale("lavish") == pytest.approx(1.6)
+    assert motion.speed_scale("unknown") == pytest.approx(1.0)
+    assert motion.speed_scale() == pytest.approx(1.0)
 
 
 def test_stagger_delay_is_capped() -> None:

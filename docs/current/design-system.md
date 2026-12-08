@@ -230,6 +230,8 @@ gallery_screens.py + scripts/ui_gallery.py   离线截图，肉眼检查一致�
 
 规则：**位置 / 尺寸一律走空间弹簧，透明度 / 颜色走效果弹簧**；真实窗口只 `SetWindowPos` 一次，弹性只用在我们自己的浮层 / 幻影上。
 
+代码入口：`motion.make_spring(kind, size)` 按 `tokens.SPRING_SPATIAL` / `SPRING_EFFECTS` / `SPRING_BOUNCY` 构造 `Spring`（`kind` 为 `spatial` / `effects` / `bouncy`，`size` 是该表的档位）；`motion.speed_scale(speed)` 把设置项 `Settings.motion_style_speed`（`fast` / `normal` / `lavish` → 0.6× / 1× / 1.6×）换算成时长与弹簧响应倍率，任务 60 及后续动画复用。
+
 所有弹簧由全局唯一的 `motion.FrameClock`（16 ms）驱动，无订阅者时自动停表；连续 10 帧平均 > 25 ms、远程桌面会话或系统关动画时，`motion.rich_motion()` 返回 `False`，调用方只保留淡入淡出。动画永远不推迟真实结果。
 
 ### 4.8 叠放切换动效
@@ -317,6 +319,7 @@ gallery_screens.py + scripts/ui_gallery.py   离线截图，肉眼检查一致�
 - **`AWM_NO_MICA=1`**：环境变量，强制关闭 Mica（排查显卡 / 远程桌面兼容问题用）。
 - 不需要 Mica 的窗口（图库截图、对话框）传 `FluentWindow(backdrop=False)`。
 - 全局基础样式用 **Fusion**（`ThemeManager.install` 设置），因为各 Windows 版本的原生样式差异大，Fusion + 我们的样式表才能在 Win10 / Win11、亮 / 暗下外观一致。
+- **系统“透明效果”开关**（任务 50a）：`theme.transparency_enabled()` 读 `HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Themes\Personalize\EnableTransparency`，`0` 表示用户在“设置 → 个性化 → 颜色”里关闭了透明效果。关闭时浮动层材质必须退化为 `Palette.flyout` 纯色（不透明），文字对比度按第 8 节保证；非 Windows、值缺失或读取失败按 Windows 默认返回 `True`，不能因为读不到注册表就一律降级。具体降级由消费材质的浮层（任务 51 / 55 / 58）执行。
 
 ## 8. 无障碍
 
@@ -355,6 +358,33 @@ Qt 6 默认暴露 + 我们补的部分（`tests/test_ui_design.py` 会断言）�
 6. **装饰性元素不暴露**：分隔线、背景卡片、动画幻影不要起名字、不要给角色。
 
 Windows 上的 UIA 树由后端半的 `scripts/ui_a11y_dump.py` / `tests/test_a11y.py` 验证（任务 50a）；本节只保证 Qt 层面的角色、名称和状态正确。
+
+### 8.3 UIA 夹具与真机测试（任务 50a）
+
+Windows 真机用夹具打印设置页的 UI Automation 树：
+
+```powershell
+uv run python scripts/ui_a11y_dump.py                  # 打印正在运行的设置窗口
+uv run python scripts/ui_a11y_dump.py --launch         # 隔离启动示例设置窗口（图库假数据），打印后自动关闭
+uv run python scripts/ui_a11y_dump.py --launch --page general
+uv run python scripts/ui_a11y_dump.py --launch --json  # 机器可读，tests/test_a11y.py 用
+```
+
+隔离启动模式在子进程里用图库假后端显示设置窗口，临时目录存子进程日志与 `LOCALAPPDATA`：不读、不写用户真实配置；打印结束（含出错）在 `finally` 里终止子进程并清理临时目录，不残留窗口和进程；子进程另有 120 秒自毁计时器，父进程异常退出时也不会长期残留。
+
+`tests/test_a11y.py` 只在 Windows 上运行：对 5 个设置页各隔离启动一次，断言窗口与导航存在、所有按钮 / 复选框 / 单选按钮 `Name` 非空、自绘控件角色正确。非 Windows 平台 `pytest.skip`：`uiautomation` 依赖 Windows UI Automation，云端 Linux 跑不了，由真机验收覆盖。
+
+**实测属性映射（Windows 11 + PySide6 6.12，2026-12）**：
+
+| Qt 侧 | UIA 侧 | 说明 |
+| --- | --- | --- |
+| `QWidget.objectName` | `AutomationId` | 不是单个 objectName，而是**祖先链拼接**：`QApplication.SettingsWindow.NavRail.NavButton`。没有 objectName 的控件用类名占位，所以 5 个导航项、10 个“更改”按钮共享同一个 Aid，**不能当唯一 id**；给实例设唯一 objectName（如 `capsule.fit`）后 Aid 末尾变成 `.capsule.fit`，定位仍建议用 `Name`。 |
+| `setAccessibleName` / 按钮文字 | `Name` | 夹具与自动化脚本用 Name 定位控件。 |
+| `setAccessibleDescription` | `FullDescription`（UIA 属性 30159） | 不是 `HelpText`（Qt 6.12 实测为空）。 |
+| checkable 的 `QAbstractButton` | `CheckBoxControl` + TogglePattern | `ToggleState` 为 0 / 1 / 2（off / on / indeterminate）；NavButton 与 ToggleSwitch 都是这个组合。 |
+| 页面栈里的隐藏页 | 不在树里 | `QStackedWidget` 只暴露当前页，测试按页分别启动。 |
+
+真机扫描 5 个设置页的结论：全部按钮 / 复选框 / 单选按钮 Name 非空（现有 `accessibleName` 已够用，无需补齐），自绘控件角色与 8.1 表一致。
 
 ## 9. 组件目录（`wm.ui.widgets`）
 

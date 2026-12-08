@@ -2,7 +2,7 @@
 
 本文件分两部分：
 
-1. **读系统状态**：Windows 强调色、是否暗色模式。
+1. **读系统状态**：Windows 强调色、是否暗色模式、是否开启“透明效果”。
 2. **合成主题**：``Theme.build(dark, accent)`` 返回当前界面该用的全部颜色（``Theme.p`` 是中性色，
    ``Theme.accent`` 是由系统强调色派生出的一组颜色）。组件和样式表只读 ``Theme``。
 
@@ -33,6 +33,7 @@ from wm.ui.tokens import DARK, DEFAULT_ACCENT, LIGHT, Palette
 logger = logging.getLogger(__name__)
 
 _DWM_KEY = r"Software\Microsoft\Windows\DWM"
+_PERSONALIZE_KEY = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
 
 # 读取注册表 DWORD 的函数：参数是值名，读不到返回 None（单元测试可替换）
 RegistryReader = Callable[[str], int | None]
@@ -89,6 +90,38 @@ def read_accent_color(reader: RegistryReader | None = None) -> str:
     except Exception:  # 配色失败绝不能影响探测本身
         logger.debug("读取 Windows 强调色失败，使用默认蓝色", exc_info=True)
     return DEFAULT_ACCENT
+
+
+def _winreg_personalize_reader(name: str) -> int | None:
+    """用标准库 ``winreg`` 读取“个性化”下的一个 DWORD 值（仅 Windows）。"""
+    if sys.platform != "win32":
+        return None
+    import winreg
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _PERSONALIZE_KEY) as key:
+            value, value_type = winreg.QueryValueEx(key, name)
+    except OSError:
+        return None
+    if value_type != winreg.REG_DWORD or not isinstance(value, int):
+        return None
+    return value
+
+
+def transparency_enabled(reader: RegistryReader | None = None) -> bool:
+    """系统“透明效果”是否开启（设置 → 个性化 → 颜色）。
+
+    读 ``EnableTransparency``：0 表示用户关闭了透明效果，浮层材质应退化为纯色；
+    非 Windows、读取失败或值缺失时返回 ``True``——Windows 默认开启透明效果，
+    未知时保持与默认一致，不能因为读不到注册表就把所有材质降级。
+    """
+    read = reader or _winreg_personalize_reader
+    try:
+        value = read("EnableTransparency")
+    except Exception:  # 读取失败不能影响界面
+        logger.debug("读取 Windows 透明效果开关失败，按开启处理", exc_info=True)
+        return True
+    return value != 0 if value is not None else True
 
 
 def is_dark_mode() -> bool:
