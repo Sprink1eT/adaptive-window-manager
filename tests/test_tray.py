@@ -395,3 +395,50 @@ def test_tray_left_click_and_double_click_open_settings(qapp: QApplication) -> N
     # 确认 Settings 不含左键动作自定义配置项
     setting_names = {f.name for f in dataclasses.fields(Settings)}
     assert not any("left_click" in name or "tray_click" in name for name in setting_names)
+
+
+def test_tray_menu_groups_and_readonly_target_row(qapp: QApplication) -> None:
+    """分组顺序：只读目标行 → 分隔 → 适配/排布/撤销/暂停 → 分隔 → 设置/退出。"""
+    tray = TrayController(
+        target_window_finder=lambda: 0x3001,
+        target_window_namer=lambda hwnd: "notepad",
+        hotkey_hints_loader=lambda: {"fit": "Ctrl+Alt+F", "undo": "Ctrl+Alt+Z"},
+    )
+    layout = [None if a.isSeparator() else a for a in tray.menu.actions()]
+    assert layout == [
+        tray.target_action,
+        None,
+        tray.fit_action,
+        tray.arrange_action,
+        tray.undo_action,
+        tray.pause_action,
+        None,
+        tray.library_action,
+        tray.settings_action,
+        None,
+        tray.quit_action,
+    ]
+    assert tray.target_action.isEnabled() is False
+    assert tray.menu.objectName() == "TrayMenu"
+
+    tray.menu.aboutToShow.emit()
+    assert tray.target_action.text() == "当前窗口：notepad"
+    assert tray.target_action.isEnabled() is False
+    # 快捷键提示走 Qt 原生右对齐；未配置的动作不显示
+    assert tray.fit_action.shortcut().toString() == "Ctrl+Alt+F"
+    assert tray.undo_action.shortcut().toString() == "Ctrl+Alt+Z"
+    assert tray.arrange_action.shortcut().isEmpty()
+    assert tray.fit_action.shortcutContext() == Qt.ShortcutContext.WidgetShortcut
+
+
+def test_tray_menu_target_row_without_window_and_undo_signal(qapp: QApplication) -> None:
+    tray = TrayController(
+        target_window_finder=lambda: None,
+        hotkey_hints_loader=dict,
+    )
+    tray.menu.aboutToShow.emit()
+    assert tray.target_action.text() == "未检测到目标窗口"
+    fired: list[bool] = []
+    tray.undo_requested.connect(lambda: fired.append(True))
+    tray.undo_action.trigger()
+    assert fired == [True]

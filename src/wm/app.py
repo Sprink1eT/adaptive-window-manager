@@ -701,6 +701,7 @@ class AppController:
         self._tray.arrange_requested.connect(self.arrange_desktop)
         self._tray.pause_toggled.connect(self.on_pause_toggled)
         self._tray.quit_requested.connect(self.on_quit_requested)
+        self._tray.undo_requested.connect(self.undo_last)
 
     def set_open_settings_handler(self, callback: Callable[[], object] | None) -> None:
         """设置热键触发“打开设置与状态”时的主线程回调。"""
