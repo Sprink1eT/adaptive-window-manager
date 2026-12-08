@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 
 from wm.types import Profile
 from wm.ui import panel_format as pf
+from wm.ui import texts
 from wm.ui.pages.common import (
     INDEX_ROLE,
     TIER_NARROW,
@@ -122,7 +123,8 @@ class ProfilesPage(Page):
 
         # -- 工具栏
         self.search = QLineEdit()
-        self.search.setPlaceholderText("搜索应用名、窗口类或站点规则")
+        self.search.setPlaceholderText(texts.A11Y_PROFILE_SEARCH)
+        self.search.setAccessibleName(texts.A11Y_PROFILE_SEARCH)
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(lambda _t: self.render_profiles())
         self.source_filter = SegmentedControl(SOURCE_FILTERS)

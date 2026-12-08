@@ -8,6 +8,8 @@ import inspect
 
 import pytest
 from PySide6.QtCore import QSize, Qt
+from PySide6.QtGui import QGuiApplication, QIcon
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
 from wm import tray as tray_mod
@@ -16,6 +18,7 @@ from wm.hotkey import HotkeyManager
 from wm.settings import Settings
 from wm.tray import (
     DEFAULT_TOOLTIP,
+    ICON_REFRESH_DELAY_MS,
     MENU_TEXT_FIT,
     MENU_TEXT_LIBRARY,
     MENU_TEXT_PAUSE,
@@ -23,10 +26,12 @@ from wm.tray import (
     MENU_TEXT_RESUME,
     MENU_TEXT_SETTINGS,
     PAUSED_TOOLTIP,
+    TRAY_LOGICAL_ICON_SIZE,
     TrayController,
     create_tray_icon,
 )
 from wm.types import MonitorInfo, Rect, WindowInfo
+from wm.ui.app_icon import render_app_icon
 
 
 @pytest.fixture(scope="module")
@@ -148,31 +153,41 @@ def test_capture_target_window_hwnd_fallback_skips_minimized_topmost_and_noactiv
     assert tray_mod._capture_target_window_hwnd() is None
 
 
+def _tray_slot_size() -> int:
+    """返回当前缩放下通知区槽位的物理边长。"""
+    screen = QGuiApplication.primaryScreen()
+    scale = screen.devicePixelRatio() if screen is not None else 1.0
+    return round(TRAY_LOGICAL_ICON_SIZE * scale)
+
+
 def test_create_tray_icon_active_and_paused_distinct(qapp: QApplication) -> None:
-    """动态绘制的正常与暂停图标均应非空、尺寸完备且暂停图标呈灰度样式。"""
+    """托盘图标应按槽位物理边长渲染，且正常与暂停两套只差颜色、形状一致。"""
     active = create_tray_icon(paused=False)
     paused = create_tray_icon(paused=True)
 
     assert not active.isNull()
     assert not paused.isNull()
 
-    active_img = active.pixmap(QSize(32, 32)).toImage()
-    paused_img = paused.pixmap(QSize(32, 32)).toImage()
+    side = _tray_slot_size()
+    active_img = active.pixmap(QSize(side, side)).toImage()
+    paused_img = paused.pixmap(QSize(side, side)).toImage()
     assert not active_img.isNull()
     assert not paused_img.isNull()
 
     # 两套图标像素内容必须不同
     assert active_img != paused_img
 
-    # 暂停图标所有不透明像素应为灰色（R == G == B）
-    opaque_count = 0
-    for y in range(paused_img.height()):
-        for x in range(paused_img.width()):
-            color = paused_img.pixelColor(x, y)
-            if color.alpha() > 0:
-                opaque_count += 1
-                assert color.red() == color.green() == color.blue()
-    assert opaque_count > 0
+    # 采用设计稿的蓝灰色，而不是 RGB 通道完全相同的旧灰度图。
+    assert paused_img == render_app_icon(side, paused=True).toImage()
+    assert active_img == render_app_icon(side).toImage()
+    assert all(
+        active_img.pixelColor(x, y).alpha() == paused_img.pixelColor(x, y).alpha()
+        for x in range(paused_img.width())
+        for y in range(paused_img.height())
+    )
+
+    # 不管 Qt 请求多大，都只给槽位尺寸：Shell 的槽位就这么大，给大了只会被缩回去而发虚
+    assert active.pixmap(QSize(32, 32)).toImage() == active_img
 
 
 def test_tray_controller_menu_structure_and_pause_toggle(qapp: QApplication) -> None:
@@ -301,6 +316,61 @@ def test_tray_menu_uses_translucent_frameless_flags(qapp: QApplication) -> None:
     assert flags & Qt.WindowType.FramelessWindowHint
     assert flags & Qt.WindowType.NoDropShadowWindowHint
     assert tray.menu.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+
+
+def test_tray_refreshes_icon_when_scaling_signals_fire(qapp: QApplication) -> None:
+    """改显示缩放时 Qt 真正发射的屏幕信号必须让托盘重设当前图标。
+
+    Windows 上 logicalDotsPerInch 恒为 96，只有 physicalDotsPerInch 与屏幕几何会变，
+    所以这里逐个发射这两个信号，确认每个都能触发重设；重设是延迟合并的，需要等定时器。
+    """
+    tray = TrayController(target_window_finder=lambda: 0x2001)
+    screen = QGuiApplication.primaryScreen()
+    assert screen is not None
+
+    # 先换成空图标：只有信号处理器真的调用了 setIcon，才能恢复成正常图标
+    tray.tray_icon.setIcon(QIcon())
+    screen.physicalDotsPerInchChanged.emit(96.0)
+    QTest.qWait(ICON_REFRESH_DELAY_MS + 200)
+    assert tray.tray_icon.icon().cacheKey() == tray._active_icon.cacheKey()
+
+    tray.tray_icon.setIcon(QIcon())
+    screen.geometryChanged.emit(screen.geometry())
+    QTest.qWait(ICON_REFRESH_DELAY_MS + 200)
+    assert tray.tray_icon.icon().cacheKey() == tray._active_icon.cacheKey()
+
+
+def test_tray_refreshes_paused_icon_when_scaling_signals_fire(qapp: QApplication) -> None:
+    """暂停态下切换缩放也应重设图标，且保持灰色暂停图标而不是回到正常图标。"""
+    tray = TrayController(target_window_finder=lambda: 0x2002)
+    screen = QGuiApplication.primaryScreen()
+    assert screen is not None
+    tray.set_paused(True)
+
+    tray.tray_icon.setIcon(QIcon())
+    screen.physicalDotsPerInchChanged.emit(96.0)
+    QTest.qWait(ICON_REFRESH_DELAY_MS + 200)
+    assert tray.tray_icon.icon().cacheKey() == tray._paused_icon.cacheKey()
+
+    tray.tray_icon.setIcon(QIcon())
+    screen.geometryChanged.emit(screen.geometry())
+    QTest.qWait(ICON_REFRESH_DELAY_MS + 200)
+    assert tray.tray_icon.icon().cacheKey() == tray._paused_icon.cacheKey()
+
+
+def test_tray_icon_refresh_waits_for_scaling_to_settle(qapp: QApplication) -> None:
+    """缩放切换瞬间 Qt 仍按旧度量取位图，所以信号当下不能立刻重设。"""
+    tray = TrayController(target_window_finder=lambda: 0x2003)
+    screen = QGuiApplication.primaryScreen()
+    assert screen is not None
+
+    tray.tray_icon.setIcon(QIcon())
+    screen.geometryChanged.emit(screen.geometry())
+    QTest.qWait(ICON_REFRESH_DELAY_MS // 2)
+    assert tray.tray_icon.icon().isNull()
+
+    QTest.qWait(ICON_REFRESH_DELAY_MS)
+    assert tray.tray_icon.icon().cacheKey() == tray._active_icon.cacheKey()
 
 
 def test_tray_left_click_and_double_click_open_settings(qapp: QApplication) -> None:

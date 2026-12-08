@@ -4,7 +4,14 @@ from __future__ import annotations
 
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QPixmap
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QAbstractButton,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QVBoxLayout,
+    QWidget,
+)
 
 from wm.ui import icons
 from wm.ui.theme import Theme, flatten
@@ -19,6 +26,22 @@ _TONE_ICONS = {
     "caution": "warning",
     "critical": "error",
 }
+
+
+# 这些控件的 ``text()`` 会被 Qt 当成无障碍名称；其它控件的 ``text()`` 不算
+# （``QSpinBox.text()`` 返回的是“值”，无障碍名称仍然是空的，借标题才有用）。
+_NAME_FROM_TEXT = (QAbstractButton, QLabel)
+
+
+def _has_own_name(widget: QWidget) -> bool:
+    """这个控件在无障碍树里是否已经有名字（自己设过 ``accessibleName``，或者本身有文字）。
+
+    注意不能只看 ``accessibleName()``：``QPushButton("保存")`` 的属性是空的，
+    但 Qt 会把按钮文字当成无障碍名称；这时再塞卡片标题就把原名字盖掉了。
+    """
+    if widget.accessibleName():
+        return True
+    return isinstance(widget, _NAME_FROM_TEXT) and bool(widget.text())
 
 
 class Card(QFrame):
@@ -78,6 +101,7 @@ class SettingCard(QFrame, ThemeAware):
 
         self._controls = QHBoxLayout()
         self._controls.setSpacing(SPACE["sm"])
+        self._auto_named: list[QWidget] = []  # 靠卡片标题自动命名的控件（改标题时要跟着改）
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(SPACE["lg"], SPACE["md"], SPACE["lg"], SPACE["md"])
@@ -96,14 +120,27 @@ class SettingCard(QFrame, ThemeAware):
         return self._desc
 
     def set_title(self, text: str) -> None:
+        old = self._title.text()
         self._title.setText(text)
+        # 只改“名字还是旧标题”的控件：有的控件入卡片之后才自己起名（比如键帽先加后设组合键），
+        # 无条件覆盖会把它们的名字冲掉。
+        for widget in self._auto_named:
+            if widget.accessibleName() == old:
+                widget.setAccessibleName(text)
 
     def set_description(self, text: str) -> None:
         self._desc.setText(text)
         self._desc.setVisible(bool(text))
 
     def add_control(self, widget: QWidget) -> None:
-        """在卡片右侧追加一个控件（可多次调用，按顺序从左到右）。"""
+        """在卡片右侧追加一个控件（可多次调用，按顺序从左到右）。
+
+        控件自己没起无障碍名称、也没有文字时（开关、分段选择器这类），用卡片标题当名称，
+        这样读屏器和自动化脚本读到的是“开机自动启动 开关”，而不是一个没名字的开关。
+        """
+        if not _has_own_name(widget):
+            widget.setAccessibleName(self._title.text())
+            self._auto_named.append(widget)
         self._controls.addWidget(widget, 0, Qt.AlignmentFlag.AlignVCenter)
 
     def on_theme_changed(self, theme: Theme) -> None:
@@ -131,10 +168,14 @@ class Badge(QLabel):
 
 
 class KeyCaps(QWidget):
-    """把 ``Ctrl+Alt+F`` 显示成一排键帽（每个键一个 ``QLabel#KeyCap``）。"""
+    """把 ``Ctrl+Alt+F`` 显示成一排键帽（每个键一个 ``QLabel#KeyCap``）。
+
+    无障碍：整组的名称是组合键文本，子键帽仍各自暴露成文本，读屏器会读出“Ctrl+Alt+F”。
+    """
 
     def __init__(self, combo: str = "", parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self.setObjectName("KeyCaps")
         self._layout = QHBoxLayout(self)
         self._layout.setContentsMargins(0, 0, 0, 0)
         self._layout.setSpacing(SPACE["xs"])
@@ -147,6 +188,7 @@ class KeyCaps(QWidget):
 
     def set_combo(self, combo: str) -> None:
         self._combo = combo
+        self.setAccessibleName(combo)
         while self._layout.count():
             item = self._layout.takeAt(0)
             widget = item.widget() if item is not None else None

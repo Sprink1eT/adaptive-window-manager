@@ -20,12 +20,15 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen") if sys.platform != "win32"
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
+from PySide6.QtCore import QRectF, Qt  # noqa: E402
+from PySide6.QtGui import QColor, QPainter, QPaintEvent  # noqa: E402
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QVBoxLayout, QWidget  # noqa: E402
 
-from wm.ui import icons  # noqa: E402
+from wm.ui import icons, tokens  # noqa: E402
 from wm.ui.arrange_preview import preview_canvas  # noqa: E402 - 能力 B 排布预览（离线渲染）
 from wm.ui.arrange_toast import preview_arrange_toast  # noqa: E402 - 能力 B 结果卡片
-from wm.ui.theme_manager import ensure_installed  # noqa: E402
+from wm.ui.theme_manager import current_theme, ensure_installed  # noqa: E402
+from wm.ui.tokens import SIZE, SPACE  # noqa: E402
 from wm.ui.widgets import (  # noqa: E402
     Badge,
     Button,
@@ -165,6 +168,110 @@ def build_components_window() -> FluentWindow:
     return win
 
 
+class _Swatch(QWidget):
+    """一块色样：圆角矩形 + 居中文字。颜色、圆角、尺寸都由调用方从令牌 / 主题传进来。"""
+
+    def __init__(self, text: str, *, fill: str, ink: str, radius: int, size: tuple[int, int]):
+        super().__init__()
+        self._text, self._fill, self._ink, self._radius = text, fill, ink, radius
+        self.setFixedSize(*size)
+
+    def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802
+        del event
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(self._fill))
+        painter.drawRoundedRect(
+            QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), self._radius, self._radius
+        )
+        painter.setPen(QColor(self._ink))
+        painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, self._text)
+        painter.end()
+
+
+def _shape_row(theme: object) -> QHBoxLayout:
+    """形状阶梯：每个圆角值画一块色样。"""
+    row = QHBoxLayout()
+    row.setSpacing(SPACE["md"])
+    for key, radius in tokens.SHAPE.items():
+        row.addWidget(
+            _Swatch(
+                f"{key}\n{radius}",
+                fill=theme.p.card,  # type: ignore[attr-defined]
+                ink=theme.p.text,  # type: ignore[attr-defined]
+                radius=radius,
+                size=(SIZE["nav_item_h"] * 2, SIZE["setting_card_h"]),
+            )
+        )
+    row.addStretch(1)
+    return row
+
+
+def _spring_rows(root: QVBoxLayout) -> None:
+    """三组弹簧：逐条列出 (刚度, 阻尼, 质量)。"""
+    for name, table in (
+        ("空间", tokens.SPRING_SPATIAL),
+        ("效果", tokens.SPRING_EFFECTS),
+        ("弹性", tokens.SPRING_BOUNCY),
+    ):
+        row = QHBoxLayout()
+        row.setSpacing(SPACE["md"])
+        row.addWidget(text_label(name, "caption"))
+        for key, (stiffness, damping, mass) in table.items():
+            row.addWidget(text_label(f"{key}  k={stiffness:g}  c={damping:.1f}  m={mass:g}"))
+        row.addStretch(1)
+        root.addLayout(row)
+
+
+def _container_row(theme: object) -> QHBoxLayout:
+    """强调色容器色对：容器底 + 压在上面的文字色，各画一块。"""
+    pair = tokens.derive_containers(theme.accent.base, theme.dark)  # type: ignore[attr-defined]
+    row = QHBoxLayout()
+    row.setSpacing(SPACE["md"])
+    size = (SIZE["nav_width"], SIZE["control_h"] * 2)
+    row.addWidget(
+        _Swatch(
+            f"container {pair.container}",
+            fill=pair.container,
+            ink=pair.on_container,
+            radius=tokens.SHAPE["full"],
+            size=size,
+        )
+    )
+    row.addWidget(
+        _Swatch(
+            f"on_container {pair.on_container}",
+            fill=pair.on_container,
+            ink=pair.container,
+            radius=tokens.SHAPE["md"],
+            size=size,
+        )
+    )
+    row.addStretch(1)
+    return row
+
+
+def build_tokens_window() -> QWidget:
+    """v0.3 新增令牌展示：形状阶梯、三组弹簧、强调色容器色对（任务 50b 的验收图）。"""
+    theme = current_theme()
+    win = FluentWindow(backdrop=False)
+    win.resize(980, 640)
+    root = QVBoxLayout(win)
+    root.setContentsMargins(SPACE["xxl"], SPACE["xl"], SPACE["xxl"], SPACE["xl"])
+    root.setSpacing(SPACE["sm"])
+    root.addWidget(text_label("设计令牌 · v0.3 新增", "title"))
+    root.addWidget(text_label("M3 Expressive 叠在 Fluent 2 上：形状、弹簧、容器色", "secondary"))
+    root.addWidget(text_label("形状阶梯 SHAPE", "section"))
+    root.addLayout(_shape_row(theme))
+    root.addWidget(text_label("弹簧 SPRING_*（刚度 k / 阻尼 c / 质量 m）", "section"))
+    _spring_rows(root)
+    root.addWidget(text_label("容器色对 derive_containers", "section"))
+    root.addLayout(_container_row(theme))
+    root.addStretch(1)
+    return win
+
+
 def build_icons_window() -> QWidget:
     win = FluentWindow(backdrop=False)
     from PySide6.QtWidgets import QGridLayout, QLabel
@@ -208,6 +315,7 @@ def main(argv: list[str] | None = None) -> int:
     builders = {
         "components": build_components_window,
         "icons": build_icons_window,
+        "tokens": build_tokens_window,
         **collect_screens(),
         # 能力 B：排布预览两档尺寸 + 排布结果卡片（同样亮 / 暗各出一张）
         # unmeasured=True：把一个窗口标成“未测量”，截图里能看到右上角的角标

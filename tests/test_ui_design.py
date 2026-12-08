@@ -6,16 +6,19 @@
 from __future__ import annotations
 
 import dataclasses
+import importlib.util
 import os
 import re
 from collections.abc import Iterator
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtGui import QImageReader  # noqa: E402
 from PySide6.QtWidgets import QApplication, QLabel, QWidget  # noqa: E402
 
 from wm.ui import app_icon, icons, motion, qss, tokens  # noqa: E402
@@ -236,13 +239,89 @@ def test_app_icon_sizes(paused: bool, qapp: QApplication) -> None:
     assert not app_icon.app_icon(paused=paused).isNull()
 
 
-def test_paused_app_icon_is_gray(qapp: QApplication) -> None:
-    image = app_icon.render_app_icon(32, paused=True).toImage()
-    for y in range(32):
-        for x in range(32):
-            c = image.pixelColor(x, y)
-            if c.alpha() > 0:
-                assert c.red() == c.green() == c.blue()
+@pytest.mark.parametrize(
+    ("size", "grid", "expected"),
+    [
+        (16, 16, [(2, 2, 12), (2, 6, 8), (2, 9, 5)]),
+        (20, 20, [(3, 3, 14), (3, 7, 10), (3, 11, 6)]),
+        (24, 24, [(3, 3, 18), (3, 8, 13), (3, 13, 8)]),
+        (48, 48, [(8, 8, 32), (8, 17, 23), (8, 25, 15)]),
+    ],
+)
+def test_app_icon_matches_final_design(
+    size: int, grid: int, expected: list[tuple[int, int, int]]
+) -> None:
+    normal = app_icon.svg_markup(size)
+    paused = app_icon.svg_markup(size, paused=True)
+    assert f'viewBox="0 0 {grid} {grid}"' in normal
+    assert normal.startswith("<svg") and normal.endswith("</svg>")
+    assert "currentColor" not in normal and "href" not in normal
+    paths = re.findall(r'<path d="([^"]+)"', normal)
+    assert len(paths) == 6  # 底板、三个窗口、两处缝
+    assert paths == re.findall(r'<path d="([^"]+)"', paused)
+    assert len(re.findall(r"<circle [^>]*/>", normal)) == (0 if size <= 20 else 3)
+    assert "#6D6BF5" in normal and "#3F37C9" in normal
+    assert "#A3A8B4" in paused and "#5F6573" in paused
+
+    def bounds(path: str) -> tuple[float, float, float, float]:
+        coords = re.findall(r"[ML]([\d.]+) ([\d.]+)", path)
+        xs = [float(x) for x, _ in coords]
+        ys = [float(y) for _, y in coords]
+        return min(xs), min(ys), max(xs), max(ys)
+
+    for path, (x, y, side) in zip(paths[1::2], expected, strict=True):
+        assert bounds(path) == (x, y, x + side, y + side)
+        assert path.count(" L") == 99  # 四个超椭圆角，每角 24 段
+    gap = 1 if size <= 24 else 0.8
+    for outline, (x, y, side) in zip(paths[2::2], expected[1:], strict=True):
+        assert bounds(outline) == pytest.approx((x - gap, y - gap, x + side + gap, y + side + gap))
+
+
+def test_tray_icon_returns_exact_raster_for_each_windows_scale(qapp: QApplication) -> None:
+    for paused in (False, True):
+        icon = app_icon.app_icon(paused=paused)
+        for size in (16, 20, 24):
+            assert (
+                icon.pixmap(size).toImage()
+                == app_icon.render_app_icon(size, paused=paused).toImage()
+            )
+    assert (
+        app_icon.render_app_icon(16).toImage()
+        != app_icon.render_app_icon(16, paused=True).toImage()
+    )
+
+
+def _export_script() -> ModuleType:
+    """按路径加载 ``scripts/export_icons.py``（脚本不是包，不能直接 import）。"""
+    path = Path(__file__).resolve().parent.parent / "scripts" / "export_icons.py"
+    spec = importlib.util.spec_from_file_location("export_icons", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_export_writes_svg_png_and_multi_size_ico(tmp_path: Path, qapp: QApplication) -> None:
+    script = _export_script()
+    written = script.export_icon(tmp_path)
+    for stem, size in (("app-icon", 48), ("tray-16", 16), ("tray-20", 20), ("tray-24", 24)):
+        assert (tmp_path / f"{stem}.svg").read_text(encoding="utf-8") == app_icon.svg_markup(size)
+        assert (tmp_path / f"{stem}-paused.svg").read_text(encoding="utf-8") == app_icon.svg_markup(
+            size, paused=True
+        )
+    assert {path.name for path in written} >= {
+        "app-icon.ico",
+        *(f"app-icon-{size}.png" for size in script.ICO_SIZES),
+    }
+    # 打包出来的 .ico 必须能被读回去，且每个尺寸都在
+    reader = QImageReader(str(tmp_path / "app-icon.ico"))
+    assert bytes(reader.format()).decode() == "ico"
+    assert reader.imageCount() == len(script.ICO_SIZES)
+    sizes = []
+    for index in range(reader.imageCount()):
+        reader.jumpToImage(index)
+        sizes.append(reader.size().width())
+    assert sizes == list(script.ICO_SIZES)
 
 
 @pytest.mark.usefixtures("enable_animations")
@@ -679,3 +758,299 @@ def test_page_and_cards_do_not_show_unparented_labels_during_construction(
         page.close()
     finally:
         qapp.removeEventFilter(events)
+
+
+# --------------------------------------------------------------------------- v0.3 新增令牌
+
+
+def test_shape_ladder_is_monotonic() -> None:
+    keys = ("xs", "sm", "md", "lg", "xl")
+    values = [tokens.SHAPE[k] for k in keys]
+    assert values == sorted(values)
+    assert tokens.SHAPE["xs"] == 4 and tokens.SHAPE["full"] == tokens.RADIUS_PILL
+    assert tokens.SHAPE_HOVER_BUMP == 4
+
+
+@pytest.mark.parametrize(
+    "table",
+    [tokens.SPRING_SPATIAL, tokens.SPRING_EFFECTS, tokens.SPRING_BOUNCY],
+    ids=["spatial", "effects", "bouncy"],
+)
+def test_m3_springs_are_stiffness_damping_mass_triples(
+    table: dict[str, tuple[float, float, float]],
+) -> None:
+    """M3 的表给“刚度 / 阻尼比”，落地必须换算成 ``motion.Spring`` 用的三元组。"""
+    for key, (stiffness, damping, mass) in table.items():
+        assert mass == 1.0, key
+        assert stiffness > 0 and damping > 0, key
+        zeta = damping / (2 * (stiffness * mass) ** 0.5)
+        assert 0.5 < zeta <= 1.0, (key, zeta)  # 效果弹簧不过冲（ζ=1），弹性弹簧 0.6–0.75
+
+
+def test_m3_spring_tables_have_expected_entries() -> None:
+    assert set(tokens.SPRING_SPATIAL) == {"fast", "default", "slow"}
+    assert set(tokens.SPRING_EFFECTS) == {"fast", "default", "slow"}
+    assert set(tokens.SPRING_BOUNCY) == {"soft", "strong"}
+    # 空间弹簧越慢越软；效果弹簧全部临界阻尼
+    assert tokens.SPRING_SPATIAL["fast"][0] > tokens.SPRING_SPATIAL["slow"][0]
+    for stiffness, damping, _mass in tokens.SPRING_EFFECTS.values():
+        assert damping == pytest.approx(2 * stiffness**0.5)
+
+
+@pytest.mark.parametrize("dark", [False, True], ids=["light", "dark"])
+@pytest.mark.parametrize("accent", ACCENTS)
+def test_container_pair_contrast(accent: str, dark: bool) -> None:
+    """容器色对：压在容器上的文字必须 ≥ 4.5；容器底不能和窗口底是同一个颜色。"""
+    window = flatten(
+        PALETTES["dark" if dark else "light"].window, PALETTES["dark" if dark else "light"].window
+    )
+    pair = tokens.derive_containers(accent, dark)
+    assert _parse(pair.container)[3] == 255 and _parse(pair.on_container)[3] == 255
+    assert contrast_ratio(pair.on_container, pair.container) >= 4.5, (accent, dark, pair)
+    assert pair.container != window
+
+
+def test_container_pair_rejects_garbage() -> None:
+    with pytest.raises(ValueError):
+        tokens.derive_containers("#12345", False)
+
+
+# --------------------------------------------------------------------------- 组件无障碍（任务 50b）
+
+
+def _interface(widget: QWidget) -> object:
+    from PySide6.QtGui import QAccessible
+
+    interface = QAccessible.queryAccessibleInterface(widget)
+    assert interface is not None, f"{widget.objectName()} 在无障碍树里不存在"
+    return interface
+
+
+def test_button_and_icon_button_names(qapp: QApplication) -> None:
+    from PySide6.QtGui import QAccessible
+
+    from wm.ui.widgets import Button, IconButton
+
+    # 有文字的按钮：Qt 把按钮文字当成无障碍名称（属性本身是空的，别去读属性）
+    assert _interface(Button("保存")).text(QAccessible.Text.Name) == "保存"
+    # 纯图标：必须自己给名字，否则读屏器只读出“按钮”
+    assert _interface(Button(icon="refresh")).text(QAccessible.Text.Name) == ""
+    assert _interface(Button(icon="refresh", label="刷新")).text(QAccessible.Text.Name) == "刷新"
+    assert Button().objectName() == "Button"
+    assert IconButton("close", "关闭").accessibleName() == "关闭"
+    assert IconButton("close", "关闭").objectName() == "IconButton"
+
+
+def test_setting_card_lends_its_title_to_unnamed_controls(qapp: QApplication) -> None:
+    from PySide6.QtGui import QAccessible
+
+    from wm.ui.widgets import Button, KeyCaps, SettingCard, ToggleSwitch
+
+    card = SettingCard("开机自动启动", "登录后常驻")
+    toggle = ToggleSwitch(False)
+    named = Button("更改")
+    caps = KeyCaps("Ctrl+Alt+F")
+    for widget in (toggle, named, caps):
+        card.add_control(widget)
+    assert toggle.accessibleName() == "开机自动启动"  # 开关自己没名字 → 借卡片标题
+    assert named.accessibleName() == ""  # 按钮有文字 → 不借标题（Qt 会用按钮文字当名字）
+    assert _interface(named).text(QAccessible.Text.Name) == "更改"
+    assert caps.accessibleName() == "Ctrl+Alt+F"  # 键帽的名字是组合键本身
+    card.set_title("随系统启动")
+    assert toggle.accessibleName() == "随系统启动"
+
+
+def test_toggle_switch_exposes_checkbox_role_and_state(qapp: QApplication) -> None:
+    from PySide6.QtGui import QAccessible
+
+    from wm.ui.widgets import ToggleSwitch
+
+    toggle = ToggleSwitch(False)
+    toggle.setAccessibleName("开机自动启动")
+    interface = _interface(toggle)
+    assert interface.role() == QAccessible.Role.CheckBox
+    assert interface.text(QAccessible.Text.Name) == "开机自动启动"
+    assert not interface.state().checked
+    toggle.toggle()
+    assert _interface(toggle).state().checked
+
+
+def test_segmented_control_exposes_radio_group(qapp: QApplication) -> None:
+    from PySide6.QtGui import QAccessible
+
+    from wm.ui.widgets import SegmentedControl
+
+    seg = SegmentedControl([("aspect", "自适应"), ("ratio", "固定比例"), ("full", "满高")])
+    seg.setAccessibleName("窗口高度风格")
+    seg.resize(360, 32)
+    group = _interface(seg)
+    assert group.role() == QAccessible.Role.Grouping
+    assert group.text(QAccessible.Text.Name) == "窗口高度风格"
+    assert group.childCount() == 3
+
+    options = [
+        _interface(child)
+        for child in seg.findChildren(QWidget)
+        if child.objectName() == "SegmentOption"
+    ]
+    assert [o.text(QAccessible.Text.Name) for o in options] == ["自适应", "固定比例", "满高"]
+    assert all(o.role() == QAccessible.Role.RadioButton for o in options)
+    assert [bool(o.state().checked) for o in options] == [True, False, False]
+
+    # UIA 的 Invoke 不需要焦点：点第二项应当真的切换过去
+    second = next(
+        c
+        for c in seg.findChildren(QWidget)
+        if c.objectName() == "SegmentOption" and c.text() == "固定比例"
+    )
+    second.click()
+    assert seg.current_key() == "ratio"
+    assert [bool(o.state().checked) for o in options] == [False, True, False]
+
+    seg.set_current("full", animate=False)
+    assert [bool(o.state().checked) for o in options] == [False, False, True]
+
+
+def test_segmented_control_follows_accessible_toggle_action(qapp: QApplication) -> None:
+    """无障碍 Toggle 动作只发 toggled 不发 clicked，父控件也必须跟着切换。"""
+    from wm.ui.widgets import SegmentedControl
+
+    seg = SegmentedControl([("aspect", "自适应"), ("ratio", "固定比例"), ("full", "满高")])
+    seg.resize(360, 32)
+    options = [c for c in seg.findChildren(QWidget) if c.objectName() == "SegmentOption"]
+    second = next(c for c in options if c.text() == "固定比例")
+
+    # Qt 的无障碍 Toggle 动作就是 QAbstractButton.toggle()
+    second.toggle()
+    assert seg.current_key() == "ratio"
+    assert second.isChecked()
+
+    # 当前项被取消勾选时要把选中态补回来，否则父控件与无障碍树会不一致
+    second.setChecked(False)
+    assert seg.current_key() == "ratio"
+    assert second.isChecked()
+    assert [bool(_interface(o).state().checked) for o in options] == [False, True, False]
+
+
+def test_state_change_events_carry_changed_state(qapp: QApplication) -> None:
+    """状态通知必须是带状态掩码的 QAccessibleStateChangeEvent，不能只发基类事件。"""
+    from PySide6.QtGui import QAccessible, QAccessibleStateChangeEvent
+
+    from wm.ui.widgets import ToggleSwitch
+
+    events: list[object] = []
+    original = QAccessible.updateAccessibility
+    QAccessible.updateAccessibility = lambda event: events.append(event)  # type: ignore[assignment]
+    try:
+        switch = ToggleSwitch()
+        switch.setChecked(True)
+    finally:
+        QAccessible.updateAccessibility = original  # type: ignore[assignment]
+
+    assert events, "切换开关后应当发出状态事件"
+    assert all(isinstance(e, QAccessibleStateChangeEvent) for e in events)
+    assert all(e.changedStates().checked for e in events)
+
+
+def test_keycaps_and_badge_expose_text(qapp: QApplication) -> None:
+    from PySide6.QtGui import QAccessible
+
+    from wm.ui.widgets import Badge, KeyCaps
+
+    caps = KeyCaps("Ctrl+Alt+F")
+    assert _interface(caps).text(QAccessible.Text.Name) == "Ctrl+Alt+F"
+    caps.set_combo("Win+Shift+S")
+    assert _interface(caps).text(QAccessible.Text.Name) == "Win+Shift+S"
+    badge = Badge("运行中", "success")
+    assert _interface(badge).role() == QAccessible.Role.StaticText
+    assert _interface(badge).text(QAccessible.Text.Name) == "运行中"
+
+
+def test_nav_button_exposes_checkbox_role_and_state(qapp: QApplication) -> None:
+    from PySide6.QtGui import QAccessible
+
+    from wm.ui.widgets import NavRail
+
+    rail = NavRail()
+    rail.add_item("one", "overview", "概览")
+    rail.add_item("two", "settings", "设置")
+    first, second = rail.button("one"), rail.button("two")
+    assert _interface(first).role() == QAccessible.Role.CheckBox
+    assert _interface(first).text(QAccessible.Text.Name) == "概览"
+    assert _interface(first).state().checked and not _interface(second).state().checked
+    rail.set_current("two")
+    assert not _interface(first).state().checked and _interface(second).state().checked
+
+
+def test_segment_options_do_not_cover_parent_painting(qapp: QApplication) -> None:
+    """分段里的隐形单选按钮不能盖住父控件画好的分段：把它们隐藏后，整排渲染结果不变。"""
+    from wm.ui.widgets import SegmentedControl
+
+    seg = SegmentedControl([("aspect", "自适应"), ("ratio", "固定比例")])
+    seg.resize(240, 32)
+    with_options = seg.grab().toImage()
+    options = [c for c in seg.findChildren(QWidget) if c.objectName() == "SegmentOption"]
+    assert len(options) == 2
+    for option in options:
+        option.hide()
+    assert seg.grab().toImage() == with_options
+
+
+def test_setting_card_lends_title_to_value_controls(qapp: QApplication) -> None:
+    """数值框的 ``text()`` 是“值”不是名字，所以它也要借卡片标题。"""
+    from PySide6.QtWidgets import QSpinBox
+
+    from wm.ui.widgets import SettingCard
+
+    card = SettingCard("结果卡片停留时间")
+    spin = QSpinBox()
+    spin.setValue(3)
+    card.add_control(spin)
+    assert spin.accessibleName() == "结果卡片停留时间"
+
+
+def test_setting_card_keeps_names_set_after_add_control(qapp: QApplication) -> None:
+    """先加进卡片、后自己起名的控件（键帽），改标题不能把它的名字冲掉。"""
+    from wm.ui.widgets import KeyCaps, SettingCard
+
+    card = SettingCard("探测快捷键")
+    caps = KeyCaps("")
+    card.add_control(caps)
+    assert caps.accessibleName() == "探测快捷键"
+    caps.set_combo("Ctrl+Alt+F")
+    card.set_title("适配快捷键")
+    assert caps.accessibleName() == "Ctrl+Alt+F"
+
+
+def test_icon_url_makes_fill_transparent_too(qapp: QApplication) -> None:
+    """半透明色走样式表时，实心图标（record）的填充也要跟着变透明。"""
+    markup = Path(icons.icon_url("record", "#80112233")).read_text(encoding="utf-8")
+    assert 'stroke-opacity="0.502"' in markup and 'fill-opacity="0.502"' in markup
+
+
+def test_app_icon_has_exact_bitmaps_for_scaled_tray_sizes(qapp: QApplication) -> None:
+    """托盘在 125% / 150% / 200% 下要的是“逻辑尺寸 × 缩放”的位图，必须能命中精确尺寸。"""
+    from PySide6.QtCore import QSize
+
+    icon = app_icon.app_icon()
+    for logical in (16, 20, 24):
+        for scale in (1.25, 1.5, 2.0):
+            pixmap = icon.pixmap(QSize(logical, logical), scale)
+            assert pixmap.width() == round(logical * scale), (logical, scale)
+            assert pixmap.devicePixelRatio() == pytest.approx(scale), (logical, scale)
+    # 1.0 的请求不能被缩放档顶掉（tests/test_tray.py 依赖这一点）
+    for size in (16, 20, 24, 32, 48, 64):
+        assert icon.pixmap(QSize(size, size)).toImage() == app_icon.render_app_icon(size).toImage()
+
+
+def test_toolbar_controls_have_accessible_names(qapp: QApplication) -> None:
+    """工具栏里没有卡片标题可借的控件（搜索框、类型下拉）要有自己的名称。"""
+    from wm.ui import texts
+    from wm.ui.settings_window import gallery_screens
+
+    screens = gallery_screens()
+    profiles = screens["settings-profiles"]()
+    assert profiles._profiles_page.search.accessibleName() == texts.A11Y_PROFILE_SEARCH
+    rules = screens["settings-rules"]()
+    assert rules._rules.rule_search.accessibleName() == texts.A11Y_RULE_SEARCH
+    assert rules._rules.kind_combo.accessibleName() == texts.A11Y_RULE_KIND

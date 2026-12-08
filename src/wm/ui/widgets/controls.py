@@ -9,20 +9,46 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QFocusEvent, QFontMetrics, QKeyEvent, QPainter, QPaintEvent, QPen
-from PySide6.QtWidgets import QAbstractButton, QSizePolicy, QVBoxLayout, QWidget
+import weakref
+
+from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import (
+    QAccessible,
+    QAccessibleInterface,
+    QColor,
+    QFocusEvent,
+    QFontMetrics,
+    QKeyEvent,
+    QPainter,
+    QPaintEvent,
+    QPen,
+    QResizeEvent,
+)
+from PySide6.QtWidgets import (
+    QAbstractButton,
+    QAccessibleWidget,
+    QSizePolicy,
+    QVBoxLayout,
+    QWidget,
+)
 
 from wm.ui import icons, motion
 from wm.ui.theme import Theme, flatten
 from wm.ui.theme_manager import theme_manager
 from wm.ui.tokens import RADIUS, SIZE, SPACE
+from wm.ui.widgets.a11y import CHECKED_STATE, SegmentOption, notify_state_changed
 from wm.ui.widgets.base import ThemeAware
 
 
 def _qcolor(value: str) -> QColor:
     """``#AARRGGBB`` → ``QColor``（Qt 的 ``QColor(str)`` 本来就按 ARGB 解析）。"""
     return QColor(value)
+
+
+# 工厂返回的无障碍 interface 按控件缓存（弱引用，控件销毁时一起释放）
+_GROUP_INTERFACES: weakref.WeakKeyDictionary[QWidget, QAccessibleInterface] = (
+    weakref.WeakKeyDictionary()
+)
 
 
 class ToggleSwitch(QAbstractButton, ThemeAware):
@@ -37,6 +63,7 @@ class ToggleSwitch(QAbstractButton, ThemeAware):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
+        self.setObjectName("ToggleSwitch")
         self.setCheckable(True)
         self.setChecked(checked)
         self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
@@ -77,6 +104,7 @@ class ToggleSwitch(QAbstractButton, ThemeAware):
         self._anim.setDuration(motion.duration("fast"))
         self._anim.start()
         self.update()
+        notify_state_changed(self, CHECKED_STATE)
 
     def _on_anim(self, value: object) -> None:
         if isinstance(value, float):
@@ -155,6 +183,7 @@ class SegmentedControl(QWidget, ThemeAware):
     """分段选择器：几个互斥选项排成一排，选中项有“浮起”的底块（滑动动画）。
 
     适合 2–4 个短选项（如“窗口高度风格”）；选项更多时用 ``QComboBox``。
+    无障碍：整组暴露成“分组”，每一项是单选按钮（见 ``a11y.SegmentOption``）。
     """
 
     currentChanged = Signal(str)  # noqa: N815 - Qt 信号命名习惯
@@ -167,13 +196,38 @@ class SegmentedControl(QWidget, ThemeAware):
         self._index = 0
         self._slide = 0.0  # 底块当前位置（以“第几段”为单位，动画中为小数）
         self._hover = -1
+        self._syncing = False  # _sync_options 改勾选态期间为 True，用来挡住 toggled 回环
         self._theme = theme_manager().theme
+        self.setObjectName("SegmentedControl")
         self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.setMouseTracking(True)
         self._anim = motion.make_animation(self, 0, 0, speed="fast")
         self._anim.valueChanged.connect(self._on_anim)
         self.setFixedHeight(SIZE["control_h"])
+        self._options = [self._make_option(key, label) for key, label in self._items]
+        self._options[0].setChecked(True)
         self._watch_theme()
+
+    def _make_option(self, key: str, label: str) -> SegmentOption:
+        option = SegmentOption(key, label, self)
+        # UIA 的 Invoke 不需要焦点：读屏器 / Computer Use 点这一项就走这里
+        option.clicked.connect(lambda _checked=False, k=key: self._select_key(k))
+        # 无障碍客户端还能走 Toggle 动作，它只发 toggled 不发 clicked，必须单独接
+        option.toggled.connect(lambda checked, k=key: self._on_option_toggled(k, checked))
+        return option
+
+    def _on_option_toggled(self, key: str, checked: bool) -> None:
+        """无障碍 Toggle 动作改了某项勾选态时，把父控件的选中项同步过去。
+
+        ``_sync_options`` 自己改勾选态时会先立起 ``_syncing``，这里直接返回，避免回环。
+        """
+        if self._syncing:
+            return
+        if checked:
+            self._select_key(key)
+        elif key == self.current_key():
+            # 当前项被取消勾选：互斥组不该出现这种情况，补回来以免父控件与无障碍树不一致
+            self._sync_options()
 
     # -- 公共 API ---------------------------------------------------------
 
@@ -186,6 +240,16 @@ class SegmentedControl(QWidget, ThemeAware):
                 self._move_to(i, animate=animate)
                 return
 
+    def _select_key(self, key: str) -> None:
+        """某一“项”被 Invoke（读屏器 / 自动化）时调用；点已选中的项要把选中态补回来。"""
+        for i, (k, _label) in enumerate(self._items):
+            if k != key:
+                continue
+            if i != self._index:
+                self._move_to(i, animate=True)
+            else:
+                self._sync_options()
+
     def _move_to(self, index: int, *, animate: bool) -> None:
         self._index = index
         self._anim.stop()
@@ -197,7 +261,33 @@ class SegmentedControl(QWidget, ThemeAware):
         else:
             self._slide = float(index)
         self.update()
+        self._sync_options()
         self.currentChanged.emit(self._items[index][0])
+
+    def _sync_options(self) -> None:
+        """把每一项的选中态对齐到当前索引，并通知无障碍树。
+
+        先勾选当前项（互斥组会自动取消其它项），再把其余项补成未选；
+        反过来先取消的话，互斥组会拒绝取消“当前唯一被选中的那项”。
+        """
+        self._syncing = True
+        try:
+            current = self._options[self._index]
+            if not current.isChecked():
+                current.setChecked(True)
+                notify_state_changed(current, CHECKED_STATE)
+            for i, option in enumerate(self._options):
+                if i != self._index and option.isChecked():
+                    option.setChecked(False)
+                    notify_state_changed(option, CHECKED_STATE)
+        finally:
+            self._syncing = False
+
+    def resizeEvent(self, event: QResizeEvent) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        seg = (self.width() - 4) / len(self._items)
+        for i, option in enumerate(self._options):
+            option.setGeometry(int(2 + i * seg), 2, int(seg), self.height() - 4)
 
     # -- 布局 -------------------------------------------------------------
 
@@ -296,6 +386,7 @@ class NavButton(QAbstractButton, ThemeAware):
 
     def __init__(self, icon_name: str, text: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self.setObjectName("NavButton")
         self.setCheckable(True)
         self.setText(text)
         self._icon_name = icon_name
@@ -355,6 +446,7 @@ class NavButton(QAbstractButton, ThemeAware):
         self._anim.setDuration(motion.duration("fast"))
         self._anim.start()
         self.update()
+        notify_state_changed(self, CHECKED_STATE)
 
     def _on_anim(self, value: object) -> None:
         if isinstance(value, float):
@@ -484,5 +576,22 @@ class NavRail(QWidget):
         if changed:
             self.currentChanged.emit(key)
 
+
+def _accessible_factory(_key: str, obj: QObject) -> QAccessibleInterface | None:
+    """自绘控件的无障碍角色：分段选择器整组报“分组”，里面的单选按钮由 Qt 默认暴露。
+
+    工厂返回的 interface 是 Python 对象，Qt 只拿指针不持引用；不自己留着就会被回收，
+    Qt 之后再用就是悬空指针（实测会段错误），所以按控件缓存一份。
+    """
+    if not isinstance(obj, SegmentedControl):
+        return None
+    interface = _GROUP_INTERFACES.get(obj)
+    if interface is None:
+        interface = QAccessibleWidget(obj, QAccessible.Role.Grouping)
+        _GROUP_INTERFACES[obj] = interface
+    return interface
+
+
+QAccessible.installFactory(_accessible_factory)  # 模块导入时注册一次；其他控件返回 None 不受影响
 
 __all__ = ["NavButton", "NavRail", "SegmentedControl", "ToggleSwitch"]
