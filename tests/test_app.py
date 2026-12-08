@@ -6,6 +6,7 @@ import logging
 import sys
 import uuid
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -268,6 +269,45 @@ def _build_controller(
         probe_flow=_FakeProbeFlow(),  # type: ignore[arg-type]
     )
     return controller, store, undo_stack, tray, hotkeys, messages, quit_called
+
+
+def test_apply_hotkey_failure_rolls_back_all_bindings(
+    qapp: QApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    controller, store, _, _, hotkeys, _, _ = _build_controller(qapp)
+    monkeypatch.setattr(controller._probe, "set_toast_timeout_ms", lambda _ms: None, raising=False)
+    monkeypatch.setattr(controller, "sync_observer", lambda: None)
+    active: dict[int, tuple[int, int]] = {}
+    blocked: set[int] = set()
+
+    def register(_h: int, hid: int, mods: int, vk: int) -> bool:
+        if vk in blocked or (mods, vk) in active.values():
+            return False
+        active[hid] = (mods, vk)
+        return True
+
+    hotkeys._register_fn = register
+    hotkeys._unregister_fn = lambda _h, hid: active.pop(hid, None) is not None
+    assert controller.register_default_hotkeys() == []
+    old = controller.settings
+    changed = replace(old, hotkeys={**old.hotkeys, "fit": "Ctrl+Alt+G", "save": "Ctrl+Alt+H"})
+    blocked.add(ord("G"))
+    assert controller.apply_settings(changed) == ["fit"]
+    assert controller.settings is old
+    assert hotkeys._by_name["fit"].combo == old.hotkeys["fit"]
+    assert hotkeys._by_name["save"].combo == old.hotkeys["save"]
+    blocked.clear()
+    swapped = replace(
+        old, hotkeys={**old.hotkeys, "fit": old.hotkeys["save"], "save": old.hotkeys["fit"]}
+    )
+    assert controller.apply_settings(swapped) == []
+    assert hotkeys._by_name["fit"].combo == old.hotkeys["save"]
+    assert hotkeys._by_name["save"].combo == old.hotkeys["fit"]
+    duplicate = replace(swapped, hotkeys={**swapped.hotkeys, "fit": "alt+ctrl+f"})
+    assert set(controller.apply_settings(duplicate)) == {"fit", "save"}
+    assert controller.settings is swapped
+    hotkeys.unregister_all()
+    store.close()
 
 
 def test_fit_hit_pushes_undo_before_set_window_rect_and_logs_ms(

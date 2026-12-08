@@ -705,3 +705,42 @@ def test_reset_hotkeys_handles_swapped_defaults(qapp: QApplication) -> None:
     assert mgr._handle_hotkey_id(mgr._by_name["save"].hotkey_id) is True
     assert fired == ["fit", "save"]
     mgr.unregister_all()
+
+
+def test_resume_exception_does_not_prevent_other_restores(qapp: QApplication) -> None:
+    def register(_h: int, _id: int, _mods: int, vk: int) -> bool:
+        if failing and vk == ord("F"):
+            raise OSError("registration failed")
+        return True
+
+    failing = False
+    mgr = HotkeyManager(qapp, register_fn=register, unregister_fn=lambda _h, _id: True)
+    assert mgr.register("fit", "Ctrl+Alt+F", lambda: None)
+    assert mgr.register("save", "Ctrl+Alt+S", lambda: None)
+    mgr.suspend_for_recording()
+    failing = True
+    assert mgr.resume_after_recording() == ["fit"]
+    assert "save" in mgr._by_name
+    mgr.unregister_all()
+
+
+def test_reset_failure_restores_all_previous_bindings(qapp: QApplication) -> None:
+    active: dict[int, tuple[int, int]] = {}
+
+    def register(_h: int, hid: int, mods: int, vk: int) -> bool:
+        if vk == ord("F") or (mods, vk) in active.values():
+            return False
+        active[hid] = (mods, vk)
+        return True
+
+    mgr = HotkeyManager(
+        qapp, register_fn=register, unregister_fn=lambda _h, i: active.pop(i, None) is not None
+    )
+    assert mgr.register("fit", "Ctrl+Alt+G", lambda: None)
+    assert mgr.register("save", "Ctrl+Alt+H", lambda: None)
+    assert mgr.reset_hotkeys() == ["fit"]
+    assert {n: e.combo for n, e in mgr._by_name.items()} == {
+        "fit": "Ctrl+Alt+G",
+        "save": "Ctrl+Alt+H",
+    }
+    mgr.unregister_all()

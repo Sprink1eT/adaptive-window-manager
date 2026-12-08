@@ -31,7 +31,7 @@ from wm import winapi
 from wm.arrange.apply import get_shared_stack_cycler, set_move_listener
 from wm.arrange.runner import ArrangeRunner
 from wm.arrange.stack_cycle import StackCycler, StackCycleTarget
-from wm.hotkey import HotkeyManager, HotkeyProbe
+from wm.hotkey import HotkeyManager, HotkeyProbe, parse_persistent_hotkey
 from wm.instance import MESSAGE_QUIT, InstanceServer, notify_running_instance
 from wm.settings import (
     HOTKEY_LABELS,
@@ -839,10 +839,35 @@ class AppController:
 
     def apply_settings(self, settings: Settings) -> list[str]:
         """设置面板点“应用”后生效：重绑快捷键、更新探测参数与能力 B 开关。返回注册失败的动作名。"""
+        parsed = {name: parse_persistent_hotkey(combo) for name, combo in settings.hotkeys.items()}
+        invalid = [
+            name
+            for name, key in parsed.items()
+            if key is None or list(parsed.values()).count(key) > 1
+        ]
+        if invalid:
+            return invalid
+        previous = self.settings
+        old_state = dict(self._hotkey_state)
+        active = dict(self._hotkeys._by_name)
+        suspended = dict(self._hotkeys._suspended)
         retention_changed = (
             self.settings.learning_retention_days != settings.learning_retention_days
         )
         self.settings = settings
+        try:
+            failed = self._register_hotkeys(notify=False)
+        except Exception:
+            logger.exception("应用快捷键时发生异常")
+            failed = list(settings.hotkeys)
+        if failed:
+            rollback_failed = self._hotkeys._restore_snapshot(active, suspended)
+            self._hotkey_state = old_state
+            for name in rollback_failed:
+                if name in self._hotkey_state:
+                    self._hotkey_state[name] = (self._hotkey_state[name][0], False)
+            self.settings = previous
+            return list(dict.fromkeys(failed + rollback_failed))
         self._probe.set_toast_timeout_ms(settings.toast_timeout_s * 1000)
         self._probe.show_progress_overlay = settings.show_progress_overlay
         self._tray.set_arrange_enabled(settings.arrange_enabled)
@@ -852,7 +877,6 @@ class AppController:
             settings.height_style,
             "开启" if settings.arrange_enabled else "关闭",
         )
-        failed = self._register_hotkeys(notify=False)
         # 恢复默认等调用方可能因热键失败回滚设置；不要提前按临时保留期删除数据。
         if retention_changed and not failed and not self._shutdown_done:
             self._schedule_privacy_cleanup()

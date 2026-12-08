@@ -131,12 +131,19 @@ class AppPanelBackend:
 
     def apply_settings(self, settings: Settings) -> list[str]:
         settings = settings.validate()
-        self._settings = settings
+        failed = self._apply(settings)
+        if failed:
+            return failed
         try:
             save_settings(settings, self._settings_path)
-        except OSError:
+        except OSError as exc:
             logger.exception("保存设置文件失败")
-        return self._apply(settings)
+            rollback_failed = self._apply(self._settings)
+            if rollback_failed:
+                raise RuntimeError(f"保存设置失败，热键回滚失败: {rollback_failed}") from exc
+            raise
+        self._settings = settings
+        return []
 
     def set_autostart(self, enabled: bool) -> bool:
         return autostart.set_enabled(enabled)

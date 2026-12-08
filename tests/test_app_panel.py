@@ -102,8 +102,41 @@ def test_reprobe_finds_matching_open_window(env: _Env) -> None:
 def test_apply_settings_saves_and_returns_failures(env: _Env) -> None:
     st = Settings(height_style="full")
     assert env.backend.apply_settings(st) == ["undo"]
-    assert load_settings(env.settings_path).height_style == "full"
+    assert not env.settings_path.exists()
     assert env.applied[0].height_style == "full"
+
+
+def test_failed_hotkey_reset_preserves_settings(env: _Env) -> None:
+    from dataclasses import replace
+
+    from wm.settings import save_settings
+
+    old = replace(
+        env.backend.get_settings(),
+        hotkeys={**env.backend.get_settings().hotkeys, "fit": "Ctrl+Alt+G"},
+    )
+    env.backend._settings = old
+    save_settings(old, env.settings_path)
+    assert env.backend.reset_hotkeys(["fit"]) == ["undo"]
+    assert env.backend.get_settings().hotkeys == old.hotkeys
+    assert load_settings(env.settings_path).hotkeys == old.hotkeys
+
+
+def test_save_failure_rolls_back_runtime_settings(
+    env: _Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old = env.backend.get_settings()
+    applied: list[Settings] = []
+    env.backend._apply = lambda value: (applied.append(value), [])[1]
+
+    def fail_save(*_args: Any) -> None:
+        raise OSError("disk failure")
+
+    monkeypatch.setattr(app_panel, "save_settings", fail_save)
+    with pytest.raises(OSError, match="disk failure"):
+        env.backend.apply_settings(Settings(height_style="full"))
+    assert applied[-1] is old
+    assert env.backend.get_settings() is old
 
 
 def test_history_and_open(env: _Env) -> None:
