@@ -722,3 +722,19 @@ def test_clear_all_survey_and_logs_transaction(tmp_path: Path, fail: bool) -> No
     else:
         assert all(not path.exists() for path in paths[:2])
         assert all(path.read_bytes() == b"" for path in paths[2:])
+
+
+def test_failed_atomic_restore_does_not_leave_temporary_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from wm.ui import danger
+
+    target = tmp_path / "settings.json"
+
+    def fail_replace(_source: Any, _target: Any) -> None:
+        raise OSError("replace failed")
+
+    monkeypatch.setattr(danger.os, "replace", fail_replace)
+    with pytest.raises(OSError):
+        danger._write_bytes_atomic(target, b"backup")
+    assert not (tmp_path / "settings.json.bak.tmp").exists()

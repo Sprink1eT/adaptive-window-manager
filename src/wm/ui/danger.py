@@ -250,8 +250,11 @@ def _write_bytes_atomic(target: Path, data: bytes) -> None:
     """使用临时文件原子写回备份字节，避免回滚写一半中断留下损坏文件。"""
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_suffix(target.suffix + ".bak.tmp")
-    tmp.write_bytes(data)
-    os.replace(tmp, target)
+    try:
+        tmp.write_bytes(data)
+        os.replace(tmp, target)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def _snapshot_file(path: Path) -> _FileBackup:
