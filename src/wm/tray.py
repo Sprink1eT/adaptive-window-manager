@@ -15,11 +15,20 @@ import sys
 from collections.abc import Callable
 from typing import Final
 
-from PySide6.QtCore import QObject, QRect, QSize, QTimer, Signal
-from PySide6.QtGui import QAction, QGuiApplication, QIcon, QIconEngine, QPainter, QPixmap
+from PySide6.QtCore import QObject, QRect, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import (
+    QAction,
+    QGuiApplication,
+    QIcon,
+    QIconEngine,
+    QKeySequence,
+    QPainter,
+    QPixmap,
+)
 from PySide6.QtWidgets import QMenu, QSystemTrayIcon
 
 from wm import winapi
+from wm.settings import DEFAULT_HOTKEYS, load_settings
 from wm.ui.app_icon import render_app_icon
 from wm.ui.tray_menu import set_action_icon, style_menu
 
@@ -31,6 +40,9 @@ PAUSED_TOOLTIP: Final[str] = "自适应窗口管理器（已暂停）"
 
 MENU_TEXT_FIT: Final[str] = "一键适配当前窗口"
 MENU_TEXT_ARRANGE: Final[str] = "排布当前桌面"
+MENU_TEXT_UNDO: Final[str] = "撤销上一步"
+MENU_TEXT_TARGET_PREFIX: Final[str] = "当前窗口：{name}"
+MENU_TEXT_TARGET_NONE: Final[str] = "未检测到目标窗口"
 MENU_TEXT_PAUSE: Final[str] = "暂停"
 MENU_TEXT_RESUME: Final[str] = "恢复"
 MENU_TEXT_LIBRARY: Final[str] = "已记住的尺寸…"
@@ -43,6 +55,35 @@ TRAY_LOGICAL_ICON_SIZE: Final[int] = 16
 ICON_REFRESH_DELAY_MS: Final[int] = 800
 
 TargetWindowFinder = Callable[[], int | None]
+TargetWindowNamer = Callable[[int], str]
+
+_TARGET_NAME_MAX: Final[int] = 20
+
+
+def _describe_target_window(hwnd: int) -> str:
+    """把句柄翻译成菜单里展示的简短名称（进程名优先，其次标题，查不到返回空串）。"""
+    if sys.platform != "win32":
+        return ""
+    for win in winapi.list_visible_windows():
+        if win.hwnd != hwnd:
+            continue
+        proc = win.process_name.strip()
+        if proc:
+            return proc[:-4] if proc.lower().endswith(".exe") and len(proc) > 4 else proc
+        title = win.title.strip()
+        if len(title) > _TARGET_NAME_MAX:
+            return f"{title[:_TARGET_NAME_MAX]}…"
+        return title
+    return ""
+
+
+def _load_hotkey_hints() -> dict[str, str]:
+    """读取当前生效的快捷键，供菜单右侧展示；读不到设置文件时退回默认值。"""
+    try:
+        return dict(load_settings().hotkeys)
+    except Exception:
+        logger.exception("读取快捷键设置失败，菜单提示改用默认值")
+        return dict(DEFAULT_HOTKEYS)
 
 
 def _capture_target_window_hwnd() -> int | None:
@@ -177,6 +218,7 @@ class TrayController(QObject):
     pause_toggled = Signal(bool)
     quit_requested = Signal()
     settings_requested = Signal()
+    undo_requested = Signal()
 
     def __init__(
         self,
@@ -185,6 +227,8 @@ class TrayController(QObject):
         tooltip: str = DEFAULT_TOOLTIP,
         paused_tooltip: str = PAUSED_TOOLTIP,
         target_window_finder: TargetWindowFinder | None = None,
+        target_window_namer: TargetWindowNamer | None = None,
+        hotkey_hints_loader: Callable[[], dict[str, str]] | None = None,
     ) -> None:
         """初始化托盘图标、动态图标资源与右键菜单。
 
@@ -194,6 +238,8 @@ class TrayController(QObject):
             paused_tooltip: 暂停状态下的托盘悬停提示文案。
             target_window_finder: 可选的目标窗口捕获函数（供单元测试注入 mock），
                 默认使用本模块的轻量 Win32 Z-order 捕获函数。
+            target_window_namer: 可选的句柄转名称函数（测试注入）。
+            hotkey_hints_loader: 可选的快捷键读取函数（测试注入），菜单每次弹出前调用。
         """
         super().__init__(parent)
         self._tooltip = tooltip
@@ -201,6 +247,10 @@ class TrayController(QObject):
         self._target_window_finder: TargetWindowFinder = (
             target_window_finder or _capture_target_window_hwnd
         )
+        self._target_window_namer: TargetWindowNamer = (
+            target_window_namer or _describe_target_window
+        )
+        self._hotkey_hints_loader = hotkey_hints_loader or _load_hotkey_hints
         self._paused: bool = False
         self._last_target_hwnd: int | None = None
         self._captured_before_menu: bool = False
@@ -210,6 +260,11 @@ class TrayController(QObject):
         self._paused_icon = create_tray_icon(paused=True)
 
         self._menu = QMenu()
+        self._menu.setObjectName("TrayMenu")
+        self._menu.setAccessibleName("托盘菜单")
+        self._target_action = QAction(MENU_TEXT_TARGET_NONE, self._menu)
+        self._target_action.setEnabled(False)  # 只读信息行，不可点击
+        self._undo_action = QAction(MENU_TEXT_UNDO, self._menu)
         self._fit_action = QAction(MENU_TEXT_FIT, self._menu)
         self._arrange_action = QAction(MENU_TEXT_ARRANGE, self._menu)
         self._pause_action = QAction(MENU_TEXT_PAUSE, self._menu)
@@ -219,6 +274,8 @@ class TrayController(QObject):
 
         # “配置库”和“设置”共用同一个面板（面板里有“已记住的尺寸”页）
         # 菜单项图标名对应 wm.ui.icons；暂停 / 恢复的图标在 set_paused 里随状态切换
+        set_action_icon(self._target_action, "info")
+        set_action_icon(self._undo_action, "undo")
         set_action_icon(self._fit_action, "resize")
         set_action_icon(self._arrange_action, "layers")
         set_action_icon(self._pause_action, "pause")
@@ -227,8 +284,12 @@ class TrayController(QObject):
         set_action_icon(self._quit_action, "power")
         style_menu(self._menu)
 
+        # 分组：目标信息 → 动作（适配 / 排布 / 撤销 / 暂停）→ 设置、退出
+        self._menu.addAction(self._target_action)
+        self._menu.addSeparator()
         self._menu.addAction(self._fit_action)
         self._menu.addAction(self._arrange_action)
+        self._menu.addAction(self._undo_action)
         self._menu.addAction(self._pause_action)
         self._menu.addSeparator()
         self._menu.addAction(self._library_action)
@@ -264,6 +325,7 @@ class TrayController(QObject):
         self._arrange_action.triggered.connect(self._on_arrange_triggered)
         self._pause_action.triggered.connect(self._on_pause_triggered)
         self._quit_action.triggered.connect(self._on_quit_triggered)
+        self._undo_action.triggered.connect(self.undo_requested)
         self._library_action.triggered.connect(self.settings_requested)
         self._settings_action.triggered.connect(self.settings_requested)
 
@@ -286,6 +348,16 @@ class TrayController(QObject):
     def menu(self) -> QMenu:
         """托盘右键 ``QMenu`` 实例。"""
         return self._menu
+
+    @property
+    def target_action(self) -> QAction:
+        """只读的“当前目标窗口”信息行（始终禁用）。"""
+        return self._target_action
+
+    @property
+    def undo_action(self) -> QAction:
+        """“撤销上一步”菜单项。"""
+        return self._undo_action
 
     @property
     def fit_action(self) -> QAction:
@@ -402,11 +474,39 @@ class TrayController(QObject):
 
     def _on_menu_about_to_show(self) -> None:
         """右键菜单弹出前确保已捕获目标窗口句柄。"""
-        if self._captured_before_menu:
-            self._captured_before_menu = False
-            if self._last_target_hwnd is not None:
-                return
-        self._capture_target_window()
+        if not (self._captured_before_menu and self._last_target_hwnd is not None):
+            self._capture_target_window()
+        self._captured_before_menu = False
+        self._refresh_target_row()
+        self.apply_hotkey_hints(self._hotkey_hints_loader())
+
+    def _refresh_target_row(self) -> None:
+        """按刚捕获的句柄刷新信息行；查不到名称时显示未检测到。"""
+        hwnd = self._last_target_hwnd
+        name = ""
+        if hwnd is not None:
+            try:
+                name = self._target_window_namer(hwnd)
+            except Exception:
+                logger.exception("读取目标窗口名称失败")
+        self._target_action.setText(
+            MENU_TEXT_TARGET_PREFIX.format(name=name) if name else MENU_TEXT_TARGET_NONE
+        )
+
+    def apply_hotkey_hints(self, hotkeys: dict[str, str]) -> None:
+        """把快捷键显示在菜单项右侧（Qt 原生右对齐）。
+
+        用 ``WidgetShortcut`` 上下文：只作展示，不会与全局热键或其他窗口抢键；
+        解析不了的组合（如含 Win 键）则不显示，宁缺毋滥。
+        """
+        actions = {
+            "fit": self._fit_action,
+            "arrange": self._arrange_action,
+            "undo": self._undo_action,
+        }
+        for name, action in actions.items():
+            action.setShortcutContext(Qt.ShortcutContext.WidgetShortcut)
+            action.setShortcut(QKeySequence(hotkeys.get(name, "")))
 
     def _on_menu_about_to_hide(self) -> None:
         """菜单关闭时复位捕获标记，避免信号时序差异留下过期状态。"""
