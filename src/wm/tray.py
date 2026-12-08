@@ -15,12 +15,12 @@ import sys
 from collections.abc import Callable
 from typing import Final
 
-from PySide6.QtCore import QObject, Signal
-from PySide6.QtGui import QAction, QGuiApplication, QIcon
+from PySide6.QtCore import QObject, QRect, QSize, QTimer, Signal
+from PySide6.QtGui import QAction, QGuiApplication, QIcon, QIconEngine, QPainter, QPixmap
 from PySide6.QtWidgets import QMenu, QSystemTrayIcon
 
 from wm import winapi
-from wm.ui.app_icon import app_icon
+from wm.ui.app_icon import render_app_icon
 from wm.ui.tray_menu import set_action_icon, style_menu
 
 logger = logging.getLogger(__name__)
@@ -36,6 +36,11 @@ MENU_TEXT_RESUME: Final[str] = "恢复"
 MENU_TEXT_LIBRARY: Final[str] = "已记住的尺寸…"
 MENU_TEXT_SETTINGS: Final[str] = "设置与状态…"
 MENU_TEXT_QUIT: Final[str] = "退出"
+
+# Windows 通知区小图标的逻辑边长（100% 缩放下的 SM_CXSMICON），实际槽位是它乘当前缩放。
+TRAY_LOGICAL_ICON_SIZE: Final[int] = 16
+# 改缩放后延迟这么久再重设图标：切换瞬间 Qt 仍按旧的系统度量取位图，立即重设拿不到新尺寸。
+ICON_REFRESH_DELAY_MS: Final[int] = 800
 
 TargetWindowFinder = Callable[[], int | None]
 
@@ -66,19 +71,88 @@ def _capture_target_window_hwnd() -> int | None:
     return None
 
 
-def create_tray_icon(*, paused: bool = False) -> QIcon:
-    """返回托盘图标（多尺寸 ``QIcon``，适配 100%/125%/150%/200% DPI）。
+class _TrayIconEngine(QIconEngine):
+    """托盘专用图标引擎：始终按通知区槽位的物理边长渲染。
 
-    图标由 ``wm.ui.app_icon`` 统一绘制（托盘、窗口标题栏、任务栏共用同一个品牌图形），
+    Qt 的托盘路径向图标请求的是 ``scaledPixmap(SM_CXSMICON, scale=当前缩放)``，也就是把槽位的
+    物理边长再乘一次缩放（125% 要 25 px、150% 要 36 px），Shell 收到后又要缩回 20 px / 24 px 的
+    槽位，图标因此发虚；改缩放后 Qt 手上的 ``SM_CXSMICON`` 还会滞后。所以这里不按请求尺寸渲染，
+    一律按 ``16 × 当前缩放`` 出图，并让位图的逻辑尺寸仍等于 Qt 请求的边长（靠 devicePixelRatio
+    折算），这样 Qt 不会再缩放一次，交给 Shell 的位图正好与槽位 1:1 对应。
+    """
+
+    def __init__(self, paused: bool = False) -> None:
+        super().__init__()
+        self._paused = paused
+
+    def _slot_pixmap(self, requested: QSize) -> QPixmap:
+        """按当前主屏缩放渲染槽位大小的位图，并让逻辑尺寸对齐 Qt 的请求边长。"""
+        screen = QGuiApplication.primaryScreen()
+        scale = screen.devicePixelRatio() if screen is not None else 1.0
+        pixels = round(TRAY_LOGICAL_ICON_SIZE * scale)
+        pixmap = render_app_icon(pixels, paused=self._paused)
+        side = requested.width()
+        if side > 0:
+            pixmap.setDevicePixelRatio(pixels / side)
+        return pixmap
+
+    def pixmap(
+        self,
+        size: QSize,
+        mode: QIcon.Mode = QIcon.Mode.Normal,
+        state: QIcon.State = QIcon.State.Off,
+    ) -> QPixmap:
+        return self._slot_pixmap(size)
+
+    def scaledPixmap(
+        self,
+        size: QSize,
+        mode: QIcon.Mode,
+        state: QIcon.State,
+        scale: float,
+    ) -> QPixmap:
+        return self._slot_pixmap(size)
+
+    def actualSize(
+        self,
+        size: QSize,
+        mode: QIcon.Mode = QIcon.Mode.Normal,
+        state: QIcon.State = QIcon.State.Off,
+    ) -> QSize:
+        return size
+
+    def paint(
+        self,
+        painter: QPainter,
+        rect: QRect,
+        mode: QIcon.Mode = QIcon.Mode.Normal,
+        state: QIcon.State = QIcon.State.Off,
+    ) -> None:
+        painter.drawPixmap(rect, self._slot_pixmap(rect.size()))
+
+    def clone(self) -> QIconEngine:
+        return _TrayIconEngine(self._paused)
+
+    def key(self) -> str:
+        return "tray-slot-size"
+
+    def isNull(self) -> bool:
+        return False
+
+
+def create_tray_icon(*, paused: bool = False) -> QIcon:
+    """返回托盘图标（按通知区槽位的物理像素边长渲染，适配 100%/125%/150%/200% 缩放）。
+
+    图形由 ``wm.ui.app_icon`` 统一绘制（托盘、窗口标题栏、任务栏共用同一个品牌图形），
     不依赖任何外部图片文件；暂停状态保留原有形状，改用低饱和灰色调。
 
     Args:
         paused: ``False`` 为正常启用图标（品牌蓝），``True`` 为暂停灰色图标。
 
     Returns:
-        包含多档像素尺寸的 ``QIcon`` 对象。
+        始终按当前缩放给出槽位尺寸位图的 ``QIcon`` 对象。
     """
-    return app_icon(paused=paused)
+    return QIcon(_TrayIconEngine(paused=paused))
 
 
 class TrayController(QObject):
@@ -166,11 +240,21 @@ class TrayController(QObject):
         self._tray_icon.setToolTip(self._tooltip)
         self._tray_icon.setContextMenu(self._menu)
 
-        # 运行中改显示缩放后，Shell 不会主动重新取图标；不重设的话托盘图标会一直按旧 DPI
+        # 运行中改显示缩放后，Shell 不会主动重新取图标；不重设的话托盘图标会一直按旧缩放
         # 的位图放大或缩小（发虚），只能等下次暂停 / 恢复或重启应用才恢复清晰。
+        # Windows 上 Qt 把逻辑 DPI 恒定报成 96，缩放变化只体现在 devicePixelRatio 与物理 DPI 上，
+        # 所以 logicalDotsPerInchChanged 实际不会发射（实测 100%↔150% 都不触发），
+        # 必须监听 physicalDotsPerInchChanged 与几何变化信号才能在改缩放后重设图标。
+        self._icon_refresh_timer = QTimer(self)
+        self._icon_refresh_timer.setSingleShot(True)
+        self._icon_refresh_timer.setInterval(ICON_REFRESH_DELAY_MS)
+        self._icon_refresh_timer.timeout.connect(self._refresh_icon)
+
         screen = QGuiApplication.primaryScreen()
         if screen is not None:
-            screen.logicalDotsPerInchChanged.connect(self._refresh_icon)
+            screen.physicalDotsPerInchChanged.connect(self._schedule_icon_refresh)
+            screen.geometryChanged.connect(self._schedule_icon_refresh)
+            screen.logicalDotsPerInchChanged.connect(self._schedule_icon_refresh)
 
         # 绑定信号：在右键激活与菜单即将弹出前捕获目标窗口，确保零轮询
         self._tray_icon.activated.connect(self._on_tray_activated)
@@ -282,12 +366,16 @@ class TrayController(QObject):
             self._tray_icon.setIcon(self._active_icon)
             self._tray_icon.setToolTip(self._tooltip)
 
-    def _refresh_icon(self, *_args: object) -> None:
-        """显示缩放变化后重新设置当前图标，让 Shell 按新的 DPI 重新取位图。
+    def _schedule_icon_refresh(self, *_args: object) -> None:
+        """缩放变化信号到来时启动 / 重新计时延迟重设。
 
-        参数是 Qt 信号带来的 DPI 数值，这里用不到；图标本身已按缩放档注册好精确尺寸
-        （见 ``wm.ui.app_icon.app_icon``），重设一次即可。
+        一次缩放切换会连着发好几个屏幕信号，这里用单次定时器合并成一次重设；
+        延迟是为了等 Qt 与 Shell 的系统度量更新完（切换瞬间仍是旧值）。
         """
+        self._icon_refresh_timer.start()
+
+    def _refresh_icon(self) -> None:
+        """按当前状态重新设置托盘图标，让 Shell 按新的缩放重新取位图。"""
         self._tray_icon.setIcon(self._paused_icon if self._paused else self._active_icon)
 
     def _capture_target_window(self) -> int | None:
