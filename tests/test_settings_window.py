@@ -934,3 +934,22 @@ def test_recording_with_real_qt_key_events(window: SettingsWindow, backend: Fake
     assert card._candidate == "Ctrl+Alt+G"
     assert not card.accept_btn.isHidden()
     assert backend.calls[-1] == "resume"
+
+
+def test_recording_focus_loss_restores(window: SettingsWindow, backend: FakeBackend) -> None:
+    from PySide6.QtGui import QFocusEvent
+
+    card = window._general.hotkey_cards["fit"]
+    card.start_recording()
+    QApplication.sendEvent(card.edit, QFocusEvent(QEvent.Type.FocusOut))
+    assert backend.calls[-1] == "resume"
+    assert card.combo() == "Ctrl+Alt+F"
+
+
+def test_recording_window_close_restores(window: SettingsWindow, backend: FakeBackend) -> None:
+    window.show()
+    window.navigate("general", animate=False)
+    card = window._general.hotkey_cards["fit"]
+    card.start_recording()
+    window.close()
+    assert backend.calls[-1] == "resume"
