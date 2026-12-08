@@ -47,6 +47,7 @@ MENU_TEXT_PAUSE: Final[str] = "暂停"
 MENU_TEXT_RESUME: Final[str] = "恢复"
 MENU_TEXT_LIBRARY: Final[str] = "已记住的尺寸…"
 MENU_TEXT_SETTINGS: Final[str] = "设置与状态…"
+MENU_TEXT_ONBOARDING: Final[str] = "重新查看引导"
 MENU_TEXT_QUIT: Final[str] = "退出"
 
 # Windows 通知区小图标的逻辑边长（100% 缩放下的 SM_CXSMICON），实际槽位是它乘当前缩放。
@@ -210,6 +211,7 @@ class TrayController(QObject):
             目标窗口 ``hwnd``；若未能找到合法目标窗口则为 ``0``。
         pause_toggled (bool): 点击“暂停 / 恢复”后发射，参数为切换后的暂停状态
             （``True`` 表示已暂停，``False`` 表示已恢复）。
+        onboarding_requested (): 点击“重新查看引导”时发射。
         quit_requested (): 点击“退出”时发射。
     """
 
@@ -219,6 +221,7 @@ class TrayController(QObject):
     quit_requested = Signal()
     settings_requested = Signal()
     undo_requested = Signal()
+    onboarding_requested = Signal()
 
     def __init__(
         self,
@@ -270,6 +273,7 @@ class TrayController(QObject):
         self._pause_action = QAction(MENU_TEXT_PAUSE, self._menu)
         self._library_action = QAction(MENU_TEXT_LIBRARY, self._menu)
         self._settings_action = QAction(MENU_TEXT_SETTINGS, self._menu)
+        self._onboarding_action = QAction(MENU_TEXT_ONBOARDING, self._menu)
         self._quit_action = QAction(MENU_TEXT_QUIT, self._menu)
 
         # “配置库”和“设置”共用同一个面板（面板里有“已记住的尺寸”页）
@@ -281,10 +285,14 @@ class TrayController(QObject):
         set_action_icon(self._pause_action, "pause")
         set_action_icon(self._library_action, "library")
         set_action_icon(self._settings_action, "settings")
+        set_action_icon(self._onboarding_action, "sparkle")
         set_action_icon(self._quit_action, "power")
+        # QAction 没有 setAccessibleName：菜单项的无障碍名称就是它的文字，
+        # 这里补 objectName 供 UI Automation 测试稳定定位。
+        self._onboarding_action.setObjectName("OnboardingAction")
         style_menu(self._menu)
 
-        # 分组：目标信息 → 动作（适配 / 排布 / 撤销 / 暂停）→ 设置、退出
+        # 分组：目标信息 → 动作（适配 / 排布 / 撤销 / 暂停）→ 设置、引导、退出
         self._menu.addAction(self._target_action)
         self._menu.addSeparator()
         self._menu.addAction(self._fit_action)
@@ -294,6 +302,7 @@ class TrayController(QObject):
         self._menu.addSeparator()
         self._menu.addAction(self._library_action)
         self._menu.addAction(self._settings_action)
+        self._menu.addAction(self._onboarding_action)
         self._menu.addSeparator()
         self._menu.addAction(self._quit_action)
 
@@ -328,6 +337,7 @@ class TrayController(QObject):
         self._undo_action.triggered.connect(self.undo_requested)
         self._library_action.triggered.connect(self.settings_requested)
         self._settings_action.triggered.connect(self.settings_requested)
+        self._onboarding_action.triggered.connect(self.onboarding_requested)
 
     @property
     def paused(self) -> bool:
@@ -383,6 +393,11 @@ class TrayController(QObject):
     def settings_action(self) -> QAction:
         """“设置”菜单项（阶段 1 默认禁用）。"""
         return self._settings_action
+
+    @property
+    def onboarding_action(self) -> QAction:
+        """“重新查看引导”菜单项。"""
+        return self._onboarding_action
 
     @property
     def quit_action(self) -> QAction:

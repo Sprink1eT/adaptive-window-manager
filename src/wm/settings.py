@@ -203,6 +203,7 @@ class Settings:
         debug_capture_enabled: 是否允许写入调试截图到 ``debug/``（默认 ``False``）。
         learning_retention_days: 学习样本保留天数（仅 ``30`` / ``90`` / ``0``，
             ``0`` 为永久；默认 ``90``）。
+        onboarding_done: 首次使用引导是否已完成（跳过或看完都算完成，默认 ``False``）。
     """
 
     hotkeys: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_HOTKEYS))
@@ -226,6 +227,7 @@ class Settings:
     floating_capsule_y_ratio: float = DEFAULT_CAPSULE_Y_RATIO
     debug_capture_enabled: bool = False
     learning_retention_days: int = DEFAULT_LEARNING_RETENTION_DAYS
+    onboarding_done: bool = False
 
     def validate(self) -> Settings:
         """把非法值纠正为默认值 / 合法范围，返回自己（方便链式调用）。"""
@@ -273,6 +275,7 @@ class Settings:
             self.local_only_apps = list(DEFAULT_LOCAL_ONLY_APPS)
         self.debug_capture_enabled = bool(self.debug_capture_enabled)
         self.learning_retention_days = _validate_retention_days(self.learning_retention_days)
+        self.onboarding_done = bool(self.onboarding_done)
         return self
 
     def _validate_capsule_settings(self) -> None:
