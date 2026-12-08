@@ -9,11 +9,12 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QKeySequenceEdit, QLabel, QWidget
+from PySide6.QtGui import QAccessible, QAccessibleEvent
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QWidget
 
 import wm
 from wm import settings as settings_mod
-from wm.status import HotkeyStatus
+from wm.status import HotkeyProbe, HotkeyStatus
 from wm.ui import panel_format as pf
 from wm.ui.pages.common import TIER_NARROW
 from wm.ui.pages.visuals import breakable_path
@@ -21,10 +22,12 @@ from wm.ui.tokens import SPACE
 from wm.ui.widgets import (
     Badge,
     Button,
+    HotkeyRecorder,
     IconButton,
     InfoBar,
     KeyCaps,
     Page,
+    SegmentedControl,
     SettingCard,
     ToggleSwitch,
     set_props,
@@ -45,7 +48,13 @@ class HotkeyCard(SettingCard):
         self.title_label.setWordWrap(True)
 
         self.caps = KeyCaps("")
-        self.edit = QKeySequenceEdit()
+        self.edit = HotkeyRecorder(action, title)
+        self._probe: Callable[[str, str], HotkeyProbe] = lambda _combo, _action: HotkeyProbe.OK
+        self._suggest: Callable[[str, str], list[str]] = lambda _combo, _action: []
+        self._swap: Callable[[str, str], None] = lambda _action, _combo: None
+        self._candidate = ""
+        self._find_other: Callable[[str, str], str] = lambda _action, _combo: ""
+        self._updating = False
         # 只取一个组合：全局热键不支持“和弦”（Ctrl+K, Ctrl+C）
         set_max = getattr(self.edit, "setMaximumSequenceLength", None)
         if set_max is not None:
@@ -53,15 +62,34 @@ class HotkeyCard(SettingCard):
         self.edit.setFixedWidth(RECORDER_WIDTH)
         self.edit.setVisible(False)
         self.edit.keySequenceChanged.connect(self._on_sequence_changed)
-        self.edit.editingFinished.connect(self.stop_recording)
+        self.edit.sequenceCaptured.connect(self._on_sequence_changed)
+        self.edit.recordingEnded.connect(self.stop_recording)
 
         self.badge = Badge("", "neutral")
         self.badge.setVisible(False)
         self.change_btn = Button("更改", icon="edit", on_click=self.start_recording)
+        self.change_btn.setAccessibleName(f"更改{title}快捷键")
+        self.change_btn.setObjectName(f"hotkey.change.{action}")
         # 窄窗口用的纯图标版本（与“恢复默认”同为无底图标按钮，视觉上成对）
         self.change_icon_btn = IconButton("edit", "更改快捷键", on_click=self.start_recording)
+        self.change_icon_btn.setAccessibleName(f"更改{title}快捷键")
+        self.change_icon_btn.setObjectName(f"hotkey.change_compact.{action}")
         self.change_icon_btn.setVisible(False)
-        self.reset_btn = IconButton("undo", "恢复默认快捷键")
+        self.reset_btn = IconButton("undo", f"还原{title}默认快捷键")
+        self.reset_btn.setObjectName(f"hotkey.reset.{action}")
+        self.accept_btn = Button("确认", on_click=self.accept_candidate)
+        self.accept_btn.setObjectName(f"hotkey.accept.{action}")
+        self.accept_btn.setAccessibleName(f"确认{title}快捷键")
+        self.swap_btn = Button("与它互换", on_click=self.swap_candidate)
+        self.swap_btn.setObjectName(f"hotkey.swap.{action}")
+        self.swap_btn.setAccessibleName(f"互换{title}快捷键")
+        self.suggestion_btns = [
+            Button("", on_click=lambda n=i: self.accept_suggestion(n)) for i in range(3)
+        ]
+        for i, button in enumerate(self.suggestion_btns):
+            button.setObjectName(f"hotkey.suggestion.{action}.{i}")
+        self._suggestions: list[str] = []
+        self._clear_candidate()
 
         self.add_control(self.caps)
         self.add_control(self.edit)
@@ -69,6 +97,14 @@ class HotkeyCard(SettingCard):
         self.add_control(self.change_btn)
         self.add_control(self.change_icon_btn)
         self.add_control(self.reset_btn)
+        self.actions = QHBoxLayout()
+        self.actions.setContentsMargins(SPACE["lg"], 0, SPACE["lg"], 0)
+        self.actions.setSpacing(SPACE["sm"])
+        self.actions.addWidget(self.accept_btn)
+        self.actions.addWidget(self.swap_btn)
+        for button in self.suggestion_btns:
+            self.actions.addWidget(button)
+        self.actions.addStretch(1)
 
     @property
     def error_label(self) -> QLabel:
@@ -79,10 +115,17 @@ class HotkeyCard(SettingCard):
         return pf.sequence_to_combo(self.edit.keySequence())
 
     def set_combo(self, combo: str) -> None:
-        self.edit.setKeySequence(pf.combo_to_sequence(combo))
-        self.caps.set_combo(combo)
+        self._updating = True
+        try:
+            self.edit.setKeySequence(pf.combo_to_sequence(combo))
+            self.caps.set_combo(combo)
+        finally:
+            self._updating = False
 
     def start_recording(self) -> None:
+        self._clear_candidate()
+        if not self.edit.start():
+            return
         self.caps.setVisible(False)
         self.edit.setVisible(True)
         self.edit.setFocus(Qt.FocusReason.OtherFocusReason)
@@ -106,6 +149,10 @@ class HotkeyCard(SettingCard):
     def set_error(self, error: str) -> None:
         self.set_description(error)
         set_props(self.description_label, role="error" if error else "caption")
+        if error:
+            QAccessible.updateAccessibility(
+                QAccessibleEvent(self.description_label, QAccessible.Event.Alert)
+            )
 
     def set_status(self, status: HotkeyStatus | None) -> None:
         """按注册状态显示徽章；控件里的组合和已注册的不同时显示“未应用”。"""
@@ -123,9 +170,80 @@ class HotkeyCard(SettingCard):
             self.badge.set_tone(tone)
         self.badge.setVisible(True)
 
+    def configure(
+        self,
+        probe: Callable[[str, str], HotkeyProbe],
+        suggest: Callable[[str, str], list[str]],
+        swap: Callable[[str, str], None],
+        suspend: Callable[[], None],
+        resume: Callable[[], list[str]],
+        report: Callable[[str], None],
+    ) -> None:
+        self._probe, self._suggest, self._swap = probe, suggest, swap
+        self.edit.configure(suspend, resume, report)
+
+    def _clear_candidate(self) -> None:
+        self._candidate = ""
+        self.accept_btn.hide()
+        self.swap_btn.hide()
+        for button in self.suggestion_btns:
+            button.hide()
+
     def _on_sequence_changed(self) -> None:
-        self.caps.set_combo(self.combo())
-        self._on_changed(self.action)
+        if self._updating or self.edit.handling_key:
+            return
+        if not self.edit._recording:
+            self.caps.set_combo(self.combo())
+            self._on_changed(self.action)
+            return
+        candidate = self.combo()
+        try:
+            result = self._probe(candidate, self.action)
+            self._candidate = candidate
+            messages = {
+                HotkeyProbe.OK: "组合键可用，请确认",
+                HotkeyProbe.INVALID: "无效组合，请包含 Ctrl、Alt 或 Win 和一个按键",
+                HotkeyProbe.EXTERNAL: "已被系统或其他程序占用（Windows 不告诉我们是谁）",
+                HotkeyProbe.INTERNAL: "与已有快捷键冲突，可与它互换",
+                HotkeyProbe.ERROR: "无法检测组合键，请重试",
+            }
+            message = messages[result]
+            if result is HotkeyProbe.INTERNAL:
+                other = self._find_other(self.action, candidate)
+                if other:
+                    message = f"与“{other}”冲突，可与它互换"
+            self.set_error(f"{candidate}：{message}")
+            self.accept_btn.setVisible(result is HotkeyProbe.OK)
+            self.swap_btn.setVisible(result is HotkeyProbe.INTERNAL)
+            if result is HotkeyProbe.EXTERNAL:
+                self._suggestions = self._suggest(candidate, self.action)
+                for button, combo in zip(self.suggestion_btns, self._suggestions, strict=False):
+                    button.setText(combo)
+                    button.setAccessibleName(f"采用推荐快捷键 {combo}")
+                    button.show()
+        except Exception:
+            self.set_error("检测快捷键失败，请重试")
+        finally:
+            self._updating = True
+            self.edit.finish(cancel=True)
+            self._updating = False
+
+    def accept_candidate(self) -> None:
+        if self._candidate:
+            self.set_combo(self._candidate)
+            self._clear_candidate()
+            self.set_error("")
+            self._on_changed(self.action)
+
+    def accept_suggestion(self, index: int) -> None:
+        if index < len(self._suggestions):
+            self._candidate = self._suggestions[index]
+            self.accept_candidate()
+
+    def swap_candidate(self) -> None:
+        if self._candidate:
+            self._swap(self.action, self._candidate)
+            self._clear_candidate()
 
 
 class GeneralPage(Page):
@@ -144,6 +262,25 @@ class GeneralPage(Page):
         self._statuses: dict[str, HotkeyStatus] = {}
 
         self.section("全局快捷键")
+        self.migration_notice = InfoBar(
+            "neutral", "快捷键已更新", "旧版叠放切换快捷键已迁移到新的默认组合。"
+        )
+        self.migration_notice.hide()
+        self.add(self.migration_notice)
+        preset = SettingCard("键盘类型", "默认快捷键适用于主键区")
+        self.keyboard_preset = SegmentedControl(
+            [("standard", "标准"), ("compact_75", "75% 及以下")]
+        )
+        self.keyboard_preset.setObjectName("hotkey.keyboard_preset")
+        self.keyboard_preset.setAccessibleName("键盘类型")
+        preset.add_control(self.keyboard_preset)
+        self.add(preset)
+        reset = SettingCard("重置快捷键", "将所有快捷键还原为默认值")
+        self.reset_all_btn = Button("重置全部快捷键")
+        self.reset_all_btn.setObjectName("hotkey.reset_all")
+        self.reset_all_btn.setAccessibleName("重置全部快捷键")
+        reset.add_control(self.reset_all_btn)
+        self.add(reset)
         hint = InfoBar(
             "neutral",
             "",
@@ -154,10 +291,12 @@ class GeneralPage(Page):
         self.hotkey_cards: dict[str, HotkeyCard] = {}
         for i, (name, label) in enumerate(settings_mod.HOTKEY_LABELS.items()):
             card = HotkeyCard(name, label, on_hotkey_changed)
+            card._find_other = self._conflict_label
             card.reset_btn.clicked.connect(lambda _c=False, n=name: on_reset_hotkey(n))
             if i:
                 self.spacing(SPACE["xs"])
             self.add(card)
+            self.add(card.actions)
             self.hotkey_cards[name] = card
 
         self.section("启动")
@@ -185,6 +324,19 @@ class GeneralPage(Page):
             icon="info",
         )
         self.add(about)
+
+    def _conflict_label(self, action: str, combo: str) -> str:
+        from wm.hotkey import parse_hotkey
+
+        try:
+            key = parse_hotkey(combo)
+            return next(
+                settings_mod.HOTKEY_LABELS[name]
+                for name, card in self.hotkey_cards.items()
+                if name != action and parse_hotkey(card.combo()) == key
+            )
+        except (ValueError, StopIteration):
+            return ""
 
     # ------------------------------------------------------------------ 数据
 

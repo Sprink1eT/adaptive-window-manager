@@ -129,8 +129,51 @@ def test_general_page_key_controls(dumps: dict[str, dict[str, Any]]) -> None:
     for label in settings_mod.HOTKEY_LABELS.values():
         assert label in names, f"快捷键行缺少标题：{label}"
     # 每行快捷键都有带名字的“更改 / 恢复默认快捷键”按钮（宽档布局）
-    hotkey_count = len(settings_mod.HOTKEY_LABELS)
-    assert len(names["更改"]) == hotkey_count
-    assert len(names["恢复默认快捷键"]) == hotkey_count
+    for label in settings_mod.HOTKEY_LABELS.values():
+        assert names[f"更改{label}快捷键"][0]["role"] == "ButtonControl"
+        assert names[f"还原{label}默认快捷键"][0]["role"] == "ButtonControl"
+    assert names["重置全部快捷键"][0]["role"] == "ButtonControl"
     assert names["打开数据目录"][0]["role"] == "ButtonControl"
     assert names["打开日志"][0]["role"] == "ButtonControl"
+
+
+def test_hotkey_recorder_has_named_edit_control(tmp_path: Path) -> None:
+    # 在独立进程初始化 COM，避免其他测试模块收集时留下的 UIA 客户端跨线程复用。
+    helper = tmp_path / "uia_recorder.py"
+    helper.write_text(
+        """import os, subprocess, sys
+from pathlib import Path
+import uiautomation as auto
+sys.path.insert(0, str(Path.cwd() / 'scripts'))
+import ui_a11y_dump as dump
+ready = Path(sys.argv[1])
+env = os.environ.copy()
+env.pop('QT_QPA_PLATFORM', None)
+env['LOCALAPPDATA'] = str(ready.parent / 'local')
+env['APPDATA'] = str(ready.parent / 'roaming')
+process = subprocess.Popen([sys.executable, str(Path.cwd() / 'scripts/ui_a11y_dump.py'),
+                            '--serve', '--page', 'general', '--ready-file', str(ready)], env=env)
+try:
+    hwnd = dump._wait_for_hwnd(ready, process, 30)
+    with auto.UIAutomationInitializerInThread():
+        root = dump._wait_for_control(hwnd, 30)
+        button = root.ButtonControl(Name='更改一键适配当前窗口快捷键', searchDepth=20)
+        assert button.Exists(5)
+        button.GetInvokePattern().Invoke()
+        edit = root.EditControl(Name='录制一键适配当前窗口快捷键输入', searchDepth=20)
+        assert edit.Exists(5)
+        assert 'hotkey.recorder_input.fit' in edit.AutomationId
+finally:
+    dump._terminate(process)
+""",
+        encoding="utf-8",
+    )
+    result = subprocess.run(
+        [sys.executable, str(helper), str(tmp_path / "ready")],
+        cwd=_ROOT,
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=_TIMEOUT_S,
+    )
+    assert result.returncode == 0, result.stderr

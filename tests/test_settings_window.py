@@ -124,6 +124,32 @@ class FakeBackend:
         self.applied.append(settings)
         return list(self.apply_result)
 
+    def suspend_for_recording(self) -> None:
+        self.calls.append("suspend")
+
+    def resume_after_recording(self) -> list[str]:
+        self.calls.append("resume")
+        return []
+
+    def probe_combo(self, combo: str, **kwargs: object) -> object:
+        from wm.status import HotkeyProbe
+
+        return HotkeyProbe.OK
+
+    def suggest_alternatives(self, combo: str, **kwargs: object) -> list[str]:
+        return []
+
+    def reset_hotkeys(self, names: object = None) -> list[str]:
+        from dataclasses import replace
+
+        from wm.settings import DEFAULT_HOTKEYS
+
+        hotkeys = dict(self.settings.hotkeys)
+        for name in names if names is not None else hotkeys:
+            hotkeys[name] = DEFAULT_HOTKEYS[name]
+        self.settings = replace(self.settings, hotkeys=hotkeys)
+        return []
+
     def set_autostart(self, enabled: bool) -> bool:
         self.autostart_calls.append(enabled)
         return self.autostart_ok
@@ -481,7 +507,9 @@ def test_hotkey_card_caps_and_recording(window: SettingsWindow) -> None:
     assert card.caps.isHidden()
     assert not card.change_btn.isEnabled()
     card.edit.setKeySequence(pf.combo_to_sequence("Ctrl+Alt+G"))
-    assert card.caps.combo == "Ctrl+Alt+G"  # 键帽跟着录制结果走
+    assert card.caps.combo == "Ctrl+Alt+F"
+    card.accept_btn.click()
+    assert card.caps.combo == "Ctrl+Alt+G"
     card.stop_recording()
     assert card.edit.isHidden() and not card.caps.isHidden()
     assert card.change_btn.isEnabled()
@@ -781,6 +809,7 @@ def test_gallery_screens_build(qapp: QApplication) -> None:
         "settings-profiles",
         "settings-rules",
         "settings-general",
+        "settings-hotkey-conflict",
         "settings-empty",
         "settings-narrow",
     }
@@ -798,3 +827,110 @@ def test_video_hint_toggle_round_trips(window: Any, backend: FakeBackend) -> Non
     assert window._video_hint_check.isChecked()
     window._video_hint_check.setChecked(False)
     assert window.collect_settings().video_hint_enabled is False
+
+
+def test_recording_cancel_and_hide_restore(window: SettingsWindow, backend: FakeBackend) -> None:
+    window.show()
+    window.navigate("general", animate=False)
+    card = window._general.hotkey_cards["fit"]
+    card.start_recording()
+    assert backend.calls[-1] == "suspend"
+    card.edit.finish(cancel=True)
+    assert backend.calls[-1] == "resume"
+    card.start_recording()
+    window._general.hide()
+    assert backend.calls[-1] == "resume"
+
+
+@pytest.mark.parametrize("result", ["ok", "invalid", "external", "internal", "error"])
+def test_recording_probe_states(window: SettingsWindow, backend: FakeBackend, result: str) -> None:
+    from wm.status import HotkeyProbe
+
+    backend.probe_combo = lambda _combo, **_kwargs: HotkeyProbe(result)
+    backend.suggest_alternatives = lambda _combo, **_kwargs: ["Ctrl+Alt+H"]
+    card = window._general.hotkey_cards["fit"]
+    card.start_recording()
+    card.edit.setKeySequence(pf.combo_to_sequence("Ctrl+Alt+Z"))
+    assert backend.calls[-1] == "resume"
+    assert card.accept_btn.isHidden() != (result == "ok")
+    assert card.swap_btn.isHidden() != (result == "internal")
+    if result == "external":
+        assert "Windows 不告诉我们是谁" in card.error_label.text()
+        card.suggestion_btns[0].click()
+        assert card.combo() == "Ctrl+Alt+H"
+    if result == "internal":
+        assert "撤销上一步" in card.error_label.text()
+        card.swap_btn.click()
+        assert card.combo() == "Ctrl+Alt+Z"
+        assert window._general.hotkey_cards["undo"].combo() == "Ctrl+Alt+F"
+
+
+def test_keyboard_preset_is_saved(window: SettingsWindow) -> None:
+    window._general.keyboard_preset.set_current("compact_75", animate=False)
+    assert window.collect_settings().keyboard_preset == "compact_75"
+    assert window.has_unapplied_changes
+
+
+def test_reset_all_only_hotkeys(window: SettingsWindow, backend: FakeBackend) -> None:
+    from dataclasses import replace
+
+    backend.settings = replace(
+        backend.settings,
+        custom_ratio=1.9,
+        hotkeys={**backend.settings.hotkeys, "fit": "Ctrl+Alt+G"},
+    )
+    window._reset_all_hotkeys()
+    assert backend.settings.hotkeys == DEFAULT_HOTKEYS
+    assert backend.settings.custom_ratio == 1.9
+
+
+def test_migration_notice_consumed(window: SettingsWindow, backend: FakeBackend) -> None:
+    from dataclasses import replace
+
+    backend.settings = replace(backend.settings, hotkey_migration_notice=True)
+    window._base_settings = backend.settings
+    window.navigate("general", animate=False)
+    assert not window._general.migration_notice.isHidden()
+    assert backend.applied[-1].hotkey_migration_notice is False
+    count = len(backend.applied)
+    window.navigate("overview", animate=False)
+    window.navigate("general", animate=False)
+    assert window._general.migration_notice.isHidden()
+    assert len(backend.applied) == count
+
+
+def test_recording_exception_recovers(window: SettingsWindow, backend: FakeBackend) -> None:
+    def fail(_combo: str, **_kwargs: object) -> object:
+        raise RuntimeError("probe failed")
+
+    backend.probe_combo = fail
+    card = window._general.hotkey_cards["fit"]
+    card.start_recording()
+    card.edit.setKeySequence(pf.combo_to_sequence("Ctrl+Alt+G"))
+    assert backend.calls[-1] == "resume"
+    assert "检测快捷键失败" in card.error_label.text()
+
+
+def test_recording_escape_recovers(window: SettingsWindow, backend: FakeBackend) -> None:
+    from PySide6.QtTest import QTest
+
+    card = window._general.hotkey_cards["fit"]
+    card.start_recording()
+    QTest.keyClick(card.edit, Qt.Key.Key_Escape)
+    assert backend.calls[-1] == "resume"
+    assert card.combo() == "Ctrl+Alt+F"
+
+
+def test_recording_with_real_qt_key_events(window: SettingsWindow, backend: FakeBackend) -> None:
+    from PySide6.QtTest import QTest
+
+    card = window._general.hotkey_cards["fit"]
+    card.start_recording()
+    QTest.keyClick(
+        card.edit,
+        Qt.Key.Key_G,
+        Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier,
+    )
+    assert card._candidate == "Ctrl+Alt+G"
+    assert not card.accept_btn.isHidden()
+    assert backend.calls[-1] == "resume"
