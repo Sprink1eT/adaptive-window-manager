@@ -20,6 +20,7 @@ from typing import Final
 from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import (
     QColor,
+    QHideEvent,
     QPainter,
     QPainterPath,
     QPaintEvent,
@@ -88,12 +89,14 @@ class EdgeCapsule(QWidget, ThemeAware):
         self._alphas = [motion.make_spring("effects", "default") for _ in MENU_ACTIONS]
         self._delays = [0.0] * len(MENU_ACTIONS)
         self._clock_id: int | None = None
-        self._targets = self._empty_targets()
+        self._disposed = False
+        self._targets = (QRectF(), QRectF(), QRectF())
 
         self.handle = CapsuleHandle(self)
         self.handle.clicked.connect(self._on_handle_clicked)
         self.handle.dragged.connect(self.drag_moved)
         self.handle.dropped.connect(self.drag_dropped)
+        self.handle.drag_enabled = True
         self.buttons: dict[str, MenuButton] = {}
         for key, obj, text, name, icon in MENU_ACTIONS:
             btn = MenuButton(key, obj, text, name, icon)
@@ -102,10 +105,6 @@ class EdgeCapsule(QWidget, ThemeAware):
             btn.hide()
             self.buttons[key] = btn
         self._watch_theme()
-
-    @staticmethod
-    def _empty_targets() -> tuple[QRectF, QRectF, QRectF]:
-        return QRectF(), QRectF(), QRectF()
 
     # ------------------------------------------------------------------ 对外接口
 
@@ -163,16 +162,22 @@ class EdgeCapsule(QWidget, ThemeAware):
 
     def set_phase(self, phase: CapsulePhase) -> None:
         """跟随状态机阶段：``SUPPRESSED`` 隐藏窗口，其余阶段播放对应动画。"""
+        if self._disposed:
+            return
         previous, self._phase = self._phase, phase
         if phase is CapsulePhase.SUPPRESSED:
             self._stop_animation()
             self.hide()
             return
         if not self.isVisible():
+            # 先把几何算好再显示，否则 rich_motion 下首帧会闪现在默认的 (0, 0, 100, 30)
+            self._retarget_geometry()
             self._snap_all(phase)
+            self._apply()
             self.show()
         self._retarget_geometry()
         self._start_phase_motion(previous, phase)
+        self.handle.drag_enabled = phase is not CapsulePhase.EXPANDED  # 展开态不许拖动
         if (previous is CapsulePhase.EXPANDED) != (phase is CapsulePhase.EXPANDED):
             self._announce_expanded(phase is CapsulePhase.EXPANDED)
 
@@ -244,7 +249,19 @@ class EdgeCapsule(QWidget, ThemeAware):
 
     # ------------------------------------------------------------------ 动画循环
 
+    def dispose(self) -> None:
+        """销毁前调用：停动画时钟、隐藏并拒绝之后的一切驱动（幂等）。"""
+        self._disposed = True
+        self._stop_animation()
+        self.hide()
+
+    def hideEvent(self, event: QHideEvent) -> None:  # noqa: N802
+        self._stop_animation()  # 隐藏后不需要帧时钟，也避免销毁后还被每帧回调
+        super().hideEvent(event)
+
     def _ensure_clock(self) -> None:
+        if self._disposed:
+            return
         if self._clock_id is None:
             self._clock_id = motion.FrameClock.shared().subscribe(self._tick)
 
@@ -254,7 +271,11 @@ class EdgeCapsule(QWidget, ThemeAware):
             self._clock_id = None
 
     def _tick(self, dt: float) -> None:
-        dt *= motion.speed_scale(self._speed)  # 速度档：快 0.6×…华丽 1.6×（弹簧响应倍率）
+        if self._disposed or not self.isVisible():
+            self._stop_animation()
+            return
+        # 速度档是“时长倍率”（快 0.6× 时长更短），弹簧要更快就得让时间推进更快，所以是除而不是乘
+        dt /= motion.speed_scale(self._speed)
         for spring in (self._hover, self._expand, self._follow, self._sweep):
             spring.step(dt)
         if self._expand_pending and self._sweep.value >= SWEEP_HANDOFF:
@@ -368,16 +389,3 @@ class EdgeCapsule(QWidget, ThemeAware):
         paint_sweep(p, body, ht, self._sweep.value, self._theme)
         paint_logo(p, w, ht, 1.0 - e, self._theme, self._dock.edge, self._targets[0].width())
         p.end()
-
-
-def preview_capsule(phase: CapsulePhase) -> EdgeCapsule:
-    """图库用：在虚拟 1920×1080 屏幕右缘直接摆出某一阶段的静止外观（不跑动画，截图可复现）。"""
-    screen = ScreenGeom(0, 0, 1920, 1080, 1.0)
-    cap = EdgeCapsule()
-    cap.configure([screen], screen, DockState("right", 0.5), 0)
-    cap._phase = phase  # noqa: SLF001 - 同模块：跳过动画直接落在目标阶段
-    cap._snap_all(phase)  # noqa: SLF001
-    cap._retarget_geometry()  # noqa: SLF001
-    cap._stop_animation()  # noqa: SLF001
-    cap._apply()  # noqa: SLF001
-    return cap

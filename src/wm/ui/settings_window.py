@@ -467,6 +467,9 @@ class SettingsWindow(FluentWindow):
             name: pf.sequence_to_combo(edit.keySequence())
             for name, edit in self._hotkey_edits.items()
         }
+        # 边缘条的开关 / 位置不在设置页表单里，运行中会被托盘、快捷键、拖动改掉；
+        # 必须取最新值，否则“应用”会用打开页面时的旧快照把它们回滚。
+        latest = self._backend.get_settings()
         return replace(
             self._base_settings,
             hotkeys=hotkeys,
@@ -478,6 +481,9 @@ class SettingsWindow(FluentWindow):
             video_hint_enabled=self._video_hint_check.isChecked(),
             arrange_enabled=self._arrange_enabled_check.isChecked(),
             observe_enabled=self._learning.observe_check.isChecked(),
+            floating_capsule_enabled=latest.floating_capsule_enabled,
+            floating_capsule_edge=latest.floating_capsule_edge,
+            floating_capsule_y_ratio=latest.floating_capsule_y_ratio,
         )
 
     def validate_hotkeys(self) -> bool:

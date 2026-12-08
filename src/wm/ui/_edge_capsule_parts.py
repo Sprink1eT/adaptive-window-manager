@@ -13,6 +13,7 @@ from PySide6.QtGui import (
     QAccessible,
     QAccessibleStateChangeEvent,
     QColor,
+    QHideEvent,
     QMouseEvent,
     QPainter,
     QPaintEvent,
@@ -207,7 +208,9 @@ class CapsuleHandle(QPushButton):
         self.setFlat(True)
         self.setMouseTracking(True)
         self._press_pos: QPoint | None = None
+        self._last_pos = QPoint()
         self._moved = False
+        self.drag_enabled = True  # 展开态由主窗口关掉：此时点击只做收起，不许改停靠位置
 
     @property
     def is_dragging(self) -> bool:
@@ -225,12 +228,26 @@ class CapsuleHandle(QPushButton):
     def mouseMoveEvent(self, event: QMouseEvent) -> None:  # noqa: N802
         if self._press_pos is not None and event.buttons() & Qt.MouseButton.LeftButton:
             here = event.globalPosition().toPoint()
-            if (here - self._press_pos).manhattanLength() >= QApplication.startDragDistance():
+            self._last_pos = here
+            far = (here - self._press_pos).manhattanLength() >= QApplication.startDragDistance()
+            if far and self.drag_enabled:
                 self._moved = True
             if self._moved:
                 self.dragged.emit(here)
                 return
         super().mouseMoveEvent(event)
+
+    def cancel_drag(self) -> None:
+        """拖动中丢了鼠标捕获（松开事件没送到、窗口被隐藏等）：按最后位置安全收尾。"""
+        was_drag, self._press_pos, self._moved = self._moved, None, False
+        self.setDown(False)
+        if was_drag:
+            self.dropped.emit(self._last_pos)
+
+    def hideEvent(self, event: QHideEvent) -> None:  # noqa: N802
+        if self._moved:
+            self.cancel_drag()
+        super().hideEvent(event)
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # noqa: N802
         was_drag, self._press_pos = self._moved, None

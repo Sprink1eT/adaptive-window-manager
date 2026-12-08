@@ -263,3 +263,142 @@ def test_host_hover_follows_cursor_and_keeps_menu_open(qapp: QApplication) -> No
 def test_default_screen_helpers(qapp: QApplication) -> None:
     screens, screen, taken = host_mod._primary_screen()
     assert screen in screens and taken >= 0
+
+
+def _frames_to_settle(speed: str, monkeypatch: pytest.MonkeyPatch) -> int:
+    monkeypatch.setattr(ec.motion, "rich_motion", lambda: True)
+    cap = _capsule()
+    cap.set_speed(speed)
+    cap.set_phase(CapsulePhase.EXPANDED)
+    frames = 0
+    while cap._clock_id is not None and frames < 2000:
+        cap._tick(0.016)
+        frames += 1
+    cap.dispose()
+    return frames
+
+
+def test_speed_scale_direction_fast_is_quickest(
+    qapp: QApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """回归：快速档收敛最快、华丽档最慢（曾经写反成 dt *= scale）。"""
+    fast = _frames_to_settle("fast", monkeypatch)
+    normal = _frames_to_settle("normal", monkeypatch)
+    lavish = _frames_to_settle("lavish", monkeypatch)
+    assert 0 < fast < normal < lavish
+
+
+def test_shutdown_while_animating_leaves_no_frame_callbacks(
+    qapp: QApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """回归：动画中 shutdown + deleteLater 后，帧时钟不能再回调已删除的窗口。"""
+    from PySide6.QtCore import QCoreApplication, QEvent
+
+    monkeypatch.setattr(ec.motion, "rich_motion", lambda: True)
+    clock = ec.motion.FrameClock.shared()
+    before = set(clock._subs)
+    host, _s, _saved = _host()
+    host.widget.handle.click()  # 进入展开动画，帧时钟已订阅
+    assert set(clock._subs) - before
+    host.shutdown()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    clock._tick()  # 不应抛 “already deleted”
+    assert set(clock._subs) == before
+    host.shutdown()  # 幂等
+    host.toggle()
+    host.apply_settings(host._settings)  # 销毁后的入口只是空操作
+    assert set(clock._subs) == before
+
+
+def test_first_show_with_rich_motion_has_final_geometry(
+    qapp: QApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """回归：rich_motion 下首次显示不能先闪现默认的 (0, 0, 100, 30)。"""
+    monkeypatch.setattr(ec.motion, "rich_motion", lambda: True)
+    cap = EdgeCapsule()
+    cap.configure([SCREEN], SCREEN, DockState("right", 0.5), 0)
+    seen: list[tuple[int, int]] = []
+    orig = cap.show
+    cap.show = lambda: (seen.append((cap.x(), cap.width())), orig())  # type: ignore[method-assign]
+    cap.set_phase(CapsulePhase.HIDDEN)
+    assert seen and seen[0][0] > 0 and seen[0][1] <= 12
+    cap.dispose()
+
+
+def test_leave_collapses_when_cursor_leaves_visible_menu(qapp: QApplication) -> None:
+    """回归：光标移出可视菜单 30 px 就应收起（状态机固定 256 px 的命中区不能拖住它）。"""
+    host, _s, _saved = _host()
+    cur = host._cursor_ref  # type: ignore[attr-defined]
+    host.widget.handle.click()
+    g = host.widget.geometry()
+    assert host.controller.phase is CapsulePhase.EXPANDED
+    host.controller._leave_delay_ms = 0
+    cur[0] = Point(g.left() - 30, g.center().y())
+    host._poll()
+    assert host.controller.phase is CapsulePhase.HIDDEN
+    host.shutdown()
+
+
+def test_maximized_window_does_not_trigger_fullscreen_suppression(
+    qapp: QApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from wm.types import MonitorInfo, Rect, WindowInfo
+
+    mon = MonitorInfo(handle=1, work_area=Rect(0, 0, 1920, 1040), dpi=96, resolution=(1920, 1080))
+    win = WindowInfo(9, "a.exe", "C", "t", Rect(0, 0, 1920, 1080), mon, None)
+    monkeypatch.setattr(host_mod.winapi, "is_window_maximized", lambda _h: True)
+    assert host_mod._is_fullscreen(win) is False  # 自动隐藏任务栏下的最大化
+    monkeypatch.setattr(host_mod.winapi, "is_window_maximized", lambda _h: False)
+    assert host_mod._is_fullscreen(win) is True  # 真正的全屏
+
+    host, _s, _saved = _host()
+    host.controller._fullscreen_checker = host_mod._is_fullscreen
+    monkeypatch.setattr(host_mod.winapi, "is_window_maximized", lambda _h: True)
+    host.controller._target_finder = lambda: win
+    host.controller.refresh_target()
+    assert host.controller.phase is not CapsulePhase.SUPPRESSED
+    host.shutdown()
+
+
+def test_no_drag_when_expanded_and_lost_capture_recovers(qapp: QApplication) -> None:
+    from PySide6.QtCore import QEvent, QPointF
+    from PySide6.QtGui import QMouseEvent
+
+    host, s, _saved = _host()
+    w = host.widget
+    drops: list[QPoint] = []
+    w.drag_dropped.connect(drops.append)
+    # 展开态：拖动被禁用，不会产生“松手”改位置
+    w.handle.click()
+    assert w.handle.drag_enabled is False
+    # 收起后拖动可用；模拟丢捕获：按下并移动后没有释放事件
+    host.controller.on_leave()
+    assert w.handle.drag_enabled is True
+    press = QMouseEvent(
+        QEvent.Type.MouseButtonPress,
+        QPointF(2, 2),
+        QPointF(2000, 500),
+        Qt.MouseButton.LeftButton,
+        Qt.MouseButton.LeftButton,
+        Qt.KeyboardModifier.NoModifier,
+    )
+    move = QMouseEvent(
+        QEvent.Type.MouseMove,
+        QPointF(2, 2),
+        QPointF(1000, 500),
+        Qt.MouseButton.NoButton,
+        Qt.MouseButton.LeftButton,
+        Qt.KeyboardModifier.NoModifier,
+    )
+    w.handle.mousePressEvent(press)
+    w.handle.mouseMoveEvent(move)
+    assert w.dragging
+    w.handle.cancel_drag()  # 轮询发现左键已松开时调用
+    assert not w.dragging and drops == [QPoint(1000, 500)]
+    host._poll()  # 状态机恢复轮询，不再被冻结
+    # 展开态下 host 也不接受松手事件
+    w.handle.click()
+    before = s.floating_capsule_edge
+    host._on_dropped(QPoint(10, 10))
+    assert s.floating_capsule_edge == before
+    host.shutdown()
