@@ -32,7 +32,7 @@ from PySide6.QtCore import QBuffer, QIODevice, Qt  # noqa: E402
 from PySide6.QtGui import QColor, QFont, QGuiApplication, QImage, QPainter, QPixmap  # noqa: E402
 
 from wm.ui import app_icon  # noqa: E402
-from wm.ui.tokens import DARK, LIGHT, Palette  # noqa: E402
+from wm.ui.tokens import DARK, LIGHT, TYPE, Palette  # noqa: E402
 
 ICO_SIZES: tuple[int, ...] = (16, 20, 24, 32, 48, 64, 256)
 TRAY_SIZES: tuple[int, ...] = (16, 20, 24)
@@ -122,7 +122,8 @@ def _draw_row(
 ) -> None:
     """画一行：状态 + 各尺寸位图。"""
     font = QFont()
-    font.setPixelSize(14)
+    # 字号跟应用走：写死会与界面字阶脱节，令牌改了对照图就不一致了
+    font.setPixelSize(TYPE["body"].size)
     painter.setFont(font)
     painter.setPen(QColor(palette.text))
     painter.drawText(12, y + 20, label)
