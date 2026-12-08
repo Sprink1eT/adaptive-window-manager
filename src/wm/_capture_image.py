@@ -215,6 +215,7 @@ def is_diff_plateau(
 # ---------------------------------------------------------------------------
 
 _debug_counter = itertools.count(1)
+DEFAULT_DEBUG_IMAGE_MAX_AGE_S = 86400.0
 
 
 def debug_dir() -> Path:
@@ -234,7 +235,39 @@ def _sanitize_tag(tag: str) -> str:
     return safe[:60] or "img"
 
 
-def save_debug_image(img: np.ndarray[Any, Any], tag: str) -> Path | None:
+def cleanup_debug_images(
+    max_age_s: float = DEFAULT_DEBUG_IMAGE_MAX_AGE_S,
+    *,
+    now: float | None = None,
+    directory: Path | None = None,
+) -> int:
+    """清理超过 ``max_age_s`` 秒的调试 PNG，默认 24 小时（86400 秒），返回删除数量。"""
+    if max_age_s < 0:
+        return 0
+    target_dir = directory if directory is not None else debug_dir()
+    if not target_dir.is_dir():
+        return 0
+    current = time.time() if now is None else float(now)
+    removed = 0
+    try:
+        entries = list(target_dir.iterdir())
+    except OSError:
+        logger.warning("遍历调试图片目录失败: %s", target_dir, exc_info=True)
+        return 0
+    for entry in entries:
+        if entry.suffix.lower() != ".png" or not entry.is_file():
+            continue
+        try:
+            # 严格大于 max_age_s 才视为过期，恰好到达边界秒数保留
+            if current - entry.stat().st_mtime > max_age_s:
+                entry.unlink()
+                removed += 1
+        except OSError:
+            logger.warning("清理过期调试图片失败: %s", entry.name, exc_info=True)
+    return removed
+
+
+def save_debug_image(img: np.ndarray[Any, Any], tag: str, *, enabled: bool = True) -> Path | None:
     """把图像保存为 PNG 到 ``%LOCALAPPDATA%\\AdaptiveWM\\debug\\``，用于人工排查。
 
     使用 ``cv2.imencode`` + ``Path.write_bytes`` 而不是 ``cv2.imwrite``：
@@ -243,12 +276,12 @@ def save_debug_image(img: np.ndarray[Any, Any], tag: str) -> Path | None:
     Args:
         img: BGR / BGRA / 灰度图像。
         tag: 文件名标签（会被清洗为安全字符）。
+        enabled: 显式调试开关；关闭时不写磁盘直接返回 ``None``。
 
     Returns:
-        写入的文件路径；图像为空或写入失败时返回 ``None``（只记日志，不抛异常，
-        调试输出不应影响主流程）。
+        写入的文件路径；关闭、图像为空或写入失败时返回 ``None``（只记日志，不抛异常）。
     """
-    if img.size == 0:
+    if not enabled or img.size == 0:
         return None
     try:
         import cv2

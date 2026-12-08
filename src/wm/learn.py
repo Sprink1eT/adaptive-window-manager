@@ -53,6 +53,7 @@ class FocusTracker:
 
     def __init__(self) -> None:
         self._dwell: dict[str, float] = {}  # 指数衰减后的停留秒数
+        self._app_t: dict[str, float] = {}  # 各应用最近活跃时间戳
         self._current: str | None = None
         self._last_t: float | None = None  # 当前应用开始/上次结算的时间
         self._switch_t: float | None = None  # 当前应用开始获得焦点的时间
@@ -71,6 +72,7 @@ class FocusTracker:
             # ∫0..dt exp(-(dt-s)/τ) ds：区间内停留本身也要按距今远近衰减
             gain = _FOCUS_WINDOW_S * (1.0 - decay)
             self._dwell[self._current] = self._dwell.get(self._current, 0.0) + gain
+            self._app_t[self._current] = now
         self._last_t = now
 
     def record_focus(self, app_id: str, now: float) -> None:
@@ -94,6 +96,7 @@ class FocusTracker:
         if self._last_t is None or now > self._last_t:
             self._last_t = now
         self._dwell.setdefault(app_id, 0.0)
+        self._app_t[app_id] = max(now, self._app_t.get(app_id, now))
 
     def _bump_pair(self, key: tuple[str, str], now: float) -> None:
         self._pairs[key] = self._decayed_pair(key, now) + 1.0
@@ -130,10 +133,52 @@ class FocusTracker:
             apps.add(b)
         return apps
 
+    def is_empty(self) -> bool:
+        """是否已没有任何应用停留或切换关联记录。"""
+        return not self._dwell and not self._pairs
+
+    def prune_before(self, cutoff: float) -> int:
+        """逐条清除最后活跃时间早于 ``cutoff`` 的应用停留与关联对，返回清除条数。"""
+        removed = 0
+        for pair in list(self._pairs):
+            pair_t = self._pair_t.get(pair, self._last_t)
+            if pair_t is None or pair_t < cutoff:
+                self._pairs.pop(pair, None)
+                self._pair_t.pop(pair, None)
+                removed += 1
+        for pair in list(self._pair_t):
+            if pair not in self._pairs:
+                self._pair_t.pop(pair, None)
+
+        for app in list(self._dwell):
+            app_t = self._app_t.get(app, self._last_t)
+            if app_t is None or app_t < cutoff:
+                self._dwell.pop(app, None)
+                self._app_t.pop(app, None)
+                if self._current == app:
+                    self._current = None
+                    self._switch_t = None
+                removed += 1
+        for app in list(self._app_t):
+            if app not in self._dwell:
+                self._app_t.pop(app, None)
+
+        if (
+            self._last_t is not None
+            and self._last_t < cutoff
+            and not self._dwell
+            and not self._pairs
+        ):
+            self._last_t = None
+            self._current = None
+            self._switch_t = None
+        return removed
+
     def export_state(self) -> dict[str, Any]:
         """导出可序列化状态（只含 app_id 与数值）。"""
         return {
             "dwell": dict(self._dwell),
+            "app_t": dict(self._app_t),
             "last_t": self._last_t,
             "pairs": [
                 [a, b, c, self._pair_t.get((a, b), 0.0)] for (a, b), c in self._pairs.items()
@@ -145,6 +190,13 @@ class FocusTracker:
         self._dwell = {str(k): float(v) for k, v in dict(state.get("dwell", {})).items()}
         last_t = state.get("last_t")
         self._last_t = float(last_t) if last_t is not None else None
+        raw_app_t = state.get("app_t")
+        if isinstance(raw_app_t, Mapping):
+            self._app_t = {str(k): float(v) for k, v in raw_app_t.items()}
+        elif self._last_t is not None:
+            self._app_t = {k: self._last_t for k in self._dwell}
+        else:
+            self._app_t = {}
         self._current = None
         self._switch_t = None
         self._pairs = {}
@@ -609,6 +661,29 @@ class WeightLearner:
             self._conn.execute("DELETE FROM choices")
             self._conn.commit()
 
+    def prune_before(self, cutoff: float) -> int:
+        """删除 ``ts < cutoff`` 的选择历史并同步重算权重，返回删除条数。"""
+        if self._conn is not None:
+            removed = max(
+                0, int(self._conn.execute("DELETE FROM choices WHERE ts < ?", (cutoff,)).rowcount)
+            )
+            if removed <= 0:
+                return 0
+            self._w = dict(self._defaults)
+            self._load()
+            if not self._history:
+                self._conn.execute("DELETE FROM weights")
+                self._conn.commit()
+            else:
+                self._save()
+            return removed
+        before = len(self._history)
+        self._history = [c for c in self._history if c.timestamp >= cutoff]
+        removed = before - len(self._history)
+        if removed > 0:
+            self._w = self._refit() if self._history else dict(self._defaults)
+        return removed
+
 
 # ---------------------------------------------------------------------------
 # 组合
@@ -722,6 +797,37 @@ class Learner:
             self.focus = FocusTracker()
             self.weights_learner.reset()
             self._recent_apps.clear()
+
+    def prune_expired(self, retention_days: int, now: float | None = None) -> int:
+        """清理超过 ``retention_days`` 天的过期学习样本；``retention_days <= 0`` 不清理。"""
+        if retention_days <= 0:
+            return 0
+        current = self._clock() if now is None else float(now)
+        cutoff = current - retention_days * 86400.0
+        with self._lock:
+            removed = self.observations.prune_expired(retention_days, now=current)
+            removed += self.weights_learner.prune_before(cutoff)
+            removed += max(
+                0,
+                int(self._conn.execute("DELETE FROM scenes WHERE updated < ?", (cutoff,)).rowcount),
+            )
+            removed += max(
+                0,
+                int(self._conn.execute("DELETE FROM sides WHERE updated < ?", (cutoff,)).rowcount),
+            )
+            removed_focus = self.focus.prune_before(cutoff)
+            if removed_focus > 0:
+                removed += removed_focus
+                if self.focus.is_empty():
+                    self._conn.execute("DELETE FROM focus_state")
+                else:
+                    self._conn.execute(
+                        "INSERT OR REPLACE INTO focus_state(id, state) VALUES (1, ?)",
+                        (json.dumps(self.focus.export_state(), ensure_ascii=False),),
+                    )
+            self._recent_apps = [item for item in self._recent_apps if item[0] >= cutoff]
+            self._conn.commit()
+            return removed
 
     # --- 日常摆放观察（隐式学习） ---
 

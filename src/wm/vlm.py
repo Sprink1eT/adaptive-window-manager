@@ -15,9 +15,10 @@ import os
 import sqlite3
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlsplit
 
 import cv2
 import numpy as np
@@ -44,6 +45,17 @@ _BAILIAN_KEY_ENV = "DASHSCOPE_API_KEY"
 _DEEPSEEK_URL = "https://api.deepseek.com/v1"
 _DEEPSEEK_MODEL = "deepseek-chat"
 _DEEPSEEK_KEY_ENV = "DEEPSEEK_API_KEY"
+_LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+def _is_loopback_url(url: str) -> bool:
+    """仅当地址指向本机回环主机时返回 ``True``，防止未开云端时误连公网端点。"""
+    try:
+        host = (urlsplit(url).hostname or "").strip().lower()
+    except ValueError:
+        return False
+    return host in _LOCAL_HOSTS
+
 
 _ROLE_VALUES = tuple(r.value for r in WindowRole if r is not WindowRole.EXCLUDED)
 _SHAPE_VALUES = tuple(s.value for s in ContentShape)
@@ -148,10 +160,14 @@ class VlmLabeler:
         *,
         client: object | None = None,
         time_fn: Callable[[], float] | None = None,
+        local_only_apps: Sequence[str] = (),
     ) -> None:
         self._config = config
         self._client = client
         self._time_fn = time_fn if time_fn is not None else time.time
+        self._local_only_apps = frozenset(
+            app.strip().lower() for app in local_only_apps if app.strip()
+        )
         self._lock = threading.Lock()
         self._db = sqlite3.connect(cache_path or ":memory:", check_same_thread=False)
         self._db.execute(
@@ -164,6 +180,11 @@ class VlmLabeler:
         self._db.commit()
         # 云端调用审计：只记录时间与截图哈希，不含标题或图像
         self.cloud_log: list[tuple[float, str]] = []
+
+    def _is_private(self, process_name: str) -> bool:
+        """进程名为空、在内置隐私名单或用户自定义仅本地名单中，均拒绝打标签与外连。"""
+        proc = process_name.strip().lower()
+        return not proc or is_local_only_process(proc) or proc in self._local_only_apps
 
     # ------------------------------------------------------------------ 缓存
     def _cache_get(self, app_id: str, layout_sig: str) -> VlmCacheEntry | None:
@@ -220,7 +241,10 @@ class VlmLabeler:
     def _backends(self) -> list[_Backend]:
         """按“本地 → 云端百炼 → DeepSeek”构造后端链；云端只在总开关开启时出现。"""
         cfg = self._config
-        chain = [_Backend("local", cfg.base_url, cfg.model, cfg.api_key, False)]
+        chain: list[_Backend] = []
+        primary_is_cloud = not _is_loopback_url(cfg.base_url)
+        if not primary_is_cloud or cfg.allow_cloud:
+            chain.append(_Backend("local", cfg.base_url, cfg.model, cfg.api_key, primary_is_cloud))
         if cfg.allow_cloud:
             chain.append(
                 _Backend(
@@ -244,6 +268,8 @@ class VlmLabeler:
 
     def _client_for(self, backend: _Backend) -> Any | None:
         """注入的客户端优先（测试用）；否则按后端新建 openai 客户端。"""
+        if backend.is_cloud and not self._config.allow_cloud:
+            return None
         if self._client is not None:
             return self._client
         if backend.api_key is None:
@@ -258,6 +284,8 @@ class VlmLabeler:
 
     def _call(self, backend: _Backend, png_b64: str, proc: str) -> WindowTraits | None:
         """调用单个后端并解析；超时、异常、解析失败都返回 ``None``。"""
+        if backend.is_cloud and not self._config.allow_cloud:
+            return None
         client = self._client_for(backend)
         if client is None:
             return None
@@ -300,13 +328,17 @@ class VlmLabeler:
         只发送缩放后的截图和进程名，不含窗口标题。
         """
         # 隐私闸门：必须在任何截图处理/缓存/后端调用之前
-        if is_local_only_process(win.process_name):
+        if self._is_private(win.process_name):
             return None
 
         app_id = compute_app_id(win)
         hit = self._cache_get(app_id, layout_sig)
         if hit is not None:
             return hit.traits
+
+        backends = self._backends()
+        if not backends:
+            return None
 
         import base64
 
@@ -318,10 +350,10 @@ class VlmLabeler:
         png_b64 = base64.b64encode(raw).decode("ascii")
         digest = hashlib.sha256(raw).hexdigest()
 
-        for backend in self._backends():
+        for backend in backends:
             # 双保险：云端后端必须 allow_cloud 且窗口非仅本地
             if backend.is_cloud and (
-                not self._config.allow_cloud or is_local_only_process(win.process_name)
+                not self._config.allow_cloud or self._is_private(win.process_name)
             ):
                 continue
             if backend.is_cloud:

@@ -12,9 +12,11 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
+import hashlib
 import logging
 import os
 import sys
+import threading
 import time
 from collections.abc import Callable, Mapping
 from ctypes import wintypes
@@ -68,6 +70,7 @@ logger = logging.getLogger("wm.app")
 APP_NAME: Final[str] = "自适应窗口管理器"
 _APP_DIR_NAME: Final[str] = "AdaptiveWM"
 _LOG_FILENAME: Final[str] = "awm.log"
+_PRIVACY_CLEANUP_INTERVAL_MS: Final[int] = 15 * 60 * 1000
 
 # Windows 命名互斥量常量
 SINGLE_INSTANCE_MUTEX_NAME: Final[str] = "Local\\AdaptiveWindowManager_SingleInstance"
@@ -295,7 +298,7 @@ def compute_target_rect(win: WindowInfo, profile: Profile) -> Rect:
 
 
 def _friendly_window_name(win: WindowInfo) -> str:
-    """生成简短易读的窗口/应用名称，用于托盘气泡提示。"""
+    """生成简短易读的窗口/应用名称，仅用于托盘气泡等用户界面展示。"""
     proc = win.process_name.strip().lower()
     if proc in _FRIENDLY_APP_NAMES:
         return _FRIENDLY_APP_NAMES[proc]
@@ -305,6 +308,22 @@ def _friendly_window_name(win: WindowInfo) -> str:
     if title:
         return title if len(title) <= 20 else f"{title[:20]}…"
     return "当前窗口"
+
+
+def _log_window_id(win: WindowInfo) -> str:
+    """生成专用于日志的窗口标识（仅含进程名或类名与短哈希，绝不写入窗口标题）。"""
+    proc = win.process_name.strip()
+    cls = win.class_name.strip()
+    label = proc or cls or "unknown"
+    digest = hashlib.sha256(f"{proc}|{cls}|{win.hwnd}".encode()).hexdigest()[:6]
+    return f"{label}#{digest}"
+
+
+def _probe_window_name(win: WindowInfo) -> str:
+    """给 ``ProbeFlow`` 使用的窗口名称（兼容界面提示，同时避免日志路径回退到窗口标题）。"""
+    if win.process_name.strip():
+        return _friendly_window_name(win)
+    return win.class_name.strip() or _log_window_id(win)
 
 
 def _capture_window(hwnd: int):  # type: ignore[no-untyped-def]
@@ -446,6 +465,12 @@ class AppController:
         self._stack_dock_group: tuple[int, ...] = ()
         self._stack_dock_timer = QTimer()  # AppController 不是 QObject，不能传 parent
         self._stack_dock_timer.setInterval(600)
+        self._privacy_cleanup_lock = threading.Lock()
+        self._privacy_cleanup_thread: threading.Thread | None = None
+        self._privacy_cleanup_pending: tuple[Any, int] | None = None
+        self._privacy_cleanup_timer = QTimer()
+        self._privacy_cleanup_timer.setInterval(_PRIVACY_CLEANUP_INTERVAL_MS)
+        self._privacy_cleanup_timer.timeout.connect(self._schedule_privacy_cleanup)
         # 每个动作当前的 (组合键, 是否注册成功)，设置面板“运行状态”页显示用
         self._hotkey_state: dict[str, tuple[str, bool]] = {}
         self._probe: ProbeFlow = (
@@ -456,7 +481,7 @@ class AppController:
                 undo_stack=undo_stack,
                 hotkeys=hotkeys,
                 notify=self._notify,
-                friendly_name=_friendly_window_name,
+                friendly_name=_probe_window_name,
                 runner=ProbeRunner(prober_factory=make_prober_factory(lambda: self.settings)),
                 on_record=self.history.add,
                 toast_timeout_ms=self.settings.toast_timeout_s * 1000,
@@ -568,6 +593,73 @@ class AppController:
             self._observer = None
             self._arrange.set_apply_state_handler(None)
 
+    def start_privacy_cleanup(self) -> None:
+        """启动时补做过期清理；常驻期间独立于设置改动与观察开关定期检查。"""
+        if not self._shutdown_done and not self._privacy_cleanup_timer.isActive():
+            self._schedule_privacy_cleanup()
+            self._privacy_cleanup_timer.start()
+
+    def _schedule_privacy_cleanup(self) -> None:
+        """把过期截图与学习样本清理派发到后台线程，避免阻塞 Qt UI 线程。"""
+        if self._shutdown_done:
+            return
+        # 先在主线程读取学习器与保留期，避免工作线程懒初始化 Learner 或读取到变化中的设置引用
+        learner = self._arrange.learner
+        retention_days = self.settings.learning_retention_days
+        with self._privacy_cleanup_lock:
+            if self._shutdown_done:
+                return
+            self._privacy_cleanup_pending = (learner, retention_days)
+            if self._privacy_cleanup_thread is not None and self._privacy_cleanup_thread.is_alive():
+                return
+            thread = threading.Thread(
+                target=self._privacy_cleanup_worker,
+                name="wm-privacy-cleanup",
+                daemon=True,
+            )
+            self._privacy_cleanup_thread = thread
+            thread.start()
+
+    def wait_privacy_cleanup(self, timeout: float = 5.0) -> bool:
+        """等待当前及排队的后台隐私清理任务完成（测试与协调用）。"""
+        deadline = time.monotonic() + timeout
+        while True:
+            with self._privacy_cleanup_lock:
+                thread = self._privacy_cleanup_thread
+                pending = self._privacy_cleanup_pending
+            if thread is None or not thread.is_alive():
+                return pending is None
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            thread.join(timeout=min(remaining, 0.05))
+
+    def _privacy_cleanup_worker(self) -> None:
+        while True:
+            with self._privacy_cleanup_lock:
+                if self._shutdown_done or self._privacy_cleanup_pending is None:
+                    self._privacy_cleanup_thread = None
+                    return
+                learner, retention_days = self._privacy_cleanup_pending
+                self._privacy_cleanup_pending = None
+            self._prune_expired_data(learner, retention_days)
+
+    def _prune_expired_data(self, learner: Any, retention_days: int) -> None:
+        """在工作线程按保留期清理学习样本与超过 24 小时的调试截图；失败只记日志。"""
+        try:
+            from wm._capture_image import cleanup_debug_images
+
+            cleanup_debug_images()
+        except Exception:
+            logger.warning("清理过期调试图片失败（忽略）", exc_info=True)
+        if self._shutdown_done:
+            return
+        try:
+            if hasattr(learner, "prune_expired"):
+                learner.prune_expired(retention_days)
+        except Exception:
+            logger.warning("清理过期学习样本失败（忽略）", exc_info=True)
+
     def _set_learner_observe(self, enabled: bool) -> None:
         try:
             learner = self._arrange.learner
@@ -600,7 +692,7 @@ class AppController:
         """对指定窗口重新探测（设置面板“重新探测”按钮用）。"""
         if self._probe_busy("重新探测"):
             return False
-        logger.info("面板请求重新探测: %s (hwnd=0x%X)", _friendly_window_name(win), win.hwnd)
+        logger.info("面板请求重新探测: %s (hwnd=0x%X)", _log_window_id(win), win.hwnd)
         return self._start_probe(win, reprobe=True)
 
     def wire_signals(self) -> None:
@@ -734,6 +826,9 @@ class AppController:
 
     def apply_settings(self, settings: Settings) -> list[str]:
         """设置面板点“应用”后生效：重绑快捷键、更新探测参数与能力 B 开关。返回注册失败的动作名。"""
+        retention_changed = (
+            self.settings.learning_retention_days != settings.learning_retention_days
+        )
         self.settings = settings
         self._probe.set_toast_timeout_ms(settings.toast_timeout_s * 1000)
         self._probe.show_progress_overlay = settings.show_progress_overlay
@@ -744,7 +839,11 @@ class AppController:
             settings.height_style,
             "开启" if settings.arrange_enabled else "关闭",
         )
-        return self._register_hotkeys(notify=False)
+        failed = self._register_hotkeys(notify=False)
+        # 恢复默认等调用方可能因热键失败回滚设置；不要提前按临时保留期删除数据。
+        if retention_changed and not failed and not self._shutdown_done:
+            self._schedule_privacy_cleanup()
+        return failed
 
     def arrange_desktop(self) -> bool:
         """响应 ``Ctrl+Alt+L`` 与托盘“排布当前桌面”：触发多窗口自动排布（能力 B）。"""
@@ -864,6 +963,7 @@ class AppController:
         self._probe.finalize_pending()
 
         friendly = _friendly_window_name(win)
+        log_id = _log_window_id(win)
         key = make_key(win)
         profile = self._store.get(key)
         if profile is None:
@@ -871,7 +971,7 @@ class AppController:
             logger.info(
                 "一键适配未命中缓存，启动自动探测: %s (process=%s, class=%s, res=%s, dpi=%d), "
                 "耗时 %.2f ms",
-                friendly,
+                log_id,
                 key.process_name,
                 key.class_name,
                 key.resolution,
@@ -883,7 +983,7 @@ class AppController:
         try:
             target_rect = compute_target_rect(win, profile)
         except ValueError as exc:
-            logger.warning("计算目标矩形失败（%s）: %s", friendly, exc)
+            logger.warning("计算目标矩形失败（%s）: %s", log_id, exc)
             self._tray.show_message(APP_NAME, f"无法适配「{friendly}」：保存的尺寸无效")
             return False
 
@@ -897,7 +997,7 @@ class AppController:
             elapsed_ms = (time.perf_counter() - started_at) * 1000.0
             logger.warning(
                 "一键适配被权限拒绝（可能为提权窗口）: %s (hwnd=0x%X), 耗时 %.2f ms",
-                friendly,
+                log_id,
                 win.hwnd,
                 elapsed_ms,
             )
@@ -910,7 +1010,7 @@ class AppController:
             elapsed_ms = (time.perf_counter() - started_at) * 1000.0
             logger.warning(
                 "一键适配执行失败: %s (hwnd=0x%X), 耗时 %.2f ms, 错误: %s",
-                friendly,
+                log_id,
                 win.hwnd,
                 elapsed_ms,
                 exc,
@@ -921,7 +1021,7 @@ class AppController:
         elapsed_ms = (time.perf_counter() - started_at) * 1000.0
         logger.info(
             "一键适配完成: %s (hwnd=0x%X) -> %dx%d @ (%d, %d), source=%s, 耗时 %.2f ms",
-            friendly,
+            log_id,
             win.hwnd,
             target_rect.width,
             target_rect.height,
@@ -980,7 +1080,7 @@ class AppController:
         elapsed_ms = (time.perf_counter() - started_at) * 1000.0
         logger.info(
             "已保存手动尺寸: %s (process=%s, class=%s, res=%s, dpi=%d) = %dx%d, 耗时 %.2f ms",
-            friendly,
+            _log_window_id(win),
             key.process_name,
             key.class_name,
             key.resolution,
@@ -1046,7 +1146,7 @@ class AppController:
             logger.info("重新探测取消：未获取到有效前台窗口")
             self._tray.show_message(APP_NAME, MSG_NO_TARGET_WINDOW)
             return False
-        logger.info("收到重新探测请求: %s (hwnd=0x%X)", _friendly_window_name(win), win.hwnd)
+        logger.info("收到重新探测请求: %s (hwnd=0x%X)", _log_window_id(win), win.hwnd)
         return self._start_probe(win, reprobe=True)
 
     def _lookup_optimal_size(self, win: WindowInfo) -> tuple[int, int] | None:
@@ -1160,6 +1260,7 @@ class AppController:
         target_win = by_hwnd[target.hwnd]
         started_at = time.perf_counter()
         friendly = _friendly_window_name(target_win)
+        log_id = _log_window_id(target_win)
 
         needs_resize = target_win.rect != target.rect or winapi.is_window_maximized(target.hwnd)
         if needs_resize:
@@ -1168,23 +1269,21 @@ class AppController:
                 winapi.set_window_rect(target.hwnd, target.rect)
             except WindowAccessDenied:
                 self._undo_stack.discard_top()
-                logger.warning("叠放轮换调整尺寸被权限拒绝: %s (hwnd=0x%X)", friendly, target.hwnd)
+                logger.warning("叠放轮换调整尺寸被权限拒绝: %s (hwnd=0x%X)", log_id, target.hwnd)
                 self._tray.show_message(
                     APP_NAME, f"无法调整「{friendly}」：该窗口可能以管理员权限运行"
                 )
                 return False
             except (OSError, ValueError) as exc:
                 self._undo_stack.discard_top()
-                logger.warning(
-                    "叠放轮换调整尺寸失败: %s (hwnd=0x%X): %s", friendly, target.hwnd, exc
-                )
+                logger.warning("叠放轮换调整尺寸失败: %s (hwnd=0x%X): %s", log_id, target.hwnd, exc)
                 return False
 
         winapi.activate_window(target.hwnd)
         elapsed_ms = (time.perf_counter() - started_at) * 1000.0
         logger.info(
             "叠放轮换完成: %s (hwnd=0x%X, %d/%d) -> %dx%d @ (%d, %d), 耗时 %.2f ms",
-            friendly,
+            log_id,
             target.hwnd,
             target.index + 1,
             len(target.group),
@@ -1282,6 +1381,10 @@ class AppController:
         if self._shutdown_done:
             return
         self._shutdown_done = True
+        self._privacy_cleanup_timer.stop()  # 先于学习器关闭，避免回调再访问已关闭的库
+        with self._privacy_cleanup_lock:
+            self._privacy_cleanup_pending = None
+            cleanup_thread = self._privacy_cleanup_thread
         if self._stack_transition is not None:
             self._stack_transition.cancel()
         if self._stack_dock is not None:
@@ -1305,6 +1408,8 @@ class AppController:
                 self._observer = None
         except Exception:
             logger.exception("停止日常摆放观察时发生异常")
+        if cleanup_thread is not None and cleanup_thread.is_alive():
+            cleanup_thread.join(timeout=5.0)
         try:
             self._arrange.shutdown()
         except Exception:
@@ -1510,6 +1615,7 @@ def main() -> None:
         controller.wire_signals()
         tray.show()
         controller.register_default_hotkeys()
+        controller.start_privacy_cleanup()
         controller.sync_observer()
         controller.start_video_hint()
         _prewarm_uia()

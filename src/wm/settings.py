@@ -41,6 +41,8 @@ CAPSULE_EDGES: Final[tuple[str, ...]] = ("left", "right")
 CAPSULE_Y_RATIO_MIN: Final[float] = 0.1
 CAPSULE_Y_RATIO_MAX: Final[float] = 0.9
 DEFAULT_CAPSULE_Y_RATIO: Final[float] = 0.65
+DEFAULT_LEARNING_RETENTION_DAYS: Final[int] = 90
+LEARNING_RETENTION_CHOICES: Final[tuple[int, ...]] = (30, 90, 0)
 
 # 与 wm.hotkey.DEFAULT_HOTKEYS 保持一致（这里不导入 hotkey，避免 settings 依赖 Qt）
 DEFAULT_HOTKEYS: Final[dict[str, str]] = {
@@ -135,6 +137,22 @@ def _migrate_legacy_hotkeys(raw_hotkeys: dict[str, Any]) -> tuple[dict[str, Any]
     return updated, migrated
 
 
+def _validate_retention_days(raw: Any) -> int:
+    """仅允许 30 / 90 / 0（永久），布尔或非法值统一回退默认 90 天。"""
+    if isinstance(raw, bool):
+        return DEFAULT_LEARNING_RETENTION_DAYS
+    if isinstance(raw, int):
+        days = raw
+    elif isinstance(raw, str):
+        try:
+            days = int(raw.strip())
+        except ValueError:
+            return DEFAULT_LEARNING_RETENTION_DAYS
+    else:
+        return DEFAULT_LEARNING_RETENTION_DAYS
+    return days if days in LEARNING_RETENTION_CHOICES else DEFAULT_LEARNING_RETENTION_DAYS
+
+
 def default_settings_path() -> Path:
     """默认设置文件路径 ``%LOCALAPPDATA%\\AdaptiveWM\\settings.json``。"""
     local = os.environ.get("LOCALAPPDATA")
@@ -178,6 +196,9 @@ class Settings:
         floating_capsule_enabled: 是否启用桌面边缘隐藏条（默认关闭）。
         floating_capsule_edge: 边缘条停靠侧边（``"left"`` 或 ``"right"``）。
         floating_capsule_y_ratio: 边缘条纵向停靠比例（夹紧到 ``[0.1, 0.9]``）。
+        debug_capture_enabled: 是否允许写入调试截图到 ``debug/``（默认 ``False``）。
+        learning_retention_days: 学习样本保留天数（仅 ``30`` / ``90`` / ``0``，
+            ``0`` 为永久；默认 ``90``）。
     """
 
     hotkeys: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_HOTKEYS))
@@ -198,6 +219,8 @@ class Settings:
     floating_capsule_enabled: bool = False
     floating_capsule_edge: str = "right"
     floating_capsule_y_ratio: float = DEFAULT_CAPSULE_Y_RATIO
+    debug_capture_enabled: bool = False
+    learning_retention_days: int = DEFAULT_LEARNING_RETENTION_DAYS
 
     def validate(self) -> Settings:
         """把非法值纠正为默认值 / 合法范围，返回自己（方便链式调用）。"""
@@ -241,6 +264,8 @@ class Settings:
             self.local_only_apps = merged_apps
         else:
             self.local_only_apps = list(DEFAULT_LOCAL_ONLY_APPS)
+        self.debug_capture_enabled = bool(self.debug_capture_enabled)
+        self.learning_retention_days = _validate_retention_days(self.learning_retention_days)
         return self
 
     def _validate_capsule_settings(self) -> None:

@@ -420,3 +420,127 @@ def test_reset_clears_history(tmp_path: Path) -> None:
     assert lr.weights_learner.history_size == 0
     lr.close()
     assert Learner(tmp_path / "learn.db").get_weights() == ArrangeWeights()
+
+
+def test_prune_expired_respects_retention_and_boundary(tmp_path: Path) -> None:
+    """超过保留期的观察/选择/场景/侧边/焦点记录被清理，0 表示永久，边界恰好保留。"""
+    import sqlite3
+
+    from wm.observe.store import Observation
+
+    now = 100 * 86400.0
+    cutoff_30 = now - 30 * 86400.0
+    path = tmp_path / "learn.db"
+    lr = Learner(path, clock=lambda: now)
+
+    # 旧记录（31 天前）与边界/新记录（30 天整、1 天前）
+    old_ts = cutoff_30 - 1.0
+    lr.record_observation(
+        Observation(
+            old_ts, "h1", "from_scratch", 1.0, {"adjacency": 0.9}, [{"adjacency": 0.1}], (), ("a",)
+        ),
+        now=old_ts,
+    )
+    lr.record_observation(
+        Observation(
+            cutoff_30,
+            "h2",
+            "from_scratch",
+            1.0,
+            {"adjacency": 0.1},
+            [{"adjacency": 0.9}],
+            (),
+            ("b",),
+        ),
+        now=cutoff_30,
+    )
+    lr.record_scene(["a"], Rect(0, 0, 100, 100), 96, {"a": Rect(0, 0, 50, 50)}, now=old_ts)
+    lr.record_scene(["b"], Rect(0, 0, 100, 100), 96, {"b": Rect(0, 0, 50, 50)}, now=now - 86400.0)
+    lr.record_side("a", "left", now=old_ts)
+    lr.record_side("b", "right", now=now - 86400.0)
+    lr.record_focus("a", now=old_ts)
+
+    # 0 天表示永久保留，不清理
+    assert lr.prune_expired(0, now=now) == 0
+    assert lr.prune_expired(-10, now=now) == 0
+    assert lr.observations.count() == 2
+
+    # 30 天保留期：清理 old_ts 对应 observations/choices/scenes/sides/focus_state 共 5 条
+    removed = lr.prune_expired(30, now=now)
+    assert removed == 5
+    assert lr.observations.count() == 1
+    assert lr.observations.recent(10)[0].app_hash == "h2"
+    assert lr.weights_learner.history_size == 1
+    assert lr.get_scene_rects(["a"], Rect(0, 0, 100, 100), 96) == {}
+    assert lr.get_scene_rects(["b"], Rect(0, 0, 100, 100), 96) != {}
+    assert len(lr.recent_summary()["recent"]) == 1
+
+    # 继续推进到全部过期：choices 清空后权重恢复默认且 weights 表清空
+    removed_all = lr.prune_expired(30, now=now + 60 * 86400.0)
+    assert removed_all >= 4
+    assert lr.observations.count() == 0
+    assert lr.weights_learner.history_size == 0
+    assert lr.get_weights() == ArrangeWeights()
+    lr.close()
+
+    conn = sqlite3.connect(path)
+    for table in ("observations", "choices", "scenes", "sides", "weights", "focus_state"):
+        assert conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0
+    conn.close()
+
+
+def test_weight_learner_prune_before_commits_when_emptied(tmp_path: Path) -> None:
+    """单独调用 WeightLearner.prune_before 清空全部历史时必须提交事务。"""
+    import sqlite3
+
+    from wm.learn import _connect
+
+    path = tmp_path / "weights.db"
+    conn = _connect(path)
+    wl = WeightLearner(conn=conn)
+    wl.add_choice(Choice({"adjacency": 0.9}, [{"adjacency": 0.1}], timestamp=100.0, gain=1.0))
+    assert wl.history_size == 1
+    assert wl.prune_before(200.0) == 1
+    assert wl.history_size == 0
+    assert wl.weights == ArrangeWeights()
+    conn.close()
+
+    # 重开新连接核对 choices 与 weights 均已落盘清空
+    reopened = sqlite3.connect(path)
+    assert reopened.execute("SELECT COUNT(*) FROM choices").fetchone()[0] == 0
+    assert reopened.execute("SELECT COUNT(*) FROM weights").fetchone()[0] == 0
+    reopened.close()
+
+
+def test_prune_expired_drops_old_focus_entries_while_keeping_recent(tmp_path: Path) -> None:
+    """持续切换新应用时，focus_state 中过期的旧应用与关联对必须逐条清除（内存与 SQLite）。"""
+    import sqlite3
+
+    now = 100 * 86400.0
+    old_ts = now - 31 * 86400.0
+    path = tmp_path / "focus_prune.db"
+
+    lr = Learner(path, clock=lambda: now)
+    lr.record_focus("old_a.exe", now=old_ts)
+    lr.record_focus("old_b.exe", now=old_ts + 10.0)
+    assert lr.focus.association("old_a.exe", "old_b.exe") > 0.0
+    lr.close()
+
+    # 新会话继续使用其他应用，使 FocusTracker._last_t 保持最新
+    lr2 = Learner(path, clock=lambda: now)
+    lr2.record_focus("new_c.exe", now=now - 20.0)
+    lr2.record_focus("new_d.exe", now=now - 10.0)
+    removed = lr2.prune_expired(30, now=now)
+    assert removed == 3  # ("old_a.exe", "old_b.exe") 关联对 + old_a.exe + old_b.exe
+    assert lr2.focus.known_apps() == {"new_c.exe", "new_d.exe"}
+    assert lr2.focus.association("old_a.exe", "old_b.exe") == 0.0
+    assert lr2.focus.association("new_c.exe", "new_d.exe") > 0.0
+    lr2.close()
+
+    conn = sqlite3.connect(path)
+    raw_state = conn.execute("SELECT state FROM focus_state WHERE id = 1").fetchone()[0]
+    conn.close()
+    assert "old_a.exe" not in raw_state
+    assert "old_b.exe" not in raw_state
+    assert "new_c.exe" in raw_state
+    assert "new_d.exe" in raw_state
