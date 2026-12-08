@@ -985,3 +985,31 @@ def test_icon_url_makes_fill_transparent_too(qapp: QApplication) -> None:
     """半透明色走样式表时，实心图标（record）的填充也要跟着变透明。"""
     markup = Path(icons.icon_url("record", "#80112233")).read_text(encoding="utf-8")
     assert 'stroke-opacity="0.502"' in markup and 'fill-opacity="0.502"' in markup
+
+
+def test_app_icon_has_exact_bitmaps_for_scaled_tray_sizes(qapp: QApplication) -> None:
+    """托盘在 125% / 150% / 200% 下要的是“逻辑尺寸 × 缩放”的位图，必须能命中精确尺寸。"""
+    from PySide6.QtCore import QSize
+
+    icon = app_icon.app_icon()
+    for logical in (16, 20, 24):
+        for scale in (1.25, 1.5, 2.0):
+            pixmap = icon.pixmap(QSize(logical, logical), scale)
+            assert pixmap.width() == round(logical * scale), (logical, scale)
+            assert pixmap.devicePixelRatio() == pytest.approx(scale), (logical, scale)
+    # 1.0 的请求不能被缩放档顶掉（tests/test_tray.py 依赖这一点）
+    for size in (16, 20, 24, 32, 48, 64):
+        assert icon.pixmap(QSize(size, size)).toImage() == app_icon.render_app_icon(size).toImage()
+
+
+def test_toolbar_controls_have_accessible_names(qapp: QApplication) -> None:
+    """工具栏里没有卡片标题可借的控件（搜索框、类型下拉）要有自己的名称。"""
+    from wm.ui import texts
+    from wm.ui.settings_window import gallery_screens
+
+    screens = gallery_screens()
+    profiles = screens["settings-profiles"]()
+    assert profiles._profiles_page.search.accessibleName() == texts.A11Y_PROFILE_SEARCH
+    rules = screens["settings-rules"]()
+    assert rules._rules.rule_search.accessibleName() == texts.A11Y_RULE_SEARCH
+    assert rules._rules.kind_combo.accessibleName() == texts.A11Y_RULE_KIND

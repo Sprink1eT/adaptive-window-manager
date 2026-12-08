@@ -6,6 +6,11 @@ from wm.types import Rect
 
 DEFAULT_TIMEOUT_MS = 8000
 
+# 设置页里没有卡片标题可借的控件：名称和占位文字同源，读屏器读的就是这些短语
+A11Y_PROFILE_SEARCH = "搜索应用名、窗口类或站点规则"
+A11Y_RULE_SEARCH = "搜索站点"
+A11Y_RULE_KIND = "按类型筛选站点规则"
+
 # 托盘气泡文案
 MSG_PROBE_CANCELLED = "已取消探测，窗口已还原"
 MSG_PROBE_NO_FEASIBLE = "没找到能装下内容的更小尺寸，窗口已还原"

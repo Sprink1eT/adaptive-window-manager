@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
 
 from wm import settings as settings_mod
 from wm.sites import ALL_RULES, SiteKind, SiteRule
+from wm.ui import texts
 from wm.ui.pages.common import (
     TIER_NARROW,
     make_table,
@@ -207,10 +208,12 @@ class RulesPage(Page):
         toolbar = QHBoxLayout()
         toolbar.setSpacing(SPACE["sm"])
         self.rule_search = QLineEdit()
-        self.rule_search.setPlaceholderText("搜索站点")
+        self.rule_search.setPlaceholderText(texts.A11Y_RULE_SEARCH)
+        self.rule_search.setAccessibleName(texts.A11Y_RULE_SEARCH)
         self.rule_search.setClearButtonEnabled(True)
         self.rule_search.textChanged.connect(lambda _t: self.render_rules())
         self.kind_combo = QComboBox()
+        self.kind_combo.setAccessibleName(texts.A11Y_RULE_KIND)
         self.kind_combo.addItem("全部类型", "all")
         for kind, label in KIND_LABELS.items():
             self.kind_combo.addItem(label, kind.value)

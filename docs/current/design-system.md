@@ -306,6 +306,7 @@ gallery_screens.py + scripts/ui_gallery.py   离线截图，肉眼检查一致�
 
 - **程序入口**：`app_icon(paused=...)` / `render_app_icon(size, paused=...)`。用 `QSvgRenderer` 渲染内置 SVG；品牌色不随系统强调色改变，暂停态保持轮廓，只换灰色调。
 - **托盘尺寸**：16 / 20 / 24 各有独立的整数像素几何；20 px 及以下不画标题栏圆点。窗口和任务栏用主图。
+- **缩放档**：`app_icon()` 除了 1.0，还为 16 / 20 / 24 逻辑像素注册 125% / 150% / 200% 的位图（渲染对应物理尺寸并设 `devicePixelRatio`），托盘在任一缩放下都命中精确尺寸，不会拿 16 px 的位图放大。运行中改缩放后 Shell 不会主动重新取图标，所以 `wm.tray` 监听主屏 `logicalDotsPerInchChanged` 并重设一次当前图标。
 - **导出**：`uv run python scripts/export_icons.py` 写出主图和三档托盘 SVG（含暂停态），以及 16/20/24/32/48/64/256 的正常态 PNG 和多尺寸 `app-icon.ico`。加 `--sheet` 查看亮 / 暗背景、正常 / 暂停态；加 `--sheet --zoom 10` 放大检查小尺寸。默认输出到 `gallery-out/icons/`，不进仓库。
 
 ## 7. 材质与降级

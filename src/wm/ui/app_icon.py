@@ -155,9 +155,21 @@ def render_app_icon(size: int, *, paused: bool = False) -> QPixmap:
     return pm
 
 
+# 托盘在 125% / 150% / 200% 缩放下要的是“逻辑尺寸 × 缩放”的位图（16 逻辑像素 = 24 物理像素）。
+# 只注册 1.0 的位图时 Qt 手上只有 16 px 那张，只能放大，图标发虚；
+# 所以小尺寸额外注册带 devicePixelRatio 的版本，让每个缩放档都有精确尺寸可用。
+_TRAY_LOGICAL_SIZES = (16, 20, 24)
+_DPI_SCALES = (1.25, 1.5, 2.0)
+
+
 def app_icon(*, paused: bool = False) -> QIcon:
-    """多尺寸 QIcon：托盘用 16/20/24，窗口、任务栏用较大的位图。"""
+    """多尺寸 QIcon：托盘用 16/20/24（含 125% / 150% / 200% 缩放档），窗口、任务栏用较大的位图。"""
     icon = QIcon()
     for size in _SIZES:
         icon.addPixmap(render_app_icon(size, paused=paused))
+    for logical in _TRAY_LOGICAL_SIZES:
+        for scale in _DPI_SCALES:
+            pixmap = render_app_icon(round(logical * scale), paused=paused)
+            pixmap.setDevicePixelRatio(scale)
+            icon.addPixmap(pixmap)
     return icon
