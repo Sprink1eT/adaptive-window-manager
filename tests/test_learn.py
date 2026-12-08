@@ -510,3 +510,37 @@ def test_weight_learner_prune_before_commits_when_emptied(tmp_path: Path) -> Non
     assert reopened.execute("SELECT COUNT(*) FROM choices").fetchone()[0] == 0
     assert reopened.execute("SELECT COUNT(*) FROM weights").fetchone()[0] == 0
     reopened.close()
+
+
+def test_prune_expired_drops_old_focus_entries_while_keeping_recent(tmp_path: Path) -> None:
+    """持续切换新应用时，focus_state 中过期的旧应用与关联对必须逐条清除（内存与 SQLite）。"""
+    import sqlite3
+
+    now = 100 * 86400.0
+    old_ts = now - 31 * 86400.0
+    path = tmp_path / "focus_prune.db"
+
+    lr = Learner(path, clock=lambda: now)
+    lr.record_focus("old_a.exe", now=old_ts)
+    lr.record_focus("old_b.exe", now=old_ts + 10.0)
+    assert lr.focus.association("old_a.exe", "old_b.exe") > 0.0
+    lr.close()
+
+    # 新会话继续使用其他应用，使 FocusTracker._last_t 保持最新
+    lr2 = Learner(path, clock=lambda: now)
+    lr2.record_focus("new_c.exe", now=now - 20.0)
+    lr2.record_focus("new_d.exe", now=now - 10.0)
+    removed = lr2.prune_expired(30, now=now)
+    assert removed == 3  # ("old_a.exe", "old_b.exe") 关联对 + old_a.exe + old_b.exe
+    assert lr2.focus.known_apps() == {"new_c.exe", "new_d.exe"}
+    assert lr2.focus.association("old_a.exe", "old_b.exe") == 0.0
+    assert lr2.focus.association("new_c.exe", "new_d.exe") > 0.0
+    lr2.close()
+
+    conn = sqlite3.connect(path)
+    raw_state = conn.execute("SELECT state FROM focus_state WHERE id = 1").fetchone()[0]
+    conn.close()
+    assert "old_a.exe" not in raw_state
+    assert "old_b.exe" not in raw_state
+    assert "new_c.exe" in raw_state
+    assert "new_d.exe" in raw_state

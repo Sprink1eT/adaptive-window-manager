@@ -320,6 +320,7 @@ def test_retention_cleanup_runs_at_startup_and_during_an_idle_session(
     tmp_path: Path,
 ) -> None:
     import os
+    import threading
 
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     debug_dir = tmp_path / "AdaptiveWM" / "debug"
@@ -329,12 +330,14 @@ def test_retention_cleanup_runs_at_startup_and_during_an_idle_session(
     os.utime(old_png, (1.0, 1.0))
 
     pruned_days: list[int] = []
+    worker_threads: list[threading.Thread] = []
 
     class _FakeLearner:
         observe_enabled = True
 
         def prune_expired(self, retention_days: int) -> int:
             pruned_days.append(retention_days)
+            worker_threads.append(threading.current_thread())
             return 2
 
     class _FakeArrangeRunner:
@@ -381,6 +384,7 @@ def test_retention_cleanup_runs_at_startup_and_during_an_idle_session(
         timer.setInterval(10)
         ticks = QSignalSpy(timer.timeout)
         controller.start_privacy_cleanup()
+        assert controller.wait_privacy_cleanup()
         assert not old_png.exists()
         assert pruned_days == [90]
         assert timer.isActive()
@@ -393,16 +397,104 @@ def test_retention_cleanup_runs_at_startup_and_during_an_idle_session(
         fresh_png = debug_dir / "fresh.png"
         fresh_png.write_bytes(b"fresh")
         assert ticks.wait(2000)
+        assert controller.wait_privacy_cleanup()
         assert not late_png.exists()
         assert fresh_png.exists()
         assert pruned_days == [90, 90]
         assert ticks.wait(2000)
+        assert controller.wait_privacy_cleanup()
         assert pruned_days == [90, 90, 90]
 
         changed = Settings(arrange_enabled=False, learning_retention_days=30)
         assert controller.apply_settings(changed) == []
+        assert controller.wait_privacy_cleanup()
         assert pruned_days == [90, 90, 90, 30]
         assert timer.isActive()
+        assert all(t is not threading.main_thread() for t in worker_threads)
     finally:
         controller.shutdown()
     assert not timer.isActive()
+
+
+def test_retention_cleanup_off_ui_thread_and_coordinates_shutdown(qapp: QApplication) -> None:
+    """清理过程阻塞时不得卡住 Qt 事件循环，且 shutdown 须等待清理完成后再关库。"""
+    import threading
+
+    from PySide6.QtCore import QTimer
+
+    started = threading.Event()
+    release = threading.Event()
+    events: list[str] = []
+
+    class _SlowLearner:
+        observe_enabled = True
+
+        def prune_expired(self, retention_days: int) -> int:
+            del retention_days
+            assert threading.current_thread() is not threading.main_thread()
+            started.set()
+            assert release.wait(timeout=3.0)
+            events.append("prune_done")
+            return 0
+
+    class _FakeArrangeRunner:
+        busy = False
+        learner = _SlowLearner()
+
+        def set_apply_state_handler(self, _handler: Any) -> None:
+            return None
+
+        def shutdown(self) -> None:
+            events.append("arrange_shutdown")
+
+    class _FakeProbeFlow:
+        busy = False
+        has_pending = False
+
+        def set_toast_timeout_ms(self, _timeout_ms: int) -> None:
+            return None
+
+        def finalize_pending(self) -> None:
+            return None
+
+        def shutdown(self) -> None:
+            return None
+
+    store = ProfileStore(":memory:")
+    tray = TrayController(target_window_finder=lambda: 0)
+    hotkeys = HotkeyManager(qapp, register_fn=lambda *_a: True, unregister_fn=lambda *_a: True)
+    controller = AppController(
+        store=store,
+        undo_stack=UndoStack(),
+        tray=tray,
+        hotkeys=hotkeys,
+        quit_callback=lambda: None,
+        probe_flow=_FakeProbeFlow(),  # type: ignore[arg-type]
+        arrange_runner=_FakeArrangeRunner(),  # type: ignore[arg-type]
+        settings=Settings(arrange_enabled=False, learning_retention_days=90),
+    )
+    try:
+        controller.start_privacy_cleanup()
+        assert started.wait(2.0)
+
+        # 清理线程仍在等待时，主线程事件循环必须立即可响应
+        ui_ticked = False
+
+        def _mark_ui() -> None:
+            nonlocal ui_ticked
+            ui_ticked = True
+
+        QTimer.singleShot(0, _mark_ui)
+        qapp.processEvents()
+        assert ui_ticked is True
+
+        releaser = threading.Timer(0.05, release.set)
+        releaser.start()
+        try:
+            controller.shutdown()
+        finally:
+            releaser.join(timeout=2.0)
+        assert events == ["prune_done", "arrange_shutdown"]
+    finally:
+        release.set()
+        controller.shutdown()

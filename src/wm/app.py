@@ -16,6 +16,7 @@ import hashlib
 import logging
 import os
 import sys
+import threading
 import time
 from collections.abc import Callable, Mapping
 from ctypes import wintypes
@@ -464,9 +465,12 @@ class AppController:
         self._stack_dock_group: tuple[int, ...] = ()
         self._stack_dock_timer = QTimer()  # AppController 不是 QObject，不能传 parent
         self._stack_dock_timer.setInterval(600)
+        self._privacy_cleanup_lock = threading.Lock()
+        self._privacy_cleanup_thread: threading.Thread | None = None
+        self._privacy_cleanup_pending: tuple[Any, int] | None = None
         self._privacy_cleanup_timer = QTimer()
         self._privacy_cleanup_timer.setInterval(_PRIVACY_CLEANUP_INTERVAL_MS)
-        self._privacy_cleanup_timer.timeout.connect(self._prune_expired_data)
+        self._privacy_cleanup_timer.timeout.connect(self._schedule_privacy_cleanup)
         # 每个动作当前的 (组合键, 是否注册成功)，设置面板“运行状态”页显示用
         self._hotkey_state: dict[str, tuple[str, bool]] = {}
         self._probe: ProbeFlow = (
@@ -592,21 +596,67 @@ class AppController:
     def start_privacy_cleanup(self) -> None:
         """启动时补做过期清理；常驻期间独立于设置改动与观察开关定期检查。"""
         if not self._shutdown_done and not self._privacy_cleanup_timer.isActive():
-            self._prune_expired_data()
+            self._schedule_privacy_cleanup()
             self._privacy_cleanup_timer.start()
 
-    def _prune_expired_data(self) -> None:
-        """按当前保留期清理学习样本与超过 24 小时的调试截图；失败只记日志。"""
+    def _schedule_privacy_cleanup(self) -> None:
+        """把过期截图与学习样本清理派发到后台线程，避免阻塞 Qt UI 线程。"""
+        if self._shutdown_done:
+            return
+        # 先在主线程读取学习器与保留期，避免工作线程懒初始化 Learner 或读取到变化中的设置引用
+        learner = self._arrange.learner
+        retention_days = self.settings.learning_retention_days
+        with self._privacy_cleanup_lock:
+            if self._shutdown_done:
+                return
+            self._privacy_cleanup_pending = (learner, retention_days)
+            if self._privacy_cleanup_thread is not None and self._privacy_cleanup_thread.is_alive():
+                return
+            thread = threading.Thread(
+                target=self._privacy_cleanup_worker,
+                name="wm-privacy-cleanup",
+                daemon=True,
+            )
+            self._privacy_cleanup_thread = thread
+            thread.start()
+
+    def wait_privacy_cleanup(self, timeout: float = 5.0) -> bool:
+        """等待当前及排队的后台隐私清理任务完成（测试与协调用）。"""
+        deadline = time.monotonic() + timeout
+        while True:
+            with self._privacy_cleanup_lock:
+                thread = self._privacy_cleanup_thread
+                pending = self._privacy_cleanup_pending
+            if thread is None or not thread.is_alive():
+                return pending is None
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            thread.join(timeout=min(remaining, 0.05))
+
+    def _privacy_cleanup_worker(self) -> None:
+        while True:
+            with self._privacy_cleanup_lock:
+                if self._shutdown_done or self._privacy_cleanup_pending is None:
+                    self._privacy_cleanup_thread = None
+                    return
+                learner, retention_days = self._privacy_cleanup_pending
+                self._privacy_cleanup_pending = None
+            self._prune_expired_data(learner, retention_days)
+
+    def _prune_expired_data(self, learner: Any, retention_days: int) -> None:
+        """在工作线程按保留期清理学习样本与超过 24 小时的调试截图；失败只记日志。"""
         try:
             from wm._capture_image import cleanup_debug_images
 
             cleanup_debug_images()
         except Exception:
             logger.warning("清理过期调试图片失败（忽略）", exc_info=True)
+        if self._shutdown_done:
+            return
         try:
-            learner = self._arrange.learner
             if hasattr(learner, "prune_expired"):
-                learner.prune_expired(self.settings.learning_retention_days)
+                learner.prune_expired(retention_days)
         except Exception:
             logger.warning("清理过期学习样本失败（忽略）", exc_info=True)
 
@@ -792,7 +842,7 @@ class AppController:
         failed = self._register_hotkeys(notify=False)
         # 恢复默认等调用方可能因热键失败回滚设置；不要提前按临时保留期删除数据。
         if retention_changed and not failed and not self._shutdown_done:
-            self._prune_expired_data()
+            self._schedule_privacy_cleanup()
         return failed
 
     def arrange_desktop(self) -> bool:
@@ -1332,6 +1382,9 @@ class AppController:
             return
         self._shutdown_done = True
         self._privacy_cleanup_timer.stop()  # 先于学习器关闭，避免回调再访问已关闭的库
+        with self._privacy_cleanup_lock:
+            self._privacy_cleanup_pending = None
+            cleanup_thread = self._privacy_cleanup_thread
         if self._stack_transition is not None:
             self._stack_transition.cancel()
         if self._stack_dock is not None:
@@ -1355,6 +1408,8 @@ class AppController:
                 self._observer = None
         except Exception:
             logger.exception("停止日常摆放观察时发生异常")
+        if cleanup_thread is not None and cleanup_thread.is_alive():
+            cleanup_thread.join(timeout=5.0)
         try:
             self._arrange.shutdown()
         except Exception:
