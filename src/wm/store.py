@@ -1,13 +1,11 @@
 """窗口尺寸配置（Profile）的本地持久化缓存实现。
 
-底层使用标准库 sqlite3 存储，支持按应用与显示环境读写、手动偏好覆盖自动探测，
-以及 JSON 格式的导入导出。
+底层使用标准库 sqlite3 存储，支持按应用与显示环境读写、手动偏好覆盖自动探测。
 """
 
 from __future__ import annotations
 
 import json
-import math
 import os
 import sqlite3
 from pathlib import Path
@@ -31,7 +29,7 @@ _APP_DIR_NAME = "AdaptiveWM"
 _DEFAULT_DB_FILENAME = "profiles.db"
 _CURRENT_SCHEMA_VERSION = 1
 
-# 统一在写入前/读取后复用同一份 upsert SQL，避免 put 与 import_json 逻辑重复
+# 尺寸配置表的 upsert SQL，同键同来源存在时原地更新
 _UPSERT_SQL = """
 INSERT INTO profiles (
     process_name, class_name, title_rule, res_w, res_h, dpi,
@@ -132,111 +130,6 @@ def _row_to_profile(row: sqlite3.Row) -> Profile:
         source=ProfileSource(str(row["source"])),
         score=float(raw_score) if raw_score is not None else None,
         updated_at=float(row["updated_at"]),
-    )
-
-
-def _profile_to_dict(profile: Profile) -> dict[str, Any]:
-    """将 Profile 转换为可导出为 JSON 的字典结构。"""
-    key = profile.key
-    return {
-        "key": {
-            "process_name": key.process_name,
-            "class_name": key.class_name,
-            "title_rule": key.title_rule,
-            "resolution": [key.resolution[0], key.resolution[1]],
-            "dpi": key.dpi,
-        },
-        "width": profile.width,
-        "height": profile.height,
-        "anchor": profile.anchor.value,
-        "source": profile.source.value,
-        "score": profile.score,
-        "updated_at": profile.updated_at,
-    }
-
-
-def _require_strict_int(value: Any, field: str, *, positive: bool = False) -> int:
-    """校验值是否为严格整数（排除 bool），必要时要求大于 0。"""
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise ValueError(f"{field} 必须为整数")
-    if positive and value <= 0:
-        raise ValueError(f"{field} 必须大于 0")
-    return value
-
-
-def _require_finite_number(value: Any, field: str) -> float:
-    """校验值是否为有限数值（排除 bool、NaN 与 Inf）。"""
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ValueError(f"{field} 必须为数值")
-    number = float(value)
-    if not math.isfinite(number):
-        raise ValueError(f"{field} 必须为有限数值")
-    return number
-
-
-def _dict_to_profile(item: Any, index: int) -> Profile:
-    """校验并解析导入 JSON 中的单条 Profile 对象。"""
-    prefix = f"profiles[{index}]"
-    if not isinstance(item, dict):
-        raise ValueError(f"{prefix} 必须是 JSON 对象")
-
-    raw_key = item.get("key")
-    if not isinstance(raw_key, dict):
-        raise ValueError(f"{prefix}.key 必须是 JSON 对象")
-
-    process_name = raw_key.get("process_name")
-    if not isinstance(process_name, str) or not process_name:
-        raise ValueError(f"{prefix}.key.process_name 必须是非空字符串")
-
-    class_name = raw_key.get("class_name")
-    if not isinstance(class_name, str):
-        raise ValueError(f"{prefix}.key.class_name 必须是字符串")
-
-    title_rule = raw_key.get("title_rule")
-    if title_rule is not None and not isinstance(title_rule, str):
-        raise ValueError(f"{prefix}.key.title_rule 必须是字符串或 null")
-
-    raw_res = raw_key.get("resolution")
-    if not isinstance(raw_res, list) or len(raw_res) != 2:
-        raise ValueError(f"{prefix}.key.resolution 必须是长度为 2 的数组")
-    res_w = _require_strict_int(raw_res[0], f"{prefix}.key.resolution[0]", positive=True)
-    res_h = _require_strict_int(raw_res[1], f"{prefix}.key.resolution[1]", positive=True)
-    dpi = _require_strict_int(raw_key.get("dpi"), f"{prefix}.key.dpi", positive=True)
-
-    width = _require_strict_int(item.get("width"), f"{prefix}.width", positive=True)
-    height = _require_strict_int(item.get("height"), f"{prefix}.height", positive=True)
-
-    raw_anchor = item.get("anchor")
-    try:
-        anchor = Anchor(raw_anchor)
-    except ValueError as exc:
-        raise ValueError(f"{prefix}.anchor 无效: {raw_anchor!r}") from exc
-
-    raw_source = item.get("source")
-    try:
-        source = ProfileSource(raw_source)
-    except ValueError as exc:
-        raise ValueError(f"{prefix}.source 无效: {raw_source!r}") from exc
-
-    raw_score = item.get("score")
-    score = None if raw_score is None else _require_finite_number(raw_score, f"{prefix}.score")
-    updated_at = _require_finite_number(item.get("updated_at"), f"{prefix}.updated_at")
-
-    key = ProfileKey(
-        process_name=process_name,
-        class_name=class_name,
-        title_rule=_decode_title_rule(title_rule) if title_rule is not None else None,
-        resolution=(res_w, res_h),
-        dpi=dpi,
-    )
-    return Profile(
-        key=key,
-        width=width,
-        height=height,
-        anchor=anchor,
-        source=source,
-        score=score,
-        updated_at=updated_at,
     )
 
 
@@ -529,65 +422,6 @@ class ProfileStore:
             """
         ).fetchall()
         return [_row_to_profile(row) for row in rows]
-
-    def export_json(self, path: str) -> None:
-        """将全部配置记录导出为可读的 UTF-8 JSON 文件。
-
-        Args:
-            path: 目标 JSON 文件路径。
-
-        Returns:
-            None。
-        """
-        target = Path(path)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        payload = {
-            "schema_version": _CURRENT_SCHEMA_VERSION,
-            "profiles": [_profile_to_dict(profile) for profile in self.list_all()],
-        }
-        target.write_text(
-            json.dumps(payload, indent=2, ensure_ascii=False) + "\n",
-            encoding="utf-8",
-        )
-
-    def import_json(self, path: str) -> int:
-        """从 JSON 文件导入配置记录并合并写入当前数据库。
-
-        导入前先完整校验数据结构，随后在单个事务内执行合并写入，保证异常时原子回滚。
-
-        Args:
-            path: 源 JSON 文件路径。
-
-        Returns:
-            本次成功导入的配置条数（单位：条）。
-        """
-        raw_text = Path(path).read_text(encoding="utf-8")
-        data = json.loads(raw_text)
-        if not isinstance(data, dict):
-            raise ValueError("导入 JSON 根节点必须是对象")
-
-        version = _require_strict_int(
-            data.get("schema_version"),
-            "schema_version",
-            positive=True,
-        )
-        if version > _CURRENT_SCHEMA_VERSION:
-            raise ValueError(
-                f"不支持的导出文件 schema_version: {version}"
-                f"（当前仅支持 <= {_CURRENT_SCHEMA_VERSION}）"
-            )
-
-        raw_profiles = data.get("profiles")
-        if not isinstance(raw_profiles, list):
-            raise ValueError("profiles 字段必须是数组")
-
-        profiles = [_dict_to_profile(item, idx) for idx, item in enumerate(raw_profiles)]
-        with self._conn:
-            self._conn.executemany(
-                _UPSERT_SQL,
-                [_profile_to_params(profile) for profile in profiles],
-            )
-        return len(profiles)
 
     def save_envelope(self, envelope: SizeEnvelope) -> None:
         """写入或更新指定应用的尺寸包络缓存。
