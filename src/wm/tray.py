@@ -49,6 +49,8 @@ MENU_TEXT_LIBRARY: Final[str] = "已记住的尺寸…"
 MENU_TEXT_SETTINGS: Final[str] = "设置与状态…"
 MENU_TEXT_ONBOARDING: Final[str] = "重新查看引导"
 MENU_TEXT_QUIT: Final[str] = "退出"
+MENU_TEXT_CAPSULE_SHOW: Final[str] = "显示边缘条"
+MENU_TEXT_CAPSULE_HIDE: Final[str] = "隐藏边缘条"
 
 # Windows 通知区小图标的逻辑边长（100% 缩放下的 SM_CXSMICON），实际槽位是它乘当前缩放。
 TRAY_LOGICAL_ICON_SIZE: Final[int] = 16
@@ -222,6 +224,7 @@ class TrayController(QObject):
     settings_requested = Signal()
     undo_requested = Signal()
     onboarding_requested = Signal()
+    capsule_toggled = Signal(bool)
 
     def __init__(
         self,
@@ -257,6 +260,7 @@ class TrayController(QObject):
         self._paused: bool = False
         self._last_target_hwnd: int | None = None
         self._captured_before_menu: bool = False
+        self._capsule_visible: bool = False
 
         # 预生成正常与暂停两套动态矢量图标，切换状态时零开销
         self._active_icon = create_tray_icon(paused=False)
@@ -271,6 +275,7 @@ class TrayController(QObject):
         self._fit_action = QAction(MENU_TEXT_FIT, self._menu)
         self._arrange_action = QAction(MENU_TEXT_ARRANGE, self._menu)
         self._pause_action = QAction(MENU_TEXT_PAUSE, self._menu)
+        self._capsule_action = QAction(MENU_TEXT_CAPSULE_SHOW, self._menu)
         self._library_action = QAction(MENU_TEXT_LIBRARY, self._menu)
         self._settings_action = QAction(MENU_TEXT_SETTINGS, self._menu)
         self._onboarding_action = QAction(MENU_TEXT_ONBOARDING, self._menu)
@@ -283,6 +288,7 @@ class TrayController(QObject):
         set_action_icon(self._fit_action, "resize")
         set_action_icon(self._arrange_action, "layers")
         set_action_icon(self._pause_action, "pause")
+        set_action_icon(self._capsule_action, "grid_view")
         set_action_icon(self._library_action, "library")
         set_action_icon(self._settings_action, "settings")
         set_action_icon(self._onboarding_action, "sparkle")
@@ -299,6 +305,7 @@ class TrayController(QObject):
         self._menu.addAction(self._arrange_action)
         self._menu.addAction(self._undo_action)
         self._menu.addAction(self._pause_action)
+        self._menu.addAction(self._capsule_action)
         self._menu.addSeparator()
         self._menu.addAction(self._library_action)
         self._menu.addAction(self._settings_action)
@@ -333,6 +340,7 @@ class TrayController(QObject):
         self._fit_action.triggered.connect(self._on_fit_triggered)
         self._arrange_action.triggered.connect(self._on_arrange_triggered)
         self._pause_action.triggered.connect(self._on_pause_triggered)
+        self._capsule_action.triggered.connect(self._on_capsule_triggered)
         self._quit_action.triggered.connect(self._on_quit_triggered)
         self._undo_action.triggered.connect(self.undo_requested)
         self._library_action.triggered.connect(self.settings_requested)
@@ -526,6 +534,20 @@ class TrayController(QObject):
     def _on_menu_about_to_hide(self) -> None:
         """菜单关闭时复位捕获标记，避免信号时序差异留下过期状态。"""
         self._captured_before_menu = False
+
+    @property
+    def capsule_action(self) -> QAction:
+        """“显示 / 隐藏边缘条”菜单项（文字随当前状态在“显示”“隐藏”间切换）。"""
+        return self._capsule_action
+
+    def set_capsule_visible(self, visible: bool) -> None:
+        """按边缘条当前是否显示，同步菜单项文字（点它的结果就是取反）。"""
+        self._capsule_visible = bool(visible)
+        self._capsule_action.setText(MENU_TEXT_CAPSULE_HIDE if visible else MENU_TEXT_CAPSULE_SHOW)
+
+    def _on_capsule_triggered(self) -> None:
+        """点击“显示 / 隐藏边缘条”：只发出目标状态，真正切换与持久化由应用控制器完成。"""
+        self.capsule_toggled.emit(not self._capsule_visible)
 
     def set_arrange_enabled(self, enabled: bool) -> None:
         """按能力 B 开关同步“排布当前桌面”菜单项的可用状态。"""

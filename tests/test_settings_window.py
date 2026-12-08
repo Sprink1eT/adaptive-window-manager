@@ -1289,3 +1289,16 @@ def test_external_hotkey_capture_hint(window: SettingsWindow) -> None:
 
     texts = [label.text() for label in window._general.findChildren(QLabel)]
     assert any("若按下后直接触发了其他软件" in text for text in texts)
+
+
+def test_collect_settings_keeps_runtime_capsule_changes(
+    window: SettingsWindow, backend: FakeBackend
+) -> None:
+    """回归：打开设置页后用托盘 / 拖动改了边缘条，点“应用”不能用旧快照把它们回滚。"""
+    backend.settings.floating_capsule_enabled = True
+    backend.settings.floating_capsule_edge = "left"
+    backend.settings.floating_capsule_y_ratio = 0.3
+    collected = window.collect_settings()
+    assert collected.floating_capsule_enabled is True
+    assert collected.floating_capsule_edge == "left"
+    assert collected.floating_capsule_y_ratio == 0.3

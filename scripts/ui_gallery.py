@@ -25,8 +25,10 @@ from PySide6.QtGui import QColor, QPainter, QPaintEvent  # noqa: E402
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QVBoxLayout, QWidget  # noqa: E402
 
 from wm.ui import icons, tokens  # noqa: E402
+from wm.ui._edge_capsule_preview import preview_capsule  # noqa: E402 - 边缘条（隐藏 / 悬停 / 展开）
 from wm.ui.arrange_preview import preview_canvas  # noqa: E402 - 能力 B 排布预览（离线渲染）
 from wm.ui.arrange_toast import preview_arrange_toast  # noqa: E402 - 能力 B 结果卡片
+from wm.ui.edge_capsule_logic import CapsulePhase  # noqa: E402
 from wm.ui.theme_manager import current_theme, ensure_installed  # noqa: E402
 from wm.ui.tokens import SIZE, SPACE  # noqa: E402
 from wm.ui.widgets import (  # noqa: E402
@@ -324,6 +326,10 @@ def main(argv: list[str] | None = None) -> int:
             for name, size in ARRANGE_PREVIEW_SHOTS
         },
         "arrange-toast": preview_arrange_toast,
+        # 边缘条三种静止外观；窗口带透明背景，PNG 的圆角外圈应是透明而不是黑色
+        "edge-capsule-hidden": lambda: preview_capsule(CapsulePhase.HIDDEN),
+        "edge-capsule-hover": lambda: preview_capsule(CapsulePhase.HOVER),
+        "edge-capsule-expanded": lambda: preview_capsule(CapsulePhase.EXPANDED),
     }
     for dark in (False, True):
         manager.set_override(dark=dark, accent=args.accent)

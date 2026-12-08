@@ -399,7 +399,7 @@ def test_tray_left_click_and_double_click_open_settings(qapp: QApplication) -> N
 
 
 def test_tray_menu_groups_and_readonly_target_row(qapp: QApplication) -> None:
-    """分组顺序：只读目标行 → 分隔 → 适配/排布/撤销/暂停 → 分隔 → 设置/引导 → 分隔 → 退出。"""
+    """分组：目标行 | 适配/排布/撤销/暂停/边缘条 | 设置/引导 | 退出。"""
     tray = TrayController(
         target_window_finder=lambda: 0x3001,
         target_window_namer=lambda hwnd: "notepad",
@@ -413,6 +413,7 @@ def test_tray_menu_groups_and_readonly_target_row(qapp: QApplication) -> None:
         tray.arrange_action,
         tray.undo_action,
         tray.pause_action,
+        tray.capsule_action,
         None,
         tray.library_action,
         tray.settings_action,
@@ -482,3 +483,18 @@ def test_tray_onboarding_action_position_a11y_and_signal(qapp: QApplication) -> 
     assert pause_fired == []
     assert tray.paused is False
     assert action.text() == MENU_TEXT_ONBOARDING
+
+
+def test_tray_capsule_action_text_follows_state_and_emits_target(qapp: QApplication) -> None:
+    """“显示/隐藏边缘条”：文字随状态切换，点击只发出取反后的目标状态。"""
+    tray = TrayController(target_window_finder=lambda: None, hotkey_hints_loader=dict)
+    action = tray.capsule_action
+    assert action.text() == "显示边缘条" and not action.icon().isNull()
+    got: list[bool] = []
+    tray.capsule_toggled.connect(got.append)
+    action.trigger()
+    assert got == [True]
+    tray.set_capsule_visible(True)
+    assert action.text() == "隐藏边缘条"
+    action.trigger()
+    assert got == [True, False]
