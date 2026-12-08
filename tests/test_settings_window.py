@@ -498,7 +498,15 @@ def test_hotkey_validation(window: SettingsWindow) -> None:
     assert window._hotkey_errors["save"].isHidden()
 
 
+def _activate_recording_window(window: SettingsWindow) -> None:
+    window.show()
+    window.navigate("general", animate=False)
+    window.activateWindow()
+    QApplication.processEvents()
+
+
 def test_hotkey_card_caps_and_recording(window: SettingsWindow) -> None:
+    _activate_recording_window(window)
     card = window._general.hotkey_cards["fit"]
     assert card.caps.combo == "Ctrl+Alt+F"
     assert card.edit.isHidden()
@@ -830,6 +838,7 @@ def test_video_hint_toggle_round_trips(window: Any, backend: FakeBackend) -> Non
 
 
 def test_recording_cancel_and_hide_restore(window: SettingsWindow, backend: FakeBackend) -> None:
+    _activate_recording_window(window)
     window.show()
     window.navigate("general", animate=False)
     card = window._general.hotkey_cards["fit"]
@@ -844,6 +853,7 @@ def test_recording_cancel_and_hide_restore(window: SettingsWindow, backend: Fake
 
 @pytest.mark.parametrize("result", ["ok", "invalid", "external", "internal", "error"])
 def test_recording_probe_states(window: SettingsWindow, backend: FakeBackend, result: str) -> None:
+    _activate_recording_window(window)
     from wm.status import HotkeyProbe
 
     backend.probe_combo = lambda _combo, **_kwargs: HotkeyProbe(result)
@@ -900,7 +910,27 @@ def test_migration_notice_consumed(window: SettingsWindow, backend: FakeBackend)
     assert len(backend.applied) == count
 
 
+def test_migration_notice_save_failure_is_visible_and_retryable(
+    window: SettingsWindow, backend: FakeBackend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dataclasses import replace
+
+    backend.settings = replace(backend.settings, hotkey_migration_notice=True)
+    window._base_settings = backend.settings
+
+    def fail(_settings: Settings) -> list[str]:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(backend, "apply_settings", fail)
+    window._show_migration_notice()
+    assert window._base_settings.hotkey_migration_notice
+    assert "保存提示状态失败" in window._status_bar.text()
+    assert not window._general.migration_notice.isHidden()
+
+
 def test_recording_exception_recovers(window: SettingsWindow, backend: FakeBackend) -> None:
+    _activate_recording_window(window)
+
     def fail(_combo: str, **_kwargs: object) -> object:
         raise RuntimeError("probe failed")
 
@@ -913,6 +943,7 @@ def test_recording_exception_recovers(window: SettingsWindow, backend: FakeBacke
 
 
 def test_recording_escape_recovers(window: SettingsWindow, backend: FakeBackend) -> None:
+    _activate_recording_window(window)
     from PySide6.QtTest import QTest
 
     card = window._general.hotkey_cards["fit"]
@@ -923,6 +954,7 @@ def test_recording_escape_recovers(window: SettingsWindow, backend: FakeBackend)
 
 
 def test_recording_with_real_qt_key_events(window: SettingsWindow, backend: FakeBackend) -> None:
+    _activate_recording_window(window)
     from PySide6.QtTest import QTest
 
     card = window._general.hotkey_cards["fit"]
@@ -938,6 +970,7 @@ def test_recording_with_real_qt_key_events(window: SettingsWindow, backend: Fake
 
 
 def test_recording_focus_loss_restores(window: SettingsWindow, backend: FakeBackend) -> None:
+    _activate_recording_window(window)
     from PySide6.QtGui import QFocusEvent
 
     card = window._general.hotkey_cards["fit"]
@@ -948,6 +981,7 @@ def test_recording_focus_loss_restores(window: SettingsWindow, backend: FakeBack
 
 
 def test_recording_window_close_restores(window: SettingsWindow, backend: FakeBackend) -> None:
+    _activate_recording_window(window)
     window.show()
     window.navigate("general", animate=False)
     card = window._general.hotkey_cards["fit"]
@@ -959,6 +993,7 @@ def test_recording_window_close_restores(window: SettingsWindow, backend: FakeBa
 def test_starting_another_recorder_restores_before_new_suspend(
     window: SettingsWindow, backend: FakeBackend
 ) -> None:
+    _activate_recording_window(window)
     first = window._general.hotkey_cards["fit"]
     second = window._general.hotkey_cards["undo"]
     first.start_recording()
@@ -989,6 +1024,7 @@ def test_reset_rejects_conflict_with_unapplied_draft(
 def test_actions_finish_recording_before_updating_settings(
     window: SettingsWindow, backend: FakeBackend, operation: str
 ) -> None:
+    _activate_recording_window(window)
     card = window._general.hotkey_cards["fit"]
     card.start_recording()
     calls = {
@@ -1006,6 +1042,7 @@ def test_actions_finish_recording_before_updating_settings(
 def test_confirm_rechecks_candidate_after_other_draft_changes(
     window: SettingsWindow, backend: FakeBackend
 ) -> None:
+    _activate_recording_window(window)
     from wm.status import HotkeyProbe
 
     def probe(combo: str, *, ignore: str | None = None, **_kwargs: object) -> HotkeyProbe:
@@ -1029,6 +1066,7 @@ def test_confirm_rechecks_candidate_after_other_draft_changes(
 
 
 def test_swap_finishes_other_active_recorder(window: SettingsWindow, backend: FakeBackend) -> None:
+    _activate_recording_window(window)
     fit = window._general.hotkey_cards["fit"]
     undo = window._general.hotkey_cards["undo"]
     undo.start_recording()
@@ -1044,6 +1082,7 @@ def test_swap_finishes_other_active_recorder(window: SettingsWindow, backend: Fa
 def test_accept_finishes_other_active_recorder(
     window: SettingsWindow, backend: FakeBackend
 ) -> None:
+    _activate_recording_window(window)
     fit = window._general.hotkey_cards["fit"]
     undo = window._general.hotkey_cards["undo"]
     fit.start_recording()
@@ -1053,3 +1092,109 @@ def test_accept_finishes_other_active_recorder(
     assert backend.calls[-1] == "resume"
     assert not undo.edit._recording
     assert fit.combo() == "Ctrl+Alt+G"
+
+
+def test_background_invoke_restores_hotkeys(window: SettingsWindow, backend: FakeBackend) -> None:
+    from PySide6.QtWidgets import QWidget
+
+    _activate_recording_window(window)
+    other = QWidget()
+    other.show()
+    other.activateWindow()
+    QApplication.processEvents()
+    try:
+        card = window._general.hotkey_cards["fit"]
+        card.change_btn.click()
+        assert backend.calls[-2:] == ["suspend", "resume"]
+        assert not card.edit._recording
+        assert card.edit.isHidden()
+        assert "焦点" in window._status_bar.text()
+    finally:
+        other.close()
+
+
+@pytest.mark.parametrize("ending", ["escape", "focus", "hide"])
+def test_cancel_after_modifier_does_not_mark_dirty(window: SettingsWindow, ending: str) -> None:
+    from PySide6.QtGui import QFocusEvent
+    from PySide6.QtTest import QTest
+
+    _activate_recording_window(window)
+    card = window._general.hotkey_cards["fit"]
+    assert not window.has_unapplied_changes
+    card.start_recording()
+    QTest.keyPress(card.edit, Qt.Key.Key_Control)
+    if ending == "escape":
+        QTest.keyRelease(card.edit, Qt.Key.Key_Control)
+        QTest.keyClick(card.edit, Qt.Key.Key_Escape)
+    elif ending == "focus":
+        QApplication.sendEvent(card.edit, QFocusEvent(QEvent.Type.FocusOut))
+    else:
+        card.edit.hide()
+    assert not window.has_unapplied_changes
+    assert card.combo() == DEFAULT_HOTKEYS["fit"]
+
+
+def test_altgr_does_not_pollute_next_shortcut(window: SettingsWindow) -> None:
+    from PySide6.QtTest import QTest
+
+    _activate_recording_window(window)
+    card = window._general.hotkey_cards["fit"]
+    card.start_recording()
+    QTest.keyPress(card.edit, Qt.Key.Key_AltGr)
+    QTest.keyRelease(card.edit, Qt.Key.Key_AltGr)
+    QTest.keyClick(
+        card.edit,
+        Qt.Key.Key_G,
+        Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier,
+    )
+    assert card._candidate == "Ctrl+Alt+G"
+
+
+def test_modified_escape_is_probed(window: SettingsWindow, backend: FakeBackend) -> None:
+    from PySide6.QtTest import QTest
+
+    from wm.status import HotkeyProbe
+
+    _activate_recording_window(window)
+    observed: list[str] = []
+
+    def probe(combo: str, **_kwargs: object) -> HotkeyProbe:
+        observed.append(combo)
+        return HotkeyProbe.INVALID
+
+    backend.probe_combo = probe
+    card = window._general.hotkey_cards["fit"]
+    card.start_recording()
+    QTest.keyClick(card.edit, Qt.Key.Key_Escape, Qt.KeyboardModifier.ControlModifier)
+    assert observed == ["Ctrl+Esc"]
+    assert "无效" in card.error_label.text()
+
+
+@pytest.mark.parametrize("operation", ["single", "all", "apply", "defaults", "swap", "load"])
+def test_operations_discard_pending_candidate(window: SettingsWindow, operation: str) -> None:
+    _activate_recording_window(window)
+    card = window._general.hotkey_cards["fit"]
+    card.start_recording()
+    card.edit.setKeySequence(pf.combo_to_sequence("Ctrl+Alt+G"))
+    assert card._candidate
+    actions = {
+        "single": lambda: window._reset_hotkey("fit"),
+        "all": window._reset_all_hotkeys,
+        "apply": window._on_apply,
+        "defaults": window._on_restore_defaults,
+        "swap": lambda: window._swap_hotkey("undo", "Ctrl+Alt+F"),
+        "load": lambda: window._load_settings_into_widgets(Settings()),
+    }
+    actions[operation]()
+    assert not card._candidate
+    assert card.accept_btn.isHidden()
+    assert card.swap_btn.isHidden()
+    assert all(button.isHidden() for button in card.suggestion_btns)
+
+
+def test_reset_recomputes_dirty(window: SettingsWindow, backend: FakeBackend) -> None:
+    window._general.hotkey_cards["fit"].set_combo("Ctrl+Alt+G")
+    window._mark_dirty()
+    assert window.has_unapplied_changes
+    window._reset_hotkey("fit")
+    assert not window.has_unapplied_changes

@@ -60,6 +60,7 @@ class HotkeyRecorder(QKeySequenceEdit):
         if not self._recording:
             return
         self._recording = False
+        self.handling_key = True
         try:
             if cancel:
                 self.setKeySequence(self._original)
@@ -72,7 +73,10 @@ class HotkeyRecorder(QKeySequenceEdit):
             except Exception:
                 self._report("恢复快捷键失败，请重新启动程序")
             notify_state_changed(self, CHECKED_STATE)
-            self.recordingEnded.emit()
+            try:
+                self.recordingEnded.emit()
+            finally:
+                self.handling_key = False
 
     def focusOutEvent(self, event: QFocusEvent) -> None:  # noqa: N802
         super().focusOutEvent(event)
@@ -83,8 +87,11 @@ class HotkeyRecorder(QKeySequenceEdit):
         super().hideEvent(event)
 
     def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802
-        if event.key() == Qt.Key.Key_Escape:
+        if event.key() == Qt.Key.Key_Escape and event.modifiers() == Qt.KeyboardModifier.NoModifier:
             self.finish(cancel=True)
+            event.accept()
+            return
+        if event.key() == Qt.Key.Key_AltGr:
             event.accept()
             return
         self.handling_key = True
@@ -100,3 +107,9 @@ class HotkeyRecorder(QKeySequenceEdit):
             Qt.Key.Key_AltGr,
         ):
             self.sequenceCaptured.emit()
+
+    def keyReleaseEvent(self, event: QKeyEvent) -> None:  # noqa: N802
+        if event.key() == Qt.Key.Key_AltGr:
+            event.accept()
+            return
+        super().keyReleaseEvent(event)

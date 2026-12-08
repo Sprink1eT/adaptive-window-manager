@@ -349,6 +349,7 @@ def test_widgets_smoke(qapp: QApplication, restore_theme: None) -> None:
         EmptyState,
         FluentWindow,
         FlyoutSurface,
+        HotkeyRecorder,
         IconButton,
         InfoBar,
         KeyCaps,
@@ -423,6 +424,15 @@ def test_widgets_smoke(qapp: QApplication, restore_theme: None) -> None:
     caps.set_combo("Win+Shift+S")
     qapp.processEvents()  # 让 deleteLater 的旧键帽真正销毁
     assert caps.combo == "Win+Shift+S"
+
+    # 快捷键录制控件有独立的输入名称，并在结束时恢复热键。
+    recorder = HotkeyRecorder("fit", "一键适配当前窗口")
+    calls: list[str] = []
+    recorder.configure(lambda: calls.append("suspend"), lambda: calls.append("resume") or [], print)
+    assert recorder.accessibleName() == "录制一键适配当前窗口快捷键"
+    assert recorder.start()
+    recorder.finish(cancel=True)
+    assert calls == ["suspend", "resume"]
 
     # 设置卡片
     card = SettingCard("标题", "说明", icon="power")

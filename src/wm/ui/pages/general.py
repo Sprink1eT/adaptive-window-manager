@@ -116,6 +116,7 @@ class HotkeyCard(SettingCard):
         return pf.sequence_to_combo(self.edit.keySequence())
 
     def set_combo(self, combo: str) -> None:
+        self._clear_candidate()
         self._updating = True
         try:
             self.edit.setKeySequence(pf.combo_to_sequence(combo))
@@ -130,7 +131,15 @@ class HotkeyCard(SettingCard):
             return
         self.caps.setVisible(False)
         self.edit.setVisible(True)
-        self.edit.setFocus(Qt.FocusReason.OtherFocusReason)
+        try:
+            self.edit.setFocus(Qt.FocusReason.OtherFocusReason)
+            focused = self.edit.hasFocus()
+        except Exception:
+            focused = False
+        if not focused:
+            self.edit.finish(cancel=True)
+            self.edit._report("无法获取键盘焦点，请先激活设置窗口")
+            return
         self.change_btn.setEnabled(False)
         self.change_icon_btn.setEnabled(False)
 
@@ -186,6 +195,7 @@ class HotkeyCard(SettingCard):
 
     def _clear_candidate(self) -> None:
         self._candidate = ""
+        self._suggestions = []
         self.accept_btn.hide()
         self.swap_btn.hide()
         for button in self.suggestion_btns:
@@ -195,8 +205,10 @@ class HotkeyCard(SettingCard):
         if self._updating or self.edit.handling_key:
             return
         if not self.edit._recording:
-            self.caps.set_combo(self.combo())
-            self._on_changed(self.action)
+            combo = self.combo()
+            if combo != self.caps.combo:
+                self.caps.set_combo(combo)
+                self._on_changed(self.action)
             return
         candidate = self.combo()
         try:
@@ -242,7 +254,8 @@ class HotkeyCard(SettingCard):
             self._clear_candidate()
             self.set_error("快捷键状态已变化，请重新录制")
             return
-        self.set_combo(self._candidate)
+        candidate = self._candidate
+        self.set_combo(candidate)
         self._clear_candidate()
         self.set_error("")
         self._on_changed(self.action)

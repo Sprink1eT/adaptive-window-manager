@@ -706,6 +706,7 @@ class SettingsWindow(FluentWindow):
 
     def _swap_hotkey(self, action: str, combo: str) -> None:
         self._finish_recording()
+        self._clear_hotkey_candidates()
         try:
             key = parse_hotkey(combo)
             other = next(
@@ -734,8 +735,13 @@ class SettingsWindow(FluentWindow):
         for card in self._general.hotkey_cards.values():
             card.edit.finish(cancel=True)
 
+    def _clear_hotkey_candidates(self) -> None:
+        for card in self._general.hotkey_cards.values():
+            card._clear_candidate()
+
     def _reset_hotkeys(self, names: list[str] | None) -> None:
         self._finish_recording()
+        self._clear_hotkey_candidates()
         targets = set(names if names is not None else settings_mod.DEFAULT_HOTKEYS)
         updated = dict(self._backend.get_settings().hotkeys)
         updated.update({name: settings_mod.DEFAULT_HOTKEYS[name] for name in targets})
@@ -753,6 +759,7 @@ class SettingsWindow(FluentWindow):
             self._base_settings = replace(self._base_settings, hotkeys=updated)
             self.refresh_status()
             self.validate_hotkeys()
+            self._set_dirty(self.collect_settings() != self._backend.get_settings())
             self.show_message("快捷键注册失败：" + "、".join(failed) if failed else "快捷键已还原")
         except Exception:
             logger.exception("重置快捷键失败")
@@ -844,6 +851,7 @@ class SettingsWindow(FluentWindow):
 
     def _on_apply(self) -> None:
         self._finish_recording()
+        self._clear_hotkey_candidates()
         if not self.validate_hotkeys():
             self.navigate("general")
             self.show_message(MSG_FIX_HOTKEYS)
@@ -1043,7 +1051,7 @@ def gallery_screens() -> dict[str, Callable[[], QWidget]]:
             lambda: [],
             lambda _text: None,
         )
-        card.start_recording()
+        card.edit.start()
         card.edit.setKeySequence(pf.combo_to_sequence("Ctrl+Alt+K"))
         return win
 
