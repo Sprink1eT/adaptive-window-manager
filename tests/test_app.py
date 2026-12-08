@@ -787,6 +787,7 @@ def test_main_full_startup_sequence_and_finally_cleanup(
             self.arrange_requested = _FakeSignal()
             self.pause_toggled = _FakeSignal()
             self.quit_requested = _FakeSignal()
+            self.undo_requested = _FakeSignal()
             self.settings_requested = _FakeSignal()
             order.append("tray_init")
 
@@ -923,3 +924,17 @@ def test_hang_watchdog_install_and_uninstall_cleans_up(
         app_mod._uninstall_hang_watchdog()
     finally:
         app_mod._uninstall_hang_watchdog()
+
+
+def test_tray_undo_action_triggers_controller_undo(
+    qapp: QApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """托盘“撤销上一步”不能是死按钮：点击后要走到 undo_last。"""
+    controller, _store, _undo, tray, _hk, _msgs, _quit = _build_controller(qapp)
+    calls: list[bool] = []
+    # 先替换再 wire_signals：信号连接的是 wire_signals 时刻的 undo_last
+    monkeypatch.setattr(controller, "undo_last", lambda: calls.append(True) or True)
+    controller.wire_signals()
+    tray.undo_action.trigger()
+    assert calls == [True]
+    controller.shutdown()

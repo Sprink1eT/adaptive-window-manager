@@ -21,7 +21,7 @@ import sys
 from collections.abc import Callable
 
 from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, Qt
-from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPaintEvent, QPixmap
+from PySide6.QtGui import QAction, QColor, QIcon, QKeySequence, QPainter, QPaintEvent, QPixmap
 from PySide6.QtWidgets import QMenu, QWidget
 
 from wm.ui import effects, icons
@@ -184,22 +184,31 @@ def _build_sample_menu() -> QMenu:
     """
     menu = QMenu()
     style_menu(menu)
-    rows: list[tuple[str, str] | None] = [
-        ("一键适配当前窗口", "resize"),
-        ("暂停", "pause"),
+    # (文字, 图标, 快捷键提示, 是否只读)；None = 分隔线。分组与 TrayController 一致
+    rows: list[tuple[str, str, str, bool] | None] = [
+        ("当前窗口：notepad", "info", "", True),
         None,
-        ("已记住的尺寸…", "library"),
-        ("设置与状态…", "settings"),
+        ("一键适配当前窗口", "resize", "Ctrl+Alt+F", False),
+        ("排布当前桌面", "layers", "Ctrl+Alt+L", False),
+        ("撤销上一步", "undo", "Ctrl+Alt+Z", False),
+        ("暂停", "pause", "", False),
         None,
-        ("退出", "power"),
+        ("已记住的尺寸…", "library", "", False),
+        ("设置与状态…", "settings", "", False),
+        None,
+        ("退出", "power", "", False),
     ]
     for row in rows:
         if row is None:
             menu.addSeparator()
             continue
-        text, icon_name = row
+        text, icon_name, hint, readonly = row
         action = menu.addAction(text)
         set_action_icon(action, icon_name)
+        action.setEnabled(not readonly)
+        if hint:
+            action.setShortcutContext(Qt.ShortcutContext.WidgetShortcut)
+            action.setShortcut(QKeySequence(hint))
     return menu
 
 
