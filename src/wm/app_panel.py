@@ -69,6 +69,7 @@ class AppPanelBackend:
         | None = None,
         suspend_for_recording: Callable[[], None] | None = None,
         resume_after_recording: Callable[[], list[str]] | None = None,
+        apply_transaction: Callable[[Settings, Callable[[], None]], list[str]] | None = None,
         opener: Callable[[Path], None] = open_path,
         clock: Callable[[], float] = time.time,
     ) -> None:
@@ -83,6 +84,7 @@ class AppPanelBackend:
         self._is_probing = is_probing
         self._set_paused = set_paused
         self._apply = apply_settings
+        self._apply_transaction = apply_transaction
         self._list_windows = list_windows
         self._start_reprobe = start_reprobe
         self._get_learner = get_learner
@@ -131,6 +133,13 @@ class AppPanelBackend:
 
     def apply_settings(self, settings: Settings) -> list[str]:
         settings = settings.validate()
+        if self._apply_transaction is not None:
+            failed = self._apply_transaction(
+                settings, lambda: save_settings(settings, self._settings_path)
+            )
+            if not failed:
+                self._settings = settings
+            return failed
         failed = self._apply(settings)
         if failed:
             return failed

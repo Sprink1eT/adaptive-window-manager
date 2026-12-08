@@ -471,6 +471,7 @@ class AppController:
         self._privacy_cleanup_thread: threading.Thread | None = None
         self._privacy_cleanup_pending: tuple[Any, int] | None = None
         self._privacy_cleanup_settings: Settings | None = None
+        self._settings_transaction_previous: Settings | None = None
         self._privacy_cleanup_timer = QTimer()
         self._privacy_cleanup_timer.setInterval(_PRIVACY_CLEANUP_INTERVAL_MS)
         self._privacy_cleanup_timer.timeout.connect(self._schedule_privacy_cleanup)
@@ -608,7 +609,8 @@ class AppController:
             return
         # 先在主线程读取学习器与保留期，避免工作线程懒初始化 Learner 或读取到变化中的设置引用
         learner = self._arrange.learner
-        retention_days = self.settings.learning_retention_days
+        committed = self._settings_transaction_previous or self.settings
+        retention_days = committed.learning_retention_days
         with self._privacy_cleanup_lock:
             if self._shutdown_done:
                 return
@@ -870,6 +872,12 @@ class AppController:
                     self._hotkey_state[name] = (self._hotkey_state[name][0], False)
             self.settings = previous
             return list(dict.fromkeys(failed + rollback_failed))
+        self._apply_runtime_settings(settings)
+        if retention_changed and self._settings_transaction_previous is None:
+            self._queue_settings_cleanup(settings)
+        return failed
+
+    def _apply_runtime_settings(self, settings: Settings) -> None:
         self._probe.set_toast_timeout_ms(settings.toast_timeout_s * 1000)
         self._probe.show_progress_overlay = settings.show_progress_overlay
         self._tray.set_arrange_enabled(settings.arrange_enabled)
@@ -879,16 +887,49 @@ class AppController:
             settings.height_style,
             "开启" if settings.arrange_enabled else "关闭",
         )
-        # 保存失败会同步回滚设置，下一事件循环再检查，避免按未保存的保留期删除数据。
-        if retention_changed and not failed and not self._shutdown_done:
+
+    def _queue_settings_cleanup(self, settings: Settings) -> None:
+        if not self._shutdown_done:
             self._privacy_cleanup_settings = settings
             QTimer.singleShot(0, self._flush_settings_cleanup)
-        return failed
+
+    def _apply_settings_transaction(
+        self, settings: Settings, save: Callable[[], None]
+    ) -> list[str]:
+        """先注册，持久化成功后才提交清理；失败时恢复实际热键快照。"""
+        previous = self.settings
+        old_state = dict(self._hotkey_state)
+        active = dict(self._hotkeys._by_name)
+        suspended = dict(self._hotkeys._suspended)
+        self._settings_transaction_previous = previous
+        try:
+            failed = self.apply_settings(settings)
+            if failed:
+                return failed
+            try:
+                save()
+            except OSError as exc:
+                rollback_failed = self._hotkeys._restore_snapshot(active, suspended)
+                self.settings = previous
+                self._hotkey_state = old_state
+                for name in rollback_failed:
+                    if name in self._hotkey_state:
+                        self._hotkey_state[name] = (self._hotkey_state[name][0], False)
+                self._apply_runtime_settings(previous)
+                if rollback_failed:
+                    raise RuntimeError(f"保存设置失败，热键回滚失败: {rollback_failed}") from exc
+                raise
+        finally:
+            self._settings_transaction_previous = None
+        if previous.learning_retention_days != settings.learning_retention_days:
+            self._queue_settings_cleanup(settings)
+        return []
 
     def _flush_settings_cleanup(self) -> None:
         settings = self._privacy_cleanup_settings
         self._privacy_cleanup_settings = None
-        if settings is not None and self.settings is settings:
+        committed = self._settings_transaction_previous or self.settings
+        if settings is not None and committed is settings:
             self._schedule_privacy_cleanup()
 
     def arrange_desktop(self) -> bool:
@@ -1627,6 +1668,7 @@ def main() -> None:
             is_probing=lambda: controller.probe_flow.busy,
             set_paused=controller.set_paused_from_panel,
             apply_settings=controller.apply_settings,
+            apply_transaction=controller._apply_settings_transaction,
             list_windows=winapi.list_visible_windows,
             start_reprobe=controller.reprobe_window,
             get_learner=controller.learner,
