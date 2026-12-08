@@ -55,6 +55,7 @@ from wm.winapi import UndoStack, WindowAccessDenied
 
 if TYPE_CHECKING:
     from wm.observe.service import ObserverService
+    from wm.ui._edge_capsule_host import CapsuleHost
     from wm.ui.stack_dock import StackDock
     from wm.ui.stack_preview import StackCaptures, StackPreview
     from wm.ui.stack_transition import StackTransition
@@ -461,6 +462,7 @@ class AppController:
             stack_cycler if stack_cycler is not None else get_shared_stack_cycler()
         )
         self._stack_dock: StackDock | None = None  # 叠放切换坞，首次轮换时才创建
+        self._capsule: CapsuleHost | None = None  # 边缘条，启用时才创建
         self._stack_captures: StackCaptures | None = None
         self._stack_transition: StackTransition | None = None
         self._stack_preview: StackPreview | None = None
@@ -709,6 +711,7 @@ class AppController:
         self._tray.quit_requested.connect(self.on_quit_requested)
         self._tray.undo_requested.connect(self.undo_last)
         self._tray.onboarding_requested.connect(self.show_onboarding)
+        self._tray.capsule_toggled.connect(self.set_capsule_enabled)
 
     def show_onboarding(self) -> bool:
         """响应托盘“重新查看引导”。
@@ -737,12 +740,44 @@ class AppController:
         return True
 
     def toggle_capsule(self) -> bool:
-        """响应 ``Ctrl+Alt+E``：显示/隐藏边缘条（51a/51b 未接入前作为安全占位）。"""
+        """响应 ``Ctrl+Alt+E``：显示/隐藏边缘条（可被 ``set_toggle_capsule_handler`` 覆盖）。"""
         if self._toggle_capsule_callback is not None:
             self._toggle_capsule_callback()
             return True
-        logger.info("边缘条尚未启用或未接入，忽略显示/隐藏切换")
-        return False
+        self.set_capsule_enabled(not self.settings.floating_capsule_enabled)
+        return True
+
+    def set_capsule_enabled(self, enabled: bool) -> None:
+        """显示 / 隐藏边缘条并持久化（托盘菜单、全局快捷键共用）。"""
+        self._ensure_capsule().set_enabled(enabled)
+
+    def start_capsule(self) -> None:
+        """启动时按设置创建边缘条；设置为关闭则不创建窗口，只同步托盘菜单文字。"""
+        self._tray.set_capsule_visible(self.settings.floating_capsule_enabled)
+        if self.settings.floating_capsule_enabled:
+            self._ensure_capsule()
+
+    def _ensure_capsule(self) -> CapsuleHost:
+        if self._capsule is None:
+            from wm.ui._edge_capsule_host import CapsuleHost
+
+            host = CapsuleHost(self.settings, persist=self._persist_settings)
+            ctl = host.controller
+            ctl.fit_requested.connect(self.fit_window_by_hwnd)
+            ctl.arrange_requested.connect(self.arrange_desktop)
+            ctl.undo_requested.connect(self.undo_last)
+            ctl.cycle_stack_requested.connect(self.cycle_stack)
+            ctl.settings_requested.connect(self.open_settings)
+            host.enabled_changed.connect(self._tray.set_capsule_visible)
+            self._capsule = host
+        return self._capsule
+
+    def _persist_settings(self) -> None:
+        """边缘条开关 / 位置变化后写盘；失败只记日志，不打断交互。"""
+        try:
+            save_settings(self.settings)
+        except OSError:
+            logger.warning("保存边缘条设置失败（忽略）")
 
     def probe_hotkey_combo(
         self,
@@ -881,6 +916,9 @@ class AppController:
         self._probe.set_toast_timeout_ms(settings.toast_timeout_s * 1000)
         self._probe.show_progress_overlay = settings.show_progress_overlay
         self._tray.set_arrange_enabled(settings.arrange_enabled)
+        self._tray.set_capsule_visible(settings.floating_capsule_enabled)
+        if settings.floating_capsule_enabled or self._capsule is not None:
+            self._ensure_capsule().apply_settings(settings)
         self.sync_observer()
         logger.info(
             "设置已更新: 高度风格=%s, 能力B=%s",
@@ -1480,6 +1518,9 @@ class AppController:
             self._stack_dock = None
             self._stack_preview = None
         self._stack_dock_timer.stop()
+        if self._capsule is not None:
+            self._capsule.shutdown()
+            self._capsule = None
         if self._stack_captures is not None:
             self._stack_captures.shutdown()
         logger.info("正在清理探测、热键、托盘与存储连接...")
@@ -1703,6 +1744,7 @@ def main() -> None:
         controller.wire_signals()
         tray.show()
         controller.register_default_hotkeys()
+        controller.start_capsule()
         controller.start_privacy_cleanup()
         controller.sync_observer()
         controller.start_video_hint()

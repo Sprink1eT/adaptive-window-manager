@@ -970,6 +970,7 @@ def test_main_full_startup_sequence_and_finally_cleanup(
             self.undo_requested = _FakeSignal()
             self.settings_requested = _FakeSignal()
             self.onboarding_requested = _FakeSignal()
+            self.capsule_toggled = _FakeSignal()
             order.append("tray_init")
 
         def show(self) -> None:
@@ -979,6 +980,9 @@ def test_main_full_startup_sequence_and_finally_cleanup(
             order.append("tray_hide")
 
         def set_arrange_enabled(self, _enabled: bool) -> None:
+            return None
+
+        def set_capsule_visible(self, _visible: bool) -> None:
             return None
 
         def show_message(self, _t: str, _m: str, _d: int = 3000) -> None:
@@ -1144,4 +1148,66 @@ def test_tray_onboarding_requested_shows_friendly_message_without_crash(
     messages.clear()
     assert controller.show_onboarding() is True
     assert messages == [(APP_NAME, MSG_ONBOARDING_COMING_SOON)]
+    controller.shutdown()
+
+
+def _capsule_controller(
+    qapp: QApplication, monkeypatch: pytest.MonkeyPatch
+) -> tuple[AppController, TrayController, list[int]]:
+    controller, _store, _undo, tray, _hk, _msgs, _quit = _build_controller(qapp)
+    saves: list[int] = []
+    monkeypatch.setattr(app_mod, "save_settings", lambda _s: saves.append(1))
+    return controller, tray, saves
+
+
+def test_capsule_toggle_creates_host_syncs_tray_and_cleans_up(
+    qapp: QApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    controller, tray, saves = _capsule_controller(qapp, monkeypatch)
+    controller.wire_signals()
+    assert controller._capsule is None  # 默认关闭，不创建窗口
+    tray.capsule_action.trigger()  # 托盘菜单 → 显示
+    assert controller._capsule is not None and controller.settings.floating_capsule_enabled
+    assert controller._capsule.widget.isVisible() and saves
+    assert tray.capsule_action.text() == "隐藏边缘条"
+    assert controller.toggle_capsule() is True  # 全局快捷键 → 隐藏
+    assert not controller.settings.floating_capsule_enabled
+    assert not controller._capsule.widget.isVisible()
+    assert tray.capsule_action.text() == "显示边缘条"
+    host = controller._capsule
+    controller.shutdown()
+    assert controller._capsule is None and not host.widget.isVisible()
+
+
+def test_capsule_actions_route_to_controller_slots(
+    qapp: QApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    controller, _tray, _saves = _capsule_controller(qapp, monkeypatch)
+    calls: list[str] = []
+    monkeypatch.setattr(controller, "arrange_desktop", lambda: calls.append("arrange"))
+    monkeypatch.setattr(controller, "undo_last", lambda: calls.append("undo"))
+    monkeypatch.setattr(controller, "cycle_stack", lambda: calls.append("stack"))
+    monkeypatch.setattr(controller, "open_settings", lambda: calls.append("settings"))
+    monkeypatch.setattr(controller, "fit_window_by_hwnd", lambda h: calls.append(f"fit:{h}"))
+    ctl = controller._ensure_capsule().controller
+    ctl.arrange_requested.emit()
+    ctl.undo_requested.emit()
+    ctl.cycle_stack_requested.emit()
+    ctl.settings_requested.emit()
+    ctl.fit_requested.emit(7)
+    assert calls == ["arrange", "undo", "stack", "settings", "fit:7"]
+    controller.shutdown()
+
+
+def test_start_capsule_and_apply_settings_follow_enabled_flag(
+    qapp: QApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    controller, tray, _saves = _capsule_controller(qapp, monkeypatch)
+    controller.start_capsule()
+    assert controller._capsule is None and tray.capsule_action.text() == "显示边缘条"
+    monkeypatch.setattr(controller, "sync_observer", lambda: None)
+    monkeypatch.setattr(controller._probe, "set_toast_timeout_ms", lambda _ms: None, raising=False)
+    controller._apply_runtime_settings(replace(controller.settings, floating_capsule_enabled=True))
+    assert controller._capsule is not None and controller._capsule.widget.isVisible()
+    assert tray.capsule_action.text() == "隐藏边缘条"
     controller.shutdown()
