@@ -42,11 +42,13 @@ class AutosaveController(QObject):
         self._rollback = rollback
         self._pending = False
         self._stopped = False
+        self._committing = False
+        self._generation = 0
         self.state = SaveState.SAVED
         self._timer = timer if timer is not None else QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.setInterval(debounce_ms)
-        self._timer.timeout.connect(self.flush)
+        self._timer.timeout.connect(self._on_timeout)
 
     @property
     def has_pending_or_failed(self) -> bool:
@@ -72,6 +74,7 @@ class AutosaveController(QObject):
             raise RuntimeError("自动保存控制器已停止")
         self._draft = deepcopy(settings)
         self._pending = True
+        self._generation += 1
         self._timer.start()
 
     def _set_state(self, state: SaveState) -> None:
@@ -79,34 +82,66 @@ class AutosaveController(QObject):
             self.state = state
             self.state_changed.emit(state)
 
+    def _on_timeout(self) -> None:
+        # 已投递的 Qt 事件在 stop 后也可能到达。
+        if not self._stopped:
+            self.flush()
+
+    @staticmethod
+    def _check_result(result: Any, operation: str) -> None:
+        if result is False or (isinstance(result, (list, tuple, set, frozenset)) and result):
+            raise RuntimeError(f"{operation}失败: {result}")
+
+    def _report_failure(self, exc: Exception) -> None:
+        reason = str(exc) or type(exc).__name__
+        if self._rollback is not None:
+            try:
+                self._check_result(self._rollback(deepcopy(self._saved)), "回滚")
+            except Exception as rollback_exc:
+                reason += f"；回滚失败: {rollback_exc}"
+        self._set_state(SaveState.FAILED)
+        self.failed.emit(reason)
+
     def flush(self) -> bool:
+        if self._committing:
+            return False
         self._timer.stop()
         if not self._pending:
             return True
-        self._set_state(SaveState.SAVING)
-        candidate = deepcopy(self._draft)
+        self._committing = True
         try:
-            result = self._commit(candidate)
-            if result is False or (isinstance(result, (list, tuple, set, frozenset)) and result):
-                raise RuntimeError(f"保存失败: {result}")
-        except Exception as exc:
-            reason = str(exc) or type(exc).__name__
-            if self._rollback is not None:
+            while self._pending:
+                self._set_state(SaveState.SAVING)
+                generation = self._generation
+                candidate = deepcopy(self._draft)
                 try:
-                    self._rollback(deepcopy(self._saved))
-                except Exception as rollback_exc:
-                    reason += f"；回滚失败: {rollback_exc}"
-            self._set_state(SaveState.FAILED)
-            self.failed.emit(reason)
-            return False
-        self._saved = deepcopy(candidate)
-        self._pending = False
-        self._set_state(SaveState.SAVED)
-        self.saved.emit()
-        return True
+                    self._check_result(self._commit(candidate), "保存")
+                except Exception as exc:
+                    self._report_failure(exc)
+                    if generation != self._generation and not self._stopped:
+                        self._timer.start()
+                    return False
+                self._saved = deepcopy(candidate)
+                if generation == self._generation:
+                    self._draft = deepcopy(candidate)
+                    self._pending = False
+                else:
+                    self._timer.stop()
+            self._set_state(SaveState.SAVED)
+            if self._pending:
+                # 状态信号的接收方也可能同步安排新变更。
+                if not self._stopped:
+                    self._timer.start()
+                return False
+            self.saved.emit()
+            return not self._pending
+        finally:
+            self._committing = False
 
     def stop(self) -> None:
         """停止定时器；未提交草稿仍可通过 flush 保底保存。"""
+        if self._stopped:
+            return
         self._stopped = True
         self._timer.stop()
-        self._timer.timeout.disconnect(self.flush)
+        self._timer.timeout.disconnect(self._on_timeout)

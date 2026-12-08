@@ -631,3 +631,94 @@ def test_hold_confirm_timing_and_reset() -> None:
     assert hold.confirmed
     hold.reset()
     assert not hold.confirmed and hold.progress == 0 and not hold.holding
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), -float("inf")])
+def test_hold_confirm_rejects_nonfinite_time(value: float) -> None:
+    from wm.ui.danger import HoldConfirm
+
+    hold = HoldConfirm()
+    with pytest.raises(ValueError):
+        hold.press(value)
+    hold.press(0)
+    with pytest.raises(ValueError):
+        hold.tick(value)
+    assert hold.progress == 0
+
+
+def test_hold_confirm_clock_does_not_reverse_progress() -> None:
+    from wm.ui.danger import HoldConfirm
+
+    hold = HoldConfirm()
+    hold.press(10)
+    hold.tick(11)
+    hold.tick(10.5)
+    assert hold.progress == 0.5
+    assert hold.tick(12)
+
+
+@pytest.mark.parametrize("existing", [True, False])
+def test_reset_restores_exact_file_after_callback_writes(tmp_path: Path, existing: bool) -> None:
+    path = tmp_path / "settings.json"
+    original = b'{ "toast_timeout_s": 24 }\n'
+    if existing:
+        path.write_bytes(original)
+    calls = 0
+
+    def apply(_settings: Settings) -> None:
+        nonlocal calls
+        calls += 1
+        path.write_bytes(b"modified by callback")
+        if calls == 1:
+            raise RuntimeError("failure")
+
+    with pytest.raises(DangerError):
+        execute(DangerAction.RESET_SETTINGS, settings_path=path, apply_settings=apply)
+    assert path.read_bytes() == original if existing else not path.exists()
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_clear_all_survey_and_logs_transaction(tmp_path: Path, fail: bool) -> None:
+    survey = tmp_path / "survey"
+    survey.mkdir()
+    paths = [
+        survey / "responses.jsonl",
+        survey / "participant.txt",
+        tmp_path / "awm.log",
+        tmp_path / "awm-hang.log",
+    ]
+    for path in paths:
+        path.write_bytes(b"private data")
+    settings_path = tmp_path / "settings.json"
+    save_settings(Settings(toast_timeout_s=22), settings_path)
+    with (
+        ProfileStore(str(tmp_path / "profiles.db")) as store,
+        closing(Learner(tmp_path / "learn.db")) as learner,
+    ):
+
+        def apply(settings: Settings) -> list[str]:
+            return ["fit"] if fail and settings == Settings() else []
+
+        if fail:
+            with pytest.raises(DangerError):
+                execute(
+                    DangerAction.CLEAR_ALL_DATA,
+                    settings_path=settings_path,
+                    store=store,
+                    learner=learner,
+                    apply_settings=apply,
+                )
+        else:
+            execute(
+                DangerAction.CLEAR_ALL_DATA,
+                settings_path=settings_path,
+                store=store,
+                learner=learner,
+                apply_settings=apply,
+            )
+    if fail:
+        assert all(path.read_bytes() == b"private data" for path in paths)
+        assert load_settings(settings_path).toast_timeout_s == 22
+    else:
+        assert all(not path.exists() for path in paths[:2])
+        assert all(path.read_bytes() == b"" for path in paths[2:])

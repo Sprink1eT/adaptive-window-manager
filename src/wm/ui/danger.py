@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import contextlib
+import math
 import os
 import sqlite3
 import time
@@ -276,9 +277,11 @@ def _restore_settings(
     apply_settings: Callable[[Settings], Any] | None,
 ) -> None:
     """恢复设置文件，并确认运行态设置也已恢复。"""
-    _restore_file(backup)
-    if apply_settings is not None:
-        _apply_and_verify_settings(apply_settings, backup_settings)
+    try:
+        if apply_settings is not None:
+            _apply_and_verify_settings(apply_settings, backup_settings)
+    finally:
+        _restore_file(backup)
 
 
 def _apply_and_verify_settings(
@@ -494,15 +497,51 @@ def _execute_clear_all(
             raise DangerError(f"清除全部本地数据失败: {exc}") from exc
         return
 
-    def reset_settings() -> None:
+    base = (settings_path if settings_path is not None else default_settings_path()).parent
+    paths = [
+        base / "survey" / "responses.jsonl",
+        base / "survey" / "participant.txt",
+        base / "awm.log",
+        base / "awm-hang.log",
+    ]
+    try:
+        backups = [_snapshot_file(path) for path in paths]
+    except Exception as exc:
+        raise DangerError(f"无法备份问卷或日志，未执行清除: {exc}") from exc
+
+    touched: list[_FileBackup] = []
+
+    def clear_files_and_reset() -> None:
+        for backup in backups[:2]:
+            touched.append(backup)
+            backup.path.unlink(missing_ok=True)
+        # Windows 正在使用日志句柄时无法删除文件，截断仍可清除内容。
+        for backup in backups[2:]:
+            if backup.data is not None:
+                touched.append(backup)
+                backup.path.write_bytes(b"")
         _execute_reset_settings(settings_path=settings_path, apply_settings=apply_settings)
 
-    _execute_clear_learning(
-        store=store,
-        learner=learner,
-        clear_learning_fn=clear_learning_fn,
-        after_clear=reset_settings,
-    )
+    try:
+        _execute_clear_learning(
+            store=store,
+            learner=learner,
+            clear_learning_fn=clear_learning_fn,
+            after_clear=clear_files_and_reset,
+        )
+    except Exception as exc:
+        errors = []
+        for backup in touched:
+            try:
+                if backup.path in paths[2:] and backup.data is not None:
+                    backup.path.write_bytes(backup.data)
+                else:
+                    _restore_file(backup)
+            except Exception as rollback_exc:
+                errors.append(str(rollback_exc))
+        if errors:
+            raise DangerError(f"{exc}；文件回滚失败: {'；'.join(errors)}") from exc
+        raise
 
 
 def execute(
@@ -559,20 +598,30 @@ class HoldConfirm:
     def __init__(
         self, duration: float = 2.0, *, clock: Callable[[], float] = time.monotonic
     ) -> None:
-        if duration <= 0:
+        if not math.isfinite(duration) or duration <= 0:
             raise ValueError("确认时长必须大于零")
         self.duration = duration
         self._clock = clock
         self.reset()
 
+    def _time(self, now: float | None) -> float:
+        value = self._clock() if now is None else now
+        if not math.isfinite(value):
+            raise ValueError("时间必须是有限数值")
+        return value
+
     def press(self, now: float | None = None) -> None:
+        current = self._time(now)
         if not self.confirmed and not self.holding:
             self.holding = True
-            self._started = self._clock() if now is None else now
+            self._started = current
+            self._last = current
 
     def tick(self, now: float | None = None) -> bool:
+        current = self._time(now)
         if self.holding and not self.confirmed:
-            current = self._clock() if now is None else now
+            current = max(self._last, current)
+            self._last = current
             self.progress = min(1.0, max(0.0, (current - self._started) / self.duration))
             if self.progress >= 1.0:
                 self.confirmed = True
@@ -590,6 +639,7 @@ class HoldConfirm:
         self.confirmed = False
         self.holding = False
         self._started = 0.0
+        self._last = 0.0
 
 
 __all__ = [
