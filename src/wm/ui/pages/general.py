@@ -138,7 +138,8 @@ class HotkeyCard(SettingCard):
             focused = False
         if not focused:
             self.edit.finish(cancel=True)
-            self.edit._report("无法获取键盘焦点，请先激活设置窗口")
+            if not self.edit._resume_failed:
+                self.edit._report("无法获取键盘焦点，请先激活设置窗口")
             return
         self.change_btn.setEnabled(False)
         self.change_icon_btn.setEnabled(False)
@@ -194,6 +195,8 @@ class HotkeyCard(SettingCard):
         self.edit.configure(suspend, resume, report)
 
     def _clear_candidate(self) -> None:
+        if self._candidate:
+            self.set_error("")
         self._candidate = ""
         self._suggestions = []
         self.accept_btn.hide()
@@ -309,7 +312,8 @@ class GeneralPage(Page):
         hint = InfoBar(
             "neutral",
             "",
-            "点“更改”后直接按下新的组合键。必须包含 Ctrl、Alt 或 Win，修改后点底部的“应用”生效。",
+            "点“更改”后直接按下新的组合键。必须包含 Ctrl、Alt 或 Win，修改后点底部的“应用”生效。"
+            "若按下后直接触发了其他软件，说明该组合已被外部程序占用，请换一组键。",
         )
         self.add(hint)
         self.spacing(SPACE["xs"])

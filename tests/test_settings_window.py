@@ -1198,3 +1198,94 @@ def test_reset_recomputes_dirty(window: SettingsWindow, backend: FakeBackend) ->
     assert window.has_unapplied_changes
     window._reset_hotkey("fit")
     assert not window.has_unapplied_changes
+
+
+def test_swapping_back_clears_dirty(window: SettingsWindow) -> None:
+    window._swap_hotkey("fit", "Ctrl+Alt+Z")
+    assert window.has_unapplied_changes
+    window._swap_hotkey("fit", "Ctrl+Alt+F")
+    assert not window.has_unapplied_changes
+
+
+def test_confirming_original_combo_stays_clean(window: SettingsWindow) -> None:
+    _activate_recording_window(window)
+    card = window._general.hotkey_cards["fit"]
+    card.start_recording()
+    card.edit.setKeySequence(pf.combo_to_sequence("Ctrl+Alt+F"))
+    card.edit.sequenceCaptured.emit()
+    assert card._candidate == "Ctrl+Alt+F"
+    card.accept_candidate()
+    assert not window.has_unapplied_changes
+
+
+def test_reset_compares_normalized_saved_hotkeys(
+    window: SettingsWindow, backend: FakeBackend
+) -> None:
+    from dataclasses import replace
+
+    backend.settings = replace(
+        backend.settings, hotkeys={**backend.settings.hotkeys, "save": "ctrl+alt+s"}
+    )
+    window._load_settings_into_widgets(backend.settings)
+    window._reset_hotkey("fit")
+    assert not window.has_unapplied_changes
+
+
+def test_reset_preserves_other_unapplied_changes(window: SettingsWindow) -> None:
+    window._timeout_spin.setValue(20)
+    window._reset_hotkey("fit")
+    assert window.has_unapplied_changes
+
+
+def test_reverting_non_hotkey_setting_clears_dirty(window: SettingsWindow) -> None:
+    original = window._timeout_spin.value()
+    window._timeout_spin.setValue(20)
+    assert window.has_unapplied_changes
+    window._timeout_spin.setValue(original)
+    assert not window.has_unapplied_changes
+
+
+@pytest.mark.parametrize("raises", [False, True])
+def test_background_recording_preserves_resume_failure(
+    window: SettingsWindow, backend: FakeBackend, monkeypatch: pytest.MonkeyPatch, raises: bool
+) -> None:
+    from PySide6.QtWidgets import QWidget
+
+    _activate_recording_window(window)
+
+    def resume() -> list[str]:
+        if raises:
+            raise OSError("resume failed")
+        return ["fit"]
+
+    monkeypatch.setattr(backend, "resume_after_recording", resume)
+    other = QWidget()
+    other.show()
+    other.activateWindow()
+    QApplication.processEvents()
+    try:
+        window._general.hotkey_cards["fit"].change_btn.click()
+        assert "恢复快捷键失败" in window._status_bar.text()
+        assert ("重新启动" if raises else "fit") in window._status_bar.text()
+    finally:
+        other.close()
+
+
+def test_rejected_reset_clears_candidate_description(window: SettingsWindow) -> None:
+    _activate_recording_window(window)
+    card = window._general.hotkey_cards["fit"]
+    card.start_recording()
+    card.edit.setKeySequence(pf.combo_to_sequence("Ctrl+Alt+K"))
+    assert "请确认" in card.error_label.text()
+    window._general.hotkey_cards["save"].set_combo("Ctrl+Alt+Z")
+    window._reset_hotkey("undo")
+    assert "冲突" in window._status_bar.text()
+    assert not card._candidate
+    assert not card.error_label.text()
+
+
+def test_external_hotkey_capture_hint(window: SettingsWindow) -> None:
+    from PySide6.QtWidgets import QLabel
+
+    texts = [label.text() for label in window._general.findChildren(QLabel)]
+    assert any("若按下后直接触发了其他软件" in text for text in texts)

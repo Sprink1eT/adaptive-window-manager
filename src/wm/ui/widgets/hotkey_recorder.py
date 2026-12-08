@@ -31,6 +31,7 @@ class HotkeyRecorder(QKeySequenceEdit):
         self._resume: Callable[[], list[str]] = lambda: []
         self._report: Callable[[str], None] = lambda _message: None
         self._recording = False
+        self._resume_failed = False
         self.handling_key = False
         self._original = QKeySequence()
 
@@ -46,6 +47,7 @@ class HotkeyRecorder(QKeySequenceEdit):
         if self._recording:
             return True
         self._original = self.keySequence()
+        self._resume_failed = False
         self._recording = True
         try:
             self._suspend()
@@ -69,8 +71,10 @@ class HotkeyRecorder(QKeySequenceEdit):
             try:
                 failed = self._resume()
                 if failed:
+                    self._resume_failed = True
                     self._report("恢复快捷键失败：" + "、".join(failed))
             except Exception:
+                self._resume_failed = True
                 self._report("恢复快捷键失败，请重新启动程序")
             notify_state_changed(self, CHECKED_STATE)
             try:

@@ -759,7 +759,7 @@ class SettingsWindow(FluentWindow):
             self._base_settings = replace(self._base_settings, hotkeys=updated)
             self.refresh_status()
             self.validate_hotkeys()
-            self._set_dirty(self.collect_settings() != self._backend.get_settings())
+            self._recompute_dirty()
             self.show_message("快捷键注册失败：" + "、".join(failed) if failed else "快捷键已还原")
         except Exception:
             logger.exception("重置快捷键失败")
@@ -788,7 +788,25 @@ class SettingsWindow(FluentWindow):
     def _mark_dirty(self) -> None:
         if self._loading:
             return
-        self._set_dirty(True)
+        self._recompute_dirty()
+
+    def _recompute_dirty(self) -> None:
+        try:
+            draft = self.collect_settings()
+            saved = self._backend.get_settings()
+
+            # Qt 会规范化大小写和修饰键顺序，比较前也统一已保存的写法。
+            def normalize(values: dict[str, str]) -> dict[str, str]:
+                return {
+                    name: pf.normalize_combo(combo).casefold() for name, combo in values.items()
+                }
+
+            draft = replace(draft, hotkeys=normalize(draft.hotkeys))
+            saved = replace(saved, hotkeys=normalize(saved.hotkeys))
+            self._set_dirty(draft != saved)
+        except Exception:
+            logger.exception("比较设置失败")
+            self._set_dirty(True)
 
     def _set_dirty(self, dirty: bool) -> None:
         self._dirty = dirty
@@ -841,12 +859,7 @@ class SettingsWindow(FluentWindow):
         self._finish_recording()
         self._load_settings_into_widgets(Settings())
         # 默认值和已保存的设置不同才算“未应用”：提示用户还要点“应用”
-        try:
-            saved = Settings.from_dict(self._backend.get_settings().to_dict())
-        except Exception:
-            logger.exception("读取已保存设置失败")
-            saved = None
-        self._set_dirty(saved is None or self.collect_settings() != saved)
+        self._recompute_dirty()
         self.show_message(MSG_DEFAULTS_LOADED)
 
     def _on_apply(self) -> None:
