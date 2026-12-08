@@ -33,5 +33,7 @@ M1 硬约束违例 = 0；M2 偏好档满足率 ≥85%；M3 空间利用率 ≥60
 
 ## 当前进度
 
-- 任务 30、31、32、35、36 已由 Agy 在 PR #15 完成（111 个排布相关测试通过，ruff/mypy 干净）；已知缺陷：场景 `12_stability_add_ambient` 的 M8 = 449.8 px（超标），黄金用例 M2 仅 58%。
-- 任务 37（apply）目前只有空实现；33、34、38、39 未开始。见 `docs/archive/v0.2-capability-b/tasks/`。
+- 核心求解与基准在 [#15](https://github.com/Sprink1eT/adaptive-window-manager/pull/15) 实现。早期 M8 稳定性与黄金用例校准由任务 40 处理，经 [#21](https://github.com/Sprink1eT/adaptive-window-manager/pull/21) 进入主分支。
+- 批量应用与撤销、视觉标签、偏好学习、主程序接入和排布预览均已合并，分别见 [#17](https://github.com/Sprink1eT/adaptive-window-manager/pull/17)、[#20](https://github.com/Sprink1eT/adaptive-window-manager/pull/20)、[#19](https://github.com/Sprink1eT/adaptive-window-manager/pull/19)、[#27](https://github.com/Sprink1eT/adaptive-window-manager/pull/27)、[#28](https://github.com/Sprink1eT/adaptive-window-manager/pull/28)。
+- 叠放切换过渡、悬停预览和阶梯几何已合并，见 [#42](https://github.com/Sprink1eT/adaptive-window-manager/pull/42) 与 [#40](https://github.com/Sprink1eT/adaptive-window-manager/pull/40)。现阶段的排布预览升级和真机验收见 [v0.3 任务索引](../tasks/README.md)。
+- 在 Windows 对 `6429e15` 运行 `uv run python -m wm.arrange.bench`，21/21 场景通过，M1 为 0、M8 为 0.0 px、总体 M2 为 95%。田字黄金用例的 M2 为 58%，受该场景的工作区和终端最小尺寸限制，见 [用例说明](../../src/wm/arrange/scenarios/01_golden_tianzi.json)。
