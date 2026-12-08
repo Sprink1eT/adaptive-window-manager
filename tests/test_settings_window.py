@@ -1026,3 +1026,30 @@ def test_confirm_rechecks_candidate_after_other_draft_changes(
     assert fit.combo() == "Ctrl+Alt+F"
     assert save.combo() == "Ctrl+Alt+G"
     assert "重新录制" in fit.error_label.text()
+
+
+def test_swap_finishes_other_active_recorder(window: SettingsWindow, backend: FakeBackend) -> None:
+    fit = window._general.hotkey_cards["fit"]
+    undo = window._general.hotkey_cards["undo"]
+    undo.start_recording()
+    window._swap_hotkey("fit", "Ctrl+Alt+Z")
+    assert backend.calls[-1] == "resume"
+    assert not undo.edit._recording
+    assert fit.combo() == "Ctrl+Alt+Z"
+    assert undo.combo() == "Ctrl+Alt+F"
+    undo.edit.finish(cancel=True)
+    assert undo.combo() == "Ctrl+Alt+F"
+
+
+def test_accept_finishes_other_active_recorder(
+    window: SettingsWindow, backend: FakeBackend
+) -> None:
+    fit = window._general.hotkey_cards["fit"]
+    undo = window._general.hotkey_cards["undo"]
+    fit.start_recording()
+    fit.edit.setKeySequence(pf.combo_to_sequence("Ctrl+Alt+G"))
+    undo.start_recording()
+    fit.accept_btn.click()
+    assert backend.calls[-1] == "resume"
+    assert not undo.edit._recording
+    assert fit.combo() == "Ctrl+Alt+G"

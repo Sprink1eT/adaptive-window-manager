@@ -705,6 +705,7 @@ class SettingsWindow(FluentWindow):
         )
 
     def _swap_hotkey(self, action: str, combo: str) -> None:
+        self._finish_recording()
         try:
             key = parse_hotkey(combo)
             other = next(

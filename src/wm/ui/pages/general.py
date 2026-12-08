@@ -233,6 +233,7 @@ class HotkeyCard(SettingCard):
     def accept_candidate(self) -> None:
         if not self._candidate:
             return
+        self._before_record(self.action)
         try:
             result = self._probe(self._candidate, self.action)
         except Exception:
