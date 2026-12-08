@@ -16,7 +16,7 @@ from collections.abc import Callable
 from typing import Final
 
 from PySide6.QtCore import QObject, Signal
-from PySide6.QtGui import QAction, QIcon
+from PySide6.QtGui import QAction, QGuiApplication, QIcon
 from PySide6.QtWidgets import QMenu, QSystemTrayIcon
 
 from wm import winapi
@@ -166,6 +166,12 @@ class TrayController(QObject):
         self._tray_icon.setToolTip(self._tooltip)
         self._tray_icon.setContextMenu(self._menu)
 
+        # 运行中改显示缩放后，Shell 不会主动重新取图标；不重设的话托盘图标会一直按旧 DPI
+        # 的位图放大或缩小（发虚），只能等下次暂停 / 恢复或重启应用才恢复清晰。
+        screen = QGuiApplication.primaryScreen()
+        if screen is not None:
+            screen.logicalDotsPerInchChanged.connect(self._refresh_icon)
+
         # 绑定信号：在右键激活与菜单即将弹出前捕获目标窗口，确保零轮询
         self._tray_icon.activated.connect(self._on_tray_activated)
         self._menu.aboutToShow.connect(self._on_menu_about_to_show)
@@ -275,6 +281,14 @@ class TrayController(QObject):
             set_action_icon(self._pause_action, "pause")
             self._tray_icon.setIcon(self._active_icon)
             self._tray_icon.setToolTip(self._tooltip)
+
+    def _refresh_icon(self, *_args: object) -> None:
+        """显示缩放变化后重新设置当前图标，让 Shell 按新的 DPI 重新取位图。
+
+        参数是 Qt 信号带来的 DPI 数值，这里用不到；图标本身已按缩放档注册好精确尺寸
+        （见 ``wm.ui.app_icon.app_icon``），重设一次即可。
+        """
+        self._tray_icon.setIcon(self._paused_icon if self._paused else self._active_icon)
 
     def _capture_target_window(self) -> int | None:
         """调用捕获函数记录当前最近目标窗口句柄。"""
