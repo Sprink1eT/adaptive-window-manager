@@ -80,6 +80,28 @@ def test_make_spring_uses_m3_spring_tokens() -> None:
         assert spring.value == spring.target == 3.0
 
 
+def test_effect_spring_rest_tolerances_fit_unit_range() -> None:
+    # 效果弹簧处理 0–1 的透明度：沿用像素级阈值会在第一帧就判定“到位”
+    spring = motion.make_spring("effects", "default")
+    spring.retarget(0.2)
+    spring.step(0.016)
+    assert not spring.at_rest
+    assert spring.value < 0.2
+
+
+def test_effect_spring_full_fade_does_not_snap_early() -> None:
+    spring = motion.make_spring("effects", "default")
+    spring.retarget(1.0)
+    for _ in range(5):  # 约 80 ms 时还在半路，不能直接跳到终点
+        spring.step(0.016)
+    assert not spring.at_rest and spring.value < 0.99
+    for _ in range(400):
+        if spring.at_rest:
+            break
+        spring.step(0.016)
+    assert spring.at_rest and spring.value == 1.0
+
+
 def test_make_spring_rejects_unknown_tokens() -> None:
     with pytest.raises(ValueError):
         motion.make_spring("warp", "fast")

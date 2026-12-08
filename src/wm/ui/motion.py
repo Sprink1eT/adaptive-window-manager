@@ -43,6 +43,10 @@ SPEED_SCALES: Final[dict[str, float]] = {
     "lavish": 1.6,  # 华丽
 }
 
+# 效果弹簧跑的是 0–1 的归一化透明度 / 颜色，像素级的 SPRING_REST 会粗到一帧就“到位”，
+# 淡入淡出会在约 0.7 处直接跳到终点；按比例缩小静止阈值，保证部分透明度的过渡真的播完。
+_EFFECT_REST: Final[tuple[float, float]] = (0.005, 0.05)
+
 
 def animations_enabled() -> bool:
     """系统是否允许界面动画（非 Windows 或查询失败时默认允许）。"""
@@ -104,8 +108,15 @@ class Spring:
     用半隐式欧拉并按 ≤ 4 ms 的子步积分，``snappy/smooth/gentle`` 三组参数在 60 Hz 下都稳定。
     """
 
-    def __init__(self, value: float = 0.0, preset: str = "smooth") -> None:
+    def __init__(
+        self,
+        value: float = 0.0,
+        preset: str = "smooth",
+        *,
+        rest: tuple[float, float] | None = None,
+    ) -> None:
         self.stiffness, self.damping, self.mass = SPRING[preset]
+        self.rest = rest or SPRING_REST
         self.value = float(value)
         self.velocity = 0.0
         self.target = float(value)
@@ -123,7 +134,7 @@ class Spring:
 
     @property
     def at_rest(self) -> bool:
-        pos_eps, vel_eps = SPRING_REST
+        pos_eps, vel_eps = self.rest
         return abs(self.target - self.value) < pos_eps and abs(self.velocity) < vel_eps
 
     def step(self, dt: float) -> float:
@@ -146,12 +157,13 @@ def make_spring(kind: str = "spatial", size: str = "default", value: float = 0.0
     """按 M3 弹簧令牌构造 ``Spring``：``kind`` 是 spatial / effects / bouncy，``size`` 是表内档位。
 
     位置 / 尺寸用 spatial，透明度 / 颜色用 effects，需要明显弹性时用 bouncy；
+    effects 弹簧按 0–1 归一化值配更紧的静止阈值，避免淡入淡出提前跳到终点。
     未知组合直接报错，避免动画悄悄用了错误的刚度。
     """
     table = _SPRING_TABLES.get(kind)
     if table is None or size not in table:
         raise ValueError(f"未知弹簧令牌：{kind!r}/{size!r}（可选 {sorted(_SPRING_TABLES)}）")
-    spring = Spring(value)
+    spring = Spring(value, rest=_EFFECT_REST if kind == "effects" else None)
     spring.stiffness, spring.damping, spring.mass = table[size]
     return spring
 
