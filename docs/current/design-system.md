@@ -484,6 +484,17 @@ caps.set_combo("Win+Shift+S")
 
 注意：按 `+` 拆分；键帽用等宽字体。
 
+### HotkeyRecorder
+
+录制单个全局快捷键的输入控件；进入录制前配置暂挂和恢复回调，退出录制时恢复热键。
+
+```python
+recorder = HotkeyRecorder("fit", "一键适配当前窗口")
+recorder.configure(suspend_hotkeys, resume_hotkeys, show_error)
+```
+
+仅在输入控件实际获得焦点时保持录制；Esc 取消，失焦和隐藏也会结束录制。
+
 ### EmptyState
 
 空状态：大图标 + 标题 + 说明，可选操作按钮，居中。

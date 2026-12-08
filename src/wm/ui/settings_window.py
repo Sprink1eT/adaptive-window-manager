@@ -32,7 +32,16 @@ from collections.abc import Callable
 from dataclasses import replace
 
 from PySide6.QtCore import QPoint, Qt, QTimer, QVariantAnimation
-from PySide6.QtGui import QCloseEvent, QHideEvent, QPainter, QPixmap, QResizeEvent, QShowEvent
+from PySide6.QtGui import (
+    QAccessible,
+    QAccessibleEvent,
+    QCloseEvent,
+    QHideEvent,
+    QPainter,
+    QPixmap,
+    QResizeEvent,
+    QShowEvent,
+)
 from PySide6.QtWidgets import (
     QFileDialog,
     QGraphicsEffect,
@@ -47,7 +56,14 @@ import wm
 from wm import settings as settings_mod
 from wm.hotkey import MOD_ALT, MOD_CONTROL, MOD_WIN, parse_hotkey
 from wm.settings import Settings
-from wm.status import HotkeyStatus, LearningBackend, PanelBackend, ProbeRecord, RuntimeStatus
+from wm.status import (
+    HotkeyProbe,
+    HotkeyStatus,
+    LearningBackend,
+    PanelBackend,
+    ProbeRecord,
+    RuntimeStatus,
+)
 from wm.types import Anchor, Profile, ProfileKey, ProfileSource
 from wm.ui import motion, texts
 from wm.ui import panel_format as pf
@@ -233,6 +249,17 @@ class SettingsWindow(FluentWindow):
             on_open_log=lambda: self._safe_call(self._backend.open_log),
             on_open_data_dir=lambda: self._safe_call(self._backend.open_data_dir),
         )
+        for card in self._general.hotkey_cards.values():
+            card.configure(
+                self._probe_hotkey,
+                self._suggest_hotkeys,
+                self._swap_hotkey,
+                lambda: self._backend.suspend_for_recording(),
+                lambda: self._backend.resume_after_recording(),
+                self.show_message,
+            )
+        self._general.keyboard_preset.currentChanged.connect(self._mark_preset_dirty)
+        self._general.reset_all_btn.clicked.connect(self._reset_all_hotkeys)
         self._pages: dict[str, Page] = {
             "overview": self._overview,
             "profiles": self._profiles_page,
@@ -308,8 +335,6 @@ class SettingsWindow(FluentWindow):
             "db": self._general.db_label,
             "log": self._general.log_label,
         }
-        for name in self._hotkey_edits:
-            self._hotkey_edits[name].editingFinished.connect(self.validate_hotkeys)
         self._autostart_check.toggled.connect(self._on_autostart_toggled)
 
         # -- 定时器
@@ -445,6 +470,7 @@ class SettingsWindow(FluentWindow):
         return replace(
             self._base_settings,
             hotkeys=hotkeys,
+            keyboard_preset=self._general.keyboard_preset.current_key(),
             height_style=self._rules.height_style(),
             custom_ratio=round(self._ratio_spin.value(), 2),
             toast_timeout_s=self._timeout_spin.value(),
@@ -503,6 +529,10 @@ class SettingsWindow(FluentWindow):
 
     def _show_page(self, key: str, *, animate: bool) -> None:
         page = self._pages[key]
+        if key == "general":
+            self._show_migration_notice()
+        else:
+            self._general.migration_notice.hide()
         if self._stack.currentWidget() is page:
             return
         t0 = time.perf_counter()
@@ -590,6 +620,8 @@ class SettingsWindow(FluentWindow):
         self._timer.start()
 
     def hideEvent(self, event: QHideEvent) -> None:  # noqa: N802
+        self._finish_recording()
+        self._general.migration_notice.hide()
         super().hideEvent(event)
         self._timer.stop()
 
@@ -661,14 +693,120 @@ class SettingsWindow(FluentWindow):
         self._general.refresh_badges()
         self._mark_dirty()
 
-    def _reset_hotkey(self, name: str) -> None:
-        self._general.hotkey_cards[name].set_combo(settings_mod.DEFAULT_HOTKEYS[name])
+    def _draft_hotkeys(self) -> dict[str, str]:
+        return {name: card.combo() for name, card in self._general.hotkey_cards.items()}
+
+    def _probe_hotkey(self, combo: str, action: str) -> HotkeyProbe:
+        return self._backend.probe_combo(combo, ignore=action, draft_hotkeys=self._draft_hotkeys())
+
+    def _suggest_hotkeys(self, combo: str, action: str) -> list[str]:
+        return self._backend.suggest_alternatives(
+            combo, ignore=action, draft_hotkeys=self._draft_hotkeys()
+        )
+
+    def _swap_hotkey(self, action: str, combo: str) -> None:
+        self._finish_recording()
+        self._clear_hotkey_candidates()
+        try:
+            key = parse_hotkey(combo)
+            other = next(
+                name
+                for name, value in self._draft_hotkeys().items()
+                if name != action and parse_hotkey(value) == key
+            )
+        except (ValueError, StopIteration):
+            self.show_message("未找到冲突的快捷键，请重新录制")
+            return
+        card = self._general.hotkey_cards[action]
+        old = card.combo()
+        card.set_combo(combo)
+        self._general.hotkey_cards[other].set_combo(old)
+        card.set_error("")
+        self._on_hotkey_changed(action)
         self.validate_hotkeys()
+
+    def _reset_hotkey(self, name: str) -> None:
+        self._reset_hotkeys([name])
+
+    def _reset_all_hotkeys(self) -> None:
+        self._reset_hotkeys(None)
+
+    def _finish_recording(self) -> None:
+        for card in self._general.hotkey_cards.values():
+            card.edit.finish(cancel=True)
+
+    def _clear_hotkey_candidates(self) -> None:
+        for card in self._general.hotkey_cards.values():
+            card._clear_candidate()
+
+    def _reset_hotkeys(self, names: list[str] | None) -> None:
+        self._finish_recording()
+        self._clear_hotkey_candidates()
+        targets = set(names if names is not None else settings_mod.DEFAULT_HOTKEYS)
+        updated = dict(self._backend.get_settings().hotkeys)
+        updated.update({name: settings_mod.DEFAULT_HOTKEYS[name] for name in targets})
+        try:
+            draft = self._draft_hotkeys()
+            draft.update({name: settings_mod.DEFAULT_HOTKEYS[name] for name in targets})
+            for bindings in (updated, draft):
+                keys = [parse_hotkey(combo) for combo in bindings.values()]
+                if len(keys) != len(set(keys)):
+                    self.show_message("默认快捷键与其他动作冲突，请先调整后重试")
+                    return
+            failed = self._backend.reset_hotkeys(names)
+            for name in targets:
+                self._general.hotkey_cards[name].set_combo(updated[name])
+            self._base_settings = replace(self._base_settings, hotkeys=updated)
+            self.refresh_status()
+            self.validate_hotkeys()
+            self._recompute_dirty()
+            self.show_message("快捷键注册失败：" + "、".join(failed) if failed else "快捷键已还原")
+        except Exception:
+            logger.exception("重置快捷键失败")
+            self.show_message("重置快捷键失败，请重试")
+
+    def _mark_preset_dirty(self, _preset: str) -> None:
+        self._mark_dirty()
+
+    def _show_migration_notice(self) -> None:
+        if not self._base_settings.hotkey_migration_notice:
+            return
+        self._general.migration_notice.show()
+        QAccessible.updateAccessibility(
+            QAccessibleEvent(self._general.migration_notice, QAccessible.Event.Alert)
+        )
+        try:
+            saved = self._backend.get_settings()
+            failed = self._backend.apply_settings(replace(saved, hotkey_migration_notice=False))
+            self._base_settings = replace(self._base_settings, hotkey_migration_notice=False)
+            if failed:
+                self.show_message("快捷键注册失败：" + "、".join(failed))
+        except Exception:
+            logger.exception("保存迁移提示状态失败")
+            self.show_message("保存提示状态失败")
 
     def _mark_dirty(self) -> None:
         if self._loading:
             return
-        self._set_dirty(True)
+        self._recompute_dirty()
+
+    def _recompute_dirty(self) -> None:
+        try:
+            draft = self.collect_settings()
+            saved = self._backend.get_settings()
+
+            # Qt 会规范化大小写和修饰键顺序，比较前也统一已保存的写法。
+            def normalize(values: dict[str, str]) -> dict[str, str]:
+                return {
+                    name: pf.normalize_combo(combo).casefold() for name, combo in values.items()
+                }
+
+            draft = replace(draft, hotkeys=normalize(draft.hotkeys))
+            saved = replace(saved, hotkeys=normalize(saved.hotkeys))
+            self._set_dirty(draft != saved)
+        except Exception:
+            logger.exception("比较设置失败")
+            self._set_dirty(True)
 
     def _set_dirty(self, dirty: bool) -> None:
         self._dirty = dirty
@@ -702,6 +840,7 @@ class SettingsWindow(FluentWindow):
         self._base_settings = settings
         self._loading = True
         try:
+            self._general.keyboard_preset.set_current(settings.keyboard_preset, animate=False)
             for name, card in self._general.hotkey_cards.items():
                 card.set_combo(settings.hotkeys.get(name, ""))
                 card.set_error("")
@@ -717,17 +856,15 @@ class SettingsWindow(FluentWindow):
         self._general.refresh_badges()
 
     def _on_restore_defaults(self) -> None:
+        self._finish_recording()
         self._load_settings_into_widgets(Settings())
         # 默认值和已保存的设置不同才算“未应用”：提示用户还要点“应用”
-        try:
-            saved = Settings.from_dict(self._backend.get_settings().to_dict())
-        except Exception:
-            logger.exception("读取已保存设置失败")
-            saved = None
-        self._set_dirty(saved is None or self.collect_settings() != saved)
+        self._recompute_dirty()
         self.show_message(MSG_DEFAULTS_LOADED)
 
     def _on_apply(self) -> None:
+        self._finish_recording()
+        self._clear_hotkey_candidates()
         if not self.validate_hotkeys():
             self.navigate("general")
             self.show_message(MSG_FIX_HOTKEYS)
@@ -854,6 +991,32 @@ class _DemoBackend:
         self.settings = settings
         return []
 
+    def suspend_for_recording(self) -> None:
+        pass
+
+    def resume_after_recording(self) -> list[str]:
+        return []
+
+    def probe_combo(self, combo: str, **_kwargs: object) -> object:
+        from wm.status import HotkeyProbe
+
+        try:
+            parse_hotkey(combo)
+        except ValueError:
+            return HotkeyProbe.INVALID
+        return HotkeyProbe.OK
+
+    def suggest_alternatives(self, combo: str, **_kwargs: object) -> list[str]:
+        del combo
+        return []
+
+    def reset_hotkeys(self, names: list[str] | None = None) -> list[str]:
+        hotkeys = dict(self.settings.hotkeys)
+        for name in names if names is not None else hotkeys:
+            hotkeys[name] = settings_mod.DEFAULT_HOTKEYS[name]
+        self.settings = replace(self.settings, hotkeys=hotkeys)
+        return []
+
     def set_autostart(self, enabled: bool) -> bool:
         del enabled
         return True
@@ -888,7 +1051,25 @@ def gallery_screens() -> dict[str, Callable[[], QWidget]]:
         win.show_message("已开始重新探测")
         return win
 
+    def general_conflict() -> QWidget:
+        from wm.status import HotkeyProbe
+
+        win = _demo_window("general")
+        card = win._general.hotkey_cards["fit"]  # noqa: SLF001
+        card.configure(
+            lambda _combo, _name: HotkeyProbe.EXTERNAL,
+            lambda _combo, _name: ["Ctrl+Alt+G", "Ctrl+Alt+H", "Ctrl+Alt+J"],
+            lambda _name, _combo: None,
+            lambda: None,
+            lambda: [],
+            lambda _text: None,
+        )
+        card.edit.start()
+        card.edit.setKeySequence(pf.combo_to_sequence("Ctrl+Alt+K"))
+        return win
+
     return {
+        "settings-hotkey-conflict": general_conflict,
         "settings-overview": lambda: _demo_window("overview"),
         "settings-profiles": lambda: _demo_window("profiles", select="Weixin.exe"),
         "settings-rules": lambda: _demo_window("rules"),

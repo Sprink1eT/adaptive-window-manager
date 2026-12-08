@@ -23,6 +23,7 @@ from wm.ui.widgets.base import Button, IconButton, ThemeAware, repolish, set_pro
 from wm.ui.widgets.controls import NavButton, NavRail, SegmentedControl, ToggleSwitch
 from wm.ui.widgets.dialog import ConfirmDialog
 from wm.ui.widgets.flyout import FlyoutSurface, paint_shadow
+from wm.ui.widgets.hotkey_recorder import HotkeyRecorder
 from wm.ui.widgets.page import Page
 from wm.ui.widgets.progress import ProgressRing
 from wm.ui.widgets.surface import Badge, Card, Divider, EmptyState, InfoBar, KeyCaps, SettingCard
@@ -38,6 +39,7 @@ __all__ = [
     "FlyoutSurface",
     "FluentWindow",
     "IconButton",
+    "HotkeyRecorder",
     "InfoBar",
     "KeyCaps",
     "NavButton",

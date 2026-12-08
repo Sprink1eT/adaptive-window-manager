@@ -4,6 +4,8 @@
 
 > 状态：v0.2（能力 A 单窗口 + 能力 B 多窗口排布）已可日常使用。计划见 [docs/current/plan.md](docs/current/plan.md)，全部文档索引见 [docs/README.md](docs/README.md)。
 
+本工具面向中文及美式键盘布局；部分欧洲键盘上的 AltGr 等同于 Ctrl+Alt，可能吞掉字符。
+
 ## 开发
 
 需要 Windows 10/11、Python 3.12 和 [uv](https://docs.astral.sh/uv/)。
