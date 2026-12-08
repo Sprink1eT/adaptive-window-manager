@@ -735,10 +735,13 @@ class SettingsWindow(FluentWindow):
         updated = dict(self._backend.get_settings().hotkeys)
         updated.update({name: settings_mod.DEFAULT_HOTKEYS[name] for name in targets})
         try:
-            keys = [parse_hotkey(combo) for combo in updated.values()]
-            if len(keys) != len(set(keys)):
-                self.show_message("默认快捷键与其他动作冲突，请先调整后重试")
-                return
+            draft = self._draft_hotkeys()
+            draft.update({name: settings_mod.DEFAULT_HOTKEYS[name] for name in targets})
+            for bindings in (updated, draft):
+                keys = [parse_hotkey(combo) for combo in bindings.values()]
+                if len(keys) != len(set(keys)):
+                    self.show_message("默认快捷键与其他动作冲突，请先调整后重试")
+                    return
             failed = self._backend.reset_hotkeys(names)
             for name in targets:
                 self._general.hotkey_cards[name].set_combo(updated[name])

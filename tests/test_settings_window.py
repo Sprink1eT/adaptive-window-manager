@@ -953,3 +953,32 @@ def test_recording_window_close_restores(window: SettingsWindow, backend: FakeBa
     card.start_recording()
     window.close()
     assert backend.calls[-1] == "resume"
+
+
+def test_starting_another_recorder_restores_before_new_suspend(
+    window: SettingsWindow, backend: FakeBackend
+) -> None:
+    first = window._general.hotkey_cards["fit"]
+    second = window._general.hotkey_cards["undo"]
+    first.start_recording()
+    second.start_recording()
+    assert backend.calls[-3:] == ["suspend", "resume", "suspend"]
+    assert not first.edit._recording
+    assert second.edit._recording
+    second.edit.finish(cancel=True)
+
+
+def test_reset_rejects_conflict_with_unapplied_draft(
+    window: SettingsWindow, backend: FakeBackend
+) -> None:
+    from dataclasses import replace
+
+    backend.settings = replace(
+        backend.settings, hotkeys={**backend.settings.hotkeys, "fit": "Ctrl+Alt+G"}
+    )
+    window._general.hotkey_cards["fit"].set_combo("Ctrl+Alt+G")
+    window._general.hotkey_cards["save"].set_combo("Ctrl+Alt+F")
+    window._reset_hotkey("fit")
+    assert backend.settings.hotkeys["fit"] == "Ctrl+Alt+G"
+    assert window._general.hotkey_cards["fit"].combo() == "Ctrl+Alt+G"
+    assert "冲突" in window._status_bar.text()

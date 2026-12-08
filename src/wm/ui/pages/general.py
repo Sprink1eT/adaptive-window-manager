@@ -54,6 +54,7 @@ class HotkeyCard(SettingCard):
         self._swap: Callable[[str, str], None] = lambda _action, _combo: None
         self._candidate = ""
         self._find_other: Callable[[str, str], str] = lambda _action, _combo: ""
+        self._before_record: Callable[[str], None] = lambda _action: None
         self._updating = False
         # 只取一个组合：全局热键不支持“和弦”（Ctrl+K, Ctrl+C）
         set_max = getattr(self.edit, "setMaximumSequenceLength", None)
@@ -124,6 +125,7 @@ class HotkeyCard(SettingCard):
 
     def start_recording(self) -> None:
         self._clear_candidate()
+        self._before_record(self.action)
         if not self.edit.start():
             return
         self.caps.setVisible(False)
@@ -292,6 +294,7 @@ class GeneralPage(Page):
         for i, (name, label) in enumerate(settings_mod.HOTKEY_LABELS.items()):
             card = HotkeyCard(name, label, on_hotkey_changed)
             card._find_other = self._conflict_label
+            card._before_record = self._finish_other_recorders
             card.reset_btn.clicked.connect(lambda _c=False, n=name: on_reset_hotkey(n))
             if i:
                 self.spacing(SPACE["xs"])
@@ -324,6 +327,11 @@ class GeneralPage(Page):
             icon="info",
         )
         self.add(about)
+
+    def _finish_other_recorders(self, action: str) -> None:
+        for name, card in self.hotkey_cards.items():
+            if name != action:
+                card.edit.finish(cancel=True)
 
     def _conflict_label(self, action: str, combo: str) -> str:
         from wm.hotkey import parse_hotkey
