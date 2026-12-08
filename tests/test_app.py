@@ -310,6 +310,27 @@ def test_apply_hotkey_failure_rolls_back_all_bindings(
     store.close()
 
 
+def test_retention_cleanup_waits_for_settings_commit(
+    qapp: QApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    controller, store, _, _, hotkeys, _, _ = _build_controller(qapp)
+    monkeypatch.setattr(controller._probe, "set_toast_timeout_ms", lambda _ms: None, raising=False)
+    monkeypatch.setattr(controller, "sync_observer", lambda: None)
+    scheduled: list[Any] = []
+    cleaned: list[int] = []
+    monkeypatch.setattr(app_mod.QTimer, "singleShot", lambda _ms, fn: scheduled.append(fn))
+    monkeypatch.setattr(controller, "_schedule_privacy_cleanup", lambda: cleaned.append(1))
+    old = controller.settings
+    assert controller.apply_settings(replace(old, learning_retention_days=1)) == []
+    assert cleaned == []
+    assert controller.apply_settings(old) == []
+    for callback in scheduled:
+        callback()
+    assert cleaned == [1]
+    hotkeys.unregister_all()
+    store.close()
+
+
 def test_fit_hit_pushes_undo_before_set_window_rect_and_logs_ms(
     qapp: QApplication,
     monkeypatch: pytest.MonkeyPatch,

@@ -470,6 +470,7 @@ class AppController:
         self._privacy_cleanup_lock = threading.Lock()
         self._privacy_cleanup_thread: threading.Thread | None = None
         self._privacy_cleanup_pending: tuple[Any, int] | None = None
+        self._privacy_cleanup_settings: Settings | None = None
         self._privacy_cleanup_timer = QTimer()
         self._privacy_cleanup_timer.setInterval(_PRIVACY_CLEANUP_INTERVAL_MS)
         self._privacy_cleanup_timer.timeout.connect(self._schedule_privacy_cleanup)
@@ -624,6 +625,7 @@ class AppController:
 
     def wait_privacy_cleanup(self, timeout: float = 5.0) -> bool:
         """等待当前及排队的后台隐私清理任务完成（测试与协调用）。"""
+        self._flush_settings_cleanup()
         deadline = time.monotonic() + timeout
         while True:
             with self._privacy_cleanup_lock:
@@ -877,10 +879,17 @@ class AppController:
             settings.height_style,
             "开启" if settings.arrange_enabled else "关闭",
         )
-        # 恢复默认等调用方可能因热键失败回滚设置；不要提前按临时保留期删除数据。
+        # 保存失败会同步回滚设置，下一事件循环再检查，避免按未保存的保留期删除数据。
         if retention_changed and not failed and not self._shutdown_done:
-            self._schedule_privacy_cleanup()
+            self._privacy_cleanup_settings = settings
+            QTimer.singleShot(0, self._flush_settings_cleanup)
         return failed
+
+    def _flush_settings_cleanup(self) -> None:
+        settings = self._privacy_cleanup_settings
+        self._privacy_cleanup_settings = None
+        if settings is not None and self.settings is settings:
+            self._schedule_privacy_cleanup()
 
     def arrange_desktop(self) -> bool:
         """响应 ``Ctrl+Alt+L`` 与托盘“排布当前桌面”：触发多窗口自动排布（能力 B）。"""
