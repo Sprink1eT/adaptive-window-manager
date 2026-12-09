@@ -29,6 +29,7 @@ from PySide6.QtWidgets import QMenu, QSystemTrayIcon
 
 from wm import winapi
 from wm.settings import DEFAULT_HOTKEYS, load_settings
+from wm.ui import notify
 from wm.ui.app_icon import render_app_icon
 from wm.ui.tray_menu import set_action_icon, style_menu
 
@@ -426,19 +427,14 @@ class TrayController(QObject):
         message: str,
         duration_ms: int = 3000,
     ) -> None:
-        """通过托盘弹出系统通知气泡（例如快捷键被占用提示或操作反馈）。
+        """走统一通知入口显示提示（不再用系统托盘气泡；例如快捷键被占用提示或操作反馈）。
 
         Args:
             title: 通知标题。
             message: 通知正文。
-            duration_ms: 显示时长，单位：毫秒。
+            duration_ms: 保留以兼容旧调用；停留时长现由通知队列按类型决定。
         """
-        self._tray_icon.showMessage(
-            title,
-            message,
-            QSystemTrayIcon.MessageIcon.Information,
-            duration_ms,
-        )
+        notify.show(notify.Kind.INFO, title, message)
 
     def set_paused(self, paused: bool) -> None:
         """同步更新托盘暂停状态、菜单文案、图标样式与悬停提示。
