@@ -5,6 +5,7 @@ from __future__ import annotations
 import inspect
 
 import pytest
+from PySide6.QtWidgets import QApplication
 
 from wm import tray
 from wm.types import Rect
@@ -140,3 +141,43 @@ def test_droplet_farther_breaks_earlier_and_clamps() -> None:
 
 def test_tray_no_longer_uses_system_balloon() -> None:
     assert "showMessage" not in inspect.getsource(tray)
+
+
+def test_queued_items_do_not_count_down_until_visible() -> None:
+    mgr = NotifyManager()
+    for i in range(4):
+        mgr.push(Kind.INFO, f"t{i}", duration_ms=1000)
+    mgr.tick(900)
+    mgr.tick(200)  # 前 3 条到期；第 4 条此前不应被扣时
+    snap = mgr.snapshot()
+    assert [n.title for n in snap.visible] == ["t3"]
+    assert snap.visible[0].remaining_ms == 1000
+
+
+@pytest.mark.parametrize("edge", ["left", "right"])
+@pytest.mark.parametrize("y_ratio", [0.0, 0.5, 0.9, 0.95, 1.0])
+def test_dock_stack_never_overlaps(edge: str, y_ratio: float) -> None:
+    dock = DockState(edge=edge, y_ratio=y_ratio)  # type: ignore[arg-type]
+    rects = [layout_bubble(dock, SCREEN, SIZE, i) for i in range(3)]
+    for r in rects:
+        assert r.y >= 0 and r.y + r.height <= SCREEN.height
+    for a, b in zip(rects, rects[1:], strict=False):
+        assert b.y >= a.y + a.height
+
+
+@pytest.fixture
+def qapp() -> QApplication:
+    existing = QApplication.instance()
+    return existing if isinstance(existing, QApplication) else QApplication([])
+
+
+def test_fallback_toast_closes_and_dismisses(qapp: QApplication) -> None:
+    notify.set_sink(None)
+    notify.manager().tick(10**6)
+    notify.show(Kind.INFO, "托盘", "提示")
+    toast = notify._fallback_toast
+    assert toast is not None and toast.mode == "result"
+    assert notify.manager().snapshot().visible
+    toast.keep_requested.emit(False)  # 用户点“保留”：通知应出队
+    assert notify.manager().snapshot().visible == ()
+    assert toast.mode == "hidden"

@@ -148,7 +148,8 @@ class NotifyManager:
 
     def tick(self, elapsed_ms: int) -> None:
         """推进计时；悬停中的条目不扣时间，到期的条目移出队列。"""
-        for item in self._items:
+        # 只给可见条目计时：排队条目晋升可见后才开始倒计时，避免未展示就过期
+        for item in self._items[: self._max_visible]:
             if not item.hovered:
                 item.remaining_ms -= elapsed_ms
         alive = [n for n in self._items if n.remaining_ms > 0]
@@ -188,7 +189,9 @@ def layout_bubble(dock: DockState | None, screen: Rect, size: Size, index: int) 
         gap = _EDGE_MARGIN + _CAPSULE_CLEARANCE
         x = screen.x + gap if dock.edge == "left" else screen.x + screen.width - size.width - gap
         anchor = screen.y + round(screen.height * dock.y_ratio) - size.height // 2
-        y = anchor + index * step
+        # 先按整叠高度夹锚点，保证 0..MAX_VISIBLE-1 号在贴底时仍互不重叠
+        stack_bottom = screen.y + screen.height - size.height - (MAX_VISIBLE - 1) * step
+        y = _clamp(anchor, screen.y, stack_bottom) + min(index, MAX_VISIBLE - 1) * step
     x = _clamp(x, screen.x, screen.x + screen.width - size.width)
     y = _clamp(y, screen.y, screen.y + screen.height - size.height)
     return Rect(x, y, size.width, size.height)
@@ -260,7 +263,13 @@ def _toast_sink(snapshot: NotifySnapshot) -> None:
     global _fallback_toast
     from PySide6.QtGui import QGuiApplication
 
-    if not snapshot.visible or QGuiApplication.instance() is None:
+    global _fallback_id
+    if QGuiApplication.instance() is None:
+        return
+    if not snapshot.visible:
+        if _fallback_toast is not None:
+            _fallback_toast.close_toast()
+        _fallback_id = None
         return
     from wm.ui.toast import ResultToast
 
@@ -277,10 +286,20 @@ def _toast_sink(snapshot: NotifySnapshot) -> None:
     )
     if _fallback_toast is None:
         _fallback_toast = ResultToast()
+        # 倒计时结束（True）或用户点“保留”（False）都视为关闭当前通知
+        _fallback_toast.keep_requested.connect(_dismiss_fallback)
+    _fallback_id = latest.id
     _fallback_toast.show_result(text, area, latest.remaining_ms)
 
 
 _fallback_toast: ResultToast | None = None
+_fallback_id: int | None = None
+
+
+def _dismiss_fallback(_auto: bool = False) -> None:
+    """回退卡片被关闭或超时：把对应通知移出队列，队列里下一条会自动接上。"""
+    if _fallback_id is not None:
+        _manager.dismiss(_fallback_id)
 
 
 def show(
