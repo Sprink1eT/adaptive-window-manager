@@ -718,6 +718,8 @@ class AppController:
         """弹出首次使用引导（托盘“重新查看引导”和首次启动共用）；已打开则置前，不重复创建。"""
         window = self._onboarding
         if window is not None and window.isVisible():
+            if window.isMinimized():  # 最小化的窗口 isVisible() 也为真，要先还原才算“弹出”
+                window.setWindowState(window.windowState() & ~Qt.WindowState.WindowMinimized)
             window.raise_()
             window.activateWindow()
             return True
@@ -911,6 +913,10 @@ class AppController:
 
     def apply_settings(self, settings: Settings) -> list[str]:
         """设置面板点“应用”后生效：重绑快捷键、更新探测参数与能力 B 开关。返回注册失败的动作名。"""
+        # 设置页可能在用户看完引导之前就打开了，表单里带的是旧的“未完成”；
+        # “已看过引导”只增不减，别让应用设置把它写回 False
+        if self.settings.onboarding_done:
+            settings.onboarding_done = True
         parsed = {name: parse_persistent_hotkey(combo) for name, combo in settings.hotkeys.items()}
         invalid = [
             name

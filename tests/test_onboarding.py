@@ -423,3 +423,28 @@ def test_every_demo_paints_at_many_progress_values(
         assert not canvas.grab().isNull()
     canvas.stop()
     canvas.close()
+
+
+def test_system_animation_switched_off_mid_run_unsubscribes(
+    qapp: QApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """运行中系统关了动画（并非掉帧）：下一帧就退订，不再空转重绘。"""
+    state = {"rich": True}
+    monkeypatch.setattr(motion, "rich_motion", lambda: state["rich"])
+    canvas = DemoCanvas("fit")
+    canvas.show()
+    assert canvas.running
+    state["rich"] = False
+    motion.FrameClock.shared()._tick()
+    assert not canvas.running and canvas.static
+    canvas.close()
+
+
+def test_window_fits_small_screens(qapp: QApplication, reduced: None) -> None:
+    win = _window()
+    screen = QApplication.primaryScreen()
+    assert screen is not None
+    avail = screen.availableGeometry()
+    assert win.minimumWidth() <= 560 and win.minimumHeight() <= 540
+    assert win.height() <= max(win.minimumHeight(), avail.height())
+    win.shutdown()

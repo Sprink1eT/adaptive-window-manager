@@ -32,7 +32,7 @@ _PAINTERS: dict[str, Callable[..., None]] = {
     "stack": dp.paint_stack,
     "edge": dp.paint_edge,
 }
-DEMO_MIN_HEIGHT = 220  # 舞台最小高度（逻辑像素），保证四个 Demo 里的元素都看得清
+DEMO_MIN_HEIGHT = 160  # 舞台最小高度（逻辑像素），保证四个 Demo 里的元素都看得清
 HINT_PAUSE = "点击可暂停或继续演示"
 
 
@@ -114,8 +114,8 @@ class DemoCanvas(QWidget, ThemeAware):
     def _advance(self, dt: float) -> None:
         try:
             self._t = (self._t + dt / tl.CYCLE_SECONDS) % 1.0
-            if motion.FrameClock.shared().degraded:
-                self._sync()  # 中途掉帧：降级成静态并退订
+            if self.static:
+                self._sync()  # 中途掉帧 / 系统关了动画：降级成静态并退订
             self.update()
         except RuntimeError:  # C++ 对象已销毁：只能退订，别的什么都不要碰
             _unsubscribe(self._sub)

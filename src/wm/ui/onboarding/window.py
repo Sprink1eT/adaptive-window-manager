@@ -33,7 +33,9 @@ from wm.ui.widgets.a11y import CHECKED_STATE, notify_state_changed
 from wm.ui.widgets.base import ThemeAware
 from wm.ui.widgets.window import FluentWindow
 
-WINDOW_SIZE = QSize(680, 700)
+WINDOW_SIZE = QSize(680, 700)  # 理想大小
+MIN_SIZE = QSize(560, 540)  # 小屏（如 1366×768 @125%）也要放得下
+_SCREEN_FILL = 0.92  # 初始大小最多占可用区域的比例
 _MAX_KEY_ROWS = max(len(card.keys) for card in ct.CARDS)
 _DOT_SIZE = SIZE["control_h_compact"]  # 圆点按钮的可点击区域（视觉上的点更小）
 _DOT_RADIUS_RATIO = 0.2  # 圆点半径占点击区域的比例
@@ -123,8 +125,8 @@ class OnboardingWindow(FluentWindow):
         self.setObjectName("OnboardingWindow")
         self.setWindowTitle(ct.WINDOW_TITLE)
         self.setAccessibleName(ct.WINDOW_TITLE)
-        self.setMinimumSize(WINDOW_SIZE)
-        self.resize(WINDOW_SIZE)
+        self.setMinimumSize(MIN_SIZE)
+        self.resize(self._initial_size())
         self._hotkeys = hotkeys
         self._finished = False
         self._page = -1
@@ -178,6 +180,17 @@ class OnboardingWindow(FluentWindow):
             root.addWidget(widget)
         root.addWidget(self._canvas, 1)
         root.addLayout(foot)
+
+    def _initial_size(self) -> QSize:
+        """理想大小，但不超过当前屏幕可用区域（逻辑像素，已扣除任务栏）。"""
+        screen = QGuiApplication.primaryScreen()
+        if screen is None:
+            return WINDOW_SIZE
+        avail = screen.availableGeometry()
+        return QSize(
+            max(MIN_SIZE.width(), min(WINDOW_SIZE.width(), int(avail.width() * _SCREEN_FILL))),
+            max(MIN_SIZE.height(), min(WINDOW_SIZE.height(), int(avail.height() * _SCREEN_FILL))),
+        )
 
     def _center_on_screen(self) -> None:
         screen = QGuiApplication.primaryScreen()

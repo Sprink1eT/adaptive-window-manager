@@ -1176,6 +1176,39 @@ def test_onboarding_skip_and_start_persist_done(
     controller.shutdown()
 
 
+def test_onboarding_minimized_window_is_restored(
+    qapp: QApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """引导被最小化后再点“重新查看引导”：要还原并置前，而不是原地不动。"""
+    controller, _tray, _saves = _onboarding_controller(qapp, monkeypatch)
+    controller.show_onboarding()
+    window = controller._onboarding
+    assert window is not None
+    window.showMinimized()
+    assert window.isMinimized()
+    controller.show_onboarding()
+    assert controller._onboarding is window and not window.isMinimized()
+    controller.shutdown()
+
+
+def test_apply_settings_never_resets_onboarding_done(
+    qapp: QApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """设置页在引导完成前打开、完成后才点“应用”：表单里的旧 False 不能覆盖已完成。"""
+    controller, _tray, _saves = _onboarding_controller(qapp, monkeypatch)
+    monkeypatch.setattr(controller._probe, "set_toast_timeout_ms", lambda _ms: None, raising=False)
+    monkeypatch.setattr(controller, "sync_observer", lambda: None)
+    stale = replace(controller.settings, onboarding_done=False)
+    controller.settings.onboarding_done = True
+    saved: list[bool] = []
+    assert (
+        controller._apply_settings_transaction(stale, lambda: saved.append(stale.onboarding_done))
+        == []
+    )
+    assert saved == [True] and controller.settings.onboarding_done is True
+    controller.shutdown()
+
+
 def test_onboarding_auto_shows_only_when_not_done(
     qapp: QApplication, monkeypatch: pytest.MonkeyPatch
 ) -> None:
