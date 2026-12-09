@@ -1384,6 +1384,11 @@ def test_native_isolated_danger_flow(qapp: QApplication, tmp_path: Any) -> None:
             if action is not DangerAction.RESET_SETTINGS:
                 assert store.list_all() == []
         assert load_settings(settings_path) == Settings()
+        applied[-1].floating_capsule_edge = "left"
+        window._timeout_spin.setValue(18)
+        assert window._autosave.flush()
+        assert backend.get_settings().floating_capsule_edge == "left"
+        assert load_settings(settings_path).floating_capsule_edge == "left"
     finally:
         window.hide()
         window.deleteLater()

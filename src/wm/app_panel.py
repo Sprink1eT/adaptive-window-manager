@@ -170,15 +170,25 @@ class AppPanelBackend:
         from wm.ui.danger import DangerAction, execute
 
         learner = self._get_learner() if self._get_learner is not None else None
+        applied: Settings | None = None
+
+        def apply_and_remember(settings: Settings) -> list[str]:
+            nonlocal applied
+            result = self._apply(settings)
+            if not result:
+                applied = settings
+            return result
+
         execute(
             action,
             settings_path=self._settings_path,
-            apply_settings=self._apply,
+            apply_settings=apply_and_remember,
             store=self._store,
             learner=learner,
         )
         if action in (DangerAction.RESET_SETTINGS, DangerAction.CLEAR_ALL_DATA):
-            self._settings = Settings()
+            assert applied is not None
+            self._settings = applied
 
     def privacy_inventory(self) -> list[Any]:
         from wm.privacy import inspect_stored_data

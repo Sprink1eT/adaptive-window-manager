@@ -224,6 +224,9 @@ def test_danger_reset_uses_active_context_and_syncs_settings(env: _Env) -> None:
     assert env.backend.get_settings() == Settings()
     assert load_settings(env.settings_path) == Settings()
     assert env.applied[-1] == Settings()
+    assert env.backend.get_settings() is env.applied[-1]
+    env.applied[-1].floating_capsule_edge = "left"
+    assert env.backend.get_settings().floating_capsule_edge == "left"
 
 
 def test_danger_clear_requires_active_learner(env: _Env) -> None:
@@ -252,6 +255,7 @@ def test_danger_actions_use_isolated_active_databases(env: _Env, tmp_path: Path)
         env.backend.execute_danger(DangerAction.CLEAR_ALL_DATA)
         assert env.store.list_all() == []
         assert env.backend.get_settings() == Settings()
+        assert env.backend.get_settings() is env.applied[-1]
         assert load_settings(env.settings_path) == Settings()
     finally:
         learner.close()
