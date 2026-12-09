@@ -92,8 +92,13 @@ class PageDots(QWidget):
         layout.setSpacing(0)
         self._dots = [_Dot(i, self) for i in range(count)]
         for dot in self._dots:
-            dot.clicked.connect(lambda _=False, i=dot.index: self.selected.emit(i))
+            dot.clicked.connect(lambda _=False, i=dot.index: self._on_dot_clicked(i))
             layout.addWidget(dot)
+
+    def _on_dot_clicked(self, index: int) -> None:
+        self.selected.emit(index)
+        # 点当前页的圆点时 Qt 会把它切成未选中，而翻页逻辑因页号没变提前返回，这里补回选中态
+        self.set_current(index)
 
     def set_current(self, index: int) -> None:
         for dot in self._dots:
@@ -134,7 +139,7 @@ class OnboardingWindow(FluentWindow):
         for key, slot in (
             (Qt.Key.Key_Escape, self.skip),
             (Qt.Key.Key_Left, self.go_back),
-            (Qt.Key.Key_Right, self.go_next),
+            (Qt.Key.Key_Right, self.go_forward),
         ):
             QShortcut(QKeySequence(key), self, slot)
         self.set_page(page)
@@ -219,6 +224,11 @@ class OnboardingWindow(FluentWindow):
         if self._page >= ct.CARD_COUNT - 1:
             self.finish()
         else:
+            self.set_page(self._page + 1)
+
+    def go_forward(self) -> None:
+        """右方向键：翻到下一页；末页停留，只有按钮 / 回车才算“开始使用”。"""
+        if self._page < ct.CARD_COUNT - 1:
             self.set_page(self._page + 1)
 
     def go_back(self) -> None:

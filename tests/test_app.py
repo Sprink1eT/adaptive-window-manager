@@ -1209,6 +1209,22 @@ def test_apply_settings_never_resets_onboarding_done(
     controller.shutdown()
 
 
+def test_apply_runtime_settings_refreshes_open_onboarding_keycaps(
+    qapp: QApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    controller, _tray, _saves = _onboarding_controller(qapp, monkeypatch)
+    monkeypatch.setattr(controller._probe, "set_toast_timeout_ms", lambda _ms: None, raising=False)
+    monkeypatch.setattr(controller, "sync_observer", lambda: None)
+    controller.show_onboarding()
+    window = controller._onboarding
+    assert window is not None
+    new = replace(controller.settings, hotkeys={**controller.settings.hotkeys, "fit": "Ctrl+Alt+G"})
+    controller.settings = new
+    controller._apply_runtime_settings(new)
+    assert window._key_rows[0].combo == "Ctrl+Alt+G"
+    controller.shutdown()
+
+
 def test_onboarding_auto_shows_only_when_not_done(
     qapp: QApplication, monkeypatch: pytest.MonkeyPatch
 ) -> None:

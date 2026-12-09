@@ -448,3 +448,25 @@ def test_window_fits_small_screens(qapp: QApplication, reduced: None) -> None:
     assert win.minimumWidth() <= 560 and win.minimumHeight() <= 540
     assert win.height() <= max(win.minimumHeight(), avail.height())
     win.shutdown()
+
+
+def test_clicking_current_dot_keeps_it_selected(qapp: QApplication, reduced: None) -> None:
+    win = _window()
+    win.show()
+    win.set_page(1)
+    win._dots.dots[1].click()
+    assert win.page == 1
+    assert [d.isChecked() for d in win._dots.dots] == [False, True, False, False]
+    win.shutdown()
+
+
+def test_right_key_on_last_page_stays(qapp: QApplication, reduced: None) -> None:
+    win = _window()
+    done: list[bool] = []
+    win.completed.connect(lambda: done.append(True))
+    _show_active(win)
+    win.set_page(3)
+    QTest.keyClick(win, Qt.Key.Key_Right)
+    assert win.page == 3 and win.isVisible() and done == []
+    win._next_btn.click()  # 只有“开始使用”才结束
+    assert done == [True]

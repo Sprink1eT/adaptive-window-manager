@@ -952,6 +952,9 @@ class AppController:
         return failed
 
     def _apply_runtime_settings(self, settings: Settings) -> None:
+        if self._onboarding is not None:  # 引导开着时键帽要跟着新快捷键
+            with contextlib.suppress(RuntimeError):
+                self._onboarding.refresh_hotkeys()
         self._probe.set_toast_timeout_ms(settings.toast_timeout_s * 1000)
         self._probe.show_progress_overlay = settings.show_progress_overlay
         self._tray.set_arrange_enabled(settings.arrange_enabled)
