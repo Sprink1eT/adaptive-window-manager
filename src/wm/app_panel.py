@@ -179,16 +179,21 @@ class AppPanelBackend:
                 applied = settings
             return result
 
-        execute(
-            action,
-            settings_path=self._settings_path,
-            apply_settings=apply_and_remember,
-            store=self._store,
-            learner=learner,
-        )
-        if action in (DangerAction.RESET_SETTINGS, DangerAction.CLEAR_ALL_DATA):
-            assert applied is not None
-            self._settings = applied
+        try:
+            execute(
+                action,
+                settings_path=self._settings_path,
+                apply_settings=apply_and_remember,
+                store=self._store,
+                learner=learner,
+            )
+        finally:
+            # 回滚同样会应用新对象；持有最后一次成功对象才能跟随边缘条变更。
+            if applied is not None and action in (
+                DangerAction.RESET_SETTINGS,
+                DangerAction.CLEAR_ALL_DATA,
+            ):
+                self._settings = applied
 
     def privacy_inventory(self) -> list[Any]:
         from wm.privacy import inspect_stored_data

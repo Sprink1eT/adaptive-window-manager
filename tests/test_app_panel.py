@@ -259,3 +259,27 @@ def test_danger_actions_use_isolated_active_databases(env: _Env, tmp_path: Path)
         assert load_settings(env.settings_path) == Settings()
     finally:
         learner.close()
+
+
+def test_danger_failed_reset_tracks_restored_runtime_object(env: _Env) -> None:
+    from wm.settings import save_settings
+    from wm.ui.danger import DangerAction, DangerError
+
+    original = Settings(toast_timeout_s=20)
+    env.backend._settings = original
+    save_settings(original, env.settings_path)
+    applied = []
+
+    def apply(settings: Settings) -> list[str]:
+        if settings == Settings():
+            return ["fit"]
+        applied.append(settings)
+        return []
+
+    env.backend._apply = apply
+    with pytest.raises(DangerError):
+        env.backend.execute_danger(DangerAction.RESET_SETTINGS)
+    assert env.backend.get_settings() is applied[-1]
+    applied[-1].floating_capsule_edge = "left"
+    assert env.backend.get_settings().floating_capsule_edge == "left"
+    assert load_settings(env.settings_path).toast_timeout_s == 20
