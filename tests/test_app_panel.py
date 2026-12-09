@@ -209,3 +209,49 @@ def test_hotkey_backend_methods_delegate_and_reset(
     assert backend.reset_hotkeys() == []
     assert applied[-1].hotkeys == DEFAULT_HOTKEYS
     assert load_settings(tmp_path / "settings.json").hotkeys == DEFAULT_HOTKEYS
+
+
+def test_danger_reset_uses_active_context_and_syncs_settings(env: _Env) -> None:
+    from wm.settings import save_settings
+    from wm.ui.danger import DangerAction
+
+    original = Settings(toast_timeout_s=20)
+    env.backend._settings = original
+    save_settings(original, env.settings_path)
+    env.backend._apply = lambda settings: env.applied.append(settings) or []
+    assert env.backend.describe_danger(DangerAction.RESET_SETTINGS).affected_count == 1
+    env.backend.execute_danger(DangerAction.RESET_SETTINGS)
+    assert env.backend.get_settings() == Settings()
+    assert load_settings(env.settings_path) == Settings()
+    assert env.applied[-1] == Settings()
+
+
+def test_danger_clear_requires_active_learner(env: _Env) -> None:
+    from wm.ui.danger import DangerAction, DangerError
+
+    with pytest.raises(DangerError, match="学习器"):
+        env.backend.execute_danger(DangerAction.CLEAR_LEARNING)
+
+
+def test_danger_actions_use_isolated_active_databases(env: _Env, tmp_path: Path) -> None:
+    from wm.learn import Learner
+    from wm.settings import save_settings
+    from wm.ui.danger import DangerAction
+
+    learner = Learner(tmp_path / "learn.db")
+    env.backend._get_learner = lambda: learner
+    env.backend._apply = lambda settings: env.applied.append(settings) or []
+    try:
+        env.store.put(_profile(_win()))
+        assert env.backend.describe_danger(DangerAction.CLEAR_LEARNING).affected_count == 1
+        env.backend.execute_danger(DangerAction.CLEAR_LEARNING)
+        assert env.store.list_all() == []
+        env.store.put(_profile(_win()))
+        env.backend._settings = Settings(toast_timeout_s=20)
+        save_settings(env.backend._settings, env.settings_path)
+        env.backend.execute_danger(DangerAction.CLEAR_ALL_DATA)
+        assert env.store.list_all() == []
+        assert env.backend.get_settings() == Settings()
+        assert load_settings(env.settings_path) == Settings()
+    finally:
+        learner.close()

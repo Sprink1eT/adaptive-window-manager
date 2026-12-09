@@ -53,6 +53,7 @@ from PySide6.QtWidgets import (
 )
 
 import wm
+from wm import privacy
 from wm import settings as settings_mod
 from wm.hotkey import MOD_ALT, MOD_CONTROL, MOD_WIN, parse_hotkey
 from wm.settings import Settings
@@ -68,6 +69,8 @@ from wm.types import Anchor, Profile, ProfileKey, ProfileSource
 from wm.ui import motion, texts
 from wm.ui import panel_format as pf
 from wm.ui.app_icon import app_icon, render_app_icon
+from wm.ui.autosave import AutosaveController, SaveState
+from wm.ui.danger import DangerAction, DangerError
 from wm.ui.pages.common import TIER_WIDE, layout_tier, nav_compact
 from wm.ui.pages.general import GeneralPage
 from wm.ui.pages.learning import LearningPage
@@ -80,7 +83,6 @@ from wm.ui.widgets import (
     Badge,
     Button,
     ConfirmDialog,
-    Divider,
     FluentWindow,
     NavRail,
     Page,
@@ -248,6 +250,9 @@ class SettingsWindow(FluentWindow):
             on_reset_hotkey=self._reset_hotkey,
             on_open_log=lambda: self._safe_call(self._backend.open_log),
             on_open_data_dir=lambda: self._safe_call(self._backend.open_data_dir),
+            on_changed=self._mark_dirty,
+            on_inventory=self._show_inventory,
+            on_danger=self._run_danger,
         )
         for card in self._general.hotkey_cards.values():
             card.configure(
@@ -284,28 +289,25 @@ class SettingsWindow(FluentWindow):
         self._nav.add_widget(self._version_label)
         self._nav.currentChanged.connect(self._on_nav_changed)
 
-        # -- 命令栏
+        # 状态显示在内容标题区，不占据底部操作栏。
         self._status_bar = ElidedLabel("", "secondary")
+        self._status_bar.setObjectName("settings.save_status")
         self._dirty_badge = Badge(MSG_DIRTY, "caution")
-        self._dirty_badge.setVisible(False)
-        self._defaults_btn = Button("恢复默认设置", on_click=self._on_restore_defaults)
-        self._apply_btn = Button("应用", "primary", on_click=self._on_apply)
-        command = QHBoxLayout()
-        command.setContentsMargins(SPACE["xl"], SPACE["lg"], SPACE["xl"], SPACE["lg"])
-        command.setSpacing(SPACE["sm"])
-        command.addWidget(self._status_bar, 1)
-        command.addWidget(self._dirty_badge, 0, Qt.AlignmentFlag.AlignVCenter)
-        command.addSpacing(SPACE["xs"])
-        command.addWidget(self._defaults_btn)
-        command.addWidget(self._apply_btn)
-
+        self._dirty_badge.hide()
+        # 保留旧调用方的内部入口，但不在界面显示操作栏。
+        self._apply_btn = Button("应用", on_click=self._on_apply)
+        self._apply_btn.setParent(self)
+        self._apply_btn.hide()
+        status = QHBoxLayout()
+        status.setContentsMargins(SPACE["xl"], SPACE["sm"], SPACE["xl"], 0)
+        status.addStretch(1)
+        status.addWidget(self._status_bar)
         self._content = ContentLayer()
         content = QVBoxLayout(self._content)
         content.setContentsMargins(0, 0, 0, 0)
         content.setSpacing(0)
+        content.addLayout(status)
         content.addWidget(self._stack, 1)
-        content.addWidget(Divider())
-        content.addLayout(command)
 
         root = QHBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -348,6 +350,7 @@ class SettingsWindow(FluentWindow):
 
         self._apply_tier(layout_tier(self.width()))
         self._load_settings_into_widgets(self._backend.get_settings())
+        self._create_autosave()
         self.refresh_status()
         self.refresh_profiles()
         # 开机自启只在启动时从后端读一次；之后以用户操作为准，避免定时刷新冲掉开关
@@ -481,6 +484,7 @@ class SettingsWindow(FluentWindow):
             video_hint_enabled=self._video_hint_check.isChecked(),
             arrange_enabled=self._arrange_enabled_check.isChecked(),
             observe_enabled=self._learning.observe_check.isChecked(),
+            learning_retention_days=int(self._general.retention.current_key()),
             floating_capsule_enabled=latest.floating_capsule_enabled,
             floating_capsule_edge=latest.floating_capsule_edge,
             floating_capsule_y_ratio=latest.floating_capsule_y_ratio,
@@ -619,6 +623,12 @@ class SettingsWindow(FluentWindow):
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802
         """关闭 = 隐藏：托盘程序要常驻。"""
         event.ignore()
+        self._finish_recording()
+        self._autosave.flush()
+        if self._autosave.has_pending_or_failed and not ConfirmDialog.ask(
+            self, "设置尚未保存", "保存失败或仍有未写入的更改，仍要关闭吗？", "关闭", danger=True
+        ):
+            return
         self.hide()
 
     def showEvent(self, event: QShowEvent) -> None:  # noqa: N802
@@ -695,9 +705,21 @@ class SettingsWindow(FluentWindow):
     # ------------------------------------------------------------------ 快捷键 / 设置
 
     def _on_hotkey_changed(self, name: str) -> None:
-        del name
         self._general.refresh_badges()
-        self._mark_dirty()
+        if self._loading or not self.validate_hotkeys():
+            return
+        self._autosave.schedule_settings(self.collect_settings())
+        if not self._autosave.flush():
+            saved = self._autosave.saved_settings
+            for action, card in self._general.hotkey_cards.items():
+                card.set_combo(saved.hotkeys.get(action, ""))
+            self._general.hotkey_cards[name].set_error("快捷键注册或保存失败，已恢复原值")
+            self._autosave.stop()
+            self._create_autosave()
+            self._autosave.state = SaveState.FAILED
+            draft = self.collect_settings()
+            if draft != self._autosave.saved_settings:
+                self._autosave.schedule_settings(draft)
 
     def _draft_hotkeys(self) -> dict[str, str]:
         return {name: card.combo() for name, card in self._general.hotkey_cards.items()}
@@ -729,7 +751,6 @@ class SettingsWindow(FluentWindow):
         self._general.hotkey_cards[other].set_combo(old)
         card.set_error("")
         self._on_hotkey_changed(action)
-        self.validate_hotkeys()
 
     def _reset_hotkey(self, name: str) -> None:
         self._reset_hotkeys([name])
@@ -759,14 +780,9 @@ class SettingsWindow(FluentWindow):
                 if len(keys) != len(set(keys)):
                     self.show_message("默认快捷键与其他动作冲突，请先调整后重试")
                     return
-            failed = self._backend.reset_hotkeys(names)
             for name in targets:
                 self._general.hotkey_cards[name].set_combo(updated[name])
-            self._base_settings = replace(self._base_settings, hotkeys=updated)
-            self.refresh_status()
-            self.validate_hotkeys()
-            self._recompute_dirty()
-            self.show_message("快捷键注册失败：" + "、".join(failed) if failed else "快捷键已还原")
+            self._on_hotkey_changed(next(iter(targets)))
         except Exception:
             logger.exception("重置快捷键失败")
             self.show_message("重置快捷键失败，请重试")
@@ -794,7 +810,8 @@ class SettingsWindow(FluentWindow):
     def _mark_dirty(self) -> None:
         if self._loading:
             return
-        self._recompute_dirty()
+        if hasattr(self, "_autosave"):
+            self._autosave.schedule_settings(self.collect_settings())
 
     def _recompute_dirty(self) -> None:
         try:
@@ -820,7 +837,7 @@ class SettingsWindow(FluentWindow):
 
     @property
     def has_unapplied_changes(self) -> bool:
-        return self._dirty
+        return self._autosave.has_pending_or_failed
 
     def _set_autostart_checked(self, checked: bool) -> None:
         # 程序改开关时屏蔽信号，否则会反过来触发 set_autostart
@@ -847,6 +864,9 @@ class SettingsWindow(FluentWindow):
         self._loading = True
         try:
             self._general.keyboard_preset.set_current(settings.keyboard_preset, animate=False)
+            self._general.retention.set_current(
+                str(settings.learning_retention_days), animate=False
+            )
             for name, card in self._general.hotkey_cards.items():
                 card.set_combo(settings.hotkeys.get(name, ""))
                 card.set_error("")
@@ -860,6 +880,74 @@ class SettingsWindow(FluentWindow):
         finally:
             self._loading = False
         self._general.refresh_badges()
+
+    def _create_autosave(self) -> None:
+        self._autosave = AutosaveController(
+            self._backend.get_settings(), self._backend.apply_settings, parent=self
+        )
+        self._autosave.state_changed.connect(self._save_state_changed)
+        self._autosave.saved.connect(self._saved)
+        self._autosave.failed.connect(self._save_failed)
+
+    def _save_state_changed(self, state: SaveState) -> None:
+        if state is SaveState.SAVING:
+            self._status_clear_timer.stop()
+            self._status_bar.setText("正在保存…")
+
+    def _saved(self) -> None:
+        self._base_settings = self._backend.get_settings()
+        self._set_dirty(False)
+        self.show_message(MSG_SAVED)
+        self.refresh_status()
+
+    def _save_failed(self, reason: str) -> None:
+        self._status_clear_timer.stop()
+        self._status_bar.setText("保存失败：" + reason)
+
+    def _show_inventory(self) -> None:
+        try:
+            items = self._backend.privacy_inventory()
+            details = "\n".join(
+                f"{i.name}：{i.count} {i.count_unit}，"
+                f"{privacy.format_bytes(i.size_bytes)}；{i.retention}"
+                for i in items
+            )
+        except Exception as exc:
+            self.show_message(f"读取数据清单失败：{exc}")
+            return
+        ConfirmDialog.ask(
+            self,
+            privacy.PRIVACY_DIALOG_TITLE,
+            details or privacy.PRIVACY_DIALOG_EMPTY,
+            "关闭",
+            danger=False,
+        )
+
+    def _run_danger(self, action: DangerAction) -> None:
+        if not self._autosave.flush():
+            self._save_failed("请先处理未保存的设置")
+            return
+        try:
+            info = self._backend.describe_danger(action)
+            if not ConfirmDialog.ask(
+                self, info.title, info.summary, info.confirm_label, danger=True, hold=True
+            ):
+                return
+            self._backend.execute_danger(action)
+        except DangerError as exc:
+            self._status_clear_timer.stop()
+            self._status_bar.setText(f"操作失败：{exc}")
+            return
+        except Exception as exc:
+            self._status_clear_timer.stop()
+            self._status_bar.setText(f"操作失败：{exc}")
+            return
+        self._autosave.stop()
+        self._load_settings_into_widgets(self._backend.get_settings())
+        self._create_autosave()
+        self.refresh_profiles()
+        self.refresh_status()
+        self.show_message("操作已完成")
 
     def _on_restore_defaults(self) -> None:
         self._finish_recording()
@@ -875,19 +963,7 @@ class SettingsWindow(FluentWindow):
             self.navigate("general")
             self.show_message(MSG_FIX_HOTKEYS)
             return
-        try:
-            failed = self._backend.apply_settings(self.collect_settings())
-        except Exception:
-            logger.exception("应用设置失败")
-            self.show_message("保存失败，详情见日志")
-            return
-        self._set_dirty(False)
-        if failed:
-            names = "、".join(settings_mod.HOTKEY_LABELS.get(n, n) for n in failed)
-            self.show_message(f"以下快捷键注册失败（可能被占用）：{names}")
-        else:
-            self.show_message(MSG_SAVED)
-        self.refresh_status()
+        self._autosave.flush()
 
 
 # --------------------------------------------------------------------------- 图库
@@ -1052,9 +1128,7 @@ def gallery_screens() -> dict[str, Callable[[], QWidget]]:
 
     def general() -> QWidget:
         win = _demo_window("general")
-        # 演示“改了一个快捷键还没应用”的状态
-        win._general.hotkey_cards["save"].set_combo("Ctrl+Alt+D")  # noqa: SLF001
-        win.show_message("已开始重新探测")
+        win.show_message("已保存")
         return win
 
     def general_conflict() -> QWidget:
@@ -1074,7 +1148,25 @@ def gallery_screens() -> dict[str, Callable[[], QWidget]]:
         card.edit.setKeySequence(pf.combo_to_sequence("Ctrl+Alt+K"))
         return win
 
+    def danger_section() -> QWidget:
+        win = _demo_window("general")
+        QTimer.singleShot(
+            0,
+            lambda: win._general.verticalScrollBar().setValue(  # noqa: SLF001
+                win._general.verticalScrollBar().maximum()  # noqa: SLF001
+            ),
+        )
+        return win
+
     return {
+        "settings-danger": danger_section,
+        "settings-hold-confirm": lambda: ConfirmDialog(
+            "清除全部本地数据",
+            "将永久清除全部本地数据，此操作无法撤销。",
+            "清除全部数据",
+            danger=True,
+            hold=True,
+        ),
         "settings-hotkey-conflict": general_conflict,
         "settings-overview": lambda: _demo_window("overview"),
         "settings-profiles": lambda: _demo_window("profiles", select="Weixin.exe"),

@@ -154,6 +154,48 @@ class AppPanelBackend:
         self._settings = settings
         return []
 
+    def describe_danger(self, action: Any) -> Any:
+        from wm.ui.danger import describe
+
+        learner = self._get_learner() if self._get_learner is not None else None
+        return describe(
+            action,
+            settings=self._settings,
+            settings_path=self._settings_path,
+            store=self._store,
+            learner=learner,
+        )
+
+    def execute_danger(self, action: Any) -> None:
+        from wm.ui.danger import DangerAction, execute
+
+        learner = self._get_learner() if self._get_learner is not None else None
+        execute(
+            action,
+            settings_path=self._settings_path,
+            apply_settings=self._apply,
+            store=self._store,
+            learner=learner,
+        )
+        if action in (DangerAction.RESET_SETTINGS, DangerAction.CLEAR_ALL_DATA):
+            self._settings = Settings()
+
+    def privacy_inventory(self) -> list[Any]:
+        from wm.privacy import inspect_stored_data
+
+        base = (
+            self._settings_path.parent if self._settings_path is not None else self._log_path.parent
+        )
+        return inspect_stored_data(
+            settings_path=self._settings_path,
+            profiles_db_path=Path(self._db_path),
+            learn_db_path=base / "learn.db",
+            log_path=self._log_path,
+            debug_directory=base / "debug",
+            survey_path=base / "survey" / "responses.jsonl",
+            retention_days=self._settings.learning_retention_days,
+        )
+
     def set_autostart(self, enabled: bool) -> bool:
         return autostart.set_enabled(enabled)
 

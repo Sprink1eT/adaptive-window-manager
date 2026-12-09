@@ -13,15 +13,19 @@ from PySide6.QtGui import QAccessible, QAccessibleEvent
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QWidget
 
 import wm
+from wm import privacy
 from wm import settings as settings_mod
 from wm.status import HotkeyProbe, HotkeyStatus
 from wm.ui import panel_format as pf
+from wm.ui.danger import DangerAction
 from wm.ui.pages.common import TIER_NARROW
 from wm.ui.pages.visuals import breakable_path
+from wm.ui.theme import Theme, css
 from wm.ui.tokens import SPACE
 from wm.ui.widgets import (
     Badge,
     Button,
+    Card,
     HotkeyRecorder,
     IconButton,
     InfoBar,
@@ -32,6 +36,7 @@ from wm.ui.widgets import (
     ToggleSwitch,
     set_props,
 )
+from wm.ui.widgets.base import ThemeAware
 
 # 录制框宽度：放得下 “Ctrl+Alt+Shift+F” 这类最长组合（4 px 栅格）
 RECORDER_WIDTH = 176
@@ -274,6 +279,21 @@ class HotkeyCard(SettingCard):
             self._clear_candidate()
 
 
+class DangerCard(Card, ThemeAware):
+    """随主题更新的危险操作容器。"""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setObjectName("dangerSection")
+        self._watch_theme()
+
+    def on_theme_changed(self, theme: Theme) -> None:
+        self.setStyleSheet(
+            f"QFrame#dangerSection {{ background: {css(theme.p.critical_bg)}; "
+            f"border: 1px solid {css(theme.p.critical)}; }}"
+        )
+
+
 class GeneralPage(Page):
     """通用与快捷键页。"""
 
@@ -284,6 +304,9 @@ class GeneralPage(Page):
         on_reset_hotkey: Callable[[str], None],
         on_open_log: Callable[[], None],
         on_open_data_dir: Callable[[], None],
+        on_changed: Callable[[], None] = lambda: None,
+        on_inventory: Callable[[], None] = lambda: None,
+        on_danger: Callable[[DangerAction], None] = lambda _action: None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__("通用与快捷键", "全局快捷键、启动方式，以及数据保存在哪里。", parent)
@@ -312,7 +335,7 @@ class GeneralPage(Page):
         hint = InfoBar(
             "neutral",
             "",
-            "点“更改”后直接按下新的组合键。必须包含 Ctrl、Alt 或 Win，修改后点底部的“应用”生效。"
+            "点“更改”后直接按下新的组合键。必须包含 Ctrl、Alt 或 Win，确认后立即生效。"
             "若按下后直接触发了其他软件，说明该组合已被外部程序占用，请换一组键。",
         )
         self.add(hint)
@@ -354,6 +377,52 @@ class GeneralPage(Page):
             icon="info",
         )
         self.add(about)
+
+        self.section(privacy.PRIVACY_SECTION_TITLE)
+        self.add(
+            InfoBar(
+                "neutral",
+                privacy.PRIVACY_SUMMARY,
+                privacy.PRIVACY_DETAIL + "隐私应用不会截图或上传。",
+            )
+        )
+        retention = SettingCard(privacy.PRIVACY_RETENTION_TITLE, privacy.PRIVACY_RETENTION_DESC)
+        self.retention = SegmentedControl([("30", "30 天"), ("90", "90 天"), ("0", "永久")])
+        self.retention.setObjectName("privacy.retention")
+        self.retention.setAccessibleName(privacy.PRIVACY_RETENTION_TITLE)
+        self.retention.currentChanged.connect(lambda _key: on_changed())
+        retention.add_control(self.retention)
+        self.add(retention)
+        inventory = SettingCard(privacy.PRIVACY_INSPECT_TITLE, privacy.PRIVACY_INSPECT_DESC)
+        inventory_btn = Button(privacy.PRIVACY_INSPECT_BTN, on_click=on_inventory)
+        inventory_btn.setObjectName("privacy.inventory")
+        inventory.add_control(inventory_btn)
+        self.add(inventory)
+        self.section("危险区")
+        danger = DangerCard()
+        danger.setAccessibleName("危险区")
+        danger.setAccessibleDescription("以下操作不可撤销，请确认影响范围后再执行。")
+        danger.body.addWidget(InfoBar("critical", "不可撤销的操作", "执行前请仔细阅读影响范围。"))
+        for action, title, description in (
+            (DangerAction.RESET_SETTINGS, "恢复默认设置", "恢复所有设置，此操作无法撤销。"),
+            (
+                DangerAction.CLEAR_LEARNING,
+                "清除已学习的偏好与尺寸缓存",
+                "删除学习数据和尺寸缓存，此操作无法撤销。",
+            ),
+            (
+                DangerAction.CLEAR_ALL_DATA,
+                "清除全部本地数据",
+                "删除本地数据并恢复默认设置，此操作无法撤销。",
+            ),
+        ):
+            card = SettingCard(title, description)
+            button = Button("操作", "danger", on_click=lambda a=action: on_danger(a))
+            button.setObjectName(f"danger.{action.value}")
+            button.setAccessibleName(title)
+            card.add_control(button)
+            danger.body.addWidget(card)
+        self.add(danger)
 
     def _finish_other_recorders(self, action: str) -> None:
         for name, card in self.hotkey_cards.items():
