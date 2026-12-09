@@ -206,6 +206,20 @@ def _describe_clear_learning(p_count: int, e_count: int, l_count: int) -> Danger
     )
 
 
+def _clear_all_files(settings_path: Path | None) -> tuple[list[Path], list[Path], list[Path]]:
+    """枚举与只读清单一致的问卷、日志和调试图片，不创建目录。"""
+    base = (settings_path if settings_path is not None else default_settings_path()).parent
+    survey = [base / "survey" / "responses.jsonl", base / "survey" / "participant.txt"]
+    logs = [base / "awm.log", base / "awm-hang.log"]
+    debug = base / "debug"
+    images = (
+        sorted(path for path in debug.iterdir() if path.is_file() and path.suffix.lower() == ".png")
+        if debug.is_dir()
+        else []
+    )
+    return survey, logs, images
+
+
 def describe(
     action: DangerAction,
     *,
@@ -232,13 +246,26 @@ def describe(
         return _describe_clear_learning(p_count, e_count, l_count)
     if action is DangerAction.CLEAR_ALL_DATA:
         changed = _count_changed_settings(settings=settings, settings_path=eff_path)
-        total = changed + p_count + e_count + l_count + max(0, extra_count or 0)
+        try:
+            survey, logs, images = _clear_all_files(eff_path)
+            survey_count = sum(path.is_file() for path in survey)
+            log_count = sum(path.is_file() for path in logs)
+        except OSError as exc:
+            raise DangerError(f"无法读取本地数据清单: {exc}") from exc
+        extra = max(0, extra_count or 0)
+        total = (
+            changed + p_count + e_count + l_count + survey_count + log_count + len(images) + extra
+        )
+        extra_text = f"、其他 {extra} 项" if extra else ""
         return DangerInfo(
             action=action,
             title="清除全部本地数据",
             summary=(
-                "将把全部设置恢复为默认，并永久清空已记住的窗口尺寸、尺寸包络、"
-                f"偏好学习样本等全部本地数据（共 {total} 项）。此操作无法撤销。"
+                f"将恢复 {changed} 项已修改的设置，清除 {p_count} 条尺寸、"
+                f"{e_count} 条尺寸包络、{l_count} 条学习样本；"
+                f"删除 {survey_count} 个问卷文件、{len(images)} 张调试截图，"
+                f"清空 {log_count} 个日志文件的内容{extra_text}（已统计 {total} 项），"
+                "并清除其他学习记录。此操作无法撤销。"
             ),
             affected_count=total,
             confirm_label="清除全部数据",
@@ -500,29 +527,25 @@ def _execute_clear_all(
             raise DangerError(f"清除全部本地数据失败: {exc}") from exc
         return
 
-    base = (settings_path if settings_path is not None else default_settings_path()).parent
-    paths = [
-        base / "survey" / "responses.jsonl",
-        base / "survey" / "participant.txt",
-        base / "awm.log",
-        base / "awm-hang.log",
-    ]
     try:
-        backups = [_snapshot_file(path) for path in paths]
+        survey, logs, images = _clear_all_files(settings_path)
+        backups = [_snapshot_file(path) for path in (*survey, *logs, *images)]
     except Exception as exc:
-        raise DangerError(f"无法备份问卷或日志，未执行清除: {exc}") from exc
+        raise DangerError(f"无法备份问卷、日志或调试截图，未执行清除: {exc}") from exc
 
     touched: list[_FileBackup] = []
 
     def clear_files_and_reset() -> None:
-        for backup in backups[:2]:
-            touched.append(backup)
-            backup.path.unlink(missing_ok=True)
-        # Windows 正在使用日志句柄时无法删除文件，截断仍可清除内容。
-        for backup in backups[2:]:
-            if backup.data is not None:
+        for backup in backups:
+            if backup.data is None:
+                continue
+            if backup.path in logs:
+                # 截断可能部分写入，必须先登记以便失败时恢复。
                 touched.append(backup)
                 backup.path.write_bytes(b"")
+            elif backup.path.exists():
+                backup.path.unlink(missing_ok=True)
+                touched.append(backup)
         _execute_reset_settings(settings_path=settings_path, apply_settings=apply_settings)
 
     try:
@@ -536,7 +559,7 @@ def _execute_clear_all(
         errors = []
         for backup in touched:
             try:
-                if backup.path in paths[2:] and backup.data is not None:
+                if backup.path in logs and backup.data is not None:
                     backup.path.write_bytes(backup.data)
                 else:
                     _restore_file(backup)
@@ -605,6 +628,8 @@ class HoldConfirm:
             raise ValueError("确认时长必须大于零")
         self.duration = duration
         self._clock = clock
+        self.confirmed: bool
+        self.holding: bool
         self.reset()
 
     def _time(self, now: float | None) -> float:

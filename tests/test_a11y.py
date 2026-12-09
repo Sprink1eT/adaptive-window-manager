@@ -79,7 +79,7 @@ def test_window_root_and_navigation(dumps: dict[str, dict[str, Any]]) -> None:
     names = {node["name"] for node in _nodes(root)}
     for _key, _icon, label in NAV_ITEMS:
         assert label in names, f"导航项缺少无障碍名称：{label}"
-    assert {"恢复默认设置", "应用"} <= names
+    assert "概览" in names
 
 
 @pytest.mark.parametrize("page", _PAGES)
@@ -121,7 +121,11 @@ def test_overview_key_controls(dumps: dict[str, dict[str, Any]]) -> None:
 def test_general_page_key_controls(dumps: dict[str, dict[str, Any]]) -> None:
     from wm import settings as settings_mod
 
-    names = _by_name(_nodes(dumps["general"]["nodes"]))
+    nodes = _nodes(dumps["general"]["nodes"])
+    names = _by_name(nodes)
+    assert any("不可撤销" in node["description"] for node in names["危险区"])
+    for label in ("30 天", "90 天", "永久"):
+        assert any(node["role"] == "RadioButtonControl" for node in names[label])
     autostart = names["开机自动启动"]
     assert any(
         node["role"] == "CheckBoxControl" and "toggle=on" in node["states"] for node in autostart
@@ -135,6 +139,8 @@ def test_general_page_key_controls(dumps: dict[str, dict[str, Any]]) -> None:
     assert names["重置全部快捷键"][0]["role"] == "ButtonControl"
     assert names["打开数据目录"][0]["role"] == "ButtonControl"
     assert names["打开日志"][0]["role"] == "ButtonControl"
+    for name in ("恢复默认设置", "清除已学习的偏好与尺寸缓存", "清除全部本地数据", "查看清单"):
+        assert any(node["role"] == "ButtonControl" for node in names[name])
 
 
 def test_hotkey_recorder_has_named_edit_control(tmp_path: Path) -> None:

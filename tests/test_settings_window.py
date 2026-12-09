@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 from typing import Any
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -30,12 +31,9 @@ from wm.ui.pages.common import (  # noqa: E402
 from wm.ui.pages.profiles import COL_SIZE, filter_profiles, split_message  # noqa: E402
 from wm.ui.pages.rules import filter_rules  # noqa: E402
 from wm.ui.settings_window import (  # noqa: E402
-    MSG_DEFAULTS_LOADED,
     MSG_EMPTY_ALL,
     MSG_EMPTY_FILTERED,
-    MSG_FIX_HOTKEYS,
     MSG_NO_WINDOW,
-    MSG_SAVED,
     SettingsWindow,
     gallery_screens,
 )
@@ -122,7 +120,32 @@ class FakeBackend:
 
     def apply_settings(self, settings: Settings) -> list[str]:
         self.applied.append(settings)
+        if not self.apply_result:
+            self.settings = settings
         return list(self.apply_result)
+
+    def describe_danger(self, action: Any) -> Any:
+        from wm.ui.danger import describe
+
+        return describe(
+            action,
+            settings=self.settings,
+            profile_count=len(self.profiles),
+            envelope_count=0,
+            learning_count=0,
+            settings_path=Path("__fake__") / "settings.json",
+        )
+
+    def execute_danger(self, action: Any) -> None:
+        from wm.ui.danger import DangerAction
+
+        if action in (DangerAction.RESET_SETTINGS, DangerAction.CLEAR_ALL_DATA):
+            self.settings = Settings()
+        if action in (DangerAction.CLEAR_LEARNING, DangerAction.CLEAR_ALL_DATA):
+            self.profiles.clear()
+
+    def privacy_inventory(self) -> list[Any]:
+        return []
 
     def suspend_for_recording(self) -> None:
         self.calls.append("suspend")
@@ -169,8 +192,10 @@ def _cleanup_windows(qapp: QApplication) -> Any:
     之后其他测试切换主题时，全局样式表会对这些“僵尸”窗口里的上千个控件重新套样式，非常慢。
     """
     yield
+    from shiboken6 import isValid
+
     for widget in QApplication.topLevelWidgets():
-        if isinstance(widget, (SettingsWindow, ConfirmDialog)):
+        if isValid(widget) and isinstance(widget, (SettingsWindow, ConfirmDialog)):
             widget.hide()
             widget.deleteLater()
             # 只处理这个窗口自己的延迟删除，不碰其他测试模块遗留的对象
@@ -535,42 +560,6 @@ def test_hotkey_card_badges(window: SettingsWindow) -> None:
     assert cards["fit"].badge.text() == "未应用"
 
 
-def test_apply_blocked_by_invalid_hotkeys(window: SettingsWindow, backend: FakeBackend) -> None:
-    window._hotkey_edits["undo"].setKeySequence(pf.combo_to_sequence("Ctrl+Alt+F"))
-    window._apply_btn.click()
-    assert backend.applied == []
-    assert window.current_page_key() == "general"
-    assert window._status_bar.text() == MSG_FIX_HOTKEYS
-
-
-def test_apply_collects_settings(window: SettingsWindow, backend: FakeBackend) -> None:
-    window._hotkey_edits["fit"].setKeySequence(pf.combo_to_sequence("Ctrl+Shift+G"))
-    window._rules.style_cards["ratio"].click()
-    window._ratio_spin.setValue(1.35)
-    window._timeout_spin.setValue(12)
-    window._overlay_check.setChecked(False)
-    window.navigate("profiles")  # 切换页面不丢修改
-    window.navigate("overview")
-    window._apply_btn.click()
-    assert len(backend.applied) == 1
-    got = backend.applied[0]
-    assert got.hotkeys["fit"] == "Ctrl+Shift+G"
-    assert got.hotkeys["undo"] == DEFAULT_HOTKEYS["undo"]
-    assert got.height_style == "ratio"
-    assert got.custom_ratio == pytest.approx(1.35)
-    assert got.toast_timeout_s == 12
-    assert got.show_progress_overlay is False
-    assert window._status_bar.text() == MSG_SAVED
-
-
-def test_apply_reports_failed_hotkeys(window: SettingsWindow, backend: FakeBackend) -> None:
-    backend.apply_result = ["fit", "undo"]
-    window._apply_btn.click()
-    text = window._status_bar.text()
-    assert text.startswith("以下快捷键注册失败（可能被占用）：")
-    assert "一键适配当前窗口" in text and "撤销上一步" in text
-
-
 def test_ratio_enabled_only_for_ratio_style(window: SettingsWindow) -> None:
     rules = window._rules
     rules.style_cards["aspect"].click()
@@ -614,56 +603,12 @@ def test_filter_rules_pure() -> None:
     assert filter_rules(ALL_RULES, "zzz") == []
 
 
-def test_restore_defaults_does_not_apply(window: SettingsWindow, backend: FakeBackend) -> None:
-    window._timeout_spin.setValue(30)
-    window._hotkey_edits["fit"].setKeySequence(pf.combo_to_sequence("Ctrl+Shift+G"))
-    window._defaults_btn.click()
-    assert window.collect_settings() == Settings()
-    assert backend.applied == []
-    assert window._status_bar.text() == MSG_DEFAULTS_LOADED
-
-
 # ---------------------------------------------------------------- 脏标记
-
-
-def test_dirty_badge_lifecycle(window: SettingsWindow) -> None:
-    badge = window._dirty_badge
-    assert badge.isHidden() and not window.has_unapplied_changes  # 载入设置不算改动
-    window._timeout_spin.setValue(20)
-    assert not badge.isHidden() and window.has_unapplied_changes
-    window._apply_btn.click()
-    assert badge.isHidden()
-
-    window._hotkey_edits["fit"].setKeySequence(pf.combo_to_sequence("Ctrl+Shift+G"))
-    assert not badge.isHidden()
-    window._defaults_btn.click()
-    assert badge.isHidden()
-
-    for touch in (
-        lambda: window._rules.style_cards["full"].click(),
-        lambda: window._overlay_check.setChecked(not window._overlay_check.isChecked()),
-        lambda: window._ratio_spin.setValue(2.0),
-    ):
-        window._set_dirty(False)
-        touch()
-        assert window.has_unapplied_changes
-
-
-def test_restore_defaults_marks_dirty_when_saved_differs(window: SettingsWindow) -> None:
-    window._backend.settings = Settings(toast_timeout_s=30)
-    window._defaults_btn.click()
-    assert window.has_unapplied_changes
 
 
 def test_autostart_is_not_dirty(window: SettingsWindow) -> None:
     window._autostart_check.setChecked(True)  # 即时生效，不算“未应用”
     assert not window.has_unapplied_changes
-
-
-def test_dirty_kept_when_apply_blocked(window: SettingsWindow) -> None:
-    window._hotkey_edits["undo"].setKeySequence(pf.combo_to_sequence("Ctrl+Alt+F"))
-    window._apply_btn.click()
-    assert window.has_unapplied_changes
 
 
 def test_reset_single_hotkey(window: SettingsWindow) -> None:
@@ -813,6 +758,8 @@ def test_confirm_dialog_ask(
 def test_gallery_screens_build(qapp: QApplication) -> None:
     screens = gallery_screens()
     assert set(screens) == {
+        "settings-danger",
+        "settings-hold-confirm",
         "settings-overview",
         "settings-profiles",
         "settings-rules",
@@ -876,12 +823,6 @@ def test_recording_probe_states(window: SettingsWindow, backend: FakeBackend, re
         assert window._general.hotkey_cards["undo"].combo() == "Ctrl+Alt+F"
 
 
-def test_keyboard_preset_is_saved(window: SettingsWindow) -> None:
-    window._general.keyboard_preset.set_current("compact_75", animate=False)
-    assert window.collect_settings().keyboard_preset == "compact_75"
-    assert window.has_unapplied_changes
-
-
 def test_reset_all_only_hotkeys(window: SettingsWindow, backend: FakeBackend) -> None:
     from dataclasses import replace
 
@@ -890,6 +831,7 @@ def test_reset_all_only_hotkeys(window: SettingsWindow, backend: FakeBackend) ->
         custom_ratio=1.9,
         hotkeys={**backend.settings.hotkeys, "fit": "Ctrl+Alt+G"},
     )
+    window._ratio_spin.setValue(1.9)
     window._reset_all_hotkeys()
     assert backend.settings.hotkeys == DEFAULT_HOTKEYS
     assert backend.settings.custom_ratio == 1.9
@@ -1020,7 +962,7 @@ def test_reset_rejects_conflict_with_unapplied_draft(
     assert "冲突" in window._status_bar.text()
 
 
-@pytest.mark.parametrize("operation", ["single", "all", "apply", "defaults"])
+@pytest.mark.parametrize("operation", ["single", "all"])
 def test_actions_finish_recording_before_updating_settings(
     window: SettingsWindow, backend: FakeBackend, operation: str
 ) -> None:
@@ -1030,8 +972,6 @@ def test_actions_finish_recording_before_updating_settings(
     calls = {
         "single": lambda: window._reset_hotkey("fit"),
         "all": window._reset_all_hotkeys,
-        "apply": window._on_apply,
-        "defaults": window._on_restore_defaults,
     }
     calls[operation]()
     assert not card.edit._recording
@@ -1170,7 +1110,7 @@ def test_modified_escape_is_probed(window: SettingsWindow, backend: FakeBackend)
     assert "无效" in card.error_label.text()
 
 
-@pytest.mark.parametrize("operation", ["single", "all", "apply", "defaults", "swap", "load"])
+@pytest.mark.parametrize("operation", ["single", "all", "swap", "load"])
 def test_operations_discard_pending_candidate(window: SettingsWindow, operation: str) -> None:
     _activate_recording_window(window)
     card = window._general.hotkey_cards["fit"]
@@ -1180,8 +1120,6 @@ def test_operations_discard_pending_candidate(window: SettingsWindow, operation:
     actions = {
         "single": lambda: window._reset_hotkey("fit"),
         "all": window._reset_all_hotkeys,
-        "apply": window._on_apply,
-        "defaults": window._on_restore_defaults,
         "swap": lambda: window._swap_hotkey("undo", "Ctrl+Alt+F"),
         "load": lambda: window._load_settings_into_widgets(Settings()),
     }
@@ -1190,21 +1128,6 @@ def test_operations_discard_pending_candidate(window: SettingsWindow, operation:
     assert card.accept_btn.isHidden()
     assert card.swap_btn.isHidden()
     assert all(button.isHidden() for button in card.suggestion_btns)
-
-
-def test_reset_recomputes_dirty(window: SettingsWindow, backend: FakeBackend) -> None:
-    window._general.hotkey_cards["fit"].set_combo("Ctrl+Alt+G")
-    window._mark_dirty()
-    assert window.has_unapplied_changes
-    window._reset_hotkey("fit")
-    assert not window.has_unapplied_changes
-
-
-def test_swapping_back_clears_dirty(window: SettingsWindow) -> None:
-    window._swap_hotkey("fit", "Ctrl+Alt+Z")
-    assert window.has_unapplied_changes
-    window._swap_hotkey("fit", "Ctrl+Alt+F")
-    assert not window.has_unapplied_changes
 
 
 def test_confirming_original_combo_stays_clean(window: SettingsWindow) -> None:
@@ -1234,15 +1157,7 @@ def test_reset_compares_normalized_saved_hotkeys(
 def test_reset_preserves_other_unapplied_changes(window: SettingsWindow) -> None:
     window._timeout_spin.setValue(20)
     window._reset_hotkey("fit")
-    assert window.has_unapplied_changes
-
-
-def test_reverting_non_hotkey_setting_clears_dirty(window: SettingsWindow) -> None:
-    original = window._timeout_spin.value()
-    window._timeout_spin.setValue(20)
-    assert window.has_unapplied_changes
-    window._timeout_spin.setValue(original)
-    assert not window.has_unapplied_changes
+    assert window._backend.get_settings().toast_timeout_s == 20
 
 
 @pytest.mark.parametrize("raises", [False, True])
@@ -1302,3 +1217,286 @@ def test_collect_settings_keeps_runtime_capsule_changes(
     assert collected.floating_capsule_enabled is True
     assert collected.floating_capsule_edge == "left"
     assert collected.floating_capsule_y_ratio == 0.3
+
+
+def test_autosave_debounces_and_reports_saved(window: SettingsWindow, backend: FakeBackend) -> None:
+    from PySide6.QtTest import QTest
+
+    window._timeout_spin.setValue(20)
+    window._timeout_spin.setValue(21)
+    assert not backend.applied
+    QTest.qWait(450)
+    assert len(backend.applied) == 1
+    assert backend.settings.toast_timeout_s == 21
+    assert window._status_bar.text() == "已保存"
+
+
+def test_autosave_failure_and_close_warning(
+    window: SettingsWindow, backend: FakeBackend, monkeypatch: Any
+) -> None:
+    backend.apply_result = ["fit"]
+    window._timeout_spin.setValue(20)
+    assert not window._autosave.flush()
+    assert "保存失败" in window._status_bar.text()
+    calls = []
+    monkeypatch.setattr(ConfirmDialog, "ask", lambda *a, **kw: calls.append(a) or False)
+    event = QCloseEvent()
+    window.closeEvent(event)
+    assert len(calls) == 1
+    assert window._autosave.has_pending_or_failed
+
+
+def test_hotkey_failure_restores_value_and_error(
+    window: SettingsWindow, backend: FakeBackend
+) -> None:
+    backend.apply_result = ["fit"]
+    original = window._general.hotkey_cards["fit"].combo()
+    window._general.hotkey_cards["fit"].set_combo("Ctrl+Shift+G")
+    window._on_hotkey_changed("fit")
+    assert window._general.hotkey_cards["fit"].combo() == original
+    assert "失败" in window._general.hotkey_cards["fit"].error_label.text()
+    assert "保存失败" in window._status_bar.text()
+
+
+def test_hold_confirmation_and_cancel_focus(qapp: QApplication) -> None:
+    dialog = ConfirmDialog("确认", "不可撤销", "清除", hold=True)
+    dialog.show()
+    qapp.processEvents()
+    assert dialog.cancel_button.hasFocus()
+    dialog._press_hold()
+    dialog._hold._started -= dialog._hold.duration
+    dialog._tick_hold()
+    assert dialog.result() == QDialog.DialogCode.Accepted
+    dialog.deleteLater()
+
+
+def test_danger_actions_confirm_and_execute(window: SettingsWindow, monkeypatch: Any) -> None:
+    from wm.ui.danger import DangerAction, DangerInfo
+
+    calls = []
+    window._backend.describe_danger = lambda action: DangerInfo(
+        action, "标题", "影响 2 项", 2, "确认"
+    )
+    window._backend.execute_danger = calls.append
+    monkeypatch.setattr(ConfirmDialog, "ask", lambda *a, **kw: kw.get("hold") is True)
+    for action in DangerAction:
+        window._run_danger(action)
+    assert calls == list(DangerAction)
+
+
+def test_danger_failure_and_privacy(window: SettingsWindow, monkeypatch: Any) -> None:
+    from wm.ui.danger import DangerAction, DangerError, DangerInfo
+
+    window._backend.describe_danger = lambda action: DangerInfo(
+        action, "标题", "影响 2 项", 2, "确认"
+    )
+
+    def fail(action: Any) -> None:
+        raise DangerError("已回滚")
+
+    window._backend.execute_danger = fail
+    monkeypatch.setattr(ConfirmDialog, "ask", lambda *a, **kw: True)
+    window._run_danger(DangerAction.CLEAR_LEARNING)
+    assert "已回滚" in window._status_bar.text()
+    assert window._general.retention.accessibleName() == "学习数据保留期"
+    window._general.retention.set_current("30", animate=False)
+    assert window.collect_settings().learning_retention_days == 30
+
+
+def test_hold_keyboard_and_release_on_native_qt(qapp: QApplication) -> None:
+    from PySide6.QtTest import QTest
+
+    dialog = ConfirmDialog("确认操作", "此操作无法撤销", "清除", hold=True)
+    dialog.show()
+    dialog.activateWindow()
+    qapp.processEvents()
+    assert dialog.cancel_button.hasFocus()
+    dialog.confirm_button.setFocus()
+    QTest.keyPress(dialog.confirm_button, Qt.Key.Key_Space)
+    QTest.qWait(250)
+    QTest.keyRelease(dialog.confirm_button, Qt.Key.Key_Space)
+    assert dialog.result() == QDialog.DialogCode.Rejected
+    assert dialog.progress.value() == 0
+    QTest.keyPress(dialog.confirm_button, Qt.Key.Key_Space)
+    QTest.qWait(2200)
+    assert dialog.result() == QDialog.DialogCode.Accepted
+    dialog.deleteLater()
+
+
+def test_native_isolated_danger_flow(qapp: QApplication, tmp_path: Any) -> None:
+    from PySide6.QtCore import QTimer
+    from PySide6.QtTest import QTest
+
+    from wm.app_panel import AppPanelBackend
+    from wm.learn import Learner
+    from wm.settings import load_settings
+    from wm.status import ProbeHistory
+    from wm.store import ProfileStore
+    from wm.ui.danger import DangerAction
+
+    settings_path = tmp_path / "settings.json"
+    store = ProfileStore(str(tmp_path / "profiles.db"))
+    learner = Learner(tmp_path / "learn.db")
+    applied = []
+    backend = AppPanelBackend(
+        store=store,
+        history=ProbeHistory(),
+        settings=Settings(),
+        db_path=str(tmp_path / "profiles.db"),
+        log_path=tmp_path / "awm.log",
+        settings_path=settings_path,
+        hotkey_status=lambda: [],
+        is_paused=lambda: False,
+        is_probing=lambda: False,
+        set_paused=lambda _v: None,
+        apply_settings=lambda value: applied.append(value) or [],
+        list_windows=lambda: [],
+        start_reprobe=lambda _w: False,
+        get_learner=lambda: learner,
+    )
+    window = SettingsWindow(backend, backdrop=False)
+    window.show()
+    try:
+        window._timeout_spin.setValue(20)
+        QTest.qWait(500)
+        assert load_settings(settings_path).toast_timeout_s == 20
+        assert applied[-1].toast_timeout_s == 20
+        original = backend.get_settings().hotkeys["fit"]
+        backend._apply = lambda _value: ["fit"]
+        window._general.hotkey_cards["fit"].set_combo("Ctrl+Shift+G")
+        window._on_hotkey_changed("fit")
+        assert window._general.hotkey_cards["fit"].combo() == original
+        assert "失败" in window._general.hotkey_cards["fit"].error_label.text()
+        assert load_settings(settings_path).hotkeys["fit"] == original
+        backend._apply = lambda value: applied.append(value) or []
+        for action in DangerAction:
+            store.put(_profile("isolated.exe"))
+
+            def press() -> None:
+                dialog = QApplication.activeModalWidget()
+                assert isinstance(dialog, ConfirmDialog)
+                assert dialog.cancel_button.hasFocus()
+                dialog.confirm_button.setFocus()
+                QTest.keyPress(dialog.confirm_button, Qt.Key.Key_Space)
+
+            QTimer.singleShot(100, press)
+            window._run_danger(action)
+            if action is not DangerAction.RESET_SETTINGS:
+                assert store.list_all() == []
+        assert load_settings(settings_path) == Settings()
+        applied[-1].floating_capsule_edge = "left"
+        window._timeout_spin.setValue(18)
+        assert window._autosave.flush()
+        assert backend.get_settings().floating_capsule_edge == "left"
+        assert load_settings(settings_path).floating_capsule_edge == "left"
+    finally:
+        window.hide()
+        window.deleteLater()
+        learner.close()
+        store.close()
+
+
+def test_pending_save_flushed_before_recording(
+    window: SettingsWindow, backend: FakeBackend
+) -> None:
+    from PySide6.QtTest import QTest
+
+    _activate_recording_window(window)
+    window._timeout_spin.setValue(20)
+    card = window._general.hotkey_cards["fit"]
+    card.start_recording()
+    assert backend.applied[-1].toast_timeout_s == 20
+    count = len(backend.applied)
+    assert card.edit._recording
+    QTest.qWait(500)
+    assert len(backend.applied) == count
+    card.edit.finish(cancel=True)
+
+
+def test_capsule_state_merged_at_commit_and_retry(
+    window: SettingsWindow, backend: FakeBackend
+) -> None:
+    from dataclasses import replace
+
+    window._timeout_spin.setValue(20)
+    backend.settings = replace(
+        backend.settings, floating_capsule_edge="left", floating_capsule_y_ratio=0.2
+    )
+    backend.apply_result = ["fit"]
+    assert not window._autosave.flush()
+    backend.settings = replace(
+        backend.settings, floating_capsule_y_ratio=0.8, floating_capsule_enabled=False
+    )
+    backend.apply_result = []
+    assert window._autosave.flush()
+    assert backend.settings.floating_capsule_edge == "left"
+    assert backend.settings.floating_capsule_y_ratio == 0.8
+    assert not backend.settings.floating_capsule_enabled
+
+
+def test_preset_failure_restores_choice_and_chinese_reason(
+    window: SettingsWindow, backend: FakeBackend
+) -> None:
+    backend.apply_result = ["fit"]
+    window._general.keyboard_preset.set_current("compact_75", animate=False)
+    assert not window._autosave.flush()
+    assert window._general.keyboard_preset.current_key() == "standard"
+    message = window._status_bar.text()
+    assert message.count("保存失败") == 1
+    assert "fit" not in message and "一键适配当前窗口" in message
+
+
+def test_reset_failure_marks_real_failed_action(
+    window: SettingsWindow, backend: FakeBackend
+) -> None:
+    backend.apply_result = ["undo"]
+    window._reset_all_hotkeys()
+    assert "失败" in window._general.hotkey_cards["undo"].error_label.text()
+    assert not window._general.hotkey_cards["fit"].error_label.text()
+    assert window._general.hotkey_cards["fit"].badge.text() == "已注册"
+
+
+def test_hold_escape_cancels_immediately(qapp: QApplication) -> None:
+    from PySide6.QtTest import QTest
+
+    dialog = ConfirmDialog("确认", "不可撤销", "清除", hold=True)
+    dialog.show()
+    dialog.confirm_button.setFocus()
+    QTest.keyPress(dialog.confirm_button, Qt.Key.Key_Space)
+    assert dialog._hold.holding
+    QTest.keyClick(dialog.confirm_button, Qt.Key.Key_Escape)
+    assert not dialog.isVisible()
+    assert not dialog._hold.holding and dialog.progress.value() == 0
+    dialog.deleteLater()
+
+
+def test_failed_flush_prevents_recording(window: SettingsWindow, backend: FakeBackend) -> None:
+    _activate_recording_window(window)
+    backend.apply_result = ["fit"]
+    window._timeout_spin.setValue(20)
+    window._general.hotkey_cards["fit"].start_recording()
+    assert "suspend" not in backend.calls
+    assert not window._general.hotkey_cards["fit"].edit._recording
+    assert "一键适配当前窗口" in window._status_bar.text()
+
+
+def test_inventory_dialog_has_one_button(qapp: QApplication) -> None:
+    dialog = ConfirmDialog("清单", "本机数据", "关闭", danger=False, single=True)
+    dialog.show()
+    qapp.processEvents()
+    assert dialog.cancel_button.isHidden()
+    assert dialog.confirm_button.isVisible()
+    dialog.deleteLater()
+
+
+def test_demo_backend_danger_and_inventory_are_isolated() -> None:
+    from wm.ui.danger import DangerAction
+    from wm.ui.settings_window import _DemoBackend
+
+    backend = _DemoBackend()
+    assert backend.privacy_inventory() == []
+    assert backend.describe_danger(DangerAction.CLEAR_LEARNING).affected_count == len(
+        backend.profiles
+    )
+    backend.execute_danger(DangerAction.CLEAR_LEARNING)
+    assert backend.profiles == []

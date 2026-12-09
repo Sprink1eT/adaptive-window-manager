@@ -154,6 +154,63 @@ class AppPanelBackend:
         self._settings = settings
         return []
 
+    def describe_danger(self, action: Any) -> Any:
+        from wm.ui.danger import describe
+
+        learner = self._get_learner() if self._get_learner is not None else None
+        return describe(
+            action,
+            settings=self._settings,
+            settings_path=self._settings_path,
+            store=self._store,
+            learner=learner,
+        )
+
+    def execute_danger(self, action: Any) -> None:
+        from wm.ui.danger import DangerAction, execute
+
+        learner = self._get_learner() if self._get_learner is not None else None
+        applied: Settings | None = None
+
+        def apply_and_remember(settings: Settings) -> list[str]:
+            nonlocal applied
+            result = self._apply(settings)
+            if not result:
+                applied = settings
+            return result
+
+        try:
+            execute(
+                action,
+                settings_path=self._settings_path,
+                apply_settings=apply_and_remember,
+                store=self._store,
+                learner=learner,
+            )
+        finally:
+            # 回滚同样会应用新对象；持有最后一次成功对象才能跟随边缘条变更。
+            if applied is not None and action in (
+                DangerAction.RESET_SETTINGS,
+                DangerAction.CLEAR_ALL_DATA,
+            ):
+                self._settings = applied
+
+    def privacy_inventory(self) -> list[Any]:
+        from wm.privacy import inspect_stored_data
+
+        base = (
+            self._settings_path.parent if self._settings_path is not None else self._log_path.parent
+        )
+        return inspect_stored_data(
+            settings_path=self._settings_path,
+            profiles_db_path=Path(self._db_path),
+            learn_db_path=base / "learn.db",
+            log_path=self._log_path,
+            debug_directory=base / "debug",
+            survey_path=base / "survey" / "responses.jsonl",
+            retention_days=self._settings.learning_retention_days,
+        )
+
     def set_autostart(self, enabled: bool) -> bool:
         return autostart.set_enabled(enabled)
 

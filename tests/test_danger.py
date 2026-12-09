@@ -156,6 +156,7 @@ def test_describe_counts_and_copy(tmp_path: Path) -> None:
     info_all = describe(
         DangerAction.CLEAR_ALL_DATA,
         settings=modified,
+        settings_path=tmp_path / "settings.json",
         profile_count=5,
         envelope_count=2,
         learning_count=3,
@@ -689,8 +690,26 @@ def test_clear_all_survey_and_logs_transaction(tmp_path: Path, fail: bool) -> No
     ]
     for path in paths:
         path.write_bytes(b"private data")
+    debug = tmp_path / "debug"
+    debug.mkdir()
+    images = [debug / "one.png", debug / "two.PNG"]
+    for image in images:
+        image.write_bytes(b"screenshot")
+    other = debug / "notes.txt"
+    other.write_bytes(b"keep")
     settings_path = tmp_path / "settings.json"
     save_settings(Settings(toast_timeout_s=22), settings_path)
+    info = describe(
+        DangerAction.CLEAR_ALL_DATA,
+        settings_path=settings_path,
+        profile_count=0,
+        envelope_count=0,
+        learning_count=0,
+    )
+    assert info.affected_count == 7
+    assert "2 张调试截图" in info.summary
+    assert "2 个问卷文件" in info.summary
+    assert "2 个日志文件" in info.summary
     with (
         ProfileStore(str(tmp_path / "profiles.db")) as store,
         closing(Learner(tmp_path / "learn.db")) as learner,
@@ -718,10 +737,13 @@ def test_clear_all_survey_and_logs_transaction(tmp_path: Path, fail: bool) -> No
             )
     if fail:
         assert all(path.read_bytes() == b"private data" for path in paths)
+        assert all(path.read_bytes() == b"screenshot" for path in images)
         assert load_settings(settings_path).toast_timeout_s == 22
     else:
         assert all(not path.exists() for path in paths[:2])
         assert all(path.read_bytes() == b"" for path in paths[2:])
+        assert all(not image.exists() for image in images)
+    assert other.read_bytes() == b"keep"
 
 
 def test_failed_atomic_restore_does_not_leave_temporary_file(
@@ -738,3 +760,43 @@ def test_failed_atomic_restore_does_not_leave_temporary_file(
     with pytest.raises(OSError):
         danger._write_bytes_atomic(target, b"backup")
     assert not (tmp_path / "settings.json.bak.tmp").exists()
+
+
+def test_clear_all_allows_concurrent_debug_cleanup(tmp_path: Path) -> None:
+    debug = tmp_path / "debug"
+    debug.mkdir()
+    image = debug / "expired.png"
+    image.write_bytes(b"old")
+    with (
+        ProfileStore(str(tmp_path / "profiles.db")) as store,
+        closing(Learner(tmp_path / "learn.db")) as learner,
+    ):
+        execute(
+            DangerAction.CLEAR_ALL_DATA,
+            settings_path=tmp_path / "settings.json",
+            store=store,
+            learner=learner,
+            clear_learning_fn=image.unlink,
+        )
+    assert not image.exists()
+
+
+def test_expired_debug_image_is_not_restored_after_later_failure(tmp_path: Path) -> None:
+    debug = tmp_path / "debug"
+    debug.mkdir()
+    image = debug / "expired.png"
+    image.write_bytes(b"old")
+    with (
+        ProfileStore(str(tmp_path / "profiles.db")) as store,
+        closing(Learner(tmp_path / "learn.db")) as learner,
+        pytest.raises(DangerError),
+    ):
+        execute(
+            DangerAction.CLEAR_ALL_DATA,
+            settings_path=tmp_path / "settings.json",
+            store=store,
+            learner=learner,
+            clear_learning_fn=image.unlink,
+            apply_settings=lambda settings: ["fit"] if settings == Settings() else [],
+        )
+    assert not image.exists()
