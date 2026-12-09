@@ -522,7 +522,7 @@ def test_settings_roundtrip_and_rules_page_arrange_switch(
         # 勾选能力 B 开关 → 标记未应用 → 点击应用生效，且保留非 UI 字段
         win._arrange_enabled_check.setChecked(True)  # noqa: SLF001
         assert win.has_unapplied_changes
-        win._apply_btn.click()  # noqa: SLF001
+        win._autosave.flush()  # noqa: SLF001
         assert len(backend.applied) == 1
         assert backend.applied[0].arrange_enabled is True
         assert backend.applied[0].arrange_slack_strategy == "fill"

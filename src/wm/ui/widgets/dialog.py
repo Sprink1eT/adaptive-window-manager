@@ -19,8 +19,8 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPaintEvent, QPen, QShowEvent
+from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, Qt, QTimer
+from PySide6.QtGui import QColor, QKeyEvent, QPainter, QPainterPath, QPaintEvent, QPen, QShowEvent
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QProgressBar, QSizePolicy, QVBoxLayout, QWidget
 
 from wm.ui.danger import HoldConfirm
@@ -55,6 +55,7 @@ class ConfirmDialog(QDialog, ThemeAware):
         *,
         danger: bool = True,
         hold: bool = False,
+        single: bool = False,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent, Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint)
@@ -79,6 +80,8 @@ class ConfirmDialog(QDialog, ThemeAware):
         self._hold_timer.timeout.connect(self._tick_hold)
         self.confirm_button = Button(confirm_text, "danger" if danger else "primary")
         self.confirm_button.setObjectName("confirm.confirm")
+        self.confirm_button.installEventFilter(self)
+        self._single = single
         if hold:
             self.confirm_button.pressed.connect(self._press_hold)
             self.confirm_button.released.connect(self._release_hold)
@@ -116,6 +119,7 @@ class ConfirmDialog(QDialog, ThemeAware):
         buttons.setSpacing(SPACE["sm"])
         buttons.addWidget(self.confirm_button, 1)
         buttons.addWidget(self.cancel_button, 1)
+        self.cancel_button.setVisible(not single)
 
         outer = QVBoxLayout(self)
         # 四周留出阴影圈；阴影向下偏，所以下边多留一点
@@ -129,6 +133,21 @@ class ConfirmDialog(QDialog, ThemeAware):
         # 回车仍由 QDialog 交给默认按钮，Tab 照常在按钮间切换
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._watch_theme()
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802
+        if (
+            watched is self.confirm_button
+            and event.type() == QEvent.Type.KeyPress
+            and isinstance(event, QKeyEvent)
+            and event.key() == Qt.Key.Key_Escape
+        ):
+            self.reject()
+            return True
+        return super().eventFilter(watched, event)
+
+    def reject(self) -> None:
+        self._release_hold()
+        super().reject()
 
     def _press_hold(self) -> None:
         if self._hold is not None:
@@ -193,7 +212,9 @@ class ConfirmDialog(QDialog, ThemeAware):
         if layout is not None:
             self.setFixedHeight(layout.totalHeightForWidth(self.width()))
         super().showEvent(event)
-        self.cancel_button.setFocus(Qt.FocusReason.OtherFocusReason)
+        (self.confirm_button if self._single else self.cancel_button).setFocus(
+            Qt.FocusReason.OtherFocusReason
+        )
         # 无边框窗口不会被系统居中：手动放到父窗口正中
         host = self.parentWidget()
         if host is not None:
@@ -212,10 +233,18 @@ class ConfirmDialog(QDialog, ThemeAware):
         danger: bool = True,
         cancel_text: str = "取消",
         hold: bool = False,
+        single: bool = False,
     ) -> bool:
         """弹出对话框并等待；用户点确认返回 ``True``，取消 / Esc 返回 ``False``。"""
         dialog = ConfirmDialog(
-            title, text, confirm_text, cancel_text, danger=danger, hold=hold, parent=parent
+            title,
+            text,
+            confirm_text,
+            cancel_text,
+            danger=danger,
+            hold=hold,
+            single=single,
+            parent=parent,
         )
         try:
             return dialog.exec() == QDialog.DialogCode.Accepted

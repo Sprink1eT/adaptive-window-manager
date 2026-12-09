@@ -539,12 +539,13 @@ def _execute_clear_all(
         for backup in backups:
             if backup.data is None:
                 continue
-            touched.append(backup)
             if backup.path in logs:
-                # 正在使用的日志句柄不能删除，截断仍可清除内容。
+                # 截断可能部分写入，必须先登记以便失败时恢复。
+                touched.append(backup)
                 backup.path.write_bytes(b"")
-            else:
-                backup.path.unlink()
+            elif backup.path.exists():
+                backup.path.unlink(missing_ok=True)
+                touched.append(backup)
         _execute_reset_settings(settings_path=settings_path, apply_settings=apply_settings)
 
     try:
@@ -627,6 +628,8 @@ class HoldConfirm:
             raise ValueError("确认时长必须大于零")
         self.duration = duration
         self._clock = clock
+        self.confirmed: bool
+        self.holding: bool
         self.reset()
 
     def _time(self, now: float | None) -> float:

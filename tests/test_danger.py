@@ -760,3 +760,43 @@ def test_failed_atomic_restore_does_not_leave_temporary_file(
     with pytest.raises(OSError):
         danger._write_bytes_atomic(target, b"backup")
     assert not (tmp_path / "settings.json.bak.tmp").exists()
+
+
+def test_clear_all_allows_concurrent_debug_cleanup(tmp_path: Path) -> None:
+    debug = tmp_path / "debug"
+    debug.mkdir()
+    image = debug / "expired.png"
+    image.write_bytes(b"old")
+    with (
+        ProfileStore(str(tmp_path / "profiles.db")) as store,
+        closing(Learner(tmp_path / "learn.db")) as learner,
+    ):
+        execute(
+            DangerAction.CLEAR_ALL_DATA,
+            settings_path=tmp_path / "settings.json",
+            store=store,
+            learner=learner,
+            clear_learning_fn=image.unlink,
+        )
+    assert not image.exists()
+
+
+def test_expired_debug_image_is_not_restored_after_later_failure(tmp_path: Path) -> None:
+    debug = tmp_path / "debug"
+    debug.mkdir()
+    image = debug / "expired.png"
+    image.write_bytes(b"old")
+    with (
+        ProfileStore(str(tmp_path / "profiles.db")) as store,
+        closing(Learner(tmp_path / "learn.db")) as learner,
+        pytest.raises(DangerError),
+    ):
+        execute(
+            DangerAction.CLEAR_ALL_DATA,
+            settings_path=tmp_path / "settings.json",
+            store=store,
+            learner=learner,
+            clear_learning_fn=image.unlink,
+            apply_settings=lambda settings: ["fit"] if settings == Settings() else [],
+        )
+    assert not image.exists()

@@ -121,7 +121,11 @@ def test_overview_key_controls(dumps: dict[str, dict[str, Any]]) -> None:
 def test_general_page_key_controls(dumps: dict[str, dict[str, Any]]) -> None:
     from wm import settings as settings_mod
 
-    names = _by_name(_nodes(dumps["general"]["nodes"]))
+    nodes = _nodes(dumps["general"]["nodes"])
+    names = _by_name(nodes)
+    assert any("不可撤销" in node["description"] for node in names["危险区"])
+    for label in ("30 天", "90 天", "永久"):
+        assert any(node["role"] == "RadioButtonControl" for node in names[label])
     autostart = names["开机自动启动"]
     assert any(
         node["role"] == "CheckBoxControl" and "toggle=on" in node["states"] for node in autostart

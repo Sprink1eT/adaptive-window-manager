@@ -79,7 +79,7 @@ def test_toggle_goes_through_apply(window: SettingsWindow, backend: LearnBackend
     assert window._learning.observe_check.isChecked()
     window._learning.observe_check.setChecked(False)
     assert window.has_unapplied_changes
-    window._on_apply()
+    window._autosave.flush()
     assert backend.applied[-1].observe_enabled is False
 
 

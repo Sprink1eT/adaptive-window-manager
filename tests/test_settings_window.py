@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 from typing import Any
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -122,6 +123,29 @@ class FakeBackend:
         if not self.apply_result:
             self.settings = settings
         return list(self.apply_result)
+
+    def describe_danger(self, action: Any) -> Any:
+        from wm.ui.danger import describe
+
+        return describe(
+            action,
+            settings=self.settings,
+            profile_count=len(self.profiles),
+            envelope_count=0,
+            learning_count=0,
+            settings_path=Path("__fake__") / "settings.json",
+        )
+
+    def execute_danger(self, action: Any) -> None:
+        from wm.ui.danger import DangerAction
+
+        if action in (DangerAction.RESET_SETTINGS, DangerAction.CLEAR_ALL_DATA):
+            self.settings = Settings()
+        if action in (DangerAction.CLEAR_LEARNING, DangerAction.CLEAR_ALL_DATA):
+            self.profiles.clear()
+
+    def privacy_inventory(self) -> list[Any]:
+        return []
 
     def suspend_for_recording(self) -> None:
         self.calls.append("suspend")
@@ -938,7 +962,7 @@ def test_reset_rejects_conflict_with_unapplied_draft(
     assert "冲突" in window._status_bar.text()
 
 
-@pytest.mark.parametrize("operation", ["single", "all", "apply", "defaults"])
+@pytest.mark.parametrize("operation", ["single", "all"])
 def test_actions_finish_recording_before_updating_settings(
     window: SettingsWindow, backend: FakeBackend, operation: str
 ) -> None:
@@ -948,8 +972,6 @@ def test_actions_finish_recording_before_updating_settings(
     calls = {
         "single": lambda: window._reset_hotkey("fit"),
         "all": window._reset_all_hotkeys,
-        "apply": window._on_apply,
-        "defaults": window._on_restore_defaults,
     }
     calls[operation]()
     assert not card.edit._recording
@@ -1088,7 +1110,7 @@ def test_modified_escape_is_probed(window: SettingsWindow, backend: FakeBackend)
     assert "无效" in card.error_label.text()
 
 
-@pytest.mark.parametrize("operation", ["single", "all", "apply", "defaults", "swap", "load"])
+@pytest.mark.parametrize("operation", ["single", "all", "swap", "load"])
 def test_operations_discard_pending_candidate(window: SettingsWindow, operation: str) -> None:
     _activate_recording_window(window)
     card = window._general.hotkey_cards["fit"]
@@ -1098,8 +1120,6 @@ def test_operations_discard_pending_candidate(window: SettingsWindow, operation:
     actions = {
         "single": lambda: window._reset_hotkey("fit"),
         "all": window._reset_all_hotkeys,
-        "apply": window._on_apply,
-        "defaults": window._on_restore_defaults,
         "swap": lambda: window._swap_hotkey("undo", "Ctrl+Alt+F"),
         "load": lambda: window._load_settings_into_widgets(Settings()),
     }
@@ -1369,3 +1389,109 @@ def test_native_isolated_danger_flow(qapp: QApplication, tmp_path: Any) -> None:
         window.deleteLater()
         learner.close()
         store.close()
+
+
+def test_pending_save_flushed_before_recording(
+    window: SettingsWindow, backend: FakeBackend
+) -> None:
+    from PySide6.QtTest import QTest
+
+    _activate_recording_window(window)
+    window._timeout_spin.setValue(20)
+    card = window._general.hotkey_cards["fit"]
+    card.start_recording()
+    assert backend.applied[-1].toast_timeout_s == 20
+    count = len(backend.applied)
+    assert card.edit._recording
+    QTest.qWait(500)
+    assert len(backend.applied) == count
+    card.edit.finish(cancel=True)
+
+
+def test_capsule_state_merged_at_commit_and_retry(
+    window: SettingsWindow, backend: FakeBackend
+) -> None:
+    from dataclasses import replace
+
+    window._timeout_spin.setValue(20)
+    backend.settings = replace(
+        backend.settings, floating_capsule_edge="left", floating_capsule_y_ratio=0.2
+    )
+    backend.apply_result = ["fit"]
+    assert not window._autosave.flush()
+    backend.settings = replace(
+        backend.settings, floating_capsule_y_ratio=0.8, floating_capsule_enabled=False
+    )
+    backend.apply_result = []
+    assert window._autosave.flush()
+    assert backend.settings.floating_capsule_edge == "left"
+    assert backend.settings.floating_capsule_y_ratio == 0.8
+    assert not backend.settings.floating_capsule_enabled
+
+
+def test_preset_failure_restores_choice_and_chinese_reason(
+    window: SettingsWindow, backend: FakeBackend
+) -> None:
+    backend.apply_result = ["fit"]
+    window._general.keyboard_preset.set_current("compact_75", animate=False)
+    assert not window._autosave.flush()
+    assert window._general.keyboard_preset.current_key() == "standard"
+    message = window._status_bar.text()
+    assert message.count("保存失败") == 1
+    assert "fit" not in message and "一键适配当前窗口" in message
+
+
+def test_reset_failure_marks_real_failed_action(
+    window: SettingsWindow, backend: FakeBackend
+) -> None:
+    backend.apply_result = ["undo"]
+    window._reset_all_hotkeys()
+    assert "失败" in window._general.hotkey_cards["undo"].error_label.text()
+    assert not window._general.hotkey_cards["fit"].error_label.text()
+    assert window._general.hotkey_cards["fit"].badge.text() == "已注册"
+
+
+def test_hold_escape_cancels_immediately(qapp: QApplication) -> None:
+    from PySide6.QtTest import QTest
+
+    dialog = ConfirmDialog("确认", "不可撤销", "清除", hold=True)
+    dialog.show()
+    dialog.confirm_button.setFocus()
+    QTest.keyPress(dialog.confirm_button, Qt.Key.Key_Space)
+    assert dialog._hold.holding
+    QTest.keyClick(dialog.confirm_button, Qt.Key.Key_Escape)
+    assert not dialog.isVisible()
+    assert not dialog._hold.holding and dialog.progress.value() == 0
+    dialog.deleteLater()
+
+
+def test_failed_flush_prevents_recording(window: SettingsWindow, backend: FakeBackend) -> None:
+    _activate_recording_window(window)
+    backend.apply_result = ["fit"]
+    window._timeout_spin.setValue(20)
+    window._general.hotkey_cards["fit"].start_recording()
+    assert "suspend" not in backend.calls
+    assert not window._general.hotkey_cards["fit"].edit._recording
+    assert "一键适配当前窗口" in window._status_bar.text()
+
+
+def test_inventory_dialog_has_one_button(qapp: QApplication) -> None:
+    dialog = ConfirmDialog("清单", "本机数据", "关闭", danger=False, single=True)
+    dialog.show()
+    qapp.processEvents()
+    assert dialog.cancel_button.isHidden()
+    assert dialog.confirm_button.isVisible()
+    dialog.deleteLater()
+
+
+def test_demo_backend_danger_and_inventory_are_isolated() -> None:
+    from wm.ui.danger import DangerAction
+    from wm.ui.settings_window import _DemoBackend
+
+    backend = _DemoBackend()
+    assert backend.privacy_inventory() == []
+    assert backend.describe_danger(DangerAction.CLEAR_LEARNING).affected_count == len(
+        backend.profiles
+    )
+    backend.execute_danger(DangerAction.CLEAR_LEARNING)
+    assert backend.profiles == []

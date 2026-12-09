@@ -7,9 +7,10 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from functools import partial
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QAccessible, QAccessibleEvent
+from PySide6.QtCore import QRectF, Qt
+from PySide6.QtGui import QAccessible, QAccessibleEvent, QColor, QPainter, QPaintEvent, QPen
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QWidget
 
 import wm
@@ -20,8 +21,8 @@ from wm.ui import panel_format as pf
 from wm.ui.danger import DangerAction
 from wm.ui.pages.common import TIER_NARROW
 from wm.ui.pages.visuals import breakable_path
-from wm.ui.theme import Theme, css
-from wm.ui.tokens import SPACE
+from wm.ui.theme import Theme
+from wm.ui.tokens import RADIUS, SIZE, SPACE
 from wm.ui.widgets import (
     Badge,
     Button,
@@ -60,6 +61,7 @@ class HotkeyCard(SettingCard):
         self._candidate = ""
         self._find_other: Callable[[str, str], str] = lambda _action, _combo: ""
         self._before_record: Callable[[str], None] = lambda _action: None
+        self.can_record: Callable[[], bool] = lambda: True
         self._updating = False
         # 只取一个组合：全局热键不支持“和弦”（Ctrl+K, Ctrl+C）
         set_max = getattr(self.edit, "setMaximumSequenceLength", None)
@@ -90,7 +92,7 @@ class HotkeyCard(SettingCard):
         self.swap_btn.setObjectName(f"hotkey.swap.{action}")
         self.swap_btn.setAccessibleName(f"互换{title}快捷键")
         self.suggestion_btns = [
-            Button("", on_click=lambda n=i: self.accept_suggestion(n)) for i in range(3)
+            Button("", on_click=partial(self.accept_suggestion, i)) for i in range(3)
         ]
         for i, button in enumerate(self.suggestion_btns):
             button.setObjectName(f"hotkey.suggestion.{action}.{i}")
@@ -103,14 +105,14 @@ class HotkeyCard(SettingCard):
         self.add_control(self.change_btn)
         self.add_control(self.change_icon_btn)
         self.add_control(self.reset_btn)
-        self.actions = QHBoxLayout()
-        self.actions.setContentsMargins(SPACE["lg"], 0, SPACE["lg"], 0)
-        self.actions.setSpacing(SPACE["sm"])
-        self.actions.addWidget(self.accept_btn)
-        self.actions.addWidget(self.swap_btn)
+        self.action_layout = QHBoxLayout()
+        self.action_layout.setContentsMargins(SPACE["lg"], 0, SPACE["lg"], 0)
+        self.action_layout.setSpacing(SPACE["sm"])
+        self.action_layout.addWidget(self.accept_btn)
+        self.action_layout.addWidget(self.swap_btn)
         for button in self.suggestion_btns:
-            self.actions.addWidget(button)
-        self.actions.addStretch(1)
+            self.action_layout.addWidget(button)
+        self.action_layout.addStretch(1)
 
     @property
     def error_label(self) -> QLabel:
@@ -132,7 +134,7 @@ class HotkeyCard(SettingCard):
     def start_recording(self) -> None:
         self._clear_candidate()
         self._before_record(self.action)
-        if not self.edit.start():
+        if not self.can_record() or not self.edit.start():
             return
         self.caps.setVisible(False)
         self.edit.setVisible(True)
@@ -288,10 +290,18 @@ class DangerCard(Card, ThemeAware):
         self._watch_theme()
 
     def on_theme_changed(self, theme: Theme) -> None:
-        self.setStyleSheet(
-            f"QFrame#dangerSection {{ background: {css(theme.p.critical_bg)}; "
-            f"border: 1px solid {css(theme.p.critical)}; }}"
-        )
+        self._theme = theme
+        self.update()
+
+    def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802
+        del event
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        width = SIZE["stroke"]
+        painter.setPen(QPen(QColor(self._theme.p.critical), width))
+        painter.setBrush(QColor(self._theme.p.critical_bg))
+        rect = QRectF(self.rect()).adjusted(width / 2, width / 2, -width / 2, -width / 2)
+        painter.drawRoundedRect(rect, RADIUS["card"], RADIUS["card"])
 
 
 class GeneralPage(Page):
@@ -307,6 +317,7 @@ class GeneralPage(Page):
         on_changed: Callable[[], None] = lambda: None,
         on_inventory: Callable[[], None] = lambda: None,
         on_danger: Callable[[DangerAction], None] = lambda _action: None,
+        on_begin_recording: Callable[[], bool] = lambda: True,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__("通用与快捷键", "全局快捷键、启动方式，以及数据保存在哪里。", parent)
@@ -343,13 +354,14 @@ class GeneralPage(Page):
         self.hotkey_cards: dict[str, HotkeyCard] = {}
         for i, (name, label) in enumerate(settings_mod.HOTKEY_LABELS.items()):
             card = HotkeyCard(name, label, on_hotkey_changed)
+            card.can_record = on_begin_recording
             card._find_other = self._conflict_label
             card._before_record = self._finish_other_recorders
             card.reset_btn.clicked.connect(lambda _c=False, n=name: on_reset_hotkey(n))
             if i:
                 self.spacing(SPACE["xs"])
             self.add(card)
-            self.add(card.actions)
+            self.add(card.action_layout)
             self.hotkey_cards[name] = card
 
         self.section("启动")
@@ -378,6 +390,12 @@ class GeneralPage(Page):
         )
         self.add(about)
 
+        self._build_privacy(on_changed, on_inventory)
+        self._build_danger(on_danger)
+
+    def _build_privacy(
+        self, on_changed: Callable[[], None], on_inventory: Callable[[], None]
+    ) -> None:
         self.section(privacy.PRIVACY_SECTION_TITLE)
         self.add(
             InfoBar(
@@ -398,26 +416,35 @@ class GeneralPage(Page):
         inventory_btn.setObjectName("privacy.inventory")
         inventory.add_control(inventory_btn)
         self.add(inventory)
+
+    def _build_danger(self, on_danger: Callable[[DangerAction], None]) -> None:
         self.section("危险区")
         danger = DangerCard()
         danger.setAccessibleName("危险区")
         danger.setAccessibleDescription("以下操作不可撤销，请确认影响范围后再执行。")
         danger.body.addWidget(InfoBar("critical", "不可撤销的操作", "执行前请仔细阅读影响范围。"))
-        for action, title, description in (
-            (DangerAction.RESET_SETTINGS, "恢复默认设置", "恢复所有设置，此操作无法撤销。"),
+        for action, title, description, button_text in (
+            (
+                DangerAction.RESET_SETTINGS,
+                "恢复默认设置",
+                "恢复所有设置，此操作无法撤销。",
+                "恢复默认",
+            ),
             (
                 DangerAction.CLEAR_LEARNING,
                 "清除已学习的偏好与尺寸缓存",
                 "删除学习数据和尺寸缓存，此操作无法撤销。",
+                "清除缓存",
             ),
             (
                 DangerAction.CLEAR_ALL_DATA,
                 "清除全部本地数据",
                 "删除本地数据并恢复默认设置，此操作无法撤销。",
+                "清除全部",
             ),
         ):
             card = SettingCard(title, description)
-            button = Button("操作", "danger", on_click=lambda a=action: on_danger(a))
+            button = Button(button_text, "danger", on_click=partial(on_danger, action))
             button.setObjectName(f"danger.{action.value}")
             button.setAccessibleName(title)
             card.add_control(button)
