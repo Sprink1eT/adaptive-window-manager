@@ -24,7 +24,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
-from PySide6.QtCore import QObject, QTimer, Signal
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtWidgets import QApplication
 
 from wm import winapi
@@ -56,6 +56,7 @@ from wm.winapi import UndoStack, WindowAccessDenied
 if TYPE_CHECKING:
     from wm.observe.service import ObserverService
     from wm.ui._edge_capsule_host import CapsuleHost
+    from wm.ui.onboarding import OnboardingWindow
     from wm.ui.stack_dock import StackDock
     from wm.ui.stack_preview import StackCaptures, StackPreview
     from wm.ui.stack_transition import StackTransition
@@ -84,7 +85,6 @@ MSG_UNDO_EMPTY: Final[str] = "没有可撤销的记录"
 MSG_UNDO_DONE: Final[str] = "已撤销上一步窗口调整"
 MSG_NO_STACK_GROUP: Final[str] = "当前没有可轮换的叠放窗口组"
 # 54b 引导窗口合入前，“重新查看引导”先用托盘气泡给出友好提示
-MSG_ONBOARDING_COMING_SOON: Final[str] = "引导窗口正在准备中，敬请期待"
 
 # 常见软件进程名到简短中文/友好名称的映射（仅用于托盘气泡展示）
 _FRIENDLY_APP_NAMES: Final[dict[str, str]] = {
@@ -463,6 +463,7 @@ class AppController:
         )
         self._stack_dock: StackDock | None = None  # 叠放切换坞，首次轮换时才创建
         self._capsule: CapsuleHost | None = None  # 边缘条，启用时才创建
+        self._onboarding: OnboardingWindow | None = None  # 引导窗口，打开时才创建
         self._stack_captures: StackCaptures | None = None
         self._stack_transition: StackTransition | None = None
         self._stack_preview: StackPreview | None = None
@@ -714,13 +715,38 @@ class AppController:
         self._tray.capsule_toggled.connect(self.set_capsule_enabled)
 
     def show_onboarding(self) -> bool:
-        """响应托盘“重新查看引导”。
+        """弹出首次使用引导（托盘“重新查看引导”和首次启动共用）；已打开则置前，不重复创建。"""
+        window = self._onboarding
+        if window is not None and window.isVisible():
+            window.raise_()
+            window.activateWindow()
+            return True
+        from wm.ui.onboarding import OnboardingWindow
 
-        54b 的引导窗口尚未合入：先弹托盘气泡给用户友好提示，不报错也不阻塞；
-        届时把这里替换成弹出引导窗口即可，信号接线不用动。
-        """
-        self._tray.show_message(APP_NAME, MSG_ONBOARDING_COMING_SOON)
+        window = OnboardingWindow(lambda: self.settings.hotkeys)
+        window.completed.connect(self._on_onboarding_completed)
+        window.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        window.destroyed.connect(lambda *_, w=window: self._on_onboarding_destroyed(w))
+        self._onboarding = window
+        window.show()
+        window.activateWindow()
         return True
+
+    def start_onboarding(self) -> None:
+        """启动时调用：没看过引导就自动弹出一次。"""
+        if not self.settings.onboarding_done:
+            self.show_onboarding()
+
+    def _on_onboarding_completed(self) -> None:
+        """跳过 / 开始使用 / 关闭引导：记为已看过并写盘（失败只记日志）。"""
+        if not self.settings.onboarding_done:
+            self.settings.onboarding_done = True
+            self._persist_settings()
+
+    def _on_onboarding_destroyed(self, window: OnboardingWindow) -> None:
+        # 旧窗口延迟销毁时，用户可能已经重新打开了新的，别把新的引用清掉
+        if self._onboarding is window:
+            self._onboarding = None
 
     def set_open_settings_handler(self, callback: Callable[[], object] | None) -> None:
         """设置热键触发“打开设置与状态”时的主线程回调。"""
@@ -771,6 +797,13 @@ class AppController:
             host.enabled_changed.connect(self._tray.set_capsule_visible)
             self._capsule = host
         return self._capsule
+
+    def _close_onboarding(self) -> None:
+        """退出时静默关闭引导窗口（不记为已完成），并退订它的动画。"""
+        window, self._onboarding = self._onboarding, None
+        if window is not None:
+            with contextlib.suppress(RuntimeError):  # 窗口的 C++ 对象可能已被销毁
+                window.shutdown()
 
     def _persist_settings(self) -> None:
         """边缘条开关 / 位置变化后写盘；失败只记日志，不打断交互。"""
@@ -1521,6 +1554,7 @@ class AppController:
         if self._capsule is not None:
             self._capsule.shutdown()
             self._capsule = None
+        self._close_onboarding()
         if self._stack_captures is not None:
             self._stack_captures.shutdown()
         logger.info("正在清理探测、热键、托盘与存储连接...")
@@ -1745,6 +1779,7 @@ def main() -> None:
         tray.show()
         controller.register_default_hotkeys()
         controller.start_capsule()
+        controller.start_onboarding()
         controller.start_privacy_cleanup()
         controller.sync_observer()
         controller.start_video_hint()
