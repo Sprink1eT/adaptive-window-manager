@@ -4,6 +4,17 @@
 
 > 状态：v0.2（能力 A 单窗口 + 能力 B 多窗口排布）已可日常使用。计划见 [docs/current/plan.md](docs/current/plan.md)，全部文档索引见 [docs/README.md](docs/README.md)。
 
+## 下载与试用（Windows 测试版）
+
+固定下载页（随 `main` 分支自动更新）：**<https://github.com/Sprink1eT/adaptive-window-manager/releases/tag/beta-latest>**
+
+- **`AdaptiveWM-Setup-*.exe`（推荐）**：图形化安装向导，免管理员安装到用户目录，卸载项出现在“设置 → 应用”。
+- **`AdaptiveWM.exe`**：绿色单文件版，免安装，下载后直接双击运行。
+
+应用暂未做代码签名，首次运行时 Windows SmartScreen 可能提示“Windows 已保护你的电脑”，点击“更多信息”→“仍要运行”即可。
+
+配置文件与日志位于 `%LOCALAPPDATA%\AdaptiveWM`。反馈问题时请附上其中的日志。
+
 本工具面向中文及美式键盘布局；部分欧洲键盘上的 AltGr 等同于 Ctrl+Alt，可能吞掉字符。
 
 ## 开发

@@ -1,0 +1,121 @@
+name: Release
+
+# 只监听本仓库的事件，不监听 pull_request，避免外部 Fork 触发构建与发布。
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: true
+          python-version: "3.12"
+
+      - name: 确保 Inno Setup 6 可用
+        shell: pwsh
+        run: |
+          # 与 scripts/build_installer.ps1 相同的查找顺序：常见安装路径 → PATH。
+          $candidates = @(
+            (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe'),
+            (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'),
+            (Join-Path $env:ProgramFiles 'Inno Setup 6\ISCC.exe')
+          )
+          $found = $false
+          foreach ($path in $candidates) {
+            if (Test-Path -LiteralPath $path) { $found = $true; break }
+          }
+          if (-not $found -and (Get-Command iscc -ErrorAction SilentlyContinue)) { $found = $true }
+          if (-not $found) {
+            Write-Host '未找到 Inno Setup，使用 Chocolatey 安装。'
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'Inno Setup 安装失败。' }
+          }
+
+      - name: 构建单文件版与安装包
+        run: powershell -ExecutionPolicy Bypass -File scripts\build_installer.ps1
+
+      - name: 校验构建产物
+        shell: pwsh
+        run: |
+          if (-not (Test-Path -LiteralPath 'dist\AdaptiveWM.exe')) {
+            throw '构建产物缺少 dist\AdaptiveWM.exe'
+          }
+          $setup = @(Get-ChildItem -LiteralPath dist -Filter 'AdaptiveWM-Setup-*.exe')
+          if ($setup.Count -eq 0) {
+            throw '构建产物缺少 dist\AdaptiveWM-Setup-*.exe'
+          }
+          $setup | ForEach-Object { Write-Host "安装包：$($_.FullName)" }
+
+      # 以下是 beta 通道专用步骤：把固定标签移到本次提交，并整页重建，
+      # 避免旧版本号的安装包残留在 beta-latest 页面上。
+      - name: 将 beta-latest 标签指向本次提交
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        shell: pwsh
+        run: |
+          git tag -f beta-latest $env:GITHUB_SHA
+          git push origin refs/tags/beta-latest --force
+
+      - name: 清理旧的 beta-latest 发行
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # gh release view 在发行不存在时以非零码退出，而 Actions 会在 pwsh 步骤
+          # 末尾按 $LASTEXITCODE 判定成败，所以这里必须显式区分并复位退出码。
+          $output = gh release view beta-latest 2>&1 | Out-String
+          if ($LASTEXITCODE -eq 0) {
+            gh release delete beta-latest --yes
+            if ($LASTEXITCODE -ne 0) { throw '删除旧 beta-latest 发行失败。' }
+          } elseif ($output -match 'release not found|404') {
+            Write-Host 'beta-latest 尚不存在，跳过清理。'
+            $global:LASTEXITCODE = 0
+          } else {
+            throw "查询 beta-latest 失败：$output"
+          }
+
+      - name: 发布正式版（v* 标签）
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: ${{ github.ref_name }}
+          prerelease: false
+          fail_on_unmatched_files: true
+          files: |
+            dist/AdaptiveWM.exe
+            dist/AdaptiveWM-Setup-*.exe
+
+      - name: 覆盖更新 Beta 预发布（main / 手动触发）
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: beta-latest
+          name: 最新测试版 (Beta)
+          prerelease: true
+          fail_on_unmatched_files: true
+          body: |
+            本页跟随 `main` 分支最新提交自动更新，每次推送都会重新构建并覆盖资产。
+
+            - `AdaptiveWM.exe`：绿色单文件版，下载后直接双击运行，免安装。
+            - `AdaptiveWM-Setup-*.exe`：图形化安装向导版（推荐），免管理员安装到用户目录。
+
+            当前构建提交：`${{ github.sha }}`
+          files: |
+            dist/AdaptiveWM.exe
+            dist/AdaptiveWM-Setup-*.exe
