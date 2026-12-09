@@ -76,12 +76,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view beta-latest *> $null
+          # gh release view 在发行不存在时以非零码退出，而 Actions 会在 pwsh 步骤
+          # 末尾按 $LASTEXITCODE 判定成败，所以这里必须显式区分并复位退出码。
+          $output = gh release view beta-latest 2>&1 | Out-String
           if ($LASTEXITCODE -eq 0) {
             gh release delete beta-latest --yes
             if ($LASTEXITCODE -ne 0) { throw '删除旧 beta-latest 发行失败。' }
-          } else {
+          } elseif ($output -match 'release not found|404') {
             Write-Host 'beta-latest 尚不存在，跳过清理。'
+            $global:LASTEXITCODE = 0
+          } else {
+            throw "查询 beta-latest 失败：$output"
           }
 
       - name: 发布正式版（v* 标签）
