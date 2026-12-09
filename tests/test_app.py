@@ -19,7 +19,6 @@ from wm.app import (
     APP_NAME,
     ERROR_ALREADY_EXISTS,
     MSG_NO_TARGET_WINDOW,
-    MSG_ONBOARDING_COMING_SOON,
     MSG_RESTORE_BEFORE_SAVE,
     MSG_UNDO_DONE,
     MSG_UNDO_EMPTY,
@@ -1125,30 +1124,122 @@ def test_tray_undo_action_triggers_controller_undo(
     controller.shutdown()
 
 
-def test_tray_onboarding_requested_shows_friendly_message_without_crash(
-    qapp: QApplication,
+def _onboarding_controller(
+    qapp: QApplication, monkeypatch: pytest.MonkeyPatch
+) -> tuple[AppController, TrayController, list[int]]:
+    controller, _store, _undo, tray, _hk, _msgs, _quit = _build_controller(qapp)
+    saves: list[int] = []
+    monkeypatch.setattr(app_mod, "save_settings", lambda _s: saves.append(1))
+    return controller, tray, saves
+
+
+def test_tray_onboarding_opens_real_window_without_duplicates(
+    qapp: QApplication, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """托盘“重新查看引导”已接线：在 54b 窗口合入前弹友好气泡，重复触发也不报错。"""
-    controller, _store, _undo, tray, _hk, messages, _quit = _build_controller(qapp)
+    """托盘“重新查看引导”弹出真实引导窗口；已打开时再点只置前，不会开第二个。"""
+    controller, tray, _saves = _onboarding_controller(qapp, monkeypatch)
     controller.wire_signals()
 
     tray.onboarding_action.trigger()
-    assert messages == [(APP_NAME, MSG_ONBOARDING_COMING_SOON)]
-    assert "引导" in MSG_ONBOARDING_COMING_SOON
-
-    # 连续点击不应抛异常，也不改动暂停等窗口相关状态
+    first = controller._onboarding
+    assert first is not None and first.isVisible()
     tray.onboarding_action.trigger()
-    assert messages == [
-        (APP_NAME, MSG_ONBOARDING_COMING_SOON),
-        (APP_NAME, MSG_ONBOARDING_COMING_SOON),
-    ]
-    assert controller.hotkeys_paused is False
-
-    # 入口方法本身可被 54b 直接复用 / 替换
-    messages.clear()
     assert controller.show_onboarding() is True
-    assert messages == [(APP_NAME, MSG_ONBOARDING_COMING_SOON)]
+    assert controller._onboarding is first
     controller.shutdown()
+    assert controller._onboarding is None
+
+
+def test_onboarding_skip_and_start_persist_done(
+    qapp: QApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """跳过 / 开始使用都把 onboarding_done 写回设置并落盘；之后可再次打开。"""
+    controller, _tray, saves = _onboarding_controller(qapp, monkeypatch)
+    assert controller.settings.onboarding_done is False
+
+    controller.show_onboarding()
+    window = controller._onboarding
+    assert window is not None
+    window.skip()
+    assert controller.settings.onboarding_done is True
+    assert saves == [1]
+
+    # 从托盘重新查看：窗口从头开始，走到最后一页“开始使用”也不会重复写盘
+    controller.show_onboarding()
+    again = controller._onboarding
+    assert again is not None and again is not window
+    assert again.page == 0
+    for _ in range(3):
+        again.go_next()
+    again.go_next()
+    assert saves == [1]
+    controller.shutdown()
+
+
+def test_onboarding_minimized_window_is_restored(
+    qapp: QApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """引导被最小化后再点“重新查看引导”：要还原并置前，而不是原地不动。"""
+    controller, _tray, _saves = _onboarding_controller(qapp, monkeypatch)
+    controller.show_onboarding()
+    window = controller._onboarding
+    assert window is not None
+    window.showMinimized()
+    assert window.isMinimized()
+    controller.show_onboarding()
+    assert controller._onboarding is window and not window.isMinimized()
+    controller.shutdown()
+
+
+def test_apply_settings_never_resets_onboarding_done(
+    qapp: QApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """设置页在引导完成前打开、完成后才点“应用”：表单里的旧 False 不能覆盖已完成。"""
+    controller, _tray, _saves = _onboarding_controller(qapp, monkeypatch)
+    monkeypatch.setattr(controller._probe, "set_toast_timeout_ms", lambda _ms: None, raising=False)
+    monkeypatch.setattr(controller, "sync_observer", lambda: None)
+    stale = replace(controller.settings, onboarding_done=False)
+    controller.settings.onboarding_done = True
+    saved: list[bool] = []
+    assert (
+        controller._apply_settings_transaction(stale, lambda: saved.append(stale.onboarding_done))
+        == []
+    )
+    assert saved == [True] and controller.settings.onboarding_done is True
+    controller.shutdown()
+
+
+def test_apply_runtime_settings_refreshes_open_onboarding_keycaps(
+    qapp: QApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    controller, _tray, _saves = _onboarding_controller(qapp, monkeypatch)
+    monkeypatch.setattr(controller._probe, "set_toast_timeout_ms", lambda _ms: None, raising=False)
+    monkeypatch.setattr(controller, "sync_observer", lambda: None)
+    controller.show_onboarding()
+    window = controller._onboarding
+    assert window is not None
+    new = replace(controller.settings, hotkeys={**controller.settings.hotkeys, "fit": "Ctrl+Alt+G"})
+    controller.settings = new
+    controller._apply_runtime_settings(new)
+    assert window._key_rows[0].combo == "Ctrl+Alt+G"
+    controller.shutdown()
+
+
+def test_onboarding_auto_shows_only_when_not_done(
+    qapp: QApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """首次启动自动弹出；已完成后不再自动弹出；退出时静默关闭且不记为完成。"""
+    controller, _tray, saves = _onboarding_controller(qapp, monkeypatch)
+    controller.start_onboarding()
+    assert controller._onboarding is not None
+    controller.shutdown()
+    assert controller.settings.onboarding_done is False and saves == []
+
+    done, _tray2, _saves2 = _onboarding_controller(qapp, monkeypatch)
+    done.settings.onboarding_done = True
+    done.start_onboarding()
+    assert done._onboarding is None
+    done.shutdown()
 
 
 def _capsule_controller(
