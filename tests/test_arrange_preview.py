@@ -865,3 +865,67 @@ def test_paint_during_slide_raises_nothing(
     assert not errors, errors
     view.hide_preview()
     view.deleteLater()
+
+
+def test_hud_raised_after_overlay_show(qapp: QApplication, monkeypatch: pytest.MonkeyPatch) -> None:
+    events: list[str] = []
+    original_show = ArrangePreviewOverlay.show
+    original_raise = ap._HudPanel.raise_  # noqa: SLF001
+
+    def show(view: ArrangePreviewOverlay) -> None:
+        events.append("overlay")
+        original_show(view)
+
+    def raise_hud(hud: ap._HudPanel) -> None:
+        events.append("hud")
+        original_raise(hud)
+
+    monkeypatch.setattr(ArrangePreviewOverlay, "show", show)
+    monkeypatch.setattr(ap._HudPanel, "raise_", raise_hud)  # noqa: SLF001
+    plan, windows = _plan_and_windows()
+    view = ArrangePreviewOverlay(hotkeys=_FakeGrabber())
+    view.show_plan(plan, windows, WORK_AREA, screens=SCREENS_100)
+    assert events.index("overlay") < events.index("hud")
+    view.hide_preview()
+
+
+def test_edit_is_confirmed_and_cancelled_without_mutating_original(
+    qapp: QApplication, no_animations: None
+) -> None:
+    from wm.types import ArrangeRequest
+
+    plan, windows = _plan_and_windows()
+    confirmed: list[LayoutCandidate] = []
+    request = ArrangeRequest(work_area=WORK_AREA, windows=windows)
+    view = ap.show_arrange_preview(
+        plan, request, confirmed.append, lambda: None, hotkeys=_FakeGrabber()
+    )
+    original = plan.candidates[0].placements[0]
+    changed = Rect(50, 50, original.rect.width, original.rect.height)
+    view.edit_rects({original.hwnd: changed})
+    view.handle_key(Qt.Key.Key_Return)
+    assert confirmed[0].placements[0].rect == changed
+    assert plan.candidates[0].placements[0] == original
+    view = ap.show_arrange_preview(
+        plan, request, confirmed.append, lambda: None, hotkeys=_FakeGrabber()
+    )
+    view.edit_rects({original.hwnd: changed})
+    view.handle_key(Qt.Key.Key_Escape)
+    assert len(confirmed) == 1
+
+
+def test_mask_is_painted_before_cards(qapp: QApplication, no_animations: None) -> None:
+    from PySide6.QtGui import QColor, QPainter
+
+    class CardArt:
+        def paint(self, painter: QPainter, boxes: object, selected: object, theme: object) -> None:
+            painter.fillRect(10, 10, 30, 30, QColor("white"))
+
+    plan, windows = _plan_and_windows()
+    view = ArrangePreviewOverlay(hotkeys=_FakeGrabber())
+    view.show_plan(plan, windows, WORK_AREA, screens=SCREENS_100)
+    view._art = CardArt()  # type: ignore[assignment]  # noqa: SLF001
+    image = view.grab().toImage()
+    assert image.pixelColor(20, 20) == QColor("white")
+    assert image.pixelColor(50, 50) != QColor("white")
+    view.hide_preview()

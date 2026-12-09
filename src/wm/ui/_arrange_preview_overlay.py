@@ -1,7 +1,7 @@
 """排布预览浮层的状态、动画和输入处理。"""
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from functools import partial
 
 from PySide6.QtCore import QEasingCurve, QPointF, QRectF, Qt, Signal
@@ -43,6 +43,7 @@ from wm.ui._arrange_preview_panel import (
     _HudPanel,
     _PreviewArt,
 )
+from wm.ui.arrange_preview_geom import Layout, commit_user_edit
 from wm.ui.geometry import ScreenGeom, physical_to_logical_rect, qt_screens
 from wm.ui.theme import Theme, with_alpha
 from wm.ui.theme_manager import theme_manager
@@ -86,6 +87,8 @@ class ArrangePreviewOverlay(QWidget, ThemeAware):
         self._grabber: KeyGrabber | None = None
         self._registered: list[str] = []
         self._plan: ArrangePlan | None = None
+        self._layouts: list[Layout] = []
+        self.accepted_candidate: LayoutCandidate | None = None
         self._windows: dict[int, ArrangeWindowInput] = {}
         self._screens: list[ScreenGeom] = []
         self._area: Rect = Rect(0, 0, 0, 0)  # 工作区（逻辑坐标）
@@ -138,7 +141,7 @@ class ArrangePreviewOverlay(QWidget, ThemeAware):
     def current_candidate(self) -> LayoutCandidate | None:
         if self._plan is None or not self._plan.candidates:
             return None
-        return self._plan.candidates[self._index]
+        return self._layouts[self._index].candidate
 
     def selected_box(self) -> GhostBox | None:
         for box in self._boxes:
@@ -173,6 +176,8 @@ class ArrangePreviewOverlay(QWidget, ThemeAware):
             self.hide_preview()
             return
         self._plan = plan
+        self._layouts = [Layout.from_candidate(candidate) for candidate in plan.candidates]
+        self.accepted_candidate = None
         self._windows = {window.hwnd: window for window in windows}
         self._screens = list(screens) if screens is not None else qt_screens()
         self._area = physical_to_logical_rect(work_area, self._screens)
@@ -185,6 +190,9 @@ class ArrangePreviewOverlay(QWidget, ThemeAware):
         self._sync_hud()
         if not self.isVisible():
             self.show()
+        # 两个顶层置顶窗口按显示顺序排列，提示面板必须最后提升。
+        if self._hud is not None:
+            self._hud.raise_()
         self._start_slide()
         self.update()
 
@@ -260,12 +268,25 @@ class ArrangePreviewOverlay(QWidget, ThemeAware):
         if index == self._index and self._boxes:
             return
         self._index = index
-        self._boxes = build_boxes(plan.candidates[index], self._windows)
+        self._boxes = build_boxes(self._layouts[index].candidate, self._windows)
         if self._selected not in {box.hwnd for box in self._boxes}:
             self._selected = default_selection(self._boxes)
         self._sync_hud()
         self._start_slide()
         self.candidate_changed.emit(index)
+
+    def edit_rects(self, edited: Mapping[int, Rect]) -> None:
+        """供拖动交互提交预览几何；确认前不移动真实窗口。"""
+        if self._plan is None:
+            raise RuntimeError("预览未显示")
+        layout = self._layouts[self._index]
+        commit_user_edit(layout, edited)
+        self._slide.stop()
+        self._trails.clear()
+        self._boxes = build_boxes(layout.candidate, self._windows)
+        self._shown = {box.hwnd: self._map(box.target) for box in self._boxes}
+        self._sync_hud()
+        self.update()
 
     def _move_selection(self, direction: str) -> None:
         if not self._boxes:
@@ -284,6 +305,7 @@ class ArrangePreviewOverlay(QWidget, ThemeAware):
 
     def _accept(self) -> None:
         index = self._index
+        self.accepted_candidate = self.current_candidate()
         self.hide_preview()  # 先收掉浮层，再通知调用方去应用
         self.accepted.emit(index)
 

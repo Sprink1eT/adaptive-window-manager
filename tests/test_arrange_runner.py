@@ -529,3 +529,45 @@ def test_settings_roundtrip_and_rules_page_arrange_switch(
     finally:
         win.hide()
         win.deleteLater()
+
+
+def test_single_edited_candidate_records_preview_pick(tmp_path: Path) -> None:
+    from wm.arrange.runner import ArrangePlanReady
+    from wm.learn import Learner
+    from wm.ui._arrange_preview_gallery import demo_plan
+    from wm.ui.arrange_preview_geom import Layout, commit_user_edit
+
+    plan, windows, area = demo_plan()
+    original = plan.candidates[0]
+    plan = ArrangePlan((original,))
+    request = ArrangeRequest(work_area=area, windows=windows)
+    layout = Layout.from_candidate(original)
+    placement = original.placements[0]
+    changed = Rect(
+        placement.rect.x + 10, placement.rect.y, placement.rect.width, placement.rect.height
+    )
+    commit_user_edit(layout, {placement.hwnd: changed})
+    chosen = layout.candidate
+    observed: list[tuple[LayoutCandidate, list[LayoutCandidate]]] = []
+    learner = Learner(tmp_path / "learn.db")
+
+    def preview(plan: Any, request: Any, confirm: Any, cancel: Any) -> None:
+        confirm(chosen)
+
+    runner = ArrangeRunner(settings_getter=Settings, learner=learner, preview_handler=preview)
+
+    def apply(
+        candidate: LayoutCandidate, request: ArrangeRequest, *, skipped: Any = ()
+    ) -> ApplyResult:
+        observed.append((candidate, list(skipped)))
+        return ApplyResult()
+
+    runner.apply_candidate = apply  # type: ignore[method-assign]
+    runner._handle_plan_ready(ArrangePlanReady(plan, request, 0.0))  # noqa: SLF001
+    assert observed == [(chosen, [original])]
+    result = ApplyResult(final_rects={placement.hwnd: changed})
+    runner._record_learning(chosen, request, result, skipped=observed[0][1])  # noqa: SLF001
+    row = learner._conn.execute("SELECT gain FROM choices").fetchone()  # noqa: SLF001
+    assert row == (1.0,)
+    assert learner._conn.execute("SELECT COUNT(*) FROM scenes").fetchone()[0] == 1  # noqa: SLF001
+    learner.close()

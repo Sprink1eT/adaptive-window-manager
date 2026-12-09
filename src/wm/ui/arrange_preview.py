@@ -144,7 +144,9 @@ def show_arrange_preview(
 
     def _accepted(index: int) -> None:
         if 0 <= index < len(candidates):
-            on_confirm(candidates[index])
+            candidate = overlay.accepted_candidate
+            if candidate is not None:
+                on_confirm(candidate)
 
     overlay.accepted.connect(_accepted)
     overlay.cancelled.connect(on_cancel)
