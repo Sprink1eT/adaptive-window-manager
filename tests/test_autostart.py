@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -41,6 +42,20 @@ def test_build_command_default_ends_with_module() -> None:
     cmd = autostart.build_command()
     assert cmd.startswith('"')
     assert cmd.endswith('" -m wm.app --autostart')
+
+
+def test_installer_writes_autostart_argument() -> None:
+    """安装包写入的 Run 值也必须带 --autostart，否则装完直接重启会被当成手动启动。"""
+    iss = (Path(__file__).resolve().parents[1] / "scripts" / "installer.iss").read_text(
+        encoding="utf-8"
+    )
+    entries = [
+        line
+        for line in iss.splitlines()
+        if "ValueData:" in line and f'ValueName: "{autostart.VALUE_NAME}"' in line
+    ]
+    assert len(entries) == 1
+    assert autostart.AUTOSTART_ARGUMENT in entries[0]
 
 
 def test_enable_packaged_app_writes_exe_without_module_args(
