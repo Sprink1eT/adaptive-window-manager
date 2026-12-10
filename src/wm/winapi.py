@@ -15,6 +15,8 @@ import sys
 from ctypes import wintypes
 from typing import TYPE_CHECKING
 
+from wm._winapi_elevation import is_process_elevated as is_process_elevated
+from wm._winapi_elevation import is_window_elevated as is_window_elevated
 from wm._winapi_native import (
     _DEFAULT_DPI as _DEFAULT_DPI,
 )
@@ -134,6 +136,9 @@ from wm._winapi_query import (
 )
 from wm._winapi_undo import UndoStack as UndoStack
 from wm._winapi_undo import _WindowSnapshot as _WindowSnapshot
+
+# 公共名：排布按 pid 缓存提权判定时使用
+get_window_pid = _get_window_pid
 
 if TYPE_CHECKING:
     from wm.types import Rect

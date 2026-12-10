@@ -786,3 +786,59 @@ def test_preview_edit_survives_resolve_and_is_recorded_by_learner() -> None:
     assert backend.rects[edited.hwnd] == edited_rect
     app_id = compute_app_id(next(w.window for w in windows if w.hwnd == edited.hwnd))
     assert learner.scenes[-1][3][app_id] == edited_rect
+
+
+# ---------------------------------------------------------------------------
+# 提权窗口检测：obstacle 语义、同级放行、打不开按提权、同 pid 只查一次
+# ---------------------------------------------------------------------------
+
+
+def test_is_process_elevated_rules(monkeypatch: pytest.MonkeyPatch) -> None:
+    from wm import _winapi_elevation as el
+
+    class _K32:
+        def __init__(self, openable: set[int]) -> None:
+            self.openable = openable
+
+        def OpenProcess(self, _access: int, _inherit: bool, pid: int) -> int:  # noqa: N802
+            return pid if pid in self.openable else 0
+
+        def CloseHandle(self, _h: int) -> bool:  # noqa: N802
+            return True
+
+    tokens = {10: False, 20: True}
+    monkeypatch.setattr(el, "_libs", lambda: (_K32({10, 20}), object()))
+    monkeypatch.setattr(el, "_token_is_elevated", lambda h: tokens.get(h))
+    assert el.is_process_elevated(10, self_elevated=False) is False
+    assert el.is_process_elevated(20, self_elevated=False) is True
+    # 打不开进程 / 读不到令牌：保守当作提权
+    assert el.is_process_elevated(99, self_elevated=False) is True
+    assert el.is_process_elevated(0, self_elevated=False) is True
+    monkeypatch.setattr(el, "_token_is_elevated", lambda _h: None)
+    assert el.is_process_elevated(10, self_elevated=False) is True
+    # 本进程已提权：同级可移动
+    assert el.is_process_elevated(20, self_elevated=True) is False
+    assert el.is_process_elevated(99, self_elevated=True) is False
+
+
+def test_collect_elevated_obstacle_and_pid_cache() -> None:
+    w1 = _win(1, "notepad.exe", Rect(100, 100, 800, 600))
+    w2 = _win(2, "admin.exe", Rect(1000, 100, 300, 300))
+    w3 = _win(3, "admin.exe", Rect(1000, 450, 300, 300))
+    pids = {1: 10, 2: 20, 3: 20}
+    calls: list[int] = []
+
+    def elevated(hwnd: int) -> bool:
+        calls.append(hwnd)
+        return pids[hwnd] == 20
+
+    desktop = collect_arrange_windows(
+        [w1, w2, w3],
+        foreground_hwnd=1,
+        is_elevated_fn=elevated,
+        get_pid_fn=lambda h: pids[h],
+    )
+    assert desktop is not None
+    assert [w.hwnd for w in desktop.windows] == [1]
+    assert desktop.obstacles == (w2.rect, w3.rect)
+    assert calls == [1, 2]  # pid 20 只查一次

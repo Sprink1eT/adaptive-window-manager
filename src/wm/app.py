@@ -517,6 +517,8 @@ class AppController:
                 is_maximized_fn=winapi.is_window_maximized,
                 is_topmost_fn=winapi.is_window_topmost,
                 is_noactivate_fn=winapi.is_window_noactivate,
+                is_elevated_fn=winapi.is_window_elevated,
+                get_pid_fn=winapi.get_window_pid,
                 get_normal_rect_fn=winapi.get_window_normal_rect,
             )
         )
