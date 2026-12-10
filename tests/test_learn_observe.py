@@ -11,7 +11,7 @@ from wm.arrange.geom import normalize_rect
 from wm.learn import Choice, Learner, WeightLearner, fit_weights
 from wm.observe.store import Observation, app_set_hash
 from wm.survey.store import SurveyResponse, SurveyStore
-from wm.types import ArrangeWeights
+from wm.types import ArrangeWeights, Rect
 
 DEFAULTS = ArrangeWeights().to_dict()
 
@@ -158,3 +158,50 @@ def test_import_survey_jsonl(tmp_path: Path) -> None:
     assert lr.weights_learner.history_size == 2
     assert lr.weights_learner.cold_start_alpha == 0.2
     assert lr.import_survey_jsonl(tmp_path / "missing.jsonl") == 0
+
+
+def _counts(path: Path) -> tuple[int, int, int]:
+    conn = sqlite3.connect(path)
+    try:
+        return tuple(  # type: ignore[return-value]
+            conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
+            for t in ("observations", "choices", "weights")
+        )
+    finally:
+        conn.close()
+
+
+def test_observation_weights_failure_leaves_no_rows(tmp_path: Path) -> None:
+    import pytest
+
+    path = tmp_path / "l.db"
+    lr = Learner(path)
+    lr._conn.execute(  # noqa: SLF001
+        "CREATE TRIGGER no_w BEFORE INSERT ON weights BEGIN SELECT RAISE(ABORT, 'no'); END"
+    )
+    with pytest.raises(sqlite3.Error):
+        lr.record_observation(make_obs(ts=1.0))
+    assert lr.weights_learner.history_size == 0
+    # 之后别的写入的 commit 不能把失败那次的观察顺带提交
+    lr.record_scene(["a"], Rect(0, 0, 100, 100), 96, {"a": Rect(0, 0, 50, 50)}, now=2.0)
+    lr.close()
+    assert _counts(path) == (0, 0, 0)
+
+
+def test_observation_delete_denied_rolls_back(tmp_path: Path) -> None:
+    import pytest
+
+    path = tmp_path / "l.db"
+    lr = Learner(path)
+
+    def deny_delete(action: int, *_args: object) -> int:
+        return sqlite3.SQLITE_DENY if action == sqlite3.SQLITE_DELETE else sqlite3.SQLITE_OK
+
+    lr._conn.set_authorizer(deny_delete)  # noqa: SLF001
+    with pytest.raises(sqlite3.Error):
+        lr.record_observation(make_obs(ts=1.0))
+    lr._conn.set_authorizer(None)  # noqa: SLF001
+    assert not lr._conn.in_transaction  # noqa: SLF001
+    lr.record_scene(["a"], Rect(0, 0, 100, 100), 96, {"a": Rect(0, 0, 50, 50)}, now=2.0)
+    lr.close()
+    assert _counts(path) == (0, 0, 0)

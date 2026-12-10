@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import logging
 import os
+import sqlite3
 import time
 from pathlib import Path
 from typing import Any
@@ -630,3 +632,35 @@ def test_record_learning_failures_are_independent() -> None:
     result = ApplyResult(final_rects={windows[0].hwnd: cand.placements[0].rect})
     runner._record_learning(cand, request, result, skipped=[cand])  # noqa: SLF001
     assert calls == ["choice", "scene", "side"]
+
+
+def test_record_learning_locked_db_skips_remaining_stages(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """学习库被占用时只等一次：记一条 warning，跳过后续阶段。"""
+    from wm.learn import Learner
+    from wm.ui._arrange_preview_gallery import demo_plan
+
+    plan, windows, area = demo_plan()
+    request = ArrangeRequest(work_area=area, windows=windows)
+    cand = plan.candidates[0]
+    result = ApplyResult(final_rects={windows[0].hwnd: cand.placements[0].rect})
+    path = tmp_path / "learn.db"
+    learner = Learner(path)
+    learner._conn.execute("PRAGMA busy_timeout = 50")  # noqa: SLF001
+    blocker = sqlite3.connect(path, isolation_level=None)
+    blocker.execute("BEGIN IMMEDIATE")
+    runner = ArrangeRunner(settings_getter=Settings, learner=learner)
+    try:
+        with caplog.at_level(logging.WARNING, logger="wm.arrange.runner"):
+            runner._record_learning(cand, request, result, skipped=[cand])  # noqa: SLF001
+    finally:
+        blocker.execute("ROLLBACK")
+        blocker.close()
+    locked = [r for r in caplog.records if "学习库被占用" in r.getMessage()]
+    assert len(locked) == 1
+    assert "选择学习" in locked[0].getMessage()
+    assert "场景布局" in locked[0].getMessage()  # 列在被跳过的阶段里
+    assert len([r for r in caplog.records if r.levelno >= logging.WARNING]) == 1
+    assert learner._conn.execute("SELECT COUNT(*) FROM scenes").fetchone()[0] == 0  # noqa: SLF001
+    learner.close()

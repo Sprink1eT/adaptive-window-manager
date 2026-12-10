@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import math
@@ -615,27 +616,37 @@ class WeightLearner:
         valid = [c for c in choices if c.skipped and c.gain > 0.0]
         if not valid:
             return self.weights
-        # 先在副本上算出新历史与新权重，SQL 事务提交成功后才替换内存状态：
-        # 任何一步失败，内存与数据库都保持原样（不会留下半截未提交数据）。
+        if self._conn is None:
+            staged = self.stage_choices(valid)
+        else:
+            with self._conn:  # 异常时整体回滚，成功时一并提交
+                staged = self.stage_choices(valid)
+        self.publish(staged)
+        return self.weights
+
+    def stage_choices(self, valid: Sequence[Choice]) -> tuple[list[Choice], dict[str, float]]:
+        """算出加入 ``valid`` 后的新历史与权重，并执行 SQL（不提交）。
+
+        为什么拆开：调用方可把它和别的表写入放进同一个事务，提交成功后再 ``publish``；
+        任何一步失败，数据库回滚、内存保持原样。
+        """
         new_history = [*self._history, *valid][-HISTORY_CAP:]
         new_w = self._refit(new_history)
         if self._conn is not None:
-            with self._conn:  # 异常时整体回滚，成功时一并提交
-                self._conn.executemany(
-                    "INSERT INTO choices(ts, chosen, skipped, gain) VALUES (?, ?, ?, ?)",
-                    [
-                        (c.timestamp, json.dumps(c.chosen), json.dumps(c.skipped), c.gain)
-                        for c in valid
-                    ],
-                )
-                self._conn.execute(
-                    "DELETE FROM choices WHERE id <= (SELECT MAX(id) FROM choices) - ?",
-                    (HISTORY_CAP,),
-                )
-                self._write_weights(new_w)
-        self._history = new_history
-        self._w = new_w
-        return self.weights
+            self._conn.executemany(
+                "INSERT INTO choices(ts, chosen, skipped, gain) VALUES (?, ?, ?, ?)",
+                [(c.timestamp, json.dumps(c.chosen), json.dumps(c.skipped), c.gain) for c in valid],
+            )
+            self._conn.execute(
+                "DELETE FROM choices WHERE id <= (SELECT MAX(id) FROM choices) - ?",
+                (HISTORY_CAP,),
+            )
+            self._write_weights(new_w)
+        return new_history, new_w
+
+    def publish(self, staged: tuple[list[Choice], dict[str, float]]) -> None:
+        """事务提交成功后，把暂存的历史与权重换进内存。"""
+        self._history, self._w = staged
 
     @property
     def cold_start_alpha(self) -> float:
@@ -681,26 +692,42 @@ class WeightLearner:
 
     def prune_before(self, cutoff: float) -> int:
         """删除 ``ts < cutoff`` 的选择历史并同步重算权重，返回删除条数。"""
-        if self._conn is not None:
-            removed = max(
-                0, int(self._conn.execute("DELETE FROM choices WHERE ts < ?", (cutoff,)).rowcount)
-            )
-            if removed <= 0:
-                return 0
-            self._w = dict(self._defaults)
-            self._load()
-            if not self._history:
-                self._conn.execute("DELETE FROM weights")
-                self._conn.commit()
-            else:
-                self._save()
+        if self._conn is None:
+            before = len(self._history)
+            self._history = [c for c in self._history if c.timestamp >= cutoff]
+            removed = before - len(self._history)
+            if removed > 0:
+                self._w = self._refit() if self._history else dict(self._defaults)
             return removed
-        before = len(self._history)
-        self._history = [c for c in self._history if c.timestamp >= cutoff]
-        removed = before - len(self._history)
-        if removed > 0:
-            self._w = self._refit() if self._history else dict(self._defaults)
+        with self._conn:
+            removed, staged = self.stage_prune(cutoff)
+        if staged is not None:
+            self.publish(staged)
         return removed
+
+    def stage_prune(
+        self, cutoff: float
+    ) -> tuple[int, tuple[list[Choice], dict[str, float]] | None]:
+        """执行剪裁 SQL（不提交），返回删除条数与待发布的新历史/权重（无删除时为 None）。"""
+        assert self._conn is not None
+        removed = max(
+            0, int(self._conn.execute("DELETE FROM choices WHERE ts < ?", (cutoff,)).rowcount)
+        )
+        if removed <= 0:
+            return 0, None
+        rows = self._conn.execute(
+            "SELECT ts, chosen, skipped, gain FROM choices ORDER BY id"
+        ).fetchall()
+        history = [
+            Choice(json.loads(c), json.loads(s), float(ts), float(g)) for ts, c, s, g in rows
+        ]
+        if history:
+            new_w = self._refit(history)
+            self._write_weights(new_w)
+        else:
+            new_w = dict(self._defaults)
+            self._conn.execute("DELETE FROM weights")
+        return removed, (history, new_w)
 
 
 # ---------------------------------------------------------------------------
@@ -749,19 +776,15 @@ class Learner:
         if not self.enabled:
             return
         with self._lock:
-            snapshot = self.focus.export_state()
-            self.focus.record_focus(app_id, self._clock() if now is None else now)
-            try:
-                with self._conn:
-                    self._conn.execute(
-                        "INSERT OR REPLACE INTO focus_state(id, state) VALUES (1, ?)",
-                        (json.dumps(self.focus.export_state(), ensure_ascii=False),),
-                    )
-            except sqlite3.Error:
-                # 写库失败：内存追踪状态退回写入前，保持与数据库一致
-                self.focus = FocusTracker()
-                self.focus.load_state(snapshot)
-                raise
+            # 在完整副本（含当前应用与切换起点）上推进，写库提交后才替换，失败则原状态不动
+            staged = copy.deepcopy(self.focus)
+            staged.record_focus(app_id, self._clock() if now is None else now)
+            with self._conn:
+                self._conn.execute(
+                    "INSERT OR REPLACE INTO focus_state(id, state) VALUES (1, ?)",
+                    (json.dumps(staged.export_state(), ensure_ascii=False),),
+                )
+            self.focus = staged
 
     def record_choice(
         self,
@@ -831,28 +854,42 @@ class Learner:
         current = self._clock() if now is None else float(now)
         cutoff = current - retention_days * 86400.0
         with self._lock:
-            removed = self.observations.prune_expired(retention_days, now=current)
-            removed += self.weights_learner.prune_before(cutoff)
-            removed += max(
-                0,
-                int(self._conn.execute("DELETE FROM scenes WHERE updated < ?", (cutoff,)).rowcount),
-            )
-            removed += max(
-                0,
-                int(self._conn.execute("DELETE FROM sides WHERE updated < ?", (cutoff,)).rowcount),
-            )
-            removed_focus = self.focus.prune_before(cutoff)
-            if removed_focus > 0:
-                removed += removed_focus
-                if self.focus.is_empty():
-                    self._conn.execute("DELETE FROM focus_state")
-                else:
-                    self._conn.execute(
-                        "INSERT OR REPLACE INTO focus_state(id, state) VALUES (1, ?)",
-                        (json.dumps(self.focus.export_state(), ensure_ascii=False),),
-                    )
+            focus = copy.deepcopy(self.focus)
+            staged_weights = None
+            with self._conn:  # 全部清理同一事务；失败整体回滚，内存状态不变
+                removed = self.observations.prune_expired(retention_days, now=current, commit=False)
+                w_removed, staged_weights = self.weights_learner.stage_prune(cutoff)
+                removed += w_removed
+                removed += max(
+                    0,
+                    int(
+                        self._conn.execute(
+                            "DELETE FROM scenes WHERE updated < ?", (cutoff,)
+                        ).rowcount
+                    ),
+                )
+                removed += max(
+                    0,
+                    int(
+                        self._conn.execute(
+                            "DELETE FROM sides WHERE updated < ?", (cutoff,)
+                        ).rowcount
+                    ),
+                )
+                removed_focus = focus.prune_before(cutoff)
+                if removed_focus > 0:
+                    removed += removed_focus
+                    if focus.is_empty():
+                        self._conn.execute("DELETE FROM focus_state")
+                    else:
+                        self._conn.execute(
+                            "INSERT OR REPLACE INTO focus_state(id, state) VALUES (1, ?)",
+                            (json.dumps(focus.export_state(), ensure_ascii=False),),
+                        )
+            self.focus = focus
+            if staged_weights is not None:
+                self.weights_learner.publish(staged_weights)
             self._recent_apps = [item for item in self._recent_apps if item[0] >= cutoff]
-            self._conn.commit()
             return removed
 
     # --- 日常摆放观察（隐式学习） ---
@@ -879,8 +916,13 @@ class Learner:
         if not self.observing(now):
             return False
         with self._lock:
-            self.observations.add(obs)
-            self.weights_learner.add_choice(Choice(obs.chosen, obs.skipped, obs.ts, obs.gain))
+            choice = Choice(obs.chosen, obs.skipped, obs.ts, obs.gain)
+            valid = choice.skipped and choice.gain > 0.0
+            with self._conn:  # 观察、选择、权重同一事务；任一步失败整体回滚
+                self.observations.add(obs, commit=False)
+                staged = self.weights_learner.stage_choices([choice]) if valid else None
+            if staged is not None:
+                self.weights_learner.publish(staged)
             self._recent_apps.append((obs.ts, obs.kind, obs.gain, obs.app_ids))
             del self._recent_apps[:-RECENT_KEEP]
         return True

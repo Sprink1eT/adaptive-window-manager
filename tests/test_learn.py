@@ -563,12 +563,21 @@ def test_weights_write_failure_rolls_back_and_keeps_memory(tmp_path: Path) -> No
     ok_weights = lr.get_weights()
     assert lr.weights_learner.history_size == 1
 
-    # 触发器拒绝 weights 写入：模拟“choices 已写入、weights 写入失败”
+    # 触发器只拒绝最后一行权重：此时 choices 已写入、前面几行权重也已写入，必须全部回滚
+    last_name = list(ArrangeWeights().to_dict())[-1]
     lr._conn.execute(  # noqa: SLF001
-        "CREATE TRIGGER no_w BEFORE INSERT ON weights BEGIN SELECT RAISE(ABORT, 'no'); END"
+        "CREATE TRIGGER no_w BEFORE INSERT ON weights WHEN NEW.name = '" + last_name + "' "
+        "BEGIN SELECT RAISE(ABORT, 'no'); END"
     )
     with pytest.raises(sqlite3.Error):
         lr.record_choice(*pick(1))
+    # 去掉触发器之前，用第二个连接直接读两张表：都停在第一次成功后的状态
+    other = sqlite3.connect(path)
+    assert other.execute("SELECT COUNT(*) FROM choices").fetchone()[0] == 1
+    assert dict(other.execute("SELECT name, value FROM weights").fetchall()) == (
+        ok_weights.to_dict()
+    )
+    other.close()
     # 内存保持原样
     assert lr.weights_learner.history_size == 1
     assert lr.get_weights() == ok_weights
@@ -588,3 +597,52 @@ def test_weights_write_failure_rolls_back_and_keeps_memory(tmp_path: Path) -> No
     assert lr2.weights_learner.history_size == 2
     assert lr2.get_weights() == w
     lr2.close()
+
+
+def test_focus_failure_keeps_current_app_and_switch_time(tmp_path: Path) -> None:
+    import sqlite3
+
+    lr = Learner(tmp_path / "learn.db")
+    lr.record_focus("alpha", now=100.0)
+    lr._conn.execute(  # noqa: SLF001
+        "CREATE TRIGGER no_f BEFORE INSERT ON focus_state BEGIN SELECT RAISE(ABORT, 'no'); END"
+    )
+    with pytest.raises(sqlite3.Error):
+        lr.record_focus("beta", now=110.0)
+    lr._conn.execute("DROP TRIGGER no_f")  # noqa: SLF001
+    lr.record_focus("gamma", now=120.0)
+
+    ref = FocusTracker()
+    ref.record_focus("alpha", 100.0)
+    ref.record_focus("gamma", 120.0)
+    assert lr.focus.export_state() == ref.export_state()
+    assert lr.focus.focus_share(120.0)["alpha"] > 0.0
+    assert lr.focus.association("alpha", "gamma", 120.0) > 0.0
+    lr.close()
+
+
+def test_prune_expired_rollback_keeps_memory_equal_to_disk(tmp_path: Path) -> None:
+    import sqlite3
+
+    path = tmp_path / "learn.db"
+    lr = Learner(path)
+    pool = _contested_pool()
+    for n, ts in enumerate((10.0, 5000.0)):
+        cands = pool[n]
+        lr.weights_learner.add_choice(
+            Choice(
+                WeightLearner._vec(cands[0]),  # noqa: SLF001
+                [WeightLearner._vec(c) for c in cands[1:]],
+                ts,
+                1.0,
+            )
+        )
+    assert lr.weights_learner.history_size == 2
+    lr._conn.execute(  # noqa: SLF001
+        "CREATE TRIGGER no_w BEFORE INSERT ON weights BEGIN SELECT RAISE(ABORT, 'no'); END"
+    )
+    with pytest.raises(sqlite3.Error):
+        lr.prune_expired(1, now=5000.0 + 86400.0 - 1.0)
+    assert lr.weights_learner.history_size == 2
+    lr.close()
+    assert Learner(path).weights_learner.history_size == 2
