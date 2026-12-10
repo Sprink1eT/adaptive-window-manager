@@ -1500,3 +1500,12 @@ def test_demo_backend_danger_and_inventory_are_isolated() -> None:
     )
     backend.execute_danger(DangerAction.CLEAR_LEARNING)
     assert backend.profiles == []
+
+
+def test_launch_animation_switch_autosaves(window: SettingsWindow, backend: FakeBackend) -> None:
+    assert not window._general.launch_animation_check.isChecked()
+    window._general.launch_animation_check.setChecked(True)
+    assert window._autosave.flush()
+    assert backend.get_settings().launch_animation_always
+    window._load_settings_into_widgets(backend.get_settings())
+    assert window._general.launch_animation_check.isChecked()

@@ -1003,6 +1003,8 @@ def test_main_full_startup_sequence_and_finally_cleanup(
 
     monkeypatch.setattr(app_mod, "SingleInstanceGuard", _FakeGuard)
     monkeypatch.setattr(app_mod, "QApplication", _FakeQApp)
+    monkeypatch.setattr(app_mod, "start_launch_splash", lambda: None)
+    monkeypatch.setattr(app_mod, "save_settings", lambda _settings: None)
     monkeypatch.setattr(app_mod, "ProfileStore", _FakeStore)
     monkeypatch.setattr(app_mod, "TrayController", _FakeTray)
     monkeypatch.setattr(app_mod, "HotkeyManager", _FakeHotkeys)

@@ -21,6 +21,7 @@ logger = logging.getLogger(__name__)
 
 RUN_KEY: Final[str] = r"Software\Microsoft\Windows\CurrentVersion\Run"
 VALUE_NAME: Final[str] = "AdaptiveWM"
+AUTOSTART_ARGUMENT: Final[str] = "--autostart"
 
 
 class RegistryBackend(Protocol):
@@ -92,9 +93,9 @@ def build_command(python_exe: str | None = None) -> str:
     路径必须加引号，否则安装在带空格目录（如 ``C:\\Users\\Some One``）时 Run 项会解析失败。
     """
     if python_exe is None and getattr(sys, "frozen", False):
-        return f'"{sys.executable}"'
+        return f'"{sys.executable}" {AUTOSTART_ARGUMENT}'
     exe = python_exe if python_exe is not None else _default_python_exe()
-    return f'"{exe}" -m wm.app'
+    return f'"{exe}" -m wm.app {AUTOSTART_ARGUMENT}'
 
 
 def _extract_exe(command: str) -> str:
@@ -139,3 +140,20 @@ def set_enabled(enabled: bool, backend: RegistryBackend | None = None) -> bool:
         logger.exception("设置开机自启失败（enabled=%s）", enabled)
         return False
     return True
+
+
+def migrate_legacy_command(backend: RegistryBackend | None = None) -> None:
+    """只迁移当前程序创建的旧路径，保留其他安装的自启配置。"""
+    reg = backend if backend is not None else WinregBackend()
+    try:
+        command = reg.get(VALUE_NAME)
+        current = _extract_exe(build_command())
+        if (
+            command
+            and AUTOSTART_ARGUMENT not in command.split()
+            and os.path.normcase(os.path.abspath(_extract_exe(command)))
+            == os.path.normcase(os.path.abspath(current))
+        ):
+            reg.set(VALUE_NAME, f"{command} {AUTOSTART_ARGUMENT}")
+    except OSError:
+        logger.warning("迁移开机自启命令失败", exc_info=True)

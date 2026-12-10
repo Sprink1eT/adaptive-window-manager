@@ -45,6 +45,7 @@ from wm.store import ProfileStore, default_db_path, make_key
 from wm.tray import TrayController
 from wm.types import Anchor, Profile, ProfileSource, Rect, WindowInfo
 from wm.ui.app_icon import app_icon
+from wm.ui.launch_splash import finish_launch_splash, start_launch_splash
 from wm.ui.probe_flow import ProbeFlow
 from wm.ui.probe_runner import ProbeRunner, make_prober_factory
 from wm.ui.texts import MSG_PROBE_PAUSED
@@ -1708,6 +1709,7 @@ def main() -> None:
 
         # 4. 创建 Qt 应用并允许无主窗口常驻托盘
         app = QApplication(sys.argv)
+        splash = start_launch_splash()
         app.setQuitOnLastWindowClosed(False)
         _install_hang_watchdog(log_path.parent / "awm-hang.log")
         # 安装 Fluent 主题（Fusion 基础样式 + 全局样式表）并设置品牌图标；
@@ -1794,6 +1796,7 @@ def main() -> None:
         controller.start_video_hint()
         _prewarm_uia()
 
+        finish_launch_splash(splash)
         logger.info("自适应窗口管理器已就绪，进入主事件循环。")
         app.exec()
     except Exception:

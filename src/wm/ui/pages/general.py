@@ -372,6 +372,11 @@ class GeneralPage(Page):
         autostart.title_label.setWordWrap(True)
         autostart.add_control(self.autostart_check)
         self.add(autostart)
+        self.launch_animation_check = ToggleSwitch(False)
+        self.launch_animation_check.toggled.connect(lambda _checked: on_changed())
+        launch = SettingCard("每次启动都播放开场动画", "开机自动启动时不会播放")
+        launch.add_control(self.launch_animation_check)
+        self.add(launch)
 
         self.section("数据与日志")
         self.db_card = SettingCard("尺寸配置库", "", icon="folder")

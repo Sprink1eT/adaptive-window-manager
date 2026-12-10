@@ -228,6 +228,8 @@ class Settings:
     debug_capture_enabled: bool = False
     learning_retention_days: int = DEFAULT_LEARNING_RETENTION_DAYS
     onboarding_done: bool = False
+    launch_animation_always: bool = False
+    launch_animation_version: str = ""
 
     def validate(self) -> Settings:
         """把非法值纠正为默认值 / 合法范围，返回自己（方便链式调用）。"""
@@ -276,6 +278,9 @@ class Settings:
         self.debug_capture_enabled = bool(self.debug_capture_enabled)
         self.learning_retention_days = _validate_retention_days(self.learning_retention_days)
         self.onboarding_done = bool(self.onboarding_done)
+        self.launch_animation_always = bool(self.launch_animation_always)
+        if not isinstance(self.launch_animation_version, str):
+            self.launch_animation_version = ""
         return self
 
     def _validate_capsule_settings(self) -> None:
