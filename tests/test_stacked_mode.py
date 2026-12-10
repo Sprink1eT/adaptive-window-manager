@@ -499,7 +499,7 @@ def test_apply_plan_registers_stack_groups_and_controller_cycles(
     monkeypatch.setattr(
         tray,
         "show_message",
-        lambda title, message, duration_ms=3000: messages.append((title, message)),
+        lambda title, message, duration_ms=3000, **_kw: messages.append((title, message)),
     )
     hotkeys = HotkeyManager(
         qapp,

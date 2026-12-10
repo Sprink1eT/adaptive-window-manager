@@ -32,6 +32,7 @@ from wm.tray import (
     create_tray_icon,
 )
 from wm.types import MonitorInfo, Rect, WindowInfo
+from wm.ui import notify
 from wm.ui.app_icon import render_app_icon
 
 
@@ -498,3 +499,66 @@ def test_tray_capsule_action_text_follows_state_and_emits_target(qapp: QApplicat
     assert action.text() == "隐藏边缘条"
     action.trigger()
     assert got == [True, False]
+
+
+class _FakeBalloonIcon:
+    """记录系统气泡调用的假托盘图标。"""
+
+    def __init__(self) -> None:
+        self.icons: list[QSystemTrayIcon.MessageIcon] = []
+
+    def showMessage(  # noqa: N802 - 与 Qt 方法同名
+        self,
+        _title: str,
+        _message: str,
+        icon: QSystemTrayIcon.MessageIcon,
+        _duration_ms: int,
+    ) -> None:
+        self.icons.append(icon)
+
+
+def _bare_tray(icon: _FakeBalloonIcon) -> tray_mod.TrayController:
+    tray = tray_mod.TrayController.__new__(tray_mod.TrayController)  # 不创建真实系统托盘
+    tray._tray_icon = icon  # type: ignore[assignment]  # noqa: SLF001
+    return tray
+
+
+def test_show_message_passes_kind_to_sink(monkeypatch: pytest.MonkeyPatch) -> None:
+    """有统一通知渲染器时，kind 原样交给 notify.show；默认仍为 INFO。"""
+    shown: list[tuple[notify.Kind, str, str]] = []
+
+    class _Manager:
+        has_sink = True
+
+    monkeypatch.setattr(tray_mod.notify, "manager", lambda: _Manager())
+    monkeypatch.setattr(
+        tray_mod.notify, "show", lambda kind, title, message: shown.append((kind, title, message))
+    )
+    tray = _bare_tray(_FakeBalloonIcon())
+    tray.show_message("应用", "出错了", kind=notify.Kind.ERROR)
+    tray.show_message("应用", "普通")
+    assert shown == [
+        (notify.Kind.ERROR, "应用", "出错了"),
+        (notify.Kind.INFO, "应用", "普通"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("kind", "expected"),
+    [
+        (notify.Kind.ERROR, QSystemTrayIcon.MessageIcon.Critical),
+        (notify.Kind.WARNING, QSystemTrayIcon.MessageIcon.Warning),
+        (notify.Kind.SUCCESS, QSystemTrayIcon.MessageIcon.Information),
+        (notify.Kind.INFO, QSystemTrayIcon.MessageIcon.Information),
+    ],
+)
+def test_show_message_balloon_icon_follows_kind(
+    monkeypatch: pytest.MonkeyPatch,
+    kind: notify.Kind,
+    expected: QSystemTrayIcon.MessageIcon,
+) -> None:
+    """没有 sink 时回退系统气泡，图标随 kind 映射。"""
+    monkeypatch.setattr(notify, "_manager", notify.NotifyManager())
+    icon = _FakeBalloonIcon()
+    _bare_tray(icon).show_message("应用", "消息", kind=kind)
+    assert icon.icons == [expected]
