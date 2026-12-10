@@ -19,7 +19,8 @@ import os
 import sqlite3
 import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from enum import IntEnum
 from pathlib import Path
@@ -446,6 +447,10 @@ class SceneMemory:
 # 全部可学习代价维度（含任务 42 新增的 overlap 遮挡惩罚项），与 ArrangeWeights 字段严格同步
 _WEIGHT_NAMES = tuple(ArrangeWeights().to_dict())
 RECENT_KEEP = 20  # 内存里保留最近多少条观察用于展示
+# 主线程写回（record_choice/record_scene/record_side）等 Learner 锁的上限，与连接的
+# busy_timeout（sqlite3 默认 5 s）同量级。主线程总等待预算 ≤ 本锁超时 + 一次 busy 超时：
+# runner 遇到任一超时（LearnerBusyError 或 SQLITE_BUSY/LOCKED）就跳过剩余写回阶段。
+WRITEBACK_LOCK_TIMEOUT_S = 5.0
 HISTORY_CAP = 500  # 最多保留最近 500 次选择
 _EPOCHS = 60  # 重放轮数：历史很短（几十次）时也要能收敛
 _LAMBDA = 0.02  # 每步向默认值回拉的 L2 强度
@@ -742,6 +747,10 @@ def default_db_path() -> Path:
     return root / "AdaptiveWM" / "learn.db"
 
 
+class LearnerBusyError(RuntimeError):
+    """主线程写回等 Learner 锁超时（后台线程正占用）；与数据库锁冲突同样处理。"""
+
+
 class Learner:
     """组合前台追踪、场景记忆、侧边先验与权重学习，实现 ``LearnerSlot``。"""
 
@@ -769,6 +778,16 @@ class Learner:
         if row is not None:
             self.focus.load_state(json.loads(row[0]))
 
+    @contextmanager
+    def _writeback_lock(self) -> Iterator[None]:
+        """主线程写回用的带超时加锁；后台路径仍直接 ``with self._lock`` 无限等待。"""
+        if not self._lock.acquire(timeout=WRITEBACK_LOCK_TIMEOUT_S):
+            raise LearnerBusyError(f"学习器忙，等待 {WRITEBACK_LOCK_TIMEOUT_S:g}s 后放弃写回")
+        try:
+            yield
+        finally:
+            self._lock.release()
+
     # --- 记录接口 ---
 
     def record_focus(self, app_id: str, now: float | None = None) -> None:
@@ -793,7 +812,7 @@ class Learner:
         signal: Signal = Signal.PREVIEW_PICK,
     ) -> ArrangeWeights:
         """记录一次候选选择；信号越强步长越大，默认接受不更新。"""
-        with self._lock:
+        with self._writeback_lock():
             if not self.enabled:
                 return self.weights_learner.weights
             return self.weights_learner.update(chosen, skipped, _SIGNAL_GAIN[signal])
@@ -803,7 +822,7 @@ class Learner:
         if not self.enabled or side not in _VALID_SIDES:
             return
         t = self._clock() if now is None else now
-        with self._lock:
+        with self._writeback_lock():
             current = self._side_count(app_id, side, t)
             with self._conn:
                 self._conn.execute(
@@ -825,7 +844,7 @@ class Learner:
             return
         key = scene_key(app_ids, (work_area.width, work_area.height), dpi)
         norm = {a: normalize_rect(r, work_area) for a, r in rects.items()}
-        with self._lock:
+        with self._writeback_lock():
             self.scenes.put(key, norm, now=self._clock() if now is None else now)
 
     def _side_count(self, app_id: str, side: str, now: float) -> float:

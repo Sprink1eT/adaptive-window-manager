@@ -60,11 +60,18 @@ logger = logging.getLogger(__name__)
 
 
 def _is_lock_error(exc: BaseException) -> bool:
-    """SQLite 被其它连接占用（locked / busy）；重试只会让调用线程再等一个超时。"""
+    """学习库被占用：SQLITE_BUSY/LOCKED（含扩展码）或等 Learner 锁超时。
+
+    按结果码低 8 位判断而不是错误文本，避免把含 busy/locked 字样的无关错误误判。
+    """
+    from wm.learn import LearnerBusyError
+
+    if isinstance(exc, LearnerBusyError):
+        return True
     if not isinstance(exc, sqlite3.OperationalError):
         return False
-    text = str(exc).lower()
-    return "locked" in text or "busy" in text
+    code = getattr(exc, "sqlite_errorcode", None)
+    return code is not None and (code & 0xFF) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
 
 
 PreviewConfirmFn = Callable[[LayoutCandidate], None]
