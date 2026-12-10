@@ -39,7 +39,8 @@ from wm.types import (
     Rect,
     WindowInfo,
 )
-from wm.ui.texts import MSG_CAPTURE_PRIVATE
+from wm.ui.notify import Kind as NotifyKind
+from wm.ui.texts import MSG_CAPTURE_PRIVATE, MSG_PROBE_PAUSED
 from wm.winapi import UndoStack, WindowAccessDenied
 
 
@@ -236,11 +237,21 @@ def _build_controller(
     messages: list[tuple[str, str]] = []
     quit_called: list[bool] = []
 
-    def _capture_message(title: str, message: str, duration_ms: int = 3000) -> None:
+    kinds: list[NotifyKind] = []
+
+    def _capture_message(
+        title: str,
+        message: str,
+        duration_ms: int = 3000,
+        *,
+        kind: NotifyKind = NotifyKind.INFO,
+    ) -> None:
         del duration_ms
         messages.append((title, message))
+        kinds.append(kind)
 
     tray.show_message = _capture_message  # type: ignore[method-assign]
+    tray.captured_kinds = kinds  # type: ignore[attr-defined]
 
     results = register_results or {}
     registered_names: dict[int, str] = {}
@@ -711,7 +722,7 @@ def test_undo_last_with_and_without_history_and_access_denied(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """验证撤销在空栈、有记录以及遇到权限拒绝时的返回值与气泡文案。"""
-    controller, _store, undo_stack, _tray, _hotkeys, messages, _quit = _build_controller(qapp)
+    controller, _store, undo_stack, tray, _hotkeys, messages, _quit = _build_controller(qapp)
 
     # 1) 空撤销栈
     monkeypatch.setattr(undo_stack, "pop_and_restore", lambda: False)
@@ -722,6 +733,7 @@ def test_undo_last_with_and_without_history_and_access_denied(
     monkeypatch.setattr(undo_stack, "pop_and_restore", lambda: True)
     assert controller.undo_last() is True
     assert messages[-1] == (APP_NAME, MSG_UNDO_DONE)
+    assert tray.captured_kinds[-1] is NotifyKind.SUCCESS  # type: ignore[attr-defined]
 
     # 3) 恢复时遇到提权窗口拒绝，不崩溃并提示
     def _raise_denied() -> bool:
@@ -730,6 +742,17 @@ def test_undo_last_with_and_without_history_and_access_denied(
     monkeypatch.setattr(undo_stack, "pop_and_restore", _raise_denied)
     assert controller.undo_last() is False
     assert "管理员权限" in messages[-1][1]
+    assert tray.captured_kinds[-1] is NotifyKind.ERROR  # type: ignore[attr-defined]
+    controller.shutdown()
+
+
+def test_probe_paused_message_is_warning(qapp: QApplication) -> None:
+    """暂停时按视频适配热键：提示“已暂停”，严重程度为 WARNING（需注意但非失败）。"""
+    controller, _store, _undo, tray, hotkeys, messages, _quit = _build_controller(qapp)
+    hotkeys.set_paused(True)
+    assert controller.video_fit_foreground() is False
+    assert messages[-1][1] == MSG_PROBE_PAUSED
+    assert tray.captured_kinds[-1] is NotifyKind.WARNING  # type: ignore[attr-defined]
     controller.shutdown()
 
 
@@ -748,6 +771,7 @@ def test_undo_last_reports_partial_restore_failure(
     with caplog.at_level(logging.WARNING):
         assert controller.undo_last() is False
     assert messages[-1] == (APP_NAME, "撤销失败，请查看日志")
+    assert _tray.captured_kinds[-1] is NotifyKind.ERROR  # type: ignore[attr-defined]
     assert "窗口 1 恢复失败" in caplog.text
     controller.shutdown()
 
@@ -1004,7 +1028,7 @@ def test_main_full_startup_sequence_and_finally_cleanup(
         def set_capsule_visible(self, _visible: bool) -> None:
             return None
 
-        def show_message(self, _t: str, _m: str, _d: int = 3000) -> None:
+        def show_message(self, _t: str, _m: str, _d: int = 3000, **_kw: object) -> None:
             return None
 
     class _FakeHotkeys:

@@ -47,6 +47,7 @@ from wm.tray import TrayController
 from wm.types import Anchor, Profile, ProfileSource, Rect, WindowInfo
 from wm.ui.app_icon import app_icon
 from wm.ui.launch_splash import finish_launch_splash, start_launch_splash
+from wm.ui.notify import Kind as NotifyKind
 from wm.ui.probe_flow import ProbeFlow
 from wm.ui.probe_runner import ProbeRunner, make_prober_factory
 from wm.ui.texts import MSG_PROBE_PAUSED
@@ -926,7 +927,9 @@ class AppController:
 
         if failed and notify:
             desc = "、".join(f"{HOTKEY_LABELS[n]} ({self.settings.hotkeys[n]})" for n in failed)
-            self._tray.show_message(APP_NAME, f"以下快捷键注册失败（可能已被占用）：{desc}")
+            self._tray.show_message(
+                APP_NAME, f"以下快捷键注册失败（可能已被占用）：{desc}", kind=NotifyKind.ERROR
+            )
         return failed
 
     def hotkey_status(self) -> list[HotkeyStatus]:
@@ -1044,7 +1047,7 @@ class AppController:
             return False
         if self._hotkeys.paused:
             logger.info("已暂停，拒绝多窗口排布")
-            self._tray.show_message(APP_NAME, MSG_PROBE_PAUSED)
+            self._tray.show_message(APP_NAME, MSG_PROBE_PAUSED, kind=NotifyKind.WARNING)
             return False
         if self._probe_busy("多窗口排布"):
             return False
@@ -1060,7 +1063,7 @@ class AppController:
     def video_fit_foreground(self) -> bool:
         """响应 ``Ctrl+Alt+V``：按视频画面比例调整前台窗口，让黑边消失。"""
         if self._hotkeys.paused:
-            self._tray.show_message(APP_NAME, MSG_PROBE_PAUSED)
+            self._tray.show_message(APP_NAME, MSG_PROBE_PAUSED, kind=NotifyKind.WARNING)
             return False
         if self._probe_busy("视频适配") or self._video_fit.busy:
             return False
@@ -1133,7 +1136,7 @@ class AppController:
         """启动自动探测；托盘“暂停”时拒绝（托盘菜单路径不经过热键暂停开关）。"""
         if self._hotkeys.paused:
             logger.info("已暂停，拒绝自动探测 (hwnd=0x%X)", win.hwnd)
-            self._tray.show_message(APP_NAME, MSG_PROBE_PAUSED)
+            self._tray.show_message(APP_NAME, MSG_PROBE_PAUSED, kind=NotifyKind.WARNING)
             return False
         if not self._allow_window_capture(win):
             return False
@@ -1144,7 +1147,7 @@ class AppController:
             return True
         from wm.ui.texts import MSG_CAPTURE_PRIVATE
 
-        self._tray.show_message(APP_NAME, MSG_CAPTURE_PRIVATE)
+        self._tray.show_message(APP_NAME, MSG_CAPTURE_PRIVATE, kind=NotifyKind.WARNING)
         return False
 
     def _fit_window(self, win: WindowInfo, *, started_at: float) -> bool:
@@ -1176,7 +1179,9 @@ class AppController:
             target_rect = compute_target_rect(win, profile)
         except ValueError as exc:
             logger.warning("计算目标矩形失败（%s）: %s", log_id, exc)
-            self._tray.show_message(APP_NAME, f"无法适配「{friendly}」：保存的尺寸无效")
+            self._tray.show_message(
+                APP_NAME, f"无法适配「{friendly}」：保存的尺寸无效", kind=NotifyKind.ERROR
+            )
             return False
 
         # 硬性规则：移动或缩放窗口前必须先将原始矩形与显示状态压入撤销栈
@@ -1196,6 +1201,7 @@ class AppController:
             self._tray.show_message(
                 APP_NAME,
                 f"无法调整「{friendly}」：该窗口可能以管理员权限运行",
+                kind=NotifyKind.ERROR,
             )
             return False
         except (OSError, ValueError) as exc:
@@ -1207,7 +1213,9 @@ class AppController:
                 elapsed_ms,
                 exc,
             )
-            self._tray.show_message(APP_NAME, f"调整「{friendly}」失败，请稍后重试")
+            self._tray.show_message(
+                APP_NAME, f"调整「{friendly}」失败，请稍后重试", kind=NotifyKind.ERROR
+            )
             return False
 
         elapsed_ms = (time.perf_counter() - started_at) * 1000.0
@@ -1243,7 +1251,7 @@ class AppController:
                 win.hwnd,
                 win.process_name,
             )
-            self._tray.show_message(APP_NAME, MSG_RESTORE_BEFORE_SAVE)
+            self._tray.show_message(APP_NAME, MSG_RESTORE_BEFORE_SAVE, kind=NotifyKind.WARNING)
             return False
 
         if win.rect.width <= 0 or win.rect.height <= 0:
@@ -1281,7 +1289,11 @@ class AppController:
             profile.height,
             elapsed_ms,
         )
-        self._tray.show_message(APP_NAME, f"已记住 {friendly} {profile.width}×{profile.height}")
+        self._tray.show_message(
+            APP_NAME,
+            f"已记住 {friendly} {profile.width}×{profile.height}",
+            kind=NotifyKind.SUCCESS,
+        )
         return True
 
     def undo_last(self) -> bool:
@@ -1300,26 +1312,28 @@ class AppController:
             if not self._probe.undo_pending():
                 return False  # 失败原因已由探测流程弹气泡说明
             logger.info("撤销探测结果（未写缓存）")
-            self._tray.show_message(APP_NAME, MSG_UNDO_DONE)
+            self._tray.show_message(APP_NAME, MSG_UNDO_DONE, kind=NotifyKind.SUCCESS)
             return True
         try:
             restored = self._undo_stack.pop_and_restore()
         except WindowAccessDenied as exc:
             elapsed_ms = (time.perf_counter() - started_at) * 1000.0
             logger.warning("撤销被权限拒绝（hwnd=0x%X）, 耗时 %.2f ms", exc.hwnd, elapsed_ms)
-            self._tray.show_message(APP_NAME, "无法撤销：目标窗口可能以管理员权限运行")
+            self._tray.show_message(
+                APP_NAME, "无法撤销：目标窗口可能以管理员权限运行", kind=NotifyKind.ERROR
+            )
             return False
         except (OSError, ValueError, UndoRestoreError) as exc:
             # UndoRestoreError：撤销栈已逐窗尝试，部分窗口未能还原，详情在子异常里。
             elapsed_ms = (time.perf_counter() - started_at) * 1000.0
             logger.warning("撤销失败, 耗时 %.2f ms, 错误: %s", elapsed_ms, exc)
-            self._tray.show_message(APP_NAME, "撤销失败，请查看日志")
+            self._tray.show_message(APP_NAME, "撤销失败，请查看日志", kind=NotifyKind.ERROR)
             return False
 
         elapsed_ms = (time.perf_counter() - started_at) * 1000.0
         if restored:
             logger.info("撤销成功, 耗时 %.2f ms", elapsed_ms)
-            self._tray.show_message(APP_NAME, MSG_UNDO_DONE)
+            self._tray.show_message(APP_NAME, MSG_UNDO_DONE, kind=NotifyKind.SUCCESS)
             return True
 
         logger.info("撤销跳过：撤销栈为空, 耗时 %.2f ms", elapsed_ms)
@@ -1464,7 +1478,9 @@ class AppController:
                 self._undo_stack.discard_top()
                 logger.warning("叠放轮换调整尺寸被权限拒绝: %s (hwnd=0x%X)", log_id, target.hwnd)
                 self._tray.show_message(
-                    APP_NAME, f"无法调整「{friendly}」：该窗口可能以管理员权限运行"
+                    APP_NAME,
+                    f"无法调整「{friendly}」：该窗口可能以管理员权限运行",
+                    kind=NotifyKind.ERROR,
                 )
                 return False
             except (OSError, ValueError) as exc:

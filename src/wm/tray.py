@@ -36,6 +36,12 @@ from wm.ui.tray_menu import set_action_icon, style_menu
 logger = logging.getLogger(__name__)
 
 # 托盘默认提示文案与菜单文案常量
+# 无统一通知渲染器时的系统气泡图标：错误 / 警告各用系统对应图标，其余（成功、信息）用普通信息图标。
+_BALLOON_ICONS: Final[dict[notify.Kind, QSystemTrayIcon.MessageIcon]] = {
+    notify.Kind.ERROR: QSystemTrayIcon.MessageIcon.Critical,
+    notify.Kind.WARNING: QSystemTrayIcon.MessageIcon.Warning,
+}
+
 DEFAULT_TOOLTIP: Final[str] = "自适应窗口管理器"
 PAUSED_TOOLTIP: Final[str] = "自适应窗口管理器（已暂停）"
 
@@ -426,6 +432,8 @@ class TrayController(QObject):
         title: str,
         message: str,
         duration_ms: int = 3000,
+        *,
+        kind: notify.Kind = notify.Kind.INFO,
     ) -> None:
         """弹出通知（例如快捷键被占用提示或操作反馈）。
 
@@ -436,14 +444,15 @@ class TrayController(QObject):
             title: 通知标题。
             message: 通知正文。
             duration_ms: 系统气泡的显示时长，单位：毫秒（走统一通知时忽略）。
+            kind: 严重程度；统一通知按它选样式，系统气泡按 ``_BALLOON_ICONS`` 选图标。
         """
         if notify.manager().has_sink:
-            notify.show(notify.Kind.INFO, title, message)
+            notify.show(kind, title, message)
             return
         self._tray_icon.showMessage(
             title,
             message,
-            QSystemTrayIcon.MessageIcon.Information,
+            _BALLOON_ICONS.get(kind, QSystemTrayIcon.MessageIcon.Information),
             duration_ms,
         )
 
@@ -648,7 +657,11 @@ def _run_self_test() -> int:
     tray.show()
 
     if failed:
-        tray.show_message("快捷键占用提示", f"以下快捷键注册失败: {', '.join(failed)}")
+        tray.show_message(
+            "快捷键占用提示",
+            f"以下快捷键注册失败: {', '.join(failed)}",
+            kind=notify.Kind.ERROR,
+        )
 
     print("托盘已启动（右键托盘图标测试菜单，或按默认快捷键测试；点“退出”结束）。", flush=True)
     try:

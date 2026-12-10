@@ -1321,7 +1321,7 @@ class _AppEnv(_Env):
         self.tray = TrayController(target_window_finder=lambda: 0)
         self.app_messages: list[tuple[str, str]] = []
         self.tray.show_message = (  # type: ignore[method-assign]
-            lambda title, msg, duration_ms=3000: self.app_messages.append((title, msg))
+            lambda title, msg, duration_ms=3000, **_kw: self.app_messages.append((title, msg))
         )
         self.set_calls: list[tuple[int, Rect]] = []
         monkeypatch.setattr(

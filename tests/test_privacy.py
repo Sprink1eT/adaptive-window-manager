@@ -244,7 +244,7 @@ def test_log_window_id_and_app_logs_never_contain_window_title(
     undo_stack = UndoStack()
     tray = TrayController(target_window_finder=lambda: no_proc_win.hwnd)
     messages: list[tuple[str, str]] = []
-    tray.show_message = lambda t, m, _d=3000: messages.append((t, m))  # type: ignore[method-assign]
+    tray.show_message = lambda t, m, _d=3000, **_kw: messages.append((t, m))  # type: ignore[method-assign]
     hotkeys = HotkeyManager(
         qapp,
         register_fn=lambda *_a: True,
