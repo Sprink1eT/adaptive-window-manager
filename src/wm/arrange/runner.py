@@ -390,7 +390,9 @@ class ArrangeRunner:
         )
 
         def _on_confirm(chosen: LayoutCandidate) -> None:
-            skipped = [c for c in plan.candidates if c is not chosen]
+            # 编辑候选沿用旧分项，不能拿它与原候选比较来训练权重。
+            is_original = any(c is chosen for c in plan.candidates)
+            skipped = [c for c in plan.candidates if c is not chosen] if is_original else []
             self.apply_candidate(chosen, request, skipped=skipped)
 
         def _on_cancel() -> None:
