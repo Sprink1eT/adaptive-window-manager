@@ -195,7 +195,7 @@ class ArrangePreviewOverlay(PointerMixin, ThemeAware):
         self._boxes = build_boxes(plan.candidates[0], self._windows)
         self._selected = default_selection(self._boxes)
         self._shown = {box.hwnd: self._map(box.target) for box in self._boxes}
-        # 图标在工作线程里读：先用已缓存的，没有的先画首字母占位，读完再换（见 _on_icon_ready）
+        # 图标：先用已缓存的，没有的先画首字母占位；路径后台查、图标主线程逐个补
         self._art.icons = {
             hwnd: icon for hwnd in self._windows if (icon := self._icons.icon_for_hwnd(hwnd))
         }
@@ -237,6 +237,7 @@ class ArrangePreviewOverlay(PointerMixin, ThemeAware):
         self._accessors.clear()
         self._card_fade.stop()
         self._card_alpha = 1.0
+        self._icons.cancel()
         self._plan = None
         self._boxes = ()
         self._shown = {}
@@ -494,6 +495,8 @@ class ArrangePreviewOverlay(PointerMixin, ThemeAware):
             self.update()
 
     def _on_icon_ready(self, hwnd: int) -> None:
+        if self._plan is None or not self.isVisible():
+            return  # 浮层已关闭：迟到的结果直接丢弃
         icon = self._icons.icon_for_hwnd(hwnd)
         if icon is not None and hwnd in self._windows:
             self._art.icons = {**self._art.icons, hwnd: icon}

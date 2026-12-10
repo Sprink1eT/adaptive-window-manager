@@ -500,7 +500,7 @@ def test_candidate_switch_updates_accessible_node_geometry(view: ArrangePreviewO
     assert node is not None and node.geometry().width() == 1280
 
 
-def test_icons_load_off_the_ui_thread(
+def test_worker_thread_only_resolves_paths_and_never_touches_qt_icons(
     qapp: QApplication,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -509,6 +509,18 @@ def test_icons_load_off_the_ui_thread(
 
     from wm.ui import _arrange_preview_icons as icons
 
+    def guard(name: str, real: type) -> type:
+        class Guarded(real):  # type: ignore[misc, valid-type]
+            def __init__(self, *args: object, **kwargs: object) -> None:
+                assert threading.current_thread() is threading.main_thread(), name
+                super().__init__(*args, **kwargs)
+
+        return Guarded
+
+    for name in ("QFileIconProvider", "QIcon"):
+        monkeypatch.setattr(icons, name, guard(name, getattr(icons, name)))
+    assert not hasattr(icons, "QPixmap")  # 模块里根本没有 QPixmap / QImage
+    assert not hasattr(icons, "QImage")
     threads: list[threading.Thread] = []
 
     def fake_path(_hwnd: int) -> str:
@@ -516,7 +528,7 @@ def test_icons_load_off_the_ui_thread(
         return sys.executable
 
     monkeypatch.setattr(icons, "exe_path_for_hwnd", fake_path)
-    monkeypatch.setattr(icons, "_IMAGE_BY_PATH", {})
+    assert icons.resolve_paths([7]) == [(7, sys.executable)]  # 只返回 (hwnd, 路径字符串)
     cache = AppIconCache()
     ready: list[int] = []
     cache.icon_ready.connect(ready.append)
@@ -524,8 +536,8 @@ def test_icons_load_off_the_ui_thread(
     assert cache.icon_for_hwnd(7) is None  # 读完之前先用占位
     cache.wait()
     assert _wait_until(qapp, lambda: ready == [7])
-    assert cache.icon_for_hwnd(7) is not None
-    assert threads and threads[0] is not threading.main_thread()
+    assert cache.icon_for_hwnd(7) is not None  # 图标是主线程建的（Guarded 没报错）
+    assert threads[-1] is not threading.main_thread()  # prefetch 的路径查询跑在后台线程
 
 
 def test_overlay_swaps_placeholder_for_icon_when_ready(
@@ -545,6 +557,71 @@ def test_overlay_swaps_placeholder_for_icon_when_ready(
     assert _wait_until(qapp, lambda: len(overlay._art.icons) == 2)  # noqa: SLF001
     overlay.hide_preview()
     overlay.deleteLater()
+
+
+def test_late_icon_result_after_close_is_dropped(
+    qapp: QApplication,  # noqa: F811
+    no_animations: None,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sys
+
+    from wm.ui import _arrange_preview_icons as icons
+
+    monkeypatch.setattr(icons, "exe_path_for_hwnd", lambda _h: sys.executable)
+    plan, windows = _plan_and_windows()
+    overlay = ArrangePreviewOverlay(hotkeys=_FakeGrabber())
+    overlay.show_plan(plan, windows, WORK_AREA, screens=SCREENS_100)
+    overlay.hide_preview()
+    overlay._icons.wait()  # noqa: SLF001
+    qapp.processEvents()
+    before = dict(overlay._art.icons)  # noqa: SLF001
+    overlay._icons._path_of[1] = sys.executable  # noqa: SLF001
+    overlay._icons._icons[sys.executable] = icons.QIcon()  # noqa: SLF001
+    overlay._on_icon_ready(1)  # noqa: SLF001  关闭后再投递一个结果
+    overlay._icons.icon_ready.emit(2)  # noqa: SLF001
+    _wait_until(qapp, lambda: False, 0.1)
+    assert overlay._art.icons == before  # noqa: SLF001
+    overlay.deleteLater()
+
+
+def test_switching_primary_discards_unconfirmed_edits(
+    qapp: QApplication,  # noqa: F811
+    no_animations: None,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import wm.arrange.search as search
+    from wm.types import ArrangeRequest
+    from wm.ui import arrange_preview as ap
+
+    plan, windows = _plan_and_windows()
+    solved: list[object] = []
+    real = search.solve
+
+    def spy(req: ArrangeRequest):  # type: ignore[no-untyped-def]
+        out = real(req)
+        solved.append(out)
+        return out
+
+    monkeypatch.setattr(search, "solve", spy)
+    confirmed: list[object] = []
+    view = ap.show_arrange_preview(
+        plan,
+        ArrangeRequest(work_area=WORK_AREA, windows=windows),
+        confirmed.append,
+        lambda: None,
+        hotkeys=_FakeGrabber(),
+    )
+    edited = Rect(33, 44, 500, 400)
+    view.edit_rects({1: edited})
+    _click(view, _center(view, 2))  # 切主角 = 重新排布
+    assert len(solved) == 1
+    assert all(b.target != edited for b in view.boxes)
+    view.handle_key(Qt.Key.Key_Return)
+    final = confirmed[0]
+    assert final in solved[0].candidates  # type: ignore[attr-defined]  来自重新求解
+    assert all(p.rect != edited for p in final.placements)  # type: ignore[attr-defined]
+    view.deleteLater()
 
 
 def test_transparency_setting_is_read_once_per_show(
