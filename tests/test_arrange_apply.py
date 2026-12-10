@@ -436,3 +436,121 @@ def test_resolve_unplaced_original_not_undone() -> None:
     be.rects[1] = later
     assert be.pop_undo()
     assert be.rects[1] == later
+
+
+def test_r1_partial_snapshot_failure_does_not_downgrade_other_showcmd() -> None:
+    class Partial(FakeBackend):
+        def pop_undo(self) -> bool:
+            raise RuntimeError("pop failed")
+
+        def restore_undo_snapshot(self) -> None:
+            self.maximized.add(2)
+            raise RuntimeError("window 1 denied")
+
+        def set_window_rect(self, hwnd: int, rect: Rect) -> bool:
+            if hwnd == 2 and 2 in self.maximized:
+                self.maximized.remove(2)
+            return super().set_window_rect(hwnd, rect)
+
+    be = Partial({1: Rect(0, 0, 500, 500), 2: Rect(600, 0, 500, 500)})
+    be.maximized.add(2)
+    be.boom_on = 1
+    result = apply_plan(
+        _cand(_placement(1, Rect(1, 1, 300, 300)), _placement(2, be.rects[2])), backend=be
+    )
+    assert 2 in be.maximized
+    assert "window 1 denied" in str(result.errors)
+
+
+def test_r3_moved_then_unplaced_is_restored_before_return() -> None:
+    start = {1: Rect(0, 0, 500, 500), 2: Rect(600, 0, 500, 500)}
+    be = FakeBackend(start)
+    be.min_sizes[2] = (700, 500)
+    first = _cand(_placement(1, Rect(50, 50, 400, 400)), _placement(2, Rect(600, 0, 400, 500)))
+    second = _cand(_placement(1, start[1], unplaced=True), _placement(2, Rect(600, 0, 700, 500)))
+    result = apply_plan(
+        first, _request(start), backend=be, re_solver=lambda _: ArrangePlan((second,))
+    )
+    assert result.re_solved and be.rects[1] == start[1]
+    assert 1 not in be._snapshot
+
+
+def test_r4_minimized_and_maximized_are_distinct() -> None:
+    class Modes(FakeBackend):
+        mode = 3
+
+        def get_show_cmd(self, hwnd: int) -> int:
+            return self.mode
+
+        def raise_window(self, hwnd: int) -> None:
+            self.mode = 2
+
+    start = {1: Rect(0, 0, 500, 500)}
+    be = Modes(start)
+    candidate = _cand(_placement(1, start[1], stacked=True), stacks=((1,),))
+    result = apply_plan(candidate, backend=be)
+    assert result.undo_group_id is not None
+
+
+def test_r5_legacy_push_pop_backend_accepts_mixed_changes() -> None:
+    class Legacy(FakeBackend):
+        retain_undo = None
+
+    start = {1: Rect(0, 0, 500, 500), 2: Rect(600, 0, 500, 500)}
+    be = Legacy(start)
+    result = apply_plan(
+        _cand(_placement(1, Rect(20, 20, 400, 400)), _placement(2, start[2])), backend=be
+    )
+    assert result.undo_group_id is not None and be.rects[1] != start[1]
+
+
+def test_r3_legacy_backend_restores_unplaced_showcmd() -> None:
+    class Legacy(FakeBackend):
+        retain_undo = None
+
+    start = {1: Rect(0, 0, 500, 500), 2: Rect(600, 0, 500, 500)}
+    be = Legacy(start)
+    be.maximized.add(1)
+    be.min_sizes[2] = (700, 500)
+    first = _cand(_placement(1, Rect(50, 50, 400, 400)), _placement(2, Rect(600, 0, 400, 500)))
+    second = _cand(_placement(1, start[1], unplaced=True), _placement(2, Rect(600, 0, 700, 500)))
+    result = apply_plan(
+        first, _request(start), backend=be, re_solver=lambda _: ArrangePlan((second,))
+    )
+    assert result.re_solved and be.rects[1] == start[1] and 1 in be.maximized
+
+
+def test_r6_no_undo_backend_zero_change_has_no_undo_id() -> None:
+    class Plain:
+        def get_window_rect(self, hwnd: int) -> Rect:
+            return Rect(0, 0, 500, 500)
+
+        def set_window_rect(self, hwnd: int, rect: Rect) -> bool:
+            return True
+
+    result = apply_plan(_cand(_placement(1, Rect(0, 0, 500, 500))), backend=Plain())
+    assert result.undo_group_id is None
+
+
+def test_r6_legacy_zero_change_preserves_previous_undo_group() -> None:
+    class Legacy:
+        def __init__(self) -> None:
+            self.stack = ["previous"]
+
+        def get_window_rect(self, hwnd: int) -> Rect:
+            return Rect(0, 0, 500, 500)
+
+        def set_window_rect(self, hwnd: int, rect: Rect) -> bool:
+            return True
+
+        def push_undo(self, hwnds: list[int]) -> None:
+            self.stack.append("current")
+
+        def pop_undo(self) -> bool:
+            self.stack.pop()
+            return True
+
+    backend = Legacy()
+    result = apply_plan(_cand(_placement(1, Rect(0, 0, 500, 500))), backend=backend)
+    assert result.undo_group_id is None
+    assert backend.stack == ["previous"]

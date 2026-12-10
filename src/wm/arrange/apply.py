@@ -189,6 +189,14 @@ class Win32Backend:
 
         return winapi.is_window_maximized(hwnd) or winapi.is_window_minimized(hwnd)
 
+    def get_show_cmd(self, hwnd: int) -> int:
+        from wm import winapi
+
+        placement = winapi._get_window_placement(hwnd)
+        if placement is None:
+            raise RuntimeError(f"无法读取窗口 {hwnd} 的显示状态")
+        return int(placement.show_cmd)
+
     def restore_window(self, hwnd: int) -> None:
         """还原最大化/最小化窗口（SW_RESTORE）。"""
         from wm import winapi
@@ -229,6 +237,9 @@ class Win32Backend:
 
     def retain_undo(self, hwnds: set[int]) -> None:
         self._undo().retain_group(self._undo_token, hwnds)
+
+    def restore_undo_windows(self, hwnds: set[int]) -> None:
+        self._undo().restore_group_windows(self._undo_token, hwnds)
 
 
 def undo_last_group() -> bool:
@@ -364,7 +375,9 @@ def _rollback(backend: WindowBackend, originals: dict[int, Rect], has_undo: bool
             raise RuntimeError("撤销栈返回失败")
         except Exception as exc:  # noqa: BLE001
             logger.exception("撤销栈回滚失败")
-            errors.append(f"撤销栈回滚失败: {type(exc).__name__}: {exc}")
+            errors.append(f"撤销栈回滚失败: {_error_detail(exc)}")
+            if getattr(exc, "restoration_attempted", False):
+                return errors
         restore = getattr(backend, "restore_undo_snapshot", None)
         if restore is not None:
             try:
@@ -372,7 +385,10 @@ def _rollback(backend: WindowBackend, originals: dict[int, Rect], has_undo: bool
                 return errors
             except Exception as exc:  # noqa: BLE001
                 logger.exception("撤销快照回滚失败")
-                errors.append(f"撤销快照回滚失败: {type(exc).__name__}: {exc}")
+                errors.append(f"撤销快照回滚失败: {_error_detail(exc)}")
+                return errors
+        # 撤销可能已经部分成功；未知恢复状态时不能对其他窗口再次强制只改矩形。
+        return errors
     for hwnd, rect in originals.items():
         try:
             if not backend.set_window_rect(hwnd, rect):
@@ -381,6 +397,14 @@ def _rollback(backend: WindowBackend, originals: dict[int, Rect], has_undo: bool
             logger.exception("窗口 %s 回滚失败", hwnd)
             errors.append(f"窗口 {hwnd} 回滚失败: {type(exc).__name__}: {exc}")
     return errors
+
+
+def _error_detail(exc: Exception) -> str:
+    if isinstance(exc, ExceptionGroup):
+        return "; ".join(
+            _error_detail(item) for item in exc.exceptions if isinstance(item, Exception)
+        )
+    return f"{type(exc).__name__}: {exc}"
 
 
 def _re_solve_request(
@@ -427,6 +451,13 @@ def _default_solver(request: ArrangeRequest) -> ArrangePlan:
     return solve(request)
 
 
+def _show_cmd(backend: WindowBackend, hwnd: int) -> int:
+    read = getattr(backend, "get_show_cmd", None)
+    if read is not None:
+        return int(read(hwnd))
+    return 3 if getattr(backend, "is_maximized", lambda _: False)(hwnd) else 1
+
+
 def apply_plan(
     candidate: LayoutCandidate,
     request: ArrangeRequest | None = None,
@@ -468,7 +499,7 @@ def apply_plan(
     rounds = 0
     re_solved = False
     culprit = 0
-    original_modes: dict[int, bool] = {}
+    original_modes: dict[int, int] = {}
     rollback_errors: list[str] = []
     failure: Exception | None = None
 
@@ -476,7 +507,7 @@ def apply_plan(
         # 1. 先整组压撤销栈、记录原始矩形，之后任何失败都能整体还原。
         for hwnd in first_targets:
             originals[hwnd] = be.get_window_rect(hwnd)
-            original_modes[hwnd] = bool(getattr(be, "is_maximized", lambda _: False)(hwnd))
+            original_modes[hwnd] = _show_cmd(be, hwnd)
         push = getattr(be, "push_undo", None)
         if push is not None:
             push(list(first_targets))
@@ -488,12 +519,16 @@ def apply_plan(
             new_hwnds = [h for h in targets if h not in originals]
             for hwnd in new_hwnds:
                 originals[hwnd] = be.get_window_rect(hwnd)
-                original_modes[hwnd] = bool(getattr(be, "is_maximized", lambda _: False)(hwnd))
+                original_modes[hwnd] = _show_cmd(be, hwnd)
             if has_undo and new_hwnds:
                 extend = getattr(be, "extend_undo", None)
                 if extend is None:
-                    raise RuntimeError("后端不支持向撤销组追加窗口")
-                extend(new_hwnds)
+                    for hwnd in new_hwnds:
+                        targets.pop(hwnd)
+                        denied_all.add(hwnd)
+                        failed[hwnd] = "后端不支持追加撤销快照，跳过窗口"
+                else:
+                    extend(new_hwnds)
             out = _apply_round(be, targets, originals)
             for h in out.moved:
                 status[h] = "moved"
@@ -540,6 +575,38 @@ def apply_plan(
             current = nxt
         final_targets = [p.hwnd for p in current.placements if not p.unplaced]
         final_unplaced = tuple(p.hwnd for p in current.placements if p.unplaced)
+        restore_unplaced = {
+            h
+            for h in final_unplaced
+            if h in originals
+            and (be.get_window_rect(h) != originals[h] or _show_cmd(be, h) != original_modes[h])
+        }
+        if restore_unplaced:
+            restore_windows = getattr(be, "restore_undo_windows", None)
+            if has_undo and restore_windows is not None:
+                restore_windows(restore_unplaced)
+            elif has_undo:
+                # 旧后端只能整组撤销；先完整恢复，再为保留的窗口重新压栈并应用。
+                retained = {
+                    h: be.get_window_rect(h)
+                    for h in final_targets
+                    if h in originals and h not in denied_all
+                }
+                pop = getattr(be, "pop_undo", None)
+                if pop is None or not pop():
+                    raise RuntimeError("旧后端无法恢复未放置窗口")
+                has_undo = False
+                assert push is not None
+                if retained:
+                    push(list(retained))
+                    has_undo = True
+                    outcome = _apply_round(be, retained, originals)
+                    if outcome.denied:
+                        raise RuntimeError("旧后端无法重新应用保留的窗口")
+            else:
+                for hwnd in restore_unplaced:
+                    if not be.set_window_rect(hwnd, originals[hwnd]):
+                        raise RuntimeError(f"窗口 {hwnd} 无法恢复原位")
         applied = tuple(h for h in final_targets if status.get(h) == "moved")
         skipped = tuple(
             dict.fromkeys(
@@ -560,25 +627,26 @@ def apply_plan(
             for p in current.placements
             if not p.unplaced and p.hwnd not in denied_all
         }
-        undo_group_id: str | None = uuid.uuid4().hex
+        undo_group_id: str | None = uuid.uuid4().hex if has_undo else None
         changed = {
             h
             for h, rect in originals.items()
-            if be.get_window_rect(h) != rect
-            or bool(getattr(be, "is_maximized", lambda _: False)(h)) != original_modes[h]
+            if be.get_window_rect(h) != rect or _show_cmd(be, h) != original_modes[h]
         }
         if has_undo and changed:
             retain = getattr(be, "retain_undo", None)
             if retain is not None:
                 retain(changed)
-            elif changed != set(originals):
-                raise RuntimeError("后端不支持移除未变化窗口的撤销快照")
         if has_undo and not changed:
             # 什么都没动（已是最优位置）：撤销记录没有意义，丢掉以免“撤销”变成空操作。
             discard = getattr(be, "discard_undo", None)
             if discard is not None:
                 discard()
-                undo_group_id = None
+            else:
+                pop = getattr(be, "pop_undo", None)
+                if pop is None or not pop():
+                    raise RuntimeError("后端无法移除空撤销组")
+            undo_group_id = None
         return ApplyResult(
             applied_hwnds=applied,
             failed_hwnds=failed_hwnds,

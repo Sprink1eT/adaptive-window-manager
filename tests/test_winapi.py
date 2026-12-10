@@ -1013,6 +1013,32 @@ def test_append_interleaved_push_does_not_pollute_new_group(
     assert stack.current_group_token() is token
 
 
+def test_r2_older_group_restore_skips_newer_owner(fake_win32: _FakeWin32Libs) -> None:
+    fake_win32.windows[0x501] = _FakeWindow(hwnd=0x501)
+    old = _make_window_info(0x501, Rect(100, 100, 600, 400))
+    new = _make_window_info(0x501, Rect(200, 200, 600, 400))
+    stack = winapi.UndoStack()
+    old_token = stack.push([old])
+    stack.push([new])
+    winapi.set_window_rect(0x501, Rect(300, 300, 600, 400))
+    stack.restore_group_snapshot(old_token)
+    assert winapi.get_window_info(0x501).rect == Rect(300, 300, 600, 400)
+    assert stack.pop_and_restore()
+    assert winapi.get_window_info(0x501).rect == new.rect
+
+
+def test_r1_partial_restore_continues_other_maximized_window(fake_win32: _FakeWin32Libs) -> None:
+    fake_win32.windows[0x501] = _FakeWindow(hwnd=0x501)
+    fake_win32.windows[0x502] = _FakeWindow(hwnd=0x502, zoomed=True)
+    stack = winapi.UndoStack()
+    token = stack.push([winapi.get_window_info(0x501), winapi.get_window_info(0x502)])
+    fake_win32.windows[0x501].access_denied_on_show = True
+    fake_win32.windows[0x502].zoomed = False
+    with pytest.raises(ExceptionGroup, match="撤销窗口失败"):
+        stack.pop_group(token)
+    assert fake_win32.windows[0x502].zoomed
+
+
 def test_undo_stack_discard_top_pops_without_restoring(fake_win32: _FakeWin32Libs) -> None:
     """discard_top 只丢弃栈顶记录，不调用任何改窗口的 API；空栈返回 False。"""
     fake_win32.windows[0x509] = _FakeWindow(hwnd=0x509)
@@ -1054,7 +1080,7 @@ def test_undo_stack_normal_window_lifo_restore(fake_win32: _FakeWin32Libs) -> No
 def test_undo_stack_maximized_window_uses_placement_and_order(
     fake_win32: _FakeWin32Libs,
 ) -> None:
-    """最大化窗口压栈时读取 GetWindowPlacement，撤销时先恢复普通尺寸再恢复最大化。"""
+    """最大化窗口先恢复显示状态，再更新普通态矩形并保持最大化。"""
     fake_win32.windows[0x502] = _FakeWindow(
         hwnd=0x502,
         zoomed=True,
@@ -1075,13 +1101,13 @@ def test_undo_stack_maximized_window_uses_placement_and_order(
     winapi.set_window_rect(0x502, Rect(100, 100, 1200, 800))
     assert fake_win32.windows[0x502].zoomed is False
 
-    # 执行撤销：必须先恢复普通态 rcNormalPosition，再恢复最大化状态
+    # 恢复显示状态后更新普通态 rcNormalPosition，不能取消最大化。
     fake_win32.calls.clear()
     assert stack.pop_and_restore() is True
 
     assert fake_win32.calls == [
-        ("SetWindowPlacement", (0x502, winapi._SW_SHOWNORMAL, (200, 150, 1400, 950))),
         ("ShowWindow", (0x502, winapi._SW_SHOWMAXIMIZED)),
+        ("SetWindowPlacement", (0x502, winapi._SW_SHOWMAXIMIZED, (200, 150, 1400, 950))),
     ]
     assert fake_win32.windows[0x502].zoomed is True
     assert fake_win32.windows[0x502].normal_placement_rect == (200, 150, 1400, 950)
@@ -1090,7 +1116,7 @@ def test_undo_stack_maximized_window_uses_placement_and_order(
 def test_undo_stack_minimized_window_restores_normal_then_minimized(
     fake_win32: _FakeWin32Libs,
 ) -> None:
-    """最小化窗口撤销时先恢复普通态位置，再恢复最小化状态。"""
+    """最小化窗口先恢复显示状态，再更新普通态位置。"""
     fake_win32.windows[0x503] = _FakeWindow(
         hwnd=0x503,
         iconic=True,
@@ -1104,8 +1130,8 @@ def test_undo_stack_minimized_window_restores_normal_then_minimized(
     assert stack.pop_and_restore() is True
 
     assert fake_win32.calls == [
-        ("SetWindowPlacement", (0x503, winapi._SW_SHOWNORMAL, (80, 60, 1080, 760))),
         ("ShowWindow", (0x503, winapi._SW_SHOWMINIMIZED)),
+        ("SetWindowPlacement", (0x503, winapi._SW_SHOWMINIMIZED, (80, 60, 1080, 760))),
     ]
     assert fake_win32.windows[0x503].iconic is True
 

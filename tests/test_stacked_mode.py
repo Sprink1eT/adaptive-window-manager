@@ -489,7 +489,7 @@ def test_apply_plan_registers_stack_groups_and_controller_cycles(
 
     get_shared_stack_cycler().clear()
     res = apply_plan(cand, req, backend=_FakeBackend())
-    assert res.undo_group_id is not None
+    assert res.undo_group_id is None
     assert get_shared_stack_cycler().groups == ((101, 102, 103),)
 
     store = ProfileStore(":memory:")

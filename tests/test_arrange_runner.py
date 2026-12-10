@@ -398,6 +398,20 @@ def test_end_to_end_hotkey_preview_apply_learn_and_undo(qapp: QApplication, tmp_
 # ---------------------------------------------------------------------------
 
 
+def test_r6_runner_never_promises_undo_without_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    import wm.arrange.runner as runner_mod
+
+    messages: list[str] = []
+    runner = ArrangeRunner(
+        settings_getter=Settings, notify=messages.append, learner=RecordingLearner()
+    )
+    result = ApplyResult(applied_hwnds=(1,), final_rects={1: Rect(0, 0, 100, 100)})
+    monkeypatch.setattr(runner_mod, "apply_plan", lambda *args, **kwargs: result)
+    candidate = LayoutCandidate((), 0.0, {}, 0, "", "")
+    runner.apply_candidate(candidate, ArrangeRequest(work_area=WORK_AREA, windows=()))
+    assert messages and "撤销" not in messages[-1]
+
+
 def test_arrange_enabled_switch_controls_hotkey_and_trigger(
     qapp: QApplication, tmp_path: Path
 ) -> None:
