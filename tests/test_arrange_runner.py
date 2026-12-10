@@ -531,7 +531,12 @@ def test_settings_roundtrip_and_rules_page_arrange_switch(
         win.deleteLater()
 
 
-def test_single_edited_candidate_records_preview_pick(tmp_path: Path) -> None:
+@pytest.mark.parametrize("candidate_count", [1, 2])
+def test_edited_candidate_does_not_train_stale_features(
+    tmp_path: Path, candidate_count: int
+) -> None:
+    from dataclasses import replace
+
     from wm.arrange.runner import ArrangePlanReady
     from wm.learn import Learner
     from wm.ui._arrange_preview_gallery import demo_plan
@@ -539,17 +544,24 @@ def test_single_edited_candidate_records_preview_pick(tmp_path: Path) -> None:
 
     plan, windows, area = demo_plan()
     original = plan.candidates[0]
-    plan = ArrangePlan((original,))
+    other = replace(original, cost_breakdown={"overlap": 1.0})
+    plan = ArrangePlan((original, other)[:candidate_count])
     request = ArrangeRequest(work_area=area, windows=windows)
     layout = Layout.from_candidate(original)
     placement = original.placements[0]
-    changed = Rect(
-        placement.rect.x + 10, placement.rect.y, placement.rect.width, placement.rect.height
-    )
+    changed = replace(placement.rect, x=placement.rect.x + 10)
     commit_user_edit(layout, {placement.hwnd: changed})
     chosen = layout.candidate
-    observed: list[tuple[LayoutCandidate, list[LayoutCandidate]]] = []
     learner = Learner(tmp_path / "learn.db")
+    learner.record_choice(original, [other])
+    before_weights = learner.weights_learner.weights
+    before_count = learner.weights_learner.history_size
+    assert before_count == 1
+    assert before_weights != ArrangeWeights()
+    before_rows = learner._conn.execute(  # noqa: SLF001
+        "SELECT chosen, skipped FROM choices ORDER BY id"
+    ).fetchall()
+    observed: list[tuple[LayoutCandidate, list[LayoutCandidate]]] = []
 
     def preview(plan: Any, request: Any, confirm: Any, cancel: Any) -> None:
         confirm(chosen)
@@ -564,10 +576,16 @@ def test_single_edited_candidate_records_preview_pick(tmp_path: Path) -> None:
 
     runner.apply_candidate = apply  # type: ignore[method-assign]
     runner._handle_plan_ready(ArrangePlanReady(plan, request, 0.0))  # noqa: SLF001
-    assert observed == [(chosen, [original])]
+    assert observed == [(chosen, [])]
     result = ApplyResult(final_rects={placement.hwnd: changed})
     runner._record_learning(chosen, request, result, skipped=observed[0][1])  # noqa: SLF001
-    row = learner._conn.execute("SELECT gain FROM choices").fetchone()  # noqa: SLF001
-    assert row == (1.0,)
+    assert learner.weights_learner.weights == before_weights
+    assert learner.weights_learner.history_size == before_count
+    assert (
+        learner._conn.execute(  # noqa: SLF001
+            "SELECT chosen, skipped FROM choices ORDER BY id"
+        ).fetchall()
+        == before_rows
+    )
     assert learner._conn.execute("SELECT COUNT(*) FROM scenes").fetchone()[0] == 1  # noqa: SLF001
     learner.close()

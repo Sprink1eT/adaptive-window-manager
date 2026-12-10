@@ -67,7 +67,7 @@ def snap_rect(
 def resize_rect(
     rect: Rect, handle: Handle, delta: Point, min_size: Size, *, bounds: Rect | None = None
 ) -> Rect:
-    """锚定未拖动的边；提供 bounds 时将拖动边限制在边界内。"""
+    """锚定未拖动的边；边界内无法满足拖动轴的最小尺寸时保持原矩形。"""
     handles = {
         "left",
         "right",
@@ -104,6 +104,10 @@ def resize_rect(
         bottom = max(bottom + delta[1], top + min_size[1])
         if bounds is not None:
             bottom = min(bounds.y + bounds.height, bottom)
+    if (("left" in handle or "right" in handle) and right - left < min_size[0]) or (
+        ("top" in handle or "bottom" in handle) and bottom - top < min_size[1]
+    ):
+        return rect
     return Rect(left, top, right - left, bottom - top)
 
 

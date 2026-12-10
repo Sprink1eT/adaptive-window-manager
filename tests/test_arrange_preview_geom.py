@@ -58,3 +58,9 @@ def test_commit_keeps_original_and_rejects_unknown() -> None:
     )
     with pytest.raises(ValueError):
         commit_user_edit(layout, {2: p.rect})
+
+
+@pytest.mark.parametrize("handle", ["right", "bottom-right"])
+def test_resize_infeasible_minimum_preserves_rect(handle: Handle) -> None:
+    rect = Rect(-100, 0, 50, 100)
+    assert resize_rect(rect, handle, (20, 20), (80, 50), bounds=Rect(-100, 0, 50, 200)) == rect
