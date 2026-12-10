@@ -10,11 +10,23 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from PySide6.QtCore import QEvent, QRectF, Qt, Signal
-from PySide6.QtGui import QAccessible, QAccessibleEvent, QColor, QEnterEvent, QPainter, QPen
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout
+from PySide6.QtGui import (
+    QAccessible,
+    QAccessibleEvent,
+    QColor,
+    QEnterEvent,
+    QFont,
+    QFontMetrics,
+    QPainter,
+    QPen,
+    QTextLayout,
+    QTextOption,
+)
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QLayout, QVBoxLayout
 
 from wm.ui import icons, motion
 from wm.ui.notify import Kind, Notification
+from wm.ui.notify_layout import MAX_BODY_LINES, MAX_TITLE_LINES
 from wm.ui.theme import Theme, flatten
 from wm.ui.tokens import RADIUS, SIZE, SPACE
 from wm.ui.widgets import Button, FlyoutSurface, text_label
@@ -31,6 +43,28 @@ _KIND_STYLE: dict[Kind, tuple[str, str | None, str]] = {
     Kind.ERROR: ("error", "critical", "critical_bg"),
 }
 _ALERT_KINDS = frozenset({Kind.WARNING, Kind.ERROR})
+
+
+TEXT_WIDTH = CARD_WIDTH - 2 * SPACE["lg"] - _ICON_SIZE - SPACE["md"]  # 文字列可用宽度
+
+
+def elide_to_lines(text: str, font: QFont, width: int, max_lines: int) -> str:
+    """按 ``width`` 折行，超过 ``max_lines`` 行时把最后保留的一行截断并加省略号。"""
+    layout = QTextLayout(text, font)
+    option = QTextOption()
+    option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+    layout.setTextOption(option)
+    starts: list[int] = []
+    layout.beginLayout()
+    while (line := layout.createLine()).isValid():
+        line.setLineWidth(width)
+        starts.append(line.textStart())
+    layout.endLayout()
+    if len(starts) <= max_lines:
+        return text
+    cut = starts[max_lines - 1]
+    tail = text[cut:].replace("\n", " ")
+    return text[:cut] + QFontMetrics(font).elidedText(tail, Qt.TextElideMode.ElideRight, width)
 
 
 def card_window_flags() -> Qt.WindowType:
@@ -67,12 +101,15 @@ class NotifyCard(FlyoutSurface):
         self.kind = note.kind
         self._icon = QLabel()
         self._icon.setFixedSize(_ICON_SIZE, _ICON_SIZE)
-        self._title = text_label(note.title, "section", wrap=True)
-        self._body = text_label(note.body, "caption", wrap=True)
+        self._title = text_label("", "section", wrap=True)
+        self._body = text_label("", "caption", wrap=True)
+        self._set_clipped(self._title, note.title, MAX_TITLE_LINES)
+        self._set_clipped(self._body, note.body, MAX_BODY_LINES)
         self._body.setVisible(bool(note.body))
         self._more = text_label("", "caption")
         self._more.hide()
         self._button: Button | None = None
+        self._invoked = False
 
         texts = QVBoxLayout()
         texts.setContentsMargins(0, 0, 0, 0)
@@ -90,6 +127,8 @@ class NotifyCard(FlyoutSurface):
         root = QVBoxLayout(self)
         root.setContentsMargins(e + pad, e + pad, e + pad, e + pad)
         root.setSpacing(SPACE["md"])
+        # 极小工作区里要允许把卡片压矮（内容被裁剪），否则布局最小高度会顶破叠放槽位
+        root.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
         root.addLayout(head)
         if note.action is not None:
             root.addLayout(self._build_action_row(note))
@@ -98,13 +137,19 @@ class NotifyCard(FlyoutSurface):
         self._refresh_icon(self._theme)
         self.adjustSize()
 
+    @staticmethod
+    def _set_clipped(label: QLabel, text: str, max_lines: int) -> None:
+        """限制行数并用省略号截断：卡片高度必须有上限，否则长文案会撑出叠放槽位互相重叠。"""
+        label.ensurePolished()
+        label.setText(elide_to_lines(text, label.font(), TEXT_WIDTH, max_lines))
+
     def _build_action_row(self, note: Notification) -> QHBoxLayout:
         action = note.action
         assert action is not None  # 调用方已判空；用断言保护不变量
         self._button = Button(
             action.label, "standard", on_click=self._make_invoker(action.callback)
         )
-        # 与结果提示卡一致：点击不把键盘焦点从目标窗口拉走；键盘 / UIA 仍可触发
+        # 与结果提示卡一致：不抢焦点，所以 Tab 到不了它；只能鼠标点击或被 UIA Invoke
         self._button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._button.setCursor(Qt.CursorShape.PointingHandCursor)
         self._button.setAccessibleName(action.label)
@@ -116,6 +161,12 @@ class NotifyCard(FlyoutSurface):
 
     def _make_invoker(self, callback: Callable[[], None]) -> Callable[[], None]:
         def invoke() -> None:
+            # 立刻禁用 + 标志位：连点或 UIA 重复 Invoke 时，回调只能执行一次
+            if self._invoked:
+                return
+            self._invoked = True
+            if self._button is not None:
+                self._button.setEnabled(False)
             callback()
             self.action_invoked.emit(self.note_id)
 
@@ -147,6 +198,11 @@ class NotifyCard(FlyoutSurface):
             self._more.setText(text)
             self._more.setVisible(bool(text))
             self.adjustSize()
+
+    def limit_height(self, height: int) -> None:
+        """卡片本体高度超过 ``height`` 时压到 ``height``（小工作区里保证 3 张叠得下）。"""
+        if self.card_size()[1] > height:
+            self.setFixedHeight(height + 2 * self.shadow_extent())
 
     def card_size(self) -> tuple[int, int]:
         """卡片本体（不含阴影外圈）宽高。"""

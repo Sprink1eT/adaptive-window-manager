@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import pytest
-from PySide6.QtCore import QCoreApplication
+from PySide6.QtWidgets import QApplication
 
 from wm.types import Rect
 from wm.ui import notify
@@ -100,7 +100,7 @@ def test_show_without_sink_only_enqueues() -> None:
 
 
 def test_driver_does_not_count_down_without_sink() -> None:
-    app = QCoreApplication.instance() or QCoreApplication([])
+    app = QApplication.instance() or QApplication([])
     notify.set_sink(None)
     notify.manager().tick(10**6)
     for name in "ABCD":
