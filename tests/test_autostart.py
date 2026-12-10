@@ -34,13 +34,13 @@ class FakeRegistry:
 
 def test_build_command_quotes_path_and_uses_module() -> None:
     cmd = autostart.build_command(r"C:\Program Files\py\pythonw.exe")
-    assert cmd == r'"C:\Program Files\py\pythonw.exe" -m wm.app'
+    assert cmd == r'"C:\Program Files\py\pythonw.exe" -m wm.app --autostart'
 
 
 def test_build_command_default_ends_with_module() -> None:
     cmd = autostart.build_command()
     assert cmd.startswith('"')
-    assert cmd.endswith('" -m wm.app')
+    assert cmd.endswith('" -m wm.app --autostart')
 
 
 def test_enable_packaged_app_writes_exe_without_module_args(
@@ -52,7 +52,7 @@ def test_enable_packaged_app_writes_exe_without_module_args(
     reg = FakeRegistry()
 
     assert autostart.set_enabled(True, reg) is True
-    assert reg.values[autostart.VALUE_NAME] == f'"{exe}"'
+    assert reg.values[autostart.VALUE_NAME] == f'"{exe}" --autostart'
     assert autostart.is_enabled(reg, exists=lambda path: path == exe) is True
 
 
@@ -108,3 +108,32 @@ def test_default_backend_on_non_windows_fails_gracefully() -> None:
         return
     assert autostart.set_enabled(True) is False
     assert autostart.is_enabled() is False
+
+
+def test_migrate_legacy_current_exe_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    exe = r"C:\Program Files\AdaptiveWM\app.exe"
+    monkeypatch.setattr(sys, "executable", exe)
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    reg = FakeRegistry()
+    reg.values[autostart.VALUE_NAME] = f'"{exe}"'
+    autostart.migrate_legacy_command(reg)
+    assert reg.values[autostart.VALUE_NAME] == f'"{exe}" --autostart'
+    autostart.migrate_legacy_command(reg)
+    assert reg.values[autostart.VALUE_NAME] == f'"{exe}" --autostart'
+    reg.values[autostart.VALUE_NAME] = r'"C:\other.exe"'
+    autostart.migrate_legacy_command(reg)
+    assert reg.values[autostart.VALUE_NAME] == r'"C:\other.exe"'
+    autostart.migrate_legacy_command(FakeRegistry(fail=True))
+
+
+def test_migrate_legacy_module_command_with_spaces(monkeypatch: pytest.MonkeyPatch) -> None:
+    exe = r"C:\Program Files\Python\pythonw.exe"
+    monkeypatch.setattr(autostart, "_default_python_exe", lambda: exe)
+    monkeypatch.delattr(sys, "frozen", raising=False)
+    registry = FakeRegistry()
+    original = f'"{exe}" -m wm.app'
+    registry.values[autostart.VALUE_NAME] = original
+    autostart.migrate_legacy_command(registry)
+    assert registry.values[autostart.VALUE_NAME] == original + " --autostart"
+    autostart.migrate_legacy_command(registry)
+    assert registry.values[autostart.VALUE_NAME] == original + " --autostart"
