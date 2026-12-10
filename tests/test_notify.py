@@ -231,3 +231,23 @@ def test_fallback_hover_pauses_countdown(qapp: QApplication) -> None:
     mgr.tick(notify.DEFAULT_DURATION_MS)
     assert mgr.snapshot().visible == ()
     _reset_fallback()
+
+
+def test_fallback_hover_survives_new_arrival_and_card_timer(qapp: QApplication) -> None:
+    from PySide6.QtCore import QEvent
+
+    _reset_fallback()
+    notify.show(Kind.INFO, "A")
+    toast = notify._fallback_toast
+    assert toast is not None
+    mgr = notify.manager()
+    QApplication.sendEvent(toast, QEvent(QEvent.Type.Enter))
+    notify.show(Kind.INFO, "B")  # 首条不变，不应重置卡片的悬停状态
+    toast.keep_requested.emit(True)  # 卡片自己的计时器到点也不能让 A 消失
+    mgr.tick(10 * notify.DEFAULT_DURATION_MS)
+    assert [n.title for n in mgr.snapshot().visible] == ["A"]
+    assert toast.mode == "result"
+    QApplication.sendEvent(toast, QEvent(QEvent.Type.Leave))
+    mgr.tick(notify.DEFAULT_DURATION_MS)
+    assert [n.title for n in mgr.snapshot().visible] == ["B"]
+    _reset_fallback()

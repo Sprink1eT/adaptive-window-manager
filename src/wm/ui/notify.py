@@ -298,6 +298,9 @@ def _toast_sink(snapshot: NotifySnapshot) -> None:
         _fallback_toast.installEventFilter(_fallback_hover)
         # 倒计时结束（True）或用户点“保留”（False）都视为关闭当前通知
         _fallback_toast.keep_requested.connect(_dismiss_fallback)
+    if latest.id == _fallback_id and _fallback_toast.mode == "result":
+        # 首条没变（只是后面有新条目排队）：不能重置卡片，否则会清掉悬停暂停状态
+        return
     _fallback_id = latest.id
     _fallback_toast.show_result(text, area, latest.remaining_ms)
 
@@ -316,9 +319,13 @@ _fallback_id: int | None = None
 _fallback_hover = _HoverForwarder()
 
 
-def _dismiss_fallback(_auto: bool = False) -> None:
-    """回退卡片被关闭或超时：把对应通知移出队列，队列里下一条会自动接上。"""
-    if _fallback_id is not None:
+def _dismiss_fallback(auto: bool = False) -> None:
+    """用户点“保留”：把对应通知移出队列，队列里下一条会自动接上。
+
+    卡片自己的倒计时结束（``auto`` 为 True）一律忽略：过期只由 NotifyManager 说了算，
+    否则悬停暂停了队列计时，卡片计时器却仍能单独把条目关掉。
+    """
+    if not auto and _fallback_id is not None:
         _manager.dismiss(_fallback_id)
 
 
