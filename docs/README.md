@@ -13,14 +13,15 @@
 | [design-language.md](current/design-language.md) | v0.3 设计语言选型（液态玻璃 vs M3 Expressive）、令牌增量、无障碍树规则 |
 | [privacy.md](current/privacy.md) | 应用数据、保留期和清理行为 |
 
-## 进行中的任务与交接（`tasks/`、`handoff/`）
+## 任务与交接（`tasks/`、`handoff/`）
 
 | 文件 | 内容 |
 | --- | --- |
-| [tasks/README.md](tasks/README.md) | v0.3 任务 50–61 的主分支进度、开发顺序和验收 |
-| [handoff/assignment.md](handoff/assignment.md) | 前后端分工（MiniMax / 哈基米）、接口约定、文件边界 |
-| [handoff/trae-minimax-kickoff.md](handoff/trae-minimax-kickoff.md) | Trae × MiniMax M4（前端）启动提示词 |
-| [handoff/agy-kickoff.md](handoff/agy-kickoff.md) | 哈基米（后端）启动提示词 |
+| [tasks/README.md](tasks/README.md) | v0.3 任务 50–61 的规格、收尾状态与验收（v0.3 已于 2026-12-11 收尾） |
+| [tasks/v0.4-todo.md](tasks/v0.4-todo.md) | v0.4 待办清单：液态玻璃前端、推迟的动效与技术债 |
+| [handoff/assignment.md](handoff/assignment.md) | v0.3 前的前后端分工（MiniMax / 哈基米）、接口约定、文件边界（已过期，顶部有现行协作方式） |
+| [handoff/trae-minimax-kickoff.md](handoff/trae-minimax-kickoff.md) | v0.3 前 Trae × MiniMax M4（前端）启动提示词（已过期） |
+| [handoff/agy-kickoff.md](handoff/agy-kickoff.md) | v0.3 前哈基米（后端）启动提示词（已过期） |
 
 ## 归档（`archive/`，已完成阶段，仅供查阅）
 

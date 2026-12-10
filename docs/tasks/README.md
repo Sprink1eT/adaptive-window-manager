@@ -1,6 +1,8 @@
-# v0.3 开发任务与进度
+# v0.3 开发任务与进度（已收尾）
 
 来源：用户 2026-12-07 对 [ux-ideas.md](../proposals/ux-ideas.md) 的逐条意见。每个任务 = 一个分支 = 一个 PR（见 [AGENTS.md](../../AGENTS.md)）。设计语言见 [design-language.md](../current/design-language.md)。
+
+> **2026-12-11 收尾**：v0.3 已收尾。60b、61b 等前端事项推迟到 v0.4，完整清单见 [v0.4-todo.md](v0.4-todo.md)；本文的任务说明、分工与执行顺序保留为 v0.3 历史记录。
 
 > **2026-12-10 范围调整**：用户决定 v0.3 **简化前端、补齐后端**，装饰性动效推迟到 v0.4；v0.4 按“液态玻璃”方向重做前端（调研与路线见 [research/liquid-glass.md](../research/liquid-glass.md)）。任务 55、58、60、61 已按此收窄。
 
@@ -19,37 +21,32 @@
 | 60 | 排布动画风格（制图拟物 / 网格吸附）与速度档（60b 推迟到 v0.4） | 10 | 是 | 50、55 |
 | 61 | 启动开场动画（尺寸阶梯 + 色散；61b 推迟到 v0.4） | 2026-12-07 追加 | 是 | 50 |
 
-> **分工（2026-12-07）**：前端/高审美 → Trae 的 MiniMax M4，后端 → 哈基米；每个混合任务拆成 `a`（后端）与 `b`（前端）两个 PR，详见 [handoff/assignment.md](../handoff/assignment.md)。下面的任务文件描述整体需求，各自只做自己那一半。
+> **分工（2026-12-07，已过期）**：前端/高审美 → Trae 的 MiniMax M4，后端 → 哈基米；每个混合任务拆成 `a`（后端）与 `b`（前端）两个 PR，详见 [handoff/assignment.md](../handoff/assignment.md)。v0.3 收尾后现行协作方式是“主管 + Orca 执行者 + 交叉复核”。
+
+## 主分支进度（2026-12-11 收尾核对）
+
+| 任务 | 状态 | PR |
+| --- | --- | --- |
+| [50 设计基础](50-design-foundation.md) | 已完成 | 50b [#66](https://github.com/Sprink1eT/adaptive-window-manager/pull/66)、50a [#73](https://github.com/Sprink1eT/adaptive-window-manager/pull/73)；设计定稿 [#67](https://github.com/Sprink1eT/adaptive-window-manager/pull/67)、[#70](https://github.com/Sprink1eT/adaptive-window-manager/pull/70) |
+| [51 边缘条](51-edge-capsule.md) | 已完成 | 51a [#64](https://github.com/Sprink1eT/adaptive-window-manager/pull/64)、51b [#79](https://github.com/Sprink1eT/adaptive-window-manager/pull/79) |
+| [52 快捷键](52-hotkeys.md) | 已完成 | 52a [#63](https://github.com/Sprink1eT/adaptive-window-manager/pull/63)、52b [#75](https://github.com/Sprink1eT/adaptive-window-manager/pull/75)、修复 [#77](https://github.com/Sprink1eT/adaptive-window-manager/pull/77) |
+| [53 托盘](53-tray-menu.md) | 已完成 | 53a [#62](https://github.com/Sprink1eT/adaptive-window-manager/pull/62)、53b [#74](https://github.com/Sprink1eT/adaptive-window-manager/pull/74) |
+| [54 首次引导](54-onboarding.md) | 已完成 | 54a [#76](https://github.com/Sprink1eT/adaptive-window-manager/pull/76)、54b [#80](https://github.com/Sprink1eT/adaptive-window-manager/pull/80) |
+| [55 排布预览](55-arrange-preview.md) | 已完成（v0.3 收窄版） | 55a [#84](https://github.com/Sprink1eT/adaptive-window-manager/pull/84)、55b [#88](https://github.com/Sprink1eT/adaptive-window-manager/pull/88)、撤销安全网 [#86](https://github.com/Sprink1eT/adaptive-window-manager/pull/86)、重解保留编辑 [#92](https://github.com/Sprink1eT/adaptive-window-manager/pull/92)、提权窗口检测 [#93](https://github.com/Sprink1eT/adaptive-window-manager/pull/93)；弹性动效推迟到 v0.4 |
+| [56 恢复默认](56-restore-defaults.md) | 已完成 | [#68](https://github.com/Sprink1eT/adaptive-window-manager/pull/68) |
+| [57 隐私](57-privacy.md) | 已完成 | 隐私捕获守卫 [#59](https://github.com/Sprink1eT/adaptive-window-manager/pull/59)、阅后即焚与保留期 [#69](https://github.com/Sprink1eT/adaptive-window-manager/pull/69) |
+| [58 通知](58-notifications.md) | 已完成（v0.3 收窄版） | 58a [#83](https://github.com/Sprink1eT/adaptive-window-manager/pull/83)、58b [#89](https://github.com/Sprink1eT/adaptive-window-manager/pull/89)、托盘通知类型 [#95](https://github.com/Sprink1eT/adaptive-window-manager/pull/95)（PR 号保留）；水滴动画推迟到 v0.4 |
+| [59 自动保存与危险区](59-autosave-danger-zone.md) | 已完成 | 59a [#78](https://github.com/Sprink1eT/adaptive-window-manager/pull/78)、59b [#81](https://github.com/Sprink1eT/adaptive-window-manager/pull/81) |
+| [60 排布动效](60-motion-styles.md) | 部分完成 | 60a [#90](https://github.com/Sprink1eT/adaptive-window-manager/pull/90)；60b 渲染器与设置页降档提示推迟到 v0.4 |
+| [61 启动动画](61-launch-animation.md) | 部分完成 | 61a [#87](https://github.com/Sprink1eT/adaptive-window-manager/pull/87)；61b 完整开场动画推迟到 v0.4 |
+
+其他收尾改动：范围调整 [#85](https://github.com/Sprink1eT/adaptive-window-manager/pull/85)、学习层事务一致性 [#91](https://github.com/Sprink1eT/adaptive-window-manager/pull/91)、计时测试稳定 [#94](https://github.com/Sprink1eT/adaptive-window-manager/pull/94)。
 
 ## 推迟到 v0.4
 
-2026-12-10 用户决定：v0.3 只保留必要前端与完整后端，装饰性动效推迟；v0.4 按“液态玻璃”方向重做前端（调研与路线见 [research/liquid-glass.md](../research/liquid-glass.md)）。
+完整清单见 [v0.4-todo.md](v0.4-todo.md)：液态玻璃前端、60b 渲染器与设置页降档提示、58 水滴动画、55 弹性动效、61b 启动动画，以及学习层拟合移出 UI 线程、探测与排布回调的通知类型两项技术债。
 
-- [55b](55-arrange-preview.md) 弹性入场/退场与松手回弹（v0.3 只做淡入淡出）。
-- [58b](58-notifications.md) “水滴断开”动画（v0.3 只做卡片栈/边缘气泡的淡入淡出）。
-- [60b](60-motion-styles.md) 整个前端渲染器（网格与制图拟物两种风格、四帧截图与 6 段录像）。
-- [61b](61-launch-animation.md) 整个启动动画（尺寸阶梯 + 色散 + 飞向托盘归位）。
-
-## 主分支进度
-
-2026-12-08 核对 GitHub `main`（`6429e15`）。合并状态以 PR 为准，Windows 验收单独记录。
-
-| 任务 | 已合并 | 下一步 |
-| --- | --- | --- |
-| [50 设计基础](50-design-foundation.md) | 50b 令牌、图标和组件无障碍 [#66](https://github.com/Sprink1eT/adaptive-window-manager/pull/66)，设计定稿 [#67](https://github.com/Sprink1eT/adaptive-window-manager/pull/67)、[#70](https://github.com/Sprink1eT/adaptive-window-manager/pull/70) | 50a 补 UIA 夹具、系统透明效果读取、动效速度档；实测托盘图标与 Narrator/Inspect |
-| [51 边缘条](51-edge-capsule.md) | 51a 停靠几何和状态机 [#64](https://github.com/Sprink1eT/adaptive-window-manager/pull/64) | 51b 接入可见边缘条、浮出菜单和动效，验证全屏避让与不抢焦点 |
-| [52 快捷键](52-hotkeys.md) | 52a 探测、迁移、暂挂与重绑 [#63](https://github.com/Sprink1eT/adaptive-window-manager/pull/63) | 52b 完成录制控件、冲突推荐、互换和重置 |
-| [53 托盘](53-tray-menu.md) | 53a 圆角黑框修复与左键开窗 [#62](https://github.com/Sprink1eT/adaptive-window-manager/pull/62) | 53b 菜单分组、图标及键帽对齐 |
-| [54 首次引导](54-onboarding.md) | — | 54a 引导状态和重新查看入口；54b 引导窗口与四组循环演示 |
-| [55 排布预览](55-arrange-preview.md) | v0.2 预览可用；主模块已有辅助模块 | 55a 用真机先复现蒙版层级，再按需拆分主模块、补拖拽缩放/吸附与学习回写；55b 卡片、图标与淡入淡出（弹性动效推迟到 v0.4） |
-| [56 恢复默认](56-restore-defaults.md) | 移除配置库导入导出、恢复默认后端 [#68](https://github.com/Sprink1eT/adaptive-window-manager/pull/68) | 设置页入口和确认交给 59b |
-| [57 隐私](57-privacy.md) | 隐私捕获守卫 [#59](https://github.com/Sprink1eT/adaptive-window-manager/pull/59)，审计、过期清理与只读统计 [#69](https://github.com/Sprink1eT/adaptive-window-manager/pull/69) | 隐私说明、保留期和只读清单入口交给 59b；补录真机验收 |
-| [58 通知](58-notifications.md) | — | 58a 统一 API、队列、定位与水滴时间轴纯函数（不迁移托盘）；51b 就绪后由 58b 接管托盘气泡与卡片栈，只做淡入淡出 |
-| [59 自动保存与危险区](59-autosave-danger-zone.md) | `ui/danger.py` 已有危险操作后端 | 59a 补防抖、失败回滚和强确认状态机；59b 接设置页、三项危险操作及隐私区 |
-| [60 排布动效](60-motion-styles.md) | 已有通用弹簧和幻影层 | 55 就绪后做 60a 时间轴和降档；60b 渲染器推迟到 v0.4 |
-| [61 启动动画](61-launch-animation.md) | 50b 图标前置已满足 | 61a 启动时机、开关与开机自启跳过（v0.3 用静态图标淡入淡出）；61b 推迟到 v0.4 |
-
-## 推荐执行顺序
+## 推荐执行顺序（v0.3 期间，已过期）
 
 1. **建立真机基线。** 从最新 `main` 构建测试包，按任务书核实托盘浅/深色与 DPI、左键开窗、实际注册的快捷键、恢复默认和隐私清理。用隔离窗口和测试数据检查真实叠放热键、B 站黑边提示→适配→撤销→冷却。涉及覆盖安装或清除数据时使用隔离环境。
 2. **先做 50a、52b、53b、54a。** 50a 给后续 UI 提供无障碍验收基础。52b、53b 可在各自已合并的后端之上开工。54a 对接 54b 的引导状态和入口。
