@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import logging
+import sqlite3
 import threading
 import time
 from collections.abc import Callable, Sequence
@@ -56,6 +57,21 @@ if TYPE_CHECKING:
     from wm.envelope import EnvelopeProvider as EnvelopeProvider  # noqa: F401
 
 logger = logging.getLogger(__name__)
+
+
+def _is_lock_error(exc: BaseException) -> bool:
+    """学习库被占用：SQLITE_BUSY/LOCKED（含扩展码）或等 Learner 锁超时。
+
+    按结果码低 8 位判断而不是错误文本，避免把含 busy/locked 字样的无关错误误判。
+    """
+    from wm.learn import LearnerBusyError
+
+    if isinstance(exc, LearnerBusyError):
+        return True
+    if not isinstance(exc, sqlite3.OperationalError):
+        return False
+    code = getattr(exc, "sqlite_errorcode", None)
+    return code is not None and (code & 0xFF) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
 
 
 PreviewConfirmFn = Callable[[LayoutCandidate], None]
@@ -474,28 +490,59 @@ class ArrangeRunner:
         *,
         skipped: Sequence[LayoutCandidate],
     ) -> None:
-        """把用户确认的选择与最终生效矩形写入学习层（忽略一切异常，不影响主流程）。"""
+        """把用户确认的选择与最终生效矩形写入学习层（忽略一切异常，不影响主流程）。
+
+        choice / 场景 / 侧边偏好三类写入彼此独立：任何一类失败只记 warning，
+        不中止其余写入。
+        """
         learner = self._ensure_learner()
-        try:
+        # 三类写回共用同一把 SQLite 锁：一旦遇到 locked/busy，再试只会让主线程多等
+        # 一个 busy 超时，所以跳过其余阶段（逻辑错误则不影响其它阶段）。
+        app_by_hwnd = {w.hwnd: compute_app_id(w.window) for w in request.windows}
+        app_rects: dict[str, Rect] = {}
+        for hwnd, rect in result.final_rects.items():
+            app_id = app_by_hwnd.get(hwnd)
+            if app_id:
+                app_rects[app_id] = rect
+        # 用回读/重解后的 final_rects 映射 app_id -> Rect 供场景记忆与侧边偏好使用
+        app_ids = list(app_rects)
+
+        def choice() -> None:
             if skipped and hasattr(learner, "record_choice"):
                 learner.record_choice(chosen, list(skipped))
 
-            # 用回读/重解后的 final_rects 映射 app_id -> Rect 供场景记忆与侧边偏好使用
-            app_by_hwnd = {w.hwnd: compute_app_id(w.window) for w in request.windows}
-            app_rects: dict[str, Rect] = {}
-            for hwnd, rect in result.final_rects.items():
-                app_id = app_by_hwnd.get(hwnd)
-                if app_id:
-                    app_rects[app_id] = rect
-
+        def scene() -> None:
             if app_rects and hasattr(learner, "record_scene"):
                 dpi = request.windows[0].window.monitor.dpi if request.windows else 96
-                learner.record_scene(list(app_rects), request.work_area, dpi, app_rects)
-            if app_rects and hasattr(learner, "record_side"):
-                for app_id, rect in app_rects.items():
+                learner.record_scene(app_ids, request.work_area, dpi, app_rects)
+
+        def side() -> None:
+            if not (app_rects and hasattr(learner, "record_side")):
+                return
+            for app_id, rect in app_rects.items():
+                try:
                     learner.record_side(app_id, _side_of(rect, request.work_area))
-        except Exception:
-            logger.exception("记录学习层反馈失败（忽略）")
+                except Exception as exc:
+                    if _is_lock_error(exc):
+                        raise
+                    logger.warning("记录侧边偏好失败：%s（忽略）", app_id, exc_info=True)
+
+        stages = (("选择学习", choice), ("场景布局", scene), ("侧边偏好", side))
+        for index, (name, action) in enumerate(stages):
+            try:
+                action()
+            except Exception as exc:
+                if _is_lock_error(exc):
+                    skipped_names = [n for n, _ in stages[index + 1 :]]
+                    logger.warning(
+                        "学习库被占用（%s阶段失败），跳过后续阶段 %s，涉及应用 %s",
+                        name,
+                        skipped_names,
+                        app_ids,
+                        exc_info=True,
+                    )
+                    return
+                logger.warning("记录%s失败（忽略）", name, exc_info=True)
 
     def shutdown(self) -> None:
         """清理后台状态并关闭自持的学习器与 VLM 缓存连接。"""

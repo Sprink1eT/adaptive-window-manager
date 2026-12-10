@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import logging
 import os
+import sqlite3
 import time
 from pathlib import Path
 from typing import Any
@@ -602,4 +604,139 @@ def test_edited_candidate_does_not_train_stale_features(
         == before_rows
     )
     assert learner._conn.execute("SELECT COUNT(*) FROM scenes").fetchone()[0] == 1  # noqa: SLF001
+    learner.close()
+
+
+def test_record_learning_failures_are_independent() -> None:
+    """choice 写入失败不能中止场景与侧边偏好写回。"""
+    calls: list[str] = []
+
+    class FlakyLearner:
+        def record_choice(self, chosen: Any, skipped: Any) -> None:
+            calls.append("choice")
+            raise RuntimeError("boom")
+
+        def record_scene(self, *args: Any) -> None:
+            calls.append("scene")
+            raise RuntimeError("boom")
+
+        def record_side(self, app_id: str, side: str) -> None:
+            calls.append("side")
+
+    runner = ArrangeRunner(settings_getter=Settings, learner=FlakyLearner())  # type: ignore[arg-type]
+    from wm.ui._arrange_preview_gallery import demo_plan
+
+    plan, windows, area = demo_plan()
+    request = ArrangeRequest(work_area=area, windows=windows)
+    cand = plan.candidates[0]
+    result = ApplyResult(final_rects={windows[0].hwnd: cand.placements[0].rect})
+    runner._record_learning(cand, request, result, skipped=[cand])  # noqa: SLF001
+    assert calls == ["choice", "scene", "side"]
+
+
+def test_record_learning_locked_db_skips_remaining_stages(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """学习库被占用时只等一次：记一条 warning，跳过后续阶段。"""
+    from wm.learn import Learner
+    from wm.ui._arrange_preview_gallery import demo_plan
+
+    plan, windows, area = demo_plan()
+    request = ArrangeRequest(work_area=area, windows=windows)
+    cand = plan.candidates[0]
+    result = ApplyResult(final_rects={windows[0].hwnd: cand.placements[0].rect})
+    path = tmp_path / "learn.db"
+    learner = Learner(path)
+    learner._conn.execute("PRAGMA busy_timeout = 50")  # noqa: SLF001
+    blocker = sqlite3.connect(path, isolation_level=None)
+    blocker.execute("BEGIN IMMEDIATE")
+    runner = ArrangeRunner(settings_getter=Settings, learner=learner)
+    try:
+        with caplog.at_level(logging.WARNING, logger="wm.arrange.runner"):
+            runner._record_learning(cand, request, result, skipped=[cand])  # noqa: SLF001
+    finally:
+        blocker.execute("ROLLBACK")
+        blocker.close()
+    locked = [r for r in caplog.records if "学习库被占用" in r.getMessage()]
+    assert len(locked) == 1
+    assert "选择学习" in locked[0].getMessage()
+    assert "场景布局" in locked[0].getMessage()  # 列在被跳过的阶段里
+    assert len([r for r in caplog.records if r.levelno >= logging.WARNING]) == 1
+    assert learner._conn.execute("SELECT COUNT(*) FROM scenes").fetchone()[0] == 0  # noqa: SLF001
+    learner.close()
+
+
+def test_lock_error_uses_result_code_not_text() -> None:
+    """含 busy 字样的无关错误（SQLITE_ERROR）不算锁冲突，后续阶段照常执行。"""
+    from wm.arrange.runner import _is_lock_error
+
+    conn = sqlite3.connect(":memory:")
+    conn.execute("CREATE TABLE weights(name TEXT)")
+    conn.execute("CREATE TRIGGER t BEFORE INSERT ON weights BEGIN SELECT * FROM busy_notes; END")
+    with pytest.raises(sqlite3.OperationalError) as info:
+        conn.execute("INSERT INTO weights VALUES ('x')")
+    assert "busy_notes" in str(info.value)
+    assert not _is_lock_error(info.value)
+
+    calls: list[str] = []
+
+    class Learner:
+        def record_choice(self, chosen: Any, skipped: Any) -> None:
+            calls.append("choice")
+            raise info.value
+
+        def record_scene(self, *args: Any) -> None:
+            calls.append("scene")
+
+        def record_side(self, app_id: str, side: str) -> None:
+            calls.append("side")
+
+    from wm.ui._arrange_preview_gallery import demo_plan
+
+    plan, windows, area = demo_plan()
+    runner = ArrangeRunner(settings_getter=Settings, learner=Learner())  # type: ignore[arg-type]
+    cand = plan.candidates[0]
+    result = ApplyResult(final_rects={windows[0].hwnd: cand.placements[0].rect})
+    request = ArrangeRequest(work_area=area, windows=windows)
+    runner._record_learning(cand, request, result, skipped=[cand])  # noqa: SLF001
+    assert calls == ["choice", "scene", "side"]
+
+
+def test_record_learning_bounded_when_background_holds_learner_lock(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """后台线程占着 Learner 锁：主线程写回等待有上限，只记一条 warning。"""
+    import threading
+
+    from wm import learn as learn_mod
+    from wm.learn import Learner
+    from wm.ui._arrange_preview_gallery import demo_plan
+
+    monkeypatch.setattr(learn_mod, "WRITEBACK_LOCK_TIMEOUT_S", 0.3)
+    plan, windows, area = demo_plan()
+    request = ArrangeRequest(work_area=area, windows=windows)
+    cand = plan.candidates[0]
+    result = ApplyResult(final_rects={windows[0].hwnd: cand.placements[0].rect})
+    learner = Learner(tmp_path / "learn.db")
+    runner = ArrangeRunner(settings_getter=Settings, learner=learner)
+    held, release = threading.Event(), threading.Event()
+
+    def hold() -> None:
+        with learner._lock:  # noqa: SLF001
+            held.set()
+            release.wait(10.0)
+
+    thread = threading.Thread(target=hold)
+    thread.start()
+    assert held.wait(5.0)
+    try:
+        with caplog.at_level(logging.WARNING, logger="wm.arrange.runner"):
+            start = time.monotonic()
+            runner._record_learning(cand, request, result, skipped=[cand])  # noqa: SLF001
+            elapsed = time.monotonic() - start
+    finally:
+        release.set()
+        thread.join()
+    assert elapsed < 0.3 + 0.5  # 锁超时 + 余量；未再叠加 busy 超时
+    assert len([r for r in caplog.records if r.levelno >= logging.WARNING]) == 1
     learner.close()

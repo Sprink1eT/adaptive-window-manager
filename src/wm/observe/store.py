@@ -47,7 +47,8 @@ class ObservationStore:
     def __init__(self, conn: sqlite3.Connection) -> None:
         self._conn = conn
 
-    def add(self, obs: Observation) -> None:
+    def add(self, obs: Observation, *, commit: bool = True) -> None:
+        """写入一条观察；``commit=False`` 时由调用方的事务统一提交或回滚。"""
         self._conn.execute(
             "INSERT INTO observations(ts, app_hash, kind, gain, chosen, skipped, rects) "
             "VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -65,7 +66,8 @@ class ObservationStore:
             "DELETE FROM observations WHERE id <= (SELECT MAX(id) FROM observations) - ?",
             (OBSERVATION_CAP,),
         )
-        self._conn.commit()
+        if commit:
+            self._conn.commit()
 
     def count(self) -> int:
         return int(self._conn.execute("SELECT COUNT(*) FROM observations").fetchone()[0])
@@ -91,12 +93,15 @@ class ObservationStore:
             for ts, h, kind, gain, c, s, rects in rows
         ]
 
-    def prune_expired(self, retention_days: int, now: float | None = None) -> int:
+    def prune_expired(
+        self, retention_days: int, now: float | None = None, *, commit: bool = True
+    ) -> int:
         """按保留期清理过期观察样本；``retention_days <= 0`` 表示永久保留，不做清理。"""
         if retention_days <= 0:
             return 0
         current = time.time() if now is None else float(now)
         cutoff = current - retention_days * 86400.0
         cur = self._conn.execute("DELETE FROM observations WHERE ts < ?", (cutoff,))
-        self._conn.commit()
+        if commit:
+            self._conn.commit()
         return max(0, int(cur.rowcount))
