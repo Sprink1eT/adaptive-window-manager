@@ -17,6 +17,9 @@ from wm._winapi_native import (
     WindowAccessDenied,
 )
 
+# ShowWindow 的“按普通态显示但不激活”，撤销时不抢前台焦点。
+_SW_SHOWNOACTIVATE = 4
+
 if TYPE_CHECKING:
     from wm._winapi_native import _PlacementData
     from wm.types import Rect, WindowInfo
@@ -31,9 +34,17 @@ class _UndoGroup(list["_WindowSnapshot"]):
 
 
 class UndoRestoreError(ExceptionGroup):
-    """整组已逐窗尝试，异常携带所有未能恢复的窗口。"""
+    """整组已逐窗尝试，异常携带所有未能恢复的窗口。
+
+    它不是 ``OSError`` 子类，调用方的异常边界需要显式捕获它；``str()`` 带上每个
+    子异常，日志里能直接看到是哪个窗口、为什么失败。
+    """
 
     restoration_attempted = True
+
+    def __str__(self) -> str:
+        details = "; ".join(str(exc) for exc in self.exceptions)
+        return f"{self.message}: {details}"
 
 
 class _WindowSnapshot:
@@ -104,13 +115,6 @@ class UndoStack:
             group = _UndoGroup(snapshots, self._next_order)
             self._stack.append(group)
             return group
-
-    def current_group_token(self) -> object:
-        """返回栈顶组的身份令牌；空栈不能追加。"""
-        with self._lock:
-            if not self._stack:
-                raise RuntimeError("撤销栈为空，无法获取当前组")
-            return self._stack[-1]
 
     def append_to_group(self, window: WindowInfo, token: object) -> None:
         """在窗口变动前追加快照；组已被替换时拒绝写入。"""
@@ -234,32 +238,49 @@ class UndoStack:
         return self.discard_last()
 
     def _restore_snapshot(self, snap: _WindowSnapshot) -> None:
-        """恢复单个窗口快照对应的尺寸与显示状态。"""
-        from ctypes import wintypes
+        """恢复单个窗口快照对应的尺寸与显示状态。
 
-        from wm.winapi import _WINDOWPLACEMENT, _get_libs, set_window_rect
+        显示状态没变就不调用 ``ShowWindow``：它带激活语义，撤销一个普通态窗口不该
+        抢走前台焦点。需要从最大化/最小化回到普通态时用 ``SW_SHOWNOACTIVATE``。
+        """
+        from wm.winapi import _get_window_placement, set_window_rect
 
-        libs = _get_libs()
+        current = _get_window_placement(snap.hwnd)
+        if current is None or current.show_cmd != snap.show_cmd:
+            self._show_window(snap)
+        if snap.show_cmd in (_SW_SHOWMAXIMIZED, _SW_SHOWMINIMIZED):
+            self._set_placement_keep_state(snap)
+            return
+        set_window_rect(snap.hwnd, snap.rect)
+
+    @staticmethod
+    def _show_window(snap: _WindowSnapshot) -> None:
+        from wm.winapi import _get_libs
+
+        cmd = _SW_SHOWNOACTIVATE if snap.show_cmd == _SW_SHOWNORMAL else snap.show_cmd
         ctypes.set_last_error(0)
-        prev_visible = libs.user32.ShowWindow(snap.hwnd, snap.show_cmd)
+        prev_visible = _get_libs().user32.ShowWindow(snap.hwnd, cmd)
         err = ctypes.get_last_error()
         if not prev_visible and err == _ERROR_ACCESS_DENIED:
             raise WindowAccessDenied(snap.hwnd, "恢复窗口显示状态失败（可能为管理员提权窗口）")
-        if snap.show_cmd in (_SW_SHOWMAXIMIZED, _SW_SHOWMINIMIZED):
-            # 保持 showCmd，只更新保存的普通态位置，避免普通态操作取消最大化。
-            data = snap.placement
-            if data is None:
-                raise RuntimeError("窗口缺少普通态位置快照")
-            placement = _WINDOWPLACEMENT()
-            placement.length = ctypes.sizeof(_WINDOWPLACEMENT)
-            placement.flags = data.flags
-            placement.showCmd = snap.show_cmd
-            placement.ptMinPosition = wintypes.POINT(*data.min_pos)
-            placement.ptMaxPosition = wintypes.POINT(*data.max_pos)
-            placement.rcNormalPosition = wintypes.RECT(*data.normal_rect)
-            ctypes.set_last_error(0)
-            if not libs.user32.SetWindowPlacement(snap.hwnd, ctypes.byref(placement)):
-                raise ctypes.WinError(ctypes.get_last_error())
-            return
 
-        set_window_rect(snap.hwnd, snap.rect)
+    @staticmethod
+    def _set_placement_keep_state(snap: _WindowSnapshot) -> None:
+        """保持 showCmd，只更新保存的普通态位置，避免普通态操作取消最大化。"""
+        from ctypes import wintypes
+
+        from wm.winapi import _WINDOWPLACEMENT, _get_libs
+
+        data = snap.placement
+        if data is None:
+            raise RuntimeError("窗口缺少普通态位置快照")
+        placement = _WINDOWPLACEMENT()
+        placement.length = ctypes.sizeof(_WINDOWPLACEMENT)
+        placement.flags = data.flags
+        placement.showCmd = snap.show_cmd
+        placement.ptMinPosition = wintypes.POINT(*data.min_pos)
+        placement.ptMaxPosition = wintypes.POINT(*data.max_pos)
+        placement.rcNormalPosition = wintypes.RECT(*data.normal_rect)
+        ctypes.set_last_error(0)
+        if not _get_libs().user32.SetWindowPlacement(snap.hwnd, ctypes.byref(placement)):
+            raise ctypes.WinError(ctypes.get_last_error())

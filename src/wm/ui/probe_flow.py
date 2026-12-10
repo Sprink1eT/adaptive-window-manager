@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING, Protocol
 
 from PySide6.QtCore import QTimer
 
+from wm._winapi_undo import UndoRestoreError
 from wm.status import ProbeRecord
 from wm.store import make_key
 from wm.types import Anchor, Profile, ProfileKey, ProfileSource, Rect, WindowInfo
@@ -760,7 +761,7 @@ class ProbeFlow:
             if not quiet:
                 self._notify(f"无法还原「{self._friendly(win)}」：该窗口可能以管理员权限运行")
             return False
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, UndoRestoreError) as exc:
             logger.warning("还原到探测前状态失败: %s", exc)
             if not quiet:
                 self._notify("还原窗口失败，请查看日志")

@@ -29,6 +29,7 @@ from PySide6.QtCore import QRect, Qt  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from wm import winapi  # noqa: E402
+from wm._winapi_undo import UndoRestoreError  # noqa: E402
 from wm.app import APP_NAME, MSG_UNDO_DONE, AppController  # noqa: E402
 from wm.hotkey import MOD_NOREPEAT, MOD_SHIFT, HotkeyManager  # noqa: E402
 from wm.prober import ProbeConfig, ProbeResult  # noqa: E402
@@ -996,6 +997,16 @@ def test_drop_undo_entry_tolerates_restore_failure(env: _Env) -> None:
     assert env.undo.stack == []
     # 只弹一条说明（还原失败不再额外弹气泡）
     assert env.messages == ["无法调整「微信」：该窗口可能以管理员权限运行"]
+
+
+def test_restore_pre_probe_reports_partial_undo_failure(env: _Env) -> None:
+    """撤销栈汇总的部分还原失败也要被探测流程捕获并提示。"""
+    win = _make_win()
+    env.flow.start(win, reprobe=False)
+    env.undo.raise_on_pop = UndoRestoreError("撤销窗口失败", [RuntimeError("窗口恢复失败")])
+    env.runner.finish(win, _ok_result(win, Rect(100, 80, 1280, 860)))
+    assert env.flow.undo_pending() is False
+    assert env.messages[-1] == "还原窗口失败，请查看日志"
 
 
 def test_restore_failed_result_uses_pop_and_restore(env: _Env) -> None:

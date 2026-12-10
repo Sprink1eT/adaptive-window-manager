@@ -28,6 +28,7 @@ from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtWidgets import QApplication
 
 from wm import winapi
+from wm._winapi_undo import UndoRestoreError
 from wm.arrange.apply import get_shared_stack_cycler, set_move_listener
 from wm.arrange.runner import ArrangeRunner
 from wm.arrange.stack_cycle import StackCycler, StackCycleTarget
@@ -1284,7 +1285,8 @@ class AppController:
             logger.warning("撤销被权限拒绝（hwnd=0x%X）, 耗时 %.2f ms", exc.hwnd, elapsed_ms)
             self._tray.show_message(APP_NAME, "无法撤销：目标窗口可能以管理员权限运行")
             return False
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, UndoRestoreError) as exc:
+            # UndoRestoreError：撤销栈已逐窗尝试，部分窗口未能还原，详情在子异常里。
             elapsed_ms = (time.perf_counter() - started_at) * 1000.0
             logger.warning("撤销失败, 耗时 %.2f ms, 错误: %s", elapsed_ms, exc)
             self._tray.show_message(APP_NAME, "撤销失败，请查看日志")

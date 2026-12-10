@@ -496,6 +496,7 @@ def apply_plan(
     status: dict[int, str] = {}  # hwnd -> "moved" / "unchanged"，以最近一轮结果为准
     settled_rects: dict[int, Rect] = {}  # 最近一轮回读后的最终生效矩形
     denied_all: set[int] = set()
+    untracked: set[int] = set()  # 旧后端无法追加撤销快照、整次排布都不碰的窗口
     rounds = 0
     re_solved = False
     culprit = 0
@@ -515,20 +516,28 @@ def apply_plan(
 
         for round_no in range(1, max(1, max_rounds) + 1):
             rounds = round_no
-            targets = {p.hwnd: p.rect for p in current.placements if not p.unplaced}
+            targets = {
+                p.hwnd: p.rect
+                for p in current.placements
+                if not p.unplaced and p.hwnd not in untracked
+            }
             new_hwnds = [h for h in targets if h not in originals]
+            extend = getattr(be, "extend_undo", None)
+            if has_undo and new_hwnds and extend is None:
+                # 旧后端无法把新窗口追加进已压栈的组：本次排布全程不碰它们（后续轮次、
+                # 叠放抬起都跳过），否则撤销会漏掉这些窗口。
+                for hwnd in new_hwnds:
+                    targets.pop(hwnd)
+                    untracked.add(hwnd)
+                    denied_all.add(hwnd)
+                    failed[hwnd] = "后端不支持追加撤销快照，跳过窗口"
+                new_hwnds = []
             for hwnd in new_hwnds:
                 originals[hwnd] = be.get_window_rect(hwnd)
                 original_modes[hwnd] = _show_cmd(be, hwnd)
             if has_undo and new_hwnds:
-                extend = getattr(be, "extend_undo", None)
-                if extend is None:
-                    for hwnd in new_hwnds:
-                        targets.pop(hwnd)
-                        denied_all.add(hwnd)
-                        failed[hwnd] = "后端不支持追加撤销快照，跳过窗口"
-                else:
-                    extend(new_hwnds)
+                assert extend is not None
+                extend(new_hwnds)
             out = _apply_round(be, targets, originals)
             for h in out.moved:
                 status[h] = "moved"
@@ -540,7 +549,7 @@ def apply_plan(
             denied_all.update(out.denied)
             failed.update(out.errors)
             notes = {}
-            _raise_stacks(be, current, set(out.denied))
+            _raise_stacks(be, current, set(out.denied) | untracked)
 
             # 2. 回读校验：尺寸与目标差 >4 px 说明窗口有自己的最小尺寸。
             too_big: dict[int, Rect] = {}

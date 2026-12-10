@@ -554,3 +554,42 @@ def test_r6_legacy_zero_change_preserves_previous_undo_group() -> None:
     result = apply_plan(_cand(_placement(1, Rect(0, 0, 500, 500))), backend=backend)
     assert result.undo_group_id is None
     assert backend.stack == ["previous"]
+
+
+class _NoExtendLegacy(FakeBackend):
+    """只有 push/pop 的旧后端：不能把重解新纳入的窗口追加进撤销组。"""
+
+    extend_undo = None
+
+
+def test_p1_legacy_new_window_never_moved_in_later_rounds() -> None:
+    start = {1: Rect(0, 0, 500, 500), 2: Rect(600, 0, 500, 500)}
+    be = _NoExtendLegacy(start)
+    be.min_sizes[1] = (700, 500)
+    first = _cand(_placement(1, Rect(0, 0, 400, 500)), _placement(2, start[2], unplaced=True))
+    second = _cand(_placement(1, Rect(0, 0, 400, 500)), _placement(2, Rect(800, 0, 400, 500)))
+    result = apply_plan(
+        first,
+        _request(start),
+        backend=be,
+        re_solver=lambda _: ArrangePlan((second,)),
+        max_rounds=3,
+    )
+    assert result.rounds == 3
+    assert ("set", 2) not in be.calls and be.rects[2] == start[2]
+    assert 2 in result.failed_hwnds and 2 not in result.applied_hwnds
+
+
+def test_p1_legacy_new_window_not_raised_in_stack() -> None:
+    start = {1: Rect(0, 0, 500, 500), 2: Rect(600, 0, 500, 500)}
+    be = _NoExtendLegacy(start)
+    be.min_sizes[1] = (700, 500)
+    first = _cand(_placement(1, Rect(0, 0, 400, 500)), _placement(2, start[2], unplaced=True))
+    second = _cand(
+        _placement(1, Rect(0, 0, 700, 500)),
+        _placement(2, Rect(800, 0, 400, 500), stacked=True),
+        stacks=((2,),),
+    )
+    apply_plan(first, _request(start), backend=be, re_solver=lambda _: ArrangePlan((second,)))
+    assert ("raise", 2) not in be.calls
+    assert ("set", 2) not in be.calls
