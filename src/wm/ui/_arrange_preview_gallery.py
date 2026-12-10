@@ -21,15 +21,13 @@ from wm.types import (
     Rect,
     WindowRole,
 )
+from wm.ui._arrange_preview_card import _PreviewArt
 from wm.ui._arrange_preview_common import (
-    DIM_ALPHA,
     build_boxes,
     default_selection,
+    dim_alpha,
 )
-from wm.ui._arrange_preview_panel import (
-    _HudPanel,
-    _PreviewArt,
-)
+from wm.ui._arrange_preview_panel import _HudPanel
 from wm.ui.theme import Theme, with_alpha
 from wm.ui.tokens import RADIUS, SIZE
 from wm.ui.widgets import ThemeAware
@@ -150,7 +148,7 @@ class _PreviewCanvas(QWidget, ThemeAware):
         painter.fillRect(self.rect(), QColor(p.window))
         for box in self._boxes:
             self._paint_mock_window(painter, self._map(box.current), theme)
-        painter.fillRect(self._area_rect(), QColor(with_alpha(p.shadow, DIM_ALPHA)))
+        painter.fillRect(self._area_rect(), QColor(with_alpha(p.shadow, dim_alpha())))
         self._art.paint(
             painter,
             [(box, self._map(box.target)) for box in self._boxes],

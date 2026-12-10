@@ -13,7 +13,6 @@ from PySide6.QtGui import (
     QPaintEvent,
     QPen,
 )
-from PySide6.QtWidgets import QWidget
 
 from wm.types import (
     ArrangePlan,
@@ -23,26 +22,31 @@ from wm.types import (
     WindowRole,
 )
 from wm.ui import motion
+from wm.ui._arrange_preview_a11y import CardAccessors
+from wm.ui._arrange_preview_card import _PreviewArt
 from wm.ui._arrange_preview_common import (
     _DIRECTIONS,
     _KEY_BINDINGS,
     _TRAIL_LEN,
     _TRAIL_RADIUS,
-    DIM_ALPHA,
+    NUDGE_PX,
     SLIDE_CURVE,
     SLIDE_SPEED,
     GhostBox,
     KeyGrabber,
     build_boxes,
     default_selection,
+    dim_alpha,
     key_action,
     neighbor_index,
     preview_window_flags,
 )
-from wm.ui._arrange_preview_panel import (
-    _HudPanel,
-    _PreviewArt,
+from wm.ui._arrange_preview_drag import (
+    nudge,
 )
+from wm.ui._arrange_preview_icons import AppIconCache
+from wm.ui._arrange_preview_panel import _HudPanel
+from wm.ui._arrange_preview_pointer import PointerMixin
 from wm.ui.arrange_preview_geom import Layout, commit_user_edit
 from wm.ui.geometry import ScreenGeom, physical_to_logical_rect, qt_screens
 from wm.ui.theme import Theme, with_alpha
@@ -51,11 +55,10 @@ from wm.ui.widgets import ThemeAware
 
 logger = logging.getLogger(__name__)
 
-
 # --------------------------------------------------------------------------- 浮层
 
 
-class ArrangePreviewOverlay(QWidget, ThemeAware):
+class ArrangePreviewOverlay(PointerMixin, ThemeAware):
     """排布预览浮层：桌面压暗 + 幽灵框 + 底部提示面板。
 
     Signals:
@@ -80,7 +83,6 @@ class ArrangePreviewOverlay(QWidget, ThemeAware):
         super().__init__(None, preview_window_flags())
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
-        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setWindowTitle("自适应窗口管理器 - 排布预览")
         self._hotkeys = hotkeys
@@ -92,6 +94,11 @@ class ArrangePreviewOverlay(QWidget, ThemeAware):
         self._windows: dict[int, ArrangeWindowInput] = {}
         self._screens: list[ScreenGeom] = []
         self._area: Rect = Rect(0, 0, 0, 0)  # 工作区（逻辑坐标）
+        self._work_area: Rect = Rect(0, 0, 0, 0)  # 工作区（物理像素），拖动 / 微调的边界
+        self._init_pointer()
+        self._icons = AppIconCache()
+        self._accessors = CardAccessors(self)
+        self._closing = False
         self._index = 0
         self._boxes: tuple[GhostBox, ...] = ()
         self._selected: int | None = None
@@ -107,6 +114,10 @@ class ArrangePreviewOverlay(QWidget, ThemeAware):
         self._delays_ms: dict[int, float] = {}
         self._slide_ms = float(motion.duration(SLIDE_SPEED))
         self._hud: _HudPanel | None = None
+        # 入场 / 退场只做淡入淡出（v0.3）；弹性飞入随 v0.4 液态玻璃前端一起做
+        self._fade = motion.make_animation(self, 0.0, 1.0, speed="fast", curve="decelerate")
+        self._fade.valueChanged.connect(self._on_fade)
+        self._fade.finished.connect(self._on_fade_finished)
         self._watch_theme()
 
     # -- 只读状态（测试与日志用） ------------------------------------------
@@ -182,9 +193,15 @@ class ArrangePreviewOverlay(QWidget, ThemeAware):
         self._screens = list(screens) if screens is not None else qt_screens()
         self._area = physical_to_logical_rect(work_area, self._screens)
         self._index = 0
+        self._work_area = work_area
+        self._fade.stop()
+        self._closing = False
         self._boxes = build_boxes(plan.candidates[0], self._windows)
         self._selected = default_selection(self._boxes)
-        self._shown = {box.hwnd: self._map(box.current) for box in self._boxes}
+        self._shown = {box.hwnd: self._map(box.target) for box in self._boxes}
+        self._art.icons = {
+            hwnd: icon for hwnd in self._windows if (icon := self._icons.icon_for_hwnd(hwnd))
+        }
         self.setGeometry(self._area.x, self._area.y, self._area.width, self._area.height)
         self._grab_keys()
         self._sync_hud()
@@ -193,12 +210,30 @@ class ArrangePreviewOverlay(QWidget, ThemeAware):
         # 两个顶层置顶窗口按显示顺序排列，提示面板必须最后提升。
         if self._hud is not None:
             self._hud.raise_()
-        self._start_slide()
+        self._sync_accessors()
+        self._start_fade(0.0, 1.0)
         self.update()
 
-    def hide_preview(self) -> None:
-        """关闭预览：注销临时热键、停动画、隐藏浮层和提示面板（不留残留）。"""
+    def hide_preview(self, *, fade: bool = False) -> None:
+        """关闭预览：注销临时热键、停动画、隐藏浮层和提示面板（不留残留）。
+
+        ``fade=True`` 且允许动效时先淡出再隐藏；热键和拖动状态立即释放，淡出期间不再响应输入。
+        """
+        if fade and self.isVisible() and motion.rich_motion():
+            self._release_keys()
+            self._cancel_drag()
+            self._closing = True
+            self._start_fade(self.windowOpacity(), 0.0)
+            return
+        self._finish_hide()
+
+    def _finish_hide(self) -> None:
         self._release_keys()
+        self._cancel_drag()
+        self._fade.stop()
+        self._closing = False
+        self._set_opacity(1.0)
+        self._accessors.clear()
         self._slide.stop()
         self._plan = None
         self._boxes = ()
@@ -222,7 +257,7 @@ class ArrangePreviewOverlay(QWidget, ThemeAware):
         self, key: int, modifiers: Qt.KeyboardModifier = Qt.KeyboardModifier.NoModifier
     ) -> bool:
         """处理一个按键；返回是否认识这个键（热键回调和 ``keyPressEvent`` 都走这里）。"""
-        if self._plan is None:
+        if self._plan is None or self._closing:
             return False
         action = key_action(key, modifiers)
         if action is None:
@@ -246,6 +281,8 @@ class ArrangePreviewOverlay(QWidget, ThemeAware):
             self._cancel()
         elif action in _DIRECTIONS:
             self._move_selection(action)
+        elif action.startswith("nudge_"):
+            self._nudge_selected(action.removeprefix("nudge_"))
         elif action == "primary":
             if self._selected is not None:
                 self.role_change_requested.emit(self._selected, WindowRole.PRIMARY)
@@ -272,6 +309,7 @@ class ArrangePreviewOverlay(QWidget, ThemeAware):
         if self._selected not in {box.hwnd for box in self._boxes}:
             self._selected = default_selection(self._boxes)
         self._sync_hud()
+        self._sync_accessors()
         self._start_slide()
         self.candidate_changed.emit(index)
 
@@ -286,7 +324,17 @@ class ArrangePreviewOverlay(QWidget, ThemeAware):
         self._boxes = build_boxes(layout.candidate, self._windows)
         self._shown = {box.hwnd: self._map(box.target) for box in self._boxes}
         self._sync_hud()
+        self._sync_accessors()
         self.update()
+
+    def _nudge_selected(self, direction: str) -> None:
+        """Shift+方向键：把选中卡片平移 ``NUDGE_PX``，和鼠标拖动走同一条“用户修改”通道。"""
+        box = self.selected_box()
+        if box is None:
+            return
+        moved = nudge(box.target, direction, NUDGE_PX, self._work_area)
+        if moved != box.target:
+            self.edit_rects({box.hwnd: moved})
 
     def _move_selection(self, direction: str) -> None:
         if not self._boxes:
@@ -306,11 +354,11 @@ class ArrangePreviewOverlay(QWidget, ThemeAware):
     def _accept(self) -> None:
         index = self._index
         self.accepted_candidate = self.current_candidate()
-        self.hide_preview()  # 先收掉浮层，再通知调用方去应用
+        self.hide_preview(fade=True)  # 先收掉浮层，再通知调用方去应用
         self.accepted.emit(index)
 
     def _cancel(self) -> None:
-        self.hide_preview()
+        self.hide_preview(fade=True)
         self.cancelled.emit()
 
     # -- 临时热键 ----------------------------------------------------------
@@ -360,6 +408,7 @@ class ArrangePreviewOverlay(QWidget, ThemeAware):
             hud = _HudPanel()
             hud.apply_requested.connect(self._accept)
             hud.cancel_requested.connect(self._cancel)
+            hud.candidate_requested.connect(self.set_candidate)
             self._hud = hud
         return self._hud
 
@@ -456,10 +505,11 @@ class ArrangePreviewOverlay(QWidget, ThemeAware):
         painter = QPainter(self)
         try:
             # 先压暗桌面，再画幽灵框
-            painter.fillRect(self.rect(), QColor(with_alpha(self._theme.p.shadow, DIM_ALPHA)))
+            painter.fillRect(self.rect(), QColor(with_alpha(self._theme.p.shadow, dim_alpha())))
             boxes = [(box, self._shown.get(box.hwnd, self._map(box.target))) for box in self._boxes]
             self._art.paint(painter, boxes, self._selected, self._theme)
             self._paint_swarm(painter)
+            self._paint_drag_readout(painter)
         finally:
             painter.end()  # 绘制中途抛异常也必须结束画笔，否则整屏浮层会黑屏卡死
 
@@ -490,3 +540,37 @@ class ArrangePreviewOverlay(QWidget, ThemeAware):
                 r = _TRAIL_RADIUS * (0.4 + 0.6 * age)
                 painter.drawEllipse(pt, r, r)
         painter.restore()
+
+    # -- 淡入淡出（v0.3 唯一的入场 / 退场动效）-----------------------------
+
+    def _set_opacity(self, value: float) -> None:
+        self.setWindowOpacity(value)
+        if self._hud is not None:
+            self._hud.setWindowOpacity(value)
+
+    def _start_fade(self, start: float, end: float) -> None:
+        """``rich_motion()`` 为假（系统关动画、远程会话、已掉帧）时直接到终点，不播放。"""
+        self._fade.stop()
+        if not motion.rich_motion():
+            self._set_opacity(end)
+            return
+        self._fade.setStartValue(float(start))
+        self._fade.setEndValue(float(end))
+        self._fade.setDuration(motion.duration("fast"))
+        self._set_opacity(start)
+        self._fade.start()
+
+    def _on_fade(self, value: object) -> None:
+        if isinstance(value, float):
+            self._set_opacity(value)
+
+    def _on_fade_finished(self) -> None:
+        if self._closing:
+            self._finish_hide()
+
+    # -- 无障碍 ------------------------------------------------------------
+
+    def _sync_accessors(self) -> None:
+        self._accessors.sync(
+            self._boxes, lambda box: self._shown.get(box.hwnd) or self._map(box.target)
+        )

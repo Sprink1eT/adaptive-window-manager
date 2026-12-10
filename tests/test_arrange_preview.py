@@ -305,7 +305,7 @@ def test_preview_flags_do_not_steal_focus_or_taskbar() -> None:
     assert flags & Qt.WindowType.WindowStaysOnTopHint
     assert flags & Qt.WindowType.Tool  # 不进任务栏
     assert flags & Qt.WindowType.WindowDoesNotAcceptFocus  # 不抢焦点
-    assert flags & Qt.WindowType.WindowTransparentForInput  # 幽灵框鼠标穿透
+    assert not flags & Qt.WindowType.WindowTransparentForInput  # 卡片要接收拖动
 
     hud = hud_window_flags()
     assert hud & Qt.WindowType.Tool
@@ -316,7 +316,7 @@ def test_preview_flags_do_not_steal_focus_or_taskbar() -> None:
 def test_overlay_attributes_never_take_focus(overlay: ArrangePreviewOverlay) -> None:
     assert overlay.focusPolicy() == Qt.FocusPolicy.NoFocus
     assert overlay.testAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
-    assert overlay.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+    assert not overlay.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
     assert overlay.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
     # 浮层不抢焦点，所以全局热键是唯一入口：注册必须发生
     assert _grabber(overlay).registered
@@ -519,6 +519,10 @@ def test_hotkeys_registered_while_visible_and_released_after(
         "arrange_preview_right",
         "arrange_preview_up",
         "arrange_preview_down",
+        "arrange_preview_nudge_left",
+        "arrange_preview_nudge_right",
+        "arrange_preview_nudge_up",
+        "arrange_preview_nudge_down",
         "arrange_preview_primary",
         "arrange_preview_exclude",
         "arrange_preview_lock",
@@ -540,6 +544,10 @@ def test_hotkeys_registered_while_visible_and_released_after(
         "arrange_preview_right",
         "arrange_preview_up",
         "arrange_preview_down",
+        "arrange_preview_nudge_left",
+        "arrange_preview_nudge_right",
+        "arrange_preview_nudge_up",
+        "arrange_preview_nudge_down",
         "arrange_preview_primary",
         "arrange_preview_exclude",
         "arrange_preview_lock",
@@ -580,18 +588,20 @@ def test_dpi_scaling_maps_physical_to_logical(qapp: QApplication, no_animations:
     view.deleteLater()
 
 
-def test_ghost_boxes_slide_from_current_to_target(
+def test_ghost_boxes_slide_between_candidates(
     qapp: QApplication, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """动画开启时：幽灵框从排布前的矩形滑到求解器给的目标矩形（真实窗口不动）。"""
+    """动画开启时：切候选后幽灵框滑到新目标矩形（入场只淡入，不再从真实窗口位置飞入）。"""
     monkeypatch.setattr(motion, "animations_enabled", lambda: True)
     plan, windows = _plan_and_windows()
     view = ArrangePreviewOverlay(hotkeys=_FakeGrabber())
     view.show_plan(plan, windows, WORK_AREA, screens=SCREENS_100)
+    first = plan.candidates[0].placements[0].rect
     start = view.shown_rect(1)
     assert start is not None
-    assert (start.x(), start.y(), start.width(), start.height()) == (40, 60, 900, 700)
-    target = plan.candidates[0].placements[0].rect
+    assert (start.width(), start.height()) == (first.width, first.height)  # 入场直接在目标位置
+    view.set_candidate(1)
+    target = plan.candidates[1].placements[0].rect
 
     def arrived() -> bool:
         rect = view.shown_rect(1)
@@ -732,6 +742,10 @@ def test_hud_reflows_hints_when_narrow(qapp: QApplication) -> None:
                 "_arrange_preview_common.py",
                 "_arrange_preview_panel.py",
                 "_arrange_preview_gallery.py",
+                "_arrange_preview_card.py",
+                "_arrange_preview_drag.py",
+                "_arrange_preview_pointer.py",
+                "_arrange_preview_a11y.py",
             ),
             ("SPACE[", "SIZE[", "RADIUS[", "TYPE["),
         ),
@@ -832,6 +846,7 @@ def test_swarm_trails_grow_during_slide_and_clear_after(
     plan, windows = _plan_and_windows()
     view = ArrangePreviewOverlay(hotkeys=_FakeGrabber())
     view.show_plan(plan, windows, WORK_AREA, screens=SCREENS_100)
+    view.set_candidate(1)
     assert _wait_until(qapp, lambda: any(len(t) >= 2 for t in view._trails.values()), 2.0)
     assert _wait_until(qapp, lambda: view._slide.state() == view._slide.State.Stopped, 3.0)
     assert not view._trails
@@ -856,6 +871,7 @@ def test_paint_during_slide_raises_nothing(
     plan, windows = _plan_and_windows()
     view = ArrangePreviewOverlay(hotkeys=_FakeGrabber())
     view.show_plan(plan, windows, WORK_AREA, screens=SCREENS_100)
+    view.set_candidate(1)
     deadline = time.monotonic() + 1.0
     while time.monotonic() < deadline and not any(len(t) >= 3 for t in view._trails.values()):
         qapp.processEvents()

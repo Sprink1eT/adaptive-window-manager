@@ -1,10 +1,11 @@
-"""排布预览的幽灵框绘制与底部提示面板。"""
+"""排布预览的底部提示面板。"""
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
+from functools import partial
 
-from PySide6.QtCore import QRect, QRectF, Qt, Signal
+from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import (
     QColor,
     QFontMetrics,
@@ -23,188 +24,20 @@ from wm.ui._arrange_preview_common import (
     CANCEL_LABEL,
     CANDIDATE_BADGE,
     COST_LABELS,
-    FOCUS_RING,
-    GHOST_RADIUS,
-    GHOST_STROKE,
     HINT_COLUMNS,
     HUD_CONTENT_WIDTH,
     HUD_MAX_WIDTH,
     KEY_HINTS,
-    LABEL_INSET,
     RELAX_LABEL,
     SELECTED_LABEL,
-    STACK_INSET,
     TITLE,
     TOTAL_COST_LABEL,
-    UNMEASURED_LABEL,
     WHY_COLUMNS,
     GhostBox,
-    _font,
     hud_window_flags,
 )
-from wm.ui.theme import Theme
-from wm.ui.tokens import RADIUS, SIZE, SPACE, TYPE
+from wm.ui.tokens import RADIUS, SIZE, SPACE
 from wm.ui.widgets import Badge, Button, FluentWindow, KeyCaps, text_label
-
-# --------------------------------------------------------------------------- 绘制
-
-
-class _PreviewArt:
-    """幽灵框的全部绘制（真实浮层和图库预览共用一份代码，保证截图就是真实效果）。"""
-
-    def __init__(self) -> None:
-        self.f_name = _font("body_strong")
-        self.f_caption = _font("caption")
-
-    def paint(
-        self,
-        painter: QPainter,
-        boxes: Sequence[tuple[GhostBox, QRectF]],
-        selected_hwnd: int | None,
-        theme: Theme,
-    ) -> None:
-        """画全部幽灵框。``boxes`` 是 (数据, 画布矩形) 列表，矩形已换算成画布坐标。"""
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
-        # 叠放格：多个窗口共享同一矩形时逐层内缩，否则后画的会完全盖住先画的
-        seen: dict[tuple[float, float, float, float], int] = {}
-        for box, rect in boxes:
-            key = (rect.x(), rect.y(), rect.width(), rect.height())
-            layer = seen.get(key, 0)
-            seen[key] = layer + 1
-            inset = layer * STACK_INSET
-            self._paint_box(
-                painter,
-                rect.adjusted(inset, inset, -inset, -inset),
-                box,
-                box.hwnd == selected_hwnd,
-                theme,
-            )
-
-    def _paint_box(
-        self,
-        painter: QPainter,
-        rect: QRectF,
-        box: GhostBox,
-        selected: bool,
-        theme: Theme,
-    ) -> None:
-        p = theme.p
-        radius = float(GHOST_RADIUS)
-        if box.unplaced:
-            fill, stroke = p.info_bg, p.text_tertiary
-        else:
-            fill, stroke = theme.accent.selection, theme.accent.fill
-        painter.save()
-        painter.setPen(QPen(QColor(stroke), GHOST_STROKE))
-        painter.setBrush(QColor(fill))
-        painter.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), radius, radius)
-        if selected:
-            half = FOCUS_RING / 2
-            painter.setPen(QPen(QColor(theme.accent.text), FOCUS_RING))
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawRoundedRect(
-                rect.adjusted(-half, -half, half, half), radius + half, radius + half
-            )
-        reserve = self._unmeasured_width() + SPACE["xs"] if box.unmeasured else 0.0
-        self._paint_label(painter, rect, box, theme, reserve)
-        if box.unmeasured:
-            self._paint_unmeasured(painter, rect, theme)
-        painter.restore()
-
-    # -- 标签 --------------------------------------------------------------
-
-    def _unmeasured_width(self) -> float:
-        metrics = QFontMetrics(self.f_caption)
-        return metrics.horizontalAdvance(UNMEASURED_LABEL) + 2 * SPACE["sm"]
-
-    def _paint_label(
-        self,
-        painter: QPainter,
-        rect: QRectF,
-        box: GhostBox,
-        theme: Theme,
-        reserve_right: float,
-    ) -> None:
-        """左上角的不透明标签：应用名（半粗）+ 角色小字。
-
-        为什么标签要自己的底色：幽灵框是半透明强调色压在任意壁纸上，文字直接画上去对比度
-        没法保证；用 ``flyout`` 底色垫一层，任何壁纸上都读得清。
-        """
-        p = theme.p
-        inner = rect.adjusted(LABEL_INSET, LABEL_INSET, -LABEL_INSET, -LABEL_INSET)
-        avail_w = inner.width() - reserve_right
-        if avail_w < SPACE["xxl"] or inner.height() < TYPE["caption"].line:
-            return  # 幽灵框太小：只画框，不塞文字（宁可不画，也不要画一坨截断的字）
-        pad_x, pad_y = SPACE["sm"], SPACE["xs"]
-        text_w = max(1, int(avail_w - 2 * pad_x))
-        name_metrics = QFontMetrics(self.f_name)
-        # 用 QRect 版 boundingRect：返回按 text_w 折行后的实际宽高
-        name_box = name_metrics.boundingRect(
-            QRect(0, 0, text_w, 0), Qt.TextFlag.TextWordWrap, box.app_name
-        )
-        name_h = name_box.height()
-        sub_h = TYPE["caption"].line
-        chip_h: float = name_h + sub_h + 2 * pad_y
-        if chip_h > inner.height():
-            # 高度只够一行：应用名退化成单行省略号，角色小字不画
-            sub_h = 0
-            name_h = name_metrics.height()
-            chip_h = min(inner.height(), name_h + 2 * pad_y)
-        name_w = min(text_w, name_box.width())
-        sub_w = QFontMetrics(self.f_caption).horizontalAdvance(box.subtitle)
-        chip_w = min(avail_w, max(name_w, sub_w) + 2 * pad_x)
-        chip = QRectF(inner.left(), inner.top(), chip_w, chip_h)
-
-        painter.save()
-        painter.setPen(QPen(QColor(p.flyout_stroke), SIZE["stroke"]))
-        painter.setBrush(QColor(p.flyout))
-        painter.drawRoundedRect(
-            chip.adjusted(0.5, 0.5, -0.5, -0.5), float(GHOST_RADIUS), float(GHOST_RADIUS)
-        )
-        painter.setClipRect(chip.adjusted(1, 1, -1, -1))
-        painter.setPen(QColor(p.text))
-        painter.setFont(self.f_name)
-        name_rect = QRectF(chip.left() + pad_x, chip.top() + pad_y, chip_w - 2 * pad_x, name_h)
-        if sub_h:
-            painter.drawText(
-                name_rect,
-                Qt.TextFlag.TextWordWrap | Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop,
-                box.app_name,
-            )
-        else:
-            painter.drawText(
-                name_rect,
-                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                name_metrics.elidedText(
-                    box.app_name, Qt.TextElideMode.ElideRight, int(name_rect.width())
-                ),
-            )
-        if sub_h:
-            painter.setFont(self.f_caption)
-            painter.setPen(QColor(p.text_secondary))
-            painter.drawText(
-                QRectF(chip.left() + pad_x, name_rect.bottom(), chip_w - 2 * pad_x, sub_h),
-                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                box.subtitle,
-            )
-        painter.restore()
-
-    def _paint_unmeasured(self, painter: QPainter, rect: QRectF, theme: Theme) -> None:
-        """右上角“未测量”胶囊：包络还是估计值，提醒这个窗口的尺寸没有实测依据。"""
-        p = theme.p
-        height = float(TYPE["caption"].line)
-        width = self._unmeasured_width()
-        pill = QRectF(rect.right() - LABEL_INSET - width, rect.top() + LABEL_INSET, width, height)
-        painter.save()
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(p.caution_bg))
-        painter.drawRoundedRect(pill, height / 2, height / 2)
-        painter.setFont(self.f_caption)
-        painter.setPen(QColor(p.caution))
-        painter.drawText(pill, Qt.AlignmentFlag.AlignCenter, UNMEASURED_LABEL)
-        painter.restore()
-
 
 # --------------------------------------------------------------------------- 底部提示面板
 
@@ -218,6 +51,7 @@ class _HudPanel(FluentWindow):
 
     apply_requested = Signal()
     cancel_requested = Signal()
+    candidate_requested = Signal(int)  # 点底栏候选胶囊：参数是候选序号
 
     def __init__(self) -> None:
         super().__init__(None, backdrop=True)
@@ -232,6 +66,10 @@ class _HudPanel(FluentWindow):
 
         self._title_label = text_label(TITLE, "section")
         self._candidate_badge = Badge(CANDIDATE_BADGE.format(index=1, count=1), "accent")
+        self._capsules: list[Button] = []
+        self._capsule_row = QHBoxLayout()
+        self._capsule_row.setContentsMargins(0, 0, 0, 0)
+        self._capsule_row.setSpacing(SPACE["xs"])
         self._relax_badge = Badge("", "caution")
         self._relax_badge.setVisible(False)
         self._selected_label = text_label("", "caption")
@@ -243,6 +81,7 @@ class _HudPanel(FluentWindow):
         head.setSpacing(SPACE["sm"])
         head.addWidget(self._title_label)
         head.addWidget(self._candidate_badge)
+        head.addLayout(self._capsule_row)
         head.addWidget(self._relax_badge)
         head.addStretch(1)
         head.addWidget(self._selected_label)
@@ -376,6 +215,7 @@ class _HudPanel(FluentWindow):
         selected: GhostBox | None,
     ) -> None:
         self._candidate_badge.setText(CANDIDATE_BADGE.format(index=index + 1, count=count))
+        self._sync_capsules(index, count)
         relax = candidate.relaxation_level if candidate is not None else 0
         self._relax_badge.setVisible(relax > 0)
         if relax > 0:
@@ -385,6 +225,27 @@ class _HudPanel(FluentWindow):
             self._why_text.setText(candidate.explanation)
             self._fill_costs(candidate)
         self._relayout()
+
+    def _sync_capsules(self, index: int, count: int) -> None:
+        """候选胶囊：一个候选一粒，当前项用主按钮样式；只有一个候选时不显示。"""
+        while len(self._capsules) > count:
+            capsule = self._capsules.pop()
+            self._capsule_row.removeWidget(capsule)
+            capsule.deleteLater()
+        while len(self._capsules) < count:
+            number = len(self._capsules)
+            capsule = self._make_button(
+                str(number + 1), "standard", partial(self.candidate_requested.emit, number)
+            )
+            capsule.setAccessibleName(f"候选 {number + 1}")
+            self._capsule_row.addWidget(capsule)
+            self._capsules.append(capsule)
+        # 有胶囊时“候选 n/m”徽章是重复信息，收起它给标题行腾地方
+        self._candidate_badge.setVisible(count <= 1)
+        for number, capsule in enumerate(self._capsules):
+            capsule.setVisible(count > 1)
+            variant = "primary" if number == index else "standard"
+            capsule.set_variant(variant)
 
     def set_why_visible(self, visible: bool) -> None:
         self._why.setVisible(visible)
@@ -440,7 +301,8 @@ class _HudPanel(FluentWindow):
         """“选中：xxx”。应用名极长时省略并把全文放进 tooltip，绝不把标题行撑破。"""
         fixed = (
             self._title_label.sizeHint().width()
-            + self._candidate_badge.sizeHint().width()
+            + (0 if self._candidate_badge.isHidden() else self._candidate_badge.sizeHint().width())
+            + sum(c.sizeHint().width() + SPACE["xs"] for c in self._capsules if not c.isHidden())
             + self._cancel_btn.sizeHint().width()
             + self._apply_btn.sizeHint().width()
             + 5 * SPACE["sm"]

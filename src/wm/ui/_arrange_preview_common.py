@@ -19,13 +19,20 @@ from wm.types import (
     WindowPlacement,
     WindowRole,
 )
+from wm.ui.theme import transparency_enabled
 from wm.ui.theme_manager import base_font
 from wm.ui.tokens import RADIUS, SIZE, SPACE, TYPE
 
 # --------------------------------------------------------------------------- 令牌派生量
 
-# 桌面压暗约 40%（任务 38）。取“阴影基色”的色相（黑）并替换透明度，不新增颜色令牌。
-DIM_ALPHA = 0x66
+# 桌面压暗：取“阴影基色”的色相（黑）并替换透明度，不新增颜色令牌。
+# 蒙版只负责把背景压下去、让卡片跳出来：正常 25%；系统关了“透明效果”（降低透明度）时
+# 退到 40%，没有半透明材质帮忙，需要更深的底色保证卡片可读（任务 55b 规格 2）。
+DIM_ALPHA = 0x66  # 40%：降低透明度时使用
+DIM_ALPHA_LIGHT = 0x40  # 25%：默认
+SNAP_THRESHOLD_PX = 12  # 吸附阈值（物理像素，规格 4）
+SNAP_GRID_COLUMNS = 12  # 网格吸附：工作区宽度 12 等分，覆盖二分、三分、四分线
+NUDGE_PX = 16  # Shift+方向键微调步长（物理像素）
 GHOST_RADIUS = RADIUS["control"]  # 幽灵框圆角
 GHOST_STROKE = SIZE["stroke"]  # 幽灵框描边 1 px
 FOCUS_RING = SIZE["focus_stroke"]  # 选中项焦点环 2 px
@@ -39,6 +46,12 @@ HUD_CONTENT_WIDTH = SIZE["page_max_width"] // 2  # 提示面板内容宽下限 4
 HUD_MAX_WIDTH = SIZE["page_max_width"]  # 再宽也不超过页面内容列上限
 HINT_COLUMNS = 4  # 键位说明默认 4 列；放不下时依次重排成 3 列、2 列
 WHY_COLUMNS = 4  # “为什么这样排”里代价分项的列数：名称 / 数值 / 名称 / 数值
+
+
+def dim_alpha() -> int:
+    """当前蒙版透明度：随系统“透明效果”开关降级（见 ``DIM_ALPHA_LIGHT``）。"""
+    return DIM_ALPHA_LIGHT if transparency_enabled() else DIM_ALPHA
+
 
 # --------------------------------------------------------------------------- 文案
 
@@ -90,6 +103,10 @@ KEY_HINTS: tuple[tuple[tuple[str, str, str], ...], ...] = (
         ("L", "锁定", "锁定选中窗口的位置"),
         ("←+→+↑+↓", "选窗口", "方向键在窗口之间移动选中项"),
     ),
+    (
+        ("Alt", "拖动不吸附", "拖动卡片移动或缩放；按住 Alt 临时关闭吸附"),
+        ("Shift", "+方向微调", "Shift+方向键微调选中卡片的位置"),
+    ),
 )
 
 # 预览期间临时注册的全局热键：(热键名, 组合键, 动作, 是否允许长按重复)
@@ -102,6 +119,10 @@ _KEY_BINDINGS: tuple[tuple[str, str, str, bool], ...] = (
     ("arrange_preview_right", "Right", "right", True),
     ("arrange_preview_up", "Up", "up", True),
     ("arrange_preview_down", "Down", "down", True),
+    ("arrange_preview_nudge_left", "Shift+Left", "nudge_left", True),
+    ("arrange_preview_nudge_right", "Shift+Right", "nudge_right", True),
+    ("arrange_preview_nudge_up", "Shift+Up", "nudge_up", True),
+    ("arrange_preview_nudge_down", "Shift+Down", "nudge_down", True),
     ("arrange_preview_primary", "P", "primary", False),
     ("arrange_preview_exclude", "X", "exclude", False),
     ("arrange_preview_lock", "L", "lock", False),
@@ -113,6 +134,14 @@ _DIRECTIONS: dict[str, tuple[int, int]] = {
     "right": (1, 0),
     "up": (0, -1),
     "down": (0, 1),
+}
+
+
+_ARROW_KEYS: dict[int, str] = {
+    Qt.Key.Key_Left: "left",
+    Qt.Key.Key_Right: "right",
+    Qt.Key.Key_Up: "up",
+    Qt.Key.Key_Down: "down",
 }
 
 
@@ -133,12 +162,14 @@ class KeyGrabber(Protocol):
 
 
 def preview_window_flags() -> Qt.WindowType:
-    """幽灵框浮层的窗口标志（单独成函数，方便测试断言）。"""
+    """幽灵框浮层的窗口标志（单独成函数，方便测试断言）。
+
+    不再鼠标穿透：卡片要接收拖动。浮层只盖工作区，预览期间点击落在蒙版上不会误触下面的窗口。
+    """
     return (
         Qt.WindowType.FramelessWindowHint
         | Qt.WindowType.WindowStaysOnTopHint
         | Qt.WindowType.Tool
-        | Qt.WindowType.WindowTransparentForInput
         | Qt.WindowType.WindowDoesNotAcceptFocus
         | Qt.WindowType.NoDropShadowWindowHint
     )
@@ -300,14 +331,9 @@ def key_action(key: int, modifiers: Qt.KeyboardModifier) -> str | None:
         return "accept"
     if key == Qt.Key.Key_Escape:
         return "cancel"
-    if key == Qt.Key.Key_Left:
-        return "left"
-    if key == Qt.Key.Key_Right:
-        return "right"
-    if key == Qt.Key.Key_Up:
-        return "up"
-    if key == Qt.Key.Key_Down:
-        return "down"
+    direction = _ARROW_KEYS.get(key)
+    if direction is not None:
+        return f"nudge_{direction}" if shift else direction
     if key == Qt.Key.Key_P:
         return "primary"
     if key == Qt.Key.Key_X:

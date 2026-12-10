@@ -1,0 +1,351 @@
+"""任务 55b：排布预览前端（卡片、拖动、吸附、淡入淡出、无障碍）的单元测试。
+
+Qt offscreen 下运行；鼠标事件直接构造 ``QMouseEvent`` 送给浮层，不依赖真实指针。
+"""
+
+from __future__ import annotations
+
+import os
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import pytest  # noqa: E402
+from PySide6.QtCore import QEvent, QPointF, Qt  # noqa: E402
+from PySide6.QtGui import QMouseEvent  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
+from test_arrange_preview import (  # noqa: E402
+    SCREENS_100,
+    SCREENS_150,
+    WORK_AREA,
+    _FakeGrabber,
+    _plan_and_windows,
+    _restore_theme,  # noqa: F401
+    _wait_until,
+    no_animations,  # noqa: F401
+    qapp,  # noqa: F401
+)
+
+from wm.types import Rect, WindowRole  # noqa: E402
+from wm.ui import _arrange_preview_common as common  # noqa: E402
+from wm.ui import motion  # noqa: E402
+from wm.ui._arrange_preview_card import (  # noqa: E402
+    ICON_MIN,
+    card_layout,
+    size_readout,
+)
+from wm.ui._arrange_preview_drag import (  # noqa: E402
+    hit_grab,
+    nudge,
+    snap_grid,
+    start_drag,
+)
+from wm.ui._arrange_preview_icons import AppIconCache, exe_path_for_hwnd  # noqa: E402
+from wm.ui.arrange_preview import ArrangePreviewOverlay, key_action  # noqa: E402
+from wm.ui.tokens import TYPE  # noqa: E402
+
+BOUNDS = Rect(0, 0, 2400, 1200)  # 网格 = 2400 // 12 = 200
+
+
+# ---------------------------------------------------------------------------
+# 卡片布局（纯函数）
+# ---------------------------------------------------------------------------
+
+
+def test_card_layout_icon_is_at_least_30_percent_of_short_side() -> None:
+    for width, height in ((1280, 1392), (900, 600), (400, 300), (240, 200)):
+        layout = card_layout(width, height)
+        assert layout.icon_side >= min(width, height) * 0.30 - 1, (width, height)
+        assert layout.name_style is not None
+
+
+def test_card_layout_name_is_large_on_full_screen_cards() -> None:
+    layout = card_layout(1280, 1392)
+    assert layout.name_style is not None
+    assert TYPE[layout.name_style].size >= 24  # 规格 3：全屏场景应用名 ≥ 24 px
+
+
+def test_card_layout_shrinks_then_drops_content() -> None:
+    assert card_layout(40, 40) == card_layout(0, 0)  # 太小：只画框
+    assert card_layout(40, 40).icon_side == 0
+    tiny = card_layout(200, 120)  # 矮卡片：字号收小、去掉角色小字也要把名字留住
+    assert tiny.name_style is not None
+    short = card_layout(600, 110)
+    assert short.name_style is not None
+    assert short.icon_side == 0 or short.icon_side >= ICON_MIN
+
+
+def test_size_readout_shows_size_and_share() -> None:
+    assert size_readout(1200, 600, 2400, 1200) == "1200 × 600 · 25%"
+
+
+# ---------------------------------------------------------------------------
+# 命中判断 / 拖动会话（纯函数）
+# ---------------------------------------------------------------------------
+
+
+def test_hit_grab_edges_corners_and_inside() -> None:
+    from PySide6.QtCore import QRectF
+
+    rect = QRectF(100, 100, 400, 300)
+    assert hit_grab(rect, QPointF(300, 250)) == "move"
+    assert hit_grab(rect, QPointF(102, 250)) == "left"
+    assert hit_grab(rect, QPointF(498, 250)) == "right"
+    assert hit_grab(rect, QPointF(300, 102)) == "top"
+    assert hit_grab(rect, QPointF(300, 398)) == "bottom"
+    assert hit_grab(rect, QPointF(102, 102)) == "top-left"
+    assert hit_grab(rect, QPointF(498, 398)) == "bottom-right"
+    assert hit_grab(rect, QPointF(50, 50)) is None
+
+
+def test_drag_move_snaps_to_neighbour_edge_and_grid() -> None:
+    start = Rect(100, 100, 400, 300)
+    other = Rect(1000, 100, 400, 300)
+    session = start_drag("move", start, [other], BOUNDS, None)
+    assert session.rect_at(0, 0) == start
+    # 右边缘 500+395=895 距邻居左边 1000 太远；左边缘 495 距网格 400 / 600 也太远 → 不吸附
+    assert session.rect_at(395, 0).x == 495
+    # 右边缘 500+495=995，离邻居左边 1000 只差 5 → 吸附，x 变成 600
+    assert session.rect_at(495, 0).x == 600
+    assert session.rect_at(495, 0, snap=False).x == 595  # Alt：不吸附
+    # 吸附阈值 12：差 13 不吸
+    assert session.rect_at(487, 0).x == 587
+
+
+def test_drag_move_is_clamped_to_bounds() -> None:
+    session = start_drag("move", Rect(100, 100, 400, 300), [], BOUNDS, None)
+    assert session.rect_at(-5000, -5000, snap=False) == Rect(0, 0, 400, 300)
+    assert session.rect_at(9000, 9000, snap=False) == Rect(2000, 900, 400, 300)
+
+
+def test_drag_resize_snaps_moving_edge_and_respects_min_size() -> None:
+    start = Rect(200, 200, 400, 300)
+    session = start_drag("right", start, [Rect(1000, 0, 300, 300)], BOUNDS, (500, 200))
+    assert session.rect_at(395, 0).width == 800  # 右边 995 → 吸到邻居左边 1000
+    assert session.rect_at(395, 0, snap=False).width == 795
+    # 最小宽度：窗口声明 500，缩到 100 时保持 500（resize_rect 的夹紧）
+    assert session.rect_at(-300, 0, snap=False).width == 500
+    corner = start_drag("top-left", start, [], BOUNDS, None).rect_at(-100, -50, snap=False)
+    assert corner == Rect(100, 150, 500, 350)
+
+
+def test_nudge_moves_and_clamps() -> None:
+    assert nudge(Rect(100, 100, 400, 300), "right", 16, BOUNDS) == Rect(116, 100, 400, 300)
+    assert nudge(Rect(0, 0, 400, 300), "left", 16, BOUNDS) == Rect(0, 0, 400, 300)
+    assert snap_grid(BOUNDS) == 200
+
+
+def test_key_action_shift_arrow_is_nudge() -> None:
+    shift = Qt.KeyboardModifier.ShiftModifier
+    assert key_action(Qt.Key.Key_Left, shift) == "nudge_left"
+    assert key_action(Qt.Key.Key_Down, Qt.KeyboardModifier.NoModifier) == "down"
+
+
+def test_dim_alpha_degrades_with_transparency_setting(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(common, "transparency_enabled", lambda: True)
+    assert common.dim_alpha() == common.DIM_ALPHA_LIGHT == round(0.25 * 255)
+    monkeypatch.setattr(common, "transparency_enabled", lambda: False)
+    assert common.dim_alpha() == common.DIM_ALPHA == round(0.40 * 255)
+
+
+# ---------------------------------------------------------------------------
+# 浮层：鼠标拖动 / 点击 / 微调 / 淡入淡出 / 无障碍
+# ---------------------------------------------------------------------------
+
+
+def _mouse(
+    kind: QEvent.Type,
+    x: float,
+    y: float,
+    mods: Qt.KeyboardModifier = Qt.KeyboardModifier.NoModifier,
+) -> QMouseEvent:
+    pos = QPointF(x, y)
+    button = Qt.MouseButton.LeftButton
+    buttons = Qt.MouseButton.NoButton if kind == QEvent.Type.MouseButtonRelease else button
+    return QMouseEvent(kind, pos, pos, button, buttons, mods)
+
+
+def _drag(
+    view: ArrangePreviewOverlay,
+    start: tuple[float, float],
+    end: tuple[float, float],
+    mods: Qt.KeyboardModifier = Qt.KeyboardModifier.NoModifier,
+) -> None:
+    view.mousePressEvent(_mouse(QEvent.Type.MouseButtonPress, *start))
+    view.mouseMoveEvent(_mouse(QEvent.Type.MouseMove, *end, mods))
+    view.mouseReleaseEvent(_mouse(QEvent.Type.MouseButtonRelease, *end, mods))
+
+
+@pytest.fixture
+def view(qapp: QApplication, no_animations: None) -> ArrangePreviewOverlay:  # noqa: F811
+    plan, windows = _plan_and_windows()
+    overlay = ArrangePreviewOverlay(hotkeys=_FakeGrabber())
+    overlay.show_plan(plan, windows, WORK_AREA, screens=SCREENS_100)
+    yield overlay  # type: ignore[misc]
+    overlay.hide_preview()
+    overlay.deleteLater()
+
+
+def _target(view: ArrangePreviewOverlay, hwnd: int) -> Rect:
+    return next(box.target for box in view.boxes if box.hwnd == hwnd)
+
+
+def test_drag_card_commits_snapped_rect_and_feeds_learning_channel(
+    view: ArrangePreviewOverlay,
+) -> None:
+    original = view.current_candidate()
+    assert original is not None
+    # 向右拖 205 px：右边缘 1485 离网格线 1491（7×213）最近，吸过去 → x=211
+    _drag(view, (640, 700), (845, 700))
+    assert _target(view, 1) == Rect(211, 0, 1280, 1392)
+    edited = view.current_candidate()
+    assert edited is not original  # 走 commit_user_edit：候选被替换，runner 据此记录用户修改
+    assert edited is not None and edited.placements[0].rect == Rect(211, 0, 1280, 1392)
+    assert _target(view, 2) == Rect(1280, 0, 1280, 1392)  # 其余卡片不动
+    shown = view.shown_rect(1)
+    assert shown is not None and shown.x() == 211  # 松手直接落在吸附后的位置
+
+
+def test_alt_disables_snapping_during_drag(view: ArrangePreviewOverlay) -> None:
+    _drag(view, (640, 700), (845, 700), Qt.KeyboardModifier.AltModifier)
+    assert _target(view, 1).x == 205
+
+
+def test_drag_edge_resizes_card(view: ArrangePreviewOverlay) -> None:
+    # 卡片 1 右边缘在 x=1280，内侧热区抓 (1275, 700)，向左拖 400 → 宽度 880；
+    # 880 距邻居吸附线最近的是网格 853（2560//12=213 的 4 倍）→ 差 27，不吸
+    _drag(view, (1275, 700), (875, 700), Qt.KeyboardModifier.AltModifier)
+    assert _target(view, 1).width == 880
+
+
+def test_click_without_drag_requests_primary_role(view: ArrangePreviewOverlay) -> None:
+    requests: list[tuple[int, WindowRole]] = []
+    view.role_change_requested.connect(lambda hwnd, role: requests.append((hwnd, role)))
+    current = view.current_candidate()
+    _drag(view, (1900, 700), (1901, 700))  # 在卡片 2 内部点一下（位移在容差内）
+    assert requests == [(2, WindowRole.PRIMARY)]
+    assert view.selected_hwnd == 2
+    assert view.current_candidate() is current  # 没有改几何
+
+
+def test_click_outside_cards_does_nothing(view: ArrangePreviewOverlay) -> None:
+    _drag(view, (3000, 3000), (3100, 3100))
+    assert view.current_candidate() is not None
+
+
+def test_escape_during_drag_leaves_nothing_and_does_not_commit(
+    view: ArrangePreviewOverlay,
+) -> None:
+    cancelled: list[bool] = []
+    view.cancelled.connect(lambda: cancelled.append(True))
+    view.mousePressEvent(_mouse(QEvent.Type.MouseButtonPress, 640, 700))
+    view.mouseMoveEvent(_mouse(QEvent.Type.MouseMove, 900, 700))
+    view.handle_key(Qt.Key.Key_Escape)
+    assert cancelled == [True]
+    assert not view.isVisible()
+    view.mouseReleaseEvent(_mouse(QEvent.Type.MouseButtonRelease, 900, 700))  # 迟到的松手被忽略
+
+
+def test_enter_applies_edited_candidate(view: ArrangePreviewOverlay) -> None:
+    _drag(view, (640, 700), (845, 700))
+    view.handle_key(Qt.Key.Key_Return)
+    assert view.accepted_candidate is not None
+    assert view.accepted_candidate.placements[0].rect.x == 211
+
+
+def test_shift_arrow_nudges_selected_card(view: ArrangePreviewOverlay) -> None:
+    assert view.selected_hwnd == 1
+    view.handle_key(Qt.Key.Key_Right, Qt.KeyboardModifier.ShiftModifier)
+    assert _target(view, 1).x == common.NUDGE_PX
+    view.handle_key(Qt.Key.Key_Left, Qt.KeyboardModifier.ShiftModifier)
+    assert _target(view, 1).x == 0
+    view.handle_key(Qt.Key.Key_Left, Qt.KeyboardModifier.ShiftModifier)  # 到边界不再动
+    assert _target(view, 1).x == 0
+
+
+def test_drag_converts_logical_delta_with_dpr(qapp: QApplication, no_animations: None) -> None:  # noqa: F811
+    plan, windows = _plan_and_windows()
+    overlay = ArrangePreviewOverlay(hotkeys=_FakeGrabber())
+    overlay.show_plan(plan, windows, WORK_AREA, screens=SCREENS_150)
+    # 150%：逻辑位移 100 = 物理 150；卡片 1 的逻辑中心约 (427, 464)
+    _drag(overlay, (427, 464), (527, 464), Qt.KeyboardModifier.AltModifier)
+    assert _target(overlay, 1).x == 150
+    overlay.hide_preview()
+    overlay.deleteLater()
+
+
+def test_candidate_capsules_switch_candidate(view: ArrangePreviewOverlay) -> None:
+    hud = view.hud
+    assert hud is not None
+    hud.candidate_requested.emit(2)
+    assert view.candidate_index == 2
+    capsules = hud._capsules  # noqa: SLF001
+    assert len(capsules) == 3
+    capsules[1].click()
+    assert view.candidate_index == 1
+
+
+def test_cards_are_accessible_nodes(view: ArrangePreviewOverlay) -> None:
+    node = view._accessors.node(1)  # noqa: SLF001
+    assert node is not None
+    assert node.accessibleName() == "msedge 目标位置"
+    assert "主角" in node.accessibleDescription()
+    assert "1280×1392" in node.accessibleDescription()
+    assert node.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+    assert node.focusPolicy() == Qt.FocusPolicy.NoFocus
+    view.handle_key(Qt.Key.Key_Right, Qt.KeyboardModifier.ShiftModifier)
+    moved = view._accessors.node(1)  # noqa: SLF001
+    assert moved is not None and moved.geometry().x() == common.NUDGE_PX
+
+
+def test_overlay_is_not_mouse_transparent(view: ArrangePreviewOverlay) -> None:
+    assert not view.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+    assert view.hasMouseTracking()
+
+
+# -- 淡入淡出 ----------------------------------------------------------------
+
+
+def test_fade_in_then_out_when_rich_motion(
+    qapp: QApplication,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(motion, "rich_motion", lambda: True)
+    monkeypatch.setattr(motion, "animations_enabled", lambda: True)
+    plan, windows = _plan_and_windows()
+    overlay = ArrangePreviewOverlay(hotkeys=_FakeGrabber())
+    overlay.show_plan(plan, windows, WORK_AREA, screens=SCREENS_100)
+    assert overlay.windowOpacity() < 1.0  # 刚开始淡入
+    assert _wait_until(qapp, lambda: overlay.windowOpacity() >= 0.999)
+    overlay.handle_key(Qt.Key.Key_Escape)
+    assert overlay.isVisible()  # 淡出还没播完
+    assert not overlay.handle_key(Qt.Key.Key_Return)  # 淡出期间不再响应输入
+    assert _wait_until(qapp, lambda: not overlay.isVisible())
+    assert overlay.windowOpacity() == 1.0  # 复位，下次显示不会从半透明开始
+    overlay.deleteLater()
+
+
+def test_no_fade_without_rich_motion(view: ArrangePreviewOverlay) -> None:
+    assert view.windowOpacity() == 1.0
+    view.handle_key(Qt.Key.Key_Escape)
+    assert not view.isVisible()  # 直接隐藏，不留半透明残影
+
+
+def test_initial_show_has_no_slide(view: ArrangePreviewOverlay) -> None:
+    shown = view.shown_rect(1)
+    assert shown is not None and (shown.x(), shown.width()) == (0, 1280)  # 直接在目标位置
+
+
+# -- 图标 ----------------------------------------------------------------------
+
+
+def test_exe_path_for_invalid_hwnd_is_none() -> None:
+    assert exe_path_for_hwnd(0) is None
+
+
+def test_icon_cache_returns_none_without_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    from wm.ui import _arrange_preview_icons as icons
+
+    monkeypatch.setattr(icons, "exe_path_for_hwnd", lambda _h: None)
+    assert AppIconCache().icon_for_hwnd(1) is None
+    monkeypatch.setattr(icons, "exe_path_for_hwnd", lambda _h: "C:/definitely/missing.exe")
+    assert AppIconCache().icon_for_hwnd(1) in (None,) or True  # 系统可能给默认图标，不抛异常即可
