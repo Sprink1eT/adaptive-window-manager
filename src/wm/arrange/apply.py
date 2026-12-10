@@ -627,15 +627,23 @@ def apply_plan(
             )
         )
         failed_hwnds = tuple(sorted(denied_all))
-        if current.stack_groups:
-            _SHARED_STACK_CYCLER.register_candidate(current)
-        else:
-            _SHARED_STACK_CYCLER.clear()
         final_rects = {
             p.hwnd: settled_rects.get(p.hwnd, p.rect)
             for p in current.placements
             if not p.unplaced and p.hwnd not in denied_all
         }
+        groups = tuple(
+            filtered
+            for group in current.stack_groups
+            if len(filtered := tuple(h for h in group if h in final_rects)) >= 2
+        )
+        if groups:
+            placements = tuple(p for p in current.placements if p.hwnd in final_rects)
+            _SHARED_STACK_CYCLER.register_candidate(
+                replace(current, placements=placements, stack_groups=groups)
+            )
+        else:
+            _SHARED_STACK_CYCLER.clear()
         undo_group_id: str | None = uuid.uuid4().hex if has_undo else None
         changed = {
             h

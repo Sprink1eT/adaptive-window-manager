@@ -167,6 +167,30 @@ def test_normal_apply() -> None:
     assert be.undo_pushed == [[1, 2]]
 
 
+@pytest.mark.parametrize("count", [2, 3])
+def test_stack_registration_excludes_denied_windows(count: int) -> None:
+    start = {h: Rect(h * 600, 0, 400, 400) for h in range(1, count + 1)}
+    be = FakeBackend(start)
+    be.denied.add(2)
+    cand = _cand(
+        *(_placement(h, Rect(10 * h, 10 * h, 500, 500)) for h in start),
+        stacks=(tuple(start),),
+    )
+    cycler = apply_mod.get_shared_stack_cycler()
+    cycler.clear()
+
+    result = apply_plan(cand, backend=be)
+
+    assert result.failed_hwnds == (2,)
+    assert 2 not in result.final_rects
+    expected = ((1, 3),) if count == 3 else ()
+    assert cycler.groups == expected
+    if count == 3:
+        windows = [_win_input(h, be.rects[h]).window for h in (1, 3)]
+        target = cycler.resolve_next(1, windows)
+        assert target is not None and target.hwnd == 3
+
+
 def test_unplaced_untouched() -> None:
     start = {1: Rect(0, 0, 500, 500), 2: Rect(600, 0, 500, 500)}
     be = FakeBackend(start)
