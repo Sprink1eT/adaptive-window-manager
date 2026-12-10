@@ -181,3 +181,53 @@ def test_fallback_toast_closes_and_dismisses(qapp: QApplication) -> None:
     toast.keep_requested.emit(False)  # 用户点“保留”：通知应出队
     assert notify.manager().snapshot().visible == ()
     assert toast.mode == "hidden"
+
+
+def test_stack_at_bottom_anchor_does_not_overlap_exact_case() -> None:
+    # 1920x1080 工作区、320x80 卡片、y_ratio=0.95：整叠夹锚点后 0/1/2 号互不重叠
+    dock = DockState("right", 0.95)
+    rects = [layout_bubble(dock, SCREEN, SIZE, i) for i in range(3)]
+    for a, b in zip(rects, rects[1:], strict=False):
+        assert b.y >= a.y + a.height
+    assert rects[2].y + rects[2].height <= SCREEN.height
+
+
+def _reset_fallback() -> None:
+    notify.set_sink(None)
+    notify.manager().tick(10**6)
+    notify.manager().tick(10**6)
+    notify.manager().tick(10**6)
+
+
+def test_fallback_shows_queued_items_one_by_one(qapp: QApplication) -> None:
+    _reset_fallback()
+    for name in "ABC":
+        notify.show(Kind.INFO, name)
+    mgr = notify.manager()
+    assert [n.title for n in mgr.snapshot().visible] == ["A"]
+    mgr.tick(3900)  # A 显示将满时长，B、C 不应被扣时
+    assert [n.title for n in mgr.snapshot().visible] == ["A"]
+    mgr.tick(200)
+    snap = mgr.snapshot()
+    assert [n.title for n in snap.visible] == ["B"]
+    assert snap.visible[0].remaining_ms == notify.DEFAULT_DURATION_MS
+    mgr.tick(notify.DEFAULT_DURATION_MS)
+    assert [n.title for n in mgr.snapshot().visible] == ["C"]
+    _reset_fallback()
+
+
+def test_fallback_hover_pauses_countdown(qapp: QApplication) -> None:
+    from PySide6.QtCore import QEvent
+
+    _reset_fallback()
+    notify.show(Kind.INFO, "悬停")
+    toast = notify._fallback_toast
+    assert toast is not None
+    mgr = notify.manager()
+    QApplication.sendEvent(toast, QEvent(QEvent.Type.Enter))
+    mgr.tick(10 * notify.DEFAULT_DURATION_MS)
+    assert [n.title for n in mgr.snapshot().visible] == ["悬停"]
+    QApplication.sendEvent(toast, QEvent(QEvent.Type.Leave))
+    mgr.tick(notify.DEFAULT_DURATION_MS)
+    assert mgr.snapshot().visible == ()
+    _reset_fallback()
