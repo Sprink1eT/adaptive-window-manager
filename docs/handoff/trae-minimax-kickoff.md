@@ -1,4 +1,6 @@
-# 启动提示词：Trae × MiniMax M4（前端 / 高审美）
+# 启动提示词（已过期：v0.3 前）：Trae × MiniMax M4（前端 / 高审美）
+
+> **已过期（v0.3 前）**：v0.3 已收尾，本文件是当时的 Trae × MiniMax M4 前端启动提示词，保留仅供查阅。现行协作方式是“主管 + Orca 执行者 + 交叉复核”，见 [assignment.md](assignment.md) 顶部说明。
 
 分工总表与接口约定见 [assignment.md](assignment.md)。用法：在 Trae 里打开仓库 `<仓库根目录>`，选 MiniMax M4，把下面整段粘进对话。**每个任务开一段新对话**，结尾加一句“这次做任务 <编号>b”。
 
