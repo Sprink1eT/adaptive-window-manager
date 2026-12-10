@@ -6,6 +6,7 @@ Qt offscreen 下运行；鼠标事件直接构造 ``QMouseEvent`` 送给浮层�
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -582,6 +583,65 @@ def test_late_icon_result_after_close_is_dropped(
     overlay._icons.icon_ready.emit(2)  # noqa: SLF001
     _wait_until(qapp, lambda: False, 0.1)
     assert overlay._art.icons == before  # noqa: SLF001
+    overlay.deleteLater()
+
+
+def test_stale_icon_query_after_reopen_is_discarded(
+    qapp: QApplication,  # noqa: F811
+    no_animations: None,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """关闭后立刻重开：卡住的旧查询晚到，不能进缓存，也不能把别的应用图标给复用的句柄。"""
+    import sys
+    import threading
+
+    from wm.ui import _arrange_preview_icons as icons
+
+    gate = threading.Event()
+    old_exe = sys.executable
+    new_exe = str(Path(sys.executable).with_name("pythonw.exe"))
+    calls: list[str] = []
+
+    def fake_path(_hwnd: int) -> str:
+        if not calls:  # 第一次查询（旧预览）：卡住，之后才返回旧路径
+            calls.append("old")
+            gate.wait(5)
+            return old_exe
+        calls.append("new")
+        return new_exe  # 同一个句柄，这次对应另一个 exe
+
+    monkeypatch.setattr(icons, "exe_path_for_hwnd", fake_path)
+    plan, windows = _plan_and_windows()
+    overlay = ArrangePreviewOverlay(hotkeys=_FakeGrabber())
+    overlay.show_plan(plan, windows, WORK_AREA, screens=SCREENS_100)
+    old_thread = overlay._icons._thread  # noqa: SLF001
+    overlay.hide_preview()  # 旧查询还卡着
+    overlay.show_plan(plan, windows, WORK_AREA, screens=SCREENS_100)
+    gate.set()  # 放开旧查询
+    if old_thread is not None:
+        old_thread.join(5)
+    overlay._icons.wait()  # noqa: SLF001
+    assert _wait_until(qapp, lambda: len(overlay._art.icons) >= 1)  # noqa: SLF001
+    cache = overlay._icons  # noqa: SLF001
+    assert old_exe not in cache._icons  # noqa: SLF001  旧结果没进缓存
+    assert all(path == new_exe for path in cache._path_of.values())  # noqa: SLF001
+    overlay.hide_preview()
+    overlay.deleteLater()
+
+
+def test_hide_and_close_events_cancel_icon_requests(
+    qapp: QApplication,  # noqa: F811
+    no_animations: None,  # noqa: F811
+) -> None:
+    plan, windows = _plan_and_windows()
+    overlay = ArrangePreviewOverlay(hotkeys=_FakeGrabber())
+    overlay.show_plan(plan, windows, WORK_AREA, screens=SCREENS_100)
+    gen = overlay._icons._generation  # noqa: SLF001
+    overlay.hide()  # 外部隐藏（不走 hide_preview）
+    assert overlay._icons._generation > gen  # noqa: SLF001
+    gen = overlay._icons._generation  # noqa: SLF001
+    overlay.close()
+    assert overlay._icons._generation > gen  # noqa: SLF001
     overlay.deleteLater()
 
 

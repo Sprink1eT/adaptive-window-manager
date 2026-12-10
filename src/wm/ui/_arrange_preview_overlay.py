@@ -6,6 +6,7 @@ from functools import partial
 
 from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import (
+    QCloseEvent,
     QColor,
     QHideEvent,
     QKeyEvent,
@@ -250,7 +251,12 @@ class ArrangePreviewOverlay(PointerMixin, ThemeAware):
         """被外部隐藏（例如退出程序）时也要把全局按键还回去。"""
         self._release_keys()
         self._card_fade.stop()
+        self._icons.cancel()
         super().hideEvent(event)
+
+    def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802 - Qt 命名
+        self._icons.cancel()
+        super().closeEvent(event)
 
     # -- 按键 --------------------------------------------------------------
 

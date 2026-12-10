@@ -70,7 +70,7 @@ class AppIconCache(QObject):
     """
 
     icon_ready = Signal(int)
-    _loaded = Signal(list)  # 工作线程 → 主线程：[(hwnd, path), ...]
+    _loaded = Signal(int, list)  # 工作线程 → 主线程：(请求代次, [(hwnd, path), ...])
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -79,7 +79,9 @@ class AppIconCache(QObject):
         self._pending: list[int] = []
         self._provider: QFileIconProvider | None = None
         self._thread: threading.Thread | None = None
-        self._closed = False
+        # 请求代次：每批请求 / 每次取消 +1；结果带着发起时的代次，对不上就是过期结果，直接丢
+        # （关闭后马上重开时，旧查询晚到；句柄被系统复用时还会张冠李戴成别的应用图标）
+        self._generation = 0
         self._loaded.connect(self._on_loaded)
 
     def icon_for_hwnd(self, hwnd: int) -> QIcon | None:
@@ -89,7 +91,8 @@ class AppIconCache(QObject):
 
     def prefetch(self, hwnds: Iterable[int]) -> None:
         """后台查 exe 路径，回主线程后逐个补图标。"""
-        self._closed = False
+        self._generation += 1
+        self._pending.clear()
         wanted: list[int] = []
         for hwnd in hwnds:
             path = self._path_of.get(hwnd)
@@ -101,13 +104,13 @@ class AppIconCache(QObject):
             QTimer.singleShot(0, self._load_next)
         if not wanted:
             return
-        thread = threading.Thread(target=self._work, args=(wanted,), daemon=True)
+        thread = threading.Thread(target=self._work, args=(self._generation, wanted), daemon=True)
         self._thread = thread
         thread.start()
 
     def cancel(self) -> None:
         """浮层关闭：丢掉还没补的图标和迟到的路径结果。"""
-        self._closed = True
+        self._generation += 1
         self._pending.clear()
 
     def wait(self, timeout: float = 5.0) -> None:
@@ -115,23 +118,23 @@ class AppIconCache(QObject):
         if self._thread is not None:
             self._thread.join(timeout)
 
-    def _work(self, hwnds: list[int]) -> None:
+    def _work(self, generation: int, hwnds: list[int]) -> None:
         found = resolve_paths(hwnds)
         try:
-            self._loaded.emit(found)
+            self._loaded.emit(generation, found)
         except RuntimeError:  # 浮层已销毁：没人等这个结果了
             logger.debug("路径查完时图标缓存已销毁", exc_info=True)
 
-    def _on_loaded(self, found: list[tuple[int, str]]) -> None:
-        if self._closed:
-            return
+    def _on_loaded(self, generation: int, found: list[tuple[int, str]]) -> None:
+        if generation != self._generation:
+            return  # 过期结果：不写缓存、不更新卡片
         for hwnd, path in found:
             self._path_of[hwnd] = path
             self._pending.append(hwnd)
         QTimer.singleShot(0, self._load_next)
 
     def _load_next(self) -> None:
-        if self._closed or not self._pending:
+        if not self._pending:
             return
         hwnd = self._pending.pop(0)
         path = self._path_of[hwnd]
