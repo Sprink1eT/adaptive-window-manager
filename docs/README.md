@@ -37,5 +37,6 @@
 | --- | --- |
 | [window-size-research.md](research/window-size-research.md) | 窗口最优尺寸：设计规范、排版学与主流网站实测 |
 | [capability-b-plan.md](research/capability-b-plan.md) | 能力 B：多窗口自动排布方案 |
+| [liquid-glass.md](research/liquid-glass.md) | 液态玻璃组件库调研与 v0.4 前端方向 |
 
 问卷原始数据不进 git，放在仓库外的 `窗口管理器-data\survey`。
