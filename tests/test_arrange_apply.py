@@ -617,3 +617,40 @@ def test_p1_legacy_new_window_not_raised_in_stack() -> None:
     apply_plan(first, _request(start), backend=be, re_solver=lambda _: ArrangePlan((second,)))
     assert ("raise", 2) not in be.calls
     assert ("set", 2) not in be.calls
+
+
+@pytest.mark.parametrize("failure", ["denied", "minimum"])
+def test_resolve_preserves_unaffected_preview_rectangles(failure: str) -> None:
+    start = {1: Rect(0, 0, 400, 400), 2: Rect(500, 0, 400, 400), 3: Rect(1000, 0, 400, 400)}
+    targets = {1: Rect(0, 10, 300, 400), 2: Rect(500, 10, 300, 400), 3: Rect(1000, 10, 300, 400)}
+    be = FakeBackend(start)
+    if failure == "denied":
+        be.denied.add(1)
+    else:
+        be.min_sizes[1] = (600, 400)
+    captured: list[ArrangeRequest] = []
+
+    def resolver(req: ArrangeRequest) -> ArrangePlan:
+        captured.append(req)
+        placements = tuple(
+            _placement(w.hwnd, w.current_rect if w.pinned else Rect(0, 10, 600, 400))
+            for w in req.windows
+        )
+        return ArrangePlan((_cand(*placements),))
+
+    request = _request(start)
+    result = apply_plan(
+        _cand(*(_placement(h, r) for h, r in targets.items())),
+        request,
+        backend=be,
+        re_solver=resolver,
+    )
+    assert result.re_solved
+    assert {w.hwnd for w in captured[0].windows if w.pinned} == {2, 3}
+    assert result.final_rects[2] == targets[2]
+    assert result.final_rects[3] == targets[3]
+    assert be.rects[2] == targets[2] and be.rects[3] == targets[3]
+    if failure == "minimum":
+        assert result.final_rects[1] == Rect(0, 10, 600, 400)
+    assert be.pop_undo()
+    assert be.rects == start

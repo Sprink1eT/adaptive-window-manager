@@ -412,6 +412,7 @@ def _re_solve_request(
     backend: WindowBackend,
     too_big: dict[int, Rect],
     denied: set[int],
+    preserved: dict[int, Rect],
 ) -> ArrangeRequest:
     """把实测最小尺寸写回请求；提权窗口移出求解并作为障碍物。"""
     windows = []
@@ -427,11 +428,15 @@ def _re_solve_request(
             win_min = w.window.min_size or (0, 0)
             w = replace(
                 w,
+                pinned=False,
                 envelope=replace(w.envelope, min_size=new_min),
                 window=replace(
                     w.window, min_size=(max(win_min[0], new_min[0]), max(win_min[1], new_min[1]))
                 ),
             )
+        elif w.hwnd in preserved:
+            # 已到位的窗口固定在确认位置，避免重解影响其他预览结果。
+            w = replace(w, pinned=True, current_rect=preserved[w.hwnd])
         windows.append(w)
     return replace(request, windows=tuple(windows), obstacles=tuple(obstacles))
 
@@ -575,7 +580,10 @@ def apply_plan(
                 break
 
             # 3. 重解：写入实测最小尺寸 / 把拒绝访问的窗口当障碍物。
-            cur_request = _re_solve_request(cur_request, be, too_big, denied)
+            preserved = {
+                h: targets[h] for h, actual in round_settled.items() if _within(actual, targets[h])
+            }
+            cur_request = _re_solve_request(cur_request, be, too_big, denied, preserved)
             re_solved = True
             plan = solver(cur_request)
             nxt = _pick_candidate(plan, current)

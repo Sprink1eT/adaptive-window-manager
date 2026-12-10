@@ -740,3 +740,45 @@ def test_record_learning_bounded_when_background_holds_learner_lock(
     assert elapsed < 0.3 + 0.5  # 锁超时 + 余量；未再叠加 busy 超时
     assert len([r for r in caplog.records if r.levelno >= logging.WARNING]) == 1
     learner.close()
+
+
+def test_preview_edit_survives_resolve_and_is_recorded_by_learner() -> None:
+    from dataclasses import replace
+
+    from wm.arrange.runner import ArrangePlanReady
+    from wm.classify import compute_app_id
+    from wm.ui._arrange_preview_gallery import demo_plan
+    from wm.ui.arrange_preview_geom import Layout, commit_user_edit
+
+    plan, windows, area = demo_plan()
+    original = plan.candidates[0]
+    placements = [p for p in original.placements if not p.unplaced]
+    denied, edited = placements[:2]
+    edited_rect = replace(edited.rect, x=edited.rect.x + 10)
+    layout = Layout.from_candidate(original)
+    commit_user_edit(layout, {edited.hwnd: edited_rect})
+
+    class DeniedBackend(FakeBackend):
+        def set_window_rect(self, hwnd: int, rect: Rect) -> bool:
+            if hwnd == denied.hwnd:
+                raise PermissionError("denied")
+            return super().set_window_rect(hwnd, rect)
+
+    backend = DeniedBackend({w.hwnd: w.current_rect for w in windows})
+    # 确保拒绝窗口需要移动，触发重解。
+    backend.rects[denied.hwnd] = replace(denied.rect, x=denied.rect.x + 80)
+    learner = RecordingLearner()
+
+    def preview(plan: Any, request: Any, confirm: Any, cancel: Any) -> None:
+        confirm(layout.candidate)
+
+    runner = ArrangeRunner(
+        settings_getter=Settings, backend=backend, learner=learner, preview_handler=preview
+    )
+    request = ArrangeRequest(work_area=area, windows=windows)
+    runner._handle_plan_ready(ArrangePlanReady(plan, request, 0.0))  # noqa: SLF001
+    assert runner.last_result is not None and runner.last_result.re_solved
+    assert runner.last_result.final_rects[edited.hwnd] == edited_rect
+    assert backend.rects[edited.hwnd] == edited_rect
+    app_id = compute_app_id(next(w.window for w in windows if w.hwnd == edited.hwnd))
+    assert learner.scenes[-1][3][app_id] == edited_rect
