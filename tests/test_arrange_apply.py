@@ -739,3 +739,18 @@ def test_p1_legacy_new_window_not_raised_in_stack() -> None:
     apply_plan(first, _request(start), backend=be, re_solver=lambda _: ArrangePlan((second,)))
     assert ("raise", 2) not in be.calls
     assert ("set", 2) not in be.calls
+
+
+def test_apply_plan_logs_per_window_summary(caplog) -> None:  # type: ignore[no-untyped-def]
+    """应用结束时有一行汇总日志，列出每个窗口的结果，方便真机定位。"""
+    import logging
+
+    backend = FakeBackend({1: Rect(0, 0, 100, 100), 2: Rect(200, 0, 100, 100)})
+    cand = _cand(
+        _placement(1, Rect(10, 10, 100, 100)), _placement(2, Rect(0, 0, 1, 1), unplaced=True)
+    )
+    with caplog.at_level(logging.INFO, logger="wm.arrange.apply"):
+        apply_plan(cand, backend=backend)
+    text = " ".join(r.getMessage() for r in caplog.records if "排布应用结果" in r.getMessage())
+    assert "0x1(?)=moved" in text
+    assert "0x2(?)=unplaced" in text

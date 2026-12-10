@@ -19,7 +19,7 @@ import contextlib
 import logging
 import time
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -459,6 +459,37 @@ def _show_cmd(backend: WindowBackend, hwnd: int) -> int:
     return 3 if getattr(backend, "is_maximized", lambda _: False)(hwnd) else 1
 
 
+def _log_apply_summary(
+    request: ArrangeRequest | None,
+    candidate: LayoutCandidate,
+    *,
+    status: Mapping[int, str],
+    denied: set[int],
+    unplaced: set[int],
+    re_solved: bool,
+    released_pins: bool,
+    rounds: int,
+) -> None:
+    """一行汇总每个窗口的落位结果，真机日志里直接能看出走了哪条路径。"""
+    names = {w.hwnd: w.window.process_name for w in request.windows} if request else {}
+    parts = []
+    for p in candidate.placements:
+        if p.hwnd in denied:
+            result = "denied"
+        elif p.hwnd in unplaced:
+            result = "unplaced"
+        else:
+            result = status.get(p.hwnd, "unplaced" if p.unplaced else "unknown")
+        parts.append(f"{p.hwnd:#x}({names.get(p.hwnd, '?')})={result}")
+    logger.info(
+        "排布应用结果: %s; 轮次=%d 重新求解=%s 放开钉住=%s",
+        ", ".join(parts),
+        rounds,
+        re_solved,
+        released_pins,
+    )
+
+
 def apply_plan(
     candidate: LayoutCandidate,
     request: ArrangeRequest | None = None,
@@ -507,6 +538,7 @@ def apply_plan(
     rollback_errors: list[str] = []
     failure: Exception | None = None
     remaining_edits = edited
+    released_pins = False
 
     try:
         # 1. 先整组压撤销栈、记录原始矩形，之后任何失败都能整体还原。
@@ -619,6 +651,7 @@ def apply_plan(
                         logger.info("固定编辑位置导致窗口无法放置，放开编辑位置后重新求解")
                         nxt = alternate
                         remaining_edits = frozenset()
+                        released_pins = True
             if nxt is None:
                 break
             current = nxt
@@ -656,6 +689,16 @@ def apply_plan(
                 for hwnd in restore_unplaced:
                     if not be.set_window_rect(hwnd, originals[hwnd]):
                         raise RuntimeError(f"窗口 {hwnd} 无法恢复原位")
+        _log_apply_summary(
+            request,
+            current,
+            status=status,
+            denied=denied_all,
+            unplaced=set(final_unplaced) | set(skipped_unplaced),
+            re_solved=re_solved,
+            released_pins=released_pins,
+            rounds=rounds,
+        )
         applied = tuple(h for h in final_targets if status.get(h) == "moved")
         skipped = tuple(
             dict.fromkeys(
