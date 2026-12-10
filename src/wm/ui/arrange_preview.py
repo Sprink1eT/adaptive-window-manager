@@ -28,11 +28,13 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
+from dataclasses import replace
 
 from wm.types import (
     ArrangePlan,
     ArrangeRequest,
     LayoutCandidate,
+    WindowRole,
 )
 from wm.ui import _arrange_preview_common as _common
 from wm.ui import _arrange_preview_gallery as _gallery
@@ -122,6 +124,25 @@ __all__ = [
 _ACTIVE_OVERLAY: ArrangePreviewOverlay | None = None
 
 
+def with_primary(request: ArrangeRequest, hwnd: int) -> ArrangeRequest | None:
+    """把 ``hwnd`` 设为主角：原主角降为伴随窗口，其余角色不动；无需改动时返回 ``None``。
+
+    排除 / 锁定的窗口不参与角色调整（它们是障碍物，不是候选主角）。
+    """
+    target = next((w for w in request.windows if w.hwnd == hwnd), None)
+    if target is None or target.pinned or target.role in (WindowRole.PRIMARY, WindowRole.EXCLUDED):
+        return None
+    windows = tuple(
+        replace(w, role=WindowRole.PRIMARY)
+        if w.hwnd == hwnd
+        else replace(w, role=WindowRole.COMPANION)
+        if w.role is WindowRole.PRIMARY
+        else w
+        for w in request.windows
+    )
+    return replace(request, windows=windows)
+
+
 def show_arrange_preview(
     plan: ArrangePlan,
     request: ArrangeRequest,
@@ -134,22 +155,42 @@ def show_arrange_preview(
 
     同一时间只保留一个浮层：再次调用会先关闭上一个（视为取消，不回调）。
     ``hotkeys`` 传应用共用的 ``HotkeyManager``，预览期间 Tab/Enter/Esc 才能在不抢焦点时生效。
+
+    点卡片或按 ``P`` 把窗口设为主角：用同一份请求（只改角色）重新求解，再刷新浮层；
+    之后 Enter 应用的是新方案里的候选。
     """
     global _ACTIVE_OVERLAY
     if _ACTIVE_OVERLAY is not None:
         _ACTIVE_OVERLAY.hide_preview()
         _ACTIVE_OVERLAY.deleteLater()
     overlay = ArrangePreviewOverlay(hotkeys=hotkeys)
-    candidates = plan.candidates
+    current_request, current_plan = request, plan  # 重新求解后整体替换
 
     def _accepted(index: int) -> None:
-        if 0 <= index < len(candidates):
+        if 0 <= index < len(current_plan.candidates):
             candidate = overlay.accepted_candidate
             if candidate is not None:
                 on_confirm(candidate)
 
+    def _role_requested(hwnd: int, role: WindowRole) -> None:
+        nonlocal current_request, current_plan
+        if role is not WindowRole.PRIMARY:
+            return
+        updated = with_primary(current_request, hwnd)
+        if updated is None:
+            return
+        from wm.arrange.search import solve
+
+        new_plan = solve(updated)
+        if not new_plan.candidates:
+            logger.info("设为主角后求解没有候选，保持原方案")
+            return
+        current_request, current_plan = updated, new_plan
+        overlay.show_plan(new_plan, updated.windows, updated.work_area)
+
     overlay.accepted.connect(_accepted)
     overlay.cancelled.connect(on_cancel)
+    overlay.role_change_requested.connect(_role_requested)
     _ACTIVE_OVERLAY = overlay
     overlay.show_plan(plan, request.windows, request.work_area)
     return overlay
