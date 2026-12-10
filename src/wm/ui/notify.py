@@ -116,6 +116,11 @@ class NotifyManager:
         self._max_visible = max_visible or self._default_visible
         self._emit()
 
+    @property
+    def has_sink(self) -> bool:
+        """是否已有前端在展示；没有时队列不应计时（条目根本没被看到）。"""
+        return self._sink is not None
+
     def push(
         self,
         kind: Kind,
@@ -240,6 +245,10 @@ class _Driver(QObject):
             self._timer.start()
 
     def _on_tick(self) -> None:
+        # 没有 sink 时暂停：未展示的条目不能过期，后接入的渲染器才拿得到完整队列
+        if not self._manager.has_sink or not self._manager.snapshot().visible:
+            self._timer.stop()
+            return
         self._manager.tick(_TICK_MS)
         if not self._manager.snapshot().visible:
             self._timer.stop()
@@ -250,13 +259,24 @@ _driver: _Driver | None = None
 
 
 def manager() -> NotifyManager:
-    """全局队列（58b 通过 ``manager().set_sink`` 接入渲染器）。"""
+    """全局队列（58b 请通过模块级 ``set_sink`` 接入渲染器，以便同时恢复计时）。"""
     return _manager
+
+
+def _ensure_driver() -> None:
+    """确保计时驱动存在并运行（需要 Qt 应用实例）。"""
+    global _driver
+    if _driver is None and QCoreApplication.instance() is not None:
+        _driver = _Driver(_manager)
+    if _driver is not None:
+        _driver.ensure_running()
 
 
 def set_sink(sink: Sink | None) -> None:
     """注册前端呈现；``None`` 表示不渲染，只保留队列。"""
     _manager.set_sink(sink)
+    if sink is not None and _manager.snapshot().visible:
+        _ensure_driver()
 
 
 def show(
@@ -268,11 +288,7 @@ def show(
     actions: Sequence[NotifyAction] = (),
 ) -> None:
     """显示一条通知（全应用唯一入口）；``action`` 与 ``actions`` 任选其一。"""
-    global _driver
     merged = (action, *actions) if action is not None else tuple(actions)
     logger.info("通知[%s] %s %s", kind.value, title, body)
     _manager.push(kind, title, body, merged)
-    if _driver is None and QCoreApplication.instance() is not None:
-        _driver = _Driver(_manager)
-    if _driver is not None:
-        _driver.ensure_running()
+    _ensure_driver()

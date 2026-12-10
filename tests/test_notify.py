@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from PySide6.QtCore import QCoreApplication
 
 from wm.types import Rect
 from wm.ui import notify
@@ -96,6 +97,30 @@ def test_show_without_sink_only_enqueues() -> None:
         assert [n.title for n in notify.manager().snapshot().visible] == ["仅入队"]
     finally:
         notify.manager().tick(10**6)
+
+
+def test_driver_does_not_count_down_without_sink() -> None:
+    app = QCoreApplication.instance() or QCoreApplication([])
+    notify.set_sink(None)
+    notify.manager().tick(10**6)
+    for name in "ABCD":
+        notify.show(Kind.INFO, name)
+    driver = notify._driver
+    assert driver is not None
+    for _ in range(notify.DEFAULT_DURATION_MS // 100 + 10):  # 远超默认时长
+        driver._on_tick()
+    seen: list[notify.NotifySnapshot] = []
+    try:
+        notify.set_sink(seen.append)
+        snap = seen[-1]
+        assert [n.title for n in snap.visible] == ["A", "B", "C"]
+        assert snap.overflow == 1
+        assert all(n.remaining_ms == notify.DEFAULT_DURATION_MS for n in snap.visible)
+        assert driver._timer.isActive()
+    finally:
+        notify.set_sink(None)
+        notify.manager().tick(10**6)
+        app.processEvents()
 
 
 @pytest.mark.parametrize("edge", ["left", "right"])
