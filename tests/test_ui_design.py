@@ -1082,4 +1082,22 @@ def test_committed_app_ico_matches_brand_artwork(qapp: QApplication) -> None:
         expected = (
             app_icon.render_app_icon(size).toImage().convertToFormat(QImage.Format.Format_ARGB32)
         )
-        assert reader.read().convertToFormat(QImage.Format.Format_ARGB32) == expected, size
+        actual = reader.read().convertToFormat(QImage.Format.Format_ARGB32)
+        assert actual.size() == expected.size(), size
+        # 不同机器的 SVG 抗锯齿结果会有细微差别（CI 上 20 px 曾出现逐像素不等），
+        # 所以按通道容差比较：能抓住“图形改了没重新生成”，又不被渲染噪声误伤。
+        worst, mean = _channel_diff(actual, expected)
+        assert worst <= _ICO_MAX_DIFF and mean <= _ICO_MEAN_DIFF, (size, worst, mean)
+
+
+# 0–255 通道值。抗锯齿噪声只出现在边缘个别像素；改了颜色或几何会让平均差远超阈值。
+_ICO_MAX_DIFF = 64
+_ICO_MEAN_DIFF = 4.0
+
+
+def _channel_diff(a: QImage, b: QImage) -> tuple[int, float]:
+    """两张同尺寸 ARGB32 图像逐通道的（最大差, 平均差）。"""
+    raw_a = bytes(a.constBits())[: a.sizeInBytes()]
+    raw_b = bytes(b.constBits())[: b.sizeInBytes()]
+    diffs = [abs(x - y) for x, y in zip(raw_a, raw_b, strict=True)]
+    return max(diffs, default=0), sum(diffs) / max(len(diffs), 1)
