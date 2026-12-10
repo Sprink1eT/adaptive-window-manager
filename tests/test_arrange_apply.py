@@ -51,6 +51,7 @@ class FakeBackend:
         self.undo_popped = 0
         self.undo_discarded = 0
         self._snapshot: dict[int, Rect] = {}
+        self._max_snapshot: set[int] = set()
 
     def get_window_rect(self, hwnd: int) -> Rect:
         return self.rects[hwnd]
@@ -78,14 +79,21 @@ class FakeBackend:
     def push_undo(self, hwnds: list[int]) -> None:
         self.undo_pushed.append(list(hwnds))
         self._snapshot = {h: self.rects[h] for h in hwnds}
+        self._max_snapshot = self.maximized.intersection(hwnds)
 
     def discard_undo(self) -> bool:
         self.undo_discarded += 1
         return True
 
+    def extend_undo(self, hwnds: list[int]) -> None:
+        self._snapshot.update({h: self.rects[h] for h in hwnds})
+        self._max_snapshot.update(self.maximized.intersection(hwnds))
+
     def pop_undo(self) -> bool:
         self.undo_popped += 1
         self.rects.update(self._snapshot)
+        self.maximized.difference_update(self._snapshot)
+        self.maximized.update(self._max_snapshot)
         return True
 
 
@@ -165,6 +173,10 @@ def test_unplaced_untouched() -> None:
     assert be.rects[2] == start[2]
     assert res.skipped_hwnds == (2,)
     assert be.undo_pushed == [[1]]
+    later = Rect(700, 20, 500, 500)
+    be.rects[2] = later
+    be.pop_undo()
+    assert be.rects[2] == later
 
 
 def test_min_size_triggers_resolve() -> None:
@@ -317,3 +329,50 @@ def test_signature_preserved() -> None:
     sig = inspect.signature(apply_plan)
     assert list(sig.parameters) == ["candidate", "request", "backend", "re_solver", "max_rounds"]
     assert replace(ApplyResult(), rounds=1).rounds == 1
+
+
+def test_maximized_no_geometry_change_keeps_undo() -> None:
+    start = {1: Rect(10, 10, 500, 500)}
+    be = FakeBackend(start)
+    be.maximized.add(1)
+    result = apply_plan(_cand(_placement(1, start[1])), backend=be)
+    assert result.undo_group_id is not None
+    assert be.undo_discarded == 0
+    assert be.pop_undo()
+    assert 1 in be.maximized
+
+
+def test_resolve_new_window_is_in_undo_group() -> None:
+    start = {1: Rect(0, 0, 500, 500), 2: Rect(600, 0, 500, 500)}
+    be = FakeBackend(start)
+    be.min_sizes[1] = (700, 500)
+    first = _cand(_placement(1, Rect(0, 0, 400, 500)), _placement(2, start[2], unplaced=True))
+    second = _cand(_placement(1, Rect(0, 0, 700, 500)), _placement(2, Rect(800, 0, 400, 500)))
+    result = apply_plan(
+        first, _request(start), backend=be, re_solver=lambda _: ArrangePlan((second,))
+    )
+    assert result.re_solved
+    be.pop_undo()
+    assert be.rects == start
+
+
+def test_resolve_new_window_rolls_back_after_move_exception() -> None:
+    start = {1: Rect(0, 0, 500, 500), 2: Rect(600, 0, 500, 500)}
+
+    class FailingBackend(FakeBackend):
+        def set_window_rect(self, hwnd: int, rect: Rect) -> bool:
+            result = super().set_window_rect(hwnd, rect)
+            if hwnd == 2:
+                raise OSError("failure after move")
+            return result
+
+    be = FailingBackend(start)
+    be.min_sizes[1] = (700, 500)
+    first = _cand(_placement(1, Rect(0, 0, 400, 500)), _placement(2, start[2], unplaced=True))
+    second = _cand(_placement(1, Rect(0, 0, 700, 500)), _placement(2, Rect(800, 0, 400, 500)))
+    result = apply_plan(
+        first, _request(start), backend=be, re_solver=lambda _: ArrangePlan((second,))
+    )
+    assert result.undo_group_id is None
+    assert be.undo_popped == 1
+    assert be.rects == start

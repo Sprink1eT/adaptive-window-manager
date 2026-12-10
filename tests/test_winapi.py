@@ -942,6 +942,28 @@ def test_undo_stack_empty_returns_false(fake_win32: _FakeWin32Libs) -> None:
     assert stack.pop_and_restore() is False
 
 
+def test_undo_stack_append_requires_same_live_group(fake_win32: _FakeWin32Libs) -> None:
+    fake_win32.windows[0x501] = _FakeWindow(hwnd=0x501)
+    fake_win32.windows[0x502] = _FakeWindow(hwnd=0x502)
+    first = _make_window_info(0x501, Rect(100, 100, 600, 400))
+    second = _make_window_info(0x502, Rect(800, 100, 500, 400))
+    stack = winapi.UndoStack()
+    with pytest.raises(RuntimeError):
+        stack.current_group_token()
+    stack.push([first])
+    token = stack.current_group_token()
+    stack.append_to_group(second, token)
+    assert len(stack) == 1
+    assert stack.pop_and_restore()
+    assert winapi.get_window_info(0x502).rect == second.rect
+    with pytest.raises(RuntimeError):
+        stack.append_to_group(second, token)
+    stack.push([first])
+    with pytest.raises(RuntimeError):
+        stack.append_to_group(second, token)
+    assert len(stack) == 1
+
+
 def test_undo_stack_discard_top_pops_without_restoring(fake_win32: _FakeWin32Libs) -> None:
     """discard_top 只丢弃栈顶记录，不调用任何改窗口的 API；空栈返回 False。"""
     fake_win32.windows[0x509] = _FakeWindow(hwnd=0x509)

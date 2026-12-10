@@ -83,6 +83,24 @@ class UndoStack:
             )
         self._stack.append(snapshots)
 
+    def current_group_token(self) -> object:
+        """返回栈顶组的身份令牌；空栈不能追加。"""
+        if not self._stack:
+            raise RuntimeError("撤销栈为空，无法获取当前组")
+        return self._stack[-1]
+
+    def append_to_group(self, window: WindowInfo, token: object) -> None:
+        """在窗口变动前追加快照；组已被替换时拒绝写入。"""
+        from wm.winapi import _get_window_placement
+
+        if not self._stack or self._stack[-1] is not token:
+            raise RuntimeError("撤销组已不存在或不再位于栈顶")
+        placement = _get_window_placement(window.hwnd)
+        show_cmd = placement.show_cmd if placement is not None else _SW_SHOWNORMAL
+        if not self._stack or self._stack[-1] is not token:
+            raise RuntimeError("撤销组已不存在或不再位于栈顶")
+        self._stack[-1].append(_WindowSnapshot(window.hwnd, window.rect, show_cmd, placement))
+
     def discard_last(self) -> bool:
         """丢弃栈顶记录而不还原窗口（用于“压栈后发现什么都没动”的空操作）。
 

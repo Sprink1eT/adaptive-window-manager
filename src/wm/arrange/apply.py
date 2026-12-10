@@ -105,6 +105,7 @@ class Win32Backend:
 
     def __init__(self, undo_stack: UndoStack | None = None) -> None:
         self._undo_stack = undo_stack
+        self._undo_token: object | None = None
 
     def _undo(self) -> UndoStack:
         """优先使用调用方传入的撤销栈，缺省回退到模块级共享撤销栈。"""
@@ -203,13 +204,27 @@ class Win32Backend:
         from wm import winapi
 
         self._undo().push([winapi.get_window_info(h) for h in hwnds])
+        self._undo_token = self._undo().current_group_token()
+
+    def extend_undo(self, hwnds: Sequence[int]) -> None:
+        """新窗口进入重解时，在移动前把它们加入原撤销组。"""
+        from wm import winapi
+
+        if self._undo_token is None:
+            raise RuntimeError("没有可追加的撤销组")
+        for hwnd in hwnds:
+            self._undo().append_to_group(winapi.get_window_info(hwnd), self._undo_token)
 
     def discard_undo(self) -> bool:
         """丢弃最近一步撤销记录（本次排布实际没有移动任何窗口时使用）。"""
+        if self._undo_token is not self._undo().current_group_token():
+            raise RuntimeError("撤销组已不存在或不再位于栈顶")
         return self._undo().discard_last()
 
     def pop_undo(self) -> bool:
         """整组撤销最近一步。"""
+        if self._undo_token is not self._undo().current_group_token():
+            raise RuntimeError("撤销组已不存在或不再位于栈顶")
         return self._undo().pop_and_restore()
 
 
@@ -226,6 +241,7 @@ class _RoundOutcome:
     unchanged: list[int] = field(default_factory=list)
     denied: list[int] = field(default_factory=list)
     errors: dict[int, str] = field(default_factory=dict)
+    restored: list[int] = field(default_factory=list)
 
 
 # 窗口移动监听：界面层注册后，每次批量落位会收到 [(旧矩形, 新矩形), ...]（用于轨迹幻影）
@@ -276,6 +292,7 @@ def _apply_round(
     for hwnd, target in targets.items():
         if is_max is not None and restore is not None and is_max(hwnd):
             restore(hwnd)
+            out.restored.append(hwnd)
             current = backend.get_window_rect(hwnd)
         else:
             current = backend.get_window_rect(hwnd)
@@ -434,6 +451,8 @@ def apply_plan(
     rounds = 0
     re_solved = False
     culprit = 0
+    state_changed = False
+    failure: Exception | None = None
 
     try:
         # 1. 先整组压撤销栈、记录原始矩形，之后任何失败都能整体还原。
@@ -447,7 +466,16 @@ def apply_plan(
         for round_no in range(1, max(1, max_rounds) + 1):
             rounds = round_no
             targets = {p.hwnd: p.rect for p in current.placements if not p.unplaced}
+            new_hwnds = [h for h in targets if h not in originals]
+            for hwnd in new_hwnds:
+                originals[hwnd] = be.get_window_rect(hwnd)
+            if has_undo and new_hwnds:
+                extend = getattr(be, "extend_undo", None)
+                if extend is None:
+                    raise RuntimeError("后端不支持向撤销组追加窗口")
+                extend(new_hwnds)
             out = _apply_round(be, targets, originals)
+            state_changed |= bool(out.restored or out.moved)
             for h in out.moved:
                 status[h] = "moved"
             for h in out.unchanged:
@@ -491,19 +519,20 @@ def apply_plan(
             if nxt is None:
                 break
             current = nxt
-            # 重解后新增的目标窗口也要有原始记录（理论上都在第一轮集合内）。
-            for p in current.placements:
-                if not p.unplaced and p.hwnd not in originals:
-                    originals[p.hwnd] = be.get_window_rect(p.hwnd)
     except Exception as exc:  # noqa: BLE001 - 任何异常都整组还原，不留半成品
-        _rollback(be, originals, has_undo)
+        failure = exc
+    finally:
+        if failure is not None:
+            _rollback(be, originals, has_undo)
+
+    if failure is not None:
         return ApplyResult(
             failed_hwnds=tuple(first_targets),
             skipped_hwnds=skipped_unplaced,
             rounds=rounds,
             re_solved=re_solved,
             undo_group_id=None,
-            errors={culprit: f"{type(exc).__name__}: {exc}"},
+            errors={culprit: f"{type(failure).__name__}: {failure}"},
         )
 
     final_targets = [p.hwnd for p in current.placements if not p.unplaced]
@@ -529,7 +558,7 @@ def apply_plan(
         if not p.unplaced and p.hwnd not in denied_all
     }
     undo_group_id: str | None = uuid.uuid4().hex
-    if has_undo and not applied:
+    if has_undo and not applied and not state_changed:
         # 什么都没动（已是最优位置）：撤销记录没有意义，丢掉以免“撤销”变成空操作。
         discard = getattr(be, "discard_undo", None)
         if discard is not None:
