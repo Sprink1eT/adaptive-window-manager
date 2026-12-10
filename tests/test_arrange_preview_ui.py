@@ -65,8 +65,8 @@ def test_card_layout_name_is_large_on_full_screen_cards() -> None:
 
 
 def test_card_layout_shrinks_then_drops_content() -> None:
-    assert card_layout(40, 40) == card_layout(0, 0)  # 太小：只画框
-    assert card_layout(40, 40).icon_side == 0
+    assert card_layout(40, 40).name_style is None  # 太小：名字省掉，只留图标
+    assert card_layout(40, 40).icon_side == 12
     tiny = card_layout(200, 120)  # 矮卡片：字号收小、去掉角色小字也要把名字留住
     assert tiny.name_style is not None
     short = card_layout(600, 110)
@@ -349,3 +349,234 @@ def test_icon_cache_returns_none_without_path(monkeypatch: pytest.MonkeyPatch) -
     assert AppIconCache().icon_for_hwnd(1) is None
     monkeypatch.setattr(icons, "exe_path_for_hwnd", lambda _h: "C:/definitely/missing.exe")
     assert AppIconCache().icon_for_hwnd(1) in (None,) or True  # 系统可能给默认图标，不抛异常即可
+
+
+# ---------------------------------------------------------------------------
+# 复核修复：点卡片设主角 / 小卡片图标 / 叠放循环 / 无障碍同步 / 异步图标 / 缓存
+# ---------------------------------------------------------------------------
+
+
+def _center(view: ArrangePreviewOverlay, hwnd: int) -> tuple[float, float]:
+    rect = view.shown_rect(hwnd)
+    assert rect is not None
+    return rect.center().x(), rect.center().y()
+
+
+def _click(view: ArrangePreviewOverlay, at: tuple[float, float]) -> None:
+    view.mousePressEvent(_mouse(QEvent.Type.MouseButtonPress, *at))
+    view.mouseReleaseEvent(_mouse(QEvent.Type.MouseButtonRelease, *at))
+
+
+def test_click_card_resolves_with_clicked_window_as_primary(
+    qapp: QApplication,  # noqa: F811
+    no_animations: None,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import wm.arrange.search as search
+    from wm.types import ArrangeRequest
+    from wm.ui import arrange_preview as ap
+
+    plan, windows = _plan_and_windows()
+    request = ArrangeRequest(work_area=WORK_AREA, windows=windows)
+    solved: list[ArrangeRequest] = []
+    real_solve = search.solve
+
+    def spy(req: ArrangeRequest):  # type: ignore[no-untyped-def]
+        solved.append(req)
+        return real_solve(req)
+
+    monkeypatch.setattr(search, "solve", spy)
+    confirmed: list[object] = []
+    view = ap.show_arrange_preview(
+        plan, request, confirmed.append, lambda: None, hotkeys=_FakeGrabber()
+    )
+    assert view.selected_hwnd == 1
+    _click(view, _center(view, 2))  # 点伴随窗口（hwnd 2）
+    assert len(solved) == 1  # 触发了重新求解
+    roles = {w.hwnd: w.role for w in solved[0].windows}
+    assert roles == {1: WindowRole.COMPANION, 2: WindowRole.PRIMARY}
+    primary = [b.hwnd for b in view.boxes if b.role is WindowRole.PRIMARY]
+    assert primary == [2]  # 浮层刷新成新方案
+    view.handle_key(Qt.Key.Key_Return)
+    assert len(confirmed) == 1
+    final = confirmed[0]
+    assert [p.hwnd for p in final.placements if p.role is WindowRole.PRIMARY] == [2]  # type: ignore[attr-defined]
+    view.deleteLater()
+
+
+def test_click_on_current_primary_does_not_resolve(
+    qapp: QApplication,  # noqa: F811
+    no_animations: None,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import wm.arrange.search as search
+    from wm.types import ArrangeRequest
+    from wm.ui import arrange_preview as ap
+
+    plan, windows = _plan_and_windows()
+    calls: list[int] = []
+    monkeypatch.setattr(search, "solve", lambda req: calls.append(1))
+    view = ap.show_arrange_preview(
+        plan,
+        ArrangeRequest(work_area=WORK_AREA, windows=windows),
+        lambda _c: None,
+        lambda: None,
+        hotkeys=_FakeGrabber(),
+    )
+    _click(view, _center(view, 1))
+    assert not calls
+    view.hide_preview()
+    view.deleteLater()
+
+
+def test_p_key_uses_the_same_primary_path(
+    qapp: QApplication,  # noqa: F811
+    no_animations: None,  # noqa: F811
+) -> None:
+    from wm.types import ArrangeRequest
+    from wm.ui import arrange_preview as ap
+
+    plan, windows = _plan_and_windows()
+    view = ap.show_arrange_preview(
+        plan,
+        ArrangeRequest(work_area=WORK_AREA, windows=windows),
+        lambda _c: None,
+        lambda: None,
+        hotkeys=_FakeGrabber(),
+    )
+    view.handle_key(Qt.Key.Key_Right)  # 选中右边的窗口
+    assert view.selected_hwnd == 2
+    view.handle_key(Qt.Key.Key_P)
+    assert [b.hwnd for b in view.boxes if b.role is WindowRole.PRIMARY] == [2]
+    view.hide_preview()
+    view.deleteLater()
+
+
+def test_small_cards_still_show_icon_at_least_30_percent() -> None:
+    for side in (20, 33, 47, 80):
+        layout = card_layout(side * 2, side)
+        assert layout.name_style is None  # 名字可以省
+        assert layout.icon_side >= side * 0.30
+        assert layout.icon_side > 0
+
+
+def test_icon_side_rounds_up_when_30_percent_is_fractional() -> None:
+    for short in (31, 101, 333, 1001):
+        assert card_layout(short * 3, short).icon_side >= short * 0.30
+    assert card_layout(10 * 3, 10).icon_side == 3  # 恰好整数：不多出 1 px
+    assert card_layout(100.0, 100.0).icon_side >= 30
+    # 向上取整：短边 41 的 30% = 12.3 → 13
+    assert card_layout(41 * 2, 41).icon_side == 13
+
+
+def test_small_card_paints_icon_without_error(view: ArrangePreviewOverlay) -> None:
+    view.edit_rects({1: Rect(0, 0, 60, 40), 2: Rect(300, 0, 60, 40)})
+    assert not view.grab().isNull()
+
+
+def test_overlapping_cards_cycle_on_repeated_click(view: ArrangePreviewOverlay) -> None:
+    same = Rect(100, 100, 600, 500)
+    view.edit_rects({1: same, 2: same})
+    assert view.shown_rect(1) == view.shown_rect(2)
+    at = _center(view, 1)
+    _click(view, at)
+    first = view.selected_hwnd
+    _click(view, at)
+    second = view.selected_hwnd
+    assert {first, second} == {1, 2}  # 第二次点同一处换了另一张
+    _click(view, at)
+    assert view.selected_hwnd == first  # 再点一次循环回来
+
+
+def test_candidate_switch_updates_accessible_node_geometry(view: ArrangePreviewOverlay) -> None:
+    view.set_candidate(1)
+    for box in view.boxes:
+        node = view._accessors.node(box.hwnd)  # noqa: SLF001
+        shown = view.shown_rect(box.hwnd)
+        assert node is not None and shown is not None
+        assert node.geometry() == shown.toAlignedRect()
+    view.set_candidate(0)
+    node = view._accessors.node(1)  # noqa: SLF001
+    assert node is not None and node.geometry().width() == 1280
+
+
+def test_icons_load_off_the_ui_thread(
+    qapp: QApplication,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sys
+    import threading
+
+    from wm.ui import _arrange_preview_icons as icons
+
+    threads: list[threading.Thread] = []
+
+    def fake_path(_hwnd: int) -> str:
+        threads.append(threading.current_thread())
+        return sys.executable
+
+    monkeypatch.setattr(icons, "exe_path_for_hwnd", fake_path)
+    monkeypatch.setattr(icons, "_IMAGE_BY_PATH", {})
+    cache = AppIconCache()
+    ready: list[int] = []
+    cache.icon_ready.connect(ready.append)
+    cache.prefetch([7])
+    assert cache.icon_for_hwnd(7) is None  # 读完之前先用占位
+    cache.wait()
+    assert _wait_until(qapp, lambda: ready == [7])
+    assert cache.icon_for_hwnd(7) is not None
+    assert threads and threads[0] is not threading.main_thread()
+
+
+def test_overlay_swaps_placeholder_for_icon_when_ready(
+    qapp: QApplication,  # noqa: F811
+    no_animations: None,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sys
+
+    from wm.ui import _arrange_preview_icons as icons
+
+    monkeypatch.setattr(icons, "exe_path_for_hwnd", lambda _h: sys.executable)
+    plan, windows = _plan_and_windows()
+    overlay = ArrangePreviewOverlay(hotkeys=_FakeGrabber())
+    overlay.show_plan(plan, windows, WORK_AREA, screens=SCREENS_100)
+    overlay._icons.wait()  # noqa: SLF001
+    assert _wait_until(qapp, lambda: len(overlay._art.icons) == 2)  # noqa: SLF001
+    overlay.hide_preview()
+    overlay.deleteLater()
+
+
+def test_transparency_setting_is_read_once_per_show(
+    view: ArrangePreviewOverlay, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from wm.ui import _arrange_preview_overlay as ov
+
+    calls: list[int] = []
+    monkeypatch.setattr(ov, "dim_alpha", lambda: calls.append(1) or 0x66)
+    view.grab()
+    view.grab()
+    view.grab()
+    assert not calls  # 绘制中不再读注册表
+    plan, windows = _plan_and_windows()
+    view.show_plan(plan, windows, WORK_AREA, screens=SCREENS_100)
+    assert calls == [1]  # show 时读一次
+
+
+def test_text_measure_is_cached_across_frames(
+    view: ArrangePreviewOverlay, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from wm.ui import _arrange_preview_card as card
+
+    view.grab()  # 预热
+    created: list[int] = []
+    real = card.QFontMetrics
+
+    def counting(*args: object) -> object:
+        created.append(1)
+        return real(*args)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(card, "QFontMetrics", counting)
+    view.grab()
+    view.grab()
+    assert not created  # 同样的卡片尺寸和文字：不再重新测量

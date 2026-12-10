@@ -73,6 +73,7 @@ class PointerMixin(QWidget):
         self._drag_rect: Rect | None = None  # 拖动中的当前矩形（物理像素），松手才提交
         self._press_pos = QPointF()
         self._dragging = False  # 已越过点击容差，进入真正的拖动
+        self._last_press_pos: QPointF | None = None  # 上一次按下的位置：连点同一处时循环选叠放卡片
 
     def _paint_drag_readout(self, painter: QPainter) -> None:
         """拖动中：在被拖卡片底部显示实时尺寸与占工作区比例。"""
@@ -94,20 +95,37 @@ class PointerMixin(QWidget):
         screen = find_screen(cx, cy, self._screens)
         return screen.dpr if screen is not None and screen.dpr > 0 else 1.0
 
-    def _card_at(self, pos: QPointF) -> tuple[GhostBox, QRectF] | None:
-        """点中的卡片：后画的在上面，所以倒序找；叠放时优先已选中的那张。"""
+    def _card_at(self, pos: QPointF, *, cycle: bool = False) -> tuple[GhostBox, QRectF] | None:
+        """点中的卡片。叠放时默认优先已选中的那张（拖动不会突然换人）。
+
+        ``cycle=True``（鼠标按下）且在**同一位置**再次按下时，按 z 序（上 → 下）轮到下一张：
+        否则两张矩形完全相同的卡片，下面那张永远选不到。
+        """
         hits = [
             (box, rect)
             for box in self._boxes
             if (rect := self._shown.get(box.hwnd)) is not None and rect.contains(pos)
         ]
-        for hit in hits:
-            if hit[0].hwnd == self._selected:
-                return hit
-        return hits[-1] if hits else None
+        if not hits:
+            return None
+        stack = hits[::-1]  # 后画的在上面：栈顶在前
+        current = next((i for i, hit in enumerate(stack) if hit[0].hwnd == self._selected), None)
+        if current is None:
+            return stack[0]
+        if cycle and len(stack) > 1 and self._same_spot(pos):
+            return stack[(current + 1) % len(stack)]
+        return stack[current]
 
-    def _grab_at(self, pos: QPointF) -> tuple[GhostBox, QRectF, Grab] | None:
-        hit = self._card_at(pos)
+    def _same_spot(self, pos: QPointF) -> bool:
+        last = self._last_press_pos
+        return (
+            last is not None and max(abs(pos.x() - last.x()), abs(pos.y() - last.y())) <= CLICK_SLOP
+        )
+
+    def _grab_at(
+        self, pos: QPointF, *, cycle: bool = False
+    ) -> tuple[GhostBox, QRectF, Grab] | None:
+        hit = self._card_at(pos, cycle=cycle)
         if hit is None:
             return None
         grab = hit_grab(hit[1], pos)
@@ -116,7 +134,8 @@ class PointerMixin(QWidget):
     def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802 - Qt 命名
         if self._plan is None or self._closing or event.button() != Qt.MouseButton.LeftButton:
             return
-        grabbed = self._grab_at(event.position())
+        grabbed = self._grab_at(event.position(), cycle=True)
+        self._last_press_pos = event.position() if grabbed is not None else None
         if grabbed is None:
             return
         box, _rect, grab = grabbed

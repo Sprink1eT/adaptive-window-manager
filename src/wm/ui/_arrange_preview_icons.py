@@ -10,10 +10,12 @@ from __future__ import annotations
 import ctypes
 import logging
 import sys
+import threading
+from collections.abc import Iterable
 from ctypes import wintypes
 
-from PySide6.QtCore import QFileInfo
-from PySide6.QtGui import QIcon
+from PySide6.QtCore import QFileInfo, QObject, QSize, Signal
+from PySide6.QtGui import QIcon, QImage, QPixmap
 from PySide6.QtWidgets import QFileIconProvider
 
 logger = logging.getLogger(__name__)
@@ -45,29 +47,86 @@ def exe_path_for_hwnd(hwnd: int) -> str | None:
         kernel32.CloseHandle(handle)
 
 
-class AppIconCache:
-    """按 exe 路径缓存图标：同一应用的多个窗口只取一次，预览期间不重复碰文件系统。"""
+# 路径 → 已读出的图标位图。QImage 与 QApplication 无关、线程安全，所以全进程共用一份：
+# 第二次预览同一批应用时图标立即可用，不必再碰文件系统。
+_IMAGE_BY_PATH: dict[str, QImage] = {}
+_ICON_PIXELS = 256  # 系统图标最大档；卡片更大时由绘制端平滑放大
 
-    def __init__(self) -> None:
-        self._provider: QFileIconProvider | None = None
-        self._by_path: dict[str, QIcon] = {}
+
+def _load_image(provider: QFileIconProvider, path: str) -> QImage | None:
+    icon = provider.icon(QFileInfo(path))
+    if icon.isNull():
+        return None
+    image = icon.pixmap(QSize(_ICON_PIXELS, _ICON_PIXELS)).toImage()
+    return None if image.isNull() else image
+
+
+class AppIconCache(QObject):
+    """按 exe 路径缓存应用图标；读取放在工作线程，读完发 ``icon_ready(hwnd)`` 让界面替换占位图。
+
+    为什么放线程：``QFileIconProvider`` 首次取一个应用的图标要读 exe 资源，实测每个 10–20 ms，
+    一屏 5 个窗口就是肉眼可见的卡顿（AGENTS.md 规则 5：IO 不上 UI 线程）。
+    """
+
+    icon_ready = Signal(int)
+    _loaded = Signal(int, str)  # 工作线程 → 主线程（队列连接）
+
+    def __init__(self, parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self._path_of: dict[int, str] = {}
+        self._icons: dict[str, QIcon] = {}
+        self._thread: threading.Thread | None = None
+        self._loaded.connect(self._on_loaded)
 
     def icon_for_hwnd(self, hwnd: int) -> QIcon | None:
-        """取窗口所属应用的图标；取不到返回 ``None``（卡片会画首字母占位）。"""
-        try:
-            path = exe_path_for_hwnd(hwnd)
-        except OSError:
-            logger.debug("读取窗口 %s 的进程路径失败", hwnd, exc_info=True)
+        """已读到的图标；还没读完或取不到返回 ``None``（卡片先画首字母占位）。"""
+        path = self._path_of.get(hwnd)
+        if path is None:
             return None
-        if not path:
-            return None
-        cached = self._by_path.get(path)
-        if cached is not None:
-            return cached
-        if self._provider is None:
-            self._provider = QFileIconProvider()
-        icon = self._provider.icon(QFileInfo(path))
-        if icon.isNull():
-            return None
-        self._by_path[path] = icon
+        icon = self._icons.get(path)
+        if icon is None:
+            image = _IMAGE_BY_PATH.get(path)
+            if image is None:
+                return None
+            icon = self._icons[path] = QIcon(QPixmap.fromImage(image))
         return icon
+
+    def prefetch(self, hwnds: Iterable[int]) -> None:
+        """在工作线程里解析 exe 路径并读图标；已缓存的路径直接通知，不重复读。"""
+        wanted = [hwnd for hwnd in hwnds if hwnd not in self._path_of]
+        if not wanted:
+            return
+        thread = threading.Thread(target=self._work, args=(wanted,), daemon=True)
+        self._thread = thread
+        thread.start()
+
+    def wait(self, timeout: float = 5.0) -> None:
+        """等工作线程结束（测试和计时用；界面代码不要调用）。"""
+        if self._thread is not None:
+            self._thread.join(timeout)
+
+    def _work(self, hwnds: list[int]) -> None:
+        provider = QFileIconProvider()
+        for hwnd in hwnds:
+            try:
+                path = exe_path_for_hwnd(hwnd)
+                if not path:
+                    continue
+                if path not in _IMAGE_BY_PATH:
+                    image = _load_image(provider, path)
+                    if image is None:
+                        continue
+                    _IMAGE_BY_PATH[path] = image
+                self._emit(hwnd, path)
+            except OSError:
+                logger.debug("读取窗口 %s 的应用图标失败", hwnd, exc_info=True)
+
+    def _emit(self, hwnd: int, path: str) -> None:
+        try:
+            self._loaded.emit(hwnd, path)
+        except RuntimeError:  # 浮层已销毁：没人等这个图标了
+            logger.debug("图标读完时浮层已销毁", exc_info=True)
+
+    def _on_loaded(self, hwnd: int, path: str) -> None:
+        self._path_of[hwnd] = path
+        self.icon_ready.emit(hwnd)

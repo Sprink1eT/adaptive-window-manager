@@ -8,11 +8,12 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from PySide6.QtCore import QLineF, QRectF, QSize, Qt
-from PySide6.QtGui import QColor, QFontMetrics, QIcon, QPainter, QPen, QPixmap
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QPainter, QPen, QPixmap
 
 from wm.ui._arrange_preview_common import (
     FOCUS_RING,
@@ -37,6 +38,8 @@ OUTLINE_MIN_SHORT = SPACE["xxl"] * 5  # 短边够大才画窗口轮廓线
 OUTLINE_ALPHA = 0x38
 PLATE_PAD = SPACE["md"]
 GAP = SPACE["sm"]
+_TEXT_CACHE_MAX = 512
+_NO_LIMIT = 1 << 20  # 只测宽度、不需要省略时的可用宽度
 
 
 @dataclass(frozen=True)
@@ -57,26 +60,32 @@ def _group_height(icon: int, name_style: str | None, subtitle: bool) -> int:
     return height + 2 * PLATE_PAD
 
 
+def min_icon_side(short: float) -> int:
+    """短边的 30% 向上取整：``int()`` 会向下取，比 30% 小一点点就违反规格。
+
+    先 ``round`` 掉浮点误差（``100 * 0.3`` 是 ``30.000000000000004``，直接 ``ceil`` 会多出 1 px）。
+    """
+    return math.ceil(round(short * ICON_RATIO, 6))
+
+
 def card_layout(width: float, height: float) -> CardLayout:
     """按卡片尺寸选图标大小和应用名字号：图标 ≥ 短边 30%，名字取能放下的最大字阶。
 
-    放不下时先缩字号，再去掉角色小字，最后才缩图标——图标是辨认窗口的主要依据。
-    纯函数，便于单测。
+    放不下时先缩字号，再去掉角色小字，最后连名字也省掉只留图标——图标是辨认窗口的主要依据，
+    小卡片也至少有图标（名字只在放得下时显示）。纯函数，便于单测。
     """
     short = min(width, height)
     if short < MIN_CARD_SHORT:
-        return CardLayout(0, None, False)
-    icon = int(max(ICON_MIN, short * ICON_RATIO))
+        return CardLayout(min_icon_side(short), None, False)
+    icon = max(ICON_MIN, min_icon_side(short))
     wanted = max(TYPE[NAME_LADDER[-1]].size, short * NAME_RATIO)
     ladder = [s for s in NAME_LADDER if TYPE[s].size <= wanted] or [NAME_LADDER[-1]]
     for subtitle in (True, False):
         for style in ladder:
             if _group_height(icon, style, subtitle) <= height:
                 return CardLayout(icon, style, subtitle)
-    # 连最小字号也放不下：缩图标，只留名字
-    style = NAME_LADDER[-1]
-    icon = int(max(0, height - 2 * PLATE_PAD - GAP - TYPE[style].line))
-    return CardLayout(icon if icon >= ICON_MIN else 0, style, False)
+    # 连最小字号也放不下：省掉名字，图标保持短边的 30%
+    return CardLayout(min_icon_side(short), None, False)
 
 
 def size_readout(rect_phys_w: int, rect_phys_h: int, area_w: int, area_h: int) -> str:
@@ -90,6 +99,9 @@ class _PreviewArt:
 
     def __init__(self) -> None:
         self.f_caption = _font("caption")
+        self._fonts: dict[str, QFont] = {}
+        # 每帧都测字体宽度很贵：按（文字、字阶、可用宽度）缓存测量与省略结果
+        self._text_cache: dict[tuple[str, str, int], tuple[float, str]] = {}
         self.icons: Mapping[int, QIcon] = {}  # hwnd → 应用图标；缺省画首字母占位
         # 拖动时每帧都要重画：QIcon.pixmap 每次都重新渲染，大图标一帧要几毫秒，所以按尺寸缓存
         self._pixmaps: dict[tuple[int, int], QPixmap] = {}
@@ -164,22 +176,54 @@ class _PreviewArt:
 
     # -- 铭牌：图标 + 应用名 + 角色 ----------------------------------------
 
+    def _font_of(self, style: str) -> QFont:
+        font = self._fonts.get(style)
+        if font is None:
+            font = self._fonts[style] = _font(style)
+        return font
+
+    def _measure(self, text: str, style: str, avail_w: int) -> tuple[float, str]:
+        """（文字宽度, 省略后的文字），按卡片可用宽度缓存；拖动时每帧不再重新测量。"""
+        key = (text, style, avail_w)
+        hit = self._text_cache.get(key)
+        if hit is None:
+            font = self.f_caption if style == "caption" else self._font_of(style)
+            metrics = QFontMetrics(font)
+            hit = (
+                float(metrics.horizontalAdvance(text)),
+                metrics.elidedText(text, Qt.TextElideMode.ElideRight, avail_w),
+            )
+            if len(self._text_cache) > _TEXT_CACHE_MAX:
+                self._text_cache.clear()
+            self._text_cache[key] = hit
+        return hit
+
     def _paint_plate(
         self, painter: QPainter, rect: QRectF, box: GhostBox, layout: CardLayout, theme: Theme
     ) -> None:
         if layout.icon_side == 0 and layout.name_style is None:
             return
         p = theme.p
-        name_font = _font(layout.name_style) if layout.name_style else self.f_caption
         avail_w = rect.width() - 2 * (SPACE["sm"] + PLATE_PAD)
-        name_metrics = QFontMetrics(name_font)
-        name_w = min(avail_w, name_metrics.horizontalAdvance(box.app_name))
-        sub_w = QFontMetrics(self.f_caption).horizontalAdvance(box.subtitle)
-        content_w = max(float(layout.icon_side), name_w, sub_w if layout.show_subtitle else 0.0)
+        avail = max(0, int(avail_w))
+        name_w, name_text = self._measure(box.app_name, layout.name_style or "caption", avail)
+        sub_w, sub_text = self._measure(box.subtitle, "caption", avail)
+        content_w = max(
+            float(layout.icon_side),
+            name_w if layout.name_style else 0.0,
+            sub_w if layout.show_subtitle else 0.0,
+        )
         content_w = min(content_w, avail_w)
         plate_h = _group_height(layout.icon_side, layout.name_style, layout.show_subtitle)
         plate = QRectF(0, 0, content_w + 2 * PLATE_PAD, min(plate_h, rect.height()))
         plate.moveCenter(rect.center())
+        if layout.name_style is None and (plate_h > rect.height() or plate.width() > rect.width()):
+            # 小卡片：铭牌放不下，图标直接居中画在卡片上（仍保证 ≥ 短边 30%）
+            side = float(layout.icon_side)
+            icon_rect = QRectF(0, 0, side, side)
+            icon_rect.moveCenter(rect.center())
+            self._paint_icon(painter, icon_rect, box, theme)
+            return
         painter.save()
         painter.setPen(QPen(QColor(p.flyout_stroke), SIZE["stroke"]))
         painter.setBrush(QColor(p.flyout))
@@ -194,23 +238,21 @@ class _PreviewArt:
             y += layout.icon_side + GAP
         if layout.name_style is not None:
             line = TYPE[layout.name_style].line
-            painter.setFont(name_font)
+            painter.setFont(self._font_of(layout.name_style))
             painter.setPen(QColor(p.text))
-            text = name_metrics.elidedText(box.app_name, Qt.TextElideMode.ElideRight, int(avail_w))
             painter.drawText(
-                QRectF(plate.left(), y, plate.width(), line), Qt.AlignmentFlag.AlignCenter, text
+                QRectF(plate.left(), y, plate.width(), line),
+                Qt.AlignmentFlag.AlignCenter,
+                name_text,
             )
             y += line
         if layout.show_subtitle:
             painter.setFont(self.f_caption)
             painter.setPen(QColor(p.text_secondary))
-            sub = QFontMetrics(self.f_caption).elidedText(
-                box.subtitle, Qt.TextElideMode.ElideRight, int(avail_w)
-            )
             painter.drawText(
                 QRectF(plate.left(), y, plate.width(), TYPE["caption"].line),
                 Qt.AlignmentFlag.AlignCenter,
-                sub,
+                sub_text,
             )
         painter.restore()
 
@@ -229,7 +271,7 @@ class _PreviewArt:
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor(theme.accent.fill))
         painter.drawEllipse(target)
-        font = _font("title")
+        font = QFont(self._font_of("title"))
         font.setPixelSize(max(TYPE["body"].size, round(target.height() * 0.5)))
         painter.setFont(font)
         painter.setPen(QColor(theme.accent.on_fill))
@@ -240,7 +282,7 @@ class _PreviewArt:
     # -- 角标 / 拖动读数 ---------------------------------------------------
 
     def _unmeasured_width(self) -> float:
-        return QFontMetrics(self.f_caption).horizontalAdvance(UNMEASURED_LABEL) + 2 * SPACE["sm"]
+        return self._measure(UNMEASURED_LABEL, "caption", _NO_LIMIT)[0] + 2 * SPACE["sm"]
 
     def _paint_unmeasured(self, painter: QPainter, rect: QRectF, theme: Theme) -> None:
         """右上角“未测量”胶囊：包络还是估计值，提醒这个窗口的尺寸没有实测依据。"""
