@@ -355,7 +355,14 @@ def test_signature_preserved() -> None:
     import inspect
 
     sig = inspect.signature(apply_plan)
-    assert list(sig.parameters) == ["candidate", "request", "backend", "re_solver", "max_rounds"]
+    assert list(sig.parameters) == [
+        "candidate",
+        "request",
+        "backend",
+        "re_solver",
+        "max_rounds",
+        "edited",
+    ]
     assert replace(ApplyResult(), rounds=1).rounds == 1
 
 
@@ -580,6 +587,121 @@ def test_r6_legacy_zero_change_preserves_previous_undo_group() -> None:
     assert backend.stack == ["previous"]
 
 
+def _assert_no_overlaps(rects: dict[int, Rect]) -> None:
+    from itertools import combinations
+
+    from wm.arrange.geom import rects_overlap
+
+    assert all(not rects_overlap(a, b) for a, b in combinations(rects.values(), 2))
+
+
+@pytest.mark.parametrize("edited", [frozenset(), frozenset({2})])
+def test_real_solver_releases_space_for_minimum(
+    edited: frozenset[int], caplog: pytest.LogCaptureFixture
+) -> None:
+    import logging
+
+    targets = {1: Rect(0, 0, 400, 1000), 2: Rect(400, 0, 900, 1000), 3: Rect(1300, 0, 600, 1000)}
+    start = {h: replace(r, y=20) for h, r in targets.items()}
+    backend = FakeBackend(start)
+    backend.min_sizes[1] = (900, 300)
+    request = replace(_request(start), margin=0, gap=0)
+    with caplog.at_level(logging.INFO, logger=apply_mod.__name__):
+        result = apply_plan(
+            _cand(*(_placement(h, r) for h, r in targets.items())),
+            request,
+            backend=backend,
+            edited=edited,
+        )
+    assert result.re_solved and set(result.final_rects) == set(targets)
+    assert result.final_rects[1].width >= 900
+    assert result.final_rects[2] != targets[2]
+    _assert_no_overlaps(result.final_rects)
+    assert ("放开编辑位置" in caplog.text) == bool(edited)
+    assert backend.pop_undo() and backend.rects == start
+
+
+def test_real_solver_keeps_other_edit_when_edited_window_is_too_small() -> None:
+    targets = {1: Rect(0, 0, 400, 1000), 2: Rect(1300, 0, 600, 1000)}
+    start = {h: replace(r, y=20) for h, r in targets.items()}
+    backend = FakeBackend(start)
+    backend.min_sizes[1] = (900, 300)
+    result = apply_plan(
+        _cand(*(_placement(h, r) for h, r in targets.items())),
+        replace(_request(start), margin=0, gap=0),
+        backend=backend,
+        edited=frozenset({1, 2}),
+    )
+    assert result.re_solved and set(result.final_rects) == set(targets)
+    assert result.final_rects[1].width >= 900
+    assert result.final_rects[2] == targets[2]
+    _assert_no_overlaps(result.final_rects)
+
+
+def test_real_solver_no_solution_does_not_release_edits(caplog: pytest.LogCaptureFixture) -> None:
+    import logging
+
+    targets = {1: Rect(0, 0, 400, 1000), 2: Rect(1000, 0, 1000, 1000)}
+    start = {h: replace(r, y=20) for h, r in targets.items()}
+    backend = FakeBackend(start)
+    backend.min_sizes[1] = (2200, 300)
+    with caplog.at_level(logging.INFO, logger=apply_mod.__name__):
+        result = apply_plan(
+            _cand(*(_placement(h, r) for h, r in targets.items())),
+            replace(_request(start), margin=0, gap=0),
+            backend=backend,
+            edited=frozenset({2}),
+        )
+    assert result.re_solved and result.final_rects[2] == targets[2]
+    assert "放开编辑位置" not in caplog.text
+    _assert_no_overlaps(result.final_rects)
+
+
+def test_resolve_preserves_unchanged_stack_cycle() -> None:
+    start = {1: Rect(0, 0, 400, 400), 2: Rect(20, 20, 400, 400), 3: Rect(1500, 0, 400, 400)}
+    targets = {1: Rect(50, 50, 500, 500), 2: Rect(70, 70, 500, 500), 3: Rect(1400, 0, 400, 400)}
+    backend = FakeBackend(start)
+    backend.denied.add(3)
+    candidate = _cand(
+        *(_placement(h, r, stacked=h in (1, 2)) for h, r in targets.items()), stacks=((1, 2),)
+    )
+    cycler = apply_mod.get_shared_stack_cycler()
+    cycler.clear()
+    result = apply_plan(candidate, _request(start), backend=backend, edited=frozenset({1, 2}))
+    assert (
+        result.re_solved
+        and result.final_rects[1] == targets[1]
+        and result.final_rects[2] == targets[2]
+    )
+    assert cycler.groups == ((1, 2),)
+    windows = [_win_input(h, backend.rects[h]).window for h in (1, 2)]
+    target = cycler.resolve_next(1, windows)
+    assert target is not None and target.hwnd == 2
+
+
+def test_resolve_preserves_stack_with_one_pixel_readback_difference() -> None:
+    class OffsetBackend(FakeBackend):
+        def set_window_rect(self, hwnd: int, rect: Rect) -> bool:
+            if hwnd in (1, 2):
+                rect = replace(rect, x=rect.x + 1)
+            return super().set_window_rect(hwnd, rect)
+
+    start = {1: Rect(0, 0, 400, 400), 2: Rect(20, 20, 400, 400), 3: Rect(1500, 0, 400, 400)}
+    targets = {1: Rect(50, 50, 500, 500), 2: Rect(70, 70, 500, 500), 3: Rect(1400, 0, 400, 400)}
+    backend = OffsetBackend(start)
+    backend.denied.add(3)
+    candidate = _cand(
+        *(_placement(h, r, stacked=h in (1, 2)) for h, r in targets.items()), stacks=((1, 2),)
+    )
+    cycler = apply_mod.get_shared_stack_cycler()
+    cycler.clear()
+    result = apply_plan(candidate, _request(start), backend=backend, edited=frozenset({1, 2}))
+    assert result.re_solved
+    assert result.final_rects[1] == replace(targets[1], x=targets[1].x + 1)
+    assert result.final_rects[2] == replace(targets[2], x=targets[2].x + 1)
+    assert cycler.groups == ((1, 2),)
+
+
 class _NoExtendLegacy(FakeBackend):
     """只有 push/pop 的旧后端：不能把重解新纳入的窗口追加进撤销组。"""
 
@@ -617,3 +739,18 @@ def test_p1_legacy_new_window_not_raised_in_stack() -> None:
     apply_plan(first, _request(start), backend=be, re_solver=lambda _: ArrangePlan((second,)))
     assert ("raise", 2) not in be.calls
     assert ("set", 2) not in be.calls
+
+
+def test_apply_plan_logs_per_window_summary(caplog) -> None:  # type: ignore[no-untyped-def]
+    """应用结束时有一行汇总日志，列出每个窗口的结果，方便真机定位。"""
+    import logging
+
+    backend = FakeBackend({1: Rect(0, 0, 100, 100), 2: Rect(200, 0, 100, 100)})
+    cand = _cand(
+        _placement(1, Rect(10, 10, 100, 100)), _placement(2, Rect(0, 0, 1, 1), unplaced=True)
+    )
+    with caplog.at_level(logging.INFO, logger="wm.arrange.apply"):
+        apply_plan(cand, backend=backend)
+    text = " ".join(r.getMessage() for r in caplog.records if "排布应用结果" in r.getMessage())
+    assert "0x1(?)=moved" in text
+    assert "0x2(?)=unplaced" in text

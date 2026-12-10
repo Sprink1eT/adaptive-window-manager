@@ -19,7 +19,7 @@ import contextlib
 import logging
 import time
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -427,6 +427,7 @@ def _re_solve_request(
             win_min = w.window.min_size or (0, 0)
             w = replace(
                 w,
+                pinned=False,
                 envelope=replace(w.envelope, min_size=new_min),
                 window=replace(
                     w.window, min_size=(max(win_min[0], new_min[0]), max(win_min[1], new_min[1]))
@@ -458,6 +459,37 @@ def _show_cmd(backend: WindowBackend, hwnd: int) -> int:
     return 3 if getattr(backend, "is_maximized", lambda _: False)(hwnd) else 1
 
 
+def _log_apply_summary(
+    request: ArrangeRequest | None,
+    candidate: LayoutCandidate,
+    *,
+    status: Mapping[int, str],
+    denied: set[int],
+    unplaced: set[int],
+    re_solved: bool,
+    released_pins: bool,
+    rounds: int,
+) -> None:
+    """一行汇总每个窗口的落位结果，真机日志里直接能看出走了哪条路径。"""
+    names = {w.hwnd: w.window.process_name for w in request.windows} if request else {}
+    parts = []
+    for p in candidate.placements:
+        if p.hwnd in denied:
+            result = "denied"
+        elif p.hwnd in unplaced:
+            result = "unplaced"
+        else:
+            result = status.get(p.hwnd, "unplaced" if p.unplaced else "unknown")
+        parts.append(f"{p.hwnd:#x}({names.get(p.hwnd, '?')})={result}")
+    logger.info(
+        "排布应用结果: %s; 轮次=%d 重新求解=%s 放开钉住=%s",
+        ", ".join(parts),
+        rounds,
+        re_solved,
+        released_pins,
+    )
+
+
 def apply_plan(
     candidate: LayoutCandidate,
     request: ArrangeRequest | None = None,
@@ -465,6 +497,7 @@ def apply_plan(
     backend: WindowBackend | None = None,
     re_solver: Callable[[ArrangeRequest], ArrangePlan] | None = None,
     max_rounds: int = 2,
+    edited: frozenset[int] = frozenset(),
 ) -> ApplyResult:
     """将选中的候选布局方案批量应用到真实窗口，并回读校验。
 
@@ -475,6 +508,7 @@ def apply_plan(
         backend: 底层窗口操作后端；缺省为 ``Win32Backend``。
         re_solver: 重解回调；缺省使用 ``wm.arrange.search.solve``。
         max_rounds: 最大“应用 + 回读”轮次，默认 ``2``（即最多重解 1 次后到位）。
+        edited: 用户在预览中修改过矩形的窗口句柄。
 
     Returns:
         ``ApplyResult``。出现不可恢复异常时整组还原，``undo_group_id`` 为 ``None``，
@@ -503,6 +537,8 @@ def apply_plan(
     original_modes: dict[int, int] = {}
     rollback_errors: list[str] = []
     failure: Exception | None = None
+    remaining_edits = edited
+    released_pins = False
 
     try:
         # 1. 先整组压撤销栈、记录原始矩形，之后任何失败都能整体还原。
@@ -575,10 +611,47 @@ def apply_plan(
                 break
 
             # 3. 重解：写入实测最小尺寸 / 把拒绝访问的窗口当障碍物。
+            preserved = {
+                h: targets[h]
+                for h, actual in round_settled.items()
+                if h in remaining_edits and _within(actual, targets[h])
+            }
             cur_request = _re_solve_request(cur_request, be, too_big, denied)
             re_solved = True
-            plan = solver(cur_request)
+            pinned_request = replace(
+                cur_request,
+                windows=tuple(
+                    replace(w, pinned=True, current_rect=preserved[w.hwnd])
+                    if w.hwnd in preserved
+                    else w
+                    for w in cur_request.windows
+                ),
+            )
+            plan = solver(pinned_request)
             nxt = _pick_candidate(plan, current)
+            if preserved and nxt is not None and any(p.unplaced for p in nxt.placements):
+                alternatives = solver(cur_request)
+                best_count = min(
+                    (sum(p.unplaced for p in c.placements) for c in alternatives.candidates),
+                    default=0,
+                )
+                best = replace(
+                    alternatives,
+                    candidates=tuple(
+                        c
+                        for c in alternatives.candidates
+                        if sum(p.unplaced for p in c.placements) == best_count
+                    ),
+                )
+                alternate = _pick_candidate(best, current)
+                if alternate is not None:
+                    pinned_unplaced = {p.hwnd for p in nxt.placements if p.unplaced}
+                    free_unplaced = {p.hwnd for p in alternate.placements if p.unplaced}
+                    if pinned_unplaced - free_unplaced:
+                        logger.info("固定编辑位置导致窗口无法放置，放开编辑位置后重新求解")
+                        nxt = alternate
+                        remaining_edits = frozenset()
+                        released_pins = True
             if nxt is None:
                 break
             current = nxt
@@ -616,6 +689,16 @@ def apply_plan(
                 for hwnd in restore_unplaced:
                     if not be.set_window_rect(hwnd, originals[hwnd]):
                         raise RuntimeError(f"窗口 {hwnd} 无法恢复原位")
+        _log_apply_summary(
+            request,
+            current,
+            status=status,
+            denied=denied_all,
+            unplaced=set(final_unplaced) | set(skipped_unplaced),
+            re_solved=re_solved,
+            released_pins=released_pins,
+            rounds=rounds,
+        )
         applied = tuple(h for h in final_targets if status.get(h) == "moved")
         skipped = tuple(
             dict.fromkeys(
@@ -632,11 +715,27 @@ def apply_plan(
             for p in current.placements
             if not p.unplaced and p.hwnd not in denied_all
         }
+        original_rects = {p.hwnd: p.rect for p in candidate.placements if not p.unplaced}
         groups = tuple(
             filtered
             for group in current.stack_groups
             if len(filtered := tuple(h for h in group if h in final_rects)) >= 2
         )
+        original_groups = tuple(
+            filtered
+            for group in candidate.stack_groups
+            if len(
+                filtered := tuple(
+                    h
+                    for h in group
+                    if h in final_rects
+                    and h in original_rects
+                    and _within(final_rects[h], original_rects[h])
+                )
+            )
+            >= 2
+        )
+        groups = tuple(dict.fromkeys((*groups, *original_groups)))
         if groups:
             placements = tuple(p for p in current.placements if p.hwnd in final_rects)
             _SHARED_STACK_CYCLER.register_candidate(
