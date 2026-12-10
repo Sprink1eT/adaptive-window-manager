@@ -1,6 +1,6 @@
 [project]
 name = "adaptive-window-manager"
-version = "0.0.1"
+version = "0.3.0"
 description = "内容感知自适应窗口管理器：一键把当前窗口调成内容刚好装下的最小尺寸"
 readme = "README.md"
 requires-python = ">=3.12"
