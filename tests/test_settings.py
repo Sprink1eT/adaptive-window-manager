@@ -79,6 +79,17 @@ def test_motion_style_speed_default_validation_and_legacy_json(tmp_path: Path) -
     assert load_settings(path).motion_style_speed == "normal"
 
 
+def test_motion_style_validation_and_round_trip(tmp_path: Path) -> None:
+    from wm.settings import save_settings
+
+    path = tmp_path / "settings.json"
+    assert Settings.from_dict({}).motion_style == "grid"
+    assert Settings.from_dict({"motion_style": ["bad"]}).motion_style == "grid"
+    save_settings(Settings(motion_style="drafting", motion_style_speed="lavish"), path)
+    loaded = load_settings(path)
+    assert (loaded.motion_style, loaded.motion_style_speed) == ("drafting", "lavish")
+
+
 def test_default_hotkeys_match_hotkey_module() -> None:
     from wm.hotkey import DEFAULT_HOTKEYS as HK
 

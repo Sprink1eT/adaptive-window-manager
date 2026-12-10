@@ -364,6 +364,24 @@ class GeneralPage(Page):
             self.add(card.action_layout)
             self.hotkey_cards[name] = card
 
+        self.section("排布动画")
+        style = SettingCard("动画风格", "渲染效果将在后续版本提供")
+        self.motion_style = SegmentedControl(
+            [("off", "关闭"), ("grid", "简洁网格"), ("drafting", "制图拟物")]
+        )
+        self.motion_style.setAccessibleName("动画风格")
+        self.motion_style.currentChanged.connect(lambda _key: on_changed())
+        style.add_control(self.motion_style)
+        self.add(style)
+        speed = SettingCard("动画速度", "影响动画时长，不影响窗口落位")
+        self.motion_style_speed = SegmentedControl(
+            [("fast", "快速"), ("normal", "适中"), ("lavish", "华丽")]
+        )
+        self.motion_style_speed.setAccessibleName("动画速度")
+        self.motion_style_speed.currentChanged.connect(lambda _key: on_changed())
+        speed.add_control(self.motion_style_speed)
+        self.add(speed)
+
         self.section("启动")
         self.autostart_check = ToggleSwitch(False)
         autostart = SettingCard(

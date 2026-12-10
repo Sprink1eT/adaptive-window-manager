@@ -1502,6 +1502,17 @@ def test_demo_backend_danger_and_inventory_are_isolated() -> None:
     assert backend.profiles == []
 
 
+def test_motion_settings_autosave_and_reload(window: SettingsWindow, backend: FakeBackend) -> None:
+    window._general.motion_style.set_current("drafting", animate=False)
+    window._general.motion_style_speed.set_current("lavish", animate=False)
+    assert window._autosave.flush()
+    assert backend.get_settings().motion_style == "drafting"
+    assert backend.get_settings().motion_style_speed == "lavish"
+    window._load_settings_into_widgets(backend.get_settings())
+    assert window._general.motion_style.current_key() == "drafting"
+    assert window._general.motion_style_speed.current_key() == "lavish"
+
+
 def test_launch_animation_switch_autosaves(window: SettingsWindow, backend: FakeBackend) -> None:
     assert not window._general.launch_animation_check.isChecked()
     window._general.launch_animation_check.setChecked(True)
