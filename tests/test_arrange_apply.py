@@ -89,6 +89,10 @@ class FakeBackend:
         self._snapshot.update({h: self.rects[h] for h in hwnds})
         self._max_snapshot.update(self.maximized.intersection(hwnds))
 
+    def retain_undo(self, hwnds: set[int]) -> None:
+        self._snapshot = {h: r for h, r in self._snapshot.items() if h in hwnds}
+        self._max_snapshot.intersection_update(hwnds)
+
     def pop_undo(self) -> bool:
         self.undo_popped += 1
         self.rects.update(self._snapshot)
@@ -376,3 +380,59 @@ def test_resolve_new_window_rolls_back_after_move_exception() -> None:
     assert result.undo_group_id is None
     assert be.undo_popped == 1
     assert be.rects == start
+
+
+@pytest.mark.parametrize("mode", ["false", "exception"])
+def test_failed_pop_reports_and_falls_back(mode: str, caplog: pytest.LogCaptureFixture) -> None:
+    class BrokenUndo(FakeBackend):
+        def pop_undo(self) -> bool:
+            if mode == "exception":
+                raise RuntimeError("pop failed")
+            return False
+
+        def restore_undo_snapshot(self) -> None:
+            self.rects.update(self._snapshot)
+            self.maximized.update(self._max_snapshot)
+
+    start = {1: Rect(0, 0, 500, 500)}
+    be = BrokenUndo(start)
+    be.maximized.add(1)
+    be.boom_on = 1
+    result = apply_plan(_cand(_placement(1, Rect(20, 20, 300, 300))), backend=be)
+    assert be.rects == start and 1 in be.maximized
+    assert "boom" in str(result.errors) and "撤销" in str(result.errors)
+    assert "撤销" in caplog.text
+
+
+def test_finalization_exception_rolls_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    start = {1: Rect(0, 0, 500, 500)}
+    be = FakeBackend(start)
+    monkeypatch.setattr(apply_mod._SHARED_STACK_CYCLER, "clear", lambda: 1 / 0)
+    result = apply_plan(_cand(_placement(1, Rect(20, 20, 300, 300))), backend=be)
+    assert "ZeroDivisionError" in str(result.errors)
+    assert be.rects == start
+
+
+def test_clamped_to_original_discards_undo() -> None:
+    start = {1: Rect(0, 0, 700, 500)}
+    be = FakeBackend(start)
+    be.min_sizes[1] = (700, 500)
+    result = apply_plan(_cand(_placement(1, Rect(0, 0, 400, 500))), backend=be)
+    assert result.undo_group_id is None
+    assert be.undo_discarded == 1
+
+
+def test_resolve_unplaced_original_not_undone() -> None:
+    start = {1: Rect(0, 0, 700, 500), 2: Rect(800, 0, 500, 500)}
+    be = FakeBackend(start)
+    be.min_sizes[1] = (700, 500)
+    first = _cand(_placement(1, Rect(0, 0, 400, 500)), _placement(2, Rect(900, 0, 500, 500)))
+    second = _cand(_placement(1, start[1], unplaced=True), _placement(2, Rect(900, 0, 500, 500)))
+    result = apply_plan(
+        first, _request(start), backend=be, re_solver=lambda _: ArrangePlan((second,))
+    )
+    assert result.re_solved
+    later = Rect(50, 50, 700, 500)
+    be.rects[1] = later
+    assert be.pop_undo()
+    assert be.rects[1] == later

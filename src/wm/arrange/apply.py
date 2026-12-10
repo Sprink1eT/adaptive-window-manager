@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import contextlib
+import logging
 import time
 import uuid
 from collections.abc import Callable, Sequence
@@ -33,6 +34,7 @@ _VERIFY_TOLERANCE_PX = 4
 # 等待窗口稳定（重绘、动画）的轮询间隔与最大次数；测试可把间隔改成 0。
 _SETTLE_INTERVAL_S = 0.03
 _SETTLE_MAX_POLLS = 6
+logger = logging.getLogger(__name__)
 
 
 class WindowBackend(Protocol):
@@ -203,8 +205,7 @@ class Win32Backend:
         """把整组窗口的当前状态（含 showCmd）作为一步压入撤销栈。"""
         from wm import winapi
 
-        self._undo().push([winapi.get_window_info(h) for h in hwnds])
-        self._undo_token = self._undo().current_group_token()
+        self._undo_token = self._undo().push([winapi.get_window_info(h) for h in hwnds])
 
     def extend_undo(self, hwnds: Sequence[int]) -> None:
         """新窗口进入重解时，在移动前把它们加入原撤销组。"""
@@ -217,15 +218,17 @@ class Win32Backend:
 
     def discard_undo(self) -> bool:
         """丢弃最近一步撤销记录（本次排布实际没有移动任何窗口时使用）。"""
-        if self._undo_token is not self._undo().current_group_token():
-            raise RuntimeError("撤销组已不存在或不再位于栈顶")
-        return self._undo().discard_last()
+        return self._undo().discard_group(self._undo_token)
 
     def pop_undo(self) -> bool:
         """整组撤销最近一步。"""
-        if self._undo_token is not self._undo().current_group_token():
-            raise RuntimeError("撤销组已不存在或不再位于栈顶")
-        return self._undo().pop_and_restore()
+        return self._undo().pop_group(self._undo_token)
+
+    def restore_undo_snapshot(self) -> None:
+        self._undo().restore_group_snapshot(self._undo_token)
+
+    def retain_undo(self, hwnds: set[int]) -> None:
+        self._undo().retain_group(self._undo_token, hwnds)
 
 
 def undo_last_group() -> bool:
@@ -350,20 +353,34 @@ def _raise_stacks(backend: WindowBackend, candidate: LayoutCandidate, skip: set[
                 raise_fn(hwnd)
 
 
-def _rollback(backend: WindowBackend, originals: dict[int, Rect], has_undo: bool) -> None:
-    """整组还原：优先用后端撤销栈（含 showCmd），否则按记录的原始矩形逐个恢复。"""
+def _rollback(backend: WindowBackend, originals: dict[int, Rect], has_undo: bool) -> list[str]:
+    """优先撤销，失败后尝试保留的完整快照，并向调用方报告所有失败。"""
+    errors: list[str] = []
     pop = getattr(backend, "pop_undo", None)
     if has_undo and pop is not None:
         try:
-            pop()
-            return
-        except Exception:  # noqa: BLE001 - 撤销失败时退回到手工还原
-            pass
+            if pop():
+                return errors
+            raise RuntimeError("撤销栈返回失败")
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("撤销栈回滚失败")
+            errors.append(f"撤销栈回滚失败: {type(exc).__name__}: {exc}")
+        restore = getattr(backend, "restore_undo_snapshot", None)
+        if restore is not None:
+            try:
+                restore()
+                return errors
+            except Exception as exc:  # noqa: BLE001
+                logger.exception("撤销快照回滚失败")
+                errors.append(f"撤销快照回滚失败: {type(exc).__name__}: {exc}")
     for hwnd, rect in originals.items():
         try:
-            backend.set_window_rect(hwnd, rect)
-        except Exception:  # noqa: BLE001, S112 - 尽力而为，继续还原其余窗口
-            continue
+            if not backend.set_window_rect(hwnd, rect):
+                raise RuntimeError("还原窗口返回失败")
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("窗口 %s 回滚失败", hwnd)
+            errors.append(f"窗口 {hwnd} 回滚失败: {type(exc).__name__}: {exc}")
+    return errors
 
 
 def _re_solve_request(
@@ -451,13 +468,15 @@ def apply_plan(
     rounds = 0
     re_solved = False
     culprit = 0
-    state_changed = False
+    original_modes: dict[int, bool] = {}
+    rollback_errors: list[str] = []
     failure: Exception | None = None
 
     try:
         # 1. 先整组压撤销栈、记录原始矩形，之后任何失败都能整体还原。
         for hwnd in first_targets:
             originals[hwnd] = be.get_window_rect(hwnd)
+            original_modes[hwnd] = bool(getattr(be, "is_maximized", lambda _: False)(hwnd))
         push = getattr(be, "push_undo", None)
         if push is not None:
             push(list(first_targets))
@@ -469,13 +488,13 @@ def apply_plan(
             new_hwnds = [h for h in targets if h not in originals]
             for hwnd in new_hwnds:
                 originals[hwnd] = be.get_window_rect(hwnd)
+                original_modes[hwnd] = bool(getattr(be, "is_maximized", lambda _: False)(hwnd))
             if has_undo and new_hwnds:
                 extend = getattr(be, "extend_undo", None)
                 if extend is None:
                     raise RuntimeError("后端不支持向撤销组追加窗口")
                 extend(new_hwnds)
             out = _apply_round(be, targets, originals)
-            state_changed |= bool(out.restored or out.moved)
             for h in out.moved:
                 status[h] = "moved"
             for h in out.unchanged:
@@ -519,58 +538,72 @@ def apply_plan(
             if nxt is None:
                 break
             current = nxt
+        final_targets = [p.hwnd for p in current.placements if not p.unplaced]
+        final_unplaced = tuple(p.hwnd for p in current.placements if p.unplaced)
+        applied = tuple(h for h in final_targets if status.get(h) == "moved")
+        skipped = tuple(
+            dict.fromkeys(
+                [
+                    *skipped_unplaced,
+                    *final_unplaced,
+                    *(h for h in final_targets if status.get(h) == "unchanged"),
+                ]
+            )
+        )
+        failed_hwnds = tuple(sorted(denied_all))
+        if current.stack_groups:
+            _SHARED_STACK_CYCLER.register_candidate(current)
+        else:
+            _SHARED_STACK_CYCLER.clear()
+        final_rects = {
+            p.hwnd: settled_rects.get(p.hwnd, p.rect)
+            for p in current.placements
+            if not p.unplaced and p.hwnd not in denied_all
+        }
+        undo_group_id: str | None = uuid.uuid4().hex
+        changed = {
+            h
+            for h, rect in originals.items()
+            if be.get_window_rect(h) != rect
+            or bool(getattr(be, "is_maximized", lambda _: False)(h)) != original_modes[h]
+        }
+        if has_undo and changed:
+            retain = getattr(be, "retain_undo", None)
+            if retain is not None:
+                retain(changed)
+            elif changed != set(originals):
+                raise RuntimeError("后端不支持移除未变化窗口的撤销快照")
+        if has_undo and not changed:
+            # 什么都没动（已是最优位置）：撤销记录没有意义，丢掉以免“撤销”变成空操作。
+            discard = getattr(be, "discard_undo", None)
+            if discard is not None:
+                discard()
+                undo_group_id = None
+        return ApplyResult(
+            applied_hwnds=applied,
+            failed_hwnds=failed_hwnds,
+            skipped_hwnds=skipped,
+            rounds=rounds,
+            re_solved=re_solved,
+            undo_group_id=undo_group_id,
+            errors={**notes, **failed},
+            final_rects=final_rects,
+        )
     except Exception as exc:  # noqa: BLE001 - 任何异常都整组还原，不留半成品
         failure = exc
     finally:
         if failure is not None:
-            _rollback(be, originals, has_undo)
+            rollback_errors = _rollback(be, originals, has_undo)
 
-    if failure is not None:
-        return ApplyResult(
-            failed_hwnds=tuple(first_targets),
-            skipped_hwnds=skipped_unplaced,
-            rounds=rounds,
-            re_solved=re_solved,
-            undo_group_id=None,
-            errors={culprit: f"{type(failure).__name__}: {failure}"},
-        )
-
-    final_targets = [p.hwnd for p in current.placements if not p.unplaced]
-    final_unplaced = tuple(p.hwnd for p in current.placements if p.unplaced)
-    applied = tuple(h for h in final_targets if status.get(h) == "moved")
-    skipped = tuple(
-        dict.fromkeys(
-            [
-                *skipped_unplaced,
-                *final_unplaced,
-                *(h for h in final_targets if status.get(h) == "unchanged"),
-            ]
-        )
-    )
-    failed_hwnds = tuple(sorted(denied_all))
-    if current.stack_groups:
-        _SHARED_STACK_CYCLER.register_candidate(current)
-    else:
-        _SHARED_STACK_CYCLER.clear()
-    final_rects = {
-        p.hwnd: settled_rects.get(p.hwnd, p.rect)
-        for p in current.placements
-        if not p.unplaced and p.hwnd not in denied_all
-    }
-    undo_group_id: str | None = uuid.uuid4().hex
-    if has_undo and not applied and not state_changed:
-        # 什么都没动（已是最优位置）：撤销记录没有意义，丢掉以免“撤销”变成空操作。
-        discard = getattr(be, "discard_undo", None)
-        if discard is not None:
-            discard()
-            undo_group_id = None
+    assert failure is not None
+    detail = f"{type(failure).__name__}: {failure}"
+    if rollback_errors:
+        detail += "; " + "; ".join(rollback_errors)
     return ApplyResult(
-        applied_hwnds=applied,
-        failed_hwnds=failed_hwnds,
-        skipped_hwnds=skipped,
+        failed_hwnds=tuple(first_targets),
+        skipped_hwnds=skipped_unplaced,
         rounds=rounds,
         re_solved=re_solved,
-        undo_group_id=undo_group_id,
-        errors={**notes, **failed},
-        final_rects=final_rects,
+        undo_group_id=None,
+        errors={culprit: detail},
     )

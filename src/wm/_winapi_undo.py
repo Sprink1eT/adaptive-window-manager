@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import threading
 from collections import deque
 from typing import TYPE_CHECKING
 
@@ -51,24 +52,25 @@ class UndoStack:
         if max_steps <= 0:
             raise ValueError(f"撤销栈容量必须大于 0，收到: {max_steps}")
         self._stack: deque[list[_WindowSnapshot]] = deque(maxlen=max_steps)
+        self._lock = threading.RLock()
 
     def __len__(self) -> int:
         """返回当前撤销栈中已保存的操作步数。"""
         return len(self._stack)
 
-    def push(self, windows: list[WindowInfo]) -> None:
+    def push(self, windows: list[WindowInfo]) -> object | None:
         """将一批受影响窗口的当前状态压入撤销栈。
 
         Args:
             windows: 即将被修改的窗口快照列表（含句柄与原始可见边框，单位：物理像素）。
 
         Returns:
-            None。
+            撤销组身份令牌；空输入返回 None。
         """
         from wm.winapi import _get_window_placement
 
         if not windows:
-            return
+            return None
         snapshots: list[_WindowSnapshot] = []
         for win in windows:
             placement = _get_window_placement(win.hwnd)
@@ -81,25 +83,69 @@ class UndoStack:
                     placement=placement,
                 )
             )
-        self._stack.append(snapshots)
+        with self._lock:
+            self._stack.append(snapshots)
+            return snapshots
 
     def current_group_token(self) -> object:
         """返回栈顶组的身份令牌；空栈不能追加。"""
-        if not self._stack:
-            raise RuntimeError("撤销栈为空，无法获取当前组")
-        return self._stack[-1]
+        with self._lock:
+            if not self._stack:
+                raise RuntimeError("撤销栈为空，无法获取当前组")
+            return self._stack[-1]
 
     def append_to_group(self, window: WindowInfo, token: object) -> None:
         """在窗口变动前追加快照；组已被替换时拒绝写入。"""
         from wm.winapi import _get_window_placement
 
-        if not self._stack or self._stack[-1] is not token:
-            raise RuntimeError("撤销组已不存在或不再位于栈顶")
         placement = _get_window_placement(window.hwnd)
         show_cmd = placement.show_cmd if placement is not None else _SW_SHOWNORMAL
+        with self._lock:
+            self._check_group(token)
+            if all(s.hwnd != window.hwnd for s in self._stack[-1]):
+                self._stack[-1].append(
+                    _WindowSnapshot(window.hwnd, window.rect, show_cmd, placement)
+                )
+
+    def _check_group(self, token: object) -> None:
         if not self._stack or self._stack[-1] is not token:
             raise RuntimeError("撤销组已不存在或不再位于栈顶")
-        self._stack[-1].append(_WindowSnapshot(window.hwnd, window.rect, show_cmd, placement))
+
+    def discard_group(self, token: object) -> bool:
+        with self._lock:
+            self._check_group(token)
+            self._stack.pop()
+            return True
+
+    def pop_group(self, token: object) -> bool:
+        with self._lock:
+            self._check_group(token)
+            snapshots = self._stack.pop()
+        self._restore_group(snapshots)
+        return True
+
+    def restore_group_snapshot(self, token: object) -> None:
+        """恢复保留的原始快照，不读取或弹出其他撤销组。"""
+        if not isinstance(token, list) or not all(isinstance(s, _WindowSnapshot) for s in token):
+            raise ValueError("无效的撤销组令牌")
+        errors: list[Exception] = []
+        for snap in token:
+            try:
+                self._restore_group([snap])
+            except Exception as exc:  # noqa: BLE001 - 其余窗口仍须尽力恢复
+                errors.append(exc)
+        if errors:
+            raise ExceptionGroup("撤销快照恢复失败", errors)
+        with self._lock:
+            for index, group in enumerate(self._stack):
+                if group is token:
+                    del self._stack[index]
+                    break
+
+    def retain_group(self, token: object, hwnds: set[int]) -> None:
+        with self._lock:
+            self._check_group(token)
+            self._stack[-1][:] = [s for s in self._stack[-1] if s.hwnd in hwnds]
 
     def discard_last(self) -> bool:
         """丢弃栈顶记录而不还原窗口（用于“压栈后发现什么都没动”的空操作）。
@@ -107,10 +153,11 @@ class UndoStack:
         Returns:
             栈非空并成功丢弃返回 ``True``，否则 ``False``。
         """
-        if not self._stack:
-            return False
-        self._stack.pop()
-        return True
+        with self._lock:
+            if not self._stack:
+                return False
+            self._stack.pop()
+            return True
 
     def pop_and_restore(self) -> bool:
         """弹出栈顶记录并依次恢复对应窗口的原始位置、尺寸与显示状态。
@@ -121,18 +168,21 @@ class UndoStack:
         Returns:
             若撤销栈非空并完成本次出栈恢复返回 ``True``；若撤销栈为空则返回 ``False``。
         """
-        if not self._stack:
-            return False
+        with self._lock:
+            if not self._stack:
+                return False
+            snapshots = self._stack.pop()
+        self._restore_group(snapshots)
+        return True
 
+    def _restore_group(self, snapshots: list[_WindowSnapshot]) -> None:
         from wm.winapi import _get_libs
 
         libs = _get_libs()
-        snapshots = self._stack.pop()
         for snap in snapshots:
             if not snap.hwnd or not libs.user32.IsWindow(snap.hwnd):
                 continue
             self._restore_snapshot(snap)
-        return True
 
     def discard_top(self) -> bool:
         """只弹出栈顶记录、不还原任何窗口。
@@ -144,10 +194,7 @@ class UndoStack:
         Returns:
             撤销栈非空并已丢弃栈顶记录返回 ``True``；撤销栈为空返回 ``False``。
         """
-        if not self._stack:
-            return False
-        self._stack.pop()
-        return True
+        return self.discard_last()
 
     def _restore_snapshot(self, snap: _WindowSnapshot) -> None:
         """恢复单个窗口快照对应的尺寸与显示状态。"""

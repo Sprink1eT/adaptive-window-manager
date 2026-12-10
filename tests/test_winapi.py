@@ -964,6 +964,55 @@ def test_undo_stack_append_requires_same_live_group(fake_win32: _FakeWin32Libs) 
     assert len(stack) == 1
 
 
+def test_undo_atomic_token_and_first_snapshot(fake_win32: _FakeWin32Libs) -> None:
+    fake_win32.windows[0x501] = _FakeWindow(hwnd=0x501)
+    first = _make_window_info(0x501, Rect(100, 100, 600, 400))
+    newer = _make_window_info(0x501, Rect(200, 200, 600, 400))
+    stack = winapi.UndoStack()
+    token = stack.push([first])
+    assert token is not None
+    stack.append_to_group(newer, token)
+    assert stack.pop_and_restore()
+    assert winapi.get_window_info(0x501).rect == first.rect
+
+
+def test_undo_guarded_discard_does_not_remove_new_group(fake_win32: _FakeWin32Libs) -> None:
+    fake_win32.windows[0x501] = _FakeWindow(hwnd=0x501)
+    win = _make_window_info(0x501, Rect(100, 100, 600, 400))
+    stack = winapi.UndoStack()
+    token = stack.push([win])
+    stack.push([win])
+    with pytest.raises(RuntimeError):
+        stack.discard_group(token)
+    assert len(stack) == 2
+
+
+def test_append_interleaved_push_does_not_pollute_new_group(
+    fake_win32: _FakeWin32Libs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_win32.windows[0x501] = _FakeWindow(hwnd=0x501)
+    fake_win32.windows[0x502] = _FakeWindow(hwnd=0x502)
+    first = _make_window_info(0x501, Rect(100, 100, 600, 400))
+    other = _make_window_info(0x502, Rect(800, 100, 500, 400))
+    stack = winapi.UndoStack()
+    token = stack.push([first])
+    original = winapi._get_window_placement
+
+    def interleaved(hwnd: int) -> object:
+        monkeypatch.setattr(winapi, "_get_window_placement", original)
+        stack.push([other])
+        return original(hwnd)
+
+    monkeypatch.setattr(winapi, "_get_window_placement", interleaved)
+    with pytest.raises(RuntimeError):
+        stack.append_to_group(other, token)
+    with pytest.raises(RuntimeError):
+        stack.pop_group(token)
+    assert len(stack) == 2
+    assert stack.pop_and_restore()
+    assert stack.current_group_token() is token
+
+
 def test_undo_stack_discard_top_pops_without_restoring(fake_win32: _FakeWin32Libs) -> None:
     """discard_top 只丢弃栈顶记录，不调用任何改窗口的 API；空栈返回 False。"""
     fake_win32.windows[0x509] = _FakeWindow(hwnd=0x509)
