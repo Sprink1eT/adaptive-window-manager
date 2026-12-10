@@ -451,8 +451,10 @@ class ArrangeRunner:
             self._record_learning(candidate, request, result, skipped=skipped)
 
             count = len(result.applied_hwnds)
-            if count > 0:
+            if count > 0 and result.undo_group_id is not None:
                 self._notify(f"已排布 {count} 个窗口（按 Ctrl+Alt+Z 可整组撤销）")
+            elif count > 0:
+                self._notify(f"已排布 {count} 个窗口")
             elif result.failed_hwnds:
                 self._notify("部分窗口无权限调整，已尽量保持原位")
             else:

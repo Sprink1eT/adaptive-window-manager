@@ -15,6 +15,7 @@ from PySide6.QtWidgets import QApplication
 
 from wm import app as app_mod
 from wm import winapi
+from wm._winapi_undo import UndoRestoreError
 from wm.app import (
     APP_NAME,
     ERROR_ALREADY_EXISTS,
@@ -729,6 +730,25 @@ def test_undo_last_with_and_without_history_and_access_denied(
     monkeypatch.setattr(undo_stack, "pop_and_restore", _raise_denied)
     assert controller.undo_last() is False
     assert "管理员权限" in messages[-1][1]
+    controller.shutdown()
+
+
+def test_undo_last_reports_partial_restore_failure(
+    qapp: QApplication,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """部分窗口还原被拒、其余成功时，撤销热键不抛异常，弹出失败提示并写日志。"""
+    controller, _store, undo_stack, _tray, _hotkeys, messages, _quit = _build_controller(qapp)
+
+    def _raise_partial() -> bool:
+        raise UndoRestoreError("撤销窗口失败", [RuntimeError("窗口 1 恢复失败")])
+
+    monkeypatch.setattr(undo_stack, "pop_and_restore", _raise_partial)
+    with caplog.at_level(logging.WARNING):
+        assert controller.undo_last() is False
+    assert messages[-1] == (APP_NAME, "撤销失败，请查看日志")
+    assert "窗口 1 恢复失败" in caplog.text
     controller.shutdown()
 
 

@@ -33,6 +33,9 @@ from wm.types import MonitorInfo, Rect, WindowInfo
 # ---------------------------------------------------------------------------
 
 
+_SW_SHOWNOACTIVATE = 4
+
+
 @dataclass
 class _FakeWindow:
     """模拟单个 Win32 窗口状态。"""
@@ -154,9 +157,11 @@ class _FakeUser32:
         elif cmd == winapi._SW_SHOWMINIMIZED:
             win.zoomed = False
             win.iconic = True
-        elif cmd == winapi._SW_SHOWNORMAL:
+        elif cmd in (winapi._SW_SHOWNORMAL, _SW_SHOWNOACTIVATE):
             win.zoomed = False
             win.iconic = False
+            if cmd == winapi._SW_SHOWNORMAL:
+                self._state.foreground_hwnd = hwnd
         return was_visible
 
     def GetWindowRect(self, hwnd: int, rect_ptr: Any) -> int:
@@ -942,6 +947,128 @@ def test_undo_stack_empty_returns_false(fake_win32: _FakeWin32Libs) -> None:
     assert stack.pop_and_restore() is False
 
 
+def test_undo_stack_append_requires_same_live_group(fake_win32: _FakeWin32Libs) -> None:
+    fake_win32.windows[0x501] = _FakeWindow(hwnd=0x501)
+    fake_win32.windows[0x502] = _FakeWindow(hwnd=0x502)
+    first = _make_window_info(0x501, Rect(100, 100, 600, 400))
+    second = _make_window_info(0x502, Rect(800, 100, 500, 400))
+    stack = winapi.UndoStack()
+    token = stack.push([first])
+    stack.append_to_group(second, token)
+    assert len(stack) == 1
+    assert stack.pop_and_restore()
+    assert winapi.get_window_info(0x502).rect == second.rect
+    with pytest.raises(RuntimeError):
+        stack.append_to_group(second, token)
+    stack.push([first])
+    with pytest.raises(RuntimeError):
+        stack.append_to_group(second, token)
+    assert len(stack) == 1
+
+
+def test_undo_atomic_token_and_first_snapshot(fake_win32: _FakeWin32Libs) -> None:
+    fake_win32.windows[0x501] = _FakeWindow(hwnd=0x501)
+    first = _make_window_info(0x501, Rect(100, 100, 600, 400))
+    newer = _make_window_info(0x501, Rect(200, 200, 600, 400))
+    stack = winapi.UndoStack()
+    token = stack.push([first])
+    assert token is not None
+    stack.append_to_group(newer, token)
+    assert stack.pop_and_restore()
+    assert winapi.get_window_info(0x501).rect == first.rect
+
+
+def test_undo_guarded_discard_does_not_remove_new_group(fake_win32: _FakeWin32Libs) -> None:
+    fake_win32.windows[0x501] = _FakeWindow(hwnd=0x501)
+    win = _make_window_info(0x501, Rect(100, 100, 600, 400))
+    stack = winapi.UndoStack()
+    token = stack.push([win])
+    stack.push([win])
+    with pytest.raises(RuntimeError):
+        stack.discard_group(token)
+    assert len(stack) == 2
+
+
+def test_append_interleaved_push_does_not_pollute_new_group(
+    fake_win32: _FakeWin32Libs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_win32.windows[0x501] = _FakeWindow(hwnd=0x501)
+    fake_win32.windows[0x502] = _FakeWindow(hwnd=0x502)
+    first = _make_window_info(0x501, Rect(100, 100, 600, 400))
+    other = _make_window_info(0x502, Rect(800, 100, 500, 400))
+    stack = winapi.UndoStack()
+    token = stack.push([first])
+    original = winapi._get_window_placement
+
+    def interleaved(hwnd: int) -> object:
+        monkeypatch.setattr(winapi, "_get_window_placement", original)
+        stack.push([other])
+        return original(hwnd)
+
+    monkeypatch.setattr(winapi, "_get_window_placement", interleaved)
+    with pytest.raises(RuntimeError):
+        stack.append_to_group(other, token)
+    with pytest.raises(RuntimeError):
+        stack.pop_group(token)
+    assert len(stack) == 2
+    assert stack.pop_and_restore()
+    stack.append_to_group(other, token)
+
+
+def test_r2_older_group_restore_skips_newer_owner(fake_win32: _FakeWin32Libs) -> None:
+    fake_win32.windows[0x501] = _FakeWindow(hwnd=0x501)
+    old = _make_window_info(0x501, Rect(100, 100, 600, 400))
+    new = _make_window_info(0x501, Rect(200, 200, 600, 400))
+    stack = winapi.UndoStack()
+    old_token = stack.push([old])
+    stack.push([new])
+    winapi.set_window_rect(0x501, Rect(300, 300, 600, 400))
+    stack.restore_group_snapshot(old_token)
+    assert winapi.get_window_info(0x501).rect == Rect(300, 300, 600, 400)
+    assert stack.pop_and_restore()
+    assert winapi.get_window_info(0x501).rect == new.rect
+
+
+def test_r1_partial_restore_continues_other_maximized_window(fake_win32: _FakeWin32Libs) -> None:
+    fake_win32.windows[0x501] = _FakeWindow(hwnd=0x501)
+    fake_win32.windows[0x502] = _FakeWindow(hwnd=0x502, zoomed=True)
+    stack = winapi.UndoStack()
+    token = stack.push([winapi.get_window_info(0x501), winapi.get_window_info(0x502)])
+    fake_win32.windows[0x501].access_denied_on_set = True
+    fake_win32.windows[0x502].zoomed = False
+    with pytest.raises(ExceptionGroup, match="撤销窗口失败"):
+        stack.pop_group(token)
+    assert fake_win32.windows[0x502].zoomed
+
+
+def test_p2_undo_normal_window_does_not_call_show_window(fake_win32: _FakeWin32Libs) -> None:
+    """普通态窗口撤销只改矩形，不调用带激活语义的 ShowWindow，前台窗口保持不变。"""
+    fake_win32.windows[0x501] = _FakeWindow(hwnd=0x501)
+    fake_win32.foreground_hwnd = 0x999
+    stack = winapi.UndoStack()
+    stack.push([winapi.get_window_info(0x501)])
+    winapi.set_window_rect(0x501, Rect(300, 300, 600, 400))
+    fake_win32.calls.clear()
+    assert stack.pop_and_restore()
+    assert not [c for c in fake_win32.calls if c[0] == "ShowWindow"]
+    assert fake_win32.foreground_hwnd == 0x999
+
+
+def test_p2_undo_to_normal_from_maximized_uses_noactivate(fake_win32: _FakeWin32Libs) -> None:
+    """快照为普通态、当前被最大化时，用不激活的方式还原显示状态。"""
+    fake_win32.windows[0x501] = _FakeWindow(hwnd=0x501)
+    fake_win32.foreground_hwnd = 0x999
+    stack = winapi.UndoStack()
+    stack.push([winapi.get_window_info(0x501)])
+    fake_win32.windows[0x501].zoomed = True
+    fake_win32.calls.clear()
+    assert stack.pop_and_restore()
+    shows = [c for c in fake_win32.calls if c[0] == "ShowWindow"]
+    assert shows == [("ShowWindow", (0x501, _SW_SHOWNOACTIVATE))]
+    assert not fake_win32.windows[0x501].zoomed
+    assert fake_win32.foreground_hwnd == 0x999
+
+
 def test_undo_stack_discard_top_pops_without_restoring(fake_win32: _FakeWin32Libs) -> None:
     """discard_top 只丢弃栈顶记录，不调用任何改窗口的 API；空栈返回 False。"""
     fake_win32.windows[0x509] = _FakeWindow(hwnd=0x509)
@@ -983,7 +1110,7 @@ def test_undo_stack_normal_window_lifo_restore(fake_win32: _FakeWin32Libs) -> No
 def test_undo_stack_maximized_window_uses_placement_and_order(
     fake_win32: _FakeWin32Libs,
 ) -> None:
-    """最大化窗口压栈时读取 GetWindowPlacement，撤销时先恢复普通尺寸再恢复最大化。"""
+    """最大化窗口先恢复显示状态，再更新普通态矩形并保持最大化。"""
     fake_win32.windows[0x502] = _FakeWindow(
         hwnd=0x502,
         zoomed=True,
@@ -1004,13 +1131,13 @@ def test_undo_stack_maximized_window_uses_placement_and_order(
     winapi.set_window_rect(0x502, Rect(100, 100, 1200, 800))
     assert fake_win32.windows[0x502].zoomed is False
 
-    # 执行撤销：必须先恢复普通态 rcNormalPosition，再恢复最大化状态
+    # 恢复显示状态后更新普通态 rcNormalPosition，不能取消最大化。
     fake_win32.calls.clear()
     assert stack.pop_and_restore() is True
 
-    assert fake_win32.calls == [
-        ("SetWindowPlacement", (0x502, winapi._SW_SHOWNORMAL, (200, 150, 1400, 950))),
+    assert [c for c in fake_win32.calls if c[0] != "GetWindowPlacement"] == [
         ("ShowWindow", (0x502, winapi._SW_SHOWMAXIMIZED)),
+        ("SetWindowPlacement", (0x502, winapi._SW_SHOWMAXIMIZED, (200, 150, 1400, 950))),
     ]
     assert fake_win32.windows[0x502].zoomed is True
     assert fake_win32.windows[0x502].normal_placement_rect == (200, 150, 1400, 950)
@@ -1019,7 +1146,7 @@ def test_undo_stack_maximized_window_uses_placement_and_order(
 def test_undo_stack_minimized_window_restores_normal_then_minimized(
     fake_win32: _FakeWin32Libs,
 ) -> None:
-    """最小化窗口撤销时先恢复普通态位置，再恢复最小化状态。"""
+    """最小化窗口先恢复显示状态，再更新普通态位置。"""
     fake_win32.windows[0x503] = _FakeWindow(
         hwnd=0x503,
         iconic=True,
@@ -1032,9 +1159,9 @@ def test_undo_stack_minimized_window_restores_normal_then_minimized(
     fake_win32.calls.clear()
     assert stack.pop_and_restore() is True
 
-    assert fake_win32.calls == [
-        ("SetWindowPlacement", (0x503, winapi._SW_SHOWNORMAL, (80, 60, 1080, 760))),
+    assert [c for c in fake_win32.calls if c[0] != "GetWindowPlacement"] == [
         ("ShowWindow", (0x503, winapi._SW_SHOWMINIMIZED)),
+        ("SetWindowPlacement", (0x503, winapi._SW_SHOWMINIMIZED, (80, 60, 1080, 760))),
     ]
     assert fake_win32.windows[0x503].iconic is True
 
