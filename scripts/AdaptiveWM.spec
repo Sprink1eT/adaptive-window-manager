@@ -38,6 +38,8 @@ exe = EXE(
     analysis.datas,
     [],
     name="AdaptiveWM",
+    # 品牌图标；由 scripts/make_app_ico.py 生成。
+    icon=str(Path(SPECPATH).resolve() / "assets" / "app.ico"),
     console=False,
     upx=False,
 )

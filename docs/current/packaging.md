@@ -33,6 +33,8 @@ powershell -ExecutionPolicy Bypass -File scripts\build_installer.ps1
 ```
 
 脚本会先按上一节打包 exe（已有 `dist\AdaptiveWM.exe` 想复用时加 `-SkipExe`），再用 `scripts\installer.iss` 生成 `dist\AdaptiveWM-Setup-<版本>.exe`，版本号取自 `pyproject.toml`。安装向导沿用 Inno Setup 自带的英文界面，应用相关选项为中文。安装包同样不要提交到 Git。
+exe 和安装包的图标是 `scripts/assets/app.ico`，由 `wm.ui.app_icon` 的同一套图形生成（16/20/24 用托盘简化稿）。改了图标后运行 `uv run python scripts/make_app_ico.py` 重新生成并提交；Windows 会缓存图标，验收时若仍显示旧图标，请重启资源管理器。
+
 ## Windows 验收清单
 
 - 在没有运行旧版的情况下，从资源管理器双击 `awm-gui.exe`、开始菜单快捷方式和单文件 `AdaptiveWM.exe`，启动不闪控制台，托盘图标可见。

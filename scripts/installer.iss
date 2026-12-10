@@ -22,6 +22,7 @@ DefaultDirName={autopf}\AdaptiveWM
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 UninstallDisplayName={#MyAppName}
+SetupIconFile=assets\app.ico
 UninstallDisplayIcon={app}\{#MyAppExe}
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible

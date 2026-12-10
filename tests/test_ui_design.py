@@ -18,7 +18,7 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import Qt  # noqa: E402
-from PySide6.QtGui import QImageReader  # noqa: E402
+from PySide6.QtGui import QImage, QImageReader  # noqa: E402
 from PySide6.QtWidgets import QApplication, QLabel, QWidget  # noqa: E402
 
 from wm.ui import app_icon, icons, motion, qss, tokens  # noqa: E402
@@ -1064,3 +1064,22 @@ def test_toolbar_controls_have_accessible_names(qapp: QApplication) -> None:
     rules = screens["settings-rules"]()
     assert rules._rules.rule_search.accessibleName() == texts.A11Y_RULE_SEARCH
     assert rules._rules.kind_combo.accessibleName() == texts.A11Y_RULE_KIND
+
+
+def test_committed_app_ico_matches_brand_artwork(qapp: QApplication) -> None:
+    """已提交的 scripts/assets/app.ico 必须含全部尺寸，且像素与 app_icon 当前图形一致。"""
+    root = Path(__file__).resolve().parent.parent / "scripts"
+    path = root / "make_app_ico.py"
+    spec = importlib.util.spec_from_file_location("make_app_ico", path)
+    assert spec is not None and spec.loader is not None
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+    reader = QImageReader(str(script.APP_ICO_PATH))
+    assert bytes(reader.format()).decode() == "ico"
+    assert reader.imageCount() == len(script.APP_ICO_SIZES)
+    for index, size in enumerate(script.APP_ICO_SIZES):
+        reader.jumpToImage(index)
+        expected = (
+            app_icon.render_app_icon(size).toImage().convertToFormat(QImage.Format.Format_ARGB32)
+        )
+        assert reader.read().convertToFormat(QImage.Format.Format_ARGB32) == expected, size
