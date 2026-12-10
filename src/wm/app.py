@@ -58,6 +58,8 @@ from wm.winapi import UndoStack, WindowAccessDenied
 if TYPE_CHECKING:
     from wm.observe.service import ObserverService
     from wm.ui._edge_capsule_host import CapsuleHost
+    from wm.ui.edge_capsule_logic import DockState
+    from wm.ui.notify_renderer import NotifyRenderer
     from wm.ui.onboarding import OnboardingWindow
     from wm.ui.stack_dock import StackDock
     from wm.ui.stack_preview import StackCaptures, StackPreview
@@ -465,6 +467,7 @@ class AppController:
         )
         self._stack_dock: StackDock | None = None  # 叠放切换坞，首次轮换时才创建
         self._capsule: CapsuleHost | None = None  # 边缘条，启用时才创建
+        self._notify_renderer: NotifyRenderer | None = None  # 通知卡片渲染器，启动时创建
         self._onboarding: OnboardingWindow | None = None  # 引导窗口，打开时才创建
         self._stack_captures: StackCaptures | None = None
         self._stack_transition: StackTransition | None = None
@@ -780,6 +783,24 @@ class AppController:
     def set_capsule_enabled(self, enabled: bool) -> None:
         """显示 / 隐藏边缘条并持久化（托盘菜单、全局快捷键共用）。"""
         self._ensure_capsule().set_enabled(enabled)
+
+    def start_notifications(self) -> None:
+        """安装通知渲染器：此后托盘消息走统一通知（卡片 / 边缘条气泡），不再弹系统气泡。"""
+        if self._notify_renderer is None:
+            from wm.ui.notify_renderer import NotifyRenderer
+
+            self._notify_renderer = NotifyRenderer(self._capsule_dock)
+            self._notify_renderer.install()
+
+    def _capsule_dock(self) -> DockState | None:
+        """边缘条开启时的停靠状态（供通知定位）；关闭时为 ``None``，通知退回右下角卡片栈。"""
+        s = self.settings
+        if not s.floating_capsule_enabled:
+            return None
+        from wm.ui.edge_capsule_logic import DockState
+
+        edge = "left" if s.floating_capsule_edge == "left" else "right"
+        return DockState(edge, s.floating_capsule_y_ratio)
 
     def start_capsule(self) -> None:
         """启动时按设置创建边缘条；设置为关闭则不创建窗口，只同步托盘菜单文字。"""
@@ -1566,6 +1587,9 @@ class AppController:
         if self._capsule is not None:
             self._capsule.shutdown()
             self._capsule = None
+        if self._notify_renderer is not None:
+            self._notify_renderer.uninstall()
+            self._notify_renderer = None
         self._close_onboarding()
         if self._stack_captures is not None:
             self._stack_captures.shutdown()
@@ -1790,6 +1814,7 @@ def main() -> None:
         # 6. 连接托盘信号、显示托盘图标并注册快捷键
         controller.wire_signals()
         tray.show()
+        controller.start_notifications()  # 先于热键注册：占用提示要能走统一通知
         controller.register_default_hotkeys()
         controller.start_capsule()
         controller.start_onboarding()
