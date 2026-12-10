@@ -474,28 +474,38 @@ class ArrangeRunner:
         *,
         skipped: Sequence[LayoutCandidate],
     ) -> None:
-        """把用户确认的选择与最终生效矩形写入学习层（忽略一切异常，不影响主流程）。"""
+        """把用户确认的选择与最终生效矩形写入学习层（忽略一切异常，不影响主流程）。
+
+        choice / 场景 / 侧边偏好三类写入彼此独立：任何一类失败只记 warning，
+        不中止其余写入。
+        """
         learner = self._ensure_learner()
         try:
             if skipped and hasattr(learner, "record_choice"):
                 learner.record_choice(chosen, list(skipped))
+        except Exception:
+            logger.warning("记录选择学习失败（忽略，继续写场景与侧边偏好）", exc_info=True)
 
-            # 用回读/重解后的 final_rects 映射 app_id -> Rect 供场景记忆与侧边偏好使用
-            app_by_hwnd = {w.hwnd: compute_app_id(w.window) for w in request.windows}
-            app_rects: dict[str, Rect] = {}
-            for hwnd, rect in result.final_rects.items():
-                app_id = app_by_hwnd.get(hwnd)
-                if app_id:
-                    app_rects[app_id] = rect
+        # 用回读/重解后的 final_rects 映射 app_id -> Rect 供场景记忆与侧边偏好使用
+        app_by_hwnd = {w.hwnd: compute_app_id(w.window) for w in request.windows}
+        app_rects: dict[str, Rect] = {}
+        for hwnd, rect in result.final_rects.items():
+            app_id = app_by_hwnd.get(hwnd)
+            if app_id:
+                app_rects[app_id] = rect
 
+        try:
             if app_rects and hasattr(learner, "record_scene"):
                 dpi = request.windows[0].window.monitor.dpi if request.windows else 96
                 learner.record_scene(list(app_rects), request.work_area, dpi, app_rects)
+        except Exception:
+            logger.warning("记录场景布局失败（忽略，继续写侧边偏好）", exc_info=True)
+        try:
             if app_rects and hasattr(learner, "record_side"):
                 for app_id, rect in app_rects.items():
                     learner.record_side(app_id, _side_of(rect, request.work_area))
         except Exception:
-            logger.exception("记录学习层反馈失败（忽略）")
+            logger.warning("记录侧边偏好失败（忽略）", exc_info=True)
 
     def shutdown(self) -> None:
         """清理后台状态并关闭自持的学习器与 VLM 缓存连接。"""

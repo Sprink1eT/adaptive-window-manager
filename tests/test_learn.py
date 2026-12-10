@@ -544,3 +544,47 @@ def test_prune_expired_drops_old_focus_entries_while_keeping_recent(tmp_path: Pa
     assert "old_b.exe" not in raw_state
     assert "new_c.exe" in raw_state
     assert "new_d.exe" in raw_state
+
+
+def test_weights_write_failure_rolls_back_and_keeps_memory(tmp_path: Path) -> None:
+    import sqlite3
+
+    pool = _contested_pool()
+    path = tmp_path / "learn.db"
+    lr = Learner(path)
+    truth = _hidden_weights(3)
+
+    def pick(n: int) -> tuple[LayoutCandidate, list[LayoutCandidate]]:
+        cands = pool[n]
+        chosen = min(cands, key=lambda c: _cost(truth, c))
+        return chosen, [c for c in cands if c is not chosen]
+
+    lr.record_choice(*pick(0))
+    ok_weights = lr.get_weights()
+    assert lr.weights_learner.history_size == 1
+
+    # 触发器拒绝 weights 写入：模拟“choices 已写入、weights 写入失败”
+    lr._conn.execute(  # noqa: SLF001
+        "CREATE TRIGGER no_w BEFORE INSERT ON weights BEGIN SELECT RAISE(ABORT, 'no'); END"
+    )
+    with pytest.raises(sqlite3.Error):
+        lr.record_choice(*pick(1))
+    # 内存保持原样
+    assert lr.weights_learner.history_size == 1
+    assert lr.get_weights() == ok_weights
+
+    # 触发器移除后，下一次正常学习与场景写回完整落库；失败那次的半截数据不会被顺带提交
+    lr._conn.execute("DROP TRIGGER no_w")  # noqa: SLF001
+    lr.record_choice(*pick(2))
+    lr.record_scene(["a"], Rect(0, 0, 1000, 800), 96, {"a": Rect(0, 0, 500, 400)}, now=1.0)
+    w = lr.get_weights()
+    lr.close()
+
+    conn = sqlite3.connect(path)
+    assert conn.execute("SELECT COUNT(*) FROM choices").fetchone()[0] == 2
+    assert conn.execute("SELECT COUNT(*) FROM scenes").fetchone()[0] == 1
+    conn.close()
+    lr2 = Learner(path)
+    assert lr2.weights_learner.history_size == 2
+    assert lr2.get_weights() == w
+    lr2.close()

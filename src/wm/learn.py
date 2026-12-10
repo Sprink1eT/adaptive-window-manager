@@ -423,11 +423,11 @@ class SceneMemory:
     def put(self, key: str, rects: dict[str, NormRect], now: float | None = None) -> None:
         """写入（覆盖）一个场景。"""
         payload = json.dumps({k: list(v) for k, v in rects.items()}, ensure_ascii=False)
-        self._conn.execute(
-            "INSERT OR REPLACE INTO scenes(key, rects, updated) VALUES (?, ?, ?)",
-            (key, payload, self._now if now is None else now),
-        )
-        self._conn.commit()
+        with self._conn:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO scenes(key, rects, updated) VALUES (?, ?, ?)",
+                (key, payload, self._now if now is None else now),
+            )
 
     def get(self, key: str) -> dict[str, NormRect] | None:
         """读取场景；未命中返回 ``None``。"""
@@ -615,42 +615,60 @@ class WeightLearner:
         valid = [c for c in choices if c.skipped and c.gain > 0.0]
         if not valid:
             return self.weights
-        self._history.extend(valid)
-        del self._history[:-HISTORY_CAP]
+        # 先在副本上算出新历史与新权重，SQL 事务提交成功后才替换内存状态：
+        # 任何一步失败，内存与数据库都保持原样（不会留下半截未提交数据）。
+        new_history = [*self._history, *valid][-HISTORY_CAP:]
+        new_w = self._refit(new_history)
         if self._conn is not None:
-            self._conn.executemany(
-                "INSERT INTO choices(ts, chosen, skipped, gain) VALUES (?, ?, ?, ?)",
-                [(c.timestamp, json.dumps(c.chosen), json.dumps(c.skipped), c.gain) for c in valid],
-            )
-            self._conn.execute(
-                "DELETE FROM choices WHERE id <= (SELECT MAX(id) FROM choices) - ?", (HISTORY_CAP,)
-            )
-        self._w = self._refit()
-        self._save()
+            with self._conn:  # 异常时整体回滚，成功时一并提交
+                self._conn.executemany(
+                    "INSERT INTO choices(ts, chosen, skipped, gain) VALUES (?, ?, ?, ?)",
+                    [
+                        (c.timestamp, json.dumps(c.chosen), json.dumps(c.skipped), c.gain)
+                        for c in valid
+                    ],
+                )
+                self._conn.execute(
+                    "DELETE FROM choices WHERE id <= (SELECT MAX(id) FROM choices) - ?",
+                    (HISTORY_CAP,),
+                )
+                self._write_weights(new_w)
+        self._history = new_history
+        self._w = new_w
         return self.weights
 
     @property
     def cold_start_alpha(self) -> float:
         """拟合结果的采信比例 ``n / COLD_START_SAMPLES``（封顶 1）。"""
-        return min(1.0, len(self._history) / COLD_START_SAMPLES)
+        return self._alpha(len(self._history))
 
-    def _refit(self) -> dict[str, float]:
+    @staticmethod
+    def _alpha(n: int) -> float:
+        return min(1.0, n / COLD_START_SAMPLES)
+
+    def _refit(self, history: Sequence[Choice] | None = None) -> dict[str, float]:
         """重放历史并按冷启动比例与默认权重平滑：``w = (1-α)·默认 + α·拟合``。
 
         为什么平滑：样本很少时拟合结果噪声大，一两次误操作就会把权重推到极端；
         随样本增多 α 升到 1，平滑自然消失。``fit_weights`` 本身不变。
         """
-        fitted = fit_weights(self._history, eta=self._eta).to_dict()
-        a = self.cold_start_alpha
+        hist = self._history if history is None else history
+        fitted = fit_weights(hist, eta=self._eta).to_dict()
+        a = self._alpha(len(hist))
         return {n: (1.0 - a) * self._defaults[n] + a * fitted[n] for n in self._defaults}
+
+    def _write_weights(self, weights: Mapping[str, float]) -> None:
+        """只执行 SQL，不提交；由调用方的事务统一提交或回滚。"""
+        assert self._conn is not None
+        self._conn.executemany(
+            "INSERT OR REPLACE INTO weights(name, value) VALUES (?, ?)", list(weights.items())
+        )
 
     def _save(self) -> None:
         if self._conn is None:
             return
-        self._conn.executemany(
-            "INSERT OR REPLACE INTO weights(name, value) VALUES (?, ?)", list(self._w.items())
-        )
-        self._conn.commit()
+        with self._conn:
+            self._write_weights(self._w)
 
     def reset(self) -> None:
         """恢复默认权重并清空选择历史（M17）。"""
@@ -731,12 +749,19 @@ class Learner:
         if not self.enabled:
             return
         with self._lock:
+            snapshot = self.focus.export_state()
             self.focus.record_focus(app_id, self._clock() if now is None else now)
-            self._conn.execute(
-                "INSERT OR REPLACE INTO focus_state(id, state) VALUES (1, ?)",
-                (json.dumps(self.focus.export_state(), ensure_ascii=False),),
-            )
-            self._conn.commit()
+            try:
+                with self._conn:
+                    self._conn.execute(
+                        "INSERT OR REPLACE INTO focus_state(id, state) VALUES (1, ?)",
+                        (json.dumps(self.focus.export_state(), ensure_ascii=False),),
+                    )
+            except sqlite3.Error:
+                # 写库失败：内存追踪状态退回写入前，保持与数据库一致
+                self.focus = FocusTracker()
+                self.focus.load_state(snapshot)
+                raise
 
     def record_choice(
         self,
@@ -757,11 +782,12 @@ class Learner:
         t = self._clock() if now is None else now
         with self._lock:
             current = self._side_count(app_id, side, t)
-            self._conn.execute(
-                "INSERT OR REPLACE INTO sides(app_id, side, count, updated) VALUES (?, ?, ?, ?)",
-                (app_id, side, current + 1.0, t),
-            )
-            self._conn.commit()
+            with self._conn:
+                self._conn.execute(
+                    "INSERT OR REPLACE INTO sides(app_id, side, count, updated)"
+                    " VALUES (?, ?, ?, ?)",
+                    (app_id, side, current + 1.0, t),
+                )
 
     def record_scene(
         self,

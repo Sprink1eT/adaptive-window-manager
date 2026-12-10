@@ -603,3 +603,30 @@ def test_edited_candidate_does_not_train_stale_features(
     )
     assert learner._conn.execute("SELECT COUNT(*) FROM scenes").fetchone()[0] == 1  # noqa: SLF001
     learner.close()
+
+
+def test_record_learning_failures_are_independent() -> None:
+    """choice 写入失败不能中止场景与侧边偏好写回。"""
+    calls: list[str] = []
+
+    class FlakyLearner:
+        def record_choice(self, chosen: Any, skipped: Any) -> None:
+            calls.append("choice")
+            raise RuntimeError("boom")
+
+        def record_scene(self, *args: Any) -> None:
+            calls.append("scene")
+            raise RuntimeError("boom")
+
+        def record_side(self, app_id: str, side: str) -> None:
+            calls.append("side")
+
+    runner = ArrangeRunner(settings_getter=Settings, learner=FlakyLearner())  # type: ignore[arg-type]
+    from wm.ui._arrange_preview_gallery import demo_plan
+
+    plan, windows, area = demo_plan()
+    request = ArrangeRequest(work_area=area, windows=windows)
+    cand = plan.candidates[0]
+    result = ApplyResult(final_rects={windows[0].hwnd: cand.placements[0].rect})
+    runner._record_learning(cand, request, result, skipped=[cand])  # noqa: SLF001
+    assert calls == ["choice", "scene", "side"]
