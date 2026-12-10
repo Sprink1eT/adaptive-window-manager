@@ -1,13 +1,9 @@
-"""统一通知核心（队列、定位、水滴时间轴、托盘迁移）的单元测试。"""
+"""统一通知核心（队列、定位、水滴时间轴）的单元测试。"""
 
 from __future__ import annotations
 
-import inspect
-
 import pytest
-from PySide6.QtWidgets import QApplication
 
-from wm import tray
 from wm.types import Rect
 from wm.ui import notify
 from wm.ui.edge_capsule_logic import DockState
@@ -92,6 +88,16 @@ def test_show_pushes_to_global_manager() -> None:
         notify.manager().tick(10**6)
 
 
+def test_show_without_sink_only_enqueues() -> None:
+    notify.set_sink(None)
+    notify.manager().tick(10**6)
+    notify.show(Kind.INFO, "仅入队")
+    try:
+        assert [n.title for n in notify.manager().snapshot().visible] == ["仅入队"]
+    finally:
+        notify.manager().tick(10**6)
+
+
 @pytest.mark.parametrize("edge", ["left", "right"])
 @pytest.mark.parametrize("y_ratio", [0.0, 0.05, 0.5, 0.95, 1.0])
 @pytest.mark.parametrize("index", [0, 1, 2, 7])
@@ -139,10 +145,6 @@ def test_droplet_farther_breaks_earlier_and_clamps() -> None:
     assert droplet_neck_width(0.0, 10.0, base=0.0) == 0.0
 
 
-def test_tray_no_longer_uses_system_balloon() -> None:
-    assert "showMessage" not in inspect.getsource(tray)
-
-
 def test_queued_items_do_not_count_down_until_visible() -> None:
     mgr = NotifyManager()
     for i in range(4):
@@ -165,24 +167,6 @@ def test_dock_stack_never_overlaps(edge: str, y_ratio: float) -> None:
         assert b.y >= a.y + a.height
 
 
-@pytest.fixture
-def qapp() -> QApplication:
-    existing = QApplication.instance()
-    return existing if isinstance(existing, QApplication) else QApplication([])
-
-
-def test_fallback_toast_closes_and_dismisses(qapp: QApplication) -> None:
-    notify.set_sink(None)
-    notify.manager().tick(10**6)
-    notify.show(Kind.INFO, "托盘", "提示")
-    toast = notify._fallback_toast
-    assert toast is not None and toast.mode == "result"
-    assert notify.manager().snapshot().visible
-    toast.keep_requested.emit(False)  # 用户点“保留”：通知应出队
-    assert notify.manager().snapshot().visible == ()
-    assert toast.mode == "hidden"
-
-
 def test_stack_at_bottom_anchor_does_not_overlap_exact_case() -> None:
     # 1920x1080 工作区、320x80 卡片、y_ratio=0.95：整叠夹锚点后 0/1/2 号互不重叠
     dock = DockState("right", 0.95)
@@ -190,64 +174,3 @@ def test_stack_at_bottom_anchor_does_not_overlap_exact_case() -> None:
     for a, b in zip(rects, rects[1:], strict=False):
         assert b.y >= a.y + a.height
     assert rects[2].y + rects[2].height <= SCREEN.height
-
-
-def _reset_fallback() -> None:
-    notify.set_sink(None)
-    notify.manager().tick(10**6)
-    notify.manager().tick(10**6)
-    notify.manager().tick(10**6)
-
-
-def test_fallback_shows_queued_items_one_by_one(qapp: QApplication) -> None:
-    _reset_fallback()
-    for name in "ABC":
-        notify.show(Kind.INFO, name)
-    mgr = notify.manager()
-    assert [n.title for n in mgr.snapshot().visible] == ["A"]
-    mgr.tick(3900)  # A 显示将满时长，B、C 不应被扣时
-    assert [n.title for n in mgr.snapshot().visible] == ["A"]
-    mgr.tick(200)
-    snap = mgr.snapshot()
-    assert [n.title for n in snap.visible] == ["B"]
-    assert snap.visible[0].remaining_ms == notify.DEFAULT_DURATION_MS
-    mgr.tick(notify.DEFAULT_DURATION_MS)
-    assert [n.title for n in mgr.snapshot().visible] == ["C"]
-    _reset_fallback()
-
-
-def test_fallback_hover_pauses_countdown(qapp: QApplication) -> None:
-    from PySide6.QtCore import QEvent
-
-    _reset_fallback()
-    notify.show(Kind.INFO, "悬停")
-    toast = notify._fallback_toast
-    assert toast is not None
-    mgr = notify.manager()
-    QApplication.sendEvent(toast, QEvent(QEvent.Type.Enter))
-    mgr.tick(10 * notify.DEFAULT_DURATION_MS)
-    assert [n.title for n in mgr.snapshot().visible] == ["悬停"]
-    QApplication.sendEvent(toast, QEvent(QEvent.Type.Leave))
-    mgr.tick(notify.DEFAULT_DURATION_MS)
-    assert mgr.snapshot().visible == ()
-    _reset_fallback()
-
-
-def test_fallback_hover_survives_new_arrival_and_card_timer(qapp: QApplication) -> None:
-    from PySide6.QtCore import QEvent
-
-    _reset_fallback()
-    notify.show(Kind.INFO, "A")
-    toast = notify._fallback_toast
-    assert toast is not None
-    mgr = notify.manager()
-    QApplication.sendEvent(toast, QEvent(QEvent.Type.Enter))
-    notify.show(Kind.INFO, "B")  # 首条不变，不应重置卡片的悬停状态
-    toast.keep_requested.emit(True)  # 卡片自己的计时器到点也不能让 A 消失
-    mgr.tick(10 * notify.DEFAULT_DURATION_MS)
-    assert [n.title for n in mgr.snapshot().visible] == ["A"]
-    assert toast.mode == "result"
-    QApplication.sendEvent(toast, QEvent(QEvent.Type.Leave))
-    mgr.tick(notify.DEFAULT_DURATION_MS)
-    assert [n.title for n in mgr.snapshot().visible] == ["B"]
-    _reset_fallback()

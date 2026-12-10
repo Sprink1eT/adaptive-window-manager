@@ -2,7 +2,8 @@
 
 为什么集中在这里：以前通知散落在托盘系统气泡和各自的 toast 里，样式和位置都不统一。
 本模块只放“不依赖具体绘制”的逻辑——队列、停留计时、定位、颈宽曲线；
-58b 的渲染器通过 ``set_sink`` 接入后，水滴气泡与卡片栈即可直接消费这里的结果。
+58b 的渲染器通过 ``set_sink`` 接入后，水滴气泡与卡片栈即可直接消费这里的结果；
+未注册 sink 时 ``show`` 只入队、不渲染。
 """
 
 from __future__ import annotations
@@ -11,15 +12,12 @@ import logging
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import TYPE_CHECKING, Final, NamedTuple
+from typing import Final, NamedTuple
 
-from PySide6.QtCore import QCoreApplication, QEvent, QObject, QTimer
+from PySide6.QtCore import QCoreApplication, QObject, QTimer
 
 from wm.types import Rect
 from wm.ui.edge_capsule_logic import DockState
-
-if TYPE_CHECKING:
-    from wm.ui.toast import ResultToast
 
 logger = logging.getLogger(__name__)
 
@@ -27,7 +25,6 @@ MAX_VISIBLE: Final[int] = 3
 DEFAULT_DURATION_MS: Final[int] = 4000
 ERROR_DURATION_MS: Final[int] = 6000
 _TICK_MS: Final[int] = 100
-_FALLBACK_VISIBLE: Final[int] = 1  # 回退渲染器只有一张卡片
 _STACK_GAP: Final[int] = 8
 _EDGE_MARGIN: Final[int] = 16
 _CAPSULE_CLEARANCE: Final[int] = 12  # 气泡与边缘条之间的留白
@@ -258,75 +255,8 @@ def manager() -> NotifyManager:
 
 
 def set_sink(sink: Sink | None) -> None:
-    """注册前端呈现；``None`` 表示恢复默认回退（结果卡片）。"""
+    """注册前端呈现；``None`` 表示不渲染，只保留队列。"""
     _manager.set_sink(sink)
-
-
-def _toast_sink(snapshot: NotifySnapshot) -> None:
-    """渲染器（58b）合入前的默认回退：用现有结果卡片显示最新一条，不丢通知。
-
-    为什么不用系统托盘气泡：它的样式与位置不受控，也是本任务要移除的入口。
-    """
-    global _fallback_toast
-    from PySide6.QtGui import QGuiApplication
-
-    global _fallback_id
-    if QGuiApplication.instance() is None:
-        return
-    if not snapshot.visible:
-        if _fallback_toast is not None:
-            _fallback_toast.close_toast()
-        _fallback_id = None
-        return
-    from wm.ui.toast import ResultToast
-
-    latest = snapshot.visible[-1]
-    text = f"{latest.title}，{latest.body}" if latest.body else latest.title
-    screen = QGuiApplication.primaryScreen()
-    geo = screen.availableGeometry()
-    dpr = screen.devicePixelRatio()
-    area = Rect(
-        round(geo.x() * dpr),
-        round(geo.y() * dpr),
-        round(geo.width() * dpr),
-        round(geo.height() * dpr),
-    )
-    if _fallback_toast is None:
-        _fallback_toast = ResultToast()
-        # 悬停要同步暂停全局队列计时，否则卡片被按住时条目仍被扣时间并被关掉
-        _fallback_hover.setParent(_fallback_toast)
-        _fallback_toast.installEventFilter(_fallback_hover)
-        # 倒计时结束（True）或用户点“保留”（False）都视为关闭当前通知
-        _fallback_toast.keep_requested.connect(_dismiss_fallback)
-    if latest.id == _fallback_id and _fallback_toast.mode == "result":
-        # 首条没变（只是后面有新条目排队）：不能重置卡片，否则会清掉悬停暂停状态
-        return
-    _fallback_id = latest.id
-    _fallback_toast.show_result(text, area, latest.remaining_ms)
-
-
-class _HoverForwarder(QObject):
-    """把回退卡片的鼠标进出转给队列，让队列与卡片只有一份“暂停”语义。"""
-
-    def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802 - Qt 命名
-        if _fallback_id is not None and event.type() in (QEvent.Type.Enter, QEvent.Type.Leave):
-            _manager.set_hovered(_fallback_id, event.type() == QEvent.Type.Enter)
-        return False
-
-
-_fallback_toast: ResultToast | None = None
-_fallback_id: int | None = None
-_fallback_hover = _HoverForwarder()
-
-
-def _dismiss_fallback(auto: bool = False) -> None:
-    """用户点“保留”：把对应通知移出队列，队列里下一条会自动接上。
-
-    卡片自己的倒计时结束（``auto`` 为 True）一律忽略：过期只由 NotifyManager 说了算，
-    否则悬停暂停了队列计时，卡片计时器却仍能单独把条目关掉。
-    """
-    if not auto and _fallback_id is not None:
-        _manager.dismiss(_fallback_id)
 
 
 def show(
@@ -339,8 +269,6 @@ def show(
 ) -> None:
     """显示一条通知（全应用唯一入口）；``action`` 与 ``actions`` 任选其一。"""
     global _driver
-    if _manager._sink is None:
-        _manager.set_sink(_toast_sink, max_visible=_FALLBACK_VISIBLE)
     merged = (action, *actions) if action is not None else tuple(actions)
     logger.info("通知[%s] %s %s", kind.value, title, body)
     _manager.push(kind, title, body, merged)
