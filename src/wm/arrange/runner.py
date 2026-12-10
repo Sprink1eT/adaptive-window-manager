@@ -131,6 +131,7 @@ class ArrangeRunner:
         is_topmost_fn: Callable[[int], bool] | None = None,
         is_noactivate_fn: Callable[[int], bool] | None = None,
         is_elevated_fn: Callable[[int], bool] | None = None,
+        get_pid_fn: Callable[[int], int] | None = None,
         get_normal_rect_fn: Callable[[int], Rect | None] | None = None,
         capture_fn: Callable[[int], Any] | None = None,
         vlm_labeler: Any | None = None,
@@ -154,6 +155,7 @@ class ArrangeRunner:
         self._is_topmost_fn = is_topmost_fn
         self._is_noactivate_fn = is_noactivate_fn
         self._is_elevated_fn = is_elevated_fn
+        self._get_pid_fn = get_pid_fn
         self._get_normal_rect_fn = get_normal_rect_fn
         self._capture_fn = capture_fn
         self._injected_vlm = vlm_labeler
@@ -309,6 +311,7 @@ class ArrangeRunner:
             is_topmost_fn=is_topmost,
             is_noactivate_fn=is_noactivate,
             is_elevated_fn=self._is_elevated_fn,
+            get_pid_fn=self._get_pid_fn,
             get_normal_rect_fn=get_normal_rect,
         )
         if desktop is None or not desktop.windows:

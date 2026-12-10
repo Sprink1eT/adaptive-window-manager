@@ -103,6 +103,26 @@ class CollectedDesktop:
     maximized_hwnds: tuple[int, ...] = ()
 
 
+def _pid_cached(
+    check: Callable[[int], bool], get_pid: Callable[[int], int] | None
+) -> Callable[[int], bool]:
+    """同一次请求里按 pid 缓存判定：同进程的多个窗口只查一次令牌。
+
+    缓存随请求丢弃，避免 pid 被系统复用后沿用过期结论。
+    """
+    if get_pid is None:
+        return check
+    seen: dict[int, bool] = {}
+
+    def cached(hwnd: int) -> bool:
+        pid = get_pid(hwnd)
+        if pid not in seen:
+            seen[pid] = check(hwnd)
+        return seen[pid]
+
+    return cached
+
+
 def collect_arrange_windows(
     raw_windows: Sequence[WindowInfo],
     *,
@@ -112,13 +132,15 @@ def collect_arrange_windows(
     is_topmost_fn: Callable[[int], bool] | None = None,
     is_noactivate_fn: Callable[[int], bool] | None = None,
     is_elevated_fn: Callable[[int], bool] | None = None,
+    get_pid_fn: Callable[[int], int] | None = None,
     get_normal_rect_fn: Callable[[int], Rect | None] | None = None,
 ) -> CollectedDesktop | None:
     """按任务 39 规则过滤可见窗口，并把最大化窗口替换为还原态矩形。
 
     过滤规则：
     - 最小化、置顶悬浮、不可激活、全屏窗口不参与排布；
-    - 提权窗口不参与移动，但作为 ``obstacles`` 传入求解器；
+    - 提权窗口（``is_elevated_fn``，可配 ``get_pid_fn`` 按 pid 缓存）不参与移动，
+      但作为 ``obstacles`` 传入求解器；
     - 仅排布目标显示器（前台窗口所在屏，缺省取第一个合格窗口所在屏）上的窗口；
     - 最大化窗口通过 ``get_normal_rect_fn``（``GetWindowPlacement.rcNormalPosition``）
       还原尺寸后再建请求，避免被求解器跳过。
@@ -127,7 +149,7 @@ def collect_arrange_windows(
     is_max = is_maximized_fn or (lambda _h: False)
     is_top = is_topmost_fn or (lambda _h: False)
     is_noact = is_noactivate_fn or (lambda _h: False)
-    is_elev = is_elevated_fn or (lambda _h: False)
+    is_elev = _pid_cached(is_elevated_fn or (lambda _h: False), get_pid_fn)
     get_normal = get_normal_rect_fn or (lambda _h: None)
 
     target_monitor_handle: int | None = None
