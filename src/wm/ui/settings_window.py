@@ -445,6 +445,8 @@ class SettingsWindow(FluentWindow):
             self._base_settings,
             hotkeys=hotkeys,
             keyboard_preset=self._general.keyboard_preset.current_key(),
+            motion_style=self._general.motion_style.current_key(),
+            motion_style_speed=self._general.motion_style_speed.current_key(),
             launch_animation_always=self._general.launch_animation_check.isChecked(),
             height_style=self._rules.height_style(),
             custom_ratio=round(self._ratio_spin.value(), 2),
@@ -817,6 +819,8 @@ class SettingsWindow(FluentWindow):
         self._loading = True
         try:
             self._general.keyboard_preset.set_current(settings.keyboard_preset, animate=False)
+            self._general.motion_style.set_current(settings.motion_style, animate=False)
+            self._general.motion_style_speed.set_current(settings.motion_style_speed, animate=False)
             self._general.launch_animation_check.setChecked(settings.launch_animation_always)
             self._general.retention.set_current(
                 str(settings.learning_retention_days), animate=False
