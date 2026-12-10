@@ -10,17 +10,27 @@ from dataclasses import dataclass
 from math import ceil
 
 from wm.types import Rect
+from wm.ui.motion import SPEED_SCALES
 
 FRAME_BUDGET_MS = 12.0
 BASE_FRAME_COST_MS = 1.0
 LINE_COST_MS = 0.025
 WINDOW_COST_MS = 0.45
-SPEED_SCALES = {"fast": 0.6, "normal": 1.0, "lavish": 1.6}
 GRID_STAGGER_MS = 12
 GRID_STAGGER_CAP_MS = 120
 GRID_ENTRY_MS = 500
 GRID_HOLD_MS = 150
 GRID_EXIT_MS = 220
+DRAFT_MAT_MS = 180
+DRAFT_RULER_MS = 250
+DRAFT_DRAW_MS = 480
+DRAFT_SETTLE_MS = 320
+DRAFT_EXIT_MS = 220
+GRID_SNAP_START = 0.7
+# easeOutBack 的标准系数，提供小幅过冲并精确回到终点。
+EASE_OUT_BACK_C1 = 1.70158
+EASE_OUT_BACK_C3 = EASE_OUT_BACK_C1 + 1
+DEGRADE_SPEED = {"lavish": "normal", "normal": "fast", "fast": "off"}
 
 
 @dataclass(frozen=True)
@@ -65,7 +75,7 @@ class Timeline:
     steps: tuple[Step, ...]
     lines: tuple[GridLine, ...]
     snaps: tuple[tuple[Snap, ...], ...]
-    spring_response: float
+    spring_scale: float
     degraded: bool
     estimated_frame_ms: float
 
@@ -118,11 +128,16 @@ def grid_lines(moves: Moves) -> tuple[GridLine, ...]:
                 for p in (edge + i * delta for i in range(-density, density + 1))
                 if low <= p <= high
             )
-    return tuple(dict.fromkeys(lines))
+    unique: dict[tuple[str, float], GridLine] = {}
+    for line in lines:
+        key = (line.axis, line.position)
+        if key not in unique or not line.fine:
+            unique[key] = line
+    return tuple(unique.values())
 
 
 def snap_edges(rect: Rect, lines: tuple[GridLine, ...]) -> tuple[Snap, ...]:
-    """返回每条目标边最近的同轴线及从边到线的有符号偏移。"""
+    """返回每条目标边最近的同轴粗线及从边到线的有符号偏移。"""
     result = []
     for name, axis, edge in (
         ("left", "x", rect.x),
@@ -130,7 +145,7 @@ def snap_edges(rect: Rect, lines: tuple[GridLine, ...]) -> tuple[Snap, ...]:
         ("right", "x", rect.x + rect.width),
         ("bottom", "y", rect.y + rect.height),
     ):
-        candidates = [line.position for line in lines if line.axis == axis]
+        candidates = [line.position for line in lines if line.axis == axis and not line.fine]
         if not candidates:
             raise ValueError(f"缺少 {axis} 方向网格线")
         nearest = min(candidates, key=lambda p: (abs(p - edge), p))
@@ -142,9 +157,15 @@ def _steps(style: str, speed: str) -> tuple[Step, ...]:
     if style == "grid":
         parts = (("enter", GRID_ENTRY_MS), ("hold", GRID_HOLD_MS), ("exit", GRID_EXIT_MS))
     elif speed == "fast":
-        parts = (("draw", 480), ("settle", 320))
+        parts = (("draw", DRAFT_DRAW_MS), ("settle", DRAFT_SETTLE_MS))
     else:
-        parts = (("mat", 180), ("ruler", 250), ("draw", 480), ("settle", 320), ("exit", 220))
+        parts = (
+            ("mat", DRAFT_MAT_MS),
+            ("ruler", DRAFT_RULER_MS),
+            ("draw", DRAFT_DRAW_MS),
+            ("settle", DRAFT_SETTLE_MS),
+            ("exit", DRAFT_EXIT_MS),
+        )
     scale = SPEED_SCALES[speed]
     cursor = 0.0
     steps = []
@@ -155,18 +176,28 @@ def _steps(style: str, speed: str) -> tuple[Step, ...]:
     return tuple(steps)
 
 
+def _estimate_frame_ms(moves: Moves, lines: tuple[GridLine, ...], speed: str) -> float:
+    if speed == "off":
+        return 0.0
+    return BASE_FRAME_COST_MS + len(lines) * LINE_COST_MS + len(moves.windows) * WINDOW_COST_MS
+
+
 def build_timeline(moves: Moves, style: str, speed: str, *, rich_motion: bool) -> Timeline:
-    """生成确定性时间轴；估算超预算时速度档降一级并标记。"""
+    """生成确定性时间轴；逐档降级直到估算不超预算。"""
     if style not in ("off", "grid", "drafting"):
         raise ValueError(f"未知动画风格：{style}")
     if speed not in SPEED_SCALES:
         raise ValueError(f"未知动画速度：{speed}")
     lines = grid_lines(moves) if style == "grid" and rich_motion else ()
     snaps = tuple(snap_edges(move.new, lines) for move in moves.windows) if lines else ()
-    cost = BASE_FRAME_COST_MS + len(lines) * LINE_COST_MS + len(moves.windows) * WINDOW_COST_MS
-    degraded = style != "off" and rich_motion and cost > FRAME_BUDGET_MS
-    effective = {"lavish": "normal", "normal": "fast", "fast": "fast"}[speed] if degraded else speed
-    steps = _steps(style, effective) if style != "off" and rich_motion else ()
+    effective = speed if style != "off" and rich_motion else "off"
+    cost = _estimate_frame_ms(moves, lines, effective)
+    degraded = False
+    while cost > FRAME_BUDGET_MS:
+        effective = DEGRADE_SPEED[effective]
+        degraded = True
+        cost = _estimate_frame_ms(moves, lines, effective)
+    steps = _steps(style, effective) if effective != "off" else ()
     return Timeline(
         moves,
         style,
@@ -175,7 +206,7 @@ def build_timeline(moves: Moves, style: str, speed: str, *, rich_motion: bool) -
         steps,
         lines,
         snaps,
-        SPEED_SCALES[effective],
+        SPEED_SCALES.get(effective, 0.0),
         degraded,
         cost,
     )
@@ -194,11 +225,13 @@ def frame_state(timeline: Timeline, t_ms: float) -> FrameState:
     if timeline.style == "grid":
         entry = steps["enter"]
         progress = _progress(
-            entry.start_ms + (entry.end_ms - entry.start_ms) * 0.7, entry.end_ms, t
+            entry.start_ms + (entry.end_ms - entry.start_ms) * GRID_SNAP_START, entry.end_ms, t
         )
         # 小幅过冲保留吸附手感，结束时精确回到目标矩形。
         if 0 < progress < 1:
-            progress = 1 + 2.70158 * (progress - 1) ** 3 + 1.70158 * (progress - 1) ** 2
+            progress = (
+                1 + EASE_OUT_BACK_C3 * (progress - 1) ** 3 + EASE_OUT_BACK_C1 * (progress - 1) ** 2
+            )
     else:
         settle = steps["settle"]
         progress = _progress(settle.start_ms, settle.end_ms, t)

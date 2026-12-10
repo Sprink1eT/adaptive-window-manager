@@ -37,9 +37,10 @@ RATIO_MAX: Final[float] = 2.5
 ARRANGE_SLACK_STRATEGIES: Final[tuple[str, ...]] = ("compact", "fill")
 DEFAULT_LOCAL_ONLY_APPS: Final[tuple[str, ...]] = ("wechat.exe", "weixin.exe")
 KEYBOARD_PRESETS: Final[tuple[str, ...]] = ("standard", "compact_75")
-# 动画速度档：快 0.6× / 适中 1× / 华丽 1.6×（倍率在 wm.ui.motion.SPEED_SCALES，单测保证两边一致）
+# 动画速度档：快 0.6× / 适中 1× / 华丽 1.6×（倍率统一由 wm.ui.motion 提供）
 MOTION_STYLE_SPEEDS: Final[tuple[str, ...]] = ("fast", "normal", "lavish")
 MOTION_STYLES: Final[tuple[str, ...]] = ("off", "grid", "drafting")
+DEFAULT_MOTION_STYLE: Final[str] = "grid"
 DEFAULT_MOTION_STYLE_SPEED: Final[str] = "normal"
 CAPSULE_EDGES: Final[tuple[str, ...]] = ("left", "right")
 CAPSULE_Y_RATIO_MIN: Final[float] = 0.1
@@ -211,7 +212,7 @@ class Settings:
     keyboard_preset: str = "standard"
     hotkey_migration_notice: bool = False
     motion_style_speed: str = DEFAULT_MOTION_STYLE_SPEED
-    motion_style: str = "grid"
+    motion_style: str = DEFAULT_MOTION_STYLE
     height_style: str = "aspect"
     custom_ratio: float = 1.6
     toast_timeout_s: int = 8
@@ -245,7 +246,7 @@ class Settings:
         if self.motion_style_speed not in MOTION_STYLE_SPEEDS:
             self.motion_style_speed = DEFAULT_MOTION_STYLE_SPEED
         if self.motion_style not in MOTION_STYLES:
-            self.motion_style = "grid"
+            self.motion_style = DEFAULT_MOTION_STYLE
         self.hotkey_migration_notice = bool(self.hotkey_migration_notice)
         if self.height_style not in HEIGHT_STYLES:
             self.height_style = "aspect"
