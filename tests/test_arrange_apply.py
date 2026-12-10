@@ -679,6 +679,29 @@ def test_resolve_preserves_unchanged_stack_cycle() -> None:
     assert target is not None and target.hwnd == 2
 
 
+def test_resolve_preserves_stack_with_one_pixel_readback_difference() -> None:
+    class OffsetBackend(FakeBackend):
+        def set_window_rect(self, hwnd: int, rect: Rect) -> bool:
+            if hwnd in (1, 2):
+                rect = replace(rect, x=rect.x + 1)
+            return super().set_window_rect(hwnd, rect)
+
+    start = {1: Rect(0, 0, 400, 400), 2: Rect(20, 20, 400, 400), 3: Rect(1500, 0, 400, 400)}
+    targets = {1: Rect(50, 50, 500, 500), 2: Rect(70, 70, 500, 500), 3: Rect(1400, 0, 400, 400)}
+    backend = OffsetBackend(start)
+    backend.denied.add(3)
+    candidate = _cand(
+        *(_placement(h, r, stacked=h in (1, 2)) for h, r in targets.items()), stacks=((1, 2),)
+    )
+    cycler = apply_mod.get_shared_stack_cycler()
+    cycler.clear()
+    result = apply_plan(candidate, _request(start), backend=backend, edited=frozenset({1, 2}))
+    assert result.re_solved
+    assert result.final_rects[1] == replace(targets[1], x=targets[1].x + 1)
+    assert result.final_rects[2] == replace(targets[2], x=targets[2].x + 1)
+    assert cycler.groups == ((1, 2),)
+
+
 class _NoExtendLegacy(FakeBackend):
     """只有 push/pop 的旧后端：不能把重解新纳入的窗口追加进撤销组。"""
 

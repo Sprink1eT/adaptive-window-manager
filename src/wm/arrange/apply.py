@@ -683,7 +683,11 @@ def apply_plan(
             for group in candidate.stack_groups
             if len(
                 filtered := tuple(
-                    h for h in group if h in final_rects and final_rects[h] == original_rects.get(h)
+                    h
+                    for h in group
+                    if h in final_rects
+                    and h in original_rects
+                    and _within(final_rects[h], original_rects[h])
                 )
             )
             >= 2
