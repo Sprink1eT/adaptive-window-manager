@@ -13,7 +13,6 @@ import pytest
 from wm.arrange.bench import load_scenarios
 from wm.arrange.search import solve
 from wm.learn import (
-    HISTORY_CAP,
     Choice,
     FocusTracker,
     Learner,
@@ -383,26 +382,30 @@ def test_fit_weights_deterministic_and_clipped() -> None:
         assert 0.5 * DEFAULTS[k] - 1e-9 <= v <= 2.0 * DEFAULTS[k] + 1e-9
 
 
-def test_history_cap_and_persistence(tmp_path: Path) -> None:
+def test_history_cap_and_persistence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import sqlite3
 
+    # record_choice 每插入一条都会对全部历史重放拟合，逐条写入的代价随上限平方增长；
+    # 用较小的上限保留同样的“超限淘汰 + 持久化 + 重开一致”语义，避免测试拖到一分钟。
+    cap = 40
+    monkeypatch.setattr("wm.learn.HISTORY_CAP", cap)
     pool = _contested_pool()
     path = tmp_path / "learn.db"
     lr = Learner(path)
     truth = _hidden_weights(5)
-    for n in range(HISTORY_CAP + 20):
+    for n in range(cap + 20):
         cands = pool[n % len(pool)]
         chosen = min(cands, key=lambda c: _cost(truth, c))
         lr.record_choice(chosen, [c for c in cands if c is not chosen])
-    assert lr.weights_learner.history_size == HISTORY_CAP
+    assert lr.weights_learner.history_size == cap
     w = lr.get_weights()
     lr.close()
     conn = sqlite3.connect(path)
-    assert conn.execute("SELECT COUNT(*) FROM choices").fetchone()[0] == HISTORY_CAP
+    assert conn.execute("SELECT COUNT(*) FROM choices").fetchone()[0] == cap
     conn.close()
     # 重新打开：历史与权重都在，且重放结果与关闭前一致（确定性）
     lr2 = Learner(path)
-    assert lr2.weights_learner.history_size == HISTORY_CAP
+    assert lr2.weights_learner.history_size == cap
     assert lr2.get_weights() == w
     lr2.clear_all()
     assert lr2.weights_learner.history_size == 0
