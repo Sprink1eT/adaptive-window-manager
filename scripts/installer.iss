@@ -45,9 +45,9 @@ Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExe}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExe}"; Tasks: desktopicon
 
 [Registry]
-; 值名和写法必须与 wm.autostart 一致（VALUE_NAME = AdaptiveWM，路径加引号），
-; 这样程序“选项”页里的开机自启开关能识别并关闭它。
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "AdaptiveWM"; ValueData: """{app}\{#MyAppExe}"""; Tasks: autostart
+; 值名和写法必须与 wm.autostart 一致（VALUE_NAME = AdaptiveWM，路径加引号并带 --autostart 参数），
+; 这样程序“选项”页里的开机自启开关能识别并关闭它，启动时也能判断这是开机自启。
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "AdaptiveWM"; ValueData: """{app}\{#MyAppExe}"" --autostart"; Tasks: autostart
 ; 不带 Tasks 的 none 条目只负责登记“卸载时删值”：即使安装时没勾自启、事后才在程序里开启，卸载也不会残留。
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "AdaptiveWM"; Flags: dontcreatekey uninsdeletevalue
 
