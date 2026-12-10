@@ -18,7 +18,7 @@ import sqlite3
 import threading
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 from wm.arrange._runner_optional import NullLearner as NullLearner
@@ -405,11 +405,28 @@ class ArrangeRunner:
             payload.elapsed_ms,
         )
 
-        def _on_confirm(chosen: LayoutCandidate) -> None:
+        def _on_confirm(
+            chosen: LayoutCandidate, *, original: LayoutCandidate | None = None
+        ) -> None:
             # 编辑候选沿用旧分项，不能拿它与原候选比较来训练权重。
             is_original = any(c is chosen for c in plan.candidates)
             skipped = [c for c in plan.candidates if c is not chosen] if is_original else []
-            self.apply_candidate(chosen, request, skipped=skipped)
+            if original is None:
+                original = next(
+                    (
+                        c
+                        for c in plan.candidates
+                        if replace(c, placements=chosen.placements) == chosen
+                    ),
+                    None,
+                )
+            old_rects = {p.hwnd: p.rect for p in original.placements} if original else {}
+            edited = frozenset(
+                p.hwnd
+                for p in chosen.placements
+                if p.hwnd in old_rects and p.rect != old_rects[p.hwnd]
+            )
+            self.apply_candidate(chosen, request, skipped=skipped, edited=edited)
 
         def _on_cancel() -> None:
             logger.info("用户取消了多窗口排布预览")
@@ -432,6 +449,7 @@ class ArrangeRunner:
         request: ArrangeRequest,
         *,
         skipped: Sequence[LayoutCandidate] = (),
+        edited: frozenset[int] = frozenset(),
     ) -> ApplyResult:
         """在主线程执行 ``apply_plan``，保存最终矩形并记录学习反馈。"""
         backend: WindowBackend = (
@@ -442,7 +460,9 @@ class ArrangeRunner:
         # 通知日常观察：接下来的窗口位移是我们自己造成的，不是用户的摆放行为
         self._notify_apply_state(True)
         try:
-            result = apply_plan(candidate, request, backend=backend, re_solver=self._get_solver())
+            result = apply_plan(
+                candidate, request, backend=backend, re_solver=self._get_solver(), edited=edited
+            )
         finally:
             self._notify_apply_state(False)
         self._last_result = result

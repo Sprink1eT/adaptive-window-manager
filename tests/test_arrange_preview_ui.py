@@ -430,6 +430,39 @@ def test_click_on_current_primary_does_not_resolve(
     view.deleteLater()
 
 
+def test_confirmation_supplies_original_after_primary_resolve(
+    qapp: QApplication,  # noqa: F811
+    no_animations: None,  # noqa: F811
+) -> None:
+    from dataclasses import replace
+
+    from wm.types import ArrangeRequest
+    from wm.ui import arrange_preview as ap
+
+    plan, windows = _plan_and_windows()
+    confirmed: list[tuple[object, object]] = []
+
+    def confirm(candidate: object, *, original: object) -> None:
+        confirmed.append((candidate, original))
+
+    view = ap.show_arrange_preview(
+        plan,
+        ArrangeRequest(work_area=WORK_AREA, windows=windows),
+        confirm,
+        lambda: None,
+        hotkeys=_FakeGrabber(),
+    )
+    _click(view, _center(view, 2))
+    original = view.current_candidate()
+    assert original is not None
+    placement = original.placements[0]
+    view.edit_rects({placement.hwnd: replace(placement.rect, x=placement.rect.x + 10)})
+    view.handle_key(Qt.Key.Key_Return)
+    assert confirmed[0][1] is original
+    assert confirmed[0][0] != original
+    view.deleteLater()
+
+
 def test_p_key_uses_the_same_primary_path(
     qapp: QApplication,  # noqa: F811
     no_animations: None,  # noqa: F811

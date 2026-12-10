@@ -412,7 +412,6 @@ def _re_solve_request(
     backend: WindowBackend,
     too_big: dict[int, Rect],
     denied: set[int],
-    preserved: dict[int, Rect],
 ) -> ArrangeRequest:
     """把实测最小尺寸写回请求；提权窗口移出求解并作为障碍物。"""
     windows = []
@@ -434,9 +433,6 @@ def _re_solve_request(
                     w.window, min_size=(max(win_min[0], new_min[0]), max(win_min[1], new_min[1]))
                 ),
             )
-        elif w.hwnd in preserved:
-            # 已到位的窗口固定在确认位置，避免重解影响其他预览结果。
-            w = replace(w, pinned=True, current_rect=preserved[w.hwnd])
         windows.append(w)
     return replace(request, windows=tuple(windows), obstacles=tuple(obstacles))
 
@@ -470,6 +466,7 @@ def apply_plan(
     backend: WindowBackend | None = None,
     re_solver: Callable[[ArrangeRequest], ArrangePlan] | None = None,
     max_rounds: int = 2,
+    edited: frozenset[int] = frozenset(),
 ) -> ApplyResult:
     """将选中的候选布局方案批量应用到真实窗口，并回读校验。
 
@@ -480,6 +477,7 @@ def apply_plan(
         backend: 底层窗口操作后端；缺省为 ``Win32Backend``。
         re_solver: 重解回调；缺省使用 ``wm.arrange.search.solve``。
         max_rounds: 最大“应用 + 回读”轮次，默认 ``2``（即最多重解 1 次后到位）。
+        edited: 用户在预览中修改过矩形的窗口句柄。
 
     Returns:
         ``ApplyResult``。出现不可恢复异常时整组还原，``undo_group_id`` 为 ``None``，
@@ -508,6 +506,7 @@ def apply_plan(
     original_modes: dict[int, int] = {}
     rollback_errors: list[str] = []
     failure: Exception | None = None
+    remaining_edits = edited
 
     try:
         # 1. 先整组压撤销栈、记录原始矩形，之后任何失败都能整体还原。
@@ -581,12 +580,45 @@ def apply_plan(
 
             # 3. 重解：写入实测最小尺寸 / 把拒绝访问的窗口当障碍物。
             preserved = {
-                h: targets[h] for h, actual in round_settled.items() if _within(actual, targets[h])
+                h: targets[h]
+                for h, actual in round_settled.items()
+                if h in remaining_edits and _within(actual, targets[h])
             }
-            cur_request = _re_solve_request(cur_request, be, too_big, denied, preserved)
+            cur_request = _re_solve_request(cur_request, be, too_big, denied)
             re_solved = True
-            plan = solver(cur_request)
+            pinned_request = replace(
+                cur_request,
+                windows=tuple(
+                    replace(w, pinned=True, current_rect=preserved[w.hwnd])
+                    if w.hwnd in preserved
+                    else w
+                    for w in cur_request.windows
+                ),
+            )
+            plan = solver(pinned_request)
             nxt = _pick_candidate(plan, current)
+            if preserved and nxt is not None and any(p.unplaced for p in nxt.placements):
+                alternatives = solver(cur_request)
+                best_count = min(
+                    (sum(p.unplaced for p in c.placements) for c in alternatives.candidates),
+                    default=0,
+                )
+                best = replace(
+                    alternatives,
+                    candidates=tuple(
+                        c
+                        for c in alternatives.candidates
+                        if sum(p.unplaced for p in c.placements) == best_count
+                    ),
+                )
+                alternate = _pick_candidate(best, current)
+                if alternate is not None:
+                    pinned_unplaced = {p.hwnd for p in nxt.placements if p.unplaced}
+                    free_unplaced = {p.hwnd for p in alternate.placements if p.unplaced}
+                    if pinned_unplaced - free_unplaced:
+                        logger.info("固定编辑位置导致窗口无法放置，放开编辑位置后重新求解")
+                        nxt = alternate
+                        remaining_edits = frozenset()
             if nxt is None:
                 break
             current = nxt
@@ -640,11 +672,23 @@ def apply_plan(
             for p in current.placements
             if not p.unplaced and p.hwnd not in denied_all
         }
+        original_rects = {p.hwnd: p.rect for p in candidate.placements if not p.unplaced}
         groups = tuple(
             filtered
             for group in current.stack_groups
             if len(filtered := tuple(h for h in group if h in final_rects)) >= 2
         )
+        original_groups = tuple(
+            filtered
+            for group in candidate.stack_groups
+            if len(
+                filtered := tuple(
+                    h for h in group if h in final_rects and final_rects[h] == original_rects.get(h)
+                )
+            )
+            >= 2
+        )
+        groups = tuple(dict.fromkeys((*groups, *original_groups)))
         if groups:
             placements = tuple(p for p in current.placements if p.hwnd in final_rects)
             _SHARED_STACK_CYCLER.register_candidate(

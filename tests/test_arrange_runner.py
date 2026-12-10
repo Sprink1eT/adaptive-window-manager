@@ -585,8 +585,9 @@ def test_edited_candidate_does_not_train_stale_features(
     runner = ArrangeRunner(settings_getter=Settings, learner=learner, preview_handler=preview)
 
     def apply(
-        candidate: LayoutCandidate, request: ArrangeRequest, *, skipped: Any = ()
+        candidate: LayoutCandidate, request: ArrangeRequest, *, skipped: Any = (), edited: Any = ()
     ) -> ApplyResult:
+        assert edited == frozenset({placement.hwnd})
         observed.append((candidate, list(skipped)))
         return ApplyResult()
 
@@ -754,6 +755,9 @@ def test_preview_edit_survives_resolve_and_is_recorded_by_learner() -> None:
     original = plan.candidates[0]
     placements = [p for p in original.placements if not p.unplaced]
     denied, edited = placements[:2]
+    original = replace(original, placements=(denied, edited), stack_groups=())
+    plan = ArrangePlan((original,))
+    windows = tuple(w for w in windows if w.hwnd in {denied.hwnd, edited.hwnd})
     edited_rect = replace(edited.rect, x=edited.rect.x + 10)
     layout = Layout.from_candidate(original)
     commit_user_edit(layout, {edited.hwnd: edited_rect})

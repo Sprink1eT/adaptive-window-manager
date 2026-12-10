@@ -26,6 +26,7 @@
 
 from __future__ import annotations
 
+import inspect
 import logging
 from collections.abc import Callable
 from dataclasses import replace
@@ -170,7 +171,13 @@ def show_arrange_preview(
         if 0 <= index < len(current_plan.candidates):
             candidate = overlay.accepted_candidate
             if candidate is not None:
-                on_confirm(candidate)
+                original = current_plan.candidates[index]
+                try:
+                    inspect.signature(on_confirm).bind(candidate, original=original)
+                except (TypeError, ValueError):
+                    on_confirm(candidate)
+                else:
+                    on_confirm(candidate, original=original)  # type: ignore[call-arg]
 
     def _role_requested(hwnd: int, role: WindowRole) -> None:
         nonlocal current_request, current_plan
