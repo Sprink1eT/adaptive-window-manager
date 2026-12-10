@@ -8,7 +8,7 @@ resolution-markers = [
 
 [[package]]
 name = "adaptive-window-manager"
-version = "0.0.1"
+version = "0.3.0"
 source = { editable = "." }
 dependencies = [
     { name = "numpy" },
