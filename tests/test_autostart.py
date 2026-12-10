@@ -124,3 +124,16 @@ def test_migrate_legacy_current_exe_only(monkeypatch: pytest.MonkeyPatch) -> Non
     autostart.migrate_legacy_command(reg)
     assert reg.values[autostart.VALUE_NAME] == r'"C:\other.exe"'
     autostart.migrate_legacy_command(FakeRegistry(fail=True))
+
+
+def test_migrate_legacy_module_command_with_spaces(monkeypatch: pytest.MonkeyPatch) -> None:
+    exe = r"C:\Program Files\Python\pythonw.exe"
+    monkeypatch.setattr(autostart, "_default_python_exe", lambda: exe)
+    monkeypatch.delattr(sys, "frozen", raising=False)
+    registry = FakeRegistry()
+    original = f'"{exe}" -m wm.app'
+    registry.values[autostart.VALUE_NAME] = original
+    autostart.migrate_legacy_command(registry)
+    assert registry.values[autostart.VALUE_NAME] == original + " --autostart"
+    autostart.migrate_legacy_command(registry)
+    assert registry.values[autostart.VALUE_NAME] == original + " --autostart"

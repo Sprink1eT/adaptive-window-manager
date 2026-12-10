@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import contextlib
-import ctypes
+import json
 import logging
 import sys
 import time
@@ -14,7 +14,7 @@ from PySide6.QtGui import QKeyEvent, QMouseEvent
 from PySide6.QtWidgets import QApplication, QLabel, QVBoxLayout, QWidget
 
 from wm import __version__, autostart
-from wm.settings import load_settings, save_settings
+from wm.settings import Settings, default_settings_path, load_settings, save_settings
 from wm.ui import motion
 from wm.ui.app_icon import render_app_icon
 from wm.ui.theme import transparency_enabled
@@ -23,7 +23,6 @@ from wm.ui.tokens import SIZE, SPACE
 logger = logging.getLogger(__name__)
 _FADE_MS: Final = 300
 _TIMEOUT_MS: Final = 6000
-_ESCAPE_POLL_MS: Final = 50
 _ICON_SIZE: Final = SIZE["stack_preview_h"]
 
 
@@ -65,13 +64,9 @@ class LaunchSplash(QWidget):
         self._timeout = QTimer(self)
         self._timeout.setSingleShot(True)
         self._timeout.timeout.connect(self._timed_out)
-        self._escape = QTimer(self)
-        self._escape.setInterval(_ESCAPE_POLL_MS)
-        self._escape.timeout.connect(self._check_escape)
         self.setWindowOpacity(0.0 if self._animated else 1.0)
         self.show()
         self._timeout.start(_TIMEOUT_MS)
-        self._escape.start()
         if self._animated:
             self._animate(0.0, 1.0)
 
@@ -110,10 +105,6 @@ class LaunchSplash(QWidget):
         else:
             self.close()
 
-    def _check_escape(self) -> None:
-        if sys.platform == "win32" and ctypes.windll.user32.GetAsyncKeyState(0x1B) & 0x8000:
-            self.close()
-
     def mousePressEvent(self, event: QMouseEvent) -> None:
         self.close()
         event.accept()
@@ -126,9 +117,24 @@ class LaunchSplash(QWidget):
             super().keyPressEvent(event)
 
 
+def _settings_writable() -> bool:
+    """损坏或不可读取的设置文件不能被启动动画覆盖。"""
+    try:
+        data = default_settings_path().read_text(encoding="utf-8")
+        if not isinstance(json.loads(data), dict):
+            raise ValueError("设置文件不是 JSON 对象")
+    except FileNotFoundError:
+        return True
+    except (OSError, UnicodeError, ValueError):
+        logger.warning("设置文件无法读取或解析，跳过开场动画版本写入", exc_info=True)
+        return False
+    return True
+
+
 def start_launch_splash() -> LaunchSplash | None:
     autostart.migrate_legacy_command()
-    settings = load_settings()
+    writable = _settings_writable()
+    settings = load_settings() if writable else Settings()
     previous = settings.launch_animation_version
     if not should_show(
         not previous,
@@ -139,10 +145,11 @@ def start_launch_splash() -> LaunchSplash | None:
         return None
     splash = LaunchSplash()
     settings.launch_animation_version = __version__
-    try:
-        save_settings(settings)
-    except OSError:
-        logger.warning("保存开场动画版本失败", exc_info=True)
+    if writable:
+        try:
+            save_settings(settings)
+        except OSError:
+            logger.warning("保存开场动画版本失败", exc_info=True)
     QApplication.processEvents()
     return splash
 

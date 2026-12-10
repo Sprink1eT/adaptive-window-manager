@@ -84,3 +84,75 @@ def test_click_and_escape_close_splash(monkeypatch: pytest.MonkeyPatch) -> None:
     QTest.keyClick(widget2, Qt.Key.Key_Escape)
     assert not widget2.isVisible()
     app.processEvents()
+
+
+@pytest.mark.parametrize("contents", [b"{broken", b"\xff\xfe", b"[1, 2]"])
+def test_corrupt_settings_are_not_overwritten(
+    tmp_path: object,
+    monkeypatch: pytest.MonkeyPatch,
+    contents: bytes,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import sys
+    from pathlib import Path
+
+    from PySide6.QtWidgets import QApplication
+
+    from wm.ui import launch_splash as splash
+
+    assert isinstance(tmp_path, Path)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setattr(splash.autostart, "migrate_legacy_command", lambda: None)
+    monkeypatch.setattr(splash.motion, "rich_motion", lambda: False)
+    monkeypatch.setattr(sys, "argv", ["wm"])
+    path = tmp_path / "AdaptiveWM" / "settings.json"
+    path.parent.mkdir()
+    path.write_bytes(contents)
+    app = QApplication.instance() or QApplication([])
+    widget = splash.start_launch_splash()
+    assert widget is not None
+    widget.finish()
+    app.processEvents()
+    assert path.read_bytes() == contents
+    assert "跳过开场动画版本写入" in caplog.text
+
+
+def test_animated_splash_fades_in_then_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    from PySide6.QtCore import QVariantAnimation
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication
+    from shiboken6 import isValid
+
+    from wm.ui import launch_splash as splash
+
+    app = QApplication.instance() or QApplication([])
+    app.setQuitOnLastWindowClosed(False)
+    monkeypatch.setattr(splash.motion, "rich_motion", lambda: True)
+    monkeypatch.setattr(splash, "transparency_enabled", lambda: True)
+    widget = splash.LaunchSplash()
+    assert widget._fade.state() == QVariantAnimation.State.Running
+    assert widget._fade.startValue() == 0.0
+    assert widget._fade.endValue() == 1.0
+    widget.finish()
+    QTest.qWait(350)
+    assert widget._ending
+    assert widget._fade.endValue() == 0.0
+    QTest.qWait(400)
+    assert not isValid(widget) or not widget.isVisible()
+
+
+def test_reduced_transparency_skips_animation(monkeypatch: pytest.MonkeyPatch) -> None:
+    from PySide6.QtCore import QVariantAnimation
+    from PySide6.QtWidgets import QApplication
+
+    from wm.ui import launch_splash as splash
+
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(splash.motion, "rich_motion", lambda: True)
+    monkeypatch.setattr(splash, "transparency_enabled", lambda: False)
+    widget = splash.LaunchSplash()
+    assert widget.isVisible()
+    assert widget._fade.state() == QVariantAnimation.State.Stopped
+    widget.finish()
+    assert not widget.isVisible()
+    app.processEvents()
