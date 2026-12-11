@@ -1,0 +1,32 @@
+/* 设计令牌：颜色、字号、几何全部集中在这里；组件样式只用 var(--…)，不写字面量（与 Tokens.qml 同值）。 */
+:root {
+  color-scheme: dark;
+  --glass-tint: rgba(18, 18, 23, 0.5);
+  --hairline: rgba(255, 255, 255, 0.14);
+  --text-primary: rgba(255, 255, 255, 0.94);
+  --text-secondary: rgba(255, 255, 255, 0.62);
+  --text-tertiary: rgba(255, 255, 255, 0.42);
+  --control-fill: rgba(255, 255, 255, 0.07);
+  --control-fill-hover: rgba(255, 255, 255, 0.14);
+  --control-fill-pressed: rgba(255, 255, 255, 0.2);
+  --segment-thumb: rgba(255, 255, 255, 0.16);
+  --track-fill: rgba(255, 255, 255, 0.1);
+  --danger-fill: rgba(240, 107, 107, 0.85);
+  --accent-on: rgba(255, 255, 255, 0.92);
+
+  --font-family: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  --font-title: 20px;
+  --font-body: 14px;
+  --font-caption: 11px;
+  --caption-spacing: 0.14em;
+
+  --window-radius: 12px;
+  --card-radius: 14px;
+  --control-radius: 8px;
+  --hairline-width: 1px;
+  --titlebar-height: 40px;
+  --pad: 20px;
+  --control-height: 32px;
+  --hover-ms: 120ms;
+  --spring: 220ms cubic-bezier(0.34, 1.4, 0.64, 1);
+}
