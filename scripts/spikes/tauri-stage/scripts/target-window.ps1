@@ -8,5 +8,7 @@ $f.StartPosition = 'Manual'
 $f.Location = New-Object System.Drawing.Point(700, 200)
 $f.Size = New-Object System.Drawing.Size(900, 700)
 # 窗体出现后再藏掉本进程的控制台（用 -WindowStyle Hidden 启动会把窗体也藏掉）
+# 点击记录：穿透验证时由测量脚本读这个文件，确认真实点击到达了靶窗口
+$f.Add_MouseDown({ if ($env:AWM_CLICK_LOG) { Add-Content $env:AWM_CLICK_LOG "click $($_.X),$($_.Y)" } })
 $f.Add_Shown({ [Spike.Con]::ShowWindow([Spike.Con]::GetConsoleWindow(), 0) | Out-Null })
 [System.Windows.Forms.Application]::Run($f)

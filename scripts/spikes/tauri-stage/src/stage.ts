@@ -2,11 +2,15 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { drawFrame, makeAtlas, makeParticles } from "./stage-draw";
+import { createGlRenderer, type GlRenderer } from "./stage-gl";
 import { ANIM_END_S, type PlayPayload } from "./stage-timeline";
 
 const canvas = document.getElementById("stage") as HTMLCanvasElement;
-const ctx = canvas.getContext("2d")!;
-const atlas = makeAtlas();
+// 渲染器由 Rust 的 --renderer 参数经初始化脚本注入；一个 canvas 只能取一种上下文，所以启动时就定下来
+const kind = (window as unknown as { __RENDERER__?: string }).__RENDERER__ ?? "canvas";
+const ctx = kind === "canvas" ? canvas.getContext("2d")! : null;
+const atlas = ctx ? makeAtlas() : null;
+const gl: GlRenderer | null = kind === "gl" ? createGlRenderer(canvas) : null; // 页面加载时就编译着色器（预热）
 let playing = false;
 
 const wallNow = () => performance.timeOrigin + performance.now();
@@ -18,6 +22,7 @@ function play(p: PlayPayload) {
   canvas.width = Math.round(window.innerWidth * window.devicePixelRatio);
   canvas.height = Math.round(window.innerHeight * window.devicePixelRatio);
   const particles = makeParticles(p.particles, canvas.width, canvas.height);
+  gl?.setup(canvas.width, canvas.height, particles);
   const intervals: number[] = [];
   let first = 0;
   let last = 0;
@@ -35,14 +40,16 @@ function play(p: PlayPayload) {
     last = ts;
     const t = (ts - first) / 1000;
     if (t >= ANIM_END_S) return finish(intervals, p.particles);
-    drawFrame(ctx, canvas.width, canvas.height, p.rect, t, atlas, particles);
+    if (gl) gl.frame(t, p.rect);
+    else drawFrame(ctx!, canvas.width, canvas.height, p.rect, t, atlas!, particles);
     requestAnimationFrame(step);
   };
   requestAnimationFrame(step);
 }
 
 function finish(intervals: number[], particles: number) {
-  ctx.clearRect(0, 0, canvas.width, canvas.height); // 隐藏前清空，下次显示不会闪上次的残影
+  if (gl) gl.clear();
+  else ctx!.clearRect(0, 0, canvas.width, canvas.height); // 隐藏前清空，下次显示不会闪上次的残影
   playing = false;
   void invoke("stage_frames", { intervals, particles });
   void invoke("stage_done");

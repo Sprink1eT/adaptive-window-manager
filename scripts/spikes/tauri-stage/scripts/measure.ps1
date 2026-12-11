@@ -1,16 +1,18 @@
 ﻿# 自动化测量 M1–M7。用法：powershell -File measure.ps1 [-Only M1,M2,...] [-Out 结果.json]
 # 正式测量前独占 G:\Temp\awm-spike-measure.lock（被占用就等，最长 90 分钟）；测完在 finally 里删除。
-param([string[]]$Only = @('M1','M2','M3','M5','M7','M7cold'), [string]$Out = "$env:TEMP\awm-tauri-measure.json", [double]$Hz = 164.96)
-$Only = $Only | ForEach-Object { $_ -split ',' }   # -File 传参时逗号列表会变成单个字符串
+param([string[]]$Only = @('M1','M2','M3','M5','M7','M7cold'), [string]$Out = (Join-Path $env:TEMP 'awm-tauri-measure.json'), [double]$Hz = 164.96,
+      [string]$Renderer = 'canvas', [string[]]$Modes = @('warm', 'warm-low', 'ondemand'))
+$Only = $Only | ForEach-Object { $_ -split ',' }
+$Modes = $Modes | ForEach-Object { $_ -split ',' }   # -File 传参时逗号列表会变成单个字符串
 . "$PSScriptRoot\common.ps1"
 $exe = Join-Path $PSScriptRoot '..\src-tauri\target\release\awm-tauri-spike.exe'
 $metrics = "$env:TEMP\awm-tauri-metrics.jsonl"
-$result = [ordered]@{ date = (Get-Date -Format o) }
+$result = [ordered]@{ date = (Get-Date -Format o); renderer = $Renderer }
 
 function Start-App([string[]]$appArgs) {
     Remove-Item $metrics -ErrorAction SilentlyContinue
     $t = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-    $p = Start-Process $exe -ArgumentList (@('--metrics', $metrics) + $appArgs) -PassThru
+    $p = Start-Process $exe -ArgumentList (@('--metrics', $metrics, '--renderer', $Renderer) + $appArgs) -PassThru
     return [pscustomobject]@{ Proc = $p; StartMs = $t }
 }
 function Wait-Metric($kind, $count = 1, $timeoutS = 15) {
@@ -36,10 +38,10 @@ function Measure-M1 {
 
 function Measure-M2 {
     $result.M2 = [ordered]@{}
-    foreach ($mode in 'warm', 'warm-low', 'ondemand') {
+    foreach ($mode in $Modes) {
         $a = Start-App @('--stage-mode', $mode); Start-Sleep 30
         $mem = Get-TreeMemory $a.Proc.Id
-        $result.M2[$mode] = [ordered]@{ total_mb = $mem.TotalMB; detail = @($mem.Detail | ForEach-Object { "$($_.Name)#$($_.Pid)=$($_.PrivateWsMB)" }) }
+        $result.M2[$mode] = [ordered]@{ total_mb = $mem.TotalMB; private_bytes_mb = $mem.PrivateBytesMB; detail = @($mem.Detail | ForEach-Object { "$($_.Name)#$($_.Pid)=ws$($_.PrivateWsMB)/pb$($_.PrivateBytesMB)" }) }
         Stop-App $a.Proc; Start-Sleep 2
     }
 }
@@ -83,7 +85,7 @@ function Summarize-Frames($rows, [double]$hz) {
 }
 function Measure-M3 {
     $result.M345 = [ordered]@{}
-    foreach ($mode in 'warm', 'warm-low', 'ondemand') {
+    foreach ($mode in $Modes) {
         $a = Start-App @('--stage-mode', $mode); $target = Start-Target; Start-Sleep 12
         try {
             1..10 | ForEach-Object { Invoke-Cycle $target; Start-Sleep -Milliseconds 6800; Undo-Cycle; Start-Sleep 1 }
@@ -102,6 +104,23 @@ function Measure-M5 {
     $result.M5_particles4000 = Summarize-Frames (Measure-Animation @('--stage-mode', 'warm', '--particles', '4000') 3 $true) $Hz
 }
 
+function Measure-M3idle {
+    # warm-low 隐藏 5 分钟后再显示：看换页回来是否让首帧变慢。2 轮，每轮重启并空等 5 分钟
+    $rows = @()
+    foreach ($round in 1..2) {
+        $a = Start-App @('--stage-mode', 'warm-low'); $target = Start-Target
+        try {
+            Start-Sleep 300
+            $before = Get-TreeMemory $a.Proc.Id
+            Invoke-Cycle $target; Start-Sleep -Milliseconds 6800
+            $m = Read-Metrics $metrics 'stage_first_frame'
+            $after = Get-TreeMemory $a.Proc.Id; Undo-Cycle
+            $rows += [ordered]@{ first_frame_ms = [math]::Round($m[0].first_frame_ms, 1); second_frame_ms = [math]::Round($m[0].second_frame_ms, 1)
+                before_ws_mb = $before.TotalMB; before_pb_mb = $before.PrivateBytesMB; after_ws_mb = $after.TotalMB; after_pb_mb = $after.PrivateBytesMB }
+        } finally { Stop-Process $target.Proc -Force -ErrorAction SilentlyContinue; Stop-App $a.Proc }
+    }
+    $result.M3idle = $rows
+}
 function Measure-M7cold {
     # 按需创建策略下进程里没有任何 WebView2：设置窗口是整条链路的冷启动
     $a = Start-App @('--stage-mode', 'ondemand'); Start-Sleep 5
@@ -129,6 +148,7 @@ try {
     if ($Only -contains 'M1') { Measure-M1 }
     if ($Only -contains 'M2') { Measure-M2 }
     if ($Only -contains 'M3') { Measure-M3 }
+    if ($Only -contains 'M3idle') { Measure-M3idle }
     if ($Only -contains 'M5') { Measure-M5 }
     if ($Only -contains 'M7') { Measure-M7 }
     if ($Only -contains 'M7cold') { Measure-M7cold }

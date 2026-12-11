@@ -20,6 +20,8 @@ pub struct Config {
     pub metrics: Option<PathBuf>,
     /// 设置窗口初始材质：mica（默认）/ acrylic / none，仅为测量时无需点按钮
     pub material: String,
+    /// 舞台层渲染器：canvas（Canvas2D，默认）/ gl（WebGL2 实例化绘制）
+    pub renderer: String,
 }
 
 static CONFIG: OnceLock<Config> = OnceLock::new();
@@ -36,6 +38,7 @@ pub fn init() {
         particles: value("--particles").and_then(|v| v.parse().ok()).unwrap_or(0),
         mode,
         metrics: value("--metrics").map(PathBuf::from),
+        renderer: value("--renderer").cloned().unwrap_or_else(|| "canvas".into()),
         material: value("--material").cloned().unwrap_or_else(|| "mica".into()),
     });
 }

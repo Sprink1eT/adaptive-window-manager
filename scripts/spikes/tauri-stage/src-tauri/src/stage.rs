@@ -10,7 +10,8 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
 use windows::core::Interface;
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW,
 };
 
 pub const LABEL: &str = "stage";
@@ -31,7 +32,11 @@ pub fn payload(t0: f64, target: RECT, monitor: RECT) -> Value {
 pub fn build(app: &AppHandle, play: Option<&Value>) -> tauri::Result<WebviewWindow> {
     let monitor = app.primary_monitor()?.expect("没有显示器");
     let (pos, size) = (monitor.position(), monitor.size());
-    let script = format!("window.__PLAY__ = {};", play.map_or("null".into(), Value::to_string));
+    let script = format!(
+        "window.__PLAY__ = {}; window.__RENDERER__ = {:?};",
+        play.map_or("null".into(), Value::to_string),
+        config().renderer
+    );
     let win = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("index.html".into()))
         .initialization_script(script)
         .transparent(true)
@@ -46,13 +51,21 @@ pub fn build(app: &AppHandle, play: Option<&Value>) -> tauri::Result<WebviewWind
     win.set_position(PhysicalPosition::new(pos.x, pos.y))?;
     win.set_size(PhysicalSize::new(size.width, size.height))?;
     win.set_ignore_cursor_events(true)?;
-    // 不抢焦点：WS_EX_NOACTIVATE；不进 Alt+Tab：WS_EX_TOOLWINDOW。穿透由上面的 ignore_cursor_events 设 WS_EX_TRANSPARENT。
+    apply_no_activate(&win)?;
+    Ok(win)
+}
+
+/// 不抢焦点：WS_EX_NOACTIVATE；不进 Alt+Tab：WS_EX_TOOLWINDOW（并去掉 WS_EX_APPWINDOW）。
+/// 穿透由 set_ignore_cursor_events 设的 WS_EX_TRANSPARENT。实测 show() 之后 tao 会把这些位改回去，
+/// 所以显示前后各设一次（见 play）。
+fn apply_no_activate(win: &WebviewWindow) -> tauri::Result<()> {
     let hwnd = HWND(win.hwnd()?.0);
     unsafe {
         let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | (WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0) as isize);
+        let want = (WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0) as isize;
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, (ex | want) & !(WS_EX_APPWINDOW.0 as isize));
     }
-    Ok(win)
+    Ok(())
 }
 
 /// 控制 WebView2 的可见性与内存目标档位。隐藏时 IsVisible=false + LOW，WebView2 会主动回收内存。
@@ -79,6 +92,7 @@ pub fn play(app: &AppHandle, payload: Value) {
         let _ = app.run_on_main_thread(move || match build(&handle, Some(&payload)) {
             Ok(win) => {
                 let _ = win.show();
+                let _ = apply_no_activate(&win);
             }
             Err(e) => log(&format!("舞台层 创建失败 原因={e}")),
         });
@@ -91,7 +105,9 @@ pub fn play(app: &AppHandle, payload: Value) {
     if config().mode == StageMode::WarmLow {
         set_webview_idle(&win, false);
     }
+    let _ = apply_no_activate(&win);
     let _ = win.show();
+    let _ = apply_no_activate(&win);
     let _ = app.emit_to(LABEL, "stage-play", payload);
 }
 

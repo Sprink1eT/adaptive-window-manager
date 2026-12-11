@@ -17,6 +17,32 @@ public static class Win {
   [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
   [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
   [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int attr, out RECT r, int size);
+  [StructLayout(LayoutKind.Sequential)] public struct MOUSEINPUT { public int dx, dy; public uint mouseData, dwFlags, time; public IntPtr extra; }
+  [StructLayout(LayoutKind.Explicit, Size = 40)] public struct MINPUT { [FieldOffset(0)] public uint type; [FieldOffset(8)] public MOUSEINPUT mi; }
+  [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
+  public delegate bool EnumProc(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc p, IntPtr l);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT p);
+  [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint flags);
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern IntPtr GetWindowLongPtr(IntPtr h, int idx);
+  [DllImport("user32.dll")] public static extern uint SendInput(uint n, MINPUT[] inputs, int size);
+  public static void Click() {   // 在当前光标位置点一下左键
+    var i = new MINPUT[2]; i[0].type = 0; i[0].mi.dwFlags = 2; i[1].type = 0; i[1].mi.dwFlags = 4;
+    SendInput(2, i, Marshal.SizeOf(typeof(MINPUT)));
+  }
+  public static IntPtr RootAt(int x, int y) { var p = new POINT { X = x, Y = y }; return GetAncestor(WindowFromPoint(p), 2); }
+  // 某进程下的全部可见顶层窗口：返回 "hwnd,宽x高,exstyle"
+  public static string[] VisibleWindowsOf(uint pid) {
+    var list = new System.Collections.Generic.List<string>();
+    EnumWindows((h, l) => { uint p; GetWindowThreadProcessId(h, out p);
+      if (p == pid && IsWindowVisible(h)) { RECT r; GetWindowRect(h, out r);
+        list.Add(h.ToInt64() + "," + (r.R - r.L) + "x" + (r.B - r.T) + ",0x" + GetWindowLongPtr(h, -20).ToInt64().ToString("x")); }
+      return true; }, IntPtr.Zero);
+    return list.ToArray();
+  }
   public static void Key(ushort vk, bool up) {
     var i = new INPUT[1]; i[0].type = 1; i[0].ki.wVk = vk; i[0].ki.dwFlags = up ? 2u : 0u;
     SendInput(1, i, Marshal.SizeOf(typeof(INPUT)));
@@ -81,9 +107,10 @@ function Get-TreeMemory([int]$rootPid) {
     # Private Working Set，来自性能计数器（与任务管理器“详细信息→工作集(专用)”同源）
     $ids = Get-Tree $rootPid
     $rows = Get-CimInstance Win32_PerfFormattedData_PerfProc_Process | Where-Object { $ids -contains [int]$_.IDProcess }
-    $detail = $rows | ForEach-Object { [pscustomobject]@{ Pid = $_.IDProcess; Name = $_.Name; PrivateWsMB = [math]::Round($_.WorkingSetPrivate / 1MB, 1) } }
+    $detail = $rows | ForEach-Object { [pscustomobject]@{ Pid = $_.IDProcess; Name = $_.Name; PrivateWsMB = [math]::Round($_.WorkingSetPrivate / 1MB, 1); PrivateBytesMB = [math]::Round($_.PrivateBytes / 1MB, 1) } }
     $sum = [math]::Round(($detail | Measure-Object PrivateWsMB -Sum).Sum, 1)
-    return [pscustomobject]@{ TotalMB = $sum; Detail = $detail }
+    $bytes = [math]::Round(($detail | Measure-Object PrivateBytesMB -Sum).Sum, 1)
+    return [pscustomobject]@{ TotalMB = $sum; PrivateBytesMB = $bytes; Detail = $detail }
 }
 function Get-TreeCpuSeconds([int]$rootPid) {
     $t = 0.0
