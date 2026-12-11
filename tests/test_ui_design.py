@@ -18,7 +18,7 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import Qt  # noqa: E402
-from PySide6.QtGui import QImageReader  # noqa: E402
+from PySide6.QtGui import QImage, QImageReader  # noqa: E402
 from PySide6.QtWidgets import QApplication, QLabel, QWidget  # noqa: E402
 
 from wm.ui import app_icon, icons, motion, qss, tokens  # noqa: E402
@@ -1064,3 +1064,40 @@ def test_toolbar_controls_have_accessible_names(qapp: QApplication) -> None:
     rules = screens["settings-rules"]()
     assert rules._rules.rule_search.accessibleName() == texts.A11Y_RULE_SEARCH
     assert rules._rules.kind_combo.accessibleName() == texts.A11Y_RULE_KIND
+
+
+def test_committed_app_ico_matches_brand_artwork(qapp: QApplication) -> None:
+    """已提交的 scripts/assets/app.ico 必须含全部尺寸，且像素与 app_icon 当前图形一致。"""
+    root = Path(__file__).resolve().parent.parent / "scripts"
+    path = root / "make_app_ico.py"
+    spec = importlib.util.spec_from_file_location("make_app_ico", path)
+    assert spec is not None and spec.loader is not None
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+    reader = QImageReader(str(script.APP_ICO_PATH))
+    assert bytes(reader.format()).decode() == "ico"
+    assert reader.imageCount() == len(script.APP_ICO_SIZES)
+    for index, size in enumerate(script.APP_ICO_SIZES):
+        reader.jumpToImage(index)
+        expected = (
+            app_icon.render_app_icon(size).toImage().convertToFormat(QImage.Format.Format_ARGB32)
+        )
+        actual = reader.read().convertToFormat(QImage.Format.Format_ARGB32)
+        assert actual.size() == expected.size(), size
+        # 不同机器的 SVG 抗锯齿结果会有细微差别（CI 上 20 px 曾出现逐像素不等），
+        # 所以按通道容差比较：能抓住“图形改了没重新生成”，又不被渲染噪声误伤。
+        worst, mean = _channel_diff(actual, expected)
+        assert worst <= _ICO_MAX_DIFF and mean <= _ICO_MEAN_DIFF, (size, worst, mean)
+
+
+# 0–255 通道值。抗锯齿噪声只出现在边缘个别像素；改了颜色或几何会让平均差远超阈值。
+_ICO_MAX_DIFF = 64
+_ICO_MEAN_DIFF = 4.0
+
+
+def _channel_diff(a: QImage, b: QImage) -> tuple[int, float]:
+    """两张同尺寸 ARGB32 图像逐通道的（最大差, 平均差）。"""
+    raw_a = bytes(a.constBits())[: a.sizeInBytes()]
+    raw_b = bytes(b.constBits())[: b.sizeInBytes()]
+    diffs = [abs(x - y) for x, y in zip(raw_a, raw_b, strict=True)]
+    return max(diffs, default=0), sum(diffs) / max(len(diffs), 1)
