@@ -66,7 +66,7 @@ docs/research/     调研报告
 5. **不阻塞 UI 线程：** 探测、截图、模型调用都放到工作线程，用 Qt 信号回到主线程。
 6. **不联网，除非配置明确开启云端 VLM。** 截图不得写到仓库目录；调试截图写到 `%LOCALAPPDATA%\AdaptiveWM\debug\`。
 7. **撤销安全网：** 任何移动或缩放窗口之前，先把原始矩形和 `showCmd` 压入撤销栈；探测中途出错也要在 `finally` 里还原。
-8. **可测试：** 纯逻辑（`store`、`scorer`、`prober` 的搜索策略）必须有单元测试；依赖真实窗口的部分写进任务文件里的“手动测试清单”，并在 PR 里勾选。
+8. **可测试：** 纯逻辑（`store`、`scorer`、`prober` 的搜索策略）必须有单元测试；依赖真实窗口的部分写进任务文件里的“手动测试清单”，并在 PR 里勾选。手动清单要写明用哪个窗口才能走到目标分支（例如被排除的系统窗口走不到拒绝路径）；移动或缩放真实窗口的代码要在日志里逐窗口记录结果（窗口、目标矩形、成功 / 拒绝 / 跳过及原因），真机验收时用户说不清现象也能从日志定位。
 9. **注释用中文，标识符用英文。** 开发者在借这个项目学习编程，关键函数写清“为什么这样做”。
 10. 不要提交：虚拟环境、`dist/`、`build/`、`*.db`、截图、`.env`、任何 API Key。
 11. 界面代码只用 `wm.ui.widgets` 组件和 `wm.ui.tokens` 令牌，禁止颜色字面量，详见 `docs/current/design-system.md`。
@@ -97,11 +97,12 @@ docs/research/     调研报告
 - 主分支 `main`，受保护：只通过 PR 合并。
 - 一个任务一个分支：`feat/<任务编号>-<模块>`，例如 `feat/01-winapi`。
 - 提交信息用中文或英文都行，格式 `<模块>: <做了什么>`，例如 `store: 支持导出 JSON`。
-- 发版（仅用户明确说“发版”时）：先提交业务代码，审查并修复、跑测试；有修复先单独提交；再改 `pyproject.toml` 的版本号并单独提交，打与版本号一致的 tag，推送提交和 tag。未指定版本号只递增补丁位。
+- 发版（仅用户明确说“发版”时）：先提交业务代码，审查并修复、跑测试；有修复先单独提交；再改版本号（`pyproject.toml`、`src/wm/__init__.py`、`uv.lock` 三处一致）走 `release/vX.Y.Z` PR，合并后在合并提交上打与版本号一致的 tag 并推送。未指定版本号只递增补丁位。
+- 改打包配置（`scripts/` 下的 spec、iss、构建脚本，`assets/`）的 PR 会自动跑“打包检查”工作流，只构建不发布；它没过不要合并。
 - PR 描述必须包含：做了什么、怎么测的（命令 + 手动清单勾选）、已知问题。
 - 合并前本地通过：`uv run ruff format --check . && uv run ruff check . && uv run pytest`。
 - **直接开 PR（不用 Draft 省额度）**：本地检查与交叉审核通过后直接开 PR，不用刻意用 Draft PR 省额度，也不用等打磨到完美才提 PR。
-- **Codex PR 自动审核闭环**：PR 创建或更新后，等待并检查 `chatgpt-codex-connector[bot]` 的审查结果（`gh pr view <n> --json comments,reviews` 与 `gh api repos/<owner>/<repo>/pulls/<n>/comments`）：
+- **Codex PR 审核（参考，不阻塞）**：执行者提 PR 后即可结束任务，不要等待或轮询 Bot；由主管稍后查看 `chatgpt-codex-connector[bot]` 的审查结果（`gh pr view <n> --json comments,reviews` 与 `gh api repos/<owner>/<repo>/pulls/<n>/comments`）：
   - 若有 finding，直接在对应分支修复、补回归测试，通过本地交叉审核与检查后 `git push` 更新 PR（必要时评论 `@codex review` 触发复检）；
   - 若提示额度耗尽（`status == "failed"`），在总结中诚实标注即可，不阻塞交付。
 - **移交本地 Agent 真机验收**：云端完成每批或每项交付时，在汇总产物与工作总结末尾固定新增“移交本地 Windows Agent 验收提示词”章节，给出可直接复制给本地 Windows Agent 的检查与修正提示词（至少包含：分支名、本地检查命令、Windows 真机必测项、前后端文件边界）。

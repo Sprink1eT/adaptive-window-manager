@@ -1,0 +1,66 @@
+name: Package Check
+
+# 改打包配置的 PR 在合并前先真打一次包，只构建、不发布。
+# v0.3 的教训：安装包图标、开机自启参数这类问题要到发版构建才暴露。
+on:
+  pull_request:
+    paths:
+      - "scripts/AdaptiveWM.spec"
+      - "scripts/installer.iss"
+      - "scripts/build_installer.ps1"
+      - "assets/**"
+      - ".github/workflows/package-check.yml"
+
+# 只读权限：本工作流不推标签、不建发行，外部 Fork 的 PR 也能安全运行。
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: true
+          python-version: "3.12"
+
+      - name: 确保 Inno Setup 6 可用
+        shell: pwsh
+        run: |
+          # 与 release.yml、scripts/build_installer.ps1 相同的查找顺序。
+          $candidates = @(
+            (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe'),
+            (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'),
+            (Join-Path $env:ProgramFiles 'Inno Setup 6\ISCC.exe')
+          )
+          $found = $false
+          foreach ($path in $candidates) {
+            if (Test-Path -LiteralPath $path) { $found = $true; break }
+          }
+          if (-not $found -and (Get-Command iscc -ErrorAction SilentlyContinue)) { $found = $true }
+          if (-not $found) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'Inno Setup 安装失败。' }
+          }
+
+      - name: 构建单文件版与安装包
+        run: powershell -ExecutionPolicy Bypass -File scripts\build_installer.ps1
+
+      - name: 校验构建产物
+        shell: pwsh
+        run: |
+          if (-not (Test-Path -LiteralPath 'dist\AdaptiveWM.exe')) {
+            throw '构建产物缺少 dist\AdaptiveWM.exe'
+          }
+          $setup = @(Get-ChildItem -LiteralPath dist -Filter 'AdaptiveWM-Setup-*.exe')
+          if ($setup.Count -eq 0) {
+            throw '构建产物缺少 dist\AdaptiveWM-Setup-*.exe'
+          }
+          $setup | ForEach-Object { Write-Host "安装包：$($_.FullName)（$([math]::Round($_.Length / 1MB, 1)) MB）" }
