@@ -2,21 +2,22 @@
 
 2026-12-12 · [任务书](../tasks/72-winui-spike.md) · [Demo](../../scripts/spikes/winui-stage/)
 
-**WinUI 3 适合继续评估设置界面。当前 CPU 分层舞台不构成整套重写的性能理由。** Native AOT 把托盘就绪中位数从 132.35 ms 降到 64.98 ms，空闲私有工作集从 31.94 MiB 降到 28.12 MiB。4000 粒子的舞台仍消耗约 35–39% 单核，正式样本的帧间隔 p95 为 9.25–9.98 ms。PR #101 的 Qt Quick 同规格时间轴样本为 19–26% 单核和 p95 7.71–8.88 ms，且它需要处理的舞台粒子为字符精灵。WinUI 独立设置进程可回收窗口进程的私有工作集，但首开和重开均约半秒。
+**WinUI 3 适合继续评估设置界面。GPU 舞台可作为独立 Win32 组件评估。** Native AOT 首轮实验把托盘就绪中位数从 132.35 ms 降到 64.98 ms，空闲私有工作集从 31.94 MiB 降到 28.12 MiB。独立设置进程可回收窗口进程的私有工作集，首开和重开均约半秒。CPU 分层舞台的 4000 粒子样本消耗约 35–39% 单核，帧间隔 p95 为 9.25–9.98 ms。PR #101 的 Qt Quick 同时间轴样本为 19–26% 单核和 p95 7.71–8.88 ms，渲染的是字符精灵。GPU 舞台把 4000 粒子时的 Demo 单核 CPU 降到 4.4–6.5%，帧间隔 p95 增至 12.09–12.61 ms。默认无粒子时，GPU 舞台仅用 2.6–3.9% 单核，p95 为 5.42–5.74 ms。
 
 ## 架构与测量条件
 
 - Windows 11 build 26300.9818，RTX 4080 Laptop，活动桌面 2560×1440、165 Hz。刷新率读自 `EnumDisplaySettingsW` 当前显示模式。WMI 的显卡属性在此机器返回 2560×1600、240 Hz，所以用它会错算掉帧阈值。
 - Release x64，.NET SDK 10.0.403，Windows App SDK 稳定版 2.7.2，Windows SDK 22621。托盘、Win32 后端和舞台常驻于一个进程。设置窗口默认同进程，`--split-settings` 可开启独立进程实验。两种模式用相同的 WinUI 3 设置窗口实现。无 WebView2，也未引入 WinUIEx 或 CommunityToolkit。
 - 托盘用 `Shell_NotifyIconW`，全局快捷键用 `RegisterHotKey`。进程入口启用 Per-Monitor V2。排布先保存 `WINDOWPLACEMENT` 和窗口矩形，再补偿 DWM 隐形边框，用一次 `SetWindowPos` 将可见边界放进工作区左 ⅓。应用若约束尺寸导致落位偏差，日志会写实际矩形并立即尝试还原。撤销核对进程和窗口类后恢复矩形与 `showCmd`。
-- 舞台是独立的无激活 Win32 分层窗口，组合使用 `WS_EX_LAYERED`、`WS_EX_TRANSPARENT`、`WS_EX_NOACTIVATE`、`WS_EX_TOOLWINDOW`。预热时创建隐藏 HWND 和可复用的 32 位预乘 Alpha DIB，播放时 CPU 写线稿到 DIB，`UpdateLayeredWindow` 提交给 DWM。此方案直接实现跨进程鼠标穿透，也避免 WinUI 设置窗口的关闭生命周期影响舞台。每帧提交整张 14.06 MiB 位图。它测的是可用的 CPU 分层路线，DirectComposition 或 GPU 形状绘制的表现仍待测。[Microsoft Win32 分层窗口说明](https://learn.microsoft.com/en-us/windows/win32/winmsg/window-features#layered-windows)
+- 默认舞台 `--stage cpu` 是独立的无激活 Win32 分层窗口，组合使用 `WS_EX_LAYERED`、`WS_EX_TRANSPARENT`、`WS_EX_NOACTIVATE`、`WS_EX_TOOLWINDOW`。预热时创建隐藏 HWND 和可复用的 32 位预乘 Alpha DIB，播放时 CPU 写线稿到 DIB，`UpdateLayeredWindow` 每帧提交整张 14.06 MiB 位图给 DWM。[Microsoft Win32 分层窗口说明](https://learn.microsoft.com/en-us/windows/win32/winmsg/window-features#layered-windows)
+- `--stage gpu` 在 `WS_EX_NOREDIRECTIONBITMAP`、`WS_EX_TOPMOST` 窗口上挂载 Windows.UI.Composition 视觉树，保留 `WS_EX_TRANSPARENT`、`WS_EX_NOACTIVATE`、`WS_EX_TOOLWINDOW`。预热时创建 HWND、可复用的 `CompositionSpriteShape` 和所需粒子。两条路线共享同一时间轴和线稿几何。粒子是 `SpriteVisual`，其位置和透明度由合成器从共有时钟计算，托管线程每帧只更新一次粒子时钟。使用 `CompositorController.Commit` 提交视觉树。[Win32 上的 Windows.UI.Composition](https://learn.microsoft.com/en-us/windows/apps/desktop/modernize/using-the-visual-layer-with-win32) · [CompositorController](https://learn.microsoft.com/en-us/uwp/api/windows.ui.composition.core.compositorcontroller)
 - 舞台沿用 PR #101 的 6 秒时间轴，80 px 网格逐线铺开，0.6 秒丁字尺滑入，1.4 秒开始每边 0.55 秒描线，3.6 秒窗口幻影落下，4.4 秒撤尺，5.2 秒整体淡出。压测用固定随机种子，4000 条线段在 1.0–1.6 秒入场，各持续 4.2 秒。Qt Quick 的粒子是字符精灵，画面成本存在差异。动画结束隐藏 HWND 并停止派发下一帧。
 - 测量脚本持有 `G:\Temp\awm-spike-measure.lock` 才启动隔离靶。靶窗口由独立 PowerShell 进程运行 WinForms 消息循环，避免测量轮询阻塞 `SetWindowPos`。Demo 以 `--fixture-pid` 启动，快捷键只允许动该进程的窗口。每轮用 `SendInput` 发送 F9 和 F10，读取 DWM 可见矩形对照，并检查舞台结束已隐藏。脚本收尾退出 Demo 和隔离靶并恢复原前台与光标。
 - M1 以启动进程前的 QPC 到托盘图标添加成功为间隔，5 个全新进程，保留 Windows 文件系统缓存。M2 取进程启动 30 秒后的 `WorkingSetPrivate`，通过父进程 ID 累加样本中整棵进程树。内存与体积使用 MiB（1,048,576 字节）。
-- M3/M5 的舞台计时点是 `UpdateLayeredWindow` 提交后 `DwmFlush` 返回。它包含合成等待，属于可重复的提交代理，无法定位每帧物理扫描到面板的时刻。M4 从 `WM_HOTKEY` 的窗口过程入口到目标窗口的一次 `SetWindowPos` 返回。M7 从打开请求到一次 `CompositionTarget.Rendered` 且设置 HWND 已可见。首帧事件触发后立即退订。[WinUI CompositionTarget](https://learn.microsoft.com/en-us/windows/windows-app-sdk/api/winrt/microsoft.ui.xaml.media.compositiontarget)
+- M3/M5 的舞台计时点是 CPU 的 `UpdateLayeredWindow` 或 GPU 的 `CompositorController.Commit` 提交后 `DwmFlush` 返回。它包含合成等待，属于可重复的提交代理，无法定位每帧物理扫描到面板的时刻。M4 从 `WM_HOTKEY` 的窗口过程入口到目标窗口的一次 `SetWindowPos` 返回。M7 从打开请求到一次 `CompositionTarget.Rendered` 且设置 HWND 已可见。首帧事件触发后立即退订。[WinUI CompositionTarget](https://learn.microsoft.com/en-us/windows/windows-app-sdk/api/winrt/microsoft.ui.xaml.media.compositiontarget)
 - M5 使用 #101 的 nearest-rank 百分位，超过 250 ms 的空档另计，掉帧阈值为 1.5 个刷新周期（9.09 ms），同时列出 25 ms 预算超出的次数。M6 期间的进程 CPU 时间增量除以墙钟时间，单核满载为 100%。GPU 取进程树各 GPU 引擎的 Windows 格式化性能计数并求和，采样精度为整数百分比，排除系统 DWM。舞台样本中 Demo 的应用逻辑和渲染在同一进程。
 
-## Release 实测
+## 首轮 Release 实测（CPU 舞台）
 
 | 指标 | Release JIT | Release Native AOT |
 | --- | --- | --- |
@@ -49,6 +50,48 @@ AOT 第一轮 311.44 ms，后四轮在 61.21–72.19 ms。该首轮异常值保�
 
 两种模式均确认关闭后设置 HWND 销毁。同进程在完成 10 次舞台播放后打开设置，关闭窗口仅释放少量私有工作集。独立进程在新启动的托盘上测量，打开前为 27.69 MiB。首次和第二次使用不同子进程，两次关闭均正常退出。比较内存回收以每种模式关闭前后的差值为准。
 
+## 补测
+
+### GPU 舞台（M3、M5、M6）
+
+初版启用无重定向、透明和禁用窗口样式后仍未穿透真实跨进程点击。当前 GPU 变体还启用 `WS_EX_LAYERED`，并调用 `SetLayeredWindowAttributes` 设全不透明的窗口级 Alpha。User32 因分层及透明样式跳过该窗口的输入命中，视觉内容和每像素透明度由 Composition 视觉树提供。补测读取隔离靶同一点的播放期间及结束后 RGB，同时验证真实 `SendInput` 点击到达、首帧和结束前台 HWND、窗口撤销和舞台隐藏。[Win32 分层窗口和命中](https://learn.microsoft.com/en-us/windows/win32/winmsg/window-features#layered-windows)
+
+正式样本使用 Release JIT，沿用 CPU 首轮的 2560×1440、165 Hz 活动显示模式及测量锁。M3 预热 10 次，p50/p95 为 **9.54 / 21.36 ms**。未预热首轮为 **51.48 ms**，包含新建无重定向 HWND、Composition 目标和预分配的线稿。提交时戳口径与 CPU 相同。
+
+| M5/M6 粒子数 · 轮次 | 提交帧数 | 平均提交/秒 | p50 / p95 / p99（ms） | >9.09 ms 次数 | >25 ms 次数 | Demo 单核 CPU % | Demo 树 GPU % |
+| --- | ---: | ---: | --- | ---: | ---: | ---: | --- |
+| 0 · 1 | 1439 | 239.6 | 4.16 / 5.52 / 5.97 | 0 | 0 | 3.9 | 0.0（4 点） |
+| 0 · 2 | 1440 | 239.9 | 4.20 / 5.42 / 5.87 | 0 | 0 | 2.6 | 0.0（4 点） |
+| 0 · 3 | 1441 | 240.0 | 4.13 / 5.74 / 6.12 | 0 | 0 | 3.9 | 0.0（4 点） |
+| 4000 · 1 | 842 | 140.2 | 6.62 / 12.09 / 13.79 | 263 | 0 | 6.5 | 0.0（4 点） |
+| 4000 · 2 | 838 | 139.6 | 6.38 / 12.61 / 13.37 | 273 | 0 | 4.4 | 0.0（4 点） |
+| 4000 · 3 | 827 | 137.8 | 6.53 / 12.54 / 13.82 | 286 | 0 | 5.5 | 0.0（4 点） |
+
+无粒子时的约 240 次/秒是 `Commit` 与 `DwmFlush` 的返回频率，物理刷新率仍用 165 Hz。六轮均无 >250 ms 空档。M6 的 0.0% 取自应用进程树的整数 GPU 引擎计数器，DWM 执行的系统合成开销未归入该进程树，因此无法用这个数字估计整机 GPU 成本。
+
+14 次 JIT 排布均验证了落位、撤销、舞台隐藏，首帧和结束时的前台 HWND 均是隔离靶。默认、4000 粒子两组的首轮均在实际透明舞台上发送点击并收到隔离靶回报。同一点颜色在播放期间为 RGB (24, 26, 94)，隐藏后恢复为 RGB (25, 25, 112)。Native AOT 另外对两组各跑一轮联通性检查，均通过舞台绘制、点击穿透、焦点和撤销检查。正式 JIT 数据为 `measure-20261212-011616.json`，AOT 联通性数据为 `measure-20261212-011747.json`。
+
+### 进程树私有提交内存（M2）
+
+同机另起 JIT 和 AOT 进程，采用原 M2 配置。默认 CPU 舞台已预热并隐藏，设置未打开，启动 30 秒后以同一组 Windows PerfProc 进程计数器记录 `PrivateBytes` 和 `WorkingSetPrivate`。每组进程树只有一个 Demo 进程，因此单进程明细与总和相同。原 M2 表保留初次实验的私有工作集，下面两列来自补测时的同一次采样。
+
+| Release | 进程明细 | Private Bytes 私有提交 | Private Working Set 私有驻留 |
+| --- | --- | ---: | ---: |
+| JIT | `WinUIStage` PID 14652 | **78.88 MiB**（82,714,624 字节） | 32.13 MiB（33,689,600 字节） |
+| Native AOT | `WinUIStage` PID 16052 | **73.21 MiB**（76,763,136 字节） | 28.21 MiB（29,577,216 字节） |
+
+本机原始数据为调试目录中的 `measure-20261212-005751.json`。该次运行的 GPU 部分因隔离靶未能置前台停止，前面已独立完成两个 30 秒采样。GPU 使用后续运行结果。
+
+### AOT 压缩体积（M8）
+
+| 分发形态 | 压缩后 MB（十进制） |
+| --- | ---: |
+| WinUI Native AOT x64 ZIP | **52.48 MB**（50.05 MiB） |
+| 现有 Python 单文件 EXE | 127.9 MB |
+| DeskBox 安装包 | 约 37 MB |
+
+Python 和 DeskBox 体积沿用任务给定的对照值。WinUI ZIP 对补测后的 Release 发布目录做 Deflate（`Optimal`），含 292 个分发文件，排除单独的 PDB。压缩前 131,176,289 字节，压缩后 52,482,056 字节。对 ZIP 中每个条目解压读取并与原文件逐项核对 SHA-256。ZIP 保存在 `scripts/spikes/winui-stage/out/WinUIStage-AOT-x64.zip`，需解压后运行。归档 SHA-256 为 `f07ec15bae484dda105d7b12a15a7c36943b81e3ca7bcd24f1354dacb0231e9f`。
+
 ## 设置材质与交互
 
 M9 在彩色条纹隔离靶上比较材质。Mica 呈均匀深灰蓝，背后的条纹不透出，卡片能辨出 1 px 描边。WinUI 的 `DesktopAcrylicBackdrop` 清晰呈现经过模糊的条纹颜色，面板文字和控件仍可读。此路径在本机有效，PR #101 测过的 `DWMWA_SYSTEMBACKDROP_TYPE` Acrylic 路径当时未呈现可见模糊。
@@ -67,13 +110,15 @@ $env:Path += ";${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer"
 dotnet publish "$spike/WinUIStage.csproj" -c Release --artifacts-path "$spike/obj/jit-release" -o "$spike/out/jit"
 dotnet publish "$spike/WinUIStage.csproj" -c Release -p:PublishAot=true --artifacts-path "$spike/obj/aot-release" -o "$spike/out/aot"
 pwsh -NoProfile -Sta -File "$spike/Measure.ps1"
+pwsh -NoProfile -Sta -File "$spike/Measure.ps1" -StageOnly gpu -PrivateMemory
+pwsh -NoProfile -File "$spike/Package-Aot.ps1"
 ```
 
 `Measure.ps1 -Smoke` 缩短样本数和等待时间，用于联通性检查。正式样本文件 `measure-20261212-002228.json`、逐操作 TSV 及材质截图均位于 `%LOCALAPPDATA%\AdaptiveWM\debug\winui-stage\`。测量脚本遇到超时会停止当前测量并保留已完成的结果。快捷键为 **Ctrl+Alt+F9 / Ctrl+Alt+F10**。
 
-- 仓库检查 `uv run ruff format --check .` 和 `uv run ruff check .` 均通过。`uv run pytest -q` 为 1,674 passed、2 skipped、1 xfailed，`test_survey_ui.py` 发出 3 条 Qt 弃用警告。
+- 首轮仓库检查 `uv run ruff format --check .` 和 `uv run ruff check .` 均通过。`uv run pytest -q` 为 1,674 passed、2 skipped、1 xfailed，`test_survey_ui.py` 发出 3 条 Qt 弃用警告。本次 C#/PowerShell 补测重新通过 Ruff、PowerShell 语法检查、两种 Release 发布及 GPU 真机检查。为给同机测量让出资源，补测未重复运行全量 pytest。
 - M10 构建计时采用两套独立中间目录。已有 NuGet 缓存的首次 Release publish，JIT 10.19 秒，AOT 19.09 秒。同源无改动、跳过 restore 再 publish，JIT 7.26 秒，AOT 9.84 秒。首次引入依赖时另观察到 NuGet 还原约 29.6 秒，受下载缓存和网络影响。
-- M10 源码按物理行计（含空行与注释）为 C# 1,271 行（含 P/Invoke 测量夹具）、PowerShell 436 行、XAML 5 行（分段模板内嵌于 C#）、项目与 manifest XML 39 行。
+- M10 首轮源码按物理行计（含空行与注释）为 C# 1,271 行（含 P/Invoke 测量夹具）、PowerShell 436 行、XAML 5 行（分段模板内嵌于 C#）、项目与 manifest XML 39 行。GPU 与压缩补测后为 C# 1,543 行、PowerShell 546 行。
 - 非打包 `dotnet publish` 会漏掉已生成的应用 PRI。本机现象是托盘和热键能运行，打开 WinUI 设置时报找不到 `themeresources.xaml`。项目补了一条发布目标，把应用 PRI 放入 JIT 和 AOT 目录。仅看进程能启动会漏过这类分发问题。[Windows App SDK #6720](https://github.com/microsoft/WindowsAppSDK/issues/6720)
 - 关闭最后一个 WinUI 窗口默认结束消息循环。同进程样例在首次激活设置后启用 `OnExplicitShutdown`，设置关闭时销毁 HWND，托盘仍运行。独立进程模式沿用窗口关闭即结束的默认规则，复用同一 EXE 与资源。应用宿主为子进程传入轻量的设置状态，正常关闭后读回，主托盘退出时也会收尾子进程。[WinUI DispatcherShutdownMode](https://learn.microsoft.com/en-us/windows/windows-app-sdk/api/winrt/microsoft.ui.xaml.application.dispatchershutdownmode)
 - 设置页的常用控件、键盘导航和 Mica/Acrylic 可沿用 WinUI。分段控件只做了单选模板，三个开关中「跟随系统动画开关」接入系统动作偏好，另外两项保留为交互样例。平台成本集中在托盘、热键、DPI、撤销、分层舞台、标题栏拖动和进程生命周期，均需低层互操作或额外验证。后续增加设置字段比扩展高帧率舞台顺手，二者适合独立演进。
@@ -88,4 +133,4 @@ pwsh -NoProfile -Sta -File "$spike/Measure.ps1"
 
 ## 移交本地 Windows Agent 验收提示词
 
-> 在 `feat/72-winui-spike` 复核任务 72。按本报告的两条 `dotnet publish` 命令构建 JIT/AOT，再运行 `Measure.ps1`。以独立新建的记事本窗口验证 F9 落位、动画期间穿透和焦点、F10 还原。由托盘打开设置，分别核对 Mica、Acrylic、拖动、无障碍关闭按钮与退出清理。用 `--split-settings` 对照设置进程退出后的内存。系统 DPI 与多屏补测要记录物理目标矩形、实际 DWM 矩形及撤销结果。窗口操作改动限 `scripts/spikes/winui-stage/Native.cs` 和 `WindowArrange.cs`，界面与舞台改动限 Demo 内的设置与舞台文件，报告更新限本文件。合并前执行 `uv run ruff format --check .`、`uv run ruff check .`、`uv run pytest -q`。
+> 在 `feat/72-winui-spike` 复核任务 72。按本报告的两条 `dotnet publish` 命令构建 JIT/AOT，再运行 `Measure.ps1` 和 `Measure.ps1 -StageOnly gpu -PrivateMemory`。以独立新建的记事本窗口分别用 `--stage cpu` 和 `--stage gpu` 验证 F9 落位、动画期间穿透和焦点、F10 还原。由托盘打开设置，分别核对 Mica、Acrylic、拖动、无障碍关闭按钮与退出清理。用 `--split-settings` 对照设置进程退出后的内存。系统 DPI 与多屏补测要记录物理目标矩形、实际 DWM 矩形及撤销结果。窗口操作改动限 `scripts/spikes/winui-stage/Native.cs` 和 `WindowArrange.cs`，界面与舞台改动限 Demo 内的设置与舞台文件，报告更新限本文件。合并前执行 `uv run ruff format --check .`、`uv run ruff check .`、`uv run pytest -q`。

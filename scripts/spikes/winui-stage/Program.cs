@@ -41,6 +41,12 @@ internal static class Program
 internal sealed class Options(string[] args)
 {
     internal bool ColdStage => args.Contains("--cold-stage");
+    internal bool GpuStage => Read("--stage") switch
+    {
+        null or "cpu" => false,
+        "gpu" => true,
+        _ => throw new ArgumentException("--stage cpu|gpu")
+    };
     internal bool SplitSettings => args.Contains("--split-settings");
     internal long SettingsChildOpened => long.TryParse(Read("--settings-child"), out long ticks) ? ticks : 0;
     internal string? SettingsChildState => Read("--settings-state");

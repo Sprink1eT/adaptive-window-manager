@@ -7,26 +7,31 @@ internal sealed class StageDrawing
     private const double GridSpread = .6, GridStroke = .5, RulerIn = .8, PenStart = 1.4, Edge = .55;
     private const double GhostStart = 3.6, GhostDuration = .5, RulerExit = 4.4, FadeStart = 5.2;
     private const double ParticleStart = 1, ParticleSpread = .6, ParticleLife = 4.2;
-    private readonly Particle[] particles;
-    private readonly record struct Particle(double In, double X, double Y, double Vx, double Vy, int Length);
+    internal readonly Particle[] Particles;
+    internal readonly record struct Particle(double In, double X, double Y, double Vx, double Vy, int Length);
 
     internal StageDrawing(int count)
     {
         var random = new Random(72);
-        particles = new Particle[count];
-        for (int i = 0; i < particles.Length; i++)
-            particles[i] = new(ParticleStart + random.NextDouble() * ParticleSpread, random.NextDouble(),
+        Particles = new Particle[count];
+        for (int i = 0; i < Particles.Length; i++)
+            Particles[i] = new(ParticleStart + random.NextDouble() * ParticleSpread, random.NextDouble(),
                 random.NextDouble(), random.NextDouble() * 90 - 45, random.NextDouble() * 100 - 50, random.Next(4, 14));
     }
 
-    internal void Draw(StageSurface canvas, double t, Rect target, bool simple)
+    internal void Draw(IStageSurface canvas, double t, Rect target, bool simple)
     {
         canvas.Clear(Tokens.Mat);
         Grid(canvas, t);
         if (!simple) Ruler(canvas, target, t);
         Trace(canvas, target, t, !simple);
         Ghost(canvas, target, t);
-        foreach (var p in particles)
+        if (canvas is CompositionStageSurface gpu)
+        {
+            gpu.SetTime(t);
+            return;
+        }
+        foreach (var p in Particles)
         {
             double age = t - p.In;
             if (age < 0 || age > ParticleLife) continue;
@@ -39,7 +44,7 @@ internal sealed class StageDrawing
 
     internal static byte Opacity(double t) => (byte)(255 * (1 - Progress(t, FadeStart, .8)));
 
-    private static void Grid(StageSurface c, double t)
+    private static void Grid(IStageSurface c, double t)
     {
         for (int x = 0; x < c.Width; x += Cell)
             c.Fill(x, 0, 1, (int)(c.Height * EaseOut(Progress(t, x * GridSpread / c.Width, GridStroke))), Tokens.Grid);
@@ -47,7 +52,7 @@ internal sealed class StageDrawing
             c.Fill(0, y, (int)(c.Width * EaseOut(Progress(t, y * GridSpread / c.Height, GridStroke))), 1, Tokens.Grid);
     }
 
-    private static void Ruler(StageSurface c, Rect r, double t)
+    private static void Ruler(IStageSurface c, Rect r, double t)
     {
         if (t < GridSpread || t >= FadeStart) return;
         const int depth = 28;
@@ -67,7 +72,7 @@ internal sealed class StageDrawing
         }
     }
 
-    private static void Trace(StageSurface c, Rect r, double t, bool pencil)
+    private static void Trace(IStageSurface c, Rect r, double t, bool pencil)
     {
         Span<Point> corners = stackalloc Point[] {
             new(r.Left, r.Top), new(r.Right - 2, r.Top), new(r.Right - 2, r.Bottom - 2),
@@ -87,7 +92,7 @@ internal sealed class StageDrawing
         }
     }
 
-    private static void Ghost(StageSurface c, Rect r, double t)
+    private static void Ghost(IStageSurface c, Rect r, double t)
     {
         double p = Progress(t, GhostStart, GhostDuration);
         if (p <= 0) return;

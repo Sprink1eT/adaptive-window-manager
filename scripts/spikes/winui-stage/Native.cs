@@ -66,6 +66,7 @@ internal static partial class Native
     internal const uint NoActivate = 0x10, NoZOrder = 0x4, NoSize = 1, NoMove = 2, NoOwnerZOrder = 0x200;
     internal const int Popup = unchecked((int)0x80000000);
     internal const int Overlay = 0x80000 | 0x20 | 0x08000000 | 0x80;
+    internal const int CompositionOverlay = 0x00200000 | Overlay | 0x8;
     internal delegate nint WindowProc(nint window, uint message, nuint wParam, nint lParam);
 
     [DllImport("user32")] internal static extern bool SetProcessDpiAwarenessContext(nint context);
@@ -88,6 +89,8 @@ internal static partial class Native
     [DllImport("user32")] internal static extern bool IsZoomed(nint window);
     [DllImport("user32")] internal static extern bool IsWindowVisible(nint window);
     [DllImport("user32")] internal static extern bool ShowWindow(nint window, int command);
+    [DllImport("user32", SetLastError = true)]
+    internal static extern bool SetLayeredWindowAttributes(nint window, uint colorKey, byte opacity, uint flags);
     [DllImport("user32", SetLastError = true)]
     internal static extern bool SetWindowPos(nint window, nint after, int x, int y, int cx, int cy, uint flags);
     [DllImport("user32")] internal static extern bool GetWindowRect(nint window, out Rect rect);

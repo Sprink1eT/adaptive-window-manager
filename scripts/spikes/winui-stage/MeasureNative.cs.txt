@@ -52,6 +52,9 @@ public static class MeasureNative
     [DllImport("user32")] public static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int w, int h, uint flags);
     [DllImport("dwmapi")] public static extern int DwmGetWindowAttribute(IntPtr hwnd, uint attr, out Rect rect, int size);
     [DllImport("dwmapi")] public static extern int DwmFlush();
+    [DllImport("user32")] private static extern IntPtr GetDC(IntPtr hwnd);
+    [DllImport("user32")] private static extern int ReleaseDC(IntPtr hwnd, IntPtr dc);
+    [DllImport("gdi32")] private static extern uint GetPixel(IntPtr dc, int x, int y);
     [DllImport("user32", SetLastError = true)]
     private static extern uint SendInput(uint count, Input[] inputs, int size);
 
@@ -73,6 +76,19 @@ public static class MeasureNative
 
     public static void Click() { Send(new[] { Pointer(2), Pointer(4) }); }
     public static void MouseButton(bool down) { Send(new[] { Pointer(down ? 2U : 4U) }); }
+
+    public static uint ScreenPixel(int x, int y)
+    {
+        IntPtr dc = GetDC(IntPtr.Zero);
+        if (dc == IntPtr.Zero) throw new Win32Exception();
+        try
+        {
+            uint color = GetPixel(dc, x, y);
+            if (color == uint.MaxValue) throw new InvalidOperationException("GetPixel");
+            return color;
+        }
+        finally { ReleaseDC(IntPtr.Zero, dc); }
+    }
 
     public static int RefreshRate()
     {

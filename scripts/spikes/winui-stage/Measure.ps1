@@ -3,7 +3,9 @@
 param(
     [string]$Jit = "$PSScriptRoot/out/jit/WinUIStage.exe",
     [string]$Aot = "$PSScriptRoot/out/aot/WinUIStage.exe",
-    [switch]$Smoke
+    [switch]$Smoke,
+    [ValidateSet('cpu','gpu')][string]$StageOnly,
+    [switch]$PrivateMemory
 )
 
 $ErrorActionPreference = 'Stop'
@@ -19,7 +21,7 @@ while ($true) {
     }
 }
 try {
-    & "$PSScriptRoot/MeasureCore.ps1" -Jit $Jit -Aot $Aot -Smoke:$Smoke
+    & "$PSScriptRoot/MeasureCore.ps1" -Jit $Jit -Aot $Aot -Smoke:$Smoke -StageOnly $StageOnly -PrivateMemory:$PrivateMemory
 } finally {
     Remove-Item -LiteralPath $lockPath
 }

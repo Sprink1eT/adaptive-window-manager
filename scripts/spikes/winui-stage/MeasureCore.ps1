@@ -1,4 +1,4 @@
-param([string]$Jit, [string]$Aot, [switch]$Smoke)
+param([string]$Jit, [string]$Aot, [switch]$Smoke, [string]$StageOnly, [switch]$PrivateMemory)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms,System.Drawing
 Add-Type -TypeDefinition (Get-Content -Raw "$PSScriptRoot/MeasureNative.cs.txt")
@@ -98,16 +98,22 @@ function Focus-Fixture {
         [void][MeasureNative]::Focus($fixtureWindow)
         Pump 40
     }
-    # 前台策略拒绝时，只点击属于隔离靶的可见位置。
+    # 前台策略拒绝时，临时抬高隔离靶，并仅点击经命中测试确认属于它的位置。
     $rect = Visible-Rect $fixtureWindow
     $point = [MeasureNative+Point]::new()
     $point.X = $rect.Left + 50
     $point.Y = $rect.Top + 60
-    if ([MeasureNative]::WindowFromPoint($point) -eq $fixtureWindow) {
-        [void][MeasureNative]::SetCursorPos($point.X, $point.Y)
-        [MeasureNative]::Click()
-        Pump 80
+    if (![MeasureNative]::SetWindowPos($fixtureWindow, [IntPtr](-1), 0, 0, 0, 0, 0x13)) {
+        throw '无法抬高隔离靶'
     }
+    try {
+        [void][MeasureNative]::DwmFlush()
+        if ([MeasureNative]::WindowFromPoint($point) -eq $fixtureWindow) {
+            [void][MeasureNative]::SetCursorPos($point.X, $point.Y)
+            [MeasureNative]::Click()
+            Pump 80
+        }
+    } finally { [void][MeasureNative]::SetWindowPos($fixtureWindow, [IntPtr](-2), 0, 0, 0, 0, 0x13) }
     if ([MeasureNative]::GetForegroundWindow() -ne $fixtureWindow) { throw '隔离靶未获得前台，停止发送键盘输入' }
 }
 
@@ -137,78 +143,25 @@ function Read-Tree {
 
 function Memory {
     $details = @(Read-Tree | ForEach-Object {
-        @{ pid = $_.IDProcess; name = $_.Name; privateWorkingSetBytes = $_.WorkingSetPrivate }
+        @{ pid = $_.IDProcess; name = $_.Name; privateWorkingSetBytes = $_.WorkingSetPrivate; privateBytes = $_.PrivateBytes }
     })
     if (!$details.Count) { throw '私有工作集计数器没有返回主进程' }
-    @{ bytes = ($details | ForEach-Object { $_.privateWorkingSetBytes } | Measure-Object -Sum).Sum; processes = $details }
-}
-
-function Gpu-Sample([uint32[]]$Ids) {
-    $filters = ($Ids | ForEach-Object { "Name LIKE 'pid_$($_)_%'" }) -join ' OR '
-    try {
-        $samples = @(Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine -Filter $filters)
-        if ($samples.Count) { ($samples | Measure-Object UtilizationPercentage -Sum).Sum }
-    } catch { Write-Warning "GPU 计数器不可用 · $_" }
-}
-
-function Test-Click {
-    $r = Visible-Rect $fixtureWindow
-    $point = [MeasureNative+Point]::new()
-    $point.X = $r.Left + 140
-    $point.Y = $r.Top + 180
-    $before = @(Get-Content -LiteralPath $fixtureState).Count
-    [void][MeasureNative]::SetCursorPos($point.X, $point.Y)
-    if ([MeasureNative]::WindowFromPoint($point) -eq $fixtureWindow) { [MeasureNative]::Click() }
-    Pump 60
-    return (@(Get-Content -LiteralPath $fixtureState).Count -gt $before)
-}
-
-function Exercise([int]$Index, [switch]$SampleGpu, [switch]$Click) {
-    Focus-Fixture
-    $before = Visible-Rect $fixtureWindow
-    [MeasureNative]::Hotkey(0x78)
-    $move = Wait-Row arrange $Index
-    if ($move[6] -ne 'ok' -or $move[2] -ne $fixtureWindow.ToInt64() -or
-        (Visible-Rect $fixtureWindow).ToString() -ne $move[5]) { throw "隔离靶排布失败 · $move" }
-    $first = Wait-Row stage-first $Index
-    $start = Wait-Row stage-start $Index
-    $foreground = [MeasureNative]::GetForegroundWindow() -eq $fixtureWindow
-    $passedClick = if ($Click) { Test-Click }
-    $gpu = [Collections.Generic.List[double]]::new()
-    if ($SampleGpu) {
-        $ids = @(Read-Tree | ForEach-Object IDProcess)
-        for ($i = 0; $i -lt 5; $i++) {
-            if (@(Rows stage-end).Count -ge $Index) { break }
-            $pct = Gpu-Sample $ids
-            if ($null -ne $pct) { $gpu.Add($pct) }
-            Pump 750
-        }
-    }
-    $end = Wait-Row stage-end $Index
-    if ($end[2] -ne 'True' -or [MeasureNative]::IsWindowVisible([IntPtr]::new([long]$first[3]))) {
-        throw "舞台未正常结束 · $end"
-    }
-    $foreground = $foreground -and $end[5] -eq $fixtureWindow.ToInt64()
-    Focus-Fixture
-    [MeasureNative]::Hotkey(0x79)
-    $undo = Wait-Row undo $Index
-    if ($undo[6] -ne 'ok' -or (Visible-Rect $fixtureWindow).ToString() -ne $before.ToString()) {
-        throw "隔离靶撤销失败 · $undo"
-    }
-    $allGaps = [double[]]$end[4].Split(',')
-    $frames = @($allGaps | Where-Object { $_ -le 250 })
-    $frameCount = $allGaps.Count + 1
     @{
-        firstMs = Elapsed $first[2] $first[0]; moveMs = Elapsed $move[8] $move[9]
-        frame = Stats $frames; frames = $frameCount
-        fps = $frameCount / ((Elapsed $start[0] $end[0]) / 1000)
-        dropped = @($frames | Where-Object { $_ -gt 1500 / $hz }).Count
-        idleGaps = $allGaps.Count - $frames.Count
-        over60FpsBudget = @($frames | Where-Object { $_ -gt 25 }).Count
-        cpu = [double]$end[3]; gpu = $gpu.ToArray(); foreground = $foreground; clickThrough = $passedClick
-        surface = "$($start[3])x$($start[4])"; log = $script:logPath
+        bytes = ($details | ForEach-Object { $_.privateWorkingSetBytes } | Measure-Object -Sum).Sum
+        privateBytes = ($details | ForEach-Object { $_.privateBytes } | Measure-Object -Sum).Sum
+        processes = $details
     }
 }
+
+function Idle-Memory([string]$Exe) {
+    [void](Start-Demo $Exe @('--stage', 'cpu'))
+    Pump $(if ($Smoke) { 100 } else { 30000 })
+    $memory = Memory
+    Stop-Demo
+    $memory
+}
+
+. "$PSScriptRoot/MeasureStage.ps1"
 
 function Capture-Settings([IntPtr]$Settings, [string]$Material) {
     if ([MeasureNative]::GetForegroundWindow() -ne $Settings) { throw '设置窗口未在前台' }
@@ -348,6 +301,15 @@ try {
         Pump 25
     }
     $fixtureWindow = [IntPtr]::new([long](Get-Content -LiteralPath $fixtureState -TotalCount 1))
+    if ($PrivateMemory) {
+        $result.privateMemory = [ordered]@{ jit = Idle-Memory $Jit; aot = Idle-Memory $Aot }
+        if (!$StageOnly) { return }
+    }
+    if ($StageOnly) {
+        $result.stageMode = $StageOnly
+        $result.stage = Stage-Metrics $Jit $StageOnly
+        return
+    }
     $result.jit = Startup-Metrics $Jit
     $result | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $resultPath
     [void](Start-Demo $Jit)

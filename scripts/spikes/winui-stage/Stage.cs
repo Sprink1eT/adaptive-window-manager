@@ -4,10 +4,12 @@ using Microsoft.UI.Dispatching;
 
 namespace WinUIStage;
 
-internal sealed class Stage(DispatcherQueue queue, SpikeLog log, int particles) : IDisposable
+internal sealed class Stage(DispatcherQueue queue, SpikeLog log, int particles, bool gpu) : IDisposable
 {
     private nint window;
-    private StageSurface? surface;
+    private IStageSurface? surface;
+    private Windows.System.DispatcherQueueController? compositionQueue;
+    private Rect surfaceBounds;
     private readonly StageDrawing drawing = new(particles);
     private readonly List<double> frames = new(2048);
     private Rect screen, target;
@@ -21,15 +23,34 @@ internal sealed class Stage(DispatcherQueue queue, SpikeLog log, int particles) 
     {
         if (window == 0)
         {
-            window = Native.CreateWindowEx(Native.Overlay, "STATIC", "WinUI 制图舞台", Native.Popup,
+            int ex = gpu ? Native.CompositionOverlay : Native.Overlay;
+            window = Native.CreateWindowEx(ex, "STATIC", "WinUI 制图舞台", Native.Popup,
                 bounds.Left, bounds.Top, bounds.Width, bounds.Height, 0, 0, 0, 0);
             if (window == 0) throw new Win32Exception();
+            // 分层样式使 User32 跳过此窗口的鼠标命中。像素仍由 Composition 视觉树提供。
+            if (gpu && !Native.SetLayeredWindowAttributes(window, 0, 255, 2)) throw new Win32Exception();
         }
-        if (surface is { } existing && existing.Width == bounds.Width && existing.Height == bounds.Height) return;
+        if (surface is not null && surfaceBounds == bounds) return;
         surface?.Dispose();
-        surface = new StageSurface(bounds.Width, bounds.Height);
+        surface = null;
+        if (gpu)
+        {
+            compositionQueue ??= CompositionInterop.EnsureDispatcherQueue();
+            if (!Native.SetWindowPos(window, -1, bounds.Left, bounds.Top, bounds.Width, bounds.Height, Native.NoActivate))
+                throw new Win32Exception();
+        }
+        surface = gpu
+            ? new CompositionStageSurface(window, bounds.Width, bounds.Height, drawing.Particles)
+            : new StageSurface(bounds.Width, bounds.Height);
+        surfaceBounds = bounds;
+        if (gpu)
+        {
+            var sample = new Rect(0, 0, bounds.Width / 3, bounds.Height);
+            drawing.Draw(surface, 2, sample, false);
+            drawing.Draw(surface, 4.2, sample, false);
+        }
         surface.Clear(0);
-        // 预分配并提交一次隐藏表面，正式播放时沿用 HWND 和 DIB。
+        // 预先提交隐藏表面，正式播放时沿用已创建的资源。
         surface.Submit(window, bounds, 0);
     }
 
@@ -50,7 +71,7 @@ internal sealed class Stage(DispatcherQueue queue, SpikeLog log, int particles) 
         speed = rate;
         running = true;
         Native.SetWindowPos(window, -1, 0, 0, 0, 0, Native.NoMove | Native.NoSize | Native.NoActivate);
-        log.Write("stage-start", window, screen.Width, screen.Height, particles);
+        log.Write("stage-start", window, screen.Width, screen.Height, particles, gpu ? "gpu" : "cpu");
         Frame(++playback);
     }
 

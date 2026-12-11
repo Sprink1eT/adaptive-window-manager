@@ -34,7 +34,8 @@ public sealed partial class SpikeApp : Application
             return;
         }
         arranger = new WindowArrange(options, log);
-        stage = new Stage(Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread(), log, options.Particles);
+        stage = new Stage(Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread(), log,
+            options.Particles, options.GpuStage);
         if (options.SplitSettings) settingsProcess = new SettingsProcess(state, log);
         window = Native.CreateWindowEx(0x80, "STATIC", $"WinUI Stage Host {Environment.ProcessId}", Native.Popup,
             0, 0, 1, 1, 0, 0, 0, 0);

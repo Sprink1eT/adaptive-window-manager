@@ -3,11 +3,21 @@ using System.Runtime.InteropServices;
 
 namespace WinUIStage;
 
-internal sealed unsafe class StageSurface : IDisposable
+internal interface IStageSurface : IDisposable
+{
+    int Width { get; }
+    int Height { get; }
+    void Clear(uint color);
+    void Fill(int x, int y, int width, int height, uint color);
+    void Line(Point from, Point to, int thickness, uint color);
+    void Submit(nint window, Rect screen, byte opacity);
+}
+
+internal sealed unsafe class StageSurface : IStageSurface
 {
     private readonly nint dc, bitmap, oldBitmap, bits;
-    internal int Width { get; }
-    internal int Height { get; }
+    public int Width { get; }
+    public int Height { get; }
 
     internal StageSurface(int width, int height)
     {
@@ -25,9 +35,9 @@ internal sealed unsafe class StageSurface : IDisposable
         }
     }
 
-    internal void Clear(uint color) => new Span<uint>((void*)bits, Width * Height).Fill(color);
+    public void Clear(uint color) => new Span<uint>((void*)bits, Width * Height).Fill(color);
 
-    internal void Fill(int x, int y, int width, int height, uint color)
+    public void Fill(int x, int y, int width, int height, uint color)
     {
         int left = Math.Max(0, x);
         int right = Math.Min(Width, x + width);
@@ -37,7 +47,7 @@ internal sealed unsafe class StageSurface : IDisposable
             new Span<uint>((uint*)bits + row * Width + left, right - left).Fill(color);
     }
 
-    internal void Line(Point from, Point to, int thickness, uint color)
+    public void Line(Point from, Point to, int thickness, uint color)
     {
         int x = from.X, y = from.Y;
         int dx = Math.Abs(to.X - x), dy = -Math.Abs(to.Y - y);
@@ -53,7 +63,7 @@ internal sealed unsafe class StageSurface : IDisposable
         }
     }
 
-    internal void Submit(nint window, Rect screen, byte opacity)
+    public void Submit(nint window, Rect screen, byte opacity)
     {
         var pos = new Point(screen.Left, screen.Top);
         var size = new Point(Width, Height);
