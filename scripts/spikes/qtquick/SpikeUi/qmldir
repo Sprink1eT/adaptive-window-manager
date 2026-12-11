@@ -1,0 +1,5 @@
+module SpikeUi
+singleton Tokens 1.0 Tokens.qml
+SegmentedControl 1.0 SegmentedControl.qml
+TitleButton 1.0 TitleButton.qml
+SwitchRow 1.0 SwitchRow.qml
