@@ -1,0 +1,42 @@
+/* 坞外观：只用 --d-* 令牌变量（由 tokens.ts 从共用 tokens.json 写入），不写颜色/尺寸字面量。 */
+.d-root { position: absolute; inset: 0; display: flex; justify-content: flex-end; align-items: center;
+  font-family: var(--d-font); font-size: var(--d-fs-body); color: var(--d-text); user-select: none; -webkit-user-select: none;
+  transition: opacity var(--d-hover-ms) linear; }
+.d-root[data-idle="true"] { opacity: var(--d-idle-opacity); transition-duration: 400ms; }
+
+.d-shell { position: relative; overflow: hidden; box-sizing: border-box; flex: none;
+  width: var(--d-cap-w); height: var(--d-cap-h); border-radius: var(--d-radius-cap);
+  background: var(--d-flyout); border: 1px solid var(--d-stroke);
+  transition: width var(--d-expand-ms) cubic-bezier(0.2, 0.9, 0.25, 1.04), height var(--d-expand-ms) cubic-bezier(0.2, 0.9, 0.25, 1.04),
+    border-radius var(--d-expand-ms) ease; }
+[data-expanded="true"] .d-shell { width: var(--d-panel-w); height: calc(2 * var(--d-pad) + var(--d-rows) * var(--d-row-h)); border-radius: var(--d-radius-panel); }
+/* 云母/玻璃：背景由窗口级材质提供，这里只留极淡的着色层；窗口按圆角裁剪，所以描边也去掉 */
+[data-material="mica"] .d-shell, [data-material="glass"] .d-shell { background: var(--d-glass-tint); border-color: transparent; border-radius: 0; }
+[data-material="mica"] .d-shell { background: transparent; }
+
+.d-face { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+  opacity: 1; transition: opacity calc(var(--d-expand-ms) * 0.5) linear; }
+[data-expanded="true"] .d-face { opacity: 0; pointer-events: none; }
+.d-count { font-size: var(--d-fs-caption); color: var(--d-text2); line-height: 1; }
+
+.d-rows { list-style: none; margin: 0; padding: var(--d-pad); position: absolute; right: 0; top: 0; width: var(--d-panel-w);
+  box-sizing: border-box; display: flex; flex-direction: column; }
+.d-row { height: var(--d-row-h); box-sizing: border-box; display: flex; align-items: center; gap: 10px; padding: 0 10px;
+  border-radius: var(--d-radius-row); position: relative; cursor: default;
+  opacity: 0; transform: translateX(10px); pointer-events: none;
+  transition: opacity 90ms linear, transform 90ms ease, background var(--d-hover-ms) linear; }
+[data-expanded="true"] .d-row { opacity: 1; transform: none; pointer-events: auto;
+  transition: opacity calc(var(--d-expand-ms) * 0.8) ease, transform calc(var(--d-expand-ms) * 1.1) cubic-bezier(0.2, 0.9, 0.25, 1.04), background var(--d-hover-ms) linear;
+  transition-delay: calc(min(var(--d-i) * var(--d-stagger-ms), var(--d-stagger-cap-ms)) * 1ms), calc(min(var(--d-i) * var(--d-stagger-ms), var(--d-stagger-cap-ms)) * 1ms), 0ms; }
+/* 当前项（实际激活结果）与悬停项（只是指向）分开表现：当前=强调条+着色，悬停=浅填充 */
+.d-row.is-hover { background: var(--d-hover); }
+.d-row.is-current { background: color-mix(in srgb, var(--d-accent) 22%, transparent); }
+.d-row.is-current::before { content: ""; position: absolute; left: 0; top: 10px; bottom: 10px; width: 3px; border-radius: 2px; background: var(--d-accent); }
+
+.d-icon { border-radius: 6px; image-rendering: auto; flex: none; }
+.d-badge { display: inline-flex; align-items: center; justify-content: center; flex: none; border-radius: 7px; font-weight: 600;
+  background: var(--d-hover); color: var(--d-text); font-size: var(--d-fs-caption); }
+.d-text { display: flex; flex-direction: column; min-width: 0; line-height: 1.25; }
+.d-name { white-space: nowrap; }
+.d-sub, .d-note { font-size: var(--d-fs-caption); color: var(--d-text2); }
+.d-note { color: var(--d-critical); }
