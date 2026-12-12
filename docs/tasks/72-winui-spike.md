@@ -68,3 +68,52 @@
 - 分支见各自任务；PR 目标 `main`，开 PR 前 rebase 最新 `main`。PR 描述：做了什么 / 怎么测（命令 + 上表）/ 已知问题，末尾加“移交本地 Windows Agent 验收提示词”章节。
 - **提 PR 后立即 `worker_done`，不等 CI 或 Codex Bot。** `worker_done` 摘要给出 M1–M8 的关键数字一行一项 + 你的一句话判断 + 未验证项。
 - 提交信息格式 `spike: <做了什么>`.
+
+## 第二轮 · 2026-12-12 · 四窗切换与只读结构分析
+
+本轮按项目数据目录中的《2026-12-12-v0.4-开发路线选择与双原型开工报告》和第二轮派工执行。保留第一轮数据。PR #102 为预研，保持开放，不合并。起点 `1a4095e`，目标 `main`。正式程序、安装包、公共依赖均不变。
+
+- 从 `spike-fixtures/v1/run/members.json` 取 A–D，按 `tokens.json` 实现右缘胶囊。先核对悬停、滚轮、前台、穿透和离开收起，再接预览、会话外观页和显式诊断。新入口不注册排布热键。
+- 调试、验收、录屏均独占 `G:\Temp\awm-spike-measure.lock`，30 秒后仍占用则让出。只操作本轮核实过的夹具和原型。验证焦点、点击、滚轮、Tab 去向和关闭清理。遇到接管停止输入，保护成员只允许激活和显示图标。
+- 先完成 JIT Release，再用 AOT 验证全流程。排名只取 JIT。真实应用样本由用户准备，诊断只输出结构信号，超时和无法判断分别标记。严禁保存文本、标题、URL 和完整树。
+- `cases.json` 的真实用例和内部故障注入分别核对。收集五次启动、预热后各三十次展开和切换、正反滚动、设置反复开关、内存及 CPU。录像与原始日志仅保留在本地调试目录。结果及未测项见[报告第二轮](../research/framework-spike-winui.md)。
+
+### 复现第二轮
+
+在当前工作区根目录的 PowerShell 7 下执行。先验证仓库外夹具 v1.2 的 SHA256SUMS.txt。自动验收将创建和关闭靶窗并短暂接管光标，请在无人使用桌面的时段按顺序运行。
+
+```powershell
+$spike = 'scripts/spikes/winui-stage'
+$fixture = (Resolve-Path '../../spike-fixtures/v1').Path
+$env:Path += ";${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer"
+$env:PYTHONUTF8 = '1'
+$env:PYTHONDONTWRITEBYTECODE = '1'
+dotnet publish "$spike/WinUIStage.csproj" -c Release --artifacts-path "$spike/obj/jit-release" -o "$spike/out/jit"
+$p = Start-Process "$spike/out/jit/WinUIStage.exe" -ArgumentList "--stack-tests `"$fixture`"" -WindowStyle Hidden -Wait -PassThru
+if ($p.ExitCode) { throw '核心测试失败' }
+uv run python "$spike/dock_check.py" jit flow
+uv run python "$spike/dock_check.py" jit measure
+uv run python "$spike/dock_check.py" jit resources
+uv run python "$spike/dock_check.py" jit clip
+dotnet publish "$spike/WinUIStage.csproj" -c Release -p:PublishAot=true --artifacts-path "$spike/obj/aot-release" -o "$spike/out/aot"
+$p = Start-Process "$spike/out/aot/WinUIStage.exe" -ArgumentList "--stack-tests `"$fixture`"" -WindowStyle Hidden -Wait -PassThru
+if ($p.ExitCode) { throw 'AOT 核心测试失败' }
+uv run python "$spike/dock_check.py" aot flow
+```
+
+手动体验时由主管持锁运行夹具 targets.py start，之后执行 `& "$spike/out/jit/WinUIStage.exe" --dock $fixture`。右键胶囊进入设置。用夹具 targets.py stop 关闭全部靶窗后原型自动退出。确认进程退出后释放本次锁。请勿无参数运行第一轮热键入口。
+
+单窗诊断命令在工作区根目录运行。30 秒内左键点击用户明确选择的非隐私窗口。两次样本各一行，左至右为时戳、动作、匿名 ID、轮次、栏数或未知、毫秒、节点数、类型/深度/可见/物理矩形样例和时间。进程白名单限 Antigravity、WindowsTerminal、msedge 和原型自身，并检查用户本地保护名单。未知、被保护或未选定时跳过。
+
+```powershell
+$p = Start-Process 'scripts/spikes/winui-stage/out/jit/WinUIStage.exe' -ArgumentList '--pick' -WindowStyle Hidden -Wait -PassThru; Get-Content "$env:LOCALAPPDATA\AdaptiveWM\debug\winui-stage\run-$($p.Id).tsv"
+```
+
+### 验收清单
+
+- [x] JIT 与 AOT 的核心状态、过期回报、同句柄换进程、拒绝、预览不可用和 UIA 超时注入。
+- [x] v1.1 两种构建均通过六例。v1.2 JIT 复验通过。A 靶两种状态圆角点击穿透、坞外滚轮、悬停不抢焦点、B 收 Tab、D 可激活但不建缩略图和 UIA 任务。
+- [x] 实点设置、两次打开保持滚轮开关、预览期间 B 变为保护、B 关闭后切 C、剩一窗隐藏、退出并恢复。
+- [x] JIT 五次启动、30 次展开、慢速和突发各 100 步、设置 10 轮、30 秒 CPU 和关窗后 30 秒。见报告及 [CSV](../../scripts/spikes/winui-stage/results.csv)。
+- [ ] 五分钟常驻、GPU 归属、125%/150% 真机、多屏、Windows 10、真实应用人工标注与盲评。
+- [ ] 仓库全量检查仍有一项失败。Ruff format（232 文件）和 check 通过。pytest 仅运行一次，1673 passed、1 failed、2 skipped、1 xfailed，3 条 Qt 弃用警告，332.92 秒。tests/test_arrange_search.py:583 的 test_m10_latency_budget_n5_and_n8 实测八窗求解最快 397.37 ms，要求小于 300 ms。该求解器与测试均未修改，不归因于原型，也未越界修复或重跑。

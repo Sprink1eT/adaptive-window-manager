@@ -13,7 +13,7 @@ internal interface IStageSurface : IDisposable
     void Submit(nint window, Rect screen, byte opacity);
 }
 
-internal sealed unsafe class StageSurface : IStageSurface
+internal sealed unsafe partial class StageSurface : IStageSurface
 {
     private readonly nint dc, bitmap, oldBitmap, bits;
     public int Width { get; }

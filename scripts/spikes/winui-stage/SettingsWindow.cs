@@ -6,6 +6,7 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Windows.Graphics;
+using WinRT;
 
 namespace WinUIStage;
 
@@ -38,21 +39,25 @@ internal sealed partial class SettingsWindow : Window
     private RadioButton? acrylicButton, micaButton;
     internal nint Hwnd { get; }
 
-    internal SettingsWindow(SettingsState state, SpikeLog log, long opened)
+    internal SettingsWindow(SettingsState state, SpikeLog log, long opened, DockWindow? dock = null)
     {
         this.state = state;
+        this.dock = dock;
         this.log = log;
         this.opened = opened;
-        Title = "WinUI 3 · 设置";
+        Title = dock == null ? "WinUI 3 · 设置" : "外观设置";
         Hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
-        var presenter = (OverlappedPresenter)AppWindow.Presenter;
+        // AOT 下基类投影未必可以强转为实际的运行时类型。保留创建时的具体对象。
+        var presenter = dock == null ? (OverlappedPresenter)AppWindow.Presenter : OverlappedPresenter.Create();
+        if (dock != null) AppWindow.SetPresenter(presenter);
         presenter.SetBorderAndTitleBar(false, false);
         presenter.IsResizable = false;
         SetRoundedCorners();
-        Content = Build();
+        Content = rootPanel = Build();
         uint dpi = GetDpiForWindow(Hwnd);
-        AppWindow.Resize(new SizeInt32(Tokens.Width * (int)dpi / 96, Tokens.Height * (int)dpi / 96));
-        Material(state.Acrylic);
+        AppWindow.Resize(new SizeInt32(Tokens.Width * (int)dpi / 96, (dock == null ? Tokens.Height : Tokens.DockHeight) * (int)dpi / 96));
+        if (dock == null) Material(state.Acrylic);
+        else ApplyAppearance();
         Closed += (_, _) => CompositionTarget.Rendered -= Rendered;
         CompositionTarget.Rendered += Rendered;
     }
@@ -79,7 +84,7 @@ internal sealed partial class SettingsWindow : Window
         var scroll = new ScrollViewer
         {
             Padding = new Thickness(Tokens.Padding, 6, Tokens.Padding, Tokens.Padding),
-            Content = Body()
+            Content = dock == null ? Body() : AppearanceBody()
         };
         Grid.SetRow(scroll, 1);
         root.Children.Add(scroll);
@@ -157,7 +162,7 @@ internal sealed partial class SettingsWindow : Window
             int index = i;
             var segment = new RadioButton
             {
-                Style = (Style)Application.Current.Resources["SegmentStyle"],
+                Style = Application.Current.Resources["SegmentStyle"].As<Style>(),
                 GroupName = group, Content = values[i], IsChecked = i == active
             };
             segment.Checked += (_, _) => selected(index);

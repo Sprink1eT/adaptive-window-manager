@@ -12,6 +12,18 @@ internal static class Program
         using var log = new SpikeLog();
         try
         {
+            if (args is ["--stack-tests", ..])
+            {
+                StackTests.Run();
+                if (args.Length > 1) StackTests.Geometry(args[1]);
+                log.Write("tests-pass");
+                return;
+            }
+            if (args is ["--inspect", _] or ["--pick"])
+            {
+                AnalysisDemo.Run(args, log);
+                return;
+            }
             var options = new Options(args);
             WinRT.ComWrappersSupport.InitializeComWrappers();
             Application.Start(context =>
@@ -40,6 +52,7 @@ internal static class Program
 
 internal sealed class Options(string[] args)
 {
+    internal string? Dock => Read("--dock");
     internal bool ColdStage => args.Contains("--cold-stage");
     internal bool GpuStage => Read("--stage") switch
     {

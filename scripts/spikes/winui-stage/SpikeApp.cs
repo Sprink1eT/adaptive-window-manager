@@ -18,6 +18,7 @@ public sealed partial class SpikeApp : Application
     private readonly SettingsProcess? settingsProcess;
     private NotifyIcon icon;
     private SettingsWindow? settings;
+    private DockWindow? dock;
     private bool quitting;
 
     internal SpikeApp(Options options, SpikeLog log)
@@ -26,6 +27,20 @@ public sealed partial class SpikeApp : Application
         this.log = log;
         UnhandledException += (_, args) => log.Write("xaml-error", args.Message, args.Exception);
         InitializeComponent();
+        if (options.Dock is { } folder)
+        {
+            dock = DockDemo.Start(folder, log, Exit);
+            dock.Configure = () =>
+            {
+                log.Write("settings-request");
+                EnsureResources();
+                log.Write("settings-resources");
+                var panel = new SettingsWindow(state, log, Stopwatch.GetTimestamp(), dock);
+                dock.Panel(panel);
+                DispatcherShutdownMode = DispatcherShutdownMode.OnExplicitShutdown;
+            };
+            return;
+        }
         if (options.SettingsChildOpened is > 0 and var opened)
         {
             state.Load(options.SettingsChildState);
@@ -122,6 +137,13 @@ public sealed partial class SpikeApp : Application
         else if (choice == 2) Shutdown();
     }
 
+    private void EnsureResources()
+    {
+        if (Resources.ContainsKey("SegmentStyle")) return;
+        Resources.MergedDictionaries.Add(new Microsoft.UI.Xaml.Controls.XamlControlsResources());
+        Resources.Add("SegmentStyle", XamlReader.Load(SegmentMarkup));
+    }
+
     private void OpenSettings(long received)
     {
         if (settingsProcess is not null)
@@ -131,11 +153,7 @@ public sealed partial class SpikeApp : Application
         }
         if (settings is null)
         {
-            if (!Resources.ContainsKey("SegmentStyle"))
-            {
-                Resources.MergedDictionaries.Add(new Microsoft.UI.Xaml.Controls.XamlControlsResources());
-                Resources.Add("SegmentStyle", XamlReader.Load(SegmentMarkup));
-            }
+            EnsureResources();
             var panel = new SettingsWindow(state, log, received);
             panel.Closed += (_, _) => SettingsClosed(panel);
             settings = panel;
