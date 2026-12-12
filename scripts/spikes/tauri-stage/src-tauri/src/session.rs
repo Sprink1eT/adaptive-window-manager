@@ -7,7 +7,9 @@ use crate::demo::{self, DemoArgs};
 use crate::dock::{self, Geometry};
 use crate::logic::anchor::{self, Rect as LogicRect, Side, TargetState};
 use crate::logic::appearance::{AppearanceSettings, DockAnchor, Material};
-use crate::logic::stack::{Activation, Effect, Intent, MemberId, StackController, StackGroup};
+use crate::logic::stack::{
+    privacy_action, Activation, Effect, Intent, MemberId, PrivacyAction, StackController, StackGroup,
+};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -117,6 +119,7 @@ impl Session {
         log(&format!("坞 启动 成员数={} 缩放={} 工作区={}", s.members_len(), scale, winid::fmt_rect(&s.work)));
         s.spawn_dead_member_watch();
         s.spawn_target_watch();
+        s.spawn_privacy_watch();
         if s.args.uia_diag {
             std::thread::spawn(uia::warm_up);
         }
@@ -166,6 +169,8 @@ impl Session {
                 std::thread::spawn(|| preview::hide());
                 log("预览 动作=释放 结果=成功");
             }
+            // 隐私释放必须立即：同步等辅窗真隐藏（SendMessage 回来即完成），耗时由发起检测的轮询线程量好记日志
+            Effect::HidePreviewForPrivacy { .. } => preview::hide(),
             Effect::PreviewSkipped { id, reason } => {
                 log(&format!("预览 {} 结果=跳过 原因={reason}", tag(id)));
                 log(&format!("UIA {} 结果=跳过 原因={reason}", tag(id)));
@@ -386,6 +391,14 @@ impl Session {
             };
             let hwnd = rec.identity.hwnd;
             s.counters.lock().unwrap().entry(id).or_default().preview_attempts += 1;
+            // 建窗前最后一刻再查一次实时状态：组内标志可能还没被轮询追上（保护刚发生变化），
+            // 受保护就连窗都不建，并把变化喂回控制器清掉在途预览项，迟到的结果随之作废
+            if winid::is_protected(hwnd) {
+                s.dispatch(Intent::ProtectionChanged { id, protected: true });
+                log(&format!("预览 {} 结果=跳过 原因=隐私状态变化", tag(id)));
+                s.write_counters();
+                return;
+            }
             let t = Instant::now();
             let shown = preview::show(s.preview_cmd(hwnd));
             let late = !s.ctl.lock().unwrap().preview_is_current(id, version);
@@ -444,6 +457,43 @@ impl Session {
     }
 
     // ---------- 成员关闭监视、设置、状态推送 ----------
+
+    /// 隐私状态持续确认：50 ms 一轮，对组内每个成员实时查 winid::is_protected（类名/`AWM_PROTECTED` 属性/隐私进程名），
+    /// 与控制器已知状态不一致才喂回 ProtectionChanged。
+    /// 没选事件：窗口属性是运行中用 SetProp 改的，SetWinEventHook 没有可订阅“自定义属性刚被改”的可靠通知，
+    /// 自建钩子消息泵还要过滤无关事件；叠放组成员就几扇窗，50 ms 轮询的检测延迟上限约一个间隔，
+    /// 远在 100 ms 门槛内（跟 spawn_target_watch 对摆位的取舍同一条理由）。
+    /// 扫全部成员而不是只盯正在预览的那扇，是因为解除保护也要被及时知道：只盯预览项时，
+    /// 保护标志一旦置上就没人清它，下一次悬停会被过期标志误拦。
+    fn spawn_privacy_watch(self: &Arc<Self>) {
+        let s = self.clone();
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_millis(50));
+            let snapshot: (Option<MemberId>, Vec<(MemberId, bool)>) = {
+                let ctl = s.ctl.lock().unwrap();
+                (ctl.previewing(), ctl.group().members().iter().map(|m| (m.id, m.protected)).collect())
+            };
+            let (previewing, known) = snapshot;
+            for (id, known_protected) in known {
+                let Some(rec) = s.reg.get(id) else { continue };
+                let protected_now = winid::is_protected(rec.identity.hwnd);
+                match privacy_action(previewing, id, protected_now, known_protected) {
+                    PrivacyAction::Ignore => {}
+                    PrivacyAction::UpdateFlag => s.dispatch(Intent::ProtectionChanged { id, protected: protected_now }),
+                    PrivacyAction::ReleasePreview => {
+                        let detected_at = Instant::now();
+                        // dispatch 在本线程同步执行 HidePreviewForPrivacy（等辅窗真隐藏），量到的耗时才是“检测到释放”
+                        s.dispatch(Intent::ProtectionChanged { id, protected: true });
+                        log(&format!(
+                            "预览 {} 动作=释放 原因=隐私状态变化 从检测到释放耗时={:.1}ms",
+                            tag(id),
+                            detected_at.elapsed().as_secs_f64() * 1000.0
+                        ));
+                    }
+                }
+            }
+        });
+    }
 
     fn spawn_dead_member_watch(self: &Arc<Self>) {
         let s = self.clone();

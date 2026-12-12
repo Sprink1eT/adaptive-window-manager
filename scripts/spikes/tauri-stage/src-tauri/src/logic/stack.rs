@@ -41,6 +41,9 @@ impl StackGroup {
     pub fn get(&self, id: MemberId) -> Option<&Member> {
         self.members.iter().find(|m| m.id == id)
     }
+    fn get_mut(&mut self, id: MemberId) -> Option<&mut Member> {
+        self.members.iter_mut().find(|m| m.id == id)
+    }
     fn index_of(&self, id: MemberId) -> Option<usize> {
         self.members.iter().position(|m| m.id == id)
     }
@@ -76,6 +79,28 @@ pub enum Activation {
     Gone(String),
 }
 
+/// 隐私状态复查的决策（纯逻辑）：轮询线程拿“实时受保护状态”与组内已知状态对比后照此行动。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrivacyAction {
+    /// 正在预览的成员变得受保护：立即释放预览并作废在途结果
+    ReleasePreview,
+    /// 仅是已知标志过期（变为受保护但没在预览，或解除保护）：更新标志，此后悬停按新状态走
+    UpdateFlag,
+    /// 实时状态与已知状态一致，不动
+    Ignore,
+}
+
+/// 决策表：只有“当前预览目标”变为受保护才释放；别的成员变受保护不影响正在看的预览。
+pub fn privacy_action(previewing: Option<MemberId>, id: MemberId, protected_now: bool, known_protected: bool) -> PrivacyAction {
+    if protected_now && previewing == Some(id) {
+        PrivacyAction::ReleasePreview
+    } else if protected_now != known_protected {
+        PrivacyAction::UpdateFlag
+    } else {
+        PrivacyAction::Ignore
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Intent {
     HoverEnter,
@@ -88,6 +113,8 @@ pub enum Intent {
     /// 成员窗口被关闭（外层观察到）
     Remove(MemberId),
     Activated { id: MemberId, version: u64, result: Activation },
+    /// 外层轮询到的受保护状态变化（实时复查 winid::is_protected 后喂回；状态机只更新标志并按需释放预览）
+    ProtectionChanged { id: MemberId, protected: bool },
     SetWheelEnabled(bool),
     SetPreviewEnabled(bool),
 }
@@ -102,6 +129,8 @@ pub enum Effect {
     ScheduleDwell { id: MemberId, token: u64 },
     ShowPreview { id: MemberId, version: u64 },
     HidePreview,
+    /// 因隐私状态变化立即释放正在显示的预览；与普通 HidePreview 分开，外层才知道记哪一行日志（含成员序号）
+    HidePreviewForPrivacy { id: MemberId },
     /// 预览按规则不创建（如受保护），外层记日志
     PreviewSkipped { id: MemberId, reason: &'static str },
     /// 向用户说明失败，不假报成功
@@ -173,6 +202,7 @@ impl StackController {
             Intent::Click(id) => self.request_activate(id, &mut fx),
             Intent::Remove(id) => self.on_remove(id, &mut fx),
             Intent::Activated { id, version, result } => self.on_activated(id, version, result, &mut fx),
+            Intent::ProtectionChanged { id, protected } => self.on_protection_changed(id, protected, &mut fx),
             Intent::SetWheelEnabled(on) => {
                 self.wheel_enabled = on;
                 self.wheel_rem = 0;
@@ -191,6 +221,21 @@ impl StackController {
         self.dwell_token += 1;
         if self.previewing.take().is_some() {
             fx.push(Effect::HidePreview);
+        }
+    }
+
+    /// 隐私状态变化：先更新已知标志（解除保护后下一次悬停按未保护走），
+    /// 变为受保护时作废在途停留计时，正在预览的这一项立即释放（previewing 清空后迟到的预览结果会被丢弃）。
+    fn on_protection_changed(&mut self, id: MemberId, protected_now: bool, fx: &mut Vec<Effect>) {
+        let Some(member) = self.group.get_mut(id) else { return };
+        member.protected = protected_now;
+        if !protected_now {
+            return;
+        }
+        self.dwell_token += 1; // 停留计时随之作废，迟到的 DwellElapsed 因 token 不符被丢弃
+        if self.previewing == Some(id) {
+            self.previewing = None;
+            fx.push(Effect::HidePreviewForPrivacy { id });
         }
     }
 
@@ -455,5 +500,73 @@ mod tests {
         let mut c = ctl();
         c.handle(Intent::Remove(1));
         assert_eq!(c.group().current(), Some(2));
+    }
+
+    /// 显示 B 预览并返回它创建时的组版本（迟到结果断言用）。
+    fn showing_b(c: &mut StackController) -> u64 {
+        let Effect::ScheduleDwell { id, token } = c.handle(Intent::RowHover(Some(2)))[0].clone() else { panic!() };
+        let fx = c.handle(Intent::DwellElapsed { id, token });
+        let Effect::ShowPreview { id: shown, version } = fx[0] else { panic!() };
+        assert_eq!(shown, 2);
+        version
+    }
+
+    #[test]
+    fn becoming_protected_releases_previewing_member_immediately() {
+        let mut c = ctl();
+        let version = showing_b(&mut c);
+        let fx = c.handle(Intent::ProtectionChanged { id: 2, protected: true });
+        assert_eq!(fx, vec![Effect::HidePreviewForPrivacy { id: 2 }]);
+        assert_eq!(c.previewing(), None);
+        // 在途的预览结果（如刚建好的缩略图）到得再晚也作废：预览项已清，不再是当前项
+        assert!(!c.preview_is_current(2, version));
+        assert!(c.group().get(2).is_some_and(|m| m.protected));
+    }
+
+    #[test]
+    fn other_member_becoming_protected_keeps_current_preview() {
+        let mut c = ctl();
+        let version = showing_b(&mut c);
+        let fx = c.handle(Intent::ProtectionChanged { id: 3, protected: true });
+        assert!(fx.is_empty());
+        assert!(c.preview_is_current(2, version));
+        assert!(c.group().get(3).is_some_and(|m| m.protected));
+    }
+
+    #[test]
+    fn becoming_protected_during_dwell_invalidates_pending_preview() {
+        let mut c = ctl();
+        let Effect::ScheduleDwell { id, token } = c.handle(Intent::RowHover(Some(2)))[0].clone() else { panic!() };
+        // 还在停留计时阶段就变受保护：没有可释放的窗口，但计时必须作废
+        assert!(c.handle(Intent::ProtectionChanged { id: 2, protected: true }).is_empty());
+        assert!(c.handle(Intent::DwellElapsed { id, token }).is_empty());
+        assert_eq!(c.previewing(), None);
+    }
+
+    #[test]
+    fn unprotecting_clears_flag_so_next_hover_previews_again() {
+        let mut c = ctl();
+        showing_b(&mut c);
+        c.handle(Intent::ProtectionChanged { id: 2, protected: true });
+        assert_eq!(c.handle(Intent::ProtectionChanged { id: 2, protected: false }), Vec::<Effect>::new());
+        assert!(c.group().get(2).is_some_and(|m| !m.protected));
+        // 下一次悬停（切到 C 再回 B）恢复正常预览
+        c.handle(Intent::RowHover(Some(3)));
+        let Effect::ScheduleDwell { id, token } = c.handle(Intent::RowHover(Some(2)))[0].clone() else { panic!() };
+        let fx = c.handle(Intent::DwellElapsed { id, token });
+        assert!(matches!(fx[0], Effect::ShowPreview { id: 2, .. }));
+    }
+
+    #[test]
+    fn privacy_action_decision_table() {
+        use PrivacyAction::*;
+        // 决策只看“实时状态 + 是否正在预览该成员 + 已知状态”，四种轮询组合逐项钉住
+        assert_eq!(privacy_action(Some(2), 2, true, false), ReleasePreview); // 正在预览的 B 变受保护
+        assert_eq!(privacy_action(Some(2), 2, true, true), ReleasePreview); // 已知也是受保护但仍在预览：仍释放（防御）
+        assert_eq!(privacy_action(Some(2), 3, true, false), UpdateFlag); // 别的成员变受保护：只更新标志
+        assert_eq!(privacy_action(None, 2, true, false), UpdateFlag); // 没在预览时变受保护：只更新标志
+        assert_eq!(privacy_action(Some(2), 2, false, true), UpdateFlag); // 解除保护：清标志
+        assert_eq!(privacy_action(Some(2), 2, false, false), Ignore); // 状态没变：不动
+        assert_eq!(privacy_action(None, 4, true, true), Ignore); // D 一直受保护：不动
     }
 }

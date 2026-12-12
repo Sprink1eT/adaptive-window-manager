@@ -363,7 +363,7 @@ cargo build --release --features custom-protocol
 - 设置关闭后 30 秒与 5 分钟的资源样本、展开预览态之外的 5 分钟样本（单次持锁 ≤ 2 分钟的限制下无法保持应用空闲 5 分钟）。
 - 云母/亚克力“系统不支持”的降级分支（本机无法触发）；Windows 10；多显示器。
 - “减少动态效果”走系统偏好（`prefers-reduced-motion`）的路径；设置页里的开关路径已在日志确认写入，视觉效果仅在录像里目测过。
-- “隐私状态变化时立即释放预览”：当前没有隐私状态事件源，未实现。
+- “隐私状态变化时立即释放预览”：已补（50 ms 轮询复查受保护状态，见文末“补门槛”节），不再是未实现项。
 - UIA 真实样本（Antigravity 两/三栏、Windows Terminal Claude Code / Codex、Edge 视频 / 信息流）：按任务书由主管安排用户集中实测；本轮只在夹具与记事本上跑通机制。夹具无栏结构，**识别正确数 / 总数无法给出**。
 - 拖动卡顿、滚轮在触控板高精度增量下的手感（逻辑有累积，真机只用了 SendInput 整数增量）。
 
@@ -422,3 +422,45 @@ cargo build --release --features custom-protocol
 原生侧缝合：纯函数和设置页都很快（枚举加一段分段控件几行），费劲的是“目标当前是谁、它现在什么状态”这条原生读取链——可见边框、IsZoomed/IsIconic、全屏判据（边框 == 显示器整屏矩形）都要在 `winid.rs` 里手写 windows crate 调用并配对应的 feature；再加上 dispatch 里那把锁的作用域坑（Rust 的守卫生命周期在块内才释放，写错一次就是整坞静默假死，真机才暴露）。前端（Web）这边几乎零成本。
 
 开始时间：2026-12-12 19:24:16（`date`）。结束时间：2026-12-12 20:03（`date` 取时定稿，提交推送紧随其后）；墙钟约 39 分钟，扣除 pwsh 停用约 14 分钟后有效用时约 25 分钟。
+
+---
+
+# 补门槛：隐私状态变化释放预览（2026-12-12）
+
+开始 21:02（`date`）。主管门槛实测：B 预览显示中改 B 为受保护，旧实现预览不消失（3/3 失败；重新悬停能拦住）；§15 原写“没有隐私状态事件源，未实现”。本节补齐同一条语义：预览在“移出、切项、目标关闭、隐私状态变化”四种情形都立即释放并丢弃迟到结果。
+
+## 做了什么
+
+- **持续复查**（`session.rs::spawn_privacy_watch`）：50 ms 一轮，对组内每个成员实时调用既有 `winid::is_protected`（类名 `AWMFixtureProtected`、`AWM_PROTECTED` 窗口属性、隐私进程名三查），与控制器内已知标志不一致才喂回新意图 `ProtectionChanged`；状态没变不喂、不刷日志。选轮询不选事件：成员运行中用 `SetProp` 改 `AWM_PROTECTED`，`SetWinEventHook` 没有可订阅“自定义属性刚被改”的可靠通知，自建钩子消息泵还要过滤无关事件；叠放组成员就几扇窗，50 ms 轮询的检测延迟上限约一个间隔，满足 ≤100 ms 门槛（与 `spawn_target_watch` 对摆位的既有取舍同一理由）。扫全部成员而不是只盯正在预览的那扇，是因为解除保护也要被及时知道：只盯预览项时标志一旦置上无人清，下一次悬停会被过期标志误拦。
+- **纯逻辑决策**（`logic/stack.rs`，不依赖 Win32）：新增决策函数 `privacy_action(预览项, 成员, 实时状态, 已知状态)` 表驱动返回 `ReleasePreview`（仅“正在预览的这一成员变受保护”）、`UpdateFlag`、`Ignore`；控制器 `on_protection_changed` 先更新组内标志，变为受保护时作废停留计时（`dwell_token` +1）并清空 `previewing`，迟到的停留/预览结果因 token 与 `preview_is_current` 不符被丢弃；解除保护只清标志，不自动重建预览，下一次悬停正常预览。新增纯逻辑单测 5 项：正在预览变受保护立即释放且迟到结果作废、别的成员变受保护不影响当前预览、停留计时阶段变受保护作废在途计时、解除后下次悬停恢复、决策表逐项。
+- **立即释放的执行**（`session.rs`）：隐私释放走独立效果 `HidePreviewForPrivacy { id }`，在检测线程同步执行 `preview::hide()`（`SendMessage` 回来即辅窗真的隐藏、DWM 缩略图已注销），轮询线程量好“检测（实时查到受保护那一刻）→释放完成”耗时后记一行日志：`预览 成员#N 动作=释放 原因=隐私状态变化 从检测到释放耗时=Xms`（实测三轮 2.0 / 4.0 / 3.8 ms）。另外 `preview_async` 建窗前最后一刻再查一次实时状态：标志可能还没被轮询追上，受保护就连预览窗都不建（不再走图标降级闪现），并把变化喂回控制器清掉在途预览项。受保护期间不建缩略图是既有双保险（控制器跳过 + `preview.rs` 建窗前复查），本次未改动这两处。
+- §15 对应未测条目已改为“已补，见本节”。
+
+## 验收结果
+
+- **纯逻辑单测**：`cargo test --bin awm-tauri-spike` **39 passed**（基线 34 + 新增 5）；`npm run build` 通过；`cargo build --release --features custom-protocol` 通过（2 条既有 dead_code 警告，与本次无关）。
+- **主管门槛脚本**：`privacy_check.py 乙`（自带起夹具与 release 坞、跑完自动清理，持测量锁运行）**15/15 通过**；三轮“变为受保护后预览消失”耗时 46.0 / 50.8 / 12.8 ms（`protect` 命令发出到预览中心像素不再为 B 绿色；本侧日志口径的检测→释放为 2.0 / 4.0 / 3.8 ms，两者差值是轮询等待与脚本侧往返）。受保护期间不再显示、重新悬停仍拦住、解除后预览恢复三项每轮均通过。
+- **回归 Part 1**：`initial-order` / `click-d-protected` / `rapid-leave-reenter` / `close-before-activate` 四条 PASS；`wheel-accumulate` 仍 FAIL 于 driver 内部 `activated` 推定（前台序列本身正确，与加赛时同一条，不是本次引入）。说明：首跑 Part 1 脚本判定五条全 FAIL 是宿主 pwsh 控制台 GBK 解码吃掉中文匹配（driver.jsonl 里四条实际 pass），UTF-8 控制台重跑即上述结论。
+- **回归 Part 2**：`fault-preview-fail` PASS、`fault-uia-timeout` PASS；`fault-activation-denied` 脚本记录 FAIL，但日志确认机制与基线一致（“拒绝 原因=注入故障：拒绝激活”，前台查询时值非成员）；`wheel-disabled` FAIL 于守卫拒绝（前置条件同基线，日志确认 `设置 变更={"wheel_switch":false}` 已生效）。与加赛时记录结论一致，不更差。
+- **仓库检查**：`uv run ruff format --check .`（230 files already formatted）+ `uv run ruff check .` 通过；`uv run pytest -q`：1672 passed、2 failed、2 skipped、1 xfailed（359.58 s）。两条失败均为时序阈值项：`test_m10_latency_budget_n5_and_n8` 单独复跑通过；`test_cold_import_time_and_no_heavy_dependencies` 冷导入中位数 55.3 ms > 50 ms 预算（重型依赖断言已通过），单独复跑仍失败——本次 `git diff` 只有两个 Rust 文件、未改任何 Python 代码，记为与本门槛无关的环境时序波动。
+
+## 修复轮数
+
+1. 实现 1 轮：单测与主管门槛首跑即通过，无代码返工。
+2. 环境 1 轮：Part 1 首跑判定异常，用 UTF-8 控制台重跑排除为脚本捕获编码问题（driver.jsonl 为准），非本体缺陷。
+
+## 改动清单与行数（提交前 `git diff --cached --stat`）
+
+`git diff --cached --stat`：3 files changed, 207 insertions(+), 2 deletions(-)——`logic/stack.rs` +113、`session.rs` +52/-1、本报告 +44/-1（业务仅前两文件）。
+
+## 已知问题
+
+- 轮询口径的释放延迟上限约一个轮询间隔（50 ms）加一次全员扫描；主管脚本三轮实测消失 12.8–50.8 ms，WinUI 侧同用例为 9–16 ms（事件口径），本侧慢一个轮询周期内，门槛只要求立即释放（≤100 ms 复查间隔）已满足；若正式版要贴近事件口径，需另建窗口属性变化的事件源（当前无可靠订阅点）。
+- 解除保护不自动重建预览：光标仍停在该行时，要等下一次悬停（切到别行再回来，如门槛脚本所做）才重新预览；任务书口径即“下一次悬停可以正常预览”。
+- 每 50 ms 对组内成员各做一次 `GetClassName`/`GetProp`/进程名查询（成员多时成本线性上升），当前叠放组规模（个位数）无感；正式版成员规模变大须先测再定间隔或改只盯当前预览项加悬停项的混合方案。
+
+## 移交本地 Windows Agent 验收提示词
+
+分支 `feat/71-tauri-spike`；边界只改 `scripts/spikes/tauri-stage/` 与本报告，不改 `src/wm/`、`tests/`、夹具与主管脚本，不新增依赖。本地检查：`cargo test --bin awm-tauri-spike`（应 39 项通过）、`npm run build`、`cargo build --release --features custom-protocol`、`scripts/dock-cases.ps1 -Part 1` 与 `-Part 2`（UTF-8 控制台下判定才准，与本节 Part 1/2 结论逐条对照）、`uv run ruff format --check . && uv run ruff check . && uv run pytest -q`。真机必测：主管脚本 `privacy_check.py 乙` 15/15（持测量锁、跑完自动清理）、日志中每次隐私释放一行“原因=隐私状态变化”带耗时、受保护期间悬停该行无缩略图、解除后下次悬停恢复预览。发现问题先复现，在上述边界内修复并补回归；PR #103 仍为预研不合并。
+
+开始时间：2026-12-12 21:02（`date`）。结束时间：2026-12-12 21:17（`date` 取时定稿，提交推送紧随其后）。
