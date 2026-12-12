@@ -42,6 +42,18 @@ internal sealed unsafe partial class StageSurface
             }
     }
 
+    internal void FadeBadgeLeft(int end, uint fill, double progress)
+    {
+        Native.GdiFlush();
+        int limit = Math.Min(end, Width);
+        for (int y = 0; y < Height; y++)
+            for (int x = 0; x < limit; x++)
+            {
+                ref uint pixel = ref ((uint*)bits)[y * Width + x];
+                pixel = DockTokens.Mix(pixel, fill, Math.Min(1, progress * 2));
+            }
+    }
+
     internal void Finish(int radius, double opacity)
     {
         // GDI 字形写入时清掉 alpha。统一恢复内部像素，并把圆角外部归零用于跨进程穿透。

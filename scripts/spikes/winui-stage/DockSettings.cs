@@ -29,6 +29,8 @@ internal sealed partial class SettingsWindow
         body.Children.Add(sample);
         body.Children.Add(Row("材质", Segments("material", ["极简", "云母", "玻璃"], style.Material,
             i => { style.Material = i; ApplyAppearance(); })));
+        body.Children.Add(Row("吸附位置", Segments("anchor", ["屏幕边缘", "分组旁"], style.Anchor,
+            i => { style.Anchor = i; AnchorStore.Save(i); RefreshSample(); })));
         body.Children.Add(Row("动画速度", Segments("speed", ["快", "适中", "华丽"], style.Speed,
             i => { style.Speed = i; RefreshSample(); })));
         var slider = new Slider { Width = 210, Minimum = 10, Maximum = 100, Value = style.Idle * 100 };
@@ -76,10 +78,11 @@ internal sealed partial class SettingsWindow
         var style = StyleValues;
         string[] materials = ["极简", "云母", "玻璃"];
         string[] speeds = ["快", "适中", "华丽"];
-        caption!.Text = $"窗口 A    ·    {materials[style.Material]}    ·    {speeds[style.Speed]}    ·    闲置 {style.Idle:P0}";
+        string[] anchors = ["屏幕边缘", "分组旁"];
+        caption!.Text = $"窗口 A    ·    {materials[style.Material]}    ·    {speeds[style.Speed]}    ·    闲置 {style.Idle:P0}    ·    {anchors[style.Anchor]}";
         sample!.Background = style.Material == 0 ? Tokens.Solid(style.Light) : Tokens.Card;
         sample.Opacity = style.Idle;
-        log.Write("settings", style.Material, style.Speed, style.Idle, style.Preview, style.Wheel, style.Light, style.Reduced);
+        log.Write("settings", style.Material, style.Speed, style.Idle, style.Preview, style.Wheel, style.Light, style.Reduced, style.Anchor);
         dock!.Changed();
     }
 }

@@ -30,18 +30,21 @@ internal sealed class DockPreview(DockTokens t, StackWindows windows, SpikeLog l
     private bool wasPrivate;
     private long since;
     private Rect area;
+    private DockSide side, placedSide;
 
-    internal void Update(StackController controller, Rect panel, Rect work, long now, bool enabled)
+    internal void Update(StackController controller, Rect panel, Rect work, long now, bool enabled, DockSide side)
     {
+        this.side = side;
         Intent? next = enabled && controller.Hovered is { } id ? controller.Click(id) : null;
         bool protect = next is { } row && windows[row.Id].Protected;
-        if (next != current || protect != wasPrivate || area != panel)
+        if (next != current || protect != wasPrivate || area != panel || side != placedSide)
         {
             Dispose();
             current = next;
             wasPrivate = protect;
             since = now;
             area = panel;
+            placedSide = side;
         }
         if (hwnd != 0 || current is not { } item || now - since < t.PreviewDelay) return;
         Target target = windows[item.Id];
@@ -61,8 +64,16 @@ internal sealed class DockPreview(DockTokens t, StackWindows windows, SpikeLog l
 
     private Rect Place(int width, int height, Rect work)
     {
-        int left = Math.Max(work.Left, area.Left - t.PreviewGap - width);
-        int top = Math.Clamp(area.Top, work.Top, work.Bottom - height);
+        // 预览向远离目标窗口的方向展开：右侧吸附时放在面板右侧，其余在面板左侧。
+        int left;
+        if (side == DockSide.Right)
+        {
+            left = area.Right + t.PreviewGap;
+            if (left + width > work.Right) left = work.Right - width;
+            left = Math.Max(work.Left, left);
+        }
+        else left = Math.Max(work.Left, area.Left - t.PreviewGap - width);
+        int top = height >= work.Height ? work.Top : Math.Clamp(area.Top, work.Top, work.Bottom - height);
         return new(left, top, left + width, top + height);
     }
 

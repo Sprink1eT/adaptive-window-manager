@@ -4,7 +4,30 @@ internal sealed class AppearanceSettings
 {
     internal bool Wheel = true, Preview = true, Reduced, Light;
     internal int Material, Speed = 1;
+    internal int Anchor; // 0=屏幕边缘，1=分组旁
     internal double Idle;
+}
+
+// 吸附位置需重启后保留；其余外观项仍为会话内状态，故只持久化这一项到调试目录的单文件。
+internal static class AnchorStore
+{
+    private static string FilePath => Path.Combine(SpikeLog.DirectoryPath, "dock-anchor.txt");
+
+    internal static int Load()
+    {
+        try { return File.ReadAllText(FilePath).Trim() == "1" ? 1 : 0; }
+        catch (Exception) { return 0; }
+    }
+
+    internal static void Save(int anchor)
+    {
+        try
+        {
+            Directory.CreateDirectory(SpikeLog.DirectoryPath);
+            File.WriteAllText(FilePath, anchor == 1 ? "1" : "0");
+        }
+        catch (Exception) { }
+    }
 }
 
 internal sealed class StackGroup(IEnumerable<string> ids)

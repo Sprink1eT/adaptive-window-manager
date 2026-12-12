@@ -29,7 +29,7 @@ internal static class DockDemo
         var members = Members(folder);
         var tokens = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(folder, "tokens.json"))).RootElement;
         var theme = new DockTokens(tokens, Native.GetDpiForWindow(members["A"].Handle));
-        var settings = new AppearanceSettings { Idle = theme.Idle };
+        var settings = new AppearanceSettings { Idle = theme.Idle, Anchor = AnchorStore.Load() };
         var controller = new StackController(new(members.Keys), settings, theme.Notch);
         return new(theme, controller, settings, new(members, controller, log), log, exit);
     }
