@@ -5,7 +5,8 @@ use crate::adapter::{activate, preview, uia, winid};
 use crate::config::{epoch_ms, log};
 use crate::demo::{self, DemoArgs};
 use crate::dock::{self, Geometry};
-use crate::logic::appearance::{AppearanceSettings, Material};
+use crate::logic::anchor::{self, Rect as LogicRect, Side, TargetState};
+use crate::logic::appearance::{AppearanceSettings, DockAnchor, Material};
 use crate::logic::stack::{Activation, Effect, Intent, MemberId, StackController, StackGroup};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -45,6 +46,30 @@ pub struct Session {
     notice: Mutex<Option<(MemberId, String)>>,
     /// 激活请求队列：由唯一的工作线程按序执行，避免多个激活线程完成顺序错乱导致最终前台不是最后一次目标
     act_tx: Sender<(MemberId, u64)>,
+    /// 上次摆位时的吸附指纹（当前成员/目标矩形/状态/模式/行数/工作区）：轮询线程靠它发现目标移动
+    target_fp: Mutex<Option<Fingerprint>>,
+}
+
+/// 吸附跟随的指纹：任一项变化都要重新摆位。工作区存四个坐标（RECT 不好直接比较）。
+type Fingerprint = (Option<MemberId>, Option<LogicRect>, TargetState, DockAnchor, usize, (i32, i32, i32, i32));
+
+struct Computed {
+    placement: anchor::Placement,
+    fingerprint: Fingerprint,
+    target_id: Option<MemberId>,
+    target_rect: Option<LogicRect>,
+}
+
+fn to_logic(r: windows::Win32::Foundation::RECT) -> LogicRect {
+    LogicRect::new(r.left, r.top, r.right, r.bottom)
+}
+
+fn to_win32(r: LogicRect) -> windows::Win32::Foundation::RECT {
+    windows::Win32::Foundation::RECT { left: r.left, top: r.top, right: r.right, bottom: r.bottom }
+}
+
+fn arr(r: LogicRect) -> [i32; 4] {
+    [r.left, r.top, r.right, r.bottom]
 }
 
 fn tag(id: MemberId) -> String {
@@ -61,13 +86,18 @@ impl Session {
         let members = reg.members();
         let first = members.first().map(|m| m.id).ok_or("夹具没有可用成员")?;
         let scale = app.primary_monitor().ok().flatten().map_or(1.0, |m| m.scale_factor());
+        // 吸附位置单独落盘、重启保留（demo::load_anchor）；其余外观仍是会话内保存，--settings 可覆盖
+        let mut initial_settings = AppearanceSettings::default();
+        if let Some(a) = demo::load_anchor() {
+            initial_settings.apply_patch(&json!({ "dock_anchor": a }));
+        }
         preview::spawn();
         let (act_tx, act_rx) = channel();
         let s = Arc::new(Session {
             app: app.clone(),
             ctl: Mutex::new(StackController::new(StackGroup::new(members, first))),
             reg,
-            settings: Mutex::new(AppearanceSettings::default()),
+            settings: Mutex::new(initial_settings),
             geo: Geometry::from_tokens(&tokens),
             tokens,
             scale,
@@ -78,6 +108,7 @@ impl Session {
             shrink_token: AtomicU64::new(0),
             notice: Mutex::new(None),
             act_tx,
+            target_fp: Mutex::new(None),
         });
         s.spawn_activation_worker(act_rx);
         let _ = SESSION.set(s.clone());
@@ -85,6 +116,7 @@ impl Session {
         s.place_dock(false);
         log(&format!("坞 启动 成员数={} 缩放={} 工作区={}", s.members_len(), scale, winid::fmt_rect(&s.work)));
         s.spawn_dead_member_watch();
+        s.spawn_target_watch();
         if s.args.uia_diag {
             std::thread::spawn(uia::warm_up);
         }
@@ -101,9 +133,19 @@ impl Session {
     // ---------- 意图与效果 ----------
 
     pub fn dispatch(self: &Arc<Self>, intent: Intent) {
+        let before = self.ctl.lock().unwrap().group().current();
         let fx = self.ctl.lock().unwrap().handle(intent);
         for e in fx {
             self.run(e);
+        }
+        // 当前成员变了（激活成功/当前项被移除）吸附目标随之更换，立即按当前展开态重新摆位。
+        // 注意：锁守卫必须在内层块里释放，否则下面的 emit_state 再取 ctl 锁会自锁（真机踩过）。
+        let reposition = {
+            let ctl = self.ctl.lock().unwrap();
+            (ctl.group().current() != before && ctl.visible()).then(|| ctl.expanded())
+        };
+        if let Some(expanded) = reposition {
+            self.place_dock(expanded);
         }
         self.emit_state();
     }
@@ -146,11 +188,6 @@ impl Session {
 
     // ---------- 坞窗口 ----------
 
-    fn rows_px(&self) -> (i32, i32) {
-        let rows = self.members_len();
-        (Geometry::px(self.geo.expanded_w, self.scale), Geometry::px(self.geo.expanded_h(rows), self.scale))
-    }
-
     fn radius_px(&self, expanded: bool) -> i32 {
         let shape = |k: &str, d: f64| {
             self.tokens.pointer(&format!("/color_typography_from_tokens_py/shape/{k}")).and_then(Value::as_f64).unwrap_or(d)
@@ -159,15 +196,84 @@ impl Session {
         if self.settings.lock().unwrap().material == Material::Minimal { 0 } else { Geometry::px(logical, self.scale) }
     }
 
-    fn place_dock(&self, expanded: bool) {
-        let (w, h) = if expanded {
-            self.rows_px()
-        } else {
-            (Geometry::px(self.geo.collapsed_w, self.scale), Geometry::px(self.geo.collapsed_h, self.scale))
+    /// 算一次摆位（纯函数 anchor::place）：目标是当前分组的前台成员，矩形取可见边框
+    /// （DWMWA_EXTENDED_FRAME_BOUNDS，物理像素），状态决定是否退回屏幕边缘。每次都重读工作区。
+    fn compute_placement(&self) -> Computed {
+        let mode = self.settings.lock().unwrap().dock_anchor;
+        let (current, rows) = {
+            let ctl = self.ctl.lock().unwrap();
+            (ctl.group().current(), ctl.group().len())
         };
-        let rect = dock::rect_for(self.work, w, h);
+        let work = dock::work_area();
+        let (target_rect, state) = match current {
+            Some(id) => match self.reg.verify(id) {
+                Ok(rec) => {
+                    let hwnd = rec.identity.hwnd;
+                    (winid::frame_rect(hwnd).map(to_logic), winid::window_state(hwnd))
+                }
+                Err(_) => (None, TargetState::Unavailable),
+            },
+            None => (None, TargetState::Unavailable),
+        };
+        let g = &self.geo;
+        let dims = anchor::Dims {
+            capsule_w: g.collapsed_w,
+            capsule_h: g.collapsed_h,
+            panel_w: g.expanded_w,
+            panel_h: g.expanded_h(rows),
+            preview_w: g.preview_max_w,
+            preview_h: g.preview_max_h,
+            gap: g.preview_gap,
+            preview_gap: g.preview_gap,
+        };
+        let work_logic = to_logic(work);
+        let placement = anchor::place(mode, target_rect, state, work_logic, self.scale, dims);
+        let fingerprint = (current, target_rect, state, mode, rows, (work.left, work.top, work.right, work.bottom));
+        Computed { placement, fingerprint, target_id: current, target_rect }
+    }
+
+    fn place_dock(&self, expanded: bool) {
+        let c = self.compute_placement();
+        let p = c.placement;
+        let rect = to_win32(if expanded { p.panel } else { p.capsule });
         dock::place(&self.app, rect, self.radius_px(expanded));
-        log(&format!("坞 摆位 状态={} 矩形={}", if expanded { "展开" } else { "收起" }, winid::fmt_rect(&rect)));
+        *self.target_fp.lock().unwrap() = Some(c.fingerprint);
+        // 夹具 v1.3：两种吸附模式都写（屏幕边缘模式下 driver 读到的是与旧几何一致的矩形）
+        demo::write_dock_rects(arr(p.capsule), arr(p.panel), arr(p.preview));
+        let target_tag = c.target_id.map_or("无".to_string(), |id| tag(id));
+        let target_rect = c.target_rect.map_or("[]".to_string(), |r| r.fmt());
+        log(&format!(
+            "坞 摆位 状态={} 目标={target_tag} 目标矩形={target_rect} 侧={} 原因={} 胶囊={} 面板={} 预览={} 实际矩形={}",
+            if expanded { "展开" } else { "收起" },
+            p.side.label(),
+            p.reason,
+            p.capsule.fmt(),
+            p.panel.fmt(),
+            p.preview.fmt(),
+            winid::fmt_rect(&rect),
+        ));
+    }
+
+    /// 跟随目标移动：50 ms 轮询一次吸附指纹（当前成员、目标矩形/状态、工作区）。
+    /// 没选 SetWinEventHook：钩子要自带消息泵线程、切换成员后要重注册，且事件里混着无关移动；
+    /// 这里只有一个已知目标窗口，指纹读取本身就是为摆位准备的，50 ms 间隔离 300 ms 要求有余量。
+    /// 只在指纹变化时摆位：收起动画进行中（展开标记已变、窗口还没缩）时指纹不变，不会被提前拉成胶囊。
+    fn spawn_target_watch(self: &Arc<Self>) {
+        let s = self.clone();
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_millis(50));
+            if s.settings.lock().unwrap().dock_anchor != DockAnchor::Group {
+                continue;
+            }
+            if !s.ctl.lock().unwrap().visible() {
+                continue;
+            }
+            let fp = s.compute_placement().fingerprint;
+            if s.target_fp.lock().unwrap().as_ref() != Some(&fp) {
+                let expanded = s.ctl.lock().unwrap().expanded();
+                s.place_dock(expanded);
+            }
+        });
     }
 
     /// 收起：先让页面播完收起动画，再缩小窗口（期间若重新展开则作废）。
@@ -249,14 +355,17 @@ impl Session {
 
     fn preview_cmd(&self, src: isize) -> preview::ShowCmd {
         let g = &self.geo;
-        let (pw, ph) = self.rows_px();
-        let panel = dock::rect_for(self.work, pw, ph);
+        // 预览跟随当前摆位选侧：右侧吸附向右展开、左侧/边缘向左（原行为）
+        let p = self.compute_placement().placement;
+        let panel = to_win32(p.panel);
+        let to_right = p.side == Side::Right;
         let px = |v| Geometry::px(v, self.scale);
         preview::ShowCmd {
             src,
-            anchor_right: panel.left - px(g.preview_gap),
+            anchor: if to_right { panel.right + px(g.preview_gap) } else { panel.left - px(g.preview_gap) },
+            to_right,
             anchor_top: panel.top,
-            work: self.work,
+            work: dock::work_area(),
             max_w: px(g.preview_max_w),
             max_h: px(g.preview_max_h),
             pad: px(6.0),
@@ -357,6 +466,11 @@ impl Session {
             return;
         }
         log(&format!("设置 变更={patch}"));
+        // 吸附位置重启保留：随设置变更一起落盘（其余外观项仍只在会话内）
+        demo::save_anchor(match now.dock_anchor {
+            DockAnchor::ScreenEdge => "screen_edge",
+            DockAnchor::Group => "group",
+        });
         self.apply_material(now.material);
         self.dispatch(Intent::SetWheelEnabled(now.wheel_switch));
         self.dispatch(Intent::SetPreviewEnabled(now.hover_preview));

@@ -1,15 +1,17 @@
 //! 句柄 → 身份 / 类名 / 受保护判定 / 矩形。只读查询，不改任何窗口。
+use crate::logic::anchor::TargetState;
 use crate::logic::identity::Identity;
 use std::ffi::c_void;
 use windows::core::{w, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, FILETIME, HWND, RECT};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
+use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
     PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClassNameW, GetPropW, GetWindowThreadProcessId, IsWindow,
+    GetClassNameW, GetPropW, GetWindowThreadProcessId, IsIconic, IsWindow, IsZoomed,
 };
 
 /// 夹具受保护窗口的类名与窗口属性名。
@@ -83,6 +85,32 @@ pub fn frame_rect(raw: isize) -> Option<RECT> {
     }
     .ok()?;
     Some(r)
+}
+
+/// 目标窗口状态（只读）：不存在→Unavailable；最小化/最大化用 IsIconic/IsZoomed；
+/// 全屏判据是可见边框恰好等于所在显示器的整屏矩形（rcMonitor 而不是工作区）。
+pub fn window_state(raw: isize) -> TargetState {
+    let hwnd = to_hwnd(raw);
+    unsafe {
+        if !IsWindow(Some(hwnd)).as_bool() {
+            return TargetState::Unavailable;
+        }
+        if IsIconic(hwnd).as_bool() {
+            return TargetState::Minimized;
+        }
+        if IsZoomed(hwnd).as_bool() {
+            return TargetState::Maximized;
+        }
+        let Some(frame) = frame_rect(raw) else { return TargetState::Unavailable };
+        let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut info).as_bool() {
+            let m = info.rcMonitor;
+            if frame.left == m.left && frame.top == m.top && frame.right == m.right && frame.bottom == m.bottom {
+                return TargetState::Fullscreen;
+            }
+        }
+    }
+    TargetState::Normal
 }
 
 pub fn fmt_rect(r: &RECT) -> String {

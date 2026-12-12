@@ -8,6 +8,7 @@ export interface Appearance {
   wheel_switch: boolean;
   theme: "auto" | "light" | "dark";
   reduce_motion: boolean;
+  dock_anchor: "screen_edge" | "group";
 }
 
 export interface Member {

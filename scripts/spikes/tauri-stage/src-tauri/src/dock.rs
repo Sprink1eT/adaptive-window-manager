@@ -61,6 +61,8 @@ pub fn work_area() -> RECT {
 }
 
 /// 坞矩形（屏幕物理像素）：右缘贴工作区右缘，垂直居中。
+/// 运行时摆位已改走 logic::anchor 的纯函数，这里仅作单测里“旧几何不回归”的参照。
+#[allow(dead_code)]
 pub fn rect_for(work: RECT, w_px: i32, h_px: i32) -> RECT {
     let top = (work.top + work.bottom - h_px) / 2;
     RECT { left: work.right - w_px, top, right: work.right, bottom: top + h_px }

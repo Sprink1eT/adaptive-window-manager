@@ -8,10 +8,11 @@ import { Card, Segmented, Slider, SwitchRow, TitleBar } from "./widgets";
 
 const MATERIALS: Appearance["material"][] = ["minimal", "mica", "glass"];
 const THEMES: Appearance["theme"][] = ["auto", "light", "dark"];
+const ANCHORS: Appearance["dock_anchor"][] = ["screen_edge", "group"];
 // 预览用的演示成员：只有字母徽标，不取真实窗口信息
 const DEMO: Member[] = ["A", "B", "C", "D"].map((label, i) => ({ id: i + 1, label, protected: label === "D", icon: null }));
 
-const FALLBACK: Appearance = { material: "minimal", speed: 1, idle_opacity: 0.55, hover_preview: true, wheel_switch: true, theme: "auto", reduce_motion: false };
+const FALLBACK: Appearance = { material: "minimal", speed: 1, idle_opacity: 0.55, hover_preview: true, wheel_switch: true, theme: "auto", reduce_motion: false, dock_anchor: "screen_edge" };
 
 export function App() {
   const [s, setS] = useState<Appearance>(FALLBACK);
@@ -58,6 +59,8 @@ export function App() {
           {fellBack && s.material !== "minimal" && <p className="hint">当前系统不支持该材质，已降级为纯色。</p>}
           <div className="row"><span>主题</span>
             <Segmented label="主题" options={["跟随系统", "亮色", "暗色"]} value={THEMES.indexOf(s.theme)} onChange={(i) => patch({ theme: THEMES[i] })} /></div>
+          <div className="row"><span>吸附位置</span>
+            <Segmented label="吸附位置" options={["屏幕边缘", "分组旁"]} value={ANCHORS.indexOf(s.dock_anchor)} onChange={(i) => patch({ dock_anchor: ANCHORS[i] })} /></div>
           <div className="row"><span>动画速度</span>
             <Segmented label="动画速度" options={SPEED_TIERS.map(([n]) => n)} value={speedIdx} onChange={(i) => patch({ speed: SPEED_TIERS[i][1] })} /></div>
           <div className="row"><span>闲置透明度</span>

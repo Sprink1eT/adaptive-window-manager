@@ -23,7 +23,7 @@ function Record($case, $result, $evidence) {
     "{0,-34} {1}  {2}" -f $case, $result, $evidence
 }
 function Start-Fixture { Fx 'stop'; for ($i = 0; $i -lt 2; $i++) { Fx 'start'; if ($LASTEXITCODE -eq 0) { return }; Fx 'stop' } }
-function Start-App($argList) { Stop-App; $script:app = Start-Process $exe -ArgumentList $argList -PassThru; Start-Sleep -Seconds 3 }
+function Start-App($argList) { Stop-App; $joined = ($argList -join ' ') -replace '"', '\"'; $script:app = Start-Process $exe -ArgumentList $joined -PassThru; Start-Sleep -Seconds 3 }
 function Stop-App { Get-Process awm-tauri-spike -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Milliseconds 300 }
 function Run-Case($id) {
     if (Over-Budget) { Record $id 'SKIPPED' '超出单次持锁预算，未执行'; return }

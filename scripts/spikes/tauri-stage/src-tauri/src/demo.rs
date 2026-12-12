@@ -56,6 +56,41 @@ pub fn parse() -> DemoArgs {
     }
 }
 
+fn debug_dir() -> PathBuf {
+    let base = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".into());
+    PathBuf::from(base).join("AdaptiveWM").join("debug")
+}
+
+/// 夹具 v1.3 调试约定：每次坞摆位后把当前物理矩形原子覆盖写入 debug\dock-rects.json，
+/// driver 以此为守卫与点击坐标的依据（吸附模式下坞不在屏幕边缘）。先写临时文件再 rename 覆盖。
+pub fn write_dock_rects(capsule: [i32; 4], panel: [i32; 4], preview: [i32; 4]) {
+    let dir = debug_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let doc = serde_json::json!({ "pid": std::process::id(), "capsule": capsule, "panel": panel, "preview": preview });
+    let tmp = dir.join(format!("dock-rects.json.tmp{}", std::process::id()));
+    if std::fs::write(&tmp, doc.to_string()).is_ok() {
+        let dest = dir.join("dock-rects.json");
+        if std::fs::rename(&tmp, &dest).is_err() {
+            let _ = std::fs::remove_file(&dest);
+            let _ = std::fs::rename(&tmp, &dest);
+        }
+    }
+}
+
+/// 吸附位置是本轮新增设置项：按任务书“重启后保留”，单独落在调试目录（与 dock-rects.json 同级）；
+/// 其余外观项仍是既有的会话内保存不变。文件缺失/非法时返回 None，调用方用默认值。
+pub fn load_anchor() -> Option<String> {
+    let text = std::fs::read_to_string(debug_dir().join("dock-anchor.json")).ok()?;
+    serde_json::from_str::<serde_json::Value>(&text).ok()?.get("dock_anchor")?.as_str().map(str::to_string)
+}
+
+pub fn save_anchor(anchor: &str) {
+    let dir = debug_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let doc = serde_json::json!({ "dock_anchor": anchor });
+    let _ = std::fs::write(dir.join("dock-anchor.json"), doc.to_string());
+}
+
 /// 预览与 UIA 的调用计数落盘，供外部核对“受保护成员为 0”。
 pub fn write_counters(json: &serde_json::Value) {
     let base = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".into());

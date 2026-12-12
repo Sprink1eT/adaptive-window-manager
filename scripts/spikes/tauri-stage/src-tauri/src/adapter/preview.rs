@@ -30,8 +30,10 @@ pub enum Shown {
 #[derive(Clone)]
 pub struct ShowCmd {
     pub src: isize,
-    /// 预览窗右缘与顶边（屏幕物理像素）：面板左缘 - 间距、面板顶边
-    pub anchor_right: i32,
+    /// 预览窗锚点竖边与顶边（屏幕物理像素）：to_right 时是面板右缘+间距（预览向右展开），
+    /// 否则是面板左缘-间距（预览向左展开，原屏幕边缘摆法）
+    pub anchor: i32,
+    pub to_right: bool,
     pub anchor_top: i32,
     pub work: RECT,
     pub max_w: i32,
@@ -148,9 +150,11 @@ fn try_register(hwnd: HWND, cmd: &ShowCmd) -> Option<(isize, (i32, i32))> {
     }
 }
 
-/// 摆位：右缘贴面板左侧、顶边与面板对齐；越出工作区时夹回，避开屏幕边缘。
+/// 摆位：向远离面板的方向展开（to_right 时左缘贴锚点、否则右缘贴锚点），顶边与面板对齐；
+/// 越出工作区时夹回，避开屏幕边缘。
 fn place(hwnd: HWND, cmd: &ShowCmd, w: i32, h: i32) {
-    let x = (cmd.anchor_right - w).clamp(cmd.work.left, (cmd.work.right - w).max(cmd.work.left));
+    let raw_x = if cmd.to_right { cmd.anchor } else { cmd.anchor - w };
+    let x = raw_x.clamp(cmd.work.left, (cmd.work.right - w).max(cmd.work.left));
     let y = cmd.anchor_top.clamp(cmd.work.top, (cmd.work.bottom - h).max(cmd.work.top));
     unsafe {
         let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE);

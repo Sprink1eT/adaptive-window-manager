@@ -12,6 +12,15 @@ pub enum Material {
     Glass,
 }
 
+/// 坞的吸附位置：屏幕边缘（默认，原行为）/ 分组旁（贴当前分组前台成员窗口旁）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DockAnchor {
+    #[default]
+    ScreenEdge,
+    Group,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Theme {
@@ -34,6 +43,9 @@ pub struct AppearanceSettings {
     pub theme: Theme,
     /// 减少动态效果：true 时动画时长归零（系统偏好也会在前端叠加）
     pub reduce_motion: bool,
+    /// 吸附位置：默认屏幕边缘；其余外观项沿用本原型仅会话保存，该项单独落盘（见 session）
+    #[serde(default)]
+    pub dock_anchor: DockAnchor,
 }
 
 impl Default for AppearanceSettings {
@@ -46,6 +58,7 @@ impl Default for AppearanceSettings {
             wheel_switch: true,
             theme: Theme::Auto,
             reduce_motion: false,
+            dock_anchor: DockAnchor::ScreenEdge,
         }
     }
 }
@@ -88,6 +101,18 @@ mod tests {
         let mut s = AppearanceSettings::default();
         s.apply_patch(&json!({ "speed": 99.0, "idle_opacity": -1.0 }));
         assert_eq!((s.speed, s.idle_opacity), (SPEED_RANGE.1, IDLE_OPACITY_RANGE.0));
+    }
+
+    #[test]
+    fn anchor_patch_and_invalid_value() {
+        let mut s = AppearanceSettings::default();
+        assert!(s.apply_patch(&json!({ "dock_anchor": "group" })));
+        assert_eq!(s.dock_anchor, DockAnchor::Group);
+        assert!(s.apply_patch(&json!({ "dock_anchor": "screen_edge" })));
+        assert_eq!(s.dock_anchor, DockAnchor::ScreenEdge);
+        // 非法吸附值整份补丁被忽略，不改默认值（与现有 apply_patch 的口径一致）
+        assert!(!s.apply_patch(&json!({ "dock_anchor": "top" })));
+        assert_eq!(s.dock_anchor, DockAnchor::ScreenEdge);
     }
 
     #[test]

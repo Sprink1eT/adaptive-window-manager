@@ -377,3 +377,48 @@ cargo build --release --features custom-protocol
 ## 16. 移交本地 Windows Agent 验收提示词
 
 > 分支 `feat/71-tauri-spike`，只在 `scripts/spikes/tauri-stage/`（前端 `src/`、`dock.html`；后端 `src-tauri/src/`；脚本 `scripts/dock-*.ps1`、`dock_measure.py`）与两份文档内工作，不改 `src/wm/`。1) `npm run build`；`cargo test --bin awm-tauri-spike` 应 30 项通过；`cargo build --release --features custom-protocol`。2) 依次运行 `scripts/dock-cases.ps1 -Part 1`、`-Part 2`，再 `dock-measure.ps1 -Part 1/2/3`（每批自带测量锁与 `targets.py stop`）。3) 真机必测：夹具 10 条用例；125 % / 150 % 缩放下重跑（几何单测不能代替）；设置页逐项点击；`--uia-probe --pick` 对 Antigravity / Windows Terminal / Edge 的指定状态取样；记事本之外不要动用户窗口。4) 发现问题先复现，在上述边界内修复并补回归，保留用户评分栏，不替用户合并。
+
+---
+
+# 加赛：吸附在分组旁（2026-12-12，基线 `a06ad5d`）
+
+开始 19:24:16（`date`），结束见本节末。同一份任务书、同一模型，与另一侧框架比“加功能”难易；本节只记本侧（Tauri）数据。
+
+## 做了什么
+
+- **设置项“吸附位置”**（外观设置页分段控件：屏幕边缘 / 分组旁）：走既有的 `AppearanceSettings` 局部补丁链（前端 `patch({dock_anchor})` → `settings_patch` → `apply_settings` → 立即 `place_dock`）。既有外观项仍是既有的会话内保存；按任务书“重启后保留”，吸附位置单独落盘到 `%LOCALAPPDATA%\AdaptiveWM\debug\dock-anchor.json`，启动时读入后仍可被 `--settings` 覆盖。
+- **纯函数摆位** `src-tauri/src/logic/anchor.rs`：输入目标矩形（可见边框 `DWMWA_EXTENDED_FRAME_BOUNDS`，物理像素，由 `winid::frame_rect` 读）、目标状态、工作区、DPI 缩放与逻辑尺寸（tokens.json 的胶囊/面板/预览/间距值），输出胶囊、面板、预览三个矩形与选中侧。右侧优先（间隔 + 面板宽放得进工作区右边），放不下翻左侧向左展开，两侧都放不下或目标最大化/全屏/最小化/拿不到时退回屏幕边缘（原几何）。胶囊与面板与目标垂直居中，超出工作区夹回。预览跟随展开方向（原生辅窗加了 `to_right` 方向字段）。
+- **跟随**：50 ms 轮询吸附指纹（当前成员 + 目标矩形/状态 + 工作区），变化才重新摆位（`session.rs::spawn_target_watch`）。没选 `SetWinEventHook`：钩子要自带消息泵线程、切成员后重注册，且事件混杂无关窗口的移动；这里只有一个已知目标窗口，指纹读取本就是为摆位准备的，50 ms 远在 300 ms 要求内。只在指纹变化时摆位，收起动画途中（标记已收起、窗口还没缩）不会被提前拉成胶囊。当前成员切换本身也立即触发一次摆位（`dispatch` 里比较前后 current）。
+- **调试约定（v1.3）**：每次摆位都把三矩形原子写 `%LOCALAPPDATA%\AdaptiveWM\debug\dock-rects.json`（`{"pid":…,"capsule":[…],"panel":[…],"preview":[…]}`，临时文件 + rename），两种模式都写。每次摆位日志一行含目标序号与矩形、侧、原因、三矩形。
+
+## 验收结果
+
+- **纯函数单测**（表驱动 `placement_table` 等 3 项）：右侧有空间、右侧不够翻左侧、两侧不够退回边缘、最大化/全屏/最小化/无目标退回边缘、底边夹紧、DPI 100%/125%/150% 换算，另加吸附枚举补丁单测。结果：`cargo test --bin awm-tauri-spike` **34 passed**（基线 30 + 新增 4）。
+- **屏幕边缘回归 Part 1**（`scripts/dock-cases.ps1 -Part 1`，driver.jsonl 为准）：initial-order / click-d-protected / rapid-leave-reenter / close-before-activate 四条 `pass`；wheel-accumulate 一条只剩 driver 的内部推定失败（该轮 `activated` 事件日志漏记 B，前台序列本身正确：-60×2 后前台为 B、`expect_foreground B` 通过、再 +120 回 A，见 driver.jsonl 对应行）。
+- **屏幕边缘回归 Part 2**（故障注入）：fault-preview-fail `PASS`（日志“图标降级”）、fault-uia-timeout `PASS`（UIA 315 ms 返回“未知 原因=超时”）；fault-activation-denied 机制在日志确认（“拒绝 原因=注入故障：拒绝激活”，前台未变）但脚本的 `member=A` 字符串判定在本次 shell 编码捕获下未命中，记脚本判定失败、机制通过；wheel-disabled 的设置已生效（日志“设置 变更={wheel_switch:false}”，滚轮步骤无任何激活日志），但用例在 `key` 步被守卫拒绝——Part 2 开头前台不是夹具成员（新批启动后前台条件不成立），属环境前置条件而非被测行为。
+- **吸附真机自测**（`scripts/dock-anchor.ps1`，原始输出节选，`driver.py dock-rects`）：stack 600,300,900,600 → `{"source": "dock-rects.json", "rects": {"capsule": [1501, 564, 1541, 628], "panel": [1501, 500, 1709, 692], "preview": [1717, 500, 2017, 680]}}`（目标可见边框约 [607,300,1493,893]，胶囊左缘 = 1493+8）；hover 后 click-row B → `expect-foreground B` 通过，wheel -120 → 前台为 C 通过；stack 1500,300,900,600 → `capsule: [1459, 564, 1499, 628], panel: [1291, 500, 1499, 692], preview: [983, 500, 1283, 680]`（翻左侧）；maximize → `capsule: [2520, 688, 2560, 752]`（退回屏幕边缘）；restore → 回左侧同上；不带 `--settings` 重启后仍在分组旁（吸附位置落盘生效）。
+- **跟随延迟测量**（`stack` 命令返回后到 dock-rects.json 更新为新位置，600↔700 交替 10 次，单位 ms）：80.2 / 39.1 / 37.1 / 34.4 / 35.7 / 39.7 / 41.5 / 37.2 / 39.9 / 53.0，**中位数 39.4 ms，最大 80.2 ms**（50 ms 轮询；需求上限 300 ms）。
+- **仓库检查**：`uv run ruff format --check .`（230 files already formatted）+ `uv run ruff check .`（All checks passed）通过；`uv run pytest -q`：1673 passed、1 failed、2 skipped、1 xfailed（330.47s，后台运行与另一侧并发负载叠加）；唯一失败 `test_m10_latency_budget_n5_and_n8` 为延迟预算断言（n=8 最快 388 ms > 300 ms），单独复跑该用例 0.57s 通过，且本次未改任何 Python 代码，记为负载下时序波动。
+
+## 修复轮数
+
+1. 编译失败：`DockAnchor` 缺 `Default`（`#[serde(default)]` 需要），补 `#[derive(Default)]` + `#[default]`。
+2. 单测失败：DPI 125%/150% 两条期望值手算错（预览间距忘了乘缩放：8→10/12），改期望后通过；实现本身无误。
+3. 真机发现死锁：`dispatch` 里比较当前成员时把 `ctl` 锁守卫留到了函数末尾，`emit_state` 再取同一把锁自锁——首批回归时坞只响应了第一次展开、之后全部无日志。修法是把读取收进内层块、释放锁后再摆位。此轮之后 Part 1 恢复正常（激活、预览、关闭移除均有日志）。
+4. 吸附批脚本两处：`--settings` 的 JSON 经 Start-Process 数组参数被拆坏引号（现象：模式仍是屏幕边缘、锚点文件未生成），改为整串传参并转义引号（顺带修了 dock-cases.ps1 同款传参写法）；click-row 前没先 hover 展开，点位落在收起胶囊之外无反应，按原有夹具用例口径补 hover-capsule。两处都在脚本侧，本体逻辑未动。
+
+## 改动清单与行数（`git diff --cached --stat`，提交时）
+
+13 files changed, 666 insertions(+), 25 deletions(-)（含本报告 +45 与真机脚本 dock-anchor.ps1；业务代码主要是 logic/anchor.rs 新增 236 行与 session.rs 接线）。另：约 19:41–19:55 本机商店版 pwsh 7.7 升级导致 pwsh 入口间歇锁住（其间另一侧有长 pwsh 在跑全量 pytest 时两边都拉不起新 shell），该停用时段按主管指示不计入 90 分钟，本节所有“用时”均为扣除后的有效用时。
+
+## 已知问题
+
+- 预览窗在目标移动时不跟随（只在下一次悬停预览时按新面板锚定）；任务书跟随要求只针对坞本体，预览仍按原“离开/切项即释放”规则。
+- 两侧都放不下的判定只按展开面板宽度（任务书口径）；预览宽于剩余空间时预览守卫区按原口径夹回工作区，可能与面板重叠（只影响守卫区显示，不影响真实预览窗，它在原生侧独立夹紧）。
+- 吸附指纹里的目标身份每 50 ms 走一次 `verify`（含进程创建时间读取），单目标可接受；成员多的时候仍只查当前一个。
+
+## 本框架里最费劲的地方
+
+原生侧缝合：纯函数和设置页都很快（枚举加一段分段控件几行），费劲的是“目标当前是谁、它现在什么状态”这条原生读取链——可见边框、IsZoomed/IsIconic、全屏判据（边框 == 显示器整屏矩形）都要在 `winid.rs` 里手写 windows crate 调用并配对应的 feature；再加上 dispatch 里那把锁的作用域坑（Rust 的守卫生命周期在块内才释放，写错一次就是整坞静默假死，真机才暴露）。前端（Web）这边几乎零成本。
+
+开始时间：2026-12-12 19:24:16（`date`）。结束时间：2026-12-12 20:03（`date` 取时定稿，提交推送紧随其后）；墙钟约 39 分钟，扣除 pwsh 停用约 14 分钟后有效用时约 25 分钟。
