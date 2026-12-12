@@ -8,7 +8,7 @@ export default defineConfig({
   build: {
     target: "chrome120",
     rollupOptions: {
-      input: { index: resolve(__dirname, "index.html"), settings: resolve(__dirname, "settings.html") },
+      input: { index: resolve(__dirname, "index.html"), settings: resolve(__dirname, "settings.html"), dock: resolve(__dirname, "dock.html") },
     },
   },
 });

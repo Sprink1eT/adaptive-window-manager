@@ -47,3 +47,14 @@ export function SwitchRow({ label, checked, onChange }: { label: string; checked
 export function Card({ children }: { children: ReactNode }) {
   return <section className="card">{children}</section>;
 }
+
+export function Slider({ label, min, max, step, value, onChange }: {
+  label: string; min: number; max: number; step: number; value: number; onChange: (v: number) => void;
+}) {
+  return (
+    <span className="slider">
+      <input type="range" aria-label={label} min={min} max={max} step={step} value={value} onChange={(e) => onChange(Number(e.target.value))} />
+      <span className="slider-value">{Math.round(value * 100)}%</span>
+    </span>
+  );
+}

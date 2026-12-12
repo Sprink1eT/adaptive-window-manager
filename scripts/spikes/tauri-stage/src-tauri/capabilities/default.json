@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "舞台层与设置窗口所需的最小权限",
-  "windows": ["stage", "settings"],
+  "windows": ["stage", "settings", "dock"],
   "permissions": [
     "core:default",
     "core:window:allow-close",

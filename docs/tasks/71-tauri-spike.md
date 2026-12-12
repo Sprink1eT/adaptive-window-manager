@@ -68,3 +68,52 @@
 - 分支见各自任务；PR 目标 `main`，开 PR 前 rebase 最新 `main`。PR 描述：做了什么 / 怎么测（命令 + 上表）/ 已知问题，末尾加“移交本地 Windows Agent 验收提示词”章节。
 - **提 PR 后立即 `worker_done`，不等 CI 或 Codex Bot。** `worker_done` 摘要给出 M1–M8 的关键数字一行一项 + 你的一句话判断 + 未验证项。
 - 提交信息格式 `spike: <做了什么>`。
+
+---
+
+## 第二轮（2026-12-12，增量基线 `07c8ad9`）：叠放切换坞 + 外观设置 + 只读 UIA 分析器
+
+依据：《v0.4 开发路线选择与双原型开工报告》第 01、03–07 节 + 共用夹具 v1.1（`D:\02_工作与项目\窗口管理器-data\spike-fixtures\v1\`）。第一轮正文保留不动。
+
+- **允许修改**：`scripts/spikes/tauri-stage/`（前端与 `src-tauri`）、`docs/research/framework-spike-tauri.md`、本文件。不改 `src/wm/`、项目依赖、安装包、对方文件。
+- **技术**：沿用 Tauri 2 + TypeScript + React + Vite + `windows` crate。切换坞用 WebView（视觉与动效），预览用原生辅窗 + DWM 缩略图（见报告 §10）。Web 前端只拿显示数据与临时成员 ID，不能传入任意窗口句柄。禁止常驻全屏展示窗遮盖命中问题。
+- **测试热键**：`Ctrl+Alt+F11`（打开设置）、`Ctrl+Alt+F12`（干净退出）；坞模式不注册第一轮的排布热键。
+- **叠放组来源**：夹具 `run\members.json`（四窗 A–D）。受保护判定：类名 `AWMFixtureProtected`、窗口属性 `AWM_PROTECTED`=1 或隐私进程名单；对受保护成员不创建预览、不调用 UIA，日志写“隐私跳过”。
+- **分层**（报告 §04）：`logic/` 核心（状态机 + 单测）→ `adapter/` Windows 适配 → `src/dock`、`src/settings` 界面 → `demo.rs` 演示入口（夹具、故障注入、计数器）。
+- **只读 UIA**：开发诊断模式显式启动（`--uia-diag`，默认关闭）；3 层、必要时 5 层，300 ms 预算，并发 ≤ 2，过期丢弃；命令行探针 `--uia-probe`（`--pick` / `--pid` / `--members`）输出脱敏结果，不含任何文本、标题、URL。
+- **测量锁**：`G:\Temp\awm-spike-measure.lock`，单次 ≤ 2 分钟，等锁写 `.wait`，释放前先 `targets.py stop`（脚本 `scripts/dock-lock.ps1` 已内置）。
+- **日志**：`%LOCALAPPDATA%\AdaptiveWM\debug\tauri-spike.log`，每次激活 / 预览 / UIA 一行（匿名成员 ID、动作、结果、涉及几何时物理像素矩形；激活行含“过程=[…]”前台锁路径）；计数器 `dock-counters.json`。
+
+### 可运行的自动化命令
+
+```powershell
+Set-Location scripts/spikes/tauri-stage
+npm run build
+Set-Location src-tauri
+cargo test --bin awm-tauri-spike                      # 30 项
+cargo build --release --features custom-protocol
+Set-Location ..
+.\scripts\dock-cases.ps1 -Part 1                      # 夹具 real 用例 5 条 + 关闭用例
+.\scripts\dock-cases.ps1 -Part 2                      # 滚轮关闭 + 三种故障注入
+.\scripts\dock-measure.ps1 -Part 1                    # 启动 ×5、展开 ×30、切换 ×30
+.\scripts\dock-measure.ps1 -Part 2                    # 滚动 100 步、设置开关 ×10、空闲 CPU/内存
+.\scripts\dock-measure.ps1 -Part 3                    # 切换（含内部量）、慢速/突发滚动、预览态内存
+.\scripts\dock-ui.ps1 -Clicks '1507,680,mica;...'     # 设置页点击与截图、干净退出
+.\scripts\dock-record.ps1 -Name clip-1                # 演示顺序录像（ffmpeg gdigrab 限定矩形）
+```
+
+### 真机清单（勾选 = 本轮已在本机 100 % DPI 实测通过）
+
+- [x] 夹具 `initial-order` / `wheel-accumulate` / `click-d-protected` / `close-before-activate` / `wheel-disabled` / `rapid-leave-reenter`
+- [x] unit 四条：预览不可用降级、旧版本回调、同句柄换进程、激活被拒（cargo 单测 + 真机故障注入）
+- [x] 受保护 D：预览 / 缩略图 / UIA 调用计数均为 0
+- [x] 收起 40×64 / 展开 208×192 几何与夹具 `driver.py geometry` 一致；无全屏展示窗
+- [x] 设置页：材质 / 主题 / 速度 / 闲置透明度 / 悬停预览 / 滚轮 / 减少动态；实时预览；改动即时作用于真坞
+- [x] 干净退出（F12，退出码 0）
+- [ ] 125 % / 150 % DPI 真机（仅几何单测模拟）
+- [ ] 外部可见延迟（录像逐帧）、设置关闭后 30 s / 5 min 内存
+- [ ] UIA 真实样本（Antigravity / Windows Terminal / Edge），由主管安排用户集中实测
+
+### 交付与结果
+
+见 `docs/research/framework-spike-tauri.md` §9–§16（结果表、开发成本、未测项、已知问题、移交验收提示词）。

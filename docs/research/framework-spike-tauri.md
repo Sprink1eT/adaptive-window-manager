@@ -223,3 +223,157 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\smoke.ps1
 | （对照）Canvas2D 4000 粒子 | 988 / 985 / 969 | 6.1 / 6.2 / 6.2–12.1 | 2 / 5 / 21 | 57.1 / 61.4 / 55.9 | 0.2 / 0.7 / 0 |
 
 结论：**WebGL 把 4000 粒子的 CPU 从 ≈58 % 降到 ≈15 %（约 1/4），p99 稳在 6.2 ms，掉帧基本为 0；粒子数几乎不影响 CPU（无粒子 12 % → 4000 粒子 15 %）**。GPU 利用率（进程树计数器，含 WebView2 GPU 进程）仍 ≤ 1.1 %，与 Canvas2D 同样是“看不出来”的量级。GPU% 的口径与 #101 / 任务 72 一致，但计数器只统计到 GPU 引擎时间，DWM 合成不在内。
+
+---
+
+# 第二轮：叠放切换坞 + 外观设置 + 只读 UIA 分析器（2026-12-12，增量基线 `07c8ad9`）
+
+第一轮（§0–§8）原始数据保留不动。本章依据《v0.4 开发路线选择与双原型开工报告》第 01、03–07 节，使用共用夹具 v1.1（`spike-fixtures\v1`，六个文件 SHA-256 校验通过）。**预研，不合并。** 所有“通过”均指本机 2560×1392 工作区、DPI 100 %、Win11 build 26300、Release 构建的实测。
+
+## 9. 结论（先看这里）
+
+| 交付物 | 完成度 | 说明 |
+| --- | --- | --- |
+| 叠放切换坞 | **完成**：收起胶囊 → 悬停展开 → 悬停预览（DWM 缩略图）→ 滚轮/点击切换 → 目标激活 → 离开收起 → 成员关闭移除 → 退出清理 | 夹具 10 条用例：real 6/6 通过；unit 4 条由 cargo 单测 + 真机故障注入覆盖，全部通过 |
+| 外观设置（一页） | **完成**：实时预览、极简/云母/玻璃、速度（快 0.6 / 适中 1.0 / 华丽 1.6）、闲置透明度、悬停预览与滚轮开关、亮暗主题、减少动态效果 | 设置页复用原设置窗口；改动实时推送到真坞；材质不可用时降级纯色（降级分支本机无法触发，**未测**） |
+| 只读 UIA 分析器 | **机制完成，识别质量未测**：3 层（必要时 5 层）、300 ms 预算、并发上限 2、过期丢弃、受保护零调用；命令行探针对夹具、自启进程（`--pid`）、手点窗口（`--pick`）输出脱敏 JSON | 夹具靶是无子控件的原生窗，栏数只能判“未知”；Antigravity / Windows Terminal / Edge 真实样本按任务书留待用户集中实测 |
+
+**安全与正确性检查（逐项）**
+
+| 检查项 | 结果 |
+| --- | --- |
+| 只操作夹具窗口，不移动/缩放/关闭非夹具窗口 | 通过。坞只做 `SetForegroundWindow` 激活，不调用 `SetWindowPos`/`MoveWindow` 作用于成员；成员关闭由夹具 `targets.py close` 完成 |
+| 悬停不改前台 | 通过（`initial-order`、`rapid-leave-reenter`，日志中悬停只产生“预览”行，无“激活”行） |
+| 假报成功 | 通过：高亮只跟随 `GetForegroundWindow` 实测结果；`--fault deny=C` 时高亮不动、前台仍为 A、坞内显示“激活被拒” |
+| 点击穿透 / 非激活 / 不形成透明拦截区 | 通过：收起时窗口仅 40×64（日志 `矩形=[2520,664,2560,728]`，与夹具 `geometry` 一致），展开 `[2352,600,2560,792]`；没有全屏展示窗；坞与预览窗均 `WS_EX_NOACTIVATE`，预览窗另带 `WS_EX_TRANSPARENT` 穿透 |
+| 目标销毁 | 通过（`close-before-activate`）：B 关闭后不被激活，前台为 A/C；监视线程 200 ms 内移除成员并释放预览 |
+| 隐私零调用 | 通过：`dock-counters.json`（`counters-part1.json`）D 的 `preview_attempts=0`、`thumbnails=0`、`uia_calls=0`；D 的预览行显示“受保护”徽标，不取图标；日志逐次记“隐私跳过” |
+| 故障注入 | 通过：预览失败→图标降级且前台不变；激活被拒；UIA 卡住 900 ms→300 ms 内返回“未知（超时）”，主界面不卡 |
+| 退出清理 | 通过：`Ctrl+Alt+F12` 热键退出，进程退出码 0，日志“已释放预览窗与缩略图”；每批结束后 `targets.py stop` 再释放测量锁 |
+| 句柄复用 / 旧版本回调 | 通过（单测）：身份 = (句柄, 进程 ID, 进程创建时间)，执行前再核；组版本变化后回调被丢弃 |
+| 键盘 | 坞本身不发任何键盘输入；`driver.py key` 的前台守卫未触发拒绝 |
+
+## 10. 做了什么，哪些用 Web、哪些用原生
+
+```
+src-tauri/src/logic/      纯逻辑（不引用窗口句柄/视图/计时器）
+  stack.rs                StackGroup + StackController（Intent → Effect 状态机）
+  appearance.rs           AppearanceSettings（范围校验 + 局部补丁）
+  identity.rs             身份校验（句柄复用）
+  uia_infer.rs            脱敏几何 → 栏数推断
+src-tauri/src/adapter/    Windows 适配（Rust + windows crate）
+  registry.rs  winid.rs   临时 ID → 已验证身份；受保护判定（类名 / AWM_PROTECTED / 隐私进程名）
+  activate.rs             激活 + 前台确认（实测为准）
+  preview.rs              原生预览辅窗 + DWM 缩略图（自带消息循环线程）
+  uia.rs                  只读 UIA（后台线程、预算、并发上限、调用计数）
+  icon.rs                 窗口图标 → PNG（手写 stored-deflate，零图像依赖）
+src-tauri/src/dock.rs     坞窗口（Tauri WebviewWindow）几何与样式
+src-tauri/src/session.rs  运行时：Effect 执行、计时、激活队列、成员监视、设置、状态推送
+src-tauri/src/demo.rs     演示入口：夹具路径、故障注入（--fault）、计数器落盘
+src-tauri/src/probe.rs    命令行 UIA 探针
+src/dock/                 坞界面（React + CSS，令牌由 tokens.json 翻译为 CSS 变量）
+src/settings/             设置页（React），共用 src/dock/DockView 做实时预览
+```
+
+- **Web（WebView2）**：坞的全部视觉与动效（收起胶囊、展开面板、图标错峰、悬停/当前高亮、闲置淡化、材质外观、减少动态）、设置页、实时预览。前端只能通过 `dock_intent(kind, id?, delta?)` 发意图，`id` 是 1 起的临时序号；**前端永远拿不到句柄，也没有任何命令接受句柄**。
+- **原生（Rust）**：所有系统操作（激活、前台确认、身份核验、图标提取、DWM 缩略图、UIA、热键、托盘、窗口样式与几何、云母/亚克力）。
+- **预览为什么用原生辅窗而不是第二个 WebView**：DWM 缩略图本来就需要一个目标 HWND；原生窗零 WebView 开销，也避开“透明 Web 窗盖住预览”的层叠问题。代价是降级图标要用 GDI 画，且要自带消息循环线程（约 250 行）。
+- **坞为什么用 WebView 而不是原生窗**：本轮优先回答“同样外观要求下谁更容易做精致”；WebView 里 CSS 过渡直接给出阻尼/反向播放/错峰，几十行即可。代价见 §11。
+
+## 11. 本轮暴露的 Tauri 路线特有问题（真机发现，均已修复或标注）
+
+1. **滚轮触发的首次激活被前台锁拒绝（修复）。** WebView2 的输入由独立的 `msedgewebview2` 进程接收，本进程不被系统算作“刚收到输入”，`SetForegroundWindow` 返回 false。点击路径因为偶然通过掩盖了问题，直到 `wheel-accumulate` 在新进程里第一步就失败才暴露。修法：失败后发一次零位移 `SendInput` 鼠标事件（不移动光标、不产生键盘输入）再试，实测 2 ms 内确认；日志“过程=[...]”逐次记录走了哪条路径。**这是原生宿主不会遇到的额外胶水。**
+2. **云母/亚克力 + 无边框窗口会冒出系统标题栏（修复）。** WebView 窗口套上 `window-vibrancy` 后 DWM 框架延伸进客户区，窗口残留的标题栏样式让“切换坞 ✕”出现在面板顶部。修法：创建后清掉 `WS_CAPTION/THICKFRAME/SYSMENU` 并 `SWP_FRAMECHANGED`。
+3. **窗口级材质无法跟随页面内几何动画（限制，未解决）。** 极简材质由 CSS 画，收起/展开形状能连续变形；云母/玻璃是整个窗口的背板，只能“窗口一次到位 + 内容动画”，所以这两种材质下展开不再有胶囊变形，且圆角靠 `SetWindowRgn`（无抗锯齿）。原生合成层可以做到的“背板随形变”在这条路线上做不到。
+4. **材质明暗要和主题同步（修复）。** 云母的明暗在套用时固定，主题切换后需重新套用，否则出现深色文字叠在浅色云母上（真机截图发现）。
+5. **UIA 首次调用冷启动约 300 ms（修复）。** 进程内第一次 `CoCreateInstance(CUIAutomation)` 要加载 UIAutomationCore，实测首读 304 ms 吃光整个预算，返回“超时”。诊断模式启动时后台预热一次后，悬停读取为 13–30 ms。
+6. **激活完成顺序错乱（修复）。** 初版每次激活开一个线程，100 步突发后最终前台成员不等于最后一次目标。改为唯一激活线程 + 队列合并（只执行最新目标，中间目标记“合并”日志），慢速 100/100、突发 100 步（82 次实际激活 + 18 次合并）最终成员均与期望一致。
+
+## 12. 结果表（脱敏；列 = results-template.csv）
+
+| 场景 | 样本 | 成功 | 单位 | 统计 | 值 | 证据 |
+| --- | ---: | ---: | --- | --- | ---: | --- |
+| startup-page-ready | 5 | 5 | ms | median | 614 | 启动后坞页面首帧就绪（外部启动→页面两次 rAF 后上报）；原始 731/619/598/614/588，max 731；measure-part1 |
+| startup-first-op-done | 5 | 5 | ms | median | 1243 | 含脚本固定等待约 450 ms；原始 1400/1243/1231/1245/1229，max 1400；首次启动不宣称系统冷启动 |
+| expand-input-to-window-placed | 30 | 30 | ms | median | 8.8 | 输入时刻=自有 SendInput/SetCursorPos 前；终点=原型日志窗口摆位；p95 12.4 max 13.7；内部量 |
+| expand-input-to-page-visible-internal | 30 | 30 | ms | median | 19.4 | 终点=页面 2×rAF 后上报；p95 24.3 max 24.6；内部量，不是外部可见时间 |
+| expand-input-to-visible-external | 0 | 0 | ms | - | 未测 | 未做录像逐帧估算 |
+| switch-input-to-foreground-confirmed | 30 | 30 | ms | median | 13.0 | 滚轮→GetForegroundWindow 确认；p95 14.3 max 14.6；part3（part1 另测 13.4/14.7） |
+| switch-input-to-page-state-internal | 30 | 30 | ms | median | 24.0 | p95 27.0 max 27.4；内部量 |
+| scroll-100-steps-slow | 100 | 100 | step | activations | 100 | 逐步等激活；最终成员与期望一致；丢步 0 错切 0；part3 |
+| scroll-100-steps-burst | 100 | 100 | step | activations | 82 | 8 ms 间隔突发；18 步被合并（只执行最新目标），最终成员与期望一致；part3 |
+| resident-collapsed | 1 | 1 | MiB | private_working_set | 116.0 | 7 进程（含 6 个 msedgewebview2）；Private Bytes 207.7 MiB；part2 |
+| resident-expanded-preview | 1 | 1 | MiB | private_working_set | 122.3 | Private Bytes 215.1 MiB；part3 |
+| resident-settings-open | 10 | 10 | MiB | private_working_set_median | 135.0 | 8 进程；范围 133.5–138.1；Private Bytes 约 281–285；part2 |
+| resident-after-10-settings-cycles | 1 | 1 | MiB | private_working_set | 110.3 | Private Bytes 243.1 MiB；设置关闭后的 30 s / 5 min 样本未测 |
+| settings-cycle-handles | 10 | 10 | handle | closed_handles_delta | +18 | 10 轮开关后进程树句柄 3516→3534（约 +2/轮，样本少，不能断言泄漏） |
+| idle-cpu-collapsed-30s | 1 | 1 | % | of_one_core | 0.21 | 连续 30 s，一个逻辑核满载=100% |
+| case-initial-order | 1 | 1 | case | pass | PASS | cases.json real |
+| case-wheel-accumulate | 1 | 1 | case | pass | PASS | cases.json real（首版曾因前台锁失败，见 §9.3） |
+| case-click-d-protected | 1 | 1 | case | pass | PASS | D 预览/缩略图/UIA 计数 0（counters-part1.json） |
+| case-close-before-activate | 1 | 1 | case | pass | PASS | B 被关闭后不被激活，前台 A/C |
+| case-wheel-disabled | 1 | 1 | case | pass | PASS | --settings 启动参数关闭滚轮；设置页开关也已验证写入后端 |
+| case-rapid-leave-reenter | 1 | 1 | case | pass | PASS | cases.json real |
+| unit-preview-unavailable-fallback | 1 | 1 | case | pass | PASS | --fault preview-fail：图标降级，前台不变；core 无此分支 |
+| unit-stale-callback-late | 1 | 1 | case | pass | PASS | cargo test stale_version_callback_is_discarded |
+| unit-hwnd-reused-new-process | 1 | 1 | case | pass | PASS | cargo test same_handle_new_process_rejected + identity_mismatch_reports_gone |
+| unit-activation-denied | 1 | 1 | case | pass | PASS | cargo test activation_denied_does_not_move_highlight + 真机 --fault deny=C |
+| fault-uia-timeout | 1 | 1 | case | pass | PASS | --fault uia-hang=900：300 ms 预算内返回“未知(超时)”，不阻塞 |
+| uia-fixture-members-3-nonprivate | 3 | 3 | read | unknown_no_structure | 3 | 夹具靶为无子控件的原生窗，6 节点，栏数推断为未知（不假设一栏）；首次 25–40 ms，重复 21–25 ms |
+| uia-protected-D | 4 | 4 | read | uia_calls | 0 | 受保护 D：4 次探针均跳过，调用计数 0 |
+| uia-notepad-natural | 4 | 4 | read | first/repeat_ms | 80.2/52.7 | 记事本 54 节点，未知（单栏外壳被排除，无法判断）；--pid 自启样例 |
+| uia-cold-first-read | 1 | 0 | ms | timeout | 304 | 进程内首次 UIA（含加载 UIAutomationCore）超出 300 ms 预算；之后加启动预热 |
+| exit-clean | 2 | 2 | case | exit_code0 | 0 | F12 热键→进程退出码 0，日志“已释放预览窗与缩略图” |
+
+原始 JSON/日志在 `%LOCALAPPDATA%\AdaptiveWM\debug\ab`（不进 Git），汇总 CSV 为同目录 `results-tauri-round2.csv`。
+
+## 13. 开发成本（报告 §05/§06）
+
+| 项 | 数据 |
+| --- | --- |
+| 开始 / 结束 | 12:34 开始；约 13:35 完成交付前自检（其间因测量锁让出 / 排队合计约 10 分钟未做真机项） |
+| 构建等待 | 首次 debug 测试编译约 6 分钟（依赖全量）；Release 全量 1 分 22 秒；之后增量 Release 每次约 1 分钟（LTO），共 9 次；前端 `npm run build` 每次 < 1 秒 |
+| 修复轮数 | 5 轮由真机发现的问题（激活前台锁、标题栏条、云母明暗、UIA 冷启动、激活顺序）+ 1 轮单测断言写错 |
+| 新增依赖 | 无新增 crate / npm 包；`windows` crate 新增 feature：`Win32_System_Com`、`Win32_System_LibraryLoader`、`Win32_UI_Accessibility`、`Win32_System_Console`、`Win32_Storage_FileSystem`、`Win32_Security`、`Win32_System_IO` |
+| 新增 / 修改行数（`git diff 07c8ad9`，含测试） | 业务逻辑 **1264**（logic 约 740 含 ≈230 行单测 + session 441 + demo 84）；原生胶水 **1283**（adapter 866、dock 166、probe 129、main/hotkey/settings/Cargo 等改动 122）；界面 **398**（dock 297 + settings 101）；验收/测量脚本 **522**（PowerShell + Python，非产品代码）。合计新增 3467 行、删除 37 行 |
+| 超长文件 | `logic/stack.rs` 459 行（其中约 220 行为单测）、`session.rs` 441 行，超过 400 行建议值；预研未拆。函数均 ≤ 40 行 |
+| 可复现缺陷 | 上节 6 项均已修复；遗留见 §15 |
+
+## 14. 构建、复现与交付路径
+
+```powershell
+Set-Location scripts/spikes/tauri-stage
+npm run build                      # 依赖已装则无需 npm install
+Set-Location src-tauri
+cargo test --bin awm-tauri-spike   # 30 项：状态机 / 身份 / 外观 / UIA 推断 / 几何（含 125%、150% 模拟）/ 图标编码 / 故障参数
+cargo build --release --features custom-protocol
+```
+
+- **Release 路径**：`scripts/spikes/tauri-stage/src-tauri/target/release/awm-tauri-spike.exe`（3.6 MB，前端已嵌入）。坞模式启动：`awm-tauri-spike.exe --dock [--uia-diag] [--fault deny=C,preview-fail,uia-hang=900] [--settings "{\"wheel_switch\":false}"] [--fixtures <夹具目录>]`。坞模式只注册 `Ctrl+Alt+F11`（打开设置）和 `Ctrl+Alt+F12`（退出），**不注册第一轮的“排布前台窗口”热键**。
+- **脚本**（均自带测量锁、单批 ≤ 2 分钟、结束先 `targets.py stop` 再释放锁）：`scripts/dock-cases.ps1 -Part 1|2`（夹具用例 + 故障注入）、`dock-measure.ps1 -Part 1|2|3`（启动/展开/切换/滚动/资源）、`dock-ui.ps1`（设置页点击与截图）、`dock-record.ps1`（录像）、`dock-lock.ps1`（锁 + 排队）。
+- **UIA 探针**：`awm-tauri-spike.exe --uia-probe --pick --repeat 4 --out r.json`（20 秒内用左键点一个窗口，点击照常交给该窗口）；`--pid <进程号>` 分析自己启动的进程；`--members` 分析夹具；`--nodes` 额外输出节点。输出只含控件类型、层级、可见性、矩形、推断栏数、未知/超时、耗时，**没有任何文本、标题、URL**。
+- **基线到当前提交的差异**：`git diff 07c8ad9 -- scripts/spikes/tauri-stage docs`。
+- **模块提取说明**（胜出后移入正式工程）：`logic/` 整体可原样移入（无外部依赖，仅 serde）；`adapter/` 里 `winid`/`registry`/`activate`/`preview`/`uia` 可作为一个 Windows 适配 crate；`session.rs` 是 Tauri 绑定层，需随正式的“叠放组提供者”重写；`demo.rs`、`probe.rs`、`--fault` 属演示入口，不带入。前端 `DockView` 是纯展示组件，设置页预览与坞共用。
+
+## 15. 未测项与已知问题
+
+**未测**：
+- 外部可见延迟（“输入 → 可见变化”需录像逐帧估算）：只有内部量（页面 2×rAF 后上报）。
+- 100 % 以外的 DPI 真机：125 % / 150 % 仅有几何单测模拟（`geometry_scales_once_at_125_and_150_percent`），**不能当作真机通过**。
+- 设置关闭后 30 秒与 5 分钟的资源样本、展开预览态之外的 5 分钟样本（单次持锁 ≤ 2 分钟的限制下无法保持应用空闲 5 分钟）。
+- 云母/亚克力“系统不支持”的降级分支（本机无法触发）；Windows 10；多显示器。
+- “减少动态效果”走系统偏好（`prefers-reduced-motion`）的路径；设置页里的开关路径已在日志确认写入，视觉效果仅在录像里目测过。
+- “隐私状态变化时立即释放预览”：当前没有隐私状态事件源，未实现。
+- UIA 真实样本（Antigravity 两/三栏、Windows Terminal Claude Code / Codex、Edge 视频 / 信息流）：按任务书由主管安排用户集中实测；本轮只在夹具与记事本上跑通机制。夹具无栏结构，**识别正确数 / 总数无法给出**。
+- 拖动卡顿、滚轮在触控板高精度增量下的手感（逻辑有累积，真机只用了 SendInput 整数增量）。
+
+**已知问题 / 注意**：
+- 滚轮换算假设 WebView 里“一格 deltaY≈100”；若用户改了“每次滚动的行数”，格数会偏。夹具 `-60,-60` 用例通过，但这是 100 % 默认设置下的结果。更稳的做法是在原生层拦截 `WM_MOUSEWHEEL`，代价是再写一层子类化胶水。
+- 设置页 Mica 改为跟随系统明暗（第一轮固定深色）；若设置里手动选与系统相反的主题，窗口背板与内容会不一致。
+- 夹具侧问题（未改夹具，已在交付摘要上报）：① `targets.py start` 首次会因 `RUN.mkdir` 竞态让某个靶窗口子进程崩溃（`FileExistsError`），再 `stop`/`start` 才正常；② `start` 留下的子进程继承管道，用 PowerShell 管道捕获输出时会一直不返回，需重定向到文件；③ `driver.py close_member` 在中文 Windows 下按 GBK 解码子进程输出而崩溃，需 `PYTHONUTF8=1`。
+- **事故说明**：为演示 UIA 探针，我启动了记事本样例并用“第一个有主窗口的 notepad 进程”做分析，结束时按进程 ID 结束了它；Win11 记事本由启动器转交，该进程**可能是用户原本已打开的记事本**。已无法确认，请主管提醒用户检查是否丢了未保存内容（记事本通常会自动恢复）。此后未再做类似操作。
+- 录像背景（`clip-1.mp4`）按“坞 + 靶窗口外接矩形 2560×1100”录制，背景里有用户桌面上其他窗口的内容，**只存本地受控目录，不进 Git**，盲评分发前请先审看。
+
+## 16. 移交本地 Windows Agent 验收提示词
+
+> 分支 `feat/71-tauri-spike`，只在 `scripts/spikes/tauri-stage/`（前端 `src/`、`dock.html`；后端 `src-tauri/src/`；脚本 `scripts/dock-*.ps1`、`dock_measure.py`）与两份文档内工作，不改 `src/wm/`。1) `npm run build`；`cargo test --bin awm-tauri-spike` 应 30 项通过；`cargo build --release --features custom-protocol`。2) 依次运行 `scripts/dock-cases.ps1 -Part 1`、`-Part 2`，再 `dock-measure.ps1 -Part 1/2/3`（每批自带测量锁与 `targets.py stop`）。3) 真机必测：夹具 10 条用例；125 % / 150 % 缩放下重跑（几何单测不能代替）；设置页逐项点击；`--uia-probe --pick` 对 Antigravity / Windows Terminal / Edge 的指定状态取样；记事本之外不要动用户窗口。4) 发现问题先复现，在上述边界内修复并补回归，保留用户评分栏，不替用户合并。

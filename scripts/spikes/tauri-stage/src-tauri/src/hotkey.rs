@@ -32,3 +32,21 @@ pub fn spawn(app: AppHandle, on_hotkey: fn(&AppHandle, i32, f64)) {
         }
     });
 }
+
+/// 坞演示模式：只注册 Ctrl+Alt+F11（复用 ID_ARRANGE 的值，表示设置）与 Ctrl+Alt+F12（退出）。
+pub fn spawn_dock(app: AppHandle, on_hotkey: fn(&AppHandle, i32, f64)) {
+    std::thread::spawn(move || {
+        let mods: HOT_KEY_MODIFIERS = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT;
+        for (id, vk) in [(ID_ARRANGE, VK_F11), (ID_UNDO, VK_F12)] {
+            if let Err(e) = unsafe { RegisterHotKey(None, id, mods, vk) } {
+                crate::config::log(&format!("热键 id={id} 注册失败 原因={e}"));
+            }
+        }
+        let mut msg = MSG::default();
+        while unsafe { GetMessageW(&mut msg, None, 0, 0) }.as_bool() {
+            if msg.message == WM_HOTKEY {
+                on_hotkey(&app, msg.wParam.0 as i32, epoch_ms());
+            }
+        }
+    });
+}

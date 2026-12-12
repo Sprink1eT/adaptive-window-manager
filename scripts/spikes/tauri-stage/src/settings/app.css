@@ -32,3 +32,10 @@ body { font-family: var(--font-family); font-size: var(--font-body); color: var(
   background: var(--control-fill); color: var(--text-primary); font: inherit; cursor: default; transition: background var(--hover-ms); }
 .btn:hover { background: var(--control-fill-hover); }
 .btn[aria-pressed="true"] { background: var(--segment-thumb); }
+
+.preview-stage { position: relative; height: 230px; border-radius: var(--card-radius); border: var(--hairline-width) solid var(--hairline);
+  background: linear-gradient(135deg, var(--stage-from), var(--stage-to)); overflow: hidden; }
+.hint { margin: 0; font-size: var(--font-caption); color: var(--text-tertiary); }
+.slider { display: flex; align-items: center; gap: 10px; }
+.slider input { width: 160px; accent-color: var(--accent); }
+.slider-value { width: 40px; text-align: right; color: var(--text-secondary); font-variant-numeric: tabular-nums; }

@@ -6,7 +6,7 @@ use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 use window_vibrancy::{apply_acrylic, apply_mica, clear_acrylic, clear_mica};
 
 pub const LABEL: &str = "settings";
-pub const TITLE: &str = "排布动画 · 设置";
+pub const TITLE: &str = "外观设置";
 
 /// 已存在就前置；否则在新线程里建窗（在主线程回调里同步建窗口，Windows 上有死锁风险）。
 pub fn open(app: &AppHandle) {
@@ -21,7 +21,7 @@ pub fn open(app: &AppHandle) {
         let built = WebviewWindowBuilder::new(&handle, LABEL, WebviewUrl::App("settings.html".into()))
             .title(TITLE)
             .initialization_script(script)
-            .inner_size(720.0, 600.0)
+            .inner_size(720.0, 800.0)
             .center()
             .decorations(false)
             .transparent(true)
@@ -62,7 +62,7 @@ pub fn set_material(app: &AppHandle, kind: &str) -> Result<(), String> {
 
 fn apply_material(win: &tauri::WebviewWindow, kind: &str) -> Result<(), window_vibrancy::Error> {
     match kind {
-        "mica" => apply_mica(win, Some(true)),
+        "mica" => apply_mica(win, None), // None = 跟随系统明暗
         "acrylic" => apply_acrylic(win, Some((18, 18, 20, 125))),
         _ => Ok(()),
     }
