@@ -1,0 +1,18 @@
+[package]
+name = "wm-store"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "设置存储：SQLite（rusqlite）持久化与旧版配置/库只读导入"
+
+[dependencies]
+wm-core = { path = "../wm-core" }
+# bundled 让 Windows 真机与 CI 自包含编译 SQLite C 源，不依赖外部 sqlite3.dll。
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+# 版本与 workspace 已锁定一致（serde_json =1.0.157），只读解析旧版 settings.json 用。
+serde_json = "=1.0.157"
+
+[dev-dependencies]
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde_json = "=1.0.157"

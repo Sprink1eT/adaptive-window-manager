@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/wm-core", "crates/wm-win"]
+members = ["crates/wm-core", "crates/wm-win", "crates/wm-store"]
 
 [workspace.package]
 # 应用初始版本：须与 app/package.json、app/src-tauri/tauri.conf.json 三处一致。
