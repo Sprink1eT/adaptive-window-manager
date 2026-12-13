@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'">
+<title>舞台第六轮 · 绘图机与流场</title>
+<link rel="stylesheet" href="r6.css">
+</head>
+<body>
+<div class="bar" id="bar" aria-label="对照选项（评审用）">
+  <b>舞台第六轮</b>
+  <span class="cs" id="cRoute" role="group" aria-label="路线"><span>路线</span><button type="button" data-v="a">A 绘图机</button><button type="button" data-v="b">B 流场</button><button type="button" data-v="c">C 融合</button></span>
+  <span class="cs" id="cScene" role="group" aria-label="场景"><span>场景</span><button type="button" data-v="single">单窗口适配</button><button type="button" data-v="multi">多窗口排布</button></span>
+  <span class="cs" id="cRhythm" role="group" aria-label="节奏"><span>节奏</span><button type="button" data-v="daily">日用</button><button type="button" data-v="reduced">减少动态</button><button type="button" data-v="full">完整演示</button></span>
+  <span class="cs" id="cTheme" role="group" aria-label="主题"><span>主题</span><button type="button" data-v="light">浅</button><button type="button" data-v="dark">深</button><button type="button" data-v="hc">高对比</button></span>
+  <button type="button" class="btn" id="bPlay">❚❚ 暂停</button>
+  <button type="button" class="btn" id="bReplay">重播</button>
+  <button type="button" class="btn" id="bSlow">0.25× 慢放</button>
+  <span class="scrub"><input type="range" id="scrub" min="0" max="1000" value="0" aria-label="时间轴"><span class="mono" id="tLabel">0.00 s</span></span>
+  <span class="phase" id="phase" aria-live="polite"></span>
+  <span class="note">桌面与窗口为页面内模拟；真实产品中舞台是透明全屏、点击穿透的独立窗口</span>
+</div>
+<canvas id="stage" aria-hidden="true"></canvas>
+<script src="../lib/tokens.js"></script>
+<script src="../lib/story.js"></script>
+<script src="../lib/icons.js"></script>
+<script src="../lib/motion.js"></script>
+<script src="../lib/painter.js"></script>
+<script src="../lib/dir-common.js"></script>
+<script src="engine.js"></script>
+<script src="route-a.js"></script>
+<script src="route-b.js"></script>
+<script src="route-c.js"></script>
+<script src="player.js"></script>
+</body>
+</html>

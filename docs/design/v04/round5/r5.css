@@ -1,0 +1,164 @@
+/* 第五轮：对照条 + 制图台控件的 A 拟物 / B 流线两套皮肤。
+ * 只读 --wm-*（令牌）与 --rh-*（节奏，来自令牌 rhythm）。设置页沿用 ../final/glass.css 的液态玻璃，其他页不出现玻璃类。 */
+
+/* ---------- 对照条（评审工具，不属于产品界面） ---------- */
+.cmp { position: fixed; left: 0; right: 0; top: 0; z-index: 30; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 8px 14px;
+  background: var(--wm-c-panelSolid); border-bottom: 1px solid var(--wm-c-hairStrong); font-size: var(--wm-t-caption); color: var(--wm-c-ink2); }
+.cmp b { color: var(--wm-c-ink); font-weight: var(--wm-w-semibold); }
+.cs { display: inline-flex; align-items: center; gap: 0; border: 1px solid var(--wm-c-hairStrong); border-radius: var(--wm-r-control); overflow: hidden; }
+.cs > span { padding: 0 8px; color: var(--wm-c-ink3); }
+.cs button { font: inherit; font-size: var(--wm-t-caption); border: 0; border-left: 1px solid var(--wm-c-hair); background: var(--wm-c-paper); color: var(--wm-c-ink2); padding: 3px 9px; cursor: pointer; }
+.cs button[aria-pressed="true"] { background: var(--wm-c-ink); color: var(--wm-c-paper); }
+.cs button:focus-visible, .cmp .play:focus-visible { outline: var(--wm-z-focus) solid var(--wm-c-focus); outline-offset: 1px; }
+.cmp .play { font: inherit; font-size: var(--wm-t-caption); font-weight: var(--wm-w-semibold); border: 1px solid var(--wm-c-ink); background: var(--wm-c-ink); color: var(--wm-c-paper); border-radius: var(--wm-r-control); padding: 4px 12px; cursor: pointer; }
+.cmp .step { color: var(--wm-c-ink); min-width: 220px; }
+.win { top: calc(50% + 34px); height: min(730px, calc(100vh - 120px)); }
+.glassnote { font-size: var(--wm-t-micro); color: var(--wm-c-ink2); border: 1px solid var(--wm-c-hairStrong); border-radius: var(--wm-r-pill); padding: 1px 8px; margin-left: 8px; vertical-align: middle; }
+
+/* 两套皮肤共用的显隐开关 */
+[data-lang="a"] .lb-b, [data-lang="a"] .lsw-b, [data-lang="a"] .lsel-b, [data-lang="a"] .lfd-b, [data-lang="a"] .lnav-b { display: none; }
+[data-lang="b"] .lb-a, [data-lang="b"] .lsw-a, [data-lang="b"] .lsel-a, [data-lang="b"] .lfd-a { display: none; }
+
+/* 流线的“流动”：只在 .flowing（状态变化中）或悬停时出现；减动时永远静止 */
+@keyframes r5flow { to { stroke-dashoffset: -40; } }
+.fl, .fl-out, .fl-in, .fl-core, .fl-body { fill: none; vector-effect: non-scaling-stroke; }
+.flowing { stroke-dasharray: 3 2; animation: r5flow var(--rh-flow) linear infinite; }
+[data-rhythm="reduced"] .flowing, [data-rhythm="reduced"] .lb:hover .fl-out { animation: none; stroke-dasharray: none; }
+
+/* ---------- 按钮 .lb ---------- */
+.lb { position: relative; height: 36px; padding: 0 18px; border: 0; background: var(--wm-c-clear); color: var(--wm-c-ink); cursor: pointer;
+  font-size: var(--wm-t-body); font-weight: var(--wm-w-medium); display: inline-flex; align-items: center; justify-content: center; white-space: nowrap; isolation: isolate; }
+.lb.sm { height: 30px; padding: 0 12px; font-size: var(--wm-t-caption); }
+.lb .lb-t { position: relative; z-index: 1; display: inline-flex; align-items: center; gap: 6px; transition: transform var(--rh-press) var(--wm-e-standard); }
+.lb:focus-visible { outline: var(--wm-z-focus) solid var(--wm-c-focus); outline-offset: 3px; border-radius: var(--wm-r-control); }
+.lb[disabled] { color: var(--wm-c-ink3); cursor: not-allowed; }
+/* A：实体键，按下有 2px 行程 */
+.lb .lb-a { position: absolute; inset: 0; border-radius: var(--wm-r-control); background: linear-gradient(var(--wm-c-keyTop), var(--wm-c-metalMid));
+  box-shadow: inset 0 1px 0 var(--wm-c-wellLight), 0 0 0 1px var(--wm-c-keySide), 0 3px 0 var(--wm-c-keySide), 0 4px 7px var(--wm-c-metalShade);
+  transition: transform var(--rh-press) var(--wm-e-standard), box-shadow var(--rh-press) var(--wm-e-standard); }
+.lb.pri .lb-a { background: linear-gradient(var(--wm-c-accent), var(--wm-c-accent));
+  box-shadow: inset 0 1px 0 var(--wm-c-glassRim), 0 3px 0 var(--wm-c-metalShade), 0 3px 0 var(--wm-c-accent), 0 4px 8px var(--wm-c-metalShade); }
+[data-lang="a"] .lb.pri { color: var(--wm-c-accentInk); }
+[data-lang="a"] .lb:active .lb-a, [data-lang="a"] .lb.press .lb-a { transform: translateY(2px); box-shadow: inset 0 1px 3px var(--wm-c-metalShade), 0 0 0 1px var(--wm-c-keySide), 0 1px 0 var(--wm-c-keySide); }
+[data-lang="a"] .lb:active .lb-t, [data-lang="a"] .lb.press .lb-t { transform: translateY(2px); }
+/* B：两圈流线框；主按钮多一圈强调色内芯；悬停外圈流动；按下外圈收拢进内圈 */
+.lb .lb-b { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.lb .fl-out { stroke: var(--wm-c-flowB); stroke-width: 1; transform-box: fill-box; transform-origin: center; transition: transform var(--rh-press) var(--wm-e-standard); }
+.lb .fl-in { stroke: var(--wm-c-flowA); stroke-width: 1; }
+.lb.pri .fl-in, .lb.pri .fl-core { stroke: var(--wm-c-accentLine); }
+[data-lang="b"] .lb.pri { color: var(--wm-c-accent); font-weight: var(--wm-w-semibold); }
+.lb:hover .fl-out { stroke-dasharray: 6 4; animation: r5flow var(--rh-flow) linear infinite; }
+.lb:active .fl-out, .lb.press .fl-out { transform: scale(0.92, 0.8); }
+
+/* ---------- 开关 .lsw ---------- */
+.lsw { --p: 0; --press: 0; position: relative; width: 52px; height: 28px; padding: 0; border: 0; background: var(--wm-c-clear); cursor: pointer; flex: none; }
+.lsw:focus-visible { outline: var(--wm-z-focus) solid var(--wm-c-focus); outline-offset: 3px; border-radius: 16px; }
+.lsw-a { position: absolute; inset: 0; }
+.lsw-a .well { position: absolute; inset: 0; border-radius: 14px; background: var(--wm-c-wellBg); box-shadow: inset 0 2px 3px var(--wm-c-wellShade), inset 0 -1px 0 var(--wm-c-wellLight); }
+.lsw-a .led { position: absolute; left: 10px; top: 11px; width: 6px; height: 6px; border-radius: 50%; background: var(--wm-c-ink4); }
+.lsw[aria-checked="true"] .lsw-a .led { background: var(--wm-c-accent); box-shadow: 0 0 6px var(--wm-c-accent); }
+.lsw-a .knob { position: absolute; top: 2px; left: calc(2px + var(--p) * 24px); width: 24px; height: 24px; border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, var(--wm-c-metalHi), var(--wm-c-metalMid) 55%, var(--wm-c-metalLo));
+  box-shadow: 0 2px 3px var(--wm-c-metalShade), 0 0 0 1px var(--wm-c-metalEdge);
+  transform: translateY(calc(var(--press) * 1px)) scale(calc(1 - var(--press) * 0.04)); }
+.lsw-a .knurl { position: absolute; inset: 6px; border-radius: 50%; background: repeating-linear-gradient(90deg, var(--wm-c-metalLo) 0 1px, var(--wm-c-clear) 1px 3px); opacity: 0.7; }
+.lsw-b { position: absolute; inset: 0; width: 52px; height: 28px; overflow: visible; }
+.lsw-b .fl { stroke: var(--wm-c-flowB); stroke-width: 1; }
+.lsw.on-b .lsw-b .fl { stroke: var(--wm-c-accentLine); }
+.lsw-b .fl-body { fill: var(--wm-c-paper); stroke: var(--wm-c-flowA); stroke-width: 1.2; }
+.lsw.on-b .lsw-b .fl-body { stroke: var(--wm-c-accentLine); }
+.lsw-b .fl-dot { fill: var(--wm-c-flowA); }
+.lsw.on-b .lsw-b .fl-dot { fill: var(--wm-c-accent); }
+
+/* ---------- 方案选择 .lsel ---------- */
+.lsel { --ang: -48deg; position: relative; display: inline-flex; align-items: center; gap: 12px; }
+.lsel .opts { display: flex; flex-direction: column; gap: 2px; }
+.lsel .opts button { font: inherit; font-size: var(--wm-t-caption); text-align: left; border: 0; background: var(--wm-c-clear); color: var(--wm-c-ink2); padding: 2px 8px; border-radius: var(--wm-r-control); cursor: pointer; display: flex; gap: 8px; align-items: center; }
+.lsel .opts button b { font-family: var(--wm-font-mono); font-weight: var(--wm-w-medium); color: var(--wm-c-ink3); }
+.lsel .opts button[aria-checked="true"] { color: var(--wm-c-ink); font-weight: var(--wm-w-semibold); }
+.lsel .opts button[aria-checked="true"] b { color: var(--wm-c-accent); }
+.lsel .opts button:focus-visible { outline: var(--wm-z-focus) solid var(--wm-c-focus); }
+/* A：三档旋钮，带止点刻线与指针 */
+.lsel-a { position: relative; width: 60px; height: 60px; flex: none; cursor: grab; touch-action: none; }
+.lsel-a .dial { position: absolute; inset: 0; border-radius: 50%; }
+.lsel-a .tick { position: absolute; left: 29px; top: 0; width: 2px; height: 7px; background: var(--wm-c-ink3); transform-origin: 1px 30px; }
+.lsel-a .t0 { transform: rotate(-48deg); } .lsel-a .t1 { transform: rotate(0deg); } .lsel-a .t2 { transform: rotate(48deg); }
+.lsel-a .knob { position: absolute; left: 9px; top: 9px; width: 42px; height: 42px; border-radius: 50%; transform: rotate(var(--ang));
+  background: repeating-conic-gradient(var(--wm-c-metalLo) 0 5deg, var(--wm-c-metalHi) 5deg 10deg);
+  box-shadow: 0 3px 6px var(--wm-c-metalShade), 0 0 0 1px var(--wm-c-metalEdge); }
+.lsel-a .knurl { position: absolute; inset: 5px; border-radius: 50%; background: radial-gradient(circle at 40% 30%, var(--wm-c-metalHi), var(--wm-c-metalMid) 60%, var(--wm-c-metalLo)); box-shadow: inset 0 -1px 2px var(--wm-c-metalShade); }
+.lsel-a .ptr { position: absolute; left: 20px; top: 6px; width: 2px; height: 12px; border-radius: 1px; background: var(--wm-c-accent); }
+/* B：选项横排，四条流线在选中项汇聚 */
+[data-lang="b"] .lsel { flex-direction: column; align-items: stretch; gap: 0; }
+[data-lang="b"] .lsel .opts { flex-direction: row; gap: 4px; }
+[data-lang="b"] .lsel .opts button { padding: 4px 10px; }
+.lsel-b { width: 100%; height: 14px; display: block; }
+.lsel-b .fl { stroke: var(--wm-c-flowB); stroke-width: 1; }
+.lsel-b .fl:nth-child(2), .lsel-b .fl:nth-child(3) { stroke: var(--wm-c-accentLine); }
+
+/* ---------- 推杆 .lfd ---------- */
+.lfd { --v: 0.5; display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 12px; width: 100%; max-width: 380px; font-size: var(--wm-t-caption); color: var(--wm-c-ink2); }
+.lfd output { font-family: var(--wm-font-mono); color: var(--wm-c-ink); font-weight: var(--wm-w-semibold); }
+.lfd-box { position: relative; height: 28px; }
+.lfd-box input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: grab; }
+.lfd-box:has(input:focus-visible) { outline: var(--wm-z-focus) solid var(--wm-c-focus); outline-offset: 3px; border-radius: var(--wm-r-control); }
+.lfd-a .slot { position: absolute; left: 0; right: 0; top: 11px; height: 6px; border-radius: 3px; background: var(--wm-c-wellBg); box-shadow: inset 0 1px 2px var(--wm-c-wellShade), inset 0 -1px 0 var(--wm-c-wellLight); }
+.lfd-a .cap { position: absolute; top: 2px; left: calc(var(--v) * (100% - 16px)); width: 16px; height: 24px; border-radius: 3px;
+  background: linear-gradient(90deg, var(--wm-c-metalLo), var(--wm-c-metalHi) 45%, var(--wm-c-metalMid)); box-shadow: 0 2px 4px var(--wm-c-metalShade), 0 0 0 1px var(--wm-c-metalEdge); }
+.lfd-a .grip { position: absolute; left: 3px; right: 3px; top: 7px; height: 10px; background: repeating-linear-gradient(var(--wm-c-metalLo) 0 1px, var(--wm-c-clear) 1px 3px); }
+.lfd-b { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.lfd-b .fl { stroke: var(--wm-c-flowB); stroke-width: 1; }
+.lfd-b .fl:nth-child(2) { stroke: var(--wm-c-accentLine); }
+.lfd-b .fl-body { fill: var(--wm-c-paper); stroke: var(--wm-c-flowA); }
+
+/* ---------- 导航 .lnav ---------- */
+.lnav { --ny: 0px; position: relative; display: flex; flex-direction: column; gap: 4px; }
+.lnav button { font: inherit; font-size: var(--wm-t-body); height: 40px; border: 0; background: var(--wm-c-clear); color: var(--wm-c-ink2); border-radius: var(--wm-r-card); display: flex; align-items: center; gap: 12px; padding: 0 12px; cursor: pointer; position: relative; }
+.lnav button .ico { width: 18px; height: 18px; }
+.lnav button[aria-checked="true"] { color: var(--wm-c-ink); font-weight: var(--wm-w-semibold); }
+.lnav button:focus-visible { outline: var(--wm-z-focus) solid var(--wm-c-focus); }
+[data-lang="a"] .lnav button[aria-checked="true"] { background: var(--wm-c-wellBg); box-shadow: inset 0 2px 3px var(--wm-c-wellShade), inset 0 -1px 0 var(--wm-c-wellLight); }
+[data-lang="a"] .lnav button[aria-checked="true"]::before { content: ""; position: absolute; left: 6px; top: 14px; width: 4px; height: 12px; border-radius: 2px; background: var(--wm-c-accent); box-shadow: 0 0 6px var(--wm-c-accent); }
+.lnav-b { position: absolute; left: -10px; top: 0; width: 24px; height: 40px; transform: translateY(var(--ny)); transition: transform var(--rh-control) var(--wm-e-standard); overflow: visible; }
+.lnav-b .fl { stroke: var(--wm-c-flowB); stroke-width: 1; }
+.lnav-b .fl:nth-child(2) { stroke: var(--wm-c-accentLine); }
+
+/* ---------- 首页线稿与教学插图：随语言换笔触 ---------- */
+.m-frame2 { display: none; fill: none; stroke: var(--wm-c-flowB); stroke-width: 4; }
+[data-lang="a"] .m-frame { stroke: var(--wm-c-graphite); }
+[data-lang="b"] .m-frame { fill: var(--wm-c-clear); stroke: var(--wm-c-flowA); stroke-width: 4; }
+[data-lang="b"] .m-frame2 { display: inline; }
+[data-lang="b"] .m-win.pr .m-frame2 { stroke: var(--wm-c-accentLine); }
+[data-lang="a"] .draw { stroke: var(--wm-c-graphite); }
+[data-lang="a"] .draw.acc { stroke: var(--wm-c-accent); }
+[data-lang="b"] .draw { stroke: var(--wm-c-flowA); stroke-dasharray: 10 3; }
+[data-lang="b"] .draw.faint { stroke: var(--wm-c-flowC); }
+[data-lang="b"] .step.on .draw.anim { animation: r5flow var(--rh-flow) linear 3; stroke-dasharray: 10 3; stroke-dashoffset: 0; }
+.langbadge { font-size: var(--wm-t-micro); color: var(--wm-c-ink3); }
+
+/* 高对比：两套皮肤都退成系统色描边，去掉阴影与金属渐变 */
+[data-hc="1"] .lb .lb-a, [data-hc="1"] .lsw-a .knob, [data-hc="1"] .lsel-a .knob, [data-hc="1"] .lsel-a .knurl, [data-hc="1"] .lfd-a .cap { background: var(--wm-c-canvas); box-shadow: 0 0 0 1px var(--wm-c-ink); }
+[data-hc="1"] .lsw-a .well, [data-hc="1"] .lfd-a .slot { background: var(--wm-c-canvas); box-shadow: inset 0 0 0 1px var(--wm-c-ink); }
+[data-hc="1"] .lsw-a .knurl, [data-hc="1"] .lfd-a .grip { display: none; }
+
+.splash[hidden] { display: none; }
+.fadeslot { width: 320px; flex: none; }
+.homerow { padding: 10px 2px 0; margin-top: 10px; border-top: 1px solid var(--wm-c-hair); }
+
+
+/* ---------- 第 2 轮修正 ---------- */
+.lb kbd { background: var(--wm-c-clear); border-color: currentColor; color: inherit; opacity: 0.8; height: 18px; min-width: 0; padding: 0 4px; border-bottom-width: 1px; }
+.lsw-b .fl-cap { fill: var(--wm-c-paper); stroke: var(--wm-c-flowB); stroke-width: 1; }
+.lsw-b .fl-cap2 { fill: none; stroke: var(--wm-c-flowC); stroke-width: 1; }
+.lsw.on-b .lsw-b .fl-cap { stroke: var(--wm-c-accentLine); }
+.lnav-b { left: -6px; width: 16px; }
+#p-settings .slot { display: flex; justify-content: flex-end; }#p-settings .slot .ctl.gsl { width: 300px; }
+#p-settings .slot .ctl { display: inline-flex; }
+#p-settings .slot .ctl.gsl { display: block; }
+
+/* 第 3 轮：高对比下 A 主键底色交给系统色后，字色也要跟着换回正文色，否则看不见 */
+[data-hc="1"][data-lang="a"] .lb.pri { color: var(--wm-c-ink); }
+[data-hc="1"] .lb.pri .lb-a { box-shadow: 0 0 0 2px var(--wm-c-accent); }
+
+/* 对照条换行时（窄屏或高缩放）窗口整体下移，不压住产品标题栏 */
+.win { top: calc(var(--cmp-h, 44px) + 12px); transform: translateX(-50%); height: min(730px, calc(100vh - var(--cmp-h, 44px) - 24px)); }

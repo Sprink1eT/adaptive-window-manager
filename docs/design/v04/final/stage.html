@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:">
+<title>定稿舞台 · 线稿制图台</title>
+<link rel="stylesheet" href="../lib/direction.css">
+</head>
+<body>
+<canvas id="stage" aria-hidden="true"></canvas>
+<div class="bar">
+  <h1>定稿舞台 · 线稿制图台</h1><span class="sub">预览 = 虚线，执行 = 实线；编号全程不变；工具只在完整演示登场一次</span>
+  <span class="sp"></span>
+  <span class="note">桌面、壁纸与窗口均为页面内模拟 · A 热键 · Tab 换方案 · Esc 取消 · Enter 确认</span>
+  <span class="seg" role="group" aria-label="节奏"><button type="button" data-mode="full">完整演示</button><button type="button" data-mode="daily">日用快速</button><button type="button" data-mode="reduced">减少动态</button></span>
+  <span class="seg" role="group" aria-label="主题"><button type="button" data-theme="light">浅色</button><button type="button" data-theme="dark">深色</button><button type="button" data-theme="hc">高对比</button></span>
+  <button type="button" class="btn" id="replay">重播</button>
+</div>
+<script src="../lib/tokens.js"></script>
+<script src="../lib/story.js"></script>
+<script src="../lib/icons.js"></script>
+<script src="../lib/motion.js"></script>
+<script src="../lib/painter.js"></script>
+<script src="../lib/stage.js"></script>
+<script src="../lib/dir-common.js"></script>
+<script src="stage-final.js"></script>
+<script src="stage-alias.js"></script>
+<script src="../lib/direction-page.js"></script>
+</body>
+</html>

@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="zh-CN" data-material="mica">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'">
+<title>适窗 · 定稿样片</title>
+<link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="glass.css">
+</head>
+<body>
+<div class="desk" aria-hidden="true"></div>
+<div class="bgwin bw-a" aria-hidden="true"><div class="tb">游览 · 站点统计</div><div class="ln"></div><div class="ln"></div><div class="ln"></div><div class="ln"></div></div>
+<div class="bgwin term bw-b" aria-hidden="true"><div class="tb">栈台 · build</div><pre>&gt; cargo test --workspace
+   running 128 tests
+test result: ok. 128 passed</pre></div>
+
+<main class="win" id="win" aria-label="适窗">
+  <div class="mat" aria-hidden="true"><div class="mat-wall"></div><div class="mat-tint"></div><div class="mat-noise"></div></div>
+  <header class="titlebar">
+    <span class="brand"><svg class="brand-mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M3.5 9h17M10 9v10.5"/><circle class="acc-stroke" cx="16.5" cy="15" r="2.6"/></svg>适窗</span>
+    <span class="ready"><i class="dot"></i>托盘与热键已就绪</span><span class="simchip" title="壁纸、背景窗口、材质质感和舞台桌面都是本页自绘的模拟">背景为网页模拟</span>
+    <span class="sp"></span>
+    <span class="caps" aria-hidden="true"><span><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M6 12h12"/></svg></span><span><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="6.5" y="6.5" width="11" height="11"/></svg></span><span><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M7 7l10 10M17 7L7 17"/></svg></span></span>
+  </header>
+  <div class="body">
+    <nav class="rail" aria-label="主导航"><div id="nav"></div></nav>
+    <div class="main" id="main">
+
+      <!-- 首页 -->
+      <section class="page" id="p-home" aria-labelledby="h-home">
+        <h1 class="pt" id="h-home">窗口刚好装下内容</h1>
+        <p class="lede">按一下热键，当前窗口换成内容刚好装下的尺寸；多个窗口先看方案，确认前一个都不会动。</p>
+        <div class="hero">
+          <div class="panel board">
+            <div class="cap"><b>当前桌面 · 7 个窗口</b><span id="homeSeg"></span></div>
+            <svg id="mini" viewBox="0 0 2560 1440" role="img" aria-label="当前桌面窗口的线稿示意"></svg>
+          </div>
+          <div class="acts">
+            <div class="panel act"><div class="at"><h3>适配当前窗口</h3><span class="keys"><kbd>Ctrl</kbd><kbd>Alt</kbd><kbd>F</kbd></span></div>
+              <p>有记录 100 ms 内恢复；没有就自动测一次，测完可以撤销。</p><div class="ab"><button type="button" class="btn" id="btnFit">适配当前窗口</button></div></div>
+            <div class="panel act"><div class="at"><h3>排布全部窗口</h3><span class="keys"><kbd>Ctrl</kbd><kbd>Alt</kbd><kbd>A</kbd></span></div>
+              <p>先看三个方案，确认前窗口一个都不动；Esc 原样退回。</p><div class="ab"><button type="button" class="gbtn pri g" id="btnArrange">预览排布</button></div></div>
+          </div>
+        </div>
+        <h2 class="st">最近</h2>
+        <div class="panel recent" aria-label="最近操作">
+          <div class="row"><span class="tx"><b>栈台 · build</b><span>适配到 1280 × 860，比原来小 23%</span></span><span class="when">2 分钟前</span><button type="button" class="btn">撤销</button></div>
+          <div class="row"><span class="tx"><b>排布 · 写作优先</b><span>7 个窗口就位，私语全程只显示图标</span></span><span class="when">今天 09:12</span><button type="button" class="btn">撤销</button></div>
+        </div>
+      </section>
+
+      <!-- 排布舞台 -->
+      <section class="page" id="p-stage" aria-labelledby="h-stage">
+        <div class="phead"><div><h1 class="pt" id="h-stage">排布舞台</h1>
+        <p class="lede">虚线是预览，窗口还没动；Enter 后变实线，真实窗口已经就位。Tab 换方案，1–3 直选，连按热键 = 下一方案。</p></div>
+        <div class="stagebar"><span id="modeSeg"></span><button type="button" class="btn" id="btnReplay">重播剧本</button><button type="button" class="btn" id="btnHotkey">按热键 <kbd>A</kbd></button></div></div>
+        <div class="stagewrap">
+          <canvas id="stage" aria-hidden="true"></canvas>
+          <div class="plancard" id="plancard" role="group" aria-label="排布方案">
+            <span id="planSeg"></span>
+            <span class="meta" id="planMeta"></span><span class="sp"></span>
+            <button type="button" class="btn" id="planCancel">取消 <kbd>Esc</kbd></button>
+            <button type="button" class="gbtn pri g sm" id="planApply">应用 <kbd>Enter</kbd></button>
+          </div>
+        </div>
+
+      </section>
+
+      <!-- 教学 -->
+      <section class="page" id="p-learn" aria-labelledby="h-learn">
+        <h1 class="pt" id="h-learn">三步上手</h1>
+        <p class="lede">每天用的是快速版；这里的完整演示只放一次，让你看清线是怎么画出来的。</p>
+        <div class="steps">
+          <article class="panel step"><span class="n">01</span>
+            <svg viewBox="0 0 240 120" aria-hidden="true"><rect class="draw faint dash" x="30" y="20" width="180" height="84" rx="3"/><rect class="draw acc anim" x="60" y="30" width="118" height="64" rx="3"/><path class="draw faint" d="M60 108h118M60 104v8M178 104v8"/></svg>
+            <h3>适配一个窗口</h3><p>按 <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>F</kbd>，当前窗口缩到内容刚好装下。不满意按 <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>Z</kbd> 撤销。</p></article>
+          <article class="panel step"><span class="n">02</span>
+            <svg viewBox="0 0 240 120" aria-hidden="true"><path class="draw faint" d="M10 14h220M10 106h220M120 6v108"/><rect class="draw dash" x="14" y="18" width="102" height="84" rx="2"/><rect class="draw dash" x="124" y="18" width="102" height="40" rx="2"/><rect class="draw dash" x="124" y="62" width="102" height="40" rx="2"/><path class="draw acc anim" d="M60 60L170 38"/></svg>
+            <h3>预览排布</h3><p>按 <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>A</kbd> 看到虚线方案。编号跟着窗口走，Tab 换下一个方案。</p></article>
+          <article class="panel step"><span class="n">03</span>
+            <svg viewBox="0 0 240 120" aria-hidden="true"><rect class="draw acc anim" x="14" y="18" width="102" height="84" rx="2"/><rect class="draw anim" x="124" y="18" width="102" height="40" rx="2"/><rect class="draw anim" x="124" y="62" width="102" height="40" rx="2"/><path class="draw" d="M100 28l4 4 8-8"/></svg>
+            <h3>确认或退回</h3><p>Enter 后线变实，窗口就位；Esc 一切照旧。受保护的窗口自始至终只显示图标和盾牌。</p></article>
+        </div>
+        <h2 class="st">完整演示</h2>
+        <div class="panel"><div class="row"><span class="tx"><b>看一遍丁字尺、三角板和铅笔怎样画出方案</b><span>约 4 秒，只在这里出现；日常排布不会播放工具。</span></span><span id="learnSpeed"></span><button type="button" class="gbtn pri g" id="btnDemo">播放完整演示</button></div></div>
+      </section>
+
+      <!-- 设置 -->
+      <section class="page" id="p-settings" aria-labelledby="h-set">
+        <h1 class="pt" id="h-set">设置</h1>
+        <p class="lede">外观、舞台与隐私。改动立即生效。</p>
+        <h2 class="st">窗口背景</h2>
+        <div class="panel">
+          <div class="mats" id="mats" role="radiogroup" aria-label="窗口背景"></div>
+          <p class="hint">材质只决定窗口底：Mica 只取一次壁纸色调，开销低；Acrylic 透出背后的窗口，开销高，拖动可能卡顿；窗口不在前台、透明效果关或节电时，系统都会改成纯色。真正影响流畅度的是下面的“控件光学”。此处效果为网页模拟。</p>
+        </div>
+        <div class="panel mt" id="appearanceRows"></div>
+        <h2 class="st">舞台</h2>
+        <div class="panel" id="stageRows"></div>
+        <h2 class="st">系统开关（样片模拟）</h2>
+        <div class="panel" id="sysRows"></div>
+        <h2 class="st">隐私</h2>
+        <div class="panel" id="privRows"></div>
+        <h2 class="st">快捷键</h2>
+        <div class="panel">
+          <div class="row"><span class="tx"><b>适配当前窗口</b></span><span class="keys"><kbd>Ctrl</kbd><kbd>Alt</kbd><kbd>F</kbd></span></div>
+          <div class="row"><span class="tx"><b>排布全部窗口</b><span>预览中再按一次 = 下一个方案</span></span><span class="keys"><kbd>Ctrl</kbd><kbd>Alt</kbd><kbd>A</kbd></span></div>
+          <div class="row"><span class="tx"><b>撤销上一次</b></span><span class="keys"><kbd>Ctrl</kbd><kbd>Alt</kbd><kbd>Z</kbd></span></div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <div class="splash" id="splash" aria-hidden="true">
+    <svg viewBox="0 0 1180 760" preserveAspectRatio="none"><path class="ln l1" d="M0 40H1180"/><path class="ln l2" d="M0 732H1180"/><path class="ln l3" d="M208 0V760"/><path class="ln l4" d="M1152 0V760"/></svg>
+    <div class="word"><b>适窗</b><span>内容感知自适应窗口管理器</span><div class="sp-scale" id="spScale"></div></div>
+    <span class="skip">托盘与热键已就绪 · 按任意键跳过</span>
+  </div>
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+</main>
+<p class="simnote" id="simnote">样片说明：壁纸、背景窗口、Mica / Mica Alt / Acrylic 质感和舞台里的桌面都是本页自绘的模拟，不是系统材质，也不读取真实桌面；没有网络请求。</p>
+
+<script src="../lib/tokens.js"></script>
+<script src="../lib/story.js"></script>
+<script src="../lib/icons.js"></script>
+<script src="../lib/motion.js"></script>
+<script src="../lib/painter.js"></script>
+<script src="../lib/stage.js"></script>
+<script src="../lib/dir-common.js"></script>
+<script src="stage-final.js"></script>
+<script src="glass.js"></script>
+<script src="app.js"></script>
+<script src="selftest.js"></script>
+</body>
+</html>
