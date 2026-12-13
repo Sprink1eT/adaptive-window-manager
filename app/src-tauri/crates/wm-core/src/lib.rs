@@ -148,3 +148,6 @@ mod tests {
 
 /// 可见边框补偿的纯几何。
 pub mod frame_geometry;
+
+/// 事务式撤销历史。
+pub mod undo_history;
