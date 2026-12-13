@@ -39,10 +39,10 @@ pub enum WindowState {
 /// 所有写操作必须回后端执行，句柄复用也不会在前端指错窗口。
 ///
 /// 隐私约束在类型层强制（审查 P2-4）：字段私有，只能经 [`WindowInfo::try_new`]
-/// 构造并校验；序列化再兜一层，隐私窗的 title 恒输出 null——即使将来有人
-/// 从别处拼出一个实例，标题也到不了线缆上。
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase")]
+/// 构造并校验；反序列化入站同步抹标题，序列化再兜一层，隐私窗的 title
+/// 恒输出 null——即使将来有人从别处拼出一个实例，标题也到不了线缆上。
+/// Debug 手写脱敏（第二轮复审 N-1）：任何窗口的标题都不进日志输出。
+#[derive(Clone, PartialEq, Eq)]
 pub struct WindowInfo {
     /// 会话内不透明标识（后端按 HWND + 身份令牌生成）。同一窗口生命周期内
     /// 稳定不变、关闭后不复用、不得由 HWND 数值可逆推导（禁 `win-<hwnd>`）。
@@ -67,8 +67,8 @@ pub struct WindowInfo {
 }
 
 /// `WindowInfo::try_new` 的输入包：字段全公开地拼在这一包里，
-/// 真正的 `WindowInfo` 只能从它经校验产生。
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// 真正的 `WindowInfo` 只能从它经校验产生。Debug 同样脱敏标题。
+#[derive(Clone, PartialEq, Eq)]
 pub struct WindowInfoInput {
     pub window_id: String,
     pub app_id: String,
@@ -149,8 +149,13 @@ impl WindowInfo {
     pub fn is_private(&self) -> bool {
         self.is_private
     }
+    /// 隐私窗恒返回 None：与反序列化抹除叠加防御，任何途径得到的实例都读不到标题。
     pub fn title(&self) -> Option<&str> {
-        self.title.as_deref()
+        if self.is_private {
+            None
+        } else {
+            self.title.as_deref()
+        }
     }
 }
 
@@ -191,6 +196,80 @@ impl Serialize for WindowInfo {
             },
         };
         wire.serialize(serializer)
+    }
+}
+
+/// 手写 Debug：标题一律占位符。AGENTS 禁止标题进日志，
+/// 派生 Debug 会把 Some(标题全文) 写出去，故所有窗口的 title 都脱敏，
+/// 非隐私窗口也不例外。
+impl std::fmt::Debug for WindowInfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WindowInfo")
+            .field("window_id", &self.window_id)
+            .field("app_id", &self.app_id)
+            .field("app_name", &self.app_name)
+            .field("icon_ref", &self.icon_ref)
+            .field("visible_bounds", &self.visible_bounds)
+            .field("monitor_id", &self.monitor_id)
+            .field("dpi", &self.dpi)
+            .field("window_state", &self.window_state)
+            .field("is_private", &self.is_private)
+            .field("title", &self.title.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
+}
+
+/// 输入包同样手写 Debug（构造入参若被打印也不得带出标题）。
+impl std::fmt::Debug for WindowInfoInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WindowInfoInput")
+            .field("window_id", &self.window_id)
+            .field("app_id", &self.app_id)
+            .field("app_name", &self.app_name)
+            .field("icon_ref", &self.icon_ref)
+            .field("visible_bounds", &self.visible_bounds)
+            .field("monitor_id", &self.monitor_id)
+            .field("dpi", &self.dpi)
+            .field("window_state", &self.window_state)
+            .field("is_private", &self.is_private)
+            .field("title", &self.title.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
+}
+
+/// 手写 Deserialize：入站即抹掉隐私窗标题，不让它存进实例内存。
+impl<'de> Deserialize<'de> for WindowInfo {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Wire {
+            window_id: String,
+            app_id: String,
+            app_name: String,
+            icon_ref: Option<String>,
+            visible_bounds: Option<Rect>,
+            monitor_id: Option<String>,
+            dpi: u32,
+            window_state: WindowState,
+            is_private: bool,
+            title: Option<String>,
+        }
+        let wire = Wire::deserialize(deserializer)?;
+        Ok(Self {
+            window_id: wire.window_id,
+            app_id: wire.app_id,
+            app_name: wire.app_name,
+            icon_ref: wire.icon_ref,
+            visible_bounds: wire.visible_bounds,
+            monitor_id: wire.monitor_id,
+            dpi: wire.dpi,
+            window_state: wire.window_state,
+            is_private: wire.is_private,
+            title: if wire.is_private { None } else { wire.title },
+        })
     }
 }
 

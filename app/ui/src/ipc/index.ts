@@ -35,5 +35,14 @@ function envMode(): IpcMode | undefined {
 /** 按开关创建客户端。单测环境默认模拟层，测试文件也可显式传参锁定。 */
 export function createIpcClient(mode?: IpcMode): IpcClient {
   const resolved = mode ?? envMode() ?? "real";
-  return resolved === "mock" ? new MockIpcClient() : new TauriIpcClient();
+  const client: IpcClient =
+    resolved === "mock" ? new MockIpcClient() : new TauriIpcClient();
+  // 默认接线（第二轮复审 N-2）：事件违规不静默，进应用日志。
+  // 违规对象只有事件名、字段路径与原因码，不含负载内容，可以安全记录。
+  void client
+    .onContractViolation((violation) => {
+      console.warn("IPC 事件契约违规", violation);
+    })
+    .catch(() => undefined);
+  return client;
 }

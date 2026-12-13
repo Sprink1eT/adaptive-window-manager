@@ -104,7 +104,11 @@ export class TauriIpcClient implements IpcClient {
 
   private notifyViolation(violation: ContractViolation): void {
     for (const handler of this.violationHandlers) {
-      handler(violation);
+      try {
+        handler(violation);
+      } catch {
+        // 单个订阅者抛错不能中断其余订阅者与 Tauri 事件回调。
+      }
     }
   }
 

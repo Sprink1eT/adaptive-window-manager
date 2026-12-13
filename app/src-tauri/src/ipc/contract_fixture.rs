@@ -383,6 +383,14 @@ mod tests {
         let doc = fixture();
         for sample in doc["invalid_samples"].as_array().expect("应有反例数组") {
             let name = sample["name"].as_str().expect("应有 name");
+            // 隐私窗带标题在两端处置不同但都保隐私：Rust 入站反序列化直接抹掉标题
+            // （此后 validate 通过、title() 为 None），TS 校验器整批拒收。
+            if name == "private-window-with-title" {
+                let window: WindowInfo =
+                    serde_json::from_value(sample["value"].clone()).expect("隐私窗应能入站解析");
+                assert_eq!(window.title(), None, "入站必须抹掉隐私标题");
+                continue;
+            }
             let kind = sample["kind"].as_str().expect("应有 kind");
             let value = &sample["value"];
             let rejected = match kind {
@@ -498,5 +506,37 @@ mod tests {
         .expect("应能解析");
         let wire = serde_json::to_value(&sneaky).expect("应能序列化");
         assert_eq!(wire["title"], Value::Null, "序列化兜底必须抹掉隐私标题");
+        // 复审 N-1：反序列化得到的隐私窗，title() 与 Clone 后都必须读不到标题。
+        assert_eq!(sneaky.title(), None, "反序列化隐私窗的 title() 必须为 None");
+        assert_eq!(sneaky.clone().title(), None, "Clone 后仍必须为 None");
+        let debug = format!("{sneaky:?}");
+        assert!(!debug.contains("不应外泄"), "Debug 不得含标题原文: {debug}");
+        // 非隐私窗的标题同样不进 Debug 日志（占位符输出），但 title() 正常返回。
+        let plain = WindowInfo::try_new(WindowInfoInput {
+            window_id: "win-2".into(),
+            app_id: "notepad.exe".into(),
+            app_name: "记事本".into(),
+            icon_ref: None,
+            visible_bounds: None,
+            monitor_id: None,
+            dpi: 96,
+            window_state: WindowState::Normal,
+            is_private: false,
+            title: Some("虚构标题不应进日志".into()),
+        })
+        .expect("非隐私窗应能构造");
+        assert_eq!(plain.title(), Some("虚构标题不应进日志"));
+        let debug = format!("{plain:?}");
+        assert!(debug.contains("<redacted>"), "Debug 应输出占位符: {debug}");
+        assert!(
+            !debug.contains("虚构标题不应进日志"),
+            "Debug 不得含标题原文: {debug}"
+        );
+        // 输入包被打印时同样不得带出标题。
+        let input_debug = format!("{:?}", base);
+        assert!(
+            !input_debug.contains("不应外泄"),
+            "输入包 Debug 不得含标题: {input_debug}"
+        );
     }
 }

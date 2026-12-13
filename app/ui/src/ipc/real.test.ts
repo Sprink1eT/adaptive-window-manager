@@ -2,6 +2,7 @@ import { emit } from "@tauri-apps/api/event";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { createIpcClient } from "./index";
 import { TauriIpcClient } from "./real";
 import { CONTRACT_VERSION, IPC_EVENTS } from "./types";
 
@@ -70,6 +71,43 @@ describe("TauriIpcClient（mockIPC）", () => {
       field: "event.contractVersion",
       reasonCode: "incompatible_version",
     });
+  });
+
+  it("createIpcClient 默认接线把违规记到 console.warn 且不含负载", async () => {
+    mockIPC(() => undefined, { shouldMockEvents: true });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const client = createIpcClient("real");
+      await client.onWindowsChanged(vi.fn());
+      await emit(IPC_EVENTS.windowsChanged, {
+        contractVersion: "2.0.0",
+        windows: [
+          {
+            windowId: "win-x",
+            appId: "notepad.exe",
+            appName: "记事本",
+            iconRef: null,
+            visibleBounds: null,
+            monitorId: null,
+            dpi: 96,
+            windowState: "normal",
+            isPrivate: false,
+            title: "负载标记不应出现",
+          },
+        ],
+        changedAtMs: 1,
+      });
+      await vi.waitFor(() => expect(warn).toHaveBeenCalledTimes(1));
+      expect(warn).toHaveBeenCalledWith("IPC 事件契约违规", {
+        eventName: IPC_EVENTS.windowsChanged,
+        field: "event.contractVersion",
+        reasonCode: "incompatible_version",
+      });
+      const logged = JSON.stringify(warn.mock.calls);
+      expect(logged).not.toContain("负载标记不应出现");
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("事件形状脏时以 invalid_payload 报告", async () => {
