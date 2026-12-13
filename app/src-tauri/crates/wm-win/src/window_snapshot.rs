@@ -26,6 +26,15 @@ impl std::fmt::Debug for WindowIdentity {
 }
 
 impl WindowIdentity {
+    /// 所属进程 ID，仅供本 crate 内部做提权检测使用。
+    ///
+    /// 裸 PID 不对外公开：公开类型与日志都只用混淆标识，避免把进程标识
+    /// 泄漏到上层或日志文件；提权检测要在已复核身份后按 PID 查令牌，
+    /// 因此需要在 crate 内打开这条只读通道。
+    pub(crate) fn pid(&self) -> u32 {
+        self.owner.pid
+    }
+
     /// 供操作日志使用的匿名标识：同一会话内同一窗口稳定一致。
     ///
     /// 日志要能把同一窗口的多次操作对上，但不能写入原始 HWND/PID，

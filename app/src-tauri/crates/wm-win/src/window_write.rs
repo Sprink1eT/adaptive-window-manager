@@ -21,6 +21,7 @@ use wm_core::window_write::{
     WriteDecision,
 };
 
+use crate::elevation::ElevationCheck;
 use crate::window_snapshot::{
     FrameBounds, SnapshotError, WindowFrame, WindowIdentity, WindowSnapshot, WindowState,
 };
@@ -82,6 +83,8 @@ pub enum WriteRejectReason {
     WindowGone,
     IdentityMismatch,
     Snapshot(SnapshotError),
+    /// 目标受 UIPI 拦截：完整性级别更高、同级带 UIAccess，或进程打开被拒。
+    ElevatedWindow,
     AccessDenied {
         api: &'static str,
         last_error: u32,
@@ -149,6 +152,7 @@ impl WriteRejectReason {
             WriteRejectReason::WindowGone => "window_gone",
             WriteRejectReason::IdentityMismatch => "identity_mismatch",
             WriteRejectReason::Snapshot(error) => snapshot_code(error),
+            WriteRejectReason::ElevatedWindow => "elevated_window",
             WriteRejectReason::AccessDenied { .. } => "access_denied",
             WriteRejectReason::ApiFailure { .. } => "api_failure",
             WriteRejectReason::RestoreNotEffective => "restore_not_effective",
@@ -186,6 +190,8 @@ trait WriteApi {
     fn is_cloaked(&self, hwnd: HWND) -> bool;
     fn show_restore(&self, hwnd: HWND) -> Result<(), PlatformFailure>;
     fn set_window_pos(&self, hwnd: HWND, outer: Rect) -> Result<(), PlatformFailure>;
+    /// 写任何东西之前按已核实身份查一次提权/UIPI（只读进程令牌，不动窗口）。
+    fn check_elevation(&self, identity: &WindowIdentity) -> ElevationCheck;
 }
 
 /// 把一个已核实身份的窗口设到目标可见边框，并回读验证。
@@ -405,6 +411,24 @@ fn classify_readback_snapshot(
     }
 }
 
+/// 按已核实身份查提权；命中拦截类结论直接拒绝，绝不静默放行后到写入才报错。
+fn reject_if_uipi_blocked(
+    api: &impl WriteApi,
+    identity: &WindowIdentity,
+) -> Result<(), WriteOutcome> {
+    let reason = match api.check_elevation(identity) {
+        ElevationCheck::Writable => return Ok(()),
+        ElevationCheck::BlockedByUipi { .. } | ElevationCheck::AccessDenied { .. } => {
+            WriteRejectReason::ElevatedWindow
+        }
+        ElevationCheck::ProcessGone => WriteRejectReason::WindowGone,
+        ElevationCheck::QueryFailed { api, last_error } => {
+            WriteRejectReason::ApiFailure { api, last_error }
+        }
+    };
+    Err(WriteOutcome::Rejected { reason })
+}
+
 /// 写前准备：复核身份、读快照、按状态决策，必要时还原并重读普通态快照。
 fn prepare(
     api: &impl WriteApi,
@@ -429,14 +453,23 @@ fn prepare(
                 actual: current_visible(&snapshot),
             })
         }
-        WriteDecision::Direct => Ok(Prepared {
-            snapshot,
-            restored: false,
-        }),
-        WriteDecision::RestoreThenDirect => restore(api, hwnd, identity).map(|snapshot| Prepared {
-            snapshot,
-            restored: true,
-        }),
+        // 提权预检必须在任何还原/无操作成功/写入之前：先还原最大化提权窗再被拒，
+        // 窗口已被惊动且会被误计受影响；位置恰在目标的提权窗也不能假报成功进撤销栈。
+        // 隐藏/cloaked 已在上面先跳过，不触发提权检查。
+        WriteDecision::Direct => {
+            reject_if_uipi_blocked(api, identity)?;
+            Ok(Prepared {
+                snapshot,
+                restored: false,
+            })
+        }
+        WriteDecision::RestoreThenDirect => {
+            reject_if_uipi_blocked(api, identity)?;
+            restore(api, hwnd, identity).map(|snapshot| Prepared {
+                snapshot,
+                restored: true,
+            })
+        }
     }
 }
 
