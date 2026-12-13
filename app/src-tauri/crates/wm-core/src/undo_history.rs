@@ -16,6 +16,8 @@ pub enum Error {
     Empty,
     /// 项目不存在。
     InvalidItem,
+    /// 本轮完成，需显式重试或放弃失败项。
+    RetryRequired,
     /// 容量必须大于零。
     InvalidCapacity,
 }
@@ -28,8 +30,13 @@ enum Active<K, S> {
     Restoring {
         group: Group<K, S>,
         attempt: Option<Token>,
+        failed: Vec<(K, S)>,
+        round: Token,
     },
 }
+/// 本轮失败快照及其重试凭证。
+pub type RetryState<'a, K, S> = (&'a Token, &'a [(K, S)]);
+
 /// 单写者历史，待决快照独立于已提交历史。
 pub struct UndoHistory<K, S> {
     capacity: usize,
@@ -132,6 +139,8 @@ impl<K: Eq, S> UndoHistory<K, S> {
             Some(Active::Restoring {
                 group,
                 attempt: None,
+                failed: Vec::new(),
+                round: Self::token(),
             })
         };
         Ok(())
@@ -145,25 +154,38 @@ impl<K: Eq, S> UndoHistory<K, S> {
         self.active = Some(Active::Restoring {
             group,
             attempt: None,
+            failed: Vec::new(),
+            round: Self::token(),
         });
         Ok(())
     }
     /// 借出下一项和唯一尝试凭证，确认前禁止再次取出。
     pub fn next_item(&mut self) -> Result<(Token, &K, &S), Error> {
         match &mut self.active {
-            Some(Active::Restoring { group, attempt }) if attempt.is_none() => {
+            Some(Active::Restoring { group, attempt, .. })
+                if attempt.is_none() && !group.items.is_empty() =>
+            {
                 let token = Self::token();
                 *attempt = Some(token.clone());
                 let (key, snapshot) = &group.items[0];
                 Ok((token, key, snapshot))
             }
-            Some(Active::Restoring { .. }) => Err(Error::Busy),
+            Some(Active::Restoring {
+                attempt: Some(_), ..
+            }) => Err(Error::Busy),
+            Some(Active::Restoring { .. }) => Err(Error::RetryRequired),
             _ => Err(Error::Empty),
         }
     }
     /// 成功后移除该项，失败后保留以供重试。
     pub fn confirm(&mut self, token: &Token, succeeded: bool) -> Result<(), Error> {
-        let Some(Active::Restoring { group, attempt }) = &mut self.active else {
+        let Some(Active::Restoring {
+            group,
+            attempt,
+            failed,
+            ..
+        }) = &mut self.active
+        else {
             return Err(Error::InvalidToken);
         };
         let Some(expected) = attempt else {
@@ -172,13 +194,57 @@ impl<K: Eq, S> UndoHistory<K, S> {
         if !Self::matches(expected, token) {
             return Err(Error::InvalidToken);
         }
-        if succeeded {
-            group.items.remove(0);
+        let item = group.items.remove(0);
+        if !succeeded {
+            failed.push(item);
         }
         *attempt = None;
-        if group.items.is_empty() {
+        if group.items.is_empty() && failed.is_empty() {
             self.active = None;
         }
         Ok(())
+    }
+    /// 本轮结束后读取失败项及本轮凭证。
+    pub fn retry_state(&self) -> Result<RetryState<'_, K, S>, Error> {
+        match &self.active {
+            Some(Active::Restoring {
+                group,
+                attempt: None,
+                failed,
+                round,
+            }) if group.items.is_empty() && !failed.is_empty() => Ok((round, failed)),
+            Some(Active::Restoring { .. }) => Err(Error::Busy),
+            _ => Err(Error::Empty),
+        }
+    }
+    /// 显式开始新一轮，仅处理前一轮失败项。
+    pub fn retry(&mut self, token: &Token) -> Result<(), Error> {
+        let (expected, _) = self.retry_state()?;
+        if !Self::matches(expected, token) {
+            return Err(Error::InvalidToken);
+        }
+        let Some(Active::Restoring {
+            group,
+            failed,
+            round,
+            ..
+        }) = &mut self.active
+        else {
+            unreachable!()
+        };
+        group.items = std::mem::take(failed);
+        *round = Self::token();
+        Ok(())
+    }
+    /// 确认放弃本轮所有失败项，并交还完整快照供调用方报告。
+    pub fn abandon(&mut self, token: &Token) -> Result<Vec<(K, S)>, Error> {
+        let (expected, _) = self.retry_state()?;
+        if !Self::matches(expected, token) {
+            return Err(Error::InvalidToken);
+        }
+        let Some(Active::Restoring { failed, .. }) = self.active.take() else {
+            unreachable!()
+        };
+        Ok(failed)
     }
 }
