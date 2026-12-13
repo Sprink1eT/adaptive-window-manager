@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   CONTRACT_VERSION,
+  HOTKEY_ERROR_CODES,
   IPC_COMMAND_NAMES,
   IPC_EVENTS,
 } from "./types";
@@ -18,8 +19,9 @@ import {
   parseListWindowsResponse,
   parseOperationFinishedEvent,
   parseOperationProgressEvent,
-  parseSetHotkeyBindingRequest,
-  parseSetHotkeyBindingResponse,
+  parseHotkeyErrorCode,
+  parseSetHotkeyBindingsRequest,
+  parseSetHotkeyBindingsResponse,
   parseSetSettingsRequest,
   parseSetSettingsResponse,
   parseUndoLastResponse,
@@ -44,6 +46,8 @@ interface ContractFixture {
     compatible: boolean;
   }>;
   commands: Record<string, { request: unknown; response: unknown }>;
+  command_variants: Record<string, Record<string, unknown>>;
+  hotkey_error_codes: string[];
   events: Record<string, unknown>;
   errors: unknown[];
   invalid_samples: Array<{ name: string; window: unknown }>;
@@ -87,13 +91,16 @@ describe("共享样例与前端契约类型", () => {
       listHotkeys.response,
     );
 
-    const setHotkey = fixture.commands.set_hotkey_binding;
-    expect(parseSetHotkeyBindingRequest(setHotkey.request)).toEqual(
+    const setHotkey = fixture.commands.set_hotkey_bindings;
+    expect(parseSetHotkeyBindingsRequest(setHotkey.request)).toEqual(
       setHotkey.request,
     );
-    expect(parseSetHotkeyBindingResponse(setHotkey.response)).toEqual(
+    expect(parseSetHotkeyBindingsResponse(setHotkey.response)).toEqual(
       setHotkey.response,
     );
+    // 回滚终态与 applied 共用同一响应形状，单独锁住。
+    const rolledBack = fixture.command_variants.set_hotkey_bindings.rolled_back;
+    expect(parseSetHotkeyBindingsResponse(rolledBack)).toEqual(rolledBack);
 
     const getSettings = fixture.commands.get_settings;
     expect(parseEmptyRequest(getSettings.request)).toEqual(getSettings.request);
@@ -137,7 +144,9 @@ describe("共享样例与前端契约类型", () => {
     expect([...new Set(codes)].sort()).toEqual(
       [
         "busy",
-        "hotkey_conflict",
+        "hotkey_invalid_chord",
+        "hotkey_target_duplicates",
+        "hotkey_target_reserved",
         "incompatible_contract",
         "internal",
         "invalid_argument",
@@ -146,6 +155,14 @@ describe("共享样例与前端契约类型", () => {
         "window_not_found",
       ].sort(),
     );
+  });
+
+  it("热键错误码清单与契约枚举一致", () => {
+    expect(fixture.hotkey_error_codes).toEqual([...HOTKEY_ERROR_CODES]);
+    for (const code of fixture.hotkey_error_codes) {
+      expect(parseHotkeyErrorCode(code, "code")).toBe(code);
+    }
+    expect(() => parseHotkeyErrorCode("hotkey_conflict", "code")).toThrow();
   });
 
   it("不合契约的窗口样例被拒绝", () => {

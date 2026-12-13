@@ -67,27 +67,82 @@ describe("MockIpcClient 默认数据", () => {
     );
   });
 
-  it("热键冲突时抛冲突错误且原绑定不变", async () => {
+  it("整表无冲突时应用成功且回读一致", async () => {
     const client = new MockIpcClient();
-    await expect(
-      client.setHotkeyBinding({ action: "fit", chord: "Ctrl+Alt+S" }),
-    ).rejects.toMatchObject({
-      code: "hotkey_conflict",
-      action: "fit",
-      conflictingAction: "save",
-    });
     const { bindings } = await client.listHotkeyBindings();
-    expect(bindings.find((item) => item.action === "fit")?.chord).toBe(
+    const target = bindings.map((item) =>
+      item.action === "fit" ? { ...item, chord: "Ctrl+Alt+G" } : item,
+    );
+    await expect(client.setHotkeyBindings({ bindings: target })).resolves.toMatchObject({
+      outcome: "applied",
+      failedAction: null,
+      failedChord: null,
+    });
+    const after = await client.listHotkeyBindings();
+    expect(after.bindings.find((item) => item.action === "fit")?.chord).toBe(
+      "Ctrl+Alt+G",
+    );
+  });
+
+  it("目标表内部重复被拒绝且原绑定不变", async () => {
+    const client = new MockIpcClient();
+    const { bindings } = await client.listHotkeyBindings();
+    const target = bindings.map((item) =>
+      item.action === "fit" ? { ...item, chord: "Ctrl+Alt+S" } : item,
+    );
+    await expect(client.setHotkeyBindings({ bindings: target })).rejects.toMatchObject({
+      code: "hotkey_target_duplicates",
+      groups: [{ chord: "Ctrl+Alt+S", actions: ["fit", "save"] }],
+    });
+    const after = await client.listHotkeyBindings();
+    expect(after.bindings.find((item) => item.action === "fit")?.chord).toBe(
       "Ctrl+Alt+F",
     );
   });
 
-  it("解绑后绑定变为未启用", async () => {
+  it("命中保留组合 Win+L 被拒绝且不编造冲突动作", async () => {
     const client = new MockIpcClient();
-    await expect(
-      client.setHotkeyBinding({ action: "fit", chord: null }),
-    ).resolves.toEqual({
-      binding: { action: "fit", chord: null, enabled: false },
+    const { bindings } = await client.listHotkeyBindings();
+    const target = bindings.map((item) =>
+      item.action === "fit" ? { ...item, chord: "Win+L" } : item,
+    );
+    const error = await client
+      .setHotkeyBindings({ bindings: target })
+      .catch((caught: unknown) => caught);
+    expect(error).toMatchObject({
+      code: "hotkey_target_reserved",
+      hits: [{ action: "fit", chord: "Win+L" }],
+    });
+    expect(error).not.toHaveProperty("conflictingAction");
+  });
+
+  it("注册失败时回滚为原表并报告失败条目", async () => {
+    const client = new MockIpcClient({ registerFailureAction: "save" });
+    const { bindings } = await client.listHotkeyBindings();
+    const target = bindings.map((item) =>
+      item.action === "save" ? { ...item, chord: "Ctrl+Alt+Q" } : item,
+    );
+    await expect(client.setHotkeyBindings({ bindings: target })).resolves.toEqual({
+      outcome: "rolled_back",
+      bindings,
+      failedAction: "save",
+      failedChord: "Ctrl+Alt+Q",
+    });
+    await expect(client.listHotkeyBindings()).resolves.toEqual({ bindings });
+  });
+
+  it("整表中 chord 为 null 表示解绑且 enabled 为 false", async () => {
+    const client = new MockIpcClient();
+    const { bindings } = await client.listHotkeyBindings();
+    const target = bindings.map((item) =>
+      item.action === "fit" ? { ...item, chord: null } : item,
+    );
+    const result = await client.setHotkeyBindings({ bindings: target });
+    expect(result.outcome).toBe("applied");
+    expect(result.bindings.find((item) => item.action === "fit")).toEqual({
+      action: "fit",
+      chord: null,
+      enabled: false,
     });
   });
 

@@ -45,7 +45,7 @@ mod tests {
             "get_undo_state",
             "undo_last",
             "list_hotkey_bindings",
-            "set_hotkey_binding",
+            "set_hotkey_bindings",
             "get_settings",
             "set_settings",
         ]
@@ -64,8 +64,12 @@ mod tests {
         roundtrip::<UndoLastResponse>(&commands["undo_last"]["response"]);
         roundtrip::<EmptyRequest>(&commands["list_hotkey_bindings"]["request"]);
         roundtrip::<ListHotkeyBindingsResponse>(&commands["list_hotkey_bindings"]["response"]);
-        roundtrip::<SetHotkeyBindingRequest>(&commands["set_hotkey_binding"]["request"]);
-        roundtrip::<SetHotkeyBindingResponse>(&commands["set_hotkey_binding"]["response"]);
+        roundtrip::<SetHotkeyBindingsRequest>(&commands["set_hotkey_bindings"]["request"]);
+        roundtrip::<SetHotkeyBindingsResponse>(&commands["set_hotkey_bindings"]["response"]);
+        // 回滚是同一命令的另一种成功终态，单独样例锁住其响应形状。
+        roundtrip::<SetHotkeyBindingsResponse>(
+            &doc["command_variants"]["set_hotkey_bindings"]["rolled_back"],
+        );
         roundtrip::<EmptyRequest>(&commands["get_settings"]["request"]);
         roundtrip::<GetSettingsResponse>(&commands["get_settings"]["response"]);
         roundtrip::<SetSettingsRequest>(&commands["set_settings"]["request"]);
@@ -109,11 +113,34 @@ mod tests {
             "window_not_found",
             "busy",
             "undo_empty",
-            "hotkey_conflict",
+            "hotkey_invalid_chord",
+            "hotkey_target_duplicates",
+            "hotkey_target_reserved",
             "internal",
         ]
         .into_iter()
         .collect();
+        assert_eq!(codes, expected);
+    }
+
+    #[test]
+    fn 热键错误码清单与契约枚举一致() {
+        // 与 78 的 HotkeyError 变体同序；任一端增删码，样例必须同步改。
+        let expected = [
+            HotkeyErrorCode::Empty,
+            HotkeyErrorCode::EmptyToken,
+            HotkeyErrorCode::DuplicateModifier,
+            HotkeyErrorCode::UnsupportedKey,
+            HotkeyErrorCode::MultiplePrimaryKeys,
+            HotkeyErrorCode::MissingPrimaryKey,
+            HotkeyErrorCode::MissingModifier,
+            HotkeyErrorCode::NotPersistent,
+            HotkeyErrorCode::UnknownModifierBits,
+            HotkeyErrorCode::UnsupportedVirtualKey,
+        ];
+        let doc = fixture();
+        let codes: Vec<HotkeyErrorCode> = serde_json::from_value(doc["hotkey_error_codes"].clone())
+            .expect("码清单应能反序列化为枚举");
         assert_eq!(codes, expected);
     }
 

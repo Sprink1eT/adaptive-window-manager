@@ -97,10 +97,37 @@
         ]
       }
     },
-    "set_hotkey_binding": {
-      "request": { "action": "fit", "chord": "Ctrl+Alt+F" },
+    "set_hotkey_bindings": {
+      "request": {
+        "bindings": [
+          { "action": "fit", "chord": "Ctrl+Alt+F", "enabled": true },
+          { "action": "reprobe", "chord": "Ctrl+Alt+Shift+F", "enabled": true },
+          { "action": "save", "chord": "Ctrl+Alt+S", "enabled": true },
+          { "action": "undo", "chord": "Ctrl+Alt+Z", "enabled": true },
+          { "action": "cycle_stack", "chord": "Ctrl+Alt+.", "enabled": true },
+          { "action": "cycle_stack_back", "chord": "Ctrl+Alt+,", "enabled": true },
+          { "action": "arrange", "chord": "Ctrl+Alt+L", "enabled": true },
+          { "action": "video_fit", "chord": "Ctrl+Alt+V", "enabled": true },
+          { "action": "toggle_capsule", "chord": "Ctrl+Alt+E", "enabled": true },
+          { "action": "open_settings", "chord": "Ctrl+Alt+O", "enabled": true }
+        ]
+      },
       "response": {
-        "binding": { "action": "fit", "chord": "Ctrl+Alt+F", "enabled": true }
+        "outcome": "applied",
+        "bindings": [
+          { "action": "fit", "chord": "Ctrl+Alt+F", "enabled": true },
+          { "action": "reprobe", "chord": "Ctrl+Alt+Shift+F", "enabled": true },
+          { "action": "save", "chord": "Ctrl+Alt+S", "enabled": true },
+          { "action": "undo", "chord": "Ctrl+Alt+Z", "enabled": true },
+          { "action": "cycle_stack", "chord": "Ctrl+Alt+.", "enabled": true },
+          { "action": "cycle_stack_back", "chord": "Ctrl+Alt+,", "enabled": true },
+          { "action": "arrange", "chord": "Ctrl+Alt+L", "enabled": true },
+          { "action": "video_fit", "chord": "Ctrl+Alt+V", "enabled": true },
+          { "action": "toggle_capsule", "chord": "Ctrl+Alt+E", "enabled": true },
+          { "action": "open_settings", "chord": "Ctrl+Alt+O", "enabled": true }
+        ],
+        "failedAction": null,
+        "failedChord": null
       }
     },
     "get_settings": {
@@ -170,8 +197,43 @@
     { "code": "window_not_found", "message": "窗口已不存在", "windowId": "win-9999" },
     { "code": "busy", "message": "有未完成的操作", "reasonCode": "undo_in_progress" },
     { "code": "undo_empty", "message": "没有可撤销的操作" },
-    { "code": "hotkey_conflict", "message": "快捷键已被占用", "action": "fit", "chord": "Ctrl+Alt+F", "conflictingAction": "save" },
+    { "code": "hotkey_invalid_chord", "message": "快捷键格式不正确", "action": "fit", "chord": "Shift+F", "reasonCode": "not_persistent" },
+    { "code": "hotkey_target_duplicates", "message": "目标绑定表存在重复的快捷键", "groups": [{ "chord": "Ctrl+Alt+F", "actions": ["fit", "save"] }] },
+    { "code": "hotkey_target_reserved", "message": "快捷键与系统保留组合冲突", "hits": [{ "action": "fit", "chord": "Win+L" }] },
     { "code": "internal", "message": "内部错误" }
+  ],
+  "command_variants": {
+    "set_hotkey_bindings": {
+      "rolled_back": {
+        "outcome": "rolled_back",
+        "bindings": [
+          { "action": "fit", "chord": "Ctrl+Alt+F", "enabled": true },
+          { "action": "reprobe", "chord": "Ctrl+Alt+Shift+F", "enabled": true },
+          { "action": "save", "chord": "Ctrl+Alt+S", "enabled": true },
+          { "action": "undo", "chord": "Ctrl+Alt+Z", "enabled": true },
+          { "action": "cycle_stack", "chord": "Ctrl+Alt+.", "enabled": true },
+          { "action": "cycle_stack_back", "chord": "Ctrl+Alt+,", "enabled": true },
+          { "action": "arrange", "chord": "Ctrl+Alt+L", "enabled": true },
+          { "action": "video_fit", "chord": "Ctrl+Alt+V", "enabled": true },
+          { "action": "toggle_capsule", "chord": "Ctrl+Alt+E", "enabled": true },
+          { "action": "open_settings", "chord": "Ctrl+Alt+O", "enabled": true }
+        ],
+        "failedAction": "save",
+        "failedChord": "Ctrl+Alt+S"
+      }
+    }
+  },
+  "hotkey_error_codes": [
+    "empty",
+    "empty_token",
+    "duplicate_modifier",
+    "unsupported_key",
+    "multiple_primary_keys",
+    "missing_primary_key",
+    "missing_modifier",
+    "not_persistent",
+    "unknown_modifier_bits",
+    "unsupported_virtual_key"
   ],
   "invalid_samples": [
     {

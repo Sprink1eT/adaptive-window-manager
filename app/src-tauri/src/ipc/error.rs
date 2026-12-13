@@ -5,7 +5,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::types::{HandshakeResponse, HotkeyAction};
+use super::types::{
+    HandshakeResponse, HotkeyAction, HotkeyDuplicateGroup, HotkeyErrorCode, HotkeyReservedHit,
+};
 
 /// 当前契约版本。后端常量、前端常量与共享样例三处必须一致，
 /// 任一处被改动，样例对拍测试都会失败。
@@ -74,12 +76,23 @@ pub enum IpcError {
     },
     /// 没有可撤销的已提交组（对齐 76 的 Empty）。
     UndoEmpty { message: String },
-    /// 热键冲突。conflicting_action 为 None 表示被本应用外占用。
-    HotkeyConflict {
+    /// 热键弦解析失败。reason_code 是 HotkeyErrorCode（78 的 HotkeyError 变体映射）。
+    HotkeyInvalidChord {
         message: String,
         action: HotkeyAction,
         chord: String,
-        conflicting_action: Option<HotkeyAction>,
+        reason_code: HotkeyErrorCode,
+    },
+    /// 整张目标表内部重复（78 的 RebindError::TargetDuplicates 映射）。
+    HotkeyTargetDuplicates {
+        message: String,
+        groups: Vec<HotkeyDuplicateGroup>,
+    },
+    /// 命中保留组合（78 的 RebindError::TargetReserved 映射）。
+    /// 保留组合不是动作，明细里没有冲突动作字段，不编造。
+    HotkeyTargetReserved {
+        message: String,
+        hits: Vec<HotkeyReservedHit>,
     },
     /// 其他后端失败，不回传内部错误文本。
     Internal { message: String },
@@ -131,16 +144,30 @@ impl IpcError {
         }
     }
 
-    pub fn hotkey_conflict(
+    pub fn hotkey_invalid_chord(
         action: HotkeyAction,
         chord: &str,
-        conflicting_action: Option<HotkeyAction>,
+        reason_code: HotkeyErrorCode,
     ) -> Self {
-        Self::HotkeyConflict {
-            message: "快捷键已被占用".to_owned(),
+        Self::HotkeyInvalidChord {
+            message: "快捷键格式不正确".to_owned(),
             action,
             chord: chord.to_owned(),
-            conflicting_action,
+            reason_code,
+        }
+    }
+
+    pub fn hotkey_target_duplicates(groups: Vec<HotkeyDuplicateGroup>) -> Self {
+        Self::HotkeyTargetDuplicates {
+            message: "目标绑定表存在重复的快捷键".to_owned(),
+            groups,
+        }
+    }
+
+    pub fn hotkey_target_reserved(hits: Vec<HotkeyReservedHit>) -> Self {
+        Self::HotkeyTargetReserved {
+            message: "快捷键与系统保留组合冲突".to_owned(),
+            hits,
         }
     }
 
@@ -161,7 +188,9 @@ impl std::fmt::Display for IpcError {
             | Self::WindowNotFound { message, .. }
             | Self::Busy { message, .. }
             | Self::UndoEmpty { message }
-            | Self::HotkeyConflict { message, .. }
+            | Self::HotkeyInvalidChord { message, .. }
+            | Self::HotkeyTargetDuplicates { message, .. }
+            | Self::HotkeyTargetReserved { message, .. }
             | Self::Internal { message } => message,
         };
         f.write_str(message)

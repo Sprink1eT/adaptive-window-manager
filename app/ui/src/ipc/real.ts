@@ -15,8 +15,8 @@ import type {
   ListWindowsResponse,
   OperationFinishedEvent,
   OperationProgressEvent,
-  SetHotkeyBindingRequest,
-  SetHotkeyBindingResponse,
+  SetHotkeyBindingsRequest,
+  SetHotkeyBindingsResponse,
   SetSettingsRequest,
   SetSettingsResponse,
   UndoLastResponse,
@@ -33,7 +33,7 @@ import {
   parseListWindowsResponse,
   parseOperationFinishedEvent,
   parseOperationProgressEvent,
-  parseSetHotkeyBindingResponse,
+  parseSetHotkeyBindingsResponse,
   parseSetSettingsResponse,
   parseUndoLastResponse,
   parseUndoState,
@@ -113,10 +113,10 @@ export class TauriIpcClient implements IpcClient {
     return call("list_hotkey_bindings", {}, parseListHotkeyBindingsResponse);
   }
 
-  setHotkeyBinding(
-    request: SetHotkeyBindingRequest,
-  ): Promise<SetHotkeyBindingResponse> {
-    return call("set_hotkey_binding", request, parseSetHotkeyBindingResponse);
+  setHotkeyBindings(
+    request: SetHotkeyBindingsRequest,
+  ): Promise<SetHotkeyBindingsResponse> {
+    return call("set_hotkey_bindings", request, parseSetHotkeyBindingsResponse);
   }
 
   getSettings(): Promise<GetSettingsResponse> {

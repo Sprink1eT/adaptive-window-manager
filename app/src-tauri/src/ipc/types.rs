@@ -139,6 +139,56 @@ pub struct HotkeyBinding {
     pub enabled: bool,
 }
 
+/// 热键解析失败的稳定错误码，与 78 的 `wm_core::hotkey::HotkeyError` 变体一一对应
+/// （接入层按变体映射，不解析文案）。78 本身没有线缆码，码表在此冻结、由样例锁定。
+/// `unknown_modifier_bits` 与 `unsupported_virtual_key` 只来自数值构造器路径，
+/// 字符串解析不产生，列全是为了映射无遗漏。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HotkeyErrorCode {
+    Empty,
+    EmptyToken,
+    DuplicateModifier,
+    UnsupportedKey,
+    MultiplePrimaryKeys,
+    MissingPrimaryKey,
+    MissingModifier,
+    NotPersistent,
+    UnknownModifierBits,
+    UnsupportedVirtualKey,
+}
+
+/// 目标表内部重复的一组（78 的 `DuplicateGroup` 映射后：组合为规范字符串）。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HotkeyDuplicateGroup {
+    pub chord: String,
+    pub actions: Vec<HotkeyAction>,
+}
+
+/// 命中的保留组合一条（78 的 `ReservedConflict` 映射后）。
+/// 保留组合不是动作，明细里刻意没有冲突动作字段。
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HotkeyReservedHit {
+    pub action: HotkeyAction,
+    pub chord: String,
+}
+
+/// 整表设置的执行结果。校验拒绝走 IpcError；进入执行层后注册失败并回滚
+/// 不是错误码能表达的终态，故放在响应里，并附当场回读的绑定表。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HotkeyApplyOutcome {
+    /// 全部注册成功，bindings 为目标表回读。
+    Applied,
+    /// 某步注册失败，恢复步骤已把变更退回原键，bindings 为原表回读。
+    RolledBack,
+    /// 恢复步骤本身也失败，bindings 为当场回读的实际表，可能与原表不一致。
+    RollbackFailed,
+}
+
 /// 窗口背景材质，对应系统材质四选一（纯色是所有平台的降级项）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -208,19 +258,23 @@ pub struct ListHotkeyBindingsResponse {
     pub bindings: Vec<HotkeyBinding>,
 }
 
-/// set_hotkey_binding 请求。chord 为 None 表示解绑。
+/// set_hotkey_bindings 请求：整张目标表（78 的计划层按全表校验，单条改局部判定会打架）。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SetHotkeyBindingRequest {
-    pub action: HotkeyAction,
-    pub chord: Option<String>,
+pub struct SetHotkeyBindingsRequest {
+    pub bindings: Vec<HotkeyBinding>,
 }
 
-/// set_hotkey_binding 响应：落盘后的绑定回读。
+/// set_hotkey_bindings 响应：执行结果与回读绑定表。
+/// rolled_back / rollback_failed 时 failed_action 与 failed_chord 必填，
+/// 指明注册失败的那一条（外部占用同样走这条）。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SetHotkeyBindingResponse {
-    pub binding: HotkeyBinding,
+pub struct SetHotkeyBindingsResponse {
+    pub outcome: HotkeyApplyOutcome,
+    pub bindings: Vec<HotkeyBinding>,
+    pub failed_action: Option<HotkeyAction>,
+    pub failed_chord: Option<String>,
 }
 
 /// get_settings 响应。

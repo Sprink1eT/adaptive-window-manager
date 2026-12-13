@@ -5,8 +5,9 @@
 use super::error::{handshake_response, IpcError};
 use super::types::{
     EmptyRequest, GetSettingsResponse, HandshakeRequest, HandshakeResponse,
-    ListHotkeyBindingsResponse, ListWindowsResponse, SetHotkeyBindingRequest,
-    SetHotkeyBindingResponse, SetSettingsRequest, SetSettingsResponse, UndoLastResponse, UndoState,
+    ListHotkeyBindingsResponse, ListWindowsResponse, SetHotkeyBindingsRequest,
+    SetHotkeyBindingsResponse, SetSettingsRequest, SetSettingsResponse, UndoLastResponse,
+    UndoState,
 };
 
 /// 契约握手：前端启动第一件事。返回类型化结果而不抛错，
@@ -42,12 +43,13 @@ pub fn list_hotkey_bindings(
     Err(IpcError::not_implemented("list_hotkey_bindings"))
 }
 
-/// 修改一条热键绑定。被占用时应返回 hotkey_conflict，而不是静默覆盖。
+/// 整表设置热键绑定。真实路径走 78 的 plan_rebind：
+/// 目标重复/保留命中/弦非法以类型化错误拒绝，注册失败按回滚步骤恢复后以结果返回。
 #[tauri::command]
-pub fn set_hotkey_binding(
-    _request: SetHotkeyBindingRequest,
-) -> Result<SetHotkeyBindingResponse, IpcError> {
-    Err(IpcError::not_implemented("set_hotkey_binding"))
+pub fn set_hotkey_bindings(
+    _request: SetHotkeyBindingsRequest,
+) -> Result<SetHotkeyBindingsResponse, IpcError> {
+    Err(IpcError::not_implemented("set_hotkey_bindings"))
 }
 
 /// 读取设置。持久化归设置存储任务，本命令只定形状。

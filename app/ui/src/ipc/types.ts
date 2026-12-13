@@ -86,6 +86,55 @@ export interface HotkeyBinding {
   enabled: boolean;
 }
 
+/**
+ * 热键解析失败的稳定错误码，与后端纯逻辑 HotkeyError 变体一一对应
+ * （Empty、EmptyToken 等十项，顺序即码表顺序）。78 本身没有线缆码，
+ * 码表在契约冻结，由样例 hotkey_error_codes 锁定两端。
+ */
+export type HotkeyErrorCode =
+  | "empty"
+  | "empty_token"
+  | "duplicate_modifier"
+  | "unsupported_key"
+  | "multiple_primary_keys"
+  | "missing_primary_key"
+  | "missing_modifier"
+  | "not_persistent"
+  | "unknown_modifier_bits"
+  | "unsupported_virtual_key";
+
+/** 全部热键错误码，顺序与后端枚举声明一致。 */
+export const HOTKEY_ERROR_CODES: readonly HotkeyErrorCode[] = [
+  "empty",
+  "empty_token",
+  "duplicate_modifier",
+  "unsupported_key",
+  "multiple_primary_keys",
+  "missing_primary_key",
+  "missing_modifier",
+  "not_persistent",
+  "unknown_modifier_bits",
+  "unsupported_virtual_key",
+];
+
+/** 目标表内部重复的一组：同一规范弦被多个动作占用。 */
+export interface HotkeyDuplicateGroup {
+  chord: string;
+  actions: HotkeyAction[];
+}
+
+/** 命中的保留组合一条。保留组合不是动作，明细里刻意没有冲突动作字段。 */
+export interface HotkeyReservedHit {
+  action: HotkeyAction;
+  chord: string;
+}
+
+/**
+ * 整表设置的执行结果。校验拒绝走 IpcError；进入执行层后注册失败并回滚
+ * 放在响应里，并附当场回读的绑定表。
+ */
+export type HotkeyApplyOutcome = "applied" | "rolled_back" | "rollback_failed";
+
 /** 窗口背景材质四选一。 */
 export type WindowBackground = "mica" | "mica_alt" | "acrylic" | "solid";
 
@@ -123,14 +172,18 @@ export interface ListHotkeyBindingsResponse {
   bindings: HotkeyBinding[];
 }
 
-export interface SetHotkeyBindingRequest {
-  action: HotkeyAction;
-  /** null 表示解绑。 */
-  chord: string | null;
+/** 整张目标表。chord 为 null 表示该动作解绑。 */
+export interface SetHotkeyBindingsRequest {
+  bindings: HotkeyBinding[];
 }
 
-export interface SetHotkeyBindingResponse {
-  binding: HotkeyBinding;
+export interface SetHotkeyBindingsResponse {
+  outcome: HotkeyApplyOutcome;
+  /** 执行后的回读表：applied 为目标表，rolled_back 为恢复后的原表。 */
+  bindings: HotkeyBinding[];
+  /** rolled_back / rollback_failed 时必填，指明注册失败的那一条。 */
+  failedAction: HotkeyAction | null;
+  failedChord: string | null;
 }
 
 export interface GetSettingsResponse {
@@ -192,13 +245,14 @@ export type IpcError =
   | { code: "busy"; message: string; reasonCode: string }
   | { code: "undo_empty"; message: string }
   | {
-      code: "hotkey_conflict";
+      code: "hotkey_invalid_chord";
       message: string;
       action: HotkeyAction;
       chord: string;
-      /** null 表示被本应用外进程占用。 */
-      conflictingAction: HotkeyAction | null;
+      reasonCode: HotkeyErrorCode;
     }
+  | { code: "hotkey_target_duplicates"; message: string; groups: HotkeyDuplicateGroup[] }
+  | { code: "hotkey_target_reserved"; message: string; hits: HotkeyReservedHit[] }
   | { code: "internal"; message: string };
 
 /** 契约全部命令名。模拟适配器的故障注入按此键配置。 */
@@ -208,7 +262,7 @@ export type IpcCommandName =
   | "get_undo_state"
   | "undo_last"
   | "list_hotkey_bindings"
-  | "set_hotkey_binding"
+  | "set_hotkey_bindings"
   | "get_settings"
   | "set_settings";
 
@@ -219,7 +273,7 @@ export const IPC_COMMAND_NAMES: readonly IpcCommandName[] = [
   "get_undo_state",
   "undo_last",
   "list_hotkey_bindings",
-  "set_hotkey_binding",
+  "set_hotkey_bindings",
   "get_settings",
   "set_settings",
 ];

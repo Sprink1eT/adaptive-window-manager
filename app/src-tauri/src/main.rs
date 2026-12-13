@@ -199,7 +199,7 @@ fn run_tray() -> i32 {
             ipc::commands::get_undo_state,
             ipc::commands::undo_last,
             ipc::commands::list_hotkey_bindings,
-            ipc::commands::set_hotkey_binding,
+            ipc::commands::set_hotkey_bindings,
             ipc::commands::get_settings,
             ipc::commands::set_settings,
         ])

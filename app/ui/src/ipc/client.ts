@@ -9,8 +9,8 @@ import type {
   ListWindowsResponse,
   OperationFinishedEvent,
   OperationProgressEvent,
-  SetHotkeyBindingRequest,
-  SetHotkeyBindingResponse,
+  SetHotkeyBindingsRequest,
+  SetHotkeyBindingsResponse,
   SetSettingsRequest,
   SetSettingsResponse,
   UndoLastResponse,
@@ -35,9 +35,10 @@ export interface IpcClient {
   getUndoState(): Promise<UndoState>;
   undoLast(): Promise<UndoLastResponse>;
   listHotkeyBindings(): Promise<ListHotkeyBindingsResponse>;
-  setHotkeyBinding(
-    request: SetHotkeyBindingRequest,
-  ): Promise<SetHotkeyBindingResponse>;
+  /** 整表设置：校验拒绝抛 IpcError，注册失败回滚以响应 outcome 表达。 */
+  setHotkeyBindings(
+    request: SetHotkeyBindingsRequest,
+  ): Promise<SetHotkeyBindingsResponse>;
   getSettings(): Promise<GetSettingsResponse>;
   setSettings(request: SetSettingsRequest): Promise<SetSettingsResponse>;
   onWindowsChanged(

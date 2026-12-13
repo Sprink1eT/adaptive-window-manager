@@ -2,13 +2,17 @@
 // 校验失败抛 TypeError（字段路径进消息），适配器再转成 IpcError 抛给业务层。
 // 逐字段重组（而不是断言原对象）保证 TS 类型字段与线缆字段同名，后续改名样例测试必红。
 
-import { CONTRACT_VERSION } from "./types";
+import { CONTRACT_VERSION, HOTKEY_ERROR_CODES } from "./types";
 import type {
   GetSettingsResponse,
   HandshakeRequest,
   HandshakeResponse,
   HotkeyAction,
+  HotkeyApplyOutcome,
   HotkeyBinding,
+  HotkeyDuplicateGroup,
+  HotkeyErrorCode,
+  HotkeyReservedHit,
   IpcError,
   ListHotkeyBindingsResponse,
   ListWindowsResponse,
@@ -18,8 +22,8 @@ import type {
   OperationPhase,
   OperationProgressEvent,
   Rect,
-  SetHotkeyBindingRequest,
-  SetHotkeyBindingResponse,
+  SetHotkeyBindingsRequest,
+  SetHotkeyBindingsResponse,
   SetSettingsRequest,
   SetSettingsResponse,
   Settings,
@@ -109,6 +113,11 @@ const WINDOW_BACKGROUNDS: readonly WindowBackground[] = [
   "solid",
 ];
 const MOTION_LEVELS: readonly MotionLevel[] = ["off", "reduced", "full"];
+const HOTKEY_APPLY_OUTCOMES: readonly HotkeyApplyOutcome[] = [
+  "applied",
+  "rolled_back",
+  "rollback_failed",
+];
 const OPERATION_PHASES: readonly OperationPhase[] = ["started", "running", "finishing"];
 const OPERATION_OUTCOMES: readonly OperationOutcome[] = [
   "succeeded",
@@ -217,6 +226,31 @@ export function parseHotkeyAction(value: unknown, field: string): HotkeyAction {
   return enumOf(value, field, HOTKEY_ACTIONS);
 }
 
+export function parseHotkeyErrorCode(value: unknown, field: string): HotkeyErrorCode {
+  return enumOf(value, field, HOTKEY_ERROR_CODES);
+}
+
+function parseDuplicateGroup(value: unknown, field: string): HotkeyDuplicateGroup {
+  const raw = recordOf(value, field);
+  if (!Array.isArray(raw.actions)) {
+    fail(`${field}.actions`);
+  }
+  return {
+    chord: stringOf(raw.chord, `${field}.chord`),
+    actions: raw.actions.map((item, index) =>
+      parseHotkeyAction(item, `${field}.actions[${index}]`),
+    ),
+  };
+}
+
+function parseReservedHit(value: unknown, field: string): HotkeyReservedHit {
+  const raw = recordOf(value, field);
+  return {
+    action: parseHotkeyAction(raw.action, `${field}.action`),
+    chord: stringOf(raw.chord, `${field}.chord`),
+  };
+}
+
 export function parseHotkeyBinding(value: unknown, field = "binding"): HotkeyBinding {
   const raw = recordOf(value, field);
   return {
@@ -293,19 +327,38 @@ export function parseListHotkeyBindingsResponse(
   };
 }
 
-export function parseSetHotkeyBindingRequest(value: unknown): SetHotkeyBindingRequest {
+export function parseSetHotkeyBindingsRequest(
+  value: unknown,
+): SetHotkeyBindingsRequest {
   const raw = recordOf(value, "request");
+  if (!Array.isArray(raw.bindings)) {
+    fail("request.bindings");
+  }
   return {
-    action: parseHotkeyAction(raw.action, "request.action"),
-    chord: optStringOf(raw.chord, "request.chord"),
+    bindings: raw.bindings.map((item, index) =>
+      parseHotkeyBinding(item, `request.bindings[${index}]`),
+    ),
   };
 }
 
-export function parseSetHotkeyBindingResponse(
+export function parseSetHotkeyBindingsResponse(
   value: unknown,
-): SetHotkeyBindingResponse {
+): SetHotkeyBindingsResponse {
   const raw = recordOf(value, "response");
-  return { binding: parseHotkeyBinding(raw.binding, "response.binding") };
+  if (!Array.isArray(raw.bindings)) {
+    fail("response.bindings");
+  }
+  return {
+    outcome: enumOf(raw.outcome, "response.outcome", HOTKEY_APPLY_OUTCOMES),
+    bindings: raw.bindings.map((item, index) =>
+      parseHotkeyBinding(item, `response.bindings[${index}]`),
+    ),
+    failedAction:
+      raw.failedAction === null
+        ? null
+        : parseHotkeyAction(raw.failedAction, "response.failedAction"),
+    failedChord: optStringOf(raw.failedChord, "response.failedChord"),
+  };
 }
 
 export function parseGetSettingsResponse(value: unknown): GetSettingsResponse {
@@ -395,17 +448,36 @@ export function parseIpcError(value: unknown): IpcError {
       return { code, message, reasonCode: stringOf(raw.reasonCode, "error.reasonCode") };
     case "undo_empty":
       return { code, message };
-    case "hotkey_conflict": {
-      const conflicting = raw.conflictingAction;
+    case "hotkey_invalid_chord":
       return {
         code,
         message,
         action: parseHotkeyAction(raw.action, "error.action"),
         chord: stringOf(raw.chord, "error.chord"),
-        conflictingAction:
-          conflicting === null
-            ? null
-            : parseHotkeyAction(conflicting, "error.conflictingAction"),
+        reasonCode: parseHotkeyErrorCode(raw.reasonCode, "error.reasonCode"),
+      };
+    case "hotkey_target_duplicates": {
+      if (!Array.isArray(raw.groups)) {
+        fail("error.groups");
+      }
+      return {
+        code,
+        message,
+        groups: raw.groups.map((item, index) =>
+          parseDuplicateGroup(item, `error.groups[${index}]`),
+        ),
+      };
+    }
+    case "hotkey_target_reserved": {
+      if (!Array.isArray(raw.hits)) {
+        fail("error.hits");
+      }
+      return {
+        code,
+        message,
+        hits: raw.hits.map((item, index) =>
+          parseReservedHit(item, `error.hits[${index}]`),
+        ),
       };
     }
     case "internal":

@@ -7,7 +7,10 @@ import type {
   GetSettingsResponse,
   HandshakeRequest,
   HandshakeResponse,
+  HotkeyAction,
   HotkeyBinding,
+  HotkeyDuplicateGroup,
+  HotkeyReservedHit,
   IpcCommandName,
   IpcError,
   ListHotkeyBindingsResponse,
@@ -15,8 +18,8 @@ import type {
   OperationFinishedEvent,
   OperationProgressEvent,
   Settings,
-  SetHotkeyBindingRequest,
-  SetHotkeyBindingResponse,
+  SetHotkeyBindingsRequest,
+  SetHotkeyBindingsResponse,
   SetSettingsRequest,
   SetSettingsResponse,
   UndoLastResponse,
@@ -30,7 +33,7 @@ import {
   isContractCompatible,
   parseOperationFinishedEvent,
   parseOperationProgressEvent,
-  parseSetHotkeyBindingRequest,
+  parseSetHotkeyBindingsRequest,
   parseSetSettingsRequest,
   parseUndoStateChangedEvent,
   parseWindowsChangedEvent,
@@ -49,6 +52,8 @@ export interface MockIpcClientOptions {
   undoState?: UndoState;
   bindings?: HotkeyBinding[];
   settings?: Settings;
+  /** 模拟注册失败：该动作的弦一旦变更即回滚，响应 outcome 为 rolled_back。 */
+  registerFailureAction?: HotkeyAction;
 }
 
 function defaultWindows(): WindowInfo[] {
@@ -131,6 +136,7 @@ export class MockIpcClient implements IpcClient {
   private undoState: UndoState;
   private bindings: HotkeyBinding[];
   private settings: Settings;
+  private readonly registerFailureAction?: HotkeyAction;
   private readonly windowsHandlers = new Set<(e: WindowsChangedEvent) => void>();
   private readonly undoHandlers = new Set<(e: UndoStateChangedEvent) => void>();
   private readonly progressHandlers = new Set<
@@ -147,6 +153,7 @@ export class MockIpcClient implements IpcClient {
     this.windows = clone(options.windows ?? defaultWindows());
     this.undoState = clone(options.undoState ?? defaultUndoState());
     this.bindings = clone(options.bindings ?? defaultBindings());
+    this.registerFailureAction = options.registerFailureAction;
     this.settings = clone(options.settings ?? {
       windowBackground: "mica",
       motionLevel: "full",
@@ -224,40 +231,73 @@ export class MockIpcClient implements IpcClient {
     return { bindings: clone(this.bindings) };
   }
 
-  async setHotkeyBinding(
-    request: SetHotkeyBindingRequest,
-  ): Promise<SetHotkeyBindingResponse> {
-    await this.gate("set_hotkey_binding");
-    let parsed: SetHotkeyBindingRequest;
+  async setHotkeyBindings(
+    request: SetHotkeyBindingsRequest,
+  ): Promise<SetHotkeyBindingsResponse> {
+    await this.gate("set_hotkey_bindings");
+    let target: HotkeyBinding[];
     try {
-      parsed = parseSetHotkeyBindingRequest(request);
+      target = parseSetHotkeyBindingsRequest(request).bindings;
     } catch {
       throw invalidResponseError();
     }
-    if (parsed.chord !== null) {
-      const holder = this.bindings.find(
-        (binding) => binding.action !== parsed.action && binding.chord === parsed.chord,
-      );
-      if (holder) {
-        const error: IpcError = {
-          code: "hotkey_conflict",
-          message: "快捷键已被占用",
-          action: parsed.action,
-          chord: parsed.chord,
-          conflictingAction: holder.action,
-        };
-        throw error;
+    // 整表校验（与 78 的 plan_rebind 同序：先重复、后保留）。
+    // 模拟层不做规范化解析，按已回传的规范弦精确比较即可复刻拒绝语义。
+    const byChord = new Map<string, HotkeyAction[]>();
+    for (const binding of target) {
+      if (binding.chord !== null) {
+        const actions = byChord.get(binding.chord) ?? [];
+        actions.push(binding.action);
+        byChord.set(binding.chord, actions);
       }
     }
-    const binding: HotkeyBinding = {
-      action: parsed.action,
-      chord: parsed.chord,
-      enabled: parsed.chord !== null,
+    const groups: HotkeyDuplicateGroup[] = [...byChord.entries()]
+      .filter(([, actions]) => actions.length > 1)
+      .map(([chord, actions]) => ({ chord, actions }));
+    if (groups.length > 0) {
+      const error: IpcError = {
+        code: "hotkey_target_duplicates",
+        message: "目标绑定表存在重复的快捷键",
+        groups,
+      };
+      throw error;
+    }
+    const hits: HotkeyReservedHit[] = target
+      .filter((binding) => binding.chord === "Win+L")
+      .map((binding) => ({ action: binding.action, chord: "Win+L" }));
+    if (hits.length > 0) {
+      const error: IpcError = {
+        code: "hotkey_target_reserved",
+        message: "快捷键与系统保留组合冲突",
+        hits,
+      };
+      throw error;
+    }
+    const failAction = this.registerFailureAction;
+    if (failAction !== undefined) {
+      const wanted = target.find((binding) => binding.action === failAction);
+      const current = this.bindings.find(
+        (binding) => binding.action === failAction,
+      );
+      if (wanted && wanted.chord !== null && wanted.chord !== current?.chord) {
+        return {
+          outcome: "rolled_back",
+          bindings: clone(this.bindings),
+          failedAction: failAction,
+          failedChord: wanted.chord,
+        };
+      }
+    }
+    this.bindings = target.map((binding) => ({
+      ...binding,
+      enabled: binding.chord !== null,
+    }));
+    return {
+      outcome: "applied",
+      bindings: clone(this.bindings),
+      failedAction: null,
+      failedChord: null,
     };
-    this.bindings = this.bindings.map((item) =>
-      item.action === parsed.action ? clone(binding) : item,
-    );
-    return { binding: clone(binding) };
   }
 
   async getSettings(): Promise<GetSettingsResponse> {
