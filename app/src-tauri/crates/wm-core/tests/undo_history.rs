@@ -17,6 +17,10 @@ fn item(value: &serde_json::Value) -> (u64, wm_core::frame_geometry::Rect) {
 fn shared_cases() {
     let cases: serde_json::Value =
         serde_json::from_str(include_str!("fixtures/undo_history.json")).unwrap();
+    verify_cases(&cases);
+}
+
+fn verify_cases(cases: &serde_json::Value) {
     let cases = cases.as_array().unwrap();
     let mut names: Vec<_> = cases.iter().map(|c| c["name"].as_str().unwrap()).collect();
     names.sort_unstable();
@@ -24,6 +28,12 @@ fn shared_cases() {
     for case in cases {
         let groups = case["groups"].as_array().unwrap();
         let expected = case["expected"].as_array().unwrap();
+        if case["name"] == "capacity" {
+            assert_eq!(groups.len(), 25);
+            assert_eq!(expected.len(), 20);
+            assert_eq!(case["steps"].as_u64(), Some(20));
+            assert_eq!(case["remaining"].as_u64(), Some(0));
+        }
         assert_eq!(expected.len() as u64, case["steps"].as_u64().unwrap());
         if case["name"] != "empty" {
             assert!(!groups.is_empty() && !expected.is_empty());
@@ -63,6 +73,7 @@ fn shared_cases() {
                     assert_eq!((*key, *rect), (want_key, want_rect));
                     h.confirm(&token, true).unwrap();
                 }
+                assert!(matches!(h.next_item(), Err(Error::Empty)));
             }
         }
         let remaining = case["remaining"].as_u64().unwrap() as usize;
@@ -79,6 +90,26 @@ fn shared_cases() {
         }
         assert_eq!(h.undo(), Err(Error::Empty));
     }
+}
+
+#[test]
+fn truncated_capacity_fixture_is_rejected() {
+    let mut fixture: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/undo_history.json")).unwrap();
+    let case = fixture
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|case| case["name"] == "capacity")
+        .unwrap();
+    case["expected"].as_array_mut().unwrap().truncate(1);
+    case["events"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|event| event.get("pop").is_none_or(|pop| pop.as_u64() == Some(0)));
+    case["steps"] = 1.into();
+    case["remaining"] = 19.into();
+    assert!(std::panic::catch_unwind(|| verify_cases(&fixture)).is_err());
 }
 
 #[test]

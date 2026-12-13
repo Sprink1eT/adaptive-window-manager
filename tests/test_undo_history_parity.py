@@ -24,7 +24,8 @@ CASES = {
 }
 
 
-def export() -> None:
+def collect_original_cases() -> list[dict]:
+    """执行旧测试及原断言，采集完整测试序列。"""
     output = []
     base = winapi.UndoStack
     for name, test in CASES.items():
@@ -74,11 +75,20 @@ def export() -> None:
                 "remaining": len(stacks[-1]),
             }
         )
-    FIXTURE.write_text(json.dumps(output, indent=2) + "\n", encoding="utf-8")
+    return output
+
+
+def export() -> None:
+    FIXTURE.write_text(json.dumps(collect_original_cases(), indent=2) + "\n", encoding="utf-8")
+
+
+def assert_original_cases(cases: list[dict]) -> None:
+    assert cases == collect_original_cases()
 
 
 def test_old_against_fixture(monkeypatch: pytest.MonkeyPatch) -> None:
     cases = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    assert_original_cases(cases)
     assert sorted(c["name"] for c in cases) == sorted(CASES)
     for case in cases:
         assert len(case["expected"]) == case["steps"]
@@ -156,12 +166,19 @@ def old_counterexamples(monkeypatch: pytest.MonkeyPatch) -> None:
     assert not stack.pop_and_restore()
 
 
-def test_fixture_contains_complete_original_snapshots() -> None:
-    cases = {case["name"]: case for case in json.loads(FIXTURE.read_text(encoding="utf-8"))}
-    assert cases["capacity"]["groups"][0]["initial"][0] == {
-        "hwnd": 0x506,
-        "rect": {"x": 10, "y": 50, "width": 800, "height": 600},
-    }
+def test_truncated_capacity_fixture_is_rejected(tmp_path: Path) -> None:
+    cases = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    capacity = next(case for case in cases if case["name"] == "capacity")
+    capacity["expected"] = capacity["expected"][:1]
+    capacity["events"] = [
+        event for event in capacity["events"] if "pop" not in event or event["pop"] == 0
+    ]
+    capacity["steps"] = 1
+    capacity["remaining"] = 19
+    fixture = tmp_path / "truncated.json"
+    fixture.write_text(json.dumps(cases), encoding="utf-8")
+    with pytest.raises(AssertionError):
+        assert_original_cases(json.loads(fixture.read_text(encoding="utf-8")))
 
 
 if __name__ == "__main__" and sys.argv[1:] == ["--diagnose"]:
