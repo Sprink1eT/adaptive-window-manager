@@ -164,5 +164,6 @@ pub mod autostart;
 /// 提权窗口检测纯逻辑：完整性级别与 UIPI 拦截判定。
 pub mod elevation;
 
+pub mod dpi;
 /// 托盘呈现与退出收敛纯逻辑：菜单显隐、暂停态呈现与防重入退出码锁定。
 pub mod tray;
