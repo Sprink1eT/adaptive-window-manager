@@ -56,14 +56,27 @@ export interface UndoFailure {
 }
 
 export interface UndoState {
-  /** 是否有可撤销的已提交组；待决或恢复中为 false。 */
+  /** 是否有可撤销的已提交组；非 idle 时必为 false（Busy 语义）。 */
   canUndo: boolean;
   phase: UndoPhase;
   /** 已提交组数（后端默认容量 20）。 */
   historyDepth: number;
-  /** 活跃组未确认项数；idle 时为 0。 */
+  /** 活跃组未确认项数；idle 与 retry_required 时为 0。 */
   activeItemCount: number;
+  /** 当前失败集项数；仅 retry_required 时大于 0。 */
+  failedCount: number;
+  /** 最近一项失败；仅 retry_required 时非 null。 */
   lastFailure: UndoFailure | null;
+}
+
+export interface RetryUndoResponse {
+  undoState: UndoState;
+}
+
+export interface AbandonUndoResponse {
+  undoState: UndoState;
+  /** 交还的失败窗口标识。放弃不是成功，后端须逐窗记日志。 */
+  abandonedWindowIds: string[];
 }
 
 /** 可绑定热键的动作，取值对齐旧版默认表与后端纯逻辑的接口形状。 */
@@ -81,15 +94,14 @@ export type HotkeyAction =
 
 export interface HotkeyBinding {
   action: HotkeyAction;
-  /** 后端规范化的弦字符串，null 表示未绑定。 */
+  /** 后端规范化的弦字符串，null 即未绑定（没有单独的启用概念）。 */
   chord: string | null;
-  enabled: boolean;
 }
 
 /**
  * 热键解析失败的稳定错误码，与后端纯逻辑 HotkeyError 变体一一对应
  * （Empty、EmptyToken 等十项，顺序即码表顺序）。78 本身没有线缆码，
- * 码表在契约冻结，由样例 hotkey_error_codes 锁定两端。
+ * 码表在契约冻结，由样例 enums.hotkeyErrorCode 锁定两端。
  */
 export type HotkeyErrorCode =
   | "empty"
@@ -261,6 +273,8 @@ export type IpcCommandName =
   | "list_windows"
   | "get_undo_state"
   | "undo_last"
+  | "retry_undo"
+  | "abandon_undo"
   | "list_hotkey_bindings"
   | "set_hotkey_bindings"
   | "get_settings"
@@ -272,8 +286,78 @@ export const IPC_COMMAND_NAMES: readonly IpcCommandName[] = [
   "list_windows",
   "get_undo_state",
   "undo_last",
+  "retry_undo",
+  "abandon_undo",
   "list_hotkey_bindings",
   "set_hotkey_bindings",
   "get_settings",
   "set_settings",
 ];
+
+/** 全部枚举的线缆值清单。与样例 enums 段逐项比对，任一端增删改值即红。 */
+export const WINDOW_STATES: readonly WindowState[] = ["normal", "minimized", "maximized"];
+export const UNDO_PHASES: readonly UndoPhase[] = [
+  "idle",
+  "pending",
+  "restoring",
+  "retry_required",
+];
+export const HOTKEY_ACTIONS: readonly HotkeyAction[] = [
+  "fit",
+  "reprobe",
+  "save",
+  "undo",
+  "cycle_stack",
+  "cycle_stack_back",
+  "arrange",
+  "video_fit",
+  "toggle_capsule",
+  "open_settings",
+];
+export const WINDOW_BACKGROUNDS: readonly WindowBackground[] = [
+  "mica",
+  "mica_alt",
+  "acrylic",
+  "solid",
+];
+export const MOTION_LEVELS: readonly MotionLevel[] = ["off", "reduced", "full"];
+export const OPERATION_PHASES: readonly OperationPhase[] = [
+  "started",
+  "running",
+  "finishing",
+];
+export const OPERATION_OUTCOMES: readonly OperationOutcome[] = [
+  "succeeded",
+  "failed",
+  "cancelled",
+];
+export const HOTKEY_APPLY_OUTCOMES: readonly HotkeyApplyOutcome[] = [
+  "applied",
+  "rolled_back",
+  "rollback_failed",
+];
+export const IPC_ERROR_CODES: readonly IpcError["code"][] = [
+  "not_implemented",
+  "incompatible_contract",
+  "invalid_argument",
+  "window_not_found",
+  "busy",
+  "undo_empty",
+  "hotkey_invalid_chord",
+  "hotkey_target_duplicates",
+  "hotkey_target_reserved",
+  "internal",
+];
+
+/** 事件违规原因：版本不合，或负载形状不合。 */
+export type ContractViolationReason = "incompatible_version" | "invalid_payload";
+
+/**
+ * 一次事件契约违规报告。经 onContractViolation 回调送达业务层，
+ * 只含事件名与字段路径，不含负载内容（不带标题等用户数据）。
+ */
+export interface ContractViolation {
+  eventName: string;
+  field: string;
+  reasonCode: ContractViolationReason;
+}

@@ -65,6 +65,7 @@
         "phase": "retry_required",
         "historyDepth": 3,
         "activeItemCount": 1,
+        "failedCount": 1,
         "lastFailure": { "windowId": "win-0001", "reasonCode": "window_not_found" }
       }
     },
@@ -76,55 +77,83 @@
           "phase": "restoring",
           "historyDepth": 2,
           "activeItemCount": 2,
+          "failedCount": 0,
           "lastFailure": null
         }
+      }
+    },
+    "retry_undo": {
+      "request": {},
+      "response": {
+        "undoState": {
+          "canUndo": false,
+          "phase": "restoring",
+          "historyDepth": 3,
+          "activeItemCount": 1,
+          "failedCount": 0,
+          "lastFailure": null
+        }
+      }
+    },
+    "abandon_undo": {
+      "request": {},
+      "response": {
+        "undoState": {
+          "canUndo": true,
+          "phase": "idle",
+          "historyDepth": 3,
+          "activeItemCount": 0,
+          "failedCount": 0,
+          "lastFailure": null
+        },
+        "abandonedWindowIds": ["win-0001"]
       }
     },
     "list_hotkey_bindings": {
       "request": {},
       "response": {
         "bindings": [
-          { "action": "fit", "chord": "Ctrl+Alt+F", "enabled": true },
-          { "action": "reprobe", "chord": "Ctrl+Alt+Shift+F", "enabled": true },
-          { "action": "save", "chord": "Ctrl+Alt+S", "enabled": true },
-          { "action": "undo", "chord": "Ctrl+Alt+Z", "enabled": true },
-          { "action": "cycle_stack", "chord": "Ctrl+Alt+.", "enabled": true },
-          { "action": "cycle_stack_back", "chord": "Ctrl+Alt+,", "enabled": true },
-          { "action": "arrange", "chord": "Ctrl+Alt+L", "enabled": true },
-          { "action": "video_fit", "chord": "Ctrl+Alt+V", "enabled": true },
-          { "action": "toggle_capsule", "chord": "Ctrl+Alt+E", "enabled": true },
-          { "action": "open_settings", "chord": "Ctrl+Alt+O", "enabled": true }
+          { "action": "fit", "chord": "Ctrl+Alt+F" },
+          { "action": "reprobe", "chord": "Ctrl+Alt+Shift+F" },
+          { "action": "save", "chord": "Ctrl+Alt+S" },
+          { "action": "undo", "chord": "Ctrl+Alt+Z" },
+          { "action": "cycle_stack", "chord": "Ctrl+Alt+." },
+          { "action": "cycle_stack_back", "chord": "Ctrl+Alt+," },
+          { "action": "arrange", "chord": "Ctrl+Alt+L" },
+          { "action": "video_fit", "chord": "Ctrl+Alt+V" },
+          { "action": "toggle_capsule", "chord": "Ctrl+Alt+E" },
+          { "action": "open_settings", "chord": "Ctrl+Alt+O" }
         ]
       }
     },
     "set_hotkey_bindings": {
       "request": {
         "bindings": [
-          { "action": "fit", "chord": "Ctrl+Alt+F", "enabled": true },
-          { "action": "reprobe", "chord": "Ctrl+Alt+Shift+F", "enabled": true },
-          { "action": "save", "chord": "Ctrl+Alt+S", "enabled": true },
-          { "action": "undo", "chord": "Ctrl+Alt+Z", "enabled": true },
-          { "action": "cycle_stack", "chord": "Ctrl+Alt+.", "enabled": true },
-          { "action": "cycle_stack_back", "chord": "Ctrl+Alt+,", "enabled": true },
-          { "action": "arrange", "chord": "Ctrl+Alt+L", "enabled": true },
-          { "action": "video_fit", "chord": "Ctrl+Alt+V", "enabled": true },
-          { "action": "toggle_capsule", "chord": "Ctrl+Alt+E", "enabled": true },
-          { "action": "open_settings", "chord": "Ctrl+Alt+O", "enabled": true }
+          { "action": "fit", "chord": "Ctrl+Alt+F" },
+          { "action": "reprobe", "chord": "Ctrl+Alt+Shift+F" },
+          { "action": "save", "chord": "Ctrl+Alt+S" },
+          { "action": "undo", "chord": "Ctrl+Alt+Z" },
+          { "action": "cycle_stack", "chord": "Ctrl+Alt+." },
+          { "action": "cycle_stack_back", "chord": "Ctrl+Alt+," },
+          { "action": "arrange", "chord": "Ctrl+Alt+L" },
+          { "action": "video_fit", "chord": "Ctrl+Alt+V" },
+          { "action": "toggle_capsule", "chord": "Ctrl+Alt+E" },
+          { "action": "open_settings", "chord": "Ctrl+Alt+O" }
         ]
       },
       "response": {
         "outcome": "applied",
         "bindings": [
-          { "action": "fit", "chord": "Ctrl+Alt+F", "enabled": true },
-          { "action": "reprobe", "chord": "Ctrl+Alt+Shift+F", "enabled": true },
-          { "action": "save", "chord": "Ctrl+Alt+S", "enabled": true },
-          { "action": "undo", "chord": "Ctrl+Alt+Z", "enabled": true },
-          { "action": "cycle_stack", "chord": "Ctrl+Alt+.", "enabled": true },
-          { "action": "cycle_stack_back", "chord": "Ctrl+Alt+,", "enabled": true },
-          { "action": "arrange", "chord": "Ctrl+Alt+L", "enabled": true },
-          { "action": "video_fit", "chord": "Ctrl+Alt+V", "enabled": true },
-          { "action": "toggle_capsule", "chord": "Ctrl+Alt+E", "enabled": true },
-          { "action": "open_settings", "chord": "Ctrl+Alt+O", "enabled": true }
+          { "action": "fit", "chord": "Ctrl+Alt+F" },
+          { "action": "reprobe", "chord": "Ctrl+Alt+Shift+F" },
+          { "action": "save", "chord": "Ctrl+Alt+S" },
+          { "action": "undo", "chord": "Ctrl+Alt+Z" },
+          { "action": "cycle_stack", "chord": "Ctrl+Alt+." },
+          { "action": "cycle_stack_back", "chord": "Ctrl+Alt+," },
+          { "action": "arrange", "chord": "Ctrl+Alt+L" },
+          { "action": "video_fit", "chord": "Ctrl+Alt+V" },
+          { "action": "toggle_capsule", "chord": "Ctrl+Alt+E" },
+          { "action": "open_settings", "chord": "Ctrl+Alt+O" }
         ],
         "failedAction": null,
         "failedChord": null
@@ -171,6 +200,7 @@
         "phase": "retry_required",
         "historyDepth": 3,
         "activeItemCount": 1,
+        "failedCount": 1,
         "lastFailure": { "windowId": "win-0001", "reasonCode": "window_not_found" }
       },
       "changedAtMs": 1760000000000
@@ -207,38 +237,72 @@
       "rolled_back": {
         "outcome": "rolled_back",
         "bindings": [
-          { "action": "fit", "chord": "Ctrl+Alt+F", "enabled": true },
-          { "action": "reprobe", "chord": "Ctrl+Alt+Shift+F", "enabled": true },
-          { "action": "save", "chord": "Ctrl+Alt+S", "enabled": true },
-          { "action": "undo", "chord": "Ctrl+Alt+Z", "enabled": true },
-          { "action": "cycle_stack", "chord": "Ctrl+Alt+.", "enabled": true },
-          { "action": "cycle_stack_back", "chord": "Ctrl+Alt+,", "enabled": true },
-          { "action": "arrange", "chord": "Ctrl+Alt+L", "enabled": true },
-          { "action": "video_fit", "chord": "Ctrl+Alt+V", "enabled": true },
-          { "action": "toggle_capsule", "chord": "Ctrl+Alt+E", "enabled": true },
-          { "action": "open_settings", "chord": "Ctrl+Alt+O", "enabled": true }
+          { "action": "fit", "chord": "Ctrl+Alt+F" },
+          { "action": "reprobe", "chord": "Ctrl+Alt+Shift+F" },
+          { "action": "save", "chord": "Ctrl+Alt+S" },
+          { "action": "undo", "chord": "Ctrl+Alt+Z" },
+          { "action": "cycle_stack", "chord": "Ctrl+Alt+." },
+          { "action": "cycle_stack_back", "chord": "Ctrl+Alt+," },
+          { "action": "arrange", "chord": "Ctrl+Alt+L" },
+          { "action": "video_fit", "chord": "Ctrl+Alt+V" },
+          { "action": "toggle_capsule", "chord": "Ctrl+Alt+E" },
+          { "action": "open_settings", "chord": "Ctrl+Alt+O" }
         ],
         "failedAction": "save",
         "failedChord": "Ctrl+Alt+S"
       }
     }
   },
-  "hotkey_error_codes": [
-    "empty",
-    "empty_token",
-    "duplicate_modifier",
-    "unsupported_key",
-    "multiple_primary_keys",
-    "missing_primary_key",
-    "missing_modifier",
-    "not_persistent",
-    "unknown_modifier_bits",
-    "unsupported_virtual_key"
-  ],
+  "enums": {
+    "windowState": ["normal", "minimized", "maximized"],
+    "undoPhase": ["idle", "pending", "restoring", "retry_required"],
+    "hotkeyAction": [
+      "fit",
+      "reprobe",
+      "save",
+      "undo",
+      "cycle_stack",
+      "cycle_stack_back",
+      "arrange",
+      "video_fit",
+      "toggle_capsule",
+      "open_settings"
+    ],
+    "hotkeyErrorCode": [
+      "empty",
+      "empty_token",
+      "duplicate_modifier",
+      "unsupported_key",
+      "multiple_primary_keys",
+      "missing_primary_key",
+      "missing_modifier",
+      "not_persistent",
+      "unknown_modifier_bits",
+      "unsupported_virtual_key"
+    ],
+    "windowBackground": ["mica", "mica_alt", "acrylic", "solid"],
+    "motionLevel": ["off", "reduced", "full"],
+    "operationPhase": ["started", "running", "finishing"],
+    "operationOutcome": ["succeeded", "failed", "cancelled"],
+    "hotkeyApplyOutcome": ["applied", "rolled_back", "rollback_failed"],
+    "errorCode": [
+      "not_implemented",
+      "incompatible_contract",
+      "invalid_argument",
+      "window_not_found",
+      "busy",
+      "undo_empty",
+      "hotkey_invalid_chord",
+      "hotkey_target_duplicates",
+      "hotkey_target_reserved",
+      "internal"
+    ]
+  },
   "invalid_samples": [
     {
       "name": "private-window-with-title",
-      "window": {
+      "kind": "window",
+      "value": {
         "windowId": "win-9001",
         "appId": "wechat.exe",
         "appName": "微信",
@@ -253,7 +317,8 @@
     },
     {
       "name": "visible-bounds-zero-width",
-      "window": {
+      "kind": "window",
+      "value": {
         "windowId": "win-9002",
         "appId": "notepad.exe",
         "appName": "记事本",
@@ -264,6 +329,64 @@
         "windowState": "normal",
         "isPrivate": false,
         "title": null
+      }
+    },
+    {
+      "name": "operation-progress-bad-detail-code",
+      "kind": "operationProgress",
+      "value": {
+        "contractVersion": "1.0.0",
+        "operationId": "op-9001",
+        "phase": "running",
+        "detailCode": "Probing Detail!",
+        "changedAtMs": 1760000000000
+      }
+    },
+    {
+      "name": "undo-retry-required-without-failure",
+      "kind": "undoState",
+      "value": {
+        "canUndo": false,
+        "phase": "retry_required",
+        "historyDepth": 3,
+        "activeItemCount": 0,
+        "failedCount": 1,
+        "lastFailure": null
+      }
+    },
+    {
+      "name": "undo-negative-history-depth",
+      "kind": "undoState",
+      "value": {
+        "canUndo": false,
+        "phase": "idle",
+        "historyDepth": -1,
+        "activeItemCount": 0,
+        "failedCount": 0,
+        "lastFailure": null
+      }
+    },
+    {
+      "name": "hotkey-applied-with-failed-fields",
+      "kind": "setHotkeyBindingsResponse",
+      "value": {
+        "outcome": "applied",
+        "bindings": [
+          { "action": "fit", "chord": "Ctrl+Alt+F" }
+        ],
+        "failedAction": "fit",
+        "failedChord": "Ctrl+Alt+F"
+      }
+    },
+    {
+      "name": "operation-failed-without-error",
+      "kind": "operationFinished",
+      "value": {
+        "contractVersion": "1.0.0",
+        "operationId": "op-9002",
+        "outcome": "failed",
+        "error": null,
+        "changedAtMs": 1760000000000
       }
     }
   ]

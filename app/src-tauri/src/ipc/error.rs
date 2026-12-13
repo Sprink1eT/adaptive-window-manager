@@ -13,6 +13,55 @@ use super::types::{
 /// 任一处被改动，样例对拍测试都会失败。
 pub const CONTRACT_VERSION: &str = "1.0.0";
 
+/// 稳定码格式：后端短码（reasonCode、detailCode 等）只许小写字母、数字与下划线，
+/// 长度 1..=48。不靠正则，手写逐字节判断，避免为一个格式检查引入依赖。
+pub fn is_stable_code(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 48
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+/// 事件违规原因，与前端 onContractViolation 的 reasonCode 一一对应。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContractViolationReason {
+    /// 版本不可解析或主版本不合。
+    IncompatibleVersion,
+    /// 负载形状不合契约（字段缺失、枚举未知等）。
+    InvalidPayload,
+}
+
+/// 一次事件契约违规的可观测报告。只含事件名与字段路径，不含负载内容。
+/// 前端经 onContractViolation 回调收到；后端发射点应以同一形状记本机日志。
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContractViolation {
+    pub event_name: String,
+    pub field: String,
+    pub reason_code: ContractViolationReason,
+}
+
+/// 发射前版本检查：与握手同一兼容规则，不兼容时以统一违规形状报告。
+/// 本任务无发射点，由接入任务在发送前调用（下方 allow 待接线时去掉）。
+#[allow(dead_code)]
+pub fn validate_event_version(
+    event_name: &str,
+    contract_version: &str,
+) -> Result<(), ContractViolation> {
+    if contracts_compatible(contract_version, CONTRACT_VERSION) {
+        Ok(())
+    } else {
+        Err(ContractViolation {
+            event_name: event_name.to_owned(),
+            field: "contractVersion".to_owned(),
+            reason_code: ContractViolationReason::IncompatibleVersion,
+        })
+    }
+}
+
 /// 解析三段式版本，任一段不是整数或段数不对则返回 None。
 pub fn parse_contract_version(version: &str) -> Option<(u32, u32, u32)> {
     let mut parts = version.split('.');
@@ -175,6 +224,23 @@ impl IpcError {
         Self::Internal {
             message: "内部错误".to_owned(),
         }
+    }
+}
+
+impl IpcError {
+    /// 自身载荷格式校验：稳定码字段必须合格式（两端同源）。
+    /// 名字叫 validate 而返回 IpcError 是为了在事件校验里直接向上抛同一形状。
+    #[allow(dead_code)]
+    pub fn validate(&self) -> Result<(), IpcError> {
+        if let Self::Busy { reason_code, .. } = self {
+            if !is_stable_code(reason_code) {
+                return Err(IpcError::invalid_argument(
+                    "reasonCode",
+                    "invalid_reason_code",
+                ));
+            }
+        }
+        Ok(())
     }
 }
 

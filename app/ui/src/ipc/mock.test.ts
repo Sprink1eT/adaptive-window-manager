@@ -131,7 +131,7 @@ describe("MockIpcClient 默认数据", () => {
     await expect(client.listHotkeyBindings()).resolves.toEqual({ bindings });
   });
 
-  it("整表中 chord 为 null 表示解绑且 enabled 为 false", async () => {
+  it("整表中 chord 为 null 表示解绑", async () => {
     const client = new MockIpcClient();
     const { bindings } = await client.listHotkeyBindings();
     const target = bindings.map((item) =>
@@ -142,7 +142,6 @@ describe("MockIpcClient 默认数据", () => {
     expect(result.bindings.find((item) => item.action === "fit")).toEqual({
       action: "fit",
       chord: null,
-      enabled: false,
     });
   });
 
@@ -190,6 +189,7 @@ describe("MockIpcClient 握手与撤销语义", () => {
         phase: "idle",
         historyDepth: 0,
         activeItemCount: 0,
+        failedCount: 0,
         lastFailure: null,
       },
     });
@@ -205,11 +205,63 @@ describe("MockIpcClient 握手与撤销语义", () => {
         phase: "idle",
         historyDepth: 3,
         activeItemCount: 0,
+        failedCount: 0,
         lastFailure: null,
       },
     });
     await expect(client.undoLast()).resolves.toMatchObject({
       undoState: { phase: "restoring", historyDepth: 2, canUndo: false },
+    });
+  });
+
+  it("retry_required 下 retryUndo 进入仅失败项的一轮 restoring", async () => {
+    const client = new MockIpcClient();
+    await expect(client.retryUndo()).resolves.toEqual({
+      undoState: {
+        canUndo: false,
+        phase: "restoring",
+        historyDepth: 3,
+        activeItemCount: 1,
+        failedCount: 0,
+        lastFailure: null,
+      },
+    });
+    // 新一轮恢复中再 abandon 应被 busy 拦住。
+    await expect(client.abandonUndo()).rejects.toMatchObject({ code: "busy" });
+  });
+
+  it("retry_required 下 abandonUndo 交还窗口标识并回 idle", async () => {
+    const client = new MockIpcClient();
+    await expect(client.abandonUndo()).resolves.toEqual({
+      undoState: {
+        canUndo: true,
+        phase: "idle",
+        historyDepth: 3,
+        activeItemCount: 0,
+        failedCount: 0,
+        lastFailure: null,
+      },
+      abandonedWindowIds: ["win-0001"],
+    });
+    expect(await client.getUndoState()).toMatchObject({ phase: "idle" });
+  });
+
+  it("idle 下 retryUndo 与 abandonUndo 均抛 undo_empty", async () => {
+    const client = new MockIpcClient({
+      undoState: {
+        canUndo: true,
+        phase: "idle",
+        historyDepth: 1,
+        activeItemCount: 0,
+        failedCount: 0,
+        lastFailure: null,
+      },
+    });
+    await expect(client.retryUndo()).rejects.toMatchObject({
+      code: "undo_empty",
+    });
+    await expect(client.abandonUndo()).rejects.toMatchObject({
+      code: "undo_empty",
     });
   });
 });

@@ -5,8 +5,12 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
 import type { IpcClient, Unsubscribe } from "./client";
+import { invalidResponseError, toIpcError } from "./errors";
+import { ContractViolationError } from "./primitives";
 import { CONTRACT_VERSION, IPC_EVENTS } from "./types";
 import type {
+  AbandonUndoResponse,
+  ContractViolation,
   GetSettingsResponse,
   HandshakeRequest,
   HandshakeResponse,
@@ -15,6 +19,7 @@ import type {
   ListWindowsResponse,
   OperationFinishedEvent,
   OperationProgressEvent,
+  RetryUndoResponse,
   SetHotkeyBindingsRequest,
   SetHotkeyBindingsResponse,
   SetSettingsRequest,
@@ -25,21 +30,21 @@ import type {
   WindowsChangedEvent,
 } from "./types";
 import {
-  invalidResponseError,
   isContractCompatible,
   parseGetSettingsResponse,
   parseHandshakeResponse,
   parseListHotkeyBindingsResponse,
   parseListWindowsResponse,
   parseOperationFinishedEvent,
+  parseAbandonUndoResponse,
   parseOperationProgressEvent,
+  parseRetryUndoResponse,
   parseSetHotkeyBindingsResponse,
   parseSetSettingsResponse,
   parseUndoLastResponse,
   parseUndoState,
   parseUndoStateChangedEvent,
   parseWindowsChangedEvent,
-  toIpcError,
 } from "./validate";
 
 /** 调一条命令：invoke 拒绝时把拒绝值收敛为契约错误，其余原样抛出。 */
@@ -61,18 +66,28 @@ async function call<T>(
   }
 }
 
-/** 订阅一个事件：负载过校验器才回调，握手失败或形状脏时不回调。 */
+/** 订阅一个事件：负载过校验器才回调；违规不静默丢弃，改经违规回调报告。 */
 async function subscribe<T>(
   eventName: string,
   parse: (value: unknown) => T,
   handler: (event: T) => void,
+  onViolation: (violation: ContractViolation) => void,
 ): Promise<Unsubscribe> {
   const unlisten = await listen(eventName, (event) => {
     let parsed: T;
     try {
       parsed = parse(event.payload);
-    } catch {
-      // 事件的版本或形状不合契约：丢弃这一条，不让脏数据污染业务状态。
+    } catch (error) {
+      const field =
+        error instanceof ContractViolationError ? error.field : "event";
+      onViolation({
+        eventName,
+        field,
+        reasonCode:
+          field === "event.contractVersion"
+            ? "incompatible_version"
+            : "invalid_payload",
+      });
       return;
     }
     handler(parsed);
@@ -83,6 +98,24 @@ async function subscribe<T>(
 }
 
 export class TauriIpcClient implements IpcClient {
+  private readonly violationHandlers = new Set<
+    (violation: ContractViolation) => void
+  >();
+
+  private notifyViolation(violation: ContractViolation): void {
+    for (const handler of this.violationHandlers) {
+      handler(violation);
+    }
+  }
+
+  async onContractViolation(
+    handler: (violation: ContractViolation) => void,
+  ): Promise<Unsubscribe> {
+    this.violationHandlers.add(handler);
+    return () => {
+      this.violationHandlers.delete(handler);
+    };
+  }
   async handshake(request: HandshakeRequest): Promise<HandshakeResponse> {
     const response = await call("ipc_handshake", request, parseHandshakeResponse);
     if (!response.compatible || !isContractCompatible(response.contractVersion, CONTRACT_VERSION)) {
@@ -109,6 +142,14 @@ export class TauriIpcClient implements IpcClient {
     return call("undo_last", {}, parseUndoLastResponse);
   }
 
+  retryUndo(): Promise<RetryUndoResponse> {
+    return call("retry_undo", {}, parseRetryUndoResponse);
+  }
+
+  abandonUndo(): Promise<AbandonUndoResponse> {
+    return call("abandon_undo", {}, parseAbandonUndoResponse);
+  }
+
   listHotkeyBindings(): Promise<ListHotkeyBindingsResponse> {
     return call("list_hotkey_bindings", {}, parseListHotkeyBindingsResponse);
   }
@@ -130,7 +171,12 @@ export class TauriIpcClient implements IpcClient {
   onWindowsChanged(
     handler: (event: WindowsChangedEvent) => void,
   ): Promise<Unsubscribe> {
-    return subscribe(IPC_EVENTS.windowsChanged, parseWindowsChangedEvent, handler);
+    return subscribe(
+      IPC_EVENTS.windowsChanged,
+      parseWindowsChangedEvent,
+      handler,
+      (violation) => this.notifyViolation(violation),
+    );
   }
 
   onUndoStateChanged(
@@ -140,6 +186,7 @@ export class TauriIpcClient implements IpcClient {
       IPC_EVENTS.undoStateChanged,
       parseUndoStateChangedEvent,
       handler,
+      (violation) => this.notifyViolation(violation),
     );
   }
 
@@ -150,6 +197,7 @@ export class TauriIpcClient implements IpcClient {
       IPC_EVENTS.operationProgress,
       parseOperationProgressEvent,
       handler,
+      (violation) => this.notifyViolation(violation),
     );
   }
 
@@ -160,6 +208,7 @@ export class TauriIpcClient implements IpcClient {
       IPC_EVENTS.operationFinished,
       parseOperationFinishedEvent,
       handler,
+      (violation) => this.notifyViolation(violation),
     );
   }
 }

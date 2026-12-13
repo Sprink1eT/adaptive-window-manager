@@ -192,12 +192,14 @@ fn run_with_single_instance<E: std::fmt::Display>(
 
 fn run_tray() -> i32 {
     let app = match tauri::Builder::default()
-        // 契约 v1 的 8 个命令：除握手外本任务只返回 not_implemented，不接平台调用。
+        // 契约 v1 的 10 个命令：除握手外本任务只返回 not_implemented，不接平台调用。
         .invoke_handler(tauri::generate_handler![
             ipc::commands::ipc_handshake,
             ipc::commands::list_windows,
             ipc::commands::get_undo_state,
             ipc::commands::undo_last,
+            ipc::commands::retry_undo,
+            ipc::commands::abandon_undo,
             ipc::commands::list_hotkey_bindings,
             ipc::commands::set_hotkey_bindings,
             ipc::commands::get_settings,

@@ -2,24 +2,34 @@ import { readFileSync } from "node:fs";
 import { dirname, join, sep } from "node:path";
 import { describe, expect, it } from "vitest";
 
+import { parseHotkeyErrorCode, parseIpcError } from "./errors";
 import {
   CONTRACT_VERSION,
+  HOTKEY_ACTIONS,
+  HOTKEY_APPLY_OUTCOMES,
   HOTKEY_ERROR_CODES,
   IPC_COMMAND_NAMES,
+  IPC_ERROR_CODES,
   IPC_EVENTS,
+  MOTION_LEVELS,
+  OPERATION_OUTCOMES,
+  OPERATION_PHASES,
+  UNDO_PHASES,
+  WINDOW_BACKGROUNDS,
+  WINDOW_STATES,
 } from "./types";
 import {
   isContractCompatible,
+  parseAbandonUndoResponse,
   parseEmptyRequest,
   parseGetSettingsResponse,
   parseHandshakeRequest,
   parseHandshakeResponse,
-  parseIpcError,
   parseListHotkeyBindingsResponse,
   parseListWindowsResponse,
   parseOperationFinishedEvent,
   parseOperationProgressEvent,
-  parseHotkeyErrorCode,
+  parseRetryUndoResponse,
   parseSetHotkeyBindingsRequest,
   parseSetHotkeyBindingsResponse,
   parseSetSettingsRequest,
@@ -47,10 +57,10 @@ interface ContractFixture {
   }>;
   commands: Record<string, { request: unknown; response: unknown }>;
   command_variants: Record<string, Record<string, unknown>>;
-  hotkey_error_codes: string[];
+  enums: Record<string, string[]>;
   events: Record<string, unknown>;
   errors: unknown[];
-  invalid_samples: Array<{ name: string; window: unknown }>;
+  invalid_samples: Array<{ name: string; kind: string; value: unknown }>;
 }
 
 const fixture = JSON.parse(readFileSync(fixturePath(), "utf8")) as ContractFixture;
@@ -84,6 +94,16 @@ describe("共享样例与前端契约类型", () => {
     const undoLast = fixture.commands.undo_last;
     expect(parseEmptyRequest(undoLast.request)).toEqual(undoLast.request);
     expect(parseUndoLastResponse(undoLast.response)).toEqual(undoLast.response);
+
+    const retryUndo = fixture.commands.retry_undo;
+    expect(parseEmptyRequest(retryUndo.request)).toEqual(retryUndo.request);
+    expect(parseRetryUndoResponse(retryUndo.response)).toEqual(retryUndo.response);
+
+    const abandonUndo = fixture.commands.abandon_undo;
+    expect(parseEmptyRequest(abandonUndo.request)).toEqual(abandonUndo.request);
+    expect(parseAbandonUndoResponse(abandonUndo.response)).toEqual(
+      abandonUndo.response,
+    );
 
     const listHotkeys = fixture.commands.list_hotkey_bindings;
     expect(parseEmptyRequest(listHotkeys.request)).toEqual(listHotkeys.request);
@@ -141,33 +161,40 @@ describe("共享样例与前端契约类型", () => {
       expect(parsed).toEqual(error);
       return parsed.code;
     });
-    expect([...new Set(codes)].sort()).toEqual(
-      [
-        "busy",
-        "hotkey_invalid_chord",
-        "hotkey_target_duplicates",
-        "hotkey_target_reserved",
-        "incompatible_contract",
-        "internal",
-        "invalid_argument",
-        "not_implemented",
-        "undo_empty",
-        "window_not_found",
-      ].sort(),
-    );
+    expect([...new Set(codes)].sort()).toEqual([...fixture.enums.errorCode].sort());
   });
 
-  it("热键错误码清单与契约枚举一致", () => {
-    expect(fixture.hotkey_error_codes).toEqual([...HOTKEY_ERROR_CODES]);
-    for (const code of fixture.hotkey_error_codes) {
+  it("每个枚举的全部取值与样例 enums 清单一致", () => {
+    // 常量表与样例逐项比：任一端在校验器里增删或改名一个取值即红。
+    expect([...WINDOW_STATES]).toEqual(fixture.enums.windowState);
+    expect([...UNDO_PHASES]).toEqual(fixture.enums.undoPhase);
+    expect([...HOTKEY_ACTIONS]).toEqual(fixture.enums.hotkeyAction);
+    expect([...HOTKEY_ERROR_CODES]).toEqual(fixture.enums.hotkeyErrorCode);
+    expect([...WINDOW_BACKGROUNDS]).toEqual(fixture.enums.windowBackground);
+    expect([...MOTION_LEVELS]).toEqual(fixture.enums.motionLevel);
+    expect([...OPERATION_PHASES]).toEqual(fixture.enums.operationPhase);
+    expect([...OPERATION_OUTCOMES]).toEqual(fixture.enums.operationOutcome);
+    expect([...HOTKEY_APPLY_OUTCOMES]).toEqual(fixture.enums.hotkeyApplyOutcome);
+    expect([...IPC_ERROR_CODES]).toEqual(fixture.enums.errorCode);
+    for (const code of fixture.enums.hotkeyErrorCode) {
       expect(parseHotkeyErrorCode(code, "code")).toBe(code);
     }
     expect(() => parseHotkeyErrorCode("hotkey_conflict", "code")).toThrow();
   });
 
-  it("不合契约的窗口样例被拒绝", () => {
+  it("不合契约样例按 kind 被拒绝", () => {
+    const parsers: Record<string, (value: unknown) => unknown> = {
+      window: (value) => parseWindowInfo(value),
+      undoState: (value) => parseUndoState(value),
+      operationProgress: (value) => parseOperationProgressEvent(value),
+      operationFinished: (value) => parseOperationFinishedEvent(value),
+      setHotkeyBindingsResponse: (value) =>
+        parseSetHotkeyBindingsResponse(value),
+    };
     for (const sample of fixture.invalid_samples) {
-      expect(() => parseWindowInfo(sample.window), sample.name).toThrow();
+      const parse = parsers[sample.kind];
+      expect(parse, sample.name).toBeTruthy();
+      expect(() => parse?.(sample.value), sample.name).toThrow();
     }
   });
 

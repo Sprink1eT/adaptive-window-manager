@@ -30,9 +30,8 @@ wm-core = { path = "crates/wm-core" }
 wm-win = { path = "crates/wm-win" }
 # serde 只为 77 号契约的线缆类型服务；1.0.230 已在锁文件中作传递依赖，新增直接依赖不引入新包。
 serde = { version = "1", features = ["derive"] }
-
-[dev-dependencies]
-# 与 wm-core/wm-win 的测试锁定保持一致：仅测试解析共享样例。
+# serde_json 供命令体内对请求 Value 反序列化（形状错误统一转 invalid_argument），
+# 版本与锁文件现有 1.0.157 及 wm-core/wm-win 的测试锁定一致。
 serde_json = "=1.0.157"
 
 [profile.release]

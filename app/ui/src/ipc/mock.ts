@@ -2,8 +2,11 @@
 // 默认数据与共享样例一致；可注入延迟、逐命令故障与手动事件推送。
 
 import type { IpcClient, Unsubscribe } from "./client";
+import { invalidRequestError } from "./errors";
 import { CONTRACT_VERSION } from "./types";
 import type {
+  AbandonUndoResponse,
+  ContractViolation,
   GetSettingsResponse,
   HandshakeRequest,
   HandshakeResponse,
@@ -17,6 +20,7 @@ import type {
   ListWindowsResponse,
   OperationFinishedEvent,
   OperationProgressEvent,
+  RetryUndoResponse,
   Settings,
   SetHotkeyBindingsRequest,
   SetHotkeyBindingsResponse,
@@ -29,7 +33,6 @@ import type {
   WindowsChangedEvent,
 } from "./types";
 import {
-  invalidResponseError,
   isContractCompatible,
   parseOperationFinishedEvent,
   parseOperationProgressEvent,
@@ -103,6 +106,7 @@ function defaultUndoState(): UndoState {
     phase: "retry_required",
     historyDepth: 3,
     activeItemCount: 1,
+    failedCount: 1,
     lastFailure: { windowId: "win-0001", reasonCode: "window_not_found" },
   };
 }
@@ -120,7 +124,7 @@ function defaultBindings(): HotkeyBinding[] {
     ["toggle_capsule", "Ctrl+Alt+E"],
     ["open_settings", "Ctrl+Alt+O"],
   ];
-  return chords.map(([action, chord]) => ({ action, chord, enabled: true }));
+  return chords.map(([action, chord]) => ({ action, chord }));
 }
 
 // 纯数据克隆：契约类型只有 JSON 值，JSON 往返足够且不依赖特定运行时。
@@ -144,6 +148,9 @@ export class MockIpcClient implements IpcClient {
   >();
   private readonly finishedHandlers = new Set<
     (e: OperationFinishedEvent) => void
+  >();
+  private readonly violationHandlers = new Set<
+    (v: ContractViolation) => void
   >();
 
   constructor(options: MockIpcClientOptions = {}) {
@@ -221,9 +228,64 @@ export class MockIpcClient implements IpcClient {
       phase: "restoring",
       historyDepth: this.undoState.historyDepth - 1,
       activeItemCount: 2,
+      failedCount: 0,
       lastFailure: null,
     };
     return { undoState: clone(this.undoState) };
+  }
+
+  /** retry/abandon 的相位闸门：76 规定失败项必须经显式重试或整批放弃离开本轮。 */
+  private requireRetryPhase(): UndoState {
+    if (this.undoState.phase === "retry_required") {
+      return this.undoState;
+    }
+    if (this.undoState.phase === "idle") {
+      const error: IpcError = {
+        code: "undo_empty",
+        message: "没有可撤销的操作",
+      };
+      throw error;
+    }
+    const error: IpcError = {
+      code: "busy",
+      message: "有未完成的操作",
+      reasonCode: "undo_in_progress",
+    };
+    throw error;
+  }
+
+  async retryUndo(): Promise<RetryUndoResponse> {
+    await this.gate("retry_undo");
+    const state = this.requireRetryPhase();
+    this.undoState = {
+      canUndo: false,
+      phase: "restoring",
+      historyDepth: state.historyDepth,
+      activeItemCount: state.failedCount,
+      failedCount: 0,
+      lastFailure: null,
+    };
+    return { undoState: clone(this.undoState) };
+  }
+
+  async abandonUndo(): Promise<AbandonUndoResponse> {
+    await this.gate("abandon_undo");
+    const state = this.requireRetryPhase();
+    const abandonedWindowIds = state.lastFailure
+      ? [state.lastFailure.windowId]
+      : [];
+    this.undoState = {
+      canUndo: state.historyDepth > 0,
+      phase: "idle",
+      historyDepth: state.historyDepth,
+      activeItemCount: 0,
+      failedCount: 0,
+      lastFailure: null,
+    };
+    return {
+      undoState: clone(this.undoState),
+      abandonedWindowIds,
+    };
   }
 
   async listHotkeyBindings(): Promise<ListHotkeyBindingsResponse> {
@@ -239,7 +301,7 @@ export class MockIpcClient implements IpcClient {
     try {
       target = parseSetHotkeyBindingsRequest(request).bindings;
     } catch {
-      throw invalidResponseError();
+      throw invalidRequestError();
     }
     // 整表校验（与 78 的 plan_rebind 同序：先重复、后保留）。
     // 模拟层不做规范化解析，按已回传的规范弦精确比较即可复刻拒绝语义。
@@ -288,10 +350,7 @@ export class MockIpcClient implements IpcClient {
         };
       }
     }
-    this.bindings = target.map((binding) => ({
-      ...binding,
-      enabled: binding.chord !== null,
-    }));
+    this.bindings = clone(target);
     return {
       outcome: "applied",
       bindings: clone(this.bindings),
@@ -310,7 +369,7 @@ export class MockIpcClient implements IpcClient {
     try {
       this.settings = clone(parseSetSettingsRequest(request).settings);
     } catch {
-      throw invalidResponseError();
+      throw invalidRequestError();
     }
     return { settings: clone(this.settings) };
   }
@@ -348,6 +407,19 @@ export class MockIpcClient implements IpcClient {
     this.finishedHandlers.add(handler);
     return () => {
       this.finishedHandlers.delete(handler);
+    };
+  }
+
+  /**
+   * 违规订阅：模拟层从不触发。它的 push 方法在入口用同一校验器校验，
+   * 脏数据直接抛错给推送方（开发期编程错误），不会以事件形式漏过。
+   */
+  async onContractViolation(
+    handler: (violation: ContractViolation) => void,
+  ): Promise<Unsubscribe> {
+    this.violationHandlers.add(handler);
+    return () => {
+      this.violationHandlers.delete(handler);
     };
   }
 

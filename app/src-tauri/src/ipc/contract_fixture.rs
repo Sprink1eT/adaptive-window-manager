@@ -1,5 +1,5 @@
 //! 共享样例往返测试：同一份 contract-v1.json 与前端 TS 测试共用。
-//! 任一端改字段名时，本测试（或前端测试）必红——这正是契约防漂移的目的。
+//! 任一端改字段名或增删枚举值时，本测试（或前端测试）必红——这是契约防漂移的目的。
 
 #[cfg(test)]
 mod tests {
@@ -7,7 +7,7 @@ mod tests {
 
     use serde::de::DeserializeOwned;
     use serde::Serialize;
-    use serde_json::Value;
+    use serde_json::{json, Value};
 
     use crate::ipc::commands::*;
     use crate::ipc::error::{contracts_compatible, IpcError, CONTRACT_VERSION};
@@ -29,6 +29,19 @@ mod tests {
         assert_eq!(&back, value, "往返后应与样例逐值一致");
     }
 
+    fn fixture_strings(doc: &Value, key: &str) -> Vec<String> {
+        doc["enums"][key]
+            .as_array()
+            .unwrap_or_else(|| panic!("enums.{key} 应为数组"))
+            .iter()
+            .map(|v| {
+                v.as_str()
+                    .unwrap_or_else(|| panic!("enums.{key} 应全为字符串"))
+                    .to_owned()
+            })
+            .collect()
+    }
+
     #[test]
     fn 样例契约版本与后端常量一致() {
         let doc = fixture();
@@ -44,6 +57,8 @@ mod tests {
             "list_windows",
             "get_undo_state",
             "undo_last",
+            "retry_undo",
+            "abandon_undo",
             "list_hotkey_bindings",
             "set_hotkey_bindings",
             "get_settings",
@@ -62,6 +77,10 @@ mod tests {
         roundtrip::<UndoState>(&commands["get_undo_state"]["response"]);
         roundtrip::<EmptyRequest>(&commands["undo_last"]["request"]);
         roundtrip::<UndoLastResponse>(&commands["undo_last"]["response"]);
+        roundtrip::<EmptyRequest>(&commands["retry_undo"]["request"]);
+        roundtrip::<RetryUndoResponse>(&commands["retry_undo"]["response"]);
+        roundtrip::<EmptyRequest>(&commands["abandon_undo"]["request"]);
+        roundtrip::<AbandonUndoResponse>(&commands["abandon_undo"]["response"]);
         roundtrip::<EmptyRequest>(&commands["list_hotkey_bindings"]["request"]);
         roundtrip::<ListHotkeyBindingsResponse>(&commands["list_hotkey_bindings"]["response"]);
         roundtrip::<SetHotkeyBindingsRequest>(&commands["set_hotkey_bindings"]["request"]);
@@ -74,6 +93,32 @@ mod tests {
         roundtrip::<GetSettingsResponse>(&commands["get_settings"]["response"]);
         roundtrip::<SetSettingsRequest>(&commands["set_settings"]["request"]);
         roundtrip::<SetSettingsResponse>(&commands["set_settings"]["response"]);
+    }
+
+    #[test]
+    fn 样例中的撤销与热键响应满足自身不变量() {
+        let doc = fixture();
+        let undo: UndoState =
+            serde_json::from_value(doc["commands"]["get_undo_state"]["response"].clone())
+                .expect("应能解析");
+        undo.validate().expect("样例状态应自洽");
+        let retry: RetryUndoResponse =
+            serde_json::from_value(doc["commands"]["retry_undo"]["response"].clone())
+                .expect("应能解析");
+        retry.undo_state.validate().expect("重试响应应自洽");
+        let abandon: AbandonUndoResponse =
+            serde_json::from_value(doc["commands"]["abandon_undo"]["response"].clone())
+                .expect("应能解析");
+        abandon.undo_state.validate().expect("放弃响应应自洽");
+        let applied: SetHotkeyBindingsResponse =
+            serde_json::from_value(doc["commands"]["set_hotkey_bindings"]["response"].clone())
+                .expect("应能解析");
+        applied.validate().expect("applied 样例应自洽");
+        let rolled: SetHotkeyBindingsResponse = serde_json::from_value(
+            doc["command_variants"]["set_hotkey_bindings"]["rolled_back"].clone(),
+        )
+        .expect("应能解析");
+        rolled.validate().expect("rolled_back 样例应自洽");
     }
 
     #[test]
@@ -95,6 +140,15 @@ mod tests {
         roundtrip::<UndoStateChangedEvent>(&events[crate::ipc::EVENT_UNDO_STATE_CHANGED]);
         roundtrip::<OperationProgressEvent>(&events[crate::ipc::EVENT_OPERATION_PROGRESS]);
         roundtrip::<OperationFinishedEvent>(&events[crate::ipc::EVENT_OPERATION_FINISHED]);
+
+        let progress: OperationProgressEvent =
+            serde_json::from_value(events[crate::ipc::EVENT_OPERATION_PROGRESS].clone())
+                .expect("应能解析");
+        progress.validate().expect("进度样例应自洽");
+        let finished: OperationFinishedEvent =
+            serde_json::from_value(events[crate::ipc::EVENT_OPERATION_FINISHED].clone())
+                .expect("应能解析");
+        finished.validate().expect("终态样例应自洽");
     }
 
     #[test]
@@ -106,27 +160,92 @@ mod tests {
             roundtrip::<IpcError>(error);
             codes.insert(error["code"].as_str().expect("错误应有 code"));
         }
-        let expected: BTreeSet<&str> = [
-            "not_implemented",
-            "incompatible_contract",
-            "invalid_argument",
-            "window_not_found",
-            "busy",
-            "undo_empty",
-            "hotkey_invalid_chord",
-            "hotkey_target_duplicates",
-            "hotkey_target_reserved",
-            "internal",
-        ]
-        .into_iter()
-        .collect();
-        assert_eq!(codes, expected);
+        let expected_strings = fixture_strings(&doc, "errorCode");
+        let expected: BTreeSet<&str> = expected_strings.iter().map(String::as_str).collect();
+        let actual: BTreeSet<&str> = codes;
+        assert_eq!(actual, expected, "错误码集合应与 enums.errorCode 一致");
     }
 
+    /// 每个枚举用穷尽 match 生成期望线缆值与样例 enums 段比对：
+    /// 给枚举加一个变体时 match 立刻不穷尽、编译变红；改 serde rename 时
+    /// 序列化值与期望不符、断言变红（期望与实际都过一遍才算数）。
     #[test]
-    fn 热键错误码清单与契约枚举一致() {
-        // 与 78 的 HotkeyError 变体同序；任一端增删码，样例必须同步改。
-        let expected = [
+    fn 每个枚举的全部取值都与样例清单一致() {
+        fn wire<T>(values: &[T], to_wire: fn(&T) -> &'static str) -> Vec<String>
+        where
+            T: Serialize + std::fmt::Debug,
+        {
+            values
+                .iter()
+                .map(|v| {
+                    let expected = to_wire(v);
+                    let actual = serde_json::to_value(v).expect("枚举应能序列化");
+                    assert_eq!(actual, json!(expected), "{v:?} 的线缆值应与契约一致");
+                    expected.to_owned()
+                })
+                .collect()
+        }
+        let doc = fixture();
+
+        const WINDOW_STATES: [WindowState; 3] = [
+            WindowState::Normal,
+            WindowState::Minimized,
+            WindowState::Maximized,
+        ];
+        assert_eq!(
+            wire(&WINDOW_STATES, |v| match v {
+                WindowState::Normal => "normal",
+                WindowState::Minimized => "minimized",
+                WindowState::Maximized => "maximized",
+            }),
+            fixture_strings(&doc, "windowState")
+        );
+
+        const UNDO_PHASES: [UndoPhase; 4] = [
+            UndoPhase::Idle,
+            UndoPhase::Pending,
+            UndoPhase::Restoring,
+            UndoPhase::RetryRequired,
+        ];
+        assert_eq!(
+            wire(&UNDO_PHASES, |v| match v {
+                UndoPhase::Idle => "idle",
+                UndoPhase::Pending => "pending",
+                UndoPhase::Restoring => "restoring",
+                UndoPhase::RetryRequired => "retry_required",
+            }),
+            fixture_strings(&doc, "undoPhase")
+        );
+
+        const HOTKEY_ACTIONS: [HotkeyAction; 10] = [
+            HotkeyAction::Fit,
+            HotkeyAction::Reprobe,
+            HotkeyAction::Save,
+            HotkeyAction::Undo,
+            HotkeyAction::CycleStack,
+            HotkeyAction::CycleStackBack,
+            HotkeyAction::Arrange,
+            HotkeyAction::VideoFit,
+            HotkeyAction::ToggleCapsule,
+            HotkeyAction::OpenSettings,
+        ];
+        assert_eq!(
+            wire(&HOTKEY_ACTIONS, |v| match v {
+                HotkeyAction::Fit => "fit",
+                HotkeyAction::Reprobe => "reprobe",
+                HotkeyAction::Save => "save",
+                HotkeyAction::Undo => "undo",
+                HotkeyAction::CycleStack => "cycle_stack",
+                HotkeyAction::CycleStackBack => "cycle_stack_back",
+                HotkeyAction::Arrange => "arrange",
+                HotkeyAction::VideoFit => "video_fit",
+                HotkeyAction::ToggleCapsule => "toggle_capsule",
+                HotkeyAction::OpenSettings => "open_settings",
+            }),
+            fixture_strings(&doc, "hotkeyAction")
+        );
+
+        const HOTKEY_ERROR_CODES: [HotkeyErrorCode; 10] = [
             HotkeyErrorCode::Empty,
             HotkeyErrorCode::EmptyToken,
             HotkeyErrorCode::DuplicateModifier,
@@ -138,23 +257,159 @@ mod tests {
             HotkeyErrorCode::UnknownModifierBits,
             HotkeyErrorCode::UnsupportedVirtualKey,
         ];
-        let doc = fixture();
-        let codes: Vec<HotkeyErrorCode> = serde_json::from_value(doc["hotkey_error_codes"].clone())
-            .expect("码清单应能反序列化为枚举");
-        assert_eq!(codes, expected);
+        assert_eq!(
+            wire(&HOTKEY_ERROR_CODES, |v| match v {
+                HotkeyErrorCode::Empty => "empty",
+                HotkeyErrorCode::EmptyToken => "empty_token",
+                HotkeyErrorCode::DuplicateModifier => "duplicate_modifier",
+                HotkeyErrorCode::UnsupportedKey => "unsupported_key",
+                HotkeyErrorCode::MultiplePrimaryKeys => "multiple_primary_keys",
+                HotkeyErrorCode::MissingPrimaryKey => "missing_primary_key",
+                HotkeyErrorCode::MissingModifier => "missing_modifier",
+                HotkeyErrorCode::NotPersistent => "not_persistent",
+                HotkeyErrorCode::UnknownModifierBits => "unknown_modifier_bits",
+                HotkeyErrorCode::UnsupportedVirtualKey => "unsupported_virtual_key",
+            }),
+            fixture_strings(&doc, "hotkeyErrorCode")
+        );
+
+        const BACKGROUNDS: [WindowBackground; 4] = [
+            WindowBackground::Mica,
+            WindowBackground::MicaAlt,
+            WindowBackground::Acrylic,
+            WindowBackground::Solid,
+        ];
+        assert_eq!(
+            wire(&BACKGROUNDS, |v| match v {
+                WindowBackground::Mica => "mica",
+                WindowBackground::MicaAlt => "mica_alt",
+                WindowBackground::Acrylic => "acrylic",
+                WindowBackground::Solid => "solid",
+            }),
+            fixture_strings(&doc, "windowBackground")
+        );
+
+        const MOTION_LEVELS: [MotionLevel; 3] =
+            [MotionLevel::Off, MotionLevel::Reduced, MotionLevel::Full];
+        assert_eq!(
+            wire(&MOTION_LEVELS, |v| match v {
+                MotionLevel::Off => "off",
+                MotionLevel::Reduced => "reduced",
+                MotionLevel::Full => "full",
+            }),
+            fixture_strings(&doc, "motionLevel")
+        );
+
+        const PHASES: [OperationPhase; 3] = [
+            OperationPhase::Started,
+            OperationPhase::Running,
+            OperationPhase::Finishing,
+        ];
+        assert_eq!(
+            wire(&PHASES, |v| match v {
+                OperationPhase::Started => "started",
+                OperationPhase::Running => "running",
+                OperationPhase::Finishing => "finishing",
+            }),
+            fixture_strings(&doc, "operationPhase")
+        );
+
+        const OUTCOMES: [OperationOutcome; 3] = [
+            OperationOutcome::Succeeded,
+            OperationOutcome::Failed,
+            OperationOutcome::Cancelled,
+        ];
+        assert_eq!(
+            wire(&OUTCOMES, |v| match v {
+                OperationOutcome::Succeeded => "succeeded",
+                OperationOutcome::Failed => "failed",
+                OperationOutcome::Cancelled => "cancelled",
+            }),
+            fixture_strings(&doc, "operationOutcome")
+        );
+
+        const APPLY_OUTCOMES: [HotkeyApplyOutcome; 3] = [
+            HotkeyApplyOutcome::Applied,
+            HotkeyApplyOutcome::RolledBack,
+            HotkeyApplyOutcome::RollbackFailed,
+        ];
+        assert_eq!(
+            wire(&APPLY_OUTCOMES, |v| match v {
+                HotkeyApplyOutcome::Applied => "applied",
+                HotkeyApplyOutcome::RolledBack => "rolled_back",
+                HotkeyApplyOutcome::RollbackFailed => "rollback_failed",
+            }),
+            fixture_strings(&doc, "hotkeyApplyOutcome")
+        );
+
+        // 错误码：对每个变体做穷尽 match 取 code（加变体时此处编译即红）。
+        let all_errors = [
+            IpcError::not_implemented("x"),
+            IpcError::incompatible_contract("1.0.0", "2.0.0"),
+            IpcError::invalid_argument("f", "r"),
+            IpcError::window_not_found("win-0"),
+            IpcError::busy("undo_in_progress"),
+            IpcError::undo_empty(),
+            IpcError::hotkey_invalid_chord(HotkeyAction::Fit, "x", HotkeyErrorCode::Empty),
+            IpcError::hotkey_target_duplicates(vec![]),
+            IpcError::hotkey_target_reserved(vec![]),
+            IpcError::internal(),
+        ];
+        let codes: Vec<String> = all_errors
+            .iter()
+            .map(|e| {
+                let expected = match e {
+                    IpcError::NotImplemented { .. } => "not_implemented",
+                    IpcError::IncompatibleContract { .. } => "incompatible_contract",
+                    IpcError::InvalidArgument { .. } => "invalid_argument",
+                    IpcError::WindowNotFound { .. } => "window_not_found",
+                    IpcError::Busy { .. } => "busy",
+                    IpcError::UndoEmpty { .. } => "undo_empty",
+                    IpcError::HotkeyInvalidChord { .. } => "hotkey_invalid_chord",
+                    IpcError::HotkeyTargetDuplicates { .. } => "hotkey_target_duplicates",
+                    IpcError::HotkeyTargetReserved { .. } => "hotkey_target_reserved",
+                    IpcError::Internal { .. } => "internal",
+                };
+                let wire = serde_json::to_value(e).expect("错误应能序列化");
+                assert_eq!(wire["code"], json!(expected), "错误码线缆值应与契约一致");
+                expected.to_owned()
+            })
+            .collect();
+        assert_eq!(codes, fixture_strings(&doc, "errorCode"));
     }
 
     #[test]
-    fn 不合契约的窗口样例被校验拒绝() {
+    fn 不合契约的样例被两端同源的校验拒绝() {
         let doc = fixture();
         for sample in doc["invalid_samples"].as_array().expect("应有反例数组") {
-            let window: WindowInfo =
-                serde_json::from_value(sample["window"].clone()).expect("反例窗口形状应可解析");
-            assert!(
-                window.validate().is_err(),
-                "{} 应被 validate 拒绝",
-                sample["name"]
-            );
+            let name = sample["name"].as_str().expect("应有 name");
+            let kind = sample["kind"].as_str().expect("应有 kind");
+            let value = &sample["value"];
+            let rejected = match kind {
+                "window" => serde_json::from_value::<WindowInfo>(value.clone())
+                    .map(|w| w.validate())
+                    .unwrap_or_else(|_| Err(IpcError::internal())),
+                "undoState" => serde_json::from_value::<UndoState>(value.clone())
+                    .map(|s| s.validate())
+                    .unwrap_or_else(|_| Err(IpcError::internal())),
+                "operationProgress" => {
+                    serde_json::from_value::<OperationProgressEvent>(value.clone())
+                        .map(|e| e.validate())
+                        .unwrap_or_else(|_| Err(IpcError::internal()))
+                }
+                "operationFinished" => {
+                    serde_json::from_value::<OperationFinishedEvent>(value.clone())
+                        .map(|e| e.validate())
+                        .unwrap_or_else(|_| Err(IpcError::internal()))
+                }
+                "setHotkeyBindingsResponse" => {
+                    serde_json::from_value::<SetHotkeyBindingsResponse>(value.clone())
+                        .map(|r| r.validate())
+                        .unwrap_or_else(|_| Err(IpcError::internal()))
+                }
+                other => panic!("未知 invalid kind: {other}"),
+            };
+            assert!(rejected.is_err(), "{name} 应被拒绝");
         }
     }
 
@@ -178,7 +433,70 @@ mod tests {
 
     #[test]
     fn 未实现命令返回类型化的未实现错误() {
-        let error = list_windows(EmptyRequest {}).expect_err("应失败");
+        let error = list_windows(json!({})).expect_err("应失败");
         assert_eq!(error, IpcError::not_implemented("list_windows"));
+    }
+
+    #[test]
+    fn 请求形状不合时命令体内转成统一错误() {
+        // 表外动作枚举值：框架若直接反序列化会回字符串，命令体必须收敛为统一错误。
+        let bad = json!({ "bindings": [{ "action": "foo", "chord": "Ctrl+Alt+F" }] });
+        let error = set_hotkey_bindings(bad).expect_err("应失败");
+        assert_eq!(
+            error,
+            IpcError::invalid_argument("request", "invalid_request_shape")
+        );
+        // 同一动作重复出现是形状层错误，字段指向 bindings。
+        let dup = json!({
+            "bindings": [
+                { "action": "fit", "chord": "Ctrl+Alt+F" },
+                { "action": "fit", "chord": "Ctrl+Alt+G" }
+            ]
+        });
+        let error = set_hotkey_bindings(dup).expect_err("应失败");
+        assert_eq!(
+            error,
+            IpcError::invalid_argument("bindings", "duplicate_action")
+        );
+    }
+
+    #[test]
+    fn 事件版本违规以统一形状报告() {
+        use crate::ipc::error::{validate_event_version, ContractViolationReason};
+        assert!(validate_event_version("ipc://windows-changed", "1.2.0").is_ok());
+        let violation =
+            validate_event_version("ipc://windows-changed", "2.0.0").expect_err("主版本不合应违规");
+        assert_eq!(violation.field, "contractVersion");
+        assert_eq!(
+            violation.reason_code,
+            ContractViolationReason::IncompatibleVersion
+        );
+    }
+
+    #[test]
+    fn 隐私窗构造与序列化双层强制() {
+        let base = WindowInfoInput {
+            window_id: "win-1".into(),
+            app_id: "wechat.exe".into(),
+            app_name: "微信".into(),
+            icon_ref: None,
+            visible_bounds: None,
+            monitor_id: None,
+            dpi: 96,
+            window_state: WindowState::Normal,
+            is_private: true,
+            title: Some("不应外泄".into()),
+        };
+        assert!(WindowInfo::try_new(base.clone()).is_err(), "构造应拒绝");
+        // 就算绕开构造（反序列化路径），序列化也必须把标题抹成 null。
+        let sneaky: WindowInfo = serde_json::from_value(json!({
+            "windowId": "win-1", "appId": "wechat.exe", "appName": "微信",
+            "iconRef": null, "visibleBounds": null, "monitorId": null,
+            "dpi": 96, "windowState": "normal", "isPrivate": true,
+            "title": "不应外泄"
+        }))
+        .expect("应能解析");
+        let wire = serde_json::to_value(&sneaky).expect("应能序列化");
+        assert_eq!(wire["title"], Value::Null, "序列化兜底必须抹掉隐私标题");
     }
 }
