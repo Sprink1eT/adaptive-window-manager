@@ -37,6 +37,34 @@ enum Active<K, S> {
 /// 本轮失败快照及其重试凭证。
 pub type RetryState<'a, K, S> = (&'a Token, &'a [(K, S)]);
 
+/// 撤销状态机相位（77 契约 `UndoState.phase` 的纯逻辑对应物）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UndoPhaseKind {
+    /// 无活跃组。
+    Idle,
+    /// 待决组已开始，尚未提交或回滚。
+    Pending,
+    /// 正在逐项恢复已提交组或回滚组。
+    Restoring,
+    /// 本轮全部项已确认且存在失败项，须显式重试或放弃。
+    RetryRequired,
+}
+
+/// 只读撤销状态摘要，各计数严格遵守 77 契约 `UndoState::validate()` 不变量。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UndoSummary {
+    /// 是否有可撤销的已提交组；仅 `Idle` 且历史非空时为真。
+    pub can_undo: bool,
+    /// 当前相位。
+    pub phase: UndoPhaseKind,
+    /// 已提交组数。
+    pub history_depth: usize,
+    /// 活跃组未确认项数；`Idle` 与 `RetryRequired` 时为 0。
+    pub active_item_count: usize,
+    /// 当前失败集项数；仅 `RetryRequired` 时大于 0，其余相位恒为 0。
+    pub failed_count: usize,
+}
+
 /// 单写者历史，待决快照独立于已提交历史。
 pub struct UndoHistory<K, S> {
     capacity: usize,
@@ -67,6 +95,49 @@ impl<K: Eq, S> UndoHistory<K, S> {
     /// 是否没有已提交历史。
     pub fn is_empty(&self) -> bool {
         self.history.is_empty()
+    }
+    /// 只读摘要：恢复轮中途的失败项不计入 `failed_count`，
+    /// 只有整轮耗尽后进入 `RetryRequired` 相位才暴露失败集计数，
+    /// 与 77 契约「非 `retry_required` 相位 `failedCount` 恒为 0」一致。
+    pub fn summary(&self) -> UndoSummary {
+        let history_depth = self.history.len();
+        match &self.active {
+            None => UndoSummary {
+                can_undo: !self.history.is_empty(),
+                phase: UndoPhaseKind::Idle,
+                history_depth,
+                active_item_count: 0,
+                failed_count: 0,
+            },
+            Some(Active::Pending(group)) => UndoSummary {
+                can_undo: false,
+                phase: UndoPhaseKind::Pending,
+                history_depth,
+                active_item_count: group.items.len(),
+                failed_count: 0,
+            },
+            Some(Active::Restoring {
+                group,
+                attempt,
+                failed,
+                ..
+            }) if group.items.is_empty() && attempt.is_none() && !failed.is_empty() => {
+                UndoSummary {
+                    can_undo: false,
+                    phase: UndoPhaseKind::RetryRequired,
+                    history_depth,
+                    active_item_count: 0,
+                    failed_count: failed.len(),
+                }
+            }
+            Some(Active::Restoring { group, .. }) => UndoSummary {
+                can_undo: false,
+                phase: UndoPhaseKind::Restoring,
+                history_depth,
+                active_item_count: group.items.len(),
+                failed_count: 0,
+            },
+        }
     }
     fn token() -> Token {
         Token(Arc::new(()))

@@ -1,4 +1,4 @@
-use wm_core::undo_history::{Error, UndoHistory};
+use wm_core::undo_history::{Error, UndoHistory, UndoPhaseKind, UndoSummary};
 
 fn item(value: &serde_json::Value) -> (u64, wm_core::frame_geometry::Rect) {
     let r = &value["rect"];
@@ -364,4 +364,231 @@ fn full_opaque_snapshot_and_cross_instance_round() {
     assert_eq!(b.abandon(&ta).unwrap_err(), Error::InvalidToken);
     assert_eq!(b.abandon(&tb).unwrap()[0].1.placement, (-10, 12, 500, 600));
     assert_eq!(a.abandon(&ta).unwrap()[0].1.show_cmd, 3);
+}
+
+/// 校验 77 契约 `UndoState::validate()` 在摘要字段上的全部跨字段不变量。
+/// 摘要不含 `lastFailure`（由运行时保留），故只校验计数与相位的一致性：
+/// `failedCount > 0` 当且仅当 `retry_required`、`idle` 时无活跃项、
+/// `canUndo` 当且仅当 `idle` 且历史非空。
+fn assert_summary_invariants(s: UndoSummary) {
+    let in_retry = s.phase == UndoPhaseKind::RetryRequired;
+    assert_eq!(
+        in_retry,
+        s.failed_count > 0,
+        "failed_count 与相位不一致: {s:?}"
+    );
+    if s.phase == UndoPhaseKind::Idle {
+        assert_eq!(s.active_item_count, 0, "idle 不应有活跃项: {s:?}");
+    }
+    if s.phase == UndoPhaseKind::RetryRequired {
+        assert_eq!(s.active_item_count, 0, "retry_required 活跃项应为 0: {s:?}");
+    }
+    assert_eq!(
+        s.can_undo,
+        s.phase == UndoPhaseKind::Idle && s.history_depth > 0,
+        "can_undo 与相位/深度不一致: {s:?}"
+    );
+}
+
+#[test]
+fn summary_phases_idle_pending_restoring_retry_abandon() {
+    let mut h = UndoHistory::default();
+    // 空 Idle。
+    let s = h.summary();
+    assert_summary_invariants(s);
+    assert_eq!(
+        s,
+        UndoSummary {
+            can_undo: false,
+            phase: UndoPhaseKind::Idle,
+            history_depth: 0,
+            active_item_count: 0,
+            failed_count: 0,
+        }
+    );
+    // 先提交一旧组，使恢复期间 history_depth 可观测。
+    let old = h.begin().unwrap();
+    h.record(&old, 1, 11).unwrap();
+    h.commit(&old, &[1]).unwrap();
+    let s = h.summary();
+    assert_summary_invariants(s);
+    assert_eq!(
+        (s.phase, s.can_undo, s.history_depth),
+        (UndoPhaseKind::Idle, true, 1)
+    );
+    // Pending 记录多窗：history_depth 不变，active 为已记录项数。
+    let t = h.begin().unwrap();
+    h.record(&t, 101, 10).unwrap();
+    h.record(&t, 102, 20).unwrap();
+    let s = h.summary();
+    assert_summary_invariants(s);
+    assert_eq!(
+        s,
+        UndoSummary {
+            can_undo: false,
+            phase: UndoPhaseKind::Pending,
+            history_depth: 1,
+            active_item_count: 2,
+            failed_count: 0,
+        }
+    );
+    // Commit 非空回 Idle，深度加一。
+    h.commit(&t, &[101, 102]).unwrap();
+    let s = h.summary();
+    assert_summary_invariants(s);
+    assert_eq!(
+        (s.phase, s.can_undo, s.history_depth, s.active_item_count),
+        (UndoPhaseKind::Idle, true, 2, 0)
+    );
+    // Undo 进入 Restoring（弹出最新组，深度减一）。
+    h.undo().unwrap();
+    let s = h.summary();
+    assert_summary_invariants(s);
+    assert_eq!(
+        (
+            s.phase,
+            s.can_undo,
+            s.history_depth,
+            s.active_item_count,
+            s.failed_count
+        ),
+        (UndoPhaseKind::Restoring, false, 1, 2, 0)
+    );
+    // 轮中首项失败：仍 Restoring，failed_count 恒为 0（77 硬性规定）。
+    let (first, key, _) = h.next_item().unwrap();
+    assert_eq!(*key, 101);
+    h.confirm(&first, false).unwrap();
+    let s = h.summary();
+    assert_summary_invariants(s);
+    assert_eq!(
+        (s.phase, s.active_item_count, s.failed_count),
+        (UndoPhaseKind::Restoring, 1, 0)
+    );
+    // 末项确认后进入 RetryRequired：活跃项清零，失败计数暴露。
+    let (second, key, _) = h.next_item().unwrap();
+    assert_eq!(*key, 102);
+    h.confirm(&second, false).unwrap();
+    let s = h.summary();
+    assert_summary_invariants(s);
+    assert_eq!(
+        s,
+        UndoSummary {
+            can_undo: false,
+            phase: UndoPhaseKind::RetryRequired,
+            history_depth: 1,
+            active_item_count: 0,
+            failed_count: 2,
+        }
+    );
+    // Retry 回 Restoring：active == 原 failed_count，failed 清零。
+    let round = h.retry_state().unwrap().0.clone();
+    h.retry(&round).unwrap();
+    let s = h.summary();
+    assert_summary_invariants(s);
+    assert_eq!(
+        (s.phase, s.active_item_count, s.failed_count),
+        (UndoPhaseKind::Restoring, 2, 0)
+    );
+    // 再全失败进 RetryRequired，Abandon 回 Idle（旧组仍可撤销）。
+    for _ in 0..2 {
+        let (attempt, _, _) = h.next_item().unwrap();
+        h.confirm(&attempt, false).unwrap();
+    }
+    let s = h.summary();
+    assert_summary_invariants(s);
+    assert_eq!(s.phase, UndoPhaseKind::RetryRequired);
+    assert_eq!(s.failed_count, 2);
+    let round = h.retry_state().unwrap().0.clone();
+    assert_eq!(h.abandon(&round).unwrap(), vec![(101, 10), (102, 20)]);
+    let s = h.summary();
+    assert_summary_invariants(s);
+    assert_eq!(
+        (
+            s.phase,
+            s.can_undo,
+            s.history_depth,
+            s.active_item_count,
+            s.failed_count
+        ),
+        (UndoPhaseKind::Idle, true, 1, 0, 0)
+    );
+    // 成功撤销旧组后回空 Idle。
+    h.undo().unwrap();
+    let (attempt, _, _) = h.next_item().unwrap();
+    h.confirm(&attempt, true).unwrap();
+    let s = h.summary();
+    assert_summary_invariants(s);
+    assert_eq!(
+        (s.phase, s.can_undo, s.history_depth),
+        (UndoPhaseKind::Idle, false, 0)
+    );
+}
+
+#[test]
+fn summary_pending_cancel_and_rollback_paths() {
+    let mut h = UndoHistory::default();
+    // Pending 后 Cancel 回 Idle，无历史。
+    let t = h.begin().unwrap();
+    h.record(&t, 1, 10).unwrap();
+    h.record(&t, 2, 20).unwrap();
+    let s = h.summary();
+    assert_summary_invariants(s);
+    assert_eq!((s.phase, s.active_item_count), (UndoPhaseKind::Pending, 2));
+    h.cancel(&t).unwrap();
+    let s = h.summary();
+    assert_summary_invariants(s);
+    assert_eq!(
+        (s.phase, s.can_undo, s.history_depth, s.active_item_count),
+        (UndoPhaseKind::Idle, false, 0, 0)
+    );
+    // Pending 后 Rollback 进 Restoring，逐项成功后回 Idle。
+    let t = h.begin().unwrap();
+    h.record(&t, 1, 10).unwrap();
+    h.record(&t, 2, 20).unwrap();
+    h.rollback(&t).unwrap();
+    let s = h.summary();
+    assert_summary_invariants(s);
+    assert_eq!(
+        (
+            s.phase,
+            s.history_depth,
+            s.active_item_count,
+            s.failed_count
+        ),
+        (UndoPhaseKind::Restoring, 0, 2, 0)
+    );
+    let (a, _, _) = h.next_item().unwrap();
+    h.confirm(&a, false).unwrap();
+    let s = h.summary();
+    assert_summary_invariants(s);
+    // 首项失败仍 Restoring 且 failed_count == 0。
+    assert_eq!((s.phase, s.failed_count), (UndoPhaseKind::Restoring, 0));
+    let (b, _, _) = h.next_item().unwrap();
+    h.confirm(&b, true).unwrap();
+    let s = h.summary();
+    assert_summary_invariants(s);
+    assert_eq!((s.phase, s.failed_count), (UndoPhaseKind::RetryRequired, 1));
+    assert_eq!(s.active_item_count, 0);
+    let round = h.retry_state().unwrap().0.clone();
+    h.retry(&round).unwrap();
+    let s = h.summary();
+    assert_summary_invariants(s);
+    assert_eq!(
+        (s.phase, s.active_item_count, s.failed_count),
+        (UndoPhaseKind::Restoring, 1, 0)
+    );
+    let (c, _, _) = h.next_item().unwrap();
+    h.confirm(&c, true).unwrap();
+    let s = h.summary();
+    assert_summary_invariants(s);
+    assert_eq!(s.phase, UndoPhaseKind::Idle);
+    // 空 Pending 直接 Rollback 回 Idle（无项可恢复）。
+    let t = h.begin().unwrap();
+    let s = h.summary();
+    assert_summary_invariants(s);
+    assert_eq!((s.phase, s.active_item_count), (UndoPhaseKind::Pending, 0));
+    h.rollback(&t).unwrap();
+    let s = h.summary();
+    assert_summary_invariants(s);
+    assert_eq!(s.phase, UndoPhaseKind::Idle);
 }
