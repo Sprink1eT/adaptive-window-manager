@@ -160,3 +160,6 @@ pub mod window_write;
 
 /// 开机自启纯逻辑：命令行构造/解析、路径比对与结构化状态判定。
 pub mod autostart;
+
+/// 提权窗口检测纯逻辑：完整性级别与 UIPI 拦截判定。
+pub mod elevation;
