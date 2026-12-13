@@ -193,7 +193,9 @@ pub fn default_stored_table() -> StoredHotkeyTable {
 
 /// 存储错误。变体只携带定位所需的结构化信息与静态字段名，
 /// 不回显用户输入文本、窗口标题或路径（`chord` 是配置键名，不是内容数据）。
-#[derive(Debug)]
+/// 注意：`Debug` 不能用自动推导——`Io`/`Sqlite` 的底层错误文本可能带
+/// 用户名路径（如打开失败时 rusqlite 回显的完整文件路径），故下方手写
+/// `Debug` 对这两个变体只输出错误码/类别，绝不透传底层消息。
 pub enum StoreError {
     /// 数据库版本高于当前支持（防止旧二进制误开未来库静默损坏）。
     UnsupportedSchemaVersion {
@@ -219,6 +221,38 @@ pub enum StoreError {
     },
     Sqlite(rusqlite::Error),
     Io(std::io::Error),
+}
+
+/// 手写 `Debug`：结构化变体如实展示字段；`Sqlite` 只露 SQLite 错误码、
+/// `Io` 只露 `ErrorKind`，底层消息文本（可能含用户目录路径）一律不透传，
+/// 保证任何 `{:?}` 日志都不会把路径或自由文本写出去（任务书隐私约束）。
+impl fmt::Debug for StoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnsupportedSchemaVersion { found } => f
+                .debug_struct("UnsupportedSchemaVersion")
+                .field("found", found)
+                .finish(),
+            Self::CorruptData { field } => {
+                f.debug_struct("CorruptData").field("field", field).finish()
+            }
+            Self::HotkeyNotPersistent { action, chord } => f
+                .debug_struct("HotkeyNotPersistent")
+                .field("action", action)
+                .field("chord", chord)
+                .finish(),
+            Self::HotkeyConflict { groups } => f
+                .debug_struct("HotkeyConflict")
+                .field("groups", groups)
+                .finish(),
+            Self::HotkeyReserved { hits } => f
+                .debug_struct("HotkeyReserved")
+                .field("hits", hits)
+                .finish(),
+            Self::Sqlite(err) => write!(f, "Sqlite(error_code={:?})", err.sqlite_error_code()),
+            Self::Io(err) => write!(f, "Io(kind={:?})", err.kind()),
+        }
+    }
 }
 
 impl fmt::Display for StoreError {

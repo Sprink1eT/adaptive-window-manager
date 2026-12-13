@@ -140,3 +140,77 @@ fn 插入重复行时_or_ignore_计数不虚增() {
     assert_eq!(report.profiles_db.imported_count, 1);
     assert_eq!(store.list_imported_profiles().expect("导入配置").len(), 1);
 }
+
+#[test]
+fn score为非有限值时安全处理() {
+    // 安全处理口径：±Inf 小于有限数语义、读回时整行拒收（finite 校验）；
+    // NaN 经 SQLite 写库即转为 NULL（SQLite 存储层约定），故读回为无 score
+    // 的合法行而非坏行——两种结果都必须确定、不 panic、不落非有限数。
+    let root = TempDir::new("legacy-nonfinite-score");
+    let legacy_dir = root.path().join("legacy");
+    fs::create_dir_all(&legacy_dir).expect("建旧版目录");
+    {
+        let conn = Connection::open(legacy_dir.join("profiles.db")).expect("建旧库");
+        conn.execute_batch(
+            "CREATE TABLE profiles (process_name TEXT, class_name TEXT, title_rule TEXT, \
+                res_w INTEGER, res_h INTEGER, dpi INTEGER, source TEXT, width INTEGER, \
+                height INTEGER, anchor TEXT, score REAL, updated_at REAL); \
+             CREATE TABLE envelopes (app_id TEXT PRIMARY KEY, tiers_json TEXT, \
+                height_rule TEXT, source TEXT, min_width INTEGER, min_height INTEGER, \
+                saturation_width INTEGER, aspect_ratio REAL, dpi INTEGER, updated_at REAL);",
+        )
+        .expect("建旧表");
+        for (name, score) in [
+            ("ok.exe", 1.5_f64),
+            ("pos-inf.exe", f64::INFINITY),
+            ("neg-inf.exe", f64::NEG_INFINITY),
+            ("nan.exe", f64::NAN),
+        ] {
+            conn.execute(
+                "INSERT INTO profiles VALUES (?1,'Main','',2560,1440,120,'auto',1280,860,'keep',?2,10.0)",
+                params![name, score],
+            )
+            .expect("写 score 测试行");
+        }
+    }
+    let mut store = SettingsStore::open(&root.path().join("adaptive-wm.db")).expect("开新库");
+    let report = store
+        .import_legacy_if_needed(&legacy_dir)
+        .expect("非有限 score 导入不崩");
+    assert_eq!(report.profiles_db.status, ImportStatus::Imported);
+    // 有限行与 NaN 转 NULL 的行导入（2 行），±Inf 两行被跳过并各记一条警告。
+    assert_eq!(report.profiles_db.imported_count, 2);
+    let codes: Vec<&str> = report
+        .profiles_db
+        .warnings
+        .iter()
+        .map(|w| w.code.as_str())
+        .collect();
+    assert_eq!(codes, vec!["invalid_profile_row", "invalid_profile_row"]);
+    let profiles = store.list_imported_profiles().expect("导入配置");
+    let names: Vec<&str> = profiles.iter().map(|p| p.process_name.as_str()).collect();
+    assert_eq!(names, vec!["nan.exe", "ok.exe"]);
+    for profile in &profiles {
+        assert!(
+            profile.score.is_none_or(|s| s.is_finite()),
+            "落库 score 必须有限或缺失: {}",
+            profile.process_name
+        );
+    }
+    assert_eq!(
+        profiles
+            .iter()
+            .find(|p| p.process_name == "nan.exe")
+            .expect("NaN 行已导入")
+            .score,
+        None
+    );
+    assert_eq!(
+        profiles
+            .iter()
+            .find(|p| p.process_name == "ok.exe")
+            .expect("有限行已导入")
+            .score,
+        Some(1.5)
+    );
+}

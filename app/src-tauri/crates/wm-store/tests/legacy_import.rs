@@ -6,7 +6,10 @@ mod common;
 use std::fs;
 
 use serde_json::Value;
-use wm_store::{AppSettings, ImportStatus, MotionLevel, SettingsStore, WindowBackground};
+use wm_store::{
+    default_stored_table, AppSettings, HotkeyAction, ImportStatus, LegacyImportReport, MotionLevel,
+    SettingsStore, WindowBackground,
+};
 
 use common::{create_legacy_profiles_db, dir_entries, load_legacy_fixture, TempDir};
 
@@ -274,4 +277,118 @@ fn 来源缺失返回_not_found_且之后出现仍可导入() {
         .expect("旧文件出现后导入");
     assert_eq!(later.settings_json.status, ImportStatus::Imported);
     assert_eq!(later.profiles_db.status, ImportStatus::Imported);
+}
+
+/// 以给定字节内容当作旧 `settings.json` 在全新新库上导入一次，
+/// 返回临时目录（须保持存活到断言结束）、新库与报告。
+fn import_settings_bytes(bytes: &[u8]) -> (TempDir, SettingsStore, LegacyImportReport) {
+    let root = TempDir::new("legacy-settings-boundary");
+    let legacy_dir = root.path().join("legacy");
+    fs::create_dir_all(&legacy_dir).expect("建旧版目录");
+    fs::write(legacy_dir.join("settings.json"), bytes).expect("写旧 settings.json 字节");
+    let mut store = SettingsStore::open(&root.path().join("adaptive-wm.db")).expect("开新库");
+    let report = store
+        .import_legacy_if_needed(&legacy_dir)
+        .expect("边界导入不崩");
+    (root, store, report)
+}
+
+#[test]
+fn 设置文件边界_非utf8与顶层数组回退且hotkeys为空按默认() {
+    // 非 UTF-8 字节：解析层直接失败，走 corrupted_fallback 且保留默认设置。
+    let (_root_a, store_a, report_a) = import_settings_bytes(&[0x7b, 0xff, 0xfe, 0x7d]);
+    assert_eq!(
+        report_a.settings_json.status,
+        ImportStatus::CorruptedFallback
+    );
+    assert_eq!(report_a.settings_json.warnings.len(), 1);
+    assert_eq!(
+        report_a.settings_json.warnings[0].code.as_str(),
+        "corrupted_json"
+    );
+    assert_eq!(
+        store_a.get_settings().expect("读回退后设置"),
+        AppSettings::default()
+    );
+
+    // 顶层是 JSON 数组而非对象：同样回退，不尝试逐字段解读。
+    let (_root_b, store_b, report_b) = import_settings_bytes(b"[1,2,3]");
+    assert_eq!(
+        report_b.settings_json.status,
+        ImportStatus::CorruptedFallback
+    );
+    assert_eq!(
+        report_b.settings_json.warnings[0].code.as_str(),
+        "corrupted_json"
+    );
+    assert_eq!(
+        store_b.get_settings().expect("读回退后设置"),
+        AppSettings::default()
+    );
+
+    // hotkeys 为 null：与缺失同义，整表按默认键导入且无警告。
+    let (_root_c, store_c, report_c) = import_settings_bytes(
+        br#"{"motion_style":"off","hotkey_migration_notice":false,"hotkeys":null}"#,
+    );
+    assert_eq!(report_c.settings_json.status, ImportStatus::Imported);
+    assert!(report_c.settings_json.warnings.is_empty());
+    assert_eq!(
+        store_c.get_hotkey_bindings().expect("读默认表"),
+        default_stored_table()
+    );
+    assert_eq!(
+        store_c.get_settings().expect("读动效").motion_level,
+        MotionLevel::Off
+    );
+}
+
+#[test]
+fn 默认键被先到动作占用时冲突动作回退为解绑() {
+    // save 的候选键不合法（仅 Shift）要回退默认键，但默认键已被 fit 先占：
+    // 按任务书规则回退失败即置 None，落库表仍零冲突。
+    let (_root_a, mut store, report) = import_settings_bytes(
+        br#"{"hotkey_migration_notice":false,"hotkeys":{"fit":"Ctrl+Alt+S","save":"Shift+S"}}"#,
+    );
+    assert_eq!(report.settings_json.status, ImportStatus::Imported);
+    let warnings: Vec<(Option<&str>, &str)> = report
+        .settings_json
+        .warnings
+        .iter()
+        .map(|w| (w.action.map(|a| a.as_str()), w.code.as_str()))
+        .collect();
+    assert_eq!(warnings, vec![(Some("save"), "not_persistent_hotkey")]);
+    let table = store.get_hotkey_bindings().expect("读导入热键表");
+    assert_eq!(
+        table
+            .get(&HotkeyAction::Fit)
+            .and_then(|c| *c)
+            .map(|c| c.to_config_string())
+            .as_deref(),
+        Some("Ctrl+Alt+S")
+    );
+    assert_eq!(table.get(&HotkeyAction::Save), Some(&None));
+    // 零冲突不变量：整表能通过存储层校验直接写回。
+    store
+        .set_hotkey_bindings(&table)
+        .expect("导入表应零冲突可写回");
+
+    // 变体：save 缺失（顶默认键）但默认键同样被 fit 占用 → None 并警告重复。
+    let (_root_b, store_b, report_b) = import_settings_bytes(
+        br#"{"hotkey_migration_notice":false,"hotkeys":{"fit":"Ctrl+Alt+S"}}"#,
+    );
+    assert_eq!(report_b.settings_json.status, ImportStatus::Imported);
+    let warnings_b: Vec<(Option<&str>, &str)> = report_b
+        .settings_json
+        .warnings
+        .iter()
+        .map(|w| (w.action.map(|a| a.as_str()), w.code.as_str()))
+        .collect();
+    assert_eq!(warnings_b, vec![(Some("save"), "duplicate_hotkey")]);
+    assert_eq!(
+        store_b
+            .get_hotkey_bindings()
+            .expect("读导入热键表")
+            .get(&HotkeyAction::Save),
+        Some(&None)
+    );
 }

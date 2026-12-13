@@ -2,6 +2,7 @@
 
 mod common;
 
+use std::fs;
 use std::path::Path;
 
 use rusqlite::Connection;
@@ -12,7 +13,7 @@ use wm_store::{
     StoredHotkeyTable, WindowBackground,
 };
 
-use common::TempDir;
+use common::{dir_entries, TempDir};
 
 fn combo(text: &str) -> HotkeyCombo {
     HotkeyCombo::parse_persistent(text).expect("测试组合必须是可持久化的合法弦")
@@ -57,6 +58,12 @@ fn 新库默认值与设置往返() {
     drop(store);
     let reopened = SettingsStore::open(&db_path).expect("重开库");
     assert_eq!(reopened.get_settings().expect("重开读设置"), written);
+    // 初始化事务内写入的版本号应真实落盘（PRAGMA user_version 在事务内生效）。
+    let raw = Connection::open(&db_path).expect("原始连接读版本号");
+    let version: i64 = raw
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .expect("读 user_version");
+    assert_eq!(version, i64::from(wm_store::CURRENT_SCHEMA_VERSION));
 }
 
 #[test]
@@ -170,7 +177,7 @@ fn 隐私名单空列表仍强制保留内置应用() {
 }
 
 #[test]
-fn 高于当前版本的库被拒绝打开() {
+fn 高于当前版本的库被拒绝打开且文件逐字节不变() {
     let dir = TempDir::new("future-version");
     let db_path = dir.path().join("future.db");
     {
@@ -178,9 +185,44 @@ fn 高于当前版本的库被拒绝打开() {
         conn.execute_batch("PRAGMA user_version = 99; CREATE TABLE t (x INTEGER);")
             .expect("写入未来版本标记");
     }
+    let bytes_before = fs::read(&db_path).expect("读未来版本库字节");
+    let entries_before = dir_entries(dir.path());
     match SettingsStore::open(&db_path) {
         Err(StoreError::UnsupportedSchemaVersion { found }) => assert_eq!(found, 99),
         Err(other) => panic!("应为 UnsupportedSchemaVersion，实际 {other:?}"),
         Ok(_) => panic!("应为 UnsupportedSchemaVersion，实际却成功打开"),
     }
+    // 版本守卫（busy_timeout 前置也只设连接本地值）保证对未来版本库零写入：
+    // 文件字节与目录条目都不得变化（不转 WAL、不建表、不生成 -wal/-shm）。
+    assert_eq!(
+        fs::read(&db_path).expect("复读未来版本库字节"),
+        bytes_before
+    );
+    assert_eq!(dir_entries(dir.path()), entries_before);
+}
+
+#[test]
+fn 存储错误的调试与显示不透传路径与敏感文本() {
+    // 底层错误消息里可能带用户名完整路径与自由文本（如窗口标题），
+    // 手写 Debug/Display 只露错误码与 ErrorKind，绝不透传这些内容。
+    let secret_path = r"C:\Users\alice.example\AdaptiveWM\adaptive-wm.db";
+    let io_err = StoreError::Io(std::io::Error::new(
+        std::io::ErrorKind::PermissionDenied,
+        format!("打开失败 {secret_path} 标题秘密"),
+    ));
+    let sqlite_err = StoreError::Sqlite(rusqlite::Error::InvalidPath(std::path::PathBuf::from(
+        secret_path,
+    )));
+    for err in [&io_err, &sqlite_err] {
+        for text in [format!("{err:?}"), format!("{err}")] {
+            assert!(
+                !text.contains("alice.example"),
+                "错误文本不应含用户名: {text}"
+            );
+            assert!(!text.contains("AdaptiveWM"), "错误文本不应含路径: {text}");
+            assert!(!text.contains("秘密"), "错误文本不应含自由文本: {text}");
+        }
+    }
+    // 类别信息仍保留可定位性（日志里能分清是哪类失败）。
+    assert!(format!("{io_err:?}").contains("PermissionDenied"));
 }

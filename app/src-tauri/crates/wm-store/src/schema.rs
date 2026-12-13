@@ -143,22 +143,26 @@ pub(crate) fn check_supported_version(conn: &Connection) -> Result<u32, StoreErr
     Ok(found)
 }
 
-/// 初始化连接：版本守卫 → WAL → 建表与默认行（单事务）→ 写 `user_version`。
+/// 初始化连接：busy_timeout → 版本守卫 → WAL → 仅版本待升级时建表并写版本号。
+///
+/// `busy_timeout` 只设连接本地的忙等上限、不写库文件，所以放在版本检查之前：
+/// 并发时读 `user_version` 也能等满 5 秒而非立刻报忙；守卫对未来版本库
+/// 在任何写操作（WAL/建表）之前就返回，保证对该库零写入。
 pub(crate) fn initialize(conn: &mut Connection) -> Result<(), StoreError> {
-    let version = check_supported_version(conn)?;
     conn.busy_timeout(BUSY_TIMEOUT)?;
+    let version = check_supported_version(conn)?;
     // WAL 让单写单读不互相阻塞；内存库下该 PRAGMA 无效果但不会报错。
     let _: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
-    init_tables(conn)?;
+    // 已是当前版本的库，表与默认行必已随版本号在同一事务里建好
+    // （见 init_tables），重复开库无需再初始化，也避免无谓写事务。
     if version < CURRENT_SCHEMA_VERSION {
-        // PRAGMA 不能用绑定参数，这里拼的是编译期常量（= 1），无注入面。
-        conn.execute_batch(&format!("PRAGMA user_version = {CURRENT_SCHEMA_VERSION}"))?;
+        init_tables(conn)?;
     }
     Ok(())
 }
 
-/// 建表并写入初始默认行（全部 `INSERT OR IGNORE`，故对已有 v1 库重复开库安全，
-/// 已显式解绑的热键行不会被默认行覆盖）。
+/// 建表、写入初始默认行并置 `user_version`（同一事务，见下方 PRAGMA 处说明）。
+/// 默认行全部 `INSERT OR IGNORE`，故中途失败后重跑初始化安全。
 fn init_tables(conn: &mut Connection) -> Result<(), StoreError> {
     let now = now_ms();
     let tx = conn.transaction()?;
@@ -186,6 +190,10 @@ fn init_tables(conn: &mut Connection) -> Result<(), StoreError> {
             rusqlite::params![app],
         )?;
     }
+    // 版本号与建表/默认行在同一事务内落盘：中途失败回滚后版本不前进，
+    // 下次开库会重新初始化，不会留下“版本号已升级但表没建全”的半截库。
+    // PRAGMA 不能用绑定参数，这里拼的是编译期常量（= 1），无注入面。
+    tx.execute_batch(&format!("PRAGMA user_version = {CURRENT_SCHEMA_VERSION}"))?;
     tx.commit()?;
     Ok(())
 }
