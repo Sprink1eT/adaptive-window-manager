@@ -20,6 +20,9 @@ pub mod autostart;
 pub mod elevation;
 
 #[cfg(windows)]
+pub mod hotkey;
+
+#[cfg(windows)]
 pub use single_instance::{show_running_instance_notice, SingleInstanceGuard};
 
 /// 在创建任何窗口前把进程设为每显示器 V2 感知。
