@@ -12,10 +12,6 @@ pub mod window_snapshot;
 #[cfg(windows)]
 pub mod window_write;
 
-/// 开机自启：HKCU Run 注册表读写与系统禁用态识别。
-#[cfg(windows)]
-pub mod autostart;
-
 #[cfg(windows)]
 pub use single_instance::{show_running_instance_notice, SingleInstanceGuard};
 

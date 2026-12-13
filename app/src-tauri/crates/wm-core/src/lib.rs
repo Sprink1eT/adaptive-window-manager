@@ -157,6 +157,3 @@ pub mod hotkey;
 
 /// 窗口写入纯决策：状态表、回读判定与重试上限。
 pub mod window_write;
-
-/// 开机自启纯逻辑：命令行构造/解析、路径比对与结构化状态判定。
-pub mod autostart;
