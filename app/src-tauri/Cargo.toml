@@ -28,6 +28,12 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = ["tray-icon"] }
 wm-core = { path = "crates/wm-core" }
 wm-win = { path = "crates/wm-win" }
+# serde 只为 77 号契约的线缆类型服务；1.0.230 已在锁文件中作传递依赖，新增直接依赖不引入新包。
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+# 与 wm-core/wm-win 的测试锁定保持一致：仅测试解析共享样例。
+serde_json = "=1.0.157"
 
 [profile.release]
 # 发布版无控制台由 main.rs 的 windows_subsystem 保证；此处不动调试信息默认设置。

@@ -1,0 +1,208 @@
+{
+  "contract_version": "1.0.0",
+  "version_compatibility": [
+    { "requested": "1.0.0", "available": "1.0.0", "compatible": true },
+    { "requested": "1.9.3", "available": "1.0.0", "compatible": true },
+    { "requested": "1.0.0", "available": "1.2.0", "compatible": true },
+    { "requested": "0.9.0", "available": "1.0.0", "compatible": false },
+    { "requested": "2.0.0", "available": "1.0.0", "compatible": false },
+    { "requested": "1.0", "available": "1.0.0", "compatible": false },
+    { "requested": "not-a-version", "available": "1.0.0", "compatible": false }
+  ],
+  "commands": {
+    "ipc_handshake": {
+      "request": { "requestedContractVersion": "1.0.0" },
+      "response": { "contractVersion": "1.0.0", "compatible": true }
+    },
+    "list_windows": {
+      "request": {},
+      "response": {
+        "windows": [
+          {
+            "windowId": "win-0001",
+            "appId": "notepad.exe",
+            "appName": "记事本",
+            "iconRef": "icon-app-notepad",
+            "visibleBounds": { "x": 100, "y": 80, "width": 800, "height": 600 },
+            "monitorId": "mon-0",
+            "dpi": 144,
+            "windowState": "normal",
+            "isPrivate": false,
+            "title": "虚构标题.txt"
+          },
+          {
+            "windowId": "win-0002",
+            "appId": "wechat.exe",
+            "appName": "微信",
+            "iconRef": null,
+            "visibleBounds": null,
+            "monitorId": null,
+            "dpi": 96,
+            "windowState": "minimized",
+            "isPrivate": true,
+            "title": null
+          },
+          {
+            "windowId": "win-0003",
+            "appId": "chrome.exe",
+            "appName": "浏览器",
+            "iconRef": "icon-app-chrome",
+            "visibleBounds": { "x": 2560, "y": 0, "width": 2560, "height": 1380 },
+            "monitorId": "mon-1",
+            "dpi": 96,
+            "windowState": "maximized",
+            "isPrivate": false,
+            "title": null
+          }
+        ],
+        "capturedAtMs": 1760000000000
+      }
+    },
+    "get_undo_state": {
+      "request": {},
+      "response": {
+        "canUndo": false,
+        "phase": "retry_required",
+        "historyDepth": 3,
+        "activeItemCount": 1,
+        "lastFailure": { "windowId": "win-0001", "reasonCode": "window_not_found" }
+      }
+    },
+    "undo_last": {
+      "request": {},
+      "response": {
+        "undoState": {
+          "canUndo": false,
+          "phase": "restoring",
+          "historyDepth": 2,
+          "activeItemCount": 2,
+          "lastFailure": null
+        }
+      }
+    },
+    "list_hotkey_bindings": {
+      "request": {},
+      "response": {
+        "bindings": [
+          { "action": "fit", "chord": "Ctrl+Alt+F", "enabled": true },
+          { "action": "reprobe", "chord": "Ctrl+Alt+Shift+F", "enabled": true },
+          { "action": "save", "chord": "Ctrl+Alt+S", "enabled": true },
+          { "action": "undo", "chord": "Ctrl+Alt+Z", "enabled": true },
+          { "action": "cycle_stack", "chord": "Ctrl+Alt+.", "enabled": true },
+          { "action": "cycle_stack_back", "chord": "Ctrl+Alt+,", "enabled": true },
+          { "action": "arrange", "chord": "Ctrl+Alt+L", "enabled": true },
+          { "action": "video_fit", "chord": "Ctrl+Alt+V", "enabled": true },
+          { "action": "toggle_capsule", "chord": "Ctrl+Alt+E", "enabled": true },
+          { "action": "open_settings", "chord": "Ctrl+Alt+O", "enabled": true }
+        ]
+      }
+    },
+    "set_hotkey_binding": {
+      "request": { "action": "fit", "chord": "Ctrl+Alt+F" },
+      "response": {
+        "binding": { "action": "fit", "chord": "Ctrl+Alt+F", "enabled": true }
+      }
+    },
+    "get_settings": {
+      "request": {},
+      "response": {
+        "settings": { "windowBackground": "mica", "motionLevel": "full" }
+      }
+    },
+    "set_settings": {
+      "request": {
+        "settings": { "windowBackground": "acrylic", "motionLevel": "reduced" }
+      },
+      "response": {
+        "settings": { "windowBackground": "acrylic", "motionLevel": "reduced" }
+      }
+    }
+  },
+  "events": {
+    "ipc://windows-changed": {
+      "contractVersion": "1.0.0",
+      "windows": [
+        {
+          "windowId": "win-0001",
+          "appId": "notepad.exe",
+          "appName": "记事本",
+          "iconRef": "icon-app-notepad",
+          "visibleBounds": { "x": 100, "y": 80, "width": 800, "height": 600 },
+          "monitorId": "mon-0",
+          "dpi": 144,
+          "windowState": "normal",
+          "isPrivate": false,
+          "title": "虚构标题.txt"
+        }
+      ],
+      "changedAtMs": 1760000000000
+    },
+    "ipc://undo-state-changed": {
+      "contractVersion": "1.0.0",
+      "undoState": {
+        "canUndo": false,
+        "phase": "retry_required",
+        "historyDepth": 3,
+        "activeItemCount": 1,
+        "lastFailure": { "windowId": "win-0001", "reasonCode": "window_not_found" }
+      },
+      "changedAtMs": 1760000000000
+    },
+    "ipc://operation-progress": {
+      "contractVersion": "1.0.0",
+      "operationId": "op-0001",
+      "phase": "running",
+      "detailCode": "probing",
+      "changedAtMs": 1760000000000
+    },
+    "ipc://operation-finished": {
+      "contractVersion": "1.0.0",
+      "operationId": "op-0001",
+      "outcome": "failed",
+      "error": { "code": "busy", "message": "有未完成的操作", "reasonCode": "undo_in_progress" },
+      "changedAtMs": 1760000000000
+    }
+  },
+  "errors": [
+    { "code": "not_implemented", "message": "该命令尚未接入真实实现", "command": "list_windows" },
+    { "code": "incompatible_contract", "message": "前后端契约版本不兼容", "expected": "1.0.0", "actual": "2.0.0" },
+    { "code": "invalid_argument", "message": "请求不合契约", "field": "title", "reason": "private_window_title" },
+    { "code": "window_not_found", "message": "窗口已不存在", "windowId": "win-9999" },
+    { "code": "busy", "message": "有未完成的操作", "reasonCode": "undo_in_progress" },
+    { "code": "undo_empty", "message": "没有可撤销的操作" },
+    { "code": "hotkey_conflict", "message": "快捷键已被占用", "action": "fit", "chord": "Ctrl+Alt+F", "conflictingAction": "save" },
+    { "code": "internal", "message": "内部错误" }
+  ],
+  "invalid_samples": [
+    {
+      "name": "private-window-with-title",
+      "window": {
+        "windowId": "win-9001",
+        "appId": "wechat.exe",
+        "appName": "微信",
+        "iconRef": null,
+        "visibleBounds": { "x": 0, "y": 0, "width": 800, "height": 600 },
+        "monitorId": "mon-0",
+        "dpi": 96,
+        "windowState": "normal",
+        "isPrivate": true,
+        "title": "虚构的私密标题"
+      }
+    },
+    {
+      "name": "visible-bounds-zero-width",
+      "window": {
+        "windowId": "win-9002",
+        "appId": "notepad.exe",
+        "appName": "记事本",
+        "iconRef": null,
+        "visibleBounds": { "x": 0, "y": 0, "width": 0, "height": 600 },
+        "monitorId": "mon-0",
+        "dpi": 96,
+        "windowState": "normal",
+        "isPrivate": false,
+        "title": null
+      }
+    }
+  ]
+}

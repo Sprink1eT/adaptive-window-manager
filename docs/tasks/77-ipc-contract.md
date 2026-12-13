@@ -129,7 +129,7 @@
 - 统一接口 `IpcClient`（`app/ui/src/ipc/client.ts`）：8 个命令各一个方法（驼峰名）+ 4 个 `on<Event>` 订阅方法，返回取消订阅函数。所有方法返回 `Promise`，失败一律抛 `IpcError` 形状的对象。
 - 真实适配器 `TauriIpcClient`：直调 `@tauri-apps/api` 的 `invoke`/`listen`，结果过 TS 运行时校验器后才交给业务层；校验失败转 `invalid_argument` 抛错，不把脏形状放行给组件。
 - 模拟适配器 `MockIpcClient`：默认数据与样例文件一致（会话内可改设置、可设热键、可模拟延迟与逐命令故障注入）；自带事件推送方法（`pushWindowsChanged` 等）供前端开发与测试手动触发。`set_hotkey_binding` 的冲突判定在模拟层内复刻契约语义（目标弦被其他动作占用 → `hotkey_conflict`）。
-- 选择开关：`createIpcClient(mode?)`。显式传 `"real"` / `"mock"` 优先；未传时用 `VITE_IPC_ADAPTER` 环境变量；仍未定则测试环境（`MODE=test`）用模拟、浏览器开发（`DEV`）用模拟、其余（Tauri 生产构建）用真实。单测默认模拟由此保证，不依赖各测试文件自觉。
+- 选择开关：`createIpcClient(mode?)`。显式传 `"real"` / `"mock"` 优先；未传时用 `VITE_IPC_ADAPTER` 环境变量；仍未定则测试环境（`MODE=test`）用模拟，Tauri WebView 运行时内（检测 `window.__TAURI_INTERNALS__`，含 `tauri dev`）用真实，纯浏览器开发（`DEV` 且无运行时）用模拟，其余用真实。单测默认模拟由此保证，不依赖各测试文件自觉。
 - `main.tsx` 接线：启动时 `createIpcClient()` 后调用握手，版本不兼容只写控制台错误（不改布局与文案），业务页面在 M5 再接。
 
 ## 一致性检查
@@ -144,7 +144,7 @@
 
 - `app/`：`npm ci`、`npm run lint`、`npm test`、`npm run build`
 - `app/src-tauri/`：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings`、`cargo test --workspace --locked`
-- 回到 `app/`：`npm run tauri -- build --bundles nsis --ci --no-sign --locked`
+- 回到 `app/`：`npm run tauri -- build --bundles nsis --ci --no-sign -- --locked`
 - 真机：本任务不操作真实窗口、无平台调用。打包产物由主管在 Windows 上启动空壳冒烟（托盘出现、可退出），前端握手走真实适配器只验证版本判定通路；窗口/撤销/热键/设置的真实数据要到后续接入任务才有。本任务不勾选任何移动窗口类清单项。
 
 ## 已知留白（后续任务处理）
