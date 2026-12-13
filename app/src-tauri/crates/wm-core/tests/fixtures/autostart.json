@@ -1,0 +1,87 @@
+{
+  "build_frozen": [
+    {
+      "exe": "C:\\Program Files\\AdaptiveWM\\AdaptiveWM.exe",
+      "command": "\"C:\\Program Files\\AdaptiveWM\\AdaptiveWM.exe\" --autostart"
+    },
+    {
+      "exe": "C:\\Users\\Some One\\App\\AdaptiveWM.exe",
+      "command": "\"C:\\Users\\Some One\\App\\AdaptiveWM.exe\" --autostart"
+    },
+    {
+      "exe": "C:\\Users\\\u67d0\u7528\u6237\\AdaptiveWM \u6d4b\u8bd5\\AdaptiveWM.exe",
+      "command": "\"C:\\Users\\\u67d0\u7528\u6237\\AdaptiveWM \u6d4b\u8bd5\\AdaptiveWM.exe\" --autostart"
+    }
+  ],
+  "build_module": [
+    {
+      "exe": "C:\\Program Files\\py\\pythonw.exe",
+      "command": "\"C:\\Program Files\\py\\pythonw.exe\" -m wm.app --autostart"
+    },
+    {
+      "exe": "C:\\venv\\pythonw.exe",
+      "command": "\"C:\\venv\\pythonw.exe\" -m wm.app --autostart"
+    },
+    {
+      "exe": "C:\\Users\\\u67d0\u7528\u6237\\py\\pythonw.exe",
+      "command": "\"C:\\Users\\\u67d0\u7528\u6237\\py\\pythonw.exe\" -m wm.app --autostart"
+    }
+  ],
+  "extract": [
+    {
+      "command": "\"C:\\Program Files\\AdaptiveWM\\AdaptiveWM.exe\" --autostart",
+      "executable": "C:\\Program Files\\AdaptiveWM\\AdaptiveWM.exe",
+      "has_autostart": true
+    },
+    {
+      "command": "\"C:\\Users\\Some One\\App\\AdaptiveWM.exe\" --autostart",
+      "executable": "C:\\Users\\Some One\\App\\AdaptiveWM.exe",
+      "has_autostart": true
+    },
+    {
+      "command": "\"C:\\Users\\\u67d0\u7528\u6237\\AdaptiveWM \u6d4b\u8bd5\\AdaptiveWM.exe\" --autostart",
+      "executable": "C:\\Users\\\u67d0\u7528\u6237\\AdaptiveWM \u6d4b\u8bd5\\AdaptiveWM.exe",
+      "has_autostart": true
+    },
+    {
+      "command": "\"C:\\Program Files\\py\\pythonw.exe\" -m wm.app --autostart",
+      "executable": "C:\\Program Files\\py\\pythonw.exe",
+      "has_autostart": true
+    },
+    {
+      "command": "\"C:\\venv\\pythonw.exe\" -m wm.app --autostart",
+      "executable": "C:\\venv\\pythonw.exe",
+      "has_autostart": true
+    },
+    {
+      "command": "\"C:\\Users\\\u67d0\u7528\u6237\\py\\pythonw.exe\" -m wm.app --autostart",
+      "executable": "C:\\Users\\\u67d0\u7528\u6237\\py\\pythonw.exe",
+      "has_autostart": true
+    },
+    {
+      "command": "C:\\py\\pythonw.exe -m wm.app --autostart",
+      "executable": "C:\\py\\pythonw.exe",
+      "has_autostart": true
+    },
+    {
+      "command": "C:\\py\\pythonw.exe -m wm.app",
+      "executable": "C:\\py\\pythonw.exe",
+      "has_autostart": false
+    },
+    {
+      "command": "\"C:\\App\\AdaptiveWM.exe\"",
+      "executable": "C:\\App\\AdaptiveWM.exe",
+      "has_autostart": false
+    },
+    {
+      "command": "\"C:\\App\\AdaptiveWM.exe\" --autostart-extra",
+      "executable": "C:\\App\\AdaptiveWM.exe",
+      "has_autostart": false
+    },
+    {
+      "command": "\"\" --autostart",
+      "executable": "",
+      "has_autostart": true
+    }
+  ]
+}
