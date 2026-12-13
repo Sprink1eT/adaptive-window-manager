@@ -3,6 +3,7 @@ use crate::window_snapshot::{
     read_window_snapshot, verify_window_identity, SnapshotError, WindowIdentity, WindowSnapshot,
 };
 use windows::Win32::Foundation::{GetLastError, SetLastError, ERROR_SUCCESS, HWND};
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::UI::WindowsAndMessaging::{
     IsWindowVisible, SetWindowPos, ShowWindow, SWP_NOACTIVATE, SWP_NOZORDER, SW_RESTORE,
 };
@@ -23,21 +24,29 @@ impl WriteApi for Win32Write {
         unsafe { IsWindowVisible(hwnd) }.as_bool()
     }
 
+    fn is_cloaked(&self, hwnd: HWND) -> bool {
+        // cloaked 表示窗口在其它虚拟桌面或被 DWM 后台隐藏，样式上仍是可见；
+        // 查不到（查询本身失败）时按未隐藏处理，身份刚复核过，后续读写
+        // 失败会在结果里暴露，不因一次查询失败就误判跳过正常窗口。
+        let mut cloaked: u32 = 0;
+        let result = unsafe {
+            DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_CLOAKED,
+                std::ptr::from_mut(&mut cloaked).cast(),
+                std::mem::size_of::<u32>() as u32,
+            )
+        };
+        result.is_ok() && cloaked != 0
+    }
+
     fn show_restore(&self, hwnd: HWND) -> Result<(), PlatformFailure> {
-        // ShowWindow 的返回值是「此前是否可见」，不是成功标志，所以不能拿它判成败；
-        // 改为先清零错误码，调用后有码才算失败。还原是否真的生效，
-        // 由上层重读快照确认状态，返回值不可信时状态闸口会拦下。
-        unsafe {
-            SetLastError(ERROR_SUCCESS);
-            let _previous_visible = ShowWindow(hwnd, SW_RESTORE);
-            let last_error = GetLastError().0;
-            if last_error != 0 {
-                return Err(PlatformFailure {
-                    api: "ShowWindow",
-                    last_error,
-                });
-            }
-        }
+        // ShowWindow 的返回值只是「此前是否可见」，GetLastError 也没有文档化
+        // 的成功/失败语义，靠错误码判失败不可靠：成功路径内部可能残留非零码，
+        // 真被拒时状态也不会变。所以这里不判成败，一律交给上层重读快照：
+        // 还原成普通态才算成功，仍非普通态按已改动后失败处理。
+        // 注意 SW_RESTORE 可能激活窗口，这与 SetWindowPos 的不激活不同。
+        let _ = unsafe { ShowWindow(hwnd, SW_RESTORE) };
         Ok(())
     }
 

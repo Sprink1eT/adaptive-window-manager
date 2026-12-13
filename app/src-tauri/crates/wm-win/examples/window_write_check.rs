@@ -9,7 +9,7 @@ mod check {
         SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED, WS_EX_NOACTIVATE, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
     };
     use wm_core::frame_geometry::Rect;
-    use wm_core::window_write::{rect_delta, SkipReason};
+    use wm_core::window_write::{classify_readback, rect_delta, ReadbackVerdict, SkipReason};
     use wm_win::ensure_per_monitor_v2_aware;
     use wm_win::window_snapshot::{read_window_snapshot, WindowFrame, WindowSnapshot, WindowState};
     use wm_win::window_write::{
@@ -103,7 +103,7 @@ mod check {
         }
     }
 
-    fn scene_normal(logger: &dyn WindowWriteLogger) -> HWND {
+    fn scene_normal(logger: &dyn WindowWriteLogger) -> TestWindow {
         let win = TestWindow::create(60);
         let hwnd = win.hwnd();
         let before = snapshot(hwnd);
@@ -115,10 +115,10 @@ mod check {
             "正常写入应成功: {outcome:?}"
         );
         println!("场景「正常移动和缩放」：通过");
-        hwnd
+        win
     }
 
-    fn scene_maximized(logger: &dyn WindowWriteLogger) -> HWND {
+    fn scene_maximized(logger: &dyn WindowWriteLogger) -> TestWindow {
         let win = TestWindow::create(60);
         let hwnd = win.hwnd();
         unsafe {
@@ -135,10 +135,10 @@ mod check {
         );
         assert_eq!(snapshot(hwnd).state, WindowState::Normal);
         println!("场景「最大化后设置」：通过");
-        hwnd
+        win
     }
 
-    fn scene_minimized(logger: &dyn WindowWriteLogger) -> HWND {
+    fn scene_minimized(logger: &dyn WindowWriteLogger) -> TestWindow {
         let win = TestWindow::create(60);
         let hwnd = win.hwnd();
         unsafe {
@@ -160,10 +160,44 @@ mod check {
         );
         assert_eq!(snapshot(hwnd).state, WindowState::Normal);
         println!("场景「最小化后设置」：通过");
-        hwnd
+        win
     }
 
-    fn scene_below_minimum(logger: &dyn WindowWriteLogger) -> HWND {
+    fn scene_maximized_then_minimized(logger: &dyn WindowWriteLogger) -> TestWindow {
+        // 先最大化再最小化：一次 SW_RESTORE 只会回到最大化，必须再还原一次。
+        let win = TestWindow::create(60);
+        let hwnd = win.hwnd();
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_SHOWMAXIMIZED);
+        }
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_SHOWMINIMIZED);
+        }
+        let before = snapshot(hwnd);
+        assert_eq!(before.state, WindowState::Minimized);
+        let target = Rect {
+            x: 140,
+            y: 100,
+            width: 880,
+            height: 560,
+        };
+        let outcome = write_window_rect(hwnd, &before.identity, target, logger);
+        report("先最大化再最小化后设置", target, &outcome);
+        assert!(
+            matches!(outcome, WriteOutcome::Succeeded { .. }),
+            "双还原后写入应成功: {outcome:?}"
+        );
+        let after = snapshot(hwnd);
+        assert_eq!(after.state, WindowState::Normal);
+        assert_eq!(
+            classify_readback(target, visible_of(&after)),
+            ReadbackVerdict::WithinTolerance
+        );
+        println!("场景「先最大化再最小化后设置」：通过");
+        win
+    }
+
+    fn scene_below_minimum(logger: &dyn WindowWriteLogger) -> TestWindow {
         let win = TestWindow::create(60);
         let hwnd = win.hwnd();
         let before = snapshot(hwnd);
@@ -181,10 +215,10 @@ mod check {
             "极小目标应被夹住为部分生效: {outcome:?}"
         );
         println!("场景「小于最小尺寸被夹住」：通过");
-        hwnd
+        win
     }
 
-    fn scene_hidden(logger: &dyn WindowWriteLogger) -> HWND {
+    fn scene_hidden(logger: &dyn WindowWriteLogger) -> TestWindow {
         let win = TestWindow::create(60);
         let hwnd = win.hwnd();
         unsafe {
@@ -203,10 +237,10 @@ mod check {
         );
         assert!(!unsafe { IsWindowVisible(hwnd) }.as_bool());
         println!("场景「隐藏窗口写入」：通过");
-        hwnd
+        win
     }
 
-    fn scene_closed(logger: &dyn WindowWriteLogger) -> HWND {
+    fn scene_closed(logger: &dyn WindowWriteLogger) -> TestWindow {
         let mut win = TestWindow::create(60);
         let hwnd = win.hwnd();
         let before = snapshot(hwnd);
@@ -220,11 +254,12 @@ mod check {
                 reason: WriteRejectReason::WindowGone
             }
         );
+        assert!(!unsafe { IsWindow(hwnd) }.as_bool());
         println!("场景「窗口关闭后写入」：通过");
-        hwnd
+        win
     }
 
-    fn scene_identity_mismatch(logger: &dyn WindowWriteLogger) -> (HWND, HWND) {
+    fn scene_identity_mismatch(logger: &dyn WindowWriteLogger) -> (TestWindow, TestWindow) {
         let first = TestWindow::create(60);
         let second = TestWindow::create(760);
         let (first_hwnd, second_hwnd) = (first.hwnd(), second.hwnd());
@@ -245,32 +280,39 @@ mod check {
             "身份不符时窗口矩形不应被改动"
         );
         println!("场景「身份令牌不匹配」：通过");
-        (first_hwnd, second_hwnd)
+        (first, second)
     }
 
     pub(super) fn run() {
         assert_eq!(ensure_per_monitor_v2_aware(), 0, "隔离工具设置 PMv2 失败");
+        // 最大化/最小化与还原可能短暂获得焦点，运行期间请勿键入。
+        println!("提示：运行期间请勿键入，个别自建窗口场景可能短暂获得焦点。");
         let logger = PrintLogger;
         let mut created = vec![
             scene_normal(&logger),
             scene_maximized(&logger),
             scene_minimized(&logger),
+            scene_maximized_then_minimized(&logger),
             scene_below_minimum(&logger),
             scene_hidden(&logger),
             scene_closed(&logger),
         ];
         let (first, second) = scene_identity_mismatch(&logger);
         created.extend([first, second]);
-        for hwnd in &created {
-            assert!(
-                !unsafe { IsWindow(*hwnd) }.as_bool(),
-                "场景结束后自建窗口应已销毁"
-            );
+        // 只核查自己还持有句柄的窗口；关闭后立刻查，句柄被系统复用的窗口不在此列。
+        for win in &created {
+            if let Some(hwnd) = win.0 {
+                assert!(unsafe { IsWindow(hwnd) }.as_bool(), "自建窗口应仍存活");
+            }
         }
-        println!(
-            "资源清理：通过（{} 个自建窗口全部销毁，无残留）",
-            created.len()
-        );
+        let total = created.len();
+        for win in &mut created {
+            if let Some(hwnd) = win.0 {
+                win.close();
+                assert!(!unsafe { IsWindow(hwnd) }.as_bool(), "自建窗口应已销毁");
+            }
+        }
+        println!("资源清理：通过（{total} 个自建窗口句柄全部关闭，无残留）");
         println!("窗口写入隔离检查：全部通过");
     }
 }

@@ -39,15 +39,19 @@ pub enum WriteDecision {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SkipReason {
     Hidden,
+    /// 窗口被 DWM 隐藏（其它虚拟桌面/后台 UWP）：样式上仍可见，但不在当前桌面。
+    Cloaked,
 }
 
-/// 依据「显示状态 × 是否可见」做状态决策表判定。
+/// 依据「显示状态 × 是否可见 × 是否被 DWM 隐藏」做状态决策表判定。
 ///
 /// 隐藏优先于还原：把隐藏的最小化窗口还原会让它突然冒出来，
-/// 所以任何显示状态下不可见都先跳过。最大化/最小化必须先还原，
+/// 所以任何显示状态下不可见都先跳过。cloaked 窗口在其它桌面上，
+/// 对它还原或设矩形可能触发桌面切换，同样先跳过；它优先于最大化/最小化
+/// 的还原，但不优先于不可见（后者更直接）。最大化/最小化必须先还原，
 /// 因为此时读到的边框与边距描述的是工作区溢出值，不能用来算外框。
-pub fn decide_write(show_state: ShowState, is_visible: bool) -> WriteDecision {
-    if !is_visible {
+pub fn decide_write(show_state: ShowState, is_visible: bool, is_cloaked: bool) -> WriteDecision {
+    if !is_visible || is_cloaked {
         return WriteDecision::SkipHidden;
     }
     match show_state {
@@ -126,13 +130,19 @@ mod tests {
 
     #[test]
     fn 状态决策表_普通态直接设() {
-        assert_eq!(decide_write(ShowState::Normal, true), WriteDecision::Direct);
+        assert_eq!(
+            decide_write(ShowState::Normal, true, false),
+            WriteDecision::Direct
+        );
     }
 
     #[test]
     fn 状态决策表_最大化与最小化先还原() {
         for state in [ShowState::Maximized, ShowState::Minimized] {
-            assert_eq!(decide_write(state, true), WriteDecision::RestoreThenDirect);
+            assert_eq!(
+                decide_write(state, true, false),
+                WriteDecision::RestoreThenDirect
+            );
         }
     }
 
@@ -143,7 +153,18 @@ mod tests {
             ShowState::Maximized,
             ShowState::Minimized,
         ] {
-            assert_eq!(decide_write(state, false), WriteDecision::SkipHidden);
+            assert_eq!(decide_write(state, false, false), WriteDecision::SkipHidden);
+        }
+    }
+
+    #[test]
+    fn 状态决策表_cloaked优先跳过() {
+        for state in [
+            ShowState::Normal,
+            ShowState::Maximized,
+            ShowState::Minimized,
+        ] {
+            assert_eq!(decide_write(state, true, true), WriteDecision::SkipHidden);
         }
     }
 

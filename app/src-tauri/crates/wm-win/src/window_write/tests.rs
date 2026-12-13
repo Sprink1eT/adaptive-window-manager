@@ -63,6 +63,7 @@ struct Fake {
     verify_results: RefCell<VecDeque<Result<(), SnapshotError>>>,
     snapshots: RefCell<VecDeque<Result<WindowSnapshot, SnapshotError>>>,
     visible: RefCell<VecDeque<bool>>,
+    cloaked: RefCell<VecDeque<bool>>,
     restores: RefCell<VecDeque<Result<(), PlatformFailure>>>,
     set_results: RefCell<VecDeque<Result<(), PlatformFailure>>>,
     set_outers: RefCell<Vec<Rect>>,
@@ -101,6 +102,11 @@ impl WriteApi for Fake {
     fn is_visible(&self, _: HWND) -> bool {
         self.calls.borrow_mut().push("visible");
         self.visible.borrow_mut().pop_front().unwrap_or(true)
+    }
+
+    fn is_cloaked(&self, _: HWND) -> bool {
+        self.calls.borrow_mut().push("cloaked");
+        self.cloaked.borrow_mut().pop_front().unwrap_or(false)
     }
 
     fn show_restore(&self, _: HWND) -> Result<(), PlatformFailure> {
@@ -161,6 +167,7 @@ fn 无效目标_不碰平台() {
         }
     );
     assert_eq!(entry.outcome.reason_code(), "invalid_target");
+    assert!(!outcome.counts_as_affected());
     assert!(fake.calls.borrow().is_empty());
 
     let fake = Fake::default();
@@ -238,6 +245,29 @@ fn 隐藏窗口_跳过且不写() {
         }
     );
     assert_eq!(entry.outcome.reason_code(), "hidden");
+    assert!(!outcome.counts_as_affected());
+    assert!(fake.set_outers.borrow().is_empty());
+    assert_eq!(fake.call_index("restore"), None);
+}
+
+#[test]
+fn cloaked窗口_跳过且不写() {
+    let fake = Fake::with_snapshots(vec![Ok(snap(
+        WindowState::Normal,
+        rect(100, 100, 1200, 800),
+        margins(7, 0, 7, 7),
+    ))]);
+    fake.cloaked.replace([true].into());
+    let (outcome, entry) = write(&fake, rect(200, 150, 1000, 700));
+    assert_eq!(
+        outcome,
+        WriteOutcome::Skipped {
+            reason: SkipReason::Cloaked,
+            actual: Some(rect(100, 100, 1200, 800))
+        }
+    );
+    assert_eq!(entry.outcome.reason_code(), "cloaked");
+    assert!(!outcome.counts_as_affected());
     assert!(fake.set_outers.borrow().is_empty());
     assert_eq!(fake.call_index("restore"), None);
 }
@@ -357,7 +387,13 @@ fn 还原被拒与还原无效_都不设矩形() {
     assert_eq!(entry.outcome.reason_code(), "access_denied");
     assert!(fake.set_outers.borrow().is_empty());
 
+    // 两次还原后仍是最大化：已发起还原，窗口可能已改变，必须计受影响。
     let fake = Fake::with_snapshots(vec![
+        Ok(snap(
+            WindowState::Maximized,
+            rect(0, 0, 2560, 1392),
+            margins(8, 8, 8, 8),
+        )),
         Ok(snap(
             WindowState::Maximized,
             rect(0, 0, 2560, 1392),
@@ -372,11 +408,22 @@ fn 还原被拒与还原无效_都不设矩形() {
     let (outcome, _) = write(&fake, target);
     assert_eq!(
         outcome,
-        WriteOutcome::Rejected {
-            reason: WriteRejectReason::RestoreNotEffective
+        WriteOutcome::FailedAfterChange {
+            stage: FailedStage::AfterRestore,
+            reason: WriteRejectReason::RestoreNotEffective,
+            actual: Some(rect(0, 0, 2560, 1392))
         }
     );
+    assert!(outcome.counts_as_affected());
     assert!(fake.set_outers.borrow().is_empty());
+    assert_eq!(
+        fake.calls
+            .borrow()
+            .iter()
+            .filter(|call| **call == "restore")
+            .count(),
+        2
+    );
 }
 
 #[test]
@@ -460,7 +507,7 @@ fn 两次后仍超差_部分生效附实际矩形() {
 }
 
 #[test]
-fn 回读身份变化与读取失败_拒绝不采信() {
+fn 回读身份变化与读取失败_已改动后失败不采信() {
     let target = rect(200, 150, 1000, 700);
     let mut foreign = snap(WindowState::Normal, target, margins(7, 0, 7, 7));
     foreign.identity = other_identity();
@@ -475,10 +522,13 @@ fn 回读身份变化与读取失败_拒绝不采信() {
     let (outcome, entry) = write(&fake, target);
     assert_eq!(
         outcome,
-        WriteOutcome::Rejected {
-            reason: WriteRejectReason::IdentityMismatch
+        WriteOutcome::FailedAfterChange {
+            stage: FailedStage::AfterWrite,
+            reason: WriteRejectReason::IdentityMismatch,
+            actual: None
         }
     );
+    assert!(outcome.counts_as_affected());
     assert_eq!(entry.actual, None);
 
     let read_error = SnapshotError::ApiFailure {
@@ -496,15 +546,18 @@ fn 回读身份变化与读取失败_拒绝不采信() {
     let (outcome, entry) = write(&fake, target);
     assert_eq!(
         outcome,
-        WriteOutcome::Rejected {
-            reason: WriteRejectReason::ReadbackFailed(read_error)
+        WriteOutcome::FailedAfterChange {
+            stage: FailedStage::AfterWrite,
+            reason: WriteRejectReason::ReadbackFailed(read_error),
+            actual: None
         }
     );
+    assert!(outcome.counts_as_affected());
     assert_eq!(entry.outcome.reason_code(), "readback_failed");
 }
 
 #[test]
-fn 写后变最大化_拒绝且不再补写() {
+fn 写后变最大化_已改动后失败且不再补写() {
     let target = rect(200, 150, 1000, 700);
     let fake = Fake::with_snapshots(vec![
         Ok(snap(
@@ -521,10 +574,13 @@ fn 写后变最大化_拒绝且不再补写() {
     let (outcome, _) = write(&fake, target);
     assert_eq!(
         outcome,
-        WriteOutcome::Rejected {
-            reason: WriteRejectReason::StateChangedDuringWrite
+        WriteOutcome::FailedAfterChange {
+            stage: FailedStage::AfterWrite,
+            reason: WriteRejectReason::StateChangedDuringWrite,
+            actual: Some(rect(0, 0, 2560, 1392))
         }
     );
+    assert!(outcome.counts_as_affected());
     assert_eq!(fake.set_outers.borrow().len(), 1);
 }
 
@@ -547,5 +603,316 @@ fn 边距使外框溢出_拒绝且不写() {
             reason: WriteRejectReason::InvalidTarget(GeometryError::Overflow)
         }
     );
+    assert!(!outcome.counts_as_affected());
     assert!(fake.set_outers.borrow().is_empty());
+}
+
+#[test]
+fn 最大化后最小化_两次还原后写成功() {
+    // WPF_RESTORETOMAXIMIZED：第一次还原只回到最大化，第二次才回普通态。
+    let target = rect(200, 150, 1000, 700);
+    let fake = Fake::with_snapshots(vec![
+        Ok(snap(
+            WindowState::Minimized,
+            rect(0, 0, 10, 10),
+            margins(0, 0, 0, 0),
+        )),
+        Ok(snap(
+            WindowState::Maximized,
+            rect(0, 0, 2560, 1392),
+            margins(8, 8, 8, 8),
+        )),
+        Ok(snap(
+            WindowState::Normal,
+            rect(100, 100, 1200, 800),
+            margins(7, 0, 7, 7),
+        )),
+        Ok(snap(WindowState::Normal, target, margins(7, 0, 7, 7))),
+    ]);
+    let (outcome, _) = write(&fake, target);
+    assert_eq!(outcome, WriteOutcome::Succeeded { actual: target });
+    assert_eq!(
+        fake.calls
+            .borrow()
+            .iter()
+            .filter(|call| **call == "restore")
+            .count(),
+        2
+    );
+    assert_eq!(
+        fake.set_outers.borrow().as_slice(),
+        [rect(193, 150, 1014, 707)]
+    );
+}
+
+#[test]
+fn 还原后设矩形被拒_计受影响() {
+    // P1-1 复现路径：已还原成功，随后 SetWindowPos 被拒，窗口停在普通态。
+    let restored_visible = rect(100, 100, 1200, 800);
+    let fake = Fake::with_snapshots(vec![
+        Ok(snap(
+            WindowState::Maximized,
+            rect(0, 0, 2560, 1392),
+            margins(8, 8, 8, 8),
+        )),
+        Ok(snap(
+            WindowState::Normal,
+            restored_visible,
+            margins(7, 0, 7, 7),
+        )),
+    ]);
+    fake.set_results.replace(
+        [Err(PlatformFailure {
+            api: "SetWindowPos",
+            last_error: 5,
+        })]
+        .into(),
+    );
+    let (outcome, _) = write(&fake, rect(200, 150, 1000, 700));
+    assert_eq!(
+        outcome,
+        WriteOutcome::FailedAfterChange {
+            stage: FailedStage::AfterRestore,
+            reason: WriteRejectReason::AccessDenied {
+                api: "SetWindowPos",
+                last_error: 5
+            },
+            actual: Some(restored_visible)
+        }
+    );
+    assert!(outcome.counts_as_affected());
+    assert_eq!(fake.set_outers.borrow().len(), 1);
+}
+
+#[test]
+fn 还原后身份复核失败_计受影响且不写() {
+    // 锁住 restore() 里的 verify：删掉它本用例会转绿为红。
+    let fake = Fake::with_snapshots(vec![Ok(snap(
+        WindowState::Maximized,
+        rect(0, 0, 2560, 1392),
+        margins(8, 8, 8, 8),
+    ))]);
+    fake.verify_results
+        .replace([Ok(()), Err(SnapshotError::WindowGone)].into());
+    let (outcome, _) = write(&fake, rect(200, 150, 1000, 700));
+    assert_eq!(
+        outcome,
+        WriteOutcome::FailedAfterChange {
+            stage: FailedStage::AfterRestore,
+            reason: WriteRejectReason::WindowGone,
+            actual: None
+        }
+    );
+    assert!(outcome.counts_as_affected());
+    assert!(fake.set_outers.borrow().is_empty());
+    assert_eq!(fake.call_index("set"), None);
+    assert!(fake.call_index("restore").is_some());
+}
+
+#[test]
+fn 回读身份复核失败_计受影响() {
+    // 锁住 readback_after_write() 里的 verify：含窗口缺失与身份不符两种。
+    for error in [SnapshotError::WindowGone, SnapshotError::IdentityMismatch] {
+        let fake = Fake::with_snapshots(vec![Ok(snap(
+            WindowState::Normal,
+            rect(100, 100, 1200, 800),
+            margins(7, 0, 7, 7),
+        ))]);
+        fake.verify_results.replace([Ok(()), Err(error)].into());
+        let (outcome, _) = write(&fake, rect(200, 150, 1000, 700));
+        let expected_reason = match error {
+            SnapshotError::WindowGone => WriteRejectReason::WindowGone,
+            _ => WriteRejectReason::IdentityMismatch,
+        };
+        assert_eq!(
+            outcome,
+            WriteOutcome::FailedAfterChange {
+                stage: FailedStage::AfterWrite,
+                reason: expected_reason,
+                actual: None
+            }
+        );
+        assert!(outcome.counts_as_affected());
+        assert_eq!(fake.set_outers.borrow().len(), 1);
+    }
+}
+
+#[test]
+fn 还原后不可见_计受影响且不写() {
+    let restored_visible = rect(100, 100, 1200, 800);
+    let fake = Fake::with_snapshots(vec![
+        Ok(snap(
+            WindowState::Maximized,
+            rect(0, 0, 2560, 1392),
+            margins(8, 8, 8, 8),
+        )),
+        Ok(snap(
+            WindowState::Normal,
+            restored_visible,
+            margins(7, 0, 7, 7),
+        )),
+    ]);
+    // prepare 时可见、还原后重读时不可见。
+    fake.visible.replace([true, false].into());
+    let (outcome, _) = write(&fake, rect(200, 150, 1000, 700));
+    assert_eq!(
+        outcome,
+        WriteOutcome::FailedAfterChange {
+            stage: FailedStage::AfterRestore,
+            reason: WriteRejectReason::RestoreNotEffective,
+            actual: Some(restored_visible)
+        }
+    );
+    assert!(outcome.counts_as_affected());
+    assert!(fake.set_outers.borrow().is_empty());
+}
+
+#[test]
+fn 还原后边距溢出_计受影响且不写() {
+    let restored_visible = rect(100, 100, 1200, 800);
+    let mut restored = snap(WindowState::Normal, restored_visible, margins(7, 0, 7, 7));
+    let WindowFrame::Current(frame) = &mut restored.frame else {
+        panic!("预期当前边框");
+    };
+    frame.margins.left = i32::MAX;
+    let fake = Fake::with_snapshots(vec![
+        Ok(snap(
+            WindowState::Maximized,
+            rect(0, 0, 2560, 1392),
+            margins(8, 8, 8, 8),
+        )),
+        Ok(restored),
+    ]);
+    let (outcome, _) = write(&fake, rect(200, 150, 1000, 700));
+    assert_eq!(
+        outcome,
+        WriteOutcome::FailedAfterChange {
+            stage: FailedStage::AfterRestore,
+            reason: WriteRejectReason::InvalidTarget(GeometryError::Overflow),
+            actual: Some(restored_visible)
+        }
+    );
+    assert!(outcome.counts_as_affected());
+    assert!(fake.set_outers.borrow().is_empty());
+}
+
+#[test]
+fn 重试设矩形失败_保留首次实际() {
+    let first_actual = rect(190, 150, 994, 697);
+    let fake = Fake::with_snapshots(vec![
+        Ok(snap(
+            WindowState::Normal,
+            rect(100, 100, 1200, 800),
+            margins(7, 0, 7, 7),
+        )),
+        Ok(snap(
+            WindowState::Normal,
+            first_actual,
+            margins(10, 0, 10, 10),
+        )),
+    ]);
+    fake.set_results.replace(
+        [
+            Ok(()),
+            Err(PlatformFailure {
+                api: "SetWindowPos",
+                last_error: 5,
+            }),
+        ]
+        .into(),
+    );
+    let (outcome, _) = write(&fake, rect(200, 150, 1000, 700));
+    assert_eq!(
+        outcome,
+        WriteOutcome::FailedAfterChange {
+            stage: FailedStage::AfterWrite,
+            reason: WriteRejectReason::AccessDenied {
+                api: "SetWindowPos",
+                last_error: 5
+            },
+            actual: Some(first_actual)
+        }
+    );
+    assert!(outcome.counts_as_affected());
+    assert_eq!(fake.set_outers.borrow().len(), 2);
+}
+
+#[test]
+fn 重试后状态变化与回读失败_计受影响() {
+    let target = rect(200, 150, 1000, 700);
+    // 重试后变最大化。
+    let fake = Fake::with_snapshots(vec![
+        Ok(snap(
+            WindowState::Normal,
+            rect(100, 100, 1200, 800),
+            margins(7, 0, 7, 7),
+        )),
+        Ok(snap(
+            WindowState::Normal,
+            rect(190, 150, 994, 697),
+            margins(10, 0, 10, 10),
+        )),
+        Ok(snap(
+            WindowState::Maximized,
+            rect(0, 0, 2560, 1392),
+            margins(8, 8, 8, 8),
+        )),
+    ]);
+    let (outcome, _) = write(&fake, target);
+    assert_eq!(
+        outcome,
+        WriteOutcome::FailedAfterChange {
+            stage: FailedStage::AfterWrite,
+            reason: WriteRejectReason::StateChangedDuringWrite,
+            actual: Some(rect(0, 0, 2560, 1392))
+        }
+    );
+    assert!(outcome.counts_as_affected());
+    assert_eq!(fake.set_outers.borrow().len(), 2);
+
+    // 重试后回读失败。
+    let read_error = SnapshotError::ApiFailure {
+        api: "GetWindowRect",
+        hresult: -2147467259,
+    };
+    let fake = Fake::with_snapshots(vec![
+        Ok(snap(
+            WindowState::Normal,
+            rect(100, 100, 1200, 800),
+            margins(7, 0, 7, 7),
+        )),
+        Ok(snap(
+            WindowState::Normal,
+            rect(190, 150, 994, 697),
+            margins(10, 0, 10, 10),
+        )),
+        Err(read_error),
+    ]);
+    let (outcome, _) = write(&fake, target);
+    assert_eq!(
+        outcome,
+        WriteOutcome::FailedAfterChange {
+            stage: FailedStage::AfterWrite,
+            reason: WriteRejectReason::ReadbackFailed(read_error),
+            actual: None
+        }
+    );
+    assert!(outcome.counts_as_affected());
+    assert_eq!(fake.set_outers.borrow().len(), 2);
+}
+
+#[test]
+fn dpi上下文错误_完全没动拒绝() {
+    let fake = Fake::with_snapshots(vec![Err(SnapshotError::DpiContext)]);
+    let (outcome, entry) = write(&fake, rect(200, 150, 1000, 700));
+    assert_eq!(
+        outcome,
+        WriteOutcome::Rejected {
+            reason: WriteRejectReason::Snapshot(SnapshotError::DpiContext)
+        }
+    );
+    assert_eq!(entry.outcome.reason_code(), "dpi_context");
+    assert!(!outcome.counts_as_affected());
+    assert!(fake.set_outers.borrow().is_empty());
+    assert_eq!(fake.call_index("restore"), None);
 }

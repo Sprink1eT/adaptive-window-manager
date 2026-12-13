@@ -3,6 +3,11 @@
 //! 这是第一个会动真实窗口的模块，因此任何一步都不静默继续：
 //! 身份对不上、窗口已关闭、还原不生效、平台拒绝或回读不可信，
 //! 都以结构化结果返回并记一条日志，绝不 panic、绝不吞错误。
+//!
+//! 调用约定：`SetWindowPos` 对无响应窗口可能阻塞调用线程，必须在工作线程
+//! 调用（规则 5）。不用 `SWP_ASYNCWINDOWPOS` 异步化，因为本路径要求同一
+//! 次调用内立即回读验证，异步会让回读读到旧矩形。还原用的 `SW_RESTORE`
+//! 可能激活窗口，与 `SetWindowPos` 的不激活不同，任务书已声明此差异。
 
 mod native;
 #[cfg(test)]
@@ -35,16 +40,35 @@ pub struct WindowWriteLogEntry {
     pub outcome: WriteOutcome,
 }
 
-/// 写入结果四类。
+/// 已改动窗口后失败的阶段。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FailedStage {
+    /// 还原已发起（可能已把最小化窗口弹成最大化普通态），但设矩形未成功。
+    AfterRestore,
+    /// 至少一次 `SetWindowPos` 已成功生效，之后失败或状态变化。
+    AfterWrite,
+}
+
+/// 写入结果：成功/部分/已改动后失败/被拒绝/跳过。
+///
+/// 与「完全没动」的 `Rejected` 分开的 `FailedAfterChange` 是为了让调用方
+/// 不漏回滚：窗口已被还原或移动过时必须计入受影响（见 `counts_as_affected`）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WriteOutcome {
     /// 回读与目标在容差内（含写前已在目标处的无操作成功）。
     Succeeded { actual: Rect },
     /// 已写入但回读仍超差，如被最小尺寸夹住；附实际矩形供调用方处理。
     Partial { actual: Rect },
-    /// 明确拒绝：身份、权限、平台调用或状态原因见变体。
+    /// 窗口已被改动（还原过或写入过）后失败；`actual` 是当前能确认的实际
+    /// 可见边框，读不到时为 `None`。调用方须计入受影响并用写前 placement 回滚。
+    FailedAfterChange {
+        stage: FailedStage,
+        reason: WriteRejectReason,
+        actual: Option<Rect>,
+    },
+    /// 完全没动就被拒绝：身份、权限、平台调用或状态原因见变体。
     Rejected { reason: WriteRejectReason },
-    /// 主动作出不写：隐藏窗口不显示也不移动。
+    /// 主动作出不写：隐藏/cloaked 窗口不显示也不移动。
     Skipped {
         reason: SkipReason,
         actual: Option<Rect>,
@@ -80,7 +104,22 @@ impl WriteOutcome {
         match self {
             WriteOutcome::Succeeded { actual } | WriteOutcome::Partial { actual } => Some(*actual),
             WriteOutcome::Skipped { actual, .. } => *actual,
+            WriteOutcome::FailedAfterChange { actual, .. } => *actual,
             WriteOutcome::Rejected { .. } => None,
+        }
+    }
+
+    /// 调用方（76 提交受影响子集）是否必须把本窗计入受影响。
+    ///
+    /// 已改动后失败、部分生效与成功都必须计入（漏报会丢撤销）；其中无操作
+    /// 成功也保守计入，多报只多一次无害回滚，调用方若想省可比对实际矩形
+    /// 与写前可见边框后自行排除。`Rejected`/`Skipped` 保证完全没动，不计入。
+    pub fn counts_as_affected(&self) -> bool {
+        match self {
+            WriteOutcome::Succeeded { .. }
+            | WriteOutcome::Partial { .. }
+            | WriteOutcome::FailedAfterChange { .. } => true,
+            WriteOutcome::Rejected { .. } | WriteOutcome::Skipped { .. } => false,
         }
     }
 
@@ -93,6 +132,11 @@ impl WriteOutcome {
                 reason: SkipReason::Hidden,
                 ..
             } => "hidden",
+            WriteOutcome::Skipped {
+                reason: SkipReason::Cloaked,
+                ..
+            } => "cloaked",
+            WriteOutcome::FailedAfterChange { reason, .. } => reason.code(),
             WriteOutcome::Rejected { reason } => reason.code(),
         }
     }
@@ -139,6 +183,7 @@ trait WriteApi {
     fn verify_identity(&self, hwnd: HWND, identity: &WindowIdentity) -> Result<(), SnapshotError>;
     fn read_snapshot(&self, hwnd: HWND) -> Result<WindowSnapshot, SnapshotError>;
     fn is_visible(&self, hwnd: HWND) -> bool;
+    fn is_cloaked(&self, hwnd: HWND) -> bool;
     fn show_restore(&self, hwnd: HWND) -> Result<(), PlatformFailure>;
     fn set_window_pos(&self, hwnd: HWND, outer: Rect) -> Result<(), PlatformFailure>;
 }
@@ -186,11 +231,11 @@ fn run(api: &impl WriteApi, hwnd: HWND, identity: &WindowIdentity, target: Rect)
             reason: WriteRejectReason::InvalidTarget(error),
         };
     }
-    let snapshot = match prepare(api, hwnd, identity) {
-        Ok(snapshot) => snapshot,
+    let prepared = match prepare(api, hwnd, identity) {
+        Ok(prepared) => prepared,
         Err(outcome) => return outcome,
     };
-    let Some(frame) = current_frame(&snapshot) else {
+    let Some(frame) = current_frame(&prepared.snapshot) else {
         return inconsistent_snapshot();
     };
     // 写前已在容差内的无操作成功：不发平台写，实际矩形如实报给调用方。
@@ -199,7 +244,37 @@ fn run(api: &impl WriteApi, hwnd: HWND, identity: &WindowIdentity, target: Rect)
             actual: frame.visible,
         };
     }
-    attempt_write(api, hwnd, identity, target, snapshot)
+    attempt_write(api, hwnd, identity, target, prepared)
+}
+
+/// `prepare` 的产物：可直接设矩形的普通态快照，以及它是否来自还原。
+struct Prepared {
+    snapshot: WindowSnapshot,
+    restored: bool,
+}
+
+fn failed_after_change(
+    written_before: bool,
+    restored: bool,
+    reason: WriteRejectReason,
+    actual: Option<Rect>,
+) -> WriteOutcome {
+    // 已写入过优先报 AfterWrite；只还原过报 AfterRestore；都没动过才是拒绝。
+    if written_before {
+        WriteOutcome::FailedAfterChange {
+            stage: FailedStage::AfterWrite,
+            reason,
+            actual,
+        }
+    } else if restored {
+        WriteOutcome::FailedAfterChange {
+            stage: FailedStage::AfterRestore,
+            reason,
+            actual,
+        }
+    } else {
+        WriteOutcome::Rejected { reason }
+    }
 }
 
 /// 一次尝试的下一步：已定终局，或带着新位置快照再纠正一次。
@@ -213,16 +288,39 @@ fn attempt_write(
     hwnd: HWND,
     identity: &WindowIdentity,
     target: Rect,
-    mut snapshot: WindowSnapshot,
+    prepared: Prepared,
 ) -> WriteOutcome {
+    let Prepared {
+        mut snapshot,
+        restored,
+    } = prepared;
     let mut attempts_done = 0;
+    let mut written_before = false;
     loop {
         attempts_done += 1;
-        match attempt_once(api, hwnd, identity, target, &snapshot, attempts_done) {
+        let state = AttemptState {
+            attempts_done,
+            written_before,
+            restored,
+        };
+        let next = attempt_once(api, hwnd, identity, target, &snapshot, &state);
+        match next {
             AttemptNext::Done(outcome) => return outcome,
-            AttemptNext::Retry(readback) => snapshot = readback,
+            AttemptNext::Retry(readback) => {
+                // 已有一次成功的 SetWindowPos 在先，后续失败都算已改动后失败，
+                // 且首次回读的实际矩形由 Retry 携带的快照保留到下一轮。
+                written_before = true;
+                snapshot = readback;
+            }
         }
     }
+}
+
+/// 一轮尝试已走到的阶段，供失败时判定是否已动过窗口。
+struct AttemptState {
+    attempts_done: u32,
+    written_before: bool,
+    restored: bool,
 }
 
 /// 单次「补偿外框 → SetWindowPos → 复核回读 → 分类」。
@@ -232,37 +330,68 @@ fn attempt_once(
     identity: &WindowIdentity,
     target: Rect,
     snapshot: &WindowSnapshot,
-    attempts_done: u32,
+    state: &AttemptState,
 ) -> AttemptNext {
     let Some(frame) = current_frame(snapshot) else {
-        return AttemptNext::Done(inconsistent_snapshot());
+        // 还原/写入后读到自相矛盾的快照：按已改动处理，实际矩形读不到记 None。
+        let reason = WriteRejectReason::Snapshot(SnapshotError::PlacementChanged);
+        let outcome = failed_after_change(state.written_before, state.restored, reason, None);
+        return AttemptNext::Done(outcome);
     };
     let outer = match outer_for_visible(target, frame.margins) {
         Ok(outer) => outer,
         Err(error) => {
-            return AttemptNext::Done(WriteOutcome::Rejected {
-                reason: WriteRejectReason::InvalidTarget(error),
-            })
+            let reason = WriteRejectReason::InvalidTarget(error);
+            let actual = current_visible(snapshot);
+            let outcome = failed_after_change(state.written_before, state.restored, reason, actual);
+            return AttemptNext::Done(outcome);
         }
     };
     if let Err(failure) = api.set_window_pos(hwnd, outer) {
-        return AttemptNext::Done(WriteOutcome::Rejected {
-            reason: reject_from_platform(failure),
-        });
+        // SetWindowPos 失败即未生效：首次失败且未还原过是完全没动；
+        // 还原过或重试失败时，窗口停留在上一份已核实快照的矩形，照实带上。
+        let actual = current_visible(snapshot);
+        let outcome = failed_after_change(
+            state.written_before,
+            state.restored,
+            reject_from_platform(failure),
+            actual,
+        );
+        return AttemptNext::Done(outcome);
     }
-    let readback = match readback_after_write(api, hwnd, identity) {
-        Ok(snapshot) => snapshot,
-        Err(reason) => {
-            return AttemptNext::Done(WriteOutcome::Rejected { reason });
+    match readback_after_write(api, hwnd, identity) {
+        Ok(readback) => {
+            classify_readback_snapshot(api, hwnd, target, readback, state.attempts_done)
         }
-    };
+        Err(reason) => {
+            // 写已生效但回读不可信：实际矩形读不到，明确记 None 让调用方回滚。
+            let outcome = failed_after_change(true, state.restored, reason, None);
+            AttemptNext::Done(outcome)
+        }
+    }
+}
+
+/// 对已写入后的回读快照分类：成功、重试、部分生效，或已改动后失败。
+fn classify_readback_snapshot(
+    api: &impl WriteApi,
+    hwnd: HWND,
+    target: Rect,
+    readback: WindowSnapshot,
+    attempts_done: u32,
+) -> AttemptNext {
     if readback.state != WindowState::Normal || !api.is_visible(hwnd) {
-        return AttemptNext::Done(WriteOutcome::Rejected {
-            reason: WriteRejectReason::StateChangedDuringWrite,
-        });
+        let outcome = failed_after_change(
+            true,
+            false,
+            WriteRejectReason::StateChangedDuringWrite,
+            current_visible(&readback),
+        );
+        return AttemptNext::Done(outcome);
     }
     let Some(frame) = current_frame(&readback) else {
-        return AttemptNext::Done(inconsistent_snapshot());
+        let reason = WriteRejectReason::Snapshot(SnapshotError::PlacementChanged);
+        let outcome = failed_after_change(true, false, reason, None);
+        return AttemptNext::Done(outcome);
     };
     let actual = frame.visible;
     if classify_readback(target, actual) == ReadbackVerdict::WithinTolerance {
@@ -281,35 +410,95 @@ fn prepare(
     api: &impl WriteApi,
     hwnd: HWND,
     identity: &WindowIdentity,
-) -> Result<WindowSnapshot, WriteOutcome> {
+) -> Result<Prepared, WriteOutcome> {
     verify(api, hwnd, identity).map_err(|reason| WriteOutcome::Rejected { reason })?;
     let snapshot = verified_snapshot(api, hwnd, identity)
         .map_err(|reason| WriteOutcome::Rejected { reason })?;
-    match decide_write(show_state(snapshot.state), api.is_visible(hwnd)) {
-        WriteDecision::SkipHidden => Err(WriteOutcome::Skipped {
-            reason: SkipReason::Hidden,
-            actual: current_visible(&snapshot),
-        }),
-        WriteDecision::Direct => Ok(snapshot),
-        WriteDecision::RestoreThenDirect => {
-            restore(api, hwnd, identity).map_err(|reason| WriteOutcome::Rejected { reason })
+    let is_visible = api.is_visible(hwnd);
+    let is_cloaked = api.is_cloaked(hwnd);
+    match decide_write(show_state(snapshot.state), is_visible, is_cloaked) {
+        WriteDecision::SkipHidden => {
+            // decide_write 把不可见与 cloaked 都归跳过，这里按实际原因分开报。
+            let reason = if !is_visible {
+                SkipReason::Hidden
+            } else {
+                SkipReason::Cloaked
+            };
+            Err(WriteOutcome::Skipped {
+                reason,
+                actual: current_visible(&snapshot),
+            })
         }
+        WriteDecision::Direct => Ok(Prepared {
+            snapshot,
+            restored: false,
+        }),
+        WriteDecision::RestoreThenDirect => restore(api, hwnd, identity).map(|snapshot| Prepared {
+            snapshot,
+            restored: true,
+        }),
     }
 }
 
-/// 还原最大化/最小化窗口，并以重读到的普通态快照为准，不信调用返回值。
+/// 还原次数上限：含一次把「最大化后最小化」窗口先弹回最大化的中间步。
+const MAX_RESTORE_ATTEMPTS: usize = 2;
+
+/// 还原最大化/最小化窗口：每步后复核身份并重读快照，以普通态为准。
+///
+/// 为什么循环而不是一次 `SW_RESTORE`：先最大化再最小化的窗口带有
+/// `WPF_RESTORETOMAXIMIZED`，一次还原只会回到最大化，第二次才回普通态；
+/// 循环用重读状态判定，不解析 placement.flags，也不必自己把
+/// `rcNormalPosition` 在工作区/屏幕坐标之间换算（任务栏在上/左时两者不同），
+/// 系统自己完成每一步坐标转换。不改用 `SetWindowPlacement` 直接设
+/// showCmd+rcNormalPosition：那要多一层原生调用面，且坐标语义随窗口类型
+/// 而变，收益（少一次闪回最大化）不值当本任务的复杂度。
 fn restore(
     api: &impl WriteApi,
     hwnd: HWND,
     identity: &WindowIdentity,
-) -> Result<WindowSnapshot, WriteRejectReason> {
-    api.show_restore(hwnd).map_err(reject_from_platform)?;
-    verify(api, hwnd, identity)?;
-    let snapshot = verified_snapshot(api, hwnd, identity)?;
-    if snapshot.state != WindowState::Normal || !api.is_visible(hwnd) {
-        return Err(WriteRejectReason::RestoreNotEffective);
+) -> Result<WindowSnapshot, WriteOutcome> {
+    let mut last_actual: Option<Rect> = None;
+    for attempt in 0..MAX_RESTORE_ATTEMPTS {
+        if let Err(failure) = api.show_restore(hwnd) {
+            let reason = reject_from_platform(failure);
+            // 第一次还原调用就失败等于没动过；第二次失败时第一次可能已生效。
+            return Err(if attempt == 0 {
+                WriteOutcome::Rejected { reason }
+            } else {
+                WriteOutcome::FailedAfterChange {
+                    stage: FailedStage::AfterRestore,
+                    reason,
+                    actual: last_actual,
+                }
+            });
+        }
+        // 还原已发起，窗口可能已改变：此后任何失败都按受影响报，实际读不到记 None。
+        let touched = |reason| WriteOutcome::FailedAfterChange {
+            stage: FailedStage::AfterRestore,
+            reason,
+            actual: None,
+        };
+        if let Err(reason) = verify(api, hwnd, identity) {
+            return Err(touched(reason));
+        }
+        let snapshot = match verified_snapshot(api, hwnd, identity) {
+            Ok(snapshot) => snapshot,
+            Err(reason) => return Err(touched(reason)),
+        };
+        last_actual = current_visible(&snapshot);
+        let visible_now = api.is_visible(hwnd);
+        if snapshot.state == WindowState::Normal && visible_now {
+            return Ok(snapshot);
+        }
+        if !visible_now {
+            break;
+        }
     }
-    Ok(snapshot)
+    Err(WriteOutcome::FailedAfterChange {
+        stage: FailedStage::AfterRestore,
+        reason: WriteRejectReason::RestoreNotEffective,
+        actual: last_actual,
+    })
 }
 
 /// 写后身份复核并读回快照；任何一步不可信都不采信其矩形。
