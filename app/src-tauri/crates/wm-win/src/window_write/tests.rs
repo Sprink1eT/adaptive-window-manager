@@ -1,0 +1,551 @@
+use super::*;
+use std::cell::RefCell;
+use std::collections::VecDeque;
+
+const HANDLE: HWND = HWND(std::ptr::without_provenance_mut(1));
+
+fn identity() -> WindowIdentity {
+    WindowIdentity::for_test(1, 10, 20, 1234)
+}
+
+fn other_identity() -> WindowIdentity {
+    WindowIdentity::for_test(2, 10, 20, 1234)
+}
+
+fn rect(x: i32, y: i32, width: i32, height: i32) -> Rect {
+    Rect {
+        x,
+        y,
+        width,
+        height,
+    }
+}
+
+fn margins(left: i32, top: i32, right: i32, bottom: i32) -> FrameMargins {
+    FrameMargins {
+        left,
+        top,
+        right,
+        bottom,
+    }
+}
+
+/// 按状态拼出一份 fake 快照；正常边距用 74 的换算得到外框。
+fn snap(state: WindowState, visible: Rect, margins: FrameMargins) -> WindowSnapshot {
+    let frame = if state == WindowState::Minimized {
+        WindowFrame::Minimized {
+            raw_outer_edges: [-32000, -32000, -31840, -31972],
+        }
+    } else {
+        WindowFrame::Current(FrameBounds {
+            outer: outer_for_visible(visible, margins).unwrap(),
+            visible,
+            source: crate::window_snapshot::FrameSource::Dwm,
+            margins,
+        })
+    };
+    WindowSnapshot {
+        identity: identity(),
+        placement: crate::window_snapshot::WindowPlacement {
+            flags: 0,
+            show_cmd: 0,
+            min_pos: [-1, -1],
+            max_pos: [-1, -1],
+            normal_rect: [100, 100, 1300, 900],
+        },
+        state,
+        frame,
+    }
+}
+
+#[derive(Default)]
+struct Fake {
+    verify_results: RefCell<VecDeque<Result<(), SnapshotError>>>,
+    snapshots: RefCell<VecDeque<Result<WindowSnapshot, SnapshotError>>>,
+    visible: RefCell<VecDeque<bool>>,
+    restores: RefCell<VecDeque<Result<(), PlatformFailure>>>,
+    set_results: RefCell<VecDeque<Result<(), PlatformFailure>>>,
+    set_outers: RefCell<Vec<Rect>>,
+    calls: RefCell<Vec<&'static str>>,
+}
+
+impl Fake {
+    fn with_snapshots(snapshots: Vec<Result<WindowSnapshot, SnapshotError>>) -> Self {
+        let fake = Self::default();
+        fake.snapshots.replace(snapshots.into_iter().collect());
+        fake
+    }
+
+    fn call_index(&self, name: &str) -> Option<usize> {
+        self.calls.borrow().iter().position(|call| *call == name)
+    }
+}
+
+impl WriteApi for Fake {
+    fn verify_identity(&self, _: HWND, _: &WindowIdentity) -> Result<(), SnapshotError> {
+        self.calls.borrow_mut().push("verify");
+        self.verify_results
+            .borrow_mut()
+            .pop_front()
+            .unwrap_or(Ok(()))
+    }
+
+    fn read_snapshot(&self, _: HWND) -> Result<WindowSnapshot, SnapshotError> {
+        self.calls.borrow_mut().push("snapshot");
+        self.snapshots
+            .borrow_mut()
+            .pop_front()
+            .expect("fake 快照队列已用完")
+    }
+
+    fn is_visible(&self, _: HWND) -> bool {
+        self.calls.borrow_mut().push("visible");
+        self.visible.borrow_mut().pop_front().unwrap_or(true)
+    }
+
+    fn show_restore(&self, _: HWND) -> Result<(), PlatformFailure> {
+        self.calls.borrow_mut().push("restore");
+        self.restores.borrow_mut().pop_front().unwrap_or(Ok(()))
+    }
+
+    fn set_window_pos(&self, _: HWND, outer: Rect) -> Result<(), PlatformFailure> {
+        self.calls.borrow_mut().push("set");
+        self.set_outers.borrow_mut().push(outer);
+        self.set_results.borrow_mut().pop_front().unwrap_or(Ok(()))
+    }
+}
+
+struct CollectLogger(RefCell<Vec<WindowWriteLogEntry>>);
+
+impl WindowWriteLogger for CollectLogger {
+    fn record_window_write(&self, entry: &WindowWriteLogEntry) {
+        self.0.borrow_mut().push(*entry);
+    }
+}
+
+/// 跑一次写入并断言日志恰好一条，返回结果与日志供各用例细查。
+fn write(fake: &Fake, target: Rect) -> (WriteOutcome, WindowWriteLogEntry) {
+    let logger = CollectLogger(RefCell::default());
+    let outcome = write_with_api(fake, HANDLE, &identity(), target, &logger);
+    let entries = logger.0.borrow();
+    assert_eq!(entries.len(), 1, "每次写入必须恰记一条日志");
+    let entry = entries[0];
+    assert_eq!(entry.window_log_id, identity().anonymous_log_id());
+    assert_eq!(entry.target, target);
+    assert_eq!(entry.actual, outcome.actual());
+    assert_eq!(entry.outcome, outcome);
+    (outcome, entry)
+}
+
+#[test]
+fn 匿名标识_稳定且区分窗口() {
+    assert_eq!(identity().anonymous_log_id(), identity().anonymous_log_id());
+    assert_ne!(
+        identity().anonymous_log_id(),
+        other_identity().anonymous_log_id()
+    );
+    assert_ne!(
+        identity().anonymous_log_id(),
+        WindowIdentity::for_test(1, 11, 20, 1234).anonymous_log_id()
+    );
+}
+
+#[test]
+fn 无效目标_不碰平台() {
+    let fake = Fake::default();
+    let (outcome, entry) = write(&fake, rect(0, 0, 0, 600));
+    assert_eq!(
+        outcome,
+        WriteOutcome::Rejected {
+            reason: WriteRejectReason::InvalidTarget(GeometryError::InvalidSize)
+        }
+    );
+    assert_eq!(entry.outcome.reason_code(), "invalid_target");
+    assert!(fake.calls.borrow().is_empty());
+
+    let fake = Fake::default();
+    let (outcome, _) = write(&fake, rect(i32::MAX, 0, 1, 600));
+    assert_eq!(
+        outcome,
+        WriteOutcome::Rejected {
+            reason: WriteRejectReason::InvalidTarget(GeometryError::Overflow)
+        }
+    );
+    assert!(fake.calls.borrow().is_empty());
+}
+
+#[test]
+fn 身份不符与窗口已关闭_拒绝且不写() {
+    let fake = Fake::default();
+    fake.verify_results
+        .replace([Err(SnapshotError::IdentityMismatch)].into());
+    let (outcome, entry) = write(&fake, rect(200, 150, 1000, 700));
+    assert_eq!(
+        outcome,
+        WriteOutcome::Rejected {
+            reason: WriteRejectReason::IdentityMismatch
+        }
+    );
+    assert_eq!(entry.outcome.reason_code(), "identity_mismatch");
+    assert!(fake.set_outers.borrow().is_empty());
+
+    let fake = Fake::default();
+    fake.verify_results
+        .replace([Err(SnapshotError::WindowGone)].into());
+    let (outcome, _) = write(&fake, rect(200, 150, 1000, 700));
+    assert_eq!(
+        outcome,
+        WriteOutcome::Rejected {
+            reason: WriteRejectReason::WindowGone
+        }
+    );
+    assert!(fake.set_outers.borrow().is_empty());
+}
+
+#[test]
+fn 快照身份与令牌不符_拒绝且不写() {
+    let mut foreign = snap(
+        WindowState::Normal,
+        rect(100, 100, 1200, 800),
+        margins(7, 0, 7, 7),
+    );
+    foreign.identity = other_identity();
+    let fake = Fake::with_snapshots(vec![Ok(foreign)]);
+    let (outcome, _) = write(&fake, rect(200, 150, 1000, 700));
+    assert_eq!(
+        outcome,
+        WriteOutcome::Rejected {
+            reason: WriteRejectReason::IdentityMismatch
+        }
+    );
+    assert!(fake.set_outers.borrow().is_empty());
+}
+
+#[test]
+fn 隐藏窗口_跳过且不写() {
+    let fake = Fake::with_snapshots(vec![Ok(snap(
+        WindowState::Normal,
+        rect(100, 100, 1200, 800),
+        margins(7, 0, 7, 7),
+    ))]);
+    fake.visible.replace([false].into());
+    let (outcome, entry) = write(&fake, rect(200, 150, 1000, 700));
+    assert_eq!(
+        outcome,
+        WriteOutcome::Skipped {
+            reason: SkipReason::Hidden,
+            actual: Some(rect(100, 100, 1200, 800))
+        }
+    );
+    assert_eq!(entry.outcome.reason_code(), "hidden");
+    assert!(fake.set_outers.borrow().is_empty());
+    assert_eq!(fake.call_index("restore"), None);
+}
+
+#[test]
+fn 普通态直接写_外框按边距补偿() {
+    let target = rect(200, 150, 1000, 700);
+    let fake = Fake::with_snapshots(vec![
+        Ok(snap(
+            WindowState::Normal,
+            rect(100, 100, 1200, 800),
+            margins(7, 0, 7, 7),
+        )),
+        Ok(snap(WindowState::Normal, target, margins(7, 0, 7, 7))),
+    ]);
+    let (outcome, entry) = write(&fake, target);
+    assert_eq!(outcome, WriteOutcome::Succeeded { actual: target });
+    assert_eq!(entry.outcome.reason_code(), "succeeded");
+    assert_eq!(
+        fake.set_outers.borrow().as_slice(),
+        [rect(193, 150, 1014, 707)]
+    );
+}
+
+#[test]
+fn 已在容差内_无操作成功不写() {
+    let fake = Fake::with_snapshots(vec![Ok(snap(
+        WindowState::Normal,
+        rect(201, 149, 1001, 699),
+        margins(7, 0, 7, 7),
+    ))]);
+    let (outcome, _) = write(&fake, rect(200, 150, 1000, 700));
+    assert_eq!(
+        outcome,
+        WriteOutcome::Succeeded {
+            actual: rect(201, 149, 1001, 699)
+        }
+    );
+    assert!(fake.set_outers.borrow().is_empty());
+}
+
+#[test]
+fn 最大化先还原再按还原态边距写() {
+    let target = rect(200, 150, 1000, 700);
+    let fake = Fake::with_snapshots(vec![
+        Ok(snap(
+            WindowState::Maximized,
+            rect(0, 0, 2560, 1392),
+            margins(8, 8, 8, 8),
+        )),
+        Ok(snap(
+            WindowState::Normal,
+            rect(100, 100, 1200, 800),
+            margins(7, 0, 7, 7),
+        )),
+        Ok(snap(WindowState::Normal, target, margins(7, 0, 7, 7))),
+    ]);
+    let (outcome, _) = write(&fake, target);
+    assert_eq!(outcome, WriteOutcome::Succeeded { actual: target });
+    assert!(fake.call_index("restore").unwrap() < fake.call_index("set").unwrap());
+    assert_eq!(
+        fake.set_outers.borrow().as_slice(),
+        [rect(193, 150, 1014, 707)]
+    );
+}
+
+#[test]
+fn 最小化先还原再写() {
+    let target = rect(120, 80, 1000, 600);
+    let fake = Fake::with_snapshots(vec![
+        Ok(snap(
+            WindowState::Minimized,
+            rect(0, 0, 10, 10),
+            margins(0, 0, 0, 0),
+        )),
+        Ok(snap(
+            WindowState::Normal,
+            rect(100, 100, 1200, 800),
+            margins(7, 0, 7, 7),
+        )),
+        Ok(snap(WindowState::Normal, target, margins(7, 0, 7, 7))),
+    ]);
+    let (outcome, _) = write(&fake, target);
+    assert_eq!(outcome, WriteOutcome::Succeeded { actual: target });
+    assert!(fake.call_index("restore").unwrap() < fake.call_index("set").unwrap());
+    assert_eq!(
+        fake.set_outers.borrow().as_slice(),
+        [rect(113, 80, 1014, 607)]
+    );
+}
+
+#[test]
+fn 还原被拒与还原无效_都不设矩形() {
+    let target = rect(200, 150, 1000, 700);
+    let fake = Fake::with_snapshots(vec![Ok(snap(
+        WindowState::Maximized,
+        rect(0, 0, 2560, 1392),
+        margins(8, 8, 8, 8),
+    ))]);
+    fake.restores.replace(
+        [Err(PlatformFailure {
+            api: "ShowWindow",
+            last_error: 5,
+        })]
+        .into(),
+    );
+    let (outcome, entry) = write(&fake, target);
+    assert_eq!(
+        outcome,
+        WriteOutcome::Rejected {
+            reason: WriteRejectReason::AccessDenied {
+                api: "ShowWindow",
+                last_error: 5
+            }
+        }
+    );
+    assert_eq!(entry.outcome.reason_code(), "access_denied");
+    assert!(fake.set_outers.borrow().is_empty());
+
+    let fake = Fake::with_snapshots(vec![
+        Ok(snap(
+            WindowState::Maximized,
+            rect(0, 0, 2560, 1392),
+            margins(8, 8, 8, 8),
+        )),
+        Ok(snap(
+            WindowState::Maximized,
+            rect(0, 0, 2560, 1392),
+            margins(8, 8, 8, 8),
+        )),
+    ]);
+    let (outcome, _) = write(&fake, target);
+    assert_eq!(
+        outcome,
+        WriteOutcome::Rejected {
+            reason: WriteRejectReason::RestoreNotEffective
+        }
+    );
+    assert!(fake.set_outers.borrow().is_empty());
+}
+
+#[test]
+fn 平台写失败_带错误码分拒绝类别() {
+    let target = rect(200, 150, 1000, 700);
+    for (last_error, expected) in [
+        (
+            5,
+            WriteRejectReason::AccessDenied {
+                api: "SetWindowPos",
+                last_error: 5,
+            },
+        ),
+        (
+            1400,
+            WriteRejectReason::ApiFailure {
+                api: "SetWindowPos",
+                last_error: 1400,
+            },
+        ),
+    ] {
+        let fake = Fake::with_snapshots(vec![Ok(snap(
+            WindowState::Normal,
+            rect(100, 100, 1200, 800),
+            margins(7, 0, 7, 7),
+        ))]);
+        fake.set_results.replace(
+            [Err(PlatformFailure {
+                api: "SetWindowPos",
+                last_error,
+            })]
+            .into(),
+        );
+        let (outcome, _) = write(&fake, target);
+        assert_eq!(outcome, WriteOutcome::Rejected { reason: expected });
+        assert_eq!(fake.set_outers.borrow().len(), 1);
+    }
+}
+
+#[test]
+fn 回读超差用新边距重试一次成功() {
+    let target = rect(200, 150, 1000, 700);
+    let fake = Fake::with_snapshots(vec![
+        Ok(snap(
+            WindowState::Normal,
+            rect(100, 100, 1200, 800),
+            margins(7, 0, 7, 7),
+        )),
+        // 首次后边距在目的屏变了：可见尺寸少了 6x3。
+        Ok(snap(
+            WindowState::Normal,
+            rect(190, 150, 994, 697),
+            margins(10, 0, 10, 10),
+        )),
+        Ok(snap(WindowState::Normal, target, margins(10, 0, 10, 10))),
+    ]);
+    let (outcome, _) = write(&fake, target);
+    assert_eq!(outcome, WriteOutcome::Succeeded { actual: target });
+    assert_eq!(
+        fake.set_outers.borrow().as_slice(),
+        [rect(193, 150, 1014, 707), rect(190, 150, 1020, 710)]
+    );
+}
+
+#[test]
+fn 两次后仍超差_部分生效附实际矩形() {
+    let clamped = rect(200, 150, 900, 650);
+    let fake = Fake::with_snapshots(vec![
+        Ok(snap(
+            WindowState::Normal,
+            rect(100, 100, 1200, 800),
+            margins(7, 0, 7, 7),
+        )),
+        Ok(snap(WindowState::Normal, clamped, margins(7, 0, 7, 7))),
+        Ok(snap(WindowState::Normal, clamped, margins(7, 0, 7, 7))),
+    ]);
+    let (outcome, entry) = write(&fake, rect(200, 150, 500, 400));
+    assert_eq!(outcome, WriteOutcome::Partial { actual: clamped });
+    assert_eq!(entry.outcome.reason_code(), "partial");
+    assert_eq!(fake.set_outers.borrow().len(), 2);
+}
+
+#[test]
+fn 回读身份变化与读取失败_拒绝不采信() {
+    let target = rect(200, 150, 1000, 700);
+    let mut foreign = snap(WindowState::Normal, target, margins(7, 0, 7, 7));
+    foreign.identity = other_identity();
+    let fake = Fake::with_snapshots(vec![
+        Ok(snap(
+            WindowState::Normal,
+            rect(100, 100, 1200, 800),
+            margins(7, 0, 7, 7),
+        )),
+        Ok(foreign),
+    ]);
+    let (outcome, entry) = write(&fake, target);
+    assert_eq!(
+        outcome,
+        WriteOutcome::Rejected {
+            reason: WriteRejectReason::IdentityMismatch
+        }
+    );
+    assert_eq!(entry.actual, None);
+
+    let read_error = SnapshotError::ApiFailure {
+        api: "GetWindowRect",
+        hresult: -2147467259,
+    };
+    let fake = Fake::with_snapshots(vec![
+        Ok(snap(
+            WindowState::Normal,
+            rect(100, 100, 1200, 800),
+            margins(7, 0, 7, 7),
+        )),
+        Err(read_error),
+    ]);
+    let (outcome, entry) = write(&fake, target);
+    assert_eq!(
+        outcome,
+        WriteOutcome::Rejected {
+            reason: WriteRejectReason::ReadbackFailed(read_error)
+        }
+    );
+    assert_eq!(entry.outcome.reason_code(), "readback_failed");
+}
+
+#[test]
+fn 写后变最大化_拒绝且不再补写() {
+    let target = rect(200, 150, 1000, 700);
+    let fake = Fake::with_snapshots(vec![
+        Ok(snap(
+            WindowState::Normal,
+            rect(100, 100, 1200, 800),
+            margins(7, 0, 7, 7),
+        )),
+        Ok(snap(
+            WindowState::Maximized,
+            rect(0, 0, 2560, 1392),
+            margins(8, 8, 8, 8),
+        )),
+    ]);
+    let (outcome, _) = write(&fake, target);
+    assert_eq!(
+        outcome,
+        WriteOutcome::Rejected {
+            reason: WriteRejectReason::StateChangedDuringWrite
+        }
+    );
+    assert_eq!(fake.set_outers.borrow().len(), 1);
+}
+
+#[test]
+fn 边距使外框溢出_拒绝且不写() {
+    let mut snapshot = snap(
+        WindowState::Normal,
+        rect(100, 100, 1200, 800),
+        margins(7, 0, 7, 7),
+    );
+    let WindowFrame::Current(frame) = &mut snapshot.frame else {
+        panic!("预期当前边框");
+    };
+    frame.margins.left = i32::MAX;
+    let fake = Fake::with_snapshots(vec![Ok(snapshot)]);
+    let (outcome, _) = write(&fake, rect(200, 150, 1000, 700));
+    assert_eq!(
+        outcome,
+        WriteOutcome::Rejected {
+            reason: WriteRejectReason::InvalidTarget(GeometryError::Overflow)
+        }
+    );
+    assert!(fake.set_outers.borrow().is_empty());
+}
