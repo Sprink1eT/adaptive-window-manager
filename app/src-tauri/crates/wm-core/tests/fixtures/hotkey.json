@@ -1,0 +1,517 @@
+{
+  "valid": [
+    {
+      "input": "Ctrl+F",
+      "allow_no_modifier": false,
+      "modifiers": 2,
+      "vk": 70
+    },
+    {
+      "input": "ctrl+alt+f",
+      "allow_no_modifier": false,
+      "modifiers": 3,
+      "vk": 70
+    },
+    {
+      "input": "  Alt + Ctrl + f  ",
+      "allow_no_modifier": false,
+      "modifiers": 3,
+      "vk": 70
+    },
+    {
+      "input": "Control+Shift+9",
+      "allow_no_modifier": false,
+      "modifiers": 6,
+      "vk": 57
+    },
+    {
+      "input": "Win+0",
+      "allow_no_modifier": false,
+      "modifiers": 8,
+      "vk": 48
+    },
+    {
+      "input": "Meta+Alt+F1",
+      "allow_no_modifier": false,
+      "modifiers": 9,
+      "vk": 112
+    },
+    {
+      "input": "Super+F12",
+      "allow_no_modifier": false,
+      "modifiers": 8,
+      "vk": 123
+    },
+    {
+      "input": "Ctrl+Alt+Shift+Win+F24",
+      "allow_no_modifier": false,
+      "modifiers": 15,
+      "vk": 135
+    },
+    {
+      "input": "Ctrl+Space",
+      "allow_no_modifier": false,
+      "modifiers": 2,
+      "vk": 32
+    },
+    {
+      "input": "Alt+Enter",
+      "allow_no_modifier": false,
+      "modifiers": 1,
+      "vk": 13
+    },
+    {
+      "input": "Ctrl+Shift+Esc",
+      "allow_no_modifier": false,
+      "modifiers": 6,
+      "vk": 27
+    },
+    {
+      "input": "Ctrl+Left",
+      "allow_no_modifier": false,
+      "modifiers": 2,
+      "vk": 37
+    },
+    {
+      "input": "Ctrl+Right",
+      "allow_no_modifier": false,
+      "modifiers": 2,
+      "vk": 39
+    },
+    {
+      "input": "Ctrl+Up",
+      "allow_no_modifier": false,
+      "modifiers": 2,
+      "vk": 38
+    },
+    {
+      "input": "Ctrl+Down",
+      "allow_no_modifier": false,
+      "modifiers": 2,
+      "vk": 40
+    },
+    {
+      "input": "Ctrl+Plus",
+      "allow_no_modifier": false,
+      "modifiers": 2,
+      "vk": 187
+    },
+    {
+      "input": "Ctrl+Minus",
+      "allow_no_modifier": false,
+      "modifiers": 2,
+      "vk": 189
+    },
+    {
+      "input": "Ctrl+Alt+F",
+      "allow_no_modifier": false,
+      "modifiers": 3,
+      "vk": 70
+    },
+    {
+      "input": "Ctrl+Alt+Shift+F",
+      "allow_no_modifier": false,
+      "modifiers": 7,
+      "vk": 70
+    },
+    {
+      "input": "Ctrl+Alt+S",
+      "allow_no_modifier": false,
+      "modifiers": 3,
+      "vk": 83
+    },
+    {
+      "input": "Ctrl+Alt+Z",
+      "allow_no_modifier": false,
+      "modifiers": 3,
+      "vk": 90
+    },
+    {
+      "input": "Ctrl+Alt+.",
+      "allow_no_modifier": false,
+      "modifiers": 3,
+      "vk": 190
+    },
+    {
+      "input": "Ctrl+Alt+,",
+      "allow_no_modifier": false,
+      "modifiers": 3,
+      "vk": 188
+    },
+    {
+      "input": "Ctrl+Alt+L",
+      "allow_no_modifier": false,
+      "modifiers": 3,
+      "vk": 76
+    },
+    {
+      "input": "Ctrl+Alt+V",
+      "allow_no_modifier": false,
+      "modifiers": 3,
+      "vk": 86
+    },
+    {
+      "input": "Ctrl+Alt+E",
+      "allow_no_modifier": false,
+      "modifiers": 3,
+      "vk": 69
+    },
+    {
+      "input": "Ctrl+Alt+O",
+      "allow_no_modifier": false,
+      "modifiers": 3,
+      "vk": 79
+    },
+    {
+      "input": "Esc",
+      "allow_no_modifier": true,
+      "modifiers": 0,
+      "vk": 27
+    },
+    {
+      "input": "Enter",
+      "allow_no_modifier": true,
+      "modifiers": 0,
+      "vk": 13
+    },
+    {
+      "input": "Left",
+      "allow_no_modifier": true,
+      "modifiers": 0,
+      "vk": 37
+    },
+    {
+      "input": "Right",
+      "allow_no_modifier": true,
+      "modifiers": 0,
+      "vk": 39
+    },
+    {
+      "input": "Up",
+      "allow_no_modifier": true,
+      "modifiers": 0,
+      "vk": 38
+    },
+    {
+      "input": "Down",
+      "allow_no_modifier": true,
+      "modifiers": 0,
+      "vk": 40
+    }
+  ],
+  "invalid": [
+    {
+      "input": "",
+      "allow_no_modifier": false,
+      "error": "empty"
+    },
+    {
+      "input": "   ",
+      "allow_no_modifier": false,
+      "error": "empty"
+    },
+    {
+      "input": "F",
+      "allow_no_modifier": false,
+      "error": "missing_modifier"
+    },
+    {
+      "input": "F1",
+      "allow_no_modifier": false,
+      "error": "missing_modifier"
+    },
+    {
+      "input": "Space",
+      "allow_no_modifier": false,
+      "error": "missing_modifier"
+    },
+    {
+      "input": "Ctrl",
+      "allow_no_modifier": false,
+      "error": "missing_primary_key"
+    },
+    {
+      "input": "Ctrl+Alt",
+      "allow_no_modifier": false,
+      "error": "missing_primary_key"
+    },
+    {
+      "input": "Ctrl+",
+      "allow_no_modifier": false,
+      "error": "empty_token"
+    },
+    {
+      "input": "+F",
+      "allow_no_modifier": false,
+      "error": "empty_token"
+    },
+    {
+      "input": "Ctrl++F",
+      "allow_no_modifier": false,
+      "error": "empty_token"
+    },
+    {
+      "input": "Ctrl+Ctrl+F",
+      "allow_no_modifier": false,
+      "error": "duplicate_modifier"
+    },
+    {
+      "input": "Ctrl+Control+F",
+      "allow_no_modifier": false,
+      "error": "duplicate_modifier"
+    },
+    {
+      "input": "Alt+Alt+S",
+      "allow_no_modifier": false,
+      "error": "duplicate_modifier"
+    },
+    {
+      "input": "Ctrl+A+B",
+      "allow_no_modifier": false,
+      "error": "multiple_primary_keys"
+    },
+    {
+      "input": "Ctrl+F0",
+      "allow_no_modifier": false,
+      "error": "unsupported_key"
+    },
+    {
+      "input": "Ctrl+F25",
+      "allow_no_modifier": false,
+      "error": "unsupported_key"
+    },
+    {
+      "input": "Ctrl+UnknownKey",
+      "allow_no_modifier": false,
+      "error": "unsupported_key"
+    },
+    {
+      "input": "Ctrl+\u4e2d",
+      "allow_no_modifier": false,
+      "error": "unsupported_key"
+    },
+    {
+      "input": "",
+      "allow_no_modifier": true,
+      "error": "empty"
+    },
+    {
+      "input": "Shift",
+      "allow_no_modifier": true,
+      "error": "missing_primary_key"
+    },
+    {
+      "input": "UnknownKey",
+      "allow_no_modifier": true,
+      "error": "unsupported_key"
+    },
+    {
+      "input": "Esc+Enter",
+      "allow_no_modifier": true,
+      "error": "multiple_primary_keys"
+    }
+  ],
+  "persistent": [
+    {
+      "input": "Ctrl+Alt+F",
+      "persistent": true
+    },
+    {
+      "input": "Ctrl+Alt+Shift+F",
+      "persistent": true
+    },
+    {
+      "input": "Win+L",
+      "persistent": true
+    },
+    {
+      "input": "Shift+F",
+      "persistent": false
+    },
+    {
+      "input": "Shift+Space",
+      "persistent": false
+    },
+    {
+      "input": "F",
+      "persistent": false
+    },
+    {
+      "input": "Esc",
+      "persistent": false
+    },
+    {
+      "input": "Ctrl+UnknownKey",
+      "persistent": false
+    }
+  ],
+  "format": [
+    {
+      "modifiers": 2,
+      "vk": 70,
+      "text": "Ctrl+F"
+    },
+    {
+      "modifiers": 3,
+      "vk": 70,
+      "text": "Ctrl+Alt+F"
+    },
+    {
+      "modifiers": 6,
+      "vk": 57,
+      "text": "Ctrl+Shift+9"
+    },
+    {
+      "modifiers": 8,
+      "vk": 48,
+      "text": "Win+0"
+    },
+    {
+      "modifiers": 9,
+      "vk": 112,
+      "text": null
+    },
+    {
+      "modifiers": 8,
+      "vk": 123,
+      "text": null
+    },
+    {
+      "modifiers": 15,
+      "vk": 135,
+      "text": null
+    },
+    {
+      "modifiers": 2,
+      "vk": 32,
+      "text": null
+    },
+    {
+      "modifiers": 1,
+      "vk": 13,
+      "text": null
+    },
+    {
+      "modifiers": 6,
+      "vk": 27,
+      "text": null
+    },
+    {
+      "modifiers": 2,
+      "vk": 37,
+      "text": null
+    },
+    {
+      "modifiers": 2,
+      "vk": 39,
+      "text": null
+    },
+    {
+      "modifiers": 2,
+      "vk": 38,
+      "text": null
+    },
+    {
+      "modifiers": 2,
+      "vk": 40,
+      "text": null
+    },
+    {
+      "modifiers": 2,
+      "vk": 187,
+      "text": "Ctrl+="
+    },
+    {
+      "modifiers": 2,
+      "vk": 189,
+      "text": "Ctrl+-"
+    },
+    {
+      "modifiers": 7,
+      "vk": 70,
+      "text": "Ctrl+Alt+Shift+F"
+    },
+    {
+      "modifiers": 3,
+      "vk": 83,
+      "text": "Ctrl+Alt+S"
+    },
+    {
+      "modifiers": 3,
+      "vk": 90,
+      "text": "Ctrl+Alt+Z"
+    },
+    {
+      "modifiers": 3,
+      "vk": 190,
+      "text": "Ctrl+Alt+."
+    },
+    {
+      "modifiers": 3,
+      "vk": 188,
+      "text": "Ctrl+Alt+,"
+    },
+    {
+      "modifiers": 3,
+      "vk": 76,
+      "text": "Ctrl+Alt+L"
+    },
+    {
+      "modifiers": 3,
+      "vk": 86,
+      "text": "Ctrl+Alt+V"
+    },
+    {
+      "modifiers": 3,
+      "vk": 69,
+      "text": "Ctrl+Alt+E"
+    },
+    {
+      "modifiers": 3,
+      "vk": 79,
+      "text": "Ctrl+Alt+O"
+    },
+    {
+      "modifiers": 0,
+      "vk": 27,
+      "text": null
+    },
+    {
+      "modifiers": 0,
+      "vk": 13,
+      "text": null
+    },
+    {
+      "modifiers": 0,
+      "vk": 37,
+      "text": null
+    },
+    {
+      "modifiers": 0,
+      "vk": 39,
+      "text": null
+    },
+    {
+      "modifiers": 0,
+      "vk": 38,
+      "text": null
+    },
+    {
+      "modifiers": 0,
+      "vk": 40,
+      "text": null
+    }
+  ],
+  "defaults": {
+    "fit": "Ctrl+Alt+F",
+    "reprobe": "Ctrl+Alt+Shift+F",
+    "save": "Ctrl+Alt+S",
+    "undo": "Ctrl+Alt+Z",
+    "cycle_stack": "Ctrl+Alt+.",
+    "cycle_stack_back": "Ctrl+Alt+,",
+    "arrange": "Ctrl+Alt+L",
+    "video_fit": "Ctrl+Alt+V",
+    "toggle_capsule": "Ctrl+Alt+E",
+    "open_settings": "Ctrl+Alt+O"
+  }
+}

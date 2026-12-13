@@ -151,3 +151,6 @@ pub mod frame_geometry;
 
 /// 事务式撤销历史。
 pub mod undo_history;
+
+/// 热键纯逻辑：解析、规范化、冲突检测与批量重绑计划。
+pub mod hotkey;
