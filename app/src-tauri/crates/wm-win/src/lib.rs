@@ -6,6 +6,10 @@
 #[cfg(windows)]
 mod single_instance;
 
+/// PMv2 初始化核验与嵌入清单核对；非 Windows 平台不编译本模块（无平台依赖可替身）。
+#[cfg(windows)]
+pub mod dpi;
+
 #[cfg(windows)]
 pub mod window_snapshot;
 
@@ -37,6 +41,13 @@ pub mod window_actions;
 #[cfg(windows)]
 pub use single_instance::{show_running_instance_notice, SingleInstanceGuard};
 
+/// DPI 核验的便利符号转发到 `dpi` 子模块，避免调用方改动既有导入路径。
+#[cfg(windows)]
+pub use dpi::{
+    current_thread_dpi_awareness, ensure_and_verify_pm_v2, read_embedded_manifest,
+    verify_exe_manifest_pm_v2, DpiAwarenessLevel, DpiInitOutcome, DpiInitReport, ManifestReadError,
+};
+
 /// 在创建任何窗口前把进程设为每显示器 V2 感知。
 ///
 /// 返回 HRESULT 的位模式（成功为 0；`error.code()` 即 HRESULT，
@@ -45,17 +56,10 @@ pub use single_instance::{show_running_instance_notice, SingleInstanceGuard};
 /// 但失败的 HRESULT 会写进本机日志供真机排查。
 #[cfg(windows)]
 pub fn ensure_per_monitor_v2_aware() -> u32 {
-    use windows::Win32::UI::HiDpi::{
-        SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
-    };
-
-    // 必须在主线程创建窗口之前调用，且只能成功设置一次（系统约束）。
-    let result =
-        unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
-    match result {
-        Ok(()) => 0,
-        Err(error) => error.code().0 as u32,
-    }
+    // 必须在主线程创建窗口之前调用，且只能成功设置一次（系统约束）；
+    // 合同不变（只回 HRESULT 位模式），内部改走带回读的核验实现，
+    // 这样旧调用方与新 `ensure_and_verify_pm_v2` 不会两套语义。
+    dpi::ensure_and_verify_pm_v2().set_hresult
 }
 
 /// 非 Windows 平台的占位实现：返回 0，让 workspace 在其他平台也能编译检查。
