@@ -41,14 +41,13 @@ impl WriteApi for Win32Write {
         result.is_ok() && cloaked != 0
     }
 
-    fn show_restore(&self, hwnd: HWND) -> Result<(), PlatformFailure> {
+    fn show_restore(&self, hwnd: HWND) {
         // ShowWindow 的返回值只是「此前是否可见」，GetLastError 也没有文档化
-        // 的成功/失败语义，靠错误码判失败不可靠：成功路径内部可能残留非零码，
-        // 真被拒时状态也不会变。所以这里不判成败，一律交给上层重读快照：
-        // 还原成普通态才算成功，仍非普通态按已改动后失败处理。
+        // 的成功/失败语义，靠错误码判失败不可靠。所以这里只发起不判成败，
+        // 一律交给上层重读快照：还原成普通态才算成功，仍非普通态按已改动后
+        // 失败处理（旧版返回 Result 的失败分支在真实实现中永远不可达，已清理）。
         // 注意 SW_RESTORE 可能激活窗口，这与 SetWindowPos 的不激活不同。
         let _ = unsafe { ShowWindow(hwnd, SW_RESTORE) };
-        Ok(())
     }
 
     fn check_elevation(&self, identity: &WindowIdentity) -> ElevationCheck {
