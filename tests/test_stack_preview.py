@@ -10,9 +10,9 @@ from concurrent.futures import Future
 
 import numpy as np
 import pytest
-from PySide6.QtCore import QEvent, QPoint, QSize, Qt
+from PySide6.QtCore import QEvent, QPoint, QSize, Qt, QTimer
 from PySide6.QtGui import QImage
-from PySide6.QtTest import QTest
+from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import QApplication
 
 from wm import capture
@@ -26,6 +26,14 @@ ITEMS = [make_item(i, label, label) for i, label in enumerate(("Edge", "文本",
 ANCHOR = QPoint(350, 400)
 DELAY = MOTION["stack_preview_delay"]
 PreviewRequest = tuple[int, Callable[[QImage | None], None]]
+
+
+def wait_for_hover_timeout(timer: QTimer, hover: Callable[[], None]) -> None:
+    # 每轮先监听再启动，避免把上一轮的 timeout 当成当前结果。
+    spy = QSignalSpy(timer.timeout)
+    hover()
+    assert spy.wait(2000), "悬停计时器未在限时内触发"
+    assert spy.count() == 1
 
 
 @pytest.fixture
@@ -67,9 +75,12 @@ def test_hover_debounces_reuses_image_and_hides_immediately(preview) -> None:
     dock, controller, requests, _ = preview
     dock.hover_changed.emit(ITEMS[0], ANCHOR)
     QTest.qWait(DELAY // 4)
-    dock.hover_changed.emit(ITEMS[1], ANCHOR)
-    assert not requests
-    QTest.qWait(DELAY + 25)
+
+    def switch_hover() -> None:
+        dock.hover_changed.emit(ITEMS[1], ANCHOR)
+        assert not requests
+
+    wait_for_hover_timeout(controller._timer, switch_hover)
     assert [hwnd for hwnd, _ in requests] == [2]
 
     image = QImage(640, 400, QImage.Format.Format_RGB888)
@@ -80,29 +91,25 @@ def test_hover_debounces_reuses_image_and_hides_immediately(preview) -> None:
     dock.hover_changed.emit(None, QPoint())
     assert not controller._card.isVisible()
 
-    dock.hover_changed.emit(ITEMS[1], ANCHOR)
-    QTest.qWait(DELAY + 25)
+    wait_for_hover_timeout(controller._timer, lambda: dock.hover_changed.emit(ITEMS[1], ANCHOR))
     assert len(requests) == 1
     assert controller._card.isVisible()
     captured_at, image = controller._cache[2]
     controller._cache[2] = (captured_at - 2, image)
     dock.hover_changed.emit(None, QPoint())
-    dock.hover_changed.emit(ITEMS[1], ANCHOR)
-    QTest.qWait(DELAY + 25)
+    wait_for_hover_timeout(controller._timer, lambda: dock.hover_changed.emit(ITEMS[1], ANCHOR))
     assert len(requests) == 2
 
 
 def test_private_placeholder_and_dock_hide_discard_pending_screenshots(preview) -> None:
     dock, controller, requests, releases = preview
-    dock.hover_changed.emit(ITEMS[2], ANCHOR)
-    QTest.qWait(DELAY + 25)
+    wait_for_hover_timeout(controller._timer, lambda: dock.hover_changed.emit(ITEMS[2], ANCHOR))
     assert not requests
     assert controller._card.isVisible()
     assert controller._card._title.text() == "微信"
     assert not controller._card._thumbnail.pixmap().isNull()
 
-    dock.hover_changed.emit(ITEMS[0], ANCHOR)
-    QTest.qWait(DELAY + 25)
+    wait_for_hover_timeout(controller._timer, lambda: dock.hover_changed.emit(ITEMS[0], ANCHOR))
     assert len(requests) == 1
     dock.hide()
     requests[0][1](QImage(640, 480, QImage.Format.Format_RGB888))
