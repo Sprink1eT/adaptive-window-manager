@@ -10,6 +10,9 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::RunEvent;
 
+/// 前后端 IPC 契约 v1：类型、错误与命令签名，见 docs/tasks/77-ipc-contract.md。
+mod ipc;
+
 /// 托盘“退出”菜单项 id，与菜单事件里比对的字符串保持一致。
 const QUIT_MENU_ID: &str = "quit";
 /// 托盘图标 id：后台确认只按这个静态 id 在主线程查图标，不持有图标本身。
@@ -189,6 +192,19 @@ fn run_with_single_instance<E: std::fmt::Display>(
 
 fn run_tray() -> i32 {
     let app = match tauri::Builder::default()
+        // 契约 v1 的 10 个命令：除握手外本任务只返回 not_implemented，不接平台调用。
+        .invoke_handler(tauri::generate_handler![
+            ipc::commands::ipc_handshake,
+            ipc::commands::list_windows,
+            ipc::commands::get_undo_state,
+            ipc::commands::undo_last,
+            ipc::commands::retry_undo,
+            ipc::commands::abandon_undo,
+            ipc::commands::list_hotkey_bindings,
+            ipc::commands::set_hotkey_bindings,
+            ipc::commands::get_settings,
+            ipc::commands::set_settings,
+        ])
         .setup(|app| {
             // 托盘是空壳唯一的退出入口：初始化失败必须终止进程，
             // 绝不让一个没有托盘、没有窗口的进程留下来无人能退。

@@ -1,6 +1,7 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
+import { CONTRACT_VERSION, createIpcClient } from "./ipc";
 import { tokens } from "../tokens";
 import "./styles.css";
 
@@ -23,3 +24,11 @@ createRoot(rootElement).render(
     <App />
   </StrictMode>,
 );
+
+// 启动握手（77 号契约）：版本不兼容只写控制台，业务页面在 M5 再接，
+// 这里不改任何界面文案与布局，失败不阻断空壳渲染。
+void createIpcClient()
+  .handshake({ requestedContractVersion: CONTRACT_VERSION })
+  .catch((error: unknown) => {
+    console.error("IPC 契约握手失败", error);
+  });
