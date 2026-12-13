@@ -12,7 +12,7 @@ pub mod hotkeys;
 pub mod logging;
 pub mod production;
 pub mod store_port;
-
+pub mod tray_bridge;
 pub use store_port::{RealStore, StorePort};
 #[cfg(test)]
 #[cfg(windows)]
@@ -21,7 +21,6 @@ pub mod undo_service;
 #[cfg(windows)]
 pub mod win32_backend;
 pub mod window_ids;
-
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use wm_store::StoreError;
@@ -86,6 +85,7 @@ struct AppRuntimeInner<B: WindowBackend, S: StorePort> {
     emitter: Arc<dyn UndoEventEmitter>,
     handle_emitter: Option<Arc<AppHandleEmitter>>,
     dispatcher: Arc<DemoDispatcher>,
+    tray_state: Mutex<tray_bridge::TrayState>, // 暂停标志与刷新回调同锁（见 tray_bridge）
     demo_worker: Mutex<Option<std::thread::JoinHandle<()>>>,
     started: Mutex<bool>,
     shutdown_done: Mutex<bool>,
@@ -152,6 +152,7 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
                 emitter: parts.emitter,
                 handle_emitter: parts.handle_emitter,
                 dispatcher: parts.dispatcher,
+                tray_state: Mutex::new(tray_bridge::TrayState::default()),
                 demo_worker: Mutex::new(None),
                 started: Mutex::new(false),
                 shutdown_done: Mutex::new(false),

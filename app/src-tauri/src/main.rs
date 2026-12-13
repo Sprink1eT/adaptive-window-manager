@@ -4,10 +4,9 @@
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::PathBuf;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use tauri::menu::{Menu, MenuItem};
-use tauri::tray::TrayIconBuilder;
 use tauri::RunEvent;
 
 /// 前后端 IPC 契约 v1：类型、错误与命令签名，见 docs/tasks/77-ipc-contract.md。
@@ -16,10 +15,8 @@ mod ipc;
 /// 运行时协调器：存储、热键、窗口后端与撤销服务接线（任务 83c）。
 mod runtime;
 
-/// 托盘“退出”菜单项 id，与菜单事件里比对的字符串保持一致。
-const QUIT_MENU_ID: &str = "quit";
-/// 托盘图标 id：后台确认只按这个静态 id 在主线程查图标，不持有图标本身。
-const TRAY_ID: &str = "adaptive-wm";
+/// 托盘接线：动态菜单、暂停图标与退出收敛（任务 84c）。
+mod tray;
 /// 日志文件名（只追加，不存窗口标题、内容或截图）。
 const LOG_FILE_NAME: &str = "adaptive-wm.log";
 
@@ -52,112 +49,39 @@ fn append_log(message: &str) {
     }
 }
 
-/// 在主线程建立托盘图标与中文退出菜单。
-/// 空壳只有“退出”一项：不接管热键、旧库、开机启动或任何窗口操作。
-/// 注意：build 成功不等于图标已注册（tray-icon 0.27 在 NIM_ADD 失败时仍返回 Ok），
-/// 真实注册须在主线程闭包内查 TrayIcon::rect() 复核后才记就绪（见
-/// tray_registration_confirmed）。本函数返回后不再交出图标句柄。
-fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
-    let quit_item = MenuItem::with_id(app, QUIT_MENU_ID, "退出", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&quit_item])?;
-
-    let mut builder = TrayIconBuilder::with_id(TRAY_ID)
-        .menu(&menu)
-        .tooltip("自适应窗口管理器")
-        // 显式关闭左键弹菜单：空壳左键不做事，菜单只由右键打开（默认左键也会弹，易误解）。
-        .show_menu_on_left_click(false);
-    // 图标复用打包时嵌入的应用图标（scripts/assets/app.ico 的副本，见 icons/icon.ico）。
-    // 没有图标就等于没有托盘入口，空壳将无处退出，所以直接报错交由调用方终止进程。
-    if let Some(icon) = app.default_window_icon() {
-        builder = builder.icon(icon.clone());
-    } else {
-        return Err("default window icon missing; tray would have no visible entry".into());
+/// 入口 PMv2 核验：Windows 走真实设置+回读，非 Windows 构造未通过报告。
+///
+/// 产品仅支持 Windows；非 Windows 侧没有可核验的线程 DPI 上下文，
+/// 按 Fail-Closed 报告为未通过（后续动窗路径本就拒绝），仅保证编译。
+fn verify_pm_v2_at_startup() -> wm_core::dpi::DpiInitReport {
+    #[cfg(windows)]
+    {
+        wm_win::ensure_and_verify_pm_v2()
     }
-
-    // build 返回的句柄在此（setup 所在的主线程）随语句结束析构；
-    // 注册进 Tauri 资源表的那一份由框架持有，之后所有查找/克隆/析构只许在主线程发生。
-    builder
-        .on_menu_event(|app, event| {
-            if event.id().as_ref() == QUIT_MENU_ID {
-                append_log("exit requested via tray menu");
-                // app.exit 立即走 Tauri 退出流程，RunEvent::Exit 里再记一行完成日志。
-                app.exit(0);
-            }
-        })
-        .build(app)?;
-    Ok(())
+    #[cfg(not(windows))]
+    {
+        wm_core::dpi::evaluate_dpi_init(0, wm_core::dpi::DpiAwarenessLevel::Unknown)
+    }
 }
-
-/// 在主线程查一次托盘是否真实注册，只回传布尔状态。
-///
-/// 线程边界（锁定源码 tauri 2.13 / tray-icon 0.27 核实）：Tauri 的 TrayIcon
-/// 克隆会克隆内层 `Rc<RefCell<…>>`（非原子引用计数），且其 rect() 派发宏在
-/// 调用线程先 clone 再投递主线程——若由后台线程持有/克隆/析构图标副本，可能与
-/// 主线程的资源表清理交错成数据竞争。所以后台线程绝不持有、查找、clone 或
-/// drop 任何 TrayIcon：本函数把 `tray_by_id` 与 `rect()` 全部放进
-/// `run_on_main_thread` 闭包，在主线程内执行（含临时副本的析构），
-/// 只把布尔结果经通道送回后台。在主线程上调用 rect() 也不会自等死锁：
-/// 运行时在主线程调用 run_on_main_thread 是内联执行的。
-/// 派发失败（主线程已不可用/正在退出）或有限等待超时都记「未确认」，
-/// 交由上层状态机按总宽限判定；等待用 recv_timeout，绝不无限等。
-fn tray_registration_confirmed(app_handle: &tauri::AppHandle<tauri::Wry>) -> bool {
-    let (tx, rx) = std::sync::mpsc::channel();
-    let task_handle = app_handle.clone();
-    let dispatched = app_handle.run_on_main_thread(move || {
-        let registered = task_handle
-            .tray_by_id(TRAY_ID)
-            .map(|tray| matches!(tray.rect(), Ok(Some(_))))
-            .unwrap_or(false);
-        let _ = tx.send(registered);
-    });
-    dispatched.is_ok()
-        && rx
-            .recv_timeout(wm_core::TRAY_CONFIRM_INTERVAL)
-            .unwrap_or(false)
-}
-
-/// 后台短期确认托盘图标真实注册：确认前绝不记「就绪」。
-///
-/// 本函数的签名只接收 AppHandle（线程安全），刻意不接收、不返回 TrayIcon，
-/// 从类型上禁止后台线程碰图标句柄；图标 id 是静态常量。
-/// 在独立线程里每隔 TRAY_CONFIRM_INTERVAL 调 tray_registration_confirmed 短查。
-/// 状态判定全在 wm_core 的 TrayRegistrationWatch 纯逻辑里：
-/// 查到 → 记就绪并结束；宽限到期仍查不到 → 记失败并 exit(1)；
-/// 用户先从菜单退出时进程直接结束，本线程随进程终止，不影响正常退出。
-fn spawn_tray_registration_watcher(app_handle: tauri::AppHandle<tauri::Wry>) {
-    std::thread::spawn(move || {
-        let mut watch = wm_core::TrayRegistrationWatch::new(wm_core::TRAY_CONFIRM_TIMEOUT);
-        let started = Instant::now();
-        loop {
-            std::thread::sleep(wm_core::TRAY_CONFIRM_INTERVAL);
-            let registered = tray_registration_confirmed(&app_handle);
-            match watch.observe(started.elapsed(), registered) {
-                wm_core::TrayRegistrationState::Ready => {
-                    append_log("tray ready: registration confirmed");
-                    break;
-                }
-                wm_core::TrayRegistrationState::Failed => {
-                    append_log("tray registration not confirmed within timeout; exiting");
-                    app_handle.exit(1);
-                    break;
-                }
-                wm_core::TrayRegistrationState::Pending => {}
-            }
-        }
-    });
-}
-
 fn main() {
-    // 入口第一件事：DPI 每显示器 V2（必须赶在任何窗口/WebView 创建之前）。
-    let dpi_hresult = wm_win::ensure_per_monitor_v2_aware();
+    // 入口第一件事：设置并回读核验 PMv2（必须赶在任何窗口/WebView 创建之前；
+    // 清单已声明与兼容垫片锁定同码返回，单看 HRESULT 分不出已配置/已降级，
+    // 故以回读级别为准，见 wm_core::dpi 与 wm_win::dpi 的判定说明）。
+    let dpi_report = verify_pm_v2_at_startup();
     // 启动模式只看本次命令行：验收演示绝不持久化、绝不随自启带入（IC-5）。
     let args: Vec<String> = std::env::args().collect();
     let launch_mode = runtime::parse_launch_mode(&args);
     let start_tray = move || {
         append_log(&format!(
-            "starting (dpi_hresult={dpi_hresult} acceptance_demo={})",
+            "starting ({} acceptance_demo={})",
+            dpi_report.format_log_fields(),
             launch_mode == runtime::LaunchMode::AcceptanceDemo
         ));
+        if !dpi_report.is_pm_v2_verified() {
+            // 未核验通过不退出空壳本身：动窗路径由演示层 Fail-Closed 拒绝，
+            // 这里只留下一行明确告警供真机排查（坐标可能已被系统缩放）。
+            append_log("dpi pmv2 not verified; window-moving paths will fail closed");
+        }
         run_tray(launch_mode)
     };
 
@@ -248,18 +172,40 @@ fn run_tray(launch_mode: runtime::LaunchMode) -> i32 {
         .setup(move |app| {
             // 句柄就绪后立刻注入事件发射器：此后的撤销相位变化才能发给前端。
             runtime_for_setup.set_app_handle(app.handle().clone());
-            // 托盘是唯一的退出入口：初始化失败必须终止进程，
-            // 绝不让一个没有托盘、没有窗口的进程留下来无人能退。
-            match setup_tray(app) {
+            // 三路退出（菜单/注册超时/初始化失败）统一走这扇防重入收敛门：
+            // 只首次触发真正退出且退出码不被篡改（见 tray::ExitGate）。
+            let exit_gate = tray::ExitGate::from_app_handle(app.handle().clone());
+            // 托盘是唯一的退出入口：没有图标就等于没有托盘入口，初始化
+            // 失败必须经收敛门以退出码 1 终止进程，绝不留下无人能退的空壳。
+            let Some(default_icon) = app.default_window_icon() else {
+                exit_gate.request_exit(wm_core::tray::ExitTrigger::TrayInitFailed);
+                return Ok(());
+            };
+            let icons = Arc::new(tray::TrayIcons::from_default_window_icon(default_icon));
+            // 先注册刷新回调再建托盘：建托盘后任何快照变化都会刷新到它。
+            tray::register_tray_refresh_callback(
+                &runtime_for_setup,
+                app.handle().clone(),
+                icons.clone(),
+            );
+            let presentation =
+                wm_core::tray::build_tray_presentation(runtime_for_setup.tray_inputs());
+            match tray::setup_tray(
+                app,
+                runtime_for_setup.clone(),
+                exit_gate.clone(),
+                icons.clone(),
+                &presentation,
+            ) {
                 Ok(()) => {
-                    // 仅表示构建完成；真实注册待后台确认（见 spawn_tray_registration_watcher）。
-                    // 后台只交出 AppHandle，不交图标句柄（线程边界见该函数注释）。
+                    // 仅表示构建完成；真实注册待后台确认（见 tray 模块）。
+                    // 后台只交出 AppHandle 与收敛门，不交图标句柄。
                     append_log("tray built; awaiting registration confirmation");
-                    spawn_tray_registration_watcher(app.handle().clone());
+                    tray::spawn_tray_registration_watcher(app.handle().clone(), exit_gate);
                 }
                 Err(error) => {
                     append_log(&format!("tray init failed, exiting: {error}"));
-                    app.handle().exit(1);
+                    exit_gate.request_exit(wm_core::tray::ExitTrigger::TrayInitFailed);
                 }
             }
             Ok(())
@@ -274,11 +220,15 @@ fn run_tray(launch_mode: runtime::LaunchMode) -> i32 {
         }
     };
 
-    // run 会直接结束进程。退出时先停热键线程并注销全部热键、停演示线程、关存储，
-    // 再由外层守卫释放单实例互斥量（顺序见任务 83c 退出清理约定）。
-    app.run_return(move |_app_handle, event| {
+    // run 会直接结束进程。退出时有序清理：先停运行时（演示线程 → 热键
+    // 线程注销热键 → 关存储），再在主线程移除托盘图标，最后记完成日志；
+    // 函数返回后外层单实例守卫释放互斥量（顺序见任务 83c/84c 约定）。
+    app.run_return(move |app_handle, event| {
         if let RunEvent::Exit = event {
             runtime_for_exit.shutdown();
+            // RunEvent 回调运行在主线程，直接移除并在本作用域析构返回值：
+            // 托盘句柄的查找/析构不许发生在后台线程（见 tray 模块红线）。
+            let _removed_tray = app_handle.remove_tray_by_id(tray::TRAY_ID);
             append_log("exited");
         }
     })
