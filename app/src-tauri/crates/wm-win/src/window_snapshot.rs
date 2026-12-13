@@ -35,6 +35,12 @@ impl WindowIdentity {
         self.owner.pid
     }
 
+    /// 仅供本 crate 内部把已核实身份接回 Win32 调用；绝不对外公开裸 HWND，
+    /// 上层（app/src-tauri）只见 `WindowSnapshot` 等安全类型。
+    pub(crate) fn hwnd(&self) -> HWND {
+        HWND(self.hwnd as *mut std::ffi::c_void)
+    }
+
     /// 供操作日志使用的匿名标识：同一会话内同一窗口稳定一致。
     ///
     /// 日志要能把同一窗口的多次操作对上，但不能写入原始 HWND/PID，

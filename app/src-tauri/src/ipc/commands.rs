@@ -1,12 +1,12 @@
-//! Tauri 命令入口。本任务只注册签名：握手返回真实判定，
-//! 其余命令统一返回 not_implemented，不接任何平台调用、不动窗口。
-//! 后续任务接入 75/76/78 时只替换函数体，线缆形状不变。
+//! Tauri 命令入口：8 个命令接线到 83c 运行时协调器，握手保留原实现，
+//! `list_windows` 保持 `not_implemented`（窗口枚举不在本任务范围）。
 //!
 //! 请求参数一律收 `serde_json::Value`、进命令体后再反序列化：
 //! Tauri 框架层对反序列化失败默认回纯字符串，进不了统一错误类型，
 //! 在体内转成 `invalid_argument` 才能兑现契约的错误形状（审查 P2-2）。
 
 use serde::de::DeserializeOwned;
+use tauri::State;
 
 use super::error::{handshake_response, IpcError};
 use super::types::{
@@ -15,6 +15,7 @@ use super::types::{
     SetHotkeyBindingsResponse, SetSettingsRequest, SetSettingsResponse, UndoLastResponse,
     UndoState,
 };
+use crate::runtime::ProductionRuntime;
 
 /// 命令体内反序列化请求：失败统一为形状层 invalid_argument，不回显 serde 细节。
 fn parse_request<T>(request: serde_json::Value) -> Result<T, IpcError>
@@ -25,6 +26,15 @@ where
         .map_err(|_| IpcError::invalid_argument("request", "invalid_request_shape"))
 }
 
+/// 解析整表热键请求并做形状层校验（重复动作拒绝）；执行层不再重复形状判定。
+pub fn parse_set_hotkey_bindings_request(
+    request: serde_json::Value,
+) -> Result<SetHotkeyBindingsRequest, IpcError> {
+    let parsed: SetHotkeyBindingsRequest = parse_request(request)?;
+    parsed.validate()?;
+    Ok(parsed)
+}
+
 /// 契约握手：前端启动第一件事。返回类型化结果而不抛错，
 /// 兼容与否由前端据此决定是否继续跑业务调用。
 #[tauri::command]
@@ -33,73 +43,103 @@ pub fn ipc_handshake(request: serde_json::Value) -> Result<HandshakeResponse, Ip
     Ok(handshake_response(&request.requested_contract_version))
 }
 
-/// 窗口列表。真实实现由窗口快照接入任务填充（75 的身份与可见框语义）。
+/// 窗口列表。本任务不枚举窗口，保持未实现错误（75 接入由后续任务填充）。
 #[tauri::command]
 pub fn list_windows(request: serde_json::Value) -> Result<ListWindowsResponse, IpcError> {
     let _request: EmptyRequest = parse_request(request)?;
     Err(IpcError::not_implemented("list_windows"))
 }
 
-/// 撤销历史状态。真实状态由 76 的事务式撤销历史映射而来。
+/// 撤销历史状态：直接映射 76 摘要与失败项。
 #[tauri::command]
-pub fn get_undo_state(request: serde_json::Value) -> Result<UndoState, IpcError> {
+pub fn get_undo_state(
+    request: serde_json::Value,
+    runtime: State<'_, ProductionRuntime>,
+) -> Result<UndoState, IpcError> {
     let _request: EmptyRequest = parse_request(request)?;
-    Err(IpcError::not_implemented("get_undo_state"))
+    runtime.undo_state_ipc()
 }
 
-/// 撤销最近一组。待决/恢复/待重试中应返回 busy，无历史应返回 undo_empty（后续接入时落实）。
+/// 撤销最近一组：真实恢复全程执行后返回终态（中途相位经事件发射）。
+/// 恢复会调可能阻塞的 Win32 写窗，故迁入 `spawn_blocking` 避免阻塞异步执行线程。
 #[tauri::command]
-pub fn undo_last(request: serde_json::Value) -> Result<UndoLastResponse, IpcError> {
+pub async fn undo_last(
+    request: serde_json::Value,
+    runtime: State<'_, ProductionRuntime>,
+) -> Result<UndoLastResponse, IpcError> {
     let _request: EmptyRequest = parse_request(request)?;
-    Err(IpcError::not_implemented("undo_last"))
+    let runtime = runtime.inner().clone();
+    let undo_state = tauri::async_runtime::spawn_blocking(move || runtime.execute_undo_last())
+        .await
+        .map_err(|_| IpcError::internal())??;
+    Ok(UndoLastResponse { undo_state })
 }
 
-/// 显式重试失败项（76 的 retry）：仅 retry_required 相位可调，
-/// 其余相位由接入层按契约返回 undo_empty 或 busy。
+/// 显式重试失败项：仅 `retry_required` 相位可调，其余按 77 相位表拒绝。
+/// 同 `undo_last`：恢复迁入 `spawn_blocking` 执行，并发重入由状态机按 `busy` 拒绝。
 #[tauri::command]
-pub fn retry_undo(request: serde_json::Value) -> Result<RetryUndoResponse, IpcError> {
+pub async fn retry_undo(
+    request: serde_json::Value,
+    runtime: State<'_, ProductionRuntime>,
+) -> Result<RetryUndoResponse, IpcError> {
     let _request: EmptyRequest = parse_request(request)?;
-    Err(IpcError::not_implemented("retry_undo"))
+    let runtime = runtime.inner().clone();
+    let undo_state = tauri::async_runtime::spawn_blocking(move || runtime.execute_retry_undo())
+        .await
+        .map_err(|_| IpcError::internal())??;
+    Ok(RetryUndoResponse { undo_state })
 }
 
-/// 整批放弃失败项（76 的 abandon）：仅 retry_required 相位可调，
-/// 放弃不是成功，响应交还失败窗口标识供后端逐窗记日志。
+/// 整批放弃失败项：响应交还窗口标识，后端已逐窗匿名记日志（不记成功）。
 #[tauri::command]
-pub fn abandon_undo(request: serde_json::Value) -> Result<AbandonUndoResponse, IpcError> {
+pub fn abandon_undo(
+    request: serde_json::Value,
+    runtime: State<'_, ProductionRuntime>,
+) -> Result<AbandonUndoResponse, IpcError> {
     let _request: EmptyRequest = parse_request(request)?;
-    Err(IpcError::not_implemented("abandon_undo"))
+    let (undo_state, abandoned_window_ids) = runtime.execute_abandon_undo()?;
+    Ok(AbandonUndoResponse {
+        undo_state,
+        abandoned_window_ids,
+    })
 }
 
-/// 当前热键绑定。规范化与冲突检测的真实逻辑归任务 78。
+/// 当前已保存热键绑定表（与系统实际注册表分离）。
 #[tauri::command]
 pub fn list_hotkey_bindings(
     request: serde_json::Value,
+    runtime: State<'_, ProductionRuntime>,
 ) -> Result<ListHotkeyBindingsResponse, IpcError> {
     let _request: EmptyRequest = parse_request(request)?;
-    Err(IpcError::not_implemented("list_hotkey_bindings"))
+    runtime.list_hotkey_bindings_ipc()
 }
 
-/// 整表设置热键绑定。真实路径走 78 的 plan_rebind：
-/// 目标重复/保留命中/弦非法以类型化错误拒绝，注册失败按回滚步骤恢复后以结果返回。
+/// 整表设置热键绑定：全表校验 → 活跃子集原子重绑 → 落盘回读。
 #[tauri::command]
 pub fn set_hotkey_bindings(
     request: serde_json::Value,
+    runtime: State<'_, ProductionRuntime>,
 ) -> Result<SetHotkeyBindingsResponse, IpcError> {
-    let request: SetHotkeyBindingsRequest = parse_request(request)?;
-    request.validate()?;
-    Err(IpcError::not_implemented("set_hotkey_bindings"))
+    let request = parse_set_hotkey_bindings_request(request)?;
+    runtime.set_hotkey_bindings_ipc(&request)
 }
 
-/// 读取设置。持久化归设置存储任务，本命令只定形状。
+/// 读取落盘设置。
 #[tauri::command]
-pub fn get_settings(request: serde_json::Value) -> Result<GetSettingsResponse, IpcError> {
+pub fn get_settings(
+    request: serde_json::Value,
+    runtime: State<'_, ProductionRuntime>,
+) -> Result<GetSettingsResponse, IpcError> {
     let _request: EmptyRequest = parse_request(request)?;
-    Err(IpcError::not_implemented("get_settings"))
+    runtime.get_settings_ipc()
 }
 
 /// 写入整份设置并返回落盘回读值。
 #[tauri::command]
-pub fn set_settings(request: serde_json::Value) -> Result<SetSettingsResponse, IpcError> {
-    let _request: SetSettingsRequest = parse_request(request)?;
-    Err(IpcError::not_implemented("set_settings"))
+pub fn set_settings(
+    request: serde_json::Value,
+    runtime: State<'_, ProductionRuntime>,
+) -> Result<SetSettingsResponse, IpcError> {
+    let request: SetSettingsRequest = parse_request(request)?;
+    runtime.set_settings_ipc(&request)
 }

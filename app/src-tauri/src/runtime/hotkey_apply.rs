@@ -1,0 +1,245 @@
+//! 整表热键设置执行层：校验 → 活跃子集原子重绑 → 落盘，
+//! 落盘失败回滚系统热键到旧实际快照（IC-3 双重原子回滚）。
+
+use wm_core::hotkey::{BindingTable, HotkeyCombo};
+use wm_store::{HotkeyAction as StoreAction, StoreError, StoredHotkeyTable};
+
+use crate::ipc::error::IpcError;
+use crate::ipc::types::{
+    HotkeyApplyOutcome, HotkeyBinding, ListHotkeyBindingsResponse, SetHotkeyBindingsRequest,
+    SetHotkeyBindingsResponse,
+};
+
+use super::hotkeys::{
+    active_binding_table, ipc_request_to_saved_table, saved_table_to_ipc, store_to_ipc_action,
+    HotkeyControlError, RebindOutcomeRt,
+};
+use super::{log_store_error, store_error_kind, AppRuntime, StorePort, WindowBackend};
+
+impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
+    /// 列出已保存的十动作表（与实际注册表分离，启动跳过不回写）。
+    pub fn list_hotkey_bindings_ipc(&self) -> Result<ListHotkeyBindingsResponse, IpcError> {
+        let saved = self
+            .inner
+            .store
+            .get_hotkey_bindings()
+            .map_err(|error| self.store_failed("list_hotkey_bindings", &error))?;
+        Ok(ListHotkeyBindingsResponse {
+            bindings: saved_table_to_ipc(&saved),
+        })
+    }
+
+    /// 整表设置：校验全过后在串行锁内只对活跃子集重绑，成功才落盘全表。
+    pub fn set_hotkey_bindings_ipc(
+        &self,
+        request: &SetHotkeyBindingsRequest,
+    ) -> Result<SetHotkeyBindingsResponse, IpcError> {
+        let target_saved = ipc_request_to_saved_table(request)?;
+        // 串行化「读原表 → 读活跃快照 → 重绑 → 落盘 → 必要时回滚」，防并发改键交错分叉。
+        let _rebind_guard = match self.inner.hotkey_rebind.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let prev_saved = self
+            .inner
+            .store
+            .get_hotkey_bindings()
+            .map_err(|error| self.store_failed("set_hotkey_bindings_read", &error))?;
+        let prev_active = self
+            .inner
+            .hotkeys
+            .active_registered()
+            .map_err(|error| self.hotkey_control_failed("active_registered", &error))?;
+        let active_target = active_binding_table(&target_saved, self.inner.mode);
+        let outcome = self
+            .inner
+            .hotkeys
+            .rebind_atomic(&active_target)
+            .map_err(|error| self.hotkey_control_failed("rebind_atomic", &error))?;
+        match outcome {
+            RebindOutcomeRt::Applied { .. } => {
+                self.persist_applied_bindings(&target_saved, &prev_active)
+            }
+            RebindOutcomeRt::RolledBack {
+                failed_action,
+                failed_combo,
+                ..
+            } => self.rollback_response(&prev_saved, &failed_action, &failed_combo),
+            RebindOutcomeRt::RollbackFailed {
+                failed_action,
+                failed_combo,
+                active,
+            } => self.rollback_failed_response(&prev_saved, &active, &failed_action, &failed_combo),
+        }
+    }
+
+    /// 系统已应用后落盘全表；落盘失败立刻回滚系统热键并报内部错误。
+    fn persist_applied_bindings(
+        &self,
+        target_saved: &StoredHotkeyTable,
+        prev_active: &BindingTable,
+    ) -> Result<SetHotkeyBindingsResponse, IpcError> {
+        match self.inner.store.set_hotkey_bindings(target_saved) {
+            Ok(readback) => validate_response(SetHotkeyBindingsResponse {
+                outcome: HotkeyApplyOutcome::Applied,
+                bindings: saved_table_to_ipc(&readback),
+                failed_action: None,
+                failed_chord: None,
+            }),
+            Err(error) => {
+                self.inner.logger.log(&format!(
+                    "hotkey persist failed after system apply error={}",
+                    store_error_kind(&error)
+                ));
+                self.rollback_system_after_persist_failure(prev_active);
+                Err(IpcError::internal())
+            }
+        }
+    }
+
+    fn rollback_system_after_persist_failure(&self, prev_active: &BindingTable) {
+        match self.inner.hotkeys.restore_snapshot(prev_active) {
+            Ok(RebindOutcomeRt::Applied { .. }) => {
+                self.inner
+                    .logger
+                    .log("hotkey system rolled back after persist failure outcome=applied");
+            }
+            Ok(RebindOutcomeRt::RolledBack {
+                failed_action,
+                failed_combo,
+                ..
+            }) => {
+                self.inner.logger.log(&format!(
+                    "hotkey system rolled back after persist failure outcome=rolled_back failed_action={failed_action} failed_chord={}",
+                    failed_combo.to_config_string()
+                ));
+            }
+            Ok(RebindOutcomeRt::RollbackFailed {
+                failed_action,
+                failed_combo,
+                active,
+            }) => {
+                self.inner.logger.log(&format!(
+                    "hotkey system rolled back after persist failure outcome=rollback_failed failed_action={failed_action} failed_chord={} active_count={}",
+                    failed_combo.to_config_string(),
+                    active.len()
+                ));
+            }
+            Err(error) => {
+                self.inner.logger.log(&format!(
+                    "hotkey system rollback failed after persist failure error={error}"
+                ));
+            }
+        }
+    }
+
+    fn rollback_response(
+        &self,
+        prev_saved: &StoredHotkeyTable,
+        failed_action: &str,
+        failed_combo: &HotkeyCombo,
+    ) -> Result<SetHotkeyBindingsResponse, IpcError> {
+        validate_response(SetHotkeyBindingsResponse {
+            outcome: HotkeyApplyOutcome::RolledBack,
+            bindings: saved_table_to_ipc(prev_saved),
+            failed_action: ipc_action_from_name_pub(failed_action),
+            failed_chord: Some(failed_combo.to_config_string()),
+        })
+    }
+
+    /// 回滚再失败：活跃项取实际态、非活跃项取原保存表，如实拼回读表。
+    fn rollback_failed_response(
+        &self,
+        prev_saved: &StoredHotkeyTable,
+        active: &BindingTable,
+        failed_action: &str,
+        failed_combo: &HotkeyCombo,
+    ) -> Result<SetHotkeyBindingsResponse, IpcError> {
+        let active_actions = self.inner.mode.active_hotkey_actions();
+        let bindings = StoreAction::ALL
+            .iter()
+            .map(|action| {
+                let chord = if active_actions.contains(action) {
+                    active
+                        .get(action.as_str())
+                        .map(|combo| combo.to_config_string())
+                } else {
+                    prev_saved
+                        .get(action)
+                        .and_then(|chord| *chord)
+                        .map(|combo| combo.to_config_string())
+                };
+                HotkeyBinding {
+                    action: store_to_ipc_action(*action),
+                    chord,
+                }
+            })
+            .collect();
+        self.inner.logger.log(&format!(
+            "hotkey rollback failed action={failed_action} chord={}",
+            failed_combo.to_config_string()
+        ));
+        validate_response(SetHotkeyBindingsResponse {
+            outcome: HotkeyApplyOutcome::RollbackFailed,
+            bindings,
+            failed_action: ipc_action_from_name_pub(failed_action),
+            failed_chord: Some(failed_combo.to_config_string()),
+        })
+    }
+
+    /// 启动注册：只注册活跃子集，单条失败跳过并匿名记日志，不回写保存表。
+    pub(crate) fn register_startup_hotkeys(&self) -> Result<(), IpcError> {
+        let _rebind_guard = match self.inner.hotkey_rebind.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let saved = self
+            .inner
+            .store
+            .get_hotkey_bindings()
+            .map_err(|error| self.store_failed("startup_hotkeys_read", &error))?;
+        let entries = active_binding_table(&saved, self.inner.mode);
+        let report = self
+            .inner
+            .hotkeys
+            .register_startup(&entries)
+            .map_err(|error| self.hotkey_control_failed("register_startup", &error))?;
+        for skipped in &report.skipped {
+            self.inner.logger.log(&format!(
+                "hotkey startup skipped action={} chord={} reason={} last_error={:?}",
+                skipped.action, skipped.combo, skipped.reason, skipped.last_error
+            ));
+        }
+        self.inner.logger.log(&format!(
+            "hotkey startup registered={} skipped={} mode={}",
+            report.registered.len(),
+            report.skipped.len(),
+            self.inner.mode.as_str()
+        ));
+        Ok(())
+    }
+
+    fn store_failed(&self, context: &str, error: &StoreError) -> IpcError {
+        log_store_error(&*self.inner.logger, context, error);
+        IpcError::internal()
+    }
+
+    fn hotkey_control_failed(&self, context: &str, error: &HotkeyControlError) -> IpcError {
+        self.inner.logger.log(&format!(
+            "hotkey control failed context={context} error={error}"
+        ));
+        IpcError::internal()
+    }
+}
+
+fn ipc_action_from_name_pub(name: &str) -> Option<crate::ipc::types::HotkeyAction> {
+    StoreAction::from_str(name).map(store_to_ipc_action)
+}
+
+/// 响应条件必填自检：不合契约的响应绝不发出去，转内部错误。
+fn validate_response(
+    response: SetHotkeyBindingsResponse,
+) -> Result<SetHotkeyBindingsResponse, IpcError> {
+    response.validate()?;
+    Ok(response)
+}

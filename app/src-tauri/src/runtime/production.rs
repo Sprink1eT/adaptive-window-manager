@@ -1,0 +1,135 @@
+//! 生产装配工厂：打开存储并幂等导入旧版、建热键运行时与事件发射器。
+//!
+//! 顺序要点：分发器必须先于热键运行时存在（回调捕获它），运行时内核
+//! 随后复用同一分发器；Tauri 句柄就绪后由 `main` 注入发射器句柄。
+
+use std::path::Path;
+use std::sync::Arc;
+
+use wm_store::{SettingsStore, StoreError};
+
+use super::demo_actions::DemoDispatcher;
+use super::hotkeys::HotkeyControl;
+use super::logging::{AppHandleEmitter, FileRuntimeLogger, RuntimeLogger, UndoEventEmitter};
+use super::{log_store_error, LaunchMode, ProductionRuntime, RealStore};
+
+/// 生产初始化失败：只携带类别码，绝不回传路径等敏感文本。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProductionInitError {
+    StoreOpen,
+    StoreImport,
+    HotkeyRuntime,
+}
+
+impl ProductionInitError {
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::StoreOpen => "store_open_failed",
+            Self::StoreImport => "store_import_failed",
+            Self::HotkeyRuntime => "hotkey_runtime_failed",
+        }
+    }
+}
+
+impl std::fmt::Display for ProductionInitError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.code())
+    }
+}
+impl std::error::Error for ProductionInitError {}
+
+/// 打开 `%LOCALAPPDATA%\AdaptiveWM\adaptive-wm.db` 并完成一次性只读导入。
+fn open_and_import(
+    local_app_data: &Path,
+    logger: &dyn RuntimeLogger,
+) -> Result<SettingsStore, ProductionInitError> {
+    let mut store = SettingsStore::open(&wm_store::default_db_path(local_app_data)).map_err(
+        |error: StoreError| {
+            log_store_error(logger, "store_open", &error);
+            ProductionInitError::StoreOpen
+        },
+    )?;
+    let report = store
+        .import_legacy_if_needed(&wm_store::legacy_dir(local_app_data))
+        .map_err(|error: StoreError| {
+            log_store_error(logger, "legacy_import", &error);
+            ProductionInitError::StoreImport
+        })?;
+    logger.log(&format!(
+        "legacy import settings_status={} imported={} warnings={} profiles_status={} imported={} warnings={}",
+        report.settings_json.status.as_str(),
+        report.settings_json.imported_count,
+        report.settings_json.warning_count(),
+        report.profiles_db.status.as_str(),
+        report.profiles_db.imported_count,
+        report.profiles_db.warning_count()
+    ));
+    Ok(store)
+}
+
+/// 创建生产运行时（尚未注册热键；由 `AppRuntime::start` 完成）。
+pub fn create_production_runtime(
+    mode: LaunchMode,
+    local_app_data: &Path,
+) -> Result<ProductionRuntime, ProductionInitError> {
+    let logger: Arc<dyn RuntimeLogger> = Arc::new(FileRuntimeLogger::new(local_app_data));
+    let store = Arc::new(RealStore::new(open_and_import(local_app_data, &*logger)?));
+    let dispatcher = Arc::new(DemoDispatcher::new());
+    let hotkeys = create_hotkey_control(mode, &dispatcher, logger.clone())?;
+    let emitter_holder = Arc::new(AppHandleEmitter::new(logger.clone()));
+    let emitter: Arc<dyn UndoEventEmitter> = emitter_holder.clone();
+    #[cfg(windows)]
+    let windows = Arc::new(super::win32_backend::Win32WindowBackend::new(
+        logger.clone(),
+    ));
+    #[cfg(not(windows))]
+    let windows = Arc::new(super::ProductionWindowBackend);
+    let runtime = ProductionRuntime::with_parts(super::RuntimeParts {
+        mode,
+        store,
+        hotkeys,
+        windows,
+        logger: logger.clone(),
+        emitter,
+        dispatcher,
+        handle_emitter: Some(emitter_holder),
+    });
+    logger.log(&format!(
+        "runtime created mode={} acceptance_demo={}",
+        mode.as_str(),
+        mode == LaunchMode::AcceptanceDemo
+    ));
+    Ok(runtime)
+}
+
+#[cfg(windows)]
+fn create_hotkey_control(
+    mode: LaunchMode,
+    dispatcher: &Arc<DemoDispatcher>,
+    logger: Arc<dyn RuntimeLogger>,
+) -> Result<Arc<dyn HotkeyControl>, ProductionInitError> {
+    // 普通启动零热键注册（IC-5）：不建 Win32 消息线程与 HWND_MESSAGE 窗口，
+    // 省去常驻资源并避免无意义的热键线程初始化失败。
+    if mode == LaunchMode::Normal {
+        return Ok(Arc::new(super::hotkeys::NoopHotkeyControl::new()));
+    }
+    let callback_logger = logger.clone();
+    let callback_dispatcher = dispatcher.clone();
+    let callback: wm_win::hotkey::HotkeyEventCallback = Arc::new(move |action, _combo| {
+        if !callback_dispatcher.request(&action) {
+            callback_logger.log(&format!("demo hotkey dispatch failed action={action}"));
+        }
+    });
+    let control = super::win32_backend::Win32HotkeyControl::new(logger, callback)
+        .map_err(|_| ProductionInitError::HotkeyRuntime)?;
+    Ok(Arc::new(control))
+}
+
+#[cfg(not(windows))]
+fn create_hotkey_control(
+    _mode: LaunchMode,
+    _dispatcher: &Arc<DemoDispatcher>,
+    _logger: Arc<dyn RuntimeLogger>,
+) -> Result<Arc<dyn HotkeyControl>, ProductionInitError> {
+    Ok(Arc::new(super::hotkeys::NoopHotkeyControl::new()))
+}

@@ -449,7 +449,7 @@ mod tests {
     fn 请求形状不合时命令体内转成统一错误() {
         // 表外动作枚举值：框架若直接反序列化会回字符串，命令体必须收敛为统一错误。
         let bad = json!({ "bindings": [{ "action": "foo", "chord": "Ctrl+Alt+F" }] });
-        let error = set_hotkey_bindings(bad).expect_err("应失败");
+        let error = parse_set_hotkey_bindings_request(bad).expect_err("应失败");
         assert_eq!(
             error,
             IpcError::invalid_argument("request", "invalid_request_shape")
@@ -461,7 +461,7 @@ mod tests {
                 { "action": "fit", "chord": "Ctrl+Alt+G" }
             ]
         });
-        let error = set_hotkey_bindings(dup).expect_err("应失败");
+        let error = parse_set_hotkey_bindings_request(dup).expect_err("应失败");
         assert_eq!(
             error,
             IpcError::invalid_argument("bindings", "duplicate_action")

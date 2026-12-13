@@ -13,6 +13,9 @@ use tauri::RunEvent;
 /// 前后端 IPC 契约 v1：类型、错误与命令签名，见 docs/tasks/77-ipc-contract.md。
 mod ipc;
 
+/// 运行时协调器：存储、热键、窗口后端与撤销服务接线（任务 83c）。
+mod runtime;
+
 /// 托盘“退出”菜单项 id，与菜单事件里比对的字符串保持一致。
 const QUIT_MENU_ID: &str = "quit";
 /// 托盘图标 id：后台确认只按这个静态 id 在主线程查图标，不持有图标本身。
@@ -147,9 +150,15 @@ fn spawn_tray_registration_watcher(app_handle: tauri::AppHandle<tauri::Wry>) {
 fn main() {
     // 入口第一件事：DPI 每显示器 V2（必须赶在任何窗口/WebView 创建之前）。
     let dpi_hresult = wm_win::ensure_per_monitor_v2_aware();
-    let start_tray = || {
-        append_log(&format!("starting (dpi_hresult={dpi_hresult})"));
-        run_tray()
+    // 启动模式只看本次命令行：验收演示绝不持久化、绝不随自启带入（IC-5）。
+    let args: Vec<String> = std::env::args().collect();
+    let launch_mode = runtime::parse_launch_mode(&args);
+    let start_tray = move || {
+        append_log(&format!(
+            "starting (dpi_hresult={dpi_hresult} acceptance_demo={})",
+            launch_mode == runtime::LaunchMode::AcceptanceDemo
+        ));
+        run_tray(launch_mode)
     };
 
     #[cfg(windows)]
@@ -190,9 +199,40 @@ fn run_with_single_instance<E: std::fmt::Display>(
     }
 }
 
-fn run_tray() -> i32 {
+fn run_tray(launch_mode: runtime::LaunchMode) -> i32 {
+    // 存储初始化与旧版一次性只读导入在建窗前完成；失败不启动半截进程。
+    let local_app_data = match std::env::var_os("LOCALAPPDATA") {
+        Some(value) => PathBuf::from(value),
+        None => {
+            append_log("runtime init failed: localappdata_missing");
+            return 1;
+        }
+    };
+    let runtime = match runtime::production::create_production_runtime(launch_mode, &local_app_data)
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            append_log(&format!("runtime init failed: {}", error.code()));
+            return 1;
+        }
+    };
+    // 先起演示工作线程再注册热键：注册完成瞬间到来的按键也能入队执行。
+    if launch_mode == runtime::LaunchMode::AcceptanceDemo {
+        runtime.start_demo_worker();
+    }
+    if let Err(error) = runtime.start() {
+        append_log(&format!(
+            "runtime startup failed: {}",
+            runtime::ipc_error_code(&error)
+        ));
+        runtime.shutdown();
+        return 1;
+    }
+    let runtime_for_setup = runtime.clone();
+    let runtime_for_exit = runtime.clone();
     let app = match tauri::Builder::default()
-        // 契约 v1 的 10 个命令：除握手外本任务只返回 not_implemented，不接平台调用。
+        .manage(runtime)
+        // 契约 v1 的 10 个命令：8 个已接运行时，窗口列表保持未实现。
         .invoke_handler(tauri::generate_handler![
             ipc::commands::ipc_handshake,
             ipc::commands::list_windows,
@@ -205,8 +245,10 @@ fn run_tray() -> i32 {
             ipc::commands::get_settings,
             ipc::commands::set_settings,
         ])
-        .setup(|app| {
-            // 托盘是空壳唯一的退出入口：初始化失败必须终止进程，
+        .setup(move |app| {
+            // 句柄就绪后立刻注入事件发射器：此后的撤销相位变化才能发给前端。
+            runtime_for_setup.set_app_handle(app.handle().clone());
+            // 托盘是唯一的退出入口：初始化失败必须终止进程，
             // 绝不让一个没有托盘、没有窗口的进程留下来无人能退。
             match setup_tray(app) {
                 Ok(()) => {
@@ -227,13 +269,16 @@ fn run_tray() -> i32 {
         Ok(app) => app,
         Err(error) => {
             append_log(&format!("init failed: {error}"));
+            runtime_for_exit.shutdown();
             return 1;
         }
     };
 
-    // run 会直接结束进程。run_return 保留退出回调并让外层的守卫完成析构。
-    app.run_return(|_app_handle, event| {
+    // run 会直接结束进程。退出时先停热键线程并注销全部热键、停演示线程、关存储，
+    // 再由外层守卫释放单实例互斥量（顺序见任务 83c 退出清理约定）。
+    app.run_return(move |_app_handle, event| {
         if let RunEvent::Exit = event {
+            runtime_for_exit.shutdown();
             append_log("exited");
         }
     })
