@@ -25,6 +25,43 @@ impl std::fmt::Debug for WindowIdentity {
     }
 }
 
+impl WindowIdentity {
+    /// 供操作日志使用的匿名标识：同一会话内同一窗口稳定一致。
+    ///
+    /// 日志要能把同一窗口的多次操作对上，但不能写入原始 HWND/PID，
+    /// 因此把身份四元组混进一个 u64；它只是混淆值，不回写真实句柄。
+    pub fn anonymous_log_id(&self) -> u64 {
+        // FNV-1a 逐项混入四元组，避免任一项不同就对不上同一窗口。
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for value in [
+            self.hwnd as u64,
+            u64::from(self.owner.pid),
+            u64::from(self.owner.tid),
+            self.process_creation_time,
+        ] {
+            for byte in value.to_le_bytes() {
+                hash ^= u64::from(byte);
+                hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        }
+        // splitmix64 收尾扩散，让相近句柄的混淆值不至于成串相近。
+        hash ^= hash >> 30;
+        hash = hash.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        hash ^= hash >> 27;
+        hash = hash.wrapping_mul(0x94d0_49bb_1331_11eb);
+        hash ^ (hash >> 31)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(hwnd: usize, pid: u32, tid: u32, process_creation_time: u64) -> Self {
+        Self {
+            hwnd,
+            owner: Owner { pid, tid },
+            process_creation_time,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WindowState {
     Normal,

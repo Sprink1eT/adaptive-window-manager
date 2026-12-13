@@ -10,6 +10,9 @@ mod single_instance;
 pub mod window_snapshot;
 
 #[cfg(windows)]
+pub mod window_write;
+
+#[cfg(windows)]
 pub use single_instance::{show_running_instance_notice, SingleInstanceGuard};
 
 /// 在创建任何窗口前把进程设为每显示器 V2 感知。
