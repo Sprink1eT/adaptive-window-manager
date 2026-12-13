@@ -1,0 +1,41 @@
+/* 第六轮界面层：纯 Fluent 皮肤（lang=f）。不出现尺规、流线、图纸元素；液态玻璃仍只在设置页。只读 --wm-* 令牌。 */
+[data-lang="f"] .lb-a, [data-lang="f"] .lb-b, [data-lang="f"] .lsw-a, [data-lang="f"] .lsw-b, [data-lang="f"] .lsel-a, [data-lang="f"] .lsel-b,
+[data-lang="f"] .lfd-a, [data-lang="f"] .lfd-b, [data-lang="f"] .lnav-b { display: none; }
+
+/* 按钮：Fluent 标准按钮与强调按钮 */
+[data-lang="f"] .lb { border: 1px solid var(--wm-c-hairStrong); border-radius: var(--wm-r-control); background: var(--wm-c-paper); }
+[data-lang="f"] .lb:hover { background: var(--wm-c-controlHover); }
+[data-lang="f"] .lb:active { background: var(--wm-c-control); }
+[data-lang="f"] .lb.pri { background: var(--wm-c-accent); border-color: var(--wm-c-accent); color: var(--wm-c-accentInk); }
+
+/* 开关：Fluent 拨动开关（轨道 + 圆钮），位置跟随控件给出的 --p */
+[data-lang="f"] .lsw { width: 40px; height: 20px; }
+[data-lang="f"] .lsw::before { content: ""; position: absolute; inset: 0; border-radius: 10px; border: 1px solid var(--wm-c-ink2); background: var(--wm-c-paper); }
+[data-lang="f"] .lsw[aria-checked="true"]::before { background: var(--wm-c-accent); border-color: var(--wm-c-accent); }
+[data-lang="f"] .lsw::after { content: ""; position: absolute; top: 5px; left: calc(5px + var(--p) * 20px); width: 10px; height: 10px; border-radius: 50%; background: var(--wm-c-ink2); }
+[data-lang="f"] .lsw[aria-checked="true"]::after { background: var(--wm-c-accentInk); }
+
+/* 推杆：显示原生滑块 */
+[data-lang="f"] .lfd-box input { opacity: 1; position: static; height: 28px; accent-color: var(--wm-c-accent); }
+
+/* 导航：选中项底色 + 左侧强调条 */
+[data-lang="f"] .lnav button[aria-checked="true"] { background: var(--wm-c-control); }
+[data-lang="f"] .lnav button[aria-checked="true"]::before { content: ""; position: absolute; left: 4px; top: 12px; width: 3px; height: 16px; border-radius: 2px; background: var(--wm-c-accent); }
+
+/* 首页窗口列表 */
+.winlist { display: flex; flex-direction: column; }
+.wl-row { display: flex; align-items: center; gap: 10px; padding: 7px 4px; border-top: 1px solid var(--wm-c-hair); font-size: var(--wm-t-caption); }
+.wl-row:first-child { border-top: 0; }
+.wl-ico { width: 18px; height: 18px; border-radius: 4px; display: inline-grid; place-items: center; color: var(--wm-app-glyph); flex: none; }
+.wl-ico[data-app="ink"] { background: var(--wm-app-ink); } .wl-ico[data-app="tour"] { background: var(--wm-app-tour); } .wl-ico[data-app="stack"] { background: var(--wm-app-stack); }
+.wl-ico[data-app="whisper"] { background: var(--wm-app-whisper); } .wl-ico[data-app="timer"] { background: var(--wm-app-timer); } .wl-ico[data-app="note"] { background: var(--wm-app-note); }
+.wl-ico .app-glyph { width: 14px; height: 14px; }
+.wl-name { flex: 1; color: var(--wm-c-ink); }
+.wl-size { font-family: var(--wm-font-mono); color: var(--wm-c-ink2); }
+.wl-tag { font-size: var(--wm-t-micro); color: var(--wm-c-ink2); border: 1px solid var(--wm-c-hairStrong); border-radius: var(--wm-r-control); padding: 0 6px; }
+
+/* 舞台画框：舞台片段只出现在这里，框外是普通界面 */
+.stageframe { margin: 0; border: 1px solid var(--wm-c-hairStrong); border-radius: var(--wm-r-card); overflow: hidden; background: var(--wm-c-canvas); }
+.stageframe img { display: block; width: 100%; height: auto; }
+.stageframe figcaption { font-size: var(--wm-t-micro); color: var(--wm-c-ink2); padding: 4px 8px; border-top: 1px solid var(--wm-c-hair); }
+.framelink { font-size: var(--wm-t-caption); color: var(--wm-c-accent); white-space: nowrap; }

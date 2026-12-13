@@ -1,0 +1,19 @@
+/* 第六轮播放器外壳（评审工具，不是产品界面）。只读 --wm-* 令牌。 */
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--wm-c-canvas); color: var(--wm-c-ink); font-family: var(--wm-font-ui); font-size: var(--wm-t-body); overflow: hidden; }
+#stage { position: fixed; left: 0; right: 0; top: var(--bar-h, 52px); bottom: 0; width: 100%; height: calc(100% - var(--bar-h, 52px)); display: block; }
+.bar { position: fixed; left: 0; right: 0; top: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 8px 14px; z-index: 2;
+  background: var(--wm-c-panelSolid); border-bottom: 1px solid var(--wm-c-hairStrong); font-size: var(--wm-t-caption); color: var(--wm-c-ink2); }
+.bar b { color: var(--wm-c-ink); font-weight: var(--wm-w-semibold); }
+.cs { display: inline-flex; border: 1px solid var(--wm-c-hairStrong); border-radius: var(--wm-r-control); overflow: hidden; }
+.cs > span { padding: 0 8px; color: var(--wm-c-ink3); align-self: center; }
+.cs button, .bar .btn { font: inherit; font-size: var(--wm-t-caption); border: 0; border-left: 1px solid var(--wm-c-hair); background: var(--wm-c-paper); color: var(--wm-c-ink2); padding: 4px 10px; cursor: pointer; }
+.cs button[aria-pressed="true"] { background: var(--wm-c-ink); color: var(--wm-c-paper); }
+.bar .btn { border: 1px solid var(--wm-c-hairStrong); border-radius: var(--wm-r-control); }
+.bar .btn.on { background: var(--wm-c-ink); color: var(--wm-c-paper); }
+.bar button:focus-visible, .bar input:focus-visible { outline: var(--wm-z-focus) solid var(--wm-c-focus); outline-offset: 1px; }
+.scrub { display: inline-flex; align-items: center; gap: 8px; flex: 1; min-width: 260px; }
+.scrub input { flex: 1; accent-color: var(--wm-c-accent); }
+.mono { font-family: var(--wm-font-mono); color: var(--wm-c-ink); }
+.phase { color: var(--wm-c-ink); font-weight: var(--wm-w-medium); min-width: 240px; }
+.note { color: var(--wm-c-ink3); font-size: var(--wm-t-micro); }

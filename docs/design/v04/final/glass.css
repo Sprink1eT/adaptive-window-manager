@@ -1,0 +1,128 @@
+/* 玻璃量具：开关、滑块、分段、按钮。
+ * 静止时克制（磨砂白药丸 / 淡玻璃），运动时显形（镜片放大底下的刻度、按速度拉伸、边缘高光）。
+ * 折射原理：镜片里放一份与轨道对齐的克隆，镜片整体按 --s 缩放 → 等于以镜片中心放大其下内容。全部是本页自绘内容。 */
+
+/* ---------- 通用玻璃表面 ---------- */
+.g { position: relative; isolation: isolate; --mx: 50%; --my: 0%; }
+.g::before { /* 指针高光：跟随指针位置的柔光斑，按下更亮 */
+  content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; z-index: 2;
+  background: radial-gradient(90% 120% at var(--mx) var(--my), var(--wm-c-glassRim), var(--wm-c-clear) 60%);
+  opacity: 0.55; transition: opacity var(--wm-m-faster) var(--wm-e-standard); mix-blend-mode: soft-light; }
+.g:hover::before { opacity: 0.85; }
+.g::after { /* 体积：顶沿亮线 + 底沿暗线 + 一圈发丝 */
+  content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; z-index: 2;
+  box-shadow: inset 0 1px 0 var(--wm-c-glassRim), inset 0 -1px 0 var(--wm-c-glassShade), inset 0 0 0 1px var(--wm-c-hair); }
+
+/* ---------- 按钮（动词：按）：按下压缩 3%，高光变亮；主按钮是染色玻璃 ---------- */
+.gbtn { height: var(--wm-z-row); padding: 0 18px; border: 0; border-radius: var(--wm-r-pill); cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px; font-weight: var(--wm-w-medium); font-size: var(--wm-t-body);
+  background: linear-gradient(180deg, var(--wm-c-glassTint), var(--wm-c-clear) 70%), var(--wm-c-control); color: var(--wm-c-ink);
+  box-shadow: 0 1px 2px var(--wm-c-glassShade); transition: transform var(--wm-m-fast) var(--wm-e-standard); }
+.gbtn:hover { background: linear-gradient(180deg, var(--wm-c-glassTint), var(--wm-c-clear) 70%), var(--wm-c-controlHover); }
+.gbtn:active, .gbtn.press { transform: scale(0.97); }
+.gbtn:active::before { opacity: 1; }
+.gbtn.pri { background: linear-gradient(180deg, var(--wm-c-glassTint), var(--wm-c-clear) 70%), var(--wm-c-accent); color: var(--wm-c-accentInk); }
+.gbtn.lg { height: var(--wm-z-rowLg); padding: 0 22px; font-size: var(--wm-t-bodyLg); }
+.gbtn.sm { height: 32px; padding: 0 12px; font-size: var(--wm-t-caption); }
+.gbtn .ico { width: 16px; height: 16px; }
+.gbtn:focus-visible { outline: var(--wm-z-focus) solid var(--wm-c-focus); outline-offset: 3px; border-radius: var(--wm-r-pill); }
+
+/* ---------- 开关（动词：翻）：钮在穿越轨道时鼓成透镜 ---------- */
+.gsw { --p: 0; --s: 1; --sx: 1; --frost: 0.9; position: relative; width: 48px; height: 28px; padding: 0; border: 0; background: none; cursor: pointer; flex: none; }
+.gsw .trk, .gsw .clone { position: absolute; left: 0; top: 0; width: 48px; height: 28px; border-radius: 14px; overflow: hidden;
+  background: var(--wm-c-ink4); box-shadow: inset 0 1px 2px var(--wm-c-glassShade); }
+.gsw .fill { position: absolute; inset: 0; background: var(--wm-c-accent); opacity: var(--p); }
+.gsw .mk-on { position: absolute; left: 12px; top: 9px; width: 1.5px; height: 10px; border-radius: 1px; background: var(--wm-c-accentInk); opacity: var(--p); }
+.gsw .mk-off { position: absolute; right: 9px; top: 9px; width: 10px; height: 10px; border-radius: 50%; border: 1.5px solid var(--wm-c-ink3); box-sizing: border-box; opacity: calc(1 - var(--p)); }
+.gsw .tk { position: absolute; left: 6px; right: 6px; bottom: 4px; height: 3px;
+  background: repeating-linear-gradient(90deg, var(--wm-c-hairStrong) 0 1px, var(--wm-c-clear) 1px 6px); opacity: 0.8; }
+.gsw .knob { position: absolute; top: 3px; left: calc(3px + var(--p) * 20px); width: 22px; height: 22px; border-radius: 11px; overflow: hidden; z-index: 1;
+  transform: scale(calc(var(--s) * var(--sx)), calc(var(--s) / var(--sx))); box-shadow: 0 2px 6px var(--wm-c-glassShade); }
+.gsw .knob .clone { left: calc(-3px - var(--p) * 20px); top: -3px; }
+.gsw .knob .frost { position: absolute; inset: 0; background: var(--wm-c-knob); opacity: var(--frost); }
+.gsw .knob .rim { position: absolute; inset: 0; border-radius: inherit;
+  box-shadow: inset 0 1px 0 var(--wm-c-glassRim), inset 0 -1.5px 1px var(--wm-c-glassShade), inset 1px 0 0 var(--wm-c-glassFringeA), inset -1px 0 0 var(--wm-c-glassFringeB); }
+.gsw:focus-visible { outline: var(--wm-z-focus) solid var(--wm-c-focus); outline-offset: 3px; border-radius: 16px; }
+.gsw[disabled] { opacity: 1; cursor: not-allowed; }
+.gsw[disabled] .trk { background: var(--wm-c-hair); }
+.gsw[disabled] .knob .frost { background: var(--wm-c-control); opacity: 1; }
+
+/* ---------- 滑块（动词：滑）：一把刻度尺，按住时拇指张成宽透镜，放大刻度与数字 ---------- */
+.gsl { --v: 0.5; --s: 1; --sx: 1; --frost: 0.9; width: 100%; max-width: 340px; }
+.gsl .head:has(.sr-only) { justify-content: flex-end; }
+.gsl .head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 4px; font-size: var(--wm-t-caption); color: var(--wm-c-ink2); }
+.gsl output { font: var(--wm-w-semibold) var(--wm-t-body)/1 var(--wm-font-mono); color: var(--wm-c-ink); font-variant-numeric: tabular-nums; display: inline-block; }
+.gsl output.roll { animation: roll var(--wm-m-fast) var(--wm-e-decel); }
+@keyframes roll { from { transform: translateY(var(--rolldir, 6px)); opacity: 0.2; } to { transform: none; opacity: 1; } }
+.gsl .box { position: relative; height: 44px; }
+.gsl .ruler, .gsl .clone { position: absolute; left: 0; top: 0; width: var(--w, 300px); height: 44px; }
+.gsl .gsl-rail { position: absolute; left: 0; right: 0; top: 12px; height: 4px; border-radius: 2px; background: var(--wm-c-ink4); }
+.gsl .fill { position: absolute; left: 0; top: 12px; height: 4px; border-radius: 2px; width: calc(var(--v) * 100%); background: var(--wm-c-accent); }
+.gsl .ticks { position: absolute; left: 0; right: 0; top: 20px; height: 24px; color: var(--wm-c-ink3); }
+.gsl .ticks svg { width: 100%; height: 100%; overflow: visible; }
+.gsl .ticks line { stroke: currentColor; stroke-width: 1; }
+.gsl .ticks text { fill: var(--wm-c-ink2); font: var(--wm-t-micro) var(--wm-font-mono); }
+.gsl .thumb { position: absolute; top: 6px; left: calc(var(--v) * (var(--w, 300px) - 30px)); width: 30px; height: 16px; border-radius: 8px; overflow: hidden; z-index: 1; pointer-events: none;
+  transform-origin: 50% 50%; transform: translateY(calc((var(--s) - 1) * 7px)) scale(calc(var(--s) * var(--sx)), calc(var(--s) / var(--sx))); box-shadow: 0 2px 6px var(--wm-c-glassShade); }
+.gsl .thumb .clone { left: calc(var(--v) * (var(--w, 300px) - 30px) * -1); top: -6px; }
+.gsl .thumb .frost { position: absolute; inset: 0; background: var(--wm-c-knob); opacity: var(--frost); }
+.gsl .thumb .rim { position: absolute; inset: 0; border-radius: inherit;
+  box-shadow: inset 0 1px 0 var(--wm-c-glassRim), inset 0 -1px 1px var(--wm-c-glassShade), inset 1px 0 0 var(--wm-c-glassFringeA), inset -1px 0 0 var(--wm-c-glassFringeB); }
+.gsl input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: grab; }
+.gsl input:active { cursor: grabbing; }
+.gsl .box:has(input:focus-visible) { outline: var(--wm-z-focus) solid var(--wm-c-focus); outline-offset: 4px; border-radius: var(--wm-r-control); }
+
+/* ---------- 分段 / 导航（动词：走）：选中块是一枚走动的透镜 ---------- */
+.gseg { --x: 0px; --y: 0px; --w: 80px; --h: 32px; --s: 1; --sx: 1; --frost: 0.92; position: relative; display: inline-flex; padding: 3px; border-radius: var(--wm-r-pill);
+  background: var(--wm-c-control); box-shadow: inset 0 1px 2px var(--wm-c-glassShade); }
+.gseg .opts { position: relative; display: flex; gap: 0; z-index: 0; }
+.gseg button { position: relative; z-index: 0; height: 32px; padding: 0 14px; border: 0; background: none; border-radius: var(--wm-r-pill); cursor: pointer;
+  color: var(--wm-c-ink2); font-size: var(--wm-t-caption); font-weight: var(--wm-w-medium); white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; }
+.gseg button[aria-checked="true"] { color: var(--wm-c-ink); }
+.gseg button:focus-visible { outline: var(--wm-z-focus) solid var(--wm-c-focus); outline-offset: 1px; }
+.gseg .lens { position: absolute; left: 3px; top: 3px; width: var(--w); height: var(--h); border-radius: var(--wm-r-pill); overflow: hidden; z-index: 1; pointer-events: none;
+  transform: translate(var(--x), var(--y)) scale(calc(var(--s) * var(--sx)), calc(var(--s) / var(--sx))); box-shadow: 0 2px 8px var(--wm-c-glassShade); }
+.gseg .lens .frost { position: absolute; inset: 0; background: var(--wm-c-paper); opacity: var(--frost); }
+.gseg .lens .clone { position: absolute; left: calc(var(--x) * -1); top: calc(var(--y) * -1); display: flex; }
+.gseg .lens .clone button { color: var(--wm-c-ink); }
+.gseg .lens .rim { position: absolute; inset: 0; border-radius: inherit;
+  box-shadow: inset 0 1px 0 var(--wm-c-glassRim), inset 0 -1px 1px var(--wm-c-glassShade), inset 1px 0 0 var(--wm-c-glassFringeA), inset -1px 0 0 var(--wm-c-glassFringeB); }
+/* 竖向（导航栏）：整行宽，透镜上下走 */
+.gseg.v { display: flex; flex-direction: column; border-radius: var(--wm-r-card); background: var(--wm-c-clear); box-shadow: none; padding: 0; }
+.gseg.v .opts, .gseg.v .lens .clone { flex-direction: column; gap: 2px; }
+.gseg.v button { height: 40px; width: 100%; justify-content: flex-start; padding: 0 12px; gap: 12px; font-size: var(--wm-t-body); border-radius: var(--wm-r-card); }
+.gseg.v .lens { left: 0; top: 0; border-radius: var(--wm-r-card); }
+.gseg.v .lens .rim { box-shadow: inset 0 1px 0 var(--wm-c-glassRim), inset 0 -1px 1px var(--wm-c-glassShade), inset 0 0 0 1px var(--wm-c-hair); }
+.gseg.v .lens .clone { width: var(--rw, 188px); }
+.gseg.v button .ico { width: 18px; height: 18px; }
+.gseg.v .bar { position: absolute; left: 0; top: 12px; width: 3px; height: 16px; border-radius: 2px; background: var(--wm-c-accent); transform: translateY(var(--y)); z-index: 4; }
+
+/* ---------- 控件光学档位：平面 = 不透光的实体控件；轻 = 只有磨砂与亮边，不放大 ---------- */
+[data-optics="flat"] .g::before, [data-optics="flat"] .rim { display: none; }
+[data-optics="flat"] .frost { opacity: 1 !important; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* ---------- 系统开关的退化：透明效果关、高对比 ---------- */
+[data-transp="off"] .g::before, [data-transp="off"] .gseg .lens .rim, [data-transp="off"] .gsw .rim, [data-transp="off"] .gsl .rim { display: none; }
+[data-hc="1"] .g::before, [data-hc="1"] .g::after, [data-hc="1"] .rim, [data-hc="1"] .frost { display: none; }
+[data-hc="1"] .gbtn { background: var(--wm-c-control); color: var(--wm-c-ink); border: 1px solid var(--wm-c-ink); }
+[data-hc="1"] .gbtn.pri { background: var(--wm-c-accent); color: var(--wm-c-accentInk); }
+[data-hc="1"] .gsw .trk { background: var(--wm-c-canvas); border: 1px solid var(--wm-c-ink); }
+[data-hc="1"] .gsw .fill { background: var(--wm-c-accent); }
+[data-hc="1"] .gsw .knob { background: var(--wm-c-ink); box-shadow: none; }
+[data-hc="1"] .gsw .knob .clone { display: none; }
+[data-hc="1"] .gseg { background: var(--wm-c-canvas); border: 1px solid var(--wm-c-ink); }
+[data-hc="1"] .gseg .lens { background: var(--wm-c-accent); box-shadow: none; }
+[data-hc="1"] .gseg .lens .clone button { color: var(--wm-c-accentInk); }
+[data-hc="1"] .gsl .gsl-rail { background: var(--wm-c-ink3); }
+[data-hc="1"] .gsl .fill { background: var(--wm-c-accent); }
+[data-hc="1"] .gsl .thumb { background: var(--wm-c-ink); box-shadow: none; }
+[data-hc="1"] .gsl .thumb .clone { display: none; }
+
+/* 第 3 轮：真实标签压在透镜下面，透镜里只看得到被放大的克隆，避免重影 */
+.gseg .lens { z-index: 1; }
+.gseg.v .bar { z-index: 2; }
+/* 透镜必须“只看得到折射后的像”：镜体先铺一层与轨道同色的不透明底，挡住下面的原样内容，再叠磨砂与放大克隆 */
+.gsw .knob, .gsl .thumb { background: var(--wm-c-panelSolid); }
+.gseg .lens { background: linear-gradient(var(--wm-c-control), var(--wm-c-control)), var(--wm-c-panelSolid); }
+[data-hc="1"] .gseg .lens { background: var(--wm-c-accent); }
