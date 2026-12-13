@@ -158,6 +158,20 @@ fn set_enabled_rejects_illegal_exe_paths_without_writing() {
 }
 
 #[test]
+fn inspect_rejects_non_utf8_current_exe_instead_of_silently_degrading() {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use std::path::PathBuf;
+
+    let manager = AutostartManager::new(FakeRegistry::default());
+    // `C` 后跟孤立高代理项：Windows 路径合法携带这种 UTF-16，
+    // 但转不了 Rust 字符串；inspect 必须显式报错而不是按空串误判。
+    let weird_exe = PathBuf::from(OsString::from_wide(&[0x0043, 0xD800]));
+    let error = manager.inspect(&weird_exe, |_| true).unwrap_err();
+    assert_eq!(error, AutostartError::InvalidInput { api: "inspect" });
+}
+
+#[test]
 fn error_display_never_embeds_command_or_paths() {
     let error = AutostartError::AccessDenied {
         api: "RegOpenKeyExW",

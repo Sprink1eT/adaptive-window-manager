@@ -137,6 +137,11 @@ impl<B: RegistryBackend> AutostartManager<B> {
         current_exe: &Path,
         exists: impl Fn(&Path) -> bool,
     ) -> Result<AutostartState, AutostartError> {
+        // 与 set_enabled 对称：当前 exe 不是合法字符串时显式报错，
+        // 静默降级成空串会把“当前安装”误判成其他安装，掩盖真正的输入问题。
+        let current = current_exe
+            .to_str()
+            .ok_or(AutostartError::InvalidInput { api: "inspect" })?;
         let registered = self.backend.get_string(VALUE_NAME)?;
         // 先算存在性再读禁用标记：文件已删时按优先级直接报失效，
         // 不为一个反正要报“失效”的状态多读一次只读键。
@@ -153,7 +158,7 @@ impl<B: RegistryBackend> AutostartManager<B> {
         let approved_bytes = approved.flatten();
         Ok(evaluate_autostart_state(
             registered.as_deref(),
-            current_exe.to_str().unwrap_or_default(),
+            current,
             registered_exe_exists,
             approved_bytes.as_deref(),
         ))

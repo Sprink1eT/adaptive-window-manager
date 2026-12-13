@@ -7,8 +7,8 @@ use windows::core::PCWSTR;
 use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA};
 use windows::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
-    HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_EXPAND_SZ, REG_OPTION_NON_VOLATILE,
-    REG_SAM_FLAGS, REG_SZ,
+    HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_BINARY, REG_EXPAND_SZ,
+    REG_OPTION_NON_VOLATILE, REG_SAM_FLAGS, REG_SZ,
 };
 
 use super::{AutostartError, RegistryBackend, Win32RegistryBackend};
@@ -38,6 +38,10 @@ impl RegistryBackend for Win32RegistryBackend {
             .iter()
             .flat_map(|unit| unit.to_le_bytes())
             .collect();
+        // Win32 的 cbdata 是 u32：显式校验防止超长值被静默截断后写出半截命令。
+        let _byte_len = u32::try_from(data.len()).map_err(|_| AutostartError::InvalidInput {
+            api: "RegSetValueExW",
+        })?;
         let result =
             unsafe { RegSetValueExW(key.get(), PCWSTR(name.as_ptr()), 0, REG_SZ, Some(&data)) };
         check_win32("RegSetValueExW", result)
@@ -59,8 +63,26 @@ impl RegistryBackend for Win32RegistryBackend {
         let Some(key) = open_key_read(&self.approved_subkey)? else {
             return Ok(None);
         };
-        Ok(query_value(key.get(), value_name)?.map(|queried| queried.bytes))
+        let Some(queried) = query_value(key.get(), value_name)? else {
+            return Ok(None);
+        };
+        // 与 get_string 对称地校验类型：非 REG_BINARY 的脏数据绝不流入判定函数，
+        // 否则 REG_SZ 文本的奇偶首字节会被误读成系统禁用标记。
+        validate_approved_value_type(queried.value_type)?;
+        Ok(Some(queried.bytes))
     }
+}
+
+/// `StartupApproved` 值只接受 `REG_BINARY`；抽成辅助函数便于无注册表单测该判别。
+fn validate_approved_value_type(
+    value_type: windows::Win32::System::Registry::REG_VALUE_TYPE,
+) -> Result<(), AutostartError> {
+    if value_type != REG_BINARY {
+        return Err(AutostartError::InvalidData {
+            api: "RegQueryValueExW",
+        });
+    }
+    Ok(())
 }
 
 /// 打开的注册表句柄守卫：离开作用域必关，杜绝长驻进程句柄泄漏。
@@ -221,5 +243,45 @@ fn error_from_code(api: &'static str, code: u32) -> AutostartError {
         AutostartError::AccessDenied { api, code }
     } else {
         AutostartError::ApiFailure { api, code }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use windows::Win32::System::Registry::REG_DWORD;
+
+    use super::*;
+
+    #[test]
+    fn approved_value_type_must_be_binary() {
+        assert_eq!(validate_approved_value_type(REG_BINARY), Ok(()));
+        for wrong_type in [REG_SZ, REG_DWORD, REG_EXPAND_SZ] {
+            assert_eq!(
+                validate_approved_value_type(wrong_type),
+                Err(AutostartError::InvalidData {
+                    api: "RegQueryValueExW"
+                })
+            );
+        }
+    }
+
+    fn utf16le_bytes(units: &[u16]) -> Vec<u8> {
+        units.iter().flat_map(|unit| unit.to_le_bytes()).collect()
+    }
+
+    #[test]
+    fn decode_reg_sz_tolerates_dirty_bytes_without_panicking() {
+        // 正常：单尾 NUL 与无尾 NUL 都解出原文。
+        assert_eq!(decode_reg_sz(&utf16le_bytes(&[0x41, 0x42, 0])), "AB");
+        assert_eq!(decode_reg_sz(&utf16le_bytes(&[0x41, 0x42])), "AB");
+        // 多尾 NUL：全部剥掉，只留正文。
+        assert_eq!(decode_reg_sz(&utf16le_bytes(&[0x41, 0, 0, 0])), "A");
+        // 奇数字节：尾随单字节丢弃，不错位拆分前面的字符。
+        let mut odd = utf16le_bytes(&[0x41, 0x42]);
+        odd.push(0x43);
+        assert_eq!(decode_reg_sz(&odd), "AB");
+        // 孤立代理项：有损转换给出替换字符，而不是 panic 或错字。
+        assert_eq!(decode_reg_sz(&utf16le_bytes(&[0xD800])), "\u{FFFD}");
+        assert_eq!(decode_reg_sz(&[]), "");
     }
 }

@@ -121,9 +121,13 @@ pub fn parse_autostart_command(raw: &str) -> Option<ParsedAutostartCommand> {
         return None;
     }
     // 精确匹配独立令牌，避免把 `--autostart-foo` 之类误认成自启参数。
-    let has_autostart_arg = rest
-        .split_whitespace()
-        .any(|token| token == AUTOSTART_ARGUMENT);
+    // 右引号后紧跟非空白（如 `"exe"--autostart`）说明参数区与 exe 粘连，
+    // 没有空白分隔符时不认参数：命令格式已损坏，宁可判“其他安装”也不误报当前。
+    let glued_to_quote = rest.chars().next().is_some_and(|c| !c.is_whitespace());
+    let has_autostart_arg = !glued_to_quote
+        && rest
+            .split_whitespace()
+            .any(|token| token == AUTOSTART_ARGUMENT);
     Some(ParsedAutostartCommand {
         executable: executable.to_string(),
         has_autostart_arg,
@@ -334,6 +338,13 @@ mod tests {
         assert!(parse_autostart_command("   ").is_none());
         assert!(parse_autostart_command(r#"" --autostart"#).is_none());
         assert!(parse_autostart_command(r#""C:\App\App.exe --autostart"#).is_none());
+        // 右引号后无空白分隔：exe 仍可抽出，但粘连的参数不算独立参数。
+        let glued = parse_autostart_command(r#""C:\a.exe"--autostart"#).unwrap();
+        assert_eq!(glued.executable, r"C:\a.exe");
+        assert!(!glued.has_autostart_arg);
+        // 制表符同样是合格分隔符，不因分隔符种类不同而误判。
+        let tabbed = parse_autostart_command("\"C:\\a.exe\"\t--autostart").unwrap();
+        assert!(tabbed.has_autostart_arg);
     }
 
     #[test]
