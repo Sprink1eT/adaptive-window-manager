@@ -1,0 +1,294 @@
+[
+  {
+    "name": "test_set_window_rect_shadow_margin_compensation",
+    "outer": [
+      93,
+      100,
+      1307,
+      907
+    ],
+    "dwm": [
+      100,
+      100,
+      1300,
+      900
+    ],
+    "dwm_hresult": 0,
+    "placement_normal_input": [
+      100,
+      100,
+      1300,
+      900
+    ],
+    "minimized": false,
+    "maximized": false,
+    "expected": {
+      "state": [
+        false,
+        false
+      ],
+      "placement": {
+        "flags": 0,
+        "show_cmd": 1,
+        "min_pos": [
+          -1,
+          -1
+        ],
+        "max_pos": [
+          -1,
+          -1
+        ],
+        "normal_rect": [
+          100,
+          100,
+          1300,
+          900
+        ]
+      },
+      "frame": {
+        "visible": [
+          100,
+          100,
+          1300,
+          900
+        ],
+        "margins": [
+          7,
+          0,
+          7,
+          7
+        ]
+      }
+    }
+  },
+  {
+    "name": "test_set_window_rect_asymmetric_high_dpi_margins",
+    "outer": [
+      89,
+      99,
+      1310,
+      911
+    ],
+    "dwm": [
+      100,
+      100,
+      1300,
+      900
+    ],
+    "dwm_hresult": 0,
+    "placement_normal_input": [
+      100,
+      100,
+      1300,
+      900
+    ],
+    "minimized": false,
+    "maximized": false,
+    "expected": {
+      "state": [
+        false,
+        false
+      ],
+      "placement": {
+        "flags": 0,
+        "show_cmd": 1,
+        "min_pos": [
+          -1,
+          -1
+        ],
+        "max_pos": [
+          -1,
+          -1
+        ],
+        "normal_rect": [
+          100,
+          100,
+          1300,
+          900
+        ]
+      },
+      "frame": {
+        "visible": [
+          100,
+          100,
+          1300,
+          900
+        ],
+        "margins": [
+          11,
+          1,
+          10,
+          11
+        ]
+      }
+    }
+  },
+  {
+    "name": "test_set_window_rect_falls_back_when_dwm_fails",
+    "outer": [
+      50,
+      60,
+      850,
+      660
+    ],
+    "dwm": null,
+    "dwm_hresult": -2147467259,
+    "placement_normal_input": [
+      100,
+      100,
+      1300,
+      900
+    ],
+    "minimized": false,
+    "maximized": false,
+    "expected": {
+      "state": [
+        false,
+        false
+      ],
+      "placement": {
+        "flags": 0,
+        "show_cmd": 1,
+        "min_pos": [
+          -1,
+          -1
+        ],
+        "max_pos": [
+          -1,
+          -1
+        ],
+        "normal_rect": [
+          100,
+          100,
+          1300,
+          900
+        ]
+      },
+      "frame": {
+        "visible": [
+          50,
+          60,
+          850,
+          660
+        ],
+        "margins": [
+          0,
+          0,
+          0,
+          0
+        ]
+      }
+    }
+  },
+  {
+    "name": "test_undo_stack_maximized_window_uses_placement_and_order",
+    "outer": [
+      -8,
+      -8,
+      2568,
+      1400
+    ],
+    "dwm": [
+      0,
+      0,
+      2560,
+      1392
+    ],
+    "dwm_hresult": 0,
+    "placement_normal_input": [
+      200,
+      150,
+      1400,
+      950
+    ],
+    "minimized": false,
+    "maximized": true,
+    "expected": {
+      "state": [
+        false,
+        true
+      ],
+      "placement": {
+        "flags": 0,
+        "show_cmd": 3,
+        "min_pos": [
+          -1,
+          -1
+        ],
+        "max_pos": [
+          -1,
+          -1
+        ],
+        "normal_rect": [
+          200,
+          150,
+          1400,
+          950
+        ]
+      },
+      "frame": {
+        "visible": [
+          0,
+          0,
+          2560,
+          1392
+        ],
+        "margins": [
+          8,
+          8,
+          8,
+          8
+        ]
+      }
+    }
+  },
+  {
+    "name": "test_undo_stack_minimized_window_restores_normal_then_minimized",
+    "outer": [
+      93,
+      100,
+      1307,
+      907
+    ],
+    "dwm": [
+      100,
+      100,
+      1300,
+      900
+    ],
+    "dwm_hresult": 0,
+    "placement_normal_input": [
+      80,
+      60,
+      1080,
+      760
+    ],
+    "minimized": true,
+    "maximized": false,
+    "expected": {
+      "state": [
+        true,
+        false
+      ],
+      "placement": {
+        "flags": 0,
+        "show_cmd": 2,
+        "min_pos": [
+          -1,
+          -1
+        ],
+        "max_pos": [
+          -1,
+          -1
+        ],
+        "normal_rect": [
+          80,
+          60,
+          1080,
+          760
+        ]
+      },
+      "frame": null
+    }
+  }
+]
