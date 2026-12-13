@@ -12,6 +12,15 @@ pub mod window_snapshot;
 #[cfg(windows)]
 pub mod window_write;
 
+#[cfg(windows)]
+pub mod window_restore;
+
+#[cfg(windows)]
+pub mod process_privacy;
+
+#[cfg(windows)]
+pub mod monitor;
+
 /// 开机自启：HKCU Run 注册表读写与系统禁用态识别。
 #[cfg(windows)]
 pub mod autostart;

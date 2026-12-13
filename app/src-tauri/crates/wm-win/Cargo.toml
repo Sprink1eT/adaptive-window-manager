@@ -10,6 +10,7 @@ wm-core = { path = "../wm-core" }
 # Security 提供 CreateMutexW 所需的 SECURITY_ATTRIBUTES 类型。
 windows = { version = "0.58", features = [
     "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
     "Win32_Security",
     "Win32_System_Registry",
     "Win32_System_Threading",
