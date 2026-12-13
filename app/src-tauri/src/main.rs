@@ -225,6 +225,7 @@ fn run_tray(launch_mode: runtime::LaunchMode) -> i32 {
             "runtime startup failed: {}",
             runtime::ipc_error_code(&error)
         ));
+        runtime.shutdown();
         return 1;
     }
     let runtime_for_setup = runtime.clone();
@@ -268,6 +269,7 @@ fn run_tray(launch_mode: runtime::LaunchMode) -> i32 {
         Ok(app) => app,
         Err(error) => {
             append_log(&format!("init failed: {error}"));
+            runtime_for_exit.shutdown();
             return 1;
         }
     };

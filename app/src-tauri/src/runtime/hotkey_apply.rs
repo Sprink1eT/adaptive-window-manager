@@ -29,12 +29,17 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
         })
     }
 
-    /// 整表设置：校验全过后只对活跃子集重绑，成功才落盘全表。
+    /// 整表设置：校验全过后在串行锁内只对活跃子集重绑，成功才落盘全表。
     pub fn set_hotkey_bindings_ipc(
         &self,
         request: &SetHotkeyBindingsRequest,
     ) -> Result<SetHotkeyBindingsResponse, IpcError> {
         let target_saved = ipc_request_to_saved_table(request)?;
+        // 串行化「读原表 → 读活跃快照 → 重绑 → 落盘 → 必要时回滚」，防并发改键交错分叉。
+        let _rebind_guard = match self.inner.hotkey_rebind.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
         let prev_saved = self
             .inner
             .store
@@ -93,20 +98,39 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
     }
 
     fn rollback_system_after_persist_failure(&self, prev_active: &BindingTable) {
-        let outcome = match self.inner.hotkeys.restore_snapshot(prev_active) {
-            Ok(RebindOutcomeRt::Applied { .. }) => "applied",
-            Ok(RebindOutcomeRt::RolledBack { .. }) => "rolled_back",
-            Ok(RebindOutcomeRt::RollbackFailed { .. }) => "rollback_failed",
+        match self.inner.hotkeys.restore_snapshot(prev_active) {
+            Ok(RebindOutcomeRt::Applied { .. }) => {
+                self.inner
+                    .logger
+                    .log("hotkey system rolled back after persist failure outcome=applied");
+            }
+            Ok(RebindOutcomeRt::RolledBack {
+                failed_action,
+                failed_combo,
+                ..
+            }) => {
+                self.inner.logger.log(&format!(
+                    "hotkey system rolled back after persist failure outcome=rolled_back failed_action={failed_action} failed_chord={}",
+                    failed_combo.to_config_string()
+                ));
+            }
+            Ok(RebindOutcomeRt::RollbackFailed {
+                failed_action,
+                failed_combo,
+                active,
+            }) => {
+                self.inner.logger.log(&format!(
+                    "hotkey system rolled back after persist failure outcome=rollback_failed failed_action={failed_action} failed_chord={} active_count={}",
+                    failed_combo.to_config_string(),
+                    active.len()
+                ));
+            }
             Err(error) => {
                 self.inner.logger.log(&format!(
                     "hotkey system rollback failed after persist failure error={error}"
                 ));
-                return;
             }
-        };
-        self.inner.logger.log(&format!(
-            "hotkey system rolled back after persist failure outcome={outcome}"
-        ));
+        }
     }
 
     fn rollback_response(
@@ -165,6 +189,10 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
 
     /// 启动注册：只注册活跃子集，单条失败跳过并匿名记日志，不回写保存表。
     pub(crate) fn register_startup_hotkeys(&self) -> Result<(), IpcError> {
+        let _rebind_guard = match self.inner.hotkey_rebind.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
         let saved = self
             .inner
             .store

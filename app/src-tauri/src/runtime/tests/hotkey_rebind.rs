@@ -154,3 +154,62 @@ fn set_hotkey_rollback_failure_reported_honestly() {
     assert_eq!(active_names(&rig), ["undo"]);
     assert!(rig.logger.contains("hotkey rollback failed action=fit"));
 }
+
+#[test]
+fn persist_failure_secondary_rollback_failure_logs_failed_action_and_count() {
+    let (runtime, rig) = demo_runtime();
+    rig.store
+        .fail_bindings
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    // 换键后系统新注册 Ctrl+Alt+G 成功，随后落盘失败触发回滚到原 Ctrl+Alt+F；
+    // 让原 F 与 G 同时在回滚时失效，触发二次 RollbackFailed 并验证匿名明细日志。
+    rig.hotkeys.fail_vk(vk_of("F"));
+    let error = runtime
+        .set_hotkey_bindings_ipc(&req(vec![
+            b(IpcAction::Fit, Some("Ctrl+Alt+G")),
+            b(IpcAction::Undo, Some("Ctrl+Alt+Z")),
+        ]))
+        .unwrap_err();
+    assert_eq!(error, IpcError::internal());
+    let joined = rig.logger.joined();
+    assert!(
+        joined.contains("outcome=rolled_back") || joined.contains("outcome=rollback_failed"),
+        "二次回滚失败必须记录细化结果: {joined}"
+    );
+    assert!(
+        joined.contains("failed_action=fit") && joined.contains("failed_chord=Ctrl+Alt+F"),
+        "二次回滚失败必须记录失败动作与规范弦: {joined}"
+    );
+}
+
+#[test]
+fn concurrent_set_hotkey_bindings_keeps_store_and_active_consistent() {
+    let (runtime, rig) = demo_runtime();
+    let req_a = req(vec![
+        b(IpcAction::Fit, Some("Ctrl+Alt+G")),
+        b(IpcAction::Undo, Some("Ctrl+Alt+Z")),
+    ]);
+    let req_b = req(vec![
+        b(IpcAction::Fit, Some("Ctrl+Alt+H")),
+        b(IpcAction::Undo, Some("Ctrl+Alt+Z")),
+    ]);
+    std::thread::scope(|scope| {
+        let rt1 = runtime.clone();
+        let rt2 = runtime.clone();
+        let h1 = scope.spawn(move || rt1.set_hotkey_bindings_ipc(&req_a).unwrap());
+        let h2 = scope.spawn(move || rt2.set_hotkey_bindings_ipc(&req_b).unwrap());
+        assert_eq!(h1.join().unwrap().outcome, HotkeyApplyOutcome::Applied);
+        assert_eq!(h2.join().unwrap().outcome, HotkeyApplyOutcome::Applied);
+    });
+    let saved_fit = chord_of(&saved(&runtime), IpcAction::Fit);
+    let active_fit = rig
+        .hotkeys
+        .active_registered()
+        .unwrap()
+        .get("fit")
+        .map(|c| c.to_config_string());
+    assert_eq!(
+        saved_fit, active_fit,
+        "并发改键串行后数据库与系统实际注册表必须完全一致"
+    );
+}

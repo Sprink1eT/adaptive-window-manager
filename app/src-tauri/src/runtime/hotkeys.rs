@@ -5,7 +5,6 @@
 //! 类型化拒绝且不碰系统与库。重绑执行与落盘回滚见 `hotkey_apply`。
 
 use std::collections::BTreeMap;
-#[cfg(not(windows))]
 use std::sync::Mutex;
 
 use wm_core::hotkey::{find_conflicts, BindingTable, HotkeyCombo, HotkeyError, RESERVED_COMBOS};
@@ -82,14 +81,12 @@ pub trait HotkeyControl: Send + Sync {
     fn shutdown(&self);
 }
 
-/// 非 Windows 占位控制面：不触碰任何系统热键，只维护内存表以便跨平台编译。
-#[cfg(not(windows))]
+/// 空操作控制面（普通启动零热键注册与非 Windows 占位共用）：不触碰任何系统热键。
 pub struct NoopHotkeyControl {
     active: Mutex<BindingTable>,
     paused: Mutex<bool>,
 }
 
-#[cfg(not(windows))]
 impl NoopHotkeyControl {
     pub fn new() -> Self {
         Self {
@@ -99,19 +96,16 @@ impl NoopHotkeyControl {
     }
 }
 
-#[cfg(not(windows))]
 impl Default for NoopHotkeyControl {
     fn default() -> Self {
         Self::new()
     }
 }
 
-#[cfg(not(windows))]
 fn lock_failed() -> HotkeyControlError {
     HotkeyControlError::Failed("lock_poisoned")
 }
 
-#[cfg(not(windows))]
 impl HotkeyControl for NoopHotkeyControl {
     fn register_startup(&self, entries: &BindingTable) -> ControlResult<StartupReportRt> {
         self.active

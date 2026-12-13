@@ -75,7 +75,7 @@ pub fn create_production_runtime(
     let logger: Arc<dyn RuntimeLogger> = Arc::new(FileRuntimeLogger::new(local_app_data));
     let store = Arc::new(RealStore::new(open_and_import(local_app_data, &*logger)?));
     let dispatcher = Arc::new(DemoDispatcher::new());
-    let hotkeys = create_hotkey_control(&dispatcher, logger.clone())?;
+    let hotkeys = create_hotkey_control(mode, &dispatcher, logger.clone())?;
     let emitter_holder = Arc::new(AppHandleEmitter::new(logger.clone()));
     let emitter: Arc<dyn UndoEventEmitter> = emitter_holder.clone();
     #[cfg(windows)]
@@ -104,9 +104,15 @@ pub fn create_production_runtime(
 
 #[cfg(windows)]
 fn create_hotkey_control(
+    mode: LaunchMode,
     dispatcher: &Arc<DemoDispatcher>,
     logger: Arc<dyn RuntimeLogger>,
 ) -> Result<Arc<dyn HotkeyControl>, ProductionInitError> {
+    // 普通启动零热键注册（IC-5）：不建 Win32 消息线程与 HWND_MESSAGE 窗口，
+    // 省去常驻资源并避免无意义的热键线程初始化失败。
+    if mode == LaunchMode::Normal {
+        return Ok(Arc::new(super::hotkeys::NoopHotkeyControl::new()));
+    }
     let callback_logger = logger.clone();
     let callback_dispatcher = dispatcher.clone();
     let callback: wm_win::hotkey::HotkeyEventCallback = Arc::new(move |action, _combo| {
@@ -121,6 +127,7 @@ fn create_hotkey_control(
 
 #[cfg(not(windows))]
 fn create_hotkey_control(
+    _mode: LaunchMode,
     _dispatcher: &Arc<DemoDispatcher>,
     _logger: Arc<dyn RuntimeLogger>,
 ) -> Result<Arc<dyn HotkeyControl>, ProductionInitError> {

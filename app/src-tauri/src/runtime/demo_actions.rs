@@ -7,7 +7,7 @@
 use wm_core::frame_geometry::Rect;
 
 use crate::ipc::error::IpcError;
-use crate::ipc::types::UndoState;
+use crate::ipc::types::{UndoPhase, UndoState};
 
 use super::logging::{emit_undo_state_validated, format_rect, sanitize_code};
 use super::{ipc_error_code, AppRuntime, StorePort};
@@ -290,7 +290,7 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
             undo.begin_undo()?
         };
         self.emit_undo_state(&state);
-        self.run_restore_loop()
+        self.run_restore_loop(state)
     }
 
     /// 重试失败集：新一轮恢复只处理失败项，返回执行后的终态。
@@ -300,7 +300,7 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
             undo.begin_retry()?
         };
         self.emit_undo_state(&state);
-        self.run_restore_loop()
+        self.run_restore_loop(state)
     }
 
     /// 放弃失败集：逐窗匿名记日志（不记成功），返回终态与交还窗口标识。
@@ -319,7 +319,9 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
     }
 
     /// 恢复循环：取项（锁内）→ 恢复（锁外）→ 确认（锁内）→ 发事件，逐项进行。
-    fn run_restore_loop(&self) -> Result<UndoState, IpcError> {
+    /// 直接返回末次 `confirm_restore` 产出的终态，避免间隙新 `Fit` 入队导致误返 `Pending`。
+    fn run_restore_loop(&self, initial_state: UndoState) -> Result<UndoState, IpcError> {
+        let mut last_state = initial_state;
         loop {
             let item = {
                 let mut undo = self.lock_undo();
@@ -334,8 +336,13 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
                 undo.confirm_restore(&identity, summary.succeeded, Some(&summary.reason_code))?
             };
             self.emit_undo_state(&state);
+            last_state = state;
+            if last_state.phase != UndoPhase::Restoring {
+                break;
+            }
         }
-        self.undo_state_ipc()
+        last_state.validate()?;
+        Ok(last_state)
     }
 }
 

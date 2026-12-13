@@ -61,29 +61,33 @@ pub fn get_undo_state(
 }
 
 /// 撤销最近一组：真实恢复全程执行后返回终态（中途相位经事件发射）。
-/// 恢复会调可能阻塞的 Win32 写窗，故用异步命令在线程池执行，不占主线程。
+/// 恢复会调可能阻塞的 Win32 写窗，故迁入 `spawn_blocking` 避免阻塞异步执行线程。
 #[tauri::command]
 pub async fn undo_last(
     request: serde_json::Value,
     runtime: State<'_, ProductionRuntime>,
 ) -> Result<UndoLastResponse, IpcError> {
     let _request: EmptyRequest = parse_request(request)?;
-    Ok(UndoLastResponse {
-        undo_state: runtime.execute_undo_last()?,
-    })
+    let runtime = runtime.inner().clone();
+    let undo_state = tauri::async_runtime::spawn_blocking(move || runtime.execute_undo_last())
+        .await
+        .map_err(|_| IpcError::internal())??;
+    Ok(UndoLastResponse { undo_state })
 }
 
 /// 显式重试失败项：仅 `retry_required` 相位可调，其余按 77 相位表拒绝。
-/// 同 `undo_last`：恢复在异步命令线程执行。
+/// 同 `undo_last`：恢复迁入 `spawn_blocking` 执行，并发重入由状态机按 `busy` 拒绝。
 #[tauri::command]
 pub async fn retry_undo(
     request: serde_json::Value,
     runtime: State<'_, ProductionRuntime>,
 ) -> Result<RetryUndoResponse, IpcError> {
     let _request: EmptyRequest = parse_request(request)?;
-    Ok(RetryUndoResponse {
-        undo_state: runtime.execute_retry_undo()?,
-    })
+    let runtime = runtime.inner().clone();
+    let undo_state = tauri::async_runtime::spawn_blocking(move || runtime.execute_retry_undo())
+        .await
+        .map_err(|_| IpcError::internal())??;
+    Ok(RetryUndoResponse { undo_state })
 }
 
 /// 整批放弃失败项：响应交还窗口标识，后端已逐窗匿名记日志（不记成功）。
