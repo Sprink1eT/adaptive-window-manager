@@ -1,0 +1,344 @@
+//! 演示动作与窗口后端抽象（任务 83c 显式验收模式）。
+//!
+//! `fit`/`undo` 只在验收模式注册、且由独立工作线程执行：Win32 调用期间
+//! 不持有运行时锁，锁内只做撤销状态机的短步进。隐私或提权无法确认、
+//! 无前台窗口、前台是自身进程时一律 Fail-Closed 跳过，绝不入撤销栈。
+
+use wm_core::frame_geometry::Rect;
+
+use crate::ipc::error::IpcError;
+use crate::ipc::types::UndoState;
+
+use super::logging::{emit_undo_state_validated, format_rect, sanitize_code};
+use super::{ipc_error_code, AppRuntime, StorePort};
+
+/// 前台快照结论（真实实现见 `win32_backend`，测试用 Fake）。
+pub enum ForegroundRt<S> {
+    Captured(S),
+    NoForeground,
+    SelfProcess,
+    Error(String),
+}
+
+/// 隐私结论：无法确认与命中名单都拒绝动窗，只是日志码不同。
+pub enum PrivacyRt {
+    Allowed,
+    SkippedPrivacyApp,
+    RefusedUnverifiable { reason_code: String },
+}
+
+/// 提权结论：只有确认 `Writable` 才放行。
+pub enum ElevationRt {
+    Writable,
+    Blocked { reason_code: String },
+}
+
+/// 写前快照的日志字段（可见框 + `showCmd`，不含标题/句柄）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SnapshotInfo {
+    pub pre_visible: Option<Rect>,
+    pub show_cmd: u32,
+}
+
+/// 一次写入的摘要：计数决定是否入撤销栈，码与种类只进匿名日志。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WriteSummary {
+    pub counts_as_affected: bool,
+    pub outcome_kind: String,
+    pub reason_code: String,
+    pub actual: Option<Rect>,
+}
+
+/// 一次恢复的摘要：成败与真实原因码决定进重试相位还是确认成功。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RestoreSummary {
+    pub succeeded: bool,
+    pub reason_code: String,
+}
+
+/// 窗口平台面（trait-object 安全的前提下由泛型后端实现，Fake 可替换）。
+pub trait WindowBackend: Send + Sync {
+    type Identity: Clone + Eq + Send + Sync;
+    type Snapshot: Clone + Send + Sync;
+
+    fn is_pm_v2(&self) -> bool;
+    fn snapshot_foreground(&self) -> ForegroundRt<Self::Snapshot>;
+    fn identity_of(&self, snapshot: &Self::Snapshot) -> Self::Identity;
+    fn snapshot_info(&self, snapshot: &Self::Snapshot) -> SnapshotInfo;
+    fn check_privacy(&self, snapshot: &Self::Snapshot, local_only: &[String]) -> PrivacyRt;
+    fn check_elevation(&self, snapshot: &Self::Snapshot) -> ElevationRt;
+    fn work_area(&self, snapshot: &Self::Snapshot) -> Result<Rect, String>;
+    fn write_snapshot(&self, snapshot: &Self::Snapshot, target: Rect) -> WriteSummary;
+    fn restore_snapshot(&self, snapshot: &Self::Snapshot) -> RestoreSummary;
+}
+
+pub use super::demo_dispatcher::{DemoDispatcher, DemoRequest};
+
+impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
+    /// 当前撤销状态（commands 与事件回读共用，恒满足契约校验）。
+    pub fn undo_state_ipc(&self) -> Result<UndoState, IpcError> {
+        let state = self.lock_undo().undo_state();
+        state.validate()?;
+        Ok(state)
+    }
+
+    pub(crate) fn emit_undo_state(&self, state: &UndoState) {
+        emit_undo_state_validated(state, &*self.inner.emitter, &*self.inner.logger);
+    }
+
+    /// 启动演示工作线程（幂等）：`fit`/`undo` 都在此线程串行执行。
+    pub fn start_demo_worker(&self) {
+        {
+            let mut slot = match self.inner.demo_worker.lock() {
+                Ok(slot) => slot,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            if slot.is_some() {
+                return;
+            }
+            let (tx, rx) = std::sync::mpsc::channel();
+            self.inner.dispatcher.attach(tx);
+            let runtime = self.clone();
+            *slot = Some(std::thread::spawn(move || {
+                while let Ok(request) = rx.recv() {
+                    match request {
+                        DemoRequest::Fit => runtime.execute_demo_fit(),
+                        DemoRequest::Undo => {
+                            if let Err(error) = runtime.execute_undo_last() {
+                                runtime.inner.logger.log(&format!(
+                                    "demo undo skipped error={}",
+                                    ipc_error_code(&error)
+                                ));
+                            }
+                        }
+                        DemoRequest::Stop => break,
+                    }
+                }
+            }));
+        }
+    }
+
+    /// 热键回调入口：只投递到工作线程，立即返回，绝不阻塞消息泵。
+    // 生产回调直接捕获分发器；本入口供测试与后续接线共用，保留为公开面。
+    #[allow(dead_code)]
+    pub fn request_demo_action(&self, action: &str) -> bool {
+        self.inner.dispatcher.request(action)
+    }
+
+    /// 演示 `fit`：前台 → 隐私 → 提权 → 工作区居中 75% → 写前入待决组 → 写 → 提交/取消。
+    pub fn execute_demo_fit(&self) {
+        if !self.inner.windows.is_pm_v2() {
+            self.inner.logger.log("demo fit skipped reason=dpi_context");
+            return;
+        }
+        let snapshot = match self.inner.windows.snapshot_foreground() {
+            ForegroundRt::Captured(snapshot) => snapshot,
+            ForegroundRt::NoForeground => {
+                self.inner
+                    .logger
+                    .log("demo fit skipped reason=no_foreground");
+                return;
+            }
+            ForegroundRt::SelfProcess => {
+                self.inner
+                    .logger
+                    .log("demo fit skipped reason=self_process");
+                return;
+            }
+            ForegroundRt::Error(code) => {
+                self.inner
+                    .logger
+                    .log(&format!("demo fit skipped reason={}", sanitize_code(&code)));
+                return;
+            }
+        };
+        if !self.demo_fit_privacy_and_elevation_ok(&snapshot) {
+            return;
+        }
+        let target = match self.demo_fit_target(&snapshot) {
+            Some(target) => target,
+            None => return,
+        };
+        let identity = self.inner.windows.identity_of(&snapshot);
+        let info = self.inner.windows.snapshot_info(&snapshot);
+        let (token, window_id) = match self.begin_fit_pending(&identity, &snapshot) {
+            Some(pair) => pair,
+            None => return,
+        };
+        // 锁外写窗：SetWindowPos 可能阻塞，期间不持有任何运行时锁。
+        let outcome = self.inner.windows.write_snapshot(&snapshot, target);
+        let state = {
+            let mut undo = self.lock_undo();
+            if let Err(error) = undo.finish_fit(&token, &identity, outcome.counts_as_affected) {
+                self.inner.logger.log(&format!(
+                    "demo fit undo finish failed window={window_id} error={error:?}"
+                ));
+            }
+            undo.undo_state()
+        };
+        self.emit_undo_state(&state);
+        self.inner.logger.log(&format!(
+            "demo fit window={window_id} pre_visible={} show_cmd={} target={} actual={} outcome={} reason={}",
+            format_rect(info.pre_visible),
+            info.show_cmd,
+            format_rect(Some(target)),
+            format_rect(outcome.actual),
+            sanitize_code(&outcome.outcome_kind),
+            sanitize_code(&outcome.reason_code)
+        ));
+    }
+
+    /// 隐私与提权双 Fail-Closed 预检；任一不过即记匿名日志并拒绝动窗。
+    fn demo_fit_privacy_and_elevation_ok(&self, snapshot: &B::Snapshot) -> bool {
+        let local_only = match self.inner.store.get_local_only_apps() {
+            Ok(apps) => apps,
+            Err(error) => {
+                self.inner.logger.log(&format!(
+                    "demo fit skipped reason=privacy_unverifiable error={}",
+                    store_error_log_kind(&error)
+                ));
+                return false;
+            }
+        };
+        let identity = self.inner.windows.identity_of(snapshot);
+        match self.inner.windows.check_privacy(snapshot, &local_only) {
+            PrivacyRt::Allowed => {}
+            PrivacyRt::SkippedPrivacyApp => {
+                let window_id = self.lock_undo().window_id_for(&identity);
+                self.inner.logger.log(&format!(
+                    "demo fit skipped window={window_id} reason=skipped_privacy_app"
+                ));
+                return false;
+            }
+            PrivacyRt::RefusedUnverifiable { reason_code } => {
+                let window_id = self.lock_undo().window_id_for(&identity);
+                self.inner.logger.log(&format!(
+                    "demo fit skipped window={window_id} reason={}",
+                    sanitize_code(&reason_code)
+                ));
+                return false;
+            }
+        }
+        match self.inner.windows.check_elevation(snapshot) {
+            ElevationRt::Writable => true,
+            ElevationRt::Blocked { reason_code } => {
+                let window_id = self.lock_undo().window_id_for(&identity);
+                self.inner.logger.log(&format!(
+                    "demo fit skipped window={window_id} reason=elevation_{}",
+                    sanitize_code(&reason_code)
+                ));
+                false
+            }
+        }
+    }
+
+    /// 工作区查询失败同样 Fail-Closed；成功则算居中 75% 目标矩形。
+    fn demo_fit_target(&self, snapshot: &B::Snapshot) -> Option<Rect> {
+        let work_area = match self.inner.windows.work_area(snapshot) {
+            Ok(area) => area,
+            Err(code) => {
+                self.inner.logger.log(&format!(
+                    "demo fit skipped reason=work_area_{}",
+                    sanitize_code(&code)
+                ));
+                return None;
+            }
+        };
+        match wm_core::window_write::demo_fit_target_rect(work_area) {
+            Some(target) => Some(target),
+            None => {
+                self.inner
+                    .logger
+                    .log("demo fit skipped reason=invalid_work_area");
+                None
+            }
+        }
+    }
+
+    /// 写前先入待决组并登记快照；撤销忙时拒绝动窗（绝不裸写）。
+    fn begin_fit_pending(
+        &self,
+        identity: &B::Identity,
+        snapshot: &B::Snapshot,
+    ) -> Option<(wm_core::undo_history::Token, String)> {
+        let mut undo = self.lock_undo();
+        let token = match undo.begin() {
+            Ok(token) => token,
+            Err(error) => {
+                self.inner
+                    .logger
+                    .log(&format!("demo fit skipped reason=undo_{error:?}"));
+                return None;
+            }
+        };
+        match undo.record(&token, identity.clone(), snapshot.clone()) {
+            Ok(window_id) => Some((token, window_id)),
+            Err(error) => {
+                let _ = undo.finish_fit(&token, identity, false);
+                self.inner
+                    .logger
+                    .log(&format!("demo fit skipped reason=undo_record_{error:?}"));
+                None
+            }
+        }
+    }
+
+    /// 撤销最近一组：真实恢复全程执行，返回执行后的终态。
+    pub fn execute_undo_last(&self) -> Result<UndoState, IpcError> {
+        let state = {
+            let mut undo = self.lock_undo();
+            undo.begin_undo()?
+        };
+        self.emit_undo_state(&state);
+        self.run_restore_loop()
+    }
+
+    /// 重试失败集：新一轮恢复只处理失败项，返回执行后的终态。
+    pub fn execute_retry_undo(&self) -> Result<UndoState, IpcError> {
+        let state = {
+            let mut undo = self.lock_undo();
+            undo.begin_retry()?
+        };
+        self.emit_undo_state(&state);
+        self.run_restore_loop()
+    }
+
+    /// 放弃失败集：逐窗匿名记日志（不记成功），返回终态与交还窗口标识。
+    pub fn execute_abandon_undo(&self) -> Result<(UndoState, Vec<String>), IpcError> {
+        let (state, window_ids) = {
+            let mut undo = self.lock_undo();
+            undo.abandon()?
+        };
+        for window_id in &window_ids {
+            self.inner.logger.log(&format!(
+                "undo abandon window={window_id} outcome=abandoned"
+            ));
+        }
+        self.emit_undo_state(&state);
+        Ok((state, window_ids))
+    }
+
+    /// 恢复循环：取项（锁内）→ 恢复（锁外）→ 确认（锁内）→ 发事件，逐项进行。
+    fn run_restore_loop(&self) -> Result<UndoState, IpcError> {
+        loop {
+            let item = {
+                let mut undo = self.lock_undo();
+                undo.next_restore_item()?
+            };
+            let Some((identity, snapshot)) = item else {
+                break;
+            };
+            let summary = self.inner.windows.restore_snapshot(&snapshot);
+            let state = {
+                let mut undo = self.lock_undo();
+                undo.confirm_restore(&identity, summary.succeeded, Some(&summary.reason_code))?
+            };
+            self.emit_undo_state(&state);
+        }
+        self.undo_state_ipc()
+    }
+}
+
+fn store_error_log_kind(error: &wm_store::StoreError) -> &'static str {
+    super::store_error_kind(error)
+}

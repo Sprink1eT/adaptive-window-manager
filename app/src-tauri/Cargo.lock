@@ -11,6 +11,7 @@ dependencies = [
  "tauri",
  "tauri-build",
  "wm-core",
+ "wm-store",
  "wm-win",
 ]
 
