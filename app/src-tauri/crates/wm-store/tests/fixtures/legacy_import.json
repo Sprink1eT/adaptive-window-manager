@@ -1,0 +1,308 @@
+{
+  "settings_cases": [
+    {
+      "name": "normal",
+      "settings_json_text": "{\n  \"motion_style\": \"grid\",\n  \"hotkey_migration_notice\": false,\n  \"hotkeys\": {\n    \"fit\": \"Ctrl+Alt+G\"\n  },\n  \"local_only_apps\": [\n    \"Code.EXE\",\n    \"custom.exe\"\n  ]\n}",
+      "legacy": {
+        "motion_style": "grid",
+        "hotkeys": {
+          "fit": "Ctrl+Alt+G",
+          "reprobe": "Ctrl+Alt+Shift+F",
+          "save": "Ctrl+Alt+S",
+          "undo": "Ctrl+Alt+Z",
+          "cycle_stack": "Ctrl+Alt+.",
+          "cycle_stack_back": "Ctrl+Alt+,",
+          "arrange": "Ctrl+Alt+L",
+          "video_fit": "Ctrl+Alt+V",
+          "toggle_capsule": "Ctrl+Alt+E",
+          "open_settings": "Ctrl+Alt+O"
+        },
+        "local_only_apps": [
+          "wechat.exe",
+          "weixin.exe",
+          "code.exe",
+          "custom.exe"
+        ],
+        "hotkey_migration_notice": false
+      },
+      "expected_import": {
+        "status": "imported",
+        "window_background": "mica",
+        "motion_level": "full",
+        "hotkey_bindings": {
+          "fit": "Ctrl+Alt+G",
+          "reprobe": "Ctrl+Alt+Shift+F",
+          "save": "Ctrl+Alt+S",
+          "undo": "Ctrl+Alt+Z",
+          "cycle_stack": "Ctrl+Alt+.",
+          "cycle_stack_back": "Ctrl+Alt+,",
+          "arrange": "Ctrl+Alt+L",
+          "video_fit": "Ctrl+Alt+V",
+          "toggle_capsule": "Ctrl+Alt+E",
+          "open_settings": "Ctrl+Alt+O"
+        },
+        "local_only_apps": [
+          "wechat.exe",
+          "weixin.exe",
+          "code.exe",
+          "custom.exe"
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "name": "backquote_migration",
+      "settings_json_text": "{\n  \"motion_style\": \"off\",\n  \"hotkeys\": {\n    \"fit\": \"Ctrl+Alt+F\",\n    \"cycle_stack\": \"Ctrl+Alt+`\",\n    \"cycle_stack_back\": \"Ctrl+Alt+Shift+`\"\n  }\n}",
+      "legacy": {
+        "motion_style": "off",
+        "hotkeys": {
+          "fit": "Ctrl+Alt+F",
+          "reprobe": "Ctrl+Alt+Shift+F",
+          "save": "Ctrl+Alt+S",
+          "undo": "Ctrl+Alt+Z",
+          "cycle_stack": "Ctrl+Alt+.",
+          "cycle_stack_back": "Ctrl+Alt+,",
+          "arrange": "Ctrl+Alt+L",
+          "video_fit": "Ctrl+Alt+V",
+          "toggle_capsule": "Ctrl+Alt+E",
+          "open_settings": "Ctrl+Alt+O"
+        },
+        "local_only_apps": [
+          "wechat.exe",
+          "weixin.exe"
+        ],
+        "hotkey_migration_notice": true
+      },
+      "expected_import": {
+        "status": "imported",
+        "window_background": "mica",
+        "motion_level": "off",
+        "hotkey_bindings": {
+          "fit": "Ctrl+Alt+F",
+          "reprobe": "Ctrl+Alt+Shift+F",
+          "save": "Ctrl+Alt+S",
+          "undo": "Ctrl+Alt+Z",
+          "cycle_stack": "Ctrl+Alt+.",
+          "cycle_stack_back": "Ctrl+Alt+,",
+          "arrange": "Ctrl+Alt+L",
+          "video_fit": "Ctrl+Alt+V",
+          "toggle_capsule": "Ctrl+Alt+E",
+          "open_settings": "Ctrl+Alt+O"
+        },
+        "local_only_apps": [
+          "wechat.exe",
+          "weixin.exe"
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "name": "backquote_conflict",
+      "settings_json_text": "{\n  \"hotkeys\": {\n    \"fit\": \"ctrl+alt+.\",\n    \"save\": \"Ctrl+Alt+Comma\",\n    \"cycle_stack\": \"Control+Alt+Backquote\",\n    \"cycle_stack_back\": \"Ctrl+Alt+Shift+`\"\n  }\n}",
+      "legacy": {
+        "motion_style": "grid",
+        "hotkeys": {
+          "fit": "ctrl+alt+.",
+          "reprobe": "Ctrl+Alt+Shift+F",
+          "save": "Ctrl+Alt+Comma",
+          "undo": "Ctrl+Alt+Z",
+          "cycle_stack": "Control+Alt+Backquote",
+          "cycle_stack_back": "Ctrl+Alt+Shift+`",
+          "arrange": "Ctrl+Alt+L",
+          "video_fit": "Ctrl+Alt+V",
+          "toggle_capsule": "Ctrl+Alt+E",
+          "open_settings": "Ctrl+Alt+O"
+        },
+        "local_only_apps": [
+          "wechat.exe",
+          "weixin.exe"
+        ],
+        "hotkey_migration_notice": false
+      },
+      "expected_import": {
+        "status": "imported",
+        "window_background": "mica",
+        "motion_level": "full",
+        "hotkey_bindings": {
+          "fit": "Ctrl+Alt+.",
+          "reprobe": "Ctrl+Alt+Shift+F",
+          "save": "Ctrl+Alt+,",
+          "undo": "Ctrl+Alt+Z",
+          "cycle_stack": "Ctrl+Alt+`",
+          "cycle_stack_back": "Ctrl+Alt+Shift+`",
+          "arrange": "Ctrl+Alt+L",
+          "video_fit": "Ctrl+Alt+V",
+          "toggle_capsule": "Ctrl+Alt+E",
+          "open_settings": "Ctrl+Alt+O"
+        },
+        "local_only_apps": [
+          "wechat.exe",
+          "weixin.exe"
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "name": "downgrades_and_privacy_merge",
+      "settings_json_text": "{\n  \"motion_style\": \"drafting\",\n  \"hotkey_migration_notice\": false,\n  \"hotkeys\": {\n    \"fit\": \"Shift+F\",\n    \"reprobe\": \"Win+L\",\n    \"save\": \"ctrl+alt+f\",\n    \"undo\": \"Ctrl+UnknownKey\",\n    \"cycle_stack\": \"Ctrl+Alt+.\"\n  },\n  \"local_only_apps\": [\n    \"  Code.EXE \",\n    \"wechat.exe\",\n    \"\",\n    123,\n    \"custom.exe\"\n  ]\n}",
+      "legacy": {
+        "motion_style": "drafting",
+        "hotkeys": {
+          "fit": "Shift+F",
+          "reprobe": "Win+L",
+          "save": "ctrl+alt+f",
+          "undo": "Ctrl+UnknownKey",
+          "cycle_stack": "Ctrl+Alt+.",
+          "cycle_stack_back": "Ctrl+Alt+,",
+          "arrange": "Ctrl+Alt+L",
+          "video_fit": "Ctrl+Alt+V",
+          "toggle_capsule": "Ctrl+Alt+E",
+          "open_settings": "Ctrl+Alt+O"
+        },
+        "local_only_apps": [
+          "wechat.exe",
+          "weixin.exe",
+          "code.exe",
+          "custom.exe"
+        ],
+        "hotkey_migration_notice": false
+      },
+      "expected_import": {
+        "status": "imported",
+        "window_background": "mica",
+        "motion_level": "full",
+        "hotkey_bindings": {
+          "fit": "Ctrl+Alt+F",
+          "reprobe": "Ctrl+Alt+Shift+F",
+          "save": "Ctrl+Alt+S",
+          "undo": "Ctrl+Alt+Z",
+          "cycle_stack": "Ctrl+Alt+.",
+          "cycle_stack_back": "Ctrl+Alt+,",
+          "arrange": "Ctrl+Alt+L",
+          "video_fit": "Ctrl+Alt+V",
+          "toggle_capsule": "Ctrl+Alt+E",
+          "open_settings": "Ctrl+Alt+O"
+        },
+        "local_only_apps": [
+          "wechat.exe",
+          "weixin.exe",
+          "code.exe",
+          "custom.exe"
+        ],
+        "warnings": [
+          {
+            "action": "fit",
+            "code": "not_persistent_hotkey"
+          },
+          {
+            "action": "reprobe",
+            "code": "reserved_hotkey"
+          },
+          {
+            "action": "save",
+            "code": "duplicate_hotkey"
+          },
+          {
+            "action": "undo",
+            "code": "invalid_hotkey"
+          }
+        ]
+      }
+    },
+    {
+      "name": "corrupted_json",
+      "settings_json_text": "{ not json",
+      "legacy": {
+        "motion_style": "grid",
+        "hotkeys": {
+          "fit": "Ctrl+Alt+F",
+          "reprobe": "Ctrl+Alt+Shift+F",
+          "save": "Ctrl+Alt+S",
+          "undo": "Ctrl+Alt+Z",
+          "cycle_stack": "Ctrl+Alt+.",
+          "cycle_stack_back": "Ctrl+Alt+,",
+          "arrange": "Ctrl+Alt+L",
+          "video_fit": "Ctrl+Alt+V",
+          "toggle_capsule": "Ctrl+Alt+E",
+          "open_settings": "Ctrl+Alt+O"
+        },
+        "local_only_apps": [
+          "wechat.exe",
+          "weixin.exe"
+        ],
+        "hotkey_migration_notice": false
+      },
+      "expected_import": {
+        "status": "corrupted_fallback",
+        "window_background": "mica",
+        "motion_level": "full",
+        "hotkey_bindings": {
+          "fit": "Ctrl+Alt+F",
+          "reprobe": "Ctrl+Alt+Shift+F",
+          "save": "Ctrl+Alt+S",
+          "undo": "Ctrl+Alt+Z",
+          "cycle_stack": "Ctrl+Alt+.",
+          "cycle_stack_back": "Ctrl+Alt+,",
+          "arrange": "Ctrl+Alt+L",
+          "video_fit": "Ctrl+Alt+V",
+          "toggle_capsule": "Ctrl+Alt+E",
+          "open_settings": "Ctrl+Alt+O"
+        },
+        "local_only_apps": [
+          "wechat.exe",
+          "weixin.exe"
+        ],
+        "warnings": [
+          {
+            "action": null,
+            "code": "corrupted_json"
+          }
+        ]
+      }
+    }
+  ],
+  "profiles": [
+    {
+      "process_name": "code.exe",
+      "class_name": "Chrome_WidgetWin_1",
+      "title_rule": "",
+      "res_w": 2560,
+      "res_h": 1440,
+      "dpi": 120,
+      "source": "auto",
+      "width": 1280,
+      "height": 860,
+      "anchor": "keep",
+      "score": 88.5,
+      "updated_at": 1700000000.0
+    },
+    {
+      "process_name": "msedge.exe",
+      "class_name": "Chrome_WidgetWin_1",
+      "title_rule": "bilibili-video",
+      "res_w": 1920,
+      "res_h": 1080,
+      "dpi": 96,
+      "source": "manual",
+      "width": 1360,
+      "height": 900,
+      "anchor": "center",
+      "score": null,
+      "updated_at": 1700000123.0
+    }
+  ],
+  "envelopes": [
+    {
+      "app_id": "code.exe",
+      "tiers_json": "[{\"width\":800,\"min_height\":600,\"max_height\":900,\"label\":\"小窗\",\"quality\":0.8},{\"width\":1200,\"min_height\":800,\"max_height\":1000,\"label\":\"标准\",\"quality\":1.0}]",
+      "height_rule": "aspect",
+      "source": "measured",
+      "min_width": 400,
+      "min_height": 300,
+      "saturation_width": 1200,
+      "aspect_ratio": 1.6,
+      "dpi": 120,
+      "updated_at": 1700000000.0
+    }
+  ]
+}
