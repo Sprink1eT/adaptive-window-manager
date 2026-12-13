@@ -113,10 +113,15 @@ mod check {
             .map(|pair| pair[1].as_str())
     }
 
-    /// 可选 `--exe <path>`：只打印布尔与稳定原因码，不打印完整路径。
+    /// 可选 `--exe <path>`：只打印布尔与稳定原因码，不打印完整路径；
+    /// 传了孤立 `--exe` 却没有后续路径属于用法错误，直接报错退出不静默跳过。
     fn check_exe_manifest(args: &[String]) {
-        let Some(raw_path) = exe_arg(args) else {
-            return;
+        let raw_path = match exe_arg(args) {
+            Some(path) => path,
+            None if args.iter().any(|arg| arg == "--exe") => {
+                panic!("--exe 后缺少 exe 路径参数")
+            }
+            None => return,
         };
         let result = verify_exe_manifest_pm_v2(Path::new(raw_path));
         match &result {

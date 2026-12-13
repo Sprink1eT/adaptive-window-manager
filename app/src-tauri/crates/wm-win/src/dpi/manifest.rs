@@ -49,24 +49,28 @@ impl Drop for LoadedModule {
 }
 
 pub(super) fn read_embedded_manifest(exe_path: &Path) -> Result<String, ManifestReadError> {
-    let wide_path = wide_path(exe_path);
+    let wide_path = wide_path(exe_path)?;
     let module = load_as_datafile(&wide_path)?;
     // 字节必须在守卫释放前复制出来，其后才能当文本处理。
     let bytes = read_manifest_bytes(module.0)?;
     decode_manifest_bytes(&bytes)
 }
 
-fn wide_path(exe_path: &Path) -> Vec<u16> {
+fn wide_path(exe_path: &Path) -> Result<Vec<u16>, ManifestReadError> {
     // Win32 宽字符 API 需要 NUL 结尾；encode_wide 保证路径原文不经本地编码往返。
+    // 路径本身含嵌入 NUL 时 API 只会读到截断处，必须先拒绝而不是静默加载别的文件。
     let mut wide: Vec<u16> = exe_path.as_os_str().encode_wide().collect();
+    if wide.contains(&0) {
+        return Err(ManifestReadError::InvalidPath);
+    }
     wide.push(0);
-    wide
+    Ok(wide)
 }
 
 fn load_as_datafile(wide_path: &[u16]) -> Result<LoadedModule, ManifestReadError> {
+    clear_last_error();
     // SAFETY: wide_path 以 NUL 结尾且调用期间存活；其余参数为只读加载标志。
     let handle = unsafe {
-        SetLastError(0);
         LoadLibraryExW(
             wide_path.as_ptr(),
             ptr::null_mut(),
@@ -83,35 +87,73 @@ fn load_as_datafile(wide_path: &[u16]) -> Result<LoadedModule, ManifestReadError
 
 fn read_manifest_bytes(module: *mut c_void) -> Result<Vec<u8>, ManifestReadError> {
     let resource = find_manifest_resource(module)?;
-    // SAFETY: resource 来自本模块刚查到的资源，生命周期到模块释放为止。
-    let global = unsafe { LoadResource(module, resource) };
-    if global.is_null() {
-        return Err(ManifestReadError::ResourceAccessFailed {
-            api: "LoadResource",
-            last_error: unsafe { GetLastError() },
-        });
-    }
-    let data = unsafe { LockResource(global) };
-    if data.is_null() {
-        return Err(ManifestReadError::ResourceAccessFailed {
-            api: "LockResource",
-            last_error: unsafe { GetLastError() },
-        });
-    }
-    let size = unsafe { SizeofResource(module, resource) } as usize;
-    if size == 0 {
-        return Ok(Vec::new());
-    }
+    // 先取大小再锁定：大小失败或为空时不触碰资源内存，统一 Fail-Closed。
+    let size = resource_size(module, resource)?;
+    let global = load_resource(module, resource)?;
+    let data = lock_resource(global)?;
     // SAFETY: data 指向已锁定的资源内存，size 为其真实字节数；复制后不再引用。
     Ok(unsafe { std::slice::from_raw_parts(data.cast::<u8>(), size) }.to_vec())
 }
 
+/// 每次系统调用前清零 last error，回读到的码才属于本次调用而不是陈旧值。
+fn clear_last_error() {
+    // SAFETY: 仅写入线程码 0，不涉及任何句柄或指针。
+    unsafe { SetLastError(0) };
+}
+
+fn resource_access_failed(api: &'static str) -> ManifestReadError {
+    ManifestReadError::ResourceAccessFailed {
+        api,
+        last_error: unsafe { GetLastError() },
+    }
+}
+
+fn load_resource(
+    module: *mut c_void,
+    resource: *const c_void,
+) -> Result<*mut c_void, ManifestReadError> {
+    clear_last_error();
+    // SAFETY: resource 来自本模块刚查到的资源，生命周期到模块释放为止。
+    let global = unsafe { LoadResource(module, resource) };
+    if global.is_null() {
+        return Err(resource_access_failed("LoadResource"));
+    }
+    Ok(global)
+}
+
+fn lock_resource(global: *const c_void) -> Result<*mut c_void, ManifestReadError> {
+    clear_last_error();
+    // SAFETY: global 来自紧邻的 LoadResource 成功返回，锁定期间模块仍加载中。
+    let data = unsafe { LockResource(global) };
+    if data.is_null() {
+        return Err(resource_access_failed("LockResource"));
+    }
+    Ok(data)
+}
+
+fn resource_size(module: *mut c_void, resource: *const c_void) -> Result<usize, ManifestReadError> {
+    clear_last_error();
+    // SAFETY: resource 来自本模块刚查到的资源；返回值 0 须结合清零后的错误码判读。
+    let size = unsafe { SizeofResource(module, resource) };
+    if size == 0 {
+        // 有码是 API 真失败、无码是真零字节资源；两者都按错误处理，不返回空清单蒙混。
+        let last_error = unsafe { GetLastError() };
+        return Err(if last_error != 0 {
+            ManifestReadError::ResourceAccessFailed {
+                api: "SizeofResource",
+                last_error,
+            }
+        } else {
+            ManifestReadError::ManifestResourceEmpty
+        });
+    }
+    Ok(size as usize)
+}
+
 fn find_manifest_resource(module: *mut c_void) -> Result<*mut c_void, ManifestReadError> {
+    clear_last_error();
     // SAFETY: module 为本进程刚以数据文件方式加载的句柄；ID 1 即 CREATEPROCESS_MANIFEST_RESOURCE_ID。
-    let resource = unsafe {
-        SetLastError(0);
-        FindResourceW(module, MANIFEST_RESOURCE_ID, RT_MANIFEST)
-    };
+    let resource = unsafe { FindResourceW(module, MANIFEST_RESOURCE_ID, RT_MANIFEST) };
     if resource.is_null() {
         return Err(ManifestReadError::ManifestResourceMissing);
     }

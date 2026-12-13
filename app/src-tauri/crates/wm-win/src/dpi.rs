@@ -22,10 +22,14 @@ pub use wm_core::dpi::{DpiAwarenessLevel, DpiInitOutcome, DpiInitReport};
 /// 读取嵌入清单失败的结构化结论；不保存路径，避免日志泄漏完整路径。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ManifestReadError {
+    /// 路径含嵌入 NUL，传给 Win32 会被静默截断，故直接拒绝（不回显路径）。
+    InvalidPath,
     /// `LoadLibraryExW` 拒绝打开文件（如不存在或不是 PE）。
     LoadLibraryFailed { last_error: u32 },
     /// 文件可打开，但没有 `RT_MANIFEST` 资源。
     ManifestResourceMissing,
+    /// 资源存在但字节数为 0，无清单可核对，按错误处理。
+    ManifestResourceEmpty,
     /// 资源存在但系统调用取不到内容。
     ResourceAccessFailed { api: &'static str, last_error: u32 },
     /// 清单字节不是合法 UTF-8（剥 BOM 后仍无法解码）。
@@ -36,8 +40,10 @@ impl ManifestReadError {
     /// 稳定蛇形码，供日志字段使用；不含路径或文件名。
     pub fn reason_code(&self) -> &'static str {
         match self {
+            Self::InvalidPath => "invalid_path",
             Self::LoadLibraryFailed { .. } => "load_library_failed",
             Self::ManifestResourceMissing => "manifest_resource_missing",
+            Self::ManifestResourceEmpty => "manifest_resource_empty",
             Self::ResourceAccessFailed { .. } => "resource_access_failed",
             Self::InvalidManifestEncoding => "invalid_manifest_encoding",
         }
@@ -47,10 +53,12 @@ impl ManifestReadError {
 impl fmt::Display for ManifestReadError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::InvalidPath => formatter.write_str("invalid_path"),
             Self::LoadLibraryFailed { last_error } => {
                 write!(formatter, "load_library_failed last_error={last_error}")
             }
             Self::ManifestResourceMissing => formatter.write_str("manifest_resource_missing"),
+            Self::ManifestResourceEmpty => formatter.write_str("manifest_resource_empty"),
             Self::ResourceAccessFailed { api, last_error } => {
                 write!(formatter, "{api} failed last_error={last_error}")
             }

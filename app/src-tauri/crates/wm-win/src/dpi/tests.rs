@@ -12,6 +12,7 @@ use windows::Win32::UI::HiDpi::{
 use super::manifest::decode_manifest_bytes;
 use super::{ensure_and_verify_with, read_embedded_manifest, verify_exe_manifest_pm_v2};
 use super::{DpiAwarenessLevel, DpiBackend, DpiInitOutcome, ManifestReadError};
+use wm_core::dpi::manifest_declares_pm_v2;
 
 const ACCESS_DENIED: u32 = 0x8007_0005;
 
@@ -160,6 +161,49 @@ fn 读取缺失文件为加载失败且不泄漏路径() {
 
     let err = verify_exe_manifest_pm_v2(&path).expect_err("缺失文件核对应失败");
     assert_eq!(err.reason_code(), "load_library_failed");
+}
+
+#[test]
+fn 嵌入_nul_路径被拒绝且不截断加载() {
+    // 用真实存在的测试 exe 拼 \0evil：若静默截断，LoadLibraryExW 会成功打开它
+    // 并返回清单结果，而不是 InvalidPath，所以这条能证明没有截断加载。
+    let exe = std::env::current_exe().expect("当前测试进程应有路径");
+    let mut poisoned = exe.as_os_str().to_os_string();
+    poisoned.push("\0evil");
+    let path = PathBuf::from(poisoned);
+    let err = read_embedded_manifest(&path).expect_err("嵌入 NUL 应被拒绝");
+    assert_eq!(err, ManifestReadError::InvalidPath);
+    assert_eq!(err.reason_code(), "invalid_path");
+    assert_no_path_leak(err, &path);
+
+    let err = verify_exe_manifest_pm_v2(&path).expect_err("嵌入 NUL 核对应被拒绝");
+    assert_eq!(err, ManifestReadError::InvalidPath);
+}
+
+#[test]
+fn 真实测试进程清单仅为合法文本或清单缺失() {
+    // cargo test 的 exe 通常无清单：允许 Ok（恰带清单）或 ManifestResourceMissing，
+    // 任何其它错误都说明真实 PE 读取路径有问题；Ok 分支须与纯判定函数一致。
+    let exe = std::env::current_exe().expect("当前测试进程应有路径");
+    match read_embedded_manifest(&exe) {
+        Ok(xml) => {
+            assert_eq!(
+                verify_exe_manifest_pm_v2(&exe),
+                Ok(manifest_declares_pm_v2(&xml))
+            );
+        }
+        Err(error @ ManifestReadError::ManifestResourceMissing) => {
+            assert_eq!(error.reason_code(), "manifest_resource_missing");
+            assert_eq!(
+                verify_exe_manifest_pm_v2(&exe),
+                Err(ManifestReadError::ManifestResourceMissing)
+            );
+        }
+        Err(other) => panic!(
+            "真实 PE 应仅返回清单或清单缺失，实际 {}",
+            other.reason_code()
+        ),
+    }
 }
 
 #[test]
