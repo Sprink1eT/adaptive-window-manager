@@ -56,7 +56,7 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
             .hotkeys
             .rebind_atomic(&active_target)
             .map_err(|error| self.hotkey_control_failed("rebind_atomic", &error))?;
-        match outcome {
+        let result = match outcome {
             RebindOutcomeRt::Applied { .. } => {
                 self.persist_applied_bindings(&target_saved, &prev_active)
             }
@@ -70,7 +70,10 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
                 failed_combo,
                 active,
             } => self.rollback_failed_response(&prev_saved, &active, &failed_action, &failed_combo),
-        }
+        };
+        // 三种终态都可能已改动活跃注册集（如回滚后实际表变化），统一刷新托盘显隐。
+        self.refresh_tray();
+        result
     }
 
     /// 系统已应用后落盘全表；落盘失败立刻回滚系统热键并报内部错误。
@@ -216,6 +219,8 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
             report.skipped.len(),
             self.inner.mode.as_str()
         ));
+        // 启动注册决定托盘「暂停/恢复」是否出现，完成后刷新一次（回调未注入时无操作）。
+        self.refresh_tray();
         Ok(())
     }
 

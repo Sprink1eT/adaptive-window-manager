@@ -84,6 +84,8 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
 
     pub(crate) fn emit_undo_state(&self, state: &UndoState) {
         emit_undo_state_validated(state, &*self.inner.emitter, &*self.inner.logger);
+        // 撤销相位变化直接决定托盘「撤销上一步」是否出现，顺带刷新托盘。
+        self.refresh_tray();
     }
 
     /// 启动演示工作线程（幂等）：`fit`/`undo` 都在此线程串行执行。
