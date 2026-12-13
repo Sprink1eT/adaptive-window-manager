@@ -1,6 +1,8 @@
 # 77 · 前后端 IPC 契约 v1 与前端模拟适配层
 
-基线 `f354368`（#116、#117、#118 已合入），分支 `feat/77-ipc-contract`，PR 目标 `main`。先单独提交本任务书，再提交实现。读过 `AGENTS.md`、`docs/current/plan-v0.4-tauri.md`、主管交接“从需求到合并”一节、[75](75-window-snapshot.md)、[76](76-undo-history.md)。任务 78（热键纯逻辑）并行开发中，本任务只与其对齐接口形状，不等它、不改它的范围。
+基线 `f354368`（#116、#117、#118 已合入），分支 `feat/77-ipc-contract`，PR 目标 `main`。先单独提交本任务书，再提交实现。读过 `AGENTS.md`、`docs/current/plan-v0.4-tauri.md`、主管交接“从需求到合并”一节、[75](75-window-snapshot.md)、[76](76-undo-history.md)。任务 78（热键纯逻辑，#119）已合入，本任务热键章节按其公共类型对齐，只读引用、不改 `wm-core`；因 78 落在本分支基线之后，接入任务 rebase 到含 78 的 main 后再做类型映射，本任务不提前编译依赖它。
+
+> **2026-12-13 修订（对齐 78）：** 热键由单绑改为整表批量设置；新增稳定的热键错误码枚举与 78 的 `HotkeyError`/`RebindError` 对照表；保留组合只认 `Win+L` 且不编造冲突动作；绑定修改结果表达“目标表内部重复被拒绝 / 命中保留组合 / 注册失败已回滚”三种情形（详见“热键”小节）。
 
 ## 决定：不用类型生成工具，手写双端类型 + 共享 JSON 样例对拍
 
@@ -48,7 +50,7 @@
 | `get_undo_state` | `{}` | `UndoState`（见下） | `not_implemented` |
 | `undo_last` | `{}` | `{ undoState: UndoState }`（撤销开始后的状态） | `not_implemented`；真实路径对齐 76：待决/恢复中返回 `busy`，无历史返回 `undo_empty` |
 | `list_hotkey_bindings` | `{}` | `{ bindings: HotkeyBinding[] }` | `not_implemented` |
-| `set_hotkey_binding` | `{ action: HotkeyAction, chord: string \| null }`（`null` = 解绑） | `{ binding: HotkeyBinding }` | `not_implemented`；真实路径：弦合法但被占用 → 错误 `hotkey_conflict`，弦格式非法 → `invalid_argument`。批量互换的解绑顺序（AGENTS 交叉审核项）由 78 的纯逻辑负责，本契约只定单绑形状 |
+| `set_hotkey_bindings` | `{ bindings: HotkeyBinding[] }`（整张目标表，`chord=null` 表示该动作解绑） | `SetHotkeyBindingsResponse`（见“热键”） | `not_implemented`；真实路径按 78 的 `plan_rebind` 全表校验两阶段执行：目标重复 → `hotkey_target_duplicates`，命中保留组合 → `hotkey_target_reserved`，弦解析失败 → `hotkey_invalid_chord`，注册中途失败并回滚 → 响应 `outcome="rolled_back"` |
 | `get_settings` | `{}` | `{ settings: Settings }` | `not_implemented` |
 | `set_settings` | `{ settings: Settings }`（整份替换） | `{ settings: Settings }`（落盘后的回读值） | `not_implemented` |
 
@@ -79,11 +81,49 @@
 | `activeItemCount` | number | 当前活跃组未确认的窗口数；`idle` 时为 0 |
 | `lastFailure` | `{ windowId: string, reasonCode: string } \| null` | 最近一轮失败项（对齐 76 的 `retry_state` 失败集中的最近项）；`reasonCode` 是后端错误码，不含标题/内容 |
 
-### 热键
+### 热键（对齐 78）
 
-`HotkeyAction` 取值对齐旧版默认表（`src/wm/hotkey.py` 的 10 个动作）与 78 的形状预期：`fit`、`reprobe`、`save`、`undo`、`cycle_stack`、`cycle_stack_back`、`arrange`、`video_fit`、`toggle_capsule`、`open_settings`。78 若增删动作，只改两端枚举与样例。
+78 的纯逻辑以**动作名字符串**为键（`BindingTable = BTreeMap<String, HotkeyCombo>`，键为旧配置动作名），契约用枚举。两者一一对应、字符串一字不差，接入层按此表双向映射；遇到表外动作名按 `invalid_argument` 拒绝，不把未定义字符串透传进契约：
 
-`HotkeyBinding`：`{ action, chord: string | null, enabled: boolean }`。`chord` 是规范化字符串（如 `Ctrl+Alt+F`），规范化规则（大小写、修饰键顺序）由 78 定义，本契约只要求后端返回的已是规范形式、前端原样展示与回传。
+| 契约 `HotkeyAction`（Rust 变体） | 线缆值 | 旧配置动作名 = 78 `BindingTable` 键 |
+| --- | --- | --- |
+| `Fit` | `fit` | `fit` |
+| `Reprobe` | `reprobe` | `reprobe` |
+| `Save` | `save` | `save` |
+| `Undo` | `undo` | `undo` |
+| `CycleStack` | `cycle_stack` | `cycle_stack` |
+| `CycleStackBack` | `cycle_stack_back` | `cycle_stack_back` |
+| `Arrange` | `arrange` | `arrange` |
+| `VideoFit` | `video_fit` | `video_fit` |
+| `ToggleCapsule` | `toggle_capsule` | `toggle_capsule` |
+| `OpenSettings` | `open_settings` | `open_settings` |
+
+`HotkeyBinding`：`{ action, chord: string | null, enabled: boolean }`。`chord` 是 78 `HotkeyCombo::to_config_string()` 的规范字符串（如 `Ctrl+Alt+F`，修饰定序为 Ctrl、Alt、Shift、Win），前端原样展示与回传，不自行重排。绑定集合顺序不作契约保证（78 的表按动作名排序，旧默认表按定义顺序），前端按 `action` 索引。
+
+**错误码。** 78 的 `HotkeyError` 只有变体、没有线缆码，故契约在这里定义稳定码枚举 `HotkeyErrorCode`，接入层把 78 变体逐项映射过来（映射的是变体类型，不是错误文案字符串）：
+
+| 78 `HotkeyError` 变体 | `HotkeyErrorCode` | 前端提示归类 |
+| --- | --- | --- |
+| `Empty` | `empty` | 改格式 |
+| `EmptyToken` | `empty_token` | 改格式 |
+| `DuplicateModifier` | `duplicate_modifier` | 改格式 |
+| `UnsupportedKey` | `unsupported_key` | 改格式 |
+| `MultiplePrimaryKeys` | `multiple_primary_keys` | 改格式 |
+| `MissingPrimaryKey` | `missing_primary_key` | 改格式 |
+| `MissingModifier` | `missing_modifier` | 加修饰键 |
+| `NotPersistent` | `not_persistent` | 加 Ctrl/Alt/Win（仅 Shift 不可持久化） |
+| `UnknownModifierBits` | `unknown_modifier_bits` | 构造器路径专用，字符串解析不产生 |
+| `UnsupportedVirtualKey` | `unsupported_virtual_key` | 构造器路径专用，字符串解析不产生 |
+
+后两码只由 `HotkeyCombo::new(修饰位, vk)` 的数值构造路径产生，本契约只收字符串弦，正常解析不会出现；列全是为了映射无遗漏。码集合由样例 `hotkey_error_codes` 锁定，两端枚举多一码少一码样例测试都变红。
+
+**保留组合。** 只有 `Win+L`（78 的 `RESERVED_COMBOS` 唯一成员，锁屏）。命中它的拒绝错误是 `hotkey_target_reserved`，明细只有 `{ action, chord }`（`chord` 为规范字符串 `Win+L`）——保留组合不是某个动作，契约里没有也不编造 `conflictingAction`。
+
+**整表设置与三种结果。** `set_hotkey_bindings` 收整张目标表，原因是 78 的不变量“目标校验针对全表，未变更项之间的预存重复同样拒绝”，单条修改的局部判定会与计划层语义打架；互换键位时“先注销全部旧键、再注册全部新键”的两阶段顺序由 78 的计划数据固化，契约只消费其结果。结果分三层：
+
+1. 校验拒绝（抛 `IpcError`，无任何注册发生）：目标表内部重复 → `hotkey_target_duplicates`，明细为重复组列表 `{ chord, actions: HotkeyAction[] }`（对应 78 的 `RebindError::TargetDuplicates`）；命中保留组合 → `hotkey_target_reserved`（对应 `TargetReserved`）；任一弦解析失败 → `hotkey_invalid_chord { action, chord, reasonCode: HotkeyErrorCode }`（对应 78 的 `HotkeyError`，前端据码区分“改格式”与“不可持久化”）。
+2. 执行成功：响应 `{ outcome: "applied", bindings: 目标表回读, failedAction: null, failedChord: null }`。
+3. 注册中途失败并回滚：计划已执行前缀失败、恢复步骤把已换键的动作退回原键且全部成功时，响应 `{ outcome: "rolled_back", bindings: 恢复后回读（应为原表）, failedAction, failedChord }`，前端显示“修改未生效，已恢复原设置”并指明失败的那一条（外部占用同样走这条：系统注册试探失败即按计划回滚）。恢复步骤本身再失败时 `outcome: "rollback_failed"`，`bindings` 为当场回读的实际表，前端提示设置可能与实际绑定不一致；这是 78 明示留给执行层上报的运行期事实，契约只如实透传回读结果，不发明第四种状态。
 
 ### 设置
 
@@ -115,7 +155,9 @@
 | `window_not_found` | `{ windowId: string }` | 会话标识已失效（窗口已关闭或会话重启） |
 | `busy` | `{ reasonCode: string }` | 有未完成操作（对齐 76 的 Busy：待决或恢复中） |
 | `undo_empty` | 无 | 没有可撤销的已提交组（对齐 76 的 Empty） |
-| `hotkey_conflict` | `{ action, chord, conflictingAction: HotkeyAction \| null }` | 目标弦被占；`conflictingAction=null` 表示被本应用外进程占用 |
+| `hotkey_invalid_chord` | `{ action: HotkeyAction, chord: string, reasonCode: HotkeyErrorCode }` | 某条弦解析失败（78 的 `HotkeyError` 映射后） |
+| `hotkey_target_duplicates` | `{ groups: [{ chord: string, actions: HotkeyAction[] }] }` | 整张目标表存在规范化后同键的多个动作（78 的 `TargetDuplicates`） |
+| `hotkey_target_reserved` | `{ hits: [{ action: HotkeyAction, chord: string }] }` | 命中保留组合（当前只有 `Win+L`，78 的 `TargetReserved`）；明细不含冲突动作，保留组合不是动作 |
 | `internal` | 无 | 其他后端失败；不回传内部错误文本细节 |
 
 ## 隐私约束（对所有命令/事件/日志生效）
@@ -128,13 +170,13 @@
 
 - 统一接口 `IpcClient`（`app/ui/src/ipc/client.ts`）：8 个命令各一个方法（驼峰名）+ 4 个 `on<Event>` 订阅方法，返回取消订阅函数。所有方法返回 `Promise`，失败一律抛 `IpcError` 形状的对象。
 - 真实适配器 `TauriIpcClient`：直调 `@tauri-apps/api` 的 `invoke`/`listen`，结果过 TS 运行时校验器后才交给业务层；校验失败转 `invalid_argument` 抛错，不把脏形状放行给组件。
-- 模拟适配器 `MockIpcClient`：默认数据与样例文件一致（会话内可改设置、可设热键、可模拟延迟与逐命令故障注入）；自带事件推送方法（`pushWindowsChanged` 等）供前端开发与测试手动触发。`set_hotkey_binding` 的冲突判定在模拟层内复刻契约语义（目标弦被其他动作占用 → `hotkey_conflict`）。
+- 模拟适配器 `MockIpcClient`：默认数据与样例文件一致（会话内可改设置、可设热键、可模拟延迟与逐命令故障注入）；自带事件推送方法（`pushWindowsChanged` 等）供前端开发与测试手动触发。`set_hotkey_bindings` 在模拟层内复刻契约语义：整表重复 → `hotkey_target_duplicates`、命中 `Win+L` → `hotkey_target_reserved`，并可用选项模拟某动作注册失败后回滚（`outcome="rolled_back"`）。
 - 选择开关：`createIpcClient(mode?)`。显式传 `"real"` / `"mock"` 优先；未传时用 `VITE_IPC_ADAPTER` 环境变量；仍未定则测试环境（`MODE=test`）用模拟，Tauri WebView 运行时内（检测 `window.__TAURI_INTERNALS__`，含 `tauri dev`）用真实，纯浏览器开发（`DEV` 且无运行时）用模拟，其余用真实。单测默认模拟由此保证，不依赖各测试文件自觉。
 - `main.tsx` 接线：启动时 `createIpcClient()` 后调用握手，版本不兼容只写控制台错误（不改布局与文案），业务页面在 M5 再接。
 
 ## 一致性检查
 
-共享样例 `contract-v1.json` 含：契约版本、`version_compatibility` 用例集、8 个命令的请求与成功响应、4 个事件负载、`errors`（8 种错误各一）、`invalid_samples`（隐私窗带标题等应被两端校验拒绝的形状）。
+共享样例 `contract-v1.json` 含：契约版本、`version_compatibility` 用例集、8 个命令的请求与成功响应（`set_hotkey_bindings` 另有 `command_variants` 的回滚响应样例）、4 个事件负载、`errors`（10 种错误各一，含三种热键拒绝）、`hotkey_error_codes`（78 `HotkeyError` 的十个稳定码清单）、`invalid_samples`（隐私窗带标题等应被两端校验拒绝的形状）。
 
 - Rust 测试（`app/src-tauri/src/ipc/` 内）：把每个样例反序列化进对应类型，再序列化回来与样例逐值比对；`invalid_samples` 断言 `WindowInfo::validate` 拒绝；版本用例断言两端同一判定表。
 - 前端测试（`app/ui/src/ipc/*.test.ts`）：运行时校验器解析每个样例并逐字段重组后与样例深比对；模拟适配器在默认配置下逐命令产出必须等于样例响应；事件推送给订阅者的负载必须等于样例负载。
@@ -151,5 +193,5 @@
 
 - `list_windows` 的刷新时机与节流、图标引用的产生方式，归 75 接入任务。
 - `undo_last` 成功后是否自动重试失败项由后端内部策略定（76 的令牌不出后端），前端只看 `retry_required` 相位。
-- 热键弦的规范化与外部占用探测归 78；批量重置/互换的解绑顺序按 AGENTS 交叉审核项在 78 内处理。
+- 热键弦规范化、冲突检测与批量重绑计划已由 78（#119）实现在 `wm-core`；接入任务 rebase 后把平台注册执行层接到本契约，逐项映射 `HotkeyError`/`RebindError` 与动作名表。外部占用在注册试探时发现，按回滚结果透传。
 - 设置的持久化位置与旧库导入归设置存储任务；本契约只定形状。
