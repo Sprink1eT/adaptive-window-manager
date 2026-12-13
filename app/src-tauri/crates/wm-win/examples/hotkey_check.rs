@@ -1,10 +1,6 @@
-//! 由主管显式运行的隔离热键检查：只用 `Ctrl+Alt+Shift+F19/F20/F21` 三个
-//! 非常用测试组合，只与本示例自建的消息窗口交互，绝不枚举或触碰任何外部窗口、
-//! 绝不注册任何常用热键。执行者只编译、不运行（任务 83a 红线）。
-//!
-//! 覆盖链路：占位线程触发启动 1409 跳过 -> 释放后互换两键 -> `SendInput`
-//! 触发真实 `WM_HOTKEY` 回调 -> 暂停态忽略 -> 占位触发运行中 1409 原子回滚
-//! -> `shutdown()` 后独立探针证明三键零残留。
+//! 由主管显式运行的隔离热键检查：只用 `Ctrl+Alt+Shift+F19/F20/F21`，只与自建
+//! 消息窗口交互，绝不碰外部窗口或常用热键；执行者只编译、不运行（任务 83a）。
+//! 链路：占位触发启动 1409 跳过 -> 互换 -> 真实回调 -> 暂停忽略 -> 1409 回滚 -> 零残留。
 #[cfg(windows)]
 mod check {
     use std::ffi::c_void;
@@ -203,6 +199,15 @@ mod check {
                 .expect("占位线程不应 panic");
         }
     }
+
+    impl Drop for Occupier {
+        fn drop(&mut self) {
+            if let Some(thread) = self.thread.take() {
+                let _ = self.release.send(());
+                let _ = thread.join();
+            }
+        }
+    }
     /// 按下守卫：记录已按下的虚拟键，析构时按逆序必全部抬起（含修饰键）。
     #[derive(Default)]
     struct KeyGuard {
@@ -211,12 +216,15 @@ mod check {
 
     impl KeyGuard {
         fn down(&mut self, vk: VIRTUAL_KEY) {
-            send_key(vk, false);
+            assert_eq!(send_key(vk, false), 1, "SendInput 应完整注入一个按键事件");
             self.pressed.push(vk);
         }
         fn release_all(&mut self) {
             for vk in self.pressed.drain(..).rev() {
-                send_key(vk, true);
+                let sent = send_key(vk, true);
+                if !std::thread::panicking() {
+                    assert_eq!(sent, 1, "SendInput 应完整注入一个按键事件");
+                }
             }
         }
     }
@@ -227,7 +235,7 @@ mod check {
         }
     }
 
-    fn send_key(vk: VIRTUAL_KEY, key_up: bool) {
+    fn send_key(vk: VIRTUAL_KEY, key_up: bool) -> u32 {
         let input = INPUT {
             r#type: INPUT_KEYBOARD,
             Anonymous: INPUT_0 {
@@ -244,8 +252,7 @@ mod check {
                 },
             },
         };
-        let sent = unsafe { SendInput(&[input], std::mem::size_of::<INPUT>() as i32) };
-        assert_eq!(sent, 1, "SendInput 应完整注入一个按键事件");
+        unsafe { SendInput(&[input], std::mem::size_of::<INPUT>() as i32) }
     }
     /// 合成 `Ctrl+Alt+Shift+<vk>`：修饰先按、目标键入，短暂保持后逆序全抬起。
     fn press_combo(vk: VIRTUAL_KEY) {

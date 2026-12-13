@@ -1,6 +1,5 @@
 //! Win32 全局热键引擎：启动逐条注册、运行中原子重绑与失败回滚（任务 83a）。
-//! 保存表与实际注册表分离：启动占键（`1409`）只能跳过、不能当作解绑写回
-//! 保存表，重绑计划的 `current` 必须取真实注册成功的 `active_registered`。
+//! 保存表与实际注册表分离：占键只能跳过不能当作解绑，计划 `current` 取实际注册集。
 mod native;
 mod runtime;
 #[cfg(test)]
@@ -12,15 +11,12 @@ use wm_core::hotkey::{
 };
 /// `RegisterHotKey` 失败且组合已被其他程序占用的 Win32 错误码。
 pub const ERROR_HOTKEY_ALREADY_REGISTERED: u32 = 1409;
-/// 应用可用热键 ID 区间（0 预留不用，与旧版一致）。
 pub const MIN_HOTKEY_ID: i32 = 1;
 pub const MAX_HOTKEY_ID: i32 = 0xBFFF;
-
 /// 调用方注入的匿名日志接口；条目不携带窗口标题、原始 HWND、PID（规则 6）。
 pub trait HotkeyLogger: Send + Sync {
     fn record_hotkey_event(&self, entry: &HotkeyLogEntry);
 }
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HotkeyLogStage {
     StartupRegister,
@@ -40,7 +36,6 @@ pub struct HotkeyLogEntry {
     pub succeeded: bool,
     pub last_error: Option<u32>,
 }
-
 /// 平台操作面；`register` 失败返回 Win32 错误码（真实实现保证调用前清零）。
 pub trait HotkeyBackend {
     fn register(&mut self, id: i32, modifiers: u32, vk: u32) -> Result<(), u32>;
@@ -77,7 +72,6 @@ pub struct HotkeyUnregisterFailure {
     pub combo: HotkeyCombo,
     pub last_error: u32,
 }
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RebindOutcome {
     Applied {
@@ -102,7 +96,6 @@ pub enum RebindValidationError {
     NotPersistent { action: String, combo: HotkeyCombo },
     Plan(RebindError),
 }
-
 impl std::fmt::Display for RebindValidationError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -112,7 +105,6 @@ impl std::fmt::Display for RebindValidationError {
     }
 }
 impl std::error::Error for RebindValidationError {}
-
 pub struct HotkeyEngine<B: HotkeyBackend> {
     backend: B,
     active_registered: BindingTable,
@@ -120,7 +112,6 @@ pub struct HotkeyEngine<B: HotkeyBackend> {
     next_id: i32,
     paused: bool,
 }
-
 fn record(
     logger: &dyn HotkeyLogger,
     action: &str,
@@ -137,7 +128,6 @@ fn record(
         last_error,
     });
 }
-
 impl<B: HotkeyBackend> HotkeyEngine<B> {
     pub fn new(backend: B) -> Self {
         Self {
@@ -221,12 +211,11 @@ impl<B: HotkeyBackend> HotkeyEngine<B> {
         let mut seen: BTreeSet<HotkeyCombo> = self.active_registered.values().copied().collect();
         for (action, combo) in entries {
             let combo = *combo;
-            let already_seen = !seen.insert(combo);
             let reason = if !combo.is_persistent() {
                 Some(StartupSkipReason::NotPersistent)
             } else if RESERVED_COMBOS.contains(&combo) {
                 Some(StartupSkipReason::Reserved)
-            } else if already_seen || self.active_registered.contains_key(action) {
+            } else if seen.contains(&combo) || self.active_registered.contains_key(action) {
                 Some(StartupSkipReason::Duplicate)
             } else {
                 None
@@ -240,6 +229,7 @@ impl<B: HotkeyBackend> HotkeyEngine<B> {
                 });
                 continue;
             }
+            seen.insert(combo);
             match self.do_register(action, combo, stage, logger) {
                 Ok(()) => report.registered.push(action.clone()),
                 Err(code) => {
@@ -325,9 +315,19 @@ impl<B: HotkeyBackend> HotkeyEngine<B> {
         last_error: u32,
         logger: &dyn HotkeyLogger,
     ) -> RebindOutcome {
+        let stage = HotkeyLogStage::RollbackRegister;
         let mut failures = Vec::new();
         // 单步失败只记录、继续后续恢复步（尽力回滚，不得中途放弃）。
         for step in plan.rollback_steps(completed) {
+            if step.is_register() && self.ids_by_action.contains_key(step.action()) {
+                // 对应注销回滚失败、动作仍持有新键：再注册原键会覆写映射让旧 ID 永久泄漏。
+                record(logger, step.action(), step.combo(), stage, false, None);
+                failures.push(RollbackFailure {
+                    step,
+                    last_error: 0,
+                });
+                continue;
+            }
             if let Err(code) = self.execute_step(&step, true, logger) {
                 failures.push(RollbackFailure {
                     step,

@@ -7,7 +7,7 @@ use std::ffi::c_void;
 use std::sync::mpsc::{channel, Sender};
 use std::thread::{self, JoinHandle};
 
-use windows::Win32::Foundation::{GetLastError, HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{GetLastError, SetLastError, ERROR_SUCCESS, HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
 use wm_core::hotkey::{BindingTable, HotkeyCombo};
@@ -118,8 +118,12 @@ impl Win32HotkeyRuntime {
 
     fn wake(&self) -> Result<(), HotkeyRuntimeError> {
         let hwnd = HWND(self.hwnd as *mut c_void);
-        unsafe { PostMessageW(hwnd, WM_APP_COMMAND, WPARAM(0), LPARAM(0)) }
-            .map_err(|_| HotkeyRuntimeError::PostFailed(unsafe { GetLastError() }.0))
+        // 与后端注册一致：调用前清零、失败紧读原始码，避免残留码误报。
+        let result = unsafe {
+            SetLastError(ERROR_SUCCESS);
+            PostMessageW(hwnd, WM_APP_COMMAND, WPARAM(0), LPARAM(0))
+        };
+        result.map_err(|_| HotkeyRuntimeError::PostFailed(unsafe { GetLastError() }.0))
     }
 
     fn call(
