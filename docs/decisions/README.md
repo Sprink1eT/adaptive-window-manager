@@ -14,4 +14,4 @@
 | [0002](0002-github-issues-and-milestones.md) | 任务改用 GitHub Issues 与 Milestones 管理 | 已采纳 |
 | [0003](0003-validate-before-contract.md) | 先验证会改变接口的风险，再锁定契约 | 已采纳 |
 | [0004](0004-m2-switching-scope.md) | M2 验证临时组安全切换，入口贴在组旁 | 已采纳 |
-| [0005](0005-protected-group-members.md) | 受保护窗口可主动切换，斜线纹占位只允许程序文件图标 | 已采纳 |
+| [0005](0005-protected-group-members.md) | M2 用快捷键逐窗加选，受保护窗口可主动切换 | 已采纳 |
