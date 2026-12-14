@@ -9,6 +9,8 @@ pub mod types;
 
 #[cfg(test)]
 mod contract_fixture;
+#[cfg(test)]
+mod m2_contract_fixture;
 
 // 事件名常量与事件负载类型在本任务尚未有发射点（无平台调用），
 // 由跨端样例测试锁定形状，接入任务发射事件时去掉下面各处的 dead_code 允许。
