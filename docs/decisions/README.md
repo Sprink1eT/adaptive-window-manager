@@ -15,3 +15,4 @@
 | [0003](0003-validate-before-contract.md) | 先验证会改变接口的风险，再锁定契约 | 已采纳 |
 | [0004](0004-m2-switching-scope.md) | M2 验证临时组安全切换，入口贴在组旁 | 已采纳 |
 | [0005](0005-protected-group-members.md) | M2 用快捷键逐窗加选，受保护窗口可主动切换 | 已采纳 |
+| [0006](0006-agent-roles.md) | 多代理分工、独立实施对话与工作树归档 | 已采纳 |
