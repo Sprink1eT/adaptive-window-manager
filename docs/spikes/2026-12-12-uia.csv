@@ -1,0 +1,16 @@
+series,batch,nodes,first_ms,repeat1_ms,repeat2_ms,repeat3_ms,outcome
+WinUI,other,28,63.6442,21.1329,,,unknown
+WinUI,other,28,68.2818,21.5312,,,unknown
+WinUI,other,28,42.284,20.7934,,,unknown
+WinUI,other,28,68.2072,21.9866,,,unknown
+WinUI,other,28,69.6773,24.2542,,,unknown
+WinUI,comparison,8,85.6225,17.206,,,unknown
+WinUI,comparison,6,70.6804,18.4977,,,unknown
+WinUI,comparison,8,51.2198,17.3861,,,unknown
+WinUI,comparison,16,68.3217,19.9889,,,unknown
+Tauri,notepad,54,80.1677,53.4229,52.8411,51.944,unknown
+Tauri,comparison,14,66.802,101.7239,,,unknown
+Tauri,comparison,2,34.1797,16.5915,,,unknown
+Tauri,comparison,25,130.7199,20.6303,,,unknown
+Tauri,comparison,25,94.6893,30.8392,,,unknown
+Tauri,comparison,6,52.607,28.7875,,,unknown
