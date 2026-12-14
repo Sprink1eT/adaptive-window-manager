@@ -12,6 +12,8 @@
 
 ## 历史实测与验证
 
+- [2026-12-14 M2 原型安全验证（未通过）](spikes/2026-12-14-stack-safety-validation.md)
+
 - [2026-12-12 UIA 取样与路线实测](spikes/2026-12-12-route-evidence.md) · [历史主张与修订对照](spikes/2026-12-12-route-delta.md)
 
 ## 现行文档（`current/`）
