@@ -10,5 +10,5 @@
 
 | 编号 | 标题 | 状态 |
 | --- | --- | --- |
-| [0001](0001-repo-single-source-of-truth.md) | 仓库是唯一事实来源，决定以合并为准 | 提议 |
-| [0002](0002-github-issues-and-milestones.md) | 任务改用 GitHub Issues 与 Milestones 管理 | 提议 |
+| [0001](0001-repo-single-source-of-truth.md) | 仓库是唯一事实来源，决定以合并为准 | 已采纳 |
+| [0002](0002-github-issues-and-milestones.md) | 任务改用 GitHub Issues 与 Milestones 管理 | 已采纳 |

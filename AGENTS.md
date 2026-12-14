@@ -1,6 +1,6 @@
 # AGENTS.md — 给所有 Agent 的规则
 
-本仓库是一个 Windows 托盘小工具：**内容感知自适应窗口管理器**。所有 Agent 开始前读完本文件、[开发工作流](docs/process/workflow.md)、[多 AI 分工](docs/process/ai-roles.md)、[决策记录](docs/decisions/README.md)、`docs/current/plan.md` 和自己领到的 Issue（旧任务为 `docs/tasks/*.md`）。v0.4 另读 [迁移计划](docs/current/plan-v0.4-tauri.md) 和 [派工与验收](docs/handoff/v0.4-astra-supervisor.md)。产品意图沿用原计划，换栈、阶段和新工程以迁移计划为准。
+本仓库是一个 Windows 托盘小工具：**内容感知自适应窗口管理器**。所有 Agent 开始前读完本文件、[开发工作流](docs/process/workflow.md)、[多 AI 分工](docs/process/ai-roles.md)、[决策记录](docs/decisions/README.md)、`docs/current/plan.md` 和自己领到的 Issue（旧任务为 `docs/tasks/*.md`）。v0.4 另读 [迁移计划](docs/current/plan-v0.4-tauri.md) 和 [派工与验收](docs/handoff/v0.4-astra-supervisor.md)。旧计划供了解产品背景，冲突按已合并 ADR 处理。
 
 ## 项目一句话
 
@@ -16,12 +16,12 @@
 4. **动真实窗口的代码必须在用户的 Windows 上实测**，不能只靠单元测试；纯文档改动除外。
 5. **界面不写死颜色和字号**，按对应工程使用令牌和组件（规则 11）。
 6. **隐私应用（如微信）不截图、不上云**，只走本地模型或只用窗口元数据。
-7. **不编造命令。** 按本文件、任务书、README 和工程清单核实命令，改完先跑相关检查，跑不了要说明原因。
+7. **不编造命令。** 按本文件、Issue、README 和工程清单核实命令，改完先跑相关检查，跑不了要说明原因。
 8. **不提交密钥、截图、`.env`、数据库文件。** 发现敏感信息先提醒用户。
 
 ## v0.4 技术栈与目录
 
-- `app/src-tauri/` 为 Rust stable workspace。Tauri 2 + WebView2，`src/` 负责命令、事件、会话与托盘。契约先在任务书约定，跨模块改签名先上报。
+- `app/src-tauri/` 为 Rust stable workspace。Tauri 2 + WebView2，`src/` 负责命令、事件、会话与托盘。契约变更先改现行契约与共享样例，跨模块改签名先上报。
 - `crates/wm-core` 纯逻辑，不依赖平台。单测移植使用与 Python 相同的输入和期望。`crates/wm-win` 用 windows crate 封装 Win32、DWM、UIA、WGC。入口先确保 Per Monitor V2，平台调用保留规则 3–8，后台任务用 Tauri 事件或命令返回。
 - `app/ui/` 为 React + TypeScript + Vite。存储按阶段用 rusqlite，只读导入旧库。视觉后端用 reqwest，默认仅本机 Ollama，云端须显式开启。
 - 本地日志放 `%LOCALAPPDATA%\AdaptiveWM\logs\`，记录操作、匿名窗口标识、目标与回读、结果和原因，禁止标题、内容和密钥。调试图见规则 6。
@@ -41,7 +41,7 @@
 ```
 src/wm/            包根，模块名见下表
 tests/             pytest，与模块同名：tests/test_store.py
-docs/current/      现行文档：plan.md 计划书（产品意图，冲突时以它为准）、plan-b.md、design-system.md
+docs/current/      现行文档：plan.md 计划书（早期产品意图）、plan-b.md、design-system.md
 docs/process/      开发工作流与多 AI 分工
 docs/decisions/    决策记录（ADR），冲突时以它为准
 docs/tasks/        旧任务规格（新任务改用 GitHub Issues），docs/handoff/ 为交接材料
@@ -75,7 +75,7 @@ docs/research/     调研报告
 5. **不阻塞 UI 线程：** 探测、截图、模型调用都放到工作线程，旧版用 Qt 信号回到主线程，新版使用 Tauri 通道。
 6. **不联网，除非配置明确开启云端 VLM。** 截图不得写到仓库目录；调试截图写到 `%LOCALAPPDATA%\AdaptiveWM\debug\`。
 7. **撤销安全网：** 任何移动或缩放窗口之前，先把原始矩形和 `showCmd` 压入撤销栈；探测中途出错也要在 `finally` 里还原。
-8. **可测试：** 纯逻辑（`store`、`scorer`、`prober` 的搜索策略）必须有单元测试；依赖真实窗口的部分写进任务文件里的“手动测试清单”，并在 PR 里勾选。手动清单要写明用哪个窗口才能走到目标分支（例如被排除的系统窗口走不到拒绝路径）；移动或缩放真实窗口的代码要在日志里逐窗口记录结果（窗口、目标矩形、成功 / 拒绝 / 跳过及原因），真机验收时用户说不清现象也能从日志定位。
+8. **可测试：** 纯逻辑（`store`、`scorer`、`prober` 的搜索策略）必须有单元测试；依赖真实窗口的部分写进 Issue 里的“手动测试清单”，并在 PR 里勾选。手动清单要写明用哪个窗口才能走到目标分支（例如被排除的系统窗口走不到拒绝路径）；移动或缩放真实窗口的代码要在日志里逐窗口记录结果（窗口、目标矩形、成功 / 拒绝 / 跳过及原因），真机验收时用户说不清现象也能从日志定位。
 9. **注释用中文，标识符用英文。** 开发者在借这个项目学习编程，关键函数写清“为什么这样做”。
 10. 不要提交：虚拟环境、`dist/`、`build/`、`*.db`、截图、`.env`、任何 API Key。
 11. 新版用共享组件与 `app/ui/tokens.ts`，旧版用 `wm.ui.widgets` 和 `wm.ui.tokens`。禁止在组件里写颜色和字号字面量，详见 `docs/current/design-system.md`。
@@ -104,7 +104,7 @@ docs/research/     调研报告
 ## Git 工作流
 
 - 主分支 `main`，受保护：只通过 PR 合并。
-- 一个任务一个分支：`feat/<任务编号>-<模块>`，例如 `feat/01-winapi`。
+- 一个任务一个分支：`<类型>/<Issue号>-<模块>`，例如 `feat/01-winapi`。
 - 提交信息用中文或英文都行，格式 `<模块>: <做了什么>`，例如 `store: 支持导出 JSON`。
 - 发版仅限用户明确要求。业务与修复先分别提交、审核和测试，再走 `release/vX.Y.Z` PR。新版统一 `app/package.json`、`app/src-tauri/Cargo.toml` 的应用包与 `app/src-tauri/tauri.conf.json` 三处版本，同步锁文件。旧版仍统一 `pyproject.toml`、`src/wm/__init__.py`、`uv.lock`。只改目标工程，未指定版本只递增补丁位，合并后在合并提交上打同版本 tag 并推送。
 - 改打包配置（`scripts/` 下的 spec、iss、构建脚本，`assets/`）的 PR 会自动跑“打包检查”工作流，只构建不发布；它没过不要合并。
@@ -115,11 +115,11 @@ docs/research/     调研报告
 - **Codex PR 审核（参考，不阻塞）**：执行者提 PR 后即可结束任务，不要等待或轮询 Bot；由主管稍后查看 `chatgpt-codex-connector[bot]` 的审查结果（`gh pr view <n> --json comments,reviews` 与 `gh api repos/<owner>/<repo>/pulls/<n>/comments`）：
   - 若有 finding，直接在对应分支修复、补回归测试，通过本地交叉审核与检查后 `git push` 更新 PR（必要时评论 `@codex review` 触发复检）；
   - 若提示额度耗尽（`status == "failed"`），在总结中诚实标注即可，不阻塞交付。
-- **移交本地 Agent 真机验收**：云端完成每批或每项交付时，在汇总产物与工作总结末尾固定新增“移交本地 Windows Agent 验收提示词”章节，给出可直接复制给本地 Windows Agent 的检查与修正提示词（至少包含：分支名、本地检查命令、Windows 真机必测项、前后端文件边界）。
+- **移交本地 Windows 验收**：交接只发 Issue 与 PR 链接。先在 Issue 补齐分支、检查命令、真机必测项与文件边界，在 PR 记录结果。
 
 ## 执行顺序
 
-v0.4 从 [70](docs/tasks/70-v04-rules.md)、[71](docs/tasks/71-tauri-shell.md)、[72](docs/tasks/72-tauri-ci.md) 开始，M0 验收后再进 M1。下列为旧版顺序。
+v0.4 按已合并 ADR、GitHub Milestones 和 Issue 依赖推进。70–72 为 M0 历史记录。下列为旧版顺序。
 
 1. `00-interfaces` 单独完成并合并（串行，其余任务都依赖它）。
 2. 阶段 1 并行：`01-winapi`、`02-store`、`03-hotkey-tray`；全部合并后做 `04-app-mvp`。
