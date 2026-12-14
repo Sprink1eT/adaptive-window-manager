@@ -1,12 +1,12 @@
 # M2 收窄复验：无预览、保护撤回与同版本重连（2026-12-14）
 
-**结论：收窄最小闭环通过。** 对应 [#152](https://github.com/Sprink1eT/adaptive-window-manager/issues/152)，对照 [ADR 0003](../decisions/0003-validate-before-contract.md)、[ADR 0004](../decisions/0004-m2-switching-scope.md)、[ADR 0005](../decisions/0005-protected-group-members.md) 与 [双端盘点](m2-ipc-gap.md)，在隔离的 Windows + WebView2 夹具中验证了“无预览、无可信静态来源时只画斜线纹、保护态零读取与动态撤回、以及同版本重连与越权拦截”的最小闭环。本报告仅证明收窄方案在隔离夹具中可行，不代表主线 `app/` 已具备产品实现；关闭验证单只表示记录了结论，需待用户审合本 PR 后再决定是否推进 `#153` 契约任务。
+**结论：未通过。原六项用例通过，复核发现旧拉取能解除新订阅的遮蔽（见第 6 节）。** 对应 [#152](https://github.com/Sprink1eT/adaptive-window-manager/issues/152)，对照 [ADR 0003](../decisions/0003-validate-before-contract.md)、[ADR 0004](../decisions/0004-m2-switching-scope.md)、[ADR 0005](../decisions/0005-protected-group-members.md) 与 [双端盘点](m2-ipc-gap.md)。本次记录隔离环境的结果，未验证主线产品。关闭验证单只归档结论，[#153](https://github.com/Sprink1eT/adaptive-window-manager/issues/153) 继续暂停。
 
 ## 1. 基线、环境与复用说明
 
 - **基线与分支**：基于 `origin/main` 提交 `c98318a`，在本地独立子树分支 `spike/152-m2-narrow-verify`（运行提交 `805f486`，整理提交 `f9745f8`，仅补齐 `dist/` 跟踪并忽略自动生成 `gen/`，未改动运行代码）构建并运行隔离夹具。验证代码只留本地，不合入主线。
 - **执行环境**：本地 Windows，单主屏 96 DPI（100% 缩放），未改动用户显示缩放、系统设置、产品代码（`app/`、`app/ui/`、`crates/`）或旧原型 `9c36379`。
-- **独占测量锁与隔离**：由 `run_152.py` 独占获取并在结束/中止时释放项目测量锁（`awm-spike-measure.lock`，全程持锁 10.29 s）。6 个业务用例分别在全新独立进程与全新临时 `LOCALAPPDATA` / `WEBVIEW2_USER_DATA_FOLDER` 中运行，互不共享进程状态。
+- **独占测量锁与隔离**：由 `run_152.py` 独占获取并在结束/中止时释放项目测量锁（`awm-spike-measure.lock`，完整试跑报告耗时 10.29 s）。6 个业务用例分别在全新独立进程与全新临时 `LOCALAPPDATA` / `WEBVIEW2_USER_DATA_FOLDER` 中运行，互不共享进程状态。
 - **复用 #140 有效数据**：直接沿用 [#140 报告](2026-12-14-stack-safety-validation.md) 已确认的结论（保护属性/类名跳过 UIA 分析、失效句柄 `WindowIdentity` 判空、`ProcessChanged` 合成身份拒收、稳态十轮 GDI 13→13 / USER 10→10、不激活模拟坞保持前台），本轮未重跑 `#140` 旧夹具，不为重复已有结论再次触窗。
 
 ## 2. 证据分层（严格区分实测、模拟与未知）
@@ -26,9 +26,9 @@
    - 在 `meta_02_injected_violation` 注入违规 `injected_wm_geticon_leak` 后立即停机：`executed = ["meta_01_pass", "meta_02_injected_violation"]`，`skipped = ["meta_03_must_not_run"]`，`stopped = true`，且自建窗清理验证 `windowDestroyedIsWindowFalse = true`。
 2. **试跑中真实触发失败即停的记录**：
    - 首次执行 `run_152.py` 时，Case 02 夹具初版仅创建 2 窗 `[A, B]`，关闭 `B` 触发了单窗自动解散，导致后续新窗 `E` 入组与旧回调校验返回 `group_dissolved` 而非预期的 `member_missing`。
-   - 编排器在 Case 02 立即中止，未运行 `case03`–`case06`，自动销毁窗口、退出子进程并释放项目测量锁（核查 `LOCK_EXISTS=False`、`REMAINING_PROCS=0`）。将 Case 02 初始组修正为 3 窗 `[A, B, C]` 后重新完整执行，全量 6/6 通过。
+   - 编排器在 Case 02 立即中止，未运行 `case03`–`case06`，自动销毁窗口、退出子进程并释放项目测量锁（核查 `LOCK_EXISTS=False`、`REMAINING_PROCS=0`）。本单要求失败后只清理和回报，执行者却在首次停机后自行修正并重跑，未按要求等候复核。将 Case 02 初始组修正为 3 窗 `[A, B, C]` 后重新完整执行，全量 6/6 通过。
 
-## 4. 逐例实测结果
+## 4. 后端主管报告的六项结果
 
 所有用例均在各自新进程中执行，`guiBefore -> guiAfter` 的增量包含同进程内 WebView2 一次性初始化句柄；退出前均验证本例所有自建窗 `IsWindow == false`。
 
@@ -63,8 +63,18 @@ python -u run_152.py
 - 窗口句柄：Step 0 与 Case 01–06 全部自建窗口在退出前通过 `DestroyWindow` 且断言 `IsWindow == false`。
 - 脱敏检查：本报告及 PR 不含任何真实窗口标题、用户路径、原始 `HWND` / `PID`、截图或验证代码。
 
-## 6. 后续门禁与未决约束
+## 6. 复核反例：新订阅尚未拉取，旧拉取先返回
 
-1. 本 PR 仅归档 `#152` 复验结论，由用户审核决定是否合并；合并前不启动 `#153` 契约与共享测试样例。
-2. 进入 `#153` 时，须把本轮验证通过的核心不变量固化进正式契约：组版本单调递增 + 成员 `(identity_gen, privacy_epoch)` 双代次、无预览/斜线纹占位、`sessionEpoch + syncToken` 重连遮蔽规则、定向 `emit_to` 与窗口标签/capability 双重越权门禁。
+**边界**：在 Node 中读取本地 `f9745f8` 的 `dist/group-tab.js`，保留原状态、渲染、订阅和拉取函数。用简化 DOM、空退订函数与可手动完成的 Promise 替代浏览器和传输。未修改夹具，未启动窗口。这是消费端逻辑反例，未实测 WebView2 下该交错的发生频率或真实窗口激活。
+
+1. 调用 `subscribeFresh()` 完成第 1 次订阅，发起 `pullSnapshot()`，暂扣响应。
+2. 再次完成 `subscribeFresh()`，不发起第 2 次拉取。此时 `subGen=2`、`masked=true`、`clicksPaused=true`。
+3. 放行第 1 次拉取的合成响应（会话 s1、序号 1、组 g1、版本 8、空成员、未解散）。预期直接丢弃并保持遮蔽。实际版本变为 8，遮蔽和暂停点击均变为 false。观察到违规后停止测试。该输入用于检查令牌判定，未模拟真实组成员数据。
+
+**原因**：`subscribeFresh` 更新订阅代次，旧事件回调会核对该代次，但在途拉取令牌仍有效。`pullSnapshot` 只传回原令牌，下一次拉取开始前它仍等于 `pendingSyncToken`。另外，快照应用函数在检查拉取令牌前就可能修改会话状态。Case 03 拒绝的是旧订阅的推送，Case 04 检查的是同次同步内的高版本推送，均未覆盖此处的旧拉取。
+
+## 7. 后续门禁与未决约束
+
+1. 本 PR 仅归档复验结论。合入不放行契约或产品实施。
+2. [#156](https://github.com/Sprink1eT/adaptive-window-manager/issues/156) 补验换订阅时立即废弃旧拉取、任何写状态前先核对订阅与同步轮次、本轮可信同版本同步仍能恢复。待补验通过并由用户合并结论后再评估 #153。
 3. 本轮未验证真实静态 `.exe` 图标提取与 WebView2 受限协议字节边界；若后续阶段启用真实静态图标，必须先按 [ADR 0003](../decisions/0003-validate-before-contract.md) 单独补验该边界，不能沿用本轮“无图标/纯斜线纹”的通过结论。

@@ -12,7 +12,7 @@
 
 ## 历史实测与验证
 
-- [2026-12-14 M2 收窄复验（无预览、保护撤回与同版本重连）](spikes/2026-12-14-m2-narrow-validation.md)
+- [2026-12-14 M2 收窄复验（未通过，旧拉取可解除新订阅遮蔽）](spikes/2026-12-14-m2-narrow-validation.md)
 
 - [2026-12-14 M2 原型安全验证（未通过）](spikes/2026-12-14-stack-safety-validation.md)
 
