@@ -2,6 +2,14 @@
 
 文档按“现行 / 归档（按版本号）/ 调研”分类。代码按功能分包，见 [AGENTS.md](../AGENTS.md) 的模块表。
 
+## 工作流与决策（先读这里）
+
+| 文件 | 内容 |
+| --- | --- |
+| [process/workflow.md](process/workflow.md) | 开发工作流：阶段、完成的定义、分支与提交 |
+| [process/ai-roles.md](process/ai-roles.md) | 多个 AI 的分工与交接规则 |
+| [decisions/README.md](decisions/README.md) | 决策记录（ADR）索引，冲突时以已合并 ADR 为准 |
+
 ## 现行文档（`current/`）
 
 | 文件 | 内容 |

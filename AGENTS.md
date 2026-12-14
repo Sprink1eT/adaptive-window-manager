@@ -1,12 +1,12 @@
 # AGENTS.md — 给所有 Agent 的规则
 
-本仓库是一个 Windows 托盘小工具：**内容感知自适应窗口管理器**。所有 Agent 开始前读完本文件、`docs/current/plan.md` 和自己领到的 `docs/tasks/*.md`。v0.4 另读 [迁移计划](docs/current/plan-v0.4-tauri.md) 和 [派工与验收](docs/handoff/v0.4-astra-supervisor.md)。产品意图沿用原计划，换栈、阶段和新工程以迁移计划为准。
+本仓库是一个 Windows 托盘小工具：**内容感知自适应窗口管理器**。所有 Agent 开始前读完本文件、[开发工作流](docs/process/workflow.md)、[多 AI 分工](docs/process/ai-roles.md)、[决策记录](docs/decisions/README.md)、`docs/current/plan.md` 和自己领到的 Issue（旧任务为 `docs/tasks/*.md`）。v0.4 另读 [迁移计划](docs/current/plan-v0.4-tauri.md) 和 [派工与验收](docs/handoff/v0.4-astra-supervisor.md)。产品意图沿用原计划，换栈、阶段和新工程以迁移计划为准。
 
 ## 项目一句话
 
 按一个快捷键，当前窗口变成“内容刚好装下、面积尽量小”的尺寸，结果按应用缓存，下次 100 ms 内恢复。先做能力 A（单窗口），能力 B（多窗口 + 本地视觉模型排布）只做预研。
 
-> `docs/archive/v0.1-capability-a/smart_window_layout_handoff.md` 是更早的一版规格，里面的工程坑点和撤销栈设计已吸收进本仓库的任务文件。两者冲突时（例如快捷键、目录结构、依赖选型），**以 `AGENTS.md`、`docs/current/plan.md` 和 `docs/tasks/` 为准**。
+> `docs/archive/v0.1-capability-a/smart_window_layout_handoff.md` 是更早的一版规格，里面的工程坑点和撤销栈设计已吸收进本仓库的任务文件。两者冲突时（例如快捷键、目录结构、依赖选型），**以已合并的 ADR、`AGENTS.md` 和现行文档为准**。
 
 ## 最重要的 8 条（先看这里）
 
@@ -42,7 +42,9 @@
 src/wm/            包根，模块名见下表
 tests/             pytest，与模块同名：tests/test_store.py
 docs/current/      现行文档：plan.md 计划书（产品意图，冲突时以它为准）、plan-b.md、design-system.md
-docs/tasks/        进行中的任务规格（v0.3：50–60），docs/handoff/ 为交接材料
+docs/process/      开发工作流与多 AI 分工
+docs/decisions/    决策记录（ADR），冲突时以它为准
+docs/tasks/        旧任务规格（新任务改用 GitHub Issues），docs/handoff/ 为交接材料
 docs/archive/      已完成阶段的任务文件与交接稿，按版本号分档（v0.1 能力 A、v0.2 能力 B），索引见 docs/README.md
 docs/research/     调研报告
 ```
