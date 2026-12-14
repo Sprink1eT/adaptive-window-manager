@@ -104,7 +104,7 @@ docs/research/     调研报告
 ## Git 工作流
 
 - 主分支 `main`，受保护：只通过 PR 合并。
-- 一个任务一个分支：`<类型>/<Issue号>-<模块>`，例如 `feat/01-winapi`。
+- 一个任务一个分支：`<类型>/<Issue号>-<模块>`，例如 `docs/148-doc-alignment`。
 - 提交信息用中文或英文都行，格式 `<模块>: <做了什么>`，例如 `store: 支持导出 JSON`。
 - 发版仅限用户明确要求。业务与修复先分别提交、审核和测试，再走 `release/vX.Y.Z` PR。新版统一 `app/package.json`、`app/src-tauri/Cargo.toml` 的应用包与 `app/src-tauri/tauri.conf.json` 三处版本，同步锁文件。旧版仍统一 `pyproject.toml`、`src/wm/__init__.py`、`uv.lock`。只改目标工程，未指定版本只递增补丁位，合并后在合并提交上打同版本 tag 并推送。
 - 改打包配置（`scripts/` 下的 spec、iss、构建脚本，`assets/`）的 PR 会自动跑“打包检查”工作流，只构建不发布；它没过不要合并。
