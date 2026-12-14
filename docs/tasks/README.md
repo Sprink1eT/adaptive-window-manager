@@ -1,5 +1,7 @@
 # v0.3 开发任务与进度（已收尾）
 
+> **2026-12-14 起**：新任务一律开 GitHub Issue，不再新建本目录下的文件（[ADR 0002](../decisions/0002-github-issues-and-milestones.md)）。本目录保留作历史。
+
 来源：用户 2026-12-07 对 [ux-ideas.md](../proposals/ux-ideas.md) 的逐条意见。每个任务 = 一个分支 = 一个 PR（见 [AGENTS.md](../../AGENTS.md)）。设计语言见 [design-language.md](../current/design-language.md)。
 
 > **2026-12-11 收尾**：v0.3 已收尾。60b、61b 等前端事项推迟到 v0.4，完整清单见 [v0.4-todo.md](v0.4-todo.md)；本文的任务说明、分工与执行顺序保留为 v0.3 历史记录。
