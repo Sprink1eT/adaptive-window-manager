@@ -210,7 +210,7 @@
 | 已由本增补锁定 | 明确未做（契约合入后的实施单） |
 | --- | --- |
 | 共享样例 `app/ui/src/ipc/fixtures/m2-group-v1.json`：4 个拟注册命令、2 个拟注册事件的请求/响应/负载、枚举、授权矩阵、正反例与状态场景。既有 `contract-v1.json` 一字未改 | 不注册这 4 个命令与 2 个事件；不改 `CONTRACT_VERSION`（仍 `1.0.0`）；不改 `capabilities/default.json`；不新建 `group-tab` 窗口、不改 `tauri.conf.json` |
-| 双端测试镜像校验器与消费端参考状态机（TS：`app/ui/src/ipc/m2-group-contract.test.ts`；Rust：`app/src-tauri/src/ipc/m2_contract_fixture.rs`，仅在 `mod.rs` 加一行 `#[cfg(test)]` 声明）：形状校验、正反例独立断言、逐步状态场景 | 真实/模拟适配器不新增 M2 方法；后端不枚举组状态、不发事件、不核验真实窗口；不注册加选/确认/取消热键；不实现产品界面、激活逻辑、拖放、舞台事件、颜色字段或真实图标服务 |
+| 双端测试镜像校验器与消费端参考状态机（TS：`m2-group-mirror.ts` + `m2-group-contract.test.ts` + `m2-group-state-machine.test.ts`；Rust：`app/src-tauri/src/ipc/m2_contract_fixture/` 子模块 `shapes`/`shape_tests`/`state_machine`，`ipc/mod.rs` 仅保留一行 `#[cfg(test)]` 声明）：形状校验、正反例独立断言、逐步状态场景 | 真实/模拟适配器不新增 M2 方法；后端不枚举组状态、不发事件、不核验真实窗口；不注册加选/确认/取消热键；不实现产品界面、激活逻辑、拖放、舞台事件、颜色字段或真实图标服务 |
 
 窗口列表（`list_windows` / `ipc://windows-changed` 的 `WindowInfo[]`）只描述单个窗口，**不是组状态**：组存在与否、成员顺序、当前项都不得由它推导。
 
@@ -220,7 +220,7 @@
 | --- | --- | --- | --- |
 | 加选提示 | 后端原生热键取当时前台并核验身份 → `ipc://selection-state-changed` → `group-tab` WebView 的加选提示 | 只有将来获准的 `group-tab` 标签可订阅；后端定向投递，禁止全局广播 | `selectionRoundId` 首次加选创建，至 `confirmed`/`cancelled` 终态结束；终态后同轮墓碑 |
 | 组标签 | 后端组状态 → `ipc://group-state-changed` 事件与 `get_group_state` 拉取 → `group-tab` 组旁标签 | 同上；`main` 与其余标签窗口一律不得收到组/加选事件，也不得调用组命令 | 组自确认建组（`stateVersion=1`）至解散墓碑；解散后同会话保留墓碑供拉取对账，`groupId` 同会话不复用 |
-| 主动切换 | 标签点击、仅指针位于标签上时的标签内滚轮、或原生切换热键产生意图 → `activate_group_member` → 后端复核并回读前台 → 标签按回读快照更新高亮 | 命令调用方必须是获准标签；框架给出的调用方标签是唯一凭据，前端自报的窗口名、`sessionId`、`groupId` 都只是待比对的期望值 | 单次意图止于响应应用或被新订阅代次丢弃；不产生持久授权 |
+| 主动切换 | 标签点击、仅指针位于标签上时的标签内滚轮、或原生切换热键产生意图 → `activate_group_member`（请求携带 `sessionId`、`groupId`、`expectedStateVersion`，均为期望值）→ 后端依次核对会话、组与版本并回读前台 → 标签按回读快照更新高亮 | 命令调用方必须是获准标签；框架给出的调用方标签是唯一凭据，前端自报的窗口名、`sessionId`、`groupId` 都只是待比对的期望值 | 单次意图止于响应应用或被新订阅代次丢弃；不产生持久授权 |
 | 移出成员 | 标签菜单意图 → `remove_group_member` → 后端复核 → 新组快照 | 同切换 | 单次操作；剩余不足 2 窗即解散并撤标签 |
 
 权限落点必须分三层、缺一不可，实施单核实 Tauri 2 的实际权限形态后再定：① `group-tab` 独立能力文件只授最小监听/退订；② 后端只向获准标签定向投递（`emit_to` 一类），不得照搬撤销状态的全局发送；③ 每条组命令在读任何组状态前先核验框架调用方标签，未授权直接拒绝且不回带快照（错误形状见下）。仅检查前端传来的字符串不算授权。
@@ -258,10 +258,10 @@
 | --- | --- | --- | --- |
 | `get_group_state` | `{}` | `{ group: GroupSnapshot \| null }` | `null` = 本会话尚无组（前端清除基线、无标签）；解散过的会话返回墓碑。后端以框架调用方标签鉴权后才读状态 |
 | `get_selection_state` | `{}` | `{ selection: SelectionSnapshot \| null }` | `null` = 无进行中的轮次（或已终态） |
-| `remove_group_member` | `{ groupId, expectedStateVersion, windowId }` | `{ result, group }`，`result ∈ removed \| dissolved \| stale_state \| member_not_found` | 先鉴权、再比期望版本；版本不合 → `stale_state` 并回带当前权威快照（不删成员）；版本合但成员不在 → `member_not_found`；删除即时 +1 版本；剩不足 2 → `dissolved` 墓碑。移出当前项不自动激活他人 |
-| `activate_group_member` | `{ groupId, expectedStateVersion, windowId }` | `{ result, group, confirmedForegroundWindowId }`，`result ∈ activated \| stale_state \| member_not_found \| dissolved \| identity_unverifiable \| foreground_mismatch` | 拒绝顺序：鉴权 → 组存在且未解散 → 版本（不合 `stale_state`）→ 成员与身份复核（失效/句柄复用迹象等不可核实 → `identity_unverifiable`，绝不改激活相邻成员）→ 隐私/权限复核 → 激活 → **回读前台身份**。只有回读命中目标才 `activated` 且 `confirmedForegroundWindowId` 与快照 `currentWindowId` 同为目标；其余结果 `confirmedForegroundWindowId` 必 `null`，前端不得据请求意图高亮 |
+| `remove_group_member` | `{ sessionId, groupId, expectedStateVersion, windowId }` | `{ result, group: GroupSnapshot \| null }`，`result ∈ removed \| dissolved \| stale_state \| member_not_found` | 先鉴权，再依次核对 `sessionId`、`groupId`、`expectedStateVersion`；任一不合 → `stale_state`（本会话尚无组时 `group: null`，存在活跃组或解散墓碑时回带最新快照，不删成员）；版本合但成员不在 → `member_not_found`；删除即时 +1 版本；剩不足 2 → `dissolved` 墓碑。移出当前项不自动激活他人 |
+| `activate_group_member` | `{ sessionId, groupId, expectedStateVersion, windowId }` | `{ result, group: GroupSnapshot \| null, confirmedForegroundWindowId }`，`result ∈ activated \| stale_state \| member_not_found \| dissolved \| identity_unverifiable \| foreground_mismatch` | 拒绝顺序：鉴权 → `sessionId` → 组存在且未解散 → `groupId` 与版本（不合 `stale_state`，无组时 `group: null`）→ 成员与身份复核（失效/句柄复用迹象等不可核实 → `identity_unverifiable`，绝不改激活相邻成员）→ 隐私/权限复核 → 激活 → **回读前台身份**。只有回读命中目标才 `activated` 且 `confirmedForegroundWindowId` 与快照 `currentWindowId` 同为目标；其余结果 `confirmedForegroundWindowId` 必 `null`，前端不得据请求意图高亮。`group` 为 `null` 只允许配 `stale_state`（两端校验器强制） |
 
-未授权拒绝复用既有错误形状：`invalid_argument { field: "caller", reason: "unauthorized_caller" }`（样例锁定），且不带任何组快照。被版本/成员竞态挡下的情况一律用结果枚举表达，不抛错，因为它们是正常竞态而非故障；实施时不得再为同一竞态另造错误码覆盖结果枚举。
+未授权拒绝复用既有错误形状：`invalid_argument { field: "caller", reason: "unauthorized_caller" }`（样例锁定），且不带任何组快照——这是 M2 唯一新增的错误样例（成员缺失/失效一律走结果枚举，不用 `window_not_found` 一类错误表达竞态）。被版本/成员竞态挡下的情况一律用结果枚举表达，不抛错，因为它们是正常竞态而非故障；实施时不得再为同一竞态另造错误码覆盖结果枚举。
 
 拟注册事件：`ipc://group-state-changed` 负载即 `GroupSnapshot`；`ipc://selection-state-changed` 负载即 `SelectionSnapshot`。两者只定向投递获准标签。
 
@@ -278,7 +278,7 @@
 1. **换订阅即冷却**：建立新订阅代次时立刻清空在途拉取令牌、遮蔽并暂停点击、作废在途激活意图；旧基线只保留作版本比较。并发重订阅时，较晚才返回的旧监听必须立即退订且绝不覆写当前退订句柄（监听不泄漏）。
 2. **入口门禁先于一切写状态**：推送先验来源代次，拉取/命令响应先验捕获代次与令牌；任一不合只计丢弃计数，绝不修改会话/版本/成员/当前项/遮蔽态，也绝不清当前轮令牌。旧响应在本轮拉取开始前返回同样被拒（这是 #156 的核心反例）。
 3. **推送永远不能解除遮蔽**。同会话同组、版本更高的本代次推送可推进基线（内容先撤回不可信成员，如保护翻转），但遮蔽保持到本轮可信拉取闭环；同版本推送按重复丢弃，较旧按过期丢弃。
-4. **只有本轮可信拉取能解遮蔽**（须通过第 2 条门禁的令牌）：同会话同组同版本同内容 → 仅同步即可恢复（组未变时等更高版本会永久遮蔽）；更高版本 → 应用后恢复；更低版本 → 内容丢弃，只有当同步期间已应用本代次推送把基线推进到更高版本时才算闭环并恢复，否则保持遮蔽并须重新拉取。后端重启/换组只能由可信拉取重置基线（接受新会话的低版本与新 `groupId`），推送跨会话一律丢弃；活动组收到换组推送 → 丢弃并遮蔽待拉取，墓碑组收到新组推送才可推进。
+4. **只有本轮可信拉取能解遮蔽**（须通过第 2 条门禁的令牌）：同会话同组同版本同内容 → 仅同步即可恢复（组未变时等更高版本会永久遮蔽）；更高版本 → 应用后恢复；更低版本 → 内容丢弃，只有当同步期间已应用本代次推送把基线推进到更高版本时才算闭环并恢复，否则保持遮蔽并须重新拉取。后端重启/换组只能由可信拉取重置基线（接受新会话的低版本与新 `groupId`），推送跨会话一律丢弃；活动组收到换组推送 → 丢弃并遮蔽待拉取，墓碑组收到新组推送才可推进。同会话内若基线已在同步期间被本代次推送推进到新组，或来拉取属于已解散的旧组，该拉取按过期丢弃（只闭环同步或保持遮蔽），绝不回滚到旧组。
 5. **解散不复活**：墓碑基线面前同 `groupId` 的非解散快照（无论版本高低）一律丢弃；但本轮可信拉取带回同版本解散墓碑时可解遮蔽（保持解散、空成员）。`get_group_state` 的可信 `null` 建立“无组”基线：解遮蔽、无标签、点击派生为暂停。
 6. **隐私版本只进不退**：任一共同成员的 `privacyVersion` 回退 → 整快照丢弃。应用快照时按新成员表重建图标缓存：移出、翻转、解散、换会话都会自动撤回该成员的旧引用；恢复普通只认本轮新快照（其 `iconRef` 为空就画空缺，不复活旧图）。
 7. **高亮只认已应用快照的 `currentWindowId`**：点击/滚轮/按键意图本身不改高亮、无乐观更新；激活响应必须属本代次并通过同一快照门（会话/组/版本/隐私版本）后，其组快照的当前项才生效。自己尚未被确认时不得抢先高亮（`foreground_mismatch` 时高亮向回读的实际前台对账）。
@@ -311,7 +311,7 @@
 - Rust 测试（`app/src-tauri/src/ipc/` 内）：把每个样例反序列化进对应类型，再序列化回来与样例逐值比对；每个枚举用穷尽 match 从变体生成线缆值与 `enums` 段比对（加变体时 match 不穷尽、编译即红）；`invalid_samples` 按 kind 断言拒绝；版本用例断言两端同一判定表。
 - 前端测试（`app/ui/src/ipc/*.test.ts`）：运行时校验器解析每个样例并逐字段重组后与样例深比对；模拟适配器在默认配置下逐命令产出必须等于样例响应；事件推送给订阅者的负载必须等于样例负载。
 - 负例（实现阶段实测，输出随回报附上，不入仓）：把 Rust 与 TS 两端各改一个字段名（如 `windowId` → `window_id`）分别跑测试确认双端都变红，再改回。
-- M2 增补（#153）：共享样例 `m2-group-v1.json` 独立于 `contract-v1.json`，双端测试共读同一份文件，分三层断言、不得混报——**形状层**：测试内镜像校验器逐字段重组/往返正例，`invalid_samples` 按 `kind` 独立断言拒绝（含禁用成员字段、URL/路径形图标引用、悬空当前项、解散/单成员活动组、激活未经回读确认等），枚举与授权矩阵、热键兼容段与两端锁定值比对；**状态语义层**：测试内参考状态机逐步执行 `state_scenarios`/`selection_scenarios` 并断言每步期望（同版本可信拉取解遮蔽、旧订阅推送与旧拉取进不了新轮、拉取中收到更新后旧拉取才闭环、跨会话重置、解散不复活、隐私翻转撤回与版本回退丢弃、成员移出后旧快照不恢复、并发重订阅监听不泄漏、未回读确认不抢先高亮）；**真实运行时层**：本增补未注册命令/事件、未改权限与窗口，真实调用方鉴权、定向投递、WebView 渲染、Win32 身份/隐私/提权复核与前台回读、静态图标提取均**未测**，留待实施单与主管 Windows 机械验收（ADR 0007），不得拿形状/模拟结果冒充运行时通过。
+- M2 增补（#153）：共享样例 `m2-group-v1.json` 独立于 `contract-v1.json`，双端测试共读同一份文件，分三层断言、不得混报——**形状层**：测试内镜像校验器逐字段重组/往返正例，`invalid_samples` 按 `kind` 独立断言拒绝（含禁用成员字段、URL/路径/`data:` 形图标引用、悬空当前项、解散/单成员活动组、激活未经回读确认、无组响应的非 stale 结果、请求缺参/空会话/零期望版本/错会话等），枚举与授权矩阵、热键兼容段与两端锁定值比对；**状态语义层**：测试内参考状态机逐步执行 `state_scenarios`/`selection_scenarios` 并断言每步期望（同版本可信拉取解遮蔽、旧订阅推送与旧拉取进不了新轮且不清除新一轮令牌、拉取中收到更新后旧拉取才闭环、跨会话重置与跨会话在途旧拉取、解散不复活且已解散旧组拉取不回滚已推进的新组、隐私翻转撤回与版本回退丢弃、成员移出后旧快照不恢复、并发重订阅两种返回顺序下监听均不泄漏、确认终态墓碑、未回读确认不抢先高亮）；**真实运行时层**：本增补未注册命令/事件、未改权限与窗口，真实调用方鉴权、定向投递、WebView 渲染、Win32 身份/隐私/提权复核与前台回读、静态图标提取均**未测**，留待实施单与主管 Windows 机械验收（ADR 0007），不得拿形状/模拟结果冒充运行时通过。
 
 ## 检查与真机清单
 
