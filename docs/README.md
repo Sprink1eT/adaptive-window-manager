@@ -16,6 +16,8 @@
 
 - [2026-12-12 UIA 取样与路线实测](spikes/2026-12-12-route-evidence.md) · [历史主张与修订对照](spikes/2026-12-12-route-delta.md)
 
+- [M2 临时组与舞台 IPC 差异盘点](spikes/m2-ipc-gap.md)
+
 ## 现行文档（`current/`）
 
 | 文件 | 内容 |
