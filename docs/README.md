@@ -18,7 +18,7 @@
 
 | 文件 | 内容 |
 | --- | --- |
-| [plan.md](current/plan.md) | 产品计划书（意图，冲突时以它为准） |
+| [plan.md](current/plan.md) | 产品计划书（早期产品意图，冲突按已合并 ADR 处理） |
 | [plan-b.md](current/plan-b.md) | 能力 B（多窗口排布）方案 |
 | [plan-v0.4-tauri.md](current/plan-v0.4-tauri.md) | v0.4 迁移计划：改用 Tauri 2 的依据、栈约定、里程碑与验收 |
 | [design-system.md](current/design-system.md) | Fluent 2 设计系统：令牌、组件、动效 |

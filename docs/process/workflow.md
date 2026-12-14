@@ -47,6 +47,12 @@
 - 每个 Issue 归入一个 Milestone，并打标签：`type:任务` / `type:验证` / `type:缺陷` / `type:决策`，以及所属模块。
 - Issue 编号就是任务编号，不再手工编号，避免重号。
 
+验证 Issue 先归准备里程碑。验证分支不合入，由记录结果和退出条件达成情况的文档 PR 用 `Closes #N` 关闭验证单。通过后另排实施。
+
+## 现行契约
+
+[77 号契约](../tasks/77-ipc-contract.md) 在单独迁移前仍是 IPC 的唯一现行文本。迁移时把正文移入 `docs/contracts/`，原址只留历史索引，并同步双端引用。禁止两处维护正文。
+
 ## 分支与提交
 
 - 分支名：`类型/Issue号-简述`，如 `feat/142-edge-tab`、`spike/150-uia-quality`、`docs/141-workflow`。

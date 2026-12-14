@@ -1,6 +1,6 @@
 # v0.4 迁移计划：改用 Tauri 2
 
-> 2026-12-12 用户拍板。本文说明从 Python + PySide6 迁移到 Tauri 2（Rust 后端 + React 前端）的范围、顺序和验收办法。产品意图仍以 `docs/current/plan.md`、`plan-b.md` 为准；本文只管“怎么换栈”。
+> 2026-12-12 用户拍板。本文说明从 Python + PySide6 迁移到 Tauri 2（Rust 后端 + React 前端）的范围、顺序和验收办法。旧计划只提供产品背景，冲突按[已合并 ADR](../decisions/README.md)处理，排期见 GitHub Milestones。
 
 ## 1. 决定与依据
 
