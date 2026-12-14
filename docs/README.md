@@ -12,6 +12,8 @@
 
 ## 历史实测与验证
 
+- [2026-12-14 M2 重连补验（跨订阅旧拉取，通过）](spikes/2026-12-14-m2-reconnect-stale-pull-validation.md)
+
 - [2026-12-14 M2 收窄复验（未通过，旧拉取可解除新订阅遮蔽）](spikes/2026-12-14-m2-narrow-validation.md)
 
 - [2026-12-14 M2 原型安全验证（未通过）](spikes/2026-12-14-stack-safety-validation.md)
