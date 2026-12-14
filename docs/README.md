@@ -10,6 +10,10 @@
 | [process/ai-roles.md](process/ai-roles.md) | 多个 AI 的分工与交接规则 |
 | [decisions/README.md](decisions/README.md) | 决策记录（ADR）索引，冲突时以已合并 ADR 为准 |
 
+## 历史实测与验证
+
+- [2026-12-12 UIA 取样与路线实测](spikes/2026-12-12-route-evidence.md) · [历史主张与修订对照](spikes/2026-12-12-route-delta.md)
+
 ## 现行文档（`current/`）
 
 | 文件 | 内容 |
