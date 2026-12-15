@@ -353,9 +353,7 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
     /// 不还原写入前经后端钩子登记自写保护（在恢复循环内逐项执行）。
     /// 无绑定入口：执行后与 undo_last 同步提示相位（#170）。
     pub fn execute_auto_fit_undo_last(&self) -> Result<UndoState, IpcError> {
-        let state = self.execute_undo_last_internal()?;
-        self.sync_toast_after_external_undo(&state);
-        Ok(state)
+        self.execute_undo_last()
     }
 }
 

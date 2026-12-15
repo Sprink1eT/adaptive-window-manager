@@ -15,7 +15,8 @@ use super::window_fake::{FakeIdentity, FakeSnapshot, RestoreGate};
 use super::{build_runtime, rect, FakeRuntime};
 use crate::ipc::auto_fit::{
     AutoFitHoldAction, AutoFitHoldResult, AutoFitToastPhase, FailureCategory, FittedSize,
-    SetAutoFitToastHoldRequest, UndoAutoFitToastRequest, UndoAutoFitToastResult,
+    ReportToastSurfaceEmptyRequest, ReportToastSurfaceEmptyResult, SetAutoFitToastHoldRequest,
+    UndoAutoFitToastRequest, UndoAutoFitToastResult,
 };
 
 const APP_KEY: &str = "app_0123456789abcdef0123456789abcdef";
@@ -300,7 +301,7 @@ fn probe_no_block<T: Send + 'static>(name: &str, work: impl FnOnce() -> T + Send
 }
 
 #[test]
-fn 绑定撤销恢复期间三命令不阻塞且不误撤无关组() {
+fn 绑定撤销恢复期间四命令不阻塞且不误撤无关组() {
     let (runtime, rig) = build_runtime(LaunchMode::Normal, false);
     let snap = adapt(&runtime, &rig, 401);
     let gate = RestoreGate::new();
@@ -324,6 +325,18 @@ fn 绑定撤销恢复期间三命令不阻塞且不误撤无关组() {
     .expect("恢复期间提示快照应可读");
     assert_eq!(toast.phase, AutoFitToastPhase::Consumed);
     assert_eq!(toast.revision, 2);
+    let empty = ReportToastSurfaceEmptyRequest {
+        session_id: toast.session_id.clone(),
+        last_toast_seq: toast.toast_seq,
+        last_revision: toast.revision,
+    };
+    let pending = empty.clone();
+    let rt = runtime.clone();
+    let report = probe_no_block("report_toast_surface_empty", move || {
+        rt.report_toast_surface_empty_ipc(&pending).unwrap()
+    });
+    assert_eq!(report.result, ReportToastSurfaceEmptyResult::StaleState);
+    assert_eq!(report.toast, Some(toast));
     let rt = runtime.clone();
     let state = probe_no_block("get_auto_fit_state", move || rt.auto_fit_snapshot_ipc());
     state.validate().expect("开关快照应合法");
@@ -354,6 +367,13 @@ fn 绑定撤销恢复期间三命令不阻塞且不误撤无关组() {
         .expect("绑定撤销应成功");
     assert_eq!(resp.result, UndoAutoFitToastResult::Undone);
     assert_eq!(resp.toast.unwrap().revision, 2, "成功不重复推进修订");
+    assert_eq!(
+        runtime
+            .report_toast_surface_empty_ipc(&empty)
+            .unwrap()
+            .result,
+        ReportToastSurfaceEmptyResult::Hidden
+    );
     assert!(!runtime.undo_state_ipc().unwrap().can_undo);
     assert_eq!(
         rig.windows

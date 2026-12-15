@@ -1,0 +1,142 @@
+//! 空面复核与独立兜底。这里保存承载窗状态，线缆相位仍由提示服务推进。
+
+use std::collections::HashMap;
+
+use crate::ipc::auto_fit::{
+    AutoFitToastPhase, ReportToastSurfaceEmptyRequest, ReportToastSurfaceEmptyResponse,
+    ReportToastSurfaceEmptyResult, AUTO_FIT_HARD_CAP_MS,
+};
+
+use super::auto_fit_toast::{AutoFitToastService, ToastEffects};
+
+/// 旧普通卡最长展示 60 秒，再留 5 秒给退场和同步。
+const FALLBACK_DELAY_MS: u64 = AUTO_FIT_HARD_CAP_MS + 5_000;
+
+pub(super) type ToastWatermark = (u64, u64);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ToastHideFallback {
+    pub watermark: ToastWatermark,
+    pub deadline_ms: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ToastHideBlocker {
+    Restoring,
+    UndoFailed,
+}
+
+#[derive(Default)]
+pub(super) struct ToastSurface {
+    // consumed 在恢复完成前只是暂态。旧轮未解决的失败也继续占用叠放面。
+    blockers: HashMap<String, ToastHideBlocker>,
+    fallback: Option<ToastHideFallback>,
+}
+
+impl AutoFitToastService {
+    pub(super) fn toast_watermark(&self) -> ToastWatermark {
+        self.latest_id.as_deref().map_or((0, 0), |id| {
+            let snapshot = &self.record(id).snapshot;
+            (snapshot.toast_seq, snapshot.revision)
+        })
+    }
+
+    pub(super) fn can_hide_toast_surface(&self, watermark: ToastWatermark) -> bool {
+        self.toast_watermark() == watermark
+            && self.surface.blockers.is_empty()
+            && self.latest_id.as_deref().is_none_or(|id| {
+                !matches!(
+                    self.record(id).snapshot.phase,
+                    AutoFitToastPhase::Shown | AutoFitToastPhase::UndoFailed
+                )
+            })
+    }
+
+    pub(super) fn block_toast_surface_hide(&mut self, toast_id: &str, blocker: ToastHideBlocker) {
+        self.surface.blockers.insert(toast_id.to_owned(), blocker);
+        self.surface.fallback = None;
+    }
+
+    pub(super) fn toast_restore_pending(&self, group: Option<u64>) -> bool {
+        self.surface.blockers.iter().any(|(id, blocker)| {
+            *blocker == ToastHideBlocker::Restoring && Some(self.record(id).bound_group) == group
+        })
+    }
+
+    pub(super) fn unblock_toast_surface_hide(
+        &mut self,
+        toast_id: &str,
+        now_ms: u64,
+        effects: &mut ToastEffects,
+    ) {
+        self.surface.blockers.remove(toast_id);
+        self.arm_toast_hide_fallback(now_ms, effects);
+    }
+
+    pub(super) fn arm_toast_hide_fallback(&mut self, now_ms: u64, effects: &mut ToastEffects) {
+        let watermark = self.toast_watermark();
+        if !self.can_hide_toast_surface(watermark) {
+            self.surface.fallback = None;
+            return;
+        }
+        if self
+            .surface
+            .fallback
+            .is_some_and(|timer| timer.watermark == watermark)
+        {
+            return;
+        }
+        let timer = ToastHideFallback {
+            watermark,
+            deadline_ms: now_ms.saturating_add(FALLBACK_DELAY_MS),
+        };
+        self.surface.fallback = Some(timer);
+        effects.fallback = Some(timer);
+    }
+
+    pub(super) fn toast_hide_fallback_due(&self, timer: ToastHideFallback, now_ms: u64) -> bool {
+        self.surface.fallback == Some(timer)
+            && now_ms >= timer.deadline_ms
+            && self.can_hide_toast_surface(timer.watermark)
+    }
+
+    pub(super) fn report_toast_surface_empty(
+        &mut self,
+        request: &ReportToastSurfaceEmptyRequest,
+        now_ms: u64,
+        effects: &mut ToastEffects,
+    ) -> ReportToastSurfaceEmptyResponse {
+        use ReportToastSurfaceEmptyResult::{Hidden, StaleState, StillActive};
+        if request.session_id != self.session_id {
+            return ReportToastSurfaceEmptyResponse {
+                result: StaleState,
+                toast: None,
+            };
+        }
+        let watermark = (request.last_toast_seq, request.last_revision);
+        if self.toast_watermark() != watermark {
+            return ReportToastSurfaceEmptyResponse {
+                result: StaleState,
+                toast: self.latest(),
+            };
+        }
+        if self.latest().is_some_and(|snapshot| !snapshot.held) {
+            self.expire_if_due(now_ms, effects);
+        }
+        let toast = self.latest();
+        let result = if toast.as_ref().is_some_and(|snapshot| {
+            matches!(
+                snapshot.phase,
+                AutoFitToastPhase::Shown | AutoFitToastPhase::UndoFailed
+            )
+        }) {
+            StillActive
+        } else if self.can_hide_toast_surface(self.toast_watermark()) {
+            Hidden
+        } else {
+            // 最新墓碑可收起，但空面报告无法证明旧失败卡或在途恢复已经收尾。
+            StaleState
+        };
+        ReportToastSurfaceEmptyResponse { result, toast }
+    }
+}

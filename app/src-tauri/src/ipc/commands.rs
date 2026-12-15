@@ -10,9 +10,9 @@ use tauri::State;
 
 use super::auto_fit::{
     require_caller, AutoFitAction, GetAutoFitStateResponse, GetAutoFitToastStateResponse,
-    OpenMainForUndoRequest, OpenMainForUndoResponse, SetAutoFitToastHoldRequest,
-    SetAutoFitToastHoldResponse, UndoAutoFitToastRequest, UndoAutoFitToastResponse,
-    MAIN_WINDOW_LABEL,
+    OpenMainForUndoRequest, OpenMainForUndoResponse, ReportToastSurfaceEmptyRequest,
+    ReportToastSurfaceEmptyResponse, SetAutoFitToastHoldRequest, SetAutoFitToastHoldResponse,
+    UndoAutoFitToastRequest, UndoAutoFitToastResponse, MAIN_WINDOW_LABEL,
 };
 use super::error::{handshake_response, IpcError};
 use super::types::{
@@ -204,6 +204,84 @@ pub fn set_auto_fit_toast_hold(
     let request: SetAutoFitToastHoldRequest = parse_m3a_request(request)?;
     request.validate()?;
     Ok(runtime.set_auto_fit_toast_hold_ipc(&request))
+}
+
+fn parse_toast_surface_empty(
+    caller: &str,
+    request: serde_json::Value,
+) -> Result<ReportToastSurfaceEmptyRequest, IpcError> {
+    require_caller(
+        caller,
+        AutoFitAction::ReportToastSurfaceEmpty.allowed_label(),
+    )?;
+    if !request.is_object() {
+        return Err(IpcError::invalid_argument(
+            "request",
+            "invalid_request_shape",
+        ));
+    }
+    let request: ReportToastSurfaceEmptyRequest = parse_m3a_request(request)
+        .map_err(|_| IpcError::invalid_argument("request", "invalid_request_shape"))?;
+    request.validate()?;
+    Ok(request)
+}
+
+#[cfg(test)]
+#[test]
+fn 空面通知先验调用窗再校验形状与递归禁用字段() {
+    use serde_json::{json, to_value};
+
+    let forbidden = json!({
+        "sessionId": "session-1", "lastToastSeq": 1, "lastRevision": 1,
+        "extension": [{"windowId": "private-window"}]
+    });
+    for caller in ["main", "group-tab", "other-view"] {
+        let error = parse_toast_surface_empty(caller, forbidden.clone()).unwrap_err();
+        assert_eq!(
+            to_value(error).unwrap(),
+            json!({"code": "invalid_argument", "message": "请求不合契约", "field": "caller", "reason": "unauthorized_caller"})
+        );
+    }
+    let malformed = [
+        forbidden,
+        json!(["session-1", 1, 1]),
+        json!({"sessionId": "", "lastToastSeq": 0, "lastRevision": 0}),
+        json!({"sessionId": "session-1", "lastToastSeq": 0, "lastRevision": 1}),
+        json!({"sessionId": "session-1", "lastToastSeq": 1, "lastRevision": 0}),
+        json!({"sessionId": "session-1", "lastToastSeq": -1, "lastRevision": 1}),
+    ];
+    for value in malformed {
+        let error = parse_toast_surface_empty("auto-fit-toast", value).unwrap_err();
+        assert_eq!(
+            to_value(error).unwrap(),
+            json!({"code": "invalid_argument", "message": "请求不合契约", "field": "request", "reason": "invalid_request_shape"})
+        );
+    }
+    for (seq, revision) in [(0, 0), (2, 3)] {
+        let parsed = parse_toast_surface_empty(
+            "auto-fit-toast",
+            json!({"sessionId": "session-1", "lastToastSeq": seq, "lastRevision": revision}),
+        )
+        .unwrap();
+        assert_eq!(
+            (parsed.last_toast_seq, parsed.last_revision),
+            (seq, revision)
+        );
+    }
+}
+
+/// 仅提示窗可报告空面；托管层在主线程复核后执行不激活隐藏。
+#[tauri::command]
+pub async fn report_toast_surface_empty(
+    window: tauri::Window,
+    request: serde_json::Value,
+    runtime: State<'_, ProductionRuntime>,
+) -> Result<ReportToastSurfaceEmptyResponse, IpcError> {
+    let request = parse_toast_surface_empty(window.label(), request)?;
+    let runtime = runtime.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || runtime.report_toast_surface_empty_ipc(&request))
+        .await
+        .map_err(|_| IpcError::internal())?
 }
 
 /// M3a 打开主窗最小意图：仅 auto-fit-toast 可调；仅当前失败提示且四元组

@@ -73,30 +73,8 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
         self.apply_toast_effects(&effects);
     }
 
-    /// 外部撤销（undo_last/托盘/自动适配无绑定撤销）收尾同步提示。
-    pub(crate) fn sync_toast_after_external_undo(&self, final_state: &UndoState) {
-        let executed = self.lock_undo().restore_group_id();
-        let reason = final_state
-            .last_failure
-            .as_ref()
-            .map(|f| f.reason_code.clone());
-        let mut effects = ToastEffects::default();
-        {
-            let mut service = self.lock_toast_service();
-            service.sync_external_consumed(
-                executed,
-                final_state.phase == UndoPhase::RetryRequired,
-                reason.as_deref(),
-                now_ms(),
-                &mut effects,
-            );
-        }
-        self.apply_toast_effects(&effects);
-    }
-
     /// 主窗重试收尾同步：成功/放弃经各自入口转 closed，再失败刷新分类。
-    pub(crate) fn sync_toast_after_retry(&self, final_state: &UndoState) {
-        let executed = self.lock_undo().restore_group_id();
+    pub(crate) fn sync_toast_after_retry(&self, executed: Option<u64>, final_state: &UndoState) {
         let reason = final_state
             .last_failure
             .as_ref()

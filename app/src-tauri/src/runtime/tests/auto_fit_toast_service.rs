@@ -5,8 +5,9 @@ use super::super::auto_fit_toast::{AutoFitToastService, BoundUndoBegin, ToastEff
 use crate::ipc::auto_fit::{
     failure_category_for_reason_code, logical_fitted_size, reject_forbidden_fields, require_caller,
     AutoFitAction, AutoFitHoldAction, AutoFitToastPhase, FailureCategory, FittedSize,
-    OpenMainForUndoRequest, OpenMainForUndoResult, SetAutoFitToastHoldRequest,
-    UndoAutoFitToastRequest, UndoAutoFitToastResult, AUTO_FIT_TOAST_LABEL, MAIN_WINDOW_LABEL,
+    OpenMainForUndoRequest, OpenMainForUndoResult, ReportToastSurfaceEmptyRequest,
+    ReportToastSurfaceEmptyResult, SetAutoFitToastHoldRequest, UndoAutoFitToastRequest,
+    UndoAutoFitToastResult, AUTO_FIT_TOAST_LABEL, MAIN_WINDOW_LABEL,
 };
 
 const SESSION: &str = "session-1";
@@ -25,6 +26,14 @@ fn service() -> AutoFitToastService {
     AutoFitToastService::new(SESSION.to_owned(), 1000)
 }
 
+fn surface_request(last_toast_seq: u64, last_revision: u64) -> ReportToastSurfaceEmptyRequest {
+    ReportToastSurfaceEmptyRequest {
+        session_id: SESSION.to_owned(),
+        last_toast_seq,
+        last_revision,
+    }
+}
+
 fn issued(svc: &mut AutoFitToastService) -> crate::ipc::auto_fit::AutoFitToastSnapshot {
     let mut effects = ToastEffects::default();
     svc.issue(
@@ -40,7 +49,7 @@ fn issued(svc: &mut AutoFitToastService) -> crate::ipc::auto_fit::AutoFitToastSn
 }
 
 #[test]
-fn 授权矩阵七乘四与样例逐格一致() {
+fn 授权矩阵八乘四与样例逐格一致() {
     let doc: serde_json::Value = serde_json::from_str(M3A_FIXTURE).expect("样例合法");
     let actions = [
         AutoFitAction::GetAutoFitState,
@@ -48,13 +57,18 @@ fn 授权矩阵七乘四与样例逐格一致() {
         AutoFitAction::UndoAutoFitToast,
         AutoFitAction::SetAutoFitToastHold,
         AutoFitAction::OpenMainForUndo,
+        AutoFitAction::ReportToastSurfaceEmpty,
         AutoFitAction::AutoFitStateChangedEvent,
         AutoFitAction::AutoFitToastChangedEvent,
     ];
-    for case in doc["authorization"]["cases"].as_array().expect("矩阵cases") {
+    let cases = doc["authorization"]["cases"].as_array().expect("矩阵cases");
+    assert_eq!(cases.len(), actions.len() * 4);
+    let mut seen = std::collections::HashSet::new();
+    for case in cases {
         let label = case["callerLabel"].as_str().unwrap();
         let action_name = case["action"].as_str().unwrap();
         let allowed = case["allowed"].as_bool().unwrap();
+        assert!(seen.insert((action_name, label)));
         let matched = actions
             .iter()
             .find(|action| {
@@ -64,6 +78,7 @@ fn 授权矩阵七乘四与样例逐格一致() {
                     AutoFitAction::UndoAutoFitToast => "command:undo_auto_fit_toast",
                     AutoFitAction::SetAutoFitToastHold => "command:set_auto_fit_toast_hold",
                     AutoFitAction::OpenMainForUndo => "command:open_main_for_undo",
+                    AutoFitAction::ReportToastSurfaceEmpty => "command:report_toast_surface_empty",
                     AutoFitAction::AutoFitStateChangedEvent => "event:ipc://auto-fit-state-changed",
                     AutoFitAction::AutoFitToastChangedEvent => "event:ipc://auto-fit-toast-changed",
                 };
@@ -217,7 +232,7 @@ fn 服务层到期推进与过期不撤销() {
         }
         BoundUndoBegin::Execute { .. } => panic!("过期提示绝不撤销"),
     }
-    assert!(effects.hide.is_some(), "过期应要求托管隐藏");
+    assert!(effects.fallback.is_some(), "过期应启动失联兜底");
 }
 
 #[test]
@@ -278,7 +293,14 @@ fn 服务层开主窗仅失败态且修订相等() {
     );
     // 推进到 undo_failed（消耗 + 失败两段修订到 3）。
     let mut effects = ToastEffects::default();
-    svc.sync_external_consumed(Some(1), true, Some("elevated_window"), 2000, &mut effects);
+    svc.accept_bound_undo(&snap.toast_id, 2000, &mut effects);
+    svc.finish_bound_undo(
+        &snap.toast_id,
+        true,
+        Some("elevated_window"),
+        2000,
+        &mut effects,
+    );
     let failed = svc.latest().unwrap();
     assert_eq!(failed.phase, AutoFitToastPhase::UndoFailed);
     assert_eq!(failed.revision, 3);
@@ -296,6 +318,10 @@ fn 服务层开主窗仅失败态且修订相等() {
         OpenMainForUndoResult::StaleState,
         "失败态旧修订不打开"
     );
+    let active = svc.report_toast_surface_empty(&surface_request(1, 3), 2900, &mut effects);
+    assert_eq!(active.result, ReportToastSurfaceEmptyResult::StillActive);
+    assert_eq!(active.toast, Some(failed));
+    assert!(effects.fallback.is_none());
     // 主窗放弃收尾 → closed；closed 后开主窗回 not_failed 绝不复活。
     svc.sync_abandoned(Some(1), 3000, &mut effects);
     let closed = svc.latest().unwrap();
@@ -306,6 +332,175 @@ fn 服务层开主窗仅失败态且修订相等() {
         svc.open_main_for_undo(&open_req(4)).result,
         OpenMainForUndoResult::NotFailed
     );
+}
+
+#[test]
+fn 第二轮撤销后旧卡仍可见时不得提前隐藏整窗() {
+    let mut svc = service();
+    let first = issued(&mut svc);
+    let mut effects = ToastEffects::default();
+    let second = svc.issue(2, 1, None, 2000, &mut effects);
+    assert!(matches!(
+        svc.check_bound_undo(&undo_req(&second), 2100, true, Some(2), &mut effects),
+        BoundUndoBegin::Execute { .. }
+    ));
+    svc.accept_bound_undo(&second.toast_id, 2100, &mut effects);
+    assert!(effects.fallback.is_none(), "恢复在途不可启动兜底");
+    let mut finish = ToastEffects::default();
+    let response = svc.finish_bound_undo(&second.toast_id, false, None, 2150, &mut finish);
+    assert_eq!(response.result, UndoAutoFitToastResult::Undone);
+    assert_eq!(first.expires_at_ms, Some(11000));
+    let timer = finish.fallback.unwrap();
+    assert!(
+        !svc.toast_hide_fallback_due(timer, 3500),
+        "3500ms 时 A 尚能展示到 11000ms"
+    );
+    assert!(!svc.toast_hide_fallback_due(timer, 67149));
+    let mut reported = ToastEffects::default();
+    let result = svc.report_toast_surface_empty(&surface_request(2, 2), 11000, &mut reported);
+    assert_eq!(result.result, ReportToastSurfaceEmptyResult::Hidden);
+    assert!(reported.fallback.is_none(), "空面报告不重置兜底");
+    assert!(svc.toast_hide_fallback_due(timer, 67150));
+}
+
+#[test]
+fn 空面核对会话和水位在到期推进之前() {
+    use ReportToastSurfaceEmptyResult::{Hidden, StaleState, StillActive};
+
+    let mut svc = service();
+    let mut effects = ToastEffects::default();
+    assert_eq!(
+        svc.report_toast_surface_empty(&surface_request(0, 0), 1000, &mut effects)
+            .result,
+        Hidden
+    );
+    let first = issued(&mut svc);
+    let mut wrong_session = surface_request(1, 1);
+    wrong_session.session_id = "old-session".to_owned();
+    let wrong_session = svc.report_toast_surface_empty(&wrong_session, 11000, &mut effects);
+    assert_eq!(wrong_session.result, StaleState);
+    assert_eq!(wrong_session.toast, None);
+    let stale = svc.report_toast_surface_empty(&surface_request(0, 0), 11000, &mut effects);
+    assert_eq!(stale.result, StaleState);
+    assert_eq!(stale.toast.as_ref(), Some(&first));
+    let early = svc.report_toast_surface_empty(&surface_request(1, 1), 10999, &mut effects);
+    assert_eq!(early.result, StillActive);
+    let due = svc.report_toast_surface_empty(&surface_request(1, 1), 11000, &mut effects);
+    assert_eq!(due.result, Hidden);
+    let expired = due.toast.unwrap();
+    assert_eq!(
+        (expired.phase, expired.revision),
+        (AutoFitToastPhase::Expired, 2)
+    );
+    let timer = effects.fallback.unwrap();
+    assert!(!svc.toast_hide_fallback_due(timer, 75999));
+    assert!(svc.toast_hide_fallback_due(timer, 76000));
+    // 主线程开始执行前若签发新轮，报告与兜底的旧水位都失去隐藏资格。
+    svc.issue(2, 1, None, 76000, &mut ToastEffects::default());
+    assert!(!svc.can_hide_toast_surface(timer.watermark));
+    assert!(!svc.toast_hide_fallback_due(timer, 76000));
+}
+
+#[test]
+fn 悬停后被取代时兜底只归最新可藏终态() {
+    let mut svc = service();
+    let first = issued(&mut svc);
+    let mut effects = ToastEffects::default();
+    svc.set_hold(
+        &SetAutoFitToastHoldRequest {
+            session_id: first.session_id,
+            toast_id: first.toast_id.clone(),
+            undo_token: first.undo_token,
+            expected_revision: first.revision,
+            action: AutoFitHoldAction::Hold,
+        },
+        2000,
+        &mut effects,
+    );
+    assert_eq!(
+        svc.report_toast_surface_empty(&surface_request(1, 1), 2500, &mut effects)
+            .result,
+        ReportToastSurfaceEmptyResult::StaleState
+    );
+    assert_eq!(
+        svc.report_toast_surface_empty(&surface_request(1, 2), 2600, &mut effects)
+            .result,
+        ReportToastSurfaceEmptyResult::StillActive
+    );
+    let second = svc.issue(2, 1, None, 3000, &mut effects);
+    assert_eq!(
+        svc.record(&first.toast_id).snapshot.phase,
+        AutoFitToastPhase::Superseded
+    );
+    assert!(effects.fallback.is_none());
+    assert_eq!(second.toast_seq, 2);
+    assert!(svc.expire_if_due(13000, &mut effects));
+    let timer = effects.fallback.unwrap();
+    assert!(!svc.toast_hide_fallback_due(timer, 77999));
+    assert!(svc.toast_hide_fallback_due(timer, 78000));
+}
+
+#[test]
+fn 旧轮在途和失败都保护叠放面直到主窗收尾() {
+    let mut svc = service();
+    let first = issued(&mut svc);
+    let mut effects = ToastEffects::default();
+    svc.accept_bound_undo(&first.toast_id, 2000, &mut effects);
+    assert_eq!(
+        svc.report_toast_surface_empty(&surface_request(1, 2), 3000, &mut effects)
+            .result,
+        ReportToastSurfaceEmptyResult::StaleState
+    );
+    svc.issue(2, 1, None, 3000, &mut effects);
+    assert!(svc.expire_if_due(13000, &mut effects));
+    assert!(effects.fallback.is_none());
+    svc.finish_bound_undo(
+        &first.toast_id,
+        true,
+        Some("window_gone"),
+        15000,
+        &mut effects,
+    );
+    let result = svc.report_toast_surface_empty(&surface_request(2, 2), 80000, &mut effects);
+    assert_eq!(result.result, ReportToastSurfaceEmptyResult::StaleState);
+    assert!(effects.fallback.is_none());
+    assert!(!svc.can_hide_toast_surface((2, 2)));
+    use super::super::auto_fit_toast_surface::ToastHideBlocker;
+    svc.block_toast_surface_hide(&first.toast_id, ToastHideBlocker::Restoring);
+    assert!(svc.toast_restore_pending(Some(1)));
+    assert!(!svc.can_hide_toast_surface((2, 2)));
+    svc.sync_retry_result(Some(1), true, Some("access_denied"), 80001, &mut effects);
+    assert!(!svc.toast_restore_pending(Some(1)));
+    assert!(effects.fallback.is_none());
+    svc.sync_abandoned(Some(1), 81000, &mut effects);
+    assert_eq!(
+        effects.emits.last().unwrap().phase,
+        AutoFitToastPhase::Closed
+    );
+    let timer = effects.fallback.unwrap();
+    assert_eq!(timer.watermark, (2, 2));
+    assert!(!svc.toast_hide_fallback_due(timer, 145999));
+    assert!(svc.toast_hide_fallback_due(timer, 146000));
+}
+
+#[test]
+fn 迟到恢复错误不得复活被取代的旧轮() {
+    let (runtime, _) = super::build_runtime(super::super::LaunchMode::Normal, false);
+    let mut effects = ToastEffects::default();
+    let first = {
+        let mut svc = runtime.lock_toast_service();
+        let first = svc.issue(1, 1, None, 1000, &mut effects);
+        svc.accept_bound_undo(&first.toast_id, 2000, &mut effects);
+        svc.issue(2, 1, None, 3000, &mut effects);
+        svc.expire_if_due(13000, &mut effects);
+        first
+    };
+    runtime.settle_restore_error(&first.toast_id);
+    let svc = runtime.lock_toast_service();
+    let old = &svc.record(&first.toast_id).snapshot;
+    assert_eq!(old.phase, AutoFitToastPhase::Consumed);
+    assert_eq!(old.revision, 2);
+    assert!(svc.can_hide_toast_surface((2, 2)));
 }
 
 #[test]
@@ -321,7 +516,7 @@ fn 接受推进只发一次consumed且收尾成功不重发() {
             assert_eq!(effects.emits.len(), 1, "接受推进恰发一次 consumed");
             assert_eq!(effects.emits[0].phase, AutoFitToastPhase::Consumed);
             assert_eq!(effects.emits[0].revision, 2);
-            // 成功收尾：不再发射同一修订，只调度 1350ms 延后隐藏守卫。
+            // 成功收尾：不再发射同一修订，从此刻起计失联兜底。
             let mut finish_effects = ToastEffects::default();
             let resp = svc.finish_bound_undo(&toast_id, false, None, 3000, &mut finish_effects);
             assert_eq!(resp.result, UndoAutoFitToastResult::Undone);
@@ -329,10 +524,9 @@ fn 接受推进只发一次consumed且收尾成功不重发() {
                 finish_effects.emits.is_empty(),
                 "成功路径绝不重复发射 consumed"
             );
-            let hide = finish_effects.hide.expect("应调度延后隐藏");
-            assert_eq!(hide.delay_ms, 1350);
-            assert_eq!(hide.key.1, snap.toast_seq);
-            assert_eq!(hide.key.2, 2, "隐藏守卫锁定接受时的 consumed 修订");
+            let timer = finish_effects.fallback.expect("应启动兜底");
+            assert_eq!(timer.deadline_ms, 68000);
+            assert_eq!(timer.watermark, (snap.toast_seq, 2));
         }
         BoundUndoBegin::Done(_) => panic!("合法绑定撤销应进 Execute"),
     }
@@ -352,5 +546,5 @@ fn 接受推进只发一次consumed且收尾成功不重发() {
     assert_eq!(finish2.emits.len(), 1);
     assert_eq!(finish2.emits[0].phase, AutoFitToastPhase::UndoFailed);
     assert_eq!(finish2.emits[0].revision, 3);
-    assert!(finish2.hide.is_none(), "失败常驻不调度隐藏");
+    assert!(finish2.fallback.is_none(), "失败常驻不调度隐藏");
 }

@@ -12,6 +12,7 @@ pub mod auto_fit_toast;
 pub mod auto_fit_toast_commands;
 pub mod auto_fit_toast_hold;
 pub mod auto_fit_toast_ipc;
+mod auto_fit_toast_surface;
 pub mod auto_fit_toast_sync;
 pub mod demo_actions;
 pub mod demo_dispatcher;

@@ -10,8 +10,8 @@ use crate::ipc::auto_fit::{
 
 use super::auto_fit_toast::{
     stale_with, AutoFitToastService, BindingCheck, BoundUndoBegin, ToastEffects,
-    TOAST_HIDE_GRACE_MS, TOAST_UNDO_STAY_MS,
 };
+use super::auto_fit_toast_surface::ToastHideBlocker;
 
 impl AutoFitToastService {
     pub(crate) fn supersede_if_stale(
@@ -34,22 +34,9 @@ impl AutoFitToastService {
         if stale {
             if let Some(id) = self.latest_id.clone() {
                 self.transition(&id, AutoFitToastPhase::Superseded, now_ms, effects);
-                effects.hide = Some(self.hide_request(&id, TOAST_HIDE_GRACE_MS));
+                self.arm_toast_hide_fallback(now_ms, effects);
             }
         }
-    }
-
-    /// 外部 undo_last/托盘撤销真正消耗了绑定组：shown → consumed，
-    /// 整轮失败则再 consumed → undo_failed（常驻脱敏保留态）。
-    pub(crate) fn sync_external_consumed(
-        &mut self,
-        executed_group: Option<u64>,
-        final_retry: bool,
-        reason_code: Option<&str>,
-        now_ms: u64,
-        effects: &mut ToastEffects,
-    ) {
-        self.sync_shown_group(executed_group, final_retry, reason_code, now_ms, effects);
     }
 
     /// 主窗 retry_undo 收尾：undo_failed 成功 → closed；再失败 → undo_failed 刷新分类。
@@ -129,7 +116,7 @@ impl AutoFitToastService {
         // ⑩ 绑定组必须仍是最新可撤销组，否则推 superseded，绝不改撤最新组。
         if self.record(&toast_id).bound_group != latest_group.unwrap_or(0) {
             self.transition(&toast_id, AutoFitToastPhase::Superseded, now_ms, effects);
-            effects.hide = Some(self.hide_request(&toast_id, TOAST_HIDE_GRACE_MS));
+            self.arm_toast_hide_fallback(now_ms, effects);
             return BoundUndoBegin::Done(UndoAutoFitToastResponse {
                 result: UndoAutoFitToastResult::Superseded,
                 toast: Some(self.record(&toast_id).snapshot.clone()),
@@ -153,7 +140,7 @@ impl AutoFitToastService {
             return None;
         }
         self.transition(toast_id, AutoFitToastPhase::Expired, now_ms, effects);
-        effects.hide = Some(self.hide_request(toast_id, TOAST_HIDE_GRACE_MS));
+        self.arm_toast_hide_fallback(now_ms, effects);
         Some(UndoAutoFitToastResponse {
             result: UndoAutoFitToastResult::Expired,
             toast: Some(self.record(toast_id).snapshot.clone()),
@@ -168,11 +155,12 @@ impl AutoFitToastService {
         now_ms: u64,
         effects: &mut ToastEffects,
     ) {
+        self.block_toast_surface_hide(toast_id, ToastHideBlocker::Restoring);
         self.transition(toast_id, AutoFitToastPhase::Consumed, now_ms, effects);
     }
 
     /// 绑定撤销第 ⑪ 步收尾：成功分支不重复发射（consumed 已在接受时发射一次），
-    /// 仅调度 Undone 的 1350ms 延后隐藏；整轮待重试正常转 undo_failed 并发射。
+    /// 恢复成功后才允许空面隐藏；整轮待重试则转 undo_failed 并发射。
     pub(crate) fn finish_bound_undo(
         &mut self,
         toast_id: &str,
@@ -183,7 +171,7 @@ impl AutoFitToastService {
     ) -> UndoAutoFitToastResponse {
         if !final_retry {
             let snapshot = self.record(toast_id).snapshot.clone();
-            effects.hide = Some(self.hide_request(toast_id, TOAST_UNDO_STAY_MS));
+            self.unblock_toast_surface_hide(toast_id, now_ms, effects);
             return UndoAutoFitToastResponse {
                 result: UndoAutoFitToastResult::Undone,
                 toast: Some(snapshot),
@@ -194,20 +182,6 @@ impl AutoFitToastService {
             result: UndoAutoFitToastResult::UndoFailedRetryRequired,
             toast: Some(self.record(toast_id).snapshot.clone()),
         }
-    }
-
-    /// 接受后发现恢复入口已忙/已空（并发外部撤销抢先）：撤销接受推进，
-    /// 回到 shown 且修订退回接受前（中间态从未对外发射），回 busy 结果。
-    pub(crate) fn revert_accepted_undo(
-        &mut self,
-        toast_id: &str,
-        now_ms: u64,
-    ) -> AutoFitToastSnapshot {
-        let record = self.records.get_mut(toast_id).expect("墓碑必存在");
-        record.snapshot.phase = AutoFitToastPhase::Shown;
-        record.snapshot.revision = record.snapshot.revision.saturating_sub(1).max(1);
-        record.snapshot.changed_at_ms = now_ms;
-        record.snapshot.clone()
     }
 
     /// 悬停保活（检查 ①–⑤、⑥、⑦ 同撤销，之后按 hold/release 语义）。

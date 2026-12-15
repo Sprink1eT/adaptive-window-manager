@@ -7,7 +7,7 @@ use crate::ipc::auto_fit::{
     AUTO_FIT_HARD_CAP_MS, AUTO_FIT_RELEASE_GRACE_MS,
 };
 
-use super::auto_fit_toast::{stale_with, AutoFitToastService, ToastEffects, TOAST_HIDE_GRACE_MS};
+use super::auto_fit_toast::{stale_with, AutoFitToastService, ToastEffects};
 
 impl AutoFitToastService {
     pub(crate) fn terminal_undo_result(
@@ -120,7 +120,7 @@ impl AutoFitToastService {
         effects: &mut ToastEffects,
     ) -> SetAutoFitToastHoldResponse {
         self.transition(toast_id, AutoFitToastPhase::Expired, now_ms, effects);
-        effects.hide = Some(self.hide_request(toast_id, TOAST_HIDE_GRACE_MS));
+        self.arm_toast_hide_fallback(now_ms, effects);
         SetAutoFitToastHoldResponse {
             result: AutoFitHoldResult::Expired,
             toast: Some(self.record(toast_id).snapshot.clone()),

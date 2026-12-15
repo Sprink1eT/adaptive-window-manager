@@ -330,3 +330,39 @@ pub struct GetAutoFitStateResponse {
 pub struct GetAutoFitToastStateResponse {
     pub toast: Option<AutoFitToastSnapshot>,
 }
+
+/// 提示窗报告已观察到的空面水位，不携带窗口目标。
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReportToastSurfaceEmptyRequest {
+    pub session_id: String,
+    pub last_toast_seq: u64,
+    pub last_revision: u64,
+}
+
+impl ReportToastSurfaceEmptyRequest {
+    pub fn validate(&self) -> Result<(), IpcError> {
+        if self.session_id.is_empty() || ((self.last_toast_seq == 0) != (self.last_revision == 0)) {
+            return Err(IpcError::invalid_argument(
+                "request",
+                "invalid_request_shape",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReportToastSurfaceEmptyResult {
+    Hidden,
+    StillActive,
+    StaleState,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReportToastSurfaceEmptyResponse {
+    pub result: ReportToastSurfaceEmptyResult,
+    pub toast: Option<AutoFitToastSnapshot>,
+}

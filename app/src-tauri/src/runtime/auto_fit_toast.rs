@@ -14,25 +14,14 @@ use crate::ipc::auto_fit::{
 };
 use crate::ipc::error::CONTRACT_VERSION;
 
-/// 终态出现后托管窗隐藏宽限（毫秒）：前端淡出期间后端不抢先藏窗。
-pub(crate) const TOAST_HIDE_GRACE_MS: u64 = 250;
-/// 提示窗自身撤销成功后的停留+淡出宽限（毫秒）。
-pub(crate) const TOAST_UNDO_STAY_MS: u64 = 1350;
+use super::auto_fit_toast_surface::{ToastHideBlocker, ToastHideFallback, ToastSurface};
 
 /// 一次状态推进要求集成层执行的副作用：定向事件与托管隐藏。
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub(crate) struct ToastEffects {
     /// 按序定向发射给 auto-fit-toast 的提示快照。
     pub emits: Vec<AutoFitToastSnapshot>,
-    /// 延迟隐藏托管窗的要求（旧隐藏按三元组守卫，绝不盖新显示）。
-    pub hide: Option<ToastHideRequest>,
-}
-
-/// 托管隐藏请求：宽限到期时三元组与当前最新提示仍全等才真藏。
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ToastHideRequest {
-    pub key: (String, u64, u64),
-    pub delay_ms: u64,
+    pub(super) fallback: Option<ToastHideFallback>,
 }
 
 /// 墓碑记录：线缆快照 + 绑定的已提交组序号（只撤绑定组，不跨线）。
@@ -58,7 +47,8 @@ pub(crate) enum BindingCheck {
 
 /// M3a 会话服务：一个后端进程生命周期内唯一（sessionId 不复用）。
 pub(crate) struct AutoFitToastService {
-    session_id: String,
+    pub(super) session_id: String,
+    pub(super) surface: ToastSurface,
     switch_enabled: bool,
     /// 有效暂停（已按 has_pauseable_feature 折叠，调用方喂入）。
     paused: bool,
@@ -73,6 +63,7 @@ impl AutoFitToastService {
     pub(crate) fn new(session_id: String, now_ms: u64) -> Self {
         Self {
             session_id,
+            surface: ToastSurface::default(),
             switch_enabled: false,
             paused: false,
             state_version: 1,
@@ -159,6 +150,7 @@ impl AutoFitToastService {
             },
         );
         self.latest_id = Some(toast_id);
+        self.arm_toast_hide_fallback(now_ms, effects);
         self.latest().expect("刚签发必有最新轮")
     }
 
@@ -166,13 +158,6 @@ impl AutoFitToastService {
     pub(crate) fn latest(&self) -> Option<AutoFitToastSnapshot> {
         let id = self.latest_id.as_ref()?;
         self.records.get(id).map(|record| record.snapshot.clone())
-    }
-
-    /// 最新轮三元组与相位（托管隐藏守卫与窗口托管用）。
-    pub(crate) fn latest_key(&self) -> Option<((String, u64, u64), AutoFitToastPhase)> {
-        let snapshot = self.latest()?;
-        let (session, seq, revision) = snapshot.order_key();
-        Some(((session.to_owned(), seq, revision), snapshot.phase))
     }
 
     /// 到期推进：最新 shown 且时钟达截止 → expired(+修订) 并要求托管隐藏。
@@ -193,7 +178,7 @@ impl AutoFitToastService {
             return false;
         }
         self.transition(&id, AutoFitToastPhase::Expired, now_ms, effects);
-        effects.hide = Some(self.hide_request(&id, TOAST_HIDE_GRACE_MS));
+        self.arm_toast_hide_fallback(now_ms, effects);
         true
     }
 
@@ -221,15 +206,6 @@ impl AutoFitToastService {
         self.records
             .get(toast_id)
             .expect("检查通过的 toastId 必在墓碑表")
-    }
-
-    pub(crate) fn hide_request(&self, toast_id: &str, delay_ms: u64) -> ToastHideRequest {
-        let snapshot = &self.record(toast_id).snapshot;
-        let (session, seq, revision) = snapshot.order_key();
-        ToastHideRequest {
-            key: (session.to_owned(), seq, revision),
-            delay_ms,
-        }
     }
 
     /// 相位推进（唯一入口）：+修订、落 changedAt、清 held（非 shown 必不 held）、
@@ -264,39 +240,19 @@ impl AutoFitToastService {
         }
     }
 
-    pub(crate) fn sync_shown_group(
-        &mut self,
-        executed_group: Option<u64>,
-        final_retry: bool,
-        reason_code: Option<&str>,
-        now_ms: u64,
-        effects: &mut ToastEffects,
-    ) {
-        let Some(snapshot) = self.latest() else {
-            return;
-        };
-        if snapshot.phase != AutoFitToastPhase::Shown {
-            return;
-        }
-        let id = snapshot.toast_id.clone();
-        if self.record(&id).bound_group != executed_group.unwrap_or(0) {
-            return;
-        }
-        self.transition(&id, AutoFitToastPhase::Consumed, now_ms, effects);
-        if final_retry {
-            self.enter_undo_failed(&id, reason_code, now_ms, effects);
-        } else {
-            effects.hide = Some(self.hide_request(&id, TOAST_HIDE_GRACE_MS));
-        }
+    pub(crate) fn shown_id_for_group(&self, group: Option<u64>) -> Option<String> {
+        let id = self.latest_id.as_deref()?;
+        let record = self.record(id);
+        (record.snapshot.phase == AutoFitToastPhase::Shown && Some(record.bound_group) == group)
+            .then(|| id.to_owned())
     }
 
     pub(crate) fn failed_id_for_group(&self, group: Option<u64>) -> Option<String> {
-        let snapshot = self.latest()?;
-        if snapshot.phase != AutoFitToastPhase::UndoFailed {
-            return None;
-        }
         let group = group?;
-        (self.record(&snapshot.toast_id).bound_group == group).then(|| snapshot.toast_id.clone())
+        self.records.values().find_map(|record| {
+            (record.bound_group == group && record.snapshot.phase == AutoFitToastPhase::UndoFailed)
+                .then(|| record.snapshot.toast_id.clone())
+        })
     }
 
     /// consumed → undo_failed：置空截止、写脱敏分类（修订再 +1）。
@@ -307,6 +263,7 @@ impl AutoFitToastService {
         now_ms: u64,
         effects: &mut ToastEffects,
     ) {
+        self.block_toast_surface_hide(toast_id, ToastHideBlocker::UndoFailed);
         self.transition(toast_id, AutoFitToastPhase::UndoFailed, now_ms, effects);
         let record = self.records.get_mut(toast_id).expect("墓碑必存在");
         record.snapshot.expires_at_ms = None;
@@ -325,6 +282,7 @@ impl AutoFitToastService {
         now_ms: u64,
         effects: &mut ToastEffects,
     ) {
+        self.block_toast_surface_hide(toast_id, ToastHideBlocker::UndoFailed);
         let record = self.records.get_mut(toast_id).expect("墓碑必存在");
         record.snapshot.revision = record.snapshot.revision.saturating_add(1);
         record.snapshot.changed_at_ms = now_ms;
@@ -341,7 +299,7 @@ impl AutoFitToastService {
         if let Some(last) = effects.emits.last_mut() {
             *last = record.snapshot.clone();
         }
-        effects.hide = Some(self.hide_request(toast_id, TOAST_HIDE_GRACE_MS));
+        self.unblock_toast_surface_hide(toast_id, now_ms, effects);
     }
 }
 pub(crate) fn stale_with(snapshot: AutoFitToastSnapshot) -> UndoAutoFitToastResponse {

@@ -18,7 +18,7 @@ use crate::ipc::types::{UndoFailure, UndoPhase, UndoState};
 use super::logging::sanitize_code;
 use super::window_ids::WindowIdRegistry;
 
-const BUSY_REASON: &str = "undo_in_progress";
+pub(super) const BUSY_REASON: &str = "undo_in_progress";
 
 /// 单写者撤销服务；所有方法在调用方持锁下同步执行（短操作）。
 pub struct UndoService<K, S> {

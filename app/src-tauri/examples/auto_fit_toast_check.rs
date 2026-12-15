@@ -231,6 +231,7 @@ fn run() -> i32 {
             ipc::commands::get_auto_fit_toast_state,
             ipc::commands::undo_auto_fit_toast,
             ipc::commands::set_auto_fit_toast_hold,
+            ipc::commands::report_toast_surface_empty,
             ipc::commands::open_main_for_undo,
         ])
         .setup(move |app| {
