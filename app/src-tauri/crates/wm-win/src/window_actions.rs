@@ -186,7 +186,6 @@ pub fn monotonic_ms() -> u64 {
 pub fn probe_identity_gate(
     identity: &WindowIdentity,
     local_only_apps: &[String],
-) -> Result<crate::window_observation::GateProbe, crate::window_observation::ObservationSkipReason>
-{
+) -> Result<crate::window_observation::GateProbe, crate::window_observation::GateProbeFailure> {
     crate::window_observation::probe_window_gate(identity.hwnd(), identity, local_only_apps)
 }

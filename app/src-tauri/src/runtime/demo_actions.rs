@@ -64,6 +64,9 @@ pub struct MonitorRt {
     pub dpi: Option<i32>,
 }
 
+/// 写前探针失败载体（#168 L2）：定义在 `probe_diag`，此处转发与通过材料并列。
+pub use super::probe_diag::{AutoFitInteractionDiag, AutoFitProbeError};
+
 /// 写前门禁探针通过材料（#168）：上层据此组装完整门禁快照复核。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AutoFitProbeRt {
@@ -94,13 +97,13 @@ pub trait WindowBackend: Send + Sync {
     fn snapshot_by_identity(&self, _identity: &Self::Identity) -> Option<Self::Snapshot> {
         None
     }
-    /// 写前全套门禁探针；未通过返回稳定原因码。
+    /// 写前全套门禁探针；未通过返回原因码与可选同次交互诊断。
     fn probe_auto_fit(
         &self,
         _identity: &Self::Identity,
         _local_only: &[String],
-    ) -> Result<AutoFitProbeRt, String> {
-        Err("unsupported_platform".to_owned())
+    ) -> Result<AutoFitProbeRt, AutoFitProbeError> {
+        Err(AutoFitProbeError::unsupported())
     }
     /// 快照所属显示器信息；无法核实返回 `None`。
     fn monitor_of_snapshot(&self, _snapshot: &Self::Snapshot) -> Option<MonitorRt> {

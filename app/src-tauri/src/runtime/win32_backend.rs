@@ -26,8 +26,8 @@ use wm_win::window_snapshot::{WindowFrame, WindowIdentity, WindowSnapshot};
 use wm_win::window_write::{WindowWriteLogEntry, WindowWriteLogger};
 
 use super::demo_actions::{
-    AutoFitProbeRt, ElevationRt, ForegroundRt, MonitorRt, PrivacyRt, RestoreSummary, SnapshotInfo,
-    WindowBackend, WriteSummary,
+    AutoFitProbeError, AutoFitProbeRt, ElevationRt, ForegroundRt, MonitorRt, PrivacyRt,
+    RestoreSummary, SnapshotInfo, WindowBackend, WriteSummary,
 };
 use super::hotkeys::{
     HotkeyControl, HotkeyControlError, RebindOutcomeRt, SkippedHotkeyRt, StartupReportRt,
@@ -185,7 +185,7 @@ impl WindowBackend for Win32WindowBackend {
         &self,
         identity: &Self::Identity,
         local_only: &[String],
-    ) -> Result<AutoFitProbeRt, String> {
+    ) -> Result<AutoFitProbeRt, AutoFitProbeError> {
         probe_identity_gate(identity, local_only)
             .map(|probe| AutoFitProbeRt {
                 app_id: probe.app_id,
@@ -193,7 +193,7 @@ impl WindowBackend for Win32WindowBackend {
                 rect: probe.rect,
                 display_state: probe.display_state,
             })
-            .map_err(|reason| reason.reason_code().to_owned())
+            .map_err(AutoFitProbeError::from)
     }
 
     fn monitor_of_snapshot(&self, snapshot: &Self::Snapshot) -> Option<MonitorRt> {

@@ -72,16 +72,25 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
                 }
                 (gate, Some(probe.display_state))
             }
-            Err(code) => {
+            Err(error) => {
                 self.inner.logger.log(&format!(
                     "auto_fit probe skipped window={serial} reason={}",
-                    sanitize_code(&code)
+                    sanitize_code(&error.reason_code)
                 ));
-                let mut gate = original;
-                gate.identity = IdentityState::Unknown;
-                if privacy_failed {
-                    gate.privacy = PrivacyState::Unknown;
+                if let Some(diag) = &error.interaction {
+                    self.inner.logger.log(&format!(
+                        "auto_fit probe interaction window={serial} detail={} complete={} gui_present={} in_move_size={} focused={} caret_visible={} last_input_age_ms={} typing_idle_ms={}",
+                        sanitize_code(diag.detail_code),
+                        diag.signals_complete,
+                        diag.gui_present,
+                        format_opt_bool(diag.in_move_size),
+                        format_opt_bool(diag.focused),
+                        format_opt_bool(diag.caret_visible),
+                        format_opt_u32(diag.last_input_age_ms),
+                        diag.typing_idle_ms
+                    ));
                 }
+                let gate = apply_probe_failure(original, &error.reason_code, privacy_failed);
                 (gate, None)
             }
         }
@@ -240,6 +249,61 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
             changed: adapted,
             adapted,
         });
+    }
+}
+
+/// 探针失败按门禁维度映射（#168 L2）：全部探针码准确落到对应维度，
+/// 策略固定优先级据此精确区分；未识别或非预期码（含生命周期类与未知
+/// 回退码）一律按身份不明 Fail-Closed。隐私读取失败仍强制隐私不明，
+/// 但不掩盖更高优先级的身份/有效性错误（`gate_skip_reason` 顺序决定）。
+fn apply_probe_failure(
+    original: GateSnapshot,
+    reason_code: &str,
+    privacy_failed: bool,
+) -> GateSnapshot {
+    let mut gate = original;
+    match reason_code {
+        "identity_changed" => gate.identity = IdentityState::Changed,
+        "invalid_window" => gate.validity = WindowValidity::Invalid,
+        "privacy_app" => gate.privacy = PrivacyState::Private,
+        "privacy_unverifiable" => gate.privacy = PrivacyState::Unknown,
+        "elevation_blocked" => gate.elevation = ElevationState::Elevated,
+        "elevation_unverifiable" => gate.elevation = ElevationState::Unknown,
+        "permission_denied" => gate.permission = AdjustPermission::Denied,
+        "permission_unknown" => gate.permission = AdjustPermission::Unknown,
+        "user_interacting_drag" => gate.interaction = InteractionState::Dragging,
+        "user_interacting_typing" => gate.interaction = InteractionState::Typing,
+        "interaction_unknown" => gate.interaction = InteractionState::Unknown,
+        "identity_unverifiable"
+        | "unverified_process_path"
+        | "existing_at_startup"
+        | "reshown_existing_window"
+        | "duplicate_event"
+        | "unknown_origin" => {
+            gate.identity = IdentityState::Unknown;
+        }
+        _ => gate.identity = IdentityState::Unknown,
+    }
+    if privacy_failed {
+        gate.privacy = PrivacyState::Unknown;
+    }
+    gate
+}
+
+/// 可选布尔的脱敏日志文本（缺失记 `none`，绝不伪造）。
+fn format_opt_bool(value: Option<bool>) -> &'static str {
+    match value {
+        Some(true) => "true",
+        Some(false) => "false",
+        None => "none",
+    }
+}
+
+/// 可选毫秒值的脱敏日志文本（缺失记 `none`，绝不伪造）。
+fn format_opt_u32(value: Option<u32>) -> String {
+    match value {
+        Some(number) => number.to_string(),
+        None => "none".to_owned(),
     }
 }
 

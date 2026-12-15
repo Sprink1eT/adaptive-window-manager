@@ -13,6 +13,7 @@ pub mod demo_dispatcher;
 pub mod hotkey_apply;
 pub mod hotkeys;
 pub mod logging;
+pub mod probe_diag;
 pub mod production;
 pub mod store_port;
 pub mod tray_bridge;

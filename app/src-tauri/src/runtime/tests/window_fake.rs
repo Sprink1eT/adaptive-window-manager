@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex};
 use wm_core::frame_geometry::Rect;
 
 use super::super::demo_actions::{
-    AutoFitProbeRt, ElevationRt, ForegroundRt, MonitorRt, PrivacyRt, RestoreSummary, SnapshotInfo,
-    WindowBackend, WriteSummary,
+    AutoFitProbeError, AutoFitProbeRt, ElevationRt, ForegroundRt, MonitorRt, PrivacyRt,
+    RestoreSummary, SnapshotInfo, WindowBackend, WriteSummary,
 };
 use wm_core::auto_fit_policy::{AppId, DisplayState};
 
@@ -50,7 +50,7 @@ pub(crate) struct FakeWinState {
     pub restore_calls: Vec<u64>,
     // 自动适配面（#168）：按身份现查、探针、显示器枚举与时钟均由状态注入。
     pub by_identity: BTreeMap<u64, FakeSnapshot>,
-    pub probe_result: Result<AutoFitProbeRt, String>,
+    pub probe_result: Result<AutoFitProbeRt, AutoFitProbeError>,
     pub monitors: Vec<MonitorRt>,
     pub monitor: Option<MonitorRt>,
     pub tick: u64,
@@ -240,7 +240,7 @@ impl WindowBackend for FakeWindowBackend {
         &self,
         _identity: &Self::Identity,
         _local_only: &[String],
-    ) -> Result<AutoFitProbeRt, String> {
+    ) -> Result<AutoFitProbeRt, AutoFitProbeError> {
         self.state.lock().unwrap().probe_result.clone()
     }
 
