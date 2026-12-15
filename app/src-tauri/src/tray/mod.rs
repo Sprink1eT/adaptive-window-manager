@@ -15,14 +15,20 @@ mod tests;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
-use tauri::menu::{IsMenuItem, Menu, MenuItem};
+use tauri::menu::{CheckMenuItem, IsMenuItem, Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use wm_core::tray::{
     build_tray_presentation, ExitCoordinator, ExitDecision, ExitTrigger, TrayIconKind,
-    TrayMenuAction, TrayPresentation, TrayRuntimeInputs,
+    TrayMenuAction, TrayPresentation,
 };
 
+use crate::runtime::tray_bridge::TrayRefreshSnapshot;
 use crate::runtime::ProductionRuntime;
+
+/// 「自动适配新窗口」勾选项 id（#170）：仅授权时露面，M1 菜单项 id 不变。
+pub const MENU_ID_AUTO_FIT: &str = "toggle_auto_fit";
+/// 「自动适配新窗口」文案（勾选态由 CheckMenuItem 呈现）。
+pub const LABEL_AUTO_FIT: &str = "自动适配新窗口";
 
 pub use icon::TrayIcons;
 
@@ -104,33 +110,109 @@ fn exit_log_message(trigger: ExitTrigger) -> &'static str {
     }
 }
 
-/// 构建动态托盘菜单：严格按呈现中的项顺序、文案与可用性生成。
+/// 菜单装配计划项：勾选项插在「撤销」之后、「暂停」之前，两维度互不覆盖。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TrayMenuPlanItem {
+    /// 自动适配勾选项（仅授权时出现，checked 是开关原始态）。
+    AutoFit { checked: bool },
+    /// M1 既有项（顺序/文案/可用性原样透传）。
+    Base {
+        action: TrayMenuAction,
+        label: &'static str,
+        enabled: bool,
+    },
+}
+
+/// 由呈现 + 自动适配勾选态生成装配顺序（未授权 None 则与 M1 一字不差）。
+pub(crate) fn tray_menu_plan(
+    presentation: &TrayPresentation,
+    auto_fit_checked: Option<bool>,
+) -> Vec<TrayMenuPlanItem> {
+    let mut plan: Vec<TrayMenuPlanItem> = presentation
+        .items
+        .iter()
+        .map(|item| TrayMenuPlanItem::Base {
+            action: item.action,
+            label: item.label,
+            enabled: item.enabled,
+        })
+        .collect();
+    if let Some(checked) = auto_fit_checked {
+        let insert_at = match plan.first() {
+            Some(TrayMenuPlanItem::Base {
+                action: TrayMenuAction::UndoLast,
+                ..
+            }) => 1,
+            _ => 0,
+        };
+        plan.insert(insert_at, TrayMenuPlanItem::AutoFit { checked });
+    }
+    plan
+}
+
+/// 双维度 tooltip（#170）：授权时同写开关与暂停，未授权回落 M1 文案。
+pub(crate) fn tray_tooltip(
+    presentation: &TrayPresentation,
+    auto_fit_checked: Option<bool>,
+) -> String {
+    let Some(switch) = auto_fit_checked else {
+        return presentation.tooltip.to_owned();
+    };
+    let switch_text = if switch { "开" } else { "关" };
+    if presentation.is_effectively_paused() {
+        format!("自适应窗口管理器（自动适配：{switch_text}，已暂停）")
+    } else {
+        format!("自适应窗口管理器（自动适配：{switch_text}）")
+    }
+}
+
+/// 构建动态托盘菜单：严格按装配计划生成。
 ///
 /// 不生成任何灰色占位项或「一键适配」入口——显隐已由
-/// `wm_core::tray::build_tray_presentation` 的不变量保证。
+/// `wm_core::tray::build_tray_presentation` 与本层计划的共同不变量保证。
 fn build_tray_menu(
     handle: &tauri::AppHandle<tauri::Wry>,
     presentation: &TrayPresentation,
+    auto_fit_checked: Option<bool>,
 ) -> Result<Menu<tauri::Wry>, tauri::Error> {
-    let mut items: Vec<MenuItem<tauri::Wry>> = Vec::with_capacity(presentation.items.len());
-    for item in &presentation.items {
-        items.push(MenuItem::with_id(
-            handle,
-            item.action.id(),
-            item.label,
-            item.enabled,
-            None::<&str>,
-        )?);
+    let plan = tray_menu_plan(presentation, auto_fit_checked);
+    let mut items: Vec<Box<dyn IsMenuItem<tauri::Wry>>> = Vec::with_capacity(plan.len());
+    for entry in &plan {
+        match entry {
+            TrayMenuPlanItem::AutoFit { checked } => {
+                items.push(Box::new(CheckMenuItem::with_id(
+                    handle,
+                    MENU_ID_AUTO_FIT,
+                    LABEL_AUTO_FIT,
+                    *checked,
+                    true,
+                    None::<&str>,
+                )?));
+            }
+            TrayMenuPlanItem::Base {
+                action,
+                label,
+                enabled,
+            } => {
+                items.push(Box::new(MenuItem::with_id(
+                    handle,
+                    action.id(),
+                    *label,
+                    *enabled,
+                    None::<&str>,
+                )?));
+            }
+        }
     }
     let refs: Vec<&dyn IsMenuItem<tauri::Wry>> = items
         .iter()
-        .map(|item| item as &dyn IsMenuItem<tauri::Wry>)
+        .map(|item| item.as_ref() as &dyn IsMenuItem<tauri::Wry>)
         .collect();
     Menu::with_items(handle, &refs)
 }
 
-/// 记录一行匿名呈现日志：只含动作 id 列表、图标态与暂停标志。
-fn log_tray_presentation(presentation: &TrayPresentation) {
+/// 记录一行匿名呈现日志：只含动作 id 列表、图标态、暂停标志与自动适配维度。
+fn log_tray_presentation(presentation: &TrayPresentation, auto_fit_checked: Option<bool>) {
     let ids = presentation
         .items
         .iter()
@@ -141,8 +223,13 @@ fn log_tray_presentation(presentation: &TrayPresentation) {
         TrayIconKind::Active => "active",
         TrayIconKind::Paused => "paused",
     };
+    let auto_fit = match auto_fit_checked {
+        Some(true) => "on",
+        Some(false) => "off",
+        None => "hidden",
+    };
     crate::append_log(&format!(
-        "tray presentation items={ids} icon={icon} paused={}",
+        "tray presentation items={ids} icon={icon} paused={} auto_fit={auto_fit}",
         presentation.is_effectively_paused()
     ));
 }
@@ -155,17 +242,19 @@ pub fn apply_tray_presentation(
     handle: &tauri::AppHandle<tauri::Wry>,
     presentation: &TrayPresentation,
     icons: &TrayIcons,
+    auto_fit_checked: Option<bool>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let menu = build_tray_menu(handle, presentation)?;
+    let menu = build_tray_menu(handle, presentation, auto_fit_checked)?;
+    let tooltip = tray_tooltip(presentation, auto_fit_checked);
     {
         let tray = handle
             .tray_by_id(TRAY_ID)
             .ok_or("tray icon not found when applying presentation")?;
         tray.set_menu(Some(menu))?;
-        tray.set_tooltip(Some(presentation.tooltip))?;
+        tray.set_tooltip(Some(tooltip.as_str()))?;
         tray.set_icon(Some(icons.icon_for(presentation.icon)))?;
     }
-    log_tray_presentation(presentation);
+    log_tray_presentation(presentation, auto_fit_checked);
     Ok(())
 }
 
@@ -178,13 +267,18 @@ pub fn register_tray_refresh_callback(
     handle: tauri::AppHandle<tauri::Wry>,
     icons: Arc<TrayIcons>,
 ) {
-    runtime.set_tray_refresh_callback(Arc::new(move |inputs: TrayRuntimeInputs| {
+    runtime.set_tray_refresh_callback(Arc::new(move |snapshot: TrayRefreshSnapshot| {
         let handle = handle.clone();
         let task_handle = handle.clone();
         let icons = icons.clone();
         let dispatched = handle.run_on_main_thread(move || {
-            let presentation = build_tray_presentation(inputs);
-            if let Err(error) = apply_tray_presentation(&task_handle, &presentation, &icons) {
+            let presentation = build_tray_presentation(snapshot.inputs);
+            if let Err(error) = apply_tray_presentation(
+                &task_handle,
+                &presentation,
+                &icons,
+                snapshot.auto_fit_checked,
+            ) {
                 crate::append_log(&format!("tray presentation refresh failed: {error}"));
             }
         });
@@ -194,8 +288,14 @@ pub fn register_tray_refresh_callback(
     }));
 }
 
-/// 分发托盘菜单事件：按动作 id 转发到运行时或退出收敛，未知 id 忽略。
+/// 分发托盘菜单事件：自动适配勾选项与 M1 项各自转发，未知 id 忽略。
 fn dispatch_tray_menu_event(runtime: &ProductionRuntime, gate: &ExitGate, event_id: &str) {
+    if event_id == MENU_ID_AUTO_FIT {
+        // 托盘切换即时启停（未授权在运行时方法内再拒一层，菜单本就不露面）。
+        runtime.toggle_auto_fit_from_tray();
+        runtime.refresh_tray();
+        return;
+    }
     match TrayMenuAction::from_id(event_id) {
         Some(TrayMenuAction::UndoLast) => {
             runtime.request_tray_undo();
@@ -218,8 +318,9 @@ pub fn setup_tray(
     gate: Arc<ExitGate>,
     icons: Arc<TrayIcons>,
     presentation: &TrayPresentation,
+    auto_fit_checked: Option<bool>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let menu = build_tray_menu(app.handle(), presentation)?;
+    let menu = build_tray_menu(app.handle(), presentation, auto_fit_checked)?;
     TrayIconBuilder::with_id(TRAY_ID)
         .menu(&menu)
         .tooltip(presentation.tooltip)
@@ -231,7 +332,7 @@ pub fn setup_tray(
             dispatch_tray_menu_event(&runtime, &gate, event.id().as_ref());
         })
         .build(app)?;
-    apply_tray_presentation(app.handle(), presentation, &icons)?;
+    apply_tray_presentation(app.handle(), presentation, &icons, auto_fit_checked)?;
     Ok(())
 }
 

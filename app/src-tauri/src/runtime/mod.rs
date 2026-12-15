@@ -8,6 +8,10 @@
 pub mod auto_fit;
 #[cfg(windows)]
 pub mod auto_fit_observe;
+pub mod auto_fit_toast;
+pub mod auto_fit_toast_commands;
+pub mod auto_fit_toast_hold;
+pub mod auto_fit_toast_ipc;
 pub mod demo_actions;
 pub mod demo_dispatcher;
 pub mod hotkey_apply;
@@ -16,16 +20,22 @@ pub mod logging;
 pub mod probe_diag;
 pub mod production;
 pub mod store_port;
+pub mod toast_window;
 pub mod tray_bridge;
+pub use auto_fit_toast_ipc::launch_args_have_autostart;
 pub use store_port::{RealStore, StorePort};
 #[cfg(test)]
 #[cfg(windows)]
 mod tests;
 pub mod undo_service;
+#[cfg(not(windows))]
+pub(crate) mod unsupported_backend;
 #[cfg(windows)]
 pub mod win32_backend;
 pub mod window_ids;
 use std::sync::{Arc, Mutex, MutexGuard};
+#[cfg(not(windows))]
+pub use unsupported_backend::{UnsupportedSnapshot, UnsupportedWindowBackend};
 
 use wm_store::StoreError;
 
@@ -275,76 +285,6 @@ pub type ProductionWindowBackend = UnsupportedWindowBackend;
 
 /// 生产运行时：真实窗口后端（Windows）或不支持平台占位后端。
 pub type ProductionRuntime = AppRuntime<ProductionWindowBackend, RealStore>;
-
-/// 非 Windows 占位窗口后端：所有动窗路径 Fail-Closed（本产品仅支持 Windows）。
-#[cfg(not(windows))]
-pub struct UnsupportedWindowBackend;
-
-#[cfg(not(windows))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct UnsupportedSnapshot {
-    pub key: u64,
-}
-
-#[cfg(not(windows))]
-impl demo_actions::WindowBackend for UnsupportedWindowBackend {
-    type Identity = u64;
-    type Snapshot = UnsupportedSnapshot;
-
-    fn is_pm_v2(&self) -> bool {
-        false
-    }
-    fn snapshot_foreground(&self) -> demo_actions::ForegroundRt<Self::Snapshot> {
-        demo_actions::ForegroundRt::NoForeground
-    }
-    fn identity_of(&self, snapshot: &Self::Snapshot) -> Self::Identity {
-        snapshot.key
-    }
-    fn snapshot_info(&self, _snapshot: &Self::Snapshot) -> demo_actions::SnapshotInfo {
-        demo_actions::SnapshotInfo {
-            pre_visible: None,
-            show_cmd: 0,
-        }
-    }
-    fn check_privacy(
-        &self,
-        _snapshot: &Self::Snapshot,
-        _local_only: &[String],
-    ) -> demo_actions::PrivacyRt {
-        demo_actions::PrivacyRt::RefusedUnverifiable {
-            reason_code: "unsupported_platform".to_owned(),
-        }
-    }
-    fn check_elevation(&self, _snapshot: &Self::Snapshot) -> demo_actions::ElevationRt {
-        demo_actions::ElevationRt::Blocked {
-            reason_code: "unsupported_platform".to_owned(),
-        }
-    }
-    fn work_area(
-        &self,
-        _snapshot: &Self::Snapshot,
-    ) -> Result<wm_core::frame_geometry::Rect, String> {
-        Err("unsupported_platform".to_owned())
-    }
-    fn write_snapshot(
-        &self,
-        _snapshot: &Self::Snapshot,
-        _target: wm_core::frame_geometry::Rect,
-    ) -> demo_actions::WriteSummary {
-        demo_actions::WriteSummary {
-            counts_as_affected: false,
-            outcome_kind: "unsupported".to_owned(),
-            reason_code: "unsupported_platform".to_owned(),
-            actual: None,
-        }
-    }
-    fn restore_snapshot(&self, _snapshot: &Self::Snapshot) -> demo_actions::RestoreSummary {
-        demo_actions::RestoreSummary {
-            succeeded: false,
-            reason_code: "unsupported_platform".to_owned(),
-        }
-    }
-}
 
 /// 错误码映射（只进匿名日志）：按变体而非文案。
 pub fn ipc_error_code(error: &IpcError) -> &'static str {

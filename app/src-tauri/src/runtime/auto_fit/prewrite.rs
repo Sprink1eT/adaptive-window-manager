@@ -199,6 +199,12 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
             return skip("non_normal_state");
         }
         let identity = self.inner.windows.identity_of(&snapshot);
+        // 适配尺寸按所属屏 DPI 换算逻辑像素留痕（无 DPI 整字段省略，见契约）。
+        let fitted_dpi = self
+            .inner
+            .windows
+            .monitor_of_snapshot(&snapshot)
+            .and_then(|monitor| monitor.dpi);
         let Some((token, window_id)) =
             self.auto_fit_begin_pending(&identity, &snapshot, ctx.serial)
         else {
@@ -212,18 +218,36 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
             .windows
             .write_snapshot_no_restore(&snapshot, target);
         let affected = outcome.counts_as_affected;
-        let state = {
+        let (state, bound_group) = {
             let mut undo = self.lock_undo();
             if let Err(error) = undo.finish_fit_with_mode(&token, &identity, affected, true) {
                 self.inner.logger.log(&format!(
                     "auto_fit undo finish failed window={window_id} error={error:?}"
                 ));
             }
-            undo.undo_state()
+            let gid = if affected {
+                undo.latest_group_id()
+            } else {
+                None
+            };
+            (undo.undo_state(), gid)
         };
         // 未变化/未受影响不发射撤销事件、不刷新托盘（S-1）。
         if affected {
             self.emit_undo_state(&state);
+            // 写窗成功且回读确认（与审计 adapted 同口径）才签发绑定提示（#170）；
+            // fittedSize 取回读物理尺寸按所属屏 DPI 换算，无 DPI 省略不猜。
+            if outcome.outcome_kind == "succeeded" {
+                if let Some(gid) = bound_group {
+                    let physical = outcome.actual.unwrap_or(target);
+                    let fitted = crate::ipc::auto_fit::logical_fitted_size(
+                        physical.width,
+                        physical.height,
+                        fitted_dpi,
+                    );
+                    self.issue_auto_fit_toast(gid, 1, fitted);
+                }
+            }
         }
         let elapsed_ms = self
             .inner

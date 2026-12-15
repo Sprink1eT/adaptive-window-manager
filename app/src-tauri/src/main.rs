@@ -33,6 +33,13 @@ fn main() {
     // 启动模式只看本次命令行：验收演示绝不持久化、绝不随自启带入（IC-5）。
     let args: Vec<String> = std::env::args().collect();
     let launch_mode = runtime::parse_launch_mode(&args);
+    // M3a 授权（#170）：env 显式置 1 且非验收演示、非自启携带才授权；
+    // 授权决定托盘自动适配项是否露面，开关本身仍默认关闭（见 run_tray）。
+    let auto_fit_authorized = runtime::auto_fit::auto_fit_dev_authorized(
+        runtime::auto_fit::auto_fit_dev_env_enabled(),
+        launch_mode == runtime::LaunchMode::AcceptanceDemo,
+        runtime::launch_args_have_autostart(&args),
+    );
     let start_tray = move || {
         append_log(&format!(
             "starting ({} acceptance_demo={})",
@@ -44,7 +51,7 @@ fn main() {
             // 这里只留下一行明确告警供真机排查（坐标可能已被系统缩放）。
             append_log("dpi pmv2 not verified; window-moving paths will fail closed");
         }
-        run_tray(launch_mode)
+        run_tray(launch_mode, auto_fit_authorized)
     };
 
     #[cfg(windows)]
@@ -85,7 +92,13 @@ fn run_with_single_instance<E: std::fmt::Display>(
     }
 }
 
-fn run_tray(launch_mode: runtime::LaunchMode) -> i32 {
+/// 退出防误杀判定（#170）：无退出码的系统退出请求一律拦下（托盘常驻），
+/// 带码请求是 ExitGate 的正常退出路径，放行交由 RunEvent::Exit 收尾。
+fn should_prevent_exit(code: Option<i32>) -> bool {
+    code.is_none()
+}
+
+fn run_tray(launch_mode: runtime::LaunchMode, auto_fit_authorized: bool) -> i32 {
     // 存储初始化与旧版一次性只读导入在建窗前完成；失败不启动半截进程。
     let local_app_data = match std::env::var_os("LOCALAPPDATA") {
         Some(value) => PathBuf::from(value),
@@ -102,6 +115,8 @@ fn run_tray(launch_mode: runtime::LaunchMode) -> i32 {
             return 1;
         }
     };
+    // M3a 授权只在启动定格（env/演示/自启三路收紧），运行中无置真入口。
+    runtime.set_auto_fit_authorized(auto_fit_authorized);
     // 先起演示工作线程再注册热键：注册完成瞬间到来的按键也能入队执行。
     if launch_mode == runtime::LaunchMode::AcceptanceDemo {
         runtime.start_demo_worker();
@@ -114,11 +129,11 @@ fn run_tray(launch_mode: runtime::LaunchMode) -> i32 {
         runtime.shutdown();
         return 1;
     }
-    // 开发开关默认关闭（#168）：仅本机环境变量显式置 1 时本次启动启用，
-    // 绝不落盘、不随自启带入；验收演示模式由运行时内部拒绝。
-    #[cfg(windows)]
-    if runtime::auto_fit::auto_fit_dev_env_enabled() && runtime.enable_auto_fit_dev() {
-        append_log("auto_fit dev switch enabled via env");
+    // 开发开关默认关闭（#168/#170）：授权启动时开关仍默认关闭
+    // （switchEnabled=false），须由用户在托盘勾选后才真正启用观察；
+    // 未授权恒关且托盘不露面。env 只决定本次授权可见性，绝不落盘。
+    if auto_fit_authorized {
+        append_log("auto_fit authorized; tray switch remains off until toggled");
     }
     let runtime_for_setup = runtime.clone();
     let runtime_for_exit = runtime.clone();
@@ -136,6 +151,13 @@ fn run_tray(launch_mode: runtime::LaunchMode) -> i32 {
             ipc::commands::set_hotkey_bindings,
             ipc::commands::get_settings,
             ipc::commands::set_settings,
+            // M3a 五命令（#170）：1 条仅 main、4 条仅 auto-fit-toast，
+            // 调用窗鉴权在各命令体内最先执行（见 ipc::commands）。
+            ipc::commands::get_auto_fit_state,
+            ipc::commands::get_auto_fit_toast_state,
+            ipc::commands::undo_auto_fit_toast,
+            ipc::commands::set_auto_fit_toast_hold,
+            ipc::commands::open_main_for_undo,
         ])
         .setup(move |app| {
             // 句柄就绪后立刻注入事件发射器：此后的撤销相位变化才能发给前端。
@@ -164,6 +186,7 @@ fn run_tray(launch_mode: runtime::LaunchMode) -> i32 {
                 exit_gate.clone(),
                 icons.clone(),
                 &presentation,
+                runtime_for_setup.auto_fit_tray_checked(),
             ) {
                 Ok(()) => {
                     // 仅表示构建完成；真实注册待后台确认（见 tray 模块）。
@@ -192,6 +215,13 @@ fn run_tray(launch_mode: runtime::LaunchMode) -> i32 {
     // 线程注销热键 → 关存储），再在主线程移除托盘图标，最后记完成日志；
     // 函数返回后外层单实例守卫释放互斥量（顺序见任务 83c/84c 约定）。
     app.run_return(move |app_handle, event| {
+        // 退出防误杀（#170）：无显式退出码的 ExitRequested 多来自关主窗/
+        // 隐藏提示窗，只许托盘菜单经 ExitGate 带码退出，裸请求一律拦下。
+        if let RunEvent::ExitRequested { code, api, .. } = &event {
+            if should_prevent_exit(*code) {
+                api.prevent_exit();
+            }
+        }
         if let RunEvent::Exit = event {
             runtime_for_exit.shutdown();
             // RunEvent 回调运行在主线程，直接移除并在本作用域析构返回值：
@@ -204,7 +234,14 @@ fn run_tray(launch_mode: runtime::LaunchMode) -> i32 {
 
 #[cfg(all(test, windows))]
 mod tests {
-    use super::run_with_single_instance;
+    use super::{run_with_single_instance, should_prevent_exit};
+
+    #[test]
+    fn exit_requested_without_code_is_prevented_but_coded_exit_passes() {
+        assert!(should_prevent_exit(None), "关主窗/藏提示窗的裸退出必须拦下");
+        assert!(!should_prevent_exit(Some(0)), "托盘正常退出码照常放行");
+        assert!(!should_prevent_exit(Some(1)), "失败退出码照常放行");
+    }
 
     #[test]
     fn duplicate_notifies_and_exits_before_starting_tauri() {

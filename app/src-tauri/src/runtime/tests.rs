@@ -5,6 +5,8 @@
 
 mod auto_fit;
 mod auto_fit_probe;
+mod auto_fit_toast;
+mod auto_fit_toast_service;
 mod demo;
 mod hotkey_cases;
 mod hotkey_fake;
@@ -215,6 +217,11 @@ pub(crate) fn build_runtime(mode: LaunchMode, start: bool) -> (FakeRuntime, Test
         logger.clone(),
         emitter.clone(),
     );
+    // 测试装配默认授权普通模式运行时（自动适配单测据此启用开关）；
+    // M1 未授权场景由用例显式 set_auto_fit_authorized(false) 对齐。
+    if mode == LaunchMode::Normal {
+        runtime.set_auto_fit_authorized(true);
+    }
     if start {
         runtime.start().expect("启动注册应成功");
     }

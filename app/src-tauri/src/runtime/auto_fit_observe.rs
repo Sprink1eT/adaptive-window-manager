@@ -4,7 +4,7 @@
 
 use wm_core::auto_fit_policy::WaitInteractionState;
 
-use super::auto_fit::{ObservationTap, OutcomeTap};
+use super::auto_fit::{AutoFitObservationHandle, ObservationTap, OutcomeTap};
 use super::AppRuntime;
 
 /// 通道汇：观察线程只入队并旁路审计、立即返回，绝不阻塞消息泵。
@@ -88,8 +88,27 @@ impl AppRuntime<super::ProductionWindowBackend, super::RealStore> {
         }
     }
 
+    /// 托盘「自动适配新窗口」勾选项切换（#170）：未授权恒拒（菜单本就不露面，
+    /// 直调同样不绕过）；开启走完整启用链（种子 + 观察），关闭停观察。
+    /// 切换只影响未来新窗资格：关后在途候选由写前复核的开关代次自然跳过，
+    /// 重开不追溯既有窗口，不动撤销栈与已发提示的撤销权。
+    #[allow(dead_code)]
+    pub fn toggle_auto_fit_from_tray(&self) -> bool {
+        if !self.auto_fit_authorized() {
+            self.inner
+                .logger
+                .log("auto_fit tray toggle refused reason=unauthorized");
+            return false;
+        }
+        if self.is_auto_fit_dev_enabled() {
+            self.disable_auto_fit_dev();
+            true
+        } else {
+            self.enable_auto_fit_dev()
+        }
+    }
+
     /// 关闭开发开关并停观察（工作线程保留待重开，停机时统一收敛）。
-    /// 开关界面接线属后续单（#170），本单由环境入口与单测覆盖。
     #[allow(dead_code)]
     pub fn disable_auto_fit_dev(&self) {
         self.set_auto_fit_dev_enabled(false);
@@ -231,5 +250,26 @@ impl AppRuntime<super::ProductionWindowBackend, super::RealStore> {
             }
             ObservationEvent::GeometryChanged { .. } => {}
         }
+    }
+}
+
+#[cfg(windows)]
+impl AutoFitObservationHandle for wm_win::window_observation::WindowObservationRuntime {
+    fn shutdown(&mut self) -> Result<(), String> {
+        self.shutdown().map_err(|e| e.to_string())
+    }
+    fn wait_state(
+        &self,
+        window: &wm_win::window_observation::ObservedWindow,
+    ) -> wm_core::auto_fit_policy::WaitInteractionState {
+        self.wait_interaction_state(window)
+            .unwrap_or(wm_core::auto_fit_policy::WaitInteractionState::Unknown)
+    }
+    fn mark_programmatic_identity(
+        &self,
+        identity: &wm_win::window_snapshot::WindowIdentity,
+    ) -> bool {
+        self.mark_programmatic_by_identity(identity)
+            .unwrap_or(false)
     }
 }

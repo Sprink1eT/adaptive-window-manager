@@ -146,9 +146,18 @@ fn 关再开不追溯已有窗() {
 #[test]
 fn 暂停切换不得绕过开发开关() {
     let (runtime, _rig) = build_runtime(LaunchMode::Normal, false);
-    // 普通模式无可暂停功能：toggle 为安全无操作，开关仍关闭。
-    assert!(!runtime.toggle_pause());
+    // #170 起授权自动适配计入可暂停功能：toggle 只切暂停维度，
+    // 绝不打开仍关闭的开发开关（恢复暂停同样不自动开开关）。
     assert!(!runtime.is_auto_fit_dev_enabled());
+    assert!(runtime.toggle_pause(), "授权后暂停维度可切换");
+    assert!(
+        !runtime.is_auto_fit_dev_enabled(),
+        "暂停不得绕过/打开开发开关"
+    );
+    let snapshot = runtime.auto_fit_snapshot_ipc();
+    assert!(!snapshot.switch_enabled && snapshot.paused && !snapshot.effective_enabled);
+    assert!(runtime.toggle_pause());
+    assert!(!runtime.is_auto_fit_dev_enabled(), "恢复暂停不打开开关");
 }
 
 #[test]

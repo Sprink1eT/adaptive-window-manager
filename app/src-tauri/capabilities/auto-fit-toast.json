@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "auto-fit-toast",
+  "description": "M3a 提示窗最小权限：只授定向提示事件的收听与退订。绝不授予窗口隐藏类权限——Tauri 窗口隐藏接口接受任意 label，可隐藏 main，授之即破双窗隔离；提示窗显隐由原生托管层负责，前端不碰窗口控制。",
+  "windows": ["auto-fit-toast"],
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+}

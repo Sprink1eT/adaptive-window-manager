@@ -9,6 +9,7 @@ use tauri::image::Image;
 use wm_core::tray::{ExitDecision, ExitTrigger};
 
 use super::icon::{derive_paused_rgba, TrayIcons};
+use super::{tray_menu_plan, tray_tooltip, TrayMenuPlanItem, MENU_ID_AUTO_FIT};
 
 /// 记录退出码与日志行的假钩子组合（收敛门测试专用替身）。
 struct GateProbe {
@@ -157,4 +158,74 @@ fn exit_gate_reentry_is_idempotent_for_all_triggers() {
     }
     assert_eq!(*probe.exits.lock().unwrap(), [0]);
     assert_eq!(probe.logs.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn 未授权菜单计划与m1完全一致() {
+    use wm_core::tray::{build_tray_presentation, TrayRuntimeInputs};
+    let presentation = build_tray_presentation(TrayRuntimeInputs {
+        mode: wm_core::tray::TrayLaunchMode::Normal,
+        has_pauseable_feature: false,
+        paused: false,
+        can_undo: false,
+    });
+    let plan = tray_menu_plan(&presentation, None);
+    assert_eq!(
+        plan,
+        vec![TrayMenuPlanItem::Base {
+            action: wm_core::tray::TrayMenuAction::Quit,
+            label: "退出",
+            enabled: true,
+        }],
+        "未授权不生成任何自动适配占位项"
+    );
+    assert_eq!(tray_tooltip(&presentation, None), "自适应窗口管理器");
+}
+
+#[test]
+fn 授权菜单插入勾选项且tooltip双维度可辨识() {
+    use wm_core::tray::{build_tray_presentation, TrayMenuAction, TrayRuntimeInputs};
+    let make = |paused: bool, can_undo: bool| {
+        build_tray_presentation(TrayRuntimeInputs {
+            mode: wm_core::tray::TrayLaunchMode::AcceptanceDemo,
+            has_pauseable_feature: true,
+            paused,
+            can_undo,
+        })
+    };
+    // 顺序：撤销（验收）→ 自动适配 → 暂停/恢复 → 退出。
+    let demo = make(false, true);
+    let plan = tray_menu_plan(&demo, Some(true));
+    assert_eq!(
+        plan[0],
+        TrayMenuPlanItem::Base {
+            action: TrayMenuAction::UndoLast,
+            label: "撤销上一步",
+            enabled: true,
+        }
+    );
+    assert_eq!(plan[1], TrayMenuPlanItem::AutoFit { checked: true });
+    assert!(matches!(
+        plan[2],
+        TrayMenuPlanItem::Base {
+            action: TrayMenuAction::TogglePause,
+            ..
+        }
+    ));
+    assert_eq!(MENU_ID_AUTO_FIT, "toggle_auto_fit");
+    // tooltip 四组合互不相同且两维度都在。
+    let on = tray_tooltip(&make(false, false), Some(true));
+    let on_paused = tray_tooltip(&make(true, false), Some(true));
+    let off = tray_tooltip(&make(false, false), Some(false));
+    let off_paused = tray_tooltip(&make(true, false), Some(false));
+    assert_eq!(on, "自适应窗口管理器（自动适配：开）");
+    assert_eq!(on_paused, "自适应窗口管理器（自动适配：开，已暂停）");
+    assert_eq!(off, "自适应窗口管理器（自动适配：关）");
+    assert_eq!(off_paused, "自适应窗口管理器（自动适配：关，已暂停）");
+    let all = [on, on_paused, off, off_paused];
+    for i in 0..all.len() {
+        for j in i + 1..all.len() {
+            assert_ne!(all[i], all[j], "四组合文案必须互不覆盖");
+        }
+    }
 }
