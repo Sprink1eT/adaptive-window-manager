@@ -1,0 +1,350 @@
+//! 状态机 Fake 后端测试：种子基线、新窗归类、销毁重建、手动周期、
+//! 程序性写入、等待期交互与各门禁失败关闭，全部离线覆盖。
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, VecDeque};
+
+use windows::Win32::Foundation::HWND;
+use windows::Win32::UI::WindowsAndMessaging::{SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED, SW_SHOWNORMAL};
+use wm_core::frame_geometry::{FrameMargins, Rect};
+
+use super::core::ObservationCore;
+use super::types::{
+    GuiSignals, ObservationApi, ObservationEvent, ObservationSkipReason, WinEventKind,
+};
+use super::{app_key_from_executable_path, AppKey, ObservationConfig};
+use crate::elevation::ElevationCheck;
+use crate::process_privacy::PrivacyCheckVerdict;
+use crate::window_snapshot::{
+    FrameBounds, FrameSource, SnapshotError, WindowFrame, WindowIdentity, WindowPlacement,
+    WindowSnapshot, WindowState,
+};
+
+pub(super) const H1: HWND = HWND(std::ptr::without_provenance_mut(1));
+pub(super) const H2: HWND = HWND(std::ptr::without_provenance_mut(2));
+pub(super) const R1: Rect = Rect {
+    x: 100,
+    y: 100,
+    width: 800,
+    height: 600,
+};
+pub(super) const R2: Rect = Rect {
+    x: 160,
+    y: 140,
+    width: 880,
+    height: 640,
+};
+pub(super) const R3: Rect = Rect {
+    x: 220,
+    y: 180,
+    width: 760,
+    height: 540,
+};
+
+pub(super) const fn rect_of(x: i32, y: i32, w: i32, h: i32) -> Rect {
+    Rect {
+        x,
+        y,
+        width: w,
+        height: h,
+    }
+}
+
+pub(super) fn snap(hwnd: HWND, pid: u32, creation: u64, show_cmd: i32, r: Rect) -> WindowSnapshot {
+    let raw = hwnd.0 as usize;
+    let state = match show_cmd {
+        x if x == SW_SHOWMINIMIZED.0 => WindowState::Minimized,
+        x if x == SW_SHOWMAXIMIZED.0 => WindowState::Maximized,
+        _ => WindowState::Normal,
+    };
+    let frame = if state == WindowState::Minimized {
+        WindowFrame::Minimized {
+            raw_outer_edges: [r.x, r.y, r.x + r.width, r.y + r.height],
+        }
+    } else {
+        WindowFrame::Current(FrameBounds {
+            outer: r,
+            visible: r,
+            source: FrameSource::Dwm,
+            margins: FrameMargins {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            },
+        })
+    };
+    WindowSnapshot {
+        identity: WindowIdentity::for_test(raw, pid, 77, creation),
+        placement: WindowPlacement {
+            flags: 0,
+            show_cmd: show_cmd as u32,
+            min_pos: [-1, -1],
+            max_pos: [-1, -1],
+            normal_rect: [r.x, r.y, r.x + r.width, r.y + r.height],
+        },
+        state,
+        frame,
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Fake {
+    pub(super) queues: RefCell<HashMap<usize, VecDeque<Result<WindowSnapshot, SnapshotError>>>>,
+    pub(super) defaults: RefCell<HashMap<usize, WindowSnapshot>>,
+    pub(super) pids: RefCell<HashMap<usize, u32>>,
+    pub(super) privacy: RefCell<HashMap<usize, VecDeque<PrivacyCheckVerdict>>>,
+    pub(super) app_keys: RefCell<HashMap<usize, VecDeque<Option<AppKey>>>>,
+    pub(super) elevations: RefCell<HashMap<usize, VecDeque<Result<ElevationCheck, SnapshotError>>>>,
+    pub(super) guis: RefCell<HashMap<usize, VecDeque<Option<GuiSignals>>>>,
+    pub(super) visible: RefCell<HashMap<usize, bool>>,
+    pub(super) tick: Cell<u64>,
+    pub(super) last_input: Cell<Option<u32>>,
+    pub(super) top: RefCell<Vec<HWND>>,
+}
+
+impl Fake {
+    pub(super) fn new() -> Self {
+        Self {
+            tick: Cell::new(100_000),
+            last_input: Cell::new(Some(1_000)),
+            ..Self::default()
+        }
+    }
+
+    fn raw(hwnd: HWND) -> usize {
+        hwnd.0 as usize
+    }
+
+    pub(super) fn set_default(&self, hwnd: HWND, snapshot: WindowSnapshot) {
+        self.defaults.borrow_mut().insert(Self::raw(hwnd), snapshot);
+    }
+
+    pub(super) fn queue(&self, hwnd: HWND, item: Result<WindowSnapshot, SnapshotError>) {
+        self.queues
+            .borrow_mut()
+            .entry(Self::raw(hwnd))
+            .or_default()
+            .push_back(item);
+    }
+
+    pub(super) fn set_pid(&self, hwnd: HWND, pid: u32) {
+        self.pids.borrow_mut().insert(Self::raw(hwnd), pid);
+    }
+
+    pub(super) fn defaults_for(&self, hwnd: HWND, pid: u32, creation: u64, r: Rect) {
+        self.set_default(hwnd, snap(hwnd, pid, creation, SW_SHOWNORMAL.0, r));
+        self.set_pid(hwnd, pid);
+    }
+
+    pub(super) fn queue_privacy(&self, hwnd: HWND, verdict: PrivacyCheckVerdict) {
+        self.privacy
+            .borrow_mut()
+            .entry(Self::raw(hwnd))
+            .or_default()
+            .push_back(verdict);
+    }
+
+    pub(super) fn queue_app_key(&self, hwnd: HWND, key: Option<AppKey>) {
+        self.app_keys
+            .borrow_mut()
+            .entry(Self::raw(hwnd))
+            .or_default()
+            .push_back(key);
+    }
+
+    pub(super) fn queue_elevation(&self, hwnd: HWND, item: Result<ElevationCheck, SnapshotError>) {
+        self.elevations
+            .borrow_mut()
+            .entry(Self::raw(hwnd))
+            .or_default()
+            .push_back(item);
+    }
+
+    pub(super) fn queue_gui(&self, hwnd: HWND, signals: Option<GuiSignals>) {
+        self.guis
+            .borrow_mut()
+            .entry(Self::raw(hwnd))
+            .or_default()
+            .push_back(signals);
+    }
+
+    pub(super) fn set_visible(&self, hwnd: HWND, visible: bool) {
+        self.visible.borrow_mut().insert(Self::raw(hwnd), visible);
+    }
+}
+
+impl ObservationApi for Fake {
+    fn snapshot(&self, hwnd: HWND) -> Result<WindowSnapshot, SnapshotError> {
+        if let Some(item) = self
+            .queues
+            .borrow_mut()
+            .get_mut(&Self::raw(hwnd))
+            .and_then(VecDeque::pop_front)
+        {
+            return item;
+        }
+        self.defaults
+            .borrow()
+            .get(&Self::raw(hwnd))
+            .cloned()
+            .ok_or(SnapshotError::WindowGone)
+    }
+
+    fn owner_pid(&self, hwnd: HWND) -> u32 {
+        self.pids
+            .borrow()
+            .get(&Self::raw(hwnd))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    fn privacy_verdict(
+        &self,
+        hwnd: HWND,
+        _identity: &WindowIdentity,
+        _apps: &[String],
+    ) -> PrivacyCheckVerdict {
+        self.privacy
+            .borrow_mut()
+            .get_mut(&Self::raw(hwnd))
+            .and_then(VecDeque::pop_front)
+            .unwrap_or(PrivacyCheckVerdict::Allowed)
+    }
+
+    fn app_key(&self, hwnd: HWND, _identity: &WindowIdentity) -> Option<AppKey> {
+        if let Some(item) = self
+            .app_keys
+            .borrow_mut()
+            .get_mut(&Self::raw(hwnd))
+            .and_then(VecDeque::pop_front)
+        {
+            return item;
+        }
+        Some(AppKey {
+            text: format!("app_{:032x}", Self::raw(hwnd)),
+        })
+    }
+
+    fn elevation(
+        &self,
+        hwnd: HWND,
+        _identity: &WindowIdentity,
+    ) -> Result<ElevationCheck, SnapshotError> {
+        self.elevations
+            .borrow_mut()
+            .get_mut(&Self::raw(hwnd))
+            .and_then(VecDeque::pop_front)
+            .unwrap_or(Ok(ElevationCheck::Writable))
+    }
+
+    fn is_visible(&self, hwnd: HWND) -> bool {
+        self.visible
+            .borrow()
+            .get(&Self::raw(hwnd))
+            .copied()
+            .unwrap_or(true)
+    }
+
+    fn is_cloaked(&self, _hwnd: HWND) -> Option<bool> {
+        Some(false)
+    }
+
+    fn work_area(&self, _hwnd: HWND, _identity: &WindowIdentity) -> Option<Rect> {
+        Some(rect_of(0, 0, 1920, 1040))
+    }
+
+    fn last_input_tick(&self) -> Option<u32> {
+        self.last_input.get()
+    }
+
+    fn tick_ms(&self) -> u64 {
+        self.tick.get()
+    }
+
+    fn gui_signals(&self, hwnd: HWND) -> Option<GuiSignals> {
+        if let Some(item) = self
+            .guis
+            .borrow_mut()
+            .get_mut(&Self::raw(hwnd))
+            .and_then(VecDeque::pop_front)
+        {
+            return item;
+        }
+        Some(GuiSignals {
+            in_move_size: false,
+            focused: false,
+            caret_visible: false,
+        })
+    }
+
+    fn top_level_windows(&self) -> Vec<HWND> {
+        self.top.borrow().clone()
+    }
+}
+
+/// 一次门禁失败用例的 Fake 前置布置函数类型。
+pub(super) type GateCaseSetup = Box<dyn Fn(&Fake)>;
+
+pub(super) fn core_with(fake: Fake) -> ObservationCore<Fake> {
+    ObservationCore::new(ObservationConfig::default(), fake)
+}
+
+pub(super) fn first_new(events: &[ObservationEvent]) -> super::ObservedWindow {
+    match &events[0] {
+        ObservationEvent::NewWindowAppeared { window, .. } => *window,
+        other => panic!("预期 NewWindowAppeared，实际: {other:?}"),
+    }
+}
+
+pub(super) fn skip_reason(events: &[ObservationEvent]) -> ObservationSkipReason {
+    match &events[0] {
+        ObservationEvent::Skipped { reason, .. } => *reason,
+        other => panic!("预期 Skipped，实际: {other:?}"),
+    }
+}
+
+#[test]
+fn app_key_normalization_is_stable_but_distinguishes_directories() {
+    let key = app_key_from_executable_path(r"C:\Apps\Tool\tool.exe").expect("完整路径应成键");
+    let variant = app_key_from_executable_path(r"\\?\c:/apps/tool/./sub/../tool.exe")
+        .expect("归一变体应成键");
+    assert_eq!(key, variant, "大小写/斜杠/前缀/点段差异必须归一");
+    assert_eq!(key.as_str().len(), 36);
+    assert!(key.as_str().starts_with("app_"));
+    assert!(key.as_str()[4..].chars().all(|c| c.is_ascii_hexdigit()));
+    let other_dir = app_key_from_executable_path(r"D:\Apps\Tool\tool.exe").expect("应成键");
+    assert_ne!(key, other_dir, "同名不同目录程序必须可区分");
+    assert_ne!(key.app_id(), other_dir.app_id());
+    assert_ne!(key.app_id().raw(), 0);
+    assert_eq!(
+        app_key_from_executable_path("tool.exe"),
+        None,
+        "裸文件名拒判"
+    );
+    assert_eq!(app_key_from_executable_path(""), None);
+    assert_eq!(
+        app_key_from_executable_path(r"C:\Apps\Tool\"),
+        None,
+        "目录路径拒判"
+    );
+}
+
+#[test]
+fn seed_existing_windows_are_never_reported_as_new() {
+    let fake = Fake::new();
+    fake.defaults_for(H1, 10, 100, R1);
+    fake.top.borrow_mut().push(H1);
+    let mut core = core_with(fake);
+    core.seed_baseline();
+    let created = core.handle_win_event(WinEventKind::Created, H1);
+    assert_eq!(
+        skip_reason(&created),
+        ObservationSkipReason::ExistingAtStartup
+    );
+    assert!(core.handle_win_event(WinEventKind::Hidden, H1).is_empty());
+    let reshown = core.handle_win_event(WinEventKind::Shown, H1);
+    assert_eq!(
+        skip_reason(&reshown),
+        ObservationSkipReason::ReshownExistingWindow
+    );
+}
