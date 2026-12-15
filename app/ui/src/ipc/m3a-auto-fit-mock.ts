@@ -16,6 +16,8 @@ import {
   type GetAutoFitStateResponse,
   type OpenMainForUndoRequest,
   type OpenMainForUndoResponse,
+  type ReportToastSurfaceEmptyRequest,
+  type ReportToastSurfaceEmptyResponse,
   type SetAutoFitToastHoldRequest,
   type SetAutoFitToastHoldResponse,
   type UndoAutoFitToastRequest,
@@ -125,6 +127,10 @@ export class MockAutoFitBackend {
   private nextOutcome: MockUndoOutcome = "success";
   private busy = false;
   private unavailable = false;
+  /** 模拟旧后端：未注册 report_toast_surface_empty。 */
+  private surfaceEmptySupported = true;
+  /** 空面隐藏通知回 hidden 的次数（真实后端此时以不激活方式隐藏提示窗）。 */
+  surfaceHiddenCount = 0;
   private undoState: UndoState = idleUndoState();
   private cancelExpiry: (() => void) | null = null;
   private readonly toastHandlers = new Set<(toast: AutoFitToastSnapshot) => void>();
@@ -159,6 +165,10 @@ export class MockAutoFitBackend {
       undoToast: (request) => this.reply(() => this.undo(request)),
       setToastHold: (request) => this.reply(() => this.hold(request)),
       openMainForUndo: (request) => this.reply(() => this.openMain(request)),
+      reportToastSurfaceEmpty: (request) =>
+        this.surfaceEmptySupported
+          ? this.reply(() => this.reportSurfaceEmpty(request))
+          : Promise.reject(this.surfaceEmptyUnsupportedError()),
       onToastChanged: (handler) => this.listen(this.toastHandlers, handler),
     };
   }
@@ -229,6 +239,11 @@ export class MockAutoFitBackend {
     this.emitToast(toast);
     this.armExpiry();
     return clone(toast);
+  }
+
+  /** 模拟没有注册空面隐藏通知的旧后端。 */
+  setSurfaceEmptySupported(supported: boolean): void {
+    this.surfaceEmptySupported = supported;
   }
 
   /** 下一次撤销（提示或主窗重试）的结果。 */
@@ -318,6 +333,34 @@ export class MockAutoFitBackend {
       expiresAtMs: Math.min(this.now() + AUTO_FIT_RELEASE_GRACE_MS, cap),
     });
     return { result: "released", toast: clone(toast) };
+  }
+
+  /**
+   * 契约检查顺序 ③~⑥（①鉴权、②形状由真实后端负责）：会话、水位精确对比、shown 到期推进、相位判定。
+   */
+  private reportSurfaceEmpty(request: ReportToastSurfaceEmptyRequest): ReportToastSurfaceEmptyResponse {
+    if (request.sessionId !== this.state.sessionId) {
+      return { result: "stale_state", toast: null };
+    }
+    const toast = this.latest;
+    if (toast === null) {
+      if (request.lastToastSeq !== 0 || request.lastRevision !== 0) {
+        return { result: "stale_state", toast: null };
+      }
+      this.surfaceHiddenCount += 1;
+      return { result: "hidden", toast: null };
+    }
+    if (request.lastToastSeq !== toast.toastSeq || request.lastRevision !== toast.revision) {
+      return { result: "stale_state", toast: clone(toast) };
+    }
+    if (toast.phase === "shown" && !toast.held && toast.expiresAtMs !== null && this.now() >= toast.expiresAtMs) {
+      this.advance(toast, { phase: "expired", held: false });
+    }
+    if (toast.phase === "shown" || toast.phase === "undo_failed") {
+      return { result: "still_active", toast: clone(toast) };
+    }
+    this.surfaceHiddenCount += 1;
+    return { result: "hidden", toast: clone(toast) };
   }
 
   private openMain(request: OpenMainForUndoRequest): OpenMainForUndoResponse {
@@ -520,6 +563,10 @@ export class MockAutoFitBackend {
 
   private unavailableError(): IpcError {
     return { code: "not_implemented", message: "后端未提供自动适配状态", command: "get_auto_fit_state" };
+  }
+
+  private surfaceEmptyUnsupportedError(): IpcError {
+    return { code: "not_implemented", message: "该命令尚未接入真实实现", command: "report_toast_surface_empty" };
   }
 
   private notRetryError(): IpcError {

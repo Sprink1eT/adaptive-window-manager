@@ -142,6 +142,7 @@ class ScriptedGeneration {
       undoToast: () => new Promise((resolve) => this.undos.push({ resolve: resolve as (v: unknown) => void })),
       setToastHold: () => new Promise((resolve) => this.holds.push({ resolve: resolve as (v: unknown) => void })),
       openMainForUndo: () => new Promise((resolve) => this.opens.push({ resolve: resolve as (v: unknown) => void })),
+      reportToastSurfaceEmpty: () => Promise.reject(new Error("unused")),
       onToastChanged: (handler) => {
         this.handler = handler;
         return Promise.resolve(() => {

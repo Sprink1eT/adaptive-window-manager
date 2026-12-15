@@ -8,6 +8,7 @@ import { MockAutoFitBackend } from "./m3a-auto-fit-mock";
 import {
   parseAutoFitToastSnapshot,
   parseOpenMainForUndoRequest,
+  parseReportToastSurfaceEmptyRequest,
   parseSetAutoFitToastHoldRequest,
   parseUndoAutoFitToastRequest,
 } from "./m3a-auto-fit-shapes";
@@ -46,6 +47,46 @@ describe("模拟后端与共享样例", () => {
     const command = fixture.commands.open_main_for_undo;
     expect(await backend.toastClient().openMainForUndo(parseOpenMainForUndoRequest(command.request))).toEqual(command.response);
     expect(opened).toBe(1);
+  });
+
+  it("report_toast_surface_empty 与样例一致：水位对齐、到期先推进为 expired 再回 hidden", async () => {
+    const backend = backendAt(new ManualClock(1760000011000));
+    const command = fixture.commands.report_toast_surface_empty;
+    expect(
+      await backend.toastClient().reportToastSurfaceEmpty(parseReportToastSurfaceEmptyRequest(command.request)),
+    ).toEqual(command.response);
+    expect(backend.surfaceHiddenCount).toBe(1);
+  });
+
+  it("report_toast_surface_empty 的各结果变体与样例一致", async () => {
+    const variants = fixture.command_variants.report_toast_surface_empty;
+    const report = (backend: MockAutoFitBackend, lastToastSeq: number, lastRevision: number, sessionId = "session-1") =>
+      backend.toastClient().reportToastSurfaceEmpty({ sessionId, lastToastSeq, lastRevision });
+
+    // 未到期：still_active，不隐藏。
+    const early = backendAt(new ManualClock(1760000002000));
+    expect(await report(early, 1, 1)).toEqual(variants.still_active_shown);
+    // 水位不符：stale_state 回带当前快照；会话不合：stale_state 且无快照。
+    expect(await report(early, 1, 2)).toEqual(variants.stale_state_shown);
+    expect(await report(early, 1, 1, "session-other")).toEqual(variants.stale_state_no_toast);
+    expect(early.surfaceHiddenCount).toBe(0);
+
+    // 已撤销（consumed）：hidden。
+    const consumed = backendAt(new ManualClock(1760000002000));
+    await consumed.toastClient().undoToast(parseUndoAutoFitToastRequest(fixture.commands.undo_auto_fit_toast.request));
+    expect(await report(consumed, 1, 2)).toEqual(variants.hidden_consumed);
+
+    // 撤销失败保留态：still_active。
+    const failed = backendAt(new ManualClock(1760000003000));
+    failed.setNextUndoOutcome("unknown");
+    await failed.toastClient().undoToast(parseUndoAutoFitToastRequest(fixture.commands.undo_auto_fit_toast.request));
+    const failedToast = (await failed.toastClient().getToastState()).toast!;
+    expect(await report(failed, 1, failedToast.revision)).toEqual(variants.still_active_undo_failed);
+
+    // 本会话从未签发提示：(0,0) 水位 hidden 且无快照。
+    const empty = new MockAutoFitBackend({ nowMs: () => 1760000002000, schedule: null, initialToast: null });
+    expect(await report(empty, 0, 0)).toEqual(variants.hidden_no_toast);
+    expect(empty.surfaceHiddenCount).toBe(1);
   });
 
   it("推送的每一份提示快照都通过契约校验（不含禁用字段）", async () => {
