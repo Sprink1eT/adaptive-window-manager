@@ -1,153 +1,34 @@
-//! `--manual-drag` 人工配合验收（#168 / #178）：真实手拖验证观察器捕获
-//! `ManualMoveSizeEnded` 与等待期交互冲突，绝不以程序移动冒充手拖。
-//!
-//! 步骤（窗体提示同步显示）：
-//! 1. 拖动/缩放第一扇提示窗并松开 → 期望写临时库恰一条手动记录；
-//! 2. 第二扇窗出现后 4 秒内拖动标题栏 → 期望等待期交互跳过（零写入）；
-//! 3. 第三扇窗不触碰 → 期望命中刚手调几何、撤销回原矩形。
+//! `--manual-drag` 人工配合验收（#168 / #178）：真实手拖验证生产运行时
+//! 捕获 `ManualMoveSizeEnded` 与等待期交互冲突，绝不以程序移动冒充手拖。
+//! 步骤（窗体提示同步显示）：拖第一扇窗松开验写库；第二扇窗 4 秒内拖标题栏
+//! 验等待期跳过；第三扇不触碰验命中手调几何并撤销。
 use std::time::Duration;
 
-use wm_core::monitor_geometry::{convert_stored_geometry, StoredGeometry};
+use wm_core::monitor_geometry::{convert_stored_geometry, CurrentMonitor, StoredGeometry};
+use wm_win::window_actions::enumerate_monitors;
+use wm_win::window_observation::ObservationEvent;
 
+use super::{within, Ctx};
 use crate::ffi::TestWindow;
-use crate::harness::{visible_of, within, Harness, Outcome};
-use crate::{check, enumerate_monitors, temp_root};
-use wm_core::monitor_geometry::CurrentMonitor;
 
 pub(super) fn run() -> i32 {
     wm_win::ensure_per_monitor_v2_aware();
-    println!("隔离人工验收 #168 --manual-drag：仅本进程自建提示窗，隔离临时库。");
+    std::env::set_var("ADAPTIVE_WM_ENABLE_AUTO_FIT_DEV", "1");
+    println!("隔离人工验收 --manual-drag：驱动真实生产运行时，仅本进程自建提示窗。");
     println!("请按窗体提示真实拖动/缩放（鼠标拖标题栏或边框），程序不会代拖。");
-    let mut failures: Vec<String> = Vec::new();
-    let root = temp_root("manual");
-    let mut harness = Harness::new(&root.join("adaptive-wm.db"));
-    harness.start_observation();
-    harness.set_dev(true);
-
-    // 1) 真实手拖第一扇窗 → ManualMoveSizeEnded 写库。
-    let mut first = TestWindow::create_prompt(
-        "STEP 1: Drag or resize THIS window with the real mouse, then release. \
-         (The observer must capture a real manual-move end.)",
-        180,
-        180,
-        760,
-        480,
-    );
-    let manual_outcome =
-        harness.wait_outcome(Duration::from_secs(600), "手动调整结束", |o| {
-            matches!(o, Outcome::ManualRecorded | Outcome::Skipped(_))
-        });
-    let stored = harness.store.list_manual_geometry();
-    check(
-        &mut failures,
-        "real_drag_recorded",
-        matches!(manual_outcome, Outcome::ManualRecorded) && stored.len() == 1,
-        "观察器应捕获真实手动结束并写临时库恰一条",
-    );
-    println!(
-        "手调记录（匿名摘要）：count={} {:?}",
-        stored.len(),
-        stored
-            .first()
-            .map(|r| (r.offset_x, r.offset_y, r.width, r.height, r.dpi))
-    );
-    first.destroy();
-    harness.drain_quiet(Duration::from_millis(800));
-
-    if stored.is_empty() {
-        println!("失败收尾：第 1 步未记录到手动几何，停止后续步骤。");
-        harness.stop_observation();
-        drop(harness);
-        let _ = std::fs::remove_dir_all(&root);
+    let mut ctx = Ctx::new("manual");
+    if !step_manual_record(&mut ctx) {
+        let (failures, _cleaned) = ctx.finish();
+        println!("失败收尾：{failures:?}");
         return 1;
     }
-    let record = stored[0].clone();
-    let expected = convert_stored_geometry(
-        StoredGeometry {
-            offset_x: record.offset_x,
-            offset_y: record.offset_y,
-            width: record.width,
-            height: record.height,
-            record_dpi: record.dpi,
-        },
-        &record.monitor_key,
-        &enumerate_monitors()
-            .into_iter()
-            .map(|m| CurrentMonitor {
-                monitor_key: m.monitor_key,
-                work_area: m.work_area,
-                dpi: m.dpi,
-            })
-            .collect::<Vec<_>>(),
-    )
-    .expect("手调记录应可换算到当前显示器");
-
-    // 2) 等待期冲突：新窗出现后 4 秒内真实拖动 → 跳过（零写入）。
-    harness.prewrite_delay_ms = 4000;
-    let mut second = TestWindow::create_prompt(
-        "STEP 2: Within 4 seconds, drag THIS window by its title bar. \
-         (Adaptation must be skipped; no program writes.)",
-        260,
-        240,
-        640,
-        420,
-    );
-    let conflict_outcome =
-        harness.wait_outcome(Duration::from_secs(600), "等待期冲突判定", |o| {
-            matches!(o, Outcome::Adapted { .. } | Outcome::Skipped(_))
-        });
-    harness.prewrite_delay_ms = 0;
-    check(
-        &mut failures,
-        "wait_conflict_skipped",
-        matches!(&conflict_outcome, Outcome::Skipped(c) if c == "user_interacting"),
-        "等待期拖动应触发跳过（若显示 Adapted 说明未在 4 秒内真实拖动，请重试）",
-    );
-    if matches!(conflict_outcome, Outcome::Adapted { .. }) {
-        let _ = harness.undo_last();
+    step_wait_conflict(&mut ctx);
+    step_clean_hit(&mut ctx);
+    let (failures, cleaned) = ctx.finish();
+    let mut failures = failures;
+    if !cleaned {
+        failures.push("cleanup:临时根删除未成功".to_owned());
     }
-    second.destroy();
-    harness.drain_quiet(Duration::from_millis(800));
-
-    // 3) 干净新窗：命中手调几何 → 撤销回原矩形。
-    let mut third = TestWindow::create_prompt(
-        "STEP 3: Do not touch this window. (It must jump to your step-1 geometry, then undo.)",
-        340,
-        300,
-        520,
-        360,
-    );
-    let adapt_outcome = harness.wait_outcome(Duration::from_secs(30), "命中手调几何", |o| {
-        matches!(o, Outcome::Adapted { .. } | Outcome::Skipped(_))
-    });
-    let info = harness.last_new.clone().expect("第三扇窗上下文");
-    let pre_rect = info.rect.expect("应有适配前矩形");
-    check(
-        &mut failures,
-        "hit_manual_geometry",
-        matches!(adapt_outcome, Outcome::Adapted { .. })
-            && within(visible_of(&info.identity), expected),
-        &format!("回读应达手调几何换算值 {expected:?}"),
-    );
-    let undo_ok = harness.undo_last() && within(visible_of(&info.identity), pre_rect);
-    check(
-        &mut failures,
-        "undo_restores",
-        undo_ok,
-        "撤销应还原第三扇窗原矩形",
-    );
-    third.destroy();
-    harness.drain_quiet(Duration::from_millis(600));
-
-    let stopped = harness.stop_observation();
-    check(
-        &mut failures,
-        "shutdown_clean",
-        stopped,
-        "退出后零监听/零窗口残留",
-    );
-    drop(harness);
-    let _ = std::fs::remove_dir_all(&root);
     if failures.is_empty() {
         println!("隔离人工验收 --manual-drag：全部通过");
         0
@@ -158,4 +39,119 @@ pub(super) fn run() -> i32 {
         );
         1
     }
+}
+
+/// 第 1 步：真实手拖第一扇提示窗，验生产运行时写手动记录恰一条。
+fn step_manual_record(ctx: &mut Ctx) -> bool {
+    assert!(ctx.enable_dev(), "应经环境入口启用");
+    let mut first = TestWindow::create_prompt(
+        "STEP 1: Drag or resize THIS window with the real mouse, then release.",
+        180,
+        180,
+        760,
+        480,
+    );
+    let event = ctx.wait_event(Duration::from_secs(600), "手动调整结束", |e| {
+        matches!(e, ObservationEvent::ManualMoveSizeEnded { .. })
+    });
+    let app_key = match &event {
+        ObservationEvent::ManualMoveSizeEnded { app_key, .. } => {
+            app_key.as_ref().map(|k| k.as_str().to_owned())
+        }
+        _ => None,
+    };
+    let stored = app_key
+        .as_deref()
+        .and_then(|key| ctx.rt().get_auto_fit_manual_geometry(key));
+    ctx.check(
+        "real_drag_recorded",
+        event.kind_code() == "manual_move_size_ended" && stored.is_some(),
+        "观察器应捕获真实手动结束并经生产路径写临时库",
+    );
+    if let Some(rec) = &stored {
+        println!(
+            "手调记录（匿名摘要）：offset=({},{}) size=({}x{}) dpi={}",
+            rec.offset_x, rec.offset_y, rec.width, rec.height, rec.dpi
+        );
+        ctx.app_key = Some(rec.app_key.clone());
+    }
+    first.destroy();
+    ctx.drain_events_quiet(Duration::from_millis(800));
+    stored.is_some()
+}
+
+/// 第 2 步：等待期冲突——新窗出现后 4 秒内真实拖动标题栏，验跳过零写入。
+fn step_wait_conflict(ctx: &mut Ctx) {
+    ctx.rt().set_auto_fit_prewrite_delay_ms(4000);
+    let mut second = TestWindow::create_prompt(
+        "STEP 2: Within 4 seconds, drag THIS window by its title bar.",
+        260,
+        240,
+        640,
+        420,
+    );
+    let info = ctx.wait_new_window("等待期冲突新窗");
+    let outcome = ctx.wait_outcome(info.serial, Duration::from_secs(600), "等待期冲突判定");
+    ctx.rt().set_auto_fit_prewrite_delay_ms(0);
+    ctx.check(
+        "wait_conflict_skipped",
+        !outcome.adapted && outcome.reason_code == "user_interacting",
+        "等待期拖动应触发跳过（若显示 adapted 说明未在 4 秒内真实拖动，请重试）",
+    );
+    if outcome.adapted {
+        let _ = ctx.rt().execute_auto_fit_undo_last();
+    }
+    second.destroy();
+    ctx.drain_events_quiet(Duration::from_millis(800));
+    ctx.drain_outcomes_quiet(Duration::from_millis(200));
+}
+
+/// 第 3 步：干净新窗命中手调几何，撤销回原矩形。
+fn step_clean_hit(ctx: &mut Ctx) {
+    let app_key = ctx.app_key.clone().expect("第 1 步应用键");
+    let Some(record) = ctx.rt().get_auto_fit_manual_geometry(&app_key) else {
+        ctx.check("hit_manual_geometry", false, "缺少手调记录，无法核对");
+        return;
+    };
+    let Some(expected) = convert_stored_geometry(
+        StoredGeometry {
+            offset_x: record.offset_x,
+            offset_y: record.offset_y,
+            width: record.width,
+            height: record.height,
+            record_dpi: record.dpi,
+        },
+        &record.monitor_key,
+        &current_monitors(),
+    )
+    .ok() else {
+        ctx.check("hit_manual_geometry", false, "手调记录不可换算到当前显示器");
+        return;
+    };
+    let mut third =
+        TestWindow::create_prompt("STEP 3: Do not touch this window.", 340, 300, 520, 360);
+    let info = ctx.wait_new_window("命中手调几何新窗");
+    let pre_rect = info.rect.expect("应有适配前矩形");
+    let outcome = ctx.wait_outcome(info.serial, Duration::from_secs(30), "命中判定");
+    ctx.check(
+        "hit_manual_geometry",
+        outcome.adapted && within(ctx.visible(&info.identity), expected),
+        &format!("回读应达手调几何换算值 {expected:?}，实际 {outcome:?}"),
+    );
+    let undo_ok = ctx.rt().execute_auto_fit_undo_last().is_ok()
+        && within(ctx.visible(&info.identity), pre_rect);
+    ctx.check("undo_restores", undo_ok, "撤销应还原第三扇窗原矩形");
+    third.destroy();
+    ctx.drain_events_quiet(Duration::from_millis(600));
+}
+
+fn current_monitors() -> Vec<CurrentMonitor> {
+    enumerate_monitors()
+        .into_iter()
+        .map(|m| CurrentMonitor {
+            monitor_key: m.monitor_key,
+            work_area: m.work_area,
+            dpi: m.dpi,
+        })
+        .collect()
 }

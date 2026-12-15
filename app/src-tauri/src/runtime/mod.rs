@@ -118,6 +118,9 @@ pub(crate) struct RuntimeParts<B: WindowBackend, S: StorePort> {
     pub emitter: Arc<dyn UndoEventEmitter>,
     pub dispatcher: Arc<DemoDispatcher>,
     pub handle_emitter: Option<Arc<AppHandleEmitter>>,
+    /// 观察槽共享（Windows）：与窗口后端共用，使后端钩子能登记自写保护。
+    #[cfg(windows)]
+    pub observation_slot: Option<auto_fit::ObservationSlot>,
 }
 
 impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
@@ -140,6 +143,8 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
             emitter,
             dispatcher: Arc::new(DemoDispatcher::new()),
             handle_emitter: None,
+            #[cfg(windows)]
+            observation_slot: None,
         })
     }
 
@@ -156,6 +161,11 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
                 emitter: parts.emitter,
                 handle_emitter: parts.handle_emitter,
                 dispatcher: parts.dispatcher,
+                #[cfg(windows)]
+                auto_fit: Arc::new(auto_fit::AutoFitState::with_observation_slot(
+                    parts.observation_slot,
+                )),
+                #[cfg(not(windows))]
                 auto_fit: Arc::new(auto_fit::AutoFitState::new()),
                 tray_state: Mutex::new(tray_bridge::TrayState::default()),
                 demo_worker: Mutex::new(None),
@@ -336,7 +346,7 @@ impl demo_actions::WindowBackend for UnsupportedWindowBackend {
 }
 
 /// 错误码映射（只进匿名日志）：按变体而非文案。
-pub(crate) fn ipc_error_code(error: &IpcError) -> &'static str {
+pub fn ipc_error_code(error: &IpcError) -> &'static str {
     match error {
         IpcError::NotImplemented { .. } => "not_implemented",
         IpcError::IncompatibleContract { .. } => "incompatible_contract",

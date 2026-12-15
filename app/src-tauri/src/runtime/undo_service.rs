@@ -5,7 +5,12 @@
 //! 恢复执行拆成 `begin → 取项 → 锁外恢复 → confirm` 的步进接口：
 //! 调用方在两次持锁之间执行 Win32 恢复，绝不持本服务锁调平台代码。
 
+use std::collections::VecDeque;
+
 use wm_core::undo_history::{Error as HistoryError, Token, UndoHistory, UndoPhaseKind};
+
+/// 与底层历史同容量的恢复模式队列上限（防无界增长，逐组对齐）。
+const MAX_GROUP_MODES: usize = 20;
 
 use crate::ipc::error::IpcError;
 use crate::ipc::types::{UndoFailure, UndoPhase, UndoState};
@@ -25,6 +30,13 @@ pub struct UndoService<K, S> {
     round_failure: Option<UndoFailure>,
     /// 恢复尝试凭证：取项时由历史签发，确认时交回，期间禁止再取项。
     attempt_token: Option<Token>,
+    /// 逐已提交组的恢复模式（true=不还原）：与历史栈后进先出对齐，
+    /// 使自动适配组进入待重试后重试仍保持不还原（#168 返修 P2-3）。
+    group_modes: VecDeque<bool>,
+    /// 本轮恢复模式（begin_undo/begin_retry 时从队列或重试槽取出）。
+    round_no_restore: bool,
+    /// 待重试轮模式（进 RetryRequired 时保存，重试时恢复）。
+    retry_no_restore: bool,
 }
 
 impl<K: Eq + Clone, S: Clone> Default for UndoService<K, S> {
@@ -41,6 +53,9 @@ impl<K: Eq + Clone, S: Clone> UndoService<K, S> {
             last_failure: None,
             round_failure: None,
             attempt_token: None,
+            group_modes: VecDeque::new(),
+            round_no_restore: false,
+            retry_no_restore: false,
         }
     }
 
@@ -99,11 +114,32 @@ impl<K: Eq + Clone, S: Clone> UndoService<K, S> {
         identity: &K,
         affected: bool,
     ) -> Result<(), HistoryError> {
+        self.finish_fit_with_mode(token, identity, affected, false)
+    }
+
+    /// 带恢复模式的 fit 收尾：自动适配组以不还原模式提交（#168 返修）。
+    pub fn finish_fit_with_mode(
+        &mut self,
+        token: &Token,
+        identity: &K,
+        affected: bool,
+        no_restore: bool,
+    ) -> Result<(), HistoryError> {
         if affected {
-            self.history.commit(token, std::slice::from_ref(identity))
+            self.history.commit(token, std::slice::from_ref(identity))?;
+            self.group_modes.push_back(no_restore);
+            while self.group_modes.len() > MAX_GROUP_MODES {
+                self.group_modes.pop_front();
+            }
+            Ok(())
         } else {
             self.history.cancel(token)
         }
+    }
+
+    /// 本轮恢复是否不还原（恢复循环在取项前读取一次）。
+    pub(crate) fn restore_no_restore_mode(&self) -> bool {
+        self.round_no_restore
     }
 
     /// 开始撤销最新组；相位不对按 77 相位表返回 `busy` / `undo_empty`。
@@ -112,6 +148,7 @@ impl<K: Eq + Clone, S: Clone> UndoService<K, S> {
             Ok(()) => {
                 self.last_failure = None;
                 self.round_failure = None;
+                self.round_no_restore = self.group_modes.pop_back().unwrap_or(false);
                 Ok(self.undo_state())
             }
             Err(HistoryError::Busy) => Err(IpcError::busy(BUSY_REASON)),
@@ -155,6 +192,7 @@ impl<K: Eq + Clone, S: Clone> UndoService<K, S> {
         let state = self.undo_state();
         if state.phase == UndoPhase::RetryRequired {
             self.last_failure = self.round_failure.clone();
+            self.retry_no_restore = self.round_no_restore;
         } else if state.phase == UndoPhase::Idle {
             self.last_failure = None;
             self.round_failure = None;
@@ -175,6 +213,7 @@ impl<K: Eq + Clone, S: Clone> UndoService<K, S> {
             .map_err(|_| IpcError::internal())?;
         self.last_failure = None;
         self.round_failure = None;
+        self.round_no_restore = self.retry_no_restore;
         Ok(self.undo_state())
     }
 

@@ -77,6 +77,7 @@ impl RecordingEmitter {
 pub(crate) struct FakeStore {
     pub inner: Mutex<Option<SettingsStore>>,
     pub fail_bindings: std::sync::atomic::AtomicBool,
+    pub fail_local_only: std::sync::atomic::AtomicBool,
     pub closed: std::sync::atomic::AtomicBool,
 }
 
@@ -85,6 +86,7 @@ impl FakeStore {
         Self {
             inner: Mutex::new(Some(SettingsStore::open_in_memory().expect("内存库应打开"))),
             fail_bindings: std::sync::atomic::AtomicBool::new(false),
+            fail_local_only: std::sync::atomic::AtomicBool::new(false),
             closed: std::sync::atomic::AtomicBool::new(false),
         }
     }
@@ -135,6 +137,12 @@ impl StorePort for FakeStore {
             .set_hotkey_bindings(table)
     }
     fn get_local_only_apps(&self) -> Result<Vec<String>, StoreError> {
+        if self
+            .fail_local_only
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(Self::err());
+        }
         self.inner
             .lock()
             .unwrap()

@@ -1,350 +1,306 @@
 //! #168 隔离自动验收（仅供主管理在测量锁下显式运行，执行者只编译不运行）：
-//! 仅观察/写入本进程自建靶窗（钩子 `idProcess` = 本进程），隔离临时库，
-//! 绝不触碰外部用户窗、绝不注入任何合成输入（前台对照只用系统前台 API）。
+//! 直接驱动真实生产运行时（含 `AppRuntime`、观察生命周期与 `UndoService`），
+//! 仅以只读审计旁路（观察事件/判定结果）统计结果，不另建镜像状态机；
+//! 仅观察本进程自建靶窗（`idProcess` = 本进程），隔离临时库，绝不注入输入。
 //!
-//! 模式：`--auto` 全自动机械验收；`--manual-drag` 人工拖动配合（见 manual 模块）。
+//! 模式：`--auto` 全自动机械验收（见 `phases`）；`--manual-drag` 人工拖动配合。
+#![cfg_attr(not(windows), allow(dead_code))]
+
+#[cfg(windows)]
 #[path = "auto_fit_check/ffi.rs"]
 mod ffi;
-#[path = "auto_fit_check/harness.rs"]
-mod harness;
+#[cfg(windows)]
 #[path = "auto_fit_check/manual.rs"]
 mod manual;
+#[cfg(windows)]
+#[path = "auto_fit_check/phases.rs"]
+mod phases;
 
-use std::path::PathBuf;
+#[cfg(windows)]
+use std::path::{Path, PathBuf};
+#[cfg(windows)]
+use std::sync::mpsc::{channel, Receiver};
+#[cfg(windows)]
+use std::sync::Arc;
+#[cfg(windows)]
 use std::time::Duration;
 
+#[cfg(windows)]
+use adaptive_wm::runtime::auto_fit::AutoFitAuditRecord;
+#[cfg(windows)]
+use adaptive_wm::runtime::production::create_acceptance_runtime;
+#[cfg(windows)]
+use adaptive_wm::runtime::ProductionRuntime;
+#[cfg(windows)]
 use wm_core::frame_geometry::Rect;
-use wm_core::monitor_geometry::{convert_stored_geometry, CurrentMonitor, StoredGeometry};
-use wm_store::ManualGeometry;
-use wm_win::window_actions::enumerate_monitors;
+#[cfg(windows)]
+use wm_win::monitor::MonitorInfo;
+#[cfg(windows)]
+use wm_win::window_actions::{snapshot_for_identity, snapshot_monitor_info};
+#[cfg(windows)]
+use wm_win::window_observation::ObservationEvent;
+#[cfg(windows)]
+use wm_win::window_snapshot::{WindowFrame, WindowIdentity};
 
-use harness::{visible_of, within, Harness, Outcome};
-
-use ffi::TestWindow;
-
-fn temp_root(tag: &str) -> PathBuf {
-    std::env::temp_dir().join(format!(
-        "AdaptiveWM-auto-fit-check-{tag}-{}",
-        std::process::id()
-    ))
+/// 最近一次新窗的脱敏上下文（序列号 + 已核实身份 + 应用键 + 原矩形）。
+#[cfg(windows)]
+#[derive(Clone)]
+pub(crate) struct WindowInfo {
+    pub(crate) serial: u64,
+    pub(crate) identity: WindowIdentity,
+    pub(crate) rect: Option<Rect>,
 }
 
-fn check(failures: &mut Vec<String>, name: &str, cond: bool, detail: &str) {
-    if cond {
-        println!("PASS {name}：{detail}");
-    } else {
-        println!("FAIL {name}：{detail}");
-        failures.push(format!("{name}:{detail}"));
+/// 隔离临时根 RAII 守卫：析构必清理；主路径退出前仍显式核验删除（P2-2）。
+#[cfg(windows)]
+pub(crate) struct TempRootGuard {
+    path: PathBuf,
+}
+
+#[cfg(windows)]
+impl TempRootGuard {
+    pub(crate) fn new(tag: &str) -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "AdaptiveWM-auto-fit-check-{tag}-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&path).expect("创建隔离临时根失败");
+        Self { path }
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// 显式删除并核验不存在（主路径收尾用，删除失败即失败项）。
+    pub(crate) fn cleanup_now(&self) -> bool {
+        let _ = std::fs::remove_dir_all(&self.path);
+        !self.path.exists()
     }
 }
 
+#[cfg(windows)]
+impl Drop for TempRootGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+/// 真实生产运行时验收上下文（同一 `AppRuntime` 实例驱动全部阶段）。
+#[cfg(windows)]
+pub(crate) struct Ctx {
+    pub(crate) runtime: Option<ProductionRuntime>,
+    pub(crate) events: Receiver<ObservationEvent>,
+    pub(crate) outcomes: Receiver<AutoFitAuditRecord>,
+    pub(crate) failures: Vec<String>,
+    pub(crate) app_key: Option<String>,
+    pub(crate) monitor: Option<MonitorInfo>,
+    pub(crate) good_target: Option<Rect>,
+    pub(crate) adapt_elapsed: Vec<u64>,
+    guard: TempRootGuard,
+}
+
+#[cfg(windows)]
+impl Ctx {
+    pub(crate) fn new(tag: &str) -> Self {
+        let guard = TempRootGuard::new(tag);
+        let local_root = guard.path().to_path_buf();
+        let runtime = create_acceptance_runtime(&local_root, Some(std::process::id()))
+            .expect("验收运行时应创建（隔离临时库）");
+        runtime.start().expect("验收运行时应启动");
+        let (etx, erx) = channel::<ObservationEvent>();
+        let (otx, orx) = channel::<AutoFitAuditRecord>();
+        runtime.set_auto_fit_audit_taps(
+            Some(Arc::new(move |event| {
+                let _ = etx.send(event.clone());
+            })),
+            Some(Arc::new(move |record| {
+                let _ = otx.send(record.clone());
+            })),
+        );
+        Self {
+            runtime: Some(runtime),
+            events: erx,
+            outcomes: orx,
+            failures: Vec::new(),
+            app_key: None,
+            monitor: None,
+            good_target: None,
+            adapt_elapsed: Vec::new(),
+            guard,
+        }
+    }
+
+    pub(crate) fn rt(&self) -> &ProductionRuntime {
+        self.runtime.as_ref().expect("运行时已收尾")
+    }
+
+    /// 经与 `main` 相同的环境入口启用开发开关（示例启动已置位环境变量）。
+    pub(crate) fn enable_dev(&self) -> bool {
+        adaptive_wm::runtime::auto_fit::auto_fit_dev_env_enabled()
+            && self.rt().enable_auto_fit_dev()
+    }
+
+    pub(crate) fn disable_dev(&self) {
+        self.rt().disable_auto_fit_dev();
+    }
+
+    pub(crate) fn check(&mut self, name: &str, cond: bool, detail: &str) {
+        if cond {
+            println!("PASS {name}：{detail}");
+        } else {
+            println!("FAIL {name}：{detail}");
+            self.failures.push(format!("{name}:{detail}"));
+        }
+    }
+
+    /// 等待符合谓词的观察事件（旁路只读，判定仍在生产运行时内完成）。
+    pub(crate) fn wait_event(
+        &mut self,
+        timeout: Duration,
+        what: &str,
+        pred: impl Fn(&ObservationEvent) -> bool,
+    ) -> ObservationEvent {
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            assert!(!remaining.is_zero(), "等待「{what}」超时");
+            let event = self
+                .events
+                .recv_timeout(remaining)
+                .unwrap_or_else(|e| panic!("等待「{what}」通道异常: {e:?}"));
+            if pred(&event) {
+                return event;
+            }
+        }
+    }
+
+    /// 等待下一扇新窗并捕获上下文（应用键/显示器经只读门面补齐）。
+    pub(crate) fn wait_new_window(&mut self, what: &str) -> WindowInfo {
+        let event = self.wait_event(Duration::from_secs(10), what, |e| {
+            matches!(e, ObservationEvent::NewWindowAppeared { .. })
+        });
+        let ObservationEvent::NewWindowAppeared {
+            window,
+            identity,
+            app_key,
+            rect,
+            ..
+        } = event
+        else {
+            unreachable!("谓词已保证新窗事件");
+        };
+        if let Ok(snapshot) = snapshot_for_identity(&identity) {
+            if let Ok(info) = snapshot_monitor_info(&snapshot) {
+                self.monitor = Some(info);
+            }
+        }
+        if let Some(key) = app_key.as_ref().map(|k| k.as_str().to_owned()) {
+            self.app_key = Some(key);
+        }
+        WindowInfo {
+            serial: window.window_id.raw(),
+            identity,
+            rect,
+        }
+    }
+
+    /// 等待指定窗口的判定审计记录（仅命中成功计入耗时统计，P2-1）。
+    pub(crate) fn wait_outcome(
+        &mut self,
+        serial: u64,
+        timeout: Duration,
+        what: &str,
+    ) -> AutoFitAuditRecord {
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            assert!(!remaining.is_zero(), "等待「{what}」判定超时");
+            let record = self
+                .outcomes
+                .recv_timeout(remaining)
+                .unwrap_or_else(|e| panic!("等待「{what}」判定通道异常: {e:?}"));
+            if record.serial == serial {
+                if record.adapted {
+                    self.adapt_elapsed.push(record.elapsed_ms);
+                }
+                return record;
+            }
+        }
+    }
+
+    pub(crate) fn drain_events_quiet(&mut self, quiet: Duration) {
+        while self.events.recv_timeout(quiet).is_ok() {}
+    }
+
+    pub(crate) fn drain_outcomes_quiet(&mut self, quiet: Duration) {
+        loop {
+            match self.outcomes.recv_timeout(quiet) {
+                Ok(record) => {
+                    if record.adapted {
+                        self.adapt_elapsed.push(record.elapsed_ms);
+                    }
+                }
+                Err(_) => return,
+            }
+        }
+    }
+
+    /// 只读可见矩形现查（验收断言用，不参与生产判定）。
+    pub(crate) fn visible(&self, identity: &WindowIdentity) -> Option<Rect> {
+        snapshot_for_identity(identity)
+            .ok()
+            .and_then(|snap| match snap.frame {
+                WindowFrame::Current(frame) => Some(frame.visible),
+                WindowFrame::Minimized { .. } => None,
+            })
+    }
+
+    /// 收尾：先停运行时并释放句柄（SQLite 锁随存储关闭释放），
+    /// 再显式删除并核验临时根（守卫 Drop 兜底重复删除为空操作）。
+    pub(crate) fn finish(mut self) -> (Vec<String>, bool) {
+        if let Some(runtime) = self.runtime.take() {
+            runtime.shutdown();
+            drop(runtime);
+        }
+        let cleaned = self.guard.cleanup_now();
+        (std::mem::take(&mut self.failures), cleaned)
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn within(actual: Option<Rect>, expected: Rect) -> bool {
+    actual.is_some_and(|a| {
+        wm_core::window_write::classify_readback(expected, a)
+            == wm_core::window_write::ReadbackVerdict::WithinTolerance
+    })
+}
+
+#[cfg(windows)]
 fn run_auto() -> i32 {
     wm_win::ensure_per_monitor_v2_aware();
+    std::env::set_var("ADAPTIVE_WM_ENABLE_AUTO_FIT_DEV", "1");
+    println!("隔离自动验收 --auto：驱动真实生产运行时，仅本进程自建靶窗 + 隔离临时库。");
+    let mut ctx = Ctx::new("main");
+    phases::phase_probe(&mut ctx);
+    phases::phase_default_off(&mut ctx);
+    phases::phase_adapt_undo_rounds(&mut ctx);
+    phases::phase_reopen(&mut ctx);
+    phases::phase_empty_b(&mut ctx);
+    phases::phase_offline(&mut ctx);
+    phases::phase_mixed_dpi(&mut ctx);
+    phases::phase_edge(&mut ctx);
+    phases::phase_focus(&mut ctx);
+    let missed = ctx.adapt_elapsed.iter().filter(|ms| **ms >= 100).count();
     println!(
-        "隔离自动验收 #168 --auto：仅本进程自建靶窗 + 隔离临时库，绝不触碰外部窗口、绝不注入输入。"
+        "事件到回读耗时(ms，仅命中成功)：{:?}（<100ms 目标未达次数={missed}，单列不计失败）",
+        ctx.adapt_elapsed
     );
-    let mut failures: Vec<String> = Vec::new();
-    let root1 = temp_root("main");
-    let root2 = temp_root("b");
-    let mut harness = Harness::new(&root1.join("adaptive-wm.db"));
-    harness.start_observation();
-
-    // 前置探针：取得本进程应用键与所在显示器信息后销毁。
-    let mut probe = TestWindow::create_target(60, 60, 520, 360);
-    let _ = harness.wait_outcome(Duration::from_secs(10), "探针窗出现", |o| {
-        matches!(o, Outcome::Skipped(_) | Outcome::Adapted { .. })
-    });
-    let probe_info = harness.last_new.clone().expect("探针应产出新窗上下文");
-    let probe_monitor = harness.last_monitor.clone().expect("探针应取得显示器信息");
-    let app_key = probe_info.app_key.clone().expect("探针应取得应用键");
-    println!(
-        "探针：app_key={app_key} monitor_key={} dpi={:?} work_area={:?}",
-        probe_monitor.monitor_key, probe_monitor.dpi, probe_monitor.work_area
-    );
-    probe.destroy();
-    harness.drain_quiet(Duration::from_millis(700));
-
-    let cur_dpi = probe_monitor.dpi.expect("探针 DPI 应可核实");
-    let work = probe_monitor.work_area;
-    let good_record = ManualGeometry {
-        app_key: app_key.clone(),
-        offset_x: 120,
-        offset_y: 90,
-        width: 880,
-        height: 620,
-        dpi: cur_dpi,
-        monitor_key: probe_monitor.monitor_key.clone(),
-    };
-    let good_target = Rect {
-        x: work.x + 120,
-        y: work.y + 90,
-        width: 880,
-        height: 620,
-    };
-    harness.put_and_seed(good_record.clone());
-
-    // 1) 开发开关默认关闭：有缓存也不写窗、零撤销。
-    let mut a1 = TestWindow::create_target(300, 250, 520, 360);
-    let out1 = harness.wait_outcome(Duration::from_secs(10), "关闭态新窗判定", |o| {
-        matches!(o, Outcome::Skipped(_))
-    });
-    let a1_info = harness.last_new.clone().expect("关闭态新窗上下文");
-    harness.drain_quiet(Duration::from_millis(500));
-    check(
-        &mut failures,
-        "default_off",
-        matches!(&out1, Outcome::Skipped(c) if c == "switch_disabled")
-            && harness.writes == 0
-            && !harness.can_undo()
-            && within(
-                visible_of(&a1_info.identity),
-                a1_info.rect.expect("应有原矩形"),
-            ),
-        "关闭时零写入、零撤销、原矩形未变",
-    );
-    a1.destroy();
-    harness.drain_quiet(Duration::from_millis(400));
-
-    // 2) 显式启用：连续三次新开适配 + 逐次撤销。
-    harness.set_dev(true);
-    for round in 1..=3 {
-        let mut win = TestWindow::create_target(320, 260, 520, 360);
-        let out = harness.wait_outcome(Duration::from_secs(10), "启用态适配", |o| {
-            matches!(o, Outcome::Adapted { .. } | Outcome::Skipped(_))
-        });
-        let info = harness.last_new.clone().expect("适配窗上下文");
-        let pre_rect = info.rect.expect("应有适配前矩形");
-        let adapted_ok = matches!(out, Outcome::Adapted { .. })
-            && within(visible_of(&info.identity), good_target);
-        check(
-            &mut failures,
-            &format!("adapt_{round}"),
-            adapted_ok,
-            &format!("回读应达预期几何 {good_target:?}，实际判定 {out:?}"),
-        );
-        let undo_ok = harness.undo_last() && within(visible_of(&info.identity), pre_rect);
-        check(
-            &mut failures,
-            &format!("undo_{round}"),
-            undo_ok,
-            "撤销应逐次还原原位置与尺寸",
-        );
-        win.destroy();
-        harness.drain_quiet(Duration::from_millis(400));
+    let (failures, cleaned) = ctx.finish();
+    let mut failures = failures;
+    if !cleaned {
+        failures.push("cleanup:临时根删除未成功".to_owned());
     }
-    let missed = harness
-        .adapt_elapsed
-        .iter()
-        .filter(|ms| **ms >= 100)
-        .count();
-    println!(
-        "事件到回读耗时(ms)：{:?}（<100ms 目标未达次数={missed}，单列不计失败）",
-        harness.adapt_elapsed
-    );
-
-    // 3) 关→重开不追溯已有窗，其后新窗才适配。
-    harness.set_dev(false);
-    let mut a_off = TestWindow::create_target(360, 280, 520, 360);
-    let _ = harness.wait_outcome(Duration::from_secs(10), "关闭态窗登记", |o| {
-        matches!(o, Outcome::Skipped(_))
-    });
-    let off_info = harness.last_new.clone().expect("关闭态窗上下文");
-    let writes_before = harness.writes;
-    harness.set_dev(true);
-    harness.drain_quiet(Duration::from_millis(900));
-    check(
-        &mut failures,
-        "no_retroactive",
-        harness.writes == writes_before
-            && within(
-                visible_of(&off_info.identity),
-                off_info.rect.expect("应有原矩形"),
-            ),
-        "重开后已有窗保持原状、零追溯写入",
-    );
-    let mut a_new = TestWindow::create_target(380, 300, 520, 360);
-    let out_new = harness.wait_outcome(Duration::from_secs(10), "重开后新窗适配", |o| {
-        matches!(o, Outcome::Adapted { .. } | Outcome::Skipped(_))
-    });
-    check(
-        &mut failures,
-        "after_reopen_new",
-        matches!(out_new, Outcome::Adapted { .. }),
-        "重开只处理之后的新窗",
-    );
-    let _ = harness.undo_last();
-    a_off.destroy();
-    a_new.destroy();
-    harness.drain_quiet(Duration::from_millis(400));
-
-    // 4) 空缓存（隔离空库模拟无缓存应用 B）：同进程 exe 同键，跨应用隔离
-    //    由 wm-core 策略与 wm-store 单测覆盖，此处验空缓存整链跳过。
-    harness.stop_observation();
-    let mut harness_b = Harness::new(&root2.join("adaptive-wm.db"));
-    harness_b.start_observation();
-    harness_b.set_dev(true);
-    let mut win_b = TestWindow::create_target(420, 320, 520, 360);
-    let out_b = harness_b.wait_outcome(Duration::from_secs(10), "空缓存新窗判定", |o| {
-        matches!(o, Outcome::Skipped(_))
-    });
-    let b_info = harness_b.last_new.clone().expect("B 窗上下文");
-    check(
-        &mut failures,
-        "empty_cache_b",
-        matches!(&out_b, Outcome::Skipped(c) if c == "no_cached_geometry")
-            && harness_b.writes == 0
-            && within(
-                visible_of(&b_info.identity),
-                b_info.rect.expect("应有原矩形"),
-            ),
-        "空缓存保持原状（隔离空库模拟应用 B）",
-    );
-    win_b.destroy();
-    harness_b.stop_observation();
-
-    // 5) 原屏离线：记录指向不存在的显示器 → 跳过、零写入、撤销栈深度不变。
-    let offline_depth = harness.undo.summary().history_depth;
-    let mut offline_record = good_record.clone();
-    offline_record.monitor_key = "mon_deadbeefdeadbeef".to_owned();
-    harness.put_and_seed(offline_record);
-    let mut win_off = TestWindow::create_target(440, 340, 520, 360);
-    let out_off = harness.wait_outcome(Duration::from_secs(10), "离线屏新窗判定", |o| {
-        matches!(o, Outcome::Skipped(_))
-    });
-    let off2_info = harness.last_new.clone().expect("离线窗上下文");
-    check(
-        &mut failures,
-        "monitor_offline",
-        matches!(&out_off, Outcome::Skipped(c) if c == "monitor_offline")
-            && harness.undo.summary().history_depth == offline_depth
-            && within(
-                visible_of(&off2_info.identity),
-                off2_info.rect.expect("应有原矩形"),
-            ),
-        "拔屏（键不存在）跳过且不回退、不夹紧",
-    );
-    win_off.destroy();
-    harness.put_and_seed(good_record.clone());
-    harness.drain_quiet(Duration::from_millis(400));
-
-    // 6) 混合 DPI 双向换算可达 + 超 1px 越界跳过。
-    let seed_dpi = if cur_dpi > 96 { 96 } else { 144 };
-    let seed_w = ((i64::from(work.width) / 2) * i64::from(seed_dpi) / i64::from(cur_dpi)) as i32;
-    let seed_h = ((i64::from(work.height) / 2) * i64::from(seed_dpi) / i64::from(cur_dpi)) as i32;
-    let mixed_record = ManualGeometry {
-        app_key: app_key.clone(),
-        offset_x: 0,
-        offset_y: 0,
-        width: seed_w.max(1),
-        height: seed_h.max(1),
-        dpi: seed_dpi,
-        monitor_key: probe_monitor.monitor_key.clone(),
-    };
-    let expected_mixed = convert_stored_geometry(
-        StoredGeometry {
-            offset_x: 0,
-            offset_y: 0,
-            width: mixed_record.width,
-            height: mixed_record.height,
-            record_dpi: seed_dpi,
-        },
-        &mixed_record.monitor_key,
-        &enumerate_monitors()
-            .into_iter()
-            .map(|m| CurrentMonitor {
-                monitor_key: m.monitor_key,
-                work_area: m.work_area,
-                dpi: m.dpi,
-            })
-            .collect::<Vec<_>>(),
-    )
-    .expect("混合 DPI 预期几何应可换算");
-    harness.put_and_seed(mixed_record);
-    let mut win_mix = TestWindow::create_target(300, 200, 520, 360);
-    let out_mix = harness.wait_outcome(Duration::from_secs(10), "混合 DPI 适配", |o| {
-        matches!(o, Outcome::Adapted { .. } | Outcome::Skipped(_))
-    });
-    let mix_info = harness.last_new.clone().expect("混合 DPI 窗上下文");
-    check(
-        &mut failures,
-        "mixed_dpi",
-        matches!(out_mix, Outcome::Adapted { .. })
-            && within(visible_of(&mix_info.identity), expected_mixed),
-        &format!("{seed_dpi}->{cur_dpi} 回读应达预期 {expected_mixed:?}"),
-    );
-    let _ = harness.undo_last();
-    win_mix.destroy();
-    harness.drain_quiet(Duration::from_millis(400));
-
-    let mut edge_record = good_record.clone();
-    edge_record.offset_x = work.width - 100 + 1;
-    edge_record.offset_y = 0;
-    edge_record.width = 100;
-    edge_record.height = 100;
-    harness.put_and_seed(edge_record);
-    let mut win_edge = TestWindow::create_target(300, 200, 520, 360);
-    let out_edge = harness.wait_outcome(Duration::from_secs(10), "越界新窗判定", |o| {
-        matches!(o, Outcome::Skipped(_))
-    });
-    check(
-        &mut failures,
-        "one_px_out",
-        matches!(&out_edge, Outcome::Skipped(c) if c == "out_of_work_area"),
-        "超 1px 越界跳过不夹紧",
-    );
-    win_edge.destroy();
-    harness.put_and_seed(good_record.clone());
-    harness.drain_quiet(Duration::from_millis(400));
-
-    // 7) 前台/焦点不被夺走：独立活跃输入靶窗对照。
-    let mut active = ffi::TestWindow::create_button(900, 120, 220, 80);
-    let _ = harness.wait_outcome(Duration::from_secs(10), "活跃靶窗出现", |o| {
-        matches!(o, Outcome::Adapted { .. } | Outcome::Skipped(_))
-    });
-    let set_ok = ffi::try_activate(active.handle());
-    std::thread::sleep(Duration::from_millis(250));
-    let fg_before = ffi::foreground_window();
-    let focus_before = ffi::focus_window();
-    let mut win_focus = TestWindow::create_target(300, 200, 520, 360);
-    let out_focus = harness.wait_outcome(Duration::from_secs(10), "焦点对照适配", |o| {
-        matches!(o, Outcome::Adapted { .. } | Outcome::Skipped(_))
-    });
-    let fg_after = ffi::foreground_window();
-    let focus_after = ffi::focus_window();
-    check(
-        &mut failures,
-        "focus_kept",
-        matches!(out_focus, Outcome::Adapted { .. })
-            && fg_before.same(&fg_after)
-            && focus_before.same(&focus_after)
-            && !fg_after.same(&win_focus.handle()),
-        &format!("适配后前台/焦点与适配前一致且非靶窗（置前台被系统接受={set_ok}）"),
-    );
-    // 等待期交互现查（未触碰键鼠的程序内对照；真实冲突见 --manual-drag）。
-    if let Some(info) = harness.last_new.clone() {
-        let wait_state = harness
-            .runtime
-            .as_ref()
-            .and_then(|rt| rt.wait_interaction_state(&info.window).ok());
-        println!("等待期交互现查（未注入输入）：{wait_state:?}（Observed 多为运行期真实键鼠活动，属如实记录）");
-    }
-    let _ = harness.undo_last();
-    win_focus.destroy();
-    active.destroy();
-    harness.drain_quiet(Duration::from_millis(400));
-
-    // 清理：停观察、断言零监听，临时库目录回收。
-    let stopped = harness.stop_observation();
-    check(
-        &mut failures,
-        "shutdown_clean",
-        stopped,
-        "退出后零监听/零窗口",
-    );
-    drop(harness);
-    let _ = std::fs::remove_dir_all(&root1);
-    let _ = std::fs::remove_dir_all(&root2);
-
     if failures.is_empty() {
         println!("隔离自动验收 --auto：全部通过（事件到回读耗时单列见上）");
         println!("未验项：等待期真实交互冲突与手动拖动结束分支见 --manual-drag（人工配合）。");
@@ -358,6 +314,7 @@ fn run_auto() -> i32 {
     }
 }
 
+#[cfg(windows)]
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let code = if args.iter().any(|a| a == "--manual-drag") {
@@ -366,4 +323,10 @@ fn main() {
         run_auto()
     };
     std::process::exit(code);
+}
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("此检查仅适用于 Windows");
+    std::process::exit(1);
 }

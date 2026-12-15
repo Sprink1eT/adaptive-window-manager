@@ -46,6 +46,9 @@ pub(super) struct FakeRestore {
     pub(super) write_outcomes: RefCell<VecDeque<WriteOutcome>>,
     pub(super) placement_calls: RefCell<Vec<WindowPlacement>>,
     pub(super) written_targets: RefCell<Vec<Rect>>,
+    /// 不还原写入队列与调用留痕（S-2 回归：与普通写入严格分开计数）。
+    pub(super) write_no_restore_outcomes: RefCell<VecDeque<WriteOutcome>>,
+    pub(super) written_no_restore_targets: RefCell<Vec<Rect>>,
 }
 
 impl RestoreApi for FakeRestore {
@@ -94,6 +97,20 @@ impl RestoreApi for FakeRestore {
             .borrow_mut()
             .pop_front()
             .expect("fake 写入结果队列已用完")
+    }
+
+    fn write_rect_no_restore(
+        &self,
+        _: HWND,
+        _: &WindowIdentity,
+        target: Rect,
+        _: &dyn WindowWriteLogger,
+    ) -> WriteOutcome {
+        self.written_no_restore_targets.borrow_mut().push(target);
+        self.write_no_restore_outcomes
+            .borrow_mut()
+            .pop_front()
+            .expect("fake 不还原写入结果队列已用完")
     }
 
     fn set_placement(&self, _: HWND, placement: &WindowPlacement) -> Result<(), PlatformFailure> {
@@ -205,4 +222,37 @@ pub(super) fn assert_retry_then_abandon(
     let summary = history.summary();
     assert_eq!(summary.phase, wm_core::undo_history::UndoPhaseKind::Idle);
     assert!(!summary.can_undo);
+}
+
+#[test]
+fn 不还原恢复_当前非普通态拒绝且零还原写入() {
+    // 原快照普通态；当前窗被外部最小化/最大化时，不还原写入被引擎以
+    // NonNormalState 拒绝，恢复层绝不回退普通写入（零 SW_RESTORE 路径）。
+    let snapshot = original_snapshot(WindowState::Normal);
+    let fake = FakeRestore::default();
+    fake.write_no_restore_outcomes
+        .borrow_mut()
+        .push_back(WriteOutcome::Rejected {
+            reason: crate::window_write::WriteRejectReason::NonNormalState,
+        });
+    let write_logger = CollectLogger::default();
+    let restore_logger = CollectRestoreLogger::default();
+    let outcome =
+        restore_no_restore_with_api(&fake, HANDLE, &snapshot, &write_logger, &restore_logger);
+    assert_eq!(
+        outcome,
+        RestoreOutcome::Failed {
+            reason: RestoreFailureReason::WriteFailed(WriteOutcome::Rejected {
+                reason: crate::window_write::WriteRejectReason::NonNormalState,
+            }),
+        }
+    );
+    assert_eq!(outcome.reason_code(), "non_normal_state");
+    // 普通写入（可还原路径）零调用：绝不触发 SW_RESTORE。
+    assert!(fake.written_targets.borrow().is_empty());
+    assert_eq!(
+        *fake.written_no_restore_targets.borrow(),
+        vec![rect(100, 100, 1200, 800)]
+    );
+    assert_eq!(restore_logger.0.borrow().len(), 1);
 }

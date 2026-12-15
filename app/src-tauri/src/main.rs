@@ -1,53 +1,15 @@
 // 发布版禁止控制台窗口：Windows GUI 子系统生效，调试输出走本机日志文件。
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::fs::OpenOptions;
-use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use tauri::RunEvent;
 
-/// 前后端 IPC 契约 v1：类型、错误与命令签名，见 docs/tasks/77-ipc-contract.md。
-mod ipc;
-
-/// 运行时协调器：存储、热键、窗口后端与撤销服务接线（任务 83c）。
-mod runtime;
-
-/// 托盘接线：动态菜单、暂停图标与退出收敛（任务 84c）。
-mod tray;
-/// 日志文件名（只追加，不存窗口标题、内容或截图）。
-const LOG_FILE_NAME: &str = "adaptive-wm.log";
-
-/// 本机日志路径：`%LOCALAPPDATA%\AdaptiveWM\logs\adaptive-wm.log`。
-/// 找不到 LOCALAPPDATA 时不写别处，直接跳过记录（规则：日志限本机该目录）。
-fn log_file_path() -> Option<PathBuf> {
-    let local_app_data = std::env::var_os("LOCALAPPDATA")?;
-    let mut path = wm_core::log_dir(&PathBuf::from(local_app_data));
-    path.push(LOG_FILE_NAME);
-    Some(path)
-}
-
-/// 追加一行带 Unix 秒时间戳的日志；目录不存在时创建。
-/// 写日志失败不影响程序运行（空壳的日志只是排查线索，不是安全网）。
-fn append_log(message: &str) {
-    let Some(path) = log_file_path() else {
-        return;
-    };
-    if let Some(parent) = path.parent() {
-        if std::fs::create_dir_all(parent).is_err() {
-            return;
-        }
-    }
-    let seconds = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_secs())
-        .unwrap_or(0);
-    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&path) {
-        let _ = writeln!(file, "[{seconds}] {message}");
-    }
-}
+/// 前后端 IPC 契约 v1、运行时协调器与托盘接线统一从库根导入
+/// （见 `src/lib.rs`），保证验收示例与生产入口共用同一模块树；
+/// 日志出口同样收口在库根（托盘模块经 `crate::append_log` 使用）。
+use adaptive_wm::{append_log, ipc, runtime, tray};
 
 /// 入口 PMv2 核验：Windows 走真实设置+回读，非 Windows 构造未通过报告。
 ///
@@ -155,9 +117,7 @@ fn run_tray(launch_mode: runtime::LaunchMode) -> i32 {
     // 开发开关默认关闭（#168）：仅本机环境变量显式置 1 时本次启动启用，
     // 绝不落盘、不随自启带入；验收演示模式由运行时内部拒绝。
     #[cfg(windows)]
-    if std::env::var("ADAPTIVE_WM_ENABLE_AUTO_FIT_DEV").as_deref() == Ok("1")
-        && runtime.enable_auto_fit_dev()
-    {
+    if runtime::auto_fit::auto_fit_dev_env_enabled() && runtime.enable_auto_fit_dev() {
         append_log("auto_fit dev switch enabled via env");
     }
     let runtime_for_setup = runtime.clone();

@@ -157,7 +157,17 @@ pub fn restore_window_snapshot_no_restore(
     write_logger: &dyn WindowWriteLogger,
     restore_logger: &dyn WindowRestoreLogger,
 ) -> RestoreOutcome {
-    let outcome = run_restore(&Win32Restore, hwnd, snapshot, write_logger, true);
+    restore_no_restore_with_api(&Win32Restore, hwnd, snapshot, write_logger, restore_logger)
+}
+
+fn restore_no_restore_with_api(
+    api: &impl RestoreApi,
+    hwnd: HWND,
+    snapshot: &WindowSnapshot,
+    write_logger: &dyn WindowWriteLogger,
+    restore_logger: &dyn WindowRestoreLogger,
+) -> RestoreOutcome {
+    let outcome = run_restore(api, hwnd, snapshot, write_logger, true);
     restore_logger.record_window_restore(&WindowRestoreLogEntry {
         window_log_id: snapshot.identity.anonymous_log_id(),
         target_state: snapshot.state,

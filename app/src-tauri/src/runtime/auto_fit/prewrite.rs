@@ -1,0 +1,255 @@
+//! 写前复核与写入（#168 返修）：探针 + 等待期交互 + 显示器换算 + 指纹
+//! 全过后才登记撤销并标记自写保护、调用不还原写入；跳过路径零标记、
+//! 零写入（P1-2），未变化不发射撤销事件（S-1）。
+
+use wm_core::auto_fit_policy::{
+    AdjustPermission, DisplayState, ElevationState, GateSnapshot, IdentityState, InteractionState,
+    PreWriteDecision, PreWriteObservation, PrivacyState, WaitInteractionState, WindowValidity,
+};
+use wm_core::frame_geometry::Rect;
+use wm_store::ManualGeometry;
+
+use super::discover::PendingAutoFit;
+use super::{convert_record, fingerprint, AutoFitAuditRecord, SHOW_CMD_NORMAL};
+use crate::runtime::demo_actions::WindowBackend;
+use crate::runtime::logging::{format_rect, sanitize_code};
+use crate::runtime::{AppRuntime, StorePort};
+
+impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
+    /// 写前入撤销待决组并登记原快照；失败记日志返回 `None`（绝不裸写）。
+    fn auto_fit_begin_pending(
+        &self,
+        identity: &B::Identity,
+        snapshot: &B::Snapshot,
+        serial: u64,
+    ) -> Option<(wm_core::undo_history::Token, String)> {
+        let mut undo = self.lock_undo();
+        let token = match undo.begin() {
+            Ok(t) => t,
+            Err(_) => {
+                self.inner.logger.log(&format!(
+                    "auto_fit skipped window={serial} reason=undo_busy"
+                ));
+                return None;
+            }
+        };
+        match undo.record(&token, identity.clone(), snapshot.clone()) {
+            Ok(id) => Some((token, id)),
+            Err(_) => {
+                let _ = undo.finish_fit(&token, identity, false);
+                self.inner.logger.log(&format!(
+                    "auto_fit skipped window={serial} reason=undo_record_failed"
+                ));
+                None
+            }
+        }
+    }
+
+    /// 写前探针现查全套门禁并组装新门禁；隐私名单读取失败强制隐私不明（P1-1）。
+    fn auto_fit_probe_gate(
+        &self,
+        identity: &B::Identity,
+        original: GateSnapshot,
+        serial: u64,
+        local_only: Vec<String>,
+        privacy_failed: bool,
+    ) -> (GateSnapshot, Option<DisplayState>) {
+        match self.inner.windows.probe_auto_fit(identity, &local_only) {
+            Ok(probe) => {
+                let mut gate = GateSnapshot {
+                    app_id: probe.app_id,
+                    window_id: original.window_id,
+                    window_generation: original.window_generation,
+                    identity: IdentityState::Verified,
+                    validity: WindowValidity::Valid,
+                    privacy: PrivacyState::NotPrivate,
+                    elevation: ElevationState::NotElevated,
+                    permission: AdjustPermission::Allowed,
+                    interaction: InteractionState::Idle,
+                };
+                if privacy_failed {
+                    gate.privacy = PrivacyState::Unknown;
+                }
+                (gate, Some(probe.display_state))
+            }
+            Err(code) => {
+                self.inner.logger.log(&format!(
+                    "auto_fit probe skipped window={serial} reason={}",
+                    sanitize_code(&code)
+                ));
+                let mut gate = original;
+                gate.identity = IdentityState::Unknown;
+                if privacy_failed {
+                    gate.privacy = PrivacyState::Unknown;
+                }
+                (gate, None)
+            }
+        }
+    }
+
+    /// 写前复核并写入（候选由 `verify_before_write` 一次性消费）。
+    pub(crate) fn auto_fit_prewrite(
+        &self,
+        pending: PendingAutoFit<B>,
+        wait_interaction: WaitInteractionState,
+    ) {
+        let serial = pending.gate.window_id.raw();
+        let appeared_at_ms = pending.appeared_at_ms;
+        // 等待期冲突注入（仅验收装配非零；生产恒 0，见观察生命周期）。
+        let delay_ms = match self.inner.auto_fit.prewrite_delay_ms.lock() {
+            Ok(g) => *g,
+            Err(poisoned) => *poisoned.into_inner(),
+        };
+        if delay_ms > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+        }
+        // 隐私名单 Fail-Closed（P1-1）：读取失败 → 门禁隐私不明，策略跳过；
+        // 名单只读一次并复用，探针与门禁口径一致。
+        let local_only_result = self.auto_fit_local_only();
+        let privacy_failed = local_only_result.is_none();
+        let (fresh_gate, probe_display) = self.auto_fit_probe_gate(
+            &pending.identity,
+            pending.gate,
+            serial,
+            local_only_result.unwrap_or_default(),
+            privacy_failed,
+        );
+        let record_now = pending
+            .app_key_text
+            .as_deref()
+            .and_then(|key| self.inner.store.get_manual_geometry(key));
+        let converted = convert_record(
+            record_now.as_ref(),
+            &self.inner.windows.enumerate_monitors(),
+        );
+        let (effective, generation) = self.auto_fit_switch();
+        let decision = {
+            let mut policy = match self.inner.auto_fit.policy.lock() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            policy.verify_before_write(
+                pending.candidate,
+                PreWriteObservation {
+                    gate: fresh_gate,
+                    wait_interaction,
+                    switch_enabled: effective,
+                    switch_generation: generation,
+                    now_ms: self.inner.windows.tick_ms(),
+                },
+            )
+        };
+        match decision {
+            PreWriteDecision::Skip { reason } => {
+                self.inner.logger.log(&format!(
+                    "auto_fit skipped window={serial} reason={}",
+                    reason.code()
+                ));
+                self.audit_skip(serial, appeared_at_ms, reason.code());
+            }
+            PreWriteDecision::Approved { .. } => {
+                self.auto_fit_write_approved(WriteApprovedCtx {
+                    serial,
+                    appeared_at_ms,
+                    identity: &pending.identity,
+                    record_now: &record_now,
+                    converted,
+                    probe_display,
+                    discovered_fingerprint: &pending.record_fingerprint,
+                });
+            }
+        }
+    }
+
+    /// 复核全过后的写入段：指纹/普通态/快照核验 → 撤销登记 → 标记 → 写 → 收尾。
+    fn auto_fit_write_approved(&self, ctx: WriteApprovedCtx<'_, B>) {
+        let skip = |reason: &str| {
+            self.inner.logger.log(&format!(
+                "auto_fit skipped window={} reason={reason}",
+                ctx.serial
+            ));
+            self.audit_skip(ctx.serial, ctx.appeared_at_ms, reason);
+        };
+        // 存储记录在发现后被改写则放弃（与策略修订双重防线）。
+        if ctx.record_now.as_ref().map(fingerprint) != *ctx.discovered_fingerprint {
+            return skip("cache_changed");
+        }
+        let target = match ctx.converted {
+            Ok(rect) => rect,
+            Err(code) => return skip(code),
+        };
+        // 非普通态绝不走 SW_RESTORE：最大化/最小化在探针层已可判，直接跳过。
+        if ctx.probe_display != Some(DisplayState::Normal) {
+            return skip("non_normal_state");
+        }
+        let Some(snapshot) = self.inner.windows.snapshot_by_identity(ctx.identity) else {
+            return skip("identity_unverifiable");
+        };
+        let info = self.inner.windows.snapshot_info(&snapshot);
+        if info.pre_visible.is_none() || info.show_cmd != SHOW_CMD_NORMAL {
+            return skip("non_normal_state");
+        }
+        let identity = self.inner.windows.identity_of(&snapshot);
+        let Some((token, window_id)) =
+            self.auto_fit_begin_pending(&identity, &snapshot, ctx.serial)
+        else {
+            return skip("undo_busy");
+        };
+        // 全部复核与撤销登记通过后才标记自写保护（P1-2：跳过路径零标记，
+        // 不污染随后真实手拖的来源归类）。
+        let _ = self.inner.windows.mark_programmatic_identity(&identity);
+        let outcome = self
+            .inner
+            .windows
+            .write_snapshot_no_restore(&snapshot, target);
+        let affected = outcome.counts_as_affected;
+        let state = {
+            let mut undo = self.lock_undo();
+            if let Err(error) = undo.finish_fit_with_mode(&token, &identity, affected, true) {
+                self.inner.logger.log(&format!(
+                    "auto_fit undo finish failed window={window_id} error={error:?}"
+                ));
+            }
+            undo.undo_state()
+        };
+        // 未变化/未受影响不发射撤销事件、不刷新托盘（S-1）。
+        if affected {
+            self.emit_undo_state(&state);
+        }
+        let elapsed_ms = self
+            .inner
+            .windows
+            .tick_ms()
+            .saturating_sub(ctx.appeared_at_ms);
+        let adapted = outcome.outcome_kind == "succeeded";
+        self.inner.logger.log(&format!(
+            "auto_fit window={} window_id={window_id} elapsed_ms={elapsed_ms} pre_visible={} show_cmd={} target={} actual={} outcome={} reason={}",
+            ctx.serial,
+            format_rect(info.pre_visible),
+            info.show_cmd,
+            format_rect(Some(target)),
+            format_rect(outcome.actual),
+            sanitize_code(&outcome.outcome_kind),
+            sanitize_code(&outcome.reason_code)
+        ));
+        self.emit_auto_fit_audit(AutoFitAuditRecord {
+            serial: ctx.serial,
+            elapsed_ms,
+            outcome_kind: outcome.outcome_kind.clone(),
+            reason_code: outcome.reason_code.clone(),
+            changed: adapted,
+            adapted,
+        });
+    }
+}
+
+/// 写批准段上下文（候选已在上层消费，此处只携带只读引用）。
+struct WriteApprovedCtx<'a, B: WindowBackend> {
+    serial: u64,
+    appeared_at_ms: u64,
+    identity: &'a B::Identity,
+    record_now: &'a Option<ManualGeometry>,
+    converted: Result<Rect, &'static str>,
+    probe_display: Option<DisplayState>,
+    discovered_fingerprint: &'a Option<super::ManualFingerprint>,
+}

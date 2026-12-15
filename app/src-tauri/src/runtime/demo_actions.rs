@@ -130,6 +130,11 @@ pub trait WindowBackend: Send + Sync {
     fn tick_ms(&self) -> u64 {
         0
     }
+    /// 程序性写入自保护标记（#168 返修）：真实后端据此让观察层把本次
+    /// 几何变化归程序性，默认空操作（Fake 替身计数验证）。
+    fn mark_programmatic_identity(&self, _identity: &Self::Identity) -> bool {
+        false
+    }
 }
 
 pub use super::demo_dispatcher::{DemoDispatcher, DemoRequest};
@@ -352,7 +357,7 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
             undo.begin_undo()?
         };
         self.emit_undo_state(&state);
-        self.run_restore_loop(state, false)
+        self.run_restore_loop(state)
     }
 
     /// 重试失败集：新一轮恢复只处理失败项，返回执行后的终态。
@@ -362,7 +367,7 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
             undo.begin_retry()?
         };
         self.emit_undo_state(&state);
-        self.run_restore_loop(state, false)
+        self.run_restore_loop(state)
     }
 
     /// 放弃失败集：逐窗匿名记日志（不记成功），返回终态与交还窗口标识。
@@ -382,12 +387,10 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
 
     /// 恢复循环：取项（锁内）→ 恢复（锁外）→ 确认（锁内）→ 发事件，逐项进行。
     /// 直接返回末次 `confirm_restore` 产出的终态，避免间隙新 `Fit` 入队导致误返 `Pending`。
-    /// `no_restore=true` 时走不还原恢复（自动适配撤销，#168），绝不触发还原抢焦点。
-    pub(crate) fn run_restore_loop(
-        &self,
-        initial_state: UndoState,
-        no_restore: bool,
-    ) -> Result<UndoState, IpcError> {
+    /// 恢复模式由撤销服务按组记录（自动适配组不还原、含重试轮，#168 返修）；
+    /// 不还原写入前先登记自写保护，防止恢复几何被误记为手动调整。
+    pub(crate) fn run_restore_loop(&self, initial_state: UndoState) -> Result<UndoState, IpcError> {
+        let no_restore = self.lock_undo().restore_no_restore_mode();
         let mut last_state = initial_state;
         loop {
             let item = {
@@ -398,6 +401,7 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
                 break;
             };
             let summary = if no_restore {
+                let _ = self.inner.windows.mark_programmatic_identity(&identity);
                 self.inner.windows.restore_snapshot_no_restore(&snapshot)
             } else {
                 self.inner.windows.restore_snapshot(&snapshot)

@@ -57,6 +57,10 @@ pub(super) enum Command {
         window: ObservedWindow,
         reply: Sender<CommandReply>,
     },
+    MarkByIdentity {
+        identity: crate::window_snapshot::WindowIdentity,
+        reply: Sender<CommandReply>,
+    },
     WaitInteraction {
         window: ObservedWindow,
         reply: Sender<CommandReply>,
@@ -142,6 +146,18 @@ impl WindowObservationRuntime {
     ) -> Result<bool, ObservationRuntimeError> {
         let window = *window;
         match self.call(move |reply| Command::MarkProgrammatic { window, reply })? {
+            CommandReply::Marked(marked) => Ok(marked),
+            _ => Err(ObservationRuntimeError::Protocol),
+        }
+    }
+
+    /// 按已核实身份登记自写保护（撤销路径不持有观察序列号时用，#168 返修）。
+    pub fn mark_programmatic_by_identity(
+        &self,
+        identity: &crate::window_snapshot::WindowIdentity,
+    ) -> Result<bool, ObservationRuntimeError> {
+        let identity = *identity;
+        match self.call(move |reply| Command::MarkByIdentity { identity, reply })? {
             CommandReply::Marked(marked) => Ok(marked),
             _ => Err(ObservationRuntimeError::Protocol),
         }

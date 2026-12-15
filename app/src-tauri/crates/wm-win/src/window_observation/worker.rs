@@ -175,6 +175,11 @@ fn execute_command(command: Command) -> bool {
                 let _ = reply.send(CommandReply::Marked(marked));
                 false
             }
+            Command::MarkByIdentity { identity, reply } => {
+                let marked = worker.core.mark_programmatic_write_by_identity(&identity);
+                let _ = reply.send(CommandReply::Marked(marked));
+                false
+            }
             Command::WaitInteraction { window, reply } => {
                 let state = worker.core.wait_interaction_state(&window);
                 let _ = reply.send(CommandReply::WaitInteraction(state));

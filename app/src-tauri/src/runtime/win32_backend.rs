@@ -36,13 +36,21 @@ use super::logging::{format_rect, RuntimeLogger};
 use wm_core::hotkey::BindingTable;
 
 /// 生产窗口后端：全部经门面函数，日志器把逐窗条目转成匿名行。
+/// 观察槽与自动适配状态共享：自写保护标记经此槽转发到观察运行时。
 pub struct Win32WindowBackend {
     logger: Arc<dyn RuntimeLogger>,
+    observation: super::auto_fit::ObservationSlot,
 }
 
 impl Win32WindowBackend {
-    pub fn new(logger: Arc<dyn RuntimeLogger>) -> Self {
-        Self { logger }
+    pub(crate) fn new(
+        logger: Arc<dyn RuntimeLogger>,
+        observation: super::auto_fit::ObservationSlot,
+    ) -> Self {
+        Self {
+            logger,
+            observation,
+        }
     }
 }
 
@@ -231,6 +239,17 @@ impl WindowBackend for Win32WindowBackend {
 
     fn tick_ms(&self) -> u64 {
         win_monotonic_ms()
+    }
+
+    fn mark_programmatic_identity(&self, identity: &Self::Identity) -> bool {
+        let slot = match self.observation.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        match slot.as_ref() {
+            Some(handle) => handle.mark_programmatic_identity(identity),
+            None => false,
+        }
     }
 }
 

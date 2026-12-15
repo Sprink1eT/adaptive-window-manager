@@ -56,6 +56,7 @@ pub(crate) struct FakeWinState {
     pub tick: u64,
     pub write_no_restore_calls: Vec<(u64, Rect)>,
     pub restore_no_restore_calls: Vec<u64>,
+    pub mark_calls: Vec<u64>,
 }
 
 impl Default for FakeWinState {
@@ -126,6 +127,7 @@ impl Default for FakeWinState {
             tick: 1000,
             write_no_restore_calls: Vec::new(),
             restore_no_restore_calls: Vec::new(),
+            mark_calls: Vec::new(),
         }
     }
 }
@@ -277,5 +279,10 @@ impl WindowBackend for FakeWindowBackend {
 
     fn tick_ms(&self) -> u64 {
         self.state.lock().unwrap().tick
+    }
+
+    fn mark_programmatic_identity(&self, identity: &Self::Identity) -> bool {
+        self.state.lock().unwrap().mark_calls.push(identity.0);
+        true
     }
 }
