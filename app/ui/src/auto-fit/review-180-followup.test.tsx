@@ -133,10 +133,16 @@ describe("复审 1：提示窗可见性报告", () => {
     await advance(clock, 9500); // 过截止，开始退场
     await advance(clock, EXIT_MS); // 走完退场
     expect(reports).toEqual([true, false]);
+    expect(screen.queryByRole("status")).toBeNull();
     await act(async () => {
       backend.fitNewWindow({ width: 1024, height: 768 });
       await flush();
     });
+    // 新轮的内容真的画出来了（不只是报告了“可见”）。
+    const card = screen.getByRole("status");
+    expect(card.getAttribute("data-phase")).toBe("shown");
+    expect(card.textContent).toContain("1024 × 768");
+    expect(screen.getByRole("button", { name: "撤销" })).toBeTruthy();
     expect(reports).toEqual([true, false, true]);
   });
 

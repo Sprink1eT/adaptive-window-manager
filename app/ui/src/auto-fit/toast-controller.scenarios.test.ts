@@ -37,6 +37,62 @@ const TOAST_KEYS = [
   "pendingHoverAction",
 ] as const;
 
+/**
+ * 场景期望里不对拍的字段及原因。测试会核对这份清单与样例里实际出现的字段完全一致，
+ * 样例新增字段时必须在这里或 TOAST_KEYS 里明确归类。
+ */
+const NOT_COMPARED: Record<string, string> = {
+  // 主窗的开关状态与其会话：提示窗不订阅开关状态。
+  autoFitAvailable: "主窗开关状态",
+  autoFitDisplay: "主窗开关状态",
+  autoFitStateVersion: "主窗开关状态",
+  effectiveEnabled: "主窗开关状态",
+  paused: "主窗开关状态",
+  switchEnabled: "主窗开关状态",
+  sessionId: "主窗开关快照的会话号（提示会话由 toastSeq 等字段间接核对）",
+  droppedDuplicateAutoFitPush: "主窗开关推送的丢弃计数",
+  droppedOldSubAutoFitPush: "主窗开关推送的丢弃计数",
+  droppedStaleAutoFitPull: "主窗开关拉取的丢弃计数",
+  droppedStaleAutoFitPush: "主窗开关推送的丢弃计数",
+  droppedWhileUnavailable: "主窗“不可用”降级的丢弃计数",
+  // 参考状态机内部的订阅簿记：生产提示窗每个控制器只订阅一次，换代即新建控制器。
+  begunGeneration: "参考状态机的订阅代号",
+  generation: "参考状态机的订阅代号",
+  closedStaleListeners: "参考状态机的并发订阅簿记",
+  liveListenerGenerations: "参考状态机的并发订阅簿记",
+  pushAdvancedDuringSync: "参考状态机的内部标志；效果由下一步的 toast 字段核对",
+  // 参考状态机的审计计数：生产不计数，丢弃与忽略的效果由同一步的 toast 字段（未被改动）核对。
+  droppedDuplicateToastPush: "参考审计计数",
+  droppedOldSubPull: "参考审计计数",
+  droppedOldSubToastPush: "参考审计计数",
+  droppedStaleToastPull: "参考审计计数",
+  droppedStaleToastPush: "参考审计计数",
+  droppedStaleToastResponseSnapshot: "参考审计计数",
+  droppedStaleUndoResponse: "参考审计计数",
+  droppedTerminalResurrect: "参考审计计数",
+  droppedWrongSessionPush: "参考审计计数",
+  preservedToastOnNullResponse: "参考审计计数",
+  ignoredClicks: "参考审计计数；生产对应的是没有发出请求，由 pending* 字段与 ALLOWED_UNMATCHED 核对",
+  ignoredStaleTimer: "参考审计计数",
+  // 最近一次命令结果：生产不保留，结果的效果由 toastPhase / held 等字段核对。
+  lastUndoResult: "生产不保留最近一次命令结果",
+  lastHoverResult: "生产不保留最近一次命令结果",
+  lastOpenMainResult: "生产不保留最近一次命令结果",
+};
+
+/**
+ * 每个场景里“场景给了响应、生产却没发出对应请求”的次数，逐场景写死；未列出的场景必须为 0。
+ * 这些响应按推送投递给生产控制器，检验旧快照不覆盖新状态。
+ */
+const ALLOWED_UNMATCHED: Record<string, { count: number; reason: string }> = {
+  "duplicate-undo-never-reundos": { count: 1, reason: "第二次点撤销被忽略，生产不发请求；样例仍给出后端回执" },
+  "prompt-expired-never-undoes": { count: 1, reason: "点已到期的提示被忽略，生产不发请求" },
+  "failure-lifecycle-open-main-and-close": { count: 1, reason: "提示已关闭后点打开适窗被忽略，生产不发请求" },
+  "open-main-on-shown-rejected": { count: 1, reason: "普通提示上没有打开适窗，生产不发请求" },
+  "stale-pulls-and-responses-audit": { count: 1, reason: "旧订阅代的撤销响应：旧控制器已释放" },
+  "hover-race-out-of-order-responses": { count: 1, reason: "悬停请求串行，release 合并后少发一条" },
+};
+
 /** 提示窗里没有对应物的步骤。 */
 const MAIN_ONLY_STEPS = new Set([
   "pullAutoFit",
@@ -210,10 +266,29 @@ describe("生产提示控制器 × 共享状态场景", () => {
     for (const name of Object.keys(NOT_TOAST_WINDOW)) {
       expect(names.has(name), name).toBe(true);
     }
-    for (const name of Object.keys(KEY_DEVIATIONS)) {
+    for (const name of [...Object.keys(KEY_DEVIATIONS), ...Object.keys(ALLOWED_UNMATCHED)]) {
       expect(names.has(name), name).toBe(true);
     }
     expect(toastScenarios.length).toBeGreaterThanOrEqual(20);
+  });
+
+  it("样例期望里的每个字段都已归类：要么对拍，要么在不对拍清单里写明原因", () => {
+    const seen = new Set<string>();
+    for (const scenario of fixture.state_scenarios) {
+      for (const raw of scenario.steps) {
+        const step = recordOf(raw, "step");
+        if (step.expect !== undefined) {
+          for (const key of Object.keys(recordOf(step.expect, "step.expect"))) {
+            seen.add(key);
+          }
+        }
+      }
+    }
+    const compared = new Set<string>(TOAST_KEYS);
+    const unclassified = [...seen].filter((key) => !compared.has(key) && !(key in NOT_COMPARED));
+    expect(unclassified).toEqual([]);
+    const notInFixture = Object.keys(NOT_COMPARED).filter((key) => !seen.has(key));
+    expect(notInFixture).toEqual([]);
   });
 
   it.each(toastScenarios.map((scenario) => [scenario.name, scenario] as const))("%s", async (_name, scenario) => {
@@ -235,5 +310,6 @@ describe("生产提示控制器 × 共享状态场景", () => {
         }
       }
     }
+    expect(runner.unmatchedResponses, "未配对响应数").toBe(ALLOWED_UNMATCHED[scenario.name]?.count ?? 0);
   });
 });

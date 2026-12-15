@@ -51,6 +51,13 @@ function defaultTimer(callback: () => void, delayMs: number): () => void {
   return () => clearTimeout(handle);
 }
 
+/**
+ * 订阅或首次拉取失败后的重试间隔（毫秒），共 4 次、约 15 秒内用完。
+ * 第一次 1 秒：后端刚以不激活方式显示窗口、前端偶发失败时，用户几乎看不出延迟；
+ * 之后翻倍，总时长 15 秒，长于一条普通提示的 10 秒寿命，提示到期后再重试没有意义。
+ */
+export const SYNC_RETRY_DELAYS_MS: readonly number[] = [1000, 2000, 4000, 8000];
+
 export class AutoFitToastController {
   private readonly client: AutoFitToastClient;
   private readonly now: () => number;
@@ -68,6 +75,8 @@ export class AutoFitToastController {
    */
   private synced = false;
   private lastSynced = false;
+  private syncRetries = 0;
+  private cancelSyncRetry: (() => void) | null = null;
   private pushAdvancedDuringSync = false;
   /** 本地截止定时器已触发并隐藏的修订；新修订到来即失效。 */
   private hiddenByTimerRevision: number | null = null;
@@ -106,21 +115,39 @@ export class AutoFitToastController {
       });
   }
 
-  /** 先订阅再拉取：拉取期间推送已推进时，拉回的 null 不得擦掉推送结果。 */
+  /**
+   * 先订阅再拉取：拉取期间推送已推进时，拉回的 null 不得擦掉推送结果。
+   * 首次尝试结束即返回；订阅或拉取失败时按 SYNC_RETRY_DELAYS_MS 在后台有限重试（卸载即取消）。
+   */
   async start(): Promise<void> {
-    let unsubscribe: () => void;
-    try {
-      unsubscribe = await this.client.onToastChanged((toast) => this.applyPush(toast));
-    } catch (error) {
-      // 订阅失败：不拉取，也不算同步（synced 保持 false），视图不会让宿主隐藏窗口。
-      this.onError("subscribe_auto_fit_toast", error);
-      return;
-    }
+    await this.syncOnce();
+  }
+
+  /** 一次同步尝试：缺监听就订阅（同一时刻最多一次），再拉取；失败则排下一次重试。 */
+  private async syncOnce(): Promise<void> {
     if (this.disposed) {
-      unsubscribe();
       return;
     }
-    this.unsubscribe = unsubscribe;
+    if (this.unsubscribe === null) {
+      let unsubscribe: () => void;
+      try {
+        unsubscribe = await this.client.onToastChanged((toast) => this.applyPush(toast));
+      } catch (error) {
+        // 订阅失败：不拉取，也不算同步（synced 保持 false），视图不会让宿主隐藏窗口。
+        this.onError("subscribe_auto_fit_toast", error);
+        this.scheduleSyncRetry();
+        return;
+      }
+      if (this.disposed) {
+        unsubscribe();
+        return;
+      }
+      this.unsubscribe = unsubscribe;
+    }
+    if (this.synced) {
+      // 重试等待期间已接受过推送：已有权威结果，不再拉取。
+      return;
+    }
     this.pullPending = true;
     this.pushAdvancedDuringSync = false;
     try {
@@ -131,11 +158,32 @@ export class AutoFitToastController {
     } catch (error) {
       this.pullPending = false;
       this.onError("get_auto_fit_toast_state", error);
+      this.scheduleSyncRetry();
     }
+  }
+
+  private scheduleSyncRetry(): void {
+    if (this.disposed || this.synced) {
+      return;
+    }
+    const delay = SYNC_RETRY_DELAYS_MS[this.syncRetries];
+    if (delay === undefined) {
+      // 重试用尽：不伪造空结果、不报告隐藏，窗口保持后端给的状态；
+      // 已订阅时之后的推送仍会让视图同步。兜底由原生端负责（#170）。
+      this.onError("sync_retry_exhausted", null);
+      return;
+    }
+    this.syncRetries += 1;
+    this.cancelSyncRetry = this.setTimer(() => {
+      this.cancelSyncRetry = null;
+      void this.syncOnce();
+    }, delay);
   }
 
   dispose(): void {
     this.disposed = true;
+    this.cancelSyncRetry?.();
+    this.cancelSyncRetry = null;
     this.unsubscribe?.();
     this.unsubscribe = null;
     this.cancelExpiry?.();
