@@ -8,9 +8,9 @@ use serde::Serialize;
 use serde_json::json;
 
 use super::shapes::{
-    parse_auto_fit, parse_auto_fit_toast, parse_get_auto_fit_state_response,
-    parse_get_auto_fit_toast_state_response, parse_undo_request, parse_undo_response,
-    AutoFitToastPhase, GetAutoFitStateResponse, GetAutoFitToastStateResponse,
+    parse_auto_fit, parse_auto_fit_toast, parse_empty_m3a_request,
+    parse_get_auto_fit_state_response, parse_get_auto_fit_toast_state_response, parse_undo_request,
+    parse_undo_response, AutoFitToastPhase, GetAutoFitStateResponse, GetAutoFitToastStateResponse,
     UndoAutoFitToastRequest, UndoAutoFitToastResponse, UndoAutoFitToastResult, FORBIDDEN_FIELDS,
 };
 use super::{fixture, fixture_strings, roundtrip};
@@ -282,6 +282,10 @@ fn m3a_不合形状样例被拒绝() {
             "getAutoFitToastStateResponse" => {
                 parse_get_auto_fit_toast_state_response(&sample["value"]).map(|_| ())
             }
+            "getAutoFitStateResponse" => {
+                parse_get_auto_fit_state_response(&sample["value"]).map(|_| ())
+            }
+            "m3aEmptyRequest" => parse_empty_m3a_request(&sample["value"]).map(|_| ()),
             other => panic!("未知 invalid kind: {other}"),
         };
         assert!(rejected.is_err(), "{name} 应被拒绝");

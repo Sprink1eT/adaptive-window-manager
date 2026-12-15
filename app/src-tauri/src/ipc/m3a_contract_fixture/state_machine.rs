@@ -1,8 +1,12 @@
-//! M3a 消费端状态语义参考状态机（仅测试，模拟）：订阅代次、本地时钟、
-//! 待发撤销意图、高水位与丢弃计数只活在本文件，与 TS 侧
-//! m3a-auto-fit-state-machine.test.ts 逐字段对应。真实运行时不在此声明。
+//! M3a 消费端状态语义参考状态机（仅测试，模拟）：订阅代次、拉取同步令牌、
+//! 本地时钟、待发撤销意图、高水位与丢弃计数只活在本文件，与 TS 侧
+//! m3a-auto-fit-state-machine.test.ts 逐字段对应。判序一律用
+//! (sessionId, toastSeq, revision) 字典序，issuedAtMs 不参与跨提示判序。
+//! 视图组装在子模块 `view`（拆分以控制单文件与单函数长度）。
 
-use serde_json::{json, Map, Value};
+use std::collections::HashMap;
+
+use serde_json::{Map, Value};
 
 use super::fixture;
 use super::shapes::{
@@ -11,28 +15,41 @@ use super::shapes::{
 };
 use crate::ipc::types::UndoState;
 
+mod sync;
+mod view;
+
+use sync::{
+    accept_toast, apply_auto_fit_pull, apply_auto_fit_push, apply_toast_pull, apply_toast_push,
+    consider_toast, Decision, ToastHighWater,
+};
+
 #[derive(Clone)]
-struct ToastHighWater {
-    session_id: String,
+struct PendingUndo {
     toast_id: String,
-    revision: u64,
-    issued_at_ms: u64,
-    terminal: bool,
+    toast_seq: u64,
 }
 
 #[derive(Default)]
 struct ConsumerState {
     generation: u64,
+    begun_generation: u64,
+    live_listeners: Vec<u64>,
+    closed_stale_listeners: u64,
     available: bool,
     now_ms: u64,
     auto_fit: Option<AutoFitSnapshot>,
     auto_fit_high_water: Option<(String, u64)>,
     toast: Option<AutoFitToastSnapshot>,
     toast_high_water: Option<ToastHighWater>,
-    pending_undo_toast_id: Option<String>,
+    pending_undo: Option<PendingUndo>,
+    pending_toast_pull_token: Option<u64>,
+    toast_pull_token_counter: u64,
+    toast_pull_captures: HashMap<String, (u64, u64)>,
+    push_advanced_during_sync: bool,
     last_undo_result: Option<String>,
     last_undo_state: Option<UndoState>,
     ignored_clicks: u64,
+    preserved_toast_on_null_response: u64,
     dropped_old_sub_auto_fit_push: u64,
     dropped_old_sub_toast_push: u64,
     dropped_old_sub_pull: u64,
@@ -57,10 +74,6 @@ impl ConsumerState {
         }
     }
 
-    fn is_available(&self) -> bool {
-        self.available
-    }
-
     fn display(&self) -> &'static str {
         if !self.available {
             return "unavailable";
@@ -81,252 +94,32 @@ impl ConsumerState {
     }
 
     fn view(&self) -> Map<String, Value> {
-        let mut view = Map::new();
-        let mut put = |key: &str, value: Value| {
-            view.insert(key.to_owned(), value);
-        };
-        put("generation", json!(self.generation));
-        put("autoFitAvailable", json!(self.is_available()));
-        put("autoFitDisplay", json!(self.display()));
-        put(
-            "sessionId",
-            json!(self
-                .toast
-                .as_ref()
-                .map(|toast| toast.session_id.as_str())
-                .or_else(|| self.auto_fit.as_ref().map(|s| s.session_id.as_str()))),
-        );
-        put(
-            "switchEnabled",
-            json!(self.auto_fit.as_ref().map(|s| s.switch_enabled)),
-        );
-        put("paused", json!(self.auto_fit.as_ref().map(|s| s.paused)));
-        put(
-            "effectiveEnabled",
-            json!(self.auto_fit.as_ref().map(|s| s.effective_enabled)),
-        );
-        put(
-            "autoFitStateVersion",
-            json!(self.auto_fit.as_ref().map(|s| s.state_version)),
-        );
-        put(
-            "toastId",
-            json!(self.toast.as_ref().map(|t| t.toast_id.as_str())),
-        );
-        put(
-            "toastPhase",
-            json!(self
-                .toast
-                .as_ref()
-                .map(|t| serde_json::to_value(t.phase).expect("应可序列化"))),
-        );
-        put(
-            "toastRevision",
-            json!(self.toast.as_ref().map(|t| t.revision)),
-        );
-        put(
-            "affectedCount",
-            json!(self.toast.as_ref().map(|t| t.affected_count)),
-        );
-        put("promptVisible", json!(self.prompt_visible()));
-        put(
-            "pendingUndoToastId",
-            json!(self.pending_undo_toast_id.as_deref()),
-        );
-        put("lastUndoResult", json!(self.last_undo_result.as_deref()));
-        put(
-            "undoPhase",
-            json!(self
-                .last_undo_state
-                .as_ref()
-                .map(|state| serde_json::to_value(state.phase).expect("应可序列化"))),
-        );
-        put(
-            "canUndo",
-            json!(self.last_undo_state.as_ref().map(|s| s.can_undo)),
-        );
-        put(
-            "undoHistoryDepth",
-            json!(self.last_undo_state.as_ref().map(|s| s.history_depth)),
-        );
-        put(
-            "undoFailedCount",
-            json!(self.last_undo_state.as_ref().map(|s| s.failed_count)),
-        );
-        put("ignoredClicks", json!(self.ignored_clicks));
-        self.put_drop_counters(&mut view);
-        view
+        view::build(self)
     }
 
-    fn put_drop_counters(&self, view: &mut Map<String, Value>) {
-        let mut put = |key: &str, value: Value| {
-            view.insert(key.to_owned(), value);
-        };
-        put(
-            "droppedOldSubAutoFitPush",
-            json!(self.dropped_old_sub_auto_fit_push),
-        );
-        put(
-            "droppedOldSubToastPush",
-            json!(self.dropped_old_sub_toast_push),
-        );
-        put("droppedOldSubPull", json!(self.dropped_old_sub_pull));
-        put(
-            "droppedDuplicateAutoFitPush",
-            json!(self.dropped_duplicate_auto_fit_push),
-        );
-        put(
-            "droppedStaleAutoFitPush",
-            json!(self.dropped_stale_auto_fit_push),
-        );
-        put(
-            "droppedStaleAutoFitPull",
-            json!(self.dropped_stale_auto_fit_pull),
-        );
-        put(
-            "droppedDuplicateToastPush",
-            json!(self.dropped_duplicate_toast_push),
-        );
-        put(
-            "droppedStaleToastPush",
-            json!(self.dropped_stale_toast_push),
-        );
-        put(
-            "droppedStaleToastPull",
-            json!(self.dropped_stale_toast_pull),
-        );
-        put(
-            "droppedWrongSessionPush",
-            json!(self.dropped_wrong_session_push),
-        );
-        put(
-            "droppedTerminalResurrect",
-            json!(self.dropped_terminal_resurrect),
-        );
-        put(
-            "droppedWhileUnavailable",
-            json!(self.dropped_while_unavailable),
-        );
-        put(
-            "droppedStaleUndoResponse",
-            json!(self.dropped_stale_undo_response),
-        );
-        put(
-            "droppedStaleToastResponseSnapshot",
-            json!(self.dropped_stale_toast_response_snapshot),
-        );
+    fn known_session_id(&self) -> Option<&str> {
+        self.toast_high_water
+            .as_ref()
+            .map(|high| high.session_id.as_str())
+            .or_else(|| {
+                self.auto_fit_high_water
+                    .as_ref()
+                    .map(|(session, _)| session.as_str())
+            })
     }
 }
 
-#[derive(PartialEq, Eq)]
-enum Decision {
-    Accept,
-    Duplicate,
-    Stale,
-    WrongSession,
-    Resurrect,
-}
-
-fn consider_toast(
-    state: &ConsumerState,
-    incoming: &AutoFitToastSnapshot,
-    allow_reset: bool,
-) -> Decision {
-    let Some(high) = &state.toast_high_water else {
-        return Decision::Accept;
-    };
-    if incoming.session_id != high.session_id {
-        return if allow_reset {
-            Decision::Accept
-        } else {
-            Decision::WrongSession
-        };
-    }
-    if incoming.toast_id == high.toast_id {
-        if high.terminal && incoming.phase == AutoFitToastPhase::Shown {
-            return Decision::Resurrect;
-        }
-        if incoming.revision < high.revision {
-            return Decision::Stale;
-        }
-        return if incoming.revision == high.revision {
-            Decision::Duplicate
-        } else {
-            Decision::Accept
-        };
-    }
-    if incoming.issued_at_ms < high.issued_at_ms {
-        Decision::Stale
-    } else {
-        Decision::Accept
-    }
-}
-
-fn accept_toast(state: &mut ConsumerState, incoming: AutoFitToastSnapshot) {
-    state.toast_high_water = Some(ToastHighWater {
-        session_id: incoming.session_id.clone(),
-        toast_id: incoming.toast_id.clone(),
-        revision: incoming.revision,
-        issued_at_ms: incoming.issued_at_ms,
-        terminal: incoming.phase != AutoFitToastPhase::Shown,
-    });
-    state.toast = Some(incoming);
-}
-
-fn apply_toast_push(state: &mut ConsumerState, incoming: AutoFitToastSnapshot) {
-    match consider_toast(state, &incoming, false) {
-        Decision::Accept => accept_toast(state, incoming),
-        Decision::Duplicate => state.dropped_duplicate_toast_push += 1,
-        Decision::Stale => state.dropped_stale_toast_push += 1,
-        Decision::WrongSession => state.dropped_wrong_session_push += 1,
-        Decision::Resurrect => state.dropped_terminal_resurrect += 1,
-    }
-}
-
-fn apply_toast_pull(state: &mut ConsumerState, incoming: Option<AutoFitToastSnapshot>) {
-    let Some(incoming) = incoming else {
-        state.toast = None;
-        return;
-    };
-    match consider_toast(state, &incoming, true) {
-        Decision::Accept | Decision::Duplicate => accept_toast(state, incoming),
-        _ => state.dropped_stale_toast_pull += 1,
-    }
-}
-
-fn accept_auto_fit(state: &mut ConsumerState, incoming: AutoFitSnapshot) {
-    state.auto_fit_high_water = Some((incoming.session_id.clone(), incoming.state_version));
-    state.auto_fit = Some(incoming);
-}
-
-fn apply_auto_fit_push(state: &mut ConsumerState, incoming: AutoFitSnapshot) {
-    let Some((session, version)) = &state.auto_fit_high_water else {
-        accept_auto_fit(state, incoming);
-        return;
-    };
-    if incoming.session_id != *session {
-        state.dropped_wrong_session_push += 1;
-    } else if incoming.state_version < *version {
-        state.dropped_stale_auto_fit_push += 1;
-    } else if incoming.state_version == *version {
-        state.dropped_duplicate_auto_fit_push += 1;
-    } else {
-        accept_auto_fit(state, incoming);
-    }
-}
-
-fn apply_auto_fit_pull(state: &mut ConsumerState, incoming: AutoFitSnapshot) {
-    let stale = state
-        .auto_fit_high_water
-        .as_ref()
-        .is_some_and(|(session, version)| {
-            incoming.session_id == *session && incoming.state_version < *version
-        });
-    if stale {
-        state.dropped_stale_auto_fit_pull += 1;
-    } else {
-        accept_auto_fit(state, incoming);
-    }
+fn reset_subscription(state: &mut ConsumerState, generation: u64) {
+    state.generation = generation;
+    state.begun_generation = generation;
+    state.available = true;
+    state.auto_fit = None;
+    state.toast = None;
+    state.pending_undo = None;
+    state.pending_toast_pull_token = None;
+    state.push_advanced_during_sync = false;
+    state.toast_pull_captures.clear();
+    state.live_listeners = vec![generation];
 }
 
 fn step_u64(step: &Value, key: &str) -> u64 {
@@ -356,8 +149,9 @@ fn handle_undo_response(state: &mut ConsumerState, step: &Value) {
     if !gate(state, step, "undoResponse") {
         return;
     }
+    let target = state.pending_undo.clone();
     let response = parse_undo_response(&step["response"]).expect("场景撤销响应应合形状");
-    state.pending_undo_toast_id = None;
+    state.pending_undo = None;
     state.last_undo_result = Some(
         serde_json::to_value(response.result)
             .expect("应可序列化")
@@ -367,7 +161,16 @@ fn handle_undo_response(state: &mut ConsumerState, step: &Value) {
     );
     state.last_undo_state = Some(response.undo_state.clone());
     let Some(toast) = response.toast else {
-        state.toast = None;
+        let is_target = state.toast.as_ref().is_some_and(|current| {
+            target.as_ref().is_some_and(|pending| {
+                current.toast_id == pending.toast_id && current.toast_seq == pending.toast_seq
+            })
+        });
+        if is_target {
+            state.toast = None;
+        } else if state.toast.is_some() {
+            state.preserved_toast_on_null_response += 1;
+        }
         return;
     };
     if consider_toast(state, &toast, false) == Decision::Accept {
@@ -383,60 +186,116 @@ fn handle_click(state: &mut ConsumerState, step: &Value) {
         && state.toast.as_ref().is_some_and(|toast| {
             toast.phase == AutoFitToastPhase::Shown && state.now_ms < toast.expires_at_ms
         })
-        && state.pending_undo_toast_id.is_none();
+        && state.pending_undo.is_none();
     if ready {
-        state.pending_undo_toast_id = state.toast.as_ref().map(|toast| toast.toast_id.clone());
+        state.pending_undo = state.toast.as_ref().map(|toast| PendingUndo {
+            toast_id: toast.toast_id.clone(),
+            toast_seq: toast.toast_seq,
+        });
     } else {
         state.ignored_clicks += 1;
     }
 }
 
-fn apply_step(state: &mut ConsumerState, step: &Value) {
-    match step["kind"].as_str().expect("应有 kind") {
+fn apply_subscribe_step(state: &mut ConsumerState, step: &Value, kind: &str) -> bool {
+    match kind {
         "subscribeFresh" => {
-            state.generation += 1;
-            state.available = true;
-            state.auto_fit = None;
-            state.toast = None;
-            state.pending_undo_toast_id = None;
+            let generation = state.generation.max(state.begun_generation) + 1;
+            reset_subscription(state, generation);
         }
+        "beginSubscribe" => {
+            state.begun_generation = state.begun_generation.max(state.generation) + 1;
+        }
+        "completeSubscribe" => {
+            let generation = step_u64(step, "subscribeGeneration");
+            if generation == state.begun_generation {
+                reset_subscription(state, generation);
+            } else {
+                state.closed_stale_listeners += 1;
+            }
+        }
+        "resolveStaleListen" => {
+            if step_u64(step, "subscribeGeneration") != state.generation {
+                state.closed_stale_listeners += 1;
+            }
+        }
+        "startToastPull" => {
+            let pull_id = step["pullId"].as_str().expect("应有 pullId").to_owned();
+            state.toast_pull_token_counter += 1;
+            state.pending_toast_pull_token = Some(state.toast_pull_token_counter);
+            state
+                .toast_pull_captures
+                .insert(pull_id, (state.generation, state.toast_pull_token_counter));
+            state.push_advanced_during_sync = false;
+        }
+        _ => return false,
+    }
+    true
+}
+
+fn pull_capture_valid(state: &ConsumerState, step: &Value) -> bool {
+    let Some(pull_id) = step.get("pullId").and_then(Value::as_str) else {
+        return true;
+    };
+    state
+        .toast_pull_captures
+        .get(pull_id)
+        .is_some_and(|(generation, token)| {
+            *generation == state.generation && state.pending_toast_pull_token == Some(*token)
+        })
+}
+
+fn apply_sync_step(state: &mut ConsumerState, step: &Value, kind: &str) {
+    if !gate(state, step, kind) {
+        return;
+    }
+    match kind {
+        "pushAutoFit" => {
+            apply_auto_fit_push(state, parse_auto_fit(&step["snapshot"]).expect("应合形状"))
+        }
+        "pullAutoFit" => {
+            apply_auto_fit_pull(state, parse_auto_fit(&step["snapshot"]).expect("应合形状"))
+        }
+        "pushToast" => apply_toast_push(
+            state,
+            parse_auto_fit_toast(&step["snapshot"]).expect("应合形状"),
+        ),
+        "pullToast" => {
+            if !pull_capture_valid(state, step) {
+                state.dropped_old_sub_pull += 1;
+                return;
+            }
+            let incoming = if step["snapshot"].is_null() {
+                None
+            } else {
+                Some(parse_auto_fit_toast(&step["snapshot"]).expect("应合形状"))
+            };
+            apply_toast_pull(state, incoming);
+        }
+        _ => unreachable!(),
+    }
+}
+
+fn apply_step(state: &mut ConsumerState, step: &Value) {
+    let kind = step["kind"].as_str().expect("应有 kind");
+    if apply_subscribe_step(state, step, kind) {
+        return;
+    }
+    match kind {
         "markUnavailable" => {
             state.available = false;
             state.auto_fit = None;
             state.toast = None;
-            state.pending_undo_toast_id = None;
+            state.pending_undo = None;
+            state.pending_toast_pull_token = None;
+            state.push_advanced_during_sync = false;
         }
         "tick" => state.now_ms = step_u64(step, "nowMs"),
         "clickUndo" => handle_click(state, step),
-        "pushAutoFit" => {
-            if gate(state, step, "pushAutoFit") {
-                apply_auto_fit_push(state, parse_auto_fit(&step["snapshot"]).expect("应合形状"));
-            }
-        }
-        "pullAutoFit" => {
-            if gate(state, step, "pullAutoFit") {
-                apply_auto_fit_pull(state, parse_auto_fit(&step["snapshot"]).expect("应合形状"));
-            }
-        }
-        "pushToast" => {
-            if gate(state, step, "pushToast") {
-                apply_toast_push(
-                    state,
-                    parse_auto_fit_toast(&step["snapshot"]).expect("应合形状"),
-                );
-            }
-        }
-        "pullToast" => {
-            if gate(state, step, "pullToast") {
-                let incoming = if step["snapshot"].is_null() {
-                    None
-                } else {
-                    Some(parse_auto_fit_toast(&step["snapshot"]).expect("应合形状"))
-                };
-                apply_toast_pull(state, incoming);
-            }
-        }
         "undoResponse" => handle_undo_response(state, step),
+        "pushAutoFit" | "pullAutoFit" | "pushToast" | "pullToast" => {
+            apply_sync_step(state, step, kind)
+        }
         other => panic!("未知 step kind: {other}"),
     }
 }
@@ -450,6 +309,54 @@ fn assert_expect(view: &Map<String, Value>, step: &Value, scenario: &str) {
     }
 }
 
+fn audit_counters(state: &ConsumerState) -> Vec<(&'static str, u64)> {
+    vec![
+        ("droppedOldSubPull", state.dropped_old_sub_pull),
+        (
+            "droppedOldSubAutoFitPush",
+            state.dropped_old_sub_auto_fit_push,
+        ),
+        ("droppedOldSubToastPush", state.dropped_old_sub_toast_push),
+        (
+            "droppedStaleUndoResponse",
+            state.dropped_stale_undo_response,
+        ),
+        ("droppedStaleAutoFitPull", state.dropped_stale_auto_fit_pull),
+        ("droppedStaleAutoFitPush", state.dropped_stale_auto_fit_push),
+        ("droppedStaleToastPull", state.dropped_stale_toast_pull),
+        (
+            "droppedDuplicateAutoFitPush",
+            state.dropped_duplicate_auto_fit_push,
+        ),
+        ("droppedStaleToastPush", state.dropped_stale_toast_push),
+        (
+            "droppedDuplicateToastPush",
+            state.dropped_duplicate_toast_push,
+        ),
+        ("droppedWrongSessionPush", state.dropped_wrong_session_push),
+        ("droppedTerminalResurrect", state.dropped_terminal_resurrect),
+        ("droppedWhileUnavailable", state.dropped_while_unavailable),
+        (
+            "droppedStaleToastResponseSnapshot",
+            state.dropped_stale_toast_response_snapshot,
+        ),
+        ("ignoredClicks", state.ignored_clicks),
+        ("closedStaleListeners", state.closed_stale_listeners),
+        (
+            "preservedToastOnNullResponse",
+            state.preserved_toast_on_null_response,
+        ),
+    ]
+}
+
+fn run_scenario(scenario: &Value) -> ConsumerState {
+    let mut state = ConsumerState::new();
+    for step in scenario["steps"].as_array().expect("应有 steps") {
+        apply_step(&mut state, step);
+    }
+    state
+}
+
 #[test]
 fn m3a_状态场景按夹具逐步一致() {
     let doc = fixture();
@@ -460,5 +367,22 @@ fn m3a_状态场景按夹具逐步一致() {
             apply_step(&mut state, step);
             assert_expect(&state.view(), step, name);
         }
+    }
+}
+
+#[test]
+fn m3a_每条审计计数至少被一个真实场景命中() {
+    let doc = fixture();
+    let mut totals: HashMap<&str, u64> = HashMap::new();
+    for scenario in doc["state_scenarios"].as_array().expect("应有场景") {
+        for (name, value) in audit_counters(&run_scenario(scenario)) {
+            *totals.entry(name).or_default() += value;
+        }
+    }
+    for (name, _) in audit_counters(&ConsumerState::new()) {
+        assert!(
+            totals.get(name).copied().unwrap_or(0) > 0,
+            "审计计数 {name} 未被场景命中"
+        );
     }
 }

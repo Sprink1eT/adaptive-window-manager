@@ -10,6 +10,7 @@ import {
   parseAutoFitToastSnapshot,
   parseGetAutoFitStateResponse,
   parseGetAutoFitToastStateResponse,
+  parseM3aEmptyRequest,
   parseUndoAutoFitToastRequest,
   parseUndoAutoFitToastResponse,
 } from "./m3a-auto-fit-mirror";
@@ -39,6 +40,8 @@ describe("M3a 共享样例形状与兼容边界", () => {
   it("命令请求与响应、事件都逐字段合形状", () => {
     expect(parseEmptyRequest(fixture.commands.get_auto_fit_state.request)).toEqual({});
     expect(parseEmptyRequest(fixture.commands.get_auto_fit_toast_state.request)).toEqual({});
+    expect(parseM3aEmptyRequest(fixture.commands.get_auto_fit_state.request)).toEqual({});
+    expect(parseM3aEmptyRequest(fixture.commands.get_auto_fit_toast_state.request)).toEqual({});
     const stateResponse = fixture.commands.get_auto_fit_state.response;
     expect(parseGetAutoFitStateResponse(stateResponse)).toEqual(stateResponse);
     const toastResponse = fixture.commands.get_auto_fit_toast_state.response;
@@ -111,6 +114,8 @@ describe("M3a 共享样例形状与兼容边界", () => {
       undoAutoFitToastRequest: (value) => parseUndoAutoFitToastRequest(value),
       undoAutoFitToastResponse: (value) => parseUndoAutoFitToastResponse(value),
       getAutoFitToastStateResponse: (value) => parseGetAutoFitToastStateResponse(value),
+      getAutoFitStateResponse: (value) => parseGetAutoFitStateResponse(value),
+      m3aEmptyRequest: (value) => parseM3aEmptyRequest(value),
     };
     for (const sample of fixture.invalid_samples) {
       const parse = parsers[sample.kind];

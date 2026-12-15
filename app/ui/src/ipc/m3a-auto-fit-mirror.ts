@@ -101,6 +101,7 @@ export interface AutoFitToastSnapshot {
   contractVersion: string;
   sessionId: string;
   toastId: string;
+  toastSeq: number;
   undoToken: string;
   revision: number;
   phase: AutoFitToastPhase;
@@ -220,6 +221,7 @@ export function parseAutoFitToastSnapshot(value: unknown): AutoFitToastSnapshot 
     contractVersion: eventVersion(raw.contractVersion),
     sessionId: nonEmpty(raw.sessionId, "toast.sessionId"),
     toastId: nonEmpty(raw.toastId, "toast.toastId"),
+    toastSeq: positive(raw.toastSeq, "toast.toastSeq"),
     undoToken: nonEmpty(raw.undoToken, "toast.undoToken"),
     revision: positive(raw.revision, "toast.revision"),
     phase: enumOf(raw.phase, "toast.phase", AUTO_FIT_TOAST_PHASES),
@@ -228,6 +230,13 @@ export function parseAutoFitToastSnapshot(value: unknown): AutoFitToastSnapshot 
     affectedCount: positive(raw.affectedCount, "toast.affectedCount"),
     changedAtMs: uIntOf(raw.changedAtMs, "toast.changedAtMs"),
   };
+}
+
+/** M3a 空请求（get_*）：只拒绝禁用隐私字段，其余未知字段按 v1 加法规则忽略。 */
+export function parseM3aEmptyRequest(value: unknown): Record<string, never> {
+  assertNoForbiddenKeys(value, "request");
+  recordOf(value, "request");
+  return {};
 }
 
 export function parseUndoAutoFitToastRequest(value: unknown): UndoAutoFitToastRequest {

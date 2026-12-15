@@ -36,6 +36,7 @@ pub(super) struct AutoFitToastSnapshot {
     pub(super) contract_version: String,
     pub(super) session_id: String,
     pub(super) toast_id: String,
+    pub(super) toast_seq: u64,
     pub(super) undo_token: String,
     pub(super) revision: u64,
     pub(super) phase: AutoFitToastPhase,
@@ -181,6 +182,7 @@ fn validate_toast(snapshot: &AutoFitToastSnapshot) -> Result<(), String> {
     }
     if snapshot.session_id.is_empty()
         || snapshot.toast_id.is_empty()
+        || snapshot.toast_seq == 0
         || snapshot.undo_token.is_empty()
         || snapshot.revision == 0
         || snapshot.affected_count == 0
@@ -199,6 +201,14 @@ pub(super) fn parse_auto_fit_toast(value: &Value) -> Result<AutoFitToastSnapshot
         serde_json::from_value(value.clone()).map_err(|error| error.to_string())?;
     validate_toast(&snapshot)?;
     Ok(snapshot)
+}
+
+/// M3a 空请求（get_*）：只拒绝禁用隐私字段，其余未知字段按 v1 加法规则忽略。
+pub(super) fn parse_empty_m3a_request(
+    value: &Value,
+) -> Result<crate::ipc::types::EmptyRequest, String> {
+    check_forbidden(value)?;
+    serde_json::from_value(value.clone()).map_err(|error| error.to_string())
 }
 
 pub(super) fn parse_undo_request(value: &Value) -> Result<UndoAutoFitToastRequest, String> {
