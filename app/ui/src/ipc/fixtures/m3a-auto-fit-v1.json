@@ -168,6 +168,34 @@
           "failureCategory": "unknown"
         }
       }
+    },
+    "report_toast_surface_empty": {
+      "request": {
+        "sessionId": "session-1",
+        "lastToastSeq": 1,
+        "lastRevision": 1
+      },
+      "response": {
+        "result": "hidden",
+        "toast": {
+          "contractVersion": "1.0.0",
+          "sessionId": "session-1",
+          "toastId": "toast-1",
+          "toastSeq": 1,
+          "undoToken": "undo-token-toast-1",
+          "revision": 2,
+          "phase": "expired",
+          "held": false,
+          "issuedAtMs": 1760000001000,
+          "expiresAtMs": 1760000011000,
+          "affectedCount": 1,
+          "changedAtMs": 1760000011000,
+          "fittedSize": {
+            "width": 820,
+            "height": 640
+          }
+        }
+      }
     }
   },
   "command_variants": {
@@ -702,6 +730,164 @@
           "failureCategory": "unknown"
         }
       }
+    },
+    "report_toast_surface_empty": {
+      "hidden_no_toast": {
+        "result": "hidden",
+        "toast": null
+      },
+      "hidden_consumed": {
+        "result": "hidden",
+        "toast": {
+          "contractVersion": "1.0.0",
+          "sessionId": "session-1",
+          "toastId": "toast-1",
+          "toastSeq": 1,
+          "undoToken": "undo-token-toast-1",
+          "revision": 2,
+          "phase": "consumed",
+          "held": false,
+          "issuedAtMs": 1760000001000,
+          "expiresAtMs": 1760000011000,
+          "affectedCount": 1,
+          "changedAtMs": 1760000002000,
+          "fittedSize": {
+            "width": 820,
+            "height": 640
+          }
+        }
+      },
+      "hidden_expired": {
+        "result": "hidden",
+        "toast": {
+          "contractVersion": "1.0.0",
+          "sessionId": "session-1",
+          "toastId": "toast-1",
+          "toastSeq": 1,
+          "undoToken": "undo-token-toast-1",
+          "revision": 2,
+          "phase": "expired",
+          "held": false,
+          "issuedAtMs": 1760000001000,
+          "expiresAtMs": 1760000011000,
+          "affectedCount": 1,
+          "changedAtMs": 1760000011000,
+          "fittedSize": {
+            "width": 820,
+            "height": 640
+          }
+        }
+      },
+      "hidden_superseded": {
+        "result": "hidden",
+        "toast": {
+          "contractVersion": "1.0.0",
+          "sessionId": "session-1",
+          "toastId": "toast-1",
+          "toastSeq": 1,
+          "undoToken": "undo-token-toast-1",
+          "revision": 2,
+          "phase": "superseded",
+          "held": false,
+          "issuedAtMs": 1760000001000,
+          "expiresAtMs": 1760000011000,
+          "affectedCount": 1,
+          "changedAtMs": 1760000004000,
+          "fittedSize": {
+            "width": 820,
+            "height": 640
+          }
+        }
+      },
+      "hidden_closed": {
+        "result": "hidden",
+        "toast": {
+          "contractVersion": "1.0.0",
+          "sessionId": "session-1",
+          "toastId": "toast-1",
+          "toastSeq": 1,
+          "undoToken": "undo-token-toast-1",
+          "revision": 4,
+          "phase": "closed",
+          "held": false,
+          "issuedAtMs": 1760000001000,
+          "expiresAtMs": 1760000011000,
+          "affectedCount": 1,
+          "changedAtMs": 1760000006000,
+          "fittedSize": {
+            "width": 820,
+            "height": 640
+          }
+        }
+      },
+      "still_active_shown": {
+        "result": "still_active",
+        "toast": {
+          "contractVersion": "1.0.0",
+          "sessionId": "session-1",
+          "toastId": "toast-1",
+          "toastSeq": 1,
+          "undoToken": "undo-token-toast-1",
+          "revision": 1,
+          "phase": "shown",
+          "held": false,
+          "issuedAtMs": 1760000001000,
+          "expiresAtMs": 1760000011000,
+          "affectedCount": 1,
+          "changedAtMs": 1760000001000,
+          "fittedSize": {
+            "width": 820,
+            "height": 640
+          }
+        }
+      },
+      "still_active_undo_failed": {
+        "result": "still_active",
+        "toast": {
+          "contractVersion": "1.0.0",
+          "sessionId": "session-1",
+          "toastId": "toast-1",
+          "toastSeq": 1,
+          "undoToken": "undo-token-toast-1",
+          "revision": 3,
+          "phase": "undo_failed",
+          "held": false,
+          "issuedAtMs": 1760000001000,
+          "expiresAtMs": null,
+          "affectedCount": 1,
+          "changedAtMs": 1760000003000,
+          "fittedSize": {
+            "width": 820,
+            "height": 640
+          },
+          "failureCategory": "unknown"
+        }
+      },
+      "stale_state_no_toast": {
+        "result": "stale_state",
+        "toast": null
+      },
+      "stale_state_shown": {
+        "result": "stale_state",
+        "toast": {
+          "contractVersion": "1.0.0",
+          "sessionId": "session-1",
+          "toastId": "toast-1",
+          "toastSeq": 1,
+          "undoToken": "undo-token-toast-1",
+          "revision": 1,
+          "phase": "shown",
+          "held": false,
+          "issuedAtMs": 1760000001000,
+          "expiresAtMs": 1760000011000,
+          "affectedCount": 1,
+          "changedAtMs": 1760000001000,
+          "fittedSize": {
+            "width": 820,
+            "height": 640
+          }
+        }
+      }
     }
   },
   "events": {
@@ -777,6 +963,11 @@
       "blocked_by_system",
       "moved_by_user",
       "unknown"
+    ],
+    "reportToastSurfaceEmptyResult": [
+      "hidden",
+      "still_active",
+      "stale_state"
     ]
   },
   "errors": [
@@ -807,6 +998,9 @@
         "auto-fit-toast"
       ],
       "command:open_main_for_undo": [
+        "auto-fit-toast"
+      ],
+      "command:report_toast_surface_empty": [
         "auto-fit-toast"
       ],
       "event:ipc://auto-fit-state-changed": [
@@ -915,6 +1109,26 @@
       {
         "callerLabel": "other-view",
         "action": "command:open_main_for_undo",
+        "allowed": false
+      },
+      {
+        "callerLabel": "auto-fit-toast",
+        "action": "command:report_toast_surface_empty",
+        "allowed": true
+      },
+      {
+        "callerLabel": "main",
+        "action": "command:report_toast_surface_empty",
+        "allowed": false
+      },
+      {
+        "callerLabel": "group-tab",
+        "action": "command:report_toast_surface_empty",
+        "allowed": false
+      },
+      {
+        "callerLabel": "other-view",
+        "action": "command:report_toast_surface_empty",
         "allowed": false
       },
       {
@@ -2157,6 +2371,188 @@
             "height": 640
           },
           "failureCategory": "unknown"
+        }
+      }
+    },
+    {
+      "name": "report-request-watermark-zero-seq-positive-revision",
+      "kind": "reportToastSurfaceEmptyRequest",
+      "value": {
+        "sessionId": "session-1",
+        "lastToastSeq": 0,
+        "lastRevision": 1
+      }
+    },
+    {
+      "name": "report-request-watermark-positive-seq-zero-revision",
+      "kind": "reportToastSurfaceEmptyRequest",
+      "value": {
+        "sessionId": "session-1",
+        "lastToastSeq": 1,
+        "lastRevision": 0
+      }
+    },
+    {
+      "name": "report-request-empty-session",
+      "kind": "reportToastSurfaceEmptyRequest",
+      "value": {
+        "sessionId": "",
+        "lastToastSeq": 0,
+        "lastRevision": 0
+      }
+    },
+    {
+      "name": "report-request-negative-toast-seq",
+      "kind": "reportToastSurfaceEmptyRequest",
+      "value": {
+        "sessionId": "session-1",
+        "lastToastSeq": -1,
+        "lastRevision": 1
+      }
+    },
+    {
+      "name": "report-request-negative-revision",
+      "kind": "reportToastSurfaceEmptyRequest",
+      "value": {
+        "sessionId": "session-1",
+        "lastToastSeq": 1,
+        "lastRevision": -1
+      }
+    },
+    {
+      "name": "report-request-forbidden-window-id",
+      "kind": "reportToastSurfaceEmptyRequest",
+      "value": {
+        "sessionId": "session-1",
+        "lastToastSeq": 1,
+        "lastRevision": 1,
+        "windowId": "win-3001"
+      }
+    },
+    {
+      "name": "report-request-forbidden-title",
+      "kind": "reportToastSurfaceEmptyRequest",
+      "value": {
+        "sessionId": "session-1",
+        "lastToastSeq": 1,
+        "lastRevision": 1,
+        "title": "虚构标题"
+      }
+    },
+    {
+      "name": "report-hidden-but-shown",
+      "kind": "reportToastSurfaceEmptyResponse",
+      "value": {
+        "result": "hidden",
+        "toast": {
+          "contractVersion": "1.0.0",
+          "sessionId": "session-1",
+          "toastId": "toast-1",
+          "toastSeq": 1,
+          "undoToken": "undo-token-toast-1",
+          "revision": 1,
+          "phase": "shown",
+          "held": false,
+          "issuedAtMs": 1760000001000,
+          "expiresAtMs": 1760000011000,
+          "affectedCount": 1,
+          "changedAtMs": 1760000001000,
+          "fittedSize": {
+            "width": 820,
+            "height": 640
+          }
+        }
+      }
+    },
+    {
+      "name": "report-hidden-but-undo-failed",
+      "kind": "reportToastSurfaceEmptyResponse",
+      "value": {
+        "result": "hidden",
+        "toast": {
+          "contractVersion": "1.0.0",
+          "sessionId": "session-1",
+          "toastId": "toast-1",
+          "toastSeq": 1,
+          "undoToken": "undo-token-toast-1",
+          "revision": 3,
+          "phase": "undo_failed",
+          "held": false,
+          "issuedAtMs": 1760000001000,
+          "expiresAtMs": null,
+          "affectedCount": 1,
+          "changedAtMs": 1760000003000,
+          "fittedSize": {
+            "width": 820,
+            "height": 640
+          },
+          "failureCategory": "unknown"
+        }
+      }
+    },
+    {
+      "name": "report-still-active-null-toast",
+      "kind": "reportToastSurfaceEmptyResponse",
+      "value": {
+        "result": "still_active",
+        "toast": null
+      }
+    },
+    {
+      "name": "report-still-active-but-expired",
+      "kind": "reportToastSurfaceEmptyResponse",
+      "value": {
+        "result": "still_active",
+        "toast": {
+          "contractVersion": "1.0.0",
+          "sessionId": "session-1",
+          "toastId": "toast-1",
+          "toastSeq": 1,
+          "undoToken": "undo-token-toast-1",
+          "revision": 2,
+          "phase": "expired",
+          "held": false,
+          "issuedAtMs": 1760000001000,
+          "expiresAtMs": 1760000011000,
+          "affectedCount": 1,
+          "changedAtMs": 1760000011000,
+          "fittedSize": {
+            "width": 820,
+            "height": 640
+          }
+        }
+      }
+    },
+    {
+      "name": "report-response-contains-undo-state",
+      "kind": "reportToastSurfaceEmptyResponse",
+      "value": {
+        "result": "hidden",
+        "toast": {
+          "contractVersion": "1.0.0",
+          "sessionId": "session-1",
+          "toastId": "toast-1",
+          "toastSeq": 1,
+          "undoToken": "undo-token-toast-1",
+          "revision": 2,
+          "phase": "consumed",
+          "held": false,
+          "issuedAtMs": 1760000001000,
+          "expiresAtMs": 1760000011000,
+          "affectedCount": 1,
+          "changedAtMs": 1760000002000,
+          "fittedSize": {
+            "width": 820,
+            "height": 640
+          }
+        },
+        "undoState": {
+          "canUndo": false,
+          "phase": "idle",
+          "historyDepth": 2,
+          "activeItemCount": 0,
+          "failedCount": 0,
+          "lastFailure": null
         }
       }
     }

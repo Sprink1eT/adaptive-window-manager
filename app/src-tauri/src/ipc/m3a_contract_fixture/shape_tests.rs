@@ -10,10 +10,12 @@ use serde_json::json;
 use super::shapes::{
     parse_auto_fit, parse_auto_fit_toast, parse_empty_m3a_request,
     parse_get_auto_fit_state_response, parse_get_auto_fit_toast_state_response, parse_hold_request,
-    parse_hold_response, parse_open_main_request, parse_open_main_response, parse_undo_request,
-    parse_undo_response, GetAutoFitStateResponse, GetAutoFitToastStateResponse,
-    OpenMainForUndoRequest, OpenMainForUndoResponse, SetAutoFitToastHoldRequest,
-    SetAutoFitToastHoldResponse, UndoAutoFitToastRequest, UndoAutoFitToastResponse,
+    parse_hold_response, parse_open_main_request, parse_open_main_response,
+    parse_report_toast_surface_empty_request, parse_report_toast_surface_empty_response,
+    parse_undo_request, parse_undo_response, GetAutoFitStateResponse, GetAutoFitToastStateResponse,
+    OpenMainForUndoRequest, OpenMainForUndoResponse, ReportToastSurfaceEmptyRequest,
+    ReportToastSurfaceEmptyResponse, SetAutoFitToastHoldRequest, SetAutoFitToastHoldResponse,
+    UndoAutoFitToastRequest, UndoAutoFitToastResponse,
 };
 use super::{fixture, fixture_strings, roundtrip};
 use crate::ipc::error::{IpcError, CONTRACT_VERSION};
@@ -56,6 +58,7 @@ fn m3a_样例版本与命令事件集合锁定() {
             "get_auto_fit_state",
             "get_auto_fit_toast_state",
             "open_main_for_undo",
+            "report_toast_surface_empty",
             "set_auto_fit_toast_hold",
             "undo_auto_fit_toast"
         ])
@@ -133,6 +136,29 @@ fn m3a_命令样例逐字段合形状() {
         serde_json::to_value(&open_response).expect("应能序列化"),
         doc["commands"]["open_main_for_undo"]["response"]
     );
+    let report_request = parse_report_toast_surface_empty_request(
+        &doc["commands"]["report_toast_surface_empty"]["request"],
+    )
+    .expect("空面请求应合形状");
+    assert_eq!(
+        serde_json::to_value(&report_request).expect("应能序列化"),
+        doc["commands"]["report_toast_surface_empty"]["request"]
+    );
+    // 全 0 水位表示本会话仅见过 toast: null 初始空态，合法。
+    parse_report_toast_surface_empty_request(&json!({
+        "sessionId": "session-1",
+        "lastToastSeq": 0,
+        "lastRevision": 0
+    }))
+    .expect("全 0 水位应合形状");
+    let report_response = parse_report_toast_surface_empty_response(
+        &doc["commands"]["report_toast_surface_empty"]["response"],
+    )
+    .expect("空面响应应合形状");
+    assert_eq!(
+        serde_json::to_value(&report_response).expect("应能序列化"),
+        doc["commands"]["report_toast_surface_empty"]["response"]
+    );
 }
 
 #[test]
@@ -196,6 +222,18 @@ fn m3a_事件与命令变体样例合形状() {
         parse_open_main_response(value).unwrap_or_else(|e| panic!("变体应合形状: {e}"));
         roundtrip::<OpenMainForUndoResponse>(value);
     }
+    for value in doc["command_variants"]["report_toast_surface_empty"]
+        .as_object()
+        .expect("应有变体")
+        .values()
+    {
+        parse_report_toast_surface_empty_response(value)
+            .unwrap_or_else(|e| panic!("变体应合形状: {e}"));
+        roundtrip::<ReportToastSurfaceEmptyResponse>(value);
+    }
+    roundtrip::<ReportToastSurfaceEmptyRequest>(
+        &doc["commands"]["report_toast_surface_empty"]["request"],
+    );
     roundtrip::<SetAutoFitToastHoldRequest>(&doc["commands"]["set_auto_fit_toast_hold"]["request"]);
     roundtrip::<OpenMainForUndoRequest>(&doc["commands"]["open_main_for_undo"]["request"]);
 }
@@ -224,6 +262,7 @@ fn m3a_授权矩阵按动作收窄全覆盖() {
         "command:undo_auto_fit_toast",
         "command:set_auto_fit_toast_hold",
         "command:open_main_for_undo",
+        "command:report_toast_surface_empty",
         "event:ipc://auto-fit-state-changed",
         "event:ipc://auto-fit-toast-changed",
     ];
@@ -236,7 +275,7 @@ fn m3a_授权矩阵按动作收窄全覆盖() {
     let cases = doc["authorization"]["cases"]
         .as_array()
         .expect("授权用例应为数组");
-    assert_eq!(cases.len(), 28);
+    assert_eq!(cases.len(), 32);
     let actual: BTreeSet<String> = cases
         .iter()
         .map(|case| {
@@ -248,13 +287,17 @@ fn m3a_授权矩阵按动作收窄全覆盖() {
         })
         .collect();
     assert_eq!(actual.len(), cases.len(), "授权用例不得重复");
-    assert_eq!(actual, expected, "7 动作 × 4 标签须全覆盖");
+    assert_eq!(actual, expected, "8 动作 × 4 标签须全覆盖");
     let by_action = doc["authorization"]["authorizedCallerLabelsByAction"]
         .as_object()
         .expect("应有按动作授权");
     assert_eq!(by_action["command:get_auto_fit_state"], json!(["main"]));
     assert_eq!(
         by_action["command:undo_auto_fit_toast"],
+        json!(["auto-fit-toast"])
+    );
+    assert_eq!(
+        by_action["command:report_toast_surface_empty"],
         json!(["auto-fit-toast"])
     );
     for case in cases {
@@ -290,6 +333,12 @@ fn m3a_不合形状样例被拒绝() {
             "setAutoFitToastHoldRequest" => parse_hold_request(&sample["value"]).map(|_| ()),
             "setAutoFitToastHoldResponse" => parse_hold_response(&sample["value"]).map(|_| ()),
             "openMainForUndoResponse" => parse_open_main_response(&sample["value"]).map(|_| ()),
+            "reportToastSurfaceEmptyRequest" => {
+                parse_report_toast_surface_empty_request(&sample["value"]).map(|_| ())
+            }
+            "reportToastSurfaceEmptyResponse" => {
+                parse_report_toast_surface_empty_response(&sample["value"]).map(|_| ())
+            }
             other => panic!("未知 invalid kind: {other}"),
         };
         assert!(rejected.is_err(), "{name} 应被拒绝");

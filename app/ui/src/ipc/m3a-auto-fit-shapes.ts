@@ -53,6 +53,7 @@ export const OPEN_MAIN_FOR_UNDO_RESULTS = [
   "superseded",
   "stale_state",
 ] as const;
+export const REPORT_TOAST_SURFACE_EMPTY_RESULTS = ["hidden", "still_active", "stale_state"] as const;
 export const AUTO_FIT_FAILURE_CATEGORIES = [
   "window_closed",
   "blocked_by_system",
@@ -106,6 +107,8 @@ export type UndoAutoFitToastResult = (typeof UNDO_AUTO_FIT_TOAST_RESULTS)[number
 export type AutoFitHoldAction = (typeof AUTO_FIT_HOLD_ACTIONS)[number];
 export type AutoFitHoldResult = (typeof AUTO_FIT_HOLD_RESULTS)[number];
 export type OpenMainForUndoResult = (typeof OPEN_MAIN_FOR_UNDO_RESULTS)[number];
+export type ReportToastSurfaceEmptyResult =
+  (typeof REPORT_TOAST_SURFACE_EMPTY_RESULTS)[number];
 export type AutoFitFailureCategory = (typeof AUTO_FIT_FAILURE_CATEGORIES)[number];
 
 export interface AutoFitSnapshot {
@@ -166,6 +169,18 @@ export type OpenMainForUndoRequest = UndoAutoFitToastRequest;
 
 export interface OpenMainForUndoResponse {
   result: OpenMainForUndoResult;
+  toast: AutoFitToastSnapshot | null;
+}
+
+/** 空面报告水位：前端已观察到的最高 (toastSeq, revision)，只许同时为 0 或同时 ≥1。 */
+export interface ReportToastSurfaceEmptyRequest {
+  sessionId: string;
+  lastToastSeq: number;
+  lastRevision: number;
+}
+
+export interface ReportToastSurfaceEmptyResponse {
+  result: ReportToastSurfaceEmptyResult;
   toast: AutoFitToastSnapshot | null;
 }
 
@@ -432,6 +447,51 @@ export function parseOpenMainForUndoResponse(value: unknown): OpenMainForUndoRes
     requireToastPhase(response, ["expired"]);
   } else {
     requireToastPhase(response, ["superseded"]);
+  }
+  return response;
+}
+
+export function parseReportToastSurfaceEmptyRequest(
+  value: unknown,
+): ReportToastSurfaceEmptyRequest {
+  assertNoForbiddenKeys(value, "request");
+  const raw = recordOf(value, "request");
+  const lastToastSeq = uIntOf(raw.lastToastSeq, "request.lastToastSeq");
+  const lastRevision = uIntOf(raw.lastRevision, "request.lastRevision");
+  if ((lastToastSeq === 0) !== (lastRevision === 0)) {
+    fail("request.lastToastSeq");
+  }
+  return {
+    sessionId: nonEmpty(raw.sessionId, "request.sessionId"),
+    lastToastSeq,
+    lastRevision,
+  };
+}
+
+export function parseReportToastSurfaceEmptyResponse(
+  value: unknown,
+): ReportToastSurfaceEmptyResponse {
+  assertNoForbiddenKeys(value, "response");
+  const raw = recordOf(value, "response");
+  const response: ReportToastSurfaceEmptyResponse = {
+    result: enumOf(raw.result, "response.result", REPORT_TOAST_SURFACE_EMPTY_RESULTS),
+    toast: toastOf(raw),
+  };
+  if (response.result === "stale_state") {
+    return response;
+  }
+  if (response.result === "hidden") {
+    const terminalPhases: readonly AutoFitToastPhase[] = [
+      "consumed",
+      "expired",
+      "superseded",
+      "closed",
+    ];
+    if (response.toast !== null && !terminalPhases.includes(response.toast.phase)) {
+      fail("response.toast.phase");
+    }
+  } else {
+    requireToastPhase(response, ["shown", "undo_failed"]);
   }
   return response;
 }
