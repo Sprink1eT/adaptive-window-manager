@@ -1,0 +1,238 @@
+//! 生命周期与门禁类测试（Fake 后端，见 `tests` 模块的替身与助手）。
+use wm_core::elevation::{IntegrityLevel, ProcessPrivilege};
+
+use super::tests::{core_with, first_new, rect_of, skip_reason, Fake, GateCaseSetup, H1, R1, R2};
+use super::types::{GuiSignals, ObservationEvent, ObservationSkipReason, WinEventKind};
+use crate::elevation::ElevationCheck;
+use crate::process_privacy::PrivacyCheckVerdict;
+use crate::window_snapshot::SnapshotError;
+
+#[test]
+fn new_window_appears_once_then_duplicates_skip() {
+    let fake = Fake::new();
+    fake.defaults_for(H1, 10, 100, R1);
+    let mut core = core_with(fake);
+    let events = core.handle_win_event(WinEventKind::Created, H1);
+    let window = first_new(&events);
+    match &events[0] {
+        ObservationEvent::NewWindowAppeared {
+            gate,
+            origin,
+            rect,
+            work_area,
+            ..
+        } => {
+            assert_eq!(
+                *origin,
+                wm_core::auto_fit_policy::NewWindowOrigin::NewlyAppeared
+            );
+            assert_eq!(*rect, Some(R1));
+            assert_eq!(*work_area, Some(rect_of(0, 0, 1920, 1040)));
+            assert_ne!(gate.window_id.raw(), 0);
+            assert_ne!(gate.app_id.raw(), 0);
+            assert_eq!(gate.window_generation, window.generation);
+        }
+        _ => unreachable!(),
+    }
+    let duplicate = core.handle_win_event(WinEventKind::Created, H1);
+    assert_eq!(
+        skip_reason(&duplicate),
+        ObservationSkipReason::DuplicateEvent
+    );
+    let reshown = core.handle_win_event(WinEventKind::Shown, H1);
+    assert_eq!(skip_reason(&reshown), ObservationSkipReason::DuplicateEvent);
+}
+
+#[test]
+fn destroy_then_recreate_same_slot_is_new_generation() {
+    let fake = Fake::new();
+    fake.defaults_for(H1, 10, 100, R1);
+    let mut core = core_with(fake);
+    let first = first_new(&core.handle_win_event(WinEventKind::Created, H1));
+    let destroyed = core.handle_win_event(WinEventKind::Destroyed, H1);
+    match &destroyed[0] {
+        ObservationEvent::WindowDestroyed { window } => assert_eq!(*window, first),
+        other => panic!("预期 WindowDestroyed，实际: {other:?}"),
+    }
+    core.api.defaults_for(H1, 10, 200, R2);
+    let second = first_new(&core.handle_win_event(WinEventKind::Created, H1));
+    assert_eq!(second.generation, first.generation + 1);
+    assert_ne!(second.window_id, first.window_id);
+}
+
+#[test]
+fn recreated_slot_with_missed_destroy_is_detected_by_identity_recheck() {
+    let fake = Fake::new();
+    fake.defaults_for(H1, 10, 100, R1);
+    let mut core = core_with(fake);
+    let first = first_new(&core.handle_win_event(WinEventKind::Created, H1));
+    core.api.defaults_for(H1, 10, 999, R2);
+    let events = core.handle_win_event(WinEventKind::Created, H1);
+    assert_eq!(events.len(), 2, "应先退役旧实例再按新窗报告: {events:?}");
+    assert!(matches!(
+        events[0],
+        ObservationEvent::WindowDestroyed { .. }
+    ));
+    let second = first_new(&events[1..]);
+    assert_eq!(second.generation, first.generation + 1);
+}
+
+#[test]
+fn hidden_creation_then_show_is_not_new() {
+    let fake = Fake::new();
+    fake.defaults_for(H1, 10, 100, R1);
+    fake.set_visible(H1, false);
+    let mut core = core_with(fake);
+    let created = core.handle_win_event(WinEventKind::Created, H1);
+    assert_eq!(
+        skip_reason(&created),
+        ObservationSkipReason::PermissionDenied
+    );
+    core.api.set_visible(H1, true);
+    let shown = core.handle_win_event(WinEventKind::Shown, H1);
+    assert_eq!(
+        skip_reason(&shown),
+        ObservationSkipReason::ReshownExistingWindow
+    );
+}
+
+#[test]
+fn invalid_snapshot_at_create_skips_then_valid_create_still_works() {
+    let fake = Fake::new();
+    fake.defaults_for(H1, 10, 100, R1);
+    fake.queue(H1, Err(SnapshotError::WindowGone));
+    let mut core = core_with(fake);
+    let gone = core.handle_win_event(WinEventKind::Created, H1);
+    assert_eq!(skip_reason(&gone), ObservationSkipReason::InvalidWindow);
+    assert!(matches!(
+        &gone[0],
+        ObservationEvent::Skipped { window: None, .. }
+    ));
+    let _window = first_new(&core.handle_win_event(WinEventKind::Created, H1));
+}
+
+/// 五类门禁失败的前置布置与预期跳过原因（名称仅作断言定位）。
+fn gate_failure_cases() -> Vec<(&'static str, GateCaseSetup, ObservationSkipReason)> {
+    let privilege = ProcessPrivilege {
+        integrity: IntegrityLevel::HIGH,
+        ui_access: false,
+    };
+    vec![
+        (
+            "privacy",
+            Box::new(|fake: &Fake| fake.queue_privacy(H1, PrivacyCheckVerdict::SkippedPrivacyApp)),
+            ObservationSkipReason::PrivacyApp,
+        ),
+        (
+            "privacy_unknown",
+            Box::new(|fake: &Fake| {
+                fake.queue_privacy(
+                    H1,
+                    PrivacyCheckVerdict::RefusedUnverifiable {
+                        reason_code: "access_denied",
+                    },
+                )
+            }),
+            ObservationSkipReason::PrivacyUnverifiable,
+        ),
+        (
+            "appkey",
+            Box::new(|fake: &Fake| fake.queue_app_key(H1, None)),
+            ObservationSkipReason::UnverifiedProcessPath,
+        ),
+        (
+            "elevation",
+            Box::new(move |fake: &Fake| {
+                fake.queue_elevation(
+                    H1,
+                    Ok(ElevationCheck::BlockedByUipi {
+                        self_privilege: privilege,
+                        target_privilege: privilege,
+                    }),
+                )
+            }),
+            ObservationSkipReason::ElevationBlocked,
+        ),
+        (
+            "elevation_unknown",
+            Box::new(|fake: &Fake| {
+                fake.queue_elevation(
+                    H1,
+                    Ok(ElevationCheck::QueryFailed {
+                        api: "OpenProcess",
+                        last_error: 5,
+                    }),
+                )
+            }),
+            ObservationSkipReason::ElevationUnverifiable,
+        ),
+    ]
+}
+
+#[test]
+fn privacy_elevation_and_appkey_failures_all_skip() {
+    for (name, setup, expected) in gate_failure_cases() {
+        let fake = Fake::new();
+        fake.defaults_for(H1, 10, 100, R1);
+        setup(&fake);
+        let mut core = core_with(fake);
+        let events = core.handle_win_event(WinEventKind::Created, H1);
+        assert_eq!(events.len(), 1, "{name}: {events:?}");
+        assert_eq!(skip_reason(&events), expected, "{name}");
+    }
+}
+
+#[test]
+fn interaction_gates_at_create_skip_dragging_typing_and_unknown() {
+    let cases: Vec<(&str, GuiSignals, Option<u32>, ObservationSkipReason)> = vec![
+        (
+            "drag",
+            GuiSignals {
+                in_move_size: true,
+                focused: false,
+                caret_visible: false,
+            },
+            Some(1_000),
+            ObservationSkipReason::UserInteractingDrag,
+        ),
+        (
+            "typing",
+            GuiSignals {
+                in_move_size: false,
+                focused: true,
+                caret_visible: true,
+            },
+            Some(99_900),
+            ObservationSkipReason::UserInteractingTyping,
+        ),
+        (
+            "focused_recent_no_caret",
+            GuiSignals {
+                in_move_size: false,
+                focused: true,
+                caret_visible: false,
+            },
+            Some(99_900),
+            ObservationSkipReason::InteractionUnknown,
+        ),
+    ];
+    for (name, signals, last_input, expected) in cases {
+        let fake = Fake::new();
+        fake.defaults_for(H1, 10, 100, R1);
+        fake.last_input.set(last_input);
+        fake.queue_gui(H1, Some(signals));
+        let mut core = core_with(fake);
+        let events = core.handle_win_event(WinEventKind::Created, H1);
+        assert_eq!(skip_reason(&events), expected, "{name}");
+    }
+    let fake = Fake::new();
+    fake.defaults_for(H1, 10, 100, R1);
+    fake.queue_gui(H1, None);
+    let mut core = core_with(fake);
+    let events = core.handle_win_event(WinEventKind::Created, H1);
+    assert_eq!(
+        skip_reason(&events),
+        ObservationSkipReason::InteractionUnknown,
+        "gui_unknown"
+    );
+}

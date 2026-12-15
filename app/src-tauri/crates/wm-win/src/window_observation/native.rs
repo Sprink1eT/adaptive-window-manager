@@ -1,0 +1,217 @@
+//! Win32 只读后端：复用既有快照/隐私/提权/工作区模块，补完整路径哈希、
+//! 输入时间戳与 GUI 线程信号。完整路径只活在本文件局部变量内，哈希后丢弃。
+use std::cell::RefCell;
+
+use windows::core::PWSTR;
+use windows::Win32::Foundation::{
+    CloseHandle, GetLastError, SetLastError, BOOL, ERROR_ACCESS_DENIED, ERROR_INSUFFICIENT_BUFFER,
+    ERROR_SUCCESS, HANDLE, HWND, LPARAM,
+};
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+use windows::Win32::System::Threading::{
+    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+use windows::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GetAncestor, GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId,
+    IsWindowVisible, GA_ROOT, GUITHREADINFO, GUI_INMOVESIZE, WNDENUMPROC,
+};
+use wm_core::frame_geometry::Rect;
+
+use super::types::{GuiSignals, ObservationApi};
+use super::{app_key_from_executable_path, AppKey};
+use crate::elevation::{check_identity_elevation, ElevationCheck};
+use crate::monitor::window_work_area;
+use crate::process_privacy::{
+    evaluate_privacy_check, query_window_process_name, PrivacyCheckVerdict,
+};
+use crate::window_snapshot::{
+    read_window_snapshot, verify_window_identity, SnapshotError, WindowIdentity, WindowSnapshot,
+};
+
+// `GetTickCount64` 的 windows 绑定受未开启的 `Win32_System_SystemInfo` feature
+// 门控；照 `hotkey/native.rs` 本地声明先例在此声明，不为单个调用改 Cargo。
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetTickCount64() -> u64;
+}
+
+pub(super) struct NativeObservationApi;
+
+/// 进程句柄守卫：所有 `OpenProcess` 成功句柄都经它关闭，杜绝泄漏。
+struct ProcessHandle(HANDLE);
+
+impl Drop for ProcessHandle {
+    fn drop(&mut self) {
+        let _ = unsafe { CloseHandle(self.0) };
+    }
+}
+
+impl ObservationApi for NativeObservationApi {
+    fn snapshot(&self, hwnd: HWND) -> Result<WindowSnapshot, SnapshotError> {
+        read_window_snapshot(hwnd)
+    }
+
+    fn owner_pid(&self, hwnd: HWND) -> u32 {
+        let mut pid = 0u32;
+        let tid = unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        if tid != 0 {
+            pid
+        } else {
+            0
+        }
+    }
+
+    fn privacy_verdict(
+        &self,
+        hwnd: HWND,
+        identity: &WindowIdentity,
+        local_only_apps: &[String],
+    ) -> PrivacyCheckVerdict {
+        let query = query_window_process_name(hwnd, identity);
+        evaluate_privacy_check(&query, local_only_apps)
+    }
+
+    fn app_key(&self, hwnd: HWND, identity: &WindowIdentity) -> Option<AppKey> {
+        // 与隐私查询同一防线：查路径前后各复核一次身份，防 PID 复用误绑。
+        verify_window_identity(hwnd, identity).ok()?;
+        let full_path = query_full_image_path(identity.pid())?;
+        // 规范化与哈希在本调用内完成，完整路径随 `full_path` 离开作用域即丢弃。
+        let key = app_key_from_executable_path(&full_path)?;
+        drop(full_path);
+        verify_window_identity(hwnd, identity).ok()?;
+        Some(key)
+    }
+
+    fn elevation(
+        &self,
+        hwnd: HWND,
+        identity: &WindowIdentity,
+    ) -> Result<ElevationCheck, SnapshotError> {
+        match check_identity_elevation(hwnd, identity) {
+            Ok(check) => Ok(check),
+            Err(SnapshotError::WindowGone) => Ok(ElevationCheck::ProcessGone),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn is_visible(&self, hwnd: HWND) -> bool {
+        unsafe { IsWindowVisible(hwnd) }.as_bool()
+    }
+
+    fn is_cloaked(&self, hwnd: HWND) -> Option<bool> {
+        let mut cloaked: u32 = 0;
+        let result = unsafe {
+            DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_CLOAKED,
+                std::ptr::from_mut(&mut cloaked).cast(),
+                std::mem::size_of::<u32>() as u32,
+            )
+        };
+        result.ok().map(|()| cloaked != 0)
+    }
+
+    fn work_area(&self, hwnd: HWND, identity: &WindowIdentity) -> Option<Rect> {
+        window_work_area(hwnd, identity).ok()
+    }
+
+    fn last_input_tick(&self) -> Option<u32> {
+        // 只读 dwTime 时间戳：绝不读任何按键/字符内容（模块硬约束）。
+        let mut info = LASTINPUTINFO {
+            cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+            dwTime: 0,
+        };
+        let ok = unsafe { GetLastInputInfo(&mut info) }.as_bool();
+        ok.then_some(info.dwTime)
+    }
+
+    fn tick_ms(&self) -> u64 {
+        unsafe { GetTickCount64() }
+    }
+
+    fn gui_signals(&self, hwnd: HWND) -> Option<GuiSignals> {
+        let mut pid = 0u32;
+        let tid = unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        if tid == 0 {
+            return None;
+        }
+        let mut info = GUITHREADINFO {
+            cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        unsafe { GetGUIThreadInfo(tid, &mut info) }.ok()?;
+        let in_move_size = info.flags.0 & GUI_INMOVESIZE.0 != 0 || info.hwndMoveSize == hwnd;
+        let focus = info.hwndFocus;
+        let focused = (!focus.0.is_null()
+            && (focus == hwnd || unsafe { GetAncestor(focus, GA_ROOT) } == hwnd))
+            || unsafe { GetForegroundWindow() } == hwnd;
+        Some(GuiSignals {
+            in_move_size,
+            focused,
+            caret_visible: !info.hwndCaret.0.is_null(),
+        })
+    }
+
+    fn top_level_windows(&self) -> Vec<HWND> {
+        thread_local! {
+            static COLLECTED: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+        }
+        unsafe extern "system" fn collect(hwnd: HWND, _lparam: LPARAM) -> BOOL {
+            COLLECTED.with(|list| list.borrow_mut().push(hwnd.0 as usize));
+            BOOL(1)
+        }
+        let callback: WNDENUMPROC = Some(collect);
+        COLLECTED.with(|list| list.borrow_mut().clear());
+        let _ = unsafe { EnumWindows(callback, LPARAM(0)) };
+        COLLECTED.with(|list| {
+            list.borrow_mut()
+                .drain(..)
+                .map(|raw| HWND(raw as *mut std::ffi::c_void))
+                .collect()
+        })
+    }
+}
+
+/// 读进程完整路径并返回给调用方局部变量（仅 `app_key` 内部使用，随即哈希丢弃）。
+/// 扩容上限沿用隐私查询的 32768 量级，避免异常长路径无限分配。
+fn query_full_image_path(pid: u32) -> Option<String> {
+    if pid == 0 {
+        return None;
+    }
+    let handle = unsafe {
+        SetLastError(ERROR_SUCCESS);
+        OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+    }
+    .ok()?;
+    let _guard = ProcessHandle(handle);
+    query_full_image_name(handle)
+}
+
+fn query_full_image_name(process: HANDLE) -> Option<String> {
+    let mut capacity: usize = 260;
+    loop {
+        let mut buffer = vec![0u16; capacity];
+        let mut size = capacity as u32;
+        let result = unsafe {
+            SetLastError(ERROR_SUCCESS);
+            QueryFullProcessImageNameW(
+                process,
+                PROCESS_NAME_WIN32,
+                PWSTR(buffer.as_mut_ptr()),
+                &mut size,
+            )
+        };
+        if result.is_ok() {
+            return Some(String::from_utf16_lossy(&buffer[..size as usize]));
+        }
+        let last_error = unsafe { GetLastError() }.0;
+        if last_error == ERROR_ACCESS_DENIED.0 {
+            return None;
+        }
+        if last_error != ERROR_INSUFFICIENT_BUFFER.0 || capacity >= 32_768 {
+            return None;
+        }
+        capacity = capacity.saturating_mul(2).min(32_768);
+    }
+}

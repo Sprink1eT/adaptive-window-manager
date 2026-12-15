@@ -1,0 +1,242 @@
+//! 门禁构建：身份/隐私/应用键/提权/权限/交互六道门的单一实现与几何小工具。
+use windows::Win32::Foundation::HWND;
+use wm_core::auto_fit_policy::{
+    AdjustPermission, DisplayState, ElevationState, GateSnapshot, IdentityState, InteractionState,
+    PrivacyState, WindowId, WindowValidity,
+};
+use wm_core::frame_geometry::Rect;
+
+use super::core::ObservationCore;
+use super::types::{InteractionSignals, ObservationApi, ObservationSkipReason};
+use super::AppKey;
+use crate::elevation::ElevationCheck;
+use crate::process_privacy::PrivacyCheckVerdict;
+use crate::window_snapshot::{
+    SnapshotError, WindowFrame, WindowIdentity, WindowSnapshot, WindowState,
+};
+
+/// 一次门禁尝试的留痕：失败在中途时也带上已核实的部分，供登记跟踪用。
+pub(super) struct GateAttempt {
+    pub(super) identity: Option<WindowIdentity>,
+    pub(super) app_key: Option<AppKey>,
+    pub(super) result: Result<GateBuild, ObservationSkipReason>,
+}
+
+/// 全部门禁通过的构建材料（`GateSnapshot` 在分配窗口序列号后组装）。
+pub(super) struct GateBuild {
+    pub(super) app_id: wm_core::auto_fit_policy::AppId,
+    pub(super) rect: Option<Rect>,
+    pub(super) work_area: Option<Rect>,
+    pub(super) display_state: DisplayState,
+    pub(super) signals: InteractionSignals,
+}
+
+impl<A: ObservationApi> ObservationCore<A> {
+    pub(super) fn try_build_gate(
+        &self,
+        hwnd: HWND,
+        expected: Option<&WindowIdentity>,
+        manual_completed: bool,
+    ) -> GateAttempt {
+        use ObservationSkipReason as Skip;
+        let snapshot = match self.api.snapshot(hwnd) {
+            Ok(snapshot) => snapshot,
+            Err(error) => return attempt_err(None, None, map_snapshot_error(&error)),
+        };
+        if expected.is_some_and(|want| want != &snapshot.identity) {
+            return attempt_err(Some(snapshot.identity), None, Skip::IdentityChanged);
+        }
+        let identity = snapshot.identity;
+        if let Some(reason) = self.privacy_skip(hwnd, &identity) {
+            return attempt_err(Some(identity), None, reason);
+        }
+        let app_key = match self.api.app_key(hwnd, &identity) {
+            Some(key) => key,
+            None => return attempt_err(Some(identity), None, Skip::UnverifiedProcessPath),
+        };
+        if let Some(reason) = self.elevation_skip(hwnd, &identity) {
+            return attempt_err(Some(identity), Some(app_key), reason);
+        }
+        if let Some(reason) = self.permission_skip(hwnd, &snapshot.state) {
+            return attempt_err(Some(identity), Some(app_key), reason);
+        }
+        let (interaction, signals) = self.compute_interaction(hwnd, manual_completed);
+        match interaction {
+            InteractionState::Idle => {}
+            InteractionState::Dragging => {
+                return attempt_err(Some(identity), Some(app_key), Skip::UserInteractingDrag);
+            }
+            InteractionState::Typing => {
+                return attempt_err(Some(identity), Some(app_key), Skip::UserInteractingTyping);
+            }
+            InteractionState::Unknown => {
+                return attempt_err(Some(identity), Some(app_key), Skip::InteractionUnknown);
+            }
+        }
+        let app_id = app_key.app_id();
+        GateAttempt {
+            identity: Some(identity),
+            app_key: Some(app_key),
+            result: Ok(GateBuild {
+                app_id,
+                rect: rect_visible(&snapshot),
+                work_area: self.api.work_area(hwnd, &identity),
+                display_state: display_of(&snapshot.state),
+                signals,
+            }),
+        }
+    }
+
+    /// 隐私门：命中名单归 `PrivacyApp`，不可核实归 `PrivacyUnverifiable`（绝不取应用键）。
+    fn privacy_skip(&self, hwnd: HWND, identity: &WindowIdentity) -> Option<ObservationSkipReason> {
+        match self
+            .api
+            .privacy_verdict(hwnd, identity, &self.config.local_only_apps)
+        {
+            PrivacyCheckVerdict::Allowed => None,
+            PrivacyCheckVerdict::SkippedPrivacyApp => Some(ObservationSkipReason::PrivacyApp),
+            PrivacyCheckVerdict::RefusedUnverifiable { .. } => {
+                Some(ObservationSkipReason::PrivacyUnverifiable)
+            }
+        }
+    }
+
+    /// 提权门：确认被 UIPI 拦截归 `ElevationBlocked`，进程消失归无效，其余不明失败关闭。
+    fn elevation_skip(
+        &self,
+        hwnd: HWND,
+        identity: &WindowIdentity,
+    ) -> Option<ObservationSkipReason> {
+        use ObservationSkipReason as Skip;
+        Some(match self.api.elevation(hwnd, identity) {
+            Ok(ElevationCheck::Writable) => return None,
+            Ok(ElevationCheck::BlockedByUipi { .. } | ElevationCheck::AccessDenied { .. }) => {
+                Skip::ElevationBlocked
+            }
+            Ok(ElevationCheck::ProcessGone) => Skip::InvalidWindow,
+            Ok(ElevationCheck::QueryFailed { .. }) => Skip::ElevationUnverifiable,
+            Err(SnapshotError::WindowGone) => Skip::InvalidWindow,
+            Err(_) => Skip::ElevationUnverifiable,
+        })
+    }
+
+    /// 权限门：cloaked 不明失败关闭；隐藏/cloaked/最小化一律不允许调整。
+    fn permission_skip(&self, hwnd: HWND, state: &WindowState) -> Option<ObservationSkipReason> {
+        let cloaked = self.api.is_cloaked(hwnd);
+        if cloaked.is_none() {
+            return Some(ObservationSkipReason::PermissionUnknown);
+        }
+        if !self.api.is_visible(hwnd) || cloaked == Some(true) || *state == WindowState::Minimized {
+            return Some(ObservationSkipReason::PermissionDenied);
+        }
+        None
+    }
+
+    /// 交互判定：拖动中优先；打字需「焦点+插入符+近期输入」三证齐全；
+    /// 手动周期刚结束时近期鼠标 tick 不冒充打字（见模块边界说明），等待期
+    /// 的安全防线改由 `wait_interaction_state` 的 tick 推进检查承担。
+    pub(super) fn compute_interaction(
+        &self,
+        hwnd: HWND,
+        manual_completed: bool,
+    ) -> (InteractionState, InteractionSignals) {
+        let gui = self.api.gui_signals(hwnd);
+        let age = self
+            .api
+            .last_input_tick()
+            .map(|tick| (self.api.tick_ms() as u32).wrapping_sub(tick));
+        let signals = InteractionSignals {
+            gui,
+            last_input_age_ms: age,
+            signals_complete: gui.is_some() && age.is_some(),
+        };
+        let Some(gui) = gui else {
+            return (InteractionState::Unknown, signals);
+        };
+        if gui.in_move_size {
+            return (InteractionState::Dragging, signals);
+        }
+        let Some(age_ms) = age else {
+            return (InteractionState::Unknown, signals);
+        };
+        let recent = age_ms < self.config.typing_idle_ms;
+        if gui.focused && gui.caret_visible && recent {
+            return (InteractionState::Typing, signals);
+        }
+        if manual_completed {
+            return (InteractionState::Idle, signals);
+        }
+        if gui.focused && recent {
+            return (InteractionState::Unknown, signals);
+        }
+        (InteractionState::Idle, signals)
+    }
+}
+
+pub(super) fn attempt_err(
+    identity: Option<WindowIdentity>,
+    app_key: Option<AppKey>,
+    reason: ObservationSkipReason,
+) -> GateAttempt {
+    GateAttempt {
+        identity,
+        app_key,
+        result: Err(reason),
+    }
+}
+
+pub(super) fn make_gate(
+    window_id: WindowId,
+    generation: u64,
+    app_id: wm_core::auto_fit_policy::AppId,
+) -> GateSnapshot {
+    GateSnapshot {
+        app_id,
+        window_id,
+        window_generation: generation,
+        identity: IdentityState::Verified,
+        validity: WindowValidity::Valid,
+        privacy: PrivacyState::NotPrivate,
+        elevation: ElevationState::NotElevated,
+        permission: AdjustPermission::Allowed,
+        interaction: InteractionState::Idle,
+    }
+}
+
+pub(super) fn map_snapshot_error(error: &SnapshotError) -> ObservationSkipReason {
+    match error {
+        SnapshotError::WindowGone => ObservationSkipReason::InvalidWindow,
+        SnapshotError::IdentityMismatch => ObservationSkipReason::IdentityChanged,
+        _ => ObservationSkipReason::IdentityUnverifiable,
+    }
+}
+
+pub(super) fn display_of(state: &WindowState) -> DisplayState {
+    match state {
+        WindowState::Normal => DisplayState::Normal,
+        WindowState::Maximized => DisplayState::Maximized,
+        WindowState::Minimized => DisplayState::Minimized,
+    }
+}
+
+/// 当前可见边框；最小化时取正常位置矩形（占位坐标不可用作布局，仅留上下文）。
+pub(super) fn rect_visible(snapshot: &WindowSnapshot) -> Option<Rect> {
+    match snapshot.frame {
+        WindowFrame::Current(frame) => Some(frame.visible),
+        WindowFrame::Minimized { .. } => rect_from_edges(snapshot.placement.normal_rect),
+    }
+}
+
+pub(super) fn rect_from_edges([left, top, right, bottom]: [i32; 4]) -> Option<Rect> {
+    let width = i32::try_from(i64::from(right) - i64::from(left)).ok()?;
+    let height = i32::try_from(i64::from(bottom) - i64::from(top)).ok()?;
+    if width <= 0 || height <= 0 {
+        return None;
+    }
+    Some(Rect {
+        x: left,
+        y: top,
+        width,
+        height,
+    })
+}
