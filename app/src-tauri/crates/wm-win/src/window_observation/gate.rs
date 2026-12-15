@@ -41,56 +41,16 @@ impl<A: ObservationApi> ObservationCore<A> {
         expected: Option<&WindowIdentity>,
         manual_completed: bool,
     ) -> GateAttempt {
-        use ObservationSkipReason as Skip;
-        let snapshot = match self.api.snapshot(hwnd) {
-            Ok(snapshot) => snapshot,
-            Err(error) => return attempt_err(None, None, map_snapshot_error(&error), None),
+        let (identity, app_key, snapshot) = match self.resolve_pre_interaction_gates(hwnd, expected)
+        {
+            Ok(parts) => parts,
+            Err(attempt) => return *attempt,
         };
-        if expected.is_some_and(|want| want != &snapshot.identity) {
-            return attempt_err(Some(snapshot.identity), None, Skip::IdentityChanged, None);
-        }
-        let identity = snapshot.identity;
-        if let Some(reason) = self.privacy_skip(hwnd, &identity) {
-            return attempt_err(Some(identity), None, reason, None);
-        }
-        let app_key = match self.api.app_key(hwnd, &identity) {
-            Some(key) => key,
-            None => return attempt_err(Some(identity), None, Skip::UnverifiedProcessPath, None),
-        };
-        if let Some(reason) = self.elevation_skip(hwnd, &identity) {
-            return attempt_err(Some(identity), Some(app_key), reason, None);
-        }
-        if let Some(reason) = self.permission_skip(hwnd, &snapshot.state) {
-            return attempt_err(Some(identity), Some(app_key), reason, None);
-        }
-        let (interaction, signals) = self.compute_interaction(hwnd, manual_completed);
-        match interaction {
-            InteractionState::Idle => {}
-            InteractionState::Dragging => {
-                return attempt_err(
-                    Some(identity),
-                    Some(app_key),
-                    Skip::UserInteractingDrag,
-                    Some(signals),
-                );
-            }
-            InteractionState::Typing => {
-                return attempt_err(
-                    Some(identity),
-                    Some(app_key),
-                    Skip::UserInteractingTyping,
-                    Some(signals),
-                );
-            }
-            InteractionState::Unknown => {
-                return attempt_err(
-                    Some(identity),
-                    Some(app_key),
-                    Skip::InteractionUnknown,
-                    Some(signals),
-                );
-            }
-        }
+        let (app_key, signals) =
+            match self.resolve_interaction_gate(hwnd, manual_completed, identity, app_key) {
+                Ok(parts) => parts,
+                Err(attempt) => return *attempt,
+            };
         let app_id = app_key.app_id();
         GateAttempt {
             identity: Some(identity),
@@ -103,6 +63,81 @@ impl<A: ObservationApi> ObservationCore<A> {
                 display_state: display_of(&snapshot.state),
                 signals,
             }),
+        }
+    }
+
+    /// 快照至权限门的失败关闭序列：任一未通过以对应跳过原因留痕（含身份令牌）；失败尝试装箱返回以免错误变体过大。
+    fn resolve_pre_interaction_gates(
+        &self,
+        hwnd: HWND,
+        expected: Option<&WindowIdentity>,
+    ) -> Result<(WindowIdentity, AppKey, WindowSnapshot), Box<GateAttempt>> {
+        use ObservationSkipReason as Skip;
+        let snapshot = match self.api.snapshot(hwnd) {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                return Err(attempt_err(None, None, map_snapshot_error(&error), None).into())
+            }
+        };
+        if expected.is_some_and(|want| want != &snapshot.identity) {
+            return Err(
+                attempt_err(Some(snapshot.identity), None, Skip::IdentityChanged, None).into(),
+            );
+        }
+        let identity = snapshot.identity;
+        if let Some(reason) = self.privacy_skip(hwnd, &identity) {
+            return Err(attempt_err(Some(identity), None, reason, None).into());
+        }
+        let app_key = match self.api.app_key(hwnd, &identity) {
+            Some(key) => key,
+            None => {
+                return Err(
+                    attempt_err(Some(identity), None, Skip::UnverifiedProcessPath, None).into(),
+                )
+            }
+        };
+        if let Some(reason) = self.elevation_skip(hwnd, &identity) {
+            return Err(attempt_err(Some(identity), Some(app_key), reason, None).into());
+        }
+        if let Some(reason) = self.permission_skip(hwnd, &snapshot.state) {
+            return Err(attempt_err(Some(identity), Some(app_key), reason, None).into());
+        }
+        Ok((identity, app_key, snapshot))
+    }
+
+    /// 交互门归类：同次信号原样留痕，失败以三类用户交互原因失败关闭。
+    fn resolve_interaction_gate(
+        &self,
+        hwnd: HWND,
+        manual_completed: bool,
+        identity: WindowIdentity,
+        app_key: AppKey,
+    ) -> Result<(AppKey, InteractionSignals), Box<GateAttempt>> {
+        use ObservationSkipReason as Skip;
+        let (interaction, signals) = self.compute_interaction(hwnd, manual_completed);
+        match interaction {
+            InteractionState::Idle => Ok((app_key, signals)),
+            InteractionState::Dragging => Err(attempt_err(
+                Some(identity),
+                Some(app_key),
+                Skip::UserInteractingDrag,
+                Some(signals),
+            )
+            .into()),
+            InteractionState::Typing => Err(attempt_err(
+                Some(identity),
+                Some(app_key),
+                Skip::UserInteractingTyping,
+                Some(signals),
+            )
+            .into()),
+            InteractionState::Unknown => Err(attempt_err(
+                Some(identity),
+                Some(app_key),
+                Skip::InteractionUnknown,
+                Some(signals),
+            )
+            .into()),
         }
     }
 
