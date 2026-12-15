@@ -10,6 +10,7 @@ use super::ui_thread::{Cmd, CreateReq, WM_APP_CMD};
 struct WorkerState {
     cmds: Receiver<Cmd>,
     windows: Vec<usize>,
+    prompt_class: Option<super::prompt_win::PromptClass>,
 }
 
 thread_local! {
@@ -144,6 +145,10 @@ fn execute_command(cmd: Cmd) -> bool {
             let _ = reply.send(read_edges(hwnd));
             false
         }
+        Cmd::HitTest { hwnd, mode, reply } => {
+            let _ = reply.send(super::prompt_win::verify_hit_test(hwnd, mode));
+            false
+        }
         Cmd::Show { hwnd } => {
             unsafe {
                 ShowWindow(hwnd as *mut c_void, SW_SHOW);
@@ -172,12 +177,26 @@ pub(super) fn post_wake(hwnd_raw: usize) -> bool {
 }
 
 fn create_target_window(req: &CreateReq) -> Result<usize, String> {
-    let class_w = wide(&req.class);
+    let system_class = wide(&req.class);
+    let class_ptr = if req.prompt_class {
+        let registered = WORKER.with(|state| {
+            state
+                .borrow()
+                .as_ref()
+                .and_then(|worker| worker.prompt_class.as_ref().map(|class| class.name_ptr()))
+        });
+        match registered {
+            Some(ptr) => ptr,
+            None => return Err("prompt_class_not_registered".to_owned()),
+        }
+    } else {
+        system_class.as_ptr()
+    };
     let text_w = wide(&req.text);
     let hwnd = unsafe {
         CreateWindowExW(
             req.ex_style,
-            class_w.as_ptr(),
+            class_ptr,
             text_w.as_ptr(),
             req.style,
             req.x,
@@ -306,7 +325,8 @@ fn message_loop() {
     }
 }
 
-/// UI 线程主体：建消息窗 → 就绪 → 泵消息 → 全量清理（残留窗/消息窗/类）。
+/// UI 线程主体：建消息窗与提示窗类 → 就绪 → 泵消息 → 全量清理
+/// （残留窗/消息窗/提示窗类对称注销，零残留）。
 pub(super) fn run_worker(cmds: Receiver<Cmd>, ready: Sender<Result<usize, String>>) {
     let (msg_hwnd, class_name, instance) = match create_message_window() {
         Ok(created) => created,
@@ -315,21 +335,39 @@ pub(super) fn run_worker(cmds: Receiver<Cmd>, ready: Sender<Result<usize, String
             return;
         }
     };
+    let prompt_class = match super::prompt_win::register_prompt_class() {
+        Ok(registered) => Some(registered),
+        Err(error) => {
+            unsafe {
+                DestroyWindow(msg_hwnd);
+                UnregisterClassW(class_name.as_ptr(), instance);
+            }
+            let _ = ready.send(Err(error));
+            return;
+        }
+    };
     WORKER.with(|state| {
         *state.borrow_mut() = Some(WorkerState {
             cmds,
             windows: Vec::new(),
+            prompt_class,
         });
     });
     let _ = ready.send(Ok(msg_hwnd as usize));
     message_loop();
-    // 循环退出后在本线程全量清理：残留窗口 → 消息窗 → 注销类。
+    // 循环退出后在本线程全量清理：残留窗口 → 消息窗 → 注销两类。
     destroy_residual_windows();
     unsafe {
         DestroyWindow(msg_hwnd);
         UnregisterClassW(class_name.as_ptr(), instance);
     }
-    WORKER.with(|state| {
-        *state.borrow_mut() = None;
+    let prompt_class = WORKER.with(|state| {
+        state
+            .borrow_mut()
+            .take()
+            .and_then(|mut worker| worker.prompt_class.take())
     });
+    if let Some(class) = &prompt_class {
+        class.unregister();
+    }
 }

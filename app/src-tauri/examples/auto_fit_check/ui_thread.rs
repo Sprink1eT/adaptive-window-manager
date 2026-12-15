@@ -35,7 +35,10 @@ impl UiCallError {
 }
 
 /// 建窗请求（文本在此短暂存在，建窗后即丢弃）。
+/// `prompt_class` 为真时使用本线程已注册的自定义提示窗类（忽略 `class`），
+/// 否则使用系统类名（靶窗路径保持系统 STATIC 类一字不动）。
 pub(super) struct CreateReq {
+    pub(super) prompt_class: bool,
     pub(super) class: String,
     pub(super) text: String,
     pub(super) style: u32,
@@ -44,6 +47,13 @@ pub(super) struct CreateReq {
     pub(super) y: i32,
     pub(super) width: i32,
     pub(super) height: i32,
+}
+
+/// 命中自检范围：可拖动窗须全边命中，可点击窗只核标题栏与客户区。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum HitTestMode {
+    Draggable,
+    Clickable,
 }
 
 pub(super) enum Cmd {
@@ -58,6 +68,11 @@ pub(super) enum Cmd {
     Edges {
         hwnd: usize,
         reply: Sender<(i32, i32, i32, i32)>,
+    },
+    HitTest {
+        hwnd: usize,
+        mode: HitTestMode,
+        reply: Sender<Result<String, String>>,
     },
     Show {
         hwnd: usize,
@@ -163,6 +178,19 @@ impl TargetUiThread {
     pub(super) fn edges(&self, hwnd: Wnd) -> Result<(i32, i32, i32, i32), UiCallError> {
         self.call(|reply| Cmd::Edges {
             hwnd: hwnd.0 as usize,
+            reply,
+        })
+    }
+
+    /// 同步只读命中自检（建窗同线程执行）；通道失败与核验失败分开返回。
+    pub(super) fn hit_test(
+        &self,
+        hwnd: Wnd,
+        mode: HitTestMode,
+    ) -> Result<Result<String, String>, UiCallError> {
+        self.call(|reply| Cmd::HitTest {
+            hwnd: hwnd.0 as usize,
+            mode,
             reply,
         })
     }

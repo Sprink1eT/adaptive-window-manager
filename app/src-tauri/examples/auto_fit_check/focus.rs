@@ -186,9 +186,17 @@ fn fail_early(ctx: &mut Ctx, active: &mut TestWindow, detail: &str) {
 pub(super) fn step_focus_kept(ctx: &mut Ctx, expected: Rect) {
     ctx.rt().set_auto_fit_prewrite_delay_ms(0);
     ctx.disable_dev();
-    let mut active = TestWindow::create_focus_control(900, 120, 220, 80);
+    let mut active = TestWindow::create_focus_control(860, 120, 480, 180);
     assert!(ctx.enable_dev(), "对照窗应登记为已有窗后重启观察");
     println!("第 4 步：请点击标题为 STEP 4 的对照窗一次，然后双手离开键鼠保持静止；程序不会替您激活任何窗口。");
+    if let Err(summary) = active.verify_clickable_hit_test() {
+        fail_early(
+            ctx,
+            &mut active,
+            &format!("stage=hit_test hit_test_failed={summary}"),
+        );
+        return;
+    }
     let clicked = wait_clicked(&active);
     if !clicked.ok {
         fail_early(

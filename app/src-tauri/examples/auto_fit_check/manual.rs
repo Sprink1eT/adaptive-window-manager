@@ -2,7 +2,7 @@
 //! 捕获 `ManualMoveSizeEnded` 与等待期交互冲突，绝不以程序移动冒充手拖。
 //! 步骤（窗体提示同步显示）：拖第一扇窗松开验写库；第二扇窗 4 秒内拖标题栏
 //! 验等待期跳过；第三扇不触碰验命中手调几何并撤销。
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use wm_core::frame_geometry::Rect;
 use wm_core::monitor_geometry::{convert_stored_geometry, CurrentMonitor, StoredGeometry};
@@ -11,6 +11,11 @@ use wm_win::window_observation::ObservationEvent;
 
 use super::{within, Ctx};
 use crate::ffi::TestWindow;
+
+/// STEP 1 异步落库有界等待：事件旁路先于生产工作线程写库到达，
+/// 短间隔只读轮询等待落库（不放宽判据，超时仍如实判失败）。
+const STORE_SYNC_TIMEOUT: Duration = Duration::from_secs(2);
+const STORE_SYNC_POLL: Duration = Duration::from_millis(20);
 
 pub(super) fn run() -> i32 {
     wm_win::ensure_per_monitor_v2_aware();
@@ -60,6 +65,16 @@ fn step_manual_record(ctx: &mut Ctx) -> bool {
         760,
         480,
     );
+    if let Err(summary) = first.verify_draggable_hit_test() {
+        ctx.check(
+            "real_drag_recorded",
+            false,
+            &format!("hit_test_failed={summary}"),
+        );
+        first.destroy();
+        ctx.drain_events_quiet(Duration::from_millis(800));
+        return false;
+    }
     let event = ctx.wait_event(Duration::from_secs(600), "手动调整结束", |e| {
         matches!(e, ObservationEvent::ManualMoveSizeEnded { .. })
     });
@@ -69,9 +84,18 @@ fn step_manual_record(ctx: &mut Ctx) -> bool {
         }
         _ => None,
     };
-    let stored = app_key
-        .as_deref()
-        .and_then(|key| ctx.rt().get_auto_fit_manual_geometry(key));
+    let started = Instant::now();
+    let stored = loop {
+        let current = app_key
+            .as_deref()
+            .and_then(|key| ctx.rt().get_auto_fit_manual_geometry(key));
+        if current.is_some() || started.elapsed() >= STORE_SYNC_TIMEOUT {
+            break current;
+        }
+        let remaining = STORE_SYNC_TIMEOUT.saturating_sub(started.elapsed());
+        std::thread::sleep(STORE_SYNC_POLL.min(remaining));
+    };
+    println!("store_wait_ms={}", started.elapsed().as_millis());
     ctx.check(
         "real_drag_recorded",
         event.kind_code() == "manual_move_size_ended" && stored.is_some(),
@@ -86,6 +110,7 @@ fn step_manual_record(ctx: &mut Ctx) -> bool {
     }
     first.destroy();
     ctx.drain_events_quiet(Duration::from_millis(800));
+    ctx.drain_outcomes_quiet(Duration::from_millis(150));
     stored.is_some()
 }
 
@@ -100,6 +125,18 @@ fn step_wait_conflict(ctx: &mut Ctx) {
         640,
         420,
     );
+    if let Err(summary) = second.verify_draggable_hit_test() {
+        ctx.check(
+            "wait_conflict_skipped",
+            false,
+            &format!("hit_test_failed={summary}"),
+        );
+        ctx.rt().set_auto_fit_prewrite_delay_ms(0);
+        second.destroy();
+        ctx.drain_events_quiet(Duration::from_millis(800));
+        ctx.drain_outcomes_quiet(Duration::from_millis(200));
+        return;
+    }
     let info = ctx.wait_new_window("等待期冲突新窗");
     let outcome = ctx.wait_outcome(info.serial, Duration::from_secs(600), "等待期冲突判定");
     ctx.rt().set_auto_fit_prewrite_delay_ms(0);

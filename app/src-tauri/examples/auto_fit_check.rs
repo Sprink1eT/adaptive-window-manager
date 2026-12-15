@@ -25,6 +25,9 @@ mod manual;
 #[path = "auto_fit_check/phases.rs"]
 mod phases;
 #[cfg(windows)]
+#[path = "auto_fit_check/prompt_win.rs"]
+mod prompt_win;
+#[cfg(windows)]
 #[path = "auto_fit_check/ui_native.rs"]
 mod ui_native;
 #[cfg(windows)]

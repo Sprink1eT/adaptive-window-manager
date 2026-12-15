@@ -7,7 +7,7 @@ use std::ffi::c_void;
 use std::sync::Arc;
 
 use super::ui_thread::{
-    new_independent_ui_thread, ui_thread, CreateReq, TargetUiThread, UiCallError,
+    new_independent_ui_thread, ui_thread, CreateReq, HitTestMode, TargetUiThread, UiCallError,
 };
 
 /// 不透明窗口句柄包装（仅本示例内流转自建窗句柄）。
@@ -50,6 +50,7 @@ impl TestWindow {
     /// 创建不激活靶窗（STATIC 类，与既有隔离示例一致，不抢焦点）。
     pub fn create_target(x: i32, y: i32, width: i32, height: i32) -> Self {
         Self::create(
+            false,
             "STATIC",
             "",
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
@@ -61,10 +62,12 @@ impl TestWindow {
         )
     }
 
-    /// 创建带提示文本的可拖动窗（人工配合模式用；静态文本绘于窗体内）。
+    /// 创建真正可拖动可缩放的提示窗：自定义顶层窗类标准非客户区处理，
+    /// 标题与客户区同步展示步骤说明（人工配合模式用）。
     pub fn create_prompt(text: &str, x: i32, y: i32, width: i32, height: i32) -> Self {
         Self::create(
-            "STATIC",
+            true,
+            "",
             text,
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
             0,
@@ -78,6 +81,7 @@ impl TestWindow {
     /// 创建可获焦的活跃窗（BUTTON 类，前台/焦点对照用）。
     pub fn create_button(x: i32, y: i32, width: i32, height: i32) -> Self {
         Self::create(
+            false,
             "BUTTON",
             "input-target",
             WS_VISIBLE | WS_BORDER | WS_TABSTOP,
@@ -89,17 +93,18 @@ impl TestWindow {
         )
     }
 
-    /// 创建焦点对照窗（#168 L2）：在本进程新建的独立 UI 线程实例上建窗，
-    /// 与目标窗不共享同一线程焦点队列，随窗销毁同步关停独立线程。
-    /// 程序绝不主动激活它，焦点只能来自用户真实点击。
+    /// 创建焦点对照窗：在本进程新建的独立 UI 线程实例上以自定义顶层窗
+    /// 类建窗（标题栏与客户区同显提示），与目标窗不共享同一线程焦点队列，
+    /// 随窗销毁同步关停独立线程。程序绝不主动激活它，焦点只能来自用户点击。
     pub fn create_focus_control(x: i32, y: i32, width: i32, height: i32) -> Self {
         let ui = new_independent_ui_thread().expect("独立 UI 线程应启动");
         Self::create_with(
             ui,
             true,
-            "BUTTON",
+            true,
+            "",
             "STEP 4: Click THIS window once, then hands off (stay still ~2s).",
-            WS_VISIBLE | WS_BORDER | WS_TABSTOP,
+            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
             0,
             x,
             y,
@@ -110,6 +115,7 @@ impl TestWindow {
 
     #[allow(clippy::too_many_arguments)]
     fn create(
+        prompt_class: bool,
         class: &str,
         text: &str,
         style: u32,
@@ -122,6 +128,7 @@ impl TestWindow {
         Self::create_with(
             ui_thread(),
             false,
+            prompt_class,
             class,
             text,
             style,
@@ -137,6 +144,7 @@ impl TestWindow {
     fn create_with(
         ui: Arc<TargetUiThread>,
         independent_ui: bool,
+        prompt_class: bool,
         class: &str,
         text: &str,
         style: u32,
@@ -149,6 +157,7 @@ impl TestWindow {
         // 全部建窗发生在 UI 消息泵线程内（跨线程同步应答）。
         let hwnd = ui
             .create(CreateReq {
+                prompt_class,
                 class: class.to_owned(),
                 text: text.to_owned(),
                 style,
@@ -195,6 +204,24 @@ impl TestWindow {
     /// 本窗 UI 线程口径的只读焦点回读（通道故障经 `UiCallError` 明示）。
     pub fn focus_hwnd(&self) -> Result<Wnd, UiCallError> {
         self.ui.focus()
+    }
+
+    /// 只读命中自检（可拖动可缩放）：任一失败返回脱敏摘要，通道失败归一为通道码。
+    pub fn verify_draggable_hit_test(&self) -> Result<(), String> {
+        self.verify_hit_test(HitTestMode::Draggable)
+    }
+
+    /// 只读命中自检（可点击获焦）：核验标题栏与客户区命中。
+    pub fn verify_clickable_hit_test(&self) -> Result<(), String> {
+        self.verify_hit_test(HitTestMode::Clickable)
+    }
+
+    fn verify_hit_test(&self, mode: HitTestMode) -> Result<(), String> {
+        match self.ui.hit_test(self.hwnd, mode) {
+            Ok(Ok(_summary)) => Ok(()),
+            Ok(Err(message)) => Err(message),
+            Err(error) => Err(error.code().to_owned()),
+        }
     }
 
     pub fn destroy(&mut self) {
