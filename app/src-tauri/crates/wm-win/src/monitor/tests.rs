@@ -33,6 +33,14 @@ impl MonitorApi for FakeMonitor {
             .pop_front()
             .expect("预置工作区队列已用完")
     }
+
+    fn monitor_info(&self, _: HWND) -> Result<MonitorInfo, MonitorError> {
+        Ok(MonitorInfo {
+            monitor_key: "mon_fake".to_owned(),
+            work_area: self.work_area(HWND(std::ptr::null_mut()))?,
+            dpi: Some(96),
+        })
+    }
 }
 
 fn fake(pm_v2: bool, area: Result<Rect, MonitorError>) -> FakeMonitor {
@@ -129,4 +137,19 @@ fn 工作区四边换矩形_校验正宽高与溢出() {
         MonitorError::InvalidWorkArea.reason_code(),
         "invalid_work_area"
     );
+}
+
+#[test]
+fn 显示器键_稳定且不含原始设备名() {
+    let key = monitor_key_for_device(r"\\.\DISPLAY1");
+    assert_eq!(key, monitor_key_for_device(r"\\.\DISPLAY1"));
+    assert_ne!(key, monitor_key_for_device(r"\\.\DISPLAY2"));
+    assert!(key.starts_with("mon_"), "键格式异常: {key}");
+    assert!(
+        !key.contains("DISPLAY"),
+        "不透明键不得携带原始设备名: {key}"
+    );
+    assert!(key.len() <= 128);
+    // 存储层键面字符集（字母数字与下划线）内。
+    assert!(key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
 }

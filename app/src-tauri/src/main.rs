@@ -152,6 +152,14 @@ fn run_tray(launch_mode: runtime::LaunchMode) -> i32 {
         runtime.shutdown();
         return 1;
     }
+    // 开发开关默认关闭（#168）：仅本机环境变量显式置 1 时本次启动启用，
+    // 绝不落盘、不随自启带入；验收演示模式由运行时内部拒绝。
+    #[cfg(windows)]
+    if std::env::var("ADAPTIVE_WM_ENABLE_AUTO_FIT_DEV").as_deref() == Ok("1")
+        && runtime.enable_auto_fit_dev()
+    {
+        append_log("auto_fit dev switch enabled via env");
+    }
     let runtime_for_setup = runtime.clone();
     let runtime_for_exit = runtime.clone();
     let app = match tauri::Builder::default()

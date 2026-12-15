@@ -6,7 +6,8 @@ use crate::window_snapshot::{
 use windows::Win32::Foundation::{GetLastError, SetLastError, ERROR_SUCCESS, HWND};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::UI::WindowsAndMessaging::{
-    IsWindowVisible, SetWindowPos, ShowWindow, SWP_NOACTIVATE, SWP_NOZORDER, SW_RESTORE,
+    IsWindowVisible, SetWindowPos, ShowWindow, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER,
+    SW_RESTORE,
 };
 use wm_core::frame_geometry::Rect;
 
@@ -67,7 +68,7 @@ impl WriteApi for Win32Write {
                 outer.y,
                 outer.width,
                 outer.height,
-                SWP_NOZORDER | SWP_NOACTIVATE,
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
             )
         };
         result.map_err(|_| PlatformFailure {

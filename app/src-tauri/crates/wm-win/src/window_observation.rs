@@ -37,7 +37,11 @@ pub use types::{
     WinEventKind,
 };
 
-use wm_core::auto_fit_policy::{AppId, WindowId};
+use windows::Win32::Foundation::HWND;
+use wm_core::auto_fit_policy::{AppId, DisplayState, WindowId};
+use wm_core::frame_geometry::Rect;
+
+use crate::window_snapshot::WindowIdentity;
 
 /// 稳定不透明应用标识：完整规范化可执行路径的 128 位单向哈希（`app_<32 hex>`）。
 ///
@@ -115,6 +119,40 @@ impl ObservedWindow {
             window_id: self.window_id,
             generation: self.generation,
         }
+    }
+}
+
+/// 写前门禁探针结果（全部门通过）：不含窗口序列号，由上层组装完整门禁快照。
+pub struct GateProbe {
+    pub app_id: AppId,
+    pub app_key: Option<AppKey>,
+    pub rect: Option<Rect>,
+    pub work_area: Option<Rect>,
+    pub display_state: DisplayState,
+}
+
+/// 对已核实身份的窗口现查一次全套门禁（身份/隐私/提权/权限/交互），
+/// 供写前复核独立于发现期结论（#168）；任一未通过以跳过原因返回。
+pub fn probe_window_gate(
+    hwnd: HWND,
+    identity: &WindowIdentity,
+    local_only_apps: &[String],
+) -> Result<GateProbe, ObservationSkipReason> {
+    let config = ObservationConfig {
+        local_only_apps: local_only_apps.to_vec(),
+        ..ObservationConfig::default()
+    };
+    let core = ObservationCore::new(config, native::NativeObservationApi);
+    let attempt = core.try_build_gate(hwnd, Some(identity), false);
+    match attempt.result {
+        Ok(build) => Ok(GateProbe {
+            app_id: build.app_id,
+            app_key: attempt.app_key,
+            rect: build.rect,
+            work_area: build.work_area,
+            display_state: build.display_state,
+        }),
+        Err(reason) => Err(reason),
     }
 }
 

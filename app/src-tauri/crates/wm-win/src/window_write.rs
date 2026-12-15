@@ -100,6 +100,8 @@ pub enum WriteRejectReason {
     StateChangedDuringWrite,
     /// 已经写入但最终回读失败，没有可信的实际矩形。
     ReadbackFailed(SnapshotError),
+    /// 不还原变体遇最大化/最小化窗口：直接拒绝，绝不走 `SW_RESTORE`（#168）。
+    NonNormalState,
 }
 
 impl WriteOutcome {
@@ -180,6 +182,7 @@ impl WriteRejectReason {
             WriteRejectReason::RestoreNotEffective => "restore_not_effective",
             WriteRejectReason::StateChangedDuringWrite => "state_changed_during_write",
             WriteRejectReason::ReadbackFailed(_) => "readback_failed",
+            WriteRejectReason::NonNormalState => "non_normal_state",
         }
     }
 }
@@ -233,14 +236,25 @@ pub fn write_window_rect(
     write_with_api(&Win32Write, hwnd, identity, target, logger)
 }
 
-pub(crate) fn write_with_api(
+/// 不还原写入：普通可见窗以不激活标志设矩形，非普通态直接拒绝（#168）。
+/// 与既有路径共用同一回读分类；原样恰在容差内为无操作成功（不入撤销）。
+pub fn write_window_rect_no_restore(
+    hwnd: HWND,
+    identity: &WindowIdentity,
+    target: Rect,
+    logger: &dyn WindowWriteLogger,
+) -> WriteOutcome {
+    write_no_restore_with_api(&Win32Write, hwnd, identity, target, logger)
+}
+
+pub(crate) fn write_no_restore_with_api(
     api: &impl WriteApi,
     hwnd: HWND,
     identity: &WindowIdentity,
     target: Rect,
     logger: &dyn WindowWriteLogger,
 ) -> WriteOutcome {
-    let outcome = run(api, hwnd, identity, target);
+    let outcome = run_inner(api, hwnd, identity, target, false);
     logger.record_window_write(&WindowWriteLogEntry {
         window_log_id: identity.anonymous_log_id(),
         target,
@@ -250,7 +264,30 @@ pub(crate) fn write_with_api(
     outcome
 }
 
-fn run(api: &impl WriteApi, hwnd: HWND, identity: &WindowIdentity, target: Rect) -> WriteOutcome {
+pub(crate) fn write_with_api(
+    api: &impl WriteApi,
+    hwnd: HWND,
+    identity: &WindowIdentity,
+    target: Rect,
+    logger: &dyn WindowWriteLogger,
+) -> WriteOutcome {
+    let outcome = run_inner(api, hwnd, identity, target, true);
+    logger.record_window_write(&WindowWriteLogEntry {
+        window_log_id: identity.anonymous_log_id(),
+        target,
+        actual: outcome.actual(),
+        outcome,
+    });
+    outcome
+}
+
+fn run_inner(
+    api: &impl WriteApi,
+    hwnd: HWND,
+    identity: &WindowIdentity,
+    target: Rect,
+    allow_restore: bool,
+) -> WriteOutcome {
     // 先做零边距纯校验：无效目标不碰任何平台调用。
     let zero = FrameMargins {
         left: 0,
@@ -263,7 +300,11 @@ fn run(api: &impl WriteApi, hwnd: HWND, identity: &WindowIdentity, target: Rect)
             reason: WriteRejectReason::InvalidTarget(error),
         };
     }
-    let prepared: Prepared = match prepare(api, hwnd, identity) {
+    let prepared: Prepared = match if allow_restore {
+        prepare(api, hwnd, identity)
+    } else {
+        engine::prepare_no_restore(api, hwnd, identity)
+    } {
         Ok(prepared) => prepared,
         Err(outcome) => return outcome,
     };

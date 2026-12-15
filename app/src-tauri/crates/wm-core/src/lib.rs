@@ -170,3 +170,6 @@ pub mod tray;
 
 /// 新窗口自动适配纯策略：手动几何记忆、两阶段门禁与结构化跳过结论。
 pub mod auto_fit_policy;
+
+/// 缓存几何的显示器/DPI/工作区纯换算：拔屏与混合缩放写前复核（#168）。
+pub mod monitor_geometry;

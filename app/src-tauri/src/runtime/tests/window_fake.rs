@@ -6,8 +6,10 @@ use std::sync::{Arc, Mutex};
 use wm_core::frame_geometry::Rect;
 
 use super::super::demo_actions::{
-    ElevationRt, ForegroundRt, PrivacyRt, RestoreSummary, SnapshotInfo, WindowBackend, WriteSummary,
+    AutoFitProbeRt, ElevationRt, ForegroundRt, MonitorRt, PrivacyRt, RestoreSummary, SnapshotInfo,
+    WindowBackend, WriteSummary,
 };
+use wm_core::auto_fit_policy::{AppId, DisplayState};
 
 /// Fake 窗口身份：数值仅测试内可见，绝不进日志/事件断言面。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,6 +48,14 @@ pub(crate) struct FakeWinState {
     pub privacy_calls: usize,
     pub write_calls: Vec<(u64, Rect)>,
     pub restore_calls: Vec<u64>,
+    // 自动适配面（#168）：按身份现查、探针、显示器枚举与时钟均由状态注入。
+    pub by_identity: BTreeMap<u64, FakeSnapshot>,
+    pub probe_result: Result<AutoFitProbeRt, String>,
+    pub monitors: Vec<MonitorRt>,
+    pub monitor: Option<MonitorRt>,
+    pub tick: u64,
+    pub write_no_restore_calls: Vec<(u64, Rect)>,
+    pub restore_no_restore_calls: Vec<u64>,
 }
 
 impl Default for FakeWinState {
@@ -81,6 +91,41 @@ impl Default for FakeWinState {
             privacy_calls: 0,
             write_calls: Vec::new(),
             restore_calls: Vec::new(),
+            by_identity: BTreeMap::new(),
+            probe_result: Ok(AutoFitProbeRt {
+                app_id: AppId::new(42).expect("42 必为有效 AppId"),
+                app_key_text: Some("app_test".to_owned()),
+                rect: Some(Rect {
+                    x: 50,
+                    y: 50,
+                    width: 400,
+                    height: 300,
+                }),
+                display_state: DisplayState::Normal,
+            }),
+            monitors: vec![MonitorRt {
+                monitor_key: "mon_main".to_owned(),
+                work_area: Rect {
+                    x: 0,
+                    y: 0,
+                    width: 1920,
+                    height: 1040,
+                },
+                dpi: Some(96),
+            }],
+            monitor: Some(MonitorRt {
+                monitor_key: "mon_main".to_owned(),
+                work_area: Rect {
+                    x: 0,
+                    y: 0,
+                    width: 1920,
+                    height: 1040,
+                },
+                dpi: Some(96),
+            }),
+            tick: 1000,
+            write_no_restore_calls: Vec::new(),
+            restore_no_restore_calls: Vec::new(),
         }
     }
 }
@@ -178,5 +223,59 @@ impl WindowBackend for FakeWindowBackend {
                 succeeded: true,
                 reason_code: "succeeded".to_owned(),
             })
+    }
+
+    fn snapshot_by_identity(&self, identity: &Self::Identity) -> Option<Self::Snapshot> {
+        self.state
+            .lock()
+            .unwrap()
+            .by_identity
+            .get(&identity.0)
+            .cloned()
+    }
+
+    fn probe_auto_fit(
+        &self,
+        _identity: &Self::Identity,
+        _local_only: &[String],
+    ) -> Result<AutoFitProbeRt, String> {
+        self.state.lock().unwrap().probe_result.clone()
+    }
+
+    fn monitor_of_snapshot(&self, _snapshot: &Self::Snapshot) -> Option<MonitorRt> {
+        self.state.lock().unwrap().monitor.clone()
+    }
+
+    fn enumerate_monitors(&self) -> Vec<MonitorRt> {
+        self.state.lock().unwrap().monitors.clone()
+    }
+
+    fn write_snapshot_no_restore(&self, snapshot: &Self::Snapshot, target: Rect) -> WriteSummary {
+        let mut state = self.state.lock().unwrap();
+        state
+            .write_no_restore_calls
+            .push((snapshot.identity.0, target));
+        let mut summary = state.write_summary.clone();
+        if summary.actual.is_none() {
+            summary.actual = Some(target);
+        }
+        summary
+    }
+
+    fn restore_snapshot_no_restore(&self, snapshot: &Self::Snapshot) -> RestoreSummary {
+        let mut state = self.state.lock().unwrap();
+        state.restore_no_restore_calls.push(snapshot.identity.0);
+        state
+            .restore_results
+            .get(&snapshot.identity.0)
+            .cloned()
+            .unwrap_or(RestoreSummary {
+                succeeded: true,
+                reason_code: "succeeded".to_owned(),
+            })
+    }
+
+    fn tick_ms(&self) -> u64 {
+        self.state.lock().unwrap().tick
     }
 }

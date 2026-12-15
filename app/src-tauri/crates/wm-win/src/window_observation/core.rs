@@ -316,6 +316,8 @@ impl<A: ObservationApi> ObservationCore<A> {
         let attempt = self.try_build_gate(hwnd, None, false);
         match attempt.result {
             Ok(build) => {
+                // 事件需带同一份应用键供上层匹配存储，先复制再登记跟踪表。
+                let event_app_key = attempt.app_key.clone();
                 let window = self.insert_tracked(
                     hwnd,
                     attempt.identity,
@@ -330,6 +332,8 @@ impl<A: ObservationApi> ObservationCore<A> {
                     tracked.wait_baseline_tick = baseline_tick;
                 }
                 vec![ObservationEvent::NewWindowAppeared {
+                    identity: attempt.identity.expect("门禁通过必带已核实身份"),
+                    app_key: event_app_key,
                     gate: super::gate::make_gate(window.window_id, window.generation, build.app_id),
                     window,
                     origin: NewWindowOrigin::NewlyAppeared,

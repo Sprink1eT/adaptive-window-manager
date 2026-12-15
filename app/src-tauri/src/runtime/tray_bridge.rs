@@ -46,6 +46,11 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
         }
     }
 
+    /// 自动适配有效开关判定用（#168）：暂停只叠加关闭，绝不绕过开发开关。
+    pub(crate) fn auto_fit_paused(&self) -> bool {
+        self.paused_state()
+    }
+
     /// 当前内存中的暂停标志；无可暂停功能时呈现层仍会纠正为活跃态。
     fn paused_state(&self) -> bool {
         match self.inner.tray_state.lock() {
