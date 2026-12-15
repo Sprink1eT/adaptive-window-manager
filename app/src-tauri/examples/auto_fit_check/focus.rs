@@ -6,6 +6,7 @@
 use std::ffi::c_void;
 use std::time::{Duration, Instant};
 
+use adaptive_wm::runtime::auto_fit::AutoFitAuditRecord;
 use wm_core::frame_geometry::Rect;
 
 use super::{within, Ctx, WindowInfo};
@@ -247,13 +248,24 @@ fn wait_focus_window(
     }
 }
 
+/// 写后复核视图：四次前台/焦点读回与判定上下文的只读引用（helper 内复核）。
+struct FocusOutcomeView<'a> {
+    info: &'a WindowInfo,
+    outcome: &'a AutoFitAuditRecord,
+    idle: &'a IdleFocus,
+    skipped: &'a [&'static str],
+    log_mark: u64,
+    fg_before: &'a Result<Wnd, UiCallError>,
+    focus_before: &'a Result<Wnd, UiCallError>,
+    fg_after: &'a Result<Wnd, UiCallError>,
+    focus_after: &'a Result<Wnd, UiCallError>,
+}
+
 /// 静默且焦点已确认后建目标窗：不设延迟、不设闸门、不注入输入，
 /// 直接等生产适配并在写后回读复核（断言与原自动阶段一致不放宽）。
 fn run_focus_adapt(ctx: &mut Ctx, active: &mut TestWindow, expected: Rect, idle: &IdleFocus) {
     let fg_before = active.foreground_hwnd();
     let focus_before = active.focus_hwnd();
-    let fg_before_ok = matches!(&fg_before, Ok(w) if w.same(&active.handle()));
-    let focus_before_ok = matches!(&focus_before, Ok(w) if w.same(&active.handle()));
     let log_mark = ctx.log_mark();
     let mut win = TestWindow::create_target(300, 200, 520, 360);
     let edges_before = win.edges();
@@ -264,19 +276,53 @@ fn run_focus_adapt(ctx: &mut Ctx, active: &mut TestWindow, expected: Rect, idle:
     let outcome = ctx.wait_outcome(info.serial, Duration::from_secs(10), "焦点适配判定");
     let fg_after = active.foreground_hwnd();
     let focus_after = active.focus_hwnd();
-    let fg_ok = matches!(&fg_after, Ok(w) if w.same(&active.handle()) && !w.same(&win.handle()));
+    let view = FocusOutcomeView {
+        info: &info,
+        outcome: &outcome,
+        idle,
+        skipped: &skipped,
+        log_mark,
+        fg_before: &fg_before,
+        focus_before: &focus_before,
+        fg_after: &fg_after,
+        focus_after: &focus_after,
+    };
+    check_focus_result(ctx, active, &win, expected, edges_before, view);
+    let _ = ctx.rt().execute_auto_fit_undo_last();
+    win.destroy();
+    active.destroy();
+    ctx.drain_events_quiet(Duration::from_millis(400));
+}
+
+/// 写后复核与断言输出：全部条件与原适配阶段一致，绝不放宽。
+fn check_focus_result(
+    ctx: &mut Ctx,
+    active: &TestWindow,
+    win: &TestWindow,
+    expected: Rect,
+    edges_before: (i32, i32, i32, i32),
+    view: FocusOutcomeView<'_>,
+) {
+    let info = view.info;
+    let outcome = view.outcome;
+    let idle = view.idle;
+    let skipped = view.skipped;
+    let fg_before_ok = matches!(view.fg_before, Ok(w) if w.same(&active.handle()));
+    let focus_before_ok = matches!(view.focus_before, Ok(w) if w.same(&active.handle()));
+    let fg_ok =
+        matches!(view.fg_after, Ok(w) if w.same(&active.handle()) && !w.same(&win.handle()));
     let focus_ok =
-        matches!(&focus_after, Ok(w) if w.same(&active.handle()) && !w.same(&win.handle()));
+        matches!(view.focus_after, Ok(w) if w.same(&active.handle()) && !w.same(&win.handle()));
     let geom_ok = within(ctx.visible(&info.identity), expected);
     let edges_changed = win.edges() != edges_before;
     let (active_self_owned, active_tid) = owner_info(active.handle());
     let (win_self_owned, win_tid) = owner_info(win.handle());
     let active_distinct_win = !active.handle().same(&win.handle());
     let same_ui_thread = matches!((active_tid, win_tid), (Some(a), Some(b)) if a == b);
-    let fg_owner_before = classify_fg_owner(&fg_before, active, &win);
-    let fg_owner_after = classify_fg_owner(&fg_after, active, &win);
-    let probe_reason = ctx.probe_reason(log_mark, info.serial, &outcome.reason_code);
-    let probe_interaction = ctx.probe_interaction(log_mark, info.serial);
+    let fg_owner_before = classify_fg_owner(view.fg_before, active, win);
+    let fg_owner_after = classify_fg_owner(view.fg_after, active, win);
+    let probe_reason = ctx.probe_reason(view.log_mark, info.serial, &outcome.reason_code);
+    let probe_interaction = ctx.probe_interaction(view.log_mark, info.serial);
     let discover_signals = crate::diag::format_signals(&info.signals);
     let all_ok = active_self_owned
         && win_self_owned
@@ -298,15 +344,11 @@ fn run_focus_adapt(ctx: &mut Ctx, active: &mut TestWindow, expected: Rect, idle:
             info.serial,
             idle.waited_ms,
             crate::idle::format_age_ms(idle.age_ms),
-            readback_code(&fg_after),
-            readback_code(&focus_after),
+            readback_code(view.fg_after),
+            readback_code(view.focus_after),
             outcome.adapted,
             outcome.changed,
             outcome.reason_code
         ),
     );
-    let _ = ctx.rt().execute_auto_fit_undo_last();
-    win.destroy();
-    active.destroy();
-    ctx.drain_events_quiet(Duration::from_millis(400));
 }

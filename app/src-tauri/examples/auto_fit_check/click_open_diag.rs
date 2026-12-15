@@ -21,7 +21,7 @@ const CLICK_OPEN_POLL: Duration = Duration::from_millis(50);
 /// 目标窗发现与审计收集的短有界窗口。
 const CLICK_OPEN_COLLECT_WINDOW: Duration = Duration::from_secs(3);
 const GA_ROOT: u32 = 2;
-const GUI_INMOVESIZE: u32 = 0x0200;
+const GUI_INMOVESIZE: u32 = 0x0002;
 
 #[repr(C)]
 #[derive(Default)]
@@ -46,12 +46,20 @@ struct DiagGuiThreadInfo {
     caret_rect: DiagRect,
 }
 
+#[repr(C)]
+#[derive(Default)]
+struct DiagLastInputInfo {
+    cb_size: u32,
+    dw_time: u32,
+}
+
 #[link(name = "user32")]
 extern "system" {
     fn GetWindowThreadProcessId(hwnd: *mut c_void, process_id: *mut u32) -> u32;
     fn GetGUIThreadInfo(thread_id: u32, info: *mut DiagGuiThreadInfo) -> i32;
     fn GetAncestor(hwnd: *mut c_void, kind: u32) -> *mut c_void;
     fn GetForegroundWindow() -> *mut c_void;
+    fn GetLastInputInfo(info: *mut DiagLastInputInfo) -> i32;
 }
 
 struct DiagClick {
@@ -159,46 +167,40 @@ fn sample_snapshot(trigger: &TestWindow, spawned: &TestWindow) -> DiagSnapshot {
     }
 }
 
-/// 有界等待用户真实点击/按键：焦点首次落到触发窗（由未聚焦切换）或
-/// 开局已聚焦后输入时间戳再推进一次即判定；通道错误按未聚焦续等至超时。
+/// 只读采样系统最后输入 tick（`dwTime` 本身，失败为 `None`）。
+fn last_input_tick_raw() -> Option<u32> {
+    let mut info = DiagLastInputInfo {
+        cb_size: u32::try_from(std::mem::size_of::<DiagLastInputInfo>()).unwrap_or(0),
+        dw_time: 0,
+    };
+    if unsafe { GetLastInputInfo(std::ptr::from_mut(&mut info)) } == 0 {
+        return None;
+    }
+    Some(info.dw_time)
+}
+
+/// 有界等待用户真实点击/按键：直接比对 `dwTime` 基线，焦点在触发窗且
+/// tick 推进即判定（不依赖毫秒龄差，短促点击不漏）；通道错误续等至超时。
 fn wait_input(trigger: &TestWindow) -> Option<DiagClick> {
     let started = Instant::now();
     let deadline = started + CLICK_OPEN_WAIT_TIMEOUT;
-    let mut prev_focused: Option<bool> = None;
-    let mut first_focused_age: Option<u32> = None;
+    let mut baseline_tick = last_input_tick_raw();
     loop {
         let focused = matches!(
             (trigger.foreground_hwnd(), trigger.focus_hwnd()),
             (Ok(fg), Ok(focus))
                 if fg.same(&trigger.handle()) && focus.same(&trigger.handle())
         );
-        let age = crate::idle::last_input_age_ms();
-        if focused {
-            match prev_focused {
-                Some(false) => {
-                    return Some(DiagClick {
-                        waited_ms: elapsed_ms(started),
-                        age_ms: age,
-                    });
-                }
-                Some(true) => {
-                    let advanced = matches!(
-                        (age, first_focused_age),
-                        (Some(now), Some(base)) if now < base
-                    );
-                    if advanced {
-                        return Some(DiagClick {
-                            waited_ms: elapsed_ms(started),
-                            age_ms: age,
-                        });
-                    }
-                }
-                None => {
-                    first_focused_age = age;
-                }
-            }
+        let tick = last_input_tick_raw();
+        if baseline_tick.is_none() {
+            baseline_tick = tick;
         }
-        prev_focused = Some(focused);
+        if focused && tick.is_some() && tick != baseline_tick {
+            return Some(DiagClick {
+                waited_ms: elapsed_ms(started),
+                age_ms: crate::idle::last_input_age_ms(),
+            });
+        }
         if Instant::now() >= deadline {
             return None;
         }
