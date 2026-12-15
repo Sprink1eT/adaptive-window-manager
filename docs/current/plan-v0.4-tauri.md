@@ -44,7 +44,7 @@ src/wm/                   旧版 Python，冻结为“只修严重 bug”
 
 ## 5. 里程碑
 
-每个里程碑拆成若干“一 PR 一件事”的任务，每项开 GitHub Issue，使用 Issue 编号并关联 Milestone。按 [ADR 0008](../decisions/0008-delivery-order.md) 保留原编号，按表中顺序逐片验收。#153 契约合入后先做 M3a，再做 M2。每片随功能交付最小界面，前端由云端 Claude 实施，设计语言另行决定。
+每个里程碑拆成若干“一 PR 一件事”的任务，每项开 GitHub Issue，使用 Issue 编号并关联 Milestone。按 [ADR 0008](../decisions/0008-delivery-order.md) 保留原编号，按表中顺序逐片验收。#153 契约合入后先做 M3a，再做 M2。每片随功能交付最小界面。原计划由云端实施的口径已调整，现行设计与实施分工见 [ADR 0006](../decisions/0006-agent-roles.md)。
 
 | 里程碑 | 内容 | 验收要点 |
 | --- | --- | --- |
@@ -72,7 +72,7 @@ src/wm/                   旧版 Python，冻结为“只修严重 bug”
 
 ## 7. 分工与派工
 
-主管、实施、独审和云端前端按 [ADR 0006](../decisions/0006-agent-roles.md) 与[交接规则](../process/ai-roles.md)执行。前端仍负责设计规范、交互说明、舞台分镜和动效规格。
+主管、实施、独审和云端秘书按 [ADR 0006](../decisions/0006-agent-roles.md) 与[交接规则](../process/ai-roles.md)执行。云端秘书提供设计与原型供用户决定，定稿后由本地前端主管组织实施。
 
 - 同时实施的任务最多 2 个；派工后不轮询，等完成通知。
 
