@@ -50,8 +50,7 @@ export type RetainedView =
 
 /**
  * 提示窗是否“全部消失”：当前一轮已收起（含退场动画结束），且叠放里没有保留的旧提示。
- * 这是唯一的判定处；宿主据此隐藏原生窗口（现为 main.tsx 的 hideWhenEmpty，
- * 契约增补提示窗专用的“内容已空”命令后，只改宿主那一处调用，判定不变）。
+ * 这是唯一的判定处；ToastHost 据此调 reportSurfaceEmpty，由后端复核水位后隐藏原生窗口，前端不自己隐藏。
  */
 export function isToastSurfaceEmpty(current: ToastView, retained: readonly RetainedView[]): boolean {
   return current.kind === "hidden" && retained.length === 0;
@@ -87,9 +86,17 @@ interface Target {
   toastSeq: number;
 }
 
-/** 空面报告去重用的水位键。 */
-function markOf(sessionId: string, toastSeq: number, revision: number): string {
-  return `${sessionId}|${toastSeq}|${revision}`;
+/** 空面报告去重用的水位。 */
+interface SurfaceMark {
+  sessionId: string;
+  toastSeq: number;
+  revision: number;
+}
+
+function sameMark(a: SurfaceMark | null, b: SurfaceMark | null): boolean {
+  return (
+    a !== null && b !== null && a.sessionId === b.sessionId && a.toastSeq === b.toastSeq && a.revision === b.revision
+  );
 }
 
 function defaultTimer(callback: () => void, delayMs: number): () => void {
@@ -149,7 +156,7 @@ export class AutoFitToastController {
   private surfaceReportAvailable = true;
   private surfaceReportInFlight = false;
   /** 上一次报告的水位；同一水位只报告一次，对账后水位前进且仍为空面才再报。 */
-  private surfaceReportedMark: string | null = null;
+  private surfaceReportedMark: SurfaceMark | null = null;
   /**
    * 宿主最近一次说的是“提示面已空”（退场动画结束）还是“有内容”。控制器自己的视图在退场动画开始时就变空，
    * 只凭它补报会在新一轮还在淡出时提前隐藏窗口；补报必须等宿主确认空面。
@@ -162,6 +169,9 @@ export class AutoFitToastController {
   private sessionEpoch = 0;
   /** 错会话对账拉取的序号，只认最近一次发出的那条。 */
   private reconcileToken = 0;
+  /** 对账拉取在途期间是否丢过错会话推送：空拉取复位后要再可信拉取一次，免得丢掉新会话的首推。 */
+  private reconcilePending = false;
+  private wrongSessionPushDuringReconcile = false;
 
   private unsubscribe: Unsubscribe | null = null;
   private disposed = false;
@@ -380,8 +390,8 @@ export class AutoFitToastController {
       // 本会话只见过 toast: null：拉取的 null 不带会话标识，无从报告；提示窗也从未因提示显示过。
       return;
     }
-    const mark = markOf(high.sessionId, high.toastSeq, high.revision);
-    if (mark === this.surfaceReportedMark) {
+    const mark: SurfaceMark = { sessionId: high.sessionId, toastSeq: high.toastSeq, revision: high.revision };
+    if (sameMark(mark, this.surfaceReportedMark)) {
       return;
     }
     const sent = { sessionId: high.sessionId, lastToastSeq: high.toastSeq, lastRevision: high.revision };
@@ -410,7 +420,7 @@ export class AutoFitToastController {
     const incoming = response.toast;
     if (incoming === null) {
       if (response.result === "stale_state") {
-        this.reconcileSession(markOf(sent.sessionId, sent.lastToastSeq, sent.lastRevision));
+        this.reconcileSession({ sessionId: sent.sessionId, toastSeq: sent.lastToastSeq, revision: sent.lastRevision });
         return;
       }
     } else if (this.updateRetained(incoming)) {
@@ -425,45 +435,69 @@ export class AutoFitToastController {
       incoming.toastSeq === sent.lastToastSeq
     ) {
       // 后端已在这一轮隐藏：它顺带把到期的 shown 推进为 expired（修订 +1）不算新水位，不为此再报。
-      this.surfaceReportedMark = markOf(incoming.sessionId, incoming.toastSeq, incoming.revision);
+      this.surfaceReportedMark = {
+        sessionId: incoming.sessionId,
+        toastSeq: incoming.toastSeq,
+        revision: incoming.revision,
+      };
     }
     // 在途期间水位前进（新一轮已显示并退场完毕、迟到 hold、后端推进为终态）且宿主仍是空面：按新水位补报一次。
     this.tryReportSurfaceEmpty();
   }
 
   /**
-   * 会话不合（stale_state + null）：只认可信拉取。拉回快照按可信拉取接纳（可切会话）；
+   * 会话不合（stale_state + null）：只认可信拉取。拉回快照按可信拉取接纳（可切会话，切换时隔离旧会话）；
    * 拉回 null 时，若基线自报告发出后没有前进，说明旧会话已不存在，复位基线等新会话的第一条推送；
    * 期间已接受过更新的提示，迟到的 null 不擦它。
+   * 拉取在途时丢过错会话推送（契约不许推送切会话）、拉回又是 null：复位后再可信拉取一次接回那一条；
+   * 这次补充拉取（sentMark 为 null）不再派生拉取，最多两次，不会循环。
    */
-  private reconcileSession(sentMark: string): void {
+  private reconcileSession(sentMark: SurfaceMark | null): void {
     const epoch = this.sessionEpoch;
     this.reconcileToken += 1;
     const token = this.reconcileToken;
+    this.reconcilePending = true;
+    this.wrongSessionPushDuringReconcile = false;
     this.client.getToastState().then(
       (pulled) => {
         if (this.disposed || epoch !== this.sessionEpoch || token !== this.reconcileToken) {
           return;
         }
+        this.reconcilePending = false;
         if (pulled.toast !== null) {
           this.applyPull(pulled.toast);
-        } else {
-          const high = this.high;
-          if (high !== null && markOf(high.sessionId, high.toastSeq, high.revision) === sentMark) {
-            this.resetSession();
+        } else if (sentMark !== null && sameMark(this.high, sentMark)) {
+          const missedPush = this.wrongSessionPushDuringReconcile;
+          this.isolateSession();
+          this.render();
+          if (missedPush) {
+            this.reconcileSession(null);
+            return;
           }
         }
         this.tryReportSurfaceEmpty();
       },
-      (error: unknown) => this.onError("get_auto_fit_toast_state", error),
+      (error: unknown) => {
+        if (token === this.reconcileToken) {
+          this.reconcilePending = false;
+        }
+        this.onError("get_auto_fit_toast_state", error);
+      },
     );
   }
 
-  /** 丢掉旧会话的基线、去重水位与在途状态；旧会话迟到的响应凭代次丢弃。 */
-  private resetSession(): void {
+  /**
+   * 丢掉旧会话的基线、保留卡及其定时器、去重水位与在途状态；旧会话迟到的响应凭代次丢弃。
+   * 不渲染：换会话时紧接着接纳新快照，中间不出现一帧空面（不会因此误报空面）。
+   */
+  private isolateSession(): void {
     this.sessionEpoch += 1;
     this.toast = null;
     this.high = null;
+    for (const entry of this.retained) {
+      entry.cancelTimer?.();
+    }
+    this.retained = [];
     this.surfaceReportedMark = null;
     this.surfaceReportInFlight = false;
     this.undoTarget = null;
@@ -475,7 +509,6 @@ export class AutoFitToastController {
     this.cancelExpiry = null;
     this.clearUndone();
     this.resetHover();
-    this.render();
   }
 
   // ---- 用户意图 ----
@@ -586,24 +619,35 @@ export class AutoFitToastController {
       this.render();
       return;
     }
-    const previous = this.high;
-    if (decideToast(previous, null, incoming, false) === "accept") {
+    const decision = decideToast(this.high, null, incoming, false);
+    if (decision === "wrong-session" && this.reconcilePending) {
+      this.wrongSessionPushDuringReconcile = true;
+    }
+    if (decision === "accept") {
       this.synced = true;
       this.accept(incoming);
       if (this.pullPending) {
         this.pushAdvancedDuringSync = true;
       }
-      if (
-        incoming.phase === "expired" &&
-        previous !== null &&
-        previous.sessionId === incoming.sessionId &&
-        previous.toastSeq === incoming.toastSeq
-      ) {
-        // 同轮到期推进（修订前进）：后端对旧修订回过 still_active 后不会自己再隐藏，
-        // 提示面仍空时按新修订补报一次；仍有旧卡、退场中、已停用或同一水位报过时由 tryReportSurfaceEmpty 挡下。
-        this.tryReportSurfaceEmpty();
-      }
     }
+    if ((decision === "accept" || decision === "duplicate") && this.isSameRoundExpiryAfterReport(incoming)) {
+      // 同轮到期推进：后端对旧修订回过 still_active 后不会自己再隐藏，提示面仍空时按新修订补报一次。
+      // 迟到的 hold/undo 响应可能先把基线推进到这一修订，推送因而判为重复，也要补报；
+      // 命令响应本身不触发。仍有旧卡、退场中、已停用或同一水位报过时由 tryReportSurfaceEmpty 挡下。
+      this.tryReportSurfaceEmpty();
+    }
+  }
+
+  /** incoming 是已报告过的那一轮的 expired，且修订高于已报的修订。 */
+  private isSameRoundExpiryAfterReport(incoming: AutoFitToastSnapshot): boolean {
+    const reported = this.surfaceReportedMark;
+    return (
+      incoming.phase === "expired" &&
+      reported !== null &&
+      reported.sessionId === incoming.sessionId &&
+      reported.toastSeq === incoming.toastSeq &&
+      incoming.revision > reported.revision
+    );
   }
 
   applyPull(incoming: AutoFitToastSnapshot | null): void {
@@ -619,6 +663,10 @@ export class AutoFitToastController {
       return;
     }
     const decision = decideToast(this.high, null, incoming, true);
+    if (decision === "accept" && this.high !== null && this.high.sessionId !== incoming.sessionId) {
+      // 可信拉取换会话：旧会话的在途请求、保留卡、定时器与去重水位一并作废，新会话同号 toastId 不受牵连。
+      this.isolateSession();
+    }
     if (decision === "accept" || decision === "duplicate") {
       this.accept(incoming);
     }

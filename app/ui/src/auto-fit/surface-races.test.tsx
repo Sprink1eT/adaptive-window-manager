@@ -412,3 +412,164 @@ describe("同轮到期推进后补报（用户 12-15 决定：不加定时器，
     controller.dispose();
   });
 });
+
+/** 受控器 + 手动后端：旧会话 toast-1 截止前一刻点撤销（响应挂起），到期后报空面，第一条报告在途。 */
+async function controllerWithUndoInFlight() {
+  const first = sampleToast();
+  const clock = new ManualClock(first.issuedAtMs);
+  const backend = manualBackend(first);
+  const controller = new AutoFitToastController({
+    client: backend.client,
+    now: clock.now,
+    setTimer: clock.setTimer,
+    fadeMs: 0,
+  });
+  await controller.start();
+  clock.advance(LIFETIME_MS - 1);
+  controller.clickUndo();
+  clock.advance(1);
+  expect(controller.view().kind).toBe("hidden");
+  controller.reportSurfaceEmpty();
+  await flush();
+  expect(backend.reports).toHaveLength(1);
+  return { first, clock, backend, controller };
+}
+
+/** 新会话第一条：后端按 toastSeq 生成 toastId，与旧会话同号（#170 auto_fit_toast.rs）。 */
+function freshSession(first: AutoFitToastSnapshot, atMs: number): AutoFitToastSnapshot {
+  return { ...nextRound(first, 1, atMs), sessionId: "session-2" };
+}
+
+describe("可信拉取换会话时隔离旧会话（#189 第三轮）", () => {
+  it("补拉为非空新会话：旧撤销在途不锁新卡，旧撤销 stale_state + null 不擦同号新提示", async () => {
+    const h = await controllerWithUndoInFlight();
+    h.backend.answers[0].resolve({ result: "stale_state", toast: null });
+    await flush();
+    const fresh = freshSession(h.first, h.clock.now());
+    h.backend.pulls[0].resolve({ toast: fresh });
+    await flush();
+    expect(h.controller.view()).toMatchObject({ kind: "shown", toastId: "toast-1", undoPending: false });
+    expect(h.controller.inspect()).toMatchObject({ pendingUndoToastId: null, toast: { sessionId: "session-2" } });
+
+    h.backend.undos[0].resolve({ result: "stale_state", toast: null });
+    await flush();
+    expect(h.controller.view()).toMatchObject({ kind: "shown", toastId: "toast-1", undoPending: false });
+    expect(h.controller.inspect().toast?.sessionId).toBe("session-2");
+
+    h.controller.clickUndo(); // 新卡的撤销可用，发往新会话
+    expect(h.backend.undos).toHaveLength(2);
+    expect(h.controller.view()).toMatchObject({ kind: "shown", undoPending: true });
+    expect(h.backend.reports).toHaveLength(1); // 换会话过程中没有错误的空面报告
+    h.controller.dispose();
+  });
+
+  it("补拉为非空新会话：旧撤销迟到的 undone 不把同号新提示当作已撤销", async () => {
+    const h = await controllerWithUndoInFlight();
+    h.backend.answers[0].resolve({ result: "stale_state", toast: null });
+    await flush();
+    const fresh = freshSession(h.first, h.clock.now());
+    h.backend.pulls[0].resolve({ toast: fresh });
+    await flush();
+    h.backend.undos[0].resolve({
+      result: "undone",
+      toast: { ...h.first, phase: "consumed", revision: 2, expiresAtMs: null },
+    });
+    await flush();
+    h.controller.applyPush({ ...fresh, phase: "consumed", revision: 2, expiresAtMs: null });
+    expect(h.controller.view().kind).toBe("hidden"); // 不是“已撤销”：新会话这条不是本窗撤销的
+    h.controller.dispose();
+  });
+
+  it("换会话后新提示到期收起：按新会话水位报告一次，旧水位不挡去重", async () => {
+    const h = await controllerWithUndoInFlight();
+    h.backend.answers[0].resolve({ result: "stale_state", toast: null });
+    await flush();
+    // 新会话同号同修订，水位数字与旧会话已报的 (1,1) 相同。
+    h.backend.pulls[0].resolve({ toast: freshSession(h.first, h.clock.now()) });
+    await flush();
+    h.clock.advance(LIFETIME_MS);
+    h.controller.reportSurfaceEmpty();
+    await flush();
+    expect(h.backend.reports.map((r) => r.sessionId)).toEqual(["session-1", "session-2"]);
+    h.controller.dispose();
+  });
+
+  it("推送不能切换已知会话", async () => {
+    const h = await controllerWithUndoInFlight();
+    h.controller.applyPush(freshSession(h.first, h.clock.now()));
+    expect(h.controller.view().kind).toBe("hidden");
+    expect(h.controller.inspect().toast?.sessionId).toBe("session-1");
+    h.controller.dispose();
+  });
+});
+
+describe("迟到命令响应先推进同轮 expired（Sonnet P2）", () => {
+  async function stillActiveThenLateUndo() {
+    const h = await controllerWithUndoInFlight();
+    h.backend.answers[0].resolve({ result: "still_active", toast: h.first });
+    await flush();
+    expect(h.backend.reports).toHaveLength(1);
+    return h;
+  }
+
+  it("迟到撤销响应带 expired 修订 2 后，同修订 expired 推送到：补报一次", async () => {
+    const h = await stillActiveThenLateUndo();
+    h.backend.undos[0].resolve({ result: "expired", toast: expired(h.first) });
+    await flush();
+    expect(h.backend.reports).toHaveLength(1); // 命令响应本身不触发补报
+    h.controller.applyPush(expired(h.first));
+    await flush();
+    expect(h.backend.reports.map((r) => r.lastRevision)).toEqual([1, 2]);
+    h.backend.answers[1].resolve({ result: "hidden", toast: expired(h.first) });
+    await flush();
+    h.controller.applyPush(expired(h.first));
+    await flush();
+    expect(h.backend.reports).toHaveLength(2);
+    h.controller.dispose();
+  });
+
+  it("expired 推送先到、迟到撤销响应后到：只补报一次", async () => {
+    const h = await stillActiveThenLateUndo();
+    h.controller.applyPush(expired(h.first));
+    await flush();
+    expect(h.backend.reports.map((r) => r.lastRevision)).toEqual([1, 2]);
+    h.backend.undos[0].resolve({ result: "expired", toast: expired(h.first) });
+    await flush();
+    h.backend.answers[1].resolve({ result: "hidden", toast: expired(h.first) });
+    await flush();
+    expect(h.backend.reports).toHaveLength(2);
+    h.controller.dispose();
+  });
+});
+
+describe("对账拉取在途时收到跨会话推送（Sonnet P3）", () => {
+  it("推送被拒、空补拉复位后再可信拉取一次，接回新会话首推", async () => {
+    const h = await hostWithFirstReportInFlight();
+    await h.step(0, () => h.backend.answers[0].resolve({ result: "stale_state", toast: null }));
+    const fresh = freshSession(h.first, h.clock.now());
+    await h.step(0, () => h.backend.emit(fresh)); // 错会话推送：按契约拒绝
+    expect(h.card()).toBeNull();
+    await h.step(0, () => h.backend.pulls[0].resolve({ toast: null }));
+    expect(h.backend.pulls).toHaveLength(2);
+    await h.step(0, () => h.backend.pulls[1].resolve({ toast: fresh }));
+    expect(h.card()).not.toBeNull();
+  });
+
+  it("补充拉取仍为空：不再继续拉取", async () => {
+    const h = await hostWithFirstReportInFlight();
+    await h.step(0, () => h.backend.answers[0].resolve({ result: "stale_state", toast: null }));
+    await h.step(0, () => h.backend.emit(freshSession(h.first, h.clock.now())));
+    await h.step(0, () => h.backend.pulls[0].resolve({ toast: null }));
+    await h.step(0, () => h.backend.pulls[1].resolve({ toast: null }));
+    await h.step(LIFETIME_MS);
+    expect(h.backend.pulls).toHaveLength(2);
+    expect(h.card()).toBeNull();
+  });
+
+  it("对账期间没有跨会话推送：空补拉后不额外拉取", async () => {
+    const h = await hostWithFirstReportInFlight();
+    await h.step(0, () => h.backend.answers[0].resolve({ result: "stale_state", toast: null }));
+    await h.step(0, () => h.backend.pulls[0].resolve({ toast: null }));
+    expect(h.backend.pulls).toHaveLength(1);
+  });
+});
