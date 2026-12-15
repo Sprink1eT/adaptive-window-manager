@@ -268,27 +268,65 @@ pub(super) fn phase_edge(ctx: &mut Ctx) {
     ctx.drain_events_quiet(Duration::from_millis(400));
 }
 
-/// 前台/焦点不被夺走：独立活跃输入靶窗对照。
+/// 一次前台/焦点采样（仅句柄相等性，绝不输出数值）。
+struct FgSample {
+    fg: crate::ffi::Wnd,
+    focus: crate::ffi::Wnd,
+}
+
+fn sample_fg() -> FgSample {
+    FgSample {
+        fg: crate::ffi::foreground_window(),
+        focus: crate::ffi::focus_window(),
+    }
+}
+
+/// 前台/焦点不被夺走：三点采样严格区分建窗阶段与适配写入本身
+/// （真机第 2 轮：置前台被系统拒绝时，建窗前采样为如实基线）。
 pub(super) fn phase_focus(ctx: &mut Ctx) {
     let mut active = crate::ffi::TestWindow::create_button(900, 120, 220, 80);
     let button_info = ctx.wait_new_window("活跃靶窗出现");
     let _ = ctx.wait_outcome(button_info.serial, Duration::from_secs(10), "活跃靶窗判定");
     let set_ok = crate::ffi::try_activate(active.handle());
     std::thread::sleep(Duration::from_millis(250));
-    let fg_before = crate::ffi::foreground_window();
-    let focus_before = crate::ffi::focus_window();
+    // 点 0（建窗前）：对照窗已尝试激活后的如实基线。
+    let s0 = sample_fg();
+    // 仅本次样本注入 60ms 写前延迟以便在写前采样；该样本不计入耗时统计。
+    ctx.rt().set_auto_fit_prewrite_delay_ms(60);
     let mut win = TestWindow::create_target(300, 200, 520, 360);
     let info = ctx.wait_new_window("焦点对照新窗");
-    let outcome = ctx.wait_outcome(info.serial, Duration::from_secs(10), "焦点对照判定");
-    let fg_after = crate::ffi::foreground_window();
-    let focus_after = crate::ffi::focus_window();
+    // 点 1（建窗后、适配写前）：生产线程尚在延迟内、未调 SetWindowPos。
+    let s1 = sample_fg();
+    let outcome = ctx.wait_outcome_uncounted(info.serial, Duration::from_secs(10), "焦点对照判定");
+    ctx.rt().set_auto_fit_prewrite_delay_ms(0);
+    // 点 2（适配写后）：SetWindowPos 已完成。
+    let s2 = sample_fg();
+    let create_fg_same = s0.fg.same(&s1.fg);
+    let create_focus_same = s0.focus.same(&s1.focus);
+    let fit_fg_same = s1.fg.same(&s2.fg);
+    let fit_focus_same = s1.focus.same(&s2.focus);
+    let fg_is_win = s2.fg.same(&win.handle());
+    let focus_is_win = s2.focus.same(&win.handle());
+    println!(
+        "adapted={} set_ok={} create_fg_same={} create_focus_same={} fit_fg_same={} fit_focus_same={} fg_is_win={} focus_is_win={}",
+        outcome.adapted,
+        set_ok,
+        create_fg_same,
+        create_focus_same,
+        fit_fg_same,
+        fit_focus_same,
+        fg_is_win,
+        focus_is_win
+    );
     ctx.check(
         "focus_kept",
-        outcome.adapted
-            && fg_before.same(&fg_after)
-            && focus_before.same(&focus_after)
-            && !fg_after.same(&win.handle()),
-        &format!("适配后前台/焦点与适配前一致且非靶窗（置前台被系统接受={set_ok}）"),
+        outcome.adapted && fit_fg_same && fit_focus_same && !fg_is_win && !focus_is_win,
+        &format!(
+            "adapted={} set_ok={set_ok} create_fg_same={create_fg_same} \
+             create_focus_same={create_focus_same} fit_fg_same={fit_fg_same} \
+             fit_focus_same={fit_focus_same} fg_is_win={fg_is_win} focus_is_win={focus_is_win}",
+            outcome.adapted
+        ),
     );
     let _ = ctx.rt().execute_auto_fit_undo_last();
     win.destroy();

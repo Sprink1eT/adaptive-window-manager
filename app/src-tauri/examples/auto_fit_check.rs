@@ -218,6 +218,26 @@ impl Ctx {
         timeout: Duration,
         what: &str,
     ) -> AutoFitAuditRecord {
+        self.wait_outcome_inner(serial, timeout, what, true)
+    }
+
+    /// 等待判定但不计入耗时统计（焦点三点采样的人为延迟样本专用）。
+    pub(crate) fn wait_outcome_uncounted(
+        &mut self,
+        serial: u64,
+        timeout: Duration,
+        what: &str,
+    ) -> AutoFitAuditRecord {
+        self.wait_outcome_inner(serial, timeout, what, false)
+    }
+
+    fn wait_outcome_inner(
+        &mut self,
+        serial: u64,
+        timeout: Duration,
+        what: &str,
+        record_elapsed: bool,
+    ) -> AutoFitAuditRecord {
         let deadline = std::time::Instant::now() + timeout;
         loop {
             let remaining = deadline.saturating_duration_since(std::time::Instant::now());
@@ -227,7 +247,7 @@ impl Ctx {
                 .recv_timeout(remaining)
                 .unwrap_or_else(|e| panic!("等待「{what}」判定通道异常: {e:?}"));
             if record.serial == serial {
-                if record.adapted {
+                if record_elapsed && record.adapted {
                     self.adapt_elapsed.push(record.elapsed_ms);
                 }
                 return record;
