@@ -112,7 +112,7 @@ docs/research/     调研报告
 - 合并前本地通过：`uv run ruff format --check . && uv run ruff check . && uv run pytest`。
 - 71 建立工程后，新版改动另在 `app/` 依次运行 `npm ci`、`npm run lint`、`npm test`、`npm run build`，再在 `app/src-tauri/` 运行 `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings`、`cargo test --workspace --locked`。打包验证回到 `app/` 运行 `npm run tauri -- build --bundles nsis`，72 接入 CI 后核对实际作业。
 - **直接开 PR（不用 Draft 省额度）**：本地检查与[对应风险档位](docs/process/workflow.md#完成的定义)要求的审查通过后直接开 PR，不用刻意用 Draft PR 省额度，也不用等打磨到完美才提 PR。
-- **Codex PR 审核**：按[工作流](docs/process/workflow.md#codex-手动审查)手动触发并处理意见。
+- **Codex PR 审核**：普通 Codex 代码审查按[工作流](docs/process/workflow.md#codex-手动审查)手动触发并处理意见；自动安全审查保留且独立运行，不改变其配置。
 - **移交本地 Windows 验收**：交接只发 Issue 与 PR 链接。先在 Issue 补齐分支、检查命令、真机必测项与文件边界，在 PR 记录结果。
 
 ## 执行顺序
