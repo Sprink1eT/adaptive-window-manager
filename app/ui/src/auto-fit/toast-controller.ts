@@ -15,6 +15,7 @@ import type {
   AutoFitHoldAction,
   AutoFitToastSnapshot,
   FittedSize,
+  ReportToastSurfaceEmptyRequest,
   ReportToastSurfaceEmptyResponse,
 } from "../ipc/m3a-auto-fit-shapes";
 import type { Unsubscribe } from "../ipc/client";
@@ -86,6 +87,11 @@ interface Target {
   toastSeq: number;
 }
 
+/** 空面报告去重用的水位键。 */
+function markOf(sessionId: string, toastSeq: number, revision: number): string {
+  return `${sessionId}|${toastSeq}|${revision}`;
+}
+
 function defaultTimer(callback: () => void, delayMs: number): () => void {
   const handle = setTimeout(callback, delayMs);
   return () => clearTimeout(handle);
@@ -144,6 +150,18 @@ export class AutoFitToastController {
   private surfaceReportInFlight = false;
   /** 上一次报告的水位；同一水位只报告一次，对账后水位前进且仍为空面才再报。 */
   private surfaceReportedMark: string | null = null;
+  /**
+   * 宿主最近一次说的是“提示面已空”（退场动画结束）还是“有内容”。控制器自己的视图在退场动画开始时就变空，
+   * 只凭它补报会在新一轮还在淡出时提前隐藏窗口；补报必须等宿主确认空面。
+   */
+  private hostSurfaceEmpty = false;
+  /**
+   * 会话代次：错会话对账后复位基线时加一。命令发出时记下代次，响应回来时代次已变就丢弃，
+   * 旧会话迟到的响应不会在空基线上复活旧提示，也不会把同名 toastId 的新提示误判为已撤销。
+   */
+  private sessionEpoch = 0;
+  /** 错会话对账拉取的序号，只认最近一次发出的那条。 */
+  private reconcileToken = 0;
 
   private unsubscribe: Unsubscribe | null = null;
   private disposed = false;
@@ -258,6 +276,7 @@ export class AutoFitToastController {
     const snapshot = entry.snapshot;
     entry.openPending = true;
     entry.sendFailed = false;
+    const epoch = this.sessionEpoch;
     this.render();
     this.client
       .openMainForUndo({
@@ -268,7 +287,7 @@ export class AutoFitToastController {
       })
       .then(
         (response) => {
-          if (this.disposed) {
+          if (this.disposed || epoch !== this.sessionEpoch) {
             return;
           }
           entry.openPending = false;
@@ -278,7 +297,7 @@ export class AutoFitToastController {
           this.render();
         },
         (error: unknown) => {
-          if (this.disposed) {
+          if (this.disposed || epoch !== this.sessionEpoch) {
             return;
           }
           entry.openPending = false;
@@ -329,11 +348,28 @@ export class AutoFitToastController {
    * 提示面已全部消失（宿主在退场动画结束后调用）：带已观察的最高水位报告后端，
    * 由后端复核水位后以不激活方式隐藏提示窗。前端自己不隐藏窗口。
    * - 未同步、仍有内容、没见过任何提示（无会话可报）、已停用或已有一条在途时不发；
+   *   在途期间宿主再说空面，只记下来，响应回来后若水位已前进再补报一次；
    * - 失败（未知命令、not_implemented、未授权、响应形状不合或传输错误）即停用，不重试；
    * - still_active / stale_state 不隐藏，按回带快照对账；stale_state 且无快照（会话不合）时可信拉取一次。
    */
   reportSurfaceEmpty(): void {
-    if (this.disposed || !this.surfaceReportAvailable || this.surfaceReportInFlight || !this.synced) {
+    this.hostSurfaceEmpty = true;
+    this.tryReportSurfaceEmpty();
+  }
+
+  /** 宿主的提示面又有内容了（新提示出现）：在它退场结束前不得补报空面。 */
+  surfaceVisible(): void {
+    this.hostSurfaceEmpty = false;
+  }
+
+  private tryReportSurfaceEmpty(): void {
+    if (
+      this.disposed ||
+      !this.surfaceReportAvailable ||
+      this.surfaceReportInFlight ||
+      !this.synced ||
+      !this.hostSurfaceEmpty
+    ) {
       return;
     }
     if (!isToastSurfaceEmpty(this.lastView, this.retainedCache)) {
@@ -344,55 +380,102 @@ export class AutoFitToastController {
       // 本会话只见过 toast: null：拉取的 null 不带会话标识，无从报告；提示窗也从未因提示显示过。
       return;
     }
-    const mark = `${high.sessionId}|${high.toastSeq}|${high.revision}`;
+    const mark = markOf(high.sessionId, high.toastSeq, high.revision);
     if (mark === this.surfaceReportedMark) {
       return;
     }
+    const sent = { sessionId: high.sessionId, lastToastSeq: high.toastSeq, lastRevision: high.revision };
+    const epoch = this.sessionEpoch;
     this.surfaceReportedMark = mark;
     this.surfaceReportInFlight = true;
-    this.client
-      .reportToastSurfaceEmpty({ sessionId: high.sessionId, lastToastSeq: high.toastSeq, lastRevision: high.revision })
-      .then(
-        (response) => {
+    this.client.reportToastSurfaceEmpty(sent).then(
+      (response) => {
+        if (this.disposed || epoch !== this.sessionEpoch) {
+          return;
+        }
+        this.surfaceReportInFlight = false;
+        this.applySurfaceResponse(response, sent);
+      },
+      (error: unknown) => {
+        if (epoch === this.sessionEpoch) {
           this.surfaceReportInFlight = false;
-          if (!this.disposed) {
-            this.applySurfaceResponse(response);
-          }
-        },
-        (error: unknown) => {
-          this.surfaceReportInFlight = false;
-          this.surfaceReportAvailable = false;
-          this.onError("report_toast_surface_empty", error);
-        },
-      );
+        }
+        this.surfaceReportAvailable = false;
+        this.onError("report_toast_surface_empty", error);
+      },
+    );
   }
 
-  private applySurfaceResponse(response: ReportToastSurfaceEmptyResponse): void {
+  private applySurfaceResponse(response: ReportToastSurfaceEmptyResponse, sent: ReportToastSurfaceEmptyRequest): void {
     const incoming = response.toast;
     if (incoming === null) {
       if (response.result === "stale_state") {
-        // 会话不合：只认可信拉取重建基线。
-        this.client.getToastState().then(
-          (pulled) => {
-            if (!this.disposed) {
-              this.applyPull(pulled.toast);
-              this.reportSurfaceEmpty();
-            }
-          },
-          (error: unknown) => this.onError("get_auto_fit_toast_state", error),
-        );
+        this.reconcileSession(markOf(sent.sessionId, sent.lastToastSeq, sent.lastRevision));
+        return;
       }
-      return;
-    }
-    if (this.updateRetained(incoming)) {
+    } else if (this.updateRetained(incoming)) {
       this.render();
     } else if (decideToast(this.high, null, incoming, false) === "accept") {
       this.accept(incoming);
     }
-    if (response.result !== "hidden") {
-      // 对账后若水位前进而提示面仍空（例如迟到的 hold 或后端已推进为终态），按新水位再报一次。
-      this.reportSurfaceEmpty();
+    if (
+      response.result === "hidden" &&
+      incoming !== null &&
+      incoming.sessionId === sent.sessionId &&
+      incoming.toastSeq === sent.lastToastSeq
+    ) {
+      // 后端已在这一轮隐藏：它顺带把到期的 shown 推进为 expired（修订 +1）不算新水位，不为此再报。
+      this.surfaceReportedMark = markOf(incoming.sessionId, incoming.toastSeq, incoming.revision);
     }
+    // 在途期间水位前进（新一轮已显示并退场完毕、迟到 hold、后端推进为终态）且宿主仍是空面：按新水位补报一次。
+    this.tryReportSurfaceEmpty();
+  }
+
+  /**
+   * 会话不合（stale_state + null）：只认可信拉取。拉回快照按可信拉取接纳（可切会话）；
+   * 拉回 null 时，若基线自报告发出后没有前进，说明旧会话已不存在，复位基线等新会话的第一条推送；
+   * 期间已接受过更新的提示，迟到的 null 不擦它。
+   */
+  private reconcileSession(sentMark: string): void {
+    const epoch = this.sessionEpoch;
+    this.reconcileToken += 1;
+    const token = this.reconcileToken;
+    this.client.getToastState().then(
+      (pulled) => {
+        if (this.disposed || epoch !== this.sessionEpoch || token !== this.reconcileToken) {
+          return;
+        }
+        if (pulled.toast !== null) {
+          this.applyPull(pulled.toast);
+        } else {
+          const high = this.high;
+          if (high !== null && markOf(high.sessionId, high.toastSeq, high.revision) === sentMark) {
+            this.resetSession();
+          }
+        }
+        this.tryReportSurfaceEmpty();
+      },
+      (error: unknown) => this.onError("get_auto_fit_toast_state", error),
+    );
+  }
+
+  /** 丢掉旧会话的基线、去重水位与在途状态；旧会话迟到的响应凭代次丢弃。 */
+  private resetSession(): void {
+    this.sessionEpoch += 1;
+    this.toast = null;
+    this.high = null;
+    this.surfaceReportedMark = null;
+    this.surfaceReportInFlight = false;
+    this.undoTarget = null;
+    this.openTarget = null;
+    this.hoverInFlight = null;
+    this.sendFailure = null;
+    this.hiddenByTimerRevision = null;
+    this.cancelExpiry?.();
+    this.cancelExpiry = null;
+    this.clearUndone();
+    this.resetHover();
+    this.render();
   }
 
   // ---- 用户意图 ----
@@ -422,6 +505,7 @@ export class AutoFitToastController {
     }
     const target = { toastId: toast.toastId, toastSeq: toast.toastSeq };
     const sentRevision = toast.revision;
+    const epoch = this.sessionEpoch;
     this.undoTarget = target;
     this.sendFailure = null;
     this.render();
@@ -434,7 +518,7 @@ export class AutoFitToastController {
       })
       .then(
         (response) => {
-          if (this.disposed) {
+          if (this.disposed || epoch !== this.sessionEpoch) {
             return;
           }
           this.undoTarget = null;
@@ -444,7 +528,7 @@ export class AutoFitToastController {
           this.applyResponse(response.toast, target);
         },
         (error: unknown) => {
-          if (this.disposed) {
+          if (this.disposed || epoch !== this.sessionEpoch) {
             return;
           }
           this.undoTarget = null;
@@ -464,6 +548,7 @@ export class AutoFitToastController {
     }
     const target = { toastId: toast.toastId, toastSeq: toast.toastSeq };
     const sentRevision = toast.revision;
+    const epoch = this.sessionEpoch;
     this.openTarget = target;
     this.sendFailure = null;
     this.render();
@@ -476,14 +561,14 @@ export class AutoFitToastController {
       })
       .then(
         (response) => {
-          if (this.disposed) {
+          if (this.disposed || epoch !== this.sessionEpoch) {
             return;
           }
           this.openTarget = null;
           this.applyResponse(response.toast, target);
         },
         (error: unknown) => {
-          if (this.disposed) {
+          if (this.disposed || epoch !== this.sessionEpoch) {
             return;
           }
           this.openTarget = null;
@@ -501,11 +586,22 @@ export class AutoFitToastController {
       this.render();
       return;
     }
-    if (decideToast(this.high, null, incoming, false) === "accept") {
+    const previous = this.high;
+    if (decideToast(previous, null, incoming, false) === "accept") {
       this.synced = true;
       this.accept(incoming);
       if (this.pullPending) {
         this.pushAdvancedDuringSync = true;
+      }
+      if (
+        incoming.phase === "expired" &&
+        previous !== null &&
+        previous.sessionId === incoming.sessionId &&
+        previous.toastSeq === incoming.toastSeq
+      ) {
+        // 同轮到期推进（修订前进）：后端对旧修订回过 still_active 后不会自己再隐藏，
+        // 提示面仍空时按新修订补报一次；仍有旧卡、退场中、已停用或同一水位报过时由 tryReportSurfaceEmpty 挡下。
+        this.tryReportSurfaceEmpty();
       }
     }
   }
@@ -766,6 +862,7 @@ export class AutoFitToastController {
       return;
     }
     const target = { toastId: toast.toastId, toastSeq: toast.toastSeq };
+    const epoch = this.sessionEpoch;
     this.hoverInFlight = action;
     this.client
       .setToastHold({
@@ -777,6 +874,9 @@ export class AutoFitToastController {
       })
       .then(
         (response) => {
+          if (epoch !== this.sessionEpoch) {
+            return;
+          }
           this.hoverInFlight = null;
           if (this.disposed) {
             return;
@@ -786,6 +886,9 @@ export class AutoFitToastController {
           this.pumpHover();
         },
         (error: unknown) => {
+          if (epoch !== this.sessionEpoch) {
+            return;
+          }
           this.hoverInFlight = null;
           // 停止补发，等下一次指针事件再试；不打扰用户。
           this.hoverStaleCount = 2;

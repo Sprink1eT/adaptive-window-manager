@@ -41,7 +41,13 @@ export function ToastHost({
   const handleVisibility = useCallback(
     (visible: boolean) => {
       onVisibilityChange?.(visible);
-      if (!visible && reportSurfaceEmpty) {
+      if (!reportSurfaceEmpty) {
+        return;
+      }
+      // 有内容时也要告诉控制器：在途空面报告回来后，只有宿主仍是空面（退场已结束）才补报。
+      if (visible) {
+        controller?.surfaceVisible();
+      } else {
         controller?.reportSurfaceEmpty();
       }
     },
