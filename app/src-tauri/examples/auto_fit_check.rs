@@ -7,6 +7,9 @@
 #![cfg_attr(not(windows), allow(dead_code))]
 
 #[cfg(windows)]
+#[path = "auto_fit_check/diag.rs"]
+mod diag;
+#[cfg(windows)]
 #[path = "auto_fit_check/ffi.rs"]
 mod ffi;
 #[cfg(windows)]
@@ -51,12 +54,13 @@ use wm_win::window_observation::ObservationEvent;
 #[cfg(windows)]
 use wm_win::window_snapshot::{WindowFrame, WindowIdentity};
 
-/// 最近一次新窗的脱敏上下文（序列号 + 已核实身份 + 应用键 + 原矩形）。
+/// 最近一次新窗的脱敏上下文（序列号 + 已核实身份 + 发现信号 + 原矩形）。
 #[cfg(windows)]
 #[derive(Clone)]
 pub(crate) struct WindowInfo {
     pub(crate) serial: u64,
     pub(crate) identity: WindowIdentity,
+    pub(crate) signals: wm_win::window_observation::InteractionSignals,
     pub(crate) rect: Option<Rect>,
 }
 
@@ -202,6 +206,7 @@ impl Ctx {
             identity,
             app_key,
             rect,
+            signals,
             ..
         } = event
         else {
@@ -218,6 +223,7 @@ impl Ctx {
         WindowInfo {
             serial: window.window_id.raw(),
             identity,
+            signals,
             rect,
         }
     }

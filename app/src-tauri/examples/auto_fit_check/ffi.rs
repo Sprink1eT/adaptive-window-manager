@@ -6,7 +6,7 @@
 use std::ffi::c_void;
 use std::sync::Arc;
 
-use super::ui_thread::{ui_thread, CreateReq, TargetUiThread};
+use super::ui_thread::{ui_thread, ActivateOutcome, CreateReq, TargetUiThread, UiCallError};
 
 /// 不透明窗口句柄包装（仅本示例内流转自建窗句柄）。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -129,7 +129,7 @@ impl TestWindow {
     pub fn edges(&self) -> (i32, i32, i32, i32) {
         match self.ui.edges(self.hwnd) {
             Ok(edges) => edges,
-            Err(()) => panic!("UI 线程已退出，无法读取靶窗外框"),
+            Err(_) => panic!("UI 线程已退出，无法读取靶窗外框"),
         }
     }
 
@@ -172,18 +172,20 @@ pub fn shutdown_target_ui_thread() {
     crate::ui_thread::shutdown_target_ui_thread();
 }
 
-/// 当前前台窗口（在 UI 线程读取，仅与自建窗句柄比对相等性）。
-pub fn foreground_window() -> Wnd {
+/// 当前前台窗口（在 UI 线程读取，仅与自建窗句柄比对相等性）；
+/// 通道故障经 `UiCallError` 明示，绝不吞成空句柄。
+pub fn foreground_window() -> Result<Wnd, UiCallError> {
     ui_thread().foreground()
 }
 
-/// 尝试把自建活跃窗置前台并聚焦（建窗同线程执行，焦点才准确落位）；
-/// 返回系统是否接受置前台（受系统前台锁限制时为假）。
-pub fn try_activate(hwnd: Wnd) -> bool {
-    ui_thread().activate(hwnd).0
+/// 尝试把自建活跃窗置前台并聚焦（建窗同线程执行，焦点才准确落位），
+/// 返回结构化结果区分通道故障与置前台被拒。
+pub fn try_activate(hwnd: Wnd) -> Result<ActivateOutcome, UiCallError> {
+    ui_thread().activate(hwnd)
 }
 
-/// 当前焦点窗口（在建窗同线程读取，仅与自建窗句柄比对相等性）。
-pub fn focus_window() -> Wnd {
+/// 当前焦点窗口（在建窗同线程读取，仅与自建窗句柄比对相等性）；
+/// 通道故障经 `UiCallError` 明示，绝不吞成空句柄。
+pub fn focus_window() -> Result<Wnd, UiCallError> {
     ui_thread().focus()
 }

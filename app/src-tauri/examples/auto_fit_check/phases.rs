@@ -85,19 +85,37 @@ pub(super) fn phase_default_off(ctx: &mut Ctx) {
 pub(super) fn phase_adapt_undo_rounds(ctx: &mut Ctx) {
     assert!(ctx.enable_dev(), "重新启用应成功");
     for round in 1..=3 {
+        let log_mark = ctx.log_mark();
         let mut win = TestWindow::create_target(320, 260, 520, 360);
         let info = ctx.wait_new_window("启用态新窗");
         let pre_rect = info.rect.expect("应有适配前矩形");
         let outcome = ctx.wait_outcome(info.serial, Duration::from_secs(10), "启用态适配判定");
         let target = ctx.good_target.expect("良好目标");
+        let probe_reason = ctx.probe_reason(log_mark, info.serial, &outcome.reason_code);
+        let discover_signals = crate::diag::format_signals(&info.signals);
         ctx.check(
             &format!("adapt_{round}"),
             outcome.adapted && within(ctx.visible(&info.identity), target),
-            &format!("回读应达预期几何 {target:?}，实际 {outcome:?}"),
+            &format!(
+                "round=adapt_{round} serial={} outcome_kind={} reason={} probe_reason={probe_reason} discover_signals={discover_signals} 回读应达预期几何 {target:?}，实际 {outcome:?}",
+                info.serial, outcome.outcome_kind, outcome.reason_code
+            ),
         );
-        let undo_ok = ctx.rt().execute_auto_fit_undo_last().is_ok()
-            && within(ctx.visible(&info.identity), pre_rect);
-        ctx.check(&format!("undo_{round}"), undo_ok, "撤销应逐次还原原矩形");
+        let undo_result = ctx.rt().execute_auto_fit_undo_last();
+        let readback_ok = within(ctx.visible(&info.identity), pre_rect);
+        let undo_call = match &undo_result {
+            Ok(_) => "ok".to_owned(),
+            Err(error) => format!("err:{}", adaptive_wm::runtime::ipc_error_code(error)),
+        };
+        let undo_ok = undo_result.is_ok() && readback_ok;
+        ctx.check(
+            &format!("undo_{round}"),
+            undo_ok,
+            &format!(
+                "round=undo_{round} serial={} undo_call={undo_call} readback_ok={readback_ok} 撤销应逐次还原原矩形",
+                info.serial
+            ),
+        );
         win.destroy();
         ctx.drain_events_quiet(Duration::from_millis(400));
         ctx.drain_outcomes_quiet(Duration::from_millis(150));
@@ -117,10 +135,25 @@ pub(super) fn phase_reopen(ctx: &mut Ctx) {
         existing.edges() == edges_before,
         "重开后已有窗零追溯写入",
     );
+    let log_mark = ctx.log_mark();
     let mut fresh = TestWindow::create_target(380, 300, 520, 360);
     let info = ctx.wait_new_window("重开后新窗");
     let outcome = ctx.wait_outcome(info.serial, Duration::from_secs(10), "重开后适配判定");
-    ctx.check("after_reopen_new", outcome.adapted, "重开只处理之后的新窗");
+    let probe_reason = ctx.probe_reason(log_mark, info.serial, &outcome.reason_code);
+    let discover_signals = crate::diag::format_signals(&info.signals);
+    ctx.check(
+        "after_reopen_new",
+        outcome.adapted,
+        &format!(
+            "round=after_reopen_new serial={} outcome_kind={} reason={} adapted={} changed={} elapsed_ms={} probe_reason={probe_reason} discover_signals={discover_signals} 重开只处理之后的新窗",
+            info.serial,
+            outcome.outcome_kind,
+            outcome.reason_code,
+            outcome.adapted,
+            outcome.changed,
+            outcome.elapsed_ms
+        ),
+    );
     let _ = ctx.rt().execute_auto_fit_undo_last();
     existing.destroy();
     fresh.destroy();
@@ -134,16 +167,20 @@ pub(super) fn phase_empty_b(ctx: &mut Ctx) {
     ctx.disable_dev();
     let mut ctx_b = Ctx::new("b");
     assert!(ctx_b.enable_dev(), "B 运行时应启用");
+    let log_mark = ctx_b.log_mark();
     let mut win_b = TestWindow::create_target(420, 320, 520, 360);
     let edges_before = win_b.edges();
     let info = ctx_b.wait_new_window("空缓存新窗");
     let outcome = ctx_b.wait_outcome(info.serial, Duration::from_secs(10), "空缓存判定");
+    let edges_same = win_b.edges() == edges_before;
+    let probe_reason = ctx_b.probe_reason(log_mark, info.serial, &outcome.reason_code);
     ctx_b.check(
         "empty_cache_b",
-        !outcome.adapted
-            && outcome.reason_code == "no_cached_geometry"
-            && win_b.edges() == edges_before,
-        "空缓存保持原状（隔离空库模拟应用 B）",
+        !outcome.adapted && outcome.reason_code == "no_cached_geometry" && edges_same,
+        &format!(
+            "round=empty_cache_b serial={} outcome_kind={} reason={} adapted={} edges_same={edges_same} probe_reason={probe_reason} 空缓存保持原状（隔离空库模拟应用 B）",
+            info.serial, outcome.outcome_kind, outcome.reason_code, outcome.adapted
+        ),
     );
     win_b.destroy();
     let (b_failures, b_cleaned) = ctx_b.finish();
@@ -164,17 +201,29 @@ pub(super) fn phase_offline(ctx: &mut Ctx) {
         .put_auto_fit_manual_geometry(&record)
         .expect("离线记录应落库");
     ctx.rt().seed_auto_fit_policy_from_store();
+    let log_mark = ctx.log_mark();
     let mut win = TestWindow::create_target(440, 340, 520, 360);
     let edges_before = win.edges();
     let info = ctx.wait_new_window("离线屏新窗");
     let outcome = ctx.wait_outcome(info.serial, Duration::from_secs(10), "离线屏判定");
+    let depth_after = undo_depth(ctx);
+    let edges_same = win.edges() == edges_before;
+    let probe_reason = ctx.probe_reason(log_mark, info.serial, &outcome.reason_code);
+    let discover_signals = crate::diag::format_signals(&info.signals);
     ctx.check(
         "monitor_offline",
         !outcome.adapted
             && outcome.reason_code == "monitor_offline"
-            && undo_depth(ctx) == depth_before
-            && win.edges() == edges_before,
-        "拔屏（键不存在）跳过且不回退、不夹紧",
+            && depth_after == depth_before
+            && edges_same,
+        &format!(
+            "round=monitor_offline serial={} outcome_kind={} reason={} adapted={} changed={} undo_depth_before={depth_before} undo_depth_after={depth_after} edges_same={edges_same} probe_reason={probe_reason} discover_signals={discover_signals} 拔屏（键不存在）跳过且不回退、不夹紧",
+            info.serial,
+            outcome.outcome_kind,
+            outcome.reason_code,
+            outcome.adapted,
+            outcome.changed
+        ),
     );
     win.destroy();
     put_good(ctx);
@@ -214,13 +263,19 @@ pub(super) fn phase_mixed_dpi(ctx: &mut Ctx) {
         .put_auto_fit_manual_geometry(&record)
         .expect("混合记录应落库");
     ctx.rt().seed_auto_fit_policy_from_store();
+    let log_mark = ctx.log_mark();
     let mut win = TestWindow::create_target(300, 200, 520, 360);
     let info = ctx.wait_new_window("混合 DPI 新窗");
     let outcome = ctx.wait_outcome(info.serial, Duration::from_secs(10), "混合 DPI 判定");
+    let probe_reason = ctx.probe_reason(log_mark, info.serial, &outcome.reason_code);
+    let discover_signals = crate::diag::format_signals(&info.signals);
     ctx.check(
         "mixed_dpi",
         outcome.adapted && within(ctx.visible(&info.identity), expected),
-        &format!("{seed_dpi}->{cur_dpi} 回读应达预期 {expected:?}，实际 {outcome:?}"),
+        &format!(
+            "round=mixed_dpi serial={} outcome_kind={} reason={} probe_reason={probe_reason} discover_signals={discover_signals} {seed_dpi}->{cur_dpi} 回读应达预期 {expected:?}，实际 {outcome:?}",
+            info.serial, outcome.outcome_kind, outcome.reason_code
+        ),
     );
     let _ = ctx.rt().execute_auto_fit_undo_last();
     win.destroy();
@@ -252,16 +307,20 @@ pub(super) fn phase_edge(ctx: &mut Ctx) {
         .put_auto_fit_manual_geometry(&record)
         .expect("越界记录应落库");
     ctx.rt().seed_auto_fit_policy_from_store();
+    let log_mark = ctx.log_mark();
     let mut win = TestWindow::create_target(300, 200, 520, 360);
     let edges_before = win.edges();
     let info = ctx.wait_new_window("越界新窗");
     let outcome = ctx.wait_outcome(info.serial, Duration::from_secs(10), "越界判定");
+    let edges_same = win.edges() == edges_before;
+    let probe_reason = ctx.probe_reason(log_mark, info.serial, &outcome.reason_code);
     ctx.check(
         "one_px_out",
-        !outcome.adapted
-            && outcome.reason_code == "out_of_work_area"
-            && win.edges() == edges_before,
-        "超 1px 越界跳过不夹紧",
+        !outcome.adapted && outcome.reason_code == "out_of_work_area" && edges_same,
+        &format!(
+            "round=one_px_out serial={} outcome_kind={} reason={} adapted={} edges_same={edges_same} probe_reason={probe_reason} 超 1px 越界跳过不夹紧",
+            info.serial, outcome.outcome_kind, outcome.reason_code, outcome.adapted
+        ),
     );
     win.destroy();
     put_good(ctx);

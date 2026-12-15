@@ -13,6 +13,37 @@ use std::thread::JoinHandle;
 
 use super::ffi::Wnd;
 
+/// UI 通道调用失败类别（脱敏码供焦点诊断区分通道故障与系统拒绝）。
+/// 变体名与通道阶段一一对应，`Failed` 后缀是刻意保留的对照语义。
+#[allow(clippy::enum_variant_names)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum UiCallError {
+    SendFailed,
+    WakeFailed,
+    RecvFailed,
+}
+
+impl UiCallError {
+    /// 脱敏稳定码（只进示例诊断输出，绝不带自由文本）。
+    pub(super) fn code(&self) -> &'static str {
+        match self {
+            Self::SendFailed => "ui_channel_send_failed",
+            Self::WakeFailed => "ui_channel_wake_failed",
+            Self::RecvFailed => "ui_channel_recv_failed",
+        }
+    }
+}
+
+/// 置前台与聚焦的结构化结果（Win32 返回值与末次错误原样回传，不臆断原因）。
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ActivateOutcome {
+    pub(super) set_foreground_ok: bool,
+    pub(super) set_foreground_last_error: u32,
+    pub(super) set_focus_ok: bool,
+    pub(super) set_focus_last_error: u32,
+    pub(super) focus_returned_raw: usize,
+}
+
 /// 建窗请求（文本在此短暂存在，建窗后即丢弃）。
 pub(super) struct CreateReq {
     pub(super) class: String,
@@ -43,7 +74,7 @@ pub(super) enum Cmd {
     },
     Activate {
         hwnd: usize,
-        reply: Sender<(bool, usize)>,
+        reply: Sender<ActivateOutcome>,
     },
     Focus {
         reply: Sender<usize>,
@@ -105,29 +136,31 @@ impl TargetUiThread {
         })
     }
 
-    fn wake(&self) -> Result<(), ()> {
+    fn wake(&self) -> Result<(), UiCallError> {
         if super::ui_native::post_wake(self.msg_hwnd) {
             Ok(())
         } else {
-            Err(())
+            Err(UiCallError::WakeFailed)
         }
     }
 
-    fn call<T>(&self, build: impl FnOnce(Sender<T>) -> Cmd) -> Result<T, ()> {
+    fn call<T>(&self, build: impl FnOnce(Sender<T>) -> Cmd) -> Result<T, UiCallError> {
         let (tx, rx) = channel::<T>();
-        self.cmds.send(build(tx)).map_err(|_| ())?;
+        self.cmds
+            .send(build(tx))
+            .map_err(|_| UiCallError::SendFailed)?;
         self.wake()?;
-        rx.recv().map_err(|_| ())
+        rx.recv().map_err(|_| UiCallError::RecvFailed)
     }
 
     pub(super) fn create(&self, req: CreateReq) -> Result<Wnd, String> {
         let raw = self
             .call(|reply| Cmd::Create { req, reply })
-            .map_err(|()| "ui_thread_call_failed".to_owned())??;
+            .map_err(|e| e.code().to_owned())??;
         Ok(Wnd(raw as *mut c_void))
     }
 
-    pub(super) fn destroy(&self, hwnd: Wnd) -> Result<(), ()> {
+    pub(super) fn destroy(&self, hwnd: Wnd) -> Result<(), UiCallError> {
         self.call(|reply| Cmd::Destroy {
             hwnd: hwnd.0 as usize,
             reply,
@@ -135,7 +168,7 @@ impl TargetUiThread {
         .map(|_| ())
     }
 
-    pub(super) fn edges(&self, hwnd: Wnd) -> Result<(i32, i32, i32, i32), ()> {
+    pub(super) fn edges(&self, hwnd: Wnd) -> Result<(i32, i32, i32, i32), UiCallError> {
         self.call(|reply| Cmd::Edges {
             hwnd: hwnd.0 as usize,
             reply,
@@ -149,29 +182,22 @@ impl TargetUiThread {
         let _ = self.wake();
     }
 
-    /// 置前台并聚焦（须在建窗同线程调用才准确），返回（系统是否接受, 焦点窗口）。
-    pub(super) fn activate(&self, hwnd: Wnd) -> (bool, Wnd) {
-        match self.call(|reply| Cmd::Activate {
+    /// 置前台并聚焦（须在建窗同线程调用才准确），通道故障经 `UiCallError` 明示。
+    pub(super) fn activate(&self, hwnd: Wnd) -> Result<ActivateOutcome, UiCallError> {
+        self.call(|reply| Cmd::Activate {
             hwnd: hwnd.0 as usize,
             reply,
-        }) {
-            Ok((ok, focus_raw)) => (ok, Wnd(focus_raw as *mut c_void)),
-            Err(()) => (false, Wnd(std::ptr::null_mut())),
-        }
+        })
     }
 
-    pub(super) fn focus(&self) -> Wnd {
-        match self.call(|reply| Cmd::Focus { reply }) {
-            Ok(raw) => Wnd(raw as *mut c_void),
-            Err(()) => Wnd(std::ptr::null_mut()),
-        }
+    pub(super) fn focus(&self) -> Result<Wnd, UiCallError> {
+        self.call(|reply| Cmd::Focus { reply })
+            .map(|raw| Wnd(raw as *mut c_void))
     }
 
-    pub(super) fn foreground(&self) -> Wnd {
-        match self.call(|reply| Cmd::Foreground { reply }) {
-            Ok(raw) => Wnd(raw as *mut c_void),
-            Err(()) => Wnd(std::ptr::null_mut()),
-        }
+    pub(super) fn foreground(&self) -> Result<Wnd, UiCallError> {
+        self.call(|reply| Cmd::Foreground { reply })
+            .map(|raw| Wnd(raw as *mut c_void))
     }
 
     fn shutdown(&self) {
