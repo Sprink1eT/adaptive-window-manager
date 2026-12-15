@@ -16,6 +16,9 @@ mod ffi;
 #[path = "auto_fit_check/focus.rs"]
 mod focus;
 #[cfg(windows)]
+#[path = "auto_fit_check/idle.rs"]
+mod idle;
+#[cfg(windows)]
 #[path = "auto_fit_check/manual.rs"]
 mod manual;
 #[cfg(windows)]
@@ -110,7 +113,6 @@ pub(crate) struct Ctx {
     pub(crate) monitor: Option<MonitorInfo>,
     pub(crate) good_target: Option<Rect>,
     pub(crate) adapt_elapsed: Vec<u64>,
-    pub(crate) gate: Arc<focus::FocusGate>,
     guard: TempRootGuard,
 }
 
@@ -124,15 +126,9 @@ impl Ctx {
         runtime.start().expect("验收运行时应启动");
         let (etx, erx) = channel::<ObservationEvent>();
         let (otx, orx) = channel::<AutoFitAuditRecord>();
-        let gate = Arc::new(focus::FocusGate::new());
-        let tap_gate = gate.clone();
         runtime.set_auto_fit_audit_taps(
             Some(Arc::new(move |event| {
-                // 先转发给夹具，再按闸门有界截住（非新窗事件不阻塞）。
                 let _ = etx.send(event.clone());
-                if matches!(event, ObservationEvent::NewWindowAppeared { .. }) {
-                    tap_gate.intercept_once();
-                }
             })),
             Some(Arc::new(move |record| {
                 let _ = otx.send(record.clone());
@@ -147,7 +143,6 @@ impl Ctx {
             monitor: None,
             good_target: None,
             adapt_elapsed: Vec::new(),
-            gate,
             guard,
         }
     }
@@ -238,16 +233,6 @@ impl Ctx {
         self.wait_outcome_inner(serial, timeout, what, true)
     }
 
-    /// 等待判定但不计入耗时统计（焦点三点采样的人为延迟样本专用）。
-    pub(crate) fn wait_outcome_uncounted(
-        &mut self,
-        serial: u64,
-        timeout: Duration,
-        what: &str,
-    ) -> AutoFitAuditRecord {
-        self.wait_outcome_inner(serial, timeout, what, false)
-    }
-
     fn wait_outcome_inner(
         &mut self,
         serial: u64,
@@ -302,7 +287,6 @@ impl Ctx {
     /// 收尾：先停运行时并释放句柄（SQLite 锁随存储关闭释放），
     /// 再关闭 UI 线程、显式删除并核验临时根（守卫 Drop 兜底）。
     pub(crate) fn finish(mut self) -> (Vec<String>, bool) {
-        self.gate.release();
         if let Some(runtime) = self.runtime.take() {
             runtime.shutdown();
             drop(runtime);
@@ -318,7 +302,6 @@ impl Drop for Ctx {
     /// panic 路径同样先停运行时释放线程与文件锁、再关 UI 线程，
     /// 最后由 `guard` 析构删除临时根（字段按声明序在其后析构）。
     fn drop(&mut self) {
-        self.gate.release();
         if let Some(runtime) = self.runtime.take() {
             runtime.shutdown();
             drop(runtime);
@@ -349,7 +332,6 @@ fn run_auto() -> i32 {
     phases::phase_offline(&mut ctx);
     phases::phase_mixed_dpi(&mut ctx);
     phases::phase_edge(&mut ctx);
-    focus::phase_focus(&mut ctx);
     let missed = ctx.adapt_elapsed.iter().filter(|ms| **ms >= 100).count();
     println!(
         "事件到回读耗时(ms，仅命中成功)：{:?}（<100ms 目标未达次数={missed}，单列不计失败）",
@@ -360,15 +342,17 @@ fn run_auto() -> i32 {
     if !cleaned {
         failures.push("cleanup:临时根删除未成功".to_owned());
     }
+    let manual_pending = "人工待验项（未在 --auto 中执行，不计入自动通过）：focus_kept（用户激活自建对照窗后适配保焦点）、real_drag_recorded（真实手动拖动结束）、wait_conflict_skipped（等待期真实交互冲突），请运行 --manual-drag 完成人工验收。";
     if failures.is_empty() {
         println!("隔离自动验收 --auto：全部通过（事件到回读耗时单列见上）");
-        println!("未验项：等待期真实交互冲突与手动拖动结束分支见 --manual-drag（人工配合）。");
+        println!("{manual_pending}");
         0
     } else {
         println!(
             "隔离自动验收 --auto：失败 {} 项：{failures:?}",
             failures.len()
         );
+        println!("{manual_pending}");
         1
     }
 }

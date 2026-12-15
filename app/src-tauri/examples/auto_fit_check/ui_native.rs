@@ -4,7 +4,7 @@
 use std::ffi::c_void;
 use std::sync::mpsc::{Receiver, Sender};
 
-use super::ui_thread::{ActivateOutcome, Cmd, CreateReq, WM_APP_CMD};
+use super::ui_thread::{Cmd, CreateReq, WM_APP_CMD};
 
 /// 线程内独占状态（只在 UI 线程访问）。
 struct WorkerState {
@@ -74,9 +74,7 @@ extern "system" {
     fn ShowWindow(hwnd: *mut c_void, cmd: i32) -> i32;
     fn GetWindowRect(hwnd: *mut c_void, rect: *mut RectEdges) -> i32;
     fn GetForegroundWindow() -> *mut c_void;
-    fn SetForegroundWindow(hwnd: *mut c_void) -> i32;
     fn GetFocus() -> *mut c_void;
-    fn SetFocus(hwnd: *mut c_void) -> *mut c_void;
     fn PostMessageW(hwnd: *mut c_void, msg: u32, w_param: usize, l_param: isize) -> i32;
     fn PostQuitMessage(exit_code: i32);
     fn GetMessageW(msg: *mut Msg, hwnd: *mut c_void, min: u32, max: u32) -> i32;
@@ -90,8 +88,6 @@ extern "system" {
 #[link(name = "kernel32")]
 extern "system" {
     fn GetModuleHandleW(module_name: *const u16) -> *mut c_void;
-    fn SetLastError(err: u32);
-    fn GetLastError() -> u32;
 }
 
 const SW_SHOW: i32 = 5;
@@ -154,10 +150,6 @@ fn execute_command(cmd: Cmd) -> bool {
             }
             false
         }
-        Cmd::Activate { hwnd, reply } => {
-            let _ = reply.send(activate_window(hwnd));
-            false
-        }
         Cmd::Focus { reply } => {
             let _ = reply.send(unsafe { GetFocus() } as usize);
             false
@@ -171,29 +163,6 @@ fn execute_command(cmd: Cmd) -> bool {
             let _ = reply.send(());
             true
         }
-    }
-}
-
-/// 置前台并聚焦：每次调用前清零末次错误，调用后立即读取并结构化回传，
-/// 绝不把返回零臆断为某个具体系统原因（原因未知即只报码与错误值）。
-fn activate_window(hwnd_raw: usize) -> ActivateOutcome {
-    let hwnd = hwnd_raw as *mut c_void;
-    let (set_fg_ok, set_fg_err, set_focus_ok, set_focus_err, focus_returned) = unsafe {
-        SetLastError(0);
-        let fg_ok = SetForegroundWindow(hwnd) != 0;
-        let fg_err = GetLastError();
-        SetLastError(0);
-        let focus = SetFocus(hwnd);
-        let focus_ok = !focus.is_null();
-        let focus_err = GetLastError();
-        (fg_ok, fg_err, focus_ok, focus_err, focus as usize)
-    };
-    ActivateOutcome {
-        set_foreground_ok: set_fg_ok,
-        set_foreground_last_error: set_fg_err,
-        set_focus_ok,
-        set_focus_last_error: set_focus_err,
-        focus_returned_raw: focus_returned,
     }
 }
 

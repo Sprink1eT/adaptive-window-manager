@@ -79,6 +79,110 @@ fn probe_reason_for(root: &Path, mark: u64, serial: u64, outcome_reason: &str) -
     }
 }
 
+/// 取字段值：令牌须精确以 `{name}=` 起头，值原样交调用方校验。
+fn field_value<'a>(token: &'a str, name: &str) -> Option<&'a str> {
+    token.strip_prefix(name)?.strip_prefix('=')
+}
+
+/// 布尔字段校验：仅接受 `true`/`false` 字面量。
+fn parse_bool_field(token: &str, name: &str) -> Option<bool> {
+    match field_value(token, name)? {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
+}
+
+/// 可选布尔字段校验：仅接受 `true`/`false`/`none` 字面量。
+fn parse_opt_bool_field(token: &str, name: &str) -> Option<Option<bool>> {
+    match field_value(token, name)? {
+        "true" => Some(Some(true)),
+        "false" => Some(Some(false)),
+        "none" => Some(None),
+        _ => None,
+    }
+}
+
+/// 无符号数字段校验：须纯数字且可解析为 `u32`；`none` 仅可选字段接受。
+fn parse_u32_field(token: &str, name: &str, allow_none: bool) -> Option<Option<u32>> {
+    let value = field_value(token, name)?;
+    if allow_none && value == "none" {
+        return Some(None);
+    }
+    if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some(Some(value.parse().ok()?))
+}
+
+/// 严格形状解析一行同次交互诊断：
+/// `[{digits}] auto_fit probe interaction window={serial} detail={code} complete={bool} gui_present={bool} in_move_size={bool|none} focused={bool|none} caret_visible={bool|none} last_input_age_ms={u32|none} typing_idle_ms={u32}`。
+/// 任一字段不合格式整行作废；摘要由已校验值重组，绝不回显原始行。
+fn parse_interaction_line(line: &str) -> Option<(u64, String)> {
+    let line = line.trim_end_matches(['\r', '\n']);
+    let after_bracket = line.strip_prefix('[')?;
+    let (stamp, rest) = after_bracket.split_once(']')?;
+    if stamp.is_empty() || !stamp.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let after_window = rest.strip_prefix(" auto_fit probe interaction window=")?;
+    let tokens: Vec<&str> = after_window.split(' ').collect();
+    if tokens.len() != 9 || tokens[0].is_empty() || !tokens[0].bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let serial: u64 = tokens[0].parse().ok()?;
+    let detail = field_value(tokens[1], "detail")?;
+    if !adaptive_wm::ipc::error::is_stable_code(detail) {
+        return None;
+    }
+    let complete = parse_bool_field(tokens[2], "complete")?;
+    let gui_present = parse_bool_field(tokens[3], "gui_present")?;
+    let in_move_size = parse_opt_bool_field(tokens[4], "in_move_size")?;
+    let focused = parse_opt_bool_field(tokens[5], "focused")?;
+    let caret_visible = parse_opt_bool_field(tokens[6], "caret_visible")?;
+    let age = parse_u32_field(tokens[7], "last_input_age_ms", true)?;
+    let typing_idle = parse_u32_field(tokens[8], "typing_idle_ms", false)??;
+    let opt_bool = |value: Option<bool>| match value {
+        Some(flag) => flag.to_string(),
+        None => "none".to_owned(),
+    };
+    let age_text = match age {
+        Some(number) => number.to_string(),
+        None => "none".to_owned(),
+    };
+    Some((
+        serial,
+        format!(
+            "detail={detail} complete={complete} gui_present={gui_present} in_move_size={} focused={} caret_visible={} last_input_age_ms={age_text} typing_idle_ms={typing_idle}",
+            opt_bool(in_move_size),
+            opt_bool(focused),
+            opt_bool(caret_visible)
+        ),
+    ))
+}
+
+/// 按 `(标记, serial)` 关联本轮片段内的同次交互诊断行（脱敏摘要）。
+/// 缺失、不可读或零匹配统一标无匹配；两条以上标歧义，绝不取首条或末条。
+fn probe_interaction_for(root: &Path, mark: u64, serial: u64) -> String {
+    let mut hits: Vec<String> = Vec::new();
+    if let Some(bytes) = read_slice(root, mark) {
+        let text = String::from_utf8_lossy(&bytes);
+        for line in text.lines() {
+            let Some((line_serial, summary)) = parse_interaction_line(line) else {
+                continue;
+            };
+            if line_serial == serial {
+                hits.push(summary);
+            }
+        }
+    }
+    match hits.len() {
+        0 => "未知(无匹配)".to_owned(),
+        1 => hits.into_iter().next().expect("恰一条已由长度保证"),
+        count => format!("未知(日志歧义:count={count})"),
+    }
+}
+
 /// 发现期交互信号的脱敏格式化（仅布尔与毫秒数，缺失标「未知」）。
 pub(super) fn format_signals(signals: &InteractionSignals) -> String {
     let gui = match signals.gui {
@@ -107,5 +211,10 @@ impl Ctx {
     /// 只读本轮标记之后新增的日志片段，按 `serial` 关联探针跳过原因。
     pub(crate) fn probe_reason(&self, mark: u64, serial: u64, outcome_reason: &str) -> String {
         probe_reason_for(self.guard.path(), mark, serial, outcome_reason)
+    }
+
+    /// 只读同一片段内的同次交互诊断行，按 `serial` 关联脱敏摘要。
+    pub(crate) fn probe_interaction(&self, mark: u64, serial: u64) -> String {
+        probe_interaction_for(self.guard.path(), mark, serial)
     }
 }

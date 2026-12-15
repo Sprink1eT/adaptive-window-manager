@@ -1,12 +1,14 @@
-//! 自建靶窗门面（示例专用）：创建/销毁/激活全部经 `TargetUiThread`
+//! 自建靶窗门面（示例专用）：创建/销毁全部经 `TargetUiThread`
 //! 在建窗同线程执行（见 `ui_thread` 模块），主线程只收发同步命令应答。
-//! 绝不注入任何合成输入（无 SendInput 类调用），不碰外部窗口。
+//! 绝不注入任何合成输入、不主动抢焦点，不碰外部窗口。
 #![allow(dead_code)]
 
 use std::ffi::c_void;
 use std::sync::Arc;
 
-use super::ui_thread::{ui_thread, ActivateOutcome, CreateReq, TargetUiThread, UiCallError};
+use super::ui_thread::{
+    new_independent_ui_thread, ui_thread, CreateReq, TargetUiThread, UiCallError,
+};
 
 /// 不透明窗口句柄包装（仅本示例内流转自建窗句柄）。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -40,6 +42,8 @@ pub struct TestWindow {
     hwnd: Wnd,
     ui: Arc<TargetUiThread>,
     destroyed: bool,
+    /// 独立线程窗（焦点对照窗）：销毁后同步关停其独立 UI 线程，零残留。
+    independent_ui: bool,
 }
 
 impl TestWindow {
@@ -85,6 +89,25 @@ impl TestWindow {
         )
     }
 
+    /// 创建焦点对照窗（#168 L2）：在本进程新建的独立 UI 线程实例上建窗，
+    /// 与目标窗不共享同一线程焦点队列，随窗销毁同步关停独立线程。
+    /// 程序绝不主动激活它，焦点只能来自用户真实点击。
+    pub fn create_focus_control(x: i32, y: i32, width: i32, height: i32) -> Self {
+        let ui = new_independent_ui_thread().expect("独立 UI 线程应启动");
+        Self::create_with(
+            ui,
+            true,
+            "BUTTON",
+            "STEP 4: Click THIS window once, then hands off (stay still ~2s).",
+            WS_VISIBLE | WS_BORDER | WS_TABSTOP,
+            0,
+            x,
+            y,
+            width,
+            height,
+        )
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn create(
         class: &str,
@@ -96,8 +119,34 @@ impl TestWindow {
         width: i32,
         height: i32,
     ) -> Self {
+        Self::create_with(
+            ui_thread(),
+            false,
+            class,
+            text,
+            style,
+            ex_style,
+            x,
+            y,
+            width,
+            height,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_with(
+        ui: Arc<TargetUiThread>,
+        independent_ui: bool,
+        class: &str,
+        text: &str,
+        style: u32,
+        ex_style: u32,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+    ) -> Self {
         // 全部建窗发生在 UI 消息泵线程内（跨线程同步应答）。
-        let ui = ui_thread();
         let hwnd = ui
             .create(CreateReq {
                 class: class.to_owned(),
@@ -114,6 +163,7 @@ impl TestWindow {
             hwnd,
             ui,
             destroyed: false,
+            independent_ui,
         }
     }
 
@@ -137,6 +187,16 @@ impl TestWindow {
         self.ui.show(self.hwnd);
     }
 
+    /// 本窗 UI 线程口径的只读前台回读（通道故障经 `UiCallError` 明示）。
+    pub fn foreground_hwnd(&self) -> Result<Wnd, UiCallError> {
+        self.ui.foreground()
+    }
+
+    /// 本窗 UI 线程口径的只读焦点回读（通道故障经 `UiCallError` 明示）。
+    pub fn focus_hwnd(&self) -> Result<Wnd, UiCallError> {
+        self.ui.focus()
+    }
+
     pub fn destroy(&mut self) {
         if self.destroyed {
             return;
@@ -150,6 +210,9 @@ impl TestWindow {
         }
         self.destroyed = true;
         assert!(!self.is_alive(), "销毁后自建靶窗句柄必须已失效");
+        if self.independent_ui {
+            self.ui.shutdown();
+        }
     }
 }
 
@@ -163,6 +226,9 @@ impl Drop for TestWindow {
                 }
             }
             self.destroyed = true;
+            if self.independent_ui {
+                self.ui.shutdown();
+            }
         }
     }
 }
@@ -176,12 +242,6 @@ pub fn shutdown_target_ui_thread() {
 /// 通道故障经 `UiCallError` 明示，绝不吞成空句柄。
 pub fn foreground_window() -> Result<Wnd, UiCallError> {
     ui_thread().foreground()
-}
-
-/// 尝试把自建活跃窗置前台并聚焦（建窗同线程执行，焦点才准确落位），
-/// 返回结构化结果区分通道故障与置前台被拒。
-pub fn try_activate(hwnd: Wnd) -> Result<ActivateOutcome, UiCallError> {
-    ui_thread().activate(hwnd)
 }
 
 /// 当前焦点窗口（在建窗同线程读取，仅与自建窗句柄比对相等性）；

@@ -4,6 +4,7 @@
 //! 验等待期跳过；第三扇不触碰验命中手调几何并撤销。
 use std::time::Duration;
 
+use wm_core::frame_geometry::Rect;
 use wm_core::monitor_geometry::{convert_stored_geometry, CurrentMonitor, StoredGeometry};
 use wm_win::window_actions::enumerate_monitors;
 use wm_win::window_observation::ObservationEvent;
@@ -24,6 +25,14 @@ pub(super) fn run() -> i32 {
     }
     step_wait_conflict(&mut ctx);
     step_clean_hit(&mut ctx);
+    match manual_expected(&ctx) {
+        Some(expected) => crate::focus::step_focus_kept(&mut ctx, expected),
+        None => ctx.check(
+            "focus_kept",
+            false,
+            "缺少手调记录，无法核对焦点验收预期几何",
+        ),
+    }
     let (failures, cleaned) = ctx.finish();
     let mut failures = failures;
     if !cleaned {
@@ -83,6 +92,7 @@ fn step_manual_record(ctx: &mut Ctx) -> bool {
 /// 第 2 步：等待期冲突——新窗出现后 4 秒内真实拖动标题栏，验跳过零写入。
 fn step_wait_conflict(ctx: &mut Ctx) {
     ctx.rt().set_auto_fit_prewrite_delay_ms(4000);
+    let log_mark = ctx.log_mark();
     let mut second = TestWindow::create_prompt(
         "STEP 2: Within 4 seconds, drag THIS window by its title bar.",
         260,
@@ -93,10 +103,16 @@ fn step_wait_conflict(ctx: &mut Ctx) {
     let info = ctx.wait_new_window("等待期冲突新窗");
     let outcome = ctx.wait_outcome(info.serial, Duration::from_secs(600), "等待期冲突判定");
     ctx.rt().set_auto_fit_prewrite_delay_ms(0);
+    let probe_reason = ctx.probe_reason(log_mark, info.serial, &outcome.reason_code);
+    let probe_interaction = ctx.probe_interaction(log_mark, info.serial);
+    let discover_signals = crate::diag::format_signals(&info.signals);
     ctx.check(
         "wait_conflict_skipped",
         !outcome.adapted && outcome.reason_code == "user_interacting",
-        "等待期拖动应触发跳过（若显示 adapted 说明未在 4 秒内真实拖动，请重试）",
+        &format!(
+            "round=wait_conflict_skipped serial={} outcome_kind={} reason={} probe_reason={probe_reason} probe_interaction={probe_interaction} discover_signals={discover_signals} 等待期拖动应触发跳过（若显示 adapted 说明未在 4 秒内真实拖动，请重试）",
+            info.serial, outcome.outcome_kind, outcome.reason_code
+        ),
     );
     if outcome.adapted {
         let _ = ctx.rt().execute_auto_fit_undo_last();
@@ -128,21 +144,46 @@ fn step_clean_hit(ctx: &mut Ctx) {
         ctx.check("hit_manual_geometry", false, "手调记录不可换算到当前显示器");
         return;
     };
+    let log_mark = ctx.log_mark();
     let mut third =
         TestWindow::create_prompt("STEP 3: Do not touch this window.", 340, 300, 520, 360);
     let info = ctx.wait_new_window("命中手调几何新窗");
     let pre_rect = info.rect.expect("应有适配前矩形");
     let outcome = ctx.wait_outcome(info.serial, Duration::from_secs(30), "命中判定");
+    let probe_reason = ctx.probe_reason(log_mark, info.serial, &outcome.reason_code);
+    let probe_interaction = ctx.probe_interaction(log_mark, info.serial);
+    let discover_signals = crate::diag::format_signals(&info.signals);
     ctx.check(
         "hit_manual_geometry",
         outcome.adapted && within(ctx.visible(&info.identity), expected),
-        &format!("回读应达手调几何换算值 {expected:?}，实际 {outcome:?}"),
+        &format!(
+            "round=hit_manual_geometry serial={} outcome_kind={} reason={} probe_reason={probe_reason} probe_interaction={probe_interaction} discover_signals={discover_signals} 回读应达手调几何换算值 {expected:?}，实际 {outcome:?}",
+            info.serial, outcome.outcome_kind, outcome.reason_code
+        ),
     );
     let undo_ok = ctx.rt().execute_auto_fit_undo_last().is_ok()
         && within(ctx.visible(&info.identity), pre_rect);
     ctx.check("undo_restores", undo_ok, "撤销应还原第三扇窗原矩形");
     third.destroy();
     ctx.drain_events_quiet(Duration::from_millis(600));
+}
+
+/// 第 4 步预期几何：与第 3 步同口径，按第 1 步记录换算到当前显示器。
+fn manual_expected(ctx: &Ctx) -> Option<Rect> {
+    let app_key = ctx.app_key.as_deref()?;
+    let record = ctx.rt().get_auto_fit_manual_geometry(app_key)?;
+    convert_stored_geometry(
+        StoredGeometry {
+            offset_x: record.offset_x,
+            offset_y: record.offset_y,
+            width: record.width,
+            height: record.height,
+            record_dpi: record.dpi,
+        },
+        &record.monitor_key,
+        &current_monitors(),
+    )
+    .ok()
 }
 
 fn current_monitors() -> Vec<CurrentMonitor> {
