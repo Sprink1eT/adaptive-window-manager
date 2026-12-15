@@ -236,8 +236,12 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+/// 每实例唯一类名：原子序号防同进程多 UI 线程重复注册同名类冲突
+/// （同 `window_observation/worker` 先例），各自退出时照常注销。
 fn unique_class_name() -> Vec<u16> {
-    format!("AdaptiveWM_AutoFitCheckMsg_{}", std::process::id())
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let serial = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("AdaptiveWM_AutoFitCheckMsg_{}_{serial}", std::process::id())
         .encode_utf16()
         .chain(std::iter::once(0))
         .collect()
