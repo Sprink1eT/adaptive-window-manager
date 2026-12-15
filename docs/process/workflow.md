@@ -35,7 +35,7 @@
 
 - 对应的 Issue 写明了要做什么、怎样算完成。
 - 总管在 Issue 标风险档，PR 取实际最高风险。标签未建时写正文。审查者和用户可升档，不能降档。需要前端复核时按[交接规则](ai-roles.md#审查与验收)标注。
-- 最终 SHA 的 CI 全绿（格式、lint、测试、构建），按下表补齐证据，再由云端 Claude 复核最终 SHA。
+- 最终 SHA 的 CI 全绿（格式、lint、测试、构建），按下表补齐证据，再由云端 Claude 复核最终 SHA；按 [ADR 0012](../decisions/0012-unattended-batch.md)，仅在有效批次内有明示例外。
 - 新逻辑有测试；改动真实窗口行为的，附用户 Windows 实测结果。
 - 牵涉的文档同步改了：契约、ADR 状态、`CHANGELOG.md` 的“未发布”段。
 - PR 描述按模板填完，写明由哪个 Agent 完成。
@@ -52,7 +52,7 @@
 
 ### 合并分工
 
-有效批次内的明示例外见提议中的 [ADR 0012](../decisions/0012-unattended-batch.md)，用户合并后方生效。
+按 [ADR 0012](../decisions/0012-unattended-batch.md)，仅在有效批次内有明示例外。
 
 按 [ADR 0009](../decisions/0009-cloud-review-and-merge.md) 执行。云端秘书发现问题时不合并，反馈用户，由总管按原链路组织返修。新提交须重新核对受影响的检查与复核结论。通过后按以下优先级执行。
 
