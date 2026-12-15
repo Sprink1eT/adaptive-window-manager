@@ -83,7 +83,10 @@ impl AutoFitToastService {
         }
     }
 
-    pub(crate) fn begin_bound_undo(
+    /// 检查 ③–⑩（不含接受推进）：调用方须在 toast→undo 锁序下喂入同一临界区
+    /// 读到的相位与最新组，并在 Execute 后立即于同锁内 begin_undo 出栈，
+    /// 出栈成功才调 accept_bound_undo——先验后弹同锁原子完成，杜绝 TOCTOU。
+    pub(crate) fn check_bound_undo(
         &mut self,
         request: &UndoAutoFitToastRequest,
         now_ms: u64,
@@ -113,16 +116,8 @@ impl AutoFitToastService {
             return BoundUndoBegin::Done(stale_with(snapshot));
         }
         // ⑧ 到期：先推进 expired 再回精确结果（绝不撤销已过期提示）。
-        if snapshot
-            .expires_at_ms
-            .is_some_and(|expires| now_ms >= expires)
-        {
-            self.transition(&toast_id, AutoFitToastPhase::Expired, now_ms, effects);
-            effects.hide = Some(self.hide_request(&toast_id, TOAST_HIDE_GRACE_MS));
-            return BoundUndoBegin::Done(UndoAutoFitToastResponse {
-                result: UndoAutoFitToastResult::Expired,
-                toast: Some(self.record(&toast_id).snapshot.clone()),
-            });
+        if let Some(done) = self.bound_expiry_check(&toast_id, &snapshot, now_ms, effects) {
+            return BoundUndoBegin::Done(done);
         }
         // ⑨ 忙：不消费、不改修订，前端可再次点击。
         if !undo_is_idle {
@@ -140,12 +135,44 @@ impl AutoFitToastService {
                 toast: Some(self.record(&toast_id).snapshot.clone()),
             });
         }
-        // ⑪ 接受：先推进 consumed(+修订)，恢复全程由集成层在其后执行。
-        self.transition(&toast_id, AutoFitToastPhase::Consumed, now_ms, effects);
         BoundUndoBegin::Execute { toast_id }
     }
 
-    /// 绑定撤销第 ⑪ 步收尾：成功保持 consumed；整轮待重试转 undo_failed 常驻。
+    /// 第 ⑧ 步到期检查：已到期则推进 Expired(+修订、要求托管隐藏）并回结果。
+    fn bound_expiry_check(
+        &mut self,
+        toast_id: &str,
+        snapshot: &AutoFitToastSnapshot,
+        now_ms: u64,
+        effects: &mut ToastEffects,
+    ) -> Option<UndoAutoFitToastResponse> {
+        if !snapshot
+            .expires_at_ms
+            .is_some_and(|expires| now_ms >= expires)
+        {
+            return None;
+        }
+        self.transition(toast_id, AutoFitToastPhase::Expired, now_ms, effects);
+        effects.hide = Some(self.hide_request(toast_id, TOAST_HIDE_GRACE_MS));
+        Some(UndoAutoFitToastResponse {
+            result: UndoAutoFitToastResult::Expired,
+            toast: Some(self.record(toast_id).snapshot.clone()),
+        })
+    }
+
+    /// 第 ⑪ 步接受推进：出栈成功后调用，推进 consumed(+修订）并发射其事件。
+    /// 这是成功路径唯一的 consumed 发射点，finish 不得重复发射同一修订。
+    pub(crate) fn accept_bound_undo(
+        &mut self,
+        toast_id: &str,
+        now_ms: u64,
+        effects: &mut ToastEffects,
+    ) {
+        self.transition(toast_id, AutoFitToastPhase::Consumed, now_ms, effects);
+    }
+
+    /// 绑定撤销第 ⑪ 步收尾：成功分支不重复发射（consumed 已在接受时发射一次），
+    /// 仅调度 Undone 的 1350ms 延后隐藏；整轮待重试正常转 undo_failed 并发射。
     pub(crate) fn finish_bound_undo(
         &mut self,
         toast_id: &str,
@@ -156,7 +183,6 @@ impl AutoFitToastService {
     ) -> UndoAutoFitToastResponse {
         if !final_retry {
             let snapshot = self.record(toast_id).snapshot.clone();
-            effects.emits.push(snapshot.clone());
             effects.hide = Some(self.hide_request(toast_id, TOAST_UNDO_STAY_MS));
             return UndoAutoFitToastResponse {
                 result: UndoAutoFitToastResult::Undone,
@@ -230,64 +256,29 @@ impl AutoFitToastService {
                 }
             };
         let snapshot = self.record(&toast_id).snapshot.clone();
-        let stale = OpenMainForUndoResponse {
-            result: OpenMainForUndoResult::StaleState,
-            toast: Some(snapshot.clone()),
-        };
-        match snapshot.phase {
-            AutoFitToastPhase::UndoFailed => {
-                if request.expected_revision == snapshot.revision {
-                    OpenMainForUndoResponse {
-                        result: OpenMainForUndoResult::Opened,
-                        toast: Some(snapshot),
-                    }
-                } else {
-                    stale
-                }
-            }
-            AutoFitToastPhase::Shown => {
-                if request.expected_revision == snapshot.revision {
-                    OpenMainForUndoResponse {
-                        result: OpenMainForUndoResult::NotFailed,
-                        toast: Some(snapshot),
-                    }
-                } else {
-                    stale
-                }
-            }
-            AutoFitToastPhase::Expired => {
-                let result = if request.expected_revision <= snapshot.revision {
-                    OpenMainForUndoResult::Expired
-                } else {
-                    OpenMainForUndoResult::StaleState
-                };
-                OpenMainForUndoResponse {
-                    result,
-                    toast: Some(snapshot),
-                }
-            }
-            AutoFitToastPhase::Superseded => {
-                let result = if request.expected_revision <= snapshot.revision {
-                    OpenMainForUndoResult::Superseded
-                } else {
-                    OpenMainForUndoResult::StaleState
-                };
-                OpenMainForUndoResponse {
-                    result,
-                    toast: Some(snapshot),
-                }
-            }
-            AutoFitToastPhase::Consumed | AutoFitToastPhase::Closed => {
-                let result = if request.expected_revision <= snapshot.revision {
-                    OpenMainForUndoResult::NotFailed
-                } else {
-                    OpenMainForUndoResult::StaleState
-                };
-                OpenMainForUndoResponse {
-                    result,
-                    toast: Some(snapshot),
-                }
-            }
+        OpenMainForUndoResponse {
+            result: open_main_result_for(&snapshot, request.expected_revision),
+            toast: Some(snapshot),
         }
+    }
+}
+
+/// 开主窗结果映射（纯判定）：失败态须修订相等才 opened；活跃态 shown
+/// 须相等才 not_failed；其余终态期望不越过当前修订才回精确终态结果。
+fn open_main_result_for(
+    snapshot: &AutoFitToastSnapshot,
+    expected_revision: u64,
+) -> OpenMainForUndoResult {
+    let exact = expected_revision == snapshot.revision;
+    let within = expected_revision <= snapshot.revision;
+    match snapshot.phase {
+        AutoFitToastPhase::UndoFailed if exact => OpenMainForUndoResult::Opened,
+        AutoFitToastPhase::Shown if exact => OpenMainForUndoResult::NotFailed,
+        AutoFitToastPhase::Expired if within => OpenMainForUndoResult::Expired,
+        AutoFitToastPhase::Superseded if within => OpenMainForUndoResult::Superseded,
+        AutoFitToastPhase::Consumed | AutoFitToastPhase::Closed if within => {
+            OpenMainForUndoResult::NotFailed
+        }
+        _ => OpenMainForUndoResult::StaleState,
     }
 }

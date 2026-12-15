@@ -247,6 +247,11 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
                     );
                     self.issue_auto_fit_toast(gid, 1, fitted);
                 }
+            } else {
+                // 已入栈新组但未达成功口径（如 partial）：不签发新提示，
+                // 旧 shown 绑定组已不再最新，及时推 superseded（锁外调用，
+                // 其内部按 undo→toast 的先后分离口径取最新组再定格）。
+                self.toast_supersede_if_stale();
             }
         }
         let elapsed_ms = self

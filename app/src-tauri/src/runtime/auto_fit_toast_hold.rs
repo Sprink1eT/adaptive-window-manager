@@ -99,66 +99,95 @@ impl AutoFitToastService {
         effects: &mut ToastEffects,
     ) -> SetAutoFitToastHoldResponse {
         let snapshot = self.record(toast_id).snapshot.clone();
-        let expires = snapshot.expires_at_ms.unwrap_or(u64::MAX);
         let cap = snapshot.issued_at_ms + AUTO_FIT_HARD_CAP_MS;
-        let due = now_ms >= expires;
-        let current = |service: &Self| service.record(toast_id).snapshot.clone();
+        let due = now_ms >= snapshot.expires_at_ms.unwrap_or(u64::MAX);
+        if due {
+            return self.expire_for_hold(toast_id, now_ms, effects);
+        }
         match action {
-            AutoFitHoldAction::Hold => {
-                if due {
-                    self.transition(toast_id, AutoFitToastPhase::Expired, now_ms, effects);
-                    effects.hide = Some(self.hide_request(toast_id, TOAST_HIDE_GRACE_MS));
-                    return SetAutoFitToastHoldResponse {
-                        result: AutoFitHoldResult::Expired,
-                        toast: Some(current(self)),
-                    };
-                }
-                if snapshot.held {
-                    return SetAutoFitToastHoldResponse {
-                        result: AutoFitHoldResult::AlreadyHeld,
-                        toast: Some(snapshot),
-                    };
-                }
-                let record = self.records.get_mut(toast_id).expect("墓碑必存在");
-                record.snapshot.held = true;
-                record.snapshot.expires_at_ms = Some(cap);
-                record.snapshot.revision = record.snapshot.revision.saturating_add(1);
-                record.snapshot.changed_at_ms = now_ms;
-                let snapshot = record.snapshot.clone();
-                effects.emits.push(snapshot.clone());
-                SetAutoFitToastHoldResponse {
-                    result: AutoFitHoldResult::Held,
-                    toast: Some(snapshot),
-                }
-            }
+            AutoFitHoldAction::Hold => self.apply_hold(toast_id, &snapshot, cap, now_ms, effects),
             AutoFitHoldAction::Release => {
-                if due {
-                    self.transition(toast_id, AutoFitToastPhase::Expired, now_ms, effects);
-                    effects.hide = Some(self.hide_request(toast_id, TOAST_HIDE_GRACE_MS));
-                    return SetAutoFitToastHoldResponse {
-                        result: AutoFitHoldResult::Expired,
-                        toast: Some(current(self)),
-                    };
-                }
-                if !snapshot.held {
-                    return SetAutoFitToastHoldResponse {
-                        result: AutoFitHoldResult::AlreadyReleased,
-                        toast: Some(snapshot),
-                    };
-                }
-                let new_expires = (now_ms + AUTO_FIT_RELEASE_GRACE_MS).min(cap);
-                let record = self.records.get_mut(toast_id).expect("墓碑必存在");
-                record.snapshot.held = false;
-                record.snapshot.expires_at_ms = Some(new_expires);
-                record.snapshot.revision = record.snapshot.revision.saturating_add(1);
-                record.snapshot.changed_at_ms = now_ms;
-                let snapshot = record.snapshot.clone();
-                effects.emits.push(snapshot.clone());
-                SetAutoFitToastHoldResponse {
-                    result: AutoFitHoldResult::Released,
-                    toast: Some(snapshot),
-                }
+                self.apply_release(toast_id, &snapshot, cap, now_ms, effects)
             }
         }
+    }
+
+    /// 悬停中/常规到期共用：推进 Expired(+修订）并发射事件并要求托管隐藏。
+    fn expire_for_hold(
+        &mut self,
+        toast_id: &str,
+        now_ms: u64,
+        effects: &mut ToastEffects,
+    ) -> SetAutoFitToastHoldResponse {
+        self.transition(toast_id, AutoFitToastPhase::Expired, now_ms, effects);
+        effects.hide = Some(self.hide_request(toast_id, TOAST_HIDE_GRACE_MS));
+        SetAutoFitToastHoldResponse {
+            result: AutoFitHoldResult::Expired,
+            toast: Some(self.record(toast_id).snapshot.clone()),
+        }
+    }
+
+    /// hold 生效：置 held、截止推至硬上限、修订 +1 并发射（已悬停则幂等）。
+    fn apply_hold(
+        &mut self,
+        toast_id: &str,
+        snapshot: &AutoFitToastSnapshot,
+        cap: u64,
+        now_ms: u64,
+        effects: &mut ToastEffects,
+    ) -> SetAutoFitToastHoldResponse {
+        if snapshot.held {
+            return SetAutoFitToastHoldResponse {
+                result: AutoFitHoldResult::AlreadyHeld,
+                toast: Some(snapshot.clone()),
+            };
+        }
+        let updated = self.mutate_hold_state(toast_id, true, cap, now_ms, effects);
+        SetAutoFitToastHoldResponse {
+            result: AutoFitHoldResult::Held,
+            toast: Some(updated),
+        }
+    }
+
+    /// release 生效：清 held、新截止取 min(now+2000, 硬上限）、修订 +1 并发射。
+    fn apply_release(
+        &mut self,
+        toast_id: &str,
+        snapshot: &AutoFitToastSnapshot,
+        cap: u64,
+        now_ms: u64,
+        effects: &mut ToastEffects,
+    ) -> SetAutoFitToastHoldResponse {
+        if !snapshot.held {
+            return SetAutoFitToastHoldResponse {
+                result: AutoFitHoldResult::AlreadyReleased,
+                toast: Some(snapshot.clone()),
+            };
+        }
+        let new_expires = (now_ms + AUTO_FIT_RELEASE_GRACE_MS).min(cap);
+        let updated = self.mutate_hold_state(toast_id, false, new_expires, now_ms, effects);
+        SetAutoFitToastHoldResponse {
+            result: AutoFitHoldResult::Released,
+            toast: Some(updated),
+        }
+    }
+
+    /// held 翻转的共同落点：写截止、修订 +1、落时刻，并把新快照入发射队列。
+    fn mutate_hold_state(
+        &mut self,
+        toast_id: &str,
+        held: bool,
+        expires_at_ms: u64,
+        now_ms: u64,
+        effects: &mut ToastEffects,
+    ) -> AutoFitToastSnapshot {
+        let record = self.records.get_mut(toast_id).expect("墓碑必存在");
+        record.snapshot.held = held;
+        record.snapshot.expires_at_ms = Some(expires_at_ms);
+        record.snapshot.revision = record.snapshot.revision.saturating_add(1);
+        record.snapshot.changed_at_ms = now_ms;
+        let snapshot = record.snapshot.clone();
+        effects.emits.push(snapshot.clone());
+        snapshot
     }
 }

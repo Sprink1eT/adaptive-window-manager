@@ -165,7 +165,7 @@ fn 服务层签发与检查顺序_令牌先于相位且终态精确反馈() {
         undo_token: "forged".into(),
         ..undo_req(&snap)
     };
-    match svc.begin_bound_undo(&forged, 2000, true, Some(1), &mut effects) {
+    match svc.check_bound_undo(&forged, 2000, true, Some(1), &mut effects) {
         BoundUndoBegin::Done(resp) => {
             assert_eq!(resp.result, UndoAutoFitToastResult::StaleState);
             assert_eq!(resp.toast.unwrap().phase, AutoFitToastPhase::Shown);
@@ -177,12 +177,12 @@ fn 服务层签发与检查顺序_令牌先于相位且终态精确反馈() {
         session_id: "other".into(),
         ..undo_req(&snap)
     };
-    match svc.begin_bound_undo(&wrong_session, 2000, true, Some(1), &mut effects) {
+    match svc.check_bound_undo(&wrong_session, 2000, true, Some(1), &mut effects) {
         BoundUndoBegin::Done(resp) => assert!(resp.toast.is_none()),
         BoundUndoBegin::Execute { .. } => panic!("错会话绝不执行"),
     }
     // 忙（⑨）：不消费修订不变。
-    match svc.begin_bound_undo(&undo_req(&snap), 2000, false, Some(1), &mut effects) {
+    match svc.check_bound_undo(&undo_req(&snap), 2000, false, Some(1), &mut effects) {
         BoundUndoBegin::Done(resp) => {
             assert_eq!(resp.result, UndoAutoFitToastResult::Busy);
             assert_eq!(resp.toast.unwrap().revision, 1);
@@ -190,12 +190,12 @@ fn 服务层签发与检查顺序_令牌先于相位且终态精确反馈() {
         BoundUndoBegin::Execute { .. } => panic!("忙时不执行"),
     }
     // 绑定组不是最新（⑩）：推 superseded。
-    match svc.begin_bound_undo(&undo_req(&snap), 2000, true, Some(2), &mut effects) {
+    match svc.check_bound_undo(&undo_req(&snap), 2000, true, Some(2), &mut effects) {
         BoundUndoBegin::Done(resp) => assert_eq!(resp.result, UndoAutoFitToastResult::Superseded),
         BoundUndoBegin::Execute { .. } => panic!("非最新组不执行"),
     }
     // 迟到重复点击（⑥）：期望修订 1 ≤ 终态修订 2 → already_consumed 精确反馈（此处复核 superseded 同理）。
-    let late = svc.begin_bound_undo(&undo_req(&snap), 3000, true, Some(2), &mut effects);
+    let late = svc.check_bound_undo(&undo_req(&snap), 3000, true, Some(2), &mut effects);
     match late {
         BoundUndoBegin::Done(resp) => assert_eq!(resp.result, UndoAutoFitToastResult::Superseded),
         BoundUndoBegin::Execute { .. } => panic!("终态不执行"),
@@ -208,7 +208,7 @@ fn 服务层到期推进与过期不撤销() {
     let snap = issued(&mut svc);
     let mut effects = ToastEffects::default();
     // ⑧ 刚好达截止即过期（now >= expires），且绝不进执行段。
-    match svc.begin_bound_undo(&undo_req(&snap), 11_000, true, Some(1), &mut effects) {
+    match svc.check_bound_undo(&undo_req(&snap), 11_000, true, Some(1), &mut effects) {
         BoundUndoBegin::Done(resp) => {
             assert_eq!(resp.result, UndoAutoFitToastResult::Expired);
             let toast = resp.toast.unwrap();
@@ -306,4 +306,51 @@ fn 服务层开主窗仅失败态且修订相等() {
         svc.open_main_for_undo(&open_req(4)).result,
         OpenMainForUndoResult::NotFailed
     );
+}
+
+#[test]
+fn 接受推进只发一次consumed且收尾成功不重发() {
+    let mut svc = service();
+    let snap = issued(&mut svc);
+    let mut effects = ToastEffects::default();
+    // 检查通过（Execute）本身不改相位、不发射；接受推进才发 consumed 一次。
+    match svc.check_bound_undo(&undo_req(&snap), 2000, true, Some(1), &mut effects) {
+        BoundUndoBegin::Execute { toast_id } => {
+            assert!(effects.emits.is_empty(), "检查阶段不得发射");
+            svc.accept_bound_undo(&toast_id, 2000, &mut effects);
+            assert_eq!(effects.emits.len(), 1, "接受推进恰发一次 consumed");
+            assert_eq!(effects.emits[0].phase, AutoFitToastPhase::Consumed);
+            assert_eq!(effects.emits[0].revision, 2);
+            // 成功收尾：不再发射同一修订，只调度 1350ms 延后隐藏守卫。
+            let mut finish_effects = ToastEffects::default();
+            let resp = svc.finish_bound_undo(&toast_id, false, None, 3000, &mut finish_effects);
+            assert_eq!(resp.result, UndoAutoFitToastResult::Undone);
+            assert!(
+                finish_effects.emits.is_empty(),
+                "成功路径绝不重复发射 consumed"
+            );
+            let hide = finish_effects.hide.expect("应调度延后隐藏");
+            assert_eq!(hide.delay_ms, 1350);
+            assert_eq!(hide.key.1, snap.toast_seq);
+            assert_eq!(hide.key.2, 2, "隐藏守卫锁定接受时的 consumed 修订");
+        }
+        BoundUndoBegin::Done(_) => panic!("合法绑定撤销应进 Execute"),
+    }
+    // 失败收尾：正常推进 consumed → undo_failed（修订再 +1）并发射事件。
+    let mut svc2 = service();
+    let snap2 = issued(&mut svc2);
+    let mut effects2 = ToastEffects::default();
+    let toast_id =
+        match svc2.check_bound_undo(&undo_req(&snap2), 2000, true, Some(1), &mut effects2) {
+            BoundUndoBegin::Execute { toast_id } => toast_id,
+            BoundUndoBegin::Done(_) => panic!("应进 Execute"),
+        };
+    svc2.accept_bound_undo(&toast_id, 2000, &mut effects2);
+    let mut finish2 = ToastEffects::default();
+    let resp = svc2.finish_bound_undo(&toast_id, true, Some("window_gone"), 3000, &mut finish2);
+    assert_eq!(resp.result, UndoAutoFitToastResult::UndoFailedRetryRequired);
+    assert_eq!(finish2.emits.len(), 1);
+    assert_eq!(finish2.emits[0].phase, AutoFitToastPhase::UndoFailed);
+    assert_eq!(finish2.emits[0].revision, 3);
+    assert!(finish2.hide.is_none(), "失败常驻不调度隐藏");
 }

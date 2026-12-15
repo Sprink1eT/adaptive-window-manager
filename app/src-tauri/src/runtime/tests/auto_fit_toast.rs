@@ -11,10 +11,11 @@ use wm_store::ManualGeometry;
 use super::super::auto_fit::auto_fit_dev_authorized;
 use super::super::demo_actions::{AutoFitProbeRt, RestoreSummary};
 use super::super::{LaunchMode, StorePort};
-use super::window_fake::{FakeIdentity, FakeSnapshot};
+use super::window_fake::{FakeIdentity, FakeSnapshot, RestoreGate};
 use super::{build_runtime, rect, FakeRuntime};
 use crate::ipc::auto_fit::{
-    AutoFitToastPhase, FailureCategory, FittedSize, UndoAutoFitToastRequest, UndoAutoFitToastResult,
+    AutoFitHoldAction, AutoFitHoldResult, AutoFitToastPhase, FailureCategory, FittedSize,
+    SetAutoFitToastHoldRequest, UndoAutoFitToastRequest, UndoAutoFitToastResult,
 };
 
 const APP_KEY: &str = "app_0123456789abcdef0123456789abcdef";
@@ -286,4 +287,102 @@ fn 授权开关四组合快照版本只在真变时推进() {
     let off = runtime.auto_fit_snapshot_ipc();
     assert!(!off.switch_enabled && !off.paused && !off.effective_enabled);
     assert_eq!(runtime.auto_fit_tray_checked(), Some(false));
+}
+
+/// 超时收割并发调用：被锁阻塞即测试失败，不把整套测试挂死。
+fn probe_no_block<T: Send + 'static>(name: &str, work: impl FnOnce() -> T + Send + 'static) -> T {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(work());
+    });
+    rx.recv_timeout(std::time::Duration::from_secs(2))
+        .unwrap_or_else(|_| panic!("{name} 在恢复期间被阻塞"))
+}
+
+#[test]
+fn 绑定撤销恢复期间三命令不阻塞且不误撤无关组() {
+    let (runtime, rig) = build_runtime(LaunchMode::Normal, false);
+    let snap = adapt(&runtime, &rig, 401);
+    let gate = RestoreGate::new();
+    rig.windows.state.lock().unwrap().restore_gate = Some(gate.clone());
+    // 绑定撤销跑在独立线程，恢复调用内被门闩确定性阻塞。
+    let (tx, rx) = std::sync::mpsc::channel();
+    let undo_runtime = runtime.clone();
+    let request = undo_req(&snap);
+    std::thread::spawn(move || {
+        let _ = tx.send(undo_runtime.undo_auto_fit_toast_ipc(&request));
+    });
+    assert!(
+        gate.wait_entered(std::time::Duration::from_secs(5)),
+        "绑定撤销应已进入恢复"
+    );
+    // 恢复进行中：get 提示已是接受后的 consumed/rev2，get 开关、hold 皆可立即返回。
+    let rt = runtime.clone();
+    let toast = probe_no_block("get_auto_fit_toast_state", move || {
+        rt.auto_fit_toast_state_ipc()
+    })
+    .expect("恢复期间提示快照应可读");
+    assert_eq!(toast.phase, AutoFitToastPhase::Consumed);
+    assert_eq!(toast.revision, 2);
+    let rt = runtime.clone();
+    let state = probe_no_block("get_auto_fit_state", move || rt.auto_fit_snapshot_ipc());
+    state.validate().expect("开关快照应合法");
+    assert!(state.switch_enabled);
+    let rt = runtime.clone();
+    let hold_req = SetAutoFitToastHoldRequest {
+        session_id: snap.session_id.clone(),
+        toast_id: snap.toast_id.clone(),
+        undo_token: snap.undo_token.clone(),
+        expected_revision: 2,
+        action: AutoFitHoldAction::Hold,
+    };
+    let hold = probe_no_block("set_auto_fit_toast_hold", move || {
+        rt.set_auto_fit_toast_hold_ipc(&hold_req)
+    });
+    assert_eq!(hold.result, AutoFitHoldResult::AlreadyConsumed);
+    // 恢复期间演示 fit 试图入新待决组必被忙拒绝、本组不被误撤第二遍。
+    runtime.execute_demo_fit();
+    {
+        let state = rig.windows.state.lock().unwrap();
+        assert_eq!(state.restore_no_restore_calls, vec![7], "只恢复绑定组一次");
+        assert!(state.write_calls.is_empty(), "忙时绝不裸写无关窗");
+    }
+    gate.release();
+    let resp = rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("绑定撤销线程应收尾")
+        .expect("绑定撤销应成功");
+    assert_eq!(resp.result, UndoAutoFitToastResult::Undone);
+    assert_eq!(resp.toast.unwrap().revision, 2, "成功不重复推进修订");
+    assert!(!runtime.undo_state_ipc().unwrap().can_undo);
+    assert_eq!(
+        rig.windows
+            .state
+            .lock()
+            .unwrap()
+            .restore_no_restore_calls
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn 部分生效入栈新组时旧shown提示及时取代() {
+    let (runtime, rig) = build_runtime(LaunchMode::Normal, false);
+    let first = adapt(&runtime, &rig, 402);
+    assert_eq!(first.phase, AutoFitToastPhase::Shown);
+    // 第二次写入只部分生效（partial）且计入受影响：新组已入栈但不签发新提示，
+    // 旧 shown 的绑定组不再最新，应被及时推 superseded 而非停在可点状态。
+    rig.windows.state.lock().unwrap().write_summary.outcome_kind = "partial".to_owned();
+    let latest = adapt(&runtime, &rig, 403);
+    assert_eq!(latest.toast_id, first.toast_id, "partial 不签发新轮");
+    assert_eq!(latest.phase, AutoFitToastPhase::Superseded);
+    assert_eq!(latest.revision, first.revision + 1);
+    // 迟到点击旧提示只得 superseded 精确反馈，绝不误撤 partial 新组。
+    let resp = runtime.undo_auto_fit_toast_ipc(&undo_req(&first)).unwrap();
+    assert_eq!(resp.result, UndoAutoFitToastResult::Superseded);
+    assert!(
+        runtime.undo_state_ipc().unwrap().can_undo,
+        "partial 新组仍在栈中可撤"
+    );
 }

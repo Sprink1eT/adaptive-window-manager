@@ -2,10 +2,9 @@
 //! 绑定撤销执行与定向事件/窗口托管上。命令层只做鉴权与形状解析后调用这里。
 
 use crate::ipc::auto_fit::{
-    AutoFitSnapshot, AutoFitToastSnapshot, FittedSize, OpenMainForUndoRequest,
-    OpenMainForUndoResponse, OpenMainForUndoResult, SetAutoFitToastHoldRequest,
-    SetAutoFitToastHoldResponse, UndoAutoFitToastRequest, UndoAutoFitToastResponse,
-    UndoAutoFitToastResult,
+    OpenMainForUndoRequest, OpenMainForUndoResponse, OpenMainForUndoResult,
+    SetAutoFitToastHoldRequest, SetAutoFitToastHoldResponse, UndoAutoFitToastRequest,
+    UndoAutoFitToastResponse, UndoAutoFitToastResult,
 };
 use crate::ipc::error::IpcError;
 use crate::ipc::types::{UndoPhase, UndoState};
@@ -15,171 +14,128 @@ use super::demo_actions::WindowBackend;
 use super::logging::now_ms;
 use super::{AppRuntime, StorePort};
 
+/// 绑定撤销临界区的出口：Done 直接回结果，Execute 已在同一 toast→undo
+/// 临界区内原子出栈绑定组并完成接受推进，锁外只剩恢复与收尾。
+enum BoundBeginOutcome {
+    Done(UndoAutoFitToastResponse, ToastEffects),
+    Execute {
+        toast_id: String,
+        initial_state: UndoState,
+        effects: ToastEffects,
+    },
+}
+
 impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
-    /// get_auto_fit_state 后端读：先同步暂停维度再回快照（热键增减可能改变折叠）。
-    pub fn auto_fit_snapshot_ipc(&self) -> AutoFitSnapshot {
-        self.sync_auto_fit_switch_state();
-        self.lock_toast_service().snapshot()
-    }
-
-    /// get_auto_fit_toast_state 后端读：先推进到期再回最新墓碑（null=从未签发）。
-    pub fn auto_fit_toast_state_ipc(&self) -> Option<AutoFitToastSnapshot> {
-        self.expire_auto_fit_toast_if_due();
-        self.lock_toast_service().latest()
-    }
-
-    /// 到期推进一拍（命令拉取与看护线程共用）：真推进才发事件并托管隐藏。
-    pub(crate) fn expire_auto_fit_toast_if_due(&self) -> bool {
-        let mut effects = ToastEffects::default();
-        let advanced = {
-            let mut service = self.lock_toast_service();
-            service.expire_if_due(now_ms(), &mut effects)
-        };
-        if advanced {
-            self.apply_toast_effects(&effects);
-        }
-        advanced
-    }
-
-    /// 签发一轮提示（自动适配写窗成功且已提交后调用）：取代旧轮、定向事件、
-    /// 不激活建窗显示并起到期看护；无句柄时事件与托管静默短路（纯逻辑仍推进）。
-    pub(crate) fn issue_auto_fit_toast(
+    /// 绑定撤销临界区（toast→undo 锁序，全仓唯一嵌套方向）：同锁内核验
+    /// 相位与最新组、确认可消费并当场 begin_undo 原子出栈；出栈成功才
+    /// 提交接受推进（consumed 发射计入 effects），失败不半改提示状态。
+    fn begin_bound_undo_critical(
         &self,
-        bound_group: u64,
-        affected_count: u64,
-        fitted_size: Option<FittedSize>,
-    ) -> AutoFitToastSnapshot {
+        request: &UndoAutoFitToastRequest,
+    ) -> Result<BoundBeginOutcome, IpcError> {
+        let now = now_ms();
         let mut effects = ToastEffects::default();
-        let snapshot = {
+        let mut service = self.lock_toast_service();
+        let mut undo = self.lock_undo();
+        let check = service.check_bound_undo(
+            request,
+            now,
+            undo.undo_state().phase == UndoPhase::Idle,
+            undo.latest_group_id(),
+            &mut effects,
+        );
+        let toast_id = match check {
+            BoundUndoBegin::Done(response) => {
+                return Ok(BoundBeginOutcome::Done(response, effects));
+            }
+            BoundUndoBegin::Execute { toast_id } => toast_id,
+        };
+        // 同锁原子出栈：check 已在同一把 undo 锁内核对最新组即绑定组，
+        // 此刻弹栈的必是绑定组，锁外新入栈的无关组永不被误撤。
+        match undo.begin_undo() {
+            Ok(initial_state) => {
+                service.accept_bound_undo(&toast_id, now, &mut effects);
+                Ok(BoundBeginOutcome::Execute {
+                    toast_id,
+                    initial_state,
+                    effects,
+                })
+            }
+            Err(error) => {
+                let result = if matches!(error, IpcError::UndoEmpty { .. }) {
+                    UndoAutoFitToastResult::AlreadyConsumed
+                } else if matches!(error, IpcError::Busy { .. }) {
+                    UndoAutoFitToastResult::Busy
+                } else {
+                    return Err(IpcError::internal());
+                };
+                let snapshot = service.record(&toast_id).snapshot.clone();
+                Ok(BoundBeginOutcome::Done(
+                    UndoAutoFitToastResponse {
+                        result,
+                        toast: Some(snapshot),
+                    },
+                    effects,
+                ))
+            }
+        }
+    }
+
+    /// 恢复收尾（短持 toast 锁调 finish，放锁后再执行副作用）。
+    fn finish_bound_undo_after_restore(
+        &self,
+        toast_id: &str,
+        final_state: &UndoState,
+    ) -> UndoAutoFitToastResponse {
+        let final_retry = final_state.phase == UndoPhase::RetryRequired;
+        let reason = final_state
+            .last_failure
+            .as_ref()
+            .map(|failure| failure.reason_code.clone());
+        let mut effects = ToastEffects::default();
+        let response = {
             let mut service = self.lock_toast_service();
-            service.issue(
-                bound_group,
-                affected_count,
-                fitted_size,
+            service.finish_bound_undo(
+                toast_id,
+                final_retry,
+                reason.as_deref(),
                 now_ms(),
                 &mut effects,
             )
         };
-        // 先建窗显示再发事件：emit_to 作用于尚不存在的标签会无声丢弃，
-        // 前端订阅即拉取可对账，但顺序收口避免竞态丢首发。
-        self.host_issued_toast(&snapshot.toast_id, snapshot.toast_seq);
         self.apply_toast_effects(&effects);
-        snapshot
-    }
-
-    /// 新已提交组出现（非提示路径）：绑定组不再最新则旧 shown 推 superseded。
-    pub(crate) fn toast_supersede_if_stale(&self) {
-        let latest = self.lock_undo().latest_group_id();
-        let mut effects = ToastEffects::default();
-        {
-            let mut service = self.lock_toast_service();
-            service.supersede_if_stale(latest, now_ms(), &mut effects);
-        }
-        self.apply_toast_effects(&effects);
-    }
-
-    /// 外部撤销（undo_last/托盘/自动适配无绑定撤销）收尾同步提示。
-    pub(crate) fn sync_toast_after_external_undo(&self, final_state: &UndoState) {
-        let executed = self.lock_undo().restore_group_id();
-        let reason = final_state
-            .last_failure
-            .as_ref()
-            .map(|f| f.reason_code.clone());
-        let mut effects = ToastEffects::default();
-        {
-            let mut service = self.lock_toast_service();
-            service.sync_external_consumed(
-                executed,
-                final_state.phase == UndoPhase::RetryRequired,
-                reason.as_deref(),
-                now_ms(),
-                &mut effects,
-            );
-        }
-        self.apply_toast_effects(&effects);
-    }
-
-    /// 主窗重试收尾同步：成功/放弃经各自入口转 closed，再失败刷新分类。
-    pub(crate) fn sync_toast_after_retry(&self, final_state: &UndoState) {
-        let executed = self.lock_undo().restore_group_id();
-        let reason = final_state
-            .last_failure
-            .as_ref()
-            .map(|f| f.reason_code.clone());
-        let mut effects = ToastEffects::default();
-        {
-            let mut service = self.lock_toast_service();
-            service.sync_retry_result(
-                executed,
-                final_state.phase == UndoPhase::RetryRequired,
-                reason.as_deref(),
-                now_ms(),
-                &mut effects,
-            );
-        }
-        self.apply_toast_effects(&effects);
-    }
-
-    /// 主窗放弃收尾同步：放弃绑定组 → closed（在 abandon 真执行后调用）。
-    pub(crate) fn sync_toast_after_abandon(&self, abandoned_group: Option<u64>) {
-        let mut effects = ToastEffects::default();
-        {
-            let mut service = self.lock_toast_service();
-            service.sync_abandoned(abandoned_group, now_ms(), &mut effects);
-        }
-        self.apply_toast_effects(&effects);
+        response
     }
 
     /// 绑定撤销全程（契约检查顺序 ③–⑪ 的运行时段；①鉴权②形状在命令层）：
-    /// 持提示锁串行检查与执行，重复点击靠单写者收敛为 already_consumed。
+    /// 临界区只做校验/出栈/接受推进，恢复循环与收尾全程在锁外执行，
+    /// 期间 get/hold 等命令不被阻塞，重复点击由相位检查收敛。
     pub fn undo_auto_fit_toast_ipc(
         &self,
         request: &UndoAutoFitToastRequest,
     ) -> Result<UndoAutoFitToastResponse, IpcError> {
-        let now = now_ms();
-        let mut effects = ToastEffects::default();
-        let mut service = self.lock_toast_service();
-        let (undo_idle, latest_group) = {
-            let undo = self.lock_undo();
-            (
-                undo.undo_state().phase == UndoPhase::Idle,
-                undo.latest_group_id(),
-            )
-        };
-        let begin = service.begin_bound_undo(request, now, undo_idle, latest_group, &mut effects);
-        let toast_id = match begin {
-            BoundUndoBegin::Done(response) => {
-                drop(service);
+        let (toast_id, initial_state, effects) = match self.begin_bound_undo_critical(request)? {
+            BoundBeginOutcome::Done(response, effects) => {
                 self.apply_toast_effects(&effects);
                 return Ok(response);
             }
-            BoundUndoBegin::Execute { toast_id } => toast_id,
+            BoundBeginOutcome::Execute {
+                toast_id,
+                initial_state,
+                effects,
+            } => (toast_id, initial_state, effects),
         };
-        // 接受推进已落服务（consumed）；恢复全程在此锁内执行，只撤绑定组：
-        // begin 前已核对绑定组仍是最新，内部入口弹栈取的正是该组。
-        match self.execute_undo_last_internal() {
-            Ok(final_state) => {
-                let final_retry = final_state.phase == UndoPhase::RetryRequired;
-                let reason = final_state
-                    .last_failure
-                    .as_ref()
-                    .map(|failure| failure.reason_code.clone());
-                let response = service.finish_bound_undo(
-                    &toast_id,
-                    final_retry,
-                    reason.as_deref(),
-                    now_ms(),
-                    &mut effects,
-                );
-                drop(service);
-                self.apply_toast_effects(&effects);
-                Ok(response)
-            }
-            Err(_) => {
-                // 并发外部撤销抢先（已无可弹组）：退回接受前修订并回 busy，
-                // 外部路径随后的提示同步会把该轮正确推进 consumed。
-                let snapshot = service.revert_accepted_undo(&toast_id, now_ms());
-                drop(service);
+        // 锁外：先发 consumed 与 Restoring 初始态，再执行恢复全程。
+        self.apply_toast_effects(&effects);
+        self.emit_undo_state(&initial_state);
+        match self.run_restore_loop(initial_state) {
+            Ok(final_state) => Ok(self.finish_bound_undo_after_restore(&toast_id, &final_state)),
+            Err(error) => {
+                let snapshot = {
+                    let mut service = self.lock_toast_service();
+                    service.revert_accepted_undo(&toast_id, now_ms())
+                };
+                let _ = error;
                 Ok(UndoAutoFitToastResponse {
                     result: UndoAutoFitToastResult::Busy,
                     toast: Some(snapshot),
