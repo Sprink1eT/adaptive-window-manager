@@ -167,3 +167,6 @@ pub mod elevation;
 pub mod dpi;
 /// 托盘呈现与退出收敛纯逻辑：菜单显隐、暂停态呈现与防重入退出码锁定。
 pub mod tray;
+
+/// 新窗口自动适配纯策略：手动几何记忆、两阶段门禁与结构化跳过结论。
+pub mod auto_fit_policy;
