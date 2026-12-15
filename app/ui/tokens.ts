@@ -1,16 +1,123 @@
-// 设计令牌：颜色与字号只在这里定义，组件与样式表不写字面量（任务 71）。
+// 设计令牌：颜色、字号、间距、圆角、阴影与动效只在这里定义（任务 71、ADR 0010 第 3、4 节）。
+// 组件与样式表不写颜色/字号字面量，只引用 ui/src/theme.ts 由本文件生成的 CSS 变量。
+// 外壳只用暖灰与墨色；应用色（取图标主色）等图标决策落地后再加，现阶段用中性灰。
+
+/** 一套外壳配色（浅色或深色）。 */
+export interface ShellColors {
+  background: string;
+  surface: string;
+  surface2: string;
+  divider: string;
+  text: string;
+  textSecondary: string;
+  success: string;
+  danger: string;
+  /** 浮起层（菜单、提示、组标签）的柔和阴影。 */
+  floatingShadow: string;
+  /** 读数签在该外壳上的描边：浅色无，深色加 1 px，防止墨底融进深色背景。 */
+  readoutStroke: string;
+  /** 墨色主按钮（ADR 0010 用户已定：主按钮用墨色）。 */
+  primaryBackground: string;
+  primaryText: string;
+  primaryStroke: string;
+}
+
+const light: ShellColors = {
+  background: "#F6F5F1",
+  surface: "#FFFFFF",
+  surface2: "#EFEDE7",
+  divider: "#E2DFD7",
+  text: "#1C1B19",
+  textSecondary: "#6A665E",
+  success: "#1E7A3C",
+  danger: "#C62F35",
+  floatingShadow: "0 6px 20px rgba(28, 27, 25, 0.14)",
+  readoutStroke: "transparent",
+  primaryBackground: "#1C1B19",
+  primaryText: "#FFFFFF",
+  primaryStroke: "transparent",
+};
+
+const dark: ShellColors = {
+  background: "#131416",
+  surface: "#1C1D20",
+  surface2: "#26272B",
+  divider: "#33343A",
+  text: "#F2F1EE",
+  textSecondary: "#A9A69F",
+  success: "#7FD99A",
+  danger: "#FF6B6B",
+  floatingShadow: "0 6px 20px rgba(0, 0, 0, 0.45)",
+  readoutStroke: "#33343A",
+  primaryBackground: "#1C1B19",
+  primaryText: "#FFFFFF",
+  primaryStroke: "#33343A",
+};
+
 export const tokens = {
   colors: {
-    background: "#101418",
-    foreground: "#e6edf3",
-    muted: "#93a4b8",
+    light,
+    dark,
+    /** 读数签：墨色底、白字，深浅色都不反色。 */
+    readout: {
+      background: "#1C1B19",
+      text: "#FFFFFF",
+    },
+    /** 取不到图标色时的中性灰（ADR 0010 第 3 节），图标决策落地前所有应用都用它。 */
+    neutralApp: "#B9B6AE",
+    /** 开关、焦点框、选中态跟随系统强调色（CSS 系统色关键字，不支持时退回正文色）。 */
+    accent: "AccentColor",
+  },
+  fontFamilies: {
+    ui: '"Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif',
+    // JetBrains Mono 子集（约 18 KB）随应用打包另开单处理；未打包前依次退回系统等宽字体。
+    readout: '"JetBrains Mono", "Cascadia Mono", Consolas, ui-monospace, monospace',
   },
   fontSizes: {
-    title: "20px",
+    display: "28px",
+    title: "22px",
     body: "14px",
+    caption: "12px",
+    readoutLarge: "40px",
+    readoutSmall: "13px",
+  },
+  fontWeights: {
+    regular: "400",
+    semibold: "600",
+    bold: "700",
   },
   spacing: {
-    md: "16px",
+    xs: "4px",
+    sm: "8px",
+    md: "12px",
+    lg: "16px",
+    xl: "24px",
+    xxl: "32px",
+  },
+  radii: {
+    control: "4px",
+    window: "8px",
+    block: "12px",
+    card: "14px",
+    pill: "999px",
+  },
+  borders: {
+    hairline: "1px",
+    focusRing: "2px",
+  },
+  sizes: {
+    toastWidth: "320px",
+  },
+  motion: {
+    pressMs: 100,
+    panelMs: 220,
+    readoutInMs: 120,
+    /** “已撤销”停留时长，之后淡出。 */
+    undoneHoldMs: 1000,
+    /** 约 4% 回弹的弹簧近似。 */
+    springEasing: "cubic-bezier(0.34, 1.32, 0.64, 1)",
+    standardEasing: "cubic-bezier(0.2, 0, 0, 1)",
+    pressScale: "0.98",
   },
 } as const;
 
