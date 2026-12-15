@@ -71,9 +71,9 @@ extern "system" {
     fn FillRect(hdc: *mut c_void, rect: *const RectPaint, brush: *mut c_void) -> i32;
     fn GetWindowTextW(hwnd: *mut c_void, text: *mut u16, max: i32) -> i32;
     fn DrawTextW(
+        hdc: *mut c_void,
         text: *const u16,
         len: i32,
-        hdc: *mut c_void,
         rect: *mut RectPaint,
         format: u32,
     ) -> i32;
@@ -96,7 +96,7 @@ extern "system" {
     fn DwmGetWindowAttribute(hwnd: *mut c_void, attr: u32, value: *mut c_void, size: u32) -> i32;
 }
 
-/// 客户区绘制提示文本：系统窗背景 + 窗口标题文本换行绘制（留 12px 边距）。
+/// 客户区绘制提示文本：系统窗背景 + 窗口标题文本按客户区排版换行绘制（四周留 16px）。
 fn paint_prompt(hwnd: *mut c_void) {
     let mut paint = PaintStruct::default();
     let hdc = unsafe { BeginPaint(hwnd, std::ptr::from_mut(&mut paint)) };
@@ -112,20 +112,22 @@ fn paint_prompt(hwnd: *mut c_void) {
         let mut buffer = [0u16; 512];
         let len = unsafe { GetWindowTextW(hwnd, buffer.as_mut_ptr(), buffer.len() as i32) };
         if len > 0 {
-            let mut text_rect = RectPaint {
-                left: rect.left.saturating_add(12),
-                top: rect.top.saturating_add(12),
-                right: rect.right.saturating_sub(12).max(rect.left),
-                bottom: rect.bottom.saturating_sub(12).max(rect.top),
-            };
-            unsafe {
-                DrawTextW(
-                    buffer.as_ptr(),
-                    len,
-                    hdc,
-                    std::ptr::from_mut(&mut text_rect),
-                    DT_LEFT | DT_WORDBREAK,
-                );
+            // 排版矩形取完整客户区再缩进留白（不用局部重绘的 rc_paint，防换行错位）。
+            let mut text_rect = RectPaint::default();
+            if unsafe { GetClientRect(hwnd, std::ptr::from_mut(&mut text_rect)) } != 0 {
+                text_rect.left = text_rect.left.saturating_add(16);
+                text_rect.top = text_rect.top.saturating_add(16);
+                text_rect.right = text_rect.right.saturating_sub(16).max(text_rect.left);
+                text_rect.bottom = text_rect.bottom.saturating_sub(16).max(text_rect.top);
+                unsafe {
+                    DrawTextW(
+                        hdc,
+                        buffer.as_ptr(),
+                        len,
+                        std::ptr::from_mut(&mut text_rect),
+                        DT_LEFT | DT_WORDBREAK,
+                    );
+                }
             }
         }
     }

@@ -193,6 +193,8 @@ fn create_target_window(req: &CreateReq) -> Result<usize, String> {
         system_class.as_ptr()
     };
     let text_w = wide(&req.text);
+    // hInstance 与 RegisterClassW 一致（本模块句柄），系统类同样适用该约定。
+    let instance = unsafe { GetModuleHandleW(std::ptr::null()) };
     let hwnd = unsafe {
         CreateWindowExW(
             req.ex_style,
@@ -205,7 +207,7 @@ fn create_target_window(req: &CreateReq) -> Result<usize, String> {
             req.height,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
-            std::ptr::null_mut(),
+            instance,
             std::ptr::null_mut(),
         )
     };
