@@ -15,6 +15,12 @@ mod manual;
 #[cfg(windows)]
 #[path = "auto_fit_check/phases.rs"]
 mod phases;
+#[cfg(windows)]
+#[path = "auto_fit_check/ui_native.rs"]
+mod ui_native;
+#[cfg(windows)]
+#[path = "auto_fit_check/ui_thread.rs"]
+mod ui_thread;
 
 #[cfg(windows)]
 use std::path::{Path, PathBuf};
@@ -257,14 +263,28 @@ impl Ctx {
     }
 
     /// 收尾：先停运行时并释放句柄（SQLite 锁随存储关闭释放），
-    /// 再显式删除并核验临时根（守卫 Drop 兜底重复删除为空操作）。
+    /// 再关闭 UI 线程、显式删除并核验临时根（守卫 Drop 兜底）。
     pub(crate) fn finish(mut self) -> (Vec<String>, bool) {
         if let Some(runtime) = self.runtime.take() {
             runtime.shutdown();
             drop(runtime);
         }
+        ffi::shutdown_target_ui_thread();
         let cleaned = self.guard.cleanup_now();
         (std::mem::take(&mut self.failures), cleaned)
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Ctx {
+    /// panic 路径同样先停运行时释放线程与文件锁、再关 UI 线程，
+    /// 最后由 `guard` 析构删除临时根（字段按声明序在其后析构）。
+    fn drop(&mut self) {
+        if let Some(runtime) = self.runtime.take() {
+            runtime.shutdown();
+            drop(runtime);
+        }
+        ffi::shutdown_target_ui_thread();
     }
 }
 

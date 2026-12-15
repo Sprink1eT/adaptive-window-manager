@@ -1,11 +1,12 @@
-//! 本地 Win32 声明与自建靶窗封装（示例专用）。
-//!
-//! 本包未直接依赖 `windows` crate，故按既有本地声明先例以
-//! `#[link(name = "user32")]` 声明所需 API；只创建本进程靶窗，
-//! 绝不注入任何合成输入（无 SendInput 类调用）。
+//! 自建靶窗门面（示例专用）：创建/销毁/激活全部经 `TargetUiThread`
+//! 在建窗同线程执行（见 `ui_thread` 模块），主线程只收发同步命令应答。
+//! 绝不注入任何合成输入（无 SendInput 类调用），不碰外部窗口。
 #![allow(dead_code)]
 
 use std::ffi::c_void;
+use std::sync::Arc;
+
+use super::ui_thread::{ui_thread, CreateReq, TargetUiThread};
 
 /// 不透明窗口句柄包装（仅本示例内流转自建窗句柄）。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -21,66 +22,23 @@ impl Wnd {
     }
 }
 
-#[repr(C)]
-struct RectEdges {
-    left: i32,
-    top: i32,
-    right: i32,
-    bottom: i32,
-}
-
-#[link(name = "user32")]
-extern "system" {
-    fn CreateWindowExW(
-        ex_style: u32,
-        class_name: *const u16,
-        window_name: *const u16,
-        style: u32,
-        x: i32,
-        y: i32,
-        width: i32,
-        height: i32,
-        parent: *mut c_void,
-        menu: *mut c_void,
-        instance: *mut c_void,
-        param: *mut c_void,
-    ) -> *mut c_void;
-    fn DestroyWindow(hwnd: *mut c_void) -> i32;
-    fn IsWindow(hwnd: *mut c_void) -> i32;
-    fn ShowWindow(hwnd: *mut c_void, cmd: i32) -> i32;
-    fn SetWindowPos(
-        hwnd: *mut c_void,
-        insert_after: *mut c_void,
-        x: i32,
-        y: i32,
-        width: i32,
-        height: i32,
-        flags: u32,
-    ) -> i32;
-    fn GetWindowRect(hwnd: *mut c_void, rect: *mut RectEdges) -> i32;
-    fn GetForegroundWindow() -> *mut c_void;
-    fn SetForegroundWindow(hwnd: *mut c_void) -> i32;
-    fn GetFocus() -> *mut c_void;
-    fn SetFocus(hwnd: *mut c_void) -> *mut c_void;
-    fn IsWindowVisible(hwnd: *mut c_void) -> i32;
-}
-
 pub const WS_VISIBLE: u32 = 0x1000_0000;
 pub const WS_OVERLAPPEDWINDOW: u32 = 0x00CF_0000;
 pub const WS_BORDER: u32 = 0x0080_0000;
 pub const WS_TABSTOP: u32 = 0x0001_0000;
 pub const WS_EX_NOACTIVATE: u32 = 0x0800_0000;
-const SWP_NOACTIVATE: u32 = 0x0010;
-const SWP_NOZORDER: u32 = 0x0004;
-const SW_SHOW: i32 = 5;
 
-fn wide(text: &str) -> Vec<u16> {
-    text.encode_utf16().chain(std::iter::once(0)).collect()
+#[link(name = "user32")]
+extern "system" {
+    fn DestroyWindow(hwnd: *mut c_void) -> i32;
+    fn IsWindow(hwnd: *mut c_void) -> i32;
 }
 
-/// 本进程自建靶窗：析构必毁窗，显式销毁后断言句柄失效。
+/// 本进程自建靶窗：归 UI 线程所有；显式销毁后断言句柄失效，
+/// 析构兜底同样经 UI 线程同步销毁（panic 路径不残留窗口）。
 pub struct TestWindow {
     hwnd: Wnd,
+    ui: Arc<TargetUiThread>,
     destroyed: bool,
 }
 
@@ -138,27 +96,23 @@ impl TestWindow {
         width: i32,
         height: i32,
     ) -> Self {
-        let class_w = wide(class);
-        let text_w = wide(text);
-        let hwnd = unsafe {
-            CreateWindowExW(
-                ex_style,
-                class_w.as_ptr(),
-                text_w.as_ptr(),
+        // 全部建窗发生在 UI 消息泵线程内（跨线程同步应答）。
+        let ui = ui_thread();
+        let hwnd = ui
+            .create(CreateReq {
+                class: class.to_owned(),
+                text: text.to_owned(),
                 style,
+                ex_style,
                 x,
                 y,
                 width,
                 height,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-            )
-        };
-        assert!(!hwnd.is_null(), "创建隔离靶窗失败 class={class}");
+            })
+            .expect("创建隔离靶窗失败");
         Self {
-            hwnd: Wnd(hwnd),
+            hwnd,
+            ui,
             destroyed: false,
         }
     }
@@ -171,31 +125,28 @@ impl TestWindow {
         unsafe { IsWindow(self.hwnd.0) != 0 }
     }
 
-    /// 外框四边（left, top, right, bottom）。
+    /// 外框四边（left, top, right, bottom），经 UI 线程读取。
     pub fn edges(&self) -> (i32, i32, i32, i32) {
-        let mut rect = RectEdges {
-            left: 0,
-            top: 0,
-            right: 0,
-            bottom: 0,
-        };
-        let ok = unsafe { GetWindowRect(self.hwnd.0, std::ptr::from_mut(&mut rect)) };
-        assert!(ok != 0, "读取靶窗外框失败");
-        (rect.left, rect.top, rect.right, rect.bottom)
+        match self.ui.edges(self.hwnd) {
+            Ok(edges) => edges,
+            Err(()) => panic!("UI 线程已退出，无法读取靶窗外框"),
+        }
     }
 
     pub fn show(&self) {
-        unsafe {
-            ShowWindow(self.hwnd.0, SW_SHOW);
-        }
+        self.ui.show(self.hwnd);
     }
 
     pub fn destroy(&mut self) {
         if self.destroyed {
             return;
         }
-        unsafe {
-            DestroyWindow(self.hwnd.0);
+        // 同线程销毁；UI 线程已退出时窗口随线程消亡，直接兜底确认。
+        let _ = self.ui.destroy(self.hwnd);
+        if self.is_alive() {
+            unsafe {
+                DestroyWindow(self.hwnd.0);
+            }
         }
         self.destroyed = true;
         assert!(!self.is_alive(), "销毁后自建靶窗句柄必须已失效");
@@ -205,29 +156,34 @@ impl TestWindow {
 impl Drop for TestWindow {
     fn drop(&mut self) {
         if !self.destroyed {
-            unsafe {
-                DestroyWindow(self.hwnd.0);
+            let _ = self.ui.destroy(self.hwnd);
+            if self.is_alive() {
+                unsafe {
+                    DestroyWindow(self.hwnd.0);
+                }
             }
             self.destroyed = true;
         }
     }
 }
 
-/// 当前前台窗口（仅与自建窗句柄比对相等性，不记录归属）。
+/// 关闭全局 UI 线程（残留窗口先毁、帖子退出、注销类、join）。
+pub fn shutdown_target_ui_thread() {
+    crate::ui_thread::shutdown_target_ui_thread();
+}
+
+/// 当前前台窗口（在 UI 线程读取，仅与自建窗句柄比对相等性）。
 pub fn foreground_window() -> Wnd {
-    Wnd(unsafe { GetForegroundWindow() })
+    ui_thread().foreground()
 }
 
-/// 尝试把自建活跃窗置前台并聚焦；返回系统是否接受（受系统前台锁限制时为假）。
+/// 尝试把自建活跃窗置前台并聚焦（建窗同线程执行，焦点才准确落位）；
+/// 返回系统是否接受置前台（受系统前台锁限制时为假）。
 pub fn try_activate(hwnd: Wnd) -> bool {
-    let foregrounded = unsafe { SetForegroundWindow(hwnd.0) != 0 };
-    unsafe {
-        SetFocus(hwnd.0);
-    }
-    foregrounded
+    ui_thread().activate(hwnd).0
 }
 
-/// 当前焦点窗口（仅与自建窗句柄比对相等性）。
+/// 当前焦点窗口（在建窗同线程读取，仅与自建窗句柄比对相等性）。
 pub fn focus_window() -> Wnd {
-    Wnd(unsafe { GetFocus() })
+    ui_thread().focus()
 }
