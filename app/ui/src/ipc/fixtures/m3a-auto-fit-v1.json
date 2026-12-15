@@ -1,0 +1,1703 @@
+{
+  "contract_version": "1.0.0",
+  "profile": "m3a-auto-fit-v1",
+  "status": "contract_defined_not_registered",
+  "forbidden_fields": [
+    "title",
+    "windowTitle",
+    "appName",
+    "appId",
+    "appPath",
+    "path",
+    "url",
+    "hwnd",
+    "pid",
+    "processId",
+    "handle",
+    "windowId",
+    "visibleBounds",
+    "iconUrl",
+    "iconPath",
+    "previewRef",
+    "screenshot",
+    "screenshotPath",
+    "uia",
+    "keyContent",
+    "contentText"
+  ],
+  "commands": {
+    "get_auto_fit_state": {
+      "request": {},
+      "response": {
+        "autoFitState": {
+          "contractVersion": "1.0.0",
+          "sessionId": "session-1",
+          "switchEnabled": true,
+          "paused": false,
+          "effectiveEnabled": true,
+          "stateVersion": 2,
+          "changedAtMs": 1760000001000
+        }
+      }
+    },
+    "get_auto_fit_toast_state": {
+      "request": {},
+      "response": {
+        "toast": {
+          "contractVersion": "1.0.0",
+          "sessionId": "session-1",
+          "toastId": "toast-1",
+          "undoToken": "undo-token-toast-1",
+          "revision": 1,
+          "phase": "shown",
+          "issuedAtMs": 1760000001000,
+          "expiresAtMs": 1760000011000,
+          "affectedCount": 1,
+          "changedAtMs": 1760000001000
+        }
+      }
+    },
+    "undo_auto_fit_toast": {
+      "request": {
+        "sessionId": "session-1",
+        "toastId": "toast-1",
+        "undoToken": "undo-token-toast-1",
+        "expectedRevision": 1
+      },
+      "response": {
+        "result": "undone",
+        "toast": {
+          "contractVersion": "1.0.0",
+          "sessionId": "session-1",
+          "toastId": "toast-1",
+          "undoToken": "undo-token-toast-1",
+          "revision": 2,
+          "phase": "consumed",
+          "issuedAtMs": 1760000001000,
+          "expiresAtMs": 1760000011000,
+          "affectedCount": 1,
+          "changedAtMs": 1760000002000
+        },
+        "undoState": {
+          "canUndo": false,
+          "phase": "idle",
+          "historyDepth": 2,
+          "activeItemCount": 0,
+          "failedCount": 0,
+          "lastFailure": null
+        }
+      }
+    }
+  },
+  "command_variants": {
+    "get_auto_fit_state": {
+      "dev_default_switch_off": {
+        "autoFitState": {
+          "contractVersion": "1.0.0",
+          "sessionId": "session-1",
+          "switchEnabled": false,
+          "paused": false,
+          "effectiveEnabled": false,
+          "stateVersion": 1,
+          "changedAtMs": 1760000000000
+        }
+      },
+      "paused_switch_on": {
+        "autoFitState": {
+          "contractVersion": "1.0.0",
+          "sessionId": "session-1",
+          "switchEnabled": true,
+          "paused": true,
+          "effectiveEnabled": false,
+          "stateVersion": 3,
+          "changedAtMs": 1760000002000
+        }
+      },
+      "switch_off_paused": {
+        "autoFitState": {
+          "contractVersion": "1.0.0",
+          "sessionId": "session-1",
+          "switchEnabled": false,
+          "paused": true,
+          "effectiveEnabled": false,
+          "stateVersion": 4,
+          "changedAtMs": 1760000003000
+        }
+      },
+      "switch_off": {
+        "autoFitState": {
+          "contractVersion": "1.0.0",
+          "sessionId": "session-1",
+          "switchEnabled": false,
+          "paused": false,
+          "effectiveEnabled": false,
+          "stateVersion": 5,
+          "changedAtMs": 1760000004000
+        }
+      }
+    },
+    "get_auto_fit_toast_state": {
+      "no_toast": { "toast": null },
+      "consumed_tombstone": {
+        "toast": {
+          "contractVersion": "1.0.0",
+          "sessionId": "session-1",
+          "toastId": "toast-1",
+          "undoToken": "undo-token-toast-1",
+          "revision": 2,
+          "phase": "consumed",
+          "issuedAtMs": 1760000001000,
+          "expiresAtMs": 1760000011000,
+          "affectedCount": 1,
+          "changedAtMs": 1760000002000
+        }
+      }
+    },
+    "undo_auto_fit_toast": {
+      "already_consumed": {
+        "result": "already_consumed",
+        "toast": {
+          "contractVersion": "1.0.0",
+          "sessionId": "session-1",
+          "toastId": "toast-1",
+          "undoToken": "undo-token-toast-1",
+          "revision": 2,
+          "phase": "consumed",
+          "issuedAtMs": 1760000001000,
+          "expiresAtMs": 1760000011000,
+          "affectedCount": 1,
+          "changedAtMs": 1760000002000
+        },
+        "undoState": {
+          "canUndo": false,
+          "phase": "idle",
+          "historyDepth": 2,
+          "activeItemCount": 0,
+          "failedCount": 0,
+          "lastFailure": null
+        }
+      },
+      "already_consumed_retry_required": {
+        "result": "already_consumed",
+        "toast": {
+          "contractVersion": "1.0.0",
+          "sessionId": "session-1",
+          "toastId": "toast-1",
+          "undoToken": "undo-token-toast-1",
+          "revision": 3,
+          "phase": "undo_failed",
+          "issuedAtMs": 1760000001000,
+          "expiresAtMs": 1760000011000,
+          "affectedCount": 1,
+          "changedAtMs": 1760000003000
+        },
+        "undoState": {
+          "canUndo": false,
+          "phase": "retry_required",
+          "historyDepth": 2,
+          "activeItemCount": 0,
+          "failedCount": 1,
+          "lastFailure": { "windowId": "win-3001", "reasonCode": "restore_failed" }
+        }
+      },
+      "undo_failed_retry_required": {
+        "result": "undo_failed_retry_required",
+        "toast": {
+          "contractVersion": "1.0.0",
+          "sessionId": "session-1",
+          "toastId": "toast-1",
+          "undoToken": "undo-token-toast-1",
+          "revision": 3,
+          "phase": "undo_failed",
+          "issuedAtMs": 1760000001000,
+          "expiresAtMs": 1760000011000,
+          "affectedCount": 1,
+          "changedAtMs": 1760000003000
+        },
+        "undoState": {
+          "canUndo": false,
+          "phase": "retry_required",
+          "historyDepth": 2,
+          "activeItemCount": 0,
+          "failedCount": 1,
+          "lastFailure": { "windowId": "win-3001", "reasonCode": "restore_failed" }
+        }
+      },
+      "expired": {
+        "result": "expired",
+        "toast": {
+          "contractVersion": "1.0.0",
+          "sessionId": "session-1",
+          "toastId": "toast-1",
+          "undoToken": "undo-token-toast-1",
+          "revision": 2,
+          "phase": "expired",
+          "issuedAtMs": 1760000001000,
+          "expiresAtMs": 1760000011000,
+          "affectedCount": 1,
+          "changedAtMs": 1760000011000
+        },
+        "undoState": {
+          "canUndo": true,
+          "phase": "idle",
+          "historyDepth": 3,
+          "activeItemCount": 0,
+          "failedCount": 0,
+          "lastFailure": null
+        }
+      },
+      "superseded": {
+        "result": "superseded",
+        "toast": {
+          "contractVersion": "1.0.0",
+          "sessionId": "session-1",
+          "toastId": "toast-1",
+          "undoToken": "undo-token-toast-1",
+          "revision": 2,
+          "phase": "superseded",
+          "issuedAtMs": 1760000001000,
+          "expiresAtMs": 1760000011000,
+          "affectedCount": 1,
+          "changedAtMs": 1760000004000
+        },
+        "undoState": {
+          "canUndo": true,
+          "phase": "idle",
+          "historyDepth": 4,
+          "activeItemCount": 0,
+          "failedCount": 0,
+          "lastFailure": null
+        }
+      },
+      "stale_state_no_toast": {
+        "result": "stale_state",
+        "toast": null,
+        "undoState": {
+          "canUndo": true,
+          "phase": "idle",
+          "historyDepth": 3,
+          "activeItemCount": 0,
+          "failedCount": 0,
+          "lastFailure": null
+        }
+      },
+      "stale_state_shown": {
+        "result": "stale_state",
+        "toast": {
+          "contractVersion": "1.0.0",
+          "sessionId": "session-1",
+          "toastId": "toast-1",
+          "undoToken": "undo-token-toast-1",
+          "revision": 1,
+          "phase": "shown",
+          "issuedAtMs": 1760000001000,
+          "expiresAtMs": 1760000011000,
+          "affectedCount": 1,
+          "changedAtMs": 1760000001000
+        },
+        "undoState": {
+          "canUndo": true,
+          "phase": "idle",
+          "historyDepth": 3,
+          "activeItemCount": 0,
+          "failedCount": 0,
+          "lastFailure": null
+        }
+      },
+      "busy": {
+        "result": "busy",
+        "toast": {
+          "contractVersion": "1.0.0",
+          "sessionId": "session-1",
+          "toastId": "toast-1",
+          "undoToken": "undo-token-toast-1",
+          "revision": 1,
+          "phase": "shown",
+          "issuedAtMs": 1760000001000,
+          "expiresAtMs": 1760000011000,
+          "affectedCount": 1,
+          "changedAtMs": 1760000001000
+        },
+        "undoState": {
+          "canUndo": false,
+          "phase": "restoring",
+          "historyDepth": 2,
+          "activeItemCount": 1,
+          "failedCount": 0,
+          "lastFailure": null
+        }
+      }
+    }
+  },
+  "events": {
+    "ipc://auto-fit-state-changed": {
+      "contractVersion": "1.0.0",
+      "sessionId": "session-1",
+      "switchEnabled": true,
+      "paused": false,
+      "effectiveEnabled": true,
+      "stateVersion": 2,
+      "changedAtMs": 1760000001000
+    },
+    "ipc://auto-fit-toast-changed": {
+      "contractVersion": "1.0.0",
+      "sessionId": "session-1",
+      "toastId": "toast-1",
+      "undoToken": "undo-token-toast-1",
+      "revision": 1,
+      "phase": "shown",
+      "issuedAtMs": 1760000001000,
+      "expiresAtMs": 1760000011000,
+      "affectedCount": 1,
+      "changedAtMs": 1760000001000
+    }
+  },
+  "enums": {
+    "autoFitToastPhase": ["shown", "consumed", "expired", "superseded", "undo_failed"],
+    "undoAutoFitToastResult": [
+      "undone",
+      "undo_failed_retry_required",
+      "already_consumed",
+      "expired",
+      "superseded",
+      "stale_state",
+      "busy"
+    ]
+  },
+  "errors": [
+    {
+      "code": "invalid_argument",
+      "message": "请求不合契约",
+      "field": "caller",
+      "reason": "unauthorized_caller"
+    },
+    {
+      "code": "not_implemented",
+      "message": "该命令尚未接入真实实现",
+      "command": "get_auto_fit_state"
+    }
+  ],
+  "authorization": {
+    "authorizedCallerLabelsByAction": {
+      "command:get_auto_fit_state": ["main"],
+      "command:get_auto_fit_toast_state": ["auto-fit-toast"],
+      "command:undo_auto_fit_toast": ["auto-fit-toast"],
+      "event:ipc://auto-fit-state-changed": ["main"],
+      "event:ipc://auto-fit-toast-changed": ["auto-fit-toast"]
+    },
+    "cases": [
+      { "callerLabel": "auto-fit-toast", "action": "command:get_auto_fit_state", "allowed": false },
+      { "callerLabel": "main", "action": "command:get_auto_fit_state", "allowed": true },
+      { "callerLabel": "other-view", "action": "command:get_auto_fit_state", "allowed": false },
+      { "callerLabel": "auto-fit-toast", "action": "command:get_auto_fit_toast_state", "allowed": true },
+      { "callerLabel": "main", "action": "command:get_auto_fit_toast_state", "allowed": false },
+      { "callerLabel": "other-view", "action": "command:get_auto_fit_toast_state", "allowed": false },
+      { "callerLabel": "auto-fit-toast", "action": "command:undo_auto_fit_toast", "allowed": true },
+      { "callerLabel": "main", "action": "command:undo_auto_fit_toast", "allowed": false },
+      { "callerLabel": "other-view", "action": "command:undo_auto_fit_toast", "allowed": false },
+      { "callerLabel": "auto-fit-toast", "action": "event:ipc://auto-fit-state-changed", "allowed": false },
+      { "callerLabel": "main", "action": "event:ipc://auto-fit-state-changed", "allowed": true },
+      { "callerLabel": "other-view", "action": "event:ipc://auto-fit-state-changed", "allowed": false },
+      { "callerLabel": "auto-fit-toast", "action": "event:ipc://auto-fit-toast-changed", "allowed": true },
+      { "callerLabel": "main", "action": "event:ipc://auto-fit-toast-changed", "allowed": false },
+      { "callerLabel": "other-view", "action": "event:ipc://auto-fit-toast-changed", "allowed": false }
+    ]
+  },
+  "invalid_samples": [
+    {
+      "name": "autofit-effective-mismatch",
+      "kind": "autoFitSnapshot",
+      "value": {
+        "contractVersion": "1.0.0",
+        "sessionId": "session-1",
+        "switchEnabled": true,
+        "paused": false,
+        "effectiveEnabled": false,
+        "stateVersion": 2,
+        "changedAtMs": 1760000001000
+      }
+    },
+    {
+      "name": "autofit-effective-true-switch-off",
+      "kind": "autoFitSnapshot",
+      "value": {
+        "contractVersion": "1.0.0",
+        "sessionId": "session-1",
+        "switchEnabled": false,
+        "paused": false,
+        "effectiveEnabled": true,
+        "stateVersion": 2,
+        "changedAtMs": 1760000001000
+      }
+    },
+    {
+      "name": "autofit-effective-true-paused",
+      "kind": "autoFitSnapshot",
+      "value": {
+        "contractVersion": "1.0.0",
+        "sessionId": "session-1",
+        "switchEnabled": true,
+        "paused": true,
+        "effectiveEnabled": true,
+        "stateVersion": 2,
+        "changedAtMs": 1760000001000
+      }
+    },
+    {
+      "name": "autofit-zero-state-version",
+      "kind": "autoFitSnapshot",
+      "value": {
+        "contractVersion": "1.0.0",
+        "sessionId": "session-1",
+        "switchEnabled": true,
+        "paused": false,
+        "effectiveEnabled": true,
+        "stateVersion": 0,
+        "changedAtMs": 1760000001000
+      }
+    },
+    {
+      "name": "autofit-empty-session",
+      "kind": "autoFitSnapshot",
+      "value": {
+        "contractVersion": "1.0.0",
+        "sessionId": "",
+        "switchEnabled": true,
+        "paused": false,
+        "effectiveEnabled": true,
+        "stateVersion": 2,
+        "changedAtMs": 1760000001000
+      }
+    },
+    {
+      "name": "autofit-wrong-contract-version",
+      "kind": "autoFitSnapshot",
+      "value": {
+        "contractVersion": "2.0.0",
+        "sessionId": "session-1",
+        "switchEnabled": true,
+        "paused": false,
+        "effectiveEnabled": true,
+        "stateVersion": 2,
+        "changedAtMs": 1760000001000
+      }
+    },
+    {
+      "name": "autofit-forbidden-title",
+      "kind": "autoFitSnapshot",
+      "value": {
+        "contractVersion": "1.0.0",
+        "sessionId": "session-1",
+        "switchEnabled": true,
+        "paused": false,
+        "effectiveEnabled": true,
+        "stateVersion": 2,
+        "changedAtMs": 1760000001000,
+        "title": "虚构标题"
+      }
+    },
+    {
+      "name": "toast-zero-revision",
+      "kind": "autoFitToastSnapshot",
+      "value": {
+        "contractVersion": "1.0.0",
+        "sessionId": "session-1",
+        "toastId": "toast-1",
+        "undoToken": "undo-token-toast-1",
+        "revision": 0,
+        "phase": "shown",
+        "issuedAtMs": 1760000001000,
+        "expiresAtMs": 1760000011000,
+        "affectedCount": 1,
+        "changedAtMs": 1760000001000
+      }
+    },
+    {
+      "name": "toast-empty-undo-token",
+      "kind": "autoFitToastSnapshot",
+      "value": {
+        "contractVersion": "1.0.0",
+        "sessionId": "session-1",
+        "toastId": "toast-1",
+        "undoToken": "",
+        "revision": 1,
+        "phase": "shown",
+        "issuedAtMs": 1760000001000,
+        "expiresAtMs": 1760000011000,
+        "affectedCount": 1,
+        "changedAtMs": 1760000001000
+      }
+    },
+    {
+      "name": "toast-empty-toast-id",
+      "kind": "autoFitToastSnapshot",
+      "value": {
+        "contractVersion": "1.0.0",
+        "sessionId": "session-1",
+        "toastId": "",
+        "undoToken": "undo-token-toast-1",
+        "revision": 1,
+        "phase": "shown",
+        "issuedAtMs": 1760000001000,
+        "expiresAtMs": 1760000011000,
+        "affectedCount": 1,
+        "changedAtMs": 1760000001000
+      }
+    },
+    {
+      "name": "toast-zero-affected-count",
+      "kind": "autoFitToastSnapshot",
+      "value": {
+        "contractVersion": "1.0.0",
+        "sessionId": "session-1",
+        "toastId": "toast-1",
+        "undoToken": "undo-token-toast-1",
+        "revision": 1,
+        "phase": "shown",
+        "issuedAtMs": 1760000001000,
+        "expiresAtMs": 1760000011000,
+        "affectedCount": 0,
+        "changedAtMs": 1760000001000
+      }
+    },
+    {
+      "name": "toast-expires-not-after-issued",
+      "kind": "autoFitToastSnapshot",
+      "value": {
+        "contractVersion": "1.0.0",
+        "sessionId": "session-1",
+        "toastId": "toast-1",
+        "undoToken": "undo-token-toast-1",
+        "revision": 1,
+        "phase": "shown",
+        "issuedAtMs": 1760000001000,
+        "expiresAtMs": 1760000001000,
+        "affectedCount": 1,
+        "changedAtMs": 1760000001000
+      }
+    },
+    {
+      "name": "toast-wrong-contract-version",
+      "kind": "autoFitToastSnapshot",
+      "value": {
+        "contractVersion": "2.0.0",
+        "sessionId": "session-1",
+        "toastId": "toast-1",
+        "undoToken": "undo-token-toast-1",
+        "revision": 1,
+        "phase": "shown",
+        "issuedAtMs": 1760000001000,
+        "expiresAtMs": 1760000011000,
+        "affectedCount": 1,
+        "changedAtMs": 1760000001000
+      }
+    },
+    {
+      "name": "toast-forbidden-title",
+      "kind": "autoFitToastSnapshot",
+      "value": {
+        "contractVersion": "1.0.0",
+        "sessionId": "session-1",
+        "toastId": "toast-1",
+        "undoToken": "undo-token-toast-1",
+        "revision": 1,
+        "phase": "shown",
+        "issuedAtMs": 1760000001000,
+        "expiresAtMs": 1760000011000,
+        "affectedCount": 1,
+        "changedAtMs": 1760000001000,
+        "title": "虚构标题"
+      }
+    },
+    {
+      "name": "toast-forbidden-window-id",
+      "kind": "autoFitToastSnapshot",
+      "value": {
+        "contractVersion": "1.0.0",
+        "sessionId": "session-1",
+        "toastId": "toast-1",
+        "undoToken": "undo-token-toast-1",
+        "revision": 1,
+        "phase": "shown",
+        "issuedAtMs": 1760000001000,
+        "expiresAtMs": 1760000011000,
+        "affectedCount": 1,
+        "changedAtMs": 1760000001000,
+        "windowId": "win-3001"
+      }
+    },
+    {
+      "name": "toast-forbidden-path",
+      "kind": "autoFitToastSnapshot",
+      "value": {
+        "contractVersion": "1.0.0",
+        "sessionId": "session-1",
+        "toastId": "toast-1",
+        "undoToken": "undo-token-toast-1",
+        "revision": 1,
+        "phase": "shown",
+        "issuedAtMs": 1760000001000,
+        "expiresAtMs": 1760000011000,
+        "affectedCount": 1,
+        "changedAtMs": 1760000001000,
+        "path": "C:\\虚构\\app.exe"
+      }
+    },
+    {
+      "name": "undo-request-missing-token",
+      "kind": "undoAutoFitToastRequest",
+      "value": {
+        "sessionId": "session-1",
+        "toastId": "toast-1",
+        "expectedRevision": 1
+      }
+    },
+    {
+      "name": "undo-request-empty-toast-id",
+      "kind": "undoAutoFitToastRequest",
+      "value": {
+        "sessionId": "session-1",
+        "toastId": "",
+        "undoToken": "undo-token-toast-1",
+        "expectedRevision": 1
+      }
+    },
+    {
+      "name": "undo-request-zero-expected-revision",
+      "kind": "undoAutoFitToastRequest",
+      "value": {
+        "sessionId": "session-1",
+        "toastId": "toast-1",
+        "undoToken": "undo-token-toast-1",
+        "expectedRevision": 0
+      }
+    },
+    {
+      "name": "undo-request-forbidden-hwnd",
+      "kind": "undoAutoFitToastRequest",
+      "value": {
+        "sessionId": "session-1",
+        "toastId": "toast-1",
+        "undoToken": "undo-token-toast-1",
+        "expectedRevision": 1,
+        "hwnd": 12345
+      }
+    },
+    {
+      "name": "undo-request-missing-session",
+      "kind": "undoAutoFitToastRequest",
+      "value": {
+        "toastId": "toast-1",
+        "undoToken": "undo-token-toast-1",
+        "expectedRevision": 1
+      }
+    },
+    {
+      "name": "undo-undone-but-shown",
+      "kind": "undoAutoFitToastResponse",
+      "value": {
+        "result": "undone",
+        "toast": {
+          "contractVersion": "1.0.0",
+          "sessionId": "session-1",
+          "toastId": "toast-1",
+          "undoToken": "undo-token-toast-1",
+          "revision": 2,
+          "phase": "shown",
+          "issuedAtMs": 1760000001000,
+          "expiresAtMs": 1760000011000,
+          "affectedCount": 1,
+          "changedAtMs": 1760000002000
+        },
+        "undoState": {
+          "canUndo": false,
+          "phase": "idle",
+          "historyDepth": 2,
+          "activeItemCount": 0,
+          "failedCount": 0,
+          "lastFailure": null
+        }
+      }
+    },
+    {
+      "name": "undo-undone-but-restoring",
+      "kind": "undoAutoFitToastResponse",
+      "value": {
+        "result": "undone",
+        "toast": {
+          "contractVersion": "1.0.0",
+          "sessionId": "session-1",
+          "toastId": "toast-1",
+          "undoToken": "undo-token-toast-1",
+          "revision": 2,
+          "phase": "consumed",
+          "issuedAtMs": 1760000001000,
+          "expiresAtMs": 1760000011000,
+          "affectedCount": 1,
+          "changedAtMs": 1760000002000
+        },
+        "undoState": {
+          "canUndo": false,
+          "phase": "restoring",
+          "historyDepth": 2,
+          "activeItemCount": 1,
+          "failedCount": 0,
+          "lastFailure": null
+        }
+      }
+    },
+    {
+      "name": "undo-failed-but-idle",
+      "kind": "undoAutoFitToastResponse",
+      "value": {
+        "result": "undo_failed_retry_required",
+        "toast": {
+          "contractVersion": "1.0.0",
+          "sessionId": "session-1",
+          "toastId": "toast-1",
+          "undoToken": "undo-token-toast-1",
+          "revision": 3,
+          "phase": "undo_failed",
+          "issuedAtMs": 1760000001000,
+          "expiresAtMs": 1760000011000,
+          "affectedCount": 1,
+          "changedAtMs": 1760000003000
+        },
+        "undoState": {
+          "canUndo": false,
+          "phase": "idle",
+          "historyDepth": 2,
+          "activeItemCount": 0,
+          "failedCount": 0,
+          "lastFailure": null
+        }
+      }
+    },
+    {
+      "name": "undo-expired-but-shown",
+      "kind": "undoAutoFitToastResponse",
+      "value": {
+        "result": "expired",
+        "toast": {
+          "contractVersion": "1.0.0",
+          "sessionId": "session-1",
+          "toastId": "toast-1",
+          "undoToken": "undo-token-toast-1",
+          "revision": 2,
+          "phase": "shown",
+          "issuedAtMs": 1760000001000,
+          "expiresAtMs": 1760000011000,
+          "affectedCount": 1,
+          "changedAtMs": 1760000011000
+        },
+        "undoState": {
+          "canUndo": true,
+          "phase": "idle",
+          "historyDepth": 3,
+          "activeItemCount": 0,
+          "failedCount": 0,
+          "lastFailure": null
+        }
+      }
+    },
+    {
+      "name": "undo-superseded-but-consumed",
+      "kind": "undoAutoFitToastResponse",
+      "value": {
+        "result": "superseded",
+        "toast": {
+          "contractVersion": "1.0.0",
+          "sessionId": "session-1",
+          "toastId": "toast-1",
+          "undoToken": "undo-token-toast-1",
+          "revision": 2,
+          "phase": "consumed",
+          "issuedAtMs": 1760000001000,
+          "expiresAtMs": 1760000011000,
+          "affectedCount": 1,
+          "changedAtMs": 1760000004000
+        },
+        "undoState": {
+          "canUndo": true,
+          "phase": "idle",
+          "historyDepth": 4,
+          "activeItemCount": 0,
+          "failedCount": 0,
+          "lastFailure": null
+        }
+      }
+    },
+    {
+      "name": "undo-already-consumed-but-shown",
+      "kind": "undoAutoFitToastResponse",
+      "value": {
+        "result": "already_consumed",
+        "toast": {
+          "contractVersion": "1.0.0",
+          "sessionId": "session-1",
+          "toastId": "toast-1",
+          "undoToken": "undo-token-toast-1",
+          "revision": 1,
+          "phase": "shown",
+          "issuedAtMs": 1760000001000,
+          "expiresAtMs": 1760000011000,
+          "affectedCount": 1,
+          "changedAtMs": 1760000001000
+        },
+        "undoState": {
+          "canUndo": false,
+          "phase": "idle",
+          "historyDepth": 2,
+          "activeItemCount": 0,
+          "failedCount": 0,
+          "lastFailure": null
+        }
+      }
+    },
+    {
+      "name": "undo-busy-but-consumed",
+      "kind": "undoAutoFitToastResponse",
+      "value": {
+        "result": "busy",
+        "toast": {
+          "contractVersion": "1.0.0",
+          "sessionId": "session-1",
+          "toastId": "toast-1",
+          "undoToken": "undo-token-toast-1",
+          "revision": 2,
+          "phase": "consumed",
+          "issuedAtMs": 1760000001000,
+          "expiresAtMs": 1760000011000,
+          "affectedCount": 1,
+          "changedAtMs": 1760000002000
+        },
+        "undoState": {
+          "canUndo": false,
+          "phase": "restoring",
+          "historyDepth": 2,
+          "activeItemCount": 1,
+          "failedCount": 0,
+          "lastFailure": null
+        }
+      }
+    },
+    {
+      "name": "undo-busy-but-idle",
+      "kind": "undoAutoFitToastResponse",
+      "value": {
+        "result": "busy",
+        "toast": {
+          "contractVersion": "1.0.0",
+          "sessionId": "session-1",
+          "toastId": "toast-1",
+          "undoToken": "undo-token-toast-1",
+          "revision": 1,
+          "phase": "shown",
+          "issuedAtMs": 1760000001000,
+          "expiresAtMs": 1760000011000,
+          "affectedCount": 1,
+          "changedAtMs": 1760000001000
+        },
+        "undoState": {
+          "canUndo": true,
+          "phase": "idle",
+          "historyDepth": 3,
+          "activeItemCount": 0,
+          "failedCount": 0,
+          "lastFailure": null
+        }
+      }
+    },
+    {
+      "name": "undo-expired-null-toast",
+      "kind": "undoAutoFitToastResponse",
+      "value": {
+        "result": "expired",
+        "toast": null,
+        "undoState": {
+          "canUndo": true,
+          "phase": "idle",
+          "historyDepth": 3,
+          "activeItemCount": 0,
+          "failedCount": 0,
+          "lastFailure": null
+        }
+      }
+    },
+    {
+      "name": "undo-nested-undo-state-invalid",
+      "kind": "undoAutoFitToastResponse",
+      "value": {
+        "result": "undone",
+        "toast": {
+          "contractVersion": "1.0.0",
+          "sessionId": "session-1",
+          "toastId": "toast-1",
+          "undoToken": "undo-token-toast-1",
+          "revision": 2,
+          "phase": "consumed",
+          "issuedAtMs": 1760000001000,
+          "expiresAtMs": 1760000011000,
+          "affectedCount": 1,
+          "changedAtMs": 1760000002000
+        },
+        "undoState": {
+          "canUndo": false,
+          "phase": "retry_required",
+          "historyDepth": 2,
+          "activeItemCount": 0,
+          "failedCount": 1,
+          "lastFailure": null
+        }
+      }
+    },
+    {
+      "name": "toast-response-forbidden-url",
+      "kind": "getAutoFitToastStateResponse",
+      "value": {
+        "toast": {
+          "contractVersion": "1.0.0",
+          "sessionId": "session-1",
+          "toastId": "toast-1",
+          "undoToken": "undo-token-toast-1",
+          "revision": 1,
+          "phase": "shown",
+          "issuedAtMs": 1760000001000,
+          "expiresAtMs": 1760000011000,
+          "affectedCount": 1,
+          "changedAtMs": 1760000001000,
+          "url": "https://example.invalid/page"
+        }
+      }
+    }
+  ],
+  "state_scenarios": [
+    {
+      "name": "normal-hit-prompt-and-undo-success",
+      "steps": [
+        { "kind": "subscribeFresh", "expect": { "generation": 1, "autoFitAvailable": true, "autoFitDisplay": "unknown", "promptVisible": false } },
+        { "kind": "tick", "nowMs": 1760000001500 },
+        {
+          "kind": "pullAutoFit",
+          "sourceGeneration": 1,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "switchEnabled": true,
+            "paused": false,
+            "effectiveEnabled": true,
+            "stateVersion": 2,
+            "changedAtMs": 1760000001000
+          },
+          "expect": { "switchEnabled": true, "paused": false, "effectiveEnabled": true, "autoFitDisplay": "on", "autoFitStateVersion": 2, "sessionId": "session-1" }
+        },
+        { "kind": "pullToast", "sourceGeneration": 1, "snapshot": null, "expect": { "toastId": null, "promptVisible": false } },
+        {
+          "kind": "pushToast",
+          "sourceGeneration": 1,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "toastId": "toast-1",
+            "undoToken": "undo-token-toast-1",
+            "revision": 1,
+            "phase": "shown",
+            "issuedAtMs": 1760000001000,
+            "expiresAtMs": 1760000011000,
+            "affectedCount": 1,
+            "changedAtMs": 1760000001000
+          },
+          "expect": { "toastId": "toast-1", "toastPhase": "shown", "toastRevision": 1, "affectedCount": 1, "promptVisible": true }
+        },
+        { "kind": "clickUndo", "nowMs": 1760000002000, "expect": { "pendingUndoToastId": "toast-1", "promptVisible": true } },
+        {
+          "kind": "undoResponse",
+          "sourceGeneration": 1,
+          "response": {
+            "result": "undone",
+            "toast": {
+              "contractVersion": "1.0.0",
+              "sessionId": "session-1",
+              "toastId": "toast-1",
+              "undoToken": "undo-token-toast-1",
+              "revision": 2,
+              "phase": "consumed",
+              "issuedAtMs": 1760000001000,
+              "expiresAtMs": 1760000011000,
+              "affectedCount": 1,
+              "changedAtMs": 1760000002000
+            },
+            "undoState": { "canUndo": false, "phase": "idle", "historyDepth": 2, "activeItemCount": 0, "failedCount": 0, "lastFailure": null }
+          },
+          "expect": { "pendingUndoToastId": null, "lastUndoResult": "undone", "toastPhase": "consumed", "promptVisible": false, "undoPhase": "idle", "undoHistoryDepth": 2, "canUndo": false }
+        },
+        {
+          "kind": "pushToast",
+          "sourceGeneration": 1,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "toastId": "toast-1",
+            "undoToken": "undo-token-toast-1",
+            "revision": 2,
+            "phase": "consumed",
+            "issuedAtMs": 1760000001000,
+            "expiresAtMs": 1760000011000,
+            "affectedCount": 1,
+            "changedAtMs": 1760000002000
+          },
+          "expect": { "droppedDuplicateToastPush": 1, "toastPhase": "consumed" }
+        }
+      ]
+    },
+    {
+      "name": "undo-failure-requires-retry",
+      "steps": [
+        { "kind": "subscribeFresh" },
+        { "kind": "tick", "nowMs": 1760000001500 },
+        {
+          "kind": "pushToast",
+          "sourceGeneration": 1,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "toastId": "toast-1",
+            "undoToken": "undo-token-toast-1",
+            "revision": 1,
+            "phase": "shown",
+            "issuedAtMs": 1760000001000,
+            "expiresAtMs": 1760000011000,
+            "affectedCount": 1,
+            "changedAtMs": 1760000001000
+          }
+        },
+        { "kind": "clickUndo", "nowMs": 1760000002000 },
+        {
+          "kind": "undoResponse",
+          "sourceGeneration": 1,
+          "response": {
+            "result": "undo_failed_retry_required",
+            "toast": {
+              "contractVersion": "1.0.0",
+              "sessionId": "session-1",
+              "toastId": "toast-1",
+              "undoToken": "undo-token-toast-1",
+              "revision": 3,
+              "phase": "undo_failed",
+              "issuedAtMs": 1760000001000,
+              "expiresAtMs": 1760000011000,
+              "affectedCount": 1,
+              "changedAtMs": 1760000003000
+            },
+            "undoState": {
+              "canUndo": false,
+              "phase": "retry_required",
+              "historyDepth": 2,
+              "activeItemCount": 0,
+              "failedCount": 1,
+              "lastFailure": { "windowId": "win-3001", "reasonCode": "restore_failed" }
+            }
+          },
+          "expect": { "lastUndoResult": "undo_failed_retry_required", "toastPhase": "undo_failed", "undoPhase": "retry_required", "undoFailedCount": 1, "promptVisible": false, "pendingUndoToastId": null }
+        },
+        { "kind": "clickUndo", "nowMs": 1760000003500, "expect": { "ignoredClicks": 1, "pendingUndoToastId": null } }
+      ]
+    },
+    {
+      "name": "duplicate-undo-never-reundos",
+      "steps": [
+        { "kind": "subscribeFresh" },
+        { "kind": "tick", "nowMs": 1760000001500 },
+        {
+          "kind": "pushToast",
+          "sourceGeneration": 1,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "toastId": "toast-1",
+            "undoToken": "undo-token-toast-1",
+            "revision": 1,
+            "phase": "shown",
+            "issuedAtMs": 1760000001000,
+            "expiresAtMs": 1760000011000,
+            "affectedCount": 1,
+            "changedAtMs": 1760000001000
+          }
+        },
+        { "kind": "clickUndo", "nowMs": 1760000002000, "expect": { "pendingUndoToastId": "toast-1" } },
+        {
+          "kind": "undoResponse",
+          "sourceGeneration": 1,
+          "response": {
+            "result": "undone",
+            "toast": {
+              "contractVersion": "1.0.0",
+              "sessionId": "session-1",
+              "toastId": "toast-1",
+              "undoToken": "undo-token-toast-1",
+              "revision": 2,
+              "phase": "consumed",
+              "issuedAtMs": 1760000001000,
+              "expiresAtMs": 1760000011000,
+              "affectedCount": 1,
+              "changedAtMs": 1760000002000
+            },
+            "undoState": { "canUndo": false, "phase": "idle", "historyDepth": 2, "activeItemCount": 0, "failedCount": 0, "lastFailure": null }
+          }
+        },
+        { "kind": "clickUndo", "nowMs": 1760000002500, "expect": { "ignoredClicks": 1, "pendingUndoToastId": null } },
+        {
+          "kind": "undoResponse",
+          "sourceGeneration": 1,
+          "response": {
+            "result": "already_consumed",
+            "toast": {
+              "contractVersion": "1.0.0",
+              "sessionId": "session-1",
+              "toastId": "toast-1",
+              "undoToken": "undo-token-toast-1",
+              "revision": 2,
+              "phase": "consumed",
+              "issuedAtMs": 1760000001000,
+              "expiresAtMs": 1760000011000,
+              "affectedCount": 1,
+              "changedAtMs": 1760000002000
+            },
+            "undoState": { "canUndo": false, "phase": "restoring", "historyDepth": 2, "activeItemCount": 1, "failedCount": 0, "lastFailure": null }
+          },
+          "expect": { "lastUndoResult": "already_consumed", "undoPhase": "restoring", "toastPhase": "consumed", "droppedStaleToastResponseSnapshot": 1 }
+        }
+      ]
+    },
+    {
+      "name": "prompt-expired-never-undoes",
+      "steps": [
+        { "kind": "subscribeFresh" },
+        { "kind": "tick", "nowMs": 1760000001500 },
+        {
+          "kind": "pushToast",
+          "sourceGeneration": 1,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "toastId": "toast-1",
+            "undoToken": "undo-token-toast-1",
+            "revision": 1,
+            "phase": "shown",
+            "issuedAtMs": 1760000001000,
+            "expiresAtMs": 1760000011000,
+            "affectedCount": 1,
+            "changedAtMs": 1760000001000
+          },
+          "expect": { "promptVisible": true }
+        },
+        { "kind": "tick", "nowMs": 1760000011000, "expect": { "promptVisible": false, "toastPhase": "shown" } },
+        { "kind": "clickUndo", "nowMs": 1760000011000, "expect": { "ignoredClicks": 1, "pendingUndoToastId": null } },
+        {
+          "kind": "undoResponse",
+          "sourceGeneration": 1,
+          "response": {
+            "result": "expired",
+            "toast": {
+              "contractVersion": "1.0.0",
+              "sessionId": "session-1",
+              "toastId": "toast-1",
+              "undoToken": "undo-token-toast-1",
+              "revision": 2,
+              "phase": "expired",
+              "issuedAtMs": 1760000001000,
+              "expiresAtMs": 1760000011000,
+              "affectedCount": 1,
+              "changedAtMs": 1760000011000
+            },
+            "undoState": { "canUndo": true, "phase": "idle", "historyDepth": 3, "activeItemCount": 0, "failedCount": 0, "lastFailure": null }
+          },
+          "expect": { "lastUndoResult": "expired", "toastPhase": "expired", "undoPhase": "idle", "canUndo": true, "promptVisible": false }
+        },
+        {
+          "kind": "pushToast",
+          "sourceGeneration": 1,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "toastId": "toast-1",
+            "undoToken": "undo-token-toast-1",
+            "revision": 1,
+            "phase": "shown",
+            "issuedAtMs": 1760000001000,
+            "expiresAtMs": 1760000011000,
+            "affectedCount": 1,
+            "changedAtMs": 1760000001000
+          },
+          "expect": { "droppedTerminalResurrect": 1, "toastPhase": "expired" }
+        }
+      ]
+    },
+    {
+      "name": "superseded-by-newer-fit",
+      "steps": [
+        { "kind": "subscribeFresh" },
+        { "kind": "tick", "nowMs": 1760000001500 },
+        {
+          "kind": "pushToast",
+          "sourceGeneration": 1,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "toastId": "toast-1",
+            "undoToken": "undo-token-toast-1",
+            "revision": 1,
+            "phase": "shown",
+            "issuedAtMs": 1760000001000,
+            "expiresAtMs": 1760000011000,
+            "affectedCount": 1,
+            "changedAtMs": 1760000001000
+          }
+        },
+        {
+          "kind": "pushToast",
+          "sourceGeneration": 1,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "toastId": "toast-2",
+            "undoToken": "undo-token-toast-2",
+            "revision": 1,
+            "phase": "shown",
+            "issuedAtMs": 1760000005000,
+            "expiresAtMs": 1760000015000,
+            "affectedCount": 1,
+            "changedAtMs": 1760000005000
+          },
+          "expect": { "toastId": "toast-2", "toastPhase": "shown", "toastRevision": 1, "promptVisible": true }
+        },
+        {
+          "kind": "undoResponse",
+          "sourceGeneration": 1,
+          "response": {
+            "result": "superseded",
+            "toast": {
+              "contractVersion": "1.0.0",
+              "sessionId": "session-1",
+              "toastId": "toast-1",
+              "undoToken": "undo-token-toast-1",
+              "revision": 2,
+              "phase": "superseded",
+              "issuedAtMs": 1760000001000,
+              "expiresAtMs": 1760000011000,
+              "affectedCount": 1,
+              "changedAtMs": 1760000004000
+            },
+            "undoState": { "canUndo": true, "phase": "idle", "historyDepth": 4, "activeItemCount": 0, "failedCount": 0, "lastFailure": null }
+          },
+          "expect": { "lastUndoResult": "superseded", "toastId": "toast-2", "droppedStaleToastResponseSnapshot": 1, "undoPhase": "idle", "promptVisible": true }
+        },
+        { "kind": "clickUndo", "nowMs": 1760000006000, "expect": { "pendingUndoToastId": "toast-2" } }
+      ]
+    },
+    {
+      "name": "out-of-order-and-stale-pushes",
+      "steps": [
+        { "kind": "subscribeFresh" },
+        { "kind": "tick", "nowMs": 1760000001500 },
+        {
+          "kind": "pushToast",
+          "sourceGeneration": 1,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "toastId": "toast-1",
+            "undoToken": "undo-token-toast-1",
+            "revision": 1,
+            "phase": "shown",
+            "issuedAtMs": 1760000001000,
+            "expiresAtMs": 1760000011000,
+            "affectedCount": 1,
+            "changedAtMs": 1760000001000
+          }
+        },
+        {
+          "kind": "pushToast",
+          "sourceGeneration": 1,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "toastId": "toast-1",
+            "undoToken": "undo-token-toast-1",
+            "revision": 2,
+            "phase": "consumed",
+            "issuedAtMs": 1760000001000,
+            "expiresAtMs": 1760000011000,
+            "affectedCount": 1,
+            "changedAtMs": 1760000002000
+          },
+          "expect": { "toastPhase": "consumed", "promptVisible": false }
+        },
+        {
+          "kind": "pushToast",
+          "sourceGeneration": 1,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "toastId": "toast-1",
+            "undoToken": "undo-token-toast-1",
+            "revision": 1,
+            "phase": "shown",
+            "issuedAtMs": 1760000001000,
+            "expiresAtMs": 1760000011000,
+            "affectedCount": 1,
+            "changedAtMs": 1760000001000
+          },
+          "expect": { "droppedTerminalResurrect": 1 }
+        },
+        {
+          "kind": "pushToast",
+          "sourceGeneration": 0,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "toastId": "toast-1",
+            "undoToken": "undo-token-toast-1",
+            "revision": 3,
+            "phase": "shown",
+            "issuedAtMs": 1760000001000,
+            "expiresAtMs": 1760000011000,
+            "affectedCount": 1,
+            "changedAtMs": 1760000003000
+          },
+          "expect": { "droppedOldSubToastPush": 1 }
+        },
+        { "kind": "subscribeFresh", "expect": { "generation": 2, "promptVisible": false, "toastId": null } },
+        {
+          "kind": "pushToast",
+          "sourceGeneration": 1,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "toastId": "toast-1",
+            "undoToken": "undo-token-toast-1",
+            "revision": 3,
+            "phase": "shown",
+            "issuedAtMs": 1760000001000,
+            "expiresAtMs": 1760000011000,
+            "affectedCount": 1,
+            "changedAtMs": 1760000003000
+          },
+          "expect": { "droppedOldSubToastPush": 2, "toastId": null }
+        },
+        {
+          "kind": "pullToast",
+          "sourceGeneration": 2,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "toastId": "toast-1",
+            "undoToken": "undo-token-toast-1",
+            "revision": 2,
+            "phase": "consumed",
+            "issuedAtMs": 1760000001000,
+            "expiresAtMs": 1760000011000,
+            "affectedCount": 1,
+            "changedAtMs": 1760000002000
+          },
+          "expect": { "toastPhase": "consumed", "toastRevision": 2 }
+        }
+      ]
+    },
+    {
+      "name": "backend-session-reset",
+      "steps": [
+        { "kind": "subscribeFresh" },
+        { "kind": "tick", "nowMs": 1760000001500 },
+        {
+          "kind": "pullAutoFit",
+          "sourceGeneration": 1,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "switchEnabled": true,
+            "paused": false,
+            "effectiveEnabled": true,
+            "stateVersion": 2,
+            "changedAtMs": 1760000001000
+          }
+        },
+        {
+          "kind": "pullToast",
+          "sourceGeneration": 1,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "toastId": "toast-1",
+            "undoToken": "undo-token-toast-1",
+            "revision": 1,
+            "phase": "shown",
+            "issuedAtMs": 1760000001000,
+            "expiresAtMs": 1760000011000,
+            "affectedCount": 1,
+            "changedAtMs": 1760000001000
+          }
+        },
+        { "kind": "subscribeFresh", "expect": { "generation": 2 } },
+        {
+          "kind": "pullAutoFit",
+          "sourceGeneration": 2,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-2",
+            "switchEnabled": true,
+            "paused": false,
+            "effectiveEnabled": true,
+            "stateVersion": 1,
+            "changedAtMs": 1760000002000
+          },
+          "expect": { "sessionId": "session-2", "autoFitStateVersion": 1, "switchEnabled": true }
+        },
+        {
+          "kind": "pushAutoFit",
+          "sourceGeneration": 2,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "switchEnabled": true,
+            "paused": true,
+            "effectiveEnabled": false,
+            "stateVersion": 3,
+            "changedAtMs": 1760000002000
+          },
+          "expect": { "droppedWrongSessionPush": 1, "autoFitStateVersion": 1 }
+        },
+        {
+          "kind": "pullToast",
+          "sourceGeneration": 2,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-2",
+            "toastId": "toast-9",
+            "undoToken": "undo-token-toast-9",
+            "revision": 1,
+            "phase": "shown",
+            "issuedAtMs": 1760000002000,
+            "expiresAtMs": 1760000012000,
+            "affectedCount": 1,
+            "changedAtMs": 1760000002000
+          },
+          "expect": { "toastId": "toast-9", "sessionId": "session-2" }
+        },
+        {
+          "kind": "pushToast",
+          "sourceGeneration": 2,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "toastId": "toast-1",
+            "undoToken": "undo-token-toast-1",
+            "revision": 2,
+            "phase": "consumed",
+            "issuedAtMs": 1760000001000,
+            "expiresAtMs": 1760000011000,
+            "affectedCount": 1,
+            "changedAtMs": 1760000002000
+          },
+          "expect": { "droppedWrongSessionPush": 2, "toastId": "toast-9" }
+        }
+      ]
+    },
+    {
+      "name": "legacy-unavailable-safe-degrade",
+      "steps": [
+        { "kind": "subscribeFresh", "expect": { "generation": 1, "autoFitAvailable": true, "autoFitDisplay": "unknown" } },
+        { "kind": "markUnavailable", "expect": { "autoFitAvailable": false, "autoFitDisplay": "unavailable", "promptVisible": false, "switchEnabled": null } },
+        {
+          "kind": "pushToast",
+          "sourceGeneration": 1,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "toastId": "toast-1",
+            "undoToken": "undo-token-toast-1",
+            "revision": 1,
+            "phase": "shown",
+            "issuedAtMs": 1760000001000,
+            "expiresAtMs": 1760000011000,
+            "affectedCount": 1,
+            "changedAtMs": 1760000001000
+          },
+          "expect": { "droppedWhileUnavailable": 1, "promptVisible": false, "toastId": null }
+        },
+        {
+          "kind": "pushAutoFit",
+          "sourceGeneration": 1,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "switchEnabled": true,
+            "paused": false,
+            "effectiveEnabled": true,
+            "stateVersion": 2,
+            "changedAtMs": 1760000001000
+          },
+          "expect": { "droppedWhileUnavailable": 2, "autoFitDisplay": "unavailable" }
+        },
+        { "kind": "subscribeFresh", "expect": { "generation": 2, "autoFitAvailable": true, "autoFitDisplay": "unknown" } }
+      ]
+    },
+    {
+      "name": "switch-paused-combinations",
+      "steps": [
+        { "kind": "subscribeFresh" },
+        {
+          "kind": "pullAutoFit",
+          "sourceGeneration": 1,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "switchEnabled": false,
+            "paused": false,
+            "effectiveEnabled": false,
+            "stateVersion": 1,
+            "changedAtMs": 1760000000000
+          },
+          "expect": { "autoFitDisplay": "off", "autoFitStateVersion": 1, "effectiveEnabled": false }
+        },
+        {
+          "kind": "pushAutoFit",
+          "sourceGeneration": 1,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "switchEnabled": true,
+            "paused": false,
+            "effectiveEnabled": true,
+            "stateVersion": 2,
+            "changedAtMs": 1760000001000
+          },
+          "expect": { "autoFitDisplay": "on", "autoFitStateVersion": 2 }
+        },
+        {
+          "kind": "pushAutoFit",
+          "sourceGeneration": 1,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "switchEnabled": true,
+            "paused": true,
+            "effectiveEnabled": false,
+            "stateVersion": 3,
+            "changedAtMs": 1760000002000
+          },
+          "expect": { "autoFitDisplay": "paused", "effectiveEnabled": false, "switchEnabled": true, "paused": true }
+        },
+        {
+          "kind": "pushAutoFit",
+          "sourceGeneration": 1,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "switchEnabled": true,
+            "paused": false,
+            "effectiveEnabled": true,
+            "stateVersion": 2,
+            "changedAtMs": 1760000001000
+          },
+          "expect": { "droppedStaleAutoFitPush": 1, "autoFitDisplay": "paused" }
+        },
+        {
+          "kind": "pushAutoFit",
+          "sourceGeneration": 1,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "switchEnabled": false,
+            "paused": true,
+            "effectiveEnabled": false,
+            "stateVersion": 4,
+            "changedAtMs": 1760000003000
+          },
+          "expect": { "autoFitDisplay": "off", "switchEnabled": false, "paused": true, "effectiveEnabled": false }
+        },
+        {
+          "kind": "pushAutoFit",
+          "sourceGeneration": 1,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "switchEnabled": false,
+            "paused": false,
+            "effectiveEnabled": false,
+            "stateVersion": 5,
+            "changedAtMs": 1760000004000
+          },
+          "expect": { "autoFitDisplay": "off", "autoFitStateVersion": 5 }
+        }
+      ]
+    },
+    {
+      "name": "busy-does-not-consume-toast",
+      "steps": [
+        { "kind": "subscribeFresh" },
+        { "kind": "tick", "nowMs": 1760000001500 },
+        {
+          "kind": "pushToast",
+          "sourceGeneration": 1,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "toastId": "toast-1",
+            "undoToken": "undo-token-toast-1",
+            "revision": 1,
+            "phase": "shown",
+            "issuedAtMs": 1760000001000,
+            "expiresAtMs": 1760000011000,
+            "affectedCount": 1,
+            "changedAtMs": 1760000001000
+          }
+        },
+        { "kind": "clickUndo", "nowMs": 1760000002000, "expect": { "pendingUndoToastId": "toast-1" } },
+        {
+          "kind": "undoResponse",
+          "sourceGeneration": 1,
+          "response": {
+            "result": "busy",
+            "toast": {
+              "contractVersion": "1.0.0",
+              "sessionId": "session-1",
+              "toastId": "toast-1",
+              "undoToken": "undo-token-toast-1",
+              "revision": 1,
+              "phase": "shown",
+              "issuedAtMs": 1760000001000,
+              "expiresAtMs": 1760000011000,
+              "affectedCount": 1,
+              "changedAtMs": 1760000001000
+            },
+            "undoState": { "canUndo": false, "phase": "restoring", "historyDepth": 2, "activeItemCount": 1, "failedCount": 0, "lastFailure": null }
+          },
+          "expect": { "lastUndoResult": "busy", "pendingUndoToastId": null, "toastPhase": "shown", "promptVisible": true, "undoPhase": "restoring", "droppedStaleToastResponseSnapshot": 1 }
+        },
+        { "kind": "clickUndo", "nowMs": 1760000002500, "expect": { "pendingUndoToastId": "toast-1" } },
+        {
+          "kind": "undoResponse",
+          "sourceGeneration": 1,
+          "response": {
+            "result": "undone",
+            "toast": {
+              "contractVersion": "1.0.0",
+              "sessionId": "session-1",
+              "toastId": "toast-1",
+              "undoToken": "undo-token-toast-1",
+              "revision": 2,
+              "phase": "consumed",
+              "issuedAtMs": 1760000001000,
+              "expiresAtMs": 1760000011000,
+              "affectedCount": 1,
+              "changedAtMs": 1760000002000
+            },
+            "undoState": { "canUndo": false, "phase": "idle", "historyDepth": 2, "activeItemCount": 0, "failedCount": 0, "lastFailure": null }
+          },
+          "expect": { "lastUndoResult": "undone", "toastPhase": "consumed" }
+        }
+      ]
+    }
+  ]
+}
