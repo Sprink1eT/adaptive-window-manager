@@ -298,6 +298,43 @@ pub enum SkipReason {
     InvalidGeometry,
 }
 
+impl SkipReason {
+    /// 稳定码（`^[a-z0-9_]{1,48}$`），供脱敏日志与上层透传。
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::SwitchDisabled => "switch_disabled",
+            Self::StaleSwitchGeneration => "stale_switch_generation",
+            Self::ForeignOrConsumedCandidate => "foreign_or_consumed_candidate",
+            Self::ExistingWindow => "existing_window",
+            Self::DuplicateWindowEvent => "duplicate_window_event",
+            Self::UnknownWindowOrigin => "unknown_window_origin",
+            Self::WindowIdentityUnknown => "window_identity_unknown",
+            Self::WindowIdentityChanged => "window_identity_changed",
+            Self::WindowInvalid => "window_invalid",
+            Self::WindowStateUnknown => "window_state_unknown",
+            Self::PrivacyBlocked => "privacy_blocked",
+            Self::PrivacyUnknown => "privacy_unknown",
+            Self::ElevationBlocked => "elevation_blocked",
+            Self::ElevationUnknown => "elevation_unknown",
+            Self::PermissionDenied => "permission_denied",
+            Self::PermissionUnknown => "permission_unknown",
+            Self::UserInteracting => "user_interacting",
+            Self::InteractionUnknown => "interaction_unknown",
+            Self::CandidateExpired => "candidate_expired",
+            Self::CacheChanged => "cache_changed",
+            Self::NoCachedGeometry => "no_cached_geometry",
+            Self::ManualInteractionInProgress => "manual_interaction_in_progress",
+            Self::GeometryFromAutoFit => "geometry_from_auto_fit",
+            Self::GeometryFromUndo => "geometry_from_undo",
+            Self::GeometryFromProgrammatic => "geometry_from_programmatic",
+            Self::GeometrySourceUnknown => "geometry_source_unknown",
+            Self::NonNormalDisplayState => "non_normal_display_state",
+            Self::DisplayStateUnknown => "display_state_unknown",
+            Self::InvalidGeometry => "invalid_geometry",
+        }
+    }
+}
+
 /// 手动记录结论。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RecordOutcome {

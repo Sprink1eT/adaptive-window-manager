@@ -128,6 +128,8 @@ impl<A: ObservationApi> ObservationCore<A> {
                 }
                 self.clear_move_cycle(hwnd);
                 vec![ObservationEvent::ManualMoveSizeEnded {
+                    identity: attempt.identity.expect("门禁通过必带已核实身份"),
+                    app_key: attempt.app_key.clone(),
                     gate: make_gate(window.window_id, window.generation, build.app_id),
                     window,
                     source: GeometrySource::ManualCompleted,

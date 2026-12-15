@@ -27,7 +27,8 @@ use crate::runtime::ProductionRuntime;
 pub use icon::TrayIcons;
 
 /// 托盘图标 id：后台确认只按这个静态 id 在主线程查图标，不持有图标本身。
-pub(crate) const TRAY_ID: &str = "adaptive-wm";
+/// 库根拆分后入口在另一 crate 退出清理时按 id 移除，故公开可见。
+pub const TRAY_ID: &str = "adaptive-wm";
 
 /// 默认退出钩子：首次触发时才执行真正的退出调用。
 type ExitHook = Arc<dyn Fn(i32) + Send + Sync>;

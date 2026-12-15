@@ -72,15 +72,37 @@ pub fn create_production_runtime(
     mode: LaunchMode,
     local_app_data: &Path,
 ) -> Result<ProductionRuntime, ProductionInitError> {
+    create_runtime_inner(mode, local_app_data, None)
+}
+
+/// 验收装配入口（#168 返修 P1-3）：与生产运行时完全同构，仅额外允许
+/// 指定被观察进程（隔离示例传本进程 PID，`None` 为生产默认全进程）。
+/// 示例经此驱动真实生产逻辑，绝不另建镜像状态机。
+pub fn create_acceptance_runtime(
+    local_app_data: &Path,
+    watched_process_id: Option<u32>,
+) -> Result<ProductionRuntime, ProductionInitError> {
+    create_runtime_inner(LaunchMode::Normal, local_app_data, watched_process_id)
+}
+
+fn create_runtime_inner(
+    mode: LaunchMode,
+    local_app_data: &Path,
+    watched_process_id: Option<u32>,
+) -> Result<ProductionRuntime, ProductionInitError> {
     let logger: Arc<dyn RuntimeLogger> = Arc::new(FileRuntimeLogger::new(local_app_data));
     let store = Arc::new(RealStore::new(open_and_import(local_app_data, &*logger)?));
     let dispatcher = Arc::new(DemoDispatcher::new());
     let hotkeys = create_hotkey_control(mode, &dispatcher, logger.clone())?;
     let emitter_holder = Arc::new(AppHandleEmitter::new(logger.clone()));
     let emitter: Arc<dyn UndoEventEmitter> = emitter_holder.clone();
+    // 观察槽先建后共享：窗口后端与自动适配状态共用同一槽（自写保护标记用）。
+    #[cfg(windows)]
+    let observation_slot: super::auto_fit::ObservationSlot = Arc::new(std::sync::Mutex::new(None));
     #[cfg(windows)]
     let windows = Arc::new(super::win32_backend::Win32WindowBackend::new(
         logger.clone(),
+        observation_slot.clone(),
     ));
     #[cfg(not(windows))]
     let windows = Arc::new(super::ProductionWindowBackend);
@@ -93,7 +115,10 @@ pub fn create_production_runtime(
         emitter,
         dispatcher,
         handle_emitter: Some(emitter_holder),
+        #[cfg(windows)]
+        observation_slot: Some(observation_slot),
     });
+    runtime.set_auto_fit_watched_pid(watched_process_id);
     logger.log(&format!(
         "runtime created mode={} acceptance_demo={}",
         mode.as_str(),

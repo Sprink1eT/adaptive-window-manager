@@ -14,13 +14,20 @@ use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThre
 use wm_core::frame_geometry::Rect;
 
 use crate::elevation::{check_identity_elevation, ElevationCheck};
-use crate::monitor::{window_work_area, MonitorError};
+use crate::monitor::{window_monitor_info, window_work_area, MonitorError, MonitorInfo};
 use crate::process_privacy::{
     evaluate_privacy_check, query_window_process_name, PrivacyCheckVerdict,
 };
-use crate::window_restore::{restore_window_snapshot, RestoreOutcome, WindowRestoreLogger};
-use crate::window_snapshot::{read_window_snapshot, SnapshotError, WindowSnapshot};
-use crate::window_write::{snapshot_code, write_window_rect, WindowWriteLogger, WriteOutcome};
+use crate::window_restore::{
+    restore_window_snapshot, restore_window_snapshot_no_restore, RestoreOutcome,
+    WindowRestoreLogger,
+};
+use crate::window_snapshot::{
+    read_window_snapshot, verify_window_identity, SnapshotError, WindowIdentity, WindowSnapshot,
+};
+use crate::window_write::{
+    snapshot_code, write_window_rect, write_window_rect_no_restore, WindowWriteLogger, WriteOutcome,
+};
 
 /// 前台窗口快照的结果：空、自身进程、错误都明确分开，调用方按结果 Fail-Closed。
 #[derive(Clone, Debug)]
@@ -120,7 +127,65 @@ pub fn restore_snapshot(
     )
 }
 
+/// 不还原恢复门面：自动适配撤销用，非普通态当前窗拒绝而非还原抢焦点（#168）。
+pub fn restore_snapshot_no_restore(
+    snapshot: &WindowSnapshot,
+    write_logger: &dyn WindowWriteLogger,
+    restore_logger: &dyn WindowRestoreLogger,
+) -> RestoreOutcome {
+    restore_window_snapshot_no_restore(
+        snapshot.identity.hwnd(),
+        snapshot,
+        write_logger,
+        restore_logger,
+    )
+}
+
 /// 快照错误到稳定码的公开映射（供上层把结构化错误落成匿名日志码）。
 pub fn snapshot_error_code(error: &SnapshotError) -> &'static str {
     snapshot_code(error)
+}
+
+/// 按已核实身份现查当前快照（#168 自动适配对接面）：前后双重核验身份，
+/// 句柄被回收或归属漂移时结构化返回错误，绝不返回别窗快照。
+pub fn snapshot_for_identity(identity: &WindowIdentity) -> Result<WindowSnapshot, SnapshotError> {
+    let hwnd = identity.hwnd();
+    verify_window_identity(hwnd, identity)?;
+    let snapshot = read_window_snapshot(hwnd)?;
+    if snapshot.identity != *identity {
+        return Err(SnapshotError::IdentityMismatch);
+    }
+    Ok(snapshot)
+}
+
+/// 不还原写入的门面：最小化/最大化直接拒绝，正常窗不激活设矩形（#168）。
+pub fn write_snapshot_rect_no_restore(
+    snapshot: &WindowSnapshot,
+    target: Rect,
+    logger: &dyn WindowWriteLogger,
+) -> WriteOutcome {
+    write_window_rect_no_restore(snapshot.identity.hwnd(), &snapshot.identity, target, logger)
+}
+
+/// 快照所属显示器完整信息（不透明键 + 工作区 + DPI），前后复核身份。
+pub fn snapshot_monitor_info(snapshot: &WindowSnapshot) -> Result<MonitorInfo, MonitorError> {
+    window_monitor_info(snapshot.identity.hwnd(), &snapshot.identity)
+}
+
+/// 枚举全部在线显示器信息；非 PMv2 返回空表。
+pub fn enumerate_monitors() -> Vec<MonitorInfo> {
+    crate::monitor::enumerate_monitors()
+}
+
+/// 单调毫秒时钟（与观察 tick 同源）。
+pub fn monotonic_ms() -> u64 {
+    crate::monitor::monotonic_ms()
+}
+
+/// 写前全套门禁探针：按已核实身份现查，返回跳过原因或通过材料（#168）。
+pub fn probe_identity_gate(
+    identity: &WindowIdentity,
+    local_only_apps: &[String],
+) -> Result<crate::window_observation::GateProbe, crate::window_observation::GateProbeFailure> {
+    crate::window_observation::probe_window_gate(identity.hwnd(), identity, local_only_apps)
 }

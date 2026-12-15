@@ -240,6 +240,45 @@ pub(super) fn prepare(
     }
 }
 
+/// 不还原变体的写前准备：与 `prepare` 同口径复核身份/可见/提权，
+/// 但非普通态直接拒绝（#168 自动适配禁走可能抢焦点的 `SW_RESTORE`）。
+pub(super) fn prepare_no_restore(
+    api: &impl WriteApi,
+    hwnd: HWND,
+    identity: &WindowIdentity,
+) -> Result<Prepared, WriteOutcome> {
+    verify(api, hwnd, identity).map_err(|reason| WriteOutcome::Rejected { reason })?;
+    let snapshot = verified_snapshot(api, hwnd, identity)
+        .map_err(|reason| WriteOutcome::Rejected { reason })?;
+    let is_visible = api.is_visible(hwnd);
+    let is_cloaked = api.is_cloaked(hwnd);
+    match decide_write(show_state(snapshot.state), is_visible, is_cloaked) {
+        WriteDecision::SkipHidden => {
+            let reason = if !is_visible {
+                SkipReason::Hidden
+            } else {
+                SkipReason::Cloaked
+            };
+            Err(WriteOutcome::Skipped {
+                reason,
+                actual: current_visible(&snapshot),
+            })
+        }
+        _ => {
+            if snapshot.state != WindowState::Normal {
+                return Err(WriteOutcome::Rejected {
+                    reason: WriteRejectReason::NonNormalState,
+                });
+            }
+            reject_if_uipi_blocked(api, identity)?;
+            Ok(Prepared {
+                snapshot,
+                restored: false,
+            })
+        }
+    }
+}
+
 /// 还原次数上限：含一次把「最大化后最小化」窗口先弹回最大化的中间步。
 const MAX_RESTORE_ATTEMPTS: usize = 2;
 

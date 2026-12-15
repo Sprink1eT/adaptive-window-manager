@@ -3,6 +3,8 @@
 //! 场景分两文件：`hotkey_cases`（模式/热键表/设置）与 `demo`（fit/undo
 //! 演示动作）；本文件只放替身与装配辅助，全部脱离真实 Win32 窗口操作。
 
+mod auto_fit;
+mod auto_fit_probe;
 mod demo;
 mod hotkey_cases;
 mod hotkey_fake;
@@ -76,6 +78,7 @@ impl RecordingEmitter {
 pub(crate) struct FakeStore {
     pub inner: Mutex<Option<SettingsStore>>,
     pub fail_bindings: std::sync::atomic::AtomicBool,
+    pub fail_local_only: std::sync::atomic::AtomicBool,
     pub closed: std::sync::atomic::AtomicBool,
 }
 
@@ -84,6 +87,7 @@ impl FakeStore {
         Self {
             inner: Mutex::new(Some(SettingsStore::open_in_memory().expect("内存库应打开"))),
             fail_bindings: std::sync::atomic::AtomicBool::new(false),
+            fail_local_only: std::sync::atomic::AtomicBool::new(false),
             closed: std::sync::atomic::AtomicBool::new(false),
         }
     }
@@ -134,12 +138,47 @@ impl StorePort for FakeStore {
             .set_hotkey_bindings(table)
     }
     fn get_local_only_apps(&self) -> Result<Vec<String>, StoreError> {
+        if self
+            .fail_local_only
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(Self::err());
+        }
         self.inner
             .lock()
             .unwrap()
             .as_ref()
             .ok_or_else(Self::err)?
             .get_local_only_apps()
+    }
+
+    fn get_manual_geometry(&self, app_key: &str) -> Option<wm_store::ManualGeometry> {
+        self.inner
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|store| store.get_manual_geometry(app_key))
+    }
+
+    fn put_manual_geometry(
+        &self,
+        record: &wm_store::ManualGeometry,
+    ) -> Result<wm_store::ManualGeometry, StoreError> {
+        self.inner
+            .lock()
+            .unwrap()
+            .as_mut()
+            .ok_or_else(Self::err)?
+            .put_manual_geometry(record)
+    }
+
+    fn list_manual_geometry(&self) -> Vec<wm_store::ManualGeometry> {
+        self.inner
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|store| store.list_manual_geometry())
+            .unwrap_or_default()
     }
     fn close(&self) {
         self.closed.store(true, std::sync::atomic::Ordering::SeqCst);

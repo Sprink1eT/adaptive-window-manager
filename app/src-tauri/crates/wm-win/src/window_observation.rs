@@ -26,6 +26,8 @@ mod tests;
 mod tests_cases;
 #[cfg(test)]
 mod tests_cycle;
+#[cfg(test)]
+mod tests_probe;
 mod tracked;
 mod types;
 mod worker;
@@ -37,7 +39,11 @@ pub use types::{
     WinEventKind,
 };
 
-use wm_core::auto_fit_policy::{AppId, WindowId};
+use windows::Win32::Foundation::HWND;
+use wm_core::auto_fit_policy::{AppId, DisplayState, WindowId};
+use wm_core::frame_geometry::Rect;
+
+use crate::window_snapshot::WindowIdentity;
 
 /// 稳定不透明应用标识：完整规范化可执行路径的 128 位单向哈希（`app_<32 hex>`）。
 ///
@@ -115,6 +121,79 @@ impl ObservedWindow {
             window_id: self.window_id,
             generation: self.generation,
         }
+    }
+}
+
+/// 写前门禁探针结果（全部门通过）：不含窗口序列号，由上层组装完整门禁快照。
+pub struct GateProbe {
+    pub app_id: AppId,
+    pub app_key: Option<AppKey>,
+    pub rect: Option<Rect>,
+    pub work_area: Option<Rect>,
+    pub display_state: DisplayState,
+}
+
+/// 写前门禁探针失败（#168）：跳过原因 + 同次交互信号留痕 + 静默阈值。
+/// `interaction_signals` 为本次构建内 `compute_interaction` 的同一次结果
+/// （进入交互判定前失败为 `None`），上层诊断复用它、绝不二次查询。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GateProbeFailure {
+    pub reason: ObservationSkipReason,
+    pub interaction_signals: Option<InteractionSignals>,
+    pub typing_idle_ms: u32,
+}
+
+impl GateProbeFailure {
+    /// 同次交互信号的脱敏诊断码：与判定分支同序，绝不重查任何信号。
+    /// 无同次信号（更早门禁失败）返回 `None`（上层不写交互诊断行）。
+    pub fn interaction_diag_code(&self) -> Option<&'static str> {
+        let signals = self.interaction_signals?;
+        Some(match (signals.gui, signals.last_input_age_ms) {
+            (None, None) => "gui_and_last_input_unavailable",
+            (None, Some(_)) => "gui_query_failed",
+            (Some(gui), _) if gui.in_move_size => "in_move_size",
+            (Some(_), None) => "last_input_unavailable",
+            (Some(gui), Some(age))
+                if gui.focused && gui.caret_visible && age < self.typing_idle_ms =>
+            {
+                "focused_caret_recent"
+            }
+            (Some(gui), Some(age)) if gui.focused && age < self.typing_idle_ms => {
+                "focused_recent_without_caret"
+            }
+            _ => "unknown",
+        })
+    }
+}
+
+/// 对已核实身份的窗口现查一次全套门禁（身份/隐私/提权/权限/交互），
+/// 供写前复核独立于发现期结论（#168）；任一未通过以跳过原因返回。
+pub fn probe_window_gate(
+    hwnd: HWND,
+    identity: &WindowIdentity,
+    local_only_apps: &[String],
+) -> Result<GateProbe, GateProbeFailure> {
+    let config = ObservationConfig {
+        local_only_apps: local_only_apps.to_vec(),
+        ..ObservationConfig::default()
+    };
+    let typing_idle_ms = config.typing_idle_ms;
+    let core = ObservationCore::new(config, native::NativeObservationApi);
+    let attempt = core.try_build_gate(hwnd, Some(identity), false);
+    let interaction_signals = attempt.interaction_signals;
+    match attempt.result {
+        Ok(build) => Ok(GateProbe {
+            app_id: build.app_id,
+            app_key: attempt.app_key,
+            rect: build.rect,
+            work_area: build.work_area,
+            display_state: build.display_state,
+        }),
+        Err(reason) => Err(GateProbeFailure {
+            reason,
+            interaction_signals,
+            typing_idle_ms,
+        }),
     }
 }
 

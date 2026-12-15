@@ -5,11 +5,15 @@
 //! 脱离 Win32 全路径单测；原子回滚、相位表与脱敏日志规则分别在
 //! `hotkey_apply`/`undo_service`/`logging` 中收口。
 
+pub mod auto_fit;
+#[cfg(windows)]
+pub mod auto_fit_observe;
 pub mod demo_actions;
 pub mod demo_dispatcher;
 pub mod hotkey_apply;
 pub mod hotkeys;
 pub mod logging;
+pub mod probe_diag;
 pub mod production;
 pub mod store_port;
 pub mod tray_bridge;
@@ -85,6 +89,7 @@ struct AppRuntimeInner<B: WindowBackend, S: StorePort> {
     emitter: Arc<dyn UndoEventEmitter>,
     handle_emitter: Option<Arc<AppHandleEmitter>>,
     dispatcher: Arc<DemoDispatcher>,
+    auto_fit: Arc<auto_fit::AutoFitState>,
     tray_state: Mutex<tray_bridge::TrayState>, // 暂停标志与刷新回调同锁（见 tray_bridge）
     demo_worker: Mutex<Option<std::thread::JoinHandle<()>>>,
     started: Mutex<bool>,
@@ -114,6 +119,9 @@ pub(crate) struct RuntimeParts<B: WindowBackend, S: StorePort> {
     pub emitter: Arc<dyn UndoEventEmitter>,
     pub dispatcher: Arc<DemoDispatcher>,
     pub handle_emitter: Option<Arc<AppHandleEmitter>>,
+    /// 观察槽共享（Windows）：与窗口后端共用，使后端钩子能登记自写保护。
+    #[cfg(windows)]
+    pub observation_slot: Option<auto_fit::ObservationSlot>,
 }
 
 impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
@@ -136,6 +144,8 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
             emitter,
             dispatcher: Arc::new(DemoDispatcher::new()),
             handle_emitter: None,
+            #[cfg(windows)]
+            observation_slot: None,
         })
     }
 
@@ -152,6 +162,12 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
                 emitter: parts.emitter,
                 handle_emitter: parts.handle_emitter,
                 dispatcher: parts.dispatcher,
+                #[cfg(windows)]
+                auto_fit: Arc::new(auto_fit::AutoFitState::with_observation_slot(
+                    parts.observation_slot,
+                )),
+                #[cfg(not(windows))]
+                auto_fit: Arc::new(auto_fit::AutoFitState::new()),
                 tray_state: Mutex::new(tray_bridge::TrayState::default()),
                 demo_worker: Mutex::new(None),
                 started: Mutex::new(false),
@@ -201,6 +217,7 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
             }
             *done = true;
         }
+        self.stop_auto_fit_local();
         self.inner.dispatcher.stop();
         let worker = self
             .inner
@@ -330,7 +347,7 @@ impl demo_actions::WindowBackend for UnsupportedWindowBackend {
 }
 
 /// 错误码映射（只进匿名日志）：按变体而非文案。
-pub(crate) fn ipc_error_code(error: &IpcError) -> &'static str {
+pub fn ipc_error_code(error: &IpcError) -> &'static str {
     match error {
         IpcError::NotImplemented { .. } => "not_implemented",
         IpcError::IncompatibleContract { .. } => "incompatible_contract",

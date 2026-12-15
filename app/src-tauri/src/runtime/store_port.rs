@@ -17,6 +17,23 @@ pub trait StorePort: Send + Sync {
         table: &StoredHotkeyTable,
     ) -> Result<StoredHotkeyTable, StoreError>;
     fn get_local_only_apps(&self) -> Result<Vec<String>, StoreError>;
+    /// 手动几何内存快照查询（#166 热路径）：无记录返回 `None`，不查库。
+    fn get_manual_geometry(&self, _app_key: &str) -> Option<wm_store::ManualGeometry> {
+        None
+    }
+    /// 保存手动几何：先落库成功才刷新内存快照（#166 语义）。
+    fn put_manual_geometry(
+        &self,
+        _record: &wm_store::ManualGeometry,
+    ) -> Result<wm_store::ManualGeometry, StoreError> {
+        Err(StoreError::CorruptData {
+            field: "manual_geometry_unsupported",
+        })
+    }
+    /// 当前内存快照全量（装配种子用，不回查数据库）。
+    fn list_manual_geometry(&self) -> Vec<wm_store::ManualGeometry> {
+        Vec::new()
+    }
     /// 关闭存储（退出清理）；默认空操作，文件库实现释放连接。
     fn close(&self) {}
 }
@@ -86,6 +103,32 @@ impl StorePort for RealStore {
             .as_ref()
             .ok_or_else(Self::closed_error)?
             .get_local_only_apps()
+    }
+
+    fn get_manual_geometry(&self, app_key: &str) -> Option<wm_store::ManualGeometry> {
+        let guard = self.inner.lock().ok()?;
+        guard.as_ref()?.get_manual_geometry(app_key)
+    }
+
+    fn put_manual_geometry(
+        &self,
+        record: &wm_store::ManualGeometry,
+    ) -> Result<wm_store::ManualGeometry, StoreError> {
+        let mut guard = self.inner.lock().map_err(|_| Self::closed_error())?;
+        guard
+            .as_mut()
+            .ok_or_else(Self::closed_error)?
+            .put_manual_geometry(record)
+    }
+
+    fn list_manual_geometry(&self) -> Vec<wm_store::ManualGeometry> {
+        match self.inner.lock() {
+            Ok(guard) => match guard.as_ref() {
+                Some(store) => store.list_manual_geometry(),
+                None => Vec::new(),
+            },
+            Err(_) => Vec::new(),
+        }
     }
 
     fn close(&self) {

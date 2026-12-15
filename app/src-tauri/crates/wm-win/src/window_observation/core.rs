@@ -150,10 +150,21 @@ impl<A: ObservationApi> ObservationCore<A> {
         let until = now_ms.saturating_add(self.config.programmatic_suppress_ms);
         for tracked in self.active.values_mut() {
             if tracked.window_id == window.window_id && tracked.generation == window.generation {
-                tracked.programmatic_until_ms = until;
-                if tracked.in_move_size {
-                    tracked.move_tainted_programmatic = true;
-                }
+                apply_programmatic_mark(tracked, until);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// 按已核实身份登记自写保护（撤销/写入路径不持有观察序列号时用，
+    /// #168 返修）：与按窗口引用同一语义，找不到实例返回 `false`。
+    pub fn mark_programmatic_write_by_identity(&mut self, identity: &WindowIdentity) -> bool {
+        let now_ms = self.api.tick_ms();
+        let until = now_ms.saturating_add(self.config.programmatic_suppress_ms);
+        for tracked in self.active.values_mut() {
+            if tracked.identity == Some(*identity) {
+                apply_programmatic_mark(tracked, until);
                 return true;
             }
         }
@@ -316,6 +327,8 @@ impl<A: ObservationApi> ObservationCore<A> {
         let attempt = self.try_build_gate(hwnd, None, false);
         match attempt.result {
             Ok(build) => {
+                // 事件需带同一份应用键供上层匹配存储，先复制再登记跟踪表。
+                let event_app_key = attempt.app_key.clone();
                 let window = self.insert_tracked(
                     hwnd,
                     attempt.identity,
@@ -330,6 +343,8 @@ impl<A: ObservationApi> ObservationCore<A> {
                     tracked.wait_baseline_tick = baseline_tick;
                 }
                 vec![ObservationEvent::NewWindowAppeared {
+                    identity: attempt.identity.expect("门禁通过必带已核实身份"),
+                    app_key: event_app_key,
                     gate: super::gate::make_gate(window.window_id, window.generation, build.app_id),
                     window,
                     origin: NewWindowOrigin::NewlyAppeared,
@@ -368,6 +383,14 @@ impl<A: ObservationApi> ObservationCore<A> {
                 vec![skipped(window, reason)]
             }
         }
+    }
+}
+
+/// 自写保护标记的统一落点：保护窗内几何变化归程序性，与手动周期重叠整轮作废。
+fn apply_programmatic_mark(tracked: &mut TrackedWindow, until_ms: u64) {
+    tracked.programmatic_until_ms = until_ms;
+    if tracked.in_move_size {
+        tracked.move_tainted_programmatic = true;
     }
 }
 

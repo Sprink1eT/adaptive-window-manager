@@ -4,7 +4,10 @@ use crate::window_snapshot::{
     read_window_snapshot, verify_window_identity, SnapshotError, WindowIdentity, WindowPlacement,
     WindowSnapshot,
 };
-use crate::window_write::{write_window_rect, PlatformFailure, WindowWriteLogger, WriteOutcome};
+use crate::window_write::{
+    write_window_rect, write_window_rect_no_restore, PlatformFailure, WindowWriteLogger,
+    WriteOutcome,
+};
 use windows::Win32::Foundation::{GetLastError, SetLastError, ERROR_SUCCESS, HWND};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -57,6 +60,16 @@ impl RestoreApi for Win32Restore {
         logger: &dyn WindowWriteLogger,
     ) -> WriteOutcome {
         write_window_rect(hwnd, identity, target, logger)
+    }
+
+    fn write_rect_no_restore(
+        &self,
+        hwnd: HWND,
+        identity: &WindowIdentity,
+        target: Rect,
+        logger: &dyn WindowWriteLogger,
+    ) -> WriteOutcome {
+        write_window_rect_no_restore(hwnd, identity, target, logger)
     }
 
     fn set_placement(

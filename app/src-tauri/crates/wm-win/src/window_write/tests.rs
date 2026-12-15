@@ -2,5 +2,6 @@
 
 mod basic;
 mod elevation;
+mod no_restore;
 mod readback;
 mod restore_cases;

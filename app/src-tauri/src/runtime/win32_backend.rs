@@ -14,16 +14,20 @@ use wm_win::hotkey::{
 };
 use wm_win::process_privacy::PrivacyCheckVerdict;
 use wm_win::window_actions::{
-    check_snapshot_elevation, check_snapshot_privacy, is_current_thread_pm_v2,
-    restore_snapshot as restore_window, snapshot_error_code, snapshot_foreground_window,
-    snapshot_work_area, write_snapshot_rect, ForegroundSnapshotResult,
+    check_snapshot_elevation, check_snapshot_privacy, enumerate_monitors as win_enumerate_monitors,
+    is_current_thread_pm_v2, monotonic_ms as win_monotonic_ms, probe_identity_gate,
+    restore_snapshot as restore_window, restore_snapshot_no_restore as win_restore_no_restore,
+    snapshot_error_code, snapshot_for_identity, snapshot_foreground_window, snapshot_monitor_info,
+    snapshot_work_area, write_snapshot_rect, write_snapshot_rect_no_restore,
+    ForegroundSnapshotResult,
 };
 use wm_win::window_restore::{RestoreOutcome, WindowRestoreLogEntry, WindowRestoreLogger};
 use wm_win::window_snapshot::{WindowFrame, WindowIdentity, WindowSnapshot};
 use wm_win::window_write::{WindowWriteLogEntry, WindowWriteLogger};
 
 use super::demo_actions::{
-    ElevationRt, ForegroundRt, PrivacyRt, RestoreSummary, SnapshotInfo, WindowBackend, WriteSummary,
+    AutoFitProbeError, AutoFitProbeRt, ElevationRt, ForegroundRt, MonitorRt, PrivacyRt,
+    RestoreSummary, SnapshotInfo, WindowBackend, WriteSummary,
 };
 use super::hotkeys::{
     HotkeyControl, HotkeyControlError, RebindOutcomeRt, SkippedHotkeyRt, StartupReportRt,
@@ -32,13 +36,21 @@ use super::logging::{format_rect, RuntimeLogger};
 use wm_core::hotkey::BindingTable;
 
 /// 生产窗口后端：全部经门面函数，日志器把逐窗条目转成匿名行。
+/// 观察槽与自动适配状态共享：自写保护标记经此槽转发到观察运行时。
 pub struct Win32WindowBackend {
     logger: Arc<dyn RuntimeLogger>,
+    observation: super::auto_fit::ObservationSlot,
 }
 
 impl Win32WindowBackend {
-    pub fn new(logger: Arc<dyn RuntimeLogger>) -> Self {
-        Self { logger }
+    pub(crate) fn new(
+        logger: Arc<dyn RuntimeLogger>,
+        observation: super::auto_fit::ObservationSlot,
+    ) -> Self {
+        Self {
+            logger,
+            observation,
+        }
     }
 }
 
@@ -162,6 +174,81 @@ impl WindowBackend for Win32WindowBackend {
         RestoreSummary {
             succeeded: outcome.is_succeeded(),
             reason_code: outcome.reason_code().to_owned(),
+        }
+    }
+
+    fn snapshot_by_identity(&self, identity: &Self::Identity) -> Option<Self::Snapshot> {
+        snapshot_for_identity(identity).ok()
+    }
+
+    fn probe_auto_fit(
+        &self,
+        identity: &Self::Identity,
+        local_only: &[String],
+    ) -> Result<AutoFitProbeRt, AutoFitProbeError> {
+        probe_identity_gate(identity, local_only)
+            .map(|probe| AutoFitProbeRt {
+                app_id: probe.app_id,
+                app_key_text: probe.app_key.map(|key| key.as_str().to_owned()),
+                rect: probe.rect,
+                display_state: probe.display_state,
+            })
+            .map_err(AutoFitProbeError::from)
+    }
+
+    fn monitor_of_snapshot(&self, snapshot: &Self::Snapshot) -> Option<MonitorRt> {
+        snapshot_monitor_info(snapshot).ok().map(|info| MonitorRt {
+            monitor_key: info.monitor_key,
+            work_area: info.work_area,
+            dpi: info.dpi,
+        })
+    }
+
+    fn enumerate_monitors(&self) -> Vec<MonitorRt> {
+        win_enumerate_monitors()
+            .into_iter()
+            .map(|info| MonitorRt {
+                monitor_key: info.monitor_key,
+                work_area: info.work_area,
+                dpi: info.dpi,
+            })
+            .collect()
+    }
+
+    fn write_snapshot_no_restore(&self, snapshot: &Self::Snapshot, target: Rect) -> WriteSummary {
+        let adapter = WriteLogAdapter(self.logger.clone());
+        let outcome = write_snapshot_rect_no_restore(snapshot, target, &adapter);
+        WriteSummary {
+            counts_as_affected: outcome.counts_as_affected(),
+            outcome_kind: outcome.outcome_kind().to_owned(),
+            reason_code: outcome.reason_code().to_owned(),
+            actual: outcome.actual(),
+        }
+    }
+
+    fn restore_snapshot_no_restore(&self, snapshot: &Self::Snapshot) -> RestoreSummary {
+        let write_adapter = WriteLogAdapter(self.logger.clone());
+        let restore_adapter = RestoreLogAdapter(self.logger.clone());
+        let outcome: RestoreOutcome =
+            win_restore_no_restore(snapshot, &write_adapter, &restore_adapter);
+        RestoreSummary {
+            succeeded: outcome.is_succeeded(),
+            reason_code: outcome.reason_code().to_owned(),
+        }
+    }
+
+    fn tick_ms(&self) -> u64 {
+        win_monotonic_ms()
+    }
+
+    fn mark_programmatic_identity(&self, identity: &Self::Identity) -> bool {
+        let slot = match self.observation.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        match slot.as_ref() {
+            Some(handle) => handle.mark_programmatic_identity(identity),
+            None => false,
         }
     }
 }

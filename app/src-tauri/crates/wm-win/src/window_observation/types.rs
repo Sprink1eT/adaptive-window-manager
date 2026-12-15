@@ -139,6 +139,10 @@ pub enum ObservationEvent {
     /// 刚出现且全部门禁通过的新窗；`gate` 可直接喂发现期判定。
     NewWindowAppeared {
         window: ObservedWindow,
+        /// 已核实身份令牌（字段私有、不对外暴露裸句柄），供上层写前复核与写入对接。
+        identity: WindowIdentity,
+        /// 稳定不透明应用键（哈希文本），供上层精确匹配手动几何存储。
+        app_key: Option<AppKey>,
         gate: GateSnapshot,
         origin: NewWindowOrigin,
         /// 当前可见边框（物理像素）；最小化时为正常位置矩形。
@@ -156,6 +160,10 @@ pub enum ObservationEvent {
     /// `gate` 与 `source=ManualCompleted` 可直接喂手动几何记录判定。
     ManualMoveSizeEnded {
         window: ObservedWindow,
+        /// 已核实身份令牌（同新窗事件口径），供上层记录手动几何时核对显示器。
+        identity: WindowIdentity,
+        /// 稳定不透明应用键（哈希文本），供上层写入手动几何存储。
+        app_key: Option<AppKey>,
         gate: GateSnapshot,
         source: GeometrySource,
         rect: Option<Rect>,

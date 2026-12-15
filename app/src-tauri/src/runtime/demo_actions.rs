@@ -56,6 +56,26 @@ pub struct RestoreSummary {
     pub reason_code: String,
 }
 
+/// 显示器只读信息（自动适配写前复核用）：不透明键 + 工作区 + DPI。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MonitorRt {
+    pub monitor_key: String,
+    pub work_area: Rect,
+    pub dpi: Option<i32>,
+}
+
+/// 写前探针失败载体（#168 L2）：定义在 `probe_diag`，此处转发与通过材料并列。
+pub use super::probe_diag::{AutoFitInteractionDiag, AutoFitProbeError};
+
+/// 写前门禁探针通过材料（#168）：上层据此组装完整门禁快照复核。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AutoFitProbeRt {
+    pub app_id: wm_core::auto_fit_policy::AppId,
+    pub app_key_text: Option<String>,
+    pub rect: Option<Rect>,
+    pub display_state: wm_core::auto_fit_policy::DisplayState,
+}
+
 /// 窗口平台面（trait-object 安全的前提下由泛型后端实现，Fake 可替换）。
 pub trait WindowBackend: Send + Sync {
     type Identity: Clone + Eq + Send + Sync;
@@ -70,6 +90,54 @@ pub trait WindowBackend: Send + Sync {
     fn work_area(&self, snapshot: &Self::Snapshot) -> Result<Rect, String>;
     fn write_snapshot(&self, snapshot: &Self::Snapshot, target: Rect) -> WriteSummary;
     fn restore_snapshot(&self, snapshot: &Self::Snapshot) -> RestoreSummary;
+
+    // 自动适配扩展面（#168）：默认全部失败关闭，生产后端覆盖真实实现，
+    // 既有 Fake 替身无需改动即可继续编译运行演示路径。
+    /// 按已核实身份现查快照；身份漂移返回 `None`。
+    fn snapshot_by_identity(&self, _identity: &Self::Identity) -> Option<Self::Snapshot> {
+        None
+    }
+    /// 写前全套门禁探针；未通过返回原因码与可选同次交互诊断。
+    fn probe_auto_fit(
+        &self,
+        _identity: &Self::Identity,
+        _local_only: &[String],
+    ) -> Result<AutoFitProbeRt, AutoFitProbeError> {
+        Err(AutoFitProbeError::unsupported())
+    }
+    /// 快照所属显示器信息；无法核实返回 `None`。
+    fn monitor_of_snapshot(&self, _snapshot: &Self::Snapshot) -> Option<MonitorRt> {
+        None
+    }
+    /// 全部在线显示器信息；无法枚举返回空表。
+    fn enumerate_monitors(&self) -> Vec<MonitorRt> {
+        Vec::new()
+    }
+    /// 不还原写入：非普通态直接拒绝，正常窗不激活设矩形。
+    fn write_snapshot_no_restore(&self, _snapshot: &Self::Snapshot, _target: Rect) -> WriteSummary {
+        WriteSummary {
+            counts_as_affected: false,
+            outcome_kind: "unsupported".to_owned(),
+            reason_code: "unsupported_platform".to_owned(),
+            actual: None,
+        }
+    }
+    /// 不还原恢复（自动适配撤销）：非普通态原快照拒绝恢复。
+    fn restore_snapshot_no_restore(&self, _snapshot: &Self::Snapshot) -> RestoreSummary {
+        RestoreSummary {
+            succeeded: false,
+            reason_code: "unsupported_platform".to_owned(),
+        }
+    }
+    /// 单调毫秒时钟（候选期限与事件到回读耗时口径）。
+    fn tick_ms(&self) -> u64 {
+        0
+    }
+    /// 程序性写入自保护标记（#168 返修）：真实后端据此让观察层把本次
+    /// 几何变化归程序性，默认空操作（Fake 替身计数验证）。
+    fn mark_programmatic_identity(&self, _identity: &Self::Identity) -> bool {
+        false
+    }
 }
 
 pub use super::demo_dispatcher::{DemoDispatcher, DemoRequest};
@@ -322,7 +390,10 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
 
     /// 恢复循环：取项（锁内）→ 恢复（锁外）→ 确认（锁内）→ 发事件，逐项进行。
     /// 直接返回末次 `confirm_restore` 产出的终态，避免间隙新 `Fit` 入队导致误返 `Pending`。
-    fn run_restore_loop(&self, initial_state: UndoState) -> Result<UndoState, IpcError> {
+    /// 恢复模式由撤销服务按组记录（自动适配组不还原、含重试轮，#168 返修）；
+    /// 不还原写入前先登记自写保护，防止恢复几何被误记为手动调整。
+    pub(crate) fn run_restore_loop(&self, initial_state: UndoState) -> Result<UndoState, IpcError> {
+        let no_restore = self.lock_undo().restore_no_restore_mode();
         let mut last_state = initial_state;
         loop {
             let item = {
@@ -332,7 +403,12 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
             let Some((identity, snapshot)) = item else {
                 break;
             };
-            let summary = self.inner.windows.restore_snapshot(&snapshot);
+            let summary = if no_restore {
+                let _ = self.inner.windows.mark_programmatic_identity(&identity);
+                self.inner.windows.restore_snapshot_no_restore(&snapshot)
+            } else {
+                self.inner.windows.restore_snapshot(&snapshot)
+            };
             let state = {
                 let mut undo = self.lock_undo();
                 undo.confirm_restore(&identity, summary.succeeded, Some(&summary.reason_code))?

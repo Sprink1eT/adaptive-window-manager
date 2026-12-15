@@ -1,0 +1,483 @@
+//! 自动适配协调器单测（#168）：Fake 后端驱动两阶段与真实撤销栈。
+
+use wm_core::auto_fit_policy::{
+    AdjustPermission, AppId, DisplayState, ElevationState, GateSnapshot, GeometrySource,
+    IdentityState, InteractionState, NewWindowOrigin, PrivacyState, WaitInteractionState, WindowId,
+    WindowValidity,
+};
+use wm_core::frame_geometry::Rect;
+use wm_store::ManualGeometry;
+
+use super::super::demo_actions::AutoFitProbeRt;
+use super::super::{LaunchMode, StorePort};
+use super::window_fake::{FakeIdentity, FakeSnapshot};
+use super::{build_runtime, rect, FakeRuntime};
+
+const APP_KEY: &str = "app_0123456789abcdef0123456789abcdef";
+const APP_RAW: u64 = 0x0123_4567_89ab_cdef;
+
+fn gate(window_raw: u64) -> GateSnapshot {
+    GateSnapshot {
+        app_id: AppId::new(APP_RAW).expect("测试 AppId"),
+        window_id: WindowId::new(window_raw).expect("测试 WindowId"),
+        window_generation: 1,
+        identity: IdentityState::Verified,
+        validity: WindowValidity::Valid,
+        privacy: PrivacyState::NotPrivate,
+        elevation: ElevationState::NotElevated,
+        permission: AdjustPermission::Allowed,
+        interaction: InteractionState::Idle,
+    }
+}
+
+fn seed_record(rig_store: &dyn StorePort, monitor_key: &str) {
+    rig_store
+        .put_manual_geometry(&ManualGeometry {
+            app_key: APP_KEY.to_owned(),
+            offset_x: 10,
+            offset_y: 20,
+            width: 800,
+            height: 600,
+            dpi: 96,
+            monitor_key: monitor_key.to_owned(),
+        })
+        .expect("种子记录应落库");
+}
+
+/// 布防 Fake：身份 7 的快照、探针通过、时钟 1000。
+fn arm(rig: &super::TestRig) {
+    let mut state = rig.windows.state.lock().unwrap();
+    state
+        .by_identity
+        .insert(7, FakeSnapshot::new(7, "app.exe", rect(50, 50, 400, 300)));
+    state.probe_result = Ok(AutoFitProbeRt {
+        app_id: AppId::new(APP_RAW).expect("测试 AppId"),
+        app_key_text: Some(APP_KEY.to_owned()),
+        rect: Some(rect(50, 50, 400, 300)),
+        display_state: DisplayState::Normal,
+    });
+    state.tick = 1000;
+}
+
+fn discover(
+    runtime: &FakeRuntime,
+    window_raw: u64,
+) -> Option<super::super::auto_fit::discover::PendingAutoFit<super::FakeWindowBackend>> {
+    runtime.auto_fit_discover(
+        gate(window_raw),
+        NewWindowOrigin::NewlyAppeared,
+        950,
+        960,
+        FakeIdentity(7),
+        Some(APP_KEY.to_owned()),
+    )
+}
+
+#[test]
+fn 开发开关默认关闭_有缓存也零写零撤销() {
+    let (runtime, rig) = build_runtime(LaunchMode::Normal, false);
+    seed_record(&*rig.store, "mon_main");
+    arm(&rig);
+    // 从未启用：发现即登记并以开关关闭跳过，绝不进入写前。
+    assert!(!runtime.is_auto_fit_dev_enabled());
+    assert!(discover(&runtime, 100).is_none());
+    assert!(rig
+        .windows
+        .state
+        .lock()
+        .unwrap()
+        .write_no_restore_calls
+        .is_empty());
+    assert!(!runtime.undo_state_ipc().unwrap().can_undo);
+    assert!(rig.logger.contains("reason=switch_disabled"));
+}
+
+#[test]
+fn 显式启用后适配并可撤销_计时入日志() {
+    let (runtime, rig) = build_runtime(LaunchMode::Normal, false);
+    seed_record(&*rig.store, "mon_main");
+    arm(&rig);
+    assert!(runtime.set_auto_fit_dev_enabled(true));
+    let pending = discover(&runtime, 101).expect("应命中候选");
+    runtime.auto_fit_prewrite(pending, WaitInteractionState::NoInteraction);
+    {
+        let state = rig.windows.state.lock().unwrap();
+        assert_eq!(
+            state.write_no_restore_calls,
+            vec![(7, rect(10, 20, 800, 600))]
+        );
+    }
+    assert!(runtime.undo_state_ipc().unwrap().can_undo);
+    assert!(rig.logger.contains("elapsed_ms=50"));
+    // 撤销走不还原恢复：逐次还原且栈清空；恢复前先登记自写保护（P2-3）。
+    runtime.execute_auto_fit_undo_last().expect("撤销应成功");
+    {
+        let state = rig.windows.state.lock().unwrap();
+        assert_eq!(state.restore_no_restore_calls, vec![7]);
+        // 适配写入前标记一次 + 撤销恢复前标记一次。
+        assert_eq!(state.mark_calls, vec![7, 7]);
+        assert!(state.restore_calls.is_empty(), "绝不走普通还原路径");
+    }
+    assert!(!runtime.undo_state_ipc().unwrap().can_undo);
+}
+
+#[test]
+fn 关再开不追溯已有窗() {
+    let (runtime, rig) = build_runtime(LaunchMode::Normal, false);
+    seed_record(&*rig.store, "mon_main");
+    arm(&rig);
+    assert!(runtime.set_auto_fit_dev_enabled(true));
+    assert!(runtime.set_auto_fit_dev_enabled(false));
+    // 关闭期间出现的窗口先登记（开关关闭跳过）。
+    assert!(discover(&runtime, 102).is_none());
+    assert!(runtime.set_auto_fit_dev_enabled(true));
+    // 重开后同实例再次发现：已登记 → 重复事件跳过，绝不追溯适配。
+    assert!(discover(&runtime, 102).is_none());
+    assert!(rig.logger.contains("reason=duplicate_window_event"));
+    assert!(rig
+        .windows
+        .state
+        .lock()
+        .unwrap()
+        .write_no_restore_calls
+        .is_empty());
+}
+
+#[test]
+fn 暂停切换不得绕过开发开关() {
+    let (runtime, _rig) = build_runtime(LaunchMode::Normal, false);
+    // 普通模式无可暂停功能：toggle 为安全无操作，开关仍关闭。
+    assert!(!runtime.toggle_pause());
+    assert!(!runtime.is_auto_fit_dev_enabled());
+}
+
+#[test]
+fn 原屏离线写前跳过且零写入() {
+    let (runtime, rig) = build_runtime(LaunchMode::Normal, false);
+    seed_record(&*rig.store, "mon_gone");
+    arm(&rig);
+    assert!(runtime.set_auto_fit_dev_enabled(true));
+    let pending = discover(&runtime, 103).expect("策略缓存命中在先");
+    runtime.auto_fit_prewrite(pending, WaitInteractionState::NoInteraction);
+    assert!(rig
+        .windows
+        .state
+        .lock()
+        .unwrap()
+        .write_no_restore_calls
+        .is_empty());
+    assert!(!runtime.undo_state_ipc().unwrap().can_undo);
+    assert!(rig.logger.contains("reason=monitor_offline"));
+}
+
+#[test]
+fn 等待期交互跳过() {
+    let (runtime, rig) = build_runtime(LaunchMode::Normal, false);
+    seed_record(&*rig.store, "mon_main");
+    arm(&rig);
+    assert!(runtime.set_auto_fit_dev_enabled(true));
+    let pending = discover(&runtime, 104).expect("应命中候选");
+    runtime.auto_fit_prewrite(pending, WaitInteractionState::Observed);
+    assert!(rig
+        .windows
+        .state
+        .lock()
+        .unwrap()
+        .write_no_restore_calls
+        .is_empty());
+    assert!(rig.logger.contains("reason=user_interacting"));
+}
+
+#[test]
+fn 最大化探针跳过且不走还原() {
+    let (runtime, rig) = build_runtime(LaunchMode::Normal, false);
+    seed_record(&*rig.store, "mon_main");
+    arm(&rig);
+    rig.windows.state.lock().unwrap().probe_result = Ok(AutoFitProbeRt {
+        app_id: AppId::new(APP_RAW).expect("测试 AppId"),
+        app_key_text: Some(APP_KEY.to_owned()),
+        rect: Some(rect(0, 0, 1920, 1040)),
+        display_state: DisplayState::Maximized,
+    });
+    assert!(runtime.set_auto_fit_dev_enabled(true));
+    let pending = discover(&runtime, 105).expect("应命中候选");
+    runtime.auto_fit_prewrite(pending, WaitInteractionState::NoInteraction);
+    assert!(rig
+        .windows
+        .state
+        .lock()
+        .unwrap()
+        .write_no_restore_calls
+        .is_empty());
+    assert!(rig.logger.contains("reason=non_normal_state"));
+}
+
+#[test]
+fn 手动结束写库后新窗命中_自动来源不入缓存() {
+    let (runtime, rig) = build_runtime(LaunchMode::Normal, false);
+    arm(&rig);
+    assert!(runtime.set_auto_fit_dev_enabled(true));
+    // 自动适配来源几何先行拒绝：存储仍为空。
+    runtime.auto_fit_on_manual_ended(
+        gate(106),
+        &FakeIdentity(7),
+        Some(APP_KEY.to_owned()),
+        Some(rect(30, 40, 700, 500)),
+        DisplayState::Normal,
+        GeometrySource::AutoFit,
+    );
+    assert!(rig.store.get_manual_geometry(APP_KEY).is_none());
+    // 真实手动完成：写库（相对 mon_main 工作区原点）并更新策略缓存。
+    runtime.auto_fit_on_manual_ended(
+        gate(106),
+        &FakeIdentity(7),
+        Some(APP_KEY.to_owned()),
+        Some(rect(30, 40, 700, 500)),
+        DisplayState::Normal,
+        GeometrySource::ManualCompleted,
+    );
+    let stored = rig
+        .store
+        .get_manual_geometry(APP_KEY)
+        .expect("手动几何应入快照");
+    assert_eq!(
+        (
+            stored.offset_x,
+            stored.offset_y,
+            stored.width,
+            stored.height
+        ),
+        (30, 40, 700, 500)
+    );
+    assert_eq!(stored.monitor_key, "mon_main");
+    // 新窗命中刚记录几何并写入。
+    let pending = discover(&runtime, 107).expect("应命中手动缓存");
+    runtime.auto_fit_prewrite(pending, WaitInteractionState::NoInteraction);
+    assert_eq!(
+        rig.windows.state.lock().unwrap().write_no_restore_calls,
+        vec![(7, rect(30, 40, 700, 500))]
+    );
+}
+
+#[test]
+fn 验收演示模式拒绝启用开发开关() {
+    let (runtime, _rig) = build_runtime(LaunchMode::AcceptanceDemo, false);
+    assert!(!runtime.set_auto_fit_dev_enabled(true));
+    assert!(!runtime.is_auto_fit_dev_enabled());
+}
+
+#[test]
+fn 销毁后同槽新实例可重新命中() {
+    let (runtime, rig) = build_runtime(LaunchMode::Normal, false);
+    seed_record(&*rig.store, "mon_main");
+    arm(&rig);
+    assert!(runtime.set_auto_fit_dev_enabled(true));
+    let first = discover(&runtime, 108).expect("首次候选");
+    runtime.auto_fit_on_destroyed(wm_core::auto_fit_policy::WindowInstance {
+        window_id: WindowId::new(108).expect("测试 WindowId"),
+        generation: 1,
+    });
+    drop(first);
+    // 销毁清理后同序列号新实例（新代次门禁）仍可发现；代次由上层喂入。
+    let mut g2 = gate(108);
+    g2.window_generation = 2;
+    let pending = runtime.auto_fit_discover(
+        g2,
+        NewWindowOrigin::NewlyAppeared,
+        950,
+        960,
+        FakeIdentity(7),
+        Some(APP_KEY.to_owned()),
+    );
+    assert!(pending.is_some(), "清理后新实例应可重新命中");
+    let _: Rect = rect(0, 0, 1, 1);
+}
+
+fn set_outcome_tap(
+    runtime: &FakeRuntime,
+    sink: std::sync::Arc<std::sync::Mutex<Vec<super::super::auto_fit::AutoFitAuditRecord>>>,
+) {
+    let tap: std::sync::Arc<dyn Fn(&super::super::auto_fit::AutoFitAuditRecord) + Send + Sync> =
+        std::sync::Arc::new(move |record| sink.lock().unwrap().push(record.clone()));
+    *runtime.inner.auto_fit.outcome_tap.lock().unwrap() = Some(tap);
+}
+
+#[test]
+fn 隐私名单读取失败_写前跳过且零标记零写入() {
+    // P1-1 回归：读库失败时门禁隐私置 Unknown 并经策略跳过，绝不放行。
+    let (runtime, rig) = build_runtime(LaunchMode::Normal, false);
+    seed_record(&*rig.store, "mon_main");
+    arm(&rig);
+    assert!(runtime.set_auto_fit_dev_enabled(true));
+    let pending = discover(&runtime, 201).expect("应命中候选");
+    rig.store
+        .fail_local_only
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    runtime.auto_fit_prewrite(pending, WaitInteractionState::NoInteraction);
+    let state = rig.windows.state.lock().unwrap();
+    assert!(state.write_no_restore_calls.is_empty());
+    assert!(state.mark_calls.is_empty());
+    assert!(rig.logger.contains("reason=privacy_unknown"));
+}
+
+#[test]
+fn 隐私名单读取失败_生产启用回退关闭() {
+    // P1-1 回归（生产启用路径）：存储关闭后读名单失败，启用拒绝且开关保持关闭。
+    let dir = std::env::temp_dir().join(format!(
+        "awm-auto-fit-privacy-{}-enable",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let runtime = super::super::production::create_production_runtime(LaunchMode::Normal, &dir)
+        .expect("临时生产运行时应创建");
+    runtime.inner.store.close();
+    assert!(!runtime.enable_auto_fit_dev());
+    assert!(!runtime.is_auto_fit_dev_enabled());
+    runtime.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn 跳过不标记自写保护_随后手拖可正常记录() {
+    // P1-2 回归：等待期被跳过的窗口零自写标记，随后真实手动结束正常入缓存。
+    let (runtime, rig) = build_runtime(LaunchMode::Normal, false);
+    seed_record(&*rig.store, "mon_main");
+    arm(&rig);
+    assert!(runtime.set_auto_fit_dev_enabled(true));
+    let pending = discover(&runtime, 202).expect("应命中候选");
+    runtime.auto_fit_prewrite(pending, WaitInteractionState::Observed);
+    assert!(rig.windows.state.lock().unwrap().mark_calls.is_empty());
+    runtime.auto_fit_on_manual_ended(
+        gate(202),
+        &FakeIdentity(7),
+        Some(APP_KEY.to_owned()),
+        Some(rect(40, 50, 600, 450)),
+        DisplayState::Normal,
+        GeometrySource::ManualCompleted,
+    );
+    let stored = rig
+        .store
+        .get_manual_geometry(APP_KEY)
+        .expect("手动结束应正常入缓存");
+    assert_eq!((stored.offset_x, stored.offset_y), (40, 50));
+    assert!(rig.logger.contains("auto_fit manual_recorded"));
+}
+
+#[test]
+fn 离线跳过零标记_随后手拖可正常记录() {
+    // P1-2 回归（换算跳过分支）：monitor_offline 跳过时同样零自写标记。
+    let (runtime, rig) = build_runtime(LaunchMode::Normal, false);
+    seed_record(&*rig.store, "mon_gone");
+    arm(&rig);
+    assert!(runtime.set_auto_fit_dev_enabled(true));
+    let pending = discover(&runtime, 203).expect("策略缓存命中在先");
+    runtime.auto_fit_prewrite(pending, WaitInteractionState::NoInteraction);
+    assert!(rig.windows.state.lock().unwrap().mark_calls.is_empty());
+    assert!(rig.logger.contains("reason=monitor_offline"));
+    runtime.auto_fit_on_manual_ended(
+        gate(203),
+        &FakeIdentity(7),
+        Some(APP_KEY.to_owned()),
+        Some(rect(60, 70, 500, 400)),
+        DisplayState::Normal,
+        GeometrySource::ManualCompleted,
+    );
+    assert!(rig.store.get_manual_geometry(APP_KEY).is_some());
+}
+
+#[test]
+fn 撤销失败重试保持不还原模式() {
+    // P2-3 回归：自动适配组进入待重试后，重试仍走不还原路径并先标记。
+    let (runtime, rig) = build_runtime(LaunchMode::Normal, false);
+    seed_record(&*rig.store, "mon_main");
+    arm(&rig);
+    assert!(runtime.set_auto_fit_dev_enabled(true));
+    let pending = discover(&runtime, 204).expect("应命中候选");
+    runtime.auto_fit_prewrite(pending, WaitInteractionState::NoInteraction);
+    rig.windows.state.lock().unwrap().restore_results.insert(
+        7,
+        super::super::demo_actions::RestoreSummary {
+            succeeded: false,
+            reason_code: "window_gone".to_owned(),
+        },
+    );
+    runtime.execute_auto_fit_undo_last().expect("首轮撤销执行");
+    assert_eq!(
+        runtime.undo_state_ipc().unwrap().phase,
+        crate::ipc::types::UndoPhase::RetryRequired
+    );
+    rig.windows.state.lock().unwrap().restore_results.remove(&7);
+    runtime.execute_retry_undo().expect("重试应成功");
+    let state = rig.windows.state.lock().unwrap();
+    assert_eq!(state.restore_no_restore_calls, vec![7, 7]);
+    assert!(state.restore_calls.is_empty(), "重试绝不走普通还原");
+    assert_eq!(state.mark_calls.len(), 3, "适配 1 次 + 恢复 2 次均先标记");
+}
+
+#[test]
+fn 撤销服务_逐组模式与重试模式保持() {
+    // P2-3 服务层回归：不还原组待重试后模式不丢失，普通组模式为还原。
+    use super::super::undo_service::UndoService;
+    let mut service: UndoService<FakeIdentity, FakeSnapshot> = UndoService::new();
+    let snap = FakeSnapshot::new(7, "app.exe", rect(50, 50, 400, 300));
+    let token = service.begin().expect("开始待决组");
+    service
+        .record(&token, FakeIdentity(7), snap.clone())
+        .expect("记录");
+    service
+        .finish_fit_with_mode(&token, &FakeIdentity(7), true, true)
+        .expect("提交不还原组");
+    service.begin_undo().expect("开始撤销");
+    assert!(service.restore_no_restore_mode());
+    let item = service
+        .next_restore_item()
+        .expect("取项应成功")
+        .expect("应有恢复项");
+    service
+        .confirm_restore(&item.0, false, Some("window_gone"))
+        .expect("确认失败");
+    service.begin_retry().expect("开始重试");
+    assert!(service.restore_no_restore_mode(), "重试保持不还原模式");
+    let item = service
+        .next_restore_item()
+        .expect("取重试项应成功")
+        .expect("应有重试项");
+    service
+        .confirm_restore(&item.0, true, None)
+        .expect("确认成功");
+    // 普通组模式为还原（默认）。
+    let token = service.begin().expect("开始普通组");
+    service
+        .record(&token, FakeIdentity(7), snap)
+        .expect("记录普通组");
+    service
+        .finish_fit(&token, &FakeIdentity(7), true)
+        .expect("提交普通组");
+    service.begin_undo().expect("开始普通撤销");
+    assert!(!service.restore_no_restore_mode());
+}
+
+#[test]
+fn 未变化不发射撤销事件且审计不计成功() {
+    // S-1 + P2-1 回归：unchanged 不发撤销事件、不计 adapted。
+    let (runtime, rig) = build_runtime(LaunchMode::Normal, false);
+    seed_record(&*rig.store, "mon_main");
+    arm(&rig);
+    rig.windows.state.lock().unwrap().write_summary = super::super::demo_actions::WriteSummary {
+        counts_as_affected: false,
+        outcome_kind: "unchanged".to_owned(),
+        reason_code: "unchanged".to_owned(),
+        actual: Some(rect(10, 20, 800, 600)),
+    };
+    let records = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    set_outcome_tap(&runtime, records.clone());
+    assert!(runtime.set_auto_fit_dev_enabled(true));
+    let pending = discover(&runtime, 205).expect("应命中候选");
+    runtime.auto_fit_prewrite(pending, WaitInteractionState::NoInteraction);
+    assert!(rig.emitter.phases().is_empty(), "未变化绝不发射撤销事件");
+    assert!(!runtime.undo_state_ipc().unwrap().can_undo);
+    let records = records.lock().unwrap();
+    let last = records.last().expect("应有审计记录");
+    assert!(!last.adapted && !last.changed);
+    assert_eq!(last.outcome_kind, "unchanged");
+}

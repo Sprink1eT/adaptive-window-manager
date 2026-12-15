@@ -1,0 +1,139 @@
+//! 发现期登记（#168）：首次发现即登记窗口实例，重复/重开绝不追溯适配。
+
+use wm_core::auto_fit_policy::{
+    AdjustPermission, DiscoveryDecision, DiscoveryObservation, DisplayState, ElevationState,
+    GateSnapshot, IdentityState, InteractionState, ManualGeometryObservation, NewWindowOrigin,
+    PrivacyState, WindowId, WindowInstance, WindowValidity,
+};
+
+use super::{app_id_from_key_text, fingerprint, ManualFingerprint};
+use crate::runtime::demo_actions::WindowBackend;
+use crate::runtime::{AppRuntime, StorePort};
+
+/// 发现期通过后待写上下文（候选只能经写前复核消费一次）。
+pub(crate) struct PendingAutoFit<B: WindowBackend> {
+    pub(super) candidate: wm_core::auto_fit_policy::Candidate,
+    pub(super) gate: GateSnapshot,
+    pub(super) identity: B::Identity,
+    pub(super) app_key_text: Option<String>,
+    pub(super) appeared_at_ms: u64,
+    pub(super) record_fingerprint: Option<ManualFingerprint>,
+}
+
+impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
+    /// 发现期：登记窗口实例并判定；通过返回待写上下文（须紧随写前复核）。
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn auto_fit_discover(
+        &self,
+        gate: GateSnapshot,
+        origin: NewWindowOrigin,
+        appeared_at_ms: u64,
+        observed_at_ms: u64,
+        identity: B::Identity,
+        app_key_text: Option<String>,
+    ) -> Option<PendingAutoFit<B>> {
+        let serial = gate.window_id.raw();
+        let (effective, generation) = self.auto_fit_switch();
+        let observation = DiscoveryObservation {
+            gate,
+            origin,
+            switch_enabled: effective,
+            switch_generation: generation,
+            appeared_at_ms,
+            observed_at_ms,
+        };
+        let decision = {
+            let mut policy = match self.inner.auto_fit.policy.lock() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            policy.discover_new_window(observation)
+        };
+        match decision {
+            DiscoveryDecision::Skip { reason } => {
+                self.inner.logger.log(&format!(
+                    "auto_fit skipped window={serial} reason={}",
+                    reason.code()
+                ));
+                self.audit_skip(serial, appeared_at_ms, reason.code());
+                None
+            }
+            DiscoveryDecision::Propose { candidate, .. } => {
+                let record_fingerprint = app_key_text
+                    .as_deref()
+                    .and_then(|key| self.inner.store.get_manual_geometry(key))
+                    .map(|record| fingerprint(&record));
+                Some(PendingAutoFit {
+                    candidate,
+                    gate,
+                    identity,
+                    app_key_text,
+                    appeared_at_ms,
+                    record_fingerprint,
+                })
+            }
+        }
+    }
+
+    /// 窗口销毁：撤下策略登记（观察层种子仍保证重开不追溯）。
+    pub(crate) fn auto_fit_on_destroyed(&self, window: WindowInstance) {
+        let mut policy = match self.inner.auto_fit.policy.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        policy.forget_window(window);
+    }
+}
+
+impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
+    /// 启动种子：以存储内存快照预热策略缓存（公开供验收装配在预置记录后调用）。
+    pub fn seed_auto_fit_policy_from_store(&self) {
+        let records = self.inner.store.list_manual_geometry();
+        if records.is_empty() {
+            return;
+        }
+        let monitors = self.inner.windows.enumerate_monitors();
+        let mut policy = match self.inner.auto_fit.policy.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        for record in &records {
+            let Some(app_id) = app_id_from_key_text(&record.app_key) else {
+                continue;
+            };
+            let origin = monitors
+                .iter()
+                .find(|m| m.monitor_key == record.monitor_key)
+                .map(|m| (m.work_area.x, m.work_area.y))
+                .unwrap_or((0, 0));
+            let (Ok(x), Ok(y)) = (
+                i32::try_from(i64::from(origin.0) + i64::from(record.offset_x)),
+                i32::try_from(i64::from(origin.1) + i64::from(record.offset_y)),
+            ) else {
+                continue;
+            };
+            let gate = GateSnapshot {
+                app_id,
+                window_id: WindowId::new(1).expect("1 必为有效 WindowId"),
+                window_generation: 0,
+                identity: IdentityState::Verified,
+                validity: WindowValidity::Valid,
+                privacy: PrivacyState::NotPrivate,
+                elevation: ElevationState::NotElevated,
+                permission: AdjustPermission::Allowed,
+                interaction: InteractionState::Idle,
+            };
+            let _ = policy.record_manual_geometry(ManualGeometryObservation {
+                gate,
+                rect: wm_core::frame_geometry::Rect {
+                    x,
+                    y,
+                    width: record.width,
+                    height: record.height,
+                },
+                display_state: DisplayState::Normal,
+                source: wm_core::auto_fit_policy::GeometrySource::ManualCompleted,
+            });
+        }
+    }
+}

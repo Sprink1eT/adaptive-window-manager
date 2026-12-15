@@ -123,6 +123,16 @@ trait RestoreApi {
         target: Rect,
         logger: &dyn WindowWriteLogger,
     ) -> WriteOutcome;
+    /// 不还原写入（#168）：默认回退普通写入，真实实现覆盖为不还原路径。
+    fn write_rect_no_restore(
+        &self,
+        hwnd: HWND,
+        identity: &WindowIdentity,
+        target: Rect,
+        logger: &dyn WindowWriteLogger,
+    ) -> WriteOutcome {
+        self.write_rect(hwnd, identity, target, logger)
+    }
     fn set_placement(&self, hwnd: HWND, placement: &WindowPlacement)
         -> Result<(), PlatformFailure>;
 }
@@ -140,6 +150,33 @@ pub fn restore_window_snapshot(
     restore_with_api(&Win32Restore, hwnd, snapshot, write_logger, restore_logger)
 }
 
+/// 不还原恢复：普通态原样以不激活方式写回；非普通态按失败拒绝（#168）。
+pub fn restore_window_snapshot_no_restore(
+    hwnd: HWND,
+    snapshot: &WindowSnapshot,
+    write_logger: &dyn WindowWriteLogger,
+    restore_logger: &dyn WindowRestoreLogger,
+) -> RestoreOutcome {
+    restore_no_restore_with_api(&Win32Restore, hwnd, snapshot, write_logger, restore_logger)
+}
+
+fn restore_no_restore_with_api(
+    api: &impl RestoreApi,
+    hwnd: HWND,
+    snapshot: &WindowSnapshot,
+    write_logger: &dyn WindowWriteLogger,
+    restore_logger: &dyn WindowRestoreLogger,
+) -> RestoreOutcome {
+    let outcome = run_restore(api, hwnd, snapshot, write_logger, true);
+    restore_logger.record_window_restore(&WindowRestoreLogEntry {
+        window_log_id: snapshot.identity.anonymous_log_id(),
+        target_state: snapshot.state,
+        target_visible: visible_of(snapshot),
+        outcome,
+    });
+    outcome
+}
+
 fn restore_with_api(
     api: &impl RestoreApi,
     hwnd: HWND,
@@ -147,7 +184,7 @@ fn restore_with_api(
     write_logger: &dyn WindowWriteLogger,
     restore_logger: &dyn WindowRestoreLogger,
 ) -> RestoreOutcome {
-    let outcome = run_restore(api, hwnd, snapshot, write_logger);
+    let outcome = run_restore(api, hwnd, snapshot, write_logger, false);
     restore_logger.record_window_restore(&WindowRestoreLogEntry {
         window_log_id: snapshot.identity.anonymous_log_id(),
         target_state: snapshot.state,
@@ -162,6 +199,7 @@ fn run_restore(
     hwnd: HWND,
     snapshot: &WindowSnapshot,
     write_logger: &dyn WindowWriteLogger,
+    no_restore: bool,
 ) -> RestoreOutcome {
     // 1) 身份复核：窗口没了或已被替身占用都绝不写。
     if let Err(error) = api.verify_identity(hwnd, &snapshot.identity) {
@@ -188,9 +226,14 @@ fn run_restore(
     if api.is_cloaked(hwnd) {
         return failed(RestoreFailureReason::Cloaked);
     }
-    // 4) 按原状态恢复。
+    // 4) 按原状态恢复；不还原变体对非普通态原样拒绝（自动适配原快照恒普通态）。
+    if no_restore && snapshot.state != WindowState::Normal {
+        return failed(RestoreFailureReason::Snapshot(
+            crate::window_snapshot::SnapshotError::PlacementChanged,
+        ));
+    }
     match snapshot.state {
-        WindowState::Normal => restore_normal(api, hwnd, snapshot, write_logger),
+        WindowState::Normal => restore_normal(api, hwnd, snapshot, write_logger, no_restore),
         WindowState::Maximized | WindowState::Minimized => restore_placement(api, hwnd, snapshot),
     }
 }
@@ -200,6 +243,7 @@ fn restore_normal(
     hwnd: HWND,
     snapshot: &WindowSnapshot,
     write_logger: &dyn WindowWriteLogger,
+    no_restore: bool,
 ) -> RestoreOutcome {
     let Some(target_visible) = visible_of(snapshot) else {
         // 普通态按 75 契约必有当前边框；走到这里说明快照自相矛盾。
@@ -207,7 +251,12 @@ fn restore_normal(
             crate::window_snapshot::SnapshotError::PlacementChanged,
         ));
     };
-    match api.write_rect(hwnd, &snapshot.identity, target_visible, write_logger) {
+    let write_outcome = if no_restore {
+        api.write_rect_no_restore(hwnd, &snapshot.identity, target_visible, write_logger)
+    } else {
+        api.write_rect(hwnd, &snapshot.identity, target_visible, write_logger)
+    };
+    match write_outcome {
         WriteOutcome::Succeeded { actual, .. } => RestoreOutcome::Succeeded {
             actual_state: WindowState::Normal,
             actual_visible: Some(actual),
