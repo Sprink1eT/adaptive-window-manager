@@ -10,23 +10,29 @@ use serde_json::{Map, Value};
 
 use super::fixture;
 use super::shapes::{
-    parse_auto_fit, parse_auto_fit_toast, parse_undo_response, AutoFitSnapshot, AutoFitToastPhase,
+    parse_auto_fit, parse_auto_fit_toast, AutoFitHoldAction, AutoFitSnapshot, AutoFitToastPhase,
     AutoFitToastSnapshot,
 };
-use crate::ipc::types::UndoState;
 
+mod intents;
 mod sync;
 mod view;
 
 use sync::{
-    accept_toast, apply_auto_fit_pull, apply_auto_fit_push, apply_toast_pull, apply_toast_push,
-    consider_toast, Decision, ToastHighWater,
+    apply_auto_fit_pull, apply_auto_fit_push, apply_toast_pull, apply_toast_push, ToastHighWater,
 };
 
 #[derive(Clone)]
 struct PendingUndo {
     toast_id: String,
     toast_seq: u64,
+}
+
+#[derive(Clone)]
+struct PendingHover {
+    toast_id: String,
+    toast_seq: u64,
+    action: AutoFitHoldAction,
 }
 
 #[derive(Default)]
@@ -42,13 +48,18 @@ struct ConsumerState {
     toast: Option<AutoFitToastSnapshot>,
     toast_high_water: Option<ToastHighWater>,
     pending_undo: Option<PendingUndo>,
+    pending_hover: Option<PendingHover>,
+    pending_open_main: Option<PendingUndo>,
+    hidden_by_timer_revision: Option<u64>,
     pending_toast_pull_token: Option<u64>,
     toast_pull_token_counter: u64,
     toast_pull_captures: HashMap<String, (u64, u64)>,
     push_advanced_during_sync: bool,
     last_undo_result: Option<String>,
-    last_undo_state: Option<UndoState>,
+    last_hover_result: Option<String>,
+    last_open_main_result: Option<String>,
     ignored_clicks: u64,
+    ignored_stale_timer: u64,
     preserved_toast_on_null_response: u64,
     dropped_old_sub_auto_fit_push: u64,
     dropped_old_sub_toast_push: u64,
@@ -89,7 +100,12 @@ impl ConsumerState {
     fn prompt_visible(&self) -> bool {
         self.available
             && self.toast.as_ref().is_some_and(|toast| {
-                toast.phase == AutoFitToastPhase::Shown && self.now_ms < toast.expires_at_ms
+                toast.phase == AutoFitToastPhase::UndoFailed
+                    || (toast.phase == AutoFitToastPhase::Shown
+                        && toast
+                            .expires_at_ms
+                            .is_some_and(|expires| self.now_ms < expires)
+                        && self.hidden_by_timer_revision != Some(toast.revision))
             })
     }
 
@@ -116,6 +132,9 @@ fn reset_subscription(state: &mut ConsumerState, generation: u64) {
     state.auto_fit = None;
     state.toast = None;
     state.pending_undo = None;
+    state.pending_hover = None;
+    state.pending_open_main = None;
+    state.hidden_by_timer_revision = None;
     state.pending_toast_pull_token = None;
     state.push_advanced_during_sync = false;
     state.toast_pull_captures.clear();
@@ -137,64 +156,14 @@ fn gate(state: &mut ConsumerState, step: &Value, kind: &str) -> bool {
         match kind {
             "pushAutoFit" => state.dropped_old_sub_auto_fit_push += 1,
             "pushToast" => state.dropped_old_sub_toast_push += 1,
-            "undoResponse" => state.dropped_stale_undo_response += 1,
+            "undoResponse" | "hoverResponse" | "openMainResponse" => {
+                state.dropped_stale_undo_response += 1
+            }
             _ => state.dropped_old_sub_pull += 1,
         }
         return false;
     }
     true
-}
-
-fn handle_undo_response(state: &mut ConsumerState, step: &Value) {
-    if !gate(state, step, "undoResponse") {
-        return;
-    }
-    let target = state.pending_undo.clone();
-    let response = parse_undo_response(&step["response"]).expect("场景撤销响应应合形状");
-    state.pending_undo = None;
-    state.last_undo_result = Some(
-        serde_json::to_value(response.result)
-            .expect("应可序列化")
-            .as_str()
-            .expect("应为字符串")
-            .to_owned(),
-    );
-    state.last_undo_state = Some(response.undo_state.clone());
-    let Some(toast) = response.toast else {
-        let is_target = state.toast.as_ref().is_some_and(|current| {
-            target.as_ref().is_some_and(|pending| {
-                current.toast_id == pending.toast_id && current.toast_seq == pending.toast_seq
-            })
-        });
-        if is_target {
-            state.toast = None;
-        } else if state.toast.is_some() {
-            state.preserved_toast_on_null_response += 1;
-        }
-        return;
-    };
-    if consider_toast(state, &toast, false) == Decision::Accept {
-        accept_toast(state, toast);
-    } else {
-        state.dropped_stale_toast_response_snapshot += 1;
-    }
-}
-
-fn handle_click(state: &mut ConsumerState, step: &Value) {
-    state.now_ms = step_u64(step, "nowMs");
-    let ready = state.available
-        && state.toast.as_ref().is_some_and(|toast| {
-            toast.phase == AutoFitToastPhase::Shown && state.now_ms < toast.expires_at_ms
-        })
-        && state.pending_undo.is_none();
-    if ready {
-        state.pending_undo = state.toast.as_ref().map(|toast| PendingUndo {
-            toast_id: toast.toast_id.clone(),
-            toast_seq: toast.toast_seq,
-        });
-    } else {
-        state.ignored_clicks += 1;
-    }
 }
 
 fn apply_subscribe_step(state: &mut ConsumerState, step: &Value, kind: &str) -> bool {
@@ -287,12 +256,21 @@ fn apply_step(state: &mut ConsumerState, step: &Value) {
             state.auto_fit = None;
             state.toast = None;
             state.pending_undo = None;
+            state.pending_hover = None;
+            state.pending_open_main = None;
+            state.hidden_by_timer_revision = None;
             state.pending_toast_pull_token = None;
             state.push_advanced_during_sync = false;
         }
         "tick" => state.now_ms = step_u64(step, "nowMs"),
-        "clickUndo" => handle_click(state, step),
-        "undoResponse" => handle_undo_response(state, step),
+        "clickUndo" => intents::handle_click(state, step),
+        "mouseEnter" => intents::handle_mouse_enter(state, step),
+        "mouseLeave" => intents::handle_mouse_leave(state, step),
+        "clickOpenMain" => intents::handle_click_open_main(state, step),
+        "timerFire" => intents::handle_timer_fire(state, step),
+        "undoResponse" => intents::handle_undo_response(state, step),
+        "hoverResponse" => intents::handle_hover_response(state, step),
+        "openMainResponse" => intents::handle_open_main_response(state, step),
         "pushAutoFit" | "pullAutoFit" | "pushToast" | "pullToast" => {
             apply_sync_step(state, step, kind)
         }
@@ -341,6 +319,7 @@ fn audit_counters(state: &ConsumerState) -> Vec<(&'static str, u64)> {
             state.dropped_stale_toast_response_snapshot,
         ),
         ("ignoredClicks", state.ignored_clicks),
+        ("ignoredStaleTimer", state.ignored_stale_timer),
         ("closedStaleListeners", state.closed_stale_listeners),
         (
             "preservedToastOnNullResponse",

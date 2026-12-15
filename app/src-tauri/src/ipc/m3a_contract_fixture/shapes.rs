@@ -1,12 +1,11 @@
 //! M3a 线缆镜像类型与形状校验器（仅测试）：与前端 m3a-auto-fit-mirror.ts 对应。
-//! 禁用隐私字段在任何解析路径都先行递归检查；undoState 子对象复用生产
-//! `UndoState::validate`（其 lastFailure.windowId 是既有合法字段，不在检查范围）。
+//! 禁用隐私字段在任何解析路径都先行递归检查（无例外子树）；束缚式响应
+//! 只回带 toast 快照，完整 UndoState 只留 main 的 v1 通道。
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
-use crate::ipc::error::{contracts_compatible, CONTRACT_VERSION};
-use crate::ipc::types::{UndoPhase, UndoState};
+/// 悬停保活硬上限（毫秒）：相对 issuedAtMs，契约常量而非线缆字段。
+pub(super) const AUTO_FIT_HARD_CAP_MS: u64 = 60_000;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -20,6 +19,15 @@ pub(super) struct AutoFitSnapshot {
     pub(super) changed_at_ms: u64,
 }
 
+/// 适配后窗口尺寸（逻辑像素正整数）。只允许出现于 fittedSize 内，
+/// 且该对象只许 width/height 两字段（解析时精确核对键集）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct FittedSize {
+    pub(super) width: u64,
+    pub(super) height: u64,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum AutoFitToastPhase {
@@ -28,6 +36,32 @@ pub(super) enum AutoFitToastPhase {
     Expired,
     Superseded,
     UndoFailed,
+    Closed,
+}
+
+/// 撤销失败的最小脱敏分类：只由既有 lastFailure.reasonCode 经契约映射表
+/// 产生，原始码与错误详情绝不进入提示窗形状（见 failure_category_for_reason_code）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum FailureCategory {
+    WindowClosed,
+    BlockedBySystem,
+    MovedByUser,
+    Unknown,
+}
+
+/// 契约映射表（与样例 failure_category_mapping 逐项对拍，缺失/未识别一律 Unknown）。
+pub(super) fn failure_category_for_reason_code(reason_code: Option<&str>) -> FailureCategory {
+    match reason_code {
+        Some("window_gone" | "window_not_found" | "process_gone") => FailureCategory::WindowClosed,
+        Some("blocked_by_uipi" | "access_denied" | "permission_denied" | "restore_blocked") => {
+            FailureCategory::BlockedBySystem
+        }
+        Some("identity_mismatch" | "window_moved" | "moved_by_user") => {
+            FailureCategory::MovedByUser
+        }
+        _ => FailureCategory::Unknown,
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,10 +74,16 @@ pub(super) struct AutoFitToastSnapshot {
     pub(super) undo_token: String,
     pub(super) revision: u64,
     pub(super) phase: AutoFitToastPhase,
+    pub(super) held: bool,
     pub(super) issued_at_ms: u64,
-    pub(super) expires_at_ms: u64,
+    /// 失败保留态（undo_failed）恒 None：不自动超时，优先于硬上限。
+    pub(super) expires_at_ms: Option<u64>,
     pub(super) affected_count: u64,
     pub(super) changed_at_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) fitted_size: Option<FittedSize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) failure_category: Option<FailureCategory>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,6 +93,33 @@ pub(super) struct UndoAutoFitToastRequest {
     pub(super) toast_id: String,
     pub(super) undo_token: String,
     pub(super) expected_revision: u64,
+}
+
+/// open_main_for_undo 与撤销请求同形（绑定同一轮提示的期望值）。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct OpenMainForUndoRequest {
+    pub(super) session_id: String,
+    pub(super) toast_id: String,
+    pub(super) undo_token: String,
+    pub(super) expected_revision: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum AutoFitHoldAction {
+    Hold,
+    Release,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct SetAutoFitToastHoldRequest {
+    pub(super) session_id: String,
+    pub(super) toast_id: String,
+    pub(super) undo_token: String,
+    pub(super) expected_revision: u64,
+    pub(super) action: AutoFitHoldAction,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,7 +139,43 @@ pub(super) enum UndoAutoFitToastResult {
 pub(super) struct UndoAutoFitToastResponse {
     pub(super) result: UndoAutoFitToastResult,
     pub(super) toast: Option<AutoFitToastSnapshot>,
-    pub(super) undo_state: UndoState,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum AutoFitHoldResult {
+    Held,
+    AlreadyHeld,
+    Released,
+    AlreadyReleased,
+    Expired,
+    Superseded,
+    AlreadyConsumed,
+    StaleState,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct SetAutoFitToastHoldResponse {
+    pub(super) result: AutoFitHoldResult,
+    pub(super) toast: Option<AutoFitToastSnapshot>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum OpenMainForUndoResult {
+    Opened,
+    NotFailed,
+    Expired,
+    Superseded,
+    StaleState,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct OpenMainForUndoResponse {
+    pub(super) result: OpenMainForUndoResult,
+    pub(super) toast: Option<AutoFitToastSnapshot>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,7 +190,7 @@ pub(super) struct GetAutoFitToastStateResponse {
     pub(super) toast: Option<AutoFitToastSnapshot>,
 }
 
-pub(super) const FORBIDDEN_FIELDS: [&str; 21] = [
+pub(super) const FORBIDDEN_FIELDS: [&str; 38] = [
     "title",
     "windowTitle",
     "appName",
@@ -109,203 +212,30 @@ pub(super) const FORBIDDEN_FIELDS: [&str; 21] = [
     "uia",
     "keyContent",
     "contentText",
+    "x",
+    "y",
+    "left",
+    "top",
+    "right",
+    "bottom",
+    "position",
+    "origin",
+    "bounds",
+    "rect",
+    "workArea",
+    "screenSize",
+    "monitorRect",
+    "appKey",
+    "undoState",
+    "lastFailure",
+    "reasonCode",
 ];
 
-fn check_forbidden(value: &Value) -> Result<(), String> {
-    match value {
-        Value::Object(map) => {
-            for (key, item) in map {
-                if FORBIDDEN_FIELDS.contains(&key.as_str()) {
-                    return Err(format!("forbidden field {key}"));
-                }
-                check_forbidden(item)?;
-            }
-            Ok(())
-        }
-        Value::Array(items) => items.iter().try_for_each(check_forbidden),
-        _ => Ok(()),
-    }
-}
+mod parse;
 
-fn check_forbidden_response(value: &Value) -> Result<(), String> {
-    let Some(map) = value.as_object() else {
-        return Err("response must be object".to_owned());
-    };
-    for (key, item) in map {
-        if key == "undoState" {
-            continue;
-        }
-        if FORBIDDEN_FIELDS.contains(&key.as_str()) {
-            return Err(format!("forbidden field {key}"));
-        }
-        check_forbidden(item)?;
-    }
-    Ok(())
-}
-
-fn require_keys(value: &Value, keys: &[&str]) -> Result<(), String> {
-    let Some(map) = value.as_object() else {
-        return Err("must be object".to_owned());
-    };
-    for key in keys {
-        if !map.contains_key(*key) {
-            return Err(format!("missing {key}"));
-        }
-    }
-    Ok(())
-}
-
-fn validate_auto_fit(snapshot: &AutoFitSnapshot) -> Result<(), String> {
-    if !contracts_compatible(&snapshot.contract_version, CONTRACT_VERSION) {
-        return Err("contractVersion".to_owned());
-    }
-    if snapshot.session_id.is_empty() || snapshot.state_version == 0 {
-        return Err("session/stateVersion".to_owned());
-    }
-    if snapshot.effective_enabled != (snapshot.switch_enabled && !snapshot.paused) {
-        return Err("effectiveEnabled".to_owned());
-    }
-    Ok(())
-}
-
-pub(super) fn parse_auto_fit(value: &Value) -> Result<AutoFitSnapshot, String> {
-    check_forbidden(value)?;
-    let snapshot: AutoFitSnapshot =
-        serde_json::from_value(value.clone()).map_err(|error| error.to_string())?;
-    validate_auto_fit(&snapshot)?;
-    Ok(snapshot)
-}
-
-fn validate_toast(snapshot: &AutoFitToastSnapshot) -> Result<(), String> {
-    if !contracts_compatible(&snapshot.contract_version, CONTRACT_VERSION) {
-        return Err("contractVersion".to_owned());
-    }
-    if snapshot.session_id.is_empty()
-        || snapshot.toast_id.is_empty()
-        || snapshot.toast_seq == 0
-        || snapshot.undo_token.is_empty()
-        || snapshot.revision == 0
-        || snapshot.affected_count == 0
-    {
-        return Err("toast identity/revision/count".to_owned());
-    }
-    if snapshot.expires_at_ms <= snapshot.issued_at_ms {
-        return Err("expiresAtMs".to_owned());
-    }
-    Ok(())
-}
-
-pub(super) fn parse_auto_fit_toast(value: &Value) -> Result<AutoFitToastSnapshot, String> {
-    check_forbidden(value)?;
-    let snapshot: AutoFitToastSnapshot =
-        serde_json::from_value(value.clone()).map_err(|error| error.to_string())?;
-    validate_toast(&snapshot)?;
-    Ok(snapshot)
-}
-
-/// M3a 空请求（get_*）：只拒绝禁用隐私字段，其余未知字段按 v1 加法规则忽略。
-pub(super) fn parse_empty_m3a_request(
-    value: &Value,
-) -> Result<crate::ipc::types::EmptyRequest, String> {
-    check_forbidden(value)?;
-    serde_json::from_value(value.clone()).map_err(|error| error.to_string())
-}
-
-pub(super) fn parse_undo_request(value: &Value) -> Result<UndoAutoFitToastRequest, String> {
-    check_forbidden(value)?;
-    require_keys(
-        value,
-        &["sessionId", "toastId", "undoToken", "expectedRevision"],
-    )?;
-    let request: UndoAutoFitToastRequest =
-        serde_json::from_value(value.clone()).map_err(|error| error.to_string())?;
-    if request.session_id.is_empty()
-        || request.toast_id.is_empty()
-        || request.undo_token.is_empty()
-        || request.expected_revision == 0
-    {
-        return Err("request identity/revision".to_owned());
-    }
-    Ok(request)
-}
-
-pub(super) fn parse_get_auto_fit_state_response(
-    value: &Value,
-) -> Result<GetAutoFitStateResponse, String> {
-    check_forbidden_response(value)?;
-    require_keys(value, &["autoFitState"])?;
-    let response: GetAutoFitStateResponse =
-        serde_json::from_value(value.clone()).map_err(|error| error.to_string())?;
-    validate_auto_fit(&response.auto_fit_state)?;
-    Ok(response)
-}
-
-pub(super) fn parse_get_auto_fit_toast_state_response(
-    value: &Value,
-) -> Result<GetAutoFitToastStateResponse, String> {
-    check_forbidden_response(value)?;
-    require_keys(value, &["toast"])?;
-    if value["toast"].is_null() {
-        return Ok(GetAutoFitToastStateResponse { toast: None });
-    }
-    let toast = parse_auto_fit_toast(&value["toast"])?;
-    Ok(GetAutoFitToastStateResponse { toast: Some(toast) })
-}
-
-fn validate_undo_response(response: &UndoAutoFitToastResponse) -> Result<(), String> {
-    response
-        .undo_state
-        .validate()
-        .map_err(|error| error.to_string())?;
-    if response.result == UndoAutoFitToastResult::StaleState {
-        return Ok(());
-    }
-    let Some(toast) = &response.toast else {
-        return Err("toast required".to_owned());
-    };
-    let phase = response.undo_state.phase;
-    let ok = match response.result {
-        UndoAutoFitToastResult::Undone => {
-            toast.phase == AutoFitToastPhase::Consumed && phase == UndoPhase::Idle
-        }
-        UndoAutoFitToastResult::UndoFailedRetryRequired => {
-            toast.phase == AutoFitToastPhase::UndoFailed && phase == UndoPhase::RetryRequired
-        }
-        UndoAutoFitToastResult::AlreadyConsumed => matches!(
-            toast.phase,
-            AutoFitToastPhase::Consumed | AutoFitToastPhase::UndoFailed
-        ),
-        UndoAutoFitToastResult::Expired => toast.phase == AutoFitToastPhase::Expired,
-        UndoAutoFitToastResult::Superseded => toast.phase == AutoFitToastPhase::Superseded,
-        UndoAutoFitToastResult::Busy => {
-            toast.phase == AutoFitToastPhase::Shown && phase != UndoPhase::Idle
-        }
-        UndoAutoFitToastResult::StaleState => true,
-    };
-    if ok {
-        Ok(())
-    } else {
-        Err("result/toast/undoState mismatch".to_owned())
-    }
-}
-
-pub(super) fn parse_undo_response(value: &Value) -> Result<UndoAutoFitToastResponse, String> {
-    check_forbidden_response(value)?;
-    require_keys(value, &["result", "toast", "undoState"])?;
-    let result: UndoAutoFitToastResult =
-        serde_json::from_value(value["result"].clone()).map_err(|e| e.to_string())?;
-    let toast = if value["toast"].is_null() {
-        None
-    } else {
-        Some(parse_auto_fit_toast(&value["toast"])?)
-    };
-    let undo_state: UndoState =
-        serde_json::from_value(value["undoState"].clone()).map_err(|e| e.to_string())?;
-    let response = UndoAutoFitToastResponse {
-        result,
-        toast,
-        undo_state,
-    };
-    validate_undo_response(&response)?;
-    Ok(response)
-}
+pub(super) use parse::{
+    parse_auto_fit, parse_auto_fit_toast, parse_empty_m3a_request,
+    parse_get_auto_fit_state_response, parse_get_auto_fit_toast_state_response, parse_hold_request,
+    parse_hold_response, parse_open_main_request, parse_open_main_response, parse_undo_request,
+    parse_undo_response,
+};

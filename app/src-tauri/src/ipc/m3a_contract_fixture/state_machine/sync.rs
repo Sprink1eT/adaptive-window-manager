@@ -70,6 +70,7 @@ pub(super) fn accept_toast(state: &mut ConsumerState, incoming: AutoFitToastSnap
         terminal: incoming.phase != AutoFitToastPhase::Shown,
     });
     state.toast = Some(incoming);
+    state.hidden_by_timer_revision = None;
 }
 
 pub(super) fn apply_toast_push(state: &mut ConsumerState, incoming: AutoFitToastSnapshot) {

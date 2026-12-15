@@ -10,6 +10,8 @@
 
 > **2026-12-15 修订（#169 M3a 增补，risk:L2）：** 新增“M3a 托盘开关与撤销提示”一节与共享样例 `app/ui/src/ipc/fixtures/m3a-auto-fit-v1.json`，定义自动适配开关与运行暂停的区别、不激活提示的消费者与权限、绑定撤销令牌的提示寿命与类型化失效反馈。`CONTRACT_VERSION` 保持 `1.0.0`、既有 v1/M2 命令/事件/样例不变；本增补只锁定契约形状与双端测试内参考状态机，**不注册新命令/事件、不改托盘菜单与运行时权限、不建提示窗、不操作真实窗口**，生产接线留待契约合入后的实施单（前端模拟开发由 #171 依据本样例独立进行）。
 
+> **2026-12-15 修订（#174 M3a 修订，risk:L2）：** 按合并前用户修订收紧 M3a：提示新增可选 `fittedSize` 且严格防旁路递归拒收；新增悬停保活 `set_auto_fit_toast_hold`（2000ms 与 60000ms 硬上限）与最小意图命令 `open_main_for_undo`；撤销响应不再回传完整 `UndoState`，失败改常驻脱敏分类（`failureCategory`）保留态并可经主窗重试/放弃收尾为 `closed`。仍不注册命令/事件、不改生产代码。
+
 ## 决定：不用类型生成工具，手写双端类型 + 共享 JSON 样例对拍
 
 比较过三条路：
@@ -361,7 +363,7 @@
 | 提示展示 | 后端在一次自动适配成功后 → `ipc://auto-fit-toast-changed` 事件与 `get_auto_fit_toast_state` 拉取 → `auto-fit-toast` 提示窗 | 只有将来获准的 `auto-fit-toast` 标签可订阅/调用；禁止全局广播，不得照搬撤销状态的全局发送 | 一次适配一轮提示（见下方相位机），至终态墓碑 |
 | 绑定撤销 | 提示窗点击 → `undo_auto_fit_toast`（携带期望会话/提示/令牌/修订）→ 后端按检查顺序复核后只撤销绑定组 → 标签按响应快照更新 | 命令调用方必须是获准标签；框架给出的调用方标签是唯一凭据，前端自报标签名不算授权 | 单次意图止于响应应用 |
 
-权限落点分三层、缺一不可（沿 M2 先例）：① 独立能力文件只授获准标签最小 `listen`/`unlisten`；② 后端只向获准标签定向投递（`emit_to` 一类），开关事件只到 `main`、提示事件只到 `auto-fit-toast`，互不串扰；③ 每条 M3a 命令在读任何状态前先核验框架调用方标签，未授权直接拒绝且不回带任何快照，复用既有错误形状 `invalid_argument { field: "caller", reason: "unauthorized_caller" }`（样例 `errors` 段锁定，与 M2 同形）。授权矩阵（样例 `authorization` 段，5 动作 × 3 标签笛卡尔全覆盖）在双端测试中锁定：`get_auto_fit_state` 与开关事件仅 `main`；`get_auto_fit_toast_state`、`undo_auto_fit_toast` 与提示事件仅 `auto-fit-toast`；`other-view` 一律拒绝。
+权限落点分三层、缺一不可（沿 M2 先例）：① 独立能力文件只授获准标签最小 `listen`/`unlisten`；② 后端只向获准标签定向投递（`emit_to` 一类），开关事件只到 `main`、提示事件只到 `auto-fit-toast`，互不串扰；③ 每条 M3a 命令在读任何状态前先核验框架调用方标签，未授权直接拒绝且不回带任何快照，复用既有错误形状 `invalid_argument { field: "caller", reason: "unauthorized_caller" }`（样例 `errors` 段锁定，与 M2 同形）。授权矩阵（样例 `authorization` 段，7 动作 × 4 标签笛卡尔全覆盖）在双端测试中锁定：`get_auto_fit_state` 与开关事件仅 `main`；`get_auto_fit_toast_state`、`undo_auto_fit_toast`、`set_auto_fit_toast_hold`、`open_main_for_undo` 与提示事件仅 `auto-fit-toast`；`main` 与 `group-tab` 调用束缚式命令一律拒绝，`other-view` 一律拒绝。
 
 提示窗的不激活保证由原生端承担：创建方式（不激活显示）、不抢焦点、关闭后不夺回焦点均属实施单的平台职责，本增补只冻结前端禁令——前端提示视图绝不得主动 `focus()` 或以显示为由请求激活，前端代码评审（#171）须核对这一读路径。
 
@@ -376,12 +378,15 @@
 | `toastSeq` | number（≥1） | 本会话内单调递增的签发序号：每签发新一轮提示严格 +1（不同提示必不同号，同提示各修订同号）。跨提示判序只用它、与 `revision` 组成 `(sessionId, toastSeq, revision)` 字典序；`issuedAtMs`/`expiresAtMs` 同毫秒或时钟回拨时仍可判序 |
 | `undoToken` | string（非空） | 不透明撤销绑定令牌：前端只原样回显、不可伪造，后端只按它查找绑定组；它不是 76 的内部 `Arc` 令牌本体，内部令牌永不跨线 |
 | `revision` | number（≥1） | 本提示内单调版本：签发为 1，每次相位变化 +1；与 `AutoFitSnapshot.stateVersion` 是不同聚合、不可互比 |
-| `phase` | `"shown" \| "consumed" \| "expired" \| "superseded" \| "undo_failed"` | 见下方相位机 |
-| `issuedAtMs`、`expiresAtMs` | number | 后端时钟签发与截止（Unix 毫秒），强制 `expiresAtMs > issuedAtMs`。有效期数值（时长）是后端策略、不上线缆，前端只读截止时刻、绝不硬编码时长。两字段只供展示到期与诊断，**严禁用于跨提示判序**（原则同 M2 对 `changedAtMs` 的约定），判序一律用 `toastSeq` |
+| `phase` | `"shown" \| "consumed" \| "expired" \| "superseded" \| "undo_failed" \| "closed"` | 见下方相位机。`closed` 是失败提示在主窗侧收尾后的终态（重试成功或放弃），与 `consumed`（直接撤销成功）区分 |
+| `held` | boolean | 鼠标悬停保活标志（见悬停一节）。双端校验器强制：`held=true` 当且仅当 `phase="shown"` 且 `expiresAtMs == issuedAtMs + 60000` |
+| `fittedSize` | `{ width, height }`（可选，缺省允许） | 适配后的窗口尺寸，逻辑像素正整数（宽高均 ≥1）。可省略/缺省时快照完全可用；只许在这两个字段内精确出现，禁止位置、应用名或窗口身份旁路（见下方禁用字段） |
+| `failureCategory` | `"window_closed" \| "blocked_by_system" \| "moved_by_user" \| "unknown"`（仅失败态） | 撤销失败的最小脱敏分类，只由既有 `lastFailure.reasonCode` 经映射表产生。双端强制：`phase="undo_failed"` 时必有此字段，其余相位必无 |
+| `issuedAtMs`、`expiresAtMs` | number / number \| null | 后端时钟签发与截止（Unix 毫秒）。除失败保留态外强制 `issuedAtMs < expiresAtMs <= issuedAtMs + 60000`（硬上限）。`undo_failed` 时 `expiresAtMs` 恒为 `null`（不自动超时，优先于常规短超时与硬上限）。有效期数值（时长）是后端策略、不上线缆，前端只读截止时刻、绝不硬编码时长。两字段只供展示到期与诊断，**严禁用于跨提示判序**（原则同 M2 对 `changedAtMs` 的约定），判序一律用 `toastSeq` |
 | `affectedCount` | number（≥1） | 本轮适配影响的窗口计数（M3a 单窗适配恒为 1）；没有适配成功的窗口不产生提示 |
 | `changedAtMs` | number | 仅诊断 |
 
-禁用字段（样例 `forbidden_fields` 清单锁定，双端校验器在每一解析路径递归强制拒绝，命中整快照拒绝；`undoState` 子对象除外，沿用 v1 校验器，其 `lastFailure.windowId` 是既有合法字段）：`title`、`windowTitle`、`appName`、`appId`、`appPath`、`path`、`url`、`hwnd`、`pid`、`processId`、`handle`、`windowId`、`visibleBounds`、`iconUrl`、`iconPath`、`previewRef`、`screenshot`、`screenshotPath`、`uia`、`keyContent`、`contentText`。提示与请求都不得携带窗口身份——前端不需要知道是哪个窗口，只需要计数与令牌。非清单内未知字段按 v1 加法规则忽略。
+禁用字段（样例 `forbidden_fields` 清单锁定，双端校验器在每一解析路径**递归**强制拒绝，命中整快照/整响应拒绝，无任何例外子树）：`title`、`windowTitle`、`appName`、`appId`、`appPath`、`path`、`url`、`hwnd`、`pid`、`processId`、`handle`、`windowId`、`visibleBounds`、`iconUrl`、`iconPath`、`previewRef`、`screenshot`、`screenshotPath`、`uia`、`keyContent`、`contentText`、`x`、`y`、`left`、`top`、`right`、`bottom`、`position`、`origin`、`bounds`、`rect`、`workArea`、`screenSize`、`monitorRect`、`appKey`、`undoState`、`lastFailure`、`reasonCode`。提示与请求都不得携带窗口身份、位置或几何旁路——前端不需要知道是哪个窗口、它在哪里，只需要计数、适配尺寸与令牌。`fittedSize` 内只精确允许 `width`、`height` 两个字段（多了即拒、缺了即拒、非正即拒），这条精确键集检查与递归禁用检查叠加：任何本来会被当作未知字段忽略的旁路键（位置类、身份类、额外尺寸类如 `dpi`）在 `fittedSize` 内一律拒收，在快照顶层则由禁用清单拒收。非清单内、非 `fittedSize` 内的未知字段按 v1 加法规则忽略。
 
 拟注册命令（本增补只冻结形状，不注册）：
 
@@ -389,32 +394,55 @@
 | --- | --- | --- | --- |
 | `get_auto_fit_state` | `{}` | `{ autoFitState: AutoFitSnapshot }` | 仅 `main`；后端以框架调用方标签鉴权后回读当前快照 |
 | `get_auto_fit_toast_state` | `{}` | `{ toast: AutoFitToastSnapshot \| null }` | `null` = 本会话从未签发过提示；签发过则返回最新一轮（含终态墓碑），前端据此对账而非猜测 |
-| `undo_auto_fit_toast` | `{ sessionId, toastId, undoToken, expectedRevision }`（期望值） | `{ result, toast, undoState }`，形状见下 | 绑定式撤销：只允许撤销该提示绑定的那一组已提交历史；任何不合都不撤销其他操作 |
+| `undo_auto_fit_toast` | `{ sessionId, toastId, undoToken, expectedRevision }`（期望值） | `{ result, toast }`，形状见下 | 绑定式撤销：只允许撤销该提示绑定的那一组已提交历史；任何不合都不撤销其他操作。响应**不回传完整 `UndoState`**（见下） |
+| `set_auto_fit_toast_hold` | `{ sessionId, toastId, undoToken, expectedRevision, action: "hold" \| "release" }` | `{ result, toast }`，见悬停一节 | 仅 `auto-fit-toast`：鼠标进入/离开的悬停保活 |
+| `open_main_for_undo` | `{ sessionId, toastId, undoToken, expectedRevision }` | `{ result, toast }`，见开主窗一节 | 仅 `auto-fit-toast`：仅当前失败提示可请求原生打开并聚焦主窗撤销处 |
 
-`undo_auto_fit_toast` 响应：`result ∈ undone \| undo_failed_retry_required \| already_consumed \| expired \| superseded \| stale_state \| busy`；`toast` 为该提示处置后的快照（`null` 只允许配 `stale_state`，即会话不存在或该轮提示在本会话未知时、不泄露跨会话快照）；`undoState` 为当场回读的完整既有 `UndoState` 并按其不变量校验。结果与快照的耦合由双端校验器强制（样例反例锁定）：
+`undo_auto_fit_toast` 响应：`result ∈ undone \| undo_failed_retry_required \| already_consumed \| expired \| superseded \| stale_state \| busy`；`toast` 为该提示处置后的快照（`null` 只允许配 `stale_state`，即会话不存在或该轮提示在本会话未知时、不泄露跨会话快照）。**响应不携带 `undoState`**：完整 `UndoState`（含 `lastFailure.windowId` 与原始 `reasonCode`）只允许出现在 `main` 的 v1 通道（`get_undo_state`/`undo_last`/`retry_undo`/`abandon_undo` 与 `ipc://undo-state-changed`，既有形状一字不动），提示窗只收脱敏后的 `toast` 快照——双端校验器对提示快照与束缚式响应递归拒绝 `undoState`/`lastFailure`/`reasonCode`/`windowId`（样例反例锁定）。失败结果以 `toast.failureCategory` 表达（映射见下）。结果与快照相位的耦合由双端校验器强制（样例反例锁定）：
 
-| `result` | `toast.phase` | `undoState.phase` | 语义 |
-| --- | --- | --- | --- |
-| `undone` | `consumed` | `idle` | 绑定组已全程恢复成功（与现行 `execute_undo_last` 全程执行、返回终态的运行时行为一致；恢复期间的中间相位仍经既有 `ipc://undo-state-changed` 事件发往 `main`） |
-| `undo_failed_retry_required` | `undo_failed` | `retry_required` | 绑定组恢复整轮失败；后续重试/放弃走既有 `retry_undo`/`abandon_undo`（`main` 调用），提示不再可点 |
-| `already_consumed` | `consumed` \| `undo_failed` | 任意合法相位 | 重复点击/迟到响应：幂等反馈，绝不再次撤销 |
-| `expired` | `expired` | 任意合法相位 | 已过截止时刻（后端时钟 `now >= expiresAtMs` 为界）；绑定组可能仍在历史中，过期提示也绝不撤销它 |
-| `superseded` | `superseded` | 任意合法相位 | 已被更新的适配操作取代（见相位机） |
-| `stale_state` | `null` 任意相位快照均可 | 任意合法相位 | 会话/提示/令牌/期望修订不合期望值，未消费提示，并回带当前快照供对账（`toast: null` 时不回带） |
-| `busy` | `shown` | 非 `idle` | 有未完成操作（待决/恢复中/待重试）；提示不消费、修订不变，前端可再次点击 |
+| `result` | `toast.phase` | 语义 |
+| --- | --- | --- |
+| `undone` | `consumed` | 绑定组已全程恢复成功（与现行 `execute_undo_last` 全程执行、返回终态的运行时行为一致；恢复中间相位与最终 `UndoState` 只发 `main`，不回带提示窗） |
+| `undo_failed_retry_required` | `undo_failed` | 绑定组恢复整轮失败；提示转入失败保留态（不自动消失、`expiresAtMs: null`、带脱敏 `failureCategory`）；后续重试/放弃走既有 `retry_undo`/`abandon_undo`（`main` 独占调用），提示不再可点撤销 |
+| `already_consumed` | `consumed` \| `undo_failed` \| `closed` | 重复点击/迟到响应：幂等反馈，绝不再次撤销 |
+| `expired` | `expired` | 已过截止时刻（后端时钟 `now >= expiresAtMs` 为界）；绑定组可能仍在历史中，过期提示也绝不撤销它 |
+| `superseded` | `superseded` | 已被更新的适配操作取代（见相位机） |
+| `stale_state` | `null` 或任意相位快照 | 会话/提示/令牌/期望修订不合期望值，未消费提示，并回带当前快照供对账（`toast: null` 时不回带） |
+| `busy` | `shown` | 有未完成操作（后端内部 `UndoState` 非待命，前端只见提示未被消费）；提示不消费、修订不变，前端可再次点击 |
+
+**失败分类映射（后端义务，双端参考映射与样例 `failure_category_mapping` 表对拍）：** 后端在绑定撤销整轮结束于待重试时，取既有 `UndoState.lastFailure.reasonCode` 按下表映射为 `failureCategory`，原始码不透传：`window_gone`/`window_not_found`/`process_gone` → `window_closed`；`blocked_by_uipi`/`access_denied`/`permission_denied`/`restore_blocked` → `blocked_by_system`；`identity_mismatch`/`window_moved`/`moved_by_user` → `moved_by_user`（身份已变多为用户移动/替换后的窗口）；其余一切（含缺失、未识别、泛型 `restore_failed`）→ `unknown` 安全降级。表随样例锁定，新增映射须同时改样例表与双端参考映射。
 
 正常竞态（过期、被取代、重复、忙、栈变化）一律走结果枚举表达、不抛错，未授权与纯形状错误才走既有 `IpcError`。实施时不得再为同一竞态另造错误码覆盖结果枚举。
 
-**后端检查顺序（契约义务，实施单不得重排）：** ① 框架调用方标签鉴权（未授权 → `unauthorized_caller`，不回带快照）→ ② 请求形状（参数收 `serde_json::Value`、体内反序列化，失败按 v1 约定 `invalid_argument`/`invalid_request_shape`）→ ③ `sessionId` 核对（不合 → `stale_state` + `toast: null`）→ ④ 按 `toastId` 在本会话墓碑索引中查找（从未存在过的标识 → `stale_state` + `toast: null`；已取代/已过期/已消费的旧轮必须能查到其终态墓碑，见下方保留规则）→ ⑤ `undoToken` 核对（不合 → `stale_state` + 当前快照，不消费；令牌是伪造防线，必须先于一切相位判定）→ ⑥ 相位终态：该提示已是 `consumed`/`undo_failed`、`expired`、`superseded` 且 `expectedRevision <= revision` 时，直接回对应精确结果（`already_consumed` / `expired` / `superseded`，终态期望值大于当前修订属伪造未来值 → `stale_state` + 当前快照）——终态判定必须在修订相等核对之前，否则以签发修订发出的迟到请求必然在到达终态分支前先被判 `stale_state`，三种精确反馈永远不可达 → ⑦ 活跃态核对：`expectedRevision == revision` 不合 → `stale_state` + 当前快照，不消费 → ⑧ 到期判定（`shown` 且后端时钟已达截止 → 先推进为 `expired` 并 +修订，再回 `expired`）→ ⑨ 忙判定（`UndoState.phase != idle` → `busy`，不消费）→ ⑩ 绑定组仍是最新可撤销组判定（不是最新且非本提示已消费 → 推进为 `superseded` 并 +修订，回 `superseded`，绝不改撤最新组）→ ⑪ 接受：推进为 `consumed` 并 +修订，只对绑定组执行恢复全程，按终态回 `undone` 或 `undo_failed_retry_required`。
+**后端检查顺序（契约义务，实施单不得重排）：** ① 框架调用方标签鉴权（未授权 → `unauthorized_caller`，不回带快照）→ ② 请求形状（参数收 `serde_json::Value`、体内反序列化，失败按 v1 约定 `invalid_argument`/`invalid_request_shape`）→ ③ `sessionId` 核对（不合 → `stale_state` + `toast: null`）→ ④ 按 `toastId` 在本会话墓碑索引中查找（从未存在过的标识 → `stale_state` + `toast: null`；已取代/已过期/已消费的旧轮必须能查到其终态墓碑，见下方保留规则）→ ⑤ `undoToken` 核对（不合 → `stale_state` + 当前快照，不消费；令牌是伪造防线，必须先于一切相位判定）→ ⑥ 相位终态：该提示已是 `consumed`/`undo_failed`/`closed`、`expired`、`superseded` 且 `expectedRevision <= revision` 时，直接回对应精确结果（`already_consumed` / `expired` / `superseded`，终态期望值大于当前修订属伪造未来值 → `stale_state` + 当前快照）——终态判定必须在修订相等核对之前，否则以签发修订发出的迟到请求必然在到达终态分支前先被判 `stale_state`，三种精确反馈永远不可达 → ⑦ 活跃态核对：`expectedRevision == revision` 不合 → `stale_state` + 当前快照，不消费 → ⑧ 到期判定（`shown` 且后端时钟已达截止 → 先推进为 `expired` 并 +修订，再回 `expired`）→ ⑨ 忙判定（`UndoState.phase != idle` → `busy`，不消费）→ ⑩ 绑定组仍是最新可撤销组判定（不是最新且非本提示已消费 → 推进为 `superseded` 并 +修订，回 `superseded`，绝不改撤最新组）→ ⑪ 接受：推进为 `consumed` 并 +修订，只对绑定组执行恢复全程，按终态回 `undone` 或 `undo_failed_retry_required`。
+
+### 悬停保活 `set_auto_fit_toast_hold`（仅提示窗）
+
+请求必带 `sessionId`、`toastId`、`undoToken`、`expectedRevision`（对当前快照的期望修订）与 `action: "hold" | "release"`；无任何前端时间戳字段，时刻一律后端时钟。响应 `{ result, toast }`，`result ∈ held \| already_held \| released \| already_released \| expired \| superseded \| already_consumed \| stale_state`，耦合由双端校验器强制：`held`/`already_held` → `shown` 且 `held=true`；`released`/`already_released` → `shown` 且 `held=false`；`expired`/`superseded`/`already_consumed` → 对应终态相位（`already_consumed` 含 `consumed`/`undo_failed`/`closed`）；`stale_state` → `null` 或任意快照。
+
+后端语义（检查顺序同撤销命令的 ①~⑤，终态精确反馈同 ⑥，活跃态修订核对同 ⑦，之后）：
+
+- `hold`（鼠标进入）：仅 `shown` 且未悬停时生效——置 `held=true`、修订 +1、`expiresAtMs` 置硬上限 `issuedAtMs + 60000`，即暂停常规短超时倒计时，但持续悬停也绝不能越过硬上限。已悬停再 `hold` → `already_held`（修订不变）。`shown` 但后端时钟已达当前截止 → 先推进 `expired`（+修订）回 `expired`。
+- `release`（鼠标离开）：仅 `shown` 且悬停中时生效——置 `held=false`、修订 +1、新截止为 `min(后端处理时刻 + 2000, issuedAtMs + 60000)`（处理时刻即 `releaseAtMs`，由后端打戳）。未悬停再 `release` → `already_released`（修订不变）。`releaseAtMs + 2000` 恰等硬上限时不夹紧、超出时精确夹紧到硬上限；悬停中已达硬上限 → 先推进 `expired` 回 `expired`。
+- 终态（`consumed`/`expired`/`superseded`/`undo_failed`/`closed`）一律不续活：`undo_failed` 的优先保留（`expiresAtMs: null`）不被悬停改变，悬停命令只回精确终态结果。
+- 重复进出、旧 `expectedRevision`、伪造 `undoToken`、乱序响应都只回 `stale_state` 或幂等结果，绝不误延长（每次有效变化都必须过当次修订核对）、绝不卡住（无等待原语，处理即回）；并发快速进入/离开由后端单写者串行收敛，最终落点以最后一次有效命令的修订为准。
+- 有效变化（`shown` 的 `held` 翻转或截止推进）使修订 +1 并经 `ipc://auto-fit-toast-changed` 向 `auto-fit-toast` 定向发出新快照；幂等重复不发伪变化（修订不变亦可经响应回带同快照）。
+
+前端本地定时隐藏必须绑定 `(toastId, revision, expiresAtMs)` 三元组：定时器回调到达时仅当三元组仍与当前基线逐项相同才可隐藏，任一项已变（已被新修订延长）即视为过期定时器丢弃，绝不得误隐藏已延长提示（参考状态机以 `timerFire` 步建模，含“旧定时器触发不误隐藏”的新修订延长场景）。
+
+### 打开主窗撤销处 `open_main_for_undo`（仅提示窗，最小意图）
+
+请求同撤销的四字段绑定。仅当用户在**当前有效的失败提示**（`phase="undo_failed"` 且 `expectedRevision == revision`，令牌与会话皆合）上主动点击时，后端原生打开并聚焦 `main` 窗口的撤销处置处并回 `opened`（快照不变、修订不变，不触发任何重试/放弃）。结果枚举：`opened`（仅 `undo_failed`）\| `not_failed`（`shown`/`consumed`/`closed` 且期望修订不越过当前修订）\| `expired` \| `superseded` \| `stale_state`（未知轮、错会话、伪造令牌、期望修订不合含失败态旧修订）。已收尾的失败提示（`closed`）回 `not_failed`，不得借旧轮打开主窗。不接受任意导航目标参数（请求无目标字段、后端不透传自由文本跳转），不自动跳转（无点击不发命令、不自动聚焦），不激活提示窗，绝不隐式触发 `retry_undo`。`retry_undo`/`abandon_undo` 仍由 `main` 独占（既有命令权限不变）；设置页常规写入留 M5，本命令只定位撤销处置处。
 
 ### 提示相位机与生命周期（后端义务）
 
 - 签发：一次自动适配写窗成功且回读确认后，后端才为该已提交组签发提示（`shown`、修订 1、`toastSeq` 为本会话下一序号、`affectedCount` 为实际影响数、截止时刻按后端策略）。未提交/未影响的适配不产生提示。
 - `shown → consumed`：绑定撤销被接受（第 ⑪ 步），或绑定组被其他路径（托盘/热键的无绑定 `undo_last`）实际消费时，后端必须同步把该提示推进为 `consumed` 并发事件——其他路径的消费不得让旧提示还停在可点状态。
-- `consumed → undo_failed`：唯一允许的终态后推进。绑定撤销的恢复整轮结束于 `retry_required` 时修订 +1 并发事件；成功则保持 `consumed`。`undo_failed` 之后不经提示重试，重试/放弃走既有命令。
+- `consumed → undo_failed`：恢复路径上的允许推进。绑定撤销的恢复整轮结束于待重试时修订 +1 并发事件，`expiresAtMs` 置 `null` 并带 `failureCategory`（映射见上）——失败态优先于常规短超时与 60000ms 硬上限、不自动消失，拉取（`get_auto_fit_toast_state` 返回该墓碑）与重连恢复都必须恢复这一常驻展示；成功则保持 `consumed`。`undo_failed` 之后不经提示重试、不经提示再次撤销（点击只回 `already_consumed`），重试/放弃走 `main` 的既有命令。
+- `undo_failed → closed`：失败提示的收尾终态。`main` 侧重试成功、重试再次失败后仍停 `undo_failed`（修订 +1、按最新失败刷新 `failureCategory`），放弃（`abandon_undo`）则转 `closed`；重试成功同样转 `closed`。转 `closed` 时去 `failureCategory`、恢复数值截止（至多硬上限）、修订 +1 并发事件，前端据此关闭失败提示；`closed` 之后悬停/撤销/开主窗一律只回精确终态结果，绝不复活。
 - `shown → expired`：后端时钟到达截止时刻。前端本地计时只负责隐藏（本地时钟判定 `now >= expiresAtMs`），不自行推进相位；点击一律以后端判定为准（第 ⑧ 步）。
 - `shown → superseded`：更新的自动适配提交使绑定组不再是最新可撤销组时（包括新一轮提示签发、或非提示路径提交了新的撤销组）。旧提示的撤销按钮此后只会得到 `superseded`。
-- 终态墓碑：`consumed`/`undo_failed`/`expired`/`superseded` 均为终态（`consumed → undo_failed` 除外）。后端在同会话内维护一份按 `toastId` 索引的墓碑表，保留本会话每一轮提示的终态快照至会话结束（轮数与桌面适配次数同量级）；新 `toast-2` 取代 `toast-1` 时明确把 `toast-1` 记为 `superseded` 墓碑入表，迟到请求按检查顺序第 ④ 步查到墓碑即可精确回 `superseded`/`expired`/`already_consumed`。`get_auto_fit_toast_state` 只回最新一轮供展示对账，不承担按标识查找。真正从未在本会话签发过的 `toastId`（含跨会话标识）才回 `stale_state` + `toast: null`。开关关闭、暂停、窗口关闭都不直接改变提示相位：开关/暂停只影响未来资格，绑定组失效/被消费才按上述规则推进。
+- 终态墓碑：`consumed`/`expired`/`superseded`/`closed` 为终态，`undo_failed` 为可收尾的保留态（只可经上条转 `closed`）；恢复路径上的 `consumed → undo_failed` 除外。后端在同会话内维护一份按 `toastId` 索引的墓碑表，保留本会话每一轮提示的终态快照至会话结束（轮数与桌面适配次数同量级）；新 `toast-2` 取代 `toast-1` 时明确把 `toast-1` 记为 `superseded` 墓碑入表，迟到请求按检查顺序第 ④ 步查到墓碑即可精确回 `superseded`/`expired`/`already_consumed`。`get_auto_fit_toast_state` 只回最新一轮供展示对账，不承担按标识查找。真正从未在本会话签发过的 `toastId`（含跨会话标识）才回 `stale_state` + `toast: null`。开关关闭、暂停、窗口关闭都不直接改变提示相位：开关/暂停只影响未来资格，绑定组失效/被消费才按上述规则推进。
 - 并发：同一提示的重复点击靠后端单写者检查顺序收敛（先到者消费、后到者 `already_consumed`）；前端本地防抖只是体验优化，不作正确性依据。
 
 ### 消费端同步语义：本地代次/时钟不跨线，跨端版本才跨线
@@ -423,9 +451,9 @@
 
 1. **换订阅即重同步，且监听不得泄漏**：建立新订阅代次时清空两聚合基线、待发撤销意图与在途拉取令牌、显示回未知；高水位只保留作跨代次比较，旧代次推送与旧响应一律丢弃且不触碰新代次状态。并发重订阅须建模为开始（`beginSubscribe`）/完成（`completeSubscribe`）/迟到监听落定（`resolveStaleListen`）：只有最新开始的那一代次完成时才落定当前句柄，较早代次的完成或迟到返回一律立即退订、计入审计且绝不覆写当前句柄；两种返回顺序（旧先、新先）都不得泄漏监听。
 2. **推送不能重置会话**：同会话本代次推送按 `(sessionId, toastSeq, revision)` 字典序应用——`toastSeq` 更大即新一轮取代，不以任何毫秒时间戳判序；同轮内修订更高才推进、同修订按重复丢弃、更低按过期丢弃；跨会话推送一律丢弃。只有本代次可信拉取能切换会话基线（接受新会话的低版本）；开关拉取切换到新会话时必须同步清空旧会话的提示高水位与基线（已知当前会话之后，旧会话提示推送按错会话拒绝，绝不复活）。拉取入口先验代次与捕获的拉取令牌，不合只计丢弃、不动任何基线。
-3. **提示取代、墓碑与 null 不误擦**：终态提示面前同轮 `shown` 复活一律丢弃（`consumed → undo_failed` 的同轮推进除外）。撤销响应携带的提示快照若不比当前基线新（迟到的取代/重复响应），只记录结果与 `UndoState`，不回滚当前提示。`toast: null` 的响应（`stale_state`）绝不擦除当前展示：仅当当前基线正是本次意图的目标轮（`toastId` 与 `toastSeq` 皆同）时才可清空，已被更新轮次取代时必须保留新提示。拉取期间已应用本代次推送（推送在拉取同步期间推进基线）时，迟到的 `pullToast(null)` 不得清空该提示，按过期拉取丢弃；无此推进时可信 `null` 才清除展示基线。
-4. **本地时钟只隐藏、不裁决**：本地时刻达到 `expiresAtMs` 时提示即不可见、点击本地拦截；后端仍以其时钟裁决，前端不得用本地判定冒充相位推进。
-5. **点击意图单发**：仅当前基线为 `shown` 且未到期且无在途意图时记本地待发意图（含目标 `toastSeq`）；其余点击计本地忽略。响应只认本代次：过期代次响应丢弃且不清新代次意图。`busy` 响应不清提示（仍可再点）；其余结果以响应快照与 `UndoState` 为准更新展示（按第 3 条的 null 规则）。
+3. **提示取代、墓碑与 null 不误擦**：终态提示面前同轮 `shown` 复活一律丢弃（`consumed → undo_failed` 的同轮推进除外）。撤销/悬停/开主窗响应携带的提示快照若不比当前基线新（迟到的取代/重复响应），只记录结果，不回滚当前提示（提示窗没有也拿不到完整 `UndoState`，失败可见信息只有脱敏 `failureCategory`）。`toast: null` 的响应（`stale_state`）绝不擦除当前展示：仅当当前基线正是本次意图的目标轮（`toastId` 与 `toastSeq` 皆同）时才可清空，已被更新轮次取代时必须保留新提示。拉取期间已应用本代次推送（推送在拉取同步期间推进基线）时，迟到的 `pullToast(null)` 不得清空该提示，按过期拉取丢弃；无此推进时可信 `null` 才清除展示基线。
+4. **本地时钟只隐藏、不裁决，且定时器绑定三元组**：本地隐藏定时器必须绑定 `(toastId, revision, expiresAtMs)`，回调时三元组与当前基线不一致即为过期定时器、丢弃计数（绝不误隐藏已延长提示）；一致时才隐藏。本地时刻达到 `expiresAtMs` 同样只隐藏、点击本地拦截；后端仍以其时钟裁决，前端不得用本地判定冒充相位推进。`undo_failed` 无本地截止、不设自动隐藏定时器。
+5. **点击与悬停意图单发**：撤销点击仅当前基线为 `shown` 且未到期且无在途撤销意图时记本地待发意图（含目标 `toastSeq` 与修订）；鼠标进入记悬停 `hold` 意图、离开记 `release` 意图（快速进出以最后一次本地意图为准，在途响应按基线判序收敛、绝不卡住）；开主窗仅当前基线为 `undo_failed` 时记意图。其余本地意图计忽略。响应只认本代次：过期代次响应丢弃且不清新代次意图。`busy` 响应不清提示（仍可再点）；其余结果以响应快照为准更新展示（按第 3 条的 null 规则）。
 6. **开关展示派生**：只读派生 `unknown`（无基线）/`unavailable`（M3a 不可用）/`off`（`switchEnabled=false`）/`paused`（开关开但暂停）/`on`（有效开启），不回写任何状态。
 
 ### 兼容与安全降级
@@ -434,7 +462,7 @@
 
 ### 尚未冻结（实施单或决策单决定，不在本增补偷定）
 
-提示窗的窗口形态、位置与生命周期；不激活显示的平台创建方式；有效期时长数值；托盘开关菜单项的呈现细节（勾选/文案/tooltip，须满足“双维度可辨识”）；自动适配纳入可暂停功能集合的运行时改造；`has_pauseable_feature` 与 M3a 的接线；重试/放弃入口在 M3a 最小界面的位置（契约只保证其经既有命令可达）。开关在设置首页的可写形态同样未冻结：本增补只给只读回读，若将来前端要直接切换开关，须另行增补契约。
+提示窗的窗口形态、位置与生命周期；不激活显示的平台创建方式；常规（未悬停）初始有效期时长数值（`release` 的 2000ms 与 60000ms 硬上限已在本增补冻结）；托盘开关菜单项的呈现细节（勾选/文案/tooltip，须满足“双维度可辨识”）；主窗撤销处置处的确切定位形态（`open_main_for_undo` 的聚焦目标）；自动适配纳入可暂停功能集合的运行时改造；`has_pauseable_feature` 与 M3a 的接线；重试/放弃入口在 M3a 最小界面的位置（契约只保证其经既有命令可达）。开关在设置首页的可写形态同样未冻结：本增补只给只读回读，若将来前端要直接切换开关，须另行增补契约。
 
 ## 一致性检查
 
@@ -444,7 +472,7 @@
 - 前端测试（`app/ui/src/ipc/*.test.ts`）：运行时校验器解析每个样例并逐字段重组后与样例深比对；模拟适配器在默认配置下逐命令产出必须等于样例响应；事件推送给订阅者的负载必须等于样例负载。
 - 负例（实现阶段实测，输出随回报附上，不入仓）：把 Rust 与 TS 两端各改一个字段名（如 `windowId` → `window_id`）分别跑测试确认双端都变红，再改回。
 - M2 增补（#153）：共享样例 `m2-group-v1.json` 独立于 `contract-v1.json`，双端测试共读同一份文件，分三层断言、不得混报——**形状层**：测试内镜像校验器逐字段重组/往返正例，`invalid_samples` 按 `kind` 独立断言拒绝（含禁用成员字段、URL/路径/`data:` 形图标引用、悬空当前项、解散/单成员活动组、激活未经回读确认、无组响应的非 stale 结果、请求缺参/空会话/零期望版本/错会话等），枚举与授权矩阵、热键兼容段与两端锁定值比对；**状态语义层**：测试内参考状态机逐步执行 `state_scenarios`/`selection_scenarios` 并断言每步期望（同版本可信拉取解遮蔽、旧订阅推送与旧拉取进不了新轮且不清除新一轮令牌、拉取中收到更新后旧拉取才闭环、跨会话重置与跨会话在途旧拉取、解散不复活且已解散旧组拉取不回滚已推进的新组、隐私翻转撤回与版本回退丢弃、成员移出后旧快照不恢复、并发重订阅两种返回顺序下监听均不泄漏、确认终态墓碑、未回读确认不抢先高亮）；**真实运行时层**：本增补未注册命令/事件、未改权限与窗口，真实调用方鉴权、定向投递、WebView 渲染、Win32 身份/隐私/提权复核与前台回读、静态图标提取均**未测**，留待实施单与主管 Windows 机械验收（ADR 0007），不得拿形状/模拟结果冒充运行时通过。
-- M3a 增补（#169）：共享样例 `m3a-auto-fit-v1.json` 独立于前两份样例，双端测试共读同一份文件，同样分三层断言、不得混报——**形状层**：测试内镜像校验器逐字段重组/往返正例（含嵌套 `UndoState` 校验），Rust 枚举每个变体经 `serde_json::to_value` 实际序列化并往返与样例 `enums` 比对（禁止手写字符串自圆其说），`invalid_samples` 按 `kind` 独立断言拒绝（含有效开启的组合不变量、禁用隐私字段在快照/请求/响应各路径的递归拒绝、过期/取代/重复/忙与相位及 `UndoState` 的耦合、嵌套 `UndoState` 不变量），禁用字段清单与授权矩阵（5 动作 × 3 标签全覆盖、按动作收窄）双端锁定比对；**状态语义层**：测试内参考状态机逐步执行 `state_scenarios` 并断言每步期望（正常命中与撤销成功、撤销失败待重试、重复撤销不重撤、提示过期不撤销、被更新适配取代且旧提示响应不回滚新提示、乱序/重复/旧代次推送丢弃、后端会话重置只能由可信拉取完成、旧端不可用时的安全降级、开关与暂停组合派生、忙不消费提示、并发重订阅在旧监听先返回与新监听先返回两种顺序下均不泄漏且不覆写当前句柄、`toast: null` 响应与迟到 null 拉取不误擦更新的提示、开关拉取换会话同步清空旧提示基线）；两端测试末尾另断言每条审计丢弃计数至少被一个真实场景命中，防假覆盖；**真实运行时层**：本增补未注册命令/事件、未改托盘菜单与权限、未建提示窗，真实调用方鉴权、定向投递、`emit_to`、提示窗不激活保证、Win32 身份与交互状态复核、缓存命中写窗均**未测**，留待实施单与主管 Windows 机械验收（ADR 0007/0008），不得拿形状/模拟结果冒充运行时通过。
+- M3a 增补（#169/#174）：共享样例 `m3a-auto-fit-v1.json` 独立于前两份样例，双端测试共读同一份文件，同样分三层断言、不得混报——**形状层**：测试内镜像校验器逐字段重组/往返正例，Rust 枚举每个变体经 `serde_json::to_value` 实际序列化并往返与样例 `enums` 比对（禁止手写字符串自圆其说），失败分类映射表双端逐项对拍且未识别一律降级 `unknown`，`invalid_samples` 按 `kind` 独立断言拒绝（含有效开启的组合不变量、禁用隐私字段及位置/身份旁路键在快照/请求/响应各路径的递归拒绝、`fittedSize` 精确键集与正整数、硬上限与悬停不变量、失败态的 `expiresAtMs: null` 与分类有无、`undoState`/`lastFailure`/`reasonCode` 泄漏路径），禁用字段清单与授权矩阵（7 动作 × 4 标签全覆盖、按动作收窄）双端锁定比对；**状态语义层**：测试内参考状态机逐步执行 `state_scenarios` 并断言每步期望（正常命中与撤销成功、撤销失败待重试、重复撤销不重撤、提示过期不撤销、被更新适配取代且旧提示响应不回滚新提示、乱序/重复/旧代次推送丢弃、后端会话重置只能由可信拉取完成、旧端不可用时的安全降级、开关与暂停组合派生、忙不消费提示、并发重订阅在旧监听先返回与新监听先返回两种顺序下均不泄漏且不覆写当前句柄、`toast: null` 响应与迟到 null 拉取不误擦更新的提示、开关拉取换会话同步清空旧提示基线、同毫秒提示以 `toastSeq` 判序、悬停进入/离开的常规与硬上限精确边界与夹紧、持续悬停触顶过期、旧本地定时器不误隐藏新修订、快速进出乱序响应不卡住、失败提示常驻拉取与重连恢复及重试收尾、仅失败态开主窗）；两端测试末尾另断言每条审计丢弃计数至少被一个真实场景命中，防假覆盖；**真实运行时层**：本增补未注册命令/事件、未改托盘菜单与权限、未建提示窗，真实调用方鉴权、定向投递、`emit_to`、提示窗不激活保证与原生主窗聚焦、Win32 身份与交互状态复核、缓存命中写窗均**未测**，留待实施单与主管 Windows 机械验收（ADR 0007/0008），不得拿形状/模拟结果冒充运行时通过。
 
 ## 检查与真机清单
 

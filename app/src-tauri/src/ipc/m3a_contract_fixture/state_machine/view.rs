@@ -69,6 +69,16 @@ fn put_toast(state: &ConsumerState, view: &mut Map<String, Value>) {
         "affectedCount".into(),
         json!(toast.map(|t| t.affected_count)),
     );
+    view.insert("held".into(), json!(toast.map(|t| t.held)));
+    view.insert("expiresAtMs".into(), json!(toast.map(|t| t.expires_at_ms)));
+    view.insert(
+        "fittedSize".into(),
+        json!(toast.and_then(|t| t.fitted_size.as_ref())),
+    );
+    view.insert(
+        "failureCategory".into(),
+        json!(toast.and_then(|t| t.failure_category.as_ref())),
+    );
     view.insert("promptVisible".into(), json!(state.prompt_visible()));
     view.insert(
         "pendingUndoToastId".into(),
@@ -78,27 +88,36 @@ fn put_toast(state: &ConsumerState, view: &mut Map<String, Value>) {
             .map(|pending| pending.toast_id.as_str())),
     );
     view.insert(
+        "pendingHoverAction".into(),
+        json!(state
+            .pending_hover
+            .as_ref()
+            .map(|pending| serde_json::to_value(pending.action).expect("应可序列化"))),
+    );
+    view.insert(
+        "pendingOpenMainToastId".into(),
+        json!(state
+            .pending_open_main
+            .as_ref()
+            .map(|pending| pending.toast_id.as_str())),
+    );
+    view.insert(
         "pushAdvancedDuringSync".into(),
         json!(state.push_advanced_during_sync),
     );
-    let last = state.last_undo_state.as_ref();
     view.insert(
         "lastUndoResult".into(),
         json!(state.last_undo_result.as_deref()),
     );
     view.insert(
-        "undoPhase".into(),
-        json!(last.map(|s| serde_json::to_value(s.phase).expect("应可序列化"))),
-    );
-    view.insert("canUndo".into(), json!(last.map(|s| s.can_undo)));
-    view.insert(
-        "undoHistoryDepth".into(),
-        json!(last.map(|s| s.history_depth)),
+        "lastHoverResult".into(),
+        json!(state.last_hover_result.as_deref()),
     );
     view.insert(
-        "undoFailedCount".into(),
-        json!(last.map(|s| s.failed_count)),
+        "lastOpenMainResult".into(),
+        json!(state.last_open_main_result.as_deref()),
     );
+    view.insert("ignoredStaleTimer".into(), json!(state.ignored_stale_timer));
     view.insert(
         "preservedToastOnNullResponse".into(),
         json!(state.preserved_toast_on_null_response),
