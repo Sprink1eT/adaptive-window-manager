@@ -4,8 +4,10 @@
 //! `BindingTable` 做全表冲突检测，全过才进单事务落规范化字符串。
 //! 数据错误在落盘之前被挡住，脏表永远进不了库。
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
+use std::sync::RwLock;
 
 use rusqlite::{params, Connection, OptionalExtension};
 use wm_core::hotkey::{find_conflicts, BindingTable, HotkeyCombo, RESERVED_COMBOS};
@@ -18,8 +20,10 @@ use crate::types::{
 };
 
 /// 设置存储（独立 SQLite 库）。连接在事务间复用，方法以 `&mut self` 表达写语义。
+/// 手动几何快照在开库时预加载到内存，热路径只读快照不查库（见 `manual_geometry` 模块）。
 pub struct SettingsStore {
     pub(crate) conn: Connection,
+    pub(crate) manual_cache: RwLock<crate::manual_geometry::ManualGeometryCache>,
 }
 
 impl SettingsStore {
@@ -32,14 +36,24 @@ impl SettingsStore {
         }
         let mut conn = Connection::open(path)?;
         initialize(&mut conn)?;
-        Ok(Self { conn })
+        let store = Self {
+            conn,
+            manual_cache: RwLock::new(HashMap::new()),
+        };
+        store.preload_manual_geometry()?;
+        Ok(store)
     }
 
     /// 内存库（单测用）：结构与默认行与文件库一致，只是重启即丢。
     pub fn open_in_memory() -> Result<Self, StoreError> {
         let mut conn = Connection::open_in_memory()?;
         initialize(&mut conn)?;
-        Ok(Self { conn })
+        let store = Self {
+            conn,
+            manual_cache: RwLock::new(HashMap::new()),
+        };
+        store.preload_manual_geometry()?;
+        Ok(store)
     }
 
     /// 读当前设置。无行时返回默认（`mica`/`full`，对齐 77 样例）。
