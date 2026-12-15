@@ -1,0 +1,2338 @@
+{
+  "contract_version": "1.0.0",
+  "profile": "m2-group-v1",
+  "status": "contract_defined_not_registered",
+  "commands": {
+    "get_group_state": {
+      "request": {},
+      "response": {
+        "group": {
+          "contractVersion": "1.0.0",
+          "sessionId": "session-1",
+          "groupId": "group-1",
+          "stateVersion": 8,
+          "dissolved": false,
+          "members": [
+            { "windowId": "win-1001", "isPrivate": false, "iconRef": null, "privacyVersion": 0 },
+            { "windowId": "win-1002", "isPrivate": true, "iconRef": null, "privacyVersion": 0 }
+          ],
+          "currentWindowId": "win-1001",
+          "changedAtMs": 1760000000000
+        }
+      }
+    },
+    "get_selection_state": {
+      "request": {},
+      "response": {
+        "selection": {
+          "contractVersion": "1.0.0",
+          "sessionId": "session-1",
+          "selectionRoundId": "selection-1",
+          "stateVersion": 2,
+          "phase": "collecting",
+          "selectedCount": 2,
+          "canConfirm": true,
+          "changedAtMs": 1760000000000
+        }
+      }
+    },
+    "remove_group_member": {
+      "request": {
+        "sessionId": "session-1",
+        "groupId": "group-1",
+        "expectedStateVersion": 8,
+        "windowId": "win-1002"
+      },
+      "response": {
+        "result": "removed",
+        "group": {
+          "contractVersion": "1.0.0",
+          "sessionId": "session-1",
+          "groupId": "group-1",
+          "stateVersion": 9,
+          "dissolved": false,
+          "members": [
+            { "windowId": "win-1001", "isPrivate": false, "iconRef": null, "privacyVersion": 0 },
+            { "windowId": "win-1003", "isPrivate": false, "iconRef": null, "privacyVersion": 0 }
+          ],
+          "currentWindowId": "win-1001",
+          "changedAtMs": 1760000001000
+        }
+      }
+    },
+    "activate_group_member": {
+      "request": {
+        "sessionId": "session-1",
+        "groupId": "group-1",
+        "expectedStateVersion": 8,
+        "windowId": "win-1003"
+      },
+      "response": {
+        "result": "activated",
+        "group": {
+          "contractVersion": "1.0.0",
+          "sessionId": "session-1",
+          "groupId": "group-1",
+          "stateVersion": 9,
+          "dissolved": false,
+          "members": [
+            { "windowId": "win-1001", "isPrivate": false, "iconRef": null, "privacyVersion": 0 },
+            { "windowId": "win-1002", "isPrivate": true, "iconRef": null, "privacyVersion": 0 },
+            { "windowId": "win-1003", "isPrivate": false, "iconRef": null, "privacyVersion": 0 }
+          ],
+          "currentWindowId": "win-1003",
+          "changedAtMs": 1760000001000
+        },
+        "confirmedForegroundWindowId": "win-1003"
+      }
+    }
+  },
+  "command_variants": {
+    "get_group_state": {
+      "no_group": { "group": null }
+    },
+    "activate_group_member": {
+      "foreground_mismatch": {
+        "result": "foreground_mismatch",
+        "group": {
+          "contractVersion": "1.0.0",
+          "sessionId": "session-1",
+          "groupId": "group-1",
+          "stateVersion": 9,
+          "dissolved": false,
+          "members": [
+            { "windowId": "win-1001", "isPrivate": false, "iconRef": null, "privacyVersion": 0 },
+            { "windowId": "win-1002", "isPrivate": true, "iconRef": null, "privacyVersion": 0 },
+            { "windowId": "win-1003", "isPrivate": false, "iconRef": null, "privacyVersion": 0 }
+          ],
+          "currentWindowId": "win-1001",
+          "changedAtMs": 1760000001000
+        },
+        "confirmedForegroundWindowId": null
+      },
+      "stale_state": {
+        "result": "stale_state",
+        "group": {
+          "contractVersion": "1.0.0",
+          "sessionId": "session-1",
+          "groupId": "group-1",
+          "stateVersion": 9,
+          "dissolved": false,
+          "members": [
+            { "windowId": "win-1001", "isPrivate": false, "iconRef": null, "privacyVersion": 0 },
+            { "windowId": "win-1002", "isPrivate": true, "iconRef": null, "privacyVersion": 0 }
+          ],
+          "currentWindowId": "win-1001",
+          "changedAtMs": 1760000001000
+        },
+        "confirmedForegroundWindowId": null
+      },
+      "identity_unverifiable": {
+        "result": "identity_unverifiable",
+        "group": {
+          "contractVersion": "1.0.0",
+          "sessionId": "session-1",
+          "groupId": "group-1",
+          "stateVersion": 9,
+          "dissolved": false,
+          "members": [
+            { "windowId": "win-1001", "isPrivate": false, "iconRef": null, "privacyVersion": 0 },
+            { "windowId": "win-1002", "isPrivate": true, "iconRef": null, "privacyVersion": 0 }
+          ],
+          "currentWindowId": "win-1001",
+          "changedAtMs": 1760000001000
+        },
+        "confirmedForegroundWindowId": null
+      },
+      "member_not_found": {
+        "result": "member_not_found",
+        "group": {
+          "contractVersion": "1.0.0",
+          "sessionId": "session-1",
+          "groupId": "group-1",
+          "stateVersion": 9,
+          "dissolved": false,
+          "members": [
+            { "windowId": "win-1001", "isPrivate": false, "iconRef": null, "privacyVersion": 0 },
+            { "windowId": "win-1002", "isPrivate": true, "iconRef": null, "privacyVersion": 0 }
+          ],
+          "currentWindowId": "win-1001",
+          "changedAtMs": 1760000001000
+        },
+        "confirmedForegroundWindowId": null
+      },
+      "dissolved": {
+        "result": "dissolved",
+        "group": {
+          "contractVersion": "1.0.0",
+          "sessionId": "session-1",
+          "groupId": "group-1",
+          "stateVersion": 9,
+          "dissolved": true,
+          "members": [],
+          "currentWindowId": null,
+          "changedAtMs": 1760000001000
+        },
+        "confirmedForegroundWindowId": null
+      },
+      "no_group_stale_state": {
+        "result": "stale_state",
+        "group": null,
+        "confirmedForegroundWindowId": null
+      }
+    },
+    "remove_group_member": {
+      "dissolved": {
+        "result": "dissolved",
+        "group": {
+          "contractVersion": "1.0.0",
+          "sessionId": "session-1",
+          "groupId": "group-1",
+          "stateVersion": 9,
+          "dissolved": true,
+          "members": [],
+          "currentWindowId": null,
+          "changedAtMs": 1760000001000
+        }
+      },
+      "stale_state": {
+        "result": "stale_state",
+        "group": {
+          "contractVersion": "1.0.0",
+          "sessionId": "session-1",
+          "groupId": "group-1",
+          "stateVersion": 9,
+          "dissolved": false,
+          "members": [
+            { "windowId": "win-1001", "isPrivate": false, "iconRef": null, "privacyVersion": 0 },
+            { "windowId": "win-1003", "isPrivate": false, "iconRef": null, "privacyVersion": 0 }
+          ],
+          "currentWindowId": "win-1001",
+          "changedAtMs": 1760000001000
+        }
+      },
+      "member_not_found": {
+        "result": "member_not_found",
+        "group": {
+          "contractVersion": "1.0.0",
+          "sessionId": "session-1",
+          "groupId": "group-1",
+          "stateVersion": 9,
+          "dissolved": false,
+          "members": [
+            { "windowId": "win-1001", "isPrivate": false, "iconRef": null, "privacyVersion": 0 },
+            { "windowId": "win-1003", "isPrivate": false, "iconRef": null, "privacyVersion": 0 }
+          ],
+          "currentWindowId": "win-1001",
+          "changedAtMs": 1760000001000
+        }
+      },
+      "no_group_stale_state": { "result": "stale_state", "group": null }
+    },
+    "get_selection_state": {
+      "no_selection": { "selection": null }
+    }
+  },
+  "events": {
+    "ipc://group-state-changed": {
+      "contractVersion": "1.0.0",
+      "sessionId": "session-1",
+      "groupId": "group-1",
+      "stateVersion": 8,
+      "dissolved": false,
+      "members": [
+        { "windowId": "win-1001", "isPrivate": false, "iconRef": null, "privacyVersion": 0 },
+        { "windowId": "win-1002", "isPrivate": true, "iconRef": null, "privacyVersion": 0 }
+      ],
+      "currentWindowId": "win-1001",
+      "changedAtMs": 1760000000000
+    },
+    "ipc://selection-state-changed": {
+      "contractVersion": "1.0.0",
+      "sessionId": "session-1",
+      "selectionRoundId": "selection-1",
+      "stateVersion": 2,
+      "phase": "collecting",
+      "selectedCount": 2,
+      "canConfirm": true,
+      "changedAtMs": 1760000000000
+    }
+  },
+  "enums": {
+    "selectionPhase": ["collecting", "confirmed", "cancelled"],
+    "activateResult": [
+      "activated",
+      "stale_state",
+      "member_not_found",
+      "dissolved",
+      "identity_unverifiable",
+      "foreground_mismatch"
+    ],
+    "removeResult": ["removed", "dissolved", "stale_state", "member_not_found"]
+  },
+  "errors": [
+    {
+      "code": "invalid_argument",
+      "message": "请求不合契约",
+      "field": "caller",
+      "reason": "unauthorized_caller"
+    }
+  ],
+  "authorization": {
+    "authorizedCallerLabels": ["group-tab"],
+    "cases": [
+      { "callerLabel": "group-tab", "action": "event:ipc://group-state-changed", "allowed": true },
+      { "callerLabel": "main", "action": "event:ipc://group-state-changed", "allowed": false },
+      { "callerLabel": "other-view", "action": "event:ipc://group-state-changed", "allowed": false },
+      { "callerLabel": "group-tab", "action": "event:ipc://selection-state-changed", "allowed": true },
+      { "callerLabel": "main", "action": "event:ipc://selection-state-changed", "allowed": false },
+      { "callerLabel": "other-view", "action": "event:ipc://selection-state-changed", "allowed": false },
+      { "callerLabel": "group-tab", "action": "command:get_group_state", "allowed": true },
+      { "callerLabel": "main", "action": "command:get_group_state", "allowed": false },
+      { "callerLabel": "other-view", "action": "command:get_group_state", "allowed": false },
+      { "callerLabel": "group-tab", "action": "command:get_selection_state", "allowed": true },
+      { "callerLabel": "main", "action": "command:get_selection_state", "allowed": false },
+      { "callerLabel": "other-view", "action": "command:get_selection_state", "allowed": false },
+      { "callerLabel": "group-tab", "action": "command:activate_group_member", "allowed": true },
+      { "callerLabel": "main", "action": "command:activate_group_member", "allowed": false },
+      { "callerLabel": "other-view", "action": "command:activate_group_member", "allowed": false },
+      { "callerLabel": "group-tab", "action": "command:remove_group_member", "allowed": true },
+      { "callerLabel": "main", "action": "command:remove_group_member", "allowed": false },
+      { "callerLabel": "other-view", "action": "command:remove_group_member", "allowed": false }
+    ]
+  },
+  "hotkey_compatibility": {
+    "existingActionsUnchanged": [
+      "fit",
+      "reprobe",
+      "save",
+      "undo",
+      "cycle_stack",
+      "cycle_stack_back",
+      "arrange",
+      "video_fit",
+      "toggle_capsule",
+      "open_settings"
+    ],
+    "newActions": []
+  },
+  "invalid_samples": [
+    {
+      "name": "group-duplicate-member",
+      "kind": "groupSnapshot",
+      "value": {
+        "contractVersion": "1.0.0",
+        "sessionId": "session-1",
+        "groupId": "group-1",
+        "stateVersion": 8,
+        "dissolved": false,
+        "members": [
+          { "windowId": "win-1001", "isPrivate": false, "iconRef": null, "privacyVersion": 0 },
+          { "windowId": "win-1001", "isPrivate": false, "iconRef": null, "privacyVersion": 0 }
+        ],
+        "currentWindowId": "win-1001",
+        "changedAtMs": 1760000000000
+      }
+    },
+    {
+      "name": "group-current-not-member",
+      "kind": "groupSnapshot",
+      "value": {
+        "contractVersion": "1.0.0",
+        "sessionId": "session-1",
+        "groupId": "group-1",
+        "stateVersion": 8,
+        "dissolved": false,
+        "members": [
+          { "windowId": "win-1001", "isPrivate": false, "iconRef": null, "privacyVersion": 0 },
+          { "windowId": "win-1002", "isPrivate": true, "iconRef": null, "privacyVersion": 0 }
+        ],
+        "currentWindowId": "win-9999",
+        "changedAtMs": 1760000000000
+      }
+    },
+    {
+      "name": "group-dissolved-with-members",
+      "kind": "groupSnapshot",
+      "value": {
+        "contractVersion": "1.0.0",
+        "sessionId": "session-1",
+        "groupId": "group-1",
+        "stateVersion": 9,
+        "dissolved": true,
+        "members": [
+          { "windowId": "win-1001", "isPrivate": false, "iconRef": null, "privacyVersion": 0 },
+          { "windowId": "win-1002", "isPrivate": true, "iconRef": null, "privacyVersion": 0 }
+        ],
+        "currentWindowId": null,
+        "changedAtMs": 1760000000000
+      }
+    },
+    {
+      "name": "group-active-single-member",
+      "kind": "groupSnapshot",
+      "value": {
+        "contractVersion": "1.0.0",
+        "sessionId": "session-1",
+        "groupId": "group-1",
+        "stateVersion": 8,
+        "dissolved": false,
+        "members": [
+          { "windowId": "win-1001", "isPrivate": false, "iconRef": null, "privacyVersion": 0 }
+        ],
+        "currentWindowId": "win-1001",
+        "changedAtMs": 1760000000000
+      }
+    },
+    {
+      "name": "group-member-title-field",
+      "kind": "groupSnapshot",
+      "value": {
+        "contractVersion": "1.0.0",
+        "sessionId": "session-1",
+        "groupId": "group-1",
+        "stateVersion": 8,
+        "dissolved": false,
+        "members": [
+          {
+            "windowId": "win-1001",
+            "isPrivate": false,
+            "iconRef": null,
+            "privacyVersion": 0,
+            "title": "虚构标题"
+          },
+          { "windowId": "win-1002", "isPrivate": true, "iconRef": null, "privacyVersion": 0 }
+        ],
+        "currentWindowId": "win-1001",
+        "changedAtMs": 1760000000000
+      }
+    },
+    {
+      "name": "group-member-icon-url",
+      "kind": "groupSnapshot",
+      "value": {
+        "contractVersion": "1.0.0",
+        "sessionId": "session-1",
+        "groupId": "group-1",
+        "stateVersion": 8,
+        "dissolved": false,
+        "members": [
+          {
+            "windowId": "win-1001",
+            "isPrivate": false,
+            "iconRef": "https://example.invalid/icon.png",
+            "privacyVersion": 0
+          },
+          { "windowId": "win-1002", "isPrivate": true, "iconRef": null, "privacyVersion": 0 }
+        ],
+        "currentWindowId": "win-1001",
+        "changedAtMs": 1760000000000
+      }
+    },
+    {
+      "name": "group-member-icon-path",
+      "kind": "groupSnapshot",
+      "value": {
+        "contractVersion": "1.0.0",
+        "sessionId": "session-1",
+        "groupId": "group-1",
+        "stateVersion": 8,
+        "dissolved": false,
+        "members": [
+          {
+            "windowId": "win-1001",
+            "isPrivate": false,
+            "iconRef": "C:\\apps\\notepad.exe",
+            "privacyVersion": 0
+          },
+          { "windowId": "win-1002", "isPrivate": true, "iconRef": null, "privacyVersion": 0 }
+        ],
+        "currentWindowId": "win-1001",
+        "changedAtMs": 1760000000000
+      }
+    },
+    {
+      "name": "group-member-color-field",
+      "kind": "groupSnapshot",
+      "value": {
+        "contractVersion": "1.0.0",
+        "sessionId": "session-1",
+        "groupId": "group-1",
+        "stateVersion": 8,
+        "dissolved": false,
+        "members": [
+          {
+            "windowId": "win-1001",
+            "isPrivate": false,
+            "iconRef": null,
+            "privacyVersion": 0,
+            "color": "#ff0000"
+          },
+          { "windowId": "win-1002", "isPrivate": true, "iconRef": null, "privacyVersion": 0 }
+        ],
+        "currentWindowId": "win-1001",
+        "changedAtMs": 1760000000000
+      }
+    },
+    {
+      "name": "group-zero-state-version",
+      "kind": "groupSnapshot",
+      "value": {
+        "contractVersion": "1.0.0",
+        "sessionId": "session-1",
+        "groupId": "group-1",
+        "stateVersion": 0,
+        "dissolved": false,
+        "members": [
+          { "windowId": "win-1001", "isPrivate": false, "iconRef": null, "privacyVersion": 0 },
+          { "windowId": "win-1002", "isPrivate": true, "iconRef": null, "privacyVersion": 0 }
+        ],
+        "currentWindowId": "win-1001",
+        "changedAtMs": 1760000000000
+      }
+    },
+    {
+      "name": "group-negative-privacy-version",
+      "kind": "groupSnapshot",
+      "value": {
+        "contractVersion": "1.0.0",
+        "sessionId": "session-1",
+        "groupId": "group-1",
+        "stateVersion": 8,
+        "dissolved": false,
+        "members": [
+          { "windowId": "win-1001", "isPrivate": false, "iconRef": null, "privacyVersion": -1 },
+          { "windowId": "win-1002", "isPrivate": true, "iconRef": null, "privacyVersion": 0 }
+        ],
+        "currentWindowId": "win-1001",
+        "changedAtMs": 1760000000000
+      }
+    },
+    {
+      "name": "group-wrong-contract-version",
+      "kind": "groupSnapshot",
+      "value": {
+        "contractVersion": "2.0.0",
+        "sessionId": "session-1",
+        "groupId": "group-1",
+        "stateVersion": 8,
+        "dissolved": false,
+        "members": [
+          { "windowId": "win-1001", "isPrivate": false, "iconRef": null, "privacyVersion": 0 },
+          { "windowId": "win-1002", "isPrivate": true, "iconRef": null, "privacyVersion": 0 }
+        ],
+        "currentWindowId": "win-1001",
+        "changedAtMs": 1760000000000
+      }
+    },
+    {
+      "name": "selection-can-confirm-count-1",
+      "kind": "selectionSnapshot",
+      "value": {
+        "contractVersion": "1.0.0",
+        "sessionId": "session-1",
+        "selectionRoundId": "selection-1",
+        "stateVersion": 1,
+        "phase": "collecting",
+        "selectedCount": 1,
+        "canConfirm": true,
+        "changedAtMs": 1760000000000
+      }
+    },
+    {
+      "name": "selection-collecting-zero-count",
+      "kind": "selectionSnapshot",
+      "value": {
+        "contractVersion": "1.0.0",
+        "sessionId": "session-1",
+        "selectionRoundId": "selection-1",
+        "stateVersion": 1,
+        "phase": "collecting",
+        "selectedCount": 0,
+        "canConfirm": false,
+        "changedAtMs": 1760000000000
+      }
+    },
+    {
+      "name": "selection-confirmed-count-1",
+      "kind": "selectionSnapshot",
+      "value": {
+        "contractVersion": "1.0.0",
+        "sessionId": "session-1",
+        "selectionRoundId": "selection-1",
+        "stateVersion": 3,
+        "phase": "confirmed",
+        "selectedCount": 1,
+        "canConfirm": false,
+        "changedAtMs": 1760000000000
+      }
+    },
+    {
+      "name": "selection-cancelled-can-confirm",
+      "kind": "selectionSnapshot",
+      "value": {
+        "contractVersion": "1.0.0",
+        "sessionId": "session-1",
+        "selectionRoundId": "selection-1",
+        "stateVersion": 3,
+        "phase": "cancelled",
+        "selectedCount": 2,
+        "canConfirm": true,
+        "changedAtMs": 1760000000000
+      }
+    },
+    {
+      "name": "activate-activated-without-confirmation",
+      "kind": "activateGroupMemberResponse",
+      "value": {
+        "result": "activated",
+        "group": {
+          "contractVersion": "1.0.0",
+          "sessionId": "session-1",
+          "groupId": "group-1",
+          "stateVersion": 9,
+          "dissolved": false,
+          "members": [
+            { "windowId": "win-1001", "isPrivate": false, "iconRef": null, "privacyVersion": 0 },
+            { "windowId": "win-1003", "isPrivate": false, "iconRef": null, "privacyVersion": 0 }
+          ],
+          "currentWindowId": "win-1001",
+          "changedAtMs": 1760000001000
+        },
+        "confirmedForegroundWindowId": null
+      }
+    },
+    {
+      "name": "activate-mismatch-with-confirmation",
+      "kind": "activateGroupMemberResponse",
+      "value": {
+        "result": "foreground_mismatch",
+        "group": {
+          "contractVersion": "1.0.0",
+          "sessionId": "session-1",
+          "groupId": "group-1",
+          "stateVersion": 9,
+          "dissolved": false,
+          "members": [
+            { "windowId": "win-1001", "isPrivate": false, "iconRef": null, "privacyVersion": 0 },
+            { "windowId": "win-1003", "isPrivate": false, "iconRef": null, "privacyVersion": 0 }
+          ],
+          "currentWindowId": "win-1001",
+          "changedAtMs": 1760000001000
+        },
+        "confirmedForegroundWindowId": "win-1003"
+      }
+    },
+    {
+      "name": "remove-removed-but-dissolved",
+      "kind": "removeGroupMemberResponse",
+      "value": {
+        "result": "removed",
+        "group": {
+          "contractVersion": "1.0.0",
+          "sessionId": "session-1",
+          "groupId": "group-1",
+          "stateVersion": 9,
+          "dissolved": true,
+          "members": [],
+          "currentWindowId": null,
+          "changedAtMs": 1760000001000
+        }
+      }
+    },
+    {
+      "name": "group-member-icon-data-url",
+      "kind": "groupSnapshot",
+      "value": {
+        "contractVersion": "1.0.0",
+        "sessionId": "session-1",
+        "groupId": "group-1",
+        "stateVersion": 8,
+        "dissolved": false,
+        "members": [
+          {
+            "windowId": "win-1001",
+            "isPrivate": false,
+            "iconRef": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==",
+            "privacyVersion": 0
+          },
+          { "windowId": "win-1002", "isPrivate": true, "iconRef": null, "privacyVersion": 0 }
+        ],
+        "currentWindowId": "win-1001",
+        "changedAtMs": 1760000000000
+      }
+    },
+    {
+      "name": "activate-response-member-title",
+      "kind": "activateGroupMemberResponse",
+      "value": {
+        "result": "stale_state",
+        "group": {
+          "contractVersion": "1.0.0",
+          "sessionId": "session-1",
+          "groupId": "group-1",
+          "stateVersion": 9,
+          "dissolved": false,
+          "members": [
+            {
+              "windowId": "win-1001",
+              "isPrivate": false,
+              "iconRef": null,
+              "privacyVersion": 0,
+              "title": "虚构标题"
+            },
+            { "windowId": "win-1002", "isPrivate": true, "iconRef": null, "privacyVersion": 0 }
+          ],
+          "currentWindowId": "win-1001",
+          "changedAtMs": 1760000001000
+        },
+        "confirmedForegroundWindowId": null
+      }
+    },
+    {
+      "name": "remove-response-member-color",
+      "kind": "removeGroupMemberResponse",
+      "value": {
+        "result": "stale_state",
+        "group": {
+          "contractVersion": "1.0.0",
+          "sessionId": "session-1",
+          "groupId": "group-1",
+          "stateVersion": 9,
+          "dissolved": false,
+          "members": [
+            {
+              "windowId": "win-1001",
+              "isPrivate": false,
+              "iconRef": null,
+              "privacyVersion": 0,
+              "color": "#00ff00"
+            },
+            { "windowId": "win-1003", "isPrivate": false, "iconRef": null, "privacyVersion": 0 }
+          ],
+          "currentWindowId": "win-1001",
+          "changedAtMs": 1760000001000
+        }
+      }
+    },
+    {
+      "name": "activate-dissolved-result-active-group",
+      "kind": "activateGroupMemberResponse",
+      "value": {
+        "result": "dissolved",
+        "group": {
+          "contractVersion": "1.0.0",
+          "sessionId": "session-1",
+          "groupId": "group-1",
+          "stateVersion": 9,
+          "dissolved": false,
+          "members": [
+            { "windowId": "win-1001", "isPrivate": false, "iconRef": null, "privacyVersion": 0 },
+            { "windowId": "win-1002", "isPrivate": true, "iconRef": null, "privacyVersion": 0 }
+          ],
+          "currentWindowId": "win-1001",
+          "changedAtMs": 1760000001000
+        },
+        "confirmedForegroundWindowId": null
+      }
+    },
+    {
+      "name": "activate-null-group-non-stale",
+      "kind": "activateGroupMemberResponse",
+      "value": { "result": "member_not_found", "group": null, "confirmedForegroundWindowId": null }
+    },
+    {
+      "name": "remove-null-group-removed",
+      "kind": "removeGroupMemberResponse",
+      "value": { "result": "removed", "group": null }
+    },
+    {
+      "name": "group-request-missing-window",
+      "kind": "groupRequest",
+      "value": { "sessionId": "session-1", "groupId": "group-1", "expectedStateVersion": 8 }
+    },
+    {
+      "name": "group-request-missing-session",
+      "kind": "groupRequest",
+      "value": { "groupId": "group-1", "expectedStateVersion": 8, "windowId": "win-1001" }
+    },
+    {
+      "name": "group-request-empty-session",
+      "kind": "groupRequest",
+      "value": {
+        "sessionId": "",
+        "groupId": "group-1",
+        "expectedStateVersion": 8,
+        "windowId": "win-1001"
+      }
+    },
+    {
+      "name": "group-request-zero-expected-version",
+      "kind": "groupRequest",
+      "value": {
+        "sessionId": "session-1",
+        "groupId": "group-1",
+        "expectedStateVersion": 0,
+        "windowId": "win-1001"
+      }
+    },
+    {
+      "name": "group-request-wrong-session",
+      "kind": "groupRequestWrongSession",
+      "value": {
+        "sessionId": "session-999",
+        "groupId": "group-1",
+        "expectedStateVersion": 8,
+        "windowId": "win-1001"
+      }
+    }
+  ],
+  "state_scenarios": [
+    {
+      "name": "same-version-trusted-pull-unmasks",
+      "steps": [
+        { "kind": "subscribeFresh" },
+        { "kind": "startPull", "pullId": "p1" },
+        {
+          "kind": "pull",
+          "pullId": "p1",
+          "sourceGeneration": 1,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "groupId": "group-1",
+            "stateVersion": 8,
+            "dissolved": false,
+            "members": [
+              { "windowId": "win-1001", "isPrivate": false, "iconRef": null, "privacyVersion": 0 },
+              { "windowId": "win-1002", "isPrivate": true, "iconRef": null, "privacyVersion": 0 }
+            ],
+            "currentWindowId": "win-1001",
+            "changedAtMs": 1760000000000
+          },
+          "expect": {
+            "masked": false,
+            "clicksPaused": false,
+            "appliedVersion": 8,
+            "sessionId": "session-1",
+            "groupId": "group-1",
+            "memberWindowIds": ["win-1001", "win-1002"],
+            "currentWindowId": "win-1001"
+          }
+        },
+        {
+          "kind": "subscribeFresh",
+          "expect": { "generation": 2, "masked": true, "clicksPaused": true, "appliedVersion": 8 }
+        },
+        {
+          "kind": "push",
+          "sourceGeneration": 1,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "groupId": "group-1",
+            "stateVersion": 8,
+            "dissolved": false,
+            "members": [
+              { "windowId": "win-1001", "isPrivate": false, "iconRef": null, "privacyVersion": 0 },
+              { "windowId": "win-1002", "isPrivate": true, "iconRef": null, "privacyVersion": 0 }
+            ],
+            "currentWindowId": "win-1001",
+            "changedAtMs": 1760000000000
+          },
+          "expect": { "masked": true, "droppedOldSubPush": 1, "appliedVersion": 8 }
+        },
+        {
+          "kind": "push",
+          "sourceGeneration": 2,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "groupId": "group-1",
+            "stateVersion": 8,
+            "dissolved": false,
+            "members": [
+              { "windowId": "win-1001", "isPrivate": false, "iconRef": null, "privacyVersion": 0 },
+              { "windowId": "win-1002", "isPrivate": true, "iconRef": null, "privacyVersion": 0 }
+            ],
+            "currentWindowId": "win-1001",
+            "changedAtMs": 1760000000000
+          },
+          "expect": { "masked": true, "droppedDuplicatePush": 1 }
+        },
+        { "kind": "startPull", "pullId": "p2" },
+        {
+          "kind": "pull",
+          "pullId": "p2",
+          "sourceGeneration": 2,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "groupId": "group-1",
+            "stateVersion": 8,
+            "dissolved": false,
+            "members": [
+              { "windowId": "win-1001", "isPrivate": false, "iconRef": null, "privacyVersion": 0 },
+              { "windowId": "win-1002", "isPrivate": true, "iconRef": null, "privacyVersion": 0 }
+            ],
+            "currentWindowId": "win-1001",
+            "changedAtMs": 1760000000000
+          },
+          "expect": {
+            "masked": false,
+            "clicksPaused": false,
+            "appliedVersion": 8,
+            "pendingSyncActive": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "stale-pull-before-new-pull-stays-masked",
+      "steps": [
+        { "kind": "subscribeFresh" },
+        { "kind": "startPull", "pullId": "p1" },
+        {
+          "kind": "pull",
+          "pullId": "p1",
+          "sourceGeneration": 1,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "groupId": "group-1",
+            "stateVersion": 8,
+            "dissolved": false,
+            "members": [
+              { "windowId": "win-1001", "isPrivate": false, "iconRef": null, "privacyVersion": 0 },
+              { "windowId": "win-1002", "isPrivate": true, "iconRef": null, "privacyVersion": 0 }
+            ],
+            "currentWindowId": "win-1001",
+            "changedAtMs": 1760000000000
+          },
+          "expect": { "masked": false, "appliedVersion": 8 }
+        },
+        { "kind": "startPull", "pullId": "p-old" },
+        {
+          "kind": "subscribeFresh",
+          "expect": { "generation": 2, "masked": true, "pendingSyncActive": false }
+        },
+        {
+          "kind": "pull",
+          "pullId": "p-old",
+          "sourceGeneration": 1,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "groupId": "group-1",
+            "stateVersion": 8,
+            "dissolved": false,
+            "members": [
+              { "windowId": "win-1001", "isPrivate": false, "iconRef": null, "privacyVersion": 0 },
+              { "windowId": "win-1002", "isPrivate": true, "iconRef": null, "privacyVersion": 0 }
+            ],
+            "currentWindowId": "win-1001",
+            "changedAtMs": 1760000000000
+          },
+          "expect": {
+            "masked": true,
+            "clicksPaused": true,
+            "appliedVersion": 8,
+            "droppedOldSubPull": 1,
+            "memberWindowIds": ["win-1001", "win-1002"]
+          }
+        },
+        { "kind": "startPull", "pullId": "p2" },
+        {
+          "kind": "pull",
+          "pullId": "p2",
+          "sourceGeneration": 2,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "groupId": "group-1",
+            "stateVersion": 8,
+            "dissolved": false,
+            "members": [
+              { "windowId": "win-1001", "isPrivate": false, "iconRef": null, "privacyVersion": 0 },
+              { "windowId": "win-1002", "isPrivate": true, "iconRef": null, "privacyVersion": 0 }
+            ],
+            "currentWindowId": "win-1001",
+            "changedAtMs": 1760000000000
+          },
+          "expect": { "masked": false, "appliedVersion": 8 }
+        }
+      ]
+    },
+    {
+      "name": "second-pull-started-old-pull-does-not-clear-token",
+      "steps": [
+        { "kind": "subscribeFresh" },
+        { "kind": "startPull", "pullId": "p1" },
+        {
+          "kind": "pull",
+          "pullId": "p1",
+          "sourceGeneration": 1,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "groupId": "group-1",
+            "stateVersion": 8,
+            "dissolved": false,
+            "members": [
+              { "windowId": "win-1001", "isPrivate": false, "iconRef": null, "privacyVersion": 0 },
+              { "windowId": "win-1002", "isPrivate": true, "iconRef": null, "privacyVersion": 0 }
+            ],
+            "currentWindowId": "win-1001",
+            "changedAtMs": 1760000000000
+          }
+        },
+        { "kind": "startPull", "pullId": "p-old" },
+        { "kind": "subscribeFresh" },
+        { "kind": "startPull", "pullId": "p-new" },
+        {
+          "kind": "pull",
+          "pullId": "p-old",
+          "sourceGeneration": 1,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "groupId": "group-1",
+            "stateVersion": 8,
+            "dissolved": false,
+            "members": [
+              { "windowId": "win-1001", "isPrivate": false, "iconRef": null, "privacyVersion": 0 },
+              { "windowId": "win-1002", "isPrivate": true, "iconRef": null, "privacyVersion": 0 }
+            ],
+            "currentWindowId": "win-1001",
+            "changedAtMs": 1760000000000
+          },
+          "expect": {
+            "masked": true,
+            "droppedOldSubPull": 1,
+            "pendingSyncActive": true,
+            "appliedVersion": 8
+          }
+        },
+        {
+          "kind": "pull",
+          "pullId": "p-new",
+          "sourceGeneration": 2,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "groupId": "group-1",
+            "stateVersion": 8,
+            "dissolved": false,
+            "members": [
+              { "windowId": "win-1001", "isPrivate": false, "iconRef": null, "privacyVersion": 0 },
+              { "windowId": "win-1002", "isPrivate": true, "iconRef": null, "privacyVersion": 0 }
+            ],
+            "currentWindowId": "win-1001",
+            "changedAtMs": 1760000000000
+          },
+          "expect": { "masked": false, "pendingSyncActive": false, "appliedVersion": 8 }
+        }
+      ]
+    },
+    {
+      "name": "push9-during-pull-then-stale-pull8-closes-sync",
+      "steps": [
+        { "kind": "subscribeFresh" },
+        { "kind": "startPull", "pullId": "p1" },
+        {
+          "kind": "pull",
+          "pullId": "p1",
+          "sourceGeneration": 1,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "groupId": "group-1",
+            "stateVersion": 8,
+            "dissolved": false,
+            "members": [
+              { "windowId": "win-1001", "isPrivate": false, "iconRef": null, "privacyVersion": 0 },
+              { "windowId": "win-1002", "isPrivate": false, "iconRef": null, "privacyVersion": 0 }
+            ],
+            "currentWindowId": "win-1001",
+            "changedAtMs": 1760000000000
+          }
+        },
+        { "kind": "subscribeFresh" },
+        { "kind": "startPull", "pullId": "p2" },
+        {
+          "kind": "push",
+          "sourceGeneration": 2,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "groupId": "group-1",
+            "stateVersion": 9,
+            "dissolved": false,
+            "members": [
+              { "windowId": "win-1001", "isPrivate": false, "iconRef": null, "privacyVersion": 0 },
+              { "windowId": "win-1002", "isPrivate": true, "iconRef": null, "privacyVersion": 1 }
+            ],
+            "currentWindowId": "win-1001",
+            "changedAtMs": 1760000001000
+          },
+          "expect": {
+            "masked": true,
+            "clicksPaused": true,
+            "appliedVersion": 9,
+            "pushAdvancedDuringSync": true
+          }
+        },
+        {
+          "kind": "pull",
+          "pullId": "p2",
+          "sourceGeneration": 2,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "groupId": "group-1",
+            "stateVersion": 8,
+            "dissolved": false,
+            "members": [
+              { "windowId": "win-1001", "isPrivate": false, "iconRef": null, "privacyVersion": 0 },
+              { "windowId": "win-1002", "isPrivate": false, "iconRef": null, "privacyVersion": 0 }
+            ],
+            "currentWindowId": "win-1001",
+            "changedAtMs": 1760000000000
+          },
+          "expect": {
+            "masked": false,
+            "clicksPaused": false,
+            "appliedVersion": 9,
+            "droppedStalePull": 1,
+            "pendingSyncActive": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "backend-restart-cross-session-pull-resets-baseline",
+      "steps": [
+        { "kind": "subscribeFresh" },
+        { "kind": "startPull", "pullId": "p1" },
+        {
+          "kind": "pull",
+          "pullId": "p1",
+          "sourceGeneration": 1,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "groupId": "group-1",
+            "stateVersion": 8,
+            "dissolved": false,
+            "members": [
+              { "windowId": "win-1001", "isPrivate": false, "iconRef": null, "privacyVersion": 0 },
+              { "windowId": "win-1002", "isPrivate": true, "iconRef": null, "privacyVersion": 0 }
+            ],
+            "currentWindowId": "win-1001",
+            "changedAtMs": 1760000000000
+          }
+        },
+        { "kind": "subscribeFresh" },
+        { "kind": "startPull", "pullId": "p2" },
+        {
+          "kind": "pull",
+          "pullId": "p2",
+          "sourceGeneration": 2,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-2",
+            "groupId": "group-reset",
+            "stateVersion": 1,
+            "dissolved": false,
+            "members": [
+              { "windowId": "win-2001", "isPrivate": false, "iconRef": null, "privacyVersion": 0 },
+              { "windowId": "win-2002", "isPrivate": false, "iconRef": null, "privacyVersion": 0 }
+            ],
+            "currentWindowId": "win-2001",
+            "changedAtMs": 1760000002000
+          },
+          "expect": {
+            "masked": false,
+            "sessionId": "session-2",
+            "groupId": "group-reset",
+            "appliedVersion": 1,
+            "memberWindowIds": ["win-2001", "win-2002"]
+          }
+        },
+        {
+          "kind": "push",
+          "sourceGeneration": 2,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "groupId": "group-1",
+            "stateVersion": 9,
+            "dissolved": false,
+            "members": [
+              { "windowId": "win-1001", "isPrivate": false, "iconRef": null, "privacyVersion": 0 },
+              { "windowId": "win-1002", "isPrivate": true, "iconRef": null, "privacyVersion": 0 }
+            ],
+            "currentWindowId": "win-1001",
+            "changedAtMs": 1760000003000
+          },
+          "expect": {
+            "sessionId": "session-2",
+            "appliedVersion": 1,
+            "droppedWrongSession": 1
+          }
+        }
+      ]
+    },
+    {
+      "name": "dissolved-group-never-resurrects",
+      "steps": [
+        { "kind": "subscribeFresh" },
+        { "kind": "startPull", "pullId": "p1" },
+        {
+          "kind": "pull",
+          "pullId": "p1",
+          "sourceGeneration": 1,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "groupId": "group-1",
+            "stateVersion": 8,
+            "dissolved": false,
+            "members": [
+              { "windowId": "win-1001", "isPrivate": false, "iconRef": null, "privacyVersion": 0 },
+              { "windowId": "win-1002", "isPrivate": true, "iconRef": null, "privacyVersion": 0 }
+            ],
+            "currentWindowId": "win-1001",
+            "changedAtMs": 1760000000000
+          }
+        },
+        {
+          "kind": "push",
+          "sourceGeneration": 1,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "groupId": "group-1",
+            "stateVersion": 9,
+            "dissolved": true,
+            "members": [],
+            "currentWindowId": null,
+            "changedAtMs": 1760000001000
+          },
+          "expect": {
+            "dissolved": true,
+            "memberWindowIds": [],
+            "currentWindowId": null,
+            "appliedVersion": 9
+          }
+        },
+        {
+          "kind": "push",
+          "sourceGeneration": 1,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "groupId": "group-1",
+            "stateVersion": 10,
+            "dissolved": false,
+            "members": [
+              { "windowId": "win-1001", "isPrivate": false, "iconRef": null, "privacyVersion": 0 },
+              { "windowId": "win-1002", "isPrivate": true, "iconRef": null, "privacyVersion": 0 }
+            ],
+            "currentWindowId": "win-1001",
+            "changedAtMs": 1760000002000
+          },
+          "expect": {
+            "dissolved": true,
+            "memberWindowIds": [],
+            "droppedDissolvedResurrect": 1
+          }
+        },
+        { "kind": "subscribeFresh", "expect": { "masked": true, "dissolved": true } },
+        { "kind": "startPull", "pullId": "p2" },
+        {
+          "kind": "pull",
+          "pullId": "p2",
+          "sourceGeneration": 2,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "groupId": "group-1",
+            "stateVersion": 9,
+            "dissolved": true,
+            "members": [],
+            "currentWindowId": null,
+            "changedAtMs": 1760000001000
+          },
+          "expect": {
+            "masked": false,
+            "dissolved": true,
+            "memberWindowIds": [],
+            "appliedVersion": 9
+          }
+        }
+      ]
+    },
+    {
+      "name": "activation-highlight-only-after-foreground-readback",
+      "steps": [
+        { "kind": "subscribeFresh" },
+        { "kind": "startPull", "pullId": "p1" },
+        {
+          "kind": "pull",
+          "pullId": "p1",
+          "sourceGeneration": 1,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "groupId": "group-1",
+            "stateVersion": 8,
+            "dissolved": false,
+            "members": [
+              { "windowId": "win-1001", "isPrivate": false, "iconRef": null, "privacyVersion": 0 },
+              { "windowId": "win-1002", "isPrivate": true, "iconRef": null, "privacyVersion": 0 },
+              { "windowId": "win-1003", "isPrivate": false, "iconRef": null, "privacyVersion": 0 }
+            ],
+            "currentWindowId": "win-1001",
+            "changedAtMs": 1760000000000
+          }
+        },
+        {
+          "kind": "activateIntent",
+          "windowId": "win-1003",
+          "expect": {
+            "currentWindowId": "win-1001",
+            "pendingActivationWindowId": "win-1003"
+          }
+        },
+        {
+          "kind": "activateResponse",
+          "sourceGeneration": 1,
+          "response": {
+            "result": "foreground_mismatch",
+            "group": {
+              "contractVersion": "1.0.0",
+              "sessionId": "session-1",
+              "groupId": "group-1",
+              "stateVersion": 9,
+              "dissolved": false,
+              "members": [
+                { "windowId": "win-1001", "isPrivate": false, "iconRef": null, "privacyVersion": 0 },
+                { "windowId": "win-1002", "isPrivate": true, "iconRef": null, "privacyVersion": 0 },
+                { "windowId": "win-1003", "isPrivate": false, "iconRef": null, "privacyVersion": 0 }
+              ],
+              "currentWindowId": "win-1001",
+              "changedAtMs": 1760000001000
+            },
+            "confirmedForegroundWindowId": null
+          },
+          "expect": {
+            "currentWindowId": "win-1001",
+            "appliedVersion": 9,
+            "pendingActivationWindowId": null
+          }
+        },
+        { "kind": "activateIntent", "windowId": "win-1002" },
+        {
+          "kind": "activateResponse",
+          "sourceGeneration": 1,
+          "response": {
+            "result": "activated",
+            "group": {
+              "contractVersion": "1.0.0",
+              "sessionId": "session-1",
+              "groupId": "group-1",
+              "stateVersion": 10,
+              "dissolved": false,
+              "members": [
+                { "windowId": "win-1001", "isPrivate": false, "iconRef": null, "privacyVersion": 0 },
+                { "windowId": "win-1002", "isPrivate": true, "iconRef": null, "privacyVersion": 0 },
+                { "windowId": "win-1003", "isPrivate": false, "iconRef": null, "privacyVersion": 0 }
+              ],
+              "currentWindowId": "win-1002",
+              "changedAtMs": 1760000002000
+            },
+            "confirmedForegroundWindowId": "win-1002"
+          },
+          "expect": { "currentWindowId": "win-1002", "appliedVersion": 10 }
+        },
+        { "kind": "activateIntent", "windowId": "win-1003" },
+        { "kind": "subscribeFresh" },
+        {
+          "kind": "activateResponse",
+          "sourceGeneration": 1,
+          "response": {
+            "result": "activated",
+            "group": {
+              "contractVersion": "1.0.0",
+              "sessionId": "session-1",
+              "groupId": "group-1",
+              "stateVersion": 11,
+              "dissolved": false,
+              "members": [
+                { "windowId": "win-1001", "isPrivate": false, "iconRef": null, "privacyVersion": 0 },
+                { "windowId": "win-1002", "isPrivate": true, "iconRef": null, "privacyVersion": 0 },
+                { "windowId": "win-1003", "isPrivate": false, "iconRef": null, "privacyVersion": 0 }
+              ],
+              "currentWindowId": "win-1003",
+              "changedAtMs": 1760000003000
+            },
+            "confirmedForegroundWindowId": "win-1003"
+          },
+          "expect": {
+            "masked": true,
+            "currentWindowId": "win-1002",
+            "appliedVersion": 10,
+            "droppedStaleActivation": 1,
+            "pendingActivationWindowId": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "privacy-flip-withdraws-icon-and-rollback-is-dropped",
+      "steps": [
+        { "kind": "subscribeFresh" },
+        { "kind": "startPull", "pullId": "p1" },
+        {
+          "kind": "pull",
+          "pullId": "p1",
+          "sourceGeneration": 1,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "groupId": "group-1",
+            "stateVersion": 8,
+            "dissolved": false,
+            "members": [
+              { "windowId": "win-1001", "isPrivate": false, "iconRef": null, "privacyVersion": 0 },
+              {
+                "windowId": "win-1002",
+                "isPrivate": false,
+                "iconRef": "icon-app-browser",
+                "privacyVersion": 1
+              },
+              { "windowId": "win-1003", "isPrivate": false, "iconRef": null, "privacyVersion": 0 }
+            ],
+            "currentWindowId": "win-1001",
+            "changedAtMs": 1760000000000
+          },
+          "expect": {
+            "cachedIconWindowIds": ["win-1002"],
+            "memberWindowIds": ["win-1001", "win-1002", "win-1003"]
+          }
+        },
+        {
+          "kind": "push",
+          "sourceGeneration": 1,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "groupId": "group-1",
+            "stateVersion": 9,
+            "dissolved": false,
+            "members": [
+              { "windowId": "win-1001", "isPrivate": false, "iconRef": null, "privacyVersion": 0 },
+              { "windowId": "win-1002", "isPrivate": true, "iconRef": null, "privacyVersion": 2 },
+              { "windowId": "win-1003", "isPrivate": false, "iconRef": null, "privacyVersion": 0 }
+            ],
+            "currentWindowId": "win-1001",
+            "changedAtMs": 1760000001000
+          },
+          "expect": {
+            "appliedVersion": 9,
+            "cachedIconWindowIds": [],
+            "memberWindowIds": ["win-1001", "win-1002", "win-1003"]
+          }
+        },
+        {
+          "kind": "push",
+          "sourceGeneration": 1,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "groupId": "group-1",
+            "stateVersion": 10,
+            "dissolved": false,
+            "members": [
+              { "windowId": "win-1001", "isPrivate": false, "iconRef": null, "privacyVersion": 0 },
+              {
+                "windowId": "win-1002",
+                "isPrivate": false,
+                "iconRef": "icon-app-browser",
+                "privacyVersion": 1
+              },
+              { "windowId": "win-1003", "isPrivate": false, "iconRef": null, "privacyVersion": 0 }
+            ],
+            "currentWindowId": "win-1001",
+            "changedAtMs": 1760000002000
+          },
+          "expect": {
+            "appliedVersion": 9,
+            "cachedIconWindowIds": [],
+            "droppedPrivacyRollback": 1
+          }
+        },
+        {
+          "kind": "push",
+          "sourceGeneration": 1,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "groupId": "group-1",
+            "stateVersion": 11,
+            "dissolved": false,
+            "members": [
+              { "windowId": "win-1001", "isPrivate": false, "iconRef": null, "privacyVersion": 0 },
+              { "windowId": "win-1002", "isPrivate": false, "iconRef": null, "privacyVersion": 3 },
+              { "windowId": "win-1003", "isPrivate": false, "iconRef": null, "privacyVersion": 0 }
+            ],
+            "currentWindowId": "win-1001",
+            "changedAtMs": 1760000003000
+          },
+          "expect": { "appliedVersion": 11, "cachedIconWindowIds": [] }
+        }
+      ]
+    },
+    {
+      "name": "member-removal-clears-cache-and-stale-snapshot-cannot-restore",
+      "steps": [
+        { "kind": "subscribeFresh" },
+        { "kind": "startPull", "pullId": "p1" },
+        {
+          "kind": "pull",
+          "pullId": "p1",
+          "sourceGeneration": 1,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "groupId": "group-1",
+            "stateVersion": 8,
+            "dissolved": false,
+            "members": [
+              { "windowId": "win-1001", "isPrivate": false, "iconRef": null, "privacyVersion": 0 },
+              {
+                "windowId": "win-1002",
+                "isPrivate": false,
+                "iconRef": "icon-app-browser",
+                "privacyVersion": 1
+              },
+              { "windowId": "win-1003", "isPrivate": false, "iconRef": null, "privacyVersion": 0 }
+            ],
+            "currentWindowId": "win-1001",
+            "changedAtMs": 1760000000000
+          }
+        },
+        {
+          "kind": "push",
+          "sourceGeneration": 1,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "groupId": "group-1",
+            "stateVersion": 9,
+            "dissolved": false,
+            "members": [
+              { "windowId": "win-1001", "isPrivate": false, "iconRef": null, "privacyVersion": 0 },
+              { "windowId": "win-1003", "isPrivate": false, "iconRef": null, "privacyVersion": 0 }
+            ],
+            "currentWindowId": "win-1001",
+            "changedAtMs": 1760000001000
+          },
+          "expect": {
+            "memberWindowIds": ["win-1001", "win-1003"],
+            "cachedIconWindowIds": []
+          }
+        },
+        {
+          "kind": "push",
+          "sourceGeneration": 1,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "groupId": "group-1",
+            "stateVersion": 8,
+            "dissolved": false,
+            "members": [
+              { "windowId": "win-1001", "isPrivate": false, "iconRef": null, "privacyVersion": 0 },
+              {
+                "windowId": "win-1002",
+                "isPrivate": false,
+                "iconRef": "icon-app-browser",
+                "privacyVersion": 1
+              },
+              { "windowId": "win-1003", "isPrivate": false, "iconRef": null, "privacyVersion": 0 }
+            ],
+            "currentWindowId": "win-1001",
+            "changedAtMs": 1760000000000
+          },
+          "expect": {
+            "memberWindowIds": ["win-1001", "win-1003"],
+            "droppedStalePush": 1,
+            "cachedIconWindowIds": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "wrong-group-push-masks-until-trusted-pull-switches",
+      "steps": [
+        { "kind": "subscribeFresh" },
+        { "kind": "startPull", "pullId": "p1" },
+        {
+          "kind": "pull",
+          "pullId": "p1",
+          "sourceGeneration": 1,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "groupId": "group-1",
+            "stateVersion": 8,
+            "dissolved": false,
+            "members": [
+              { "windowId": "win-1001", "isPrivate": false, "iconRef": null, "privacyVersion": 0 },
+              { "windowId": "win-1002", "isPrivate": true, "iconRef": null, "privacyVersion": 0 }
+            ],
+            "currentWindowId": "win-1001",
+            "changedAtMs": 1760000000000
+          }
+        },
+        {
+          "kind": "push",
+          "sourceGeneration": 1,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "groupId": "group-2",
+            "stateVersion": 1,
+            "dissolved": false,
+            "members": [
+              { "windowId": "win-1001", "isPrivate": false, "iconRef": null, "privacyVersion": 0 },
+              { "windowId": "win-1003", "isPrivate": false, "iconRef": null, "privacyVersion": 0 }
+            ],
+            "currentWindowId": "win-1001",
+            "changedAtMs": 1760000001000
+          },
+          "expect": {
+            "masked": true,
+            "groupId": "group-1",
+            "appliedVersion": 8,
+            "droppedWrongGroupPush": 1
+          }
+        },
+        { "kind": "startPull", "pullId": "p2" },
+        {
+          "kind": "pull",
+          "pullId": "p2",
+          "sourceGeneration": 1,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "groupId": "group-2",
+            "stateVersion": 1,
+            "dissolved": false,
+            "members": [
+              { "windowId": "win-1001", "isPrivate": false, "iconRef": null, "privacyVersion": 0 },
+              { "windowId": "win-1003", "isPrivate": false, "iconRef": null, "privacyVersion": 0 }
+            ],
+            "currentWindowId": "win-1001",
+            "changedAtMs": 1760000001000
+          },
+          "expect": {
+            "masked": false,
+            "groupId": "group-2",
+            "appliedVersion": 1,
+            "memberWindowIds": ["win-1001", "win-1003"]
+          }
+        }
+      ]
+    },
+    {
+      "name": "trusted-pull-null-means-no-group",
+      "steps": [
+        { "kind": "subscribeFresh", "expect": { "masked": true, "hasBaseline": false } },
+        { "kind": "startPull", "pullId": "p1" },
+        {
+          "kind": "pull",
+          "pullId": "p1",
+          "sourceGeneration": 1,
+          "snapshot": null,
+          "expect": {
+            "masked": false,
+            "hasBaseline": false,
+            "appliedVersion": null,
+            "clicksPaused": true,
+            "memberWindowIds": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "concurrent-resubscribe-stale-listen-resolve-closed",
+      "steps": [
+        { "kind": "subscribeFresh" },
+        { "kind": "startPull", "pullId": "p1" },
+        {
+          "kind": "pull",
+          "pullId": "p1",
+          "sourceGeneration": 1,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "groupId": "group-1",
+            "stateVersion": 8,
+            "dissolved": false,
+            "members": [
+              { "windowId": "win-1001", "isPrivate": false, "iconRef": null, "privacyVersion": 0 },
+              { "windowId": "win-1002", "isPrivate": true, "iconRef": null, "privacyVersion": 0 }
+            ],
+            "currentWindowId": "win-1001",
+            "changedAtMs": 1760000000000
+          }
+        },
+        { "kind": "beginSubscribe" },
+        { "kind": "beginSubscribe" },
+        {
+          "kind": "completeSubscribe",
+          "subscribeGeneration": 3,
+          "expect": {
+            "generation": 3,
+            "masked": true,
+            "liveListenerGenerations": [3],
+            "pendingSyncActive": false
+          }
+        },
+        {
+          "kind": "resolveStaleListen",
+          "subscribeGeneration": 2,
+          "expect": {
+            "liveListenerGenerations": [3],
+            "closedStaleListeners": 1,
+            "generation": 3
+          }
+        },
+        {
+          "kind": "push",
+          "sourceGeneration": 2,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "groupId": "group-1",
+            "stateVersion": 9,
+            "dissolved": false,
+            "members": [
+              { "windowId": "win-1001", "isPrivate": false, "iconRef": null, "privacyVersion": 0 },
+              { "windowId": "win-1002", "isPrivate": true, "iconRef": null, "privacyVersion": 1 }
+            ],
+            "currentWindowId": "win-1001",
+            "changedAtMs": 1760000001000
+          },
+          "expect": { "masked": true, "appliedVersion": 8, "droppedOldSubPush": 1 }
+        },
+        {
+          "kind": "push",
+          "sourceGeneration": 3,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "groupId": "group-1",
+            "stateVersion": 9,
+            "dissolved": false,
+            "members": [
+              { "windowId": "win-1001", "isPrivate": false, "iconRef": null, "privacyVersion": 0 },
+              { "windowId": "win-1002", "isPrivate": true, "iconRef": null, "privacyVersion": 1 }
+            ],
+            "currentWindowId": "win-1001",
+            "changedAtMs": 1760000001000
+          },
+          "expect": { "masked": true, "appliedVersion": 9 }
+        },
+        { "kind": "startPull", "pullId": "p9" },
+        {
+          "kind": "pull",
+          "pullId": "p9",
+          "sourceGeneration": 3,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "groupId": "group-1",
+            "stateVersion": 9,
+            "dissolved": false,
+            "members": [
+              { "windowId": "win-1001", "isPrivate": false, "iconRef": null, "privacyVersion": 0 },
+              { "windowId": "win-1002", "isPrivate": true, "iconRef": null, "privacyVersion": 1 }
+            ],
+            "currentWindowId": "win-1001",
+            "changedAtMs": 1760000001000
+          },
+          "expect": { "masked": false, "appliedVersion": 9, "closedStaleListeners": 1 }
+        }
+      ]
+    },
+    {
+      "name": "cross-session-stale-pull-keeps-second-round-token",
+      "steps": [
+        { "kind": "subscribeFresh" },
+        { "kind": "startPull", "pullId": "p1" },
+        {
+          "kind": "pull",
+          "pullId": "p1",
+          "sourceGeneration": 1,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "groupId": "group-1",
+            "stateVersion": 8,
+            "dissolved": false,
+            "members": [
+              { "windowId": "win-1001", "isPrivate": false, "iconRef": null, "privacyVersion": 0 },
+              { "windowId": "win-1002", "isPrivate": true, "iconRef": null, "privacyVersion": 0 }
+            ],
+            "currentWindowId": "win-1001",
+            "changedAtMs": 1760000000000
+          },
+          "expect": { "masked": false, "appliedVersion": 8, "sessionId": "session-1" }
+        },
+        { "kind": "startPull", "pullId": "p-old" },
+        {
+          "kind": "subscribeFresh",
+          "expect": { "generation": 2, "masked": true, "pendingSyncActive": false }
+        },
+        { "kind": "startPull", "pullId": "p2", "expect": { "pendingSyncActive": true } },
+        {
+          "kind": "pull",
+          "pullId": "p-old",
+          "sourceGeneration": 1,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "groupId": "group-1",
+            "stateVersion": 8,
+            "dissolved": false,
+            "members": [
+              { "windowId": "win-1001", "isPrivate": false, "iconRef": null, "privacyVersion": 0 },
+              { "windowId": "win-1002", "isPrivate": true, "iconRef": null, "privacyVersion": 0 }
+            ],
+            "currentWindowId": "win-1001",
+            "changedAtMs": 1760000000000
+          },
+          "expect": {
+            "masked": true,
+            "sessionId": "session-1",
+            "appliedVersion": 8,
+            "droppedOldSubPull": 1,
+            "pendingSyncActive": true
+          }
+        },
+        {
+          "kind": "pull",
+          "pullId": "p2",
+          "sourceGeneration": 2,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-2",
+            "groupId": "group-reset",
+            "stateVersion": 1,
+            "dissolved": false,
+            "members": [
+              { "windowId": "win-2001", "isPrivate": false, "iconRef": null, "privacyVersion": 0 },
+              { "windowId": "win-2002", "isPrivate": false, "iconRef": null, "privacyVersion": 0 }
+            ],
+            "currentWindowId": "win-2001",
+            "changedAtMs": 1760000002000
+          },
+          "expect": {
+            "masked": false,
+            "sessionId": "session-2",
+            "groupId": "group-reset",
+            "appliedVersion": 1,
+            "pendingSyncActive": false
+          }
+        },
+        {
+          "kind": "pull",
+          "pullId": "p-old",
+          "sourceGeneration": 1,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "groupId": "group-1",
+            "stateVersion": 9,
+            "dissolved": false,
+            "members": [
+              { "windowId": "win-1001", "isPrivate": false, "iconRef": null, "privacyVersion": 0 },
+              { "windowId": "win-1002", "isPrivate": true, "iconRef": null, "privacyVersion": 1 }
+            ],
+            "currentWindowId": "win-1001",
+            "changedAtMs": 1760000003000
+          },
+          "expect": {
+            "masked": false,
+            "sessionId": "session-2",
+            "appliedVersion": 1,
+            "droppedOldSubPull": 2
+          }
+        },
+        {
+          "kind": "push",
+          "sourceGeneration": 1,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "groupId": "group-1",
+            "stateVersion": 9,
+            "dissolved": false,
+            "members": [
+              { "windowId": "win-1001", "isPrivate": false, "iconRef": null, "privacyVersion": 0 },
+              { "windowId": "win-1002", "isPrivate": true, "iconRef": null, "privacyVersion": 1 }
+            ],
+            "currentWindowId": "win-1001",
+            "changedAtMs": 1760000003000
+          },
+          "expect": {
+            "sessionId": "session-2",
+            "appliedVersion": 1,
+            "memberWindowIds": ["win-2001", "win-2002"],
+            "droppedOldSubPush": 1
+          }
+        }
+      ]
+    },
+    {
+      "name": "concurrent-resubscribe-old-listen-resolves-first",
+      "steps": [
+        { "kind": "subscribeFresh" },
+        { "kind": "startPull", "pullId": "p1" },
+        {
+          "kind": "pull",
+          "pullId": "p1",
+          "sourceGeneration": 1,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "groupId": "group-1",
+            "stateVersion": 8,
+            "dissolved": false,
+            "members": [
+              { "windowId": "win-1001", "isPrivate": false, "iconRef": null, "privacyVersion": 0 },
+              { "windowId": "win-1002", "isPrivate": true, "iconRef": null, "privacyVersion": 0 }
+            ],
+            "currentWindowId": "win-1001",
+            "changedAtMs": 1760000000000
+          }
+        },
+        { "kind": "beginSubscribe" },
+        { "kind": "beginSubscribe" },
+        {
+          "kind": "completeSubscribe",
+          "subscribeGeneration": 2,
+          "expect": {
+            "generation": 1,
+            "liveListenerGenerations": [1],
+            "closedStaleListeners": 1
+          }
+        },
+        {
+          "kind": "completeSubscribe",
+          "subscribeGeneration": 3,
+          "expect": {
+            "generation": 3,
+            "masked": true,
+            "liveListenerGenerations": [3],
+            "closedStaleListeners": 1,
+            "pendingSyncActive": false
+          }
+        },
+        {
+          "kind": "push",
+          "sourceGeneration": 2,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "groupId": "group-1",
+            "stateVersion": 9,
+            "dissolved": false,
+            "members": [
+              { "windowId": "win-1001", "isPrivate": false, "iconRef": null, "privacyVersion": 0 },
+              { "windowId": "win-1002", "isPrivate": true, "iconRef": null, "privacyVersion": 1 }
+            ],
+            "currentWindowId": "win-1001",
+            "changedAtMs": 1760000001000
+          },
+          "expect": { "masked": true, "appliedVersion": 8, "droppedOldSubPush": 1 }
+        },
+        {
+          "kind": "push",
+          "sourceGeneration": 3,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "groupId": "group-1",
+            "stateVersion": 9,
+            "dissolved": false,
+            "members": [
+              { "windowId": "win-1001", "isPrivate": false, "iconRef": null, "privacyVersion": 0 },
+              { "windowId": "win-1002", "isPrivate": true, "iconRef": null, "privacyVersion": 1 }
+            ],
+            "currentWindowId": "win-1001",
+            "changedAtMs": 1760000001000
+          },
+          "expect": { "masked": true, "appliedVersion": 9 }
+        },
+        { "kind": "startPull", "pullId": "p9" },
+        {
+          "kind": "pull",
+          "pullId": "p9",
+          "sourceGeneration": 3,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "groupId": "group-1",
+            "stateVersion": 9,
+            "dissolved": false,
+            "members": [
+              { "windowId": "win-1001", "isPrivate": false, "iconRef": null, "privacyVersion": 0 },
+              { "windowId": "win-1002", "isPrivate": true, "iconRef": null, "privacyVersion": 1 }
+            ],
+            "currentWindowId": "win-1001",
+            "changedAtMs": 1760000001000
+          },
+          "expect": { "masked": false, "appliedVersion": 9, "closedStaleListeners": 1 }
+        }
+      ]
+    },
+    {
+      "name": "dissolved-old-group-pull-cannot-rollback-new-group",
+      "steps": [
+        { "kind": "subscribeFresh" },
+        { "kind": "startPull", "pullId": "p1" },
+        {
+          "kind": "pull",
+          "pullId": "p1",
+          "sourceGeneration": 1,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "groupId": "group-1",
+            "stateVersion": 8,
+            "dissolved": false,
+            "members": [
+              { "windowId": "win-1001", "isPrivate": false, "iconRef": null, "privacyVersion": 0 },
+              { "windowId": "win-1002", "isPrivate": true, "iconRef": null, "privacyVersion": 0 }
+            ],
+            "currentWindowId": "win-1001",
+            "changedAtMs": 1760000000000
+          },
+          "expect": { "masked": false, "appliedVersion": 8 }
+        },
+        {
+          "kind": "push",
+          "sourceGeneration": 1,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "groupId": "group-1",
+            "stateVersion": 9,
+            "dissolved": true,
+            "members": [],
+            "currentWindowId": null,
+            "changedAtMs": 1760000001000
+          },
+          "expect": { "dissolved": true, "appliedVersion": 9, "memberWindowIds": [] }
+        },
+        { "kind": "startPull", "pullId": "p-stale", "expect": { "pendingSyncActive": true } },
+        {
+          "kind": "push",
+          "sourceGeneration": 1,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "groupId": "group-2",
+            "stateVersion": 1,
+            "dissolved": false,
+            "members": [
+              { "windowId": "win-1001", "isPrivate": false, "iconRef": null, "privacyVersion": 0 },
+              { "windowId": "win-1003", "isPrivate": false, "iconRef": null, "privacyVersion": 0 }
+            ],
+            "currentWindowId": "win-1001",
+            "changedAtMs": 1760000002000
+          },
+          "expect": {
+            "groupId": "group-2",
+            "appliedVersion": 1,
+            "dissolved": false,
+            "memberWindowIds": ["win-1001", "win-1003"],
+            "pushAdvancedDuringSync": true
+          }
+        },
+        {
+          "kind": "pull",
+          "pullId": "p-stale",
+          "sourceGeneration": 1,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "groupId": "group-1",
+            "stateVersion": 9,
+            "dissolved": true,
+            "members": [],
+            "currentWindowId": null,
+            "changedAtMs": 1760000001000
+          },
+          "expect": {
+            "groupId": "group-2",
+            "appliedVersion": 1,
+            "dissolved": false,
+            "memberWindowIds": ["win-1001", "win-1003"],
+            "droppedStalePull": 1,
+            "masked": false,
+            "pendingSyncActive": false
+          }
+        }
+      ]
+    }
+  ],
+  "selection_scenarios": [
+    {
+      "name": "selection-round-lifecycle-and-tombstone",
+      "steps": [
+        { "kind": "selectionSubscribeFresh" },
+        {
+          "kind": "selectionPush",
+          "sourceGeneration": 1,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "selectionRoundId": "selection-1",
+            "stateVersion": 1,
+            "phase": "collecting",
+            "selectedCount": 1,
+            "canConfirm": false,
+            "changedAtMs": 1760000000000
+          },
+          "expect": {
+            "promptVisible": true,
+            "selectionRoundId": "selection-1",
+            "selectedCount": 1,
+            "canConfirm": false
+          }
+        },
+        {
+          "kind": "selectionPush",
+          "sourceGeneration": 1,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "selectionRoundId": "selection-1",
+            "stateVersion": 2,
+            "phase": "collecting",
+            "selectedCount": 2,
+            "canConfirm": true,
+            "changedAtMs": 1760000001000
+          },
+          "expect": { "promptVisible": true, "selectedCount": 2, "canConfirm": true }
+        },
+        {
+          "kind": "selectionPush",
+          "sourceGeneration": 1,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "selectionRoundId": "selection-1",
+            "stateVersion": 1,
+            "phase": "collecting",
+            "selectedCount": 1,
+            "canConfirm": false,
+            "changedAtMs": 1760000000000
+          },
+          "expect": {
+            "promptVisible": true,
+            "selectedCount": 2,
+            "droppedStaleSelectionPush": 1
+          }
+        },
+        {
+          "kind": "selectionSubscribeFresh",
+          "expect": { "generation": 2, "promptVisible": false }
+        },
+        {
+          "kind": "selectionPush",
+          "sourceGeneration": 1,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "selectionRoundId": "selection-1",
+            "stateVersion": 3,
+            "phase": "collecting",
+            "selectedCount": 3,
+            "canConfirm": true,
+            "changedAtMs": 1760000002000
+          },
+          "expect": {
+            "promptVisible": false,
+            "selectedCount": 2,
+            "droppedOldSubSelectionPush": 1
+          }
+        },
+        {
+          "kind": "selectionPush",
+          "sourceGeneration": 2,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "selectionRoundId": "selection-1",
+            "stateVersion": 3,
+            "phase": "collecting",
+            "selectedCount": 3,
+            "canConfirm": true,
+            "changedAtMs": 1760000002000
+          },
+          "expect": { "promptVisible": true, "selectedCount": 3, "canConfirm": true }
+        },
+        {
+          "kind": "selectionPush",
+          "sourceGeneration": 2,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "selectionRoundId": "selection-1",
+            "stateVersion": 4,
+            "phase": "cancelled",
+            "selectedCount": 3,
+            "canConfirm": false,
+            "changedAtMs": 1760000003000
+          },
+          "expect": { "promptVisible": false, "phase": "cancelled" }
+        },
+        {
+          "kind": "selectionPush",
+          "sourceGeneration": 2,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "selectionRoundId": "selection-1",
+            "stateVersion": 5,
+            "phase": "collecting",
+            "selectedCount": 3,
+            "canConfirm": true,
+            "changedAtMs": 1760000004000
+          },
+          "expect": {
+            "promptVisible": false,
+            "phase": "cancelled",
+            "droppedTombstonedRound": 1
+          }
+        },
+        {
+          "kind": "selectionPush",
+          "sourceGeneration": 2,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "selectionRoundId": "selection-2",
+            "stateVersion": 1,
+            "phase": "collecting",
+            "selectedCount": 1,
+            "canConfirm": false,
+            "changedAtMs": 1760000005000
+          },
+          "expect": {
+            "promptVisible": true,
+            "selectionRoundId": "selection-2",
+            "selectedCount": 1
+          }
+        }
+      ]
+    },
+    {
+      "name": "selection-confirmed-terminal-tombstone",
+      "steps": [
+        { "kind": "selectionSubscribeFresh" },
+        {
+          "kind": "selectionPush",
+          "sourceGeneration": 1,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "selectionRoundId": "selection-1",
+            "stateVersion": 1,
+            "phase": "collecting",
+            "selectedCount": 1,
+            "canConfirm": false,
+            "changedAtMs": 1760000000000
+          },
+          "expect": { "promptVisible": true, "selectedCount": 1, "canConfirm": false }
+        },
+        {
+          "kind": "selectionPush",
+          "sourceGeneration": 1,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "selectionRoundId": "selection-1",
+            "stateVersion": 2,
+            "phase": "collecting",
+            "selectedCount": 2,
+            "canConfirm": true,
+            "changedAtMs": 1760000001000
+          },
+          "expect": { "promptVisible": true, "selectedCount": 2, "canConfirm": true }
+        },
+        {
+          "kind": "selectionPush",
+          "sourceGeneration": 1,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "selectionRoundId": "selection-1",
+            "stateVersion": 3,
+            "phase": "confirmed",
+            "selectedCount": 2,
+            "canConfirm": false,
+            "changedAtMs": 1760000002000
+          },
+          "expect": { "promptVisible": false, "phase": "confirmed", "selectedCount": 2 }
+        },
+        {
+          "kind": "selectionPush",
+          "sourceGeneration": 1,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "selectionRoundId": "selection-1",
+            "stateVersion": 4,
+            "phase": "collecting",
+            "selectedCount": 3,
+            "canConfirm": true,
+            "changedAtMs": 1760000003000
+          },
+          "expect": {
+            "promptVisible": false,
+            "phase": "confirmed",
+            "selectedCount": 2,
+            "droppedTombstonedRound": 1
+          }
+        },
+        {
+          "kind": "selectionPush",
+          "sourceGeneration": 1,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "selectionRoundId": "selection-2",
+            "stateVersion": 1,
+            "phase": "collecting",
+            "selectedCount": 1,
+            "canConfirm": false,
+            "changedAtMs": 1760000004000
+          },
+          "expect": {
+            "promptVisible": true,
+            "selectionRoundId": "selection-2",
+            "selectedCount": 1
+          }
+        }
+      ]
+    }
+  ]
+}
