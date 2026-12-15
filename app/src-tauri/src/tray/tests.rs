@@ -9,7 +9,8 @@ use tauri::image::Image;
 use wm_core::tray::{ExitDecision, ExitTrigger};
 
 use super::icon::{derive_paused_rgba, TrayIcons};
-use super::{tray_menu_plan, tray_tooltip, TrayMenuPlanItem, MENU_ID_AUTO_FIT};
+use super::menu_plan::{tray_menu_plan, TrayMenuPlanItem};
+use super::{tray_dispatch_for_id, tray_tooltip, TrayDispatch, MENU_ID_AUTO_FIT};
 
 /// 记录退出码与日志行的假钩子组合（收敛门测试专用替身）。
 struct GateProbe {
@@ -158,6 +159,62 @@ fn exit_gate_reentry_is_idempotent_for_all_triggers() {
     }
     assert_eq!(*probe.exits.lock().unwrap(), [0]);
     assert_eq!(probe.logs.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn 打开适窗派发映射与全部菜单项启用态锁定() {
+    use wm_core::tray::{TrayMenuAction, MENU_ID_OPEN_MAIN};
+    // 事件派发：打开适窗走 OpenMain（不经退出门调用方在分发函数内保证），未知 id 忽略。
+    assert_eq!(
+        tray_dispatch_for_id(MENU_ID_OPEN_MAIN),
+        TrayDispatch::OpenMain
+    );
+    assert_eq!(
+        tray_dispatch_for_id(MENU_ID_AUTO_FIT),
+        TrayDispatch::AutoFitToggle
+    );
+    assert_eq!(tray_dispatch_for_id("undo_last"), TrayDispatch::UndoLast);
+    assert_eq!(
+        tray_dispatch_for_id("toggle_pause"),
+        TrayDispatch::TogglePause
+    );
+    assert_eq!(tray_dispatch_for_id("quit"), TrayDispatch::Quit);
+    assert_eq!(tray_dispatch_for_id(""), TrayDispatch::Ignore);
+    assert_eq!(tray_dispatch_for_id("open-main"), TrayDispatch::Ignore);
+    assert_eq!(
+        TrayMenuAction::from_id(MENU_ID_OPEN_MAIN),
+        Some(TrayMenuAction::OpenMain)
+    );
+    // 启用态：未授权与授权两套计划里每项基础项都必须可用（无灰色占位），
+    // 打开适窗恒在退出之前且恒末项仍为退出。
+    use wm_core::tray::{build_tray_presentation, TrayRuntimeInputs};
+    for checked in [None, Some(true), Some(false)] {
+        let presentation = build_tray_presentation(TrayRuntimeInputs {
+            mode: wm_core::tray::TrayLaunchMode::Normal,
+            has_pauseable_feature: checked.is_some(),
+            paused: false,
+            can_undo: false,
+        });
+        let plan = tray_menu_plan(&presentation, checked);
+        for entry in &plan {
+            if let TrayMenuPlanItem::Base { enabled, .. } = entry {
+                assert!(*enabled, "菜单项必须启用: {entry:?}");
+            }
+        }
+        let actions: Vec<_> = plan
+            .iter()
+            .filter_map(|entry| match entry {
+                TrayMenuPlanItem::Base { action, .. } => Some(*action),
+                TrayMenuPlanItem::AutoFit { .. } => None,
+            })
+            .collect();
+        assert_eq!(actions.last(), Some(&TrayMenuAction::Quit));
+        assert_eq!(
+            actions[actions.len() - 2],
+            TrayMenuAction::OpenMain,
+            "退出之前恒为打开适窗"
+        );
+    }
 }
 
 #[test]

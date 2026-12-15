@@ -8,6 +8,10 @@
 //! 后台线程只持有 `AppHandle` 与输入快照片段，从类型上就碰不到图标。
 
 pub mod icon;
+mod menu_plan;
+
+pub(crate) use menu_plan::{build_tray_menu, tray_tooltip};
+pub use menu_plan::{LABEL_AUTO_FIT, MENU_ID_AUTO_FIT};
 
 #[cfg(test)]
 mod tests;
@@ -15,7 +19,6 @@ mod tests;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
-use tauri::menu::{CheckMenuItem, IsMenuItem, Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use wm_core::tray::{
     build_tray_presentation, ExitCoordinator, ExitDecision, ExitTrigger, TrayIconKind,
@@ -24,11 +27,6 @@ use wm_core::tray::{
 
 use crate::runtime::tray_bridge::TrayRefreshSnapshot;
 use crate::runtime::ProductionRuntime;
-
-/// 「自动适配新窗口」勾选项 id（#170）：仅授权时露面，M1 菜单项 id 不变。
-pub const MENU_ID_AUTO_FIT: &str = "toggle_auto_fit";
-/// 「自动适配新窗口」文案（勾选态由 CheckMenuItem 呈现）。
-pub const LABEL_AUTO_FIT: &str = "自动适配新窗口";
 
 pub use icon::TrayIcons;
 
@@ -110,107 +108,6 @@ fn exit_log_message(trigger: ExitTrigger) -> &'static str {
     }
 }
 
-/// 菜单装配计划项：勾选项插在「撤销」之后、「暂停」之前，两维度互不覆盖。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum TrayMenuPlanItem {
-    /// 自动适配勾选项（仅授权时出现，checked 是开关原始态）。
-    AutoFit { checked: bool },
-    /// M1 既有项（顺序/文案/可用性原样透传）。
-    Base {
-        action: TrayMenuAction,
-        label: &'static str,
-        enabled: bool,
-    },
-}
-
-/// 由呈现 + 自动适配勾选态生成装配顺序（未授权 None 则与 M1 一字不差）。
-pub(crate) fn tray_menu_plan(
-    presentation: &TrayPresentation,
-    auto_fit_checked: Option<bool>,
-) -> Vec<TrayMenuPlanItem> {
-    let mut plan: Vec<TrayMenuPlanItem> = presentation
-        .items
-        .iter()
-        .map(|item| TrayMenuPlanItem::Base {
-            action: item.action,
-            label: item.label,
-            enabled: item.enabled,
-        })
-        .collect();
-    if let Some(checked) = auto_fit_checked {
-        let insert_at = match plan.first() {
-            Some(TrayMenuPlanItem::Base {
-                action: TrayMenuAction::UndoLast,
-                ..
-            }) => 1,
-            _ => 0,
-        };
-        plan.insert(insert_at, TrayMenuPlanItem::AutoFit { checked });
-    }
-    plan
-}
-
-/// 双维度 tooltip（#170）：授权时同写开关与暂停，未授权回落 M1 文案。
-pub(crate) fn tray_tooltip(
-    presentation: &TrayPresentation,
-    auto_fit_checked: Option<bool>,
-) -> String {
-    let Some(switch) = auto_fit_checked else {
-        return presentation.tooltip.to_owned();
-    };
-    let switch_text = if switch { "开" } else { "关" };
-    if presentation.is_effectively_paused() {
-        format!("自适应窗口管理器（自动适配：{switch_text}，已暂停）")
-    } else {
-        format!("自适应窗口管理器（自动适配：{switch_text}）")
-    }
-}
-
-/// 构建动态托盘菜单：严格按装配计划生成。
-///
-/// 不生成任何灰色占位项或「一键适配」入口——显隐已由
-/// `wm_core::tray::build_tray_presentation` 与本层计划的共同不变量保证。
-fn build_tray_menu(
-    handle: &tauri::AppHandle<tauri::Wry>,
-    presentation: &TrayPresentation,
-    auto_fit_checked: Option<bool>,
-) -> Result<Menu<tauri::Wry>, tauri::Error> {
-    let plan = tray_menu_plan(presentation, auto_fit_checked);
-    let mut items: Vec<Box<dyn IsMenuItem<tauri::Wry>>> = Vec::with_capacity(plan.len());
-    for entry in &plan {
-        match entry {
-            TrayMenuPlanItem::AutoFit { checked } => {
-                items.push(Box::new(CheckMenuItem::with_id(
-                    handle,
-                    MENU_ID_AUTO_FIT,
-                    LABEL_AUTO_FIT,
-                    *checked,
-                    true,
-                    None::<&str>,
-                )?));
-            }
-            TrayMenuPlanItem::Base {
-                action,
-                label,
-                enabled,
-            } => {
-                items.push(Box::new(MenuItem::with_id(
-                    handle,
-                    action.id(),
-                    *label,
-                    *enabled,
-                    None::<&str>,
-                )?));
-            }
-        }
-    }
-    let refs: Vec<&dyn IsMenuItem<tauri::Wry>> = items
-        .iter()
-        .map(|item| item.as_ref() as &dyn IsMenuItem<tauri::Wry>)
-        .collect();
-    Menu::with_items(handle, &refs)
-}
-
 /// 记录一行匿名呈现日志：只含动作 id 列表、图标态、暂停标志与自动适配维度。
 fn log_tray_presentation(presentation: &TrayPresentation, auto_fit_checked: Option<bool>) {
     let ids = presentation
@@ -288,30 +185,60 @@ pub fn register_tray_refresh_callback(
     }));
 }
 
-/// 分发托盘菜单事件：自动适配勾选项与 M1 项各自转发，未知 id 忽略。
-fn dispatch_tray_menu_event(runtime: &ProductionRuntime, gate: &ExitGate, event_id: &str) {
+/// 托盘事件派发目标（纯映射）：id 字符串到动作的唯一判定点，单测直接锁定。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TrayDispatch {
+    /// 自动适配勾选切换（仅授权时菜单露面）。
+    AutoFitToggle,
+    /// 验收模式撤销上一步。
+    UndoLast,
+    /// 暂停/恢复切换。
+    TogglePause,
+    /// 打开适窗主窗口（主线程建窗并聚焦）。
+    OpenMain,
+    /// 退出（经退出收敛门）。
+    Quit,
+    /// 未知 id：忽略，绝不猜测默认动作。
+    Ignore,
+}
+
+/// 由菜单事件 id 得到派发目标：自动适配项优先于 wm-core 动作表判定。
+pub(crate) fn tray_dispatch_for_id(event_id: &str) -> TrayDispatch {
     if event_id == MENU_ID_AUTO_FIT {
-        // 托盘切换即时启停（未授权在运行时方法内再拒一层，菜单本就不露面）。
-        runtime.toggle_auto_fit_from_tray();
-        runtime.refresh_tray();
-        return;
+        return TrayDispatch::AutoFitToggle;
     }
     match TrayMenuAction::from_id(event_id) {
-        Some(TrayMenuAction::UndoLast) => {
+        Some(TrayMenuAction::UndoLast) => TrayDispatch::UndoLast,
+        Some(TrayMenuAction::TogglePause) => TrayDispatch::TogglePause,
+        Some(TrayMenuAction::OpenMain) => TrayDispatch::OpenMain,
+        Some(TrayMenuAction::Quit) => TrayDispatch::Quit,
+        None => TrayDispatch::Ignore,
+    }
+}
+
+/// 分发托盘菜单事件：按纯映射转发到运行时或退出收敛，未知 id 忽略。
+fn dispatch_tray_menu_event(runtime: &ProductionRuntime, gate: &ExitGate, event_id: &str) {
+    match tray_dispatch_for_id(event_id) {
+        TrayDispatch::AutoFitToggle => {
+            // 托盘切换即时启停（未授权在运行时方法内再拒一层，菜单本就不露面）。
+            runtime.toggle_auto_fit_from_tray();
+            runtime.refresh_tray();
+        }
+        TrayDispatch::UndoLast => {
             runtime.request_tray_undo();
         }
-        Some(TrayMenuAction::TogglePause) => {
+        TrayDispatch::TogglePause => {
             runtime.toggle_pause();
         }
-        Some(TrayMenuAction::OpenMain) => {
+        TrayDispatch::OpenMain => {
             // 用户主动点击：本回调已在主线程，直接建窗（若不存在）并聚焦，
             // 与失败提示 open_main_for_undo 共用同一原生开窗核心；不走退出门。
             runtime.open_main_window_direct();
         }
-        Some(TrayMenuAction::Quit) => {
+        TrayDispatch::Quit => {
             gate.request_exit(ExitTrigger::TrayMenu);
         }
-        None => {}
+        TrayDispatch::Ignore => {}
     }
 }
 
