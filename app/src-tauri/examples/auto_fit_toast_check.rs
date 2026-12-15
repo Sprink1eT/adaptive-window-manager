@@ -12,13 +12,13 @@
 #![cfg_attr(not(windows), allow(dead_code))]
 
 #[cfg(windows)]
-use std::path::PathBuf;
-#[cfg(windows)]
 use std::sync::mpsc::{channel, Receiver};
 #[cfg(windows)]
 use std::sync::Arc;
 #[cfg(windows)]
 use std::time::Duration;
+#[cfg(windows)]
+use windows::Win32::Foundation::HWND;
 
 #[cfg(windows)]
 use adaptive_wm::ipc;
@@ -29,15 +29,13 @@ use adaptive_wm::runtime::production::create_acceptance_runtime;
 #[cfg(windows)]
 use adaptive_wm::runtime::ProductionRuntime;
 #[cfg(windows)]
-#[cfg(windows)]
 use wm_core::frame_geometry::Rect;
-#[cfg(windows)]
 #[cfg(windows)]
 use wm_win::window_actions::snapshot_for_identity;
 #[cfg(windows)]
 use wm_win::window_observation::ObservationEvent;
 #[cfg(windows)]
-use wm_win::window_snapshot::{WindowFrame, WindowIdentity};
+use wm_win::window_snapshot::{read_window_snapshot, WindowFrame, WindowIdentity};
 
 #[cfg(windows)]
 #[path = "auto_fit_toast_check/phases.rs"]
@@ -50,20 +48,12 @@ mod ui;
 use ui::{foreground, is_visible, set_foreground, spawn_ui_thread, UiThread};
 
 #[cfg(windows)]
-struct PhaseResult {
-    failures: Vec<String>,
-    ui: UiThread,
-    hwnds: Vec<usize>,
-}
-
-#[cfg(windows)]
 struct Ctx {
     runtime: ProductionRuntime,
     ui: UiThread,
     events: Receiver<ObservationEvent>,
     outcomes: Receiver<AutoFitAuditRecord>,
     failures: Vec<String>,
-    hwnds: Vec<usize>,
 }
 
 #[cfg(windows)]
@@ -89,40 +79,37 @@ impl Ctx {
         h: i32,
     ) -> usize {
         let hwnd = self.ui.create(ex, class, text, style, x, y, w, h);
-        self.hwnds.push(hwnd);
+        assert_ne!(hwnd, 0, "自建靶窗失败");
         hwnd
     }
-    fn wait_new(&mut self) -> (u64, WindowIdentity, String) {
-        let deadline = std::time::Instant::now() + Duration::from_secs(15);
-        loop {
-            let left = deadline.saturating_duration_since(std::time::Instant::now());
-            assert!(!left.is_zero(), "等待新窗观察事件超时");
-            let event = self.events.recv_timeout(left).expect("观察通道异常");
-            if let ObservationEvent::NewWindowAppeared {
+    fn wait_new(&mut self, target: usize) -> (u64, WindowIdentity, String) {
+        let expected = read_window_snapshot(HWND(target as *mut _))
+            .expect("自建靶窗快照")
+            .identity;
+        // 同进程基线窗、WebView 和靶窗共用通道，按完整身份筛选后再读应用键。
+        let (serial, app_key) = wait_matching(&self.events, expected, |event| match event {
+            ObservationEvent::NewWindowAppeared {
                 window,
                 identity,
                 app_key,
                 ..
-            } = event
-            {
-                return (
-                    window.window_id.raw(),
-                    identity,
-                    app_key.expect("应有应用键").as_str().to_owned(),
-                );
-            }
-        }
+            } => Some((identity, (window.window_id.raw(), app_key))),
+            _ => None,
+        })
+        .expect("等待指定靶窗超时或观察通道断开");
+        snapshot_for_identity(&expected).expect("观察到的靶窗身份已失效");
+        (
+            serial,
+            expected,
+            app_key.expect("应有应用键").as_str().to_owned(),
+        )
     }
+
     fn wait_adapted(&mut self, serial: u64) {
-        let deadline = std::time::Instant::now() + Duration::from_secs(15);
-        loop {
-            let left = deadline.saturating_duration_since(std::time::Instant::now());
-            assert!(!left.is_zero(), "等待适配审计超时 serial={serial}");
-            let record = self.outcomes.recv_timeout(left).expect("审计通道异常");
-            if record.serial == serial && record.adapted {
-                return;
-            }
-        }
+        wait_matching(&self.outcomes, serial, |record| {
+            record.adapted.then_some((record.serial, ()))
+        })
+        .expect("等待指定靶窗适配超时或审计通道断开");
     }
 }
 
@@ -152,29 +139,49 @@ fn within(actual: Option<Rect>, expected: Rect) -> bool {
 }
 
 #[cfg(windows)]
+fn wait_matching<E, K: Eq, V>(
+    events: &Receiver<E>,
+    expected: K,
+    extract: impl Fn(E) -> Option<(K, V)>,
+) -> Option<V> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        // 忽略无关事件不能续期，包括通道一直有数据的情况。
+        let left = deadline.checked_duration_since(std::time::Instant::now())?;
+        let event = events.recv_timeout(left).ok()?;
+        if let Some((key, value)) = extract(event) {
+            if key == expected {
+                return Some(value);
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn finish_phases(work: impl FnOnce() -> bool, exit: impl FnOnce(i32)) {
+    // 观察超时或任意阶段断言失败时，先展开栈释放 UI，再通知主循环退出。
+    let passed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or(false);
+    exit(i32::from(!passed));
+}
+
 #[cfg(windows)]
 fn run_phases(
     handle: tauri::AppHandle<tauri::Wry>,
     runtime: ProductionRuntime,
     events: Receiver<ObservationEvent>,
     outcomes: Receiver<AutoFitAuditRecord>,
-) -> PhaseResult {
+) -> bool {
     let mut ctx = Ctx {
         runtime,
         ui: spawn_ui_thread(),
         events,
         outcomes,
         failures: Vec::new(),
-        hwnds: Vec::new(),
     };
     let (baseline, monitor) = phases::baseline_and_seed(&mut ctx);
     phases::adapt_and_undo(&mut ctx, &handle, baseline, &monitor);
     phases::failure_open(&mut ctx, &handle);
-    PhaseResult {
-        failures: ctx.failures,
-        ui: ctx.ui,
-        hwnds: ctx.hwnds,
-    }
+    ctx.ui.stop() && ctx.failures.is_empty()
 }
 
 #[cfg(windows)]
@@ -182,14 +189,31 @@ fn run() -> i32 {
     wm_win::ensure_per_monitor_v2_aware();
     std::env::set_var("ADAPTIVE_WM_ENABLE_AUTO_FIT_DEV", "1");
     println!("M3a 隔离验收：仅本进程自建窗 + 隔离临时库；先点击按钮窗保持前台。");
-    let root: PathBuf = std::env::temp_dir().join(format!(
-        "AdaptiveWM-auto-fit-toast-check-{}",
-        std::process::id()
+    let root = std::env::temp_dir().join(format!(
+        "AdaptiveWM-auto-fit-toast-check-{}-{}",
+        std::process::id(),
+        adaptive_wm::runtime::logging::now_ms()
     ));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(&root).expect("创建隔离根失败");
-    let runtime =
-        create_acceptance_runtime(&root, Some(std::process::id())).expect("验收运行时应创建");
+    // 只清理本次独占创建的目录，不删除同名历史数据。
+    std::fs::create_dir(&root).expect("创建隔离根失败");
+    let code = match create_acceptance_runtime(&root, Some(std::process::id())) {
+        Ok(runtime) => {
+            let result =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_app(runtime.clone())));
+            runtime.shutdown();
+            result.unwrap_or(1)
+        }
+        Err(_) => 1,
+    };
+    if std::fs::remove_dir_all(&root).is_err() || root.exists() {
+        eprintln!("FAIL 隔离临时根清理失败");
+        return 1;
+    }
+    code
+}
+
+#[cfg(windows)]
+fn run_app(runtime: ProductionRuntime) -> i32 {
     runtime.start().expect("验收运行时应启动");
     let (etx, erx) = channel::<ObservationEvent>();
     let (otx, orx) = channel::<AutoFitAuditRecord>();
@@ -202,18 +226,8 @@ fn run() -> i32 {
         })),
     );
     assert!(runtime.enable_auto_fit_dev(), "开发开关应经环境入口启用");
-    let (ready_tx, ready_rx) = channel::<tauri::AppHandle<tauri::Wry>>();
-    let (result_tx, result_rx) = channel::<PhaseResult>();
+    let (result_tx, result_rx) = channel();
     let phase_runtime = runtime.clone();
-    std::thread::spawn(move || {
-        let handle = ready_rx.recv().expect("主窗句柄应就绪");
-        let result = run_phases(handle.clone(), phase_runtime, erx, orx);
-        let code = if result.failures.is_empty() { 0 } else { 1 };
-        let _ = result_tx.send(result);
-        handle.exit(code);
-    });
-    let runtime_for_setup = runtime.clone();
-    let setup_runtime = runtime_for_setup.clone();
     let app = tauri::Builder::default()
         .manage(runtime)
         .invoke_handler(tauri::generate_handler![
@@ -235,40 +249,25 @@ fn run() -> i32 {
             ipc::commands::open_main_for_undo,
         ])
         .setup(move |app| {
-            setup_runtime.set_app_handle(app.handle().clone());
-            let _ = ready_tx.send(app.handle().clone());
+            let handle = app.handle().clone();
+            phase_runtime.set_app_handle(handle.clone());
+            std::thread::Builder::new().spawn(move || {
+                finish_phases(
+                    || run_phases(handle.clone(), phase_runtime, erx, orx),
+                    |code| {
+                        let _ = result_tx.send(code);
+                        handle.exit(code);
+                    },
+                );
+            })?;
             Ok(())
         })
         .build(tauri::generate_context!())
         .expect("验收 Tauri 应用应构建");
-    app.run_return(|_, _| {});
-    let result = result_rx.recv_timeout(Duration::from_secs(10));
-    let (failures, ui, hwnds) = match result {
-        Ok(result) => (result.failures, Some(result.ui), result.hwnds),
-        Err(_) => (
-            vec!["示例阶段线程未在退出后回传结果".to_owned()],
-            None,
-            Vec::new(),
-        ),
-    };
-    if let Some(ui) = &ui {
-        for hwnd in &hwnds {
-            ui.destroy(*hwnd);
-        }
-        ui.stop();
-    }
-    runtime_for_setup.shutdown();
-    let cleaned = std::fs::remove_dir_all(&root).is_ok() && !root.exists();
-    let mut failures = failures;
-    if !cleaned {
-        failures.push("cleanup:隔离临时根删除未成功".to_owned());
-    }
-    if failures.is_empty() {
-        println!("M3a 隔离验收：全部通过");
-        0
-    } else {
-        println!("M3a 隔离验收：失败 {} 项：{failures:?}", failures.len());
-        1
+    let code = app.run_return(|_, _| {});
+    match result_rx.recv_timeout(Duration::from_secs(10)) {
+        Ok(0) if code == 0 => 0,
+        _ => 1,
     }
 }
 
@@ -286,4 +285,26 @@ fn main() {
 fn main() {
     eprintln!("此检查仅适用于 Windows");
     std::process::exit(1);
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 夹具跳过非靶窗并只接受匹配身份() {
+        let target = (42, 7);
+        let (tx, rx) = channel();
+        for event in [
+            None,
+            Some(((11, 7), 1)),
+            Some(((42, 8), 2)),
+            Some((target, 3)),
+        ] {
+            tx.send(event).unwrap();
+        }
+        drop(tx);
+        assert_eq!(wait_matching(&rx, target, |event| event), Some(3));
+        assert_eq!(wait_matching(&rx, target, |event| event), None);
+    }
 }

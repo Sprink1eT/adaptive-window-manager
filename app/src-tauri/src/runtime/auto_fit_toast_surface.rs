@@ -31,6 +31,7 @@ pub(super) struct ToastSurface {
     // consumed 在恢复完成前只是暂态。旧轮未解决的失败也继续占用叠放面。
     blockers: HashMap<String, ToastHideBlocker>,
     fallback: Option<ToastHideFallback>,
+    pending_empty: Option<ReportToastSurfaceEmptyRequest>,
 }
 
 impl AutoFitToastService {
@@ -53,6 +54,10 @@ impl AutoFitToastService {
     }
 
     pub(super) fn block_toast_surface_hide(&mut self, toast_id: &str, blocker: ToastHideBlocker) {
+        if blocker == ToastHideBlocker::UndoFailed {
+            // 失败卡出现即作废旧报告，之后重试或放弃也不能用它隐藏。
+            self.surface.pending_empty = None;
+        }
         self.surface.blockers.insert(toast_id.to_owned(), blocker);
         self.surface.fallback = None;
     }
@@ -71,6 +76,15 @@ impl AutoFitToastService {
     ) {
         self.surface.blockers.remove(toast_id);
         self.arm_toast_hide_fallback(now_ms, effects);
+        if self.surface.blockers.is_empty() {
+            if let Some(request) = self.surface.pending_empty.take() {
+                // 复用完整判定，绝不把“恢复成功”当成前端已空的证据。
+                let response = self.report_toast_surface_empty(&request, now_ms, effects);
+                if response.result == ReportToastSurfaceEmptyResult::Hidden {
+                    effects.confirmed_empty = Some(self.toast_watermark());
+                }
+            }
+        }
     }
 
     pub(super) fn arm_toast_hide_fallback(&mut self, now_ms: u64, effects: &mut ToastEffects) {
@@ -134,7 +148,16 @@ impl AutoFitToastService {
         } else if self.can_hide_toast_surface(self.toast_watermark()) {
             Hidden
         } else {
-            // 最新墓碑可收起，但空面报告无法证明旧失败卡或在途恢复已经收尾。
+            // 仅暂存本会话已精确对齐且只被在途恢复挡住的报告，重复上报合并为一条。
+            // 立即返回，避免在命令线程上等恢复或让前端误以为已隐藏。
+            if self
+                .surface
+                .blockers
+                .values()
+                .all(|b| *b == ToastHideBlocker::Restoring)
+            {
+                self.surface.pending_empty = Some(request.clone());
+            }
             StaleState
         };
         ReportToastSurfaceEmptyResponse { result, toast }

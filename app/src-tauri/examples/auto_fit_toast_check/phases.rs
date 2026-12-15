@@ -31,7 +31,7 @@ pub(super) fn baseline_and_seed(ctx: &mut Ctx) -> (usize, wm_win::monitor::Monit
         std::thread::sleep(Duration::from_millis(200));
     }
     let baseline = foreground();
-    ctx.check("focus_baseline", baseline == button, "按钮窗已成为前台基线");
+    assert!(baseline == button, "等待基线窗成为前台超时");
     // 播种手动几何：探针窗取应用键/显示器键/DPI 后落库并种子策略缓存。
     let probe = ctx.create(
         WS_EX_NOACTIVATE,
@@ -43,8 +43,7 @@ pub(super) fn baseline_and_seed(ctx: &mut Ctx) -> (usize, wm_win::monitor::Monit
         520,
         360,
     );
-    let _ = probe;
-    let (_, probe_identity, app_key) = ctx.wait_new();
+    let (_, probe_identity, app_key) = ctx.wait_new(probe);
     let monitor = snapshot_monitor_info(&snapshot_for_identity(&probe_identity).expect("探针快照"))
         .expect("探针显示器信息");
     ctx.runtime
@@ -80,8 +79,7 @@ pub(super) fn adapt_and_undo(
         380,
         280,
     );
-    let _ = target;
-    let (serial, identity, _) = ctx.wait_new();
+    let (serial, identity, _) = ctx.wait_new(target);
     ctx.wait_adapted(serial);
     let toast = ctx.runtime.auto_fit_toast_state_ipc();
     ctx.check("toast_issued", toast.is_some(), "适配成功应签发提示");
@@ -169,13 +167,13 @@ pub(super) fn failure_open(ctx: &mut Ctx, handle: &tauri::AppHandle<tauri::Wry>)
         360,
         260,
     );
-    let (serial3, _, _) = ctx.wait_new();
+    let (serial3, _, _) = ctx.wait_new(target3);
     ctx.wait_adapted(serial3);
     let snap3 = ctx
         .runtime
         .auto_fit_toast_state_ipc()
         .expect("第三轮提示应签发");
-    ctx.ui.destroy(target3);
+    assert!(ctx.ui.destroy(target3), "未能销毁指定靶窗");
     std::thread::sleep(Duration::from_millis(300));
     let failed = ctx
         .runtime

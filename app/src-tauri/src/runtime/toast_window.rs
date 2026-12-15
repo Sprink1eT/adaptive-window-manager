@@ -91,6 +91,14 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
             if let Some(timer) = effects.fallback {
                 self.schedule_toast_hide_fallback(timer);
             }
+            if let Some(watermark) = effects.confirmed_empty {
+                // 恢复收尾可能由主线程驱动，只投递，不同步等待自己。
+                let runtime = self.clone();
+                let app = handle.clone();
+                let _ = handle.run_on_main_thread(move || {
+                    let _ = runtime.hide_if_current_on_main(&app, watermark, None);
+                });
+            }
             for snapshot in &effects.emits {
                 emit_auto_fit_toast_validated(&handle, snapshot, &*self.inner.logger);
             }
@@ -202,20 +210,29 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
         };
         let runtime = self.clone();
         run_on_main_blocking(&handle, move |app| {
-            let service = runtime.lock_toast_service();
-            let can_hide = match fallback {
-                Some(timer) => service.toast_hide_fallback_due(timer, now_ms()),
-                None => service.can_hide_toast_surface(watermark),
-            };
-            if !can_hide {
-                return Ok(false);
-            }
-            if !hide_toast_window_on_main(app, &*runtime.inner.logger) {
-                return Err(IpcError::internal());
-            }
-            Ok(true)
+            runtime.hide_if_current_on_main(app, watermark, fallback)
         })
         .ok_or_else(IpcError::internal)?
+    }
+
+    fn hide_if_current_on_main(
+        &self,
+        app: &tauri::AppHandle,
+        watermark: ToastWatermark,
+        fallback: Option<ToastHideFallback>,
+    ) -> Result<bool, IpcError> {
+        let service = self.lock_toast_service();
+        let can_hide = match fallback {
+            Some(timer) => service.toast_hide_fallback_due(timer, now_ms()),
+            None => service.can_hide_toast_surface(watermark),
+        };
+        if !can_hide {
+            return Ok(false);
+        }
+        if !hide_toast_window_on_main(app, &*self.inner.logger) {
+            return Err(IpcError::internal());
+        }
+        Ok(true)
     }
 
     /// 主线程直达开主窗（托盘「打开适窗」菜单回调专用）：菜单事件本就跑在

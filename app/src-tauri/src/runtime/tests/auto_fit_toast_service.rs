@@ -350,6 +350,7 @@ fn 第二轮撤销后旧卡仍可见时不得提前隐藏整窗() {
     let response = svc.finish_bound_undo(&second.toast_id, false, None, 2150, &mut finish);
     assert_eq!(response.result, UndoAutoFitToastResult::Undone);
     assert_eq!(first.expires_at_ms, Some(11000));
+    assert!(finish.confirmed_empty.is_none(), "未报告空面不提前隐藏");
     let timer = finish.fallback.unwrap();
     assert!(
         !svc.toast_hide_fallback_due(timer, 3500),
@@ -477,6 +478,7 @@ fn 旧轮在途和失败都保护叠放面直到主窗收尾() {
         effects.emits.last().unwrap().phase,
         AutoFitToastPhase::Closed
     );
+    assert!(effects.confirmed_empty.is_none(), "失败收尾不得复用旧报告");
     let timer = effects.fallback.unwrap();
     assert_eq!(timer.watermark, (2, 2));
     assert!(!svc.toast_hide_fallback_due(timer, 145999));
@@ -547,4 +549,56 @@ fn 接受推进只发一次consumed且收尾成功不重发() {
     assert_eq!(finish2.emits[0].phase, AutoFitToastPhase::UndoFailed);
     assert_eq!(finish2.emits[0].revision, 3);
     assert!(finish2.fallback.is_none(), "失败常驻不调度隐藏");
+}
+
+#[test]
+fn 慢撤销只在匹配空面报告后立即复核隐藏() {
+    for (seq, revision, failed, superseded, expected) in [
+        (1, 2, false, false, Some((1, 2))),
+        (1, 1, false, false, None),
+        (1, 2, true, false, None),
+        (1, 2, false, true, None),
+    ] {
+        let mut svc = service();
+        let first = issued(&mut svc);
+        let mut effects = ToastEffects::default();
+        svc.accept_bound_undo(&first.toast_id, 2000, &mut effects);
+        let report =
+            svc.report_toast_surface_empty(&surface_request(seq, revision), 4000, &mut effects);
+        assert_eq!(report.result, ReportToastSurfaceEmptyResult::StaleState);
+        assert_eq!(effects.confirmed_empty, None);
+        if superseded {
+            svc.issue(2, 1, None, 4500, &mut effects);
+        }
+        svc.finish_bound_undo(&first.toast_id, failed, None, 5000, &mut effects);
+        assert_eq!(effects.confirmed_empty, expected);
+        if !failed && !superseded {
+            assert_eq!(effects.fallback.unwrap().deadline_ms, 70000);
+        } else {
+            assert!(effects.fallback.is_none());
+        }
+    }
+}
+
+#[test]
+fn 在途错会话不得触发收尾隐藏且匹配报告不能盖住新轮() {
+    for valid in [false, true] {
+        let mut svc = service();
+        let first = issued(&mut svc);
+        let mut effects = ToastEffects::default();
+        svc.accept_bound_undo(&first.toast_id, 2000, &mut effects);
+        let mut request = surface_request(1, 2);
+        if !valid {
+            request.session_id = "wrong".into();
+        }
+        for _ in 0..2 {
+            let report = svc.report_toast_surface_empty(&request, 4000, &mut effects);
+            assert_eq!(report.toast.is_some(), valid);
+        }
+        svc.finish_bound_undo(&first.toast_id, false, None, 5000, &mut effects);
+        assert_eq!(effects.confirmed_empty, valid.then_some((1, 2)));
+        svc.issue(2, 1, None, 5100, &mut ToastEffects::default());
+        assert!(!svc.can_hide_toast_surface((1, 2)));
+        assert!(!svc.toast_hide_fallback_due(effects.fallback.unwrap(), 70000));
+    }
 }

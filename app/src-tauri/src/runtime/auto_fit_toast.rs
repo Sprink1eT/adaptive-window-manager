@@ -14,13 +14,17 @@ use crate::ipc::auto_fit::{
 };
 use crate::ipc::error::CONTRACT_VERSION;
 
-use super::auto_fit_toast_surface::{ToastHideBlocker, ToastHideFallback, ToastSurface};
+use super::auto_fit_toast_surface::{
+    ToastHideBlocker, ToastHideFallback, ToastSurface, ToastWatermark,
+};
 
 /// 一次状态推进要求集成层执行的副作用：定向事件与托管隐藏。
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub(crate) struct ToastEffects {
     /// 按序定向发射给 auto-fit-toast 的提示快照。
     pub emits: Vec<AutoFitToastSnapshot>,
+    /// 在途报告于恢复收尾再次判为 hidden，主线程仍需复核。
+    pub(super) confirmed_empty: Option<ToastWatermark>,
     pub(super) fallback: Option<ToastHideFallback>,
 }
 
