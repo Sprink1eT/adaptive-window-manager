@@ -177,6 +177,17 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
         run_on_main_blocking(&handle, move |app| hide_toast_window_on_main(app, &*logger))
     }
 
+    /// 主线程直达开主窗（托盘「打开适窗」菜单回调专用）：菜单事件本就跑在
+    /// 主线程，若再经 run_on_main_thread 投递并同步等待会自等死锁到超时，
+    /// 故此处直接在本线程执行同一 open_main_window_on_main 核心逻辑。
+    /// 后台线程一律走 open_main_window() 的投递版本，绝不混用。
+    pub fn open_main_window_direct(&self) -> bool {
+        let Some(handle) = self.app_handle() else {
+            return false;
+        };
+        open_main_window_on_main(&handle, &*self.inner.logger)
+    }
+
     /// 打开并聚焦主窗（open_main_for_undo 的原生动作）：在主线程按 tauri.conf
     /// 主窗参数建窗（若不存在），只 show + set_focus 主窗，绝不触碰提示窗。
     /// 公开供隔离验收示例（Phase 2）与命令层共用同一原生路径。

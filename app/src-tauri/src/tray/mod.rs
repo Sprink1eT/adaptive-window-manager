@@ -303,6 +303,11 @@ fn dispatch_tray_menu_event(runtime: &ProductionRuntime, gate: &ExitGate, event_
         Some(TrayMenuAction::TogglePause) => {
             runtime.toggle_pause();
         }
+        Some(TrayMenuAction::OpenMain) => {
+            // 用户主动点击：本回调已在主线程，直接建窗（若不存在）并聚焦，
+            // 与失败提示 open_main_for_undo 共用同一原生开窗核心；不走退出门。
+            runtime.open_main_window_direct();
+        }
         Some(TrayMenuAction::Quit) => {
             gate.request_exit(ExitTrigger::TrayMenu);
         }

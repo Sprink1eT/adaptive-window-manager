@@ -161,7 +161,7 @@ fn exit_gate_reentry_is_idempotent_for_all_triggers() {
 }
 
 #[test]
-fn 未授权菜单计划与m1完全一致() {
+fn 未授权菜单计划仅打开适窗与退出() {
     use wm_core::tray::{build_tray_presentation, TrayRuntimeInputs};
     let presentation = build_tray_presentation(TrayRuntimeInputs {
         mode: wm_core::tray::TrayLaunchMode::Normal,
@@ -172,12 +172,19 @@ fn 未授权菜单计划与m1完全一致() {
     let plan = tray_menu_plan(&presentation, None);
     assert_eq!(
         plan,
-        vec![TrayMenuPlanItem::Base {
-            action: wm_core::tray::TrayMenuAction::Quit,
-            label: "退出",
-            enabled: true,
-        }],
-        "未授权不生成任何自动适配占位项"
+        vec![
+            TrayMenuPlanItem::Base {
+                action: wm_core::tray::TrayMenuAction::OpenMain,
+                label: "打开适窗",
+                enabled: true,
+            },
+            TrayMenuPlanItem::Base {
+                action: wm_core::tray::TrayMenuAction::Quit,
+                label: "退出",
+                enabled: true,
+            },
+        ],
+        "未授权不生成任何自动适配占位项，打开适窗仍恒在退出之前"
     );
     assert_eq!(tray_tooltip(&presentation, None), "自适应窗口管理器");
 }
@@ -193,7 +200,7 @@ fn 授权菜单插入勾选项且tooltip双维度可辨识() {
             can_undo,
         })
     };
-    // 顺序：撤销（验收）→ 自动适配 → 暂停/恢复 → 退出。
+    // 顺序：撤销（验收）→ 自动适配 → 暂停/恢复 → 打开适窗 → 退出。
     let demo = make(false, true);
     let plan = tray_menu_plan(&demo, Some(true));
     assert_eq!(
@@ -212,7 +219,20 @@ fn 授权菜单插入勾选项且tooltip双维度可辨识() {
             ..
         }
     ));
+    assert_eq!(
+        plan[3],
+        TrayMenuPlanItem::Base {
+            action: TrayMenuAction::OpenMain,
+            label: "打开适窗",
+            enabled: true,
+        }
+    );
     assert_eq!(MENU_ID_AUTO_FIT, "toggle_auto_fit");
+    assert_eq!(
+        TrayMenuAction::from_id(wm_core::tray::MENU_ID_OPEN_MAIN),
+        Some(TrayMenuAction::OpenMain),
+        "打开适窗 id 往返一致（分发与呈现共用同一常量）"
+    );
     // tooltip 四组合互不相同且两维度都在。
     let on = tray_tooltip(&make(false, false), Some(true));
     let on_paused = tray_tooltip(&make(true, false), Some(true));

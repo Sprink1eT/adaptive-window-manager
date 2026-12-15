@@ -141,7 +141,13 @@ fn normal_mode_tray_only_quit_and_no_pause_or_undo() {
     let presentation = build_tray_presentation(runtime.tray_inputs());
     assert_eq!(presentation.tooltip, TOOLTIP_ACTIVE);
     assert_eq!(presentation.icon, TrayIconKind::Active);
-    assert_eq!(items_of(&runtime), [(TrayMenuAction::Quit, "退出", true)]);
+    assert_eq!(
+        items_of(&runtime),
+        [
+            (TrayMenuAction::OpenMain, "打开适窗", true),
+            (TrayMenuAction::Quit, "退出", true),
+        ]
+    );
 }
 
 #[test]
@@ -153,6 +159,7 @@ fn acceptance_pause_resume_full_path() {
         items_of(&runtime),
         [
             (TrayMenuAction::TogglePause, "暂停", true),
+            (TrayMenuAction::OpenMain, "打开适窗", true),
             (TrayMenuAction::Quit, "退出", true),
         ]
     );
@@ -170,6 +177,7 @@ fn acceptance_pause_resume_full_path() {
         items_of(&runtime),
         [
             (TrayMenuAction::TogglePause, "恢复", true),
+            (TrayMenuAction::OpenMain, "打开适窗", true),
             (TrayMenuAction::Quit, "退出", true),
         ]
     );
@@ -191,6 +199,7 @@ fn acceptance_pause_resume_full_path() {
         items_of(&runtime),
         [
             (TrayMenuAction::TogglePause, "暂停", true),
+            (TrayMenuAction::OpenMain, "打开适窗", true),
             (TrayMenuAction::Quit, "退出", true),
         ]
     );
@@ -211,7 +220,13 @@ fn zero_active_hotkeys_no_pause_and_no_state_tear() {
     let refresh_count_after_rebind = refreshes.lock().unwrap().len();
     assert!(refresh_count_after_rebind > 0, "重绑必须触发刷新");
     assert!(!runtime.has_pauseable_feature());
-    assert_eq!(items_of(&runtime), [(TrayMenuAction::Quit, "退出", true)]);
+    assert_eq!(
+        items_of(&runtime),
+        [
+            (TrayMenuAction::OpenMain, "打开适窗", true),
+            (TrayMenuAction::Quit, "退出", true),
+        ]
+    );
     assert!(!runtime.toggle_pause(), "无可暂停功能必须安全无操作");
     assert!(!runtime.tray_inputs().paused, "无操作不得撕裂暂停标志");
     assert!(
@@ -238,6 +253,7 @@ fn acceptance_fit_then_tray_undo_removes_menu_item() {
         [
             (TrayMenuAction::UndoLast, "撤销上一步", true),
             (TrayMenuAction::TogglePause, "暂停", true),
+            (TrayMenuAction::OpenMain, "打开适窗", true),
             (TrayMenuAction::Quit, "退出", true),
         ]
     );
@@ -251,6 +267,7 @@ fn acceptance_fit_then_tray_undo_removes_menu_item() {
         items_of(&runtime),
         [
             (TrayMenuAction::TogglePause, "暂停", true),
+            (TrayMenuAction::OpenMain, "打开适窗", true),
             (TrayMenuAction::Quit, "退出", true),
         ],
         "撤销完成后撤销项必须消失"
@@ -309,5 +326,11 @@ fn hotkey_changes_trigger_tray_refresh() {
             .has_pauseable_feature,
         "清空活跃热键后刷新快照必须收起暂停功能"
     );
-    assert_eq!(items_of(&runtime), [(TrayMenuAction::Quit, "退出", true)]);
+    assert_eq!(
+        items_of(&runtime),
+        [
+            (TrayMenuAction::OpenMain, "打开适窗", true),
+            (TrayMenuAction::Quit, "退出", true),
+        ]
+    );
 }
