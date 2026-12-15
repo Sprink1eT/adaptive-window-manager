@@ -2,7 +2,8 @@
 // 控制器在 effect 里创建，React StrictMode 的二次挂载不会用到已释放的实例；
 // 首次同步完成后才挂视图，视图第一次报告的可见性就是同步后的真实结果；
 // 同步失败时视图不报告，窗口保持后端给的状态，等之后的推送再说。
-import { useEffect, useState } from "react";
+// 提示面全部消失（isToastSurfaceEmpty，退场动画已结束）时，reportSurfaceEmpty 打开则通知后端隐藏提示窗。
+import { useCallback, useEffect, useState } from "react";
 
 import type { AutoFitToastClient } from "../ipc/m3a-auto-fit-client";
 import { prefersReducedMotion } from "../theme";
@@ -14,6 +15,8 @@ export interface ToastHostProps {
   client: AutoFitToastClient;
   /** 内容可见性变化时通知宿主窗口（真实环境用来隐藏原生窗口），只报告不激活。 */
   onVisibilityChange?: (visible: boolean) => void;
+  /** 提示面全部消失时调 report_toast_surface_empty 请后端隐藏提示窗（真实提示窗传 true）。 */
+  reportSurfaceEmpty?: boolean;
   /** 演示页强制减少动画时传 true；默认跟随系统。 */
   forceReducedMotion?: boolean;
   /** 时钟与定时器，测试注入受控时钟；默认真实时间。 */
@@ -25,8 +28,25 @@ function exitMs(force: boolean | undefined): number {
   return force === true || prefersReducedMotion() ? 0 : tokens.motion.panelMs;
 }
 
-export function ToastHost({ client, onVisibilityChange, forceReducedMotion, now, setTimer }: ToastHostProps) {
+export function ToastHost({
+  client,
+  onVisibilityChange,
+  reportSurfaceEmpty = false,
+  forceReducedMotion,
+  now,
+  setTimer,
+}: ToastHostProps) {
   const [controller, setController] = useState<AutoFitToastController | null>(null);
+
+  const handleVisibility = useCallback(
+    (visible: boolean) => {
+      onVisibilityChange?.(visible);
+      if (!visible && reportSurfaceEmpty) {
+        controller?.reportSurfaceEmpty();
+      }
+    },
+    [controller, onVisibilityChange, reportSurfaceEmpty],
+  );
 
   useEffect(() => {
     const created = new AutoFitToastController({
@@ -58,7 +78,7 @@ export function ToastHost({ client, onVisibilityChange, forceReducedMotion, now,
     <ToastView
       controller={controller}
       exitMs={exitMs(forceReducedMotion)}
-      onVisibilityChange={onVisibilityChange}
+      onVisibilityChange={handleVisibility}
       setTimer={setTimer}
     />
   );

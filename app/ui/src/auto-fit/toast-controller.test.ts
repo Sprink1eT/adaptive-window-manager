@@ -22,6 +22,7 @@ function spyClient(client: AutoFitToastClient, calls: string[]): AutoFitToastCli
     undoToast: (request) => (calls.push("undo"), client.undoToast(request)),
     setToastHold: (request) => (calls.push(`hold:${request.action}`), client.setToastHold(request)),
     openMainForUndo: (request) => (calls.push("open_main"), client.openMainForUndo(request)),
+    reportToastSurfaceEmpty: (request) => (calls.push("report_empty"), client.reportToastSurfaceEmpty(request)),
     onToastChanged: (handler) => client.onToastChanged(handler),
   };
 }
@@ -277,6 +278,7 @@ describe("撤销提示控制器", () => {
       },
       setToastHold: () => Promise.reject(new Error("unused")),
       openMainForUndo: () => Promise.reject(new Error("unused")),
+      reportToastSurfaceEmpty: () => Promise.reject(new Error("unused")),
       onToastChanged: (handler) => {
         pushNewer = handler;
         return Promise.resolve(() => undefined);
@@ -302,6 +304,7 @@ describe("撤销提示控制器", () => {
       undoToast: () => Promise.reject(new Error("unused")),
       setToastHold: () => Promise.reject(new Error("unused")),
       openMainForUndo: () => Promise.reject(new Error("unused")),
+      reportToastSurfaceEmpty: () => Promise.reject(new Error("unused")),
       onToastChanged: (handler) => {
         push = handler;
         return Promise.resolve(() => undefined);

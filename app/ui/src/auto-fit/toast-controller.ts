@@ -5,7 +5,9 @@
 // - 命令响应 toast 为 null 时只清除它所针对的那一轮，不误擦更新的提示；
 // - 只有用户点击才发 undo / open_main_for_undo；本控制器从不请求聚焦或激活窗口；
 // - 叠放（ADR 0011 第 3 节）：被新一轮取代的旧提示在本地保留一份快照，只用于展示，
-//   最多与当前一轮合计两条；对账、判序和撤销仍只针对最新一轮。
+//   最多与当前一轮合计两条；对账、判序和撤销仍只针对最新一轮；
+// - 提示面全部消失后由宿主调 reportSurfaceEmpty，带已观察水位请后端不激活地隐藏提示窗
+//   （report_toast_surface_empty）；首次失败即停用，改靠后端超时兜底。
 import type { AutoFitToastClient } from "../ipc/m3a-auto-fit-client";
 import { decideToast, highWaterOf, type ToastHighWater } from "../ipc/m3a-auto-fit-ordering";
 import type {
@@ -13,6 +15,7 @@ import type {
   AutoFitHoldAction,
   AutoFitToastSnapshot,
   FittedSize,
+  ReportToastSurfaceEmptyResponse,
 } from "../ipc/m3a-auto-fit-shapes";
 import type { Unsubscribe } from "../ipc/client";
 
@@ -135,6 +138,12 @@ export class AutoFitToastController {
   private hoverStaleCount = 0;
   /** 用户点的命令没能发到后端（IPC 失败）：在对应那一版提示上给一句可再试的说明。 */
   private sendFailure: { toastId: string; revision: number; command: "undo" | "open_main" } | null = null;
+
+  /** 空面隐藏通知是否可用：任一次调用失败即置 false，之后不再调用（契约“兼容与后端超时兜底”）。 */
+  private surfaceReportAvailable = true;
+  private surfaceReportInFlight = false;
+  /** 上一次报告的水位；同一水位只报告一次，对账后水位前进且仍为空面才再报。 */
+  private surfaceReportedMark: string | null = null;
 
   private unsubscribe: Unsubscribe | null = null;
   private disposed = false;
@@ -309,6 +318,81 @@ export class AutoFitToastController {
       pendingOpenMainToastId: this.openTarget?.toastId ?? null,
       pendingHoverAction: this.hoverInFlight,
     };
+  }
+
+  /** 空面隐藏通知的当前状态（测试与诊断用）。 */
+  surfaceReportState(): { available: boolean; inFlight: boolean } {
+    return { available: this.surfaceReportAvailable, inFlight: this.surfaceReportInFlight };
+  }
+
+  /**
+   * 提示面已全部消失（宿主在退场动画结束后调用）：带已观察的最高水位报告后端，
+   * 由后端复核水位后以不激活方式隐藏提示窗。前端自己不隐藏窗口。
+   * - 未同步、仍有内容、没见过任何提示（无会话可报）、已停用或已有一条在途时不发；
+   * - 失败（未知命令、not_implemented、未授权、响应形状不合或传输错误）即停用，不重试；
+   * - still_active / stale_state 不隐藏，按回带快照对账；stale_state 且无快照（会话不合）时可信拉取一次。
+   */
+  reportSurfaceEmpty(): void {
+    if (this.disposed || !this.surfaceReportAvailable || this.surfaceReportInFlight || !this.synced) {
+      return;
+    }
+    if (!isToastSurfaceEmpty(this.lastView, this.retainedCache)) {
+      return;
+    }
+    const high = this.high;
+    if (high === null) {
+      // 本会话只见过 toast: null：拉取的 null 不带会话标识，无从报告；提示窗也从未因提示显示过。
+      return;
+    }
+    const mark = `${high.sessionId}|${high.toastSeq}|${high.revision}`;
+    if (mark === this.surfaceReportedMark) {
+      return;
+    }
+    this.surfaceReportedMark = mark;
+    this.surfaceReportInFlight = true;
+    this.client
+      .reportToastSurfaceEmpty({ sessionId: high.sessionId, lastToastSeq: high.toastSeq, lastRevision: high.revision })
+      .then(
+        (response) => {
+          this.surfaceReportInFlight = false;
+          if (!this.disposed) {
+            this.applySurfaceResponse(response);
+          }
+        },
+        (error: unknown) => {
+          this.surfaceReportInFlight = false;
+          this.surfaceReportAvailable = false;
+          this.onError("report_toast_surface_empty", error);
+        },
+      );
+  }
+
+  private applySurfaceResponse(response: ReportToastSurfaceEmptyResponse): void {
+    const incoming = response.toast;
+    if (incoming === null) {
+      if (response.result === "stale_state") {
+        // 会话不合：只认可信拉取重建基线。
+        this.client.getToastState().then(
+          (pulled) => {
+            if (!this.disposed) {
+              this.applyPull(pulled.toast);
+              this.reportSurfaceEmpty();
+            }
+          },
+          (error: unknown) => this.onError("get_auto_fit_toast_state", error),
+        );
+      }
+      return;
+    }
+    if (this.updateRetained(incoming)) {
+      this.render();
+    } else if (decideToast(this.high, null, incoming, false) === "accept") {
+      this.accept(incoming);
+    }
+    if (response.result !== "hidden") {
+      // 对账后若水位前进而提示面仍空（例如迟到的 hold 或后端已推进为终态），按新水位再报一次。
+      this.reportSurfaceEmpty();
+    }
   }
 
   // ---- 用户意图 ----

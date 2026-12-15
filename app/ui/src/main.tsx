@@ -37,19 +37,11 @@ async function startInTauri(): Promise<void> {
   const { getCurrentWindow } = await import("@tauri-apps/api/window");
   const current = getCurrentWindow();
   if (current.label === AUTO_FIT_TOAST_LABEL) {
-    // 撤销提示窗：只用提示的 4 条命令。内容隐藏时请原生窗口一起隐藏（hide 不会激活窗口）；
-    // 再次显示由后端以不激活方式负责，前端从不调用 show / setFocus。
+    // 撤销提示窗：只用提示的 5 条命令。提示面全部消失（isToastSurfaceEmpty，退场动画结束）时
+    // 由 report_toast_surface_empty 请后端以不激活方式隐藏本窗；前端不持有窗口隐藏权限，
+    // 也从不调用 show / hide / setFocus，显示由后端负责（#170、#186）。
     document.body.dataset.view = "toast";
-    // visible 为 false 即 isToastSurfaceEmpty 判定提示全部消失（含叠放里的旧提示）。
-    // 契约给出提示窗专用的“内容已空”命令后，只把这里的 hide() 换成调用该命令。
-    const hideWhenEmpty = (visible: boolean) => {
-      if (!visible) {
-        current.hide().catch(() => {
-          console.warn("提示窗隐藏失败：原生端需给 auto-fit-toast 窗口隐藏权限");
-        });
-      }
-    };
-    mount(<ToastHost client={new TauriAutoFitToastClient()} onVisibilityChange={hideWhenEmpty} />);
+    mount(<ToastHost client={new TauriAutoFitToastClient()} reportSurfaceEmpty />);
     return;
   }
   mount(<App autoFit={new TauriAutoFitMainClient()} undo={client} />);

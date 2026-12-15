@@ -31,6 +31,7 @@ function spyClient(client: AutoFitToastClient, calls: string[]): AutoFitToastCli
     undoToast: (request) => (calls.push(`undo:${request.toastId}`), client.undoToast(request)),
     setToastHold: (request) => (calls.push(`hold:${request.action}:${request.toastId}`), client.setToastHold(request)),
     openMainForUndo: (request) => (calls.push(`open_main:${request.toastId}`), client.openMainForUndo(request)),
+    reportToastSurfaceEmpty: (request) => (calls.push("report_empty"), client.reportToastSurfaceEmpty(request)),
     onToastChanged: (handler) => client.onToastChanged(handler),
   };
 }

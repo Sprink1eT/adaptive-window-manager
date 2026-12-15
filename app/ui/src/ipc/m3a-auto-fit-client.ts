@@ -1,5 +1,5 @@
 // M3a 自动适配的前端调用接口（#171）：提示窗与主窗各拿一个最小接口，
-// 按契约授权矩阵拆开——提示窗只碰提示的 4 条命令与提示事件，主窗只读开关快照。
+// 按契约授权矩阵拆开——提示窗只碰提示的 5 条命令与提示事件，主窗只读开关快照。
 // 真实适配器直调 Tauri invoke/listen，结果先过 m3a-auto-fit-shapes 的校验器；
 // 命令与事件由 #170 注册，注册前真实调用会被 Tauri 拒绝，收敛为契约错误。
 import { invoke } from "@tauri-apps/api/core";
@@ -13,6 +13,7 @@ import {
   parseGetAutoFitStateResponse,
   parseGetAutoFitToastStateResponse,
   parseOpenMainForUndoResponse,
+  parseReportToastSurfaceEmptyResponse,
   parseSetAutoFitToastHoldResponse,
   parseUndoAutoFitToastResponse,
   type AutoFitSnapshot,
@@ -21,6 +22,8 @@ import {
   type GetAutoFitToastStateResponse,
   type OpenMainForUndoRequest,
   type OpenMainForUndoResponse,
+  type ReportToastSurfaceEmptyRequest,
+  type ReportToastSurfaceEmptyResponse,
   type SetAutoFitToastHoldRequest,
   type SetAutoFitToastHoldResponse,
   type UndoAutoFitToastRequest,
@@ -43,6 +46,8 @@ export interface AutoFitToastClient {
   setToastHold(request: SetAutoFitToastHoldRequest): Promise<SetAutoFitToastHoldResponse>;
   /** 只在失败提示上由用户点击触发；由原生端打开并聚焦主窗撤销处，提示窗自身不激活。 */
   openMainForUndo(request: OpenMainForUndoRequest): Promise<OpenMainForUndoResponse>;
+  /** 提示面已空（含退场动画结束、叠放里也没有旧提示）时报告已观察水位，由后端复核后不激活地隐藏提示窗。 */
+  reportToastSurfaceEmpty(request: ReportToastSurfaceEmptyRequest): Promise<ReportToastSurfaceEmptyResponse>;
   onToastChanged(handler: (toast: AutoFitToastSnapshot) => void): Promise<Unsubscribe>;
 }
 
@@ -102,6 +107,10 @@ export class TauriAutoFitToastClient implements AutoFitToastClient {
 
   openMainForUndo(request: OpenMainForUndoRequest): Promise<OpenMainForUndoResponse> {
     return call("open_main_for_undo", request, parseOpenMainForUndoResponse);
+  }
+
+  reportToastSurfaceEmpty(request: ReportToastSurfaceEmptyRequest): Promise<ReportToastSurfaceEmptyResponse> {
+    return call("report_toast_surface_empty", request, parseReportToastSurfaceEmptyResponse);
   }
 
   onToastChanged(handler: (toast: AutoFitToastSnapshot) => void): Promise<Unsubscribe> {
