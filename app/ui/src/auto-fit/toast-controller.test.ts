@@ -59,6 +59,7 @@ describe("撤销提示控制器", () => {
       toastId: "toast-1",
       fittedSize: { width: 820, height: 640 },
       undoPending: false,
+      sendFailed: false,
     });
   });
 
@@ -169,7 +170,13 @@ describe("撤销提示控制器", () => {
     backend.setNextUndoOutcome(category);
     controller.clickUndo();
     await flush();
-    expect(controller.view()).toEqual({ kind: "failed", toastId: "toast-1", category, openPending: false });
+    expect(controller.view()).toEqual({
+      kind: "failed",
+      toastId: "toast-1",
+      category,
+      openPending: false,
+      sendFailed: false,
+    });
     // 失败提示没有截止，过很久也不自动消失。
     clock.advance(120000);
     expect(kind(controller.view())).toBe("failed");

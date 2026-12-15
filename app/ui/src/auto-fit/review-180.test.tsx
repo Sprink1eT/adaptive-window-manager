@@ -72,30 +72,48 @@ function manualUndoActions(initial: UndoState) {
 
 describe("返修 1：首次加载不误隐藏第一条提示", () => {
   it("提示窗打开时已有提示：同步完成前不报告“不可见”，宿主不会先把窗口隐藏", async () => {
-    const clock = new ManualClock(ISSUED + 1000);
+    // 受控时钟、样例有效期内（样例截止在 ISSUED + 10000）。
+    const clock = new ManualClock(ISSUED + 500);
     const backend = new MockAutoFitBackend({ nowMs: clock.now, schedule: clock.setTimer });
     const reports: boolean[] = [];
-    render(<ToastHost client={backend.toastClient()} onVisibilityChange={(visible) => reports.push(visible)} />);
+    render(
+      <ToastHost
+        client={backend.toastClient()}
+        now={clock.now}
+        setTimer={clock.setTimer}
+        onVisibilityChange={(visible) => reports.push(visible)}
+      />,
+    );
+    expect(reports).toEqual([]);
     await act(flush);
     expect(screen.getByRole("status").textContent).toContain("820 × 640");
     expect(reports).toEqual([true]);
   });
 
   it("提示窗打开时没有提示：同步完成后才报告一次“不可见”", async () => {
-    const backend = new MockAutoFitBackend({ schedule: null, initialToast: null });
+    const clock = new ManualClock(ISSUED + 500);
+    const backend = new MockAutoFitBackend({ nowMs: clock.now, schedule: clock.setTimer, initialToast: null });
     const reports: boolean[] = [];
-    render(<ToastHost client={backend.toastClient()} onVisibilityChange={(visible) => reports.push(visible)} />);
+    render(
+      <ToastHost
+        client={backend.toastClient()}
+        now={clock.now}
+        setTimer={clock.setTimer}
+        onVisibilityChange={(visible) => reports.push(visible)}
+      />,
+    );
+    expect(reports).toEqual([]);
     await act(flush);
     expect(reports).toEqual([false]);
   });
 });
 
 describe("返修 2：撤销恢复中不误报失败，乱序响应不卡住", () => {
-  it("恢复中显示“正在重试撤销”，不显示失败标题", async () => {
+  it("恢复中（首次撤销或重试都可能）显示“正在撤销”，不显示失败标题", async () => {
     const manual = manualUndoActions(undoState("restoring"));
     render(<UndoPanel actions={manual.actions} />);
     await act(flush);
-    expect(screen.getByText("正在重试撤销")).toBeTruthy();
+    expect(screen.getByText("正在撤销")).toBeTruthy();
     expect(screen.queryByText("撤销没能完成")).toBeNull();
   });
 
@@ -110,7 +128,7 @@ describe("返修 2：撤销恢复中不误报失败，乱序响应不卡住", ()
       await flush();
     });
     expect(screen.queryByText("操作没有成功，请稍后再试。")).toBeNull();
-    expect(screen.getByText("正在重试撤销")).toBeTruthy();
+    expect(screen.getByText("正在撤销")).toBeTruthy();
   });
 
   it("恢复结束事件先到、重试响应（恢复中）后到：撤销处按最新状态消失，不卡在恢复中", async () => {
@@ -124,7 +142,7 @@ describe("返修 2：撤销恢复中不误报失败，乱序响应不卡住", ()
       manual.respond(undoState("restoring"));
       await flush();
     });
-    expect(screen.queryByText("正在重试撤销")).toBeNull();
+    expect(screen.queryByText("正在撤销")).toBeNull();
     expect(screen.queryByText("撤销没能完成")).toBeNull();
   });
 
@@ -143,7 +161,7 @@ describe("返修 2：撤销恢复中不误报失败，乱序响应不卡住", ()
       await flush();
     });
     expect(screen.queryByText("撤销没能完成")).toBeNull();
-    expect(screen.queryByText("正在重试撤销")).toBeNull();
+    expect(screen.queryByText("正在撤销")).toBeNull();
     expect((await backend.toastClient().getToastState()).toast?.phase).toBe("closed");
   });
 });

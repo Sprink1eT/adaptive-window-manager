@@ -13,10 +13,21 @@ export interface ToastViewProps {
   exitMs: number;
   /** 内容可见性变化时通知宿主（真实窗口据此隐藏原生窗口）；只报告，不激活。 */
   onVisibilityChange?: (visible: boolean) => void;
+  /** 退场定时器，测试注入受控时钟；默认 setTimeout。 */
+  setTimer?: (callback: () => void, delayMs: number) => () => void;
+}
+
+function defaultTimer(callback: () => void, delayMs: number): () => void {
+  const handle = setTimeout(callback, delayMs);
+  return () => clearTimeout(handle);
 }
 
 /** 退场期间保留上一帧内容，让卡片淡出而不是瞬间消失。 */
-function usePresence(view: ToastViewState, exitMs: number): { shown: ToastViewState; exiting: boolean } {
+function usePresence(
+  view: ToastViewState,
+  exitMs: number,
+  setTimer: (callback: () => void, delayMs: number) => () => void,
+): { shown: ToastViewState; exiting: boolean } {
   const [lastVisible, setLastVisible] = useState<ToastViewState | null>(view.kind === "hidden" ? null : view);
   const [exiting, setExiting] = useState(false);
 
@@ -32,12 +43,11 @@ function usePresence(view: ToastViewState, exitMs: number): { shown: ToastViewSt
       return undefined;
     }
     setExiting(true);
-    const handle = setTimeout(() => {
+    return setTimer(() => {
       setLastVisible(null);
       setExiting(false);
     }, exitMs);
-    return () => clearTimeout(handle);
-  }, [view, exitMs]);
+  }, [view, exitMs, setTimer]);
 
   if (view.kind !== "hidden") {
     return { shown: view, exiting: false };
@@ -45,21 +55,22 @@ function usePresence(view: ToastViewState, exitMs: number): { shown: ToastViewSt
   return { shown: lastVisible ?? view, exiting };
 }
 
-export function ToastView({ controller, exitMs, onVisibilityChange }: ToastViewProps) {
-  const view = useSyncExternalStore(
-    (listener) => controller.subscribe(listener),
-    () => controller.view(),
-  );
-  const { shown, exiting } = usePresence(view, exitMs);
+export function ToastView({ controller, exitMs, onVisibilityChange, setTimer = defaultTimer }: ToastViewProps) {
+  const subscribe = (listener: () => void) => controller.subscribe(listener);
+  const view = useSyncExternalStore(subscribe, () => controller.view());
+  const synced = useSyncExternalStore(subscribe, () => controller.isSynced());
+  const { shown, exiting } = usePresence(view, exitMs, setTimer);
   const visible = shown.kind !== "hidden";
 
+  // 只在拿到后端权威结果后报告：订阅或首次拉取失败时的“空”不是真的没有提示，
+  // 不能让宿主把后端以不激活方式显示的窗口藏掉（PR #180 第二轮复审 1）。
   const reported = useRef<boolean | null>(null);
   useEffect(() => {
-    if (onVisibilityChange !== undefined && reported.current !== visible) {
+    if (synced && onVisibilityChange !== undefined && reported.current !== visible) {
       reported.current = visible;
       onVisibilityChange(visible);
     }
-  }, [visible, onVisibilityChange]);
+  }, [synced, visible, onVisibilityChange]);
 
   if (shown.kind === "hidden") {
     return null;
@@ -100,6 +111,7 @@ export function ToastView({ controller, exitMs, onVisibilityChange }: ToastViewP
           >
             {TOAST_TEXT.undo}
           </button>
+          {shown.sendFailed && <p className="toast-note">{TOAST_TEXT.undoNotSent}</p>}
         </>
       )}
       {shown.kind === "undone" && <p className="toast-message">{TOAST_TEXT.undone}</p>}
@@ -114,6 +126,7 @@ export function ToastView({ controller, exitMs, onVisibilityChange }: ToastViewP
           >
             {TOAST_TEXT.openMain}
           </button>
+          {shown.sendFailed && <p className="toast-note">{TOAST_TEXT.openMainNotSent}</p>}
         </>
       )}
     </section>

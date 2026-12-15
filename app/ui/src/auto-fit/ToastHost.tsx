@@ -1,6 +1,7 @@
 // 提示窗宿主（#171）：按客户端创建并启动提示控制器，卸载时释放订阅。
 // 控制器在 effect 里创建，React StrictMode 的二次挂载不会用到已释放的实例；
-// 首次同步完成后才挂视图，视图第一次报告的可见性就是同步后的真实结果。
+// 首次同步完成后才挂视图，视图第一次报告的可见性就是同步后的真实结果；
+// 同步失败时视图不报告，窗口保持后端给的状态，等之后的推送再说。
 import { useEffect, useState } from "react";
 
 import type { AutoFitToastClient } from "../ipc/m3a-auto-fit-client";
@@ -15,18 +16,23 @@ export interface ToastHostProps {
   onVisibilityChange?: (visible: boolean) => void;
   /** 演示页强制减少动画时传 true；默认跟随系统。 */
   forceReducedMotion?: boolean;
+  /** 时钟与定时器，测试注入受控时钟；默认真实时间。 */
+  now?: () => number;
+  setTimer?: (callback: () => void, delayMs: number) => () => void;
 }
 
 function exitMs(force: boolean | undefined): number {
   return force === true || prefersReducedMotion() ? 0 : tokens.motion.panelMs;
 }
 
-export function ToastHost({ client, onVisibilityChange, forceReducedMotion }: ToastHostProps) {
+export function ToastHost({ client, onVisibilityChange, forceReducedMotion, now, setTimer }: ToastHostProps) {
   const [controller, setController] = useState<AutoFitToastController | null>(null);
 
   useEffect(() => {
     const created = new AutoFitToastController({
       client,
+      now,
+      setTimer,
       undoneHoldMs: tokens.motion.undoneHoldMs,
       fadeMs: () => exitMs(undefined),
     });
@@ -43,7 +49,7 @@ export function ToastHost({ client, onVisibilityChange, forceReducedMotion }: To
       setController(null);
       created.dispose();
     };
-  }, [client]);
+  }, [client, now, setTimer]);
 
   if (controller === null) {
     return null;
@@ -53,6 +59,7 @@ export function ToastHost({ client, onVisibilityChange, forceReducedMotion }: To
       controller={controller}
       exitMs={exitMs(forceReducedMotion)}
       onVisibilityChange={onVisibilityChange}
+      setTimer={setTimer}
     />
   );
 }

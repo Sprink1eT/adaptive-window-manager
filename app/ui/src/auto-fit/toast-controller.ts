@@ -17,9 +17,15 @@ import type { Unsubscribe } from "../ipc/client";
 /** 提示窗此刻该画的内容。 */
 export type ToastView =
   | { kind: "hidden" }
-  | { kind: "shown"; toastId: string; fittedSize: FittedSize | null; undoPending: boolean }
+  | { kind: "shown"; toastId: string; fittedSize: FittedSize | null; undoPending: boolean; sendFailed: boolean }
   | { kind: "undone"; toastId: string; leaving: boolean }
-  | { kind: "failed"; toastId: string; category: AutoFitFailureCategory; openPending: boolean };
+  | {
+      kind: "failed";
+      toastId: string;
+      category: AutoFitFailureCategory;
+      openPending: boolean;
+      sendFailed: boolean;
+    };
 
 export interface ToastControllerDeps {
   client: AutoFitToastClient;
@@ -56,6 +62,12 @@ export class AutoFitToastController {
   private toast: AutoFitToastSnapshot | null = null;
   private high: ToastHighWater | null = null;
   private pullPending = false;
+  /**
+   * 是否已拿到后端的权威结果（首次拉取成功，或接受过一条推送）。
+   * 订阅或首次拉取失败时为 false：此时的“没有提示”只是不知道，不能据此让宿主隐藏窗口。
+   */
+  private synced = false;
+  private lastSynced = false;
   private pushAdvancedDuringSync = false;
   /** 本地截止定时器已触发并隐藏的修订；新修订到来即失效。 */
   private hiddenByTimerRevision: number | null = null;
@@ -66,11 +78,14 @@ export class AutoFitToastController {
   private undone: { toastId: string; leaving: boolean; done: boolean } | null = null;
   private cancelUndone: (() => void) | null = null;
 
+  /** 指针是否在卡片上。悬停意图由它与快照的 held 推出：在上且未保活 → hold；不在且已保活 → release。 */
   private pointerInside = false;
-  private hoverWanted: AutoFitHoldAction | null = null;
-  private hoverInFlight = false;
-  /** 同一意图因修订变化被判 stale 后最多补发一次，防止异常情况下空转。 */
-  private hoverRetried = false;
+  /** 在途的悬停请求（同一时刻最多一条）。 */
+  private hoverInFlight: AutoFitHoldAction | null = null;
+  /** 悬停请求连续被判 stale 的次数；到 2 次停止补发，等下一次指针事件，防止异常情况下空转。 */
+  private hoverStaleCount = 0;
+  /** 用户点的命令没能发到后端（IPC 失败）：在对应那一版提示上给一句可再试的说明。 */
+  private sendFailure: { toastId: string; revision: number; command: "undo" | "open_main" } | null = null;
 
   private unsubscribe: Unsubscribe | null = null;
   private disposed = false;
@@ -93,7 +108,14 @@ export class AutoFitToastController {
 
   /** 先订阅再拉取：拉取期间推送已推进时，拉回的 null 不得擦掉推送结果。 */
   async start(): Promise<void> {
-    const unsubscribe = await this.client.onToastChanged((toast) => this.applyPush(toast));
+    let unsubscribe: () => void;
+    try {
+      unsubscribe = await this.client.onToastChanged((toast) => this.applyPush(toast));
+    } catch (error) {
+      // 订阅失败：不拉取，也不算同步（synced 保持 false），视图不会让宿主隐藏窗口。
+      this.onError("subscribe_auto_fit_toast", error);
+      return;
+    }
     if (this.disposed) {
       unsubscribe();
       return;
@@ -121,6 +143,11 @@ export class AutoFitToastController {
     this.listeners.clear();
   }
 
+  /** 见 synced：只有为 true 时，视图的“不可见”才可以让宿主隐藏窗口。 */
+  isSynced(): boolean {
+    return this.synced;
+  }
+
   subscribe(listener: (view: ToastView) => void): () => void {
     this.listeners.add(listener);
     return () => {
@@ -132,21 +159,34 @@ export class AutoFitToastController {
     return this.lastView;
   }
 
+  /** 只读的内部基线与在途意图，供共享场景测试逐步对拍；不参与渲染。 */
+  inspect(): {
+    toast: AutoFitToastSnapshot | null;
+    pendingUndoToastId: string | null;
+    pendingOpenMainToastId: string | null;
+    pendingHoverAction: AutoFitHoldAction | null;
+  } {
+    return {
+      toast: this.toast,
+      pendingUndoToastId: this.undoTarget?.toastId ?? null,
+      pendingOpenMainToastId: this.openTarget?.toastId ?? null,
+      pendingHoverAction: this.hoverInFlight,
+    };
+  }
+
   // ---- 用户意图 ----
 
   /** 鼠标进入：请求悬停保活。 */
   pointerEnter(): void {
     this.pointerInside = true;
-    this.hoverWanted = "hold";
-    this.hoverRetried = false;
+    this.hoverStaleCount = 0;
     this.pumpHover();
   }
 
   /** 鼠标离开：请求释放（后端再给 2 秒，且不越过 60 秒硬上限）。 */
   pointerLeave(): void {
     this.pointerInside = false;
-    this.hoverWanted = "release";
-    this.hoverRetried = false;
+    this.hoverStaleCount = 0;
     this.pumpHover();
   }
 
@@ -160,7 +200,9 @@ export class AutoFitToastController {
       return;
     }
     const target = { toastId: toast.toastId, toastSeq: toast.toastSeq };
+    const sentRevision = toast.revision;
     this.undoTarget = target;
+    this.sendFailure = null;
     this.render();
     this.client
       .undoToast({
@@ -181,7 +223,12 @@ export class AutoFitToastController {
           this.applyResponse(response.toast, target);
         },
         (error: unknown) => {
+          if (this.disposed) {
+            return;
+          }
           this.undoTarget = null;
+          // 命令没发到后端：提示没被消费，在这一版提示上说明可以再点一次。
+          this.sendFailure = { toastId: target.toastId, revision: sentRevision, command: "undo" };
           this.onError("undo_auto_fit_toast", error);
           this.render();
         },
@@ -195,7 +242,9 @@ export class AutoFitToastController {
       return;
     }
     const target = { toastId: toast.toastId, toastSeq: toast.toastSeq };
+    const sentRevision = toast.revision;
     this.openTarget = target;
+    this.sendFailure = null;
     this.render();
     this.client
       .openMainForUndo({
@@ -213,7 +262,11 @@ export class AutoFitToastController {
           this.applyResponse(response.toast, target);
         },
         (error: unknown) => {
+          if (this.disposed) {
+            return;
+          }
           this.openTarget = null;
+          this.sendFailure = { toastId: target.toastId, revision: sentRevision, command: "open_main" };
           this.onError("open_main_for_undo", error);
           this.render();
         },
@@ -224,6 +277,7 @@ export class AutoFitToastController {
 
   applyPush(incoming: AutoFitToastSnapshot): void {
     if (decideToast(this.high, null, incoming, false) === "accept") {
+      this.synced = true;
       this.accept(incoming);
       if (this.pullPending) {
         this.pushAdvancedDuringSync = true;
@@ -235,11 +289,12 @@ export class AutoFitToastController {
     const advanced = this.pullPending && this.pushAdvancedDuringSync;
     this.pullPending = false;
     this.pushAdvancedDuringSync = false;
+    this.synced = true;
     if (incoming === null) {
       if (!advanced) {
         this.toast = null;
-        this.render();
       }
+      this.render();
       return;
     }
     const decision = decideToast(this.high, null, incoming, true);
@@ -344,8 +399,7 @@ export class AutoFitToastController {
   /** 忘掉指针位置与悬停意图（卡片消失或换轮时调用）。在途请求照常收尾，不再补发。 */
   private resetHover(): void {
     this.pointerInside = false;
-    this.hoverWanted = null;
-    this.hoverRetried = false;
+    this.hoverStaleCount = 0;
   }
 
   private clearUndone(): void {
@@ -358,16 +412,28 @@ export class AutoFitToastController {
 
   private pumpHover(): void {
     const toast = this.toast;
-    const action = this.hoverWanted;
-    if (this.hoverInFlight || action === null || toast === null || this.lastView.kind !== "shown") {
+    if (
+      this.hoverInFlight !== null ||
+      toast === null ||
+      toast.phase !== "shown" ||
+      this.lastView.kind !== "shown" ||
+      this.hoverStaleCount >= 2
+    ) {
       return;
     }
-    if ((action === "hold") === toast.held) {
-      this.hoverWanted = null;
+    // 意图由指针位置与快照推出，而不是记住“上一次想做什么”：
+    // 迟到的 held 响应若让已离开（或卡片已收起）的提示重新显示，这里会立即补一次 release，
+    // 不会让它在没人看的情况下被保活到 60 秒（PR #180 审查补充）。
+    let action: AutoFitHoldAction;
+    if (this.pointerInside && !toast.held) {
+      action = "hold";
+    } else if (!this.pointerInside && toast.held) {
+      action = "release";
+    } else {
       return;
     }
     const target = { toastId: toast.toastId, toastSeq: toast.toastSeq };
-    this.hoverInFlight = true;
+    this.hoverInFlight = action;
     this.client
       .setToastHold({
         sessionId: toast.sessionId,
@@ -378,22 +444,18 @@ export class AutoFitToastController {
       })
       .then(
         (response) => {
-          this.hoverInFlight = false;
+          this.hoverInFlight = null;
           if (this.disposed) {
             return;
           }
-          if (response.result === "stale_state" && this.hoverWanted === action) {
-            // 修订已变（例如推送先到）：用回带快照对账后再按意图试一次，避免反复空转。
-            const retry = !this.hoverRetried && response.toast !== null && response.toast.phase === "shown";
-            this.hoverRetried = true;
-            this.hoverWanted = retry ? action : null;
-          }
+          this.hoverStaleCount = response.result === "stale_state" ? this.hoverStaleCount + 1 : 0;
           this.applyResponse(response.toast, target);
           this.pumpHover();
         },
         (error: unknown) => {
-          this.hoverInFlight = false;
-          this.hoverWanted = null;
+          this.hoverInFlight = null;
+          // 停止补发，等下一次指针事件再试；不打扰用户。
+          this.hoverStaleCount = 2;
           this.onError("set_auto_fit_toast_hold", error);
         },
       );
@@ -410,10 +472,21 @@ export class AutoFitToastController {
     if (undone !== null && undone.toastId === toast.toastId && toast.phase === "consumed") {
       return undone.done ? { kind: "hidden" } : { kind: "undone", toastId: toast.toastId, leaving: undone.leaving };
     }
+    const sendFailed = (command: "undo" | "open_main") =>
+      this.sendFailure !== null &&
+      this.sendFailure.command === command &&
+      this.sendFailure.toastId === toast.toastId &&
+      this.sendFailure.revision === toast.revision;
     if (toast.phase === "consumed" && this.undoTarget?.toastId === toast.toastId) {
       // 后端先推送 consumed、撤销响应后到：响应回来前保持原样（按钮显示处理中），
       // 避免“已撤销”出现前提示闪一下消失。
-      return { kind: "shown", toastId: toast.toastId, fittedSize: toast.fittedSize ?? null, undoPending: true };
+      return {
+        kind: "shown",
+        toastId: toast.toastId,
+        fittedSize: toast.fittedSize ?? null,
+        undoPending: true,
+        sendFailed: false,
+      };
     }
     if (toast.phase === "undo_failed" && toast.failureCategory !== undefined) {
       return {
@@ -421,11 +494,14 @@ export class AutoFitToastController {
         toastId: toast.toastId,
         category: toast.failureCategory,
         openPending: this.openTarget?.toastId === toast.toastId,
+        sendFailed: sendFailed("open_main"),
       };
     }
     if (
       toast.phase === "shown" &&
       toast.expiresAtMs !== null &&
+      // 本地已到截止就不画：迟到或拉取来的过期快照一帧都不闪（PR #180 审查补充）。
+      this.now() < toast.expiresAtMs &&
       this.hiddenByTimerRevision !== toast.revision
     ) {
       return {
@@ -433,6 +509,7 @@ export class AutoFitToastController {
         toastId: toast.toastId,
         fittedSize: toast.fittedSize ?? null,
         undoPending: this.undoTarget?.toastId === toast.toastId,
+        sendFailed: sendFailed("undo"),
       };
     }
     return { kind: "hidden" };
@@ -444,10 +521,11 @@ export class AutoFitToastController {
       // 卡片已卸载，不会再收到离开事件：不能让残留的“在上面”影响之后的提示。
       this.resetHover();
     }
-    if (JSON.stringify(next) === JSON.stringify(this.lastView)) {
+    if (JSON.stringify(next) === JSON.stringify(this.lastView) && this.synced === this.lastSynced) {
       return;
     }
     this.lastView = next;
+    this.lastSynced = this.synced;
     for (const listener of [...this.listeners]) {
       listener(next);
     }

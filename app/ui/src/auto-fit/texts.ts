@@ -7,6 +7,9 @@ export const TOAST_TEXT = {
   undo: "撤销",
   undone: "已撤销",
   openMain: "打开适窗",
+  /** 用户点的命令没能发到后端（不是撤销本身失败）。 */
+  undoNotSent: "没能撤销，可以再试一次",
+  openMainNotSent: "没能打开适窗，可以再试一次",
 } as const;
 
 /** 失败提示文字，按契约 failureCategory 四类（ADR 0010 第 6 节表格）。 */
@@ -54,7 +57,7 @@ export const STATUS_HINT = "在任务栏托盘的适窗菜单里打开、关闭�
 export const UNDO_PANEL_TEXT = {
   heading: "撤销没能完成",
   body: "上一次撤销没有把窗口恢复原位。可以再试一次，或者放弃这次撤销。",
-  restoringHeading: "正在重试撤销",
+  restoringHeading: "正在撤销",
   restoringBody: "窗口正在恢复原位，完成后这里会自动收起。",
   retry: "重试",
   abandon: "放弃",

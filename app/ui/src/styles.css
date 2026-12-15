@@ -173,6 +173,7 @@ body[data-view="toast"] {
 .toast-card {
   box-sizing: border-box;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-md);
   width: var(--size-toast-width);
@@ -202,6 +203,13 @@ body[data-view="toast"] {
 
 .toast-message--failure {
   line-height: 1.5;
+}
+/* 命令没发出去的说明：独占一行，放在按钮下方。 */
+.toast-note {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--color-danger);
+  font-size: var(--font-size-caption);
 }
 
 .toast-separator {
