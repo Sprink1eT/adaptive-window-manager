@@ -9,11 +9,13 @@ mod legacy_import;
 mod legacy_profiles;
 mod legacy_rows;
 mod legacy_settings;
+mod manual_geometry;
 mod schema;
 mod store;
 mod types;
 
 pub use imported::{ImportedEnvelope, ImportedProfile};
+pub use manual_geometry::ManualGeometry;
 pub use schema::{default_db_path, legacy_dir, legacy_profiles_db_path, legacy_settings_path};
 pub use store::SettingsStore;
 pub use types::{

@@ -79,6 +79,13 @@ pub(crate) fn normalize_local_only_apps<'a>(
     out
 }
 
+/// 手动几何表列定义（新库与 v1→v2 迁移共用同一份，避免两处列序漂移）。
+/// 列刻意不加 `NOT NULL`（主键除外）：手工损坏行（缺字段/NULL）能留在库内，
+/// 由读取层逐条拒绝而不整库打不开；正常写路径由 Rust 校验后全字段写入。
+pub(crate) const MANUAL_GEOMETRY_COLUMNS: &str = "\
+    app_key TEXT PRIMARY KEY, offset_x INTEGER, offset_y INTEGER, \
+    width INTEGER, height INTEGER, dpi INTEGER, monitor_key TEXT";
+
 /// 建表语句（全部在初始化事务内执行；`IF NOT EXISTS` 让开库可重复执行）。
 /// `imported_profiles`/`imported_envelopes` 逐列对齐旧版表（复合主键、
 /// `title_rule` 空串编码、 WITHOUT ROWID），供 M3/M4 直接读取旧缓存行。
@@ -155,9 +162,27 @@ pub(crate) fn initialize(conn: &mut Connection) -> Result<(), StoreError> {
     let _: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
     // 已是当前版本的库，表与默认行必已随版本号在同一事务里建好
     // （见 init_tables），重复开库无需再初始化，也避免无谓写事务。
-    if version < CURRENT_SCHEMA_VERSION {
+    // v1 库走增量迁移（只加手动几何表），不重跑整库初始化，避免覆盖既有数据。
+    if version == 0 {
         init_tables(conn)?;
+    } else if version == 1 {
+        migrate_1_to_2(conn)?;
     }
+    Ok(())
+}
+
+/// v1→v2 增量迁移：只新增 `manual_geometry` 表并前进版本号（同一事务）。
+/// 不用 `IF NOT EXISTS`：目标表已存在（半截迁移残留/同名异构表）时整事务回滚、
+/// 版本号不前进，既有设置/热键/隐私数据一字不动，处置残留后可重试。
+fn migrate_1_to_2(conn: &mut Connection) -> Result<(), StoreError> {
+    let tx = conn.transaction()?;
+    tx.execute(
+        &format!("CREATE TABLE manual_geometry ({MANUAL_GEOMETRY_COLUMNS})"),
+        [],
+    )?;
+    // PRAGMA 不能用绑定参数，这里拼的是编译期常量（= 2），无注入面。
+    tx.execute_batch(&format!("PRAGMA user_version = {CURRENT_SCHEMA_VERSION}"))?;
+    tx.commit()?;
     Ok(())
 }
 
@@ -167,6 +192,10 @@ fn init_tables(conn: &mut Connection) -> Result<(), StoreError> {
     let now = now_ms();
     let tx = conn.transaction()?;
     tx.execute_batch(CREATE_TABLES_SQL)?;
+    tx.execute(
+        &format!("CREATE TABLE IF NOT EXISTS manual_geometry ({MANUAL_GEOMETRY_COLUMNS})"),
+        [],
+    )?;
     tx.execute(
         "INSERT OR IGNORE INTO app_settings (id, window_background, motion_level, updated_at_ms) \
          VALUES (1, 'mica', 'full', ?1)",
@@ -192,7 +221,7 @@ fn init_tables(conn: &mut Connection) -> Result<(), StoreError> {
     }
     // 版本号与建表/默认行在同一事务内落盘：中途失败回滚后版本不前进，
     // 下次开库会重新初始化，不会留下“版本号已升级但表没建全”的半截库。
-    // PRAGMA 不能用绑定参数，这里拼的是编译期常量（= 1），无注入面。
+    // PRAGMA 不能用绑定参数，这里拼的是编译期常量（= 2），无注入面。
     tx.execute_batch(&format!("PRAGMA user_version = {CURRENT_SCHEMA_VERSION}"))?;
     tx.commit()?;
     Ok(())

@@ -10,7 +10,8 @@ use serde::{Deserialize, Serialize};
 use wm_core::hotkey::{DuplicateGroup, HotkeyCombo, ReservedConflict};
 
 /// 当前数据库 Schema 版本（`PRAGMA user_version`）。
-pub const CURRENT_SCHEMA_VERSION: u32 = 1;
+/// v2 新增 `manual_geometry` 表（#166），v1 库开库时无损增量迁移，不动既有表数据。
+pub const CURRENT_SCHEMA_VERSION: u32 = 2;
 
 /// 内置隐私（仅本地）应用：规则 6 要求微信类应用永不截图、不上云，
 /// 故读取与写入都强制保留，不可由用户列表移除。
@@ -201,8 +202,8 @@ pub enum StoreError {
     UnsupportedSchemaVersion {
         found: u32,
     },
-    /// 库内已存值无法按当前契约解释（如未知枚举线缆值）。
-    /// `field` 是静态字段名，绝不拼入库内原始值。
+    /// 库内已存值无法按当前契约解释（如未知枚举线缆值），或手动几何记录字段
+    /// 不合法（键/DPI/尺寸/偏移校验失败）。`field` 是静态字段名，绝不拼入原始值。
     CorruptData {
         field: &'static str,
     },
@@ -259,7 +260,10 @@ impl fmt::Display for StoreError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::UnsupportedSchemaVersion { found } => {
-                write!(f, "不支持的数据库版本: {found}（当前仅支持 <= 1）")
+                write!(
+                    f,
+                    "不支持的数据库版本: {found}（当前仅支持 <= {CURRENT_SCHEMA_VERSION}）"
+                )
             }
             Self::CorruptData { field } => write!(f, "数据库字段 {field} 的值无法识别"),
             Self::HotkeyNotPersistent { action, chord } => {
