@@ -2,9 +2,16 @@
 // 只显示“已适配 · W × H”（无尺寸时只写“已适配”）与“撤销”；不显示应用名、图标、位置。
 // 绝不调用 focus()、不请求激活窗口：不抢焦点由原生端以不激活方式显示窗口来保证，
 // 这里也不给任何元素设 autoFocus。按钮仍是普通 <button>，用户自己 Tab 过来时可用键盘操作。
+// 叠放（ADR 0011 第 3 节）：较早的提示在上、当前一轮在下；较早的普通提示只写“已有新的适配”，
+// 无按钮、不响应悬停；较早的失败提示保留“打开适窗”。只有当前一轮的卡片带 role="status"。
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
-import type { AutoFitToastController, ToastView as ToastViewState } from "./toast-controller";
+import {
+  isToastSurfaceEmpty,
+  type AutoFitToastController,
+  type RetainedView,
+  type ToastView as ToastViewState,
+} from "./toast-controller";
 import { FAILURE_TEXT, TOAST_TEXT, sizeReadout } from "./texts";
 
 export interface ToastViewProps {
@@ -59,8 +66,10 @@ export function ToastView({ controller, exitMs, onVisibilityChange, setTimer = d
   const subscribe = (listener: () => void) => controller.subscribe(listener);
   const view = useSyncExternalStore(subscribe, () => controller.view());
   const synced = useSyncExternalStore(subscribe, () => controller.isSynced());
+  const retained = useSyncExternalStore(subscribe, () => controller.retainedViews());
   const { shown, exiting } = usePresence(view, exitMs, setTimer);
-  const visible = shown.kind !== "hidden";
+  // 退场动画期间 shown 仍是上一帧，动画结束且没有保留的旧提示才算全部消失。
+  const visible = !isToastSurfaceEmpty(shown, retained);
 
   // 只在拿到后端权威结果后报告：订阅或首次拉取失败时的“空”不是真的没有提示，
   // 不能让宿主把后端以不激活方式显示的窗口藏掉（PR #180 第二轮复审 1）。
@@ -72,14 +81,58 @@ export function ToastView({ controller, exitMs, onVisibilityChange, setTimer = d
     }
   }, [synced, visible, onVisibilityChange]);
 
-  if (shown.kind === "hidden") {
+  if (!visible) {
     return null;
   }
 
+  return (
+    <div className="toast-stack">
+      {retained.map((item) => (
+        <RetainedCard key={item.toastId} item={item} controller={controller} />
+      ))}
+      {shown.kind !== "hidden" && (
+        <CurrentCard key={shown.toastId} shown={shown} exiting={exiting} controller={controller} />
+      )}
+    </div>
+  );
+}
+
+function RetainedCard({ item, controller }: { item: RetainedView; controller: AutoFitToastController }) {
+  if (item.kind === "superseded") {
+    return (
+      <section className="toast-card" data-phase="superseded" data-stacked="older">
+        <p className="toast-message">{TOAST_TEXT.superseded}</p>
+      </section>
+    );
+  }
+  return (
+    <section className="toast-card" data-phase="failed" data-stacked="older">
+      <p className="toast-message toast-message--failure">{FAILURE_TEXT[item.category]}</p>
+      <button
+        type="button"
+        className="button button--secondary"
+        disabled={item.openPending}
+        onClick={() => controller.clickOpenMainRetained(item.toastId)}
+      >
+        {TOAST_TEXT.openMain}
+      </button>
+      {item.sendFailed && <p className="toast-note">{TOAST_TEXT.openMainNotSent}</p>}
+    </section>
+  );
+}
+
+function CurrentCard({
+  shown,
+  exiting,
+  controller,
+}: {
+  shown: Exclude<ToastViewState, { kind: "hidden" }>;
+  exiting: boolean;
+  controller: AutoFitToastController;
+}) {
   const leaving = exiting || (shown.kind === "undone" && shown.leaving);
   return (
     <section
-      key={shown.toastId}
       className="toast-card"
       data-phase={shown.kind}
       data-leaving={leaving ? "true" : undefined}

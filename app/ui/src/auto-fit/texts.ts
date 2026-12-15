@@ -6,6 +6,8 @@ export const TOAST_TEXT = {
   fitted: "已适配",
   undo: "撤销",
   undone: "已撤销",
+  /** 叠放里被新一轮取代的较早提示（ADR 0011 第 3 节），不带撤销。 */
+  superseded: "已有新的适配",
   openMain: "打开适窗",
   /** 用户点的命令没能发到后端（不是撤销本身失败）。 */
   undoNotSent: "没能撤销，可以再试一次",

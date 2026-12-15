@@ -170,6 +170,18 @@ body[data-view="toast"] {
 
 /* ---------- 撤销提示（层级 2 浮起：实色表面 + 1 px 描边 + 柔和阴影，不模糊） ---------- */
 
+/* 叠放（ADR 0011 第 3 节）：较早的在上、当前一轮在下，最多两条。 */
+.toast-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+
+/* 被新一轮取代的较早提示：只读一句“已有新的适配”，次要文字色。 */
+.toast-card[data-phase="superseded"] .toast-message {
+  color: var(--color-text-secondary);
+}
+
 .toast-card {
   box-sizing: border-box;
   display: flex;
