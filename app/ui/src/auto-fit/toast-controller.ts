@@ -3,7 +3,9 @@
 // - 判序与参考状态机共用 decideToast，只按 (sessionId, toastSeq, revision)；
 // - 本地定时隐藏绑定 (toastId, revision, expiresAtMs)，旧定时器不误隐藏已延长的提示；
 // - 命令响应 toast 为 null 时只清除它所针对的那一轮，不误擦更新的提示；
-// - 只有用户点击才发 undo / open_main_for_undo；本控制器从不请求聚焦或激活窗口。
+// - 只有用户点击才发 undo / open_main_for_undo；本控制器从不请求聚焦或激活窗口；
+// - 叠放（ADR 0011 第 3 节）：被新一轮取代的旧提示在本地保留一份快照，只用于展示，
+//   最多与当前一轮合计两条；对账、判序和撤销仍只针对最新一轮。
 import type { AutoFitToastClient } from "../ipc/m3a-auto-fit-client";
 import { decideToast, highWaterOf, type ToastHighWater } from "../ipc/m3a-auto-fit-ordering";
 import type {
@@ -26,6 +28,41 @@ export type ToastView =
       openPending: boolean;
       sendFailed: boolean;
     };
+
+/**
+ * 叠放里保留的较早提示（ADR 0011 第 3 节），旧的在前。
+ * superseded：已被新一轮取代，显示“已有新的适配”，无撤销按钮，跑完自己的截止时刻。
+ * failed：撤销失败的保留态，不会被挤掉，仍可打开适窗，到主窗口重试或放弃后收起。
+ */
+export type RetainedView =
+  | { kind: "superseded"; toastId: string }
+  | {
+      kind: "failed";
+      toastId: string;
+      category: AutoFitFailureCategory;
+      openPending: boolean;
+      sendFailed: boolean;
+    };
+
+/**
+ * 提示窗是否“全部消失”：当前一轮已收起（含退场动画结束），且叠放里没有保留的旧提示。
+ * 这是唯一的判定处；宿主据此隐藏原生窗口（现为 main.tsx 的 hideWhenEmpty，
+ * 契约增补提示窗专用的“内容已空”命令后，只改宿主那一处调用，判定不变）。
+ */
+export function isToastSurfaceEmpty(current: ToastView, retained: readonly RetainedView[]): boolean {
+  return current.kind === "hidden" && retained.length === 0;
+}
+
+/** 同时最多显示的提示条数（含当前一轮），ADR 0011 第 3 节。失败保留态不被挤掉，可能使条数超出。 */
+export const MAX_STACKED_TOASTS = 2;
+
+interface Retained {
+  snapshot: AutoFitToastSnapshot;
+  kind: "superseded" | "failed";
+  cancelTimer: (() => void) | null;
+  openPending: boolean;
+  sendFailed: boolean;
+}
 
 export interface ToastControllerDeps {
   client: AutoFitToastClient;
@@ -74,6 +111,9 @@ export class AutoFitToastController {
    * 订阅或首次拉取失败时为 false：此时的“没有提示”只是不知道，不能据此让宿主隐藏窗口。
    */
   private synced = false;
+  /** 叠放里保留的较早提示，旧的在前。 */
+  private retained: Retained[] = [];
+  private retainedCache: readonly RetainedView[] = [];
   private lastSynced = false;
   private syncRetries = 0;
   private cancelSyncRetry: (() => void) | null = null;
@@ -184,11 +224,60 @@ export class AutoFitToastController {
     this.disposed = true;
     this.cancelSyncRetry?.();
     this.cancelSyncRetry = null;
+    for (const entry of this.retained) {
+      entry.cancelTimer?.();
+    }
+    this.retained = [];
     this.unsubscribe?.();
     this.unsubscribe = null;
     this.cancelExpiry?.();
     this.cancelUndone?.();
     this.listeners.clear();
+  }
+
+  /** 叠放里保留的较早提示（旧的在前），引用在内容变化时才换，可直接作外部存储快照。 */
+  retainedViews(): readonly RetainedView[] {
+    return this.retainedCache;
+  }
+
+  /** 在保留的失败提示上点“打开适窗”：与当前一轮的同名命令相同，只是目标是那一轮。 */
+  clickOpenMainRetained(toastId: string): void {
+    const entry = this.retained.find((item) => item.kind === "failed" && item.snapshot.toastId === toastId);
+    if (entry === undefined || entry.openPending) {
+      return;
+    }
+    const snapshot = entry.snapshot;
+    entry.openPending = true;
+    entry.sendFailed = false;
+    this.render();
+    this.client
+      .openMainForUndo({
+        sessionId: snapshot.sessionId,
+        toastId: snapshot.toastId,
+        undoToken: snapshot.undoToken,
+        expectedRevision: snapshot.revision,
+      })
+      .then(
+        (response) => {
+          if (this.disposed) {
+            return;
+          }
+          entry.openPending = false;
+          if (response.toast !== null && response.toast.toastId === toastId) {
+            this.updateRetained(response.toast);
+          }
+          this.render();
+        },
+        (error: unknown) => {
+          if (this.disposed) {
+            return;
+          }
+          entry.openPending = false;
+          entry.sendFailed = true;
+          this.onError("open_main_for_undo", error);
+          this.render();
+        },
+      );
   }
 
   /** 见 synced：只有为 true 时，视图的“不可见”才可以让宿主隐藏窗口。 */
@@ -324,6 +413,10 @@ export class AutoFitToastController {
   // ---- 后端来的快照 ----
 
   applyPush(incoming: AutoFitToastSnapshot): void {
+    if (this.updateRetained(incoming)) {
+      this.render();
+      return;
+    }
     if (decideToast(this.high, null, incoming, false) === "accept") {
       this.synced = true;
       this.accept(incoming);
@@ -368,7 +461,20 @@ export class AutoFitToastController {
   }
 
   private accept(incoming: AutoFitToastSnapshot): void {
-    const newRound = this.toast === null || this.toast.toastId !== incoming.toastId;
+    const previous = this.toast;
+    const newRound = previous === null || previous.toastId !== incoming.toastId;
+    const previousVisible =
+      previous !== null &&
+      this.lastView.kind !== "hidden" &&
+      "toastId" in this.lastView &&
+      this.lastView.toastId === previous.toastId;
+    if (previous !== null && newRound) {
+      this.retire(previous, previousVisible, null);
+      this.evictFor(1);
+    } else if (previous !== null && incoming.phase === "superseded" && previous.phase === "shown") {
+      // 同一轮被推进为 superseded（新一轮的推送还没到）：先转成保留的旧提示，跑完原截止时刻。
+      this.retire(previous, previousVisible, incoming);
+    }
     this.toast = incoming;
     this.high = highWaterOf(incoming);
     this.hiddenByTimerRevision = null;
@@ -382,6 +488,101 @@ export class AutoFitToastController {
     this.armExpiry();
     this.render();
     this.pumpHover();
+  }
+
+  // ---- 叠放 ----
+
+  /**
+   * 把被取代的一轮转成保留的旧提示。失败保留态一律保留；正在显示的普通提示保留到它自己的截止时刻；
+   * 已到期、已撤销收尾或本来就没显示的不保留。
+   */
+  private retire(old: AutoFitToastSnapshot, wasVisible: boolean, terminal: AutoFitToastSnapshot | null): void {
+    if (this.retained.some((entry) => entry.snapshot.toastId === old.toastId)) {
+      return;
+    }
+    if (old.phase === "undo_failed" && old.failureCategory !== undefined) {
+      this.retained.push({
+        snapshot: old,
+        kind: "failed",
+        cancelTimer: null,
+        openPending: false,
+        sendFailed: false,
+      });
+      return;
+    }
+    const deadline = old.expiresAtMs;
+    if (!wasVisible || old.phase !== "shown" || deadline === null || this.now() >= deadline) {
+      return;
+    }
+    const entry: Retained = {
+      snapshot: terminal ?? old,
+      kind: "superseded",
+      cancelTimer: null,
+      openPending: false,
+      sendFailed: false,
+    };
+    // 截止时刻取被取代前看到的那一版；悬停不再延长（这张卡片不发 hold）。
+    entry.cancelTimer = this.setTimer(
+      () => {
+        entry.cancelTimer = null;
+        this.retained = this.retained.filter((item) => item !== entry);
+        this.render();
+      },
+      Math.max(0, deadline - this.now()),
+    );
+    this.retained.push(entry);
+  }
+
+  /** 给即将显示的 incoming 条腾位：超出上限时移出最旧的非失败提示；全是失败保留态时不移。 */
+  private evictFor(incoming: number): void {
+    while (this.retained.length + incoming > MAX_STACKED_TOASTS) {
+      const index = this.retained.findIndex((entry) => entry.kind === "superseded");
+      if (index < 0) {
+        return;
+      }
+      this.retained[index].cancelTimer?.();
+      this.retained.splice(index, 1);
+    }
+  }
+
+  /**
+   * 属于某条保留提示的快照（推送或开主窗响应）只更新那一条，不进入当前一轮的判序：
+   * 失败提示按修订前进刷新类别，转 closed（主窗重试成功或放弃）或其他相位即收起；
+   * 已取代的旧提示不再随后端变化。返回 true 表示已处理。
+   */
+  private updateRetained(incoming: AutoFitToastSnapshot): boolean {
+    const entry = this.retained.find((item) => item.snapshot.toastId === incoming.toastId);
+    if (entry === undefined) {
+      return false;
+    }
+    if (entry.kind === "superseded" || incoming.sessionId !== entry.snapshot.sessionId) {
+      return true;
+    }
+    if (incoming.revision <= entry.snapshot.revision) {
+      return true;
+    }
+    if (incoming.phase === "undo_failed" && incoming.failureCategory !== undefined) {
+      entry.snapshot = incoming;
+      entry.sendFailed = false;
+    } else {
+      this.retained = this.retained.filter((item) => item !== entry);
+    }
+    return true;
+  }
+
+  private computeRetained(): readonly RetainedView[] {
+    return this.retained.map(
+      (entry): RetainedView =>
+        entry.kind === "failed" && entry.snapshot.failureCategory !== undefined
+          ? {
+              kind: "failed",
+              toastId: entry.snapshot.toastId,
+              category: entry.snapshot.failureCategory,
+              openPending: entry.openPending,
+              sendFailed: entry.sendFailed,
+            }
+          : { kind: "superseded", toastId: entry.snapshot.toastId },
+    );
   }
 
   // ---- 定时 ----
@@ -569,7 +770,12 @@ export class AutoFitToastController {
       // 卡片已卸载，不会再收到离开事件：不能让残留的“在上面”影响之后的提示。
       this.resetHover();
     }
-    if (JSON.stringify(next) === JSON.stringify(this.lastView) && this.synced === this.lastSynced) {
+    const retained = this.computeRetained();
+    const retainedChanged = JSON.stringify(retained) !== JSON.stringify(this.retainedCache);
+    if (retainedChanged) {
+      this.retainedCache = retained;
+    }
+    if (!retainedChanged && JSON.stringify(next) === JSON.stringify(this.lastView) && this.synced === this.lastSynced) {
       return;
     }
     this.lastView = next;

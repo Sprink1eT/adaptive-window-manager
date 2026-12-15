@@ -40,6 +40,8 @@ async function startInTauri(): Promise<void> {
     // 撤销提示窗：只用提示的 4 条命令。内容隐藏时请原生窗口一起隐藏（hide 不会激活窗口）；
     // 再次显示由后端以不激活方式负责，前端从不调用 show / setFocus。
     document.body.dataset.view = "toast";
+    // visible 为 false 即 isToastSurfaceEmpty 判定提示全部消失（含叠放里的旧提示）。
+    // 契约给出提示窗专用的“内容已空”命令后，只把这里的 hide() 换成调用该命令。
     const hideWhenEmpty = (visible: boolean) => {
       if (!visible) {
         current.hide().catch(() => {
