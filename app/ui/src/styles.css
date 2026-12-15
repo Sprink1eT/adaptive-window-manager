@@ -1,18 +1,296 @@
+/* 样式只引用 theme.ts 由 tokens.ts 生成的变量，不写颜色/字号字面量（ADR 0010 第 3 节）。 */
+
 body {
   margin: 0;
   background: var(--color-background);
-  color: var(--color-foreground);
+  color: var(--color-text);
+  font-family: var(--font-family-ui);
   font-size: var(--font-size-body);
+  font-weight: var(--font-weight-regular);
 }
+
+/* 提示窗的网页底透明，只画卡片本身；窗口形态（无边框、透明、不激活）由原生端负责。 */
+body[data-view="toast"] {
+  background: transparent;
+}
+
+/* ---------- 主窗口 ---------- */
 
 .app-shell {
-  padding: var(--spacing-md);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-lg);
+  max-width: 640px;
+  padding: var(--space-xl);
 }
 
-.app-title {
+.page-title {
+  margin: 0;
   font-size: var(--font-size-title);
+  font-weight: var(--font-weight-bold);
 }
 
-.app-muted {
-  color: var(--color-muted);
+/* 层级 1 卡片：实色表面 + 1 px 分隔线，无阴影。 */
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  padding: var(--space-lg);
+  background: var(--color-surface);
+  border: var(--border-hairline) solid var(--color-divider);
+  border-radius: var(--radius-card);
+}
+
+.card--attention {
+  border-color: var(--color-danger);
+}
+
+.card-title {
+  margin: 0;
+  font-size: var(--font-size-body);
+  font-weight: var(--font-weight-semibold);
+}
+
+.card-body,
+.card-hint,
+.card-error {
+  margin: 0;
+}
+
+.card-hint {
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-caption);
+}
+
+.card-error {
+  color: var(--color-danger);
+  font-size: var(--font-size-caption);
+}
+
+.status-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+}
+
+/* 状态点只是辅助，旁边总有文字，颜色不单独表意。 */
+.status-dot {
+  width: var(--space-sm);
+  height: var(--space-sm);
+  border-radius: var(--radius-pill);
+  background: var(--color-text-secondary);
+}
+
+.status-dot[data-status="on"] {
+  background: var(--color-success);
+}
+
+.status-dot[data-status="unavailable"] {
+  background: var(--color-danger);
+}
+
+.button-row {
+  display: flex;
+  gap: var(--space-sm);
+}
+
+/* ---------- 按钮 ---------- */
+
+.button {
+  flex: none;
+  padding: var(--space-xs) var(--space-md);
+  border: var(--border-hairline) solid transparent;
+  border-radius: var(--radius-control);
+  font: inherit;
+  font-weight: var(--font-weight-semibold);
+  cursor: pointer;
+  transition:
+    transform var(--motion-press-ms) var(--motion-standard-easing),
+    filter var(--motion-press-ms) var(--motion-standard-easing);
+}
+
+.button:hover:not(:disabled) {
+  filter: brightness(1.12);
+}
+
+.button:active:not(:disabled) {
+  transform: scale(var(--motion-press-scale));
+}
+
+.button:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+/* 焦点框跟随系统强调色，只在键盘导航时出现。 */
+.button:focus-visible {
+  outline: var(--border-focus-ring) solid var(--color-accent);
+  outline-offset: var(--border-focus-ring);
+}
+
+/* 主按钮用墨色（ADR 0010 用户已定），深色下加描边防止融进背景。 */
+.button--primary {
+  background: var(--color-primary-background);
+  border-color: var(--color-primary-stroke);
+  color: var(--color-primary-text);
+}
+
+.button--secondary {
+  background: var(--color-surface-2);
+  border-color: var(--color-divider);
+  color: var(--color-text);
+}
+
+/* ---------- 读数签 ---------- */
+
+.readout {
+  display: inline-block;
+  border: var(--border-hairline) solid var(--color-readout-stroke);
+  border-radius: var(--radius-pill);
+  background: var(--color-readout-background);
+  color: var(--color-readout-text);
+  font-family: var(--font-family-readout);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  animation: readout-in var(--motion-readout-in-ms) var(--motion-standard-easing) both;
+}
+
+.readout--small {
+  padding: 0 var(--space-sm);
+  font-size: var(--font-size-readout-small);
+  font-weight: var(--font-weight-semibold);
+  line-height: 1.6;
+}
+
+@keyframes readout-in {
+  from {
+    opacity: 0;
+  }
+}
+
+/* ---------- 撤销提示（层级 2 浮起：实色表面 + 1 px 描边 + 柔和阴影，不模糊） ---------- */
+
+.toast-card {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: var(--space-md);
+  width: var(--size-toast-width);
+  max-width: 100%;
+  padding: var(--space-md) var(--space-lg);
+  background: var(--color-surface);
+  border: var(--border-hairline) solid var(--color-divider);
+  border-radius: var(--radius-window);
+  box-shadow: var(--color-floating-shadow);
+  animation: toast-in var(--motion-panel-ms) var(--motion-spring-easing) both;
+  transition: opacity var(--motion-panel-ms) var(--motion-standard-easing);
+}
+
+.toast-card[data-leaving="true"] {
+  opacity: 0;
+}
+
+.toast-message {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-xs) var(--space-sm);
+  margin: 0;
+  min-width: 0;
+}
+
+.toast-message--failure {
+  line-height: 1.5;
+}
+
+.toast-separator {
+  color: var(--color-text-secondary);
+}
+
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(var(--space-sm)) scale(var(--motion-press-scale));
+  }
+}
+
+/* ---------- 减少动画：直接显示终值与形态，不做位移与淡入淡出 ---------- */
+
+@media (prefers-reduced-motion: reduce) {
+  .toast-card,
+  .readout,
+  .button {
+    animation: none;
+    transition: none;
+  }
+}
+
+:root[data-motion="reduce"] .toast-card,
+:root[data-motion="reduce"] .readout,
+:root[data-motion="reduce"] .button {
+  animation: none;
+  transition: none;
+}
+
+/* ---------- 演示页（仅模拟模式） ---------- */
+
+.demo-shell {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-lg);
+  padding: var(--space-xl);
+}
+
+.demo-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+  align-items: center;
+}
+
+.demo-label {
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-caption);
+}
+
+.demo-select {
+  padding: var(--space-xs) var(--space-sm);
+  border: var(--border-hairline) solid var(--color-divider);
+  border-radius: var(--radius-control);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font: inherit;
+}
+
+.demo-stage {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-xl);
+  align-items: flex-start;
+}
+
+/* 模拟“主屏工作区右下角”的一块区域，提示卡片贴右下。 */
+.demo-desktop {
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-end;
+  width: 400px;
+  height: 220px;
+  padding: var(--space-lg);
+  border: var(--border-hairline) dashed var(--color-divider);
+  border-radius: var(--radius-card);
+  background: var(--color-surface-2);
+}
+
+.demo-main {
+  flex: 1;
+  min-width: 320px;
+  border: var(--border-hairline) dashed var(--color-divider);
+  border-radius: var(--radius-card);
+}
+
+.demo-main[data-opened="true"] {
+  border-style: solid;
+  border-color: var(--color-accent);
 }

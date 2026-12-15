@@ -7,7 +7,13 @@ import {
   type AutoFitHoldAction,
   type AutoFitSnapshot,
   type AutoFitToastSnapshot,
-} from "./m3a-auto-fit-mirror";
+} from "./m3a-auto-fit-shapes";
+import {
+  decideToast,
+  highWaterOf,
+  type ToastDecision,
+  type ToastHighWater,
+} from "./m3a-auto-fit-ordering";
 import { fail, recordOf, stringOf, uIntOf } from "./primitives";
 
 export { consumerView } from "./m3a-auto-fit-consumer-view";
@@ -21,14 +27,6 @@ import {
   handleTimerFire,
   handleUndoResponse,
 } from "./m3a-auto-fit-consumer-intents";
-
-interface ToastHighWater {
-  sessionId: string;
-  toastId: string;
-  toastSeq: number;
-  revision: number;
-  terminal: boolean;
-}
 
 export interface PendingUndo {
   toastId: string;
@@ -135,45 +133,21 @@ function resetSubscription(state: ConsumerState, generation: number): void {
   state.liveListenerGenerations = [generation];
 }
 
-type Decision = "accept" | "duplicate" | "stale" | "wrong-session" | "resurrect";
-
 function knownSessionId(state: ConsumerState): string | null {
   return state.toastHighWater?.sessionId ?? state.autoFitHighWater?.sessionId ?? null;
 }
 
+// 判序规则与生产提示窗共用（m3a-auto-fit-ordering.ts），这里只取状态里的高水位。
 export function considerToast(
   state: ConsumerState,
   incoming: AutoFitToastSnapshot,
   allowSessionReset: boolean,
-): Decision {
-  const high = state.toastHighWater;
-  if (high === null) {
-    const known = knownSessionId(state);
-    return known !== null && incoming.sessionId !== known ? "wrong-session" : "accept";
-  }
-  if (incoming.sessionId !== high.sessionId) {
-    return allowSessionReset ? "accept" : "wrong-session";
-  }
-  if (incoming.toastId === high.toastId && incoming.toastSeq === high.toastSeq) {
-    if (high.terminal && incoming.phase === "shown") {
-      return "resurrect";
-    }
-    if (incoming.revision < high.revision) {
-      return "stale";
-    }
-    return incoming.revision === high.revision ? "duplicate" : "accept";
-  }
-  return incoming.toastSeq <= high.toastSeq ? "stale" : "accept";
+): ToastDecision {
+  return decideToast(state.toastHighWater, knownSessionId(state), incoming, allowSessionReset);
 }
 
 export function updateToastHighWater(state: ConsumerState, incoming: AutoFitToastSnapshot): void {
-  state.toastHighWater = {
-    sessionId: incoming.sessionId,
-    toastId: incoming.toastId,
-    toastSeq: incoming.toastSeq,
-    revision: incoming.revision,
-    terminal: incoming.phase !== "shown",
-  };
+  state.toastHighWater = highWaterOf(incoming);
   state.toast = incoming;
   state.hiddenByTimerRevision = null;
 }

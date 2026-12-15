@@ -5,7 +5,7 @@ import {
   parseSetAutoFitToastHoldResponse,
   parseUndoAutoFitToastResponse,
   type AutoFitToastSnapshot,
-} from "./m3a-auto-fit-mirror";
+} from "./m3a-auto-fit-shapes";
 import {
   considerToast,
   gateStep,
