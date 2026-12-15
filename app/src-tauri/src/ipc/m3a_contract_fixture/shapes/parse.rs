@@ -6,7 +6,8 @@ use serde_json::Value;
 use super::{
     AutoFitHoldResult, AutoFitSnapshot, AutoFitToastPhase, AutoFitToastSnapshot,
     GetAutoFitStateResponse, GetAutoFitToastStateResponse, OpenMainForUndoRequest,
-    OpenMainForUndoResponse, OpenMainForUndoResult, SetAutoFitToastHoldRequest,
+    OpenMainForUndoResponse, OpenMainForUndoResult, ReportToastSurfaceEmptyRequest,
+    ReportToastSurfaceEmptyResponse, ReportToastSurfaceEmptyResult, SetAutoFitToastHoldRequest,
     SetAutoFitToastHoldResponse, UndoAutoFitToastRequest, UndoAutoFitToastResponse,
     UndoAutoFitToastResult, AUTO_FIT_HARD_CAP_MS, FORBIDDEN_FIELDS,
 };
@@ -354,4 +355,51 @@ pub(in crate::ipc::m3a_contract_fixture) fn parse_open_main_response(
         }
     }
     Ok(OpenMainForUndoResponse { result, toast })
+}
+
+pub(in crate::ipc::m3a_contract_fixture) fn parse_report_toast_surface_empty_request(
+    value: &Value,
+) -> Result<ReportToastSurfaceEmptyRequest, String> {
+    check_forbidden(value)?;
+    require_keys(value, &["sessionId", "lastToastSeq", "lastRevision"])?;
+    let request: ReportToastSurfaceEmptyRequest =
+        serde_json::from_value(value.clone()).map_err(|error| error.to_string())?;
+    if request.session_id.is_empty()
+        || ((request.last_toast_seq == 0) != (request.last_revision == 0))
+    {
+        return Err("request session/watermark".to_owned());
+    }
+    Ok(request)
+}
+
+pub(in crate::ipc::m3a_contract_fixture) fn parse_report_toast_surface_empty_response(
+    value: &Value,
+) -> Result<ReportToastSurfaceEmptyResponse, String> {
+    check_forbidden(value)?;
+    require_keys(value, &["result", "toast"])?;
+    let result: ReportToastSurfaceEmptyResult =
+        serde_json::from_value(value["result"].clone()).map_err(|e| e.to_string())?;
+    let toast = parse_toast_field(value)?;
+    match result {
+        ReportToastSurfaceEmptyResult::StaleState => {}
+        ReportToastSurfaceEmptyResult::Hidden => {
+            if let Some(snapshot) = &toast {
+                let terminal = matches!(
+                    snapshot.phase,
+                    AutoFitToastPhase::Consumed
+                        | AutoFitToastPhase::Expired
+                        | AutoFitToastPhase::Superseded
+                        | AutoFitToastPhase::Closed
+                );
+                if !terminal {
+                    return Err("hidden requires terminal or null toast".to_owned());
+                }
+            }
+        }
+        ReportToastSurfaceEmptyResult::StillActive => require_phase(
+            &toast,
+            &[AutoFitToastPhase::Shown, AutoFitToastPhase::UndoFailed],
+        )?,
+    }
+    Ok(ReportToastSurfaceEmptyResponse { result, toast })
 }

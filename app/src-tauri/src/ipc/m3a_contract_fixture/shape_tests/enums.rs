@@ -4,7 +4,8 @@ use serde_json::json;
 
 use super::super::shapes::{
     failure_category_for_reason_code, AutoFitHoldAction, AutoFitHoldResult, AutoFitToastPhase,
-    FailureCategory, OpenMainForUndoResult, UndoAutoFitToastResult, FORBIDDEN_FIELDS,
+    FailureCategory, OpenMainForUndoResult, ReportToastSurfaceEmptyResult, UndoAutoFitToastResult,
+    FORBIDDEN_FIELDS,
 };
 use super::{fixture, fixture_strings, wire};
 
@@ -147,6 +148,19 @@ fn m3a_枚举线缆值实际序列化且往返一致() {
             UndoAutoFitToastResult::Busy => "busy",
         }),
         fixture_strings(&doc, "enums", "undoAutoFitToastResult")
+    );
+    let report_results = [
+        ReportToastSurfaceEmptyResult::Hidden,
+        ReportToastSurfaceEmptyResult::StillActive,
+        ReportToastSurfaceEmptyResult::StaleState,
+    ];
+    assert_eq!(
+        wire(&report_results, |v| match v {
+            ReportToastSurfaceEmptyResult::Hidden => "hidden",
+            ReportToastSurfaceEmptyResult::StillActive => "still_active",
+            ReportToastSurfaceEmptyResult::StaleState => "stale_state",
+        }),
+        fixture_strings(&doc, "enums", "reportToastSurfaceEmptyResult")
     );
     let forbidden: Vec<String> = FORBIDDEN_FIELDS.iter().map(|s| (*s).to_owned()).collect();
     let fixture_forbidden: Vec<String> = doc["forbidden_fields"]

@@ -8,6 +8,7 @@ import {
   AUTO_FIT_TOAST_PHASES,
   FORBIDDEN_FIELDS,
   OPEN_MAIN_FOR_UNDO_RESULTS,
+  REPORT_TOAST_SURFACE_EMPTY_RESULTS,
   UNDO_AUTO_FIT_TOAST_RESULTS,
   failureCategoryForReasonCode,
   fixture,
@@ -18,6 +19,8 @@ import {
   parseM3aEmptyRequest,
   parseOpenMainForUndoRequest,
   parseOpenMainForUndoResponse,
+  parseReportToastSurfaceEmptyRequest,
+  parseReportToastSurfaceEmptyResponse,
   parseSetAutoFitToastHoldRequest,
   parseSetAutoFitToastHoldResponse,
   parseUndoAutoFitToastRequest,
@@ -39,6 +42,7 @@ describe("M3a 共享样例形状与兼容边界", () => {
       "get_auto_fit_state",
       "get_auto_fit_toast_state",
       "open_main_for_undo",
+      "report_toast_surface_empty",
       "set_auto_fit_toast_hold",
       "undo_auto_fit_toast",
     ]);
@@ -66,6 +70,19 @@ describe("M3a 共享样例形状与兼容边界", () => {
     const openMain = fixture.commands.open_main_for_undo;
     expect(parseOpenMainForUndoRequest(openMain.request)).toEqual(openMain.request);
     expect(parseOpenMainForUndoResponse(openMain.response)).toEqual(openMain.response);
+    const reportEmpty = fixture.commands.report_toast_surface_empty;
+    expect(parseReportToastSurfaceEmptyRequest(reportEmpty.request)).toEqual(reportEmpty.request);
+    // 全 0 水位表示本会话仅见过 toast: null 初始空态，合法。
+    expect(
+      parseReportToastSurfaceEmptyRequest({
+        sessionId: "session-1",
+        lastToastSeq: 0,
+        lastRevision: 0,
+      }),
+    ).toEqual({ sessionId: "session-1", lastToastSeq: 0, lastRevision: 0 });
+    expect(parseReportToastSurfaceEmptyResponse(reportEmpty.response)).toEqual(
+      reportEmpty.response,
+    );
     expect(parseAutoFitSnapshot(fixture.events["ipc://auto-fit-state-changed"])).toEqual(
       fixture.events["ipc://auto-fit-state-changed"],
     );
@@ -90,6 +107,9 @@ describe("M3a 共享样例形状与兼容边界", () => {
     }
     for (const variant of Object.values(variants.open_main_for_undo)) {
       expect(parseOpenMainForUndoResponse(variant)).toEqual(variant);
+    }
+    for (const variant of Object.values(variants.report_toast_surface_empty)) {
+      expect(parseReportToastSurfaceEmptyResponse(variant)).toEqual(variant);
     }
   });
 
@@ -122,6 +142,9 @@ describe("M3a 共享样例形状与兼容边界", () => {
     expect([...AUTO_FIT_HOLD_ACTIONS]).toEqual(fixture.enums.autoFitHoldAction);
     expect([...AUTO_FIT_HOLD_RESULTS]).toEqual(fixture.enums.autoFitHoldResult);
     expect([...OPEN_MAIN_FOR_UNDO_RESULTS]).toEqual(fixture.enums.openMainForUndoResult);
+    expect([...REPORT_TOAST_SURFACE_EMPTY_RESULTS]).toEqual(
+      fixture.enums.reportToastSurfaceEmptyResult,
+    );
     expect([...AUTO_FIT_FAILURE_CATEGORIES]).toEqual(fixture.enums.autoFitFailureCategory);
     expect([...FORBIDDEN_FIELDS]).toEqual(fixture.forbidden_fields);
     const codes = fixture.errors.map((error) => {
@@ -131,7 +154,7 @@ describe("M3a 共享样例形状与兼容边界", () => {
     expect(codes).toEqual(["invalid_argument", "not_implemented"]);
   });
 
-  it("授权矩阵全覆盖 7 动作 × 4 标签且按动作收窄", () => {
+  it("授权矩阵全覆盖 8 动作 × 4 标签且按动作收窄", () => {
     const labels = ["auto-fit-toast", "main", "group-tab", "other-view"];
     const actions = [
       "command:get_auto_fit_state",
@@ -139,12 +162,13 @@ describe("M3a 共享样例形状与兼容边界", () => {
       "command:undo_auto_fit_toast",
       "command:set_auto_fit_toast_hold",
       "command:open_main_for_undo",
+      "command:report_toast_surface_empty",
       "event:ipc://auto-fit-state-changed",
       "event:ipc://auto-fit-toast-changed",
     ];
     const expected = new Set(labels.flatMap((label) => actions.map((a) => `${label}|${a}`)));
     const actual = fixture.authorization.cases.map((c) => `${c.callerLabel}|${c.action}`);
-    expect(actual).toHaveLength(28);
+    expect(actual).toHaveLength(32);
     expect(new Set(actual)).toEqual(expected);
     expect(fixture.authorization.authorizedCallerLabelsByAction).toEqual({
       "command:get_auto_fit_state": ["main"],
@@ -152,6 +176,7 @@ describe("M3a 共享样例形状与兼容边界", () => {
       "command:undo_auto_fit_toast": ["auto-fit-toast"],
       "command:set_auto_fit_toast_hold": ["auto-fit-toast"],
       "command:open_main_for_undo": ["auto-fit-toast"],
+      "command:report_toast_surface_empty": ["auto-fit-toast"],
       "event:ipc://auto-fit-state-changed": ["main"],
       "event:ipc://auto-fit-toast-changed": ["auto-fit-toast"],
     });
@@ -173,6 +198,8 @@ describe("M3a 共享样例形状与兼容边界", () => {
       setAutoFitToastHoldRequest: (value) => parseSetAutoFitToastHoldRequest(value),
       setAutoFitToastHoldResponse: (value) => parseSetAutoFitToastHoldResponse(value),
       openMainForUndoResponse: (value) => parseOpenMainForUndoResponse(value),
+      reportToastSurfaceEmptyRequest: (value) => parseReportToastSurfaceEmptyRequest(value),
+      reportToastSurfaceEmptyResponse: (value) => parseReportToastSurfaceEmptyResponse(value),
     };
     for (const sample of fixture.invalid_samples) {
       const parse = parsers[sample.kind];

@@ -189,6 +189,30 @@ pub(super) struct OpenMainForUndoResponse {
     pub(super) toast: Option<AutoFitToastSnapshot>,
 }
 
+/// 空面报告水位：前端已观察到的最高 (toastSeq, revision)，只许同时为 0 或同时 ≥1。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ReportToastSurfaceEmptyRequest {
+    pub(super) session_id: String,
+    pub(super) last_toast_seq: u64,
+    pub(super) last_revision: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum ReportToastSurfaceEmptyResult {
+    Hidden,
+    StillActive,
+    StaleState,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ReportToastSurfaceEmptyResponse {
+    pub(super) result: ReportToastSurfaceEmptyResult,
+    pub(super) toast: Option<AutoFitToastSnapshot>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct GetAutoFitStateResponse {
@@ -247,6 +271,7 @@ mod parse;
 pub(super) use parse::{
     parse_auto_fit, parse_auto_fit_toast, parse_empty_m3a_request,
     parse_get_auto_fit_state_response, parse_get_auto_fit_toast_state_response, parse_hold_request,
-    parse_hold_response, parse_open_main_request, parse_open_main_response, parse_undo_request,
-    parse_undo_response,
+    parse_hold_response, parse_open_main_request, parse_open_main_response,
+    parse_report_toast_surface_empty_request, parse_report_toast_surface_empty_response,
+    parse_undo_request, parse_undo_response,
 };
