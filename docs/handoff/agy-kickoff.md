@@ -22,7 +22,7 @@
 - settings.py 只由你改；新增字段要给默认值、迁移，并有测试。
 - 先跑 uv run ruff format --check . && uv run ruff check . && uv run pytest；mypy 能过就过。失败要贴输出，不要说“应该没问题”。
 - 动真实窗口、热键、托盘的代码必须在我的 Windows 上实测，列出手动清单，克劳德大小姐会在真机上验收。
-- 直接开 PR（不用刻意用 Draft 省额度，也不用等打磨到完美才提 PR）。PR 创建/更新后，等待并检查 `chatgpt-codex-connector[bot]` 的审查结果（`gh pr view <n> --json comments,reviews` 与 `gh api repos/<owner>/<repo>/pulls/<n>/comments`）：若有 finding，直接在原分支修复、补回归测试、通过本地交叉审核与检查后 `git push` 更新 PR（必要时评论 `@codex review` 复检）；若提示额度耗尽（`status == "failed"`），在总结里诚实标注即可，不阻塞交付。
+- PR 与 Codex 审查按 docs/process/workflow.md 执行。
 - 自查共性边界（详见 `AGENTS.md`）：① 键位迁移或批量重绑前先检查目标冲突并统一解绑再注册；② 通过 `inspect.signature` 判定回调参数时兼容带默认值的可选位置参数；③ 浮层几何限制最大尺寸时同步扣除底部/边缘避让区（如 `avoid_bottom`）。
 - 不提交截图、.env、密钥、数据库；不编造命令；新增依赖先说明必要性。
 - 结束时给我：改了哪些文件、怎么测的、已知问题，并在总结末尾固定附带“移交本地 Windows Agent 验收提示词”章节（含分支名、本地命令、Windows 真机必测项、前后端文件边界）。

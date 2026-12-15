@@ -112,9 +112,7 @@ docs/research/     调研报告
 - 合并前本地通过：`uv run ruff format --check . && uv run ruff check . && uv run pytest`。
 - 71 建立工程后，新版改动另在 `app/` 依次运行 `npm ci`、`npm run lint`、`npm test`、`npm run build`，再在 `app/src-tauri/` 运行 `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings`、`cargo test --workspace --locked`。打包验证回到 `app/` 运行 `npm run tauri -- build --bundles nsis`，72 接入 CI 后核对实际作业。
 - **直接开 PR（不用 Draft 省额度）**：本地检查与[对应风险档位](docs/process/workflow.md#完成的定义)要求的审查通过后直接开 PR，不用刻意用 Draft PR 省额度，也不用等打磨到完美才提 PR。
-- **Codex PR 审核（参考，不阻塞）**：执行者提 PR 后即可结束任务，不要等待或轮询 Bot；由主管稍后查看 `chatgpt-codex-connector[bot]` 的审查结果（`gh pr view <n> --json comments,reviews` 与 `gh api repos/<owner>/<repo>/pulls/<n>/comments`）：
-  - 若有 finding，直接在对应分支修复、补回归测试，通过该档要求的复核与本地检查后 `git push` 更新 PR（必要时评论 `@codex review` 触发复检）；
-  - 若提示额度耗尽（`status == "failed"`），在总结中诚实标注即可，不阻塞交付。
+- **Codex PR 审核**：普通 Codex 代码审查按[工作流](docs/process/workflow.md#codex-手动审查)手动触发并处理意见；自动安全审查保留且独立运行，不改变其配置。
 - **移交本地 Windows 验收**：交接只发 Issue 与 PR 链接。先在 Issue 补齐分支、检查命令、真机必测项与文件边界，在 PR 记录结果。
 
 ## 执行顺序
