@@ -1,5 +1,6 @@
 // 提示窗宿主（#171）：按客户端创建并启动提示控制器，卸载时释放订阅。
-// 控制器在 effect 里创建，React StrictMode 的二次挂载不会用到已释放的实例。
+// 控制器在 effect 里创建，React StrictMode 的二次挂载不会用到已释放的实例；
+// 首次同步完成后才挂视图，视图第一次报告的可见性就是同步后的真实结果。
 import { useEffect, useState } from "react";
 
 import type { AutoFitToastClient } from "../ipc/m3a-auto-fit-client";
@@ -29,9 +30,17 @@ export function ToastHost({ client, onVisibilityChange, forceReducedMotion }: To
       undoneHoldMs: tokens.motion.undoneHoldMs,
       fadeMs: () => exitMs(undefined),
     });
-    setController(created);
-    void created.start();
+    let active = true;
+    // 先完成首次同步（订阅 + 拉取）再挂视图：否则视图以“空”首帧向宿主报告不可见，
+    // 真实提示窗会把后端刚以不激活方式显示的第一条提示立刻隐藏（PR #180 审查 1）。
+    void created.start().finally(() => {
+      if (active) {
+        setController(created);
+      }
+    });
     return () => {
+      active = false;
+      setController(null);
       created.dispose();
     };
   }, [client]);

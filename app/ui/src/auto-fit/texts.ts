@@ -54,7 +54,8 @@ export const STATUS_HINT = "在任务栏托盘的适窗菜单里打开、关闭�
 export const UNDO_PANEL_TEXT = {
   heading: "撤销没能完成",
   body: "上一次撤销没有把窗口恢复原位。可以再试一次，或者放弃这次撤销。",
-  restoring: "正在重试撤销…",
+  restoringHeading: "正在重试撤销",
+  restoringBody: "窗口正在恢复原位，完成后这里会自动收起。",
   retry: "重试",
   abandon: "放弃",
   failedAction: "操作没有成功，请稍后再试。",

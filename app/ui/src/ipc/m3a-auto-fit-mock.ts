@@ -349,14 +349,26 @@ export class MockAutoFitBackend {
     if (this.undoState.phase !== "retry_required" || toast === null || toast.phase !== "undo_failed") {
       throw this.notRetryError();
     }
+    // 契约：retry_undo 回“新一轮恢复开始后的状态”（restoring），终态随后经推送到达。
+    // 收尾排在本次响应之前的微任务里，刻意复现“终态推送先于响应”的乱序（PR #180 审查 2）。
     const outcome = this.nextOutcome;
-    if (outcome === "success") {
-      this.closeFailedToast(toast);
-      this.setUndoState(idleUndoState());
-    } else {
-      this.failToast(toast, outcome);
-    }
-    return { undoState: clone(this.undoState) };
+    this.setUndoState({
+      ...this.undoState,
+      phase: "restoring",
+      activeItemCount: this.undoState.failedCount,
+      failedCount: 0,
+      lastFailure: null,
+    });
+    const response = { undoState: clone(this.undoState) };
+    queueMicrotask(() => {
+      if (outcome === "success") {
+        this.closeFailedToast(toast);
+        this.setUndoState(idleUndoState());
+      } else {
+        this.failToast(toast, outcome);
+      }
+    });
+    return response;
   }
 
   private abandonFromMain(): AbandonUndoResponse {

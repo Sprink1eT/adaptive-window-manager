@@ -270,11 +270,11 @@ export class AutoFitToastController {
     this.high = highWaterOf(incoming);
     this.hiddenByTimerRevision = null;
     if (newRound) {
-      // 新一轮取代旧轮：旧轮的“已撤销”收尾与悬停意图都作废；
-      // 鼠标仍停在提示上时，新提示同样应当保活。
+      // 新一轮取代旧轮：旧轮的“已撤销”收尾与悬停意图都作废，悬停状态也不继承。
+      // 旧卡片卸载时浏览器不发离开事件，继承会让新提示被错误保活到 60 秒（PR #180 审查 3）；
+      // 指针真在新卡片上时，下一次移动会触发进入事件，再正常保活。
       this.clearUndone();
-      this.hoverWanted = this.pointerInside ? "hold" : null;
-      this.hoverRetried = false;
+      this.resetHover();
     }
     this.armExpiry();
     this.render();
@@ -339,6 +339,13 @@ export class AutoFitToastController {
         }
       }, fadeMs);
     }, this.undoneHoldMs);
+  }
+
+  /** 忘掉指针位置与悬停意图（卡片消失或换轮时调用）。在途请求照常收尾，不再补发。 */
+  private resetHover(): void {
+    this.pointerInside = false;
+    this.hoverWanted = null;
+    this.hoverRetried = false;
   }
 
   private clearUndone(): void {
@@ -433,6 +440,10 @@ export class AutoFitToastController {
 
   private render(): void {
     const next = this.computeView();
+    if (next.kind === "hidden") {
+      // 卡片已卸载，不会再收到离开事件：不能让残留的“在上面”影响之后的提示。
+      this.resetHover();
+    }
     if (JSON.stringify(next) === JSON.stringify(this.lastView)) {
       return;
     }
