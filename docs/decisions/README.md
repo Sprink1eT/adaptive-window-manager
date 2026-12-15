@@ -20,3 +20,4 @@
 | [0008](0008-delivery-order.md) | 提前交付新窗口适配，拆分多窗排布，每片配最小界面 | 已采纳 |
 | [0009](0009-cloud-review-and-merge.md) | Claude 云端复核与分级合并授权 | 已采纳 |
 | [0010](0010-design-language.md) | v0.4 设计语言：色块为底，量的时候给读数 | 已采纳 |
+| [0011](0011-design-language-amend.md) | 修订 0010 组标签字色与提示叠放 | 已采纳 |
