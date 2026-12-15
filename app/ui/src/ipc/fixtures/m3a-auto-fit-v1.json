@@ -5034,6 +5034,38 @@
     {
       "reasonCode": "snapshot_access_denied",
       "failureCategory": "blocked_by_system"
+    },
+    {
+      "reasonCode": "permission_denied",
+      "failureCategory": "blocked_by_system"
+    },
+    {
+      "reasonCode": "restore_blocked",
+      "failureCategory": "blocked_by_system"
+    },
+    {
+      "reasonCode": "moved_by_user",
+      "failureCategory": "moved_by_user"
+    },
+    {
+      "reasonCode": "state_mismatch",
+      "failureCategory": "unknown"
+    },
+    {
+      "reasonCode": "identity_mismatch",
+      "failureCategory": "unknown"
+    },
+    {
+      "reasonCode": "hidden",
+      "failureCategory": "unknown"
+    },
+    {
+      "reasonCode": "cloaked",
+      "failureCategory": "unknown"
+    },
+    {
+      "reasonCode": "api_failure",
+      "failureCategory": "unknown"
     }
   ]
 }
