@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use wm_core::frame_geometry::Rect;
 
-use super::{within, Ctx};
+use super::{within, Ctx, WindowInfo};
 use crate::ffi::{TestWindow, Wnd};
 use crate::ui_thread::UiCallError;
 
@@ -223,6 +223,30 @@ pub(super) fn step_focus_kept(ctx: &mut Ctx, expected: Rect) {
     run_focus_adapt(ctx, &mut active, expected, &idle);
 }
 
+/// 等待焦点目标新窗：Skipped 只收集脱敏原因，超时常规判失败并双窗收尾。
+fn wait_focus_window(
+    ctx: &mut Ctx,
+    win: &mut TestWindow,
+    active: &mut TestWindow,
+) -> Option<(WindowInfo, Vec<&'static str>)> {
+    match ctx.try_wait_new_window(Duration::from_secs(10), "焦点人工验收新窗出现") {
+        Ok(found) => Some(found),
+        Err(skipped) => {
+            ctx.check(
+                "focus_kept",
+                false,
+                &format!(
+                    "round=focus_kept stage=await_new_window observed_skipped={skipped:?} 等待新窗超时或通道关闭"
+                ),
+            );
+            win.destroy();
+            active.destroy();
+            ctx.drain_events_quiet(Duration::from_millis(400));
+            None
+        }
+    }
+}
+
 /// 静默且焦点已确认后建目标窗：不设延迟、不设闸门、不注入输入，
 /// 直接等生产适配并在写后回读复核（断言与原自动阶段一致不放宽）。
 fn run_focus_adapt(ctx: &mut Ctx, active: &mut TestWindow, expected: Rect, idle: &IdleFocus) {
@@ -233,7 +257,10 @@ fn run_focus_adapt(ctx: &mut Ctx, active: &mut TestWindow, expected: Rect, idle:
     let log_mark = ctx.log_mark();
     let mut win = TestWindow::create_target(300, 200, 520, 360);
     let edges_before = win.edges();
-    let info = ctx.wait_new_window("焦点人工验收新窗出现");
+    let (info, skipped) = match wait_focus_window(ctx, &mut win, active) {
+        Some(found) => found,
+        None => return,
+    };
     let outcome = ctx.wait_outcome(info.serial, Duration::from_secs(10), "焦点适配判定");
     let fg_after = active.foreground_hwnd();
     let focus_after = active.focus_hwnd();
@@ -267,7 +294,7 @@ fn run_focus_adapt(ctx: &mut Ctx, active: &mut TestWindow, expected: Rect, idle:
         "focus_kept",
         all_ok,
         &format!(
-            "round=focus_kept serial={} probe_reason={probe_reason} probe_interaction={probe_interaction} discover_signals={discover_signals} idle_waited_ms={} idle_age_ms={} fg_owner_before={fg_owner_before} fg_owner_after={fg_owner_after} fg_readback={} focus_readback={} active_self_owned={active_self_owned} win_self_owned={win_self_owned} active_distinct_win={active_distinct_win} same_ui_thread={same_ui_thread} fg_before_active={fg_before_ok} focus_before_active={focus_before_ok} adapted={} changed={} reason={} geom_ok={geom_ok} edges_changed={edges_changed} fg_active={fg_ok} focus_active={focus_ok}",
+            "round=focus_kept serial={} probe_reason={probe_reason} probe_interaction={probe_interaction} discover_signals={discover_signals} observed_skipped={skipped:?} idle_waited_ms={} idle_age_ms={} fg_owner_before={fg_owner_before} fg_owner_after={fg_owner_after} fg_readback={} focus_readback={} active_self_owned={active_self_owned} win_self_owned={win_self_owned} active_distinct_win={active_distinct_win} same_ui_thread={same_ui_thread} fg_before_active={fg_before_ok} focus_before_active={focus_before_ok} adapted={} changed={} reason={} geom_ok={geom_ok} edges_changed={edges_changed} fg_active={fg_ok} focus_active={focus_ok}",
             info.serial,
             idle.waited_ms,
             crate::idle::format_age_ms(idle.age_ms),

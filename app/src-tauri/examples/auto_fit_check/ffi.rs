@@ -97,13 +97,25 @@ impl TestWindow {
     /// 类建窗（标题栏与客户区同显提示），与目标窗不共享同一线程焦点队列，
     /// 随窗销毁同步关停独立线程。程序绝不主动激活它，焦点只能来自用户点击。
     pub fn create_focus_control(x: i32, y: i32, width: i32, height: i32) -> Self {
+        Self::create_prompt_independent(
+            "STEP 4: Click THIS window once, then hands off (stay still ~2s).",
+            x,
+            y,
+            width,
+            height,
+        )
+    }
+
+    /// 在独立 UI 线程实例上以自定义提示窗类建任意文案顶层窗（诊断触发窗用），
+    /// 随窗销毁同步关停独立线程；焦点只能来自用户真实点击或按键。
+    pub fn create_prompt_independent(text: &str, x: i32, y: i32, width: i32, height: i32) -> Self {
         let ui = new_independent_ui_thread().expect("独立 UI 线程应启动");
         Self::create_with(
             ui,
             true,
             true,
             "",
-            "STEP 4: Click THIS window once, then hands off (stay still ~2s).",
+            text,
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
             0,
             x,

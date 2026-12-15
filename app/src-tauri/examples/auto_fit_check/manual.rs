@@ -9,13 +9,40 @@ use wm_core::monitor_geometry::{convert_stored_geometry, CurrentMonitor, StoredG
 use wm_win::window_actions::enumerate_monitors;
 use wm_win::window_observation::ObservationEvent;
 
-use super::{within, Ctx};
+use super::{within, Ctx, WindowInfo};
 use crate::ffi::TestWindow;
 
 /// STEP 1 异步落库有界等待：事件旁路先于生产工作线程写库到达，
 /// 短间隔只读轮询等待落库（不放宽判据，超时仍如实判失败）。
 const STORE_SYNC_TIMEOUT: Duration = Duration::from_secs(2);
 const STORE_SYNC_POLL: Duration = Duration::from_millis(20);
+/// STEP 2/3 建窗前真实空闲等待上限（等待期冲突与干净命中的发现期防线）。
+const MANUAL_IDLE_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// 建窗前真实空闲等待：先提示用户松手静默，未达标直接判对应检查失败，
+/// 绝不继续建窗、绝不注入输入（复用既有只读 idle 等待，不改生产判定）。
+fn wait_manual_idle(ctx: &mut Ctx, check: &str) -> bool {
+    println!("{check}：请先松手静默 1-2 秒，待下一提示窗出现后再操作。");
+    let report = crate::idle::wait_real_idle(crate::idle::REQUIRED_IDLE_MS, MANUAL_IDLE_TIMEOUT);
+    let age_text = crate::idle::format_age_ms(report.age_ms);
+    if report.satisfied {
+        println!(
+            "{check} idle_wait_ok=true idle_waited_ms={} idle_age_ms={age_text}",
+            report.waited_ms
+        );
+        true
+    } else {
+        ctx.check(
+            check,
+            false,
+            &format!(
+                "idle_wait_ok=false idle_waited_ms={} idle_age_ms={age_text} idle_timed_out={} idle_query_failed={}",
+                report.waited_ms, report.timed_out, report.query_failed
+            ),
+        );
+        false
+    }
+}
 
 pub(super) fn run() -> i32 {
     wm_win::ensure_per_monitor_v2_aware();
@@ -38,6 +65,7 @@ pub(super) fn run() -> i32 {
             "缺少手调记录，无法核对焦点验收预期几何",
         ),
     }
+    crate::click_open_diag::run(&mut ctx);
     let (failures, cleaned) = ctx.finish();
     let mut failures = failures;
     if !cleaned {
@@ -114,8 +142,34 @@ fn step_manual_record(ctx: &mut Ctx) -> bool {
     stored.is_some()
 }
 
+/// 人工等待新窗：Skipped 只收集脱敏原因，超时常规判失败并销毁窗口（绝不 panic）。
+fn manual_wait_new_window(
+    ctx: &mut Ctx,
+    win: &mut TestWindow,
+    check: &str,
+    what: &str,
+) -> Option<(WindowInfo, Vec<&'static str>)> {
+    match ctx.try_wait_new_window(Duration::from_secs(10), what) {
+        Ok(found) => Some(found),
+        Err(skipped) => {
+            ctx.check(
+                check,
+                false,
+                &format!("observed_skipped={skipped:?} 等待新窗超时或通道关闭"),
+            );
+            win.destroy();
+            ctx.drain_events_quiet(Duration::from_millis(400));
+            None
+        }
+    }
+}
+
 /// 第 2 步：等待期冲突——新窗出现后 4 秒内真实拖动标题栏，验跳过零写入。
 fn step_wait_conflict(ctx: &mut Ctx) {
+    if !wait_manual_idle(ctx, "wait_conflict_skipped") {
+        ctx.rt().set_auto_fit_prewrite_delay_ms(0);
+        return;
+    }
     ctx.rt().set_auto_fit_prewrite_delay_ms(4000);
     let log_mark = ctx.log_mark();
     let mut second = TestWindow::create_prompt(
@@ -137,7 +191,16 @@ fn step_wait_conflict(ctx: &mut Ctx) {
         ctx.drain_outcomes_quiet(Duration::from_millis(200));
         return;
     }
-    let info = ctx.wait_new_window("等待期冲突新窗");
+    let (info, skipped) =
+        match manual_wait_new_window(ctx, &mut second, "wait_conflict_skipped", "等待期冲突新窗")
+        {
+            Some(found) => found,
+            None => {
+                ctx.rt().set_auto_fit_prewrite_delay_ms(0);
+                ctx.drain_outcomes_quiet(Duration::from_millis(200));
+                return;
+            }
+        };
     let outcome = ctx.wait_outcome(info.serial, Duration::from_secs(600), "等待期冲突判定");
     ctx.rt().set_auto_fit_prewrite_delay_ms(0);
     let probe_reason = ctx.probe_reason(log_mark, info.serial, &outcome.reason_code);
@@ -147,7 +210,7 @@ fn step_wait_conflict(ctx: &mut Ctx) {
         "wait_conflict_skipped",
         !outcome.adapted && outcome.reason_code == "user_interacting",
         &format!(
-            "round=wait_conflict_skipped serial={} outcome_kind={} reason={} probe_reason={probe_reason} probe_interaction={probe_interaction} discover_signals={discover_signals} 等待期拖动应触发跳过（若显示 adapted 说明未在 4 秒内真实拖动，请重试）",
+            "round=wait_conflict_skipped serial={} outcome_kind={} reason={} probe_reason={probe_reason} probe_interaction={probe_interaction} discover_signals={discover_signals} observed_skipped={skipped:?} 等待期拖动应触发跳过（若显示 adapted 说明未在 4 秒内真实拖动，请重试）",
             info.serial, outcome.outcome_kind, outcome.reason_code
         ),
     );
@@ -181,10 +244,18 @@ fn step_clean_hit(ctx: &mut Ctx) {
         ctx.check("hit_manual_geometry", false, "手调记录不可换算到当前显示器");
         return;
     };
+    if !wait_manual_idle(ctx, "hit_manual_geometry") {
+        return;
+    }
     let log_mark = ctx.log_mark();
     let mut third =
         TestWindow::create_prompt("STEP 3: Do not touch this window.", 340, 300, 520, 360);
-    let info = ctx.wait_new_window("命中手调几何新窗");
+    let (info, skipped) =
+        match manual_wait_new_window(ctx, &mut third, "hit_manual_geometry", "命中手调几何新窗")
+        {
+            Some(found) => found,
+            None => return,
+        };
     let pre_rect = info.rect.expect("应有适配前矩形");
     let outcome = ctx.wait_outcome(info.serial, Duration::from_secs(30), "命中判定");
     let probe_reason = ctx.probe_reason(log_mark, info.serial, &outcome.reason_code);
@@ -194,7 +265,7 @@ fn step_clean_hit(ctx: &mut Ctx) {
         "hit_manual_geometry",
         outcome.adapted && within(ctx.visible(&info.identity), expected),
         &format!(
-            "round=hit_manual_geometry serial={} outcome_kind={} reason={} probe_reason={probe_reason} probe_interaction={probe_interaction} discover_signals={discover_signals} 回读应达手调几何换算值 {expected:?}，实际 {outcome:?}",
+            "round=hit_manual_geometry serial={} outcome_kind={} reason={} probe_reason={probe_reason} probe_interaction={probe_interaction} discover_signals={discover_signals} observed_skipped={skipped:?} 回读应达手调几何换算值 {expected:?}，实际 {outcome:?}",
             info.serial, outcome.outcome_kind, outcome.reason_code
         ),
     );

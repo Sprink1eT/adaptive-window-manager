@@ -7,6 +7,9 @@
 #![cfg_attr(not(windows), allow(dead_code))]
 
 #[cfg(windows)]
+#[path = "auto_fit_check/click_open_diag.rs"]
+mod click_open_diag;
+#[cfg(windows)]
 #[path = "auto_fit_check/diag.rs"]
 mod diag;
 #[cfg(windows)]
