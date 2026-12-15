@@ -63,8 +63,9 @@ fn valid_manual_record_then_new_window_proposes_target() {
     assert_eq!(candidate.cache_revision(), 1);
     assert_eq!(candidate.discovered_at_ms(), OBSERVED_MS);
     assert_eq!(candidate.deadline_ms(), DEADLINE_MS);
+    assert!(candidate.policy_instance_id() > 0);
     assert_eq!(
-        policy.verify_before_write(&candidate, common::pre_write(gate(1, NEW_WIN))),
+        policy.verify_before_write(candidate, common::pre_write(gate(1, NEW_WIN))),
         PreWriteDecision::Approved {
             target_rect: target
         }
@@ -82,6 +83,24 @@ fn manual_update_latest_wins_and_revision_increments() {
     assert_eq!(policy.cached_geometry(app(1)), Some(latest));
     let candidate = propose(&mut policy, discovery(gate(1, NEW_WIN)));
     assert_eq!(candidate.target_rect(), latest);
+    assert_eq!(candidate.cache_revision(), 2);
+}
+
+#[test]
+fn manual_record_for_seen_window_still_updates_cache() {
+    // 回归：发现期登记进 seen 的窗口不阻断用户后续手动调整记录，
+    // 手动偏好与自动适配彼此独立，关闭/开启开关也不影响手动记录。
+    let mut policy = policy_with_manual(rect(10, 20, 800, 600));
+    propose(&mut policy, discovery(gate(1, NEW_WIN)));
+    let updated = rect(5, 6, 700, 500);
+    assert_eq!(
+        policy.record_manual_geometry(manual(gate(1, NEW_WIN), updated)),
+        RecordOutcome::Recorded { cache_revision: 2 }
+    );
+    assert_eq!(policy.cached_geometry(app(1)), Some(updated));
+    // 下一次新窗口应命中更新后的手动几何。
+    let candidate = propose(&mut policy, discovery(gate(1, NEW_WIN + 1)));
+    assert_eq!(candidate.target_rect(), updated);
     assert_eq!(candidate.cache_revision(), 2);
 }
 

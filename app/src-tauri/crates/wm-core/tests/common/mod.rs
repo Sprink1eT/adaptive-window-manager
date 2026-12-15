@@ -5,7 +5,7 @@ use wm_core::auto_fit_policy::{
     AdjustPermission, AppId, AutoFitPolicy, Candidate, DiscoveryDecision, DiscoveryObservation,
     DisplayState, ElevationState, GateSnapshot, GeometrySource, IdentityState, InteractionState,
     ManualGeometryObservation, NewWindowOrigin, PreWriteObservation, PrivacyState, SkipReason,
-    WindowId, WindowValidity,
+    WaitInteractionState, WindowId, WindowValidity,
 };
 use wm_core::frame_geometry::Rect;
 
@@ -81,6 +81,7 @@ pub fn discovery(gate: GateSnapshot) -> DiscoveryObservation {
 pub fn pre_write(gate: GateSnapshot) -> PreWriteObservation {
     PreWriteObservation {
         gate,
+        wait_interaction: WaitInteractionState::NoInteraction,
         switch_enabled: true,
         switch_generation: SWITCH_GEN,
         now_ms: OBSERVED_MS + 100,
@@ -102,6 +103,11 @@ pub fn propose(policy: &mut AutoFitPolicy, observation: DiscoveryObservation) ->
         DiscoveryDecision::Propose { candidate, .. } => candidate,
         other => panic!("expected Propose, got {other:?}"),
     }
+}
+
+/// 为应用 1 的新窗口 `win_raw` 签发候选；复核按值消费候选，故每个用例须各签发一次。
+pub fn propose_fresh(policy: &mut AutoFitPolicy, win_raw: u64) -> Candidate {
+    propose(policy, discovery(gate(1, win_raw)))
 }
 
 /// 在带缓存的新策略上断言一次发现跳过（每次用例独立策略，避免登记状态相互干扰）。

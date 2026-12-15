@@ -172,7 +172,27 @@ pub struct GateSnapshot {
     pub interaction: InteractionState,
 }
 
+/// 窗口实例键：窗口标识与实例代次的组合；句柄回收代次变化时键不同，
+/// 故登记与清理都按实例而非裸句柄进行。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct WindowInstance {
+    pub window_id: WindowId,
+    pub generation: u64,
+}
+
+impl GateSnapshot {
+    /// 本快照所属的窗口实例键。
+    pub const fn instance(&self) -> WindowInstance {
+        WindowInstance {
+            window_id: self.window_id,
+            generation: self.window_generation,
+        }
+    }
+}
+
 /// 手动几何记录的观察输入（仅在 [`GeometrySource::ManualCompleted`] 等全部门通过后入缓存）。
+/// 手动调整几何与自动适配开关相互独立：关闭开关仅禁用自动适配，不阻止记住用户手动偏好；
+/// 重开开关也绝不追溯调整已有窗口（已有窗口在发现期即被拒绝）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ManualGeometryObservation {
     pub gate: GateSnapshot,
@@ -193,10 +213,22 @@ pub struct DiscoveryObservation {
     pub observed_at_ms: u64,
 }
 
+/// 等待适配期间是否发生过交互（只记发生与否，不采集任何按键内容）：
+/// 写前瞬间恢复空闲也不能洗白等待期的交互，`Observed` 与 `Unknown` 一律跳过。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum WaitInteractionState {
+    NoInteraction,
+    /// 等待期间观测到拖动或打字等交互。
+    Observed,
+    /// 等待期间是否发生过交互无法确认。
+    Unknown,
+}
+
 /// 写前复核观察输入：与候选签发时的快照逐项重判，不沿用发现期结论。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PreWriteObservation {
     pub gate: GateSnapshot,
+    pub wait_interaction: WaitInteractionState,
     pub switch_enabled: bool,
     pub switch_generation: u64,
     pub now_ms: u64,
@@ -210,6 +242,8 @@ pub enum SkipReason {
     SwitchDisabled,
     /// 开关已重开但代次与候选签发时不同，旧候选失效。
     StaleSwitchGeneration,
+    /// 候选非本策略实例签发、已被消费，或其窗口已关闭撤回。
+    ForeignOrConsumedCandidate,
     /// 已有窗口，不是刚出现的新窗。
     ExistingWindow,
     /// 重复出现事件：同一窗口实例已被登记过。
@@ -273,9 +307,12 @@ pub enum RecordOutcome {
     Rejected { reason: SkipReason },
 }
 
-/// 发现期通过后签发的候选：字段私有，外界无法伪造或改写，只能交回写前复核。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// 发现期通过后签发的一次性候选令牌：不可复制，只能按值交回签发它的策略实例复核一次；
+/// 无论批准或跳过都永久失效，外界无法伪造（字段私有且须在来源策略的待写集合登记）。
+#[derive(Debug, PartialEq, Eq)]
 pub struct Candidate {
+    pub(super) policy_instance_id: u64,
+    pub(super) candidate_id: u64,
     pub(super) app_id: AppId,
     pub(super) window_id: WindowId,
     pub(super) window_generation: u64,
@@ -287,6 +324,14 @@ pub struct Candidate {
 }
 
 impl Candidate {
+    /// 签发该候选的策略实例编号（全局单调，仅供日志与错配诊断）。
+    pub const fn policy_instance_id(&self) -> u64 {
+        self.policy_instance_id
+    }
+    /// 来源策略内单调递增的候选编号。
+    pub const fn candidate_id(&self) -> u64 {
+        self.candidate_id
+    }
     pub const fn app_id(&self) -> AppId {
         self.app_id
     }
@@ -314,8 +359,8 @@ impl Candidate {
     }
 }
 
-/// 发现期结论。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// 发现期结论（候选不可复制，故本枚举也不可复制）。
+#[derive(Debug, PartialEq, Eq)]
 pub enum DiscoveryDecision {
     /// 命中缓存，提出目标几何；仍须经写前复核才可写入。
     Propose {

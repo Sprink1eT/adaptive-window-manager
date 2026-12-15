@@ -1,17 +1,22 @@
 //! 自动适配策略状态机：手动缓存、已登记窗口实例与候选签发（类型见父模块）。
 //!
 //! 判定先后固定为：开关关闭 → 来源/重复 → 身份 → 有效性 → 隐私 → 提权 → 权限 → 交互 → 过期 → 缓存。
-//! 写入前复核再依次核对开关代次、窗口身份与缓存修订，首次发现通过不构成放行依据。
+//! 写入前复核先消费候选（批准或跳过都永久失效），再依次核对开关代次（含已观测最高代次）、
+//! 窗口身份、等待期交互与缓存修订，首次发现通过不构成放行依据。
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::{
     AdjustPermission, AppId, Candidate, DiscoveryDecision, DiscoveryObservation, DisplayState,
     ElevationState, GateSnapshot, GeometrySource, IdentityState, InteractionState,
     ManualGeometryObservation, NewWindowOrigin, PreWriteDecision, PreWriteObservation,
-    PrivacyState, RecordOutcome, SkipReason, WindowId, WindowValidity,
+    PrivacyState, RecordOutcome, SkipReason, WaitInteractionState, WindowInstance, WindowValidity,
 };
 use crate::frame_geometry::Rect;
+
+/// 全局策略实例编号来源（单调递增，保证不同实例签发的候选不被彼此误认）。
+static NEXT_POLICY_INSTANCE_ID: AtomicU64 = AtomicU64::new(1);
 
 /// 某应用最近一次有效手动几何及其修订号。
 #[derive(Clone, Copy, Debug)]
@@ -20,12 +25,16 @@ struct CachedGeometry {
     revision: u64,
 }
 
-/// 新窗自动适配策略：手动缓存、已登记窗口实例与候选签发（纯内存，不落盘）。
+/// 新窗自动适配策略：手动缓存、已登记窗口实例、待写候选与已观测最高开关代次（纯内存，不落盘）。
 #[derive(Debug)]
 pub struct AutoFitPolicy {
     grace_period_ms: u64,
+    policy_instance_id: u64,
+    next_candidate_id: u64,
+    latest_switch_generation: u64,
     cache: HashMap<AppId, CachedGeometry>,
-    seen_windows: HashSet<(WindowId, u64)>,
+    seen_windows: HashSet<WindowInstance>,
+    pending_candidates: HashMap<u64, WindowInstance>,
 }
 
 impl AutoFitPolicy {
@@ -36,14 +45,26 @@ impl AutoFitPolicy {
         }
         Some(Self {
             grace_period_ms,
+            policy_instance_id: NEXT_POLICY_INSTANCE_ID.fetch_add(1, Ordering::Relaxed),
+            next_candidate_id: 0,
+            latest_switch_generation: 0,
             cache: HashMap::new(),
             seen_windows: HashSet::new(),
+            pending_candidates: HashMap::new(),
         })
     }
 
     /// 读取某应用当前手动几何（只读快照，不登记窗口、不消耗候选资格）。
     pub fn cached_geometry(&self, app_id: AppId) -> Option<Rect> {
         self.cache.get(&app_id).map(|cached| cached.rect)
+    }
+
+    /// 窗口已确认关闭后的清理：撤下该实例的发现登记并撤回其待写候选，避免长驻无界增长；
+    /// 不清除应用手动缓存。仅应在平台确认关闭或销毁后调用，句柄回收的新实例须带新代次。
+    pub fn forget_window(&mut self, window: WindowInstance) {
+        self.seen_windows.remove(&window);
+        self.pending_candidates
+            .retain(|_, pending| *pending != window);
     }
 
     /// 记录一次手动几何：来源、显示态、几何合法性与全部门禁须同时通过，否则既不建档也不覆盖。
@@ -93,10 +114,12 @@ impl AutoFitPolicy {
     pub fn discover_new_window(&mut self, observation: DiscoveryObservation) -> DiscoveryDecision {
         let skip = |reason| DiscoveryDecision::Skip { reason };
         let gate = observation.gate;
+        self.latest_switch_generation = self
+            .latest_switch_generation
+            .max(observation.switch_generation);
         // 登记与判定分离：先记下首次出现，后续失败路径返回时该实例也已消耗。
-        let first_sighting = self
-            .seen_windows
-            .insert((gate.window_id, gate.window_generation));
+        let instance = gate.instance();
+        let first_sighting = self.seen_windows.insert(instance);
         if !observation.switch_enabled {
             return skip(SkipReason::SwitchDisabled);
         }
@@ -124,7 +147,12 @@ impl AutoFitPolicy {
         let Some(cached) = self.cache.get(&gate.app_id) else {
             return skip(SkipReason::NoCachedGeometry);
         };
+        self.next_candidate_id = self.next_candidate_id.saturating_add(1);
+        let candidate_id = self.next_candidate_id;
+        self.pending_candidates.insert(candidate_id, instance);
         let candidate = Candidate {
+            policy_instance_id: self.policy_instance_id,
+            candidate_id,
             app_id: gate.app_id,
             window_id: gate.window_id,
             window_generation: gate.window_generation,
@@ -140,17 +168,31 @@ impl AutoFitPolicy {
         }
     }
 
-    /// 写前二次复核：以当下快照重判全部门禁与代次/期限/缓存修订，任一变化即拦截。
+    /// 写前二次复核：按值消费候选——入口先核对来源实例并从待写集合移除，
+    /// 无论本次批准或跳过该候选都永久失效；其余以当下快照重判全部门禁与代次/期限/缓存修订。
     pub fn verify_before_write(
-        &self,
-        candidate: &Candidate,
+        &mut self,
+        candidate: Candidate,
         observation: PreWriteObservation,
     ) -> PreWriteDecision {
         let skip = |reason| PreWriteDecision::Skip { reason };
+        self.latest_switch_generation = self
+            .latest_switch_generation
+            .max(observation.switch_generation);
+        if candidate.policy_instance_id != self.policy_instance_id
+            || self
+                .pending_candidates
+                .remove(&candidate.candidate_id)
+                .is_none()
+        {
+            return skip(SkipReason::ForeignOrConsumedCandidate);
+        }
         if !observation.switch_enabled {
             return skip(SkipReason::SwitchDisabled);
         }
-        if observation.switch_generation != candidate.switch_generation {
+        if observation.switch_generation != candidate.switch_generation
+            || candidate.switch_generation != self.latest_switch_generation
+        {
             return skip(SkipReason::StaleSwitchGeneration);
         }
         let gate = observation.gate;
@@ -159,6 +201,11 @@ impl AutoFitPolicy {
             || gate.window_generation != candidate.window_generation
         {
             return skip(SkipReason::WindowIdentityChanged);
+        }
+        match observation.wait_interaction {
+            WaitInteractionState::NoInteraction => {}
+            WaitInteractionState::Observed => return skip(SkipReason::UserInteracting),
+            WaitInteractionState::Unknown => return skip(SkipReason::InteractionUnknown),
         }
         if let Some(reason) = gate_skip_reason(&gate) {
             return skip(reason);
