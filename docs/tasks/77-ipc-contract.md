@@ -363,7 +363,7 @@
 | 提示展示 | 后端在一次自动适配成功后 → `ipc://auto-fit-toast-changed` 事件与 `get_auto_fit_toast_state` 拉取 → `auto-fit-toast` 提示窗 | 只有将来获准的 `auto-fit-toast` 标签可订阅/调用；禁止全局广播，不得照搬撤销状态的全局发送 | 一次适配一轮提示（见下方相位机），至终态墓碑 |
 | 绑定撤销 | 提示窗点击 → `undo_auto_fit_toast`（携带期望会话/提示/令牌/修订）→ 后端按检查顺序复核后只撤销绑定组 → 标签按响应快照更新 | 命令调用方必须是获准标签；框架给出的调用方标签是唯一凭据，前端自报标签名不算授权 | 单次意图止于响应应用 |
 
-权限落点分三层、缺一不可（沿 M2 先例）：① 独立能力文件只授获准标签最小 `listen`/`unlisten`；② 后端只向获准标签定向投递（`emit_to` 一类），开关事件只到 `main`、提示事件只到 `auto-fit-toast`，互不串扰；③ 每条 M3a 命令在读任何状态前先核验框架调用方标签，未授权直接拒绝且不回带任何快照，复用既有错误形状 `invalid_argument { field: "caller", reason: "unauthorized_caller" }`（样例 `errors` 段锁定，与 M2 同形）。授权矩阵（样例 `authorization` 段，7 动作 × 4 标签笛卡尔全覆盖）在双端测试中锁定：`get_auto_fit_state` 与开关事件仅 `main`；`get_auto_fit_toast_state`、`undo_auto_fit_toast`、`set_auto_fit_toast_hold`、`open_main_for_undo` 与提示事件仅 `auto-fit-toast`；`main` 与 `group-tab` 调用束缚式命令一律拒绝，`other-view` 一律拒绝。
+权限落点分三层、缺一不可（沿 M2 先例）：① 独立能力文件只授获准标签最小 `listen`/`unlisten`；② 后端只向获准标签定向投递（`emit_to` 一类），开关事件只到 `main`、提示事件只到 `auto-fit-toast`，互不串扰；③ 每条 M3a 命令在读任何状态前先核验框架调用方标签，未授权直接拒绝且不回带任何快照，复用既有错误形状 `invalid_argument { field: "caller", reason: "unauthorized_caller" }`（样例 `errors` 段锁定，与 M2 同形）。授权矩阵（样例 `authorization` 段，7 动作 × 4 标签笛卡尔全覆盖）在双端测试中锁定：`get_auto_fit_state` 与开关事件仅 `main`；`get_auto_fit_toast_state`、`undo_auto_fit_toast`、`set_auto_fit_toast_hold`、`open_main_for_undo` 与提示事件仅 `auto-fit-toast`；`main` 与 `group-tab` 调用束缚式命令一律拒绝，`other-view` 一律拒绝。**既有全局事件 `ipc://undo-state-changed` 携带完整 `UndoState`（含 `lastFailure.windowId` 与原始 `reasonCode`），绝不得投递或暴露给 `auto-fit-toast` 提示窗**——提示窗只订阅定向投递的脱敏提示事件（`ipc://auto-fit-toast-changed`），开关状态事件亦只到 `main`；该投递隔离的运行时落实（含全局事件不得广播到提示标签的核对）留待 #170 实施单，本契约只冻结边界、不冒充已落实。
 
 提示窗的不激活保证由原生端承担：创建方式（不激活显示）、不抢焦点、关闭后不夺回焦点均属实施单的平台职责，本增补只冻结前端禁令——前端提示视图绝不得主动 `focus()` 或以显示为由请求激活，前端代码评审（#171）须核对这一读路径。
 
@@ -398,7 +398,7 @@
 | `set_auto_fit_toast_hold` | `{ sessionId, toastId, undoToken, expectedRevision, action: "hold" \| "release" }` | `{ result, toast }`，见悬停一节 | 仅 `auto-fit-toast`：鼠标进入/离开的悬停保活 |
 | `open_main_for_undo` | `{ sessionId, toastId, undoToken, expectedRevision }` | `{ result, toast }`，见开主窗一节 | 仅 `auto-fit-toast`：仅当前失败提示可请求原生打开并聚焦主窗撤销处 |
 
-`undo_auto_fit_toast` 响应：`result ∈ undone \| undo_failed_retry_required \| already_consumed \| expired \| superseded \| stale_state \| busy`；`toast` 为该提示处置后的快照（`null` 只允许配 `stale_state`，即会话不存在或该轮提示在本会话未知时、不泄露跨会话快照）。**响应不携带 `undoState`**：完整 `UndoState`（含 `lastFailure.windowId` 与原始 `reasonCode`）只允许出现在 `main` 的 v1 通道（`get_undo_state`/`undo_last`/`retry_undo`/`abandon_undo` 与 `ipc://undo-state-changed`，既有形状一字不动），提示窗只收脱敏后的 `toast` 快照——双端校验器对提示快照与束缚式响应递归拒绝 `undoState`/`lastFailure`/`reasonCode`/`windowId`（样例反例锁定）。失败结果以 `toast.failureCategory` 表达（映射见下）。结果与快照相位的耦合由双端校验器强制（样例反例锁定）：
+`undo_auto_fit_toast` 响应：`result ∈ undone \| undo_failed_retry_required \| already_consumed \| expired \| superseded \| stale_state \| busy`；`toast` 为该提示处置后的快照（`null` 只允许配 `stale_state`，即会话不存在或该轮提示在本会话未知时、不泄露跨会话快照）。**响应不携带 `undoState`**：完整 `UndoState`（含 `lastFailure.windowId` 与原始 `reasonCode`）只允许出现在 `main` 的 v1 通道（`get_undo_state`/`undo_last`/`retry_undo`/`abandon_undo` 与 `ipc://undo-state-changed`，既有形状一字不动），该全局事件**绝不得投递或暴露给 `auto-fit-toast` 提示窗**（运行时隔离留 #170 落实，见上文权限隔离），提示窗只收脱敏后的 `toast` 快照——双端校验器对提示快照与束缚式响应递归拒绝 `undoState`/`lastFailure`/`reasonCode`/`windowId`（样例反例锁定）。失败结果以 `toast.failureCategory` 表达（映射见下）。结果与快照相位的耦合由双端校验器强制（样例反例锁定）：
 
 | `result` | `toast.phase` | 语义 |
 | --- | --- | --- |
@@ -410,7 +410,7 @@
 | `stale_state` | `null` 或任意相位快照 | 会话/提示/令牌/期望修订不合期望值，未消费提示，并回带当前快照供对账（`toast: null` 时不回带） |
 | `busy` | `shown` | 有未完成操作（后端内部 `UndoState` 非待命，前端只见提示未被消费）；提示不消费、修订不变，前端可再次点击 |
 
-**失败分类映射（后端义务，双端参考映射与样例 `failure_category_mapping` 表对拍）：** 后端在绑定撤销整轮结束于待重试时，取既有 `UndoState.lastFailure.reasonCode` 按下表映射为 `failureCategory`，原始码不透传：`window_gone`/`window_not_found`/`process_gone` → `window_closed`；`blocked_by_uipi`/`access_denied`/`permission_denied`/`restore_blocked` → `blocked_by_system`；`identity_mismatch`/`window_moved`/`moved_by_user` → `moved_by_user`（身份已变多为用户移动/替换后的窗口）；其余一切（含缺失、未识别、泛型 `restore_failed`）→ `unknown` 安全降级。表随样例锁定，新增映射须同时改样例表与双端参考映射。
+**失败分类映射（后端义务，双端参考映射与样例 `failure_category_mapping` 表对拍）：** 后端在绑定撤销整轮结束于待重试时，取既有 `UndoState.lastFailure.reasonCode` 按下表映射为 `failureCategory`，原始码不透传。映射只收录有真实产生点的稳定码（据 `crates/wm-win/src/window_restore.rs` 的 `RestoreFailureReason::code()`、`window_write.rs` 的 `WriteOutcome::reason_code()`/`snapshot_code()` 与运行时 `win32_backend` 的实发码逐项核对）：`window_gone`/`window_not_found`/`process_gone` → `window_closed`；`elevated_window`/`blocked_by_uipi`/`access_denied`/`snapshot_access_denied`（系统权限/提权类）→ `blocked_by_system`；其余一切（含缺失、未识别、泛型 `restore_failed`、`hidden`/`cloaked`/`api_failure` 等）→ `unknown` 安全降级。**`state_mismatch` 与 `identity_mismatch` 明确映射为 `unknown`**：它们只证明读回状态或窗口身份不符，绝不能凭空推断为用户移动；当前真实产生码中不存在专属用户移动原因码，故 `moved_by_user` 类别暂无映射条目，未来只有先出现专属明确码并更新本表与双端参考映射后才可归类。双端测试显式断言 `state_mismatch`/`identity_mismatch` 均降级 `unknown`。表随样例锁定，新增映射须同时改样例表与双端参考映射。
 
 正常竞态（过期、被取代、重复、忙、栈变化）一律走结果枚举表达、不抛错，未授权与纯形状错误才走既有 `IpcError`。实施时不得再为同一竞态另造错误码覆盖结果枚举。
 

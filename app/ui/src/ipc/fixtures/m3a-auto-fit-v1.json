@@ -4783,11 +4783,11 @@
               "width": 820,
               "height": 640
             },
-            "failureCategory": "moved_by_user"
+            "failureCategory": "window_closed"
           },
           "expect": {
             "toastRevision": 4,
-            "failureCategory": "moved_by_user",
+            "failureCategory": "window_closed",
             "promptVisible": true
           }
         },
@@ -5020,6 +5020,10 @@
       "failureCategory": "window_closed"
     },
     {
+      "reasonCode": "elevated_window",
+      "failureCategory": "blocked_by_system"
+    },
+    {
       "reasonCode": "blocked_by_uipi",
       "failureCategory": "blocked_by_system"
     },
@@ -5028,24 +5032,8 @@
       "failureCategory": "blocked_by_system"
     },
     {
-      "reasonCode": "permission_denied",
+      "reasonCode": "snapshot_access_denied",
       "failureCategory": "blocked_by_system"
-    },
-    {
-      "reasonCode": "restore_blocked",
-      "failureCategory": "blocked_by_system"
-    },
-    {
-      "reasonCode": "identity_mismatch",
-      "failureCategory": "moved_by_user"
-    },
-    {
-      "reasonCode": "window_moved",
-      "failureCategory": "moved_by_user"
-    },
-    {
-      "reasonCode": "moved_by_user",
-      "failureCategory": "moved_by_user"
     }
   ]
 }

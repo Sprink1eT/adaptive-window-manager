@@ -29,6 +29,10 @@ fn m3a_失败分类映射与样例表一致() {
         Some("restore_failed"),
         Some("query_failed"),
         Some("Bad Code!"),
+        // 真实产生码但不证明用户移动：身份/状态不符一律降级 unknown（#174 补充）。
+        Some("state_mismatch"),
+        Some("identity_mismatch"),
+        Some("state_changed_during_write"),
     ] {
         assert_eq!(
             failure_category_for_reason_code(bad),

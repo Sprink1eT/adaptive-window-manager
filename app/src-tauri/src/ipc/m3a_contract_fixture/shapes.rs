@@ -51,15 +51,16 @@ pub(super) enum FailureCategory {
 }
 
 /// 契约映射表（与样例 failure_category_mapping 逐项对拍，缺失/未识别一律 Unknown）。
+/// 表内码均有真实产生点（wm-win 的 window_restore/window_write 与运行时
+/// win32_backend）；`identity_mismatch`/`state_mismatch` 只证明身份或状态不符，
+/// 不能证明用户移动，严禁归 MovedByUser——当前无专属用户移动码，映射表
+/// 暂无 MovedByUser 条目，未来须先有专属码证据再扩表。
 pub(super) fn failure_category_for_reason_code(reason_code: Option<&str>) -> FailureCategory {
     match reason_code {
         Some("window_gone" | "window_not_found" | "process_gone") => FailureCategory::WindowClosed,
-        Some("blocked_by_uipi" | "access_denied" | "permission_denied" | "restore_blocked") => {
-            FailureCategory::BlockedBySystem
-        }
-        Some("identity_mismatch" | "window_moved" | "moved_by_user") => {
-            FailureCategory::MovedByUser
-        }
+        Some(
+            "elevated_window" | "blocked_by_uipi" | "access_denied" | "snapshot_access_denied",
+        ) => FailureCategory::BlockedBySystem,
         _ => FailureCategory::Unknown,
     }
 }

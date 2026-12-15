@@ -99,7 +99,19 @@ describe("M3a 共享样例形状与兼容边界", () => {
         pair.failureCategory,
       );
     }
-    for (const bad of [null, undefined, 42, "", "Bad Code!", "restore_failed", "query_failed"]) {
+    for (const bad of [
+      null,
+      undefined,
+      42,
+      "",
+      "Bad Code!",
+      "restore_failed",
+      "query_failed",
+      // 真实产生码但不证明用户移动：身份/状态不符一律降级 unknown（#174 补充）。
+      "state_mismatch",
+      "identity_mismatch",
+      "state_changed_during_write",
+    ]) {
       expect(failureCategoryForReasonCode(bad)).toBe("unknown");
     }
   });
