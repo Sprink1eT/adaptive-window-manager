@@ -1,7 +1,7 @@
 //! 自动适配提示窗托管层（#170）：动态建窗、不激活显示、定时隐藏。
 //!
 //! 平台保证归原生端：窗口以 transparent/decorations=false/skip_taskbar/
-//! always_on_top/resizable=false/shadow=false/visible=false 创建（同
+//! always_on_top/resizable=false/shadow=false/visible=false 创建，禁用初始和后续聚焦（同
 //! index.html，宽 320 逻辑像素，主屏工作区右下角）；Windows 下另加
 //! WS_EX_NOACTIVATE 并以 SWP_NOACTIVATE|SWP_SHOWWINDOW 显示，绝不激活、
 //! 不夺输入焦点（前端视图亦禁 focus，与本层共同兑现 ADR 0008）。
@@ -264,22 +264,41 @@ fn ensure_toast_window_on_main(app: &tauri::AppHandle<tauri::Wry>) -> Option<tau
     if let Some(window) = app.get_webview_window(AUTO_FIT_TOAST_WINDOW_LABEL) {
         return Some(window);
     }
-    WebviewWindowBuilder::new(
-        app,
-        AUTO_FIT_TOAST_WINDOW_LABEL,
-        WebviewUrl::App("index.html".into()),
-    )
-    .title("自适应窗口管理器")
-    .transparent(true)
-    .decorations(false)
-    .shadow(false)
-    .resizable(false)
-    .skip_taskbar(true)
-    .always_on_top(true)
-    .visible(false)
-    .inner_size(TOAST_WINDOW_WIDTH_LOGICAL, TOAST_WINDOW_HEIGHT_LOGICAL)
-    .build()
-    .ok()
+    WebviewWindowBuilder::from_config(app, &toast_window_config())
+        .ok()?
+        .build()
+        .ok()
+}
+
+fn toast_window_config() -> tauri::utils::config::WindowConfig {
+    tauri::utils::config::WindowConfig {
+        label: AUTO_FIT_TOAST_WINDOW_LABEL.into(),
+        url: WebviewUrl::App("index.html".into()),
+        title: "自适应窗口管理器".into(),
+        transparent: true,
+        decorations: false,
+        shadow: false,
+        resizable: false,
+        skip_taskbar: true,
+        always_on_top: true,
+        visible: false,
+        // 隐藏不阻止 WebView2 初始化时主动请求焦点。原生窗也须从创建时起就不可激活。
+        focus: false,
+        focusable: false,
+        width: TOAST_WINDOW_WIDTH_LOGICAL,
+        height: TOAST_WINDOW_HEIGHT_LOGICAL,
+        ..Default::default()
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn cold_toast_neither_requests_nor_accepts_focus() {
+    let config = toast_window_config();
+    assert_eq!(config.label, AUTO_FIT_TOAST_WINDOW_LABEL);
+    assert!(!config.visible);
+    assert!(!config.focus, "WebView 初始化时不可主动请求焦点");
+    assert!(!config.focusable, "原生窗创建时就必须拒绝激活");
 }
 
 /// 主线程不激活显示：算主屏工作区矩形，Windows 走标记样式 + 不激活 SetWindowPos，
