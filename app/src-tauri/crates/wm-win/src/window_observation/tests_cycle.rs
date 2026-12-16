@@ -232,3 +232,232 @@ fn minimized_create_is_permission_denied() {
         ObservationSkipReason::PermissionDenied
     );
 }
+
+#[test]
+fn manual_recent_input_emits_once() {
+    use super::types::GuiSignals;
+    for age in [0, 999, 1000] {
+        for (focused, caret_visible) in [(true, true), (true, false), (false, true), (false, false)]
+        {
+            let fake = Fake::new();
+            fake.defaults_for(H1, 10, 100, R1);
+            let mut core = core_with(fake);
+            first_new(&core.handle_win_event(WinEventKind::Created, H1));
+            assert!(core
+                .handle_win_event(WinEventKind::MoveSizeStart, H1)
+                .is_empty());
+            core.api.defaults_for(H1, 10, 100, R2);
+            core.api.last_input.set(Some(100_000 - age));
+            core.api.queue_gui(
+                H1,
+                Some(GuiSignals {
+                    in_move_size: false,
+                    focused,
+                    caret_visible,
+                }),
+            );
+            let events = core.handle_win_event(WinEventKind::MoveSizeEnd, H1);
+            assert!(
+                matches!(
+                    events.as_slice(),
+                    [ObservationEvent::ManualMoveSizeEnded {
+                        rect: Some(R2),
+                        source: GeometrySource::ManualCompleted,
+                        ..
+                    }]
+                ),
+                "age={age}, focus={focused}, caret={caret_visible}: {events:?}"
+            );
+            let duplicate = core.handle_win_event(WinEventKind::MoveSizeEnd, H1);
+            assert!(!duplicate
+                .iter()
+                .any(|e| matches!(e, ObservationEvent::ManualMoveSizeEnded { .. })));
+        }
+    }
+}
+
+#[test]
+fn manual_untrusted_cycles_never_emit() {
+    use super::types::GuiSignals;
+    use crate::window_snapshot::SnapshotError;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWMAXIMIZED;
+    for case in [
+        "missing_start",
+        "start_snapshot_failed",
+        "start_identity_changed",
+        "start_invalid_rect",
+        "unknown_identity",
+        "duplicate_start",
+        "duplicate_after_write",
+        "end_identity_changed",
+        "end_gone",
+        "end_maximized",
+        "end_invalid_rect",
+        "end_no_workarea",
+        "end_bad_workarea",
+        "unchanged",
+        "privacy",
+        "elevation",
+        "hidden",
+        "gui_missing",
+        "input_missing",
+        "dragging",
+    ] {
+        let fake = Fake::new();
+        fake.defaults_for(H1, 10, 100, R1);
+        let mut core = core_with(fake);
+        let window = first_new(&core.handle_win_event(WinEventKind::Created, H1));
+        if case == "unknown_identity" {
+            core.active.get_mut(&(H1.0 as usize)).unwrap().identity = None;
+        }
+        if case == "start_snapshot_failed" {
+            core.api.queue(H1, Err(SnapshotError::WindowGone));
+        }
+        if case == "start_invalid_rect" {
+            core.api.queue(
+                H1,
+                Ok(snap(
+                    H1,
+                    10,
+                    100,
+                    SW_SHOWNORMAL.0,
+                    super::tests::rect_of(0, 0, 0, 10),
+                )),
+            );
+        }
+        if case == "start_identity_changed" {
+            core.api
+                .queue(H1, Ok(snap(H1, 11, 100, SW_SHOWNORMAL.0, R1)));
+        }
+        if case != "missing_start" {
+            core.handle_win_event(WinEventKind::MoveSizeStart, H1);
+        }
+        if case == "duplicate_after_write" {
+            assert!(core.mark_programmatic_write(&window));
+        }
+        if case == "duplicate_start" || case == "duplicate_after_write" {
+            core.handle_win_event(WinEventKind::MoveSizeStart, H1);
+        }
+        core.api
+            .defaults_for(H1, 10, 100, if case == "unchanged" { R1 } else { R2 });
+        match case {
+            "end_identity_changed" => core
+                .api
+                .queue(H1, Ok(snap(H1, 11, 100, SW_SHOWNORMAL.0, R2))),
+            "end_gone" => core.api.queue(H1, Err(SnapshotError::WindowGone)),
+            "end_invalid_rect" => core.api.queue(
+                H1,
+                Ok(snap(
+                    H1,
+                    10,
+                    100,
+                    SW_SHOWNORMAL.0,
+                    super::tests::rect_of(0, 0, 0, 10),
+                )),
+            ),
+            "privacy" => core.api.queue_privacy(
+                H1,
+                crate::process_privacy::PrivacyCheckVerdict::SkippedPrivacyApp,
+            ),
+            "elevation" => core
+                .api
+                .queue_elevation(H1, Ok(crate::elevation::ElevationCheck::ProcessGone)),
+            "hidden" => core.api.set_visible(H1, false),
+            "end_maximized" => core
+                .api
+                .queue(H1, Ok(snap(H1, 10, 100, SW_SHOWMAXIMIZED.0, R2))),
+            "end_no_workarea" => core.api.work_area_override.set(Some(None)),
+            "end_bad_workarea" => core
+                .api
+                .work_area_override
+                .set(Some(Some(super::tests::rect_of(0, 0, 0, 10)))),
+            "gui_missing" => core.api.queue_gui(H1, None),
+            "input_missing" => core.api.last_input.set(None),
+            "dragging" => core.api.queue_gui(
+                H1,
+                Some(GuiSignals {
+                    in_move_size: true,
+                    focused: true,
+                    caret_visible: true,
+                }),
+            ),
+            _ => (),
+        }
+        let events = core.handle_win_event(WinEventKind::MoveSizeEnd, H1);
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, ObservationEvent::ManualMoveSizeEnded { .. })),
+            "{case}: {events:?}"
+        );
+    }
+}
+
+#[test]
+fn programmatic_mark_survives_orphan_and_duplicate_end_until_expiry() {
+    use super::types::GuiSignals;
+    for duplicate in [false, true] {
+        let fake = Fake::new();
+        fake.defaults_for(H1, 10, 100, R1);
+        let mut core = core_with(fake);
+        first_new(&core.handle_win_event(WinEventKind::Created, H1));
+        if duplicate {
+            core.handle_win_event(WinEventKind::MoveSizeStart, H1);
+            core.api.defaults_for(H1, 10, 100, R2);
+            assert!(matches!(
+                core.handle_win_event(WinEventKind::MoveSizeEnd, H1)
+                    .as_slice(),
+                [ObservationEvent::ManualMoveSizeEnded { .. }]
+            ));
+        }
+        let identity = snap(H1, 10, 100, SW_SHOWNORMAL.0, R1).identity;
+        assert!(core.mark_programmatic_write_by_identity(&identity));
+        assert_eq!(
+            skip_reason(&core.handle_win_event(WinEventKind::MoveSizeEnd, H1)),
+            ObservationSkipReason::UnknownOrigin
+        );
+        core.handle_win_event(WinEventKind::MoveSizeStart, H1);
+        core.api.defaults_for(H1, 10, 100, R3);
+        core.api.last_input.set(Some(100_000));
+        core.api.queue_gui(
+            H1,
+            Some(GuiSignals {
+                in_move_size: false,
+                focused: true,
+                caret_visible: true,
+            }),
+        );
+        let protected = core.handle_win_event(WinEventKind::MoveSizeEnd, H1);
+        assert!(
+            matches!(
+                protected.as_slice(),
+                [ObservationEvent::GeometryChanged {
+                    source: GeometrySource::Unknown,
+                    ..
+                }]
+            ),
+            "duplicate={duplicate}: {protected:?}"
+        );
+        assert_eq!(
+            skip_reason(&core.handle_win_event(WinEventKind::MoveSizeEnd, H1)),
+            ObservationSkipReason::UnknownOrigin
+        );
+        core.api
+            .tick
+            .set(100_000 + core.config.programmatic_suppress_ms + 1);
+        core.handle_win_event(WinEventKind::MoveSizeStart, H1);
+        core.api.defaults_for(H1, 10, 100, R1);
+        let ended = core.handle_win_event(WinEventKind::MoveSizeEnd, H1);
+        assert!(
+            matches!(
+                ended.as_slice(),
+                [ObservationEvent::ManualMoveSizeEnded { rect: Some(R1), .. }]
+            ),
+            "duplicate={duplicate}: {ended:?}"
+        );
+        assert_eq!(
+            skip_reason(&core.handle_win_event(WinEventKind::MoveSizeEnd, H1)),
+            ObservationSkipReason::UnknownOrigin
+        );
+    }
+}

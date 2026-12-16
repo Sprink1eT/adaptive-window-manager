@@ -13,7 +13,7 @@ impl<A: ObservationApi> ObservationCore<A> {
             tracked.in_move_size = false;
             tracked.move_tainted_programmatic = false;
             tracked.move_start_rect = None;
-            tracked.programmatic_until_ms = 0;
+            // 写入保护独立于单次手调周期，必须保留到自然过期。
         }
     }
 
@@ -75,11 +75,20 @@ impl<A: ObservationApi> ObservationCore<A> {
             Some(tracked) => tracked,
             None => return Vec::new(),
         };
-        let rect = self.snapshot_rect(hwnd).or(tracked.last_rect);
+        // 起点必须是同一已核实实例的实时正常矩形。
+        let rect = self.api.snapshot(hwnd).ok().and_then(|snapshot| {
+            (tracked.identity == Some(snapshot.identity)
+                && display_of(&snapshot.state) == DisplayState::Normal)
+                .then(|| rect_visible(&snapshot))
+                .flatten()
+                .filter(|rect| valid_rect(*rect))
+        });
         if let Some(current) = self.active.get_mut(&raw_hwnd(hwnd)) {
+            // 重复开始使来源不明，不能清掉既有程序写入污染。
+            current.move_tainted_programmatic |= current.in_move_size
+                || rect.is_none()
+                || (current.programmatic_until_ms != 0 && now_ms <= current.programmatic_until_ms);
             current.in_move_size = true;
-            current.move_tainted_programmatic =
-                current.programmatic_until_ms != 0 && now_ms <= current.programmatic_until_ms;
             current.move_start_rect = rect;
             if rect.is_some() {
                 current.last_rect = rect;
@@ -119,7 +128,15 @@ impl<A: ObservationApi> ObservationCore<A> {
                 vec![skipped(Some(window), reason)]
             }
             Ok(build) => {
-                if build.rect.is_some() && build.rect == tracked.move_start_rect {
+                if build.display_state != DisplayState::Normal
+                    || !build.rect.is_some_and(valid_rect)
+                    || !build.work_area.is_some_and(valid_rect)
+                    || !tracked.move_start_rect.is_some_and(valid_rect)
+                {
+                    self.clear_move_cycle(hwnd);
+                    return vec![skipped(Some(window), ObservationSkipReason::UnknownOrigin)];
+                }
+                if build.rect == tracked.move_start_rect {
                     self.clear_move_cycle(hwnd);
                     return Vec::new(); // 周期无几何变化（如仅点标题栏）：不值得更新手动记忆。
                 }
@@ -142,4 +159,12 @@ impl<A: ObservationApi> ObservationCore<A> {
             }
         }
     }
+}
+
+/// 拒绝空矩形及边界溢出。
+fn valid_rect(rect: Rect) -> bool {
+    rect.width > 0
+        && rect.height > 0
+        && rect.x.checked_add(rect.width).is_some()
+        && rect.y.checked_add(rect.height).is_some()
 }

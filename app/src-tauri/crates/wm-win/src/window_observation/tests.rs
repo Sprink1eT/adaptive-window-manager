@@ -100,6 +100,7 @@ pub(super) struct Fake {
     pub(super) tick: Cell<u64>,
     pub(super) last_input: Cell<Option<u32>>,
     pub(super) top: RefCell<Vec<HWND>>,
+    pub(super) work_area_override: Cell<Option<Option<Rect>>>,
 }
 
 impl Fake {
@@ -250,7 +251,9 @@ impl ObservationApi for Fake {
     }
 
     fn work_area(&self, _hwnd: HWND, _identity: &WindowIdentity) -> Option<Rect> {
-        Some(rect_of(0, 0, 1920, 1040))
+        self.work_area_override
+            .get()
+            .unwrap_or(Some(rect_of(0, 0, 1920, 1040)))
     }
 
     fn last_input_tick(&self) -> Option<u32> {
