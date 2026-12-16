@@ -302,11 +302,30 @@ pub async fn open_main_for_undo(
     let (response, should_open) = runtime.open_main_for_undo_ipc(&request);
     if should_open {
         let runtime = runtime.inner().clone();
-        let _opened = tauri::async_runtime::spawn_blocking(move || runtime.open_main_window())
-            .await
-            .map_err(|_| IpcError::internal())?;
+        let opened = tauri::async_runtime::spawn_blocking(move || runtime.open_main_window()).await;
+        check_main_open(opened)?;
     }
     Ok(response)
+}
+
+fn check_main_open(result: tauri::Result<bool>) -> Result<(), IpcError> {
+    // 绑定校验只表示允许打开，原生操作与调度都成功后才可回 opened。
+    match result {
+        Ok(true) => Ok(()),
+        Ok(false) | Err(_) => Err(IpcError::internal()),
+    }
+}
+
+#[test]
+fn open_main_requires_native_success() {
+    assert!(check_main_open(Ok(true)).is_ok());
+    let dispatch_error = tauri::Error::Io(std::io::Error::other("dispatch"));
+    for result in [Err(dispatch_error), Ok(false)] {
+        assert!(matches!(
+            check_main_open(result),
+            Err(IpcError::Internal { .. })
+        ));
+    }
 }
 
 /// 当前已保存热键绑定表（与系统实际注册表分离）。

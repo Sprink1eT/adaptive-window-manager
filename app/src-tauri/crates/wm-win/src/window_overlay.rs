@@ -6,10 +6,22 @@
 
 use windows::Win32::Foundation::{GetLastError, HWND};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, HWND_TOPMOST, SWP_HIDEWINDOW,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+    GetForegroundWindow, GetWindowLongPtrW, IsIconic, IsWindowVisible, SetWindowLongPtrW,
+    SetWindowPos, GWL_EXSTYLE, HWND_TOPMOST, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
 };
 use wm_core::frame_geometry::Rect;
+
+/// 只在用户请求打开主窗后核对结果，避免把派发成功等同于实际取得前台。
+pub fn is_visible_foreground_window(hwnd_raw: isize) -> bool {
+    let hwnd = hwnd_from_raw(hwnd_raw);
+    !hwnd.0.is_null()
+        && unsafe {
+            IsWindowVisible(hwnd).as_bool()
+                && !IsIconic(hwnd).as_bool()
+                && GetForegroundWindow() == hwnd
+        }
+}
 
 /// WS_EX_NOACTIVATE：窗口永不因点击/显示而成为活跃窗（浮层防抢焦点的根）。
 const WS_EX_NOACTIVATE_VALUE: u32 = 0x0800_0000;

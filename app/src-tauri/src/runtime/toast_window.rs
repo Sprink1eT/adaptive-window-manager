@@ -29,7 +29,7 @@ use super::{AppRuntime, StorePort};
 pub(crate) const AUTO_FIT_TOAST_WINDOW_LABEL: &str = "auto-fit-toast";
 /// 提示窗宽（逻辑像素，ADR 0010）。
 pub(crate) const TOAST_WINDOW_WIDTH_LOGICAL: f64 = 320.0;
-/// 提示窗初始高（逻辑像素）：失败态文案较长，留出可读高度且不越右下角。
+/// 双失败卡含反馈在紧凑布局下高 140，保留原宿主高度，不扩大透明区域。
 pub(crate) const TOAST_WINDOW_HEIGHT_LOGICAL: f64 = 144.0;
 /// 距工作区右/下边缘的逻辑留白。
 const TOAST_MARGIN_LOGICAL: f64 = 12.0;
@@ -48,9 +48,12 @@ pub(crate) fn toast_position_physical(work_area: Rect, scale_factor: f64) -> Rec
     } else {
         1.0
     };
-    let width = ((TOAST_WINDOW_WIDTH_LOGICAL * scale).round() as i32).max(1);
-    let height = ((TOAST_WINDOW_HEIGHT_LOGICAL * scale).round() as i32).max(1);
     let margin = (TOAST_MARGIN_LOGICAL * scale).round() as i32;
+    let fit = |logical: f64, available: i32| {
+        ((logical * scale).round() as i32).clamp(1, available.saturating_sub(margin).max(1))
+    };
+    let width = fit(TOAST_WINDOW_WIDTH_LOGICAL, work_area.width);
+    let height = fit(TOAST_WINDOW_HEIGHT_LOGICAL, work_area.height);
     let x = (work_area.x + work_area.width - margin - width).max(work_area.x);
     let y = (work_area.y + work_area.height - margin - height).max(work_area.y);
     Rect {
@@ -59,6 +62,31 @@ pub(crate) fn toast_position_physical(work_area: Rect, scale_factor: f64) -> Rec
         width,
         height,
     }
+}
+
+#[test]
+fn full_stack_fits_above_work_area_margin() {
+    let area = Rect {
+        x: -1920,
+        y: 40,
+        width: 1920,
+        height: 1000,
+    };
+    for scale in [1.0_f64, 1.25, 1.5, 2.0] {
+        let rect = toast_position_physical(area, scale);
+        let margin = (12.0 * scale).round() as i32;
+        // 双失败卡含发送失败说明，实测各高 68，卡间距 4。
+        assert!(rect.height >= (140.0 * scale).ceil() as i32);
+        assert_eq!(rect.width, (320.0 * scale).round() as i32);
+        assert_eq!(rect.x + rect.width, -margin);
+        assert_eq!(rect.y + rect.height, 1040 - margin);
+    }
+    let small = Rect {
+        height: 120,
+        ..area
+    };
+    let rect = toast_position_physical(small, 1.0);
+    assert!(rect.y >= small.y && rect.y + rect.height <= small.y + small.height - 12);
 }
 
 /// 在主线程执行一段窗口操作并同步等结果（建窗/show/hide 都只许主线程碰）。
@@ -247,7 +275,7 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
     }
 
     /// 打开并聚焦主窗（open_main_for_undo 的原生动作）：在主线程按 tauri.conf
-    /// 主窗参数建窗（若不存在），只 show + set_focus 主窗，绝不触碰提示窗。
+    /// 主窗参数建窗（若不存在），恢复并聚焦主窗，绝不触碰提示窗。
     /// 公开供隔离验收示例（Phase 2）与命令层共用同一原生路径。
     pub fn open_main_window(&self) -> bool {
         let Some(handle) = self.app_handle() else {
@@ -414,5 +442,25 @@ fn open_main_window_on_main(
             }
         },
     };
-    window.show().is_ok() && window.set_focus().is_ok()
+    // Windows 上 show 可能保持最小化，set_focus 此时也能返回成功却不激活。
+    let Ok(minimized) = window.is_minimized() else {
+        return false;
+    };
+    if minimized && window.unminimize().is_err() {
+        return false;
+    }
+    if window.show().is_err() || window.set_focus().is_err() {
+        return false;
+    }
+    // 键盘焦点可能属于 WebView 子窗，核对顶层前台句柄。
+    #[cfg(windows)]
+    {
+        window
+            .hwnd()
+            .is_ok_and(|hwnd| wm_win::window_overlay::is_visible_foreground_window(hwnd.0 as isize))
+    }
+    #[cfg(not(windows))]
+    {
+        window.is_focused().unwrap_or(false)
+    }
 }
