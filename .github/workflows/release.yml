@@ -7,6 +7,8 @@ name: Release
 # GITHUB_TOKEN 查询或发布可能遇到 403/404，直接拒绝，不扩大权限。
 # 回退只停用入口，禁止恢复 push/tag 自动发布。保留 beta-latest 和旧资产，
 # 用户可手动删除按 SHA 创建的独立预发布。
+# GET 复读与 DELETE 之间无法做条件删除，其他有权限者同时公开或修改仍有竞态。
+# 因此仅允许所有者手动运行，以 concurrency 串行化，开始 PATCH 后不再自动删除。
 on:
   workflow_dispatch:
     inputs:
@@ -123,8 +125,8 @@ jobs:
               $item.target_commitish -ceq $env:SHA -and $item.body -ceq $marker)
           }
           function Find-OwnId {
-            $own = @(Find-Beta | Where-Object { Test-OwnDraft $_ })
-            if ($own.Count -eq 1) { return $own[0].id }
+            $own = @(Find-Beta | Where-Object { $_.body -ceq $marker })
+            if ($own.Count -eq 1 -and (Test-OwnDraft $own[0])) { return $own[0].id }
           }
           function Assert-OwnDraft($id) {
             $item = gh api "$repo/releases/$id" | ConvertFrom-Json
@@ -138,6 +140,7 @@ jobs:
           Assert-TagAbsent
           $files = @('dist/AdaptiveWM.exe') + @(Get-ChildItem dist/AdaptiveWM-Setup-*.exe -File).FullName
           $releaseId = $null
+          $publishStarted = $false
           try {
             gh release create $tag --draft --prerelease --target $env:SHA --title "Beta $env:SHORT_SHA" --notes="$marker" @files
             $releaseId = Find-OwnId
@@ -150,14 +153,25 @@ jobs:
             Assert-TagAbsent
             $path = "$repo/releases/$releaseId"
             Assert-OwnDraft $releaseId
+            $publishStarted = $true
             gh api --method PATCH $path -F draft=false
           } catch {
-            # 上传中断时可能尚未取得 ID。仅允许找回唯一带本次标记的草稿。
-            if (!$releaseId) { $releaseId = Find-OwnId }
-            if ($releaseId) {
-              $path = "$repo/releases/$releaseId"
-              Assert-OwnDraft $releaseId
-              gh api --method DELETE $path
+            $original = $_
+            if ($publishStarted) {
+              # 响应丢失时服务端可能已经公开，不能依据随后读到的状态删除。
+              Write-Warning "发行 ID $releaseId（$tag）请人工核对该发行是否已公开"
+            } else {
+              try {
+                $cleanupId = Find-OwnId
+                if (!$cleanupId -or ($releaseId -and $cleanupId -ne $releaseId)) {
+                  throw '无法确认唯一且身份一致的本次草稿'
+                }
+                $path = "$repo/releases/$cleanupId"
+                Assert-OwnDraft $cleanupId
+                gh api --method DELETE $path
+              } catch {
+                Write-Warning "草稿清理未完成（$tag）：$($_.Exception.Message)"
+              }
             }
-            throw
+            throw $original
           }

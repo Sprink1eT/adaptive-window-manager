@@ -241,19 +241,26 @@ def test_publish_order_and_limits() -> None:
     assert "gh release create $tag --draft --prerelease --target $env:SHA" in publish
     upload, final = publish.split("python scripts/release_gate.py")
     assert "gh release create" in upload and "Assert-TagAbsent" in upload
-    check, _ = final.split("gh api --method PATCH $path -F draft=false")
+    check, cleanup = final.split("gh api --method PATCH $path -F draft=false")
     assert (
         check.index("Find-Beta") < check.index("Assert-TagAbsent") < check.index("Assert-OwnDraft")
     )
     assert '$path = "$repo/releases/$releaseId"' in publish
     assert publish.count("DELETE") == 1
     assert "$item.draft -is [bool]" in publish and "$item.body -ceq $marker" in publish
-    assert "Assert-OwnDraft $releaseId\n              gh api --method DELETE $path" in publish
+    assert check.strip().endswith("$publishStarted = $true")
+    assert cleanup.strip().startswith("} catch {\n            $original = $_")
+    warning, removal = cleanup.split("} else {", 1)
+    assert "if ($publishStarted)" in warning and "Write-Warning" in warning
+    assert removal.index("Find-OwnId") < removal.index("Assert-OwnDraft") < removal.index("DELETE")
+    assert removal.strip().endswith("throw $original\n          }")
 
 
 # 模拟服务端状态变化。清空子进程 PATH，避免调用真实 gh。
 SIMULATOR = r"""
 $env:PATH = ''
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+$PSStyle.OutputRendering = 'PlainText'
 $env:GITHUB_REPOSITORY = 'owner/repo'
 $env:SHA = 'a' * 40
 $env:SHORT_SHA = 'a' * 12
@@ -262,6 +269,8 @@ $script:events = ''
 function python {
     if ($args[0] -ne 'scripts/release_gate.py' -or !$script:record) { throw 'wrong gate' }
     $script:events += 'gate'
+    if ($case -eq 'replaced') { $script:record.id = 73 }
+    if ($case -eq 'missing') { $script:record = $null }
     $global:LASTEXITCODE = $gateCode
 }
 function gh {
@@ -270,6 +279,11 @@ function gh {
         if ($script:record) { $script:record | ConvertTo-Json -Compress }
         elseif ($case -eq 'exists') { '{"id":1}' }
         if ($case -eq 'collision' -and $script:record) { '{"id":7}' }
+        if ($case -eq 'duplicate' -and $script:events -eq 'creategate') {
+            $copy = $script:record.Clone()
+            $copy.id = 73
+            $copy | ConvertTo-Json -Compress
+        }
     } elseif ($command -like 'api */git/matching-refs/*') {
         if ($case -eq 'tag' -or ($case -eq 'lateTag' -and $script:record)) { "refs/tags/$tag" }
     } elseif ($command -like 'release create *') {
@@ -282,18 +296,39 @@ function gh {
         if ($case -eq 'badId') { $script:record.id = '42' }
     } elseif ($command -eq 'api --method PATCH repos/owner/repo/releases/42 -F draft=false') {
         $script:events += 'patch'
+        if ($case -eq 'patchError') { throw 'patch failed' }
         $script:record.draft = $false
         if ($case -eq 'lost') { throw 'lost response' }
     } elseif ($command -eq 'api repos/owner/repo/releases/42') {
         if ($case -eq 'changed') { $script:record.target_commitish = 'other' }
         if ($case -eq 'wrongId') { $script:record.id = 99 }
         $script:events += 'read'
+        if ($case -eq 'readError') { throw 'read failed' }
+        if ($case -eq 'mismatch') { $script:record.body = 'other' }
         $script:record | ConvertTo-Json -Compress
     } elseif ($command -eq 'api --method DELETE repos/owner/repo/releases/42') {
         $script:events += 'delete'
+        if ($case -eq 'deleteError') { throw 'delete failed' }
+    } elseif ($command -like '*DELETE*') {
+        $script:events += 'unexpected-delete'
     } else { throw "unexpected $command" }
 }
 """
+
+
+def final_gate_code(case: str, facts: gate.Record) -> int:
+    facts["comparison"] = case if case in ("ahead", "diverged") else "identical"
+    if case in {
+        "failure",
+        "readError",
+        "mismatch",
+        "duplicate",
+        "replaced",
+        "missing",
+        "deleteError",
+    }:
+        facts["ci.yml"][0]["conclusion"] = "failure"
+    return int(not gate.evaluate_gate(CONTEXT, facts).ok)
 
 
 @pytest.mark.skipif(not shutil.which("pwsh"), reason="需要 PowerShell 7")
@@ -306,21 +341,25 @@ function gh {
         ("failure", "creategatereaddeletefailed"),
         ("lateTag", "creategatereaddeletefailed"),
         ("collision", "creategatereaddeletefailed"),
-        ("changed", "creategatereadreadfailed"),
-        ("wrongId", "creategatereadreadfailed"),
+        ("changed", "creategatereadfailed"),
+        ("wrongId", "creategatereadfailed"),
         ("badId", "createfailed"),
         ("exists", "failed"),
         ("tag", "failed"),
         ("upload", "createreaddeletefailed"),
         ("foreign", "createfailed"),
-        ("lost", "creategatereadpatchreadfailed"),
+        ("lost", "creategatereadpatchfailed"),
+        ("patchError", "creategatereadpatchfailed"),
+        ("readError", "creategatereadfailed"),
+        ("mismatch", "creategatereadfailed"),
+        ("duplicate", "creategatefailed"),
+        ("replaced", "creategatefailed"),
+        ("missing", "creategatefailed"),
+        ("deleteError", "creategatereaddeletefailed"),
     ],
 )
 def test_draft(case: str, expected: str, tmp_path: Path, facts: gate.Record) -> None:
-    facts["comparison"] = case if case in ("ahead", "diverged") else "identical"
-    if case == "failure":
-        facts["ci.yml"][0]["conclusion"] = "failure"
-    code = int(not gate.evaluate_gate(CONTEXT, facts).ok)
+    code = final_gate_code(case, facts)
     dist = tmp_path / "dist"
     dist.mkdir()
     (dist / "AdaptiveWM-Setup-test.exe").touch()
@@ -330,7 +369,7 @@ def test_draft(case: str, expected: str, tmp_path: Path, facts: gate.Record) -> 
         SIMULATOR
         + f"$case = '{case}'\n$gateCode = {code}\ntry {{\n"
         + body
-        + "\n} catch { $script:events += 'failed' }"
+        + "\n} catch { $script:events += 'failed'; Write-Output $_.Exception.Message }"
         "\nWrite-Output $script:events",
         encoding="utf-8",
     )
@@ -341,4 +380,15 @@ def test_draft(case: str, expected: str, tmp_path: Path, facts: gate.Record) -> 
         check=True,
         timeout=20,
     )
-    assert result.stdout.decode().strip() == expected
+    *messages, events = result.stdout.decode().splitlines()
+    assert events == expected
+    if case in ("lost", "patchError"):
+        assert messages[-1] == ("lost response" if case == "lost" else "patch failed")
+        assert "42" in messages[0] and "beta-aaaaaaaaaaaa" in messages[0]
+        assert "请人工核对该发行是否已公开" in messages[0]
+    if code:
+        assert messages[-1] == "公开前门禁拒绝"
+        if case not in ("failure", "diverged"):
+            assert "清理" in messages[0]
+    if case == "upload":
+        assert messages[-1] == "upload"
