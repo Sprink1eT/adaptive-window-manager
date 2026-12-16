@@ -1,3 +1,5 @@
+> 归档，仅供回查。当前派工与验收见[工作流](../../process/workflow.md)。
+
 # 启动提示词：哈基米（Antigravity）× 后端
 
 分工总表与接口约定见 [assignment.md](assignment.md)。用法：在 Antigravity 打开仓库，把下面整段粘进对话，结尾加“这次做任务 <编号>a”。一次一个任务。
@@ -11,7 +13,7 @@
 
 开始前依次阅读：
 1. AGENTS.md（规则全在这里，含代码质量与 Git 工作流）
-2. docs/handoff/assignment.md（分工、接口约定、文件边界）——你只改“后端半”的文件
+2. docs/archive/handoff/assignment.md（分工、接口约定、文件边界）——你只改“后端半”的文件
 3. docs/tasks/README.md 和我指定的 docs/tasks/<编号>-*.md（只做其中后端半）
 4. 需要时看 docs/current/design-language.md 第 7 节（无障碍）与 docs/current/plan-b.md
 

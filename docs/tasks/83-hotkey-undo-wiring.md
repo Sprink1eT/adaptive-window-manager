@@ -4,7 +4,7 @@
 >
 > **基线**：`origin/main` = `da5a750`（PR #123 任务 82 提权窗口检测已合入；73–82 全部就绪）。
 
-本文依据 `AGENTS.md`、`docs/current/plan.md`、`docs/current/plan-v0.4-tauri.md`（§2–§6、M1）、`docs/handoff/v0.4-astra-supervisor.md` 以及任务 [73](73-single-instance.md)–[82](82-elevation-check.md) 定稿。不改前端（`app/ui/**`）和旧版 Python（`src/wm/**`）。
+本文依据 `AGENTS.md`、`docs/current/plan.md`、`docs/current/plan-v0.4-tauri.md`（§2–§6、M1）、`docs/archive/handoff/v0.4-astra-supervisor.md` 以及任务 [73](73-single-instance.md)–[82](82-elevation-check.md) 定稿。不改前端（`app/ui/**`）和旧版 Python（`src/wm/**`）。
 
 ---
 
