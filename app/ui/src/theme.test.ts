@@ -5,7 +5,7 @@ import { join, relative } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { tokens } from "../tokens";
-import { installTheme, setThemeMode, themeCss } from "./theme";
+import { setThemeMode, themeCss } from "./theme";
 
 const SRC = __dirname;
 const COLOR_LITERAL = /#[0-9a-fA-F]{3,8}\b|\brgba?\(|\bhsla?\(/;
@@ -37,7 +37,7 @@ describe("令牌与主题", () => {
   });
 
   it("生成的 CSS 覆盖浅色、深色、跟随系统与系统强调色", () => {
-    const css = themeCss();
+    const css = themeCss(tokens);
     expect(css).toContain(":root {");
     expect(css).toContain(':root[data-theme="dark"]');
     expect(css).toContain(':root[data-theme="light"]');
@@ -48,7 +48,6 @@ describe("令牌与主题", () => {
   });
 
   it("切换主题只改根节点属性", () => {
-    installTheme(document);
     setThemeMode("dark");
     expect(document.documentElement.dataset.theme).toBe("dark");
     setThemeMode("system");
