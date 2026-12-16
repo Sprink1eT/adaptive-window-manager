@@ -87,8 +87,11 @@ pub(super) fn snap(hwnd: HWND, pid: u32, creation: u64, show_cmd: i32, r: Rect) 
     }
 }
 
+type RoleSample = (Option<u32>, Option<isize>);
+
 #[derive(Default)]
 pub(super) struct Fake {
+    pub(super) roles: RefCell<HashMap<usize, RoleSample>>,
     pub(super) queues: RefCell<HashMap<usize, VecDeque<Result<WindowSnapshot, SnapshotError>>>>,
     pub(super) defaults: RefCell<HashMap<usize, WindowSnapshot>>,
     pub(super) pids: RefCell<HashMap<usize, u32>>,
@@ -97,6 +100,8 @@ pub(super) struct Fake {
     pub(super) elevations: RefCell<HashMap<usize, VecDeque<Result<ElevationCheck, SnapshotError>>>>,
     pub(super) guis: RefCell<HashMap<usize, VecDeque<Option<GuiSignals>>>>,
     pub(super) visible: RefCell<HashMap<usize, bool>>,
+    pub(super) cloaked: Cell<Option<bool>>,
+    pub(super) input_samples: RefCell<VecDeque<Option<u32>>>,
     pub(super) tick: Cell<u64>,
     pub(super) last_input: Cell<Option<u32>>,
     pub(super) top: RefCell<Vec<HWND>>,
@@ -106,6 +111,7 @@ pub(super) struct Fake {
 impl Fake {
     pub(super) fn new() -> Self {
         Self {
+            cloaked: Cell::new(Some(false)),
             tick: Cell::new(100_000),
             last_input: Cell::new(Some(1_000)),
             ..Self::default()
@@ -175,6 +181,16 @@ impl Fake {
 }
 
 impl ObservationApi for Fake {
+    fn independent_top_level(&self, hwnd: HWND, _: &WindowIdentity) -> Option<bool> {
+        let (style, owner) = self
+            .roles
+            .borrow()
+            .get(&Self::raw(hwnd))
+            .copied()
+            .unwrap_or((Some(0), Some(0)));
+        crate::auto_fit_target::independent(style, owner)
+    }
+
     fn snapshot(&self, hwnd: HWND) -> Result<WindowSnapshot, SnapshotError> {
         if let Some(item) = self
             .queues
@@ -247,7 +263,7 @@ impl ObservationApi for Fake {
     }
 
     fn is_cloaked(&self, _hwnd: HWND) -> Option<bool> {
-        Some(false)
+        self.cloaked.replace(Some(false))
     }
 
     fn work_area(&self, _hwnd: HWND, _identity: &WindowIdentity) -> Option<Rect> {
@@ -257,7 +273,10 @@ impl ObservationApi for Fake {
     }
 
     fn last_input_tick(&self) -> Option<u32> {
-        self.last_input.get()
+        self.input_samples
+            .borrow_mut()
+            .pop_front()
+            .unwrap_or_else(|| self.last_input.get())
     }
 
     fn tick_ms(&self) -> u64 {

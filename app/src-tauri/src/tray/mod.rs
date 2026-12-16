@@ -52,11 +52,34 @@ pub struct ExitGate {
 
 impl ExitGate {
     /// 以真实 `AppHandle` 为退出执行体建立收敛门（主线程 setup 时调用）。
-    pub fn from_app_handle(handle: tauri::AppHandle<tauri::Wry>) -> Arc<Self> {
-        Arc::new(Self::with_hooks(
-            move |exit_code| handle.exit(exit_code),
+    pub fn from_app_handle(
+        handle: tauri::AppHandle<tauri::Wry>,
+        runtime: ProductionRuntime,
+    ) -> Arc<Self> {
+        Arc::new(Self::for_runtime(
+            runtime,
+            move |code| handle.exit(code),
             crate::append_log,
         ))
+    }
+
+    /// 只在运行时收尾完成后通知 Tauri 真正退出。测试替换最末端进程退出钩子。
+    pub(crate) fn for_runtime<
+        B: crate::runtime::demo_actions::WindowBackend + 'static,
+        S: crate::runtime::StorePort + 'static,
+    >(
+        runtime: crate::runtime::AppRuntime<B, S>,
+        exit: impl Fn(i32) + Send + Sync + 'static,
+        log: impl Fn(&str) + Send + Sync + 'static,
+    ) -> Self {
+        let exit = Arc::new(exit);
+        Self::with_hooks(
+            move |code| {
+                let finish = exit.clone();
+                runtime.request_shutdown(move || finish(code));
+            },
+            log,
+        )
     }
 
     /// 注入退出与日志钩子建立收敛门（单测用假钩子断言「只触发一次」）。

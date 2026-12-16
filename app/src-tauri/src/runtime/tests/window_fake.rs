@@ -58,7 +58,9 @@ pub(crate) struct FakeWinState {
     pub write_no_restore_calls: Vec<(u64, Rect)>,
     pub restore_no_restore_calls: Vec<u64>,
     pub mark_calls: Vec<u64>,
-    /// 并发回归门闩：Some 时不还原恢复先进入门闩阻塞（测试放行后继续）。
+    /// 阻塞发生在替身状态锁外，分别模拟标记、写入和恢复等待外部窗口。
+    pub mark_gate: Option<Arc<RestoreGate>>,
+    pub write_gate: Option<Arc<RestoreGate>>,
     pub restore_gate: Option<Arc<RestoreGate>>,
 }
 
@@ -131,6 +133,8 @@ impl Default for FakeWinState {
             write_no_restore_calls: Vec::new(),
             restore_no_restore_calls: Vec::new(),
             mark_calls: Vec::new(),
+            mark_gate: None,
+            write_gate: None,
             restore_gate: None,
         }
     }
@@ -311,6 +315,10 @@ impl WindowBackend for FakeWindowBackend {
     }
 
     fn write_snapshot_no_restore(&self, snapshot: &Self::Snapshot, target: Rect) -> WriteSummary {
+        let gate = self.state.lock().unwrap().write_gate.clone();
+        if let Some(gate) = gate {
+            gate.enter_restore();
+        }
         let mut state = self.state.lock().unwrap();
         state
             .write_no_restore_calls
@@ -348,6 +356,10 @@ impl WindowBackend for FakeWindowBackend {
     }
 
     fn mark_programmatic_identity(&self, identity: &Self::Identity) -> bool {
+        let gate = self.state.lock().unwrap().mark_gate.clone();
+        if let Some(gate) = gate {
+            gate.enter_restore();
+        }
         self.state.lock().unwrap().mark_calls.push(identity.0);
         true
     }

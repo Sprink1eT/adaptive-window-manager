@@ -14,6 +14,10 @@ use wm_core::frame_geometry::Rect;
 pub(super) struct Win32Write;
 
 impl WriteApi for Win32Write {
+    fn independent_top_level(&self, hwnd: HWND) -> Option<bool> {
+        crate::auto_fit_target::query(hwnd)
+    }
+
     fn verify_identity(&self, hwnd: HWND, identity: &WindowIdentity) -> Result<(), SnapshotError> {
         verify_window_identity(hwnd, identity)
     }

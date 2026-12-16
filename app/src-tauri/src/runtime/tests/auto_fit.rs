@@ -16,7 +16,7 @@ use super::{build_runtime, rect, FakeRuntime};
 const APP_KEY: &str = "app_0123456789abcdef0123456789abcdef";
 const APP_RAW: u64 = 0x0123_4567_89ab_cdef;
 
-fn gate(window_raw: u64) -> GateSnapshot {
+pub(super) fn gate(window_raw: u64) -> GateSnapshot {
     GateSnapshot {
         app_id: AppId::new(APP_RAW).expect("测试 AppId"),
         window_id: WindowId::new(window_raw).expect("测试 WindowId"),
@@ -71,6 +71,87 @@ fn discover(
         FakeIdentity(7),
         Some(APP_KEY.to_owned()),
     )
+}
+
+fn check_result_line(kind: &str, actual: Rect, affected: bool, issued: bool) {
+    let (runtime, rig) = build_runtime(LaunchMode::Normal, false);
+    seed_record(&*rig.store, "mon_main");
+    arm(&rig);
+    let mut state = rig.windows.state.lock().unwrap();
+    if !affected {
+        state.by_identity.get_mut(&7).unwrap().pre_visible = Some(actual);
+        state.probe_result.as_mut().unwrap().rect = Some(actual);
+    }
+    state.write_summary = super::super::demo_actions::WriteSummary {
+        counts_as_affected: affected,
+        outcome_kind: kind.to_owned(),
+        reason_code: kind.to_owned(),
+        actual: Some(actual),
+    };
+    drop(state);
+    assert!(runtime.set_auto_fit_dev_enabled(true));
+    let pending = discover(&runtime, 206).unwrap();
+    runtime.auto_fit_prewrite(pending, WaitInteractionState::NoInteraction);
+
+    assert_eq!(
+        runtime.undo_state_ipc().unwrap().history_depth,
+        u32::from(affected)
+    );
+    assert_eq!(runtime.auto_fit_toast_state_ipc().is_some(), issued);
+    let lines = rig.logger.lines.lock().unwrap();
+    let rows: Vec<_> = lines
+        .iter()
+        .filter(|l| l.starts_with("auto_fit window="))
+        .collect();
+    let before = if affected {
+        "50,50,400,300"
+    } else {
+        "10,20,800,600"
+    };
+    let expected = format!(
+        "auto_fit window=206 window_id=w_1 elapsed_ms=50 pre_visible={before} show_cmd=1 target=10,20,800,600 actual=10,20,{},600 outcome={kind} reason={kind} affected={affected} undo_finish_ok=true toast_issued={issued}",
+        actual.width
+    );
+    assert_eq!(rows, [&expected]);
+}
+
+#[test]
+fn result_line_success() {
+    check_result_line("succeeded", rect(10, 20, 800, 600), true, true);
+}
+
+#[test]
+fn result_line_partial() {
+    check_result_line("partial", rect(10, 20, 900, 600), true, false);
+}
+
+#[test]
+fn result_line_unchanged() {
+    check_result_line("unchanged", rect(10, 20, 800, 600), false, false);
+}
+
+#[test]
+fn queued_old_source_cannot_become_new_generation() {
+    let (runtime, rig) = build_runtime(LaunchMode::Normal, false);
+    seed_record(&*rig.store, "mon_main");
+    arm(&rig);
+    assert!(runtime.set_auto_fit_dev_enabled(true));
+    let (_, old_source) = runtime.auto_fit_switch();
+    assert!(runtime.set_auto_fit_dev_enabled(false));
+    assert!(runtime.set_auto_fit_dev_enabled(true));
+    // 模拟旧观察器的事件在开关复位后才从队列取出。
+    assert!(runtime
+        .auto_fit_discover_from_source(
+            old_source,
+            gate(190),
+            NewWindowOrigin::NewlyAppeared,
+            950,
+            960,
+            FakeIdentity(7),
+            Some(APP_KEY.to_owned())
+        )
+        .is_none());
+    assert!(discover(&runtime, 191).is_some());
 }
 
 #[test]
@@ -472,6 +553,12 @@ fn 未变化不发射撤销事件且审计不计成功() {
     let (runtime, rig) = build_runtime(LaunchMode::Normal, false);
     seed_record(&*rig.store, "mon_main");
     arm(&rig);
+    {
+        let mut state = rig.windows.state.lock().unwrap();
+        let target = rect(10, 20, 800, 600);
+        state.by_identity.get_mut(&7).unwrap().pre_visible = Some(target);
+        state.probe_result.as_mut().unwrap().rect = Some(target);
+    }
     rig.windows.state.lock().unwrap().write_summary = super::super::demo_actions::WriteSummary {
         counts_as_affected: false,
         outcome_kind: "unchanged".to_owned(),
@@ -489,4 +576,77 @@ fn 未变化不发射撤销事件且审计不计成功() {
     let last = records.last().expect("应有审计记录");
     assert!(!last.adapted && !last.changed);
     assert_eq!(last.outcome_kind, "unchanged");
+}
+
+#[test]
+fn hidden_show_keeps_create_deadline() {
+    let (runtime, rig) = build_runtime(LaunchMode::Normal, false);
+    seed_record(&*rig.store, "mon_main");
+    arm(&rig);
+    assert!(runtime.set_auto_fit_dev_enabled(true));
+    assert!(runtime
+        .auto_fit_discover(
+            gate(193),
+            NewWindowOrigin::NewlyAppeared,
+            100_000,
+            130_001,
+            FakeIdentity(7),
+            Some(APP_KEY.to_owned())
+        )
+        .is_none());
+    assert!(rig.logger.contains("candidate_expired"));
+    assert!(rig
+        .windows
+        .state
+        .lock()
+        .unwrap()
+        .write_no_restore_calls
+        .is_empty());
+}
+
+#[test]
+fn stale_pending_never_queries_new_observer() {
+    let (runtime, rig) = build_runtime(LaunchMode::Normal, false);
+    seed_record(&*rig.store, "mon_main");
+    arm(&rig);
+    assert!(runtime.set_auto_fit_dev_enabled(true));
+    let pending = discover(&runtime, 194).unwrap();
+    assert!(runtime.set_auto_fit_dev_enabled(false));
+    assert!(runtime.set_auto_fit_dev_enabled(true));
+    runtime.auto_fit_prewrite_with(pending, || panic!("不得查询新代观察器"));
+    let state = rig.windows.state.lock().unwrap();
+    assert!(state.write_no_restore_calls.is_empty() && state.mark_calls.is_empty());
+}
+
+#[path = "pause_exit.rs"]
+mod pause_exit;
+
+#[test]
+fn input_after_policy_check_cancels_pending_undo_and_write() {
+    let (runtime, rig) = build_runtime(LaunchMode::Normal, false);
+    seed_record(&*rig.store, "mon_main");
+    arm(&rig);
+    assert!(runtime.set_auto_fit_dev_enabled(true));
+    let pending = discover(&runtime, 196).unwrap();
+    let count = std::cell::Cell::new(0);
+    runtime.auto_fit_prewrite_with(pending, || {
+        count.set(count.get() + 1);
+        if count.get() == 1 {
+            WaitInteractionState::NoInteraction
+        } else {
+            WaitInteractionState::Observed
+        }
+    });
+    assert!(rig
+        .windows
+        .state
+        .lock()
+        .unwrap()
+        .write_no_restore_calls
+        .is_empty());
+    let undo = runtime.undo_state_ipc().unwrap();
+    assert_eq!(undo.history_depth, 0);
+    assert_eq!(undo.active_item_count, 0);
+    assert!(rig.windows.state.lock().unwrap().mark_calls.is_empty());
+    assert!(rig.logger.contains("interaction_unknown"));
 }

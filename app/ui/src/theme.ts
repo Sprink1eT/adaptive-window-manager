@@ -1,12 +1,10 @@
-// 主题：把 tokens.ts 生成为 CSS 变量注入页面（#171）。样式表只引用变量。
+// 主题：把 tokens.ts 生成为构建时的 CSS 变量（#171）。样式表只引用变量。
 // 三种模式都真的切换：跟随系统（默认，不写 data-theme，按 prefers-color-scheme）、
 // 浅色（data-theme="light"）、深色（data-theme="dark"）。
 // 减少动画：跟随系统 prefers-reduced-motion，也可用 data-motion="reduce" 强制（演示与验收用）。
-import { tokens, type ShellColors } from "../tokens";
+import type { tokens as designTokens, ShellColors } from "../tokens.ts";
 
 export type ThemeMode = "system" | "light" | "dark";
-
-const STYLE_ID = "awm-design-tokens";
 
 function kebab(name: string): string {
   return name.replace(/[A-Z0-9]+/g, (part) => `-${part.toLowerCase()}`);
@@ -25,7 +23,7 @@ function group(prefix: string, values: Record<string, string | number>, unit = "
 }
 
 /** 由令牌生成整张变量表（纯函数，便于测试）。 */
-export function themeCss(): string {
+export function themeCss(tokens: typeof designTokens): string {
   const shared = [
     `--color-readout-background: ${tokens.colors.readout.background};`,
     `--color-readout-text: ${tokens.colors.readout.text};`,
@@ -49,17 +47,6 @@ export function themeCss(): string {
     `:root[data-theme="dark"] { color-scheme: dark; ${darkVars} }`,
     `@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { ${darkVars} } }`,
   ].join("\n");
-}
-
-/** 注入（或更新）令牌变量表。 */
-export function installTheme(doc: Document = document): void {
-  let style = doc.getElementById(STYLE_ID);
-  if (style === null) {
-    style = doc.createElement("style");
-    style.id = STYLE_ID;
-    doc.head.appendChild(style);
-  }
-  style.textContent = themeCss();
 }
 
 export function setThemeMode(mode: ThemeMode, doc: Document = document): void {

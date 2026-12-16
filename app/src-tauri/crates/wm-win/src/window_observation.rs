@@ -18,6 +18,7 @@
 mod core;
 mod cycle;
 mod gate;
+mod launch;
 mod native;
 mod runtime;
 #[cfg(test)]
@@ -28,6 +29,8 @@ mod tests_cases;
 mod tests_cycle;
 #[cfg(test)]
 mod tests_probe;
+#[cfg(test)]
+mod tests_roles;
 mod tracked;
 mod types;
 mod worker;
@@ -280,3 +283,6 @@ fn splitmix64(mut value: u64) -> u64 {
     value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
     value ^ (value >> 31)
 }
+
+#[cfg(test)]
+mod tests_launch;

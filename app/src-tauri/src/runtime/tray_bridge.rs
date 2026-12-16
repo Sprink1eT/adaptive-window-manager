@@ -26,6 +26,7 @@ pub type TrayRefreshCallback = Arc<dyn Fn(TrayRefreshSnapshot) + Send + Sync>;
 #[derive(Default)]
 pub struct TrayState {
     paused: bool,
+    resume_after_ms: Option<u64>,
     refresh: Option<TrayRefreshCallback>,
 }
 
@@ -97,6 +98,18 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
         }
     }
 
+    /// CREATE 和恢复共用单调时钟。边界同毫秒无法证明先后，保守跳过。
+    pub(super) fn eligible_since_resume(&self, appeared_at_ms: u64) -> bool {
+        let state = self
+            .inner
+            .tray_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        !state.paused
+            && state.resume_after_ms.is_none_or(|end| appeared_at_ms > end)
+            && !self.shutting_down()
+    }
+
     /// 切换暂停/恢复：先让热键后端真正切换，成功才更新内存标志。
     ///
     /// 后端先行是为了避免状态撕裂——若先改内存再调后端失败，托盘
@@ -104,6 +117,15 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
     /// `false`，不记切换日志、不触发刷新。
     pub fn toggle_pause(&self) -> bool {
         if !self.has_pauseable_feature() {
+            return false;
+        }
+        let transition = self
+            .inner
+            .auto_fit
+            .pause_transition
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if self.shutting_down() {
             return false;
         }
         let next = !self.paused_state();
@@ -116,8 +138,13 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
                 Ok(guard) => guard,
                 Err(poisoned) => poisoned.into_inner(),
             };
+            // 暂停仍接收手调和销毁事件；恢复只接受此刻之后的 CREATE。
+            if !next {
+                guard.resume_after_ms = Some(self.inner.windows.tick_ms());
+            }
             guard.paused = next;
         }
+        drop(transition);
         self.inner
             .logger
             .log(&format!("tray pause toggled paused={next}"));

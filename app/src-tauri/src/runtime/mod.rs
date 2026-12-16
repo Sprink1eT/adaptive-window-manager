@@ -105,7 +105,9 @@ struct AppRuntimeInner<B: WindowBackend, S: StorePort> {
     tray_state: Mutex<tray_bridge::TrayState>, // 暂停标志与刷新回调同锁（见 tray_bridge）
     demo_worker: Mutex<Option<std::thread::JoinHandle<()>>>,
     started: Mutex<bool>,
-    shutdown_done: Mutex<bool>,
+    restore_inflight: Mutex<()>,
+    shutdown_requested: std::sync::atomic::AtomicBool,
+    shutdown_complete: std::sync::OnceLock<()>,
 }
 
 /// 后端协调器（Tauri 状态）：克隆只复制 `Arc` 内核，一切状态在同一内核内。
@@ -183,7 +185,9 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
                 tray_state: Mutex::new(tray_bridge::TrayState::default()),
                 demo_worker: Mutex::new(None),
                 started: Mutex::new(false),
-                shutdown_done: Mutex::new(false),
+                restore_inflight: Mutex::new(()),
+                shutdown_requested: std::sync::atomic::AtomicBool::new(false),
+                shutdown_complete: std::sync::OnceLock::new(),
             }),
         }
     }
@@ -217,17 +221,59 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
         self.register_startup_hotkeys()
     }
 
-    /// 优雅退出：停演示线程并 join、注销全部热键、关闭存储（幂等）。
+    pub(crate) fn shutting_down(&self) -> bool {
+        self.inner
+            .shutdown_requested
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub fn shutdown_complete(&self) -> bool {
+        self.inner.shutdown_complete.get().is_some()
+    }
+
+    /// 托盘和注册失败共用。立刻封住新写入，等待外部调用和 join 只在后台发生。
+    pub(crate) fn request_shutdown(&self, finish: impl FnOnce() + Send + 'static)
+    where
+        B: 'static,
+        S: 'static,
+    {
+        self.inner
+            .shutdown_requested
+            .store(true, std::sync::atomic::Ordering::Release);
+        let runtime = self.clone();
+        std::thread::spawn(move || {
+            runtime.shutdown();
+            finish();
+        });
+    }
+
+    /// 同步调用者也必须等清理真正完成，不能把已请求当作已完成。
     pub fn shutdown(&self) {
+        self.inner
+            .shutdown_requested
+            .store(true, std::sync::atomic::Ordering::Release);
+        self.inner
+            .shutdown_complete
+            .get_or_init(|| self.drain_runtime());
+    }
+
+    fn drain_runtime(&self) {
+        // 恢复可能由命令线程执行，不能只靠 join 自动适配线程覆盖它。
+        // 已请求退出后不再准入新恢复，等当前恢复确认后立即放锁，再退订、join。
+        drop(
+            self.inner
+                .restore_inflight
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
+        );
         {
-            let mut done = match self.inner.shutdown_done.lock() {
-                Ok(guard) => guard,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            if *done {
-                return;
-            }
-            *done = true;
+            let _guard = self
+                .inner
+                .auto_fit
+                .lifecycle
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            self.change_auto_fit_locked(false);
         }
         self.stop_auto_fit_local();
         self.inner.dispatcher.stop();

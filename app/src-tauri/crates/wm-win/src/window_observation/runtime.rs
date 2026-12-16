@@ -53,6 +53,10 @@ pub(super) const WM_APP_COMMAND: u32 = WM_APP + 1;
 
 /// 同步命令：在 worker 线程串行执行核心操作并经附带通道回送结果。
 pub(super) enum Command {
+    MarkIfIdle {
+        window: ObservedWindow,
+        reply: Sender<CommandReply>,
+    },
     MarkProgrammatic {
         window: ObservedWindow,
         reply: Sender<CommandReply>,
@@ -146,6 +150,15 @@ impl WindowObservationRuntime {
     ) -> Result<bool, ObservationRuntimeError> {
         let window = *window;
         match self.call(move |reply| Command::MarkProgrammatic { window, reply })? {
+            CommandReply::Marked(marked) => Ok(marked),
+            _ => Err(ObservationRuntimeError::Protocol),
+        }
+    }
+
+    /// 仅自动适配用。复核与标记在观察线程的同一个命令内完成，撤销仍走身份标记。
+    pub fn mark_if_idle(&self, window: &ObservedWindow) -> Result<bool, ObservationRuntimeError> {
+        let window = *window;
+        match self.call(move |reply| Command::MarkIfIdle { window, reply })? {
             CommandReply::Marked(marked) => Ok(marked),
             _ => Err(ObservationRuntimeError::Protocol),
         }

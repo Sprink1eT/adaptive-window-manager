@@ -93,9 +93,9 @@ fn run_with_single_instance<E: std::fmt::Display>(
 }
 
 /// 退出防误杀判定（#170）：无退出码的系统退出请求一律拦下（托盘常驻），
-/// 带码请求是 ExitGate 的正常退出路径，放行交由 RunEvent::Exit 收尾。
-fn should_prevent_exit(code: Option<i32>) -> bool {
-    code.is_none()
+/// 仅在后台清理完成后放行带码请求，主线程无须同步等待。
+fn should_prevent_exit(code: Option<i32>, complete: bool) -> bool {
+    code.is_none() || !complete
 }
 
 fn run_tray(launch_mode: runtime::LaunchMode, auto_fit_authorized: bool) -> i32 {
@@ -165,7 +165,8 @@ fn run_tray(launch_mode: runtime::LaunchMode, auto_fit_authorized: bool) -> i32 
             runtime_for_setup.set_app_handle(app.handle().clone());
             // 三路退出（菜单/注册超时/初始化失败）统一走这扇防重入收敛门：
             // 只首次触发真正退出且退出码不被篡改（见 tray::ExitGate）。
-            let exit_gate = tray::ExitGate::from_app_handle(app.handle().clone());
+            let exit_gate =
+                tray::ExitGate::from_app_handle(app.handle().clone(), runtime_for_setup.clone());
             // 托盘是唯一的退出入口：没有图标就等于没有托盘入口，初始化
             // 失败必须经收敛门以退出码 1 终止进程，绝不留下无人能退的空壳。
             let Some(default_icon) = app.default_window_icon() else {
@@ -212,19 +213,16 @@ fn run_tray(launch_mode: runtime::LaunchMode, auto_fit_authorized: bool) -> i32 
         }
     };
 
-    // run 会直接结束进程。退出时有序清理：先停运行时（演示线程 → 热键
-    // 线程注销热键 → 关存储），再在主线程移除托盘图标，最后记完成日志；
-    // 函数返回后外层单实例守卫释放互斥量（顺序见任务 83c/84c 约定）。
+    // ExitGate 等后台清理完成才发带码退出；主线程只负责最后移除托盘。
     app.run_return(move |app_handle, event| {
         // 退出防误杀（#170）：无显式退出码的 ExitRequested 多来自关主窗/
         // 隐藏提示窗，只许托盘菜单经 ExitGate 带码退出，裸请求一律拦下。
         if let RunEvent::ExitRequested { code, api, .. } = &event {
-            if should_prevent_exit(*code) {
+            if should_prevent_exit(*code, runtime_for_exit.shutdown_complete()) {
                 api.prevent_exit();
             }
         }
         if let RunEvent::Exit = event {
-            runtime_for_exit.shutdown();
             // RunEvent 回调运行在主线程，直接移除并在本作用域析构返回值：
             // 托盘句柄的查找/析构不许发生在后台线程（见 tray 模块红线）。
             let _removed_tray = app_handle.remove_tray_by_id(tray::TRAY_ID);
@@ -239,9 +237,17 @@ mod tests {
 
     #[test]
     fn exit_requested_without_code_is_prevented_but_coded_exit_passes() {
-        assert!(should_prevent_exit(None), "关主窗/藏提示窗的裸退出必须拦下");
-        assert!(!should_prevent_exit(Some(0)), "托盘正常退出码照常放行");
-        assert!(!should_prevent_exit(Some(1)), "失败退出码照常放行");
+        assert!(should_prevent_exit(Some(0), false));
+        assert!(should_prevent_exit(Some(1), false));
+        assert!(
+            should_prevent_exit(None, true),
+            "关主窗/藏提示窗的裸退出必须拦下"
+        );
+        assert!(
+            !should_prevent_exit(Some(0), true),
+            "托盘正常退出码照常放行"
+        );
+        assert!(!should_prevent_exit(Some(1), true), "失败退出码照常放行");
     }
 
     #[test]

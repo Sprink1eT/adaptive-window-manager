@@ -362,6 +362,15 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
     /// 恢复模式由撤销服务按组记录（自动适配组不还原、含重试轮，#168 返修）；
     /// 不还原写入前先登记自写保护，防止恢复几何被误记为手动调整。
     pub(crate) fn run_restore_loop(&self, initial_state: UndoState) -> Result<UndoState, IpcError> {
+        // 此锁只与后台清理互斥，暂停和退出请求均不取它。
+        let _inflight = self
+            .inner
+            .restore_inflight
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if self.shutting_down() {
+            return Err(IpcError::internal());
+        }
         let no_restore = self.lock_undo().restore_no_restore_mode();
         let mut last_state = initial_state;
         loop {

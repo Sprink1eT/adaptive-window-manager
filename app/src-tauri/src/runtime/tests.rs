@@ -4,6 +4,7 @@
 //! 演示动作）；本文件只放替身与装配辅助，全部脱离真实 Win32 窗口操作。
 
 mod auto_fit;
+mod auto_fit_lifecycle;
 mod auto_fit_probe;
 mod auto_fit_toast;
 mod auto_fit_toast_service;
@@ -82,6 +83,7 @@ pub(crate) struct FakeStore {
     pub inner: Mutex<Option<SettingsStore>>,
     pub fail_bindings: std::sync::atomic::AtomicBool,
     pub fail_local_only: std::sync::atomic::AtomicBool,
+    pub manual_puts: std::sync::atomic::AtomicUsize,
     pub closed: std::sync::atomic::AtomicBool,
 }
 
@@ -91,6 +93,7 @@ impl FakeStore {
             inner: Mutex::new(Some(SettingsStore::open_in_memory().expect("内存库应打开"))),
             fail_bindings: std::sync::atomic::AtomicBool::new(false),
             fail_local_only: std::sync::atomic::AtomicBool::new(false),
+            manual_puts: std::sync::atomic::AtomicUsize::new(0),
             closed: std::sync::atomic::AtomicBool::new(false),
         }
     }
@@ -167,6 +170,8 @@ impl StorePort for FakeStore {
         &self,
         record: &wm_store::ManualGeometry,
     ) -> Result<wm_store::ManualGeometry, StoreError> {
+        self.manual_puts
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.inner
             .lock()
             .unwrap()
@@ -223,6 +228,12 @@ pub(crate) fn build_runtime(mode: LaunchMode, start: bool) -> (FakeRuntime, Test
     if mode == LaunchMode::Normal {
         runtime.set_auto_fit_authorized(true);
     }
+    assert!(runtime
+        .inner
+        .auto_fit
+        .install
+        .set(Box::new(|_| true))
+        .is_ok());
     if start {
         runtime.start().expect("启动注册应成功");
     }

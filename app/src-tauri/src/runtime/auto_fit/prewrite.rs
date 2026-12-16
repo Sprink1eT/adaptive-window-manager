@@ -97,10 +97,33 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
     }
 
     /// 写前复核并写入（候选由 `verify_before_write` 一次性消费）。
+    #[cfg(test)]
     pub(crate) fn auto_fit_prewrite(
         &self,
         pending: PendingAutoFit<B>,
         wait_interaction: WaitInteractionState,
+    ) {
+        self.auto_fit_prewrite_with(pending, || wait_interaction);
+    }
+
+    /// 等待期覆盖注入延迟和探针，最后只向原代观察器查询输入。
+    #[cfg(test)]
+    pub(crate) fn auto_fit_prewrite_with(
+        &self,
+        pending: PendingAutoFit<B>,
+        wait: impl Fn() -> WaitInteractionState,
+    ) {
+        self.auto_fit_prewrite_checked(pending, &wait, |identity| {
+            wait() == WaitInteractionState::NoInteraction
+                && self.inner.windows.mark_programmatic_identity(identity)
+        });
+    }
+
+    pub(crate) fn auto_fit_prewrite_checked(
+        &self,
+        pending: PendingAutoFit<B>,
+        wait: impl FnOnce() -> WaitInteractionState,
+        mark_if_idle: impl FnOnce(&B::Identity) -> bool,
     ) {
         let serial = pending.gate.window_id.raw();
         let appeared_at_ms = pending.appeared_at_ms;
@@ -131,7 +154,20 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
             record_now.as_ref(),
             &self.inner.windows.enumerate_monitors(),
         );
+        // 代次复核至写入结束与开关切换互斥。
+        let _guard = self
+            .inner
+            .auto_fit
+            .lifecycle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let (effective, generation) = self.auto_fit_switch();
+        let effective = effective && self.eligible_since_resume(appeared_at_ms);
+        let wait_interaction = if effective && pending.source_generation == generation {
+            wait()
+        } else {
+            WaitInteractionState::Unknown
+        };
         let decision = {
             let mut policy = match self.inner.auto_fit.policy.lock() {
                 Ok(g) => g,
@@ -157,21 +193,28 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
                 self.audit_skip(serial, appeared_at_ms, reason.code());
             }
             PreWriteDecision::Approved { .. } => {
-                self.auto_fit_write_approved(WriteApprovedCtx {
-                    serial,
-                    appeared_at_ms,
-                    identity: &pending.identity,
-                    record_now: &record_now,
-                    converted,
-                    probe_display,
-                    discovered_fingerprint: &pending.record_fingerprint,
-                });
+                self.auto_fit_write_approved(
+                    WriteApprovedCtx {
+                        serial,
+                        appeared_at_ms,
+                        identity: &pending.identity,
+                        record_now: &record_now,
+                        converted,
+                        probe_display,
+                        discovered_fingerprint: &pending.record_fingerprint,
+                    },
+                    mark_if_idle,
+                );
             }
         }
     }
 
     /// 复核全过后的写入段：指纹/普通态/快照核验 → 撤销登记 → 标记 → 写 → 收尾。
-    fn auto_fit_write_approved(&self, ctx: WriteApprovedCtx<'_, B>) {
+    fn auto_fit_write_approved(
+        &self,
+        ctx: WriteApprovedCtx<'_, B>,
+        mark_if_idle: impl FnOnce(&B::Identity) -> bool,
+    ) {
         let skip = |reason: &str| {
             self.inner.logger.log(&format!(
                 "auto_fit skipped window={} reason={reason}",
@@ -205,22 +248,33 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
             .windows
             .monitor_of_snapshot(&snapshot)
             .and_then(|monitor| monitor.dpi);
+        if !self.eligible_since_resume(ctx.appeared_at_ms) {
+            return skip("stale_observation_source");
+        }
         let Some((token, window_id)) =
             self.auto_fit_begin_pending(&identity, &snapshot, ctx.serial)
         else {
             return skip("undo_busy");
         };
-        // 全部复核与撤销登记通过后才标记自写保护（P1-2：跳过路径零标记，
-        // 不污染随后真实手拖的来源归类）。
-        let _ = self.inner.windows.mark_programmatic_identity(&identity);
+        // 先登记撤销再标记自写。若标记期间发生暂停，撤销待决组按未写入结束。
+        if !mark_if_idle(&identity) {
+            let _ = self.lock_undo().finish_fit(&token, &identity, false);
+            return skip("interaction_unknown");
+        }
+        // 标记也可能等待外部响应。最后一次准入后视作在途，退出须等其撤销收尾。
+        if !self.eligible_since_resume(ctx.appeared_at_ms) {
+            let _ = self.lock_undo().finish_fit(&token, &identity, false);
+            return skip("stale_observation_source");
+        }
         let outcome = self
             .inner
             .windows
             .write_snapshot_no_restore(&snapshot, target);
         let affected = outcome.counts_as_affected;
-        let (state, bound_group) = {
+        let (state, bound_group, undo_finish_ok) = {
             let mut undo = self.lock_undo();
-            if let Err(error) = undo.finish_fit_with_mode(&token, &identity, affected, true) {
+            let finish = undo.finish_fit_with_mode(&token, &identity, affected, true);
+            if let Err(error) = &finish {
                 self.inner.logger.log(&format!(
                     "auto_fit undo finish failed window={window_id} error={error:?}"
                 ));
@@ -230,8 +284,10 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
             } else {
                 None
             };
-            (undo.undo_state(), gid)
+            // 收尾成功也包括零影响时取消待决组，不能据此判断恢复结果。
+            (undo.undo_state(), gid, finish.is_ok())
         };
+        let mut toast_issued = false;
         // 未变化/未受影响不发射撤销事件、不刷新托盘（S-1）。
         if affected {
             self.emit_undo_state(&state);
@@ -246,6 +302,8 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
                         fitted_dpi,
                     );
                     self.issue_auto_fit_toast(gid, 1, fitted);
+                    // 只确认签发调用已返回，提示是否可见仍需另验。
+                    toast_issued = true;
                 }
             } else {
                 // 已入栈新组但未达成功口径（如 partial）：不签发新提示，
@@ -261,7 +319,7 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
             .saturating_sub(ctx.appeared_at_ms);
         let adapted = outcome.outcome_kind == "succeeded";
         self.inner.logger.log(&format!(
-            "auto_fit window={} window_id={window_id} elapsed_ms={elapsed_ms} pre_visible={} show_cmd={} target={} actual={} outcome={} reason={}",
+            "auto_fit window={} window_id={window_id} elapsed_ms={elapsed_ms} pre_visible={} show_cmd={} target={} actual={} outcome={} reason={} affected={affected} undo_finish_ok={undo_finish_ok} toast_issued={toast_issued}",
             ctx.serial,
             format_rect(info.pre_visible),
             info.show_cmd,

@@ -22,7 +22,7 @@ use super::demo_actions::{MonitorRt, WindowBackend};
 use super::{store_error_kind, AppRuntime, LaunchMode, StorePort};
 
 /// 候选宽限（毫秒）：发现与写前复核须在此时窗内完成，正常路径为毫秒级。
-const GRACE_PERIOD_MS: u64 = 30_000;
+pub(super) const GRACE_PERIOD_MS: u64 = 30_000;
 /// `SW_SHOWNORMAL`：写前快照必须普通态，否则直接跳过（禁 `SW_RESTORE`）。
 pub(super) const SHOW_CMD_NORMAL: u32 = 1;
 
@@ -86,11 +86,16 @@ pub struct AutoFitState {
     pub(super) toast: Mutex<super::auto_fit_toast::AutoFitToastService>,
     #[cfg(windows)]
     pub(super) observation: ObservationSlot,
+    /// 暂停只串行化热键切换与标志更新，不等观察器或写窗。
+    pub(super) pause_transition: Mutex<()>,
+    /// 安装、分发与写入收尾相互串行；退出只在后台获取。
+    pub(super) lifecycle: Mutex<()>,
+    pub(super) install: std::sync::OnceLock<Box<dyn Fn(u64) -> bool + Send + Sync>>,
     #[cfg(windows)]
     pub(super) observation_tap: Mutex<Option<ObservationTap>>,
     #[cfg(windows)]
     pub(super) worker_tx:
-        Mutex<Option<std::sync::mpsc::Sender<wm_win::window_observation::ObservationEvent>>>,
+        Mutex<Option<Arc<std::sync::mpsc::Sender<super::auto_fit_observe::SourcedObservation>>>>,
     #[cfg(windows)]
     pub(super) worker: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
@@ -119,6 +124,9 @@ impl AutoFitState {
             )),
             #[cfg(windows)]
             observation: Arc::new(Mutex::new(None)),
+            pause_transition: Mutex::new(()),
+            lifecycle: Mutex::new(()),
+            install: std::sync::OnceLock::new(),
             #[cfg(windows)]
             observation_tap: Mutex::new(None),
             #[cfg(windows)]
@@ -147,6 +155,9 @@ pub(crate) trait AutoFitObservationHandle: Send {
         &self,
         window: &wm_win::window_observation::ObservedWindow,
     ) -> wm_core::auto_fit_policy::WaitInteractionState;
+    fn mark_if_idle(&self, _window: &wm_win::window_observation::ObservedWindow) -> bool {
+        false
+    }
     /// 按已核实身份登记自写保护（写入/恢复路径不持有观察序列号时用）。
     fn mark_programmatic_identity(
         &self,
@@ -205,6 +216,30 @@ pub(super) fn app_id_from_key_text(key: &str) -> Option<AppId> {
 }
 
 impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
+    /// 暂停只限制新窗资格，合法手调仍须流向记录器。
+    pub(super) fn begin_observation(
+        &self,
+        generation: u64,
+    ) -> Option<std::sync::MutexGuard<'_, ()>> {
+        let dispatch = self
+            .inner
+            .auto_fit
+            .lifecycle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let switch = *self
+            .inner
+            .auto_fit
+            .switch
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        (switch.enabled
+            && switch.generation == generation
+            && self.auto_fit_authorized()
+            && !self.shutting_down())
+        .then_some(dispatch)
+    }
+
     /// 当前开关快照：返回 (有效启用, 代次)；有效 = 已授权且开发开且未暂停。
     pub(super) fn auto_fit_switch(&self) -> (bool, u64) {
         let (enabled, generation) = {
@@ -215,31 +250,34 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
             (guard.enabled, guard.generation)
         };
         (
-            enabled && self.auto_fit_authorized() && !self.auto_fit_paused(),
+            enabled
+                && self.auto_fit_authorized()
+                && !self.auto_fit_paused()
+                && !self.shutting_down(),
             generation,
         )
     }
+}
 
-    /// 置入 M3a 授权（仅生产入口/验收装配调用，前端与托盘均无此入口）。
-    /// 撤销授权同刻强制关开关并同步快照，绝不留下「未授权却开着」的中间态。
+impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
+    /// 撤销授权时同步关闭开关并退订，托盘无授权入口。
     pub fn set_auto_fit_authorized(&self, authorized: bool) {
-        {
-            let mut guard = match self.inner.auto_fit.authorized.lock() {
-                Ok(g) => g,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            *guard = authorized;
-        }
+        let guard = self
+            .inner
+            .auto_fit
+            .lifecycle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *self
+            .inner
+            .auto_fit
+            .authorized
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = authorized;
         if !authorized {
-            let mut guard = match self.inner.auto_fit.switch.lock() {
-                Ok(g) => g,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            if guard.enabled {
-                guard.enabled = false;
-                guard.generation = guard.generation.saturating_add(1);
-            }
+            self.change_auto_fit_locked(false);
         }
+        drop(guard);
         self.sync_auto_fit_switch_state();
     }
 
@@ -247,40 +285,62 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
     /// 每次真实切换递增代次；启用时以存储快照种子策略缓存；
     /// 真实变化同步到 M3a 快照服务（stateVersion +1 并定向通知 main）。
     pub fn set_auto_fit_dev_enabled(&self, enabled: bool) -> bool {
-        if enabled && !self.auto_fit_authorized() {
-            self.inner
-                .logger
-                .log("auto_fit dev switch refused reason=unauthorized");
+        let guard = self
+            .inner
+            .auto_fit
+            .lifecycle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let result = self.change_auto_fit_locked(enabled);
+        drop(guard);
+        self.sync_auto_fit_switch_state();
+        result
+    }
+    pub(super) fn change_auto_fit_locked(&self, enabled: bool) -> bool {
+        if enabled
+            && (!self.auto_fit_authorized()
+                || self.inner.mode == LaunchMode::AcceptanceDemo
+                || self.shutting_down())
+        {
             return false;
         }
-        if enabled && self.inner.mode == LaunchMode::AcceptanceDemo {
-            self.inner
-                .logger
-                .log("auto_fit dev switch refused reason=acceptance_demo_mode");
-            return false;
-        }
+        let state = &self.inner.auto_fit;
         let generation = {
-            let mut guard = match self.inner.auto_fit.switch.lock() {
-                Ok(g) => g,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            if guard.enabled == enabled {
+            let mut switch = state.switch.lock().unwrap_or_else(|e| e.into_inner());
+            if switch.enabled == enabled {
                 return true;
             }
-            guard.enabled = enabled;
-            guard.generation = guard.generation.saturating_add(1);
-            guard.generation
+            switch.enabled = false;
+            switch.generation += 1;
+            switch.generation
         };
+        #[cfg(windows)]
+        if !self.retire_observer() {
+            return false;
+        }
         if enabled {
+            if !state
+                .install
+                .get()
+                .is_some_and(|install| install(generation))
+            {
+                return false;
+            }
             self.seed_auto_fit_policy_from_store();
         }
+        state
+            .switch
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .enabled = enabled;
         self.inner.logger.log(&format!(
             "auto_fit dev switch enabled={enabled} generation={generation}"
         ));
-        self.sync_auto_fit_switch_state();
         true
     }
+}
 
+impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
     /// 隐私名单读取（Fail-Closed，#168 返修 P1-1）：失败返回 `None`，
     /// 调用方必须据此拒绝启用/跳过写入，绝不以空名单继续。
     pub(super) fn auto_fit_local_only(&self) -> Option<Vec<String>> {
@@ -366,5 +426,27 @@ impl AppRuntime<super::ProductionWindowBackend, super::RealStore> {
             return false;
         }
         self.set_auto_fit_dev_enabled(!self.is_auto_fit_dev_enabled())
+    }
+}
+
+impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
+    #[cfg(windows)]
+    fn retire_observer(&self) -> bool {
+        let handle = self
+            .inner
+            .auto_fit
+            .observation
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(mut handle) = handle {
+            if let Err(error) = handle.shutdown() {
+                self.inner.logger.log(&format!(
+                    "auto_fit observation shutdown failed reason={error}"
+                ));
+                return false;
+            }
+        }
+        true
     }
 }
