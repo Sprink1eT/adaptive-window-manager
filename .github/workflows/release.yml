@@ -1,25 +1,58 @@
 name: Release
 
-# 只监听本仓库的事件，不监听 pull_request，避免外部 Fork 触发构建与发布。
+# 正式发布默认停用，重新启用须另行决策。
+# 旧提交的 v* 标签和旧运行重跑仍可能使用带写权限的旧自动发布流程；
+# 同仓非 main 分支手动运行使用该分支的工作流。标签规则、分支保护和环境审批另议。
+# 门禁信任触发时已审查合入 main 的候选代码。历史候选与工作流版本不一致时，
+# GITHUB_TOKEN 查询或发布可能遇到 403/404，直接拒绝，不扩大权限。
+# 回退只停用入口，禁止恢复 push/tag 自动发布。保留 beta-latest 和旧资产，
+# 用户可手动删除按 SHA 创建的独立预发布。
+# GET 复读与 DELETE 之间无法做条件删除，其他有权限者同时公开或修改仍有竞态。
+# 因此仅允许所有者手动运行，以 concurrency 串行化，开始 PATCH 后不再自动删除。
 on:
-  push:
-    branches: [main]
-    tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      candidate_sha:
+        description: main 的完整提交 SHA（40 位小写十六进制）
+        required: true
+        type: string
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: release-beta
+  cancel-in-progress: false
+
+env:
+  CANDIDATE_SHA: ${{ inputs.candidate_sha }}
 
 jobs:
+  gate:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: 核验手动授权、来源与同提交检查
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/release_gate.py
+
   release:
+    needs: gate
     runs-on: windows-latest
+    permissions:
+      contents: write
+      actions: read
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
 
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
@@ -61,61 +94,84 @@ jobs:
           }
           $setup | ForEach-Object { Write-Host "安装包：$($_.FullName)" }
 
-      # 以下是 beta 通道专用步骤：把固定标签移到本次提交，并整页重建，
-      # 避免旧版本号的安装包残留在 beta-latest 页面上。
-      - name: 将 beta-latest 标签指向本次提交
-        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
-        shell: pwsh
-        run: |
-          git tag -f beta-latest $env:GITHUB_SHA
-          git push origin refs/tags/beta-latest --force
+      - name: 发布前重新核验授权、来源与同提交检查
+        id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/release_gate.py
 
-      - name: 清理旧的 beta-latest 发行
-        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+      - name: 上传独立 Beta 草稿并发布
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.verify.outputs.sha }}
+          SHORT_SHA: ${{ steps.verify.outputs.short_sha }}
         run: |
-          # gh release view 在发行不存在时以非零码退出，而 Actions 会在 pwsh 步骤
-          # 末尾按 $LASTEXITCODE 判定成败，所以这里必须显式区分并复位退出码。
-          $output = gh release view beta-latest 2>&1 | Out-String
-          if ($LASTEXITCODE -eq 0) {
-            gh release delete beta-latest --yes
-            if ($LASTEXITCODE -ne 0) { throw '删除旧 beta-latest 发行失败。' }
-          } elseif ($output -match 'release not found|404') {
-            Write-Host 'beta-latest 尚不存在，跳过清理。'
-            $global:LASTEXITCODE = 0
-          } else {
-            throw "查询 beta-latest 失败：$output"
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $tag = "beta-$env:SHORT_SHA"
+          $marker = "<!-- $env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT-$(New-Guid) -->"
+          $repo = "repos/$env:GITHUB_REPOSITORY"
+          # 列举包含草稿的发行，查询失败绝不能当作不存在。
+          function Find-Beta {
+            $rows = gh api --paginate "$repo/releases?per_page=100" --jq ".[] | select(.tag_name == `"$tag`") | @json"
+            foreach ($row in $rows) {
+              $row | ConvertFrom-Json
+            }
           }
-
-      - name: 发布正式版（v* 标签）
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ github.ref_name }}
-          name: ${{ github.ref_name }}
-          prerelease: false
-          fail_on_unmatched_files: true
-          files: |
-            dist/AdaptiveWM.exe
-            dist/AdaptiveWM-Setup-*.exe
-
-      - name: 覆盖更新 Beta 预发布（main / 手动触发）
-        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: beta-latest
-          name: 最新测试版 (Beta)
-          prerelease: true
-          fail_on_unmatched_files: true
-          body: |
-            本页跟随 `main` 分支最新提交自动更新，每次推送都会重新构建并覆盖资产。
-
-            - `AdaptiveWM.exe`：绿色单文件版，下载后直接双击运行，免安装。
-            - `AdaptiveWM-Setup-*.exe`：图形化安装向导版（推荐），免管理员安装到用户目录。
-
-            当前构建提交：`${{ github.sha }}`
-          files: |
-            dist/AdaptiveWM.exe
-            dist/AdaptiveWM-Setup-*.exe
+          function Test-OwnDraft($item) {
+            return (($item.id -is [long] -or $item.id -is [int]) -and $item.id -gt 0 -and
+              $item.draft -is [bool] -and $item.draft -and $item.tag_name -ceq $tag -and
+              $item.target_commitish -ceq $env:SHA -and $item.body -ceq $marker)
+          }
+          function Find-OwnId {
+            $own = @(Find-Beta | Where-Object { $_.body -ceq $marker })
+            if ($own.Count -eq 1 -and (Test-OwnDraft $own[0])) { return $own[0].id }
+          }
+          function Assert-OwnDraft($id) {
+            $item = gh api "$repo/releases/$id" | ConvertFrom-Json
+            if (!(Test-OwnDraft $item) -or $item.id -ne $id) { throw '草稿身份已变化' }
+          }
+          function Assert-TagAbsent {
+            $refs = gh api "$repo/git/matching-refs/tags/$tag" --jq '.[].ref'
+            if ($refs -ccontains "refs/tags/$tag") { throw '同名标签已存在' }
+          }
+          if (@(Find-Beta).Count) { throw '同名发行已存在' }
+          Assert-TagAbsent
+          $files = @('dist/AdaptiveWM.exe') + @(Get-ChildItem dist/AdaptiveWM-Setup-*.exe -File).FullName
+          $releaseId = $null
+          $publishStarted = $false
+          try {
+            gh release create $tag --draft --prerelease --target $env:SHA --title "Beta $env:SHORT_SHA" --notes="$marker" @files
+            $releaseId = Find-OwnId
+            if (!$releaseId) { throw '无法确认本次草稿 ID' }
+            # 上传期间 main 和 CI 可能变化。再次获取证据，公开时只使用已锁定的 ID。
+            python scripts/release_gate.py
+            if ($LASTEXITCODE -ne 0) { throw '公开前门禁拒绝' }
+            $drafts = @(Find-Beta)
+            if ($drafts.Count -ne 1 -or $drafts[0].id -ne $releaseId) { throw '同名发行冲突' }
+            Assert-TagAbsent
+            $path = "$repo/releases/$releaseId"
+            Assert-OwnDraft $releaseId
+            $publishStarted = $true
+            gh api --method PATCH $path -F draft=false
+          } catch {
+            $original = $_
+            if ($publishStarted) {
+              # 响应丢失时服务端可能已经公开，不能依据随后读到的状态删除。
+              Write-Warning "发行 ID $releaseId（$tag）请人工核对该发行是否已公开"
+            } else {
+              try {
+                $cleanupId = Find-OwnId
+                if (!$cleanupId -or ($releaseId -and $cleanupId -ne $releaseId)) {
+                  throw '无法确认唯一且身份一致的本次草稿'
+                }
+                $path = "$repo/releases/$cleanupId"
+                Assert-OwnDraft $cleanupId
+                gh api --method DELETE $path
+              } catch {
+                Write-Warning "草稿清理未完成（$tag）：$($_.Exception.Message)"
+              }
+            }
+            throw $original
+          }

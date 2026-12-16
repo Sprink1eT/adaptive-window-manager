@@ -6,7 +6,7 @@
 
 ## 下载与试用（Windows 测试版）
 
-固定下载页（随 `main` 分支自动更新）：**<https://github.com/Sprink1eT/adaptive-window-manager/releases/tag/beta-latest>**
+Beta 由用户手动按提交 SHA 单独预发布，以下 `beta-latest` 旧页不再自动更新：**<https://github.com/Sprink1eT/adaptive-window-manager/releases/tag/beta-latest>**
 
 - **`AdaptiveWM-Setup-*.exe`（推荐）**：图形化安装向导，免管理员安装到用户目录，卸载项出现在“设置 → 应用”。
 - **`AdaptiveWM.exe`**：绿色单文件版，免安装，下载后直接双击运行。
