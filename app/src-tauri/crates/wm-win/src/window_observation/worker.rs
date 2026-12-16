@@ -9,10 +9,10 @@ use windows::Win32::Foundation::{
     GetLastError, SetLastError, ERROR_SUCCESS, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, PostQuitMessage,
-    TranslateMessage, EVENT_OBJECT_CREATE, EVENT_OBJECT_LOCATIONCHANGE, EVENT_SYSTEM_MOVESIZEEND,
-    EVENT_SYSTEM_MOVESIZESTART, HWND_MESSAGE, MSG, WINDOW_EX_STYLE, WINDOW_STYLE,
-    WINEVENT_OUTOFCONTEXT, WNDPROC,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, KillTimer,
+    PostQuitMessage, SetTimer, TranslateMessage, EVENT_OBJECT_CREATE, EVENT_OBJECT_LOCATIONCHANGE,
+    EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZESTART, HWND_MESSAGE, MSG, WINDOW_EX_STYLE,
+    WINDOW_STYLE, WINEVENT_OUTOFCONTEXT, WM_TIMER, WNDPROC,
 };
 
 use super::core::ObservationCore;
@@ -86,8 +86,13 @@ impl Drop for WinEventHook {
     }
 }
 
-/// 消息线程内独占的状态；钩子回调与窗口过程同线程串行访问（`thread_local` 取用）。
+const LAUNCH_TIMER: usize = 1;
+const POLL_MS: u32 = 32;
+
+/// 钩子与计时器在同一消息线程串行处理，停机销毁消息窗时一并撤销计时器。
 struct WorkerState {
+    hwnd: HWND,
+    polling: bool,
     core: ObservationCore<NativeObservationApi>,
     commands: Receiver<Command>,
     sink: Arc<dyn ObservationSink>,
@@ -115,15 +120,22 @@ unsafe extern "system" fn win_event_proc(
     id_object: i32,
     id_child: i32,
     _thread_id: u32,
-    _event_time: u32,
+    event_time: u32,
 ) {
     let collected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         WORKER.with(|state| {
             let mut state = state.borrow_mut();
             let worker = state.as_mut()?;
-            let events = worker
-                .core
-                .handle_raw_event(event, HWND(hwnd), id_object, id_child);
+            let events =
+                worker
+                    .core
+                    .timed_event(event, HWND(hwnd), id_object, id_child, event_time);
+            if worker.core.timer_needed && !worker.polling {
+                worker.polling = unsafe { SetTimer(worker.hwnd, LAUNCH_TIMER, POLL_MS, None) } != 0;
+                if !worker.polling {
+                    worker.core.cancel_launches();
+                }
+            }
             Some((worker.sink.clone(), events))
         })
     }));
@@ -139,6 +151,24 @@ unsafe extern "system" fn window_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    if msg == WM_TIMER && wparam.0 == LAUNCH_TIMER {
+        let _ = std::panic::catch_unwind(|| {
+            let collected = WORKER.with(|state| {
+                let mut state = state.try_borrow_mut().ok()?;
+                let worker = state.as_mut()?;
+                let events = worker.core.poll_launches();
+                if !worker.core.timer_needed {
+                    let _ = unsafe { KillTimer(hwnd, LAUNCH_TIMER) };
+                    worker.polling = false;
+                }
+                Some((worker.sink.clone(), events))
+            });
+            if let Some((sink, events)) = collected {
+                emit(&sink, events);
+            }
+        });
+        return LRESULT(0);
+    }
     if msg == WM_APP_COMMAND {
         drain_commands();
         return LRESULT(0);
@@ -170,6 +200,11 @@ fn execute_command(command: Command) -> bool {
             return false;
         };
         match command {
+            Command::MarkIfIdle { window, reply } => {
+                let marked = worker.core.mark_if_idle(&window);
+                let _ = reply.send(CommandReply::Marked(marked));
+                false
+            }
             Command::MarkProgrammatic { window, reply } => {
                 let marked = worker.core.mark_programmatic_write(&window);
                 let _ = reply.send(CommandReply::Marked(marked));
@@ -347,6 +382,8 @@ pub(super) fn run_worker(
     core.seed_baseline();
     WORKER.with(|state| {
         *state.borrow_mut() = Some(WorkerState {
+            hwnd,
+            polling: false,
             core,
             commands,
             sink,

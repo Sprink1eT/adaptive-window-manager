@@ -29,6 +29,7 @@ pub(super) struct TrackedWindow {
     pub(super) known_existing: bool,
     pub(super) announced_new: bool,
     pub(super) hidden: bool,
+    pub(super) launch_wait: Option<super::launch::LaunchWait>,
     pub(super) hidden_create_at: Option<u64>,
     pub(super) in_move_size: bool,
     pub(super) move_tainted_programmatic: bool,
@@ -59,7 +60,8 @@ pub struct ObservationCore<A: ObservationApi> {
     pub(super) generation_by_slot: HashMap<usize, u64>,
     unverified_baseline: HashSet<usize>,
     pub(super) next_serial: u64,
-    seeded: bool,
+    pub(super) seeded: bool,
+    pub(super) timer_needed: bool,
 }
 
 impl<A: ObservationApi> ObservationCore<A> {
@@ -73,6 +75,7 @@ impl<A: ObservationApi> ObservationCore<A> {
             unverified_baseline: HashSet::new(),
             next_serial: 1,
             seeded: false,
+            timer_needed: false,
         }
     }
 
@@ -123,6 +126,27 @@ impl<A: ObservationApi> ObservationCore<A> {
         self.handle_win_event(WinEventKind::from_event_id(event_id), hwnd)
     }
 
+    pub(super) fn timed_event(
+        &mut self,
+        event: u32,
+        hwnd: HWND,
+        object: i32,
+        child: i32,
+        stamp: u32,
+    ) -> Vec<ObservationEvent> {
+        if WinEventKind::from_event_id(event) != WinEventKind::Created {
+            return self.handle_raw_event(event, hwnd, object, child);
+        }
+        if hwnd.0.is_null()
+            || object != OBJID_WINDOW
+            || child != CHILDID_SELF
+            || !self.matches_watched_pid_loose(hwnd)
+        {
+            return Vec::new();
+        }
+        self.on_created(hwnd, self.api.tick_ms(), Some(stamp))
+    }
+
     /// 归一事件入口（运行时与测试共用同一状态机）。
     pub fn handle_win_event(&mut self, kind: WinEventKind, hwnd: HWND) -> Vec<ObservationEvent> {
         if hwnd.0.is_null() {
@@ -133,7 +157,7 @@ impl<A: ObservationApi> ObservationCore<A> {
         }
         let now_ms = self.api.tick_ms();
         match kind {
-            WinEventKind::Created => self.on_created(hwnd, now_ms),
+            WinEventKind::Created => self.on_created(hwnd, now_ms, None),
             WinEventKind::Destroyed => self.on_destroyed(hwnd),
             WinEventKind::Shown => self.on_shown(hwnd, now_ms),
             WinEventKind::Hidden => self.on_hidden(hwnd),
@@ -142,6 +166,11 @@ impl<A: ObservationApi> ObservationCore<A> {
             WinEventKind::MoveSizeEnd => self.on_move_size_end(hwnd, now_ms),
             WinEventKind::Reordered | WinEventKind::Other => Vec::new(),
         }
+    }
+
+    pub(super) fn mark_if_idle(&mut self, window: &ObservedWindow) -> bool {
+        self.wait_interaction_state(window) == WaitInteractionState::NoInteraction
+            && self.mark_programmatic_write(window)
     }
 
     /// 自写保护：本进程即将程序性写入该窗时先登记（返回是否找到实例）。
@@ -228,16 +257,21 @@ impl<A: ObservationApi> ObservationCore<A> {
         pid == 0 || pid == self.config.watched_process_id
     }
 
-    fn on_created(&mut self, hwnd: HWND, now_ms: u64) -> Vec<ObservationEvent> {
+    fn on_created(
+        &mut self,
+        hwnd: HWND,
+        now_ms: u64,
+        created: Option<u32>,
+    ) -> Vec<ObservationEvent> {
         let initial_input_tick = self.api.last_input_tick();
         let raw = raw_hwnd(hwnd);
         if let Some(tracked) = self.tracked_cloned(hwnd) {
-            return self.on_created_tracked(hwnd, tracked, now_ms, initial_input_tick);
+            return self.on_created_tracked(hwnd, tracked, now_ms, initial_input_tick, created);
         }
         if self.unverified_baseline.contains(&raw) {
             return vec![skipped(None, ObservationSkipReason::ExistingAtStartup)];
         }
-        self.attempt_new_window(hwnd, now_ms, initial_input_tick)
+        self.attempt_new_window(hwnd, now_ms, initial_input_tick, created)
     }
 
     /// 已登记槽位又收到 CREATE：先复核身份，漂移即「销毁被漏收、同槽重建」，
@@ -248,9 +282,12 @@ impl<A: ObservationApi> ObservationCore<A> {
         tracked: TrackedWindow,
         now_ms: u64,
         initial_input_tick: Option<u32>,
+        created: Option<u32>,
     ) -> Vec<ObservationEvent> {
         if let Some(current) = self.active.get_mut(&raw_hwnd(hwnd)) {
             current.hidden_create_at = None;
+            current.launch_wait = None;
+            current.wait_tracking = false;
         }
         match self.api.snapshot(hwnd) {
             Ok(snapshot)
@@ -262,7 +299,7 @@ impl<A: ObservationApi> ObservationCore<A> {
                 let mut events = vec![ObservationEvent::WindowDestroyed {
                     window: tracked.observed(),
                 }];
-                events.extend(self.attempt_new_window(hwnd, now_ms, initial_input_tick));
+                events.extend(self.attempt_new_window(hwnd, now_ms, initial_input_tick, created));
                 events
             }
             Ok(_) => {
@@ -320,7 +357,7 @@ impl<A: ObservationApi> ObservationCore<A> {
     }
 
     /// 第一次 SHOW 无条件消费资格，失败后不再追认。
-    fn first_show(
+    pub(super) fn first_show(
         &mut self,
         hwnd: HWND,
         tracked: TrackedWindow,
@@ -329,6 +366,7 @@ impl<A: ObservationApi> ObservationCore<A> {
         let raw = raw_hwnd(hwnd);
         if let Some(current) = self.active.get_mut(&raw) {
             current.hidden_create_at = None;
+            current.launch_wait = None;
             current.hidden = false;
         }
         if self.wait_interaction_state(&tracked.observed()) != WaitInteractionState::NoInteraction
@@ -340,6 +378,22 @@ impl<A: ObservationApi> ObservationCore<A> {
             )];
         }
         let attempt = self.try_build_gate(hwnd, tracked.identity.as_ref(), false);
+        if attempt.interaction_signals.is_some()
+            && attempt.sampled_tick != tracked.wait_baseline_tick
+        {
+            return vec![skipped(
+                Some(tracked.observed()),
+                ObservationSkipReason::InteractionUnknown,
+            )];
+        }
+        if let Some(wait) = tracked.launch_wait {
+            if attempt.visible_wait() && attempt.app_key == tracked.app_key {
+                if let Some(current) = self.active.get_mut(&raw) {
+                    current.launch_wait = Some(wait);
+                }
+                return Vec::new();
+            }
+        }
         if attempt.result.is_ok() && attempt.app_key != tracked.app_key {
             return vec![skipped(
                 Some(tracked.observed()),
@@ -375,6 +429,8 @@ impl<A: ObservationApi> ObservationCore<A> {
         if let Some(tracked) = self.active.get_mut(&raw_hwnd(hwnd)) {
             tracked.hidden = true;
             tracked.hidden_create_at = None;
+            tracked.launch_wait = None;
+            tracked.wait_tracking = false;
         }
         Vec::new()
     }
@@ -395,8 +451,20 @@ impl<A: ObservationApi> ObservationCore<A> {
         hwnd: HWND,
         now_ms: u64,
         initial_input_tick: Option<u32>,
+        created: Option<u32>,
     ) -> Vec<ObservationEvent> {
         let attempt = self.try_build_gate(hwnd, None, false);
+        if let Some(stamp) = created {
+            if let Some(events) =
+                self.launch_wait(hwnd, now_ms, stamp, initial_input_tick, &attempt)
+            {
+                return events;
+            }
+        }
+        // 以系统入队时间计龄，消息泵拥堵不能延长新窗资格。
+        let appeared = created
+            .and_then(|stamp| now_ms.checked_sub(u64::from((now_ms as u32).wrapping_sub(stamp))))
+            .unwrap_or(now_ms);
         match attempt.result {
             Ok(build) => {
                 // 事件需带同一份应用键供上层匹配存储，先复制再登记跟踪表。
@@ -424,7 +492,7 @@ impl<A: ObservationApi> ObservationCore<A> {
                     work_area: build.work_area,
                     display_state: build.display_state,
                     signals: build.signals,
-                    appeared_at_ms: now_ms,
+                    appeared_at_ms: appeared,
                     observed_at_ms: self.api.tick_ms(),
                 }]
             }
@@ -445,7 +513,7 @@ impl<A: ObservationApi> ObservationCore<A> {
                         if hidden {
                             if let Some(tracked) = self.active.get_mut(&raw_hwnd(hwnd)) {
                                 tracked.hidden = true;
-                                tracked.hidden_create_at = Some(now_ms);
+                                tracked.hidden_create_at = Some(appeared);
                                 tracked.wait_tracking = true;
                                 tracked.wait_baseline_tick = initial_input_tick;
                             }
@@ -466,6 +534,7 @@ impl<A: ObservationApi> ObservationCore<A> {
 /// 自写保护标记的统一落点：保护窗内几何变化归程序性，与手动周期重叠整轮作废。
 fn apply_programmatic_mark(tracked: &mut TrackedWindow, until_ms: u64) {
     tracked.hidden_create_at = None;
+    tracked.launch_wait = None;
     tracked.programmatic_until_ms = until_ms;
     if tracked.in_move_size {
         tracked.move_tainted_programmatic = true;

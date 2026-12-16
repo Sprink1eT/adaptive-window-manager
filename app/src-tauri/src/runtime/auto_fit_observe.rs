@@ -257,7 +257,16 @@ impl AppRuntime<super::ProductionWindowBackend, super::RealStore> {
                     // 不在此标记自写保护（P1-2）：标记移至写前全部复核通过之后，
                     // 跳过窗口不得污染随后真实手拖的来源归类。
                     drop(dispatch);
-                    self.auto_fit_prewrite_with(pending, || self.auto_fit_wait_state(window));
+                    self.auto_fit_prewrite_checked(
+                        pending,
+                        || self.auto_fit_wait_state(window),
+                        |_| {
+                            self.inner.auto_fit.observation.lock().is_ok_and(|slot| {
+                                slot.as_ref()
+                                    .is_some_and(|observer| observer.mark_if_idle(window))
+                            })
+                        },
+                    );
                 }
             }
             ObservationEvent::ManualMoveSizeEnded {

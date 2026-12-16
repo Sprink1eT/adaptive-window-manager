@@ -104,6 +104,10 @@ impl<A: ObservationApi> ObservationCore<A> {
         let Some(tracked) = self.tracked_cloned(hwnd) else {
             return Vec::new();
         };
+        // 只收到 END 也不能证明等待期间没有拖动。
+        if let Some(current) = self.active.get_mut(&raw_hwnd(hwnd)) {
+            current.wait_movesize_seen |= current.wait_tracking;
+        }
         let window = tracked.observed();
         if !tracked.in_move_size {
             self.clear_move_cycle(hwnd);

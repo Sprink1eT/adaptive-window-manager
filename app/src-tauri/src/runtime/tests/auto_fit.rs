@@ -551,3 +551,33 @@ fn stale_pending_never_queries_new_observer() {
     let state = rig.windows.state.lock().unwrap();
     assert!(state.write_no_restore_calls.is_empty() && state.mark_calls.is_empty());
 }
+
+#[test]
+fn input_after_policy_check_cancels_pending_undo_and_write() {
+    let (runtime, rig) = build_runtime(LaunchMode::Normal, false);
+    seed_record(&*rig.store, "mon_main");
+    arm(&rig);
+    assert!(runtime.set_auto_fit_dev_enabled(true));
+    let pending = discover(&runtime, 196).unwrap();
+    let count = std::cell::Cell::new(0);
+    runtime.auto_fit_prewrite_with(pending, || {
+        count.set(count.get() + 1);
+        if count.get() == 1 {
+            WaitInteractionState::NoInteraction
+        } else {
+            WaitInteractionState::Observed
+        }
+    });
+    assert!(rig
+        .windows
+        .state
+        .lock()
+        .unwrap()
+        .write_no_restore_calls
+        .is_empty());
+    let undo = runtime.undo_state_ipc().unwrap();
+    assert_eq!(undo.history_depth, 0);
+    assert_eq!(undo.active_item_count, 0);
+    assert!(rig.windows.state.lock().unwrap().mark_calls.is_empty());
+    assert!(rig.logger.contains("interaction_unknown"));
+}
