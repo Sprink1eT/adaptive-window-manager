@@ -26,7 +26,7 @@ use crate::window_snapshot::{
     read_window_snapshot, verify_window_identity, SnapshotError, WindowIdentity, WindowSnapshot,
 };
 use crate::window_write::{
-    snapshot_code, write_window_rect, write_window_rect_no_restore, WindowWriteLogger, WriteOutcome,
+    snapshot_code, write_auto_fit, write_window_rect, WindowWriteLogger, WriteOutcome,
 };
 
 /// 前台窗口快照的结果：空、自身进程、错误都明确分开，调用方按结果 Fail-Closed。
@@ -158,13 +158,13 @@ pub fn snapshot_for_identity(identity: &WindowIdentity) -> Result<WindowSnapshot
     Ok(snapshot)
 }
 
-/// 不还原写入的门面：最小化/最大化直接拒绝，正常窗不激活设矩形（#168）。
+/// 新窗适配专用：不还原、不激活，每次设矩形前复核同一独立顶层窗。
 pub fn write_snapshot_rect_no_restore(
     snapshot: &WindowSnapshot,
     target: Rect,
     logger: &dyn WindowWriteLogger,
 ) -> WriteOutcome {
-    write_window_rect_no_restore(snapshot.identity.hwnd(), &snapshot.identity, target, logger)
+    write_auto_fit(snapshot, target, logger)
 }
 
 /// 快照所属显示器完整信息（不透明键 + 工作区 + DPI），前后复核身份。

@@ -4,6 +4,7 @@
 //! 演示动作）；本文件只放替身与装配辅助，全部脱离真实 Win32 窗口操作。
 
 mod auto_fit;
+mod auto_fit_lifecycle;
 mod auto_fit_probe;
 mod demo;
 mod hotkey_cases;
@@ -215,6 +216,12 @@ pub(crate) fn build_runtime(mode: LaunchMode, start: bool) -> (FakeRuntime, Test
         logger.clone(),
         emitter.clone(),
     );
+    assert!(runtime
+        .inner
+        .auto_fit
+        .install
+        .set(Box::new(|_| true))
+        .is_ok());
     if start {
         runtime.start().expect("启动注册应成功");
     }

@@ -6,11 +6,26 @@ use wm_core::auto_fit_policy::WaitInteractionState;
 
 use super::auto_fit::{ObservationTap, OutcomeTap};
 use super::AppRuntime;
+use std::sync::{Arc, Weak};
+use wm_win::window_observation::{ObservationConfig, ObservationSink};
+type ObserverFactory = dyn Fn(
+        ObservationConfig,
+        Arc<dyn ObservationSink>,
+    ) -> Result<Box<dyn super::auto_fit::AutoFitObservationHandle>, String>
+    + Send
+    + Sync;
 
 /// 通道汇：观察线程只入队并旁路审计、立即返回，绝不阻塞消息泵。
 #[cfg(windows)]
+pub(super) struct SourcedObservation {
+    generation: u64,
+    event: wm_win::window_observation::ObservationEvent,
+}
+
+#[cfg(windows)]
 struct ObservationChannelSink {
-    tx: std::sync::mpsc::Sender<wm_win::window_observation::ObservationEvent>,
+    tx: Weak<std::sync::mpsc::Sender<SourcedObservation>>,
+    generation: u64,
     tap: Option<ObservationTap>,
 }
 
@@ -20,7 +35,13 @@ impl wm_win::window_observation::ObservationSink for ObservationChannelSink {
         if let Some(tap) = &self.tap {
             tap(event);
         }
-        let _ = self.tx.send(event.clone());
+        let Some(tx) = self.tx.upgrade() else {
+            return;
+        };
+        let _ = tx.send(SourcedObservation {
+            generation: self.generation,
+            event: event.clone(),
+        });
     }
 }
 
@@ -29,34 +50,42 @@ impl wm_win::window_observation::ObservationSink for ObservationChannelSink {
 impl AppRuntime<super::ProductionWindowBackend, super::RealStore> {
     /// 显式启用开发开关并启动观察（默认关闭；验收演示模式拒绝）。
     pub fn enable_auto_fit_dev(&self) -> bool {
-        {
-            let slot = match self.inner.auto_fit.observation.lock() {
-                Ok(g) => g,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            if slot.is_some() && self.is_auto_fit_dev_enabled() {
-                return true;
-            }
-        }
-        if !self.set_auto_fit_dev_enabled(true) {
-            return false;
-        }
-        self.ensure_auto_fit_worker();
-        let tx = match self.inner.auto_fit.worker_tx.lock() {
-            Ok(g) => g.clone(),
-            Err(poisoned) => poisoned.into_inner().clone(),
-        };
-        let Some(tx) = tx else {
-            self.inner
-                .logger
-                .log("auto_fit observation skipped reason=worker_unavailable");
-            self.set_auto_fit_dev_enabled(false);
-            return false;
-        };
+        self.set_auto_fit_dev_enabled(true)
+    }
+
+    /// 只捕获弱引用，避免运行时与安装回调形成循环。
+    pub(super) fn bind_observer(&self, factory: Box<ObserverFactory>) {
+        let weak = std::sync::Arc::downgrade(&self.inner);
+        assert!(self
+            .inner
+            .auto_fit
+            .install
+            .set(Box::new(move |generation| {
+                weak.upgrade()
+                    .is_some_and(|inner| Self { inner }.install_observer(generation, &*factory))
+            }))
+            .is_ok());
+    }
+
+    fn install_observer(&self, generation: u64, factory: &ObserverFactory) -> bool {
         // 隐私名单 Fail-Closed（P1-1）：读取失败则回退开关为关闭、拒绝启动观察。
         let Some(local_only) = self.auto_fit_local_only() else {
-            self.set_auto_fit_dev_enabled(false);
             return false;
+        };
+        // 安装失败时丢弃临时队列，不启动空转线程。已有工作线程跨开关复用。
+        let existing = self
+            .inner
+            .auto_fit
+            .worker_tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let (tx, rx) = match existing {
+            Some(tx) => (tx, None),
+            None => {
+                let (tx, rx) = std::sync::mpsc::channel();
+                (Arc::new(tx), Some(rx))
+            }
         };
         let tap = match self.inner.auto_fit.observation_tap.lock() {
             Ok(g) => g.clone(),
@@ -68,21 +97,40 @@ impl AppRuntime<super::ProductionWindowBackend, super::RealStore> {
             ..wm_win::window_observation::ObservationConfig::default()
         };
         let sink: std::sync::Arc<dyn wm_win::window_observation::ObservationSink> =
-            std::sync::Arc::new(ObservationChannelSink { tx, tap });
-        match wm_win::window_observation::WindowObservationRuntime::new(config, sink) {
-            Ok(runtime) => {
+            std::sync::Arc::new(ObservationChannelSink {
+                tx: Arc::downgrade(&tx),
+                tap,
+                generation,
+            });
+        match factory(config, sink) {
+            Ok(mut runtime) => {
+                if let Some(rx) = rx {
+                    if !self.start_auto_fit_worker(tx, rx) {
+                        let _ = runtime.shutdown();
+                        return false;
+                    }
+                }
                 let mut slot = match self.inner.auto_fit.observation.lock() {
                     Ok(g) => g,
                     Err(poisoned) => poisoned.into_inner(),
                 };
-                *slot = Some(Box::new(runtime));
+                *slot = Some(runtime);
+                drop(slot);
+                // 新观察器从序号 1 重新分配，旧实例登记不能污染新来源。
+                *self
+                    .inner
+                    .auto_fit
+                    .policy
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) =
+                    wm_core::auto_fit_policy::AutoFitPolicy::new(super::auto_fit::GRACE_PERIOD_MS)
+                        .expect("宽限非零");
                 true
             }
             Err(error) => {
                 self.inner
                     .logger
                     .log(&format!("auto_fit observation start failed reason={error}"));
-                self.set_auto_fit_dev_enabled(false);
                 false
             }
         }
@@ -93,40 +141,37 @@ impl AppRuntime<super::ProductionWindowBackend, super::RealStore> {
     #[allow(dead_code)]
     pub fn disable_auto_fit_dev(&self) {
         self.set_auto_fit_dev_enabled(false);
-        let mut handle = match self.inner.auto_fit.observation.lock() {
-            Ok(mut g) => g.take(),
-            Err(poisoned) => poisoned.into_inner().take(),
-        };
-        if let Some(mut handle) = handle.take() {
-            if let Err(error) = handle.shutdown() {
-                self.inner.logger.log(&format!(
-                    "auto_fit observation shutdown failed reason={error}"
-                ));
-            }
-        }
     }
 
-    /// 拉起事件工作线程（幂等）：串行处理观察事件，锁外做平台调用。
-    fn ensure_auto_fit_worker(&self) {
-        let mut slot = match self.inner.auto_fit.worker.lock() {
-            Ok(g) => g,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        if slot.is_some() {
-            return;
-        }
-        let (tx, rx) = std::sync::mpsc::channel();
+    fn start_auto_fit_worker(
+        &self,
+        tx: Arc<std::sync::mpsc::Sender<SourcedObservation>>,
+        rx: std::sync::mpsc::Receiver<SourcedObservation>,
+    ) -> bool {
         let runtime = self.clone();
-        *slot = Some(std::thread::spawn(move || {
+        let Ok(worker) = std::thread::Builder::new().spawn(move || {
             while let Ok(event) = rx.recv() {
-                runtime.handle_observation_event(&event);
+                runtime.handle_observation_event(event.generation, &event.event);
             }
-        }));
-        let mut tx_slot = match self.inner.auto_fit.worker_tx.lock() {
-            Ok(g) => g,
-            Err(poisoned) => poisoned.into_inner(),
+        }) else {
+            self.inner
+                .logger
+                .log("auto_fit observation skipped reason=worker_unavailable");
+            return false;
         };
-        *tx_slot = Some(tx);
+        *self
+            .inner
+            .auto_fit
+            .worker
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(worker);
+        *self
+            .inner
+            .auto_fit
+            .worker_tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(tx);
+        true
     }
 
     /// 验收装配：注入只读审计旁路（观察事件 + 判定结果），绝不参与判定。
@@ -173,8 +218,21 @@ impl AppRuntime<super::ProductionWindowBackend, super::RealStore> {
     }
 
     /// 一条观察事件的分发：新窗两阶段、手调记录、销毁清理、跳过记账。
-    fn handle_observation_event(&self, event: &wm_win::window_observation::ObservationEvent) {
+    fn handle_observation_event(
+        &self,
+        source_generation: u64,
+        event: &wm_win::window_observation::ObservationEvent,
+    ) {
         use wm_win::window_observation::ObservationEvent;
+        let dispatch = self
+            .inner
+            .auto_fit
+            .lifecycle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if self.auto_fit_switch() != (true, source_generation) {
+            return;
+        }
         match event {
             ObservationEvent::NewWindowAppeared {
                 window,
@@ -186,7 +244,8 @@ impl AppRuntime<super::ProductionWindowBackend, super::RealStore> {
                 observed_at_ms,
                 ..
             } => {
-                let pending = self.auto_fit_discover(
+                let pending = self.auto_fit_discover_from_source(
+                    source_generation,
                     *gate,
                     *origin,
                     *appeared_at_ms,
@@ -197,8 +256,17 @@ impl AppRuntime<super::ProductionWindowBackend, super::RealStore> {
                 if let Some(pending) = pending {
                     // 不在此标记自写保护（P1-2）：标记移至写前全部复核通过之后，
                     // 跳过窗口不得污染随后真实手拖的来源归类。
-                    let wait = self.auto_fit_wait_state(window);
-                    self.auto_fit_prewrite(pending, wait);
+                    drop(dispatch);
+                    self.auto_fit_prewrite_checked(
+                        pending,
+                        || self.auto_fit_wait_state(window),
+                        |_| {
+                            self.inner.auto_fit.observation.lock().is_ok_and(|slot| {
+                                slot.as_ref()
+                                    .is_some_and(|observer| observer.mark_if_idle(window))
+                            })
+                        },
+                    );
                 }
             }
             ObservationEvent::ManualMoveSizeEnded {

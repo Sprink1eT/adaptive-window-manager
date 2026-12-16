@@ -81,6 +81,20 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
         if !self.has_pauseable_feature() {
             return false;
         }
+        let transition = self
+            .inner
+            .auto_fit
+            .lifecycle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if *self
+            .inner
+            .shutdown_done
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+        {
+            return false;
+        }
         let next = !self.paused_state();
         if self.inner.hotkeys.set_paused(next).is_err() {
             self.inner.logger.log("tray pause toggle failed");
@@ -93,11 +107,18 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
             };
             guard.paused = next;
         }
+        let success = !self.is_auto_fit_dev_enabled() || self.change_auto_fit_locked(true, true);
+        if !success {
+            self.inner
+                .logger
+                .log("auto_fit pause transition failed switch=off");
+        }
+        drop(transition);
         self.inner
             .logger
             .log(&format!("tray pause toggled paused={next}"));
         self.refresh_tray();
-        true
+        success
     }
 
     /// 请求撤销上一步：仅验收模式且可撤销时投递到演示工作线程。

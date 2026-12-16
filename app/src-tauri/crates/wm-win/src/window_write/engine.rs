@@ -3,6 +3,9 @@
 //! 平台操作经 `WriteApi` 注入，本文件只做决策与编排，因此 fake
 //! 可以脱离真实窗口覆盖每条失败分支（见 `tests`）。
 
+mod auto_fit;
+pub(super) use auto_fit::trusted_start;
+
 use super::{FailedStage, PlatformFailure, WriteApi, WriteOutcome, WriteRejectReason};
 use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, HWND};
 use wm_core::frame_geometry::{outer_for_visible, Rect};
@@ -57,6 +60,7 @@ pub(super) fn attempt_write(
     identity: &WindowIdentity,
     target: Rect,
     prepared: Prepared,
+    auto_fit: bool,
 ) -> WriteOutcome {
     let Prepared {
         mut snapshot,
@@ -67,6 +71,7 @@ pub(super) fn attempt_write(
     loop {
         attempts_done += 1;
         let state = AttemptState {
+            auto_fit,
             attempts_done,
             written_before,
             restored,
@@ -86,9 +91,21 @@ pub(super) fn attempt_write(
 
 /// 一轮尝试已走到的阶段，供失败时判定是否已动过窗口。
 struct AttemptState {
+    auto_fit: bool,
     attempts_done: u32,
     written_before: bool,
     restored: bool,
+}
+
+fn verify_auto_fit_target(
+    api: &impl WriteApi,
+    hwnd: HWND,
+    identity: &WindowIdentity,
+) -> Result<(), WriteRejectReason> {
+    if api.independent_top_level(hwnd) != Some(true) {
+        return Err(WriteRejectReason::UnverifiedTopLevel);
+    }
+    verify(api, hwnd, identity)
 }
 
 /// 单次「补偿外框 → SetWindowPos → 复核回读 → 分类」。
@@ -115,6 +132,12 @@ fn attempt_once(
             return AttemptNext::Done(outcome);
         }
     };
+    // 新窗适配只有一次机会，不用尚未同步的回读推算第二次移动。
+    if state.auto_fit {
+        return AttemptNext::Done(auto_fit::write_once(
+            api, hwnd, identity, target, outer, frame,
+        ));
+    }
     if let Err(failure) = api.set_window_pos(hwnd, outer) {
         // SetWindowPos 失败即未生效：首次失败且未还原过是完全没动；
         // 还原过或重试失败时，窗口停留在上一份已核实快照的矩形，照实带上。

@@ -52,6 +52,8 @@ impl<A: ObservationApi> ObservationCore<A> {
             known_existing,
             announced_new,
             hidden: false,
+            hidden_create_at: None,
+            launch_wait: None,
             in_move_size: false,
             move_tainted_programmatic: false,
             move_start_rect: None,

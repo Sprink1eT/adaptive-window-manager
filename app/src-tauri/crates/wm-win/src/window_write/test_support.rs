@@ -73,8 +73,12 @@ pub(crate) fn snap(state: WindowState, visible: Rect, margins: FrameMargins) -> 
     }
 }
 
+type RoleSample = (Option<u32>, Option<isize>);
+
 #[derive(Default)]
 pub(crate) struct Fake {
+    pub(crate) roles: RefCell<VecDeque<RoleSample>>,
+    pub(crate) targets: RefCell<Vec<HWND>>,
     pub(crate) verify_results: RefCell<VecDeque<Result<(), SnapshotError>>>,
     pub(crate) snapshots: RefCell<VecDeque<Result<WindowSnapshot, SnapshotError>>>,
     pub(crate) visible: RefCell<VecDeque<bool>>,
@@ -106,6 +110,11 @@ pub(crate) fn call_count(fake: &Fake, name: &str) -> usize {
 }
 
 impl WriteApi for Fake {
+    fn independent_top_level(&self, _: HWND) -> Option<bool> {
+        let (style, owner) = self.roles.borrow_mut().pop_front().expect("缺少逐写角色");
+        crate::auto_fit_target::independent(style, owner)
+    }
+
     fn verify_identity(&self, _: HWND, _: &WindowIdentity) -> Result<(), SnapshotError> {
         self.calls.borrow_mut().push("verify");
         self.verify_results
@@ -144,7 +153,8 @@ impl WriteApi for Fake {
             .unwrap_or(ElevationCheck::Writable)
     }
 
-    fn set_window_pos(&self, _: HWND, outer: Rect) -> Result<(), PlatformFailure> {
+    fn set_window_pos(&self, hwnd: HWND, outer: Rect) -> Result<(), PlatformFailure> {
+        self.targets.borrow_mut().push(hwnd);
         self.calls.borrow_mut().push("set");
         self.set_outers.borrow_mut().push(outer);
         self.set_results.borrow_mut().pop_front().unwrap_or(Ok(()))

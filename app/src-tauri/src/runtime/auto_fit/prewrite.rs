@@ -97,10 +97,33 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
     }
 
     /// 写前复核并写入（候选由 `verify_before_write` 一次性消费）。
+    #[cfg(test)]
     pub(crate) fn auto_fit_prewrite(
         &self,
         pending: PendingAutoFit<B>,
         wait_interaction: WaitInteractionState,
+    ) {
+        self.auto_fit_prewrite_with(pending, || wait_interaction);
+    }
+
+    /// 等待期覆盖注入延迟和探针，最后只向原代观察器查询输入。
+    #[cfg(test)]
+    pub(crate) fn auto_fit_prewrite_with(
+        &self,
+        pending: PendingAutoFit<B>,
+        wait: impl Fn() -> WaitInteractionState,
+    ) {
+        self.auto_fit_prewrite_checked(pending, &wait, |identity| {
+            wait() == WaitInteractionState::NoInteraction
+                && self.inner.windows.mark_programmatic_identity(identity)
+        });
+    }
+
+    pub(crate) fn auto_fit_prewrite_checked(
+        &self,
+        pending: PendingAutoFit<B>,
+        wait: impl FnOnce() -> WaitInteractionState,
+        mark_if_idle: impl FnOnce(&B::Identity) -> bool,
     ) {
         let serial = pending.gate.window_id.raw();
         let appeared_at_ms = pending.appeared_at_ms;
@@ -131,7 +154,19 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
             record_now.as_ref(),
             &self.inner.windows.enumerate_monitors(),
         );
+        // 代次复核至写入结束与开关切换互斥。
+        let _guard = self
+            .inner
+            .auto_fit
+            .lifecycle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let (effective, generation) = self.auto_fit_switch();
+        let wait_interaction = if effective && pending.source_generation == generation {
+            wait()
+        } else {
+            WaitInteractionState::Unknown
+        };
         let decision = {
             let mut policy = match self.inner.auto_fit.policy.lock() {
                 Ok(g) => g,
@@ -157,21 +192,28 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
                 self.audit_skip(serial, appeared_at_ms, reason.code());
             }
             PreWriteDecision::Approved { .. } => {
-                self.auto_fit_write_approved(WriteApprovedCtx {
-                    serial,
-                    appeared_at_ms,
-                    identity: &pending.identity,
-                    record_now: &record_now,
-                    converted,
-                    probe_display,
-                    discovered_fingerprint: &pending.record_fingerprint,
-                });
+                self.auto_fit_write_approved(
+                    WriteApprovedCtx {
+                        serial,
+                        appeared_at_ms,
+                        identity: &pending.identity,
+                        record_now: &record_now,
+                        converted,
+                        probe_display,
+                        discovered_fingerprint: &pending.record_fingerprint,
+                    },
+                    mark_if_idle,
+                );
             }
         }
     }
 
     /// 复核全过后的写入段：指纹/普通态/快照核验 → 撤销登记 → 标记 → 写 → 收尾。
-    fn auto_fit_write_approved(&self, ctx: WriteApprovedCtx<'_, B>) {
+    fn auto_fit_write_approved(
+        &self,
+        ctx: WriteApprovedCtx<'_, B>,
+        mark_if_idle: impl FnOnce(&B::Identity) -> bool,
+    ) {
         let skip = |reason: &str| {
             self.inner.logger.log(&format!(
                 "auto_fit skipped window={} reason={reason}",
@@ -206,7 +248,11 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
         };
         // 全部复核与撤销登记通过后才标记自写保护（P1-2：跳过路径零标记，
         // 不污染随后真实手拖的来源归类）。
-        let _ = self.inner.windows.mark_programmatic_identity(&identity);
+        // 标记也会等待观察线程，期间新增的交互或失效的实例必须取消待决撤销。
+        if !mark_if_idle(&identity) {
+            let _ = self.lock_undo().finish_fit(&token, &identity, false);
+            return skip("interaction_unknown");
+        }
         let outcome = self
             .inner
             .windows
