@@ -6,7 +6,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use wm_core::auto_fit_policy::{GeometrySource, WaitInteractionState};
 
 use super::core::ObservationCore;
-use super::tests::{core_with, first_new, skip_reason, snap, Fake, H1, H2, R1, R2, R3};
+use super::tests::{core_with, first_new, rect_of, skip_reason, snap, Fake, H1, H2, R1, R2, R3};
 use super::types::{ObservationEvent, ObservationSkipReason, WinEventKind};
 use super::ObservationConfig;
 
@@ -459,5 +459,249 @@ fn programmatic_mark_survives_orphan_and_duplicate_end_until_expiry() {
             skip_reason(&core.handle_win_event(WinEventKind::MoveSizeEnd, H1)),
             ObservationSkipReason::UnknownOrigin
         );
+    }
+}
+
+#[test]
+fn manual_drag_move_only_resize_only_and_return_to_start() {
+    // 任一维度偏离起点即算真实手调（纯移动/纯缩放），完整周期含中间拖动态；
+    // 中途移开又回起点则终点无变化不记账，重复 End 不得复活已结束周期。
+    let finals = [
+        rect_of(R1.x + 60, R1.y, R1.width, R1.height),
+        rect_of(R1.x, R1.y, R1.width + 80, R1.height + 40),
+    ];
+    for final_rect in finals {
+        let fake = Fake::new();
+        fake.defaults_for(H1, 10, 100, R1);
+        let mut core = core_with(fake);
+        first_new(&core.handle_win_event(WinEventKind::Created, H1));
+        assert!(core
+            .handle_win_event(WinEventKind::MoveSizeStart, H1)
+            .is_empty());
+        core.api.defaults_for(H1, 10, 100, final_rect);
+        let during = core.handle_win_event(WinEventKind::LocationChanged, H1);
+        assert!(matches!(
+            during.as_slice(),
+            [ObservationEvent::GeometryChanged {
+                source: GeometrySource::ManualInProgress,
+                rect: Some(r),
+                ..
+            }] if *r == final_rect
+        ));
+        let ended = core.handle_win_event(WinEventKind::MoveSizeEnd, H1);
+        assert!(matches!(
+            ended.as_slice(),
+            [ObservationEvent::ManualMoveSizeEnded {
+                source: GeometrySource::ManualCompleted,
+                rect: Some(r),
+                ..
+            }] if *r == final_rect
+        ));
+        assert_eq!(
+            skip_reason(&core.handle_win_event(WinEventKind::MoveSizeEnd, H1)),
+            ObservationSkipReason::UnknownOrigin,
+            "成功后重复 End 只报 UnknownOrigin，不得再记一次"
+        );
+    }
+    // 中途几何变化后回到起点：结束为空事件（终点等于起点），重复 End 同上。
+    let fake = Fake::new();
+    fake.defaults_for(H1, 10, 100, R1);
+    let mut core = core_with(fake);
+    first_new(&core.handle_win_event(WinEventKind::Created, H1));
+    assert!(core
+        .handle_win_event(WinEventKind::MoveSizeStart, H1)
+        .is_empty());
+    core.api.defaults_for(H1, 10, 100, R2);
+    assert!(matches!(
+        core.handle_win_event(WinEventKind::LocationChanged, H1)
+            .as_slice(),
+        [ObservationEvent::GeometryChanged {
+            source: GeometrySource::ManualInProgress,
+            ..
+        }]
+    ));
+    core.api.defaults_for(H1, 10, 100, R1);
+    assert!(core
+        .handle_win_event(WinEventKind::MoveSizeEnd, H1)
+        .is_empty());
+    assert_eq!(
+        skip_reason(&core.handle_win_event(WinEventKind::MoveSizeEnd, H1)),
+        ObservationSkipReason::UnknownOrigin
+    );
+}
+
+#[test]
+fn programmatic_write_mid_cycle_taints_manual_end() {
+    // 程序写入发生在 Start 与 End 之间（无第二次 Start）：整轮来源不可分离，
+    // 终点降为 Unknown；拖动中的中间事件仍按 in_move_size 报 ManualInProgress。
+    let fake = Fake::new();
+    fake.defaults_for(H1, 10, 100, R1);
+    let mut core = core_with(fake);
+    let window = first_new(&core.handle_win_event(WinEventKind::Created, H1));
+    assert!(core
+        .handle_win_event(WinEventKind::MoveSizeStart, H1)
+        .is_empty());
+    assert!(core.mark_programmatic_write(&window));
+    core.api.defaults_for(H1, 10, 100, R2);
+    assert!(matches!(
+        core.handle_win_event(WinEventKind::LocationChanged, H1)
+            .as_slice(),
+        [ObservationEvent::GeometryChanged {
+            source: GeometrySource::ManualInProgress,
+            rect: Some(R2),
+            ..
+        }]
+    ));
+    let ended = core.handle_win_event(WinEventKind::MoveSizeEnd, H1);
+    assert!(matches!(
+        ended.as_slice(),
+        [ObservationEvent::GeometryChanged {
+            source: GeometrySource::Unknown,
+            rect: Some(R2),
+            ..
+        }]
+    ));
+    assert_eq!(
+        skip_reason(&core.handle_win_event(WinEventKind::MoveSizeEnd, H1)),
+        ObservationSkipReason::UnknownOrigin
+    );
+}
+
+#[test]
+fn program_echo_after_manual_end_and_protection_boundary() {
+    // 手动成功后的程序回声：LocationChanged 归 Programmatic，孤立 End 不得
+    // 清保护；保护恰到期（now == until）仍污染下一周期，到期后下一秒起恢复手动。
+    let fake = Fake::new();
+    fake.defaults_for(H1, 10, 100, R1);
+    let mut core = core_with(fake);
+    let window = first_new(&core.handle_win_event(WinEventKind::Created, H1));
+    assert!(core
+        .handle_win_event(WinEventKind::MoveSizeStart, H1)
+        .is_empty());
+    core.api.defaults_for(H1, 10, 100, R2);
+    assert!(matches!(
+        core.handle_win_event(WinEventKind::MoveSizeEnd, H1)
+            .as_slice(),
+        [ObservationEvent::ManualMoveSizeEnded { rect: Some(R2), .. }]
+    ));
+    let until = 100_000 + core.config.programmatic_suppress_ms;
+    assert!(core.mark_programmatic_write(&window));
+    core.api.defaults_for(H1, 10, 100, R3);
+    assert!(matches!(
+        core.handle_win_event(WinEventKind::LocationChanged, H1)
+            .as_slice(),
+        [ObservationEvent::GeometryChanged {
+            source: GeometrySource::Programmatic,
+            rect: Some(R3),
+            ..
+        }]
+    ));
+    assert_eq!(
+        skip_reason(&core.handle_win_event(WinEventKind::MoveSizeEnd, H1)),
+        ObservationSkipReason::UnknownOrigin
+    );
+    assert!(core
+        .handle_win_event(WinEventKind::MoveSizeStart, H1)
+        .is_empty());
+    core.api.defaults_for(H1, 10, 100, R2);
+    assert!(
+        matches!(
+            core.handle_win_event(WinEventKind::MoveSizeEnd, H1)
+                .as_slice(),
+            [ObservationEvent::GeometryChanged {
+                source: GeometrySource::Unknown,
+                ..
+            }]
+        ),
+        "孤立 End 后仍在保护窗内，周期须被污染"
+    );
+    // 恰到期边界：Start 在 until 时刻仍受护。
+    core.api.tick.set(until);
+    assert!(core
+        .handle_win_event(WinEventKind::MoveSizeStart, H1)
+        .is_empty());
+    core.api.defaults_for(H1, 10, 100, R1);
+    assert!(
+        matches!(
+            core.handle_win_event(WinEventKind::MoveSizeEnd, H1)
+                .as_slice(),
+            [ObservationEvent::GeometryChanged {
+                source: GeometrySource::Unknown,
+                ..
+            }]
+        ),
+        "now == until 仍属保护窗（<= 口径）"
+    );
+    core.api.tick.set(until + 1);
+    assert!(core
+        .handle_win_event(WinEventKind::MoveSizeStart, H1)
+        .is_empty());
+    core.api.defaults_for(H1, 10, 100, R3);
+    assert!(
+        matches!(
+            core.handle_win_event(WinEventKind::MoveSizeEnd, H1)
+                .as_slice(),
+            [ObservationEvent::ManualMoveSizeEnded { rect: Some(R3), .. }]
+        ),
+        "保护自然过期后下一周期恢复手动完成"
+    );
+}
+
+#[test]
+fn non_manual_create_focus_caret_age_boundaries() {
+    use super::types::GuiSignals;
+    // 非手动路径（Created 门禁）与手动完成路径对照：同一组 focus/caret/年龄
+    // 在手动完成时全部放行，在发现期须等年龄恰达 1000ms（非近期）才放行。
+    // 预期 None = NewWindowAppeared，Some(r) = Skipped(r)。
+    let cases: [(u32, bool, bool, Option<ObservationSkipReason>); 7] = [
+        (
+            0,
+            true,
+            true,
+            Some(ObservationSkipReason::UserInteractingTyping),
+        ),
+        (
+            999,
+            true,
+            true,
+            Some(ObservationSkipReason::UserInteractingTyping),
+        ),
+        (1000, true, true, None),
+        (
+            0,
+            true,
+            false,
+            Some(ObservationSkipReason::InteractionUnknown),
+        ),
+        (
+            999,
+            true,
+            false,
+            Some(ObservationSkipReason::InteractionUnknown),
+        ),
+        (1000, true, false, None),
+        (0, false, true, None),
+    ];
+    for (age, focused, caret_visible, expected) in cases {
+        let fake = Fake::new();
+        fake.defaults_for(H1, 10, 100, R1);
+        fake.last_input.set(Some(100_000 - age));
+        fake.queue_gui(
+            H1,
+            Some(GuiSignals {
+                in_move_size: false,
+                focused,
+                caret_visible,
+            }),
+        );
+        let mut core = core_with(fake);
+        let events = core.handle_win_event(WinEventKind::Created, H1);
+        match expected {
+            None => assert!(matches!(
+                events.as_slice(),
+                [ObservationEvent::NewWindowAppeared { rect: Some(R1), .. }]
+            )),
+            Some(reason) => assert_eq!(skip_reason(&events), reason),
+        }
     }
 }
