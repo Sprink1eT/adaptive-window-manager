@@ -24,3 +24,4 @@
 | [0012](0012-unattended-batch.md) | 按批次授权无人值守工作与有限代合 | 已采纳 |
 | [0013](0013-selection-mode.md) | M2 临时组改为选择模式 | 已采纳 |
 | [0014](0014-static-app-icons.md) | 统一成员与适配提示的静态应用图标来源、取图与撤回 | 已采纳 |
+| [0016](0016-context-aware-window-placement.md) | 收窄 M3a，转向结合桌面与习惯的新窗口摆放 | 已采纳 |
