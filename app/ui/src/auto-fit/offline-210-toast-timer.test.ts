@@ -747,5 +747,3 @@ describe("保留的旧失败卡：只有更高修订能更新或关闭它", () =
     expect(h.clock.pendingCount()).toBe(2);
   });
 });
-
-
