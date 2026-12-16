@@ -1,0 +1,1875 @@
+{
+  "contract_version": "1.0.0",
+  "profile": "m2-group-list-v1",
+  "status": "contract_defined_not_registered",
+  "commands": {
+    "get_group_list": {
+      "request": {},
+      "response": {
+        "sessionId": "s",
+        "listVersion": 1,
+        "groups": [
+          {
+            "contractVersion": "1.0.0",
+            "sessionId": "s",
+            "groupId": "A",
+            "stateVersion": 1,
+            "dissolved": false,
+            "members": [
+              {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+              {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+              {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+            ],
+            "currentWindowId": null,
+            "changedAtMs": 1
+          }
+        ]
+      }
+    },
+    "activate_list_member": {
+      "request": {"sessionId":"s","groupId":"A","expectedStateVersion":1,"windowId":"b"},
+      "response": {
+        "result": "activated",
+        "group": {
+          "contractVersion": "1.0.0",
+          "sessionId": "s",
+          "groupId": "A",
+          "stateVersion": 2,
+          "dissolved": false,
+          "members": [
+            {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+            {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+            {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+          ],
+          "currentWindowId": "b",
+          "changedAtMs": 1
+        },
+        "confirmedForegroundWindowId": "b",
+        "list": {
+          "sessionId": "s",
+          "listVersion": 2,
+          "groups": [
+            {
+              "contractVersion": "1.0.0",
+              "sessionId": "s",
+              "groupId": "A",
+              "stateVersion": 2,
+              "dissolved": false,
+              "members": [
+                {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+                {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+                {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+              ],
+              "currentWindowId": "b",
+              "changedAtMs": 1
+            }
+          ]
+        }
+      }
+    },
+    "remove_list_member": {
+      "request": {"sessionId":"s","groupId":"A","expectedStateVersion":2,"windowId":"c"},
+      "response": {
+        "result": "removed",
+        "group": {
+          "contractVersion": "1.0.0",
+          "sessionId": "s",
+          "groupId": "A",
+          "stateVersion": 3,
+          "dissolved": false,
+          "members": [{"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},{"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+          "currentWindowId": "b",
+          "changedAtMs": 1
+        },
+        "list": {
+          "sessionId": "s",
+          "listVersion": 3,
+          "groups": [
+            {
+              "contractVersion": "1.0.0",
+              "sessionId": "s",
+              "groupId": "A",
+              "stateVersion": 3,
+              "dissolved": false,
+              "members": [{"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},{"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+              "currentWindowId": "b",
+              "changedAtMs": 1
+            }
+          ]
+        }
+      }
+    },
+    "get_selection_state": {
+      "request": {},
+      "response": {"selection":{"contractVersion":"1.0.0","sessionId":"s","selectionRoundId":"r","stateVersion":1,"phase":"collecting","selectedCount":1,"canConfirm":false,"changedAtMs":1}}
+    }
+  },
+  "event_names": {"group":"ipc://group-list-changed","selection":"ipc://selection-state-changed"},
+  "selection_events": [
+    {"contractVersion":"1.0.0","sessionId":"s","selectionRoundId":"r","stateVersion":1,"phase":"collecting","selectedCount":1,"canConfirm":false,"changedAtMs":1},
+    {"contractVersion":"1.0.0","sessionId":"s","selectionRoundId":"r","stateVersion":2,"phase":"collecting","selectedCount":2,"canConfirm":true,"changedAtMs":1},
+    {"contractVersion":"1.0.0","sessionId":"s","selectionRoundId":"r","stateVersion":3,"phase":"confirmed","selectedCount":2,"canConfirm":false,"changedAtMs":1},
+    {"contractVersion":"1.0.0","sessionId":"s","selectionRoundId":"r","stateVersion":3,"phase":"cancelled","selectedCount":0,"canConfirm":false,"changedAtMs":1}
+  ],
+  "errors": [{"code":"invalid_argument","message":"请求不合契约","field":"caller","reason":"unauthorized_caller"}],
+  "authorization": [
+    {"caller":"tabA","command":"get_group_list","request":{},"expect":"one"},
+    {"caller":"tabB","command":"get_group_list","request":{},"expect":"onlyB"},
+    {"caller":"tabA","command":"activate_list_member","request":{"sessionId":"s","groupId":"A","expectedStateVersion":1,"windowId":"b"},"expect":"focus"},
+    {"caller":"tabA","command":"remove_list_member","request":{"sessionId":"s","groupId":"A","expectedStateVersion":2,"windowId":"c"},"expect":"remove"},
+    {"caller":"tabA","command":"remove_list_member","request":{"sessionId":"s","groupId":"A","expectedStateVersion":1,"windowId":"c"},"expect":"stale"},
+    {"caller":"tabA","command":"activate_list_member","request":{"sessionId":"s","groupId":"B","expectedStateVersion":1,"windowId":"d"},"expect":"deny"},
+    {"caller":"tabA","command":"remove_list_member","request":{"sessionId":"s","groupId":"B","expectedStateVersion":1,"windowId":"d"},"expect":"deny"},
+    {"caller":"tabA","command":"activate_list_member","request":{"sessionId":"s","groupId":"X","expectedStateVersion":1,"windowId":"x"},"expect":"deny"},
+    {"caller":"tabA","command":"remove_list_member","request":{"sessionId":"old","groupId":"A","expectedStateVersion":1,"windowId":"c"},"expect":"deny"},
+    {"caller":"unknown","command":"get_group_list","request":{},"expect":"deny"},
+    {"caller":"main","command":"get_group_list","request":{},"expect":"deny"},
+    {"caller":"revoked","command":"get_group_list","request":{},"expect":"deny"},
+    {"caller":"tabA","command":"get_selection_state","request":{},"expect":"deny"},
+    {"caller":"hint","command":"get_group_list","request":{},"expect":"deny"},
+    {"caller":"hint","command":"get_selection_state","request":{},"expect":"selection"},
+    {"caller":"tabA","command":"get_group_state","request":{},"expect":"deny"}
+  ],
+  "invalid_samples": [
+    {
+      "kind": "list",
+      "value": {
+        "sessionId": "s",
+        "listVersion": 1,
+        "groups": [
+          {
+            "contractVersion": "1.0.0",
+            "sessionId": "s",
+            "groupId": "A",
+            "stateVersion": 1,
+            "dissolved": false,
+            "members": [
+              {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+              {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+              {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+            ],
+            "currentWindowId": null,
+            "changedAtMs": 1
+          },
+          {
+            "contractVersion": "1.0.0",
+            "sessionId": "s",
+            "groupId": "A",
+            "stateVersion": 1,
+            "dissolved": false,
+            "members": [
+              {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+              {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+              {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+            ],
+            "currentWindowId": null,
+            "changedAtMs": 1
+          }
+        ]
+      },
+      "expect": "reject"
+    },
+    {
+      "kind": "list",
+      "value": {
+        "sessionId": "s",
+        "listVersion": 2,
+        "groups": [
+          {
+            "contractVersion": "1.0.0",
+            "sessionId": "s",
+            "groupId": "A",
+            "stateVersion": 1,
+            "dissolved": false,
+            "members": [
+              {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+              {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+              {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+            ],
+            "currentWindowId": null,
+            "changedAtMs": 1
+          },
+          {
+            "contractVersion": "1.0.0",
+            "sessionId": "s",
+            "groupId": "B",
+            "stateVersion": 1,
+            "dissolved": false,
+            "members": [
+              {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+              {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+              {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+            ],
+            "currentWindowId": null,
+            "changedAtMs": 1
+          }
+        ]
+      },
+      "expect": "reject"
+    },
+    {
+      "kind": "list",
+      "value": {
+        "sessionId": "s",
+        "listVersion": 2,
+        "groups": [{"contractVersion":"1.0.0","sessionId":"s","groupId":"A","stateVersion":4,"dissolved":true,"members":[],"currentWindowId":null,"changedAtMs":1}]
+      },
+      "expect": "reject"
+    },
+    {"kind":"list","value":{"sessionId":"s","listVersion":-1,"groups":[]},"expect":"reject"},
+    {
+      "kind": "list",
+      "value": {
+        "sessionId": "s",
+        "listVersion": 1,
+        "groups": [
+          {
+            "contractVersion": "1.0.0",
+            "sessionId": "t",
+            "groupId": "A",
+            "stateVersion": 1,
+            "dissolved": false,
+            "members": [
+              {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+              {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+              {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+            ],
+            "currentWindowId": null,
+            "changedAtMs": 1
+          }
+        ]
+      },
+      "expect": "reject"
+    },
+    {
+      "kind": "list",
+      "value": {
+        "sessionId": "s",
+        "listVersion": 1,
+        "groups": [
+          {
+            "contractVersion": "1.0.0",
+            "sessionId": "s",
+            "groupId": "A",
+            "stateVersion": 1,
+            "dissolved": false,
+            "members": [
+              {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+              {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+              {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+            ],
+            "currentWindowId": null,
+            "changedAtMs": 1
+          }
+        ],
+        "total": 2
+      },
+      "expect": "reject"
+    },
+    {
+      "kind": "event",
+      "value": {
+        "change": "dissolved",
+        "group": {"contractVersion":"1.0.0","sessionId":"s","groupId":"A","stateVersion":4,"dissolved":true,"members":[],"currentWindowId":null,"changedAtMs":1},
+        "list": {
+          "sessionId": "s",
+          "listVersion": 1,
+          "groups": [
+            {
+              "contractVersion": "1.0.0",
+              "sessionId": "s",
+              "groupId": "A",
+              "stateVersion": 1,
+              "dissolved": false,
+              "members": [
+                {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+                {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+                {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+              ],
+              "currentWindowId": null,
+              "changedAtMs": 1
+            }
+          ]
+        }
+      },
+      "expect": "reject"
+    },
+    {
+      "kind": "event",
+      "value": {
+        "change": "updated",
+        "group": {
+          "contractVersion": "1.0.0",
+          "sessionId": "s",
+          "groupId": "A",
+          "stateVersion": 2,
+          "dissolved": false,
+          "members": [
+            {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+            {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+            {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+          ],
+          "currentWindowId": "b",
+          "changedAtMs": 1
+        },
+        "list": {
+          "sessionId": "s",
+          "listVersion": 1,
+          "groups": [
+            {
+              "contractVersion": "1.0.0",
+              "sessionId": "s",
+              "groupId": "A",
+              "stateVersion": 1,
+              "dissolved": false,
+              "members": [
+                {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+                {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+                {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+              ],
+              "currentWindowId": null,
+              "changedAtMs": 1
+            }
+          ]
+        }
+      },
+      "expect": "reject"
+    },
+    {
+      "kind": "response",
+      "value": {
+        "result": "activated",
+        "group": {
+          "contractVersion": "1.0.0",
+          "sessionId": "s",
+          "groupId": "A",
+          "stateVersion": 2,
+          "dissolved": false,
+          "members": [
+            {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+            {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+            {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+          ],
+          "currentWindowId": "b",
+          "changedAtMs": 1
+        },
+        "confirmedForegroundWindowId": "a",
+        "list": {
+          "sessionId": "s",
+          "listVersion": 2,
+          "groups": [
+            {
+              "contractVersion": "1.0.0",
+              "sessionId": "s",
+              "groupId": "A",
+              "stateVersion": 2,
+              "dissolved": false,
+              "members": [
+                {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+                {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+                {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+              ],
+              "currentWindowId": "b",
+              "changedAtMs": 1
+            }
+          ]
+        }
+      },
+      "expect": "reject"
+    },
+    {
+      "kind": "response",
+      "value": {
+        "result": "removed",
+        "group": {
+          "contractVersion": "1.0.0",
+          "sessionId": "s",
+          "groupId": "A",
+          "stateVersion": 3,
+          "dissolved": false,
+          "members": [{"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},{"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+          "currentWindowId": "b",
+          "changedAtMs": 1
+        },
+        "list": {
+          "sessionId": "s",
+          "listVersion": 2,
+          "groups": [
+            {
+              "contractVersion": "1.0.0",
+              "sessionId": "s",
+              "groupId": "A",
+              "stateVersion": 2,
+              "dissolved": false,
+              "members": [
+                {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+                {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+                {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+              ],
+              "currentWindowId": "b",
+              "changedAtMs": 1
+            }
+          ]
+        }
+      },
+      "expect": "reject"
+    },
+    {"kind":"request","value":{"sessionId":"s","groupId":"A","expectedStateVersion":0,"windowId":"a"},"expect":"reject"},
+    {
+      "kind": "selection",
+      "value": {"contractVersion":"1.0.0","sessionId":"s","selectionRoundId":"r","stateVersion":1,"phase":"collecting","selectedCount":0,"canConfirm":false,"changedAtMs":1},
+      "expect": "reject"
+    },
+    {
+      "kind": "selection",
+      "value": {"contractVersion":"1.0.0","sessionId":"s","selectionRoundId":"r","stateVersion":1,"phase":"collecting","selectedCount":1,"canConfirm":false,"changedAtMs":1,"windowId":"a"},
+      "expect": "reject"
+    }
+  ],
+  "lists": {
+    "empty": {"sessionId":"s","listVersion":0,"groups":[]},
+    "one": {
+      "sessionId": "s",
+      "listVersion": 1,
+      "groups": [
+        {
+          "contractVersion": "1.0.0",
+          "sessionId": "s",
+          "groupId": "A",
+          "stateVersion": 1,
+          "dissolved": false,
+          "members": [
+            {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+            {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+            {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+          ],
+          "currentWindowId": null,
+          "changedAtMs": 1
+        }
+      ]
+    },
+    "two": {
+      "sessionId": "s",
+      "listVersion": 2,
+      "groups": [
+        {
+          "contractVersion": "1.0.0",
+          "sessionId": "s",
+          "groupId": "A",
+          "stateVersion": 1,
+          "dissolved": false,
+          "members": [
+            {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+            {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+            {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+          ],
+          "currentWindowId": null,
+          "changedAtMs": 1
+        },
+        {
+          "contractVersion": "1.0.0",
+          "sessionId": "s",
+          "groupId": "B",
+          "stateVersion": 1,
+          "dissolved": false,
+          "members": [{"windowId":"d","isPrivate":false,"iconRef":null,"privacyVersion":0},{"windowId":"e","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+          "currentWindowId": null,
+          "changedAtMs": 1
+        }
+      ]
+    },
+    "focus": {
+      "sessionId": "s",
+      "listVersion": 3,
+      "groups": [
+        {
+          "contractVersion": "1.0.0",
+          "sessionId": "s",
+          "groupId": "A",
+          "stateVersion": 2,
+          "dissolved": false,
+          "members": [
+            {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+            {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+            {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+          ],
+          "currentWindowId": "b",
+          "changedAtMs": 1
+        },
+        {
+          "contractVersion": "1.0.0",
+          "sessionId": "s",
+          "groupId": "B",
+          "stateVersion": 1,
+          "dissolved": false,
+          "members": [{"windowId":"d","isPrivate":false,"iconRef":null,"privacyVersion":0},{"windowId":"e","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+          "currentWindowId": null,
+          "changedAtMs": 1
+        }
+      ]
+    },
+    "removed": {
+      "sessionId": "s",
+      "listVersion": 4,
+      "groups": [
+        {
+          "contractVersion": "1.0.0",
+          "sessionId": "s",
+          "groupId": "A",
+          "stateVersion": 3,
+          "dissolved": false,
+          "members": [{"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},{"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+          "currentWindowId": "b",
+          "changedAtMs": 1
+        },
+        {
+          "contractVersion": "1.0.0",
+          "sessionId": "s",
+          "groupId": "B",
+          "stateVersion": 1,
+          "dissolved": false,
+          "members": [{"windowId":"d","isPrivate":false,"iconRef":null,"privacyVersion":0},{"windowId":"e","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+          "currentWindowId": null,
+          "changedAtMs": 1
+        }
+      ]
+    },
+    "gone": {
+      "sessionId": "s",
+      "listVersion": 5,
+      "groups": [
+        {
+          "contractVersion": "1.0.0",
+          "sessionId": "s",
+          "groupId": "B",
+          "stateVersion": 1,
+          "dissolved": false,
+          "members": [{"windowId":"d","isPrivate":false,"iconRef":null,"privacyVersion":0},{"windowId":"e","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+          "currentWindowId": null,
+          "changedAtMs": 1
+        }
+      ]
+    },
+    "later": {
+      "sessionId": "s",
+      "listVersion": 6,
+      "groups": [
+        {
+          "contractVersion": "1.0.0",
+          "sessionId": "s",
+          "groupId": "B",
+          "stateVersion": 2,
+          "dissolved": false,
+          "members": [{"windowId":"d","isPrivate":false,"iconRef":null,"privacyVersion":0},{"windowId":"e","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+          "currentWindowId": "d",
+          "changedAtMs": 1
+        }
+      ]
+    },
+    "lateEmpty": {"sessionId":"s","listVersion":7,"groups":[]},
+    "aba": {
+      "sessionId": "s",
+      "listVersion": 8,
+      "groups": [
+        {
+          "contractVersion": "1.0.0",
+          "sessionId": "s",
+          "groupId": "A",
+          "stateVersion": 1,
+          "dissolved": false,
+          "members": [
+            {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+            {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+            {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+          ],
+          "currentWindowId": null,
+          "changedAtMs": 1
+        }
+      ]
+    },
+    "other": {
+      "sessionId": "t",
+      "listVersion": 1,
+      "groups": [
+        {
+          "contractVersion": "1.0.0",
+          "sessionId": "t",
+          "groupId": "B",
+          "stateVersion": 1,
+          "dissolved": false,
+          "members": [{"windowId":"d","isPrivate":false,"iconRef":null,"privacyVersion":0},{"windowId":"e","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+          "currentWindowId": null,
+          "changedAtMs": 1
+        }
+      ]
+    },
+    "ta2": {
+      "sessionId": "s",
+      "listVersion": 2,
+      "groups": [
+        {
+          "contractVersion": "1.0.0",
+          "sessionId": "s",
+          "groupId": "A",
+          "stateVersion": 2,
+          "dissolved": false,
+          "members": [
+            {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+            {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+            {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+          ],
+          "currentWindowId": "b",
+          "changedAtMs": 1
+        }
+      ]
+    },
+    "ta3": {
+      "sessionId": "s",
+      "listVersion": 3,
+      "groups": [
+        {
+          "contractVersion": "1.0.0",
+          "sessionId": "s",
+          "groupId": "A",
+          "stateVersion": 3,
+          "dissolved": false,
+          "members": [{"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},{"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+          "currentWindowId": "b",
+          "changedAtMs": 1
+        }
+      ]
+    },
+    "ta4": {"sessionId":"s","listVersion":4,"groups":[]},
+    "protect": {
+      "sessionId": "s",
+      "listVersion": 4,
+      "groups": [
+        {
+          "contractVersion": "1.0.0",
+          "sessionId": "s",
+          "groupId": "A",
+          "stateVersion": 4,
+          "dissolved": false,
+          "members": [{"windowId":"a","isPrivate":true,"iconRef":null,"privacyVersion":1},{"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+          "currentWindowId": "b",
+          "changedAtMs": 1
+        }
+      ]
+    },
+    "rollback": {
+      "sessionId": "s",
+      "listVersion": 5,
+      "groups": [
+        {
+          "contractVersion": "1.0.0",
+          "sessionId": "s",
+          "groupId": "A",
+          "stateVersion": 5,
+          "dissolved": false,
+          "members": [{"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},{"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+          "currentWindowId": "b",
+          "changedAtMs": 1
+        }
+      ]
+    },
+    "badVersion": {
+      "sessionId": "s",
+      "listVersion": 4,
+      "groups": [
+        {
+          "contractVersion": "1.0.0",
+          "sessionId": "s",
+          "groupId": "A",
+          "stateVersion": 1,
+          "dissolved": false,
+          "members": [
+            {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+            {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+            {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+          ],
+          "currentWindowId": null,
+          "changedAtMs": 1
+        },
+        {
+          "contractVersion": "1.0.0",
+          "sessionId": "s",
+          "groupId": "B",
+          "stateVersion": 1,
+          "dissolved": false,
+          "members": [{"windowId":"d","isPrivate":false,"iconRef":null,"privacyVersion":0},{"windowId":"e","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+          "currentWindowId": null,
+          "changedAtMs": 1
+        }
+      ]
+    },
+    "conflict": {
+      "sessionId": "s",
+      "listVersion": 3,
+      "groups": [
+        {
+          "contractVersion": "1.0.0",
+          "sessionId": "s",
+          "groupId": "A",
+          "stateVersion": 3,
+          "dissolved": false,
+          "members": [{"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},{"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+          "currentWindowId": "b",
+          "changedAtMs": 1
+        },
+        {
+          "contractVersion": "1.0.0",
+          "sessionId": "s",
+          "groupId": "B",
+          "stateVersion": 1,
+          "dissolved": false,
+          "members": [{"windowId":"d","isPrivate":false,"iconRef":null,"privacyVersion":0},{"windowId":"e","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+          "currentWindowId": null,
+          "changedAtMs": 1
+        }
+      ]
+    },
+    "onlyB": {
+      "sessionId": "s",
+      "listVersion": 1,
+      "groups": [
+        {
+          "contractVersion": "1.0.0",
+          "sessionId": "s",
+          "groupId": "B",
+          "stateVersion": 1,
+          "dissolved": false,
+          "members": [{"windowId":"d","isPrivate":false,"iconRef":null,"privacyVersion":0},{"windowId":"e","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+          "currentWindowId": null,
+          "changedAtMs": 1
+        }
+      ]
+    },
+    "oldEmpty": {"sessionId":"s","listVersion":2,"groups":[]},
+    "reborn": {
+      "sessionId": "s",
+      "listVersion": 3,
+      "groups": [
+        {
+          "contractVersion": "1.0.0",
+          "sessionId": "s",
+          "groupId": "B",
+          "stateVersion": 1,
+          "dissolved": false,
+          "members": [{"windowId":"d","isPrivate":false,"iconRef":null,"privacyVersion":0},{"windowId":"e","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+          "currentWindowId": null,
+          "changedAtMs": 1
+        }
+      ]
+    }
+  },
+  "events": {
+    "created": {
+      "change": "created",
+      "group": {
+        "contractVersion": "1.0.0",
+        "sessionId": "s",
+        "groupId": "A",
+        "stateVersion": 1,
+        "dissolved": false,
+        "members": [
+          {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+          {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+          {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+        ],
+        "currentWindowId": null,
+        "changedAtMs": 1
+      },
+      "list": {
+        "sessionId": "s",
+        "listVersion": 1,
+        "groups": [
+          {
+            "contractVersion": "1.0.0",
+            "sessionId": "s",
+            "groupId": "A",
+            "stateVersion": 1,
+            "dissolved": false,
+            "members": [
+              {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+              {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+              {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+            ],
+            "currentWindowId": null,
+            "changedAtMs": 1
+          }
+        ]
+      }
+    },
+    "addB": {
+      "change": "created",
+      "group": {
+        "contractVersion": "1.0.0",
+        "sessionId": "s",
+        "groupId": "B",
+        "stateVersion": 1,
+        "dissolved": false,
+        "members": [{"windowId":"d","isPrivate":false,"iconRef":null,"privacyVersion":0},{"windowId":"e","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+        "currentWindowId": null,
+        "changedAtMs": 1
+      },
+      "list": {
+        "sessionId": "s",
+        "listVersion": 2,
+        "groups": [
+          {
+            "contractVersion": "1.0.0",
+            "sessionId": "s",
+            "groupId": "A",
+            "stateVersion": 1,
+            "dissolved": false,
+            "members": [
+              {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+              {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+              {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+            ],
+            "currentWindowId": null,
+            "changedAtMs": 1
+          },
+          {
+            "contractVersion": "1.0.0",
+            "sessionId": "s",
+            "groupId": "B",
+            "stateVersion": 1,
+            "dissolved": false,
+            "members": [{"windowId":"d","isPrivate":false,"iconRef":null,"privacyVersion":0},{"windowId":"e","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+            "currentWindowId": null,
+            "changedAtMs": 1
+          }
+        ]
+      }
+    },
+    "focus": {
+      "change": "updated",
+      "group": {
+        "contractVersion": "1.0.0",
+        "sessionId": "s",
+        "groupId": "A",
+        "stateVersion": 2,
+        "dissolved": false,
+        "members": [
+          {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+          {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+          {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+        ],
+        "currentWindowId": "b",
+        "changedAtMs": 1
+      },
+      "list": {
+        "sessionId": "s",
+        "listVersion": 3,
+        "groups": [
+          {
+            "contractVersion": "1.0.0",
+            "sessionId": "s",
+            "groupId": "A",
+            "stateVersion": 2,
+            "dissolved": false,
+            "members": [
+              {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+              {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+              {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+            ],
+            "currentWindowId": "b",
+            "changedAtMs": 1
+          },
+          {
+            "contractVersion": "1.0.0",
+            "sessionId": "s",
+            "groupId": "B",
+            "stateVersion": 1,
+            "dissolved": false,
+            "members": [{"windowId":"d","isPrivate":false,"iconRef":null,"privacyVersion":0},{"windowId":"e","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+            "currentWindowId": null,
+            "changedAtMs": 1
+          }
+        ]
+      }
+    },
+    "remove": {
+      "change": "updated",
+      "group": {
+        "contractVersion": "1.0.0",
+        "sessionId": "s",
+        "groupId": "A",
+        "stateVersion": 3,
+        "dissolved": false,
+        "members": [{"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},{"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+        "currentWindowId": "b",
+        "changedAtMs": 1
+      },
+      "list": {
+        "sessionId": "s",
+        "listVersion": 4,
+        "groups": [
+          {
+            "contractVersion": "1.0.0",
+            "sessionId": "s",
+            "groupId": "A",
+            "stateVersion": 3,
+            "dissolved": false,
+            "members": [{"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},{"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+            "currentWindowId": "b",
+            "changedAtMs": 1
+          },
+          {
+            "contractVersion": "1.0.0",
+            "sessionId": "s",
+            "groupId": "B",
+            "stateVersion": 1,
+            "dissolved": false,
+            "members": [{"windowId":"d","isPrivate":false,"iconRef":null,"privacyVersion":0},{"windowId":"e","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+            "currentWindowId": null,
+            "changedAtMs": 1
+          }
+        ]
+      }
+    },
+    "dissolve": {
+      "change": "dissolved",
+      "group": {"contractVersion":"1.0.0","sessionId":"s","groupId":"A","stateVersion":4,"dissolved":true,"members":[],"currentWindowId":null,"changedAtMs":1},
+      "list": {
+        "sessionId": "s",
+        "listVersion": 5,
+        "groups": [
+          {
+            "contractVersion": "1.0.0",
+            "sessionId": "s",
+            "groupId": "B",
+            "stateVersion": 1,
+            "dissolved": false,
+            "members": [{"windowId":"d","isPrivate":false,"iconRef":null,"privacyVersion":0},{"windowId":"e","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+            "currentWindowId": null,
+            "changedAtMs": 1
+          }
+        ]
+      }
+    },
+    "later": {
+      "change": "updated",
+      "group": {
+        "contractVersion": "1.0.0",
+        "sessionId": "s",
+        "groupId": "B",
+        "stateVersion": 2,
+        "dissolved": false,
+        "members": [{"windowId":"d","isPrivate":false,"iconRef":null,"privacyVersion":0},{"windowId":"e","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+        "currentWindowId": "d",
+        "changedAtMs": 1
+      },
+      "list": {
+        "sessionId": "s",
+        "listVersion": 6,
+        "groups": [
+          {
+            "contractVersion": "1.0.0",
+            "sessionId": "s",
+            "groupId": "B",
+            "stateVersion": 2,
+            "dissolved": false,
+            "members": [{"windowId":"d","isPrivate":false,"iconRef":null,"privacyVersion":0},{"windowId":"e","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+            "currentWindowId": "d",
+            "changedAtMs": 1
+          }
+        ]
+      }
+    },
+    "ta2": {
+      "change": "updated",
+      "group": {
+        "contractVersion": "1.0.0",
+        "sessionId": "s",
+        "groupId": "A",
+        "stateVersion": 2,
+        "dissolved": false,
+        "members": [
+          {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+          {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+          {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+        ],
+        "currentWindowId": "b",
+        "changedAtMs": 1
+      },
+      "list": {
+        "sessionId": "s",
+        "listVersion": 2,
+        "groups": [
+          {
+            "contractVersion": "1.0.0",
+            "sessionId": "s",
+            "groupId": "A",
+            "stateVersion": 2,
+            "dissolved": false,
+            "members": [
+              {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+              {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+              {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+            ],
+            "currentWindowId": "b",
+            "changedAtMs": 1
+          }
+        ]
+      }
+    },
+    "ta3": {
+      "change": "updated",
+      "group": {
+        "contractVersion": "1.0.0",
+        "sessionId": "s",
+        "groupId": "A",
+        "stateVersion": 3,
+        "dissolved": false,
+        "members": [{"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},{"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+        "currentWindowId": "b",
+        "changedAtMs": 1
+      },
+      "list": {
+        "sessionId": "s",
+        "listVersion": 3,
+        "groups": [
+          {
+            "contractVersion": "1.0.0",
+            "sessionId": "s",
+            "groupId": "A",
+            "stateVersion": 3,
+            "dissolved": false,
+            "members": [{"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},{"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+            "currentWindowId": "b",
+            "changedAtMs": 1
+          }
+        ]
+      }
+    },
+    "ta4": {
+      "change": "dissolved",
+      "group": {"contractVersion":"1.0.0","sessionId":"s","groupId":"A","stateVersion":4,"dissolved":true,"members":[],"currentWindowId":null,"changedAtMs":1},
+      "list": {"sessionId":"s","listVersion":4,"groups":[]}
+    },
+    "protect": {
+      "change": "updated",
+      "group": {
+        "contractVersion": "1.0.0",
+        "sessionId": "s",
+        "groupId": "A",
+        "stateVersion": 4,
+        "dissolved": false,
+        "members": [{"windowId":"a","isPrivate":true,"iconRef":null,"privacyVersion":1},{"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+        "currentWindowId": "b",
+        "changedAtMs": 1
+      },
+      "list": {
+        "sessionId": "s",
+        "listVersion": 4,
+        "groups": [
+          {
+            "contractVersion": "1.0.0",
+            "sessionId": "s",
+            "groupId": "A",
+            "stateVersion": 4,
+            "dissolved": false,
+            "members": [{"windowId":"a","isPrivate":true,"iconRef":null,"privacyVersion":1},{"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+            "currentWindowId": "b",
+            "changedAtMs": 1
+          }
+        ]
+      }
+    },
+    "rollback": {
+      "change": "updated",
+      "group": {
+        "contractVersion": "1.0.0",
+        "sessionId": "s",
+        "groupId": "A",
+        "stateVersion": 5,
+        "dissolved": false,
+        "members": [{"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},{"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+        "currentWindowId": "b",
+        "changedAtMs": 1
+      },
+      "list": {
+        "sessionId": "s",
+        "listVersion": 5,
+        "groups": [
+          {
+            "contractVersion": "1.0.0",
+            "sessionId": "s",
+            "groupId": "A",
+            "stateVersion": 5,
+            "dissolved": false,
+            "members": [{"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},{"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+            "currentWindowId": "b",
+            "changedAtMs": 1
+          }
+        ]
+      }
+    },
+    "other": {
+      "change": "created",
+      "group": {
+        "contractVersion": "1.0.0",
+        "sessionId": "t",
+        "groupId": "B",
+        "stateVersion": 1,
+        "dissolved": false,
+        "members": [{"windowId":"d","isPrivate":false,"iconRef":null,"privacyVersion":0},{"windowId":"e","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+        "currentWindowId": null,
+        "changedAtMs": 1
+      },
+      "list": {
+        "sessionId": "t",
+        "listVersion": 1,
+        "groups": [
+          {
+            "contractVersion": "1.0.0",
+            "sessionId": "t",
+            "groupId": "B",
+            "stateVersion": 1,
+            "dissolved": false,
+            "members": [{"windowId":"d","isPrivate":false,"iconRef":null,"privacyVersion":0},{"windowId":"e","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+            "currentWindowId": null,
+            "changedAtMs": 1
+          }
+        ]
+      }
+    },
+    "aba": {
+      "change": "created",
+      "group": {
+        "contractVersion": "1.0.0",
+        "sessionId": "s",
+        "groupId": "A",
+        "stateVersion": 1,
+        "dissolved": false,
+        "members": [
+          {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+          {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+          {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+        ],
+        "currentWindowId": null,
+        "changedAtMs": 1
+      },
+      "list": {
+        "sessionId": "s",
+        "listVersion": 8,
+        "groups": [
+          {
+            "contractVersion": "1.0.0",
+            "sessionId": "s",
+            "groupId": "A",
+            "stateVersion": 1,
+            "dissolved": false,
+            "members": [
+              {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+              {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+              {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+            ],
+            "currentWindowId": null,
+            "changedAtMs": 1
+          }
+        ]
+      }
+    },
+    "badVersion": {
+      "change": "updated",
+      "group": {
+        "contractVersion": "1.0.0",
+        "sessionId": "s",
+        "groupId": "A",
+        "stateVersion": 1,
+        "dissolved": false,
+        "members": [
+          {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+          {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+          {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+        ],
+        "currentWindowId": null,
+        "changedAtMs": 1
+      },
+      "list": {
+        "sessionId": "s",
+        "listVersion": 4,
+        "groups": [
+          {
+            "contractVersion": "1.0.0",
+            "sessionId": "s",
+            "groupId": "A",
+            "stateVersion": 1,
+            "dissolved": false,
+            "members": [
+              {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+              {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+              {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+            ],
+            "currentWindowId": null,
+            "changedAtMs": 1
+          },
+          {
+            "contractVersion": "1.0.0",
+            "sessionId": "s",
+            "groupId": "B",
+            "stateVersion": 1,
+            "dissolved": false,
+            "members": [{"windowId":"d","isPrivate":false,"iconRef":null,"privacyVersion":0},{"windowId":"e","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+            "currentWindowId": null,
+            "changedAtMs": 1
+          }
+        ]
+      }
+    },
+    "conflict": {
+      "change": "updated",
+      "group": {
+        "contractVersion": "1.0.0",
+        "sessionId": "s",
+        "groupId": "A",
+        "stateVersion": 3,
+        "dissolved": false,
+        "members": [{"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},{"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+        "currentWindowId": "b",
+        "changedAtMs": 1
+      },
+      "list": {
+        "sessionId": "s",
+        "listVersion": 3,
+        "groups": [
+          {
+            "contractVersion": "1.0.0",
+            "sessionId": "s",
+            "groupId": "A",
+            "stateVersion": 3,
+            "dissolved": false,
+            "members": [{"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},{"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+            "currentWindowId": "b",
+            "changedAtMs": 1
+          },
+          {
+            "contractVersion": "1.0.0",
+            "sessionId": "s",
+            "groupId": "B",
+            "stateVersion": 1,
+            "dissolved": false,
+            "members": [{"windowId":"d","isPrivate":false,"iconRef":null,"privacyVersion":0},{"windowId":"e","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+            "currentWindowId": null,
+            "changedAtMs": 1
+          }
+        ]
+      }
+    },
+    "empty": {
+      "change": "dissolved",
+      "group": {"contractVersion":"1.0.0","sessionId":"s","groupId":"A","stateVersion":2,"dissolved":true,"members":[],"currentWindowId":null,"changedAtMs":1},
+      "list": {"sessionId":"s","listVersion":2,"groups":[]}
+    },
+    "reborn": {
+      "change": "created",
+      "group": {
+        "contractVersion": "1.0.0",
+        "sessionId": "s",
+        "groupId": "B",
+        "stateVersion": 1,
+        "dissolved": false,
+        "members": [{"windowId":"d","isPrivate":false,"iconRef":null,"privacyVersion":0},{"windowId":"e","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+        "currentWindowId": null,
+        "changedAtMs": 1
+      },
+      "list": {
+        "sessionId": "s",
+        "listVersion": 3,
+        "groups": [
+          {
+            "contractVersion": "1.0.0",
+            "sessionId": "s",
+            "groupId": "B",
+            "stateVersion": 1,
+            "dissolved": false,
+            "members": [{"windowId":"d","isPrivate":false,"iconRef":null,"privacyVersion":0},{"windowId":"e","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+            "currentWindowId": null,
+            "changedAtMs": 1
+          }
+        ]
+      }
+    },
+    "createB": {
+      "change": "created",
+      "group": {
+        "contractVersion": "1.0.0",
+        "sessionId": "s",
+        "groupId": "B",
+        "stateVersion": 1,
+        "dissolved": false,
+        "members": [{"windowId":"d","isPrivate":false,"iconRef":null,"privacyVersion":0},{"windowId":"e","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+        "currentWindowId": null,
+        "changedAtMs": 1
+      },
+      "list": {
+        "sessionId": "s",
+        "listVersion": 1,
+        "groups": [
+          {
+            "contractVersion": "1.0.0",
+            "sessionId": "s",
+            "groupId": "B",
+            "stateVersion": 1,
+            "dissolved": false,
+            "members": [{"windowId":"d","isPrivate":false,"iconRef":null,"privacyVersion":0},{"windowId":"e","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+            "currentWindowId": null,
+            "changedAtMs": 1
+          }
+        ]
+      }
+    }
+  },
+  "responses": {
+    "focus": {
+      "result": "activated",
+      "group": {
+        "contractVersion": "1.0.0",
+        "sessionId": "s",
+        "groupId": "A",
+        "stateVersion": 2,
+        "dissolved": false,
+        "members": [
+          {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+          {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+          {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+        ],
+        "currentWindowId": "b",
+        "changedAtMs": 1
+      },
+      "confirmedForegroundWindowId": "b",
+      "list": {
+        "sessionId": "s",
+        "listVersion": 2,
+        "groups": [
+          {
+            "contractVersion": "1.0.0",
+            "sessionId": "s",
+            "groupId": "A",
+            "stateVersion": 2,
+            "dissolved": false,
+            "members": [
+              {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+              {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+              {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+            ],
+            "currentWindowId": "b",
+            "changedAtMs": 1
+          }
+        ]
+      }
+    },
+    "remove": {
+      "result": "removed",
+      "group": {
+        "contractVersion": "1.0.0",
+        "sessionId": "s",
+        "groupId": "A",
+        "stateVersion": 3,
+        "dissolved": false,
+        "members": [{"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},{"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+        "currentWindowId": "b",
+        "changedAtMs": 1
+      },
+      "list": {
+        "sessionId": "s",
+        "listVersion": 3,
+        "groups": [
+          {
+            "contractVersion": "1.0.0",
+            "sessionId": "s",
+            "groupId": "A",
+            "stateVersion": 3,
+            "dissolved": false,
+            "members": [{"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},{"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+            "currentWindowId": "b",
+            "changedAtMs": 1
+          }
+        ]
+      }
+    },
+    "gone": {
+      "result": "dissolved",
+      "group": {"contractVersion":"1.0.0","sessionId":"s","groupId":"A","stateVersion":4,"dissolved":true,"members":[],"currentWindowId":null,"changedAtMs":1},
+      "list": {"sessionId":"s","listVersion":4,"groups":[]}
+    },
+    "stale": {
+      "result": "stale_state",
+      "group": {
+        "contractVersion": "1.0.0",
+        "sessionId": "s",
+        "groupId": "A",
+        "stateVersion": 2,
+        "dissolved": false,
+        "members": [
+          {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+          {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+          {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+        ],
+        "currentWindowId": "b",
+        "changedAtMs": 1
+      },
+      "list": {
+        "sessionId": "s",
+        "listVersion": 2,
+        "groups": [
+          {
+            "contractVersion": "1.0.0",
+            "sessionId": "s",
+            "groupId": "A",
+            "stateVersion": 2,
+            "dissolved": false,
+            "members": [
+              {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+              {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+              {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+            ],
+            "currentWindowId": "b",
+            "changedAtMs": 1
+          }
+        ]
+      }
+    },
+    "rollback": {
+      "result": "stale_state",
+      "group": {
+        "contractVersion": "1.0.0",
+        "sessionId": "s",
+        "groupId": "A",
+        "stateVersion": 5,
+        "dissolved": false,
+        "members": [{"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},{"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+        "currentWindowId": "b",
+        "changedAtMs": 1
+      },
+      "list": {
+        "sessionId": "s",
+        "listVersion": 5,
+        "groups": [
+          {
+            "contractVersion": "1.0.0",
+            "sessionId": "s",
+            "groupId": "A",
+            "stateVersion": 5,
+            "dissolved": false,
+            "members": [{"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},{"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+            "currentWindowId": "b",
+            "changedAtMs": 1
+          }
+        ]
+      }
+    },
+    "olderList": {
+      "result": "stale_state",
+      "group": {
+        "contractVersion": "1.0.0",
+        "sessionId": "s",
+        "groupId": "A",
+        "stateVersion": 4,
+        "dissolved": false,
+        "members": [{"windowId":"a","isPrivate":true,"iconRef":null,"privacyVersion":1},{"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+        "currentWindowId": "b",
+        "changedAtMs": 1
+      },
+      "list": {
+        "sessionId": "s",
+        "listVersion": 2,
+        "groups": [
+          {
+            "contractVersion": "1.0.0",
+            "sessionId": "s",
+            "groupId": "A",
+            "stateVersion": 4,
+            "dissolved": false,
+            "members": [{"windowId":"a","isPrivate":true,"iconRef":null,"privacyVersion":1},{"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+            "currentWindowId": "b",
+            "changedAtMs": 1
+          }
+        ]
+      }
+    },
+    "olderGroup": {
+      "result": "stale_state",
+      "group": {
+        "contractVersion": "1.0.0",
+        "sessionId": "s",
+        "groupId": "A",
+        "stateVersion": 2,
+        "dissolved": false,
+        "members": [
+          {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+          {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+          {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+        ],
+        "currentWindowId": "b",
+        "changedAtMs": 1
+      },
+      "list": {
+        "sessionId": "s",
+        "listVersion": 4,
+        "groups": [
+          {
+            "contractVersion": "1.0.0",
+            "sessionId": "s",
+            "groupId": "A",
+            "stateVersion": 2,
+            "dissolved": false,
+            "members": [
+              {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+              {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+              {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+            ],
+            "currentWindowId": "b",
+            "changedAtMs": 1
+          }
+        ]
+      }
+    },
+    "equalConflict": {
+      "result": "stale_state",
+      "group": {
+        "contractVersion": "1.0.0",
+        "sessionId": "s",
+        "groupId": "A",
+        "stateVersion": 3,
+        "dissolved": false,
+        "members": [{"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},{"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+        "currentWindowId": "a",
+        "changedAtMs": 1
+      },
+      "list": {
+        "sessionId": "s",
+        "listVersion": 3,
+        "groups": [
+          {
+            "contractVersion": "1.0.0",
+            "sessionId": "s",
+            "groupId": "A",
+            "stateVersion": 3,
+            "dissolved": false,
+            "members": [{"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},{"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+            "currentWindowId": "a",
+            "changedAtMs": 1
+          }
+        ]
+      }
+    }
+  },
+  "state_scenarios": [
+    {
+      "name": "independent",
+      "scope": "native",
+      "steps": [
+        {"op":"begin","token":"p","expect":{"sessionId":null,"listVersion":null,"versions":{},"masked":true,"revoked":false,"pending":"p","retired":[]}},
+        {"op":"pull","token":"p","list":"empty","expect":{"sessionId":"s","listVersion":0,"versions":{},"masked":false,"revoked":false,"pending":null,"retired":[]}},
+        {"op":"event","event":"created","expect":{"sessionId":"s","listVersion":1,"versions":{"A":1},"masked":false,"revoked":false,"pending":null,"retired":[]}},
+        {"op":"event","event":"addB","expect":{"sessionId":"s","listVersion":2,"versions":{"A":1,"B":1},"masked":false,"revoked":false,"pending":null,"retired":[]}},
+        {"op":"event","event":"focus","expect":{"sessionId":"s","listVersion":3,"versions":{"A":2,"B":1},"masked":false,"revoked":false,"pending":null,"retired":[]}},
+        {"op":"event","event":"conflict","expect":{"sessionId":"s","listVersion":3,"versions":{"A":2,"B":1},"masked":false,"revoked":false,"pending":null,"retired":[]}},
+        {"op":"event","event":"badVersion","expect":{"sessionId":"s","listVersion":3,"versions":{"A":2,"B":1},"masked":false,"revoked":false,"pending":null,"retired":[]}},
+        {"op":"event","event":"remove","expect":{"sessionId":"s","listVersion":4,"versions":{"A":3,"B":1},"masked":false,"revoked":false,"pending":null,"retired":[]}},
+        {"op":"event","event":"dissolve","expect":{"sessionId":"s","listVersion":5,"versions":{"B":1},"masked":false,"revoked":false,"pending":null,"retired":["A"]}},
+        {"op":"gc","expect":{"sessionId":"s","listVersion":5,"versions":{"B":1},"masked":false,"revoked":false,"pending":null,"retired":["A"]}},
+        {"op":"event","event":"later","expect":{"sessionId":"s","listVersion":6,"versions":{"B":2},"masked":false,"revoked":false,"pending":null,"retired":["A"]}},
+        {"op":"event","event":"addB","expect":{"sessionId":"s","listVersion":6,"versions":{"B":2},"masked":false,"revoked":false,"pending":null,"retired":["A"]}},
+        {"op":"begin","token":"q","expect":{"sessionId":"s","listVersion":6,"versions":{"B":2},"masked":true,"revoked":false,"pending":"q","retired":["A"]}},
+        {"op":"pull","token":"q","list":"removed","expect":{"sessionId":"s","listVersion":6,"versions":{"B":2},"masked":true,"revoked":false,"pending":null,"retired":["A"]}},
+        {"op":"begin","token":"r","expect":{"sessionId":"s","listVersion":6,"versions":{"B":2},"masked":true,"revoked":false,"pending":"r","retired":["A"]}},
+        {"op":"pull","token":"r","list":"later","expect":{"sessionId":"s","listVersion":6,"versions":{"B":2},"masked":false,"revoked":false,"pending":null,"retired":["A"]}},
+        {"op":"begin","token":"z","expect":{"sessionId":"s","listVersion":6,"versions":{"B":2},"masked":true,"revoked":false,"pending":"z","retired":["A"]}},
+        {"op":"pull","token":"z","list":"lateEmpty","expect":{"sessionId":"s","listVersion":7,"versions":{},"masked":false,"revoked":false,"pending":null,"retired":["A","B"]}},
+        {"op":"gc","expect":{"sessionId":"s","listVersion":7,"versions":{},"masked":false,"revoked":false,"pending":null,"retired":["A","B"]}},
+        {"op":"event","event":"aba","expect":{"sessionId":"s","listVersion":7,"versions":{},"masked":false,"revoked":false,"pending":null,"retired":["A","B"]}},
+        {"op":"begin","token":"x","expect":{"sessionId":"s","listVersion":7,"versions":{},"masked":true,"revoked":false,"pending":"x","retired":["A","B"]}},
+        {"op":"pull","token":"x","list":"aba","expect":{"sessionId":"s","listVersion":7,"versions":{},"masked":true,"revoked":false,"pending":null,"retired":["A","B"]}},
+        {"op":"begin","token":"y","expect":{"sessionId":"s","listVersion":7,"versions":{},"masked":true,"revoked":false,"pending":"y","retired":["A","B"]}},
+        {"op":"pull","token":"y","list":"lateEmpty","expect":{"sessionId":"s","listVersion":7,"versions":{},"masked":false,"revoked":false,"pending":null,"retired":["A","B"]}}
+      ]
+    },
+    {
+      "name": "tokens",
+      "scope": "native",
+      "steps": [
+        {"op":"begin","token":"p","expect":{"sessionId":null,"listVersion":null,"versions":{},"masked":true,"revoked":false,"pending":"p","retired":[]}},
+        {"op":"pull","token":"p","list":"one","expect":{"sessionId":"s","listVersion":1,"versions":{"A":1},"masked":false,"revoked":false,"pending":null,"retired":[]}},
+        {"op":"begin","token":"q","expect":{"sessionId":"s","listVersion":1,"versions":{"A":1},"masked":true,"revoked":false,"pending":"q","retired":[]}},
+        {"op":"event","event":"addB","expect":{"sessionId":"s","listVersion":2,"versions":{"A":1,"B":1},"masked":true,"revoked":false,"pending":"q","retired":[]}},
+        {"op":"pull","token":"q","list":"empty","expect":{"sessionId":"s","listVersion":2,"versions":{"A":1,"B":1},"masked":true,"revoked":false,"pending":null,"retired":[]}},
+        {"op":"begin","token":"r","expect":{"sessionId":"s","listVersion":2,"versions":{"A":1,"B":1},"masked":true,"revoked":false,"pending":"r","retired":[]}},
+        {"op":"pull","token":"r","list":"two","expect":{"sessionId":"s","listVersion":2,"versions":{"A":1,"B":1},"masked":false,"revoked":false,"pending":null,"retired":[]}},
+        {"op":"begin","token":"x","expect":{"sessionId":"s","listVersion":2,"versions":{"A":1,"B":1},"masked":true,"revoked":false,"pending":"x","retired":[]}},
+        {"op":"reconnect","expect":{"sessionId":"s","listVersion":2,"versions":{"A":1,"B":1},"masked":true,"revoked":false,"pending":null,"retired":[]}},
+        {"op":"begin","token":"y","expect":{"sessionId":"s","listVersion":2,"versions":{"A":1,"B":1},"masked":true,"revoked":false,"pending":"y","retired":[]}},
+        {"op":"pull","token":"x","list":"lateEmpty","expect":{"sessionId":"s","listVersion":2,"versions":{"A":1,"B":1},"masked":true,"revoked":false,"pending":"y","retired":[]}},
+        {"op":"event","event":"other","expect":{"sessionId":"s","listVersion":2,"versions":{"A":1,"B":1},"masked":true,"revoked":false,"pending":"y","retired":[]}},
+        {"op":"pull","token":"y","list":"other","expect":{"sessionId":"t","listVersion":1,"versions":{"B":1},"masked":false,"revoked":false,"pending":null,"retired":[]}},
+        {"op":"event","event":"focus","expect":{"sessionId":"t","listVersion":1,"versions":{"B":1},"masked":false,"revoked":false,"pending":null,"retired":[]}},
+        {"op":"begin","token":"z","expect":{"sessionId":"t","listVersion":1,"versions":{"B":1},"masked":true,"revoked":false,"pending":"z","retired":[]}},
+        {"op":"pull","token":"z","list":"later","expect":{"sessionId":"t","listVersion":1,"versions":{"B":1},"masked":true,"revoked":false,"pending":null,"retired":[]}},
+        {"op":"begin","token":"w","expect":{"sessionId":"t","listVersion":1,"versions":{"B":1},"masked":true,"revoked":false,"pending":"w","retired":[]}},
+        {"op":"pull","token":"w","list":"other","expect":{"sessionId":"t","listVersion":1,"versions":{"B":1},"masked":false,"revoked":false,"pending":null,"retired":[]}}
+      ]
+    },
+    {
+      "name": "tabIsolation",
+      "scope": "A",
+      "steps": [
+        {"op":"begin","token":"p","expect":{"sessionId":null,"listVersion":null,"versions":{},"masked":true,"revoked":false,"pending":"p","retired":[]}},
+        {"op":"pull","token":"p","list":"one","expect":{"sessionId":"s","listVersion":1,"versions":{"A":1},"masked":false,"revoked":false,"pending":null,"retired":[]}},
+        {"op":"event","event":"addB","expect":{"sessionId":"s","listVersion":1,"versions":{"A":1},"masked":false,"revoked":false,"pending":null,"retired":[]}},
+        {"op":"response","response":"focus","expect":{"sessionId":"s","listVersion":2,"versions":{"A":2},"masked":false,"revoked":false,"pending":null,"retired":[]}},
+        {"op":"event","event":"created","expect":{"sessionId":"s","listVersion":2,"versions":{"A":2},"masked":false,"revoked":false,"pending":null,"retired":[]}},
+        {"op":"begin","token":"q","expect":{"sessionId":"s","listVersion":2,"versions":{"A":2},"masked":true,"revoked":false,"pending":"q","retired":[]}},
+        {"op":"response","response":"remove","expect":{"sessionId":"s","listVersion":3,"versions":{"A":3},"masked":true,"revoked":false,"pending":"q","retired":[]}},
+        {"op":"pull","token":"q","list":"ta2","expect":{"sessionId":"s","listVersion":3,"versions":{"A":3},"masked":true,"revoked":false,"pending":null,"retired":[]}},
+        {"op":"begin","token":"r","expect":{"sessionId":"s","listVersion":3,"versions":{"A":3},"masked":true,"revoked":false,"pending":"r","retired":[]}},
+        {"op":"pull","token":"r","list":"ta3","expect":{"sessionId":"s","listVersion":3,"versions":{"A":3},"masked":false,"revoked":false,"pending":null,"retired":[]}},
+        {"op":"response","response":"stale","expect":{"sessionId":"s","listVersion":3,"versions":{"A":3},"masked":false,"revoked":false,"pending":null,"retired":[]}},
+        {"op":"event","event":"ta4","expect":{"sessionId":"s","listVersion":4,"versions":{},"masked":false,"revoked":false,"pending":null,"retired":["A"]}},
+        {"op":"gc","expect":{"sessionId":"s","listVersion":4,"versions":{},"masked":false,"revoked":false,"pending":null,"retired":["A"]}},
+        {"op":"response","response":"remove","expect":{"sessionId":"s","listVersion":4,"versions":{},"masked":false,"revoked":false,"pending":null,"retired":["A"]}},
+        {"op":"begin","token":"s","expect":{"sessionId":"s","listVersion":4,"versions":{},"masked":true,"revoked":false,"pending":"s","retired":["A"]}},
+        {"op":"pull","token":"s","list":"ta3","expect":{"sessionId":"s","listVersion":4,"versions":{},"masked":true,"revoked":false,"pending":null,"retired":["A"]}},
+        {"op":"begin","token":"t","expect":{"sessionId":"s","listVersion":4,"versions":{},"masked":true,"revoked":false,"pending":"t","retired":["A"]}},
+        {"op":"pull","token":"t","list":"ta4","expect":{"sessionId":"s","listVersion":4,"versions":{},"masked":false,"revoked":false,"pending":null,"retired":["A"]}},
+        {"op":"revoke","expect":{"sessionId":null,"listVersion":null,"versions":{},"masked":true,"revoked":true,"pending":null,"retired":[]}},
+        {"op":"reconnect","expect":{"sessionId":null,"listVersion":null,"versions":{},"masked":true,"revoked":true,"pending":null,"retired":[]}},
+        {"op":"begin","token":"u","expect":{"sessionId":null,"listVersion":null,"versions":{},"masked":true,"revoked":true,"pending":null,"retired":[]}},
+        {"op":"pull","token":"u","list":"one","expect":{"sessionId":null,"listVersion":null,"versions":{},"masked":true,"revoked":true,"pending":null,"retired":[]}},
+        {"op":"event","event":"created","expect":{"sessionId":null,"listVersion":null,"versions":{},"masked":true,"revoked":true,"pending":null,"retired":[]}},
+        {"op":"response","response":"focus","expect":{"sessionId":null,"listVersion":null,"versions":{},"masked":true,"revoked":true,"pending":null,"retired":[]}}
+      ]
+    },
+    {
+      "name": "privacy",
+      "scope": "A",
+      "steps": [
+        {"op":"begin","token":"p","expect":{"sessionId":null,"listVersion":null,"versions":{},"masked":true,"revoked":false,"pending":"p","retired":[]}},
+        {"op":"pull","token":"p","list":"ta3","expect":{"sessionId":"s","listVersion":3,"versions":{"A":3},"masked":false,"revoked":false,"pending":null,"retired":[]}},
+        {"op":"event","event":"protect","expect":{"sessionId":"s","listVersion":4,"versions":{"A":4},"masked":false,"revoked":false,"pending":null,"retired":[]}},
+        {"op":"event","event":"rollback","expect":{"sessionId":"s","listVersion":4,"versions":{"A":4},"masked":false,"revoked":false,"pending":null,"retired":[]}},
+        {"op":"response","response":"rollback","expect":{"sessionId":"s","listVersion":4,"versions":{"A":4},"masked":false,"revoked":false,"pending":null,"retired":[]}},
+        {"op":"begin","token":"q","expect":{"sessionId":"s","listVersion":4,"versions":{"A":4},"masked":true,"revoked":false,"pending":"q","retired":[]}},
+        {"op":"pull","token":"q","list":"rollback","expect":{"sessionId":"s","listVersion":4,"versions":{"A":4},"masked":true,"revoked":false,"pending":null,"retired":[]}},
+        {"op":"begin","token":"r","expect":{"sessionId":"s","listVersion":4,"versions":{"A":4},"masked":true,"revoked":false,"pending":"r","retired":[]}},
+        {"op":"pull","token":"r","list":"protect","expect":{"sessionId":"s","listVersion":4,"versions":{"A":4},"masked":false,"revoked":false,"pending":null,"retired":[]}},
+        {"op":"begin","token":"x","expect":{"sessionId":"s","listVersion":4,"versions":{"A":4},"masked":true,"revoked":false,"pending":"x","retired":[]}},
+        {"op":"revoke","expect":{"sessionId":null,"listVersion":null,"versions":{},"masked":true,"revoked":true,"pending":null,"retired":[]}},
+        {"op":"pull","token":"x","list":"ta3","expect":{"sessionId":null,"listVersion":null,"versions":{},"masked":true,"revoked":true,"pending":null,"retired":[]}},
+        {"op":"event","event":"protect","expect":{"sessionId":null,"listVersion":null,"versions":{},"masked":true,"revoked":true,"pending":null,"retired":[]}}
+      ]
+    },
+    {
+      "name": "emptyThenCreate",
+      "scope": "native",
+      "steps": [
+        {"op":"begin","token":"p","expect":{"sessionId":null,"listVersion":null,"versions":{},"masked":true,"revoked":false,"pending":"p","retired":[]}},
+        {"op":"pull","token":"p","list":"one","expect":{"sessionId":"s","listVersion":1,"versions":{"A":1},"masked":false,"revoked":false,"pending":null,"retired":[]}},
+        {"op":"event","event":"empty","expect":{"sessionId":"s","listVersion":2,"versions":{},"masked":false,"revoked":false,"pending":null,"retired":["A"]}},
+        {"op":"gc","expect":{"sessionId":"s","listVersion":2,"versions":{},"masked":false,"revoked":false,"pending":null,"retired":["A"]}},
+        {"op":"begin","token":"q","expect":{"sessionId":"s","listVersion":2,"versions":{},"masked":true,"revoked":false,"pending":"q","retired":["A"]}},
+        {"op":"event","event":"reborn","expect":{"sessionId":"s","listVersion":3,"versions":{"B":1},"masked":true,"revoked":false,"pending":"q","retired":["A"]}},
+        {"op":"pull","token":"q","list":"oldEmpty","expect":{"sessionId":"s","listVersion":3,"versions":{"B":1},"masked":true,"revoked":false,"pending":null,"retired":["A"]}},
+        {"op":"begin","token":"r","expect":{"sessionId":"s","listVersion":3,"versions":{"B":1},"masked":true,"revoked":false,"pending":"r","retired":["A"]}},
+        {"op":"pull","token":"r","list":"reborn","expect":{"sessionId":"s","listVersion":3,"versions":{"B":1},"masked":false,"revoked":false,"pending":null,"retired":["A"]}},
+        {"op":"begin","token":"t","expect":{"sessionId":"s","listVersion":3,"versions":{"B":1},"masked":true,"revoked":false,"pending":"t","retired":["A"]}},
+        {"op":"pull","token":"t","list":"one","expect":{"sessionId":"s","listVersion":3,"versions":{"B":1},"masked":true,"revoked":false,"pending":null,"retired":["A"]}},
+        {"op":"begin","token":"u","expect":{"sessionId":"s","listVersion":3,"versions":{"B":1},"masked":true,"revoked":false,"pending":"u","retired":["A"]}},
+        {"op":"pull","token":"u","list":"reborn","expect":{"sessionId":"s","listVersion":3,"versions":{"B":1},"masked":false,"revoked":false,"pending":null,"retired":["A"]}}
+      ]
+    },
+    {
+      "name": "responseFirst",
+      "scope": "A",
+      "steps": [
+        {"op":"begin","token":"p","expect":{"sessionId":null,"listVersion":null,"versions":{},"masked":true,"revoked":false,"pending":"p","retired":[]}},
+        {"op":"pull","token":"p","list":"one","expect":{"sessionId":"s","listVersion":1,"versions":{"A":1},"masked":false,"revoked":false,"pending":null,"retired":[]}},
+        {"op":"event","event":"ta2","expect":{"sessionId":"s","listVersion":2,"versions":{"A":2},"masked":false,"revoked":false,"pending":null,"retired":[]}},
+        {"op":"response","response":"remove","expect":{"sessionId":"s","listVersion":3,"versions":{"A":3},"masked":false,"revoked":false,"pending":null,"retired":[]}},
+        {"op":"response","response":"focus","expect":{"sessionId":"s","listVersion":3,"versions":{"A":3},"masked":false,"revoked":false,"pending":null,"retired":[]}},
+        {"op":"response","response":"equalConflict","expect":{"sessionId":"s","listVersion":3,"versions":{"A":3},"masked":false,"revoked":false,"pending":null,"retired":[]}},
+        {"op":"response","response":"olderGroup","expect":{"sessionId":"s","listVersion":3,"versions":{"A":3},"masked":false,"revoked":false,"pending":null,"retired":[]}},
+        {"op":"response","response":"olderList","expect":{"sessionId":"s","listVersion":3,"versions":{"A":3},"masked":false,"revoked":false,"pending":null,"retired":[]}},
+        {"op":"response","response":"gone","expect":{"sessionId":"s","listVersion":4,"versions":{},"masked":false,"revoked":false,"pending":null,"retired":["A"]}},
+        {"op":"event","event":"ta3","expect":{"sessionId":"s","listVersion":4,"versions":{},"masked":false,"revoked":false,"pending":null,"retired":["A"]}},
+        {"op":"gc","expect":{"sessionId":"s","listVersion":4,"versions":{},"masked":false,"revoked":false,"pending":null,"retired":["A"]}},
+        {"op":"begin","token":"q","expect":{"sessionId":"s","listVersion":4,"versions":{},"masked":true,"revoked":false,"pending":"q","retired":["A"]}},
+        {"op":"pull","token":"q","list":"ta4","expect":{"sessionId":"s","listVersion":4,"versions":{},"masked":false,"revoked":false,"pending":null,"retired":["A"]}}
+      ]
+    },
+    {
+      "name": "freshMount",
+      "scope": "A",
+      "steps": [
+        {"op":"begin","token":"p","expect":{"sessionId":null,"listVersion":null,"versions":{},"masked":true,"revoked":false,"pending":"p","retired":[]}},
+        {"op":"pull","token":"p","list":"one","expect":{"sessionId":"s","listVersion":1,"versions":{"A":1},"masked":false,"revoked":false,"pending":null,"retired":[]}},
+        {"op":"event","event":"ta2","expect":{"sessionId":"s","listVersion":1,"versions":{"A":1},"masked":false,"revoked":false,"pending":null,"retired":[]},"oldBinding":true},
+        {"op":"response","response":"remove","expect":{"sessionId":"s","listVersion":1,"versions":{"A":1},"masked":false,"revoked":false,"pending":null,"retired":[]},"oldBinding":true},
+        {"op":"pull","token":"p","list":"ta4","expect":{"sessionId":"s","listVersion":1,"versions":{"A":1},"masked":false,"revoked":false,"pending":null,"retired":[]},"oldBinding":true}
+      ]
+    },
+    {
+      "name": "coldRace",
+      "scope": "native",
+      "steps": [
+        {"op":"begin","token":"p","expect":{"sessionId":null,"listVersion":null,"versions":{},"masked":true,"revoked":false,"pending":"p","retired":[]}},
+        {"op":"event","event":"addB","expect":{"sessionId":null,"listVersion":null,"versions":{},"masked":true,"revoked":false,"pending":null,"retired":[]}},
+        {"op":"pull","token":"p","list":"one","expect":{"sessionId":null,"listVersion":null,"versions":{},"masked":true,"revoked":false,"pending":null,"retired":[]}},
+        {"op":"begin","token":"q","expect":{"sessionId":null,"listVersion":null,"versions":{},"masked":true,"revoked":false,"pending":"q","retired":[]}},
+        {"op":"pull","token":"q","list":"two","expect":{"sessionId":"s","listVersion":2,"versions":{"A":1,"B":1},"masked":false,"revoked":false,"pending":null,"retired":[]}}
+      ]
+    }
+  ],
+  "selection_scenarios": [
+    {
+      "name": "order",
+      "steps": [
+        {"at":0,"op":"start","input":"a","expect":{"phase":"collecting","count":1,"deadline":30000,"notice":null,"created":null,"keys":3,"hint":true}},
+        {"at":1,"op":"foreground","input":"desktop","expect":{"phase":"collecting","count":1,"deadline":30000,"notice":null,"created":null,"keys":3,"hint":true}},
+        {"at":2,"op":"foreground","input":"taskbar","expect":{"phase":"collecting","count":1,"deadline":30000,"notice":null,"created":null,"keys":3,"hint":true}},
+        {"at":3,"op":"foreground","input":"startMenu","expect":{"phase":"collecting","count":1,"deadline":30000,"notice":null,"created":null,"keys":3,"hint":true}},
+        {"at":4,"op":"foreground","input":"switcher","expect":{"phase":"collecting","count":1,"deadline":30000,"notice":null,"created":null,"keys":3,"hint":true}},
+        {"at":5,"op":"foreground","input":"notifications","expect":{"phase":"collecting","count":1,"deadline":30000,"notice":null,"created":null,"keys":3,"hint":true}},
+        {"at":6,"op":"foreground","input":"self","expect":{"phase":"collecting","count":1,"deadline":30000,"notice":null,"created":null,"keys":3,"hint":true}},
+        {"at":7,"op":"foreground","input":"unknown","expect":{"phase":"collecting","count":1,"deadline":30000,"notice":null,"created":null,"keys":3,"hint":true}},
+        {"at":8,"op":"foreground","input":"elevated","expect":{"phase":"collecting","count":1,"deadline":30000,"notice":null,"created":null,"keys":3,"hint":true}},
+        {"at":100,"op":"foreground","input":"b","expect":{"phase":"collecting","count":2,"deadline":30100,"notice":null,"created":null,"keys":3,"hint":true}},
+        {"at":200,"op":"foreground","input":"owned","expect":{"phase":"collecting","count":2,"deadline":30100,"notice":"owned","created":null,"keys":3,"hint":true}},
+        {"at":300,"op":"foreground","input":"b","expect":{"phase":"collecting","count":2,"deadline":30100,"notice":null,"created":null,"keys":3,"hint":true}},
+        {"at":400,"op":"start","input":"c","expect":{"phase":"collecting","count":2,"deadline":30100,"notice":null,"created":null,"keys":3,"hint":true}},
+        {"at":500,"op":"backspace","input":null,"expect":{"phase":"collecting","count":1,"deadline":30500,"notice":null,"created":null,"keys":3,"hint":true}},
+        {"at":600,"op":"foreground","input":"b","expect":{"phase":"collecting","count":1,"deadline":30500,"notice":null,"created":null,"keys":3,"hint":true}},
+        {"at":700,"op":"foreground","input":"unknown","expect":{"phase":"collecting","count":1,"deadline":30500,"notice":null,"created":null,"keys":3,"hint":true}},
+        {"at":800,"op":"foreground","input":"b","expect":{"phase":"collecting","count":2,"deadline":30800,"notice":null,"created":null,"keys":3,"hint":true}},
+        {"at":900,"op":"foreground","input":"private","expect":{"phase":"collecting","count":3,"deadline":30900,"notice":null,"created":null,"keys":3,"hint":true}},
+        {"at":1000,"op":"enter","input":{},"expect":{"phase":"confirmed","count":3,"deadline":null,"notice":null,"created":["a","b","private"],"keys":0,"hint":false}},
+        {"at":1100,"op":"esc","input":null,"expect":{"phase":"confirmed","count":3,"deadline":null,"notice":null,"created":null,"keys":0,"hint":false}}
+      ]
+    },
+    {
+      "name": "clock",
+      "steps": [
+        {"at":0,"op":"start","input":"a","expect":{"phase":"collecting","count":1,"deadline":30000,"notice":null,"created":null,"keys":3,"hint":true}},
+        {"at":100,"op":"foreground","input":"b","expect":{"phase":"collecting","count":2,"deadline":30100,"notice":null,"created":null,"keys":3,"hint":true}},
+        {"at":30000,"op":"timer","input":30000,"expect":{"phase":"collecting","count":2,"deadline":30100,"notice":null,"created":null,"keys":3,"hint":true}},
+        {"at":30100,"op":"foreground","input":{"id":"c","arrived":30099},"expect":{"phase":"cancelled","count":0,"deadline":null,"notice":null,"created":null,"keys":0,"hint":false}},
+        {"at":30101,"op":"enter","input":{},"expect":{"phase":"cancelled","count":0,"deadline":null,"notice":null,"created":null,"keys":0,"hint":false}}
+      ]
+    },
+    {
+      "name": "recheck",
+      "steps": [
+        {"at":0,"op":"start","input":"a","expect":{"phase":"collecting","count":1,"deadline":30000,"notice":null,"created":null,"keys":3,"hint":true}},
+        {"at":100,"op":"foreground","input":"b","expect":{"phase":"collecting","count":2,"deadline":30100,"notice":null,"created":null,"keys":3,"hint":true}},
+        {"at":200,"op":"enter","input":{"owned":["b"]},"expect":{"phase":"collecting","count":1,"deadline":30100,"notice":null,"created":null,"keys":3,"hint":true}},
+        {"at":300,"op":"enter","input":{},"expect":{"phase":"collecting","count":1,"deadline":30100,"notice":null,"created":null,"keys":3,"hint":true}},
+        {"at":400,"op":"enter","input":{"invalid":["a"]},"expect":{"phase":"cancelled","count":0,"deadline":null,"notice":null,"created":null,"keys":0,"hint":false}}
+      ]
+    },
+    {
+      "name": "full",
+      "steps": [
+        {"at":0,"op":"start","input":"a","expect":{"phase":"collecting","count":1,"deadline":30000,"notice":null,"created":null,"keys":3,"hint":true}},
+        {"at":100,"op":"foreground","input":"b","expect":{"phase":"collecting","count":2,"deadline":30100,"notice":null,"created":null,"keys":3,"hint":true}},
+        {"at":200,"op":"enter","input":{"groups":4},"expect":{"phase":"collecting","count":2,"deadline":30100,"notice":"full","created":null,"keys":3,"hint":true}},
+        {"at":30100,"op":"timer","input":30100,"expect":{"phase":"cancelled","count":0,"deadline":null,"notice":null,"created":null,"keys":0,"hint":false}}
+      ]
+    },
+    {
+      "name": "validRemainder",
+      "steps": [
+        {"at":0,"op":"start","input":"a","expect":{"phase":"collecting","count":1,"deadline":30000,"notice":null,"created":null,"keys":3,"hint":true}},
+        {"at":100,"op":"foreground","input":"b","expect":{"phase":"collecting","count":2,"deadline":30100,"notice":null,"created":null,"keys":3,"hint":true}},
+        {"at":200,"op":"foreground","input":"c","expect":{"phase":"collecting","count":3,"deadline":30200,"notice":null,"created":null,"keys":3,"hint":true}},
+        {"at":300,"op":"enter","input":{"invalid":["b"],"groups":3},"expect":{"phase":"confirmed","count":2,"deadline":null,"notice":null,"created":["a","c"],"keys":0,"hint":false}}
+      ]
+    },
+    {
+      "name": "loss",
+      "steps": [
+        {"at":0,"op":"start","input":"a","expect":{"phase":"collecting","count":1,"deadline":30000,"notice":null,"created":null,"keys":3,"hint":true}},
+        {"at":100,"op":"foreground","input":"b","expect":{"phase":"collecting","count":2,"deadline":30100,"notice":null,"created":null,"keys":3,"hint":true}},
+        {"at":200,"op":"lost","input":"a","expect":{"phase":"collecting","count":1,"deadline":30100,"notice":null,"created":null,"keys":3,"hint":true}},
+        {"at":300,"op":"lost","input":"b","expect":{"phase":"cancelled","count":0,"deadline":null,"notice":null,"created":null,"keys":0,"hint":false}}
+      ]
+    },
+    {"name":"deny-owned","steps":[{"at":0,"op":"start","input":"owned","expect":{"phase":"idle","count":0,"deadline":null,"notice":"owned","created":null,"keys":0,"hint":false}}]},
+    {"name":"deny-elevated","steps":[{"at":0,"op":"start","input":"elevated","expect":{"phase":"idle","count":0,"deadline":null,"notice":"elevated","created":null,"keys":0,"hint":false}}]},
+    {"name":"deny-unknown","steps":[{"at":0,"op":"start","input":"unknown","expect":{"phase":"idle","count":0,"deadline":null,"notice":"unknown","created":null,"keys":0,"hint":false}}]},
+    {"name":"deny-desktop","steps":[{"at":0,"op":"start","input":"desktop","expect":{"phase":"idle","count":0,"deadline":null,"notice":"desktop","created":null,"keys":0,"hint":false}}]},
+    {
+      "name": "deny-fullscreenBlocked",
+      "steps": [{"at":0,"op":"start","input":"fullscreenBlocked","expect":{"phase":"idle","count":0,"deadline":null,"notice":"fullscreenBlocked","created":null,"keys":0,"hint":false}}]
+    },
+    {"name":"deny-full","steps":[{"at":0,"op":"start","input":"full","expect":{"phase":"idle","count":0,"deadline":null,"notice":"full","created":null,"keys":0,"hint":false}}]},
+    {
+      "name": "deny-partialKeys",
+      "steps": [{"at":0,"op":"start","input":"partialKeys","expect":{"phase":"idle","count":0,"deadline":null,"notice":"partialKeys","created":null,"keys":0,"hint":false}}]
+    },
+    {
+      "name": "deny-hintFailed",
+      "steps": [{"at":0,"op":"start","input":"hintFailed","expect":{"phase":"idle","count":0,"deadline":null,"notice":"hintFailed","created":null,"keys":0,"hint":false}}]
+    },
+    {
+      "name": "esc",
+      "steps": [
+        {"at":0,"op":"start","input":"a","expect":{"phase":"collecting","count":1,"deadline":30000,"notice":null,"created":null,"keys":3,"hint":true}},
+        {"at":1,"op":"esc","input":null,"expect":{"phase":"cancelled","count":0,"deadline":null,"notice":null,"created":null,"keys":0,"hint":false}}
+      ]
+    },
+    {
+      "name": "backspace",
+      "steps": [
+        {"at":0,"op":"start","input":"a","expect":{"phase":"collecting","count":1,"deadline":30000,"notice":null,"created":null,"keys":3,"hint":true}},
+        {"at":1,"op":"backspace","input":null,"expect":{"phase":"cancelled","count":0,"deadline":null,"notice":null,"created":null,"keys":0,"hint":false}}
+      ]
+    },
+    {
+      "name": "hintLost",
+      "steps": [
+        {"at":0,"op":"start","input":"a","expect":{"phase":"collecting","count":1,"deadline":30000,"notice":null,"created":null,"keys":3,"hint":true}},
+        {"at":1,"op":"hintLost","input":null,"expect":{"phase":"cancelled","count":0,"deadline":null,"notice":null,"created":null,"keys":0,"hint":false}}
+      ]
+    },
+    {
+      "name": "exception",
+      "steps": [
+        {"at":0,"op":"start","input":"a","expect":{"phase":"collecting","count":1,"deadline":30000,"notice":null,"created":null,"keys":3,"hint":true}},
+        {"at":1,"op":"exception","input":null,"expect":{"phase":"cancelled","count":0,"deadline":null,"notice":null,"created":null,"keys":0,"hint":false}}
+      ]
+    },
+    {
+      "name": "fullscreenBlocked",
+      "steps": [
+        {"at":0,"op":"start","input":"a","expect":{"phase":"collecting","count":1,"deadline":30000,"notice":null,"created":null,"keys":3,"hint":true}},
+        {"at":1,"op":"fullscreenBlocked","input":null,"expect":{"phase":"cancelled","count":0,"deadline":null,"notice":null,"created":null,"keys":0,"hint":false}}
+      ]
+    },
+    {
+      "name": "deliveryFailed",
+      "steps": [
+        {"at":0,"op":"start","input":"a","expect":{"phase":"collecting","count":1,"deadline":30000,"notice":null,"created":null,"keys":3,"hint":true}},
+        {"at":1,"op":"deliveryFailed","input":null,"expect":{"phase":"cancelled","count":0,"deadline":null,"notice":null,"created":null,"keys":0,"hint":false}}
+      ]
+    },
+    {
+      "name": "fullscreen",
+      "steps": [
+        {"at":0,"op":"start","input":"fullscreenOK","expect":{"phase":"collecting","count":1,"deadline":30000,"notice":null,"created":null,"keys":3,"hint":true}},
+        {"at":1,"op":"foreground","input":"maximized","expect":{"phase":"collecting","count":2,"deadline":30001,"notice":null,"created":null,"keys":3,"hint":true}},
+        {"at":2,"op":"esc","input":null,"expect":{"phase":"cancelled","count":0,"deadline":null,"notice":null,"created":null,"keys":0,"hint":false}}
+      ]
+    }
+  ],
+  "delivery": [
+    {"op":"createA","expect":{"tabA":"created"}},
+    {"op":"createB","expect":{"tabB":"createB"}},
+    {"op":"activateA","expect":{"tabA":"ta2"}},
+    {"op":"removeA","expect":{"tabA":"ta3"}},
+    {"op":"revokeA","expect":{}},
+    {"op":"dissolveA","expect":{}}
+  ]
+}
