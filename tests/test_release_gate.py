@@ -222,6 +222,7 @@ def test_publish_order_and_limits() -> None:
         "push:",
         "tags:",
         "v*",
+        "gh release edit",
         "git tag",
         "git push",
         "--force",
@@ -229,7 +230,7 @@ def test_publish_order_and_limits() -> None:
         "softprops",
         "beta-latest",
     ):
-        assert forbidden not in WORKFLOW
+        assert forbidden not in WORKFLOW.split("\non:\n")[1]
     assert [line for line in WORKFLOW.splitlines() if "${{ inputs." in line] == [
         "  CANDIDATE_SHA: ${{ inputs.candidate_sha }}"
     ]
@@ -238,10 +239,16 @@ def test_publish_order_and_limits() -> None:
     assert '$tag = "beta-$env:SHORT_SHA"' in publish
     assert publish.index("if (@(Find-Beta).Count)") < publish.index("gh release create")
     assert "gh release create $tag --draft --prerelease --target $env:SHA" in publish
-    assert publish.index("gh release create") < publish.index("gh release edit $tag --draft=false")
+    upload, final = publish.split("python scripts/release_gate.py")
+    assert "gh release create" in upload and "Assert-TagAbsent" in upload
+    check, _ = final.split("gh api --method PATCH $path -F draft=false")
+    assert (
+        check.index("Find-Beta") < check.index("Assert-TagAbsent") < check.index("Assert-OwnDraft")
+    )
+    assert '$path = "$repo/releases/$releaseId"' in publish
     assert publish.count("DELETE") == 1
-    assert "$item.draft -eq $true" in publish and "$item.body -ceq $marker" in publish
-    assert "if (Test-OwnDraft $current) { gh api --method DELETE $path }" in publish
+    assert "$item.draft -is [bool]" in publish and "$item.body -ceq $marker" in publish
+    assert "Assert-OwnDraft $releaseId\n              gh api --method DELETE $path" in publish
 
 
 # 模拟服务端状态变化。清空子进程 PATH，避免调用真实 gh。
@@ -252,13 +259,19 @@ $env:SHA = 'a' * 40
 $env:SHORT_SHA = 'a' * 12
 $script:record = $null
 $script:events = ''
+function python {
+    if ($args[0] -ne 'scripts/release_gate.py' -or !$script:record) { throw 'wrong gate' }
+    $script:events += 'gate'
+    $global:LASTEXITCODE = $gateCode
+}
 function gh {
     $command = $args -join ' '
     if ($command -like 'api --paginate *') {
         if ($script:record) { $script:record | ConvertTo-Json -Compress }
         elseif ($case -eq 'exists') { '{"id":1}' }
+        if ($case -eq 'collision' -and $script:record) { '{"id":7}' }
     } elseif ($command -like 'api */git/matching-refs/*') {
-        if ($case -eq 'tag') { "refs/tags/$tag" }
+        if ($case -eq 'tag' -or ($case -eq 'lateTag' -and $script:record)) { "refs/tags/$tag" }
     } elseif ($command -like 'release create *') {
         $script:events += 'create'
         $script:record = @{
@@ -266,11 +279,15 @@ function gh {
         }
         if ($case -eq 'upload') { throw 'upload' }
         if ($case -eq 'foreign') { $script:record.body = 'other' }
-    } elseif ($command -like 'release edit *') {
-        $script:events += 'edit'
+        if ($case -eq 'badId') { $script:record.id = '42' }
+    } elseif ($command -eq 'api --method PATCH repos/owner/repo/releases/42 -F draft=false') {
+        $script:events += 'patch'
         $script:record.draft = $false
         if ($case -eq 'lost') { throw 'lost response' }
     } elseif ($command -eq 'api repos/owner/repo/releases/42') {
+        if ($case -eq 'changed') { $script:record.target_commitish = 'other' }
+        if ($case -eq 'wrongId') { $script:record.id = 99 }
+        $script:events += 'read'
         $script:record | ConvertTo-Json -Compress
     } elseif ($command -eq 'api --method DELETE repos/owner/repo/releases/42') {
         $script:events += 'delete'
@@ -283,15 +300,27 @@ function gh {
 @pytest.mark.parametrize(
     ("case", "expected"),
     [
-        ("success", "createedit"),
+        ("success", "creategatereadpatch"),
+        ("ahead", "creategatereadpatch"),
+        ("diverged", "creategatereaddeletefailed"),
+        ("failure", "creategatereaddeletefailed"),
+        ("lateTag", "creategatereaddeletefailed"),
+        ("collision", "creategatereaddeletefailed"),
+        ("changed", "creategatereadreadfailed"),
+        ("wrongId", "creategatereadreadfailed"),
+        ("badId", "createfailed"),
         ("exists", "failed"),
         ("tag", "failed"),
-        ("upload", "createdeletefailed"),
+        ("upload", "createreaddeletefailed"),
         ("foreign", "createfailed"),
-        ("lost", "createeditfailed"),
+        ("lost", "creategatereadpatchreadfailed"),
     ],
 )
-def test_draft(case: str, expected: str, tmp_path: Path) -> None:
+def test_draft(case: str, expected: str, tmp_path: Path, facts: gate.Record) -> None:
+    facts["comparison"] = case if case in ("ahead", "diverged") else "identical"
+    if case == "failure":
+        facts["ci.yml"][0]["conclusion"] = "failure"
+    code = int(not gate.evaluate_gate(CONTEXT, facts).ok)
     dist = tmp_path / "dist"
     dist.mkdir()
     (dist / "AdaptiveWM-Setup-test.exe").touch()
@@ -299,7 +328,7 @@ def test_draft(case: str, expected: str, tmp_path: Path) -> None:
     script = tmp_path / "simulate.ps1"
     script.write_text(
         SIMULATOR
-        + f"$case = '{case}'\ntry {{\n"
+        + f"$case = '{case}'\n$gateCode = {code}\ntry {{\n"
         + body
         + "\n} catch { $script:events += 'failed' }"
         "\nWrite-Output $script:events",

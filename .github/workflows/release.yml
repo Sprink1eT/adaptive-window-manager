@@ -1,6 +1,12 @@
 name: Release
 
 # 正式发布默认停用，重新启用须另行决策。
+# 旧提交的 v* 标签和旧运行重跑仍可能使用带写权限的旧自动发布流程；
+# 同仓非 main 分支手动运行使用该分支的工作流。标签规则、分支保护和环境审批另议。
+# 门禁信任触发时已审查合入 main 的候选代码。历史候选与工作流版本不一致时，
+# GITHUB_TOKEN 查询或发布可能遇到 403/404，直接拒绝，不扩大权限。
+# 回退只停用入口，禁止恢复 push/tag 自动发布。保留 beta-latest 和旧资产，
+# 用户可手动删除按 SHA 创建的独立预发布。
 on:
   workflow_dispatch:
     inputs:
@@ -112,25 +118,46 @@ jobs:
             }
           }
           function Test-OwnDraft($item) {
-            return ($item.draft -eq $true -and $item.tag_name -ceq $tag -and
+            return (($item.id -is [long] -or $item.id -is [int]) -and $item.id -gt 0 -and
+              $item.draft -is [bool] -and $item.draft -and $item.tag_name -ceq $tag -and
               $item.target_commitish -ceq $env:SHA -and $item.body -ceq $marker)
           }
+          function Find-OwnId {
+            $own = @(Find-Beta | Where-Object { Test-OwnDraft $_ })
+            if ($own.Count -eq 1) { return $own[0].id }
+          }
+          function Assert-OwnDraft($id) {
+            $item = gh api "$repo/releases/$id" | ConvertFrom-Json
+            if (!(Test-OwnDraft $item) -or $item.id -ne $id) { throw '草稿身份已变化' }
+          }
+          function Assert-TagAbsent {
+            $refs = gh api "$repo/git/matching-refs/tags/$tag" --jq '.[].ref'
+            if ($refs -ccontains "refs/tags/$tag") { throw '同名标签已存在' }
+          }
           if (@(Find-Beta).Count) { throw '同名发行已存在' }
-          $refs = gh api "$repo/git/matching-refs/tags/$tag" --jq '.[].ref'
-          if ($refs -ccontains "refs/tags/$tag") { throw '同名标签已存在' }
+          Assert-TagAbsent
           $files = @('dist/AdaptiveWM.exe') + @(Get-ChildItem dist/AdaptiveWM-Setup-*.exe -File).FullName
+          $releaseId = $null
           try {
             gh release create $tag --draft --prerelease --target $env:SHA --title "Beta $env:SHORT_SHA" --notes="$marker" @files
+            $releaseId = Find-OwnId
+            if (!$releaseId) { throw '无法确认本次草稿 ID' }
+            # 上传期间 main 和 CI 可能变化。再次获取证据，公开时只使用已锁定的 ID。
+            python scripts/release_gate.py
+            if ($LASTEXITCODE -ne 0) { throw '公开前门禁拒绝' }
             $drafts = @(Find-Beta)
-            if ($drafts.Count -ne 1 -or !(Test-OwnDraft $drafts[0])) { throw '草稿归属异常' }
-            gh release edit $tag --draft=false
+            if ($drafts.Count -ne 1 -or $drafts[0].id -ne $releaseId) { throw '同名发行冲突' }
+            Assert-TagAbsent
+            $path = "$repo/releases/$releaseId"
+            Assert-OwnDraft $releaseId
+            gh api --method PATCH $path -F draft=false
           } catch {
-            # 创建或上传中断也可能留下草稿。按随机标记及 ID 复核，绝不按标签删除。
-            foreach ($draft in (Find-Beta)) {
-              if (!(Test-OwnDraft $draft)) { continue }
-              $path = "$repo/releases/$([long]$draft.id)"
-              $current = gh api $path | ConvertFrom-Json
-              if (Test-OwnDraft $current) { gh api --method DELETE $path }
+            # 上传中断时可能尚未取得 ID。仅允许找回唯一带本次标记的草稿。
+            if (!$releaseId) { $releaseId = Find-OwnId }
+            if ($releaseId) {
+              $path = "$repo/releases/$releaseId"
+              Assert-OwnDraft $releaseId
+              gh api --method DELETE $path
             }
             throw
           }
