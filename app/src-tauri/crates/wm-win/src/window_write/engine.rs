@@ -57,6 +57,7 @@ pub(super) fn attempt_write(
     identity: &WindowIdentity,
     target: Rect,
     prepared: Prepared,
+    auto_fit: bool,
 ) -> WriteOutcome {
     let Prepared {
         mut snapshot,
@@ -67,6 +68,7 @@ pub(super) fn attempt_write(
     loop {
         attempts_done += 1;
         let state = AttemptState {
+            auto_fit,
             attempts_done,
             written_before,
             restored,
@@ -86,9 +88,21 @@ pub(super) fn attempt_write(
 
 /// 一轮尝试已走到的阶段，供失败时判定是否已动过窗口。
 struct AttemptState {
+    auto_fit: bool,
     attempts_done: u32,
     written_before: bool,
     restored: bool,
+}
+
+fn verify_auto_fit_target(
+    api: &impl WriteApi,
+    hwnd: HWND,
+    identity: &WindowIdentity,
+) -> Result<(), WriteRejectReason> {
+    if api.independent_top_level(hwnd) != Some(true) {
+        return Err(WriteRejectReason::UnverifiedTopLevel);
+    }
+    verify(api, hwnd, identity)
 }
 
 /// 单次「补偿外框 → SetWindowPos → 复核回读 → 分类」。
@@ -115,6 +129,17 @@ fn attempt_once(
             return AttemptNext::Done(outcome);
         }
     };
+    // 回读后身份或角色仍可能改变。重试被拒也要保留首写的恢复责任。
+    if state.auto_fit {
+        if let Err(reason) = verify_auto_fit_target(api, hwnd, identity) {
+            return AttemptNext::Done(failed_after_change(
+                state.written_before,
+                state.restored,
+                reason,
+                current_visible(snapshot),
+            ));
+        }
+    }
     if let Err(failure) = api.set_window_pos(hwnd, outer) {
         // SetWindowPos 失败即未生效：首次失败且未还原过是完全没动；
         // 还原过或重试失败时，窗口停留在上一份已核实快照的矩形，照实带上。

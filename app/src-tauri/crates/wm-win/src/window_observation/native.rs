@@ -48,6 +48,12 @@ impl Drop for ProcessHandle {
 }
 
 impl ObservationApi for NativeObservationApi {
+    fn independent_top_level(&self, hwnd: HWND, identity: &WindowIdentity) -> Option<bool> {
+        let role = crate::auto_fit_target::query(hwnd)?;
+        verify_window_identity(hwnd, identity).ok()?;
+        Some(role)
+    }
+
     fn snapshot(&self, hwnd: HWND) -> Result<WindowSnapshot, SnapshotError> {
         read_window_snapshot(hwnd)
     }

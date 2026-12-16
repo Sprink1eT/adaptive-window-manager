@@ -1,3 +1,5 @@
+mod auto_fit_geometry;
+
 use super::*;
 use serde_json::{json, Value};
 use std::cell::RefCell;

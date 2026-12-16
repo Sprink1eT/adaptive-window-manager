@@ -28,6 +28,8 @@ mod tests_cases;
 mod tests_cycle;
 #[cfg(test)]
 mod tests_probe;
+#[cfg(test)]
+mod tests_roles;
 mod tracked;
 mod types;
 mod worker;

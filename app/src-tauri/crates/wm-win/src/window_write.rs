@@ -80,6 +80,8 @@ pub enum WriteOutcome {
 /// 被拒绝的原因；平台失败带 API 名与 `GetLastError` 码。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WriteRejectReason {
+    /// 新窗适配无法确认目标仍是独立顶层。
+    UnverifiedTopLevel,
     InvalidTarget(GeometryError),
     WindowGone,
     IdentityMismatch,
@@ -172,6 +174,7 @@ impl WriteOutcome {
 impl WriteRejectReason {
     fn code(&self) -> &'static str {
         match self {
+            WriteRejectReason::UnverifiedTopLevel => "unverified_top_level",
             WriteRejectReason::InvalidTarget(_) => "invalid_target",
             WriteRejectReason::WindowGone => "window_gone",
             WriteRejectReason::IdentityMismatch => "identity_mismatch",
@@ -211,6 +214,7 @@ pub(crate) struct PlatformFailure {
 /// 写路径需要的平台操作面；真实实现见 `native`，测试用 fake 替身。
 /// `pub(crate)` 以便撤销恢复回归测试用同一 fake 驱动真实写入引擎。
 pub(crate) trait WriteApi {
+    fn independent_top_level(&self, hwnd: HWND) -> Option<bool>;
     fn verify_identity(&self, hwnd: HWND, identity: &WindowIdentity) -> Result<(), SnapshotError>;
     fn read_snapshot(&self, hwnd: HWND) -> Result<WindowSnapshot, SnapshotError>;
     fn is_visible(&self, hwnd: HWND) -> bool;
@@ -254,7 +258,48 @@ pub(crate) fn write_no_restore_with_api(
     target: Rect,
     logger: &dyn WindowWriteLogger,
 ) -> WriteOutcome {
-    let outcome = run_inner(api, hwnd, identity, target, false);
+    write_logged(api, hwnd, identity, target, logger, WriteMode::NoRestore)
+}
+
+pub(crate) fn write_auto_fit(
+    snapshot: &WindowSnapshot,
+    target: Rect,
+    logger: &dyn WindowWriteLogger,
+) -> WriteOutcome {
+    write_auto_fit_with_api(
+        &Win32Write,
+        snapshot.identity.hwnd(),
+        &snapshot.identity,
+        target,
+        logger,
+    )
+}
+
+pub(crate) fn write_auto_fit_with_api(
+    api: &impl WriteApi,
+    hwnd: HWND,
+    identity: &WindowIdentity,
+    target: Rect,
+    logger: &dyn WindowWriteLogger,
+) -> WriteOutcome {
+    write_logged(api, hwnd, identity, target, logger, WriteMode::AutoFit)
+}
+
+enum WriteMode {
+    AllowRestore,
+    NoRestore,
+    AutoFit,
+}
+
+fn write_logged(
+    api: &impl WriteApi,
+    hwnd: HWND,
+    identity: &WindowIdentity,
+    target: Rect,
+    logger: &dyn WindowWriteLogger,
+    mode: WriteMode,
+) -> WriteOutcome {
+    let outcome = run_inner(api, hwnd, identity, target, mode);
     logger.record_window_write(&WindowWriteLogEntry {
         window_log_id: identity.anonymous_log_id(),
         target,
@@ -271,14 +316,7 @@ pub(crate) fn write_with_api(
     target: Rect,
     logger: &dyn WindowWriteLogger,
 ) -> WriteOutcome {
-    let outcome = run_inner(api, hwnd, identity, target, true);
-    logger.record_window_write(&WindowWriteLogEntry {
-        window_log_id: identity.anonymous_log_id(),
-        target,
-        actual: outcome.actual(),
-        outcome,
-    });
-    outcome
+    write_logged(api, hwnd, identity, target, logger, WriteMode::AllowRestore)
 }
 
 fn run_inner(
@@ -286,7 +324,7 @@ fn run_inner(
     hwnd: HWND,
     identity: &WindowIdentity,
     target: Rect,
-    allow_restore: bool,
+    mode: WriteMode,
 ) -> WriteOutcome {
     // 先做零边距纯校验：无效目标不碰任何平台调用。
     let zero = FrameMargins {
@@ -300,7 +338,7 @@ fn run_inner(
             reason: WriteRejectReason::InvalidTarget(error),
         };
     }
-    let prepared: Prepared = match if allow_restore {
+    let prepared: Prepared = match if matches!(mode, WriteMode::AllowRestore) {
         prepare(api, hwnd, identity)
     } else {
         engine::prepare_no_restore(api, hwnd, identity)
@@ -324,5 +362,12 @@ fn run_inner(
             changed: prepared.restored,
         };
     }
-    engine::attempt_write(api, hwnd, identity, target, prepared)
+    engine::attempt_write(
+        api,
+        hwnd,
+        identity,
+        target,
+        prepared,
+        matches!(mode, WriteMode::AutoFit),
+    )
 }

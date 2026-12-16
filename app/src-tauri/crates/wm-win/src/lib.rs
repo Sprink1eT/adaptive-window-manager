@@ -19,6 +19,8 @@ pub mod window_write;
 #[cfg(windows)]
 pub mod window_restore;
 
+#[cfg(windows)]
+mod auto_fit_target;
 /// 只读窗口观察：新窗识别、手动调整结束与交互/来源冲突判定（#167）。
 #[cfg(windows)]
 pub mod window_observation;

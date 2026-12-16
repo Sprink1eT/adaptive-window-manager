@@ -88,6 +88,18 @@ impl<A: ObservationApi> ObservationCore<A> {
             );
         }
         let identity = snapshot.identity;
+        // 手调完成也走这里，避免同应用辅助窗覆盖主窗的几何记录。
+        match self.api.independent_top_level(hwnd, &identity) {
+            Some(true) => {}
+            role => {
+                let reason = if role.is_some() {
+                    Skip::PermissionDenied
+                } else {
+                    Skip::PermissionUnknown
+                };
+                return Err(attempt_err(Some(identity), None, reason, None).into());
+            }
+        }
         if let Some(reason) = self.privacy_skip(hwnd, &identity) {
             return Err(attempt_err(Some(identity), None, reason, None).into());
         }

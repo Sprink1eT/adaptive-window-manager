@@ -206,6 +206,10 @@ impl ObservationEvent {
 /// 观察后端操作面：真实实现见 `native`（Win32 只读调用），测试用 fake 替身。
 /// 方法只在本 crate 内流转真实句柄与身份令牌；产物中的公开类型均为脱敏值。
 pub trait ObservationApi {
+    /// 快照后核实独立顶层角色及同一身份，缺少证据一律拒绝。
+    fn independent_top_level(&self, _hwnd: HWND, _identity: &WindowIdentity) -> Option<bool> {
+        None
+    }
     /// 按句柄只读采样窗口身份与几何（内部前后复核身份）。
     fn snapshot(&self, hwnd: HWND) -> Result<WindowSnapshot, SnapshotError>;
     /// 窗口所属进程 ID（`0` 表示取不到/窗口已消失），仅供过滤与门禁内部使用。

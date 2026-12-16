@@ -87,8 +87,11 @@ pub(super) fn snap(hwnd: HWND, pid: u32, creation: u64, show_cmd: i32, r: Rect) 
     }
 }
 
+type RoleSample = (Option<u32>, Option<isize>);
+
 #[derive(Default)]
 pub(super) struct Fake {
+    pub(super) roles: RefCell<HashMap<usize, RoleSample>>,
     pub(super) queues: RefCell<HashMap<usize, VecDeque<Result<WindowSnapshot, SnapshotError>>>>,
     pub(super) defaults: RefCell<HashMap<usize, WindowSnapshot>>,
     pub(super) pids: RefCell<HashMap<usize, u32>>,
@@ -178,6 +181,16 @@ impl Fake {
 }
 
 impl ObservationApi for Fake {
+    fn independent_top_level(&self, hwnd: HWND, _: &WindowIdentity) -> Option<bool> {
+        let (style, owner) = self
+            .roles
+            .borrow()
+            .get(&Self::raw(hwnd))
+            .copied()
+            .unwrap_or((Some(0), Some(0)));
+        crate::auto_fit_target::independent(style, owner)
+    }
+
     fn snapshot(&self, hwnd: HWND) -> Result<WindowSnapshot, SnapshotError> {
         if let Some(item) = self
             .queues
