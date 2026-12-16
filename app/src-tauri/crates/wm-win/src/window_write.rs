@@ -45,7 +45,7 @@ pub struct WindowWriteLogEntry {
 pub enum FailedStage {
     /// 还原已发起（可能已把最小化窗口弹成最大化普通态），但设矩形未成功。
     AfterRestore,
-    /// 至少一次 `SetWindowPos` 已成功生效，之后失败或状态变化。
+    /// 已发起 `SetWindowPos` 后失败或状态变化。新窗适配也保留影响未知的请求。
     AfterWrite,
 }
 
@@ -61,7 +61,7 @@ pub enum WriteOutcome {
     Succeeded { actual: Rect, changed: bool },
     /// 已写入但回读仍超差，如被最小尺寸夹住；附实际矩形供调用方处理。
     Partial { actual: Rect },
-    /// 窗口已被改动（还原过或写入过）后失败；`actual` 是当前能确认的实际
+    /// 还原或写入后失败，窗口已变或影响未知。`actual` 是当前能确认的实际
     /// 可见边框，读不到时为 `None`。调用方须计入受影响并用写前 placement 回滚。
     FailedAfterChange {
         stage: FailedStage,
@@ -82,6 +82,8 @@ pub enum WriteOutcome {
 pub enum WriteRejectReason {
     /// 新窗适配无法确认目标仍是独立顶层。
     UnverifiedTopLevel,
+    /// 自动适配无法确认外框和 DWM 可见框属于同一次布局。
+    UnverifiedFramePair,
     InvalidTarget(GeometryError),
     WindowGone,
     IdentityMismatch,
@@ -174,6 +176,7 @@ impl WriteOutcome {
 impl WriteRejectReason {
     fn code(&self) -> &'static str {
         match self {
+            WriteRejectReason::UnverifiedFramePair => "unverified_frame_pair",
             WriteRejectReason::UnverifiedTopLevel => "unverified_top_level",
             WriteRejectReason::InvalidTarget(_) => "invalid_target",
             WriteRejectReason::WindowGone => "window_gone",
@@ -266,29 +269,29 @@ pub(crate) fn write_auto_fit(
     target: Rect,
     logger: &dyn WindowWriteLogger,
 ) -> WriteOutcome {
-    write_auto_fit_with_api(
-        &Win32Write,
-        snapshot.identity.hwnd(),
-        &snapshot.identity,
-        target,
-        logger,
-    )
+    write_auto_fit_with_api(&Win32Write, snapshot, target, logger)
 }
 
 pub(crate) fn write_auto_fit_with_api(
     api: &impl WriteApi,
-    hwnd: HWND,
-    identity: &WindowIdentity,
+    snapshot: &WindowSnapshot,
     target: Rect,
     logger: &dyn WindowWriteLogger,
 ) -> WriteOutcome {
-    write_logged(api, hwnd, identity, target, logger, WriteMode::AutoFit)
+    write_logged(
+        api,
+        snapshot.identity.hwnd(),
+        &snapshot.identity,
+        target,
+        logger,
+        WriteMode::AutoFit(snapshot.frame),
+    )
 }
 
 enum WriteMode {
     AllowRestore,
     NoRestore,
-    AutoFit,
+    AutoFit(crate::window_snapshot::WindowFrame),
 }
 
 fn write_logged(
@@ -355,6 +358,14 @@ fn run_inner(
             None,
         );
     };
+    if let WriteMode::AutoFit(original) = mode {
+        // 撤销基准与即时快照须相符。回退外框即使恰好命中，也没有可见框证据。
+        if !engine::trusted_start(original, frame) {
+            return WriteOutcome::Rejected {
+                reason: WriteRejectReason::UnverifiedFramePair,
+            };
+        }
+    }
     if classify_readback(target, frame.visible) == ReadbackVerdict::WithinTolerance {
         // 普通态无操作不算改动；还原过则 showCmd 已变，必须算改动入撤销栈（IC-1）。
         return WriteOutcome::Succeeded {
@@ -368,6 +379,6 @@ fn run_inner(
         identity,
         target,
         prepared,
-        matches!(mode, WriteMode::AutoFit),
+        matches!(mode, WriteMode::AutoFit(_)),
     )
 }

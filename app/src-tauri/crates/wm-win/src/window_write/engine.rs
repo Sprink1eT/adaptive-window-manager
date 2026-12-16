@@ -3,6 +3,9 @@
 //! 平台操作经 `WriteApi` 注入，本文件只做决策与编排，因此 fake
 //! 可以脱离真实窗口覆盖每条失败分支（见 `tests`）。
 
+mod auto_fit;
+pub(super) use auto_fit::trusted_start;
+
 use super::{FailedStage, PlatformFailure, WriteApi, WriteOutcome, WriteRejectReason};
 use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, HWND};
 use wm_core::frame_geometry::{outer_for_visible, Rect};
@@ -129,16 +132,11 @@ fn attempt_once(
             return AttemptNext::Done(outcome);
         }
     };
-    // 回读后身份或角色仍可能改变。重试被拒也要保留首写的恢复责任。
+    // 新窗适配只有一次机会，不用尚未同步的回读推算第二次移动。
     if state.auto_fit {
-        if let Err(reason) = verify_auto_fit_target(api, hwnd, identity) {
-            return AttemptNext::Done(failed_after_change(
-                state.written_before,
-                state.restored,
-                reason,
-                current_visible(snapshot),
-            ));
-        }
+        return AttemptNext::Done(auto_fit::write_once(
+            api, hwnd, identity, target, outer, frame,
+        ));
     }
     if let Err(failure) = api.set_window_pos(hwnd, outer) {
         // SetWindowPos 失败即未生效：首次失败且未还原过是完全没动；

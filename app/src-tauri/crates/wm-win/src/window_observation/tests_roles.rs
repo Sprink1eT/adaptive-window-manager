@@ -110,13 +110,14 @@ fn dispatch(
     writer
         .roles
         .borrow_mut()
-        .push_back(core.api.roles.borrow()[&(h.0 as usize)]);
+        .extend([core.api.roles.borrow()[&(h.0 as usize)]; 2]);
     writer
         .snapshots
         .borrow_mut()
         .extend([Ok(snap(h, 10, 100, 1, R1)), Ok(snap(h, 10, 100, 1, R2))]);
-    let outcome =
-        write_auto_fit_with_api(writer, h, &identity, target_rect, &CollectLogger::default());
+    let before = snap(h, 10, 100, 1, R1);
+    assert_eq!(before.identity, identity);
+    let outcome = write_auto_fit_with_api(writer, &before, target_rect, &CollectLogger::default());
     assert_eq!(
         outcome,
         WriteOutcome::Succeeded {
@@ -197,7 +198,7 @@ fn recheck_role_and_identity_at_each_set() {
 }
 
 #[test]
-fn recheck_before_retry() {
+fn recheck_after_first_write_without_retry() {
     check_set(true);
 }
 
@@ -239,7 +240,7 @@ fn first_show_rechecks_role_and_consumes_eligibility() {
     }
 }
 
-fn check_set(retry: bool) {
+fn check_set(after_write: bool) {
     for role in [
         TOP,
         (Some(WS_CHILD.0), Some(0)),
@@ -253,43 +254,40 @@ fn check_set(retry: bool) {
             Ok(snap(MAIN, 10, 100, 1, R3)),
             Ok(snap(MAIN, 10, 100, 1, R2)),
         ]);
-        if retry {
+        if after_write {
             writer.roles.borrow_mut().push_back(TOP);
         }
         writer.roles.borrow_mut().push_back(role);
         if role == TOP {
-            // 初始准备通过；重试时还要让首写前和首写回读的核验通过。
+            // 初始准备通过。模拟写后漂移时，让首写前和首写回读的核验先通过。
             writer
                 .verify_results
                 .borrow_mut()
-                .extend(vec![Ok(()); if retry { 3 } else { 1 }]);
+                .extend(vec![Ok(()); if after_write { 3 } else { 1 }]);
             writer
                 .verify_results
                 .borrow_mut()
                 .push_back(Err(SnapshotError::IdentityMismatch));
         }
-        verify_undo(&writer, before, retry, role == TOP);
+        verify_undo(&writer, before, after_write, role == TOP);
     }
 }
 
 fn verify_undo(
     writer: &Writer,
     before: crate::window_snapshot::WindowSnapshot,
-    retry: bool,
+    after_write: bool,
     identity_changed: bool,
 ) {
     let mut undo = wm_core::undo_history::UndoHistory::new(1).unwrap();
     let token = undo.begin().unwrap();
     undo.record(&token, before.identity, before).unwrap();
-    let result = write_auto_fit_with_api(
-        writer,
-        MAIN,
-        &before.identity,
-        R2,
-        &CollectLogger::default(),
+    let result = write_auto_fit_with_api(writer, &before, R2, &CollectLogger::default());
+    assert_eq!(
+        *writer.targets.borrow(),
+        vec![MAIN; usize::from(after_write)]
     );
-    assert_eq!(*writer.targets.borrow(), vec![MAIN; usize::from(retry)]);
-    assert_eq!(result.counts_as_affected(), retry);
+    assert_eq!(result.counts_as_affected(), after_write);
     assert_eq!(
         result.reason_code(),
         if identity_changed {
@@ -307,12 +305,12 @@ fn verify_undo(
         undo.cancel(&token).unwrap();
         assert!(undo.is_empty());
     }
-    if retry {
+    if after_write {
         assert!(matches!(
             result,
             WriteOutcome::FailedAfterChange {
                 stage: FailedStage::AfterWrite,
-                actual: Some(R3),
+                actual: None,
                 ..
             }
         ));
