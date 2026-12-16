@@ -187,7 +187,7 @@ impl<A: ObservationApi> ObservationCore<A> {
     }
 
     /// 交互判定：拖动中优先；打字需「焦点+插入符+近期输入」三证齐全；
-    /// 手动周期刚结束时近期鼠标 tick 不冒充打字（见模块边界说明），等待期
+    /// 可信手动周期结束仅记录几何，近期输入不阻止记录；等待期
     /// 的安全防线改由 `wait_interaction_state` 的 tick 推进检查承担。
     pub(super) fn compute_interaction(
         &self,
@@ -213,12 +213,12 @@ impl<A: ObservationApi> ObservationCore<A> {
         let Some(age_ms) = age else {
             return (InteractionState::Unknown, signals);
         };
+        if manual_completed {
+            return (InteractionState::Idle, signals);
+        }
         let recent = age_ms < self.config.typing_idle_ms;
         if gui.focused && gui.caret_visible && recent {
             return (InteractionState::Typing, signals);
-        }
-        if manual_completed {
-            return (InteractionState::Idle, signals);
         }
         if gui.focused && recent {
             return (InteractionState::Unknown, signals);
