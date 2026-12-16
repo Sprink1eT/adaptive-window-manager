@@ -90,6 +90,24 @@ fn create_runtime_inner(
     local_app_data: &Path,
     watched_process_id: Option<u32>,
 ) -> Result<ProductionRuntime, ProductionInitError> {
+    let runtime = assemble_runtime(mode, local_app_data, watched_process_id)?;
+    #[cfg(windows)]
+    runtime.bind_observer(Box::new(|config, sink| {
+        wm_win::window_observation::WindowObservationRuntime::new(config, sink)
+            .map(|observer| {
+                Box::new(observer) as Box<dyn super::auto_fit::AutoFitObservationHandle>
+            })
+            .map_err(|error| error.to_string())
+    }));
+    Ok(runtime)
+}
+
+/// 平台观察器由上层绑定；未装配时开关拒绝启用。
+pub(super) fn assemble_runtime(
+    mode: LaunchMode,
+    local_app_data: &Path,
+    watched_process_id: Option<u32>,
+) -> Result<ProductionRuntime, ProductionInitError> {
     let logger: Arc<dyn RuntimeLogger> = Arc::new(FileRuntimeLogger::new(local_app_data));
     let store = Arc::new(RealStore::new(open_and_import(local_app_data, &*logger)?));
     let dispatcher = Arc::new(DemoDispatcher::new());

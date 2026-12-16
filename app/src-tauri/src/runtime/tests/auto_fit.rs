@@ -16,7 +16,7 @@ use super::{build_runtime, rect, FakeRuntime};
 const APP_KEY: &str = "app_0123456789abcdef0123456789abcdef";
 const APP_RAW: u64 = 0x0123_4567_89ab_cdef;
 
-fn gate(window_raw: u64) -> GateSnapshot {
+pub(super) fn gate(window_raw: u64) -> GateSnapshot {
     GateSnapshot {
         app_id: AppId::new(APP_RAW).expect("测试 AppId"),
         window_id: WindowId::new(window_raw).expect("测试 WindowId"),
@@ -71,6 +71,30 @@ fn discover(
         FakeIdentity(7),
         Some(APP_KEY.to_owned()),
     )
+}
+
+#[test]
+fn queued_old_source_cannot_become_new_generation() {
+    let (runtime, rig) = build_runtime(LaunchMode::Normal, false);
+    seed_record(&*rig.store, "mon_main");
+    arm(&rig);
+    assert!(runtime.set_auto_fit_dev_enabled(true));
+    let (_, old_source) = runtime.auto_fit_switch();
+    assert!(runtime.set_auto_fit_dev_enabled(false));
+    assert!(runtime.set_auto_fit_dev_enabled(true));
+    // 模拟旧观察器的事件在开关复位后才从队列取出。
+    assert!(runtime
+        .auto_fit_discover_from_source(
+            old_source,
+            gate(190),
+            NewWindowOrigin::NewlyAppeared,
+            950,
+            960,
+            FakeIdentity(7),
+            Some(APP_KEY.to_owned())
+        )
+        .is_none());
+    assert!(discover(&runtime, 191).is_some());
 }
 
 #[test]
@@ -463,6 +487,12 @@ fn 未变化不发射撤销事件且审计不计成功() {
     let (runtime, rig) = build_runtime(LaunchMode::Normal, false);
     seed_record(&*rig.store, "mon_main");
     arm(&rig);
+    {
+        let mut state = rig.windows.state.lock().unwrap();
+        let target = rect(10, 20, 800, 600);
+        state.by_identity.get_mut(&7).unwrap().pre_visible = Some(target);
+        state.probe_result.as_mut().unwrap().rect = Some(target);
+    }
     rig.windows.state.lock().unwrap().write_summary = super::super::demo_actions::WriteSummary {
         counts_as_affected: false,
         outcome_kind: "unchanged".to_owned(),
@@ -480,4 +510,44 @@ fn 未变化不发射撤销事件且审计不计成功() {
     let last = records.last().expect("应有审计记录");
     assert!(!last.adapted && !last.changed);
     assert_eq!(last.outcome_kind, "unchanged");
+}
+
+#[test]
+fn hidden_show_keeps_create_deadline() {
+    let (runtime, rig) = build_runtime(LaunchMode::Normal, false);
+    seed_record(&*rig.store, "mon_main");
+    arm(&rig);
+    assert!(runtime.set_auto_fit_dev_enabled(true));
+    assert!(runtime
+        .auto_fit_discover(
+            gate(193),
+            NewWindowOrigin::NewlyAppeared,
+            100_000,
+            130_001,
+            FakeIdentity(7),
+            Some(APP_KEY.to_owned())
+        )
+        .is_none());
+    assert!(rig.logger.contains("candidate_expired"));
+    assert!(rig
+        .windows
+        .state
+        .lock()
+        .unwrap()
+        .write_no_restore_calls
+        .is_empty());
+}
+
+#[test]
+fn stale_pending_never_queries_new_observer() {
+    let (runtime, rig) = build_runtime(LaunchMode::Normal, false);
+    seed_record(&*rig.store, "mon_main");
+    arm(&rig);
+    assert!(runtime.set_auto_fit_dev_enabled(true));
+    let pending = discover(&runtime, 194).unwrap();
+    assert!(runtime.set_auto_fit_dev_enabled(false));
+    assert!(runtime.set_auto_fit_dev_enabled(true));
+    runtime.auto_fit_prewrite_with(pending, || panic!("不得查询新代观察器"));
+    let state = rig.windows.state.lock().unwrap();
+    assert!(state.write_no_restore_calls.is_empty() && state.mark_calls.is_empty());
 }

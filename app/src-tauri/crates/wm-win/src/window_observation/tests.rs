@@ -97,6 +97,8 @@ pub(super) struct Fake {
     pub(super) elevations: RefCell<HashMap<usize, VecDeque<Result<ElevationCheck, SnapshotError>>>>,
     pub(super) guis: RefCell<HashMap<usize, VecDeque<Option<GuiSignals>>>>,
     pub(super) visible: RefCell<HashMap<usize, bool>>,
+    pub(super) cloaked: Cell<Option<bool>>,
+    pub(super) input_samples: RefCell<VecDeque<Option<u32>>>,
     pub(super) tick: Cell<u64>,
     pub(super) last_input: Cell<Option<u32>>,
     pub(super) top: RefCell<Vec<HWND>>,
@@ -106,6 +108,7 @@ pub(super) struct Fake {
 impl Fake {
     pub(super) fn new() -> Self {
         Self {
+            cloaked: Cell::new(Some(false)),
             tick: Cell::new(100_000),
             last_input: Cell::new(Some(1_000)),
             ..Self::default()
@@ -247,7 +250,7 @@ impl ObservationApi for Fake {
     }
 
     fn is_cloaked(&self, _hwnd: HWND) -> Option<bool> {
-        Some(false)
+        self.cloaked.replace(Some(false))
     }
 
     fn work_area(&self, _hwnd: HWND, _identity: &WindowIdentity) -> Option<Rect> {
@@ -257,7 +260,10 @@ impl ObservationApi for Fake {
     }
 
     fn last_input_tick(&self) -> Option<u32> {
-        self.last_input.get()
+        self.input_samples
+            .borrow_mut()
+            .pop_front()
+            .unwrap_or_else(|| self.last_input.get())
     }
 
     fn tick_ms(&self) -> u64 {

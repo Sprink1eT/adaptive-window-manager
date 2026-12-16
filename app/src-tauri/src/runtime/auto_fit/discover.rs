@@ -12,6 +12,7 @@ use crate::runtime::{AppRuntime, StorePort};
 
 /// 发现期通过后待写上下文（候选只能经写前复核消费一次）。
 pub(crate) struct PendingAutoFit<B: WindowBackend> {
+    pub(super) source_generation: u64,
     pub(super) candidate: wm_core::auto_fit_policy::Candidate,
     pub(super) gate: GateSnapshot,
     pub(super) identity: B::Identity,
@@ -23,6 +24,7 @@ pub(crate) struct PendingAutoFit<B: WindowBackend> {
 impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
     /// 发现期：登记窗口实例并判定；通过返回待写上下文（须紧随写前复核）。
     #[allow(clippy::too_many_arguments)]
+    #[cfg(test)]
     pub(crate) fn auto_fit_discover(
         &self,
         gate: GateSnapshot,
@@ -32,13 +34,40 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
         identity: B::Identity,
         app_key_text: Option<String>,
     ) -> Option<PendingAutoFit<B>> {
+        let (_, generation) = self.auto_fit_switch();
+        self.auto_fit_discover_from_source(
+            generation,
+            gate,
+            origin,
+            appeared_at_ms,
+            observed_at_ms,
+            identity,
+            app_key_text,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn auto_fit_discover_from_source(
+        &self,
+        source_generation: u64,
+        gate: GateSnapshot,
+        origin: NewWindowOrigin,
+        appeared_at_ms: u64,
+        observed_at_ms: u64,
+        identity: B::Identity,
+        app_key_text: Option<String>,
+    ) -> Option<PendingAutoFit<B>> {
         let serial = gate.window_id.raw();
         let (effective, generation) = self.auto_fit_switch();
+        if generation != source_generation {
+            self.audit_skip(serial, appeared_at_ms, "stale_observation_source");
+            return None;
+        }
         let observation = DiscoveryObservation {
             gate,
             origin,
             switch_enabled: effective,
-            switch_generation: generation,
+            switch_generation: source_generation,
             appeared_at_ms,
             observed_at_ms,
         };
@@ -64,6 +93,7 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
                     .and_then(|key| self.inner.store.get_manual_geometry(key))
                     .map(|record| fingerprint(&record));
                 Some(PendingAutoFit {
+                    source_generation,
                     candidate,
                     gate,
                     identity,
@@ -85,7 +115,7 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
     }
 }
 
-impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
+impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
     /// 启动种子：以存储内存快照预热策略缓存（公开供验收装配在预置记录后调用）。
     pub fn seed_auto_fit_policy_from_store(&self) {
         let records = self.inner.store.list_manual_geometry();

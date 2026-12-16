@@ -97,10 +97,20 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
     }
 
     /// 写前复核并写入（候选由 `verify_before_write` 一次性消费）。
+    #[cfg(test)]
     pub(crate) fn auto_fit_prewrite(
         &self,
         pending: PendingAutoFit<B>,
         wait_interaction: WaitInteractionState,
+    ) {
+        self.auto_fit_prewrite_with(pending, || wait_interaction);
+    }
+
+    /// 等待期覆盖注入延迟和探针，最后只向原代观察器查询输入。
+    pub(crate) fn auto_fit_prewrite_with(
+        &self,
+        pending: PendingAutoFit<B>,
+        wait: impl FnOnce() -> WaitInteractionState,
     ) {
         let serial = pending.gate.window_id.raw();
         let appeared_at_ms = pending.appeared_at_ms;
@@ -131,7 +141,19 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
             record_now.as_ref(),
             &self.inner.windows.enumerate_monitors(),
         );
+        // 代次复核至写入结束与开关切换互斥。
+        let _guard = self
+            .inner
+            .auto_fit
+            .lifecycle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let (effective, generation) = self.auto_fit_switch();
+        let wait_interaction = if effective && pending.source_generation == generation {
+            wait()
+        } else {
+            WaitInteractionState::Unknown
+        };
         let decision = {
             let mut policy = match self.inner.auto_fit.policy.lock() {
                 Ok(g) => g,

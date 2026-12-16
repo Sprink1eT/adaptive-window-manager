@@ -19,6 +19,8 @@ use crate::window_snapshot::{
 /// `interaction_signals` 为同一次 `compute_interaction` 已算出的信号留痕
 /// （进入交互判定前失败则为 `None`），供上层诊断复用、绝不二次查询。
 pub(super) struct GateAttempt {
+    /// 仅隐藏且其余门禁通过时，保留本次交互判定使用的输入时刻。
+    pub(super) hidden_idle_tick: Option<u32>,
     pub(super) identity: Option<WindowIdentity>,
     pub(super) app_key: Option<AppKey>,
     pub(super) result: Result<GateBuild, ObservationSkipReason>,
@@ -53,6 +55,7 @@ impl<A: ObservationApi> ObservationCore<A> {
             };
         let app_id = app_key.app_id();
         GateAttempt {
+            hidden_idle_tick: None,
             identity: Some(identity),
             app_key: Some(app_key),
             interaction_signals: Some(signals),
@@ -99,7 +102,29 @@ impl<A: ObservationApi> ObservationCore<A> {
         if let Some(reason) = self.elevation_skip(hwnd, &identity) {
             return Err(attempt_err(Some(identity), Some(app_key), reason, None).into());
         }
-        if let Some(reason) = self.permission_skip(hwnd, &snapshot.state) {
+        // 只使用本轮权限读数。隐藏仍拒绝，另记其余门禁能否全部通过。
+        let denied = match self.api.is_cloaked(hwnd) {
+            None => Some(Skip::PermissionUnknown),
+            Some(true) => Some(Skip::PermissionDenied),
+            Some(false) if snapshot.state == WindowState::Minimized => Some(Skip::PermissionDenied),
+            Some(false) if !self.api.is_visible(hwnd) => {
+                let gui = self.api.gui_signals(hwnd);
+                let tick = self.api.last_input_tick();
+                let (interaction, signals) = self.classify_interaction(gui, tick, false);
+                let mut attempt = attempt_err(
+                    Some(identity),
+                    Some(app_key),
+                    Skip::PermissionDenied,
+                    Some(signals),
+                );
+                if snapshot.state == WindowState::Normal && interaction == InteractionState::Idle {
+                    attempt.hidden_idle_tick = tick;
+                }
+                return Err(attempt.into());
+            }
+            Some(false) => None,
+        };
+        if let Some(reason) = denied {
             return Err(attempt_err(Some(identity), Some(app_key), reason, None).into());
         }
         Ok((identity, app_key, snapshot))
@@ -174,18 +199,6 @@ impl<A: ObservationApi> ObservationCore<A> {
         })
     }
 
-    /// 权限门：cloaked 不明失败关闭；隐藏/cloaked/最小化一律不允许调整。
-    fn permission_skip(&self, hwnd: HWND, state: &WindowState) -> Option<ObservationSkipReason> {
-        let cloaked = self.api.is_cloaked(hwnd);
-        if cloaked.is_none() {
-            return Some(ObservationSkipReason::PermissionUnknown);
-        }
-        if !self.api.is_visible(hwnd) || cloaked == Some(true) || *state == WindowState::Minimized {
-            return Some(ObservationSkipReason::PermissionDenied);
-        }
-        None
-    }
-
     /// 交互判定：拖动中优先；打字需「焦点+插入符+近期输入」三证齐全；
     /// 可信手动周期结束仅记录几何，近期输入不阻止记录；等待期
     /// 的安全防线改由 `wait_interaction_state` 的 tick 推进检查承担。
@@ -195,10 +208,16 @@ impl<A: ObservationApi> ObservationCore<A> {
         manual_completed: bool,
     ) -> (InteractionState, InteractionSignals) {
         let gui = self.api.gui_signals(hwnd);
-        let age = self
-            .api
-            .last_input_tick()
-            .map(|tick| (self.api.tick_ms() as u32).wrapping_sub(tick));
+        self.classify_interaction(gui, self.api.last_input_tick(), manual_completed)
+    }
+
+    fn classify_interaction(
+        &self,
+        gui: Option<super::types::GuiSignals>,
+        tick: Option<u32>,
+        manual_completed: bool,
+    ) -> (InteractionState, InteractionSignals) {
+        let age = tick.map(|tick| (self.api.tick_ms() as u32).wrapping_sub(tick));
         let signals = InteractionSignals {
             gui,
             last_input_age_ms: age,
@@ -234,6 +253,7 @@ pub(super) fn attempt_err(
     interaction_signals: Option<InteractionSignals>,
 ) -> GateAttempt {
     GateAttempt {
+        hidden_idle_tick: None,
         identity,
         app_key,
         result: Err(reason),

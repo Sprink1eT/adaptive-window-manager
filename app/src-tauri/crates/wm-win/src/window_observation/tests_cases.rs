@@ -78,22 +78,118 @@ fn recreated_slot_with_missed_destroy_is_detected_by_identity_recheck() {
 }
 
 #[test]
-fn hidden_creation_then_show_is_not_new() {
+fn hidden_creation_then_first_show_is_new() {
     let fake = Fake::new();
     fake.defaults_for(H1, 10, 100, R1);
     fake.set_visible(H1, false);
     let mut core = core_with(fake);
+    core.seed_baseline();
     let created = core.handle_win_event(WinEventKind::Created, H1);
     assert_eq!(
         skip_reason(&created),
         ObservationSkipReason::PermissionDenied
     );
     core.api.set_visible(H1, true);
+    core.api.tick.set(100_050);
     let shown = core.handle_win_event(WinEventKind::Shown, H1);
+    assert!(matches!(
+        shown[0],
+        ObservationEvent::NewWindowAppeared {
+            appeared_at_ms: 100_000,
+            observed_at_ms: 100_050,
+            ..
+        }
+    ));
+    let window = first_new(&shown);
+    assert_eq!(window.generation, 1);
     assert_eq!(
-        skip_reason(&shown),
-        ObservationSkipReason::ReshownExistingWindow
+        skip_reason(&core.handle_win_event(WinEventKind::Shown, H1)),
+        ObservationSkipReason::DuplicateEvent
     );
+}
+
+#[test]
+fn hidden_candidate_rejects_interaction_or_identity_drift() {
+    for case in [
+        "click",
+        "drag",
+        "identity",
+        "write",
+        "app_key",
+        "unknown_input",
+    ] {
+        let fake = Fake::new();
+        fake.defaults_for(H1, 10, 100, R1);
+        fake.set_visible(H1, false);
+        let mut core = core_with(fake);
+        core.seed_baseline();
+        core.handle_win_event(WinEventKind::Created, H1);
+        match case {
+            "click" => core.api.last_input.set(Some(2_000)),
+            "unknown_input" => core.api.last_input.set(None),
+            "app_key" => core.api.queue_app_key(
+                H1,
+                super::app_key_from_executable_path(r"C:\Other\Tool.exe"),
+            ),
+            "drag" => {
+                core.handle_win_event(WinEventKind::MoveSizeStart, H1);
+            }
+            "identity" => core.api.defaults_for(H1, 10, 999, R1),
+            "write" => {
+                let id = core.active.values().next().unwrap().observed();
+                core.mark_programmatic_write(&id);
+            }
+            _ => unreachable!(),
+        }
+        core.api.set_visible(H1, true);
+        assert!(
+            matches!(
+                core.handle_win_event(WinEventKind::Shown, H1)[0],
+                ObservationEvent::Skipped { .. }
+            ),
+            "{case}"
+        );
+        assert!(
+            matches!(
+                core.handle_win_event(WinEventKind::Shown, H1)[0],
+                ObservationEvent::Skipped { .. }
+            ),
+            "{case} duplicate"
+        );
+    }
+}
+
+#[test]
+fn hidden_create_privacy_or_interaction_never_grants_retry() {
+    for case in ["privacy", "drag", "unknown"] {
+        let fake = Fake::new();
+        fake.defaults_for(H1, 10, 100, R1);
+        fake.set_visible(H1, false);
+        match case {
+            "privacy" => fake.queue_privacy(H1, PrivacyCheckVerdict::SkippedPrivacyApp),
+            "drag" => fake.queue_gui(
+                H1,
+                Some(GuiSignals {
+                    in_move_size: true,
+                    focused: false,
+                    caret_visible: false,
+                }),
+            ),
+            "unknown" => fake.queue_gui(H1, None),
+            _ => unreachable!(),
+        }
+        let mut core = core_with(fake);
+        core.seed_baseline();
+        core.handle_win_event(WinEventKind::Created, H1);
+        core.api.set_visible(H1, true);
+        assert!(
+            matches!(
+                core.handle_win_event(WinEventKind::Shown, H1)[0],
+                ObservationEvent::Skipped { .. }
+            ),
+            "{case}"
+        );
+    }
 }
 
 #[test]
@@ -235,4 +331,137 @@ fn interaction_gates_at_create_skip_dragging_typing_and_unknown() {
         ObservationSkipReason::InteractionUnknown,
         "gui_unknown"
     );
+}
+
+#[test]
+fn hidden_only_requires_original_permission_and_input_samples() {
+    for case in [
+        "cloaked",
+        "unknown",
+        "minimized",
+        "input_changed",
+        "missing_input",
+        "typing",
+    ] {
+        let fake = Fake::new();
+        fake.defaults_for(H1, 10, 100, R1);
+        fake.set_visible(H1, false);
+        match case {
+            "cloaked" => fake.cloaked.set(Some(true)),
+            "unknown" => fake.cloaked.set(None),
+            "minimized" => fake.queue(
+                H1,
+                Ok(super::tests::snap(
+                    H1,
+                    10,
+                    100,
+                    windows::Win32::UI::WindowsAndMessaging::SW_SHOWMINIMIZED.0,
+                    R1,
+                )),
+            ),
+            "input_changed" => fake.input_samples.borrow_mut().push_back(Some(999)),
+            "missing_input" => fake.input_samples.borrow_mut().push_back(None),
+            "typing" => {
+                fake.last_input.set(Some(99_999));
+                fake.queue_gui(
+                    H1,
+                    Some(GuiSignals {
+                        in_move_size: false,
+                        focused: true,
+                        caret_visible: true,
+                    }),
+                );
+            }
+            _ => unreachable!(),
+        }
+        let mut core = core_with(fake);
+        core.seed_baseline();
+        core.handle_win_event(WinEventKind::Created, H1);
+        core.api.set_visible(H1, true);
+        assert!(
+            matches!(
+                core.handle_win_event(WinEventKind::Shown, H1)[0],
+                ObservationEvent::Skipped { .. }
+            ),
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn hidden_first_show_rechecks_gates_once() {
+    for (case, setup, reason) in gate_failure_cases() {
+        let fake = Fake::new();
+        fake.defaults_for(H1, 10, 100, R1);
+        fake.set_visible(H1, false);
+        let mut core = core_with(fake);
+        core.seed_baseline();
+        core.handle_win_event(WinEventKind::Created, H1);
+        core.api.set_visible(H1, true);
+        setup(&core.api);
+        assert_eq!(
+            skip_reason(&core.handle_win_event(WinEventKind::Shown, H1)),
+            reason,
+            "{case}"
+        );
+        assert_eq!(
+            skip_reason(&core.handle_win_event(WinEventKind::Shown, H1)),
+            ObservationSkipReason::DuplicateEvent
+        );
+    }
+}
+
+#[test]
+fn hidden_history_never_rearms_on_show() {
+    for case in [
+        "only_show",
+        "destroy",
+        "hidden",
+        "duplicate",
+        "still_hidden",
+        "cloaked",
+        "unknown_gui",
+        "baseline",
+        "unseeded",
+    ] {
+        let fake = Fake::new();
+        fake.defaults_for(H1, 10, 100, R1);
+        fake.set_visible(H1, false);
+        let mut core = core_with(fake);
+        if case == "baseline" {
+            core.api.top.borrow_mut().push(H1);
+        }
+        if case != "unseeded" {
+            core.seed_baseline();
+        }
+        if case != "only_show" {
+            core.handle_win_event(WinEventKind::Created, H1);
+        }
+        match case {
+            "destroy" => {
+                core.handle_win_event(WinEventKind::Destroyed, H1);
+                core.api.defaults_for(H1, 10, 101, R1);
+            }
+            "hidden" => {
+                core.handle_win_event(WinEventKind::Hidden, H1);
+            }
+            "duplicate" => {
+                core.handle_win_event(WinEventKind::Created, H1);
+            }
+            "cloaked" => core.api.cloaked.set(Some(true)),
+            "unknown_gui" => core.api.queue_gui(H1, None),
+            _ => {}
+        }
+        core.api.set_visible(H1, case != "still_hidden");
+        for _ in 0..2 {
+            assert!(
+                matches!(
+                    core.handle_win_event(WinEventKind::Shown, H1)[0],
+                    ObservationEvent::Skipped { .. }
+                ),
+                "{case}"
+            );
+            core.api.set_visible(H1, true);
+        }
+    }
 }

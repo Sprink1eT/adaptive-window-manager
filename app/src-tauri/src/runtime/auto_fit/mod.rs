@@ -22,7 +22,7 @@ use super::demo_actions::{MonitorRt, WindowBackend};
 use super::{store_error_kind, AppRuntime, LaunchMode, StorePort};
 
 /// 候选宽限（毫秒）：发现与写前复核须在此时窗内完成，正常路径为毫秒级。
-const GRACE_PERIOD_MS: u64 = 30_000;
+pub(super) const GRACE_PERIOD_MS: u64 = 30_000;
 /// `SW_SHOWNORMAL`：写前快照必须普通态，否则直接跳过（禁 `SW_RESTORE`）。
 pub(super) const SHOW_CMD_NORMAL: u32 = 1;
 
@@ -78,11 +78,14 @@ pub struct AutoFitState {
     pub(super) outcome_tap: Mutex<Option<OutcomeTap>>,
     #[cfg(windows)]
     pub(super) observation: ObservationSlot,
+    /// 启停、暂停与分发共用；退出取走线程后先解锁再 join。
+    pub(super) lifecycle: Mutex<()>,
+    pub(super) install: std::sync::OnceLock<Box<dyn Fn(u64) -> bool + Send + Sync>>,
     #[cfg(windows)]
     pub(super) observation_tap: Mutex<Option<ObservationTap>>,
     #[cfg(windows)]
     pub(super) worker_tx:
-        Mutex<Option<std::sync::mpsc::Sender<wm_win::window_observation::ObservationEvent>>>,
+        Mutex<Option<Arc<std::sync::mpsc::Sender<super::auto_fit_observe::SourcedObservation>>>>,
     #[cfg(windows)]
     pub(super) worker: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
@@ -106,6 +109,8 @@ impl AutoFitState {
             outcome_tap: Mutex::new(None),
             #[cfg(windows)]
             observation: Arc::new(Mutex::new(None)),
+            lifecycle: Mutex::new(()),
+            install: std::sync::OnceLock::new(),
             #[cfg(windows)]
             observation_tap: Mutex::new(None),
             #[cfg(windows)]
@@ -224,7 +229,9 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
         };
         (enabled && !self.auto_fit_paused(), generation)
     }
+}
 
+impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
     /// 开发开关原始态（不含暂停叠加），供诊断与测试。
     pub fn is_auto_fit_dev_enabled(&self) -> bool {
         match self.inner.auto_fit.switch.lock() {
@@ -236,33 +243,64 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
     /// 显式切换开发开关（默认关闭；验收演示模式拒绝启用）。
     /// 每次真实切换递增代次；启用时以存储快照种子策略缓存。
     pub fn set_auto_fit_dev_enabled(&self, enabled: bool) -> bool {
-        if enabled && self.inner.mode == LaunchMode::AcceptanceDemo {
-            self.inner
-                .logger
-                .log("auto_fit dev switch refused reason=acceptance_demo_mode");
+        let _guard = self
+            .inner
+            .auto_fit
+            .lifecycle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        self.change_auto_fit_locked(enabled, false)
+    }
+
+    /// 暂停保留勾选，但退订旧来源；恢复须重新枚举基线。
+    pub(super) fn change_auto_fit_locked(&self, enabled: bool, pause_changed: bool) -> bool {
+        if enabled
+            && (self.inner.mode == LaunchMode::AcceptanceDemo
+                || *self
+                    .inner
+                    .shutdown_done
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()))
+        {
             return false;
         }
+        let state = &self.inner.auto_fit;
         let generation = {
-            let mut guard = match self.inner.auto_fit.switch.lock() {
-                Ok(g) => g,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            if guard.enabled == enabled {
+            let mut switch = state.switch.lock().unwrap_or_else(|e| e.into_inner());
+            if switch.enabled == enabled && !pause_changed {
                 return true;
             }
-            guard.enabled = enabled;
-            guard.generation = guard.generation.saturating_add(1);
-            guard.generation
+            switch.enabled = false;
+            switch.generation += 1;
+            switch.generation
         };
-        if enabled {
+        #[cfg(windows)]
+        if !self.retire_observer() {
+            return false;
+        }
+        if enabled && !self.auto_fit_paused() {
+            if !state
+                .install
+                .get()
+                .is_some_and(|install| install(generation))
+            {
+                return false;
+            }
             self.seed_auto_fit_policy_from_store();
         }
+        state
+            .switch
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .enabled = enabled;
         self.inner.logger.log(&format!(
             "auto_fit dev switch enabled={enabled} generation={generation}"
         ));
         true
     }
+}
 
+impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
     /// 隐私名单读取（Fail-Closed，#168 返修 P1-1）：失败返回 `None`，
     /// 调用方必须据此拒绝启用/跳过写入，绝不以空名单继续。
     pub(super) fn auto_fit_local_only(&self) -> Option<Vec<String>> {
@@ -344,8 +382,34 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
 }
 
 impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
+    #[cfg(windows)]
+    fn retire_observer(&self) -> bool {
+        let handle = self
+            .inner
+            .auto_fit
+            .observation
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(mut handle) = handle {
+            if let Err(error) = handle.shutdown() {
+                self.inner.logger.log(&format!(
+                    "auto_fit observation shutdown failed reason={error}"
+                ));
+                return false;
+            }
+        }
+        true
+    }
+
     /// 退出收敛：关开关、停观察、停工作线程（幂等，由 `shutdown` 调用）。
     pub(crate) fn stop_auto_fit_local(&self) {
+        let _guard = self
+            .inner
+            .auto_fit
+            .lifecycle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         {
             let mut guard = match self.inner.auto_fit.switch.lock() {
                 Ok(g) => g,
@@ -356,14 +420,7 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
         }
         #[cfg(windows)]
         {
-            let mut slot = match self.inner.auto_fit.observation.lock() {
-                Ok(g) => g,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            if let Some(mut handle) = slot.take() {
-                let _ = handle.shutdown();
-            }
-            drop(slot);
+            self.retire_observer();
             let tx = match self.inner.auto_fit.worker_tx.lock() {
                 Ok(mut g) => g.take(),
                 Err(poisoned) => poisoned.into_inner().take(),
@@ -373,6 +430,7 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
                 Ok(mut g) => g.take(),
                 Err(poisoned) => poisoned.into_inner().take(),
             };
+            drop(_guard);
             if let Some(handle) = worker {
                 let _ = handle.join();
             }

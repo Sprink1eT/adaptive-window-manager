@@ -29,6 +29,7 @@ pub(super) struct TrackedWindow {
     pub(super) known_existing: bool,
     pub(super) announced_new: bool,
     pub(super) hidden: bool,
+    pub(super) hidden_create_at: Option<u64>,
     pub(super) in_move_size: bool,
     pub(super) move_tainted_programmatic: bool,
     pub(super) move_start_rect: Option<Rect>,
@@ -228,19 +229,29 @@ impl<A: ObservationApi> ObservationCore<A> {
     }
 
     fn on_created(&mut self, hwnd: HWND, now_ms: u64) -> Vec<ObservationEvent> {
+        let initial_input_tick = self.api.last_input_tick();
         let raw = raw_hwnd(hwnd);
         if let Some(tracked) = self.tracked_cloned(hwnd) {
-            return self.on_created_tracked(hwnd, tracked);
+            return self.on_created_tracked(hwnd, tracked, now_ms, initial_input_tick);
         }
         if self.unverified_baseline.contains(&raw) {
             return vec![skipped(None, ObservationSkipReason::ExistingAtStartup)];
         }
-        self.attempt_new_window(hwnd, now_ms)
+        self.attempt_new_window(hwnd, now_ms, initial_input_tick)
     }
 
     /// 已登记槽位又收到 CREATE：先复核身份，漂移即「销毁被漏收、同槽重建」，
     /// 退役旧实例并按新窗尝试；未漂移则按既有/重复通知跳过。
-    fn on_created_tracked(&mut self, hwnd: HWND, tracked: TrackedWindow) -> Vec<ObservationEvent> {
+    fn on_created_tracked(
+        &mut self,
+        hwnd: HWND,
+        tracked: TrackedWindow,
+        now_ms: u64,
+        initial_input_tick: Option<u32>,
+    ) -> Vec<ObservationEvent> {
+        if let Some(current) = self.active.get_mut(&raw_hwnd(hwnd)) {
+            current.hidden_create_at = None;
+        }
         match self.api.snapshot(hwnd) {
             Ok(snapshot)
                 if tracked
@@ -251,7 +262,7 @@ impl<A: ObservationApi> ObservationCore<A> {
                 let mut events = vec![ObservationEvent::WindowDestroyed {
                     window: tracked.observed(),
                 }];
-                events.extend(self.attempt_new_window(hwnd, self.api.tick_ms()));
+                events.extend(self.attempt_new_window(hwnd, now_ms, initial_input_tick));
                 events
             }
             Ok(_) => {
@@ -278,6 +289,9 @@ impl<A: ObservationApi> ObservationCore<A> {
     fn on_shown(&mut self, hwnd: HWND, _now_ms: u64) -> Vec<ObservationEvent> {
         let raw = raw_hwnd(hwnd);
         if let Some(tracked) = self.tracked_cloned(hwnd) {
+            if let Some(appeared_at_ms) = tracked.hidden_create_at {
+                return self.first_show(hwnd, tracked, appeared_at_ms);
+            }
             let reason = if tracked.hidden {
                 if let Some(current) = self.active.get_mut(&raw) {
                     current.hidden = false;
@@ -305,9 +319,62 @@ impl<A: ObservationApi> ObservationCore<A> {
         }
     }
 
+    /// 第一次 SHOW 无条件消费资格，失败后不再追认。
+    fn first_show(
+        &mut self,
+        hwnd: HWND,
+        tracked: TrackedWindow,
+        appeared_at_ms: u64,
+    ) -> Vec<ObservationEvent> {
+        let raw = raw_hwnd(hwnd);
+        if let Some(current) = self.active.get_mut(&raw) {
+            current.hidden_create_at = None;
+            current.hidden = false;
+        }
+        if self.wait_interaction_state(&tracked.observed()) != WaitInteractionState::NoInteraction
+            || tracked.programmatic_until_ms != 0
+        {
+            return vec![skipped(
+                Some(tracked.observed()),
+                ObservationSkipReason::InteractionUnknown,
+            )];
+        }
+        let attempt = self.try_build_gate(hwnd, tracked.identity.as_ref(), false);
+        if attempt.result.is_ok() && attempt.app_key != tracked.app_key {
+            return vec![skipped(
+                Some(tracked.observed()),
+                ObservationSkipReason::IdentityChanged,
+            )];
+        }
+        match attempt.result {
+            Err(reason) => vec![skipped(Some(tracked.observed()), reason)],
+            Ok(build) => {
+                let window = tracked.observed();
+                if let Some(current) = self.active.get_mut(&raw) {
+                    current.announced_new = true;
+                    current.last_rect = build.rect;
+                }
+                vec![ObservationEvent::NewWindowAppeared {
+                    identity: attempt.identity.expect("门禁通过必带身份"),
+                    app_key: attempt.app_key,
+                    gate: super::gate::make_gate(window.window_id, window.generation, build.app_id),
+                    window,
+                    origin: NewWindowOrigin::NewlyAppeared,
+                    rect: build.rect,
+                    work_area: build.work_area,
+                    display_state: build.display_state,
+                    signals: build.signals,
+                    appeared_at_ms,
+                    observed_at_ms: self.api.tick_ms(),
+                }]
+            }
+        }
+    }
+
     fn on_hidden(&mut self, hwnd: HWND) -> Vec<ObservationEvent> {
         if let Some(tracked) = self.active.get_mut(&raw_hwnd(hwnd)) {
             tracked.hidden = true;
+            tracked.hidden_create_at = None;
         }
         Vec::new()
     }
@@ -323,7 +390,12 @@ impl<A: ObservationApi> ObservationCore<A> {
         }
     }
 
-    fn attempt_new_window(&mut self, hwnd: HWND, now_ms: u64) -> Vec<ObservationEvent> {
+    fn attempt_new_window(
+        &mut self,
+        hwnd: HWND,
+        now_ms: u64,
+        initial_input_tick: Option<u32>,
+    ) -> Vec<ObservationEvent> {
         let attempt = self.try_build_gate(hwnd, None, false);
         match attempt.result {
             Ok(build) => {
@@ -337,10 +409,10 @@ impl<A: ObservationApi> ObservationCore<A> {
                     true,
                     build.rect,
                 );
-                let baseline_tick = self.api.last_input_tick();
+
                 if let Some(tracked) = self.active.get_mut(&raw_hwnd(hwnd)) {
                     tracked.wait_tracking = true;
-                    tracked.wait_baseline_tick = baseline_tick;
+                    tracked.wait_baseline_tick = initial_input_tick;
                 }
                 vec![ObservationEvent::NewWindowAppeared {
                     identity: attempt.identity.expect("门禁通过必带已核实身份"),
@@ -357,6 +429,9 @@ impl<A: ObservationApi> ObservationCore<A> {
                 }]
             }
             Err(reason) => {
+                let hidden = self.seeded
+                    && initial_input_tick.is_some()
+                    && attempt.hidden_idle_tick == initial_input_tick;
                 let window = match attempt.identity {
                     Some(identity) => {
                         let observed = self.insert_tracked(
@@ -367,10 +442,12 @@ impl<A: ObservationApi> ObservationCore<A> {
                             false,
                             None,
                         );
-                        // 建窗即隐藏时先标记隐藏：其后 SHOW 按重显已有窗跳过，绝不追认新窗。
-                        if !self.api.is_visible(hwnd) {
+                        if hidden {
                             if let Some(tracked) = self.active.get_mut(&raw_hwnd(hwnd)) {
                                 tracked.hidden = true;
+                                tracked.hidden_create_at = Some(now_ms);
+                                tracked.wait_tracking = true;
+                                tracked.wait_baseline_tick = initial_input_tick;
                             }
                         }
                         Some(observed)
@@ -388,6 +465,7 @@ impl<A: ObservationApi> ObservationCore<A> {
 
 /// 自写保护标记的统一落点：保护窗内几何变化归程序性，与手动周期重叠整轮作废。
 fn apply_programmatic_mark(tracked: &mut TrackedWindow, until_ms: u64) {
+    tracked.hidden_create_at = None;
     tracked.programmatic_until_ms = until_ms;
     if tracked.in_move_size {
         tracked.move_tainted_programmatic = true;
