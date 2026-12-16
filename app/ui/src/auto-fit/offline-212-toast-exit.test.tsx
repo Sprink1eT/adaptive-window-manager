@@ -1,4 +1,4 @@
-// 离线复现（#212）：非零退场期间，superseded 与新一轮到达次序对重复提示的影响。
+// 离线回归（#212）：非零退场期间，superseded 与新一轮到达次序对重复提示的影响。
 // 基于真实 ToastHost / ToastView / 控制器，只把客户端换成合成客户端，
 // 用产品已有的受控时钟入口（now / setTimer）推进时间；退场时长走产品真实入口：
 // 非零 = ToastHost 未强制减少动画时的 tokens.motion.panelMs，零 = forceReducedMotion。
@@ -299,17 +299,10 @@ function withSecondElapsed(gapMs: number, tuples: ExpectedTuple[]): ExpectedTupl
 function expectedFor(def: ScenarioDef, reducedMotion: boolean): SampleRow[] {
   const initial: ExpectedTuple = ["round1-shown", 0, 1, 0, 1, 1, 0];
   if (def.id === "A") {
-    const during = reducedMotion
-      ? [
-          ["first+0", 0, 1, 0, 0, 0, 0] as ExpectedTuple,
-          [`first+${GAP_WITHIN_MS}`, GAP_WITHIN_MS, 1, 0, 0, 0, 0] as ExpectedTuple,
-        ]
-      : [
-          // 实测（当前 main）：superseded 单独到达后正处退场的第一轮同时以“已取代保留卡”和
-          // “退场中的当前卡”出现，共两张，退场卡仍带启用态撤销按钮。零动画没有这一窗口。
-          ["first+0", 0, 2, 0, 1, 1, 1] as ExpectedTuple,
-          [`first+${GAP_WITHIN_MS}`, GAP_WITHIN_MS, 2, 0, 1, 1, 1] as ExpectedTuple,
-        ];
+    const during: ExpectedTuple[] = [
+      ["first+0", 0, 1, 0, 0, 0, 0],
+      [`first+${GAP_WITHIN_MS}`, GAP_WITHIN_MS, 1, 0, 0, 0, 0],
+    ];
     return expectedRows(def, reducedMotion, [initial, ...during, ...withSecondElapsed(GAP_WITHIN_MS, AFTER_SECOND)]);
   }
   if (def.id === "B") {
@@ -320,20 +313,12 @@ function expectedFor(def: ScenarioDef, reducedMotion: boolean): SampleRow[] {
     return expectedRows(def, reducedMotion, [initial, ...both, ...withSecondElapsed(GAP_WITHIN_MS, AFTER_SECOND)]);
   }
   if (def.id === "C") {
-    const during: ExpectedTuple[] = reducedMotion
-      ? [
-          ["first+0", 0, 1, 0, 0, 0, 0],
-          [`first+${MID_EXIT_MS}`, MID_EXIT_MS, 1, 0, 0, 0, 0],
-          [`first+${EXIT_MS}`, EXIT_MS, 1, 0, 0, 0, 0],
-          [`first+${GAP_BEYOND_MS}`, GAP_BEYOND_MS, 1, 0, 0, 0, 0],
-        ]
-      : [
-          // 实测（当前 main）：重复窗口只持续到退场结束（220ms），之后只剩保留卡，新轮到达后恢复各一张。
-          ["first+0", 0, 2, 0, 1, 1, 1],
-          [`first+${MID_EXIT_MS}`, MID_EXIT_MS, 2, 0, 1, 1, 1],
-          [`first+${EXIT_MS}`, EXIT_MS, 1, 0, 0, 0, 0],
-          [`first+${GAP_BEYOND_MS}`, GAP_BEYOND_MS, 1, 0, 0, 0, 0],
-        ];
+    const during: ExpectedTuple[] = [
+      ["first+0", 0, 1, 0, 0, 0, 0],
+      [`first+${MID_EXIT_MS}`, MID_EXIT_MS, 1, 0, 0, 0, 0],
+      [`first+${EXIT_MS}`, EXIT_MS, 1, 0, 0, 0, 0],
+      [`first+${GAP_BEYOND_MS}`, GAP_BEYOND_MS, 1, 0, 0, 0, 0],
+    ];
     return expectedRows(def, reducedMotion, [initial, ...during, ...withSecondElapsed(GAP_BEYOND_MS, AFTER_SECOND)]);
   }
   const both: ExpectedTuple[] = [
@@ -345,7 +330,7 @@ function expectedFor(def: ScenarioDef, reducedMotion: boolean): SampleRow[] {
   return expectedRows(def, reducedMotion, [initial, ...both, ...withSecondElapsed(GAP_BEYOND_MS, AFTER_SECOND)]);
 }
 
-describe("非零退场期间重复提示离线复现（#212）", () => {
+describe("非零退场期间重复提示离线回归（#212）", () => {
   it("产品退场时长入口为 220ms，非零模式取该值", () => {
     expect(EXIT_MS).toBe(220);
   });
@@ -354,39 +339,76 @@ describe("非零退场期间重复提示离线复现（#212）", () => {
     for (const reducedMotion of [false, true]) {
       it(`场景 ${def.id}（先到 ${def.first}，间隔 ${def.gapMs}ms，exitMs=${reducedMotion ? 0 : EXIT_MS}）时间点×指标表`, async () => {
         const rows = await runScenario(def, reducedMotion);
-        console.table(rows);
         expect(rows).toEqual(expectedFor(def, reducedMotion));
       });
     }
   }
 
-  // 理想不变量：同一时刻同一轮至多一张卡。当前 A 非零退场中途实测为两张，故此条预期失败（复现记录，非产品规格）。
-  it.fails("理想不变量：退场中途同一轮至多一张可见卡", async () => {
+  it("退场中途同一轮至多一张可见卡", async () => {
     const rows = await runScenario(SCENARIOS[0], false);
     expect(rows.every((row) => row.roundOneCards <= 1 && row.roundTwoCards <= 1)).toBe(true);
   });
 
-  it("退场中重复出现的第一轮撤销按钮点下去不发撤销命令", async () => {
-    delete document.documentElement.dataset.motion;
-    const clock = new ManualClock(START);
-    const client = new SyntheticToastClient();
-    const view = render(
-      <ToastHost client={client} now={clock.now} setTimer={clock.setTimer} reportSurfaceEmpty />,
-    );
-    await act(async () => {
-      await flush();
-    });
-    await emit(client, roundOneShown());
+  it("保留卡无撤销，新轮到达后唯一的撤销只针对新轮", async () => {
+    const { client, clock, view } = await mountShown();
     await emit(client, roundOneSuperseded(clock.nowMs));
-    const undoButton = [...document.querySelectorAll("button")].find((button) => button.textContent === "撤销");
-    expect(document.querySelectorAll(".toast-card")).toHaveLength(2);
-    expect(undoButton).toBeTruthy();
-    expect((undoButton as HTMLButtonElement).disabled).toBe(false);
+    expect(view.container.querySelectorAll(".toast-card")).toHaveLength(1);
+    expect(view.queryByText("撤销")).toBeNull();
+    await emit(client, roundTwoShown(clock.nowMs));
     await act(async () => {
-      fireEvent.click(undoButton as HTMLButtonElement);
+      fireEvent.click(view.getByRole("button", { name: "撤销" }));
       await flush();
     });
-    expect(client.undoCalls).toEqual([]);
-    view.unmount();
+    expect(client.undoCalls).toEqual(["toast-2"]);
+  });
+
+  it("保留卡在退场时长内到期时旧帧不再出现，空面只报一次", async () => {
+    const { client, clock, view } = await mountShown();
+    await advance(clock, 9000 - MID_EXIT_MS);
+    await emit(client, roundOneSuperseded(clock.nowMs));
+    expect(client.emptyReports).toHaveLength(0);
+    await advance(clock, MID_EXIT_MS);
+    expect(view.container.childElementCount).toBe(0);
+    expect(client.emptyReports).toHaveLength(1);
+    await advance(clock, EXIT_MS);
+    expect(client.emptyReports).toHaveLength(1);
+  });
+
+  it("正常到期仍淡出，撤销立即禁用，退场结束才报空面", async () => {
+    const { client, clock, view } = await mountShown();
+    await advance(clock, 9000);
+    expect(view.getByRole("status").dataset.leaving).toBe("true");
+    expect(view.getByRole("button", { name: "撤销" }).hasAttribute("disabled")).toBe(true);
+    await advance(clock, EXIT_MS - 1);
+    expect(client.emptyReports).toHaveLength(0);
+    await advance(clock, 1);
+    expect(view.container.childElementCount).toBe(0);
+    expect(client.emptyReports).toHaveLength(1);
+  });
+
+  it("另一轮保留卡不阻止当前卡淡出，也不提前报空面", async () => {
+    const { client, clock, view } = await mountShown();
+    await emit(client, { ...roundTwoShown(clock.nowMs), expiresAtMs: clock.nowMs + 1000 });
+    await advance(clock, 1000);
+    expect(view.container.querySelectorAll(".toast-card")).toHaveLength(2);
+    expect(view.getByRole("status").dataset.leaving).toBe("true");
+    await advance(clock, EXIT_MS);
+    expect(view.container.querySelectorAll(".toast-card")).toHaveLength(1);
+    expect(view.queryByRole("status")).toBeNull();
+    expect(client.emptyReports).toHaveLength(0);
   });
 });
+
+async function mountShown() {
+  delete document.documentElement.dataset.motion;
+  const clock = new ManualClock(START);
+  const client = new SyntheticToastClient();
+  const view = render(
+    <ToastHost client={client} now={clock.now} setTimer={clock.setTimer} reportSurfaceEmpty />,
+  );
+  await act(async () => {
+    await flush();
+  });
+  await emit(client, roundOneShown());
+  return { client, clock, view };
+}
