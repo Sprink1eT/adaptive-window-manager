@@ -178,13 +178,14 @@ fn positive_wire_roundtrips() {
         doc["event_names"],
         json!({"group":"ipc://group-list-changed","selection":"ipc://selection-state-changed"})
     );
-    for kind in ["list", "event", "response"] {
+    for kind in ["list", "event"] {
         let entries = doc[format!("{kind}s")].as_object().unwrap();
         assert!(!entries.is_empty());
         for (name, raw) in entries {
             assert_eq!(parse(kind, raw).unwrap(), *raw, "{kind}: {name}");
         }
     }
+    check_responses(&doc);
     for raw in rows(&doc, "selection_events") {
         assert_eq!(parse("selection", raw).unwrap(), *raw);
     }
@@ -195,6 +196,40 @@ fn positive_wire_roundtrips() {
             json!(error),
             json!(IpcError::invalid_argument("caller", "unauthorized_caller"))
         );
+    }
+}
+
+// 共享失败码不能区分命令。独立指定正例类型，缺少确认字段也必须走激活校验。
+fn check_responses(doc: &Value) {
+    let replies = doc["responses"].as_object().unwrap();
+    let activation = [
+        "focus",
+        "identity",
+        "mismatch",
+        "activateMissing",
+        "activateAbsent",
+    ];
+    let removal = [
+        "remove",
+        "gone",
+        "stale",
+        "rollback",
+        "olderList",
+        "olderGroup",
+        "equalConflict",
+        "removeMissing",
+        "removeAbsent",
+    ];
+    let mut keys = activation.into_iter().chain(removal).collect::<Vec<_>>();
+    keys.sort_unstable();
+    let mut actual = replies.keys().map(String::as_str).collect::<Vec<_>>();
+    actual.sort_unstable();
+    assert_eq!(actual, keys);
+    for (key, raw) in replies {
+        let parsed = response(raw, activation.contains(&key.as_str()))
+            .unwrap_or_else(|e| panic!("{key}: {e}"));
+        audit(raw, Some(&parsed)).unwrap();
+        assert_eq!(parsed, *raw, "{key}");
     }
 }
 

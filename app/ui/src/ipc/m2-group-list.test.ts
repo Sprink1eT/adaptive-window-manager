@@ -117,10 +117,23 @@ it("逐值重组列表、通知、写回包、选态和拒绝错误", () => {
   expect(fixture.event_names).toStrictEqual({
     group: "ipc://group-list-changed", selection: "ipc://selection-state-changed",
   });
-  for (const kind of ["list", "event", "response"] as const) {
+  for (const kind of ["list", "event"] as const) {
     for (const [name, value] of entries(kind + "s")) {
       expect(parse(kind, value), name).toStrictEqual(value);
     }
+  }
+  // 两类命令共享失败码，不能用待验的确认字段是否存在来判定正例类型。
+  const activation = ["focus", "identity", "mismatch", "activateMissing", "activateAbsent"];
+  const removal = [
+    "remove", "gone", "stale", "rollback", "olderList", "olderGroup",
+    "equalConflict", "removeMissing", "removeAbsent",
+  ];
+  const replies = entries("responses");
+  expect(replies.map(([key]) => key).sort()).toEqual([...activation, ...removal].sort());
+  for (const [key, value] of replies) {
+    const parsed = response(recordOf(value, key), activation.includes(key));
+    audit(value, parsed);
+    expect(parsed, key).toStrictEqual(value);
   }
   for (const value of rows("selection_events")) expect(parse("selection", value)).toStrictEqual(value);
   for (const value of rows("errors")) {
