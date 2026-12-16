@@ -247,6 +247,10 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
             undo.undo_state()
         };
         self.emit_undo_state(&state);
+        // 非提示路径新提交若使既有提示绑定组不再最新，旧 shown 推 superseded（#170）。
+        if outcome.counts_as_affected {
+            self.toast_supersede_if_stale();
+        }
         self.inner.logger.log(&format!(
             "demo fit window={window_id} pre_visible={} show_cmd={} target={} actual={} outcome={} reason={}",
             format_rect(info.pre_visible),
@@ -353,46 +357,20 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
         }
     }
 
-    /// 撤销最近一组：真实恢复全程执行，返回执行后的终态。
-    pub fn execute_undo_last(&self) -> Result<UndoState, IpcError> {
-        let state = {
-            let mut undo = self.lock_undo();
-            undo.begin_undo()?
-        };
-        self.emit_undo_state(&state);
-        self.run_restore_loop(state)
-    }
-
-    /// 重试失败集：新一轮恢复只处理失败项，返回执行后的终态。
-    pub fn execute_retry_undo(&self) -> Result<UndoState, IpcError> {
-        let state = {
-            let mut undo = self.lock_undo();
-            undo.begin_retry()?
-        };
-        self.emit_undo_state(&state);
-        self.run_restore_loop(state)
-    }
-
-    /// 放弃失败集：逐窗匿名记日志（不记成功），返回终态与交还窗口标识。
-    pub fn execute_abandon_undo(&self) -> Result<(UndoState, Vec<String>), IpcError> {
-        let (state, window_ids) = {
-            let mut undo = self.lock_undo();
-            undo.abandon()?
-        };
-        for window_id in &window_ids {
-            self.inner.logger.log(&format!(
-                "undo abandon window={window_id} outcome=abandoned"
-            ));
-        }
-        self.emit_undo_state(&state);
-        Ok((state, window_ids))
-    }
-
     /// 恢复循环：取项（锁内）→ 恢复（锁外）→ 确认（锁内）→ 发事件，逐项进行。
     /// 直接返回末次 `confirm_restore` 产出的终态，避免间隙新 `Fit` 入队导致误返 `Pending`。
     /// 恢复模式由撤销服务按组记录（自动适配组不还原、含重试轮，#168 返修）；
     /// 不还原写入前先登记自写保护，防止恢复几何被误记为手动调整。
     pub(crate) fn run_restore_loop(&self, initial_state: UndoState) -> Result<UndoState, IpcError> {
+        // 此锁只与后台清理互斥，暂停和退出请求均不取它。
+        let _inflight = self
+            .inner
+            .restore_inflight
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if self.shutting_down() {
+            return Err(IpcError::internal());
+        }
         let no_restore = self.lock_undo().restore_no_restore_mode();
         let mut last_state = initial_state;
         loop {

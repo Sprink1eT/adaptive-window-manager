@@ -137,6 +137,11 @@ pub(super) fn assemble_runtime(
         observation_slot: Some(observation_slot),
     });
     runtime.set_auto_fit_watched_pid(watched_process_id);
+    // M3a 授权默认按本机环境一次置入（main 再以 --autostart 一票否决收紧）：
+    // 未置 env=1 或验收演示模式恒未授权，开关与托盘自动适配项均不可见。
+    runtime.set_auto_fit_authorized(
+        super::auto_fit::auto_fit_dev_env_enabled() && mode == LaunchMode::Normal,
+    );
     logger.log(&format!(
         "runtime created mode={} acceptance_demo={}",
         mode.as_str(),

@@ -8,6 +8,12 @@
 pub mod auto_fit;
 #[cfg(windows)]
 pub mod auto_fit_observe;
+pub mod auto_fit_toast;
+pub mod auto_fit_toast_commands;
+pub mod auto_fit_toast_hold;
+pub mod auto_fit_toast_ipc;
+mod auto_fit_toast_surface;
+pub mod auto_fit_toast_sync;
 pub mod demo_actions;
 pub mod demo_dispatcher;
 pub mod hotkey_apply;
@@ -16,16 +22,22 @@ pub mod logging;
 pub mod probe_diag;
 pub mod production;
 pub mod store_port;
+pub mod toast_window;
 pub mod tray_bridge;
+pub use auto_fit_toast_ipc::launch_args_have_autostart;
 pub use store_port::{RealStore, StorePort};
 #[cfg(test)]
 #[cfg(windows)]
 mod tests;
 pub mod undo_service;
+#[cfg(not(windows))]
+pub(crate) mod unsupported_backend;
 #[cfg(windows)]
 pub mod win32_backend;
 pub mod window_ids;
 use std::sync::{Arc, Mutex, MutexGuard};
+#[cfg(not(windows))]
+pub use unsupported_backend::{UnsupportedSnapshot, UnsupportedWindowBackend};
 
 use wm_store::StoreError;
 
@@ -93,7 +105,9 @@ struct AppRuntimeInner<B: WindowBackend, S: StorePort> {
     tray_state: Mutex<tray_bridge::TrayState>, // 暂停标志与刷新回调同锁（见 tray_bridge）
     demo_worker: Mutex<Option<std::thread::JoinHandle<()>>>,
     started: Mutex<bool>,
-    shutdown_done: Mutex<bool>,
+    restore_inflight: Mutex<()>,
+    shutdown_requested: std::sync::atomic::AtomicBool,
+    shutdown_complete: std::sync::OnceLock<()>,
 }
 
 /// 后端协调器（Tauri 状态）：克隆只复制 `Arc` 内核，一切状态在同一内核内。
@@ -171,7 +185,9 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
                 tray_state: Mutex::new(tray_bridge::TrayState::default()),
                 demo_worker: Mutex::new(None),
                 started: Mutex::new(false),
-                shutdown_done: Mutex::new(false),
+                restore_inflight: Mutex::new(()),
+                shutdown_requested: std::sync::atomic::AtomicBool::new(false),
+                shutdown_complete: std::sync::OnceLock::new(),
             }),
         }
     }
@@ -205,17 +221,59 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
         self.register_startup_hotkeys()
     }
 
-    /// 优雅退出：停演示线程并 join、注销全部热键、关闭存储（幂等）。
+    pub(crate) fn shutting_down(&self) -> bool {
+        self.inner
+            .shutdown_requested
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub fn shutdown_complete(&self) -> bool {
+        self.inner.shutdown_complete.get().is_some()
+    }
+
+    /// 托盘和注册失败共用。立刻封住新写入，等待外部调用和 join 只在后台发生。
+    pub(crate) fn request_shutdown(&self, finish: impl FnOnce() + Send + 'static)
+    where
+        B: 'static,
+        S: 'static,
+    {
+        self.inner
+            .shutdown_requested
+            .store(true, std::sync::atomic::Ordering::Release);
+        let runtime = self.clone();
+        std::thread::spawn(move || {
+            runtime.shutdown();
+            finish();
+        });
+    }
+
+    /// 同步调用者也必须等清理真正完成，不能把已请求当作已完成。
     pub fn shutdown(&self) {
+        self.inner
+            .shutdown_requested
+            .store(true, std::sync::atomic::Ordering::Release);
+        self.inner
+            .shutdown_complete
+            .get_or_init(|| self.drain_runtime());
+    }
+
+    fn drain_runtime(&self) {
+        // 恢复可能由命令线程执行，不能只靠 join 自动适配线程覆盖它。
+        // 已请求退出后不再准入新恢复，等当前恢复确认后立即放锁，再退订、join。
+        drop(
+            self.inner
+                .restore_inflight
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
+        );
         {
-            let mut done = match self.inner.shutdown_done.lock() {
-                Ok(guard) => guard,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            if *done {
-                return;
-            }
-            *done = true;
+            let _guard = self
+                .inner
+                .auto_fit
+                .lifecycle
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            self.change_auto_fit_locked(false);
         }
         self.stop_auto_fit_local();
         self.inner.dispatcher.stop();
@@ -275,76 +333,6 @@ pub type ProductionWindowBackend = UnsupportedWindowBackend;
 
 /// 生产运行时：真实窗口后端（Windows）或不支持平台占位后端。
 pub type ProductionRuntime = AppRuntime<ProductionWindowBackend, RealStore>;
-
-/// 非 Windows 占位窗口后端：所有动窗路径 Fail-Closed（本产品仅支持 Windows）。
-#[cfg(not(windows))]
-pub struct UnsupportedWindowBackend;
-
-#[cfg(not(windows))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct UnsupportedSnapshot {
-    pub key: u64,
-}
-
-#[cfg(not(windows))]
-impl demo_actions::WindowBackend for UnsupportedWindowBackend {
-    type Identity = u64;
-    type Snapshot = UnsupportedSnapshot;
-
-    fn is_pm_v2(&self) -> bool {
-        false
-    }
-    fn snapshot_foreground(&self) -> demo_actions::ForegroundRt<Self::Snapshot> {
-        demo_actions::ForegroundRt::NoForeground
-    }
-    fn identity_of(&self, snapshot: &Self::Snapshot) -> Self::Identity {
-        snapshot.key
-    }
-    fn snapshot_info(&self, _snapshot: &Self::Snapshot) -> demo_actions::SnapshotInfo {
-        demo_actions::SnapshotInfo {
-            pre_visible: None,
-            show_cmd: 0,
-        }
-    }
-    fn check_privacy(
-        &self,
-        _snapshot: &Self::Snapshot,
-        _local_only: &[String],
-    ) -> demo_actions::PrivacyRt {
-        demo_actions::PrivacyRt::RefusedUnverifiable {
-            reason_code: "unsupported_platform".to_owned(),
-        }
-    }
-    fn check_elevation(&self, _snapshot: &Self::Snapshot) -> demo_actions::ElevationRt {
-        demo_actions::ElevationRt::Blocked {
-            reason_code: "unsupported_platform".to_owned(),
-        }
-    }
-    fn work_area(
-        &self,
-        _snapshot: &Self::Snapshot,
-    ) -> Result<wm_core::frame_geometry::Rect, String> {
-        Err("unsupported_platform".to_owned())
-    }
-    fn write_snapshot(
-        &self,
-        _snapshot: &Self::Snapshot,
-        _target: wm_core::frame_geometry::Rect,
-    ) -> demo_actions::WriteSummary {
-        demo_actions::WriteSummary {
-            counts_as_affected: false,
-            outcome_kind: "unsupported".to_owned(),
-            reason_code: "unsupported_platform".to_owned(),
-            actual: None,
-        }
-    }
-    fn restore_snapshot(&self, _snapshot: &Self::Snapshot) -> demo_actions::RestoreSummary {
-        demo_actions::RestoreSummary {
-            succeeded: false,
-            reason_code: "unsupported_platform".to_owned(),
-        }
-    }
-}
 
 /// 错误码映射（只进匿名日志）：按变体而非文案。
 pub fn ipc_error_code(error: &IpcError) -> &'static str {

@@ -11,13 +11,22 @@ use wm_core::tray::{TrayLaunchMode, TrayRuntimeInputs};
 use super::demo_actions::WindowBackend;
 use super::{AppRuntime, LaunchMode, StorePort};
 
-/// 托盘刷新回调：收到输入快照后负责回到主线程更新托盘呈现。
-pub type TrayRefreshCallback = Arc<dyn Fn(TrayRuntimeInputs) + Send + Sync>;
+/// 托盘刷新快照：M1 输入之外带 M3a 开关维度——Some(checked) 表示已授权
+/// 且自动适配开关的勾选态，None 表示未授权（不显示自动适配项）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TrayRefreshSnapshot {
+    pub inputs: TrayRuntimeInputs,
+    pub auto_fit_checked: Option<bool>,
+}
+
+/// 托盘刷新回调：收到刷新快照后负责回到主线程更新托盘呈现。
+pub type TrayRefreshCallback = Arc<dyn Fn(TrayRefreshSnapshot) + Send + Sync>;
 
 /// 托盘桥状态：暂停标志与刷新回调同锁一处，避免快照出现半旧半新。
 #[derive(Default)]
 pub struct TrayState {
     paused: bool,
+    resume_after_ms: Option<u64>,
     refresh: Option<TrayRefreshCallback>,
 }
 
@@ -31,18 +40,35 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
         state.refresh = Some(callback);
     }
 
-    /// 当前是否存在可暂停功能：仅验收模式且有活跃注册热键时才为真。
+    /// 当前是否存在可暂停功能：验收模式活跃热键，或已授权的自动适配（#170）。
     ///
-    /// 普通启动恒为假（不注册任何热键，暂停菜单没有作用对象）；活跃
-    /// 热键被全部解绑或启动全部被占用跳过时同样为假，避免出现一个
-    /// 点了没有任何效果的「暂停」按钮。
+    /// 普通启动未授权时恒为假，暂停菜单没有作用对象（M1 行为不变）；
+    /// 授权后自动适配本身就是可暂停功能，即使开关关闭，暂停维度仍需
+    /// 可切换可辨识（组合态 false/true），故授权即计入、不看开关值。
     pub fn has_pauseable_feature(&self) -> bool {
+        if self.auto_fit_authorized() && self.inner.mode == LaunchMode::Normal {
+            return true;
+        }
         if self.inner.mode != LaunchMode::AcceptanceDemo {
             return false;
         }
         match self.inner.hotkeys.active_registered() {
             Ok(active) => !active.is_empty(),
             Err(_) => false,
+        }
+    }
+
+    /// 托盘自动适配勾选态：授权才有值（开关原始态），未授权恒 None 不露面。
+    pub fn auto_fit_tray_checked(&self) -> Option<bool> {
+        self.auto_fit_authorized()
+            .then(|| self.is_auto_fit_dev_enabled())
+    }
+
+    /// 组装一次托盘刷新快照（输入面 + 自动适配维度同源同刻）。
+    pub fn tray_refresh_snapshot(&self) -> TrayRefreshSnapshot {
+        TrayRefreshSnapshot {
+            inputs: self.tray_inputs(),
+            auto_fit_checked: self.auto_fit_tray_checked(),
         }
     }
 
@@ -72,6 +98,18 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
         }
     }
 
+    /// CREATE 和恢复共用单调时钟。边界同毫秒无法证明先后，保守跳过。
+    pub(super) fn eligible_since_resume(&self, appeared_at_ms: u64) -> bool {
+        let state = self
+            .inner
+            .tray_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        !state.paused
+            && state.resume_after_ms.is_none_or(|end| appeared_at_ms > end)
+            && !self.shutting_down()
+    }
+
     /// 切换暂停/恢复：先让热键后端真正切换，成功才更新内存标志。
     ///
     /// 后端先行是为了避免状态撕裂——若先改内存再调后端失败，托盘
@@ -84,15 +122,10 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
         let transition = self
             .inner
             .auto_fit
-            .lifecycle
+            .pause_transition
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        if *self
-            .inner
-            .shutdown_done
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-        {
+        if self.shutting_down() {
             return false;
         }
         let next = !self.paused_state();
@@ -105,20 +138,20 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
                 Ok(guard) => guard,
                 Err(poisoned) => poisoned.into_inner(),
             };
+            // 暂停仍接收手调和销毁事件；恢复只接受此刻之后的 CREATE。
+            if !next {
+                guard.resume_after_ms = Some(self.inner.windows.tick_ms());
+            }
             guard.paused = next;
-        }
-        let success = !self.is_auto_fit_dev_enabled() || self.change_auto_fit_locked(true, true);
-        if !success {
-            self.inner
-                .logger
-                .log("auto_fit pause transition failed switch=off");
         }
         drop(transition);
         self.inner
             .logger
             .log(&format!("tray pause toggled paused={next}"));
+        // 暂停只影响未来适配资格：同步快照维度但不改开关、不动已发提示。
+        self.sync_auto_fit_switch_state();
         self.refresh_tray();
-        success
+        true
     }
 
     /// 请求撤销上一步：仅验收模式且可撤销时投递到演示工作线程。
@@ -148,7 +181,7 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
             state.refresh.clone()
         };
         if let Some(callback) = callback {
-            callback(self.tray_inputs());
+            callback(self.tray_refresh_snapshot());
         }
     }
 }

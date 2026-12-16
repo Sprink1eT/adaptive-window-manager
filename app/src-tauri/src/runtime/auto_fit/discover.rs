@@ -59,7 +59,7 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
     ) -> Option<PendingAutoFit<B>> {
         let serial = gate.window_id.raw();
         let (effective, generation) = self.auto_fit_switch();
-        if generation != source_generation {
+        if generation != source_generation || !self.eligible_since_resume(appeared_at_ms) {
             self.audit_skip(serial, appeared_at_ms, "stale_observation_source");
             return None;
         }

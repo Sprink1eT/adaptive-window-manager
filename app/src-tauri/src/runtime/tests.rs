@@ -6,7 +6,10 @@
 mod auto_fit;
 mod auto_fit_lifecycle;
 mod auto_fit_probe;
+mod auto_fit_toast;
+mod auto_fit_toast_service;
 mod demo;
+mod event_delivery;
 mod hotkey_cases;
 mod hotkey_fake;
 mod hotkey_rebind;
@@ -80,6 +83,7 @@ pub(crate) struct FakeStore {
     pub inner: Mutex<Option<SettingsStore>>,
     pub fail_bindings: std::sync::atomic::AtomicBool,
     pub fail_local_only: std::sync::atomic::AtomicBool,
+    pub manual_puts: std::sync::atomic::AtomicUsize,
     pub closed: std::sync::atomic::AtomicBool,
 }
 
@@ -89,6 +93,7 @@ impl FakeStore {
             inner: Mutex::new(Some(SettingsStore::open_in_memory().expect("内存库应打开"))),
             fail_bindings: std::sync::atomic::AtomicBool::new(false),
             fail_local_only: std::sync::atomic::AtomicBool::new(false),
+            manual_puts: std::sync::atomic::AtomicUsize::new(0),
             closed: std::sync::atomic::AtomicBool::new(false),
         }
     }
@@ -165,6 +170,8 @@ impl StorePort for FakeStore {
         &self,
         record: &wm_store::ManualGeometry,
     ) -> Result<wm_store::ManualGeometry, StoreError> {
+        self.manual_puts
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.inner
             .lock()
             .unwrap()
@@ -216,6 +223,11 @@ pub(crate) fn build_runtime(mode: LaunchMode, start: bool) -> (FakeRuntime, Test
         logger.clone(),
         emitter.clone(),
     );
+    // 测试装配默认授权普通模式运行时（自动适配单测据此启用开关）；
+    // M1 未授权场景由用例显式 set_auto_fit_authorized(false) 对齐。
+    if mode == LaunchMode::Normal {
+        runtime.set_auto_fit_authorized(true);
+    }
     assert!(runtime
         .inner
         .auto_fit

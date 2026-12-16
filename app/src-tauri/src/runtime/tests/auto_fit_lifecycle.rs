@@ -33,6 +33,7 @@ fn production_switch_serializes_install_restart_queue_and_exit() {
     ));
     std::fs::create_dir(&dir).unwrap();
     let runtime = assemble_runtime(LaunchMode::Normal, &dir, None).unwrap();
+    runtime.set_auto_fit_authorized(true);
     let stops = Arc::new(AtomicUsize::new(0));
     let counter = stops.clone();
     let installs = AtomicUsize::new(0);
@@ -41,7 +42,7 @@ fn production_switch_serializes_install_restart_queue_and_exit() {
     let ready = barrier.clone();
     runtime.bind_observer(Box::new(move |_, sink| {
         let n = installs.fetch_add(1, Ordering::SeqCst);
-        if n == 0 {
+        if n == 0 || n == 5 {
             return Err("injected".into());
         }
         // 安装期间入队，必须等整次切换发布成功后才能分发。
@@ -106,9 +107,51 @@ fn production_switch_serializes_install_restart_queue_and_exit() {
         assert!(std::time::Instant::now() < deadline);
         std::thread::yield_now();
     }
+    assert!(runtime.toggle_pause());
+    assert!(runtime.is_auto_fit_dev_enabled());
+    assert!(!runtime.auto_fit_switch().0);
+    assert!(
+        runtime.inner.auto_fit.observation.lock().unwrap().is_some(),
+        "暂停期间手调观察器必须保留"
+    );
+    let generation = runtime.auto_fit_switch().1;
+    assert!(runtime.begin_observation(generation).is_some());
+    assert!(runtime.toggle_pause());
+    assert_eq!(runtime.auto_fit_switch(), (true, generation));
+    assert!(recv.try_recv().is_err());
+    // 暂停中切换开关仍安装观察器，重装失败必须回退关闭。
+    assert!(runtime.toggle_pause());
+    assert!(runtime.toggle_auto_fit_from_tray());
+    assert!(runtime.begin_observation(generation).is_none());
+    assert!(runtime.toggle_auto_fit_from_tray());
+    recv.recv_timeout(std::time::Duration::from_secs(3))
+        .unwrap();
+    assert!(runtime.inner.auto_fit.observation.lock().unwrap().is_some());
+    assert!(!runtime.auto_fit_switch().0);
+    assert!(runtime.toggle_pause());
+    assert_new_serial(&runtime);
+    assert!(runtime.toggle_auto_fit_from_tray());
+    assert!(!runtime.toggle_auto_fit_from_tray());
+    assert!(!runtime.is_auto_fit_dev_enabled());
+    assert!(!runtime.auto_fit_paused());
+    assert!(runtime.inner.auto_fit.observation.lock().unwrap().is_none());
+    assert!(runtime.toggle_auto_fit_from_tray());
+    assert!(runtime.auto_fit_switch().0);
+    recv.recv_timeout(std::time::Duration::from_secs(3))
+        .unwrap();
+    assert!(runtime.toggle_auto_fit_from_tray());
+    assert!(!runtime.is_auto_fit_dev_enabled());
+    assert!(runtime.toggle_auto_fit_from_tray());
+    recv.recv_timeout(std::time::Duration::from_secs(3))
+        .unwrap();
+    runtime.set_auto_fit_authorized(false);
+    assert!(!runtime.toggle_auto_fit_from_tray());
+    assert!(runtime.inner.auto_fit.observation.lock().unwrap().is_none());
+    runtime.set_auto_fit_authorized(true);
+    assert!(runtime.enable_auto_fit_dev());
     runtime.shutdown();
     assert!(!runtime.enable_auto_fit_dev());
-    assert_eq!(stops.load(Ordering::SeqCst), 3);
+    assert_eq!(stops.load(Ordering::SeqCst), 7);
     assert!(runtime.inner.auto_fit.worker.lock().unwrap().is_none());
     assert!(runtime.inner.auto_fit.worker_tx.lock().unwrap().is_none());
     assert!(runtime.inner.auto_fit.observation.lock().unwrap().is_none());

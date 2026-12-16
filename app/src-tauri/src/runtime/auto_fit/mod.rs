@@ -34,6 +34,9 @@ pub fn auto_fit_dev_env_enabled() -> bool {
     std::env::var(DEV_ENV_KEY).as_deref() == Ok("1")
 }
 
+/// M3a 授权判定入口再导出（实现收口在 auto_fit_toast_ipc，便于本文件瘦身）。
+pub use super::auto_fit_toast_ipc::auto_fit_dev_authorized;
+
 /// 结果审计旁路类型（验收装配用；生产路径不设置）。
 pub(crate) type OutcomeTap = Arc<dyn Fn(&AutoFitAuditRecord) + Send + Sync>;
 /// 观察事件旁路类型（验收装配用；生产路径不设置）。
@@ -57,8 +60,8 @@ pub struct AutoFitAuditRecord {
 /// 开发开关状态：与托盘暂停、正式用户偏好严格分离，重启回默认关闭。
 #[derive(Clone, Copy)]
 pub(super) struct DevSwitch {
-    enabled: bool,
-    generation: u64,
+    pub(super) enabled: bool,
+    pub(super) generation: u64,
 }
 
 /// 观察运行时共享槽：生产装配时由 `Win32WindowBackend` 与协调器共用同一槽，
@@ -76,9 +79,16 @@ pub struct AutoFitState {
     pub(super) prewrite_delay_ms: Mutex<u64>,
     /// 只读审计旁路（判定结果统计；未设置时零开销短路）。
     pub(super) outcome_tap: Mutex<Option<OutcomeTap>>,
+    /// M3a 开发授权（#170）：默认未授权，开关恒关、托盘不露面；仅生产装配
+    /// 在 env=1 且非演示/非自启时置真，前端无任何置真入口。
+    pub(super) authorized: Mutex<bool>,
+    /// M3a 提示与开关会话服务（sessionId/stateVersion/toastSeq 与墓碑同锁）。
+    pub(super) toast: Mutex<super::auto_fit_toast::AutoFitToastService>,
     #[cfg(windows)]
     pub(super) observation: ObservationSlot,
-    /// 启停、暂停与分发共用；退出取走线程后先解锁再 join。
+    /// 暂停只串行化热键切换与标志更新，不等观察器或写窗。
+    pub(super) pause_transition: Mutex<()>,
+    /// 安装、分发与写入收尾相互串行；退出只在后台获取。
     pub(super) lifecycle: Mutex<()>,
     pub(super) install: std::sync::OnceLock<Box<dyn Fn(u64) -> bool + Send + Sync>>,
     #[cfg(windows)]
@@ -107,8 +117,14 @@ impl AutoFitState {
             watched_pid: Mutex::new(None),
             prewrite_delay_ms: Mutex::new(0),
             outcome_tap: Mutex::new(None),
+            authorized: Mutex::new(false),
+            toast: Mutex::new(super::auto_fit_toast::AutoFitToastService::new(
+                super::auto_fit_toast_ipc::next_auto_fit_session_id(),
+                super::logging::now_ms(),
+            )),
             #[cfg(windows)]
             observation: Arc::new(Mutex::new(None)),
+            pause_transition: Mutex::new(()),
             lifecycle: Mutex::new(()),
             install: std::sync::OnceLock::new(),
             #[cfg(windows)]
@@ -147,30 +163,6 @@ pub(crate) trait AutoFitObservationHandle: Send {
         &self,
         identity: &wm_win::window_snapshot::WindowIdentity,
     ) -> bool;
-}
-
-#[cfg(windows)]
-impl AutoFitObservationHandle for wm_win::window_observation::WindowObservationRuntime {
-    fn shutdown(&mut self) -> Result<(), String> {
-        self.shutdown().map_err(|e| e.to_string())
-    }
-    fn wait_state(
-        &self,
-        window: &wm_win::window_observation::ObservedWindow,
-    ) -> wm_core::auto_fit_policy::WaitInteractionState {
-        self.wait_interaction_state(window)
-            .unwrap_or(wm_core::auto_fit_policy::WaitInteractionState::Unknown)
-    }
-    fn mark_if_idle(&self, window: &wm_win::window_observation::ObservedWindow) -> bool {
-        self.mark_if_idle(window).unwrap_or(false)
-    }
-    fn mark_programmatic_identity(
-        &self,
-        identity: &wm_win::window_snapshot::WindowIdentity,
-    ) -> bool {
-        self.mark_programmatic_by_identity(identity)
-            .unwrap_or(false)
-    }
 }
 
 /// 记录指纹：发现期与写前各读一次存储记录比对，变化即放弃旧候选。
@@ -224,7 +216,31 @@ pub(super) fn app_id_from_key_text(key: &str) -> Option<AppId> {
 }
 
 impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
-    /// 当前开关快照：返回 (有效启用, 代次)；有效 = 开发开且未暂停。
+    /// 暂停只限制新窗资格，合法手调仍须流向记录器。
+    pub(super) fn begin_observation(
+        &self,
+        generation: u64,
+    ) -> Option<std::sync::MutexGuard<'_, ()>> {
+        let dispatch = self
+            .inner
+            .auto_fit
+            .lifecycle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let switch = *self
+            .inner
+            .auto_fit
+            .switch
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        (switch.enabled
+            && switch.generation == generation
+            && self.auto_fit_authorized()
+            && !self.shutting_down())
+        .then_some(dispatch)
+    }
+
+    /// 当前开关快照：返回 (有效启用, 代次)；有效 = 已授权且开发开且未暂停。
     pub(super) fn auto_fit_switch(&self) -> (bool, u64) {
         let (enabled, generation) = {
             let guard = match self.inner.auto_fit.switch.lock() {
@@ -233,47 +249,65 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
             };
             (guard.enabled, guard.generation)
         };
-        (enabled && !self.auto_fit_paused(), generation)
+        (
+            enabled
+                && self.auto_fit_authorized()
+                && !self.auto_fit_paused()
+                && !self.shutting_down(),
+            generation,
+        )
     }
 }
 
 impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
-    /// 开发开关原始态（不含暂停叠加），供诊断与测试。
-    pub fn is_auto_fit_dev_enabled(&self) -> bool {
-        match self.inner.auto_fit.switch.lock() {
-            Ok(guard) => guard.enabled,
-            Err(poisoned) => poisoned.into_inner().enabled,
-        }
-    }
-
-    /// 显式切换开发开关（默认关闭；验收演示模式拒绝启用）。
-    /// 每次真实切换递增代次；启用时以存储快照种子策略缓存。
-    pub fn set_auto_fit_dev_enabled(&self, enabled: bool) -> bool {
-        let _guard = self
+    /// 撤销授权时同步关闭开关并退订，托盘无授权入口。
+    pub fn set_auto_fit_authorized(&self, authorized: bool) {
+        let guard = self
             .inner
             .auto_fit
             .lifecycle
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        self.change_auto_fit_locked(enabled, false)
+        *self
+            .inner
+            .auto_fit
+            .authorized
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = authorized;
+        if !authorized {
+            self.change_auto_fit_locked(false);
+        }
+        drop(guard);
+        self.sync_auto_fit_switch_state();
     }
 
-    /// 暂停保留勾选，但退订旧来源；恢复须重新枚举基线。
-    pub(super) fn change_auto_fit_locked(&self, enabled: bool, pause_changed: bool) -> bool {
+    /// 显式切换开发开关（默认关闭；验收演示模式与未授权一律拒绝启用）。
+    /// 每次真实切换递增代次；启用时以存储快照种子策略缓存；
+    /// 真实变化同步到 M3a 快照服务（stateVersion +1 并定向通知 main）。
+    pub fn set_auto_fit_dev_enabled(&self, enabled: bool) -> bool {
+        let guard = self
+            .inner
+            .auto_fit
+            .lifecycle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let result = self.change_auto_fit_locked(enabled);
+        drop(guard);
+        self.sync_auto_fit_switch_state();
+        result
+    }
+    pub(super) fn change_auto_fit_locked(&self, enabled: bool) -> bool {
         if enabled
-            && (self.inner.mode == LaunchMode::AcceptanceDemo
-                || *self
-                    .inner
-                    .shutdown_done
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner()))
+            && (!self.auto_fit_authorized()
+                || self.inner.mode == LaunchMode::AcceptanceDemo
+                || self.shutting_down())
         {
             return false;
         }
         let state = &self.inner.auto_fit;
         let generation = {
             let mut switch = state.switch.lock().unwrap_or_else(|e| e.into_inner());
-            if switch.enabled == enabled && !pause_changed {
+            if switch.enabled == enabled {
                 return true;
             }
             switch.enabled = false;
@@ -284,7 +318,7 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
         if !self.retire_observer() {
             return false;
         }
-        if enabled && !self.auto_fit_paused() {
+        if enabled {
             if !state
                 .install
                 .get()
@@ -377,13 +411,21 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
 
     /// 自动适配撤销：恢复模式由撤销服务按组记录（不还原含重试轮）；
     /// 不还原写入前经后端钩子登记自写保护（在恢复循环内逐项执行）。
+    /// 无绑定入口：执行后与 undo_last 同步提示相位（#170）。
     pub fn execute_auto_fit_undo_last(&self) -> Result<UndoState, IpcError> {
-        let state = {
-            let mut undo = self.lock_undo();
-            undo.begin_undo()?
-        };
-        self.emit_undo_state(&state);
-        self.run_restore_loop(state)
+        self.execute_undo_last()
+    }
+}
+
+/// 非 Windows 托盘切换桩：无观察运行时，只切换授权内的原始开关位
+/// （产品仅支持 Windows，此路只为全 workspace 编译，动窗路径恒拒绝）。
+#[cfg(not(windows))]
+impl AppRuntime<super::ProductionWindowBackend, super::RealStore> {
+    pub fn toggle_auto_fit_from_tray(&self) -> bool {
+        if !self.auto_fit_authorized() {
+            return false;
+        }
+        self.set_auto_fit_dev_enabled(!self.is_auto_fit_dev_enabled())
     }
 }
 
@@ -406,40 +448,5 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
             }
         }
         true
-    }
-
-    /// 退出收敛：关开关、停观察、停工作线程（幂等，由 `shutdown` 调用）。
-    pub(crate) fn stop_auto_fit_local(&self) {
-        let _guard = self
-            .inner
-            .auto_fit
-            .lifecycle
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        {
-            let mut guard = match self.inner.auto_fit.switch.lock() {
-                Ok(g) => g,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            guard.enabled = false;
-            guard.generation = guard.generation.saturating_add(1);
-        }
-        #[cfg(windows)]
-        {
-            self.retire_observer();
-            let tx = match self.inner.auto_fit.worker_tx.lock() {
-                Ok(mut g) => g.take(),
-                Err(poisoned) => poisoned.into_inner().take(),
-            };
-            drop(tx);
-            let worker = match self.inner.auto_fit.worker.lock() {
-                Ok(mut g) => g.take(),
-                Err(poisoned) => poisoned.into_inner().take(),
-            };
-            drop(_guard);
-            if let Some(handle) = worker {
-                let _ = handle.join();
-            }
-        }
     }
 }

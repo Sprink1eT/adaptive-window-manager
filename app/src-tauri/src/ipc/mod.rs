@@ -3,6 +3,8 @@
 //! 本模块是线缆形状的后端一侧：类型、错误、版本判定与命令签名。
 //! 本任务不接真实平台调用；后续接入 75/76/78 时只替换命令函数体。
 
+pub mod auto_fit;
+pub mod auto_fit_auth;
 pub mod commands;
 pub mod error;
 pub mod types;
@@ -28,3 +30,7 @@ pub const EVENT_OPERATION_PROGRESS: &str = "ipc://operation-progress";
 #[allow(dead_code)]
 /// 长操作终态事件名。
 pub const EVENT_OPERATION_FINISHED: &str = "ipc://operation-finished";
+/// 开关状态变化事件名（只定向投递 main，见 runtime/logging 发射点）。
+pub const EVENT_AUTO_FIT_STATE_CHANGED: &str = "ipc://auto-fit-state-changed";
+/// 提示变化事件名（只定向投递 auto-fit-toast，绝不广播）。
+pub const EVENT_AUTO_FIT_TOAST_CHANGED: &str = "ipc://auto-fit-toast-changed";

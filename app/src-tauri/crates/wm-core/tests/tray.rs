@@ -1,8 +1,8 @@
 use wm_core::tray::{
     build_tray_presentation, ExitCoordinator, ExitDecision, ExitTrigger, TrayIconKind,
-    TrayLaunchMode, TrayMenuAction, TrayMenuItem, TrayRuntimeInputs, LABEL_PAUSE, LABEL_QUIT,
-    LABEL_RESUME, LABEL_UNDO, MENU_ID_QUIT, MENU_ID_TOGGLE_PAUSE, MENU_ID_UNDO, TOOLTIP_ACTIVE,
-    TOOLTIP_PAUSED,
+    TrayLaunchMode, TrayMenuAction, TrayMenuItem, TrayRuntimeInputs, LABEL_OPEN_MAIN, LABEL_PAUSE,
+    LABEL_QUIT, LABEL_RESUME, LABEL_UNDO, MENU_ID_OPEN_MAIN, MENU_ID_QUIT, MENU_ID_TOGGLE_PAUSE,
+    MENU_ID_UNDO, TOOLTIP_ACTIVE, TOOLTIP_PAUSED,
 };
 
 fn action_of(item: &TrayMenuItem) -> TrayMenuAction {
@@ -27,7 +27,7 @@ fn all_sixteen_input_combinations_satisfy_invariants() {
                     let effective_paused = has_pauseable_feature && paused;
                     let show_undo = mode == TrayLaunchMode::AcceptanceDemo && can_undo;
 
-                    // 精确期望序列：撤销（可选）→ 暂停/恢复（可选）→ 退出。
+                    // 精确期望序列：撤销（可选）→ 暂停/恢复（可选）→ 打开适窗 → 退出。
                     let mut expected_actions = Vec::new();
                     if show_undo {
                         expected_actions.push(TrayMenuAction::UndoLast);
@@ -35,11 +35,16 @@ fn all_sixteen_input_combinations_satisfy_invariants() {
                     if has_pauseable_feature {
                         expected_actions.push(TrayMenuAction::TogglePause);
                     }
+                    expected_actions.push(TrayMenuAction::OpenMain);
                     expected_actions.push(TrayMenuAction::Quit);
                     let actual_actions: Vec<_> = presentation.items.iter().map(action_of).collect();
                     assert_eq!(actual_actions, expected_actions, "{inputs:?}");
 
-                    // 末项恒为可用的退出，且全部生成项都可用（无灰色占位）。
+                    // 倒数第二项恒为打开适窗且文案正确，末项恒为退出，全部项都可用。
+                    let open_main = presentation.items[presentation.items.len() - 2];
+                    assert_eq!(open_main.action, TrayMenuAction::OpenMain, "{inputs:?}");
+                    assert_eq!(open_main.label, LABEL_OPEN_MAIN, "{inputs:?}");
+                    assert!(open_main.enabled, "{inputs:?}");
                     let last = presentation.items.last().expect("至少有退出项");
                     assert_eq!(last.action, TrayMenuAction::Quit, "{inputs:?}");
                     assert_eq!(last.label, LABEL_QUIT, "{inputs:?}");
@@ -130,8 +135,9 @@ fn paused_without_pauseable_feature_never_presents_paused() {
     assert!(!presentation.is_effectively_paused());
     assert_eq!(presentation.icon, TrayIconKind::Active);
     assert_eq!(presentation.tooltip, TOOLTIP_ACTIVE);
-    assert_eq!(presentation.items.len(), 1);
-    assert_eq!(presentation.items[0].action, TrayMenuAction::Quit);
+    assert_eq!(presentation.items.len(), 2, "仅剩打开适窗 + 退出");
+    assert_eq!(presentation.items[0].action, TrayMenuAction::OpenMain);
+    assert_eq!(presentation.items[1].action, TrayMenuAction::Quit);
 }
 
 #[test]
@@ -140,15 +146,18 @@ fn constants_and_menu_action_id_round_trip() {
     assert_eq!(TOOLTIP_PAUSED, "自适应窗口管理器（已暂停）");
     assert_eq!(MENU_ID_UNDO, "undo_last");
     assert_eq!(MENU_ID_TOGGLE_PAUSE, "toggle_pause");
+    assert_eq!(MENU_ID_OPEN_MAIN, "open_main");
     assert_eq!(MENU_ID_QUIT, "quit");
     assert_eq!(LABEL_UNDO, "撤销上一步");
     assert_eq!(LABEL_PAUSE, "暂停");
     assert_eq!(LABEL_RESUME, "恢复");
+    assert_eq!(LABEL_OPEN_MAIN, "打开适窗");
     assert_eq!(LABEL_QUIT, "退出");
 
     for (action, id) in [
         (TrayMenuAction::UndoLast, MENU_ID_UNDO),
         (TrayMenuAction::TogglePause, MENU_ID_TOGGLE_PAUSE),
+        (TrayMenuAction::OpenMain, MENU_ID_OPEN_MAIN),
         (TrayMenuAction::Quit, MENU_ID_QUIT),
     ] {
         assert_eq!(action.id(), id);
