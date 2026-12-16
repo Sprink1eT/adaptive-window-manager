@@ -217,6 +217,8 @@
 
 #153 的 `m2-group-v1.json`、双端镜像测试及 [#152](../spikes/2026-12-14-m2-narrow-validation.md) / [#156](../spikes/2026-12-14-m2-reconnect-stale-pull-validation.md) 只作历史回归。原 `get_group_state({}) → {group}`（单组、墓碑或 null）、`ipc://group-state-changed`（裸 GroupSnapshot）、`remove_group_member` 和 `activate_group_member`（单组结果）不扩形、不接入多组权限、不为多组端注册别名。原单标签、换组覆盖、逐窗按键规则止于历史版本。选态命令与事件原形复用。新旧端只凭握手无法判定支持，须按下文独立探测。禁止从 `list_windows`、`ipc://windows-changed` 猜测分组。
 
+选态沿用 `get_selection_state` 与 `ipc://selection-state-changed` 的名称、请求、回包和裸快照，不加权限字段。#153 的 group-tab 兼具提示权限仅适用于历史测试。迁移时先撤旧监听、队列及能力，废止旧实例，再由后端为独立提示实例授权。历史标签和新组标签对选态一律拒绝调用、零投递，不能把旧标签名称当作新凭据。旧端缺少提示权限时隐藏并停用该路径，原生提示负责兜底。 例如旧样例的 cancelled、selectedCount=3、canConfirm=false 必须仍能解析并隐藏。
+
 ### 路径、消费者、权限与寿命
 
 后端持有全部组和唯一选择轮次。原生目录在进程内用完整列表管理入口，绝不把全局目录授权给 WebView。每组各一独立 `group-tab` 实例，后端把真实调用实例、唯一且不复用的投递地址、授权代次与一个目标组绑定。组创建时原生建立绑定并通知，监听尚未就绪靠首次拉取恢复。已绑定的本组解散后可读空表至撤销绑定，不能改绑下一组。每个标签的**整表**就是该域全部活动组（0 或 1）。选择提示由原生保证可见，若用独立低权提示实例辅助显示，仅该实例能读选态，组标签不读选态。主窗、其他标签、未知或缺少可信凭据者均无权。
@@ -237,8 +239,8 @@
 | `stateVersion` | number（≥1） | 轮内单调版本 |
 | `changedAtMs` | number | 仅诊断 |
 | `phase` | `"collecting" \| "confirmed" \| "cancelled"` | `confirmed`/`cancelled` 为终态 |
-| `selectedCount` | number | 已选的不同且身份有效的窗口数；`collecting` 时 ≥1，现行取消时为 0 |
-| `canConfirm` | boolean | 仅 `collecting && selectedCount >= 2` 时为 `true`，其余必 `false`（两端校验器与样例反例锁定）；`confirmed` 终态计数 ≥2 |
+| `selectedCount` | 非负安全整数 | collecting ≥1，confirmed ≥2。cancelled 在 v1 可为零或非零，接收端均隐藏并退役该轮，不恢复成员。新生产者取消时清零只是发送行为 |
+| `canConfirm` | boolean | 恰在 collecting 且计数 ≥2 时为 true，终态恒 false。#153 校验器锁定旧形状，#209 另列兼容与拒绝样例 |
 
 `GroupSnapshot` 与其成员（标签所需的全部跨端信息；不传标题、不传几何）：
 
@@ -254,7 +256,11 @@
 `GroupMember` 只有四个字段：`windowId`（会话内不透明标识，沿用 `WindowInfo` 的不复用约定）、`isPrivate`、`iconRef`（string \| null）、`privacyVersion`（≥0，隐私状态每次翻转 +1）。形状层禁止成员携带 `title`、`appName`、`appId`、`visibleBounds`、`color`、`iconUrl`、`iconPath`、`path`、`hwnd`、`pid`、`previewRef` 等字段（样例反例锁定）：校验器只白名单重组四字段，命中禁用字段整快照拒绝。非禁用清单内的未知字段按 v1 加法规则忽略。
 ### 整表、命令和事件
 
-`GroupList = {sessionId, listVersion, groups: GroupSnapshot[]}`。后端在同一提交点截取完整投影，按创建顺序列活动组（不超过当前上限，非空表版本 ≥1），每组会话一致、组号唯一、成员跨组互斥。空表为 `groups: []`，仍有会话和版本，不是单组墓碑。列表版本在同一会话、同一授权域从空表 0 开始，每次可见创建、更新或解散提交 +1，拉取、重复、无变化失败和回收不推进。新标签从本组创建算起，重订阅不重置。原生目录独立计序。所有序号为安全非负整数，禁止回绕。列表与新信封按所列键集校验，禁止全局总数、其他组水位、身份旁路或前台轨迹。
+`GroupList = {sessionId, listVersion, groups: GroupSnapshot[]}`。后端在同一提交点截取完整投影，按创建顺序列活动组（不超过当前上限，非空表版本 ≥1），每组会话一致、组号唯一、成员跨组互斥。空表为 `groups: []`，仍有会话和版本，不是单组墓碑。列表版本在同一会话、同一授权域从空表 0 开始，每次可见创建、更新或解散提交 +1，拉取、重复、无变化失败和回收不推进。新标签从本组创建算起，重订阅不重置。原生目录独立计序。所有序号为安全非负整数，禁止回绕。
+
+**唯一前台。** 同一提交以一次系统前台身份回读投影所有组，整表最多一项 currentWindowId 非空。前台从 A 到 B，原子清 A 并更新 B，两组各自 +1，原生目录只 +1，各自标签只收到本域更新。离开所有组则全部为空。同一提交影响多组时，按组分别产生事件，原生目录的这些事件共用同一版完整表。组间切换只因真实回读更新其他组当前项，不改其成员和顺序。各标签异步到达不保证同时绘制，不为同步显示暴露他组状态。
+
+**加法与隐私。** 按 v1 忽略普通未知字段，比较内容前只重组已知字段。所有 #209 请求、响应和事件（含嵌套数组、未知子树）先递归拒绝 `forbidden_fields` 的键名，再验必填、类型及业务约束。仅在规定位置允许 windowId、groupId、members、groups、currentWindowId、confirmedForegroundWindowId、listVersion、privacyVersion、isPrivate 和 iconRef，选态任何深度均不得出现这些键。禁止全局总数、他组水位、身份旁路、前台轨迹和自报授权。错误对象沿用原错误形状，field 的值 caller 并非同名键。此规则不改变旧信封。
 
 | 命令 | 请求 | 成功回包 |
 | --- | --- | --- |
@@ -289,8 +295,10 @@
 以下规则也用于原生目录的多组对账。订阅代次、实例绑定、请求令牌、缓存、遮蔽和意图均本地持有，不上线。
 
 1. 先监听后拉取。重连或重订阅立即遮蔽、暂停交互、撤缓存和意图，保留版本与退役记录作比较。并发监听仅最新开始者可落定，旧句柄无论先后返回均立即退订。入口先验存活绑定与代次，再验响应捕获的唯一请求令牌和目标。旧回调不得清新令牌。撤权优先，永久封死该绑定并清空所有状态，不能靠重连、拉取或迟到回包复权。重授创建全新隔离上下文，重新验权并冷启动。
-2. 每次拉取遮蔽并取代上一令牌。仅最新可信拉取可初建会话或切至经后端重新认证的新会话，原会话永久退役，清旧组、意图、水位和缓存，允许新会话低版本。换会话同步作废旧监听来源和请求。旧会话即使携更高序也不能切回。无基线期间若先收到合法推送，作废在途拉取重拉。非当前会话推送/写响应不能换会话，已退役者丢弃。若已验证的重启发生在拉取中，先作废旧令牌。新会话拉取期间先到该会话推送同样作废令牌重拉。遇未知新会话通知应由原生确认重启并重连，不能靠该通知建立状态。
+2. 每次拉取遮蔽并取代上一令牌。仅最新可信拉取可初建会话或切至原生重新认证的会话。换会话清除旧意图、缓存、监听和组水位，旧会话永久退役，允许新会话低版本。已退役会话的推送和任何跨会话写响应直接丢弃，不动令牌。已验证重启时立即作废旧令牌。无基线或遇未退役陌生会话的合法定向推送时，立即遮蔽并作废在途拉取，按候选会话暂存最高列表版本与投影，通知原生核实，绝不靠推送切换会话。核实期间暂停应用原会话消息。核实失败仍遮蔽并重连，原生排除错误来源后方可清该候选。核实成功后重新可信拉取，须会话匹配、追平候选水位且通过下条双序检查才可恢复。重拉前的旧令牌即使返回正确会话也无效。期间再有该候选推送重复上述规则。
 3. 校验来源、形状、作用域、结果和整表一致性后，按 **listVersion 与逐组 stateVersion 双序** 原子归并。低列表版本整包丢弃，即使局部更高。等版必须全表同内容，仅可信拉取可据此解遮蔽。高版逐组检查，存续组不得回退或同版异文，墓碑必须高于已知活动版，已退役 ID 不得再活动。按会话和窗口保留隐私水位，跨组或移出后再见也不可降，同版不得改变保护位。任何一处违反整包不应用，绝不先按缺席删除。组序不跨组比较，时间戳不判序。写响应和事件走同一道门，均不能解除遮蔽；已验证更新在拉取中也立即推进并撤回旧展示。匹配拉取消费自身令牌，若落后或冲突保持遮蔽重新拉取，直至等版同文或更高合法整表。
+
+   有效整表允许跳版，未见过的组可从高于 1 的快照开始。低列表版本、重复、旧代次和域外注入丢弃，不靠它们触发重拉。当前授权来源发生形状错误、同版异文、高列表版却组版或隐私回退、退役组复活时，保持已接受的比较基线，立即遮蔽、暂停意图并作废在途拉取，重新发起可信拉取。拒绝包的版本不能成为新水位。拉取本身被拒只消费匹配令牌，保持遮蔽等待重拉。首次不支持按安全降级处理。
 4. 完整新表缺席即在本域退役该组，原子撤成员、当前项、意图和引用，其他表项各按自己的版本更新。空表同理，只清本域。显式墓碑即使未见创建也登记退役。墓碑送达或断线清队后可回收详情，后端和消费端保留轻量退役 ID、最后已知组版本和列表高水位至会话结束，组 ID 永不复用。遗漏创建和解散时靠整表水位挡住旧消息。组内已移出身份不得重新出现，句柄再用须新身份；同一有效窗口可另建新组。订阅重建不得丢比较水位，进程重启靠新会话隔离，防止 ABA。
 5. **隐私版本只进不退**：任一共同成员的 `privacyVersion` 回退 → 整快照丢弃。应用快照时按新成员表重建图标缓存：移出、翻转、解散、换会话都会自动撤回该成员的旧引用；恢复普通只认本轮新快照（其 `iconRef` 为空就画空缺，不复活旧图）。
 6. **高亮只认已应用快照的 `currentWindowId`**：点击/滚轮/按键意图本身不改高亮、无乐观更新；激活响应必须属本代次并通过同一快照门（会话/组/版本/隐私版本）后，其组快照的当前项才生效。自己尚未被确认时不得抢先高亮（`foreground_mismatch` 时高亮向回读的实际前台对账）。
@@ -314,9 +322,10 @@
 
 字典键、scope、caller、oldBinding 和步骤元数据仅供离线驱动。负例故意绕过生产者注入，例如 tabIsolation 给 A 投递双组包、responseFirst 的 olderList / olderGroup 分别只推进一条序、equalConflict 同版异文。均应保持原基线。实际发送方必须在出站前拦截越域负载，接收端检查只是第二道防线。每步还要核对已接受快照的完整内容，不能只比版本而漏掉同版偷偷替换成员或当前项。
 
-- `commands` 给请求与响应，`event_names` 对应 `events` 组事件和 `selection_events` 选态事件（两个终态为互斥分支）。`invalid_samples` 按 kind 分别校验整表、组事件、写回包、写请求或选态，均须 reject。字典内形状合法的数据仍可能因上下文被拒。
-- `authorization` 每行独立调用。tabA/tabB 仅绑 A/B，hint 仅提示，unknown 无凭据，revoked 已撤权，X 不存在。读时 A、B 均为初版，提示为首个 collecting。写时 A 期望 1 从初版开始，期望 2 从 ta2 开始，过期移出特例（期望 1、移出 c）从 ta2 开始。expect 查 lists 或 responses，selection 查选态命令响应，deny 精确等于 errors[0]。另按 `delivery` 从无组顺序创建 A、B、激活 b、移出 c、撤销 A 授权、解散 A，expect 为全部收件实例到 events 键的映射，未列者零投递。
-- `state_scenarios` 每条独立冷启动。scope=native 为进程内目录，A 为单组标签。begin(token) 开始拉取，pull(token,list) 返回 lists 字典值，event(event) 和 response(response) 分别送入 events 和 responses 字典值（响应默认已关联原请求）。reconnect 换订阅，gc 回收详情，revoke 撤权。oldBinding=true 模拟重挂前旧实例投递，即便令牌同名也丢弃。expect 每步全比对会话、列表版本（初始均 null）、活动组到版本的 versions、按首次退役顺序的 retired、遮蔽 masked（初始 true）、撤权 revoked（初始 false）、在途拉取 pending（初始 null）。空表可同步完成但无可点击项。除显式异常输入外均视为通过来源门禁。
+- `commands` 给请求与响应，`event_names` 对应 `events` 组事件和 `selection_events` 选态事件（两个终态为互斥分支）。`invalid_samples` 按 kind 分别校验整表、组事件、写回包、写请求或选态，均须 reject。字典内形状合法的数据仍可能因上下文被拒。 #153 的旧反例只在旧文件与旧测试生效。新文件的 `compatible_samples` 必须成功解析，按 expect 比对保留字段，含 cancelled 非零计数及普通扩展键。新 `invalid_samples` 单独覆盖选态不变量、敏感键、跨组身份冲突、双前台、超过暂定上限、写回包耦合等，不得拿旧反例替代。
+- `authorization` 各行独立。tabA/tabB 仅绑 A/B，hint 仅提示，main、other、unknown、revoked、legacyTab 分别为主窗、其他实例、无凭据、刚撤销的 A 标签、历史标签。默认 A、B 各初版，d 属于 B，X 和 x 不存在。before 指定 A 的 lists 初态，ta4 表示绑定仍有效但墓碑详情已回收。outcome 为 permissionLost 表示激活权限无法核实且成员仍保留，readBackB 表示请求 a 却回读 b，省略为正常。expect 查 lists 或 responses，selection 查选态命令响应，deny 精确等于 errors[0]。以本组 ID 请求 d 或 x 都只返回本组 member_not_found，不能告知实际归属。授权撤销即使版本和成员全对也必须拒绝。 历史 get_group_state 行只检验权限策略拒绝，不要求实际注册旧命令或规定框架未知命令的回包。
+- `delivery` 从无组顺序创建 A、B、激活 b、移出 c、撤销 A 授权、解散 A，expect 为全部收件实例到 events 键的映射。另逐条执行 `delivery_scenarios`，从 A=ta3、B=onlyB 且均已授权开始。enqueue 在移出 a 解散 A 后将指定事件或回包入队，revoke 立即撤权并清队，flush 复核收件权限后排空。queued 为剩余条数，delivered 为本步实际收件者到 events 或 responses 键的映射，未列者零投递。
+- `state_scenarios` 每条独立冷启动。scope=native 为进程内目录，A 为单组标签。begin(token) 开始拉取，pull(token,list) 返回 lists 字典值，event(event) 和 response(response) 分别送入 events 和 responses 字典值（响应默认已关联原请求）。reconnect 换订阅，gc 回收详情，revoke 撤权。oldBinding=true 模拟重挂前旧实例投递，即便令牌同名也丢弃。expect 每步全比对会话、列表版本（初始均 null）、活动组到版本的 versions、按首次退役顺序的 retired、遮蔽 masked（初始 true）、撤权 revoked（初始 false）、在途拉取 pending（初始 null）。空表可同步完成但无可点击项。除显式异常输入外均视为通过来源门禁。 begin 表示实际发起重拉，遮蔽与发起之间 pending 为 null。tokens 与 restartHigherPush 的陌生推送、coldRace 的首次推送均在下一次 begin 前通过原生核实，暂存水位不计入 expect 的已接受版本。restartHigherPush 中 new1 令牌失效，new2 虽有有效令牌但版本 1 低于候选 2，直至 new3 才恢复。foregroundAndGap 的 focus 跳过一次创建，switchB 用同一提交清 A 并高亮 B。limit 为暂定四组的有效边界。
 - `selection_scenarios` 每条从 idle、无组、单调毫秒 0 开始，at 是裁决时刻。start/foreground 的 input 是合成身份或环境，a/b/c、private（已核实保护）、fullscreenOK、maximized 合资格；desktop/taskbar/startMenu/switcher/notifications/self/unknown/elevated 对应排除与权限规则，owned 已有归属，full 表示已有四组，fullscreenBlocked 无法提示，partialKeys 部分注册，hintFailed 提示建立失败。对象输入 id 指身份，arrived 只记到达时刻。enter 输入 invalid/owned 为失效/另有归属集合，groups 为提交时组数，省略沿用原状。lost 指定失效身份，timer 输入绑定截止，backspace/esc 为按键，hintLost、exception、fullscreenBlocked、deliveryFailed 分别为提示丢失、异常、全屏失去提示、Esc 且终态投递失败。终态后的操作仍属旧轮。expect 比对阶段、计数、绝对截止、当步原生短提示类别、当步新组顺序、持有模式键数及持续提示是否存在，null 表示无。所有合成输入和预期均为测试数据，不上线。
 
 ## M3a 托盘开关与撤销提示（#169 增补：契约已定义，尚未注册接线）
@@ -512,6 +521,7 @@
 - `app/src-tauri/`：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings`、`cargo test --workspace --locked`
 - 回到 `app/`：`npm run tauri -- build --bundles nsis --ci --no-sign -- --locked`
 - 真机：原 v1 任务不操作真实窗口、无平台调用。打包产物由主管在 Windows 上启动空壳冒烟（托盘出现、可退出），前端握手走真实适配器只验证版本判定通路；窗口/撤销/热键/设置的真实数据要到后续接入任务才有。本任务不勾选任何移动窗口类清单项。#153 M2 增补同样不触碰真实窗口、不新注册命令/权限/热键：由主管按 ADR 0007 在 Windows 上运行双端共享样例检查并核对失败路径，实际触窗验收留到实现单用自建隔离窗完成。#169 M3a 增补同样不触碰真实窗口、不新注册命令/权限、不建提示窗：由主管按 ADR 0007 在 Windows 上运行双端共享样例检查并核对失败路径与授权矩阵，提示不激活与托盘开关的实际触窗验收留到实施单用自建隔离窗完成（ADR 0008 过关场景）。
+- [#209 验收](https://github.com/Sprink1eT/adaptive-window-manager/issues/209) 由非作者独审、主管 Windows 离线核验新样例的兼容、授权、投递和竞态，并另跑 #153 旧双端回归。新样例未接入仓内测试，离线检查不证明真实权限或窗口行为。契约阶段不触窗，运行时验证归后续实施。
 
 ## 已知留白（后续任务处理）
 

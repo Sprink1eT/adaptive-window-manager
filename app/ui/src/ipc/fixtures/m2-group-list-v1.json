@@ -116,8 +116,8 @@
     {"caller":"tabA","command":"get_group_list","request":{},"expect":"one"},
     {"caller":"tabB","command":"get_group_list","request":{},"expect":"onlyB"},
     {"caller":"tabA","command":"activate_list_member","request":{"sessionId":"s","groupId":"A","expectedStateVersion":1,"windowId":"b"},"expect":"focus"},
-    {"caller":"tabA","command":"remove_list_member","request":{"sessionId":"s","groupId":"A","expectedStateVersion":2,"windowId":"c"},"expect":"remove"},
-    {"caller":"tabA","command":"remove_list_member","request":{"sessionId":"s","groupId":"A","expectedStateVersion":1,"windowId":"c"},"expect":"stale"},
+    {"caller":"tabA","command":"remove_list_member","request":{"sessionId":"s","groupId":"A","expectedStateVersion":2,"windowId":"c"},"expect":"remove","before":"ta2"},
+    {"caller":"tabA","command":"remove_list_member","request":{"sessionId":"s","groupId":"A","expectedStateVersion":1,"windowId":"c"},"expect":"stale","before":"ta2"},
     {"caller":"tabA","command":"activate_list_member","request":{"sessionId":"s","groupId":"B","expectedStateVersion":1,"windowId":"d"},"expect":"deny"},
     {"caller":"tabA","command":"remove_list_member","request":{"sessionId":"s","groupId":"B","expectedStateVersion":1,"windowId":"d"},"expect":"deny"},
     {"caller":"tabA","command":"activate_list_member","request":{"sessionId":"s","groupId":"X","expectedStateVersion":1,"windowId":"x"},"expect":"deny"},
@@ -128,7 +128,51 @@
     {"caller":"tabA","command":"get_selection_state","request":{},"expect":"deny"},
     {"caller":"hint","command":"get_group_list","request":{},"expect":"deny"},
     {"caller":"hint","command":"get_selection_state","request":{},"expect":"selection"},
-    {"caller":"tabA","command":"get_group_state","request":{},"expect":"deny"}
+    {"caller":"tabA","command":"get_group_state","request":{},"expect":"deny"},
+    {"caller":"main","command":"activate_list_member","request":{"sessionId":"s","groupId":"A","expectedStateVersion":1,"windowId":"b"},"before":"one","expect":"deny"},
+    {"caller":"unknown","command":"activate_list_member","request":{"sessionId":"s","groupId":"A","expectedStateVersion":1,"windowId":"b"},"before":"one","expect":"deny"},
+    {"caller":"other","command":"activate_list_member","request":{"sessionId":"s","groupId":"A","expectedStateVersion":1,"windowId":"b"},"before":"one","expect":"deny"},
+    {"caller":"revoked","command":"activate_list_member","request":{"sessionId":"s","groupId":"A","expectedStateVersion":1,"windowId":"b"},"before":"one","expect":"deny"},
+    {"caller":"hint","command":"activate_list_member","request":{"sessionId":"s","groupId":"A","expectedStateVersion":1,"windowId":"b"},"before":"one","expect":"deny"},
+    {"caller":"legacyTab","command":"activate_list_member","request":{"sessionId":"s","groupId":"A","expectedStateVersion":1,"windowId":"b"},"before":"one","expect":"deny"},
+    {"caller":"tabB","command":"activate_list_member","request":{"sessionId":"s","groupId":"A","expectedStateVersion":1,"windowId":"b"},"before":"one","expect":"deny"},
+    {"caller":"tabA","command":"activate_list_member","request":{"sessionId":"s","groupId":"A","expectedStateVersion":1,"windowId":"d"},"before":"one","expect":"activateMissing"},
+    {"caller":"tabA","command":"activate_list_member","request":{"sessionId":"s","groupId":"A","expectedStateVersion":1,"windowId":"x"},"before":"one","expect":"activateMissing"},
+    {"caller":"tabA","command":"activate_list_member","request":{"sessionId":"s","groupId":"A","expectedStateVersion":1,"windowId":"b"},"before":"ta4","expect":"activateAbsent"},
+    {"caller":"main","command":"remove_list_member","request":{"sessionId":"s","groupId":"A","expectedStateVersion":1,"windowId":"b"},"before":"one","expect":"deny"},
+    {"caller":"unknown","command":"remove_list_member","request":{"sessionId":"s","groupId":"A","expectedStateVersion":1,"windowId":"b"},"before":"one","expect":"deny"},
+    {"caller":"other","command":"remove_list_member","request":{"sessionId":"s","groupId":"A","expectedStateVersion":1,"windowId":"b"},"before":"one","expect":"deny"},
+    {"caller":"revoked","command":"remove_list_member","request":{"sessionId":"s","groupId":"A","expectedStateVersion":1,"windowId":"b"},"before":"one","expect":"deny"},
+    {"caller":"hint","command":"remove_list_member","request":{"sessionId":"s","groupId":"A","expectedStateVersion":1,"windowId":"b"},"before":"one","expect":"deny"},
+    {"caller":"legacyTab","command":"remove_list_member","request":{"sessionId":"s","groupId":"A","expectedStateVersion":1,"windowId":"b"},"before":"one","expect":"deny"},
+    {"caller":"tabB","command":"remove_list_member","request":{"sessionId":"s","groupId":"A","expectedStateVersion":1,"windowId":"b"},"before":"one","expect":"deny"},
+    {"caller":"tabA","command":"remove_list_member","request":{"sessionId":"s","groupId":"A","expectedStateVersion":1,"windowId":"d"},"before":"one","expect":"removeMissing"},
+    {"caller":"tabA","command":"remove_list_member","request":{"sessionId":"s","groupId":"A","expectedStateVersion":1,"windowId":"x"},"before":"one","expect":"removeMissing"},
+    {"caller":"tabA","command":"remove_list_member","request":{"sessionId":"s","groupId":"A","expectedStateVersion":1,"windowId":"b"},"before":"ta4","expect":"removeAbsent"},
+    {
+      "caller": "tabA",
+      "command": "activate_list_member",
+      "request": {"sessionId":"s","groupId":"A","expectedStateVersion":1,"windowId":"b"},
+      "before": "one",
+      "outcome": "permissionLost",
+      "expect": "identity"
+    },
+    {
+      "caller": "tabA",
+      "command": "activate_list_member",
+      "request": {"sessionId":"s","groupId":"A","expectedStateVersion":1,"windowId":"a"},
+      "before": "one",
+      "outcome": "readBackB",
+      "expect": "mismatch"
+    },
+    {"caller":"legacyTab","command":"get_selection_state","request":{},"expect":"deny"},
+    {"caller":"other","command":"get_selection_state","request":{},"expect":"deny"},
+    {"caller":"unknown","command":"get_selection_state","request":{},"expect":"deny"},
+    {"caller":"main","command":"get_selection_state","request":{},"expect":"deny"},
+    {"caller":"revoked","command":"get_selection_state","request":{},"expect":"deny"},
+    {"caller":"tabB","command":"get_selection_state","request":{},"expect":"deny"},
+    {"caller":"other","command":"get_group_list","request":{},"expect":"deny"},
+    {"caller":"legacyTab","command":"get_group_list","request":{},"expect":"deny"}
   ],
   "invalid_samples": [
     {
@@ -423,6 +467,389 @@
     {
       "kind": "selection",
       "value": {"contractVersion":"1.0.0","sessionId":"s","selectionRoundId":"r","stateVersion":1,"phase":"collecting","selectedCount":1,"canConfirm":false,"changedAtMs":1,"windowId":"a"},
+      "expect": "reject"
+    },
+    {
+      "kind": "selection",
+      "value": {"contractVersion":"1.0.0","sessionId":"s","selectionRoundId":"r","stateVersion":3,"phase":"cancelled","selectedCount":2,"canConfirm":true,"changedAtMs":1},
+      "expect": "reject"
+    },
+    {
+      "kind": "selection",
+      "value": {"contractVersion":"1.0.0","sessionId":"s","selectionRoundId":"r","stateVersion":3,"phase":"confirmed","selectedCount":1,"canConfirm":false,"changedAtMs":1},
+      "expect": "reject"
+    },
+    {
+      "kind": "selection",
+      "value": {"contractVersion":"1.0.0","sessionId":"s","selectionRoundId":"r","stateVersion":2,"phase":"collecting","selectedCount":2,"canConfirm":false,"changedAtMs":1},
+      "expect": "reject"
+    },
+    {
+      "kind": "selection",
+      "value": {"contractVersion":"1.0.0","sessionId":"s","selectionRoundId":"r","stateVersion":0,"phase":"collecting","selectedCount":1,"canConfirm":false,"changedAtMs":1},
+      "expect": "reject"
+    },
+    {
+      "kind": "selection",
+      "value": {"contractVersion":"1.0.0","sessionId":"s","selectionRoundId":"r","stateVersion":1,"phase":"collecting","selectedCount":1,"canConfirm":false,"changedAtMs":1,"groupId":"A"},
+      "expect": "reject"
+    },
+    {
+      "kind": "list",
+      "value": {
+        "sessionId": "s",
+        "listVersion": 1,
+        "groups": [
+          {
+            "contractVersion": "1.0.0",
+            "sessionId": "s",
+            "groupId": "A",
+            "stateVersion": 1,
+            "dissolved": false,
+            "members": [
+              {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+              {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+              {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+            ],
+            "currentWindowId": "d",
+            "changedAtMs": 1
+          }
+        ]
+      },
+      "expect": "reject"
+    },
+    {
+      "kind": "list",
+      "value": {
+        "sessionId": "s",
+        "listVersion": 1,
+        "groups": [
+          {
+            "contractVersion": "1.0.0",
+            "sessionId": "s",
+            "groupId": "A",
+            "stateVersion": 1,
+            "dissolved": false,
+            "members": [{"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+            "currentWindowId": null,
+            "changedAtMs": 1
+          }
+        ]
+      },
+      "expect": "reject"
+    },
+    {
+      "kind": "list",
+      "value": {
+        "sessionId": "s",
+        "listVersion": 1,
+        "groups": [
+          {
+            "contractVersion": "1.0.0",
+            "sessionId": "s",
+            "groupId": "A",
+            "stateVersion": 1,
+            "dissolved": false,
+            "members": [{"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},{"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+            "currentWindowId": null,
+            "changedAtMs": 1
+          }
+        ]
+      },
+      "expect": "reject"
+    },
+    {
+      "kind": "list",
+      "value": {
+        "sessionId": "s",
+        "listVersion": 1,
+        "groups": [
+          {
+            "contractVersion": "1.0.0",
+            "sessionId": "s",
+            "groupId": "A",
+            "stateVersion": 1,
+            "dissolved": false,
+            "members": [{"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0,"title":"x"},{"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+            "currentWindowId": null,
+            "changedAtMs": 1
+          }
+        ]
+      },
+      "expect": "reject"
+    },
+    {
+      "kind": "event",
+      "value": {
+        "change": "updated",
+        "group": {
+          "contractVersion": "1.0.0",
+          "sessionId": "s",
+          "groupId": "A",
+          "stateVersion": 2,
+          "dissolved": false,
+          "members": [
+            {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+            {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+            {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+          ],
+          "currentWindowId": "b",
+          "changedAtMs": 1
+        },
+        "list": {
+          "sessionId": "s",
+          "listVersion": 2,
+          "groups": [
+            {
+              "contractVersion": "1.0.0",
+              "sessionId": "s",
+              "groupId": "A",
+              "stateVersion": 2,
+              "dissolved": false,
+              "members": [
+                {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+                {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+                {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+              ],
+              "currentWindowId": "b",
+              "changedAtMs": 1
+            }
+          ]
+        },
+        "extra": {"globalListVersion":9}
+      },
+      "expect": "reject"
+    },
+    {
+      "kind": "response",
+      "value": {
+        "result": "activated",
+        "group": {
+          "contractVersion": "1.0.0",
+          "sessionId": "s",
+          "groupId": "A",
+          "stateVersion": 2,
+          "dissolved": false,
+          "members": [
+            {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+            {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+            {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+          ],
+          "currentWindowId": "b",
+          "changedAtMs": 1
+        },
+        "confirmedForegroundWindowId": "b",
+        "list": {
+          "sessionId": "s",
+          "listVersion": 2,
+          "groups": [
+            {
+              "contractVersion": "1.0.0",
+              "sessionId": "s",
+              "groupId": "A",
+              "stateVersion": 2,
+              "dissolved": false,
+              "members": [
+                {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+                {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+                {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+              ],
+              "currentWindowId": "b",
+              "changedAtMs": 1
+            }
+          ]
+        },
+        "extra": [{"groupCount":2}]
+      },
+      "expect": "reject"
+    },
+    {"kind":"request","value":{"sessionId":"s","groupId":"A","expectedStateVersion":1,"windowId":"b","callerLabel":"tabA"},"expect":"reject"},
+    {"kind":"request","value":{"sessionId":"s","groupId":"A","expectedStateVersion":1},"expect":"reject"},
+    {"kind":"response","value":{"result":"activated","group":null,"confirmedForegroundWindowId":"b","list":{"sessionId":"s","listVersion":4,"groups":[]}},"expect":"reject"},
+    {
+      "kind": "response",
+      "value": {
+        "result": "foreground_mismatch",
+        "group": {
+          "contractVersion": "1.0.0",
+          "sessionId": "s",
+          "groupId": "A",
+          "stateVersion": 2,
+          "dissolved": false,
+          "members": [
+            {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+            {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+            {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+          ],
+          "currentWindowId": "b",
+          "changedAtMs": 1
+        },
+        "confirmedForegroundWindowId": "b",
+        "list": {
+          "sessionId": "s",
+          "listVersion": 2,
+          "groups": [
+            {
+              "contractVersion": "1.0.0",
+              "sessionId": "s",
+              "groupId": "A",
+              "stateVersion": 2,
+              "dissolved": false,
+              "members": [
+                {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+                {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+                {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+              ],
+              "currentWindowId": "b",
+              "changedAtMs": 1
+            }
+          ]
+        }
+      },
+      "expect": "reject"
+    },
+    {
+      "kind": "event",
+      "value": {
+        "change": "created",
+        "group": {
+          "contractVersion": "1.0.0",
+          "sessionId": "s",
+          "groupId": "A",
+          "stateVersion": 2,
+          "dissolved": false,
+          "members": [
+            {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+            {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+            {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+          ],
+          "currentWindowId": "b",
+          "changedAtMs": 1
+        },
+        "list": {
+          "sessionId": "s",
+          "listVersion": 2,
+          "groups": [
+            {
+              "contractVersion": "1.0.0",
+              "sessionId": "s",
+              "groupId": "A",
+              "stateVersion": 2,
+              "dissolved": false,
+              "members": [
+                {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+                {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+                {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+              ],
+              "currentWindowId": "b",
+              "changedAtMs": 1
+            }
+          ]
+        }
+      },
+      "expect": "reject"
+    },
+    {
+      "kind": "list",
+      "value": {
+        "sessionId": "s",
+        "listVersion": 3,
+        "groups": [
+          {
+            "contractVersion": "1.0.0",
+            "sessionId": "s",
+            "groupId": "A",
+            "stateVersion": 2,
+            "dissolved": false,
+            "members": [
+              {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+              {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+              {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+            ],
+            "currentWindowId": "b",
+            "changedAtMs": 1
+          },
+          {
+            "contractVersion": "1.0.0",
+            "sessionId": "s",
+            "groupId": "B",
+            "stateVersion": 2,
+            "dissolved": false,
+            "members": [{"windowId":"d","isPrivate":false,"iconRef":null,"privacyVersion":0},{"windowId":"e","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+            "currentWindowId": "d",
+            "changedAtMs": 1
+          }
+        ]
+      },
+      "expect": "reject"
+    },
+    {
+      "kind": "list",
+      "value": {
+        "sessionId": "s",
+        "listVersion": 5,
+        "groups": [
+          {
+            "contractVersion": "1.0.0",
+            "sessionId": "s",
+            "groupId": "A",
+            "stateVersion": 1,
+            "dissolved": false,
+            "members": [
+              {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+              {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+              {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+            ],
+            "currentWindowId": null,
+            "changedAtMs": 1
+          },
+          {
+            "contractVersion": "1.0.0",
+            "sessionId": "s",
+            "groupId": "B",
+            "stateVersion": 1,
+            "dissolved": false,
+            "members": [{"windowId":"d","isPrivate":false,"iconRef":null,"privacyVersion":0},{"windowId":"e","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+            "currentWindowId": null,
+            "changedAtMs": 1
+          },
+          {
+            "contractVersion": "1.0.0",
+            "sessionId": "s",
+            "groupId": "C",
+            "stateVersion": 1,
+            "dissolved": false,
+            "members": [{"windowId":"f","isPrivate":false,"iconRef":null,"privacyVersion":0},{"windowId":"g","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+            "currentWindowId": null,
+            "changedAtMs": 1
+          },
+          {
+            "contractVersion": "1.0.0",
+            "sessionId": "s",
+            "groupId": "D",
+            "stateVersion": 1,
+            "dissolved": false,
+            "members": [{"windowId":"h","isPrivate":false,"iconRef":null,"privacyVersion":0},{"windowId":"i","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+            "currentWindowId": null,
+            "changedAtMs": 1
+          },
+          {
+            "contractVersion": "1.0.0",
+            "sessionId": "s",
+            "groupId": "E",
+            "stateVersion": 1,
+            "dissolved": false,
+            "members": [{"windowId":"j","isPrivate":false,"iconRef":null,"privacyVersion":0},{"windowId":"k","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+            "currentWindowId": null,
+            "changedAtMs": 1
+          }
+        ]
+      },
+      "expect": "reject"
+    },
+    {
+      "kind": "selection",
+      "value": {"contractVersion":"1.0.0","sessionId":"s","selectionRoundId":"r","stateVersion":1,"phase":"collecting","selectedCount":1,"canConfirm":false,"changedAtMs":1,"extra":{"windowId":"a"}},
       "expect": "reject"
     }
   ],
@@ -757,6 +1184,102 @@
           "dissolved": false,
           "members": [{"windowId":"d","isPrivate":false,"iconRef":null,"privacyVersion":0},{"windowId":"e","isPrivate":false,"iconRef":null,"privacyVersion":0}],
           "currentWindowId": null,
+          "changedAtMs": 1
+        }
+      ]
+    },
+    "four": {
+      "sessionId": "s",
+      "listVersion": 4,
+      "groups": [
+        {
+          "contractVersion": "1.0.0",
+          "sessionId": "s",
+          "groupId": "A",
+          "stateVersion": 1,
+          "dissolved": false,
+          "members": [
+            {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+            {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+            {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+          ],
+          "currentWindowId": null,
+          "changedAtMs": 1
+        },
+        {
+          "contractVersion": "1.0.0",
+          "sessionId": "s",
+          "groupId": "B",
+          "stateVersion": 1,
+          "dissolved": false,
+          "members": [{"windowId":"d","isPrivate":false,"iconRef":null,"privacyVersion":0},{"windowId":"e","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+          "currentWindowId": null,
+          "changedAtMs": 1
+        },
+        {
+          "contractVersion": "1.0.0",
+          "sessionId": "s",
+          "groupId": "C",
+          "stateVersion": 1,
+          "dissolved": false,
+          "members": [{"windowId":"f","isPrivate":false,"iconRef":null,"privacyVersion":0},{"windowId":"g","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+          "currentWindowId": null,
+          "changedAtMs": 1
+        },
+        {
+          "contractVersion": "1.0.0",
+          "sessionId": "s",
+          "groupId": "D",
+          "stateVersion": 1,
+          "dissolved": false,
+          "members": [{"windowId":"h","isPrivate":false,"iconRef":null,"privacyVersion":0},{"windowId":"i","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+          "currentWindowId": null,
+          "changedAtMs": 1
+        }
+      ]
+    },
+    "otherNew": {
+      "sessionId": "t",
+      "listVersion": 2,
+      "groups": [
+        {
+          "contractVersion": "1.0.0",
+          "sessionId": "t",
+          "groupId": "B",
+          "stateVersion": 2,
+          "dissolved": false,
+          "members": [{"windowId":"d","isPrivate":false,"iconRef":null,"privacyVersion":0},{"windowId":"e","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+          "currentWindowId": "d",
+          "changedAtMs": 1
+        }
+      ]
+    },
+    "switchB": {
+      "sessionId": "s",
+      "listVersion": 4,
+      "groups": [
+        {
+          "contractVersion": "1.0.0",
+          "sessionId": "s",
+          "groupId": "A",
+          "stateVersion": 3,
+          "dissolved": false,
+          "members": [
+            {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+            {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+            {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+          ],
+          "currentWindowId": null,
+          "changedAtMs": 1
+        },
+        {
+          "contractVersion": "1.0.0",
+          "sessionId": "s",
+          "groupId": "B",
+          "stateVersion": 2,
+          "dissolved": false,
+          "members": [{"windowId":"d","isPrivate":false,"iconRef":null,"privacyVersion":0},{"windowId":"e","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+          "currentWindowId": "d",
           "changedAtMs": 1
         }
       ]
@@ -1321,6 +1844,78 @@
           }
         ]
       }
+    },
+    "otherNew": {
+      "change": "updated",
+      "group": {
+        "contractVersion": "1.0.0",
+        "sessionId": "t",
+        "groupId": "B",
+        "stateVersion": 2,
+        "dissolved": false,
+        "members": [{"windowId":"d","isPrivate":false,"iconRef":null,"privacyVersion":0},{"windowId":"e","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+        "currentWindowId": "d",
+        "changedAtMs": 1
+      },
+      "list": {
+        "sessionId": "t",
+        "listVersion": 2,
+        "groups": [
+          {
+            "contractVersion": "1.0.0",
+            "sessionId": "t",
+            "groupId": "B",
+            "stateVersion": 2,
+            "dissolved": false,
+            "members": [{"windowId":"d","isPrivate":false,"iconRef":null,"privacyVersion":0},{"windowId":"e","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+            "currentWindowId": "d",
+            "changedAtMs": 1
+          }
+        ]
+      }
+    },
+    "switchB": {
+      "change": "updated",
+      "group": {
+        "contractVersion": "1.0.0",
+        "sessionId": "s",
+        "groupId": "B",
+        "stateVersion": 2,
+        "dissolved": false,
+        "members": [{"windowId":"d","isPrivate":false,"iconRef":null,"privacyVersion":0},{"windowId":"e","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+        "currentWindowId": "d",
+        "changedAtMs": 1
+      },
+      "list": {
+        "sessionId": "s",
+        "listVersion": 4,
+        "groups": [
+          {
+            "contractVersion": "1.0.0",
+            "sessionId": "s",
+            "groupId": "A",
+            "stateVersion": 3,
+            "dissolved": false,
+            "members": [
+              {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+              {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+              {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+            ],
+            "currentWindowId": null,
+            "changedAtMs": 1
+          },
+          {
+            "contractVersion": "1.0.0",
+            "sessionId": "s",
+            "groupId": "B",
+            "stateVersion": 2,
+            "dissolved": false,
+            "members": [{"windowId":"d","isPrivate":false,"iconRef":null,"privacyVersion":0},{"windowId":"e","isPrivate":false,"iconRef":null,"privacyVersion":0}],
+            "currentWindowId": "d",
+            "changedAtMs": 1
+          }
+        ]
+      }
     }
   },
   "responses": {
@@ -1556,6 +2151,159 @@
           }
         ]
       }
+    },
+    "activateMissing": {
+      "result": "member_not_found",
+      "group": {
+        "contractVersion": "1.0.0",
+        "sessionId": "s",
+        "groupId": "A",
+        "stateVersion": 1,
+        "dissolved": false,
+        "members": [
+          {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+          {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+          {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+        ],
+        "currentWindowId": null,
+        "changedAtMs": 1
+      },
+      "list": {
+        "sessionId": "s",
+        "listVersion": 1,
+        "groups": [
+          {
+            "contractVersion": "1.0.0",
+            "sessionId": "s",
+            "groupId": "A",
+            "stateVersion": 1,
+            "dissolved": false,
+            "members": [
+              {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+              {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+              {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+            ],
+            "currentWindowId": null,
+            "changedAtMs": 1
+          }
+        ]
+      },
+      "confirmedForegroundWindowId": null
+    },
+    "activateAbsent": {"result":"stale_state","group":null,"list":{"sessionId":"s","listVersion":4,"groups":[]},"confirmedForegroundWindowId":null},
+    "removeMissing": {
+      "result": "member_not_found",
+      "group": {
+        "contractVersion": "1.0.0",
+        "sessionId": "s",
+        "groupId": "A",
+        "stateVersion": 1,
+        "dissolved": false,
+        "members": [
+          {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+          {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+          {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+        ],
+        "currentWindowId": null,
+        "changedAtMs": 1
+      },
+      "list": {
+        "sessionId": "s",
+        "listVersion": 1,
+        "groups": [
+          {
+            "contractVersion": "1.0.0",
+            "sessionId": "s",
+            "groupId": "A",
+            "stateVersion": 1,
+            "dissolved": false,
+            "members": [
+              {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+              {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+              {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+            ],
+            "currentWindowId": null,
+            "changedAtMs": 1
+          }
+        ]
+      }
+    },
+    "removeAbsent": {"result":"stale_state","group":null,"list":{"sessionId":"s","listVersion":4,"groups":[]}},
+    "identity": {
+      "result": "identity_unverifiable",
+      "group": {
+        "contractVersion": "1.0.0",
+        "sessionId": "s",
+        "groupId": "A",
+        "stateVersion": 1,
+        "dissolved": false,
+        "members": [
+          {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+          {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+          {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+        ],
+        "currentWindowId": null,
+        "changedAtMs": 1
+      },
+      "list": {
+        "sessionId": "s",
+        "listVersion": 1,
+        "groups": [
+          {
+            "contractVersion": "1.0.0",
+            "sessionId": "s",
+            "groupId": "A",
+            "stateVersion": 1,
+            "dissolved": false,
+            "members": [
+              {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+              {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+              {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+            ],
+            "currentWindowId": null,
+            "changedAtMs": 1
+          }
+        ]
+      },
+      "confirmedForegroundWindowId": null
+    },
+    "mismatch": {
+      "result": "foreground_mismatch",
+      "group": {
+        "contractVersion": "1.0.0",
+        "sessionId": "s",
+        "groupId": "A",
+        "stateVersion": 2,
+        "dissolved": false,
+        "members": [
+          {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+          {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+          {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+        ],
+        "currentWindowId": "b",
+        "changedAtMs": 1
+      },
+      "list": {
+        "sessionId": "s",
+        "listVersion": 2,
+        "groups": [
+          {
+            "contractVersion": "1.0.0",
+            "sessionId": "s",
+            "groupId": "A",
+            "stateVersion": 2,
+            "dissolved": false,
+            "members": [
+              {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+              {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+              {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+            ],
+            "currentWindowId": "b",
+            "changedAtMs": 1
+          }
+        ]
+      },
+      "confirmedForegroundWindowId": null
     }
   },
   "state_scenarios": [
@@ -1568,8 +2316,10 @@
         {"op":"event","event":"created","expect":{"sessionId":"s","listVersion":1,"versions":{"A":1},"masked":false,"revoked":false,"pending":null,"retired":[]}},
         {"op":"event","event":"addB","expect":{"sessionId":"s","listVersion":2,"versions":{"A":1,"B":1},"masked":false,"revoked":false,"pending":null,"retired":[]}},
         {"op":"event","event":"focus","expect":{"sessionId":"s","listVersion":3,"versions":{"A":2,"B":1},"masked":false,"revoked":false,"pending":null,"retired":[]}},
-        {"op":"event","event":"conflict","expect":{"sessionId":"s","listVersion":3,"versions":{"A":2,"B":1},"masked":false,"revoked":false,"pending":null,"retired":[]}},
-        {"op":"event","event":"badVersion","expect":{"sessionId":"s","listVersion":3,"versions":{"A":2,"B":1},"masked":false,"revoked":false,"pending":null,"retired":[]}},
+        {"op":"event","event":"conflict","expect":{"sessionId":"s","listVersion":3,"versions":{"A":2,"B":1},"masked":true,"revoked":false,"pending":null,"retired":[]}},
+        {"op":"event","event":"badVersion","expect":{"sessionId":"s","listVersion":3,"versions":{"A":2,"B":1},"masked":true,"revoked":false,"pending":null,"retired":[]}},
+        {"op":"begin","token":"repair","expect":{"sessionId":"s","listVersion":3,"versions":{"A":2,"B":1},"masked":true,"revoked":false,"pending":"repair","retired":[]}},
+        {"op":"pull","token":"repair","list":"focus","expect":{"sessionId":"s","listVersion":3,"versions":{"A":2,"B":1},"masked":false,"revoked":false,"pending":null,"retired":[]}},
         {"op":"event","event":"remove","expect":{"sessionId":"s","listVersion":4,"versions":{"A":3,"B":1},"masked":false,"revoked":false,"pending":null,"retired":[]}},
         {"op":"event","event":"dissolve","expect":{"sessionId":"s","listVersion":5,"versions":{"B":1},"masked":false,"revoked":false,"pending":null,"retired":["A"]}},
         {"op":"gc","expect":{"sessionId":"s","listVersion":5,"versions":{"B":1},"masked":false,"revoked":false,"pending":null,"retired":["A"]}},
@@ -1582,7 +2332,7 @@
         {"op":"begin","token":"z","expect":{"sessionId":"s","listVersion":6,"versions":{"B":2},"masked":true,"revoked":false,"pending":"z","retired":["A"]}},
         {"op":"pull","token":"z","list":"lateEmpty","expect":{"sessionId":"s","listVersion":7,"versions":{},"masked":false,"revoked":false,"pending":null,"retired":["A","B"]}},
         {"op":"gc","expect":{"sessionId":"s","listVersion":7,"versions":{},"masked":false,"revoked":false,"pending":null,"retired":["A","B"]}},
-        {"op":"event","event":"aba","expect":{"sessionId":"s","listVersion":7,"versions":{},"masked":false,"revoked":false,"pending":null,"retired":["A","B"]}},
+        {"op":"event","event":"aba","expect":{"sessionId":"s","listVersion":7,"versions":{},"masked":true,"revoked":false,"pending":null,"retired":["A","B"]}},
         {"op":"begin","token":"x","expect":{"sessionId":"s","listVersion":7,"versions":{},"masked":true,"revoked":false,"pending":"x","retired":["A","B"]}},
         {"op":"pull","token":"x","list":"aba","expect":{"sessionId":"s","listVersion":7,"versions":{},"masked":true,"revoked":false,"pending":null,"retired":["A","B"]}},
         {"op":"begin","token":"y","expect":{"sessionId":"s","listVersion":7,"versions":{},"masked":true,"revoked":false,"pending":"y","retired":["A","B"]}},
@@ -1604,8 +2354,10 @@
         {"op":"reconnect","expect":{"sessionId":"s","listVersion":2,"versions":{"A":1,"B":1},"masked":true,"revoked":false,"pending":null,"retired":[]}},
         {"op":"begin","token":"y","expect":{"sessionId":"s","listVersion":2,"versions":{"A":1,"B":1},"masked":true,"revoked":false,"pending":"y","retired":[]}},
         {"op":"pull","token":"x","list":"lateEmpty","expect":{"sessionId":"s","listVersion":2,"versions":{"A":1,"B":1},"masked":true,"revoked":false,"pending":"y","retired":[]}},
-        {"op":"event","event":"other","expect":{"sessionId":"s","listVersion":2,"versions":{"A":1,"B":1},"masked":true,"revoked":false,"pending":"y","retired":[]}},
-        {"op":"pull","token":"y","list":"other","expect":{"sessionId":"t","listVersion":1,"versions":{"B":1},"masked":false,"revoked":false,"pending":null,"retired":[]}},
+        {"op":"event","event":"other","expect":{"sessionId":"s","listVersion":2,"versions":{"A":1,"B":1},"masked":true,"revoked":false,"pending":null,"retired":[]}},
+        {"op":"pull","token":"y","list":"other","expect":{"sessionId":"s","listVersion":2,"versions":{"A":1,"B":1},"masked":true,"revoked":false,"pending":null,"retired":[]}},
+        {"op":"begin","token":"new","expect":{"sessionId":"s","listVersion":2,"versions":{"A":1,"B":1},"masked":true,"revoked":false,"pending":"new","retired":[]}},
+        {"op":"pull","token":"new","list":"other","expect":{"sessionId":"t","listVersion":1,"versions":{"B":1},"masked":false,"revoked":false,"pending":null,"retired":[]}},
         {"op":"event","event":"focus","expect":{"sessionId":"t","listVersion":1,"versions":{"B":1},"masked":false,"revoked":false,"pending":null,"retired":[]}},
         {"op":"begin","token":"z","expect":{"sessionId":"t","listVersion":1,"versions":{"B":1},"masked":true,"revoked":false,"pending":"z","retired":[]}},
         {"op":"pull","token":"z","list":"later","expect":{"sessionId":"t","listVersion":1,"versions":{"B":1},"masked":true,"revoked":false,"pending":null,"retired":[]}},
@@ -1650,8 +2402,8 @@
         {"op":"begin","token":"p","expect":{"sessionId":null,"listVersion":null,"versions":{},"masked":true,"revoked":false,"pending":"p","retired":[]}},
         {"op":"pull","token":"p","list":"ta3","expect":{"sessionId":"s","listVersion":3,"versions":{"A":3},"masked":false,"revoked":false,"pending":null,"retired":[]}},
         {"op":"event","event":"protect","expect":{"sessionId":"s","listVersion":4,"versions":{"A":4},"masked":false,"revoked":false,"pending":null,"retired":[]}},
-        {"op":"event","event":"rollback","expect":{"sessionId":"s","listVersion":4,"versions":{"A":4},"masked":false,"revoked":false,"pending":null,"retired":[]}},
-        {"op":"response","response":"rollback","expect":{"sessionId":"s","listVersion":4,"versions":{"A":4},"masked":false,"revoked":false,"pending":null,"retired":[]}},
+        {"op":"event","event":"rollback","expect":{"sessionId":"s","listVersion":4,"versions":{"A":4},"masked":true,"revoked":false,"pending":null,"retired":[]}},
+        {"op":"response","response":"rollback","expect":{"sessionId":"s","listVersion":4,"versions":{"A":4},"masked":true,"revoked":false,"pending":null,"retired":[]}},
         {"op":"begin","token":"q","expect":{"sessionId":"s","listVersion":4,"versions":{"A":4},"masked":true,"revoked":false,"pending":"q","retired":[]}},
         {"op":"pull","token":"q","list":"rollback","expect":{"sessionId":"s","listVersion":4,"versions":{"A":4},"masked":true,"revoked":false,"pending":null,"retired":[]}},
         {"op":"begin","token":"r","expect":{"sessionId":"s","listVersion":4,"versions":{"A":4},"masked":true,"revoked":false,"pending":"r","retired":[]}},
@@ -1690,9 +2442,11 @@
         {"op":"event","event":"ta2","expect":{"sessionId":"s","listVersion":2,"versions":{"A":2},"masked":false,"revoked":false,"pending":null,"retired":[]}},
         {"op":"response","response":"remove","expect":{"sessionId":"s","listVersion":3,"versions":{"A":3},"masked":false,"revoked":false,"pending":null,"retired":[]}},
         {"op":"response","response":"focus","expect":{"sessionId":"s","listVersion":3,"versions":{"A":3},"masked":false,"revoked":false,"pending":null,"retired":[]}},
-        {"op":"response","response":"equalConflict","expect":{"sessionId":"s","listVersion":3,"versions":{"A":3},"masked":false,"revoked":false,"pending":null,"retired":[]}},
-        {"op":"response","response":"olderGroup","expect":{"sessionId":"s","listVersion":3,"versions":{"A":3},"masked":false,"revoked":false,"pending":null,"retired":[]}},
-        {"op":"response","response":"olderList","expect":{"sessionId":"s","listVersion":3,"versions":{"A":3},"masked":false,"revoked":false,"pending":null,"retired":[]}},
+        {"op":"response","response":"equalConflict","expect":{"sessionId":"s","listVersion":3,"versions":{"A":3},"masked":true,"revoked":false,"pending":null,"retired":[]}},
+        {"op":"response","response":"olderGroup","expect":{"sessionId":"s","listVersion":3,"versions":{"A":3},"masked":true,"revoked":false,"pending":null,"retired":[]}},
+        {"op":"response","response":"olderList","expect":{"sessionId":"s","listVersion":3,"versions":{"A":3},"masked":true,"revoked":false,"pending":null,"retired":[]}},
+        {"op":"begin","token":"repair","expect":{"sessionId":"s","listVersion":3,"versions":{"A":3},"masked":true,"revoked":false,"pending":"repair","retired":[]}},
+        {"op":"pull","token":"repair","list":"ta3","expect":{"sessionId":"s","listVersion":3,"versions":{"A":3},"masked":false,"revoked":false,"pending":null,"retired":[]}},
         {"op":"response","response":"gone","expect":{"sessionId":"s","listVersion":4,"versions":{},"masked":false,"revoked":false,"pending":null,"retired":["A"]}},
         {"op":"event","event":"ta3","expect":{"sessionId":"s","listVersion":4,"versions":{},"masked":false,"revoked":false,"pending":null,"retired":["A"]}},
         {"op":"gc","expect":{"sessionId":"s","listVersion":4,"versions":{},"masked":false,"revoked":false,"pending":null,"retired":["A"]}},
@@ -1705,6 +2459,7 @@
       "scope": "A",
       "steps": [
         {"op":"begin","token":"p","expect":{"sessionId":null,"listVersion":null,"versions":{},"masked":true,"revoked":false,"pending":"p","retired":[]}},
+        {"op":"pull","token":"p","list":"ta4","expect":{"sessionId":null,"listVersion":null,"versions":{},"masked":true,"revoked":false,"pending":"p","retired":[]},"oldBinding":true},
         {"op":"pull","token":"p","list":"one","expect":{"sessionId":"s","listVersion":1,"versions":{"A":1},"masked":false,"revoked":false,"pending":null,"retired":[]}},
         {"op":"event","event":"ta2","expect":{"sessionId":"s","listVersion":1,"versions":{"A":1},"masked":false,"revoked":false,"pending":null,"retired":[]},"oldBinding":true},
         {"op":"response","response":"remove","expect":{"sessionId":"s","listVersion":1,"versions":{"A":1},"masked":false,"revoked":false,"pending":null,"retired":[]},"oldBinding":true},
@@ -1720,6 +2475,40 @@
         {"op":"pull","token":"p","list":"one","expect":{"sessionId":null,"listVersion":null,"versions":{},"masked":true,"revoked":false,"pending":null,"retired":[]}},
         {"op":"begin","token":"q","expect":{"sessionId":null,"listVersion":null,"versions":{},"masked":true,"revoked":false,"pending":"q","retired":[]}},
         {"op":"pull","token":"q","list":"two","expect":{"sessionId":"s","listVersion":2,"versions":{"A":1,"B":1},"masked":false,"revoked":false,"pending":null,"retired":[]}}
+      ]
+    },
+    {
+      "name": "restartHigherPush",
+      "scope": "native",
+      "steps": [
+        {"op":"begin","token":"p","expect":{"sessionId":null,"listVersion":null,"versions":{},"masked":true,"revoked":false,"pending":"p","retired":[]}},
+        {"op":"pull","token":"p","list":"one","expect":{"sessionId":"s","listVersion":1,"versions":{"A":1},"masked":false,"revoked":false,"pending":null,"retired":[]}},
+        {"op":"begin","token":"new1","expect":{"sessionId":"s","listVersion":1,"versions":{"A":1},"masked":true,"revoked":false,"pending":"new1","retired":[]}},
+        {"op":"event","event":"otherNew","expect":{"sessionId":"s","listVersion":1,"versions":{"A":1},"masked":true,"revoked":false,"pending":null,"retired":[]}},
+        {"op":"pull","token":"new1","list":"other","expect":{"sessionId":"s","listVersion":1,"versions":{"A":1},"masked":true,"revoked":false,"pending":null,"retired":[]}},
+        {"op":"begin","token":"new2","expect":{"sessionId":"s","listVersion":1,"versions":{"A":1},"masked":true,"revoked":false,"pending":"new2","retired":[]}},
+        {"op":"pull","token":"new2","list":"other","expect":{"sessionId":"s","listVersion":1,"versions":{"A":1},"masked":true,"revoked":false,"pending":null,"retired":[]}},
+        {"op":"begin","token":"new3","expect":{"sessionId":"s","listVersion":1,"versions":{"A":1},"masked":true,"revoked":false,"pending":"new3","retired":[]}},
+        {"op":"pull","token":"new3","list":"otherNew","expect":{"sessionId":"t","listVersion":2,"versions":{"B":2},"masked":false,"revoked":false,"pending":null,"retired":[]}}
+      ]
+    },
+    {
+      "name": "foregroundAndGap",
+      "scope": "native",
+      "steps": [
+        {"op":"begin","token":"p","expect":{"sessionId":null,"listVersion":null,"versions":{},"masked":true,"revoked":false,"pending":"p","retired":[]}},
+        {"op":"pull","token":"p","list":"one","expect":{"sessionId":"s","listVersion":1,"versions":{"A":1},"masked":false,"revoked":false,"pending":null,"retired":[]}},
+        {"op":"event","event":"focus","expect":{"sessionId":"s","listVersion":3,"versions":{"A":2,"B":1},"masked":false,"revoked":false,"pending":null,"retired":[]}},
+        {"op":"event","event":"switchB","expect":{"sessionId":"s","listVersion":4,"versions":{"A":3,"B":2},"masked":false,"revoked":false,"pending":null,"retired":[]}},
+        {"op":"event","event":"addB","expect":{"sessionId":"s","listVersion":4,"versions":{"A":3,"B":2},"masked":false,"revoked":false,"pending":null,"retired":[]}}
+      ]
+    },
+    {
+      "name": "limit",
+      "scope": "native",
+      "steps": [
+        {"op":"begin","token":"p","expect":{"sessionId":null,"listVersion":null,"versions":{},"masked":true,"revoked":false,"pending":"p","retired":[]}},
+        {"op":"pull","token":"p","list":"four","expect":{"sessionId":"s","listVersion":4,"versions":{"A":1,"B":1,"C":1,"D":1},"masked":false,"revoked":false,"pending":null,"retired":[]}}
       ]
     }
   ],
@@ -1871,5 +2660,281 @@
     {"op":"removeA","expect":{"tabA":"ta3"}},
     {"op":"revokeA","expect":{}},
     {"op":"dissolveA","expect":{}}
+  ],
+  "compatible_samples": [
+    {
+      "kind": "selection",
+      "value": {"contractVersion":"1.0.0","sessionId":"s","selectionRoundId":"r","stateVersion":3,"phase":"cancelled","selectedCount":2,"canConfirm":false,"changedAtMs":1},
+      "expect": {"contractVersion":"1.0.0","sessionId":"s","selectionRoundId":"r","stateVersion":3,"phase":"cancelled","selectedCount":2,"canConfirm":false,"changedAtMs":1}
+    },
+    {
+      "kind": "selection",
+      "value": {"contractVersion":"1.0.0","sessionId":"s","selectionRoundId":"r","stateVersion":1,"phase":"collecting","selectedCount":1,"canConfirm":false,"changedAtMs":1,"futureFlag":true},
+      "expect": {"contractVersion":"1.0.0","sessionId":"s","selectionRoundId":"r","stateVersion":1,"phase":"collecting","selectedCount":1,"canConfirm":false,"changedAtMs":1}
+    },
+    {
+      "kind": "list",
+      "value": {
+        "sessionId": "s",
+        "listVersion": 1,
+        "groups": [
+          {
+            "contractVersion": "1.0.0",
+            "sessionId": "s",
+            "groupId": "A",
+            "stateVersion": 1,
+            "dissolved": false,
+            "members": [
+              {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+              {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+              {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+            ],
+            "currentWindowId": null,
+            "changedAtMs": 1
+          }
+        ],
+        "futureFlag": true
+      },
+      "expect": {
+        "sessionId": "s",
+        "listVersion": 1,
+        "groups": [
+          {
+            "contractVersion": "1.0.0",
+            "sessionId": "s",
+            "groupId": "A",
+            "stateVersion": 1,
+            "dissolved": false,
+            "members": [
+              {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+              {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+              {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+            ],
+            "currentWindowId": null,
+            "changedAtMs": 1
+          }
+        ]
+      }
+    },
+    {
+      "kind": "event",
+      "value": {
+        "change": "created",
+        "group": {
+          "contractVersion": "1.0.0",
+          "sessionId": "s",
+          "groupId": "A",
+          "stateVersion": 1,
+          "dissolved": false,
+          "members": [
+            {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+            {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+            {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+          ],
+          "currentWindowId": null,
+          "changedAtMs": 1
+        },
+        "list": {
+          "sessionId": "s",
+          "listVersion": 1,
+          "groups": [
+            {
+              "contractVersion": "1.0.0",
+              "sessionId": "s",
+              "groupId": "A",
+              "stateVersion": 1,
+              "dissolved": false,
+              "members": [
+                {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+                {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+                {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+              ],
+              "currentWindowId": null,
+              "changedAtMs": 1
+            }
+          ]
+        },
+        "futureFlag": true
+      },
+      "expect": {
+        "change": "created",
+        "group": {
+          "contractVersion": "1.0.0",
+          "sessionId": "s",
+          "groupId": "A",
+          "stateVersion": 1,
+          "dissolved": false,
+          "members": [
+            {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+            {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+            {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+          ],
+          "currentWindowId": null,
+          "changedAtMs": 1
+        },
+        "list": {
+          "sessionId": "s",
+          "listVersion": 1,
+          "groups": [
+            {
+              "contractVersion": "1.0.0",
+              "sessionId": "s",
+              "groupId": "A",
+              "stateVersion": 1,
+              "dissolved": false,
+              "members": [
+                {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+                {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+                {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+              ],
+              "currentWindowId": null,
+              "changedAtMs": 1
+            }
+          ]
+        }
+      }
+    },
+    {
+      "kind": "response",
+      "value": {
+        "result": "activated",
+        "group": {
+          "contractVersion": "1.0.0",
+          "sessionId": "s",
+          "groupId": "A",
+          "stateVersion": 2,
+          "dissolved": false,
+          "members": [
+            {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+            {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+            {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+          ],
+          "currentWindowId": "b",
+          "changedAtMs": 1
+        },
+        "confirmedForegroundWindowId": "b",
+        "list": {
+          "sessionId": "s",
+          "listVersion": 2,
+          "groups": [
+            {
+              "contractVersion": "1.0.0",
+              "sessionId": "s",
+              "groupId": "A",
+              "stateVersion": 2,
+              "dissolved": false,
+              "members": [
+                {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+                {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+                {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+              ],
+              "currentWindowId": "b",
+              "changedAtMs": 1
+            }
+          ]
+        },
+        "futureFlag": true
+      },
+      "expect": {
+        "result": "activated",
+        "group": {
+          "contractVersion": "1.0.0",
+          "sessionId": "s",
+          "groupId": "A",
+          "stateVersion": 2,
+          "dissolved": false,
+          "members": [
+            {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+            {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+            {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+          ],
+          "currentWindowId": "b",
+          "changedAtMs": 1
+        },
+        "confirmedForegroundWindowId": "b",
+        "list": {
+          "sessionId": "s",
+          "listVersion": 2,
+          "groups": [
+            {
+              "contractVersion": "1.0.0",
+              "sessionId": "s",
+              "groupId": "A",
+              "stateVersion": 2,
+              "dissolved": false,
+              "members": [
+                {"windowId":"a","isPrivate":false,"iconRef":null,"privacyVersion":0},
+                {"windowId":"b","isPrivate":false,"iconRef":null,"privacyVersion":0},
+                {"windowId":"c","isPrivate":false,"iconRef":null,"privacyVersion":0}
+              ],
+              "currentWindowId": "b",
+              "changedAtMs": 1
+            }
+          ]
+        }
+      }
+    },
+    {
+      "kind": "request",
+      "value": {"sessionId":"s","groupId":"A","expectedStateVersion":1,"windowId":"b","futureFlag":true},
+      "expect": {"sessionId":"s","groupId":"A","expectedStateVersion":1,"windowId":"b"}
+    }
+  ],
+  "forbidden_fields": [
+    "title",
+    "windowTitle",
+    "appName",
+    "appId",
+    "appPath",
+    "path",
+    "url",
+    "hwnd",
+    "pid",
+    "processId",
+    "handle",
+    "visibleBounds",
+    "bounds",
+    "rect",
+    "color",
+    "iconUrl",
+    "iconPath",
+    "previewRef",
+    "screenshot",
+    "screenshotPath",
+    "uia",
+    "keyContent",
+    "contentText",
+    "total",
+    "totalCount",
+    "groupCount",
+    "otherGroups",
+    "globalVersion",
+    "globalListVersion",
+    "foregroundHistory",
+    "caller",
+    "callerLabel",
+    "scope",
+    "grant",
+    "binding",
+    "token"
+  ],
+  "delivery_scenarios": [
+    {
+      "name": "revokedAfterQueue",
+      "steps": [
+        {"op":"enqueue","to":"tabA","event":"ta4","expect":{"queued":1,"delivered":{}}},
+        {"op":"revoke","to":"tabA","expect":{"queued":0,"delivered":{}}},
+        {"op":"flush","expect":{"queued":0,"delivered":{}}}
+      ]
+    },
+    {"name":"liveTombstone","steps":[{"op":"enqueue","to":"tabA","event":"ta4","expect":{"queued":1,"delivered":{}}},{"op":"flush","expect":{"queued":0,"delivered":{"tabA":"ta4"}}}]},
+    {
+      "name": "writeReplyRevoked",
+      "steps": [
+        {"op":"enqueue","to":"tabA","response":"gone","expect":{"queued":1,"delivered":{}}},
+        {"op":"revoke","to":"tabA","expect":{"queued":0,"delivered":{}}},
+        {"op":"flush","expect":{"queued":0,"delivered":{}}}
+      ]
+    }
   ]
 }
