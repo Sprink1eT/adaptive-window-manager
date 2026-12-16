@@ -32,34 +32,31 @@ function defaultTimer(callback: () => void, delayMs: number): () => void {
 /** 退场期间保留上一帧内容，让卡片淡出而不是瞬间消失。 */
 function usePresence(
   view: ToastViewState,
+  retained: readonly RetainedView[],
   exitMs: number,
   setTimer: (callback: () => void, delayMs: number) => () => void,
 ): { shown: ToastViewState; exiting: boolean } {
-  const [lastVisible, setLastVisible] = useState<ToastViewState | null>(view.kind === "hidden" ? null : view);
-  const [exiting, setExiting] = useState(false);
+  const [lastVisible, setLastVisible] = useState(view.kind === "hidden" ? null : view);
+  // 同轮转为保留卡时立即交给 RetainedCard，清掉上一帧以免保留卡先到期后旧帧重现。
+  const exiting =
+    view.kind === "hidden" &&
+    exitMs > 0 &&
+    lastVisible !== null &&
+    !retained.some((item) => item.toastId === lastVisible.toastId);
 
   useEffect(() => {
     if (view.kind !== "hidden") {
       setLastVisible(view);
-      setExiting(false);
       return undefined;
     }
-    if (exitMs <= 0) {
+    if (!exiting) {
       setLastVisible(null);
-      setExiting(false);
       return undefined;
     }
-    setExiting(true);
-    return setTimer(() => {
-      setLastVisible(null);
-      setExiting(false);
-    }, exitMs);
-  }, [view, exitMs, setTimer]);
+    return setTimer(() => setLastVisible(null), exitMs);
+  }, [view, exiting, exitMs, setTimer]);
 
-  if (view.kind !== "hidden") {
-    return { shown: view, exiting: false };
-  }
-  return { shown: lastVisible ?? view, exiting };
+  return { shown: exiting ? lastVisible : view, exiting };
 }
 
 export function ToastView({ controller, exitMs, onVisibilityChange, setTimer = defaultTimer }: ToastViewProps) {
@@ -67,7 +64,7 @@ export function ToastView({ controller, exitMs, onVisibilityChange, setTimer = d
   const view = useSyncExternalStore(subscribe, () => controller.view());
   const synced = useSyncExternalStore(subscribe, () => controller.isSynced());
   const retained = useSyncExternalStore(subscribe, () => controller.retainedViews());
-  const { shown, exiting } = usePresence(view, exitMs, setTimer);
+  const { shown, exiting } = usePresence(view, retained, exitMs, setTimer);
   // 退场动画期间 shown 仍是上一帧，动画结束且没有保留的旧提示才算全部消失。
   const visible = !isToastSurfaceEmpty(shown, retained);
 
@@ -159,7 +156,7 @@ function CurrentCard({
           <button
             type="button"
             className="button button--primary"
-            disabled={shown.undoPending}
+            disabled={exiting || shown.undoPending}
             onClick={() => controller.clickUndo()}
           >
             {TOAST_TEXT.undo}
