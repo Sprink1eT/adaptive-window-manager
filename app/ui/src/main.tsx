@@ -8,11 +8,8 @@ import {
   TauriAutoFitMainClient,
   TauriAutoFitToastClient,
 } from "./ipc/m3a-auto-fit-client";
-import { installTheme } from "./theme";
+import "virtual:awm-theme.css";
 import "./styles.css";
-
-// 把令牌生成为 CSS 变量（浅色 / 深色 / 跟随系统），样式表只引用变量。
-installTheme();
 
 const rootElement = document.getElementById("root");
 if (!rootElement) {
