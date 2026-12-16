@@ -35,5 +35,9 @@ serde = { version = "1", features = ["derive"] }
 # 版本与锁文件现有 1.0.157 及 wm-core/wm-win 的测试锁定一致。
 serde_json = "=1.0.157"
 
+# 隔离夹具用与 wm-win 相同的 HWND 类型，只读核对自建靶窗身份。
+[target.'cfg(windows)'.dev-dependencies]
+windows = { version = "0.58", features = ["Win32_Foundation"] }
+
 [profile.release]
 # 发布版无控制台由 main.rs 的 windows_subsystem 保证；此处不动调试信息默认设置。

@@ -177,6 +177,24 @@ body[data-view="toast"] {
   gap: var(--space-sm);
 }
 
+/* 原生窗为双卡留足空间。单卡及退场后保留的卡片仍贴住工作区右下角。 */
+body[data-view="toast"] .toast-stack {
+  min-height: 100vh;
+  justify-content: flex-end;
+  /* 只裁切入场位移越过底边的部分，内容超高时容器仍可自然撑开。 */
+  overflow: clip;
+}
+
+/* 双卡带反馈时压缩卡内垂直留白，字号、按钮与单卡布局保持不变。 */
+body[data-view="toast"] .toast-stack:has(> :nth-child(2)) {
+  gap: var(--space-xs);
+}
+
+body[data-view="toast"] .toast-stack:has(> :nth-child(2)) .toast-card {
+  padding-block: var(--space-xs);
+  row-gap: 0;
+}
+
 /* 被新一轮取代的较早提示：只读一句“已有新的适配”，次要文字色。 */
 .toast-card[data-phase="superseded"] .toast-message {
   color: var(--color-text-secondary);

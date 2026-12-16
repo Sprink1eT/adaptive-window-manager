@@ -10,6 +10,7 @@ dependencies = [
  "serde_json",
  "tauri",
  "tauri-build",
+ "windows 0.58.0",
  "wm-core",
  "wm-store",
  "wm-win",

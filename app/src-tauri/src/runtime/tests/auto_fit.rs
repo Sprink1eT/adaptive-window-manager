@@ -73,6 +73,63 @@ fn discover(
     )
 }
 
+fn check_result_line(kind: &str, actual: Rect, affected: bool, issued: bool) {
+    let (runtime, rig) = build_runtime(LaunchMode::Normal, false);
+    seed_record(&*rig.store, "mon_main");
+    arm(&rig);
+    let mut state = rig.windows.state.lock().unwrap();
+    if !affected {
+        state.by_identity.get_mut(&7).unwrap().pre_visible = Some(actual);
+        state.probe_result.as_mut().unwrap().rect = Some(actual);
+    }
+    state.write_summary = super::super::demo_actions::WriteSummary {
+        counts_as_affected: affected,
+        outcome_kind: kind.to_owned(),
+        reason_code: kind.to_owned(),
+        actual: Some(actual),
+    };
+    drop(state);
+    assert!(runtime.set_auto_fit_dev_enabled(true));
+    let pending = discover(&runtime, 206).unwrap();
+    runtime.auto_fit_prewrite(pending, WaitInteractionState::NoInteraction);
+
+    assert_eq!(
+        runtime.undo_state_ipc().unwrap().history_depth,
+        u32::from(affected)
+    );
+    assert_eq!(runtime.auto_fit_toast_state_ipc().is_some(), issued);
+    let lines = rig.logger.lines.lock().unwrap();
+    let rows: Vec<_> = lines
+        .iter()
+        .filter(|l| l.starts_with("auto_fit window="))
+        .collect();
+    let before = if affected {
+        "50,50,400,300"
+    } else {
+        "10,20,800,600"
+    };
+    let expected = format!(
+        "auto_fit window=206 window_id=w_1 elapsed_ms=50 pre_visible={before} show_cmd=1 target=10,20,800,600 actual=10,20,{},600 outcome={kind} reason={kind} affected={affected} undo_finish_ok=true toast_issued={issued}",
+        actual.width
+    );
+    assert_eq!(rows, [&expected]);
+}
+
+#[test]
+fn result_line_success() {
+    check_result_line("succeeded", rect(10, 20, 800, 600), true, true);
+}
+
+#[test]
+fn result_line_partial() {
+    check_result_line("partial", rect(10, 20, 900, 600), true, false);
+}
+
+#[test]
+fn result_line_unchanged() {
+    check_result_line("unchanged", rect(10, 20, 800, 600), false, false);
+}
+
 #[test]
 fn queued_old_source_cannot_become_new_generation() {
     let (runtime, rig) = build_runtime(LaunchMode::Normal, false);
@@ -170,9 +227,18 @@ fn 关再开不追溯已有窗() {
 #[test]
 fn 暂停切换不得绕过开发开关() {
     let (runtime, _rig) = build_runtime(LaunchMode::Normal, false);
-    // 普通模式无可暂停功能：toggle 为安全无操作，开关仍关闭。
-    assert!(!runtime.toggle_pause());
+    // #170 起授权自动适配计入可暂停功能：toggle 只切暂停维度，
+    // 绝不打开仍关闭的开发开关（恢复暂停同样不自动开开关）。
     assert!(!runtime.is_auto_fit_dev_enabled());
+    assert!(runtime.toggle_pause(), "授权后暂停维度可切换");
+    assert!(
+        !runtime.is_auto_fit_dev_enabled(),
+        "暂停不得绕过/打开开发开关"
+    );
+    let snapshot = runtime.auto_fit_snapshot_ipc();
+    assert!(!snapshot.switch_enabled && snapshot.paused && !snapshot.effective_enabled);
+    assert!(runtime.toggle_pause());
+    assert!(!runtime.is_auto_fit_dev_enabled(), "恢复暂停不打开开关");
 }
 
 #[test]
@@ -551,6 +617,9 @@ fn stale_pending_never_queries_new_observer() {
     let state = rig.windows.state.lock().unwrap();
     assert!(state.write_no_restore_calls.is_empty() && state.mark_calls.is_empty());
 }
+
+#[path = "pause_exit.rs"]
+mod pause_exit;
 
 #[test]
 fn input_after_policy_check_cancels_pending_undo_and_write() {

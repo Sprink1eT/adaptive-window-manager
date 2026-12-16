@@ -8,6 +8,10 @@
 //! 后台线程只持有 `AppHandle` 与输入快照片段，从类型上就碰不到图标。
 
 pub mod icon;
+mod menu_plan;
+
+pub(crate) use menu_plan::{build_tray_menu, tray_tooltip};
+pub use menu_plan::{LABEL_AUTO_FIT, MENU_ID_AUTO_FIT};
 
 #[cfg(test)]
 mod tests;
@@ -15,13 +19,13 @@ mod tests;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
-use tauri::menu::{IsMenuItem, Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use wm_core::tray::{
     build_tray_presentation, ExitCoordinator, ExitDecision, ExitTrigger, TrayIconKind,
-    TrayMenuAction, TrayPresentation, TrayRuntimeInputs,
+    TrayMenuAction, TrayPresentation,
 };
 
+use crate::runtime::tray_bridge::TrayRefreshSnapshot;
 use crate::runtime::ProductionRuntime;
 
 pub use icon::TrayIcons;
@@ -48,11 +52,34 @@ pub struct ExitGate {
 
 impl ExitGate {
     /// 以真实 `AppHandle` 为退出执行体建立收敛门（主线程 setup 时调用）。
-    pub fn from_app_handle(handle: tauri::AppHandle<tauri::Wry>) -> Arc<Self> {
-        Arc::new(Self::with_hooks(
-            move |exit_code| handle.exit(exit_code),
+    pub fn from_app_handle(
+        handle: tauri::AppHandle<tauri::Wry>,
+        runtime: ProductionRuntime,
+    ) -> Arc<Self> {
+        Arc::new(Self::for_runtime(
+            runtime,
+            move |code| handle.exit(code),
             crate::append_log,
         ))
+    }
+
+    /// 只在运行时收尾完成后通知 Tauri 真正退出。测试替换最末端进程退出钩子。
+    pub(crate) fn for_runtime<
+        B: crate::runtime::demo_actions::WindowBackend + 'static,
+        S: crate::runtime::StorePort + 'static,
+    >(
+        runtime: crate::runtime::AppRuntime<B, S>,
+        exit: impl Fn(i32) + Send + Sync + 'static,
+        log: impl Fn(&str) + Send + Sync + 'static,
+    ) -> Self {
+        let exit = Arc::new(exit);
+        Self::with_hooks(
+            move |code| {
+                let finish = exit.clone();
+                runtime.request_shutdown(move || finish(code));
+            },
+            log,
+        )
     }
 
     /// 注入退出与日志钩子建立收敛门（单测用假钩子断言「只触发一次」）。
@@ -104,33 +131,8 @@ fn exit_log_message(trigger: ExitTrigger) -> &'static str {
     }
 }
 
-/// 构建动态托盘菜单：严格按呈现中的项顺序、文案与可用性生成。
-///
-/// 不生成任何灰色占位项或「一键适配」入口——显隐已由
-/// `wm_core::tray::build_tray_presentation` 的不变量保证。
-fn build_tray_menu(
-    handle: &tauri::AppHandle<tauri::Wry>,
-    presentation: &TrayPresentation,
-) -> Result<Menu<tauri::Wry>, tauri::Error> {
-    let mut items: Vec<MenuItem<tauri::Wry>> = Vec::with_capacity(presentation.items.len());
-    for item in &presentation.items {
-        items.push(MenuItem::with_id(
-            handle,
-            item.action.id(),
-            item.label,
-            item.enabled,
-            None::<&str>,
-        )?);
-    }
-    let refs: Vec<&dyn IsMenuItem<tauri::Wry>> = items
-        .iter()
-        .map(|item| item as &dyn IsMenuItem<tauri::Wry>)
-        .collect();
-    Menu::with_items(handle, &refs)
-}
-
-/// 记录一行匿名呈现日志：只含动作 id 列表、图标态与暂停标志。
-fn log_tray_presentation(presentation: &TrayPresentation) {
+/// 记录一行匿名呈现日志：只含动作 id 列表、图标态、暂停标志与自动适配维度。
+fn log_tray_presentation(presentation: &TrayPresentation, auto_fit_checked: Option<bool>) {
     let ids = presentation
         .items
         .iter()
@@ -141,8 +143,13 @@ fn log_tray_presentation(presentation: &TrayPresentation) {
         TrayIconKind::Active => "active",
         TrayIconKind::Paused => "paused",
     };
+    let auto_fit = match auto_fit_checked {
+        Some(true) => "on",
+        Some(false) => "off",
+        None => "hidden",
+    };
     crate::append_log(&format!(
-        "tray presentation items={ids} icon={icon} paused={}",
+        "tray presentation items={ids} icon={icon} paused={} auto_fit={auto_fit}",
         presentation.is_effectively_paused()
     ));
 }
@@ -155,17 +162,19 @@ pub fn apply_tray_presentation(
     handle: &tauri::AppHandle<tauri::Wry>,
     presentation: &TrayPresentation,
     icons: &TrayIcons,
+    auto_fit_checked: Option<bool>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let menu = build_tray_menu(handle, presentation)?;
+    let menu = build_tray_menu(handle, presentation, auto_fit_checked)?;
+    let tooltip = tray_tooltip(presentation, auto_fit_checked);
     {
         let tray = handle
             .tray_by_id(TRAY_ID)
             .ok_or("tray icon not found when applying presentation")?;
         tray.set_menu(Some(menu))?;
-        tray.set_tooltip(Some(presentation.tooltip))?;
+        tray.set_tooltip(Some(tooltip.as_str()))?;
         tray.set_icon(Some(icons.icon_for(presentation.icon)))?;
     }
-    log_tray_presentation(presentation);
+    log_tray_presentation(presentation, auto_fit_checked);
     Ok(())
 }
 
@@ -178,13 +187,18 @@ pub fn register_tray_refresh_callback(
     handle: tauri::AppHandle<tauri::Wry>,
     icons: Arc<TrayIcons>,
 ) {
-    runtime.set_tray_refresh_callback(Arc::new(move |inputs: TrayRuntimeInputs| {
+    runtime.set_tray_refresh_callback(Arc::new(move |snapshot: TrayRefreshSnapshot| {
         let handle = handle.clone();
         let task_handle = handle.clone();
         let icons = icons.clone();
         let dispatched = handle.run_on_main_thread(move || {
-            let presentation = build_tray_presentation(inputs);
-            if let Err(error) = apply_tray_presentation(&task_handle, &presentation, &icons) {
+            let presentation = build_tray_presentation(snapshot.inputs);
+            if let Err(error) = apply_tray_presentation(
+                &task_handle,
+                &presentation,
+                &icons,
+                snapshot.auto_fit_checked,
+            ) {
                 crate::append_log(&format!("tray presentation refresh failed: {error}"));
             }
         });
@@ -194,19 +208,60 @@ pub fn register_tray_refresh_callback(
     }));
 }
 
-/// 分发托盘菜单事件：按动作 id 转发到运行时或退出收敛，未知 id 忽略。
-fn dispatch_tray_menu_event(runtime: &ProductionRuntime, gate: &ExitGate, event_id: &str) {
+/// 托盘事件派发目标（纯映射）：id 字符串到动作的唯一判定点，单测直接锁定。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TrayDispatch {
+    /// 自动适配勾选切换（仅授权时菜单露面）。
+    AutoFitToggle,
+    /// 验收模式撤销上一步。
+    UndoLast,
+    /// 暂停/恢复切换。
+    TogglePause,
+    /// 打开适窗主窗口（主线程建窗并聚焦）。
+    OpenMain,
+    /// 退出（经退出收敛门）。
+    Quit,
+    /// 未知 id：忽略，绝不猜测默认动作。
+    Ignore,
+}
+
+/// 由菜单事件 id 得到派发目标：自动适配项优先于 wm-core 动作表判定。
+pub(crate) fn tray_dispatch_for_id(event_id: &str) -> TrayDispatch {
+    if event_id == MENU_ID_AUTO_FIT {
+        return TrayDispatch::AutoFitToggle;
+    }
     match TrayMenuAction::from_id(event_id) {
-        Some(TrayMenuAction::UndoLast) => {
+        Some(TrayMenuAction::UndoLast) => TrayDispatch::UndoLast,
+        Some(TrayMenuAction::TogglePause) => TrayDispatch::TogglePause,
+        Some(TrayMenuAction::OpenMain) => TrayDispatch::OpenMain,
+        Some(TrayMenuAction::Quit) => TrayDispatch::Quit,
+        None => TrayDispatch::Ignore,
+    }
+}
+
+/// 分发托盘菜单事件：按纯映射转发到运行时或退出收敛，未知 id 忽略。
+fn dispatch_tray_menu_event(runtime: &ProductionRuntime, gate: &ExitGate, event_id: &str) {
+    match tray_dispatch_for_id(event_id) {
+        TrayDispatch::AutoFitToggle => {
+            // 托盘切换即时启停（未授权在运行时方法内再拒一层，菜单本就不露面）。
+            runtime.toggle_auto_fit_from_tray();
+            runtime.refresh_tray();
+        }
+        TrayDispatch::UndoLast => {
             runtime.request_tray_undo();
         }
-        Some(TrayMenuAction::TogglePause) => {
+        TrayDispatch::TogglePause => {
             runtime.toggle_pause();
         }
-        Some(TrayMenuAction::Quit) => {
+        TrayDispatch::OpenMain => {
+            // 用户主动点击：本回调已在主线程，直接建窗（若不存在）并聚焦，
+            // 与失败提示 open_main_for_undo 共用同一原生开窗核心；不走退出门。
+            runtime.open_main_window_direct();
+        }
+        TrayDispatch::Quit => {
             gate.request_exit(ExitTrigger::TrayMenu);
         }
-        None => {}
+        TrayDispatch::Ignore => {}
     }
 }
 
@@ -218,8 +273,9 @@ pub fn setup_tray(
     gate: Arc<ExitGate>,
     icons: Arc<TrayIcons>,
     presentation: &TrayPresentation,
+    auto_fit_checked: Option<bool>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let menu = build_tray_menu(app.handle(), presentation)?;
+    let menu = build_tray_menu(app.handle(), presentation, auto_fit_checked)?;
     TrayIconBuilder::with_id(TRAY_ID)
         .menu(&menu)
         .tooltip(presentation.tooltip)
@@ -231,7 +287,7 @@ pub fn setup_tray(
             dispatch_tray_menu_event(&runtime, &gate, event.id().as_ref());
         })
         .build(app)?;
-    apply_tray_presentation(app.handle(), presentation, &icons)?;
+    apply_tray_presentation(app.handle(), presentation, &icons, auto_fit_checked)?;
     Ok(())
 }
 

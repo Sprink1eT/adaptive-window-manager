@@ -1,7 +1,8 @@
 //! Fake 窗口后端：状态全部由测试注入，断言面只含不透明标识与矩形。
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use wm_core::frame_geometry::Rect;
 
@@ -57,6 +58,10 @@ pub(crate) struct FakeWinState {
     pub write_no_restore_calls: Vec<(u64, Rect)>,
     pub restore_no_restore_calls: Vec<u64>,
     pub mark_calls: Vec<u64>,
+    /// 阻塞发生在替身状态锁外，分别模拟标记、写入和恢复等待外部窗口。
+    pub mark_gate: Option<Arc<RestoreGate>>,
+    pub write_gate: Option<Arc<RestoreGate>>,
+    pub restore_gate: Option<Arc<RestoreGate>>,
 }
 
 impl Default for FakeWinState {
@@ -128,7 +133,64 @@ impl Default for FakeWinState {
             write_no_restore_calls: Vec::new(),
             restore_no_restore_calls: Vec::new(),
             mark_calls: Vec::new(),
+            mark_gate: None,
+            write_gate: None,
+            restore_gate: None,
         }
+    }
+}
+
+/// 恢复门闩（#170 并发回归）：恢复线程进入时置 entered 并阻塞至测试放行，
+/// 使测试能在恢复进行中确定性地发起并发调用而非靠时序猜测。
+pub(crate) struct RestoreGate {
+    inner: Arc<(Mutex<RestoreGateState>, Condvar)>,
+}
+
+#[derive(Default)]
+struct RestoreGateState {
+    entered: bool,
+    released: bool,
+}
+
+impl RestoreGate {
+    pub(crate) fn new() -> Arc<Self> {
+        Arc::new(Self {
+            inner: Arc::new((Mutex::new(RestoreGateState::default()), Condvar::new())),
+        })
+    }
+
+    /// 恢复线程入口：标记进入并等放行（放行后不再阻塞）。
+    fn enter_restore(&self) {
+        let (lock, cond) = &*self.inner;
+        let mut state = lock.lock().unwrap();
+        state.entered = true;
+        cond.notify_all();
+        while !state.released {
+            state = cond.wait(state).unwrap();
+        }
+    }
+
+    /// 测试线程等待恢复进入，超时返回 false（调用方断言失败而非挂死）。
+    pub(crate) fn wait_entered(&self, timeout: Duration) -> bool {
+        let (lock, cond) = &*self.inner;
+        let deadline = Instant::now() + timeout;
+        let mut state = lock.lock().unwrap();
+        while !state.entered {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            let (next, _) = cond.wait_timeout(state, left).unwrap();
+            state = next;
+        }
+        true
+    }
+
+    /// 放行恢复线程。
+    pub(crate) fn release(&self) {
+        let (lock, cond) = &*self.inner;
+        lock.lock().unwrap().released = true;
+        cond.notify_all();
     }
 }
 
@@ -253,6 +315,10 @@ impl WindowBackend for FakeWindowBackend {
     }
 
     fn write_snapshot_no_restore(&self, snapshot: &Self::Snapshot, target: Rect) -> WriteSummary {
+        let gate = self.state.lock().unwrap().write_gate.clone();
+        if let Some(gate) = gate {
+            gate.enter_restore();
+        }
         let mut state = self.state.lock().unwrap();
         state
             .write_no_restore_calls
@@ -265,16 +331,24 @@ impl WindowBackend for FakeWindowBackend {
     }
 
     fn restore_snapshot_no_restore(&self, snapshot: &Self::Snapshot) -> RestoreSummary {
-        let mut state = self.state.lock().unwrap();
-        state.restore_no_restore_calls.push(snapshot.identity.0);
-        state
-            .restore_results
-            .get(&snapshot.identity.0)
-            .cloned()
-            .unwrap_or(RestoreSummary {
-                succeeded: true,
-                reason_code: "succeeded".to_owned(),
-            })
+        let (gate, summary) = {
+            let mut state = self.state.lock().unwrap();
+            state.restore_no_restore_calls.push(snapshot.identity.0);
+            let summary = state
+                .restore_results
+                .get(&snapshot.identity.0)
+                .cloned()
+                .unwrap_or(RestoreSummary {
+                    succeeded: true,
+                    reason_code: "succeeded".to_owned(),
+                });
+            (state.restore_gate.clone(), summary)
+        };
+        // 门闩在释放状态锁之后进入：阻塞期间测试线程仍可读写 Fake 状态。
+        if let Some(gate) = gate {
+            gate.enter_restore();
+        }
+        summary
     }
 
     fn tick_ms(&self) -> u64 {
@@ -282,6 +356,10 @@ impl WindowBackend for FakeWindowBackend {
     }
 
     fn mark_programmatic_identity(&self, identity: &Self::Identity) -> bool {
+        let gate = self.state.lock().unwrap().mark_gate.clone();
+        if let Some(gate) = gate {
+            gate.enter_restore();
+        }
         self.state.lock().unwrap().mark_calls.push(identity.0);
         true
     }

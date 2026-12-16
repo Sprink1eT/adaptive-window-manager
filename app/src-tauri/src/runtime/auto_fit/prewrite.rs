@@ -162,6 +162,7 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let (effective, generation) = self.auto_fit_switch();
+        let effective = effective && self.eligible_since_resume(appeared_at_ms);
         let wait_interaction = if effective && pending.source_generation == generation {
             wait()
         } else {
@@ -241,35 +242,75 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
             return skip("non_normal_state");
         }
         let identity = self.inner.windows.identity_of(&snapshot);
+        // 适配尺寸按所属屏 DPI 换算逻辑像素留痕（无 DPI 整字段省略，见契约）。
+        let fitted_dpi = self
+            .inner
+            .windows
+            .monitor_of_snapshot(&snapshot)
+            .and_then(|monitor| monitor.dpi);
+        if !self.eligible_since_resume(ctx.appeared_at_ms) {
+            return skip("stale_observation_source");
+        }
         let Some((token, window_id)) =
             self.auto_fit_begin_pending(&identity, &snapshot, ctx.serial)
         else {
             return skip("undo_busy");
         };
-        // 全部复核与撤销登记通过后才标记自写保护（P1-2：跳过路径零标记，
-        // 不污染随后真实手拖的来源归类）。
-        // 标记也会等待观察线程，期间新增的交互或失效的实例必须取消待决撤销。
+        // 先登记撤销再标记自写。若标记期间发生暂停，撤销待决组按未写入结束。
         if !mark_if_idle(&identity) {
             let _ = self.lock_undo().finish_fit(&token, &identity, false);
             return skip("interaction_unknown");
+        }
+        // 标记也可能等待外部响应。最后一次准入后视作在途，退出须等其撤销收尾。
+        if !self.eligible_since_resume(ctx.appeared_at_ms) {
+            let _ = self.lock_undo().finish_fit(&token, &identity, false);
+            return skip("stale_observation_source");
         }
         let outcome = self
             .inner
             .windows
             .write_snapshot_no_restore(&snapshot, target);
         let affected = outcome.counts_as_affected;
-        let state = {
+        let (state, bound_group, undo_finish_ok) = {
             let mut undo = self.lock_undo();
-            if let Err(error) = undo.finish_fit_with_mode(&token, &identity, affected, true) {
+            let finish = undo.finish_fit_with_mode(&token, &identity, affected, true);
+            if let Err(error) = &finish {
                 self.inner.logger.log(&format!(
                     "auto_fit undo finish failed window={window_id} error={error:?}"
                 ));
             }
-            undo.undo_state()
+            let gid = if affected {
+                undo.latest_group_id()
+            } else {
+                None
+            };
+            // 收尾成功也包括零影响时取消待决组，不能据此判断恢复结果。
+            (undo.undo_state(), gid, finish.is_ok())
         };
+        let mut toast_issued = false;
         // 未变化/未受影响不发射撤销事件、不刷新托盘（S-1）。
         if affected {
             self.emit_undo_state(&state);
+            // 写窗成功且回读确认（与审计 adapted 同口径）才签发绑定提示（#170）；
+            // fittedSize 取回读物理尺寸按所属屏 DPI 换算，无 DPI 省略不猜。
+            if outcome.outcome_kind == "succeeded" {
+                if let Some(gid) = bound_group {
+                    let physical = outcome.actual.unwrap_or(target);
+                    let fitted = crate::ipc::auto_fit::logical_fitted_size(
+                        physical.width,
+                        physical.height,
+                        fitted_dpi,
+                    );
+                    self.issue_auto_fit_toast(gid, 1, fitted);
+                    // 只确认签发调用已返回，提示是否可见仍需另验。
+                    toast_issued = true;
+                }
+            } else {
+                // 已入栈新组但未达成功口径（如 partial）：不签发新提示，
+                // 旧 shown 绑定组已不再最新，及时推 superseded（锁外调用，
+                // 其内部按 undo→toast 的先后分离口径取最新组再定格）。
+                self.toast_supersede_if_stale();
+            }
         }
         let elapsed_ms = self
             .inner
@@ -278,7 +319,7 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
             .saturating_sub(ctx.appeared_at_ms);
         let adapted = outcome.outcome_kind == "succeeded";
         self.inner.logger.log(&format!(
-            "auto_fit window={} window_id={window_id} elapsed_ms={elapsed_ms} pre_visible={} show_cmd={} target={} actual={} outcome={} reason={}",
+            "auto_fit window={} window_id={window_id} elapsed_ms={elapsed_ms} pre_visible={} show_cmd={} target={} actual={} outcome={} reason={} affected={affected} undo_finish_ok={undo_finish_ok} toast_issued={toast_issued}",
             ctx.serial,
             format_rect(info.pre_visible),
             info.show_cmd,

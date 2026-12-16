@@ -10,14 +10,19 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use tauri::Emitter;
+use tauri::Manager;
 use wm_core::frame_geometry::Rect;
 
+use crate::ipc::auto_fit::{
+    AutoFitSnapshot, AutoFitToastSnapshot, AUTO_FIT_TOAST_LABEL, MAIN_WINDOW_LABEL,
+};
 use crate::ipc::error::{
     is_stable_code, validate_event_version, ContractViolationReason, CONTRACT_VERSION,
 };
 use crate::ipc::types::{UndoState, UndoStateChangedEvent};
-use crate::ipc::EVENT_UNDO_STATE_CHANGED;
+use crate::ipc::{
+    EVENT_AUTO_FIT_STATE_CHANGED, EVENT_AUTO_FIT_TOAST_CHANGED, EVENT_UNDO_STATE_CHANGED,
+};
 
 /// 运行时日志出口：生产实现写本机日志文件，测试实现收集到内存。
 pub trait RuntimeLogger: Send + Sync {
@@ -81,16 +86,81 @@ impl AppHandleEmitter {
             *slot = Some(handle);
         }
     }
+
+    /// 取回已注入句柄（M3a 定向事件与提示窗托管共用；未注入返回 None）。
+    pub fn app_handle(&self) -> Option<tauri::AppHandle<tauri::Wry>> {
+        self.handle.lock().map(|slot| slot.clone()).ok().flatten()
+    }
 }
 
 impl UndoEventEmitter for AppHandleEmitter {
     fn emit_undo_state_changed(&self, event: &UndoStateChangedEvent) {
-        let handle = self.handle.lock().map(|slot| slot.clone()).ok().flatten();
-        let Some(handle) = handle else { return };
-        if handle.emit(EVENT_UNDO_STATE_CHANGED, event).is_err() {
+        let Some(handle) = self.app_handle() else {
+            return;
+        };
+        if !PrivateEvent::Undo(event).send(&handle) {
             self.logger
                 .log("undo event emit failed event=ipc://undo-state-changed");
         }
+    }
+}
+
+/// Tauri 2.13.0 的 manager/mod.rs:630–662 和 event/listener.rs:328–364
+/// 按页面自报的 target 过滤，Any 还绕过过滤。即使过滤后没有 id，其他
+/// WebView 仍可能收到带完整载荷的脚本。必须在生成脚本前选定唯一接收者。
+pub(super) enum PrivateEvent<'a> {
+    Undo(&'a UndoStateChangedEvent),
+    Switch(&'a AutoFitSnapshot),
+    Toast(&'a AutoFitToastSnapshot),
+}
+
+impl PrivateEvent<'_> {
+    fn send(&self, handle: &tauri::AppHandle) -> bool {
+        self.deliver(
+            |label| handle.get_webview_window(label),
+            |view, script| view.eval(script).is_ok(),
+        )
+    }
+
+    pub(super) fn deliver<V>(
+        &self,
+        lookup: impl FnOnce(&str) -> Option<V>,
+        eval: impl FnOnce(V, String) -> bool,
+    ) -> bool {
+        let (label, event) = match self {
+            Self::Undo(_) => (MAIN_WINDOW_LABEL, EVENT_UNDO_STATE_CHANGED),
+            Self::Switch(_) => (MAIN_WINDOW_LABEL, EVENT_AUTO_FIT_STATE_CHANGED),
+            Self::Toast(_) => (AUTO_FIT_TOAST_LABEL, EVENT_AUTO_FIT_TOAST_CHANGED),
+        };
+        // 托盘常驻时主窗可尚未创建，之后走首次拉取。
+        let Some(view) = lookup(label) else {
+            return true;
+        };
+        let payload = match self {
+            Self::Undo(value) => serde_json::to_string(value),
+            Self::Switch(value) => serde_json::to_string(value),
+            Self::Toast(value) => serde_json::to_string(value),
+        };
+        let Ok(payload) = payload else { return false };
+        // 兼容现有 listen/unlisten。锁定版本 event/listener.rs:83–84 与
+        // event/mod.rs:167–244 用不可枚举属性登记 id，升级时必须复核。
+        // 只插入编译期事件名、标签和 serde 编码的 JSON，绝不回退广播。
+        let script = format!(
+            r#"(() => {{
+            const event = '{event}';
+            const listeners = window.__internal_unstable_listeners_object_id__?.[event];
+            if (!listeners) return;
+            const ids = Object.getOwnPropertyNames(listeners).filter(id => {{
+                const {{target, handlerId}} = listeners[id];
+                // unlisten 只注销回调，旧条目仍可能留在监听表中。
+                const callbacks = window.__TAURI_INTERNALS__?.callbacks;
+                if (callbacks && !callbacks.has(handlerId)) return false;
+                return target.kind === 'Any' || target.label === '{label}';
+            }}).map(Number);
+            window.__internal_unstable_listeners_function_id__?.({{event, payload: {payload}}}, ids);
+        }})()"#
+        );
+        eval(view, script)
     }
 }
 
@@ -131,6 +201,37 @@ pub fn emit_undo_state_validated(
         changed_at_ms: now_ms(),
     });
     true
+}
+
+/// 校验通过才定向发射开关状态事件（只到 main）；违规只记匿名字段不发射。
+pub fn emit_auto_fit_state_validated(
+    handle: &tauri::AppHandle<tauri::Wry>,
+    snapshot: &AutoFitSnapshot,
+    logger: &dyn RuntimeLogger,
+) -> bool {
+    if snapshot.validate().is_err() {
+        logger.log(&format!(
+            "auto fit event violation event={EVENT_AUTO_FIT_STATE_CHANGED} field=autoFitState"
+        ));
+        return false;
+    }
+    PrivateEvent::Switch(snapshot).send(handle)
+}
+
+/// 校验通过才定向发射提示事件（只到 auto-fit-toast）：提示快照本身无
+/// windowId/reasonCode 字段（类型保证），这里再过一遍形状不变量兜底。
+pub fn emit_auto_fit_toast_validated(
+    handle: &tauri::AppHandle<tauri::Wry>,
+    snapshot: &AutoFitToastSnapshot,
+    logger: &dyn RuntimeLogger,
+) -> bool {
+    if snapshot.validate().is_err() {
+        logger.log(&format!(
+            "auto fit toast violation event={EVENT_AUTO_FIT_TOAST_CHANGED} field=toast"
+        ));
+        return false;
+    }
+    PrivateEvent::Toast(snapshot).send(handle)
 }
 
 fn reason_name(reason: ContractViolationReason) -> &'static str {

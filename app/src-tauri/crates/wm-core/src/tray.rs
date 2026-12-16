@@ -14,6 +14,8 @@ pub const TOOLTIP_PAUSED: &str = "自适应窗口管理器（已暂停）";
 pub const MENU_ID_UNDO: &str = "undo_last";
 /// 「暂停 / 恢复」菜单项 id（仅存在可暂停功能时出现）。
 pub const MENU_ID_TOGGLE_PAUSE: &str = "toggle_pause";
+/// 「打开适窗」菜单项 id（#170 补充）：在主线程创建并显示聚焦主窗口。
+pub const MENU_ID_OPEN_MAIN: &str = "open_main";
 /// 「退出」菜单项 id，与绑定层菜单事件比对的字符串保持一致。
 pub const MENU_ID_QUIT: &str = "quit";
 
@@ -23,6 +25,8 @@ pub const LABEL_UNDO: &str = "撤销上一步";
 pub const LABEL_PAUSE: &str = "暂停";
 /// 已暂停时「恢复」文案。
 pub const LABEL_RESUME: &str = "恢复";
+/// 「打开适窗」文案（ADR 0010 M3a 托盘菜单第三项）。
+pub const LABEL_OPEN_MAIN: &str = "打开适窗";
 /// 「退出」文案。
 pub const LABEL_QUIT: &str = "退出";
 
@@ -51,6 +55,8 @@ pub enum TrayMenuAction {
     UndoLast,
     /// 暂停 / 恢复切换（仅存在可暂停功能时生成）。
     TogglePause,
+    /// 打开适窗主窗口（始终生成，位于退出之前；#170 补充，与失败提示共用开窗逻辑）。
+    OpenMain,
     /// 退出（始终生成且位于末项）。
     Quit,
 }
@@ -61,6 +67,7 @@ impl TrayMenuAction {
         match self {
             Self::UndoLast => MENU_ID_UNDO,
             Self::TogglePause => MENU_ID_TOGGLE_PAUSE,
+            Self::OpenMain => MENU_ID_OPEN_MAIN,
             Self::Quit => MENU_ID_QUIT,
         }
     }
@@ -70,6 +77,7 @@ impl TrayMenuAction {
         match id {
             MENU_ID_UNDO => Some(Self::UndoLast),
             MENU_ID_TOGGLE_PAUSE => Some(Self::TogglePause),
+            MENU_ID_OPEN_MAIN => Some(Self::OpenMain),
             MENU_ID_QUIT => Some(Self::Quit),
             _ => None,
         }
@@ -111,7 +119,7 @@ impl TrayRuntimeInputs {
 }
 
 /// 根据运行期输入算出的托盘呈现：菜单项顺序固定为
-/// 撤销（可选）→ 暂停/恢复（可选）→ 退出（必在末项）。
+/// 撤销（可选）→ 暂停/恢复（可选）→ 打开适窗 → 退出（必在末项）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TrayPresentation {
     /// 托盘 tooltip：仅有效暂停态为暂停文案，其余为默认文案。
@@ -131,7 +139,7 @@ impl TrayPresentation {
 
 /// 由运行期输入构建托盘呈现，严格不变量见模块文档与任务 84 第 2 节：
 /// 只放可用项、撤销仅验收模式且可撤销、暂停按钮仅有可暂停功能时出现、
-/// 退出恒在末项、无可暂停功能时永不呈现暂停态。
+/// 打开适窗恒在退出之前、退出恒在末项、无可暂停功能时永不呈现暂停态。
 pub fn build_tray_presentation(inputs: TrayRuntimeInputs) -> TrayPresentation {
     let effective_paused = inputs.effective_paused();
     TrayPresentation {
@@ -149,7 +157,7 @@ pub fn build_tray_presentation(inputs: TrayRuntimeInputs) -> TrayPresentation {
     }
 }
 
-/// 按固定顺序生成菜单项：撤销（可选）→ 暂停/恢复（可选）→ 退出（必在末项）。
+/// 按固定顺序生成菜单项：撤销（可选）→ 暂停/恢复（可选）→ 打开适窗 → 退出（末项）。
 fn tray_items(inputs: TrayRuntimeInputs) -> Vec<TrayMenuItem> {
     let mut items = Vec::new();
     // 撤销只在显式验收模式下露面：普通启动即使误传 can_undo 也不显示，
@@ -174,6 +182,13 @@ fn tray_items(inputs: TrayRuntimeInputs) -> Vec<TrayMenuItem> {
             enabled: true,
         });
     }
+    // 打开适窗是让用户主动回到主窗口的唯一托盘入口（ADR 0010）：始终生成、
+    // 始终可用、紧邻退出之前；主窗口仍由配置保持默认隐藏，点击才显示聚焦。
+    items.push(TrayMenuItem {
+        action: TrayMenuAction::OpenMain,
+        label: LABEL_OPEN_MAIN,
+        enabled: true,
+    });
     // 退出是托盘唯一的兜底出口：始终存在、始终可用、始终末项。
     items.push(TrayMenuItem {
         action: TrayMenuAction::Quit,

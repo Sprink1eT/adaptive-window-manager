@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex};
 
 use wm_core::hotkey::BindingTable;
 use wm_core::tray::{
-    build_tray_presentation, TrayIconKind, TrayLaunchMode, TrayMenuAction, TrayRuntimeInputs,
-    TOOLTIP_ACTIVE, TOOLTIP_PAUSED,
+    build_tray_presentation, TrayIconKind, TrayLaunchMode, TrayMenuAction, TOOLTIP_ACTIVE,
+    TOOLTIP_PAUSED,
 };
 
 use crate::ipc::types::{
@@ -18,6 +18,7 @@ use super::super::tests::{
     build_runtime, demo_runtime, FakeHotkeyControl, FakeRuntime, FakeStore, FakeWindowBackend,
     MemoryLogger, RecordingEmitter, TestRig,
 };
+use super::super::tray_bridge::TrayRefreshSnapshot;
 use super::super::{AppRuntime, LaunchMode};
 
 /// 记录每次 `set_paused` 的热键替身：委托真实引擎，只多记一层调用。
@@ -95,11 +96,11 @@ fn items_of(runtime: &FakeRuntime) -> Vec<(TrayMenuAction, &'static str, bool)> 
         .collect()
 }
 
-fn refresh_probe(runtime: &FakeRuntime) -> Arc<Mutex<Vec<TrayRuntimeInputs>>> {
+fn refresh_probe(runtime: &FakeRuntime) -> Arc<Mutex<Vec<TrayRefreshSnapshot>>> {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let recorded = seen.clone();
-    runtime.set_tray_refresh_callback(Arc::new(move |inputs| {
-        recorded.lock().unwrap().push(inputs);
+    runtime.set_tray_refresh_callback(Arc::new(move |snapshot| {
+        recorded.lock().unwrap().push(snapshot);
     }));
     seen
 }
@@ -128,6 +129,8 @@ fn wait_until_idle(runtime: &FakeRuntime) {
 #[test]
 fn normal_mode_tray_only_quit_and_no_pause_or_undo() {
     let (runtime, _rig) = build_runtime(LaunchMode::Normal, true);
+    // M1 场景：未授权普通启动（构建辅助默认给测试装配授权，此处显式撤销对齐）。
+    runtime.set_auto_fit_authorized(false);
     assert!(!runtime.has_pauseable_feature());
     assert!(!runtime.toggle_pause());
     assert_eq!(runtime.tray_inputs().mode, TrayLaunchMode::Normal);
@@ -138,7 +141,13 @@ fn normal_mode_tray_only_quit_and_no_pause_or_undo() {
     let presentation = build_tray_presentation(runtime.tray_inputs());
     assert_eq!(presentation.tooltip, TOOLTIP_ACTIVE);
     assert_eq!(presentation.icon, TrayIconKind::Active);
-    assert_eq!(items_of(&runtime), [(TrayMenuAction::Quit, "退出", true)]);
+    assert_eq!(
+        items_of(&runtime),
+        [
+            (TrayMenuAction::OpenMain, "打开适窗", true),
+            (TrayMenuAction::Quit, "退出", true),
+        ]
+    );
 }
 
 #[test]
@@ -150,6 +159,7 @@ fn acceptance_pause_resume_full_path() {
         items_of(&runtime),
         [
             (TrayMenuAction::TogglePause, "暂停", true),
+            (TrayMenuAction::OpenMain, "打开适窗", true),
             (TrayMenuAction::Quit, "退出", true),
         ]
     );
@@ -167,12 +177,17 @@ fn acceptance_pause_resume_full_path() {
         items_of(&runtime),
         [
             (TrayMenuAction::TogglePause, "恢复", true),
+            (TrayMenuAction::OpenMain, "打开适窗", true),
             (TrayMenuAction::Quit, "退出", true),
         ]
     );
     assert!(rig.logger.contains("tray pause toggled paused=true"));
     assert!(
-        refreshes.lock().unwrap().iter().any(|input| input.paused),
+        refreshes
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|input| input.inputs.paused),
         "暂停后必须触发托盘刷新"
     );
     assert!(runtime.toggle_pause());
@@ -184,6 +199,7 @@ fn acceptance_pause_resume_full_path() {
         items_of(&runtime),
         [
             (TrayMenuAction::TogglePause, "暂停", true),
+            (TrayMenuAction::OpenMain, "打开适窗", true),
             (TrayMenuAction::Quit, "退出", true),
         ]
     );
@@ -204,7 +220,13 @@ fn zero_active_hotkeys_no_pause_and_no_state_tear() {
     let refresh_count_after_rebind = refreshes.lock().unwrap().len();
     assert!(refresh_count_after_rebind > 0, "重绑必须触发刷新");
     assert!(!runtime.has_pauseable_feature());
-    assert_eq!(items_of(&runtime), [(TrayMenuAction::Quit, "退出", true)]);
+    assert_eq!(
+        items_of(&runtime),
+        [
+            (TrayMenuAction::OpenMain, "打开适窗", true),
+            (TrayMenuAction::Quit, "退出", true),
+        ]
+    );
     assert!(!runtime.toggle_pause(), "无可暂停功能必须安全无操作");
     assert!(!runtime.tray_inputs().paused, "无操作不得撕裂暂停标志");
     assert!(
@@ -231,6 +253,7 @@ fn acceptance_fit_then_tray_undo_removes_menu_item() {
         [
             (TrayMenuAction::UndoLast, "撤销上一步", true),
             (TrayMenuAction::TogglePause, "暂停", true),
+            (TrayMenuAction::OpenMain, "打开适窗", true),
             (TrayMenuAction::Quit, "退出", true),
         ]
     );
@@ -244,6 +267,7 @@ fn acceptance_fit_then_tray_undo_removes_menu_item() {
         items_of(&runtime),
         [
             (TrayMenuAction::TogglePause, "暂停", true),
+            (TrayMenuAction::OpenMain, "打开适窗", true),
             (TrayMenuAction::Quit, "退出", true),
         ],
         "撤销完成后撤销项必须消失"
@@ -262,7 +286,7 @@ fn hotkey_changes_trigger_tray_refresh() {
             .lock()
             .unwrap()
             .iter()
-            .any(|input| input.has_pauseable_feature),
+            .any(|input| input.inputs.has_pauseable_feature),
         "启动注册完成后必须刷新且快照含暂停功能"
     );
     let before = refreshes.lock().unwrap().len();
@@ -281,6 +305,7 @@ fn hotkey_changes_trigger_tray_refresh() {
             .unwrap()
             .last()
             .unwrap()
+            .inputs
             .has_pauseable_feature
     );
     runtime
@@ -297,8 +322,15 @@ fn hotkey_changes_trigger_tray_refresh() {
             .unwrap()
             .last()
             .unwrap()
+            .inputs
             .has_pauseable_feature,
         "清空活跃热键后刷新快照必须收起暂停功能"
     );
-    assert_eq!(items_of(&runtime), [(TrayMenuAction::Quit, "退出", true)]);
+    assert_eq!(
+        items_of(&runtime),
+        [
+            (TrayMenuAction::OpenMain, "打开适窗", true),
+            (TrayMenuAction::Quit, "退出", true),
+        ]
+    );
 }

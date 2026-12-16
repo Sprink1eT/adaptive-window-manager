@@ -18,7 +18,7 @@ use crate::ipc::types::{UndoFailure, UndoPhase, UndoState};
 use super::logging::sanitize_code;
 use super::window_ids::WindowIdRegistry;
 
-const BUSY_REASON: &str = "undo_in_progress";
+pub(super) const BUSY_REASON: &str = "undo_in_progress";
 
 /// 单写者撤销服务；所有方法在调用方持锁下同步执行（短操作）。
 pub struct UndoService<K, S> {
@@ -37,6 +37,15 @@ pub struct UndoService<K, S> {
     round_no_restore: bool,
     /// 待重试轮模式（进 RetryRequired 时保存，重试时恢复）。
     retry_no_restore: bool,
+    /// 已提交组序号（与 group_modes 同队列同序）：M3a 提示按它绑定撤销组，
+    /// 只撤绑定组、绝不误撤最新组（#170）。重启清零、跨会话不可比。
+    group_ids: VecDeque<u64>,
+    /// 下一个组序号发号器（已发出的最大值；首组为 1）。
+    next_group_seq: u64,
+    /// 当前/最近一轮恢复的组序号（begin 时落、轮末保留供调用方对账）。
+    last_restore_group: Option<u64>,
+    /// 待重试组的组序号（仅 retry_required 时有值）。
+    retry_group: Option<u64>,
 }
 
 impl<K: Eq + Clone, S: Clone> Default for UndoService<K, S> {
@@ -56,7 +65,26 @@ impl<K: Eq + Clone, S: Clone> UndoService<K, S> {
             group_modes: VecDeque::new(),
             round_no_restore: false,
             retry_no_restore: false,
+            group_ids: VecDeque::new(),
+            next_group_seq: 0,
+            last_restore_group: None,
+            retry_group: None,
         }
+    }
+
+    /// 最新已提交组序号（栈顶）；无历史返回 None（M3a 绑定组是否仍最新据此判）。
+    pub fn latest_group_id(&self) -> Option<u64> {
+        self.group_ids.back().copied()
+    }
+
+    /// 当前/最近一轮恢复的组序号：外部撤销消耗绑定组后提示同步据此对账。
+    pub fn restore_group_id(&self) -> Option<u64> {
+        self.last_restore_group
+    }
+
+    /// 待重试组的组序号：放弃/重试收尾提示时与提示绑定组比对。
+    pub fn retry_group_id(&self) -> Option<u64> {
+        self.retry_group
     }
 
     /// 当前相位（77 相位表判别用）。
@@ -128,8 +156,11 @@ impl<K: Eq + Clone, S: Clone> UndoService<K, S> {
         if affected {
             self.history.commit(token, std::slice::from_ref(identity))?;
             self.group_modes.push_back(no_restore);
+            self.next_group_seq = self.next_group_seq.saturating_add(1);
+            self.group_ids.push_back(self.next_group_seq);
             while self.group_modes.len() > MAX_GROUP_MODES {
                 self.group_modes.pop_front();
+                self.group_ids.pop_front();
             }
             Ok(())
         } else {
@@ -149,6 +180,7 @@ impl<K: Eq + Clone, S: Clone> UndoService<K, S> {
                 self.last_failure = None;
                 self.round_failure = None;
                 self.round_no_restore = self.group_modes.pop_back().unwrap_or(false);
+                self.last_restore_group = self.group_ids.pop_back();
                 Ok(self.undo_state())
             }
             Err(HistoryError::Busy) => Err(IpcError::busy(BUSY_REASON)),
@@ -193,9 +225,11 @@ impl<K: Eq + Clone, S: Clone> UndoService<K, S> {
         if state.phase == UndoPhase::RetryRequired {
             self.last_failure = self.round_failure.clone();
             self.retry_no_restore = self.round_no_restore;
+            self.retry_group = self.last_restore_group;
         } else if state.phase == UndoPhase::Idle {
             self.last_failure = None;
             self.round_failure = None;
+            self.retry_group = None;
         }
         Ok(self.undo_state())
     }
@@ -214,6 +248,7 @@ impl<K: Eq + Clone, S: Clone> UndoService<K, S> {
         self.last_failure = None;
         self.round_failure = None;
         self.round_no_restore = self.retry_no_restore;
+        self.last_restore_group = self.retry_group;
         Ok(self.undo_state())
     }
 
@@ -235,6 +270,7 @@ impl<K: Eq + Clone, S: Clone> UndoService<K, S> {
             .collect();
         self.last_failure = None;
         self.round_failure = None;
+        self.retry_group = None;
         Ok((self.undo_state(), window_ids))
     }
 
