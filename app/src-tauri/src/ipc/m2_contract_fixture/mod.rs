@@ -7,6 +7,7 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::Value;
 
+mod group_list;
 pub(super) mod shape_tests;
 pub(super) mod shapes;
 pub(super) mod state_machine;
