@@ -44,7 +44,7 @@
 
 ## 影响
 
-同步[交接规则](../process/ai-roles.md)、[主管指引](../handoff/v0.4-astra-supervisor.md)和[迁移计划](../current/plan-v0.4-tauri.md)。不改变 [ADR 0003](0003-validate-before-contract.md) 的验证顺序，不解除 #156 或 #153 的前置条件。
+同步[交接规则](../process/ai-roles.md)、[主管指引](../archive/handoff/v0.4-astra-supervisor.md)和[迁移计划](../current/plan-v0.4-tauri.md)。不改变 [ADR 0003](0003-validate-before-contract.md) 的验证顺序，不解除 #156 或 #153 的前置条件。
 
 ## 修订记录
 

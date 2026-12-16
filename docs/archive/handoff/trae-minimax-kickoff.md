@@ -1,3 +1,5 @@
+> 归档，仅供回查。当前派工与验收见[工作流](../../process/workflow.md)。
+
 # 启动提示词（已过期：v0.3 前）：Trae × MiniMax M4（前端 / 高审美）
 
 > **已过期（v0.3 前）**：v0.3 已收尾，本文件是当时的 Trae × MiniMax M4 前端启动提示词，保留仅供查阅。现行协作方式是“主管 + Orca 执行者 + 交叉复核”，见 [assignment.md](assignment.md) 顶部说明。
@@ -13,7 +15,7 @@
 
 开始前依次阅读：
 1. AGENTS.md（规则全在这里）
-2. docs/handoff/assignment.md（分工、接口约定、文件边界）——你只改“前端半”的文件
+2. docs/archive/handoff/assignment.md（分工、接口约定、文件边界）——你只改“前端半”的文件
 3. docs/current/design-language.md（已选定 M3 Expressive 叠在 Fluent 2 上；令牌、动效、无障碍规则）
 4. docs/current/design-system.md（现有令牌与组件）
 5. docs/tasks/README.md 和我指定的 docs/tasks/<编号>-*.md（只做其中前端半）
