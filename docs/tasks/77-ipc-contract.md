@@ -330,6 +330,8 @@
 
 ## M3a 托盘开关与撤销提示（#169 增补：契约已定义，尚未注册接线）
 
+> **2026-12-17 修订（#244，risk:L2）**　新增非空内容高度报告，专用于收缩或扩展提示宿主。与 #186 空面通知分开。旧版布局仍可用，本次只定义契约和增量样例。
+
 依据 ADR 0008（M3a 先行交付、托盘开关控制自动适配、提示提供撤销、关闭再重开不追溯、提示不得抢焦点）、ADR 0007（开发阶段默认关闭，经用户审合正式开放后沿用 ADR 0004 默认开启）、ADR 0004（设置首页放运行状态、自动适配开关与暂停；正式开放后默认开启）、ADR 0003（先验证影响接口的风险再锁定契约）与 ADR 0006（分工）。本增补是 ADR 0007 的 L2「契约变更」：先合契约与双端共享样例，后派实施。
 
 **盘点结论（为什么必须新增跨端形状，而不是复用既有接口）：** 现有原生托盘（`wm-core::tray` 的 `TrayMenuAction`/`TrayRuntimeInputs`、`tray/mod.rs`、`runtime/tray_bridge.rs`）只有验收模式的「撤销上一步」、暂停/恢复与退出，没有自动适配开关；其暂停仅在验收演示且有活跃热键时才有作用对象。既有 `undo_last` 是**无绑定**命令（空请求、撤销最新已提交组），托盘撤销同样无绑定，提示若直接复用它，过期或被取代的提示会误撤其他操作。76 的内部令牌是不可序列化、不可伪造的 `Arc` 身份，不跨 IPC（见“UndoState”一节），对外 `UndoState` 也没有轮次/令牌字段。因此 M3a 必须新增最小的绑定形状：开关/暂停快照、提示快照（含不透明撤销令牌与修订号）与绑定式撤销命令。
@@ -382,9 +384,10 @@
 | 开关状态 | 原生托盘意图/暂停标志 → `ipc://auto-fit-state-changed` 事件与 `get_auto_fit_state` 拉取 → `main` 窗口只读展示 | 只有 `main` 标签可订阅/调用（本增补拟定标签，实施单核实 Tauri 实际形态）；定向投递 `main` | 整个后端会话；会话重启由可信拉取重置基线 |
 | 提示展示 | 后端在一次自动适配成功后 → `ipc://auto-fit-toast-changed` 事件与 `get_auto_fit_toast_state` 拉取 → `auto-fit-toast` 提示窗 | 只有将来获准的 `auto-fit-toast` 标签可订阅/调用；禁止全局广播，不得照搬撤销状态的全局发送 | 一次适配一轮提示（见下方相位机），至终态墓碑 |
 | 绑定撤销 | 提示窗点击 → `undo_auto_fit_toast`（携带期望会话/提示/令牌/修订）→ 后端按检查顺序复核后只撤销绑定组 → 标签按响应快照更新 | 命令调用方必须是获准标签；框架给出的调用方标签是唯一凭据，前端自报标签名不算授权 | 单次意图止于响应应用 |
+| 非空内容高度 | 提示页测量当前卡片栈 → `report_toast_surface_height` → 原生端复核并在工作区右下定位 | 仅当前 `auto-fit-toast` 文档，不开放窗口控制权限 | 一份已显示内容的布局变化，空面不发送 |
 | 空面隐藏通知 | 提示窗已无展示内容（本地隐藏后）→ `report_toast_surface_empty`（携带会话与已观察水位）→ 后端复核后以不激活方式隐藏 `auto-fit-toast` 窗口（已隐藏则幂等）→ 标签按响应处置 | 仅 `auto-fit-toast` 标签，与提示展示同权；不授予前端 `core:window:allow-hide` 一类窗口权限，隐藏动作由后端原生执行 | 单次通知止于响应应用；后端超时兜底独立于本通知始终生效 |
 
-权限落点分三层、缺一不可（沿 M2 先例）：① 独立能力文件只授获准标签最小 `listen`/`unlisten`；② 后端只向获准标签定向投递（`emit_to` 一类），开关事件只到 `main`、提示事件只到 `auto-fit-toast`，互不串扰；③ 每条 M3a 命令在读任何状态前先核验框架调用方标签，未授权直接拒绝且不回带任何快照，复用既有错误形状 `invalid_argument { field: "caller", reason: "unauthorized_caller" }`（样例 `errors` 段锁定，与 M2 同形）。授权矩阵（样例 `authorization` 段，8 动作 × 4 标签笛卡尔全覆盖）在双端测试中锁定：`get_auto_fit_state` 与开关事件仅 `main`；`get_auto_fit_toast_state`、`undo_auto_fit_toast`、`set_auto_fit_toast_hold`、`open_main_for_undo`、`report_toast_surface_empty` 与提示事件仅 `auto-fit-toast`；`main` 与 `group-tab` 调用束缚式命令一律拒绝，`other-view` 一律拒绝。**既有全局事件 `ipc://undo-state-changed` 携带完整 `UndoState`（含 `lastFailure.windowId` 与原始 `reasonCode`），绝不得投递或暴露给 `auto-fit-toast` 提示窗**——提示窗只订阅定向投递的脱敏提示事件（`ipc://auto-fit-toast-changed`），开关状态事件亦只到 `main`；该投递隔离的运行时落实（含全局事件不得广播到提示标签的核对）留待 #170 实施单，本契约只冻结边界、不冒充已落实。
+权限落点分三层、缺一不可（沿 M2 先例）：① 独立能力文件只授获准标签最小 `listen`/`unlisten`；② 后端只向获准标签定向投递（`emit_to` 一类），开关事件只到 `main`、提示事件只到 `auto-fit-toast`，互不串扰；③ 每条 M3a 命令在读任何状态前先核验框架调用方标签，未授权直接拒绝且不回带任何快照，复用既有错误形状 `invalid_argument { field: "caller", reason: "unauthorized_caller" }`（样例 `errors` 段锁定，与 M2 同形）。授权矩阵（原样例 8 动作 × 4 标签已由双端测试锁定，#244 增量样例再加 1 动作 × 4 标签，合计 9 × 4）：`get_auto_fit_state` 与开关事件仅 `main`；`get_auto_fit_toast_state`、`undo_auto_fit_toast`、`set_auto_fit_toast_hold`、`open_main_for_undo`、`report_toast_surface_empty`、`report_toast_surface_height` 与提示事件仅 `auto-fit-toast`；`main` 与 `group-tab` 调用束缚式命令一律拒绝，`other-view` 一律拒绝。**既有全局事件 `ipc://undo-state-changed` 携带完整 `UndoState`（含 `lastFailure.windowId` 与原始 `reasonCode`），绝不得投递或暴露给 `auto-fit-toast` 提示窗**——提示窗只订阅定向投递的脱敏提示事件（`ipc://auto-fit-toast-changed`），开关状态事件亦只到 `main`；该投递隔离的运行时落实（含全局事件不得广播到提示标签的核对）留待 #170 实施单，本契约只冻结边界、不冒充已落实。
 
 提示窗的不激活保证由原生端承担：创建方式（不激活显示）、不抢焦点、关闭后不夺回焦点均属实施单的平台职责，本增补只冻结前端禁令——前端提示视图绝不得主动 `focus()` 或以显示为由请求激活，前端代码评审（#171）须核对这一读路径。
 
@@ -407,17 +410,18 @@
 | `affectedCount` | number（≥1） | 本轮适配影响的窗口计数（M3a 单窗适配恒为 1）；没有适配成功的窗口不产生提示 |
 | `changedAtMs` | number | 仅诊断 |
 
-禁用字段（样例 `forbidden_fields` 清单锁定，双端校验器在每一解析路径**递归**强制拒绝，命中整快照/整响应拒绝，无任何例外子树）：`title`、`windowTitle`、`appName`、`appId`、`appPath`、`path`、`url`、`hwnd`、`pid`、`processId`、`handle`、`windowId`、`visibleBounds`、`iconUrl`、`iconPath`、`previewRef`、`screenshot`、`screenshotPath`、`uia`、`keyContent`、`contentText`、`x`、`y`、`left`、`top`、`right`、`bottom`、`position`、`origin`、`bounds`、`rect`、`workArea`、`screenSize`、`monitorRect`、`appKey`、`undoState`、`lastFailure`、`reasonCode`。提示与请求都不得携带窗口身份、位置或几何旁路——前端不需要知道是哪个窗口、它在哪里，只需要计数、适配尺寸与令牌。`fittedSize` 内只精确允许 `width`、`height` 两个字段（多了即拒、缺了即拒、非正即拒），这条精确键集检查与递归禁用检查叠加：任何本来会被当作未知字段忽略的旁路键（位置类、身份类、额外尺寸类如 `dpi`）在 `fittedSize` 内一律拒收，在快照顶层则由禁用清单拒收。非清单内、非 `fittedSize` 内的未知字段按 v1 加法规则忽略。
+禁用字段（样例 `forbidden_fields` 清单锁定，双端校验器在每一解析路径**递归**强制拒绝，命中整快照/整响应拒绝，无任何例外子树）：`title`、`windowTitle`、`appName`、`appId`、`appPath`、`path`、`url`、`hwnd`、`pid`、`processId`、`handle`、`windowId`、`visibleBounds`、`iconUrl`、`iconPath`、`previewRef`、`screenshot`、`screenshotPath`、`uia`、`keyContent`、`contentText`、`x`、`y`、`left`、`top`、`right`、`bottom`、`position`、`origin`、`bounds`、`rect`、`workArea`、`screenSize`、`monitorRect`、`appKey`、`undoState`、`lastFailure`、`reasonCode`。提示与请求都不得携带窗口身份、位置或几何旁路——前端不需要知道是哪个窗口、它在哪里，只需要计数、适配尺寸与令牌。`fittedSize` 内只精确允许 `width`、`height` 两个字段（多了即拒、缺了即拒、非正即拒），这条精确键集检查与递归禁用检查叠加：任何本来会被当作未知字段忽略的旁路键（位置类、身份类、额外尺寸类如 `dpi`）在 `fittedSize` 内一律拒收，在快照顶层则由禁用清单拒收。除 #244 明列的精确键集外，非清单内、非 `fittedSize` 内的未知字段按 v1 加法规则忽略。
 
 拟注册命令（本增补只冻结形状，不注册）：
 
 | 命令 | 请求 | 响应 | 语义要点 |
 | --- | --- | --- | --- |
 | `get_auto_fit_state` | `{}` | `{ autoFitState: AutoFitSnapshot }` | 仅 `main`；后端以框架调用方标签鉴权后回读当前快照 |
-| `get_auto_fit_toast_state` | `{}` | `{ toast: AutoFitToastSnapshot \| null }` | `null` = 本会话从未签发过提示；签发过则返回最新一轮（含终态墓碑），前端据此对账而非猜测 |
+| `get_auto_fit_toast_state` | `{}` | `{ toast: AutoFitToastSnapshot \| null, surfaceEpoch?: string }` | `null` = 本会话从未签发过提示；签发过则返回最新一轮（含终态墓碑），前端据此对账而非猜测 |
 | `undo_auto_fit_toast` | `{ sessionId, toastId, undoToken, expectedRevision }`（期望值） | `{ result, toast }`，形状见下 | 绑定式撤销：只允许撤销该提示绑定的那一组已提交历史；任何不合都不撤销其他操作。响应**不回传完整 `UndoState`**（见下） |
 | `set_auto_fit_toast_hold` | `{ sessionId, toastId, undoToken, expectedRevision, action: "hold" \| "release" }` | `{ result, toast }`，见悬停一节 | 仅 `auto-fit-toast`：鼠标进入/离开的悬停保活 |
 | `open_main_for_undo` | `{ sessionId, toastId, undoToken, expectedRevision }` | `{ result, toast }`，见开主窗一节 | 仅 `auto-fit-toast`：仅当前失败提示可请求原生打开并聚焦主窗撤销处 |
+| `report_toast_surface_height` | `{ sessionId, surfaceEpoch, lastToastSeq, lastRevision, layoutSeq, contentHeight }` | `{ result }` | 仅当前提示页报告非空卡片栈高度，不授予窗口控制权 |
 | `report_toast_surface_empty` | `{ sessionId, lastToastSeq, lastRevision }`（已观察水位） | `{ result, toast }`，见空面隐藏一节 | 仅 `auto-fit-toast`：提示面已空时通知后端以不激活方式隐藏空面；请求不含任何窗口标签或目标字段 |
 
 `undo_auto_fit_toast` 响应：`result ∈ undone \| undo_failed_retry_required \| already_consumed \| expired \| superseded \| stale_state \| busy`；`toast` 为该提示处置后的快照（`null` 只允许配 `stale_state`，即会话不存在或该轮提示在本会话未知时、不泄露跨会话快照）。**响应不携带 `undoState`**：完整 `UndoState`（含 `lastFailure.windowId` 与原始 `reasonCode`）只允许出现在 `main` 的 v1 通道（`get_undo_state`/`undo_last`/`retry_undo`/`abandon_undo` 与 `ipc://undo-state-changed`，既有形状一字不动），该全局事件**绝不得投递或暴露给 `auto-fit-toast` 提示窗**（运行时隔离留 #170 落实，见上文权限隔离），提示窗只收脱敏后的 `toast` 快照——双端校验器对提示快照与束缚式响应递归拒绝 `undoState`/`lastFailure`/`reasonCode`/`windowId`（样例反例锁定）。失败结果以 `toast.failureCategory` 表达（映射见下）。结果与快照相位的耦合由双端校验器强制（样例反例锁定）：
@@ -456,6 +460,45 @@
 
 请求同撤销的四字段绑定。仅当用户在**当前有效的失败提示**（`phase="undo_failed"` 且 `expectedRevision == revision`，令牌与会话皆合）上主动点击时，后端原生打开并聚焦 `main` 窗口的撤销处置处并回 `opened`（快照不变、修订不变，不触发任何重试/放弃）。结果枚举：`opened`（仅 `undo_failed`）\| `not_failed`（`shown`/`consumed`/`closed` 且期望修订不越过当前修订）\| `expired` \| `superseded` \| `stale_state`（未知轮、错会话、伪造令牌、期望修订不合含失败态旧修订）。已收尾的失败提示（`closed`）回 `not_failed`，不得借旧轮打开主窗。不接受任意导航目标参数（请求无目标字段、后端不透传自由文本跳转），不自动跳转（无点击不发命令、不自动聚焦），不激活提示窗，绝不隐式触发 `retry_undo`。`retry_undo`/`abandon_undo` 仍由 `main` 独占（既有命令权限不变）；设置页常规写入留 M5，本命令只定位撤销处置处。
 
+### 非空提示的实际高度 `report_toast_surface_height`（#244）
+
+[双端共享增量样例](../../app/ui/src/ipc/fixtures/m3a-toast-height-v1.json) 与 `m3a-auto-fit-v1.json` 合用。版本仍为 `1.0.0`。仅约定以下增量，注册、端侧调用、窗口操作和真实验收留到用户合入契约后。
+
+**测量来源**　提示页先订阅并拉取，再在内容布局完成后测量所有当前可见卡片的自然总高。单位为逻辑像素（默认缩放下的 CSS px），包含卡片边框、内边距、卡间距和失败反馈，向上取整。只量内容，排除宿主最小高度、底部对齐空白、阴影和入退场位移。要能从 140 缩回 68，不能用 `100vh` 容器、视口高度或被视口撑大的文档高度。退场期间仍计入占位卡。末卡退出只走原空面通知，不能以高度 0 隐藏。
+
+**文档代次**　支持本扩展的原生端在 `get_auto_fit_toast_state` 成功响应顶层附加 `surfaceEpoch`（32 位小写十六进制不透明字符串）。后端为每个受信提示页文档生成独立值，同一文档重复拉取不变。导航开始、重载、销毁或会话终止立即使旧值和待执行操作失效，新文档不得复用。它只用于拒绝旧文档报告，不能替代框架鉴权，不记录到日志。旧前端按 v1 忽略此字段；旧后端缺该字段时新前端沿用原布局，不发送高度。字段存在但非法按响应校验失败处理。无快照时不报告。
+
+| 请求字段（精确键集） | 规则 |
+| --- | --- |
+| `sessionId` | 非空字符串，来自受信快照 |
+| `surfaceEpoch` | 本次受信拉取所得的文档代次 |
+| `lastToastSeq`、`lastRevision` | 当前最新一轮的已观察水位，两项均为正安全整数。即使只剩旧保留卡，也不得改用旧卡水位 |
+| `layoutSeq` | 文档内从 1 起严格递增的正安全整数，允许跳号。重渲染、组件重挂载、空面、换轮和重新拉取均不重置，不回绕 |
+| `contentHeight` | 实测正整数，1 至 2147483647，先限制后换算，禁止传目标坐标、宽度或 DPI |
+
+正安全整数上限为 9007199254740991，不接受布尔值或数字字符串。请求沿用 M3a 递归禁用清单并拒绝额外键。命令的成功响应仅含 `{ result }`，不回传高度、屏幕信息或提示快照。
+
+| `result` | 含义 |
+| --- | --- |
+| `applied` | 未受限的高度、宽度和右下定位已核实。原矩形相同则零写入 |
+| `limited` | 受逻辑上限或工作区限制，已核实受限矩形。即使原矩形与受限目标相同也回 `limited`，此时零写入。保留内容滚动能力，不裁掉操作 |
+| `stale_state` | 会话、文档代次、水位不匹配，或序号重复、倒退、已被更新报告替代。零写入 |
+| `inactive` | 身份及时序相符，但宿主不在可见生命周期内（含正在隐藏）。不建窗、不显示、不写入 |
+
+**原生检查顺序**
+
+1. 先核验框架提供的调用 WebView 及其宿主均为当前 `auto-fit-toast`。未授权沿用 `invalid_argument / caller / unauthorized_caller`，不读业务状态。再按 v1 在命令内校验请求，失败为 `invalid_argument / request / invalid_request_shape`。
+2. 在同一串行决策中核对会话、文档代次、后台最新水位，再比较该文档已接收的最大 `layoutSeq`。不合返回 `stale_state`，不推进序号。符合即占用序号，即使本次无写入或操作失败也不回退。核对可见生命周期，记住本次显示代次。不能只按最新快照相位拒绝，最新轮终态时旧失败卡仍可常驻。
+3. 在主线程实际写前重核上述身份、水位、最大序号、宿主实例和显示代次。期间关窗或开始隐藏返回 `inactive`，换代、换轮或更新报告抢先则返回 `stale_state`。原空面隐藏及超时兜底优先，隐藏后旧操作不得复显。检查到写入之间不得穿插状态切换。
+4. 仅可调整自有提示窗。正常宽 320，内容高上限 256，距主屏工作区右、下各 12 逻辑像素。以当前有效缩放换算，宽和边距四舍五入，高向上取整。每轴尺寸至多为该轴工作区减去对应边距，位置为该轴工作区末端减边距再减实际尺寸。高度变化同时重算纵坐标，原子更新且不激活、不改变层级。缩放或工作区变化由宿主按最后有效逻辑高度重新计算。工作区、缩放无效或可用尺寸不足 1 物理像素时不写；调度、原生操作、回读失败或矩形不符均回既有 `internal`，不得报成功。
+5. 不改变提示相位、超时、修订、撤销绑定、焦点或其他窗口。不给前端通用尺寸、位置、显示、隐藏或焦点权限。未测得高度前沿用既有受限初始布局，不等待报告才展示。
+
+**首报与显示交错**　原生端先完成不激活显示，再按既有路径向当前提示页定向投递最新提示快照。若页面已通过拉取先行布局，首次报告可能在显示前返回 `inactive`。显示完成后的定向快照必须触发一次重测，即使该快照和先行拉取的水位与高度完全相同也用新序号报告。此例只唤醒测量，原有重复快照丢弃规则仍适用于业务状态、计时和撤销。若页面尚未订阅，则由订阅后的首次拉取触发。不能等待首报响应才处理显示后的快照，迟到的 `inactive` 不得覆盖新结果。不得由 `inactive` 自行触发显示或轮询。见样例 `displayRace`，两步共用同一文档及水位。
+
+**前端收敛**　同一帧合并为最后一次测量。水位、文档或实际高度变化后重报，空面后新内容即使同高也重报。每次发送捕获身份、水位和序号，仅仍匹配的最新响应可处理。旧响应丢弃；`limited` 不按回读循环重发，`inactive` 不主动唤起，`stale_state` 最多重新拉取并按新基线重测一次。错误时保留可滚动布局，不重试旧序号，不影响空面报告。新命令未注册、鉴权被拒或响应形状错误时，停用本次文档的高度扩展，保留撤销、滚动、空面及兜底。实现时双端共读增量样例，分别核对形状、授权与乱序，再用隔离自建窗验证卡内操作、卡外命中和无抢焦点。
+
+**样例读法**　每个反例请求和状态场景都从增量样例的命令正例浅拷贝，覆盖 `requestOverride`，再删除 `omit` 中的键。各场独立从 `state_baseline` 开始，场景的同名状态字段覆盖基线，`beforeWrite` 表示接收后到写入前的变化。`acceptedLayoutSeq` 为结束时已占用的最大序号，`write` 只计该报告是否调用原生改窗。几何样例的两个数组按物理像素的左、上、宽、高排列，仅作本地预期，不上线缆。
+
 ### 提示窗空面隐藏通知 `report_toast_surface_empty`（仅提示窗）
 
 提示窗是后端创建的不激活窗口：前端本地判定已无展示内容并隐藏自身视图后，若缺少后端确认，空白提示窗会滞留桌面。本命令让提示窗在视图变空时向后端报一次已观察水位，由后端复核后以不激活方式隐藏空面；前端不因此获得任何窗口隐藏权限（不授予 `core:window:allow-hide` 一类权限，请求也不含任何窗口标签或目标字段），隐藏动作始终由后端原生执行。ADR 0011 的提示叠放（最多两条、旧条跑完剩余时间、`undo_failed` 不被挤掉）上线后，隐藏时机必须与前端显示状态一致，故空面报告只能在水位与后端当前最新提示精确对齐时才可隐藏，绝不凭旧空面藏掉新提示。
@@ -487,7 +530,7 @@
 
 ### 消费端同步语义：本地代次/时钟不跨线，跨端版本才跨线
 
-上线的只有 `sessionId`/`toastId`/`toastSeq`/`undoToken`、`stateVersion` 与 `revision`。纯本地字段禁止发送、禁止后端依赖：订阅代次、拉取同步令牌、本地时钟时刻、待发意图、提示展示态、监听句柄。参考状态机活在双端测试里（不是产品代码），规则如下（场景见样例 `state_scenarios`，双端逐步对拍）：
+原有业务判序使用 `sessionId`/`toastId`/`toastSeq`/`undoToken`、`stateVersion` 与 `revision`。#244 另允许传递高度报告所需的 `surfaceEpoch`、`layoutSeq` 和测量值，文档代次与本地订阅代次相互独立。纯本地字段禁止发送、禁止后端依赖：订阅代次、拉取同步令牌、本地时钟时刻、待发意图、提示展示态、监听句柄。参考状态机活在双端测试里（不是产品代码），规则如下（场景见样例 `state_scenarios`，双端逐步对拍）：
 
 1. **换订阅即重同步，且监听不得泄漏**：建立新订阅代次时清空两聚合基线、待发撤销意图与在途拉取令牌、显示回未知；高水位只保留作跨代次比较，旧代次推送与旧响应一律丢弃且不触碰新代次状态。并发重订阅须建模为开始（`beginSubscribe`）/完成（`completeSubscribe`）/迟到监听落定（`resolveStaleListen`）：只有最新开始的那一代次完成时才落定当前句柄，较早代次的完成或迟到返回一律立即退订、计入审计且绝不覆写当前句柄；两种返回顺序（旧先、新先）都不得泄漏监听。
 2. **推送不能重置会话**：同会话本代次推送按 `(sessionId, toastSeq, revision)` 字典序应用——`toastSeq` 更大即新一轮取代，不以任何毫秒时间戳判序；同轮内修订更高才推进、同修订按重复丢弃、更低按过期丢弃；跨会话推送一律丢弃。只有本代次可信拉取能切换会话基线（接受新会话的低版本）；开关拉取切换到新会话时必须同步清空旧会话的提示高水位与基线（已知当前会话之后，旧会话提示推送按错会话拒绝，绝不复活）。拉取入口先验代次与捕获的拉取令牌，不合只计丢弃、不动任何基线。
@@ -502,7 +545,7 @@
 
 ### 尚未冻结（实施单或决策单决定，不在本增补偷定）
 
-提示窗的窗口形态、位置与生命周期；不激活显示的平台创建方式；常规（未悬停）初始有效期时长数值（`release` 的 2000ms 与 60000ms 硬上限已在本增补冻结）；托盘开关菜单项的呈现细节（勾选/文案/tooltip，须满足“双维度可辨识”）；主窗撤销处置处的确切定位形态（`open_main_for_undo` 的聚焦目标）；自动适配纳入可暂停功能集合的运行时改造；`has_pauseable_feature` 与 M3a 的接线；重试/放弃入口在 M3a 最小界面的位置（契约只保证其经既有命令可达）。开关在设置首页的可写形态同样未冻结：本增补只给只读回读，若将来前端要直接切换开关，须另行增补契约。
+提示窗的窗口形态、位置与生命周期（#244 已规定的高度报告、定位及显示顺序除外）；不激活显示的平台创建方式；常规（未悬停）初始有效期时长数值（`release` 的 2000ms 与 60000ms 硬上限已在本增补冻结）；托盘开关菜单项的呈现细节（勾选/文案/tooltip，须满足“双维度可辨识”）；主窗撤销处置处的确切定位形态（`open_main_for_undo` 的聚焦目标）；自动适配纳入可暂停功能集合的运行时改造；`has_pauseable_feature` 与 M3a 的接线；重试/放弃入口在 M3a 最小界面的位置（契约只保证其经既有命令可达）。开关在设置首页的可写形态同样未冻结：本增补只给只读回读，若将来前端要直接切换开关，须另行增补契约。
 
 ## 一致性检查
 

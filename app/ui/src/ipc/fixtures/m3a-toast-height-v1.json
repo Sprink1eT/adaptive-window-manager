@@ -1,0 +1,498 @@
+{
+  "contract_version": "1.0.0",
+  "profile": "m3a-toast-height-v1",
+  "status": "contract_defined_not_registered",
+  "extends": "m3a-auto-fit-v1.json",
+  "get_auto_fit_toast_state": {
+    "legacy": {
+      "toast": null
+    },
+    "current": {
+      "toast": null,
+      "surfaceEpoch": "0123456789abcdef0123456789abcdef"
+    }
+  },
+  "commands": {
+    "report_toast_surface_height": {
+      "request": {
+        "sessionId": "session-1",
+        "surfaceEpoch": "0123456789abcdef0123456789abcdef",
+        "lastToastSeq": 2,
+        "lastRevision": 3,
+        "layoutSeq": 5,
+        "contentHeight": 140
+      },
+      "response": {
+        "result": "applied"
+      }
+    }
+  },
+  "enums": {
+    "result": [
+      "applied",
+      "limited",
+      "stale_state",
+      "inactive"
+    ]
+  },
+  "authorization": {
+    "authorizedCallerLabelsByAction": {
+      "command:report_toast_surface_height": [
+        "auto-fit-toast"
+      ]
+    },
+    "cases": [
+      {
+        "callerLabel": "auto-fit-toast",
+        "action": "command:report_toast_surface_height",
+        "allowed": true
+      },
+      {
+        "callerLabel": "main",
+        "action": "command:report_toast_surface_height",
+        "allowed": false
+      },
+      {
+        "callerLabel": "group-tab",
+        "action": "command:report_toast_surface_height",
+        "allowed": false
+      },
+      {
+        "callerLabel": "other-view",
+        "action": "command:report_toast_surface_height",
+        "allowed": false
+      }
+    ],
+    "rejectedCallers": [
+      {
+        "callerLabel": "auto-fit-toast",
+        "hostLabel": "main",
+        "currentInstance": true,
+        "error": "unauthorized_caller"
+      },
+      {
+        "callerLabel": "auto-fit-toast",
+        "hostLabel": "auto-fit-toast",
+        "currentInstance": false,
+        "error": "unauthorized_caller"
+      }
+    ]
+  },
+  "invalid_requests": [
+    {
+      "name": "zero",
+      "requestOverride": {
+        "contentHeight": 0
+      }
+    },
+    {
+      "name": "negative",
+      "requestOverride": {
+        "contentHeight": -1
+      }
+    },
+    {
+      "name": "fractional",
+      "requestOverride": {
+        "contentHeight": 99.1
+      }
+    },
+    {
+      "name": "boolean",
+      "requestOverride": {
+        "contentHeight": true
+      }
+    },
+    {
+      "name": "overflow",
+      "requestOverride": {
+        "contentHeight": 2147483648
+      }
+    },
+    {
+      "name": "string",
+      "requestOverride": {
+        "contentHeight": "140"
+      }
+    },
+    {
+      "name": "missing",
+      "requestOverride": {},
+      "omit": [
+        "contentHeight"
+      ]
+    },
+    {
+      "name": "empty-session",
+      "requestOverride": {
+        "sessionId": ""
+      }
+    },
+    {
+      "name": "bad-epoch",
+      "requestOverride": {
+        "surfaceEpoch": "bad"
+      }
+    },
+    {
+      "name": "zero-seq",
+      "requestOverride": {
+        "lastToastSeq": 0
+      }
+    },
+    {
+      "name": "zero-revision",
+      "requestOverride": {
+        "lastRevision": 0
+      }
+    },
+    {
+      "name": "zero-layout",
+      "requestOverride": {
+        "layoutSeq": 0
+      }
+    },
+    {
+      "name": "unsafe-layout",
+      "requestOverride": {
+        "layoutSeq": 9007199254740992
+      }
+    },
+    {
+      "name": "foreign-target",
+      "requestOverride": {
+        "label": "main"
+      }
+    },
+    {
+      "name": "width",
+      "requestOverride": {
+        "width": 400
+      }
+    },
+    {
+      "name": "nested-identity",
+      "requestOverride": {
+        "extension": {
+          "hwnd": 1
+        }
+      }
+    },
+    {
+      "name": "nested-geometry",
+      "requestOverride": {
+        "payload": {
+          "x": 10
+        }
+      }
+    }
+  ],
+  "invalid_responses": [
+    {
+      "result": "hidden"
+    },
+    {
+      "result": "applied",
+      "toast": null
+    },
+    {
+      "result": "limited",
+      "height": 128
+    },
+    {}
+  ],
+  "invalid_pull_responses": [
+    {
+      "toast": null,
+      "surfaceEpoch": ""
+    },
+    {
+      "toast": null,
+      "surfaceEpoch": null
+    },
+    {
+      "toast": null,
+      "surfaceEpoch": "BAD"
+    }
+  ],
+  "state_scenarios": [
+    {
+      "name": "fit",
+      "response": {
+        "result": "applied"
+      },
+      "acceptedLayoutSeq": 5,
+      "write": true,
+      "requestOverride": {}
+    },
+    {
+      "name": "same-rect",
+      "sameRect": true,
+      "response": {
+        "result": "applied"
+      },
+      "acceptedLayoutSeq": 5,
+      "write": false,
+      "requestOverride": {}
+    },
+    {
+      "name": "shrink-same-watermark",
+      "currentHeight": 140,
+      "response": {
+        "result": "applied"
+      },
+      "acceptedLayoutSeq": 7,
+      "write": true,
+      "requestOverride": {
+        "layoutSeq": 7,
+        "contentHeight": 68
+      }
+    },
+    {
+      "name": "height-limit",
+      "response": {
+        "result": "limited"
+      },
+      "acceptedLayoutSeq": 5,
+      "write": true,
+      "requestOverride": {
+        "contentHeight": 300
+      }
+    },
+    {
+      "name": "wrong-session",
+      "response": {
+        "result": "stale_state"
+      },
+      "acceptedLayoutSeq": 4,
+      "write": false,
+      "requestOverride": {
+        "sessionId": "session-0"
+      }
+    },
+    {
+      "name": "old-document",
+      "response": {
+        "result": "stale_state"
+      },
+      "acceptedLayoutSeq": 4,
+      "write": false,
+      "requestOverride": {
+        "surfaceEpoch": "11111111111111111111111111111111"
+      }
+    },
+    {
+      "name": "old-round",
+      "response": {
+        "result": "stale_state"
+      },
+      "acceptedLayoutSeq": 4,
+      "write": false,
+      "requestOverride": {
+        "lastToastSeq": 1
+      }
+    },
+    {
+      "name": "old-revision",
+      "response": {
+        "result": "stale_state"
+      },
+      "acceptedLayoutSeq": 4,
+      "write": false,
+      "requestOverride": {
+        "lastRevision": 2
+      }
+    },
+    {
+      "name": "duplicate",
+      "response": {
+        "result": "stale_state"
+      },
+      "acceptedLayoutSeq": 4,
+      "write": false,
+      "requestOverride": {
+        "layoutSeq": 4
+      }
+    },
+    {
+      "name": "out-of-order",
+      "response": {
+        "result": "stale_state"
+      },
+      "acceptedLayoutSeq": 4,
+      "write": false,
+      "requestOverride": {
+        "layoutSeq": 3
+      }
+    },
+    {
+      "name": "hidden",
+      "visible": false,
+      "response": {
+        "result": "inactive"
+      },
+      "acceptedLayoutSeq": 5,
+      "write": false,
+      "requestOverride": {}
+    },
+    {
+      "name": "hidden-before-write",
+      "beforeWrite": {
+        "visible": false
+      },
+      "response": {
+        "result": "inactive"
+      },
+      "acceptedLayoutSeq": 5,
+      "write": false,
+      "requestOverride": {}
+    },
+    {
+      "name": "replaced-before-write",
+      "beforeWrite": {
+        "layoutSeq": 6
+      },
+      "response": {
+        "result": "stale_state"
+      },
+      "acceptedLayoutSeq": 6,
+      "write": false,
+      "requestOverride": {}
+    },
+    {
+      "name": "new-cycle-before-write",
+      "beforeWrite": {
+        "displayChanged": true
+      },
+      "response": {
+        "result": "stale_state"
+      },
+      "acceptedLayoutSeq": 5,
+      "write": false,
+      "requestOverride": {}
+    },
+    {
+      "name": "retained-only",
+      "latestPhase": "closed",
+      "retainedFailure": true,
+      "response": {
+        "result": "applied"
+      },
+      "acceptedLayoutSeq": 5,
+      "write": true,
+      "requestOverride": {
+        "contentHeight": 68,
+        "lastRevision": 4
+      },
+      "lastRevision": 4
+    },
+    {
+      "name": "native-failure",
+      "dispatchFailed": true,
+      "error": {
+        "code": "internal",
+        "message": "内部错误"
+      },
+      "acceptedLayoutSeq": 5,
+      "write": false,
+      "requestOverride": {}
+    },
+    {
+      "name": "same-limited-rect",
+      "sameRect": true,
+      "response": {
+        "result": "limited"
+      },
+      "acceptedLayoutSeq": 5,
+      "write": false,
+      "requestOverride": {
+        "contentHeight": 300
+      }
+    },
+    {
+      "name": "post-show-same-content",
+      "layoutSeq": 5,
+      "visible": true,
+      "afterInactive": true,
+      "response": {
+        "result": "applied"
+      },
+      "acceptedLayoutSeq": 6,
+      "write": true,
+      "requestOverride": {
+        "layoutSeq": 6
+      }
+    }
+  ],
+  "geometry": [
+    {
+      "scale": 1,
+      "workAreaPhysical": [0, 0, 1920, 1040],
+      "contentHeight": 140,
+      "expectedRectPhysical": [1588, 888, 320, 140],
+      "result": "applied"
+    },
+    {
+      "scale": 1,
+      "workAreaPhysical": [0, 0, 1920, 1040],
+      "contentHeight": 68,
+      "expectedRectPhysical": [1588, 960, 320, 68],
+      "result": "applied"
+    },
+    {
+      "scale": 1.25,
+      "workAreaPhysical": [-1920, 40, 1920, 1000],
+      "contentHeight": 101,
+      "expectedRectPhysical": [-415, 898, 400, 127],
+      "result": "applied"
+    },
+    {
+      "scale": 1.5,
+      "workAreaPhysical": [0, 0, 1920, 1040],
+      "contentHeight": 300,
+      "expectedRectPhysical": [1422, 638, 480, 384],
+      "result": "limited"
+    },
+    {
+      "scale": 2,
+      "workAreaPhysical": [5, 20, 600, 240],
+      "contentHeight": 140,
+      "expectedRectPhysical": [5, 20, 576, 216],
+      "result": "limited"
+    },
+    {
+      "scale": 1,
+      "workAreaPhysical": [0, 0, 100, 12],
+      "contentHeight": 68,
+      "expectedRectPhysical": null,
+      "result": "internal"
+    }
+  ],
+  "state_baseline": {
+    "sessionId": "session-1",
+    "surfaceEpoch": "0123456789abcdef0123456789abcdef",
+    "lastToastSeq": 2,
+    "lastRevision": 3,
+    "layoutSeq": 4,
+    "visible": true
+  },
+  "displayRace": [
+    {
+      "visible": false,
+      "layoutSeq": 5,
+      "contentHeight": 140,
+      "response": {
+        "result": "inactive"
+      }
+    },
+    {
+      "visible": true,
+      "trigger": "post_show_snapshot",
+      "layoutSeq": 6,
+      "contentHeight": 140,
+      "response": {
+        "result": "applied"
+      }
+    }
+  ]
+}
