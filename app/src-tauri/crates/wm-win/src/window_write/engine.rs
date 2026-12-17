@@ -6,7 +6,9 @@
 mod auto_fit;
 pub(super) use auto_fit::trusted_start;
 
-use super::{FailedStage, PlatformFailure, WriteApi, WriteOutcome, WriteRejectReason};
+use super::{
+    FailedStage, PlatformFailure, WindowWriteLogger, WriteApi, WriteOutcome, WriteRejectReason,
+};
 use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, HWND};
 use wm_core::frame_geometry::{outer_for_visible, Rect};
 use wm_core::window_write::{
@@ -61,6 +63,7 @@ pub(super) fn attempt_write(
     target: Rect,
     prepared: Prepared,
     auto_fit: bool,
+    logger: &dyn WindowWriteLogger,
 ) -> WriteOutcome {
     let Prepared {
         mut snapshot,
@@ -76,7 +79,7 @@ pub(super) fn attempt_write(
             written_before,
             restored,
         };
-        let next = attempt_once(api, hwnd, identity, target, &snapshot, &state);
+        let next = attempt_once(api, hwnd, identity, target, &snapshot, &state, logger);
         match next {
             AttemptNext::Done(outcome) => return outcome,
             AttemptNext::Retry(readback) => {
@@ -116,6 +119,7 @@ fn attempt_once(
     target: Rect,
     snapshot: &WindowSnapshot,
     state: &AttemptState,
+    logger: &dyn WindowWriteLogger,
 ) -> AttemptNext {
     let Some(frame) = current_frame(snapshot) else {
         // 还原/写入后读到自相矛盾的快照：按已改动处理，实际矩形读不到记 None。
@@ -135,7 +139,15 @@ fn attempt_once(
     // 新窗适配只有一次机会，不用尚未同步的回读推算第二次移动。
     if state.auto_fit {
         return AttemptNext::Done(auto_fit::write_once(
-            api, hwnd, identity, target, outer, frame,
+            api, hwnd, identity, target, outer, frame, logger,
+        ));
+    }
+    if !logger.before_position_attempt(identity) {
+        return AttemptNext::Done(failed_after_change(
+            state.written_before,
+            state.restored,
+            acceptance_denied(),
+            Some(frame.visible),
         ));
     }
     if let Err(failure) = api.set_window_pos(hwnd, outer) {
@@ -159,6 +171,13 @@ fn attempt_once(
             let outcome = failed_after_change(true, state.restored, reason, None);
             AttemptNext::Done(outcome)
         }
+    }
+}
+
+fn acceptance_denied() -> WriteRejectReason {
+    WriteRejectReason::ApiFailure {
+        api: "acceptance_guard",
+        last_error: 0,
     }
 }
 

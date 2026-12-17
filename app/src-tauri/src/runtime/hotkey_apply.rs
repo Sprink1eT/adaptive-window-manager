@@ -56,23 +56,29 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
             .hotkeys
             .rebind_atomic(&active_target)
             .map_err(|error| self.hotkey_control_failed("rebind_atomic", &error))?;
-        let result = match outcome {
-            RebindOutcomeRt::Applied { .. } => {
-                self.persist_applied_bindings(&target_saved, &prev_active)
+        let (result, has_hotkeys) = match outcome {
+            RebindOutcomeRt::Applied { active } => {
+                self.persist_applied_bindings(&target_saved, &prev_active, !active.is_empty())
             }
             RebindOutcomeRt::RolledBack {
                 failed_action,
                 failed_combo,
-                ..
-            } => self.rollback_response(&prev_saved, &failed_action, &failed_combo),
+                active,
+            } => (
+                self.rollback_response(&prev_saved, &failed_action, &failed_combo),
+                !active.is_empty(),
+            ),
             RebindOutcomeRt::RollbackFailed {
                 failed_action,
                 failed_combo,
                 active,
-            } => self.rollback_failed_response(&prev_saved, &active, &failed_action, &failed_combo),
+            } => (
+                self.rollback_failed_response(&prev_saved, &active, &failed_action, &failed_combo),
+                !active.is_empty(),
+            ),
         };
         // 三种终态都可能已改动活跃注册集（如回滚后实际表变化），统一刷新托盘显隐。
-        self.refresh_tray();
+        self.refresh_after_hotkeys(has_hotkeys);
         result
     }
 
@@ -81,41 +87,48 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
         &self,
         target_saved: &StoredHotkeyTable,
         prev_active: &BindingTable,
-    ) -> Result<SetHotkeyBindingsResponse, IpcError> {
+        has_hotkeys: bool,
+    ) -> (Result<SetHotkeyBindingsResponse, IpcError>, bool) {
         match self.inner.store.set_hotkey_bindings(target_saved) {
-            Ok(readback) => validate_response(SetHotkeyBindingsResponse {
-                outcome: HotkeyApplyOutcome::Applied,
-                bindings: saved_table_to_ipc(&readback),
-                failed_action: None,
-                failed_chord: None,
-            }),
+            Ok(readback) => (
+                validate_response(SetHotkeyBindingsResponse {
+                    outcome: HotkeyApplyOutcome::Applied,
+                    bindings: saved_table_to_ipc(&readback),
+                    failed_action: None,
+                    failed_chord: None,
+                }),
+                has_hotkeys,
+            ),
             Err(error) => {
                 self.inner.logger.log(&format!(
                     "hotkey persist failed after system apply error={}",
                     store_error_kind(&error)
                 ));
-                self.rollback_system_after_persist_failure(prev_active);
-                Err(IpcError::internal())
+                // 以回滚回执为准，不能用拟写入的表推断实际注册态。
+                let restored = self.rollback_system_after_persist_failure(prev_active);
+                (Err(IpcError::internal()), restored)
             }
         }
     }
 
-    fn rollback_system_after_persist_failure(&self, prev_active: &BindingTable) {
+    fn rollback_system_after_persist_failure(&self, prev_active: &BindingTable) -> bool {
         match self.inner.hotkeys.restore_snapshot(prev_active) {
-            Ok(RebindOutcomeRt::Applied { .. }) => {
+            Ok(RebindOutcomeRt::Applied { active }) => {
                 self.inner
                     .logger
                     .log("hotkey system rolled back after persist failure outcome=applied");
+                !active.is_empty()
             }
             Ok(RebindOutcomeRt::RolledBack {
                 failed_action,
                 failed_combo,
-                ..
+                active,
             }) => {
                 self.inner.logger.log(&format!(
                     "hotkey system rolled back after persist failure outcome=rolled_back failed_action={failed_action} failed_chord={}",
                     failed_combo.to_config_string()
                 ));
+                !active.is_empty()
             }
             Ok(RebindOutcomeRt::RollbackFailed {
                 failed_action,
@@ -127,11 +140,13 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
                     failed_combo.to_config_string(),
                     active.len()
                 ));
+                !active.is_empty()
             }
             Err(error) => {
                 self.inner.logger.log(&format!(
                     "hotkey system rollback failed after persist failure error={error}"
                 ));
+                false
             }
         }
     }
@@ -220,7 +235,7 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
             self.inner.mode.as_str()
         ));
         // 启动注册决定托盘「暂停/恢复」是否出现，完成后刷新一次（回调未注入时无操作）。
-        self.refresh_tray();
+        self.refresh_after_hotkeys(!report.registered.is_empty());
         Ok(())
     }
 
@@ -230,6 +245,10 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
     }
 
     fn hotkey_control_failed(&self, context: &str, error: &HotkeyControlError) -> IpcError {
+        // 控制面不可用时不能再用前次热键回执展示可暂停。
+        if self.inner.mode == super::LaunchMode::AcceptanceDemo {
+            self.refresh_after_hotkeys(false);
+        }
         self.inner.logger.log(&format!(
             "hotkey control failed context={context} error={error}"
         ));
