@@ -31,6 +31,8 @@ pub struct TrayState {
     resume_after_ms: Option<u64>,
     refresh: Option<Arc<dyn Fn() + Send + Sync>>,
     pending_toggles: usize,
+    /// 主线程已登记、后台尚未生效的暂停/恢复点击数；非零即封住新窗准入。
+    pending_pause_toggles: usize,
     toggle_worker: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -148,11 +150,37 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
             .tray_state
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        // 点击关后立刻封住尚未准入的写入，不让队列等待变成旧代偷跑窗口。
+        // 点击关或暂停后立刻封住尚未准入的写入，不让队列等待变成旧代偷跑窗口。
         state.pending_toggles == 0
+            && state.pending_pause_toggles == 0
             && !state.paused
             && state.resume_after_ms.is_none_or(|end| appeared_at_ms > end)
             && !self.shutting_down()
+    }
+
+    /// 在迁移/水位串行锁内复核新窗资格并执行 `commit`（#232）。暂停标志与
+    /// 恢复水位只在持有同一把锁时推进，所以「资格检查 + 持久化副作用」与
+    /// 暂停/恢复串行，检查通过后不可能跨越暂停恢复再落库。
+    ///
+    /// `commit` 可做存储与日志 I/O，故只持串行锁、不持 tray_state：主线程的
+    /// 托盘登记与快照只取 tray_state，永不被数据库忙等拖住。
+    /// 锁序：lifecycle → resume_admission → tray_state（检查时短持即放）；
+    /// `commit` 内不得再取 lifecycle、pause_transition、策略或撤销锁，也不得
+    /// 等待窗口后端。
+    pub(super) fn with_eligible_since_resume<R>(
+        &self,
+        appeared_at_ms: u64,
+        commit: impl FnOnce() -> R,
+    ) -> Option<R> {
+        let admission = self
+            .inner
+            .auto_fit
+            .resume_admission
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let result = self.eligible_since_resume(appeared_at_ms).then(commit);
+        drop(admission);
+        result
     }
 
     /// 切换暂停/恢复：先让热键后端真正切换，成功才更新内存标志。
@@ -160,36 +188,22 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
     /// 后端先行是为了避免状态撕裂——若先改内存再调后端失败，托盘
     /// 会显示已暂停但热键仍在分发。无可暂停功能时安全无操作并返回
     /// `false`，不记切换日志、不触发刷新。
+    ///
+    /// 会等待迁移/水位串行锁（可能跨存储 I/O），仅限非 UI 调用者；
+    /// 主线程必须走 `request_pause_toggle`。
     pub fn toggle_pause(&self) -> bool {
-        if !self.has_pauseable_feature() {
-            return false;
-        }
-        let transition = self
-            .inner
-            .auto_fit
-            .pause_transition
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        if self.shutting_down() {
-            return false;
-        }
-        let next = !self.paused_state();
-        if self.inner.hotkeys.set_paused(next).is_err() {
-            self.inner.logger.log("tray pause toggle failed");
-            return false;
-        }
-        {
-            let mut guard = match self.inner.tray_state.lock() {
-                Ok(guard) => guard,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            // 暂停仍接收手调和销毁事件；恢复只接受此刻之后的 CREATE。
-            if !next {
-                guard.resume_after_ms = Some(self.inner.windows.tick_ms());
+        self.apply_pause_toggle(false)
+    }
+
+    /// `queued` 为真时，本次登记计数在标志更新的同一临界区内归还（失败也恰好一次），
+    /// 不留下「计数已清零而标志未变」的准入空窗。
+    fn apply_pause_toggle(&self, queued: bool) -> bool {
+        let Some(next) = self.switch_pause_flag(queued) else {
+            if queued {
+                self.lock_tray_state().pending_pause_toggles -= 1;
             }
-            guard.paused = next;
-        }
-        drop(transition);
+            return false;
+        };
         self.inner
             .logger
             .log(&format!("tray pause toggled paused={next}"));
@@ -198,6 +212,75 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
             self.refresh_tray();
         }
         true
+    }
+
+    /// 成功返回新的暂停值。锁序：pause_transition →（热键后端）→
+    /// resume_admission → tray_state；与观察线程 lifecycle → resume_admission
+    /// 不成环，因为持串行锁者都不再回头取 lifecycle 或 pause_transition。
+    fn switch_pause_flag(&self, queued: bool) -> Option<bool> {
+        if !self.has_pauseable_feature() {
+            return None;
+        }
+        let transition = self
+            .inner
+            .auto_fit
+            .pause_transition
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if self.shutting_down() {
+            return None;
+        }
+        let next = !self.paused_state();
+        if self.inner.hotkeys.set_paused(next).is_err() {
+            self.inner.logger.log("tray pause toggle failed");
+            return None;
+        }
+        // 等已准入的旧键迁移落库完成，水位才可推进（#232）。
+        let admission = self.lock_resume_admission_for_pause();
+        {
+            let mut guard = self.lock_tray_state();
+            // 暂停仍接收手调和销毁事件；恢复只接受此刻之后的 CREATE。
+            if !next {
+                guard.resume_after_ms = Some(self.inner.windows.tick_ms());
+            }
+            guard.paused = next;
+            if queued {
+                guard.pending_pause_toggles -= 1;
+            }
+        }
+        drop(admission);
+        drop(transition);
+        Some(next)
+    }
+
+    fn lock_resume_admission_for_pause(&self) -> std::sync::MutexGuard<'_, ()> {
+        let admission = &self.inner.auto_fit.resume_admission;
+        #[cfg(test)]
+        {
+            let probe = self
+                .inner
+                .auto_fit
+                .admission_probe
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take();
+            if let Some(probe) = probe {
+                match admission.try_lock() {
+                    Ok(guard) => {
+                        let _ = probe.send(false);
+                        return guard;
+                    }
+                    Err(std::sync::TryLockError::Poisoned(poisoned)) => {
+                        let _ = probe.send(false);
+                        return poisoned.into_inner();
+                    }
+                    Err(std::sync::TryLockError::WouldBlock) => {
+                        let _ = probe.send(true);
+                    }
+                }
+            }
+        }
+        admission.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// 请求撤销上一步：仅验收模式且可撤销时投递到演示工作线程。
@@ -234,11 +317,26 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
 
 /// UI 回调只登记意图。相同的开关动作只需计数，不能按奇偶合并：一次重装可能失败。
 /// 每批由同一后台线程按顺序提交，最后一项刷新完才让下批接手。
+/// 主线程在这里只取 tray_state（不做 I/O 的叶子锁），等 lifecycle 与
+/// 迁移/水位串行锁的工作全部交给后台线程（#250、#232）。
 impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
     pub(crate) fn request_auto_fit_toggle(&self) {
         if !self.auto_fit_authorized() || self.shutting_down() {
             return;
         }
+        self.enqueue_tray_toggle(|state| state.pending_toggles += 1);
+    }
+
+    /// 托盘暂停/恢复：恢复要推进水位，须等已准入的迁移落库（可能遇数据库忙等），
+    /// 所以主线程只登记；登记即封住新窗准入，暂停对新窗的效果不因排队而延后。
+    pub(crate) fn request_pause_toggle(&self) {
+        if self.shutting_down() {
+            return;
+        }
+        self.enqueue_tray_toggle(|state| state.pending_pause_toggles += 1);
+    }
+
+    fn enqueue_tray_toggle(&self, register: impl FnOnce(&mut TrayState)) {
         let mut state = self.lock_tray_state();
         if self.shutting_down() {
             return;
@@ -247,7 +345,7 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
             let runtime = self.clone();
             let worker = std::thread::Builder::new()
                 .name("auto-fit-toggle".into())
-                .spawn(move || runtime.drain_auto_fit_toggles());
+                .spawn(move || runtime.drain_tray_toggles());
             let Ok(worker) = worker else {
                 drop(state);
                 self.inner
@@ -258,21 +356,29 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
             };
             state.toggle_worker = Some(worker);
         }
-        state.pending_toggles += 1;
+        register(&mut state);
     }
 
-    fn drain_auto_fit_toggles(&self) {
+    /// 暂停与开关维度可交换，先处理暂停以便尽快生效；退出后丢弃未提交的点击。
+    fn drain_tray_toggles(&self) {
         loop {
-            {
+            let pause = {
                 let mut state = self.lock_tray_state();
-                if state.pending_toggles == 0 || self.shutting_down() {
+                let idle = state.pending_toggles == 0 && state.pending_pause_toggles == 0;
+                if idle || self.shutting_down() {
                     state.pending_toggles = 0;
+                    state.pending_pause_toggles = 0;
                     state.toggle_worker.take();
                     return;
                 }
+                state.pending_pause_toggles > 0
+            };
+            // 不能持托盘锁等 lifecycle 或串行锁；写入收尾和主线程菜单仍可取得托盘快照。
+            if pause {
+                self.apply_pause_toggle(true);
+            } else {
+                self.commit_auto_fit_toggle(true);
             }
-            // 不能持托盘锁等 lifecycle；写入收尾和主线程菜单仍可取得托盘快照。
-            self.commit_auto_fit_toggle(true);
         }
     }
 }

@@ -6,6 +6,7 @@
 import type { MainUndoActions } from "../auto-fit/undo-actions";
 import type { Unsubscribe } from "./client";
 import type { AutoFitMainClient, AutoFitToastClient } from "./m3a-auto-fit-client";
+import { MockSurfaceHeight } from "./m3a-toast-height-mock";
 import {
   AUTO_FIT_HARD_CAP_MS,
   AUTO_FIT_RELEASE_GRACE_MS,
@@ -131,6 +132,8 @@ export class MockAutoFitBackend {
   private surfaceEmptySupported = true;
   /** 空面隐藏通知回 hidden 的次数（真实后端此时以不激活方式隐藏提示窗）。 */
   surfaceHiddenCount = 0;
+  /** #244 高度报告；默认是旧后端（拉取不带文档代次），调 surfaceHeight.enable 模拟新后端。 */
+  readonly surfaceHeight = new MockSurfaceHeight();
   private undoState: UndoState = idleUndoState();
   private cancelExpiry: (() => void) | null = null;
   private readonly toastHandlers = new Set<(toast: AutoFitToastSnapshot) => void>();
@@ -161,7 +164,11 @@ export class MockAutoFitBackend {
   /** 提示窗视角的客户端（只含提示的 4 条命令与提示事件）。 */
   toastClient(): AutoFitToastClient {
     return {
-      getToastState: () => this.reply(() => ({ toast: this.latestCopy() })),
+      getToastState: () =>
+        this.reply(() => {
+          const epoch = this.surfaceHeight.epoch;
+          return epoch === null ? { toast: this.latestCopy() } : { toast: this.latestCopy(), surfaceEpoch: epoch };
+        }),
       undoToast: (request) => this.reply(() => this.undo(request)),
       setToastHold: (request) => this.reply(() => this.hold(request)),
       openMainForUndo: (request) => this.reply(() => this.openMain(request)),
@@ -169,6 +176,7 @@ export class MockAutoFitBackend {
         this.surfaceEmptySupported
           ? this.reply(() => this.reportSurfaceEmpty(request))
           : Promise.reject(this.surfaceEmptyUnsupportedError()),
+      reportToastSurfaceHeight: (request) => this.reply(() => this.surfaceHeight.respond(request, this.latest)),
       onToastChanged: (handler) => this.listen(this.toastHandlers, handler),
     };
   }

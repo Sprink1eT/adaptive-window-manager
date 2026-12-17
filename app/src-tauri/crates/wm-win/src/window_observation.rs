@@ -7,14 +7,15 @@
 //! - 不读标题、网址与窗口内容，不做 UIA 探测，不截图；
 //! - 打字判定只读 `GetLastInputInfo` 的最后输入时间戳与焦点/插入符信号，
 //!   绝不记录按键码、扫描码、字符或任何输入内容；
-//! - 完整可执行路径只在 `native` 子模块的局部变量里短暂存在，立即规范化
-//!   并单向哈希为不透明 `AppKey` 后丢弃，路径本身永不外传、持久化或写日志；
+//! - 完整可执行路径与包应用身份只在 `native` 子模块的局部变量里短暂存在，
+//!   立即规范化并单向哈希为不透明 `AppKey` 后丢弃，原文永不外传、持久化或写日志；
 //! - 无法核实身份/隐私/提权/交互/来源的情形一律 Fail-Closed 跳过（`Unknown`），
 //!   已有窗、重显、重复通知与销毁重建同槽均有明确防线，见状态机注释。
 //!
 //! 计数口径：本模块的 `WindowId` 是观察会话内单调分配的不透明序列号，
 //! 与 `wm_core::auto_fit_policy::WindowInstance` 的代次组合区分句柄回收。
 
+mod app_identity;
 mod core;
 mod cycle;
 mod fit_write_mark;
@@ -50,20 +51,30 @@ use wm_core::frame_geometry::Rect;
 
 use crate::window_snapshot::WindowIdentity;
 
-/// 稳定不透明应用标识：完整规范化可执行路径的 128 位单向哈希（`app_<32 hex>`）。
+/// 稳定不透明应用标识：128 位单向哈希（`app_<32 hex>`）。
 ///
-/// 不同目录下的同名程序哈希不同（整路径入 hash），同一程序的路径大小写、
-/// 斜杠方向与 `\\?\` 前缀差异归一后哈希相同。非密码学摘要，仅作稳定
-/// 不透明键；除了 hex 文本外不携带任何路径信息，可安全写日志。
+/// 带包应用身份的进程（商店应用等）按「包族名!应用 ID」成键，跨版本稳定，
+/// 且区分发布者与同包内不同应用（#232）；其余进程按完整规范化可执行路径成键：
+/// 不同目录下的同名程序哈希不同，同一程序的路径大小写、斜杠方向与 `\\?\`
+/// 前缀差异归一后哈希相同。非密码学摘要，仅作稳定不透明键；除了 hex 文本外
+/// 不携带任何路径或身份信息，可安全写日志。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct AppKey {
     text: String,
+    /// 商店包应用的旧路径键（#232）：仅由同一进程当下的完整路径算出，
+    /// 供上层把旧版记录迁到新键；未打包应用恒为 `None`。
+    legacy: Option<String>,
 }
 
 impl AppKey {
     /// 不透明文本（`app_` 前缀加 32 位小写十六进制）。
     pub fn as_str(&self) -> &str {
         &self.text
+    }
+
+    /// 同一进程按旧规则（完整路径）得到的键；仅打包应用有，用于一次性迁移旧记录。
+    pub fn legacy_path_key(&self) -> Option<&str> {
+        self.legacy.as_deref()
     }
 
     /// 转 `wm_core` 的 `AppId`（取哈希前 64 位；零值确定性映射为 1，避免无效占位）。
@@ -210,6 +221,7 @@ fn app_key_from_executable_path(path: &str) -> Option<AppKey> {
     let (first, second) = hash_normalized_path(&normalized);
     Some(AppKey {
         text: format!("app_{first:016x}{second:016x}"),
+        legacy: None,
     })
 }
 
@@ -286,5 +298,7 @@ fn splitmix64(mut value: u64) -> u64 {
     value ^ (value >> 31)
 }
 
+#[cfg(test)]
+mod tests_app_identity;
 #[cfg(test)]
 mod tests_launch;

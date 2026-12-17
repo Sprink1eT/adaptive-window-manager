@@ -239,6 +239,7 @@ impl ObservationApi for Fake {
         }
         Some(AppKey {
             text: format!("app_{:032x}", Self::raw(hwnd)),
+            legacy: None,
         })
     }
 
