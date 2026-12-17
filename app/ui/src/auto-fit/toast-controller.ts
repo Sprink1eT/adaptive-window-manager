@@ -520,6 +520,8 @@ export class AutoFitToastController {
    * 期间已接受过更新的提示，迟到的 null 不擦它。
    * 拉取在途时丢过错会话推送（契约不许推送切会话）、拉回又是 null：复位后再可信拉取一次接回那一条；
    * 这次补充拉取（sentMark 为 null）不再派生拉取，最多两次，不会循环。
+   * 跨代：拉回的文档代次与发起时不同且为 null，说明发起时那个会话在新代次下已不存在；
+   * 即使期间接受过它的推送（水位前进），也一并退役，旧推送不能为新代次授权。
    */
   private reconcileSession(sentMark: SurfaceMark | null): Promise<void> {
     const epoch = this.sessionEpoch;
@@ -528,19 +530,28 @@ export class AutoFitToastController {
     this.reconcilePending = true;
     this.wrongSessionPushDuringReconcile = false;
     const wakeAtPull = this.pushWake;
+    const epochAtPull = this.surfaceEpoch;
+    const sessionAtPull = this.high?.sessionId ?? null;
     return this.client.getToastState().then(
       (pulled): Promise<void> | void => {
         if (this.disposed || epoch !== this.sessionEpoch || token !== this.reconcileToken) {
           return;
         }
         this.reconcilePending = false;
+        const epochChanged = epochAtPull !== null && (pulled.surfaceEpoch ?? null) !== epochAtPull;
         this.adoptEpoch(pulled.surfaceEpoch, pulled.toast !== null, wakeAtPull);
+        const retiring =
+          sentMark !== null && sameMark(this.high, sentMark)
+            ? sentMark.sessionId
+            : epochChanged && sessionAtPull !== null && this.high?.sessionId === sessionAtPull
+              ? sessionAtPull
+              : null;
         if (pulled.toast !== null) {
           this.applyPull(pulled.toast);
-        } else if (sentMark !== null && sameMark(this.high, sentMark)) {
+        } else if (retiring !== null) {
           const missedPush = this.wrongSessionPushDuringReconcile;
           this.isolateSession();
-          this.retiredSessionId = sentMark.sessionId;
+          this.retiredSessionId = retiring;
           this.render();
           this.notifyHeight();
           if (missedPush) {

@@ -237,7 +237,23 @@ describe("高度专用重拉（stale_state 之后）", () => {
     controller.dispose();
   });
 
-  it("拉取期间已接受新推送，迟到的 null 不擦掉它", async () => {
+  it("跨代：重拉期间先接纳旧会话更高修订，新代次的 null 仍退役它，旧推送不给新代次授权", async () => {
+    const { controller, queued, push } = pulls({ toast: sampleToast(), surfaceEpoch: EPOCH });
+    await controller.start();
+    const repull = controller.repullForHeight();
+    push({ ...sampleToast(), revision: 2 });
+    queued[0]({ toast: null, surfaceEpoch: NEW_EPOCH });
+    await repull;
+    expect(controller.heightBaseline()).toBeNull();
+    push({ ...sampleToast(), revision: 2 });
+    push({ ...sampleToast(), revision: 3 });
+    expect(controller.heightBaseline()).toBeNull();
+    push(sessionB());
+    expect(controller.heightBaseline()).toMatchObject({ surfaceEpoch: NEW_EPOCH, sessionId: "session-2" });
+    controller.dispose();
+  });
+
+  it("同一代次下拉取期间已接受新推送，迟到的 null 不擦掉它", async () => {
     const { controller, queued, push } = pulls({ toast: sampleToast(), surfaceEpoch: EPOCH });
     await controller.start();
     const repull = controller.repullForHeight();
