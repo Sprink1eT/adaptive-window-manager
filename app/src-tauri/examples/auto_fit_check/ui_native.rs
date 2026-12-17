@@ -72,10 +72,13 @@ extern "system" {
     ) -> *mut c_void;
     fn DestroyWindow(hwnd: *mut c_void) -> i32;
     fn IsWindow(hwnd: *mut c_void) -> i32;
+    fn IsWindowVisible(hwnd: *mut c_void) -> i32;
     fn ShowWindow(hwnd: *mut c_void, cmd: i32) -> i32;
     fn GetWindowRect(hwnd: *mut c_void, rect: *mut RectEdges) -> i32;
     fn GetForegroundWindow() -> *mut c_void;
     fn GetFocus() -> *mut c_void;
+    fn SetForegroundWindow(hwnd: *mut c_void) -> i32;
+    fn SetFocus(hwnd: *mut c_void) -> *mut c_void;
     fn PostMessageW(hwnd: *mut c_void, msg: u32, w_param: usize, l_param: isize) -> i32;
     fn PostQuitMessage(exit_code: i32);
     fn GetMessageW(msg: *mut Msg, hwnd: *mut c_void, min: u32, max: u32) -> i32;
@@ -159,6 +162,30 @@ fn execute_command(cmd: Cmd) -> bool {
             let _ = reply.send(unsafe { GetFocus() } as usize);
             false
         }
+        Cmd::FocusHostedControl { hwnd, reply } => {
+            let _ = reply.send(focus_hosted_control(hwnd));
+            false
+        }
+        Cmd::ShowHosted { hwnd, stamp, reply } => {
+            let shown = super::hosted_gate::property_matches(hwnd, stamp)
+                && unsafe {
+                    ShowWindow(hwnd as *mut c_void, 8); // SW_SHOWNA
+                    IsWindowVisible(hwnd as *mut c_void) != 0
+                };
+            let _ = reply.send(shown);
+            false
+        }
+        Cmd::DestroyHosted { hwnd, stamp, reply } => {
+            let owned = super::hosted_gate::property_matches(hwnd, stamp);
+            if owned {
+                destroy_one(hwnd);
+            } else {
+                forget_window(hwnd);
+            }
+            let destroyed = owned && unsafe { IsWindow(hwnd as *mut c_void) == 0 };
+            let _ = reply.send(destroyed);
+            false
+        }
         Cmd::Foreground { reply } => {
             let _ = reply.send(unsafe { GetForegroundWindow() } as usize);
             false
@@ -168,6 +195,29 @@ fn execute_command(cmd: Cmd) -> bool {
             let _ = reply.send(());
             true
         }
+    }
+}
+
+/// 仅在托管 VM 的准备阶段激活本线程自有的对照窗。
+fn focus_hosted_control(raw: usize) -> bool {
+    let owned = WORKER.with(|state| {
+        state
+            .borrow()
+            .as_ref()
+            .is_some_and(|worker| worker.windows.contains(&raw))
+    });
+    if !owned {
+        return false;
+    }
+    let hwnd = raw as *mut c_void;
+    unsafe {
+        if GetForegroundWindow() != hwnd {
+            SetForegroundWindow(hwnd);
+        }
+        if GetForegroundWindow() == hwnd {
+            SetFocus(hwnd);
+        }
+        GetForegroundWindow() == hwnd && GetFocus() == hwnd
     }
 }
 
@@ -226,6 +276,10 @@ fn destroy_one(hwnd_raw: usize) {
             DestroyWindow(hwnd);
         }
     }
+    forget_window(hwnd_raw);
+}
+
+fn forget_window(hwnd_raw: usize) {
     WORKER.with(|state| {
         if let Some(worker) = state.borrow_mut().as_mut() {
             worker.windows.retain(|w| *w != hwnd_raw);

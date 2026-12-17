@@ -62,6 +62,20 @@ extern "system" {
     fn GetLastInputInfo(info: *mut DiagLastInputInfo) -> i32;
 }
 
+/// 托管许可口径严格要求同一自有顶层窗同时占前台和键盘焦点。
+pub(super) fn focused_foreground_control(hwnd: *mut c_void) -> bool {
+    let mut info = DiagGuiThreadInfo {
+        cb_size: u32::try_from(std::mem::size_of::<DiagGuiThreadInfo>()).unwrap_or(0),
+        ..DiagGuiThreadInfo::default()
+    };
+    unsafe {
+        GetForegroundWindow() == hwnd
+            && GetGUIThreadInfo(0, std::ptr::from_mut(&mut info)) != 0
+            && info.active == hwnd
+            && info.focus == hwnd
+    }
+}
+
 struct DiagClick {
     waited_ms: u64,
     age_ms: Option<u32>,
