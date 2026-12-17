@@ -1,7 +1,7 @@
 # 设计语言选型（v0.3 起）：液态玻璃 vs Material 3 Expressive
 
 - **日期**：2026-12-07　**状态**：用户已于 2026-12-07 选定**方案 A（M3 Expressive 叠在 Fluent 2 上）**；方案 B 仅留作备忘
-- **与现有文档的关系**：[design-system.md](design-system.md) 记录“已实现”的 Fluent 2 令牌与组件；本文回答“下一阶段往哪个方向升级”。选定后，把对应令牌**增量**写进 `wm.ui.tokens`，并回写 design-system.md。不推翻现有分层（tokens → theme → widgets）。
+- **与现有文档的关系**：[design-system.md](../../current/design-system.md) 记录“已实现”的 Fluent 2 令牌与组件；本文回答“下一阶段往哪个方向升级”。选定后，把对应令牌**增量**写进 `wm.ui.tokens`，并回写 design-system.md。不推翻现有分层（tokens → theme → widgets）。
 - **背景**：用户希望在苹果液态玻璃（Liquid Glass）与谷歌 Material 3 Expressive（下称 M3E）里二选一，取其设计精髓，套进 Windows 桌面应用规范，并保证无障碍树正确，方便以后让 AI 用 Computer Use 操作本程序。
 
 ## 1. 调研来源（官方）
@@ -75,7 +75,7 @@
 | `SPRING_EFFECTS["fast"/"default"/"slow"]` | 效果（不过冲） | 3800 / 1.0、1600 / 1.0、800 / 1.0 | 透明度、颜色、高光扫过 |
 | 过冲 | 需要“明显弹性”的场景（飞出、吸附）用阻尼比 0.6–0.75，取自 `SPRING_BOUNCY` | — | 任务 51、56 |
 
-规则：位置/尺寸一律走空间弹簧；透明度/颜色走效果弹簧；**真实窗口只 `SetWindowPos` 一次**，弹性只用在我们自己的浮层/幻影上（沿用 [motion-design 原则](design-system.md)，不逐帧移动外部窗口）。系统“动画效果”关闭或 `motion.rich_motion()` 为假时一律降级为淡入淡出。另加用户可选的**动画速度档**：快 0.6× / 适中 1× / 华丽 1.6×（作用于时长与弹簧响应，后端不受影响，见任务 60）。
+规则：位置/尺寸一律走空间弹簧；透明度/颜色走效果弹簧；**真实窗口只 `SetWindowPos` 一次**，弹性只用在我们自己的浮层/幻影上（沿用 [motion-design 原则](../../current/design-system.md)，不逐帧移动外部窗口）。系统“动画效果”关闭或 `motion.rich_motion()` 为假时一律降级为淡入淡出。另加用户可选的**动画速度档**：快 0.6× / 适中 1× / 华丽 1.6×（作用于时长与弹簧响应，后端不受影响，见任务 60）。
 
 ### 4.4 字体（含中文）
 
@@ -86,7 +86,7 @@
 
 ### 4.5 图标
 
-- **应用图标（矢量）**：已定稿为“尺寸阶梯 + 标题栏三圆点”（靛蓝圆角底板，大中小三个窗口左下对齐，圆点颜色对应三层），几何与颜色见 [docs/design/app-icon](../design/app-icon/README.md)；一份主 SVG，导出 ICO（16/20/24/32/48/64/256）；托盘用 16/20/24 的逐像素版（20 px 及以下去掉圆点）；在 `ui/app_icon.py` 里用 `QSvgRenderer` 渲染，`scripts/` 里放导出脚本。深浅色托盘都要看得清。
+- **应用图标（矢量）**：已定稿为“尺寸阶梯 + 标题栏三圆点”（靛蓝圆角底板，大中小三个窗口左下对齐，圆点颜色对应三层），几何与颜色见 [docs/design/app-icon](../../design/app-icon/README.md)；一份主 SVG，导出 ICO（16/20/24/32/48/64/256）；托盘用 16/20/24 的逐像素版（20 px 及以下去掉圆点）；在 `ui/app_icon.py` 里用 `QSvgRenderer` 渲染，`scripts/` 里放导出脚本。深浅色托盘都要看得清。
 - **应用内图标集**：继续 `icons.py` 的 SVG path 方案（`currentColor` 着色、含 `devicePixelRatio`）；新增图标统一取自 **Material Symbols（Rounded，Apache-2.0）**，保持 24 px 网格、2 px 线宽感；每个新图标在 PR 里写出处与协议；禁止混用多套图标风格。
 
 ### 4.6 材质

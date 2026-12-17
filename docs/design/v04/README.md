@@ -51,8 +51,8 @@
 
 | 名称 | 代理 / 模型 | 工作树 | Dispatch | 结果 |
 | --- | --- | --- | --- | --- |
-| v04-optics | claude / claude-sonnet-5-5 / high | `D:\02_工作与项目\窗口管理器-data\orca-worktrees\v04-optics`（分支 `Sprink1eT/v04-optics`，无改动） | ctx_2a7c5f093aa8 | succeeded，44 条来源 |
-| v04-line-motion | codex / gpt-6.2-sol / high | `D:\02_工作与项目\窗口管理器-data\orca-worktrees\v04-line-motion`（分支 `Sprink1eT/v04-line-motion`，无改动） | ctx_53962ce3541c | succeeded，38 条来源 |
+| v04-optics | claude / claude-sonnet-5-5 / high | 本机工作树（分支 `Sprink1eT/v04-optics`，无改动） | ctx_2a7c5f093aa8 | succeeded，44 条来源 |
+| v04-line-motion | codex / gpt-6.2-sol / high | 本机工作树（分支 `Sprink1eT/v04-line-motion`，无改动） | ctx_53962ce3541c | succeeded，38 条来源 |
 
 两个工作树都是 Orca 记录用的空工作区，仓库零改动。启动时为 keep-open，去留由主管决定。
 

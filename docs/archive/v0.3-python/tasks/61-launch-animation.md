@@ -1,6 +1,6 @@
 # 任务 61：启动开场动画（尺寸阶梯 + 色散）
 
-- **分支**：`feat/61a-launch-timing`（哈基米）、`feat/61b-launch-animation`（MiniMax，v0.4）　**依赖**：50b 应用图标定稿（[docs/design/app-icon](../design/app-icon/README.md)）
+- **分支**：`feat/61a-launch-timing`（哈基米）、`feat/61b-launch-animation`（MiniMax，v0.4）　**依赖**：50b 应用图标定稿（[docs/design/app-icon](../../../design/app-icon/README.md)）
 - **允许修改**：新增 `src/wm/ui/launch_splash.py`（61a 先放静态图标淡入淡出，61b 再换成完整动画）；`src/wm/app.py` 里只加“创建 QApplication 后立即显示、初始化完成后结束”的两处调用（61a）；`settings.py` 加一项（61a）；测试
 
 ## 范围调整（2026-12-10）
@@ -8,7 +8,7 @@
 用户决定：v0.3 简化前端、补齐后端，装饰性动效推迟到 v0.4。
 
 - **61a（后端，v0.3 保留）**：启动时机与开机自启跳过，即 `QApplication` 创建后立即显示、初始化完成后结束、设置开关、自启不播、超时淡出、初始化阻塞测量；v0.3 画面用**静态应用图标淡入淡出**（即原降级路径）。
-- **61b（前端，整项推迟到 v0.4）**：尺寸阶梯收缩、色散入场/收拢、飞向托盘的归位动画，以及五帧截图和录像验收。随 v0.4 液态玻璃前端重做一起做，方向见 [liquid-glass.md](../research/liquid-glass.md)。
+- **61b（前端，整项推迟到 v0.4）**：尺寸阶梯收缩、色散入场/收拢、飞向托盘的归位动画，以及五帧截图和录像验收。随 v0.4 液态玻璃前端重做一起做，方向见 [liquid-glass.md](../../../research/liquid-glass.md)。
 
 ## 用户要求（2026-12-07）
 

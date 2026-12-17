@@ -1,6 +1,6 @@
 # 框架对比预研汇总（任务 71 / 72）
 
-2026-12-12 · 主管汇总。原始数据与复现方法见 [framework-spike-tauri.md](framework-spike-tauri.md)（PR #103）、[framework-spike-winui.md](framework-spike-winui.md)（PR #102），Qt Quick 参考数据见 [qt-quick-spike.md](qt-quick-spike.md)（PR #101）。
+2026-12-12 · 主管汇总。原始数据与复现方法见 framework-spike-tauri.md（PR #103）、framework-spike-winui.md（PR #102），Qt Quick 参考数据见 qt-quick-spike.md（PR #101）。
 
 ## 1. 测什么
 

@@ -1,5 +1,7 @@
 # 界面设计系统（Fluent 2）
 
+> **旧版 Python 界面（已冻结）。** 本文描述 `src/wm/` 的 Qt 界面，旧版测试仍读取本文件，所以留在原处。新版 `app/` 的设计以 [ADR 0010](../decisions/0010-design-language.md)、[ADR 0011](../decisions/0011-design-language-amend.md) 和 `app/ui/tokens.ts` 为准。
+
 > 读者：要给这个项目**加界面、加控件、改样式**的人和 AI。
 > 先读完第 1–2 节（为什么），再用第 12 节的清单动手。所有数值都来自 `src/wm/ui/tokens.py`；
 > 本文的令牌表由该文件逐项核对，`tests/test_ui_design.py` 会检查文档没有漏掉任何令牌。
