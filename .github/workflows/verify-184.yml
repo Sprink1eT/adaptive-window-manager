@@ -1,0 +1,117 @@
+name: "#184 Windows environment preflight"
+
+on:
+  push:
+    branches: [test/184-vm-preflight]
+
+permissions: {}
+
+jobs:
+  preflight:
+    if: >-
+      github.repository == 'Sprink1eT/adaptive-window-manager' &&
+      github.event.repository.private == false &&
+      github.event.created && !github.event.deleted &&
+      github.run_attempt == '1'
+    runs-on: windows-2025
+    timeout-minutes: 3
+    steps:
+      - name: Check hosted desktop and current-user app entries
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $WarningPreference = 'SilentlyContinue'
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
+            throw 'Hosted runner required'
+          }
+
+          $interactive = $false
+          $desktop = $false
+          $explorer = $false
+          $tray = $false
+          try {
+            Add-Type -TypeDefinition @"
+          using System;
+          using System.Runtime.InteropServices;
+          using System.Text;
+
+          public static class PreflightDesktop {
+            [DllImport("user32.dll")] public static extern IntPtr OpenInputDesktop(uint flags, bool inherit, uint access);
+            [DllImport("user32.dll")] public static extern bool CloseDesktop(IntPtr desktop);
+            [DllImport("user32.dll")] public static extern IntPtr GetThreadDesktop(uint threadId);
+            [DllImport("user32.dll")] public static extern IntPtr GetProcessWindowStation();
+            [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
+            [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+            public static extern IntPtr FindWindow(string className, string title);
+            [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+            private static extern bool GetUserObjectInformation(IntPtr handle, int index,
+              StringBuilder value, int bytes, out int required);
+
+            public static string Name(IntPtr handle) {
+              if (handle == IntPtr.Zero) return "";
+              var value = new StringBuilder(64);
+              int required;
+              return GetUserObjectInformation(handle, 2, value, value.Capacity * 2, out required)
+                ? value.ToString() : "";
+            }
+          }
+          "@
+            $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
+            $interactive = [Environment]::UserInteractive -and $session -gt 0 -and
+              [PreflightDesktop]::Name([PreflightDesktop]::GetProcessWindowStation()) -eq 'WinSta0'
+            $explorer = @(Get-Process -Name explorer -ErrorAction SilentlyContinue |
+              Where-Object { $_.SessionId -eq $session }).Count -gt 0
+            $tray = [PreflightDesktop]::FindWindow('Shell_TrayWnd', $null) -ne [IntPtr]::Zero
+            $inputDesk = [PreflightDesktop]::OpenInputDesktop(0, $false, 1)
+            try {
+              $threadDesk = [PreflightDesktop]::GetThreadDesktop([PreflightDesktop]::GetCurrentThreadId())
+              $desktop = [PreflightDesktop]::Name($inputDesk) -eq 'Default' -and
+                [PreflightDesktop]::Name($threadDesk) -eq 'Default'
+            } finally {
+              if ($inputDesk -ne [IntPtr]::Zero) {
+                $desktop = [PreflightDesktop]::CloseDesktop($inputDesk) -and $desktop
+              }
+            }
+          } catch {
+            Write-Host 'desktop=check_error'
+          }
+          Write-Host "interactive=$interactive desktopDefault=$desktop explorer=$explorer tray=$tray"
+          if (-not ($interactive -and $desktop -and $explorer -and $tray)) {
+            throw 'Interactive desktop prerequisites missing'
+          }
+
+          function Get-EntryStatus([string] $packageName) {
+            $queryFailure = 'package_query_error'
+            try {
+              $packages = @(Get-AppxPackage -Name $packageName -PackageTypeFilter Main)
+              if ($packages.Count -eq 0) { return 'package_missing' }
+              if ($packages.Count -ne 1) { return 'package_ambiguous' }
+              $package = $packages[0]
+              if ($package.Status -ne 'Ok') { return 'package_not_ready' }
+
+              $queryFailure = 'manifest_query_error'
+              $manifest = Get-AppxPackageManifest -Package $package.PackageFullName
+              $appIds = @($manifest.SelectNodes("/*[local-name()='Package']/*[local-name()='Applications']/*[local-name()='Application']") |
+                ForEach-Object {
+                  $appId = $_.GetAttribute('Id')
+                  if ($appId) { "$($package.PackageFamilyName)!$appId" }
+                })
+              if ($appIds.Count -eq 0) { return 'application_missing' }
+
+              $queryFailure = 'start_entry_query_error'
+              $matching = @(Get-StartApps | Where-Object { $appIds -contains $_.AppID })
+              if ($matching.Count -eq 0) { return 'start_entry_missing' }
+              if ($matching.Count -ne 1) { return 'start_entry_ambiguous' }
+              return 'start_entry_present'
+            } catch {
+              return $queryFailure
+            }
+          }
+
+          $notepad = Get-EntryStatus 'Microsoft.WindowsNotepad'
+          $terminal = Get-EntryStatus 'Microsoft.WindowsTerminal'
+          Write-Host "notepad=$notepad terminal=$terminal"
+          if ($notepad.EndsWith('_query_error') -or $terminal.EndsWith('_query_error')) {
+            throw 'App entry inventory could not be completed'
+          }
