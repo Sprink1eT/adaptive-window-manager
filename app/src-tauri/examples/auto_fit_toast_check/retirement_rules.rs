@@ -38,6 +38,14 @@ pub(crate) fn retired_code(phase: i32, loop_exited: bool, retired: bool, cancell
     }
 }
 
+pub(crate) fn empty_inventory_code(phase: i32, loop_exited: bool, profile_empty: bool) -> i32 {
+    if phase == 1 && loop_exited && profile_empty {
+        1
+    } else {
+        2
+    }
+}
+
 pub(crate) const PHASE_FINISHED: i32 = 10;
 pub(crate) const RETIREMENT_FINISHED: i32 = 11;
 

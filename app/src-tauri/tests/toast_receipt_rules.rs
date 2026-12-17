@@ -706,3 +706,38 @@ fn failed_card_action_boundary_rejects_pre_prompt_input_and_needs_to_outlive_the
     assert!(!failed_rules::beyond_original_expiry(10_100, 10_100));
     assert!(failed_rules::beyond_original_expiry(10_101, 10_100));
 }
+
+#[test]
+fn failed_surface_can_settle_after_the_runtime_reports_failure() {
+    use wm_core::frame_geometry::Rect;
+
+    let former = Rect {
+        x: 100,
+        y: 100,
+        width: 320,
+        height: 144,
+    };
+    let shrunk = Rect {
+        y: 189,
+        height: 55,
+        ..former
+    };
+    assert_eq!(
+        failed_rules::failed_surface_ready(former, former, true),
+        Ok(false)
+    );
+    assert_eq!(
+        failed_rules::failed_surface_ready(former, shrunk, true),
+        Ok(true)
+    );
+    assert!(failed_rules::failed_surface_ready(former, shrunk, false).is_err());
+    assert!(failed_rules::failed_surface_ready(former, Rect { x: 99, ..shrunk }, true).is_err());
+}
+
+#[test]
+fn early_failure_without_webviews_cleans_up_only_with_an_empty_owned_profile() {
+    assert_eq!(retirement_rules::empty_inventory_code(1, true, true), 1);
+    assert_eq!(retirement_rules::empty_inventory_code(1, true, false), 2);
+    assert_eq!(retirement_rules::empty_inventory_code(1, false, true), 2);
+    assert_eq!(retirement_rules::empty_inventory_code(0, true, true), 2);
+}

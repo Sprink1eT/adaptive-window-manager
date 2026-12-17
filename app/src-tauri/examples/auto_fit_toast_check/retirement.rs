@@ -25,6 +25,7 @@ use super::ui;
 
 const RETIREMENT_WAIT: Duration = Duration::from_millis(2900);
 const PROBE_LABELS: &[&str] = &["cleanup-probe-main", "cleanup-probe-toast"];
+pub(super) const EMPTY_INVENTORY_EARLY_FAILURE: i32 = 3;
 
 type Observed = Result<(usize, u32, bool, Instant), &'static str>;
 
@@ -239,6 +240,7 @@ pub(super) fn run(
     let (decision, decision_rx) = channel();
     let event_cancelled = cancelled.clone();
     let mut phase = None;
+    let mut empty_inventory_early_failure = false;
     let code = app.run_return(move |handle, event| {
         let requested = match &event {
             RunEvent::ExitRequested { code, .. } => ExitRequest::Process(*code),
@@ -263,7 +265,12 @@ pub(super) fn run(
             RetirementSignal::Start => {
                 prevent();
                 phase = Some(phase_rx.try_recv().unwrap_or(2));
-                if let Err(code) = begin(handle, labels, &webview_dir, result.clone()) {
+                if phase == Some(1) && handle.webview_windows().is_empty() {
+                    // 仍须在外层复核固定数据目录从未写入，才允许回收。
+                    empty_inventory_early_failure = true;
+                    let _ = result.send(false);
+                    request_exit_event(handle, RETIREMENT_FINISHED);
+                } else if let Err(code) = begin(handle, labels, &webview_dir, result.clone()) {
                     eprintln!("FAIL code={code}");
                     let _ = result.send(false);
                     request_exit_event(handle, RETIREMENT_FINISHED);
@@ -271,7 +278,11 @@ pub(super) fn run(
             }
             RetirementSignal::Finish => {
                 clear_subscriptions();
-                let _ = decision.send((phase.unwrap_or(2), confirmed == Some(true)));
+                let _ = decision.send((
+                    phase.unwrap_or(2),
+                    confirmed == Some(true),
+                    empty_inventory_early_failure && handle.webview_windows().is_empty(),
+                ));
             }
             RetirementSignal::Cancel => {
                 prevent();
@@ -281,7 +292,10 @@ pub(super) fn run(
         }
     });
     clear_subscriptions();
-    let (phase, confirmed) = decision_rx.try_recv().unwrap_or((2, false));
+    let (phase, confirmed, empty_inventory) = decision_rx.try_recv().unwrap_or((2, false, false));
+    if empty_inventory && code == RETIREMENT_FINISHED {
+        return EMPTY_INVENTORY_EARLY_FAILURE;
+    }
     retired_code(
         phase,
         code == RETIREMENT_FINISHED,

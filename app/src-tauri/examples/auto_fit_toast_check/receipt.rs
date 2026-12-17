@@ -25,7 +25,7 @@ use super::{fail, foreground, is_visible, require, ui, visible_rect, Ctx};
 pub(super) enum Mode {
     Outside,
     Undo,
-    Stack { click: bool },
+    Stack(super::stack::Action),
     FailedCard { outside: bool, open_main: bool },
     Legacy,
 }
@@ -293,8 +293,16 @@ pub(super) fn run(
 
     match mode {
         Mode::Outside => outside(ctx, handle, baseline, lower, &shown.toast_id),
-        Mode::Undo => undo(ctx, baseline, lower, &shown.toast_id, original),
-        Mode::Legacy | Mode::Stack { .. } | Mode::FailedCard { .. } => unreachable!(),
+        Mode::Undo => {
+            let expected = UndoExpectation {
+                original,
+                history_depth: 0,
+                deadline: Instant::now() + Duration::from_secs(12),
+                failure: "single_card_undo",
+            };
+            undo(ctx, baseline, lower, &shown.toast_id, expected);
+        }
+        Mode::Legacy | Mode::Stack(_) | Mode::FailedCard { .. } => unreachable!(),
     }
 }
 
@@ -494,12 +502,19 @@ fn receive_outside_click(
     }
 }
 
-fn undo(
+pub(super) struct UndoExpectation {
+    pub(super) original: WindowSnapshot,
+    pub(super) history_depth: u32,
+    pub(super) deadline: Instant,
+    pub(super) failure: &'static str,
+}
+
+pub(super) fn undo(
     ctx: &mut Ctx,
     baseline: usize,
     lower: WindowIdentity,
     toast_id: &str,
-    original: WindowSnapshot,
+    expected: UndoExpectation,
 ) {
     ctx.require_quiet();
     require(
@@ -507,9 +522,8 @@ fn undo(
         "undo_prompt_write",
     );
     println!("STAGE name=undo_click");
-    let deadline = Instant::now() + Duration::from_secs(12);
     let mut stable = 0;
-    while Instant::now() < deadline && foreground() == baseline {
+    while Instant::now() < expected.deadline && foreground() == baseline {
         ctx.require_active();
         if let Some(state) = ctx.runtime.auto_fit_toast_state_ipc() {
             if state.toast_id != toast_id {
@@ -517,19 +531,21 @@ fn undo(
             }
             let settled = ctx.runtime.undo_state_ipc().is_ok_and(|state| {
                 state.phase == UndoPhase::Idle
-                    && state.history_depth == 0
+                    && state.history_depth == expected.history_depth
                     && state.failed_count == 0
                     && state.last_failure.is_none()
             });
-            let restored = snapshot_for_identity(&original.identity).is_ok_and(|snapshot| {
-                let same_frames = match (snapshot.frame, original.frame) {
-                    (WindowFrame::Current(now), WindowFrame::Current(before)) => {
-                        now.outer == before.outer && now.visible == before.visible
-                    }
-                    _ => false,
-                };
-                same_frames && snapshot.placement.show_cmd == original.placement.show_cmd
-            });
+            let restored =
+                snapshot_for_identity(&expected.original.identity).is_ok_and(|snapshot| {
+                    let same_frames = match (snapshot.frame, expected.original.frame) {
+                        (WindowFrame::Current(now), WindowFrame::Current(before)) => {
+                            now.outer == before.outer && now.visible == before.visible
+                        }
+                        _ => false,
+                    };
+                    same_frames
+                        && snapshot.placement.show_cmd == expected.original.placement.show_cmd
+                });
             if settled && restored && state.phase == AutoFitToastPhase::Consumed {
                 stable += 1;
             } else {
@@ -544,7 +560,7 @@ fn undo(
         std::thread::sleep(Duration::from_millis(25));
     }
     ctx.check(
-        "single_card_undo",
+        expected.failure,
         false,
         "缺当前提示消费、靶窗回读或前台保持证据",
     );

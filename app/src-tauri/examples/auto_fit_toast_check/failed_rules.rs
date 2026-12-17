@@ -3,6 +3,9 @@ use adaptive_wm::ipc::auto_fit::{
     failure_category_for_reason_code, AutoFitToastPhase, AutoFitToastSnapshot, FailureCategory,
 };
 use adaptive_wm::ipc::types::{UndoPhase, UndoState};
+use wm_core::frame_geometry::Rect;
+
+use super::stack_rules::same_anchor;
 
 pub(crate) fn same_round(initial: &AutoFitToastSnapshot, current: &AutoFitToastSnapshot) -> bool {
     initial.session_id == current.session_id
@@ -39,4 +42,15 @@ pub(crate) fn action_boundary(before: u32, armed: u32, current: Option<u32>) -> 
 
 pub(crate) fn beyond_original_expiry(now: u64, expiry: u64) -> bool {
     now > expiry
+}
+
+pub(crate) fn failed_surface_ready(
+    former: Rect,
+    current: Rect,
+    visible: bool,
+) -> Result<bool, &'static str> {
+    if !visible || !same_anchor(former, current) || current.height > former.height {
+        return Err("failed_host_shrink_unverified");
+    }
+    Ok(current.height < former.height)
 }

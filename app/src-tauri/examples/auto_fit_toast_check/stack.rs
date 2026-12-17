@@ -9,9 +9,9 @@ use tauri::Manager;
 use wm_core::frame_geometry::Rect;
 use wm_win::monitor::MonitorInfo;
 use wm_win::window_observation::{ObservationEvent, ObservationSkipReason};
-use wm_win::window_snapshot::WindowIdentity;
+use wm_win::window_snapshot::{WindowIdentity, WindowSnapshot};
 
-use super::receipt::{wait_outside_click, window_rect};
+use super::receipt::{undo, wait_outside_click, window_rect, UndoExpectation};
 use super::stack_rules::{
     consecutive, growth_region, hidden_positive, returned_single, same_anchor,
     vacated_click_region, StackObservations,
@@ -22,6 +22,13 @@ const POLL: Duration = Duration::from_millis(25);
 const STABLE_SAMPLES: u32 = 3;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Action {
+    Observe,
+    VacatedClick,
+    Undo,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct BoundWindow {
     hwnd: usize,
     identity: WindowIdentity,
@@ -30,6 +37,7 @@ struct BoundWindow {
 
 struct Target {
     identity: WindowIdentity,
+    original: WindowSnapshot,
     serial: u64,
     adapted: Rect,
     app_key: String,
@@ -51,7 +59,7 @@ pub(super) fn run(
     baseline: usize,
     monitor: &MonitorInfo,
     (former, scale): (Rect, f64),
-    click: bool,
+    action: Action,
 ) {
     ctx.require_quiet();
     let identity = ui::owned_identity(baseline).unwrap_or_else(|| fail("stack_lower_identity"));
@@ -118,16 +126,46 @@ pub(super) fn run(
         double.rect
     );
 
+    let layout_deadline = Instant::now() + Duration::from_millis(750);
+    loop {
+        scene.require_quiet(ctx);
+        require(
+            scene.host(double) == Some(double) && is_visible(double.hwnd),
+            "stack_layout_host_changed",
+        );
+        if let Some(layout) = super::stack_layout::sample(handle, double.hwnd) {
+            scene.require_quiet(ctx);
+            require(
+                scene.host(double) == Some(double)
+                    && is_visible(double.hwnd)
+                    && now_ms() < first.expiry,
+                "stack_layout_sample_stale",
+            );
+            layout.report(double.rect, baseline, double.hwnd, scale);
+            break;
+        }
+        if Instant::now() >= layout_deadline {
+            println!("UNVERIFIED code=stack_layout_sample_missing");
+            break;
+        }
+        std::thread::sleep(POLL);
+    }
+
+    if action == Action::Undo {
+        scene.confirm_undo(ctx, &first, &second);
+        return;
+    }
+
     let shrunk = scene.wait_for_return(ctx, &first, &second, single, double);
     let region = growth_region(shrunk.rect, double.rect)
         .and_then(|band| vacated_click_region(shrunk.rect, double.rect, band))
         .unwrap_or_else(|| fail("stack_vacated_region"));
-    println!("UNVERIFIED code=stack_internal_gap_unmeasured");
+    println!("UNVERIFIED code=stack_internal_gap_click_unverified");
     println!(
         "OBSERVED stage=stack_shrink host={:?} vacated={region:?} newer_shown=true foreground=true",
         shrunk.rect
     );
-    if click {
+    if action == Action::VacatedClick {
         scene.confirm_vacated_click(ctx, &second, region, shrunk);
     } else {
         println!("UNVERIFIED code=stack_vacated_click_not_selected");
@@ -291,6 +329,7 @@ impl Scene<'_> {
         println!("OBSERVED stage=stack_fit slot={seq} changed=true original={original_frame:?} readback={bounds:?} foreground=true");
         Target {
             identity,
+            original,
             serial,
             adapted: bounds,
             app_key,
@@ -308,6 +347,29 @@ impl Scene<'_> {
             }),
             "stack_undo_depth",
         );
+    }
+
+    fn confirm_undo(&self, ctx: &mut Ctx, first: &Target, second: &Target) {
+        let remaining = first.expiry.saturating_sub(now_ms());
+        require(remaining > 0, "stack_undo_overlap_expired");
+        undo(
+            ctx,
+            self.lower.hwnd,
+            self.lower.identity,
+            &second.toast.toast_id,
+            UndoExpectation {
+                original: second.original,
+                history_depth: 1,
+                deadline: Instant::now() + Duration::from_millis(remaining),
+                failure: "stack_current_undo",
+            },
+        );
+        self.require_readback(first);
+        require(
+            window_rect(&self.lower.identity) == Some(self.lower.rect),
+            "stack_undo_lower_frame_changed",
+        );
+        println!("OBSERVED stage=stack_current_undo first_fit_kept=true lower_frame_kept=true");
     }
 
     fn require_readback(&self, target: &Target) {

@@ -192,6 +192,16 @@ impl OwnedRoot {
         )
     }
 
+    pub(super) fn webview_profile_empty(&self) -> io::Result<bool> {
+        self.verify_runtime_paths()?;
+        let empty = fs::read_dir(self.path.join("webview"))?
+            .next()
+            .transpose()?
+            .is_none();
+        self.verify_runtime_paths()?;
+        Ok(empty)
+    }
+
     pub(super) fn finish(self) -> Result<(), &'static str> {
         self.preflight().map_err(|_| "isolated_cleanup_identity")?;
         let Self {
@@ -817,6 +827,7 @@ mod tests {
         let path = root.path().to_path_buf();
         let webview = path.join("webview");
         let local = path.join("local");
+        assert!(root.webview_profile_empty().unwrap());
         assert!(OwnedRoot::create(&name).is_err());
         let marker = local.join("fixture-log.txt");
         fs::write(&marker, b"fixed fixture evidence").unwrap();
@@ -830,6 +841,7 @@ mod tests {
             .unwrap();
         fs::create_dir(webview.join("profile")).unwrap();
         fs::write(webview.join("profile").join("fixture"), b"fixture").unwrap();
+        assert!(!root.webview_profile_empty().unwrap());
         assert!(fs::rename(&local, path.join("local-moved")).is_err());
         assert!(fs::rename(&webview, path.join("webview-moved")).is_err());
         assert!(fs::rename(&path, path.with_file_name(format!("{name}-moved"))).is_err());

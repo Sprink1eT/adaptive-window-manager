@@ -66,6 +66,9 @@ mod retirement_rules;
 #[path = "auto_fit_toast_check/stack.rs"]
 mod stack;
 #[cfg(windows)]
+#[path = "auto_fit_toast_check/stack_layout.rs"]
+mod stack_layout;
+#[cfg(windows)]
 #[path = "auto_fit_toast_check/stack_rules.rs"]
 mod stack_rules;
 #[cfg(windows)]
@@ -445,7 +448,7 @@ fn run_phases(
         println!("STAGE name=entry");
         let (baseline, scenario_surface) = match mode {
             receipt::Mode::Legacy => (phases::focus_baseline(&mut ctx), None),
-            receipt::Mode::Stack { .. } | receipt::Mode::FailedCard { .. } => {
+            receipt::Mode::Stack(_) | receipt::Mode::FailedCard { .. } => {
                 let surface = primary_surface(&ctx, &handle);
                 (receipt::focus_baseline_at(&mut ctx, surface), Some(surface))
             }
@@ -461,13 +464,13 @@ fn run_phases(
                 phases::adapt_and_undo(&mut ctx, &handle, baseline, &monitor);
                 phases::failure_open(&mut ctx, &handle);
             }
-            receipt::Mode::Stack { click } => stack::run(
+            receipt::Mode::Stack(action) => stack::run(
                 &mut ctx,
                 &handle,
                 baseline,
                 &monitor,
                 scenario_surface.unwrap_or_else(|| fail("stack_primary_surface_missing")),
-                click,
+                action,
             ),
             receipt::Mode::FailedCard { outside, open_main } => failed_card::run(
                 &mut ctx,
@@ -546,12 +549,19 @@ fn run(mode: Option<receipt::Mode>) -> i32 {
             Err(_) => 1,
         },
     };
+    if code == retirement::EMPTY_INVENTORY_EARLY_FAILURE {
+        let empty = root.webview_profile_empty().unwrap_or(false);
+        code = retirement_rules::empty_inventory_code(1, true, empty);
+        if code == 1 {
+            println!("OBSERVED stage=webview_retirement inventory_empty=true profile_empty=true");
+        }
+    }
     if matches!(
         mode,
         Some(
             receipt::Mode::Outside
                 | receipt::Mode::Undo
-                | receipt::Mode::Stack { .. }
+                | receipt::Mode::Stack(_)
                 | receipt::Mode::FailedCard { .. }
         )
     ) && !receipt::summarize_height_log(&root)
@@ -676,10 +686,13 @@ fn main() {
         [flag] if flag == "--start-undo" => std::process::exit(run(Some(receipt::Mode::Undo))),
         [flag] if flag == "--start-legacy" => std::process::exit(run(Some(receipt::Mode::Legacy))),
         [flag] if flag == "--start-stack" => {
-            std::process::exit(run(Some(receipt::Mode::Stack { click: false })))
+            std::process::exit(run(Some(receipt::Mode::Stack(stack::Action::Observe))))
         }
         [flag, click] if flag == "--start-stack" && click == "--allow-vacated-click" => {
-            std::process::exit(run(Some(receipt::Mode::Stack { click: true })))
+            std::process::exit(run(Some(receipt::Mode::Stack(stack::Action::VacatedClick))))
+        }
+        [flag, click] if flag == "--start-stack" && click == "--allow-undo" => {
+            std::process::exit(run(Some(receipt::Mode::Stack(stack::Action::Undo))))
         }
         [flag, options @ ..] if flag == "--start-failed-card" => {
             let outside = options
@@ -702,7 +715,7 @@ fn main() {
         [flag] if flag == "--start-cleanup-probe" => std::process::exit(run(None)),
         [flag] if flag == "--help" => {
             println!(
-                "用法: auto_fit_toast_check --start-single-card | --start-undo | --start-legacy | --start-cleanup-probe | --start-stack [--allow-vacated-click] | --start-failed-card [--allow-outside-click] [--allow-open-main]"
+                "用法: auto_fit_toast_check --start-single-card | --start-undo | --start-legacy | --start-cleanup-probe | --start-stack [--allow-vacated-click | --allow-undo] | --start-failed-card [--allow-outside-click] [--allow-open-main]"
             );
         }
         _ => {

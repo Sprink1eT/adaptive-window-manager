@@ -10,7 +10,9 @@ use tauri::Manager;
 use wm_core::frame_geometry::Rect;
 use wm_win::window_snapshot::{WindowFrame, WindowIdentity};
 
-use super::failed_rules::{action_boundary, beyond_original_expiry, failed_round, same_round};
+use super::failed_rules::{
+    action_boundary, beyond_original_expiry, failed_round, failed_surface_ready, same_round,
+};
 use super::receipt::{wait_outside_click, window_rect};
 use super::stack_rules::{growth_region, same_anchor};
 use super::{fail, foreground, is_visible, query_main, require, ui, visible_rect, Ctx};
@@ -109,9 +111,15 @@ pub(super) fn run(
     );
     println!("OBSERVED stage=failed_persistent primary_dpi={} host={failed:?} old_deadline_elapsed=true foreground=true",
         (scale * 96.0).round() as i32);
+    let region =
+        growth_region(failed, former).unwrap_or_else(|| fail("failed_outside_region_missing"));
+    let hit =
+        |bounds: Rect| ui::window_at(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+    let outside_hits_lower = hit(region) == lower.hwnd;
+    let card_hits_host = hit(failed) == host.hwnd;
+    require_failure_surface(ctx, lower, lower_rect, host, &shown, &settled, failed);
+    println!("OBSERVED stage=failed_hit_probe outside_hits_lower={outside_hits_lower} card_hits_host={card_hits_host}");
     if outside {
-        let region =
-            growth_region(failed, former).unwrap_or_else(|| fail("failed_outside_region_missing"));
         require_failed(ctx, &shown, &settled);
         let tick = wait_outside_click(
             ctx,
@@ -264,16 +272,17 @@ fn wait_for_persistence(
             let rect = host
                 .verified_rect()
                 .unwrap_or_else(|| fail("failed_host_identity_changed"));
-            require(
-                is_visible(host.hwnd) && same_anchor(former, rect) && rect.height < former.height,
-                "failed_host_shrink_unverified",
-            );
-            if beyond_original_expiry(now_ms(), expiry) {
+            let ready = failed_surface_ready(former, rect, is_visible(host.hwnd))
+                .unwrap_or_else(|code| fail(code));
+            if ready && beyond_original_expiry(now_ms(), expiry) {
                 samples = if stable == Some(rect) { samples + 1 } else { 1 };
                 stable = Some(rect);
                 if samples == 3 {
                     return (rect, state);
                 }
+            } else {
+                stable = None;
+                samples = 0;
             }
         } else {
             require(
