@@ -4,7 +4,7 @@ use super::super::demo_actions::{ForegroundRt, RestoreSummary, WriteSummary};
 use super::super::logging::emit_undo_state_validated;
 use super::*;
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::ipc::error::IpcError;
 use crate::ipc::types::{UndoPhase, UndoState};
@@ -398,7 +398,7 @@ fn exit_rejects_new_undo_without_consuming_history() {
 }
 
 #[test]
-fn exit_closes_write_admission_before_logging() {
+fn exit_closes_write_admission_and_drains_while_log_is_blocked() {
     use wm_core::tray::{ExitDecision, ExitTrigger};
 
     let (runtime, rig) = demo_runtime();
@@ -434,27 +434,171 @@ fn exit_closes_write_admission_before_logging() {
             .send(duplicate_gate.request_exit(ExitTrigger::TrayRegistrationTimeout));
     });
     let duplicate = duplicate_result.recv_timeout(timeout);
-    let completion_before_log_release = completion.try_recv();
+    let completion_before_log_release = completion.recv_timeout(timeout);
     let _ = release.send(());
 
     assert_eq!(admitted_writes, 0);
     assert!(shutting_down);
     assert_eq!(duplicate, Ok(ExitDecision::AlreadyExiting));
-    assert_eq!(
-        completion_before_log_release,
-        Err(mpsc::TryRecvError::Empty)
-    );
+    assert_eq!(completion_before_log_release, Ok(0));
+    assert!(runtime.shutdown_complete());
     assert_eq!(
         first_result.recv_timeout(timeout),
         Ok(ExitDecision::BeginExit { exit_code: 0 })
     );
-    assert_eq!(completion.recv_timeout(timeout), Ok(0));
     drop(gate);
     assert_eq!(
         completion.recv_timeout(timeout),
         Err(mpsc::RecvTimeoutError::Disconnected)
     );
     assert!(logging.try_recv().is_err());
+}
+
+#[test]
+fn exit_budget_expires_during_a_blocked_drain_and_waits_for_confirmation() {
+    use wm_core::tray::{ExitDecision, ExitTrigger};
+
+    let (runtime, rig) = demo_runtime();
+    let write_gate = RestoreGate::new();
+    rig.windows.state.lock().unwrap().write_gate = Some(write_gate.clone());
+    runtime.start_demo_worker();
+    assert!(runtime.request_demo_action("fit"));
+    let entered_write = write_gate.wait_entered(Duration::from_secs(2));
+
+    let (logs, recorded) = mpsc::channel();
+    let (release_request_log, request_log_release) = mpsc::channel();
+    let request_log_release = Mutex::new(request_log_release);
+    let (release_log, log_release) = mpsc::channel();
+    let log_release = Mutex::new(log_release);
+    let (exit, completed) = mpsc::channel();
+    let gate = crate::tray::ExitGate::for_runtime(
+        runtime.clone(),
+        move |code| {
+            let _ = exit.send(code);
+        },
+        move |line| {
+            let _ = logs.send((Instant::now(), line.to_owned()));
+            if line.contains("outcome=unconfirmed") {
+                let _ = log_release
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(3));
+            } else {
+                let _ = request_log_release
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(10));
+            }
+        },
+    );
+    let started_at = Instant::now();
+    let first = gate.request_exit(ExitTrigger::TrayMenu);
+    let request_log =
+        recorded.recv_timeout(Duration::from_secs(2).saturating_sub(started_at.elapsed()));
+    let too_early =
+        recorded.recv_timeout(Duration::from_secs(3).saturating_sub(started_at.elapsed()));
+    let second = gate.request_exit(ExitTrigger::TrayRegistrationTimeout);
+    let timeout_log =
+        recorded.recv_timeout(Duration::from_secs(7).saturating_sub(started_at.elapsed()));
+    let before_write_release = completed.try_recv();
+    let complete_at_timeout = runtime.shutdown_complete();
+    let shutting_down_at_timeout = runtime.shutting_down();
+    let snapshots_before_retry = rig.windows.state.lock().unwrap().snapshot_calls;
+    runtime.execute_demo_fit();
+    let snapshots_after_retry = rig.windows.state.lock().unwrap().snapshot_calls;
+    write_gate.release();
+    let actual_completion = completed.recv_timeout(Duration::from_secs(2));
+    let _ = release_log.send(());
+    let _ = release_request_log.send(());
+
+    assert!(entered_write);
+    assert_eq!(first, ExitDecision::BeginExit { exit_code: 0 });
+    assert!(request_log
+        .unwrap()
+        .1
+        .contains("exit requested via tray menu"));
+    assert_eq!(too_early, Err(mpsc::RecvTimeoutError::Timeout));
+    assert_eq!(second, ExitDecision::AlreadyExiting);
+    let (deadline_reported_at, timeout_message) = timeout_log.unwrap();
+    assert!(deadline_reported_at.duration_since(started_at) >= Duration::from_secs(5));
+    assert!(timeout_message.contains("outcome=unconfirmed reason=deadline"));
+    assert_eq!(before_write_release, Err(mpsc::TryRecvError::Empty));
+    assert!(!complete_at_timeout);
+    assert!(shutting_down_at_timeout);
+    assert_eq!(snapshots_after_retry, snapshots_before_retry);
+    assert_eq!(actual_completion, Ok(0));
+    assert!(runtime.shutdown_complete());
+    assert_eq!(rig.windows.state.lock().unwrap().write_calls.len(), 1);
+    drop(gate);
+    assert_eq!(
+        completed.recv_timeout(Duration::from_secs(2)),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    );
+    assert!(recorded.try_recv().is_err());
+}
+
+#[test]
+fn exit_timer_start_failure_does_not_lose_the_drain_callback() {
+    assert_exit_worker_start_failure("exit-deadline", "monitor_start_failed", true);
+}
+
+#[test]
+fn exit_drain_start_failure_keeps_admission_closed_without_exiting() {
+    assert_exit_worker_start_failure("runtime-shutdown", "drain_start_failed", false);
+}
+
+fn assert_exit_worker_start_failure(worker_name: &str, reason: &str, should_exit: bool) {
+    use wm_core::tray::{ExitDecision, ExitTrigger};
+
+    let (runtime, rig) = demo_runtime();
+    let (reports, reported) = mpsc::channel();
+    let (exit, exited) = mpsc::channel();
+    let spawn: crate::runtime::ShutdownSpawn = match worker_name {
+        "exit-deadline" => |name, task| spawn_except("exit-deadline", name, task),
+        _ => |name, task| spawn_except("runtime-shutdown", name, task),
+    };
+    let gate = crate::tray::ExitGate::for_runtime_with_spawn(
+        runtime.clone(),
+        move |code| {
+            let _ = exit.send(code);
+        },
+        move |line| {
+            if line.contains("outcome=unconfirmed") {
+                let _ = reports.send(line.to_owned());
+            }
+        },
+        spawn,
+    );
+    assert_eq!(
+        gate.request_exit(ExitTrigger::TrayInitFailed),
+        ExitDecision::BeginExit { exit_code: 1 }
+    );
+    let status_log = reported.recv_timeout(Duration::from_secs(2));
+    runtime.execute_demo_fit();
+    assert!(runtime.shutting_down());
+    assert_eq!(rig.windows.state.lock().unwrap().snapshot_calls, 0);
+    assert!(status_log.unwrap().contains(reason));
+    if should_exit {
+        assert_eq!(exited.recv_timeout(Duration::from_secs(2)), Ok(1));
+        assert!(runtime.shutdown_complete());
+    } else {
+        assert_eq!(exited.try_recv(), Err(mpsc::TryRecvError::Empty));
+        assert!(!runtime.shutdown_complete());
+    }
+}
+
+fn spawn_except(
+    failed_worker: &str,
+    worker_name: &'static str,
+    task: Box<dyn FnOnce() + Send>,
+) -> std::io::Result<()> {
+    if worker_name == failed_worker {
+        return Err(std::io::Error::other("fake worker spawn failure"));
+    }
+    std::thread::Builder::new()
+        .name(worker_name.to_owned())
+        .spawn(task)?;
+    Ok(())
 }
 
 fn wait_until(condition: impl Fn() -> bool) {
