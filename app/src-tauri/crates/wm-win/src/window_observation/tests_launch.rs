@@ -301,3 +301,37 @@ fn final_input_change_never_taints_manual_geometry() {
     assert!(core.tracked_cloned(H1).unwrap().fit_write_marks.is_empty());
     assert_eq!(core.tracked_cloned(H1).unwrap().programmatic_until_ms, 0);
 }
+
+#[test]
+fn first_show_visible_create_with_recent_input_is_immediate() {
+    let mut core = setup(false, Some(99_970));
+    core.api.queue_gui(H1, focus(true));
+    first_new(&core.timed_event(EVENT_OBJECT_CREATE, H1, 0, 0, 99_980));
+}
+
+#[test]
+fn first_show_hidden_create_ignores_input_until_show() {
+    let mut core = setup(true, Some(99_900));
+    core.timed_event(EVENT_OBJECT_CREATE, H1, 0, 0, 99_950);
+    core.api.tick.set(101_002);
+    core.api.last_input.set(Some(100_999));
+    core.api.set_visible(H1, true);
+    core.api.queue_gui(H1, focus(true));
+    let events = core.timed_event(
+        windows::Win32::UI::WindowsAndMessaging::EVENT_OBJECT_SHOW,
+        H1,
+        0,
+        0,
+        101_000,
+    );
+    assert!(
+        matches!(
+            events.as_slice(),
+            [ObservationEvent::NewWindowAppeared {
+                appeared_at_ms: 101_000,
+                ..
+            }]
+        ),
+        "{events:?}"
+    );
+}

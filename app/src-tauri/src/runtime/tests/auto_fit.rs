@@ -650,3 +650,36 @@ fn input_after_policy_check_cancels_pending_undo_and_write() {
     assert!(rig.windows.state.lock().unwrap().mark_calls.is_empty());
     assert!(rig.logger.contains("interaction_unknown"));
 }
+
+#[test]
+fn first_show_deadline_applies_after_final_mark_wait() {
+    for (elapsed, writes) in [(249, true), (250, true), (251, false)] {
+        let (runtime, rig) = build_runtime(LaunchMode::Normal, false);
+        seed_record(&*rig.store, "mon_main");
+        arm(&rig);
+        assert!(runtime.set_auto_fit_dev_enabled(true));
+        let pending = discover(&runtime, 207).unwrap();
+        runtime.auto_fit_prewrite_checked(
+            pending,
+            || WaitInteractionState::NoInteraction,
+            |_| {
+                rig.windows.state.lock().unwrap().tick = 950 + elapsed;
+                Some(|_: bool| {})
+            },
+        );
+        assert_eq!(
+            rig.windows
+                .state
+                .lock()
+                .unwrap()
+                .write_no_restore_calls
+                .len(),
+            usize::from(writes),
+            "elapsed={elapsed}"
+        );
+        assert_eq!(
+            runtime.undo_state_ipc().unwrap().history_depth,
+            u32::from(writes)
+        );
+    }
+}
