@@ -242,9 +242,9 @@ fn tray_click_never_blocks_pending_main_thread_toast() {
     let delivered = ack.send(());
     let completed = host.join().unwrap();
     let first = checked.recv_timeout(MAIN_THREAD_TIMEOUT);
-    shutdown_and_wait(&runtime, super::super::spawn_shutdown_task);
-    drop(runtime);
-    std::fs::remove_dir_all(dir).unwrap();
+    shutdown_and_cleanup(runtime, super::super::spawn_shutdown_task, || {
+        std::fs::remove_dir_all(dir).unwrap();
+    });
     assert_eq!(completed, Ok(()), "托盘回调占住主线程，提示等待超时");
     assert!(delivered.is_ok());
     assert_eq!(first, Ok(Some(false)));
@@ -286,9 +286,9 @@ fn tray_corrects_failed_installs_and_failed_retirements_exactly_once() {
     let seen: Vec<_> = (0..4)
         .map(|_| rx.recv_timeout(std::time::Duration::from_secs(3)).unwrap())
         .collect();
-    shutdown_and_wait(&runtime, super::super::spawn_shutdown_task);
-    drop(runtime);
-    std::fs::remove_dir_all(dir).unwrap();
+    shutdown_and_cleanup(runtime, super::super::spawn_shutdown_task, || {
+        std::fs::remove_dir_all(dir).unwrap();
+    });
     assert_eq!(seen, [Some(false), Some(true), Some(false), Some(true)]);
     assert!(rx.try_recv().is_err(), "一次操作不能触发两次刷新");
     assert_eq!(stops.load(Ordering::SeqCst), 2);
@@ -320,12 +320,11 @@ fn disable_reports_failed_observer_shutdown() {
     assert!(runtime.inner.auto_fit.observation.lock().unwrap().is_none());
     // 幂等关闭返回成功，调用方必须保留首次退订失败。
     assert!(runtime.set_auto_fit_dev_enabled(false));
-    shutdown_and_wait(&runtime, super::super::spawn_shutdown_task);
-    drop(runtime);
-    std::fs::remove_dir_all(root).unwrap();
+    shutdown_and_cleanup(runtime, super::super::spawn_shutdown_task, || {
+        std::fs::remove_dir_all(root).unwrap();
+    });
 }
 
-// 生产关闭不等待日志，测试必须等自己的日志完成才能清理隔离目录。
 fn shutdown_and_wait(
     runtime: &super::super::ProductionRuntime,
     spawn: super::super::ShutdownSpawn,
@@ -338,31 +337,70 @@ fn shutdown_and_wait(
         .expect("日志任务未完成");
 }
 
+// 生产关闭不等待日志，测试必须等自己的日志完成才能清理隔离目录。
+fn shutdown_and_cleanup(
+    runtime: super::super::ProductionRuntime,
+    spawn: super::super::ShutdownSpawn,
+    cleanup: impl FnOnce(),
+) {
+    shutdown_and_wait(&runtime, spawn);
+    drop(runtime);
+    cleanup();
+}
+
 #[test]
 fn cleanup_waits_for_shutdown_log() {
     use std::sync::Mutex;
+    use std::time::Duration;
     type Task = Box<dyn FnOnce() + Send>;
     static SENDER: Mutex<Option<mpsc::Sender<Task>>> = Mutex::new(None);
     fn capture(_: &'static str, task: Task) -> std::io::Result<()> {
         SENDER.lock().unwrap().take().unwrap().send(task).unwrap();
         Ok(())
     }
-    let dir = std::env::temp_dir().join(format!(
-        "awm-270-{}-{}",
-        std::process::id(),
-        super::super::logging::now_ms()
-    ));
-    std::fs::create_dir(&dir).unwrap();
+    let make_dir = |suffix: &str| {
+        let dir = std::env::temp_dir().join(format!(
+            "awm-270-{}-{}-{suffix}",
+            std::process::id(),
+            super::super::logging::now_ms()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        dir
+    };
+    // 对照：删除后执行真实闭包会重新创建日志目录。
+    let control = make_dir("control");
+    let runtime = assemble_runtime(LaunchMode::Normal, &control, None, None).unwrap();
+    let (tx, rx) = mpsc::channel();
+    *SENDER.lock().unwrap() = Some(tx);
+    let receipt = runtime.shutdown_with_log_receipt(capture).unwrap();
+    let task = rx.recv_timeout(Duration::from_secs(3)).unwrap();
+    drop(runtime);
+    std::fs::remove_dir_all(&control).unwrap();
+    task();
+    receipt.recv_timeout(Duration::from_secs(3)).unwrap();
+    assert!(control.exists(), "对照应重新创建目录");
+    std::fs::remove_dir_all(&control).unwrap();
+
+    let dir = make_dir("guarded");
     let runtime = assemble_runtime(LaunchMode::Normal, &dir, None, None).unwrap();
     let (tx, rx) = mpsc::channel();
     *SENDER.lock().unwrap() = Some(tx);
-    let worker = std::thread::spawn(move || shutdown_and_wait(&runtime, capture));
-    let task = rx.recv_timeout(std::time::Duration::from_secs(3)).unwrap();
-    assert!(!worker.is_finished(), "日志未完成时不能清理目录");
+    let (cleanup_tx, cleanup_rx) = mpsc::channel();
+    let owned_dir = dir.clone();
+    let worker = std::thread::spawn(move || {
+        shutdown_and_cleanup(runtime, capture, || {
+            cleanup_tx.send(()).unwrap();
+            std::fs::remove_dir_all(owned_dir).unwrap();
+        });
+    });
+    let task = rx.recv_timeout(Duration::from_secs(3)).unwrap();
+    let early = cleanup_rx.recv_timeout(Duration::from_millis(300));
     task();
     worker.join().unwrap();
-    let log = std::fs::read_to_string(wm_core::log_dir(&dir).join("adaptive-wm.log")).unwrap();
-    assert!(log.contains("runtime shutdown drain returned"));
-    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(
+        matches!(early, Err(mpsc::RecvTimeoutError::Timeout)),
+        "日志回执前已调用清理"
+    );
+    cleanup_rx.recv_timeout(Duration::from_secs(3)).unwrap();
     assert!(!dir.exists());
 }
