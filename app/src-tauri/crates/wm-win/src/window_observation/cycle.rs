@@ -12,6 +12,9 @@ impl<A: ObservationApi> ObservationCore<A> {
         if let Some(tracked) = self.active.get_mut(&raw_hwnd(hwnd)) {
             tracked.in_move_size = false;
             tracked.move_tainted_programmatic = false;
+            for mark in &mut tracked.fit_write_marks {
+                mark.overlaps_move = false;
+            }
             tracked.move_start_rect = None;
             // 写入保护独立于单次手调周期，必须保留到自然过期。
         }
@@ -49,7 +52,12 @@ impl<A: ObservationApi> ObservationCore<A> {
         }
         let source = if tracked.in_move_size {
             GeometrySource::ManualInProgress
-        } else if tracked.programmatic_until_ms != 0 && now_ms <= tracked.programmatic_until_ms {
+        } else if (tracked.programmatic_until_ms != 0 && now_ms <= tracked.programmatic_until_ms)
+            || tracked
+                .fit_write_marks
+                .iter()
+                .any(|mark| mark.suppresses(now_ms))
+        {
             GeometrySource::Programmatic
         } else {
             GeometrySource::Unknown
@@ -88,6 +96,10 @@ impl<A: ObservationApi> ObservationCore<A> {
             current.move_tainted_programmatic |= current.in_move_size
                 || rect.is_none()
                 || (current.programmatic_until_ms != 0 && now_ms <= current.programmatic_until_ms);
+            // 独立记录每个适配标记对本周期的影响；已取消的标记不再污染结束事件。
+            for mark in &mut current.fit_write_marks {
+                mark.overlaps_move |= mark.suppresses(now_ms);
+            }
             current.in_move_size = true;
             current.move_start_rect = rect;
             if rect.is_some() {
@@ -113,7 +125,12 @@ impl<A: ObservationApi> ObservationCore<A> {
             self.clear_move_cycle(hwnd);
             return vec![skipped(Some(window), ObservationSkipReason::UnknownOrigin)];
         }
-        if tracked.move_tainted_programmatic {
+        if tracked.move_tainted_programmatic
+            || tracked
+                .fit_write_marks
+                .iter()
+                .any(|mark| mark.overlaps_move && mark.active())
+        {
             // 程序性写入与手动周期重叠：来源不可分离，整轮按不明失败关闭。
             let rect = self.snapshot_rect(hwnd).or(tracked.last_rect);
             self.clear_move_cycle(hwnd);

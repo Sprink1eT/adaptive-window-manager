@@ -10,7 +10,7 @@
 //! API（64 位 ABI：指针宽参数与 `extern "system"` 回调签名逐项核对过）。
 use std::ffi::c_void;
 use std::sync::mpsc::{channel, Sender};
-use std::sync::Arc;
+use std::sync::{atomic::AtomicBool, Arc};
 use std::thread::{self, JoinHandle};
 
 use windows::Win32::Foundation::{GetLastError, SetLastError, ERROR_SUCCESS, HWND, LPARAM, WPARAM};
@@ -18,7 +18,7 @@ use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 use wm_core::auto_fit_policy::WaitInteractionState;
 
 use super::worker::run_worker;
-use super::{ObservationConfig, ObservationEvent, ObservedWindow};
+use super::{ObservationConfig, ObservationEvent, ObservedWindow, PendingFitWriteMark};
 
 /// 观察事件接收方（在运行时消息线程被调用）：必须快速返回、不得阻塞泵消息，
 /// 更不得在回调内同步调用本运行时的命令方法（会与消息线程自锁）。
@@ -55,6 +55,7 @@ pub(super) const WM_APP_COMMAND: u32 = WM_APP + 1;
 pub(super) enum Command {
     MarkIfIdle {
         window: ObservedWindow,
+        cancelled: Arc<AtomicBool>,
         reply: Sender<CommandReply>,
     },
     MarkProgrammatic {
@@ -156,10 +157,19 @@ impl WindowObservationRuntime {
     }
 
     /// 仅自动适配用。复核与标记在观察线程的同一个命令内完成，撤销仍走身份标记。
-    pub fn mark_if_idle(&self, window: &ObservedWindow) -> Result<bool, ObservationRuntimeError> {
+    pub fn mark_if_idle(
+        &self,
+        window: &ObservedWindow,
+    ) -> Result<Option<PendingFitWriteMark>, ObservationRuntimeError> {
         let window = *window;
-        match self.call(move |reply| Command::MarkIfIdle { window, reply })? {
-            CommandReply::Marked(marked) => Ok(marked),
+        // 应答失败或命令迟到时，先失效再离开；延迟处理的标记也不会生效。
+        let (pending, cancelled) = PendingFitWriteMark::new();
+        match self.call(move |reply| Command::MarkIfIdle {
+            window,
+            cancelled,
+            reply,
+        })? {
+            CommandReply::Marked(marked) => Ok(marked.then_some(pending)),
             _ => Err(ObservationRuntimeError::Protocol),
         }
     }

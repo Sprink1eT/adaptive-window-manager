@@ -8,7 +8,7 @@ use wm_core::auto_fit_policy::{GeometrySource, WaitInteractionState};
 use super::core::ObservationCore;
 use super::tests::{core_with, first_new, rect_of, skip_reason, snap, Fake, H1, H2, R1, R2, R3};
 use super::types::{ObservationEvent, ObservationSkipReason, WinEventKind};
-use super::ObservationConfig;
+use super::{ObservationConfig, ObservedWindow, PendingFitWriteMark};
 
 #[test]
 fn manual_cycle_completed_emits_manual_geometry() {
@@ -77,6 +77,188 @@ fn manual_end_without_start_and_without_change_produce_nothing() {
     assert!(core
         .handle_win_event(WinEventKind::MoveSizeEnd, H1)
         .is_empty());
+}
+
+fn reserve_fit_mark(
+    core: &mut ObservationCore<Fake>,
+    window: &ObservedWindow,
+) -> PendingFitWriteMark {
+    let (pending, cancelled) = PendingFitWriteMark::new();
+    assert!(core.mark_if_idle(window, cancelled));
+    pending
+}
+
+#[test]
+fn cancelled_fit_mark_allows_next_manual_cycle() {
+    let fake = Fake::new();
+    fake.defaults_for(H1, 10, 100, R1);
+    let mut core = core_with(fake);
+    let window = first_new(&core.handle_win_event(WinEventKind::Created, H1));
+    let pending = reserve_fit_mark(&mut core, &window);
+    pending.cancel();
+    pending.cancel();
+    drop(pending);
+    assert!(core
+        .handle_win_event(WinEventKind::MoveSizeStart, H1)
+        .is_empty());
+    core.api.defaults_for(H1, 10, 100, R2);
+    let ended = core.handle_win_event(WinEventKind::MoveSizeEnd, H1);
+    assert!(
+        matches!(
+            ended.as_slice(),
+            [ObservationEvent::ManualMoveSizeEnded {
+                source: GeometrySource::ManualCompleted,
+                rect: Some(R2),
+                ..
+            }]
+        ),
+        "{ended:?}"
+    );
+    assert_eq!(
+        skip_reason(&core.handle_win_event(WinEventKind::MoveSizeEnd, H1)),
+        ObservationSkipReason::UnknownOrigin
+    );
+}
+
+#[test]
+fn cancellation_during_manual_cycle_keeps_only_prior_write_overlap() {
+    for has_prior_write in [false, true] {
+        let fake = Fake::new();
+        fake.defaults_for(H1, 10, 100, R1);
+        let mut core = core_with(fake);
+        let window = first_new(&core.handle_win_event(WinEventKind::Created, H1));
+        if has_prior_write {
+            reserve_fit_mark(&mut core, &window).keep();
+        }
+        let cancelled = reserve_fit_mark(&mut core, &window);
+        assert!(core
+            .handle_win_event(WinEventKind::MoveSizeStart, H1)
+            .is_empty());
+
+        // 两笔保护在开始时均未过期。只撤销尚未执行的这一笔，再结束同一手调。
+        drop(cancelled);
+        core.api.defaults_for(H1, 10, 100, R2);
+        let ended = core.handle_win_event(WinEventKind::MoveSizeEnd, H1);
+        if has_prior_write {
+            assert!(
+                matches!(
+                    ended.as_slice(),
+                    [ObservationEvent::GeometryChanged {
+                        source: GeometrySource::Unknown,
+                        ..
+                    }]
+                ),
+                "{ended:?}"
+            );
+        } else {
+            assert!(
+                matches!(
+                    ended.as_slice(),
+                    [ObservationEvent::ManualMoveSizeEnded {
+                        source: GeometrySource::ManualCompleted,
+                        rect: Some(R2),
+                        ..
+                    }]
+                ),
+                "{ended:?}"
+            );
+        }
+        assert_eq!(
+            skip_reason(&core.handle_win_event(WinEventKind::MoveSizeEnd, H1)),
+            ObservationSkipReason::UnknownOrigin
+        );
+    }
+}
+
+#[test]
+fn cancelled_fit_mark_preserves_other_write_protection() {
+    for fit_also_protected in [false, true] {
+        let fake = Fake::new();
+        fake.defaults_for(H1, 10, 100, R1);
+        fake.defaults_for(H2, 10, 100, R1);
+        let mut core = core_with(fake);
+        let first = first_new(&core.handle_win_event(WinEventKind::Created, H1));
+        let second = first_new(&core.handle_win_event(WinEventKind::Created, H2));
+        if fit_also_protected {
+            reserve_fit_mark(&mut core, &first).keep();
+        } else {
+            assert!(core.mark_programmatic_write(&first));
+        }
+        let cancelled = reserve_fit_mark(&mut core, &first);
+        reserve_fit_mark(&mut core, &second).keep();
+        cancelled.cancel();
+        for hwnd in [H1, H2] {
+            assert_programmatic_echo(&mut core, hwnd);
+        }
+    }
+}
+
+#[test]
+fn cancelled_fit_mark_preserves_later_in_flight_mark() {
+    let fake = Fake::new();
+    fake.defaults_for(H1, 10, 100, R1);
+    let mut core = core_with(fake);
+    let window = first_new(&core.handle_win_event(WinEventKind::Created, H1));
+    let cancelled = reserve_fit_mark(&mut core, &window);
+    let in_flight = reserve_fit_mark(&mut core, &window);
+    drop(cancelled);
+    assert_programmatic_echo(&mut core, H1);
+    in_flight.keep();
+}
+
+#[test]
+fn cancelling_old_fit_mark_preserves_reused_handle_protection() {
+    let fake = Fake::new();
+    fake.defaults_for(H1, 10, 100, R1);
+    let mut core = core_with(fake);
+    let old = first_new(&core.handle_win_event(WinEventKind::Created, H1));
+    let cancelled = reserve_fit_mark(&mut core, &old);
+    core.handle_win_event(WinEventKind::Destroyed, H1);
+    let new = first_new(&core.handle_win_event(WinEventKind::Created, H1));
+    assert_ne!(old.instance_key(), new.instance_key());
+    reserve_fit_mark(&mut core, &new).keep();
+    drop(cancelled);
+    assert_programmatic_echo(&mut core, H1);
+}
+
+#[test]
+fn cancelled_fit_command_cannot_mark_when_processed_late() {
+    let fake = Fake::new();
+    fake.defaults_for(H1, 10, 100, R1);
+    let mut core = core_with(fake);
+    let window = first_new(&core.handle_win_event(WinEventKind::Created, H1));
+    let (pending, cancelled) = PendingFitWriteMark::new();
+    drop(pending);
+    assert!(!core.mark_if_idle(&window, cancelled));
+    assert!(core.tracked_cloned(H1).unwrap().fit_write_marks.is_empty());
+}
+
+fn assert_programmatic_echo(core: &mut ObservationCore<Fake>, hwnd: HWND) {
+    core.api.defaults_for(hwnd, 10, 100, R2);
+    let changed = core.handle_win_event(WinEventKind::LocationChanged, hwnd);
+    assert!(
+        matches!(
+            changed.as_slice(),
+            [ObservationEvent::GeometryChanged {
+                source: GeometrySource::Programmatic,
+                ..
+            }]
+        ),
+        "{changed:?}"
+    );
+    core.handle_win_event(WinEventKind::MoveSizeStart, hwnd);
+    core.api.defaults_for(hwnd, 10, 100, R3);
+    let ended = core.handle_win_event(WinEventKind::MoveSizeEnd, hwnd);
+    assert!(
+        matches!(
+            ended.as_slice(),
+            [ObservationEvent::GeometryChanged {
+                source: GeometrySource::Unknown,
+                ..
+            }]
+        ),
+        "{ended:?}"
+    );
 }
 
 #[test]
