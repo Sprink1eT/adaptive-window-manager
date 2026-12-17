@@ -106,3 +106,23 @@ fn nothing_is_migrated_without_a_verified_legacy_record() {
         assert!(!discovers_new_key(&runtime), "无旧记录时按无缓存跳过");
     }
 }
+
+#[test]
+fn observed_new_window_migrates_before_discovery() {
+    let (runtime, rig) = build_runtime(LaunchMode::Normal, false);
+    rig.store
+        .put_manual_geometry(&record(LEGACY_KEY, 800))
+        .unwrap();
+    assert!(runtime.set_auto_fit_dev_enabled(true));
+    let (_, generation) = runtime.auto_fit_switch();
+    let pending = runtime.auto_fit_discover_observed(
+        generation,
+        new_key_gate(302),
+        NewWindowOrigin::NewlyAppeared,
+        (950, 960),
+        FakeIdentity(7),
+        Some(NEW_KEY.to_owned()),
+        Some(LEGACY_KEY),
+    );
+    assert!(pending.is_some(), "观察入口须先迁移再判定，首个新窗即命中");
+}

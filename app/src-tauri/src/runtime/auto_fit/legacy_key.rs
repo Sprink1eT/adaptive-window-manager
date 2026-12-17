@@ -2,6 +2,9 @@
 //! 旧键下的手调记录迁到新键。旧键是单向哈希，只能对上「保存后未升级」的
 //! 同一安装路径；已升级过的旧版记录无法可靠归属，不做猜测式迁移。
 
+use wm_core::auto_fit_policy::{GateSnapshot, NewWindowOrigin};
+
+use super::discover::PendingAutoFit;
 use crate::runtime::demo_actions::WindowBackend;
 use crate::runtime::{store_error_kind, AppRuntime, StorePort};
 
@@ -35,5 +38,31 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
         self.inner
             .logger
             .log(&format!("auto_fit app_key migrated window={serial}"));
+    }
+
+    /// 观察到新窗：先按需迁移旧路径记录，再走发现期判定（`times` 为出现与核实时刻）。
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn auto_fit_discover_observed(
+        &self,
+        source_generation: u64,
+        gate: GateSnapshot,
+        origin: NewWindowOrigin,
+        times: (u64, u64),
+        identity: B::Identity,
+        app_key_text: Option<String>,
+        legacy_key: Option<&str>,
+    ) -> Option<PendingAutoFit<B>> {
+        if let Some(key) = app_key_text.as_deref() {
+            self.auto_fit_adopt_legacy_record(gate.window_id.raw(), key, legacy_key);
+        }
+        self.auto_fit_discover_from_source(
+            source_generation,
+            gate,
+            origin,
+            times.0,
+            times.1,
+            identity,
+            app_key_text,
+        )
     }
 }

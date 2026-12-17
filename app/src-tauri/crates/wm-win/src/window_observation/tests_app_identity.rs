@@ -104,11 +104,43 @@ fn malformed_or_unverifiable_package_identity_fails_closed() {
 }
 
 #[test]
-fn packaged_identity_without_a_usable_current_path_has_no_migration_alias() {
-    let key = app_key_from_reading(packaged(NOTEPAD_AUMID, "Notepad.exe")).expect("包身份仍可成键");
+fn packaged_identity_without_a_verified_current_path_fails_closed() {
+    for path in ["Notepad.exe", "", r"C:\WindowsApps\"] {
+        assert_eq!(
+            app_key_from_reading(packaged(NOTEPAD_AUMID, path)),
+            None,
+            "当下路径不可核实时无法区分包内不同程序: {path:?}"
+        );
+    }
+}
+
+#[test]
+fn child_process_inheriting_package_identity_gets_its_own_key() {
+    // 包内全信任应用未脱离身份启动的子进程会继承父应用 AUMID，按程序名再区分。
+    let parent = app_key_from_reading(packaged(NOTEPAD_AUMID, NOTEPAD_NEW)).expect("应成键");
+    let child = app_key_from_reading(packaged(
+        NOTEPAD_AUMID,
+        r"C:\Program Files\WindowsApps\Microsoft.WindowsNotepad_11.2609.11.0_x64__8wekyb3d8bbwe\Notepad\Helper.exe",
+    ))
+    .expect("应成键");
+    let outside_path = r"C:\Tools\other.exe";
+    let outside = app_key_from_reading(packaged(NOTEPAD_AUMID, outside_path)).expect("应成键");
+    assert_ne!(parent.as_str(), child.as_str());
+    assert_ne!(parent.as_str(), outside.as_str());
+    let own_legacy = app_key_from_executable_path(outside_path).expect("应成键");
     assert_eq!(
-        key.legacy_path_key(),
-        None,
-        "当下路径不可核实时不提供迁移来源"
+        outside.legacy_path_key(),
+        Some(own_legacy.as_str()),
+        "迁移来源始终是该进程自己的旧路径键，只迁回同一程序"
     );
+}
+
+#[test]
+fn aumid_length_accepts_the_system_maximum_only() {
+    let family = format!("{}_8wekyb3d8bbwe", "n".repeat(50));
+    let max = format!("{family}!{}", "a".repeat(128 - family.len()));
+    assert_eq!(max.chars().count(), 129);
+    assert!(app_key_from_reading(packaged(&max, NOTEPAD_NEW)).is_some());
+    let over = format!("{max}a");
+    assert_eq!(app_key_from_reading(packaged(&over, NOTEPAD_NEW)), None);
 }
