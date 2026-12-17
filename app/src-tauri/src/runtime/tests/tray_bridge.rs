@@ -363,3 +363,81 @@ fn old_worker_refresh_arriving_after_pause_does_not_revert_menu() {
     drop(runtime);
     assert!(weak.upgrade().is_none(), "刷新回调不得持有运行时强引用");
 }
+
+#[test]
+fn deferred_demo_refresh_reads_latest_state_without_waiting_for_hotkey_pump() {
+    let (runtime, rig) = demo_runtime();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let timeout = std::time::Duration::from_secs(2);
+    runtime.set_deferred_tray_refresh(move |read| tx.send(read).unwrap());
+    let worker = runtime.clone();
+    std::thread::spawn(move || worker.execute_demo_fit())
+        .join()
+        .unwrap();
+    let old = rx.recv_timeout(timeout).unwrap();
+
+    // 通知已排进 UI 队列，热键消息泵此时正忙。放行前必须读完，失败也先释放替身再回收线程。
+    let observed = std::thread::scope(|scope| {
+        let (send, recv) = std::sync::mpsc::channel();
+        rig.hotkeys.while_busy(|| {
+            let read = old.clone();
+            scope.spawn(move || send.send(read()).ok());
+            recv.recv_timeout(timeout)
+        })
+    });
+    let initial = observed.expect("UI 刷新不能同步等热键消息泵").unwrap();
+    assert!(initial.inputs.has_pauseable_feature);
+    assert!(initial.inputs.can_undo);
+
+    // 迟到的同一条刷新不能覆盖更新的撤销、暂停或已清空的注册集。
+    runtime.execute_undo_last().unwrap();
+    assert!(runtime.toggle_pause());
+    let paused = old().unwrap();
+    assert!(paused.inputs.paused);
+    assert!(!paused.inputs.can_undo);
+    let clear = SetHotkeyBindingsRequest {
+        bindings: vec![
+            binding(IpcActionAlias::Fit, None),
+            binding(IpcActionAlias::Undo, None),
+        ],
+    };
+    rig.store
+        .fail_bindings
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(runtime.set_hotkey_bindings_ipc(&clear).is_err());
+    assert!(
+        old().unwrap().inputs.has_pauseable_feature,
+        "落盘失败已回滚"
+    );
+    rig.store
+        .fail_bindings
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    runtime.set_hotkey_bindings_ipc(&clear).unwrap();
+    assert!(!old().unwrap().inputs.has_pauseable_feature);
+    runtime.shutdown();
+    assert!(old().is_none());
+}
+
+#[test]
+fn deferred_demo_refresh_tracks_registration_skips_rebind_and_backend_failure() {
+    let (runtime, rig) = build_runtime(LaunchMode::AcceptanceDemo, false);
+    let (tx, rx) = std::sync::mpsc::channel();
+    runtime.set_deferred_tray_refresh(move |read| tx.send(read).unwrap());
+    rig.hotkeys.fail_vk(super::vk_of("F"));
+    rig.hotkeys.fail_vk(super::vk_of("Z"));
+    runtime.start().unwrap();
+    let old = rx.try_recv().unwrap();
+    assert!(!old().unwrap().inputs.has_pauseable_feature);
+
+    let bind = SetHotkeyBindingsRequest {
+        bindings: vec![binding(IpcActionAlias::Fit, Some("Ctrl+Alt+G"))],
+    };
+    runtime.set_hotkey_bindings_ipc(&bind).unwrap();
+    assert!(old().unwrap().inputs.has_pauseable_feature);
+    rig.hotkeys.shutdown();
+    assert!(runtime.set_hotkey_bindings_ipc(&bind).is_err());
+    assert!(!old().unwrap().inputs.has_pauseable_feature);
+    assert!(!runtime.toggle_pause());
+    runtime.shutdown();
+    assert!(old().is_none());
+}

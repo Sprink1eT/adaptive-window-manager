@@ -27,6 +27,7 @@ pub(crate) type TrayRefreshReader = Arc<dyn Fn() -> Option<TrayRefreshSnapshot> 
 #[derive(Default)]
 pub struct TrayState {
     paused: bool,
+    demo_has_hotkeys: bool,
     resume_after_ms: Option<u64>,
     refresh: Option<Arc<dyn Fn() + Send + Sync>>,
     pending_toggles: usize,
@@ -110,15 +111,32 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
         }
     }
 
+    /// 只在热键注册/重绑串行锁内发布最终实际注册态，避免迟到通知回写旧值。
+    /// 此位只服务托盘呈现；真正暂停仍由后端实时复核。
+    pub(super) fn refresh_after_hotkeys(&self, has_hotkeys: bool) {
+        if self.inner.mode == LaunchMode::AcceptanceDemo {
+            self.lock_tray_state().demo_has_hotkeys = has_hotkeys;
+        }
+        self.refresh_tray();
+    }
+
     /// 托盘呈现所需的运行期输入快照（菜单显隐的唯一依据）。
     pub fn tray_inputs(&self) -> TrayRuntimeInputs {
+        // 主线程不向热键消息泵同步查询，也不持托盘锁等撤销锁。
+        let (paused, demo_has_hotkeys) = {
+            let state = self.lock_tray_state();
+            (state.paused, state.demo_has_hotkeys)
+        };
         TrayRuntimeInputs {
             mode: match self.inner.mode {
                 LaunchMode::Normal => TrayLaunchMode::Normal,
                 LaunchMode::AcceptanceDemo => TrayLaunchMode::AcceptanceDemo,
             },
-            has_pauseable_feature: self.has_pauseable_feature(),
-            paused: self.paused_state(),
+            has_pauseable_feature: match self.inner.mode {
+                LaunchMode::Normal => self.auto_fit_authorized(),
+                LaunchMode::AcceptanceDemo => demo_has_hotkeys,
+            },
+            paused,
             can_undo: self.lock_undo().undo_state().can_undo,
         }
     }
