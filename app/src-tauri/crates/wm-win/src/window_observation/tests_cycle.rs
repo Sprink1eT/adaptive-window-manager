@@ -179,12 +179,12 @@ fn cancelled_fit_mark_preserves_other_write_protection() {
         let mut core = core_with(fake);
         let first = first_new(&core.handle_win_event(WinEventKind::Created, H1));
         let second = first_new(&core.handle_win_event(WinEventKind::Created, H2));
+        let cancelled = reserve_fit_mark(&mut core, &first);
         if fit_also_protected {
             reserve_fit_mark(&mut core, &first).keep();
         } else {
             assert!(core.mark_programmatic_write(&first));
         }
-        let cancelled = reserve_fit_mark(&mut core, &first);
         reserve_fit_mark(&mut core, &second).keep();
         cancelled.cancel();
         for hwnd in [H1, H2] {
@@ -315,22 +315,7 @@ fn location_change_sources_follow_suppression_window() {
 }
 
 #[test]
-fn wait_interaction_tracks_tick_advance_and_movesize() {
-    let fake = Fake::new();
-    fake.defaults_for(H1, 10, 100, R1);
-    fake.last_input.set(Some(90_000));
-    let mut core = core_with(fake);
-    let window = first_new(&core.handle_win_event(WinEventKind::Created, H1));
-    assert_eq!(
-        core.wait_interaction_state(&window),
-        WaitInteractionState::NoInteraction
-    );
-    core.api.last_input.set(Some(90_500));
-    assert_eq!(
-        core.wait_interaction_state(&window),
-        WaitInteractionState::Observed
-    );
-
+fn wait_interaction_rejects_movesize_and_other_generations() {
     let fake = Fake::new();
     fake.defaults_for(H1, 10, 100, R1);
     fake.last_input.set(Some(90_000));
@@ -827,63 +812,4 @@ fn program_echo_after_manual_end_and_protection_boundary() {
         ),
         "保护自然过期后下一周期恢复手动完成"
     );
-}
-
-#[test]
-fn non_manual_create_focus_caret_age_boundaries() {
-    use super::types::GuiSignals;
-    // 非手动路径（Created 门禁）与手动完成路径对照：同一组 focus/caret/年龄
-    // 在手动完成时全部放行，在发现期须等年龄恰达 1000ms（非近期）才放行。
-    // 预期 None = NewWindowAppeared，Some(r) = Skipped(r)。
-    let cases: [(u32, bool, bool, Option<ObservationSkipReason>); 7] = [
-        (
-            0,
-            true,
-            true,
-            Some(ObservationSkipReason::UserInteractingTyping),
-        ),
-        (
-            999,
-            true,
-            true,
-            Some(ObservationSkipReason::UserInteractingTyping),
-        ),
-        (1000, true, true, None),
-        (
-            0,
-            true,
-            false,
-            Some(ObservationSkipReason::InteractionUnknown),
-        ),
-        (
-            999,
-            true,
-            false,
-            Some(ObservationSkipReason::InteractionUnknown),
-        ),
-        (1000, true, false, None),
-        (0, false, true, None),
-    ];
-    for (age, focused, caret_visible, expected) in cases {
-        let fake = Fake::new();
-        fake.defaults_for(H1, 10, 100, R1);
-        fake.last_input.set(Some(100_000 - age));
-        fake.queue_gui(
-            H1,
-            Some(GuiSignals {
-                in_move_size: false,
-                focused,
-                caret_visible,
-            }),
-        );
-        let mut core = core_with(fake);
-        let events = core.handle_win_event(WinEventKind::Created, H1);
-        match expected {
-            None => assert!(matches!(
-                events.as_slice(),
-                [ObservationEvent::NewWindowAppeared { rect: Some(R1), .. }]
-            )),
-            Some(reason) => assert_eq!(skip_reason(&events), reason),
-        }
-    }
 }

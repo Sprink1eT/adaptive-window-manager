@@ -420,3 +420,10 @@ pub enum PreWriteDecision {
         reason: SkipReason,
     },
 }
+
+/// 首显后最多 250 ms 发起放置，沿用单调钟并拒绝逆序。
+pub fn within_first_show_deadline(visible_at_ms: u64, now_ms: u64) -> bool {
+    now_ms
+        .checked_sub(visible_at_ms)
+        .is_some_and(|age| age <= 250)
+}

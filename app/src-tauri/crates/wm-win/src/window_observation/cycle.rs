@@ -4,6 +4,7 @@ use wm_core::auto_fit_policy::{DisplayState, GeometrySource};
 use wm_core::frame_geometry::Rect;
 
 use super::core::{raw_hwnd, skipped, ObservationCore};
+use super::first_show::FirstShowChange;
 use super::gate::{display_of, make_gate, rect_visible};
 use super::types::{ObservationApi, ObservationEvent, ObservationSkipReason};
 
@@ -27,13 +28,21 @@ impl<A: ObservationApi> ObservationCore<A> {
             .and_then(|snap| rect_visible(&snap))
     }
 
-    pub(super) fn on_location_changed(&mut self, hwnd: HWND, now_ms: u64) -> Vec<ObservationEvent> {
+    pub(super) fn on_location_changed(
+        &mut self,
+        hwnd: HWND,
+        now_ms: u64,
+        event_ms: Option<u64>,
+    ) -> Vec<ObservationEvent> {
         let Some(tracked) = self.tracked_cloned(hwnd) else {
             return Vec::new();
         };
         let snapshot = match self.api.snapshot(hwnd) {
             Ok(snapshot) => snapshot,
-            Err(_) => return Vec::new(), // 窗口垂死：等 DESTROY 收敛，不以残缺几何归类。
+            Err(_) => {
+                self.note_first_show_change(hwnd, FirstShowChange::Unknown);
+                return Vec::new();
+            }
         };
         if tracked
             .identity
@@ -47,6 +56,19 @@ impl<A: ObservationApi> ObservationCore<A> {
             )];
         }
         let rect = rect_visible(&snapshot);
+        if let Some(first) = tracked.first_show {
+            let change = match event_ms {
+                // 回调取样前位置可能已恢复，仍以首显后的系统变动通知为准。
+                Some(at) if at > first.visible_at || Some(first.rect) != rect => {
+                    Some(FirstShowChange::Observed)
+                }
+                None => Some(FirstShowChange::Unknown),
+                _ => None,
+            };
+            if let Some(change) = change {
+                self.note_first_show_change(hwnd, change);
+            }
+        }
         if tracked.last_rect == rect && rect.is_some() {
             return Vec::new();
         }
@@ -105,10 +127,8 @@ impl<A: ObservationApi> ObservationCore<A> {
             if rect.is_some() {
                 current.last_rect = rect;
             }
-            if current.wait_tracking {
-                current.wait_movesize_seen = true;
-            }
         }
+        self.note_first_show_change(hwnd, FirstShowChange::Observed);
         Vec::new()
     }
 
@@ -117,9 +137,7 @@ impl<A: ObservationApi> ObservationCore<A> {
             return Vec::new();
         };
         // 只收到 END 也不能证明等待期间没有拖动。
-        if let Some(current) = self.active.get_mut(&raw_hwnd(hwnd)) {
-            current.wait_movesize_seen |= current.wait_tracking;
-        }
+        self.note_first_show_change(hwnd, FirstShowChange::Observed);
         let window = tracked.observed();
         if !tracked.in_move_size {
             self.clear_move_cycle(hwnd);

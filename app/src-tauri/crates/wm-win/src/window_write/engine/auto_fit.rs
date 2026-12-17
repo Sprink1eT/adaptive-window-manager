@@ -36,6 +36,9 @@ pub(super) fn write_once(
             reason: acceptance_denied(),
         };
     }
+    if let Err(reason) = logger.before_auto_fit_position(identity) {
+        return WriteOutcome::Rejected { reason };
+    }
     // 从发起请求开始，即使返回错误也不能据此证明原窗未动。
     let unknown = |reason| failed_after_change(true, false, reason, None);
     if let Err(error) = api.set_window_pos(hwnd, outer) {

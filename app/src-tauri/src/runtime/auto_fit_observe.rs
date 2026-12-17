@@ -5,6 +5,7 @@
 use wm_core::auto_fit_policy::WaitInteractionState;
 
 use super::auto_fit::{AutoFitObservationHandle, ObservationTap, OutcomeTap};
+use super::demo_actions::WindowBackend;
 use super::production::AcceptanceGuard;
 use super::AppRuntime;
 use std::sync::{Arc, Weak};
@@ -263,19 +264,44 @@ impl AppRuntime<super::ProductionWindowBackend, super::RealStore> {
                 app_key,
                 gate,
                 origin,
+                created_at_ms,
                 appeared_at_ms,
                 observed_at_ms,
+                rect,
                 ..
             } => {
+                let Some(rect) = *rect else {
+                    self.audit_skip(
+                        window.window_id.raw(),
+                        *created_at_ms,
+                        "first_show_geometry",
+                    );
+                    return;
+                };
+                if !wm_core::auto_fit_policy::within_first_show_deadline(
+                    *appeared_at_ms,
+                    self.inner.windows.tick_ms(),
+                ) {
+                    self.audit_skip(
+                        window.window_id.raw(),
+                        *created_at_ms,
+                        "first_show_deadline",
+                    );
+                    return;
+                }
                 // #232：包应用首次以新键出现时先迁同一进程当下路径键的旧记录。
                 let pending = self.auto_fit_discover_observed(
                     source_generation,
                     *gate,
                     *origin,
-                    (*appeared_at_ms, *observed_at_ms),
+                    (*created_at_ms, *observed_at_ms),
                     *identity,
                     app_key.as_ref().map(|key| key.as_str().to_owned()),
                     app_key.as_ref().and_then(|key| key.legacy_path_key()),
+                    Some(super::auto_fit::discover::FirstShowFit {
+                        visible_at: *appeared_at_ms,
+                        rect,
+                    }),
                 );
                 if let Some(pending) = pending {
                     // 不在此标记自写保护（P1-2）：标记移至写前全部复核通过之后，

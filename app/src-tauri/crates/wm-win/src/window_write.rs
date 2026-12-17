@@ -33,6 +33,14 @@ pub trait WindowWriteLogger {
     fn before_position_attempt(&self, _identity: &WindowIdentity) -> bool {
         true
     }
+
+    /// 首显放置的最后一次检查，在平台调用前、验收闸门后执行。
+    fn before_auto_fit_position(
+        &self,
+        _identity: &WindowIdentity,
+    ) -> Result<(), WriteRejectReason> {
+        Ok(())
+    }
 }
 
 /// 一次写入尝试的日志条目：只含混淆标识与矩形，没有标题字段。
@@ -85,6 +93,9 @@ pub enum WriteOutcome {
 /// 被拒绝的原因；平台失败带 API 名与 `GetLastError` 码。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WriteRejectReason {
+    FirstShowDeadline,
+    FirstShowInteraction,
+    StaleObservationSource,
     /// 新窗适配无法确认目标仍是独立顶层。
     UnverifiedTopLevel,
     /// 自动适配无法确认外框和 DWM 可见框属于同一次布局。
@@ -181,6 +192,9 @@ impl WriteOutcome {
 impl WriteRejectReason {
     fn code(&self) -> &'static str {
         match self {
+            WriteRejectReason::FirstShowDeadline => "first_show_deadline",
+            WriteRejectReason::FirstShowInteraction => "interaction_unknown",
+            WriteRejectReason::StaleObservationSource => "stale_observation_source",
             WriteRejectReason::UnverifiedFramePair => "unverified_frame_pair",
             WriteRejectReason::UnverifiedTopLevel => "unverified_top_level",
             WriteRejectReason::InvalidTarget(_) => "invalid_target",

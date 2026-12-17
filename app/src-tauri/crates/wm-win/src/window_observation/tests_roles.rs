@@ -93,7 +93,7 @@ fn dispatch(
     };
     let h = identity.hwnd();
     let build = core
-        .try_build_gate(h, Some(&identity), false)
+        .try_build_first_show_gate(h, Some(&identity))
         .result
         .unwrap();
     let PreWriteDecision::Approved { target_rect } = policy.verify_before_write(
@@ -129,7 +129,7 @@ fn dispatch(
 }
 
 #[test]
-fn same_process_roles_and_input_boundary() {
+fn same_process_roles_with_recent_input() {
     for age in [999, 1000, 1001] {
         for creates in [ORDER, REVERSE] {
             for shows in [ORDER, REVERSE] {
@@ -148,13 +148,12 @@ fn same_process_roles_and_input_boundary() {
                             }
                         }
                     }
-                    let count = usize::from(age >= 1000);
                     assert_eq!(
                         *writer.targets.borrow(),
-                        vec![MAIN; count],
+                        vec![MAIN],
                         "age={age} hidden={hidden}"
                     );
-                    assert_eq!(*writer.set_outers.borrow(), vec![R2; count]);
+                    assert_eq!(*writer.set_outers.borrow(), vec![R2]);
                 }
             }
         }

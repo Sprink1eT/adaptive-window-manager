@@ -18,9 +18,9 @@
 mod app_identity;
 mod core;
 mod cycle;
+mod first_show;
 mod fit_write_mark;
 mod gate;
-mod launch;
 mod native;
 mod runtime;
 #[cfg(test)]
@@ -189,14 +189,39 @@ pub fn probe_window_gate(
     identity: &WindowIdentity,
     local_only_apps: &[String],
 ) -> Result<GateProbe, GateProbeFailure> {
+    probe_gate(hwnd, identity, local_only_apps, false)
+}
+
+/// 首显写前门禁只以拖动判断输入交互，位置由调用方对照首显基线。
+pub(crate) fn probe_first_show_gate(
+    identity: &WindowIdentity,
+    local_only_apps: &[String],
+) -> Result<GateProbe, GateProbeFailure> {
+    probe_gate(identity.hwnd(), identity, local_only_apps, true)
+}
+
+fn probe_gate(
+    hwnd: HWND,
+    identity: &WindowIdentity,
+    local_only_apps: &[String],
+    first_show: bool,
+) -> Result<GateProbe, GateProbeFailure> {
     let config = ObservationConfig {
         local_only_apps: local_only_apps.to_vec(),
         ..ObservationConfig::default()
     };
     let typing_idle_ms = config.typing_idle_ms;
     let core = ObservationCore::new(config, native::NativeObservationApi);
-    let attempt = core.try_build_gate(hwnd, Some(identity), false);
-    let interaction_signals = attempt.interaction_signals;
+    let attempt = if first_show {
+        core.try_build_first_show_gate(hwnd, Some(identity))
+    } else {
+        core.try_build_gate(hwnd, Some(identity), false)
+    };
+    let interaction_signals = if first_show {
+        None
+    } else {
+        attempt.interaction_signals
+    };
     match attempt.result {
         Ok(build) => Ok(GateProbe {
             app_id: build.app_id,
@@ -302,3 +327,17 @@ fn splitmix64(mut value: u64) -> u64 {
 mod tests_app_identity;
 #[cfg(test)]
 mod tests_launch;
+
+// 最后一个平台检查复用既有 GUI 线程信号，不使用近期输入或光标位置。
+pub(crate) fn first_show_position_safe(expected: &crate::window_snapshot::WindowSnapshot) -> bool {
+    let api = native::NativeObservationApi;
+    let hwnd = expected.identity.hwnd();
+    api.snapshot(hwnd).is_ok_and(|snapshot| {
+        snapshot.identity == expected.identity
+            && snapshot.state == crate::window_snapshot::WindowState::Normal
+            && snapshot.placement == expected.placement
+            && snapshot.frame == expected.frame
+    }) && api.is_visible(hwnd)
+        && api.is_cloaked(hwnd) == Some(false)
+        && api.gui_signals(hwnd).is_some_and(|gui| !gui.in_move_size)
+}
