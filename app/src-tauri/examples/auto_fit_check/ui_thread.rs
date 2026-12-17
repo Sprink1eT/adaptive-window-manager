@@ -80,6 +80,20 @@ pub(super) enum Cmd {
     Focus {
         reply: Sender<usize>,
     },
+    FocusHostedControl {
+        hwnd: usize,
+        reply: Sender<bool>,
+    },
+    ShowHosted {
+        hwnd: usize,
+        stamp: usize,
+        reply: Sender<bool>,
+    },
+    DestroyHosted {
+        hwnd: usize,
+        stamp: usize,
+        reply: Sender<bool>,
+    },
     Foreground {
         reply: Sender<usize>,
     },
@@ -207,6 +221,29 @@ impl TargetUiThread {
     pub(super) fn focus(&self) -> Result<Wnd, UiCallError> {
         self.call(|reply| Cmd::Focus { reply })
             .map(|raw| Wnd(raw as *mut c_void))
+    }
+
+    pub(super) fn show_hosted(&self, hwnd: Wnd, stamp: usize) -> Result<bool, UiCallError> {
+        self.call(|reply| Cmd::ShowHosted {
+            hwnd: hwnd.0 as usize,
+            stamp,
+            reply,
+        })
+    }
+
+    pub(super) fn destroy_hosted(&self, hwnd: Wnd, stamp: usize) -> Result<bool, UiCallError> {
+        self.call(|reply| Cmd::DestroyHosted {
+            hwnd: hwnd.0 as usize,
+            stamp,
+            reply,
+        })
+    }
+
+    pub(super) fn focus_hosted_control(&self, hwnd: Wnd) -> Result<bool, UiCallError> {
+        self.call(|reply| Cmd::FocusHostedControl {
+            hwnd: hwnd.0 as usize,
+            reply,
+        })
     }
 
     pub(super) fn foreground(&self) -> Result<Wnd, UiCallError> {

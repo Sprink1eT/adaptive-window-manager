@@ -53,7 +53,7 @@
 
 - [liquidglass.onemorethink.dev](https://liquidglass.onemorethink.dev)
 - [github.com/bilalgursen/liquid-glass](https://github.com/bilalgursen/liquid-glass)（MIT）
-- 现有设计语言与材质记录：[design-language.md](../current/design-language.md)、[design-system.md](../current/design-system.md)
+- 现有设计语言与材质记录：[design-language.md](../archive/v0.3-python/design-language.md)、[design-system.md](../current/design-system.md)
 
 ---
 

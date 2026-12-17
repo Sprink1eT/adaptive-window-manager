@@ -1,7 +1,7 @@
 # 应用图标定稿 + 视觉基调（给 MiniMax，任务 50b）
 
 - **定稿日期**：2026-12-07（用户经 4 轮比较选定，过程见 [explore/](explore/README.md)）　**设计**：克劳德大小姐　**落地**：MiniMax（PR #66）
-- **依据**：[design-language.md](../../current/design-language.md) 方案 A（Fluent 2 骨架 + M3 Expressive 点缀）与其第 1 节的 Windows 图标 / 托盘规范
+- **依据**：[design-language.md](../../archive/v0.3-python/design-language.md) 方案 A（Fluent 2 骨架 + M3 Expressive 点缀）与其第 1 节的 Windows 图标 / 托盘规范
 - **本目录的 SVG 是参考稿**：几何与颜色以这里为准；程序里由 `src/wm/ui/app_icon.py` 生成同样的 SVG 字符串，用 `QSvgRenderer` 渲染。
 
 ![各尺寸 × 四种背景](preview-sizes.png)
