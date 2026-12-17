@@ -5,8 +5,17 @@ edition.workspace = true
 rust-version.workspace = true
 description = "Windows 适配层：Win32/DWM/UIA/WGC 封装（后续里程碑扩展）"
 
+[features]
+observation-replay = ["dep:serde", "dep:serde_json", "windows/Win32_Storage_Packaging_Appx"]
+
+[[example]]
+name = "observation_replay"
+required-features = ["observation-replay"]
+
 [target.'cfg(windows)'.dependencies]
 wm-core = { path = "../wm-core" }
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "=1.0.157", optional = true }
 # Security 提供 CreateMutexW 所需的 SECURITY_ATTRIBUTES 类型。
 windows = { version = "0.58", features = [
     "Win32_Graphics_Dwm",
