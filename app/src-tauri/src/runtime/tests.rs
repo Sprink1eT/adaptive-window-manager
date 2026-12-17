@@ -4,6 +4,7 @@
 //! 演示动作）；本文件只放替身与装配辅助，全部脱离真实 Win32 窗口操作。
 
 mod auto_fit;
+mod auto_fit_legacy_key;
 mod auto_fit_lifecycle;
 mod auto_fit_probe;
 mod auto_fit_toast;

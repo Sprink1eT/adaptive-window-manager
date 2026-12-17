@@ -6,6 +6,7 @@
 //! 显式启用只处理其后新窗；暂停只叠加关闭、绝不绕过开发开关。
 
 pub(super) mod discover;
+pub(super) mod legacy_key;
 pub(super) mod manual;
 pub(super) mod prewrite;
 

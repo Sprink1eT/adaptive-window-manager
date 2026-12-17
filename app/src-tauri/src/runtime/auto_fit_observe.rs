@@ -267,6 +267,14 @@ impl AppRuntime<super::ProductionWindowBackend, super::RealStore> {
                 observed_at_ms,
                 ..
             } => {
+                // #232：包应用首次以新键出现时先迁同一进程当下路径键的旧记录。
+                if let Some(key) = app_key {
+                    self.auto_fit_adopt_legacy_record(
+                        gate.window_id.raw(),
+                        key.as_str(),
+                        key.legacy_path_key(),
+                    );
+                }
                 let pending = self.auto_fit_discover_from_source(
                     source_generation,
                     *gate,

@@ -23,6 +23,7 @@ fn setup(age: u32) -> (ObservationCore<Fake>, AutoFitPolicy, AppId) {
     let fake = Fake::new();
     let key = AppKey {
         text: "app_shared".into(),
+        legacy: None,
     };
     for h in ORDER {
         fake.defaults_for(h, 10, 100, R1);
