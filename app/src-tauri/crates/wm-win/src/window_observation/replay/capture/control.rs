@@ -7,6 +7,8 @@ use super::{Action, CaptureError, End, Sample, Step, Trace, MAX_MS, MAX_STEPS};
 use crate::window_observation::ObservationConfig;
 use crate::window_snapshot::WindowIdentity;
 
+const POLL_INTERVAL_MS: u64 = 32;
+
 #[derive(Clone, Copy)]
 pub(super) struct Event {
     pub(super) hwnd: HWND,
@@ -44,13 +46,14 @@ pub(super) fn record_armed(
         return Err(ScopeUnverified);
     }
     let started = source.now();
-    if relative_input(started, input).is_none() {
-        return Err(EvidenceUnavailable);
-    }
+    let input_at_start = relative_input(started, input).ok_or(EvidenceUnavailable)?;
+    let idle_ms = ObservationConfig::default().typing_idle_ms as i32;
     let mut capture = Session {
         source,
         started,
         deadline: started + u64::from(limit),
+        startup_due: started + (idle_ms + input_at_start) as u64,
+        next_poll: started,
         input,
         stopped: Cell::new(false),
         evidence_gap: false,
@@ -89,6 +92,8 @@ struct Session<S> {
     source: S,
     started: u64,
     deadline: u64,
+    startup_due: u64,
+    next_poll: u64,
     input: u32,
     stopped: Cell<bool>,
     evidence_gap: bool,
@@ -131,17 +136,43 @@ impl<S: Source> Session<S> {
             if self.source.now() >= self.deadline {
                 return Ok(self.time_limit());
             }
-            if let Some(identity) = self.window {
-                if !self.push(Action::Poll, None, identity, &stop)? {
-                    return Ok(self.unverified_lifecycle());
-                }
+            if !self.poll_if_due(&stop)? {
+                return Ok(self.unverified_lifecycle());
             }
             if self.stopped.get() {
                 return Ok(End::UserTakeover);
             }
-            let remaining = self.deadline.saturating_sub(self.source.now());
-            self.source.wait(remaining.min(32) as u32)?;
+            if self.pending.is_empty() {
+                let wake = self
+                    .window
+                    .map_or(self.deadline, |_| self.deadline.min(self.next_poll));
+                let remaining = wake.saturating_sub(self.source.now());
+                self.source.wait(remaining.min(POLL_INTERVAL_MS) as u32)?;
+            }
         }
+    }
+
+    fn poll_if_due(&mut self, stop: &impl Fn() -> bool) -> Result<bool, CaptureError> {
+        let Some(identity) = self.window else {
+            return Ok(true);
+        };
+        if self.source.now() < self.next_poll {
+            return Ok(true);
+        }
+        let accepted = self.push(Action::Poll, None, identity, stop)?;
+        if let Some(sample) = self
+            .steps
+            .last()
+            .filter(|step| matches!(step.action, Action::Poll))
+        {
+            let sampled_at = self.started + u64::from(sample.at_ms);
+            self.next_poll = sampled_at + POLL_INTERVAL_MS;
+            // 同一次稳定输入只保留一个启动等待截止，普通 Poll 不得推迟它。
+            if sampled_at < self.startup_due {
+                self.next_poll = self.next_poll.min(self.startup_due);
+            }
+        }
+        Ok(accepted)
     }
 
     fn refill(&mut self) -> Result<bool, CaptureError> {
@@ -149,8 +180,18 @@ impl<S: Source> Session<S> {
         if self.pending.len() > MAX_STEPS {
             return Err(CaptureError::EvidenceUnavailable);
         }
-        let (ended, ambiguous) =
-            batch_lifecycle(&self.pending, self.window.map(|window| window.hwnd()));
+        if self
+            .pending
+            .iter()
+            .any(|event| event.tid != self.source.tid())
+        {
+            return Err(CaptureError::ScopeUnverified);
+        }
+        let (ended, ambiguous) = batch_lifecycle(
+            &self.pending,
+            self.window.map(|window| window.hwnd()),
+            |hwnd| self.source.is_proven_auxiliary(hwnd),
+        );
         self.evidence_gap |= ambiguous;
         Ok(ended)
     }
@@ -170,9 +211,6 @@ impl<S: Source> Session<S> {
 
     fn on_event(&mut self, event: Event, stop: &impl Fn() -> bool) -> Result<bool, CaptureError> {
         use Action::*;
-        if event.tid != self.source.tid() {
-            return Err(CaptureError::ScopeUnverified);
-        }
         if let Some(identity) = self.window {
             if event.hwnd == identity.hwnd() {
                 // 同槽重建或槽位已失效时不能把旧事件归给当前窗口。
@@ -183,7 +221,7 @@ impl<S: Source> Session<S> {
             }
         }
         if matches!(event.action, Destroy) {
-            return Ok(true);
+            return Ok(false);
         }
         if self.source.is_proven_auxiliary(event.hwnd) {
             return Ok(true);
@@ -269,12 +307,21 @@ fn relative_input(started: u64, input: u32) -> Option<i32> {
     Some(-age.min(ObservationConfig::default().typing_idle_ms as i32))
 }
 
-pub(super) fn batch_lifecycle(events: &VecDeque<Event>, bound: Option<HWND>) -> (bool, bool) {
-    let created: HashSet<_> = events
+pub(super) fn batch_lifecycle(
+    events: &VecDeque<Event>,
+    bound: Option<HWND>,
+    is_proven_auxiliary: impl Fn(HWND) -> bool,
+) -> (bool, bool) {
+    let mut created = HashSet::new();
+    for event in events
         .iter()
         .filter(|event| matches!(event.action, Action::Create))
-        .map(|event| event.hwnd.0)
-        .collect();
+    {
+        // 不能用当前辅助角色为同一槽的两次创建背书。
+        if !created.insert(event.hwnd.0) {
+            return (true, true);
+        }
+    }
     let mut visibility = HashSet::new();
     let mut ambiguous = false;
     for event in events {
@@ -284,7 +331,9 @@ pub(super) fn batch_lifecycle(events: &VecDeque<Event>, bound: Option<HWND>) -> 
             // 同批旧事件的实例已经无法核实。
             Action::Destroy if bound_here || seen_here => return (true, true),
             Action::Create if bound_here => return (true, true),
-            Action::Show | Action::Hide if seen_here || bound_here => {
+            Action::Show | Action::Hide
+                if bound_here || (seen_here && !is_proven_auxiliary(event.hwnd)) =>
+            {
                 // 多次通知后才取得快照，无法证明每个通知瞬间的可见状态。
                 ambiguous |= seen_here || !visibility.insert(event.hwnd.0);
             }
