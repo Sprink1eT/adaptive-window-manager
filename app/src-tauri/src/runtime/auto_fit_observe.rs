@@ -156,28 +156,14 @@ impl AppRuntime<super::ProductionWindowBackend, super::RealStore> {
         }
     }
 
+    /// 仅限非 UI 调用者同步取得切换结果；主线程必须走 request_auto_fit_toggle。
     /// 托盘「自动适配新窗口」勾选项切换（#170）：未授权恒拒（菜单本就不露面，
     /// 直调同样不绕过）；开启走完整启用链（种子 + 观察），关闭停观察。
     /// 切换只影响未来新窗资格：关后在途候选由写前复核的开关代次自然跳过，
     /// 重开不追溯既有窗口，不动撤销栈与已发提示的撤销权。
     #[allow(dead_code)]
     pub fn toggle_auto_fit_from_tray(&self) -> bool {
-        if !self.auto_fit_authorized() {
-            self.inner
-                .logger
-                .log("auto_fit tray toggle refused reason=unauthorized");
-            return false;
-        }
-        let guard = self
-            .inner
-            .auto_fit
-            .lifecycle
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let result = self.change_auto_fit_locked(!self.is_auto_fit_dev_enabled());
-        drop(guard);
-        self.sync_auto_fit_switch_state();
-        result
+        self.commit_auto_fit_toggle(false)
     }
 
     /// 关闭开发开关并停观察（工作线程保留待重开，停机时统一收敛）。
