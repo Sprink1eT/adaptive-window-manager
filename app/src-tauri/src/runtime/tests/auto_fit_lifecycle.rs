@@ -224,7 +224,7 @@ fn tray_click_never_blocks_pending_main_thread_toast() {
     );
     assert!(runtime.enable_auto_fit_dev());
     let generation = runtime.auto_fit_switch().1;
-    let gate = ExitGate::with_hooks(|_| panic!("开关不应退出"), |_| {});
+    let gate = ExitGate::for_runtime(runtime.clone(), |_| panic!("开关不应退出"), |_| {});
     let (refresh, checked) = mpsc::channel();
     runtime.set_tray_refresh_callback(Arc::new(move |snapshot| {
         let _ = refresh.send(snapshot.auto_fit_checked);

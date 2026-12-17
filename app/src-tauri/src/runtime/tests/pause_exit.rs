@@ -80,7 +80,6 @@ fn sample(exit: bool) {
     let finished = if exit {
         let finished = cleanup.recv_timeout(TIMEOUT).unwrap();
         assert!(rig.store.closed.load(Ordering::SeqCst));
-        assert!(rig.logger.contains("runtime shutdown complete"));
         assert!(rt.shutdown_complete() && finished >= release);
         assert!(rt.inner.auto_fit.worker.lock().unwrap().is_none());
         finished.duration_since(start).as_micros()
@@ -103,6 +102,53 @@ fn sample(exit: bool) {
         elapsed.as_micros(),
         release.duration_since(start).as_micros()
     );
+}
+
+#[test]
+fn shutdown_drain_returns_while_its_log_is_blocked() {
+    use crate::runtime::logging::RuntimeLogger;
+    use std::sync::{Arc, Mutex};
+
+    struct BlockingLog {
+        entered: mpsc::Sender<String>,
+        release: Mutex<mpsc::Receiver<()>>,
+    }
+
+    impl RuntimeLogger for BlockingLog {
+        fn log(&self, line: &str) {
+            if line.starts_with("runtime shutdown") {
+                let _ = self.entered.send(line.to_owned());
+                let _ = self.release.lock().unwrap().recv_timeout(TIMEOUT * 2);
+            }
+        }
+    }
+
+    let (entered, logging) = mpsc::channel();
+    let (release, log_released) = mpsc::channel();
+    let (_, rig) = build_runtime(LaunchMode::Normal, false);
+    let runtime = crate::runtime::AppRuntime::new(
+        LaunchMode::Normal,
+        rig.store.clone(),
+        rig.hotkeys,
+        rig.windows,
+        Arc::new(BlockingLog {
+            entered,
+            release: Mutex::new(log_released),
+        }),
+        rig.emitter,
+    );
+    let (done, drained) = mpsc::channel();
+    runtime.request_shutdown(move || {
+        let _ = done.send(());
+    });
+    let log_line = logging.recv_timeout(TIMEOUT);
+    let result_before_releasing_log = drained.recv_timeout(TIMEOUT);
+    let _ = release.send(());
+
+    assert_eq!(log_line.as_deref(), Ok("runtime shutdown drain returned"));
+    assert_eq!(result_before_releasing_log, Ok(()));
+    assert!(runtime.shutdown_complete());
+    assert!(rig.store.closed.load(Ordering::SeqCst));
 }
 
 #[test]

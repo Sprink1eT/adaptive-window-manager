@@ -16,8 +16,9 @@ pub use menu_plan::{LABEL_AUTO_FIT, MENU_ID_AUTO_FIT};
 #[cfg(test)]
 mod tests;
 
-use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Instant;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use tauri::tray::TrayIconBuilder;
 use wm_core::tray::{
@@ -25,7 +26,7 @@ use wm_core::tray::{
     TrayMenuAction, TrayPresentation,
 };
 
-use crate::runtime::ProductionRuntime;
+use crate::runtime::{spawn_shutdown_task, ProductionRuntime, ShutdownReceipt, ShutdownSpawn};
 
 pub use icon::TrayIcons;
 
@@ -33,8 +34,11 @@ pub use icon::TrayIcons;
 /// 库根拆分后入口在另一 crate 退出清理时按 id 移除，故公开可见。
 pub const TRAY_ID: &str = "adaptive-wm";
 
-/// 默认退出钩子：首次触发时才执行真正的退出调用。
-type ExitHook = Arc<dyn Fn(i32) + Send + Sync>;
+const SHUTDOWN_BUDGET: Duration = Duration::from_secs(5);
+const EXIT_LOG_BUDGET: Duration = Duration::from_millis(40);
+
+/// 首次触发的驱动钩子，接收锁定的退出码、计时起点和请求日志。
+type ExitHook = Box<dyn Fn(i32, Instant, String, Arc<ExitProgress>) + Send + Sync>;
 /// 退出日志钩子：生产写本机日志文件，单测注入内存记录避免碰真实文件。
 type ExitLogHook = Arc<dyn Fn(&str) + Send + Sync>;
 
@@ -45,8 +49,9 @@ type ExitLogHook = Arc<dyn Fn(&str) + Send + Sync>;
 /// 也绝不把用户主动退出的退出码 0 篡改成失败路径的 1。
 pub struct ExitGate {
     coordinator: Arc<Mutex<ExitCoordinator>>,
-    exit: ExitHook,
-    log: ExitLogHook,
+    progress: Arc<ExitProgress>,
+    close_admission: Box<dyn Fn() + Send + Sync>,
+    start: ExitHook,
 }
 
 impl ExitGate {
@@ -62,7 +67,7 @@ impl ExitGate {
         ))
     }
 
-    /// 只在运行时收尾完成后通知 Tauri 真正退出。测试替换最末端进程退出钩子。
+    /// 异步运行清理和退出等待。底层清理凭据仍由运行时提供。
     pub(crate) fn for_runtime<
         B: crate::runtime::demo_actions::WindowBackend + 'static,
         S: crate::runtime::StorePort + 'static,
@@ -71,25 +76,57 @@ impl ExitGate {
         exit: impl Fn(i32) + Send + Sync + 'static,
         log: impl Fn(&str) + Send + Sync + 'static,
     ) -> Self {
+        Self::for_runtime_with_spawn(runtime, exit, log, spawn_shutdown_task)
+    }
+
+    pub(crate) fn for_runtime_with_spawn<
+        B: crate::runtime::demo_actions::WindowBackend + 'static,
+        S: crate::runtime::StorePort + 'static,
+    >(
+        runtime: crate::runtime::AppRuntime<B, S>,
+        exit: impl Fn(i32) + Send + Sync + 'static,
+        log: impl Fn(&str) + Send + Sync + 'static,
+        spawn: ShutdownSpawn,
+    ) -> Self {
         let exit = Arc::new(exit);
+        let log: ExitLogHook = Arc::new(log);
+        let admission = runtime.clone();
         Self::with_hooks(
-            move |code| {
+            move || admission.close_shutdown_admission(),
+            move |code, started_at, request_log, progress| {
+                let attempt = ExitAttempt {
+                    deadline: started_at + SHUTDOWN_BUDGET,
+                    progress,
+                    log: log.clone(),
+                    spawn,
+                };
+                attempt.start_watch();
+                let (written, request_receipt) = mpsc::channel();
                 let finish = exit.clone();
-                runtime.request_shutdown(move || finish(code));
+                let drain = attempt.clone();
+                if runtime
+                    .try_request_shutdown(spawn, move |receipt| {
+                        drain.finish(receipt, request_receipt, || finish(code));
+                    })
+                    .is_err()
+                {
+                    attempt.record_failure("drain_start_failed");
+                }
+                let _ = attempt.write_log(request_log, Some(written));
             },
-            log,
         )
     }
 
-    /// 注入退出与日志钩子建立收敛门（单测用假钩子断言「只触发一次」）。
-    pub(crate) fn with_hooks(
-        exit: impl Fn(i32) + Send + Sync + 'static,
-        log: impl Fn(&str) + Send + Sync + 'static,
+    /// 准入钩子在协调器锁内执行，必须立即返回。
+    fn with_hooks(
+        close_admission: impl Fn() + Send + Sync + 'static,
+        start: impl Fn(i32, Instant, String, Arc<ExitProgress>) + Send + Sync + 'static,
     ) -> Self {
         Self {
             coordinator: Arc::new(Mutex::new(ExitCoordinator::new())),
-            exit: Arc::new(exit),
-            log: Arc::new(log),
+            progress: Arc::new(ExitProgress::default()),
+            close_admission: Box::new(close_admission),
+            start: Box::new(start),
         }
     }
 
@@ -102,13 +139,19 @@ impl ExitGate {
 
     /// 请求退出：仅首次触发记日志并执行退出，返回被锁定的判定。
     pub fn request_exit(&self, trigger: ExitTrigger) -> ExitDecision {
-        let decision = self.lock_coordinator().request_exit(trigger);
+        let started_at = Instant::now();
+        let mut coordinator = self.lock_coordinator();
+        let decision = coordinator.request_exit(trigger);
         if let ExitDecision::BeginExit { exit_code } = decision {
-            (self.log)(&format!(
-                "{} exit_code={exit_code}",
-                exit_log_message(trigger)
-            ));
-            (self.exit)(exit_code);
+            // 首次判定一并关闭写入准入，计时、清理和日志都在锁外启动。
+            (self.close_admission)();
+            drop(coordinator);
+            (self.start)(
+                exit_code,
+                started_at,
+                format!("{} exit_code={exit_code}", exit_log_message(trigger)),
+                self.progress.clone(),
+            );
         }
         decision
     }
@@ -117,6 +160,181 @@ impl ExitGate {
     pub fn is_exiting(&self) -> bool {
         self.lock_coordinator().is_exiting()
     }
+}
+
+#[derive(Default)]
+struct ExitState {
+    drained_at: Option<Instant>,
+    deadline_reported_at: Option<Instant>,
+    deadline_log: Option<DeadlineLog>,
+    first_failure: Option<(&'static str, Instant)>,
+}
+
+enum DeadlineLog {
+    Submitted(Option<Receiver<()>>),
+    StartFailed,
+    Acknowledged,
+    Unacknowledged,
+}
+
+impl ExitState {
+    fn record_deadline(&mut self, deadline: Instant, now: Instant) -> bool {
+        if now < deadline
+            || self.deadline_reported_at.is_some()
+            || self.drained_at.is_some_and(|at| at < deadline)
+        {
+            return false;
+        }
+        self.deadline_reported_at = Some(now);
+        true
+    }
+}
+
+#[derive(Default)]
+struct ExitProgress {
+    state: Mutex<ExitState>,
+    changed: Condvar,
+}
+
+#[derive(Clone)]
+struct ExitAttempt {
+    deadline: Instant,
+    progress: Arc<ExitProgress>,
+    log: ExitLogHook,
+    spawn: ShutdownSpawn,
+}
+
+impl ExitAttempt {
+    fn start_watch(&self) {
+        let attempt = self.clone();
+        if (self.spawn)("exit-deadline", Box::new(move || attempt.watch())).is_err() {
+            self.record_failure("monitor_start_failed");
+        }
+    }
+
+    fn watch(&self) {
+        let state = self
+            .progress
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (mut state, _) = self
+            .progress
+            .changed
+            .wait_timeout_while(
+                state,
+                self.deadline.saturating_duration_since(Instant::now()),
+                |state| state.drained_at.is_none(),
+            )
+            .unwrap_or_else(|e| e.into_inner());
+        self.submit_deadline_log(&mut state, Instant::now());
+    }
+
+    fn finish(&self, receipt: ShutdownReceipt, request_log: Receiver<()>, exit: impl FnOnce()) {
+        let Ok(drain_log) = receipt else {
+            self.record_failure("drain_failed");
+            return;
+        };
+        let deadline_log = {
+            let mut state = self
+                .progress
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let now = Instant::now();
+            state.drained_at = Some(now);
+            self.submit_deadline_log(&mut state, now);
+            self.progress.changed.notify_one();
+            match state.deadline_log.as_mut() {
+                Some(DeadlineLog::Submitted(receipt)) => receipt.take(),
+                _ => None,
+            }
+        };
+        // 只有 drain 的返回能驱动退出。截止日志优先，所有收据合用一次等待。
+        if let Some(acknowledged) =
+            wait_for_exit_logs(self.deadline, deadline_log, request_log, drain_log)
+        {
+            let mut state = self
+                .progress
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            state.deadline_log = Some(if acknowledged {
+                DeadlineLog::Acknowledged
+            } else {
+                DeadlineLog::Unacknowledged
+            });
+        }
+        exit();
+    }
+
+    fn submit_deadline_log(&self, state: &mut ExitState, now: Instant) {
+        if !state.record_deadline(self.deadline, now) {
+            return;
+        }
+        // 记账、启动投递和保存收据共用状态锁。实际日志写入及收据等待在锁外。
+        let (written, receipt) = mpsc::channel();
+        state.deadline_log = Some(
+            match self.write_log(
+                "runtime shutdown outcome=unconfirmed reason=deadline".to_owned(),
+                Some(written),
+            ) {
+                Ok(()) => DeadlineLog::Submitted(Some(receipt)),
+                Err(_) => DeadlineLog::StartFailed,
+            },
+        );
+    }
+
+    fn record_failure(&self, reason: &'static str) {
+        {
+            let mut state = self
+                .progress
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            state.first_failure.get_or_insert((reason, Instant::now()));
+        }
+        self.log_unconfirmed(reason);
+    }
+
+    fn log_unconfirmed(&self, reason: &str) {
+        let _ = self.write_log(
+            format!("runtime shutdown outcome=unconfirmed reason={reason}"),
+            None,
+        );
+    }
+
+    fn write_log(&self, message: String, written: Option<Sender<()>>) -> std::io::Result<()> {
+        let log = self.log.clone();
+        (self.spawn)(
+            "exit-log",
+            Box::new(move || {
+                log(&message);
+                if let Some(written) = written {
+                    let _ = written.send(());
+                }
+            }),
+        )
+    }
+}
+
+fn wait_for_exit_logs(
+    deadline: Instant,
+    deadline_log: Option<Receiver<()>>,
+    request_log: Receiver<()>,
+    drain_log: Option<Receiver<()>>,
+) -> Option<bool> {
+    let log_budget_end = Instant::now() + EXIT_LOG_BUDGET;
+    // 截止已报告且 drain 已返回时，只给截止日志保留这次短等待。
+    let deadline_acknowledged = deadline_log.map(|log| {
+        log.recv_timeout(log_budget_end.saturating_duration_since(Instant::now()))
+            .is_ok()
+    });
+    let log_deadline = deadline.min(log_budget_end);
+    for log in [Some(request_log), drain_log].into_iter().flatten() {
+        let _ = log.recv_timeout(log_deadline.saturating_duration_since(Instant::now()));
+    }
+    deadline_acknowledged
 }
 
 /// 各触发源的首次退出日志（只含触发类别与退出码，匿名可进日志）。
