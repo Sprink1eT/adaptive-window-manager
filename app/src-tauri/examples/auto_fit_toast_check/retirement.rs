@@ -331,7 +331,7 @@ pub(super) fn probe(webview_dir: PathBuf) -> i32 {
             request_retirement(app.handle());
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(super::embedded_context())
         .expect("清理复测 Tauri 应用应构建");
     run(
         app,

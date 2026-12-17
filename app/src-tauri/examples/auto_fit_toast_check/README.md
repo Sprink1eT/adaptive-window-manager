@@ -2,6 +2,8 @@
 
 先在隔离的联合构建工作树记录本例、[#258 前端](https://github.com/Sprink1eT/adaptive-window-manager/pull/258)和 [#264 原生端](https://github.com/Sprink1eT/adaptive-window-manager/pull/264)的 SHA。合入两端后，从 `app/` 执行 `npm ci` 和 `npm run build`，再从 `app/src-tauri/` 执行 `cargo build --locked --example auto_fit_toast_check --features tauri/custom-protocol`。不启动开发服务器。编译与离线检查无需桌面。纯测试为 `cargo test --locked --test toast_receipt_rules`。
 
+`--preflight` 单独核对嵌入的入口、样式和分包，以及示例实际注册的必要 IPC 命令。每场都执行相同自检，缺项时在取得测量锁或创建窗口前退出。
+
 现场须另行明确开始并有人在场。每次只选一项，直接为构建出的示例传下面的场景参数。准备好记录环境、主屏 DPI 与缩放，避免其他程序或键鼠活动。夹具获取 `G:\Temp\awm-spike-measure.lock` 后才能启动。被占用按项目 `.wait` 流程排队。超过两分钟、提前退出或缺失证据均记失败或未验。确认自建窗和 WebView2 均已退出后再处理本轮遗留锁和 `%TEMP%/AdaptiveWM-auto-fit-toast-check-*` 下对应的隔离根。通过锁文件内的 owner、PID 与隔离目录末段核实归属，只处理经核实属于本轮的资源。默认只到控制台输出脱敏观察，禁止截图和注入输入。
 
 | 显式参数 | 现场操作与证据 |

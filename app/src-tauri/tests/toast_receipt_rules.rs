@@ -741,3 +741,67 @@ fn early_failure_without_webviews_cleans_up_only_with_an_empty_owned_profile() {
     assert_eq!(retirement_rules::empty_inventory_code(1, false, true), 2);
     assert_eq!(retirement_rules::empty_inventory_code(0, true, true), 2);
 }
+
+#[path = "../examples/auto_fit_toast_check/preflight_rules.rs"]
+mod preflight_rules;
+
+#[test]
+fn joint_build_preflight_rejects_missing_handler_and_embedded_files() {
+    let source = r"
+        .invoke_handler(tauri::generate_handler![
+            ipc::commands::ipc_handshake,
+            ipc::commands::list_windows,
+            ipc::commands::get_undo_state,
+            ipc::commands::undo_last,
+            ipc::commands::retry_undo,
+            ipc::commands::abandon_undo,
+            ipc::commands::list_hotkey_bindings,
+            ipc::commands::set_hotkey_bindings,
+            ipc::commands::get_settings,
+            ipc::commands::set_settings,
+            ipc::commands::get_auto_fit_state,
+            ipc::commands::get_auto_fit_toast_state,
+            ipc::commands::undo_auto_fit_toast,
+            ipc::commands::set_auto_fit_toast_hold,
+            ipc::commands::report_toast_surface_empty,
+            ipc::commands::report_toast_surface_height,
+            ipc::commands::open_main_for_undo,
+        ])
+    ";
+    let assets: [(&str, &[u8]); 5] = [
+        (
+            "/index.html",
+            br#"<script src="/assets/index-a.js"></script><link href="/assets/index-b.css">"#,
+        ),
+        (
+            "/assets/index-a.js",
+            b"surfaceEpoch report_toast_surface_height",
+        ),
+        ("/assets/index-b.css", b".toast-stack{}"),
+        ("/assets/DemoPage-c.js", b"demo"),
+        ("/assets/window-d.js", b"window"),
+    ];
+    let check = |source: &str, entries: &[(&str, &[u8])]| {
+        let keys: Vec<_> = entries.iter().map(|(key, _)| *key).collect();
+        preflight_rules::check_build(source, &keys, |key| {
+            entries
+                .iter()
+                .find(|(entry, _)| *entry == key)
+                .map(|(_, bytes)| bytes.to_vec())
+        })
+    };
+    assert_eq!(check(source, &assets), Ok(()));
+    let missing_command = source.replace(
+        "ipc::commands::report_toast_surface_height,",
+        "// ipc::commands::report_toast_surface_height,",
+    );
+    assert_eq!(
+        check(&missing_command, &assets),
+        Err("required_toast_command_missing")
+    );
+    for i in 0..assets.len() {
+        let mut incomplete = assets.to_vec();
+        incomplete.remove(i);
+        assert!(check(source, &incomplete).is_err());
+    }
+}

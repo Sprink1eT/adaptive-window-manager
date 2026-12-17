@@ -51,6 +51,9 @@ mod fixture_cleanup;
 #[path = "auto_fit_toast_check/phases.rs"]
 mod phases;
 #[cfg(windows)]
+#[path = "auto_fit_toast_check/preflight_rules.rs"]
+mod preflight_rules;
+#[cfg(windows)]
 #[path = "auto_fit_toast_check/receipt.rs"]
 mod receipt;
 #[cfg(windows)]
@@ -492,12 +495,36 @@ fn run_phases(
 }
 
 #[cfg(windows)]
+fn embedded_context() -> tauri::Context<tauri::Wry> {
+    tauri::generate_context!()
+}
+
+#[cfg(windows)]
+fn startup_preflight() -> Result<(), &'static str> {
+    use tauri::utils::assets::AssetKey;
+
+    if tauri::is_dev() {
+        return Err("embedded_frontend_required");
+    }
+    let context = embedded_context();
+    let assets = context.assets();
+    let keys: Vec<_> = assets.iter().map(|(key, _)| key.into_owned()).collect();
+    let names: Vec<_> = keys.iter().map(String::as_str).collect();
+    preflight_rules::check_build(include_str!("auto_fit_toast_check.rs"), &names, |key| {
+        assets
+            .get(&AssetKey::from(key))
+            .map(|bytes| bytes.into_owned())
+    })
+}
+
+#[cfg(windows)]
 fn run(mode: Option<receipt::Mode>) -> i32 {
     std::panic::set_hook(Box::new(|_| eprintln!("FAIL code=unexpected_panic")));
-    if tauri::is_dev() {
-        eprintln!("FAIL code=embedded_frontend_required");
+    if let Err(code) = startup_preflight() {
+        eprintln!("FAIL code={code}");
         return 1;
     }
+    println!("OBSERVED stage=startup_preflight embedded_assets=true required_handlers=true");
     if !wm_win::dpi::ensure_and_verify_pm_v2()
         .actual_level
         .is_pm_v2()
@@ -663,7 +690,7 @@ fn run_app(runtime: ProductionRuntime, mode: receipt::Mode, webview: std::path::
             })?;
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(embedded_context())
         .expect("验收 Tauri 应用应构建");
     retirement::run(
         app,
@@ -680,6 +707,15 @@ fn run_app(runtime: ProductionRuntime, mode: receipt::Mode, webview: std::path::
 #[cfg(windows)]
 fn main() {
     match std::env::args().skip(1).collect::<Vec<_>>().as_slice() {
+        [flag] if flag == "--preflight" => match startup_preflight() {
+            Ok(()) => println!(
+                "OBSERVED stage=startup_preflight embedded_assets=true required_handlers=true"
+            ),
+            Err(code) => {
+                eprintln!("FAIL code={code}");
+                std::process::exit(1);
+            }
+        },
         [flag] if flag == "--start-single-card" => {
             std::process::exit(run(Some(receipt::Mode::Outside)))
         }
