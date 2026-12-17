@@ -28,6 +28,11 @@ use crate::window_snapshot::{SnapshotError, WindowIdentity, WindowSnapshot};
 /// 调用方注入的逐窗日志接口；本模块不写文件、不选具体日志实现。
 pub trait WindowWriteLogger {
     fn record_window_write(&self, entry: &WindowWriteLogEntry);
+
+    /// 验收日志器可在原生位置调用前拒绝本次请求。返回 true 才算一次实际发出的调用。
+    fn before_position_attempt(&self, _identity: &WindowIdentity) -> bool {
+        true
+    }
 }
 
 /// 一次写入尝试的日志条目：只含混淆标识与矩形，没有标题字段。
@@ -302,7 +307,7 @@ fn write_logged(
     logger: &dyn WindowWriteLogger,
     mode: WriteMode,
 ) -> WriteOutcome {
-    let outcome = run_inner(api, hwnd, identity, target, mode);
+    let outcome = run_inner(api, hwnd, identity, target, mode, logger);
     logger.record_window_write(&WindowWriteLogEntry {
         window_log_id: identity.anonymous_log_id(),
         target,
@@ -328,6 +333,7 @@ fn run_inner(
     identity: &WindowIdentity,
     target: Rect,
     mode: WriteMode,
+    logger: &dyn WindowWriteLogger,
 ) -> WriteOutcome {
     // 先做零边距纯校验：无效目标不碰任何平台调用。
     let zero = FrameMargins {
@@ -380,5 +386,6 @@ fn run_inner(
         target,
         prepared,
         matches!(mode, WriteMode::AutoFit(_)),
+        logger,
     )
 }

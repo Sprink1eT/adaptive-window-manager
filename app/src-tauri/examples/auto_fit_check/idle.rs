@@ -44,6 +44,13 @@ pub(super) struct IdleWaitReport {
 /// 只读采样距最后输入的毫秒龄（失败为 `None`）；与生产同口径以
 /// `GetTickCount64` 低 32 位对 `dwTime` 做 `wrapping_sub`，天然处理回绕。
 pub(super) fn last_input_age_ms() -> Option<u32> {
+    let last = last_input_tick()?;
+    let now = unsafe { GetTickCount64() };
+    Some((now as u32).wrapping_sub(last))
+}
+
+/// 只在内存中比较时间戳，托管检查用它检测采样之间是否出现输入。
+pub(super) fn last_input_tick() -> Option<u32> {
     let mut info = LastInputInfo {
         cb_size: u32::try_from(std::mem::size_of::<LastInputInfo>()).unwrap_or(0),
         dw_time: 0,
@@ -51,8 +58,7 @@ pub(super) fn last_input_age_ms() -> Option<u32> {
     if unsafe { GetLastInputInfo(std::ptr::from_mut(&mut info)) } == 0 {
         return None;
     }
-    let now = unsafe { GetTickCount64() };
-    Some((now as u32).wrapping_sub(info.dw_time))
+    Some(info.dw_time)
 }
 
 /// 可选毫秒龄的脱敏文本（缺失记 `none`，绝不伪造数值）。

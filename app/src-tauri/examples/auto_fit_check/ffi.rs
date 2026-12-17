@@ -1,6 +1,6 @@
 //! 自建靶窗门面（示例专用）：创建/销毁全部经 `TargetUiThread`
 //! 在建窗同线程执行（见 `ui_thread` 模块），主线程只收发同步命令应答。
-//! 绝不注入任何合成输入、不主动抢焦点，不碰外部窗口。
+//! 不注入合成输入或操作外部窗口，托管模式仅在准备阶段激活自建对照窗。
 #![allow(dead_code)]
 
 use std::ffi::c_void;
@@ -9,6 +9,10 @@ use std::sync::Arc;
 use super::ui_thread::{
     new_independent_ui_thread, ui_thread, CreateReq, HitTestMode, TargetUiThread, UiCallError,
 };
+
+#[path = "hosted_target_style.rs"]
+mod hosted_target_style;
+use hosted_target_style::HOSTED_TARGET_EX_STYLE;
 
 /// 不透明窗口句柄包装（仅本示例内流转自建窗句柄）。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -62,6 +66,34 @@ impl TestWindow {
         )
     }
 
+    /// 托管靶窗先隐藏，核实身份并登记后才显现。
+    pub(super) fn create_hosted_target(x: i32, y: i32) -> Self {
+        Self::create(
+            false,
+            "STATIC",
+            "",
+            WS_OVERLAPPEDWINDOW,
+            HOSTED_TARGET_EX_STYLE,
+            x,
+            y,
+            520,
+            360,
+        )
+    }
+
+    pub(super) fn show_hosted(&self, stamp: usize) -> bool {
+        self.ui.show_hosted(self.hwnd, stamp).unwrap_or(false)
+    }
+
+    pub(super) fn destroy_hosted(&mut self, stamp: usize) -> bool {
+        self.destroyed = true;
+        let destroyed = self.ui.destroy_hosted(self.hwnd, stamp).unwrap_or(false);
+        if self.independent_ui {
+            self.ui.shutdown();
+        }
+        destroyed
+    }
+
     /// 创建真正可拖动可缩放的提示窗：自定义顶层窗类标准非客户区处理，
     /// 标题与客户区同步展示步骤说明（人工配合模式用）。
     pub fn create_prompt(text: &str, x: i32, y: i32, width: i32, height: i32) -> Self {
@@ -95,7 +127,7 @@ impl TestWindow {
 
     /// 创建焦点对照窗：在本进程新建的独立 UI 线程实例上以自定义顶层窗
     /// 类建窗（标题栏与客户区同显提示），与目标窗不共享同一线程焦点队列，
-    /// 随窗销毁同步关停独立线程。程序绝不主动激活它，焦点只能来自用户点击。
+    /// 随窗销毁同步关停独立线程。此人工验收入口由用户点击激活。
     pub fn create_focus_control(x: i32, y: i32, width: i32, height: i32) -> Self {
         Self::create_prompt_independent(
             "STEP 4: Click THIS window once, then hands off (stay still ~2s).",
@@ -186,6 +218,11 @@ impl TestWindow {
             destroyed: false,
             independent_ui,
         }
+    }
+
+    /// 托管 VM 专用，主动激活已知的独立自建对照窗，供后续无激活断言。
+    pub(super) fn focus_hosted_control(&self) -> bool {
+        self.independent_ui && self.ui.focus_hosted_control(self.hwnd).unwrap_or(false)
     }
 
     pub fn handle(&self) -> Wnd {

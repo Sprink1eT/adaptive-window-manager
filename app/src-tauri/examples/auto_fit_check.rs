@@ -19,6 +19,12 @@ mod ffi;
 #[path = "auto_fit_check/focus.rs"]
 mod focus;
 #[cfg(windows)]
+#[path = "auto_fit_check/hosted.rs"]
+mod hosted;
+#[cfg(windows)]
+#[path = "auto_fit_check/hosted_gate.rs"]
+mod hosted_gate;
+#[cfg(windows)]
 #[path = "auto_fit_check/idle.rs"]
 mod idle;
 #[cfg(windows)]
@@ -49,7 +55,7 @@ use std::time::Duration;
 #[cfg(windows)]
 use adaptive_wm::runtime::auto_fit::AutoFitAuditRecord;
 #[cfg(windows)]
-use adaptive_wm::runtime::production::create_acceptance_runtime;
+use adaptive_wm::runtime::production::{create_acceptance_runtime, ProductionInitError};
 #[cfg(windows)]
 use adaptive_wm::runtime::ProductionRuntime;
 #[cfg(windows)]
@@ -125,10 +131,17 @@ pub(crate) struct Ctx {
 #[cfg(windows)]
 impl Ctx {
     pub(crate) fn new(tag: &str) -> Self {
+        Self::new_with(tag, |root| {
+            create_acceptance_runtime(root, Some(std::process::id()))
+        })
+    }
+
+    fn new_with(
+        tag: &str,
+        create: impl FnOnce(&Path) -> Result<ProductionRuntime, ProductionInitError>,
+    ) -> Self {
         let guard = TempRootGuard::new(tag);
-        let local_root = guard.path().to_path_buf();
-        let runtime = create_acceptance_runtime(&local_root, Some(std::process::id()))
-            .expect("验收运行时应创建（隔离临时库）");
+        let runtime = create(guard.path()).expect("验收运行时应创建（隔离临时库）");
         runtime.start().expect("验收运行时应启动");
         let (etx, erx) = channel::<ObservationEvent>();
         let (otx, orx) = channel::<AutoFitAuditRecord>();
@@ -366,7 +379,19 @@ fn run_auto() -> i32 {
 #[cfg(windows)]
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let code = if args.iter().any(|a| a == "--manual-drag") {
+    let code = if args.iter().any(|a| a == "--hosted") {
+        match args
+            .iter()
+            .skip(1)
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .as_slice()
+        {
+            ["--auto", "--hosted"] => hosted::run(false),
+            ["--auto", "--hosted", "--reject-offset"] => hosted::run(true),
+            _ => 2,
+        }
+    } else if args.iter().any(|a| a == "--manual-drag") {
         manual::run()
     } else {
         run_auto()
