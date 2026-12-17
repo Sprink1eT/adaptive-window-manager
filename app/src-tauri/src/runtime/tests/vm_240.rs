@@ -14,7 +14,7 @@ use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::GetWindowThreadP
 use wm_core::frame_geometry::Rect;
 use wm_win::window_actions::{snapshot_for_identity, snapshot_monitor_info};
 use wm_win::window_observation::ObservationEvent;
-use wm_win::window_snapshot::{read_window_snapshot, WindowFrame, WindowIdentity};
+use wm_win::window_snapshot::{verify_window_identity, WindowFrame, WindowIdentity};
 
 #[allow(dead_code)]
 #[path = "../../../examples/auto_fit_toast_check/ui.rs"]
@@ -90,7 +90,7 @@ impl Targets {
         Self { process, channel }
     }
 
-    fn create(&mut self) -> WindowIdentity {
+    fn create(&mut self, events: &mpsc::Receiver<ObservationEvent>) -> (WindowIdentity, String) {
         let input = self.process.stdin.as_mut().unwrap();
         writeln!(input, "new").unwrap();
         input.flush().unwrap();
@@ -109,9 +109,29 @@ impl Targets {
                 unsafe { GetWindowThreadProcessId(handle, Some(&mut owner)) } != 0
                     && owner == self.process.id()
             );
-            let identity = read_window_snapshot(handle).expect("own snapshot").identity;
-            snapshot_for_identity(&identity).expect("target identity changed");
-            return identity;
+            // 使用同轮真实观察给出的身份，单独核验 HWND/PID/TID/进程创建时刻。
+            // 此时产品可能正在移动该窗口，位置快照只能在已签发后独立核对。
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                let remaining = deadline
+                    .checked_duration_since(Instant::now())
+                    .expect("target WinEvent deadline");
+                if let ObservationEvent::NewWindowAppeared {
+                    identity, app_key, ..
+                } = events
+                    .recv_timeout(remaining)
+                    .expect("target WinEvent missing")
+                {
+                    verify_window_identity(handle, &identity).expect("target identity changed");
+                    return (
+                        identity,
+                        app_key
+                            .expect("verified target application")
+                            .as_str()
+                            .to_owned(),
+                    );
+                }
+            }
         }
     }
     fn finish(&mut self) {
@@ -180,25 +200,8 @@ impl Case {
         });
     }
     fn seed(&mut self) -> (WindowIdentity, Rect, Rect) {
-        let probe = self.target.create();
+        let (probe, app_key) = self.target.create(&self.events);
         let before = rect(&probe);
-        let app_key = loop {
-            match self
-                .events
-                .recv_timeout(Duration::from_secs(5))
-                .expect("probe not observed")
-            {
-                ObservationEvent::NewWindowAppeared {
-                    identity,
-                    app_key: Some(key),
-                    ..
-                } if identity == probe => break key.as_str().to_owned(),
-                ObservationEvent::Skipped { reason, .. } => {
-                    println!("probe_skip={}", reason.reason_code())
-                }
-                _ => {}
-            }
-        };
         let monitor = snapshot_monitor_info(&snapshot_for_identity(&probe).unwrap()).unwrap();
         let expected = Rect {
             x: monitor.work_area.x + 155,
@@ -245,7 +248,7 @@ impl Case {
             })
             .unwrap();
         started.recv_timeout(WAIT).unwrap();
-        let target = self.target.create();
+        let (target, _) = self.target.create(&self.events);
         until("actual automatic write and toast issue", || {
             self.rt
                 .lock_toast_service()
