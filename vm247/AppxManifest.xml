@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+ xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+ xmlns:uap5="http://schemas.microsoft.com/appx/manifest/uap/windows10/5"
+ xmlns:desktop4="http://schemas.microsoft.com/appx/manifest/desktop/windows10/4"
+ xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+ IgnorableNamespaces="uap uap5 desktop4 rescap">
+ <Identity Name="Awm.Probe.RUNKEY" ProcessorArchitecture="x64" Publisher="CN=AwmProbe" Version="1.0.0.0"/>
+ <Properties>
+   <DisplayName>Awm VM witness</DisplayName>
+   <PublisherDisplayName>AwmProbe</PublisherDisplayName>
+   <Logo>store.png</Logo>
+ </Properties>
+ <Dependencies><TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.26100.0"/></Dependencies>
+ <Resources><Resource Language="en-US"/></Resources>
+ <Applications>
+   <Application Id="Probe" Executable="vm247_probe.exe" EntryPoint="Windows.FullTrustApplication">
+     <uap:VisualElements DisplayName="Awm VM witness" Description="One owned blank test window"
+      Square150x150Logo="large.png" Square44x44Logo="small.png" BackgroundColor="transparent" AppListEntry="none"/>
+     <Extensions>
+       <uap5:Extension Category="windows.appExecutionAlias" Executable="vm247_probe.exe" EntryPoint="Windows.FullTrustApplication">
+         <uap5:AppExecutionAlias desktop4:Subsystem="console"><uap5:ExecutionAlias Alias="awm247-RUNKEY.exe"/></uap5:AppExecutionAlias>
+       </uap5:Extension>
+     </Extensions>
+   </Application>
+ </Applications>
+ <Capabilities><rescap:Capability Name="runFullTrust"/></Capabilities>
+</Package>
