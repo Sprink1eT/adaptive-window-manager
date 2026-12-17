@@ -322,7 +322,7 @@ body[data-view="toast"] .toast-stack:has(> :nth-child(2)) .toast-card {
 
 @media (prefers-reduced-motion: reduce) {
   .toast-card,
-  .toast-countdown__fill,
+  .toast-countdown__fill[data-running="true"],
   .readout,
   .button {
     animation: none;
