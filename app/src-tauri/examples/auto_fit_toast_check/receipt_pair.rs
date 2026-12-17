@@ -1,4 +1,12 @@
 //! 单次回执与退出判定的纯规则。不访问输入设备或窗口。
+pub(crate) fn entry_evidence() -> &'static str {
+    "OBSERVED stage=entry_receipt click_pair=true foreground=true readiness_unverified=true"
+}
+
+pub(crate) fn undo_progress_evidence() -> &'static str {
+    "OBSERVED stage=failed_undo_progress same_round=true input_boundary=true click_pair_unverified=true persistence_unverified=true"
+}
+
 #[derive(Default)]
 pub(crate) struct ReceiptPair {
     armed_at: u32,

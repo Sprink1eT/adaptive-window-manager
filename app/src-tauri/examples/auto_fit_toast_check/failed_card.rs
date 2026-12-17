@@ -213,6 +213,7 @@ fn await_undo(
             AutoFitToastPhase::Consumed | AutoFitToastPhase::UndoFailed => {
                 let tick = action_boundary(before, armed, ui::last_input_tick())
                     .unwrap_or_else(|| fail("failed_undo_input_boundary"));
+                println!("{}", super::receipt_pair::undo_progress_evidence());
                 // 卡内按键不被夹具读取。只在首次看到同轮动作进展时结束获准输入期。
                 ctx.permit = Some((lower.hwnd, lower.identity, tick));
                 ctx.require_quiet();

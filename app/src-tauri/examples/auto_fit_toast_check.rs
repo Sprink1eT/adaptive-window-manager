@@ -163,6 +163,7 @@ impl Ctx {
             }
         };
         self.permit = Some((hwnd, identity, tick));
+        println!("{}", receipt_pair::entry_evidence());
         self.require_quiet();
         println!("OBSERVED stage=entry click_pair=true foreground=true");
     }

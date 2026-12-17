@@ -813,3 +813,37 @@ fn failed_hit_probe_requires_both_hits_even_without_outside_click() {
     assert!(failed_rules::failed_hit_probe(true, false).is_err());
     assert!(failed_rules::failed_hit_probe(false, false).is_err());
 }
+
+#[test]
+fn stage_evidence_is_not_full_success() {
+    assert_eq!(
+        receipt_pair::entry_evidence(),
+        "OBSERVED stage=entry_receipt click_pair=true foreground=true readiness_unverified=true"
+    );
+    assert_eq!(receipt_pair::undo_progress_evidence(), "OBSERVED stage=failed_undo_progress same_round=true input_boundary=true click_pair_unverified=true persistence_unverified=true");
+}
+
+#[test]
+fn stage_evidence_precedes_quiet_gate_at_actual_calls() {
+    let main = include_str!("../examples/auto_fit_toast_check.rs");
+    let seat = main
+        .split("fn seat(")
+        .nth(1)
+        .unwrap()
+        .split("fn create_target(")
+        .next()
+        .unwrap();
+    assert!(
+        seat.find("receipt_pair::entry_evidence()").unwrap()
+            < seat.find("self.require_quiet()").unwrap()
+    );
+    let failed = include_str!("../examples/auto_fit_toast_check/failed_card.rs");
+    let action = failed
+        .split("let tick = action_boundary(before, armed")
+        .nth(1)
+        .unwrap();
+    assert!(
+        action.find("undo_progress_evidence()").unwrap()
+            < action.find("ctx.require_quiet()").unwrap()
+    );
+}
