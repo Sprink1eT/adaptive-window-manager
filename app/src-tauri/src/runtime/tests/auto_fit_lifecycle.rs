@@ -7,10 +7,13 @@ use std::sync::{
 use wm_core::auto_fit_policy::WaitInteractionState;
 use wm_win::window_observation::{ObservationEvent, ObservationSkipReason, ObservedWindow};
 
-struct Handle(Arc<AtomicUsize>);
+struct Handle(Arc<AtomicUsize>, bool);
 impl AutoFitObservationHandle for Handle {
     fn shutdown(&mut self) -> Result<(), String> {
         self.0.fetch_add(1, Ordering::SeqCst);
+        if self.1 {
+            return Err("retire_error".into());
+        }
         Ok(())
     }
     fn wait_state(&self, _: &ObservedWindow) -> WaitInteractionState {
@@ -56,7 +59,7 @@ fn production_switch_serializes_install_restart_queue_and_exit() {
         if n == 1 {
             ready.wait();
         }
-        Ok(Box::new(Handle(counter.clone())))
+        Ok(Box::new(Handle(counter.clone(), false)))
     }));
     assert!(!runtime.enable_auto_fit_dev());
     assert!(!runtime.is_auto_fit_dev_enabled());
@@ -201,7 +204,9 @@ fn tray_click_never_blocks_pending_main_thread_toast() {
     runtime.set_auto_fit_authorized(true);
     let stops = Arc::new(AtomicUsize::new(0));
     let counter = stops.clone();
-    runtime.bind_observer(Box::new(move |_, _| Ok(Box::new(Handle(counter.clone())))));
+    runtime.bind_observer(Box::new(move |_, _| {
+        Ok(Box::new(Handle(counter.clone(), false)))
+    }));
     assert!(runtime.enable_auto_fit_dev());
     let generation = runtime.auto_fit_switch().1;
     let gate = ExitGate::with_hooks(|_| panic!("开关不应退出"), |_| {});
@@ -229,4 +234,41 @@ fn tray_click_never_blocks_pending_main_thread_toast() {
     assert!(delivered.is_ok());
     assert_eq!(first, Ok(Some(false)));
     assert_eq!(stops.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn tray_corrects_failed_installs_and_failed_retirements_exactly_once() {
+    let dir = std::env::temp_dir().join(format!(
+        "awm-240-fail-{}-{}",
+        std::process::id(),
+        super::super::logging::now_ms()
+    ));
+    std::fs::create_dir(&dir).unwrap();
+    let runtime = assemble_runtime(LaunchMode::Normal, &dir, None).unwrap();
+    runtime.set_auto_fit_authorized(true);
+    let attempts = AtomicUsize::new(0);
+    let stops = Arc::new(AtomicUsize::new(0));
+    let counter = stops.clone();
+    runtime.bind_observer(Box::new(move |_, _| {
+        let n = attempts.fetch_add(1, Ordering::SeqCst);
+        if n == 0 {
+            return Err("first_install".into());
+        }
+        Ok(Box::new(Handle(counter.clone(), n == 1)))
+    }));
+    let (tx, rx) = mpsc::channel();
+    runtime.set_tray_refresh_callback(Arc::new(move |s| tx.send(s.auto_fit_checked).unwrap()));
+    // 首次安装失败仍关，重试成功打开，退订报错但已关，再次打开成功。
+    for _ in 0..4 {
+        runtime.request_auto_fit_toggle();
+    }
+    let seen: Vec<_> = (0..4)
+        .map(|_| rx.recv_timeout(std::time::Duration::from_secs(3)).unwrap())
+        .collect();
+    runtime.shutdown();
+    drop(runtime);
+    std::fs::remove_dir_all(dir).unwrap();
+    assert_eq!(seen, [Some(false), Some(true), Some(false), Some(true)]);
+    assert!(rx.try_recv().is_err(), "一次操作不能触发两次刷新");
+    assert_eq!(stops.load(Ordering::SeqCst), 2);
 }

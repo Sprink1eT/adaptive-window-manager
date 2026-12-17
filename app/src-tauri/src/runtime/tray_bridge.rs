@@ -2,7 +2,7 @@
 //!
 //! 本模块只维护运行时侧状态并发出输入快照：真正的托盘菜单/图标
 //! 操作必须回到主线程执行（见 `crate::tray` 的线程边界说明），所以
-//! 这里仅保存一个轻量刷新回调，由回调把快照投递到主线程刷新。
+//! 这里仅保存一个轻量刷新回调，由主线程按需读取最新状态。
 
 use std::sync::Arc;
 
@@ -21,25 +21,48 @@ pub struct TrayRefreshSnapshot {
 
 /// 托盘刷新回调：收到刷新快照后负责回到主线程更新托盘呈现。
 pub type TrayRefreshCallback = Arc<dyn Fn(TrayRefreshSnapshot) + Send + Sync>;
+pub(crate) type TrayRefreshReader = Arc<dyn Fn() -> Option<TrayRefreshSnapshot> + Send + Sync>;
 
 /// 托盘桥状态：暂停标志与刷新回调同锁一处，避免快照出现半旧半新。
 #[derive(Default)]
 pub struct TrayState {
     paused: bool,
     resume_after_ms: Option<u64>,
-    refresh: Option<TrayRefreshCallback>,
+    refresh: Option<Arc<dyn Fn() + Send + Sync>>,
     pending_toggles: usize,
     toggle_worker: Option<std::thread::JoinHandle<()>>,
 }
 
 impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
-    /// 注入托盘刷新回调（Tauri 句柄与图标就绪后调用一次）。
-    pub fn set_tray_refresh_callback(&self, callback: TrayRefreshCallback) {
-        let mut state = match self.inner.tray_state.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        state.refresh = Some(callback);
+    /// 无 UI 调度的装配可立即读取；生产菜单使用下方的延后取样版本。
+    pub fn set_tray_refresh_callback(&self, callback: TrayRefreshCallback)
+    where
+        B: 'static,
+        S: 'static,
+    {
+        self.set_deferred_tray_refresh(move |read| {
+            if let Some(snapshot) = read() {
+                callback(snapshot);
+            }
+        });
+    }
+
+    /// UI 任务最终执行时才取快照；既不把过时的暂停/勾选状态排入队列，也不强持运行时。
+    pub(crate) fn set_deferred_tray_refresh(
+        &self,
+        schedule: impl Fn(TrayRefreshReader) + Send + Sync + 'static,
+    ) where
+        B: 'static,
+        S: 'static,
+    {
+        let weak = Arc::downgrade(&self.inner);
+        let read: TrayRefreshReader = Arc::new(move || {
+            let runtime = Self {
+                inner: weak.upgrade()?,
+            };
+            (!runtime.shutting_down()).then(|| runtime.tray_refresh_snapshot())
+        });
+        self.lock_tray_state().refresh = Some(Arc::new(move || schedule(read.clone())));
     }
 
     /// 当前是否存在可暂停功能：验收模式活跃热键，或已授权的自动适配（#170）。
@@ -153,8 +176,9 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
             .logger
             .log(&format!("tray pause toggled paused={next}"));
         // 暂停只影响未来适配资格：同步快照维度但不改开关、不动已发提示。
-        self.sync_auto_fit_switch_state();
-        self.refresh_tray();
+        if !self.sync_auto_fit_switch_state() {
+            self.refresh_tray();
+        }
         true
     }
 
@@ -185,7 +209,7 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
             state.refresh.clone()
         };
         if let Some(callback) = callback {
-            callback(self.tray_refresh_snapshot());
+            callback();
         }
     }
 }
@@ -230,11 +254,7 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
                 }
             }
             // 不能持托盘锁等 lifecycle；写入收尾和主线程菜单仍可取得托盘快照。
-            let committed = self.commit_auto_fit_toggle(true);
-            if !committed && !self.shutting_down() {
-                // 安装失败时开关可能仍是关，快照无变化也须纠正原生菜单的自动勾选。
-                self.refresh_tray();
-            }
+            self.commit_auto_fit_toggle(true);
         }
     }
 }
@@ -255,7 +275,7 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
             .lifecycle
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let changed = !self.shutting_down()
+        let committed = !self.shutting_down()
             && self.auto_fit_authorized()
             && self.change_auto_fit_locked(!self.is_auto_fit_dev_enabled());
         if queued {
@@ -264,9 +284,13 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
         }
         drop(guard);
         if !self.shutting_down() {
-            self.sync_auto_fit_switch_state();
+            let refreshed = self.sync_auto_fit_switch_state();
+            // 安装失败仍为关时无快照变化，也须复原原生勾选。退订失败已转关时不重刷。
+            if queued && !committed && !refreshed {
+                self.refresh_tray();
+            }
         }
-        changed
+        committed
     }
 
     /// 退出标记已经拦住新请求。不得持任何锁 join，也不重放未提交的点击。
