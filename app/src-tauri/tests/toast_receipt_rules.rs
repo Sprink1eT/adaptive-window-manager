@@ -805,3 +805,11 @@ fn joint_build_preflight_rejects_missing_handler_and_embedded_files() {
         assert!(check(source, &incomplete).is_err());
     }
 }
+
+#[test]
+fn failed_hit_probe_requires_both_hits_even_without_outside_click() {
+    assert!(failed_rules::failed_hit_probe(true, true).is_ok());
+    assert!(failed_rules::failed_hit_probe(false, true).is_err());
+    assert!(failed_rules::failed_hit_probe(true, false).is_err());
+    assert!(failed_rules::failed_hit_probe(false, false).is_err());
+}

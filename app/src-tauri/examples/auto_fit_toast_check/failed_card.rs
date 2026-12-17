@@ -11,7 +11,8 @@ use wm_core::frame_geometry::Rect;
 use wm_win::window_snapshot::{WindowFrame, WindowIdentity};
 
 use super::failed_rules::{
-    action_boundary, beyond_original_expiry, failed_round, failed_surface_ready, same_round,
+    action_boundary, beyond_original_expiry, failed_hit_probe, failed_round, failed_surface_ready,
+    same_round,
 };
 use super::receipt::{wait_outside_click, window_rect};
 use super::stack_rules::{growth_region, same_anchor};
@@ -119,6 +120,7 @@ pub(super) fn run(
     let card_hits_host = hit(failed) == host.hwnd;
     require_failure_surface(ctx, lower, lower_rect, host, &shown, &settled, failed);
     println!("OBSERVED stage=failed_hit_probe outside_hits_lower={outside_hits_lower} card_hits_host={card_hits_host}");
+    failed_hit_probe(outside_hits_lower, card_hits_host).unwrap_or_else(|code| fail(code));
     if outside {
         require_failed(ctx, &shown, &settled);
         let tick = wait_outside_click(

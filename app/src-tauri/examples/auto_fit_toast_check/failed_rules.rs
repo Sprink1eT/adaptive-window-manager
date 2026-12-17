@@ -40,6 +40,16 @@ pub(crate) fn action_boundary(before: u32, armed: u32, current: Option<u32>) -> 
     current.filter(|tick| *tick != before && (1..=12_000).contains(&tick.wrapping_sub(armed)))
 }
 
+pub(crate) fn failed_hit_probe(outside: bool, card: bool) -> Result<(), &'static str> {
+    if !outside {
+        return Err("failed_outside_hit_probe");
+    }
+    if !card {
+        return Err("failed_card_hit_probe");
+    }
+    Ok(())
+}
+
 pub(crate) fn beyond_original_expiry(now: u64, expiry: u64) -> bool {
     now > expiry
 }
