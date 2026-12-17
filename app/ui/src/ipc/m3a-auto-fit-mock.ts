@@ -6,16 +6,20 @@
 import type { MainUndoActions } from "../auto-fit/undo-actions";
 import type { Unsubscribe } from "./client";
 import type { AutoFitMainClient, AutoFitToastClient } from "./m3a-auto-fit-client";
+import { holdTimeline, releaseTimeline } from "../auto-fit/toast-timeline";
 import {
-  AUTO_FIT_HARD_CAP_MS,
-  AUTO_FIT_RELEASE_GRACE_MS,
+  TOAST_SURFACE_LEASE_GRACE_MS,
   type AutoFitFailureCategory,
   type AutoFitSnapshot,
   type AutoFitToastSnapshot,
+  type DismissAutoFitToastRequest,
+  type DismissAutoFitToastResponse,
   type FittedSize,
   type GetAutoFitStateResponse,
   type OpenMainForUndoRequest,
   type OpenMainForUndoResponse,
+  type RenewToastSurfaceLeaseRequest,
+  type RenewToastSurfaceLeaseResponse,
   type ReportToastSurfaceEmptyRequest,
   type ReportToastSurfaceEmptyResponse,
   type SetAutoFitToastHoldRequest,
@@ -109,6 +113,44 @@ function idleUndoState(): UndoState {
 
 type BoundRequest = UndoAutoFitToastRequest;
 
+/** 续租判定的输入（#214，后端义务的参考写法，样例 lease_cases 锁定）。 */
+export interface LeaseState {
+  sessionId: string;
+  /** 最新一轮的水位 [toastSeq, revision]；本会话未签发过为 null。 */
+  latest: [number, number] | null;
+  /** 原生兜底截止；未布防（最新一轮仍需要提示面）为 null。 */
+  fallbackDeadlineMs: number | null;
+}
+
+/** 续租：会话或水位不合回 stale_state；兜底已布防时截止推到 max(原截止, now + 15000)。 */
+export function decideLease(
+  state: LeaseState,
+  request: RenewToastSurfaceLeaseRequest,
+  nowMs: number,
+): { result: RenewToastSurfaceLeaseResponse["result"]; fallbackDeadlineMs: number | null } {
+  const latest = state.latest;
+  if (
+    request.sessionId !== state.sessionId ||
+    latest === null ||
+    request.lastToastSeq !== latest[0] ||
+    request.lastRevision !== latest[1]
+  ) {
+    return { result: "stale_state", fallbackDeadlineMs: state.fallbackDeadlineMs };
+  }
+  if (state.fallbackDeadlineMs === null) {
+    return { result: "not_needed", fallbackDeadlineMs: null };
+  }
+  return {
+    result: "renewed",
+    fallbackDeadlineMs: Math.max(state.fallbackDeadlineMs, nowMs + TOAST_SURFACE_LEASE_GRACE_MS),
+  };
+}
+
+/** 最新一轮仍需要提示面：shown，或未被关闭的 undo_failed。 */
+function needsSurface(toast: AutoFitToastSnapshot): boolean {
+  return toast.phase === "shown" || (toast.phase === "undo_failed" && toast.dismissed !== true);
+}
+
 /** 绑定请求核对的结果：要么得到当前活跃（修订相符）的提示，要么给出终止结果。 */
 type BoundCheck =
   | { kind: "active"; toast: AutoFitToastSnapshot }
@@ -131,6 +173,13 @@ export class MockAutoFitBackend {
   private surfaceEmptySupported = true;
   /** 空面隐藏通知回 hidden 的次数（真实后端此时以不激活方式隐藏提示窗）。 */
   surfaceHiddenCount = 0;
+  /** 模拟旧后端：未注册 dismiss_auto_fit_toast / renew_toast_surface_lease（#214）。 */
+  private dismissSupported = true;
+  private leaseSupported = true;
+  /** 续租回 renewed 的次数（#214）。 */
+  leaseRenewedCount = 0;
+  /** 模拟的原生兜底截止（#214）：最新一轮不再需要提示面时布防，按旧规则 65 秒。 */
+  fallbackDeadlineMs: number | null = null;
   private undoState: UndoState = idleUndoState();
   private cancelExpiry: (() => void) | null = null;
   private readonly toastHandlers = new Set<(toast: AutoFitToastSnapshot) => void>();
@@ -170,6 +219,14 @@ export class MockAutoFitBackend {
           ? this.reply(() => this.reportSurfaceEmpty(request))
           : Promise.reject(this.surfaceEmptyUnsupportedError()),
       onToastChanged: (handler) => this.listen(this.toastHandlers, handler),
+      dismissToast: (request) =>
+        this.dismissSupported
+          ? this.reply(() => this.dismiss(request))
+          : Promise.reject(this.unsupportedError("dismiss_auto_fit_toast")),
+      renewToastSurfaceLease: (request) =>
+        this.leaseSupported
+          ? this.reply(() => this.renewLease(request))
+          : Promise.reject(this.unsupportedError("renew_toast_surface_lease")),
     };
   }
 
@@ -228,6 +285,7 @@ export class MockAutoFitBackend {
       held: false,
       issuedAtMs: now,
       expiresAtMs: now + this.lifetimeMs,
+      lifetimeMs: this.lifetimeMs,
       affectedCount: 1,
       changedAtMs: now,
     };
@@ -238,7 +296,14 @@ export class MockAutoFitBackend {
     this.tombstones.set(toast.toastId, toast);
     this.emitToast(toast);
     this.armExpiry();
+    this.armFallback();
     return clone(toast);
+  }
+
+  /** 模拟没有注册关闭与续租命令的旧后端（#214）。 */
+  setDismissAndLeaseSupported(supported: boolean): void {
+    this.dismissSupported = supported;
+    this.leaseSupported = supported;
   }
 
   /** 模拟没有注册空面隐藏通知的旧后端。 */
@@ -317,22 +382,65 @@ export class MockAutoFitBackend {
     if (this.expireIfDue(toast)) {
       return { result: "expired", toast: clone(toast) };
     }
-    const cap = toast.issuedAtMs + AUTO_FIT_HARD_CAP_MS;
-    if (request.action === "hold") {
-      if (toast.held) {
-        return { result: "already_held", toast: clone(toast) };
+    const timeline = { expiresAtMs: toast.expiresAtMs ?? this.now(), hold: toast.hold ?? null };
+    const step =
+      request.action === "hold" ? holdTimeline(timeline, this.now()) : releaseTimeline(timeline, this.now());
+    if (step.kind === "already_held" || step.kind === "already_released") {
+      return { result: step.kind, toast: clone(toast) };
+    }
+    if (step.kind === "expired") {
+      this.advance(toast, { phase: "expired", held: false });
+      return { result: "expired", toast: clone(toast) };
+    }
+    const next = step.timeline;
+    this.advance(toast, { held: next.hold !== null, expiresAtMs: next.expiresAtMs, ...(next.hold ? { hold: next.hold } : {}) });
+    return { result: step.kind, toast: clone(toast) };
+  }
+
+  /** 关闭一张卡（#214）：契约检查顺序 ③~⑨。 */
+  private dismiss(request: DismissAutoFitToastRequest): DismissAutoFitToastResponse {
+    const toast = this.findBound(request);
+    if (toast === null) {
+      return { result: "stale_state", toast: null };
+    }
+    if (request.undoToken !== toast.undoToken) {
+      return { result: "stale_state", toast: clone(toast) };
+    }
+    if (toast.dismissed === true || (toast.phase !== "shown" && toast.phase !== "undo_failed")) {
+      if (request.expectedRevision > toast.revision) {
+        return { result: "stale_state", toast: clone(toast) };
       }
-      this.advance(toast, { held: true, expiresAtMs: cap });
-      return { result: "held", toast: clone(toast) };
+      return { result: toast.dismissed === true ? "already_dismissed" : "already_ended", toast: clone(toast) };
     }
-    if (!toast.held) {
-      return { result: "already_released", toast: clone(toast) };
+    if (request.expectedRevision !== toast.revision) {
+      return { result: "stale_state", toast: clone(toast) };
     }
-    this.advance(toast, {
-      held: false,
-      expiresAtMs: Math.min(this.now() + AUTO_FIT_RELEASE_GRACE_MS, cap),
-    });
-    return { result: "released", toast: clone(toast) };
+    if (toast.phase === "shown") {
+      const expiresAtMs = Math.max(this.now(), toast.issuedAtMs + 1);
+      this.advance(toast, { phase: "expired", held: false, expiresAtMs, dismissed: true });
+    } else {
+      this.advance(toast, { dismissed: true });
+    }
+    return { result: "dismissed", toast: clone(toast) };
+  }
+
+  /** 续租（#214）：核对会话与最新水位，兜底已布防时推迟截止。 */
+  private renewLease(request: RenewToastSurfaceLeaseRequest): RenewToastSurfaceLeaseResponse {
+    const latest = this.latest;
+    const decision = decideLease(
+      {
+        sessionId: this.state.sessionId,
+        latest: latest === null ? null : [latest.toastSeq, latest.revision],
+        fallbackDeadlineMs: this.fallbackDeadlineMs,
+      },
+      request,
+      this.now(),
+    );
+    this.fallbackDeadlineMs = decision.fallbackDeadlineMs;
+    if (decision.result === "renewed") {
+      this.leaseRenewedCount += 1;
+    }
+    return { result: decision.result };
   }
 
   /**
@@ -353,10 +461,10 @@ export class MockAutoFitBackend {
     if (request.lastToastSeq !== toast.toastSeq || request.lastRevision !== toast.revision) {
       return { result: "stale_state", toast: clone(toast) };
     }
-    if (toast.phase === "shown" && !toast.held && toast.expiresAtMs !== null && this.now() >= toast.expiresAtMs) {
+    if (toast.phase === "shown" && toast.expiresAtMs !== null && this.now() >= toast.expiresAtMs) {
       this.advance(toast, { phase: "expired", held: false });
     }
-    if (toast.phase === "shown" || toast.phase === "undo_failed") {
+    if (needsSurface(toast)) {
       return { result: "still_active", toast: clone(toast) };
     }
     this.surfaceHiddenCount += 1;
@@ -477,6 +585,7 @@ export class MockAutoFitBackend {
   }
 
   private failToast(toast: AutoFitToastSnapshot, category: AutoFitFailureCategory): void {
+    delete toast.lifetimeMs;
     this.advance(toast, { phase: "undo_failed", held: false, expiresAtMs: null, failureCategory: category });
     this.setUndoState({
       canUndo: false,
@@ -490,7 +599,7 @@ export class MockAutoFitBackend {
 
   private closeFailedToast(toast: AutoFitToastSnapshot): void {
     const now = this.now();
-    const expiresAtMs = Math.min(Math.max(now, toast.issuedAtMs + 1), toast.issuedAtMs + AUTO_FIT_HARD_CAP_MS);
+    const expiresAtMs = Math.max(now, toast.issuedAtMs + 1);
     delete toast.failureCategory;
     this.advance(toast, { phase: "closed", held: false, expiresAtMs });
   }
@@ -498,11 +607,25 @@ export class MockAutoFitBackend {
   /** 有效变化：修订 +1、打戳并发事件。 */
   private advance(toast: AutoFitToastSnapshot, patch: Partial<AutoFitToastSnapshot>): void {
     Object.assign(toast, patch);
+    if (!toast.held) {
+      delete toast.hold;
+    }
     toast.revision += 1;
     toast.changedAtMs = this.now();
     this.emitToast(toast);
     if (toast === this.latest) {
       this.armExpiry();
+      this.armFallback();
+    }
+  }
+
+  /** 最新一轮不再需要提示面时按旧规则（65 秒）布防兜底，否则撤防。真实后端在原生端计时。 */
+  private armFallback(): void {
+    const toast = this.latest;
+    if (toast === null || needsSurface(toast)) {
+      this.fallbackDeadlineMs = null;
+    } else if (this.fallbackDeadlineMs === null) {
+      this.fallbackDeadlineMs = Math.max(this.now(), toast.issuedAtMs + 65000);
     }
   }
 
@@ -567,6 +690,10 @@ export class MockAutoFitBackend {
 
   private surfaceEmptyUnsupportedError(): IpcError {
     return { code: "not_implemented", message: "该命令尚未接入真实实现", command: "report_toast_surface_empty" };
+  }
+
+  private unsupportedError(command: string): IpcError {
+    return { code: "not_implemented", message: "该命令尚未接入真实实现", command };
   }
 
   private notRetryError(): IpcError {

@@ -8,22 +8,46 @@
 //   最多与当前一轮合计两条；对账、判序和撤销仍只针对最新一轮；
 // - 提示面全部消失后由宿主调 reportSurfaceEmpty，带已观察水位请后端不激活地隐藏提示窗
 //   （report_toast_surface_empty）；首次失败即停用，改靠后端超时兜底。
+// - #214：悬停暂停倒计时（当前卡由后端算，旧卡用 toast-timeline 在本地算，不发命令）；
+//   每张卡可点 × 关闭（当前卡与失败卡发 dismiss_auto_fit_toast，旧普通卡只本地移除），
+//   关过的 toastId 不再出现；提示面有卡时至少每 10 秒续一次租约（renew_toast_surface_lease）。
 import type { AutoFitToastClient } from "../ipc/m3a-auto-fit-client";
 import { decideToast, highWaterOf, type ToastHighWater } from "../ipc/m3a-auto-fit-ordering";
 import type {
   AutoFitFailureCategory,
   AutoFitHoldAction,
+  AutoFitToastHold,
   AutoFitToastSnapshot,
+  DismissAutoFitToastResponse,
   FittedSize,
   ReportToastSurfaceEmptyRequest,
   ReportToastSurfaceEmptyResponse,
 } from "../ipc/m3a-auto-fit-shapes";
+import { TOAST_SURFACE_LEASE_INTERVAL_MAX_MS } from "../ipc/m3a-auto-fit-shapes";
 import type { Unsubscribe } from "../ipc/client";
+import { holdTimeline, releaseTimeline, type ToastTimeline } from "./toast-timeline";
+
+/**
+ * 画倒计时条所需的不随时间变化的数据（#214）：签发寿命、截止与本次暂停。
+ * 只有快照带 lifetimeMs 时才有；视图按 toastCountdown 在渲染时算比例。
+ */
+export interface CountdownSource {
+  lifetimeMs: number;
+  expiresAtMs: number;
+  hold: AutoFitToastHold | null;
+}
 
 /** 提示窗此刻该画的内容。 */
 export type ToastView =
   | { kind: "hidden" }
-  | { kind: "shown"; toastId: string; fittedSize: FittedSize | null; undoPending: boolean; sendFailed: boolean }
+  | {
+      kind: "shown";
+      toastId: string;
+      fittedSize: FittedSize | null;
+      undoPending: boolean;
+      sendFailed: boolean;
+      countdown?: CountdownSource;
+    }
   | { kind: "undone"; toastId: string; leaving: boolean }
   | {
       kind: "failed";
@@ -39,7 +63,7 @@ export type ToastView =
  * failed：撤销失败的保留态，不会被挤掉，仍可打开适窗，到主窗口重试或放弃后收起。
  */
 export type RetainedView =
-  | { kind: "superseded"; toastId: string }
+  | { kind: "superseded"; toastId: string; countdown?: CountdownSource }
   | {
       kind: "failed";
       toastId: string;
@@ -65,6 +89,9 @@ interface Retained {
   cancelTimer: (() => void) | null;
   openPending: boolean;
   sendFailed: boolean;
+  /** 旧普通卡的本地倒计时（#214），沿用被取代前最后一份 shown 快照的截止与暂停。 */
+  timeline: ToastTimeline | null;
+  lifetimeMs: number | undefined;
 }
 
 export interface ToastControllerDeps {
@@ -173,6 +200,14 @@ export class AutoFitToastController {
   private reconcilePending = false;
   private wrongSessionPushDuringReconcile = false;
 
+  /** 用户点 × 关过的 toastId（#214）：之后同一 toastId 的推送、拉取和迟到响应都不再显示。 */
+  private closedIds = new Set<string>();
+  /** 关闭命令可用；首次调用失败即停用，之后 × 只在本地移除。 */
+  private dismissAvailable = true;
+  /** 租约（#214）：可用标志与下一次续租的定时器。 */
+  private leaseAvailable = true;
+  private cancelLease: (() => void) | null = null;
+
   private unsubscribe: Unsubscribe | null = null;
   private disposed = false;
   private readonly listeners = new Set<(view: ToastView) => void>();
@@ -269,6 +304,8 @@ export class AutoFitToastController {
     this.unsubscribe = null;
     this.cancelExpiry?.();
     this.cancelUndone?.();
+    this.cancelLease?.();
+    this.cancelLease = null;
     this.listeners.clear();
   }
 
@@ -507,24 +544,128 @@ export class AutoFitToastController {
     this.hiddenByTimerRevision = null;
     this.cancelExpiry?.();
     this.cancelExpiry = null;
+    this.closedIds = new Set();
     this.clearUndone();
     this.resetHover();
   }
 
   // ---- 用户意图 ----
 
-  /** 鼠标进入：请求悬停保活。 */
+  /** 鼠标进入：请求暂停倒计时（一次最多 30 秒，重复进入不续期，#214）。 */
   pointerEnter(): void {
     this.pointerInside = true;
     this.hoverStaleCount = 0;
     this.pumpHover();
   }
 
-  /** 鼠标离开：请求释放（后端再给 2 秒，且不越过 60 秒硬上限）。 */
+  /** 鼠标离开：请求释放（暂停未满 30 秒时从冻结的剩余接着倒数，#214）。 */
   pointerLeave(): void {
     this.pointerInside = false;
     this.hoverStaleCount = 0;
     this.pumpHover();
+  }
+
+  /** 指针进入叠放里的旧普通卡（#214）：只改本地时间线，不发命令。 */
+  pointerEnterRetained(toastId: string): void {
+    this.stepRetained(toastId, holdTimeline);
+  }
+
+  /** 指针离开叠放里的旧普通卡（#214）。 */
+  pointerLeaveRetained(toastId: string): void {
+    this.stepRetained(toastId, releaseTimeline);
+  }
+
+  private stepRetained(
+    toastId: string,
+    step: (timeline: ToastTimeline, nowMs: number) => ReturnType<typeof holdTimeline>,
+  ): void {
+    const entry = this.retained.find((item) => item.kind === "superseded" && item.snapshot.toastId === toastId);
+    if (entry === undefined || entry.timeline === null) {
+      return;
+    }
+    const next = step(entry.timeline, this.now());
+    if (next.kind === "already_held" || next.kind === "already_released") {
+      return;
+    }
+    entry.timeline = next.timeline;
+    this.armRetainedTimer(entry);
+    this.render();
+  }
+
+  /** 当前卡上点 ×（#214）：立即本地移除；普通卡与失败卡都发关闭命令，“已撤销”不响应。 */
+  dismissCurrent(): void {
+    const toast = this.toast;
+    const kind = this.lastView.kind;
+    if (toast === null || (kind !== "shown" && kind !== "failed")) {
+      return;
+    }
+    this.closedIds.add(toast.toastId);
+    this.resetHover();
+    this.render();
+    this.sendDismiss(toast, 1);
+  }
+
+  /** 叠放里的旧卡上点 ×（#214）：失败卡发关闭命令，旧普通卡只本地移除。 */
+  dismissRetained(toastId: string): void {
+    const entry = this.retained.find((item) => item.snapshot.toastId === toastId);
+    if (entry === undefined) {
+      return;
+    }
+    entry.cancelTimer?.();
+    this.retained = this.retained.filter((item) => item !== entry);
+    this.closedIds.add(toastId);
+    this.render();
+    if (entry.kind === "failed") {
+      this.sendDismiss(entry.snapshot, 1);
+    }
+  }
+
+  /** 发关闭命令；stale_state 且同一卡仍未关闭时按新修订补发一次，最多两次。 */
+  private sendDismiss(snapshot: AutoFitToastSnapshot, attempt: number): void {
+    const dismiss = this.client.dismissToast;
+    if (dismiss === undefined || !this.dismissAvailable) {
+      return;
+    }
+    const target = { toastId: snapshot.toastId, toastSeq: snapshot.toastSeq };
+    const epoch = this.sessionEpoch;
+    dismiss
+      .call(this.client, {
+        sessionId: snapshot.sessionId,
+        toastId: snapshot.toastId,
+        undoToken: snapshot.undoToken,
+        expectedRevision: snapshot.revision,
+      })
+      .then(
+        (response: DismissAutoFitToastResponse) => {
+          if (this.disposed || epoch !== this.sessionEpoch) {
+            return;
+          }
+          const incoming = response.toast;
+          if (incoming !== null && incoming.toastId === target.toastId) {
+            if (decideToast(this.high, null, incoming, false) === "accept") {
+              this.accept(incoming);
+            }
+            const retry =
+              response.result === "stale_state" &&
+              attempt < 2 &&
+              incoming.sessionId === snapshot.sessionId &&
+              incoming.revision > snapshot.revision &&
+              incoming.dismissed !== true &&
+              (incoming.phase === "shown" || incoming.phase === "undo_failed");
+            if (retry) {
+              this.sendDismiss(incoming, attempt + 1);
+            }
+          }
+          this.render();
+        },
+        (error: unknown) => {
+          if (this.disposed || epoch !== this.sessionEpoch) {
+            return;
+          }
+          this.dismissAvailable = false;
+          this.onError("dismiss_auto_fit_toast", error);
+        },
+      );
   }
 
   /** 点“撤销”：只对仍在显示、未到截止的提示发一次，在途期间不重发。 */
@@ -708,7 +849,7 @@ export class AutoFitToastController {
     this.hiddenByTimerRevision = null;
     if (newRound) {
       // 新一轮取代旧轮：旧轮的“已撤销”收尾与悬停意图都作废，悬停状态也不继承。
-      // 旧卡片卸载时浏览器不发离开事件，继承会让新提示被错误保活到 60 秒（PR #180 审查 3）；
+      // 旧卡片卸载时浏览器不发离开事件，继承会让新提示被错误暂停（PR #180 审查 3）；
       // 指针真在新卡片上时，下一次移动会触发进入事件，再正常保活。
       this.clearUndone();
       this.resetHover();
@@ -725,16 +866,21 @@ export class AutoFitToastController {
    * 已到期、已撤销收尾或本来就没显示的不保留。
    */
   private retire(old: AutoFitToastSnapshot, wasVisible: boolean, terminal: AutoFitToastSnapshot | null): void {
-    if (this.retained.some((entry) => entry.snapshot.toastId === old.toastId)) {
+    if (this.retained.some((entry) => entry.snapshot.toastId === old.toastId) || this.closedIds.has(old.toastId)) {
       return;
     }
     if (old.phase === "undo_failed" && old.failureCategory !== undefined) {
+      if (old.dismissed === true) {
+        return;
+      }
       this.retained.push({
         snapshot: old,
         kind: "failed",
         cancelTimer: null,
         openPending: false,
         sendFailed: false,
+        timeline: null,
+        lifetimeMs: undefined,
       });
       return;
     }
@@ -748,17 +894,33 @@ export class AutoFitToastController {
       cancelTimer: null,
       openPending: false,
       sendFailed: false,
+      // 截止与暂停取被取代前看到的那一版（#214）：仍在暂停的继续暂停，不重置起点和 30 秒上限。
+      timeline: { expiresAtMs: deadline, hold: old.hold ?? null },
+      lifetimeMs: old.lifetimeMs,
     };
-    // 截止时刻取被取代前看到的那一版；悬停不再延长（这张卡片不发 hold）。
+    this.armRetainedTimer(entry);
+    this.retained.push(entry);
+  }
+
+  /** 旧普通卡到本地截止时移出叠放；截止随本地暂停变化，每次重排。 */
+  private armRetainedTimer(entry: Retained): void {
+    entry.cancelTimer?.();
+    const timeline = entry.timeline;
+    if (timeline === null) {
+      entry.cancelTimer = null;
+      return;
+    }
     entry.cancelTimer = this.setTimer(
       () => {
         entry.cancelTimer = null;
+        if (entry.timeline !== timeline) {
+          return;
+        }
         this.retained = this.retained.filter((item) => item !== entry);
         this.render();
       },
-      Math.max(0, deadline - this.now()),
+      Math.max(0, timeline.expiresAtMs - this.now()),
     );
-    this.retained.push(entry);
   }
 
   /** 给即将显示的 incoming 条腾位：超出上限时移出最旧的非失败提示；全是失败保留态时不移。 */
@@ -789,7 +951,7 @@ export class AutoFitToastController {
     if (incoming.revision <= entry.snapshot.revision) {
       return true;
     }
-    if (incoming.phase === "undo_failed" && incoming.failureCategory !== undefined) {
+    if (incoming.phase === "undo_failed" && incoming.failureCategory !== undefined && incoming.dismissed !== true) {
       entry.snapshot = incoming;
       entry.sendFailed = false;
     } else {
@@ -809,7 +971,7 @@ export class AutoFitToastController {
               openPending: entry.openPending,
               sendFailed: entry.sendFailed,
             }
-          : { kind: "superseded", toastId: entry.snapshot.toastId },
+          : withCountdown({ kind: "superseded", toastId: entry.snapshot.toastId }, entry.timeline, entry.lifetimeMs),
     );
   }
 
@@ -952,6 +1114,9 @@ export class AutoFitToastController {
     if (toast === null) {
       return { kind: "hidden" };
     }
+    if (this.closedIds.has(toast.toastId) || (toast.phase === "undo_failed" && toast.dismissed === true)) {
+      return { kind: "hidden" };
+    }
     const undone = this.undone;
     if (undone !== null && undone.toastId === toast.toastId && toast.phase === "consumed") {
       return undone.done ? { kind: "hidden" } : { kind: "undone", toastId: toast.toastId, leaving: undone.leaving };
@@ -988,13 +1153,17 @@ export class AutoFitToastController {
       this.now() < toast.expiresAtMs &&
       this.hiddenByTimerRevision !== toast.revision
     ) {
-      return {
-        kind: "shown",
-        toastId: toast.toastId,
-        fittedSize: toast.fittedSize ?? null,
-        undoPending: this.undoTarget?.toastId === toast.toastId,
-        sendFailed: sendFailed("undo"),
-      };
+      return withCountdown(
+        {
+          kind: "shown",
+          toastId: toast.toastId,
+          fittedSize: toast.fittedSize ?? null,
+          undoPending: this.undoTarget?.toastId === toast.toastId,
+          sendFailed: sendFailed("undo"),
+        },
+        { expiresAtMs: toast.expiresAtMs, hold: toast.hold ?? null },
+        toast.lifetimeMs,
+      );
     }
     return { kind: "hidden" };
   }
@@ -1015,8 +1184,65 @@ export class AutoFitToastController {
     }
     this.lastView = next;
     this.lastSynced = this.synced;
+    this.armLease();
     for (const listener of [...this.listeners]) {
       listener(next);
     }
   }
+
+  // ---- 提示面租约（#214） ----
+
+  /** 提示面有卡且已同步、见过提示时保持续租定时器；变空就停。 */
+  private armLease(): void {
+    const needed =
+      this.leaseAvailable &&
+      this.client.renewToastSurfaceLease !== undefined &&
+      this.synced &&
+      this.high !== null &&
+      !isToastSurfaceEmpty(this.lastView, this.retainedCache);
+    if (!needed) {
+      this.cancelLease?.();
+      this.cancelLease = null;
+      return;
+    }
+    if (this.cancelLease === null) {
+      this.cancelLease = this.setTimer(() => this.renewLease(), TOAST_SURFACE_LEASE_INTERVAL_MAX_MS);
+    }
+  }
+
+  private renewLease(): void {
+    this.cancelLease = null;
+    const renew = this.client.renewToastSurfaceLease;
+    const high = this.high;
+    if (this.disposed || renew === undefined || high === null || !this.leaseAvailable) {
+      return;
+    }
+    renew
+      .call(this.client, { sessionId: high.sessionId, lastToastSeq: high.toastSeq, lastRevision: high.revision })
+      .then(
+        () => undefined,
+        (error: unknown) => {
+          // 首次失败即停用、不重试：旧卡可能被原生兜底提前收走，属于可接受的降级。
+          this.leaseAvailable = false;
+          this.cancelLease?.();
+          this.cancelLease = null;
+          if (!this.disposed) {
+            this.onError("renew_toast_surface_lease", error);
+          }
+        },
+      );
+    this.armLease();
+  }
+}
+
+/** 快照带 lifetimeMs 时给视图附上倒计时数据；没有就不画条。 */
+function withCountdown<T extends object>(
+  view: T,
+  timeline: { expiresAtMs: number | null; hold: AutoFitToastHold | null } | null,
+  lifetimeMs: number | undefined,
+): T & { countdown?: CountdownSource } {
+  if (timeline === null || timeline.expiresAtMs === null || lifetimeMs === undefined) {
+    return view;
+  }
+  return { ...view, countdown: { lifetimeMs, expiresAtMs: timeline.expiresAtMs, hold: timeline.hold } };
 }

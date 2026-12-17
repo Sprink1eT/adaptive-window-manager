@@ -90,7 +90,7 @@ const ALLOWED_UNMATCHED: Record<string, { count: number; reason: string }> = {
   "failure-lifecycle-open-main-and-close": { count: 1, reason: "提示已关闭后点打开适窗被忽略，生产不发请求" },
   "open-main-on-shown-rejected": { count: 1, reason: "普通提示上没有打开适窗，生产不发请求" },
   "stale-pulls-and-responses-audit": { count: 1, reason: "旧订阅代的撤销响应：旧控制器已释放" },
-  "hover-race-out-of-order-responses": { count: 1, reason: "悬停请求串行，release 合并后少发一条" },
+  "hover-pause-race-out-of-order-responses": { count: 1, reason: "悬停请求串行，release 合并后少发一条" },
 };
 
 /** 提示窗里没有对应物的步骤。 */
@@ -122,7 +122,7 @@ const NOT_TOAST_WINDOW: Record<string, string> = {
  * 所以那一步“在途动作”仍是 hold；最终状态（释放、修订号 3、照常显示）与参考一致。
  */
 const KEY_DEVIATIONS: Record<string, { step: number; key: string; reason: string }[]> = {
-  "hover-race-out-of-order-responses": [
+  "hover-pause-race-out-of-order-responses": [
     { step: 4, key: "pendingHoverAction", reason: "悬停请求串行：release 等 hold 响应后再发" },
   ],
 };
@@ -270,7 +270,8 @@ describe("生产提示控制器 × 共享状态场景", () => {
     for (const name of [...Object.keys(KEY_DEVIATIONS), ...Object.keys(ALLOWED_UNMATCHED)]) {
       expect(names.has(name), name).toBe(true);
     }
-    expect(toastScenarios.length).toBeGreaterThanOrEqual(20);
+    // #214 用 2 条按新算术移植的场景替换了 5 条旧悬停场景。
+    expect(toastScenarios.length).toBeGreaterThanOrEqual(18);
   });
 
   it("样例期望里的每个字段都已归类：要么对拍，要么在不对拍清单里写明原因", () => {

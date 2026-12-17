@@ -13,10 +13,12 @@ import {
 import { CONTRACT_VERSION } from "./types";
 import { isContractCompatible } from "./validate";
 
-/** 悬停保活硬上限（毫秒）：相对 issuedAtMs，契约常量而非线缆字段。 */
-export const AUTO_FIT_HARD_CAP_MS = 60000;
-/** release 后的常规短超时（毫秒）：相对后端处理 release 的时刻。 */
-export const AUTO_FIT_RELEASE_GRACE_MS = 2000;
+/** 一次连续悬停最多暂停的时长（毫秒，#214）：resumeAtMs = startedAtMs + 此值。 */
+export const AUTO_FIT_HOLD_PAUSE_CAP_MS = 30000;
+/** 每次续租把原生兜底至少推迟到 now + 此值（毫秒，#214）。 */
+export const TOAST_SURFACE_LEASE_GRACE_MS = 15000;
+/** 前端续租的最大间隔（毫秒，#214）。 */
+export const TOAST_SURFACE_LEASE_INTERVAL_MAX_MS = 10000;
 
 export const AUTO_FIT_TOAST_PHASES = [
   "shown",
@@ -54,6 +56,13 @@ export const OPEN_MAIN_FOR_UNDO_RESULTS = [
   "stale_state",
 ] as const;
 export const REPORT_TOAST_SURFACE_EMPTY_RESULTS = ["hidden", "still_active", "stale_state"] as const;
+export const DISMISS_AUTO_FIT_TOAST_RESULTS = [
+  "dismissed",
+  "already_dismissed",
+  "already_ended",
+  "stale_state",
+] as const;
+export const RENEW_TOAST_SURFACE_LEASE_RESULTS = ["renewed", "not_needed", "stale_state"] as const;
 export const AUTO_FIT_FAILURE_CATEGORIES = [
   "window_closed",
   "blocked_by_system",
@@ -110,6 +119,8 @@ export type OpenMainForUndoResult = (typeof OPEN_MAIN_FOR_UNDO_RESULTS)[number];
 export type ReportToastSurfaceEmptyResult =
   (typeof REPORT_TOAST_SURFACE_EMPTY_RESULTS)[number];
 export type AutoFitFailureCategory = (typeof AUTO_FIT_FAILURE_CATEGORIES)[number];
+export type DismissAutoFitToastResult = (typeof DISMISS_AUTO_FIT_TOAST_RESULTS)[number];
+export type RenewToastSurfaceLeaseResult = (typeof RENEW_TOAST_SURFACE_LEASE_RESULTS)[number];
 
 export interface AutoFitSnapshot {
   contractVersion: string;
@@ -127,6 +138,13 @@ export interface FittedSize {
   height: number;
 }
 
+/** 一次悬停暂停（#214）：只在 held 为 true 时出现。 */
+export interface AutoFitToastHold {
+  startedAtMs: number;
+  resumeAtMs: number;
+  remainingMs: number;
+}
+
 export interface AutoFitToastSnapshot {
   contractVersion: string;
   sessionId: string;
@@ -142,6 +160,12 @@ export interface AutoFitToastSnapshot {
   changedAtMs: number;
   fittedSize?: FittedSize;
   failureCategory?: AutoFitFailureCategory;
+  /** 悬停暂停详情（#214），held 为 true 时必带。 */
+  hold?: AutoFitToastHold;
+  /** 签发时的寿命（#214，可选），只用于画倒计时条，undo_failed 不带。 */
+  lifetimeMs?: number;
+  /** 用户点 × 关闭过（#214），只取 true，只出现在 expired、undo_failed、closed。 */
+  dismissed?: true;
 }
 
 export interface UndoAutoFitToastRequest {
@@ -182,6 +206,24 @@ export interface ReportToastSurfaceEmptyRequest {
 export interface ReportToastSurfaceEmptyResponse {
   result: ReportToastSurfaceEmptyResult;
   toast: AutoFitToastSnapshot | null;
+}
+
+export type DismissAutoFitToastRequest = UndoAutoFitToastRequest;
+
+export interface DismissAutoFitToastResponse {
+  result: DismissAutoFitToastResult;
+  toast: AutoFitToastSnapshot | null;
+}
+
+/** 提示面租约请求（#214）：水位两项都必须 ≥1。 */
+export interface RenewToastSurfaceLeaseRequest {
+  sessionId: string;
+  lastToastSeq: number;
+  lastRevision: number;
+}
+
+export interface RenewToastSurfaceLeaseResponse {
+  result: RenewToastSurfaceLeaseResult;
 }
 
 export interface GetAutoFitStateResponse {
@@ -254,6 +296,33 @@ export function parseAutoFitSnapshot(value: unknown): AutoFitSnapshot {
   };
 }
 
+function assertExactKeys(raw: Record<string, unknown>, keys: readonly string[], field: string): void {
+  const actual = Object.keys(raw);
+  if (actual.length !== keys.length || !keys.every((key) => actual.includes(key))) {
+    fail(field);
+  }
+}
+
+function parseHold(value: unknown, issuedAtMs: number, expiresAtMs: number | null): AutoFitToastHold {
+  const raw = recordOf(value, "toast.hold");
+  assertExactKeys(raw, ["startedAtMs", "resumeAtMs", "remainingMs"], "toast.hold");
+  const hold = {
+    startedAtMs: uIntOf(raw.startedAtMs, "toast.hold.startedAtMs"),
+    resumeAtMs: uIntOf(raw.resumeAtMs, "toast.hold.resumeAtMs"),
+    remainingMs: positive(raw.remainingMs, "toast.hold.remainingMs"),
+  };
+  if (hold.startedAtMs < issuedAtMs) {
+    fail("toast.hold.startedAtMs");
+  }
+  if (hold.resumeAtMs !== hold.startedAtMs + AUTO_FIT_HOLD_PAUSE_CAP_MS) {
+    fail("toast.hold.resumeAtMs");
+  }
+  if (expiresAtMs !== hold.resumeAtMs + hold.remainingMs) {
+    fail("toast.expiresAtMs");
+  }
+  return hold;
+}
+
 function parseFittedSize(value: unknown): FittedSize {
   const raw = recordOf(value, "toast.fittedSize");
   const keys = Object.keys(raw);
@@ -285,11 +354,27 @@ export function parseAutoFitToastSnapshot(value: unknown): AutoFitToastSnapshot 
   } else if (expiresAtMs === null || failureCategory !== undefined) {
     fail("toast.failureCategory");
   }
-  if (expiresAtMs !== null && (expiresAtMs <= issuedAtMs || expiresAtMs > issuedAtMs + AUTO_FIT_HARD_CAP_MS)) {
+  if (expiresAtMs !== null && expiresAtMs <= issuedAtMs) {
     fail("toast.expiresAtMs");
   }
-  if (held && (phase !== "shown" || expiresAtMs !== issuedAtMs + AUTO_FIT_HARD_CAP_MS)) {
+  if (held && phase !== "shown") {
     fail("toast.held");
+  }
+  if (held !== (raw.hold !== undefined)) {
+    fail("toast.hold");
+  }
+  const hold = held ? parseHold(raw.hold, issuedAtMs, expiresAtMs) : undefined;
+  let lifetimeMs: number | undefined;
+  if (raw.lifetimeMs !== undefined) {
+    if (phase === "undo_failed") {
+      fail("toast.lifetimeMs");
+    }
+    lifetimeMs = positive(raw.lifetimeMs, "toast.lifetimeMs");
+  }
+  if (raw.dismissed !== undefined) {
+    if (raw.dismissed !== true || !["expired", "undo_failed", "closed"].includes(phase)) {
+      fail("toast.dismissed");
+    }
   }
   const snapshot: AutoFitToastSnapshot = {
     contractVersion: eventVersion(raw.contractVersion),
@@ -310,6 +395,15 @@ export function parseAutoFitToastSnapshot(value: unknown): AutoFitToastSnapshot 
   }
   if (failureCategory !== undefined) {
     snapshot.failureCategory = failureCategory;
+  }
+  if (hold !== undefined) {
+    snapshot.hold = hold;
+  }
+  if (lifetimeMs !== undefined) {
+    snapshot.lifetimeMs = lifetimeMs;
+  }
+  if (raw.dismissed === true) {
+    snapshot.dismissed = true;
   }
   return snapshot;
 }
@@ -338,6 +432,13 @@ export function parseUndoAutoFitToastRequest(value: unknown): UndoAutoFitToastRe
 
 export function parseOpenMainForUndoRequest(value: unknown): OpenMainForUndoRequest {
   return parseBoundRequest(value);
+}
+
+/** 关闭请求（#214）：绑定四字段，精确键集。 */
+export function parseDismissAutoFitToastRequest(value: unknown): DismissAutoFitToastRequest {
+  const base = parseBoundRequest(value);
+  assertExactKeys(recordOf(value, "request"), ["sessionId", "toastId", "undoToken", "expectedRevision"], "request");
+  return base;
 }
 
 export function parseSetAutoFitToastHoldRequest(value: unknown): SetAutoFitToastHoldRequest {
@@ -487,11 +588,58 @@ export function parseReportToastSurfaceEmptyResponse(
       "superseded",
       "closed",
     ];
-    if (response.toast !== null && !terminalPhases.includes(response.toast.phase)) {
+    const toast = response.toast;
+    const dismissedFailure = toast?.phase === "undo_failed" && toast.dismissed === true;
+    if (toast !== null && !terminalPhases.includes(toast.phase) && !dismissedFailure) {
       fail("response.toast.phase");
     }
-  } else {
-    requireToastPhase(response, ["shown", "undo_failed"]);
+  } else if (requireToastPhase(response, ["shown", "undo_failed"]).dismissed === true) {
+    fail("response.toast.dismissed");
   }
   return response;
+}
+
+export function parseDismissAutoFitToastResponse(value: unknown): DismissAutoFitToastResponse {
+  assertNoForbiddenKeys(value, "response");
+  const raw = recordOf(value, "response");
+  assertExactKeys(raw, ["result", "toast"], "response");
+  const response: DismissAutoFitToastResponse = {
+    result: enumOf(raw.result, "response.result", DISMISS_AUTO_FIT_TOAST_RESULTS),
+    toast: toastOf(raw),
+  };
+  if (response.result === "stale_state") {
+    return response;
+  }
+  if (response.result === "dismissed") {
+    if (requireToastPhase(response, ["expired", "undo_failed"]).dismissed !== true) {
+      fail("response.toast.dismissed");
+    }
+  } else if (response.result === "already_dismissed") {
+    if (requireToastPhase(response, ["expired", "undo_failed", "closed"]).dismissed !== true) {
+      fail("response.toast.dismissed");
+    }
+  } else if (
+    requireToastPhase(response, ["consumed", "expired", "superseded", "closed"]).dismissed === true
+  ) {
+    fail("response.toast.dismissed");
+  }
+  return response;
+}
+
+export function parseRenewToastSurfaceLeaseRequest(value: unknown): RenewToastSurfaceLeaseRequest {
+  assertNoForbiddenKeys(value, "request");
+  const raw = recordOf(value, "request");
+  assertExactKeys(raw, ["sessionId", "lastToastSeq", "lastRevision"], "request");
+  return {
+    sessionId: nonEmpty(raw.sessionId, "request.sessionId"),
+    lastToastSeq: positive(raw.lastToastSeq, "request.lastToastSeq"),
+    lastRevision: positive(raw.lastRevision, "request.lastRevision"),
+  };
+}
+
+export function parseRenewToastSurfaceLeaseResponse(value: unknown): RenewToastSurfaceLeaseResponse {
+  assertNoForbiddenKeys(value, "response");
+  const raw = recordOf(value, "response");
+  assertExactKeys(raw, ["result"], "response");
+  return { result: enumOf(raw.result, "response.result", RENEW_TOAST_SURFACE_LEASE_RESULTS) };
 }

@@ -3,16 +3,20 @@
 // 绝不调用 focus()、不请求激活窗口：不抢焦点由原生端以不激活方式显示窗口来保证，
 // 这里也不给任何元素设 autoFocus。按钮仍是普通 <button>，用户自己 Tab 过来时可用键盘操作。
 // 叠放（ADR 0011 第 3 节）：较早的提示在上、当前一轮在下；较早的普通提示只写“已有新的适配”，
-// 无按钮、不响应悬停；较早的失败提示保留“打开适窗”。只有当前一轮的卡片带 role="status"。
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+// 较早的失败提示保留“打开适窗”。只有当前一轮的卡片带 role="status"。
+// #214：悬停暂停倒计时，倒计时条冻结；每张卡（“已撤销”除外）有可聚焦的 ×，不做划动关闭。
+// 较早的普通提示也响应悬停，只在本地暂停，不发命令。
+import { useEffect, useReducer, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 
 import {
   isToastSurfaceEmpty,
   type AutoFitToastController,
+  type CountdownSource,
   type RetainedView,
   type ToastView as ToastViewState,
 } from "./toast-controller";
 import { FAILURE_TEXT, TOAST_TEXT, sizeReadout } from "./texts";
+import { toastCountdown } from "./toast-timeline";
 
 export interface ToastViewProps {
   controller: AutoFitToastController;
@@ -22,6 +26,14 @@ export interface ToastViewProps {
   onVisibilityChange?: (visible: boolean) => void;
   /** 退场定时器，测试注入受控时钟；默认 setTimeout。 */
   setTimer?: (callback: () => void, delayMs: number) => () => void;
+  /** 本地时钟，只用来画倒计时条；默认 Date.now。 */
+  now?: () => number;
+}
+
+type Timer = (callback: () => void, delayMs: number) => () => void;
+
+function defaultNow(): number {
+  return Date.now();
 }
 
 function defaultTimer(callback: () => void, delayMs: number): () => void {
@@ -59,7 +71,13 @@ function usePresence(
   return { shown: exiting ? lastVisible : view, exiting };
 }
 
-export function ToastView({ controller, exitMs, onVisibilityChange, setTimer = defaultTimer }: ToastViewProps) {
+export function ToastView({
+  controller,
+  exitMs,
+  onVisibilityChange,
+  setTimer = defaultTimer,
+  now = defaultNow,
+}: ToastViewProps) {
   const subscribe = (listener: () => void) => controller.subscribe(listener);
   const view = useSyncExternalStore(subscribe, () => controller.view());
   const synced = useSyncExternalStore(subscribe, () => controller.isSynced());
@@ -85,20 +103,84 @@ export function ToastView({ controller, exitMs, onVisibilityChange, setTimer = d
   return (
     <div className="toast-stack">
       {retained.map((item) => (
-        <RetainedCard key={item.toastId} item={item} controller={controller} />
+        <RetainedCard key={item.toastId} item={item} controller={controller} now={now} setTimer={setTimer} />
       ))}
       {shown.kind !== "hidden" && (
-        <CurrentCard key={shown.toastId} shown={shown} exiting={exiting} controller={controller} />
+        <CurrentCard
+          key={shown.toastId}
+          shown={shown}
+          exiting={exiting}
+          controller={controller}
+          now={now}
+          setTimer={setTimer}
+        />
       )}
     </div>
   );
 }
 
-function RetainedCard({ item, controller }: { item: RetainedView; controller: AutoFitToastController }) {
+/** 每张卡的 ×（符号由样式画出）：普通按钮，点击或 Enter / Space 关闭；不请求焦点。 */
+function CloseButton({ onClose, disabled = false }: { onClose: () => void; disabled?: boolean }) {
+  return (
+    <button type="button" className="toast-close" aria-label={TOAST_TEXT.close} disabled={disabled} onClick={onClose} />
+  );
+}
+
+/**
+ * 倒计时条（#214）：比例 = 剩余 / 签发寿命。走动时用 CSS 动画从当前比例线性缩到 0；
+ * 暂停时静止，到恢复时刻重画一次接着走。没有 lifetimeMs 时不画。
+ */
+function CountdownBar({ source, now, setTimer }: { source: CountdownSource; now: () => number; setTimer: Timer }) {
+  const [, redraw] = useReducer((count: number) => count + 1, 0);
+  const at = now();
+  const countdown = toastCountdown(source, at);
+  const resumeAtMs = source.hold?.resumeAtMs ?? null;
+  const waitMs = countdown.frozen && resumeAtMs !== null ? resumeAtMs - at : null;
+  useEffect(() => (waitMs === null ? undefined : setTimer(redraw, Math.max(0, waitMs))), [waitMs, setTimer]);
+  if (countdown.barFraction === null || countdown.remainingMs === null) {
+    return null;
+  }
+  const running = !countdown.frozen && countdown.remainingMs > 0;
+  return (
+    <div className="toast-countdown" aria-hidden="true" data-frozen={countdown.frozen ? "true" : undefined}>
+      <span
+        key={`${source.expiresAtMs}:${countdown.frozen ? "frozen" : "running"}`}
+        className="toast-countdown__fill"
+        data-running={running ? "true" : undefined}
+        style={
+          {
+            "--toast-countdown-from": countdown.barFraction,
+            "--toast-countdown-ms": `${countdown.remainingMs}ms`,
+          } as CSSProperties
+        }
+      />
+    </div>
+  );
+}
+
+function RetainedCard({
+  item,
+  controller,
+  now,
+  setTimer,
+}: {
+  item: RetainedView;
+  controller: AutoFitToastController;
+  now: () => number;
+  setTimer: Timer;
+}) {
   if (item.kind === "superseded") {
     return (
-      <section className="toast-card" data-phase="superseded" data-stacked="older">
+      <section
+        className="toast-card"
+        data-phase="superseded"
+        data-stacked="older"
+        onPointerEnter={() => controller.pointerEnterRetained(item.toastId)}
+        onPointerLeave={() => controller.pointerLeaveRetained(item.toastId)}
+      >
         <p className="toast-message">{TOAST_TEXT.superseded}</p>
+        <CloseButton onClose={() => controller.dismissRetained(item.toastId)} />
+        {item.countdown !== undefined && <CountdownBar source={item.countdown} now={now} setTimer={setTimer} />}
       </section>
     );
   }
@@ -113,6 +195,7 @@ function RetainedCard({ item, controller }: { item: RetainedView; controller: Au
       >
         {TOAST_TEXT.openMain}
       </button>
+      <CloseButton onClose={() => controller.dismissRetained(item.toastId)} />
       {item.sendFailed && <p className="toast-note">{TOAST_TEXT.openMainNotSent}</p>}
     </section>
   );
@@ -122,10 +205,14 @@ function CurrentCard({
   shown,
   exiting,
   controller,
+  now,
+  setTimer,
 }: {
   shown: Exclude<ToastViewState, { kind: "hidden" }>;
   exiting: boolean;
   controller: AutoFitToastController;
+  now: () => number;
+  setTimer: Timer;
 }) {
   const leaving = exiting || (shown.kind === "undone" && shown.leaving);
   return (
@@ -161,7 +248,11 @@ function CurrentCard({
           >
             {TOAST_TEXT.undo}
           </button>
+          <CloseButton disabled={exiting} onClose={() => controller.dismissCurrent()} />
           {shown.sendFailed && <p className="toast-note">{TOAST_TEXT.undoNotSent}</p>}
+          {shown.countdown !== undefined && !exiting && (
+            <CountdownBar source={shown.countdown} now={now} setTimer={setTimer} />
+          )}
         </>
       )}
       {shown.kind === "undone" && <p className="toast-message">{TOAST_TEXT.undone}</p>}
@@ -176,6 +267,7 @@ function CurrentCard({
           >
             {TOAST_TEXT.openMain}
           </button>
+          <CloseButton disabled={exiting} onClose={() => controller.dismissCurrent()} />
           {shown.sendFailed && <p className="toast-note">{TOAST_TEXT.openMainNotSent}</p>}
         </>
       )}

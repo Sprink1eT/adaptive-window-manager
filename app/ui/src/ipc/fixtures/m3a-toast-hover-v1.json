@@ -2502,5 +2502,284 @@
         "barFraction": null
       }
     }
+  ],
+  "state_scenarios": [
+    {
+      "name": "hold-pause-release-and-stale-timer",
+      "steps": [
+        {
+          "kind": "subscribeFresh"
+        },
+        {
+          "kind": "tick",
+          "nowMs": 1760000001500
+        },
+        {
+          "kind": "pushToast",
+          "sourceGeneration": 1,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "toastId": "toast-1",
+            "toastSeq": 1,
+            "undoToken": "undo-token-toast-1",
+            "revision": 1,
+            "phase": "shown",
+            "held": false,
+            "issuedAtMs": 1760000001000,
+            "expiresAtMs": 1760000011000,
+            "affectedCount": 1,
+            "changedAtMs": 1760000001000,
+            "fittedSize": {
+              "width": 820,
+              "height": 640
+            },
+            "lifetimeMs": 10000
+          },
+          "expect": {
+            "toastId": "toast-1",
+            "promptVisible": true,
+            "held": false,
+            "fittedSize": {
+              "width": 820,
+              "height": 640
+            }
+          }
+        },
+        {
+          "kind": "mouseEnter",
+          "nowMs": 1760000002000,
+          "expect": {
+            "pendingHoverAction": "hold",
+            "promptVisible": true
+          }
+        },
+        {
+          "kind": "hoverResponse",
+          "sourceGeneration": 1,
+          "response": {
+            "result": "held",
+            "toast": {
+              "contractVersion": "1.0.0",
+              "sessionId": "session-1",
+              "toastId": "toast-1",
+              "toastSeq": 1,
+              "undoToken": "undo-token-toast-1",
+              "revision": 2,
+              "phase": "shown",
+              "held": true,
+              "issuedAtMs": 1760000001000,
+              "expiresAtMs": 1760000041000,
+              "affectedCount": 1,
+              "changedAtMs": 1760000002000,
+              "fittedSize": {
+                "width": 820,
+                "height": 640
+              },
+              "lifetimeMs": 10000,
+              "hold": {
+                "startedAtMs": 1760000002000,
+                "resumeAtMs": 1760000032000,
+                "remainingMs": 9000
+              }
+            }
+          },
+          "expect": {
+            "lastHoverResult": "held",
+            "held": true,
+            "toastRevision": 2,
+            "expiresAtMs": 1760000041000,
+            "pendingHoverAction": null,
+            "promptVisible": true
+          }
+        },
+        {
+          "kind": "tick",
+          "nowMs": 1760000020000,
+          "expect": {
+            "promptVisible": true
+          }
+        },
+        {
+          "kind": "timerFire",
+          "nowMs": 1760000020000,
+          "toastId": "toast-1",
+          "revision": 1,
+          "expiresAtMs": 1760000011000,
+          "expect": {
+            "ignoredStaleTimer": 1,
+            "promptVisible": true
+          }
+        },
+        {
+          "kind": "mouseLeave",
+          "nowMs": 1760000021000,
+          "expect": {
+            "pendingHoverAction": "release"
+          }
+        },
+        {
+          "kind": "hoverResponse",
+          "sourceGeneration": 1,
+          "response": {
+            "result": "released",
+            "toast": {
+              "contractVersion": "1.0.0",
+              "sessionId": "session-1",
+              "toastId": "toast-1",
+              "toastSeq": 1,
+              "undoToken": "undo-token-toast-1",
+              "revision": 3,
+              "phase": "shown",
+              "held": false,
+              "issuedAtMs": 1760000001000,
+              "expiresAtMs": 1760000030000,
+              "affectedCount": 1,
+              "changedAtMs": 1760000021000,
+              "fittedSize": {
+                "width": 820,
+                "height": 640
+              },
+              "lifetimeMs": 10000
+            }
+          },
+          "expect": {
+            "lastHoverResult": "released",
+            "held": false,
+            "toastRevision": 3,
+            "expiresAtMs": 1760000030000,
+            "promptVisible": true
+          }
+        },
+        {
+          "kind": "timerFire",
+          "nowMs": 1760000029500,
+          "toastId": "toast-1",
+          "revision": 3,
+          "expiresAtMs": 1760000030000,
+          "expect": {
+            "promptVisible": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "hover-pause-race-out-of-order-responses",
+      "steps": [
+        {
+          "kind": "subscribeFresh"
+        },
+        {
+          "kind": "tick",
+          "nowMs": 1760000001500
+        },
+        {
+          "kind": "pushToast",
+          "sourceGeneration": 1,
+          "snapshot": {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "toastId": "toast-1",
+            "toastSeq": 1,
+            "undoToken": "undo-token-toast-1",
+            "revision": 1,
+            "phase": "shown",
+            "held": false,
+            "issuedAtMs": 1760000001000,
+            "expiresAtMs": 1760000011000,
+            "affectedCount": 1,
+            "changedAtMs": 1760000001000,
+            "fittedSize": {
+              "width": 820,
+              "height": 640
+            },
+            "lifetimeMs": 10000
+          }
+        },
+        {
+          "kind": "mouseEnter",
+          "nowMs": 1760000002000,
+          "expect": {
+            "pendingHoverAction": "hold"
+          }
+        },
+        {
+          "kind": "mouseLeave",
+          "nowMs": 1760000002500,
+          "expect": {
+            "pendingHoverAction": "release"
+          }
+        },
+        {
+          "kind": "hoverResponse",
+          "sourceGeneration": 1,
+          "response": {
+            "result": "released",
+            "toast": {
+              "contractVersion": "1.0.0",
+              "sessionId": "session-1",
+              "toastId": "toast-1",
+              "toastSeq": 1,
+              "undoToken": "undo-token-toast-1",
+              "revision": 3,
+              "phase": "shown",
+              "held": false,
+              "issuedAtMs": 1760000001000,
+              "expiresAtMs": 1760000011500,
+              "affectedCount": 1,
+              "changedAtMs": 1760000002500,
+              "fittedSize": {
+                "width": 820,
+                "height": 640
+              },
+              "lifetimeMs": 10000
+            }
+          },
+          "expect": {
+            "lastHoverResult": "released",
+            "toastRevision": 3,
+            "promptVisible": true,
+            "pendingHoverAction": null
+          }
+        },
+        {
+          "kind": "hoverResponse",
+          "sourceGeneration": 1,
+          "response": {
+            "result": "held",
+            "toast": {
+              "contractVersion": "1.0.0",
+              "sessionId": "session-1",
+              "toastId": "toast-1",
+              "toastSeq": 1,
+              "undoToken": "undo-token-toast-1",
+              "revision": 2,
+              "phase": "shown",
+              "held": true,
+              "issuedAtMs": 1760000001000,
+              "expiresAtMs": 1760000041000,
+              "affectedCount": 1,
+              "changedAtMs": 1760000002000,
+              "fittedSize": {
+                "width": 820,
+                "height": 640
+              },
+              "lifetimeMs": 10000,
+              "hold": {
+                "startedAtMs": 1760000002000,
+                "resumeAtMs": 1760000032000,
+                "remainingMs": 9000
+              }
+            }
+          },
+          "expect": {
+            "lastHoverResult": "held",
+            "toastRevision": 3,
+            "droppedStaleToastResponseSnapshot": 1,
+            "promptVisible": true
+          }
+        }
+      ]
+    }
   ]
 }

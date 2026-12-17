@@ -246,6 +246,71 @@ body[data-view="toast"] .toast-stack:has(> :nth-child(2)) .toast-card {
   color: var(--color-text-secondary);
 }
 
+/* 每张卡的 ×（#214）：普通按钮，可 Tab 到达，焦点框与其他按钮一致。 */
+.toast-close {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: var(--space-xl);
+  height: var(--space-xl);
+  padding: 0;
+  border: var(--border-hairline) solid transparent;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--color-text-secondary);
+  font: inherit;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.toast-close::before {
+  content: "×";
+}
+
+.toast-close:hover {
+  background: var(--color-surface-2);
+}
+
+.toast-close:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.toast-close:focus-visible {
+  outline: var(--border-focus-ring) solid var(--color-accent);
+  outline-offset: var(--border-focus-ring);
+}
+
+/* 倒计时条（#214）：剩余 / 签发寿命。悬停暂停时静止，走动时线性缩到 0。 */
+.toast-countdown {
+  flex-basis: 100%;
+  height: var(--border-focus-ring);
+  overflow: hidden;
+  border-radius: var(--radius-control);
+  background: var(--color-divider);
+}
+
+.toast-countdown__fill {
+  display: block;
+  height: 100%;
+  background: var(--color-text-secondary);
+  transform-origin: left center;
+  transform: scaleX(var(--toast-countdown-from));
+}
+
+.toast-countdown__fill[data-running="true"] {
+  animation: toast-countdown var(--toast-countdown-ms) linear forwards;
+}
+
+@keyframes toast-countdown {
+  from {
+    transform: scaleX(var(--toast-countdown-from));
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
 @keyframes toast-in {
   from {
     opacity: 0;
@@ -257,6 +322,7 @@ body[data-view="toast"] .toast-stack:has(> :nth-child(2)) .toast-card {
 
 @media (prefers-reduced-motion: reduce) {
   .toast-card,
+  .toast-countdown__fill,
   .readout,
   .button {
     animation: none;
@@ -265,6 +331,7 @@ body[data-view="toast"] .toast-stack:has(> :nth-child(2)) .toast-card {
 }
 
 :root[data-motion="reduce"] .toast-card,
+:root[data-motion="reduce"] .toast-countdown__fill,
 :root[data-motion="reduce"] .readout,
 :root[data-motion="reduce"] .button {
   animation: none;

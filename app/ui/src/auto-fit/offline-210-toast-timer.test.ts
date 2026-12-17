@@ -198,6 +198,8 @@ async function setupMock(
   const clock = new CountingClock(ISSUED + 1000);
   const backend = new MockAutoFitBackend({ nowMs: clock.now, schedule: null });
   const base = backend.toastClient();
+  // 这里逐条清点显示与淘汰的计时器；提示面租约的计时器（#214）另由 toast-hover-close 测试覆盖。
+  delete base.renewToastSurfaceLease;
   const controller = new AutoFitToastController({
     client: wrap === undefined ? base : wrap(base),
     now: clock.now,

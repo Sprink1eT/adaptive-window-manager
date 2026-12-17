@@ -1,5 +1,5 @@
 // M3a 自动适配的前端调用接口（#171）：提示窗与主窗各拿一个最小接口，
-// 按契约授权矩阵拆开——提示窗只碰提示的 5 条命令与提示事件，主窗只读开关快照。
+// 按契约授权矩阵拆开——提示窗只碰提示的 7 条命令与提示事件，主窗只读开关快照。
 // 真实适配器直调 Tauri invoke/listen，结果先过 m3a-auto-fit-shapes 的校验器；
 // 命令与事件由 #170 注册，注册前真实调用会被 Tauri 拒绝，收敛为契约错误。
 import { invoke } from "@tauri-apps/api/core";
@@ -10,18 +10,24 @@ import { invalidResponseError, toIpcError } from "./errors";
 import {
   parseAutoFitSnapshot,
   parseAutoFitToastSnapshot,
+  parseDismissAutoFitToastResponse,
   parseGetAutoFitStateResponse,
   parseGetAutoFitToastStateResponse,
   parseOpenMainForUndoResponse,
+  parseRenewToastSurfaceLeaseResponse,
   parseReportToastSurfaceEmptyResponse,
   parseSetAutoFitToastHoldResponse,
   parseUndoAutoFitToastResponse,
   type AutoFitSnapshot,
   type AutoFitToastSnapshot,
+  type DismissAutoFitToastRequest,
+  type DismissAutoFitToastResponse,
   type GetAutoFitStateResponse,
   type GetAutoFitToastStateResponse,
   type OpenMainForUndoRequest,
   type OpenMainForUndoResponse,
+  type RenewToastSurfaceLeaseRequest,
+  type RenewToastSurfaceLeaseResponse,
   type ReportToastSurfaceEmptyRequest,
   type ReportToastSurfaceEmptyResponse,
   type SetAutoFitToastHoldRequest,
@@ -49,6 +55,10 @@ export interface AutoFitToastClient {
   /** 提示面已空（含退场动画结束、叠放里也没有旧提示）时报告已观察水位，由后端复核后不激活地隐藏提示窗。 */
   reportToastSurfaceEmpty(request: ReportToastSurfaceEmptyRequest): Promise<ReportToastSurfaceEmptyResponse>;
   onToastChanged(handler: (toast: AutoFitToastSnapshot) => void): Promise<Unsubscribe>;
+  /** 关闭一张卡（#214）。可选：旧后端或测试替身没有时，× 只在本地移除。 */
+  dismissToast?(request: DismissAutoFitToastRequest): Promise<DismissAutoFitToastResponse>;
+  /** 提示面租约（#214）。可选：没有时不续租，旧卡可能被原生兜底提前收走。 */
+  renewToastSurfaceLease?(request: RenewToastSurfaceLeaseRequest): Promise<RenewToastSurfaceLeaseResponse>;
 }
 
 /** 主窗只读的开关快照。切换命令契约不设（托盘是唯一入口，写入留到 M5）。 */
@@ -115,6 +125,14 @@ export class TauriAutoFitToastClient implements AutoFitToastClient {
 
   onToastChanged(handler: (toast: AutoFitToastSnapshot) => void): Promise<Unsubscribe> {
     return subscribe(AUTO_FIT_EVENTS.toastChanged, parseAutoFitToastSnapshot, handler);
+  }
+
+  dismissToast(request: DismissAutoFitToastRequest): Promise<DismissAutoFitToastResponse> {
+    return call("dismiss_auto_fit_toast", request, parseDismissAutoFitToastResponse);
+  }
+
+  renewToastSurfaceLease(request: RenewToastSurfaceLeaseRequest): Promise<RenewToastSurfaceLeaseResponse> {
+    return call("renew_toast_surface_lease", request, parseRenewToastSurfaceLeaseResponse);
   }
 }
 

@@ -12,6 +12,8 @@ export const TOAST_TEXT = {
   /** 用户点的命令没能发到后端（不是撤销本身失败）。 */
   undoNotSent: "没能撤销，可以再试一次",
   openMainNotSent: "没能打开适窗，可以再试一次",
+  /** 每张卡上 × 的可访问名称（#214）。 */
+  close: "关闭这条提示",
 } as const;
 
 /** 失败提示文字，按契约 failureCategory 四类（ADR 0010 第 6 节表格）。 */

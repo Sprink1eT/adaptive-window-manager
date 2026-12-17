@@ -86,6 +86,7 @@ export function ToastHost({
       exitMs={exitMs(forceReducedMotion)}
       onVisibilityChange={handleVisibility}
       setTimer={setTimer}
+      now={now}
     />
   );
 }
