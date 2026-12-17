@@ -57,6 +57,12 @@ mod retirement;
 #[path = "auto_fit_toast_check/retirement_rules.rs"]
 mod retirement_rules;
 #[cfg(windows)]
+#[path = "auto_fit_toast_check/stack.rs"]
+mod stack;
+#[cfg(windows)]
+#[path = "auto_fit_toast_check/stack_rules.rs"]
+mod stack_rules;
+#[cfg(windows)]
 #[path = "auto_fit_toast_check/target_style.rs"]
 mod target_style;
 #[cfg(windows)]
@@ -387,9 +393,13 @@ fn run_phases(
     };
     let completed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         println!("STAGE name=entry");
-        let baseline = match mode {
-            receipt::Mode::Legacy => phases::focus_baseline(&mut ctx),
-            _ => receipt::focus_baseline(&mut ctx, &handle),
+        let (baseline, stack_surface) = match mode {
+            receipt::Mode::Legacy => (phases::focus_baseline(&mut ctx), None),
+            receipt::Mode::Stack { .. } => {
+                let surface = stack::primary_surface(&ctx, &handle);
+                (receipt::focus_baseline_at(&mut ctx, surface), Some(surface))
+            }
+            _ => (receipt::focus_baseline(&mut ctx, &handle), None),
         };
         ctx.require_quiet();
         println!("STAGE name=seed");
@@ -401,6 +411,14 @@ fn run_phases(
                 phases::adapt_and_undo(&mut ctx, &handle, baseline, &monitor);
                 phases::failure_open(&mut ctx, &handle);
             }
+            receipt::Mode::Stack { click } => stack::run(
+                &mut ctx,
+                &handle,
+                baseline,
+                &monitor,
+                stack_surface.unwrap_or_else(|| fail("stack_primary_surface_missing")),
+                click,
+            ),
             _ => receipt::run(&mut ctx, &handle, baseline, mode),
         }
     }))
@@ -470,8 +488,10 @@ fn run(mode: Option<receipt::Mode>) -> i32 {
             Err(_) => 1,
         },
     };
-    if matches!(mode, Some(receipt::Mode::Outside | receipt::Mode::Undo))
-        && !receipt::summarize_height_log(&root)
+    if matches!(
+        mode,
+        Some(receipt::Mode::Outside | receipt::Mode::Undo | receipt::Mode::Stack { .. })
+    ) && !receipt::summarize_height_log(&root)
         && code == 0
     {
         code = 1;
@@ -592,10 +612,16 @@ fn main() {
         }
         [flag] if flag == "--start-undo" => std::process::exit(run(Some(receipt::Mode::Undo))),
         [flag] if flag == "--start-legacy" => std::process::exit(run(Some(receipt::Mode::Legacy))),
+        [flag] if flag == "--start-stack" => {
+            std::process::exit(run(Some(receipt::Mode::Stack { click: false })))
+        }
+        [flag, click] if flag == "--start-stack" && click == "--allow-vacated-click" => {
+            std::process::exit(run(Some(receipt::Mode::Stack { click: true })))
+        }
         [flag] if flag == "--start-cleanup-probe" => std::process::exit(run(None)),
         [flag] if flag == "--help" => {
             println!(
-                "用法: auto_fit_toast_check --start-single-card | --start-undo | --start-legacy | --start-cleanup-probe"
+                "用法: auto_fit_toast_check --start-single-card | --start-undo | --start-legacy | --start-cleanup-probe | --start-stack [--allow-vacated-click]"
             );
         }
         _ => {

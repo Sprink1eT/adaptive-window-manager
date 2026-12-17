@@ -25,6 +25,7 @@ use super::{fail, foreground, is_visible, require, ui, visible_rect, Ctx};
 pub(super) enum Mode {
     Outside,
     Undo,
+    Stack { click: bool },
     Legacy,
 }
 
@@ -88,6 +89,7 @@ pub(super) struct ReceiptWatch {
     toast_rect: Rect,
     region: Rect,
     armed_at: Instant,
+    not_after: Option<Instant>,
     pair: ReceiptPair,
     tally: Arc<Mutex<ClickTally>>,
     result: Sender<Result<u32, &'static str>>,
@@ -95,7 +97,13 @@ pub(super) struct ReceiptWatch {
 
 impl ReceiptWatch {
     pub(super) fn still_valid(&self) -> bool {
-        foreground() == self.receiver && self.frames_kept()
+        self.not_after.is_none_or(|until| Instant::now() < until)
+            && foreground() == self.receiver
+            && self.frames_kept()
+    }
+
+    pub(super) fn clear_hint_after_receipt(&self) -> bool {
+        self.not_after.is_some()
     }
 
     fn frames_kept(&self) -> bool {
@@ -119,20 +127,18 @@ impl ReceiptWatch {
         hwnd: usize,
         message: u32,
         tick: u32,
-        x: i32,
-        y: i32,
+        point: impl FnOnce() -> (i32, i32),
     ) -> Option<Result<(), &'static str>> {
-        const DOWN: u32 = 0x0201;
-        const UP: u32 = 0x0202;
-        if hwnd != self.receiver || !matches!(message, DOWN | UP) {
-            return None;
-        }
-        if !self.pair.in_window_for(tick, 12_000) {
-            return None;
-        }
-        if self.armed_at.elapsed() >= Duration::from_secs(12) {
+        let down = match self.pair.mouse_button(message, hwnd == self.receiver, tick) {
+            Ok(down) => down?,
+            Err(code) => return Some(Err(code)),
+        };
+        if self.armed_at.elapsed() >= Duration::from_secs(12)
+            || self.not_after.is_some_and(|until| Instant::now() >= until)
+        {
             return Some(Err("outside_click_timeout"));
         }
+        let (x, y) = point();
         let sample = ClickSample {
             in_region: contains(self.region, x, y),
             root_hit: ui::window_at(x, y) == self.receiver,
@@ -143,12 +149,12 @@ impl ReceiptWatch {
             .tally
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .record(message == DOWN, sample);
+            .record(down, sample);
         if let Err(code) = recorded {
             return Some(Err(code));
         }
         self.pair
-            .advance(message == DOWN, true)
+            .advance(down, true)
             .map(|paired| paired.then_some(()).ok_or("outside_click_order_invalid"))
     }
 
@@ -177,14 +183,14 @@ fn contains(rect: Rect, x: i32, y: i32) -> bool {
     x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height
 }
 
-fn window_rect(identity: &WindowIdentity) -> Option<Rect> {
+pub(super) fn window_rect(identity: &WindowIdentity) -> Option<Rect> {
     match snapshot_for_identity(identity).ok()?.frame {
         WindowFrame::Current(bounds) => Some(bounds.outer),
         WindowFrame::Minimized { .. } => None,
     }
 }
 
-fn former_toast_rect(handle: &tauri::AppHandle<tauri::Wry>) -> (Rect, f64) {
+pub(super) fn former_toast_rect(handle: &tauri::AppHandle<tauri::Wry>) -> (Rect, f64) {
     let monitor = handle
         .primary_monitor()
         .ok()
@@ -212,7 +218,10 @@ fn former_toast_rect(handle: &tauri::AppHandle<tauri::Wry>) -> (Rect, f64) {
 }
 
 pub(super) fn focus_baseline(ctx: &mut Ctx, handle: &tauri::AppHandle<tauri::Wry>) -> usize {
-    let (rect, scale) = former_toast_rect(handle);
+    focus_baseline_at(ctx, former_toast_rect(handle))
+}
+
+pub(super) fn focus_baseline_at(ctx: &mut Ctx, (rect, scale): (Rect, f64)) -> usize {
     let extra = (48.0 * scale).round() as i32;
     let hwnd = ctx.create(
         0x0000_0080, // WS_EX_TOOLWINDOW：不参与生产业务窗适配。
@@ -284,7 +293,7 @@ pub(super) fn run(
     match mode {
         Mode::Outside => outside(ctx, handle, baseline, lower, &shown.toast_id),
         Mode::Undo => undo(ctx, baseline, lower, &shown.toast_id, original),
-        Mode::Legacy => unreachable!(),
+        Mode::Legacy | Mode::Stack { .. } => unreachable!(),
     }
 }
 
@@ -350,7 +359,7 @@ fn outside(
         "outside_region_hit_mismatch",
     );
     let released_at = wait_outside_click(
-        ctx, baseline, lower, lower_rect, toast_hwnd, toast, rect, region,
+        ctx, baseline, lower, lower_rect, toast_hwnd, toast, rect, region, None,
     );
     ctx.require_active();
     let current = ctx.runtime.auto_fit_toast_state_ipc();
@@ -391,7 +400,12 @@ pub(super) fn wait_outside_click(
     toast: WindowIdentity,
     rect: Rect,
     region: Rect,
+    not_after: Option<Instant>,
 ) -> u32 {
+    require(
+        not_after.is_none_or(|until| Instant::now() < until),
+        "outside_click_timeout",
+    );
     let (result, received) = channel();
     let tally = Arc::new(Mutex::new(ClickTally::default()));
     let watch = ReceiptWatch {
@@ -403,6 +417,7 @@ pub(super) fn wait_outside_click(
         toast_rect: rect,
         region,
         armed_at: Instant::now(),
+        not_after,
         pair: ReceiptPair::default(),
         tally: tally.clone(),
         result,
@@ -416,11 +431,24 @@ pub(super) fn wait_outside_click(
         .present_click(watch, quiet_tick)
         .unwrap_or_else(|code| fail(code));
     println!("STAGE name=outside_click");
-    let result = receive_outside_click(ctx, baseline, lower, lower_rect, toast_hwnd, received);
+    let deadline = Instant::now() + Duration::from_secs(12);
+    let deadline = not_after.map_or(deadline, |until| deadline.min(until));
+    let surface = ReceiptSurface {
+        hwnd: toast_hwnd,
+        exact_frame: not_after.map(|_| (toast, rect)),
+    };
+    let result = receive_outside_click(
+        ctx, baseline, lower, lower_rect, surface, received, deadline,
+    );
     let tally = tally.lock().unwrap_or_else(|error| error.into_inner());
     println!("OBSERVED stage=outside_receipt down={} up={} in_region={} root_hit={} foreground_kept={} frames_kept={} paired={}",
         tally.down, tally.up, tally.inside, tally.root_hit, tally.foreground_kept, tally.frames_kept, tally.paired);
     result.unwrap_or_else(|code| fail(code))
+}
+
+struct ReceiptSurface {
+    hwnd: usize,
+    exact_frame: Option<(WindowIdentity, Rect)>,
 }
 
 fn receive_outside_click(
@@ -428,10 +456,10 @@ fn receive_outside_click(
     baseline: usize,
     lower: WindowIdentity,
     lower_rect: Rect,
-    toast_hwnd: usize,
+    surface: ReceiptSurface,
     received: std::sync::mpsc::Receiver<Result<u32, &'static str>>,
+    deadline: Instant,
 ) -> Result<u32, &'static str> {
-    let deadline = Instant::now() + Duration::from_secs(12);
     loop {
         if ctx.cancelled.load(Ordering::Acquire) {
             return Err("exit_requested");
@@ -445,8 +473,14 @@ fn receive_outside_click(
         if !is_visible(baseline) || window_rect(&lower) != Some(lower_rect) {
             return Err("outside_lower_frame_or_identity_changed");
         }
-        if !is_visible(toast_hwnd) {
+        if !is_visible(surface.hwnd) {
             return Err("outside_surface_not_visible");
+        }
+        if surface
+            .exact_frame
+            .is_some_and(|(identity, rect)| window_rect(&identity) != Some(rect))
+        {
+            return Err("outside_surface_frame_or_identity_changed");
         }
         match received.recv_timeout(left.min(Duration::from_millis(25))) {
             Ok(result) if Instant::now() < deadline => return result,

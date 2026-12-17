@@ -3,6 +3,7 @@
 pub(crate) struct ReceiptPair {
     armed_at: u32,
     pressed: bool,
+    unexpected_input: bool,
 }
 
 impl ReceiptPair {
@@ -12,6 +13,44 @@ impl ReceiptPair {
 
     pub(crate) fn in_window_for(&self, tick: u32, millis: u32) -> bool {
         (1..=millis).contains(&tick.wrapping_sub(self.armed_at))
+    }
+
+    pub(crate) fn mouse_button(
+        &mut self,
+        message: u32,
+        on_receiver: bool,
+        tick: u32,
+    ) -> Result<Option<bool>, &'static str> {
+        if self.unexpected_input {
+            return Err("outside_unexpected_input");
+        }
+        match message {
+            // 只放行指定对照窗在布防后的客户端左键配对。提前的左键不能作证。
+            0x0201 | 0x0202 if on_receiver => Ok(self
+                .in_window_for(tick, 12_000)
+                .then_some(message == 0x0201)),
+            // WM_MOUSEMOVE、WM_NCMOUSEMOVE 和非输入消息不影响配对。
+            // 其余按键、指针动作及输入消息只按种类拒绝，不读取负载。
+            0x007b
+            | 0x00a1..=0x00ad
+            | 0x00ff
+            | 0x0100..=0x0109
+            | 0x010d..=0x010f
+            | 0x0119
+            | 0x0201..=0x020e
+            | 0x0240..=0x0247
+            | 0x024e
+            | 0x024f
+            | 0x0286
+            | 0x0290
+            | 0x0291
+            | 0x0319 => {
+                // 布防同 tick 的其他输入也拒绝，后续对照窗左键不能重置此错误。
+                self.unexpected_input = true;
+                Err("outside_unexpected_input")
+            }
+            _ => Ok(None),
+        }
     }
 
     pub(crate) fn advance(&mut self, is_down: bool, valid: bool) -> Option<bool> {

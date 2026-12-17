@@ -414,3 +414,182 @@ fn closing_a_window_during_retirement_cancels_even_with_a_queued_browser_proof()
         RetirementSignal::Cancel
     );
 }
+
+#[path = "../examples/auto_fit_toast_check/stack_rules.rs"]
+mod stack_rules;
+
+const STACK_SINGLE: wm_core::frame_geometry::Rect = wm_core::frame_geometry::Rect {
+    x: -320,
+    y: 200,
+    width: 320,
+    height: 72,
+};
+
+#[test]
+fn double_stack_preserves_left_width_and_bottom() {
+    let tall = wm_core::frame_geometry::Rect {
+        y: 128,
+        height: 144,
+        ..STACK_SINGLE
+    };
+    let wrong_bottom = wm_core::frame_geometry::Rect { y: 129, ..tall };
+    let wrong_width = wm_core::frame_geometry::Rect { width: 319, ..tall };
+    assert_eq!(stack_rules::growth_region(STACK_SINGLE, wrong_bottom), None);
+    assert_eq!(stack_rules::growth_region(STACK_SINGLE, wrong_width), None);
+    assert_eq!(
+        stack_rules::growth_region(STACK_SINGLE, tall),
+        Some(wm_core::frame_geometry::Rect { height: 72, ..tall })
+    );
+}
+
+#[test]
+fn shrink_needs_a_expired_and_b_not_expired() {
+    assert!(!stack_rules::returned_single(
+        STACK_SINGLE,
+        STACK_SINGLE,
+        999,
+        1000,
+        1500
+    ));
+    assert!(stack_rules::returned_single(
+        STACK_SINGLE,
+        STACK_SINGLE,
+        1000,
+        1000,
+        1500
+    ));
+    assert!(!stack_rules::returned_single(
+        STACK_SINGLE,
+        STACK_SINGLE,
+        1500,
+        1000,
+        1500
+    ));
+}
+
+#[test]
+fn double_stack_requires_adjacent_serials_and_toast_sequences() {
+    assert!(stack_rules::consecutive(2, 3));
+    assert!(!stack_rules::consecutive(2, 4));
+    assert!(!stack_rules::consecutive(2, 2));
+}
+
+#[test]
+fn hidden_host_requires_a_positive_frame_and_no_reshow() {
+    assert!(stack_rules::hidden_positive(false, STACK_SINGLE));
+    assert!(!stack_rules::hidden_positive(true, STACK_SINGLE));
+    assert!(!stack_rules::hidden_positive(
+        false,
+        wm_core::frame_geometry::Rect {
+            height: 0,
+            ..STACK_SINGLE
+        }
+    ));
+}
+
+#[test]
+fn stack_keeps_a_to_b_business_sequence_when_auxiliary_serials_are_accounted_for() {
+    let mut observed = stack_rules::StackObservations::default();
+    assert!(observed.accept_candidate(true));
+    observed.skip(6);
+    observed.skip(6);
+    assert!(observed.accept_candidate(true));
+    assert!(observed.pair_explained(5, 7));
+    assert!(!observed.pair_explained(5, 8));
+    assert!(!observed.pair_explained(7, 5));
+    assert!(!observed.accept_candidate(true));
+}
+
+#[test]
+fn skipped_serial_does_not_supply_a_second_candidate_or_authorize_a_third() {
+    let mut observed = stack_rules::StackObservations::default();
+    assert!(!observed.accept_candidate(false));
+    assert!(observed.accept_candidate(true));
+    observed.skip(11);
+    assert!(!observed.pair_explained(10, 11));
+    assert!(!observed.accept_candidate(false));
+    assert!(observed.accept_candidate(true));
+    assert!(observed.pair_explained(10, 12));
+}
+
+#[test]
+fn vacated_click_accepts_only_area_formerly_inside_the_host_and_now_outside() {
+    let tall = wm_core::frame_geometry::Rect {
+        y: 128,
+        height: 144,
+        ..STACK_SINGLE
+    };
+    let vacancy = wm_core::frame_geometry::Rect { height: 72, ..tall };
+    let inside_host = wm_core::frame_geometry::Rect {
+        y: 220,
+        height: 8,
+        ..tall
+    };
+    let crosses_host = wm_core::frame_geometry::Rect {
+        y: 196,
+        height: 8,
+        ..tall
+    };
+    let outside_old_host = wm_core::frame_geometry::Rect {
+        y: 124,
+        height: 8,
+        ..tall
+    };
+    let empty = wm_core::frame_geometry::Rect {
+        height: 0,
+        ..vacancy
+    };
+    assert_eq!(
+        stack_rules::vacated_click_region(STACK_SINGLE, tall, vacancy),
+        Some(vacancy)
+    );
+    // 尚未缩回时，该带仍在较高宿主内，不能提前布防。
+    assert_eq!(stack_rules::vacated_click_region(tall, tall, vacancy), None);
+    for candidate in [inside_host, crosses_host, outside_old_host, empty] {
+        assert_eq!(
+            stack_rules::vacated_click_region(STACK_SINGLE, tall, candidate),
+            None
+        );
+    }
+}
+
+#[test]
+fn receipt_cannot_credit_left_pair_after_an_owned_window_input_cancels() {
+    for (message, on_receiver) in [
+        (0x0100, true),  // WM_KEYDOWN
+        (0x0104, false), // WM_SYSKEYDOWN
+        (0x0204, true),  // WM_RBUTTONDOWN
+        (0x020a, true),  // WM_MOUSEWHEEL
+        (0x0246, false), // WM_POINTERDOWN
+        (0x0201, false), // WM_LBUTTONDOWN on another fixture
+    ] {
+        let mut pair = ReceiptPair::default();
+        pair.arm(100);
+        assert_eq!(
+            pair.mouse_button(message, on_receiver, 100),
+            Err("outside_unexpected_input")
+        );
+        assert_eq!(
+            pair.mouse_button(0x0201, true, 101),
+            Err("outside_unexpected_input")
+        );
+        assert_eq!(
+            pair.mouse_button(0x0202, true, 102),
+            Err("outside_unexpected_input")
+        );
+    }
+}
+
+#[test]
+fn receipt_allows_mouse_motion_and_keeps_early_left_messages_out_of_the_pair() {
+    let mut pair = ReceiptPair::default();
+    pair.arm(100);
+    assert_eq!(pair.mouse_button(0x0200, true, 101), Ok(None)); // WM_MOUSEMOVE
+    assert_eq!(pair.mouse_button(0x00a0, false, 101), Ok(None)); // WM_NCMOUSEMOVE
+    assert_eq!(pair.mouse_button(0x000f, true, 101), Ok(None)); // WM_PAINT
+    assert_eq!(pair.mouse_button(0x0201, true, 100), Ok(None));
+    let down = pair.mouse_button(0x0201, true, 103).unwrap().unwrap();
+    assert_eq!(pair.advance(down, true), None);
+    let up = pair.mouse_button(0x0202, true, 108).unwrap().unwrap();
+    assert_eq!(pair.advance(up, true), Some(true));
+}

@@ -1,0 +1,663 @@
+//! #266 步骤 2/4 的双卡、原期限收缩与自然隐藏检查。
+use std::sync::mpsc::{channel, RecvTimeoutError, TryRecvError};
+use std::time::{Duration, Instant};
+
+use adaptive_wm::ipc::auto_fit::{AutoFitToastPhase, AutoFitToastSnapshot};
+use adaptive_wm::ipc::types::UndoPhase;
+use adaptive_wm::runtime::logging::now_ms;
+use tauri::Manager;
+use wm_core::frame_geometry::Rect;
+use wm_win::monitor::MonitorInfo;
+use wm_win::window_observation::{ObservationEvent, ObservationSkipReason};
+use wm_win::window_snapshot::WindowIdentity;
+
+use super::receipt::{former_toast_rect, wait_outside_click, window_rect};
+use super::stack_rules::{
+    consecutive, growth_region, hidden_positive, returned_single, same_anchor,
+    vacated_click_region, StackObservations,
+};
+use super::{fail, foreground, is_visible, require, ui, visible_rect, within, Ctx};
+
+const POLL: Duration = Duration::from_millis(25);
+const STABLE_SAMPLES: u32 = 3;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct BoundWindow {
+    hwnd: usize,
+    identity: WindowIdentity,
+    rect: Rect,
+}
+
+struct Target {
+    identity: WindowIdentity,
+    serial: u64,
+    adapted: Rect,
+    app_key: String,
+    toast: AutoFitToastSnapshot,
+    expiry: u64,
+}
+
+struct Scene<'a> {
+    handle: &'a tauri::AppHandle<tauri::Wry>,
+    lower: BoundWindow,
+    host_identity: Option<WindowIdentity>,
+    seeded_rect: Rect,
+    observations: StackObservations,
+}
+
+pub(super) fn primary_surface(ctx: &Ctx, handle: &tauri::AppHandle<tauri::Wry>) -> (Rect, f64) {
+    query_main(
+        ctx,
+        handle,
+        Instant::now() + Duration::from_secs(4),
+        former_toast_rect,
+    )
+}
+
+fn query_main<T: Send + 'static>(
+    ctx: &Ctx,
+    handle: &tauri::AppHandle<tauri::Wry>,
+    deadline: Instant,
+    operation: impl FnOnce(&tauri::AppHandle<tauri::Wry>) -> T + Send + 'static,
+) -> T {
+    ctx.require_quiet();
+    require(Instant::now() < deadline, "stack_tauri_lookup_timeout");
+    let app = handle.clone();
+    let (reply, received) = channel();
+    handle
+        .run_on_main_thread(move || {
+            let value = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| operation(&app)));
+            let _ = reply.send(value.ok());
+        })
+        .unwrap_or_else(|_| fail("stack_tauri_lookup_dispatch"));
+    loop {
+        ctx.require_quiet();
+        let left = deadline
+            .checked_duration_since(Instant::now())
+            .unwrap_or_else(|| fail("stack_tauri_lookup_timeout"));
+        match received.recv_timeout(POLL.min(left)) {
+            Ok(value) => {
+                ctx.require_quiet();
+                require(Instant::now() < deadline, "stack_tauri_lookup_timeout");
+                return value.unwrap_or_else(|| fail("stack_tauri_lookup_unverified"));
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => fail("stack_tauri_lookup_disconnected"),
+        }
+    }
+}
+
+pub(super) fn run(
+    ctx: &mut Ctx,
+    handle: &tauri::AppHandle<tauri::Wry>,
+    baseline: usize,
+    monitor: &MonitorInfo,
+    (former, scale): (Rect, f64),
+    click: bool,
+) {
+    ctx.require_quiet();
+    let identity = ui::owned_identity(baseline).unwrap_or_else(|| fail("stack_lower_identity"));
+    let rect = window_rect(&identity).unwrap_or_else(|| fail("stack_lower_frame"));
+    let mut scene = Scene {
+        handle,
+        lower: BoundWindow {
+            hwnd: baseline,
+            identity,
+            rect,
+        },
+        observations: StackObservations::default(),
+        host_identity: None,
+        seeded_rect: Rect {
+            x: monitor.work_area.x + 120,
+            y: monitor.work_area.y + 90,
+            width: 880,
+            height: 620,
+        },
+    };
+    println!("STAGE name=stack_first");
+    let first = scene.adapt(
+        ctx,
+        1,
+        None,
+        Rect {
+            x: 150,
+            y: 150,
+            width: 380,
+            height: 280,
+        },
+    );
+    let single = scene.stable_host(ctx, &first, None, "stack_first_surface", |rect| {
+        same_anchor(former, rect) && rect.height < former.height
+    });
+    println!(
+        "OBSERVED stage=stack_first_surface primary_dpi={} host={:?} foreground=true",
+        (scale * 96.0).round() as i32,
+        single.rect
+    );
+    scene.wait_for_overlap(ctx, &first, single);
+    println!("STAGE name=stack_second");
+    let second = scene.adapt(
+        ctx,
+        2,
+        Some(first.toast.issued_at_ms),
+        Rect {
+            x: 170,
+            y: 170,
+            width: 360,
+            height: 260,
+        },
+    );
+    scene.observe_pending(ctx);
+    scene.require_pair(&first, &second);
+    scene.require_readback(&first);
+    let double = scene.stable_host(ctx, &second, Some(single), "stack_double_surface", |rect| {
+        now_ms() < first.expiry && growth_region(single.rect, rect).is_some()
+    });
+    println!(
+        "OBSERVED stage=stack_growth primary_dpi={} single={:?} double={:?} foreground=true",
+        (scale * 96.0).round() as i32,
+        single.rect,
+        double.rect
+    );
+
+    let shrunk = scene.wait_for_return(ctx, &first, &second, single, double);
+    let region = growth_region(shrunk.rect, double.rect)
+        .and_then(|band| vacated_click_region(shrunk.rect, double.rect, band))
+        .unwrap_or_else(|| fail("stack_vacated_region"));
+    println!("UNVERIFIED code=stack_internal_gap_unmeasured");
+    println!(
+        "OBSERVED stage=stack_shrink host={:?} vacated={region:?} newer_shown=true foreground=true",
+        shrunk.rect
+    );
+    if click {
+        scene.confirm_vacated_click(ctx, &second, region, shrunk);
+    } else {
+        println!("UNVERIFIED code=stack_vacated_click_not_selected");
+    }
+    scene.wait_for_hide(ctx, &second, shrunk);
+    scene.require_readback(&first);
+    scene.require_readback(&second);
+    scene.require_depth(ctx, 2);
+    scene.observe_pending(ctx);
+}
+
+impl Scene<'_> {
+    fn require_quiet(&self, ctx: &Ctx) {
+        ctx.require_quiet();
+        require(
+            is_visible(self.lower.hwnd)
+                && window_rect(&self.lower.identity) == Some(self.lower.rect),
+            "stack_lower_changed",
+        );
+    }
+
+    fn observe(
+        &mut self,
+        ctx: &Ctx,
+        event: ObservationEvent,
+        expected: Option<WindowIdentity>,
+    ) -> Option<(u64, String)> {
+        match event {
+            ObservationEvent::NewWindowAppeared {
+                identity,
+                window,
+                app_key,
+                ..
+            } => {
+                let known_host =
+                    self.host_identity == Some(identity) && window_rect(&identity).is_some();
+                if expected != Some(identity) && (known_host || ctx.known_auxiliary(identity)) {
+                    self.observations.skip(window.window_id.raw());
+                    return None;
+                }
+                require(
+                    self.observations.accept_candidate(
+                        expected == Some(identity) && window.generation > 0 && app_key.is_some(),
+                    ),
+                    "stack_unexpected_candidate",
+                );
+                Some((
+                    window.window_id.raw(),
+                    app_key
+                        .unwrap_or_else(|| fail("stack_app_key_missing"))
+                        .as_str()
+                        .to_owned(),
+                ))
+            }
+            ObservationEvent::Skipped {
+                window: Some(window),
+                reason:
+                    ObservationSkipReason::PermissionDenied
+                    | ObservationSkipReason::UnknownOrigin
+                    | ObservationSkipReason::ExistingAtStartup,
+            } => {
+                // 原生观察器也给拒绝/已有窗分配全局 serial，不把这些事件视为业务候选。
+                self.observations.skip(window.window_id.raw());
+                None
+            }
+            _ => None,
+        }
+    }
+
+    fn observe_pending(&mut self, ctx: &Ctx) {
+        for _ in 0..256 {
+            ctx.require_active();
+            match ctx.events.try_recv() {
+                Ok(event) => {
+                    self.observe(ctx, event, None);
+                }
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => fail("stack_observation_disconnected"),
+            }
+        }
+        fail("stack_observation_backlog");
+    }
+
+    fn wait_candidate(&mut self, ctx: &Ctx, expected: WindowIdentity) -> (u64, String) {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            self.require_quiet(ctx);
+            let remaining = deadline
+                .checked_duration_since(Instant::now())
+                .unwrap_or_else(|| fail("stack_candidate_timeout"));
+            match ctx.events.recv_timeout(POLL.min(remaining)) {
+                Ok(event) => {
+                    self.require_quiet(ctx);
+                    require(Instant::now() < deadline, "stack_candidate_timeout");
+                    if let Some(candidate) = self.observe(ctx, event, Some(expected)) {
+                        require(
+                            window_rect(&expected).is_some(),
+                            "stack_candidate_identity_changed",
+                        );
+                        return candidate;
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => fail("stack_observation_disconnected"),
+            }
+        }
+    }
+
+    fn adapt(
+        &mut self,
+        ctx: &mut Ctx,
+        seq: u64,
+        first_issued: Option<u64>,
+        original_rect: Rect,
+    ) -> Target {
+        self.require_quiet(ctx);
+        self.observe_pending(ctx);
+        if let Some(issued) = first_issued {
+            require(
+                now_ms()
+                    .checked_sub(issued)
+                    .is_some_and(|age| (4500..=5000).contains(&age)),
+                "stack_second_launch_window",
+            );
+        }
+        let (_, original) = ctx.create_target(original_rect);
+        let identity = original.identity;
+        let (serial, app_key) = self.wait_candidate(ctx, identity);
+        let audit = ctx.wait_outcome(serial);
+        self.require_quiet(ctx);
+        require(
+            audit.adapted && audit.changed,
+            "stack_target_write_unverified",
+        );
+        let bounds = visible_rect(&identity).unwrap_or_else(|| fail("stack_target_frame_missing"));
+        let original_frame = match original.frame {
+            wm_win::window_snapshot::WindowFrame::Current(frame) => frame.visible,
+            _ => fail("stack_target_original_frame"),
+        };
+        require(
+            bounds != original_frame && within(Some(bounds), self.seeded_rect),
+            "stack_target_readback_mismatch",
+        );
+        let toast = ctx
+            .runtime
+            .auto_fit_toast_state_ipc()
+            .unwrap_or_else(|| fail("stack_toast_missing"));
+        require(
+            toast.toast_seq == seq
+                && toast.affected_count == 1
+                && toast.phase == AutoFitToastPhase::Shown
+                && !toast.held,
+            "stack_toast_sequence_or_phase",
+        );
+        let expiry = toast
+            .expires_at_ms
+            .unwrap_or_else(|| fail("stack_toast_expiry_missing"));
+        require(expiry > now_ms(), "stack_toast_already_expired");
+        self.require_depth(ctx, seq as u32);
+        self.require_quiet(ctx);
+        println!("OBSERVED stage=stack_fit slot={seq} changed=true original={original_frame:?} readback={bounds:?} foreground=true");
+        Target {
+            identity,
+            serial,
+            adapted: bounds,
+            app_key,
+            toast,
+            expiry,
+        }
+    }
+
+    fn require_depth(&self, ctx: &Ctx, depth: u32) {
+        require(
+            ctx.runtime.undo_state_ipc().is_ok_and(|state| {
+                state.phase == UndoPhase::Idle
+                    && state.history_depth == depth
+                    && state.failed_count == 0
+            }),
+            "stack_undo_depth",
+        );
+    }
+
+    fn require_readback(&self, target: &Target) {
+        require(
+            visible_rect(&target.identity) == Some(target.adapted),
+            "stack_target_readback_lost",
+        );
+    }
+
+    fn require_pair(&self, first: &Target, second: &Target) {
+        require(
+            first.identity != second.identity
+                && first.app_key == second.app_key
+                && self
+                    .observations
+                    .pair_explained(first.serial, second.serial)
+                && consecutive(first.toast.toast_seq, second.toast.toast_seq),
+            "stack_target_or_toast_sequence",
+        );
+        require(
+            first.toast.session_id == second.toast.session_id
+                && first.toast.toast_id != second.toast.toast_id
+                && second
+                    .toast
+                    .issued_at_ms
+                    .saturating_sub(first.toast.issued_at_ms)
+                    >= 4500
+                && second.toast.issued_at_ms < first.expiry
+                && first.expiry < second.expiry,
+            "stack_toast_pair_not_overlapping",
+        );
+    }
+
+    fn same_toast(&self, ctx: &Ctx, target: &Target) -> AutoFitToastSnapshot {
+        let state = ctx
+            .runtime
+            .auto_fit_toast_state_ipc()
+            .unwrap_or_else(|| fail("stack_toast_missing"));
+        require(
+            state.session_id == target.toast.session_id
+                && state.toast_id == target.toast.toast_id
+                && state.toast_seq == target.toast.toast_seq
+                && !state.held
+                && state.expires_at_ms == Some(target.expiry),
+            "stack_toast_or_deadline_changed",
+        );
+        state
+    }
+
+    fn stable_host(
+        &mut self,
+        ctx: &Ctx,
+        target: &Target,
+        previous: Option<BoundWindow>,
+        error: &'static str,
+        matches: impl Fn(Rect) -> bool,
+    ) -> BoundWindow {
+        let deadline = Instant::now() + Duration::from_secs(4);
+        let binding = previous.unwrap_or_else(|| self.bind_host(ctx, deadline));
+        self.host_identity = Some(binding.identity);
+        let mut stable = None;
+        let mut count = 0;
+        loop {
+            self.require_quiet(ctx);
+            self.observe_pending(ctx);
+            require(
+                self.same_toast(ctx, target).phase == AutoFitToastPhase::Shown,
+                "stack_toast_not_shown",
+            );
+            if let Some(host) = self
+                .host(binding)
+                .filter(|host| is_visible(host.hwnd) && matches(host.rect))
+            {
+                count = if stable == Some(host) { count + 1 } else { 1 };
+                stable = Some(host);
+                if count == STABLE_SAMPLES {
+                    return host;
+                }
+            } else {
+                count = 0;
+            }
+            require(Instant::now() < deadline, error);
+            std::thread::sleep(POLL);
+        }
+    }
+
+    fn bind_host(&self, ctx: &Ctx, deadline: Instant) -> BoundWindow {
+        loop {
+            self.require_quiet(ctx);
+            require(Instant::now() < deadline, "stack_host_lookup_timeout");
+            let binding = query_main(ctx, self.handle, deadline, |app| {
+                let hwnd = app
+                    .get_webview_window(adaptive_wm::ipc::auto_fit::AUTO_FIT_TOAST_LABEL)
+                    .and_then(|window| window.hwnd().ok())
+                    .map_or(0, |handle| handle.0 as usize);
+                ui::owned_identity(hwnd).map(|identity| (hwnd, identity))
+            });
+            self.require_quiet(ctx);
+            if let Some((hwnd, identity)) = binding {
+                let rect =
+                    window_rect(&identity).unwrap_or_else(|| fail("stack_host_readback_missing"));
+                require(
+                    ui::owned_identity(hwnd) == Some(identity),
+                    "stack_host_identity_changed",
+                );
+                return BoundWindow {
+                    hwnd,
+                    identity,
+                    rect,
+                };
+            }
+            std::thread::sleep(POLL);
+        }
+    }
+
+    fn host(&self, prior: BoundWindow) -> Option<BoundWindow> {
+        require(
+            ui::owned_identity(prior.hwnd) == Some(prior.identity),
+            "stack_host_identity_changed",
+        );
+        Some(BoundWindow {
+            rect: window_rect(&prior.identity)?,
+            ..prior
+        })
+    }
+
+    fn wait_for_overlap(&mut self, ctx: &Ctx, first: &Target, single: BoundWindow) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            self.require_quiet(ctx);
+            self.observe_pending(ctx);
+            require(
+                self.same_toast(ctx, first).phase == AutoFitToastPhase::Shown,
+                "stack_first_no_longer_shown",
+            );
+            require(
+                self.host(single) == Some(single) && is_visible(single.hwnd),
+                "stack_first_unstable",
+            );
+            let age = now_ms()
+                .checked_sub(first.toast.issued_at_ms)
+                .unwrap_or_else(|| fail("stack_clock_regressed"));
+            require(
+                age <= 5000 && Instant::now() < deadline,
+                "stack_second_launch_window",
+            );
+            if age >= 4500 {
+                println!("OBSERVED stage=stack_overlap second_launch_after_ms={age}");
+                return;
+            }
+            std::thread::sleep(POLL);
+        }
+    }
+
+    fn wait_for_return(
+        &mut self,
+        ctx: &Ctx,
+        first: &Target,
+        second: &Target,
+        single: BoundWindow,
+        double: BoundWindow,
+    ) -> BoundWindow {
+        let deadline = Instant::now() + Duration::from_secs(12);
+        let mut count = 0;
+        loop {
+            self.require_quiet(ctx);
+            self.observe_pending(ctx);
+            require(
+                self.same_toast(ctx, second).phase == AutoFitToastPhase::Shown,
+                "stack_newer_not_shown",
+            );
+            let host = self
+                .host(double)
+                .unwrap_or_else(|| fail("stack_host_readback_missing"));
+            require(
+                is_visible(host.hwnd)
+                    && same_anchor(single.rect, host.rect)
+                    && (single.rect.height..=double.rect.height).contains(&host.rect.height),
+                "stack_shrink_anchor",
+            );
+            let now = now_ms();
+            require(
+                now < second.expiry && Instant::now() < deadline,
+                "stack_shrink_window_elapsed",
+            );
+            require(
+                now >= first.expiry || host.rect == double.rect,
+                "stack_shrunk_before_first_expiry",
+            );
+            if returned_single(single.rect, host.rect, now, first.expiry, second.expiry) {
+                count += 1;
+                if count == STABLE_SAMPLES {
+                    return host;
+                }
+            } else {
+                count = 0;
+            }
+            std::thread::sleep(POLL);
+        }
+    }
+
+    fn confirm_vacated_click(
+        &mut self,
+        ctx: &mut Ctx,
+        second: &Target,
+        region: Rect,
+        shrunk: BoundWindow,
+    ) {
+        println!("STAGE name=stack_vacated_click");
+        let left = second
+            .expiry
+            .checked_sub(now_ms())
+            .unwrap_or_else(|| fail("stack_vacated_click_expired"));
+        let deadline = Instant::now() + Duration::from_millis(left);
+        let tick = wait_outside_click(
+            ctx,
+            self.lower.hwnd,
+            self.lower.identity,
+            self.lower.rect,
+            shrunk.hwnd,
+            shrunk.identity,
+            shrunk.rect,
+            region,
+            Some(deadline),
+        );
+        // 继续等待自然到期时只能沿用获准的实际 UP，绝不重新采样。
+        ctx.permit = Some((self.lower.hwnd, self.lower.identity, tick));
+        self.require_quiet(ctx);
+        self.observe_pending(ctx);
+        require(
+            self.host(shrunk) == Some(shrunk)
+                && is_visible(shrunk.hwnd)
+                && self.same_toast(ctx, second).phase == AutoFitToastPhase::Shown
+                && now_ms() < second.expiry,
+            "stack_vacated_click_after_stable_surface",
+        );
+        self.require_quiet(ctx);
+        self.observe_pending(ctx);
+        require(
+            ctx.ui
+                .prompt(self.lower.hwnd, self.lower.identity, ui::Prompt::Wait),
+            "stack_wait_prompt",
+        );
+        println!("OBSERVED stage=stack_vacated_click click_pair=true foreground=true");
+    }
+
+    fn wait_for_hide(&mut self, ctx: &Ctx, second: &Target, shrunk: BoundWindow) {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let (hidden, mut expired_seen) = loop {
+            self.require_quiet(ctx);
+            self.observe_pending(ctx);
+            let state = self.same_toast(ctx, second);
+            let host = self
+                .host(shrunk)
+                .unwrap_or_else(|| fail("stack_hide_host_missing"));
+            require(
+                host.rect.width > 0 && host.rect.height > 0,
+                "stack_hide_nonpositive_frame",
+            );
+            let now = now_ms();
+            if now < second.expiry {
+                require(
+                    is_visible(host.hwnd)
+                        && host.rect == shrunk.rect
+                        && state.phase == AutoFitToastPhase::Shown,
+                    "stack_late_single_unstable",
+                );
+            }
+            if !is_visible(host.hwnd) {
+                require(now >= second.expiry, "stack_hidden_before_natural_expiry");
+                break (host, state.phase == AutoFitToastPhase::Expired);
+            }
+            require(
+                now <= second.expiry.saturating_add(3000) && Instant::now() < deadline,
+                "stack_hide_timeout",
+            );
+            std::thread::sleep(POLL);
+        };
+        let until = Instant::now() + Duration::from_secs(1);
+        let mut samples = 0;
+        loop {
+            self.require_quiet(ctx);
+            self.observe_pending(ctx);
+            let phase = self.same_toast(ctx, second).phase;
+            // 前端到期信号可以先隐藏，等后端的定时推进，但期间仍要求始终隐藏。
+            require(
+                phase == AutoFitToastPhase::Expired
+                    || (!expired_seen && phase == AutoFitToastPhase::Shown),
+                "stack_reshow_state",
+            );
+            expired_seen |= phase == AutoFitToastPhase::Expired;
+            let host = self
+                .host(hidden)
+                .unwrap_or_else(|| fail("stack_hidden_host_missing"));
+            require(
+                hidden_positive(is_visible(host.hwnd), host.rect),
+                "stack_reshow_or_nonpositive_frame",
+            );
+            samples += 1;
+            if Instant::now() >= until {
+                break;
+            }
+            std::thread::sleep(POLL);
+        }
+        require(samples >= STABLE_SAMPLES, "stack_hide_sample_missing");
+        self.require_quiet(ctx);
+        require(expired_seen, "stack_expired_state_missing");
+        require(foreground() == self.lower.hwnd, "stack_final_foreground");
+        println!("OBSERVED stage=stack_hidden frame={:?} hidden=true reshow_observed=false sample_target_ms=25 observation_ms=1000 samples={samples} foreground=true", hidden.rect);
+    }
+}

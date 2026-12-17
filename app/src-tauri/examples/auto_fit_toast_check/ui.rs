@@ -155,14 +155,14 @@ fn set_prompt(hwnd: usize, prompt: Prompt) -> bool {
     unsafe { SetWindowTextW(hwnd as *mut c_void, wide(caption).as_ptr()) != 0 }
 }
 
-fn show_click_hint(hwnd: usize, region: Rect) -> bool {
+fn show_click_hint(hwnd: usize, region: Rect) -> Option<*mut c_void> {
     let parent = hwnd as *mut c_void;
     let mut origin = Point {
         x: region.x,
         y: region.y,
     };
     if unsafe { ScreenToClient(parent, &mut origin) } == 0 {
-        return false;
+        return None;
     }
     // 禁用的 STATIC 只在获准区域中居中绘字。实际按下/抬起仍由父对照窗接收。
     let hint = unsafe {
@@ -181,10 +181,23 @@ fn show_click_hint(hwnd: usize, region: Rect) -> bool {
             std::ptr::null_mut(),
         )
     };
-    !hint.is_null()
+    let painted = !hint.is_null()
         && unsafe { SetWindowTextW(parent, wide("").as_ptr()) } != 0
         && unsafe { RedrawWindow(parent, std::ptr::null(), std::ptr::null_mut(), 0x0185) } != 0
-        && window_at(region.x + region.width / 2, region.y + region.height / 2) == hwnd
+        && window_at(region.x + region.width / 2, region.y + region.height / 2) == hwnd;
+    if painted {
+        Some(hint)
+    } else {
+        if !hint.is_null() {
+            unsafe { DestroyWindow(hint) };
+        }
+        None
+    }
+}
+
+struct PresentedClick {
+    watch: ReceiptWatch,
+    hint: *mut c_void,
 }
 
 struct SeatWatch {
@@ -224,7 +237,11 @@ impl SeatWatch {
     }
 }
 
-fn pump_messages(watch: &mut Option<ReceiptWatch>, seat: &mut Option<SeatWatch>) {
+fn pump_messages(
+    watch: &mut Option<PresentedClick>,
+    seat: &mut Option<SeatWatch>,
+    owned: &std::collections::HashSet<usize>,
+) {
     // 非模态泵：STATIC/BUTTON 只需转发关闭等标准消息即可过真机校验。
     let mut msg = Msg {
         hwnd: std::ptr::null_mut(),
@@ -236,14 +253,14 @@ fn pump_messages(watch: &mut Option<ReceiptWatch>, seat: &mut Option<SeatWatch>)
         private: 0,
     };
     while unsafe { PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, 1) } != 0 {
-        let outcome = watch.as_mut().and_then(|watch| {
-            watch.observe(
-                msg.hwnd as usize,
-                msg.message,
-                msg.time,
-                msg.point.x,
-                msg.point.y,
-            )
+        let outcome = watch.as_mut().and_then(|presented| {
+            let hwnd = msg.hwnd as usize;
+            if !owned.contains(&hwnd) && msg.hwnd != presented.hint {
+                return None;
+            }
+            presented
+                .watch
+                .observe(hwnd, msg.message, msg.time, || (msg.point.x, msg.point.y))
         });
         unsafe {
             TranslateMessage(&msg);
@@ -260,8 +277,11 @@ fn pump_messages(watch: &mut Option<ReceiptWatch>, seat: &mut Option<SeatWatch>)
             }
         }
         if let Some(outcome) = outcome {
-            if let Some(watch) = watch.take() {
-                watch.finish(outcome, msg.time);
+            if let Some(presented) = watch.take() {
+                let remove = outcome.is_err() || presented.watch.clear_hint_after_receipt();
+                let removed = !remove || unsafe { DestroyWindow(presented.hint) } != 0;
+                let outcome = outcome.and(removed.then_some(()).ok_or("outside_hint_remove"));
+                presented.watch.finish(outcome, msg.time);
             }
         }
     }
@@ -345,7 +365,7 @@ pub(super) fn spawn_ui_thread() -> UiThread {
                     result,
                     ready,
                 }) => {
-                    pump_messages(&mut watch, &mut seat);
+                    pump_messages(&mut watch, &mut seat, &owned);
                     let ok = watch.is_none()
                         && seat.is_none()
                         && owned.contains(&hwnd)
@@ -392,14 +412,16 @@ pub(super) fn spawn_ui_thread() -> UiThread {
                         Err("outside_watch_arm")
                     } else {
                         // 从清消息队列到同步绘制及布防都在本线程，中途不分派左键消息。
-                        pump_messages(&mut watch, &mut seat);
+                        pump_messages(&mut watch, &mut seat, &owned);
+                        let mut painted = None;
                         let armed = after_hint_tick(
                             || {
                                 if !next.still_valid() || last_input_tick() != Some(quiet_tick) {
                                     return Err("outside_pre_hint_state_changed");
                                 }
                                 let hint = next.hint_area().ok_or("outside_hint_frame")?;
-                                if !show_click_hint(next.receiver, hint) {
+                                painted = show_click_hint(next.receiver, hint);
+                                if painted.is_none() {
                                     return Err("outside_hint_root_or_paint");
                                 }
                                 if !next.still_valid() || last_input_tick() != Some(quiet_tick) {
@@ -409,10 +431,19 @@ pub(super) fn spawn_ui_thread() -> UiThread {
                             },
                             || unsafe { GetTickCount() },
                         );
-                        armed.map(|tick| {
-                            next.arm(tick);
-                            watch = Some(next);
-                        })
+                        match (armed, painted) {
+                            (Ok(tick), Some(hint)) => {
+                                next.arm(tick);
+                                watch = Some(PresentedClick { watch: next, hint });
+                                Ok(())
+                            }
+                            (result, hint) => {
+                                if let Some(hint) = hint {
+                                    unsafe { DestroyWindow(hint) };
+                                }
+                                result.and(Err("outside_hint_root_or_paint"))
+                            }
+                        }
                     };
                     let _ = ready.send(result);
                 }
@@ -432,7 +463,7 @@ pub(super) fn spawn_ui_thread() -> UiThread {
                 Ok(UiCmd::Stop) | Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
             }
-            pump_messages(&mut watch, &mut seat);
+            pump_messages(&mut watch, &mut seat, &owned);
             std::thread::sleep(Duration::from_millis(2));
         }
         let mut cleaned = true;
