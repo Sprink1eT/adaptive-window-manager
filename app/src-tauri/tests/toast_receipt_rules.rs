@@ -1,4 +1,7 @@
-//! 独立纯测试目标。只编译样式和时间/消息状态规则。
+//! 独立无窗测试目标，含纯规则和本轮隔离临时目录文件测试。
+#[cfg(windows)]
+#[path = "../examples/auto_fit_toast_check/fixture_cleanup.rs"]
+mod fixture_cleanup;
 #[path = "../examples/auto_fit_toast_check/receipt_pair.rs"]
 mod receipt_pair;
 #[path = "../examples/auto_fit_toast_check/target_style.rs"]
@@ -119,4 +122,131 @@ fn worker_does_not_credit_an_earlier_release_after_other_input() {
         receipt_pair::confirmed_release_tick(true, true, released_at, Some(260)),
         Some(260)
     );
+}
+
+#[test]
+fn click_hint_uses_the_measured_region_instead_of_the_instruction_strip() {
+    use wm_core::frame_geometry::Rect;
+    let lower = Rect {
+        x: 2228,
+        y: 1236,
+        width: 320,
+        height: 192,
+    };
+    let region = Rect {
+        x: 2228,
+        y: 1284,
+        width: 320,
+        height: 89,
+    };
+    let hint = receipt_pair::click_hint_area(lower, region).unwrap();
+    assert!(hint.y >= region.y);
+    assert!(hint.y + hint.height <= region.y + region.height);
+    assert_eq!(hint.y + hint.height / 2, region.y + region.height / 2);
+    assert_eq!(hint.x + hint.width / 2, region.x + region.width / 2);
+    assert_eq!(
+        receipt_pair::click_hint_area(lower, Rect { y: 1235, ..region }),
+        None
+    );
+}
+
+#[test]
+fn click_diagnostics_distinguish_a_missed_press_and_keep_no_pointer_coordinates() {
+    use receipt_pair::{ClickSample, ClickTally};
+    let mut tally = ClickTally::default();
+    let valid = ClickSample {
+        in_region: true,
+        root_hit: true,
+        foreground_kept: true,
+        frames_kept: true,
+    };
+    assert_eq!(
+        tally.record(
+            true,
+            ClickSample {
+                in_region: false,
+                ..valid
+            }
+        ),
+        Err("outside_click_outside_region")
+    );
+    assert_eq!(
+        (tally.down, tally.up, tally.inside, tally.root_hit),
+        (1, 0, 0, 1)
+    );
+    assert!(!tally.paired);
+    assert_eq!(
+        tally.record(
+            false,
+            ClickSample {
+                root_hit: false,
+                ..valid
+            }
+        ),
+        Err("outside_click_root_mismatch")
+    );
+    assert_eq!(
+        (tally.down, tally.up, tally.inside, tally.root_hit),
+        (1, 1, 1, 1)
+    );
+    assert_eq!(
+        tally.record(
+            false,
+            ClickSample {
+                foreground_kept: false,
+                ..valid
+            }
+        ),
+        Err("outside_click_foreground_changed")
+    );
+    assert_eq!(
+        tally.record(
+            false,
+            ClickSample {
+                frames_kept: false,
+                ..valid
+            }
+        ),
+        Err("outside_click_frame_changed")
+    );
+}
+
+#[test]
+fn cleanup_retries_only_temporary_windows_errors_and_has_a_fixed_budget() {
+    use receipt_pair::cleanup_retry_ms;
+    let waits: Vec<_> = (0..10)
+        .filter_map(|n| cleanup_retry_ms(n, Some(32), false))
+        .collect();
+    assert_eq!(waits, [100, 200, 400, 800, 1400]);
+    assert!(waits.iter().sum::<u64>() < 3000);
+    assert_eq!(cleanup_retry_ms(0, Some(123), false), None);
+    assert_eq!(cleanup_retry_ms(0, None, true), Some(100));
+    assert_eq!(cleanup_retry_ms(5, None, true), None);
+}
+
+#[test]
+fn clicks_queued_before_paint_or_in_its_tick_cannot_enter_the_pair() {
+    let now = std::cell::Cell::new(10);
+    let armed = receipt_pair::after_hint_tick(
+        || {
+            now.set(20);
+            Ok::<(), ()>(())
+        },
+        || now.get(),
+    )
+    .unwrap();
+    let mut pair = ReceiptPair::default();
+    pair.arm(armed);
+    assert!(!pair.in_window_for(19, 12_000));
+    assert!(!pair.in_window_for(20, 12_000));
+    assert!(pair.in_window_for(21, 12_000));
+}
+
+#[test]
+fn failed_hint_paint_never_samples_an_arming_tick() {
+    let result = receipt_pair::after_hint_tick(
+        || Err("paint_failed"),
+        || panic!("failed paint cannot arm a watch"),
+    );
+    assert_eq!(result, Err("paint_failed"));
 }

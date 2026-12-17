@@ -68,3 +68,86 @@ impl HeightLogCounts {
         }
     }
 }
+
+pub(crate) fn click_hint_area(
+    lower: wm_core::frame_geometry::Rect,
+    region: wm_core::frame_geometry::Rect,
+) -> Option<wm_core::frame_geometry::Rect> {
+    let right = region.x.checked_add(region.width)?;
+    let bottom = region.y.checked_add(region.height)?;
+    if region.width > 0
+        && region.height > 0
+        && region.x >= lower.x
+        && region.y >= lower.y
+        && right <= lower.x.checked_add(lower.width)?
+        && bottom <= lower.y.checked_add(lower.height)?
+    {
+        Some(region)
+    } else {
+        None
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ClickSample {
+    pub(crate) in_region: bool,
+    pub(crate) root_hit: bool,
+    pub(crate) foreground_kept: bool,
+    pub(crate) frames_kept: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct ClickTally {
+    pub(crate) down: u32,
+    pub(crate) up: u32,
+    pub(crate) inside: u32,
+    pub(crate) root_hit: u32,
+    pub(crate) foreground_kept: u32,
+    pub(crate) frames_kept: u32,
+    pub(crate) paired: bool,
+}
+
+impl ClickTally {
+    pub(crate) fn record(&mut self, down: bool, sample: ClickSample) -> Result<(), &'static str> {
+        if down {
+            self.down += 1;
+        } else {
+            self.up += 1;
+        }
+        self.inside += u32::from(sample.in_region);
+        self.root_hit += u32::from(sample.root_hit);
+        self.foreground_kept += u32::from(sample.foreground_kept);
+        self.frames_kept += u32::from(sample.frames_kept);
+
+        if !sample.in_region {
+            Err("outside_click_outside_region")
+        } else if !sample.root_hit {
+            Err("outside_click_root_mismatch")
+        } else if !sample.foreground_kept {
+            Err("outside_click_foreground_changed")
+        } else if !sample.frames_kept {
+            Err("outside_click_frame_changed")
+        } else {
+            Ok(())
+        }
+    }
+}
+
+pub(crate) fn cleanup_retry_ms(
+    attempt: usize,
+    error: Option<i32>,
+    directory_not_empty: bool,
+) -> Option<u64> {
+    if !directory_not_empty && !matches!(error, Some(5 | 32 | 33 | 145)) {
+        return None;
+    }
+    [100, 200, 400, 800, 1400].get(attempt).copied()
+}
+
+pub(crate) fn after_hint_tick<E>(
+    paint: impl FnOnce() -> Result<(), E>,
+    clock: impl FnOnce() -> u32,
+) -> Result<u32, E> {
+    paint()?;
+    Ok(clock())
+}

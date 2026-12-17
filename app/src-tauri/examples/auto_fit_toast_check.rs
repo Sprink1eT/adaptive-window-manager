@@ -37,6 +37,9 @@ use wm_win::window_observation::ObservationEvent;
 use wm_win::window_snapshot::{WindowFrame, WindowIdentity, WindowSnapshot};
 
 #[cfg(windows)]
+#[path = "auto_fit_toast_check/fixture_cleanup.rs"]
+mod fixture_cleanup;
+#[cfg(windows)]
 #[path = "auto_fit_toast_check/phases.rs"]
 mod phases;
 #[cfg(windows)]
@@ -362,14 +365,20 @@ fn run(mode: receipt::Mode) -> i32 {
     });
     std::env::set_var("ADAPTIVE_WM_ENABLE_AUTO_FIT_DEV", "1");
     println!("隔离验收：仅本进程自建窗。请按本场景提示操作。");
-    let root = std::env::temp_dir().join(root_name);
-    // 只清理本次独占创建的目录，不删除同名历史数据。
-    std::fs::create_dir(&root).expect("创建隔离根失败");
-    let local_data = root.join("local");
-    std::fs::create_dir(&local_data).expect("创建隔离 LOCALAPPDATA 失败");
+    let root = match fixture_cleanup::OwnedRoot::create(&root_name) {
+        Ok(root) => root,
+        Err(code) => {
+            eprintln!("FAIL code={code}");
+            return 1;
+        }
+    };
+    if root.verify_runtime_paths().is_err() {
+        eprintln!("FAIL code=isolated_runtime_path_identity");
+        return 1;
+    }
+    let local_data = root.path().join("local");
     std::env::set_var("LOCALAPPDATA", &local_data);
-    let webview = root.join("webview");
-    std::fs::create_dir(&webview).expect("创建隔离 WebView2 目录失败");
+    let webview = root.path().join("webview");
     std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", &webview);
     let mut code = match create_acceptance_runtime(&local_data, Some(std::process::id())) {
         Ok(runtime) => {
@@ -381,9 +390,7 @@ fn run(mode: receipt::Mode) -> i32 {
         }
         Err(_) => 1,
     };
-    if !matches!(mode, receipt::Mode::Legacy)
-        && !receipt::summarize_height_log(&local_data)
-        && code == 0
+    if !matches!(mode, receipt::Mode::Legacy) && !receipt::summarize_height_log(&root) && code == 0
     {
         code = 1;
     }
@@ -391,8 +398,8 @@ fn run(mode: receipt::Mode) -> i32 {
         eprintln!("FAIL code=exit_or_fixture_cleanup_unverified");
         return 1;
     }
-    if std::fs::remove_dir_all(&root).is_err() || root.exists() {
-        eprintln!("FAIL code=isolated_root_cleanup");
+    if let Err(code) = root.finish() {
+        eprintln!("FAIL code={code}");
         return 1;
     }
     if !lock.release() {

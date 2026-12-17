@@ -6,12 +6,13 @@ use std::os::windows::ffi::OsStrExt;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::Duration;
 use windows::Win32::Foundation::HWND;
+use wm_core::frame_geometry::Rect;
 use wm_win::window_snapshot::{
     read_window_snapshot, verify_window_identity, WindowIdentity, WindowSnapshot,
 };
 
 use super::receipt::ReceiptWatch;
-use super::receipt_pair::{confirmed_release_tick, ReceiptPair};
+use super::receipt_pair::{after_hint_tick, confirmed_release_tick, ReceiptPair};
 
 // Win32 最小门面（示例专用，风格与 auto_fit_check 的 ffi 一致）。
 #[cfg(windows)]
@@ -40,6 +41,9 @@ extern "system" {
     fn GetAncestor(hwnd: *mut c_void, flags: u32) -> *mut c_void;
     fn IsWindowVisible(hwnd: *mut c_void) -> i32;
     fn GetLastInputInfo(info: *mut InputInfo) -> i32;
+    fn ScreenToClient(hwnd: *mut c_void, point: *mut Point) -> i32;
+    fn RedrawWindow(hwnd: *mut c_void, rect: *const c_void, region: *mut c_void, flags: u32)
+        -> i32;
     fn SetWindowTextW(hwnd: *mut c_void, text: *const u16) -> i32;
     fn ShowWindow(hwnd: *mut c_void, command: i32) -> i32;
     fn GetWindowThreadProcessId(hwnd: *mut c_void, pid: *mut u32) -> u32;
@@ -109,9 +113,10 @@ enum UiCmd {
         prompt: Prompt,
         ready: Sender<bool>,
     },
-    Watch {
+    PresentClick {
         watch: ReceiptWatch,
-        ready: Sender<bool>,
+        quiet_tick: u32,
+        ready: Sender<Result<(), &'static str>>,
     },
     Destroy {
         hwnd: usize,
@@ -138,7 +143,6 @@ fn wide(text: &str) -> Vec<u16> {
 pub(super) enum Prompt {
     Seat,
     Wait,
-    Outside,
     Undo,
 }
 
@@ -146,10 +150,41 @@ fn set_prompt(hwnd: usize, prompt: Prompt) -> bool {
     let caption = match prompt {
         Prompt::Seat => "在此按下并抬起左键就位",
         Prompt::Wait => "已就位 · 请静候，不要动鼠标",
-        Prompt::Outside => "现在点提示卡正上方的空白",
         Prompt::Undo => "现在点提示卡内的「撤销」",
     };
     unsafe { SetWindowTextW(hwnd as *mut c_void, wide(caption).as_ptr()) != 0 }
+}
+
+fn show_click_hint(hwnd: usize, region: Rect) -> bool {
+    let parent = hwnd as *mut c_void;
+    let mut origin = Point {
+        x: region.x,
+        y: region.y,
+    };
+    if unsafe { ScreenToClient(parent, &mut origin) } == 0 {
+        return false;
+    }
+    // 禁用的 STATIC 只在获准区域中居中绘字。实际按下/抬起仍由父对照窗接收。
+    let hint = unsafe {
+        CreateWindowExW(
+            0x20,
+            wide("STATIC").as_ptr(),
+            wide("按这里").as_ptr(),
+            0x5800_0201, // WS_CHILD | WS_VISIBLE | WS_DISABLED | SS_CENTERIMAGE | SS_CENTER
+            origin.x,
+            origin.y,
+            region.width,
+            region.height,
+            parent,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    !hint.is_null()
+        && unsafe { SetWindowTextW(parent, wide("").as_ptr()) } != 0
+        && unsafe { RedrawWindow(parent, std::ptr::null(), std::ptr::null_mut(), 0x0185) } != 0
+        && window_at(region.x + region.width / 2, region.y + region.height / 2) == hwnd
 }
 
 struct SeatWatch {
@@ -345,21 +380,41 @@ pub(super) fn spawn_ui_thread() -> UiThread {
                         && set_prompt(hwnd, prompt);
                     let _ = ready.send(ok);
                 }
-                Ok(UiCmd::Watch {
+                Ok(UiCmd::PresentClick {
                     watch: mut next,
+                    quiet_tick,
                     ready,
                 }) => {
-                    // 先清空现有队列，只有明确布防后的新对照窗消息能构成回执。
-                    pump_messages(&mut watch, &mut seat);
-                    let ok = watch.is_none()
-                        && seat.is_none()
-                        && owned.contains(&next.receiver)
-                        && next.still_valid();
-                    if ok {
-                        next.arm(unsafe { GetTickCount() });
-                        watch = Some(next);
-                    }
-                    let _ = ready.send(ok);
+                    let result = if watch.is_some()
+                        || seat.is_some()
+                        || !owned.contains(&next.receiver)
+                    {
+                        Err("outside_watch_arm")
+                    } else {
+                        // 从清消息队列到同步绘制及布防都在本线程，中途不分派左键消息。
+                        pump_messages(&mut watch, &mut seat);
+                        let armed = after_hint_tick(
+                            || {
+                                if !next.still_valid() || last_input_tick() != Some(quiet_tick) {
+                                    return Err("outside_pre_hint_state_changed");
+                                }
+                                let hint = next.hint_area().ok_or("outside_hint_frame")?;
+                                if !show_click_hint(next.receiver, hint) {
+                                    return Err("outside_hint_root_or_paint");
+                                }
+                                if !next.still_valid() || last_input_tick() != Some(quiet_tick) {
+                                    return Err("outside_during_hint_state_changed");
+                                }
+                                Ok(())
+                            },
+                            || unsafe { GetTickCount() },
+                        );
+                        armed.map(|tick| {
+                            next.arm(tick);
+                            watch = Some(next);
+                        })
+                    };
+                    let _ = ready.send(result);
                 }
                 Ok(UiCmd::Destroy {
                     hwnd,
@@ -471,11 +526,23 @@ impl UiThread {
         rx.recv_timeout(Duration::from_secs(2)).unwrap_or(false)
     }
 
-    pub(super) fn watch(&self, watch: ReceiptWatch) -> bool {
+    pub(super) fn present_click(
+        &self,
+        watch: ReceiptWatch,
+        quiet_tick: u32,
+    ) -> Result<(), &'static str> {
         let (tx, rx) = channel();
-        let _ = self.tx.send(UiCmd::Watch { watch, ready: tx });
-        rx.recv_timeout(Duration::from_secs(2)).unwrap_or(false)
+        self.tx
+            .send(UiCmd::PresentClick {
+                watch,
+                quiet_tick,
+                ready: tx,
+            })
+            .map_err(|_| "outside_watch_request_missing")?;
+        rx.recv_timeout(Duration::from_secs(2))
+            .map_err(|_| "outside_watch_receipt_missing")?
     }
+
     pub(super) fn destroy(&self, hwnd: usize, identity: WindowIdentity) -> bool {
         let (tx, rx) = channel();
         let _ = self.tx.send(UiCmd::Destroy {

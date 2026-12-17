@@ -4,7 +4,9 @@ use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{channel, Sender};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use adaptive_wm::ipc::auto_fit::AutoFitToastPhase;
@@ -14,7 +16,9 @@ use wm_core::frame_geometry::Rect;
 use wm_win::window_actions::snapshot_for_identity;
 use wm_win::window_snapshot::{WindowFrame, WindowIdentity, WindowSnapshot};
 
-use super::receipt_pair::{confirmed_release_tick, HeightLogCounts, ReceiptPair};
+use super::receipt_pair::{
+    click_hint_area, confirmed_release_tick, ClickSample, ClickTally, HeightLogCounts, ReceiptPair,
+};
 use super::{fail, foreground, is_visible, require, ui, visible_rect, Ctx};
 
 #[derive(Clone, Copy)]
@@ -85,16 +89,24 @@ pub(super) struct ReceiptWatch {
     region: Rect,
     armed_at: Instant,
     pair: ReceiptPair,
+    tally: Arc<Mutex<ClickTally>>,
     result: Sender<Result<u32, &'static str>>,
 }
 
 impl ReceiptWatch {
     pub(super) fn still_valid(&self) -> bool {
-        foreground() == self.receiver
-            && is_visible(self.receiver)
+        foreground() == self.receiver && self.frames_kept()
+    }
+
+    fn frames_kept(&self) -> bool {
+        is_visible(self.receiver)
             && is_visible(self.toast_hwnd)
             && window_rect(&self.lower) == Some(self.lower_rect)
             && window_rect(&self.toast) == Some(self.toast_rect)
+    }
+
+    pub(super) fn hint_area(&self) -> Option<Rect> {
+        click_hint_area(self.lower_rect, self.region)
     }
 
     pub(super) fn arm(&mut self, tick: u32) {
@@ -109,7 +121,7 @@ impl ReceiptWatch {
         tick: u32,
         x: i32,
         y: i32,
-    ) -> Option<bool> {
+    ) -> Option<Result<(), &'static str>> {
         const DOWN: u32 = 0x0201;
         const UP: u32 = 0x0202;
         if hwnd != self.receiver || !matches!(message, DOWN | UP) {
@@ -118,27 +130,45 @@ impl ReceiptWatch {
         if !self.pair.in_window_for(tick, 12_000) {
             return None;
         }
-        let valid = self.armed_at.elapsed() < Duration::from_secs(12)
-            && contains(self.region, x, y)
-            && ui::window_at(x, y) == self.receiver
-            && self.still_valid();
-        self.pair.advance(message == DOWN, valid)
+        if self.armed_at.elapsed() >= Duration::from_secs(12) {
+            return Some(Err("outside_click_timeout"));
+        }
+        let sample = ClickSample {
+            in_region: contains(self.region, x, y),
+            root_hit: ui::window_at(x, y) == self.receiver,
+            foreground_kept: foreground() == self.receiver,
+            frames_kept: self.frames_kept(),
+        };
+        let recorded = self
+            .tally
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .record(message == DOWN, sample);
+        if let Err(code) = recorded {
+            return Some(Err(code));
+        }
+        self.pair
+            .advance(message == DOWN, true)
+            .map(|paired| paired.then_some(()).ok_or("outside_click_order_invalid"))
     }
 
-    pub(super) fn finish(self, paired: bool, released_at: u32) {
-        let result = if !paired {
-            Err("outside_click_pair_invalid")
-        } else if !self.still_valid() {
-            Err("outside_release_state_changed")
-        } else {
+    pub(super) fn finish(self, paired: Result<(), &'static str>, released_at: u32) {
+        self.tally
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .paired = paired.is_ok();
+        let result = paired.and_then(|()| {
+            if !self.still_valid() {
+                return Err("outside_release_state_changed");
+            }
             confirmed_release_tick(
-                paired,
+                true,
                 foreground() == self.receiver,
                 released_at,
                 ui::last_input_tick(),
             )
             .ok_or("outside_release_input_mismatch")
-        };
+        });
         let _ = self.result.send(result);
     }
 }
@@ -319,49 +349,9 @@ fn outside(
         ui::window_at(region.x + region.width / 2, region.y + region.height / 2) == baseline,
         "outside_region_hit_mismatch",
     );
-    let (result, received) = channel();
-    let watch = ReceiptWatch {
-        receiver: baseline,
-        lower,
-        lower_rect,
-        toast_hwnd,
-        toast,
-        toast_rect: rect,
-        region,
-        armed_at: Instant::now(),
-        pair: ReceiptPair::default(),
-        result,
-    };
-    require(ctx.ui.watch(watch), "outside_watch_arm");
-    ctx.require_quiet();
-    require(
-        ctx.ui.prompt(baseline, lower, ui::Prompt::Outside),
-        "outside_prompt_write",
+    let released_at = wait_outside_click(
+        ctx, baseline, lower, lower_rect, toast_hwnd, toast, rect, region,
     );
-    println!("STAGE name=outside_click region={region:?}");
-    let deadline = Instant::now() + Duration::from_secs(12);
-    let released_at = loop {
-        ctx.require_active();
-        let left = deadline
-            .checked_duration_since(Instant::now())
-            .unwrap_or_else(|| fail("outside_click_timeout"));
-        require(foreground() == baseline, "outside_foreground_changed");
-        require(
-            is_visible(baseline) && window_rect(&lower) == Some(lower_rect),
-            "outside_lower_frame_or_identity_changed",
-        );
-        require(is_visible(toast_hwnd), "outside_surface_not_visible");
-        match received.recv_timeout(left.min(Duration::from_millis(25))) {
-            Ok(result) => {
-                require(Instant::now() < deadline, "outside_click_timeout");
-                break result.unwrap_or_else(|code| fail(code));
-            }
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                fail("outside_receipt_disconnected")
-            }
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-        }
-    };
     ctx.require_active();
     let current = ctx.runtime.auto_fit_toast_state_ipc();
     require(
@@ -389,6 +379,84 @@ fn outside(
         valid,
         "同一提示仍显示；对照窗在预期区收到按下和抬起，前台及宿主位置保持",
     );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn wait_outside_click(
+    ctx: &mut Ctx,
+    baseline: usize,
+    lower: WindowIdentity,
+    lower_rect: Rect,
+    toast_hwnd: usize,
+    toast: WindowIdentity,
+    rect: Rect,
+    region: Rect,
+) -> u32 {
+    let (result, received) = channel();
+    let tally = Arc::new(Mutex::new(ClickTally::default()));
+    let watch = ReceiptWatch {
+        receiver: baseline,
+        lower,
+        lower_rect,
+        toast_hwnd,
+        toast,
+        toast_rect: rect,
+        region,
+        armed_at: Instant::now(),
+        pair: ReceiptPair::default(),
+        tally: tally.clone(),
+        result,
+    };
+    ctx.require_quiet();
+    let (_, _, quiet_tick) = ctx
+        .permit
+        .filter(|(hwnd, identity, _)| *hwnd == baseline && *identity == lower)
+        .unwrap_or_else(|| fail("outside_permit_missing"));
+    ctx.ui
+        .present_click(watch, quiet_tick)
+        .unwrap_or_else(|code| fail(code));
+    println!("STAGE name=outside_click");
+    let result = receive_outside_click(ctx, baseline, lower, lower_rect, toast_hwnd, received);
+    let tally = tally.lock().unwrap_or_else(|error| error.into_inner());
+    println!("OBSERVED stage=outside_receipt down={} up={} in_region={} root_hit={} foreground_kept={} frames_kept={} paired={}",
+        tally.down, tally.up, tally.inside, tally.root_hit, tally.foreground_kept, tally.frames_kept, tally.paired);
+    result.unwrap_or_else(|code| fail(code))
+}
+
+fn receive_outside_click(
+    ctx: &Ctx,
+    baseline: usize,
+    lower: WindowIdentity,
+    lower_rect: Rect,
+    toast_hwnd: usize,
+    received: std::sync::mpsc::Receiver<Result<u32, &'static str>>,
+) -> Result<u32, &'static str> {
+    let deadline = Instant::now() + Duration::from_secs(12);
+    loop {
+        if ctx.cancelled.load(Ordering::Acquire) {
+            return Err("exit_requested");
+        }
+        let left = deadline
+            .checked_duration_since(Instant::now())
+            .ok_or("outside_click_timeout")?;
+        if foreground() != baseline {
+            return Err("outside_foreground_changed");
+        }
+        if !is_visible(baseline) || window_rect(&lower) != Some(lower_rect) {
+            return Err("outside_lower_frame_or_identity_changed");
+        }
+        if !is_visible(toast_hwnd) {
+            return Err("outside_surface_not_visible");
+        }
+        match received.recv_timeout(left.min(Duration::from_millis(25))) {
+            Ok(result) if Instant::now() < deadline => return result,
+            Ok(_) => return Err("outside_click_timeout"),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                return Err("outside_receipt_disconnected")
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+        }
+    }
 }
 
 fn undo(
@@ -447,20 +515,19 @@ fn undo(
     );
 }
 
-pub(super) fn summarize_height_log(local_data: &std::path::Path) -> bool {
-    let relative = wm_core::log_dir(local_data).join("adaptive-wm.log");
-    let Some(path) = std::fs::canonicalize(local_data).ok().and_then(|root| {
-        std::fs::canonicalize(relative)
-            .ok()
-            .filter(|path| path.starts_with(root))
-    }) else {
+pub(super) fn summarize_height_log(root: &super::fixture_cleanup::OwnedRoot) -> bool {
+    let Ok(mut file) = root.open_height_log() else {
         println!("UNVERIFIED code=height_log_unavailable");
         return false;
     };
-    let first = read_height_log(&path);
-    // 高度日志由异步阻塞线程写盘，停机没有 drain 屏障。只做一次有限复读。
+    let first = read_height_log(&mut file);
+    // 高度日志由异步阻塞线程写盘，停机没有 drain 屏障。只以同一文件句柄有限复读。
     std::thread::sleep(Duration::from_millis(150));
-    let Some(last) = read_height_log(&path) else {
+    if root.verify_runtime_paths().is_err() {
+        println!("UNVERIFIED code=height_log_identity_changed");
+        return false;
+    }
+    let Some(last) = read_height_log(&mut file) else {
         println!("UNVERIFIED code=height_log_unreadable");
         return false;
     };
@@ -488,10 +555,9 @@ pub(super) fn summarize_height_log(local_data: &std::path::Path) -> bool {
     true
 }
 
-fn read_height_log(path: &std::path::Path) -> Option<(HeightLogCounts, u64)> {
-    use std::io::BufRead;
-
-    let file = std::fs::File::open(path).ok()?;
+fn read_height_log(file: &mut File) -> Option<(HeightLogCounts, u64)> {
+    use std::io::{BufRead, Seek};
+    file.rewind().ok()?;
     let bytes = file.metadata().ok()?.len();
     let mut counts = HeightLogCounts::default();
     for line in std::io::BufReader::new(file).lines() {
