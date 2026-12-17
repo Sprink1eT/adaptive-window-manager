@@ -240,7 +240,11 @@ pub(crate) fn tray_dispatch_for_id(event_id: &str) -> TrayDispatch {
 }
 
 /// 分发托盘菜单事件：按纯映射转发到运行时或退出收敛，未知 id 忽略。
-fn dispatch_tray_menu_event(runtime: &ProductionRuntime, gate: &ExitGate, event_id: &str) {
+pub(crate) fn dispatch_tray_menu_event(
+    runtime: &ProductionRuntime,
+    gate: &ExitGate,
+    event_id: &str,
+) {
     match tray_dispatch_for_id(event_id) {
         TrayDispatch::AutoFitToggle => {
             // 托盘切换即时启停（未授权在运行时方法内再拒一层，菜单本就不露面）。

@@ -34,7 +34,7 @@ pub(crate) const TOAST_WINDOW_HEIGHT_LOGICAL: f64 = 144.0;
 /// 距工作区右/下边缘的逻辑留白。
 const TOAST_MARGIN_LOGICAL: f64 = 12.0;
 /// 主线程投递等待上限：建窗/显隐必须在主线程完成，后台只等这一小段。
-const MAIN_THREAD_TIMEOUT: Duration = Duration::from_secs(5);
+pub(super) const MAIN_THREAD_TIMEOUT: Duration = Duration::from_secs(5);
 /// 到期看护轮询间隔（毫秒）。
 const EXPIRY_POLL_MS: u64 = 100;
 /// 到期看护最多轮询次数（覆盖 60s 硬上限并留余量）。
