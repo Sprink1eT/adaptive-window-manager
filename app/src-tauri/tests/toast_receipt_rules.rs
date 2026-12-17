@@ -250,3 +250,93 @@ fn failed_hint_paint_never_samples_an_arming_tick() {
     );
     assert_eq!(result, Err("paint_failed"));
 }
+
+#[test]
+fn probe_does_not_create_during_the_accepted_release_tick_or_idle_window() {
+    let ready = |now| receipt_pair::probe_can_start(now, 100, Some(100), 1000);
+    assert_eq!(ready(100), Ok(false));
+    assert_eq!(ready(1100), Ok(false));
+    assert_eq!(ready(1399), Ok(false));
+    assert_eq!(ready(1400), Ok(true));
+}
+
+#[test]
+fn probe_rechecks_the_original_input_and_rejects_missing_or_uncredible_clocks() {
+    let start = receipt_pair::probe_can_start;
+    assert_eq!(
+        start(1400, 100, Some(120), 1000),
+        Err("baseline_input_changed")
+    );
+    assert_eq!(start(1400, 100, None, 1000), Err("baseline_input_read"));
+    assert_eq!(
+        start(99, 100, Some(100), 1000),
+        Err("probe_input_clock_unverified")
+    );
+    let accepted = u32::MAX - 499;
+    assert_eq!(start(799, accepted, Some(accepted), 1000), Ok(false));
+    assert_eq!(start(800, accepted, Some(accepted), 1000), Ok(true));
+}
+
+#[test]
+fn anonymous_observation_skips_keep_only_whitelisted_counters() {
+    let mut notes = receipt_pair::ObservationCounts::default();
+    for code in [
+        "interaction_unknown",
+        "permission_denied",
+        "duplicate_event",
+        "unlisted_user_specific_reason",
+        "unknown_origin",
+        "existing_at_startup",
+    ] {
+        notes.note(code);
+    }
+    assert_eq!(
+        (
+            notes.interaction_unknown,
+            notes.permission_denied,
+            notes.duplicate_event,
+            notes.unknown_origin,
+            notes.existing_at_startup,
+            notes.permission_unknown,
+            notes.other
+        ),
+        (1, 1, 1, 1, 1, 0, 1),
+    );
+}
+
+#[test]
+fn verified_auxiliary_candidate_never_completes_observation_or_renews_deadline() {
+    let mut counts = receipt_pair::ObservationCounts::default();
+    assert_eq!(counts.candidate(true, false, true), Ok(false));
+    assert_eq!(counts.auxiliary_candidate, 1);
+    assert_eq!(
+        counts.candidate(false, true, false),
+        Err("target_observation_timeout")
+    );
+    assert_eq!(counts.candidate(true, true, false), Ok(true));
+}
+
+#[test]
+fn unmatched_candidate_without_verified_auxiliary_identity_fails() {
+    let mut counts = receipt_pair::ObservationCounts::default();
+    assert_eq!(
+        counts.candidate(true, false, false),
+        Err("target_observation_wrong_candidate")
+    );
+    assert_eq!(counts.auxiliary_candidate, 0);
+    assert_eq!(counts.unexpected_candidate, 1);
+}
+
+#[test]
+fn auxiliary_requires_its_setup_identity_and_a_fresh_validation() {
+    use receipt_pair::cached_auxiliary_matches;
+    let cached = [(41, 1), (52, 4)];
+    assert!(cached_auxiliary_matches(&cached, &(41, 1), |known| *known == (41, 1)));
+    assert!(!cached_auxiliary_matches(&cached, &(52, 4), |_| false));
+    assert!(!cached_auxiliary_matches(&cached, &(41, 2), |_| panic!(
+        "uncached generation must not be queried"
+    )));
+    assert!(!cached_auxiliary_matches(&cached, &(63, 1), |_| panic!(
+        "late window must not be queried"
+    )));
+}

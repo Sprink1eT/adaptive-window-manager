@@ -28,6 +28,8 @@ use adaptive_wm::runtime::production::create_acceptance_runtime;
 #[cfg(windows)]
 use adaptive_wm::runtime::ProductionRuntime;
 #[cfg(windows)]
+use tauri::Manager;
+#[cfg(windows)]
 use wm_core::frame_geometry::Rect;
 #[cfg(windows)]
 use wm_win::window_actions::snapshot_for_identity;
@@ -60,6 +62,7 @@ use ui::{foreground, is_visible, spawn_ui_thread, UiThread};
 
 #[cfg(windows)]
 struct Ctx {
+    auxiliary_identities: Vec<WindowIdentity>,
     runtime: ProductionRuntime,
     ui: UiThread,
     events: Receiver<ObservationEvent>,
@@ -178,23 +181,89 @@ impl Ctx {
         );
         (hwnd, original)
     }
+    fn wait_seed_idle(&self) {
+        let (_, _, accepted_release) = self
+            .permit
+            .unwrap_or_else(|| fail("probe_input_baseline_missing"));
+        let typing_idle = wm_win::window_observation::ObservationConfig::default().typing_idle_ms;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            self.require_quiet();
+            require(Instant::now() < deadline, "probe_input_idle_timeout");
+            let ready = receipt_pair::probe_can_start(
+                ui::input_clock(),
+                accepted_release,
+                ui::last_input_tick(),
+                typing_idle,
+            )
+            .unwrap_or_else(|code| fail(code));
+            if ready {
+                println!("OBSERVED stage=seed_input quiet_satisfied=true");
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+
+    fn known_auxiliary(&self, identity: WindowIdentity) -> bool {
+        if let Some((hwnd, verified, _)) = self.permit {
+            if verified == identity && ui::owned_identity(hwnd) == Some(verified) {
+                return true;
+            }
+        }
+        receipt_pair::cached_auxiliary_matches(&self.auxiliary_identities, &identity, |known| {
+            snapshot_for_identity(known).is_ok()
+        })
+    }
+
     fn wait_new(&mut self, expected: WindowIdentity) -> (u64, WindowIdentity, String) {
-        // 同进程基线窗、WebView 和靶窗共用通道，按完整身份筛选后再读应用键。
-        let (serial, app_key) = wait_matching(
-            &self.events,
-            expected,
-            || self.require_quiet(),
-            |event| match event {
-                ObservationEvent::NewWindowAppeared {
-                    window,
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let mut counts = receipt_pair::ObservationCounts::default();
+        let observed = loop {
+            self.require_quiet();
+            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+                break Err("target_observation_timeout");
+            };
+            let received = self
+                .events
+                .recv_timeout(left.min(Duration::from_millis(25)));
+            if received.is_ok() && Instant::now() >= deadline {
+                break Err("target_observation_timeout");
+            }
+            match received {
+                Ok(ObservationEvent::NewWindowAppeared {
                     identity,
+                    window,
                     app_key,
                     ..
-                } => Some((identity, (window.window_id.raw(), app_key))),
-                _ => None,
-            },
-        )
-        .unwrap_or_else(|| fail("target_observation_missing"));
+                }) => {
+                    self.require_quiet();
+                    let known_auxiliary = identity != expected && self.known_auxiliary(identity);
+                    match counts.candidate(
+                        Instant::now() < deadline,
+                        identity == expected,
+                        known_auxiliary,
+                    ) {
+                        Ok(true) => break Ok((window.window_id.raw(), app_key)),
+                        Ok(false) => {}
+                        Err(code) => break Err(code),
+                    }
+                }
+                Ok(ObservationEvent::Skipped { reason, .. }) => {
+                    // Skipped 没有完整 HWND/PID/进程代次令牌，不把这些计数归给指定靶窗。
+                    counts.note(reason.reason_code());
+                }
+                Ok(_) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    break Err("target_observation_disconnected");
+                }
+            }
+        };
+        println!("OBSERVED stage=target_observation auxiliary_candidate={} unexpected_candidate={} unbound_permission_denied={} unbound_permission_unknown={} unbound_interaction_unknown={} unbound_unknown_origin={} unbound_duplicate={} unbound_existing={} unbound_other={}",
+            counts.auxiliary_candidate, counts.unexpected_candidate,
+            counts.permission_denied, counts.permission_unknown, counts.interaction_unknown,
+            counts.unknown_origin, counts.duplicate_event, counts.existing_at_startup, counts.other);
+        let (serial, app_key) = observed.unwrap_or_else(|code| fail(code));
         require(
             snapshot_for_identity(&expected).is_ok(),
             "target_observed_identity_changed",
@@ -298,8 +367,10 @@ fn run_phases(
     outcomes: Receiver<AutoFitAuditRecord>,
     mode: receipt::Mode,
     cancelled: Arc<AtomicBool>,
+    auxiliary_identities: Vec<WindowIdentity>,
 ) -> Option<bool> {
     let mut ctx = Ctx {
+        auxiliary_identities,
         runtime,
         ui: spawn_ui_thread(),
         events,
@@ -457,9 +528,32 @@ fn run_app(runtime: ProductionRuntime, mode: receipt::Mode) -> i32 {
         .setup(move |app| {
             let handle = app.handle().clone();
             phase_runtime.set_app_handle(handle.clone());
+            // setup 在 Tauri 主线程。阶段线程只保留身份，不通过 Wry 等窗口句柄。
+            let auxiliary_identities = [
+                ipc::auto_fit::MAIN_WINDOW_LABEL,
+                ipc::auto_fit::AUTO_FIT_TOAST_LABEL,
+            ]
+            .into_iter()
+            .filter_map(|label| {
+                handle
+                    .get_webview_window(label)
+                    .and_then(|window| window.hwnd().ok())
+                    .and_then(|hwnd| ui::owned_identity(hwnd.0 as usize))
+            })
+            .collect();
             std::thread::Builder::new().spawn(move || {
                 finish_phases(
-                    || run_phases(handle.clone(), phase_runtime, erx, orx, mode, worker_cancel),
+                    || {
+                        run_phases(
+                            handle.clone(),
+                            phase_runtime,
+                            erx,
+                            orx,
+                            mode,
+                            worker_cancel,
+                            auxiliary_identities,
+                        )
+                    },
                     |code| {
                         let _ = result_tx.send(code);
                         worker_ready.store(true, Ordering::Release);

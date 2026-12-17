@@ -151,3 +151,76 @@ pub(crate) fn after_hint_tick<E>(
     paint()?;
     Ok(clock())
 }
+
+pub(crate) fn probe_can_start(
+    now: u32,
+    accepted_release: u32,
+    current_input: Option<u32>,
+    production_idle_ms: u32,
+) -> Result<bool, &'static str> {
+    let current_input = current_input.ok_or("baseline_input_read")?;
+    if current_input != accepted_release {
+        return Err("baseline_input_changed");
+    }
+    let age = now.wrapping_sub(accepted_release);
+    if age > i32::MAX as u32 {
+        return Err("probe_input_clock_unverified");
+    }
+    Ok(age >= production_idle_ms.saturating_add(300))
+}
+
+#[derive(Default)]
+pub(crate) struct ObservationCounts {
+    pub(crate) auxiliary_candidate: u32,
+    pub(crate) unexpected_candidate: u32,
+    pub(crate) permission_denied: u32,
+    pub(crate) permission_unknown: u32,
+    pub(crate) interaction_unknown: u32,
+    pub(crate) unknown_origin: u32,
+    pub(crate) duplicate_event: u32,
+    pub(crate) existing_at_startup: u32,
+    pub(crate) other: u32,
+}
+
+impl ObservationCounts {
+    pub(crate) fn candidate(
+        &mut self,
+        on_time: bool,
+        expected: bool,
+        known_auxiliary: bool,
+    ) -> Result<bool, &'static str> {
+        if !on_time {
+            return Err("target_observation_timeout");
+        }
+        if expected {
+            return Ok(true);
+        }
+        if known_auxiliary {
+            self.auxiliary_candidate = self.auxiliary_candidate.saturating_add(1);
+            return Ok(false);
+        }
+        self.unexpected_candidate = self.unexpected_candidate.saturating_add(1);
+        Err("target_observation_wrong_candidate")
+    }
+
+    pub(crate) fn note(&mut self, code: &str) {
+        let count = match code {
+            "permission_denied" => &mut self.permission_denied,
+            "permission_unknown" => &mut self.permission_unknown,
+            "interaction_unknown" => &mut self.interaction_unknown,
+            "unknown_origin" => &mut self.unknown_origin,
+            "duplicate_event" => &mut self.duplicate_event,
+            "existing_at_startup" => &mut self.existing_at_startup,
+            _ => &mut self.other,
+        };
+        *count = count.saturating_add(1);
+    }
+}
+
+pub(crate) fn cached_auxiliary_matches<T: Eq>(
+    cached: &[T],
+    candidate: &T,
+    still_current: impl FnOnce(&T) -> bool,
+) -> bool {
+    cached.contains(candidate) && still_current(candidate)
+}

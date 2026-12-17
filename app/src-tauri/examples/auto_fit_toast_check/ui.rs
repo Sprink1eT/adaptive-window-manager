@@ -577,6 +577,10 @@ struct InputInfo {
     tick: u32,
 }
 
+pub(super) fn input_clock() -> u32 {
+    unsafe { GetTickCount() }
+}
+
 pub(super) fn last_input_tick() -> Option<u32> {
     let mut info = InputInfo {
         size: std::mem::size_of::<InputInfo>() as u32,
