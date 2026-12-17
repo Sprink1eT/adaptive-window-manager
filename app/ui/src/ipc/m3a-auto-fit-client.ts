@@ -6,7 +6,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
 import type { Unsubscribe } from "./client";
-import { invalidResponseError, toIpcError } from "./errors";
+import { invalidRequestError, invalidResponseError, toIpcError } from "./errors";
 import {
   parseAutoFitSnapshot,
   parseAutoFitToastSnapshot,
@@ -35,6 +35,12 @@ import {
   type UndoAutoFitToastRequest,
   type UndoAutoFitToastResponse,
 } from "./m3a-auto-fit-shapes";
+import {
+  parseReportToastSurfaceHeightRequest,
+  parseReportToastSurfaceHeightResponse,
+  type ReportToastSurfaceHeightRequest,
+  type ReportToastSurfaceHeightResponse,
+} from "./m3a-toast-height-shapes";
 
 /** M3a 事件名（契约拟注册，定向投递：开关事件只到 main，提示事件只到 auto-fit-toast）。 */
 export const AUTO_FIT_EVENTS = {
@@ -54,6 +60,12 @@ export interface AutoFitToastClient {
   openMainForUndo(request: OpenMainForUndoRequest): Promise<OpenMainForUndoResponse>;
   /** 提示面已空（含退场动画结束、叠放里也没有旧提示）时报告已观察水位，由后端复核后不激活地隐藏提示窗。 */
   reportToastSurfaceEmpty(request: ReportToastSurfaceEmptyRequest): Promise<ReportToastSurfaceEmptyResponse>;
+  /**
+   * 报告非空卡片栈的实际内容高度（#244），由原生端复核后收缩或扩展提示宿主。
+   * 只给高度，不给宽度、位置或 DPI；不授予前端任何窗口控制权。
+   * 可选：不实现的适配器（旧测试桩、演示）等同旧后端，前端沿用原布局、不发高度。
+   */
+  reportToastSurfaceHeight?(request: ReportToastSurfaceHeightRequest): Promise<ReportToastSurfaceHeightResponse>;
   onToastChanged(handler: (toast: AutoFitToastSnapshot) => void): Promise<Unsubscribe>;
   /** 关闭一张卡（#214）。可选：旧后端或测试替身没有时，× 只在本地移除。 */
   dismissToast?(request: DismissAutoFitToastRequest): Promise<DismissAutoFitToastResponse>;
@@ -121,6 +133,16 @@ export class TauriAutoFitToastClient implements AutoFitToastClient {
 
   reportToastSurfaceEmpty(request: ReportToastSurfaceEmptyRequest): Promise<ReportToastSurfaceEmptyResponse> {
     return call("report_toast_surface_empty", request, parseReportToastSurfaceEmptyResponse);
+  }
+
+  reportToastSurfaceHeight(request: ReportToastSurfaceHeightRequest): Promise<ReportToastSurfaceHeightResponse> {
+    // 发送前按精确键集自检：形状不合的请求不上线缆。
+    try {
+      parseReportToastSurfaceHeightRequest(request);
+    } catch {
+      return Promise.reject(invalidRequestError());
+    }
+    return call("report_toast_surface_height", request, parseReportToastSurfaceHeightResponse);
   }
 
   onToastChanged(handler: (toast: AutoFitToastSnapshot) => void): Promise<Unsubscribe> {

@@ -6,7 +6,7 @@
 // 较早的失败提示保留“打开适窗”。只有当前一轮的卡片带 role="status"。
 // #214：悬停暂停倒计时，倒计时条冻结；每张卡（“已撤销”除外）有可聚焦的 ×，不做划动关闭。
 // 较早的普通提示也响应悬停，只在本地暂停，不发命令。
-import { useEffect, useReducer, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
+import { useEffect, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 
 import {
   isToastSurfaceEmpty,
@@ -15,6 +15,7 @@ import {
   type RetainedView,
   type ToastView as ToastViewState,
 } from "./toast-controller";
+import { measureToastStack } from "./toast-height-measure";
 import { FAILURE_TEXT, TOAST_TEXT, sizeReadout } from "./texts";
 import { toastCountdown } from "./toast-timeline";
 
@@ -28,6 +29,10 @@ export interface ToastViewProps {
   setTimer?: (callback: () => void, delayMs: number) => () => void;
   /** 本地时钟，只用来画倒计时条；默认 Date.now。 */
   now?: () => number;
+  /** #244 卡片栈内容高度（逻辑像素）变化时回调；提示面空了报 null。 */
+  onContentHeight?: (height: number | null) => void;
+  /** 测量函数，测试注入；默认按计算样式量卡片。 */
+  measureStack?: (stack: HTMLElement) => number | null;
 }
 
 type Timer = (callback: () => void, delayMs: number) => () => void;
@@ -71,12 +76,53 @@ function usePresence(
   return { shown: exiting ? lastVisible : view, exiting };
 }
 
+/**
+ * 每次渲染后量一次卡片栈；字体加载或换行等不经 React 的尺寸变化由 ResizeObserver 补上。
+ * 只在数值变化时回调，空面回调 null。
+ */
+function useContentHeight(
+  visible: boolean,
+  onContentHeight: ((height: number | null) => void) | undefined,
+  measureStack: (stack: HTMLElement) => number | null,
+) {
+  const stackRef = useRef<HTMLDivElement | null>(null);
+  const last = useRef<number | null | undefined>(undefined);
+
+  // 不带依赖：每次渲染后都量一次（卡片增减、失败说明出现、双卡压缩留白都会改变高度）。
+  useLayoutEffect(() => {
+    if (onContentHeight === undefined) {
+      return undefined;
+    }
+    const stack = stackRef.current;
+    const measure = () => {
+      const height = visible && stack !== null ? measureStack(stack) : null;
+      if (last.current !== height) {
+        last.current = height;
+        onContentHeight(height);
+      }
+    };
+    measure();
+    if (stack === null || typeof ResizeObserver !== "function") {
+      return undefined;
+    }
+    const observer = new ResizeObserver(measure);
+    for (const card of Array.from(stack.children)) {
+      observer.observe(card);
+    }
+    return () => observer.disconnect();
+  });
+
+  return stackRef;
+}
+
 export function ToastView({
   controller,
   exitMs,
   onVisibilityChange,
   setTimer = defaultTimer,
   now = defaultNow,
+  onContentHeight,
+  measureStack = measureToastStack,
 }: ToastViewProps) {
   const subscribe = (listener: () => void) => controller.subscribe(listener);
   const view = useSyncExternalStore(subscribe, () => controller.view());
@@ -88,6 +134,8 @@ export function ToastView({
 
   // 只在拿到后端权威结果后报告：订阅或首次拉取失败时的“空”不是真的没有提示，
   // 不能让宿主把后端以不激活方式显示的窗口藏掉（PR #180 第二轮复审 1）。
+  const stackRef = useContentHeight(visible, onContentHeight, measureStack);
+
   const reported = useRef<boolean | null>(null);
   useEffect(() => {
     if (synced && onVisibilityChange !== undefined && reported.current !== visible) {
@@ -101,7 +149,7 @@ export function ToastView({
   }
 
   return (
-    <div className="toast-stack">
+    <div className="toast-stack" ref={stackRef}>
       {retained.map((item) => (
         <RetainedCard key={item.toastId} item={item} controller={controller} now={now} setTimer={setTimer} />
       ))}
