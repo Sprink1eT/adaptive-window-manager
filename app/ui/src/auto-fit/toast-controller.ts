@@ -179,7 +179,8 @@ export class AutoFitToastController {
   /** 当前文档代次下是否有受信快照：拉回 null 且期间无推送时为假，此时不报高度（契约：无快照不报告）。 */
   private epochHasSnapshot = false;
   private pushWake = 0;
-  private heightPullToken = 0;
+  /** 可信拉取确认已不存在的会话：之后迟到的该会话推送或响应一律当旧数据丢弃，可信拉取再拉回它才解除。 */
+  private retiredSessionId: string | null = null;
   private readonly heightListeners = new Set<() => void>();
   private unsubscribe: Unsubscribe | null = null;
   private disposed = false;
@@ -308,25 +309,24 @@ export class AutoFitToastController {
   }
 
   /**
-   * 高度报告回 stale_state 后的一次受信重新拉取：更新文档代次并按可信拉取接纳快照。
-   * 只认最后发起的那次重拉；拉回 null 且期间没有新推送时，新代次下没有快照，基线置空不报，
-   * 不把新文档代次和旧会话水位拼在一起；期间已接受过推送则迟到的 null 不擦它。
+   * 高度报告回 stale_state 后的一次受信重新拉取，走与空面报告相同的会话对账：
+   * 只认最后发起的那次拉取；拉回快照按可信拉取接纳；拉回 null 且水位没前进，说明旧会话已不存在，
+   * 文档代次与会话一起切换——退役旧会话的水位、显示与之后迟到的推送，基线置空不报，
+   * 等新会话的第一条推送（拉取在途时丢过的错会话推送会再拉一次接回）。期间已接受过的更新不被迟到的 null 擦掉。
    */
   repullForHeight(): Promise<void> {
-    const epoch = this.sessionEpoch;
-    this.heightPullToken += 1;
-    const token = this.heightPullToken;
-    const wakeAtPull = this.pushWake;
-    return this.client.getToastState().then((pulled) => {
-      if (this.disposed || epoch !== this.sessionEpoch || token !== this.heightPullToken) {
-        return;
-      }
-      this.adoptEpoch(pulled.surfaceEpoch, pulled.toast !== null, wakeAtPull);
-      if (pulled.toast !== null) {
-        this.applyPull(pulled.toast);
-      }
-      this.notifyHeight();
-    });
+    const high = this.high;
+    return this.reconcileSession(
+      high === null ? null : { sessionId: high.sessionId, toastSeq: high.toastSeq, revision: high.revision },
+    );
+  }
+
+  /** 判序：已退役会话的推送与命令响应当旧数据丢弃。 */
+  private decide(incoming: AutoFitToastSnapshot): ReturnType<typeof decideToast> {
+    if (incoming.sessionId === this.retiredSessionId) {
+      return "stale";
+    }
+    return decideToast(this.high, null, incoming, false);
   }
 
   /** 受信拉取带回文档代次；有快照，或拉取期间已接受过推送，才算这一代次下有快照。 */
@@ -489,12 +489,12 @@ export class AutoFitToastController {
     const incoming = response.toast;
     if (incoming === null) {
       if (response.result === "stale_state") {
-        this.reconcileSession({ sessionId: sent.sessionId, toastSeq: sent.lastToastSeq, revision: sent.lastRevision });
+        void this.reconcileSession({ sessionId: sent.sessionId, toastSeq: sent.lastToastSeq, revision: sent.lastRevision });
         return;
       }
     } else if (this.updateRetained(incoming)) {
       this.render();
-    } else if (decideToast(this.high, null, incoming, false) === "accept") {
+    } else if (this.decide(incoming) === "accept") {
       this.accept(incoming);
     }
     if (
@@ -521,15 +521,15 @@ export class AutoFitToastController {
    * 拉取在途时丢过错会话推送（契约不许推送切会话）、拉回又是 null：复位后再可信拉取一次接回那一条；
    * 这次补充拉取（sentMark 为 null）不再派生拉取，最多两次，不会循环。
    */
-  private reconcileSession(sentMark: SurfaceMark | null): void {
+  private reconcileSession(sentMark: SurfaceMark | null): Promise<void> {
     const epoch = this.sessionEpoch;
     this.reconcileToken += 1;
     const token = this.reconcileToken;
     this.reconcilePending = true;
     this.wrongSessionPushDuringReconcile = false;
     const wakeAtPull = this.pushWake;
-    this.client.getToastState().then(
-      (pulled) => {
+    return this.client.getToastState().then(
+      (pulled): Promise<void> | void => {
         if (this.disposed || epoch !== this.sessionEpoch || token !== this.reconcileToken) {
           return;
         }
@@ -540,10 +540,11 @@ export class AutoFitToastController {
         } else if (sentMark !== null && sameMark(this.high, sentMark)) {
           const missedPush = this.wrongSessionPushDuringReconcile;
           this.isolateSession();
+          this.retiredSessionId = sentMark.sessionId;
           this.render();
+          this.notifyHeight();
           if (missedPush) {
-            this.reconcileSession(null);
-            return;
+            return this.reconcileSession(null);
           }
         }
         this.tryReportSurfaceEmpty();
@@ -691,7 +692,7 @@ export class AutoFitToastController {
       this.render();
       return;
     }
-    const decision = decideToast(this.high, null, incoming, false);
+    const decision = this.decide(incoming);
     if (decision === "wrong-session" && this.reconcilePending) {
       this.wrongSessionPushDuringReconcile = true;
     }
@@ -740,6 +741,10 @@ export class AutoFitToastController {
       this.render();
       return;
     }
+    if (incoming.sessionId === this.retiredSessionId) {
+      // 可信拉取又拉回了它：会话仍在，解除退役。
+      this.retiredSessionId = null;
+    }
     const decision = decideToast(this.high, null, incoming, true);
     if (decision === "accept" && this.high !== null && this.high.sessionId !== incoming.sessionId) {
       // 可信拉取换会话：旧会话的在途请求、保留卡、定时器与去重水位一并作废，新会话同号 toastId 不受牵连。
@@ -759,7 +764,7 @@ export class AutoFitToastController {
       this.render();
       return;
     }
-    if (decideToast(this.high, null, incoming, false) === "accept") {
+    if (this.decide(incoming) === "accept") {
       this.accept(incoming);
     } else {
       this.render();

@@ -190,6 +190,53 @@ describe("高度专用重拉（stale_state 之后）", () => {
     controller.dispose();
   });
 
+  const sessionB = (): AutoFitToastSnapshot => ({
+    ...sampleToast(),
+    sessionId: "session-2",
+    toastId: "toast-b1",
+    undoToken: "undo-token-toast-b1",
+  });
+
+  it("null 落定后，旧会话迟到的重复或新修订推送不重启高度报告", async () => {
+    const { controller, queued, push } = pulls({ toast: sampleToast(), surfaceEpoch: EPOCH });
+    await controller.start();
+    const repull = controller.repullForHeight();
+    queued[0]({ toast: null, surfaceEpoch: NEW_EPOCH });
+    await repull;
+    push(sampleToast());
+    expect(controller.heightBaseline()).toBeNull();
+    push({ ...sampleToast(), revision: 2 });
+    expect(controller.heightBaseline()).toBeNull();
+    expect(controller.retainedViews()).toHaveLength(0);
+    controller.dispose();
+  });
+
+  it("null 落定后，新会话的首条推送恢复高度报告，代次与会话一起换", async () => {
+    const { controller, queued, push } = pulls({ toast: sampleToast(), surfaceEpoch: EPOCH });
+    await controller.start();
+    const repull = controller.repullForHeight();
+    queued[0]({ toast: null, surfaceEpoch: NEW_EPOCH });
+    await repull;
+    push(sessionB());
+    expect(controller.heightBaseline()).toMatchObject({ surfaceEpoch: NEW_EPOCH, sessionId: "session-2" });
+    controller.dispose();
+  });
+
+  it("新会话首条推送先于 null 到达被丢弃时，再做一次可信拉取接回它", async () => {
+    const { controller, queued, push } = pulls({ toast: sampleToast(), surfaceEpoch: EPOCH });
+    await controller.start();
+    const repull = controller.repullForHeight();
+    push(sessionB());
+    queued[0]({ toast: null, surfaceEpoch: NEW_EPOCH });
+    await flush();
+    expect(controller.heightBaseline()).toBeNull();
+    expect(queued).toHaveLength(2);
+    queued[1]({ toast: sessionB(), surfaceEpoch: NEW_EPOCH });
+    await repull;
+    expect(controller.heightBaseline()).toMatchObject({ surfaceEpoch: NEW_EPOCH, sessionId: "session-2" });
+    controller.dispose();
+  });
+
   it("拉取期间已接受新推送，迟到的 null 不擦掉它", async () => {
     const { controller, queued, push } = pulls({ toast: sampleToast(), surfaceEpoch: EPOCH });
     await controller.start();
