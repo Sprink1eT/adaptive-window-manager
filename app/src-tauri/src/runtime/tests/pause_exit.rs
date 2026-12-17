@@ -297,3 +297,66 @@ fn exit_waits_for_inflight_undo_off_main_thread() {
         vec![7]
     );
 }
+
+#[test]
+fn queued_toggles_close_admission_and_commit_every_click_in_order() {
+    let (rt, rig) = build_runtime(LaunchMode::Normal, false);
+    seed_record(&*rig.store, "mon_main");
+    arm(&rig);
+    assert!(rt.set_auto_fit_dev_enabled(true));
+    let generation = rt.auto_fit_switch().1;
+    let pending = discover(&rt, 240).unwrap();
+    let marking = RestoreGate::new();
+    rig.windows.state.lock().unwrap().mark_gate = Some(marking.clone());
+    let writer = rt.clone();
+    let write = std::thread::spawn(move || {
+        writer.auto_fit_prewrite(pending, WaitInteractionState::NoInteraction)
+    });
+    assert!(marking.wait_entered(TIMEOUT));
+    let (tx, rx) = mpsc::channel();
+    rt.set_tray_refresh_callback(std::sync::Arc::new(move |snapshot| {
+        let _ = tx.send(snapshot.auto_fit_checked);
+    }));
+    for _ in 0..3 {
+        rt.request_auto_fit_toggle();
+    }
+    // 已受理关，但标记还没返回，写入尚未过最后准入；此时不能同步改开关或写窗。
+    assert!(rt.is_auto_fit_dev_enabled());
+    assert!(rx.try_recv().is_err());
+    marking.release();
+    write.join().unwrap();
+    for expected in [false, true, false] {
+        assert_eq!(rx.recv_timeout(TIMEOUT), Ok(Some(expected)));
+    }
+    assert_eq!(rt.auto_fit_switch(), (false, generation + 3));
+    assert!(rt.begin_observation(generation).is_none());
+    assert!(rig
+        .windows
+        .state
+        .lock()
+        .unwrap()
+        .write_no_restore_calls
+        .is_empty());
+    let undo = rt.undo_state_ipc().unwrap();
+    assert_eq!((undo.history_depth, undo.active_item_count), (0, 0));
+    assert!(rt.auto_fit_toast_state_ipc().is_none());
+    rt.shutdown();
+}
+
+#[test]
+fn exit_discards_queued_enable_and_waits_for_control_worker() {
+    let (rt, rig) = build_runtime(LaunchMode::Normal, false);
+    let lifecycle = rt.inner.auto_fit.lifecycle.lock().unwrap();
+    let (tx, rx) = mpsc::channel();
+    rt.request_auto_fit_toggle();
+    rt.request_shutdown(move || tx.send(()).unwrap());
+    rt.request_auto_fit_toggle();
+    assert!(rt.shutting_down());
+    assert!(!rt.shutdown_complete());
+    assert!(!rig.store.closed.load(Ordering::SeqCst));
+    drop(lifecycle);
+    rx.recv_timeout(TIMEOUT).unwrap();
+    assert!(rt.shutdown_complete() && rig.store.closed.load(Ordering::SeqCst));
+    assert!(!rig.logger.contains("dev switch enabled=true"));
+    assert!(!rt.is_auto_fit_dev_enabled());
+}

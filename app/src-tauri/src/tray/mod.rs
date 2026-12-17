@@ -5,7 +5,7 @@
 //! clone 或 drop `TrayIcon`。因此 `tray_by_id`、`set_menu`、
 //! `set_tooltip`、`set_icon`、`remove_tray_by_id` 只许在主线程执行：
 //! 初始化在 setup/RunEvent 回调内，刷新经 `run_on_main_thread` 投递。
-//! 后台线程只持有 `AppHandle` 与输入快照片段，从类型上就碰不到图标。
+//! 后台线程只投递刷新请求，不持有原生图标；主线程执行时才读取状态。
 
 pub mod icon;
 mod menu_plan;
@@ -25,7 +25,6 @@ use wm_core::tray::{
     TrayMenuAction, TrayPresentation,
 };
 
-use crate::runtime::tray_bridge::TrayRefreshSnapshot;
 use crate::runtime::ProductionRuntime;
 
 pub use icon::TrayIcons;
@@ -178,20 +177,21 @@ pub fn apply_tray_presentation(
     Ok(())
 }
 
-/// 注册托盘刷新回调：任意线程收到输入快照后都投递回主线程应用。
-///
-/// 回调只捕获 `AppHandle`、图标对与快照值，不捕获运行时本身，
-/// 避免「运行时持回调、回调持运行时」的环，也避免后台线程碰图标。
+/// 任意线程只通知主线程刷新，执行时通过弱引用读最新状态。
+/// 后台投递可能晚于主线程暂停操作，不能把旧快照重新画到菜单上。
 pub fn register_tray_refresh_callback(
     runtime: &ProductionRuntime,
     handle: tauri::AppHandle<tauri::Wry>,
     icons: Arc<TrayIcons>,
 ) {
-    runtime.set_tray_refresh_callback(Arc::new(move |snapshot: TrayRefreshSnapshot| {
+    runtime.set_deferred_tray_refresh(move |read| {
         let handle = handle.clone();
         let task_handle = handle.clone();
         let icons = icons.clone();
         let dispatched = handle.run_on_main_thread(move || {
+            let Some(snapshot) = read() else {
+                return;
+            };
             let presentation = build_tray_presentation(snapshot.inputs);
             if let Err(error) = apply_tray_presentation(
                 &task_handle,
@@ -205,7 +205,7 @@ pub fn register_tray_refresh_callback(
         if dispatched.is_err() {
             crate::append_log("tray presentation refresh dispatch failed");
         }
-    }));
+    });
 }
 
 /// 托盘事件派发目标（纯映射）：id 字符串到动作的唯一判定点，单测直接锁定。
@@ -240,12 +240,15 @@ pub(crate) fn tray_dispatch_for_id(event_id: &str) -> TrayDispatch {
 }
 
 /// 分发托盘菜单事件：按纯映射转发到运行时或退出收敛，未知 id 忽略。
-fn dispatch_tray_menu_event(runtime: &ProductionRuntime, gate: &ExitGate, event_id: &str) {
+pub(crate) fn dispatch_tray_menu_event(
+    runtime: &ProductionRuntime,
+    gate: &ExitGate,
+    event_id: &str,
+) {
     match tray_dispatch_for_id(event_id) {
         TrayDispatch::AutoFitToggle => {
-            // 托盘切换即时启停（未授权在运行时方法内再拒一层，菜单本就不露面）。
-            runtime.toggle_auto_fit_from_tray();
-            runtime.refresh_tray();
+            // 写窗收尾可能正在等本线程托管提示，不能在此同步等待生命周期锁。
+            runtime.request_auto_fit_toggle();
         }
         TrayDispatch::UndoLast => {
             runtime.request_tray_undo();
