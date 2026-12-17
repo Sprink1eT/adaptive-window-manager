@@ -105,6 +105,15 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
         }
     }
 
+    /// 新窗生命周期资格：同代且出现于最近一次恢复水位之后（迁移与发现共用）。
+    pub(super) fn auto_fit_new_window_eligible(
+        &self,
+        source_generation: u64,
+        appeared_at_ms: u64,
+    ) -> bool {
+        self.auto_fit_switch().1 == source_generation && self.eligible_since_resume(appeared_at_ms)
+    }
+
     /// 窗口销毁：撤下策略登记（观察层种子仍保证重开不追溯）。
     pub(crate) fn auto_fit_on_destroyed(&self, window: WindowInstance) {
         let mut policy = match self.inner.auto_fit.policy.lock() {

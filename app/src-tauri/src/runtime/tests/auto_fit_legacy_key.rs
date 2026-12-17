@@ -126,3 +126,46 @@ fn observed_new_window_migrates_before_discovery() {
     );
     assert!(pending.is_some(), "观察入口须先迁移再判定，首个新窗即命中");
 }
+
+#[test]
+fn stale_create_before_resume_watermark_leaves_legacy_migration_untouched() {
+    let (runtime, rig) = build_runtime(LaunchMode::Normal, false);
+    rig.store
+        .put_manual_geometry(&record(LEGACY_KEY, 800))
+        .unwrap();
+    assert!(runtime.set_auto_fit_dev_enabled(true));
+    // 暂停再恢复：恢复水位取假时钟当前值（1000），此前出现的 CREATE 一律过期。
+    assert!(runtime.toggle_pause());
+    assert!(runtime.toggle_pause());
+    let (_, generation) = runtime.auto_fit_switch();
+    let observe = |window_raw: u64, appeared: u64, observed: u64| {
+        runtime.auto_fit_discover_observed(
+            generation,
+            new_key_gate(window_raw),
+            NewWindowOrigin::NewlyAppeared,
+            (appeared, observed),
+            FakeIdentity(7),
+            Some(NEW_KEY.to_owned()),
+            Some(LEGACY_KEY),
+        )
+    };
+
+    // 同代、恢复水位前出现、恢复后才送达：不提案，也不得产生迁移副作用。
+    assert!(observe(303, 950, 1010).is_none());
+    assert_eq!(rig.store.get_manual_geometry(NEW_KEY), None, "不得落新键行");
+    assert!(!rig
+        .logger
+        .lines
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|line| line.contains("app_key migrated")));
+    assert!(!discovers_new_key(&runtime), "迁移被拒时策略缓存不得预热");
+
+    // 水位后的独立合格新窗仍先迁移再判定，首窗即命中。
+    assert!(observe(304, 1100, 1110).is_some());
+    assert_eq!(
+        rig.store.get_manual_geometry(NEW_KEY),
+        Some(record(NEW_KEY, 800))
+    );
+}

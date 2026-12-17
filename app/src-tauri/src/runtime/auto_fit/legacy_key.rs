@@ -52,6 +52,12 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
         app_key_text: Option<String>,
         legacy_key: Option<&str>,
     ) -> Option<PendingAutoFit<B>> {
+        // 先验新窗生命周期资格：恢复水位前的迟到 CREATE 不得产生迁移副作用，
+        // 否则新键落库后，之后合格的首窗会因新键已存在而跳过迁移。
+        if !self.auto_fit_new_window_eligible(source_generation, times.0) {
+            self.audit_skip(gate.window_id.raw(), times.0, "stale_observation_source");
+            return None;
+        }
         if let Some(key) = app_key_text.as_deref() {
             self.auto_fit_adopt_legacy_record(gate.window_id.raw(), key, legacy_key);
         }
