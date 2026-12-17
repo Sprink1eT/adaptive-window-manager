@@ -60,7 +60,7 @@ jobs:
           npm run build
       - name: Install the repository Rust toolchain
         run: rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal --no-self-update
-      - name: Compare red and green on the same interactive desktop
+      - name: Compare native Demo refresh and verify the final toast lifecycle
         timeout-minutes: 18
         env:
           RUSTUP_TOOLCHAIN: '1.100.1-x86_64-pc-windows-msvc'
@@ -68,31 +68,81 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
-          $red='7a6f54ce525f7868199e1eecf97c49322251dfe1'
-          $green='f17a48737b56dfdf6a531bed0fe685b5003c659a'
+          $old='f17a48737b56dfdf6a531bed0fe685b5003c659a'
+          $final='33468913aed83e7a09536d05579330956071a941'
           $fixture='app/src-tauri/src/runtime/tests/vm_240.rs'
           $registration='app/src-tauri/src/runtime/tests.rs'
-          $files=@(git diff --name-only $red $green -- app/src-tauri/src)
-          if ($LASTEXITCODE -or $files.Length -lt 1 -or @($files | Where-Object { $_ -notmatch '^app/src-tauri/src/[a-z_/]+\.rs$' }).Count) {throw 'source list'}
+          $files=@(
+            'app/src-tauri/src/runtime/hotkey_apply.rs',
+            'app/src-tauri/src/runtime/tests/hotkey_fake.rs',
+            'app/src-tauri/src/runtime/tests/tray_bridge.rs',
+            'app/src-tauri/src/runtime/tray_bridge.rs'
+          )
+          $changed=@(git diff --name-only $old $final -- app)
+          if ($LASTEXITCODE -or (Compare-Object $files $changed)) {throw 'unexpected source list'}
           Write-Host "VM240 fixture=$env:GITHUB_SHA harness=$((Get-FileHash $fixture).Hash)"
-          foreach ($phase in @('red','green')) {
-            $source=if ($phase -eq 'red') {$red} else {$green}
+          function Invoke-ExactVmTest($exe, $test, $mode) {
+            $env:VM_240=$mode
+            $lockPath=Join-Path $env:RUNNER_TEMP 'awm-spike-measure.lock'
+            $lock=[IO.File]::Open($lockPath,[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
+            try {
+              $start=[Diagnostics.ProcessStartInfo]::new($exe)
+              $start.UseShellExecute=$false
+              $start.CreateNoWindow=$true
+              $start.RedirectStandardOutput=$true
+              $start.RedirectStandardError=$true
+              foreach ($arg in @("runtime::tests::vm_240::${test}",'--ignored','--exact','--test-threads=1','--nocapture')) { $start.ArgumentList.Add($arg) }
+              $timer=[Diagnostics.Stopwatch]::StartNew()
+              $p=[Diagnostics.Process]::Start($start)
+              try {
+                $stdout=$p.StandardOutput.ReadToEndAsync()
+                $stderr=$p.StandardError.ReadToEndAsync()
+                if (-not $p.WaitForExit(120000)) {
+                  $p.Kill($true)
+                  throw "VM240 timed out mode=$mode"
+                }
+                $remaining=[Math]::Max(0,[int](120000-$timer.ElapsedMilliseconds))
+                if (-not [Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($stdout,$stderr), $remaining)) {
+                  throw "VM240 output timeout mode=$mode"
+                }
+                $out=$stdout.GetAwaiter().GetResult()
+                Write-Host $out
+                Write-Host ($stderr.GetAwaiter().GetResult())
+                if ($p.ExitCode -ne 0) {throw "VM240 failed mode=$mode exit=$($p.ExitCode)"}
+                if ($out -notmatch '(?m)^running 1 test\r?$') {throw 'exact test did not run'}
+                $receipt=if ($mode -eq 'green') {'VM240 stage=exit joined=true detached=true local_data_clean=true'} else {'VM240 stage=demo_exit tray_detached=true hotkey_runtime_closed=true local_data_clean=true'}
+                if (-not $out.Contains($receipt)) {throw "VM240 missing receipt mode=$mode"}
+              } finally {
+                $p.Dispose()
+              }
+            } finally {
+              $lock.Dispose()
+            }
+          }
+          foreach ($phase in @('demo-old','demo-final')) {
+            $source=if ($phase -eq 'demo-old') {$old} else {$final}
             git restore --source=$source --worktree -- $files
             if ($LASTEXITCODE) {throw 'source switch'}
             git diff --exit-code $source -- app ":(exclude)$fixture" ":(exclude)$registration"
             if ($LASTEXITCODE) {throw 'production source drift'}
-            $env:VM_240=$phase
             Write-Host "VM240 mode=$phase product_source=$source"
             Push-Location app/src-tauri
-            if ($phase -eq 'green') {
-              cargo test --locked --lib --features tauri/custom-protocol runtime::tests::auto_fit -- --test-threads=4
-              if ($LASTEXITCODE) {throw 'auto-fit regression'}
-              cargo test --locked --lib --features tauri/custom-protocol runtime::tests::tray_bridge -- --test-threads=4
-              if ($LASTEXITCODE) {throw 'tray bridge regression'}
-              cargo test --locked --lib --features tauri/custom-protocol tray::tests -- --test-threads=4
-              if ($LASTEXITCODE) {throw 'tray regression'}
+            try {
+              $cargoJson=@(cargo test --no-run --locked --lib --features tauri/custom-protocol --message-format=json)
+              $buildExit=$LASTEXITCODE
+              $messages=@($cargoJson | ForEach-Object { ConvertFrom-Json -InputObject $_ })
+              if ($buildExit) {
+                foreach ($event in $messages) { if ($event.message.rendered) { Write-Host $event.message.rendered } }
+                throw 'VM240 compile'
+              }
+              $exes=@($messages | Where-Object { $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'adaptive_wm' -and $_.profile.test -and $_.executable } | ForEach-Object { $_.executable })
+              if ($exes.Count -ne 1 -or -not (Test-Path -LiteralPath $exes[0] -PathType Leaf)) {throw 'test executable resolution'}
+              Invoke-ExactVmTest $exes[0] 'vm_demo_native_refresh' $phase
+              if ($phase -eq 'demo-final') {
+                Write-Host "VM240 mode=green product_source=$source"
+                Invoke-ExactVmTest $exes[0] 'vm_interleaving' 'green'
+              }
+            } finally {
+              Pop-Location
             }
-            cargo test --locked --lib --features tauri/custom-protocol runtime::tests::vm_240::vm_interleaving -- --ignored --exact --test-threads=1 --nocapture
-            if ($LASTEXITCODE) {throw "VM240 failure in $phase"}
-            Pop-Location
           }

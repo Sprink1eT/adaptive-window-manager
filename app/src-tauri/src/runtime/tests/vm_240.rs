@@ -1,17 +1,25 @@
 //! #240 临时 Windows VM 对照夹具。只能运行在公开仓库的专用 GitHub-hosted 分支。
 //! 真实 WinEvent 只订阅本次启动的助手进程；不访问个人桌面，不注入键鼠或截屏。
-use super::super::{production::create_acceptance_runtime, ProductionRuntime};
+use super::super::hotkeys::{HotkeyControl, HotkeyControlError, RebindOutcomeRt, StartupReportRt};
+use super::super::{
+    production::{create_acceptance_runtime, create_production_runtime},
+    LaunchMode, ProductionRuntime,
+};
+use crate::ipc::types::{HotkeyAction, HotkeyBinding, SetHotkeyBindingsRequest};
 use crate::{ipc, tray};
 use ipc::auto_fit::{
     AutoFitToastPhase, AutoFitToastSnapshot, UndoAutoFitToastRequest, UndoAutoFitToastResult,
 };
 use std::io::{BufRead, BufReader, Write};
+use std::path::Path;
 use std::process::{Child, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 use tauri::Manager;
 use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::GetWindowThreadProcessId};
 use wm_core::frame_geometry::Rect;
+use wm_core::hotkey::BindingTable;
 use wm_win::window_actions::{snapshot_for_identity, snapshot_monitor_info};
 use wm_win::window_observation::ObservationEvent;
 use wm_win::window_snapshot::{verify_window_identity, WindowFrame, WindowIdentity};
@@ -42,7 +50,7 @@ fn verify_environment() {
     );
     assert!(matches!(
         std::env::var("VM_240").as_deref(),
-        Ok("red" | "green")
+        Ok("red" | "green" | "demo-old" | "demo-final")
     ));
     assert!(wm_win::ensure_and_verify_pm_v2().is_pm_v2_verified());
 }
@@ -545,18 +553,202 @@ fn vm_interleaving() {
         assert_eq!(writes, expected);
         println!("VM240 stage=audit expected_auto_fit_writes={expected} observed_auto_fit_writes={writes}");
     }
-    if !ok {
-        for line in log
-            .lines()
-            .filter(|l| l.contains("reason=") || l.contains("tray presentation"))
-            .take(15)
-        {
-            println!("VM240 trace {line}");
-        }
-    }
     // 本次专属空根，关闭数据库并确认所有夹具已退出后再清理。
     drop(rt);
     std::fs::remove_dir_all(&root).expect("clear self-owned temp root");
     assert!(ok);
     println!("VM240 stage=exit joined=true detached=true local_data_clean=true");
+}
+
+/// 仅夹具：委托真实 Win32 热键控制，只累计专用 Tauri 消息泵上的同步查询。
+struct HotkeyThreadProbe {
+    real: Arc<dyn HotkeyControl>,
+    ui_thread: std::thread::ThreadId,
+    ui_queries: Arc<AtomicUsize>,
+}
+
+impl HotkeyControl for HotkeyThreadProbe {
+    fn register_startup(
+        &self,
+        entries: &BindingTable,
+    ) -> Result<StartupReportRt, HotkeyControlError> {
+        self.real.register_startup(entries)
+    }
+
+    fn active_registered(&self) -> Result<BindingTable, HotkeyControlError> {
+        if std::thread::current().id() == self.ui_thread {
+            self.ui_queries.fetch_add(1, Ordering::SeqCst);
+        }
+        self.real.active_registered()
+    }
+
+    fn rebind_atomic(&self, target: &BindingTable) -> Result<RebindOutcomeRt, HotkeyControlError> {
+        self.real.rebind_atomic(target)
+    }
+
+    fn restore_snapshot(
+        &self,
+        snapshot: &BindingTable,
+    ) -> Result<RebindOutcomeRt, HotkeyControlError> {
+        self.real.restore_snapshot(snapshot)
+    }
+
+    fn set_paused(&self, paused: bool) -> Result<(), HotkeyControlError> {
+        self.real.set_paused(paused)
+    }
+
+    fn shutdown(&self) {
+        self.real.shutdown();
+    }
+}
+
+fn native_presentations(root: &Path) -> Vec<String> {
+    std::fs::read_to_string(wm_core::log_dir(root).join("adaptive-wm.log"))
+        .expect("isolated native tray log")
+        .lines()
+        .filter(|line| line.contains("tray presentation items="))
+        .map(str::to_owned)
+        .collect()
+}
+
+fn require_demo_presentation(app: &tauri::AppHandle, root: &Path, after: usize, active: bool) {
+    // 同一主线程过屏障后，核对 set_menu/tooltip/icon 均成功后才写的生产日志。
+    main_call(app, |_| {});
+    until("native tray refresh completed", || {
+        let rows = native_presentations(root);
+        rows.len() > after
+            && rows.last().is_some_and(|row| {
+                row.contains(wm_core::tray::MENU_ID_TOGGLE_PAUSE) == active
+                    && row.contains("icon=active paused=false auto_fit=hidden")
+            })
+    });
+}
+
+fn run_demo_case(
+    rt: &ProductionRuntime,
+    app: &tauri::AppHandle,
+    root: &Path,
+    queries: &AtomicUsize,
+) {
+    until("registered Explorer tray", || {
+        main_call(app, |app| {
+            app.tray_by_id(tray::TRAY_ID)
+                .is_some_and(|t| matches!(t.rect(), Ok(Some(_))))
+        })
+    });
+    assert!(!rt.inner.hotkeys.active_registered().unwrap().is_empty());
+    let before_queries = queries.load(Ordering::SeqCst);
+    let before_rows = native_presentations(root).len();
+    rt.refresh_tray();
+    require_demo_presentation(app, root, before_rows, true);
+    let active_queries = queries.load(Ordering::SeqCst) - before_queries;
+
+    let before_queries = queries.load(Ordering::SeqCst);
+    let before_rows = native_presentations(root).len();
+    rt.set_hotkey_bindings_ipc(&SetHotkeyBindingsRequest {
+        bindings: vec![
+            HotkeyBinding {
+                action: HotkeyAction::Fit,
+                chord: None,
+            },
+            HotkeyBinding {
+                action: HotkeyAction::Undo,
+                chord: None,
+            },
+        ],
+    })
+    .unwrap();
+    assert!(rt.inner.hotkeys.active_registered().unwrap().is_empty());
+    require_demo_presentation(app, root, before_rows, false);
+    let cleared_queries = queries.load(Ordering::SeqCst) - before_queries;
+
+    let mode = std::env::var("VM_240").unwrap();
+    println!("VM240 mode={mode} stage=demo_native_refresh active_ui_queries={active_queries} cleared_ui_queries={cleared_queries} active_menu=true cleared_menu=false");
+    if mode == "demo-old" {
+        assert!(
+            active_queries > 0 && cleared_queries > 0,
+            "probe must detect old path"
+        );
+    } else {
+        assert_eq!((active_queries, cleared_queries), (0, 0));
+    }
+}
+
+#[test]
+#[ignore = "VM Windows 真实托盘与热键消息泵测试，不属于离线套件"]
+fn vm_demo_native_refresh() {
+    verify_environment();
+    assert!(matches!(
+        std::env::var("VM_240").as_deref(),
+        Ok("demo-old" | "demo-final")
+    ));
+    let root = std::env::temp_dir().join(format!("awm-vm240-demo-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    std::env::set_var("LOCALAPPDATA", &root);
+    let mut rt = create_production_runtime(LaunchMode::AcceptanceDemo, &root).unwrap();
+    let ui_queries = Arc::new(AtomicUsize::new(0));
+    let inner = Arc::get_mut(&mut rt.inner).expect("no sharing before probe setup");
+    inner.hotkeys = Arc::new(HotkeyThreadProbe {
+        real: inner.hotkeys.clone(),
+        ui_thread: std::thread::current().id(),
+        ui_queries: ui_queries.clone(),
+    });
+    rt.start().unwrap();
+    let (result, check) = mpsc::channel();
+    let app_rt = rt.clone();
+    let app_root = root.clone();
+    let app = tauri::Builder::default()
+        .any_thread()
+        .manage(rt.clone())
+        .setup(move |app| {
+            let handle = app.handle().clone();
+            let gate = tray::ExitGate::from_app_handle(handle.clone(), app_rt.clone());
+            let icons = Arc::new(tray::TrayIcons::from_default_window_icon(
+                app.default_window_icon().expect("app icon"),
+            ));
+            tray::register_tray_refresh_callback(&app_rt, handle.clone(), icons.clone());
+            let presentation = wm_core::tray::build_tray_presentation(app_rt.tray_inputs());
+            tray::setup_tray(
+                app,
+                app_rt.clone(),
+                gate.clone(),
+                icons,
+                &presentation,
+                None,
+            )?;
+            std::thread::spawn(move || {
+                let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    run_demo_case(&app_rt, &handle, &app_root, &ui_queries);
+                }))
+                .is_ok();
+                let _ = result.send(ok);
+                main_call(&handle, move |_| {
+                    tray::dispatch_tray_menu_event(&app_rt, &gate, wm_core::tray::MENU_ID_QUIT);
+                });
+            });
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("build Tauri");
+    let exit_rt = rt.clone();
+    let code = app.run_return(move |app, event| {
+        if let tauri::RunEvent::ExitRequested { code, api, .. } = &event {
+            if code.is_none() || !exit_rt.shutdown_complete() {
+                api.prevent_exit();
+            }
+        }
+        if let tauri::RunEvent::Exit = event {
+            let _removed = app.remove_tray_by_id(tray::TRAY_ID);
+        }
+    });
+    assert_eq!(code, 0);
+    assert!(rt.shutdown_complete());
+    assert!(rt.inner.hotkeys.active_registered().is_err());
+    let ok = check.recv_timeout(WAIT).unwrap();
+    drop(rt);
+    std::fs::remove_dir_all(&root).expect("clear self-owned temp root");
+    assert!(ok);
+    println!(
+        "VM240 stage=demo_exit tray_detached=true hotkey_runtime_closed=true local_data_clean=true"
+    );
 }
