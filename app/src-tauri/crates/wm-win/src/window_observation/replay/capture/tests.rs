@@ -1,3 +1,5 @@
+use super::super::fixture::SLOT;
+use super::control::{batch_lifecycle, input_changed};
 use super::*;
 
 #[test]
@@ -52,4 +54,295 @@ fn queued_visibility_or_reuse_cannot_supply_generation_evidence() {
     batch.push_back(event(Action::Destroy));
     batch.push_back(event(Action::Create));
     assert_eq!(batch_lifecycle(&batch, None), (true, true));
+}
+
+struct FakeSource {
+    now: Cell<u64>,
+    input: Cell<Option<u32>>,
+    events: RefCell<VecDeque<Event>>,
+    sampled: Cell<usize>,
+    enqueue_on_sample: usize,
+    late: RefCell<VecDeque<Event>>,
+    baseline: bool,
+    preflight: bool,
+    takeover_on_sample: bool,
+    event_at_deadline: Cell<Option<Event>>,
+    auxiliary: Option<HWND>,
+}
+
+impl FakeSource {
+    fn new() -> Self {
+        Self {
+            now: Cell::new(1000),
+            input: Cell::new(Some(900)),
+            events: RefCell::default(),
+            sampled: Cell::new(0),
+            enqueue_on_sample: 0,
+            late: RefCell::default(),
+            baseline: true,
+            preflight: true,
+            takeover_on_sample: false,
+            event_at_deadline: Cell::new(None),
+            auxiliary: None,
+        }
+    }
+}
+
+fn event(action: Action, tick: u32) -> Event {
+    Event {
+        hwnd: SLOT,
+        action,
+        tick,
+        tid: 4,
+    }
+}
+
+impl Source for &FakeSource {
+    fn alive(&self) -> bool {
+        true
+    }
+    fn preflight(&self) -> bool {
+        self.preflight
+    }
+    fn empty_baseline(&self) -> bool {
+        self.baseline
+    }
+    fn now(&self) -> u64 {
+        self.now.get()
+    }
+    fn input(&self) -> Option<u32> {
+        self.input.get()
+    }
+    fn events(&self) -> Result<VecDeque<Event>, CaptureError> {
+        Ok(self.events.take())
+    }
+    fn wait(&self, max_ms: u32) -> Result<(), CaptureError> {
+        self.now.set(self.now.get() + u64::from(max_ms));
+        if let Some(event) = self.event_at_deadline.take() {
+            self.events.borrow_mut().push_back(event);
+        }
+        Ok(())
+    }
+    fn tid(&self) -> u32 {
+        4
+    }
+    fn is_proven_auxiliary(&self, hwnd: HWND) -> bool {
+        self.auxiliary == Some(hwnd)
+    }
+    fn verify(&self, _: HWND) -> Result<WindowIdentity, CaptureError> {
+        Ok(WindowIdentity::for_test(1, 1, 4, 5))
+    }
+    fn sample(&self, _: WindowIdentity) -> Result<Sample, CaptureError> {
+        self.sampled.set(self.sampled.get() + 1);
+        if self.sampled.get() == self.enqueue_on_sample {
+            self.events.borrow_mut().append(&mut self.late.borrow_mut());
+        }
+        if self.takeover_on_sample {
+            self.input.set(Some(1002));
+        }
+        Ok(Sample {
+            role: Role::Independent,
+            state: State::Normal,
+            visible: true,
+            cloaked: false,
+            focused: false,
+            caret: false,
+            moving: false,
+            input_ms: None,
+        })
+    }
+}
+
+fn release(source: &FakeSource) -> Result<(), CaptureError> {
+    source.now.set(1002);
+    source
+        .events
+        .borrow_mut()
+        .push_back(event(Action::Create, 1001));
+    Ok(())
+}
+
+#[test]
+fn record_rejects_input_newer_than_arm_clock_before_release() {
+    let source = FakeSource::new();
+    source.input.set(Some(1001));
+    let ready = Cell::new(false);
+    let result = record_armed(
+        &source,
+        40,
+        1001,
+        || {
+            ready.set(true);
+            Ok(())
+        },
+        || false,
+    );
+    assert!(result.is_err());
+    assert!(!ready.get());
+}
+
+#[test]
+fn record_discards_same_slot_reuse_queued_during_final_sample() {
+    let mut source = FakeSource::new();
+    source.enqueue_on_sample = 2;
+    source.late.replace(VecDeque::from([
+        event(Action::Destroy, 1002),
+        event(Action::Create, 1002),
+    ]));
+    let trace = record_armed(&source, 10, 900, || release(&source), || false).unwrap();
+    assert_eq!(trace.end, End::LifecycleUnverified);
+    assert!(trace.steps.is_empty());
+}
+
+#[test]
+fn record_marks_create_sample_overlapping_queued_show() {
+    let mut source = FakeSource::new();
+    source.enqueue_on_sample = 1;
+    source
+        .late
+        .replace(VecDeque::from([event(Action::Show, 1002)]));
+    let trace = record_armed(&source, 40, 900, || release(&source), || false).unwrap();
+    assert!(trace.evidence_gap);
+}
+
+#[test]
+fn record_checks_baseline_privacy_and_arm_input_before_ready() {
+    for (baseline, preflight, input) in [(false, true, 900), (true, false, 900), (true, true, 901)]
+    {
+        let source = FakeSource {
+            baseline,
+            preflight,
+            ..FakeSource::new()
+        };
+        source.input.set(Some(input));
+        let result = record_armed(&source, 40, 900, || panic!("不得放行"), || false);
+        assert!(matches!(result, Err(CaptureError::ScopeUnverified)));
+        assert_eq!(source.sampled.get(), 0);
+    }
+}
+
+#[test]
+fn record_stops_before_retaining_sample_on_takeover() {
+    let source = FakeSource {
+        takeover_on_sample: true,
+        ..FakeSource::new()
+    };
+    let trace = record_armed(&source, 40, 900, || release(&source), || false).unwrap();
+    assert_eq!(trace.end, End::UserTakeover);
+    assert!(trace.steps.is_empty());
+
+    let source = FakeSource::new();
+    let trace = record_armed(
+        &source,
+        40,
+        900,
+        || {
+            source.input.set(Some(1002));
+            release(&source)
+        },
+        || false,
+    )
+    .unwrap();
+    assert_eq!(trace.end, End::UserTakeover);
+    assert_eq!(source.sampled.get(), 0);
+}
+
+#[test]
+fn deadline_with_undrained_visibility_event_marks_evidence_gap() {
+    let source = FakeSource::new();
+    source
+        .event_at_deadline
+        .set(Some(event(Action::Show, 1009)));
+    let trace = record_armed(&source, 10, 900, || release(&source), || false).unwrap();
+    assert_eq!(trace.end, End::TimeLimit);
+    assert!(trace.evidence_gap);
+    assert!(!trace
+        .steps
+        .iter()
+        .any(|step| matches!(step.action, Action::Show)));
+}
+
+#[test]
+fn listener_cleanup_is_checked_on_error_panic_and_success() {
+    let calls = Cell::new(0);
+    let unhook = || {
+        calls.set(calls.get() + 1);
+        true
+    };
+    assert_eq!(
+        with_checked_unhook::<()>(|| Err(CaptureError::ScopeUnverified), unhook),
+        Err(CaptureError::ScopeUnverified)
+    );
+    assert_eq!(
+        with_checked_unhook::<()>(|| panic!("fixture"), unhook),
+        Err(CaptureError::ListenerUnavailable)
+    );
+    assert_eq!(
+        with_checked_unhook(
+            || Ok(()),
+            || {
+                unhook();
+                false
+            }
+        ),
+        Err(CaptureError::ListenerUnavailable)
+    );
+    assert_eq!(calls.get(), 3);
+}
+
+#[test]
+fn record_ignores_verified_auxiliary_without_sampling_it() {
+    let auxiliary = HWND(std::ptr::without_provenance_mut(2));
+    let source = FakeSource {
+        auxiliary: Some(auxiliary),
+        ..FakeSource::new()
+    };
+    let trace = record_armed(
+        &source,
+        10,
+        900,
+        || {
+            release(&source)?;
+            source.events.borrow_mut().push_back(Event {
+                hwnd: auxiliary,
+                ..event(Action::Create, 1002)
+            });
+            Ok(())
+        },
+        || false,
+    )
+    .unwrap();
+    assert_eq!(trace.end, End::TimeLimit);
+    assert_eq!(
+        trace
+            .steps
+            .iter()
+            .filter(|step| matches!(step.action, Action::Create))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn ffi_callback_converts_panicking_queue_to_listener_error() {
+    let _guard = EventQueue::start().unwrap();
+    EVENTS.with(|state| {
+        let _occupied = state.borrow_mut();
+        // DESTROY 在检查窗口前进入队列，这条路径只操作本线程的替身槽。
+        unsafe {
+            event_proc(
+                std::ptr::null_mut(),
+                EVENT_OBJECT_DESTROY,
+                SLOT.0,
+                0,
+                0,
+                4,
+                1000,
+            )
+        };
+    });
+    assert!(matches!(
+        EventQueue::take(),
+        Err(CaptureError::ListenerUnavailable)
+    ));
 }

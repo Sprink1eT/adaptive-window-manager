@@ -15,6 +15,7 @@ use fixture::{ReplayApi, SLOT};
 
 const MAX_MS: u32 = 120_000;
 const MAX_STEPS: usize = 4096;
+const MIN_INPUT_MS: i32 = -(MAX_MS as i32);
 // 回放保持 32 位 tick 差与相等关系，并避开 CREATE 的零值哨兵。
 const CLOCK_ORIGIN: u64 = 1 << 31;
 
@@ -132,7 +133,11 @@ impl Trace {
         for (index, step) in self.steps.iter().enumerate() {
             timeline.accept(step, &mut result.evidence_complete)?;
             core.api.load(step);
-            for event in run_step(&mut core, step) {
+            let events = run_step(&mut core, step);
+            let pending = core.tracked_cloned(SLOT).is_some_and(|tracked| {
+                tracked.hidden_create_at.is_some() || tracked.launch_wait.is_some()
+            });
+            for event in events {
                 let (window, reason) = match event {
                     ObservationEvent::NewWindowAppeared { window, .. }
                     | ObservationEvent::WindowDestroyed { window } => {
@@ -144,10 +149,11 @@ impl Trace {
                 if window.is_some_and(|window| window.generation != u64::from(step.generation)) {
                     return Err(InvalidTrace);
                 }
-                timeline.decided |= !matches!(
-                    reason,
-                    "window_destroyed" | "duplicate_event" | "reshown_existing_window"
-                );
+                timeline.decided |= !pending
+                    && !matches!(
+                        reason,
+                        "window_destroyed" | "duplicate_event" | "reshown_existing_window"
+                    );
                 result.decisions.push(Decision {
                     step: index,
                     generation: step.generation,
@@ -163,6 +169,7 @@ impl Trace {
 #[derive(Default)]
 struct Timeline {
     last_ms: u32,
+    last_input_ms: Option<i32>,
     generation: u32,
     active: bool,
     decided: bool,
@@ -182,6 +189,12 @@ impl Timeline {
             return Err(InvalidTrace);
         }
         self.last_ms = step.at_ms;
+        if let Some(input) = step.sample.and_then(|sample| sample.input_ms) {
+            if input < MIN_INPUT_MS || self.last_input_ms.is_some_and(|last| input < last) {
+                return Err(InvalidTrace);
+            }
+            self.last_input_ms = Some(input);
+        }
         match step.action {
             Action::Create | Action::Show if !self.active => {
                 if self.generation.checked_add(1) != Some(step.generation) {

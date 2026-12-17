@@ -1,11 +1,13 @@
 use std::cell::{Cell, RefCell};
-use std::collections::{HashSet, VecDeque};
+use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::os::windows::io::{AsRawHandle, BorrowedHandle};
 use std::time::Duration;
 
 use windows::core::PWSTR;
-use windows::Win32::Foundation::{BOOL, ERROR_SUCCESS, HANDLE, HWND, LPARAM, WAIT_TIMEOUT};
+use windows::Win32::Foundation::{
+    GetLastError, SetLastError, BOOL, ERROR_SUCCESS, HANDLE, HWND, LPARAM, WAIT_TIMEOUT,
+};
 use windows::Win32::Storage::Packaging::Appx::GetPackageFullName;
 use windows::Win32::System::Threading::{
     GetProcessId, GetProcessIdOfThread, GetProcessInformation, GetThreadId,
@@ -17,15 +19,18 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_OBJECT_SHOW, GA_ROOT, MSG, PM_REMOVE, WM_QUIT,
 };
 
+mod control;
+
 use super::{Action, End, Role, Sample, State, Step, Trace, MAX_MS, MAX_STEPS};
 use crate::elevation::ElevationCheck;
 use crate::process_privacy::PrivacyCheckVerdict;
 use crate::window_observation::{
-    native::NativeObservationApi, worker::WinEventHook, ObservationApi, ObservationConfig,
+    native::NativeObservationApi, worker::WinEventHook, ObservationApi,
 };
 use crate::window_snapshot::{
     read_window_identity, verify_window_identity, WindowIdentity, WindowState,
 };
+use control::{record_armed, with_checked_unhook, Event, Source};
 
 /// 调用方必须来自本轮专用目标的创建者，保留直接创建时取得的进程与 GUI 线程句柄。
 /// 包全名由已核实的测试清单提供。应用隐私名单使用当前产品配置。
@@ -75,6 +80,9 @@ fn record_on_thread(
     {
         return Err(ScopeUnverified);
     }
+    let input = NativeObservationApi
+        .last_input_tick()
+        .ok_or(EvidenceUnavailable)?;
     let scope = Scope::bind(target)?;
     let _events = EventQueue::start()?;
     // PeekMessage 在安装前初始化独立验收线程的消息队列。
@@ -87,37 +95,10 @@ fn record_on_thread(
         event_proc,
     )
     .map_err(|_| ListenerUnavailable)?;
-    if !scope.alive() || has_existing_window(scope.tid) || stop() {
-        return Err(ScopeUnverified);
-    }
-
-    let started = NativeObservationApi.tick_ms();
-    let mut capture = Session {
-        scope,
-        started,
-        deadline: started + u64::from(limit),
-        input: NativeObservationApi
-            .last_input_tick()
-            .ok_or(EvidenceUnavailable)?,
-        stopped: Cell::new(false),
-        evidence_gap: false,
-        window: None,
-        steps: Vec::new(),
-    };
-    if capture.takeover(&stop) {
-        return Err(ScopeUnverified);
-    }
-    ready()?;
-    let end = capture.run(stop)?;
-    if !hook.unhook() {
-        return Err(ListenerUnavailable);
-    }
-    Ok(Trace {
-        version: 1,
-        end,
-        evidence_gap: capture.evidence_gap,
-        steps: capture.steps,
-    })
+    with_checked_unhook(
+        || record_armed(scope, limit, input, ready, stop),
+        || hook.unhook(),
+    )
 }
 
 struct Scope<'a> {
@@ -220,28 +201,23 @@ fn require_scope<T>(
     verify().ok_or(CaptureError::ScopeUnverified)
 }
 
-fn has_existing_window(tid: u32) -> bool {
+fn empty_window_baseline(tid: u32) -> bool {
     unsafe extern "system" fn seen(_: HWND, param: LPARAM) -> BOOL {
         unsafe { *(param.0 as *mut bool) = true };
         BOOL(0)
     }
     let mut found = false;
-    unsafe {
-        let _ = EnumThreadWindows(
+    let (result, error) = unsafe {
+        SetLastError(ERROR_SUCCESS);
+        let result = EnumThreadWindows(
             tid,
             Some(seen),
             LPARAM(std::ptr::from_mut(&mut found) as isize),
         );
+        (result, GetLastError())
     };
-    found
-}
-
-#[derive(Clone, Copy)]
-struct Event {
-    hwnd: HWND,
-    action: Action,
-    tid: u32,
-    tick: u32,
+    // FALSE 也表示没有窗口，只能作为受控暂停与活句柄之外的交叉检查。
+    !found && !result.as_bool() && error == ERROR_SUCCESS
 }
 
 #[derive(Default)]
@@ -252,6 +228,7 @@ struct EventQueue {
 
 thread_local! {
     static EVENTS: RefCell<Option<EventQueue>> = const { RefCell::new(None) };
+    static CALLBACK_FAILED: Cell<bool> = const { Cell::new(false) };
 }
 
 #[must_use]
@@ -271,11 +248,15 @@ impl EventQueue {
                 return Err(CaptureError::ListenerUnavailable);
             }
             *state = Some(Self::default());
+            CALLBACK_FAILED.with(|failed| failed.set(false));
             Ok(QueueGuard)
         })
     }
 
     fn take() -> Result<VecDeque<Event>, CaptureError> {
+        if CALLBACK_FAILED.with(Cell::get) {
+            return Err(CaptureError::ListenerUnavailable);
+        }
         EVENTS.with(|state| {
             let mut state = state.borrow_mut();
             let queue = state.as_mut().ok_or(CaptureError::ListenerUnavailable)?;
@@ -296,6 +277,12 @@ unsafe extern "system" fn event_proc(
     tid: u32,
     tick: u32,
 ) {
+    if std::panic::catch_unwind(|| enqueue_event(event, hwnd, object, child, tid, tick)).is_err() {
+        CALLBACK_FAILED.with(|failed| failed.set(true));
+    }
+}
+
+fn enqueue_event(event: u32, hwnd: *mut c_void, object: i32, child: i32, tid: u32, tick: u32) {
     if hwnd.is_null() || object != 0 || child != 0 {
         return;
     }
@@ -343,150 +330,75 @@ fn pump() -> Result<(), CaptureError> {
     Err(CaptureError::ListenerUnavailable)
 }
 
-struct Session<'a> {
-    scope: Scope<'a>,
-    started: u64,
-    deadline: u64,
-    input: u32,
-    stopped: Cell<bool>,
-    evidence_gap: bool,
-    window: Option<WindowIdentity>,
-    steps: Vec<Step>,
-}
-
-impl Session<'_> {
-    fn takeover(&self, stop: &impl Fn() -> bool) -> bool {
-        if !self.stopped.get() {
-            self.stopped
-                .set(stop() || input_changed(self.input, NativeObservationApi.last_input_tick()));
-        }
-        self.stopped.get()
+impl Source for Scope<'_> {
+    fn alive(&self) -> bool {
+        self.alive()
     }
 
-    fn run(&mut self, stop: impl Fn() -> bool) -> Result<End, CaptureError> {
-        loop {
-            if self.takeover(&stop) {
-                return Ok(End::UserTakeover);
-            }
-            if !self.scope.alive() {
-                return Ok(End::LifecycleUnverified);
-            }
-            if NativeObservationApi.tick_ms() >= self.deadline {
-                return Ok(End::TimeLimit);
-            }
-            pump()?;
-            let events = EventQueue::take()?;
-            let (ended, ambiguous) =
-                batch_lifecycle(&events, self.window.map(|window| window.hwnd()));
-            if ended {
-                return Ok(End::LifecycleUnverified);
-            }
-            self.evidence_gap |= ambiguous;
-            for event in events {
-                if self.takeover(&stop) {
-                    return Ok(End::UserTakeover);
-                }
-                if NativeObservationApi.tick_ms() >= self.deadline {
-                    return Ok(End::TimeLimit);
-                }
-                if !self.on_event(event, &stop)? {
-                    return Ok(End::LifecycleUnverified);
-                }
-            }
-            if self.takeover(&stop) {
-                return Ok(End::UserTakeover);
-            }
-            if NativeObservationApi.tick_ms() >= self.deadline {
-                return Ok(End::TimeLimit);
-            }
-            if let Some(identity) = self.window {
-                self.push(Action::Poll, None, identity, &stop)?;
-            }
-            if self.stopped.get() {
-                return Ok(End::UserTakeover);
-            }
-            std::thread::sleep(Duration::from_millis(32));
-        }
+    fn preflight(&self) -> bool {
+        self.package_allowed()
+            && ordinary_privacy(crate::process_privacy::query_pinned_process_privacy(
+                handle(self.target.process),
+                self.target.local_only_apps,
+            ))
+            && matches!(
+                crate::elevation::check_process_elevation(self.pid),
+                ElevationCheck::Writable
+            )
     }
 
-    fn on_event(&mut self, event: Event, stop: &impl Fn() -> bool) -> Result<bool, CaptureError> {
-        use Action::*;
-        if event.tid != self.scope.tid {
-            return Err(CaptureError::ScopeUnverified);
-        }
-        if let Some(identity) = self.window {
-            if event.hwnd == identity.hwnd() {
-                // 同槽重建或槽位已失效时不能把旧事件归给当前窗口。
-                if matches!(event.action, Create | Destroy) {
-                    return Ok(false);
-                }
-                self.push(event.action, Some(event.tick), identity, stop)?;
-                return Ok(true);
-            }
-        }
-        if matches!(event.action, Destroy) {
-            return Ok(true);
-        }
-        let root = unsafe { GetAncestor(event.hwnd, GA_ROOT) };
-        if !root.0.is_null() && root != event.hwnd {
-            return Ok(true);
-        }
-        if self.window.is_some() || !matches!(event.action, Create) {
-            return Ok(false);
-        }
-        let identity = self.scope.verify(event.hwnd)?;
-        self.push(Create, Some(event.tick), identity, stop)?;
-        self.window = Some(identity);
-        Ok(true)
+    fn empty_baseline(&self) -> bool {
+        empty_window_baseline(self.tid)
     }
 
-    fn push(
-        &mut self,
-        action: Action,
-        event_tick: Option<u32>,
-        identity: WindowIdentity,
-        stop: &impl Fn() -> bool,
-    ) -> Result<(), CaptureError> {
-        use CaptureError::*;
-        if self.steps.len() >= MAX_STEPS {
-            return Err(EvidenceUnavailable);
+    fn now(&self) -> u64 {
+        NativeObservationApi.tick_ms()
+    }
+
+    fn input(&self) -> Option<u32> {
+        NativeObservationApi.last_input_tick()
+    }
+
+    fn events(&self) -> Result<VecDeque<Event>, CaptureError> {
+        pump()?;
+        EventQueue::take()
+    }
+
+    fn wait(&self, max_ms: u32) -> Result<(), CaptureError> {
+        use windows::Win32::Foundation::WAIT_FAILED;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            MsgWaitForMultipleObjectsEx, MWMO_INPUTAVAILABLE, QS_ALLINPUT,
+        };
+        let result =
+            unsafe { MsgWaitForMultipleObjectsEx(None, max_ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE) };
+        if result == WAIT_FAILED {
+            return Err(CaptureError::ListenerUnavailable);
         }
-        let sample = self.sample(identity)?;
-        if self.takeover(stop) {
-            return Ok(());
-        }
-        self.evidence_gap |= matches!(action, Action::Show) && !sample.visible
-            || matches!(action, Action::Hide) && sample.visible;
-        let now = NativeObservationApi.tick_ms();
-        if now >= self.deadline {
-            self.evidence_gap = true;
-            return Ok(());
-        }
-        let at_ms = u32::try_from(now - self.started).map_err(|_| EvidenceUnavailable)?;
-        if at_ms > MAX_MS {
-            return Err(EvidenceUnavailable);
-        }
-        let event_ms = event_tick
-            .map(|tick| {
-                at_ms
-                    .checked_sub((now as u32).wrapping_sub(tick))
-                    .ok_or(EvidenceUnavailable)
-            })
-            .transpose()?;
-        self.steps.push(Step {
-            action,
-            at_ms,
-            event_ms,
-            generation: 1,
-            sample: Some(sample),
-        });
         Ok(())
+    }
+
+    fn tid(&self) -> u32 {
+        self.tid
+    }
+
+    fn is_proven_auxiliary(&self, hwnd: HWND) -> bool {
+        let mut pid = 0;
+        let tid = unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        if pid != self.pid || tid != self.tid || !self.alive() {
+            return false;
+        }
+        let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
+        !root.0.is_null() && (root != hwnd || crate::auto_fit_target::query(hwnd) == Some(false))
+    }
+
+    fn verify(&self, hwnd: HWND) -> Result<WindowIdentity, CaptureError> {
+        self.verify(hwnd)
     }
 
     fn sample(&self, identity: WindowIdentity) -> Result<Sample, CaptureError> {
         use CaptureError::*;
         let hwnd = identity.hwnd();
-        if self.scope.verify(hwnd)? != identity {
+        if self.verify(hwnd)? != identity {
             return Err(ScopeUnverified);
         }
         let api = NativeObservationApi;
@@ -497,7 +409,7 @@ impl Session<'_> {
         // 产品观察还依赖可核实的应用键。只核实存在，不保留此键。
         if snapshot.identity != identity
             || api.app_key(hwnd, &identity).is_none()
-            || self.scope.verify(hwnd)? != identity
+            || self.verify(hwnd)? != identity
             || verify_window_identity(hwnd, &identity).is_err()
         {
             return Err(ScopeUnverified);
@@ -514,43 +426,9 @@ impl Session<'_> {
             focused: gui.focused,
             caret: gui.caret_visible,
             moving: gui.in_move_size,
-            input_ms: relative_input(self.started, self.input),
+            input_ms: None,
         })
     }
-}
-
-fn input_changed(baseline: u32, current: Option<u32>) -> bool {
-    current != Some(baseline)
-}
-
-fn relative_input(started: u64, input: u32) -> Option<i32> {
-    let age = i32::try_from((started as u32).wrapping_sub(input)).ok()?;
-    // 超过产品静默阈值的精确时距不会影响本段判断，保留类别所需的边界值。
-    Some(-age.min(ObservationConfig::default().typing_idle_ms as i32))
-}
-
-fn batch_lifecycle(events: &VecDeque<Event>, bound: Option<HWND>) -> (bool, bool) {
-    let created: HashSet<_> = events
-        .iter()
-        .filter(|event| matches!(event.action, Action::Create))
-        .map(|event| event.hwnd.0)
-        .collect();
-    let mut visibility = HashSet::new();
-    let mut ambiguous = false;
-    for event in events {
-        let seen_here = created.contains(&event.hwnd.0);
-        let bound_here = bound == Some(event.hwnd);
-        match event.action {
-            // 同批旧事件的实例已经无法核实。
-            Action::Destroy if bound_here || seen_here => return (true, true),
-            Action::Show | Action::Hide if seen_here || bound_here => {
-                // 多次通知后才取得快照，无法证明每个通知瞬间的可见状态。
-                ambiguous |= seen_here || !visibility.insert(event.hwnd.0);
-            }
-            _ => {}
-        }
-    }
-    (false, ambiguous)
 }
 
 #[cfg(test)]
