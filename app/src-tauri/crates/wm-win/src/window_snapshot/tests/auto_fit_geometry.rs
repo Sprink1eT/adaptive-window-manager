@@ -305,3 +305,34 @@ fn verified_noop() {
         Some(target()),
     );
 }
+
+#[test]
+fn first_show_final_gate_runs_after_acceptance_and_before_position_call() {
+    use crate::window_snapshot::WindowIdentity;
+    use crate::window_write::{WindowWriteLogEntry, WindowWriteLogger, WriteRejectReason};
+    use std::cell::Cell;
+
+    struct Late(Cell<u64>);
+    impl WindowWriteLogger for Late {
+        fn record_window_write(&self, _: &WindowWriteLogEntry) {}
+        fn before_position_attempt(&self, _: &WindowIdentity) -> bool {
+            self.0.set(1251);
+            true
+        }
+        fn before_auto_fit_position(&self, _: &WindowIdentity) -> Result<(), WriteRejectReason> {
+            if wm_core::auto_fit_policy::within_first_show_deadline(1000, self.0.get()) {
+                Ok(())
+            } else {
+                Err(WriteRejectReason::FirstShowDeadline)
+            }
+        }
+    }
+
+    let before = initial();
+    let writer = Writer::with_snapshots(vec![Ok(before)]);
+    writer.roles.borrow_mut().extend([(Some(0), Some(0)); 2]);
+    let result = write_auto_fit_with_api(&writer, &before, target(), &Late(Cell::new(1249)));
+    assert_eq!(result.reason_code(), "first_show_deadline");
+    assert!(!result.counts_as_affected());
+    assert!(writer.set_outers.borrow().is_empty());
+}

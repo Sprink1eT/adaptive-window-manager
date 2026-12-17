@@ -12,17 +12,14 @@ use super::AppKey;
 use crate::elevation::ElevationCheck;
 use crate::process_privacy::PrivacyCheckVerdict;
 use crate::window_snapshot::{
-    SnapshotError, WindowFrame, WindowIdentity, WindowSnapshot, WindowState,
+    FrameSource, SnapshotError, WindowFrame, WindowIdentity, WindowSnapshot, WindowState,
 };
 
 /// 一次门禁尝试的留痕：失败在中途时也带上已核实的部分，供登记跟踪用。
 /// `interaction_signals` 为同一次 `classify_interaction` 已算出的信号留痕
 /// （进入交互判定前失败则为 `None`），供上层诊断复用、绝不二次查询。
 pub(super) struct GateAttempt {
-    /// 保留同次交互判定使用的时间，防止二次查询掩盖中途输入。
-    pub(super) sampled_tick: Option<u32>,
     pub(super) hidden_normal: bool,
-    pub(super) hidden_idle_tick: Option<u32>,
     pub(super) identity: Option<WindowIdentity>,
     pub(super) app_key: Option<AppKey>,
     pub(super) result: Result<GateBuild, ObservationSkipReason>,
@@ -45,27 +42,70 @@ impl<A: ObservationApi> ObservationCore<A> {
         expected: Option<&WindowIdentity>,
         manual_completed: bool,
     ) -> GateAttempt {
+        self.build_gate(hwnd, expected, Some(manual_completed))
+    }
+
+    pub(super) fn try_build_first_show_gate(
+        &self,
+        hwnd: HWND,
+        expected: Option<&WindowIdentity>,
+    ) -> GateAttempt {
+        self.build_gate(hwnd, expected, None)
+    }
+
+    fn build_gate(
+        &self,
+        hwnd: HWND,
+        expected: Option<&WindowIdentity>,
+        manual_completed: Option<bool>,
+    ) -> GateAttempt {
         let (identity, app_key, snapshot) = match self.resolve_pre_interaction_gates(hwnd, expected)
         {
             Ok(parts) => parts,
             Err(attempt) => return *attempt,
         };
-        let (app_key, signals, sampled_tick) =
-            match self.resolve_interaction_gate(hwnd, manual_completed, identity, app_key) {
-                Ok(parts) => parts,
-                Err(attempt) => return *attempt,
-            };
+        let gui = self.api.gui_signals(hwnd);
+        let (interaction, signals) = match manual_completed {
+            Some(manual) => self.classify_interaction(gui, self.api.last_input_tick(), manual),
+            None => {
+                let state = match gui {
+                    Some(gui) if gui.in_move_size => InteractionState::Dragging,
+                    Some(_) => InteractionState::Idle,
+                    None => InteractionState::Unknown,
+                };
+                (
+                    state,
+                    InteractionSignals {
+                        gui,
+                        last_input_age_ms: None,
+                        signals_complete: false,
+                    },
+                )
+            }
+        };
+        use ObservationSkipReason as Skip;
+        let reason = match interaction {
+            InteractionState::Idle => None,
+            InteractionState::Dragging => Some(Skip::UserInteractingDrag),
+            InteractionState::Typing => Some(Skip::UserInteractingTyping),
+            InteractionState::Unknown => Some(Skip::InteractionUnknown),
+        };
+        if let Some(reason) = reason {
+            return attempt_err(Some(identity), Some(app_key), reason, Some(signals));
+        }
         let app_id = app_key.app_id();
         GateAttempt {
-            sampled_tick,
             hidden_normal: false,
-            hidden_idle_tick: None,
             identity: Some(identity),
             app_key: Some(app_key),
             interaction_signals: Some(signals),
             result: Ok(GateBuild {
                 app_id,
-                rect: rect_visible(&snapshot),
+                rect: if manual_completed.is_none() {
+                    first_show_rect(&snapshot)
+                } else {
+                    rect_visible(&snapshot)
+                },
                 work_area: self.api.work_area(hwnd, &identity),
                 display_state: display_of(&snapshot.state),
                 signals,
@@ -124,20 +164,9 @@ impl<A: ObservationApi> ObservationCore<A> {
             Some(true) => Some(Skip::PermissionDenied),
             Some(false) if snapshot.state == WindowState::Minimized => Some(Skip::PermissionDenied),
             Some(false) if !self.api.is_visible(hwnd) => {
-                let gui = self.api.gui_signals(hwnd);
-                let tick = self.api.last_input_tick();
-                let (interaction, signals) = self.classify_interaction(gui, tick, false);
-                let mut attempt = attempt_err(
-                    Some(identity),
-                    Some(app_key),
-                    Skip::PermissionDenied,
-                    Some(signals),
-                );
-                attempt.sampled_tick = tick;
+                let mut attempt =
+                    attempt_err(Some(identity), Some(app_key), Skip::PermissionDenied, None);
                 attempt.hidden_normal = snapshot.state == WindowState::Normal;
-                if attempt.hidden_normal && interaction == InteractionState::Idle {
-                    attempt.hidden_idle_tick = tick;
-                }
                 return Err(attempt.into());
             }
             Some(false) => None,
@@ -146,29 +175,6 @@ impl<A: ObservationApi> ObservationCore<A> {
             return Err(attempt_err(Some(identity), Some(app_key), reason, None).into());
         }
         Ok((identity, app_key, snapshot))
-    }
-
-    /// 交互门归类：同次信号原样留痕，失败以三类用户交互原因失败关闭。
-    fn resolve_interaction_gate(
-        &self,
-        hwnd: HWND,
-        manual_completed: bool,
-        identity: WindowIdentity,
-        app_key: AppKey,
-    ) -> Result<(AppKey, InteractionSignals, Option<u32>), Box<GateAttempt>> {
-        use ObservationSkipReason as Skip;
-        let gui = self.api.gui_signals(hwnd);
-        let tick = self.api.last_input_tick();
-        let (interaction, signals) = self.classify_interaction(gui, tick, manual_completed);
-        let reason = match interaction {
-            InteractionState::Idle => return Ok((app_key, signals, tick)),
-            InteractionState::Dragging => Skip::UserInteractingDrag,
-            InteractionState::Typing => Skip::UserInteractingTyping,
-            InteractionState::Unknown => Skip::InteractionUnknown,
-        };
-        let mut attempt = attempt_err(Some(identity), Some(app_key), reason, Some(signals));
-        attempt.sampled_tick = tick;
-        Err(attempt.into())
     }
 
     /// 隐私门：命中名单归 `PrivacyApp`，不可核实归 `PrivacyUnverifiable`（绝不取应用键）。
@@ -249,9 +255,7 @@ pub(super) fn attempt_err(
     interaction_signals: Option<InteractionSignals>,
 ) -> GateAttempt {
     GateAttempt {
-        sampled_tick: None,
         hidden_normal: false,
-        hidden_idle_tick: None,
         identity,
         app_key,
         result: Err(reason),
@@ -313,4 +317,12 @@ pub(super) fn rect_from_edges([left, top, right, bottom]: [i32; 4]) -> Option<Re
         width,
         height,
     })
+}
+
+/// 首显仅接受同一次原生快照中的 DWM 可见框。
+pub(super) fn first_show_rect(snapshot: &WindowSnapshot) -> Option<Rect> {
+    match snapshot.frame {
+        WindowFrame::Current(frame) if frame.source == FrameSource::Dwm => Some(frame.visible),
+        _ => None,
+    }
 }

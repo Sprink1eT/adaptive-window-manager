@@ -312,6 +312,7 @@ impl WindowBackend for FakeWindowBackend {
         &self,
         _identity: &Self::Identity,
         _local_only: &[String],
+        _first_show: bool,
     ) -> Result<AutoFitProbeRt, AutoFitProbeError> {
         self.state.lock().unwrap().probe_result.clone()
     }
@@ -324,10 +325,35 @@ impl WindowBackend for FakeWindowBackend {
         self.state.lock().unwrap().monitors.clone()
     }
 
-    fn write_snapshot_no_restore(&self, snapshot: &Self::Snapshot, target: Rect) -> WriteSummary {
+    fn write_snapshot_no_restore(
+        &self,
+        snapshot: &Self::Snapshot,
+        target: Rect,
+        first_show: Option<super::super::demo_actions::FirstShowWrite<'_>>,
+    ) -> WriteSummary {
         let gate = self.state.lock().unwrap().write_gate.clone();
         if let Some(gate) = gate {
             gate.enter_restore();
+        }
+        if let Some(first_show) = first_show {
+            let reason = if !(first_show.eligible)() {
+                Some("stale_observation_source")
+            } else if !wm_core::auto_fit_policy::within_first_show_deadline(
+                first_show.visible_at,
+                self.tick_ms(),
+            ) {
+                Some("first_show_deadline")
+            } else {
+                None
+            };
+            if let Some(reason) = reason {
+                return WriteSummary {
+                    counts_as_affected: false,
+                    outcome_kind: "rejected".to_owned(),
+                    reason_code: reason.to_owned(),
+                    actual: None,
+                };
+            }
         }
         let mut state = self.state.lock().unwrap();
         state

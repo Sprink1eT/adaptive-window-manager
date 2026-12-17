@@ -18,7 +18,14 @@ pub(crate) struct PendingAutoFit<B: WindowBackend> {
     pub(super) identity: B::Identity,
     pub(super) app_key_text: Option<String>,
     pub(super) appeared_at_ms: u64,
+    pub(in crate::runtime) first_show: Option<FirstShowFit>,
     pub(super) record_fingerprint: Option<ManualFingerprint>,
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::runtime) struct FirstShowFit {
+    pub(in crate::runtime) visible_at: u64,
+    pub(in crate::runtime) rect: wm_core::frame_geometry::Rect,
 }
 
 impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
@@ -43,11 +50,12 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
             observed_at_ms,
             identity,
             app_key_text,
+            None,
         )
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn auto_fit_discover_from_source(
+    pub(in crate::runtime) fn auto_fit_discover_from_source(
         &self,
         source_generation: u64,
         gate: GateSnapshot,
@@ -56,6 +64,7 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
         observed_at_ms: u64,
         identity: B::Identity,
         app_key_text: Option<String>,
+        first_show: Option<FirstShowFit>,
     ) -> Option<PendingAutoFit<B>> {
         let serial = gate.window_id.raw();
         let (effective, generation) = self.auto_fit_switch();
@@ -68,7 +77,7 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
             origin,
             switch_enabled: effective,
             switch_generation: source_generation,
-            appeared_at_ms,
+            appeared_at_ms: first_show.map_or(appeared_at_ms, |show| show.visible_at),
             observed_at_ms,
         };
         let decision = {
@@ -99,6 +108,7 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
                     identity,
                     app_key_text,
                     appeared_at_ms,
+                    first_show,
                     record_fingerprint,
                 })
             }

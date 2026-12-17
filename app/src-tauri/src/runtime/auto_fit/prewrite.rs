@@ -3,15 +3,16 @@
 //! 零写入（P1-2），未变化不发射撤销事件（S-1）。
 
 use wm_core::auto_fit_policy::{
-    AdjustPermission, DisplayState, ElevationState, GateSnapshot, IdentityState, InteractionState,
-    PreWriteDecision, PreWriteObservation, PrivacyState, WaitInteractionState, WindowValidity,
+    within_first_show_deadline, AdjustPermission, DisplayState, ElevationState, GateSnapshot,
+    IdentityState, InteractionState, PreWriteDecision, PreWriteObservation, PrivacyState,
+    WaitInteractionState, WindowValidity,
 };
 use wm_core::frame_geometry::Rect;
 use wm_store::ManualGeometry;
 
-use super::discover::PendingAutoFit;
+use super::discover::{FirstShowFit, PendingAutoFit};
 use super::{convert_record, fingerprint, AutoFitAuditRecord, SHOW_CMD_NORMAL};
-use crate::runtime::demo_actions::WindowBackend;
+use crate::runtime::demo_actions::{FirstShowWrite, WindowBackend};
 use crate::runtime::logging::{format_rect, sanitize_code};
 use crate::runtime::{AppRuntime, StorePort};
 
@@ -53,8 +54,13 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
         serial: u64,
         local_only: Vec<String>,
         privacy_failed: bool,
+        first_show: Option<FirstShowFit>,
     ) -> (GateSnapshot, Option<DisplayState>) {
-        match self.inner.windows.probe_auto_fit(identity, &local_only) {
+        match self
+            .inner
+            .windows
+            .probe_auto_fit(identity, &local_only, first_show.is_some())
+        {
             Ok(probe) => {
                 let mut gate = GateSnapshot {
                     app_id: probe.app_id,
@@ -65,7 +71,11 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
                     privacy: PrivacyState::NotPrivate,
                     elevation: ElevationState::NotElevated,
                     permission: AdjustPermission::Allowed,
-                    interaction: InteractionState::Idle,
+                    interaction: if first_show.is_some_and(|show| probe.rect != Some(show.rect)) {
+                        InteractionState::Unknown
+                    } else {
+                        InteractionState::Idle
+                    },
                 };
                 if privacy_failed {
                     gate.privacy = PrivacyState::Unknown;
@@ -146,6 +156,7 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
             serial,
             local_only_result.unwrap_or_default(),
             privacy_failed,
+            pending.first_show,
         );
         let record_now = pending
             .app_key_text
@@ -198,6 +209,7 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
                     WriteApprovedCtx {
                         serial,
                         appeared_at_ms,
+                        first_show: pending.first_show,
                         identity: &pending.identity,
                         record_now: &record_now,
                         converted,
@@ -242,6 +254,12 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
         if info.pre_visible.is_none() || info.show_cmd != SHOW_CMD_NORMAL {
             return skip("non_normal_state");
         }
+        if ctx
+            .first_show
+            .is_some_and(|show| info.pre_visible != Some(show.rect))
+        {
+            return skip("first_show_geometry");
+        }
         let identity = self.inner.windows.identity_of(&snapshot);
         // 适配尺寸按所属屏 DPI 换算逻辑像素留痕（无 DPI 整字段省略，见契约）。
         let fitted_dpi = self
@@ -262,18 +280,33 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
             let _ = self.lock_undo().finish_fit(&token, &identity, false);
             return skip("interaction_unknown");
         };
-        // 标记也可能等待外部响应。最后一次准入后视作在途，退出须等其撤销收尾。
-        if !self.eligible_since_resume(ctx.appeared_at_ms) {
+        // 标记队列可能跨过暂停、退出或首显截止，超时的待决撤销组按未写入结束。
+        let eligible = || self.eligible_since_resume(ctx.appeared_at_ms);
+        let blocked = if !eligible() {
+            Some("stale_observation_source")
+        } else if ctx.first_show.is_some_and(|show| {
+            !within_first_show_deadline(show.visible_at, self.inner.windows.tick_ms())
+        }) {
+            Some("first_show_deadline")
+        } else {
+            None
+        };
+        if let Some(reason) = blocked {
             finish_mark(false);
             let _ = self.lock_undo().finish_fit(&token, &identity, false);
-            return skip("stale_observation_source");
+            return skip(reason);
         }
-        finish_mark(true);
+        let first_show = ctx.first_show.map(|show| FirstShowWrite {
+            visible_at: show.visible_at,
+            eligible: &eligible,
+        });
+        // 标记在原生复核与写入期间生效，被拒绝时丢弃以保留后续手调资格。
         let outcome = self
             .inner
             .windows
-            .write_snapshot_no_restore(&snapshot, target);
+            .write_snapshot_no_restore(&snapshot, target, first_show);
         let affected = outcome.counts_as_affected;
+        finish_mark(affected);
         let (state, bound_group, undo_finish_ok) = {
             let mut undo = self.lock_undo();
             let finish = undo.finish_fit_with_mode(&token, &identity, affected, true);
@@ -401,6 +434,7 @@ fn format_opt_u32(value: Option<u32>) -> String {
 struct WriteApprovedCtx<'a, B: WindowBackend> {
     serial: u64,
     appeared_at_ms: u64,
+    first_show: Option<FirstShowFit>,
     identity: &'a B::Identity,
     record_now: &'a Option<ManualGeometry>,
     converted: Result<Rect, &'static str>,

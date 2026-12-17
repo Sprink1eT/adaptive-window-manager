@@ -128,6 +128,7 @@ fn observed_new_window_migrates_before_discovery() {
         FakeIdentity(7),
         Some(NEW_KEY.to_owned()),
         Some(LEGACY_KEY),
+        None,
     );
     assert!(pending.is_some(), "观察入口须先迁移再判定，首个新窗即命中");
 }
@@ -152,6 +153,7 @@ fn stale_create_before_resume_watermark_leaves_legacy_migration_untouched() {
             FakeIdentity(7),
             Some(NEW_KEY.to_owned()),
             Some(LEGACY_KEY),
+            None,
         )
     };
 
@@ -215,6 +217,7 @@ fn spawn_create(
                 FakeIdentity(7),
                 Some(NEW_KEY.to_owned()),
                 Some(LEGACY_KEY),
+                None,
             )
             .is_some()
     })

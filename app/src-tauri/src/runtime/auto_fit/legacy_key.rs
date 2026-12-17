@@ -59,7 +59,7 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
 
     /// 观察到新窗：先按需迁移旧路径记录，再走发现期判定（`times` 为出现与核实时刻）。
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn auto_fit_discover_observed(
+    pub(in crate::runtime) fn auto_fit_discover_observed(
         &self,
         source_generation: u64,
         gate: GateSnapshot,
@@ -68,6 +68,7 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
         identity: B::Identity,
         app_key_text: Option<String>,
         legacy_key: Option<&str>,
+        first_show: Option<super::discover::FirstShowFit>,
     ) -> Option<PendingAutoFit<B>> {
         // 代次与恢复水位的资格检查和旧键落库同处迁移/水位串行锁内（见
         // `with_eligible_since_resume`）：迟到 CREATE 不得产生迁移副作用，
@@ -96,6 +97,7 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
             times.1,
             identity,
             app_key_text,
+            first_show,
         )
     }
 }
