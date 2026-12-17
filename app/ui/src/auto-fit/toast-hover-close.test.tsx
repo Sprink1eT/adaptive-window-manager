@@ -439,3 +439,108 @@ describe("关闭生效晚于空面报告（#214 审查）", () => {
     expect(h.controller.view()).toMatchObject({ kind: "shown", toastId: "toast-2" });
   });
 });
+
+describe("关闭生效与空面报告的隔离乱序（#214 返修审查）", () => {
+  interface Isolated {
+    h: Harness;
+    runDismiss: () => void;
+    releaseReport: () => void;
+    sentReports: { lastToastSeq: number; lastRevision: number }[];
+  }
+
+  // 推送里过滤掉带 dismissed 的快照，只让关闭响应把关闭带回；空面报告立即交后端判定、响应可扣住。
+  async function setupIsolated(holdReport: boolean): Promise<Isolated> {
+    const heldDismiss: (() => void)[] = [];
+    const heldReport: (() => void)[] = [];
+    const sentReports: { lastToastSeq: number; lastRevision: number }[] = [];
+    const h = await setup((base) => ({
+      ...base,
+      onToastChanged: (handler) =>
+        base.onToastChanged((snapshot) => {
+          if (snapshot.dismissed !== true) {
+            handler(snapshot);
+          }
+        }),
+      dismissToast: (request) =>
+        new Promise((resolve, reject) => {
+          heldDismiss.push(() => base.dismissToast!(request).then(resolve, reject));
+        }),
+      reportToastSurfaceEmpty: (request) => {
+        sentReports.push({ lastToastSeq: request.lastToastSeq, lastRevision: request.lastRevision });
+        const answer = base.reportToastSurfaceEmpty(request);
+        if (!holdReport || heldReport.length > 0 || sentReports.length > 1) {
+          return answer;
+        }
+        return new Promise((resolve, reject) => {
+          heldReport.push(() => answer.then(resolve, reject));
+        });
+      },
+    }));
+    return {
+      h,
+      runDismiss: () => heldDismiss.shift()!(),
+      releaseReport: () => heldReport.shift()!(),
+      sentReports,
+    };
+  }
+
+  it("① 只有关闭响应、没有推送：按最新水位补报一次并隐藏", async () => {
+    const { h, runDismiss, sentReports } = await setupIsolated(false);
+    await failCurrent(h);
+    await step(() => h.controller.dismissCurrent());
+    await step(() => h.controller.reportSurfaceEmpty());
+    expect(h.backend.surfaceHiddenCount).toBe(0);
+    await step(runDismiss);
+    expect(sentReports).toEqual([
+      { lastToastSeq: 1, lastRevision: 3 },
+      { lastToastSeq: 1, lastRevision: 4 },
+    ]);
+    expect(h.backend.surfaceHiddenCount).toBe(1);
+    await step(() => h.controller.reportSurfaceEmpty());
+    expect(sentReports).toHaveLength(2);
+  });
+
+  it("① 之后新卡先到：不补报、不隐藏", async () => {
+    const { h, runDismiss, sentReports } = await setupIsolated(false);
+    await failCurrent(h);
+    await step(() => h.controller.dismissCurrent());
+    await step(() => h.controller.reportSurfaceEmpty());
+    await step(() => h.backend.fitNewWindow(SIZE));
+    await step(() => h.controller.surfaceVisible());
+    await step(runDismiss);
+    expect(sentReports).toHaveLength(1);
+    expect(h.backend.surfaceHiddenCount).toBe(0);
+    expect(h.controller.view()).toMatchObject({ kind: "shown", toastId: "toast-2" });
+  });
+
+  it("② 关闭生效先到、旧空面请求的 still_active 后到：按最新水位补报一次并隐藏", async () => {
+    const { h, runDismiss, releaseReport, sentReports } = await setupIsolated(true);
+    await failCurrent(h);
+    await step(() => h.controller.dismissCurrent());
+    await step(() => h.controller.reportSurfaceEmpty()); // 后端此时判 still_active，响应被扣住
+    await step(runDismiss); // 关闭响应先回来
+    expect(sentReports).toHaveLength(1);
+    await step(releaseReport); // 旧请求的 still_active 后到
+    expect(sentReports).toEqual([
+      { lastToastSeq: 1, lastRevision: 3 },
+      { lastToastSeq: 1, lastRevision: 4 },
+    ]);
+    expect(h.backend.surfaceHiddenCount).toBe(1);
+    await step(() => h.controller.reportSurfaceEmpty());
+    expect(sentReports).toHaveLength(2);
+  });
+
+  it("② 之后新卡先到：still_active 后到也不补报、不隐藏", async () => {
+    const { h, runDismiss, releaseReport, sentReports } = await setupIsolated(true);
+    await failCurrent(h);
+    await step(() => h.controller.dismissCurrent());
+    await step(() => h.controller.reportSurfaceEmpty());
+    await step(runDismiss);
+    await step(() => h.backend.fitNewWindow(SIZE));
+    await step(() => h.controller.surfaceVisible());
+    await step(releaseReport);
+    expect(sentReports).toHaveLength(1);
+    expect(h.backend.surfaceHiddenCount).toBe(0);
+    expect(h.controller.view()).toMatchObject({ kind: "shown", toastId: "toast-2" });
+  });
+});
