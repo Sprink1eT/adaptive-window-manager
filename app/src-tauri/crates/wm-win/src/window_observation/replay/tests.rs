@@ -179,6 +179,31 @@ fn impossible_input_clock_is_rejected_before_reporting_decisions() {
 }
 
 #[test]
+fn legacy_time_limit_trace_cannot_prove_end_of_capture() {
+    // 旧版 v1 文件可能未在超时时设置缺证标志。
+    let json = br#"{
+        "version": 1,
+        "end": "time_limit",
+        "evidence_gap": false,
+        "steps": [{
+            "action": "create",
+            "at_ms": 10,
+            "event_ms": 9,
+            "generation": 1,
+            "sample": {
+                "role": "independent", "state": "normal", "visible": true,
+                "cloaked": false, "focused": true, "caret": false,
+                "moving": false, "input_ms": -1000
+            }
+        }]
+    }"#;
+    let result = Trace::read_json(json).unwrap().replay().unwrap();
+    assert_eq!(result.end, End::TimeLimit);
+    assert_eq!(reasons(&result), ["new_window_appeared"]);
+    assert!(!result.evidence_complete);
+}
+
+#[test]
 fn repository_fixture_repeats_same_decisions_and_reasons() {
     let bytes = include_bytes!("../../../fixtures/observation-replay-synthetic.json");
     let first = Trace::read_json(bytes).unwrap().replay().unwrap();
