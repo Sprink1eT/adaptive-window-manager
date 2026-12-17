@@ -1,6 +1,8 @@
 //! 单次回执与退出判定的纯规则。不访问输入设备或窗口。
 use std::time::Instant;
 
+pub(crate) const ENTRY_CLICK_WINDOW_MS: u32 = 20_000;
+
 pub(crate) struct Preparation {
     deadline: Instant,
     probe_started: bool,
@@ -60,18 +62,23 @@ impl ReceiptPair {
         on_receiver: bool,
         tick: u32,
     ) -> Result<Option<bool>, &'static str> {
-        if !matches!(message, 0x0201 | 0x0202) || !self.in_window_for(tick, 20_000) {
+        let Some(down) = self
+            .classify_button(message, on_receiver, tick, ENTRY_CLICK_WINDOW_MS)
+            .map_err(|()| {
+                if !on_receiver && matches!(message, 0x0201 | 0x0202) {
+                    "entry_wrong_window"
+                } else {
+                    "entry_unexpected_input"
+                }
+            })?
+        else {
             return Ok(None);
-        }
-        if !on_receiver {
-            return Err("entry_wrong_window");
-        }
-        let down = message == 0x0201;
+        };
         if down {
             self.entry_down = Some(tick);
         } else if self
             .entry_down
-            .is_some_and(|pressed| tick.wrapping_sub(pressed) > 20_000)
+            .is_some_and(|pressed| tick.wrapping_sub(pressed) > ENTRY_CLICK_WINDOW_MS)
         {
             return Err("entry_click_pair_invalid");
         }
@@ -84,13 +91,24 @@ impl ReceiptPair {
         on_receiver: bool,
         tick: u32,
     ) -> Result<Option<bool>, &'static str> {
+        self.classify_button(message, on_receiver, tick, 12_000)
+            .map_err(|()| "outside_unexpected_input")
+    }
+
+    fn classify_button(
+        &mut self,
+        message: u32,
+        on_receiver: bool,
+        tick: u32,
+        millis: u32,
+    ) -> Result<Option<bool>, ()> {
         if self.unexpected_input {
-            return Err("outside_unexpected_input");
+            return Err(());
         }
         match message {
             // 只放行指定对照窗在布防后的客户端左键配对。提前的左键不能作证。
             0x0201 | 0x0202 if on_receiver => Ok(self
-                .in_window_for(tick, 12_000)
+                .in_window_for(tick, millis)
                 .then_some(message == 0x0201)),
             // WM_MOUSEMOVE、WM_NCMOUSEMOVE 和非输入消息不影响配对。
             // 其余按键、指针动作及输入消息只按种类拒绝，不读取负载。
@@ -110,7 +128,7 @@ impl ReceiptPair {
             | 0x0319 => {
                 // 布防同 tick 的其他输入也拒绝，后续对照窗左键不能重置此错误。
                 self.unexpected_input = true;
-                Err("outside_unexpected_input")
+                Err(())
             }
             _ => Ok(None),
         }

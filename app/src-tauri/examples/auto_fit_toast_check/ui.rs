@@ -14,7 +14,9 @@ use wm_win::window_snapshot::{
 };
 
 use super::receipt::ReceiptWatch;
-use super::receipt_pair::{after_hint_tick, confirmed_release_tick, ReceiptPair};
+use super::receipt_pair::{
+    after_hint_tick, confirmed_release_tick, ReceiptPair, ENTRY_CLICK_WINDOW_MS,
+};
 
 // Win32 最小门面（示例专用，风格与 auto_fit_check 的 ffi 一致）。
 #[cfg(windows)]
@@ -266,10 +268,23 @@ struct SeatWatch {
     identity: WindowIdentity,
     deadline: Instant,
     pair: ReceiptPair,
+    retry: bool,
     result: Sender<Result<u32, &'static str>>,
 }
 
 impl SeatWatch {
+    fn check_retry_press(&self, msg: &Msg) -> Result<(), &'static str> {
+        if self.retry
+            && msg.hwnd as usize == self.hwnd
+            && msg.message == 0x0201 // WM_LBUTTONDOWN
+            && self.pair.in_window_for(msg.time, ENTRY_CLICK_WINDOW_MS)
+        {
+            // 在派发前核身与前台，避免重按本身重新取得前台后才被核对。
+            verify_baseline(self.hwnd, self.identity)?;
+        }
+        Ok(())
+    }
+
     fn observe(&mut self, msg: &Msg) -> Option<Result<u32, &'static str>> {
         let down =
             match self
@@ -350,6 +365,7 @@ fn arm_seat(
         identity,
         deadline,
         pair,
+        retry,
         result,
     })
 }
@@ -370,6 +386,9 @@ fn pump_messages(
         private: 0,
     };
     while unsafe { PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, 1) } != 0 {
+        let seat_error = seat
+            .as_ref()
+            .and_then(|item| item.check_retry_press(&msg).err());
         let outcome = watch.as_mut().and_then(|presented| {
             let hwnd = msg.hwnd as usize;
             if !owned.contains(&hwnd) && msg.hwnd != presented.hint {
@@ -383,7 +402,10 @@ fn pump_messages(
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
-        if let Some(result) = seat.as_mut().and_then(|item| item.observe(&msg)) {
+        let seat_result = seat_error
+            .map(Err)
+            .or_else(|| seat.as_mut().and_then(|item| item.observe(&msg)));
+        if let Some(result) = seat_result {
             if let Some(item) = seat.take() {
                 let result = result.and_then(|tick| {
                     set_prompt(item.hwnd, Prompt::Preparing)

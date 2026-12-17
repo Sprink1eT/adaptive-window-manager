@@ -334,14 +334,26 @@ fn preparation_has_only_one_retry() {
 
 #[test]
 fn preparation_retry_cannot_change_windows() {
-    let mut pair = ReceiptPair::default();
-    pair.arm(100);
-    assert_eq!(pair.entry_button(0x0201, true, 101), Ok(Some(true)));
-    assert_eq!(pair.advance(true, true), None);
-    assert_eq!(
-        pair.entry_button(0x0202, false, 102),
-        Err("entry_wrong_window")
-    );
+    for wrong_button in [0x0201, 0x0202] {
+        let mut pair = ReceiptPair::default();
+        pair.arm(100);
+        if wrong_button == 0x0202 {
+            assert_eq!(pair.entry_button(0x0201, true, 101), Ok(Some(true)));
+            assert_eq!(pair.advance(true, true), None);
+        }
+        assert_eq!(
+            pair.entry_button(wrong_button, false, 102),
+            Err("entry_wrong_window")
+        );
+        assert_eq!(
+            pair.entry_button(0x0201, true, 103),
+            Err("entry_unexpected_input")
+        );
+        assert_eq!(
+            pair.entry_button(0x0202, true, 104),
+            Err("entry_unexpected_input")
+        );
+    }
     assert_eq!(
         receipt_pair::confirmed_release_tick(true, false, 102, Some(102)),
         None
@@ -372,6 +384,73 @@ fn preparation_retry_is_closed_as_soon_as_any_probe_starts() {
     let mut prep = receipt_pair::Preparation::new(now + Duration::from_secs(5));
     prep.start_probe();
     assert_eq!(prep.retry(now), Err("entry_probe_started"));
+}
+
+#[test]
+fn entry_rejects_unexpected_input_before_left_down_including_same_tick() {
+    for message in [
+        0x0100, // WM_KEYDOWN
+        0x0204, // WM_RBUTTONDOWN
+        0x020a, // WM_MOUSEWHEEL
+        0x0203, // WM_LBUTTONDBLCLK
+        0x00a1, // WM_NCLBUTTONDOWN
+        0x0240, // WM_TOUCH
+        0x0245, // WM_POINTERUPDATE
+        0x0246, // WM_POINTERDOWN
+    ] {
+        for tick in [100, 101, 102] {
+            let mut pair = ReceiptPair::default();
+            pair.arm(100);
+            assert_eq!(
+                pair.entry_button(message, true, tick),
+                Err("entry_unexpected_input")
+            );
+            assert_eq!(
+                pair.entry_button(0x0201, true, 102),
+                Err("entry_unexpected_input")
+            );
+            assert_eq!(
+                pair.entry_button(0x0202, true, 104),
+                Err("entry_unexpected_input")
+            );
+        }
+    }
+}
+
+#[test]
+fn entry_rejects_unexpected_input_between_left_down_and_up() {
+    for message in [0x0101, 0x0203, 0x0205, 0x020e, 0x0247] {
+        for tick in [102, 103] {
+            let mut pair = ReceiptPair::default();
+            pair.arm(100);
+            let down = pair.entry_button(0x0201, true, 102).unwrap().unwrap();
+            assert_eq!(pair.advance(down, true), None);
+            assert_eq!(
+                pair.entry_button(message, true, tick),
+                Err("entry_unexpected_input")
+            );
+            assert_eq!(
+                pair.entry_button(0x0202, true, 104),
+                Err("entry_unexpected_input")
+            );
+            assert_eq!(
+                pair.entry_button(0x0201, true, 105),
+                Err("entry_unexpected_input")
+            );
+        }
+    }
+}
+
+#[test]
+fn entry_accepts_ordinary_mouse_motion_before_a_fresh_pair() {
+    let mut pair = ReceiptPair::default();
+    pair.arm(100);
+    assert_eq!(pair.entry_button(0x0200, true, 101), Ok(None)); // WM_MOUSEMOVE
+    assert_eq!(pair.entry_button(0x00a0, true, 102), Ok(None)); // WM_NCMOUSEMOVE
+    let down = pair.entry_button(0x0201, true, 103).unwrap().unwrap();
+    assert_eq!(pair.advance(down, true), None);
+    let up = pair.entry_button(0x0202, true, 104).unwrap().unwrap();
+    assert_eq!(pair.advance(up, true), Some(true));
 }
 
 #[test]
