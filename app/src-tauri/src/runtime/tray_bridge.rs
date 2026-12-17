@@ -28,6 +28,8 @@ pub struct TrayState {
     paused: bool,
     resume_after_ms: Option<u64>,
     refresh: Option<TrayRefreshCallback>,
+    pending_toggles: usize,
+    toggle_worker: Option<std::thread::JoinHandle<()>>,
 }
 
 impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
@@ -105,7 +107,9 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
             .tray_state
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        !state.paused
+        // 点击关后立刻封住尚未准入的写入，不让队列等待变成旧代偷跑窗口。
+        state.pending_toggles == 0
+            && !state.paused
             && state.resume_after_ms.is_none_or(|end| appeared_at_ms > end)
             && !self.shutting_down()
     }
@@ -182,6 +186,94 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
         };
         if let Some(callback) = callback {
             callback(self.tray_refresh_snapshot());
+        }
+    }
+}
+
+/// UI 回调只登记意图。相同的开关动作只需计数，不能按奇偶合并：一次重装可能失败。
+/// 每批由同一后台线程按顺序提交，最后一项刷新完才让下批接手。
+impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
+    pub(crate) fn request_auto_fit_toggle(&self) {
+        if !self.auto_fit_authorized() || self.shutting_down() {
+            return;
+        }
+        let mut state = self.lock_tray_state();
+        if self.shutting_down() {
+            return;
+        }
+        if state.toggle_worker.is_none() {
+            let runtime = self.clone();
+            let worker = std::thread::Builder::new()
+                .name("auto-fit-toggle".into())
+                .spawn(move || runtime.drain_auto_fit_toggles());
+            let Ok(worker) = worker else {
+                drop(state);
+                self.inner
+                    .logger
+                    .log("auto_fit tray toggle worker unavailable");
+                self.refresh_tray();
+                return;
+            };
+            state.toggle_worker = Some(worker);
+        }
+        state.pending_toggles += 1;
+    }
+
+    fn drain_auto_fit_toggles(&self) {
+        loop {
+            {
+                let mut state = self.lock_tray_state();
+                if state.pending_toggles == 0 || self.shutting_down() {
+                    state.pending_toggles = 0;
+                    state.toggle_worker.take();
+                    return;
+                }
+            }
+            // 不能持托盘锁等 lifecycle；写入收尾和主线程菜单仍可取得托盘快照。
+            let committed = self.commit_auto_fit_toggle(true);
+            if !committed && !self.shutting_down() {
+                // 安装失败时开关可能仍是关，快照无变化也须纠正原生菜单的自动勾选。
+                self.refresh_tray();
+            }
+        }
+    }
+}
+
+impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
+    fn lock_tray_state(&self) -> std::sync::MutexGuard<'_, TrayState> {
+        self.inner
+            .tray_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// 开关切换与写前末次复核、写入、撤销及提示提交保持原有的原子边界。
+    pub(super) fn commit_auto_fit_toggle(&self, queued: bool) -> bool {
+        let guard = self
+            .inner
+            .auto_fit
+            .lifecycle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let changed = !self.shutting_down()
+            && self.auto_fit_authorized()
+            && self.change_auto_fit_locked(!self.is_auto_fit_dev_enabled());
+        if queued {
+            // 在释放生命周期锁前重开新代准入，避免首个观察事件跑在计数清零之前。
+            self.lock_tray_state().pending_toggles -= 1;
+        }
+        drop(guard);
+        if !self.shutting_down() {
+            self.sync_auto_fit_switch_state();
+        }
+        changed
+    }
+
+    /// 退出标记已经拦住新请求。不得持任何锁 join，也不重放未提交的点击。
+    pub(super) fn stop_tray_toggles(&self) {
+        let worker = self.lock_tray_state().toggle_worker.take();
+        if let Some(worker) = worker {
+            let _ = worker.join();
         }
     }
 }

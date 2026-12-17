@@ -247,9 +247,8 @@ pub(crate) fn dispatch_tray_menu_event(
 ) {
     match tray_dispatch_for_id(event_id) {
         TrayDispatch::AutoFitToggle => {
-            // 托盘切换即时启停（未授权在运行时方法内再拒一层，菜单本就不露面）。
-            runtime.toggle_auto_fit_from_tray();
-            runtime.refresh_tray();
+            // 写窗收尾可能正在等本线程托管提示，不能在此同步等待生命周期锁。
+            runtime.request_auto_fit_toggle();
         }
         TrayDispatch::UndoLast => {
             runtime.request_tray_undo();
