@@ -63,6 +63,11 @@ impl FakeHotkeyControl {
             state,
         }
     }
+    /// 独占替身引擎，模拟热键消息泵暂时无法响应任何同步请求。
+    pub fn while_busy<T>(&self, f: impl FnOnce() -> T) -> T {
+        let _busy = self.engine.lock().unwrap();
+        f()
+    }
     pub fn fail_vk(&self, vk: u32) {
         self.state.lock().unwrap().fail_vks.insert(vk);
     }

@@ -1,8 +1,8 @@
 //! 新窗自动适配只写一次。其他写入仍走原有回读和重试策略。
 use super::{
-    failed_after_change, readback_after_write, reject_from_platform, verify_auto_fit_target,
-    FrameBounds, WindowFrame, WindowIdentity, WindowState, WriteApi, WriteOutcome,
-    WriteRejectReason,
+    acceptance_denied, failed_after_change, readback_after_write, reject_from_platform,
+    verify_auto_fit_target, FrameBounds, WindowFrame, WindowIdentity, WindowState,
+    WindowWriteLogger, WriteApi, WriteOutcome, WriteRejectReason,
 };
 use crate::window_snapshot::FrameSource;
 use windows::Win32::Foundation::HWND;
@@ -26,9 +26,15 @@ pub(super) fn write_once(
     target: Rect,
     outer: Rect,
     before: FrameBounds,
+    logger: &dyn WindowWriteLogger,
 ) -> WriteOutcome {
     if let Err(reason) = verify_auto_fit_target(api, hwnd, identity) {
         return WriteOutcome::Rejected { reason };
+    }
+    if !logger.before_position_attempt(identity) {
+        return WriteOutcome::Rejected {
+            reason: acceptance_denied(),
+        };
     }
     // 从发起请求开始，即使返回错误也不能据此证明原窗未动。
     let unknown = |reason| failed_after_change(true, false, reason, None);

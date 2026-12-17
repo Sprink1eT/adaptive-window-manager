@@ -13,6 +13,25 @@ use super::hotkeys::HotkeyControl;
 use super::logging::{AppHandleEmitter, FileRuntimeLogger, RuntimeLogger, UndoEventEmitter};
 use super::{log_store_error, LaunchMode, ProductionRuntime, RealStore};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AcceptanceWrite {
+    Fit,
+    Undo,
+}
+
+/// 仅由受限验收装配持有。回调只能拒绝观察和写入，不能改写参数或生产判定。
+pub trait AcceptanceGuard: Send + Sync {
+    #[cfg(windows)]
+    fn admit(&self, event: &wm_win::window_observation::ObservationEvent) -> bool;
+
+    #[cfg(windows)]
+    fn before_position_attempt(
+        &self,
+        operation: AcceptanceWrite,
+        identity: &wm_win::window_snapshot::WindowIdentity,
+    ) -> bool;
+}
+
 /// 生产初始化失败：只携带类别码，绝不回传路径等敏感文本。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProductionInitError {
@@ -72,7 +91,7 @@ pub fn create_production_runtime(
     mode: LaunchMode,
     local_app_data: &Path,
 ) -> Result<ProductionRuntime, ProductionInitError> {
-    create_runtime_inner(mode, local_app_data, None)
+    create_runtime_inner(mode, local_app_data, None, None)
 }
 
 /// 验收装配入口（#168 返修 P1-3）：与生产运行时完全同构，仅额外允许
@@ -82,23 +101,43 @@ pub fn create_acceptance_runtime(
     local_app_data: &Path,
     watched_process_id: Option<u32>,
 ) -> Result<ProductionRuntime, ProductionInitError> {
-    create_runtime_inner(LaunchMode::Normal, local_app_data, watched_process_id)
+    create_runtime_inner(LaunchMode::Normal, local_app_data, watched_process_id, None)
+}
+
+/// 专用验收始终限定到明确的靶窗进程，生产和原示例装配不会创建验收门。
+#[cfg(windows)]
+pub fn create_guarded_acceptance_runtime(
+    local_app_data: &Path,
+    process_id: u32,
+    guard: Arc<dyn AcceptanceGuard>,
+) -> Result<ProductionRuntime, ProductionInitError> {
+    assert_ne!(process_id, 0, "验收必须指定靶窗进程");
+    create_runtime_inner(
+        LaunchMode::Normal,
+        local_app_data,
+        Some(process_id),
+        Some(guard),
+    )
 }
 
 fn create_runtime_inner(
     mode: LaunchMode,
     local_app_data: &Path,
     watched_process_id: Option<u32>,
+    guard: Option<Arc<dyn AcceptanceGuard>>,
 ) -> Result<ProductionRuntime, ProductionInitError> {
-    let runtime = assemble_runtime(mode, local_app_data, watched_process_id)?;
+    let runtime = assemble_runtime(mode, local_app_data, watched_process_id, guard.clone())?;
     #[cfg(windows)]
-    runtime.bind_observer(Box::new(|config, sink| {
-        wm_win::window_observation::WindowObservationRuntime::new(config, sink)
-            .map(|observer| {
-                Box::new(observer) as Box<dyn super::auto_fit::AutoFitObservationHandle>
-            })
-            .map_err(|error| error.to_string())
-    }));
+    runtime.bind_observer(
+        Box::new(|config, sink| {
+            wm_win::window_observation::WindowObservationRuntime::new(config, sink)
+                .map(|observer| {
+                    Box::new(observer) as Box<dyn super::auto_fit::AutoFitObservationHandle>
+                })
+                .map_err(|error| error.to_string())
+        }),
+        guard,
+    );
     Ok(runtime)
 }
 
@@ -107,6 +146,7 @@ pub(super) fn assemble_runtime(
     mode: LaunchMode,
     local_app_data: &Path,
     watched_process_id: Option<u32>,
+    _guard: Option<Arc<dyn AcceptanceGuard>>,
 ) -> Result<ProductionRuntime, ProductionInitError> {
     let logger: Arc<dyn RuntimeLogger> = Arc::new(FileRuntimeLogger::new(local_app_data));
     let store = Arc::new(RealStore::new(open_and_import(local_app_data, &*logger)?));
@@ -121,6 +161,7 @@ pub(super) fn assemble_runtime(
     let windows = Arc::new(super::win32_backend::Win32WindowBackend::new(
         logger.clone(),
         observation_slot.clone(),
+        _guard,
     ));
     #[cfg(not(windows))]
     let windows = Arc::new(super::ProductionWindowBackend);

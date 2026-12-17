@@ -222,19 +222,23 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
 
     /// 同步开关维度到提示服务：授权且原始开关开才报开；暂停喂有效暂停。
     /// 真变化才 +stateVersion 并定向通知 main（幂等重复不发伪事件）。
-    pub(crate) fn sync_auto_fit_switch_state(&self) {
-        let switch = self.auto_fit_authorized() && self.is_auto_fit_dev_enabled();
-        let paused = self.auto_fit_paused() && self.has_pauseable_feature();
-        let now = super::logging::now_ms();
+    pub(crate) fn sync_auto_fit_switch_state(&self) -> bool {
+        // 热键后端查询放在锁外；开关与暂停位在提交时读取，避免迟到同步覆盖新状态。
+        let can_pause = self.has_pauseable_feature();
         let changed = {
             let mut service = self.lock_toast_service();
+            let switch = self.auto_fit_authorized() && self.is_auto_fit_dev_enabled();
+            let paused = self.auto_fit_paused() && can_pause;
+            let now = super::logging::now_ms();
             let by_switch = service.set_switch(switch, now);
             let by_pause = service.set_paused(paused, now);
-            by_switch || by_pause
+            (by_switch || by_pause).then(|| service.snapshot())
         };
-        if changed {
-            self.emit_auto_fit_state_event(self.lock_toast_service().snapshot());
+        if let Some(snapshot) = changed {
+            self.emit_auto_fit_state_event(snapshot);
+            return true;
         }
+        false
     }
 
     fn emit_auto_fit_state_event(&self, snapshot: crate::ipc::auto_fit::AutoFitSnapshot) {

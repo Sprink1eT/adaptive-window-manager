@@ -5,6 +5,7 @@
 use wm_core::auto_fit_policy::WaitInteractionState;
 
 use super::auto_fit::{AutoFitObservationHandle, ObservationTap, OutcomeTap};
+use super::production::AcceptanceGuard;
 use super::AppRuntime;
 use std::sync::{Arc, Weak};
 use wm_win::window_observation::{ObservationConfig, ObservationSink};
@@ -27,13 +28,21 @@ struct ObservationChannelSink {
     tx: Weak<std::sync::mpsc::Sender<SourcedObservation>>,
     generation: u64,
     tap: Option<ObservationTap>,
+    acceptance_guard: Option<Arc<dyn AcceptanceGuard>>,
 }
 
 #[cfg(windows)]
 impl wm_win::window_observation::ObservationSink for ObservationChannelSink {
     fn on_observation(&self, event: &wm_win::window_observation::ObservationEvent) {
+        let admitted = self
+            .acceptance_guard
+            .as_ref()
+            .is_none_or(|guard| guard.admit(event));
         if let Some(tap) = &self.tap {
             tap(event);
+        }
+        if !admitted {
+            return;
         }
         let Some(tx) = self.tx.upgrade() else {
             return;
@@ -54,20 +63,30 @@ impl AppRuntime<super::ProductionWindowBackend, super::RealStore> {
     }
 
     /// 只捕获弱引用，避免运行时与安装回调形成循环。
-    pub(super) fn bind_observer(&self, factory: Box<ObserverFactory>) {
+    pub(super) fn bind_observer(
+        &self,
+        factory: Box<ObserverFactory>,
+        acceptance_guard: Option<Arc<dyn AcceptanceGuard>>,
+    ) {
         let weak = std::sync::Arc::downgrade(&self.inner);
         assert!(self
             .inner
             .auto_fit
             .install
             .set(Box::new(move |generation| {
-                weak.upgrade()
-                    .is_some_and(|inner| Self { inner }.install_observer(generation, &*factory))
+                weak.upgrade().is_some_and(|inner| {
+                    Self { inner }.install_observer(generation, &*factory, acceptance_guard.clone())
+                })
             }))
             .is_ok());
     }
 
-    fn install_observer(&self, generation: u64, factory: &ObserverFactory) -> bool {
+    fn install_observer(
+        &self,
+        generation: u64,
+        factory: &ObserverFactory,
+        acceptance_guard: Option<Arc<dyn AcceptanceGuard>>,
+    ) -> bool {
         // 隐私名单 Fail-Closed（P1-1）：读取失败则回退开关为关闭、拒绝启动观察。
         let Some(local_only) = self.auto_fit_local_only() else {
             return false;
@@ -101,6 +120,7 @@ impl AppRuntime<super::ProductionWindowBackend, super::RealStore> {
                 tx: Arc::downgrade(&tx),
                 tap,
                 generation,
+                acceptance_guard,
             });
         match factory(config, sink) {
             Ok(mut runtime) => {
@@ -136,28 +156,14 @@ impl AppRuntime<super::ProductionWindowBackend, super::RealStore> {
         }
     }
 
+    /// 仅限非 UI 调用者同步取得切换结果；主线程必须走 request_auto_fit_toggle。
     /// 托盘「自动适配新窗口」勾选项切换（#170）：未授权恒拒（菜单本就不露面，
     /// 直调同样不绕过）；开启走完整启用链（种子 + 观察），关闭停观察。
     /// 切换只影响未来新窗资格：关后在途候选由写前复核的开关代次自然跳过，
     /// 重开不追溯既有窗口，不动撤销栈与已发提示的撤销权。
     #[allow(dead_code)]
     pub fn toggle_auto_fit_from_tray(&self) -> bool {
-        if !self.auto_fit_authorized() {
-            self.inner
-                .logger
-                .log("auto_fit tray toggle refused reason=unauthorized");
-            return false;
-        }
-        let guard = self
-            .inner
-            .auto_fit
-            .lifecycle
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let result = self.change_auto_fit_locked(!self.is_auto_fit_dev_enabled());
-        drop(guard);
-        self.sync_auto_fit_switch_state();
-        result
+        self.commit_auto_fit_toggle(false)
     }
 
     /// 关闭开发开关并停观察（工作线程保留待重开，停机时统一收敛）。

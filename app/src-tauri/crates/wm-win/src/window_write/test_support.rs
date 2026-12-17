@@ -162,11 +162,19 @@ impl WriteApi for Fake {
 }
 
 #[derive(Default)]
-pub(crate) struct CollectLogger(pub(crate) RefCell<Vec<WindowWriteLogEntry>>);
+pub(crate) struct CollectLogger(
+    pub(crate) RefCell<Vec<WindowWriteLogEntry>>,
+    pub(crate) RefCell<Vec<WindowIdentity>>,
+);
 
 impl WindowWriteLogger for CollectLogger {
     fn record_window_write(&self, entry: &WindowWriteLogEntry) {
         self.0.borrow_mut().push(*entry);
+    }
+
+    fn before_position_attempt(&self, identity: &WindowIdentity) -> bool {
+        self.1.borrow_mut().push(*identity);
+        true
     }
 }
 
@@ -174,6 +182,9 @@ impl WindowWriteLogger for CollectLogger {
 pub(crate) fn write(fake: &Fake, target: Rect) -> (super::WriteOutcome, WindowWriteLogEntry) {
     let logger = CollectLogger::default();
     let outcome = write_with_api(fake, HANDLE, &identity(), target, &logger);
+    let attempts = logger.1.borrow();
+    assert_eq!(attempts.len(), fake.set_outers.borrow().len());
+    assert!(attempts.iter().all(|attempt| *attempt == identity()));
     let entries = logger.0.borrow();
     assert_eq!(entries.len(), 1, "每次写入必须恰记一条日志");
     let entry = entries[0];
