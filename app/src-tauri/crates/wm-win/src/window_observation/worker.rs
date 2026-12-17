@@ -200,8 +200,12 @@ fn execute_command(command: Command) -> bool {
             return false;
         };
         match command {
-            Command::MarkIfIdle { window, reply } => {
-                let marked = worker.core.mark_if_idle(&window);
+            Command::MarkIfIdle {
+                window,
+                cancelled,
+                reply,
+            } => {
+                let marked = worker.core.mark_if_idle(&window, cancelled);
                 let _ = reply.send(CommandReply::Marked(marked));
                 false
             }

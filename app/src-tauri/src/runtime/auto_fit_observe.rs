@@ -267,29 +267,21 @@ impl AppRuntime<super::ProductionWindowBackend, super::RealStore> {
                 observed_at_ms,
                 ..
             } => {
-                let pending = self.auto_fit_discover_from_source(
+                // #232：包应用首次以新键出现时先迁同一进程当下路径键的旧记录。
+                let pending = self.auto_fit_discover_observed(
                     source_generation,
                     *gate,
                     *origin,
-                    *appeared_at_ms,
-                    *observed_at_ms,
+                    (*appeared_at_ms, *observed_at_ms),
                     *identity,
                     app_key.as_ref().map(|key| key.as_str().to_owned()),
+                    app_key.as_ref().and_then(|key| key.legacy_path_key()),
                 );
                 if let Some(pending) = pending {
                     // 不在此标记自写保护（P1-2）：标记移至写前全部复核通过之后，
                     // 跳过窗口不得污染随后真实手拖的来源归类。
                     drop(dispatch);
-                    self.auto_fit_prewrite_checked(
-                        pending,
-                        || self.auto_fit_wait_state(window),
-                        |_| {
-                            self.inner.auto_fit.observation.lock().is_ok_and(|slot| {
-                                slot.as_ref()
-                                    .is_some_and(|observer| observer.mark_if_idle(window))
-                            })
-                        },
-                    );
+                    self.prewrite_observed(pending, window);
                 }
             }
             ObservationEvent::ManualMoveSizeEnded {
@@ -323,6 +315,27 @@ impl AppRuntime<super::ProductionWindowBackend, super::RealStore> {
             ObservationEvent::GeometryChanged { .. } => {}
         }
     }
+
+    /// 发现期通过后紧随写前复核；自写保护仅在全部复核通过后由观察线程标记。
+    fn prewrite_observed(
+        &self,
+        pending: super::auto_fit::discover::PendingAutoFit<super::ProductionWindowBackend>,
+        window: &wm_win::window_observation::ObservedWindow,
+    ) {
+        self.auto_fit_prewrite_checked(
+            pending,
+            || self.auto_fit_wait_state(window),
+            |_| {
+                let slot = self.inner.auto_fit.observation.lock().ok()?;
+                let mark = slot.as_ref()?.mark_if_idle(window)?;
+                Some(move |will_write| {
+                    if will_write {
+                        mark.keep();
+                    }
+                })
+            },
+        );
+    }
 }
 
 #[cfg(windows)]
@@ -337,8 +350,11 @@ impl AutoFitObservationHandle for wm_win::window_observation::WindowObservationR
         self.wait_interaction_state(window)
             .unwrap_or(wm_core::auto_fit_policy::WaitInteractionState::Unknown)
     }
-    fn mark_if_idle(&self, window: &wm_win::window_observation::ObservedWindow) -> bool {
-        self.mark_if_idle(window).unwrap_or(false)
+    fn mark_if_idle(
+        &self,
+        window: &wm_win::window_observation::ObservedWindow,
+    ) -> Option<wm_win::window_observation::PendingFitWriteMark> {
+        self.mark_if_idle(window).ok().flatten()
     }
     fn mark_programmatic_identity(
         &self,
