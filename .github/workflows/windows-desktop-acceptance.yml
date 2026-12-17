@@ -1,0 +1,39 @@
+name: Windows desktop acceptance
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  acceptance:
+    if: github.repository == 'Sprink1eT/adaptive-window-manager' && github.event.repository.private == false && github.ref == 'refs/heads/main'
+    runs-on: windows-2025
+    timeout-minutes: 25
+    env:
+      RUSTUP_TOOLCHAIN: "1.100.1-x86_64-pc-windows-msvc"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - name: Set up Rust
+        run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --no-self-update
+      - name: Build the locked acceptance example
+        working-directory: app/src-tauri
+        run: cargo build --locked --example auto_fit_check --target-dir "$env:RUNNER_TEMP/awm-248-build"
+      - name: Check the native desktop, then run the negative and positive cases
+        timeout-minutes: 3
+        shell: pwsh
+        run: ./.github/scripts/windows-desktop-acceptance.ps1
+      - name: Upload the allowlisted acceptance receipt
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-desktop-acceptance-receipt
+          path: ${{ runner.temp }}/awm-248-receipt.json
+          if-no-files-found: error
+          retention-days: 7

@@ -1,5 +1,6 @@
-//! Win32 只读后端：复用既有快照/隐私/提权/工作区模块，补完整路径哈希、
-//! 输入时间戳与 GUI 线程信号。完整路径只活在本文件局部变量内，哈希后丢弃。
+//! Win32 只读后端：复用既有快照/隐私/提权/工作区模块，补应用键、
+//! 输入时间戳与 GUI 线程信号。完整路径与包应用身份只活在本文件局部变量内，
+//! 转成不透明键后丢弃。
 use std::cell::RefCell;
 
 use windows::core::PWSTR;
@@ -18,8 +19,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use wm_core::frame_geometry::Rect;
 
+use super::app_identity::{app_key_from_reading, ProcessAppReading};
 use super::types::{GuiSignals, ObservationApi};
-use super::{app_key_from_executable_path, AppKey};
+use super::AppKey;
 use crate::elevation::{check_identity_elevation, ElevationCheck};
 use crate::monitor::window_work_area;
 use crate::process_privacy::{
@@ -34,7 +36,13 @@ use crate::window_snapshot::{
 #[link(name = "kernel32")]
 extern "system" {
     fn GetTickCount64() -> u64;
+    // 同理只为这一个只读查询本地声明（Win8+ kernel32 导出），不为它新开
+    // `Win32_Storage_Packaging_Appx` feature。返回 Win32 错误码。
+    fn GetApplicationUserModelId(process: HANDLE, length: *mut u32, buffer: *mut u16) -> u32;
 }
+
+/// `APPMODEL_ERROR_NO_APPLICATION`：进程没有包应用身份（未打包或包内辅助进程）。
+const APPMODEL_ERROR_NO_APPLICATION: u32 = 15703;
 
 pub(super) struct NativeObservationApi;
 
@@ -81,10 +89,8 @@ impl ObservationApi for NativeObservationApi {
     fn app_key(&self, hwnd: HWND, identity: &WindowIdentity) -> Option<AppKey> {
         // 与隐私查询同一防线：查路径前后各复核一次身份，防 PID 复用误绑。
         verify_window_identity(hwnd, identity).ok()?;
-        let full_path = query_full_image_path(identity.pid())?;
-        // 规范化与哈希在本调用内完成，完整路径随 `full_path` 离开作用域即丢弃。
-        let key = app_key_from_executable_path(&full_path)?;
-        drop(full_path);
+        // 路径与包身份在本调用内读取并转键，随局部变量离开作用域即丢弃。
+        let key = read_process_app_key(identity.pid())?;
         verify_window_identity(hwnd, identity).ok()?;
         Some(key)
     }
@@ -179,9 +185,9 @@ impl ObservationApi for NativeObservationApi {
     }
 }
 
-/// 读进程完整路径并返回给调用方局部变量（仅 `app_key` 内部使用，随即哈希丢弃）。
-/// 扩容上限沿用隐私查询的 32768 量级，避免异常长路径无限分配。
-fn query_full_image_path(pid: u32) -> Option<String> {
+/// 同一进程句柄上读完整路径与包应用身份并当场转键（仅 `app_key` 内部使用）。
+/// 包身份查询失败（除「无应用身份」外）一律失败关闭，绝不退回路径猜测。
+fn read_process_app_key(pid: u32) -> Option<AppKey> {
     if pid == 0 {
         return None;
     }
@@ -191,7 +197,39 @@ fn query_full_image_path(pid: u32) -> Option<String> {
     }
     .ok()?;
     let _guard = ProcessHandle(handle);
-    query_full_image_name(handle)
+    let image_path = query_full_image_name(handle)?;
+    let aumid = query_app_user_model_id(handle)?;
+    let reading = match &aumid {
+        Some(aumid) => ProcessAppReading::Packaged {
+            aumid,
+            image_path: &image_path,
+        },
+        None => ProcessAppReading::Unpackaged {
+            image_path: &image_path,
+        },
+    };
+    app_key_from_reading(reading)
+}
+
+/// 包应用身份：`Some(Some)` 有身份，`Some(None)` 确认没有，`None` 查询失败。
+/// 上限取系统规定的 130 字符，超出即视为异常读数。
+fn query_app_user_model_id(process: HANDLE) -> Option<Option<String>> {
+    let mut buffer = vec![0u16; 130];
+    let mut length = buffer.len() as u32;
+    let code = unsafe { GetApplicationUserModelId(process, &mut length, buffer.as_mut_ptr()) };
+    match code {
+        0 => {
+            let used = (length as usize).min(buffer.len());
+            let text = &buffer[..used];
+            let end = text
+                .iter()
+                .position(|unit| *unit == 0)
+                .unwrap_or(text.len());
+            String::from_utf16(&text[..end]).ok().map(Some)
+        }
+        APPMODEL_ERROR_NO_APPLICATION => Some(None),
+        _ => None,
+    }
 }
 
 fn query_full_image_name(process: HANDLE) -> Option<String> {

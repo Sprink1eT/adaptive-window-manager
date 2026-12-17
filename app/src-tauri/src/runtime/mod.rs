@@ -115,6 +115,19 @@ pub struct AppRuntime<B: WindowBackend, S: StorePort> {
     inner: Arc<AppRuntimeInner<B, S>>,
 }
 
+pub(crate) type ShutdownSpawn = fn(&'static str, Box<dyn FnOnce() + Send>) -> std::io::Result<()>;
+pub(crate) type ShutdownReceipt = std::thread::Result<Option<std::sync::mpsc::Receiver<()>>>;
+
+pub(crate) fn spawn_shutdown_task(
+    name: &'static str,
+    task: Box<dyn FnOnce() + Send>,
+) -> std::io::Result<()> {
+    std::thread::Builder::new()
+        .name(name.to_owned())
+        .spawn(task)?;
+    Ok(())
+}
+
 impl<B: WindowBackend, S: StorePort> Clone for AppRuntime<B, S> {
     fn clone(&self) -> Self {
         Self {
@@ -231,33 +244,82 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
         self.inner.shutdown_complete.get().is_some()
     }
 
-    /// 托盘和注册失败共用。立刻封住新写入，等待外部调用和 join 只在后台发生。
+    /// 只关闭运行时准入，可在退出协调器锁内调用；清理仍由原调用方负责。
+    pub(crate) fn close_shutdown_admission(&self) {
+        self.inner
+            .shutdown_requested
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    #[cfg(test)]
     pub(crate) fn request_shutdown(&self, finish: impl FnOnce() + Send + 'static)
     where
         B: 'static,
         S: 'static,
     {
-        self.inner
-            .shutdown_requested
-            .store(true, std::sync::atomic::Ordering::Release);
-        let runtime = self.clone();
-        std::thread::spawn(move || {
-            runtime.shutdown();
+        self.try_request_shutdown(spawn_shutdown_task, move |receipt| {
+            receipt.expect("Fake 清理应返回");
             finish();
-        });
+        })
+        .expect("Fake 清理线程应启动");
+    }
+
+    /// 立刻封住新写入。清理启动失败或 panic 都由退出协调层区分。
+    pub(crate) fn try_request_shutdown(
+        &self,
+        spawn: ShutdownSpawn,
+        finish: impl FnOnce(ShutdownReceipt) + Send + 'static,
+    ) -> std::io::Result<()>
+    where
+        B: 'static,
+        S: 'static,
+    {
+        self.close_shutdown_admission();
+        let runtime = self.clone();
+        spawn(
+            "runtime-shutdown",
+            Box::new(move || {
+                finish(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                    || runtime.shutdown_with_log_receipt(spawn),
+                )));
+            }),
+        )
     }
 
     /// 同步调用者也必须等清理真正完成，不能把已请求当作已完成。
     pub fn shutdown(&self) {
-        self.inner
-            .shutdown_requested
-            .store(true, std::sync::atomic::Ordering::Release);
-        self.inner
-            .shutdown_complete
-            .get_or_init(|| self.drain_runtime());
+        let _ = self.shutdown_with_log_receipt(spawn_shutdown_task);
+    }
+
+    fn shutdown_with_log_receipt(
+        &self,
+        spawn: ShutdownSpawn,
+    ) -> Option<std::sync::mpsc::Receiver<()>> {
+        self.close_shutdown_admission();
+        let mut drained_here = false;
+        self.inner.shutdown_complete.get_or_init(|| {
+            self.drain_runtime();
+            drained_here = true;
+        });
+        if !drained_here {
+            return None;
+        }
+        // 日志文件阻塞时也须能回报 drain 已返回，且只投递一次日志。
+        let log = self.inner.logger.clone();
+        let (written, receipt) = std::sync::mpsc::channel();
+        spawn(
+            "shutdown-log",
+            Box::new(move || {
+                log.log("runtime shutdown drain returned");
+                let _ = written.send(());
+            }),
+        )
+        .ok()?;
+        Some(receipt)
     }
 
     fn drain_runtime(&self) {
+        self.stop_tray_toggles();
         // 恢复可能由命令线程执行，不能只靠 join 自动适配线程覆盖它。
         // 已请求退出后不再准入新恢复，等当前恢复确认后立即放锁，再退订、join。
         drop(
@@ -289,7 +351,6 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
         }
         self.inner.hotkeys.shutdown();
         self.inner.store.close();
-        self.inner.logger.log("runtime shutdown complete");
     }
 
     /// 读取落盘设置并转契约形状。

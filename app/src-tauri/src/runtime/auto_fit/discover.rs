@@ -119,6 +119,11 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
     /// 启动种子：以存储内存快照预热策略缓存（公开供验收装配在预置记录后调用）。
     pub fn seed_auto_fit_policy_from_store(&self) {
         let records = self.inner.store.list_manual_geometry();
+        self.seed_auto_fit_policy_records(&records);
+    }
+
+    /// 以给定记录预热策略缓存（启动种子与 #232 旧键迁移共用）。
+    pub(super) fn seed_auto_fit_policy_records(&self, records: &[wm_store::ManualGeometry]) {
         if records.is_empty() {
             return;
         }
@@ -127,7 +132,7 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
             Ok(g) => g,
             Err(poisoned) => poisoned.into_inner(),
         };
-        for record in &records {
+        for record in records {
             let Some(app_id) = app_id_from_key_text(&record.app_key) else {
                 continue;
             };
