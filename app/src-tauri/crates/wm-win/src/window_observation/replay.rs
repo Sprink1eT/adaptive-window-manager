@@ -127,7 +127,8 @@ impl Trace {
             decisions: Vec::new(),
             evidence_complete: !self.evidence_gap
                 && !self.steps.is_empty()
-                && matches!(self.end, End::TimeLimit | End::Synthetic),
+                // 超时无法证明末批通知已送达，即使旧轨迹没有标记缺证。
+                && matches!(self.end, End::Synthetic),
         };
         let mut timeline = Timeline::default();
         for (index, step) in self.steps.iter().enumerate() {
