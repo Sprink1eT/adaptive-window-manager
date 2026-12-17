@@ -387,8 +387,15 @@ impl Source for Scope<'_> {
         if pid != self.pid || tid != self.tid || !self.alive() {
             return false;
         }
+        let Ok(identity) = read_window_identity(hwnd) else {
+            return false;
+        };
         let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
-        !root.0.is_null() && (root != hwnd || crate::auto_fit_target::query(hwnd) == Some(false))
+        !root.0.is_null()
+            && (root != hwnd || crate::auto_fit_target::query(hwnd) == Some(false))
+            && identity.pid() == self.pid
+            && verify_window_identity(hwnd, &identity).is_ok()
+            && self.alive()
     }
 
     fn verify(&self, hwnd: HWND) -> Result<WindowIdentity, CaptureError> {

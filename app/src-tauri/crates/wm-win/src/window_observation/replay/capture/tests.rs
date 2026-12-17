@@ -50,10 +50,10 @@ fn queued_visibility_or_reuse_cannot_supply_generation_evidence() {
         tick: 100,
     };
     let mut batch = VecDeque::from([event(Action::Create), event(Action::Show)]);
-    assert_eq!(batch_lifecycle(&batch, None), (false, true));
+    assert_eq!(batch_lifecycle(&batch, None, |_| false), (false, true));
     batch.push_back(event(Action::Destroy));
     batch.push_back(event(Action::Create));
-    assert_eq!(batch_lifecycle(&batch, None), (true, true));
+    assert_eq!(batch_lifecycle(&batch, None, |_| false), (true, true));
 }
 
 struct FakeSource {
@@ -68,6 +68,9 @@ struct FakeSource {
     takeover_on_sample: bool,
     event_at_deadline: Cell<Option<Event>>,
     auxiliary: Option<HWND>,
+    visible: Cell<bool>,
+    wake_every_ms: u32,
+    wake_events: RefCell<VecDeque<Event>>,
 }
 
 impl FakeSource {
@@ -84,6 +87,9 @@ impl FakeSource {
             takeover_on_sample: false,
             event_at_deadline: Cell::new(None),
             auxiliary: None,
+            visible: Cell::new(true),
+            wake_every_ms: 32,
+            wake_events: RefCell::default(),
         }
     }
 }
@@ -117,7 +123,21 @@ impl Source for &FakeSource {
         Ok(self.events.take())
     }
     fn wait(&self, max_ms: u32) -> Result<(), CaptureError> {
-        self.now.set(self.now.get() + u64::from(max_ms));
+        self.now
+            .set(self.now.get() + u64::from(max_ms.min(self.wake_every_ms)));
+        let mut waiting = self.wake_events.borrow_mut();
+        while waiting
+            .front()
+            .is_some_and(|event| u64::from(event.tick) <= self.now.get())
+        {
+            let Some(event) = waiting.pop_front() else {
+                break;
+            };
+            if event.hwnd == SLOT && matches!(event.action, Action::Show | Action::Hide) {
+                self.visible.set(matches!(event.action, Action::Show));
+            }
+            self.events.borrow_mut().push_back(event);
+        }
         if let Some(event) = self.event_at_deadline.take() {
             self.events.borrow_mut().push_back(event);
         }
@@ -143,7 +163,7 @@ impl Source for &FakeSource {
         Ok(Sample {
             role: Role::Independent,
             state: State::Normal,
-            visible: true,
+            visible: self.visible.get(),
             cloaked: false,
             focused: false,
             caret: false,
@@ -321,6 +341,145 @@ fn record_ignores_verified_auxiliary_without_sampling_it() {
             .count(),
         1
     );
+}
+
+#[test]
+fn verified_auxiliary_create_and_show_do_not_taint_bound_hidden_window() {
+    let auxiliary = HWND(std::ptr::without_provenance_mut(2));
+    let source = FakeSource {
+        auxiliary: Some(auxiliary),
+        visible: Cell::new(false),
+        ..FakeSource::new()
+    };
+    source.wake_events.replace(VecDeque::from([
+        Event {
+            hwnd: auxiliary,
+            ..event(Action::Create, 1003)
+        },
+        Event {
+            hwnd: auxiliary,
+            ..event(Action::Show, 1004)
+        },
+    ]));
+    let trace = record_armed(
+        &source,
+        100,
+        900,
+        || release(&source),
+        || source.now.get() >= 1036,
+    )
+    .unwrap();
+    assert_eq!(trace.end, End::UserTakeover);
+    assert!(!trace.evidence_gap);
+    assert_eq!(
+        trace
+            .steps
+            .iter()
+            .filter(|step| matches!(step.action, Action::Create))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn frequent_wakes_cannot_exhaust_poll_budget() {
+    let source = FakeSource {
+        wake_every_ms: 1,
+        ..FakeSource::new()
+    };
+    let trace = record_armed(&source, 5000, 900, || release(&source), || false).unwrap();
+    let polls: Vec<_> = trace
+        .steps
+        .iter()
+        .filter(|step| matches!(step.action, Action::Poll))
+        .map(|step| step.at_ms)
+        .collect();
+    assert_eq!(trace.end, End::TimeLimit);
+    assert!(trace.evidence_gap);
+    assert!(polls.len() <= 158);
+    assert!(polls.contains(&900), "启动等待截止应取得样本");
+    assert!(polls
+        .windows(2)
+        .all(|pair| pair[1] - pair[0] >= 32 || pair[1] == 900));
+    let replay = trace.replay().unwrap();
+    let appeared = replay
+        .decisions
+        .iter()
+        .find(|decision| decision.reason == "new_window_appeared")
+        .unwrap();
+    assert_eq!(trace.steps[appeared.step].at_ms, 900);
+}
+
+#[test]
+fn unrelated_candidate_or_unverified_lifecycle_still_stops_recording() {
+    let other = HWND(std::ptr::without_provenance_mut(2));
+    for (role, actions) in [
+        (None, vec![Action::Create, Action::Show]),
+        (None, vec![Action::Destroy]),
+        (Some(other), vec![Action::Create, Action::Destroy]),
+        (Some(other), vec![Action::Create, Action::Create]),
+    ] {
+        let source = FakeSource {
+            auxiliary: role,
+            ..FakeSource::new()
+        };
+        source.wake_events.replace(
+            actions
+                .into_iter()
+                .map(|action| Event {
+                    hwnd: other,
+                    ..event(action, 1003)
+                })
+                .collect(),
+        );
+        let trace = record_armed(&source, 100, 900, || release(&source), || false).unwrap();
+        assert_eq!(trace.end, End::LifecycleUnverified);
+        assert!(trace.steps.is_empty());
+    }
+}
+
+#[test]
+fn hide_cancels_startup_wait_between_polls() {
+    let source = FakeSource {
+        wake_every_ms: 1,
+        ..FakeSource::new()
+    };
+    source
+        .wake_events
+        .replace(VecDeque::from([event(Action::Hide, 1899)]));
+    let trace = record_armed(&source, 920, 900, || release(&source), || false).unwrap();
+    assert!(trace
+        .steps
+        .iter()
+        .any(|step| matches!(step.action, Action::Hide) && step.at_ms == 899));
+    assert!(!trace
+        .replay()
+        .unwrap()
+        .decisions
+        .iter()
+        .any(|decision| decision.reason == "new_window_appeared"));
+}
+
+#[test]
+fn poll_does_not_delay_buffered_event_or_takeover() {
+    let source = FakeSource {
+        enqueue_on_sample: 2,
+        ..FakeSource::new()
+    };
+    source
+        .late
+        .replace(VecDeque::from([event(Action::Hide, 1002)]));
+    let trace = record_armed(
+        &source,
+        100,
+        900,
+        || release(&source),
+        || source.now.get() > 1002,
+    )
+    .unwrap();
+    assert_eq!(trace.end, End::UserTakeover);
+    assert_eq!(trace.steps.last().unwrap().at_ms, 2);
+    assert!(matches!(trace.steps.last().unwrap().action, Action::Hide));
 }
 
 #[test]
