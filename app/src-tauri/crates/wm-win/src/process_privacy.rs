@@ -135,6 +135,14 @@ pub fn query_window_process_name(hwnd: HWND, identity: &WindowIdentity) -> Proce
     query_with_api(&Win32Privacy, hwnd, identity)
 }
 
+#[cfg(feature = "observation-replay")]
+pub(crate) fn query_pinned_process_privacy(
+    process: windows::Win32::Foundation::HANDLE,
+    local_only_apps: &[String],
+) -> PrivacyCheckVerdict {
+    evaluate_privacy_check(&native::query_full_image_name(process), local_only_apps)
+}
+
 fn query_with_api(
     api: &impl PrivacyApi,
     hwnd: HWND,

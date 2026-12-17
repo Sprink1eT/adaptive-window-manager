@@ -65,7 +65,7 @@ fn map_open_error(last_error: u32) -> ProcessNameQuery {
 /// 完整路径只活在这个函数的栈缓冲与局部 `String` 里，绝不进入返回值、
 /// 日志或 `Debug`；扩容上限沿用 Windows 路径常见上限量级，避免异常
 /// 超长路径时无限分配。
-fn query_full_image_name(process: HANDLE) -> ProcessNameQuery {
+pub(super) fn query_full_image_name(process: HANDLE) -> ProcessNameQuery {
     let mut capacity: usize = 260;
     loop {
         let mut buffer = vec![0u16; capacity];

@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "end": "synthetic",
+  "evidence_gap": false,
+  "steps": [
+    {"action":"create","at_ms":10,"event_ms":9,"generation":1,"sample":{"role":"independent","state":"normal","visible":false,"cloaked":false,"focused":true,"caret":false,"moving":false,"input_ms":-50}},
+    {"action":"show","at_ms":20,"event_ms":20,"generation":1,"sample":{"role":"independent","state":"normal","visible":true,"cloaked":false,"focused":true,"caret":false,"moving":false,"input_ms":-50}},
+    {"action":"poll","at_ms":950,"event_ms":null,"generation":1,"sample":{"role":"independent","state":"normal","visible":true,"cloaked":false,"focused":true,"caret":false,"moving":false,"input_ms":-50}},
+    {"action":"hide","at_ms":970,"event_ms":970,"generation":1,"sample":{"role":"independent","state":"normal","visible":false,"cloaked":false,"focused":true,"caret":false,"moving":false,"input_ms":-50}},
+    {"action":"show","at_ms":980,"event_ms":980,"generation":1,"sample":{"role":"independent","state":"normal","visible":true,"cloaked":false,"focused":true,"caret":false,"moving":false,"input_ms":-50}},
+    {"action":"destroy","at_ms":990,"event_ms":990,"generation":1,"sample":null},
+    {"action":"create","at_ms":1001,"event_ms":1000,"generation":2,"sample":{"role":"independent","state":"normal","visible":true,"cloaked":false,"focused":true,"caret":false,"moving":false,"input_ms":990}},
+    {"action":"poll","at_ms":1500,"event_ms":null,"generation":2,"sample":{"role":"independent","state":"normal","visible":true,"cloaked":false,"focused":true,"caret":false,"moving":false,"input_ms":1100}},
+    {"action":"poll","at_ms":2000,"event_ms":null,"generation":2,"sample":{"role":"independent","state":"normal","visible":true,"cloaked":false,"focused":true,"caret":false,"moving":false,"input_ms":1100}}
+  ]
+}

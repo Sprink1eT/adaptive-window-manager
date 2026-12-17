@@ -109,6 +109,7 @@ fn new_input_cancels_wait_and_changing_its_timing_changes_the_result() {
     assert_eq!(reasons(&trace.replay().unwrap()), ["new_window_appeared"]);
 
     trace.steps[0].sample.as_mut().unwrap().input_ms = Some(10);
+    trace.steps[1].sample.as_mut().unwrap().input_ms = Some(12);
     assert_eq!(reasons(&trace.replay().unwrap()), ["interaction_unknown"]);
 }
 
@@ -143,4 +144,55 @@ fn unknown_fields_reject_raw_identifiers() {
         br#"{"version":1,"end":"synthetic","evidence_gap":false,"steps":[],"hwnd":123}"#
     )
     .is_err());
+}
+
+#[test]
+fn hidden_create_requires_first_show_even_if_destroyed_and_reused() {
+    let mut trace = trace(vec![
+        step(Action::Create, 10, 1, false, -1000),
+        step(Action::Poll, 1500, 1, false, -1000),
+    ]);
+    assert!(!trace.replay().unwrap().evidence_complete);
+    trace
+        .steps
+        .push(step(Action::Destroy, 1501, 1, false, -1000));
+    trace.steps.push(step(Action::Create, 1600, 2, true, -1000));
+    let result = trace.replay().unwrap();
+    assert!(!result.evidence_complete);
+    assert_eq!(
+        result.decisions.last().unwrap().reason,
+        "new_window_appeared"
+    );
+}
+
+#[test]
+fn impossible_input_clock_is_rejected_before_reporting_decisions() {
+    let mut trace = trace(vec![
+        step(Action::Create, 10, 1, true, -50),
+        step(Action::Poll, 500, 1, true, 100),
+        step(Action::Poll, 1000, 1, true, -50),
+    ]);
+    assert_eq!(trace.replay(), Err(InvalidTrace));
+    trace.steps.truncate(1);
+    trace.steps[0].sample.as_mut().unwrap().input_ms = Some(i32::MIN);
+    assert_eq!(trace.replay(), Err(InvalidTrace));
+}
+
+#[test]
+fn repository_fixture_repeats_same_decisions_and_reasons() {
+    let bytes = include_bytes!("../../../fixtures/observation-replay-synthetic.json");
+    let first = Trace::read_json(bytes).unwrap().replay().unwrap();
+    let second = Trace::read_json(bytes).unwrap().replay().unwrap();
+    assert_eq!(first, second);
+    assert!(first.evidence_complete);
+    assert_eq!(
+        reasons(&first),
+        [
+            "new_window_appeared",
+            "reshown_existing_window",
+            "window_destroyed",
+            "interaction_unknown",
+        ]
+    );
+    assert_eq!(first.decisions.last().unwrap().generation, 2);
 }
