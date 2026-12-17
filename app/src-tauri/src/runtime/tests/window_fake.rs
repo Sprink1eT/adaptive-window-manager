@@ -60,6 +60,7 @@ pub(crate) struct FakeWinState {
     pub mark_calls: Vec<u64>,
     /// 阻塞发生在替身状态锁外，分别模拟标记、写入和恢复等待外部窗口。
     pub mark_gate: Option<Arc<RestoreGate>>,
+    pub work_area_gate: Option<Arc<RestoreGate>>,
     pub write_gate: Option<Arc<RestoreGate>>,
     pub restore_gate: Option<Arc<RestoreGate>>,
 }
@@ -134,6 +135,7 @@ impl Default for FakeWinState {
             restore_no_restore_calls: Vec::new(),
             mark_calls: Vec::new(),
             mark_gate: None,
+            work_area_gate: None,
             write_gate: None,
             restore_gate: None,
         }
@@ -265,9 +267,17 @@ impl WindowBackend for FakeWindowBackend {
         }
     }
     fn work_area(&self, _snapshot: &Self::Snapshot) -> Result<Rect, String> {
+        let gate = self.state.lock().unwrap().work_area_gate.clone();
+        if let Some(gate) = gate {
+            gate.enter_restore();
+        }
         self.state.lock().unwrap().work_area.clone()
     }
     fn write_snapshot(&self, snapshot: &Self::Snapshot, target: Rect) -> WriteSummary {
+        let gate = self.state.lock().unwrap().write_gate.clone();
+        if let Some(gate) = gate {
+            gate.enter_restore();
+        }
         let mut state = self.state.lock().unwrap();
         state.write_calls.push((snapshot.identity.0, target));
         let mut summary = state.write_summary.clone();

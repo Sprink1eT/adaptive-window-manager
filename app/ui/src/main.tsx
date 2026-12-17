@@ -37,8 +37,10 @@ async function startInTauri(): Promise<void> {
     // 撤销提示窗：只用提示的 5 条命令。提示面全部消失（isToastSurfaceEmpty，退场动画结束）时
     // 由 report_toast_surface_empty 请后端以不激活方式隐藏本窗；前端不持有窗口隐藏权限，
     // 也从不调用 show / hide / setFocus，显示由后端负责（#170、#186）。
+    // 卡片栈高度变化时报 report_toast_surface_height，由后端收缩宿主、卡外不挡点击（#244）；
+    // 旧后端不给文档代次时不发，沿用原布局。
     document.body.dataset.view = "toast";
-    mount(<ToastHost client={new TauriAutoFitToastClient()} reportSurfaceEmpty />);
+    mount(<ToastHost client={new TauriAutoFitToastClient()} reportSurfaceEmpty reportSurfaceHeight />);
     return;
   }
   mount(<App autoFit={new TauriAutoFitMainClient()} undo={client} />);

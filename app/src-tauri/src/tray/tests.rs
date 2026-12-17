@@ -3,7 +3,8 @@
 //! 图标派生只测像素数组（不碰真实窗口图标），退出收敛注入假钩子
 //! 断言「只触发一次、退出码不被篡改」，全部脱离 Tauri 主线程运行。
 
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use tauri::image::Image;
 use wm_core::tray::{ExitDecision, ExitTrigger};
@@ -30,8 +31,11 @@ impl GateProbe {
         let exits = self.exits.clone();
         let logs = self.logs.clone();
         super::ExitGate::with_hooks(
-            move |code| exits.lock().unwrap().push(code),
-            move |line: &str| logs.lock().unwrap().push(line.to_owned()),
+            || {},
+            move |code, _, line, _| {
+                logs.lock().unwrap().push(line);
+                exits.lock().unwrap().push(code);
+            },
         )
     }
 }
@@ -159,6 +163,170 @@ fn exit_gate_reentry_is_idempotent_for_all_triggers() {
     }
     assert_eq!(*probe.exits.lock().unwrap(), [0]);
     assert_eq!(probe.logs.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn deadline_is_recorded_once_and_late_drain_does_not_replace_it() {
+    let just_before = Instant::now();
+    let deadline = just_before + Duration::from_secs(1);
+    let mut pending = super::ExitState::default();
+    assert!(!pending.record_deadline(deadline, just_before));
+    assert!(pending.record_deadline(deadline, deadline));
+    let drained_at = deadline + Duration::from_millis(1);
+    pending.drained_at = Some(drained_at);
+    assert!(!pending.record_deadline(deadline, drained_at));
+    assert_eq!(pending.deadline_reported_at, Some(deadline));
+
+    let mut early = super::ExitState {
+        drained_at: Some(just_before),
+        ..Default::default()
+    };
+    assert!(!early.record_deadline(deadline, deadline));
+}
+
+#[test]
+fn failed_drain_records_unconfirmed_even_when_the_log_cannot_start() {
+    let attempt = super::ExitAttempt {
+        deadline: Instant::now() + Duration::from_secs(5),
+        progress: Arc::new(super::ExitProgress::default()),
+        log: Arc::new(|_| panic!("日志启动失败时不应调用日志器")),
+        spawn: |_, _| Err(std::io::Error::other("Fake 日志线程不可用")),
+    };
+    let (_writer, receipt) = mpsc::channel();
+    let failed_at = Instant::now();
+    attempt.finish(Err(Box::new("Fake drain panic")), receipt, || {
+        panic!("清理失败不得退出");
+    });
+    let state = attempt.progress.state.lock().unwrap();
+    assert!(state.drained_at.is_none());
+    let (reason, recorded_at) = state.first_failure.unwrap();
+    assert_eq!(reason, "drain_failed");
+    assert!(recorded_at >= failed_at);
+}
+
+#[test]
+fn late_drain_records_deadline_even_when_the_watcher_and_log_never_started() {
+    let deadline = Instant::now() - Duration::from_millis(1);
+    let attempt = super::ExitAttempt {
+        deadline,
+        progress: Arc::new(super::ExitProgress::default()),
+        log: Arc::new(|_| panic!("日志启动失败时不应调用日志器")),
+        spawn: |_, _| Err(std::io::Error::other("Fake 后台线程不可用")),
+    };
+    attempt.start_watch();
+    let (_writer, receipt) = mpsc::channel();
+    let mut exited = false;
+    attempt.finish(Ok(None), receipt, || exited = true);
+    let state = attempt.progress.state.lock().unwrap();
+    assert!(exited);
+    assert_eq!(state.first_failure.unwrap().0, "monitor_start_failed");
+    assert!(state.drained_at.unwrap() >= deadline);
+    assert_eq!(state.deadline_reported_at, state.drained_at);
+    assert!(matches!(
+        state.deadline_log,
+        Some(super::DeadlineLog::StartFailed)
+    ));
+}
+
+#[test]
+fn exit_log_wait_respects_the_remaining_budget() {
+    let start = Instant::now();
+    let deadline = start + Duration::from_millis(15);
+    let (_request_writer, request_log) = mpsc::channel();
+    let (_drain_writer, drain_log) = mpsc::channel();
+    assert_eq!(
+        super::wait_for_exit_logs(deadline, None, request_log, Some(drain_log)),
+        None
+    );
+    let elapsed = start.elapsed();
+    assert!(elapsed >= Duration::from_millis(15));
+    assert!(elapsed < Duration::from_secs(1));
+}
+
+#[test]
+fn blocked_deadline_log_is_unacknowledged_after_a_single_bounded_wait() {
+    let start = Instant::now();
+    let (_deadline_writer, deadline_log) = mpsc::channel();
+    let (_request_writer, request_log) = mpsc::channel();
+    let (_drain_writer, drain_log) = mpsc::channel();
+    assert_eq!(
+        super::wait_for_exit_logs(start, Some(deadline_log), request_log, Some(drain_log)),
+        Some(false)
+    );
+    let elapsed = start.elapsed();
+    assert!(elapsed >= super::EXIT_LOG_BUDGET);
+    assert!(elapsed < Duration::from_secs(1));
+}
+
+#[test]
+fn late_drain_cannot_overtake_deadline_log_handoff() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct HandoffGate {
+        reached: mpsc::Sender<()>,
+        release: mpsc::Receiver<()>,
+    }
+    static HANDOFF_GATE: Mutex<Option<HandoffGate>> = Mutex::new(None);
+
+    fn pause_log_spawn(name: &'static str, task: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
+        let gate = HANDOFF_GATE.lock().unwrap().take().unwrap();
+        let _ = gate.reached.send(());
+        let _ = gate.release.recv_timeout(Duration::from_secs(2));
+        let (ran, finished) = mpsc::channel();
+        super::spawn_shutdown_task(
+            name,
+            Box::new(move || {
+                task();
+                let _ = ran.send(());
+            }),
+        )?;
+        // 让此用例只依赖受控交接顺序，独立用例核对日志迟迟无回执时的上限。
+        finished
+            .recv_timeout(Duration::from_secs(2))
+            .map_err(std::io::Error::other)
+    }
+
+    let (reached, spawn_waiting) = mpsc::channel();
+    let (allow_spawn, release) = mpsc::channel();
+    *HANDOFF_GATE.lock().unwrap() = Some(HandoffGate { reached, release });
+    let logged = Arc::new(AtomicBool::new(false));
+    let log_callback = logged.clone();
+    let attempt = super::ExitAttempt {
+        deadline: Instant::now() - Duration::from_millis(1),
+        progress: Arc::new(super::ExitProgress::default()),
+        log: Arc::new(move |line| {
+            assert!(line.contains("reason=deadline"));
+            log_callback.store(true, Ordering::Release);
+        }),
+        spawn: pause_log_spawn,
+    };
+    let watch = attempt.clone();
+    let watcher = std::thread::spawn(move || watch.watch());
+    assert_eq!(spawn_waiting.recv_timeout(Duration::from_secs(2)), Ok(()));
+
+    let progress = attempt.progress.clone();
+    let (drained, drain_returned) = mpsc::channel();
+    let (exit, exited) = mpsc::channel();
+    let drain = std::thread::spawn(move || {
+        let (_writer, request_receipt) = mpsc::channel();
+        let _ = drained.send(());
+        attempt.finish(Ok(None), request_receipt, || {
+            let _ = exit.send(logged.load(Ordering::Acquire));
+        });
+    });
+    let cleaned = drain_returned.recv_timeout(Duration::from_secs(2));
+    let overtook_handoff = exited.recv_timeout(Duration::from_millis(100));
+    let _ = allow_spawn.send(());
+    watcher.join().unwrap();
+    drain.join().unwrap();
+
+    assert_eq!(cleaned, Ok(()));
+    assert_eq!(overtook_handoff, Err(mpsc::RecvTimeoutError::Timeout));
+    assert_eq!(exited.recv_timeout(Duration::from_secs(2)), Ok(true));
+    assert!(matches!(
+        progress.state.lock().unwrap().deadline_log,
+        Some(super::DeadlineLog::Acknowledged)
+    ));
 }
 
 #[test]
