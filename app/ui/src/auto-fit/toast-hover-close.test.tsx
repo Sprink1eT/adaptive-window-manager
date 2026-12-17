@@ -361,3 +361,81 @@ describe("提示卡视图（#214）", () => {
     expect(h.calls.filter((call) => call.startsWith("hold:"))).toEqual([]);
   });
 });
+
+describe("关闭生效晚于空面报告（#214 审查）", () => {
+  type Held = { run: () => void };
+
+  async function setupHeld(mode: "response" | "push-only") {
+    const held: Held[] = [];
+    const h = await setup((base) => ({
+      ...base,
+      dismissToast: (request) =>
+        new Promise((resolve, reject) => {
+          held.push({
+            run: () => {
+              const sent = base.dismissToast!(request);
+              if (mode === "response") {
+                sent.then(resolve, reject);
+              }
+            },
+          });
+        }),
+    }));
+    return { h, held };
+  }
+
+  function reports(h: Harness): number {
+    return h.calls.filter((call) => call === "report_empty").length;
+  }
+
+  it("最后一张失败卡：先报空面得 still_active，关闭响应回来后补报一次并隐藏", async () => {
+    const { h, held } = await setupHeld("response");
+    await failCurrent(h);
+    await step(() => h.controller.dismissCurrent());
+    await step(() => h.controller.reportSurfaceEmpty());
+    expect(reports(h)).toBe(1);
+    expect(h.backend.surfaceHiddenCount).toBe(0);
+    await step(() => held[0].run());
+    expect(reports(h)).toBe(2);
+    expect(h.backend.surfaceHiddenCount).toBe(1);
+    await step(() => h.controller.reportSurfaceEmpty());
+    expect(reports(h)).toBe(2);
+  });
+
+  it("关闭响应丢失、只收到推送：同样补报一次", async () => {
+    const { h, held } = await setupHeld("push-only");
+    await failCurrent(h);
+    await step(() => h.controller.dismissCurrent());
+    await step(() => h.controller.reportSurfaceEmpty());
+    await step(() => held[0].run());
+    expect(reports(h)).toBe(2);
+    expect(h.backend.surfaceHiddenCount).toBe(1);
+  });
+
+  it("叠放里的旧失败卡：后端只看最新一轮，已隐藏后旧卡关闭生效不再补报", async () => {
+    const { h, held } = await setupHeld("response");
+    await failCurrent(h);
+    await step(() => h.backend.fitNewWindow(SIZE));
+    await step(() => h.controller.dismissCurrent());
+    await step(() => held[0].run());
+    await step(() => h.controller.dismissRetained("toast-1"));
+    await step(() => h.controller.reportSurfaceEmpty());
+    expect(h.backend.surfaceHiddenCount).toBe(1);
+    await step(() => held[1].run());
+    expect(reports(h)).toBe(1);
+    expect(h.backend.surfaceHiddenCount).toBe(1);
+  });
+
+  it("补报前新卡已到：不补报、不隐藏，新卡照常显示", async () => {
+    const { h, held } = await setupHeld("response");
+    await failCurrent(h);
+    await step(() => h.controller.dismissCurrent());
+    await step(() => h.controller.reportSurfaceEmpty());
+    await step(() => h.backend.fitNewWindow(SIZE));
+    await step(() => h.controller.surfaceVisible());
+    await step(() => held[0].run());
+    expect(reports(h)).toBe(1);
+    expect(h.backend.surfaceHiddenCount).toBe(0);
+    expect(h.controller.view()).toMatchObject({ kind: "shown", toastId: "toast-2" });
+  });
+});

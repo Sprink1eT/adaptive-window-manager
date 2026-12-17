@@ -564,12 +564,12 @@
 
 **后端检查顺序（不得重排）**　① 框架调用方标签鉴权 → ② 请求形状 → ③ `sessionId`（不合回 `stale_state` + `null`）→ ④ 按 `toastId` 查本会话墓碑（查不到回 `stale_state` + `null`）→ ⑤ `undoToken`（不合回 `stale_state` + 当前快照）→ ⑥ 已带 `dismissed: true` 且 `expectedRevision <= revision` 回 `already_dismissed`，期望修订更大回 `stale_state` → ⑦ `consumed`/`expired`/`superseded`/`closed` 同样按期望修订回 `already_ended` 或 `stale_state` → ⑧ `shown`/`undo_failed` 要求 `expectedRevision == revision`，不合回 `stale_state` + 当前快照 → ⑨ 生效：
 
-- `shown`（不论是否悬停、是否已到期）：推进为 `expired`，加 `dismissed: true`，去掉 `held`/`hold`，`expiresAtMs = max(now, issuedAtMs + 1)`，修订 +1。绑定组仍留在撤销历史，托盘和热键的无绑定撤销照常可用。
+- `shown`（不论是否悬停、是否已到期）：推进为 `expired`，加 `dismissed: true`，`held` 置为 `false`（字段保留）并去掉 `hold`，`expiresAtMs = max(now, issuedAtMs + 1)`，修订 +1。绑定组仍留在撤销历史，托盘和热键的无绑定撤销照常可用。
 - `undo_failed`：相位不变，加 `dismissed: true`，修订 +1。不重试、不放弃、不清主窗撤销记录，主窗仍可重试或放弃。该卡不再阻止隐藏空面。之后重试再失败仍保持 `dismissed: true`，不会重新弹出；转 `closed` 时保留该标记。
 
 前端收到 `stale_state` 且回带同一 `toastId` 的更新快照、该卡仍是未关闭的 `shown` 或 `undo_failed` 时，按新修订补发一次；同一卡最多发两次，之后只保留本地移除。命令调用失败时只保留本地移除，并把该能力标记为不可用。
 
-关闭最后一张卡后，前端照常在退场结束时发 `report_toast_surface_empty`，水位取关闭生效后的最新水位。旧水位的空面报告按原规则回 `stale_state`，不得隐藏新一轮。
+关闭最后一张卡后，前端照常在退场结束时发 `report_toast_surface_empty`，水位取关闭生效后的最新水位。旧水位的空面报告按原规则回 `stale_state`，不得隐藏新一轮。空面报告若先于关闭生效到达、得到 `still_active`，前端之后收到该卡带 `dismissed: true` 的快照（关闭响应、推送或拉取，先到者为准）且提示面仍空时，按当时最新水位补报一次；每张关闭的卡最多补报一次。上一次报告已得到 `hidden`、或提示面已有新卡时不补报。
 
 #### 提示面租约 `renew_toast_surface_lease`
 

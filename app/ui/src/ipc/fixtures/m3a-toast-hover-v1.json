@@ -926,6 +926,64 @@
       }
     },
     {
+      "name": "dismiss-result-missing-held",
+      "kind": "dismissAutoFitToastResponse",
+      "value": {
+        "result": "dismissed",
+        "toast": {
+          "contractVersion": "1.0.0",
+          "sessionId": "session-1",
+          "toastId": "toast-1",
+          "toastSeq": 1,
+          "undoToken": "undo-token-toast-1",
+          "revision": 2,
+          "phase": "expired",
+          "issuedAtMs": 1760000001000,
+          "expiresAtMs": 1760000005000,
+          "lifetimeMs": 10000,
+          "affectedCount": 1,
+          "changedAtMs": 1760000005000,
+          "fittedSize": {
+            "width": 820,
+            "height": 640
+          },
+          "dismissed": true
+        }
+      }
+    },
+    {
+      "name": "dismiss-result-keeps-hold",
+      "kind": "dismissAutoFitToastResponse",
+      "value": {
+        "result": "dismissed",
+        "toast": {
+          "contractVersion": "1.0.0",
+          "sessionId": "session-1",
+          "toastId": "toast-1",
+          "toastSeq": 1,
+          "undoToken": "undo-token-toast-1",
+          "revision": 2,
+          "phase": "expired",
+          "held": false,
+          "issuedAtMs": 1760000001000,
+          "expiresAtMs": 1760000005000,
+          "lifetimeMs": 10000,
+          "affectedCount": 1,
+          "changedAtMs": 1760000005000,
+          "fittedSize": {
+            "width": 820,
+            "height": 640
+          },
+          "dismissed": true,
+          "hold": {
+            "startedAtMs": 1760000002000,
+            "resumeAtMs": 1760000032000,
+            "remainingMs": 9000
+          }
+        }
+      }
+    },
+    {
       "name": "dismiss-dismissed-null-toast",
       "kind": "dismissAutoFitToastResponse",
       "value": {

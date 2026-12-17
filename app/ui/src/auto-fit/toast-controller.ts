@@ -184,6 +184,12 @@ export class AutoFitToastController {
   private surfaceReportInFlight = false;
   /** 上一次报告的水位；同一水位只报告一次，对账后水位前进且仍为空面才再报。 */
   private surfaceReportedMark: SurfaceMark | null = null;
+  /** 已为其补报过空面的关闭卡（#214），每张最多一次。 */
+  private rereportedForDismiss = new Set<string>();
+  /** 空面报告在途时收到关闭生效：响应回来后（未隐藏）清掉去重水位再补报。 */
+  private surfaceRearmAfterInFlight = false;
+  /** 最近一次空面报告的结果是 still_active（只有此时关闭生效才需要补报）。 */
+  private surfaceLastStillActive = false;
   /**
    * 宿主最近一次说的是“提示面已空”（退场动画结束）还是“有内容”。控制器自己的视图在退场动画开始时就变空，
    * 只凭它补报会在新一轮还在淡出时提前隐藏窗口；补报必须等宿主确认空面。
@@ -441,6 +447,12 @@ export class AutoFitToastController {
           return;
         }
         this.surfaceReportInFlight = false;
+        const rearm = this.surfaceRearmAfterInFlight;
+        this.surfaceRearmAfterInFlight = false;
+        this.surfaceLastStillActive = response.result === "still_active";
+        if (rearm && this.surfaceLastStillActive) {
+          this.surfaceReportedMark = null;
+        }
         this.applySurfaceResponse(response, sent);
       },
       (error: unknown) => {
@@ -455,6 +467,9 @@ export class AutoFitToastController {
 
   private applySurfaceResponse(response: ReportToastSurfaceEmptyResponse, sent: ReportToastSurfaceEmptyRequest): void {
     const incoming = response.toast;
+    if (incoming !== null) {
+      this.noteDismissLanded(incoming);
+    }
     if (incoming === null) {
       if (response.result === "stale_state") {
         this.reconcileSession({ sessionId: sent.sessionId, toastSeq: sent.lastToastSeq, revision: sent.lastRevision });
@@ -537,6 +552,9 @@ export class AutoFitToastController {
     this.retained = [];
     this.surfaceReportedMark = null;
     this.surfaceReportInFlight = false;
+    this.rereportedForDismiss.clear();
+    this.surfaceRearmAfterInFlight = false;
+    this.surfaceLastStillActive = false;
     this.undoTarget = null;
     this.openTarget = null;
     this.hoverInFlight = null;
@@ -641,6 +659,9 @@ export class AutoFitToastController {
             return;
           }
           const incoming = response.toast;
+          if (incoming !== null) {
+            this.noteDismissLanded(incoming);
+          }
           if (incoming !== null && incoming.toastId === target.toastId) {
             if (decideToast(this.high, null, incoming, false) === "accept") {
               this.accept(incoming);
@@ -756,6 +777,7 @@ export class AutoFitToastController {
   // ---- 后端来的快照 ----
 
   applyPush(incoming: AutoFitToastSnapshot): void {
+    this.noteDismissLanded(incoming);
     if (this.updateRetained(incoming)) {
       this.render();
       return;
@@ -779,6 +801,31 @@ export class AutoFitToastController {
     }
   }
 
+  /**
+   * 前端关过的卡在后端生效（#214）：最近一次空面报告若因该卡当时未关闭而得到 still_active（或仍在途），
+   * 之后不会有人再报。每张卡最多一次：清掉去重水位（在途时等响应回来再清）并按最新水位补报。
+   * 新卡已出现时提示面不空，tryReportSurfaceEmpty 不发；后端仍按水位与当时状态复核。
+   */
+  private noteDismissLanded(incoming: AutoFitToastSnapshot): void {
+    if (
+      incoming.dismissed !== true ||
+      !this.closedIds.has(incoming.toastId) ||
+      this.rereportedForDismiss.has(incoming.toastId) ||
+      this.surfaceReportedMark === null ||
+      (!this.surfaceReportInFlight && !this.surfaceLastStillActive) ||
+      this.surfaceReportedMark.sessionId !== incoming.sessionId
+    ) {
+      return;
+    }
+    this.rereportedForDismiss.add(incoming.toastId);
+    if (this.surfaceReportInFlight) {
+      this.surfaceRearmAfterInFlight = true;
+      return;
+    }
+    this.surfaceReportedMark = null;
+    queueMicrotask(() => this.tryReportSurfaceEmpty());
+  }
+
   /** incoming 是已报告过的那一轮的 expired，且修订高于已报的修订。 */
   private isSameRoundExpiryAfterReport(incoming: AutoFitToastSnapshot): boolean {
     const reported = this.surfaceReportedMark;
@@ -796,6 +843,9 @@ export class AutoFitToastController {
     this.pullPending = false;
     this.pushAdvancedDuringSync = false;
     this.synced = true;
+    if (incoming !== null) {
+      this.noteDismissLanded(incoming);
+    }
     if (incoming === null) {
       if (!advanced) {
         this.toast = null;
