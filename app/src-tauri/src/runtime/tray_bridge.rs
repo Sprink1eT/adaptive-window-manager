@@ -155,6 +155,29 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
             && !self.shutting_down()
     }
 
+    /// 在托盘状态锁内复核新窗资格并执行 `commit`：恢复水位只在同一把锁下推进，
+    /// 因此“资格检查 + 持久化副作用”与暂停/恢复串行，不会跨越水位。
+    /// 锁序：lifecycle → tray_state（叶子）；`commit` 内只允许短时存储读写，
+    /// 不得再取 lifecycle、policy 或撤销锁，也不得等待窗口后端。
+    pub(super) fn with_eligible_since_resume<R>(
+        &self,
+        appeared_at_ms: u64,
+        commit: impl FnOnce() -> R,
+    ) -> Option<R> {
+        let state = self
+            .inner
+            .tray_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let eligible = state.pending_toggles == 0
+            && !state.paused
+            && state.resume_after_ms.is_none_or(|end| appeared_at_ms > end)
+            && !self.shutting_down();
+        let result = eligible.then(commit);
+        drop(state);
+        result
+    }
+
     /// 切换暂停/恢复：先让热键后端真正切换，成功才更新内存标志。
     ///
     /// 后端先行是为了避免状态撕裂——若先改内存再调后端失败，托盘

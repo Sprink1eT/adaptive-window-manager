@@ -86,6 +86,15 @@ pub(crate) struct FakeStore {
     pub fail_local_only: std::sync::atomic::AtomicBool,
     pub manual_puts: std::sync::atomic::AtomicUsize,
     pub closed: std::sync::atomic::AtomicBool,
+    /// 可控交错：首次读取指定键时通知 `entered` 并停到 `release` 收到信号。
+    pub get_gate: Mutex<Option<GetGate>>,
+}
+
+/// `FakeStore::get_gate` 的一次性停靠点。
+pub(crate) struct GetGate {
+    pub app_key: String,
+    pub entered: std::sync::mpsc::Sender<()>,
+    pub release: std::sync::mpsc::Receiver<()>,
 }
 
 impl FakeStore {
@@ -96,6 +105,7 @@ impl FakeStore {
             fail_local_only: std::sync::atomic::AtomicBool::new(false),
             manual_puts: std::sync::atomic::AtomicUsize::new(0),
             closed: std::sync::atomic::AtomicBool::new(false),
+            get_gate: Mutex::new(None),
         }
     }
     fn err() -> StoreError {
@@ -160,6 +170,18 @@ impl StorePort for FakeStore {
     }
 
     fn get_manual_geometry(&self, app_key: &str) -> Option<wm_store::ManualGeometry> {
+        let gate = {
+            let mut slot = self.get_gate.lock().unwrap();
+            if slot.as_ref().is_some_and(|gate| gate.app_key == app_key) {
+                slot.take()
+            } else {
+                None
+            }
+        };
+        if let Some(gate) = gate {
+            let _ = gate.entered.send(());
+            let _ = gate.release.recv();
+        }
         self.inner
             .lock()
             .unwrap()

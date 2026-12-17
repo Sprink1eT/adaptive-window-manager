@@ -33,12 +33,17 @@ fn new_key_gate(window_raw: u64) -> GateSnapshot {
 }
 
 fn discovers_new_key(runtime: &FakeRuntime) -> bool {
+    discovers_new_key_at(runtime, 950)
+}
+
+/// 不经迁移入口的直接发现：仅当策略缓存已有新键记录时才提案。
+fn discovers_new_key_at(runtime: &FakeRuntime, appeared_at_ms: u64) -> bool {
     runtime
         .auto_fit_discover(
             new_key_gate(301),
             NewWindowOrigin::NewlyAppeared,
-            950,
-            960,
+            appeared_at_ms,
+            appeared_at_ms + 10,
             FakeIdentity(7),
             Some(NEW_KEY.to_owned()),
         )
@@ -160,12 +165,95 @@ fn stale_create_before_resume_watermark_leaves_legacy_migration_untouched() {
         .unwrap()
         .iter()
         .any(|line| line.contains("app_key migrated")));
-    assert!(!discovers_new_key(&runtime), "迁移被拒时策略缓存不得预热");
+    // 用水位之后出现的窗口直接探测缓存：若被错误预热，这里会命中。
+    assert!(
+        !discovers_new_key_at(&runtime, 1050),
+        "迁移被拒时策略缓存不得预热"
+    );
 
     // 水位后的独立合格新窗仍先迁移再判定，首窗即命中。
     assert!(observe(304, 1100, 1110).is_some());
     assert_eq!(
         rig.store.get_manual_geometry(NEW_KEY),
         Some(record(NEW_KEY, 800))
+    );
+}
+
+/// 资格检查与旧键落库须与暂停/恢复串行：CREATE 停在落库路径内时，
+/// 暂停切换不得越过它推进水位。
+#[test]
+fn pause_resume_cannot_slip_between_eligibility_check_and_migration() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let (runtime, rig) = build_runtime(LaunchMode::Normal, false);
+    rig.store
+        .put_manual_geometry(&record(LEGACY_KEY, 800))
+        .unwrap();
+    assert!(runtime.set_auto_fit_dev_enabled(true));
+    let (_, generation) = runtime.auto_fit_switch();
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    *rig.store.get_gate.lock().unwrap() = Some(super::GetGate {
+        app_key: NEW_KEY.to_owned(),
+        entered: entered_tx,
+        release: release_rx,
+    });
+
+    let create_runtime = runtime.clone();
+    let create = std::thread::spawn(move || {
+        create_runtime
+            .auto_fit_discover_observed(
+                generation,
+                new_key_gate(305),
+                NewWindowOrigin::NewlyAppeared,
+                (950, 960),
+                FakeIdentity(7),
+                Some(NEW_KEY.to_owned()),
+                Some(LEGACY_KEY),
+            )
+            .is_some()
+    });
+    entered_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("CREATE 应已通过资格检查并停在落库路径");
+
+    let toggle_runtime = runtime.clone();
+    let (done_tx, done_rx) = mpsc::channel();
+    let toggler = std::thread::spawn(move || {
+        let paused = toggle_runtime.toggle_pause();
+        let resumed = toggle_runtime.toggle_pause();
+        done_tx.send(paused && resumed).unwrap();
+    });
+    assert!(
+        done_rx.recv_timeout(Duration::from_millis(300)).is_err(),
+        "资格检查后、落库前，暂停与恢复不得完成并推进水位"
+    );
+
+    release_tx.send(()).unwrap();
+    // 放行后：该 CREATE 在暂停之前合格，迁移先于水位推进；其后的发现检查仍可拒绝。
+    let _ = create.join().unwrap();
+    assert!(done_rx.recv_timeout(Duration::from_secs(5)).unwrap());
+    toggler.join().unwrap();
+    // 水位推进之后到达的、水位前出现的迟到 CREATE 不得再产生任何副作用。
+    let puts_before = rig
+        .store
+        .manual_puts
+        .load(std::sync::atomic::Ordering::SeqCst);
+    let late = runtime.auto_fit_discover_observed(
+        generation,
+        new_key_gate(306),
+        NewWindowOrigin::NewlyAppeared,
+        (951, 1010),
+        FakeIdentity(7),
+        Some(NEW_KEY.to_owned()),
+        Some(LEGACY_KEY),
+    );
+    assert!(late.is_none());
+    assert_eq!(
+        rig.store
+            .manual_puts
+            .load(std::sync::atomic::Ordering::SeqCst),
+        puts_before
     );
 }

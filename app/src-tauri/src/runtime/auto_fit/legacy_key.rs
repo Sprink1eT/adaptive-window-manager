@@ -9,35 +9,52 @@ use crate::runtime::demo_actions::WindowBackend;
 use crate::runtime::{store_error_kind, AppRuntime, StorePort};
 
 impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
-    /// 新键无记录、旧键有记录时复制一次并预热策略缓存；旧行保留不删，
-    /// 便于回退旧版本。`legacy_key` 只来自观察层对同一已核实进程的当下路径。
-    pub(crate) fn auto_fit_adopt_legacy_record(
+    /// 新键无记录、旧键有记录时复制一次；旧行保留不删，便于回退旧版本。
+    /// `legacy_key` 只来自观察层对同一已核实进程的当下路径。
+    /// 返回迁移到的记录；预热缓存与日志由调用方在释放托盘锁后完成。
+    fn auto_fit_copy_legacy_record(
         &self,
         serial: u64,
         app_key: &str,
         legacy_key: Option<&str>,
-    ) {
-        let Some(legacy_key) = legacy_key.filter(|legacy| *legacy != app_key) else {
-            return;
-        };
+    ) -> Option<wm_store::ManualGeometry> {
+        let legacy_key = legacy_key.filter(|legacy| *legacy != app_key)?;
         if self.inner.store.get_manual_geometry(app_key).is_some() {
-            return;
+            return None;
         }
-        let Some(mut record) = self.inner.store.get_manual_geometry(legacy_key) else {
-            return;
-        };
+        let mut record = self.inner.store.get_manual_geometry(legacy_key)?;
         record.app_key = app_key.to_owned();
         if let Err(error) = self.inner.store.put_manual_geometry(&record) {
             self.inner.logger.log(&format!(
                 "auto_fit app_key migration skipped window={serial} reason=store_failed error={}",
                 store_error_kind(&error)
             ));
-            return;
+            return None;
         }
-        self.seed_auto_fit_policy_records(std::slice::from_ref(&record));
-        self.inner
-            .logger
-            .log(&format!("auto_fit app_key migrated window={serial}"));
+        Some(record)
+    }
+
+    /// 无资格检查的迁移（单元测试直调）：复制后预热策略缓存并记日志。
+    #[cfg(test)]
+    pub(crate) fn auto_fit_adopt_legacy_record(
+        &self,
+        serial: u64,
+        app_key: &str,
+        legacy_key: Option<&str>,
+    ) {
+        self.finish_legacy_adoption(
+            serial,
+            self.auto_fit_copy_legacy_record(serial, app_key, legacy_key),
+        );
+    }
+
+    fn finish_legacy_adoption(&self, serial: u64, record: Option<wm_store::ManualGeometry>) {
+        if let Some(record) = record {
+            self.seed_auto_fit_policy_records(std::slice::from_ref(&record));
+            self.inner
+                .logger
+                .log(&format!("auto_fit app_key migrated window={serial}"));
+        }
     }
 
     /// 观察到新窗：先按需迁移旧路径记录，再走发现期判定（`times` 为出现与核实时刻）。
@@ -52,15 +69,25 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
         app_key_text: Option<String>,
         legacy_key: Option<&str>,
     ) -> Option<PendingAutoFit<B>> {
-        // 先验新窗生命周期资格：恢复水位前的迟到 CREATE 不得产生迁移副作用，
-        // 否则新键落库后，之后合格的首窗会因新键已存在而跳过迁移。
-        if !self.auto_fit_new_window_eligible(source_generation, times.0) {
-            self.audit_skip(gate.window_id.raw(), times.0, "stale_observation_source");
+        // 代次与恢复水位的资格检查和旧键落库同处托盘状态锁内（见
+        // `with_eligible_since_resume`）：迟到 CREATE 不得产生迁移副作用，
+        // 暂停/恢复也不能插在检查与落库之间。观察分发已持 lifecycle 锁，
+        // 此处代次不会变。
+        let serial = gate.window_id.raw();
+        let migrated = if self.auto_fit_switch().1 == source_generation {
+            self.with_eligible_since_resume(times.0, || {
+                app_key_text
+                    .as_deref()
+                    .and_then(|key| self.auto_fit_copy_legacy_record(serial, key, legacy_key))
+            })
+        } else {
+            None
+        };
+        let Some(migrated) = migrated else {
+            self.audit_skip(serial, times.0, "stale_observation_source");
             return None;
-        }
-        if let Some(key) = app_key_text.as_deref() {
-            self.auto_fit_adopt_legacy_record(gate.window_id.raw(), key, legacy_key);
-        }
+        };
+        self.finish_legacy_adoption(serial, migrated);
         self.auto_fit_discover_from_source(
             source_generation,
             gate,
