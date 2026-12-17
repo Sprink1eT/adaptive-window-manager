@@ -193,7 +193,8 @@ export class ToastHeightReporter {
     this.staleRepulledFor = sentBaseline;
     this.deps.repull().then(
       () => {
-        if (this.disposed) {
+        // 重拉期间若已有更新的发送，它的结果为准：丢弃这次强制重测，免得旧请求的后续覆盖新收敛。
+        if (this.disposed || layoutSeq !== this.latestSeq) {
           return;
         }
         this.forceNext = true;
