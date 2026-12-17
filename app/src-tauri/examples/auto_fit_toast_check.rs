@@ -13,7 +13,7 @@
 #[cfg(windows)]
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(windows)]
-use std::sync::mpsc::{channel, Receiver};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
 #[cfg(windows)]
 use std::sync::Arc;
 #[cfg(windows)]
@@ -38,6 +38,12 @@ use wm_win::window_observation::ObservationEvent;
 #[cfg(windows)]
 use wm_win::window_snapshot::{WindowFrame, WindowIdentity, WindowSnapshot};
 
+#[cfg(windows)]
+#[path = "auto_fit_toast_check/failed_card.rs"]
+mod failed_card;
+#[cfg(windows)]
+#[path = "auto_fit_toast_check/failed_rules.rs"]
+mod failed_rules;
 #[cfg(windows)]
 #[path = "auto_fit_toast_check/fixture_cleanup.rs"]
 mod fixture_cleanup;
@@ -364,6 +370,50 @@ fn wait_matching<E, K: Eq, V>(
 }
 
 #[cfg(windows)]
+fn query_main<T: Send + 'static>(
+    handle: &tauri::AppHandle<tauri::Wry>,
+    deadline: Instant,
+    check: impl Fn(),
+    operation: impl FnOnce(&tauri::AppHandle<tauri::Wry>) -> T + Send + 'static,
+) -> T {
+    check();
+    require(Instant::now() < deadline, "fixture_tauri_lookup_timeout");
+    let app = handle.clone();
+    let (reply, received) = channel();
+    handle
+        .run_on_main_thread(move || {
+            let value = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| operation(&app)));
+            let _ = reply.send(value.ok());
+        })
+        .unwrap_or_else(|_| fail("fixture_tauri_lookup_dispatch"));
+    loop {
+        check();
+        let left = deadline
+            .checked_duration_since(Instant::now())
+            .unwrap_or_else(|| fail("fixture_tauri_lookup_timeout"));
+        match received.recv_timeout(Duration::from_millis(25).min(left)) {
+            Ok(value) => {
+                check();
+                require(Instant::now() < deadline, "fixture_tauri_lookup_timeout");
+                return value.unwrap_or_else(|| fail("fixture_tauri_lookup_unverified"));
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => fail("fixture_tauri_lookup_disconnected"),
+        }
+    }
+}
+
+#[cfg(windows)]
+fn primary_surface(ctx: &Ctx, handle: &tauri::AppHandle<tauri::Wry>) -> (Rect, f64) {
+    query_main(
+        handle,
+        Instant::now() + Duration::from_secs(4),
+        || ctx.require_quiet(),
+        receipt::former_toast_rect,
+    )
+}
+
+#[cfg(windows)]
 fn finish_phases(work: impl FnOnce() -> Option<bool>, exit: impl FnOnce(i32)) {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
         .ok()
@@ -393,10 +443,10 @@ fn run_phases(
     };
     let completed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         println!("STAGE name=entry");
-        let (baseline, stack_surface) = match mode {
+        let (baseline, scenario_surface) = match mode {
             receipt::Mode::Legacy => (phases::focus_baseline(&mut ctx), None),
-            receipt::Mode::Stack { .. } => {
-                let surface = stack::primary_surface(&ctx, &handle);
+            receipt::Mode::Stack { .. } | receipt::Mode::FailedCard { .. } => {
+                let surface = primary_surface(&ctx, &handle);
                 (receipt::focus_baseline_at(&mut ctx, surface), Some(surface))
             }
             _ => (receipt::focus_baseline(&mut ctx, &handle), None),
@@ -416,8 +466,16 @@ fn run_phases(
                 &handle,
                 baseline,
                 &monitor,
-                stack_surface.unwrap_or_else(|| fail("stack_primary_surface_missing")),
+                scenario_surface.unwrap_or_else(|| fail("stack_primary_surface_missing")),
                 click,
+            ),
+            receipt::Mode::FailedCard { outside, open_main } => failed_card::run(
+                &mut ctx,
+                &handle,
+                baseline,
+                scenario_surface.unwrap_or_else(|| fail("failed_primary_surface_missing")),
+                outside,
+                open_main,
             ),
             _ => receipt::run(&mut ctx, &handle, baseline, mode),
         }
@@ -490,7 +548,12 @@ fn run(mode: Option<receipt::Mode>) -> i32 {
     };
     if matches!(
         mode,
-        Some(receipt::Mode::Outside | receipt::Mode::Undo | receipt::Mode::Stack { .. })
+        Some(
+            receipt::Mode::Outside
+                | receipt::Mode::Undo
+                | receipt::Mode::Stack { .. }
+                | receipt::Mode::FailedCard { .. }
+        )
     ) && !receipt::summarize_height_log(&root)
         && code == 0
     {
@@ -618,10 +681,28 @@ fn main() {
         [flag, click] if flag == "--start-stack" && click == "--allow-vacated-click" => {
             std::process::exit(run(Some(receipt::Mode::Stack { click: true })))
         }
+        [flag, options @ ..] if flag == "--start-failed-card" => {
+            let outside = options
+                .iter()
+                .filter(|arg| *arg == "--allow-outside-click")
+                .count();
+            let open_main = options
+                .iter()
+                .filter(|arg| *arg == "--allow-open-main")
+                .count();
+            if outside > 1 || open_main > 1 || outside + open_main != options.len() {
+                eprintln!("失败卡只接受明确指定的卡外点按和打开适窗选项");
+                std::process::exit(1);
+            }
+            std::process::exit(run(Some(receipt::Mode::FailedCard {
+                outside: outside == 1,
+                open_main: open_main == 1,
+            })));
+        }
         [flag] if flag == "--start-cleanup-probe" => std::process::exit(run(None)),
         [flag] if flag == "--help" => {
             println!(
-                "用法: auto_fit_toast_check --start-single-card | --start-undo | --start-legacy | --start-cleanup-probe | --start-stack [--allow-vacated-click]"
+                "用法: auto_fit_toast_check --start-single-card | --start-undo | --start-legacy | --start-cleanup-probe | --start-stack [--allow-vacated-click] | --start-failed-card [--allow-outside-click] [--allow-open-main]"
             );
         }
         _ => {

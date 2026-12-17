@@ -144,6 +144,7 @@ pub(super) enum Prompt {
     Seat,
     Wait,
     Undo,
+    OpenMain,
 }
 
 fn set_prompt(hwnd: usize, prompt: Prompt) -> bool {
@@ -151,6 +152,7 @@ fn set_prompt(hwnd: usize, prompt: Prompt) -> bool {
         Prompt::Seat => "在此按下并抬起左键就位",
         Prompt::Wait => "已就位 · 请静候，不要动鼠标",
         Prompt::Undo => "现在点提示卡内的「撤销」",
+        Prompt::OpenMain => "现在点失败卡内的「打开适窗」",
     };
     unsafe { SetWindowTextW(hwnd as *mut c_void, wide(caption).as_ptr()) != 0 }
 }

@@ -26,6 +26,7 @@ pub(super) enum Mode {
     Outside,
     Undo,
     Stack { click: bool },
+    FailedCard { outside: bool, open_main: bool },
     Legacy,
 }
 
@@ -293,7 +294,7 @@ pub(super) fn run(
     match mode {
         Mode::Outside => outside(ctx, handle, baseline, lower, &shown.toast_id),
         Mode::Undo => undo(ctx, baseline, lower, &shown.toast_id, original),
-        Mode::Legacy | Mode::Stack { .. } => unreachable!(),
+        Mode::Legacy | Mode::Stack { .. } | Mode::FailedCard { .. } => unreachable!(),
     }
 }
 

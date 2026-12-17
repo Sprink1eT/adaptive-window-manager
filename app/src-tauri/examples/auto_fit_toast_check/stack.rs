@@ -1,5 +1,5 @@
 //! #266 步骤 2/4 的双卡、原期限收缩与自然隐藏检查。
-use std::sync::mpsc::{channel, RecvTimeoutError, TryRecvError};
+use std::sync::mpsc::{RecvTimeoutError, TryRecvError};
 use std::time::{Duration, Instant};
 
 use adaptive_wm::ipc::auto_fit::{AutoFitToastPhase, AutoFitToastSnapshot};
@@ -11,12 +11,12 @@ use wm_win::monitor::MonitorInfo;
 use wm_win::window_observation::{ObservationEvent, ObservationSkipReason};
 use wm_win::window_snapshot::WindowIdentity;
 
-use super::receipt::{former_toast_rect, wait_outside_click, window_rect};
+use super::receipt::{wait_outside_click, window_rect};
 use super::stack_rules::{
     consecutive, growth_region, hidden_positive, returned_single, same_anchor,
     vacated_click_region, StackObservations,
 };
-use super::{fail, foreground, is_visible, require, ui, visible_rect, within, Ctx};
+use super::{fail, foreground, is_visible, query_main, require, ui, visible_rect, within, Ctx};
 
 const POLL: Duration = Duration::from_millis(25);
 const STABLE_SAMPLES: u32 = 3;
@@ -43,48 +43,6 @@ struct Scene<'a> {
     host_identity: Option<WindowIdentity>,
     seeded_rect: Rect,
     observations: StackObservations,
-}
-
-pub(super) fn primary_surface(ctx: &Ctx, handle: &tauri::AppHandle<tauri::Wry>) -> (Rect, f64) {
-    query_main(
-        ctx,
-        handle,
-        Instant::now() + Duration::from_secs(4),
-        former_toast_rect,
-    )
-}
-
-fn query_main<T: Send + 'static>(
-    ctx: &Ctx,
-    handle: &tauri::AppHandle<tauri::Wry>,
-    deadline: Instant,
-    operation: impl FnOnce(&tauri::AppHandle<tauri::Wry>) -> T + Send + 'static,
-) -> T {
-    ctx.require_quiet();
-    require(Instant::now() < deadline, "stack_tauri_lookup_timeout");
-    let app = handle.clone();
-    let (reply, received) = channel();
-    handle
-        .run_on_main_thread(move || {
-            let value = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| operation(&app)));
-            let _ = reply.send(value.ok());
-        })
-        .unwrap_or_else(|_| fail("stack_tauri_lookup_dispatch"));
-    loop {
-        ctx.require_quiet();
-        let left = deadline
-            .checked_duration_since(Instant::now())
-            .unwrap_or_else(|| fail("stack_tauri_lookup_timeout"));
-        match received.recv_timeout(POLL.min(left)) {
-            Ok(value) => {
-                ctx.require_quiet();
-                require(Instant::now() < deadline, "stack_tauri_lookup_timeout");
-                return value.unwrap_or_else(|| fail("stack_tauri_lookup_unverified"));
-            }
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => fail("stack_tauri_lookup_disconnected"),
-        }
-    }
 }
 
 pub(super) fn run(
@@ -440,13 +398,18 @@ impl Scene<'_> {
         loop {
             self.require_quiet(ctx);
             require(Instant::now() < deadline, "stack_host_lookup_timeout");
-            let binding = query_main(ctx, self.handle, deadline, |app| {
-                let hwnd = app
-                    .get_webview_window(adaptive_wm::ipc::auto_fit::AUTO_FIT_TOAST_LABEL)
-                    .and_then(|window| window.hwnd().ok())
-                    .map_or(0, |handle| handle.0 as usize);
-                ui::owned_identity(hwnd).map(|identity| (hwnd, identity))
-            });
+            let binding = query_main(
+                self.handle,
+                deadline,
+                || ctx.require_quiet(),
+                |app| {
+                    let hwnd = app
+                        .get_webview_window(adaptive_wm::ipc::auto_fit::AUTO_FIT_TOAST_LABEL)
+                        .and_then(|window| window.hwnd().ok())
+                        .map_or(0, |handle| handle.0 as usize);
+                    ui::owned_identity(hwnd).map(|identity| (hwnd, identity))
+                },
+            );
             self.require_quiet(ctx);
             if let Some((hwnd, identity)) = binding {
                 let rect =

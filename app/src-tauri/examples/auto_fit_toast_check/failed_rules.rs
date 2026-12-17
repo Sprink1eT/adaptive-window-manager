@@ -1,0 +1,42 @@
+//! 失败卡同轮状态与授权动作窗口的纯判据。
+use adaptive_wm::ipc::auto_fit::{
+    failure_category_for_reason_code, AutoFitToastPhase, AutoFitToastSnapshot, FailureCategory,
+};
+use adaptive_wm::ipc::types::{UndoPhase, UndoState};
+
+pub(crate) fn same_round(initial: &AutoFitToastSnapshot, current: &AutoFitToastSnapshot) -> bool {
+    initial.session_id == current.session_id
+        && initial.toast_id == current.toast_id
+        && initial.toast_seq == current.toast_seq
+        && initial.undo_token == current.undo_token
+}
+
+pub(crate) fn failed_round(
+    initial: &AutoFitToastSnapshot,
+    current: &AutoFitToastSnapshot,
+    undo: &UndoState,
+) -> bool {
+    same_round(initial, current)
+        && current.revision > initial.revision
+        && current.phase == AutoFitToastPhase::UndoFailed
+        && current.expires_at_ms.is_none()
+        && current.failure_category == Some(FailureCategory::WindowClosed)
+        && current.affected_count == 1
+        && !current.held
+        && undo.phase == UndoPhase::RetryRequired
+        && undo.history_depth == 0
+        && undo.active_item_count == 0
+        && undo.failed_count == 1
+        && undo.last_failure.as_ref().is_some_and(|item| {
+            failure_category_for_reason_code(Some(&item.reason_code))
+                == FailureCategory::WindowClosed
+        })
+}
+
+pub(crate) fn action_boundary(before: u32, armed: u32, current: Option<u32>) -> Option<u32> {
+    current.filter(|tick| *tick != before && (1..=12_000).contains(&tick.wrapping_sub(armed)))
+}
+
+pub(crate) fn beyond_original_expiry(now: u64, expiry: u64) -> bool {
+    now > expiry
+}

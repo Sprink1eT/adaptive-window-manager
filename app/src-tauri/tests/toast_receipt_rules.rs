@@ -593,3 +593,116 @@ fn receipt_allows_mouse_motion_and_keeps_early_left_messages_out_of_the_pair() {
     let up = pair.mouse_button(0x0202, true, 108).unwrap().unwrap();
     assert_eq!(pair.advance(up, true), Some(true));
 }
+
+#[path = "../examples/auto_fit_toast_check/failed_rules.rs"]
+mod failed_rules;
+
+fn failed_card_test_state() -> (
+    adaptive_wm::ipc::auto_fit::AutoFitToastSnapshot,
+    adaptive_wm::ipc::auto_fit::AutoFitToastSnapshot,
+    adaptive_wm::ipc::types::UndoState,
+) {
+    use adaptive_wm::ipc::auto_fit::{AutoFitToastPhase, AutoFitToastSnapshot, FailureCategory};
+    use adaptive_wm::ipc::types::{UndoFailure, UndoPhase, UndoState};
+    let shown = AutoFitToastSnapshot {
+        contract_version: "test".into(),
+        session_id: "test-session".into(),
+        toast_id: "test-toast".into(),
+        toast_seq: 1,
+        undo_token: "test-token".into(),
+        revision: 1,
+        phase: AutoFitToastPhase::Shown,
+        held: false,
+        issued_at_ms: 100,
+        expires_at_ms: Some(10_100),
+        affected_count: 1,
+        changed_at_ms: 100,
+        fitted_size: None,
+        failure_category: None,
+    };
+    let failed = AutoFitToastSnapshot {
+        revision: 3,
+        phase: AutoFitToastPhase::UndoFailed,
+        expires_at_ms: None,
+        changed_at_ms: 290,
+        failure_category: Some(FailureCategory::WindowClosed),
+        ..shown.clone()
+    };
+    let undo = UndoState {
+        can_undo: false,
+        phase: UndoPhase::RetryRequired,
+        history_depth: 0,
+        active_item_count: 0,
+        failed_count: 1,
+        last_failure: Some(UndoFailure {
+            window_id: "test-window".into(),
+            reason_code: "window_gone".into(),
+        }),
+    };
+    (shown, failed, undo)
+}
+
+#[test]
+fn failed_card_requires_the_same_advanced_round_and_one_closed_window_failure() {
+    use adaptive_wm::ipc::auto_fit::{AutoFitToastPhase, FailureCategory};
+    use adaptive_wm::ipc::types::UndoPhase;
+    let (shown, failed, undo) = failed_card_test_state();
+    assert!(failed_rules::failed_round(&shown, &failed, &undo));
+    let mut wrong = failed.clone();
+    wrong.toast_id = "another-toast".into();
+    assert!(!failed_rules::failed_round(&shown, &wrong, &undo));
+    for mutation in [
+        (
+            0,
+            Some(FailureCategory::WindowClosed),
+            None,
+            AutoFitToastPhase::UndoFailed,
+        ),
+        (
+            3,
+            Some(FailureCategory::WindowClosed),
+            Some(10_100),
+            AutoFitToastPhase::UndoFailed,
+        ),
+        (
+            3,
+            Some(FailureCategory::Unknown),
+            None,
+            AutoFitToastPhase::UndoFailed,
+        ),
+        (
+            3,
+            Some(FailureCategory::WindowClosed),
+            None,
+            AutoFitToastPhase::Consumed,
+        ),
+    ] {
+        let mut wrong = failed.clone();
+        (
+            wrong.revision,
+            wrong.failure_category,
+            wrong.expires_at_ms,
+            wrong.phase,
+        ) = mutation;
+        assert!(!failed_rules::failed_round(&shown, &wrong, &undo));
+    }
+    let mut wrong = undo.clone();
+    wrong.phase = UndoPhase::Restoring;
+    assert!(!failed_rules::failed_round(&shown, &failed, &wrong));
+    let mut wrong = undo;
+    wrong.failed_count = 2;
+    assert!(!failed_rules::failed_round(&shown, &failed, &wrong));
+}
+
+#[test]
+fn failed_card_action_boundary_rejects_pre_prompt_input_and_needs_to_outlive_the_old_deadline() {
+    assert_eq!(failed_rules::action_boundary(100, 120, Some(100)), None);
+    assert_eq!(failed_rules::action_boundary(100, 120, Some(119)), None);
+    assert_eq!(failed_rules::action_boundary(100, 120, Some(120)), None);
+    assert_eq!(
+        failed_rules::action_boundary(100, 120, Some(121)),
+        Some(121)
+    );
+    assert!(!failed_rules::beyond_original_expiry(10_100, 10_100));
+    assert!(failed_rules::beyond_original_expiry(10_101, 10_100));
+}
