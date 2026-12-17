@@ -1,6 +1,8 @@
 //! M3a 运行时集成（#170）：把纯提示服务接到开关/暂停快照、撤销栈同步、
 //! 绑定撤销执行与定向事件/窗口托管上。命令层只做鉴权与形状解析后调用这里。
 
+use std::sync::MutexGuard;
+
 use crate::ipc::auto_fit::{
     OpenMainForUndoRequest, OpenMainForUndoResponse, OpenMainForUndoResult,
     SetAutoFitToastHoldRequest, SetAutoFitToastHoldResponse, UndoAutoFitToastRequest,
@@ -17,12 +19,13 @@ use super::{AppRuntime, StorePort};
 
 /// 绑定撤销临界区的出口：Done 直接回结果，Execute 已在同一 toast→undo
 /// 临界区内原子出栈绑定组并完成接受推进，锁外只剩恢复与收尾。
-enum BoundBeginOutcome {
+enum BoundBeginOutcome<'a> {
     Done(UndoAutoFitToastResponse, ToastEffects),
     Execute {
         toast_id: String,
         initial_state: UndoState,
         effects: ToastEffects,
+        inflight: MutexGuard<'a, ()>,
     },
 }
 
@@ -33,7 +36,7 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
     fn begin_bound_undo_critical(
         &self,
         request: &UndoAutoFitToastRequest,
-    ) -> Result<BoundBeginOutcome, IpcError> {
+    ) -> Result<BoundBeginOutcome<'_>, IpcError> {
         let now = now_ms();
         let mut effects = ToastEffects::default();
         let mut service = self.lock_toast_service();
@@ -53,13 +56,17 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
         };
         // 同锁原子出栈：check 已在同一把 undo 锁内核对最新组即绑定组，
         // 此刻弹栈的必是绑定组，锁外新入栈的无关组永不被误撤。
-        match undo.begin_undo() {
-            Ok(initial_state) => {
+        let admitted = self
+            .try_admit_undo_operation()
+            .and_then(|inflight| undo.begin_undo().map(|state| (inflight, state)));
+        match admitted {
+            Ok((inflight, initial_state)) => {
                 service.accept_bound_undo(&toast_id, now, &mut effects);
                 Ok(BoundBeginOutcome::Execute {
                     toast_id,
                     initial_state,
                     effects,
+                    inflight,
                 })
             }
             Err(error) => {
@@ -134,21 +141,23 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
         &self,
         request: &UndoAutoFitToastRequest,
     ) -> Result<UndoAutoFitToastResponse, IpcError> {
-        let (toast_id, initial_state, effects) = match self.begin_bound_undo_critical(request)? {
-            BoundBeginOutcome::Done(response, effects) => {
-                self.apply_toast_effects(&effects);
-                return Ok(response);
-            }
-            BoundBeginOutcome::Execute {
-                toast_id,
-                initial_state,
-                effects,
-            } => (toast_id, initial_state, effects),
-        };
+        let (toast_id, initial_state, effects, inflight) =
+            match self.begin_bound_undo_critical(request)? {
+                BoundBeginOutcome::Done(response, effects) => {
+                    self.apply_toast_effects(&effects);
+                    return Ok(response);
+                }
+                BoundBeginOutcome::Execute {
+                    toast_id,
+                    initial_state,
+                    effects,
+                    inflight,
+                } => (toast_id, initial_state, effects, inflight),
+            };
         // 锁外：先发 consumed 与 Restoring 初始态，再执行恢复全程。
         self.apply_toast_effects(&effects);
         self.emit_undo_state(&initial_state);
-        match self.run_restore_loop(initial_state) {
+        match self.run_restore_loop(initial_state, &inflight) {
             Ok(final_state) => Ok(self.finish_bound_undo_after_restore(&toast_id, &final_state)),
             Err(error) => {
                 self.settle_restore_error(&toast_id);
@@ -269,19 +278,20 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
     /// 无绑定入口：执行后同步提示相位（消耗绑定组 → consumed/undo_failed）。
     pub fn execute_undo_last(&self) -> Result<UndoState, IpcError> {
         let mut effects = ToastEffects::default();
-        let (initial_state, toast_id) = {
+        let (inflight, initial_state, toast_id) = {
             let mut service = self.lock_toast_service();
             let mut undo = self.lock_undo();
+            let inflight = self.try_admit_undo_operation()?;
             let initial_state = undo.begin_undo()?;
             let toast_id = service.shown_id_for_group(undo.restore_group_id());
             if let Some(id) = &toast_id {
                 service.accept_bound_undo(id, now_ms(), &mut effects);
             }
-            (initial_state, toast_id)
+            (inflight, initial_state, toast_id)
         };
         self.apply_toast_effects(&effects);
         self.emit_undo_state(&initial_state);
-        let result = self.run_restore_loop(initial_state);
+        let result = self.run_restore_loop(initial_state, &inflight);
         if let Some(id) = toast_id {
             match &result {
                 Ok(state) => {
@@ -296,7 +306,7 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
     /// 重试失败集：新一轮恢复只处理失败项，返回执行后的终态；
     /// 收尾同步失败提示（成功 → closed，再失败 → undo_failed 刷新分类）。
     pub fn execute_retry_undo(&self) -> Result<UndoState, IpcError> {
-        let (initial_state, group, toast_id) = {
+        let (inflight, initial_state, group, toast_id) = {
             let mut service = self.lock_toast_service();
             let mut undo = self.lock_undo();
             let group = undo.retry_group_id();
@@ -304,15 +314,16 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
             if service.toast_restore_pending(group) {
                 return Err(IpcError::busy(super::undo_service::BUSY_REASON));
             }
+            let inflight = self.try_admit_undo_operation()?;
             let state = undo.begin_retry()?;
             let toast_id = service.failed_id_for_group(group);
             if let Some(id) = &toast_id {
                 service.block_toast_surface_hide(id, ToastHideBlocker::Restoring);
             }
-            (state, group, toast_id)
+            (inflight, state, group, toast_id)
         };
         self.emit_undo_state(&initial_state);
-        let result = self.run_restore_loop(initial_state);
+        let result = self.run_restore_loop(initial_state, &inflight);
         match &result {
             Ok(state) => self.sync_toast_after_retry(group, state),
             Err(_) => {
@@ -328,14 +339,15 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
     /// 放弃失败集：逐窗匿名记日志（不记成功），返回终态与交还窗口标识；
     /// 同步把绑定该组的失败提示收尾为 closed。
     pub fn execute_abandon_undo(&self) -> Result<(UndoState, Vec<String>), IpcError> {
-        let ((state, window_ids), abandoned_group) = {
+        let (_inflight, (state, window_ids), abandoned_group) = {
             let service = self.lock_toast_service();
             let mut undo = self.lock_undo();
             let group = undo.retry_group_id();
             if service.toast_restore_pending(group) {
                 return Err(IpcError::busy(super::undo_service::BUSY_REASON));
             }
-            (undo.abandon()?, group)
+            let inflight = self.try_admit_undo_operation()?;
+            (inflight, undo.abandon()?, group)
         };
         for window_id in &window_ids {
             self.inner.logger.log(&format!(

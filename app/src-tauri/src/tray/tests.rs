@@ -30,6 +30,7 @@ impl GateProbe {
         let exits = self.exits.clone();
         let logs = self.logs.clone();
         super::ExitGate::with_hooks(
+            || {},
             move |code| exits.lock().unwrap().push(code),
             move |line: &str| logs.lock().unwrap().push(line.to_owned()),
         )

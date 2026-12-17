@@ -3,6 +3,8 @@
 use super::super::demo_actions::{ForegroundRt, RestoreSummary, WriteSummary};
 use super::super::logging::emit_undo_state_validated;
 use super::*;
+use std::sync::mpsc;
+use std::time::Duration;
 
 use crate::ipc::error::IpcError;
 use crate::ipc::types::{UndoPhase, UndoState};
@@ -332,6 +334,127 @@ fn shutdown_unregisters_hotkeys_stops_worker_and_closes_store() {
     assert!(!runtime.request_demo_action("fit"), "停机后不得再投递");
     runtime.shutdown();
     assert_eq!(rig.hotkeys.unregister_calls(), 2, "重复 shutdown 必须幂等");
+}
+
+#[test]
+fn exit_rejects_queued_fit_and_preserves_admitted_fit() {
+    let (runtime, rig) = demo_runtime();
+    let gate = RestoreGate::new();
+    rig.windows.state.lock().unwrap().write_gate = Some(gate.clone());
+    runtime.start_demo_worker();
+    assert!(runtime.request_demo_action("fit"));
+    let timeout = Duration::from_secs(2);
+    let entered = gate.wait_entered(timeout);
+    let queued = runtime.request_demo_action("fit");
+    let (done, completion) = mpsc::channel();
+    runtime.request_shutdown(move || {
+        let _ = done.send(());
+    });
+    let completed_early = runtime.shutdown_complete();
+    gate.release();
+
+    assert!(entered && queued);
+    assert!(!completed_early);
+    completion.recv_timeout(timeout).unwrap();
+    assert_eq!(rig.windows.state.lock().unwrap().write_calls.len(), 1);
+    assert_eq!(runtime.undo_state_ipc().unwrap().history_depth, 1);
+    assert!(rig.logger.contains("outcome=succeeded"));
+}
+
+#[test]
+fn exit_rejects_fit_with_preflight_still_pending() {
+    let (runtime, rig) = demo_runtime();
+    let gate = RestoreGate::new();
+    rig.windows.state.lock().unwrap().work_area_gate = Some(gate.clone());
+    runtime.start_demo_worker();
+    assert!(runtime.request_demo_action("fit"));
+    let timeout = Duration::from_secs(2);
+    let entered = gate.wait_entered(timeout);
+    let (done, completion) = mpsc::channel();
+    runtime.request_shutdown(move || {
+        let _ = done.send(());
+    });
+    gate.release();
+
+    assert!(entered);
+    completion.recv_timeout(timeout).unwrap();
+    assert!(rig.windows.state.lock().unwrap().write_calls.is_empty());
+    let state = runtime.undo_state_ipc().unwrap();
+    assert_eq!(state.phase, UndoPhase::Idle);
+    assert_eq!((state.history_depth, state.active_item_count), (0, 0));
+}
+
+#[test]
+fn exit_rejects_new_undo_without_consuming_history() {
+    let (runtime, rig) = demo_runtime();
+    runtime.execute_demo_fit();
+    runtime.shutdown();
+
+    assert_eq!(runtime.execute_undo_last(), Err(IpcError::internal()));
+    assert!(rig.windows.state.lock().unwrap().restore_calls.is_empty());
+    let state = runtime.undo_state_ipc().unwrap();
+    assert_eq!(state.phase, UndoPhase::Idle);
+    assert_eq!(state.history_depth, 1);
+}
+
+#[test]
+fn exit_closes_write_admission_before_logging() {
+    use wm_core::tray::{ExitDecision, ExitTrigger};
+
+    let (runtime, rig) = demo_runtime();
+    let timeout = Duration::from_secs(2);
+    let (entered, logging) = mpsc::channel();
+    let (release, log_released) = mpsc::channel();
+    let log_released = Mutex::new(log_released);
+    let (exit, completion) = mpsc::channel();
+    let gate = Arc::new(crate::tray::ExitGate::for_runtime(
+        runtime.clone(),
+        move |code| {
+            let _ = exit.send(code);
+        },
+        move |_| {
+            let _ = entered.send(());
+            let _ = log_released.lock().unwrap().recv_timeout(timeout * 2);
+        },
+    ));
+    let first_gate = gate.clone();
+    let (returned, first_result) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = returned.send(first_gate.request_exit(ExitTrigger::TrayMenu));
+    });
+    assert_eq!(logging.recv_timeout(timeout), Ok(()));
+
+    runtime.execute_demo_fit();
+    let admitted_writes = rig.windows.state.lock().unwrap().write_calls.len();
+    let shutting_down = runtime.shutting_down();
+    let duplicate_gate = gate.clone();
+    let (duplicate_returned, duplicate_result) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = duplicate_returned
+            .send(duplicate_gate.request_exit(ExitTrigger::TrayRegistrationTimeout));
+    });
+    let duplicate = duplicate_result.recv_timeout(timeout);
+    let completion_before_log_release = completion.try_recv();
+    let _ = release.send(());
+
+    assert_eq!(admitted_writes, 0);
+    assert!(shutting_down);
+    assert_eq!(duplicate, Ok(ExitDecision::AlreadyExiting));
+    assert_eq!(
+        completion_before_log_release,
+        Err(mpsc::TryRecvError::Empty)
+    );
+    assert_eq!(
+        first_result.recv_timeout(timeout),
+        Ok(ExitDecision::BeginExit { exit_code: 0 })
+    );
+    assert_eq!(completion.recv_timeout(timeout), Ok(0));
+    drop(gate);
+    assert_eq!(
+        completion.recv_timeout(timeout),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    );
+    assert!(logging.try_recv().is_err());
 }
 
 fn wait_until(condition: impl Fn() -> bool) {

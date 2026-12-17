@@ -231,15 +231,20 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
         self.inner.shutdown_complete.get().is_some()
     }
 
+    /// 只关闭运行时准入，可在退出协调器锁内调用；清理仍由原调用方负责。
+    pub(crate) fn close_shutdown_admission(&self) {
+        self.inner
+            .shutdown_requested
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
     /// 托盘和注册失败共用。立刻封住新写入，等待外部调用和 join 只在后台发生。
     pub(crate) fn request_shutdown(&self, finish: impl FnOnce() + Send + 'static)
     where
         B: 'static,
         S: 'static,
     {
-        self.inner
-            .shutdown_requested
-            .store(true, std::sync::atomic::Ordering::Release);
+        self.close_shutdown_admission();
         let runtime = self.clone();
         std::thread::spawn(move || {
             runtime.shutdown();
@@ -249,9 +254,7 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
 
     /// 同步调用者也必须等清理真正完成，不能把已请求当作已完成。
     pub fn shutdown(&self) {
-        self.inner
-            .shutdown_requested
-            .store(true, std::sync::atomic::Ordering::Release);
+        self.close_shutdown_admission();
         self.inner
             .shutdown_complete
             .get_or_init(|| self.drain_runtime());

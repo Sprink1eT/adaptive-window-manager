@@ -46,6 +46,7 @@ type ExitLogHook = Arc<dyn Fn(&str) + Send + Sync>;
 /// 也绝不把用户主动退出的退出码 0 篡改成失败路径的 1。
 pub struct ExitGate {
     coordinator: Arc<Mutex<ExitCoordinator>>,
+    close_admission: Box<dyn Fn() + Send + Sync>,
     exit: ExitHook,
     log: ExitLogHook,
 }
@@ -73,7 +74,9 @@ impl ExitGate {
         log: impl Fn(&str) + Send + Sync + 'static,
     ) -> Self {
         let exit = Arc::new(exit);
+        let admission = runtime.clone();
         Self::with_hooks(
+            move || admission.close_shutdown_admission(),
             move |code| {
                 let finish = exit.clone();
                 runtime.request_shutdown(move || finish(code));
@@ -82,13 +85,15 @@ impl ExitGate {
         )
     }
 
-    /// 注入退出与日志钩子建立收敛门（单测用假钩子断言「只触发一次」）。
+    /// 准入钩子在协调器锁内执行，必须立即返回。
     pub(crate) fn with_hooks(
+        close_admission: impl Fn() + Send + Sync + 'static,
         exit: impl Fn(i32) + Send + Sync + 'static,
         log: impl Fn(&str) + Send + Sync + 'static,
     ) -> Self {
         Self {
             coordinator: Arc::new(Mutex::new(ExitCoordinator::new())),
+            close_admission: Box::new(close_admission),
             exit: Arc::new(exit),
             log: Arc::new(log),
         }
@@ -103,8 +108,12 @@ impl ExitGate {
 
     /// 请求退出：仅首次触发记日志并执行退出，返回被锁定的判定。
     pub fn request_exit(&self, trigger: ExitTrigger) -> ExitDecision {
-        let decision = self.lock_coordinator().request_exit(trigger);
+        let mut coordinator = self.lock_coordinator();
+        let decision = coordinator.request_exit(trigger);
         if let ExitDecision::BeginExit { exit_code } = decision {
+            // 日志可能阻塞。锁定退出码后先关闭运行时的写入准入，再释放锁写日志。
+            (self.close_admission)();
+            drop(coordinator);
             (self.log)(&format!(
                 "{} exit_code={exit_code}",
                 exit_log_message(trigger)
