@@ -114,16 +114,17 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
         wait: impl Fn() -> WaitInteractionState,
     ) {
         self.auto_fit_prewrite_checked(pending, &wait, |identity| {
-            wait() == WaitInteractionState::NoInteraction
-                && self.inner.windows.mark_programmatic_identity(identity)
+            (wait() == WaitInteractionState::NoInteraction
+                && self.inner.windows.mark_programmatic_identity(identity))
+            .then_some(|_: bool| {})
         });
     }
 
-    pub(crate) fn auto_fit_prewrite_checked(
+    pub(crate) fn auto_fit_prewrite_checked<F: FnOnce(bool)>(
         &self,
         pending: PendingAutoFit<B>,
         wait: impl FnOnce() -> WaitInteractionState,
-        mark_if_idle: impl FnOnce(&B::Identity) -> bool,
+        mark_if_idle: impl FnOnce(&B::Identity) -> Option<F>,
     ) {
         let serial = pending.gate.window_id.raw();
         let appeared_at_ms = pending.appeared_at_ms;
@@ -210,10 +211,10 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
     }
 
     /// 复核全过后的写入段：指纹/普通态/快照核验 → 撤销登记 → 标记 → 写 → 收尾。
-    fn auto_fit_write_approved(
+    fn auto_fit_write_approved<F: FnOnce(bool)>(
         &self,
         ctx: WriteApprovedCtx<'_, B>,
-        mark_if_idle: impl FnOnce(&B::Identity) -> bool,
+        mark_if_idle: impl FnOnce(&B::Identity) -> Option<F>,
     ) {
         let skip = |reason: &str| {
             self.inner.logger.log(&format!(
@@ -257,15 +258,17 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
             return skip("undo_busy");
         };
         // 先登记撤销再标记自写。若标记期间发生暂停，撤销待决组按未写入结束。
-        if !mark_if_idle(&identity) {
+        let Some(finish_mark) = mark_if_idle(&identity) else {
             let _ = self.lock_undo().finish_fit(&token, &identity, false);
             return skip("interaction_unknown");
-        }
+        };
         // 标记也可能等待外部响应。最后一次准入后视作在途，退出须等其撤销收尾。
         if !self.eligible_since_resume(ctx.appeared_at_ms) {
+            finish_mark(false);
             let _ = self.lock_undo().finish_fit(&token, &identity, false);
             return skip("stale_observation_source");
         }
+        finish_mark(true);
         let outcome = self
             .inner
             .windows

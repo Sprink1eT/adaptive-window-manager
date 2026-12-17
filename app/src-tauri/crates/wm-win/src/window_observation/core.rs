@@ -5,11 +5,16 @@
 //! 同一槽位销毁后代次只增不减；任何一门未通过都登记该实例（防重复通知
 //! 改判）但绝不产出新窗/手动完成事件。
 use std::collections::{HashMap, HashSet};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 
 use windows::Win32::Foundation::HWND;
 use wm_core::auto_fit_policy::{NewWindowOrigin, WaitInteractionState, WindowId};
 use wm_core::frame_geometry::Rect;
 
+use super::fit_write_mark::FitWriteMark;
 use super::types::{ObservationApi, ObservationEvent, ObservationSkipReason, WinEventKind};
 use super::{AppKey, ObservationConfig, ObservedWindow};
 use crate::window_snapshot::{SnapshotError, WindowIdentity};
@@ -36,6 +41,7 @@ pub(super) struct TrackedWindow {
     pub(super) move_start_rect: Option<Rect>,
     pub(super) last_rect: Option<Rect>,
     pub(super) programmatic_until_ms: u64,
+    pub(super) fit_write_marks: Vec<FitWriteMark>,
     pub(super) wait_tracking: bool,
     pub(super) wait_baseline_tick: Option<u32>,
     pub(super) wait_movesize_seen: bool,
@@ -168,9 +174,33 @@ impl<A: ObservationApi> ObservationCore<A> {
         }
     }
 
-    pub(super) fn mark_if_idle(&mut self, window: &ObservedWindow) -> bool {
-        self.wait_interaction_state(window) == WaitInteractionState::NoInteraction
-            && self.mark_programmatic_write(window)
+    pub(super) fn mark_if_idle(
+        &mut self,
+        window: &ObservedWindow,
+        cancelled: Arc<AtomicBool>,
+    ) -> bool {
+        if cancelled.load(Ordering::Acquire)
+            || self.wait_interaction_state(window) != WaitInteractionState::NoInteraction
+        {
+            return false;
+        }
+        let now_ms = self.api.tick_ms();
+        for tracked in self.active.values_mut() {
+            if tracked.window_id == window.window_id && tracked.generation == window.generation {
+                tracked.hidden_create_at = None;
+                tracked.launch_wait = None;
+                tracked.fit_write_marks.retain(|mark| {
+                    mark.active() && (mark.overlaps_move || mark.until_ms >= now_ms)
+                });
+                tracked.fit_write_marks.push(FitWriteMark {
+                    cancelled,
+                    until_ms: now_ms.saturating_add(self.config.programmatic_suppress_ms),
+                    overlaps_move: tracked.in_move_size,
+                });
+                return true;
+            }
+        }
+        false
     }
 
     /// 自写保护：本进程即将程序性写入该窗时先登记（返回是否找到实例）。
@@ -371,6 +401,7 @@ impl<A: ObservationApi> ObservationCore<A> {
         }
         if self.wait_interaction_state(&tracked.observed()) != WaitInteractionState::NoInteraction
             || tracked.programmatic_until_ms != 0
+            || tracked.fit_write_marks.iter().any(FitWriteMark::active)
         {
             return vec![skipped(
                 Some(tracked.observed()),
