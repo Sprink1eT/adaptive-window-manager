@@ -3,8 +3,10 @@
 
 use std::ffi::c_void;
 use std::os::windows::ffi::OsStrExt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 use windows::Win32::Foundation::HWND;
 use wm_core::frame_geometry::Rect;
 use wm_win::window_snapshot::{
@@ -90,11 +92,9 @@ enum UiCmd {
         class: String,
         text: String,
         style: u32,
-        x: i32,
-        y: i32,
-        w: i32,
-        h: i32,
-        reply: Sender<usize>,
+        rect: Rect,
+        permit: Option<ProbePermit>,
+        reply: Sender<Result<usize, &'static str>>,
     },
     Show {
         hwnd: usize,
@@ -104,6 +104,8 @@ enum UiCmd {
     Seat {
         hwnd: usize,
         identity: WindowIdentity,
+        deadline: Instant,
+        retry: bool,
         result: Sender<Result<u32, &'static str>>,
         ready: Sender<bool>,
     },
@@ -142,6 +144,8 @@ fn wide(text: &str) -> Vec<u16> {
 
 pub(super) enum Prompt {
     Seat,
+    Reseat,
+    Preparing,
     Wait,
     Undo,
     OpenMain,
@@ -149,12 +153,67 @@ pub(super) enum Prompt {
 
 fn set_prompt(hwnd: usize, prompt: Prompt) -> bool {
     let caption = match prompt {
-        Prompt::Seat => "在此按下并抬起左键就位",
-        Prompt::Wait => "已就位 · 请静候，不要动鼠标",
+        Prompt::Seat => "开始验收 · 在此按下并抬起左键",
+        Prompt::Reseat => "重按开始验收 · 在此左键点按一次",
+        Prompt::Preparing => "正在建立静默基线 · 请停手",
+        Prompt::Wait => "请静候，不要动鼠标",
         Prompt::Undo => "现在点提示卡内的「撤销」",
         Prompt::OpenMain => "现在点失败卡内的「打开适窗」",
     };
     unsafe { SetWindowTextW(hwnd as *mut c_void, wide(caption).as_ptr()) != 0 }
+}
+
+pub(super) fn verify_baseline(hwnd: usize, identity: WindowIdentity) -> Result<(), &'static str> {
+    if foreground() != hwnd {
+        return Err("baseline_foreground_changed");
+    }
+    if owned_identity(hwnd) != Some(identity) {
+        return Err("baseline_identity_changed");
+    }
+    Ok(())
+}
+
+pub(super) fn verify_quiet(
+    hwnd: usize,
+    identity: WindowIdentity,
+    tick: u32,
+) -> Result<(), &'static str> {
+    verify_baseline(hwnd, identity)?;
+    let current = last_input_tick().ok_or("baseline_input_read")?;
+    if current != tick {
+        return Err("baseline_input_changed");
+    }
+    Ok(())
+}
+
+pub(super) struct ProbePermit {
+    pub(super) hwnd: usize,
+    pub(super) identity: WindowIdentity,
+    pub(super) tick: u32,
+    pub(super) deadline: Instant,
+    pub(super) cancelled: Arc<AtomicBool>,
+}
+
+impl ProbePermit {
+    pub(super) fn verify(&self) -> Result<(), &'static str> {
+        if self.cancelled.load(Ordering::Acquire) {
+            return Err("exit_requested");
+        }
+        verify_quiet(self.hwnd, self.identity, self.tick)?;
+        if Instant::now() >= self.deadline {
+            return Err("probe_input_idle_timeout");
+        }
+        Ok(())
+    }
+
+    fn before_create(&self) -> Result<(), &'static str> {
+        self.verify()?;
+        if !set_prompt(self.hwnd, Prompt::Wait) {
+            return Err("entry_prompt_write");
+        }
+        // 改完准备提示后在建窗线程再检查，拒绝等待回执期间的新输入。
+        self.verify()
+    }
 }
 
 fn show_click_hint(hwnd: usize, region: Rect) -> Option<*mut c_void> {
@@ -205,25 +264,29 @@ struct PresentedClick {
 struct SeatWatch {
     hwnd: usize,
     identity: WindowIdentity,
+    deadline: Instant,
     pair: ReceiptPair,
     result: Sender<Result<u32, &'static str>>,
 }
 
 impl SeatWatch {
     fn observe(&mut self, msg: &Msg) -> Option<Result<u32, &'static str>> {
-        const DOWN: u32 = 0x0201;
-        const UP: u32 = 0x0202;
-        if msg.hwnd as usize != self.hwnd
-            || !matches!(msg.message, DOWN | UP)
-            || !self.pair.in_window_for(msg.time, 20_000)
-        {
-            return None;
+        let down =
+            match self
+                .pair
+                .entry_button(msg.message, msg.hwnd as usize == self.hwnd, msg.time)
+            {
+                Ok(down) => down?,
+                Err(code) => return Some(Err(code)),
+            };
+        if Instant::now() >= self.deadline {
+            return Some(Err("entry_click_timeout"));
         }
         if owned_identity(self.hwnd) != Some(self.identity) {
             return Some(Err("entry_identity_changed"));
         }
         let hit = is_visible(self.hwnd) && window_at(msg.point.x, msg.point.y) == self.hwnd;
-        let pair = self.pair.advance(msg.message == DOWN, hit)?;
+        let pair = self.pair.advance(down, hit)?;
         if !pair {
             return Some(Err("entry_click_pair_invalid"));
         }
@@ -237,6 +300,58 @@ impl SeatWatch {
                 .ok_or("entry_release_input_mismatch"),
         )
     }
+}
+
+fn arm_seat(
+    hwnd: usize,
+    identity: WindowIdentity,
+    deadline: Instant,
+    retry: bool,
+    result: Sender<Result<u32, &'static str>>,
+) -> Option<SeatWatch> {
+    let expected_foreground = || (foreground() == hwnd) == retry;
+    let bound =
+        || owned_identity(hwnd) == Some(identity) && is_visible(hwnd) && expected_foreground();
+    if !bound() || Instant::now() >= deadline {
+        return None;
+    }
+    let tick = after_hint_tick(
+        || {
+            let prompt = if retry { Prompt::Reseat } else { Prompt::Seat };
+            if set_prompt(hwnd, prompt)
+                && unsafe {
+                    RedrawWindow(
+                        hwnd as *mut c_void,
+                        std::ptr::null(),
+                        std::ptr::null_mut(),
+                        0x0185,
+                    )
+                } != 0
+                && bound()
+                && Instant::now() < deadline
+            {
+                Ok(())
+            } else {
+                Err(())
+            }
+        },
+        input_clock,
+    )
+    .ok()?;
+    let mut pair = ReceiptPair::default();
+    pair.arm(tick);
+    if retry {
+        println!("STAGE name=entry_retry_ready");
+    } else {
+        println!("STAGE name=entry_ready");
+    }
+    Some(SeatWatch {
+        hwnd,
+        identity,
+        deadline,
+        pair,
+        result,
+    })
 }
 
 fn pump_messages(
@@ -271,7 +386,7 @@ fn pump_messages(
         if let Some(result) = seat.as_mut().and_then(|item| item.observe(&msg)) {
             if let Some(item) = seat.take() {
                 let result = result.and_then(|tick| {
-                    set_prompt(item.hwnd, Prompt::Wait)
+                    set_prompt(item.hwnd, Prompt::Preparing)
                         .then_some(tick)
                         .ok_or("entry_prompt_write")
                 });
@@ -326,22 +441,25 @@ pub(super) fn spawn_ui_thread() -> UiThread {
                     class,
                     text,
                     style,
-                    x,
-                    y,
-                    w,
-                    h,
+                    rect,
+                    permit,
                     reply,
                 }) => {
+                    let precheck = permit.as_ref().map_or(Ok(()), ProbePermit::before_create);
+                    if let Err(code) = precheck {
+                        let _ = reply.send(Err(code));
+                        continue;
+                    }
                     let hwnd = unsafe {
                         CreateWindowExW(
                             ex,
                             wide(&class).as_ptr(),
                             wide(&text).as_ptr(),
                             style,
-                            x,
-                            y,
-                            w,
-                            h,
+                            rect.x,
+                            rect.y,
+                            rect.width,
+                            rect.height,
                             std::ptr::null_mut(),
                             std::ptr::null_mut(),
                             std::ptr::null_mut(),
@@ -352,7 +470,11 @@ pub(super) fn spawn_ui_thread() -> UiThread {
                     if !hwnd.is_null() {
                         owned.insert(hwnd as usize);
                     }
-                    let _ = reply.send(hwnd as usize);
+                    let _ = reply.send(
+                        (!hwnd.is_null())
+                            .then_some(hwnd as usize)
+                            .ok_or("fixture_create_failed"),
+                    );
                 }
                 Ok(UiCmd::Show {
                     hwnd,
@@ -364,31 +486,19 @@ pub(super) fn spawn_ui_thread() -> UiThread {
                 Ok(UiCmd::Seat {
                     hwnd,
                     identity,
+                    deadline,
+                    retry,
                     result,
                     ready,
                 }) => {
                     pump_messages(&mut watch, &mut seat, &owned);
-                    let ok = watch.is_none()
-                        && seat.is_none()
-                        && owned.contains(&hwnd)
-                        && owned_identity(hwnd) == Some(identity)
-                        && is_visible(hwnd)
-                        && foreground() != hwnd;
-                    if ok {
-                        let mut pair = ReceiptPair::default();
-                        pair.arm(unsafe { GetTickCount() });
-                        seat = Some(SeatWatch {
-                            hwnd,
-                            identity,
-                            pair,
-                            result,
-                        });
-                    }
-                    let ok = ok && set_prompt(hwnd, Prompt::Seat);
-                    if !ok {
-                        seat = None;
-                    }
-                    let _ = ready.send(ok);
+                    let armed = if watch.is_none() && seat.is_none() && owned.contains(&hwnd) {
+                        seat = arm_seat(hwnd, identity, deadline, retry, result);
+                        seat.is_some()
+                    } else {
+                        false
+                    };
+                    let _ = ready.send(armed);
                 }
                 Ok(UiCmd::Prompt {
                     hwnd,
@@ -483,18 +593,15 @@ pub(super) fn spawn_ui_thread() -> UiThread {
 
 #[cfg(windows)]
 impl UiThread {
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn create(
         &self,
         ex: u32,
         class: &str,
         text: &str,
         style: u32,
-        x: i32,
-        y: i32,
-        w: i32,
-        h: i32,
-    ) -> usize {
+        rect: Rect,
+        permit: Option<ProbePermit>,
+    ) -> Result<usize, &'static str> {
         let (tx, rx) = channel();
         self.tx
             .send(UiCmd::Create {
@@ -502,15 +609,13 @@ impl UiThread {
                 class: class.into(),
                 text: text.into(),
                 style,
-                x,
-                y,
-                w,
-                h,
+                rect,
+                permit,
                 reply: tx,
             })
-            .expect("UI 线程应存活");
+            .map_err(|_| "fixture_create_request")?;
         rx.recv_timeout(Duration::from_secs(5))
-            .expect("建窗应答应及时")
+            .map_err(|_| "fixture_create_receipt")?
     }
     pub(super) fn show(
         &self,
@@ -532,6 +637,8 @@ impl UiThread {
         &self,
         hwnd: usize,
         identity: WindowIdentity,
+        deadline: Instant,
+        retry: bool,
     ) -> Option<Receiver<Result<u32, &'static str>>> {
         let (tx, rx) = channel();
         let (result, returned) = channel();
@@ -539,13 +646,19 @@ impl UiThread {
             .send(UiCmd::Seat {
                 hwnd,
                 identity,
+                deadline,
+                retry,
                 result,
                 ready: tx,
             })
             .ok()?;
-        rx.recv_timeout(Duration::from_secs(2))
-            .ok()?
-            .then_some(returned)
+        rx.recv_timeout(
+            deadline
+                .checked_duration_since(Instant::now())?
+                .min(Duration::from_secs(2)),
+        )
+        .ok()?
+        .then_some(returned)
     }
 
     pub(super) fn prompt(&self, hwnd: usize, identity: WindowIdentity, prompt: Prompt) -> bool {

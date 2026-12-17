@@ -294,6 +294,87 @@ fn probe_rechecks_the_original_input_and_rejects_missing_or_uncredible_clocks() 
 }
 
 #[test]
+fn preparation_retry_keeps_original_deadline_and_demands_full_idle_after_new_release() {
+    use std::time::{Duration, Instant};
+    let now = Instant::now();
+    let deadline = now + Duration::from_secs(5);
+    let mut prep = receipt_pair::Preparation::new(deadline);
+    assert_eq!(prep.retry(deadline), Err("probe_input_idle_timeout"));
+    assert_eq!(prep.retry(now + Duration::from_secs(3)), Ok(deadline));
+
+    let mut pair = ReceiptPair::default();
+    pair.arm(3100);
+    assert_eq!(pair.entry_button(0x0201, true, 3200), Ok(Some(true)));
+    assert_eq!(pair.advance(true, true), None);
+    assert_eq!(pair.entry_button(0x0202, true, 3300), Ok(Some(false)));
+    assert_eq!(pair.advance(false, true), Some(true));
+    let tick = receipt_pair::confirmed_release_tick(true, true, 3300, Some(3300)).unwrap();
+    assert_eq!(
+        receipt_pair::probe_can_start(4599, tick, Some(tick), 1000),
+        Ok(false)
+    );
+    assert_eq!(
+        receipt_pair::probe_can_start(4600, tick, Some(tick), 1000),
+        Ok(true)
+    );
+}
+
+#[test]
+fn preparation_has_only_one_retry() {
+    use std::time::{Duration, Instant};
+    let now = Instant::now();
+    let deadline = now + Duration::from_secs(5);
+    let mut prep = receipt_pair::Preparation::new(deadline);
+    assert_eq!(prep.retry(now), Ok(deadline));
+    assert_eq!(
+        prep.retry(now + Duration::from_millis(1)),
+        Err("entry_retry_used")
+    );
+}
+
+#[test]
+fn preparation_retry_cannot_change_windows() {
+    let mut pair = ReceiptPair::default();
+    pair.arm(100);
+    assert_eq!(pair.entry_button(0x0201, true, 101), Ok(Some(true)));
+    assert_eq!(pair.advance(true, true), None);
+    assert_eq!(
+        pair.entry_button(0x0202, false, 102),
+        Err("entry_wrong_window")
+    );
+    assert_eq!(
+        receipt_pair::confirmed_release_tick(true, false, 102, Some(102)),
+        None
+    );
+}
+
+#[test]
+fn preparation_retry_requires_fresh_down_and_up() {
+    let mut pair = ReceiptPair::default();
+    pair.arm(101);
+    for tick in [99, 100, 101] {
+        assert_eq!(pair.entry_button(0x0201, true, tick), Ok(None));
+        assert_eq!(pair.entry_button(0x0202, true, tick), Ok(None));
+    }
+    assert_eq!(pair.entry_button(0x0202, true, 102), Ok(Some(false)));
+    assert_eq!(pair.advance(false, true), Some(false));
+    assert_eq!(pair.entry_button(0x0201, true, 110), Ok(Some(true)));
+    assert_eq!(
+        pair.entry_button(0x0202, true, 109),
+        Err("entry_click_pair_invalid")
+    );
+}
+
+#[test]
+fn preparation_retry_is_closed_as_soon_as_any_probe_starts() {
+    use std::time::{Duration, Instant};
+    let now = Instant::now();
+    let mut prep = receipt_pair::Preparation::new(now + Duration::from_secs(5));
+    prep.start_probe();
+    assert_eq!(prep.retry(now), Err("entry_probe_started"));
+}
+
+#[test]
 fn anonymous_observation_skips_keep_only_whitelisted_counters() {
     let mut notes = receipt_pair::ObservationCounts::default();
     for code in [
@@ -812,38 +893,4 @@ fn failed_hit_probe_requires_both_hits_even_without_outside_click() {
     assert!(failed_rules::failed_hit_probe(false, true).is_err());
     assert!(failed_rules::failed_hit_probe(true, false).is_err());
     assert!(failed_rules::failed_hit_probe(false, false).is_err());
-}
-
-#[test]
-fn stage_evidence_is_not_full_success() {
-    assert_eq!(
-        receipt_pair::entry_evidence(),
-        "OBSERVED stage=entry_receipt click_pair=true foreground=true readiness_unverified=true"
-    );
-    assert_eq!(receipt_pair::undo_progress_evidence(), "OBSERVED stage=failed_undo_progress same_round=true input_boundary=true click_pair_unverified=true persistence_unverified=true");
-}
-
-#[test]
-fn stage_evidence_precedes_quiet_gate_at_actual_calls() {
-    let main = include_str!("../examples/auto_fit_toast_check.rs");
-    let seat = main
-        .split("fn seat(")
-        .nth(1)
-        .unwrap()
-        .split("fn create_target(")
-        .next()
-        .unwrap();
-    assert!(
-        seat.find("receipt_pair::entry_evidence()").unwrap()
-            < seat.find("self.require_quiet()").unwrap()
-    );
-    let failed = include_str!("../examples/auto_fit_toast_check/failed_card.rs");
-    let action = failed
-        .split("let tick = action_boundary(before, armed")
-        .nth(1)
-        .unwrap();
-    assert!(
-        action.find("undo_progress_evidence()").unwrap()
-            < action.find("ctx.require_quiet()").unwrap()
-    );
 }

@@ -1,10 +1,40 @@
 //! 单次回执与退出判定的纯规则。不访问输入设备或窗口。
-pub(crate) fn entry_evidence() -> &'static str {
-    "OBSERVED stage=entry_receipt click_pair=true foreground=true readiness_unverified=true"
+use std::time::Instant;
+
+pub(crate) struct Preparation {
+    deadline: Instant,
+    probe_started: bool,
+    retry_used: bool,
 }
 
-pub(crate) fn undo_progress_evidence() -> &'static str {
-    "OBSERVED stage=failed_undo_progress same_round=true input_boundary=true click_pair_unverified=true persistence_unverified=true"
+impl Preparation {
+    pub(crate) fn new(deadline: Instant) -> Self {
+        Self {
+            deadline,
+            probe_started: false,
+            retry_used: false,
+        }
+    }
+
+    pub(crate) fn deadline(&self) -> Option<Instant> {
+        (!self.probe_started).then_some(self.deadline)
+    }
+
+    pub(crate) fn retry(&mut self, now: Instant) -> Result<Instant, &'static str> {
+        let deadline = self.deadline().ok_or("entry_probe_started")?;
+        if now >= deadline {
+            return Err("probe_input_idle_timeout");
+        }
+        if self.retry_used {
+            return Err("entry_retry_used");
+        }
+        self.retry_used = true;
+        Ok(deadline)
+    }
+
+    pub(crate) fn start_probe(&mut self) {
+        self.probe_started = true;
+    }
 }
 
 #[derive(Default)]
@@ -12,6 +42,7 @@ pub(crate) struct ReceiptPair {
     armed_at: u32,
     pressed: bool,
     unexpected_input: bool,
+    entry_down: Option<u32>,
 }
 
 impl ReceiptPair {
@@ -21,6 +52,30 @@ impl ReceiptPair {
 
     pub(crate) fn in_window_for(&self, tick: u32, millis: u32) -> bool {
         (1..=millis).contains(&tick.wrapping_sub(self.armed_at))
+    }
+
+    pub(crate) fn entry_button(
+        &mut self,
+        message: u32,
+        on_receiver: bool,
+        tick: u32,
+    ) -> Result<Option<bool>, &'static str> {
+        if !matches!(message, 0x0201 | 0x0202) || !self.in_window_for(tick, 20_000) {
+            return Ok(None);
+        }
+        if !on_receiver {
+            return Err("entry_wrong_window");
+        }
+        let down = message == 0x0201;
+        if down {
+            self.entry_down = Some(tick);
+        } else if self
+            .entry_down
+            .is_some_and(|pressed| tick.wrapping_sub(pressed) > 20_000)
+        {
+            return Err("entry_click_pair_invalid");
+        }
+        Ok(Some(down))
     }
 
     pub(crate) fn mouse_button(

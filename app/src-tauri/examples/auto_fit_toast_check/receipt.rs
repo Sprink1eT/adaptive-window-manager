@@ -517,17 +517,37 @@ pub(super) fn undo(
     expected: UndoExpectation,
 ) {
     ctx.require_quiet();
+    let (_, _, before) = ctx.permit.unwrap_or_else(|| fail("undo_permit_missing"));
     require(
         ctx.ui.prompt(baseline, lower, ui::Prompt::Undo),
         "undo_prompt_write",
     );
+    ctx.require_quiet();
+    require(
+        Instant::now() < expected.deadline,
+        "undo_action_window_elapsed",
+    );
+    let armed = ui::input_clock();
     println!("STAGE name=undo_click");
+    let mut action_seen = false;
     let mut stable = 0;
     while Instant::now() < expected.deadline && foreground() == baseline {
         ctx.require_active();
+        ui::verify_baseline(baseline, lower).unwrap_or_else(|code| fail(code));
         if let Some(state) = ctx.runtime.auto_fit_toast_state_ipc() {
             if state.toast_id != toast_id {
                 break;
+            }
+            if state.phase == AutoFitToastPhase::Consumed && !action_seen {
+                let tick =
+                    super::failed_rules::action_boundary(before, armed, ui::last_input_tick())
+                        .unwrap_or_else(|| fail("undo_input_boundary"));
+                println!("OBSERVED stage=undo_progress same_round=true consumed=true input_boundary=true click_pair_unverified=true");
+                ctx.permit = Some((baseline, lower, tick));
+                action_seen = true;
+            }
+            if action_seen {
+                ctx.require_quiet();
             }
             let settled = ctx.runtime.undo_state_ipc().is_ok_and(|state| {
                 state.phase == UndoPhase::Idle
@@ -535,25 +555,17 @@ pub(super) fn undo(
                     && state.failed_count == 0
                     && state.last_failure.is_none()
             });
-            let restored =
-                snapshot_for_identity(&expected.original.identity).is_ok_and(|snapshot| {
-                    let same_frames = match (snapshot.frame, expected.original.frame) {
-                        (WindowFrame::Current(now), WindowFrame::Current(before)) => {
-                            now.outer == before.outer && now.visible == before.visible
-                        }
-                        _ => false,
-                    };
-                    same_frames
-                        && snapshot.placement.show_cmd == expected.original.placement.show_cmd
-                });
-            if settled && restored && state.phase == AutoFitToastPhase::Consumed {
+            if settled
+                && state.phase == AutoFitToastPhase::Consumed
+                && restored_both_frames(&expected.original)
+            {
                 stable += 1;
             } else {
                 stable = 0;
             }
             if stable == 3 {
-                ctx.require_active();
-                println!("记录到前端动作消费同一提示，靶窗可见框恢复；维持对照窗前台");
+                ctx.require_quiet();
+                println!("OBSERVED stage=undo_restored same_round=true visible_frame=true outer_frame=true show_cmd=true foreground=true");
                 return;
             }
         }
@@ -564,6 +576,18 @@ pub(super) fn undo(
         false,
         "缺当前提示消费、靶窗回读或前台保持证据",
     );
+}
+
+fn restored_both_frames(original: &WindowSnapshot) -> bool {
+    snapshot_for_identity(&original.identity).is_ok_and(|snapshot| {
+        let same_frames = match (snapshot.frame, original.frame) {
+            (WindowFrame::Current(now), WindowFrame::Current(before)) => {
+                now.outer == before.outer && now.visible == before.visible
+            }
+            _ => false,
+        };
+        same_frames && snapshot.placement.show_cmd == original.placement.show_cmd
+    })
 }
 
 pub(super) fn summarize_height_log(root: &super::fixture_cleanup::OwnedRoot) -> bool {

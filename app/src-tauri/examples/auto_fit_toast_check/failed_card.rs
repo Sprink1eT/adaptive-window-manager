@@ -195,6 +195,8 @@ fn await_undo(
         ctx.ui.prompt(lower.hwnd, lower.identity, ui::Prompt::Undo),
         "failed_undo_prompt",
     );
+    ctx.require_quiet();
+    require(now_ms() < expiry, "failed_action_window_elapsed");
     let armed = ui::input_clock();
     let deadline = Instant::now() + ACTION_WAIT;
     println!("STAGE name=failed_undo_authorized");
@@ -213,7 +215,7 @@ fn await_undo(
             AutoFitToastPhase::Consumed | AutoFitToastPhase::UndoFailed => {
                 let tick = action_boundary(before, armed, ui::last_input_tick())
                     .unwrap_or_else(|| fail("failed_undo_input_boundary"));
-                println!("{}", super::receipt_pair::undo_progress_evidence());
+                println!("OBSERVED stage=failed_undo_progress same_round=true input_boundary=true click_pair_unverified=true persistence_unverified=true");
                 // 卡内按键不被夹具读取。只在首次看到同轮动作进展时结束获准输入期。
                 ctx.permit = Some((lower.hwnd, lower.identity, tick));
                 ctx.require_quiet();
@@ -270,6 +272,9 @@ fn wait_for_persistence(
             .undo_state_ipc()
             .unwrap_or_else(|_| fail("failed_history_unreadable"));
         if failed_round(shown, &state, &undo) {
+            if revision.is_none() {
+                println!("OBSERVED stage=failed_state same_round=true retry_required=true window_closed=true no_expiry=true");
+            }
             let bound_revision = revision.get_or_insert(state.revision);
             require(*bound_revision == state.revision, "failed_revision_changed");
             let rect = host
@@ -346,6 +351,7 @@ fn await_open(
             .prompt(lower.hwnd, lower.identity, ui::Prompt::OpenMain),
         "failed_open_prompt",
     );
+    ctx.require_quiet();
     let armed = ui::input_clock();
     let deadline = Instant::now() + ACTION_WAIT;
     println!("STAGE name=failed_open_authorized");

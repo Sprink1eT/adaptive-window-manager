@@ -34,8 +34,6 @@ pub(super) fn focus_baseline(ctx: &mut Ctx) -> usize {
 }
 
 pub(super) fn seed(ctx: &mut Ctx) -> wm_win::monitor::MonitorInfo {
-    // #265 的门槛加 300ms 余量。固定本轮已核实的 UP，先静候再建业务探针。
-    ctx.wait_seed_idle();
     // 播种手动几何：探针窗取应用键/显示器键/DPI 后落库并种子策略缓存。
     let (probe_hwnd, probe) = ctx.create_target(Rect {
         x: 60,

@@ -93,6 +93,7 @@ struct Ctx {
     outcomes: Receiver<AutoFitAuditRecord>,
     failures: Vec<String>,
     permit: Option<(usize, WindowIdentity, u32)>,
+    preparation: Option<receipt_pair::Preparation>,
     cancelled: Arc<AtomicBool>,
 }
 
@@ -118,9 +119,21 @@ impl Ctx {
         w: i32,
         h: i32,
     ) -> usize {
-        let hwnd = self.ui.create(ex, class, text, style, x, y, w, h);
-        require(hwnd != 0, "fixture_create_failed");
-        hwnd
+        self.ui
+            .create(
+                ex,
+                class,
+                text,
+                style,
+                Rect {
+                    x,
+                    y,
+                    width: w,
+                    height: h,
+                },
+                None,
+            )
+            .unwrap_or_else(|code| fail(code))
     }
     fn require_active(&self) {
         require(!self.cancelled.load(Ordering::Acquire), "exit_requested");
@@ -129,24 +142,34 @@ impl Ctx {
     fn require_quiet(&self) {
         self.require_active();
         if let Some((hwnd, identity, tick)) = self.permit {
-            require(foreground() == hwnd, "baseline_foreground_changed");
-            require(
-                ui::owned_identity(hwnd) == Some(identity),
-                "baseline_identity_changed",
-            );
-            let current = ui::last_input_tick().unwrap_or_else(|| fail("baseline_input_read"));
-            require(current == tick, "baseline_input_changed");
+            ui::verify_quiet(hwnd, identity, tick).unwrap_or_else(|code| fail(code));
         }
     }
 
     fn seat(&mut self, hwnd: usize, identity: WindowIdentity) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        self.await_seat(hwnd, identity, deadline, false);
+        let quiet_deadline = deadline.min(Instant::now() + Duration::from_secs(5));
+        self.preparation = Some(receipt_pair::Preparation::new(quiet_deadline));
+    }
+
+    fn await_seat(
+        &mut self,
+        hwnd: usize,
+        identity: WindowIdentity,
+        deadline: Instant,
+        retry: bool,
+    ) {
+        self.require_active();
         let result = self
             .ui
-            .seat(hwnd, identity)
+            .seat(hwnd, identity, deadline, retry)
             .unwrap_or_else(|| fail("entry_arm"));
-        let deadline = Instant::now() + Duration::from_secs(20);
         let tick = loop {
             self.require_active();
+            if retry {
+                ui::verify_baseline(hwnd, identity).unwrap_or_else(|code| fail(code));
+            }
             let left = deadline
                 .checked_duration_since(Instant::now())
                 .unwrap_or_else(|| fail("entry_click_timeout"));
@@ -163,23 +186,74 @@ impl Ctx {
             }
         };
         self.permit = Some((hwnd, identity, tick));
-        println!("{}", receipt_pair::entry_evidence());
-        self.require_quiet();
-        println!("OBSERVED stage=entry click_pair=true foreground=true");
+        println!("OBSERVED stage=entry_receipt click_pair=true foreground=true retry={retry} readiness_unverified=true");
     }
 
-    fn create_target(&mut self, rect: Rect) -> (usize, WindowSnapshot) {
-        self.require_quiet();
-        let hwnd = self.create(
+    fn create_business_window(
+        &self,
+        rect: Rect,
+        permit: Option<ui::ProbePermit>,
+    ) -> Result<usize, &'static str> {
+        self.ui.create(
             target_style::BUSINESS_EX_STYLE,
             "STATIC",
             "",
             target_style::BUSINESS_STYLE,
-            rect.x,
-            rect.y,
-            rect.width,
-            rect.height,
-        );
+            rect,
+            permit,
+        )
+    }
+
+    fn create_first_probe(&mut self, rect: Rect, deadline: Instant) -> usize {
+        loop {
+            let (hwnd, identity, tick) = self
+                .permit
+                .unwrap_or_else(|| fail("probe_input_baseline_missing"));
+            let permit = ui::ProbePermit {
+                hwnd,
+                identity,
+                tick,
+                deadline,
+                cancelled: self.cancelled.clone(),
+            };
+            match self
+                .wait_seed_idle(&permit)
+                .and_then(|()| self.create_business_window(rect, Some(permit)))
+            {
+                Ok(probe) => {
+                    // 所有业务写入均在首个探针创建之后，包括播种落库。
+                    self.preparation.as_mut().unwrap().start_probe();
+                    println!(
+                        "OBSERVED stage=seed_input quiet_satisfied=true preparation_closed=true"
+                    );
+                    return probe;
+                }
+                Err("baseline_input_changed") => {
+                    let deadline = self
+                        .preparation
+                        .as_mut()
+                        .unwrap()
+                        .retry(Instant::now())
+                        .unwrap_or_else(|code| fail(code));
+                    self.await_seat(hwnd, identity, deadline, true);
+                }
+                Err(code) => fail(code),
+            }
+        }
+    }
+
+    fn create_target(&mut self, rect: Rect) -> (usize, WindowSnapshot) {
+        let preparation = self
+            .preparation
+            .as_ref()
+            .unwrap_or_else(|| fail("probe_input_baseline_missing"));
+        let hwnd = if let Some(deadline) = preparation.deadline() {
+            self.create_first_probe(rect, deadline)
+        } else {
+            self.require_quiet();
+            self.create_business_window(rect, None)
+                .unwrap_or_else(|code| fail(code))
+        };
         let expected = ui::owned_identity(hwnd).unwrap_or_else(|| fail("target_hidden_identity"));
         require(!is_visible(hwnd), "target_initially_visible");
         self.require_quiet();
@@ -206,25 +280,17 @@ impl Ctx {
         );
         (hwnd, original)
     }
-    fn wait_seed_idle(&self) {
-        let (_, _, accepted_release) = self
-            .permit
-            .unwrap_or_else(|| fail("probe_input_baseline_missing"));
+    fn wait_seed_idle(&self, permit: &ui::ProbePermit) -> Result<(), &'static str> {
         let typing_idle = wm_win::window_observation::ObservationConfig::default().typing_idle_ms;
-        let deadline = Instant::now() + Duration::from_secs(5);
         loop {
-            self.require_quiet();
-            require(Instant::now() < deadline, "probe_input_idle_timeout");
-            let ready = receipt_pair::probe_can_start(
+            permit.verify()?;
+            if receipt_pair::probe_can_start(
                 ui::input_clock(),
-                accepted_release,
+                permit.tick,
                 ui::last_input_tick(),
                 typing_idle,
-            )
-            .unwrap_or_else(|code| fail(code));
-            if ready {
-                println!("OBSERVED stage=seed_input quiet_satisfied=true");
-                return;
+            )? {
+                return Ok(());
             }
             std::thread::sleep(Duration::from_millis(25));
         }
@@ -446,6 +512,7 @@ fn run_phases(
         outcomes,
         failures: Vec::new(),
         permit: None,
+        preparation: None,
         cancelled,
     };
     let completed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -458,7 +525,6 @@ fn run_phases(
             }
             _ => (receipt::focus_baseline(&mut ctx, &handle), None),
         };
-        ctx.require_quiet();
         println!("STAGE name=seed");
         let monitor = phases::seed(&mut ctx);
         ctx.require_quiet();
