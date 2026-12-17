@@ -42,13 +42,23 @@ extern "system" {
 }
 
 /// 一个钩子句柄的 RAII 守卫：注销恰好一次，重复调用为空操作。
-struct WinEventHook(*mut c_void);
+pub(super) struct WinEventHook(*mut c_void);
 
 impl WinEventHook {
     fn install(
         event_min: u32,
         event_max: u32,
         process_id: u32,
+        callback: WinEventCallback,
+    ) -> Result<Self, u32> {
+        Self::install_scoped(event_min, event_max, process_id, 0, callback)
+    }
+
+    pub(super) fn install_scoped(
+        event_min: u32,
+        event_max: u32,
+        process_id: u32,
+        thread_id: u32,
         callback: WinEventCallback,
     ) -> Result<Self, u32> {
         let hook = unsafe {
@@ -59,7 +69,7 @@ impl WinEventHook {
                 std::ptr::null_mut(),
                 Some(callback),
                 process_id,
-                0,
+                thread_id,
                 WINEVENT_OUTOFCONTEXT,
             )
         };
@@ -71,11 +81,10 @@ impl WinEventHook {
         }
     }
 
-    fn unhook(&mut self) {
-        if !self.0.is_null() {
-            let _ = unsafe { UnhookWinEvent(self.0) };
-            self.0 = std::ptr::null_mut();
-        }
+    pub(super) fn unhook(&mut self) -> bool {
+        let removed = self.0.is_null() || unsafe { UnhookWinEvent(self.0) } != 0;
+        self.0 = std::ptr::null_mut();
+        removed
     }
 }
 

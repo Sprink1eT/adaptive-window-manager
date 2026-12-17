@@ -20,6 +20,8 @@ mod cycle;
 mod gate;
 mod launch;
 mod native;
+#[cfg(feature = "observation-replay")]
+pub mod replay;
 mod runtime;
 #[cfg(test)]
 mod tests;

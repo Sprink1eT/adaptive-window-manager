@@ -67,7 +67,7 @@ impl WindowIdentity {
         hash ^ (hash >> 31)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "observation-replay"))]
     pub(crate) fn for_test(hwnd: usize, pid: u32, tid: u32, process_creation_time: u64) -> Self {
         Self {
             hwnd,
@@ -149,6 +149,11 @@ pub fn read_window_snapshot(hwnd: HWND) -> Result<WindowSnapshot, SnapshotError>
 /// 复核已保存的身份。成功仅代表本次观测相符，调用方仍需处理竞态和写入错误。
 pub fn verify_window_identity(hwnd: HWND, identity: &WindowIdentity) -> Result<(), SnapshotError> {
     verify_identity(&Win32, hwnd, identity)
+}
+
+#[cfg(feature = "observation-replay")]
+pub(crate) fn read_window_identity(hwnd: HWND) -> Result<WindowIdentity, SnapshotError> {
+    observe_identity(&Win32, hwnd, None)
 }
 
 type Edges = [i32; 4];
