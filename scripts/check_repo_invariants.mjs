@@ -122,6 +122,7 @@ function checkCoreMarkdownLinks(errors) {
     "docs/process/workflow.md",
     "docs/process/ai-roles.md",
     "docs/process/model-tiers.md",
+    "docs/process/safety-guardrails.md",
     "docs/process/windows-desktop-acceptance.md",
   ];
   const linkRe = /\[[^\]]*\]\(([^)]+)\)/g;
