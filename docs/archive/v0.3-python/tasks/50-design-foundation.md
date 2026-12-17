@@ -4,7 +4,7 @@
 - **允许修改**：`src/wm/ui/tokens.py`、`theme.py`、`icons.py`、`app_icon.py`、`widgets/`、`scripts/`、`tests/test_ui_design.py`、`tests/test_a11y.py`、`docs/current/design-system.md`
 
 ## 目标
-把 [design-language.md](../current/design-language.md) 的决定落成代码基础，供 51–60 复用。
+把 [design-language.md](../design-language.md) 的决定落成代码基础，供 51–60 复用。
 
 ## 规格
 1. **令牌增量**（方案 A 见文档第 4 节）：`SHAPE`、`SPRING_SPATIAL/EFFECTS/BOUNCY`、`accent_container` 色对、display 字阶；`motion.py` 增加按 `SPRING_*` 取弹簧的入口和**速度档**倍率（快/适中/华丽，设置项 `motion_style_speed`，默认适中；任务 60 使用）。

@@ -5,8 +5,8 @@
 | 研究 | 负责 | 原文件 | 来源数 | 看过的实图 / 视频 |
 | --- | --- | --- | --- | --- |
 | 跨领域艺术指导 | 审美总监（本人） | [director-notes.md](director-notes.md) | 15 | 13 张网页实图（`research\refs\`），无视频 |
-| 液态玻璃控件与精致桌面产品 | 二级 v04-optics（Sonnet 5.5 high） | [../optics/research.md](../optics/research.md)、[control-matrix.md](../optics/control-matrix.md)、[verdict.md](../optics/verdict.md) | 44 | 约 20 张实图（`optics\refs\`），无视频；用户库的动态只读到文档与源码常量 |
-| 抽象制图影像、窗口连续性 | 二级 v04-line-motion（Codex GPT-6.2 Sol high） | [../motion/research.md](../motion/research.md)、[principles.md](../motion/principles.md)、[alternatives.md](../motion/alternatives.md) | 38 | 8 条视频按时间点取帧（Studio Dumbar 4 条、FancyZones GIF、DOMUS、DEX 等），其余实图或文本 |
+| 液态玻璃控件与精致桌面产品 | 二级 v04-optics（Sonnet 5.5 high） | ../optics/research.md、control-matrix.md、verdict.md | 44 | 约 20 张实图（`optics\refs\`），无视频；用户库的动态只读到文档与源码常量 |
+| 抽象制图影像、窗口连续性 | 二级 v04-line-motion（Codex GPT-6.2 Sol high） | ../motion/research.md、principles.md、alternatives.md | 38 | 8 条视频按时间点取帧（Studio Dumbar 4 条、FancyZones GIF、DOMUS、DEX 等），其余实图或文本 |
 
 **没有找到用户记忆中的那部宣传片**，三份研究都没有假装找到。最接近“线先立起空间骨架、细节随后补全”这种质感的是 Blow Factory × I-AM 的 DOMUS 片段（motion #36，看过 00:00–00:05 的取帧），只借原则，不借画面。
 

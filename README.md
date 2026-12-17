@@ -36,4 +36,4 @@ uv run ruff format --check .
 uv run ruff check .
 ```
 
-本地只用 `uv run pytest` 加明确且已确认不触窗的测试路径。全量测试留给隔离 CI。旧版打包另见[打包说明](docs/current/packaging.md)。
+本地只用 `uv run pytest` 加明确且已确认不触窗的测试路径。全量测试留给隔离 CI。旧版打包另见[打包说明](docs/archive/v0.3-python/packaging.md)。

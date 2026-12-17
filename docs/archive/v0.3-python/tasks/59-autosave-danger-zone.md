@@ -2,7 +2,7 @@
 
 - **分支**：`feat/59-autosave-danger-zone`　**依赖**：56（恢复默认后端）；任务 57 的“清除全部数据”
 - **允许修改**：`src/wm/ui/settings_window.py`、`ui/pages/*.py`、`settings.py`、`widgets/`（`ConfirmDialog` 增强）、测试
-- **参考**：[ux-ideas.md 方案 9](../proposals/ux-ideas.md)（底栏按需滑出 + 未应用提醒）——**用户要求更进一步：以自动保存为主。**
+- **参考**：[ux-ideas.md 方案 9](../../../proposals/ux-ideas.md)（底栏按需滑出 + 未应用提醒）——**用户要求更进一步：以自动保存为主。**
 
 ## 用户意见
 这类提醒都是刚需；**类似的调节可以自动保存，二次提醒只作为保底**。类似 Claude 的设置：把**恢复默认设置、删除喜好方案等不可逆操作放在单独分区（危险区）**，并给**强提醒**。

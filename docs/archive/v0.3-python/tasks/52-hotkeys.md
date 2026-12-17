@@ -2,7 +2,7 @@
 
 - **分支**：`feat/52-hotkeys`　**依赖**：无
 - **允许修改**：`src/wm/hotkey.py`、`settings.py`、`status.py`、`app_panel.py`、`ui/pages/general.py`、新增 `ui/widgets/hotkey_recorder.py`、测试
-- **参考**：[ux-ideas.md 方案 2](../proposals/ux-ideas.md)（暂挂/恢复自身热键、`probe_combo`、互换/推荐、重置全部），**整体沿用**；以下是用户新增要求。
+- **参考**：[ux-ideas.md 方案 2](../../../proposals/ux-ideas.md)（暂挂/恢复自身热键、`probe_combo`、互换/推荐、重置全部），**整体沿用**；以下是用户新增要求。
 
 ## 用户要求
 - 前缀继续用 **Ctrl+Alt**（一般不与 Win 自带快捷键冲突）。
