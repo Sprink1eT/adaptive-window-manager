@@ -169,7 +169,7 @@ export class ToastHeightReporter {
     };
     const sentBaseline = baselineKey(baseline);
     this.deps.report(request).then(
-      (response) => this.handleResponse(response, layoutSeq, sentBaseline),
+      (response) => this.handleResponse(response, request, sentBaseline),
       (error: unknown) => this.handleError(error, layoutSeq, sentBaseline),
     );
   }
@@ -182,7 +182,11 @@ export class ToastHeightReporter {
     return now !== null && baselineKey(now) === sentBaseline;
   }
 
-  private handleResponse(response: ReportToastSurfaceHeightResponse, layoutSeq: number, sentBaseline: string): void {
+  private handleResponse(
+    response: ReportToastSurfaceHeightResponse,
+    { layoutSeq, surfaceEpoch, sessionId }: ReportToastSurfaceHeightRequest,
+    sentBaseline: string,
+  ): void {
     if (!this.isCurrent(layoutSeq, sentBaseline) || response.result !== "stale_state") {
       // applied / limited 已核实，不按回读循环重发；inactive 等显示后的定向快照唤醒，不主动轮询。
       return;
@@ -193,7 +197,10 @@ export class ToastHeightReporter {
     this.staleRepulledFor = sentBaseline;
     this.deps.repull().then(
       () => {
-        if (this.disposed) {
+        const now = this.deps.baseline();
+        // 重拉允许推进水位；新发送、换代或换会话后，旧拉取不再强制重测。
+        if (this.disposed || layoutSeq !== this.latestSeq
+            || now?.surfaceEpoch !== surfaceEpoch || now.sessionId !== sessionId) {
           return;
         }
         this.forceNext = true;

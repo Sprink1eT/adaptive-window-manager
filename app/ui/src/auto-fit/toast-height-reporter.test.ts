@@ -24,6 +24,7 @@ interface Pending {
 function harness(
   initial: ToastHeightBaseline | null = baseline(),
   documentState: ToastHeightDocumentState = { disabled: false },
+  repull: () => Promise<void> = () => Promise.resolve(),
 ) {
   const state = {
     baseline: initial,
@@ -40,7 +41,7 @@ function harness(
       }),
     repull: () => {
       state.repulls += 1;
-      return Promise.resolve();
+      return repull();
     },
     requestFrame: (callback) => {
       state.frames.push(callback);
@@ -80,6 +81,14 @@ function baseline(patch: Partial<ToastHeightBaseline> = {}): ToastHeightBaseline
 
 const heights = (sent: Pending[]) => sent.map((item) => item.request.contentHeight);
 const seqs = (sent: Pending[]) => sent.map((item) => item.request.layoutSeq);
+
+function deferredRepull() {
+  let finish!: () => void;
+  const promise = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  return { promise, finish };
+}
 
 describe("提示高度报告", () => {
   it("旧后端（无基线）不发，沿用原布局", () => {
@@ -199,6 +208,39 @@ describe("提示高度报告", () => {
     frame();
     await answer(0, "stale_state");
     expect(state.repulls).toBe(0);
+  });
+
+  it.each(["inactive", "limited"] as const)("新报告返回 %s 后，旧重拉完成不会强制再发", async (result) => {
+    const repull = deferredRepull();
+    const { state, reporter, frame, answer } = harness(baseline(), undefined, () => repull.promise);
+    reporter.setHeight(68);
+    frame();
+    await answer(0, "stale_state");
+    expect(state.repulls).toBe(1);
+
+    reporter.setHeight(72);
+    frame();
+    await answer(1, result);
+    repull.finish();
+    await flush();
+    frame();
+
+    expect(seqs(state.sent)).toEqual([1, 2]);
+  });
+
+  it("重拉跨文档完成时，旧报告不安排强制重测", async () => {
+    const repull = deferredRepull();
+    const { state, reporter, frame, answer } = harness(baseline(), undefined, () => repull.promise);
+    reporter.setHeight(68);
+    frame();
+    await answer(0, "stale_state");
+    state.baseline = baseline({ surfaceEpoch: "1".repeat(32) });
+    repull.finish();
+    await flush();
+    expect(state.frames).toHaveLength(0);
+    reporter.baselineChanged();
+    frame();
+    expect(seqs(state.sent)).toEqual([1, 2]);
   });
 
   it("未注册或鉴权被拒即停用本文档的高度扩展", async () => {
