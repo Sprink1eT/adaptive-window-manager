@@ -1,57 +1,39 @@
-# Adaptive Window Manager（内容感知自适应窗口管理器）
+# 适窗 · Adaptive Window Manager
 
-一个 Windows 托盘小工具：按 `Ctrl+Alt+F`，当前窗口变成“内容刚好装下、面积尽量小”的尺寸，并按应用记住，下次一键恢复。
+适窗是 Windows 托盘工具。公开版中，按 `Ctrl+Alt+F` 可以按内容调整当前窗口大小，并按应用记住尺寸。
 
-> 状态：v0.2（能力 A 单窗口 + 能力 B 多窗口排布）已可日常使用。计划见 [docs/current/plan.md](docs/current/plan.md)，全部文档索引见 [docs/README.md](docs/README.md)。
+- **想使用适窗？** 下载 [Python 版 v0.3.0](https://github.com/Sprink1eT/adaptive-window-manager/releases/tag/v0.3.0)。不需要安装 Python。
+- **想参与开发？** `main` 的主工程在 [app/](app/README.md)，采用 Tauri 2、Rust 和 React。工程版本号 0.4.0 不代表已发布。新版尚未获准安装或日常试用。
 
-## 下载与试用（Windows 测试版）
+## 下载与使用（Windows 公开版）
 
-Beta 由用户手动按提交 SHA 单独预发布，以下 `beta-latest` 旧页不再自动更新：**<https://github.com/Sprink1eT/adaptive-window-manager/releases/tag/beta-latest>**
+在 [Releases](https://github.com/Sprink1eT/adaptive-window-manager/releases) 核对版本、通道和来源，再从对应版本的 Assets 选择：
 
-- **`AdaptiveWM-Setup-*.exe`（推荐）**：图形化安装向导，免管理员安装到用户目录，卸载项出现在“设置 → 应用”。
-- **`AdaptiveWM.exe`**：绿色单文件版，免安装，下载后直接双击运行。
+- `AdaptiveWM-Setup-*.exe`：安装到用户目录，无需管理员权限，可在“设置 → 应用”卸载。
+- `AdaptiveWM.exe`：单文件便携版，免安装。
 
-应用暂未做代码签名，首次运行时 Windows SmartScreen 可能提示“Windows 已保护你的电脑”，点击“更多信息”→“仍要运行”即可。
+公开版未做代码签名。若 SmartScreen 警告，请先停止运行，核实来源和文件；无法确认时不要继续。不要关闭系统防护。
 
-配置文件与日志位于 `%LOCALAPPDATA%\AdaptiveWM`。反馈问题时请附上其中的日志。
+双击托盘图标打开设置面板，可在“选项”页开启登录自启。部分键盘布局用 AltGr 输入字符时会触发 Ctrl+Alt 组合键，请留意热键冲突。
 
-本工具面向中文及美式键盘布局；部分欧洲键盘上的 AltGr 等同于 Ctrl+Alt，可能吞掉字符。
+旧的 `beta-latest` 页面不再自动更新。普通合并不会发布 Beta；[发布工作流](.github/workflows/release.yml)需要单独授权并指定提交。CI 构建成功不代表通过体验验收或可以发布。
 
-## 开发
+## 反馈问题
 
-需要 Windows 10/11、Python 3.12 和 [uv](https://docs.astral.sh/uv/)。
+请说明版本和下载渠道、Windows 版本、复现步骤、期望和实际结果。若需日志，只贴故障时段必要的几行，先去掉用户名、路径、应用名、窗口标题、内容和密钥。不要上传整个数据目录、配置、数据库或截图。
 
-```powershell
-uv sync
-uv run pytest
-uv run awm        # 带控制台，开发调试用
-```
+本机数据位于 `%LOCALAPPDATA%\AdaptiveWM`。旧版日志是 `awm.log`，新版日志在 `logs\`，新版数据库是 `adaptive-wm.db`。
 
-## 日常启动和打包
+## 参与开发
 
-- **从源码启动，无控制台：** 运行 `uv sync` 后，在资源管理器里双击 `.venv\Scripts\awm-gui.exe`。也可以运行 `powershell -ExecutionPolicy Bypass -File scripts\install_shortcuts.ps1`，创建桌面和开始菜单快捷方式。
-- **单文件 exe：** 在 Windows 上按[打包说明](docs/current/packaging.md)构建 `dist\AdaptiveWM.exe`。直接双击这个文件即可启动，不需要 Python 或终端。
-- **安装包：** 运行 `scripts\build_installer.ps1` 生成 `dist\AdaptiveWM-Setup-<版本>.exe`，免管理员安装到用户目录，卸载项出现在 设置 → 应用，详见打包说明。
+先读[工作约定](AGENTS.md)和[工作流](docs/process/workflow.md)。新版的目录、命令和验收限制见 [app/README.md](app/README.md)。新窗口自动摆放是开发方向，不是公开版承诺，详见 [ADR 0016](docs/decisions/0016-context-aware-window-placement.md) 和[文档索引](docs/README.md)。
 
-双击托盘图标或再次启动程序可打开设置面板。需要登录时自动启动，再到“选项”页开启。
-
-## 界面与设计语言
-
-界面统一采用 **Windows 11 Fluent 2** 设计语言（Mica 材质、分层卡片、系统强调色、跟随系统亮 / 暗）。设计令牌、组件库、样式表约定、“怎么新增一个界面”的清单都写在 [docs/current/design-system.md](docs/current/design-system.md)。
-
-改了界面之后，用图库脚本把所有组件和界面渲染成亮 / 暗两套截图，肉眼检查一致性（Linux 上也能跑）：
+旧版 `src/wm/` 仅维护严重问题。使用 Python 3.12 和 uv，在仓库根目录按 [Python CI](.github/workflows/ci.yml) 检查[项目清单](pyproject.toml)对应的环境和代码：
 
 ```powershell
-uv run python scripts/ui_gallery.py --out gallery-out
+uv sync --locked
+uv run ruff format --check .
+uv run ruff check .
 ```
 
-## 给 AI Agent
-
-开始任何任务前先读 [AGENTS.md](AGENTS.md)。
-
-## 路线
-
-1. 手动记忆与一键恢复
-2. 自动探测最优尺寸（能力 A）
-3. 日常化与 UI 打磨
-4. 多窗口排布预研（能力 B，本地视觉模型）
+本地只用 `uv run pytest` 加明确且已确认不触窗的测试路径。全量测试留给隔离 CI。旧版打包另见[打包说明](docs/current/packaging.md)。
