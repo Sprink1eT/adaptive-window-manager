@@ -1,0 +1,2 @@
+# 对应原 AGENTS.md“超过 60 行的函数须拆分”的 Rust 阈值配置。
+too-many-lines-threshold = 60
