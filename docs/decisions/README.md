@@ -26,4 +26,5 @@
 | [0012](0012-unattended-batch.md) | 按批次授权无人值守工作与有限代合 | 暂停，见[工作流](../process/workflow.md#真机验收) |
 | [0013](0013-selection-mode.md) | M2 临时组改为选择模式 | 已采纳 |
 | [0014](0014-static-app-icons.md) | 统一成员与适配提示的静态应用图标来源、取图与撤回 | 已采纳 |
+| [0015](0015-toast-hover-and-close.md) | 修订 0011：提示悬停每次最多暂停 30 秒，每张卡可关闭 | 提议 |
 | [0016](0016-context-aware-window-placement.md) | 收窄 M3a，转向结合桌面与习惯的新窗口摆放 | 已采纳 |
