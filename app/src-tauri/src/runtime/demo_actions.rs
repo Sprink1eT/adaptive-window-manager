@@ -4,6 +4,7 @@
 //! 不持有运行时锁，锁内只做撤销状态机的短步进。隐私或提权无法确认、
 //! 无前台窗口、前台是自身进程时一律 Fail-Closed 跳过，绝不入撤销栈。
 
+use std::sync::{MutexGuard, TryLockError};
 use wm_core::frame_geometry::Rect;
 
 use crate::ipc::error::IpcError;
@@ -197,6 +198,9 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
 
     /// 演示 `fit`：前台 → 隐私 → 提权 → 工作区居中 75% → 写前入待决组 → 写 → 提交/取消。
     pub fn execute_demo_fit(&self) {
+        if self.shutting_down() {
+            return;
+        }
         if !self.inner.windows.is_pm_v2() {
             self.inner.logger.log("demo fit skipped reason=dpi_context");
             return;
@@ -235,6 +239,11 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
             Some(pair) => pair,
             None => return,
         };
+        // 外部预检可能跨过退出请求；最后准入失败时取消未写入的待决组。
+        if self.shutting_down() {
+            let _ = self.lock_undo().finish_fit(&token, &identity, false);
+            return;
+        }
         // 锁外写窗：SetWindowPos 可能阻塞，期间不持有任何运行时锁。
         let outcome = self.inner.windows.write_snapshot(&snapshot, target);
         let state = {
@@ -357,20 +366,30 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
         }
     }
 
+    /// 在推进撤销相位前占用在途门。调用方可能持撤销锁，必须非阻塞。
+    pub(super) fn try_admit_undo_operation(&self) -> Result<MutexGuard<'_, ()>, IpcError> {
+        let guard = match self.inner.restore_inflight.try_lock() {
+            Ok(guard) => guard,
+            Err(TryLockError::Poisoned(error)) => error.into_inner(),
+            Err(TryLockError::WouldBlock) => {
+                return Err(IpcError::busy(super::undo_service::BUSY_REASON));
+            }
+        };
+        if self.shutting_down() {
+            return Err(IpcError::internal());
+        }
+        Ok(guard)
+    }
+
     /// 恢复循环：取项（锁内）→ 恢复（锁外）→ 确认（锁内）→ 发事件，逐项进行。
     /// 直接返回末次 `confirm_restore` 产出的终态，避免间隙新 `Fit` 入队导致误返 `Pending`。
     /// 恢复模式由撤销服务按组记录（自动适配组不还原、含重试轮，#168 返修）；
     /// 不还原写入前先登记自写保护，防止恢复几何被误记为手动调整。
-    pub(crate) fn run_restore_loop(&self, initial_state: UndoState) -> Result<UndoState, IpcError> {
-        // 此锁只与后台清理互斥，暂停和退出请求均不取它。
-        let _inflight = self
-            .inner
-            .restore_inflight
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        if self.shutting_down() {
-            return Err(IpcError::internal());
-        }
+    pub(super) fn run_restore_loop(
+        &self,
+        initial_state: UndoState,
+        _inflight: &MutexGuard<'_, ()>,
+    ) -> Result<UndoState, IpcError> {
         let no_restore = self.lock_undo().restore_no_restore_mode();
         let mut last_state = initial_state;
         loop {
@@ -381,16 +400,21 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
             let Some((identity, snapshot)) = item else {
                 break;
             };
-            let summary = if no_restore {
-                let _ = self.inner.windows.mark_programmatic_identity(&identity);
-                self.inner.windows.restore_snapshot_no_restore(&snapshot)
-            } else {
-                self.inner.windows.restore_snapshot(&snapshot)
-            };
-            let state = {
+            let summary = self.restore_one_if_running(&identity, &snapshot, no_restore);
+            let (succeeded, reason) = summary.as_ref().map_or((false, "shutdown"), |summary| {
+                (summary.succeeded, summary.reason_code.as_str())
+            });
+            let (state, skipped_window) = {
                 let mut undo = self.lock_undo();
-                undo.confirm_restore(&identity, summary.succeeded, Some(&summary.reason_code))?
+                let state = undo.confirm_restore(&identity, succeeded, Some(reason))?;
+                let skipped_window = summary.is_none().then(|| undo.window_id_for(&identity));
+                (state, skipped_window)
             };
+            if let Some(window_id) = skipped_window {
+                self.inner.logger.log(&format!(
+                    "undo restore window={window_id} outcome=not_restored reason={reason}"
+                ));
+            }
             self.emit_undo_state(&state);
             last_state = state;
             if last_state.phase != UndoPhase::Restoring {
@@ -399,6 +423,26 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
         }
         last_state.validate()?;
         Ok(last_state)
+    }
+
+    fn restore_one_if_running(
+        &self,
+        identity: &B::Identity,
+        snapshot: &B::Snapshot,
+        no_restore: bool,
+    ) -> Option<RestoreSummary> {
+        if no_restore && !self.shutting_down() {
+            let _ = self.inner.windows.mark_programmatic_identity(identity);
+        }
+        // 标记可能等待观察线程。每扇窗都在恢复前复核，已经发出的恢复继续回读确认。
+        if self.shutting_down() {
+            return None;
+        }
+        Some(if no_restore {
+            self.inner.windows.restore_snapshot_no_restore(snapshot)
+        } else {
+            self.inner.windows.restore_snapshot(snapshot)
+        })
     }
 }
 

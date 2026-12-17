@@ -19,7 +19,7 @@ mod tray_bridge;
 mod window_fake;
 
 pub(crate) use hotkey_fake::FakeHotkeyControl;
-pub(crate) use window_fake::{FakeIdentity, FakeSnapshot, FakeWindowBackend};
+pub(crate) use window_fake::{FakeIdentity, FakeSnapshot, FakeWindowBackend, RestoreGate};
 
 use std::sync::{Arc, Mutex};
 
