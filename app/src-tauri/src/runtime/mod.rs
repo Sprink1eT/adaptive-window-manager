@@ -10,6 +10,7 @@ pub mod auto_fit;
 pub mod auto_fit_observe;
 pub mod auto_fit_toast;
 pub mod auto_fit_toast_commands;
+mod auto_fit_toast_dismiss;
 pub mod auto_fit_toast_hold;
 pub mod auto_fit_toast_ipc;
 mod auto_fit_toast_surface;

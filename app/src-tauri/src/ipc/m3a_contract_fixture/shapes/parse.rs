@@ -5,11 +5,13 @@ use serde_json::Value;
 
 use super::{
     AutoFitHoldResult, AutoFitSnapshot, AutoFitToastPhase, AutoFitToastSnapshot,
+    DismissAutoFitToastRequest, DismissAutoFitToastResponse, DismissAutoFitToastResult,
     GetAutoFitStateResponse, GetAutoFitToastStateResponse, OpenMainForUndoRequest,
-    OpenMainForUndoResponse, OpenMainForUndoResult, ReportToastSurfaceEmptyRequest,
+    OpenMainForUndoResponse, OpenMainForUndoResult, RenewToastSurfaceLeaseRequest,
+    RenewToastSurfaceLeaseResponse, ReportToastSurfaceEmptyRequest,
     ReportToastSurfaceEmptyResponse, ReportToastSurfaceEmptyResult, SetAutoFitToastHoldRequest,
     SetAutoFitToastHoldResponse, UndoAutoFitToastRequest, UndoAutoFitToastResponse,
-    UndoAutoFitToastResult, AUTO_FIT_HARD_CAP_MS, FORBIDDEN_FIELDS,
+    UndoAutoFitToastResult, AUTO_FIT_HOLD_PAUSE_CAP_MS, FORBIDDEN_FIELDS,
 };
 use crate::ipc::error::{contracts_compatible, CONTRACT_VERSION};
 
@@ -105,23 +107,44 @@ fn validate_toast(snapshot: &AutoFitToastSnapshot) -> Result<(), String> {
     if failed != snapshot.failure_category.is_some() {
         return Err("failureCategory presence".to_owned());
     }
-    match snapshot.expires_at_ms {
-        Some(expires) => {
-            let cap = snapshot.issued_at_ms + AUTO_FIT_HARD_CAP_MS;
-            if expires <= snapshot.issued_at_ms || expires > cap {
-                return Err("expiresAtMs bounds".to_owned());
-            }
-            if snapshot.held && (snapshot.phase != AutoFitToastPhase::Shown || expires != cap) {
-                return Err("held requires shown at cap".to_owned());
-            }
-        }
-        None => {
-            if snapshot.held {
-                return Err("held requires expiry".to_owned());
-            }
+    if snapshot
+        .expires_at_ms
+        .is_some_and(|expires| expires <= snapshot.issued_at_ms)
+    {
+        return Err("expiresAtMs bounds".to_owned());
+    }
+    validate_hover_and_close(snapshot)
+}
+
+/// #214：held ↔ hold 同进退、hold 算术与截止对齐、lifetimeMs 为正且失败卡无、dismissed 只许 true。
+fn validate_hover_and_close(snapshot: &AutoFitToastSnapshot) -> Result<(), String> {
+    let shown = snapshot.phase == AutoFitToastPhase::Shown;
+    if snapshot.held != snapshot.hold.is_some() || (snapshot.held && !shown) {
+        return Err("held requires shown and hold".to_owned());
+    }
+    if let Some(hold) = snapshot.hold {
+        let aligned = hold.started_at_ms >= snapshot.issued_at_ms
+            && hold.resume_at_ms == hold.started_at_ms + AUTO_FIT_HOLD_PAUSE_CAP_MS
+            && hold.remaining_ms >= 1
+            && snapshot.expires_at_ms == Some(hold.resume_at_ms + hold.remaining_ms);
+        if !aligned {
+            return Err("hold arithmetic".to_owned());
         }
     }
-    Ok(())
+    if snapshot.lifetime_ms == Some(0)
+        || (snapshot.lifetime_ms.is_some() && snapshot.phase == AutoFitToastPhase::UndoFailed)
+    {
+        return Err("lifetimeMs".to_owned());
+    }
+    let close_allowed = matches!(
+        snapshot.phase,
+        AutoFitToastPhase::Expired | AutoFitToastPhase::UndoFailed | AutoFitToastPhase::Closed
+    );
+    match snapshot.dismissed {
+        None => Ok(()),
+        Some(true) if close_allowed => Ok(()),
+        Some(_) => Err("dismissed".to_owned()),
+    }
 }
 
 pub(in crate::ipc::m3a_contract_fixture) fn parse_auto_fit_toast(
@@ -330,6 +353,68 @@ pub(in crate::ipc::m3a_contract_fixture) fn parse_hold_response(
     Ok(SetAutoFitToastHoldResponse { result, toast })
 }
 
+pub(in crate::ipc::m3a_contract_fixture) fn parse_dismiss_request(
+    value: &Value,
+) -> Result<DismissAutoFitToastRequest, String> {
+    check_forbidden(value)?;
+    let request: DismissAutoFitToastRequest =
+        serde_json::from_value(value.clone()).map_err(|error| error.to_string())?;
+    validate_bound(
+        &request.session_id,
+        &request.toast_id,
+        &request.undo_token,
+        request.expected_revision,
+    )?;
+    Ok(request)
+}
+
+/// 结果与相位、dismissed 标记的耦合（契约 #214 一节表格）。
+pub(in crate::ipc::m3a_contract_fixture) fn parse_dismiss_response(
+    value: &Value,
+) -> Result<DismissAutoFitToastResponse, String> {
+    check_forbidden(value)?;
+    require_keys(value, &["result", "toast"])?;
+    let response: DismissAutoFitToastResponse =
+        serde_json::from_value(value.clone()).map_err(|error| error.to_string())?;
+    if let Some(toast) = &response.toast {
+        parse_auto_fit_toast(&value["toast"])?;
+        let _ = toast;
+    }
+    use AutoFitToastPhase::{Closed, Consumed, Expired, Superseded, UndoFailed};
+    let (phases, marked): (&[AutoFitToastPhase], bool) = match response.result {
+        DismissAutoFitToastResult::StaleState => return Ok(response),
+        DismissAutoFitToastResult::Dismissed => (&[Expired, UndoFailed], true),
+        DismissAutoFitToastResult::AlreadyDismissed => (&[Expired, UndoFailed, Closed], true),
+        DismissAutoFitToastResult::AlreadyEnded => {
+            (&[Consumed, Expired, Superseded, Closed], false)
+        }
+    };
+    let toast = response.toast.as_ref().ok_or("toast required")?;
+    if !phases.contains(&toast.phase) || (toast.dismissed == Some(true)) != marked {
+        return Err("dismiss result/phase/dismissed".to_owned());
+    }
+    Ok(response)
+}
+
+pub(in crate::ipc::m3a_contract_fixture) fn parse_renew_lease_request(
+    value: &Value,
+) -> Result<RenewToastSurfaceLeaseRequest, String> {
+    check_forbidden(value)?;
+    let request: RenewToastSurfaceLeaseRequest =
+        serde_json::from_value(value.clone()).map_err(|error| error.to_string())?;
+    if request.session_id.is_empty() || request.last_toast_seq == 0 || request.last_revision == 0 {
+        return Err("lease session/watermark".to_owned());
+    }
+    Ok(request)
+}
+
+pub(in crate::ipc::m3a_contract_fixture) fn parse_renew_lease_response(
+    value: &Value,
+) -> Result<RenewToastSurfaceLeaseResponse, String> {
+    check_forbidden(value)?;
+    serde_json::from_value(value.clone()).map_err(|error| error.to_string())
+}
+
 pub(in crate::ipc::m3a_contract_fixture) fn parse_open_main_response(
     value: &Value,
 ) -> Result<OpenMainForUndoResponse, String> {
@@ -384,22 +469,32 @@ pub(in crate::ipc::m3a_contract_fixture) fn parse_report_toast_surface_empty_res
         ReportToastSurfaceEmptyResult::StaleState => {}
         ReportToastSurfaceEmptyResult::Hidden => {
             if let Some(snapshot) = &toast {
+                // #214：已被用户关闭的 undo_failed 同样不再占着提示面。
                 let terminal = matches!(
                     snapshot.phase,
                     AutoFitToastPhase::Consumed
                         | AutoFitToastPhase::Expired
                         | AutoFitToastPhase::Superseded
                         | AutoFitToastPhase::Closed
-                );
+                ) || (snapshot.phase == AutoFitToastPhase::UndoFailed
+                    && snapshot.dismissed == Some(true));
                 if !terminal {
                     return Err("hidden requires terminal or null toast".to_owned());
                 }
             }
         }
-        ReportToastSurfaceEmptyResult::StillActive => require_phase(
-            &toast,
-            &[AutoFitToastPhase::Shown, AutoFitToastPhase::UndoFailed],
-        )?,
+        ReportToastSurfaceEmptyResult::StillActive => {
+            require_phase(
+                &toast,
+                &[AutoFitToastPhase::Shown, AutoFitToastPhase::UndoFailed],
+            )?;
+            if toast
+                .as_ref()
+                .is_some_and(|snapshot| snapshot.dismissed == Some(true))
+            {
+                return Err("still_active forbids dismissed toast".to_owned());
+            }
+        }
     }
     Ok(ReportToastSurfaceEmptyResponse { result, toast })
 }

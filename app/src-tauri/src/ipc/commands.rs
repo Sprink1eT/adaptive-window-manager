@@ -9,10 +9,12 @@ use serde::de::DeserializeOwned;
 use tauri::State;
 
 use super::auto_fit::{
-    require_caller, AutoFitAction, GetAutoFitStateResponse, GetAutoFitToastStateResponse,
-    OpenMainForUndoRequest, OpenMainForUndoResponse, ReportToastSurfaceEmptyRequest,
-    ReportToastSurfaceEmptyResponse, SetAutoFitToastHoldRequest, SetAutoFitToastHoldResponse,
-    UndoAutoFitToastRequest, UndoAutoFitToastResponse, MAIN_WINDOW_LABEL,
+    require_caller, AutoFitAction, DismissAutoFitToastRequest, DismissAutoFitToastResponse,
+    GetAutoFitStateResponse, GetAutoFitToastStateResponse, OpenMainForUndoRequest,
+    OpenMainForUndoResponse, RenewToastSurfaceLeaseRequest, RenewToastSurfaceLeaseResponse,
+    ReportToastSurfaceEmptyRequest, ReportToastSurfaceEmptyResponse, SetAutoFitToastHoldRequest,
+    SetAutoFitToastHoldResponse, UndoAutoFitToastRequest, UndoAutoFitToastResponse,
+    MAIN_WINDOW_LABEL,
 };
 use super::error::{handshake_response, IpcError};
 use super::types::{
@@ -282,6 +284,42 @@ pub async fn report_toast_surface_empty(
     tauri::async_runtime::spawn_blocking(move || runtime.report_toast_surface_empty_ipc(&request))
         .await
         .map_err(|_| IpcError::internal())?
+}
+
+/// M3a 逐卡关闭（#214）：仅 auto-fit-toast 可调；只关展示，不碰撤销记录，
+/// 响应只回提示快照。检查顺序 ③–⑨ 在提示服务内。
+#[tauri::command]
+pub fn dismiss_auto_fit_toast(
+    window: tauri::Window,
+    request: serde_json::Value,
+    runtime: State<'_, ProductionRuntime>,
+) -> Result<DismissAutoFitToastResponse, IpcError> {
+    require_caller(
+        window.label(),
+        AutoFitAction::DismissAutoFitToast.allowed_label(),
+    )?;
+    let request: DismissAutoFitToastRequest = parse_m3a_request(request)?;
+    request.validate()?;
+    let response = runtime.dismiss_auto_fit_toast_ipc(&request);
+    response.validate()?;
+    Ok(response)
+}
+
+/// M3a 提示面租约（#214）：仅 auto-fit-toast 可调；只推迟已布防的兜底，
+/// 响应只有 result，不回带快照或时刻。
+#[tauri::command]
+pub fn renew_toast_surface_lease(
+    window: tauri::Window,
+    request: serde_json::Value,
+    runtime: State<'_, ProductionRuntime>,
+) -> Result<RenewToastSurfaceLeaseResponse, IpcError> {
+    require_caller(
+        window.label(),
+        AutoFitAction::RenewToastSurfaceLease.allowed_label(),
+    )?;
+    let request: RenewToastSurfaceLeaseRequest = parse_m3a_request(request)?;
+    request.validate()?;
+    Ok(runtime.renew_toast_surface_lease_ipc(&request))
 }
 
 /// M3a 打开主窗最小意图：仅 auto-fit-toast 可调；仅当前失败提示且四元组

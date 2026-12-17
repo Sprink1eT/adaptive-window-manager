@@ -17,7 +17,7 @@ use super::shapes::{
     ReportToastSurfaceEmptyResponse, SetAutoFitToastHoldRequest, SetAutoFitToastHoldResponse,
     UndoAutoFitToastRequest, UndoAutoFitToastResponse,
 };
-use super::{fixture, fixture_strings, roundtrip};
+use super::{fixture, fixture_strings, roundtrip, superseded};
 use crate::ipc::error::{IpcError, CONTRACT_VERSION};
 use crate::ipc::types::EmptyRequest;
 
@@ -116,12 +116,11 @@ fn m3a_命令样例逐字段合形状() {
         serde_json::to_value(&hold_request).expect("应能序列化"),
         doc["commands"]["set_auto_fit_toast_hold"]["request"]
     );
-    let hold_response =
-        parse_hold_response(&doc["commands"]["set_auto_fit_toast_hold"]["response"])
-            .expect("悬停响应应合形状");
-    assert_eq!(
-        serde_json::to_value(&hold_response).expect("应能序列化"),
-        doc["commands"]["set_auto_fit_toast_hold"]["response"]
+    // 旧悬停响应按 60 秒硬上限写成，已被 #214 作废（见增量样例 supersedes），新规则由 hover 测试对拍。
+    assert!(superseded("commands").contains(&"set_auto_fit_toast_hold".to_owned()));
+    assert!(
+        parse_hold_response(&doc["commands"]["set_auto_fit_toast_hold"]["response"]).is_err(),
+        "旧悬停响应带 held 却没有 hold，新校验器必须拒收"
     );
     let open_request = parse_open_main_request(&doc["commands"]["open_main_for_undo"]["request"])
         .expect("开主窗请求应合形状");
@@ -206,12 +205,15 @@ fn m3a_事件与命令变体样例合形状() {
         roundtrip::<UndoAutoFitToastResponse>(value);
     }
     roundtrip::<UndoAutoFitToastRequest>(&doc["commands"]["undo_auto_fit_toast"]["request"]);
-    for value in doc["command_variants"]["set_auto_fit_toast_hold"]
+    let dead_variants = superseded("command_variants");
+    for (name, value) in doc["command_variants"]["set_auto_fit_toast_hold"]
         .as_object()
         .expect("应有变体")
-        .values()
     {
-        parse_hold_response(value).unwrap_or_else(|e| panic!("变体应合形状: {e}"));
+        if dead_variants.contains(&format!("set_auto_fit_toast_hold.{name}")) {
+            continue;
+        }
+        parse_hold_response(value).unwrap_or_else(|e| panic!("变体 {name} 应合形状: {e}"));
         roundtrip::<SetAutoFitToastHoldResponse>(value);
     }
     for value in doc["command_variants"]["open_main_for_undo"]
@@ -315,8 +317,12 @@ fn m3a_授权矩阵按动作收窄全覆盖() {
 #[test]
 fn m3a_不合形状样例被拒绝() {
     let doc = fixture();
+    let dead = superseded("invalid_samples");
     for sample in doc["invalid_samples"].as_array().expect("应有反例数组") {
         let name = sample["name"].as_str().expect("应有 name");
+        if dead.contains(&name.to_owned()) {
+            continue;
+        }
         let kind = sample["kind"].as_str().expect("应有 kind");
         let rejected = match kind {
             "autoFitSnapshot" => parse_auto_fit(&sample["value"]).map(|_| ()),

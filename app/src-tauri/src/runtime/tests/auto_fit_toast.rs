@@ -65,7 +65,7 @@ fn arm(rig: &super::TestRig) {
 }
 
 /// 走真实发现+写前两阶段完成一次适配，返回签发提示快照。
-fn adapt(
+pub(super) fn adapt(
     runtime: &FakeRuntime,
     rig: &super::TestRig,
     serial: u64,
@@ -89,7 +89,9 @@ fn adapt(
         .expect("适配成功应签发提示")
 }
 
-fn undo_req(snap: &crate::ipc::auto_fit::AutoFitToastSnapshot) -> UndoAutoFitToastRequest {
+pub(super) fn undo_req(
+    snap: &crate::ipc::auto_fit::AutoFitToastSnapshot,
+) -> UndoAutoFitToastRequest {
     UndoAutoFitToastRequest {
         session_id: snap.session_id.clone(),
         toast_id: snap.toast_id.clone(),

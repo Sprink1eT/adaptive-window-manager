@@ -3,14 +3,16 @@
 use std::collections::HashMap;
 
 use crate::ipc::auto_fit::{
-    AutoFitToastPhase, ReportToastSurfaceEmptyRequest, ReportToastSurfaceEmptyResponse,
-    ReportToastSurfaceEmptyResult, AUTO_FIT_HARD_CAP_MS,
+    AutoFitToastPhase, AutoFitToastSnapshot, RenewToastSurfaceLeaseRequest,
+    RenewToastSurfaceLeaseResponse, RenewToastSurfaceLeaseResult, ReportToastSurfaceEmptyRequest,
+    ReportToastSurfaceEmptyResponse, ReportToastSurfaceEmptyResult, TOAST_FALLBACK_FLOOR_MS,
+    TOAST_SURFACE_LEASE_GRACE_MS,
 };
 
 use super::auto_fit_toast::{AutoFitToastService, ToastEffects};
 
-/// 旧普通卡最长展示 60 秒，再留 5 秒给退场和同步。
-const FALLBACK_DELAY_MS: u64 = AUTO_FIT_HARD_CAP_MS + 5_000;
+/// 兜底首次布防的延迟：仍按原 60 秒展示加 5 秒退场；之后只由前端续租推迟（#214）。
+const FALLBACK_DELAY_MS: u64 = TOAST_FALLBACK_FLOOR_MS;
 
 pub(super) type ToastWatermark = (u64, u64);
 
@@ -45,12 +47,19 @@ impl AutoFitToastService {
     pub(super) fn can_hide_toast_surface(&self, watermark: ToastWatermark) -> bool {
         self.toast_watermark() == watermark
             && self.surface.blockers.is_empty()
-            && self.latest_id.as_deref().is_none_or(|id| {
-                !matches!(
-                    self.record(id).snapshot.phase,
-                    AutoFitToastPhase::Shown | AutoFitToastPhase::UndoFailed
-                )
-            })
+            && self
+                .latest_id
+                .as_deref()
+                .is_none_or(|id| !self.toast_keeps_surface(&self.record(id).snapshot))
+    }
+
+    /// 这张卡是否仍须占着提示面：shown，或用户还没关闭的 undo_failed（#214）。
+    pub(super) fn toast_keeps_surface(&self, snapshot: &AutoFitToastSnapshot) -> bool {
+        match snapshot.phase {
+            AutoFitToastPhase::Shown => true,
+            AutoFitToastPhase::UndoFailed => snapshot.dismissed != Some(true),
+            _ => false,
+        }
     }
 
     pub(super) fn block_toast_surface_hide(&mut self, toast_id: &str, blocker: ToastHideBlocker) {
@@ -134,16 +143,13 @@ impl AutoFitToastService {
                 toast: self.latest(),
             };
         }
-        if self.latest().is_some_and(|snapshot| !snapshot.held) {
-            self.expire_if_due(now_ms, effects);
-        }
+        // 悬停中的截止已含暂停（#214），到点后同样推进为 expired，不再按 held 跳过。
+        self.expire_if_due(now_ms, effects);
         let toast = self.latest();
-        let result = if toast.as_ref().is_some_and(|snapshot| {
-            matches!(
-                snapshot.phase,
-                AutoFitToastPhase::Shown | AutoFitToastPhase::UndoFailed
-            )
-        }) {
+        let result = if toast
+            .as_ref()
+            .is_some_and(|snapshot| self.toast_keeps_surface(snapshot))
+        {
             StillActive
         } else if self.can_hide_toast_surface(self.toast_watermark()) {
             Hidden
@@ -161,5 +167,95 @@ impl AutoFitToastService {
             StaleState
         };
         ReportToastSurfaceEmptyResponse { result, toast }
+    }
+}
+
+impl AutoFitToastService {
+    /// 失败卡重新占用提示面（重试再失败、重试异常收尾）：已被用户关闭的失败卡不再占用，
+    /// 反而要撤掉它自己的占用并重新核对兜底与待复核的空面报告（#214）。
+    pub(crate) fn restore_failed_surface_block(
+        &mut self,
+        toast_id: &str,
+        now_ms: u64,
+        effects: &mut ToastEffects,
+    ) {
+        if self.record(toast_id).snapshot.dismissed == Some(true) {
+            self.unblock_toast_surface_hide(toast_id, now_ms, effects);
+        } else {
+            self.block_toast_surface_hide(toast_id, ToastHideBlocker::UndoFailed);
+        }
+    }
+
+    /// 用户关闭了一张失败卡：它不再阻止隐藏空面。只撤销“失败卡占用”，
+    /// 正在进行的重试（Restoring 占用）仍在，收尾时再统一核对。
+    pub(super) fn release_dismissed_failed_block(
+        &mut self,
+        toast_id: &str,
+        now_ms: u64,
+        effects: &mut ToastEffects,
+    ) {
+        if self.surface.blockers.get(toast_id) == Some(&ToastHideBlocker::UndoFailed) {
+            self.unblock_toast_surface_hide(toast_id, now_ms, effects);
+        } else {
+            self.arm_toast_hide_fallback(now_ms, effects);
+        }
+    }
+
+    /// 提示面租约（#214）：核对会话与最新水位后，把已布防的兜底截止延到
+    /// max(原截止, now + 15000)；未布防回 not_needed。只推迟、绝不提前，也不改相位。
+    pub(crate) fn renew_toast_surface_lease(
+        &mut self,
+        request: &RenewToastSurfaceLeaseRequest,
+        now_ms: u64,
+        effects: &mut ToastEffects,
+    ) -> RenewToastSurfaceLeaseResponse {
+        use RenewToastSurfaceLeaseResult::{NotNeeded, Renewed, StaleState};
+        let watermark = (request.last_toast_seq, request.last_revision);
+        let result = if request.session_id != self.session_id || self.toast_watermark() != watermark
+        {
+            StaleState
+        } else if let Some(timer) = self.surface.fallback {
+            let deadline_ms = timer
+                .deadline_ms
+                .max(now_ms.saturating_add(TOAST_SURFACE_LEASE_GRACE_MS));
+            if deadline_ms != timer.deadline_ms {
+                // 旧看护线程拿的是旧三元组，与新兜底不等，醒来后自动作废；另起一条新的。
+                let renewed = ToastHideFallback {
+                    deadline_ms,
+                    ..timer
+                };
+                self.surface.fallback = Some(renewed);
+                effects.fallback = Some(renewed);
+            }
+            Renewed
+        } else {
+            NotNeeded
+        };
+        RenewToastSurfaceLeaseResponse { result }
+    }
+
+    /// 测试用：直接给当前最新水位布防一个兜底截止，返回对应三元组。
+    #[cfg(test)]
+    pub(crate) fn arm_fallback_for_test(&mut self, deadline_ms: u64) -> (u64, u64) {
+        let watermark = self.toast_watermark();
+        self.surface.fallback = Some(ToastHideFallback {
+            watermark,
+            deadline_ms,
+        });
+        watermark
+    }
+
+    /// 测试用：读当前兜底截止。
+    #[cfg(test)]
+    pub(crate) fn fallback_deadline_for_test(&self) -> Option<u64> {
+        self.surface.fallback.map(|timer| timer.deadline_ms)
+    }
+
+    /// 测试用：兜底此刻是否到点且仍可隐藏（等价于看护线程醒来后的判定）。
+    #[cfg(test)]
+    pub(crate) fn fallback_fires_for_test(&self, now_ms: u64) -> bool {
+        self.surface
+            .fallback
+            .is_some_and(|timer| self.toast_hide_fallback_due(timer, now_ms))
     }
 }

@@ -4,9 +4,10 @@
 use std::sync::MutexGuard;
 
 use crate::ipc::auto_fit::{
-    OpenMainForUndoRequest, OpenMainForUndoResponse, OpenMainForUndoResult,
-    SetAutoFitToastHoldRequest, SetAutoFitToastHoldResponse, UndoAutoFitToastRequest,
-    UndoAutoFitToastResponse, UndoAutoFitToastResult,
+    DismissAutoFitToastRequest, DismissAutoFitToastResponse, OpenMainForUndoRequest,
+    OpenMainForUndoResponse, OpenMainForUndoResult, RenewToastSurfaceLeaseRequest,
+    RenewToastSurfaceLeaseResponse, SetAutoFitToastHoldRequest, SetAutoFitToastHoldResponse,
+    UndoAutoFitToastRequest, UndoAutoFitToastResponse, UndoAutoFitToastResult,
 };
 use crate::ipc::error::IpcError;
 use crate::ipc::types::{UndoPhase, UndoState};
@@ -180,6 +181,34 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
         response
     }
 
+    /// 逐卡关闭后端段（#214）：检查与推进在服务内，事件与隐藏副作用随后执行。
+    pub fn dismiss_auto_fit_toast_ipc(
+        &self,
+        request: &DismissAutoFitToastRequest,
+    ) -> DismissAutoFitToastResponse {
+        let mut effects = ToastEffects::default();
+        let response = {
+            let mut service = self.lock_toast_service();
+            service.dismiss_toast(request, now_ms(), &mut effects)
+        };
+        self.apply_toast_effects(&effects);
+        response
+    }
+
+    /// 提示面续租后端段（#214）：只推迟已布防的兜底，不改相位、撤销资格与空面判定。
+    pub fn renew_toast_surface_lease_ipc(
+        &self,
+        request: &RenewToastSurfaceLeaseRequest,
+    ) -> RenewToastSurfaceLeaseResponse {
+        let mut effects = ToastEffects::default();
+        let response = {
+            let mut service = self.lock_toast_service();
+            service.renew_toast_surface_lease(request, now_ms(), &mut effects)
+        };
+        self.apply_toast_effects(&effects);
+        response
+    }
+
     /// 开主窗后端判定：仅 opened 时第二返回值真，命令层据此在主线程开主窗。
     pub fn open_main_for_undo_ipc(
         &self,
@@ -332,8 +361,13 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
             Ok(state) => self.sync_toast_after_retry(group, state),
             Err(_) => {
                 if let Some(id) = toast_id {
-                    self.lock_toast_service()
-                        .block_toast_surface_hide(&id, ToastHideBlocker::UndoFailed);
+                    let mut effects = ToastEffects::default();
+                    self.lock_toast_service().restore_failed_surface_block(
+                        &id,
+                        now_ms(),
+                        &mut effects,
+                    );
+                    self.apply_toast_effects(&effects);
                 }
             }
         }

@@ -19,10 +19,15 @@ pub use super::auto_fit_auth::{
 
 /// 提示初始有效期（毫秒）：签发时 expiresAtMs = issuedAtMs + 本值。
 pub const AUTO_FIT_INITIAL_TIMEOUT_MS: u64 = 10_000;
-/// 悬停保活硬上限（毫秒）：任何路径下 expiresAtMs 不得超过 issuedAtMs + 本值。
-pub const AUTO_FIT_HARD_CAP_MS: u64 = 60_000;
-/// 释放悬停后的宽限（毫秒）：release 的新截止为 min(now + 本值, 硬上限)。
-pub const AUTO_FIT_RELEASE_GRACE_MS: u64 = 2_000;
+/// 单次连续悬停的暂停上限（毫秒，#214）：hold 时 resumeAtMs = startedAtMs + 本值，
+/// 每次悬停单独封顶，没有每卡累计上限，也不再有相对签发时刻的 60 秒硬上限。
+pub const AUTO_FIT_HOLD_PAUSE_CAP_MS: u64 = 30_000;
+/// 提示面租约宽限（毫秒，#214）：每次有效续租把兜底截止推到至少 now + 本值。
+pub const TOAST_SURFACE_LEASE_GRACE_MS: u64 = 15_000;
+/// 续租间隔上限（毫秒，#214）：前端在提示面有卡期间至少按此间隔续租，后端不依赖它计时。
+pub const TOAST_SURFACE_LEASE_INTERVAL_MAX_MS: u64 = 10_000;
+/// 原兜底下限（毫秒）：兜底首次布防仍按原 60000 + 5000，续租只推迟、不提前。
+pub const TOAST_FALLBACK_FLOOR_MS: u64 = 65_000;
 
 /// 开关/暂停快照：get_auto_fit_state 响应与开关事件负载同形。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -95,6 +100,17 @@ pub enum FailureCategory {
     Unknown,
 }
 
+/// 一次连续悬停的暂停记录（#214）：精确键集，只在 held=true 时出现。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AutoFitToastHold {
+    pub started_at_ms: u64,
+    /// 恒为 started_at_ms + 30000：到点后倒数按 expiresAtMs 自动继续。
+    pub resume_at_ms: u64,
+    /// 进入悬停时冻结的剩余时长（≥1）。
+    pub remaining_ms: u64,
+}
+
 /// 提示快照：提示展示的全部跨端信息，只有计数、不透明标识与适配尺寸。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -108,7 +124,7 @@ pub struct AutoFitToastSnapshot {
     pub phase: AutoFitToastPhase,
     pub held: bool,
     pub issued_at_ms: u64,
-    /// 失败保留态（undo_failed）恒 None：不自动超时，优先于硬上限。
+    /// 失败保留态（undo_failed）恒 None：不自动超时。
     pub expires_at_ms: Option<u64>,
     pub affected_count: u64,
     pub changed_at_ms: u64,
@@ -116,6 +132,15 @@ pub struct AutoFitToastSnapshot {
     pub fitted_size: Option<FittedSize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure_category: Option<FailureCategory>,
+    /// 悬停暂停记录（#214）：当且仅当 held=true。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold: Option<AutoFitToastHold>,
+    /// 签发时的倒计时总长（#214），只供前端画条；undo_failed 不带。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lifetime_ms: Option<u64>,
+    /// 用户已关闭本卡展示（#214）：只出现 true，只在 expired / undo_failed / closed 上。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dismissed: Option<bool>,
 }
 
 impl AutoFitToastSnapshot {
@@ -124,8 +149,8 @@ impl AutoFitToastSnapshot {
         (&self.session_id, self.toast_seq, self.revision)
     }
 
-    /// 不变量（两端同源）：身份非空计数为正、失败态与截止/分类互补、
-    /// 非失败态截止落在 (issued, issued+cap]、held 当且仅当 shown 且截止在硬上限。
+    /// 不变量（两端同源）：身份非空计数为正、失败态与截止/分类互补、非失败态截止晚于签发、
+    /// held 当且仅当 shown 且带 hold（#214 起不再有 60 秒硬上限）。
     pub fn validate(&self) -> Result<(), IpcError> {
         let invalid = |field: &str| IpcError::invalid_argument(field, "invalid_toast_snapshot");
         if !contracts_compatible(&self.contract_version, CONTRACT_VERSION) {
@@ -149,20 +174,52 @@ impl AutoFitToastSnapshot {
         if failed != self.expires_at_ms.is_none() || failed != self.failure_category.is_some() {
             return Err(invalid("failureCategory"));
         }
-        match self.expires_at_ms {
-            Some(expires) => {
-                let cap = self.issued_at_ms + AUTO_FIT_HARD_CAP_MS;
-                if expires <= self.issued_at_ms || expires > cap {
-                    return Err(invalid("expiresAtMs"));
-                }
-                if self.held && (self.phase != AutoFitToastPhase::Shown || expires != cap) {
-                    return Err(invalid("held"));
-                }
-            }
-            None if self.held => return Err(invalid("held")),
-            None => {}
+        if self
+            .expires_at_ms
+            .is_some_and(|expires| expires <= self.issued_at_ms)
+        {
+            return Err(invalid("expiresAtMs"));
         }
-        Ok(())
+        self.validate_hover_fields(&invalid)?;
+        self.validate_close_fields(&invalid)
+    }
+
+    /// held ↔ hold 同进退，且只能出现在 shown 上；hold 内部算术与截止对齐。
+    fn validate_hover_fields(&self, invalid: &dyn Fn(&str) -> IpcError) -> Result<(), IpcError> {
+        if self.held != self.hold.is_some() || (self.held && self.phase != AutoFitToastPhase::Shown)
+        {
+            return Err(invalid("held"));
+        }
+        let Some(hold) = self.hold else {
+            return Ok(());
+        };
+        let aligned = hold.started_at_ms >= self.issued_at_ms
+            && hold.resume_at_ms == hold.started_at_ms + AUTO_FIT_HOLD_PAUSE_CAP_MS
+            && hold.remaining_ms >= 1
+            && self.expires_at_ms == Some(hold.resume_at_ms + hold.remaining_ms);
+        if aligned {
+            Ok(())
+        } else {
+            Err(invalid("hold"))
+        }
+    }
+
+    /// lifetimeMs 为正且 undo_failed 必无；dismissed 只能是 true 且只在 expired / undo_failed / closed。
+    fn validate_close_fields(&self, invalid: &dyn Fn(&str) -> IpcError) -> Result<(), IpcError> {
+        if self.lifetime_ms == Some(0)
+            || (self.lifetime_ms.is_some() && self.phase == AutoFitToastPhase::UndoFailed)
+        {
+            return Err(invalid("lifetimeMs"));
+        }
+        let dismiss_allowed = matches!(
+            self.phase,
+            AutoFitToastPhase::Expired | AutoFitToastPhase::UndoFailed | AutoFitToastPhase::Closed
+        );
+        match self.dismissed {
+            None => Ok(()),
+            Some(true) if dismiss_allowed => Ok(()),
+            Some(_) => Err(invalid("dismissed")),
+        }
     }
 }
 
@@ -187,7 +244,7 @@ pub struct OpenMainForUndoRequest {
     pub expected_revision: u64,
 }
 
-/// 悬停动作：进入 hold（续到硬上限）、离开 release（2000ms 与硬上限双封顶）。
+/// 悬停动作：进入 hold 暂停倒计时（单次最多 30 秒）、离开 release 接着走剩余时长（#214）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AutoFitHoldAction {
@@ -296,6 +353,116 @@ pub enum AutoFitHoldResult {
 pub struct SetAutoFitToastHoldResponse {
     pub result: AutoFitHoldResult,
     pub toast: Option<AutoFitToastSnapshot>,
+}
+
+/// 逐卡关闭请求（#214）：与撤销同为绑定四字段，精确键集；只关展示，不碰撤销记录。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DismissAutoFitToastRequest {
+    pub session_id: String,
+    pub toast_id: String,
+    pub undo_token: String,
+    pub expected_revision: u64,
+}
+
+impl DismissAutoFitToastRequest {
+    pub fn validate(&self) -> Result<(), IpcError> {
+        validate_bound_fields(
+            &self.session_id,
+            &self.toast_id,
+            &self.undo_token,
+            self.expected_revision,
+        )
+    }
+}
+
+/// 关闭结果枚举（见 77 号契约 #214 一节的耦合表）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DismissAutoFitToastResult {
+    Dismissed,
+    AlreadyDismissed,
+    AlreadyEnded,
+    StaleState,
+}
+
+/// 关闭响应：只回提示快照。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DismissAutoFitToastResponse {
+    pub result: DismissAutoFitToastResult,
+    pub toast: Option<AutoFitToastSnapshot>,
+}
+
+impl DismissAutoFitToastResponse {
+    /// 结果与快照相位/关闭标记的耦合（两端校验器同源）：
+    /// dismissed → 带标记的 expired/undo_failed；already_dismissed → 带标记的 expired/undo_failed/closed；
+    /// already_ended → 不带标记的 consumed/expired/superseded/closed；stale_state 不约束。
+    pub fn validate(&self) -> Result<(), IpcError> {
+        let invalid = || IpcError::invalid_argument("toast", "invalid_dismiss_response");
+        if let Some(toast) = &self.toast {
+            toast.validate()?;
+        }
+        let allowed: &[AutoFitToastPhase] = match self.result {
+            DismissAutoFitToastResult::StaleState => return Ok(()),
+            DismissAutoFitToastResult::Dismissed => {
+                &[AutoFitToastPhase::Expired, AutoFitToastPhase::UndoFailed]
+            }
+            DismissAutoFitToastResult::AlreadyDismissed => &[
+                AutoFitToastPhase::Expired,
+                AutoFitToastPhase::UndoFailed,
+                AutoFitToastPhase::Closed,
+            ],
+            DismissAutoFitToastResult::AlreadyEnded => &[
+                AutoFitToastPhase::Consumed,
+                AutoFitToastPhase::Expired,
+                AutoFitToastPhase::Superseded,
+                AutoFitToastPhase::Closed,
+            ],
+        };
+        let toast = self.toast.as_ref().ok_or_else(invalid)?;
+        let wants_mark = self.result != DismissAutoFitToastResult::AlreadyEnded;
+        if !allowed.contains(&toast.phase) || (toast.dismissed == Some(true)) != wants_mark {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+}
+
+/// 提示面续租请求（#214）：水位规则同空面报告，但两项都必须 ≥1，精确键集。
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RenewToastSurfaceLeaseRequest {
+    pub session_id: String,
+    pub last_toast_seq: u64,
+    pub last_revision: u64,
+}
+
+impl RenewToastSurfaceLeaseRequest {
+    pub fn validate(&self) -> Result<(), IpcError> {
+        if self.session_id.is_empty() || self.last_toast_seq == 0 || self.last_revision == 0 {
+            return Err(IpcError::invalid_argument(
+                "request",
+                "invalid_request_shape",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RenewToastSurfaceLeaseResult {
+    Renewed,
+    NotNeeded,
+    StaleState,
+}
+
+/// 续租响应只有 result，不回带快照或时刻。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RenewToastSurfaceLeaseResponse {
+    pub result: RenewToastSurfaceLeaseResult,
 }
 
 /// 开主窗结果枚举（仅 undo_failed 且四元组全合才 opened；快照与修订不变）。

@@ -4,10 +4,10 @@
 use super::super::auto_fit_toast::{AutoFitToastService, BoundUndoBegin, ToastEffects};
 use crate::ipc::auto_fit::{
     failure_category_for_reason_code, logical_fitted_size, reject_forbidden_fields, require_caller,
-    AutoFitAction, AutoFitHoldAction, AutoFitToastPhase, FailureCategory, FittedSize,
-    OpenMainForUndoRequest, OpenMainForUndoResult, ReportToastSurfaceEmptyRequest,
-    ReportToastSurfaceEmptyResult, SetAutoFitToastHoldRequest, UndoAutoFitToastRequest,
-    UndoAutoFitToastResult, AUTO_FIT_TOAST_LABEL, MAIN_WINDOW_LABEL,
+    AutoFitAction, AutoFitHoldAction, AutoFitHoldResult, AutoFitToastHold, AutoFitToastPhase,
+    FailureCategory, FittedSize, OpenMainForUndoRequest, OpenMainForUndoResult,
+    ReportToastSurfaceEmptyRequest, ReportToastSurfaceEmptyResult, SetAutoFitToastHoldRequest,
+    UndoAutoFitToastRequest, UndoAutoFitToastResult, AUTO_FIT_TOAST_LABEL, MAIN_WINDOW_LABEL,
 };
 
 const SESSION: &str = "session-1";
@@ -79,6 +79,9 @@ fn 授权矩阵八乘四与样例逐格一致() {
                     AutoFitAction::SetAutoFitToastHold => "command:set_auto_fit_toast_hold",
                     AutoFitAction::OpenMainForUndo => "command:open_main_for_undo",
                     AutoFitAction::ReportToastSurfaceEmpty => "command:report_toast_surface_empty",
+                    // #214 两个新动作由 m3a-toast-hover-v1.json 的授权矩阵另行锁定，不在本表。
+                    AutoFitAction::DismissAutoFitToast => "command:dismiss_auto_fit_toast",
+                    AutoFitAction::RenewToastSurfaceLease => "command:renew_toast_surface_lease",
                     AutoFitAction::AutoFitStateChangedEvent => "event:ipc://auto-fit-state-changed",
                     AutoFitAction::AutoFitToastChangedEvent => "event:ipc://auto-fit-toast-changed",
                 };
@@ -236,7 +239,7 @@ fn 服务层到期推进与过期不撤销() {
 }
 
 #[test]
-fn 服务层悬停保活_双封顶与触顶过期() {
+fn 服务层悬停暂停_冻结剩余并按剩余接着走() {
     let mut svc = service();
     let snap = issued(&mut svc);
     let req = |action, revision| SetAutoFitToastHoldRequest {
@@ -247,33 +250,44 @@ fn 服务层悬停保活_双封顶与触顶过期() {
         action,
     };
     let mut effects = ToastEffects::default();
+    // 签发 1000、截止 11000；2000 进入：冻结剩余 9000，暂停到 32000，截止 = 2000 + 30000 + 9000。
     let held = svc.set_hold(&req(AutoFitHoldAction::Hold, 1), 2000, &mut effects);
     let toast = held.toast.clone().unwrap();
-    assert!(toast.held && toast.expires_at_ms == Some(61_000) && toast.revision == 2);
-    let again = svc.set_hold(&req(AutoFitHoldAction::Hold, 2), 3000, &mut effects);
+    assert_eq!(held.result, AutoFitHoldResult::Held);
+    assert!(toast.held && toast.revision == 2 && toast.expires_at_ms == Some(41_000));
     assert_eq!(
-        again.toast.unwrap().revision,
-        2,
-        "已悬停再 hold 幂等不改修订"
+        toast.hold,
+        Some(AutoFitToastHold {
+            started_at_ms: 2000,
+            resume_at_ms: 32_000,
+            remaining_ms: 9000
+        })
     );
+    assert_eq!(toast.lifetime_ms, Some(10_000));
+    let again = svc.set_hold(&req(AutoFitHoldAction::Hold, 2), 3000, &mut effects);
+    assert_eq!(again.result, AutoFitHoldResult::AlreadyHeld);
+    assert_eq!(again.toast.unwrap().revision, 2, "已悬停再 hold 不续期");
+    // 暂停期内（5000 < 32000）离开：截止 = now + 冻结的剩余。
     let released = svc.set_hold(&req(AutoFitHoldAction::Release, 2), 5000, &mut effects);
     let toast = released.toast.unwrap();
-    assert!(!toast.held && toast.expires_at_ms == Some(7000) && toast.revision == 3);
+    assert!(!toast.held && toast.hold.is_none() && toast.revision == 3);
+    assert_eq!(toast.expires_at_ms, Some(14_000));
     let rel2 = svc.set_hold(&req(AutoFitHoldAction::Release, 3), 5500, &mut effects);
+    assert_eq!(rel2.result, AutoFitHoldResult::AlreadyReleased);
     assert_eq!(rel2.toast.unwrap().revision, 3, "未悬停再 release 幂等");
-    // release 宽限越过硬上限时精确夹紧到 issued+60000。
-    let _ = svc.set_hold(&req(AutoFitHoldAction::Hold, 3), 6000, &mut effects);
-    let clamped = svc.set_hold(&req(AutoFitHoldAction::Release, 4), 60_000, &mut effects);
-    let toast = clamped.toast.unwrap();
-    assert_eq!(
-        toast.expires_at_ms,
-        Some(61_000),
-        "2000ms 宽限不得越过硬上限"
-    );
-    // 持续悬停触顶：达硬上限后 hold 先推进 expired。
-    let _ = svc.set_hold(&req(AutoFitHoldAction::Hold, 5), 60_500, &mut effects);
-    let mut effects2 = ToastEffects::default();
-    let topped = svc.set_hold(&req(AutoFitHoldAction::Hold, 6), 61_000, &mut effects2);
+    // 第二次悬停单独计 30 秒，不受签发 60 秒内的任何上限约束：6000 进入，剩余 8000。
+    let second = svc.set_hold(&req(AutoFitHoldAction::Hold, 3), 6000, &mut effects);
+    assert_eq!(second.toast.unwrap().expires_at_ms, Some(44_000));
+    // 暂停期满后离开（36000 = resumeAt）：倒数已恢复，截止不变。
+    let late = svc.set_hold(&req(AutoFitHoldAction::Release, 4), 36_000, &mut effects);
+    let toast = late.toast.unwrap();
+    assert!(!toast.held && toast.expires_at_ms == Some(44_000) && toast.revision == 5);
+    // 37000 再悬停：剩余 7000，截止 37000 + 30000 + 7000 = 74000；一直悬停到截止，
+    // 到点后 release 先推进 expired。
+    let third = svc.set_hold(&req(AutoFitHoldAction::Hold, 5), 37_000, &mut effects);
+    assert_eq!(third.toast.unwrap().expires_at_ms, Some(74_000));
+    let topped = svc.set_hold(&req(AutoFitHoldAction::Release, 6), 74_000, &mut effects);
+    assert_eq!(topped.result, AutoFitHoldResult::Expired);
     assert_eq!(topped.toast.unwrap().phase, AutoFitToastPhase::Expired);
 }
 
@@ -326,7 +340,11 @@ fn 服务层开主窗仅失败态且修订相等() {
     svc.sync_abandoned(Some(1), 3000, &mut effects);
     let closed = svc.latest().unwrap();
     assert_eq!(closed.phase, AutoFitToastPhase::Closed);
-    assert_eq!(closed.expires_at_ms, Some(61_000));
+    assert_eq!(
+        closed.expires_at_ms,
+        Some(3000),
+        "closed 的数值截止恢复为 max(now, issued+1)，不再有 60 秒硬上限"
+    );
     assert_eq!(closed.failure_category, None);
     assert_eq!(
         svc.open_main_for_undo(&open_req(4)).result,

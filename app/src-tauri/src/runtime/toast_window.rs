@@ -37,8 +37,6 @@ const TOAST_MARGIN_LOGICAL: f64 = 12.0;
 pub(super) const MAIN_THREAD_TIMEOUT: Duration = Duration::from_secs(5);
 /// 到期看护轮询间隔（毫秒）。
 const EXPIRY_POLL_MS: u64 = 100;
-/// 到期看护最多轮询次数（覆盖 60s 硬上限并留余量）。
-const EXPIRY_MAX_POLLS: u32 = 700;
 
 /// 纯几何：按主屏工作区与缩放算提示窗物理矩形（右下角，边距 12 逻辑像素）。
 /// 缩放异常回退 1.0；窗比工作区大时夹紧到工作区左上角，不越出屏幕。
@@ -171,23 +169,22 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
 
     /// 到期看护：轮询推进 shown → expired（对每次 hold/release 都按最新截止重判），
     /// 提示被取代/转终态/会话无此轮次时自行退出，绝不空转常驻。
+    /// #214 起没有 60 秒硬上限，反复悬停可让同一张卡展示更久，所以不再按轮询次数截断，
+    /// 只由相位退出。
     fn spawn_toast_expiry_watcher(&self, toast_id: String, toast_seq: u64) {
         let runtime = self.clone();
-        std::thread::spawn(move || {
-            for _ in 0..EXPIRY_MAX_POLLS {
-                std::thread::sleep(Duration::from_millis(EXPIRY_POLL_MS));
-                if runtime.expire_auto_fit_toast_if_due() {
-                    break;
-                }
-                let latest = runtime.lock_toast_service().latest();
-                match latest {
-                    Some(snapshot)
-                        if snapshot.toast_id == toast_id
-                            && snapshot.toast_seq == toast_seq
-                            && snapshot.phase == crate::ipc::auto_fit::AutoFitToastPhase::Shown => {
-                    }
-                    _ => break,
-                }
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_millis(EXPIRY_POLL_MS));
+            if runtime.expire_auto_fit_toast_if_due() {
+                break;
+            }
+            let latest = runtime.lock_toast_service().latest();
+            match latest {
+                Some(snapshot)
+                    if snapshot.toast_id == toast_id
+                        && snapshot.toast_seq == toast_seq
+                        && snapshot.phase == crate::ipc::auto_fit::AutoFitToastPhase::Shown => {}
+                _ => break,
             }
         });
     }
