@@ -24,13 +24,14 @@ interface Pending {
 function harness(
   initial: ToastHeightBaseline | null = baseline(),
   documentState: ToastHeightDocumentState = { disabled: false },
-  repull: () => Promise<void> = () => Promise.resolve(),
 ) {
   const state = {
     baseline: initial,
     frames: [] as Array<() => void>,
     sent: [] as Pending[],
     repulls: 0,
+    deferRepull: false,
+    pendingRepulls: [] as Array<() => void>,
     seq: 0,
   };
   const reporter = new ToastHeightReporter({
@@ -41,7 +42,10 @@ function harness(
       }),
     repull: () => {
       state.repulls += 1;
-      return repull();
+      if (!state.deferRepull) {
+        return Promise.resolve();
+      }
+      return new Promise<void>((resolve) => state.pendingRepulls.push(resolve));
     },
     requestFrame: (callback) => {
       state.frames.push(callback);
@@ -81,14 +85,6 @@ function baseline(patch: Partial<ToastHeightBaseline> = {}): ToastHeightBaseline
 
 const heights = (sent: Pending[]) => sent.map((item) => item.request.contentHeight);
 const seqs = (sent: Pending[]) => sent.map((item) => item.request.layoutSeq);
-
-function deferredRepull() {
-  let finish!: () => void;
-  const promise = new Promise<void>((resolve) => {
-    finish = resolve;
-  });
-  return { promise, finish };
-}
 
 describe("提示高度报告", () => {
   it("旧后端（无基线）不发，沿用原布局", () => {
@@ -200,6 +196,57 @@ describe("提示高度报告", () => {
     expect(state.sent).toHaveLength(2);
   });
 
+  it.each(["inactive", "limited"] as const)(
+    "stale_state 的重拉迟到：期间新报告回 %s 后不再强制重发",
+    async (result) => {
+      const { state, reporter, frame, answer } = harness();
+      state.deferRepull = true;
+      reporter.setHeight(140);
+      frame();
+      await answer(0, "stale_state");
+      expect(state.repulls).toBe(1);
+      reporter.setHeight(68);
+      frame();
+      await answer(1, result);
+      state.pendingRepulls.forEach((resolve) => resolve());
+      await flush();
+      frame();
+      expect(seqs(state.sent)).toEqual([1, 2]);
+    },
+  );
+
+  it("stale_state 的重拉期间没有新发送时，完成后仍按新基线重测一次", async () => {
+    const { state, reporter, frame, answer } = harness();
+    state.deferRepull = true;
+    reporter.setHeight(140);
+    frame();
+    await answer(0, "stale_state");
+    state.baseline = baseline({ lastRevision: 4 });
+    state.pendingRepulls.forEach((resolve) => resolve());
+    await flush();
+    frame();
+    expect(seqs(state.sent)).toEqual([1, 2]);
+    expect(state.sent[1].request.lastRevision).toBe(4);
+  });
+
+  it.each([
+    { surfaceEpoch: "1".repeat(32) },
+    { sessionId: "session-2" },
+  ])("重拉跨身份完成时，旧报告不安排强制重测（%o）", async (patch) => {
+    const { state, reporter, frame, answer } = harness();
+    state.deferRepull = true;
+    reporter.setHeight(68);
+    frame();
+    await answer(0, "stale_state");
+    state.baseline = baseline(patch);
+    state.pendingRepulls.forEach((resolve) => resolve());
+    await flush();
+    expect(state.frames).toHaveLength(0);
+    reporter.baselineChanged();
+    frame();
+    expect(seqs(state.sent)).toEqual([1, 2]);
+  });
+
   it("旧响应丢弃：已有更新报告时，迟到的 stale_state 不触发拉取", async () => {
     const { state, reporter, frame, answer } = harness();
     reporter.setHeight(140);
@@ -208,39 +255,6 @@ describe("提示高度报告", () => {
     frame();
     await answer(0, "stale_state");
     expect(state.repulls).toBe(0);
-  });
-
-  it.each(["inactive", "limited"] as const)("新报告返回 %s 后，旧重拉完成不会强制再发", async (result) => {
-    const repull = deferredRepull();
-    const { state, reporter, frame, answer } = harness(baseline(), undefined, () => repull.promise);
-    reporter.setHeight(68);
-    frame();
-    await answer(0, "stale_state");
-    expect(state.repulls).toBe(1);
-
-    reporter.setHeight(72);
-    frame();
-    await answer(1, result);
-    repull.finish();
-    await flush();
-    frame();
-
-    expect(seqs(state.sent)).toEqual([1, 2]);
-  });
-
-  it("重拉跨文档完成时，旧报告不安排强制重测", async () => {
-    const repull = deferredRepull();
-    const { state, reporter, frame, answer } = harness(baseline(), undefined, () => repull.promise);
-    reporter.setHeight(68);
-    frame();
-    await answer(0, "stale_state");
-    state.baseline = baseline({ surfaceEpoch: "1".repeat(32) });
-    repull.finish();
-    await flush();
-    expect(state.frames).toHaveLength(0);
-    reporter.baselineChanged();
-    frame();
-    expect(seqs(state.sent)).toEqual([1, 2]);
   });
 
   it("未注册或鉴权被拒即停用本文档的高度扩展", async () => {
