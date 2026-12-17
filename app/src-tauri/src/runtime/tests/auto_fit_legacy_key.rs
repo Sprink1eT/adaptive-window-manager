@@ -179,12 +179,53 @@ fn stale_create_before_resume_watermark_leaves_legacy_migration_untouched() {
     );
 }
 
+/// 交错用例的安全时限：只防测试挂死，不参与判定先后。
+const SAFETY: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// 在 FakeStore 读或写指定键处装一次性停靠点，返回（已进入通知, 放行发送端）。
+fn gate_store(
+    slot: &std::sync::Mutex<Option<super::StoreGate>>,
+    app_key: &str,
+) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    *slot.lock().unwrap() = Some(super::StoreGate {
+        app_key: app_key.to_owned(),
+        entered: entered_tx,
+        release: release_rx,
+    });
+    (entered_rx, release_tx)
+}
+
+/// 在独立线程走观察入口（同观察线程：先资格检查与迁移，再发现）。
+fn spawn_create(
+    runtime: &FakeRuntime,
+    generation: u64,
+    window_raw: u64,
+    times: (u64, u64),
+) -> std::thread::JoinHandle<bool> {
+    let runtime = runtime.clone();
+    std::thread::spawn(move || {
+        runtime
+            .auto_fit_discover_observed(
+                generation,
+                new_key_gate(window_raw),
+                NewWindowOrigin::NewlyAppeared,
+                times,
+                FakeIdentity(7),
+                Some(NEW_KEY.to_owned()),
+                Some(LEGACY_KEY),
+            )
+            .is_some()
+    })
+}
+
 /// 资格检查与旧键落库须与暂停/恢复串行：CREATE 停在落库路径内时，
-/// 暂停切换不得越过它推进水位。
+/// 暂停切换不得越过它推进水位。用探针取得同步证据而非等固定时长：
+/// 切换线程到达串行锁时报告锁是否被占（须等待）还是可直接越过。
 #[test]
 fn pause_resume_cannot_slip_between_eligibility_check_and_migration() {
     use std::sync::mpsc;
-    use std::time::Duration;
 
     let (runtime, rig) = build_runtime(LaunchMode::Normal, false);
     rig.store
@@ -192,68 +233,89 @@ fn pause_resume_cannot_slip_between_eligibility_check_and_migration() {
         .unwrap();
     assert!(runtime.set_auto_fit_dev_enabled(true));
     let (_, generation) = runtime.auto_fit_switch();
-    let (entered_tx, entered_rx) = mpsc::channel();
-    let (release_tx, release_rx) = mpsc::channel();
-    *rig.store.get_gate.lock().unwrap() = Some(super::GetGate {
-        app_key: NEW_KEY.to_owned(),
-        entered: entered_tx,
-        release: release_rx,
-    });
-
-    let create_runtime = runtime.clone();
-    let create = std::thread::spawn(move || {
-        create_runtime
-            .auto_fit_discover_observed(
-                generation,
-                new_key_gate(305),
-                NewWindowOrigin::NewlyAppeared,
-                (950, 960),
-                FakeIdentity(7),
-                Some(NEW_KEY.to_owned()),
-                Some(LEGACY_KEY),
-            )
-            .is_some()
-    });
-    entered_rx
-        .recv_timeout(Duration::from_secs(5))
+    let (entered, release) = gate_store(&rig.store.get_gate, NEW_KEY);
+    let create = spawn_create(&runtime, generation, 305, (950, 960));
+    entered
+        .recv_timeout(SAFETY)
         .expect("CREATE 应已通过资格检查并停在落库路径");
 
+    let (probe_tx, probe_rx) = mpsc::channel();
+    *runtime.inner.auto_fit.admission_probe.lock().unwrap() = Some(probe_tx);
     let toggle_runtime = runtime.clone();
-    let (done_tx, done_rx) = mpsc::channel();
-    let toggler = std::thread::spawn(move || {
-        let paused = toggle_runtime.toggle_pause();
-        let resumed = toggle_runtime.toggle_pause();
-        done_tx.send(paused && resumed).unwrap();
-    });
-    assert!(
-        done_rx.recv_timeout(Duration::from_millis(300)).is_err(),
-        "资格检查后、落库前，暂停与恢复不得完成并推进水位"
-    );
-
-    release_tx.send(()).unwrap();
+    let toggler =
+        std::thread::spawn(move || toggle_runtime.toggle_pause() && toggle_runtime.toggle_pause());
+    // 探针只在切换线程真正进入暂停切换、到达串行锁时发出，先后由锁状态决定。
+    let waited = probe_rx
+        .recv_timeout(SAFETY)
+        .expect("切换线程应已开始并到达迁移/水位串行锁");
+    // 若在等待，则在放行前暂停标志与水位都不可能被改。
+    let paused_meanwhile = runtime.auto_fit_paused();
+    release.send(()).unwrap();
     // 放行后：该 CREATE 在暂停之前合格，迁移先于水位推进；其后的发现检查仍可拒绝。
     let _ = create.join().unwrap();
-    assert!(done_rx.recv_timeout(Duration::from_secs(5)).unwrap());
-    toggler.join().unwrap();
+    assert!(toggler.join().unwrap(), "暂停与恢复随后都应完成");
+    assert!(waited, "资格检查后、落库前，暂停切换必须等待而不能越过");
+    assert!(!paused_meanwhile, "落库完成前暂停标志不得改变");
+    assert_eq!(
+        rig.store.get_manual_geometry(NEW_KEY),
+        Some(record(NEW_KEY, 800)),
+        "合格时已准入的迁移照常落库"
+    );
     // 水位推进之后到达的、水位前出现的迟到 CREATE 不得再产生任何副作用。
     let puts_before = rig
         .store
         .manual_puts
         .load(std::sync::atomic::Ordering::SeqCst);
-    let late = runtime.auto_fit_discover_observed(
-        generation,
-        new_key_gate(306),
-        NewWindowOrigin::NewlyAppeared,
-        (951, 1010),
-        FakeIdentity(7),
-        Some(NEW_KEY.to_owned()),
-        Some(LEGACY_KEY),
-    );
-    assert!(late.is_none());
+    assert!(!spawn_create(&runtime, generation, 306, (951, 1010))
+        .join()
+        .unwrap());
     assert_eq!(
         rig.store
             .manual_puts
             .load(std::sync::atomic::Ordering::SeqCst),
         puts_before
+    );
+}
+
+/// 迁移落库被存储阻塞（SQLite 忙等、磁盘慢）时，主线程托盘入口只登记意图，
+/// 绝不等存储：两类切换登记与快照读取都须在存储放行前返回。
+#[test]
+fn tray_requests_return_while_migration_write_is_blocked() {
+    use std::sync::mpsc;
+
+    let (runtime, rig) = build_runtime(LaunchMode::Normal, false);
+    rig.store
+        .put_manual_geometry(&record(LEGACY_KEY, 800))
+        .unwrap();
+    assert!(runtime.set_auto_fit_dev_enabled(true));
+    let (_, generation) = runtime.auto_fit_switch();
+    let (entered, release) = gate_store(&rig.store.put_gate, NEW_KEY);
+    let create = spawn_create(&runtime, generation, 307, (950, 960));
+    entered
+        .recv_timeout(SAFETY)
+        .expect("CREATE 应已准入并停在新键写入");
+
+    let main = runtime.clone();
+    let (done_tx, done_rx) = mpsc::channel();
+    let main_thread = std::thread::spawn(move || {
+        main.request_auto_fit_toggle();
+        main.request_pause_toggle();
+        let _ = main.tray_refresh_snapshot();
+        done_tx.send(()).unwrap();
+    });
+    // 写入在整个等待期内都停着：登记若需等存储，必然超过安全时限。
+    // 放行前本线程不碰任何运行时锁，失败时也只报错不挂死。
+    let returned = done_rx.recv_timeout(SAFETY);
+    release.send(()).unwrap();
+    main_thread.join().unwrap();
+    let _ = create.join().unwrap();
+    returned.expect("存储写入未放行时，主线程托盘登记必须已返回");
+    // 后台线程随后按序处理两次登记：暂停生效、开关关闭，已准入的迁移照常落库。
+    runtime.stop_tray_toggles();
+    assert!(runtime.auto_fit_paused());
+    assert!(!runtime.is_auto_fit_dev_enabled());
+    assert_eq!(
+        rig.store.get_manual_geometry(NEW_KEY),
+        Some(record(NEW_KEY, 800))
     );
 }

@@ -91,6 +91,16 @@ pub struct AutoFitState {
     pub(super) pause_transition: Mutex<()>,
     /// 安装、分发与写入收尾相互串行；退出只在后台获取。
     pub(super) lifecycle: Mutex<()>,
+    /// 迁移/水位串行锁（#232）：「新窗资格检查 + 旧键迁移落库」与暂停/恢复的
+    /// 标志和水位推进互斥。持有者可做存储与日志 I/O，所以主线程绝不获取它：
+    /// 只有观察线程与托盘切换后台线程会等它。
+    /// 全仓锁序：lifecycle → resume_admission → tray_state；
+    /// pause_transition → resume_admission → tray_state。持有它时不得再取
+    /// lifecycle、pause_transition、策略或撤销锁，也不得等窗口后端或其他线程。
+    pub(super) resume_admission: Mutex<()>,
+    /// 测试探针：暂停切换到达串行锁时报告是否须等待（true = 已被占用）。
+    #[cfg(test)]
+    pub(crate) admission_probe: Mutex<Option<std::sync::mpsc::Sender<bool>>>,
     pub(super) install: std::sync::OnceLock<Box<dyn Fn(u64) -> bool + Send + Sync>>,
     #[cfg(windows)]
     pub(super) observation_tap: Mutex<Option<ObservationTap>>,
@@ -127,6 +137,9 @@ impl AutoFitState {
             observation: Arc::new(Mutex::new(None)),
             pause_transition: Mutex::new(()),
             lifecycle: Mutex::new(()),
+            resume_admission: Mutex::new(()),
+            #[cfg(test)]
+            admission_probe: Mutex::new(None),
             install: std::sync::OnceLock::new(),
             #[cfg(windows)]
             observation_tap: Mutex::new(None),

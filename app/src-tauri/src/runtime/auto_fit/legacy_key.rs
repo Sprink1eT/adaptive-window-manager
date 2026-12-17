@@ -11,7 +11,7 @@ use crate::runtime::{store_error_kind, AppRuntime, StorePort};
 impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
     /// 新键无记录、旧键有记录时复制一次；旧行保留不删，便于回退旧版本。
     /// `legacy_key` 只来自观察层对同一已核实进程的当下路径。
-    /// 返回迁移到的记录；预热缓存与日志由调用方在释放托盘锁后完成。
+    /// 返回迁移到的记录；预热缓存与成功日志由调用方在释放串行锁后完成。
     fn auto_fit_copy_legacy_record(
         &self,
         serial: u64,
@@ -69,10 +69,10 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
         app_key_text: Option<String>,
         legacy_key: Option<&str>,
     ) -> Option<PendingAutoFit<B>> {
-        // 代次与恢复水位的资格检查和旧键落库同处托盘状态锁内（见
+        // 代次与恢复水位的资格检查和旧键落库同处迁移/水位串行锁内（见
         // `with_eligible_since_resume`）：迟到 CREATE 不得产生迁移副作用，
-        // 暂停/恢复也不能插在检查与落库之间。观察分发已持 lifecycle 锁，
-        // 此处代次不会变。
+        // 暂停/恢复也不能插在检查与落库之间；该锁不归主线程获取，落库遇
+        // 数据库忙等也不拖住托盘。观察分发已持 lifecycle 锁，此处代次不会变。
         let serial = gate.window_id.raw();
         let migrated = if self.auto_fit_switch().1 == source_generation {
             self.with_eligible_since_resume(times.0, || {

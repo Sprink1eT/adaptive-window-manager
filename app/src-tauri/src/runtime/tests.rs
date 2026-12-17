@@ -87,14 +87,34 @@ pub(crate) struct FakeStore {
     pub manual_puts: std::sync::atomic::AtomicUsize,
     pub closed: std::sync::atomic::AtomicBool,
     /// 可控交错：首次读取指定键时通知 `entered` 并停到 `release` 收到信号。
-    pub get_gate: Mutex<Option<GetGate>>,
+    pub get_gate: Mutex<Option<StoreGate>>,
+    /// 同上，停在首次写入指定键处（模拟 SQLite 忙等或磁盘阻塞）。
+    pub put_gate: Mutex<Option<StoreGate>>,
 }
 
-/// `FakeStore::get_gate` 的一次性停靠点。
-pub(crate) struct GetGate {
+/// `FakeStore` 读写路径上的一次性停靠点。
+pub(crate) struct StoreGate {
     pub app_key: String,
     pub entered: std::sync::mpsc::Sender<()>,
     pub release: std::sync::mpsc::Receiver<()>,
+}
+
+impl StoreGate {
+    /// 命中指定键时取出停靠点，通知已进入并阻塞到放行。
+    fn pass(slot: &Mutex<Option<StoreGate>>, app_key: &str) {
+        let gate = {
+            let mut slot = slot.lock().unwrap();
+            if slot.as_ref().is_some_and(|gate| gate.app_key == app_key) {
+                slot.take()
+            } else {
+                None
+            }
+        };
+        if let Some(gate) = gate {
+            let _ = gate.entered.send(());
+            let _ = gate.release.recv();
+        }
+    }
 }
 
 impl FakeStore {
@@ -106,6 +126,7 @@ impl FakeStore {
             manual_puts: std::sync::atomic::AtomicUsize::new(0),
             closed: std::sync::atomic::AtomicBool::new(false),
             get_gate: Mutex::new(None),
+            put_gate: Mutex::new(None),
         }
     }
     fn err() -> StoreError {
@@ -170,18 +191,7 @@ impl StorePort for FakeStore {
     }
 
     fn get_manual_geometry(&self, app_key: &str) -> Option<wm_store::ManualGeometry> {
-        let gate = {
-            let mut slot = self.get_gate.lock().unwrap();
-            if slot.as_ref().is_some_and(|gate| gate.app_key == app_key) {
-                slot.take()
-            } else {
-                None
-            }
-        };
-        if let Some(gate) = gate {
-            let _ = gate.entered.send(());
-            let _ = gate.release.recv();
-        }
+        StoreGate::pass(&self.get_gate, app_key);
         self.inner
             .lock()
             .unwrap()
@@ -193,6 +203,7 @@ impl StorePort for FakeStore {
         &self,
         record: &wm_store::ManualGeometry,
     ) -> Result<wm_store::ManualGeometry, StoreError> {
+        StoreGate::pass(&self.put_gate, &record.app_key);
         self.manual_puts
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.inner
