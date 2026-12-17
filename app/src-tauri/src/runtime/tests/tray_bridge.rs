@@ -334,3 +334,32 @@ fn hotkey_changes_trigger_tray_refresh() {
         ]
     );
 }
+
+#[test]
+fn old_worker_refresh_arriving_after_pause_does_not_revert_menu() {
+    let (runtime, _rig) = build_runtime(LaunchMode::Normal, false);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let timeout = std::time::Duration::from_secs(2);
+    runtime.set_deferred_tray_refresh(move |read| tx.send(read).unwrap());
+    let worker = runtime.clone();
+    assert!(
+        std::thread::spawn(move || worker.set_auto_fit_dev_enabled(true))
+            .join()
+            .unwrap()
+    );
+    let old = rx.recv_timeout(timeout).unwrap();
+    let initial = old().unwrap();
+    assert_eq!(initial.auto_fit_checked, Some(true));
+    assert!(!initial.inputs.paused);
+    // 后台刚生成的开关刷新最后才到达。先在主线程处理暂停，再执行旧回调。
+    assert!(runtime.toggle_pause());
+    let pause = rx.recv_timeout(timeout).unwrap();
+    let current = pause().unwrap();
+    assert!(current.inputs.paused);
+    assert_eq!(old(), Some(current), "迟到刷新不可把已暂停重新画成活跃");
+    runtime.shutdown();
+    assert!(old().is_none(), "退出后不得重建菜单");
+    let weak = Arc::downgrade(&runtime.inner);
+    drop(runtime);
+    assert!(weak.upgrade().is_none(), "刷新回调不得持有运行时强引用");
+}

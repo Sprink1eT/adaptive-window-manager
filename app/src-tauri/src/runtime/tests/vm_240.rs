@@ -381,6 +381,46 @@ fn run_case(case: &mut Case) {
         case.rt.auto_fit_switch() == (true, start_gen + 3)
     });
     println!("VM240 stage=toggle burst=3 generation_delta=3 final=enabled");
+    assert_ui_rechecks_pause(case);
+}
+
+// 将旧通知排入已占用的主线程，再让该线程先提交暂停。以原生托盘应用成功的日志核验顺序。
+fn assert_ui_rechecks_pause(case: &Case) {
+    let (ready, entered) = mpsc::channel();
+    let (resume, go) = mpsc::channel();
+    let (done, completed) = mpsc::channel();
+    let rt = case.rt.clone();
+    let gate = case.gate.clone();
+    case.app
+        .run_on_main_thread(move || {
+            let _ = ready.send(());
+            if go.recv_timeout(WAIT).is_err() {
+                return;
+            }
+            tray::dispatch_tray_menu_event(&rt, &gate, wm_core::tray::MENU_ID_TOGGLE_PAUSE);
+            let _ = done.send(());
+        })
+        .unwrap();
+    entered.recv_timeout(WAIT).unwrap();
+    case.rt.refresh_tray();
+    resume.send(()).unwrap();
+    completed.recv_timeout(WAIT).unwrap();
+    main_call(&case.app, |_| {});
+    let root = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap());
+    let log = std::fs::read_to_string(wm_core::log_dir(&root).join("adaptive-wm.log")).unwrap();
+    let last = log
+        .lines()
+        .rev()
+        .find(|s| s.contains("tray presentation items="))
+        .unwrap();
+    assert!(
+        last.contains("icon=paused paused=true auto_fit=on"),
+        "stale tray presentation after pause"
+    );
+    assert!(case.rt.auto_fit_snapshot_ipc().paused && !case.rt.auto_fit_switch().0);
+    case.menu(wm_core::tray::MENU_ID_TOGGLE_PAUSE);
+    assert!(case.rt.auto_fit_switch().0);
+    println!("VM240 stage=late_refresh native_menu_paused=true checked_preserved=true resume=true");
 }
 
 #[test]
@@ -489,6 +529,19 @@ fn vm_interleaving() {
     let ok = check.recv_timeout(WAIT).unwrap();
     let log = std::fs::read_to_string(wm_core::log_dir(&root).join("adaptive-wm.log")).unwrap();
     assert!(log.contains("runtime shutdown complete"));
+    if ok {
+        let expected = if std::env::var("VM_240").unwrap() == "red" {
+            1
+        } else {
+            2
+        };
+        let writes = log
+            .lines()
+            .filter(|l| l.contains("auto_fit window="))
+            .count();
+        assert_eq!(writes, expected);
+        println!("VM240 stage=audit expected_auto_fit_writes={expected} observed_auto_fit_writes={writes}");
+    }
     if !ok {
         for line in log
             .lines()

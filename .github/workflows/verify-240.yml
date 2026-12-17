@@ -69,7 +69,7 @@ jobs:
         run: |
           $ErrorActionPreference='Stop'
           $red='7a6f54ce525f7868199e1eecf97c49322251dfe1'
-          $green='d9886d1e07f7a57825a44bac5933bc9a9d4d6c88'
+          $green='f17a48737b56dfdf6a531bed0fe685b5003c659a'
           $fixture='app/src-tauri/src/runtime/tests/vm_240.rs'
           $registration='app/src-tauri/src/runtime/tests.rs'
           $files=@(git diff --name-only $red $green -- app/src-tauri/src)
@@ -86,7 +86,11 @@ jobs:
             Push-Location app/src-tauri
             if ($phase -eq 'green') {
               cargo test --locked --lib --features tauri/custom-protocol runtime::tests::auto_fit -- --test-threads=4
-              if ($LASTEXITCODE) {throw 'pure regression'}
+              if ($LASTEXITCODE) {throw 'auto-fit regression'}
+              cargo test --locked --lib --features tauri/custom-protocol runtime::tests::tray_bridge -- --test-threads=4
+              if ($LASTEXITCODE) {throw 'tray bridge regression'}
+              cargo test --locked --lib --features tauri/custom-protocol tray::tests -- --test-threads=4
+              if ($LASTEXITCODE) {throw 'tray regression'}
             }
             cargo test --locked --lib --features tauri/custom-protocol runtime::tests::vm_240::vm_interleaving -- --ignored --exact --test-threads=1 --nocapture
             if ($LASTEXITCODE) {throw "VM240 failure in $phase"}
