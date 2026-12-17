@@ -472,7 +472,8 @@ pub(crate) fn dispatch_tray_menu_event(
             runtime.request_tray_undo();
         }
         TrayDispatch::TogglePause => {
-            runtime.toggle_pause();
+            // 恢复要等已准入的旧键迁移落库（可能遇数据库忙等），主线程只登记意图（#232）。
+            runtime.request_pause_toggle();
         }
         TrayDispatch::OpenMain => {
             // 用户主动点击：本回调已在主线程，直接建窗（若不存在）并聚焦，

@@ -195,6 +195,7 @@ fn wait_is_one_shot_and_rechecks_every_gate() {
                     H1,
                     Some(super::AppKey {
                         text: "different".into(),
+                        legacy: None,
                     }),
                 ),
                 _ => unreachable!(),
