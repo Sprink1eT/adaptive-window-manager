@@ -190,11 +190,27 @@ export interface GetAutoFitStateResponse {
 
 export interface GetAutoFitToastStateResponse {
   toast: AutoFitToastSnapshot | null;
+  /**
+   * 提示页文档代次（#244）：支持高度报告的后端才附加，缺省表示旧后端，前端不发高度。
+   * 只用来拒绝旧文档的高度报告，不替代鉴权，不写日志。
+   */
+  surfaceEpoch?: string;
+}
+
+/** 文档代次：32 位小写十六进制不透明字符串（#244）。 */
+const SURFACE_EPOCH_PATTERN = /^[0-9a-f]{32}$/;
+
+export function parseSurfaceEpoch(value: unknown, field: string): string {
+  const text = stringOf(value, field);
+  if (!SURFACE_EPOCH_PATTERN.test(text)) {
+    fail(field);
+  }
+  return text;
 }
 
 const FORBIDDEN = new Set<string>(FORBIDDEN_FIELDS);
 
-function assertNoForbiddenKeys(value: unknown, field: string): void {
+export function assertNoForbiddenKeys(value: unknown, field: string): void {
   if (Array.isArray(value)) {
     value.forEach((item, index) => assertNoForbiddenKeys(item, `${field}[${index}]`));
     return;
@@ -355,9 +371,14 @@ export function parseGetAutoFitStateResponse(value: unknown): GetAutoFitStateRes
 export function parseGetAutoFitToastStateResponse(value: unknown): GetAutoFitToastStateResponse {
   assertNoForbiddenKeys(value, "response");
   const raw = recordOf(value, "response");
-  return {
+  const response: GetAutoFitToastStateResponse = {
     toast: raw.toast === null ? null : parseAutoFitToastSnapshot(raw.toast),
   };
+  // 旧后端不带此键：按 v1 沿用原布局。键存在但值非法（含 null、空串）整份响应按校验失败处理。
+  if (Object.hasOwn(raw, "surfaceEpoch")) {
+    response.surfaceEpoch = parseSurfaceEpoch(raw.surfaceEpoch, "response.surfaceEpoch");
+  }
+  return response;
 }
 
 function toastOf(raw: Record<string, unknown>): AutoFitToastSnapshot | null {

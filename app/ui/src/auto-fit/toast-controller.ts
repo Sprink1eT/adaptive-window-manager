@@ -19,6 +19,7 @@ import type {
   ReportToastSurfaceEmptyResponse,
 } from "../ipc/m3a-auto-fit-shapes";
 import type { Unsubscribe } from "../ipc/client";
+import type { ToastHeightBaseline } from "./toast-height-reporter";
 
 /** 提示窗此刻该画的内容。 */
 export type ToastView =
@@ -173,6 +174,14 @@ export class AutoFitToastController {
   private reconcilePending = false;
   private wrongSessionPushDuringReconcile = false;
 
+  /** #244 本文档代次（来自受信拉取，旧后端为 null）与定向快照唤醒计数。 */
+  private surfaceEpoch: string | null = null;
+  /** 当前文档代次下是否有受信快照：拉回 null 且期间无推送时为假，此时不报高度（契约：无快照不报告）。 */
+  private epochHasSnapshot = false;
+  private pushWake = 0;
+  /** 可信拉取确认已不存在的会话：之后迟到的该会话推送或响应一律当旧数据丢弃，可信拉取再拉回它才解除。 */
+  private retiredSessionId: string | null = null;
+  private readonly heightListeners = new Set<() => void>();
   private unsubscribe: Unsubscribe | null = null;
   private disposed = false;
   private readonly listeners = new Set<(view: ToastView) => void>();
@@ -227,10 +236,13 @@ export class AutoFitToastController {
     }
     this.pullPending = true;
     this.pushAdvancedDuringSync = false;
+    const wakeAtPull = this.pushWake;
     try {
       const response = await this.client.getToastState();
       if (!this.disposed) {
+        this.adoptEpoch(response.surfaceEpoch, response.toast !== null, wakeAtPull);
         this.applyPull(response.toast);
+        this.notifyHeight();
       }
     } catch (error) {
       this.pullPending = false;
@@ -270,6 +282,63 @@ export class AutoFitToastController {
     this.cancelExpiry?.();
     this.cancelUndone?.();
     this.listeners.clear();
+    this.heightListeners.clear();
+  }
+
+  // ---- #244 高度报告基线 ----
+
+  /** 发高度所需的受信基线；旧后端（无文档代次）或还没见过任何提示时为 null。 */
+  heightBaseline(): ToastHeightBaseline | null {
+    const high = this.high;
+    if (this.disposed || this.surfaceEpoch === null || !this.epochHasSnapshot || high === null) {
+      return null;
+    }
+    return {
+      surfaceEpoch: this.surfaceEpoch,
+      sessionId: high.sessionId,
+      lastToastSeq: high.toastSeq,
+      lastRevision: high.revision,
+      wake: this.pushWake,
+    };
+  }
+
+  /** 基线可能变化时通知（拉取、推送、渲染）；由高度报告方自行去重。 */
+  onHeightBaseline(listener: () => void): () => void {
+    this.heightListeners.add(listener);
+    return () => this.heightListeners.delete(listener);
+  }
+
+  /**
+   * 高度报告回 stale_state 后的一次受信重新拉取，走与空面报告相同的会话对账：
+   * 只认最后发起的那次拉取；拉回快照按可信拉取接纳；拉回 null 且水位没前进，说明旧会话已不存在，
+   * 文档代次与会话一起切换——退役旧会话的水位、显示与之后迟到的推送，基线置空不报，
+   * 等新会话的第一条推送（拉取在途时丢过的错会话推送会再拉一次接回）。期间已接受过的更新不被迟到的 null 擦掉。
+   */
+  repullForHeight(): Promise<void> {
+    const high = this.high;
+    return this.reconcileSession(
+      high === null ? null : { sessionId: high.sessionId, toastSeq: high.toastSeq, revision: high.revision },
+    );
+  }
+
+  /** 判序：已退役会话的推送与命令响应当旧数据丢弃。 */
+  private decide(incoming: AutoFitToastSnapshot): ReturnType<typeof decideToast> {
+    if (incoming.sessionId === this.retiredSessionId) {
+      return "stale";
+    }
+    return decideToast(this.high, null, incoming, false);
+  }
+
+  /** 受信拉取带回文档代次；有快照，或拉取期间已接受过推送，才算这一代次下有快照。 */
+  private adoptEpoch(surfaceEpoch: string | undefined, hasSnapshot: boolean, wakeAtPull: number): void {
+    this.surfaceEpoch = surfaceEpoch ?? null;
+    this.epochHasSnapshot = hasSnapshot || this.pushWake !== wakeAtPull;
+  }
+
+  private notifyHeight(): void {
+    for (const listener of [...this.heightListeners]) {
+      listener();
+    }
   }
 
   /** 叠放里保留的较早提示（旧的在前），引用在内容变化时才换，可直接作外部存储快照。 */
@@ -420,12 +489,12 @@ export class AutoFitToastController {
     const incoming = response.toast;
     if (incoming === null) {
       if (response.result === "stale_state") {
-        this.reconcileSession({ sessionId: sent.sessionId, toastSeq: sent.lastToastSeq, revision: sent.lastRevision });
+        void this.reconcileSession({ sessionId: sent.sessionId, toastSeq: sent.lastToastSeq, revision: sent.lastRevision });
         return;
       }
     } else if (this.updateRetained(incoming)) {
       this.render();
-    } else if (decideToast(this.high, null, incoming, false) === "accept") {
+    } else if (this.decide(incoming) === "accept") {
       this.accept(incoming);
     }
     if (
@@ -451,31 +520,46 @@ export class AutoFitToastController {
    * 期间已接受过更新的提示，迟到的 null 不擦它。
    * 拉取在途时丢过错会话推送（契约不许推送切会话）、拉回又是 null：复位后再可信拉取一次接回那一条；
    * 这次补充拉取（sentMark 为 null）不再派生拉取，最多两次，不会循环。
+   * 跨代：拉回的文档代次与发起时不同且为 null，说明发起时那个会话在新代次下已不存在；
+   * 即使期间接受过它的推送（水位前进），也一并退役，旧推送不能为新代次授权。
    */
-  private reconcileSession(sentMark: SurfaceMark | null): void {
+  private reconcileSession(sentMark: SurfaceMark | null): Promise<void> {
     const epoch = this.sessionEpoch;
     this.reconcileToken += 1;
     const token = this.reconcileToken;
     this.reconcilePending = true;
     this.wrongSessionPushDuringReconcile = false;
-    this.client.getToastState().then(
-      (pulled) => {
+    const wakeAtPull = this.pushWake;
+    const epochAtPull = this.surfaceEpoch;
+    const sessionAtPull = this.high?.sessionId ?? null;
+    return this.client.getToastState().then(
+      (pulled): Promise<void> | void => {
         if (this.disposed || epoch !== this.sessionEpoch || token !== this.reconcileToken) {
           return;
         }
         this.reconcilePending = false;
+        const epochChanged = epochAtPull !== null && (pulled.surfaceEpoch ?? null) !== epochAtPull;
+        this.adoptEpoch(pulled.surfaceEpoch, pulled.toast !== null, wakeAtPull);
+        const retiring =
+          sentMark !== null && sameMark(this.high, sentMark)
+            ? sentMark.sessionId
+            : epochChanged && sessionAtPull !== null && this.high?.sessionId === sessionAtPull
+              ? sessionAtPull
+              : null;
         if (pulled.toast !== null) {
           this.applyPull(pulled.toast);
-        } else if (sentMark !== null && sameMark(this.high, sentMark)) {
+        } else if (retiring !== null) {
           const missedPush = this.wrongSessionPushDuringReconcile;
           this.isolateSession();
+          this.retiredSessionId = retiring;
           this.render();
+          this.notifyHeight();
           if (missedPush) {
-            this.reconcileSession(null);
-            return;
+            return this.reconcileSession(null);
           }
         }
         this.tryReportSurfaceEmpty();
+        this.notifyHeight();
       },
       (error: unknown) => {
         if (token === this.reconcileToken) {
@@ -619,9 +703,14 @@ export class AutoFitToastController {
       this.render();
       return;
     }
-    const decision = decideToast(this.high, null, incoming, false);
+    const decision = this.decide(incoming);
     if (decision === "wrong-session" && this.reconcilePending) {
       this.wrongSessionPushDuringReconcile = true;
+    }
+    if (decision === "accept" || decision === "duplicate") {
+      // 定向快照（含显示完成后与拉取同水位的那一条）只唤醒一次高度重测，不影响业务判序。
+      this.pushWake += 1;
+      this.epochHasSnapshot = true;
     }
     if (decision === "accept") {
       this.synced = true;
@@ -636,6 +725,7 @@ export class AutoFitToastController {
       // 命令响应本身不触发。仍有旧卡、退场中、已停用或同一水位报过时由 tryReportSurfaceEmpty 挡下。
       this.tryReportSurfaceEmpty();
     }
+    this.notifyHeight();
   }
 
   /** incoming 是已报告过的那一轮的 expired，且修订高于已报的修订。 */
@@ -662,6 +752,10 @@ export class AutoFitToastController {
       this.render();
       return;
     }
+    if (incoming.sessionId === this.retiredSessionId) {
+      // 可信拉取又拉回了它：会话仍在，解除退役。
+      this.retiredSessionId = null;
+    }
     const decision = decideToast(this.high, null, incoming, true);
     if (decision === "accept" && this.high !== null && this.high.sessionId !== incoming.sessionId) {
       // 可信拉取换会话：旧会话的在途请求、保留卡、定时器与去重水位一并作废，新会话同号 toastId 不受牵连。
@@ -681,7 +775,7 @@ export class AutoFitToastController {
       this.render();
       return;
     }
-    if (decideToast(this.high, null, incoming, false) === "accept") {
+    if (this.decide(incoming) === "accept") {
       this.accept(incoming);
     } else {
       this.render();
@@ -1000,6 +1094,7 @@ export class AutoFitToastController {
   }
 
   private render(): void {
+    this.notifyHeight();
     const next = this.computeView();
     if (next.kind === "hidden") {
       // 卡片已卸载，不会再收到离开事件：不能让残留的“在上面”影响之后的提示。
