@@ -1,0 +1,46 @@
+name: Isolated toast-tray validation 240
+on:
+  push:
+    branches: ['test/240-windows-vm']
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'Sprink1eT/adaptive-window-manager' && !github.event.repository.private && github.ref == 'refs/heads/test/240-windows-vm'
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - name: Require an interactive VM desktop, Explorer taskbar and WebView2
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Not a GitHub hosted VM' }
+          $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
+          $shell = @(Get-Process explorer -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $session }).Count -gt 0
+          Add-Type -TypeDefinition @'
+          using System;
+          using System.Runtime.InteropServices;
+          public static class VmDesktop {
+            [DllImport("user32.dll")] public static extern IntPtr OpenInputDesktop(uint f, bool inherit, uint access);
+            [DllImport("user32.dll")] public static extern bool CloseDesktop(IntPtr desktop);
+            [DllImport("user32.dll")] public static extern IntPtr GetProcessWindowStation();
+            [DllImport("user32.dll")] public static extern IntPtr GetThreadDesktop(uint tid);
+            [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
+            [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string cls, string name);
+            [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+            private static extern bool GetUserObjectInformation(IntPtr obj, int index, System.Text.StringBuilder value, int len, out uint used);
+            public static string Name(IntPtr handle) {
+              var text = new System.Text.StringBuilder(128);
+              uint used;
+              return GetUserObjectInformation(handle, 2, text, 256, out used) ? text.ToString() : "";
+            }
+          }
+          '@
+          $inputDesk = [VmDesktop]::OpenInputDesktop(0,$false,1)
+          $interactive = [Environment]::UserInteractive -and $session -gt 0 -and [VmDesktop]::Name([VmDesktop]::GetProcessWindowStation()) -eq 'WinSta0'
+          $default = [VmDesktop]::Name($inputDesk) -eq 'Default' -and [VmDesktop]::Name([VmDesktop]::GetThreadDesktop([VmDesktop]::GetCurrentThreadId())) -eq 'Default'
+          if ($inputDesk -ne [IntPtr]::Zero) { $null = [VmDesktop]::CloseDesktop($inputDesk) }
+          $tray = [VmDesktop]::FindWindow('Shell_TrayWnd', $null) -ne [IntPtr]::Zero
+          $wv = Test-Path -Path "${env:ProgramFiles(x86)}\Microsoft\EdgeWebView\Application\*\msedgewebview2.exe"
+          Write-Host "hosted=$env:RUNNER_ENVIRONMENT interactive=$interactive desktopDefault=$default explorer=$shell tray=$tray webview2=$wv"
+          if (-not ($interactive -and $default -and $shell -and $tray -and $wv)) { throw 'Cannot claim a UI test without an interactive Windows desktop' }
