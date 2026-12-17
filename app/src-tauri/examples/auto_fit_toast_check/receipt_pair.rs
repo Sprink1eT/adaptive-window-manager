@@ -26,18 +26,6 @@ impl ReceiptPair {
     }
 }
 
-pub(crate) fn exit_requests_cancel(requested_code: Option<i32>, phase_ready: bool) -> bool {
-    requested_code.is_none() || !phase_ready
-}
-
-pub(crate) fn confirmed_exit(app_code: i32, phase_code: Option<i32>, cancelled: bool) -> i32 {
-    match phase_code {
-        // 阶段证实清理后，取消只改变验收结论，仍可释放本轮测量锁。
-        Some(code @ (0 | 1)) if app_code == code => i32::from(cancelled || code != 0),
-        _ => 2,
-    }
-}
-
 pub(crate) fn confirmed_release_tick(
     complete_pair: bool,
     foreground_matches: bool,

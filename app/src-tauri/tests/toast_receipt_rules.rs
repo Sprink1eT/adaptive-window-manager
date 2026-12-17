@@ -41,22 +41,38 @@ fn release_first_duplicate_and_invalid_geometry_fail() {
 
 #[test]
 fn user_exit_after_queued_success_still_cancels() {
-    assert!(receipt_pair::exit_requests_cancel(None, true));
+    use retirement_rules::{retirement_signal, ExitRequest, RetirementSignal};
+    assert_eq!(
+        retirement_signal(ExitRequest::Process(None), true, true),
+        RetirementSignal::Cancel
+    );
 }
 
 #[test]
-fn confirmed_exit_is_unsuccessful_if_cancellation_already_arrived() {
-    assert_eq!(receipt_pair::confirmed_exit(0, Some(0), true), 1);
-}
-
-#[test]
-fn worker_exit_after_cleanup_compares_both_codes() {
-    assert!(!receipt_pair::exit_requests_cancel(Some(0), true));
-    assert!(receipt_pair::exit_requests_cancel(Some(0), false));
-    assert_eq!(receipt_pair::confirmed_exit(0, Some(0), false), 0);
-    assert_eq!(receipt_pair::confirmed_exit(1, Some(1), false), 1);
-    assert_eq!(receipt_pair::confirmed_exit(0, Some(1), false), 2);
-    assert_eq!(receipt_pair::confirmed_exit(0, None, false), 2);
+fn worker_exit_after_cleanup_requires_completed_retirement_signal() {
+    use retirement_rules::{
+        retirement_signal, ExitRequest, RetirementSignal, PHASE_FINISHED, RETIREMENT_FINISHED,
+    };
+    assert_eq!(
+        retirement_signal(ExitRequest::Process(Some(PHASE_FINISHED)), false, false),
+        RetirementSignal::Start
+    );
+    assert_eq!(
+        retirement_signal(ExitRequest::Process(Some(PHASE_FINISHED)), true, false),
+        RetirementSignal::Cancel
+    );
+    assert_eq!(
+        retirement_signal(ExitRequest::Process(Some(RETIREMENT_FINISHED)), false, true),
+        RetirementSignal::Cancel
+    );
+    assert_eq!(
+        retirement_signal(ExitRequest::Process(Some(RETIREMENT_FINISHED)), true, false),
+        RetirementSignal::Cancel
+    );
+    assert_eq!(
+        retirement_signal(ExitRequest::Process(Some(RETIREMENT_FINISHED)), true, true),
+        RetirementSignal::Finish
+    );
 }
 
 #[test]
@@ -339,4 +355,62 @@ fn auxiliary_requires_its_setup_identity_and_a_fresh_validation() {
     assert!(!cached_auxiliary_matches(&cached, &(63, 1), |_| panic!(
         "late window must not be queried"
     )));
+}
+
+#[path = "../examples/auto_fit_toast_check/retirement_rules.rs"]
+mod retirement_rules;
+
+#[test]
+fn browser_retirement_requires_each_registered_callback_even_with_shared_process() {
+    let mut proof = retirement_rules::BrowserExitProof::new(vec![10, 10, 20]);
+    assert_eq!(proof.record(0, 10, true, true), Ok(false));
+    assert_eq!(proof.record(0, 10, true, true), Ok(false));
+    assert_eq!(proof.record(2, 20, true, true), Ok(false));
+    assert_eq!(proof.record(1, 10, true, true), Ok(true));
+}
+
+#[test]
+fn browser_retirement_rejects_unmatched_abnormal_and_out_of_window_callbacks() {
+    for (slot, pid, normal, in_window, code) in [
+        (1, 10, true, true, "webview_exit_unmatched"),
+        (0, 12, true, true, "webview_exit_unmatched"),
+        (0, 10, false, true, "webview_exit_abnormal"),
+        (0, 10, true, false, "webview_exit_out_of_window"),
+    ] {
+        let mut proof = retirement_rules::BrowserExitProof::new(vec![10]);
+        assert_eq!(proof.record(slot, pid, normal, in_window), Err(code));
+    }
+}
+
+#[test]
+fn cleanup_exit_requires_retirement_and_keeps_cancelled_business_from_passing() {
+    use retirement_rules::retired_code;
+    assert_eq!(retired_code(0, true, true, false), 0);
+    assert_eq!(retired_code(1, true, true, false), 1);
+    assert_eq!(retired_code(0, true, true, true), 1);
+    assert_eq!(retired_code(0, true, false, false), 2);
+    assert_eq!(retired_code(0, false, true, false), 2);
+    assert_eq!(retired_code(2, true, true, false), 2);
+}
+
+#[test]
+fn closing_one_window_in_a_multi_window_phase_cancels_without_process_exit() {
+    use retirement_rules::{retirement_signal, ExitRequest, RetirementSignal};
+    assert_eq!(
+        retirement_signal(ExitRequest::WindowClose, false, false),
+        RetirementSignal::Cancel
+    );
+}
+
+#[test]
+fn closing_a_window_during_retirement_cancels_even_with_a_queued_browser_proof() {
+    use retirement_rules::{retirement_signal, ExitRequest, RetirementSignal};
+    assert_eq!(
+        retirement_signal(ExitRequest::WindowClose, true, false),
+        RetirementSignal::Cancel
+    );
+    assert_eq!(
+        retirement_signal(ExitRequest::WindowClose, true, true),
+        RetirementSignal::Cancel
+    );
 }

@@ -51,6 +51,12 @@ mod receipt;
 #[path = "auto_fit_toast_check/receipt_pair.rs"]
 mod receipt_pair;
 #[cfg(windows)]
+#[path = "auto_fit_toast_check/retirement.rs"]
+mod retirement;
+#[cfg(windows)]
+#[path = "auto_fit_toast_check/retirement_rules.rs"]
+mod retirement_rules;
+#[cfg(windows)]
 #[path = "auto_fit_toast_check/target_style.rs"]
 mod target_style;
 #[cfg(windows)]
@@ -407,7 +413,7 @@ fn run_phases(
 }
 
 #[cfg(windows)]
-fn run(mode: receipt::Mode) -> i32 {
+fn run(mode: Option<receipt::Mode>) -> i32 {
     std::panic::set_hook(Box::new(|_| eprintln!("FAIL code=unexpected_panic")));
     if tauri::is_dev() {
         eprintln!("FAIL code=embedded_frontend_required");
@@ -451,17 +457,22 @@ fn run(mode: receipt::Mode) -> i32 {
     std::env::set_var("LOCALAPPDATA", &local_data);
     let webview = root.path().join("webview");
     std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", &webview);
-    let mut code = match create_acceptance_runtime(&local_data, Some(std::process::id())) {
-        Ok(runtime) => {
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                run_app(runtime.clone(), mode)
-            }));
-            runtime.shutdown();
-            result.unwrap_or(2)
-        }
-        Err(_) => 1,
+    let mut code = match mode {
+        None => std::panic::catch_unwind(|| retirement::probe(webview)).unwrap_or(2),
+        Some(mode) => match create_acceptance_runtime(&local_data, Some(std::process::id())) {
+            Ok(runtime) => {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    run_app(runtime.clone(), mode, webview)
+                }));
+                runtime.shutdown();
+                result.unwrap_or(2)
+            }
+            Err(_) => 1,
+        },
     };
-    if !matches!(mode, receipt::Mode::Legacy) && !receipt::summarize_height_log(&root) && code == 0
+    if matches!(mode, Some(receipt::Mode::Outside | receipt::Mode::Undo))
+        && !receipt::summarize_height_log(&root)
+        && code == 0
     {
         code = 1;
     }
@@ -477,7 +488,7 @@ fn run(mode: receipt::Mode) -> i32 {
         eprintln!("FAIL code=measurement_lock_cleanup");
         return 1;
     }
-    println!("OBSERVED stage=cleanup ui=true isolated_root_removed=true lock_released=true");
+    println!("OBSERVED stage=cleanup isolated_root_removed=true lock_released=true");
     if code == 0 {
         println!("PASS 已完成本次明确选择的场景，且已确认清理");
     }
@@ -485,7 +496,7 @@ fn run(mode: receipt::Mode) -> i32 {
 }
 
 #[cfg(windows)]
-fn run_app(runtime: ProductionRuntime, mode: receipt::Mode) -> i32 {
+fn run_app(runtime: ProductionRuntime, mode: receipt::Mode, webview: std::path::PathBuf) -> i32 {
     runtime.start().expect("验收运行时应启动");
     let (etx, erx) = channel::<ObservationEvent>();
     let (otx, orx) = channel::<AutoFitAuditRecord>();
@@ -502,9 +513,6 @@ fn run_app(runtime: ProductionRuntime, mode: receipt::Mode) -> i32 {
     let phase_runtime = runtime.clone();
     let cancelled = Arc::new(AtomicBool::new(false));
     let worker_cancel = cancelled.clone();
-    let event_cancel = cancelled.clone();
-    let ready = Arc::new(AtomicBool::new(false));
-    let worker_ready = ready.clone();
     let app = tauri::Builder::default()
         .manage(runtime)
         .invoke_handler(tauri::generate_handler![
@@ -556,8 +564,7 @@ fn run_app(runtime: ProductionRuntime, mode: receipt::Mode) -> i32 {
                     },
                     |code| {
                         let _ = result_tx.send(code);
-                        worker_ready.store(true, Ordering::Release);
-                        handle.exit(code);
+                        retirement::request_retirement(&handle);
                     },
                 );
             })?;
@@ -565,32 +572,30 @@ fn run_app(runtime: ProductionRuntime, mode: receipt::Mode) -> i32 {
         })
         .build(tauri::generate_context!())
         .expect("验收 Tauri 应用应构建");
-    let code = app.run_return(move |_, event| {
-        if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
-            // 用户退出即使比阶段结果迟到，也要撤销本轮通过资格。
-            if receipt_pair::exit_requests_cancel(code, ready.load(Ordering::Acquire)) {
-                event_cancel.store(true, Ordering::Release);
-                eprintln!("FAIL code=exit_requested");
-                api.prevent_exit();
-            }
-        }
-    });
-    receipt_pair::confirmed_exit(
-        code,
-        result_rx.recv_timeout(Duration::from_secs(10)).ok(),
-        cancelled.load(Ordering::Acquire),
+    retirement::run(
+        app,
+        webview,
+        &[
+            ipc::auto_fit::MAIN_WINDOW_LABEL,
+            ipc::auto_fit::AUTO_FIT_TOAST_LABEL,
+        ],
+        result_rx,
+        cancelled,
     )
 }
 
 #[cfg(windows)]
 fn main() {
     match std::env::args().skip(1).collect::<Vec<_>>().as_slice() {
-        [flag] if flag == "--start-single-card" => std::process::exit(run(receipt::Mode::Outside)),
-        [flag] if flag == "--start-undo" => std::process::exit(run(receipt::Mode::Undo)),
-        [flag] if flag == "--start-legacy" => std::process::exit(run(receipt::Mode::Legacy)),
+        [flag] if flag == "--start-single-card" => {
+            std::process::exit(run(Some(receipt::Mode::Outside)))
+        }
+        [flag] if flag == "--start-undo" => std::process::exit(run(Some(receipt::Mode::Undo))),
+        [flag] if flag == "--start-legacy" => std::process::exit(run(Some(receipt::Mode::Legacy))),
+        [flag] if flag == "--start-cleanup-probe" => std::process::exit(run(None)),
         [flag] if flag == "--help" => {
             println!(
-                "用法: auto_fit_toast_check --start-single-card | --start-undo | --start-legacy"
+                "用法: auto_fit_toast_check --start-single-card | --start-undo | --start-legacy | --start-cleanup-probe"
             );
         }
         _ => {
