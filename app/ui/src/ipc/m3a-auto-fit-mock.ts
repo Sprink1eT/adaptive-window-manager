@@ -172,8 +172,9 @@ export class MockAutoFitBackend {
   private unavailable = false;
   /** 模拟旧后端：未注册 report_toast_surface_empty。 */
   private surfaceEmptySupported = true;
-  /** 空面隐藏通知回 hidden 的次数（真实后端此时以不激活方式隐藏提示窗）。 */
+  /** 提示面经空面复核隐藏的次数，含占用解除后的确认。 */
   surfaceHiddenCount = 0;
+  private pendingEmpty: ReportToastSurfaceEmptyRequest | null = null;
   /** 模拟旧后端：未注册 dismiss_auto_fit_toast / renew_toast_surface_lease（#214）。 */
   private dismissSupported = true;
   private leaseSupported = true;
@@ -300,6 +301,7 @@ export class MockAutoFitBackend {
     if (fittedSize !== undefined) {
       toast.fittedSize = { ...fittedSize };
     }
+    this.pendingEmpty = null;
     this.latest = toast;
     this.tombstones.set(toast.toastId, toast);
     this.emitToast(toast);
@@ -428,6 +430,7 @@ export class MockAutoFitBackend {
       this.advance(toast, { phase: "expired", held: false, expiresAtMs, dismissed: true });
     } else {
       this.advance(toast, { dismissed: true });
+      this.recheckPendingEmpty();
     }
     return { result: "dismissed", toast: clone(toast) };
   }
@@ -475,8 +478,30 @@ export class MockAutoFitBackend {
     if (needsSurface(toast)) {
       return { result: "still_active", toast: clone(toast) };
     }
+    if (this.hasUndismissedFailure()) {
+      this.pendingEmpty = { ...request, lastRevision: toast.revision };
+      return { result: "stale_state", toast: clone(toast) };
+    }
     this.surfaceHiddenCount += 1;
     return { result: "hidden", toast: clone(toast) };
+  }
+
+  private hasUndismissedFailure(): boolean {
+    for (const toast of this.tombstones.values()) {
+      if (toast.phase === "undo_failed" && toast.dismissed !== true) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private recheckPendingEmpty(): void {
+    if (this.pendingEmpty === null || this.hasUndismissedFailure()) {
+      return;
+    }
+    const request = this.pendingEmpty;
+    this.pendingEmpty = null;
+    this.reportSurfaceEmpty(request);
   }
 
   private openMain(request: OpenMainForUndoRequest): OpenMainForUndoResponse {
@@ -594,6 +619,9 @@ export class MockAutoFitBackend {
 
   private failToast(toast: AutoFitToastSnapshot, category: AutoFitFailureCategory): void {
     delete toast.lifetimeMs;
+    if (toast.dismissed !== true) {
+      this.pendingEmpty = null;
+    }
     this.advance(toast, { phase: "undo_failed", held: false, expiresAtMs: null, failureCategory: category });
     this.setUndoState({
       canUndo: false,
@@ -610,6 +638,7 @@ export class MockAutoFitBackend {
     const expiresAtMs = Math.max(now, toast.issuedAtMs + 1);
     delete toast.failureCategory;
     this.advance(toast, { phase: "closed", held: false, expiresAtMs });
+    this.recheckPendingEmpty();
   }
 
   /** 有效变化：修订 +1、打戳并发事件。 */
@@ -623,14 +652,14 @@ export class MockAutoFitBackend {
     this.emitToast(toast);
     if (toast === this.latest) {
       this.armExpiry();
-      this.armFallback();
     }
+    this.armFallback();
   }
 
-  /** 最新一轮不再需要提示面时按旧规则（65 秒）布防兜底，否则撤防。真实后端在原生端计时。 */
+  /** 没有卡占用提示面时布防 65 秒兜底。真实后端在原生端计时。 */
   private armFallback(): void {
     const toast = this.latest;
-    if (toast === null || needsSurface(toast)) {
+    if (toast === null || needsSurface(toast) || this.hasUndismissedFailure()) {
       this.fallbackDeadlineMs = null;
     } else if (this.fallbackDeadlineMs === null) {
       this.fallbackDeadlineMs = Math.max(this.now(), toast.issuedAtMs + 65000);

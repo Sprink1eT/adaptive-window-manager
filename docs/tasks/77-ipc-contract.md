@@ -519,15 +519,17 @@
 | --- | --- | --- |
 | `hidden` | `null`，或相位为 `consumed` / `expired` / `superseded` / `closed`，或带 `dismissed: true` 的 `undo_failed`（#214） | 后端确认当前已无须展示：以不激活方式隐藏 `auto-fit-toast`（已隐藏则幂等）。`shown` 且后端时钟已达截止时，先同步推进为 `expired`（修订 +1）再回此结果 |
 | `still_active` | 必非 `null`，相位为 `shown`，或未关闭的 `undo_failed` | 水位匹配，但后端当前最新提示仍须展示（未关闭的 `undo_failed` 常驻，或 `shown` 未到期），拒绝隐藏 |
-| `stale_state` | `null` 或任意相位快照 | 会话不合（`toast: null`），或水位与后端当前最新水位不符（新轮已签发、或迟到 `hold` 已推进修订），拒绝隐藏并回带当前快照供对账 |
+| `stale_state` | `null` 或任意相位快照 | 会话不合（`toast: null`），或水位与后端当前最新水位不符（新轮已签发、或迟到 `hold` 已推进修订），或最新提示已可隐藏但仍有在途恢复或旧失败卡占用，暂缓隐藏并回带当前快照供对账 |
 
-**后端检查顺序（契约义务，实施单不得重排）：** ① 框架调用方标签鉴权（未授权 → `unauthorized_caller`，不回带快照）→ ② 请求形状（参数收 `serde_json::Value`、体内反序列化，失败按 v1 约定 `invalid_argument`/`invalid_request_shape`；含 `(0,0)` 水位不变量与禁用字段校验）→ ③ `sessionId` 核对（不合 → `stale_state` + `toast: null`）→ ④ 当前最新水位对比（无提示时 `(0,0)` 匹配；有提示时仅 `(toastSeq, revision)` 相等匹配，不合 → `stale_state` + 当前快照）→ ⑤ `shown` 到期检查（后端时钟 `now >= expiresAtMs` 时，先推进为 `expired` 并修订 +1；悬停中的截止已含暂停）→ ⑥ 相位判定（`shown` 或未关闭的 `undo_failed` → `still_active`；其余终态、已关闭的 `undo_failed` 或无提示 → 不激活隐藏 `auto-fit-toast` 并回 `hidden`）。
+**后端检查顺序（契约义务，实施单不得重排）：** ① 框架调用方标签鉴权（未授权 → `unauthorized_caller`，不回带快照）→ ② 请求形状（参数收 `serde_json::Value`、体内反序列化，失败按 v1 约定 `invalid_argument`/`invalid_request_shape`；含 `(0,0)` 水位不变量与禁用字段校验）→ ③ `sessionId` 核对（不合 → `stale_state` + `toast: null`）→ ④ 当前最新水位对比（无提示时 `(0,0)` 匹配；有提示时仅 `(toastSeq, revision)` 相等匹配，不合 → `stale_state` + 当前快照）→ ⑤ `shown` 到期检查（后端时钟 `now >= expiresAtMs` 时，先推进为 `expired` 并修订 +1；悬停中的截止已含暂停）→ ⑥ 相位判定（`shown` 或未关闭的 `undo_failed` → `still_active`；其余终态、已关闭的 `undo_failed` 或无提示 → 无占用时以不激活方式隐藏 `auto-fit-toast` 并回 `hidden`；仍有占用时暂存一条已对齐的空面报告并回 `stale_state`）。
 
 **兼容与后端超时兜底：** `CONTRACT_VERSION` 仍为 `1.0.0`，本命令是并列的新形状而非替换既有命令。旧后端未注册该命令时，前端安全降级：首次调用失败（未知命令、`not_implemented`、未授权或形状不合）即标记空面通知不可用，不重试假定支持，改依赖后端兜底。后端始终保留独立超时同步失败兜底（前端同步失败或异常时按后端时钟清理滞留的空白提示窗），本命令只是让正常路径的隐藏时机与前端显示状态对齐，不得用它替代兜底，也不得因空面报告而延长或跳过兜底清理。#214 起兜底只能由提示面租约推迟，前端停止续租即按原规则清理，见 #214 一节。运行时隐藏的原生落实（不激活隐藏方式与幂等）留待实施单，本增补只冻结形状与检查顺序、不冒充已落实。
 
 ### 悬停暂停、逐卡关闭与失联清理（#214）
 
 依据 #214 用户裁决与 [ADR 0015](../decisions/0015-toast-hover-and-close.md)。[增量样例](../../app/ui/src/ipc/fixtures/m3a-toast-hover-v1.json)与 `m3a-auto-fit-v1.json`、`m3a-toast-height-v1.json` 合用，版本仍为 `1.0.0`。样例的 `supersedes` 段列出按旧 60 秒硬上限写成的旧样例，接线新规则后两端跳过它们。
+
+快照可选字段 `hold`、`lifetimeMs`、`dismissed` 可缺省，显式 `null` 拒收。
 
 **计时归属**　当前卡（最新一轮 `shown`）的截止由后端裁决，悬停走 `set_auto_fit_toast_hold`，规则见上方悬停一节。被取代的旧卡和失败卡不由后端计时：旧卡由前端从它最后一份 `shown` 快照接续本地时间线，失败卡没有倒计时。
 
@@ -553,7 +555,7 @@
 | 被取代的旧普通卡 | 只在本地移除，不发命令 |
 | 撤销成功后短暂显示的“已撤销” | 不显示 × |
 
-请求是绑定四字段 `{ sessionId, toastId, undoToken, expectedRevision }`，精确键集并递归拒收禁用字段。响应 `{ result, toast }`，`result ∈ dismissed | already_dismissed | already_ended | stale_state`，双端校验器强制：
+请求是绑定四字段 `{ sessionId, toastId, undoToken, expectedRevision }`，精确键集并递归拒收禁用字段。响应必须带 `result` 和 `toast` 两键，`result ∈ dismissed | already_dismissed | already_ended | stale_state`，双端校验器强制：
 
 | `result` | `toast` | 语义 |
 | --- | --- | --- |
@@ -569,7 +571,7 @@
 
 前端收到 `stale_state` 且回带同一 `toastId` 的更新快照、该卡仍是未关闭的 `shown` 或 `undo_failed` 时，按新修订补发一次；同一卡最多发两次，之后只保留本地移除。命令调用失败时只保留本地移除，并把该能力标记为不可用。
 
-关闭最后一张卡后，前端照常在退场结束时发 `report_toast_surface_empty`，水位取关闭生效后的最新水位。旧水位的空面报告按原规则回 `stale_state`，不得隐藏新一轮。空面报告若先于关闭生效到达、得到 `still_active`，前端之后收到该卡带 `dismissed: true` 的快照（关闭响应、推送或拉取，先到者为准）且提示面仍空时，按当时最新水位补报一次；每张关闭的卡最多补报一次。上一次报告已得到 `hidden`、或提示面已有新卡时不补报。
+关闭最后一张卡后，前端照常在退场结束时发 `report_toast_surface_empty`，水位取关闭生效后的最新水位。旧水位的空面报告按原规则回 `stale_state`，不得隐藏新一轮。空面报告若先于关闭生效到达、得到 `still_active`，前端之后收到该卡带 `dismissed: true` 的快照（关闭响应、推送或拉取，先到者为准）且提示面仍空时，按当时最新水位补报一次；每张关闭的卡最多补报一次。上一次报告已得到 `hidden`、或提示面已有新卡时不补报。最新一轮已终态、旧失败卡仍占用时，后端暂存已对齐的空面报告。最后一项占用解除时按同会话和水位复核，原生隐藏前再核对；新一轮改变水位或新失败重新占用时，旧报告不得隐藏提示面。
 
 #### 提示面租约 `renew_toast_surface_lease`
 

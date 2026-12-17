@@ -285,3 +285,48 @@ fn 签发带寿命且被取代的旧卡后端不再计时() {
     assert_eq!(stale.toast.unwrap().phase, AutoFitToastPhase::Superseded);
     assert_eq!(service.latest().unwrap(), second);
 }
+
+#[test]
+fn 旧失败卡最后关闭时复核同水位空面() {
+    for case in [
+        "ready",
+        "expires_on_report",
+        "new_round",
+        "new_failure",
+        "stale_report",
+    ] {
+        let (mut service, failed) = failed_service();
+        let mut effects = ToastEffects::default();
+        let shown = service.issue(2, 2, None, 3000, &mut effects);
+        if case != "expires_on_report" {
+            assert!(service.expire_if_due(13_000, &mut effects));
+        }
+        let mut request = empty_req(&service.latest().unwrap());
+        if case == "stale_report" {
+            request.last_revision -= 1;
+        }
+        let response = service.report_toast_surface_empty(&request, 13_000, &mut effects);
+        assert_eq!(response.result, ReportToastSurfaceEmptyResult::StaleState);
+        let expired = response.toast.unwrap();
+        assert_eq!(expired.phase, AutoFitToastPhase::Expired);
+        assert_eq!(expired.revision, shown.revision + 1);
+        assert!(effects.confirmed_empty.is_none());
+        let mut target = failed;
+        if case == "new_round" {
+            service.issue(3, 3, None, 13_001, &mut effects);
+            assert!(service.expire_if_due(23_001, &mut effects));
+        } else if case == "new_failure" {
+            service.refresh_failure(&target.toast_id, Some("window_gone"), 13_001, &mut effects);
+            target.revision += 1;
+        }
+        let mut effects = ToastEffects::default();
+        let response = service.dismiss_toast(&dismiss_req(&target), 23_002, &mut effects);
+        assert_eq!(response.result, DismissAutoFitToastResult::Dismissed);
+        assert_eq!(
+            effects.confirmed_empty,
+            matches!(case, "ready" | "expires_on_report")
+                .then_some((expired.toast_seq, expired.revision)),
+            "{case}"
+        );
+    }
+}

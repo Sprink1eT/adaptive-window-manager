@@ -412,20 +412,6 @@ describe("关闭生效晚于空面报告（#214 审查）", () => {
     expect(h.backend.surfaceHiddenCount).toBe(1);
   });
 
-  it("叠放里的旧失败卡：后端只看最新一轮，已隐藏后旧卡关闭生效不再补报", async () => {
-    const { h, held } = await setupHeld("response");
-    await failCurrent(h);
-    await step(() => h.backend.fitNewWindow(SIZE));
-    await step(() => h.controller.dismissCurrent());
-    await step(() => held[0].run());
-    await step(() => h.controller.dismissRetained("toast-1"));
-    await step(() => h.controller.reportSurfaceEmpty());
-    expect(h.backend.surfaceHiddenCount).toBe(1);
-    await step(() => held[1].run());
-    expect(reports(h)).toBe(1);
-    expect(h.backend.surfaceHiddenCount).toBe(1);
-  });
-
   it("补报前新卡已到：不补报、不隐藏，新卡照常显示", async () => {
     const { h, held } = await setupHeld("response");
     await failCurrent(h);
@@ -500,6 +486,24 @@ describe("关闭生效与空面报告的隔离乱序（#214 返修审查）", ()
     expect(sentReports).toHaveLength(2);
   });
 
+  it.each([false, true])("旧失败卡最后关闭后，同水位空面可隐藏（延迟报告响应 %s）", async (delayReport) => {
+    const { h, runDismiss, releaseReport, sentReports } = await setupIsolated(delayReport);
+    await failCurrent(h);
+    await step(() => h.backend.fitNewWindow(SIZE));
+    await advance(h.clock, 10000);
+    await step(() => h.controller.dismissRetained("toast-1"));
+    await step(() => h.controller.reportSurfaceEmpty());
+    expect(sentReports).toEqual([{ lastToastSeq: 2, lastRevision: 2 }]);
+    expect(h.backend.surfaceHiddenCount).toBe(0);
+    await step(runDismiss);
+    expect(h.backend.surfaceHiddenCount).toBe(1);
+    if (delayReport) {
+      await step(releaseReport);
+    }
+    expect(sentReports).toHaveLength(1);
+    expect(h.backend.surfaceHiddenCount).toBe(1);
+  });
+
   it("① 之后新卡先到：不补报、不隐藏", async () => {
     const { h, runDismiss, sentReports } = await setupIsolated(false);
     await failCurrent(h);
@@ -543,4 +547,22 @@ describe("关闭生效与空面报告的隔离乱序（#214 返修审查）", ()
     expect(h.backend.surfaceHiddenCount).toBe(0);
     expect(h.controller.view()).toMatchObject({ kind: "shown", toastId: "toast-2" });
   });
+});
+
+it("悬停旧卡重绘时，当前卡既有动画仍沿原时间线走", async () => {
+  const h = await setup();
+  await step(() => h.backend.fitNewWindow(SIZE));
+  const { container } = render(
+    <ToastView controller={h.controller} exitMs={0} now={h.clock.now} setTimer={h.clock.setTimer} />,
+  );
+  const currentFill = () => container.querySelector<HTMLElement>('[role="status"] .toast-countdown__fill')!;
+  const fill = currentFill();
+  expect(fill.style.getPropertyValue("--toast-countdown-from")).toBe("1");
+  expect(fill.style.getPropertyValue("--toast-countdown-ms")).toBe("10000ms");
+  await advance(h.clock, 5000);
+  await step(() => h.controller.pointerEnterRetained("toast-1"));
+  expect(currentFill()).toBe(fill);
+  expect(fill.style.getPropertyValue("--toast-countdown-from")).toBe("1");
+  expect(fill.style.getPropertyValue("--toast-countdown-ms")).toBe("10000ms");
+  expect(fill.style.getPropertyValue("--toast-countdown-current")).toBe("0.5");
 });

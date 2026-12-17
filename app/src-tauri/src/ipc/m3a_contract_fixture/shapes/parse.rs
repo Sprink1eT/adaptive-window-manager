@@ -152,6 +152,11 @@ pub(in crate::ipc::m3a_contract_fixture) fn parse_auto_fit_toast(
 ) -> Result<AutoFitToastSnapshot, String> {
     check_forbidden(value)?;
     check_fitted_size_keys(value)?;
+    for field in ["hold", "lifetimeMs", "dismissed"] {
+        if value.get(field).is_some_and(Value::is_null) {
+            return Err(format!("{field} must not be null"));
+        }
+    }
     let snapshot: AutoFitToastSnapshot =
         serde_json::from_value(value.clone()).map_err(|error| error.to_string())?;
     validate_toast(&snapshot)?;

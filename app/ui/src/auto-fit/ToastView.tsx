@@ -188,22 +188,34 @@ function CountdownBar({ source, now, setTimer }: { source: CountdownSource; now:
   if (countdown.barFraction === null || countdown.remainingMs === null) {
     return null;
   }
-  const running = !countdown.frozen && countdown.remainingMs > 0;
+  const segment = countdown.frozen ? `frozen:${resumeAtMs}:${countdown.remainingMs}` : "running";
   return (
     <div className="toast-countdown" aria-hidden="true" data-frozen={countdown.frozen ? "true" : undefined}>
-      <span
-        key={`${source.expiresAtMs}:${countdown.frozen ? "frozen" : "running"}`}
-        className="toast-countdown__fill"
-        data-running={running ? "true" : undefined}
-        style={
-          {
-            "--toast-countdown-from": countdown.barFraction,
-            "--toast-countdown-ms": `${countdown.remainingMs}ms`,
-          } as CSSProperties
-        }
+      <CountdownFill
+        key={`${source.expiresAtMs}:${source.lifetimeMs}:${segment}`}
+        fraction={countdown.barFraction}
+        initialRemainingMs={countdown.remainingMs}
+        frozen={countdown.frozen}
       />
     </div>
   );
+}
+
+function CountdownFill({ fraction, initialRemainingMs, frozen }: {
+  fraction: number;
+  initialRemainingMs: number;
+  frozen: boolean;
+}) {
+  // 同一段动画由 CSS 自己计时。保留起点，直到截止或暂停状态切换。
+  const [segment] = useState(() => ({
+    running: !frozen && initialRemainingMs > 0,
+    style: {
+      "--toast-countdown-from": fraction,
+      "--toast-countdown-ms": `${initialRemainingMs}ms`,
+    },
+  }));
+  const style = { ...segment.style, "--toast-countdown-current": fraction } as CSSProperties;
+  return <span className="toast-countdown__fill" data-running={segment.running ? "true" : undefined} style={style} />;
 }
 
 function RetainedCard({

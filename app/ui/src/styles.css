@@ -295,7 +295,7 @@ body[data-view="toast"] .toast-stack:has(> :nth-child(2)) .toast-card {
   height: 100%;
   background: var(--color-text-secondary);
   transform-origin: left center;
-  transform: scaleX(var(--toast-countdown-from));
+  transform: scaleX(var(--toast-countdown-current));
 }
 
 .toast-countdown__fill[data-running="true"] {

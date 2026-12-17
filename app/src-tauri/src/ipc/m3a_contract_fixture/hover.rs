@@ -211,15 +211,29 @@ fn hover_正例快照与响应两边都接受且生产往返无损() {
     }
     for sample in doc["valid_responses"].as_array().expect("应有正例响应") {
         let name = sample["name"].as_str().expect("应有 name");
-        assert_eq!(sample["kind"], "reportToastSurfaceEmptyResponse");
-        parse_report_toast_surface_empty_response(&sample["value"])
-            .unwrap_or_else(|e| panic!("镜像应接受 {name}: {e}"));
+        let value = &sample["value"];
+        match sample["kind"].as_str().expect("应有 kind") {
+            "reportToastSurfaceEmptyResponse" => parse_report_toast_surface_empty_response(value)
+                .map(|_| ())
+                .unwrap_or_else(|e| panic!("镜像应接受 {name}: {e}")),
+            "dismissAutoFitToastResponse" => {
+                parse_dismiss_response(value).unwrap_or_else(|e| panic!("镜像应接受 {name}: {e}"));
+                production_dismiss_response(value)
+                    .unwrap_or_else(|e| panic!("生产应接受 {name}: {e}"));
+                let typed: DismissAutoFitToastResponse =
+                    serde_json::from_value(value.clone()).unwrap();
+                assert_eq!(&serde_json::to_value(typed).unwrap(), value, "{name}");
+            }
+            other => panic!("未知 valid kind: {other}"),
+        }
     }
 }
 
 #[test]
 fn hover_反例按kind两边都拒绝() {
     let doc = hover_fixture();
+    let mut mirror_accepted = Vec::new();
+    let mut production_accepted = Vec::new();
     for sample in doc["invalid_samples"].as_array().expect("应有反例") {
         let name = sample["name"].as_str().expect("应有 name");
         let value = &sample["value"];
@@ -252,9 +266,15 @@ fn hover_反例按kind两边都拒绝() {
                 ),
                 other => panic!("未知 invalid kind: {other}"),
             };
-        assert!(mirror.is_err(), "{name}：镜像校验器应拒绝");
-        if let Some(production) = production {
-            assert!(production.is_err(), "{name}：生产类型应拒绝");
+        if mirror.is_ok() {
+            mirror_accepted.push(name);
+        }
+        if production.is_some_and(|result| result.is_ok()) {
+            production_accepted.push(name);
         }
     }
+    assert!(
+        mirror_accepted.is_empty() && production_accepted.is_empty(),
+        "镜像应拒绝：{mirror_accepted:?}；生产类型应拒绝：{production_accepted:?}"
+    );
 }

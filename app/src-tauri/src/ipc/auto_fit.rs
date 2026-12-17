@@ -7,7 +7,7 @@
 //! （靠类型本身保证，而非发送前记得删）；完整 UndoState 只走 main 的
 //! v1 通道，本模块不引用它。
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use super::error::{contracts_compatible, IpcError, CONTRACT_VERSION};
 
@@ -111,6 +111,15 @@ pub struct AutoFitToastHold {
     pub remaining_ms: u64,
 }
 
+/// 字段缺省由 serde default 处理，显式 null 则交由字段实际类型拒绝。
+fn deserialize_present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
 /// 提示快照：提示展示的全部跨端信息，只有计数、不透明标识与适配尺寸。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -133,13 +142,25 @@ pub struct AutoFitToastSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure_category: Option<FailureCategory>,
     /// 悬停暂停记录（#214）：当且仅当 held=true。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub hold: Option<AutoFitToastHold>,
     /// 签发时的倒计时总长（#214），只供前端画条；undo_failed 不带。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub lifetime_ms: Option<u64>,
     /// 用户已关闭本卡展示（#214）：只出现 true，只在 expired / undo_failed / closed 上。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub dismissed: Option<bool>,
 }
 
@@ -391,6 +412,8 @@ pub enum DismissAutoFitToastResult {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DismissAutoFitToastResponse {
     pub result: DismissAutoFitToastResult,
+    // 要求键存在，仍允许 stale_state 回显式 null。
+    #[serde(deserialize_with = "Deserialize::deserialize")]
     pub toast: Option<AutoFitToastSnapshot>,
 }
 

@@ -154,16 +154,13 @@ impl AutoFitToastService {
         } else if self.can_hide_toast_surface(self.toast_watermark()) {
             Hidden
         } else {
-            // 仅暂存本会话已精确对齐且只被在途恢复挡住的报告，重复上报合并为一条。
-            // 立即返回，避免在命令线程上等恢复或让前端误以为已隐藏。
-            if self
-                .surface
-                .blockers
-                .values()
-                .all(|b| *b == ToastHideBlocker::Restoring)
-            {
-                self.surface.pending_empty = Some(request.clone());
-            }
+            // 仅暂存已对齐且只被占用挡住的报告。若本次推进了到期，则用推进后的水位复核。
+            let (last_toast_seq, last_revision) = self.toast_watermark();
+            self.surface.pending_empty = Some(ReportToastSurfaceEmptyRequest {
+                session_id: request.session_id.clone(),
+                last_toast_seq,
+                last_revision,
+            });
             StaleState
         };
         ReportToastSurfaceEmptyResponse { result, toast }

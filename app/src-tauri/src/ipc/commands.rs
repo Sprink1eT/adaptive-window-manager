@@ -289,7 +289,7 @@ pub async fn report_toast_surface_empty(
 /// M3a 逐卡关闭（#214）：仅 auto-fit-toast 可调；只关展示，不碰撤销记录，
 /// 响应只回提示快照。检查顺序 ③–⑨ 在提示服务内。
 #[tauri::command]
-pub fn dismiss_auto_fit_toast(
+pub async fn dismiss_auto_fit_toast(
     window: tauri::Window,
     request: serde_json::Value,
     runtime: State<'_, ProductionRuntime>,
@@ -300,15 +300,20 @@ pub fn dismiss_auto_fit_toast(
     )?;
     let request: DismissAutoFitToastRequest = parse_m3a_request(request)?;
     request.validate()?;
-    let response = runtime.dismiss_auto_fit_toast_ipc(&request);
-    response.validate()?;
-    Ok(response)
+    let runtime = runtime.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let response = runtime.dismiss_auto_fit_toast_ipc(&request);
+        response.validate()?;
+        Ok(response)
+    })
+    .await
+    .map_err(|_| IpcError::internal())?
 }
 
 /// M3a 提示面租约（#214）：仅 auto-fit-toast 可调；只推迟已布防的兜底，
 /// 响应只有 result，不回带快照或时刻。
 #[tauri::command]
-pub fn renew_toast_surface_lease(
+pub async fn renew_toast_surface_lease(
     window: tauri::Window,
     request: serde_json::Value,
     runtime: State<'_, ProductionRuntime>,
@@ -319,7 +324,22 @@ pub fn renew_toast_surface_lease(
     )?;
     let request: RenewToastSurfaceLeaseRequest = parse_m3a_request(request)?;
     request.validate()?;
-    Ok(runtime.renew_toast_surface_lease_ipc(&request))
+    let runtime = runtime.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || runtime.renew_toast_surface_lease_ipc(&request))
+        .await
+        .map_err(|_| IpcError::internal())
+}
+
+#[cfg(test)]
+#[test]
+fn 关闭与续租命令返回异步任务() {
+    fn assert_async<F: std::future::Future>(
+        _: impl Fn(tauri::Window, serde_json::Value, State<'static, ProductionRuntime>) -> F,
+    ) {
+    }
+
+    assert_async(dismiss_auto_fit_toast);
+    assert_async(renew_toast_surface_lease);
 }
 
 /// M3a 打开主窗最小意图：仅 auto-fit-toast 可调；仅当前失败提示且四元组
