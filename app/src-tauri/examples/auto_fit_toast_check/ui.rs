@@ -3,7 +3,7 @@
 
 use std::ffi::c_void;
 use std::os::windows::ffi::OsStrExt;
-use std::sync::mpsc::{channel, Sender};
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::Duration;
 use windows::Win32::Foundation::HWND;
 use wm_win::window_snapshot::{
@@ -11,6 +11,7 @@ use wm_win::window_snapshot::{
 };
 
 use super::receipt::ReceiptWatch;
+use super::receipt_pair::{confirmed_release_tick, ReceiptPair};
 
 // Win32 最小门面（示例专用，风格与 auto_fit_check 的 ffi 一致）。
 #[cfg(windows)]
@@ -39,6 +40,7 @@ extern "system" {
     fn GetAncestor(hwnd: *mut c_void, flags: u32) -> *mut c_void;
     fn IsWindowVisible(hwnd: *mut c_void) -> i32;
     fn GetLastInputInfo(info: *mut InputInfo) -> i32;
+    fn SetWindowTextW(hwnd: *mut c_void, text: *const u16) -> i32;
     fn ShowWindow(hwnd: *mut c_void, command: i32) -> i32;
     fn GetWindowThreadProcessId(hwnd: *mut c_void, pid: *mut u32) -> u32;
 }
@@ -93,7 +95,19 @@ enum UiCmd {
     Show {
         hwnd: usize,
         identity: WindowIdentity,
-        reply: Sender<Option<WindowSnapshot>>,
+        reply: Sender<Result<WindowSnapshot, &'static str>>,
+    },
+    Seat {
+        hwnd: usize,
+        identity: WindowIdentity,
+        result: Sender<Result<u32, &'static str>>,
+        ready: Sender<bool>,
+    },
+    Prompt {
+        hwnd: usize,
+        identity: WindowIdentity,
+        prompt: Prompt,
+        ready: Sender<bool>,
     },
     Watch {
         watch: ReceiptWatch,
@@ -121,7 +135,61 @@ fn wide(text: &str) -> Vec<u16> {
         .collect()
 }
 
-fn pump_messages(watch: &mut Option<ReceiptWatch>) {
+pub(super) enum Prompt {
+    Seat,
+    Wait,
+    Outside,
+    Undo,
+}
+
+fn set_prompt(hwnd: usize, prompt: Prompt) -> bool {
+    let caption = match prompt {
+        Prompt::Seat => "在此按下并抬起左键就位",
+        Prompt::Wait => "已就位 · 请静候，不要动鼠标",
+        Prompt::Outside => "现在点提示卡正上方的空白",
+        Prompt::Undo => "现在点提示卡内的「撤销」",
+    };
+    unsafe { SetWindowTextW(hwnd as *mut c_void, wide(caption).as_ptr()) != 0 }
+}
+
+struct SeatWatch {
+    hwnd: usize,
+    identity: WindowIdentity,
+    pair: ReceiptPair,
+    result: Sender<Result<u32, &'static str>>,
+}
+
+impl SeatWatch {
+    fn observe(&mut self, msg: &Msg) -> Option<Result<u32, &'static str>> {
+        const DOWN: u32 = 0x0201;
+        const UP: u32 = 0x0202;
+        if msg.hwnd as usize != self.hwnd
+            || !matches!(msg.message, DOWN | UP)
+            || !self.pair.in_window_for(msg.time, 20_000)
+        {
+            return None;
+        }
+        if owned_identity(self.hwnd) != Some(self.identity) {
+            return Some(Err("entry_identity_changed"));
+        }
+        let hit = is_visible(self.hwnd) && window_at(msg.point.x, msg.point.y) == self.hwnd;
+        let pair = self.pair.advance(msg.message == DOWN, hit)?;
+        if !pair {
+            return Some(Err("entry_click_pair_invalid"));
+        }
+        if foreground() != self.hwnd {
+            return Some(Err("entry_foreground_changed"));
+        }
+        // MSG.time 与 GetLastInputInfo 都是 32 位 tick。只接受刚派发的 UP，
+        // 后续鼠标移动等输入不能作为静默期的新基线。
+        Some(
+            confirmed_release_tick(pair, foreground() == self.hwnd, msg.time, last_input_tick())
+                .ok_or("entry_release_input_mismatch"),
+        )
+    }
+}
+
+fn pump_messages(watch: &mut Option<ReceiptWatch>, seat: &mut Option<SeatWatch>) {
     // 非模态泵：STATIC/BUTTON 只需转发关闭等标准消息即可过真机校验。
     let mut msg = Msg {
         hwnd: std::ptr::null_mut(),
@@ -146,13 +214,44 @@ fn pump_messages(watch: &mut Option<ReceiptWatch>) {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        if let Some(result) = seat.as_mut().and_then(|item| item.observe(&msg)) {
+            if let Some(item) = seat.take() {
+                let result = result.and_then(|tick| {
+                    set_prompt(item.hwnd, Prompt::Wait)
+                        .then_some(tick)
+                        .ok_or("entry_prompt_write")
+                });
+                let _ = item.result.send(result);
+            }
+        }
         if let Some(outcome) = outcome {
             if let Some(watch) = watch.take() {
-                let valid = outcome && watch.still_valid();
-                watch.finish(valid);
+                watch.finish(outcome, msg.time);
             }
         }
     }
+}
+
+fn show_owned_window(
+    owned: bool,
+    hwnd: usize,
+    identity: WindowIdentity,
+) -> Result<WindowSnapshot, &'static str> {
+    if !owned {
+        return Err("show_window_not_owned");
+    }
+    let raw = HWND(hwnd as *mut c_void);
+    verify_window_identity(raw, &identity).map_err(|_| "show_identity_precheck")?;
+    // SW_SHOWNA 保留原位置且不激活。紧接显示回读原始双框及 showCmd。
+    unsafe { ShowWindow(raw.0, 8) };
+    let snap = read_window_snapshot(raw).map_err(|_| "show_snapshot_unreadable")?;
+    if snap.identity != identity {
+        return Err("show_identity_changed");
+    }
+    if !is_visible(hwnd) {
+        return Err("show_not_visible");
+    }
+    Ok(snap)
 }
 
 #[cfg(windows)]
@@ -162,6 +261,7 @@ pub(super) fn spawn_ui_thread() -> UiThread {
     std::thread::spawn(move || {
         let mut owned = std::collections::HashSet::new();
         let mut watch = None;
+        let mut seat = None;
         loop {
             match rx.try_recv() {
                 Ok(UiCmd::Create {
@@ -202,26 +302,59 @@ pub(super) fn spawn_ui_thread() -> UiThread {
                     identity,
                     reply,
                 }) => {
-                    let raw = HWND(hwnd as *mut c_void);
-                    let snap = (owned.contains(&hwnd)
-                        && verify_window_identity(raw, &identity).is_ok())
-                    .then(|| {
-                        // SW_SHOWNA 保留原位置且不激活。紧接显示回读原始双框及 showCmd。
-                        unsafe { ShowWindow(raw.0, 8) };
-                        read_window_snapshot(raw).ok()
-                    })
-                    .flatten()
-                    .filter(|s| s.identity == identity && is_visible(hwnd));
-                    let _ = reply.send(snap);
+                    let _ = reply.send(show_owned_window(owned.contains(&hwnd), hwnd, identity));
+                }
+                Ok(UiCmd::Seat {
+                    hwnd,
+                    identity,
+                    result,
+                    ready,
+                }) => {
+                    pump_messages(&mut watch, &mut seat);
+                    let ok = watch.is_none()
+                        && seat.is_none()
+                        && owned.contains(&hwnd)
+                        && owned_identity(hwnd) == Some(identity)
+                        && is_visible(hwnd)
+                        && foreground() != hwnd;
+                    if ok {
+                        let mut pair = ReceiptPair::default();
+                        pair.arm(unsafe { GetTickCount() });
+                        seat = Some(SeatWatch {
+                            hwnd,
+                            identity,
+                            pair,
+                            result,
+                        });
+                    }
+                    let ok = ok && set_prompt(hwnd, Prompt::Seat);
+                    if !ok {
+                        seat = None;
+                    }
+                    let _ = ready.send(ok);
+                }
+                Ok(UiCmd::Prompt {
+                    hwnd,
+                    identity,
+                    prompt,
+                    ready,
+                }) => {
+                    let ok = owned.contains(&hwnd)
+                        && owned_identity(hwnd) == Some(identity)
+                        && is_visible(hwnd)
+                        && set_prompt(hwnd, prompt);
+                    let _ = ready.send(ok);
                 }
                 Ok(UiCmd::Watch {
                     watch: mut next,
                     ready,
                 }) => {
                     // 先清空现有队列，只有明确布防后的新对照窗消息能构成回执。
-                    pump_messages(&mut watch);
-                    let ok =
-                        watch.is_none() && owned.contains(&next.receiver) && next.still_valid();
+                    pump_messages(&mut watch, &mut seat);
+                    let ok = watch.is_none()
+                        && seat.is_none()
+                        && owned.contains(&next.receiver)
+                        && next.still_valid();
                     if ok {
                         next.arm(unsafe { GetTickCount() });
                         watch = Some(next);
@@ -244,7 +377,7 @@ pub(super) fn spawn_ui_thread() -> UiThread {
                 Ok(UiCmd::Stop) | Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
             }
-            pump_messages(&mut watch);
+            pump_messages(&mut watch, &mut seat);
             std::thread::sleep(Duration::from_millis(2));
         }
         let mut cleaned = true;
@@ -291,15 +424,53 @@ impl UiThread {
         rx.recv_timeout(Duration::from_secs(5))
             .expect("建窗应答应及时")
     }
-    pub(super) fn show(&self, hwnd: usize, identity: WindowIdentity) -> Option<WindowSnapshot> {
+    pub(super) fn show(
+        &self,
+        hwnd: usize,
+        identity: WindowIdentity,
+    ) -> Result<WindowSnapshot, &'static str> {
         let (tx, rx) = channel();
-        let _ = self.tx.send(UiCmd::Show {
+        self.tx
+            .send(UiCmd::Show {
+                hwnd,
+                identity,
+                reply: tx,
+            })
+            .map_err(|_| "show_request_lost")?;
+        rx.recv_timeout(Duration::from_secs(5))
+            .map_err(|_| "show_receipt_missing")?
+    }
+    pub(super) fn seat(
+        &self,
+        hwnd: usize,
+        identity: WindowIdentity,
+    ) -> Option<Receiver<Result<u32, &'static str>>> {
+        let (tx, rx) = channel();
+        let (result, returned) = channel();
+        self.tx
+            .send(UiCmd::Seat {
+                hwnd,
+                identity,
+                result,
+                ready: tx,
+            })
+            .ok()?;
+        rx.recv_timeout(Duration::from_secs(2))
+            .ok()?
+            .then_some(returned)
+    }
+
+    pub(super) fn prompt(&self, hwnd: usize, identity: WindowIdentity, prompt: Prompt) -> bool {
+        let (tx, rx) = channel();
+        let _ = self.tx.send(UiCmd::Prompt {
             hwnd,
             identity,
-            reply: tx,
+            prompt,
+            ready: tx,
         });
-        rx.recv_timeout(Duration::from_secs(5)).ok().flatten()
+        rx.recv_timeout(Duration::from_secs(2)).unwrap_or(false)
     }
+
     pub(super) fn watch(&self, watch: ReceiptWatch) -> bool {
         let (tx, rx) = channel();
         let _ = self.tx.send(UiCmd::Watch { watch, ready: tx });

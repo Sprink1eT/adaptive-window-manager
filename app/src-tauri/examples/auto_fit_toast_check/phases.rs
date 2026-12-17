@@ -25,19 +25,12 @@ pub(super) fn focus_baseline(ctx: &mut Ctx) -> usize {
     );
     let identity = super::ui::owned_identity(button).expect("焦点对照窗核身失败");
     let initial = foreground();
-    assert!(ctx.ui.show(button, identity).is_some() && foreground() == initial);
-    println!("请点击按钮窗并保持不动（等待前台基线，最多 20 秒）…");
-    wait_foreground(ctx, button);
+    ctx.ui
+        .show(button, identity)
+        .unwrap_or_else(|code| super::fail(code));
+    super::require(foreground() == initial, "entry_show_changed_foreground");
+    ctx.seat(button, identity);
     button
-}
-
-pub(super) fn wait_foreground(ctx: &Ctx, baseline: usize) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(20);
-    while std::time::Instant::now() < deadline && foreground() != baseline {
-        ctx.require_active();
-        std::thread::sleep(Duration::from_millis(200));
-    }
-    assert!(foreground() == baseline, "等待基线窗成为前台超时");
 }
 
 pub(super) fn seed(ctx: &mut Ctx) -> wm_win::monitor::MonitorInfo {

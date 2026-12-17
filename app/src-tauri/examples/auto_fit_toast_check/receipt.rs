@@ -14,8 +14,8 @@ use wm_core::frame_geometry::Rect;
 use wm_win::window_actions::snapshot_for_identity;
 use wm_win::window_snapshot::{WindowFrame, WindowIdentity, WindowSnapshot};
 
-use super::receipt_pair::ReceiptPair;
-use super::{foreground, is_visible, phases, ui, visible_rect, Ctx};
+use super::receipt_pair::{confirmed_release_tick, HeightLogCounts, ReceiptPair};
+use super::{fail, foreground, is_visible, require, ui, visible_rect, Ctx};
 
 #[derive(Clone, Copy)]
 pub(super) enum Mode {
@@ -85,7 +85,7 @@ pub(super) struct ReceiptWatch {
     region: Rect,
     armed_at: Instant,
     pair: ReceiptPair,
-    result: Sender<bool>,
+    result: Sender<Result<u32, &'static str>>,
 }
 
 impl ReceiptWatch {
@@ -115,18 +115,31 @@ impl ReceiptWatch {
         if hwnd != self.receiver || !matches!(message, DOWN | UP) {
             return None;
         }
-        if !self.pair.in_window(tick) {
+        if !self.pair.in_window_for(tick, 12_000) {
             return None;
         }
-        let valid = self.armed_at.elapsed() < Duration::from_secs(8)
+        let valid = self.armed_at.elapsed() < Duration::from_secs(12)
             && contains(self.region, x, y)
             && ui::window_at(x, y) == self.receiver
             && self.still_valid();
         self.pair.advance(message == DOWN, valid)
     }
 
-    pub(super) fn finish(self, passed: bool) {
-        let _ = self.result.send(passed);
+    pub(super) fn finish(self, paired: bool, released_at: u32) {
+        let result = if !paired {
+            Err("outside_click_pair_invalid")
+        } else if !self.still_valid() {
+            Err("outside_release_state_changed")
+        } else {
+            confirmed_release_tick(
+                paired,
+                foreground() == self.receiver,
+                released_at,
+                ui::last_input_tick(),
+            )
+            .ok_or("outside_release_input_mismatch")
+        };
+        let _ = self.result.send(result);
     }
 }
 
@@ -146,14 +159,17 @@ fn former_toast_rect(handle: &tauri::AppHandle<tauri::Wry>) -> (Rect, f64) {
         .primary_monitor()
         .ok()
         .flatten()
-        .expect("主屏证据不足");
+        .unwrap_or_else(|| fail("primary_monitor_unverified"));
     let area = monitor.work_area();
     let scale = monitor.scale_factor();
-    assert!(scale.is_finite() && scale > 0.0, "主屏缩放无效");
+    require(scale.is_finite() && scale > 0.0, "primary_scale_invalid");
     let dip = |logical: f64| (logical * scale).round() as i32;
     let (width, height, margin) = (dip(320.0), dip(144.0), dip(12.0));
     let (work_w, work_h) = (area.size.width as i32, area.size.height as i32);
-    assert!(work_w >= width + margin && work_h >= height + margin + dip(48.0));
+    require(
+        work_w >= width + margin && work_h >= height + margin + dip(48.0),
+        "primary_work_area_small",
+    );
     (
         Rect {
             x: area.position.x + work_w - margin - width,
@@ -172,18 +188,28 @@ pub(super) fn focus_baseline(ctx: &mut Ctx, handle: &tauri::AppHandle<tauri::Wry
         0x0000_0080, // WS_EX_TOOLWINDOW：不参与生产业务窗适配。
         "BUTTON",
         "",
-        0x8000_8000, // WS_POPUP | BS_FLAT：空白客户区能实际收到左键消息。
+        0x8000_8400, // WS_POPUP | BS_FLAT | BS_TOP：文字放在提示宿主上方。
         rect.x,
         rect.y - extra,
         rect.width,
         rect.height + extra,
     );
-    let identity = ui::owned_identity(hwnd).expect("对照窗核身失败");
+    let identity = ui::owned_identity(hwnd).unwrap_or_else(|| fail("entry_identity_read"));
     let initial = foreground();
-    assert!(ctx.ui.show(hwnd, identity).is_some() && foreground() == initial);
-    println!("请点击主屏右下角新出现的空白对照窗上部，之后等待本场景提示");
-    phases::wait_foreground(ctx, hwnd);
-    assert_eq!(ui::owned_identity(hwnd), Some(identity), "对照窗身份变化");
+    let original = ctx
+        .ui
+        .show(hwnd, identity)
+        .unwrap_or_else(|code| fail(code));
+    require(foreground() == initial, "entry_show_changed_foreground");
+    let WindowFrame::Current(frame) = original.frame else {
+        fail("entry_physical_frame");
+    };
+    println!(
+        "OBSERVED stage=entry primary_dpi={} lower={:?} foreground=false",
+        (scale * 96.0).round() as i32,
+        frame.outer
+    );
+    ctx.seat(hwnd, identity);
     hwnd
 }
 
@@ -193,7 +219,7 @@ pub(super) fn run(
     baseline: usize,
     mode: Mode,
 ) {
-    let lower = ui::owned_identity(baseline).expect("对照窗未核实");
+    let lower = ui::owned_identity(baseline).unwrap_or_else(|| fail("baseline_identity_read"));
     let (_, original) = ctx.create_target(Rect {
         x: 150,
         y: 150,
@@ -202,30 +228,32 @@ pub(super) fn run(
     });
     let (serial, _, _) = ctx.wait_new(original.identity);
     ctx.wait_adapted(serial);
-    assert!(
-        visible_rect(&original.identity).is_some_and(|r| {
-            matches!(original.frame, WindowFrame::Current(before) if r != before.visible)
-        }),
-        "靶窗适配回读缺失"
+    require(
+        visible_rect(&original.identity).is_some_and(
+            |r| matches!(original.frame, WindowFrame::Current(before) if r != before.visible),
+        ),
+        "target_adapted_frame_missing",
     );
     ctx.require_quiet();
     let shown = ctx
         .runtime
         .auto_fit_toast_state_ipc()
-        .expect("提示签发缺失");
-    assert!(
-        shown.phase == AutoFitToastPhase::Shown && shown.toast_seq == 1 && foreground() == baseline
+        .unwrap_or_else(|| fail("single_toast_missing"));
+    require(
+        shown.phase == AutoFitToastPhase::Shown && shown.toast_seq == 1,
+        "single_toast_state_mismatch",
     );
-    assert!(
+    require(foreground() == baseline, "baseline_foreground_changed");
+    require(
         ctx.runtime.undo_state_ipc().is_ok_and(|state| {
             state.phase == UndoPhase::Idle && state.history_depth == 1 && state.failed_count == 0
         }),
-        "单卡场景没有恰好一组撤销记录"
+        "single_toast_undo_depth",
     );
 
     match mode {
         Mode::Outside => outside(ctx, handle, baseline, lower, &shown.toast_id),
-        Mode::Undo => undo(ctx, baseline, &shown.toast_id, original),
+        Mode::Undo => undo(ctx, baseline, lower, &shown.toast_id, original),
         Mode::Legacy => unreachable!(),
     }
 }
@@ -237,6 +265,7 @@ fn outside(
     lower: WindowIdentity,
     toast_id: &str,
 ) {
+    println!("STAGE name=surface");
     let (former, scale) = former_toast_rect(handle);
     let deadline = Instant::now() + Duration::from_secs(4);
     let (toast_hwnd, toast, rect) = loop {
@@ -252,29 +281,43 @@ fn outside(
                 break (host, identity, rect);
             }
         }
-        assert!(
-            Instant::now() < deadline && foreground() == baseline,
-            "宿主收缩或焦点证据缺失"
-        );
+        require(Instant::now() < deadline, "surface_shrink_unverified");
         std::thread::sleep(Duration::from_millis(25));
     };
-    let lower_rect = window_rect(&lower).expect("对照窗矩形缺失");
-    assert!(rect.x == former.x && rect.width == former.width);
-    assert!(rect.y + rect.height == former.y + former.height);
+    let lower_rect = window_rect(&lower).unwrap_or_else(|| fail("baseline_frame_read"));
+    println!(
+        "OBSERVED stage=surface primary_dpi={} host={rect:?} lower={lower_rect:?} foreground={}",
+        (scale * 96.0).round() as i32,
+        foreground() == baseline
+    );
+    require(
+        rect.x == former.x && rect.width == former.width,
+        "surface_width_or_x_mismatch",
+    );
+    require(
+        rect.y + rect.height == former.y + former.height,
+        "surface_bottom_mismatch",
+    );
     let region = Rect {
         height: rect.y - former.y,
         ..former
     };
-    assert!(contains(lower_rect, region.x, region.y));
-    assert!(contains(
-        lower_rect,
-        region.x + region.width - 1,
-        region.y + region.height - 1
-    ));
+    require(
+        contains(lower_rect, region.x, region.y),
+        "outside_region_not_covered",
+    );
+    require(
+        contains(
+            lower_rect,
+            region.x + region.width - 1,
+            region.y + region.height - 1,
+        ),
+        "outside_region_not_covered",
+    );
     ctx.require_quiet();
-    assert!(
+    require(
         ui::window_at(region.x + region.width / 2, region.y + region.height / 2) == baseline,
-        "预期点位当前未命中自建对照窗"
+        "outside_region_hit_mismatch",
     );
     let (result, received) = channel();
     let watch = ReceiptWatch {
@@ -289,39 +332,78 @@ fn outside(
         pair: ReceiptPair::default(),
         result,
     };
-    assert!(ctx.ui.watch(watch), "对照窗回执布防失败");
-    println!("主屏缩放 {scale:.2}；宿主 {rect:?}；对照窗 {lower_rect:?}；预期点按区 {region:?}");
-    println!("请立即在单卡正上方的预期区域按下并抬起左键");
-    let deadline = Instant::now() + Duration::from_secs(8);
-    let pair = loop {
+    require(ctx.ui.watch(watch), "outside_watch_arm");
+    ctx.require_quiet();
+    require(
+        ctx.ui.prompt(baseline, lower, ui::Prompt::Outside),
+        "outside_prompt_write",
+    );
+    println!("STAGE name=outside_click region={region:?}");
+    let deadline = Instant::now() + Duration::from_secs(12);
+    let released_at = loop {
         ctx.require_active();
-        let Some(left) = deadline.checked_duration_since(Instant::now()) else {
-            break false;
-        };
-        if foreground() != baseline || !is_visible(toast_hwnd) {
-            break false;
-        }
+        let left = deadline
+            .checked_duration_since(Instant::now())
+            .unwrap_or_else(|| fail("outside_click_timeout"));
+        require(foreground() == baseline, "outside_foreground_changed");
+        require(
+            is_visible(baseline) && window_rect(&lower) == Some(lower_rect),
+            "outside_lower_frame_or_identity_changed",
+        );
+        require(is_visible(toast_hwnd), "outside_surface_not_visible");
         match received.recv_timeout(left.min(Duration::from_millis(25))) {
-            Ok(pair) => break pair && Instant::now() < deadline,
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break false,
+            Ok(result) => {
+                require(Instant::now() < deadline, "outside_click_timeout");
+                break result.unwrap_or_else(|code| fail(code));
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                fail("outside_receipt_disconnected")
+            }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
         }
     };
     ctx.require_active();
     let current = ctx.runtime.auto_fit_toast_state_ipc();
+    require(
+        is_visible(baseline) && window_rect(&lower) == Some(lower_rect),
+        "outside_lower_frame_or_identity_changed",
+    );
+    let valid = current
+        .is_some_and(|s| s.toast_id == toast_id && s.phase == AutoFitToastPhase::Shown)
+        && foreground() == baseline
+        && is_visible(toast_hwnd)
+        && window_rect(&toast) == Some(rect);
+    // 操作员可以把光标移动到预期区域。这里只拒绝已经送达的 UP 之后出现的新输入。
+    require(
+        confirmed_release_tick(
+            true,
+            foreground() == baseline,
+            released_at,
+            ui::last_input_tick(),
+        )
+        .is_some(),
+        "outside_input_after_release",
+    );
     ctx.check(
         "single_card_outside",
-        pair && current
-            .is_some_and(|s| s.toast_id == toast_id && s.phase == AutoFitToastPhase::Shown)
-            && foreground() == baseline
-            && is_visible(toast_hwnd)
-            && window_rect(&toast) == Some(rect),
+        valid,
         "同一提示仍显示；对照窗在预期区收到按下和抬起，前台及宿主位置保持",
     );
 }
 
-fn undo(ctx: &mut Ctx, baseline: usize, toast_id: &str, original: WindowSnapshot) {
-    println!("本轮仅验证另行授权的真实“撤销”按钮点击，请现在点击一次");
+fn undo(
+    ctx: &mut Ctx,
+    baseline: usize,
+    lower: WindowIdentity,
+    toast_id: &str,
+    original: WindowSnapshot,
+) {
+    ctx.require_quiet();
+    require(
+        ctx.ui.prompt(baseline, lower, ui::Prompt::Undo),
+        "undo_prompt_write",
+    );
+    println!("STAGE name=undo_click");
     let deadline = Instant::now() + Duration::from_secs(12);
     let mut stable = 0;
     while Instant::now() < deadline && foreground() == baseline {
@@ -363,4 +445,57 @@ fn undo(ctx: &mut Ctx, baseline: usize, toast_id: &str, original: WindowSnapshot
         false,
         "缺当前提示消费、靶窗回读或前台保持证据",
     );
+}
+
+pub(super) fn summarize_height_log(local_data: &std::path::Path) -> bool {
+    let relative = wm_core::log_dir(local_data).join("adaptive-wm.log");
+    let Some(path) = std::fs::canonicalize(local_data).ok().and_then(|root| {
+        std::fs::canonicalize(relative)
+            .ok()
+            .filter(|path| path.starts_with(root))
+    }) else {
+        println!("UNVERIFIED code=height_log_unavailable");
+        return false;
+    };
+    let first = read_height_log(&path);
+    // 高度日志由异步阻塞线程写盘，停机没有 drain 屏障。只做一次有限复读。
+    std::thread::sleep(Duration::from_millis(150));
+    let Some(last) = read_height_log(&path) else {
+        println!("UNVERIFIED code=height_log_unreadable");
+        return false;
+    };
+    let stable = first.as_ref() == Some(&last);
+    let counts = last.0;
+    println!(
+        "OBSERVED stage=post_shutdown_height_log_snapshot verified={} internal={} surface_epoch={} stable={stable}",
+        counts.verified, counts.internal, counts.epoch
+    );
+    if counts.internal != 0
+        || counts.epoch != 0
+        || first.is_some_and(|(counts, _)| counts.internal != 0 || counts.epoch != 0)
+    {
+        eprintln!("FAIL code=height_log_invalid");
+        return false;
+    }
+    if !stable {
+        println!("UNVERIFIED code=height_log_snapshot_changed");
+        return false;
+    }
+    if counts.verified == 0 {
+        println!("UNVERIFIED code=height_log_no_verified_outcomes");
+        return false;
+    }
+    true
+}
+
+fn read_height_log(path: &std::path::Path) -> Option<(HeightLogCounts, u64)> {
+    use std::io::BufRead;
+
+    let file = std::fs::File::open(path).ok()?;
+    let bytes = file.metadata().ok()?.len();
+    let mut counts = HeightLogCounts::default();
+    for line in std::io::BufReader::new(file).lines() {
+        counts.observe(&line.ok()?);
+    }
+    Some((counts, bytes))
 }

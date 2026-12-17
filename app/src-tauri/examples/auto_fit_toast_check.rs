@@ -17,7 +17,7 @@ use std::sync::mpsc::{channel, Receiver};
 #[cfg(windows)]
 use std::sync::Arc;
 #[cfg(windows)]
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[cfg(windows)]
 use adaptive_wm::ipc;
@@ -89,26 +89,52 @@ impl Ctx {
         h: i32,
     ) -> usize {
         let hwnd = self.ui.create(ex, class, text, style, x, y, w, h);
-        assert_ne!(hwnd, 0, "自建靶窗失败");
+        require(hwnd != 0, "fixture_create_failed");
         hwnd
     }
     fn require_active(&self) {
-        assert!(
-            !self.cancelled.load(Ordering::Acquire),
-            "退出请求已取消本场"
-        );
+        require(!self.cancelled.load(Ordering::Acquire), "exit_requested");
     }
 
     fn require_quiet(&self) {
         self.require_active();
         if let Some((hwnd, identity, tick)) = self.permit {
-            assert!(
-                foreground() == hwnd
-                    && ui::owned_identity(hwnd) == Some(identity)
-                    && ui::last_input_tick() == Some(tick),
-                "自建前台或输入基线变化，结束本场"
+            require(foreground() == hwnd, "baseline_foreground_changed");
+            require(
+                ui::owned_identity(hwnd) == Some(identity),
+                "baseline_identity_changed",
             );
+            let current = ui::last_input_tick().unwrap_or_else(|| fail("baseline_input_read"));
+            require(current == tick, "baseline_input_changed");
         }
+    }
+
+    fn seat(&mut self, hwnd: usize, identity: WindowIdentity) {
+        let result = self
+            .ui
+            .seat(hwnd, identity)
+            .unwrap_or_else(|| fail("entry_arm"));
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let tick = loop {
+            self.require_active();
+            let left = deadline
+                .checked_duration_since(Instant::now())
+                .unwrap_or_else(|| fail("entry_click_timeout"));
+            match result.recv_timeout(left.min(Duration::from_millis(25))) {
+                Ok(tick) => {
+                    self.require_active();
+                    require(Instant::now() < deadline, "entry_click_timeout");
+                    break tick.unwrap_or_else(|code| fail(code));
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    fail("entry_click_disconnected")
+                }
+            }
+        };
+        self.permit = Some((hwnd, identity, tick));
+        self.require_quiet();
+        println!("OBSERVED stage=entry click_pair=true foreground=true");
     }
 
     fn create_target(&mut self, rect: Rect) -> (usize, WindowSnapshot) {
@@ -123,16 +149,29 @@ impl Ctx {
             rect.width,
             rect.height,
         );
-        let expected = ui::owned_identity(hwnd).expect("隐藏业务靶窗核身失败");
-        assert!(!is_visible(hwnd), "业务靶窗必须隐藏创建");
+        let expected = ui::owned_identity(hwnd).unwrap_or_else(|| fail("target_hidden_identity"));
+        require(!is_visible(hwnd), "target_initially_visible");
         self.require_quiet();
         let baseline = foreground();
-        let original = self.ui.show(hwnd, expected).expect("业务靶窗显现回读缺失");
-        assert!(foreground() == baseline, "业务靶窗改变了前台");
+        let original = self
+            .ui
+            .show(hwnd, expected)
+            .unwrap_or_else(|code| fail(code));
+        let after = foreground();
+        if after != baseline {
+            fail(if after == hwnd {
+                "target_activated"
+            } else {
+                "target_show_other_foreground"
+            });
+        }
         self.require_quiet();
-        assert!(
-            matches!(original.frame, WindowFrame::Current(_)),
-            "业务靶窗原始物理框缺失"
+        let WindowFrame::Current(frame) = original.frame else {
+            fail("target_original_frame");
+        };
+        println!(
+            "OBSERVED stage=target visible={:?} outer={:?} foreground=false",
+            frame.visible, frame.outer
         );
         (hwnd, original)
     }
@@ -152,12 +191,18 @@ impl Ctx {
                 _ => None,
             },
         )
-        .expect("等待指定靶窗超时或观察通道断开");
-        snapshot_for_identity(&expected).expect("观察到的靶窗身份已失效");
+        .unwrap_or_else(|| fail("target_observation_missing"));
+        require(
+            snapshot_for_identity(&expected).is_ok(),
+            "target_observed_identity_changed",
+        );
         (
             serial,
             expected,
-            app_key.expect("应有应用键").as_str().to_owned(),
+            app_key
+                .unwrap_or_else(|| fail("target_app_key_missing"))
+                .as_str()
+                .to_owned(),
         )
     }
 
@@ -168,11 +213,25 @@ impl Ctx {
             || self.require_quiet(),
             |record| Some((record.serial, record)),
         )
-        .expect("等待指定靶窗审计超时或通道断开")
+        .unwrap_or_else(|| fail("target_outcome_missing"))
     }
 
     fn wait_adapted(&self, serial: u64) {
-        assert!(self.wait_outcome(serial).adapted, "指定靶窗未适配成功");
+        require(self.wait_outcome(serial).adapted, "target_adapt_failed");
+    }
+}
+
+#[cfg(windows)]
+fn fail(code: &'static str) -> ! {
+    eprintln!("FAIL code={code}");
+    // 阶段外层负责清理。只输出固定码，不经过打印任意 panic 负载的默认 hook。
+    std::panic::resume_unwind(Box::new(()))
+}
+
+#[cfg(windows)]
+fn require(condition: bool, code: &'static str) {
+    if !condition {
+        fail(code);
     }
 }
 
@@ -247,20 +306,16 @@ fn run_phases(
         cancelled,
     };
     let completed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        println!("STAGE name=entry");
         let baseline = match mode {
             receipt::Mode::Legacy => phases::focus_baseline(&mut ctx),
             _ => receipt::focus_baseline(&mut ctx, &handle),
         };
-        ctx.permit = Some((
-            baseline,
-            ui::owned_identity(baseline).expect("前台对照窗核身失败"),
-            ui::last_input_tick().expect("输入基线不可用"),
-        ));
         ctx.require_quiet();
-        std::thread::sleep(Duration::from_millis(300));
-        ctx.require_quiet();
+        println!("STAGE name=seed");
         let monitor = phases::seed(&mut ctx);
         ctx.require_quiet();
+        println!("STAGE name=target");
         match mode {
             receipt::Mode::Legacy => {
                 phases::adapt_and_undo(&mut ctx, &handle, baseline, &monitor);
@@ -270,6 +325,7 @@ fn run_phases(
         }
     }))
     .is_ok();
+    println!("STAGE name=shutdown");
     ctx.runtime.shutdown();
     ctx.ui
         .stop()
@@ -278,15 +334,16 @@ fn run_phases(
 
 #[cfg(windows)]
 fn run(mode: receipt::Mode) -> i32 {
+    std::panic::set_hook(Box::new(|_| eprintln!("FAIL code=unexpected_panic")));
     if tauri::is_dev() {
-        eprintln!("请使用嵌入本地前端资源的验收构建");
+        eprintln!("FAIL code=embedded_frontend_required");
         return 1;
     }
     if !wm_win::dpi::ensure_and_verify_pm_v2()
         .actual_level
         .is_pm_v2()
     {
-        eprintln!("不能核实 PMv2，未创建夹具");
+        eprintln!("FAIL code=pm_v2_unverified");
         return 1;
     }
     let root_name = format!(
@@ -295,12 +352,12 @@ fn run(mode: receipt::Mode) -> i32 {
         adaptive_wm::runtime::logging::now_ms()
     );
     let Ok(lock) = receipt::RunLock::acquire(&root_name) else {
-        eprintln!("未取得独占测量锁；请按现行 .wait 流程排队");
+        eprintln!("FAIL code=measurement_lock_unavailable");
         return 1;
     };
     std::thread::spawn(|| {
         std::thread::sleep(Duration::from_secs(120));
-        eprintln!("超过两分钟，结果未验，保留测量锁供清理核实");
+        eprintln!("FAIL code=run_timeout");
         std::process::exit(1);
     });
     std::env::set_var("ADAPTIVE_WM_ENABLE_AUTO_FIT_DEV", "1");
@@ -314,7 +371,7 @@ fn run(mode: receipt::Mode) -> i32 {
     let webview = root.join("webview");
     std::fs::create_dir(&webview).expect("创建隔离 WebView2 目录失败");
     std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", &webview);
-    let code = match create_acceptance_runtime(&local_data, Some(std::process::id())) {
+    let mut code = match create_acceptance_runtime(&local_data, Some(std::process::id())) {
         Ok(runtime) => {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 run_app(runtime.clone(), mode)
@@ -324,18 +381,25 @@ fn run(mode: receipt::Mode) -> i32 {
         }
         Err(_) => 1,
     };
+    if !matches!(mode, receipt::Mode::Legacy)
+        && !receipt::summarize_height_log(&local_data)
+        && code == 0
+    {
+        code = 1;
+    }
     if code == 2 {
-        eprintln!("退出或自建窗口清理未确认，保留隔离数据与锁");
+        eprintln!("FAIL code=exit_or_fixture_cleanup_unverified");
         return 1;
     }
     if std::fs::remove_dir_all(&root).is_err() || root.exists() {
-        eprintln!("FAIL 隔离临时根清理失败");
+        eprintln!("FAIL code=isolated_root_cleanup");
         return 1;
     }
     if !lock.release() {
-        eprintln!("未获得完整阶段及清理回执，请按说明核实测量锁");
+        eprintln!("FAIL code=measurement_lock_cleanup");
         return 1;
     }
+    println!("OBSERVED stage=cleanup ui=true isolated_root_removed=true lock_released=true");
     if code == 0 {
         println!("PASS 已完成本次明确选择的场景，且已确认清理");
     }
@@ -405,6 +469,7 @@ fn run_app(runtime: ProductionRuntime, mode: receipt::Mode) -> i32 {
             // 用户退出即使比阶段结果迟到，也要撤销本轮通过资格。
             if receipt_pair::exit_requests_cancel(code, ready.load(Ordering::Acquire)) {
                 event_cancel.store(true, Ordering::Release);
+                eprintln!("FAIL code=exit_requested");
                 api.prevent_exit();
             }
         }
