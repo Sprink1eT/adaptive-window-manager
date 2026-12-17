@@ -145,6 +145,76 @@ describe("控制器的高度基线", () => {
   });
 });
 
+describe("高度专用重拉（stale_state 之后）", () => {
+  const NEW_EPOCH = "fedcba9876543210fedcba9876543210";
+  type Pulled = { toast: AutoFitToastSnapshot | null; surfaceEpoch?: string };
+
+  function pulls(first: Pulled) {
+    let push: ((toast: AutoFitToastSnapshot) => void) | null = null;
+    const queued: Array<(value: Pulled) => void> = [];
+    let calls = 0;
+    const base = new MockAutoFitBackend({ schedule: null }).toastClient();
+    const client: AutoFitToastClient = {
+      ...base,
+      getToastState: () => {
+        calls += 1;
+        if (calls === 1) {
+          return Promise.resolve(first);
+        }
+        return new Promise<Pulled>((resolve) => queued.push(resolve));
+      },
+      onToastChanged: (handler) => {
+        push = handler;
+        return Promise.resolve(() => undefined);
+      },
+    };
+    const controller = new AutoFitToastController({ client, onError: () => undefined });
+    return { controller, queued, push: (toast: AutoFitToastSnapshot) => push?.(toast) };
+  }
+
+  const nextRound = (): AutoFitToastSnapshot => ({
+    ...sampleToast(),
+    toastId: "toast-2",
+    toastSeq: 2,
+    undoToken: "undo-token-toast-2",
+  });
+
+  it("无更新的可信 null：新文档代次下没有快照，不拿旧会话水位去报", async () => {
+    const { controller, queued } = pulls({ toast: sampleToast(), surfaceEpoch: EPOCH });
+    await controller.start();
+    expect(controller.heightBaseline()).not.toBeNull();
+    const repull = controller.repullForHeight();
+    queued[0]({ toast: null, surfaceEpoch: NEW_EPOCH });
+    await repull;
+    expect(controller.heightBaseline()).toBeNull();
+    controller.dispose();
+  });
+
+  it("拉取期间已接受新推送，迟到的 null 不擦掉它", async () => {
+    const { controller, queued, push } = pulls({ toast: sampleToast(), surfaceEpoch: EPOCH });
+    await controller.start();
+    const repull = controller.repullForHeight();
+    push(nextRound());
+    queued[0]({ toast: null, surfaceEpoch: EPOCH });
+    await repull;
+    expect(controller.heightBaseline()).toMatchObject({ surfaceEpoch: EPOCH, lastToastSeq: 2 });
+    controller.dispose();
+  });
+
+  it("并发重拉只认最后发起的那次", async () => {
+    const { controller, queued } = pulls({ toast: sampleToast(), surfaceEpoch: EPOCH });
+    await controller.start();
+    const older = controller.repullForHeight();
+    const newer = controller.repullForHeight();
+    queued[1]({ toast: nextRound(), surfaceEpoch: NEW_EPOCH });
+    await newer;
+    queued[0]({ toast: null, surfaceEpoch: EPOCH });
+    await older;
+    expect(controller.heightBaseline()).toMatchObject({ surfaceEpoch: NEW_EPOCH, lastToastSeq: 2 });
+    controller.dispose();
+  });
+});
+
 describe("卡片栈测量", () => {
   function stack(cards: string[], gap = "8px"): HTMLElement {
     const root = document.createElement("div");

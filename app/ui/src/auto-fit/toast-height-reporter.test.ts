@@ -9,7 +9,11 @@ import type {
   ReportToastSurfaceHeightResult,
 } from "../ipc/m3a-toast-height-shapes";
 import { flush } from "./test-clock";
-import { ToastHeightReporter, type ToastHeightBaseline } from "./toast-height-reporter";
+import {
+  ToastHeightReporter,
+  type ToastHeightBaseline,
+  type ToastHeightDocumentState,
+} from "./toast-height-reporter";
 
 interface Pending {
   request: ReportToastSurfaceHeightRequest;
@@ -17,7 +21,10 @@ interface Pending {
   reject: (error: IpcError) => void;
 }
 
-function harness(initial: ToastHeightBaseline | null = baseline()) {
+function harness(
+  initial: ToastHeightBaseline | null = baseline(),
+  documentState: ToastHeightDocumentState = { disabled: false },
+) {
   const state = {
     baseline: initial,
     frames: [] as Array<() => void>,
@@ -46,6 +53,7 @@ function harness(initial: ToastHeightBaseline | null = baseline()) {
       return state.seq;
     },
     onError: () => undefined,
+    documentState,
   });
   const frame = () => {
     const due = state.frames;
@@ -217,6 +225,64 @@ describe("提示高度报告", () => {
     reporter.setHeight(68);
     frame();
     expect(seqs(state.sent)).toEqual([1, 2]);
+  });
+
+  it("旧拒绝晚于新成功时丢弃，不停用本文档", async () => {
+    const { state, reporter, frame, answer } = harness();
+    reporter.setHeight(140);
+    frame();
+    reporter.setHeight(68);
+    frame();
+    await answer(1, "applied");
+    state.sent[0].reject({ code: "invalid_argument", message: "", field: "response", reason: "invalid_response_shape" });
+    await flush();
+    expect(reporter.isDisabled()).toBe(false);
+    reporter.setHeight(72);
+    frame();
+    expect(seqs(state.sent)).toEqual([1, 2, 3]);
+  });
+
+  it("换代、换轮后迟到的拒绝丢弃，不停用", async () => {
+    const { state, reporter, frame } = harness();
+    reporter.setHeight(140);
+    frame();
+    state.baseline = baseline({ surfaceEpoch: "fedcba9876543210fedcba9876543210" });
+    state.sent[0].reject({ code: "not_implemented", message: "", command: "report_toast_surface_height" });
+    await flush();
+    expect(reporter.isDisabled()).toBe(false);
+    reporter.baselineChanged();
+    frame();
+    expect(state.sent).toHaveLength(2);
+  });
+
+  it("卸载后迟到的拒绝不停用本文档", async () => {
+    const doc = { disabled: false };
+    const first = harness(baseline(), doc);
+    first.reporter.setHeight(140);
+    first.frame();
+    first.reporter.dispose();
+    first.state.sent[0].reject({ code: "not_implemented", message: "", command: "report_toast_surface_height" });
+    await flush();
+    expect(doc.disabled).toBe(false);
+  });
+
+  it("同一文档重挂载后保持停用，换新文档才恢复", async () => {
+    const doc = { disabled: false };
+    const first = harness(baseline(), doc);
+    first.reporter.setHeight(140);
+    first.frame();
+    first.state.sent[0].reject({ code: "not_implemented", message: "", command: "report_toast_surface_height" });
+    await flush();
+    first.reporter.dispose();
+    const remounted = harness(baseline(), doc);
+    remounted.reporter.setHeight(140);
+    remounted.frame();
+    expect(remounted.reporter.isDisabled()).toBe(true);
+    expect(remounted.state.sent).toHaveLength(0);
+    const fresh = harness(baseline(), { disabled: false });
+    fresh.reporter.setHeight(140);
+    fresh.frame();
+    expect(fresh.state.sent).toHaveLength(1);
   });
 
   it("释放后不再发送", () => {

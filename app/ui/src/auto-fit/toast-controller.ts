@@ -176,7 +176,10 @@ export class AutoFitToastController {
 
   /** #244 本文档代次（来自受信拉取，旧后端为 null）与定向快照唤醒计数。 */
   private surfaceEpoch: string | null = null;
+  /** 当前文档代次下是否有受信快照：拉回 null 且期间无推送时为假，此时不报高度（契约：无快照不报告）。 */
+  private epochHasSnapshot = false;
   private pushWake = 0;
+  private heightPullToken = 0;
   private readonly heightListeners = new Set<() => void>();
   private unsubscribe: Unsubscribe | null = null;
   private disposed = false;
@@ -232,10 +235,11 @@ export class AutoFitToastController {
     }
     this.pullPending = true;
     this.pushAdvancedDuringSync = false;
+    const wakeAtPull = this.pushWake;
     try {
       const response = await this.client.getToastState();
       if (!this.disposed) {
-        this.surfaceEpoch = response.surfaceEpoch ?? null;
+        this.adoptEpoch(response.surfaceEpoch, response.toast !== null, wakeAtPull);
         this.applyPull(response.toast);
         this.notifyHeight();
       }
@@ -285,7 +289,7 @@ export class AutoFitToastController {
   /** 发高度所需的受信基线；旧后端（无文档代次）或还没见过任何提示时为 null。 */
   heightBaseline(): ToastHeightBaseline | null {
     const high = this.high;
-    if (this.disposed || this.surfaceEpoch === null || high === null) {
+    if (this.disposed || this.surfaceEpoch === null || !this.epochHasSnapshot || high === null) {
       return null;
     }
     return {
@@ -303,19 +307,32 @@ export class AutoFitToastController {
     return () => this.heightListeners.delete(listener);
   }
 
-  /** 高度报告回 stale_state 后的一次受信重新拉取：更新文档代次并按可信拉取接纳快照。 */
+  /**
+   * 高度报告回 stale_state 后的一次受信重新拉取：更新文档代次并按可信拉取接纳快照。
+   * 只认最后发起的那次重拉；拉回 null 且期间没有新推送时，新代次下没有快照，基线置空不报，
+   * 不把新文档代次和旧会话水位拼在一起；期间已接受过推送则迟到的 null 不擦它。
+   */
   repullForHeight(): Promise<void> {
     const epoch = this.sessionEpoch;
+    this.heightPullToken += 1;
+    const token = this.heightPullToken;
+    const wakeAtPull = this.pushWake;
     return this.client.getToastState().then((pulled) => {
-      if (this.disposed || epoch !== this.sessionEpoch) {
+      if (this.disposed || epoch !== this.sessionEpoch || token !== this.heightPullToken) {
         return;
       }
-      this.surfaceEpoch = pulled.surfaceEpoch ?? null;
+      this.adoptEpoch(pulled.surfaceEpoch, pulled.toast !== null, wakeAtPull);
       if (pulled.toast !== null) {
         this.applyPull(pulled.toast);
       }
       this.notifyHeight();
     });
+  }
+
+  /** 受信拉取带回文档代次；有快照，或拉取期间已接受过推送，才算这一代次下有快照。 */
+  private adoptEpoch(surfaceEpoch: string | undefined, hasSnapshot: boolean, wakeAtPull: number): void {
+    this.surfaceEpoch = surfaceEpoch ?? null;
+    this.epochHasSnapshot = hasSnapshot || this.pushWake !== wakeAtPull;
   }
 
   private notifyHeight(): void {
@@ -510,13 +527,14 @@ export class AutoFitToastController {
     const token = this.reconcileToken;
     this.reconcilePending = true;
     this.wrongSessionPushDuringReconcile = false;
+    const wakeAtPull = this.pushWake;
     this.client.getToastState().then(
       (pulled) => {
         if (this.disposed || epoch !== this.sessionEpoch || token !== this.reconcileToken) {
           return;
         }
         this.reconcilePending = false;
-        this.surfaceEpoch = pulled.surfaceEpoch ?? null;
+        this.adoptEpoch(pulled.surfaceEpoch, pulled.toast !== null, wakeAtPull);
         if (pulled.toast !== null) {
           this.applyPull(pulled.toast);
         } else if (sentMark !== null && sameMark(this.high, sentMark)) {
@@ -680,6 +698,7 @@ export class AutoFitToastController {
     if (decision === "accept" || decision === "duplicate") {
       // 定向快照（含显示完成后与拉取同水位的那一条）只唤醒一次高度重测，不影响业务判序。
       this.pushWake += 1;
+      this.epochHasSnapshot = true;
     }
     if (decision === "accept") {
       this.synced = true;

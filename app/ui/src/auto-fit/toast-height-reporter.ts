@@ -5,7 +5,8 @@
 // - 空面不报（末卡退出只走空面通知），空面后新内容即使同高也重报；
 // - 每次发送捕获身份、水位和序号，只处理仍匹配的最新响应，旧响应丢弃；
 // - limited 不重发，inactive 不主动唤起，stale_state 最多重新拉取一次并按新基线重测；
-// - 未注册、鉴权被拒或形状不合即停用本文档的高度扩展；其余错误不重试旧序号。
+// - 未注册、鉴权被拒或形状不合即停用本文档的高度扩展（同一文档重挂载仍停用，换新文档才恢复）；
+//   拒绝也要先核对是最新且匹配的那次发送，旧拒绝晚于新成功时丢弃；其余错误不重试旧序号。
 import type { IpcError } from "../ipc/types";
 import type {
   ReportToastSurfaceHeightRequest,
@@ -32,10 +33,18 @@ export interface ToastHeightReporterDeps {
   requestFrame?: (callback: () => void) => () => void;
   /** 文档内递增序号；默认用本文档全局计数器（组件重挂载不重置）。 */
   nextLayoutSeq?: () => number;
+  /** 文档级状态；默认本文档全局一份（组件重挂载沿用，新文档重新加载模块才复位）。 */
+  documentState?: ToastHeightDocumentState;
   onError?: (operation: string, error: unknown) => void;
 }
 
+/** 文档级高度扩展状态：停用后本文档不再发高度命令。 */
+export interface ToastHeightDocumentState {
+  disabled: boolean;
+}
+
 let documentLayoutSeq = 0;
+const documentState: ToastHeightDocumentState = { disabled: false };
 
 /** 本文档的高度报告序号：从 1 起严格递增，重渲染、重挂载、空面、换轮与重新拉取都不重置。 */
 export function nextDocumentLayoutSeq(): number {
@@ -72,13 +81,24 @@ export class ToastHeightReporter {
   private forceNext = false;
   private staleRepulledFor: string | null = null;
   private cancelFrame: (() => void) | null = null;
-  private disabled = false;
+  private readonly document: ToastHeightDocumentState;
   private disposed = false;
 
   constructor(deps: ToastHeightReporterDeps) {
     this.deps = deps;
     this.requestFrame = deps.requestFrame ?? defaultFrame;
     this.nextLayoutSeq = deps.nextLayoutSeq ?? nextDocumentLayoutSeq;
+    this.document = deps.documentState ?? documentState;
+  }
+
+  private get disabled(): boolean {
+    return this.document.disabled;
+  }
+
+  private disable(): void {
+    this.document.disabled = true;
+    this.cancelFrame?.();
+    this.cancelFrame = null;
   }
 
   /** 视图测得的内容高度（逻辑像素，已向上取整）；null 表示提示面已空或测不出。 */
@@ -133,7 +153,7 @@ export class ToastHeightReporter {
     }
     const layoutSeq = this.nextLayoutSeq();
     if (layoutSeq > Number.MAX_SAFE_INTEGER) {
-      this.disabled = true;
+      this.disable();
       return;
     }
     this.forceNext = false;
@@ -150,7 +170,7 @@ export class ToastHeightReporter {
     const sentBaseline = baselineKey(baseline);
     this.deps.report(request).then(
       (response) => this.handleResponse(response, layoutSeq, sentBaseline),
-      (error: unknown) => this.handleError(error),
+      (error: unknown) => this.handleError(error, layoutSeq, sentBaseline),
     );
   }
 
@@ -183,12 +203,11 @@ export class ToastHeightReporter {
     );
   }
 
-  private handleError(error: unknown): void {
+  private handleError(error: unknown, layoutSeq: number, sentBaseline: string): void {
     this.deps.onError?.("report_toast_surface_height", error);
-    if (disablesExtension(error)) {
-      this.disabled = true;
-      this.cancelFrame?.();
-      this.cancelFrame = null;
+    // 只有仍匹配的最新发送的拒绝才处理：已被更新报告取代、换代换轮或已卸载时丢弃。
+    if (this.isCurrent(layoutSeq, sentBaseline) && disablesExtension(error)) {
+      this.disable();
     }
   }
 }
