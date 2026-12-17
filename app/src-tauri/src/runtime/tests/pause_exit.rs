@@ -1,6 +1,9 @@
 use super::super::window_fake::RestoreGate;
 use super::*;
-use std::sync::{atomic::Ordering, mpsc};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    mpsc, Arc,
+};
 use std::time::{Duration, Instant};
 const TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -184,7 +187,7 @@ fn paused_manual_record_and_resume() {
 }
 
 #[test]
-fn pause_and_resume_during_mark_cancel_pending_undo() {
+fn pause_and_resume_during_mark_allows_next_manual_record() {
     let (rt, rig) = build_runtime(LaunchMode::Normal, false);
     seed_record(&*rig.store, "mon_main");
     arm(&rig);
@@ -192,11 +195,24 @@ fn pause_and_resume_during_mark_cancel_pending_undo() {
     let barrier = RestoreGate::new();
     rig.windows.state.lock().unwrap().mark_gate = Some(barrier.clone());
     let pending = discover(&rt, 1).unwrap();
+    let active_mark = Arc::new(AtomicBool::new(false));
     let worker = rt.clone();
+    let fake_mark = active_mark.clone();
+    let fake_windows = rig.windows.clone();
     let write = std::thread::spawn(move || {
-        worker.auto_fit_prewrite(pending, WaitInteractionState::NoInteraction)
+        use crate::runtime::demo_actions::WindowBackend;
+        worker.auto_fit_prewrite_checked(
+            pending,
+            || WaitInteractionState::NoInteraction,
+            |identity| {
+                fake_mark.store(true, Ordering::SeqCst);
+                assert!(fake_windows.mark_programmatic_identity(identity));
+                Some(move |will_write| fake_mark.store(will_write, Ordering::SeqCst))
+            },
+        );
     });
     assert!(barrier.wait_entered(TIMEOUT));
+    assert!(active_mark.load(Ordering::SeqCst));
     let (tx, rx) = mpsc::channel();
     let control = rt.clone();
     let request = std::thread::spawn(move || {
@@ -215,8 +231,30 @@ fn pause_and_resume_during_mark_cancel_pending_undo() {
         .unwrap()
         .write_no_restore_calls
         .is_empty());
-    assert!(!rt.undo_state_ipc().unwrap().can_undo);
+    let undo = rt.undo_state_ipc().unwrap();
+    assert!(!undo.can_undo);
+    assert_eq!((undo.history_depth, undo.active_item_count), (0, 0));
     assert!(rig.logger.contains("stale_observation_source"));
+    let puts_before = rig.store.manual_puts.load(Ordering::SeqCst);
+    // 替身模拟观察器。在自写保护期内，紧接的手调会被归为程序性。
+    let source = if active_mark.load(Ordering::SeqCst) {
+        GeometrySource::Programmatic
+    } else {
+        GeometrySource::ManualCompleted
+    };
+    rt.auto_fit_on_manual_ended(
+        gate(1),
+        &FakeIdentity(7),
+        Some(APP_KEY.into()),
+        Some(rect(30, 40, 700, 500)),
+        DisplayState::Normal,
+        source,
+    );
+    assert_eq!(
+        rig.store.manual_puts.load(Ordering::SeqCst) - puts_before,
+        1
+    );
+    assert_eq!(rig.store.get_manual_geometry(APP_KEY).unwrap().width, 700);
 }
 
 #[test]

@@ -295,6 +295,8 @@ fn final_input_change_never_taints_manual_geometry() {
         WaitInteractionState::NoInteraction
     );
     core.api.last_input.set(Some(100_000));
-    assert!(!core.mark_if_idle(&w));
+    let (_pending, cancelled) = super::PendingFitWriteMark::new();
+    assert!(!core.mark_if_idle(&w, cancelled));
+    assert!(core.tracked_cloned(H1).unwrap().fit_write_marks.is_empty());
     assert_eq!(core.tracked_cloned(H1).unwrap().programmatic_until_ms, 0);
 }

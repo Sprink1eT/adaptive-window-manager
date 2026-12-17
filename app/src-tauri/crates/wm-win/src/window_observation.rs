@@ -17,6 +17,7 @@
 
 mod core;
 mod cycle;
+mod fit_write_mark;
 mod gate;
 mod launch;
 mod native;
@@ -36,6 +37,7 @@ mod types;
 mod worker;
 
 pub use core::ObservationCore;
+pub use fit_write_mark::PendingFitWriteMark;
 pub use runtime::{ObservationRuntimeError, ObservationSink, WindowObservationRuntime};
 pub use types::{
     GuiSignals, InteractionSignals, ObservationApi, ObservationEvent, ObservationSkipReason,
