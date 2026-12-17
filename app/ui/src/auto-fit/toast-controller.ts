@@ -19,6 +19,7 @@ import type {
   ReportToastSurfaceEmptyResponse,
 } from "../ipc/m3a-auto-fit-shapes";
 import type { Unsubscribe } from "../ipc/client";
+import type { ToastHeightBaseline } from "./toast-height-reporter";
 
 /** 提示窗此刻该画的内容。 */
 export type ToastView =
@@ -173,6 +174,10 @@ export class AutoFitToastController {
   private reconcilePending = false;
   private wrongSessionPushDuringReconcile = false;
 
+  /** #244 本文档代次（来自受信拉取，旧后端为 null）与定向快照唤醒计数。 */
+  private surfaceEpoch: string | null = null;
+  private pushWake = 0;
+  private readonly heightListeners = new Set<() => void>();
   private unsubscribe: Unsubscribe | null = null;
   private disposed = false;
   private readonly listeners = new Set<(view: ToastView) => void>();
@@ -230,7 +235,9 @@ export class AutoFitToastController {
     try {
       const response = await this.client.getToastState();
       if (!this.disposed) {
+        this.surfaceEpoch = response.surfaceEpoch ?? null;
         this.applyPull(response.toast);
+        this.notifyHeight();
       }
     } catch (error) {
       this.pullPending = false;
@@ -270,6 +277,51 @@ export class AutoFitToastController {
     this.cancelExpiry?.();
     this.cancelUndone?.();
     this.listeners.clear();
+    this.heightListeners.clear();
+  }
+
+  // ---- #244 高度报告基线 ----
+
+  /** 发高度所需的受信基线；旧后端（无文档代次）或还没见过任何提示时为 null。 */
+  heightBaseline(): ToastHeightBaseline | null {
+    const high = this.high;
+    if (this.disposed || this.surfaceEpoch === null || high === null) {
+      return null;
+    }
+    return {
+      surfaceEpoch: this.surfaceEpoch,
+      sessionId: high.sessionId,
+      lastToastSeq: high.toastSeq,
+      lastRevision: high.revision,
+      wake: this.pushWake,
+    };
+  }
+
+  /** 基线可能变化时通知（拉取、推送、渲染）；由高度报告方自行去重。 */
+  onHeightBaseline(listener: () => void): () => void {
+    this.heightListeners.add(listener);
+    return () => this.heightListeners.delete(listener);
+  }
+
+  /** 高度报告回 stale_state 后的一次受信重新拉取：更新文档代次并按可信拉取接纳快照。 */
+  repullForHeight(): Promise<void> {
+    const epoch = this.sessionEpoch;
+    return this.client.getToastState().then((pulled) => {
+      if (this.disposed || epoch !== this.sessionEpoch) {
+        return;
+      }
+      this.surfaceEpoch = pulled.surfaceEpoch ?? null;
+      if (pulled.toast !== null) {
+        this.applyPull(pulled.toast);
+      }
+      this.notifyHeight();
+    });
+  }
+
+  private notifyHeight(): void {
+    for (const listener of [...this.heightListeners]) {
+      listener();
+    }
   }
 
   /** 叠放里保留的较早提示（旧的在前），引用在内容变化时才换，可直接作外部存储快照。 */
@@ -464,6 +516,7 @@ export class AutoFitToastController {
           return;
         }
         this.reconcilePending = false;
+        this.surfaceEpoch = pulled.surfaceEpoch ?? null;
         if (pulled.toast !== null) {
           this.applyPull(pulled.toast);
         } else if (sentMark !== null && sameMark(this.high, sentMark)) {
@@ -476,6 +529,7 @@ export class AutoFitToastController {
           }
         }
         this.tryReportSurfaceEmpty();
+        this.notifyHeight();
       },
       (error: unknown) => {
         if (token === this.reconcileToken) {
@@ -623,6 +677,10 @@ export class AutoFitToastController {
     if (decision === "wrong-session" && this.reconcilePending) {
       this.wrongSessionPushDuringReconcile = true;
     }
+    if (decision === "accept" || decision === "duplicate") {
+      // 定向快照（含显示完成后与拉取同水位的那一条）只唤醒一次高度重测，不影响业务判序。
+      this.pushWake += 1;
+    }
     if (decision === "accept") {
       this.synced = true;
       this.accept(incoming);
@@ -636,6 +694,7 @@ export class AutoFitToastController {
       // 命令响应本身不触发。仍有旧卡、退场中、已停用或同一水位报过时由 tryReportSurfaceEmpty 挡下。
       this.tryReportSurfaceEmpty();
     }
+    this.notifyHeight();
   }
 
   /** incoming 是已报告过的那一轮的 expired，且修订高于已报的修订。 */
@@ -1000,6 +1059,7 @@ export class AutoFitToastController {
   }
 
   private render(): void {
+    this.notifyHeight();
     const next = this.computeView();
     if (next.kind === "hidden") {
       // 卡片已卸载，不会再收到离开事件：不能让残留的“在上面”影响之后的提示。
