@@ -15,6 +15,8 @@ mod hotkey_fake;
 mod hotkey_rebind;
 mod p2_regressions;
 mod tray_bridge;
+#[cfg(windows)]
+mod vm_227;
 mod window_fake;
 
 pub(crate) use hotkey_fake::FakeHotkeyControl;

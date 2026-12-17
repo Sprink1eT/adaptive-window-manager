@@ -1,0 +1,80 @@
+name: Isolated Windows exit validation 227
+on:
+  push:
+    branches: ['test/227-exit-vm/*']
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'Sprink1eT/adaptive-window-manager' && github.event.repository.private == false && github.event.created == true && github.ref == format('refs/heads/test/227-exit-vm/{0}', github.sha)
+    runs-on: windows-2025
+    timeout-minutes: 25
+    env:
+      AWM227_PRODUCT_SHA: '20c2ad5319c7757735c08d6c9a6cc7789e5c9f48'
+      RUSTUP_TOOLCHAIN: '1.100.1-x86_64-pc-windows-msvc'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+          ref: ${{ github.sha }}
+      - name: Verify the immutable fixture and production source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $parent = git rev-parse 'HEAD^'
+          if ($LASTEXITCODE -or $parent -cne $env:AWM227_PRODUCT_SHA -or
+              (git rev-parse HEAD) -cne $env:GITHUB_SHA) { throw 'sha' }
+          if ((git rev-list --parents -n 1 HEAD).Split(' ').Count -ne 2) { throw 'parents' }
+          $expected = @(
+            '.github/scripts/verify-227.ps1',
+            '.github/workflows/verify-227.yml',
+            'app/src-tauri/src/runtime/tests.rs',
+            'app/src-tauri/src/runtime/tests/vm_227.rs',
+            'app/src-tauri/src/runtime/tests/vm_227/permit.rs',
+            'app/src-tauri/src/runtime/tests/vm_227/shell_icon.rs',
+            'app/src-tauri/src/runtime/tests/vm_227/target.rs'
+          )
+          $changed = @(git diff --name-only $env:AWM227_PRODUCT_SHA HEAD)
+          if ($LASTEXITCODE -or (Compare-Object $expected $changed)) { throw 'fixture_paths' }
+          $registration = @(git diff --unified=0 $env:AWM227_PRODUCT_SHA HEAD -- app/src-tauri/src/runtime/tests.rs | Where-Object { $_ -match '^[+-]' -and $_ -notmatch '^(---|\+\+\+)' })
+          if ($registration.Count -ne 2 -or $registration[0] -cne '+#[cfg(windows)]' -or $registration[1] -cne '+mod vm_227;') { throw 'fixture_registration' }
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24.15.0'
+          package-manager-cache: false
+      - name: Build the locked frontend
+        working-directory: app
+        shell: pwsh
+        run: |
+          npm ci --no-audit --no-fund
+          if ($LASTEXITCODE) { throw 'npm ci' }
+          npm run build
+      - name: Build the ignored VM fixture without running it
+        shell: pwsh
+        run: |
+          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --no-self-update
+          if ($LASTEXITCODE) { throw 'rustup' }
+          Push-Location app/src-tauri
+          try {
+            $lines = @(cargo test --no-run --locked --lib --features tauri/custom-protocol --target-dir "$env:RUNNER_TEMP/awm-227-build" --message-format=json)
+            if ($LASTEXITCODE) { throw 'fixture_build' }
+            $executables = @($lines | ForEach-Object { ConvertFrom-Json -InputObject $_ } |
+              Where-Object { $_.reason -ceq 'compiler-artifact' -and $_.target.name -ceq 'adaptive_wm' -and $_.profile.test -and $_.executable } |
+              ForEach-Object { $_.executable })
+            if ($executables.Count -ne 1 -or -not (Test-Path -LiteralPath $executables[0] -PathType Leaf)) { throw 'fixture_executable' }
+            "AWM227_EXE=$($executables[0])" | Add-Content -LiteralPath $env:GITHUB_ENV
+          } finally { Pop-Location }
+      - name: Preflight the hosted desktop and run exact exit cases
+        timeout-minutes: 3
+        shell: pwsh
+        run: ./.github/scripts/verify-227.ps1
+      - name: Upload the allowlisted exit receipt
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: windows-exit-227-receipt
+          path: ${{ runner.temp }}/awm-227-receipt.json
+          if-no-files-found: error
+          retention-days: 7
