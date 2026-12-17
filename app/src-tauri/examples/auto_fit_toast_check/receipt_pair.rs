@@ -141,6 +141,10 @@ pub(crate) fn cleanup_retry_ms(
     if !directory_not_empty && !matches!(error, Some(5 | 32 | 33 | 145)) {
         return None;
     }
+    cleanup_backoff_ms(attempt)
+}
+
+pub(crate) fn cleanup_backoff_ms(attempt: usize) -> Option<u64> {
     [100, 200, 400, 800, 1400].get(attempt).copied()
 }
 

@@ -9,7 +9,7 @@ use std::path::{Component, Path, PathBuf, Prefix};
 use std::ptr::{null, null_mut};
 use std::time::Duration;
 
-use super::receipt_pair::cleanup_retry_ms;
+use super::receipt_pair::{cleanup_backoff_ms, cleanup_retry_ms};
 
 const READ_DIRECTORY_ID: u32 = 0x0010_00A0; // SYNCHRONIZE | FILE_READ_ATTRIBUTES | FILE_TRAVERSE
 const READ_LOG: u32 = 0x0012_0089; // FILE_GENERIC_READ。
@@ -202,18 +202,19 @@ impl OwnedRoot {
             ..
         } = self;
         let mut budget = CleanupBudget::default();
-        webview
-            .clear_with_retry(&mut budget)
-            .map_err(|_| "isolated_webview_cleanup")?;
-        webview
-            .delete_empty(&root.pin, Some(&mut budget))
-            .map_err(|_| "isolated_webview_cleanup")?;
-        println!("OBSERVED stage=cleanup webview_retries={}", budget.retries);
+        if let Err(failure) = webview.retire_webview(&root.pin, &mut budget) {
+            failure.report(&budget);
+            return Err("isolated_webview_cleanup");
+        }
+        println!(
+            "OBSERVED stage=cleanup webview_retries={} vanished_children={} late_checks={} confirm_checks={}",
+            budget.retries, budget.vanished_children, budget.late_checks, budget.confirm_checks
+        );
         local.clear().map_err(|_| "isolated_local_cleanup")?;
         local
-            .delete_empty(&root.pin, None)
+            .delete_empty(&root.pin)
             .map_err(|_| "isolated_local_cleanup")?;
-        root.delete_empty(&temp, None)
+        root.delete_empty(&temp)
             .map_err(|_| "isolated_root_cleanup")
     }
 
@@ -260,57 +261,125 @@ impl PinnedDirectory {
     }
 
     fn clear(&self) -> io::Result<()> {
-        // pin 覆盖整个子项回收过程；目标本身缺失会在身份复核时报错。
+        self.clear_children(&mut 0)
+    }
+
+    fn clear_children(&self, vanished: &mut u32) -> io::Result<()> {
+        // 只从固定父目录枚举；本目录自身缺失或换身份始终失败。
         self.verify()?;
         for entry in fs::read_dir(&self.path)? {
-            let entry = entry?;
-            let path = entry.path();
-            let meta = fs::symlink_metadata(&path)?;
-            if meta.file_attributes() & REPARSE_POINT != 0 {
-                return Err(invalid_directory());
-            }
-            if meta.is_dir() {
-                // Rust 的 Windows 实现按句柄递归，不跟随更深层的重解析点。
-                fs::remove_dir_all(path)?;
-            } else {
-                fs::remove_file(path)?;
+            if !clear_child_entry(&entry?.path())? {
+                self.verify()?;
+                *vanished = vanished.saturating_add(1);
             }
         }
         Ok(())
     }
 
-    fn clear_with_retry(&self, budget: &mut CleanupBudget) -> io::Result<()> {
+    fn clear_webview(&self, budget: &mut CleanupBudget) -> CleanupResult<()> {
         loop {
-            self.verify()?;
-            match self.clear() {
+            if let Err(error) = self.verify() {
+                budget
+                    .wait(error)
+                    .map_err(CleanupFailure::at("verify_directory"))?;
+                continue;
+            }
+            match self.clear_children(&mut budget.vanished_children) {
                 Ok(()) => return Ok(()),
-                Err(error) => budget.wait(error)?,
+                Err(error) => budget
+                    .wait(error)
+                    .map_err(CleanupFailure::at("clear_children"))?,
             }
         }
     }
 
-    fn delete_empty(self, parent: &File, mut budget: Option<&mut CleanupBudget>) -> io::Result<()> {
-        let reference = self.verify()?;
-        if fs::read_dir(&self.path)?.next().is_some() {
-            return Err(invalid_directory());
+    fn empty_for_delete(&self) -> io::Result<()> {
+        self.verify()?;
+        if fs::read_dir(&self.path)?.next().transpose()?.is_some() {
+            return Err(ErrorKind::DirectoryNotEmpty.into());
         }
+        Ok(())
+    }
+
+    fn settle_empty(&self, budget: &mut CleanupBudget) -> CleanupResult<()> {
+        loop {
+            match self.empty_for_delete() {
+                Ok(()) => return Ok(()),
+                Err(error) if error.kind() == ErrorKind::DirectoryNotEmpty => {
+                    budget.wait_for_late_child(error, "check_empty")?;
+                    self.clear_webview(budget)?;
+                }
+                Err(error) => budget
+                    .wait(error)
+                    .map_err(CleanupFailure::at("check_empty"))?,
+            }
+        }
+    }
+
+    fn retire_webview(self, parent: &File, budget: &mut CleanupBudget) -> CleanupResult<()> {
+        self.clear_webview(budget)?;
+        self.settle_empty(budget)?;
+        let reference = loop {
+            match self.verify() {
+                Ok(reference) => break reference,
+                Err(error) => budget
+                    .wait(error)
+                    .map_err(CleanupFailure::at("verify_before_delete"))?,
+            }
+        };
         let Self {
             path,
             name,
             pin,
             id,
         } = self;
-        // 子项已回收才放开 pin。保留可共享 DELETE 的身份句柄，期间无递归删除。
+        // 回收子项时始终持有禁止共享 DELETE 的身份已核实句柄。
+        // 只在切换句柄时放开旧 pin，其间不访问或删除子项。
         drop(pin);
+        let pin = loop {
+            match open_owned_for_delete(parent, &name, &id) {
+                Ok(pin) => break pin,
+                Err(error) => budget
+                    .wait(error)
+                    .map_err(CleanupFailure::at("open_for_delete"))?,
+            }
+        };
+        let owned = Self {
+            path,
+            name,
+            pin,
+            id,
+        };
         loop {
-            match mark_empty_directory(parent, &name, &id) {
+            owned.settle_empty(budget)?;
+            match mark_delete_by_handle(&owned.pin) {
                 Ok(()) => break,
-                Err(error) => match budget.as_deref_mut() {
-                    Some(budget) => budget.wait(error)?,
-                    None => return Err(error),
-                },
+                Err(error) if error.kind() == ErrorKind::DirectoryNotEmpty => {
+                    budget.wait_for_late_child(error, "mark_delete")?;
+                }
+                Err(error) => budget
+                    .wait(error)
+                    .map_err(CleanupFailure::at("mark_delete"))?,
             }
         }
+        let Self { name, id, pin, .. } = owned;
+        drop(pin);
+        drop(reference);
+        confirm_webview_absent(parent, &name, &id, budget)
+    }
+
+    fn delete_empty(self, parent: &File) -> io::Result<()> {
+        let reference = self.verify()?;
+        self.empty_for_delete()?;
+        let Self {
+            path,
+            name,
+            pin,
+            id,
+        } = self;
+        // local 和根目录沿用原非递归删除，保持与 WebView2 不同的清理约定。
+        drop(pin);
+        mark_empty_directory(parent, &name, &id)?;
         drop(reference);
         match fs::symlink_metadata(path) {
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
@@ -319,27 +388,135 @@ impl PinnedDirectory {
     }
 }
 
+fn clear_child_entry(path: &Path) -> io::Result<bool> {
+    let remove = || {
+        let meta = fs::symlink_metadata(path)?;
+        if meta.file_attributes() & REPARSE_POINT != 0 {
+            return Err(invalid_directory());
+        }
+        if meta.is_dir() {
+            fs::remove_dir_all(path)
+        } else {
+            fs::remove_file(path)
+        }
+    };
+    match remove() {
+        Ok(()) => Ok(true),
+        // 只在一次已枚举子项操作中处理消失，调用方复核父目录并再次检查是否为空。
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+type CleanupResult<T> = Result<T, CleanupFailure>;
+
+#[derive(Debug)]
+struct CleanupFailure {
+    stage: &'static str,
+    error: io::Error,
+}
+
+impl CleanupFailure {
+    fn at(stage: &'static str) -> impl FnOnce(io::Error) -> Self {
+        move |error| Self { stage, error }
+    }
+
+    fn report(&self, budget: &CleanupBudget) {
+        let class = match (self.error.raw_os_error(), self.error.kind()) {
+            (Some(303), _) => "delete_pending",
+            (Some(32), _) => "sharing_violation",
+            (Some(33), _) => "lock_violation",
+            (_, ErrorKind::NotFound) => "not_found",
+            (_, ErrorKind::PermissionDenied) => "access_denied",
+            (_, ErrorKind::DirectoryNotEmpty) => "directory_not_empty",
+            (_, ErrorKind::InvalidData) => "identity_or_reparse",
+            _ => "other_io",
+        };
+        eprintln!(
+            "FAIL stage=webview_cleanup step={} class={} retries={} vanished_children={} late_checks={} confirm_checks={}",
+            self.stage, class, budget.retries, budget.vanished_children, budget.late_checks, budget.confirm_checks
+        );
+    }
+}
+
 #[derive(Default)]
 struct CleanupBudget {
     retries: usize,
+    vanished_children: u32,
+    late_checks: u32,
+    confirm_checks: u32,
+    #[cfg(test)]
+    on_confirm_blocked: Option<Box<dyn FnOnce()>>,
 }
 
 impl CleanupBudget {
     fn wait(&mut self, error: io::Error) -> io::Result<()> {
-        let Some(delay) = cleanup_retry_ms(
+        let delay = cleanup_retry_ms(
             self.retries,
             error.raw_os_error(),
             error.kind() == ErrorKind::DirectoryNotEmpty,
-        ) else {
+        );
+        self.pause(delay, error)
+    }
+
+    fn pause(&mut self, delay: Option<u64>, error: io::Error) -> io::Result<()> {
+        let Some(delay) = delay else {
             return Err(error);
         };
         std::thread::sleep(Duration::from_millis(delay));
         self.retries += 1;
         Ok(())
     }
+
+    fn wait_for_late_child(&mut self, error: io::Error, stage: &'static str) -> CleanupResult<()> {
+        self.late_checks = self.late_checks.saturating_add(1);
+        self.wait(error).map_err(CleanupFailure::at(stage))
+    }
 }
 
-fn mark_empty_directory(parent: &File, name: &str, id: &FileId) -> io::Result<()> {
+fn confirm_webview_absent(
+    parent: &File,
+    name: &str,
+    id: &FileId,
+    budget: &mut CleanupBudget,
+) -> CleanupResult<()> {
+    const DELETE_PENDING: i32 = 303;
+    loop {
+        budget.confirm_checks = budget.confirm_checks.saturating_add(1);
+        let error = match open_relative_directory(
+            parent,
+            name,
+            OPEN_EXISTING,
+            READ_DIRECTORY_ID,
+            SHARE_ALL,
+        ) {
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+            Err(error) => error,
+            Ok(handle) => {
+                if &file_id(&handle).map_err(CleanupFailure::at("confirm_identity"))? != id {
+                    return Err(CleanupFailure::at("confirm_identity")(invalid_directory()));
+                }
+                // 成功标记过的同一目录仍被看到，只等最后句柄释放。
+                io::Error::from_raw_os_error(DELETE_PENDING)
+            }
+        };
+        #[cfg(test)]
+        if let Some(on_blocked) = budget.on_confirm_blocked.take() {
+            on_blocked();
+        }
+        if error.raw_os_error() == Some(DELETE_PENDING) {
+            budget
+                .pause(cleanup_backoff_ms(budget.retries), error)
+                .map_err(CleanupFailure::at("confirm_absent"))?;
+        } else {
+            budget
+                .wait(error)
+                .map_err(CleanupFailure::at("confirm_absent"))?;
+        }
+    }
+}
+
+fn open_owned_for_delete(parent: &File, name: &str, id: &FileId) -> io::Result<File> {
     let handle = open_relative_directory(
         parent,
         name,
@@ -350,8 +527,16 @@ fn mark_empty_directory(parent: &File, name: &str, id: &FileId) -> io::Result<()
     if &file_id(&handle)? != id {
         return Err(invalid_directory());
     }
+    Ok(handle)
+}
+
+fn mark_empty_directory(parent: &File, name: &str, id: &FileId) -> io::Result<()> {
+    mark_delete_by_handle(&open_owned_for_delete(parent, name, id)?)
+}
+
+fn mark_delete_by_handle(handle: &File) -> io::Result<()> {
     let delete = 1_u8;
-    // FileDispositionInfo 对目录仅允许非递归删除；目录重新有内容时由内核拒绝。
+    // 仍用非递归 FileDispositionInfo；只有内核接受标记后才进入只读确认。
     if unsafe {
         SetFileInformationByHandle(
             handle.as_raw_handle(),
@@ -672,5 +857,94 @@ mod tests {
             fs::symlink_metadata(&path).unwrap_err().kind(),
             ErrorKind::NotFound
         );
+    }
+
+    #[test]
+    fn webview_child_that_disappeared_after_enumeration_can_be_rescanned() {
+        let root = OwnedRoot::create(&isolated_name()).unwrap();
+        let child = root.webview.path.join("short-lived");
+        fs::write(&child, b"fixture").unwrap();
+        let enumerated = fs::read_dir(&root.webview.path)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert_eq!(enumerated, child);
+        fs::remove_file(&child).unwrap();
+        let result = clear_child_entry(&enumerated);
+        root.finish().unwrap();
+        assert!(!result.unwrap());
+    }
+
+    #[test]
+    fn webview_late_child_is_rechecked_after_a_clear() {
+        let root = OwnedRoot::create(&isolated_name()).unwrap();
+        root.webview.clear().unwrap();
+        fs::write(root.webview.path.join("late"), b"fixture").unwrap();
+        let mut budget = CleanupBudget::default();
+        let result = root.webview.settle_empty(&mut budget);
+        root.finish().unwrap();
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(budget.late_checks, 1);
+    }
+
+    #[test]
+    fn webview_marked_delete_waits_for_a_share_delete_reader() {
+        let fixture = OwnedRoot::create(&isolated_name()).unwrap();
+        // 读端允许 DELETE，因此空目录标记可先成功；实体删除须等读端关闭。
+        let reader = open_path(&fixture.webview.path).unwrap();
+        let OwnedRoot {
+            root,
+            webview,
+            local,
+            temp,
+            ..
+        } = fixture;
+        let mut budget = CleanupBudget {
+            on_confirm_blocked: Some(Box::new(move || {
+                // 只有确认逻辑实际尚未看到路径消失时，才验证目录待删除并释放读端。
+                assert_directory_delete_pending(&reader);
+                drop(reader);
+            })),
+            ..CleanupBudget::default()
+        };
+        let result = webview.retire_webview(&root.pin, &mut budget);
+        let observed = budget.on_confirm_blocked.is_none();
+        drop(budget.on_confirm_blocked.take());
+        local.delete_empty(&root.pin).unwrap();
+        root.delete_empty(&temp).unwrap();
+        assert!(result.is_ok(), "{result:?}");
+        assert!(observed);
+        assert!(budget.confirm_checks >= 2);
+    }
+
+    fn assert_directory_delete_pending(reader: &File) {
+        #[repr(C)]
+        #[derive(Default)]
+        struct FileStandardInfo {
+            allocation_size: i64,
+            end_of_file: i64,
+            number_of_links: u32,
+            delete_pending: u8,
+            directory: u8,
+        }
+
+        let mut info = FileStandardInfo::default();
+        assert_ne!(
+            unsafe {
+                GetFileInformationByHandleEx(
+                    reader.as_raw_handle(),
+                    1, // FileStandardInfo
+                    (&mut info as *mut FileStandardInfo).cast(),
+                    size_of::<FileStandardInfo>() as u32,
+                )
+            },
+            0,
+            "{:?}",
+            io::Error::last_os_error()
+        );
+        assert_eq!(info.directory, 1);
+        assert_eq!(info.delete_pending, 1);
     }
 }
