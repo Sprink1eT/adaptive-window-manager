@@ -2,7 +2,7 @@
 //! 真实 WinEvent 只订阅本次启动的助手进程；不访问个人桌面，不注入键鼠或截屏。
 use super::super::hotkeys::{HotkeyControl, HotkeyControlError, RebindOutcomeRt, StartupReportRt};
 use super::super::{
-    production::{create_acceptance_runtime, create_production_runtime},
+    production::{assemble_runtime, create_acceptance_runtime},
     LaunchMode, ProductionRuntime,
 };
 use crate::ipc::types::{HotkeyAction, HotkeyBinding, SetHotkeyBindingsRequest};
@@ -11,7 +11,7 @@ use ipc::auto_fit::{
     AutoFitToastPhase, AutoFitToastSnapshot, UndoAutoFitToastRequest, UndoAutoFitToastResult,
 };
 use std::io::{BufRead, BufReader, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
@@ -674,6 +674,19 @@ fn run_demo_case(
     }
 }
 
+// 专属空根先于运行时创建；即使探针装配失败，析构顺序也先关闭运行时、再清理。
+struct DemoTempRoot(PathBuf);
+
+impl Drop for DemoTempRoot {
+    fn drop(&mut self) {
+        match std::fs::remove_dir_all(&self.0) {
+            Ok(()) => println!("VM240 stage=demo_fallback_cleanup local_data_clean=true"),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => eprintln!("VM240 stage=demo_fallback_cleanup local_data_clean=false"),
+        }
+    }
+}
+
 #[test]
 #[ignore = "VM Windows 真实托盘与热键消息泵测试，不属于离线套件"]
 fn vm_demo_native_refresh() {
@@ -682,12 +695,22 @@ fn vm_demo_native_refresh() {
         std::env::var("VM_240").as_deref(),
         Ok("demo-old" | "demo-final")
     ));
-    let root = std::env::temp_dir().join(format!("awm-vm240-demo-{}", std::process::id()));
-    std::fs::create_dir(&root).unwrap();
-    std::env::set_var("LOCALAPPDATA", &root);
-    let mut rt = create_production_runtime(LaunchMode::AcceptanceDemo, &root).unwrap();
+    let path = std::env::temp_dir().join(format!(
+        "awm-vm240-demo-{}-{}",
+        std::process::id(),
+        super::super::logging::now_ms()
+    ));
+    std::fs::create_dir(&path).unwrap();
+    let root = DemoTempRoot(path);
+    std::env::set_var("LOCALAPPDATA", &root.0);
+    // 验收模式不授权自动适配；生产基础装配仍使用真实 Win32 热键和存储。
+    // 观测器绑定会提前保存 Weak，令 Arc::get_mut 失败；本案不启观察器。
+    let mut rt = assemble_runtime(LaunchMode::AcceptanceDemo, &root.0, None).unwrap();
+    assert!(!rt.auto_fit_authorized());
     let ui_queries = Arc::new(AtomicUsize::new(0));
-    let inner = Arc::get_mut(&mut rt.inner).expect("no sharing before probe setup");
+    assert_eq!(Arc::strong_count(&rt.inner), 1);
+    assert_eq!(Arc::weak_count(&rt.inner), 0);
+    let inner = Arc::get_mut(&mut rt.inner).expect("unique assembly before probe setup");
     inner.hotkeys = Arc::new(HotkeyThreadProbe {
         real: inner.hotkeys.clone(),
         ui_thread: std::thread::current().id(),
@@ -696,7 +719,7 @@ fn vm_demo_native_refresh() {
     rt.start().unwrap();
     let (result, check) = mpsc::channel();
     let app_rt = rt.clone();
-    let app_root = root.clone();
+    let app_root = root.0.clone();
     let app = tauri::Builder::default()
         .any_thread()
         .manage(rt.clone())
@@ -746,7 +769,7 @@ fn vm_demo_native_refresh() {
     assert!(rt.inner.hotkeys.active_registered().is_err());
     let ok = check.recv_timeout(WAIT).unwrap();
     drop(rt);
-    std::fs::remove_dir_all(&root).expect("clear self-owned temp root");
+    std::fs::remove_dir_all(&root.0).expect("clear self-owned temp root");
     assert!(ok);
     println!(
         "VM240 stage=demo_exit tray_detached=true hotkey_runtime_closed=true local_data_clean=true"
