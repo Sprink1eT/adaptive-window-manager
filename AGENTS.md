@@ -16,7 +16,8 @@
 ## 按需触发红线
 
 - 涉及写窗、撤销、DPI/DWM、真机锁或隐私日志前，必读 [安全与真机底线](docs/process/safety-guardrails.md)（离线检查绝不触碰真实窗口或 UIA）。
-- 禁止提交截图，临时文件放仓库外；其余结构门禁（文件行数上限、颜色令牌、`wm-core` 零平台依赖、三处版本一致、禁止产物与核心文档链接）已由 CI 与 `node scripts/check_repo_invariants.mjs` 自动执行。
+- 禁止提交截图，临时文件放仓库外；字号与颜色优先复用 `app/ui/tokens.ts`（颜色字面量由 `app/ui/src/theme.test.ts` 随 `npm test` 自动拦截）。
+- 其余结构门禁（文件行数上限、`wm-core` 零平台依赖、三处版本一致、禁止产物与核心文档链接）已由 CI 与 `node scripts/check_repo_invariants.mjs` 自动执行。
 
 ## 写法（人工判断部分）
 

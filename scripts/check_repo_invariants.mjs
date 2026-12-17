@@ -69,6 +69,15 @@ function checkWmCoreZeroDeps(errors) {
     const line = raw.replace(/#.*$/, "").trim();
     if (!line) continue;
     if (line.startsWith("[")) {
+      // 拦截 [dependencies.foo] 与 [target.<cfg>.dependencies.foo] 形式的依赖子表。
+      if (
+        /^\[dependencies\.[^\]]+\]$/.test(line) ||
+        /^\[target\..*\.dependencies\.[^\]]+\]$/.test(line)
+      ) {
+        errors.push(`[wm-core-pure] wm-core 不得引入运行期依赖子表：${line}`);
+        inDeps = false;
+        continue;
+      }
       inDeps = line === "[dependencies]" || /^\[target\..*\.dependencies\]$/.test(line);
       continue;
     }
