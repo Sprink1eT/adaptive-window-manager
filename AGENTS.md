@@ -9,14 +9,14 @@
 - 单 Issue 单分支单写入者，单 PR 一件事：分支 `<类型>/<Issue号>-<模块>`，提交 `<模块>: <变更>`；以最新 `main` 为基线且只走 PR。
 - 开工先核对 Issue 完成检查与时间盒；范围不清、改动他人接口或涉及产品取舍时先问。只改本任务，不顺手重构，新问题另开 Issue。
 - 风险分档：L0（错字/常规补测）、L1（普通改动/流程文档）、L2（权限/隐私/真实写窗/焦点/热键/IPC 契约）。审查者不能是作者；L2、契约变更与决策 ADR 由用户合并，发布需用户明确授权。
-- **契约先行**：改前后端数据须先单独提 L2 PR，只改 [IPC 契约](docs/tasks/77-ipc-contract.md) 与 `app/ui/src/ipc/fixtures/`，合并后再接线。
+- **契约先行**：改前后端数据须先单独提 L2 PR（标题注明“契约变更”），只改 [IPC 契约](docs/tasks/77-ipc-contract.md) 与 `app/ui/src/ipc/fixtures/`，合并后再接线。
 - PR 按 [模板](.github/pull_request_template.md) 写明关联 Issue（部分交付用 `Refs`，全完用 `Closes`）、风险档、改动、实际模型、验证结果与未验项；用户可见变化记入 [CHANGELOG](CHANGELOG.md)“未发布”段。
 - 修错先复现并补纯逻辑回归测试；真机实测与验收清单见 [工作流](docs/process/workflow.md#真机验收)。
 
 ## 按需触发红线
 
 - 涉及写窗、撤销、DPI/DWM、真机锁或隐私日志前，必读 [安全与真机底线](docs/process/safety-guardrails.md)（离线检查绝不触碰真实窗口或 UIA）。
-- 仓库结构门禁（文件行数上限、颜色令牌、`wm-core` 零平台依赖、三处版本一致、禁止产物与核心文档链接）已由 CI 与 `node scripts/check_repo_invariants.mjs` 自动执行，本文件不再复述。
+- 禁止提交截图，临时文件放仓库外；其余结构门禁（文件行数上限、颜色令牌、`wm-core` 零平台依赖、三处版本一致、禁止产物与核心文档链接）已由 CI 与 `node scripts/check_repo_invariants.mjs` 自动执行。
 
 ## 写法（人工判断部分）
 

@@ -1,2 +1,3 @@
-# 对应原 AGENTS.md“超过 60 行的函数须拆分”的 Rust 阈值配置。
+# 预设 Rust 函数行数阈值为 60（对齐原 AGENTS.md 约定）。
+# 说明：clippy::too_many_lines 默认关闭，当前仅预设阈值避免误红存量代码；后续清理存量长函数后在 Cargo.toml 开启。
 too-many-lines-threshold = 60

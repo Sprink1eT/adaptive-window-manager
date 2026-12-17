@@ -11,13 +11,13 @@ const MAX_SOURCE_LINES = 600;
 
 // 既有历史超标文件的棘轮基线：只许缩减，不许继续膨胀；任何新文件一律不得超过 600 行。
 const LEGACY_LINE_RATCHET = new Map([
-  ["app/ui/src/auto-fit/toast-controller.ts", 1118],
-  ["app/ui/src/auto-fit/offline-210-toast-timer.test.ts", 750],
-  ["app/src-tauri/src/ipc/types.rs", 688],
-  ["app/src-tauri/src/runtime/tests/auto_fit.rs", 653],
-  ["app/src-tauri/src/runtime/tests/auto_fit_toast_service.rs", 605],
-  ["app/src-tauri/src/runtime/tests/demo.rs", 613],
-  ["app/src-tauri/crates/wm-win/src/window_observation/tests_cycle.rs", 890],
+  ["app/ui/src/auto-fit/toast-controller.ts", 1117],
+  ["app/ui/src/auto-fit/offline-210-toast-timer.test.ts", 749],
+  ["app/src-tauri/src/ipc/types.rs", 687],
+  ["app/src-tauri/src/runtime/tests/auto_fit.rs", 652],
+  ["app/src-tauri/src/runtime/tests/auto_fit_toast_service.rs", 604],
+  ["app/src-tauri/src/runtime/tests/demo.rs", 612],
+  ["app/src-tauri/crates/wm-win/src/window_observation/tests_cycle.rs", 889],
 ]);
 
 const FORBIDDEN_TRACKED_EXT = /\.(env|db|sqlite|sqlite3|exe|pem|key)$/i;
@@ -50,7 +50,8 @@ function checkFileLineLimits(errors) {
   for (const { dir, exts } of roots) {
     for (const file of walkFiles(dir, exts)) {
       const rel = toPosix(path.relative(REPO_ROOT, file));
-      const lines = fs.readFileSync(file, "utf8").split(/\r?\n/).length;
+      const content = fs.readFileSync(file, "utf8").replace(/\r?\n$/, "");
+      const lines = content.length === 0 ? 0 : content.split(/\r?\n/).length;
       const limit = LEGACY_LINE_RATCHET.get(rel) ?? MAX_SOURCE_LINES;
       if (lines > limit) {
         errors.push(`[line-limit] ${rel}: ${lines} 行超过上限 ${limit} 行`);
@@ -103,7 +104,7 @@ function checkVersionSync(errors) {
 }
 
 function checkForbiddenTrackedFiles(errors) {
-  const stdout = execFileSync("git", ["ls-files"], {
+  const stdout = execFileSync("git", ["-c", "core.quotePath=false", "ls-files"], {
     cwd: REPO_ROOT,
     encoding: "utf8",
   });
