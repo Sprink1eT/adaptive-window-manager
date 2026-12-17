@@ -44,3 +44,51 @@ jobs:
           $wv = Test-Path -Path "${env:ProgramFiles(x86)}\Microsoft\EdgeWebView\Application\*\msedgewebview2.exe"
           Write-Host "hosted=$env:RUNNER_ENVIRONMENT interactive=$interactive desktopDefault=$default explorer=$shell tray=$tray webview2=$wv"
           if (-not ($interactive -and $default -and $shell -and $tray -and $wv)) { throw 'Cannot claim a UI test without an interactive Windows desktop' }
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24.15.0'
+          package-manager-cache: false
+      - name: Build production frontend from the locked manifest
+        working-directory: app
+        run: |
+          npm ci --no-audit --no-fund
+          if ($LASTEXITCODE) { throw 'npm ci' }
+          npm run build
+      - name: Install the repository Rust toolchain
+        run: rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal --no-self-update
+      - name: Compare red and green on the same interactive desktop
+        timeout-minutes: 18
+        env:
+          RUSTUP_TOOLCHAIN: '1.100.1-x86_64-pc-windows-msvc'
+          CARGO_PROFILE_TEST_DEBUG: '0'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $red='7a6f54ce525f7868199e1eecf97c49322251dfe1'
+          $green='d9886d1e07f7a57825a44bac5933bc9a9d4d6c88'
+          $fixture='app/src-tauri/src/runtime/tests/vm_240.rs'
+          $registration='app/src-tauri/src/runtime/tests.rs'
+          $files=@(git diff --name-only $red $green -- app/src-tauri/src)
+          if ($LASTEXITCODE -or $files.Length -lt 1 -or @($files | Where-Object { $_ -notmatch '^app/src-tauri/src/[a-z_/]+\.rs$' }).Count) {throw 'source list'}
+          Write-Host "VM240 fixture=$env:GITHUB_SHA harness=$((Get-FileHash $fixture).Hash)"
+          foreach ($phase in @('red','green')) {
+            $source=if ($phase -eq 'red') {$red} else {$green}
+            git restore --source=$source --worktree -- $files
+            if ($LASTEXITCODE) {throw 'source switch'}
+            git diff --exit-code $source -- app ":(exclude)$fixture" ":(exclude)$registration"
+            if ($LASTEXITCODE) {throw 'production source drift'}
+            $env:VM_240=$phase
+            Write-Host "VM240 mode=$phase product_source=$source"
+            Push-Location app/src-tauri
+            if ($phase -eq 'green') {
+              cargo test --locked --lib --features tauri/custom-protocol runtime::tests::auto_fit -- --test-threads=4
+              if ($LASTEXITCODE) {throw 'pure regression'}
+            }
+            cargo test --locked --lib --features tauri/custom-protocol runtime::tests::vm_240::vm_interleaving -- --ignored --exact --test-threads=1 --nocapture
+            if ($LASTEXITCODE) {throw "VM240 failure in $phase"}
+            Pop-Location
+          }

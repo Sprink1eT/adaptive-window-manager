@@ -258,6 +258,7 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
     }
 
     fn drain_runtime(&self) {
+        self.stop_tray_toggles();
         // 恢复可能由命令线程执行，不能只靠 join 自动适配线程覆盖它。
         // 已请求退出后不再准入新恢复，等当前恢复确认后立即放锁，再退订、join。
         drop(

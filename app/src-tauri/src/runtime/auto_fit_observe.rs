@@ -142,22 +142,7 @@ impl AppRuntime<super::ProductionWindowBackend, super::RealStore> {
     /// 重开不追溯既有窗口，不动撤销栈与已发提示的撤销权。
     #[allow(dead_code)]
     pub fn toggle_auto_fit_from_tray(&self) -> bool {
-        if !self.auto_fit_authorized() {
-            self.inner
-                .logger
-                .log("auto_fit tray toggle refused reason=unauthorized");
-            return false;
-        }
-        let guard = self
-            .inner
-            .auto_fit
-            .lifecycle
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let result = self.change_auto_fit_locked(!self.is_auto_fit_dev_enabled());
-        drop(guard);
-        self.sync_auto_fit_switch_state();
-        result
+        self.commit_auto_fit_toggle(false)
     }
 
     /// 关闭开发开关并停观察（工作线程保留待重开，停机时统一收敛）。

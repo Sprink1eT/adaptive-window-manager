@@ -240,12 +240,15 @@ pub(crate) fn tray_dispatch_for_id(event_id: &str) -> TrayDispatch {
 }
 
 /// 分发托盘菜单事件：按纯映射转发到运行时或退出收敛，未知 id 忽略。
-fn dispatch_tray_menu_event(runtime: &ProductionRuntime, gate: &ExitGate, event_id: &str) {
+pub(crate) fn dispatch_tray_menu_event(
+    runtime: &ProductionRuntime,
+    gate: &ExitGate,
+    event_id: &str,
+) {
     match tray_dispatch_for_id(event_id) {
         TrayDispatch::AutoFitToggle => {
-            // 托盘切换即时启停（未授权在运行时方法内再拒一层，菜单本就不露面）。
-            runtime.toggle_auto_fit_from_tray();
-            runtime.refresh_tray();
+            // 写窗收尾可能正在等本线程托管提示，不能在此同步等待生命周期锁。
+            runtime.request_auto_fit_toggle();
         }
         TrayDispatch::UndoLast => {
             runtime.request_tray_undo();
