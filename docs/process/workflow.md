@@ -30,7 +30,7 @@
 | L2（含权限、隐私、真实写窗、焦点、热键、IPC 契约） | 非作者独审，按风险附实验证据，用户合并。 |
 | 所有契约变更和决策 ADR | 无论档位，一律用户合并。 |
 
-main 只走 PR。Rules 要求 PR、零强制批准、禁强推和删除。仅把 `test`、`Windows npm and Cargo checks`、`Windows NSIS package check` 设为全局必需。按路径运行的 package、发布和 Bot 不设为全局必需。普通 PR 由总管核对档位和检查后启用自动合并，仓库开关或规则未就绪就报告阻塞，不能绕过。
+main 只走 PR。Rules 要求 PR、零强制批准、禁强推和删除。仅把 `Windows npm and Cargo checks`、`Windows NSIS package check` 设为全局必需。`test` 只检查已冻结的旧版 Python，照常运行但不必过。按路径运行的 package、发布和 Bot 不设为全局必需。普通 PR 由总管核对档位和检查后启用自动合并，仓库开关或规则未就绪就报告阻塞，不能绕过。
 
 ## 真机验收
 
