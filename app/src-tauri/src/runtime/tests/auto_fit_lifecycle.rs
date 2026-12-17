@@ -7,10 +7,16 @@ use std::sync::{
 use wm_core::auto_fit_policy::WaitInteractionState;
 use wm_win::window_observation::{ObservationEvent, ObservationSkipReason, ObservedWindow};
 
-struct Handle(Arc<AtomicUsize>);
+struct Handle {
+    stops: Arc<AtomicUsize>,
+    fail_shutdown: bool,
+}
 impl AutoFitObservationHandle for Handle {
     fn shutdown(&mut self) -> Result<(), String> {
-        self.0.fetch_add(1, Ordering::SeqCst);
+        self.stops.fetch_add(1, Ordering::SeqCst);
+        if self.fail_shutdown {
+            return Err("injected_shutdown_failure".to_owned());
+        }
         Ok(())
     }
     fn wait_state(&self, _: &ObservedWindow) -> WaitInteractionState {
@@ -32,7 +38,7 @@ fn production_switch_serializes_install_restart_queue_and_exit() {
             .as_nanos()
     ));
     std::fs::create_dir(&dir).unwrap();
-    let runtime = assemble_runtime(LaunchMode::Normal, &dir, None).unwrap();
+    let runtime = assemble_runtime(LaunchMode::Normal, &dir, None, None).unwrap();
     runtime.set_auto_fit_authorized(true);
     let stops = Arc::new(AtomicUsize::new(0));
     let counter = stops.clone();
@@ -40,24 +46,30 @@ fn production_switch_serializes_install_restart_queue_and_exit() {
     let (send, recv) = mpsc::channel();
     let barrier = Arc::new(std::sync::Barrier::new(2));
     let ready = barrier.clone();
-    runtime.bind_observer(Box::new(move |_, sink| {
-        let n = installs.fetch_add(1, Ordering::SeqCst);
-        if n == 0 || n == 5 {
-            return Err("injected".into());
-        }
-        // 安装期间入队，必须等整次切换发布成功后才能分发。
-        if n == 3 {
-            sink.on_observation(&ObservationEvent::Skipped {
-                window: None,
-                reason: ObservationSkipReason::ExistingAtStartup,
-            });
-        }
-        send.send(sink).unwrap();
-        if n == 1 {
-            ready.wait();
-        }
-        Ok(Box::new(Handle(counter.clone())))
-    }));
+    runtime.bind_observer(
+        Box::new(move |_, sink| {
+            let n = installs.fetch_add(1, Ordering::SeqCst);
+            if n == 0 || n == 5 {
+                return Err("injected".into());
+            }
+            // 安装期间入队，必须等整次切换发布成功后才能分发。
+            if n == 3 {
+                sink.on_observation(&ObservationEvent::Skipped {
+                    window: None,
+                    reason: ObservationSkipReason::ExistingAtStartup,
+                });
+            }
+            send.send(sink).unwrap();
+            if n == 1 {
+                ready.wait();
+            }
+            Ok(Box::new(Handle {
+                stops: counter.clone(),
+                fail_shutdown: false,
+            }))
+        }),
+        None,
+    );
     assert!(!runtime.enable_auto_fit_dev());
     assert!(!runtime.is_auto_fit_dev_enabled());
     assert!(runtime.inner.auto_fit.observation.lock().unwrap().is_none());
@@ -183,4 +195,35 @@ fn assert_new_serial(runtime: &super::super::ProductionRuntime) {
         observed_at_ms: 150,
     });
     assert!(matches!(result, DiscoveryDecision::Propose { .. }));
+}
+
+// 普通模式使用 NoopHotkeyControl，只在内存中替换观察器，故障不会启动原生消息泵。
+#[test]
+fn disable_reports_failed_observer_shutdown() {
+    let root =
+        std::env::temp_dir().join(format!("awm-248-observer-shutdown-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let runtime = assemble_runtime(LaunchMode::Normal, &root, None, None).unwrap();
+    let stops = Arc::new(AtomicUsize::new(0));
+    let counter = stops.clone();
+    runtime.set_auto_fit_authorized(true);
+    runtime.bind_observer(
+        Box::new(move |_, _| {
+            Ok(Box::new(Handle {
+                stops: counter.clone(),
+                fail_shutdown: true,
+            }))
+        }),
+        None,
+    );
+    assert!(runtime.set_auto_fit_dev_enabled(true));
+    assert!(!runtime.set_auto_fit_dev_enabled(false));
+    assert_eq!(stops.load(Ordering::SeqCst), 1);
+    assert!(!runtime.is_auto_fit_dev_enabled());
+    assert!(runtime.inner.auto_fit.observation.lock().unwrap().is_none());
+    // 幂等关闭返回成功，调用方必须保留首次退订失败。
+    assert!(runtime.set_auto_fit_dev_enabled(false));
+    runtime.shutdown();
+    drop(runtime);
+    std::fs::remove_dir_all(root).unwrap();
 }

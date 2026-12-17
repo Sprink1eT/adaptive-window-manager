@@ -33,6 +33,7 @@ use super::hotkeys::{
     HotkeyControl, HotkeyControlError, RebindOutcomeRt, SkippedHotkeyRt, StartupReportRt,
 };
 use super::logging::{format_rect, RuntimeLogger};
+use super::production::{AcceptanceGuard, AcceptanceWrite};
 use wm_core::hotkey::BindingTable;
 
 /// 生产窗口后端：全部经门面函数，日志器把逐窗条目转成匿名行。
@@ -40,23 +41,34 @@ use wm_core::hotkey::BindingTable;
 pub struct Win32WindowBackend {
     logger: Arc<dyn RuntimeLogger>,
     observation: super::auto_fit::ObservationSlot,
+    acceptance_guard: Option<Arc<dyn AcceptanceGuard>>,
 }
 
 impl Win32WindowBackend {
     pub(crate) fn new(
         logger: Arc<dyn RuntimeLogger>,
         observation: super::auto_fit::ObservationSlot,
+        acceptance_guard: Option<Arc<dyn AcceptanceGuard>>,
     ) -> Self {
         Self {
             logger,
             observation,
+            acceptance_guard,
         }
     }
 }
 
-struct WriteLogAdapter(Arc<dyn RuntimeLogger>);
+struct WriteLogAdapter<'a>(
+    Arc<dyn RuntimeLogger>,
+    Option<(&'a dyn AcceptanceGuard, AcceptanceWrite)>,
+);
 
-impl WindowWriteLogger for WriteLogAdapter {
+impl WindowWriteLogger for WriteLogAdapter<'_> {
+    fn before_position_attempt(&self, identity: &WindowIdentity) -> bool {
+        self.1
+            .is_none_or(|(guard, operation)| guard.before_position_attempt(operation, identity))
+    }
+
     fn record_window_write(&self, entry: &WindowWriteLogEntry) {
         self.0.log(&format!(
             "window write id={} target={} actual={} outcome={} reason={}",
@@ -157,7 +169,15 @@ impl WindowBackend for Win32WindowBackend {
     }
 
     fn write_snapshot(&self, snapshot: &Self::Snapshot, target: Rect) -> WriteSummary {
-        let adapter = WriteLogAdapter(self.logger.clone());
+        if self.acceptance_guard.is_some() {
+            return WriteSummary {
+                counts_as_affected: false,
+                outcome_kind: "rejected".to_owned(),
+                reason_code: "acceptance_guard".to_owned(),
+                actual: None,
+            };
+        }
+        let adapter = WriteLogAdapter(self.logger.clone(), None);
         let outcome = write_snapshot_rect(snapshot, target, &adapter);
         WriteSummary {
             counts_as_affected: outcome.counts_as_affected(),
@@ -168,7 +188,13 @@ impl WindowBackend for Win32WindowBackend {
     }
 
     fn restore_snapshot(&self, snapshot: &Self::Snapshot) -> RestoreSummary {
-        let write_adapter = WriteLogAdapter(self.logger.clone());
+        if self.acceptance_guard.is_some() {
+            return RestoreSummary {
+                succeeded: false,
+                reason_code: "acceptance_guard".to_owned(),
+            };
+        }
+        let write_adapter = WriteLogAdapter(self.logger.clone(), None);
         let restore_adapter = RestoreLogAdapter(self.logger.clone());
         let outcome: RestoreOutcome = restore_window(snapshot, &write_adapter, &restore_adapter);
         RestoreSummary {
@@ -216,7 +242,11 @@ impl WindowBackend for Win32WindowBackend {
     }
 
     fn write_snapshot_no_restore(&self, snapshot: &Self::Snapshot, target: Rect) -> WriteSummary {
-        let adapter = WriteLogAdapter(self.logger.clone());
+        let guard = self
+            .acceptance_guard
+            .as_deref()
+            .map(|g| (g, AcceptanceWrite::Fit));
+        let adapter = WriteLogAdapter(self.logger.clone(), guard);
         let outcome = write_snapshot_rect_no_restore(snapshot, target, &adapter);
         WriteSummary {
             counts_as_affected: outcome.counts_as_affected(),
@@ -227,7 +257,11 @@ impl WindowBackend for Win32WindowBackend {
     }
 
     fn restore_snapshot_no_restore(&self, snapshot: &Self::Snapshot) -> RestoreSummary {
-        let write_adapter = WriteLogAdapter(self.logger.clone());
+        let guard = self
+            .acceptance_guard
+            .as_deref()
+            .map(|g| (g, AcceptanceWrite::Undo));
+        let write_adapter = WriteLogAdapter(self.logger.clone(), guard);
         let restore_adapter = RestoreLogAdapter(self.logger.clone());
         let outcome: RestoreOutcome =
             win_restore_no_restore(snapshot, &write_adapter, &restore_adapter);
