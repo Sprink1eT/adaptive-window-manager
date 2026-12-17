@@ -701,6 +701,10 @@ export class AutoFitToastController {
     if (toast === null || (kind !== "shown" && kind !== "failed")) {
       return;
     }
+    // 这张卡仍在撤销时，先等结果，避免关闭标记遮住随后出现的失败卡。
+    if (kind === "shown" && this.undoTarget?.toastId === toast.toastId) {
+      return;
+    }
     this.closedIds.add(toast.toastId);
     this.resetHover();
     this.render();

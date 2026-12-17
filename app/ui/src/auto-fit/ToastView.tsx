@@ -308,7 +308,7 @@ function CurrentCard({
           >
             {TOAST_TEXT.undo}
           </button>
-          <CloseButton disabled={exiting} onClose={() => controller.dismissCurrent()} />
+          <CloseButton disabled={exiting || shown.undoPending} onClose={() => controller.dismissCurrent()} />
           {shown.sendFailed && <p className="toast-note">{TOAST_TEXT.undoNotSent}</p>}
           {shown.countdown !== undefined && !exiting && (
             <CountdownBar source={shown.countdown} now={now} setTimer={setTimer} />

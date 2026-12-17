@@ -199,6 +199,65 @@ describe("逐卡关闭（#214）", () => {
     expect(h.controller.view()).toMatchObject({ kind: "shown", toastId: "toast-2" });
   });
 
+  it.each(["button", "controller"])("撤销在途时同一卡不能关闭（%s）", async (entry) => {
+    let finishUndo!: () => void;
+    let consumed: AutoFitToastSnapshot | undefined;
+    let restoring = false;
+    const h = await setup((base) => ({
+      ...base,
+      onToastChanged: (handler) => base.onToastChanged((snapshot) => {
+        if (restoring && snapshot.phase === "consumed") {
+          consumed = snapshot;
+        } else if (!restoring || snapshot.phase !== "undo_failed") {
+          handler(snapshot);
+        }
+      }),
+      undoToast: (request) => {
+        restoring = true;
+        const result = base.undoToast(request);
+        return new Promise((resolve, reject) => {
+          finishUndo = () => {
+            restoring = false;
+            result.then(resolve, reject);
+          };
+        });
+      },
+      // 模拟原生服务已消费撤销、恢复仍未收尾时对关闭命令的判定。
+      dismissToast: async (request) => {
+        if (restoring && consumed?.toastId === request.toastId) {
+          h.calls.push(`dismiss:${request.toastId}@${request.expectedRevision}`);
+          return { result: "already_ended", toast: consumed };
+        }
+        return base.dismissToast!(request);
+      },
+    }));
+    await step(() => h.backend.fitNewWindow(SIZE));
+    h.backend.setNextUndoOutcome("window_closed");
+    render(<ToastView controller={h.controller} exitMs={0} now={h.clock.now} setTimer={h.clock.setTimer} />);
+    const closeButtons = () => screen.getAllByRole<HTMLButtonElement>("button", { name: "关闭这条提示" });
+    await step(() => fireEvent.click(screen.getByRole("button", { name: "撤销" })));
+    expect(consumed).toMatchObject({ toastId: "toast-2", phase: "consumed" });
+    expect(h.controller.view()).toMatchObject({ kind: "shown", toastId: "toast-2", undoPending: true });
+
+    const [olderClose, currentClose] = closeButtons();
+    expect(olderClose.disabled).toBe(false);
+    expect.soft(currentClose.disabled).toBe(true);
+    await step(() => fireEvent.click(olderClose));
+    expect(older(h.controller)).toBeUndefined();
+    await step(() => entry === "button" ? fireEvent.click(currentClose) : h.controller.dismissCurrent());
+    expect.soft(h.calls.filter((call) => call.startsWith("dismiss:"))).toEqual([]);
+
+    await step(finishUndo);
+    expect(h.controller.view()).toMatchObject({ kind: "failed", toastId: "toast-2" });
+    const [failedClose] = closeButtons();
+    expect(failedClose.disabled).toBe(false);
+    await step(() => fireEvent.click(failedClose));
+    expect(h.calls.filter((call) => call.startsWith("dismiss:"))).toEqual(["dismiss:toast-2@3"]);
+    expect((await h.backend.undoActions().getUndoState()).phase).toBe("retry_required");
+    await step(() => h.controller.reportSurfaceEmpty());
+    expect(h.backend.surfaceHiddenCount).toBe(1);
+  });
+
   it("关当前失败卡：发关闭命令，主窗撤销记录保留，提示面可以隐藏", async () => {
     const h = await setup();
     await failCurrent(h);
