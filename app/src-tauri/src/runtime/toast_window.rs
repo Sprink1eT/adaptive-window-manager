@@ -14,8 +14,8 @@ use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 use wm_core::frame_geometry::Rect;
 
 use crate::ipc::auto_fit::{
-    AutoFitToastPhase, ReportToastSurfaceEmptyRequest, ReportToastSurfaceEmptyResponse,
-    ReportToastSurfaceEmptyResult,
+    AutoFitToastPhase, AutoFitToastSnapshot, ReportToastSurfaceEmptyRequest,
+    ReportToastSurfaceEmptyResponse, ReportToastSurfaceEmptyResult,
 };
 use crate::ipc::error::IpcError;
 
@@ -23,6 +23,10 @@ use super::auto_fit_toast::ToastEffects;
 use super::auto_fit_toast_surface::{ToastHideFallback, ToastWatermark};
 use super::demo_actions::WindowBackend;
 use super::logging::{emit_auto_fit_toast_validated, now_ms, RuntimeLogger};
+use super::toast_main_dispatch::{
+    dispatch_fallback, dispatch_issued_toast, run_on_main_blocking, wait_on_main,
+    MAIN_THREAD_TIMEOUT,
+};
 use super::{AppRuntime, StorePort};
 
 /// 提示窗标签（与 capabilities/auto-fit-toast.json 及契约授权矩阵一致）。
@@ -32,9 +36,7 @@ pub(crate) const TOAST_WINDOW_WIDTH_LOGICAL: f64 = 320.0;
 /// 双失败卡含反馈在紧凑布局下高 140，保留原宿主高度，不扩大透明区域。
 pub(crate) const TOAST_WINDOW_HEIGHT_LOGICAL: f64 = 144.0;
 /// 距工作区右/下边缘的逻辑留白。
-const TOAST_MARGIN_LOGICAL: f64 = 12.0;
-/// 主线程投递等待上限：建窗/显隐必须在主线程完成，后台只等这一小段。
-const MAIN_THREAD_TIMEOUT: Duration = Duration::from_secs(5);
+pub(super) const TOAST_MARGIN_LOGICAL: f64 = 12.0;
 /// 到期看护轮询间隔（毫秒）。
 const EXPIRY_POLL_MS: u64 = 100;
 /// 到期看护最多轮询次数（覆盖 60s 硬上限并留余量）。
@@ -89,21 +91,6 @@ fn full_stack_fits_above_work_area_margin() {
     assert!(rect.y >= small.y && rect.y + rect.height <= small.y + small.height - 12);
 }
 
-/// 在主线程执行一段窗口操作并同步等结果（建窗/show/hide 都只许主线程碰）。
-fn run_on_main_blocking<F, T>(handle: &tauri::AppHandle<tauri::Wry>, work: F) -> Option<T>
-where
-    F: FnOnce(&tauri::AppHandle<tauri::Wry>) -> T + Send + 'static,
-    T: Send + 'static,
-{
-    let (tx, rx) = std::sync::mpsc::channel();
-    let app = handle.clone();
-    let dispatched = handle.run_on_main_thread(move || {
-        let _ = tx.send(work(&app));
-    });
-    dispatched.ok()?;
-    rx.recv_timeout(MAIN_THREAD_TIMEOUT).ok()
-}
-
 impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
     /// 已注入的 Tauri 句柄（无则托管全部短路，单测/无窗装配不受影响）。
     pub(crate) fn app_handle(&self) -> Option<tauri::AppHandle<tauri::Wry>> {
@@ -123,9 +110,17 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
                 // 恢复收尾可能由主线程驱动，只投递，不同步等待自己。
                 let runtime = self.clone();
                 let app = handle.clone();
-                let _ = handle.run_on_main_thread(move || {
-                    let _ = runtime.hide_if_current_on_main(&app, watermark, None);
-                });
+                if handle
+                    .run_on_main_thread(move || {
+                        let _ = runtime.hide_if_current_on_main(&app, watermark, None);
+                    })
+                    .is_err()
+                {
+                    self.lock_toast_service()
+                        .surface
+                        .height
+                        .cancel_hide(watermark);
+                }
             }
             for snapshot in &effects.emits {
                 emit_auto_fit_toast_validated(&handle, snapshot, &*self.inner.logger);
@@ -143,30 +138,42 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
                 .lock_toast_service()
                 .toast_hide_fallback_due(timer, now_ms())
             {
-                let _ = runtime.hide_toast_surface(timer.watermark, Some(timer));
+                if let Some(handle) = runtime.app_handle() {
+                    let app = handle.clone();
+                    let logger = runtime.inner.logger.clone();
+                    if dispatch_fallback(
+                        |job| handle.run_on_main_thread(job).ok(),
+                        move || {
+                            let _ =
+                                runtime.hide_if_current_on_main(&app, timer.watermark, Some(timer));
+                        },
+                    )
+                    .is_none()
+                    {
+                        logger.log("auto fit toast fallback failed reason=dispatch");
+                    }
+                }
             }
         });
     }
 
     /// 签发后托管：建窗（若无）+ 不激活显示 + 起到期看护线程。
-    pub(crate) fn host_issued_toast(&self, toast_id: &str, toast_seq: u64) {
+    pub(crate) fn host_issued_toast(&self, toast_id: &str, toast_seq: u64, effects: ToastEffects) {
         let Some(handle) = self.app_handle() else {
             return;
         };
         self.spawn_toast_expiry_watcher(toast_id.to_owned(), toast_seq);
         let runtime = self.clone();
-        run_on_main_blocking(&handle, move |app| {
-            let current = runtime.lock_toast_service().latest();
-            if current.is_some_and(|snapshot| {
-                snapshot.toast_seq == toast_seq
-                    && matches!(
-                        snapshot.phase,
-                        AutoFitToastPhase::Shown | AutoFitToastPhase::UndoFailed
-                    )
-            }) {
-                show_toast_window_on_main(app, &*runtime.inner.logger);
-            }
-        });
+        let effects_runtime = self.clone();
+        let app = handle.clone();
+        if let Err(effects) = dispatch_issued_toast(
+            |job| handle.run_on_main_thread(job).ok(),
+            move || runtime.show_toast_on_main(&app, Some(toast_seq)).1,
+            move |effects| effects_runtime.apply_toast_effects(&effects),
+            effects,
+        ) {
+            self.apply_toast_effects(&effects);
+        }
     }
 
     /// 到期看护：轮询推进 shown → expired（对每次 hold/release 都按最新截止重判），
@@ -197,9 +204,63 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
         let Some(handle) = self.app_handle() else {
             return false;
         };
-        let logger: Arc<dyn RuntimeLogger> = self.inner.logger.clone();
-        run_on_main_blocking(&handle, move |app| show_toast_window_on_main(app, &*logger))
-            .unwrap_or(false)
+        let runtime = self.clone();
+        run_on_main_blocking(&handle, move |app| {
+            let (shown, latest) = runtime.show_toast_on_main(app, None);
+            if let Some(snapshot) = latest {
+                emit_auto_fit_toast_validated(app, &snapshot, &*runtime.inner.logger);
+            }
+            shown
+        })
+        .unwrap_or(false)
+    }
+
+    fn show_toast_on_main(
+        &self,
+        app: &tauri::AppHandle,
+        expected_seq: Option<u64>,
+    ) -> (bool, Option<AutoFitToastSnapshot>) {
+        if self.shutting_down() {
+            return (false, None);
+        }
+        let Some(window) = app
+            .get_webview_window(AUTO_FIT_TOAST_WINDOW_LABEL)
+            .or_else(|| self.build_toast_height_host(app, &toast_window_config()))
+        else {
+            self.inner.logger.log("auto fit toast window build failed");
+            return (false, None);
+        };
+        #[cfg(windows)]
+        let rect = toast_rect_for_app(app);
+        let mut service = self.lock_toast_service();
+        let latest = service.latest();
+        if self.shutting_down()
+            || expected_seq.is_some_and(|seq| {
+                !latest.as_ref().is_some_and(|snapshot| {
+                    snapshot.toast_seq == seq
+                        && matches!(
+                            snapshot.phase,
+                            AutoFitToastPhase::Shown | AutoFitToastPhase::UndoFailed
+                        )
+                })
+            })
+        {
+            return (false, None);
+        }
+        // 已显示的新卡只需快照唤醒重测，避免每轮先闪回初始高度。
+        if service.surface.height.active() {
+            return (true, latest);
+        }
+        if !show_toast_window_on_main(
+            &window,
+            #[cfg(windows)]
+            rect,
+            &*self.inner.logger,
+        ) {
+            return (false, None);
+        }
+        service.surface.height.shown();
+        (true, latest)
     }
 
     /// 验收示例入口（#170 Phase 2）：只托管显示提示窗，不签发任何提示状态。
@@ -219,7 +280,7 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
         };
         self.apply_toast_effects(&effects);
         if response.result == ReportToastSurfaceEmptyResult::Hidden
-            && !self.hide_toast_surface(watermark, None)?
+            && !self.hide_toast_surface(watermark)?
         {
             response.result = ReportToastSurfaceEmptyResult::StaleState;
             response.toast = self.lock_toast_service().latest();
@@ -228,19 +289,30 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
     }
 
     /// 主线程复核与原生隐藏之间保留提示锁，新一轮无法插入两者之间。
-    fn hide_toast_surface(
-        &self,
-        watermark: ToastWatermark,
-        fallback: Option<ToastHideFallback>,
-    ) -> Result<bool, IpcError> {
+    fn hide_toast_surface(&self, watermark: ToastWatermark) -> Result<bool, IpcError> {
         let Some(handle) = self.app_handle() else {
             return Ok(self.lock_toast_service().can_hide_toast_surface(watermark));
         };
         let runtime = self.clone();
-        run_on_main_blocking(&handle, move |app| {
-            runtime.hide_if_current_on_main(app, watermark, fallback)
-        })
-        .ok_or_else(IpcError::internal)?
+        let app = handle.clone();
+        let mut submitted = false;
+        let result = wait_on_main(
+            |job| {
+                handle.run_on_main_thread(job).ok()?;
+                submitted = true;
+                Some(())
+            },
+            move || runtime.hide_if_current_on_main(&app, watermark, None),
+            MAIN_THREAD_TIMEOUT,
+            false,
+        );
+        if !submitted {
+            self.lock_toast_service()
+                .surface
+                .height
+                .cancel_hide(watermark);
+        }
+        result.ok_or_else(IpcError::internal)?
     }
 
     fn hide_if_current_on_main(
@@ -249,17 +321,21 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
         watermark: ToastWatermark,
         fallback: Option<ToastHideFallback>,
     ) -> Result<bool, IpcError> {
-        let service = self.lock_toast_service();
+        let mut service = self.lock_toast_service();
         let can_hide = match fallback {
             Some(timer) => service.toast_hide_fallback_due(timer, now_ms()),
             None => service.can_hide_toast_surface(watermark),
         };
         if !can_hide {
+            service.surface.height.cancel_hide(watermark);
             return Ok(false);
         }
+        service.surface.height.begin_hide(watermark);
         if !hide_toast_window_on_main(app, &*self.inner.logger) {
+            service.surface.height.cancel_hide(watermark);
             return Err(IpcError::internal());
         }
+        service.surface.height.hidden();
         Ok(true)
     }
 
@@ -285,17 +361,6 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
         run_on_main_blocking(&handle, move |app| open_main_window_on_main(app, &*logger))
             .unwrap_or(false)
     }
-}
-
-/// 主线程建窗/取窗：同 index.html，契约规定的全部窗口标志一次到位。
-fn ensure_toast_window_on_main(app: &tauri::AppHandle<tauri::Wry>) -> Option<tauri::WebviewWindow> {
-    if let Some(window) = app.get_webview_window(AUTO_FIT_TOAST_WINDOW_LABEL) {
-        return Some(window);
-    }
-    WebviewWindowBuilder::from_config(app, &toast_window_config())
-        .ok()?
-        .build()
-        .ok()
 }
 
 fn toast_window_config() -> tauri::utils::config::WindowConfig {
@@ -332,19 +397,14 @@ fn cold_toast_neither_requests_nor_accepts_focus() {
 /// 主线程不激活显示：算主屏工作区矩形，Windows 走标记样式 + 不激活 SetWindowPos，
 /// 其余平台回退 Tauri show（仅编译兜底，产品平台为 Windows）。
 fn show_toast_window_on_main(
-    app: &tauri::AppHandle<tauri::Wry>,
+    window: &tauri::WebviewWindow,
+    #[cfg(windows)] rect: Rect,
     logger: &dyn RuntimeLogger,
 ) -> bool {
-    let Some(window) = ensure_toast_window_on_main(app) else {
-        logger.log("auto fit toast window build failed");
-        return false;
-    };
-    #[cfg(windows)]
-    let rect = toast_rect_for_app(app);
     #[cfg(windows)]
     match window.hwnd() {
         Ok(hwnd) => match wm_win::window_overlay::show_window_no_activate(hwnd.0 as isize, rect) {
-            Ok(()) => true,
+            Ok(()) => wm_win::window_overlay::overlay_visible(hwnd.0 as isize),
             Err(code) => {
                 logger.log(&format!("auto fit toast show failed code={code}"));
                 false

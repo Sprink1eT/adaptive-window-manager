@@ -351,6 +351,10 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
 impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
     /// 退出收敛：关开关、停观察、停工作线程（幂等，由 `shutdown` 调用）。
     pub(crate) fn stop_auto_fit_local(&self) {
+        self.lock_toast_service()
+            .surface
+            .height
+            .invalidate_document();
         {
             let mut guard = match self.inner.auto_fit.switch.lock() {
                 Ok(g) => g,

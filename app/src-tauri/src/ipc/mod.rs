@@ -7,6 +7,7 @@ pub mod auto_fit;
 pub mod auto_fit_auth;
 pub mod commands;
 pub mod error;
+pub mod toast_height;
 pub mod types;
 
 #[cfg(test)]

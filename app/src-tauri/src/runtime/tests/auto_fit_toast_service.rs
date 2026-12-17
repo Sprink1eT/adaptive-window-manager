@@ -49,7 +49,7 @@ fn issued(svc: &mut AutoFitToastService) -> crate::ipc::auto_fit::AutoFitToastSn
 }
 
 #[test]
-fn 授权矩阵八乘四与样例逐格一致() {
+fn 授权矩阵九乘四与样例逐格一致() {
     let doc: serde_json::Value = serde_json::from_str(M3A_FIXTURE).expect("样例合法");
     let actions = [
         AutoFitAction::GetAutoFitState,
@@ -58,11 +58,24 @@ fn 授权矩阵八乘四与样例逐格一致() {
         AutoFitAction::SetAutoFitToastHold,
         AutoFitAction::OpenMainForUndo,
         AutoFitAction::ReportToastSurfaceEmpty,
+        AutoFitAction::ReportToastSurfaceHeight,
         AutoFitAction::AutoFitStateChangedEvent,
         AutoFitAction::AutoFitToastChangedEvent,
     ];
-    let cases = doc["authorization"]["cases"].as_array().expect("矩阵cases");
-    assert_eq!(cases.len(), actions.len() * 4);
+    let height: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../ui/src/ipc/fixtures/m3a-toast-height-v1.json"
+    ))
+    .expect("增量样例合法");
+    let cases = doc["authorization"]["cases"]
+        .as_array()
+        .expect("矩阵cases")
+        .iter()
+        .chain(
+            height["authorization"]["cases"]
+                .as_array()
+                .expect("增量矩阵cases"),
+        );
+    assert_eq!(cases.clone().count(), actions.len() * 4);
     let mut seen = std::collections::HashSet::new();
     for case in cases {
         let label = case["callerLabel"].as_str().unwrap();
@@ -79,6 +92,9 @@ fn 授权矩阵八乘四与样例逐格一致() {
                     AutoFitAction::SetAutoFitToastHold => "command:set_auto_fit_toast_hold",
                     AutoFitAction::OpenMainForUndo => "command:open_main_for_undo",
                     AutoFitAction::ReportToastSurfaceEmpty => "command:report_toast_surface_empty",
+                    AutoFitAction::ReportToastSurfaceHeight => {
+                        "command:report_toast_surface_height"
+                    }
                     AutoFitAction::AutoFitStateChangedEvent => "event:ipc://auto-fit-state-changed",
                     AutoFitAction::AutoFitToastChangedEvent => "event:ipc://auto-fit-toast-changed",
                 };
