@@ -1,4 +1,4 @@
-//! 只监听本场自有对照窗的失活通知，短暂切走再切回也作废。
+//! 本场自有对照窗的失活或非预期输入使该场作废。
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -34,7 +34,10 @@ unsafe extern "system" fn watch(
     const WM_ACTIVATE: u32 = 0x0006;
     const WM_NCDESTROY: u32 = 0x0082;
     let lost = data as *const AtomicBool;
-    if (message == WM_ACTIVATE && wparam & 0xffff == 0) || message == WM_NCDESTROY {
+    let wrong_input = super::receipt_pair::ReceiptPair::default()
+        .mouse_button(message, false, 0)
+        .is_err();
+    if (message == WM_ACTIVATE && wparam & 0xffff == 0) || message == WM_NCDESTROY || wrong_input {
         unsafe { &*lost }.store(true, Ordering::Release);
     }
     if message == WM_NCDESTROY {
