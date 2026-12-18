@@ -66,6 +66,9 @@ mod retirement;
 #[path = "auto_fit_toast_check/retirement_rules.rs"]
 mod retirement_rules;
 #[cfg(windows)]
+#[path = "auto_fit_toast_check/run_verdict.rs"]
+mod run_verdict;
+#[cfg(windows)]
 #[path = "auto_fit_toast_check/stack.rs"]
 mod stack;
 #[cfg(windows)]
@@ -639,8 +642,9 @@ fn run(mode: Option<receipt::Mode>) -> i32 {
     };
     std::thread::spawn(|| {
         std::thread::sleep(Duration::from_secs(120));
-        eprintln!("FAIL code=run_timeout");
-        std::process::exit(1);
+        let (message, code) = run_verdict::timeout();
+        eprintln!("{message}");
+        std::process::exit(code);
     });
     std::env::set_var("ADAPTIVE_WM_ENABLE_AUTO_FIT_DEV", "1");
     println!("隔离验收：仅本进程自建窗。请按本场景提示操作。");

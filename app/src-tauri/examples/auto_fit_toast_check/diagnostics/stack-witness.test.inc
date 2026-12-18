@@ -81,3 +81,109 @@ describe("双卡布局身份见证", () => {
   );
 });
 
+
+describe("双卡按钮可信回执", () => {
+  type Mark = readonly [string, string, number, number];
+  const older: Mark = ["click-session", "old", 1, 1];
+  const current: Mark = ["click-session", "current", 2, 2];
+
+  async function armReceipt() {
+    const { bindDiagnosticCard } = await import("./diagnostic-card-witness");
+    const bridge = (globalThis as unknown as {
+      __awmToastStackCheck: {
+        arm(token: number, old: Mark, current: Mark, limitMs: number): boolean;
+        read(token: number): { downMs: number | null; upMs: number | null; invalid: boolean } | null;
+      };
+    }).__awmToastStackCheck;
+    const { container } = render(
+      <div className="toast-stack">
+        <section className="toast-card" data-phase="superseded" style={{ opacity: 1 }} />
+        <section className="toast-card" data-phase="shown" style={{ opacity: 1 }}>
+          <span>卡片正文</span><button className="button--primary" style={{ opacity: 1 }}>撤销</button>
+        </section>
+      </div>,
+    );
+    const [oldCard, currentCard] = container.querySelectorAll(".toast-card");
+    const button = currentCard.querySelector("button")!;
+    const text = currentCard.querySelector("span")!;
+    bindDiagnosticCard(oldCard, older);
+    bindDiagnosticCard(currentCard, current);
+    for (const card of [oldCard, currentCard]) {
+      Object.defineProperty(card, "getAnimations", { value: () => [] });
+    }
+    oldCard.getBoundingClientRect = () => new DOMRect(10, 10, 100, 20);
+    currentCard.getBoundingClientRect = () => new DOMRect(10, 35, 100, 25);
+    button.getBoundingClientRect = () => new DOMRect(65, 37, 40, 20);
+    const originalHitTest = Object.getOwnPropertyDescriptor(document, "elementFromPoint");
+    Object.defineProperty(document, "elementFromPoint", {
+      configurable: true, value: (x: number, y: number) =>
+        y <= 30 ? oldCard : y < 35 ? null : x >= 65 ? button : text,
+    });
+    // jsdom 不能生成 isTrusted 事件。捕获生产监听器后，直接喂受信事件形状与命中替身。
+    const calls: Array<{ node: EventTarget; type: string; listener: EventListenerOrEventListenerObject }> = [];
+    const original = EventTarget.prototype.addEventListener;
+    EventTarget.prototype.addEventListener = function (type, listener, options) {
+      if (listener !== null) calls.push({ node: this, type, listener });
+      original.call(this, type, listener, options);
+    };
+    try {
+      expect(bridge.arm(14, older, current, 1_000)).toBe(true);
+    } finally {
+      EventTarget.prototype.addEventListener = original;
+    }
+    const emit = (type: string, target: Node, x: number, dt = 10) => {
+      const event = {
+        target, clientX: x, clientY: 45, timeStamp: performance.now() + dt,
+        isTrusted: true, pointerType: "mouse", isPrimary: true,
+        button: 0, buttons: type === "pointerdown" ? 1 : 0, pointerId: 3,
+      } as unknown as Event;
+      for (const { node, type: registeredType, listener } of calls) {
+        if (type === registeredType && (node === document || node === target)) {
+          if (typeof listener === "function") listener.call(node, event);
+          else listener.handleEvent(event);
+        }
+      }
+    };
+    const click = () => { emit("pointerdown", button, 85); emit("pointerup", button, 85, 20); };
+    return {
+      button, text, emit, click,
+      mark: (revision: number) => bindDiagnosticCard(currentCard, ["click-session", "current", 2, revision]),
+      read: () => bridge.read(14),
+      dispose: () => {
+        if (originalHitTest === undefined) Reflect.deleteProperty(document, "elementFromPoint");
+        else Object.defineProperty(document, "elementFromPoint", originalHitTest);
+      },
+    };
+  }
+
+  it.each([
+    ["旧修订点击", (r: Awaited<ReturnType<typeof armReceipt>>) => { r.mark(1); r.click(); }],
+    ["卡正文按下后再点按钮", (r: Awaited<ReturnType<typeof armReceipt>>) => {
+      r.emit("pointerdown", r.text, 35);
+      r.emit("pointerup", r.text, 35);
+      r.click();
+    }],
+    ["按钮按下后在外抬起", (r: Awaited<ReturnType<typeof armReceipt>>) => {
+      r.emit("pointerdown", r.button, 85);
+      r.emit("pointerup", r.text, 35);
+    }],
+  ] as const)("%s 会使本次布防失效", async (_, interact) => {
+    const receipt = await armReceipt();
+    try {
+      interact(receipt);
+      expect(receipt.read()?.invalid).toBe(true);
+    } finally {
+      receipt.dispose();
+    }
+  });
+
+  it("精确修订在同一按钮上的一按一抬成对", async () => {
+    const receipt = await armReceipt();
+    try {
+      receipt.click();
+      expect(receipt.read()).toMatchObject({ invalid: false, downMs: expect.any(Number), upMs: expect.any(Number) });
+    } finally {
+      receipt.dispose();
+    }
+  });
+});
