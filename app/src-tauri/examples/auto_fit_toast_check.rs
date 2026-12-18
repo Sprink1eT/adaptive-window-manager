@@ -69,6 +69,9 @@ mod retirement_rules;
 #[path = "auto_fit_toast_check/run_verdict.rs"]
 mod run_verdict;
 #[cfg(windows)]
+#[path = "auto_fit_toast_check/scene_dpi.rs"]
+mod scene_dpi;
+#[cfg(windows)]
 #[path = "auto_fit_toast_check/stack.rs"]
 mod stack;
 #[cfg(windows)]

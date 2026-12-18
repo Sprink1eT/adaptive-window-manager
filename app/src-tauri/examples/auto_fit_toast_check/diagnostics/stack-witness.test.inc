@@ -93,6 +93,8 @@ describe("双卡按钮可信回执", () => {
       __awmToastStackCheck: {
         arm(token: number, old: Mark, current: Mark, limitMs: number): {
           armed?: boolean; pendingHeight?: boolean; complete?: boolean; cards?: number[][];
+          pendingRevision?: boolean; oldRevisionMatches?: boolean; currentRevisionMatches?: boolean;
+          viewport?: number[]; naturalHeight?: number | null;
         } | null;
         markDiagnosticPresentation(token: number): number | null;
         read(token: number): { downMs: number | null; upMs: number | null; invalid: boolean } | null;
@@ -166,6 +168,14 @@ describe("双卡按钮可信回执", () => {
       },
       wrongGeneration: () => bridge.markDiagnosticPresentation(13),
       rearm: () => bridge.arm(14, older, current, 1_000),
+      diagnosticGeometry: (height: number) => {
+        oldCard.getBoundingClientRect = () => new DOMRect(10, 0, 100, 35);
+        currentCard.getBoundingClientRect = () => new DOMRect(10, 37, 100, height);
+        (oldCard as HTMLElement).style.height = "35px";
+        (currentCard as HTMLElement).style.height = height + "px";
+        (oldCard.parentElement as HTMLElement).style.rowGap = "2px";
+      },
+      oldRevision: (revision: number) => bindDiagnosticCard(oldCard, [older[0], older[1], older[2], revision]),
       clipByViewport: () => {
         currentCard.getBoundingClientRect = () => new DOMRect(10, 35, 100, innerHeight);
       },
@@ -292,6 +302,42 @@ describe("双卡按钮可信回执", () => {
       late.click();
       expect(late.read()?.upMs).toBeNull();
     } finally { late.dispose(); }
+  });
+
+  it("150% 下用实际 CSS 视口和布局高度区分取整与真实裁切", async () => {
+    const r = await armReceipt();
+    const keys = ["innerHeight", "visualViewport", "devicePixelRatio"] as const;
+    const restore = keys.map((key) => Object.getOwnPropertyDescriptor(globalThis, key));
+    try {
+      for (const [index, value] of [70, { width: innerWidth, height: 106 / 1.5, scale: 1 }, 1.5].entries()) {
+        Object.defineProperty(globalThis, keys[index], { configurable: true, value });
+      }
+      r.diagnosticGeometry(33.5);
+      expect(r.rearm()).toMatchObject({
+        armed: true, pendingHeight: false, complete: true, naturalHeight: 71,
+        viewport: [innerWidth, 106 / 1.5],
+      });
+      r.diagnosticGeometry(34);
+      expect(r.rearm()).toMatchObject({ armed: false, pendingHeight: true, complete: false });
+    } finally {
+      keys.forEach((key, index) => {
+        const previous = restore[index];
+        if (previous === undefined) Reflect.deleteProperty(globalThis, key);
+        else Object.defineProperty(globalThis, key, previous);
+      });
+      r.dispose();
+    }
+  });
+
+  it("新卡同轮修订滞后与旧卡修订错配给不同证据", async () => {
+    const r = await armReceipt();
+    try {
+      r.mark(3);
+      expect(r.rearm()).toMatchObject({ armed: false, pendingRevision: true, oldRevisionMatches: true, currentRevisionMatches: false });
+      r.mark(2);
+      r.oldRevision(4);
+      expect(r.rearm()).toMatchObject({ armed: false, pendingRevision: false, oldRevisionMatches: false, currentRevisionMatches: true });
+    } finally { r.dispose(); }
   });
 
   it.each(["原修订", "悬停在按下前推进", "悬停回包在按抬之间推进"] as const)(
