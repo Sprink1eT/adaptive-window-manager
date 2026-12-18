@@ -264,6 +264,34 @@ pub(crate) fn after_hint_tick<E>(
     Ok(clock())
 }
 
+pub(crate) fn baseline_status(foreground: bool, identity: bool) -> Result<(), &'static str> {
+    if !foreground {
+        return Err("baseline_foreground_changed");
+    }
+    if !identity {
+        return Err("baseline_identity_changed");
+    }
+    Ok(())
+}
+
+pub(crate) fn observed_input(
+    previous: u32,
+    current: Option<u32>,
+) -> Result<Option<u32>, &'static str> {
+    let current = current.ok_or("baseline_input_read")?;
+    if previous != current {
+        return Err("baseline_input_changed");
+    }
+    Ok(None)
+}
+
+pub(crate) fn probe_deadline(now: Instant, deadline: Instant) -> Result<(), &'static str> {
+    if now >= deadline {
+        return Err("probe_input_idle_timeout");
+    }
+    Ok(())
+}
+
 pub(crate) fn probe_can_start(
     now: u32,
     accepted_release: u32,

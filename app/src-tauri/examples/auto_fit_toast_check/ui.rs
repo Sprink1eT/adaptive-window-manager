@@ -174,13 +174,10 @@ fn set_prompt(hwnd: usize, prompt: Prompt) -> bool {
 }
 
 pub(super) fn verify_baseline(hwnd: usize, identity: WindowIdentity) -> Result<(), &'static str> {
-    if foreground() != hwnd {
-        return Err("baseline_foreground_changed");
-    }
-    if owned_identity(hwnd) != Some(identity) {
-        return Err("baseline_identity_changed");
-    }
-    Ok(())
+    super::receipt_pair::baseline_status(
+        foreground() == hwnd,
+        owned_identity(hwnd) == Some(identity),
+    )
 }
 
 pub(super) fn verify_quiet(
@@ -189,11 +186,7 @@ pub(super) fn verify_quiet(
     tick: u32,
 ) -> Result<(), &'static str> {
     verify_baseline(hwnd, identity)?;
-    let current = last_input_tick().ok_or("baseline_input_read")?;
-    if current != tick {
-        return Err("baseline_input_changed");
-    }
-    Ok(())
+    super::receipt_pair::observed_input(tick, last_input_tick()).map(|_| ())
 }
 
 pub(super) struct ProbePermit {
@@ -210,10 +203,7 @@ impl ProbePermit {
             return Err("exit_requested");
         }
         verify_quiet(self.hwnd, self.identity, self.tick)?;
-        if Instant::now() >= self.deadline {
-            return Err("probe_input_idle_timeout");
-        }
-        Ok(())
+        super::receipt_pair::probe_deadline(Instant::now(), self.deadline)
     }
 
     fn before_create(&self) -> Result<(), &'static str> {

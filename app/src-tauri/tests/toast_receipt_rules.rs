@@ -279,10 +279,8 @@ fn probe_does_not_create_during_the_accepted_release_tick_or_idle_window() {
 #[test]
 fn probe_rechecks_the_original_input_and_rejects_missing_or_uncredible_clocks() {
     let start = receipt_pair::probe_can_start;
-    assert_eq!(
-        start(1400, 100, Some(120), 1000),
-        Err("baseline_input_changed")
-    );
+    assert_eq!(start(1400, 100, Some(120), 1000), Ok(false));
+    assert_eq!(start(1420, 100, Some(120), 1000), Ok(true));
     assert_eq!(start(1400, 100, None, 1000), Err("baseline_input_read"));
     assert_eq!(
         start(99, 100, Some(100), 1000),
@@ -985,4 +983,48 @@ fn failed_hit_probe_requires_both_hits_even_without_outside_click() {
     assert!(failed_rules::failed_hit_probe(false, true).is_err());
     assert!(failed_rules::failed_hit_probe(true, false).is_err());
     assert!(failed_rules::failed_hit_probe(false, false).is_err());
+}
+
+#[test]
+fn moving_input_does_not_extend_probe_deadline() {
+    use std::time::{Duration, Instant};
+    let now = Instant::now();
+    let deadline = now + Duration::from_secs(5);
+    for offset in [1000, 2500, 4900] {
+        assert_eq!(
+            receipt_pair::probe_deadline(now + Duration::from_millis(offset), deadline),
+            Ok(())
+        );
+        assert_eq!(
+            receipt_pair::probe_can_start(offset as u32, 100, Some(offset as u32), 1000),
+            Ok(false)
+        );
+    }
+    assert_eq!(
+        receipt_pair::probe_deadline(deadline, deadline),
+        Err("probe_quiet_not_reached")
+    );
+}
+
+#[test]
+fn after_probe_input_is_observed_and_identity_or_focus_still_stops() {
+    use receipt_pair::{baseline_status, observed_input};
+    assert_eq!(
+        baseline_status(true, true).and_then(|()| observed_input(42, Some(43))),
+        Ok(Some(43))
+    );
+    assert_eq!(
+        baseline_status(true, true).and_then(|()| observed_input(43, Some(43))),
+        Ok(None)
+    );
+    for input in [Some(42), Some(43), None] {
+        assert_eq!(
+            baseline_status(false, true).and_then(|()| observed_input(42, input)),
+            Err("baseline_foreground_changed")
+        );
+        assert_eq!(
+            baseline_status(true, false).and_then(|()| observed_input(42, input)),
+            Err("baseline_identity_changed")
+        );
+    }
 }
