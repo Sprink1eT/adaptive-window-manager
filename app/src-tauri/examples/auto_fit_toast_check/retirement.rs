@@ -265,7 +265,10 @@ pub(super) fn run(
             RetirementSignal::Start => {
                 prevent();
                 phase = Some(phase_rx.try_recv().unwrap_or(2));
-                if phase == Some(1) && handle.webview_windows().is_empty() {
+                if super::retirement_rules::can_retire_empty(
+                    phase.unwrap_or(2),
+                    handle.webview_windows().is_empty(),
+                ) {
                     // 仍须在外层复核固定数据目录从未写入，才允许回收。
                     empty_inventory_early_failure = true;
                     let _ = result.send(false);

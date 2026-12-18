@@ -12,6 +12,9 @@ const SAMPLE: Sample = Sample {
     complete: true,
     button_hit: true,
     host_and_gap_valid: true,
+    undo_selected: false,
+    gap_lower_hit: true,
+    pending_height: false,
 };
 
 fn reject(sample: Option<Sample>) {
@@ -255,5 +258,56 @@ fn pending_revision_retries_only_with_an_otherwise_valid_layout() {
     reject(Some(Sample {
         returned_at_ms: 750,
         ..pending
+    }));
+}
+
+#[test]
+fn valid_undo_does_not_require_gap_passthrough() {
+    let host_hit = Sample {
+        gap_lower_hit: false,
+        ..SAMPLE
+    };
+    reject(Some(host_hit));
+    assert_eq!(
+        decide_layout(
+            Some(Sample {
+                undo_selected: true,
+                ..host_hit
+            }),
+            7,
+            750
+        ),
+        LayoutDecision::Ready
+    );
+}
+
+#[test]
+fn proven_height_transition_requires_fresh_complete_sample_before_deadline() {
+    let transition = Sample {
+        complete: false,
+        button_hit: false,
+        pending_height: true,
+        ..SAMPLE
+    };
+    assert_eq!(
+        decide_layout(Some(transition), 7, 750),
+        LayoutDecision::PendingHeight
+    );
+    assert_eq!(decide_layout(Some(SAMPLE), 7, 750), LayoutDecision::Ready);
+    reject(Some(Sample {
+        returned_at_ms: 750,
+        ..transition
+    }));
+    reject(Some(Sample {
+        cards: [[1, 1], [0, 2]],
+        ..transition
+    }));
+    reject(Some(Sample {
+        complete: false,
+        ..SAMPLE
+    }));
+    reject(Some(Sample {
+        button_hit: false,
+        ..SAMPLE
     }));
 }

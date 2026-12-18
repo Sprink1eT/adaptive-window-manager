@@ -40,8 +40,12 @@ pub(crate) fn retired_code(phase: i32, loop_exited: bool, retired: bool, cancell
     }
 }
 
+pub(crate) fn can_retire_empty(phase: i32, inventory_empty: bool) -> bool {
+    phase == FAIL && inventory_empty
+}
+
 pub(crate) fn empty_inventory_code(phase: i32, loop_exited: bool, profile_empty: bool) -> i32 {
-    if phase == 1 && loop_exited && profile_empty {
+    if can_retire_empty(phase, profile_empty) && loop_exited {
         1
     } else {
         2

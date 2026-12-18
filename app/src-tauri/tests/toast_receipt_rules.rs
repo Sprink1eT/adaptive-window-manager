@@ -983,3 +983,27 @@ fn after_probe_input_is_observed_and_identity_or_focus_still_stops() {
         );
     }
 }
+
+#[test]
+fn entry_timeout_with_empty_verified_inventory_can_retire_without_becoming_pass() {
+    use retirement_rules::{can_retire_empty, empty_inventory_code, retired_code};
+    use run_verdict::{PHASE_UNVERIFIED, UNVERIFIED};
+    assert!(can_retire_empty(PHASE_UNVERIFIED, true));
+    assert!(!can_retire_empty(PHASE_UNVERIFIED, false));
+    assert_eq!(
+        empty_inventory_code(PHASE_UNVERIFIED, true, true),
+        PHASE_UNVERIFIED
+    );
+    assert_eq!(
+        empty_inventory_code(PHASE_UNVERIFIED, false, true),
+        UNVERIFIED
+    );
+    assert_eq!(
+        empty_inventory_code(PHASE_UNVERIFIED, true, false),
+        UNVERIFIED
+    );
+    assert_eq!(
+        retired_code(PHASE_UNVERIFIED, true, false, false),
+        UNVERIFIED
+    );
+}

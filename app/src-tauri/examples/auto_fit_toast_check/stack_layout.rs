@@ -110,9 +110,10 @@ impl Probe<'_> {
             complete: layout.complete,
             button_hit: layout.button_hit
                 && layout.button_point.and_then(|point| self.hit(point)) == Some(self.hwnd),
-            host_and_gap_valid: layout.matches_host(self.host, self.scale)
-                && layout.gap_clear
-                && self.hit(layout.gap) == Some(self.lower),
+            host_and_gap_valid: layout.matches_host(self.host, self.scale) && layout.gap_clear,
+            undo_selected: false,
+            gap_lower_hit: self.hit(layout.gap) == Some(self.lower),
+            pending_height: false,
         };
         let decision = stack_gate::decide_layout(
             Some(evidence),

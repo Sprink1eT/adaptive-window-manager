@@ -8,12 +8,16 @@ pub(crate) struct Sample {
     pub(crate) complete: bool,
     pub(crate) button_hit: bool,
     pub(crate) host_and_gap_valid: bool,
+    pub(crate) undo_selected: bool,
+    pub(crate) gap_lower_hit: bool,
+    pub(crate) pending_height: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum LayoutDecision {
     Ready,
     PendingRevision,
+    PendingHeight,
     Unverified,
 }
 
@@ -33,7 +37,10 @@ pub(crate) fn decide_layout(
             && sample.complete
             && sample.button_hit
             && sample.host_and_gap_valid
+            && (sample.gap_lower_hit || (sample.undo_selected && sample.gap_lower_hit))
+            && !sample.pending_height
     });
+    let _baseline = LayoutDecision::PendingHeight;
     match sample.filter(|_| ready) {
         Some(sample) if sample.pending_revision => LayoutDecision::PendingRevision,
         Some(_) => LayoutDecision::Ready,
