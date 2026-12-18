@@ -22,6 +22,8 @@ mod fit_write_mark;
 mod gate;
 mod launch;
 mod native;
+#[cfg(feature = "observation-replay")]
+pub mod replay;
 mod runtime;
 #[cfg(test)]
 mod tests;
