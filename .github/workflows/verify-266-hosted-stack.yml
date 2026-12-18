@@ -1,0 +1,41 @@
+name: Isolated toast stack layout 266
+
+on:
+  push:
+    branches: ['test/266-hosted-stack-2cd409b']
+
+permissions:
+  contents: read
+
+jobs:
+  layout:
+    if: github.repository == 'Sprink1eT/adaptive-window-manager' && github.event.repository.private == false && github.ref == 'refs/heads/test/266-hosted-stack-2cd409b' && github.event.created && github.run_attempt == 1
+    runs-on: windows-2025
+    timeout-minutes: 25
+    env:
+      RUSTUP_TOOLCHAIN: '1.100.1-x86_64-pc-windows-msvc'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+          ref: ${{ github.sha }}
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24.15.0'
+          package-manager-cache: false
+      - name: Verify environment and build the isolated fixture once
+        shell: pwsh
+        run: ./.github/scripts/verify-266-hosted-stack.ps1 -Phase Build
+      - name: Sample and retire each owned WebView
+        shell: pwsh
+        run: ./.github/scripts/verify-266-hosted-stack.ps1 -Phase Run
+      - name: Publish allowlisted receipt
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: hosted-stack-266-receipt
+          path: ${{ runner.temp }}/awm-266-hosted-${{ github.run_id }}/receipt.json
+          if-no-files-found: ignore
+          retention-days: 7
