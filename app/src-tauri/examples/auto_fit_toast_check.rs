@@ -78,6 +78,9 @@ mod stack_focus;
 #[path = "auto_fit_toast_check/stack_gate.rs"]
 mod stack_gate;
 #[cfg(windows)]
+#[path = "auto_fit_toast_check/stack_invitation.rs"]
+mod stack_invitation;
+#[cfg(windows)]
 #[path = "auto_fit_toast_check/stack_layout.rs"]
 mod stack_layout;
 #[cfg(windows)]

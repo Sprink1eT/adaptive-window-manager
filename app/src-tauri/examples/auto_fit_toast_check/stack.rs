@@ -486,15 +486,8 @@ impl<'a> Scene<'a> {
         (token, deadline): (u64, Instant),
         stages: &mut stack_undo::Stages,
     ) {
-        if Instant::now() >= deadline {
-            super::unverified("stack_undo_overlap_expired");
-        }
-        if !ctx
-            .ui
-            .prompt(self.lower.hwnd, self.lower.identity, ui::Prompt::StackUndo)
-        {
-            super::unverified("stack_undo_presentation_unverified");
-        }
+        super::stack_invitation::open(token, || Instant::now() < deadline, || None, |_| None)
+            .unwrap_or_else(|code| super::unverified(code));
         println!("STAGE name=undo_click");
         stack_undo::verify(
             ctx,
