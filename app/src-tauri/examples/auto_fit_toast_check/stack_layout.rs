@@ -106,6 +106,7 @@ impl Probe<'_> {
             token: layout.token,
             returned_at_ms: millis(start.elapsed()),
             cards: layout.cards,
+            pending_revision: layout.pending_revision,
             complete: layout.complete,
             button_hit: layout.button_hit
                 && layout.button_point.and_then(|point| self.hit(point)) == Some(self.hwnd),
@@ -183,6 +184,7 @@ fn millis(duration: Duration) -> u64 {
 struct Layout {
     token: u64,
     cards: [[u32; 2]; 2],
+    pending_revision: bool,
     terminal_seen: bool,
     viewport: [f64; 2],
     dpr: f64,

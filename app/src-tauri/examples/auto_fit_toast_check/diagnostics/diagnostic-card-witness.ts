@@ -86,8 +86,13 @@ function measure(token: number, old: DiagnosticCardMark, current: DiagnosticCard
     (Math.max(oldRect.left, currentRect.left) + Math.min(oldRect.right, currentRect.right)) / 2,
     (oldRect.bottom + currentRect.top) / 2,
   ];
+  const witnesses = slots(nodes, [old, current]);
+  const bound = rendered.get(nodes[1]);
+  const pendingRevision = bound !== undefined && sameRound(bound.mark, current) &&
+    nodes[1].getAttribute("data-phase") === "shown" && bound.mark[3] !== current[3];
+  if (pendingRevision) witnesses[1] = [1, bound.alias];
   return {
-    token, cards: slots(nodes, [old, current]),
+    token, cards: witnesses, pendingRevision,
     terminalSeen: terminal !== undefined && sameRound(terminal, old) && terminal[3] > old[3],
     viewport: [innerWidth, innerHeight], dpr: devicePixelRatio, gap,
     gapClear: oldRect.bottom < currentRect.top &&
@@ -115,7 +120,7 @@ function arm(token: number, old: DiagnosticCardMark, current: DiagnosticCardMark
   const nodes = cards();
   const layout = measure(token, old, current);
   const button = nodes[1]?.querySelector("button.button--primary:enabled");
-  if (layout === null || layout.cards[0][0] !== 0 || layout.cards[1][0] !== 1 ||
+  if (layout === null || layout.pendingRevision || layout.cards[0][0] !== 0 || layout.cards[1][0] !== 1 ||
       !layout.complete || !layout.gapClear || !layout.buttonHit || !button) return false;
   const state: Receipt = { token, downMs: null, downRevision: null, downPhase: null, upMs: null, invalid: false };
   receipt = state;

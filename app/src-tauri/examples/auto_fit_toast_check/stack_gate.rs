@@ -4,6 +4,7 @@ pub(crate) struct Sample {
     pub(crate) token: u64,
     pub(crate) returned_at_ms: u64,
     pub(crate) cards: [[u32; 2]; 2],
+    pub(crate) pending_revision: bool,
     pub(crate) complete: bool,
     pub(crate) button_hit: bool,
     pub(crate) host_and_gap_valid: bool,
@@ -12,6 +13,7 @@ pub(crate) struct Sample {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum LayoutDecision {
     Ready,
+    PendingRevision,
     Unverified,
 }
 
@@ -32,10 +34,10 @@ pub(crate) fn decide_layout(
             && sample.button_hit
             && sample.host_and_gap_valid
     });
-    if ready {
-        LayoutDecision::Ready
-    } else {
-        LayoutDecision::Unverified
+    match sample.filter(|_| ready) {
+        Some(sample) if sample.pending_revision => LayoutDecision::PendingRevision,
+        Some(_) => LayoutDecision::Ready,
+        None => LayoutDecision::Unverified,
     }
 }
 

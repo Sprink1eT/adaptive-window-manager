@@ -8,6 +8,7 @@ const SAMPLE: Sample = Sample {
     token: 7,
     returned_at_ms: 725,
     cards: [[0, 1], [1, 2]],
+    pending_revision: false,
     complete: true,
     button_hit: true,
     host_and_gap_valid: true,
@@ -210,4 +211,49 @@ fn changed_toast_session_or_phase_cannot_reach_layout_or_invitation() {
         assert!(!stack_round::shown_round(&first, &invalid));
         assert!(stack_round::refresh_layout(&first, &invalid).is_err());
     }
+}
+
+#[test]
+fn launch_window_uses_issuance_not_the_held_or_released_expiry() {
+    let first = shown();
+    assert_eq!(
+        stack_round::second_launch_due(first.issued_at_ms, 5499),
+        Ok(false)
+    );
+    assert_eq!(
+        stack_round::second_launch_due(first.issued_at_ms, 5500),
+        Ok(true)
+    );
+    assert_eq!(
+        stack_round::second_launch_due(first.issued_at_ms, 6000),
+        Ok(true)
+    );
+    assert_eq!(
+        stack_round::second_launch_due(first.issued_at_ms, 6001),
+        Err("stack_second_launch_window")
+    );
+}
+
+#[test]
+fn pending_revision_retries_only_with_an_otherwise_valid_layout() {
+    let pending = Sample {
+        pending_revision: true,
+        ..SAMPLE
+    };
+    assert_eq!(
+        decide_layout(Some(pending), 7, 750),
+        LayoutDecision::PendingRevision
+    );
+    reject(Some(Sample {
+        button_hit: false,
+        ..pending
+    }));
+    reject(Some(Sample {
+        cards: [[2, 1], [1, 2]],
+        ..pending
+    }));
+    reject(Some(Sample {
+        returned_at_ms: 750,
+        ..pending
+    }));
 }

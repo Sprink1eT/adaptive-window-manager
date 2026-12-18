@@ -16,6 +16,7 @@ use wm_win::window_snapshot::{WindowIdentity, WindowSnapshot};
 use super::receipt::{wait_outside_click, window_rect};
 use super::stack_gate::LayoutDecision;
 use super::stack_layout::Probe;
+use super::stack_round::{refresh_layout, same_round, second_launch_due, shown_round};
 use super::stack_rules::{
     consecutive, growth_region, hidden_positive, returned_single, same_anchor,
     vacated_click_region, StackObservations,
@@ -95,7 +96,7 @@ pub(super) fn run(
         },
     };
     println!("STAGE name=stack_first");
-    let first = scene.adapt(
+    let mut first = scene.adapt(
         ctx,
         1,
         None,
@@ -115,16 +116,13 @@ pub(super) fn run(
         single.rect
     );
     let single_probe = scene.probe(single, scale);
-    let first_deadline = Instant::now() + Duration::from_millis(750);
-    if !single_probe.first_is_rendered(&first.toast, first_deadline) {
-        super::unverified("stack_first_dom_unverified");
-    }
-    scene.wait_for_overlap(ctx, &first, single);
+    first.toast = scene.wait_for_overlap(ctx, &first, single, &single_probe);
+    first.expiry = shown_expiry(&first.toast);
     println!("STAGE name=stack_second");
     let second = scene.adapt(
         ctx,
         2,
-        Some(first.toast.issued_at_ms),
+        Some(&first),
         Rect {
             x: 170,
             y: 170,
@@ -147,17 +145,19 @@ pub(super) fn run(
 
     let probe = scene.probe(double, scale);
     let layout_deadline = Instant::now() + Duration::from_millis(750);
-    scene.layout_ready(ctx, &first, &second, &probe, double, layout_deadline);
+    let armed = scene.layout_ready(
+        ctx,
+        &first,
+        &second,
+        &probe,
+        (double, layout_deadline),
+        action == Action::Undo,
+    );
 
     if let Some(stages) = &mut stages {
-        scene.confirm_undo(
-            ctx,
-            &first,
-            &second,
-            &probe,
-            (double, layout_deadline),
-            stages,
-        );
+        let armed = armed.unwrap_or_else(|| super::unverified("stack_button_arm_missing"));
+        println!("OBSERVED stage=stack_natural_shrink applicable=false reason=undo_selected");
+        scene.confirm_undo(ctx, &first, &second, &probe, armed, stages);
         return;
     }
 
@@ -290,16 +290,16 @@ impl<'a> Scene<'a> {
         &mut self,
         ctx: &mut Ctx,
         seq: u64,
-        first_issued: Option<u64>,
+        first: Option<&Target>,
         original_rect: Rect,
     ) -> Target {
         self.require_quiet(ctx);
         self.observe_pending(ctx);
-        if let Some(issued) = first_issued {
+        if let Some(first) = first {
+            let _ = self.current_shown(ctx, first);
             require(
-                now_ms()
-                    .checked_sub(issued)
-                    .is_some_and(|age| (4500..=5000).contains(&age)),
+                second_launch_due(first.toast.issued_at_ms, now_ms())
+                    .unwrap_or_else(|code| fail(code)),
                 "stack_second_launch_window",
             );
         }
@@ -334,8 +334,7 @@ impl<'a> Scene<'a> {
         require(
             toast.toast_seq == seq
                 && toast.affected_count == 1
-                && toast.phase == AutoFitToastPhase::Shown
-                && !toast.held,
+                && toast.phase == AutoFitToastPhase::Shown,
             "stack_toast_sequence_or_phase",
         );
         let expiry = toast
@@ -378,7 +377,13 @@ impl<'a> Scene<'a> {
         }
     }
 
-    fn verify_layout_basis(&self, ctx: &Ctx, first: &Target, second: &Target, host: BoundWindow) {
+    fn verify_layout_basis(
+        &self,
+        ctx: &Ctx,
+        first: &Target,
+        second: &Target,
+        host: BoundWindow,
+    ) -> AutoFitToastSnapshot {
         let quiet = ctx.permit.is_some_and(|(hwnd, identity, _)| {
             hwnd == self.lower.hwnd
                 && identity == self.lower.identity
@@ -400,10 +405,10 @@ impl<'a> Scene<'a> {
             || super::snapshot_for_identity(&first.identity).is_err()
             || super::snapshot_for_identity(&second.identity).is_err()
             || now_ms() >= first.expiry
-            || ctx.runtime.auto_fit_toast_state_ipc().as_ref() != Some(&second.toast)
         {
             super::unverified("stack_layout_basis_changed");
         }
+        self.current_shown(ctx, second)
     }
 
     fn layout_ready(
@@ -412,28 +417,43 @@ impl<'a> Scene<'a> {
         first: &Target,
         second: &Target,
         probe: &Probe<'_>,
-        host: BoundWindow,
-        deadline: Instant,
-    ) {
-        loop {
-            self.verify_layout_basis(ctx, first, second, host);
-            if Instant::now() >= deadline {
-                super::unverified("stack_layout_sample_missing_or_late");
+        (host, deadline): (BoundWindow, Instant),
+        arm_undo: bool,
+    ) -> Option<(u64, Instant)> {
+        while Instant::now() < deadline {
+            let current = self.verify_layout_basis(ctx, first, second, host);
+            let layout = probe.sample(&first.toast, &current, deadline);
+            let latest = self.verify_layout_basis(ctx, first, second, host);
+            if layout == Some(LayoutDecision::Unverified) {
+                super::unverified("stack_layout_identity_geometry_or_button");
             }
-            match probe.sample(&first.toast, &second.toast, deadline) {
-                Some(LayoutDecision::Ready) => {
-                    self.verify_layout_basis(ctx, first, second, host);
-                    if Instant::now() >= deadline {
-                        super::unverified("stack_layout_sample_late");
-                    }
-                    return;
-                }
-                Some(LayoutDecision::Unverified) => {
-                    super::unverified("stack_layout_identity_geometry_or_button");
-                }
-                None => std::thread::sleep(POLL),
+            if refresh_layout(&current, &latest).unwrap_or_else(|code| fail(code))
+                || layout != Some(LayoutDecision::Ready)
+            {
+                std::thread::sleep(POLL);
+                continue;
             }
+            if !arm_undo {
+                if Instant::now() < deadline {
+                    return None;
+                }
+                break;
+            }
+            // 撤销是独立操作场次。悬停可以延长旧卡寿命，但不延长本场等候预算。
+            let left = first.expiry.saturating_sub(now_ms()).min(5000);
+            let click_deadline = Instant::now() + Duration::from_millis(left);
+            let token = probe.arm(&first.toast, &latest, deadline, click_deadline);
+            let after_arm = self.verify_layout_basis(ctx, first, second, host);
+            if !refresh_layout(&latest, &after_arm).unwrap_or_else(|code| fail(code))
+                && Instant::now() < deadline.min(click_deadline)
+            {
+                if let Some(token) = token {
+                    return Some((token, click_deadline));
+                }
+            }
+            std::thread::sleep(POLL);
         }
+        super::unverified("stack_layout_sample_or_arm_unverified");
     }
 
     fn confirm_undo(
@@ -442,16 +462,10 @@ impl<'a> Scene<'a> {
         first: &Target,
         second: &Target,
         probe: &Probe<'_>,
-        (host, layout_deadline): (BoundWindow, Instant),
+        (token, deadline): (u64, Instant),
         stages: &mut stack_undo::Stages,
     ) {
-        let deadline =
-            Instant::now() + Duration::from_millis(first.expiry.saturating_sub(now_ms()));
-        let token = probe
-            .arm(&first.toast, &second.toast, layout_deadline, deadline)
-            .unwrap_or_else(|| super::unverified("stack_button_arm_missing"));
-        self.verify_layout_basis(ctx, first, second, host);
-        if Instant::now() >= deadline.min(layout_deadline) {
+        if Instant::now() >= deadline {
             super::unverified("stack_undo_overlap_expired");
         }
         if !ctx
@@ -506,8 +520,7 @@ impl<'a> Scene<'a> {
                     .issued_at_ms
                     .saturating_sub(first.toast.issued_at_ms)
                     >= 4500
-                && second.toast.issued_at_ms < first.expiry
-                && first.expiry < second.expiry,
+                && second.toast.issued_at_ms < first.expiry,
             "stack_toast_pair_not_overlapping",
         );
     }
@@ -518,14 +531,18 @@ impl<'a> Scene<'a> {
             .auto_fit_toast_state_ipc()
             .unwrap_or_else(|| fail("stack_toast_missing"));
         require(
-            super::stack_round::shown_round(&target.toast, &state)
-                || (state.phase != AutoFitToastPhase::Shown
-                    && state.session_id == target.toast.session_id
-                    && state.toast_id == target.toast.toast_id
-                    && state.toast_seq == target.toast.toast_seq
-                    && !state.held
-                    && state.expires_at_ms == Some(target.expiry)),
-            "stack_toast_or_deadline_changed",
+            same_round(&target.toast, &state),
+            "stack_toast_identity_changed",
+        );
+        state
+    }
+
+    fn current_shown(&self, ctx: &Ctx, target: &Target) -> AutoFitToastSnapshot {
+        let state = self.same_toast(ctx, target);
+        require(shown_round(&target.toast, &state), "stack_toast_not_shown");
+        require(
+            shown_expiry(&state) > now_ms(),
+            "stack_toast_already_expired",
         );
         state
     }
@@ -546,10 +563,7 @@ impl<'a> Scene<'a> {
         loop {
             self.require_quiet(ctx);
             self.observe_pending(ctx);
-            require(
-                self.same_toast(ctx, target).phase == AutoFitToastPhase::Shown,
-                "stack_toast_not_shown",
-            );
+            let _ = self.current_shown(ctx, target);
             if let Some(host) = self
                 .host(binding)
                 .filter(|host| is_visible(host.hwnd) && matches(host.rect))
@@ -612,29 +626,40 @@ impl<'a> Scene<'a> {
         })
     }
 
-    fn wait_for_overlap(&mut self, ctx: &Ctx, first: &Target, single: BoundWindow) {
-        let deadline = Instant::now() + Duration::from_secs(5);
+    fn wait_for_overlap(
+        &mut self,
+        ctx: &Ctx,
+        first: &Target,
+        single: BoundWindow,
+        probe: &Probe<'_>,
+    ) -> AutoFitToastSnapshot {
         loop {
             self.require_quiet(ctx);
             self.observe_pending(ctx);
-            require(
-                self.same_toast(ctx, first).phase == AutoFitToastPhase::Shown,
-                "stack_first_no_longer_shown",
-            );
+            let current = self.current_shown(ctx, first);
             require(
                 self.host(single) == Some(single) && is_visible(single.hwnd),
                 "stack_first_unstable",
             );
-            let age = now_ms()
-                .checked_sub(first.toast.issued_at_ms)
-                .unwrap_or_else(|| fail("stack_clock_regressed"));
-            require(
-                age <= 5000 && Instant::now() < deadline,
-                "stack_second_launch_window",
-            );
-            if age >= 4500 {
-                println!("OBSERVED stage=stack_overlap second_launch_after_ms={age}");
-                return;
+            let now = now_ms();
+            if second_launch_due(first.toast.issued_at_ms, now).unwrap_or_else(|code| fail(code)) {
+                let remaining = first
+                    .toast
+                    .issued_at_ms
+                    .saturating_add(5000)
+                    .saturating_sub(now);
+                if probe
+                    .first_is_rendered(&current, Instant::now() + Duration::from_millis(remaining))
+                {
+                    let latest = self.current_shown(ctx, first);
+                    if !refresh_layout(&current, &latest).unwrap_or_else(|code| fail(code)) {
+                        println!(
+                            "OBSERVED stage=stack_overlap second_launch_after_ms={}",
+                            now_ms().saturating_sub(first.toast.issued_at_ms)
+                        );
+                        return latest;
+                    }
+                }
             }
             std::thread::sleep(POLL);
         }
@@ -653,10 +678,7 @@ impl<'a> Scene<'a> {
         loop {
             self.require_quiet(ctx);
             self.observe_pending(ctx);
-            require(
-                self.same_toast(ctx, second).phase == AutoFitToastPhase::Shown,
-                "stack_newer_not_shown",
-            );
+            let expiry = shown_expiry(&self.current_shown(ctx, second));
             let host = self
                 .host(double)
                 .unwrap_or_else(|| fail("stack_host_readback_missing"));
@@ -668,14 +690,14 @@ impl<'a> Scene<'a> {
             );
             let now = now_ms();
             require(
-                now < second.expiry && Instant::now() < deadline,
+                now < expiry && Instant::now() < deadline,
                 "stack_shrink_window_elapsed",
             );
             require(
                 now >= first.expiry || host.rect == double.rect,
                 "stack_shrunk_before_first_expiry",
             );
-            if returned_single(single.rect, host.rect, now, first.expiry, second.expiry) {
+            if returned_single(single.rect, host.rect, now, first.expiry, expiry) {
                 count += 1;
                 if count == STABLE_SAMPLES {
                     return host;
@@ -695,8 +717,7 @@ impl<'a> Scene<'a> {
         shrunk: BoundWindow,
     ) {
         println!("STAGE name=stack_vacated_click");
-        let left = second
-            .expiry
+        let left = shown_expiry(&self.current_shown(ctx, second))
             .checked_sub(now_ms())
             .unwrap_or_else(|| fail("stack_vacated_click_expired"));
         let deadline = Instant::now() + Duration::from_millis(left);
@@ -718,8 +739,7 @@ impl<'a> Scene<'a> {
         require(
             self.host(shrunk) == Some(shrunk)
                 && is_visible(shrunk.hwnd)
-                && self.same_toast(ctx, second).phase == AutoFitToastPhase::Shown
-                && now_ms() < second.expiry,
+                && now_ms() < shown_expiry(&self.current_shown(ctx, second)),
             "stack_vacated_click_after_stable_surface",
         );
         self.require_quiet(ctx);
@@ -738,6 +758,14 @@ impl<'a> Scene<'a> {
             self.require_quiet(ctx);
             self.observe_pending(ctx);
             let state = self.same_toast(ctx, second);
+            let expiry = shown_expiry(&state);
+            require(
+                matches!(
+                    state.phase,
+                    AutoFitToastPhase::Shown | AutoFitToastPhase::Expired
+                ),
+                "stack_hide_phase_changed",
+            );
             let host = self
                 .host(shrunk)
                 .unwrap_or_else(|| fail("stack_hide_host_missing"));
@@ -746,7 +774,7 @@ impl<'a> Scene<'a> {
                 "stack_hide_nonpositive_frame",
             );
             let now = now_ms();
-            if now < second.expiry {
+            if now < expiry {
                 require(
                     is_visible(host.hwnd)
                         && host.rect == shrunk.rect
@@ -755,11 +783,11 @@ impl<'a> Scene<'a> {
                 );
             }
             if !is_visible(host.hwnd) {
-                require(now >= second.expiry, "stack_hidden_before_natural_expiry");
+                require(now >= expiry, "stack_hidden_before_natural_expiry");
                 break (host, state.phase == AutoFitToastPhase::Expired);
             }
             require(
-                now <= second.expiry.saturating_add(3000) && Instant::now() < deadline,
+                now <= expiry.saturating_add(3000) && Instant::now() < deadline,
                 "stack_hide_timeout",
             );
             std::thread::sleep(POLL);
@@ -796,4 +824,10 @@ impl<'a> Scene<'a> {
         require(foreground() == self.lower.hwnd, "stack_final_foreground");
         println!("OBSERVED stage=stack_hidden frame={:?} hidden=true reshow_observed=false sample_target_ms=25 observation_ms=1000 samples={samples} foreground=true", hidden.rect);
     }
+}
+
+fn shown_expiry(state: &AutoFitToastSnapshot) -> u64 {
+    state
+        .expires_at_ms
+        .unwrap_or_else(|| fail("stack_toast_expiry_missing"))
 }
