@@ -76,3 +76,58 @@ mod tests {
         assert!(open(42, || true, || Some(42), |_| None).is_err());
     }
 }
+
+// 红测先固定上一版只看角点、且不保留激活后证据的行为。
+pub(crate) fn covered(complexity: i32, clip: [i32; 4], size: [i32; 2]) -> bool {
+    complexity != 0 && clip[0] <= 0 && clip[1] <= 0 && clip[2] >= size[0] && clip[3] >= size[1]
+}
+
+pub(crate) struct CueGate(u64);
+impl CueGate {
+    pub(crate) fn new(generation: u64) -> Self {
+        Self(generation)
+    }
+    pub(crate) fn check(&self, generation: u64, observe: impl FnOnce() -> bool) -> bool {
+        let _ = (self.0, generation, observe);
+        true
+    }
+}
+
+#[cfg(test)]
+mod cue_tests {
+    use super::{covered, CueGate};
+
+    #[test]
+    fn surrounding_bounds_do_not_prove_a_region_with_a_middle_hole() {
+        assert!(covered(2, [0, 0, 200, 32], [200, 32]));
+        assert!(!covered(3, [0, 0, 200, 32], [200, 32]));
+        assert!(!covered(2, [0, 0, 199, 32], [200, 32]));
+    }
+
+    #[test]
+    fn cue_invalidation_during_pair_is_sticky() {
+        for loss in ["destroyed", "hidden", "moved", "occluded"] {
+            let gate = CueGate::new(42);
+            assert!(gate.check(42, || true)); // 激活
+            assert!(gate.check(42, || true)); // 等候/按下
+            assert!(!gate.check(42, || false), "{loss}"); // 抬起回执验收
+            assert!(!gate.check(42, || true), "{loss} cannot recover");
+        }
+    }
+
+    #[test]
+    fn a_stale_generation_cannot_certify_or_be_replaced() {
+        let gate = CueGate::new(42);
+        assert!(gate.check(42, || true));
+        assert!(!gate.check(43, || panic!("wrong generation cannot probe")));
+        assert!(!gate.check(42, || true));
+    }
+
+    #[test]
+    fn complete_pair_can_stop_sampling_before_product_retirement() {
+        let gate = CueGate::new(42);
+        for _ in 0..4 {
+            assert!(gate.check(42, || true));
+        }
+    }
+}
