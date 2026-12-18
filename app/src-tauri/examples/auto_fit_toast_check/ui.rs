@@ -121,6 +121,10 @@ enum UiCmd {
         prompt: Prompt,
         ready: Sender<bool>,
     },
+    DrawStackCue {
+        request: super::stack_draw::Request,
+        reply: Sender<Option<u64>>,
+    },
     PresentClick {
         watch: ReceiptWatch,
         ready: Sender<Result<(), &'static str>>,
@@ -153,7 +157,6 @@ pub(super) enum Prompt {
     Preparing,
     Wait,
     Undo,
-    StackUndo,
     OpenMain,
 }
 
@@ -163,8 +166,6 @@ fn set_prompt(hwnd: usize, prompt: Prompt) -> bool {
         Prompt::Reseat => "重按开始验收 · 在此左键点按一次",
         Prompt::Preparing => "正在建立静默基线 · 请停手",
         Prompt::Wait => "请等待下一条提示",
-        // SetWindowText 成功没有可与点击绑定的真实呈现回执。
-        Prompt::StackUndo => return false,
         Prompt::Undo => "现在点提示卡内的「撤销」",
         Prompt::OpenMain => "现在点失败卡内的「打开适窗」",
     };
@@ -214,6 +215,38 @@ impl ProbePermit {
             Err("probe_quiet_resample")
         }
     }
+}
+
+pub(super) fn create_stack_hint(hwnd: usize, region: Rect, caption: &str) -> Option<usize> {
+    let parent = hwnd as *mut c_void;
+    let mut origin = Point {
+        x: region.x,
+        y: region.y,
+    };
+    if unsafe { ScreenToClient(parent, &mut origin) } == 0 {
+        return None;
+    }
+    let child = unsafe {
+        CreateWindowExW(
+            0x20,
+            wide("STATIC").as_ptr(),
+            wide(caption).as_ptr(),
+            0x5800_0201, // 禁用的自有子控件，不接管焦点。
+            origin.x,
+            origin.y,
+            region.width,
+            region.height,
+            parent,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    (!child.is_null()).then_some(child as usize)
+}
+
+pub(super) fn destroy_stack_hint(hwnd: usize) {
+    unsafe { DestroyWindow(hwnd as *mut c_void) };
 }
 
 fn show_click_hint(hwnd: usize, region: Rect) -> Option<*mut c_void> {
@@ -538,6 +571,18 @@ pub(super) fn spawn_ui_thread() -> UiThread {
                         && set_prompt(hwnd, prompt);
                     let _ = ready.send(ok);
                 }
+                Ok(UiCmd::DrawStackCue { request, reply }) => {
+                    // 使用当前线程持有的对照窗，过期排队请求在画字之前即作废。
+                    if owned.contains(&request.hwnd) {
+                        if let Some(child) = request.draw() {
+                            if reply.send(Some(request.token)).is_err() {
+                                destroy_stack_hint(child);
+                            }
+                            continue;
+                        }
+                    }
+                    let _ = reply.send(None);
+                }
                 Ok(UiCmd::PresentClick {
                     watch: mut next,
                     ready,
@@ -706,9 +751,6 @@ impl UiThread {
     }
 
     pub(super) fn prompt(&self, hwnd: usize, identity: WindowIdentity, prompt: Prompt) -> bool {
-        if matches!(prompt, Prompt::StackUndo) {
-            return false;
-        }
         let (tx, rx) = channel();
         let _ = self.tx.send(UiCmd::Prompt {
             hwnd,
@@ -717,6 +759,16 @@ impl UiThread {
             ready: tx,
         });
         rx.recv_timeout(Duration::from_secs(2)).unwrap_or(false)
+    }
+
+    pub(super) fn draw_stack_cue(&self, request: super::stack_draw::Request) -> Option<u64> {
+        let deadline = request.deadline;
+        let (reply, receive) = channel();
+        self.tx.send(UiCmd::DrawStackCue { request, reply }).ok()?;
+        let token = receive
+            .recv_timeout(deadline.checked_duration_since(Instant::now())?)
+            .ok()??;
+        (Instant::now() < deadline).then_some(token)
     }
 
     pub(super) fn present_click(&self, watch: ReceiptWatch) -> Result<(), &'static str> {

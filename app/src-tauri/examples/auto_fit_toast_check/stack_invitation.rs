@@ -1,12 +1,20 @@
 //! 验收邀请只认同一代次的绘制与 WebView 确认。
 pub(crate) fn open(
     token: u64,
-    live: impl FnMut() -> bool,
+    mut live: impl FnMut() -> bool,
     paint: impl FnOnce() -> Option<u64>,
     activate: impl FnOnce(u64) -> Option<u64>,
 ) -> Result<(), &'static str> {
-    let _ = (token, live, paint, activate);
-    Err("stack_undo_presentation_unverified")
+    if !live() {
+        return Err("stack_invitation_not_live");
+    }
+    if paint() != Some(token) || !live() {
+        return Err("stack_invitation_draw_unverified");
+    }
+    if activate(token) != Some(token) || !live() {
+        return Err("stack_invitation_activation_unverified");
+    }
+    Ok(())
 }
 
 #[cfg(test)]

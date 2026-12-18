@@ -72,6 +72,9 @@ mod run_verdict;
 #[path = "auto_fit_toast_check/stack.rs"]
 mod stack;
 #[cfg(windows)]
+#[path = "auto_fit_toast_check/stack_draw.rs"]
+mod stack_draw;
+#[cfg(windows)]
 #[path = "auto_fit_toast_check/stack_focus.rs"]
 mod stack_focus;
 #[cfg(windows)]
@@ -640,9 +643,16 @@ fn startup_preflight(require_stack_diagnostics: bool) -> Result<(), &'static str
                 && assets
                     .get(&AssetKey::from(key.as_ref()))
                     .is_some_and(|bytes| {
-                        bytes
-                            .windows(stack_layout::ASSET_MARKER.len())
-                            .any(|part| part == stack_layout::ASSET_MARKER.as_bytes())
+                        [
+                            stack_layout::ASSET_MARKER,
+                            stack_layout::PRESENTATION_MARKER,
+                        ]
+                        .iter()
+                        .all(|marker| {
+                            bytes
+                                .windows(marker.len())
+                                .any(|part| part == marker.as_bytes())
+                        })
                     })
         })
     {

@@ -15,6 +15,7 @@ use super::stack_gate::{self, LayoutDecision, Sample, StageEvidence};
 use super::ui;
 
 pub(super) const ASSET_MARKER: &str = "__awmToastStackCheck";
+pub(super) const PRESENTATION_MARKER: &str = "markDiagnosticPresentation";
 const CALLBACK_MAX: Duration = Duration::from_millis(150);
 static REQUEST: AtomicU32 = AtomicU32::new(1);
 
@@ -210,6 +211,10 @@ impl Probe<'_> {
             StageEvidence::Retry => StageEvidence::Retry,
             StageEvidence::Reject(code) => StageEvidence::Reject(code),
         }
+    }
+
+    pub(super) fn open_after_draw(&self, token: u64, deadline: Instant) -> Option<u64> {
+        self.query(&format!("{PRESENTATION_MARKER}({token})"), deadline)
     }
 
     pub(super) fn receipt(&self, token: u64, deadline: Instant) -> Option<stack_gate::Receipt> {

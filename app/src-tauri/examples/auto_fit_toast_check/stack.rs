@@ -161,7 +161,14 @@ pub(super) fn run(
     if let Some(stages) = &mut stages {
         let armed = armed.unwrap_or_else(|| super::unverified("stack_button_arm_missing"));
         println!("OBSERVED stage=stack_natural_shrink applicable=false reason=undo_selected");
-        scene.confirm_undo(ctx, &first, &second, &probe, armed, stages);
+        scene.confirm_undo(
+            ctx,
+            &first,
+            &second,
+            &probe,
+            (armed, layout_deadline),
+            stages,
+        );
         return;
     }
 
@@ -483,11 +490,44 @@ impl<'a> Scene<'a> {
         first: &Target,
         second: &Target,
         probe: &Probe<'_>,
-        (token, deadline): (u64, Instant),
+        ((token, deadline), layout_deadline): ((u64, Instant), Instant),
         stages: &mut stack_undo::Stages,
     ) {
-        super::stack_invitation::open(token, || Instant::now() < deadline, || None, |_| None)
-            .unwrap_or_else(|code| super::unverified(code));
+        let cutoff = layout_deadline.min(deadline);
+        let focus_lost = self
+            .focus_lost
+            .as_ref()
+            .unwrap_or_else(|| super::unverified("stack_focus_watch_missing"));
+        let request = super::stack_draw::Request {
+            token,
+            hwnd: self.lower.hwnd,
+            lower: self.lower.identity,
+            lower_rect: self.lower.rect,
+            host: probe.hwnd,
+            host_identity: self
+                .host_identity
+                .unwrap_or_else(|| fail("stack_host_identity_missing")),
+            host_rect: probe.host,
+            scale: probe.scale,
+            deadline: cutoff,
+            cancelled: ctx.cancelled.clone(),
+            focus_lost: focus_lost.clone(),
+        };
+        super::stack_invitation::open(
+            token,
+            || {
+                request.live()
+                    && now_ms() < first.expiry
+                    && ctx
+                        .runtime
+                        .auto_fit_toast_state_ipc()
+                        .is_some_and(|state| shown_round(&second.toast, &state))
+            },
+            || ctx.ui.draw_stack_cue(request.clone()),
+            |generation| probe.open_after_draw(generation, cutoff),
+        )
+        .unwrap_or_else(|code| super::unverified(code));
+        println!("OBSERVED stage=stack_invitation_drawn generation={token}");
         println!("STAGE name=undo_click");
         stack_undo::verify(
             ctx,

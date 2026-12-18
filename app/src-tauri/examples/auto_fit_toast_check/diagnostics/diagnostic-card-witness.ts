@@ -120,19 +120,18 @@ type Receipt = {
 let receipt: Receipt | undefined;
 let listeners: AbortController | undefined;
 let presentedAt: number | null = null;
+let activateAfterDraw: ((generation: number) => number | null) | undefined;
 
-// 只可在取得本轮真实呈现凭据后，在 WebView 自身的时间域建立下界。
-// 当前原生夹具没有该凭据，因此没有调用入口。离线测试只验证下界和 DOM。
-export function markDiagnosticPresentation(token: number): void {
-  if (receipt?.token === token && !receipt.invalid && presentedAt === null) {
-    presentedAt = performance.now();
-  }
+// Rust 仅在当前提示的绘制回执通过后调用。输入下界只取 WebView 的同一个单调时钟。
+export function markDiagnosticPresentation(token: number): number | null {
+  return activateAfterDraw?.(token) ?? null;
 }
 
 function arm(token: number, old: DiagnosticCardMark, current: DiagnosticCardMark, limitMs: number) {
   listeners?.abort();
   receipt = undefined;
   presentedAt = null;
+  activateAfterDraw = undefined;
   const nodes = cards();
   const layout = measure(token, old, current);
   const button = nodes[1]?.querySelector("button.button--primary:enabled");
@@ -144,17 +143,31 @@ function arm(token: number, old: DiagnosticCardMark, current: DiagnosticCardMark
   const abort = new AbortController();
   listeners = abort;
   const armedAt = performance.now();
+  const livePair = () => {
+    const live = measure(token, old, current);
+    return live !== null && !live.animating && !live.pendingHeight && live.complete &&
+      live.separated && live.buttonHit && live.cards[0][0] === 0 && live.cards[1][0] === 1 &&
+      nodes[1]?.querySelector("button.button--primary:enabled") === button;
+  };
+  activateAfterDraw = (generation) => {
+    const now = performance.now();
+    if (generation !== token || state.invalid || presentedAt !== null ||
+        !(now >= armedAt && now < armedAt + limitMs) || !livePair()) {
+      state.invalid = true;
+      return null;
+    }
+    presentedAt = now;
+    return token;
+  };
   let pointer: number | undefined;
   const accept = (event: PointerEvent, down: boolean) => {
     const mark = rendered.get(nodes[1])?.mark;
     const phase = nodes[1].getAttribute("data-phase");
     const elapsed = event.timeStamp - armedAt;
-    const live = measure(token, old, current);
     const target = event.target;
     // 悬停回包可以在按下前或按抬之间推进修订，旧布防不能拒绝同一张仍在显示的卡。
     if (state.invalid || presentedAt === null || !(event.timeStamp > presentedAt) ||
-        live === null || live.animating || live.pendingHeight || !live.complete || !live.separated || !live.buttonHit ||
-        live.cards[0][0] !== 0 || live.cards[1][0] !== 1 ||
+        !livePair() ||
         mark === undefined || !sameRound(mark, current) || phase !== "shown" ||
         (down && mark[3] < current[3]) || !button.isConnected || !nodes[1].contains(button) ||
         !event.isTrusted || event.pointerType !== "mouse" || !event.isPrimary ||
@@ -203,6 +216,7 @@ Object.defineProperty(globalThis, "__awmToastStackCheck", {
     },
     measure,
     arm,
+    markDiagnosticPresentation,
     read: (token: number) => receipt?.token === token ? receipt : null,
   },
 });

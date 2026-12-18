@@ -88,16 +88,17 @@ describe("双卡按钮可信回执", () => {
   const current: Mark = ["click-session", "current", 2, 2];
 
   async function armReceipt(mockPresented = true) {
-    const { bindDiagnosticCard, markDiagnosticPresentation } = await import("./diagnostic-card-witness");
+    const { bindDiagnosticCard } = await import("./diagnostic-card-witness");
     const bridge = (globalThis as unknown as {
       __awmToastStackCheck: {
         arm(token: number, old: Mark, current: Mark, limitMs: number): {
           armed?: boolean; pendingHeight?: boolean; complete?: boolean; cards?: number[][];
         } | null;
+        markDiagnosticPresentation(token: number): number | null;
         read(token: number): { downMs: number | null; upMs: number | null; invalid: boolean } | null;
       };
     }).__awmToastStackCheck;
-    const { container } = render(
+    const { container, unmount } = render(
       <div className="toast-stack">
         <section className="toast-card" data-phase="superseded" style={{ opacity: 1 }}>
           <button>上一轮对照</button>
@@ -132,11 +133,11 @@ describe("双卡按钮可信回执", () => {
       original.call(this, type, listener, options);
     };
     try {
-      expect(bridge.arm(14, older, current, 1_000)).not.toBeNull();
+      expect(bridge.arm(14, older, current, 1_000)).toMatchObject({ armed: true });
     } finally {
       EventTarget.prototype.addEventListener = original;
     }
-    if (mockPresented) markDiagnosticPresentation(14);
+    if (mockPresented) expect(bridge.markDiagnosticPresentation(14)).toBe(14);
     const emit = (type: string, target: Node, x: number, dt = 10, y = 45, at = performance.now() + dt) => {
       const event = {
         target, clientX: x, clientY: y, timeStamp: at,
@@ -157,12 +158,13 @@ describe("双卡按钮可信回执", () => {
         const previous = Object.getOwnPropertyDescriptor(performance, "now");
         if (at !== undefined) Object.defineProperty(performance, "now", { configurable: true, value: () => at });
         try {
-          markDiagnosticPresentation(14);
+          return bridge.markDiagnosticPresentation(14);
         } finally {
           if (previous === undefined) Reflect.deleteProperty(performance, "now");
           else Object.defineProperty(performance, "now", previous);
         }
       },
+      wrongGeneration: () => bridge.markDiagnosticPresentation(13),
       rearm: () => bridge.arm(14, older, current, 1_000),
       clipByViewport: () => {
         currentCard.getBoundingClientRect = () => new DOMRect(10, 35, 100, innerHeight);
@@ -176,6 +178,7 @@ describe("双卡按钮可信回执", () => {
       phase: (phase: string) => currentCard.setAttribute("data-phase", phase),
       read: () => bridge.read(14),
       dispose: () => {
+        unmount();
         if (originalHitTest === undefined) Reflect.deleteProperty(document, "elementFromPoint");
         else Object.defineProperty(document, "elementFromPoint", originalHitTest);
       },
@@ -273,6 +276,22 @@ describe("双卡按钮可信回执", () => {
     } finally {
       r.dispose();
     }
+  });
+
+  it("错代或已到期的绘制确认无法激活该代", async () => {
+    const wrong = await armReceipt(false);
+    try {
+      expect(wrong.wrongGeneration()).toBeNull();
+      expect(wrong.presented()).toBeNull();
+      wrong.click();
+      expect(wrong.read()?.upMs).toBeNull();
+    } finally { wrong.dispose(); }
+    const late = await armReceipt(false);
+    try {
+      expect(late.presented(performance.now() + 1_000)).toBeNull();
+      late.click();
+      expect(late.read()?.upMs).toBeNull();
+    } finally { late.dispose(); }
   });
 
   it.each(["原修订", "悬停在按下前推进", "悬停回包在按抬之间推进"] as const)(
