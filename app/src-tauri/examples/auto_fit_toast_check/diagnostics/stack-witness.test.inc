@@ -97,7 +97,9 @@ describe("双卡按钮可信回执", () => {
     }).__awmToastStackCheck;
     const { container } = render(
       <div className="toast-stack">
-        <section className="toast-card" data-phase="superseded" style={{ opacity: 1 }} />
+        <section className="toast-card" data-phase="superseded" style={{ opacity: 1 }}>
+          <button>上一轮对照</button>
+        </section>
         <section className="toast-card" data-phase="shown" style={{ opacity: 1 }}>
           <span>卡片正文</span><button className="button--primary" style={{ opacity: 1 }}>撤销</button>
         </section>
@@ -105,6 +107,7 @@ describe("双卡按钮可信回执", () => {
     );
     const [oldCard, currentCard] = container.querySelectorAll(".toast-card");
     const button = currentCard.querySelector("button")!;
+    const oldButton = oldCard.querySelector("button")!;
     const text = currentCard.querySelector("span")!;
     bindDiagnosticCard(oldCard, older);
     bindDiagnosticCard(currentCard, current);
@@ -117,7 +120,7 @@ describe("双卡按钮可信回执", () => {
     const originalHitTest = Object.getOwnPropertyDescriptor(document, "elementFromPoint");
     Object.defineProperty(document, "elementFromPoint", {
       configurable: true, value: (x: number, y: number) =>
-        y <= 30 ? oldCard : y < 35 ? null : x >= 65 ? button : text,
+        y <= 30 ? oldButton : y < 35 ? null : x >= 65 ? button : text,
     });
     // jsdom 不能生成 isTrusted 事件。捕获生产监听器后，直接喂受信事件形状与命中替身。
     const calls: Array<{ node: EventTarget; type: string; listener: EventListenerOrEventListenerObject }> = [];
@@ -131,9 +134,9 @@ describe("双卡按钮可信回执", () => {
     } finally {
       EventTarget.prototype.addEventListener = original;
     }
-    const emit = (type: string, target: Node, x: number, dt = 10) => {
+    const emit = (type: string, target: Node, x: number, dt = 10, y = 45) => {
       const event = {
-        target, clientX: x, clientY: 45, timeStamp: performance.now() + dt,
+        target, clientX: x, clientY: y, timeStamp: performance.now() + dt,
         isTrusted: true, pointerType: "mouse", isPrimary: true,
         button: 0, buttons: type === "pointerdown" ? 1 : 0, pointerId: 3,
       } as unknown as Event;
@@ -146,8 +149,10 @@ describe("双卡按钮可信回执", () => {
     };
     const click = () => { emit("pointerdown", button, 85); emit("pointerup", button, 85, 20); };
     return {
-      button, text, emit, click,
+      button, oldButton, text, emit, click,
       mark: (revision: number) => bindDiagnosticCard(currentCard, ["click-session", "current", 2, revision]),
+      bindOlderRound: () => bindDiagnosticCard(currentCard, older),
+      phase: (phase: string) => currentCard.setAttribute("data-phase", phase),
       read: () => bridge.read(14),
       dispose: () => {
         if (originalHitTest === undefined) Reflect.deleteProperty(document, "elementFromPoint");
@@ -158,6 +163,28 @@ describe("双卡按钮可信回执", () => {
 
   it.each([
     ["旧修订点击", (r: Awaited<ReturnType<typeof armReceipt>>) => { r.mark(1); r.click(); }],
+    ["上一轮按钮点击", (r: Awaited<ReturnType<typeof armReceipt>>) => {
+      r.emit("pointerdown", r.oldButton, 85, 10, 20);
+      r.emit("pointerup", r.oldButton, 85, 20, 20);
+    }],
+    ["同一按钮被更新为上一轮身份", (r: Awaited<ReturnType<typeof armReceipt>>) => {
+      r.bindOlderRound();
+      r.click();
+    }],
+    ["按下时阶段不是 shown", (r: Awaited<ReturnType<typeof armReceipt>>) => {
+      r.phase("superseded");
+      r.click();
+    }],
+    ["抬起时阶段不是 shown", (r: Awaited<ReturnType<typeof armReceipt>>) => {
+      r.emit("pointerdown", r.button, 85);
+      r.phase("consumed");
+      r.emit("pointerup", r.button, 85, 20);
+    }],
+    ["重复按下", (r: Awaited<ReturnType<typeof armReceipt>>) => {
+      r.emit("pointerdown", r.button, 85);
+      r.emit("pointerdown", r.button, 85, 15);
+      r.emit("pointerup", r.button, 85, 20);
+    }],
     ["卡正文按下后再点按钮", (r: Awaited<ReturnType<typeof armReceipt>>) => {
       r.emit("pointerdown", r.text, 35);
       r.emit("pointerup", r.text, 35);
@@ -177,13 +204,21 @@ describe("双卡按钮可信回执", () => {
     }
   });
 
-  it("精确修订在同一按钮上的一按一抬成对", async () => {
-    const receipt = await armReceipt();
-    try {
-      receipt.click();
-      expect(receipt.read()).toMatchObject({ invalid: false, downMs: expect.any(Number), upMs: expect.any(Number) });
-    } finally {
-      receipt.dispose();
-    }
-  });
+  it.each(["原修订", "悬停在按下前推进", "悬停回包在按抬之间推进"] as const)(
+    "%s 时同一按钮的一按一抬成对",
+    async (scenario) => {
+      const receipt = await armReceipt();
+      try {
+        if (scenario === "悬停在按下前推进") receipt.mark(3);
+        receipt.emit("pointerdown", receipt.button, 85);
+        if (scenario === "悬停回包在按抬之间推进") receipt.mark(3);
+        receipt.emit("pointerup", receipt.button, 85, 20);
+        expect(receipt.read()).toMatchObject({
+          invalid: false, downMs: expect.any(Number), upMs: expect.any(Number),
+        });
+      } finally {
+        receipt.dispose();
+      }
+    },
+  );
 });
