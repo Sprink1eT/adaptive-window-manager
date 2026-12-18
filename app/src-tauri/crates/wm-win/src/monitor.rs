@@ -77,6 +77,11 @@ pub fn enumerate_monitors() -> Vec<MonitorInfo> {
     native::enumerate_monitors()
 }
 
+/// 查询当前主屏物理工作区和有效 DPI。DPI 查询失败保留为 `None`。
+pub fn primary_monitor_info() -> Result<MonitorInfo, MonitorError> {
+    native::primary_monitor_info()
+}
+
 /// 单调毫秒时钟（与 `GetTickCount64` 同源，供候选期限与耗时统计）。
 pub fn monotonic_ms() -> u64 {
     native::monotonic_ms()

@@ -1,4 +1,4 @@
-//! M3a 自动适配鉴权与脱敏映射（#170）：调用窗标签鉴权、8x4 授权矩阵、
+//! M3a 自动适配鉴权与脱敏映射（#170）：调用窗标签鉴权、9x4 授权矩阵、
 //! 失败分类映射、逻辑尺寸换算与禁用字段拒收。形状真源在 ipc::auto_fit，
 //! 本文件经其再导出保持单一引用面。
 
@@ -20,7 +20,7 @@ pub fn require_caller(caller_label: &str, allowed_label: &str) -> Result<(), Ipc
     }
 }
 
-/// 授权动作（8 × 4 矩阵的动作轴）：每条命令与每个定向事件各一值。
+/// 授权动作（9 × 4 矩阵的动作轴）：每条命令与每个定向事件各一值。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AutoFitAction {
     /// get_auto_fit_state 命令。
@@ -35,6 +35,8 @@ pub enum AutoFitAction {
     OpenMainForUndo,
     /// report_toast_surface_empty 命令。
     ReportToastSurfaceEmpty,
+    /// report_toast_surface_height 命令。
+    ReportToastSurfaceHeight,
     /// ipc://auto-fit-state-changed 事件投递。
     AutoFitStateChangedEvent,
     /// ipc://auto-fit-toast-changed 事件投递。
@@ -51,6 +53,7 @@ impl AutoFitAction {
             | Self::SetAutoFitToastHold
             | Self::OpenMainForUndo
             | Self::ReportToastSurfaceEmpty
+            | Self::ReportToastSurfaceHeight
             | Self::AutoFitToastChangedEvent => AUTO_FIT_TOAST_LABEL,
         }
     }

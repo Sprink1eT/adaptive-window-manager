@@ -203,7 +203,7 @@ fn assert_new_serial(runtime: &super::super::ProductionRuntime) {
 /// 调度靠通道握手，不靠 sleep 猜测。旧实现只能等到托管的五秒上限。
 #[test]
 fn tray_click_never_blocks_pending_main_thread_toast() {
-    use super::super::toast_window::MAIN_THREAD_TIMEOUT;
+    use super::super::toast_main_dispatch::MAIN_THREAD_TIMEOUT;
     use crate::tray::{dispatch_tray_menu_event, ExitGate, MENU_ID_AUTO_FIT};
     let dir = std::env::temp_dir().join(format!(
         "awm-240-{}-{}",
