@@ -14,6 +14,7 @@ const POLL: Duration = Duration::from_millis(25);
 #[derive(Clone, Copy)]
 pub(super) struct UndoCheck<'a> {
     pub(super) toast: &'a AutoFitToastSnapshot,
+    pub(super) cue: &'a super::stack_draw::Cue,
     pub(super) old_adapted: WindowSnapshot,
     pub(super) new_original: WindowSnapshot,
     pub(super) lower_identity: WindowIdentity,
@@ -25,6 +26,7 @@ pub(super) struct UndoCheck<'a> {
 #[derive(Default)]
 pub(super) struct Stages {
     button: bool,
+    cue: bool,
     effect: Verdict,
     focus: bool,
 }
@@ -46,6 +48,8 @@ impl Drop for Stages {
             Verdict::Fail => "FAIL",
             Verdict::Unverified => "UNVERIFIED",
         };
+        let cue = if self.cue { "PASS" } else { "UNVERIFIED" };
+        println!("{cue} stage=stack_invitation_evidence samples_only=true");
         println!("{button} stage=stack_button_delivery");
         println!("{effect} stage=stack_product_effect");
         println!("{focus} stage=stack_focus");
@@ -59,10 +63,9 @@ pub(super) fn verify(
     check: UndoCheck<'_>,
     stages: &mut Stages,
 ) {
-    let Some(()) = await_pair(ctx, probe, token, check) else {
+    let Some(()) = await_pair(ctx, probe, token, check, stages) else {
         super::unverified("stack_click_pair_missing");
     };
-    stages.button = true;
     verify_effect(ctx, probe, check, stages);
 }
 
@@ -107,27 +110,46 @@ fn verify_effect(ctx: &Ctx, probe: &Probe<'_>, check: UndoCheck<'_>, stages: &mu
     super::unverified("stack_effect_readback_incomplete");
 }
 
-fn await_pair(ctx: &Ctx, probe: &Probe<'_>, token: u64, check: UndoCheck<'_>) -> Option<()> {
+fn await_pair(
+    ctx: &Ctx,
+    probe: &Probe<'_>,
+    token: u64,
+    check: UndoCheck<'_>,
+    stages: &mut Stages,
+) -> Option<()> {
     let allowance = check
         .deadline
         .checked_duration_since(Instant::now())?
         .as_millis() as u64;
     while Instant::now() < check.deadline {
         check_focus(ctx, probe, check);
+        check_cue(token, check);
         if let Some(receipt) = probe.receipt(token, check.deadline) {
             if receipt.invalid {
                 return None;
             }
             if receipt.paired(token, allowance) {
+                stages.button = true;
                 check_focus(ctx, probe, check);
+                check_cue(token, check);
+                stages.cue = true;
                 println!("OBSERVED stage=stack_button_pair role=current generation=2 down_ms={:.1} down_revision={} down_phase=shown up_ms={:.1}",
                     receipt.down_ms?, receipt.down_revision?, receipt.up_ms?);
                 return Some(());
+            }
+            if receipt.down_ms.is_some() {
+                check_cue(token, check);
             }
         }
         std::thread::sleep(POLL);
     }
     None
+}
+
+fn check_cue(token: u64, check: UndoCheck<'_>) {
+    if !check.cue.check(token) || Instant::now() >= check.deadline {
+        super::unverified("stack_invitation_evidence_lost");
+    }
 }
 
 fn check_focus(ctx: &Ctx, probe: &Probe<'_>, check: UndoCheck<'_>) {

@@ -513,7 +513,7 @@ impl<'a> Scene<'a> {
             cancelled: ctx.cancelled.clone(),
             focus_lost: focus_lost.clone(),
         };
-        super::stack_invitation::open(
+        let cue = super::stack_invitation::open(
             token,
             || {
                 request.live()
@@ -524,6 +524,7 @@ impl<'a> Scene<'a> {
                         .is_some_and(|state| shown_round(&second.toast, &state))
             },
             || ctx.ui.draw_stack_cue(request.clone()),
+            |cue| cue.check(token),
             |generation| probe.open_after_draw(generation, cutoff),
         )
         .unwrap_or_else(|code| super::unverified(code));
@@ -535,6 +536,7 @@ impl<'a> Scene<'a> {
             token,
             UndoCheck {
                 toast: &second.toast,
+                cue: &cue,
                 old_adapted: first.adapted_snapshot,
                 new_original: second.original,
                 lower_identity: self.lower.identity,

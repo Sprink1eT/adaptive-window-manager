@@ -1,20 +1,24 @@
 //! 验收邀请只认同一代次的绘制与 WebView 确认。
-pub(crate) fn open(
+pub(crate) fn open<T>(
     token: u64,
     mut live: impl FnMut() -> bool,
-    paint: impl FnOnce() -> Option<u64>,
+    paint: impl FnOnce() -> Option<(u64, T)>,
+    verify: impl Fn(&T) -> bool,
     activate: impl FnOnce(u64) -> Option<u64>,
-) -> Result<(), &'static str> {
+) -> Result<T, &'static str> {
     if !live() {
         return Err("stack_invitation_not_live");
     }
-    if paint() != Some(token) || !live() {
+    let Some((generation, cue)) = paint() else {
+        return Err("stack_invitation_draw_unverified");
+    };
+    if generation != token || !live() || !verify(&cue) {
         return Err("stack_invitation_draw_unverified");
     }
-    if activate(token) != Some(token) || !live() {
+    if activate(token) != Some(token) || !live() || !verify(&cue) {
         return Err("stack_invitation_activation_unverified");
     }
-    Ok(())
+    Ok(cue)
 }
 
 #[cfg(test)]
@@ -30,8 +34,9 @@ mod tests {
             || true,
             || {
                 assert_eq!(step.replace(1), 0);
-                Some(42)
+                Some((42, ()))
             },
+            |_| true,
             |token| {
                 assert_eq!(step.replace(2), 1);
                 Some(token)
@@ -50,8 +55,9 @@ mod tests {
                 || live.get(),
                 || {
                     live.set(live_after);
-                    draw
+                    draw.map(|generation| (generation, ()))
                 },
+                |_| true,
                 |_| panic!("无当前有效绘制回执")
             )
             .is_err());
@@ -59,36 +65,88 @@ mod tests {
     }
 
     #[test]
+    fn loss_after_activation_rejects_the_same_cue() {
+        let present = Cell::new(true);
+        assert_eq!(
+            open(
+                42,
+                || true,
+                || Some((42, ())),
+                |_| present.get(),
+                |token| {
+                    present.set(false);
+                    Some(token)
+                }
+            ),
+            Err("stack_invitation_activation_unverified")
+        );
+    }
+
+    #[test]
     fn queued_or_late_activation_never_reaches_action_stage() {
         let live = Cell::new(true);
-        assert!(open(42, || false, || panic!("过期指令不能绘制"), |_| None).is_err());
+        assert!(open(
+            42,
+            || false,
+            || -> Option<(u64, ())> { panic!("过期指令不能绘制") },
+            |_| true,
+            |_| None
+        )
+        .is_err());
         assert!(open(
             42,
             || live.get(),
-            || Some(42),
+            || Some((42, ())),
+            |_| true,
             |_| {
                 live.set(false);
                 Some(42)
             }
         )
         .is_err());
-        assert!(open(42, || true, || Some(42), |_| Some(41)).is_err());
-        assert!(open(42, || true, || Some(42), |_| None).is_err());
+        assert!(open(42, || true, || Some((42, ())), |_| true, |_| Some(41)).is_err());
+        assert!(open(42, || true, || Some((42, ())), |_| true, |_| None).is_err());
     }
 }
 
-// 红测先固定上一版只看角点、且不保留激活后证据的行为。
+// 要求完整矩形可绘区域；包住整个区域的复杂裁剪仍可能有空洞。
 pub(crate) fn covered(complexity: i32, clip: [i32; 4], size: [i32; 2]) -> bool {
-    complexity != 0 && clip[0] <= 0 && clip[1] <= 0 && clip[2] >= size[0] && clip[3] >= size[1]
+    complexity == 2 && clip[0] <= 0 && clip[1] <= 0 && clip[2] >= size[0] && clip[3] >= size[1]
 }
 
-pub(crate) struct CueGate(u64);
+#[derive(Clone, Copy)]
+pub(crate) struct CueEvidence {
+    pub(crate) same_child: bool,
+    pub(crate) visible: bool,
+    pub(crate) same_region: bool,
+    pub(crate) full_clip: bool,
+    pub(crate) host_clear: bool,
+}
+
+impl CueEvidence {
+    pub(crate) fn complete(self) -> bool {
+        self.same_child && self.visible && self.same_region && self.full_clip && self.host_clear
+    }
+}
+
+pub(crate) struct CueGate {
+    generation: u64,
+    invalid: std::cell::Cell<bool>,
+}
+
 impl CueGate {
     pub(crate) fn new(generation: u64) -> Self {
-        Self(generation)
+        Self {
+            generation,
+            invalid: std::cell::Cell::new(false),
+        }
     }
+
     pub(crate) fn check(&self, generation: u64, observe: impl FnOnce() -> bool) -> bool {
-        let _ = (self.0, generation, observe);
+        if self.invalid.get() || generation != self.generation || !observe() {
+            self.invalid.set(true);
+            return false;
+        }
         true
     }
 }
@@ -106,12 +164,41 @@ mod cue_tests {
 
     #[test]
     fn cue_invalidation_during_pair_is_sticky() {
-        for loss in ["destroyed", "hidden", "moved", "occluded"] {
+        use super::CueEvidence;
+        let intact = CueEvidence {
+            same_child: true,
+            visible: true,
+            same_region: true,
+            full_clip: true,
+            host_clear: true,
+        };
+        for evidence in [
+            CueEvidence {
+                same_child: false,
+                ..intact
+            },
+            CueEvidence {
+                visible: false,
+                ..intact
+            },
+            CueEvidence {
+                same_region: false,
+                ..intact
+            },
+            CueEvidence {
+                full_clip: false,
+                ..intact
+            },
+            CueEvidence {
+                host_clear: false,
+                ..intact
+            },
+        ] {
             let gate = CueGate::new(42);
-            assert!(gate.check(42, || true)); // 激活
-            assert!(gate.check(42, || true)); // 等候/按下
-            assert!(!gate.check(42, || false), "{loss}"); // 抬起回执验收
-            assert!(!gate.check(42, || true), "{loss} cannot recover");
+            assert!(gate.check(42, || intact.complete()));
+            assert!(gate.check(42, || intact.complete()));
+            assert!(!gate.check(42, || evidence.complete()));
+            assert!(!gate.check(42, || panic!("失效已锁存，不再为补点取证")));
         }
     }
 

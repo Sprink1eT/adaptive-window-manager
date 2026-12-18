@@ -28,7 +28,7 @@ extern "system" {
     fn GetClientRect(hwnd: *mut c_void, bounds: *mut Bounds) -> i32;
     fn ClientToScreen(hwnd: *mut c_void, point: *mut Point) -> i32;
     fn GetSysColor(index: i32) -> u32;
-    fn GetDC(hwnd: *mut c_void) -> *mut c_void;
+    fn GetDCEx(hwnd: *mut c_void, region: *mut c_void, flags: u32) -> *mut c_void;
     fn ReleaseDC(hwnd: *mut c_void, dc: *mut c_void) -> i32;
     fn FillRect(dc: *mut c_void, bounds: *const Bounds, brush: *mut c_void) -> i32;
     fn DrawTextW(
@@ -98,48 +98,113 @@ impl Request {
         })
     }
 
-    fn region_visible(&self, region: Rect) -> bool {
-        let right = i64::from(region.x) + i64::from(region.width);
-        let bottom = i64::from(region.y) + i64::from(region.height);
-        let host_right = i64::from(self.host_rect.x) + i64::from(self.host_rect.width);
-        let host_bottom = i64::from(self.host_rect.y) + i64::from(self.host_rect.height);
-        let overlaps = i64::from(region.x) < host_right
-            && right > i64::from(self.host_rect.x)
-            && i64::from(region.y) < host_bottom
-            && bottom > i64::from(self.host_rect.y);
-        if overlaps {
-            return false;
-        }
-        let (Ok(x), Ok(y)) = (i32::try_from(right - 1), i32::try_from(bottom - 1)) else {
-            return false;
-        };
-        [(region.x, region.y), (x, region.y), (region.x, y), (x, y)]
-            .into_iter()
-            .all(|(x, y)| ui::window_at(x, y) == self.hwnd)
-    }
-
-    pub(super) fn draw(&self) -> Option<usize> {
+    pub(super) fn draw(&self) -> Option<Cue> {
         let region = self.region()?;
-        if !(self.live() && self.region_visible(region)) {
+        if !(self.live() && disjoint(region, self.host_rect)) {
             return None;
         }
         let caption = "双卡就绪 · 请点当前提示卡的「撤销」";
-        let child = ui::create_stack_hint(self.hwnd, region, caption)?;
+        let child = ui::create_stack_hint(self.hwnd, self.token, region, caption)?;
+        let cue = Cue {
+            gate: super::stack_invitation::CueGate::new(self.token),
+            child,
+            region,
+            request: self.clone(),
+        };
         if self.live()
-            && self.region_visible(region)
-            && matches_client(child, region)
+            && cue.check(self.token)
             && paint(child, region.width, region.height, caption, || {
-                self.live() && self.region_visible(region)
+                self.live() && cue.check(self.token)
             })
             && self.live()
-            && self.region_visible(region)
-            && matches_client(child, region)
+            && cue.check(self.token)
         {
-            return Some(child);
+            return Some(cue);
         }
         ui::destroy_stack_hint(child);
         None
     }
+}
+
+pub(super) struct Cue {
+    gate: super::stack_invitation::CueGate,
+    child: usize,
+    region: Rect,
+    request: Request,
+}
+
+impl Cue {
+    pub(super) fn child(&self) -> usize {
+        self.child
+    }
+
+    pub(super) fn check(&self, token: u64) -> bool {
+        self.gate.check(token, || {
+            let frame = &self.request;
+            if frame.cancelled.load(Ordering::Acquire)
+                || frame.focus_lost.load(Ordering::Acquire)
+                || ui::verify_baseline(frame.hwnd, frame.lower).is_err()
+                || super::receipt::window_rect(&frame.lower) != Some(frame.lower_rect)
+            {
+                return false;
+            }
+            let same_child = ui::same_stack_hint(self.child, frame.hwnd, token);
+            let visible = same_child && ui::is_visible(self.child);
+            let same_region = visible && matches_client(self.child, self.region);
+            // 用户松开后提示卡可正常隐藏/缩回。仅否决实际覆盖邀请区的本轮宿主。
+            let host_clear = !ui::is_visible(frame.host)
+                || (ui::owned_identity(frame.host) == Some(frame.host_identity)
+                    && super::receipt::window_rect(&frame.host_identity)
+                        .is_some_and(|host| disjoint(self.region, host)));
+            super::stack_invitation::CueEvidence {
+                same_child,
+                visible,
+                same_region,
+                host_clear,
+                full_clip: same_region && host_clear && whole_client_clip(self.child, self.region),
+            }
+            .complete()
+        })
+    }
+}
+
+fn disjoint(first: Rect, second: Rect) -> bool {
+    let [x, y, right, bottom] = edges(first);
+    let [x2, y2, right2, bottom2] = edges(second);
+    right <= x2 || right2 <= x || bottom <= y2 || bottom2 <= y
+}
+
+fn edges(rect: Rect) -> [i64; 4] {
+    let x = i64::from(rect.x);
+    let y = i64::from(rect.y);
+    [x, y, x + i64::from(rect.width), y + i64::from(rect.height)]
+}
+
+fn cue_dc(hwnd: *mut c_void) -> *mut c_void {
+    // 只取得自有子窗的客户端 DC，不读取像素。让系统裁去上层同级子窗。
+    const DCX_CACHE_CLIPSIBLINGS: u32 = 0x12;
+    unsafe { GetDCEx(hwnd, std::ptr::null_mut(), DCX_CACHE_CLIPSIBLINGS) }
+}
+
+fn whole_client_clip(child: usize, region: Rect) -> bool {
+    let hwnd = child as *mut c_void;
+    let dc = cue_dc(hwnd);
+    if dc.is_null() {
+        return false;
+    }
+    let covered = clip_covers(dc, region.width, region.height);
+    unsafe { ReleaseDC(hwnd, dc) };
+    covered
+}
+
+fn clip_covers(dc: *mut c_void, width: i32, height: i32) -> bool {
+    let mut clip = Bounds::default();
+    let complexity = unsafe { GetClipBox(dc, &mut clip) };
+    super::stack_invitation::covered(
+        complexity,
+        [clip.left, clip.top, clip.right, clip.bottom],
+        [width, height],
+    )
 }
 
 fn matches_client(child: usize, region: Rect) -> bool {
@@ -165,11 +230,10 @@ fn paint(
     live: impl FnOnce() -> bool,
 ) -> bool {
     let hwnd = child as *mut c_void;
-    let dc = unsafe { GetDC(hwnd) };
+    let dc = cue_dc(hwnd);
     if dc.is_null() {
         return false;
     }
-    let mut clip = Bounds::default();
     let mut area = Bounds {
         left: 0,
         top: 0,
@@ -180,9 +244,7 @@ fn paint(
     let caption: Vec<u16> = caption.encode_utf16().chain(Some(0)).collect();
     const FORMAT: u32 = 0x0000_0825; // NOPREFIX | SINGLELINE | VCENTER | CENTER
     let done = unsafe {
-        GetClipBox(dc, &mut clip) == 2
-            && clip.left <= area.left && clip.top <= area.top
-            && clip.right >= area.right && clip.bottom >= area.bottom
+        clip_covers(dc, width, height)
             && DrawTextW(dc, caption.as_ptr(), -1, &mut measured, FORMAT | 0x400) > 0
             && measured.right <= area.right && measured.bottom <= area.bottom
             && live()

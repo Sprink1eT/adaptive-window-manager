@@ -40,6 +40,7 @@ extern "system" {
     fn DispatchMessageW(msg: *const Msg) -> isize;
     fn GetForegroundWindow() -> *mut c_void;
     fn WindowFromPoint(point: Point) -> *mut c_void;
+    fn GetDlgCtrlID(hwnd: *mut c_void) -> i32;
     fn GetAncestor(hwnd: *mut c_void, flags: u32) -> *mut c_void;
     fn IsWindowVisible(hwnd: *mut c_void) -> i32;
     fn GetLastInputInfo(info: *mut InputInfo) -> i32;
@@ -123,7 +124,7 @@ enum UiCmd {
     },
     DrawStackCue {
         request: super::stack_draw::Request,
-        reply: Sender<Option<u64>>,
+        reply: Sender<Option<(u64, super::stack_draw::Cue)>>,
     },
     PresentClick {
         watch: ReceiptWatch,
@@ -217,7 +218,16 @@ impl ProbePermit {
     }
 }
 
-pub(super) fn create_stack_hint(hwnd: usize, region: Rect, caption: &str) -> Option<usize> {
+pub(super) fn create_stack_hint(
+    hwnd: usize,
+    token: u64,
+    region: Rect,
+    caption: &str,
+) -> Option<usize> {
+    let control_id = u32::try_from(token).ok()?;
+    if control_id == 0 {
+        return None;
+    }
     let parent = hwnd as *mut c_void;
     let mut origin = Point {
         x: region.x,
@@ -237,12 +247,26 @@ pub(super) fn create_stack_hint(hwnd: usize, region: Rect, caption: &str) -> Opt
             region.width,
             region.height,
             parent,
-            std::ptr::null_mut(),
+            control_id as usize as *mut c_void,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
         )
     };
     (!child.is_null()).then_some(child as usize)
+}
+
+pub(super) fn same_stack_hint(child: usize, parent: usize, token: u64) -> bool {
+    let mut pid = 0;
+    let child = child as *mut c_void;
+    let parent = parent as *mut c_void;
+    unsafe {
+        let thread = GetWindowThreadProcessId(child, &mut pid);
+        thread != 0
+            && pid == std::process::id()
+            && GetWindowThreadProcessId(parent, std::ptr::null_mut()) == thread
+            && GetAncestor(child, 1) == parent
+            && u64::from(GetDlgCtrlID(child) as u32) == token
+    }
 }
 
 pub(super) fn destroy_stack_hint(hwnd: usize) {
@@ -574,8 +598,9 @@ pub(super) fn spawn_ui_thread() -> UiThread {
                 Ok(UiCmd::DrawStackCue { request, reply }) => {
                     // 使用当前线程持有的对照窗，过期排队请求在画字之前即作废。
                     if owned.contains(&request.hwnd) {
-                        if let Some(child) = request.draw() {
-                            if reply.send(Some(request.token)).is_err() {
+                        if let Some(cue) = request.draw() {
+                            let child = cue.child();
+                            if reply.send(Some((request.token, cue))).is_err() {
                                 destroy_stack_hint(child);
                             }
                             continue;
@@ -761,7 +786,10 @@ impl UiThread {
         rx.recv_timeout(Duration::from_secs(2)).unwrap_or(false)
     }
 
-    pub(super) fn draw_stack_cue(&self, request: super::stack_draw::Request) -> Option<u64> {
+    pub(super) fn draw_stack_cue(
+        &self,
+        request: super::stack_draw::Request,
+    ) -> Option<(u64, super::stack_draw::Cue)> {
         let deadline = request.deadline;
         let (reply, receive) = channel();
         self.tx.send(UiCmd::DrawStackCue { request, reply }).ok()?;
