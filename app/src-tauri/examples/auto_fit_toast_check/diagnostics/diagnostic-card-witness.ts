@@ -100,7 +100,12 @@ function measure(token: number, old: DiagnosticCardMark, current: DiagnosticCard
 }
 
 type Receipt = {
-  token: number; downMs: number | null; upMs: number | null; invalid: boolean;
+  token: number;
+  downMs: number | null;
+  downRevision: number | null;
+  downPhase: "shown" | null;
+  upMs: number | null;
+  invalid: boolean;
 };
 let receipt: Receipt | undefined;
 let listeners: AbortController | undefined;
@@ -112,16 +117,20 @@ function arm(token: number, old: DiagnosticCardMark, current: DiagnosticCardMark
   const button = nodes[1]?.querySelector("button.button--primary:enabled");
   if (layout === null || layout.cards[0][0] !== 0 || layout.cards[1][0] !== 1 ||
       !layout.complete || !layout.gapClear || !layout.buttonHit || !button) return false;
-  const state: Receipt = { token, downMs: null, upMs: null, invalid: false };
+  const state: Receipt = { token, downMs: null, downRevision: null, downPhase: null, upMs: null, invalid: false };
   receipt = state;
   const abort = new AbortController();
   listeners = abort;
   const armedAt = performance.now();
   let pointer: number | undefined;
   const accept = (event: PointerEvent, down: boolean) => {
+    const mark = rendered.get(nodes[1])?.mark;
+    const phase = nodes[1].getAttribute("data-phase");
     const elapsed = event.timeStamp - armedAt;
     const target = event.target;
-    if (state.invalid || witness(nodes[1], current, "shown") === 0 || !button.isConnected ||
+    // 悬停回包可以在按下前或按抬之间推进修订，旧布防不能拒绝同一张仍在显示的卡。
+    if (state.invalid || mark === undefined || !sameRound(mark, current) || phase !== "shown" ||
+        (down && mark[3] < current[3]) || !button.isConnected || !nodes[1].contains(button) ||
         !event.isTrusted || event.pointerType !== "mouse" || !event.isPrimary ||
         event.button !== 0 || event.buttons !== (down ? 1 : 0) ||
         !(target instanceof Node && button.contains(target)) ||
@@ -133,6 +142,8 @@ function arm(token: number, old: DiagnosticCardMark, current: DiagnosticCardMark
     if (down && pointer === undefined) {
       pointer = event.pointerId;
       state.downMs = elapsed;
+      state.downRevision = mark[3];
+      state.downPhase = phase;
     } else if (!down && pointer === event.pointerId && state.downMs !== null &&
                state.upMs === null && elapsed >= state.downMs) {
       state.upMs = elapsed;

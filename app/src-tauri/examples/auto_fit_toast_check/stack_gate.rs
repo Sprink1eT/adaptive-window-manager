@@ -43,6 +43,8 @@ pub(crate) fn decide_layout(
 pub(crate) struct Receipt {
     pub(crate) token: u64,
     pub(crate) down_ms: Option<f64>,
+    pub(crate) down_revision: Option<u64>,
+    pub(crate) down_shown: bool,
     pub(crate) up_ms: Option<f64>,
     pub(crate) invalid: bool,
 }
@@ -51,6 +53,8 @@ impl Receipt {
     pub(crate) fn paired(self, token: u64, deadline_ms: u64) -> bool {
         self.token == token
             && !self.invalid
+            && self.down_shown
+            && self.down_revision.is_some_and(|revision| revision > 0)
             && self
                 .down_ms
                 .zip(self.up_ms)

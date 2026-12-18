@@ -86,6 +86,8 @@ fn receipt_requires_a_fresh_ordered_press_and_release_for_this_request() {
     let receipt = Receipt {
         token: 7,
         down_ms: Some(10.0),
+        down_revision: Some(2),
+        down_shown: true,
         up_ms: Some(20.0),
         invalid: false,
     };
@@ -93,6 +95,14 @@ fn receipt_requires_a_fresh_ordered_press_and_release_for_this_request() {
     assert!(!receipt.paired(8, 21));
     assert!(!receipt.paired(7, 20));
     for changed in [
+        Receipt {
+            down_revision: None,
+            ..receipt
+        },
+        Receipt {
+            down_shown: false,
+            ..receipt
+        },
         Receipt {
             down_ms: Some(0.0),
             ..receipt

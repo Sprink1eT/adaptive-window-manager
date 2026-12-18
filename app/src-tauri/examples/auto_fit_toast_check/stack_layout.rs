@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 
-use adaptive_wm::ipc::auto_fit::AutoFitToastSnapshot;
+use adaptive_wm::ipc::auto_fit::{AutoFitToastPhase, AutoFitToastSnapshot};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use tauri::Manager;
@@ -147,6 +147,8 @@ impl Probe<'_> {
         Some(stack_gate::Receipt {
             token: result.token,
             down_ms: result.down_ms,
+            down_revision: result.down_revision,
+            down_shown: result.down_phase == Some(AutoFitToastPhase::Shown),
             up_ms: result.up_ms,
             invalid: result.invalid,
         })
@@ -204,6 +206,8 @@ impl Layout {
 struct Click {
     token: u64,
     down_ms: Option<f64>,
+    down_revision: Option<u64>,
+    down_phase: Option<AutoFitToastPhase>,
     up_ms: Option<f64>,
     invalid: bool,
 }

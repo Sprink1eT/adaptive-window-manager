@@ -774,7 +774,7 @@ impl UiThread {
 impl Drop for UiThread {
     fn drop(&mut self) {
         if !self.stop() {
-            eprintln!("FAIL 自建窗口清理未确认");
+            eprintln!("UNVERIFIED code=owned_window_cleanup_unconfirmed");
         }
     }
 }

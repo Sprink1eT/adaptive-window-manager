@@ -215,6 +215,7 @@ describe("双卡按钮可信回执", () => {
         receipt.emit("pointerup", receipt.button, 85, 20);
         expect(receipt.read()).toMatchObject({
           invalid: false, downMs: expect.any(Number), upMs: expect.any(Number),
+          downRevision: scenario === "悬停在按下前推进" ? 3 : 2, downPhase: "shown",
         });
       } finally {
         receipt.dispose();

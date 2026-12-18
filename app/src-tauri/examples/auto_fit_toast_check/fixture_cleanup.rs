@@ -443,7 +443,7 @@ impl CleanupFailure {
             _ => "other_io",
         };
         eprintln!(
-            "FAIL stage=webview_cleanup step={} class={} retries={} vanished_children={} late_checks={} confirm_checks={}",
+            "UNVERIFIED stage=webview_cleanup step={} class={} retries={} vanished_children={} late_checks={} confirm_checks={}",
             self.stage, class, budget.retries, budget.vanished_children, budget.late_checks, budget.confirm_checks
         );
     }

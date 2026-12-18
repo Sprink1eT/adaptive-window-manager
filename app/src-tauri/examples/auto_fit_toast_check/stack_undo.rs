@@ -146,8 +146,8 @@ fn await_pair(
                 check_focus(ctx, probe, check);
                 let tick =
                     super::failed_rules::action_boundary(before, armed, ui::last_input_tick())?;
-                println!("OBSERVED stage=stack_button_pair role=current generation=2 down_ms={:.1} up_ms={:.1}",
-                    receipt.down_ms?, receipt.up_ms?);
+                println!("OBSERVED stage=stack_button_pair role=current generation=2 down_ms={:.1} down_revision={} down_phase=shown up_ms={:.1}",
+                    receipt.down_ms?, receipt.down_revision?, receipt.up_ms?);
                 return Some(tick);
             }
         }
