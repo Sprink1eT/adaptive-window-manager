@@ -55,10 +55,7 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
                 &mut effects,
             )
         };
-        // 先建窗显示再发事件：目标 WebView 尚不存在时没有接收者，
-        // 前端订阅即拉取可对账，但顺序收口避免竞态丢首发。
-        self.host_issued_toast(&snapshot.toast_id, snapshot.toast_seq);
-        self.apply_toast_effects(&effects);
+        self.host_issued_toast(&snapshot.toast_id, snapshot.toast_seq, effects);
         snapshot
     }
 

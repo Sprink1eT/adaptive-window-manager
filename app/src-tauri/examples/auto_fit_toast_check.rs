@@ -246,6 +246,7 @@ fn run_app(runtime: ProductionRuntime) -> i32 {
             ipc::commands::undo_auto_fit_toast,
             ipc::commands::set_auto_fit_toast_hold,
             ipc::commands::report_toast_surface_empty,
+            ipc::commands::report_toast_surface_height,
             ipc::commands::open_main_for_undo,
         ])
         .setup(move |app| {

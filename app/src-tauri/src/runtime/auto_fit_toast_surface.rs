@@ -28,6 +28,7 @@ pub(super) enum ToastHideBlocker {
 
 #[derive(Default)]
 pub(super) struct ToastSurface {
+    pub(super) height: super::toast_height_state::ToastHeightState,
     // consumed 在恢复完成前只是暂态。旧轮未解决的失败也继续占用叠放面。
     blockers: HashMap<String, ToastHideBlocker>,
     fallback: Option<ToastHideFallback>,
@@ -114,6 +115,12 @@ impl AutoFitToastService {
             && self.can_hide_toast_surface(timer.watermark)
     }
 
+    pub(super) fn toast_height_hide_due(&self, now_ms: u64) -> bool {
+        self.surface
+            .fallback
+            .is_some_and(|timer| self.toast_hide_fallback_due(timer, now_ms))
+    }
+
     pub(super) fn report_toast_surface_empty(
         &mut self,
         request: &ReportToastSurfaceEmptyRequest,
@@ -146,6 +153,7 @@ impl AutoFitToastService {
         }) {
             StillActive
         } else if self.can_hide_toast_surface(self.toast_watermark()) {
+            self.surface.height.begin_hide(self.toast_watermark());
             Hidden
         } else {
             // 仅暂存本会话已精确对齐且只被在途恢复挡住的报告，重复上报合并为一条。

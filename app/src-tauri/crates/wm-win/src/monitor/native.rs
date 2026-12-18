@@ -3,10 +3,12 @@ use super::{
 };
 use crate::window_snapshot::{verify_window_identity, SnapshotError, WindowIdentity};
 use std::ffi::c_void;
-use windows::Win32::Foundation::{GetLastError, SetLastError, ERROR_SUCCESS, HWND, LPARAM, RECT};
+use windows::Win32::Foundation::{
+    GetLastError, SetLastError, ERROR_SUCCESS, HWND, LPARAM, POINT, RECT,
+};
 use windows::Win32::Graphics::Gdi::{
-    EnumDisplayMonitors, GetMonitorInfoW, MonitorFromWindow, HDC, HMONITOR, MONITORINFOEXW,
-    MONITOR_DEFAULTTONEAREST,
+    EnumDisplayMonitors, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, HDC, HMONITOR,
+    MONITORINFOEXW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
 };
 use windows::Win32::UI::HiDpi::{
     AreDpiAwarenessContextsEqual, GetThreadDpiAwarenessContext,
@@ -77,6 +79,24 @@ fn monitor_from_window(hwnd: HWND) -> Result<HMONITOR, MonitorError> {
         });
     }
     Ok(monitor)
+}
+
+/// 同一主屏句柄读取真实工作区与有效 DPI，拒绝使用非 PMv2 坐标。
+pub(super) fn primary_monitor_info() -> Result<MonitorInfo, MonitorError> {
+    if !Win32Monitor.is_pm_v2() {
+        return Err(MonitorError::DpiContext);
+    }
+    let monitor = unsafe {
+        SetLastError(ERROR_SUCCESS);
+        MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY)
+    };
+    if monitor.0.is_null() {
+        return Err(MonitorError::ApiFailure {
+            api: "MonitorFromPoint",
+            last_error: unsafe { GetLastError() }.0,
+        });
+    }
+    monitor_info(monitor)
 }
 
 /// 单调毫秒时钟公开入口（供上层候选期限与耗时口径与观察 tick 对齐）。
