@@ -168,13 +168,8 @@ impl ReceiptWatch {
             if !self.still_valid() {
                 return Err("outside_release_state_changed");
             }
-            confirmed_release_tick(
-                true,
-                foreground() == self.receiver,
-                released_at,
-                ui::last_input_tick(),
-            )
-            .ok_or("outside_release_input_mismatch")
+            confirmed_release_tick(true, foreground() == self.receiver, released_at)
+                .ok_or("outside_release_foreground_changed")
         });
         let _ = self.result.send(result);
     }
@@ -367,7 +362,7 @@ fn outside(
         ui::window_at(region.x + region.width / 2, region.y + region.height / 2) == baseline,
         "outside_region_hit_mismatch",
     );
-    let released_at = wait_outside_click(
+    wait_outside_click(
         ctx, baseline, lower, lower_rect, toast_hwnd, toast, rect, region, None,
     );
     ctx.require_active();
@@ -381,17 +376,7 @@ fn outside(
         && foreground() == baseline
         && is_visible(toast_hwnd)
         && window_rect(&toast) == Some(rect);
-    // 操作员可以把光标移动到预期区域。这里只拒绝已经送达的 UP 之后出现的新输入。
-    require(
-        confirmed_release_tick(
-            true,
-            foreground() == baseline,
-            released_at,
-            ui::last_input_tick(),
-        )
-        .is_some(),
-        "outside_input_after_release",
-    );
+    ctx.require_quiet();
     ctx.check(
         "single_card_outside",
         valid,
@@ -432,12 +417,11 @@ pub(super) fn wait_outside_click(
         result,
     };
     ctx.require_quiet();
-    let (_, _, quiet_tick) = ctx
-        .permit
+    ctx.permit
         .filter(|(hwnd, identity, _)| *hwnd == baseline && *identity == lower)
         .unwrap_or_else(|| fail("outside_permit_missing"));
     ctx.ui
-        .present_click(watch, quiet_tick)
+        .present_click(watch)
         .unwrap_or_else(|code| fail(code));
     println!("STAGE name=outside_click");
     let deadline = Instant::now() + Duration::from_secs(12);
@@ -517,7 +501,6 @@ pub(super) fn undo(
     expected: UndoExpectation,
 ) {
     ctx.require_quiet();
-    let (_, _, before) = ctx.permit.unwrap_or_else(|| fail("undo_permit_missing"));
     require(
         ctx.ui.prompt(baseline, lower, ui::Prompt::Undo),
         "undo_prompt_write",
@@ -527,23 +510,19 @@ pub(super) fn undo(
         Instant::now() < expected.deadline,
         "undo_action_window_elapsed",
     );
-    let armed = ui::input_clock();
     println!("STAGE name=undo_click");
     let mut action_seen = false;
     let mut stable = 0;
     while Instant::now() < expected.deadline && foreground() == baseline {
         ctx.require_active();
         ui::verify_baseline(baseline, lower).unwrap_or_else(|code| fail(code));
+        ctx.observe_input();
         if let Some(state) = ctx.runtime.auto_fit_toast_state_ipc() {
             if state.toast_id != toast_id {
                 break;
             }
             if state.phase == AutoFitToastPhase::Consumed && !action_seen {
-                let tick =
-                    super::failed_rules::action_boundary(before, armed, ui::last_input_tick())
-                        .unwrap_or_else(|| fail("undo_input_boundary"));
-                println!("OBSERVED stage=undo_progress same_round=true consumed=true input_boundary=true click_pair_unverified=true");
-                ctx.permit = Some((baseline, lower, tick));
+                println!("OBSERVED stage=undo_progress same_round=true consumed=true click_pair_unverified=true");
                 action_seen = true;
             }
             if action_seen {

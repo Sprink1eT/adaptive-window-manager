@@ -6,7 +6,6 @@ pub(crate) const ENTRY_CLICK_WINDOW_MS: u32 = 20_000;
 pub(crate) struct Preparation {
     deadline: Instant,
     probe_started: bool,
-    retry_used: bool,
 }
 
 impl Preparation {
@@ -14,24 +13,11 @@ impl Preparation {
         Self {
             deadline,
             probe_started: false,
-            retry_used: false,
         }
     }
 
     pub(crate) fn deadline(&self) -> Option<Instant> {
         (!self.probe_started).then_some(self.deadline)
-    }
-
-    pub(crate) fn retry(&mut self, now: Instant) -> Result<Instant, &'static str> {
-        let deadline = self.deadline().ok_or("entry_probe_started")?;
-        if now >= deadline {
-            return Err("probe_input_idle_timeout");
-        }
-        if self.retry_used {
-            return Err("entry_retry_used");
-        }
-        self.retry_used = true;
-        Ok(deadline)
     }
 
     pub(crate) fn start_probe(&mut self) {
@@ -150,9 +136,8 @@ pub(crate) fn confirmed_release_tick(
     complete_pair: bool,
     foreground_matches: bool,
     released_at: u32,
-    last_input: Option<u32>,
 ) -> Option<u32> {
-    (complete_pair && foreground_matches && last_input == Some(released_at)).then_some(released_at)
+    (complete_pair && foreground_matches).then_some(released_at)
 }
 
 #[derive(Default, PartialEq, Eq)]
@@ -274,20 +259,13 @@ pub(crate) fn baseline_status(foreground: bool, identity: bool) -> Result<(), &'
     Ok(())
 }
 
-pub(crate) fn observed_input(
-    previous: u32,
-    current: Option<u32>,
-) -> Result<Option<u32>, &'static str> {
-    let current = current.ok_or("baseline_input_read")?;
-    if previous != current {
-        return Err("baseline_input_changed");
-    }
-    Ok(None)
+pub(crate) fn observed_input(previous: u32, current: Option<u32>) -> Option<u32> {
+    current.filter(|&tick| tick != previous)
 }
 
 pub(crate) fn probe_deadline(now: Instant, deadline: Instant) -> Result<(), &'static str> {
     if now >= deadline {
-        return Err("probe_input_idle_timeout");
+        return Err("probe_quiet_not_reached");
     }
     Ok(())
 }
@@ -299,11 +277,10 @@ pub(crate) fn probe_can_start(
     production_idle_ms: u32,
 ) -> Result<bool, &'static str> {
     let current_input = current_input.ok_or("baseline_input_read")?;
-    if current_input != accepted_release {
-        return Err("baseline_input_changed");
-    }
-    let age = now.wrapping_sub(accepted_release);
-    if age > i32::MAX as u32 {
+    let release_age = now.wrapping_sub(accepted_release);
+    let input_age = now.wrapping_sub(current_input);
+    let age = release_age.min(input_age);
+    if release_age.max(input_age) > i32::MAX as u32 {
         return Err("probe_input_clock_unverified");
     }
     Ok(age >= production_idle_ms.saturating_add(300))

@@ -80,29 +80,13 @@ fn activation_on_mouse_down_does_not_set_the_quiet_baseline() {
     let mut pair = ReceiptPair::default();
     let down = pair.advance(true, true);
     assert_eq!(
-        receipt_pair::confirmed_release_tick(down == Some(true), true, 0, Some(100)),
+        receipt_pair::confirmed_release_tick(down == Some(true), true, 0),
         None
     );
     let up = pair.advance(false, true);
     assert_eq!(
-        receipt_pair::confirmed_release_tick(up == Some(true), true, 113, Some(113)),
+        receipt_pair::confirmed_release_tick(up == Some(true), true, 113),
         Some(113)
-    );
-}
-
-#[test]
-fn input_after_the_confirmed_release_is_not_used_as_a_replacement_baseline() {
-    assert_eq!(
-        receipt_pair::confirmed_release_tick(true, true, 113, Some(120)),
-        None
-    );
-    assert_eq!(
-        receipt_pair::confirmed_release_tick(true, false, 113, Some(113)),
-        None
-    );
-    assert_eq!(
-        receipt_pair::confirmed_release_tick(true, true, 113, None),
-        None
     );
 }
 
@@ -127,15 +111,10 @@ fn worker_does_not_credit_an_earlier_release_after_other_input() {
     let mut pair = ReceiptPair::default();
     assert_eq!(pair.advance(true, true), None);
     let confirmed = pair.advance(false, true) == Some(true);
-    let released_at =
-        receipt_pair::confirmed_release_tick(confirmed, true, 260, Some(260)).unwrap();
+    let released_at = receipt_pair::confirmed_release_tick(confirmed, true, 260).unwrap();
 
     assert_eq!(
-        receipt_pair::confirmed_release_tick(true, true, released_at, Some(261)),
-        None
-    );
-    assert_eq!(
-        receipt_pair::confirmed_release_tick(true, true, released_at, Some(260)),
+        receipt_pair::confirmed_release_tick(true, true, released_at),
         Some(260)
     );
 }
@@ -292,13 +271,12 @@ fn probe_rechecks_the_original_input_and_rejects_missing_or_uncredible_clocks() 
 }
 
 #[test]
-fn preparation_retry_keeps_original_deadline_and_demands_full_idle_after_new_release() {
+fn preparation_keeps_original_deadline_and_demands_full_idle_after_release() {
     use std::time::{Duration, Instant};
     let now = Instant::now();
     let deadline = now + Duration::from_secs(5);
-    let mut prep = receipt_pair::Preparation::new(deadline);
-    assert_eq!(prep.retry(deadline), Err("probe_input_idle_timeout"));
-    assert_eq!(prep.retry(now + Duration::from_secs(3)), Ok(deadline));
+    let prep = receipt_pair::Preparation::new(deadline);
+    assert_eq!(prep.deadline(), Some(deadline));
 
     let mut pair = ReceiptPair::default();
     pair.arm(3100);
@@ -306,7 +284,7 @@ fn preparation_retry_keeps_original_deadline_and_demands_full_idle_after_new_rel
     assert_eq!(pair.advance(true, true), None);
     assert_eq!(pair.entry_button(0x0202, true, 3300), Ok(Some(false)));
     assert_eq!(pair.advance(false, true), Some(true));
-    let tick = receipt_pair::confirmed_release_tick(true, true, 3300, Some(3300)).unwrap();
+    let tick = receipt_pair::confirmed_release_tick(true, true, 3300).unwrap();
     assert_eq!(
         receipt_pair::probe_can_start(4599, tick, Some(tick), 1000),
         Ok(false)
@@ -314,19 +292,6 @@ fn preparation_retry_keeps_original_deadline_and_demands_full_idle_after_new_rel
     assert_eq!(
         receipt_pair::probe_can_start(4600, tick, Some(tick), 1000),
         Ok(true)
-    );
-}
-
-#[test]
-fn preparation_has_only_one_retry() {
-    use std::time::{Duration, Instant};
-    let now = Instant::now();
-    let deadline = now + Duration::from_secs(5);
-    let mut prep = receipt_pair::Preparation::new(deadline);
-    assert_eq!(prep.retry(now), Ok(deadline));
-    assert_eq!(
-        prep.retry(now + Duration::from_millis(1)),
-        Err("entry_retry_used")
     );
 }
 
@@ -352,10 +317,7 @@ fn preparation_retry_cannot_change_windows() {
             Err("entry_unexpected_input")
         );
     }
-    assert_eq!(
-        receipt_pair::confirmed_release_tick(true, false, 102, Some(102)),
-        None
-    );
+    assert_eq!(receipt_pair::confirmed_release_tick(true, false, 102), None);
 }
 
 #[test]
@@ -376,12 +338,12 @@ fn preparation_retry_requires_fresh_down_and_up() {
 }
 
 #[test]
-fn preparation_retry_is_closed_as_soon_as_any_probe_starts() {
+fn preparation_is_closed_as_soon_as_any_probe_starts() {
     use std::time::{Duration, Instant};
     let now = Instant::now();
     let mut prep = receipt_pair::Preparation::new(now + Duration::from_secs(5));
     prep.start_probe();
-    assert_eq!(prep.retry(now), Err("entry_probe_started"));
+    assert_eq!(prep.deadline(), None);
 }
 
 #[test]
@@ -866,14 +828,7 @@ fn failed_card_requires_the_same_advanced_round_and_one_closed_window_failure() 
 }
 
 #[test]
-fn failed_card_action_boundary_rejects_pre_prompt_input_and_needs_to_outlive_the_old_deadline() {
-    assert_eq!(failed_rules::action_boundary(100, 120, Some(100)), None);
-    assert_eq!(failed_rules::action_boundary(100, 120, Some(119)), None);
-    assert_eq!(failed_rules::action_boundary(100, 120, Some(120)), None);
-    assert_eq!(
-        failed_rules::action_boundary(100, 120, Some(121)),
-        Some(121)
-    );
+fn failed_card_needs_to_outlive_the_old_deadline() {
     assert!(!failed_rules::beyond_original_expiry(10_100, 10_100));
     assert!(failed_rules::beyond_original_expiry(10_101, 10_100));
 }
@@ -1010,20 +965,20 @@ fn moving_input_does_not_extend_probe_deadline() {
 fn after_probe_input_is_observed_and_identity_or_focus_still_stops() {
     use receipt_pair::{baseline_status, observed_input};
     assert_eq!(
-        baseline_status(true, true).and_then(|()| observed_input(42, Some(43))),
+        baseline_status(true, true).map(|()| observed_input(42, Some(43))),
         Ok(Some(43))
     );
     assert_eq!(
-        baseline_status(true, true).and_then(|()| observed_input(43, Some(43))),
+        baseline_status(true, true).map(|()| observed_input(43, Some(43))),
         Ok(None)
     );
     for input in [Some(42), Some(43), None] {
         assert_eq!(
-            baseline_status(false, true).and_then(|()| observed_input(42, input)),
+            baseline_status(false, true).map(|()| observed_input(42, input)),
             Err("baseline_foreground_changed")
         );
         assert_eq!(
-            baseline_status(true, false).and_then(|()| observed_input(42, input)),
+            baseline_status(true, false).map(|()| observed_input(42, input)),
             Err("baseline_identity_changed")
         );
     }

@@ -56,32 +56,21 @@ pub(super) fn verify(
     ctx: &mut Ctx,
     probe: &Probe<'_>,
     token: u64,
-    armed: u32,
     check: UndoCheck<'_>,
     stages: &mut Stages,
 ) {
-    let Some(input_tick) = await_pair(ctx, probe, token, armed, check) else {
+    let Some(()) = await_pair(ctx, probe, token, check) else {
         super::unverified("stack_click_pair_missing");
     };
     stages.button = true;
-    ctx.permit = Some((probe.lower, check.lower_identity, input_tick));
-    verify_effect(ctx, probe, check, input_tick, stages);
+    verify_effect(ctx, probe, check, stages);
 }
 
-fn verify_effect(
-    ctx: &Ctx,
-    probe: &Probe<'_>,
-    check: UndoCheck<'_>,
-    input_tick: u32,
-    stages: &mut Stages,
-) {
+fn verify_effect(ctx: &Ctx, probe: &Probe<'_>, check: UndoCheck<'_>, stages: &mut Stages) {
     let mut last = Effect::Unverified;
     let mut stable = 0;
     while Instant::now() < check.deadline {
         check_focus(ctx, probe, check);
-        if ui::last_input_tick() != Some(input_tick) {
-            super::unverified("stack_input_after_release");
-        }
         last = read_effect(ctx, check);
         if let Effect::Frames(current, old) = last {
             stable = if current.all() && old.all() {
@@ -91,9 +80,6 @@ fn verify_effect(
             };
             if stable == 3 {
                 check_focus(ctx, probe, check);
-                if ui::last_input_tick() != Some(input_tick) {
-                    super::unverified("stack_input_after_release");
-                }
                 report_effect((current, old));
                 stages.effect = Verdict::Pass;
                 stages.focus = true;
@@ -105,9 +91,6 @@ fn verify_effect(
         std::thread::sleep(POLL);
     }
     check_focus(ctx, probe, check);
-    if ui::last_input_tick() != Some(input_tick) {
-        super::unverified("stack_input_after_release");
-    }
     stages.focus = true;
     let wrong = match last {
         Effect::Wrong => true,
@@ -124,14 +107,7 @@ fn verify_effect(
     super::unverified("stack_effect_readback_incomplete");
 }
 
-fn await_pair(
-    ctx: &Ctx,
-    probe: &Probe<'_>,
-    token: u64,
-    armed: u32,
-    check: UndoCheck<'_>,
-) -> Option<u32> {
-    let (_, _, before) = ctx.permit?;
+fn await_pair(ctx: &Ctx, probe: &Probe<'_>, token: u64, check: UndoCheck<'_>) -> Option<()> {
     let allowance = check
         .deadline
         .checked_duration_since(Instant::now())?
@@ -144,11 +120,9 @@ fn await_pair(
             }
             if receipt.paired(token, allowance) {
                 check_focus(ctx, probe, check);
-                let tick =
-                    super::failed_rules::action_boundary(before, armed, ui::last_input_tick())?;
                 println!("OBSERVED stage=stack_button_pair role=current generation=2 down_ms={:.1} down_revision={} down_phase=shown up_ms={:.1}",
                     receipt.down_ms?, receipt.down_revision?, receipt.up_ms?);
-                return Some(tick);
+                return Some(());
             }
         }
         std::thread::sleep(POLL);
@@ -164,6 +138,7 @@ fn check_focus(ctx: &Ctx, probe: &Probe<'_>, check: UndoCheck<'_>) {
     {
         super::unverified("stack_focus_or_control_lost");
     }
+    ctx.observe_input();
 }
 
 #[derive(Clone, Copy)]

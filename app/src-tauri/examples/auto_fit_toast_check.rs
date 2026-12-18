@@ -106,6 +106,7 @@ struct Ctx {
     failures: Vec<String>,
     permit: Option<(usize, WindowIdentity, u32)>,
     preparation: Option<receipt_pair::Preparation>,
+    input_observation: Option<(Instant, std::cell::Cell<(u32, u32)>)>,
     cancelled: Arc<AtomicBool>,
 }
 
@@ -153,8 +154,23 @@ impl Ctx {
 
     fn require_quiet(&self) {
         self.require_active();
-        if let Some((hwnd, identity, tick)) = self.permit {
-            ui::verify_quiet(hwnd, identity, tick).unwrap_or_else(|code| fail(code));
+        if let Some((hwnd, identity, _)) = self.permit {
+            ui::verify_baseline(hwnd, identity).unwrap_or_else(|code| fail(code));
+        }
+        self.observe_input();
+    }
+
+    fn observe_input(&self) {
+        if let Some((started, state)) = &self.input_observation {
+            let (previous, count) = state.get();
+            if let Some(tick) = receipt_pair::observed_input(previous, ui::last_input_tick()) {
+                let count = count.saturating_add(1);
+                state.set((tick, count));
+                println!(
+                    "OBSERVED stage=probe_input_clock elapsed_ms={} changes={count}",
+                    started.elapsed().as_millis()
+                );
+            }
         }
     }
 
@@ -235,20 +251,21 @@ impl Ctx {
                 Ok(probe) => {
                     // 所有业务写入均在首个探针创建之后，包括播种落库。
                     self.preparation.as_mut().unwrap().start_probe();
+                    self.input_observation = Some((
+                        Instant::now(),
+                        std::cell::Cell::new((ui::last_input_tick().unwrap_or(tick), 0)),
+                    ));
+                    self.require_quiet();
+                    require(
+                        self.ui.prompt(hwnd, identity, ui::Prompt::Wait),
+                        "entry_prompt_write",
+                    );
                     println!(
                         "OBSERVED stage=seed_input quiet_satisfied=true preparation_closed=true"
                     );
                     return probe;
                 }
-                Err("baseline_input_changed") => {
-                    let deadline = self
-                        .preparation
-                        .as_mut()
-                        .unwrap()
-                        .retry(Instant::now())
-                        .unwrap_or_else(|code| fail(code));
-                    self.await_seat(hwnd, identity, deadline, true);
-                }
+                Err("probe_quiet_resample") => {}
                 Err(code) => fail(code),
             }
         }
@@ -293,15 +310,8 @@ impl Ctx {
         (hwnd, original)
     }
     fn wait_seed_idle(&self, permit: &ui::ProbePermit) -> Result<(), &'static str> {
-        let typing_idle = wm_win::window_observation::ObservationConfig::default().typing_idle_ms;
         loop {
-            permit.verify()?;
-            if receipt_pair::probe_can_start(
-                ui::input_clock(),
-                permit.tick,
-                ui::last_input_tick(),
-                typing_idle,
-            )? {
+            if permit.ready()? {
                 return Ok(());
             }
             std::thread::sleep(Duration::from_millis(25));
@@ -382,13 +392,20 @@ impl Ctx {
     }
 
     fn wait_outcome(&self, serial: u64) -> AutoFitAuditRecord {
-        wait_matching(
+        let outcome = wait_matching(
             &self.outcomes,
             serial,
             || self.require_quiet(),
             |record| Some((record.serial, record)),
         )
-        .unwrap_or_else(|| fail("target_outcome_missing"))
+        .unwrap_or_else(|| fail("target_outcome_missing"));
+        if !outcome.adapted && outcome.reason_code != "no_cached_geometry" {
+            println!(
+                "OBSERVED stage=target_adaptation reached=false typing_deferred_or_skipped={}",
+                outcome.reason_code == "user_interacting_typing"
+            );
+        }
+        outcome
     }
 
     fn wait_adapted(&self, serial: u64) {
@@ -539,6 +556,7 @@ fn run_phases(
         failures: Vec::new(),
         permit: None,
         preparation: None,
+        input_observation: None,
         cancelled,
     };
     let completed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

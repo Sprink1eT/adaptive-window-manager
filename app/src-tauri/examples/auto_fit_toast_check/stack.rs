@@ -379,10 +379,10 @@ impl<'a> Scene<'a> {
     }
 
     fn verify_layout_basis(&self, ctx: &Ctx, first: &Target, second: &Target, host: BoundWindow) {
-        let quiet = ctx.permit.is_some_and(|(hwnd, identity, tick)| {
+        let quiet = ctx.permit.is_some_and(|(hwnd, identity, _)| {
             hwnd == self.lower.hwnd
                 && identity == self.lower.identity
-                && ui::verify_quiet(hwnd, identity, tick).is_ok()
+                && ui::verify_baseline(hwnd, identity).is_ok()
         });
         if !quiet
             || ctx.cancelled.load(Ordering::Acquire)
@@ -391,7 +391,7 @@ impl<'a> Scene<'a> {
                 .as_ref()
                 .is_some_and(|lost| lost.load(Ordering::Acquire))
         {
-            super::unverified("stack_input_or_focus_changed");
+            super::unverified("stack_focus_or_identity_changed");
         }
         if ui::owned_identity(host.hwnd) != Some(host.identity)
             || window_rect(&host.identity) != Some(host.rect)
@@ -454,7 +454,6 @@ impl<'a> Scene<'a> {
         if Instant::now() >= deadline.min(layout_deadline) {
             super::unverified("stack_undo_overlap_expired");
         }
-        let armed = ui::input_clock();
         if !ctx
             .ui
             .prompt(self.lower.hwnd, self.lower.identity, ui::Prompt::StackUndo)
@@ -466,7 +465,6 @@ impl<'a> Scene<'a> {
             ctx,
             probe,
             token,
-            armed,
             UndoCheck {
                 toast: &second.toast,
                 old_adapted: first.adapted_snapshot,

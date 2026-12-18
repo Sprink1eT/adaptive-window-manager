@@ -11,8 +11,7 @@ use wm_core::frame_geometry::Rect;
 use wm_win::window_snapshot::{WindowFrame, WindowIdentity};
 
 use super::failed_rules::{
-    action_boundary, beyond_original_expiry, failed_hit_probe, failed_round, failed_surface_ready,
-    same_round,
+    beyond_original_expiry, failed_hit_probe, failed_round, failed_surface_ready, same_round,
 };
 use super::receipt::{wait_outside_click, window_rect};
 use super::stack_rules::{growth_region, same_anchor};
@@ -188,21 +187,18 @@ fn await_undo(
     expiry: u64,
 ) -> AutoFitToastSnapshot {
     ctx.require_quiet();
-    let (_, _, before) = ctx
-        .permit
-        .unwrap_or_else(|| fail("failed_undo_permit_missing"));
     require(
         ctx.ui.prompt(lower.hwnd, lower.identity, ui::Prompt::Undo),
         "failed_undo_prompt",
     );
     ctx.require_quiet();
     require(now_ms() < expiry, "failed_action_window_elapsed");
-    let armed = ui::input_clock();
     let deadline = Instant::now() + ACTION_WAIT;
     println!("STAGE name=failed_undo_authorized");
     loop {
         ctx.require_active();
         keep_lower(lower, lower_rect);
+        ctx.observe_input();
         require(foreground() == lower.hwnd, "failed_undo_foreground_changed");
         require(
             Instant::now() < deadline && now_ms() < expiry,
@@ -213,11 +209,7 @@ fn await_undo(
         match state.phase {
             AutoFitToastPhase::Shown => {}
             AutoFitToastPhase::Consumed | AutoFitToastPhase::UndoFailed => {
-                let tick = action_boundary(before, armed, ui::last_input_tick())
-                    .unwrap_or_else(|| fail("failed_undo_input_boundary"));
-                println!("OBSERVED stage=failed_undo_progress same_round=true input_boundary=true click_pair_unverified=true persistence_unverified=true");
-                // 卡内按键不被夹具读取。只在首次看到同轮动作进展时结束获准输入期。
-                ctx.permit = Some((lower.hwnd, lower.identity, tick));
+                println!("OBSERVED stage=failed_undo_progress same_round=true click_pair_unverified=true persistence_unverified=true");
                 ctx.require_quiet();
                 require(
                     ctx.ui.prompt(lower.hwnd, lower.identity, ui::Prompt::Wait),
@@ -261,6 +253,7 @@ fn wait_for_persistence(
     loop {
         ctx.require_quiet();
         keep_lower(lower, lower_rect);
+        ctx.observe_input();
         require(Instant::now() < deadline, "failed_persistence_timeout");
         let state = read_toast(ctx);
         require(
@@ -343,22 +336,19 @@ fn await_open(
         .is_none(),
         "failed_main_already_exists",
     );
-    let (_, _, before) = ctx
-        .permit
-        .unwrap_or_else(|| fail("failed_open_permit_missing"));
     require(
         ctx.ui
             .prompt(lower.hwnd, lower.identity, ui::Prompt::OpenMain),
         "failed_open_prompt",
     );
     ctx.require_quiet();
-    let armed = ui::input_clock();
     let deadline = Instant::now() + ACTION_WAIT;
     println!("STAGE name=failed_open_authorized");
-    let mut stable: Option<(usize, WindowIdentity, u32)> = None;
+    let mut stable: Option<(usize, WindowIdentity)> = None;
     loop {
         ctx.require_active();
         keep_lower(lower, lower_rect);
+        ctx.observe_input();
         require_failed(ctx, shown, failed);
         let main = lookup(handle, MAIN_WINDOW_LABEL, deadline, || ctx.require_active());
         let front = foreground();
@@ -373,9 +363,7 @@ fn await_open(
                         .is_some_and(|frame| frame.width > 0 && frame.height > 0),
                 "failed_open_main_unverified",
             );
-            let tick = action_boundary(before, armed, ui::last_input_tick())
-                .unwrap_or_else(|| fail("failed_open_input_boundary"));
-            let current = (front, window.identity, tick);
+            let current = (front, window.identity);
             if stable == Some(current) {
                 println!("OBSERVED stage=failed_open owned_main_visible=true foreground=true failure_kept=true");
                 return;

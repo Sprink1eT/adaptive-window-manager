@@ -14,9 +14,7 @@ use wm_win::window_snapshot::{
 };
 
 use super::receipt::ReceiptWatch;
-use super::receipt_pair::{
-    after_hint_tick, confirmed_release_tick, ReceiptPair, ENTRY_CLICK_WINDOW_MS,
-};
+use super::receipt_pair::{after_hint_tick, ReceiptPair, ENTRY_CLICK_WINDOW_MS};
 
 // Win32 最小门面（示例专用，风格与 auto_fit_check 的 ffi 一致）。
 #[cfg(windows)]
@@ -125,7 +123,6 @@ enum UiCmd {
     },
     PresentClick {
         watch: ReceiptWatch,
-        quiet_tick: u32,
         ready: Sender<Result<(), &'static str>>,
     },
     Destroy {
@@ -165,7 +162,7 @@ fn set_prompt(hwnd: usize, prompt: Prompt) -> bool {
         Prompt::Seat => "开始验收 · 在此按下并抬起左键",
         Prompt::Reseat => "重按开始验收 · 在此左键点按一次",
         Prompt::Preparing => "正在建立静默基线 · 请停手",
-        Prompt::Wait => "请静候，不要动鼠标",
+        Prompt::Wait => "请等待下一条提示",
         Prompt::StackUndo => "双卡就绪 · 请点当前提示卡的「撤销」",
         Prompt::Undo => "现在点提示卡内的「撤销」",
         Prompt::OpenMain => "现在点失败卡内的「打开适窗」",
@@ -178,15 +175,6 @@ pub(super) fn verify_baseline(hwnd: usize, identity: WindowIdentity) -> Result<(
         foreground() == hwnd,
         owned_identity(hwnd) == Some(identity),
     )
-}
-
-pub(super) fn verify_quiet(
-    hwnd: usize,
-    identity: WindowIdentity,
-    tick: u32,
-) -> Result<(), &'static str> {
-    verify_baseline(hwnd, identity)?;
-    super::receipt_pair::observed_input(tick, last_input_tick()).map(|_| ())
 }
 
 pub(super) struct ProbePermit {
@@ -202,17 +190,28 @@ impl ProbePermit {
         if self.cancelled.load(Ordering::Acquire) {
             return Err("exit_requested");
         }
-        verify_quiet(self.hwnd, self.identity, self.tick)?;
+        verify_baseline(self.hwnd, self.identity)?;
         super::receipt_pair::probe_deadline(Instant::now(), self.deadline)
     }
 
-    fn before_create(&self) -> Result<(), &'static str> {
+    pub(super) fn ready(&self) -> Result<bool, &'static str> {
         self.verify()?;
-        if !set_prompt(self.hwnd, Prompt::Wait) {
-            return Err("entry_prompt_write");
+        let latest_input = last_input_tick();
+        super::receipt_pair::probe_can_start(
+            input_clock(),
+            self.tick,
+            latest_input,
+            wm_win::window_observation::ObservationConfig::default().typing_idle_ms,
+        )
+        .or(Ok(false))
+    }
+
+    fn before_create(&self) -> Result<(), &'static str> {
+        if self.ready()? {
+            Ok(())
+        } else {
+            Err("probe_quiet_resample")
         }
-        // 改完准备提示后在建窗线程再检查，拒绝等待回执期间的新输入。
-        self.verify()
     }
 }
 
@@ -306,12 +305,7 @@ impl SeatWatch {
         if foreground() != self.hwnd {
             return Some(Err("entry_foreground_changed"));
         }
-        // MSG.time 与 GetLastInputInfo 都是 32 位 tick。只接受刚派发的 UP，
-        // 后续鼠标移动等输入不能作为静默期的新基线。
-        Some(
-            confirmed_release_tick(pair, foreground() == self.hwnd, msg.time, last_input_tick())
-                .ok_or("entry_release_input_mismatch"),
-        )
+        Some(Ok(msg.time))
     }
 }
 
@@ -545,49 +539,46 @@ pub(super) fn spawn_ui_thread() -> UiThread {
                 }
                 Ok(UiCmd::PresentClick {
                     watch: mut next,
-                    quiet_tick,
                     ready,
                 }) => {
-                    let result = if watch.is_some()
-                        || seat.is_some()
-                        || !owned.contains(&next.receiver)
-                    {
-                        Err("outside_watch_arm")
-                    } else {
-                        // 从清消息队列到同步绘制及布防都在本线程，中途不分派左键消息。
-                        pump_messages(&mut watch, &mut seat, &owned);
-                        let mut painted = None;
-                        let armed = after_hint_tick(
-                            || {
-                                if !next.still_valid() || last_input_tick() != Some(quiet_tick) {
-                                    return Err("outside_pre_hint_state_changed");
+                    let result =
+                        if watch.is_some() || seat.is_some() || !owned.contains(&next.receiver) {
+                            Err("outside_watch_arm")
+                        } else {
+                            // 从清消息队列到同步绘制及布防都在本线程，中途不分派左键消息。
+                            pump_messages(&mut watch, &mut seat, &owned);
+                            let mut painted = None;
+                            let armed = after_hint_tick(
+                                || {
+                                    if !next.still_valid() {
+                                        return Err("outside_pre_hint_state_changed");
+                                    }
+                                    let hint = next.hint_area().ok_or("outside_hint_frame")?;
+                                    painted = show_click_hint(next.receiver, hint);
+                                    if painted.is_none() {
+                                        return Err("outside_hint_root_or_paint");
+                                    }
+                                    if !next.still_valid() {
+                                        return Err("outside_during_hint_state_changed");
+                                    }
+                                    Ok(())
+                                },
+                                || unsafe { GetTickCount() },
+                            );
+                            match (armed, painted) {
+                                (Ok(tick), Some(hint)) => {
+                                    next.arm(tick);
+                                    watch = Some(PresentedClick { watch: next, hint });
+                                    Ok(())
                                 }
-                                let hint = next.hint_area().ok_or("outside_hint_frame")?;
-                                painted = show_click_hint(next.receiver, hint);
-                                if painted.is_none() {
-                                    return Err("outside_hint_root_or_paint");
+                                (result, hint) => {
+                                    if let Some(hint) = hint {
+                                        unsafe { DestroyWindow(hint) };
+                                    }
+                                    result.and(Err("outside_hint_root_or_paint"))
                                 }
-                                if !next.still_valid() || last_input_tick() != Some(quiet_tick) {
-                                    return Err("outside_during_hint_state_changed");
-                                }
-                                Ok(())
-                            },
-                            || unsafe { GetTickCount() },
-                        );
-                        match (armed, painted) {
-                            (Ok(tick), Some(hint)) => {
-                                next.arm(tick);
-                                watch = Some(PresentedClick { watch: next, hint });
-                                Ok(())
                             }
-                            (result, hint) => {
-                                if let Some(hint) = hint {
-                                    unsafe { DestroyWindow(hint) };
-                                }
-                                result.and(Err("outside_hint_root_or_paint"))
-                            }
-                        }
-                    };
+                        };
                     let _ = ready.send(result);
                 }
                 Ok(UiCmd::Destroy {
@@ -724,18 +715,10 @@ impl UiThread {
         rx.recv_timeout(Duration::from_secs(2)).unwrap_or(false)
     }
 
-    pub(super) fn present_click(
-        &self,
-        watch: ReceiptWatch,
-        quiet_tick: u32,
-    ) -> Result<(), &'static str> {
+    pub(super) fn present_click(&self, watch: ReceiptWatch) -> Result<(), &'static str> {
         let (tx, rx) = channel();
         self.tx
-            .send(UiCmd::PresentClick {
-                watch,
-                quiet_tick,
-                ready: tx,
-            })
+            .send(UiCmd::PresentClick { watch, ready: tx })
             .map_err(|_| "outside_watch_request_missing")?;
         rx.recv_timeout(Duration::from_secs(2))
             .map_err(|_| "outside_watch_receipt_missing")?
