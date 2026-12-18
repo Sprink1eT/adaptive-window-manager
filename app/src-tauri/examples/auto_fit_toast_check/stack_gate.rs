@@ -94,3 +94,18 @@ impl Receipt {
                 .is_some_and(|(down, up)| down > 0.0 && up >= down && up < deadline_ms as f64)
     }
 }
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum StageEvidence<T> {
+    Ready(T),
+    Retry,
+    Reject(&'static str),
+}
+
+pub(crate) fn resolve_stage<T>(evidence: StageEvidence<T>, basis_moved: bool) -> StageEvidence<T> {
+    if basis_moved {
+        StageEvidence::Retry
+    } else {
+        evidence
+    }
+}

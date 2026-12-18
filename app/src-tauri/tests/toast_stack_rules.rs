@@ -354,3 +354,33 @@ fn transitional_72px_host_can_grow_with_same_anchor_and_no_invitation_until_full
         LayoutDecision::Ready
     );
 }
+
+#[test]
+fn hard_sample_and_arm_rejection_cannot_be_washed_out_by_a_later_ready_frame() {
+    use stack_gate::{resolve_stage, StageEvidence};
+    for reason in ["missing", "late", "swapped", "arm_button_unhittable"] {
+        let frames = [
+            (StageEvidence::Reject(reason), true),
+            (StageEvidence::Ready(14), false),
+        ];
+        let result = frames
+            .into_iter()
+            .map(|(sample, moved)| resolve_stage(sample, moved))
+            .find(|decision| *decision != StageEvidence::Retry);
+        assert_eq!(result, Some(StageEvidence::Reject(reason)));
+    }
+}
+
+#[test]
+fn proven_transition_can_retry_and_accept_a_later_complete_frame() {
+    use stack_gate::{resolve_stage, StageEvidence};
+    let frames = [
+        (StageEvidence::Retry, true),
+        (StageEvidence::Ready(14), false),
+    ];
+    let result = frames
+        .into_iter()
+        .map(|(sample, moved)| resolve_stage(sample, moved))
+        .find(|decision| *decision != StageEvidence::Retry);
+    assert_eq!(result, Some(StageEvidence::Ready(14)));
+}

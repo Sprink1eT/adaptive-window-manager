@@ -441,19 +441,23 @@ impl<'a> Scene<'a> {
             let layout = probe.sample(&first.toast, &current, deadline, arm_undo);
             let (after, latest) = self.verify_layout_basis(ctx, first, second, before);
             host = after;
-            if before.rect != after.rect {
-                println!(
-                    "OBSERVED stage=stack_layout_growth before_height={} after_height={}",
-                    before.rect.height, after.rect.height
-                );
-                continue;
-            }
-            match layout {
-                Some(LayoutDecision::Unverified) => {
-                    super::unverified("stack_layout_identity_geometry_or_button")
+            let sample = match layout {
+                Some(LayoutDecision::Ready) => super::stack_gate::StageEvidence::Ready(()),
+                Some(LayoutDecision::Unverified) => super::stack_gate::StageEvidence::Reject(
+                    "stack_layout_identity_geometry_or_button",
+                ),
+                None => {
+                    super::stack_gate::StageEvidence::Reject("stack_layout_sample_missing_or_late")
                 }
-                None => super::unverified("stack_layout_sample_missing_or_late"),
-                _ => {}
+                _ => super::stack_gate::StageEvidence::Retry,
+            };
+            match super::stack_gate::resolve_stage(sample, before.rect != after.rect) {
+                super::stack_gate::StageEvidence::Ready(()) => {}
+                super::stack_gate::StageEvidence::Retry => {
+                    std::thread::sleep(POLL);
+                    continue;
+                }
+                super::stack_gate::StageEvidence::Reject(code) => super::unverified(code),
             }
             if refresh_layout(&current, &latest).unwrap_or_else(|code| fail(code))
                 || layout != Some(LayoutDecision::Ready)
@@ -473,13 +477,20 @@ impl<'a> Scene<'a> {
             let token = probe.arm(&first.toast, &latest, deadline, click_deadline);
             let (arm_host, after_arm) = self.verify_layout_basis(ctx, first, second, host);
             host = arm_host;
-            if after.rect == arm_host.rect
-                && !refresh_layout(&latest, &after_arm).unwrap_or_else(|code| fail(code))
-                && Instant::now() < deadline.min(click_deadline)
-            {
-                let token =
-                    token.unwrap_or_else(|| super::unverified("stack_layout_arm_unverified"));
-                return (host, Some((token, click_deadline)));
+            let moved = after.rect != arm_host.rect
+                || refresh_layout(&latest, &after_arm).unwrap_or_else(|code| fail(code));
+            let arm = token.map_or(
+                super::stack_gate::StageEvidence::Reject("stack_layout_arm_unverified"),
+                super::stack_gate::StageEvidence::Ready,
+            );
+            match super::stack_gate::resolve_stage(arm, moved) {
+                super::stack_gate::StageEvidence::Ready(token)
+                    if Instant::now() < deadline.min(click_deadline) =>
+                {
+                    return (host, Some((token, click_deadline)))
+                }
+                super::stack_gate::StageEvidence::Reject(code) => super::unverified(code),
+                _ => {}
             }
             std::thread::sleep(POLL);
         }

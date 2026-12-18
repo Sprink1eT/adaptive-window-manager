@@ -134,9 +134,9 @@ describe("双卡按钮可信回执", () => {
     } finally {
       EventTarget.prototype.addEventListener = original;
     }
-    const emit = (type: string, target: Node, x: number, dt = 10, y = 45) => {
+    const emit = (type: string, target: Node, x: number, dt = 10, y = 45, at = performance.now() + dt) => {
       const event = {
-        target, clientX: x, clientY: y, timeStamp: performance.now() + dt,
+        target, clientX: x, clientY: y, timeStamp: at,
         isTrusted: true, pointerType: "mouse", isPrimary: true,
         button: 0, buttons: type === "pointerdown" ? 1 : 0, pointerId: 3,
       } as unknown as Event;
@@ -150,6 +150,8 @@ describe("双卡按钮可信回执", () => {
     const click = () => { emit("pointerdown", button, 85); emit("pointerup", button, 85, 20); };
     return {
       button, oldButton, text, emit, click,
+      removeOlder: () => oldCard.remove(),
+      swap: () => oldCard.before(currentCard),
       mark: (revision: number) => bindDiagnosticCard(currentCard, ["click-session", "current", 2, revision]),
       bindOlderRound: () => bindDiagnosticCard(currentCard, older),
       phase: (phase: string) => currentCard.setAttribute("data-phase", phase),
@@ -180,6 +182,8 @@ describe("双卡按钮可信回执", () => {
       r.phase("consumed");
       r.emit("pointerup", r.button, 85, 20);
     }],
+    ["布防后旧卡消失", (r: Awaited<ReturnType<typeof armReceipt>>) => { r.removeOlder(); r.click(); }],
+    ["布防后两卡互换", (r: Awaited<ReturnType<typeof armReceipt>>) => { r.swap(); r.click(); }],
     ["重复按下", (r: Awaited<ReturnType<typeof armReceipt>>) => {
       r.emit("pointerdown", r.button, 85);
       r.emit("pointerdown", r.button, 85, 15);
@@ -201,6 +205,19 @@ describe("双卡按钮可信回执", () => {
       expect(receipt.read()?.invalid).toBe(true);
     } finally {
       receipt.dispose();
+    }
+  });
+
+  it("布防后 5/15ms 的按抬不能计入 30ms 才呈现的邀请", async () => {
+    const r = await armReceipt();
+    try {
+      const armed = performance.now();
+      r.emit("pointerdown", r.button, 85, 5, 45, armed + 5);
+      r.emit("pointerup", r.button, 85, 15, 45, armed + 15);
+      Object.getOwnPropertyDescriptor(globalThis, "__awmToastStackCheck")?.value.presented?.(14, armed + 30);
+      expect(r.read()?.upMs).toBeNull();
+    } finally {
+      r.dispose();
     }
   });
 
