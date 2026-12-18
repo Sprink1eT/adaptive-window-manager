@@ -182,7 +182,7 @@ fn begin(
                 true
             }
             Err(code) => {
-                eprintln!("FAIL code={code}");
+                eprintln!("UNVERIFIED code={code}");
                 false
             }
         };
@@ -221,7 +221,7 @@ fn request_exit_event(app: &AppHandle<Wry>, code: i32) {
     let handle = app.clone();
     // 后台线程先排主线程任务。若事件循环已离开，不调用 AppHandle::exit 的进程退出后备。
     if app.run_on_main_thread(move || handle.exit(code)).is_err() {
-        eprintln!("FAIL code=webview_exit_dispatch");
+        eprintln!("UNVERIFIED code=webview_exit_dispatch");
     }
 }
 
@@ -271,7 +271,7 @@ pub(super) fn run(
                     let _ = result.send(false);
                     request_exit_event(handle, RETIREMENT_FINISHED);
                 } else if let Err(code) = begin(handle, labels, &webview_dir, result.clone()) {
-                    eprintln!("FAIL code={code}");
+                    eprintln!("UNVERIFIED code={code}");
                     let _ = result.send(false);
                     request_exit_event(handle, RETIREMENT_FINISHED);
                 }
@@ -287,7 +287,7 @@ pub(super) fn run(
             RetirementSignal::Cancel => {
                 prevent();
                 event_cancelled.store(true, Ordering::Release);
-                eprintln!("FAIL code=exit_requested");
+                eprintln!("UNVERIFIED code=exit_requested");
             }
         }
     });

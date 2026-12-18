@@ -519,6 +519,8 @@ fn auxiliary_requires_its_setup_identity_and_a_fresh_validation() {
 
 #[path = "../examples/auto_fit_toast_check/retirement_rules.rs"]
 mod retirement_rules;
+#[path = "../examples/auto_fit_toast_check/run_verdict.rs"]
+mod run_verdict;
 
 #[test]
 fn browser_retirement_requires_each_registered_callback_even_with_shared_process() {
@@ -547,7 +549,18 @@ fn cleanup_exit_requires_retirement_and_keeps_cancelled_business_from_passing() 
     use retirement_rules::retired_code;
     assert_eq!(retired_code(0, true, true, false), 0);
     assert_eq!(retired_code(1, true, true, false), 1);
-    assert_eq!(retired_code(0, true, true, true), 1);
+    assert_eq!(
+        retired_code(0, true, true, true),
+        run_verdict::PHASE_UNVERIFIED
+    );
+    assert_eq!(
+        retired_code(1, true, true, true),
+        run_verdict::PHASE_UNVERIFIED
+    );
+    assert_eq!(
+        retired_code(run_verdict::PHASE_UNVERIFIED, true, true, false),
+        run_verdict::PHASE_UNVERIFIED
+    );
     assert_eq!(retired_code(0, true, false, false), 2);
     assert_eq!(retired_code(0, false, true, false), 2);
     assert_eq!(retired_code(2, true, true, false), 2);

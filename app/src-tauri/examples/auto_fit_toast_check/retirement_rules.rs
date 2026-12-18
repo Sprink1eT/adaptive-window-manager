@@ -1,5 +1,7 @@
 //! 固定 WebView2 回执关联和进程退出结论的无窗规则。
 
+use super::run_verdict::{FAIL, PASS, PHASE_UNVERIFIED, UNVERIFIED};
+
 pub(crate) struct BrowserExitProof(Vec<(u32, bool)>);
 
 impl BrowserExitProof {
@@ -32,9 +34,9 @@ impl BrowserExitProof {
 
 pub(crate) fn retired_code(phase: i32, loop_exited: bool, retired: bool, cancelled: bool) -> i32 {
     match (phase, loop_exited && retired, cancelled) {
-        (0, true, false) => 0,
-        (0 | 1, true, _) => 1,
-        _ => 2,
+        (PASS | FAIL | PHASE_UNVERIFIED, true, false) => phase,
+        (PASS | FAIL | PHASE_UNVERIFIED, true, true) => PHASE_UNVERIFIED,
+        _ => UNVERIFIED,
     }
 }
 

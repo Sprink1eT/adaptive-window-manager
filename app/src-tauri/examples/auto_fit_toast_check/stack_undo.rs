@@ -119,7 +119,7 @@ fn verify_effect(
     };
     if wrong {
         stages.effect = Verdict::Fail;
-        super::fail("stack_product_effect");
+        super::effect_failed("stack_product_effect");
     }
     super::unverified("stack_effect_readback_incomplete");
 }

@@ -398,9 +398,17 @@ impl Ctx {
 
 #[cfg(windows)]
 fn fail(code: &'static str) -> ! {
+    // 普通断言中止可能是阶段缺证，只有专用的效果检查能确认 FAIL。
+    unverified(code)
+}
+
+#[cfg(windows)]
+struct EffectFailed;
+
+#[cfg(windows)]
+fn effect_failed(code: &'static str) -> ! {
     eprintln!("FAIL code={code}");
-    // 阶段外层负责清理。只输出固定码，不经过打印任意 panic 负载的默认 hook。
-    std::panic::resume_unwind(Box::new(()))
+    std::panic::resume_unwind(Box::new(EffectFailed))
 }
 
 #[cfg(windows)]
@@ -505,11 +513,11 @@ fn primary_surface(ctx: &Ctx, handle: &tauri::AppHandle<tauri::Wry>) -> (Rect, f
 }
 
 #[cfg(windows)]
-fn finish_phases(work: impl FnOnce() -> Option<bool>, exit: impl FnOnce(i32)) {
+fn finish_phases(work: impl FnOnce() -> Option<i32>, exit: impl FnOnce(i32)) {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
         .ok()
         .flatten();
-    exit(result.map_or(2, |passed| i32::from(!passed)));
+    exit(result.unwrap_or(run_verdict::UNVERIFIED));
 }
 
 #[cfg(windows)]
@@ -521,7 +529,7 @@ fn run_phases(
     mode: receipt::Mode,
     cancelled: Arc<AtomicBool>,
     auxiliary_identities: Vec<WindowIdentity>,
-) -> Option<bool> {
+) -> Option<i32> {
     let mut ctx = Ctx {
         auxiliary_identities,
         runtime,
@@ -570,13 +578,20 @@ fn run_phases(
             ),
             _ => receipt::run(&mut ctx, &handle, baseline, mode),
         }
-    }))
-    .is_ok();
+    }));
+    let phase = if ctx.cancelled.load(Ordering::Acquire) {
+        run_verdict::PHASE_UNVERIFIED
+    } else {
+        match completed {
+            Ok(()) if ctx.failures.is_empty() => run_verdict::PASS,
+            Ok(()) => run_verdict::FAIL,
+            Err(payload) if payload.is::<EffectFailed>() => run_verdict::FAIL,
+            Err(_) => run_verdict::PHASE_UNVERIFIED,
+        }
+    };
     println!("STAGE name=shutdown");
     ctx.runtime.shutdown();
-    ctx.ui
-        .stop()
-        .then_some(completed && ctx.failures.is_empty() && !ctx.cancelled.load(Ordering::Acquire))
+    ctx.ui.stop().then_some(phase)
 }
 
 #[cfg(windows)]
@@ -618,18 +633,18 @@ fn startup_preflight(require_stack_diagnostics: bool) -> Result<(), &'static str
 
 #[cfg(windows)]
 fn run(mode: Option<receipt::Mode>) -> i32 {
-    std::panic::set_hook(Box::new(|_| eprintln!("FAIL code=unexpected_panic")));
+    std::panic::set_hook(Box::new(|_| eprintln!("UNVERIFIED code=unexpected_panic")));
     if let Err(code) = startup_preflight(matches!(mode, Some(receipt::Mode::Stack(_)))) {
-        eprintln!("FAIL code={code}");
-        return 1;
+        eprintln!("UNVERIFIED code={code}");
+        return run_verdict::UNVERIFIED;
     }
     println!("OBSERVED stage=startup_preflight embedded_assets=true required_handlers=true");
     if !wm_win::dpi::ensure_and_verify_pm_v2()
         .actual_level
         .is_pm_v2()
     {
-        eprintln!("FAIL code=pm_v2_unverified");
-        return 1;
+        eprintln!("UNVERIFIED code=pm_v2_unverified");
+        return run_verdict::UNVERIFIED;
     }
     let root_name = format!(
         "AdaptiveWM-auto-fit-toast-check-{}-{}",
@@ -637,8 +652,8 @@ fn run(mode: Option<receipt::Mode>) -> i32 {
         adaptive_wm::runtime::logging::now_ms()
     );
     let Ok(lock) = receipt::RunLock::acquire(&root_name) else {
-        eprintln!("FAIL code=measurement_lock_unavailable");
-        return 1;
+        eprintln!("UNVERIFIED code=measurement_lock_unavailable");
+        return run_verdict::UNVERIFIED;
     };
     std::thread::spawn(|| {
         std::thread::sleep(Duration::from_secs(120));
@@ -651,13 +666,13 @@ fn run(mode: Option<receipt::Mode>) -> i32 {
     let root = match fixture_cleanup::OwnedRoot::create(&root_name) {
         Ok(root) => root,
         Err(code) => {
-            eprintln!("FAIL code={code}");
-            return 1;
+            eprintln!("UNVERIFIED code={code}");
+            return run_verdict::UNVERIFIED;
         }
     };
     if root.verify_runtime_paths().is_err() {
-        eprintln!("FAIL code=isolated_runtime_path_identity");
-        return 1;
+        eprintln!("UNVERIFIED code=isolated_runtime_path_identity");
+        return run_verdict::UNVERIFIED;
     }
     let local_data = root.path().join("local");
     std::env::set_var("LOCALAPPDATA", &local_data);
@@ -673,7 +688,7 @@ fn run(mode: Option<receipt::Mode>) -> i32 {
                 runtime.shutdown();
                 result.unwrap_or(2)
             }
-            Err(_) => 1,
+            Err(_) => run_verdict::PHASE_UNVERIFIED,
         },
     };
     if code == retirement::EMPTY_INVENTORY_EARLY_FAILURE {
@@ -681,6 +696,7 @@ fn run(mode: Option<receipt::Mode>) -> i32 {
         code = retirement_rules::empty_inventory_code(1, true, empty);
         if code == 1 {
             println!("OBSERVED stage=webview_retirement inventory_empty=true profile_empty=true");
+            code = run_verdict::PHASE_UNVERIFIED;
         }
     }
     if matches!(
@@ -691,28 +707,29 @@ fn run(mode: Option<receipt::Mode>) -> i32 {
                 | receipt::Mode::Stack(_)
                 | receipt::Mode::FailedCard { .. }
         )
-    ) && !receipt::summarize_height_log(&root)
-        && code == 0
-    {
-        code = 1;
+    ) {
+        let log = receipt::summarize_height_log(&root);
+        if code == run_verdict::PASS {
+            code = log;
+        }
     }
     if code == 2 {
         eprintln!("UNVERIFIED stage=cleanup code=exit_or_fixture_cleanup_unverified");
-        return 1;
+        return run_verdict::UNVERIFIED;
     }
     if let Err(code) = root.finish() {
         eprintln!("UNVERIFIED stage=cleanup code={code}");
-        return 1;
+        return run_verdict::UNVERIFIED;
     }
     if !lock.release() {
         eprintln!("UNVERIFIED stage=cleanup code=measurement_lock_cleanup");
-        return 1;
+        return run_verdict::UNVERIFIED;
     }
     println!("PASS stage=cleanup isolated_root_removed=true lock_released=true");
     if code == 0 {
         println!("PASS 已完成本次明确选择的场景，且已确认清理");
     }
-    code
+    run_verdict::after_cleanup(code)
 }
 
 #[cfg(windows)]
@@ -814,8 +831,8 @@ fn main() {
                     "OBSERVED stage=startup_preflight embedded_assets=true required_handlers=true"
                 ),
                 Err(code) => {
-                    eprintln!("FAIL code={code}");
-                    std::process::exit(1);
+                    eprintln!("UNVERIFIED code={code}");
+                    std::process::exit(run_verdict::UNVERIFIED);
                 }
             }
         }
@@ -844,7 +861,7 @@ fn main() {
                 .count();
             if outside > 1 || open_main > 1 || outside + open_main != options.len() {
                 eprintln!("失败卡只接受明确指定的卡外点按和打开适窗选项");
-                std::process::exit(1);
+                std::process::exit(run_verdict::UNVERIFIED);
             }
             std::process::exit(run(Some(receipt::Mode::FailedCard {
                 outside: outside == 1,
@@ -859,7 +876,7 @@ fn main() {
         }
         _ => {
             eprintln!("需要另行取得开始授权，并明确指定单个 --start 场景");
-            std::process::exit(1);
+            std::process::exit(run_verdict::UNVERIFIED);
         }
     }
 }
@@ -867,7 +884,7 @@ fn main() {
 #[cfg(not(windows))]
 fn main() {
     eprintln!("此检查仅适用于 Windows");
-    std::process::exit(1);
+    std::process::exit(2);
 }
 
 #[cfg(all(test, windows))]

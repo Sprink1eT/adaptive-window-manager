@@ -119,11 +119,9 @@ function arm(token: number, old: DiagnosticCardMark, current: DiagnosticCardMark
   const armedAt = performance.now();
   let pointer: number | undefined;
   const accept = (event: PointerEvent, down: boolean) => {
-    const mark = rendered.get(nodes[1])?.mark;
     const elapsed = event.timeStamp - armedAt;
     const target = event.target;
-    if (state.invalid || mark === undefined || !sameRound(mark, current) ||
-        nodes[1].getAttribute("data-phase") !== "shown" || !button.isConnected ||
+    if (state.invalid || witness(nodes[1], current, "shown") === 0 || !button.isConnected ||
         !event.isTrusted || event.pointerType !== "mouse" || !event.isPrimary ||
         event.button !== 0 || event.buttons !== (down ? 1 : 0) ||
         !(target instanceof Node && button.contains(target)) ||
@@ -142,9 +140,19 @@ function arm(token: number, old: DiagnosticCardMark, current: DiagnosticCardMark
       state.invalid = true;
     }
   };
-  button.addEventListener("pointerdown", (event) => accept(event as PointerEvent, true), { signal: abort.signal });
-  button.addEventListener("pointerup", (event) => accept(event as PointerEvent, false), { signal: abort.signal });
-  button.addEventListener("pointercancel", () => { state.invalid = true; }, { signal: abort.signal });
+  // 捕获本场卡内按下及已开始配对的抬起，避免同一用户随后点对按钮时补出假回执。
+  const options = { capture: true, signal: abort.signal };
+  const hitsCard = (target: EventTarget | null) =>
+    target instanceof Element && target.closest(".toast-stack > .toast-card") !== null;
+  document.addEventListener("pointerdown", (event) => {
+    if (event.isTrusted && (hitsCard(event.target) || pointer !== undefined)) accept(event, true);
+  }, options);
+  document.addEventListener("pointerup", (event) => {
+    if (event.isTrusted && (hitsCard(event.target) || pointer !== undefined)) accept(event, false);
+  }, options);
+  document.addEventListener("pointercancel", (event) => {
+    if (event.isTrusted && pointer !== undefined && event.pointerId === pointer) state.invalid = true;
+  }, options);
   return true;
 }
 

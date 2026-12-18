@@ -571,11 +571,7 @@ pub(super) fn undo(
         }
         std::thread::sleep(Duration::from_millis(25));
     }
-    ctx.check(
-        expected.failure,
-        false,
-        "缺当前提示消费、靶窗回读或前台保持证据",
-    );
+    super::unverified(expected.failure);
 }
 
 fn restored_both_frames(original: &WindowSnapshot) -> bool {
@@ -590,21 +586,23 @@ fn restored_both_frames(original: &WindowSnapshot) -> bool {
     })
 }
 
-pub(super) fn summarize_height_log(root: &super::fixture_cleanup::OwnedRoot) -> bool {
+pub(super) fn summarize_height_log(root: &super::fixture_cleanup::OwnedRoot) -> i32 {
+    use super::run_verdict::{FAIL, PASS, PHASE_UNVERIFIED};
+
     let Ok(mut file) = root.open_height_log() else {
         println!("UNVERIFIED code=height_log_unavailable");
-        return false;
+        return PHASE_UNVERIFIED;
     };
     let first = read_height_log(&mut file);
     // 高度日志由异步阻塞线程写盘，停机没有 drain 屏障。只以同一文件句柄有限复读。
     std::thread::sleep(Duration::from_millis(150));
     if root.verify_runtime_paths().is_err() {
         println!("UNVERIFIED code=height_log_identity_changed");
-        return false;
+        return PHASE_UNVERIFIED;
     }
     let Some(last) = read_height_log(&mut file) else {
         println!("UNVERIFIED code=height_log_unreadable");
-        return false;
+        return PHASE_UNVERIFIED;
     };
     let stable = first.as_ref() == Some(&last);
     let counts = last.0;
@@ -617,17 +615,17 @@ pub(super) fn summarize_height_log(root: &super::fixture_cleanup::OwnedRoot) -> 
         || first.is_some_and(|(counts, _)| counts.internal != 0 || counts.epoch != 0)
     {
         eprintln!("FAIL code=height_log_invalid");
-        return false;
+        return FAIL;
     }
     if !stable {
         println!("UNVERIFIED code=height_log_snapshot_changed");
-        return false;
+        return PHASE_UNVERIFIED;
     }
     if counts.verified == 0 {
         println!("UNVERIFIED code=height_log_no_verified_outcomes");
-        return false;
+        return PHASE_UNVERIFIED;
     }
-    true
+    PASS
 }
 
 fn read_height_log(file: &mut File) -> Option<(HeightLogCounts, u64)> {
