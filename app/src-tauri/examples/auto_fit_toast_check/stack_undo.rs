@@ -15,6 +15,7 @@ const POLL: Duration = Duration::from_millis(25);
 pub(super) struct UndoCheck<'a> {
     pub(super) toast: &'a AutoFitToastSnapshot,
     pub(super) cue: &'a super::stack_draw::Cue,
+    pub(super) client: wm_core::frame_geometry::Rect,
     pub(super) old_adapted: WindowSnapshot,
     pub(super) new_original: WindowSnapshot,
     pub(super) lower_identity: WindowIdentity,
@@ -124,22 +125,33 @@ fn await_pair(
     while Instant::now() < check.deadline {
         check_focus(ctx, probe, check);
         check_cue(token, check);
-        if let Some(receipt) = probe.receipt(token, check.deadline) {
-            if receipt.invalid {
-                return None;
+        if !probe.client_matches(check.client) {
+            super::unverified("stack_client_changed_after_arm");
+        }
+        let receipt = probe.receipt(token, check.deadline, check.client);
+        if !probe.client_matches(check.client) {
+            super::unverified("stack_client_changed_after_arm");
+        }
+        let Some(receipt) = receipt else {
+            super::unverified("stack_click_client_evidence_missing");
+        };
+        if receipt.invalid {
+            return None;
+        }
+        if receipt.paired(token, allowance) {
+            check_focus(ctx, probe, check);
+            check_cue(token, check);
+            if !probe.client_matches(check.client) {
+                super::unverified("stack_client_changed_after_arm");
             }
-            if receipt.paired(token, allowance) {
-                stages.button = true;
-                check_focus(ctx, probe, check);
-                check_cue(token, check);
-                stages.cue = true;
-                println!("OBSERVED stage=stack_button_pair role=current generation=2 down_ms={:.1} down_revision={} down_phase=shown up_ms={:.1}",
-                    receipt.down_ms?, receipt.down_revision?, receipt.up_ms?);
-                return Some(());
-            }
-            if receipt.down_ms.is_some() {
-                check_cue(token, check);
-            }
+            stages.button = true;
+            stages.cue = true;
+            println!("OBSERVED stage=stack_button_pair role=current generation=2 down_ms={:.1} down_revision={} down_phase=shown up_ms={:.1}",
+                receipt.down_ms?, receipt.down_revision?, receipt.up_ms?);
+            return Some(());
+        }
+        if receipt.down_ms.is_some() {
+            check_cue(token, check);
         }
         std::thread::sleep(POLL);
     }

@@ -382,6 +382,7 @@ impl<'a> Scene<'a> {
         Probe {
             app: self.handle,
             hwnd: host.hwnd,
+            identity: host.identity,
             host: host.rect,
             lower: self.lower.hwnd,
             scale,
@@ -441,7 +442,7 @@ impl<'a> Scene<'a> {
         (mut host, deadline): (BoundWindow, Instant),
         scale: f64,
         arm_undo: bool,
-    ) -> (BoundWindow, Option<(u64, Instant)>) {
+    ) -> (BoundWindow, Option<(super::stack_layout::Arm, Instant)>) {
         let mut waiting_for = "stack_layout_initial_sample";
         while Instant::now() < deadline {
             let (before, current) = self.verify_layout_basis(ctx, first, second, host);
@@ -494,9 +495,10 @@ impl<'a> Scene<'a> {
         first: &Target,
         second: &Target,
         probe: &Probe<'_>,
-        ((token, deadline), layout_deadline): ((u64, Instant), Instant),
+        ((arm, deadline), layout_deadline): ((super::stack_layout::Arm, Instant), Instant),
         stages: &mut stack_undo::Stages,
     ) {
+        let token = arm.token;
         let cutoff = layout_deadline.min(deadline);
         let focus_lost = self
             .focus_lost
@@ -521,6 +523,7 @@ impl<'a> Scene<'a> {
             token,
             || {
                 request.live()
+                    && probe.client_matches(arm.client)
                     && now_ms() < first.expiry
                     && ctx
                         .runtime
@@ -529,7 +532,7 @@ impl<'a> Scene<'a> {
             },
             || ctx.ui.draw_stack_cue(request.clone()),
             |cue| cue.check(token),
-            |generation| probe.open_after_draw(generation, cutoff),
+            |generation| probe.open_after_draw(generation, cutoff, arm.client),
         )
         .unwrap_or_else(|code| super::unverified(code));
         println!("OBSERVED stage=stack_invitation_drawn generation={token}");
@@ -541,6 +544,7 @@ impl<'a> Scene<'a> {
             UndoCheck {
                 toast: &second.toast,
                 cue: &cue,
+                client: arm.client,
                 old_adapted: first.adapted_snapshot,
                 new_original: second.original,
                 lower_identity: self.lower.identity,

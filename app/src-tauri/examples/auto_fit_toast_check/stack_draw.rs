@@ -207,19 +207,23 @@ fn clip_covers(dc: *mut c_void, width: i32, height: i32) -> bool {
     )
 }
 
-fn matches_client(child: usize, region: Rect) -> bool {
-    let hwnd = child as *mut c_void;
+pub(super) fn client_rect(hwnd: usize) -> Option<Rect> {
     let mut bounds = Bounds::default();
     let mut origin = Point::default();
-    ui::is_visible(child)
-        && unsafe {
-            GetClientRect(hwnd, &mut bounds) != 0 && ClientToScreen(hwnd, &mut origin) != 0
-        }
-        && bounds.left == 0
-        && bounds.top == 0
-        && bounds.right == region.width
-        && bounds.bottom == region.height
-        && (origin.x, origin.y) == (region.x, region.y)
+    let hwnd = hwnd as *mut c_void;
+    let valid =
+        unsafe { GetClientRect(hwnd, &mut bounds) != 0 && ClientToScreen(hwnd, &mut origin) != 0 };
+    (valid && bounds.left == 0 && bounds.top == 0 && bounds.right > 0 && bounds.bottom > 0)
+        .then_some(Rect {
+            x: origin.x,
+            y: origin.y,
+            width: bounds.right,
+            height: bounds.bottom,
+        })
+}
+
+fn matches_client(child: usize, region: Rect) -> bool {
+    ui::is_visible(child) && client_rect(child) == Some(region)
 }
 
 fn paint(

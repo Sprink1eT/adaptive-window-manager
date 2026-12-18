@@ -8,8 +8,12 @@ use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use tauri::Manager;
 use webview2_com::ExecuteScriptCompletedHandler;
-use windows_core::PCWSTR;
+use webview2_com::Microsoft::Web::WebView2::Win32::{
+    ICoreWebView2Controller, ICoreWebView2Controller3, COREWEBVIEW2_BOUNDS_MODE_USE_RAW_PIXELS,
+};
+use windows_core::{Interface, PCWSTR};
 use wm_core::frame_geometry::Rect;
+use wm_win::window_snapshot::WindowIdentity;
 
 use super::stack_gate::{self, LayoutDecision, Sample, StageEvidence};
 use super::ui;
@@ -35,35 +39,70 @@ fn mark(toast: &AutoFitToastSnapshot) -> (&str, &str, u64, u64) {
 pub(super) struct Probe<'a> {
     pub(super) app: &'a tauri::AppHandle,
     pub(super) hwnd: usize,
+    pub(super) identity: WindowIdentity,
     pub(super) host: Rect,
     pub(super) lower: usize,
     pub(super) scale: f64,
 }
 
+pub(super) struct Arm {
+    pub(super) token: u64,
+    pub(super) client: Rect,
+}
+
 impl Probe<'_> {
+    fn client(&self) -> Option<Rect> {
+        let own =
+            || ui::is_visible(self.hwnd) && ui::owned_identity(self.hwnd) == Some(self.identity);
+        if !own() {
+            return None;
+        }
+        let client = super::stack_draw::client_rect(self.hwnd)?;
+        own().then_some(client)
+    }
+
+    pub(super) fn client_matches(&self, client: Rect) -> bool {
+        self.client() == Some(client)
+    }
+
     fn query<T: DeserializeOwned + Send + 'static>(
         &self,
         call: &str,
         deadline: Instant,
+        client: Option<Rect>,
     ) -> Option<T> {
         let deadline = deadline.min(Instant::now() + CALLBACK_MAX);
+        if client.is_some_and(|expected| !self.client_matches(expected)) {
+            return None;
+        }
         let view = self.app.get_webview_window("auto-fit-toast")?;
         if view.hwnd().ok()?.0 as usize != self.hwnd {
             return None;
         }
         let script = format!("globalThis.{ASSET_MARKER}?.{call} ?? null");
         let (send, reply) = channel();
+        let (hwnd, identity) = (self.hwnd, self.identity);
         view.with_webview(move |platform| unsafe {
-            if Instant::now() >= deadline {
+            if Instant::now() >= deadline || ui::owned_identity(hwnd) != Some(identity) {
                 return;
             }
-            let Ok(webview) = platform.controller().CoreWebView2() else {
+            let controller = platform.controller();
+            if client.is_some_and(|expected| !owns_viewport(&controller, hwnd, identity, expected))
+            {
+                return;
+            }
+            let Ok(webview) = controller.CoreWebView2() else {
                 return;
             };
             let script: Vec<u16> = script.encode_utf16().chain(Some(0)).collect();
             let completed = ExecuteScriptCompletedHandler::create(Box::new(move |status, json| {
+                let valid = Instant::now() < deadline
+                    && client.is_none_or(|expected| {
+                        owns_viewport(&controller, hwnd, identity, expected)
+                    });
                 let answer = status
                     .ok()
+                    .filter(|()| valid)
                     .and_then(|()| serde_json::from_str::<Option<T>>(&json).ok())
                     .flatten();
                 let _ = send.send(answer);
@@ -75,7 +114,8 @@ impl Probe<'_> {
         let answer = reply
             .recv_timeout(deadline.checked_duration_since(Instant::now())?)
             .ok()??;
-        (Instant::now() < deadline).then_some(answer)
+        (Instant::now() < deadline && client.is_none_or(|expected| self.client_matches(expected)))
+            .then_some(answer)
     }
 
     pub(super) fn first_is_rendered(&self, old: &AutoFitToastSnapshot, deadline: Instant) -> bool {
@@ -89,7 +129,7 @@ impl Probe<'_> {
         let Ok(mark) = serde_json::to_string(&mark(old)) else {
             return false;
         };
-        self.query::<First>(&format!("first({token},{mark})"), deadline)
+        self.query::<First>(&format!("first({token},{mark})"), deadline, None)
             .is_some_and(|value| value.token == token && value.matched)
     }
 
@@ -104,7 +144,11 @@ impl Probe<'_> {
         let Some(marks) = marks(old, current) else {
             return StageEvidence::Reject("stack_layout_marks_unavailable");
         };
+        let Some(client) = self.client() else {
+            return StageEvidence::Reject("stack_client_unverified");
+        };
         self.measurement(
+            client,
             &format!("measure({token},{marks})"),
             token,
             deadline,
@@ -115,6 +159,7 @@ impl Probe<'_> {
 
     fn measurement(
         &self,
+        client: Rect,
         call: &str,
         token: u64,
         deadline: Instant,
@@ -122,7 +167,7 @@ impl Probe<'_> {
         arm: bool,
     ) -> StageEvidence<()> {
         let start = Instant::now();
-        let layout = match self.query::<LayoutReply>(call, deadline) {
+        let layout = match self.query::<LayoutReply>(call, deadline, Some(client)) {
             Some(LayoutReply::Measured(layout)) => layout,
             Some(LayoutReply::Rejected {
                 failure: ArmFailure::CardCount,
@@ -137,9 +182,12 @@ impl Probe<'_> {
                 })
             }
         };
-        let host_matches = layout.matches_host(self.host, self.scale);
-        let viewport_short = layout.viewport_short(self.host, self.scale);
-        let native_hit = layout.button_point.and_then(|point| self.hit(point)) == Some(self.hwnd);
+        let host_matches = layout.matches_host(client, self.scale);
+        let viewport_short = layout.viewport_short(client, self.scale);
+        let native_hit = layout
+            .button_point
+            .and_then(|point| self.hit(client, point))
+            == Some(self.hwnd);
         let compatible = host_matches || viewport_short;
         let evidence = Sample {
             token: layout.token,
@@ -152,7 +200,7 @@ impl Probe<'_> {
             undo_selected,
             gap_lower_hit: !undo_selected
                 && layout.gap_clear
-                && self.hit(layout.gap) == Some(self.lower),
+                && self.hit(client, layout.gap) == Some(self.lower),
             pending_height: compatible
                 && !layout.ancestor_clipped
                 && (layout.pending_height || viewport_short),
@@ -161,17 +209,19 @@ impl Probe<'_> {
         let remaining = millis(deadline.saturating_duration_since(start));
         let failure = stack_gate::layout_failure(evidence, token, remaining);
         let decision = stack_gate::decide_layout(Some(evidence), token, remaining);
+        let client_contains = layout.client_contains(client, self.scale);
         let reason = match decision {
             LayoutDecision::PendingHeight if evidence.animating => "stack_layout_animation",
             LayoutDecision::PendingHeight if viewport_short => "stack_layout_viewport_short",
             LayoutDecision::PendingHeight => "stack_layout_card_bottom_outside_viewport",
             LayoutDecision::PendingRevision => "stack_layout_current_revision_pending",
             LayoutDecision::Unverified => failure.unwrap_or("stack_layout_unverified"),
+            LayoutDecision::Ready if !client_contains => "stack_cards_outside_client",
             LayoutDecision::Ready if arm && !layout.armed => "stack_arm_dom_rejected",
             LayoutDecision::Ready => "stack_layout_ready",
         };
         layout.log(
-            self.host,
+            client,
             self.scale,
             Observation {
                 arm,
@@ -185,6 +235,7 @@ impl Probe<'_> {
             return StageEvidence::Reject(code);
         }
         match decision {
+            LayoutDecision::Ready if !client_contains => StageEvidence::Reject(reason),
             LayoutDecision::Ready if arm && !layout.armed => {
                 StageEvidence::Reject("stack_arm_dom_rejected")
             }
@@ -214,32 +265,53 @@ impl Probe<'_> {
         current: &AutoFitToastSnapshot,
         layout_deadline: Instant,
         click_deadline: Instant,
-    ) -> StageEvidence<u64> {
+    ) -> StageEvidence<Arm> {
         let token = token();
         let Some((marks, remaining)) =
             marks(old, current).zip(click_deadline.checked_duration_since(Instant::now()))
         else {
             return StageEvidence::Reject("stack_arm_marks_or_deadline");
         };
+        let Some(client) = self.client() else {
+            return StageEvidence::Reject("stack_client_unverified");
+        };
+        let Ok(physical) = serde_json::to_string(&(client.width, client.height, self.scale)) else {
+            return StageEvidence::Reject("stack_client_unverified");
+        };
         match self.measurement(
-            &format!("arm({token},{marks},{})", millis(remaining)),
+            client,
+            &format!("arm({token},{marks},{},{physical})", millis(remaining)),
             token,
             layout_deadline,
             true,
             true,
         ) {
-            StageEvidence::Ready(()) => StageEvidence::Ready(token),
+            StageEvidence::Ready(()) => StageEvidence::Ready(Arm { token, client }),
             StageEvidence::Retry(reason) => StageEvidence::Retry(reason),
             StageEvidence::Reject(code) => StageEvidence::Reject(code),
         }
     }
 
-    pub(super) fn open_after_draw(&self, token: u64, deadline: Instant) -> Option<u64> {
-        self.query(&format!("{PRESENTATION_MARKER}({token})"), deadline)
+    pub(super) fn open_after_draw(
+        &self,
+        token: u64,
+        deadline: Instant,
+        client: Rect,
+    ) -> Option<u64> {
+        self.query(
+            &format!("{PRESENTATION_MARKER}({token})"),
+            deadline,
+            Some(client),
+        )
     }
 
-    pub(super) fn receipt(&self, token: u64, deadline: Instant) -> Option<stack_gate::Receipt> {
-        let result: Click = self.query(&format!("read({token})"), deadline)?;
+    pub(super) fn receipt(
+        &self,
+        token: u64,
+        deadline: Instant,
+        client: Rect,
+    ) -> Option<stack_gate::Receipt> {
+        let result: Click = self.query(&format!("read({token})"), deadline, Some(client))?;
         Some(stack_gate::Receipt {
             token: result.token,
             down_ms: result.down_ms,
@@ -250,16 +322,60 @@ impl Probe<'_> {
         })
     }
 
-    fn hit(&self, point: [f64; 2]) -> Option<usize> {
+    fn hit(&self, client: Rect, point: [f64; 2]) -> Option<usize> {
         let [x, y] = point.map(|position| (position * self.scale).floor() as i32);
-        if !(0..self.host.width).contains(&x) || !(0..self.host.height).contains(&y) {
+        if !(0..client.width).contains(&x) || !(0..client.height).contains(&y) {
             return None;
         }
         Some(ui::window_at(
-            self.host.x.checked_add(x)?,
-            self.host.y.checked_add(y)?,
+            client.x.checked_add(x)?,
+            client.y.checked_add(y)?,
         ))
     }
+}
+
+#[link(name = "user32")]
+extern "system" {
+    fn IsChild(parent: *mut std::ffi::c_void, candidate: *mut std::ffi::c_void) -> i32;
+}
+
+fn owns_viewport(
+    controller: &ICoreWebView2Controller,
+    hwnd: usize,
+    identity: WindowIdentity,
+    client: Rect,
+) -> bool {
+    if ui::owned_identity(hwnd) != Some(identity)
+        || super::stack_draw::client_rect(hwnd) != Some(client)
+    {
+        return false;
+    }
+    let Ok(geometry) = controller.cast::<ICoreWebView2Controller3>() else {
+        return false;
+    };
+    let mut mode = Default::default();
+    let mut parent = Default::default();
+    let mut bounds = Default::default();
+    let mut zoom = 0.0;
+    let read = unsafe {
+        geometry.BoundsMode(&mut mode).is_ok()
+            && controller.ParentWindow(&mut parent).is_ok()
+            && controller.Bounds(&mut bounds).is_ok()
+            && controller.ZoomFactor(&mut zoom).is_ok()
+    };
+    if !read
+        || mode != COREWEBVIEW2_BOUNDS_MODE_USE_RAW_PIXELS
+        || zoom != 1.0
+        || bounds.left != 0
+        || bounds.top != 0
+        || bounds.right != client.width
+        || bounds.bottom != client.height
+    {
+        return false;
+    }
+    let known_parent =
+        parent.0 as usize == hwnd || unsafe { IsChild(hwnd as *mut _, parent.0) != 0 };
+    known_parent && super::stack_draw::client_rect(parent.0 as usize) == Some(client)
 }
 
 fn marks(old: &AutoFitToastSnapshot, current: &AutoFitToastSnapshot) -> Option<String> {
@@ -353,6 +469,10 @@ impl Layout {
         );
     }
 
+    fn client_contains(&self, client: Rect, scale: f64) -> bool {
+        cards_inside_client(self.card_rects, client, scale)
+    }
+
     fn matches_width(&self, host: Rect, scale: f64) -> bool {
         self.dpr == scale && (self.viewport[0] * scale - f64::from(host.width)).abs() <= 1.0
     }
@@ -369,6 +489,29 @@ impl Layout {
     }
 }
 
+fn cards_inside_client(cards: [[f64; 4]; 2], client: Rect, scale: f64) -> bool {
+    if !scale.is_finite() || scale <= 0.0 || client.width <= 0 || client.height <= 0 {
+        return false;
+    }
+    cards.iter().all(|edges| {
+        let [left, top, right, bottom] = edges.map(|edge| edge * scale);
+        left < right
+            && top < bottom
+            && within_client_axis(left, right, client.width)
+            && within_client_axis(top, bottom, client.height)
+    })
+}
+
+// Blink 的布局边经单精度坐标输出。允许一次 f32 相对尾差，
+// 上限为 1/4096 物理像素，任何实际的整像素裁切都不在预算内。
+fn within_client_axis(start: f64, end: f64, extent: i32) -> bool {
+    let tail = |edge: f64| (edge.abs().max(1.0) * f64::from(f32::EPSILON)).min(1.0 / 4096.0);
+    start.is_finite()
+        && end.is_finite()
+        && start >= -tail(start)
+        && end <= f64::from(extent) + tail(end)
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Click {
@@ -378,4 +521,46 @@ struct Click {
     down_phase: Option<AutoFitToastPhase>,
     up_ms: Option<f64>,
     invalid: bool,
+}
+
+#[cfg(test)]
+mod client_edges_tests {
+    use super::*;
+
+    #[test]
+    fn actual_105_tail_and_107_fit_but_106_crops() {
+        let client = |height| Rect {
+            x: 2050,
+            y: 980,
+            width: 480,
+            height,
+        };
+        let edges = |bottom| [[0.0, 2.0, 320.0, 30.0], [0.0, 34.0, 320.0, bottom]];
+        assert!(cards_inside_client(
+            edges(70.00000381469727),
+            client(105),
+            1.5
+        ));
+        assert!(cards_inside_client(edges(107.0 / 1.5), client(107), 1.5));
+        assert!(cards_inside_client(edges(106.0 / 1.5), client(106), 1.5));
+        assert!(!cards_inside_client(edges(107.0 / 1.5), client(106), 1.5));
+        assert!(!cards_inside_client(edges(106.125 / 1.5), client(106), 1.5));
+    }
+
+    #[test]
+    fn either_card_can_cross_any_client_edge() {
+        let client = Rect {
+            x: -480,
+            y: 20,
+            width: 480,
+            height: 105,
+        };
+        for card in 0..2 {
+            for (edge, value) in [-0.1, -0.1, 320.1, 70.1].into_iter().enumerate() {
+                let mut valid = [[0.0, 0.0, 320.0, 32.0], [0.0, 34.0, 320.0, 70.0]];
+                valid[card][edge] = value;
+                assert!(!cards_inside_client(valid, client, 1.5));
+            }
+        }
+    }
 }

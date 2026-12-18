@@ -168,23 +168,42 @@ let receipt: Receipt | undefined;
 let listeners: AbortController | undefined;
 let presentedAt: number | null = null;
 let activateAfterDraw: ((generation: number) => number | null) | undefined;
+let checkArmedLayout: (() => void) | undefined;
+type PhysicalClient = readonly [number, number, number];
+
+function cardEdgesInClient(layout: NonNullable<ReturnType<typeof measure>>, client: PhysicalClient): boolean {
+  const [width, height, scale] = client;
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0 ||
+      !Number.isFinite(scale) || scale <= 0 || layout.dpr !== scale) return false;
+  // 与 Rust 一致，只留一次 f32 相对尾差的预算，上限为 1/4096 物理像素。
+  const tail = (edge: number) => Math.min(Math.max(1, Math.abs(edge)) * 2 ** -23, 1 / 4096);
+  const axis = (start: number, end: number, extent: number) =>
+    Number.isFinite(start) && Number.isFinite(end) && start < end &&
+    start >= -tail(start) && end <= extent + tail(end);
+  return layout.cardRects.every((edges) => {
+    const [left, top, right, bottom] = edges.map((edge) => edge * scale);
+    return axis(left, right, width) && axis(top, bottom, height);
+  });
+}
 
 // Rust 仅在当前提示的绘制回执通过后调用。输入下界只取 WebView 的同一个单调时钟。
 export function markDiagnosticPresentation(token: number): number | null {
   return activateAfterDraw?.(token) ?? null;
 }
 
-function arm(token: number, old: DiagnosticCardMark, current: DiagnosticCardMark, limitMs: number) {
+function arm(token: number, old: DiagnosticCardMark, current: DiagnosticCardMark, limitMs: number, client: PhysicalClient) {
   listeners?.abort();
   receipt = undefined;
   presentedAt = null;
   activateAfterDraw = undefined;
+  checkArmedLayout = undefined;
   const nodes = cards();
   const layout = measure(token, old, current);
   const button = nodes[1]?.querySelector("button.button--primary:enabled");
   if (layout === null) return { failure: "card_count" };
   if (layout.animating || layout.pendingHeight || layout.pendingRevision || layout.cards[0][0] !== 0 || layout.cards[1][0] !== 1 ||
-      !layout.complete || !layout.separated || !layout.buttonHit || !button) return { ...layout, armed: false };
+      !layout.complete || !layout.separated || !layout.buttonHit || !button ||
+      !client || !cardEdgesInClient(layout, client)) return { ...layout, armed: false };
   const state: Receipt = { token, downMs: null, downRevision: null, downPhase: null, upMs: null, invalid: false };
   receipt = state;
   const abort = new AbortController();
@@ -193,8 +212,11 @@ function arm(token: number, old: DiagnosticCardMark, current: DiagnosticCardMark
   const livePair = () => {
     const live = measure(token, old, current);
     return live !== null && !live.animating && !live.pendingHeight && live.complete &&
-      live.separated && live.buttonHit && live.cards[0][0] === 0 && live.cards[1][0] === 1 &&
+      live.separated && live.buttonHit && cardEdgesInClient(live, client) && live.cards[0][0] === 0 && live.cards[1][0] === 1 &&
       nodes[1]?.querySelector("button.button--primary:enabled") === button;
+  };
+  checkArmedLayout = () => {
+    if (!state.invalid && state.upMs === null && !livePair()) state.invalid = true;
   };
   activateAfterDraw = (generation) => {
     const now = performance.now();
@@ -264,6 +286,10 @@ Object.defineProperty(globalThis, "__awmToastStackCheck", {
     measure,
     arm,
     markDiagnosticPresentation,
-    read: (token: number) => receipt?.token === token ? receipt : null,
+    read(token: number) {
+      if (receipt?.token !== token) return null;
+      checkArmedLayout?.();
+      return receipt;
+    },
   },
 });

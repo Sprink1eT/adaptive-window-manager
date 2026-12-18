@@ -87,7 +87,12 @@ describe("双卡按钮可信回执", () => {
   const older: Mark = ["click-session", "old", 1, 1];
   const current: Mark = ["click-session", "current", 2, 2];
 
-  async function armReceipt(mockPresented = true) {
+  async function armReceipt(mockPresented = true, clientAtArm?: [number, number, number]) {
+    const physicalClient = (): [number, number, number] => [
+      Math.ceil((window.visualViewport?.width ?? innerWidth) * devicePixelRatio),
+      Math.ceil((window.visualViewport?.height ?? innerHeight) * devicePixelRatio),
+      devicePixelRatio,
+    ];
     const { bindDiagnosticCard } = await import("./diagnostic-card-witness");
     const bridge = (globalThis as unknown as {
       __awmToastStackCheck: {
@@ -135,7 +140,7 @@ describe("双卡按钮可信回执", () => {
       original.call(this, type, listener, options);
     };
     try {
-      expect(bridge.arm(14, older, current, 1_000)).toMatchObject({ armed: true });
+      expect(bridge.arm(14, older, current, 1_000, clientAtArm ?? physicalClient())).toMatchObject({ armed: true });
     } finally {
       EventTarget.prototype.addEventListener = original;
     }
@@ -167,7 +172,7 @@ describe("双卡按钮可信回执", () => {
         }
       },
       wrongGeneration: () => bridge.markDiagnosticPresentation(13),
-      rearm: (client?: [number, number, number]) => bridge.arm(14, older, current, 1_000, client),
+      rearm: (client?: [number, number, number]) => bridge.arm(14, older, current, 1_000, client ?? physicalClient()),
       diagnosticGeometry: (height: number) => {
         oldCard.getBoundingClientRect = () => new DOMRect(10, 0, 100, 35);
         currentCard.getBoundingClientRect = () => new DOMRect(10, 37, 100, height);
@@ -187,6 +192,7 @@ describe("双卡按钮可信回执", () => {
       clipByViewport: () => {
         currentCard.getBoundingClientRect = () => new DOMRect(10, 35, 100, innerHeight);
       },
+      moveCurrentBottom: (bottom: number) => { currentCard.getBoundingClientRect = () => new DOMRect(10, 35, 100, bottom - 35); },
       restoreCurrentBounds: () => { currentCard.getBoundingClientRect = () => new DOMRect(10, 35, 100, 25); },
       clipOlder: () => { oldCard.getBoundingClientRect = () => new DOMRect(-10, 10, 100, 20); },
       removeOlder: () => oldCard.remove(),
@@ -368,6 +374,28 @@ describe("双卡按钮可信回执", () => {
       }
     },
   );
+
+  it("布防后客户区越界锁存，即使恢复也不能激活", async () => {
+    const r = await armReceipt(false, [200, 60, 1]);
+    try {
+      r.moveCurrentBottom(61);
+      expect(r.read()?.invalid).toBe(true);
+      r.restoreCurrentBounds();
+      expect(r.presented()).toBeNull();
+    } finally { r.dispose(); }
+  });
+
+  it.each(["按下", "抬起"] as const)("%s时越过真实客户区不能补点", async (when) => {
+    const r = await armReceipt(true, [200, 60, 1]);
+    try {
+      if (when === "按下") r.moveCurrentBottom(60.125);
+      r.emit("pointerdown", r.button, 85);
+      if (when === "抬起") r.moveCurrentBottom(60.125);
+      r.emit("pointerup", r.button, 85, 20);
+      r.restoreCurrentBounds();
+      expect(r.read()).toMatchObject({ invalid: true, upMs: null });
+    } finally { r.dispose(); }
+  });
 
   it("新卡同轮修订滞后与旧卡修订错配给不同证据", async () => {
     const r = await armReceipt();
