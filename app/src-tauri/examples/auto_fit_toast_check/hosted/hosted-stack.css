@@ -1,0 +1,7 @@
+/* 仅托管裁切反例，生产样式不变。 */
+body[data-hosted-clip="true"] .toast-stack {
+  min-height: 0;
+  height: 18px;
+  justify-content: flex-start;
+  overflow: clip;
+}
