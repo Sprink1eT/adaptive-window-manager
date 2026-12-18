@@ -91,7 +91,7 @@ describe("双卡按钮可信回执", () => {
     const { bindDiagnosticCard } = await import("./diagnostic-card-witness");
     const bridge = (globalThis as unknown as {
       __awmToastStackCheck: {
-        arm(token: number, old: Mark, current: Mark, limitMs: number): {
+        arm(token: number, old: Mark, current: Mark, limitMs: number, client?: [number, number, number]): {
           armed?: boolean; pendingHeight?: boolean; complete?: boolean; cards?: number[][];
           pendingRevision?: boolean; oldRevisionMatches?: boolean; currentRevisionMatches?: boolean;
           viewport?: number[]; naturalHeight?: number | null; animating?: boolean; ancestorClipped?: boolean;
@@ -167,7 +167,7 @@ describe("双卡按钮可信回执", () => {
         }
       },
       wrongGeneration: () => bridge.markDiagnosticPresentation(13),
-      rearm: () => bridge.arm(14, older, current, 1_000),
+      rearm: (client?: [number, number, number]) => bridge.arm(14, older, current, 1_000, client),
       diagnosticGeometry: (height: number) => {
         oldCard.getBoundingClientRect = () => new DOMRect(10, 0, 100, 35);
         currentCard.getBoundingClientRect = () => new DOMRect(10, 37, 100, height);
@@ -343,6 +343,31 @@ describe("双卡按钮可信回执", () => {
       r.dispose();
     }
   });
+
+  it.each([["106 裁去整数一像素", 106, 107 / 1.5, 107 / 1.5, false],
+    ["106 裁去分数像素", 106, 107 / 1.5, 106.125 / 1.5, false],
+    ["106 客户区完整", 106, 107 / 1.5, 106 / 1.5, true],
+    ["105 实测尾差", 105, 70, 70.00000381469727, true],
+    ["107 正常", 107, 107 / 1.5, 107 / 1.5, true]] as const)(
+    "%s 根据独立物理客户区布防", async (_name, height, viewport, bottom, armed) => {
+      const r = await armReceipt();
+      const keys = ["innerHeight", "visualViewport", "devicePixelRatio"] as const;
+      const previous = keys.map((key) => Object.getOwnPropertyDescriptor(globalThis, key));
+      try {
+        const values = [Math.floor(viewport), { width: innerWidth, height: viewport, scale: 1, offsetLeft: 0, offsetTop: 0 }, 1.5];
+        keys.forEach((key, index) => Object.defineProperty(globalThis, key, { configurable: true, value: values[index] }));
+        r.diagnosticGeometry(bottom - 37);
+        expect(r.rearm([innerWidth * 1.5, height, 1.5])).toMatchObject({ armed });
+      } finally {
+        keys.forEach((key, index) => {
+          const descriptor = previous[index];
+          if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+          else Reflect.deleteProperty(globalThis, key);
+        });
+        r.dispose();
+      }
+    },
+  );
 
   it("新卡同轮修订滞后与旧卡修订错配给不同证据", async () => {
     const r = await armReceipt();
