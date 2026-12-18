@@ -163,7 +163,8 @@ fn set_prompt(hwnd: usize, prompt: Prompt) -> bool {
         Prompt::Reseat => "重按开始验收 · 在此左键点按一次",
         Prompt::Preparing => "正在建立静默基线 · 请停手",
         Prompt::Wait => "请等待下一条提示",
-        Prompt::StackUndo => "双卡就绪 · 请点当前提示卡的「撤销」",
+        // SetWindowText 成功没有可与点击绑定的真实呈现回执。
+        Prompt::StackUndo => return false,
         Prompt::Undo => "现在点提示卡内的「撤销」",
         Prompt::OpenMain => "现在点失败卡内的「打开适窗」",
     };
@@ -705,6 +706,9 @@ impl UiThread {
     }
 
     pub(super) fn prompt(&self, hwnd: usize, identity: WindowIdentity, prompt: Prompt) -> bool {
+        if matches!(prompt, Prompt::StackUndo) {
+            return false;
+        }
         let (tx, rx) = channel();
         let _ = self.tx.send(UiCmd::Prompt {
             hwnd,

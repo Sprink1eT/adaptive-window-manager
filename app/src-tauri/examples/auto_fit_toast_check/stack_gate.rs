@@ -103,9 +103,8 @@ pub(crate) enum StageEvidence<T> {
 }
 
 pub(crate) fn resolve_stage<T>(evidence: StageEvidence<T>, basis_moved: bool) -> StageEvidence<T> {
-    if basis_moved {
-        StageEvidence::Retry
-    } else {
-        evidence
+    match evidence {
+        StageEvidence::Ready(_) if basis_moved => StageEvidence::Retry,
+        evidence => evidence,
     }
 }

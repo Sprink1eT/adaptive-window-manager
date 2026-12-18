@@ -14,7 +14,7 @@ use wm_win::window_observation::{ObservationEvent, ObservationSkipReason};
 use wm_win::window_snapshot::{WindowIdentity, WindowSnapshot};
 
 use super::receipt::{wait_outside_click, window_rect};
-use super::stack_gate::LayoutDecision;
+use super::stack_gate::{resolve_stage, StageEvidence};
 use super::stack_layout::Probe;
 use super::stack_round::{refresh_layout, same_round, second_launch_due, shown_round};
 use super::stack_rules::{
@@ -441,29 +441,15 @@ impl<'a> Scene<'a> {
             let layout = probe.sample(&first.toast, &current, deadline, arm_undo);
             let (after, latest) = self.verify_layout_basis(ctx, first, second, before);
             host = after;
-            let sample = match layout {
-                Some(LayoutDecision::Ready) => super::stack_gate::StageEvidence::Ready(()),
-                Some(LayoutDecision::Unverified) => super::stack_gate::StageEvidence::Reject(
-                    "stack_layout_identity_geometry_or_button",
-                ),
-                None => {
-                    super::stack_gate::StageEvidence::Reject("stack_layout_sample_missing_or_late")
-                }
-                _ => super::stack_gate::StageEvidence::Retry,
-            };
-            match super::stack_gate::resolve_stage(sample, before.rect != after.rect) {
-                super::stack_gate::StageEvidence::Ready(()) => {}
-                super::stack_gate::StageEvidence::Retry => {
+            let moved = before.rect != after.rect
+                || refresh_layout(&current, &latest).unwrap_or_else(|code| fail(code));
+            match resolve_stage(layout, moved) {
+                StageEvidence::Ready(()) => {}
+                StageEvidence::Retry => {
                     std::thread::sleep(POLL);
                     continue;
                 }
-                super::stack_gate::StageEvidence::Reject(code) => super::unverified(code),
-            }
-            if refresh_layout(&current, &latest).unwrap_or_else(|code| fail(code))
-                || layout != Some(LayoutDecision::Ready)
-            {
-                std::thread::sleep(POLL);
-                continue;
+                StageEvidence::Reject(code) => super::unverified(code),
             }
             if !arm_undo {
                 if Instant::now() < deadline {
@@ -479,17 +465,11 @@ impl<'a> Scene<'a> {
             host = arm_host;
             let moved = after.rect != arm_host.rect
                 || refresh_layout(&latest, &after_arm).unwrap_or_else(|code| fail(code));
-            let arm = token.map_or(
-                super::stack_gate::StageEvidence::Reject("stack_layout_arm_unverified"),
-                super::stack_gate::StageEvidence::Ready,
-            );
-            match super::stack_gate::resolve_stage(arm, moved) {
-                super::stack_gate::StageEvidence::Ready(token)
-                    if Instant::now() < deadline.min(click_deadline) =>
-                {
+            match resolve_stage(token, moved) {
+                StageEvidence::Ready(token) if Instant::now() < deadline.min(click_deadline) => {
                     return (host, Some((token, click_deadline)))
                 }
-                super::stack_gate::StageEvidence::Reject(code) => super::unverified(code),
+                StageEvidence::Reject(code) => super::unverified(code),
                 _ => {}
             }
             std::thread::sleep(POLL);
@@ -513,7 +493,7 @@ impl<'a> Scene<'a> {
             .ui
             .prompt(self.lower.hwnd, self.lower.identity, ui::Prompt::StackUndo)
         {
-            super::unverified("stack_undo_invitation_missing");
+            super::unverified("stack_undo_presentation_unverified");
         }
         println!("STAGE name=undo_click");
         stack_undo::verify(

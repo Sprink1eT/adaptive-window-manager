@@ -87,11 +87,13 @@ describe("双卡按钮可信回执", () => {
   const older: Mark = ["click-session", "old", 1, 1];
   const current: Mark = ["click-session", "current", 2, 2];
 
-  async function armReceipt() {
-    const { bindDiagnosticCard } = await import("./diagnostic-card-witness");
+  async function armReceipt(mockPresented = true) {
+    const { bindDiagnosticCard, markDiagnosticPresentation } = await import("./diagnostic-card-witness");
     const bridge = (globalThis as unknown as {
       __awmToastStackCheck: {
-        arm(token: number, old: Mark, current: Mark, limitMs: number): object | null;
+        arm(token: number, old: Mark, current: Mark, limitMs: number): {
+          armed?: boolean; pendingHeight?: boolean; complete?: boolean; cards?: number[][];
+        } | null;
         read(token: number): { downMs: number | null; upMs: number | null; invalid: boolean } | null;
       };
     }).__awmToastStackCheck;
@@ -134,6 +136,7 @@ describe("双卡按钮可信回执", () => {
     } finally {
       EventTarget.prototype.addEventListener = original;
     }
+    if (mockPresented) markDiagnosticPresentation(14);
     const emit = (type: string, target: Node, x: number, dt = 10, y = 45, at = performance.now() + dt) => {
       const event = {
         target, clientX: x, clientY: y, timeStamp: at,
@@ -150,6 +153,22 @@ describe("双卡按钮可信回执", () => {
     const click = () => { emit("pointerdown", button, 85); emit("pointerup", button, 85, 20); };
     return {
       button, oldButton, text, emit, click,
+      presented: (at?: number) => {
+        const previous = Object.getOwnPropertyDescriptor(performance, "now");
+        if (at !== undefined) Object.defineProperty(performance, "now", { configurable: true, value: () => at });
+        try {
+          markDiagnosticPresentation(14);
+        } finally {
+          if (previous === undefined) Reflect.deleteProperty(performance, "now");
+          else Object.defineProperty(performance, "now", previous);
+        }
+      },
+      rearm: () => bridge.arm(14, older, current, 1_000),
+      clipByViewport: () => {
+        currentCard.getBoundingClientRect = () => new DOMRect(10, 35, 100, innerHeight);
+      },
+      restoreCurrentBounds: () => { currentCard.getBoundingClientRect = () => new DOMRect(10, 35, 100, 25); },
+      clipOlder: () => { oldCard.getBoundingClientRect = () => new DOMRect(-10, 10, 100, 20); },
       removeOlder: () => oldCard.remove(),
       swap: () => oldCard.before(currentCard),
       mark: (revision: number) => bindDiagnosticCard(currentCard, ["click-session", "current", 2, revision]),
@@ -183,6 +202,7 @@ describe("双卡按钮可信回执", () => {
       r.emit("pointerup", r.button, 85, 20);
     }],
     ["布防后旧卡消失", (r: Awaited<ReturnType<typeof armReceipt>>) => { r.removeOlder(); r.click(); }],
+    ["布防后旧卡裁切", (r: Awaited<ReturnType<typeof armReceipt>>) => { r.clipOlder(); r.click(); }],
     ["布防后两卡互换", (r: Awaited<ReturnType<typeof armReceipt>>) => { r.swap(); r.click(); }],
     ["重复按下", (r: Awaited<ReturnType<typeof armReceipt>>) => {
       r.emit("pointerdown", r.button, 85);
@@ -209,13 +229,47 @@ describe("双卡按钮可信回执", () => {
   });
 
   it("布防后 5/15ms 的按抬不能计入 30ms 才呈现的邀请", async () => {
-    const r = await armReceipt();
+    const r = await armReceipt(false);
     try {
       const armed = performance.now();
       r.emit("pointerdown", r.button, 85, 5, 45, armed + 5);
       r.emit("pointerup", r.button, 85, 15, 45, armed + 15);
-      Object.getOwnPropertyDescriptor(globalThis, "__awmToastStackCheck")?.value.presented?.(14, armed + 30);
+      r.presented(armed + 30);
+      r.emit("pointerdown", r.button, 85, 35, 45, armed + 35);
+      r.emit("pointerup", r.button, 85, 45, 45, armed + 45);
+      // 已失效的布防不能用后续点击补证。
       expect(r.read()?.upMs).toBeNull();
+    } finally {
+      r.dispose();
+    }
+  });
+
+  it.each([false, true])("拒绝排队旧按下和晚抬 / 呈现先于派发=%s", async (presentFirst) => {
+    const r = await armReceipt(false);
+    try {
+      const armed = performance.now();
+      if (presentFirst) r.presented();
+      r.emit("pointerdown", r.button, 85, 0, 45, presentFirst ? armed - 0.1 : armed + 5);
+      if (!presentFirst) r.presented();
+      r.emit("pointerup", r.button, 85, 15);
+      expect(r.read()?.invalid).toBe(true);
+      expect(r.read()?.upMs).toBeNull();
+    } finally {
+      r.dispose();
+    }
+  });
+
+  it("实际 DOM 布防回包区分视口过渡、持续裁切和身份互换", async () => {
+    const r = await armReceipt();
+    try {
+      r.clipByViewport();
+      expect(r.rearm()).toMatchObject({ armed: false, pendingHeight: true, complete: false });
+      r.restoreCurrentBounds();
+      expect(r.rearm()).toMatchObject({ armed: true, pendingHeight: false, complete: true });
+      r.clipOlder();
+      expect(r.rearm()).toMatchObject({ armed: false, pendingHeight: false, complete: false });
+      r.swap();
+      expect(r.rearm()?.cards?.map(([slot]) => slot)).toEqual([1, 0]);
     } finally {
       r.dispose();
     }

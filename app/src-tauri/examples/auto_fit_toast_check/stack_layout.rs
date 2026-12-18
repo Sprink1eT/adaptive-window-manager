@@ -11,7 +11,7 @@ use webview2_com::ExecuteScriptCompletedHandler;
 use windows_core::PCWSTR;
 use wm_core::frame_geometry::Rect;
 
-use super::stack_gate::{self, LayoutDecision, Sample};
+use super::stack_gate::{self, LayoutDecision, Sample, StageEvidence};
 use super::ui;
 
 pub(super) const ASSET_MARKER: &str = "__awmToastStackCheck";
@@ -98,52 +98,92 @@ impl Probe<'_> {
         current: &AutoFitToastSnapshot,
         deadline: Instant,
         undo_selected: bool,
-    ) -> Option<LayoutDecision> {
-        let start = Instant::now();
+    ) -> StageEvidence<()> {
         let token = token();
-        let marks = marks(old, current)?;
-        let layout: Layout = self.query(&format!("measure({token},{marks})"), deadline)?;
+        let Some(marks) = marks(old, current) else {
+            return StageEvidence::Reject("stack_layout_marks_unavailable");
+        };
+        self.measurement(
+            &format!("measure({token},{marks})"),
+            token,
+            deadline,
+            undo_selected,
+            false,
+        )
+    }
+
+    fn measurement(
+        &self,
+        call: &str,
+        token: u64,
+        deadline: Instant,
+        undo_selected: bool,
+        arm: bool,
+    ) -> StageEvidence<()> {
+        let start = Instant::now();
+        let layout = match self.query::<LayoutReply>(call, deadline) {
+            Some(LayoutReply::Measured(layout)) => layout,
+            Some(LayoutReply::Rejected {
+                failure: ArmFailure::CardCount,
+            }) => {
+                return StageEvidence::Reject("stack_arm_card_count");
+            }
+            None => {
+                return StageEvidence::Reject(if arm {
+                    "stack_arm_reply_missing_or_late"
+                } else {
+                    "stack_layout_sample_missing_or_late"
+                })
+            }
+        };
         let host_matches = layout.matches_host(self.host, self.scale);
+        let viewport_short = layout.viewport_short(self.host, self.scale);
         let native_hit = layout.button_point.and_then(|point| self.hit(point)) == Some(self.hwnd);
+        let compatible = host_matches || viewport_short;
         let evidence = Sample {
             token: layout.token,
             returned_at_ms: millis(start.elapsed()),
             cards: layout.cards,
             pending_revision: layout.pending_revision,
             complete: layout.complete,
-            button_hit: layout.button_hit
-                && layout.button_point.and_then(|point| self.hit(point)) == Some(self.hwnd),
-            host_and_separation_valid: layout.matches_host(self.host, self.scale)
-                && layout.separated,
+            button_hit: layout.button_hit && native_hit,
+            host_and_separation_valid: compatible && layout.separated,
             undo_selected,
             gap_lower_hit: !undo_selected
                 && layout.gap_clear
                 && self.hit(layout.gap) == Some(self.lower),
-            pending_height: layout.pending_height,
-            animating: layout.animating,
+            pending_height: compatible && (layout.pending_height || viewport_short),
+            animating: compatible && layout.animating,
         };
         let remaining = millis(deadline.saturating_duration_since(start));
-        let decision = stack_gate::decide_layout(Some(evidence), token, remaining);
-        if let Some(code) = stack_gate::layout_failure(evidence, token, remaining) {
-            println!(
-                "OBSERVED stage=stack_layout_diagnostic code={code} host_height={} host_matches={host_matches} separated={} complete={} dom_button_hit={} native_button_hit={native_hit}",
-                self.host.height, layout.separated, layout.complete, layout.button_hit
-            );
+        let failure = stack_gate::layout_failure(evidence, token, remaining);
+        if let Some(code) = failure {
+            println!("OBSERVED stage=stack_layout_diagnostic code={code} arm={arm} host_matches={host_matches} viewport_short={viewport_short} separated={} complete={} dom_button_hit={} native_button_hit={native_hit}", layout.separated, layout.complete, layout.button_hit);
+            return StageEvidence::Reject(code);
         }
-        if decision == LayoutDecision::PendingHeight {
-            println!("OBSERVED stage=stack_layout_transition host_height={} viewport_short={} animating={}", self.host.height, layout.pending_height, layout.animating);
-        }
-        if decision == LayoutDecision::Ready {
-            println!("OBSERVED stage=stack_dom older_shown_revision_matched=true older_superseded_role=true current_exact=true undo_hit=true");
-            if undo_selected {
-                println!("UNVERIFIED code=stack_gap_passthrough_not_tested_in_undo");
+        match stack_gate::decide_layout(Some(evidence), token, remaining) {
+            LayoutDecision::Ready if arm && !layout.armed => {
+                StageEvidence::Reject("stack_arm_dom_rejected")
             }
-            println!(
-                "OBSERVED stage=stack_terminal older_terminal_seen={}",
-                layout.terminal_seen
-            );
+            LayoutDecision::Ready => {
+                if !arm {
+                    println!("OBSERVED stage=stack_dom older_shown_revision_matched=true older_superseded_role=true current_exact=true undo_hit=true");
+                    println!(
+                        "OBSERVED stage=stack_terminal older_terminal_seen={}",
+                        layout.terminal_seen
+                    );
+                    if undo_selected {
+                        println!("UNVERIFIED code=stack_gap_passthrough_not_tested_in_undo");
+                    }
+                }
+                StageEvidence::Ready(())
+            }
+            LayoutDecision::PendingHeight | LayoutDecision::PendingRevision => {
+                println!("OBSERVED stage=stack_layout_transition host_height={} viewport_short={viewport_short} animating={} arm={arm}", self.host.height, layout.animating);
+                StageEvidence::Retry
+            }
+            LayoutDecision::Unverified => StageEvidence::Reject("stack_layout_unverified"),
         }
-        Some(decision)
     }
 
     pub(super) fn arm(
@@ -152,27 +192,24 @@ impl Probe<'_> {
         current: &AutoFitToastSnapshot,
         layout_deadline: Instant,
         click_deadline: Instant,
-    ) -> Option<u64> {
+    ) -> StageEvidence<u64> {
         let token = token();
-        let marks = marks(old, current)?;
-        let span = millis(click_deadline.checked_duration_since(Instant::now())?);
-        let layout: Layout =
-            self.query(&format!("arm({token},{marks},{span})"), layout_deadline)?;
-        let native = layout.button_point.and_then(|point| self.hit(point)) == Some(self.hwnd);
-        let matched = layout.matches_host(self.host, self.scale);
-        if !(native && matched) {
-            println!("OBSERVED stage=stack_arm_diagnostic host_matches={matched} native_button_hit={native}");
+        let Some((marks, remaining)) =
+            marks(old, current).zip(click_deadline.checked_duration_since(Instant::now()))
+        else {
+            return StageEvidence::Reject("stack_arm_marks_or_deadline");
+        };
+        match self.measurement(
+            &format!("arm({token},{marks},{})", millis(remaining)),
+            token,
+            layout_deadline,
+            true,
+            true,
+        ) {
+            StageEvidence::Ready(()) => StageEvidence::Ready(token),
+            StageEvidence::Retry => StageEvidence::Retry,
+            StageEvidence::Reject(code) => StageEvidence::Reject(code),
         }
-        (layout.token == token
-            && native
-            && matched
-            && layout.separated
-            && layout.complete
-            && layout.button_hit
-            && !layout.pending_revision
-            && !layout.pending_height
-            && !layout.animating)
-            .then_some(token)
     }
 
     pub(super) fn receipt(&self, token: u64, deadline: Instant) -> Option<stack_gate::Receipt> {
@@ -212,9 +249,24 @@ fn millis(duration: Duration) -> u64 {
 }
 
 #[derive(Deserialize)]
+#[serde(untagged)]
+enum LayoutReply {
+    Measured(Layout),
+    Rejected { failure: ArmFailure },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ArmFailure {
+    CardCount,
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Layout {
     token: u64,
+    #[serde(default)]
+    armed: bool,
     cards: [[u32; 2]; 2],
     pending_revision: bool,
     separated: bool,
@@ -231,10 +283,19 @@ struct Layout {
 }
 
 impl Layout {
+    fn matches_width(&self, host: Rect, scale: f64) -> bool {
+        self.dpr == scale && (self.viewport[0] * scale - f64::from(host.width)).abs() <= 1.0
+    }
+
     fn matches_host(&self, host: Rect, scale: f64) -> bool {
-        self.dpr == scale
-            && (self.viewport[0] * scale - f64::from(host.width)).abs() <= 1.0
+        self.matches_width(host, scale)
             && (self.viewport[1] * scale - f64::from(host.height)).abs() <= 1.0
+    }
+
+    fn viewport_short(&self, host: Rect, scale: f64) -> bool {
+        self.matches_width(host, scale)
+            && self.viewport[1] > 0.0
+            && self.viewport[1] * scale + 1.0 < f64::from(host.height)
     }
 }
 
