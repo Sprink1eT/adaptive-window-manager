@@ -518,11 +518,13 @@ impl<'a> Scene<'a> {
             .auto_fit_toast_state_ipc()
             .unwrap_or_else(|| fail("stack_toast_missing"));
         require(
-            state.session_id == target.toast.session_id
-                && state.toast_id == target.toast.toast_id
-                && state.toast_seq == target.toast.toast_seq
-                && !state.held
-                && state.expires_at_ms == Some(target.expiry),
+            super::stack_round::shown_round(&target.toast, &state)
+                || (state.phase != AutoFitToastPhase::Shown
+                    && state.session_id == target.toast.session_id
+                    && state.toast_id == target.toast.toast_id
+                    && state.toast_seq == target.toast.toast_seq
+                    && !state.held
+                    && state.expires_at_ms == Some(target.expiry)),
             "stack_toast_or_deadline_changed",
         );
         state

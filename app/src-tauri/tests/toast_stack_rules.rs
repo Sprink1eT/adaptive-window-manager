@@ -127,3 +127,87 @@ fn receipt_requires_a_fresh_ordered_press_and_release_for_this_request() {
         assert!(!changed.paired(7, 21));
     }
 }
+
+#[path = "../examples/auto_fit_toast_check/stack_round.rs"]
+mod stack_round;
+
+fn shown() -> adaptive_wm::ipc::auto_fit::AutoFitToastSnapshot {
+    use adaptive_wm::ipc::auto_fit::{AutoFitToastPhase, AutoFitToastSnapshot};
+    AutoFitToastSnapshot {
+        contract_version: "1.0.0".into(),
+        session_id: "synthetic".into(),
+        toast_id: "old".into(),
+        toast_seq: 1,
+        undo_token: "test".into(),
+        revision: 1,
+        phase: AutoFitToastPhase::Shown,
+        held: false,
+        issued_at_ms: 1000,
+        expires_at_ms: Some(11000),
+        affected_count: 1,
+        changed_at_ms: 1000,
+        fitted_size: None,
+        failure_category: None,
+    }
+}
+
+#[test]
+fn first_hold_and_release_leave_the_second_launch_eligible() {
+    let first = shown();
+    for (held, revision, expires_at_ms) in [(true, 2, 61_000), (false, 3, 7500)] {
+        let current = adaptive_wm::ipc::auto_fit::AutoFitToastSnapshot {
+            held,
+            revision,
+            expires_at_ms: Some(expires_at_ms),
+            ..first.clone()
+        };
+        assert!(stack_round::shown_round(&first, &current));
+    }
+}
+
+#[test]
+fn second_hold_during_sample_or_button_arm_requests_new_witness() {
+    let second = shown();
+    assert_eq!(stack_round::refresh_layout(&second, &second), Ok(false));
+    let mut held = second.clone();
+    held.held = true;
+    held.revision += 1;
+    held.expires_at_ms = Some(61_000);
+    assert_eq!(stack_round::refresh_layout(&second, &held), Ok(true));
+    let mut released = held.clone();
+    released.held = false;
+    released.revision += 1;
+    released.expires_at_ms = Some(7500);
+    assert_eq!(stack_round::refresh_layout(&held, &released), Ok(true));
+}
+
+#[test]
+fn changed_toast_session_or_phase_cannot_reach_layout_or_invitation() {
+    use adaptive_wm::ipc::auto_fit::{AutoFitToastPhase, AutoFitToastSnapshot};
+    let first = shown();
+    for invalid in [
+        AutoFitToastSnapshot {
+            toast_id: "new".into(),
+            ..first.clone()
+        },
+        AutoFitToastSnapshot {
+            toast_seq: 2,
+            ..first.clone()
+        },
+        AutoFitToastSnapshot {
+            session_id: "another".into(),
+            ..first.clone()
+        },
+        AutoFitToastSnapshot {
+            phase: AutoFitToastPhase::Expired,
+            ..first.clone()
+        },
+        AutoFitToastSnapshot {
+            phase: AutoFitToastPhase::Consumed,
+            ..first.clone()
+        },
+    ] {
+        assert!(!stack_round::shown_round(&first, &invalid));
+        assert!(stack_round::refresh_layout(&first, &invalid).is_err());
+    }
+}

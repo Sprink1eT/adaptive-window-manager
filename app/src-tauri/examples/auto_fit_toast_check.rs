@@ -81,6 +81,9 @@ mod stack_gate;
 #[path = "auto_fit_toast_check/stack_layout.rs"]
 mod stack_layout;
 #[cfg(windows)]
+#[path = "auto_fit_toast_check/stack_round.rs"]
+mod stack_round;
+#[cfg(windows)]
 #[path = "auto_fit_toast_check/stack_rules.rs"]
 mod stack_rules;
 #[cfg(windows)]
