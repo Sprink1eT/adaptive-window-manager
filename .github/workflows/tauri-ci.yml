@@ -38,6 +38,9 @@ jobs:
           cache: npm
           cache-dependency-path: app/package-lock.json
 
+      - name: Check repo invariants
+        run: node ../scripts/check_repo_invariants.mjs
+
       - name: Install locked npm dependencies
         run: npm ci
 
