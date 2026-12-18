@@ -1,0 +1,165 @@
+use super::*;
+
+#[test]
+fn input_after_policy_check_cancels_pending_undo_and_write() {
+    let (runtime, rig) = build_runtime(LaunchMode::Normal, false);
+    seed_record(&*rig.store, "mon_main");
+    arm(&rig);
+    assert!(runtime.set_auto_fit_dev_enabled(true));
+    let pending = discover(&runtime, 196).unwrap();
+    let count = std::cell::Cell::new(0);
+    runtime.auto_fit_prewrite_with(pending, || {
+        count.set(count.get() + 1);
+        if count.get() == 1 {
+            WaitInteractionState::NoInteraction
+        } else {
+            WaitInteractionState::Observed
+        }
+    });
+    assert!(rig
+        .windows
+        .state
+        .lock()
+        .unwrap()
+        .write_no_restore_calls
+        .is_empty());
+    let undo = runtime.undo_state_ipc().unwrap();
+    assert_eq!(undo.history_depth, 0);
+    assert_eq!(undo.active_item_count, 0);
+    assert!(rig.windows.state.lock().unwrap().mark_calls.is_empty());
+    assert!(rig.logger.contains("interaction_unknown"));
+}
+
+#[test]
+fn first_show_deadline_applies_after_final_mark_wait() {
+    for (elapsed, writes) in [(249, true), (250, true), (251, false)] {
+        let (runtime, rig) = build_runtime(LaunchMode::Normal, false);
+        seed_record(&*rig.store, "mon_main");
+        arm(&rig);
+        assert!(runtime.set_auto_fit_dev_enabled(true));
+        let mut pending = discover(&runtime, 207).unwrap();
+        pending.first_show = Some(crate::runtime::auto_fit::discover::FirstShowFit {
+            visible_at: 950,
+            rect: rect(50, 50, 400, 300),
+        });
+        runtime.auto_fit_prewrite_checked(
+            pending,
+            || WaitInteractionState::NoInteraction,
+            |_| {
+                rig.windows.state.lock().unwrap().tick = 950 + elapsed;
+                Some(|_: bool| {})
+            },
+        );
+        assert_eq!(
+            rig.windows
+                .state
+                .lock()
+                .unwrap()
+                .write_no_restore_calls
+                .len(),
+            usize::from(writes),
+            "elapsed={elapsed}"
+        );
+        assert_eq!(
+            runtime.undo_state_ipc().unwrap().history_depth,
+            u32::from(writes)
+        );
+    }
+}
+
+#[test]
+fn first_show_deadline_applies_inside_window_backend() {
+    use super::super::window_fake::RestoreGate;
+    use std::time::Duration;
+
+    let (runtime, rig) = build_runtime(LaunchMode::Normal, false);
+    seed_record(&*rig.store, "mon_main");
+    arm(&rig);
+    assert!(runtime.set_auto_fit_dev_enabled(true));
+    let mut pending = discover(&runtime, 208).unwrap();
+    pending.first_show = Some(crate::runtime::auto_fit::discover::FirstShowFit {
+        visible_at: 950,
+        rect: rect(50, 50, 400, 300),
+    });
+    let write_gate = RestoreGate::new();
+    rig.windows.state.lock().unwrap().write_gate = Some(write_gate.clone());
+    std::thread::scope(|scope| {
+        let writing =
+            scope.spawn(|| runtime.auto_fit_prewrite(pending, WaitInteractionState::NoInteraction));
+        let entered = write_gate.wait_entered(Duration::from_secs(5));
+        rig.windows.state.lock().unwrap().tick = 1201;
+        write_gate.release();
+        writing.join().unwrap();
+        assert!(entered, "应已通过写前标记并进入 Fake 窗口后端");
+    });
+    assert!(rig
+        .windows
+        .state
+        .lock()
+        .unwrap()
+        .write_no_restore_calls
+        .is_empty());
+    assert_eq!(runtime.undo_state_ipc().unwrap().history_depth, 0);
+}
+
+#[test]
+fn first_show_requires_unchanged_geometry_at_probe_and_snapshot() {
+    for missing_probe in [true, false] {
+        let (runtime, rig) = build_runtime(LaunchMode::Normal, false);
+        seed_record(&*rig.store, "mon_main");
+        arm(&rig);
+        assert!(runtime.set_auto_fit_dev_enabled(true));
+        let mut pending = discover(&runtime, 209).unwrap();
+        pending.first_show = Some(crate::runtime::auto_fit::discover::FirstShowFit {
+            visible_at: 950,
+            rect: rect(50, 50, 400, 300),
+        });
+        {
+            let mut state = rig.windows.state.lock().unwrap();
+            if missing_probe {
+                state.probe_result.as_mut().unwrap().rect = None;
+            } else {
+                state.by_identity.get_mut(&7).unwrap().pre_visible = Some(rect(51, 50, 400, 300));
+            }
+        }
+        runtime.auto_fit_prewrite(pending, WaitInteractionState::NoInteraction);
+        assert!(rig
+            .windows
+            .state
+            .lock()
+            .unwrap()
+            .write_no_restore_calls
+            .is_empty());
+        assert_eq!(runtime.undo_state_ipc().unwrap().history_depth, 0);
+    }
+}
+
+#[test]
+fn first_show_of_long_hidden_create_uses_show_time_but_keeps_pause_watermark() {
+    use crate::runtime::auto_fit::discover::FirstShowFit;
+    let (runtime, rig) = build_runtime(LaunchMode::Normal, false);
+    seed_record(&*rig.store, "mon_main");
+    arm(&rig);
+    assert!(runtime.set_auto_fit_dev_enabled(true));
+    rig.windows.state.lock().unwrap().tick = 40_010;
+    let (_, generation) = runtime.auto_fit_switch();
+    let discover = |serial| {
+        runtime.auto_fit_discover_from_source(
+            generation,
+            gate(serial),
+            NewWindowOrigin::NewlyAppeared,
+            500,
+            40_005,
+            FakeIdentity(7),
+            Some(APP_KEY.to_owned()),
+            Some(FirstShowFit {
+                visible_at: 40_000,
+                rect: rect(50, 50, 400, 300),
+            }),
+        )
+    };
+    assert!(discover(210).is_some(), "隐藏时长不能耗掉首显机会");
+    assert!(runtime.toggle_pause());
+    assert!(runtime.toggle_pause());
+    assert!(discover(211).is_none(), "首显不能绕过 CREATE 的恢复水位");
+}
