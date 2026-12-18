@@ -69,11 +69,20 @@ mod retirement_rules;
 #[path = "auto_fit_toast_check/stack.rs"]
 mod stack;
 #[cfg(windows)]
+#[path = "auto_fit_toast_check/stack_focus.rs"]
+mod stack_focus;
+#[cfg(windows)]
+#[path = "auto_fit_toast_check/stack_gate.rs"]
+mod stack_gate;
+#[cfg(windows)]
 #[path = "auto_fit_toast_check/stack_layout.rs"]
 mod stack_layout;
 #[cfg(windows)]
 #[path = "auto_fit_toast_check/stack_rules.rs"]
 mod stack_rules;
+#[cfg(windows)]
+#[path = "auto_fit_toast_check/stack_undo.rs"]
+mod stack_undo;
 #[cfg(windows)]
 #[path = "auto_fit_toast_check/target_style.rs"]
 mod target_style;
@@ -392,6 +401,12 @@ fn fail(code: &'static str) -> ! {
 }
 
 #[cfg(windows)]
+fn unverified(code: &'static str) -> ! {
+    eprintln!("UNVERIFIED code={code}");
+    std::panic::resume_unwind(Box::new(()))
+}
+
+#[cfg(windows)]
 fn require(condition: bool, code: &'static str) {
     if !condition {
         fail(code);
@@ -567,7 +582,7 @@ fn embedded_context() -> tauri::Context<tauri::Wry> {
 }
 
 #[cfg(windows)]
-fn startup_preflight() -> Result<(), &'static str> {
+fn startup_preflight(require_stack_diagnostics: bool) -> Result<(), &'static str> {
     use tauri::utils::assets::AssetKey;
 
     if tauri::is_dev() {
@@ -577,6 +592,20 @@ fn startup_preflight() -> Result<(), &'static str> {
     let assets = context.assets();
     let keys: Vec<_> = assets.iter().map(|(key, _)| key.into_owned()).collect();
     let names: Vec<_> = keys.iter().map(String::as_str).collect();
+    if require_stack_diagnostics
+        && !assets.iter().any(|(key, _)| {
+            key.ends_with(".js")
+                && assets
+                    .get(&AssetKey::from(key.as_ref()))
+                    .is_some_and(|bytes| {
+                        bytes
+                            .windows(stack_layout::ASSET_MARKER.len())
+                            .any(|part| part == stack_layout::ASSET_MARKER.as_bytes())
+                    })
+        })
+    {
+        return Err("stack_diagnostic_asset_required");
+    }
     preflight_rules::check_build(include_str!("auto_fit_toast_check.rs"), &names, |key| {
         assets
             .get(&AssetKey::from(key))
@@ -587,7 +616,7 @@ fn startup_preflight() -> Result<(), &'static str> {
 #[cfg(windows)]
 fn run(mode: Option<receipt::Mode>) -> i32 {
     std::panic::set_hook(Box::new(|_| eprintln!("FAIL code=unexpected_panic")));
-    if let Err(code) = startup_preflight() {
+    if let Err(code) = startup_preflight(matches!(mode, Some(receipt::Mode::Stack(_)))) {
         eprintln!("FAIL code={code}");
         return 1;
     }
@@ -664,18 +693,18 @@ fn run(mode: Option<receipt::Mode>) -> i32 {
         code = 1;
     }
     if code == 2 {
-        eprintln!("FAIL code=exit_or_fixture_cleanup_unverified");
+        eprintln!("UNVERIFIED stage=cleanup code=exit_or_fixture_cleanup_unverified");
         return 1;
     }
     if let Err(code) = root.finish() {
-        eprintln!("FAIL code={code}");
+        eprintln!("UNVERIFIED stage=cleanup code={code}");
         return 1;
     }
     if !lock.release() {
-        eprintln!("FAIL code=measurement_lock_cleanup");
+        eprintln!("UNVERIFIED stage=cleanup code=measurement_lock_cleanup");
         return 1;
     }
-    println!("OBSERVED stage=cleanup isolated_root_removed=true lock_released=true");
+    println!("PASS stage=cleanup isolated_root_removed=true lock_released=true");
     if code == 0 {
         println!("PASS 已完成本次明确选择的场景，且已确认清理");
     }
@@ -775,15 +804,17 @@ fn run_app(runtime: ProductionRuntime, mode: receipt::Mode, webview: std::path::
 #[cfg(windows)]
 fn main() {
     match std::env::args().skip(1).collect::<Vec<_>>().as_slice() {
-        [flag] if flag == "--preflight" => match startup_preflight() {
-            Ok(()) => println!(
-                "OBSERVED stage=startup_preflight embedded_assets=true required_handlers=true"
-            ),
-            Err(code) => {
-                eprintln!("FAIL code={code}");
-                std::process::exit(1);
+        [flag] if flag == "--preflight" || flag == "--preflight-stack" => {
+            match startup_preflight(flag == "--preflight-stack") {
+                Ok(()) => println!(
+                    "OBSERVED stage=startup_preflight embedded_assets=true required_handlers=true"
+                ),
+                Err(code) => {
+                    eprintln!("FAIL code={code}");
+                    std::process::exit(1);
+                }
             }
-        },
+        }
         [flag] if flag == "--start-single-card" => {
             std::process::exit(run(Some(receipt::Mode::Outside)))
         }

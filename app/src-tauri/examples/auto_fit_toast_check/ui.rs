@@ -111,6 +111,12 @@ enum UiCmd {
         result: Sender<Result<u32, &'static str>>,
         ready: Sender<bool>,
     },
+    WatchFocus {
+        hwnd: usize,
+        identity: WindowIdentity,
+        lost: Arc<AtomicBool>,
+        ready: Sender<bool>,
+    },
     Prompt {
         hwnd: usize,
         identity: WindowIdentity,
@@ -150,6 +156,7 @@ pub(super) enum Prompt {
     Preparing,
     Wait,
     Undo,
+    StackUndo,
     OpenMain,
 }
 
@@ -159,6 +166,7 @@ fn set_prompt(hwnd: usize, prompt: Prompt) -> bool {
         Prompt::Reseat => "重按开始验收 · 在此左键点按一次",
         Prompt::Preparing => "正在建立静默基线 · 请停手",
         Prompt::Wait => "请静候，不要动鼠标",
+        Prompt::StackUndo => "双卡就绪 · 请点当前提示卡的「撤销」",
         Prompt::Undo => "现在点提示卡内的「撤销」",
         Prompt::OpenMain => "现在点失败卡内的「打开适窗」",
     };
@@ -522,6 +530,17 @@ pub(super) fn spawn_ui_thread() -> UiThread {
                     };
                     let _ = ready.send(armed);
                 }
+                Ok(UiCmd::WatchFocus {
+                    hwnd,
+                    identity,
+                    lost,
+                    ready,
+                }) => {
+                    let ok = owned.contains(&hwnd)
+                        && verify_baseline(hwnd, identity).is_ok()
+                        && super::stack_focus::install(hwnd, lost);
+                    let _ = ready.send(ok);
+                }
                 Ok(UiCmd::Prompt {
                     hwnd,
                     identity,
@@ -681,6 +700,27 @@ impl UiThread {
         )
         .ok()?
         .then_some(returned)
+    }
+
+    pub(super) fn watch_focus(
+        &self,
+        hwnd: usize,
+        identity: WindowIdentity,
+    ) -> Option<Arc<AtomicBool>> {
+        let lost = Arc::new(AtomicBool::new(false));
+        let (ready, reply) = channel();
+        self.tx
+            .send(UiCmd::WatchFocus {
+                hwnd,
+                identity,
+                lost: lost.clone(),
+                ready,
+            })
+            .ok()?;
+        reply
+            .recv_timeout(Duration::from_secs(2))
+            .ok()?
+            .then_some(lost)
     }
 
     pub(super) fn prompt(&self, hwnd: usize, identity: WindowIdentity, prompt: Prompt) -> bool {

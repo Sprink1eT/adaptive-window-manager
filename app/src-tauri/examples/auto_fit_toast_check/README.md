@@ -70,3 +70,28 @@ WebView2 子项可能在枚举后自行消失，或在清空后又被写入。�
 | 每场收尾 | `post_shutdown_height_log_snapshot` 和干净退场。高度日志作为本轮合计，分别登记快照稳定、有效结果数量、内部错误及敏感键命中。 | 卡片实际呈现由现场登记，动画及使用体验另约。 |
 
 现场场次禁止通过 IPC 直调替代按钮点按。已有 `--start-stack` 可单独检验自然到期后的收缩、隐藏和正高度。已有 `--start-legacy` 提供直接调用的机械诊断，其判据涵盖绑定撤销与打开主窗，跨期限持久、撤销双框和高度仍从上表的程序回读取证。若要求完全无人点按地证明失败卡整条证据链，需为现有失败卡阶段扩展独立驱动与授权入口，本轮保留现行机械路径。
+
+### 双卡诊断资产
+
+仅在独立的联合验收工作树，从仓库根目录叠加示例的诊断资产。应用产品构建沿用正常入口。所有双卡场次会在取锁前检查诊断资产是否已嵌入。
+
+```powershell
+$diag = 'app/src-tauri/examples/auto_fit_toast_check/diagnostics'
+git apply --check "$diag/frontend.patch"
+git apply "$diag/frontend.patch"
+Copy-Item "$diag/diagnostic-card-witness.ts" app/ui/src/auto-fit/
+Get-Content "$diag/stack-witness.test.inc" -Raw |
+    Add-Content app/ui/src/auto-fit/toast-height.test.tsx -Encoding utf8
+Set-Location app
+npm ci
+npm test -- ui/src/auto-fit/toast-height.test.tsx ui/src/auto-fit/toast-stack.test.tsx
+npm run build
+Set-Location src-tauri
+cargo test --locked --test toast_stack_rules --test toast_receipt_rules
+cargo build --locked --example auto_fit_toast_check --features tauri/custom-protocol
+& target/debug/examples/auto_fit_toast_check.exe --preflight-stack
+```
+
+双卡撤销只在对照窗显示「双卡就绪 · 请点当前提示卡的『撤销』」且本场已获点按授权时进行。夹具先核对旧卡曾经实际显示的 Shown 修订，以及同一节点现在的 superseded 角色。旧卡终态是否已收到单独记录。当前卡须精确匹配修订。取样缺失、过期、身份或顺序不合、裁切和按钮命中缺证都结束场次并进入清理。收到邀请前静候，邀请后只点当前卡一次并抬起，随后停手。
+
+双卡撤销分别输出 `stack_button_delivery`、`stack_product_effect`、`stack_focus` 和 `cleanup`。按钮证据仅来自本场当前卡真实接收的同次按下和抬起。仅回读撤销状态或仅看系统输入时间都不能补齐按钮证据。产品效果核对新靶窗原 DWM 可见框、外框与 `showCmd`，也核对旧靶窗适配后的三项保持不变。对照窗失活后即使恢复前台，也作废本场焦点证据。未到达或缺证记 UNVERIFIED，已取得证据且实际产品结果错误记 FAIL。仅四项均通过并确认清理后，本场才通过。

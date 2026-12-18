@@ -33,14 +33,14 @@ index 5a9938e..7ccf352 100644
        data-leaving={leaving ? "true" : undefined}
        role="status"
 diff --git a/app/ui/src/auto-fit/toast-controller.ts b/app/ui/src/auto-fit/toast-controller.ts
-index cfa9077..0bd2292 100644
+index cfa9077..ad5e720 100644
 --- a/app/ui/src/auto-fit/toast-controller.ts
 +++ b/app/ui/src/auto-fit/toast-controller.ts
 @@ -20,9 +20,10 @@ import type {
  } from "../ipc/m3a-auto-fit-shapes";
  import type { Unsubscribe } from "../ipc/client";
  import type { ToastHeightBaseline } from "./toast-height-reporter";
-+import { diagnosticCardMark, type DiagnosticCardMark } from "./diagnostic-card-witness";
++import { diagnosticCardMark, observeDiagnosticTerminal, type DiagnosticCardMark } from "./diagnostic-card-witness";
  
  /** 提示窗此刻该画的内容。 */
 -export type ToastView =
@@ -76,16 +76,42 @@ index cfa9077..0bd2292 100644
  
  /**
   * 提示窗是否“全部消失”：当前一轮已收起（含退场动画结束），且叠放里没有保留的旧提示。
-@@ -903,7 +906,7 @@ export class AutoFitToastController {
+@@ -63,6 +66,7 @@ export const MAX_STACKED_TOASTS = 2;
+ interface Retained {
+   snapshot: AutoFitToastSnapshot;
+   kind: "superseded" | "failed";
++  diagnosticShown?: DiagnosticCardMark;
+   cancelTimer: (() => void) | null;
+   openPending: boolean;
+   sendFailed: boolean;
+@@ -699,6 +703,9 @@ export class AutoFitToastController {
+   // ---- 后端来的快照 ----
+ 
+   applyPush(incoming: AutoFitToastSnapshot): void {
++    if (incoming.sessionId === this.high?.sessionId && incoming.sessionId !== this.retiredSessionId) {
++      observeDiagnosticTerminal(incoming);
++    }
+     if (this.updateRetained(incoming)) {
+       this.render();
+       return;
+@@ -838,6 +845,7 @@ export class AutoFitToastController {
+     }
+     const entry: Retained = {
+       snapshot: terminal ?? old,
++      diagnosticShown: diagnosticCardMark(old),
+       kind: "superseded",
+       cancelTimer: null,
+       openPending: false,
+@@ -903,7 +911,7 @@ export class AutoFitToastController {
                openPending: entry.openPending,
                sendFailed: entry.sendFailed,
              }
 -          : { kind: "superseded", toastId: entry.snapshot.toastId },
-+          : { kind: "superseded", toastId: entry.snapshot.toastId, diagnostic: diagnosticCardMark(entry.snapshot) },
++          : { kind: "superseded", toastId: entry.snapshot.toastId, diagnostic: entry.diagnosticShown },
      );
    }
  
-@@ -1088,6 +1091,7 @@ export class AutoFitToastController {
+@@ -1088,6 +1096,7 @@ export class AutoFitToastController {
          fittedSize: toast.fittedSize ?? null,
          undoPending: this.undoTarget?.toastId === toast.toastId,
          sendFailed: sendFailed("undo"),

@@ -1,5 +1,7 @@
 //! #266 步骤 2/4 的双卡、原期限收缩与自然隐藏检查。
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, TryRecvError};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use adaptive_wm::ipc::auto_fit::{AutoFitToastPhase, AutoFitToastSnapshot};
@@ -11,11 +13,14 @@ use wm_win::monitor::MonitorInfo;
 use wm_win::window_observation::{ObservationEvent, ObservationSkipReason};
 use wm_win::window_snapshot::{WindowIdentity, WindowSnapshot};
 
-use super::receipt::{undo, wait_outside_click, window_rect, UndoExpectation};
+use super::receipt::{wait_outside_click, window_rect};
+use super::stack_gate::LayoutDecision;
+use super::stack_layout::Probe;
 use super::stack_rules::{
     consecutive, growth_region, hidden_positive, returned_single, same_anchor,
     vacated_click_region, StackObservations,
 };
+use super::stack_undo::{self, UndoCheck};
 use super::{fail, foreground, is_visible, query_main, require, ui, visible_rect, within, Ctx};
 
 const POLL: Duration = Duration::from_millis(25);
@@ -40,6 +45,7 @@ struct Target {
     original: WindowSnapshot,
     serial: u64,
     adapted: Rect,
+    adapted_snapshot: WindowSnapshot,
     app_key: String,
     toast: AutoFitToastSnapshot,
     expiry: u64,
@@ -51,6 +57,7 @@ struct Scene<'a> {
     host_identity: Option<WindowIdentity>,
     seeded_rect: Rect,
     observations: StackObservations,
+    focus_lost: Option<Arc<AtomicBool>>,
 }
 
 pub(super) fn run(
@@ -61,9 +68,15 @@ pub(super) fn run(
     (former, scale): (Rect, f64),
     action: Action,
 ) {
+    let mut stages = (action == Action::Undo).then(stack_undo::Stages::default);
     ctx.require_quiet();
     let identity = ui::owned_identity(baseline).unwrap_or_else(|| fail("stack_lower_identity"));
     let rect = window_rect(&identity).unwrap_or_else(|| fail("stack_lower_frame"));
+    let focus_lost = (action == Action::Undo).then(|| {
+        ctx.ui
+            .watch_focus(baseline, identity)
+            .unwrap_or_else(|| super::unverified("stack_focus_watch_missing"))
+    });
     let mut scene = Scene {
         handle,
         lower: BoundWindow {
@@ -72,6 +85,7 @@ pub(super) fn run(
             rect,
         },
         observations: StackObservations::default(),
+        focus_lost,
         host_identity: None,
         seeded_rect: Rect {
             x: monitor.work_area.x + 120,
@@ -100,6 +114,11 @@ pub(super) fn run(
         (scale * 96.0).round() as i32,
         single.rect
     );
+    let single_probe = scene.probe(single, scale);
+    let first_deadline = Instant::now() + Duration::from_millis(750);
+    if !single_probe.first_is_rendered(&first.toast, first_deadline) {
+        super::unverified("stack_first_dom_unverified");
+    }
     scene.wait_for_overlap(ctx, &first, single);
     println!("STAGE name=stack_second");
     let second = scene.adapt(
@@ -126,33 +145,19 @@ pub(super) fn run(
         double.rect
     );
 
+    let probe = scene.probe(double, scale);
     let layout_deadline = Instant::now() + Duration::from_millis(750);
-    loop {
-        scene.require_quiet(ctx);
-        require(
-            scene.host(double) == Some(double) && is_visible(double.hwnd),
-            "stack_layout_host_changed",
-        );
-        if let Some(layout) = super::stack_layout::sample(handle, double.hwnd) {
-            scene.require_quiet(ctx);
-            require(
-                scene.host(double) == Some(double)
-                    && is_visible(double.hwnd)
-                    && now_ms() < first.expiry,
-                "stack_layout_sample_stale",
-            );
-            layout.report(double.rect, baseline, double.hwnd, scale);
-            break;
-        }
-        if Instant::now() >= layout_deadline {
-            println!("UNVERIFIED code=stack_layout_sample_missing");
-            break;
-        }
-        std::thread::sleep(POLL);
-    }
+    scene.layout_ready(ctx, &first, &second, &probe, double, layout_deadline);
 
-    if action == Action::Undo {
-        scene.confirm_undo(ctx, &first, &second);
+    if let Some(stages) = &mut stages {
+        scene.confirm_undo(
+            ctx,
+            &first,
+            &second,
+            &probe,
+            (double, layout_deadline),
+            stages,
+        );
         return;
     }
 
@@ -177,8 +182,15 @@ pub(super) fn run(
     scene.observe_pending(ctx);
 }
 
-impl Scene<'_> {
+impl<'a> Scene<'a> {
     fn require_quiet(&self, ctx: &Ctx) {
+        if self
+            .focus_lost
+            .as_ref()
+            .is_some_and(|lost| lost.load(Ordering::Acquire))
+        {
+            super::unverified("stack_focus_lost");
+        }
         ctx.require_quiet();
         require(
             is_visible(self.lower.hwnd)
@@ -300,7 +312,13 @@ impl Scene<'_> {
             audit.adapted && audit.changed,
             "stack_target_write_unverified",
         );
-        let bounds = visible_rect(&identity).unwrap_or_else(|| fail("stack_target_frame_missing"));
+        let adapted_snapshot = super::snapshot_for_identity(&identity)
+            .unwrap_or_else(|_| super::unverified("stack_target_frame_missing"));
+        let wm_win::window_snapshot::WindowFrame::Current(adapted_frame) = adapted_snapshot.frame
+        else {
+            super::unverified("stack_target_frame_missing");
+        };
+        let bounds = adapted_frame.visible;
         let original_frame = match original.frame {
             wm_win::window_snapshot::WindowFrame::Current(frame) => frame.visible,
             _ => fail("stack_target_original_frame"),
@@ -332,6 +350,7 @@ impl Scene<'_> {
             original,
             serial,
             adapted: bounds,
+            adapted_snapshot,
             app_key,
             toast,
             expiry,
@@ -349,27 +368,119 @@ impl Scene<'_> {
         );
     }
 
-    fn confirm_undo(&self, ctx: &mut Ctx, first: &Target, second: &Target) {
-        let remaining = first.expiry.saturating_sub(now_ms());
-        require(remaining > 0, "stack_undo_overlap_expired");
-        undo(
+    fn probe(&self, host: BoundWindow, scale: f64) -> Probe<'a> {
+        Probe {
+            app: self.handle,
+            hwnd: host.hwnd,
+            host: host.rect,
+            lower: self.lower.hwnd,
+            scale,
+        }
+    }
+
+    fn verify_layout_basis(&self, ctx: &Ctx, first: &Target, second: &Target, host: BoundWindow) {
+        let quiet = ctx.permit.is_some_and(|(hwnd, identity, tick)| {
+            hwnd == self.lower.hwnd
+                && identity == self.lower.identity
+                && ui::verify_quiet(hwnd, identity, tick).is_ok()
+        });
+        if !quiet
+            || ctx.cancelled.load(Ordering::Acquire)
+            || self
+                .focus_lost
+                .as_ref()
+                .is_some_and(|lost| lost.load(Ordering::Acquire))
+        {
+            super::unverified("stack_input_or_focus_changed");
+        }
+        if ui::owned_identity(host.hwnd) != Some(host.identity)
+            || window_rect(&host.identity) != Some(host.rect)
+            || !is_visible(host.hwnd)
+            || window_rect(&self.lower.identity) != Some(self.lower.rect)
+            || super::snapshot_for_identity(&first.identity).is_err()
+            || super::snapshot_for_identity(&second.identity).is_err()
+            || now_ms() >= first.expiry
+            || ctx.runtime.auto_fit_toast_state_ipc().as_ref() != Some(&second.toast)
+        {
+            super::unverified("stack_layout_basis_changed");
+        }
+    }
+
+    fn layout_ready(
+        &self,
+        ctx: &Ctx,
+        first: &Target,
+        second: &Target,
+        probe: &Probe<'_>,
+        host: BoundWindow,
+        deadline: Instant,
+    ) {
+        loop {
+            self.verify_layout_basis(ctx, first, second, host);
+            if Instant::now() >= deadline {
+                super::unverified("stack_layout_sample_missing_or_late");
+            }
+            match probe.sample(&first.toast, &second.toast, deadline) {
+                Some(LayoutDecision::Ready) => {
+                    self.verify_layout_basis(ctx, first, second, host);
+                    if Instant::now() >= deadline {
+                        super::unverified("stack_layout_sample_late");
+                    }
+                    return;
+                }
+                Some(LayoutDecision::Unverified) => {
+                    super::unverified("stack_layout_identity_geometry_or_button");
+                }
+                None => std::thread::sleep(POLL),
+            }
+        }
+    }
+
+    fn confirm_undo(
+        &self,
+        ctx: &mut Ctx,
+        first: &Target,
+        second: &Target,
+        probe: &Probe<'_>,
+        (host, layout_deadline): (BoundWindow, Instant),
+        stages: &mut stack_undo::Stages,
+    ) {
+        let deadline =
+            Instant::now() + Duration::from_millis(first.expiry.saturating_sub(now_ms()));
+        let token = probe
+            .arm(&first.toast, &second.toast, layout_deadline, deadline)
+            .unwrap_or_else(|| super::unverified("stack_button_arm_missing"));
+        self.verify_layout_basis(ctx, first, second, host);
+        if Instant::now() >= deadline.min(layout_deadline) {
+            super::unverified("stack_undo_overlap_expired");
+        }
+        let armed = ui::input_clock();
+        if !ctx
+            .ui
+            .prompt(self.lower.hwnd, self.lower.identity, ui::Prompt::StackUndo)
+        {
+            super::unverified("stack_undo_invitation_missing");
+        }
+        println!("STAGE name=undo_click");
+        stack_undo::verify(
             ctx,
-            self.lower.hwnd,
-            self.lower.identity,
-            &second.toast.toast_id,
-            UndoExpectation {
-                original: second.original,
-                history_depth: 1,
-                deadline: Instant::now() + Duration::from_millis(remaining),
-                failure: "stack_current_undo",
+            probe,
+            token,
+            armed,
+            UndoCheck {
+                toast: &second.toast,
+                old_adapted: first.adapted_snapshot,
+                new_original: second.original,
+                lower_identity: self.lower.identity,
+                lower_rect: self.lower.rect,
+                focus_lost: self
+                    .focus_lost
+                    .as_deref()
+                    .unwrap_or_else(|| super::unverified("stack_focus_watch_missing")),
+                deadline,
             },
+            stages,
         );
-        self.require_readback(first);
-        require(
-            window_rect(&self.lower.identity) == Some(self.lower.rect),
-            "stack_undo_lower_frame_changed",
-        );
-        println!("OBSERVED stage=stack_current_undo first_fit_kept=true lower_frame_kept=true");
     }
 
     fn require_readback(&self, target: &Target) {

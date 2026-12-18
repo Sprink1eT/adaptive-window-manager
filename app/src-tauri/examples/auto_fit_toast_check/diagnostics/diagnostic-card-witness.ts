@@ -1,31 +1,163 @@
-// 仅仓外诊断 WebView 使用。节点原样渲染，证明存于文档内存，不写属性、日志或存储。
+// 只进入验收示例的独立嵌入资产。
 type SnapshotMark = { sessionId: string; toastId: string; toastSeq: number; revision: number };
 export type DiagnosticCardMark = readonly [string, string, number, number];
+type Role = "shown" | "superseded";
+type Bound = { mark: DiagnosticCardMark; alias: number };
+
+const rendered = new WeakMap<Element, Bound>();
+let nextAlias = 0;
+let terminal: DiagnosticCardMark | undefined;
 
 export function diagnosticCardMark(snapshot: SnapshotMark): DiagnosticCardMark {
   return [snapshot.sessionId, snapshot.toastId, snapshot.toastSeq, snapshot.revision];
 }
 
-const rendered = new WeakMap<Element, { mark: DiagnosticCardMark; alias: number }>();
-let nextAlias = 0;
+export function observeDiagnosticTerminal(snapshot: SnapshotMark & { phase: string }): void {
+  if (snapshot.phase !== "superseded") return;
+  const mark = diagnosticCardMark(snapshot);
+  if (terminal === undefined || terminal[0] !== mark[0] ||
+      mark[2] > terminal[2] || (sameRound(mark, terminal) && mark[3] > terminal[3])) {
+    terminal = mark;
+  }
+}
 
 export function bindDiagnosticCard(node: Element | null, mark: DiagnosticCardMark | undefined): void {
   if (node === null) return;
   if (mark === undefined) {
     rendered.delete(node);
   } else {
-    rendered.set(node, { mark, alias: ++nextAlias });
+    rendered.set(node, { mark, alias: rendered.get(node)?.alias ?? ++nextAlias });
   }
 }
 
-// 请求中的身份仅用于与真实渲染绑定比较，结果只含匿名文档别名和匹配槽位。
-Object.defineProperty(globalThis, "__awmDiagnosticCardWitness", {
-  value(cards: readonly Element[], expected: readonly DiagnosticCardMark[]) {
-    return cards.map((card) => {
-      const bound = rendered.get(card);
-      if (bound === undefined) return [2, 0];
-      const slot = expected.findIndex((mark) => bound.mark.every((part, index) => part === mark[index]));
-      return [slot < 0 ? 2 : slot, bound.alias];
-    });
+function sameRound(first: DiagnosticCardMark, second: DiagnosticCardMark): boolean {
+  return first[0] === second[0] && first[1] === second[1] && first[2] === second[2];
+}
+
+function witness(card: Element, mark: DiagnosticCardMark, role: Role): number {
+  const bound = rendered.get(card);
+  return bound !== undefined && card.getAttribute("data-phase") === role &&
+    sameRound(bound.mark, mark) && bound.mark[3] === mark[3] ? bound.alias : 0;
+}
+
+function cards(): Element[] {
+  return [...document.querySelectorAll(".toast-stack > .toast-card")];
+}
+
+function slots(nodes: Element[], expected: readonly DiagnosticCardMark[]): number[][] {
+  return nodes.map((card) => {
+    for (const [slot, mark] of expected.entries()) {
+      const alias = witness(card, mark, slot === 0 ? "superseded" : "shown");
+      if (alias !== 0) return [slot, alias];
+    }
+    return [2, 0];
+  });
+}
+
+function center(rect: DOMRect): [number, number] {
+  return [(rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2];
+}
+
+function fullyVisible(node: Element, bounds: DOMRect): boolean {
+  if (!(bounds.width > 0 && bounds.height > 0 && bounds.left >= 0 && bounds.top >= 0
+      && bounds.right <= innerWidth && bounds.bottom <= innerHeight)) return false;
+  for (let parent = node.parentElement; parent !== null; parent = parent.parentElement) {
+    const { overflowX, overflowY } = getComputedStyle(parent);
+    const rect = parent.getBoundingClientRect();
+    const left = rect.left + parent.clientLeft;
+    const top = rect.top + parent.clientTop;
+    if ((["auto", "scroll", "hidden", "clip"].includes(overflowX)
+      && (bounds.left < left || bounds.right > left + parent.clientWidth))
+      || (["auto", "scroll", "hidden", "clip"].includes(overflowY)
+      && (bounds.top < top || bounds.bottom > top + parent.clientHeight))) return false;
+  }
+  return Number(getComputedStyle(node).opacity) === 1 &&
+    node.contains(document.elementFromPoint(...center(bounds)));
+}
+
+function measure(token: number, old: DiagnosticCardMark, current: DiagnosticCardMark) {
+  const nodes = cards();
+  if (nodes.length !== 2 || nodes.some((node) =>
+    node.getAnimations().some((animation) => animation.playState === "running" || animation.pending))) return null;
+  const [oldRect, currentRect] = nodes.map((node) => node.getBoundingClientRect());
+  const button = nodes[1].querySelector("button.button--primary:enabled");
+  const buttonRect = button?.getBoundingClientRect();
+  const gap: [number, number] = [
+    (Math.max(oldRect.left, currentRect.left) + Math.min(oldRect.right, currentRect.right)) / 2,
+    (oldRect.bottom + currentRect.top) / 2,
+  ];
+  return {
+    token, cards: slots(nodes, [old, current]),
+    terminalSeen: terminal !== undefined && sameRound(terminal, old) && terminal[3] > old[3],
+    viewport: [innerWidth, innerHeight], dpr: devicePixelRatio, gap,
+    gapClear: oldRect.bottom < currentRect.top &&
+      Math.max(oldRect.left, currentRect.left) < Math.min(oldRect.right, currentRect.right) &&
+      !nodes.some((node) => node.contains(document.elementFromPoint(...gap))),
+    complete: fullyVisible(nodes[0], oldRect) && fullyVisible(nodes[1], currentRect),
+    buttonPoint: buttonRect === undefined ? null : center(buttonRect),
+    buttonHit: button !== null && buttonRect !== undefined && fullyVisible(button, buttonRect),
+  };
+}
+
+type Receipt = {
+  token: number; downMs: number | null; upMs: number | null; invalid: boolean;
+};
+let receipt: Receipt | undefined;
+let listeners: AbortController | undefined;
+
+function arm(token: number, old: DiagnosticCardMark, current: DiagnosticCardMark, limitMs: number): boolean {
+  listeners?.abort();
+  const nodes = cards();
+  const layout = measure(token, old, current);
+  const button = nodes[1]?.querySelector("button.button--primary:enabled");
+  if (layout === null || layout.cards[0][0] !== 0 || layout.cards[1][0] !== 1 ||
+      !layout.complete || !layout.gapClear || !layout.buttonHit || !button) return false;
+  const state: Receipt = { token, downMs: null, upMs: null, invalid: false };
+  receipt = state;
+  const abort = new AbortController();
+  listeners = abort;
+  const armedAt = performance.now();
+  let pointer: number | undefined;
+  const accept = (event: PointerEvent, down: boolean) => {
+    const mark = rendered.get(nodes[1])?.mark;
+    const elapsed = event.timeStamp - armedAt;
+    const target = event.target;
+    if (state.invalid || mark === undefined || !sameRound(mark, current) ||
+        nodes[1].getAttribute("data-phase") !== "shown" || !button.isConnected ||
+        !event.isTrusted || event.pointerType !== "mouse" || !event.isPrimary ||
+        event.button !== 0 || event.buttons !== (down ? 1 : 0) ||
+        !(target instanceof Node && button.contains(target)) ||
+        !button.contains(document.elementFromPoint(event.clientX, event.clientY)) ||
+        !(elapsed > 0 && elapsed < limitMs)) {
+      state.invalid = true;
+      return;
+    }
+    if (down && pointer === undefined) {
+      pointer = event.pointerId;
+      state.downMs = elapsed;
+    } else if (!down && pointer === event.pointerId && state.downMs !== null &&
+               state.upMs === null && elapsed >= state.downMs) {
+      state.upMs = elapsed;
+    } else {
+      state.invalid = true;
+    }
+  };
+  button.addEventListener("pointerdown", (event) => accept(event as PointerEvent, true), { signal: abort.signal });
+  button.addEventListener("pointerup", (event) => accept(event as PointerEvent, false), { signal: abort.signal });
+  button.addEventListener("pointercancel", () => { state.invalid = true; }, { signal: abort.signal });
+  return true;
+}
+
+Object.defineProperty(globalThis, "__awmToastStackCheck", {
+  value: {
+    slots,
+    terminalSeen: (old: DiagnosticCardMark) => terminal !== undefined && sameRound(terminal, old) && terminal[3] > old[3],
+    first(token: number, expected: DiagnosticCardMark) {
+      const nodes = cards();
+      return { token, match: nodes.length === 1 && witness(nodes[0], expected, "shown") !== 0 };
+    },
+    measure,
+    arm,
+    read: (token: number) => receipt?.token === token ? receipt : null,
   },
 });

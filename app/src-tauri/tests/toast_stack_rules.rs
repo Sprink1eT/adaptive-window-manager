@@ -66,3 +66,54 @@ fn button_unhittable() {
 fn valid() {
     assert_eq!(decide_layout(Some(SAMPLE), 7, 750), LayoutDecision::Ready);
 }
+
+#[test]
+fn rejecting_a_different_request_or_reused_card_alias() {
+    reject(Some(Sample { token: 8, ..SAMPLE }));
+    reject(Some(Sample {
+        cards: [[0, 1], [1, 1]],
+        ..SAMPLE
+    }));
+    reject(Some(Sample {
+        host_and_gap_valid: false,
+        ..SAMPLE
+    }));
+}
+
+#[test]
+fn receipt_requires_a_fresh_ordered_press_and_release_for_this_request() {
+    use stack_gate::Receipt;
+    let receipt = Receipt {
+        token: 7,
+        down_ms: Some(10.0),
+        up_ms: Some(20.0),
+        invalid: false,
+    };
+    assert!(receipt.paired(7, 21));
+    assert!(!receipt.paired(8, 21));
+    assert!(!receipt.paired(7, 20));
+    for changed in [
+        Receipt {
+            down_ms: Some(0.0),
+            ..receipt
+        },
+        Receipt {
+            up_ms: None,
+            ..receipt
+        },
+        Receipt {
+            down_ms: None,
+            ..receipt
+        },
+        Receipt {
+            up_ms: Some(5.0),
+            ..receipt
+        },
+        Receipt {
+            invalid: true,
+            ..receipt
+        },
+    ] {
+        assert!(!changed.paired(7, 21));
+    }
+}
