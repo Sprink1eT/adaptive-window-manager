@@ -110,6 +110,7 @@ use ui::{foreground, is_visible, spawn_ui_thread, UiThread};
 
 #[cfg(windows)]
 struct Ctx {
+    expected_dpi: i32,
     auxiliary_identities: Vec<WindowIdentity>,
     runtime: ProductionRuntime,
     ui: UiThread,
@@ -203,7 +204,7 @@ impl Ctx {
         self.require_active();
         let result = self
             .ui
-            .seat(hwnd, identity, deadline, retry)
+            .seat(hwnd, identity, deadline, retry, self.expected_dpi)
             .unwrap_or_else(|| fail("entry_arm"));
         let tick = loop {
             self.require_active();
@@ -234,6 +235,7 @@ impl Ctx {
         rect: Rect,
         permit: Option<ui::ProbePermit>,
     ) -> Result<usize, &'static str> {
+        scene_dpi::primary(self.expected_dpi)?;
         self.ui.create(
             target_style::BUSINESS_EX_STYLE,
             "STATIC",
@@ -301,7 +303,7 @@ impl Ctx {
         let baseline = foreground();
         let original = self
             .ui
-            .show(hwnd, expected)
+            .show(hwnd, expected, self.expected_dpi)
             .unwrap_or_else(|code| fail(code));
         let after = foreground();
         if after != baseline {
@@ -555,11 +557,12 @@ fn run_phases(
     runtime: ProductionRuntime,
     events: Receiver<ObservationEvent>,
     outcomes: Receiver<AutoFitAuditRecord>,
-    mode: receipt::Mode,
+    (mode, expected_dpi): (receipt::Mode, i32),
     cancelled: Arc<AtomicBool>,
     auxiliary_identities: Vec<WindowIdentity>,
 ) -> Option<i32> {
     let mut ctx = Ctx {
+        expected_dpi,
         auxiliary_identities,
         runtime,
         ui: spawn_ui_thread(),
@@ -669,7 +672,7 @@ fn startup_preflight(require_stack_diagnostics: bool) -> Result<(), &'static str
 }
 
 #[cfg(windows)]
-fn run(mode: Option<receipt::Mode>) -> i32 {
+fn run(mode: Option<receipt::Mode>, expected_dpi: i32) -> i32 {
     std::panic::set_hook(Box::new(|_| eprintln!("UNVERIFIED code=unexpected_panic")));
     if let Err(code) = startup_preflight(matches!(mode, Some(receipt::Mode::Stack(_)))) {
         eprintln!("UNVERIFIED code={code}");
@@ -682,6 +685,12 @@ fn run(mode: Option<receipt::Mode>) -> i32 {
     {
         eprintln!("UNVERIFIED code=pm_v2_unverified");
         return run_verdict::UNVERIFIED;
+    }
+    if mode.is_some() {
+        if let Err(code) = scene_dpi::primary(expected_dpi) {
+            eprintln!("UNVERIFIED code={code}");
+            return run_verdict::UNVERIFIED;
+        }
     }
     let root_name = format!(
         "AdaptiveWM-auto-fit-toast-check-{}-{}",
@@ -720,7 +729,7 @@ fn run(mode: Option<receipt::Mode>) -> i32 {
         Some(mode) => match create_acceptance_runtime(&local_data, Some(std::process::id())) {
             Ok(runtime) => {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    run_app(runtime.clone(), mode, webview)
+                    run_app(runtime.clone(), (mode, expected_dpi), webview)
                 }));
                 runtime.shutdown();
                 result.unwrap_or(2)
@@ -769,7 +778,11 @@ fn run(mode: Option<receipt::Mode>) -> i32 {
 }
 
 #[cfg(windows)]
-fn run_app(runtime: ProductionRuntime, mode: receipt::Mode, webview: std::path::PathBuf) -> i32 {
+fn run_app(
+    runtime: ProductionRuntime,
+    scenario: (receipt::Mode, i32),
+    webview: std::path::PathBuf,
+) -> i32 {
     runtime.start().expect("验收运行时应启动");
     let (etx, erx) = channel::<ObservationEvent>();
     let (otx, orx) = channel::<AutoFitAuditRecord>();
@@ -831,7 +844,7 @@ fn run_app(runtime: ProductionRuntime, mode: receipt::Mode, webview: std::path::
                             phase_runtime,
                             erx,
                             orx,
-                            mode,
+                            scenario,
                             worker_cancel,
                             auxiliary_identities,
                         )
@@ -860,7 +873,13 @@ fn run_app(runtime: ProductionRuntime, mode: receipt::Mode, webview: std::path::
 
 #[cfg(windows)]
 fn main() {
-    match std::env::args().skip(1).collect::<Vec<_>>().as_slice() {
+    let mut args = std::env::args().skip(1).collect::<Vec<_>>();
+    let expected_dpi = scene_dpi::parse(&mut args).unwrap_or_else(|code| {
+        eprintln!("UNVERIFIED code={code}");
+        std::process::exit(run_verdict::UNVERIFIED);
+    });
+    let run = |mode| run(mode, expected_dpi);
+    match args.as_slice() {
         [flag] if flag == "--preflight" || flag == "--preflight-stack" => {
             match startup_preflight(flag == "--preflight-stack") {
                 Ok(()) => println!(
@@ -907,7 +926,7 @@ fn main() {
         [flag] if flag == "--start-cleanup-probe" => std::process::exit(run(None)),
         [flag] if flag == "--help" => {
             println!(
-                "用法: auto_fit_toast_check --start-single-card | --start-undo | --start-legacy | --start-cleanup-probe | --start-stack [--allow-vacated-click | --allow-undo] | --start-failed-card [--allow-outside-click] [--allow-open-main]"
+                "使用场景选项时可加 --dpi=96 / --dpi=120 / --dpi=144（默认 96）。\n用法: auto_fit_toast_check --start-single-card | --start-undo | --start-legacy | --start-cleanup-probe | --start-stack [--allow-vacated-click | --allow-undo] | --start-failed-card [--allow-outside-click] [--allow-open-main]"
             );
         }
         _ => {

@@ -153,16 +153,38 @@ impl Probe<'_> {
             gap_lower_hit: !undo_selected
                 && layout.gap_clear
                 && self.hit(layout.gap) == Some(self.lower),
-            pending_height: compatible && (layout.pending_height || viewport_short),
+            pending_height: compatible
+                && !layout.ancestor_clipped
+                && (layout.pending_height || viewport_short),
             animating: compatible && layout.animating,
         };
         let remaining = millis(deadline.saturating_duration_since(start));
         let failure = stack_gate::layout_failure(evidence, token, remaining);
+        let decision = stack_gate::decide_layout(Some(evidence), token, remaining);
+        let reason = match decision {
+            LayoutDecision::PendingHeight if evidence.animating => "stack_layout_animation",
+            LayoutDecision::PendingHeight if viewport_short => "stack_layout_viewport_short",
+            LayoutDecision::PendingHeight => "stack_layout_card_bottom_outside_viewport",
+            LayoutDecision::PendingRevision => "stack_layout_current_revision_pending",
+            LayoutDecision::Unverified => failure.unwrap_or("stack_layout_unverified"),
+            LayoutDecision::Ready if arm && !layout.armed => "stack_arm_dom_rejected",
+            LayoutDecision::Ready => "stack_layout_ready",
+        };
+        layout.log(
+            self.host,
+            self.scale,
+            Observation {
+                arm,
+                reason,
+                host_matches,
+                viewport_short,
+                native_hit,
+            },
+        );
         if let Some(code) = failure {
-            println!("OBSERVED stage=stack_layout_diagnostic code={code} arm={arm} host_matches={host_matches} viewport_short={viewport_short} separated={} complete={} dom_button_hit={} native_button_hit={native_hit}", layout.separated, layout.complete, layout.button_hit);
             return StageEvidence::Reject(code);
         }
-        match stack_gate::decide_layout(Some(evidence), token, remaining) {
+        match decision {
             LayoutDecision::Ready if arm && !layout.armed => {
                 StageEvidence::Reject("stack_arm_dom_rejected")
             }
@@ -180,8 +202,7 @@ impl Probe<'_> {
                 StageEvidence::Ready(())
             }
             LayoutDecision::PendingHeight | LayoutDecision::PendingRevision => {
-                println!("OBSERVED stage=stack_layout_transition host_height={} viewport_short={viewport_short} animating={} arm={arm}", self.host.height, layout.animating);
-                StageEvidence::Retry
+                StageEvidence::Retry(reason)
             }
             LayoutDecision::Unverified => StageEvidence::Reject("stack_layout_unverified"),
         }
@@ -208,7 +229,7 @@ impl Probe<'_> {
             true,
         ) {
             StageEvidence::Ready(()) => StageEvidence::Ready(token),
-            StageEvidence::Retry => StageEvidence::Retry,
+            StageEvidence::Retry(reason) => StageEvidence::Retry(reason),
             StageEvidence::Reject(code) => StageEvidence::Reject(code),
         }
     }
@@ -274,11 +295,18 @@ struct Layout {
     armed: bool,
     cards: [[u32; 2]; 2],
     pending_revision: bool,
+    old_same_round: bool,
+    current_same_round: bool,
+    old_revision_matches: bool,
+    current_revision_matches: bool,
+    ancestor_clipped: bool,
     separated: bool,
     pending_height: bool,
     animating: bool,
     terminal_seen: bool,
     viewport: [f64; 2],
+    card_rects: [[f64; 4]; 2],
+    natural_height: Option<u32>,
     dpr: f64,
     gap: [f64; 2],
     gap_clear: bool,
@@ -287,7 +315,44 @@ struct Layout {
     button_hit: bool,
 }
 
+struct Observation {
+    arm: bool,
+    reason: &'static str,
+    host_matches: bool,
+    viewport_short: bool,
+    native_hit: bool,
+}
+
 impl Layout {
+    fn log(&self, host: Rect, scale: f64, observation: Observation) {
+        let Observation {
+            arm,
+            reason,
+            host_matches,
+            viewport_short,
+            native_hit,
+        } = observation;
+        let [viewport_width, viewport_height] = self.viewport;
+        let [old_rect, current_rect] = self.card_rects;
+        let natural_height = self.natural_height;
+        let computed_physical_height =
+            natural_height.map(|logical| (f64::from(logical) * scale).ceil() as u32);
+        println!(
+            concat!("OBSERVED stage=stack_layout_diagnostic code={} arm={} armed={} ",
+            "pending_height={} pending_revision={} animating={} viewport_short={} ",
+            "old_same_round={} current_same_round={} old_revision_matches={} current_revision_matches={} ",
+            "host_matches={} host={}x{} scale={} dpr={} viewport={:.4}x{:.4} ",
+            "old_css_edges={:.4?} current_css_edges={:.4?} natural_logical_height={:?} computed_physical_height={:?} ",
+            "ancestor_clipped={} separated={} complete={} dom_button_hit={} native_button_hit={}"),
+            reason, arm, self.armed, self.pending_height, self.pending_revision, self.animating,
+            viewport_short, self.old_same_round, self.current_same_round, self.old_revision_matches,
+            self.current_revision_matches, host_matches, host.width, host.height, scale, self.dpr,
+            viewport_width, viewport_height, old_rect, current_rect, natural_height,
+            computed_physical_height, self.ancestor_clipped, self.separated, self.complete,
+            self.button_hit, native_hit,
+        );
+    }
+
     fn matches_width(&self, host: Rect, scale: f64) -> bool {
         self.dpr == scale && (self.viewport[0] * scale - f64::from(host.width)).abs() <= 1.0
     }

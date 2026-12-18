@@ -94,7 +94,7 @@ describe("双卡按钮可信回执", () => {
         arm(token: number, old: Mark, current: Mark, limitMs: number): {
           armed?: boolean; pendingHeight?: boolean; complete?: boolean; cards?: number[][];
           pendingRevision?: boolean; oldRevisionMatches?: boolean; currentRevisionMatches?: boolean;
-          viewport?: number[]; naturalHeight?: number | null;
+          viewport?: number[]; naturalHeight?: number | null; animating?: boolean; ancestorClipped?: boolean;
         } | null;
         markDiagnosticPresentation(token: number): number | null;
         read(token: number): { downMs: number | null; upMs: number | null; invalid: boolean } | null;
@@ -117,7 +117,7 @@ describe("双卡按钮可信回执", () => {
     bindDiagnosticCard(oldCard, older);
     bindDiagnosticCard(currentCard, current);
     for (const card of [oldCard, currentCard]) {
-      Object.defineProperty(card, "getAnimations", { value: () => [] });
+      Object.defineProperty(card, "getAnimations", { configurable: true, value: () => [] });
     }
     oldCard.getBoundingClientRect = () => new DOMRect(10, 10, 100, 20);
     currentCard.getBoundingClientRect = () => new DOMRect(10, 35, 100, 25);
@@ -175,6 +175,14 @@ describe("双卡按钮可信回执", () => {
         (currentCard as HTMLElement).style.height = height + "px";
         (oldCard.parentElement as HTMLElement).style.rowGap = "2px";
       },
+      clipStackAt: (height: number) => {
+        const stack = oldCard.parentElement!;
+        stack.style.overflow = "clip";
+        stack.getBoundingClientRect = () => new DOMRect(0, 0, innerWidth, height);
+      },
+      animateCurrent: (running: boolean) => Object.defineProperty(currentCard, "getAnimations", {
+        configurable: true, value: () => running ? [{ playState: "running", pending: false }] : [],
+      }),
       oldRevision: (revision: number) => bindDiagnosticCard(oldCard, [older[0], older[1], older[2], revision]),
       clipByViewport: () => {
         currentCard.getBoundingClientRect = () => new DOMRect(10, 35, 100, innerHeight);
@@ -309,16 +317,23 @@ describe("双卡按钮可信回执", () => {
     const keys = ["innerHeight", "visualViewport", "devicePixelRatio"] as const;
     const restore = keys.map((key) => Object.getOwnPropertyDescriptor(globalThis, key));
     try {
-      for (const [index, value] of [70, { width: innerWidth, height: 106 / 1.5, scale: 1 }, 1.5].entries()) {
+      for (const [index, value] of [70, { width: innerWidth, height: 106 / 1.5, scale: 1, offsetLeft: 0, offsetTop: 0 }, 1.5].entries()) {
         Object.defineProperty(globalThis, keys[index], { configurable: true, value });
       }
       r.diagnosticGeometry(33.5);
+      r.clipStackAt(106 / 1.5);
+      r.animateCurrent(true);
+      expect(r.rearm()).toMatchObject({ armed: false, animating: true, naturalHeight: 71 });
+      r.animateCurrent(false);
       expect(r.rearm()).toMatchObject({
         armed: true, pendingHeight: false, complete: true, naturalHeight: 71,
         viewport: [innerWidth, 106 / 1.5],
       });
       r.diagnosticGeometry(34);
-      expect(r.rearm()).toMatchObject({ armed: false, pendingHeight: true, complete: false });
+      r.clipStackAt(72);
+      expect(r.rearm()).toMatchObject({ armed: false, pendingHeight: true, complete: false, ancestorClipped: false });
+      r.clipStackAt(69.75);
+      expect(r.rearm()).toMatchObject({ armed: false, pendingHeight: false, complete: false, ancestorClipped: true });
     } finally {
       keys.forEach((key, index) => {
         const previous = restore[index];

@@ -98,13 +98,15 @@ impl Receipt {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum StageEvidence<T> {
     Ready(T),
-    Retry,
+    Retry(&'static str),
     Reject(&'static str),
 }
 
 pub(crate) fn resolve_stage<T>(evidence: StageEvidence<T>, basis_moved: bool) -> StageEvidence<T> {
     match evidence {
-        StageEvidence::Ready(_) if basis_moved => StageEvidence::Retry,
+        StageEvidence::Ready(_) if basis_moved => {
+            StageEvidence::Retry("stack_layout_basis_transition")
+        }
         evidence => evidence,
     }
 }

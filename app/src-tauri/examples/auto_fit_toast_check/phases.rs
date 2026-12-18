@@ -26,7 +26,7 @@ pub(super) fn focus_baseline(ctx: &mut Ctx) -> usize {
     let identity = super::ui::owned_identity(button).expect("焦点对照窗核身失败");
     let initial = foreground();
     ctx.ui
-        .show(button, identity)
+        .show(button, identity, ctx.expected_dpi)
         .unwrap_or_else(|code| super::fail(code));
     super::require(foreground() == initial, "entry_show_changed_foreground");
     ctx.seat(button, identity);

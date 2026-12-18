@@ -233,7 +233,7 @@ pub(super) fn focus_baseline_at(ctx: &mut Ctx, (rect, scale): (Rect, f64)) -> us
     let initial = foreground();
     let original = ctx
         .ui
-        .show(hwnd, identity)
+        .show(hwnd, identity, ctx.expected_dpi)
         .unwrap_or_else(|code| fail(code));
     require(foreground() == initial, "entry_show_changed_foreground");
     let WindowFrame::Current(frame) = original.frame else {

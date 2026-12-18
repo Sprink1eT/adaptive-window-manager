@@ -1,4 +1,5 @@
 // 只进入验收示例的独立嵌入资产。
+import { measureToastStack } from "./toast-height-measure";
 type SnapshotMark = { sessionId: string; toastId: string; toastSeq: number; revision: number };
 export type DiagnosticCardMark = readonly [string, string, number, number];
 type Role = "shown" | "superseded";
@@ -58,20 +59,55 @@ function center(rect: DOMRect): [number, number] {
   return [(rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2];
 }
 
-function fullyVisible(node: Element, bounds: DOMRect): boolean {
-  if (!(bounds.width > 0 && bounds.height > 0 && bounds.left >= 0 && bounds.top >= 0
-      && bounds.right <= innerWidth && bounds.bottom <= innerHeight)) return false;
+const EDGE_EPSILON = 1e-3;
+type Viewport = readonly [number, number];
+
+function viewportSize(): Viewport {
+  const viewport = window.visualViewport;
+  // HWND 坐标换算以无平移的视口为原点。保留分数 CSS 像素。
+  if (viewport?.scale === 1 && viewport.offsetLeft === 0 && viewport.offsetTop === 0 &&
+      Number.isFinite(viewport.width) && viewport.width > 0 &&
+      Number.isFinite(viewport.height) && viewport.height > 0) {
+    return [viewport.width, viewport.height];
+  }
+  return viewport == null ? [innerWidth, innerHeight] : [0, 0];
+}
+
+function inside(start: number, end: number, low: number, high: number): boolean {
+  return start >= low - EDGE_EPSILON && end <= high + EDGE_EPSILON;
+}
+
+function fitsWidth(bounds: DOMRect, width: number): boolean {
+  return bounds.width > 0 && bounds.height > 0 && bounds.top >= -EDGE_EPSILON &&
+    inside(bounds.left, bounds.right, 0, width);
+}
+
+function clippedByAncestor(node: Element, bounds: DOMRect): boolean {
   for (let parent = node.parentElement; parent !== null; parent = parent.parentElement) {
-    const { overflowX, overflowY } = getComputedStyle(parent);
+    const style = getComputedStyle(parent);
+    const overflowX = style.overflowX || style.overflow;
+    const overflowY = style.overflowY || style.overflow;
+    const clips = (overflow: string) => ["auto", "scroll", "hidden", "clip"].includes(overflow);
+    if (!clips(overflowX) && !clips(overflowY)) continue;
     const rect = parent.getBoundingClientRect();
     const left = rect.left + parent.clientLeft;
     const top = rect.top + parent.clientTop;
-    if ((["auto", "scroll", "hidden", "clip"].includes(overflowX)
-      && (bounds.left < left || bounds.right > left + parent.clientWidth))
-      || (["auto", "scroll", "hidden", "clip"].includes(overflowY)
-      && (bounds.top < top || bounds.bottom > top + parent.clientHeight))) return false;
+    // overflow: clip 不产生滚动条。由边框盒和边框宽度得出分数裁切边。
+    const border = (value: string) => Number.parseFloat(value) || 0;
+    const xFits = overflowX === "clip"
+      ? inside(bounds.left, bounds.right, rect.left + border(style.borderLeftWidth), rect.right - border(style.borderRightWidth))
+      : inside(bounds.left, bounds.right, left, left + parent.clientWidth);
+    const yFits = overflowY === "clip"
+      ? inside(bounds.top, bounds.bottom, rect.top + border(style.borderTopWidth), rect.bottom - border(style.borderBottomWidth))
+      : inside(bounds.top, bounds.bottom, top, top + parent.clientHeight);
+    if ((clips(overflowX) && !xFits) || (clips(overflowY) && !yFits)) return true;
   }
-  return Number(getComputedStyle(node).opacity) === 1 &&
+  return false;
+}
+
+function fullyVisible(node: Element, bounds: DOMRect, viewport: Viewport): boolean {
+  return fitsWidth(bounds, viewport[0]) && bounds.bottom <= viewport[1] + EDGE_EPSILON &&
+    !clippedByAncestor(node, bounds) && Number(getComputedStyle(node).opacity) === 1 &&
     node.contains(document.elementFromPoint(...center(bounds)));
 }
 
@@ -88,24 +124,35 @@ function measure(token: number, old: DiagnosticCardMark, current: DiagnosticCard
     (oldRect.bottom + currentRect.top) / 2,
   ];
   const witnesses = slots(nodes, [old, current]);
+  const oldRevisionMatches = witnesses[0][0] === 0;
+  const currentRevisionMatches = witnesses[1][0] === 1;
+  const oldBound = rendered.get(nodes[0]);
   const bound = rendered.get(nodes[1]);
-  const pendingRevision = bound !== undefined && sameRound(bound.mark, current) &&
-    nodes[1].getAttribute("data-phase") === "shown" && bound.mark[3] !== current[3];
+  const oldSameRound = oldBound !== undefined && sameRound(oldBound.mark, old);
+  const currentSameRound = bound !== undefined && sameRound(bound.mark, current);
+  const pendingRevision = currentSameRound && nodes[1].getAttribute("data-phase") === "shown" &&
+    !currentRevisionMatches;
   if (pendingRevision) witnesses[1] = [1, bound.alias];
   const separated = oldRect.bottom < currentRect.top &&
     Math.max(oldRect.left, currentRect.left) < Math.min(oldRect.right, currentRect.right);
-  const fitsWidth = [oldRect, currentRect].every((rect) =>
-    rect.width > 0 && rect.height > 0 && rect.left >= 0 && rect.right <= innerWidth && rect.top >= 0);
-  // 栈已提交两张完整的布局盒，但视口尚未长到栈末端，只能重采，不能邀约。
-  const pendingHeight = fitsWidth && separated && currentRect.bottom > innerHeight;
+  const viewport = viewportSize();
+  const rects = [oldRect, currentRect];
+  const stack = nodes[0].parentElement;
+  const naturalHeight = stack === null ? null : measureToastStack(stack);
+  const ancestorClipped = rects.some((rect, index) => clippedByAncestor(nodes[index], rect));
+  // 一旦确认存在视口以外的裁切，不能把它归为可重采的短视口。
+  const pendingHeight = !ancestorClipped && separated && rects.every((rect) => fitsWidth(rect, viewport[0])) &&
+    currentRect.bottom > viewport[1] + EDGE_EPSILON;
   return {
     token, cards: witnesses, pendingRevision, separated, pendingHeight, animating,
+    oldSameRound, currentSameRound, oldRevisionMatches, currentRevisionMatches, ancestorClipped,
     terminalSeen: terminal !== undefined && sameRound(terminal, old) && terminal[3] > old[3],
-    viewport: [innerWidth, innerHeight], dpr: devicePixelRatio, gap,
+    viewport, cardRects: rects.map(({left, top, right, bottom}) => [left, top, right, bottom]),
+    naturalHeight, dpr: devicePixelRatio, gap,
     gapClear: separated && !nodes.some((node) => node.contains(document.elementFromPoint(...gap))),
-    complete: fullyVisible(nodes[0], oldRect) && fullyVisible(nodes[1], currentRect),
+    complete: fullyVisible(nodes[0], oldRect, viewport) && fullyVisible(nodes[1], currentRect, viewport),
     buttonPoint: buttonRect === undefined ? null : center(buttonRect),
-    buttonHit: button !== null && buttonRect !== undefined && fullyVisible(button, buttonRect),
+    buttonHit: button !== null && buttonRect !== undefined && fullyVisible(button, buttonRect, viewport),
   };
 }
 

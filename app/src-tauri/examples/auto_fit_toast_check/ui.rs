@@ -15,6 +15,7 @@ use wm_win::window_snapshot::{
 
 use super::receipt::ReceiptWatch;
 use super::receipt_pair::{after_hint_tick, ReceiptPair, ENTRY_CLICK_WINDOW_MS};
+use super::scene_dpi;
 
 // Win32 最小门面（示例专用，风格与 auto_fit_check 的 ffi 一致）。
 #[cfg(windows)]
@@ -100,6 +101,7 @@ enum UiCmd {
     Show {
         hwnd: usize,
         identity: WindowIdentity,
+        expected_dpi: i32,
         reply: Sender<Result<WindowSnapshot, &'static str>>,
     },
     Seat {
@@ -107,6 +109,7 @@ enum UiCmd {
         identity: WindowIdentity,
         deadline: Instant,
         retry: bool,
+        expected_dpi: i32,
         result: Sender<Result<u32, &'static str>>,
         ready: Sender<bool>,
     },
@@ -480,12 +483,14 @@ fn show_owned_window(
     owned: bool,
     hwnd: usize,
     identity: WindowIdentity,
+    expected_dpi: i32,
 ) -> Result<WindowSnapshot, &'static str> {
     if !owned {
         return Err("show_window_not_owned");
     }
     let raw = HWND(hwnd as *mut c_void);
     verify_window_identity(raw, &identity).map_err(|_| "show_identity_precheck")?;
+    scene_dpi::owned("before_show", hwnd, &identity, expected_dpi)?;
     // SW_SHOWNA 保留原位置且不激活。紧接显示回读原始双框及 showCmd。
     unsafe { ShowWindow(raw.0, 8) };
     let snap = read_window_snapshot(raw).map_err(|_| "show_snapshot_unreadable")?;
@@ -551,22 +556,34 @@ pub(super) fn spawn_ui_thread() -> UiThread {
                 Ok(UiCmd::Show {
                     hwnd,
                     identity,
+                    expected_dpi,
                     reply,
                 }) => {
-                    let _ = reply.send(show_owned_window(owned.contains(&hwnd), hwnd, identity));
+                    let _ = reply.send(show_owned_window(
+                        owned.contains(&hwnd),
+                        hwnd,
+                        identity,
+                        expected_dpi,
+                    ));
                 }
                 Ok(UiCmd::Seat {
                     hwnd,
                     identity,
                     deadline,
                     retry,
+                    expected_dpi,
                     result,
                     ready,
                 }) => {
                     pump_messages(&mut watch, &mut seat, &owned);
                     let armed = if watch.is_none() && seat.is_none() && owned.contains(&hwnd) {
-                        seat = arm_seat(hwnd, identity, deadline, retry, result);
-                        seat.is_some()
+                        match scene_dpi::owned("before_seat", hwnd, &identity, expected_dpi) {
+                            Ok(()) => {
+                                seat = arm_seat(hwnd, identity, deadline, retry, result);
+                                seat.is_some()
+                            }
+                            Err(code) => result.send(Err(code)).is_ok(),
+                        }
                     } else {
                         false
                     };
@@ -714,12 +731,14 @@ impl UiThread {
         &self,
         hwnd: usize,
         identity: WindowIdentity,
+        expected_dpi: i32,
     ) -> Result<WindowSnapshot, &'static str> {
         let (tx, rx) = channel();
         self.tx
             .send(UiCmd::Show {
                 hwnd,
                 identity,
+                expected_dpi,
                 reply: tx,
             })
             .map_err(|_| "show_request_lost")?;
@@ -732,6 +751,7 @@ impl UiThread {
         identity: WindowIdentity,
         deadline: Instant,
         retry: bool,
+        expected_dpi: i32,
     ) -> Option<Receiver<Result<u32, &'static str>>> {
         let (tx, rx) = channel();
         let (result, returned) = channel();
@@ -741,6 +761,7 @@ impl UiThread {
                 identity,
                 deadline,
                 retry,
+                expected_dpi,
                 result,
                 ready: tx,
             })

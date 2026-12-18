@@ -442,6 +442,7 @@ impl<'a> Scene<'a> {
         scale: f64,
         arm_undo: bool,
     ) -> (BoundWindow, Option<(u64, Instant)>) {
+        let mut waiting_for = "stack_layout_initial_sample";
         while Instant::now() < deadline {
             let (before, current) = self.verify_layout_basis(ctx, first, second, host);
             let probe = self.probe(before, scale);
@@ -452,7 +453,8 @@ impl<'a> Scene<'a> {
                 || refresh_layout(&current, &latest).unwrap_or_else(|code| fail(code));
             match resolve_stage(layout, moved) {
                 StageEvidence::Ready(()) => {}
-                StageEvidence::Retry => {
+                StageEvidence::Retry(reason) => {
+                    waiting_for = reason;
                     std::thread::sleep(POLL);
                     continue;
                 }
@@ -477,10 +479,12 @@ impl<'a> Scene<'a> {
                     return (host, Some((token, click_deadline)))
                 }
                 StageEvidence::Reject(code) => super::unverified(code),
-                _ => {}
+                StageEvidence::Retry(reason) => waiting_for = reason,
+                StageEvidence::Ready(_) => waiting_for = "stack_arm_deadline",
             }
             std::thread::sleep(POLL);
         }
+        println!("OBSERVED stage=stack_layout_timeout waiting_for={waiting_for}");
         super::unverified("stack_layout_sample_or_arm_deadline");
     }
 
