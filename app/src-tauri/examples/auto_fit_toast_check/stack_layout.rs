@@ -97,11 +97,14 @@ impl Probe<'_> {
         old: &AutoFitToastSnapshot,
         current: &AutoFitToastSnapshot,
         deadline: Instant,
+        undo_selected: bool,
     ) -> Option<LayoutDecision> {
         let start = Instant::now();
         let token = token();
         let marks = marks(old, current)?;
         let layout: Layout = self.query(&format!("measure({token},{marks})"), deadline)?;
+        let host_matches = layout.matches_host(self.host, self.scale);
+        let native_hit = layout.button_point.and_then(|point| self.hit(point)) == Some(self.hwnd);
         let evidence = Sample {
             token: layout.token,
             returned_at_ms: millis(start.elapsed()),
@@ -110,18 +113,31 @@ impl Probe<'_> {
             complete: layout.complete,
             button_hit: layout.button_hit
                 && layout.button_point.and_then(|point| self.hit(point)) == Some(self.hwnd),
-            host_and_gap_valid: layout.matches_host(self.host, self.scale) && layout.gap_clear,
-            undo_selected: false,
-            gap_lower_hit: self.hit(layout.gap) == Some(self.lower),
-            pending_height: false,
+            host_and_separation_valid: layout.matches_host(self.host, self.scale)
+                && layout.separated,
+            undo_selected,
+            gap_lower_hit: !undo_selected
+                && layout.gap_clear
+                && self.hit(layout.gap) == Some(self.lower),
+            pending_height: layout.pending_height,
+            animating: layout.animating,
         };
-        let decision = stack_gate::decide_layout(
-            Some(evidence),
-            token,
-            millis(deadline.saturating_duration_since(start)),
-        );
+        let remaining = millis(deadline.saturating_duration_since(start));
+        let decision = stack_gate::decide_layout(Some(evidence), token, remaining);
+        if let Some(code) = stack_gate::layout_failure(evidence, token, remaining) {
+            println!(
+                "OBSERVED stage=stack_layout_diagnostic code={code} host_height={} host_matches={host_matches} separated={} complete={} dom_button_hit={} native_button_hit={native_hit}",
+                self.host.height, layout.separated, layout.complete, layout.button_hit
+            );
+        }
+        if decision == LayoutDecision::PendingHeight {
+            println!("OBSERVED stage=stack_layout_transition host_height={} viewport_short={} animating={}", self.host.height, layout.pending_height, layout.animating);
+        }
         if decision == LayoutDecision::Ready {
-            println!("OBSERVED stage=stack_dom older_shown_revision_matched=true older_superseded_role=true current_exact=true undo_hit=true gap_lower_hit=true");
+            println!("OBSERVED stage=stack_dom older_shown_revision_matched=true older_superseded_role=true current_exact=true undo_hit=true");
+            if undo_selected {
+                println!("UNVERIFIED code=stack_gap_passthrough_not_tested_in_undo");
+            }
             println!(
                 "OBSERVED stage=stack_terminal older_terminal_seen={}",
                 layout.terminal_seen
@@ -140,7 +156,22 @@ impl Probe<'_> {
         let token = token();
         let marks = marks(old, current)?;
         let span = millis(click_deadline.checked_duration_since(Instant::now())?);
-        self.query::<bool>(&format!("arm({token},{marks},{span})"), layout_deadline)?
+        let layout: Layout =
+            self.query(&format!("arm({token},{marks},{span})"), layout_deadline)?;
+        let native = layout.button_point.and_then(|point| self.hit(point)) == Some(self.hwnd);
+        let matched = layout.matches_host(self.host, self.scale);
+        if !(native && matched) {
+            println!("OBSERVED stage=stack_arm_diagnostic host_matches={matched} native_button_hit={native}");
+        }
+        (layout.token == token
+            && native
+            && matched
+            && layout.separated
+            && layout.complete
+            && layout.button_hit
+            && !layout.pending_revision
+            && !layout.pending_height
+            && !layout.animating)
             .then_some(token)
     }
 
@@ -186,6 +217,9 @@ struct Layout {
     token: u64,
     cards: [[u32; 2]; 2],
     pending_revision: bool,
+    separated: bool,
+    pending_height: bool,
+    animating: bool,
     terminal_seen: bool,
     viewport: [f64; 2],
     dpr: f64,

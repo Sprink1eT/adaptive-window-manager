@@ -1007,3 +1007,12 @@ fn entry_timeout_with_empty_verified_inventory_can_retire_without_becoming_pass(
         UNVERIFIED
     );
 }
+
+#[test]
+fn empty_inventory_retirement_needs_event_loop_exit_and_no_cancellation() {
+    use retirement_rules::confirmed_empty_exit;
+    assert!(confirmed_empty_exit(true, true, false));
+    assert!(!confirmed_empty_exit(true, false, false));
+    assert!(!confirmed_empty_exit(true, true, true));
+    assert!(!confirmed_empty_exit(false, true, false));
+}

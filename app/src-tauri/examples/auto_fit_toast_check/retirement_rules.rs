@@ -41,15 +41,23 @@ pub(crate) fn retired_code(phase: i32, loop_exited: bool, retired: bool, cancell
 }
 
 pub(crate) fn can_retire_empty(phase: i32, inventory_empty: bool) -> bool {
-    phase == FAIL && inventory_empty
+    matches!(phase, FAIL | PHASE_UNVERIFIED) && inventory_empty
 }
 
 pub(crate) fn empty_inventory_code(phase: i32, loop_exited: bool, profile_empty: bool) -> i32 {
     if can_retire_empty(phase, profile_empty) && loop_exited {
-        1
+        phase
     } else {
-        2
+        UNVERIFIED
     }
+}
+
+pub(crate) fn confirmed_empty_exit(
+    inventory_empty: bool,
+    loop_exited: bool,
+    cancelled: bool,
+) -> bool {
+    inventory_empty && loop_exited && !cancelled
 }
 
 pub(crate) const PHASE_FINISHED: i32 = 10;

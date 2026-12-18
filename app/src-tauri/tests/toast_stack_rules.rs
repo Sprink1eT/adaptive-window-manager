@@ -11,10 +11,11 @@ const SAMPLE: Sample = Sample {
     pending_revision: false,
     complete: true,
     button_hit: true,
-    host_and_gap_valid: true,
+    host_and_separation_valid: true,
     undo_selected: false,
     gap_lower_hit: true,
     pending_height: false,
+    animating: false,
 };
 
 fn reject(sample: Option<Sample>) {
@@ -79,7 +80,7 @@ fn rejecting_a_different_request_or_reused_card_alias() {
         ..SAMPLE
     }));
     reject(Some(Sample {
-        host_and_gap_valid: false,
+        host_and_separation_valid: false,
         ..SAMPLE
     }));
 }
@@ -310,4 +311,46 @@ fn proven_height_transition_requires_fresh_complete_sample_before_deadline() {
         button_hit: false,
         ..SAMPLE
     }));
+}
+
+#[test]
+fn transitional_72px_host_can_grow_with_same_anchor_and_no_invitation_until_full_sample() {
+    use stack_gate::host_height_advanced;
+    assert_eq!(host_height_advanced(true, 72, 107), Some(true));
+    assert_eq!(host_height_advanced(true, 107, 107), Some(false));
+    assert_eq!(host_height_advanced(true, 107, 72), None);
+    assert_eq!(host_height_advanced(false, 72, 107), None);
+    let transition = Sample {
+        pending_height: true,
+        complete: false,
+        ..SAMPLE
+    };
+    for ms in [100, 300, 749] {
+        assert_eq!(
+            decide_layout(
+                Some(Sample {
+                    returned_at_ms: ms,
+                    ..transition
+                }),
+                7,
+                750
+            ),
+            LayoutDecision::PendingHeight
+        );
+    }
+    reject(Some(Sample {
+        returned_at_ms: 750,
+        ..transition
+    }));
+    assert_eq!(
+        decide_layout(
+            Some(Sample {
+                returned_at_ms: 749,
+                ..SAMPLE
+            }),
+            7,
+            750
+        ),
+        LayoutDecision::Ready
+    );
 }

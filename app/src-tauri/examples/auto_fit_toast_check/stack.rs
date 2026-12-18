@@ -143,15 +143,19 @@ pub(super) fn run(
         double.rect
     );
 
-    let probe = scene.probe(double, scale);
     let layout_deadline = Instant::now() + Duration::from_millis(750);
-    let armed = scene.layout_ready(
+    let (double, armed) = scene.layout_ready(
         ctx,
         &first,
         &second,
-        &probe,
         (double, layout_deadline),
+        scale,
         action == Action::Undo,
+    );
+    let probe = scene.probe(double, scale);
+    println!(
+        "OBSERVED stage=stack_layout_confirmed host={:?}",
+        double.rect
     );
 
     if let Some(stages) = &mut stages {
@@ -383,7 +387,7 @@ impl<'a> Scene<'a> {
         first: &Target,
         second: &Target,
         host: BoundWindow,
-    ) -> AutoFitToastSnapshot {
+    ) -> (BoundWindow, AutoFitToastSnapshot) {
         let quiet = ctx.permit.is_some_and(|(hwnd, identity, _)| {
             hwnd == self.lower.hwnd
                 && identity == self.lower.identity
@@ -399,7 +403,6 @@ impl<'a> Scene<'a> {
             super::unverified("stack_focus_or_identity_changed");
         }
         if ui::owned_identity(host.hwnd) != Some(host.identity)
-            || window_rect(&host.identity) != Some(host.rect)
             || !is_visible(host.hwnd)
             || window_rect(&self.lower.identity) != Some(self.lower.rect)
             || super::snapshot_for_identity(&first.identity).is_err()
@@ -408,7 +411,19 @@ impl<'a> Scene<'a> {
         {
             super::unverified("stack_layout_basis_changed");
         }
-        self.current_shown(ctx, second)
+        let observed = self
+            .host(host)
+            .unwrap_or_else(|| fail("stack_layout_host_missing"));
+        if super::stack_gate::host_height_advanced(
+            same_anchor(host.rect, observed.rect),
+            host.rect.height,
+            observed.rect.height,
+        )
+        .is_none()
+        {
+            super::unverified("stack_layout_host_anchor_or_shrink");
+        }
+        (observed, self.current_shown(ctx, second))
     }
 
     fn layout_ready(
@@ -416,16 +431,29 @@ impl<'a> Scene<'a> {
         ctx: &Ctx,
         first: &Target,
         second: &Target,
-        probe: &Probe<'_>,
-        (host, deadline): (BoundWindow, Instant),
+        (mut host, deadline): (BoundWindow, Instant),
+        scale: f64,
         arm_undo: bool,
-    ) -> Option<(u64, Instant)> {
+    ) -> (BoundWindow, Option<(u64, Instant)>) {
         while Instant::now() < deadline {
-            let current = self.verify_layout_basis(ctx, first, second, host);
-            let layout = probe.sample(&first.toast, &current, deadline);
-            let latest = self.verify_layout_basis(ctx, first, second, host);
-            if layout == Some(LayoutDecision::Unverified) {
-                super::unverified("stack_layout_identity_geometry_or_button");
+            let (before, current) = self.verify_layout_basis(ctx, first, second, host);
+            let probe = self.probe(before, scale);
+            let layout = probe.sample(&first.toast, &current, deadline, arm_undo);
+            let (after, latest) = self.verify_layout_basis(ctx, first, second, before);
+            host = after;
+            if before.rect != after.rect {
+                println!(
+                    "OBSERVED stage=stack_layout_growth before_height={} after_height={}",
+                    before.rect.height, after.rect.height
+                );
+                continue;
+            }
+            match layout {
+                Some(LayoutDecision::Unverified) => {
+                    super::unverified("stack_layout_identity_geometry_or_button")
+                }
+                None => super::unverified("stack_layout_sample_missing_or_late"),
+                _ => {}
             }
             if refresh_layout(&current, &latest).unwrap_or_else(|code| fail(code))
                 || layout != Some(LayoutDecision::Ready)
@@ -435,7 +463,7 @@ impl<'a> Scene<'a> {
             }
             if !arm_undo {
                 if Instant::now() < deadline {
-                    return None;
+                    return (host, None);
                 }
                 break;
             }
@@ -443,17 +471,19 @@ impl<'a> Scene<'a> {
             let left = first.expiry.saturating_sub(now_ms()).min(5000);
             let click_deadline = Instant::now() + Duration::from_millis(left);
             let token = probe.arm(&first.toast, &latest, deadline, click_deadline);
-            let after_arm = self.verify_layout_basis(ctx, first, second, host);
-            if !refresh_layout(&latest, &after_arm).unwrap_or_else(|code| fail(code))
+            let (arm_host, after_arm) = self.verify_layout_basis(ctx, first, second, host);
+            host = arm_host;
+            if after.rect == arm_host.rect
+                && !refresh_layout(&latest, &after_arm).unwrap_or_else(|code| fail(code))
                 && Instant::now() < deadline.min(click_deadline)
             {
-                if let Some(token) = token {
-                    return Some((token, click_deadline));
-                }
+                let token =
+                    token.unwrap_or_else(|| super::unverified("stack_layout_arm_unverified"));
+                return (host, Some((token, click_deadline)));
             }
             std::thread::sleep(POLL);
         }
-        super::unverified("stack_layout_sample_or_arm_unverified");
+        super::unverified("stack_layout_sample_or_arm_deadline");
     }
 
     fn confirm_undo(

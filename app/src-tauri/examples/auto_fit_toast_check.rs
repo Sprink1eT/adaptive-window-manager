@@ -714,10 +714,9 @@ fn run(mode: Option<receipt::Mode>) -> i32 {
     };
     if code == retirement::EMPTY_INVENTORY_EARLY_FAILURE {
         let empty = root.webview_profile_empty().unwrap_or(false);
-        code = retirement_rules::empty_inventory_code(1, true, empty);
-        if code == 1 {
+        code = retirement_rules::empty_inventory_code(run_verdict::PHASE_UNVERIFIED, true, empty);
+        if code == run_verdict::PHASE_UNVERIFIED {
             println!("OBSERVED stage=webview_retirement inventory_empty=true profile_empty=true");
-            code = run_verdict::PHASE_UNVERIFIED;
         }
     }
     if matches!(

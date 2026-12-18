@@ -296,7 +296,11 @@ pub(super) fn run(
     });
     clear_subscriptions();
     let (phase, confirmed, empty_inventory) = decision_rx.try_recv().unwrap_or((2, false, false));
-    if empty_inventory && code == RETIREMENT_FINISHED {
+    if super::retirement_rules::confirmed_empty_exit(
+        empty_inventory,
+        code == RETIREMENT_FINISHED,
+        cancelled.load(Ordering::Acquire),
+    ) {
         return EMPTY_INVENTORY_EARLY_FAILURE;
     }
     retired_code(

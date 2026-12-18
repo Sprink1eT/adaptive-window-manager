@@ -77,8 +77,9 @@ function fullyVisible(node: Element, bounds: DOMRect): boolean {
 
 function measure(token: number, old: DiagnosticCardMark, current: DiagnosticCardMark) {
   const nodes = cards();
-  if (nodes.length !== 2 || nodes.some((node) =>
-    node.getAnimations().some((animation) => animation.playState === "running" || animation.pending))) return null;
+  if (nodes.length !== 2) return null;
+  const animating = nodes.some((node) =>
+    node.getAnimations().some((animation) => animation.playState === "running" || animation.pending));
   const [oldRect, currentRect] = nodes.map((node) => node.getBoundingClientRect());
   const button = nodes[1].querySelector("button.button--primary:enabled");
   const buttonRect = button?.getBoundingClientRect();
@@ -91,13 +92,17 @@ function measure(token: number, old: DiagnosticCardMark, current: DiagnosticCard
   const pendingRevision = bound !== undefined && sameRound(bound.mark, current) &&
     nodes[1].getAttribute("data-phase") === "shown" && bound.mark[3] !== current[3];
   if (pendingRevision) witnesses[1] = [1, bound.alias];
+  const separated = oldRect.bottom < currentRect.top &&
+    Math.max(oldRect.left, currentRect.left) < Math.min(oldRect.right, currentRect.right);
+  const fitsWidth = [oldRect, currentRect].every((rect) =>
+    rect.width > 0 && rect.height > 0 && rect.left >= 0 && rect.right <= innerWidth && rect.top >= 0);
+  // 栈已提交两张完整的布局盒，但视口尚未长到栈末端，只能重采，不能邀约。
+  const pendingHeight = fitsWidth && separated && currentRect.bottom > innerHeight;
   return {
-    token, cards: witnesses, pendingRevision,
+    token, cards: witnesses, pendingRevision, separated, pendingHeight, animating,
     terminalSeen: terminal !== undefined && sameRound(terminal, old) && terminal[3] > old[3],
     viewport: [innerWidth, innerHeight], dpr: devicePixelRatio, gap,
-    gapClear: oldRect.bottom < currentRect.top &&
-      Math.max(oldRect.left, currentRect.left) < Math.min(oldRect.right, currentRect.right) &&
-      !nodes.some((node) => node.contains(document.elementFromPoint(...gap))),
+    gapClear: separated && !nodes.some((node) => node.contains(document.elementFromPoint(...gap))),
     complete: fullyVisible(nodes[0], oldRect) && fullyVisible(nodes[1], currentRect),
     buttonPoint: buttonRect === undefined ? null : center(buttonRect),
     buttonHit: button !== null && buttonRect !== undefined && fullyVisible(button, buttonRect),
@@ -115,13 +120,13 @@ type Receipt = {
 let receipt: Receipt | undefined;
 let listeners: AbortController | undefined;
 
-function arm(token: number, old: DiagnosticCardMark, current: DiagnosticCardMark, limitMs: number): boolean {
+function arm(token: number, old: DiagnosticCardMark, current: DiagnosticCardMark, limitMs: number) {
   listeners?.abort();
   const nodes = cards();
   const layout = measure(token, old, current);
   const button = nodes[1]?.querySelector("button.button--primary:enabled");
-  if (layout === null || layout.pendingRevision || layout.cards[0][0] !== 0 || layout.cards[1][0] !== 1 ||
-      !layout.complete || !layout.gapClear || !layout.buttonHit || !button) return false;
+  if (layout === null || layout.animating || layout.pendingHeight || layout.pendingRevision || layout.cards[0][0] !== 0 || layout.cards[1][0] !== 1 ||
+      !layout.complete || !layout.separated || !layout.buttonHit || !button) return null;
   const state: Receipt = { token, downMs: null, downRevision: null, downPhase: null, upMs: null, invalid: false };
   receipt = state;
   const abort = new AbortController();
@@ -169,7 +174,7 @@ function arm(token: number, old: DiagnosticCardMark, current: DiagnosticCardMark
   document.addEventListener("pointercancel", (event) => {
     if (event.isTrusted && pointer !== undefined && event.pointerId === pointer) state.invalid = true;
   }, options);
-  return true;
+  return layout;
 }
 
 Object.defineProperty(globalThis, "__awmToastStackCheck", {

@@ -91,7 +91,7 @@ describe("双卡按钮可信回执", () => {
     const { bindDiagnosticCard } = await import("./diagnostic-card-witness");
     const bridge = (globalThis as unknown as {
       __awmToastStackCheck: {
-        arm(token: number, old: Mark, current: Mark, limitMs: number): boolean;
+        arm(token: number, old: Mark, current: Mark, limitMs: number): object | null;
         read(token: number): { downMs: number | null; upMs: number | null; invalid: boolean } | null;
       };
     }).__awmToastStackCheck;
@@ -130,7 +130,7 @@ describe("双卡按钮可信回执", () => {
       original.call(this, type, listener, options);
     };
     try {
-      expect(bridge.arm(14, older, current, 1_000)).toBe(true);
+      expect(bridge.arm(14, older, current, 1_000)).not.toBeNull();
     } finally {
       EventTarget.prototype.addEventListener = original;
     }
