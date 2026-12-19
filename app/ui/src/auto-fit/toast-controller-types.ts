@@ -38,5 +38,6 @@ export interface Retained {
   timeline: ToastTimeline | null;
   lifetimeMs: number | undefined;
   pendingLeaveAtMs?: number;
+  pendingReenterAtMs?: number;
   localTimelineTouched?: boolean;
 }

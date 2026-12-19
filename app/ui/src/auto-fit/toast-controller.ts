@@ -21,6 +21,7 @@ export class AutoFitToastController extends ToastControllerBase {
 
   /** 鼠标进入：请求暂停倒计时（一次最多 30 秒，重复进入不续期，#214）。 */
   pointerEnter(): void {
+    if (this.hoverInFlight === "hold" && this.pendingHoldLeaveAt !== undefined && this.pendingHoldReenterAt === undefined) this.pendingHoldReenterAt = this.now();
     this.pointerInside = true;
     this.hoverStaleCount = 0;
     this.pumpHover();
@@ -28,6 +29,10 @@ export class AutoFitToastController extends ToastControllerBase {
 
   /** 鼠标离开：请求释放（暂停未满 30 秒时从冻结的剩余接着倒数，#214）。 */
   pointerLeave(): void {
+    if (this.hoverInFlight === "hold") {
+      if (this.pendingHoldReenterAt !== undefined) this.pendingHoldToastId = null;
+      else this.pendingHoldLeaveAt = this.now();
+    }
     this.pointerInside = false;
     this.hoverStaleCount = 0;
     this.pumpHover();
@@ -447,7 +452,7 @@ export class AutoFitToastController extends ToastControllerBase {
     this.high = highWaterOf(incoming);
     this.hiddenByTimerRevision = null;
     if (newRound) {
-      this.expiredAwaitingHold = null;
+      if (this.expiredAwaitingHold?.snapshot.toastId !== previous?.toastId) this.expiredAwaitingHold = null;
       // 新一轮取代旧轮：旧轮的“已撤销”收尾与悬停意图都作废，悬停状态也不继承。
       // 旧卡片卸载时浏览器不发离开事件，继承会让新提示被错误暂停（PR #180 审查 3）；
       // 指针真在新卡片上时，下一次移动会触发进入事件，再正常保活。
@@ -486,6 +491,10 @@ export class AutoFitToastController extends ToastControllerBase {
     }
     const deadline = old.expiresAtMs;
     if (!wasVisible || old.phase !== "shown" || deadline === null || this.now() >= deadline) {
+      if (old.phase === "shown" && deadline !== null && this.pendingHoldToastId === old.toastId && !this.closedIds.has(old.toastId)) {
+        this.expiredAwaitingHold = { snapshot: terminal ?? old, kind: "superseded", cancelTimer: null,
+          openPending: false, sendFailed: false, timeline: { expiresAtMs: deadline, hold: old.hold ?? null }, lifetimeMs: old.lifetimeMs, pendingLeaveAtMs: this.pendingHoldLeaveAt, pendingReenterAtMs: this.pendingHoldReenterAt };
+      }
       return;
     }
     const entry: Retained = {
@@ -497,6 +506,8 @@ export class AutoFitToastController extends ToastControllerBase {
       // 截止与暂停取被取代前看到的那一版（#214）：仍在暂停的继续暂停，不重置起点和 30 秒上限。
       timeline: { expiresAtMs: deadline, hold: old.hold ?? null },
       lifetimeMs: old.lifetimeMs,
+      pendingLeaveAtMs: this.pendingHoldToastId === old.toastId ? this.pendingHoldLeaveAt : undefined,
+      pendingReenterAtMs: this.pendingHoldToastId === old.toastId ? this.pendingHoldReenterAt : undefined,
     };
     this.armRetainedTimer(entry);
     this.retained.push(entry);
@@ -678,7 +689,7 @@ export class AutoFitToastController extends ToastControllerBase {
     const surfaceEpoch = this.surfaceEpoch;
     const surfaceGeneration = this.surfaceGeneration;
     this.hoverInFlight = action;
-    if (action === "hold") this.pendingHoldToastId = target.toastId;
+    if (action === "hold") { this.pendingHoldToastId = target.toastId; this.pendingHoldLeaveAt = undefined; this.pendingHoldReenterAt = undefined; }
     this.client
       .setToastHold({
         sessionId: toast.sessionId,
@@ -700,9 +711,10 @@ export class AutoFitToastController extends ToastControllerBase {
           const incoming = response.toast;
           const retained = this.retained.find((item) => item.kind === "superseded" && item.snapshot.toastId === target.toastId && item.snapshot.toastSeq === target.toastSeq && item.snapshot.sessionId === toast.sessionId)
             ?? (this.expiredAwaitingHold?.snapshot.toastId === target.toastId ? this.expiredAwaitingHold : undefined);
+          const pendingHoldMatches = this.pendingHoldToastId === target.toastId;
           this.pendingHoldToastId = null;
           this.expiredAwaitingHold = null;
-          if (action === "hold" && response.result === "held" && incoming !== null &&
+          if (action === "hold" && pendingHoldMatches && response.result === "held" && incoming !== null &&
               incoming.sessionId === toast.sessionId && incoming.toastId === target.toastId &&
               incoming.toastSeq === target.toastSeq && incoming.undoToken === toast.undoToken &&
               incoming.revision === toast.revision + 1 && incoming.held && incoming.hold !== undefined &&
@@ -714,6 +726,9 @@ export class AutoFitToastController extends ToastControllerBase {
             retained.timeline = retained.pendingLeaveAtMs === undefined
               ? timeline
               : releaseTimeline(timeline, retained.pendingLeaveAtMs).timeline;
+            if (retained.pendingReenterAtMs !== undefined) {
+              retained.timeline = holdTimeline(retained.timeline, retained.pendingReenterAtMs).timeline;
+            }
             // 只有真实截止尚未到且未被更新卡挤出时，才恢复已确认仍有效的旧卡。
             if (!this.retained.includes(retained) && retained.timeline.expiresAtMs > this.now() &&
                 this.retained.length === 0 && !this.closedIds.has(target.toastId)) this.retained.push(retained);

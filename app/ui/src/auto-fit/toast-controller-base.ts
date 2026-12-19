@@ -68,6 +68,8 @@ export abstract class ToastControllerBase {
   /** 在途的悬停请求（同一时刻最多一条）。 */
   protected hoverInFlight: AutoFitHoldAction | null = null;
   protected pendingHoldToastId: string | null = null;
+  protected pendingHoldLeaveAt: number | undefined;
+  protected pendingHoldReenterAt: number | undefined;
   protected expiredAwaitingHold: Retained | null = null;
   /** 悬停请求连续被判 stale 的次数；到 2 次停止补发，等下一次指针事件，防止异常情况下空转。 */
   protected hoverStaleCount = 0;
