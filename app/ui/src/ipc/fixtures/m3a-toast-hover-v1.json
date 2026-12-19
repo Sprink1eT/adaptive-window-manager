@@ -3065,5 +3065,33 @@
       },
       "result": "invalid_argument"
     }
+  ],
+  "surface_epoch_query_cases": [
+    {
+      "name": "current-query",
+      "request": {
+        "surfaceEpoch": "11111111111111111111111111111111"
+      },
+      "result": "current-epoch"
+    },
+    {
+      "name": "legacy-query",
+      "request": {},
+      "result": "no-epoch"
+    },
+    {
+      "name": "stale-query",
+      "request": {
+        "surfaceEpoch": "00000000000000000000000000000000"
+      },
+      "result": "no-new-epoch"
+    },
+    {
+      "name": "invalid-query",
+      "request": {
+        "surfaceEpoch": "bad"
+      },
+      "result": "invalid_argument"
+    }
   ]
 }
