@@ -2925,5 +2925,21 @@
         }
       ]
     }
+  ],
+  "disconnect_failure_cases": [
+    {
+      "name": "failure-lease-from-failure",
+      "failureAtMs": 3000,
+      "fallbackDeadlineMs": 68000,
+      "renewAtMs": 60000,
+      "renewedDeadlineMs": 75000,
+      "keepsFailureRecord": true
+    },
+    {
+      "name": "restore-blocks-loss-hide",
+      "restoring": true,
+      "hideAllowed": false,
+      "keepsFailureRecord": true
+    }
   ]
 }
