@@ -26,8 +26,8 @@ use wm_win::window_snapshot::{WindowFrame, WindowIdentity, WindowSnapshot};
 use wm_win::window_write::{WindowWriteLogEntry, WindowWriteLogger, WriteRejectReason};
 
 use super::demo_actions::{
-    AutoFitProbeError, AutoFitProbeRt, ElevationRt, FirstShowWrite, ForegroundRt, MonitorRt,
-    PrivacyRt, RestoreSummary, SnapshotInfo, WindowBackend, WriteSummary,
+    AutoFitProbeError, AutoFitProbeRt, ElevationRt, FirstShowClaimError, FirstShowWrite,
+    ForegroundRt, MonitorRt, PrivacyRt, RestoreSummary, SnapshotInfo, WindowBackend, WriteSummary,
 };
 use super::hotkeys::{
     HotkeyControl, HotkeyControlError, RebindOutcomeRt, SkippedHotkeyRt, StartupReportRt,
@@ -90,6 +90,16 @@ impl WindowWriteLogger for WriteLogAdapter<'_> {
             return Err(WriteRejectReason::FirstShowDeadline);
         }
         Ok(())
+    }
+
+    fn claim_auto_fit_position(&self, now_ms: u64) -> Result<(), WriteRejectReason> {
+        let Some((show, _)) = &self.2 else {
+            return Ok(());
+        };
+        show.claim_at(now_ms).map_err(|reason| match reason {
+            FirstShowClaimError::Deadline => WriteRejectReason::FirstShowDeadline,
+            FirstShowClaimError::Interaction => WriteRejectReason::FirstShowInteraction,
+        })
     }
 
     fn record_window_write(&self, entry: &WindowWriteLogEntry) {

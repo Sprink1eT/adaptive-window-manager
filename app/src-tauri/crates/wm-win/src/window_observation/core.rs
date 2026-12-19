@@ -5,16 +5,12 @@
 //! 同一槽位销毁后代次只增不减；任何一门未通过都登记该实例（防重复通知
 //! 改判）但绝不产出新窗/手动完成事件。
 use std::collections::{HashMap, HashSet};
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc,
-};
 
 use windows::Win32::Foundation::HWND;
 use wm_core::auto_fit_policy::{WaitInteractionState, WindowId};
 use wm_core::frame_geometry::Rect;
 
-use super::fit_write_mark::FitWriteMark;
+use super::fit_write_mark::{FitWriteMark, FitWriteState};
 use super::types::{ObservationApi, ObservationEvent, ObservationSkipReason, WinEventKind};
 use super::{AppKey, ObservationConfig, ObservedWindow};
 use crate::window_snapshot::{SnapshotError, WindowIdentity};
@@ -173,12 +169,8 @@ impl<A: ObservationApi> ObservationCore<A> {
         }
     }
 
-    pub(super) fn mark_if_idle(
-        &mut self,
-        window: &ObservedWindow,
-        cancelled: Arc<AtomicBool>,
-    ) -> bool {
-        if cancelled.load(Ordering::Acquire)
+    pub(super) fn mark_if_idle(&mut self, window: &ObservedWindow, state: FitWriteState) -> bool {
+        if !state.pending()
             || self.wait_interaction_state(window) != WaitInteractionState::NoInteraction
         {
             return false;
@@ -188,10 +180,14 @@ impl<A: ObservationApi> ObservationCore<A> {
             if tracked.window_id == window.window_id && tracked.generation == window.generation {
                 tracked.hidden_create_at = None;
                 tracked.fit_write_marks.retain(|mark| {
-                    mark.active() && (mark.overlaps_move || mark.until_ms >= now_ms)
+                    let retain = mark.active() && (mark.overlaps_move || mark.until_ms >= now_ms);
+                    if !retain {
+                        mark.state.revoke();
+                    }
+                    retain
                 });
                 tracked.fit_write_marks.push(FitWriteMark {
-                    cancelled,
+                    state,
                     until_ms: now_ms.saturating_add(self.config.programmatic_suppress_ms),
                     overlaps_move: tracked.in_move_size,
                 });
@@ -242,7 +238,11 @@ impl<A: ObservationApi> ObservationCore<A> {
     /// 清理一个实例的登记（上层确认关闭后调用；销毁事件已自动清理时为空操作）。
     pub fn forget(&mut self, window: &ObservedWindow) {
         self.active.retain(|_, tracked| {
-            tracked.window_id != window.window_id || tracked.generation != window.generation
+            if tracked.observed() != *window {
+                return true;
+            }
+            tracked.revoke_pending_fit_marks();
+            false
         });
     }
 
@@ -286,6 +286,7 @@ impl<A: ObservationApi> ObservationCore<A> {
         if let Some(current) = self.active.get_mut(&raw_hwnd(hwnd)) {
             current.hidden_create_at = None;
             current.first_show = None;
+            current.revoke_pending_fit_marks();
         }
         match self.api.snapshot(hwnd) {
             Ok(snapshot)
@@ -359,6 +360,7 @@ impl<A: ObservationApi> ObservationCore<A> {
             tracked.hidden = true;
             tracked.hidden_create_at = None;
             tracked.first_show = None;
+            tracked.revoke_pending_fit_marks();
         }
         Vec::new()
     }
@@ -367,10 +369,21 @@ impl<A: ObservationApi> ObservationCore<A> {
         let raw = raw_hwnd(hwnd);
         self.unverified_baseline.remove(&raw);
         match self.active.remove(&raw) {
-            Some(tracked) => vec![ObservationEvent::WindowDestroyed {
-                window: tracked.observed(),
-            }],
+            Some(tracked) => {
+                tracked.revoke_pending_fit_marks();
+                vec![ObservationEvent::WindowDestroyed {
+                    window: tracked.observed(),
+                }]
+            }
             None => Vec::new(),
+        }
+    }
+}
+
+impl TrackedWindow {
+    pub(super) fn revoke_pending_fit_marks(&self) {
+        for mark in &self.fit_write_marks {
+            mark.state.revoke();
         }
     }
 }
@@ -379,6 +392,7 @@ impl<A: ObservationApi> ObservationCore<A> {
 fn apply_programmatic_mark(tracked: &mut TrackedWindow, until_ms: u64) {
     tracked.hidden_create_at = None;
     tracked.first_show = None;
+    tracked.revoke_pending_fit_marks();
     tracked.programmatic_until_ms = until_ms;
     if tracked.in_move_size {
         tracked.move_tainted_programmatic = true;
