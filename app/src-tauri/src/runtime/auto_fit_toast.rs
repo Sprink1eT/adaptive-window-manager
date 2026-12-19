@@ -9,8 +9,7 @@ use std::collections::HashMap;
 
 use crate::ipc::auto_fit::{
     failure_category_for_reason_code, AutoFitSnapshot, AutoFitToastPhase, AutoFitToastSnapshot,
-    FittedSize, UndoAutoFitToastResponse, UndoAutoFitToastResult, AUTO_FIT_HARD_CAP_MS,
-    AUTO_FIT_INITIAL_TIMEOUT_MS,
+    FittedSize, UndoAutoFitToastResponse, UndoAutoFitToastResult, AUTO_FIT_INITIAL_TIMEOUT_MS,
 };
 use crate::ipc::error::CONTRACT_VERSION;
 
@@ -25,6 +24,7 @@ pub(crate) struct ToastEffects {
     pub emits: Vec<AutoFitToastSnapshot>,
     /// 在途报告于恢复收尾再次判为 hidden，主线程仍需复核。
     pub(super) confirmed_empty: Option<ToastWatermark>,
+    pub(super) confirmed_empty_epoch: Option<String>,
     pub(super) fallback: Option<ToastHideFallback>,
 }
 
@@ -37,6 +37,8 @@ pub(crate) struct ToastRecord {
 
 /// 绑定撤销第 ⑪ 步的二段结果：先在服务内完成检查与接受推进，
 /// 集成层据 Execute 指向的提示执行恢复全程，再回 finish 收尾。
+// 提示快照新增三个可选字段后变大；这两个枚举只在单次命令内短暂存在，装箱会牵动全部调用点，不值得。
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum BoundUndoBegin {
     Execute { toast_id: String },
     Done(UndoAutoFitToastResponse),
@@ -44,6 +46,7 @@ pub(crate) enum BoundUndoBegin {
 
 /// 检查 ③④⑤（会话/墓碑查找/令牌）的出口：Proceed 带 toast_id，
 /// Reject 带应回带的快照（None 表示不回带，如错会话/未知轮）。
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum BindingCheck {
     Proceed(String),
     Reject(Option<AutoFitToastSnapshot>),
@@ -144,6 +147,9 @@ impl AutoFitToastService {
             changed_at_ms: now_ms,
             fitted_size,
             failure_category: None,
+            hold: None,
+            lifetime_ms: Some(AUTO_FIT_INITIAL_TIMEOUT_MS),
+            dismissed: None,
         };
         effects.emits.push(snapshot.clone());
         self.records.insert(
@@ -162,6 +168,35 @@ impl AutoFitToastService {
     pub(crate) fn latest(&self) -> Option<AutoFitToastSnapshot> {
         let id = self.latest_id.as_ref()?;
         self.records.get(id).map(|record| record.snapshot.clone())
+    }
+
+    /// 同锁快照：最新水位与仍可展示的失败记录来自同一次读取。
+    pub(crate) fn reconnect_snapshot(
+        &self,
+        requested_epoch: Option<&str>,
+    ) -> crate::ipc::auto_fit::GetAutoFitToastStateResponse {
+        let mut retained_failures: Vec<_> = self
+            .records
+            .values()
+            .filter_map(|record| {
+                let snapshot = &record.snapshot;
+                (snapshot.phase == AutoFitToastPhase::UndoFailed
+                    && snapshot.dismissed != Some(true))
+                .then(|| snapshot.clone())
+            })
+            .collect();
+        retained_failures.sort_by_key(|snapshot| snapshot.toast_seq);
+        crate::ipc::auto_fit::GetAutoFitToastStateResponse {
+            toast: self.latest(),
+            retained_failures: Some(retained_failures),
+            surface_epoch: if requested_epoch.is_some()
+                && requested_epoch == self.current_surface_epoch().as_deref()
+            {
+                self.current_surface_epoch()
+            } else {
+                None
+            },
+        }
     }
 
     /// 到期推进：最新 shown 且时钟达截止 → expired(+修订) 并要求托管隐藏。
@@ -212,7 +247,7 @@ impl AutoFitToastService {
             .expect("检查通过的 toastId 必在墓碑表")
     }
 
-    /// 相位推进（唯一入口）：+修订、落 changedAt、清 held（非 shown 必不 held）、
+    /// 相位推进（唯一入口）：+修订、落 changedAt、清 held 与 hold（非 shown 必不 held）、
     /// 清失败分类（转入 undo_failed 时由调用方紧接着写入），并发射快照事件。
     pub(crate) fn transition(
         &mut self,
@@ -227,6 +262,7 @@ impl AutoFitToastService {
         record.snapshot.changed_at_ms = now_ms;
         if phase != AutoFitToastPhase::Shown {
             record.snapshot.held = false;
+            record.snapshot.hold = None;
         }
         if phase != AutoFitToastPhase::UndoFailed {
             record.snapshot.failure_category = None;
@@ -271,14 +307,18 @@ impl AutoFitToastService {
         self.transition(toast_id, AutoFitToastPhase::UndoFailed, now_ms, effects);
         let record = self.records.get_mut(toast_id).expect("墓碑必存在");
         record.snapshot.expires_at_ms = None;
+        // 契约：undo_failed 不带 lifetimeMs（失败卡没有倒计时）。
+        record.snapshot.lifetime_ms = None;
         record.snapshot.failure_category = Some(failure_category_for_reason_code(reason_code));
         let snapshot = record.snapshot.clone();
         if let Some(last) = effects.emits.last_mut() {
             *last = snapshot;
         }
+        self.arm_failed_toast_lease(now_ms, effects);
     }
 
     /// undo_failed 再失败：保留态内刷新分类并 +修订（不经 consumed）。
+    /// 已被用户关闭的失败卡保持 dismissed，不重新占用提示面。
     pub(crate) fn refresh_failure(
         &mut self,
         toast_id: &str,
@@ -286,19 +326,20 @@ impl AutoFitToastService {
         now_ms: u64,
         effects: &mut ToastEffects,
     ) {
-        self.block_toast_surface_hide(toast_id, ToastHideBlocker::UndoFailed);
         let record = self.records.get_mut(toast_id).expect("墓碑必存在");
         record.snapshot.revision = record.snapshot.revision.saturating_add(1);
         record.snapshot.changed_at_ms = now_ms;
         record.snapshot.failure_category = Some(failure_category_for_reason_code(reason_code));
         effects.emits.push(record.snapshot.clone());
+        self.restore_failed_surface_block(toast_id, now_ms, effects);
     }
 
-    /// undo_failed → closed：去分类、恢复数值截止至硬上限、+修订并要求隐藏。
+    /// undo_failed → closed：去分类、恢复数值截止（max(now, issued+1)）、+修订并要求隐藏；
+    /// dismissed 若已为 true 则保留（transition 不触碰它）。
     pub(crate) fn close_failed(&mut self, toast_id: &str, now_ms: u64, effects: &mut ToastEffects) {
         self.transition(toast_id, AutoFitToastPhase::Closed, now_ms, effects);
         let record = self.records.get_mut(toast_id).expect("墓碑必存在");
-        record.snapshot.expires_at_ms = Some(record.snapshot.issued_at_ms + AUTO_FIT_HARD_CAP_MS);
+        record.snapshot.expires_at_ms = Some(now_ms.max(record.snapshot.issued_at_ms + 1));
         record.snapshot.failure_category = None;
         if let Some(last) = effects.emits.last_mut() {
             *last = record.snapshot.clone();

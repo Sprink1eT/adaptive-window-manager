@@ -44,7 +44,7 @@ class SyntheticToastClient implements AutoFitToastClient {
   }
 
   getToastState(): Promise<GetAutoFitToastStateResponse> {
-    return Promise.resolve({ toast: null });
+    return Promise.resolve({ toast: null, surfaceEpoch: "11111111111111111111111111111111" });
   }
 
   onToastChanged(handler: (toast: AutoFitToastSnapshot) => void): Promise<() => void> {

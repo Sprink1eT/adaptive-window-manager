@@ -103,6 +103,7 @@ export function ToastHost({
       exitMs={exitMs(forceReducedMotion)}
       onVisibilityChange={handleVisibility}
       setTimer={setTimer}
+      now={now}
       onContentHeight={reporter === null ? undefined : handleContentHeight}
       measureStack={measureStack}
     />

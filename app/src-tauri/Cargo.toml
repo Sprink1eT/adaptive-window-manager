@@ -34,6 +34,8 @@ serde = { version = "1", features = ["derive"] }
 # serde_json 供命令体内对请求 Value 反序列化（形状错误统一转 invalid_argument），
 # 版本与锁文件现有 1.0.157 及 wm-core/wm-win 的测试锁定一致。
 serde_json = "=1.0.157"
+# 本地提示宿主的不可预测代次令牌，避免旧文档猜测并冒充新代。
+getrandom = "=0.4.4"
 
 # 隔离夹具用与 wm-win 相同的 HWND 类型，只读核对自建靶窗身份。
 [target.'cfg(windows)'.dev-dependencies]

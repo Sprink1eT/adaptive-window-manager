@@ -65,7 +65,7 @@ fn arm(rig: &super::TestRig) {
 }
 
 /// 走真实发现+写前两阶段完成一次适配，返回签发提示快照。
-fn adapt(
+pub(super) fn adapt(
     runtime: &FakeRuntime,
     rig: &super::TestRig,
     serial: u64,
@@ -89,7 +89,9 @@ fn adapt(
         .expect("适配成功应签发提示")
 }
 
-fn undo_req(snap: &crate::ipc::auto_fit::AutoFitToastSnapshot) -> UndoAutoFitToastRequest {
+pub(super) fn undo_req(
+    snap: &crate::ipc::auto_fit::AutoFitToastSnapshot,
+) -> UndoAutoFitToastRequest {
     UndoAutoFitToastRequest {
         session_id: snap.session_id.clone(),
         toast_id: snap.toast_id.clone(),
@@ -303,6 +305,11 @@ fn probe_no_block<T: Send + 'static>(name: &str, work: impl FnOnce() -> T + Send
 #[test]
 fn 绑定撤销恢复期间四命令不阻塞且不误撤无关组() {
     let (runtime, rig) = build_runtime(LaunchMode::Normal, false);
+    runtime.lock_toast_service().toast_surface_created(
+        "00000000000000000000000000000001".into(),
+        1000,
+        &mut crate::runtime::auto_fit_toast::ToastEffects::default(),
+    );
     let snap = adapt(&runtime, &rig, 401);
     let gate = RestoreGate::new();
     rig.windows.state.lock().unwrap().restore_gate = Some(gate.clone());
@@ -326,6 +333,7 @@ fn 绑定撤销恢复期间四命令不阻塞且不误撤无关组() {
     assert_eq!(toast.phase, AutoFitToastPhase::Consumed);
     assert_eq!(toast.revision, 2);
     let empty = ReportToastSurfaceEmptyRequest {
+        surface_epoch: "00000000000000000000000000000001".into(),
         session_id: toast.session_id.clone(),
         last_toast_seq: toast.toast_seq,
         last_revision: toast.revision,

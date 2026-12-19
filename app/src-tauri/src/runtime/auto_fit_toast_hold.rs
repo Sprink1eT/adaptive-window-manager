@@ -1,10 +1,11 @@
-//! M3a 终态精确反馈与悬停推进（#170）：检查 ⑥ 的结果映射与
-//! hold/release 的双封顶语义。纯逻辑（时刻注入）。
+//! M3a 终态精确反馈与悬停推进（#170，#214 改）：检查 ⑥ 的结果映射与
+//! hold/release 的暂停算术（每次连续悬停最多暂停 30 秒，离开后接着走剩余时长）。
+//! 纯逻辑（时刻注入）。
 
 use crate::ipc::auto_fit::{
-    AutoFitHoldAction, AutoFitHoldResult, AutoFitToastPhase, AutoFitToastSnapshot,
-    SetAutoFitToastHoldResponse, UndoAutoFitToastResponse, UndoAutoFitToastResult,
-    AUTO_FIT_HARD_CAP_MS, AUTO_FIT_RELEASE_GRACE_MS,
+    AutoFitHoldAction, AutoFitHoldResult, AutoFitToastHold, AutoFitToastPhase,
+    AutoFitToastSnapshot, SetAutoFitToastHoldResponse, UndoAutoFitToastResponse,
+    UndoAutoFitToastResult, AUTO_FIT_HOLD_PAUSE_CAP_MS,
 };
 
 use super::auto_fit_toast::{stale_with, AutoFitToastService, ToastEffects};
@@ -99,16 +100,13 @@ impl AutoFitToastService {
         effects: &mut ToastEffects,
     ) -> SetAutoFitToastHoldResponse {
         let snapshot = self.record(toast_id).snapshot.clone();
-        let cap = snapshot.issued_at_ms + AUTO_FIT_HARD_CAP_MS;
         let due = now_ms >= snapshot.expires_at_ms.unwrap_or(u64::MAX);
         if due {
             return self.expire_for_hold(toast_id, now_ms, effects);
         }
         match action {
-            AutoFitHoldAction::Hold => self.apply_hold(toast_id, &snapshot, cap, now_ms, effects),
-            AutoFitHoldAction::Release => {
-                self.apply_release(toast_id, &snapshot, cap, now_ms, effects)
-            }
+            AutoFitHoldAction::Hold => self.apply_hold(toast_id, &snapshot, now_ms, effects),
+            AutoFitHoldAction::Release => self.apply_release(toast_id, &snapshot, now_ms, effects),
         }
     }
 
@@ -127,12 +125,12 @@ impl AutoFitToastService {
         }
     }
 
-    /// hold 生效：置 held、截止推至硬上限、修订 +1 并发射（已悬停则幂等）。
+    /// hold 生效（#214）：冻结剩余 r = 截止 − now，记 hold = {now, now+30000, r}，
+    /// 新截止 = now + 30000 + r，修订 +1 并发射。已悬停回 already_held，不续期。
     fn apply_hold(
         &mut self,
         toast_id: &str,
         snapshot: &AutoFitToastSnapshot,
-        cap: u64,
         now_ms: u64,
         effects: &mut ToastEffects,
     ) -> SetAutoFitToastHoldResponse {
@@ -142,47 +140,69 @@ impl AutoFitToastService {
                 toast: Some(snapshot.clone()),
             };
         }
-        let updated = self.mutate_hold_state(toast_id, true, cap, now_ms, effects);
+        // 未到期才会走到这里（apply_hold_action 已先判到期），剩余至少 1 毫秒。
+        let remaining_ms = snapshot
+            .expires_at_ms
+            .unwrap_or(now_ms)
+            .saturating_sub(now_ms);
+        let resume_at_ms = now_ms + AUTO_FIT_HOLD_PAUSE_CAP_MS;
+        let hold = AutoFitToastHold {
+            started_at_ms: now_ms,
+            resume_at_ms,
+            remaining_ms,
+        };
+        let updated = self.mutate_hold_state(
+            toast_id,
+            Some(hold),
+            resume_at_ms + remaining_ms,
+            now_ms,
+            effects,
+        );
         SetAutoFitToastHoldResponse {
             result: AutoFitHoldResult::Held,
             toast: Some(updated),
         }
     }
 
-    /// release 生效：清 held、新截止取 min(now+2000, 硬上限）、修订 +1 并发射。
+    /// release 生效（#214）：暂停期内（now < resumeAt）新截止 = now + 冻结的剩余；
+    /// 暂停期满后倒数已恢复，截止不变。清 held 与 hold，修订 +1 并发射。
     fn apply_release(
         &mut self,
         toast_id: &str,
         snapshot: &AutoFitToastSnapshot,
-        cap: u64,
         now_ms: u64,
         effects: &mut ToastEffects,
     ) -> SetAutoFitToastHoldResponse {
-        if !snapshot.held {
+        let (true, Some(hold)) = (snapshot.held, snapshot.hold) else {
             return SetAutoFitToastHoldResponse {
                 result: AutoFitHoldResult::AlreadyReleased,
                 toast: Some(snapshot.clone()),
             };
-        }
-        let new_expires = (now_ms + AUTO_FIT_RELEASE_GRACE_MS).min(cap);
-        let updated = self.mutate_hold_state(toast_id, false, new_expires, now_ms, effects);
+        };
+        let new_expires = if now_ms < hold.resume_at_ms {
+            now_ms + hold.remaining_ms
+        } else {
+            snapshot.expires_at_ms.unwrap_or(now_ms)
+        };
+        let updated = self.mutate_hold_state(toast_id, None, new_expires, now_ms, effects);
         SetAutoFitToastHoldResponse {
             result: AutoFitHoldResult::Released,
             toast: Some(updated),
         }
     }
 
-    /// held 翻转的共同落点：写截止、修订 +1、落时刻，并把新快照入发射队列。
+    /// held 翻转的共同落点：写 hold 与截止、修订 +1、落时刻，并把新快照入发射队列。
     fn mutate_hold_state(
         &mut self,
         toast_id: &str,
-        held: bool,
+        hold: Option<AutoFitToastHold>,
         expires_at_ms: u64,
         now_ms: u64,
         effects: &mut ToastEffects,
     ) -> AutoFitToastSnapshot {
         let record = self.records.get_mut(toast_id).expect("墓碑必存在");
-        record.snapshot.held = held;
+        record.snapshot.held = hold.is_some();
+        record.snapshot.hold = hold;
         record.snapshot.expires_at_ms = Some(expires_at_ms);
         record.snapshot.revision = record.snapshot.revision.saturating_add(1);
         record.snapshot.changed_at_ms = now_ms;

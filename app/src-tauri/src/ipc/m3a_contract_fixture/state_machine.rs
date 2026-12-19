@@ -8,11 +8,11 @@ use std::collections::HashMap;
 
 use serde_json::{Map, Value};
 
-use super::fixture;
 use super::shapes::{
     parse_auto_fit, parse_auto_fit_toast, AutoFitHoldAction, AutoFitSnapshot, AutoFitToastPhase,
     AutoFitToastSnapshot,
 };
+use super::{fixture, hover_fixture};
 
 mod intents;
 mod sync;
@@ -328,6 +328,19 @@ fn audit_counters(state: &ConsumerState) -> Vec<(&'static str, u64)> {
     ]
 }
 
+/// 旧样例的场景里，被 #214 作废的按名跳过；其余仍须逐步一致。
+fn live_scenarios<'a>(doc: &'a Value, dead: &'a [String]) -> impl Iterator<Item = &'a Value> {
+    doc["state_scenarios"]
+        .as_array()
+        .expect("应有场景")
+        .iter()
+        .filter(|scenario| {
+            !dead
+                .iter()
+                .any(|name| scenario["name"].as_str() == Some(name.as_str()))
+        })
+}
+
 fn run_scenario(scenario: &Value) -> ConsumerState {
     let mut state = ConsumerState::new();
     for step in scenario["steps"].as_array().expect("应有 steps") {
@@ -339,7 +352,23 @@ fn run_scenario(scenario: &Value) -> ConsumerState {
 #[test]
 fn m3a_状态场景按夹具逐步一致() {
     let doc = fixture();
-    for scenario in doc["state_scenarios"].as_array().expect("应有场景") {
+    let dead = super::superseded("state_scenarios");
+    for scenario in live_scenarios(&doc, &dead) {
+        let name = scenario["name"].as_str().expect("应有场景名");
+        let mut state = ConsumerState::new();
+        for step in scenario["steps"].as_array().expect("应有 steps") {
+            apply_step(&mut state, step);
+            assert_expect(&state.view(), step, name);
+        }
+    }
+}
+
+#[test]
+fn m3a_悬停增量样例的状态场景按夹具逐步一致() {
+    let doc = hover_fixture();
+    let scenarios: Vec<&Value> = live_scenarios(&doc, &[]).collect();
+    assert_eq!(scenarios.len(), 2, "增量样例应有 2 个状态场景");
+    for scenario in scenarios {
         let name = scenario["name"].as_str().expect("应有场景名");
         let mut state = ConsumerState::new();
         for step in scenario["steps"].as_array().expect("应有 steps") {
@@ -352,8 +381,11 @@ fn m3a_状态场景按夹具逐步一致() {
 #[test]
 fn m3a_每条审计计数至少被一个真实场景命中() {
     let doc = fixture();
+    let dead = super::superseded("state_scenarios");
+    // 旧样例作废的场景由 #214 增量样例的新场景接替，审计覆盖要两份合计。
+    let hover = hover_fixture();
     let mut totals: HashMap<&str, u64> = HashMap::new();
-    for scenario in doc["state_scenarios"].as_array().expect("应有场景") {
+    for scenario in live_scenarios(&doc, &dead).chain(live_scenarios(&hover, &[])) {
         for (name, value) in audit_counters(&run_scenario(scenario)) {
             *totals.entry(name).or_default() += value;
         }

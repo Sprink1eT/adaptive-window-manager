@@ -38,7 +38,7 @@ function immediateFrame(callback: () => void): () => void {
 
 async function mount(options: { epoch?: boolean; reportSurfaceHeight?: boolean } = {}) {
   const clock = new ManualClock(ISSUED + 1000);
-  const backend = new MockAutoFitBackend({ nowMs: clock.now, schedule: clock.setTimer });
+  const backend = new MockAutoFitBackend({ nowMs: clock.now, schedule: clock.setTimer, legacySurfaceEpoch: options.epoch === false });
   if (options.epoch !== false) {
     backend.surfaceHeight.enable(EPOCH);
   }

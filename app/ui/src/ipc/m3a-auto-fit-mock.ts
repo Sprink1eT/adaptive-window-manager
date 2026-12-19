@@ -1,215 +1,12 @@
-// M3a 模拟后端（#171）：后端 #170 接线前，前端按同一契约开发与演示用。
-// 按契约的检查顺序与提示相位机模拟最小后端：签发、悬停保活、绑定撤销、
-// 失败保留态、主窗重试/放弃收尾、取代与过期。默认数据与共享样例
-// m3a-auto-fit-v1.json 的 commands 段一致（测试逐值对拍），时钟与定时器可注入。
-// 这里的窗口标识与原因码是虚构值，只出现在 main 的 UndoState 里，提示快照不带。
-import type { MainUndoActions } from "../auto-fit/undo-actions";
+import { MockAutoFitBackendBase, clone, idleUndoState, MOCK_REASON_CODES, needsSurface, type BoundRequest, type BoundCheck, type MockUndoOutcome } from "./m3a-auto-fit-mock-base";
+export * from "./m3a-auto-fit-mock-base";
+import { decideLease } from "./m3a-auto-fit-mock-data";
+import { holdTimeline, releaseTimeline } from "../auto-fit/toast-timeline";
+import { CONTRACT_VERSION, type IpcError, type UndoState, type RetryUndoResponse, type AbandonUndoResponse, type UndoStateChangedEvent } from "./types";
 import type { Unsubscribe } from "./client";
-import type { AutoFitMainClient, AutoFitToastClient } from "./m3a-auto-fit-client";
-import { MockSurfaceHeight } from "./m3a-toast-height-mock";
-import {
-  AUTO_FIT_HARD_CAP_MS,
-  AUTO_FIT_RELEASE_GRACE_MS,
-  type AutoFitFailureCategory,
-  type AutoFitSnapshot,
-  type AutoFitToastSnapshot,
-  type FittedSize,
-  type GetAutoFitStateResponse,
-  type OpenMainForUndoRequest,
-  type OpenMainForUndoResponse,
-  type ReportToastSurfaceEmptyRequest,
-  type ReportToastSurfaceEmptyResponse,
-  type SetAutoFitToastHoldRequest,
-  type SetAutoFitToastHoldResponse,
-  type UndoAutoFitToastRequest,
-  type UndoAutoFitToastResponse,
-} from "./m3a-auto-fit-shapes";
-import type {
-  AbandonUndoResponse,
-  IpcError,
-  RetryUndoResponse,
-  UndoState,
-  UndoStateChangedEvent,
-} from "./types";
-import { CONTRACT_VERSION } from "./types";
+import type { AutoFitSnapshot, AutoFitToastSnapshot, FittedSize, UndoAutoFitToastRequest, UndoAutoFitToastResponse, SetAutoFitToastHoldRequest, SetAutoFitToastHoldResponse, DismissAutoFitToastRequest, DismissAutoFitToastResponse, RenewToastSurfaceLeaseRequest, RenewToastSurfaceLeaseResponse, ReportToastSurfaceEmptyRequest, ReportToastSurfaceEmptyResponse, OpenMainForUndoRequest, OpenMainForUndoResponse, AutoFitFailureCategory } from "./m3a-auto-fit-shapes";
 
-/** 撤销（及主窗重试）的模拟结果：成功，或四类失败之一。 */
-export type MockUndoOutcome = "success" | AutoFitFailureCategory;
-
-export interface MockAutoFitBackendOptions {
-  /** 后端时钟（Unix 毫秒）。默认 Date.now。 */
-  nowMs?: () => number;
-  /** 定时器。传 null 关闭自动过期（测试里手动调用 tick）。 */
-  schedule?: ((callback: () => void, delayMs: number) => () => void) | null;
-  /** 常规提示寿命（毫秒），后端策略值，不上线缆。默认 10000，与样例一致。 */
-  toastLifetimeMs?: number;
-  /** 初始开关快照，默认取样例 get_auto_fit_state 响应。 */
-  initialState?: AutoFitSnapshot;
-  /** 初始提示，默认取样例 get_auto_fit_toast_state 响应；null 表示本会话未签发过。 */
-  initialToast?: AutoFitToastSnapshot | null;
-}
-
-const SESSION_ID = "session-1";
-const SAMPLE_ISSUED_AT_MS = 1760000001000;
-const SAMPLE_LIFETIME_MS = 10000;
-
-/** 样例默认开关快照：开启、未暂停。 */
-export function sampleAutoFitState(): AutoFitSnapshot {
-  return {
-    contractVersion: CONTRACT_VERSION,
-    sessionId: SESSION_ID,
-    switchEnabled: true,
-    paused: false,
-    effectiveEnabled: true,
-    stateVersion: 2,
-    changedAtMs: SAMPLE_ISSUED_AT_MS,
-  };
-}
-
-/** 样例默认提示：toast-1 首次签发，适配到 820 × 640。 */
-export function sampleToast(): AutoFitToastSnapshot {
-  return {
-    contractVersion: CONTRACT_VERSION,
-    sessionId: SESSION_ID,
-    toastId: "toast-1",
-    toastSeq: 1,
-    undoToken: "undo-token-toast-1",
-    revision: 1,
-    phase: "shown",
-    held: false,
-    issuedAtMs: SAMPLE_ISSUED_AT_MS,
-    expiresAtMs: SAMPLE_ISSUED_AT_MS + SAMPLE_LIFETIME_MS,
-    affectedCount: 1,
-    changedAtMs: SAMPLE_ISSUED_AT_MS,
-    fittedSize: { width: 820, height: 640 },
-  };
-}
-
-/** 模拟失败时 main 的 UndoState 里放的虚构原因码（只给主窗，提示窗看不到）。 */
-const MOCK_REASON_CODES: Record<AutoFitFailureCategory, string> = {
-  window_closed: "window_gone",
-  blocked_by_system: "elevated_window",
-  moved_by_user: "moved_by_user",
-  unknown: "state_mismatch",
-};
-
-function clone<T>(value: T): T {
-  return structuredClone(value);
-}
-
-function idleUndoState(): UndoState {
-  return {
-    canUndo: false,
-    phase: "idle",
-    historyDepth: 0,
-    activeItemCount: 0,
-    failedCount: 0,
-    lastFailure: null,
-  };
-}
-
-type BoundRequest = UndoAutoFitToastRequest;
-
-/** 绑定请求核对的结果：要么得到当前活跃（修订相符）的提示，要么给出终止结果。 */
-type BoundCheck =
-  | { kind: "active"; toast: AutoFitToastSnapshot }
-  | { kind: "stale"; toast: AutoFitToastSnapshot | null }
-  | { kind: "terminal"; toast: AutoFitToastSnapshot };
-
-export class MockAutoFitBackend {
-  private readonly now: () => number;
-  private readonly schedule: ((callback: () => void, delayMs: number) => () => void) | null;
-  private readonly lifetimeMs: number;
-  private state: AutoFitSnapshot;
-  private latest: AutoFitToastSnapshot | null;
-  /** 墓碑表：本会话每一轮提示按 toastId 索引的最新快照。 */
-  private readonly tombstones = new Map<string, AutoFitToastSnapshot>();
-  private toastSeq: number;
-  private nextOutcome: MockUndoOutcome = "success";
-  private busy = false;
-  private unavailable = false;
-  /** 模拟旧后端：未注册 report_toast_surface_empty。 */
-  private surfaceEmptySupported = true;
-  /** 空面隐藏通知回 hidden 的次数（真实后端此时以不激活方式隐藏提示窗）。 */
-  surfaceHiddenCount = 0;
-  /** #244 高度报告；默认是旧后端（拉取不带文档代次），调 surfaceHeight.enable 模拟新后端。 */
-  readonly surfaceHeight = new MockSurfaceHeight();
-  private undoState: UndoState = idleUndoState();
-  private cancelExpiry: (() => void) | null = null;
-  private readonly toastHandlers = new Set<(toast: AutoFitToastSnapshot) => void>();
-  private readonly stateHandlers = new Set<(state: AutoFitSnapshot) => void>();
-  private readonly undoHandlers = new Set<(event: UndoStateChangedEvent) => void>();
-  private readonly openMainHandlers = new Set<() => void>();
-
-  constructor(options: MockAutoFitBackendOptions = {}) {
-    this.now = options.nowMs ?? (() => Date.now());
-    this.schedule =
-      options.schedule === undefined
-        ? (callback, delayMs) => {
-            const handle = setTimeout(callback, delayMs);
-            return () => clearTimeout(handle);
-          }
-        : options.schedule;
-    this.lifetimeMs = options.toastLifetimeMs ?? SAMPLE_LIFETIME_MS;
-    this.state = clone(options.initialState ?? sampleAutoFitState());
-    const initialToast = options.initialToast === undefined ? sampleToast() : options.initialToast;
-    this.latest = initialToast === null ? null : clone(initialToast);
-    this.toastSeq = initialToast?.toastSeq ?? 0;
-    if (this.latest !== null) {
-      this.tombstones.set(this.latest.toastId, this.latest);
-      this.armExpiry();
-    }
-  }
-
-  /** 提示窗视角的客户端（只含提示的 4 条命令与提示事件）。 */
-  toastClient(): AutoFitToastClient {
-    return {
-      getToastState: () =>
-        this.reply(() => {
-          const epoch = this.surfaceHeight.epoch;
-          return epoch === null ? { toast: this.latestCopy() } : { toast: this.latestCopy(), surfaceEpoch: epoch };
-        }),
-      undoToast: (request) => this.reply(() => this.undo(request)),
-      setToastHold: (request) => this.reply(() => this.hold(request)),
-      openMainForUndo: (request) => this.reply(() => this.openMain(request)),
-      reportToastSurfaceEmpty: (request) =>
-        this.surfaceEmptySupported
-          ? this.reply(() => this.reportSurfaceEmpty(request))
-          : Promise.reject(this.surfaceEmptyUnsupportedError()),
-      reportToastSurfaceHeight: (request) => this.reply(() => this.surfaceHeight.respond(request, this.latest)),
-      onToastChanged: (handler) => this.listen(this.toastHandlers, handler),
-    };
-  }
-
-  /** 主窗视角的开关只读客户端。 */
-  mainClient(): AutoFitMainClient {
-    return {
-      getAutoFitState: (): Promise<GetAutoFitStateResponse> =>
-        this.unavailable
-          ? Promise.reject(this.unavailableError())
-          : this.reply(() => ({ autoFitState: clone(this.state) })),
-      onAutoFitStateChanged: (handler) => this.listen(this.stateHandlers, handler),
-    };
-  }
-
-  /** 主窗撤销处用的 v1 撤销命令子集，与提示失败态联动。 */
-  undoActions(): MainUndoActions {
-    return {
-      getUndoState: () => this.reply(() => clone(this.undoState)),
-      retryUndo: () => this.reply(() => this.retryFromMain()),
-      abandonUndo: () => this.reply(() => this.abandonFromMain()),
-      onUndoStateChanged: (handler) => this.listen(this.undoHandlers, handler),
-    };
-  }
-
-  /** 演示：主窗被 open_main_for_undo 打开时通知（真实环境由原生端聚焦主窗）。 */
-  onOpenMain(handler: () => void): Unsubscribe {
-    this.openMainHandlers.add(handler);
-    return () => {
-      this.openMainHandlers.delete(handler);
-    };
-  }
-
+export class MockAutoFitBackend extends MockAutoFitBackendBase {
   // ---- 演示与测试的控制面：模拟“后端里发生了什么”。 ----
 
   /**
@@ -236,17 +33,26 @@ export class MockAutoFitBackend {
       held: false,
       issuedAtMs: now,
       expiresAtMs: now + this.lifetimeMs,
+      lifetimeMs: this.lifetimeMs,
       affectedCount: 1,
       changedAtMs: now,
     };
     if (fittedSize !== undefined) {
       toast.fittedSize = { ...fittedSize };
     }
+    this.pendingEmpty = null;
     this.latest = toast;
     this.tombstones.set(toast.toastId, toast);
     this.emitToast(toast);
     this.armExpiry();
+    this.armFallback();
     return clone(toast);
+  }
+
+  /** 模拟没有注册关闭与续租命令的旧后端（#214）。 */
+  setDismissAndLeaseSupported(supported: boolean): void {
+    this.dismissSupported = supported;
+    this.leaseSupported = supported;
   }
 
   /** 模拟没有注册空面隐藏通知的旧后端。 */
@@ -289,7 +95,7 @@ export class MockAutoFitBackend {
 
   // ---- 命令实现 ----
 
-  private undo(request: UndoAutoFitToastRequest): UndoAutoFitToastResponse {
+  protected undo(request: UndoAutoFitToastRequest): UndoAutoFitToastResponse {
     const check = this.checkBound(request);
     if (check.kind === "stale") {
       return { result: "stale_state", toast: check.toast };
@@ -313,7 +119,7 @@ export class MockAutoFitBackend {
     return { result: "undo_failed_retry_required", toast: clone(toast) };
   }
 
-  private hold(request: SetAutoFitToastHoldRequest): SetAutoFitToastHoldResponse {
+  protected hold(request: SetAutoFitToastHoldRequest): SetAutoFitToastHoldResponse {
     const check = this.checkBound(request);
     if (check.kind === "stale") {
       return { result: "stale_state", toast: check.toast };
@@ -325,29 +131,74 @@ export class MockAutoFitBackend {
     if (this.expireIfDue(toast)) {
       return { result: "expired", toast: clone(toast) };
     }
-    const cap = toast.issuedAtMs + AUTO_FIT_HARD_CAP_MS;
-    if (request.action === "hold") {
-      if (toast.held) {
-        return { result: "already_held", toast: clone(toast) };
+    const timeline = { expiresAtMs: toast.expiresAtMs ?? this.now(), hold: toast.hold ?? null };
+    const step =
+      request.action === "hold" ? holdTimeline(timeline, this.now()) : releaseTimeline(timeline, this.now());
+    if (step.kind === "already_held" || step.kind === "already_released") {
+      return { result: step.kind, toast: clone(toast) };
+    }
+    if (step.kind === "expired") {
+      this.advance(toast, { phase: "expired", held: false });
+      return { result: "expired", toast: clone(toast) };
+    }
+    const next = step.timeline;
+    this.advance(toast, { held: next.hold !== null, expiresAtMs: next.expiresAtMs, ...(next.hold ? { hold: next.hold } : {}) });
+    return { result: step.kind, toast: clone(toast) };
+  }
+
+  /** 关闭一张卡（#214）：契约检查顺序 ③~⑨。 */
+  protected dismiss(request: DismissAutoFitToastRequest): DismissAutoFitToastResponse {
+    const toast = this.findBound(request);
+    if (toast === null) {
+      return { result: "stale_state", toast: null };
+    }
+    if (request.undoToken !== toast.undoToken) {
+      return { result: "stale_state", toast: clone(toast) };
+    }
+    if (toast.dismissed === true || (toast.phase !== "shown" && toast.phase !== "undo_failed")) {
+      if (request.expectedRevision > toast.revision) {
+        return { result: "stale_state", toast: clone(toast) };
       }
-      this.advance(toast, { held: true, expiresAtMs: cap });
-      return { result: "held", toast: clone(toast) };
+      return { result: toast.dismissed === true ? "already_dismissed" : "already_ended", toast: clone(toast) };
     }
-    if (!toast.held) {
-      return { result: "already_released", toast: clone(toast) };
+    if (request.expectedRevision !== toast.revision) {
+      return { result: "stale_state", toast: clone(toast) };
     }
-    this.advance(toast, {
-      held: false,
-      expiresAtMs: Math.min(this.now() + AUTO_FIT_RELEASE_GRACE_MS, cap),
-    });
-    return { result: "released", toast: clone(toast) };
+    if (toast.phase === "shown") {
+      const expiresAtMs = Math.max(this.now(), toast.issuedAtMs + 1);
+      this.advance(toast, { phase: "expired", held: false, expiresAtMs, dismissed: true });
+    } else {
+      this.advance(toast, { dismissed: true });
+      this.recheckPendingEmpty();
+    }
+    return { result: "dismissed", toast: clone(toast) };
+  }
+
+  /** 续租（#214）：核对会话与最新水位，兜底已布防时推迟截止。 */
+  protected renewLease(request: RenewToastSurfaceLeaseRequest): RenewToastSurfaceLeaseResponse {
+    const latest = this.latest;
+    const decision = decideLease(
+      {
+        sessionId: this.state.sessionId,
+        surfaceEpoch: this.surfaceHeight.epoch ?? "11111111111111111111111111111111",
+        latest: latest === null ? null : [latest.toastSeq, latest.revision],
+        fallbackDeadlineMs: this.fallbackDeadlineMs,
+      },
+      request,
+      this.now(),
+    );
+    this.fallbackDeadlineMs = decision.fallbackDeadlineMs;
+    if (decision.result === "renewed") {
+      this.leaseRenewedCount += 1;
+    }
+    return { result: decision.result };
   }
 
   /**
    * 契约检查顺序 ③~⑥（①鉴权、②形状由真实后端负责）：会话、水位精确对比、shown 到期推进、相位判定。
    */
-  private reportSurfaceEmpty(request: ReportToastSurfaceEmptyRequest): ReportToastSurfaceEmptyResponse {
-    if (request.sessionId !== this.state.sessionId) {
+  protected reportSurfaceEmpty(request: ReportToastSurfaceEmptyRequest): ReportToastSurfaceEmptyResponse {
+    if (request.surfaceEpoch !== (this.surfaceHeight.epoch ?? "11111111111111111111111111111111") || request.sessionId !== this.state.sessionId) {
       return { result: "stale_state", toast: null };
     }
     const toast = this.latest;
@@ -361,17 +212,39 @@ export class MockAutoFitBackend {
     if (request.lastToastSeq !== toast.toastSeq || request.lastRevision !== toast.revision) {
       return { result: "stale_state", toast: clone(toast) };
     }
-    if (toast.phase === "shown" && !toast.held && toast.expiresAtMs !== null && this.now() >= toast.expiresAtMs) {
+    if (toast.phase === "shown" && toast.expiresAtMs !== null && this.now() >= toast.expiresAtMs) {
       this.advance(toast, { phase: "expired", held: false });
     }
-    if (toast.phase === "shown" || toast.phase === "undo_failed") {
+    if (needsSurface(toast)) {
       return { result: "still_active", toast: clone(toast) };
+    }
+    if (this.hasUndismissedFailure()) {
+      this.pendingEmpty = { ...request, lastRevision: toast.revision };
+      return { result: "stale_state", toast: clone(toast) };
     }
     this.surfaceHiddenCount += 1;
     return { result: "hidden", toast: clone(toast) };
   }
 
-  private openMain(request: OpenMainForUndoRequest): OpenMainForUndoResponse {
+  protected hasUndismissedFailure(): boolean {
+    for (const toast of this.tombstones.values()) {
+      if (toast.phase === "undo_failed" && toast.dismissed !== true) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  protected recheckPendingEmpty(): void {
+    if (this.pendingEmpty === null || this.hasUndismissedFailure()) {
+      return;
+    }
+    const request = this.pendingEmpty;
+    this.pendingEmpty = null;
+    this.reportSurfaceEmpty(request);
+  }
+
+  protected openMain(request: OpenMainForUndoRequest): OpenMainForUndoResponse {
     const known = this.findBound(request);
     if (known === null) {
       return { result: "stale_state", toast: null };
@@ -395,7 +268,7 @@ export class MockAutoFitBackend {
     return { result: "not_failed", toast: clone(toast) };
   }
 
-  private retryFromMain(): RetryUndoResponse {
+  protected retryFromMain(): RetryUndoResponse {
     const toast = this.latest;
     if (this.undoState.phase !== "retry_required" || toast === null || toast.phase !== "undo_failed") {
       throw this.notRetryError();
@@ -422,7 +295,7 @@ export class MockAutoFitBackend {
     return response;
   }
 
-  private abandonFromMain(): AbandonUndoResponse {
+  protected abandonFromMain(): AbandonUndoResponse {
     const toast = this.latest;
     if (this.undoState.phase !== "retry_required" || toast === null || toast.phase !== "undo_failed") {
       throw this.notRetryError();
@@ -435,7 +308,7 @@ export class MockAutoFitBackend {
 
   // ---- 相位机辅助 ----
 
-  private findBound(request: BoundRequest): AutoFitToastSnapshot | null {
+  protected findBound(request: BoundRequest): AutoFitToastSnapshot | null {
     if (request.sessionId !== this.state.sessionId) {
       return null;
     }
@@ -443,7 +316,7 @@ export class MockAutoFitBackend {
   }
 
   /** 契约检查顺序 ③~⑦：会话、墓碑、令牌、终态精确反馈、活跃态修订。 */
-  private checkBound(request: BoundRequest): BoundCheck {
+  protected checkBound(request: BoundRequest): BoundCheck {
     const toast = this.findBound(request);
     if (toast === null) {
       return { kind: "stale", toast: null };
@@ -462,21 +335,21 @@ export class MockAutoFitBackend {
     return { kind: "active", toast };
   }
 
-  private terminalUndoResult(toast: AutoFitToastSnapshot): UndoAutoFitToastResponse["result"] {
+  protected terminalUndoResult(toast: AutoFitToastSnapshot): UndoAutoFitToastResponse["result"] {
     if (toast.phase === "expired" || toast.phase === "superseded") {
       return toast.phase;
     }
     return "already_consumed";
   }
 
-  private terminalHoldResult(toast: AutoFitToastSnapshot): SetAutoFitToastHoldResponse["result"] {
+  protected terminalHoldResult(toast: AutoFitToastSnapshot): SetAutoFitToastHoldResponse["result"] {
     if (toast.phase === "expired" || toast.phase === "superseded") {
       return toast.phase;
     }
     return "already_consumed";
   }
 
-  private expireIfDue(toast: AutoFitToastSnapshot): boolean {
+  protected expireIfDue(toast: AutoFitToastSnapshot): boolean {
     if (toast.expiresAtMs !== null && this.now() >= toast.expiresAtMs) {
       this.advance(toast, { phase: "expired", held: false });
       return true;
@@ -484,8 +357,15 @@ export class MockAutoFitBackend {
     return false;
   }
 
-  private failToast(toast: AutoFitToastSnapshot, category: AutoFitFailureCategory): void {
+  protected failToast(toast: AutoFitToastSnapshot, category: AutoFitFailureCategory): void {
+    delete toast.lifetimeMs;
+    if (toast.dismissed !== true) {
+      this.pendingEmpty = null;
+    }
     this.advance(toast, { phase: "undo_failed", held: false, expiresAtMs: null, failureCategory: category });
+    if (toast.dismissed !== true) {
+      this.fallbackDeadlineMs = Math.max(this.fallbackDeadlineMs ?? 0, this.now() + 65000);
+    }
     this.setUndoState({
       canUndo: false,
       phase: "retry_required",
@@ -496,25 +376,40 @@ export class MockAutoFitBackend {
     });
   }
 
-  private closeFailedToast(toast: AutoFitToastSnapshot): void {
+  protected closeFailedToast(toast: AutoFitToastSnapshot): void {
     const now = this.now();
-    const expiresAtMs = Math.min(Math.max(now, toast.issuedAtMs + 1), toast.issuedAtMs + AUTO_FIT_HARD_CAP_MS);
+    const expiresAtMs = Math.max(now, toast.issuedAtMs + 1);
     delete toast.failureCategory;
     this.advance(toast, { phase: "closed", held: false, expiresAtMs });
+    this.recheckPendingEmpty();
   }
 
   /** 有效变化：修订 +1、打戳并发事件。 */
-  private advance(toast: AutoFitToastSnapshot, patch: Partial<AutoFitToastSnapshot>): void {
+  protected advance(toast: AutoFitToastSnapshot, patch: Partial<AutoFitToastSnapshot>): void {
     Object.assign(toast, patch);
+    if (!toast.held) {
+      delete toast.hold;
+    }
     toast.revision += 1;
     toast.changedAtMs = this.now();
     this.emitToast(toast);
     if (toast === this.latest) {
       this.armExpiry();
     }
+    this.armFallback();
   }
 
-  private armExpiry(): void {
+  /** 没有卡占用提示面时布防 65 秒兜底。真实后端在原生端计时。 */
+  protected armFallback(): void {
+    const toast = this.latest;
+    if (toast === null || (needsSurface(toast) && !this.hasUndismissedFailure())) {
+      this.fallbackDeadlineMs = null;
+    } else if (this.fallbackDeadlineMs === null) {
+      this.fallbackDeadlineMs = Math.max(this.now(), toast.issuedAtMs + 65000);
+    }
+  }
+
+  protected armExpiry(): void {
     this.cancelExpiry?.();
     this.cancelExpiry = null;
     const toast = this.latest;
@@ -524,7 +419,7 @@ export class MockAutoFitBackend {
     this.cancelExpiry = this.schedule(() => this.tick(), Math.max(0, toast.expiresAtMs - this.now()));
   }
 
-  private updateState(patch: Partial<Pick<AutoFitSnapshot, "switchEnabled" | "paused">>): void {
+  protected updateState(patch: Partial<Pick<AutoFitSnapshot, "switchEnabled" | "paused">>): void {
     const next = { ...this.state, ...patch };
     next.effectiveEnabled = next.switchEnabled && !next.paused;
     next.stateVersion = this.state.stateVersion + 1;
@@ -535,7 +430,7 @@ export class MockAutoFitBackend {
     }
   }
 
-  private setUndoState(undoState: UndoState): void {
+  protected setUndoState(undoState: UndoState): void {
     this.undoState = undoState;
     const event: UndoStateChangedEvent = {
       contractVersion: CONTRACT_VERSION,
@@ -547,17 +442,17 @@ export class MockAutoFitBackend {
     }
   }
 
-  private latestCopy(): AutoFitToastSnapshot | null {
+  protected latestCopy(): AutoFitToastSnapshot | null {
     return this.latest === null ? null : clone(this.latest);
   }
 
-  private emitToast(toast: AutoFitToastSnapshot): void {
+  protected emitToast(toast: AutoFitToastSnapshot): void {
     for (const handler of [...this.toastHandlers]) {
       handler(clone(toast));
     }
   }
 
-  private listen<T>(handlers: Set<(value: T) => void>, handler: (value: T) => void): Promise<Unsubscribe> {
+  protected listen<T>(handlers: Set<(value: T) => void>, handler: (value: T) => void): Promise<Unsubscribe> {
     handlers.add(handler);
     return Promise.resolve(() => {
       handlers.delete(handler);
@@ -565,19 +460,23 @@ export class MockAutoFitBackend {
   }
 
   /** 命令统一走异步，模拟真实 invoke 的“响应晚于点击”。 */
-  private reply<T>(produce: () => T): Promise<T> {
+  protected reply<T>(produce: () => T): Promise<T> {
     return Promise.resolve().then(produce);
   }
 
-  private unavailableError(): IpcError {
+  protected unavailableError(): IpcError {
     return { code: "not_implemented", message: "后端未提供自动适配状态", command: "get_auto_fit_state" };
   }
 
-  private surfaceEmptyUnsupportedError(): IpcError {
+  protected surfaceEmptyUnsupportedError(): IpcError {
     return { code: "not_implemented", message: "该命令尚未接入真实实现", command: "report_toast_surface_empty" };
   }
 
-  private notRetryError(): IpcError {
+  protected unsupportedError(command: string): IpcError {
+    return { code: "not_implemented", message: "该命令尚未接入真实实现", command };
+  }
+
+  protected notRetryError(): IpcError {
     return { code: "invalid_argument", message: "当前没有待重试的撤销", field: "undoState.phase", reason: "not_retry_required" };
   }
 }

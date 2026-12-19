@@ -79,13 +79,17 @@ describe("撤销提示控制器", () => {
     expect(kind(controller.view())).toBe("hidden");
   });
 
-  it("悬停保活到 60 秒硬上限，离开后再给 2 秒", async () => {
+  it("悬停暂停倒计时，30 秒内离开从冻结的剩余接着倒数（#214）", async () => {
     const { clock, backend, controller, calls } = await setup();
-    controller.pointerEnter();
+    controller.pointerEnter(); // 距签发 1 秒，剩 9 秒
     await flush();
     expect(calls).toContain("hold:hold");
     const held = (await backend.toastClient().getToastState()).toast;
-    expect(held).toMatchObject({ held: true, expiresAtMs: ISSUED + 60000 });
+    expect(held).toMatchObject({
+      held: true,
+      expiresAtMs: ISSUED + 40000,
+      hold: { startedAtMs: ISSUED + 1000, resumeAtMs: ISSUED + 31000, remainingMs: 9000 },
+    });
 
     // 原 10 秒截止过了也不隐藏：旧定时器绑定的是旧修订。
     clock.advance(20000);
@@ -95,31 +99,34 @@ describe("撤销提示控制器", () => {
     await flush();
     expect(calls).toContain("hold:release");
     const released = (await backend.toastClient().getToastState()).toast;
-    expect(released).toMatchObject({ held: false, expiresAtMs: clock.nowMs + 2000 });
-    clock.advance(1999);
+    expect(released).toMatchObject({ held: false, expiresAtMs: clock.nowMs + 9000 });
+    expect(released?.hold).toBeUndefined();
+    clock.advance(8999);
     expect(kind(controller.view())).toBe("shown");
     clock.advance(1);
     expect(kind(controller.view())).toBe("hidden");
   });
 
-  it("离开时刻已接近硬上限，释放后截止不越过 60 秒", async () => {
+  it("暂停满 30 秒后自动接着倒数，之后离开不再加时（#214）", async () => {
     const { clock, backend, controller } = await setup();
     controller.pointerEnter();
     await flush();
-    clock.advance(58000); // 距签发 59 秒
+    clock.advance(31000); // 暂停已满，已经倒数 1 秒
     controller.pointerLeave();
     await flush();
     const toast = (await backend.toastClient().getToastState()).toast;
-    expect(toast?.expiresAtMs).toBe(ISSUED + 60000);
-    clock.advance(1000);
+    expect(toast?.expiresAtMs).toBe(ISSUED + 40000);
+    clock.advance(7999);
+    expect(kind(controller.view())).toBe("shown");
+    clock.advance(1);
     expect(kind(controller.view())).toBe("hidden");
   });
 
-  it("悬停到 60 秒硬上限后照样消失", async () => {
+  it("一直悬停：暂停满 30 秒后照样倒数到 0 消失（#214）", async () => {
     const { clock, controller } = await setup();
     controller.pointerEnter();
     await flush();
-    clock.advance(58999);
+    clock.advance(38999);
     expect(kind(controller.view())).toBe("shown");
     clock.advance(1);
     expect(kind(controller.view())).toBe("hidden");

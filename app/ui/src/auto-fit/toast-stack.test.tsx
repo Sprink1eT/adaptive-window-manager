@@ -319,14 +319,16 @@ describe("叠放：视图", () => {
     return { ...h, reports };
   }
 
-  it("旧的在上、新的在下；旧的只写“已有新的适配”，无按钮，不是状态播报区", async () => {
+  it("旧的在上、新的在下；旧的只写“已有新的适配”，只有 ×、没有撤销，不是状态播报区", async () => {
     const h = await mount();
     await step(() => h.backend.fitNewWindow(SIZE));
     const cards = document.querySelectorAll(".toast-stack > .toast-card");
     expect(cards).toHaveLength(2);
     expect(cards[0].getAttribute("data-stacked")).toBe("older");
     expect(cards[0].textContent).toBe("已有新的适配");
-    expect(cards[0].querySelector("button")).toBeNull();
+    const olderButtons = cards[0].querySelectorAll("button");
+    expect(olderButtons).toHaveLength(1);
+    expect(olderButtons[0].getAttribute("aria-label")).toBe("关闭这条提示");
     expect(cards[0].getAttribute("role")).toBeNull();
     expect(cards[1].getAttribute("data-phase")).toBe("shown");
     expect(screen.getByRole("status").textContent).toContain("1280 × 900");

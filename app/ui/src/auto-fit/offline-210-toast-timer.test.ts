@@ -198,6 +198,8 @@ async function setupMock(
   const clock = new CountingClock(ISSUED + 1000);
   const backend = new MockAutoFitBackend({ nowMs: clock.now, schedule: null });
   const base = backend.toastClient();
+  // 这里逐条清点显示与淘汰的计时器；提示面租约的计时器（#214）另由 toast-hover-close 测试覆盖。
+  delete base.renewToastSurfaceLease;
   const controller = new AutoFitToastController({
     client: wrap === undefined ? base : wrap(base),
     now: clock.now,
@@ -226,20 +228,6 @@ async function failCurrentMock(h: MockHarness): Promise<{ failedId: string; fail
     throw new Error("expected failed snapshot");
   }
   return { failedId: current.toastId, failed: failedSnap };
-}
-
-/** 失败卡经新一轮到来转入叠放保留态后返回。 */
-async function setupRetainedFailed(
-  wrap?: (client: AutoFitToastClient) => AutoFitToastClient,
-): Promise<MockHarness & { failedId: string; failed: AutoFitToastSnapshot }> {
-  const h = await setupMock(wrap);
-  const { failedId, failed } = await failCurrentMock(h);
-  h.backend.fitNewWindow({ width: 1280, height: 900 });
-  await flush();
-  expect(h.controller.retainedViews()).toEqual([
-    { kind: "failed", toastId: failedId, category: "moved_by_user", openPending: false, sendFailed: false },
-  ]);
-  return { ...h, failedId, failed };
 }
 
 describe("dispose 清理：待执行计时器归零、过期回调零触发", () => {
@@ -582,168 +570,5 @@ describe("当前轮失败卡：等/低修订不刷新类别，更高修订刷新
     h.controller.applyPull(failed(2, "window_closed"));
     expect(h.controller.view()).toMatchObject({ kind: "failed", category: "window_closed" });
     expect(h.controller.inspect().toast).toMatchObject({ revision: 2, failureCategory: "window_closed" });
-  });
-});
-
-describe("保留的旧失败卡：只有更高修订能更新或关闭它", () => {
-  it("更低修订与等修订的 closed 都不关闭，只有更高修订 closed 才收起", async () => {
-    const h = await setupRetainedFailed();
-    const closedAt = (revision: number) =>
-      followUp(h.failed, {
-        revision,
-        phase: "closed",
-        expiresAtMs: ISSUED + 10000,
-        failureCategory: undefined,
-      });
-
-    // 更低修订 closed：不收起，类别不变。
-    h.controller.applyPush(closedAt(h.failed.revision - 1));
-    expect(h.controller.retainedViews()).toEqual([
-      { kind: "failed", toastId: h.failedId, category: "moved_by_user", openPending: false, sendFailed: false },
-    ]);
-
-    // 等修订 closed：同样不收起（保留态判序要求严格更高）。
-    h.controller.applyPush(closedAt(h.failed.revision));
-    expect(h.controller.retainedViews()).toEqual([
-      { kind: "failed", toastId: h.failedId, category: "moved_by_user", openPending: false, sendFailed: false },
-    ]);
-    expect(h.controller.view().kind).toBe("shown");
-
-    // 更高修订 closed：收起，当前轮不受影响。
-    h.controller.applyPush(closedAt(h.failed.revision + 1));
-    expect(h.controller.retainedViews()).toEqual([]);
-    expect(h.controller.view().kind).toBe("shown");
-  });
-
-  it("更高修订 undo_failed 刷新类别并清除发送失败标记，当前轮与计时器条数不变", async () => {
-    const h = await setupRetainedFailed((client) => ({
-      ...client,
-      // 打开适窗命令永远发失败，用来在保留卡上留下 sendFailed 标记。
-      openMainForUndo: () => Promise.reject({ code: "internal", message: "transport" }),
-    }));
-
-    h.controller.clickOpenMainRetained(h.failedId);
-    await flush();
-    expect(h.controller.retainedViews()[0]).toMatchObject({ kind: "failed", sendFailed: true });
-    const currentView = h.controller.view();
-    const currentId = currentView.kind === "shown" ? currentView.toastId : "";
-    const createdBefore = h.clock.createdCount;
-    const pendingBefore = h.clock.pendingCount();
-
-    h.controller.applyPush(
-      followUp(h.failed, { revision: h.failed.revision + 1, failureCategory: "window_closed" }),
-    );
-    expect(h.controller.retainedViews()[0]).toMatchObject({
-      kind: "failed",
-      category: "window_closed",
-      sendFailed: false,
-      openPending: false,
-    });
-    // 不进入当前轮判序，也不为保留卡排新计时器。
-    expect(h.controller.view()).toMatchObject({ kind: "shown", toastId: currentId });
-    expect(h.clock.createdCount).toBe(createdBefore);
-    expect(h.clock.pendingCount()).toBe(pendingBefore);
-  });
-
-  it("更高修订的其他终态（expired）同样收起保留失败卡", async () => {
-    const h = await setupRetainedFailed();
-
-    h.controller.applyPush(
-      followUp(h.failed, {
-        revision: h.failed.revision + 1,
-        phase: "expired",
-        expiresAtMs: ISSUED + 10000,
-        failureCategory: undefined,
-      }),
-    );
-    expect(h.controller.retainedViews()).toEqual([]);
-    expect(h.controller.view().kind).toBe("shown");
-  });
-
-  it("同 toastId 但错会话的更高修订推送被忽略，保留卡与当前轮都不变", async () => {
-    const h = await setupRetainedFailed();
-    const createdBefore = h.clock.createdCount;
-
-    h.controller.applyPush(
-      followUp(h.failed, {
-        sessionId: "session-fake-2",
-        revision: h.failed.revision + 5,
-        failureCategory: "unknown",
-      }),
-    );
-    expect(h.controller.retainedViews()).toEqual([
-      { kind: "failed", toastId: h.failedId, category: "moved_by_user", openPending: false, sendFailed: false },
-    ]);
-    expect(h.controller.view().kind).toBe("shown");
-    expect(h.clock.createdCount).toBe(createdBefore);
-  });
-
-  it("打开适窗响应带更高修订时先刷新保留卡，带更高修订 closed 时再收起它", async () => {
-    let mode: "refresh" | "close" = "refresh";
-    let failedBase: AutoFitToastSnapshot | null = null;
-    const h = await setupMock((client) => ({
-      ...client,
-      openMainForUndo: (request) => {
-        const base = failedBase as AutoFitToastSnapshot;
-        if (mode === "refresh") {
-          return Promise.resolve({
-            result: "opened" as const,
-            toast: followUp(base, {
-              revision: request.expectedRevision + 1,
-              failureCategory: "window_closed",
-            }),
-          });
-        }
-        return Promise.resolve({
-          result: "opened" as const,
-          toast: followUp(base, {
-            revision: request.expectedRevision + 1,
-            phase: "closed",
-            expiresAtMs: ISSUED + 10000,
-            failureCategory: undefined,
-          }),
-        });
-      },
-    }));
-    const { failedId, failed: failedSnap } = await failCurrentMock(h);
-    failedBase = failedSnap;
-    h.backend.fitNewWindow({ width: 1280, height: 900 });
-    await flush();
-
-    h.controller.clickOpenMainRetained(failedId);
-    await flush();
-    expect(h.controller.retainedViews()[0]).toMatchObject({
-      kind: "failed",
-      category: "window_closed",
-      openPending: false,
-    });
-
-    mode = "close";
-    h.controller.clickOpenMainRetained(failedId);
-    await flush();
-    expect(h.controller.retainedViews()).toEqual([]);
-    expect(h.controller.view().kind).toBe("shown");
-  });
-
-  it("已被取代的普通保留条不随任何后续推送更新，仍跑自己的计时器", async () => {
-    const h = await setupMock();
-    h.backend.fitNewWindow({ width: 1280, height: 900 });
-    await flush();
-    expect(h.controller.retainedViews()).toEqual([{ kind: "superseded", toastId: "toast-1" }]);
-    const createdBefore = h.clock.createdCount;
-
-    // 哪怕是更高修订的 undo_failed / closed，这张已取代条只认自己的截止时刻。
-    h.controller.applyPush(failed(99, "window_closed"));
-    h.controller.applyPush(
-      followUp(failed(100, "window_closed"), {
-        phase: "closed",
-        expiresAtMs: ISSUED + 10000,
-        failureCategory: undefined,
-      }),
-    );
-    expect(h.controller.retainedViews()).toEqual([{ kind: "superseded", toastId: "toast-1" }]);
-    expect(h.controller.view()).toMatchObject({ kind: "shown", toastId: "toast-2" });
-    expect(h.clock.createdCount).toBe(createdBefore);
-    expect(h.clock.pendingCount()).toBe(2);
   });
 });

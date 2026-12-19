@@ -151,13 +151,15 @@ fn run_tray(launch_mode: runtime::LaunchMode, auto_fit_authorized: bool) -> i32 
             ipc::commands::set_hotkey_bindings,
             ipc::commands::get_settings,
             ipc::commands::set_settings,
-            // M3a 五命令（#170）：1 条仅 main、4 条仅 auto-fit-toast，
+            // M3a 命令（#170、#214）：1 条仅 main，其余仅 auto-fit-toast，
             // 调用窗鉴权在各命令体内最先执行（见 ipc::commands）。
             ipc::commands::get_auto_fit_state,
             ipc::commands::get_auto_fit_toast_state,
             ipc::commands::undo_auto_fit_toast,
             ipc::commands::set_auto_fit_toast_hold,
             ipc::commands::report_toast_surface_empty,
+            ipc::commands::dismiss_auto_fit_toast,
+            ipc::commands::renew_toast_surface_lease,
             ipc::commands::open_main_for_undo,
         ])
         .setup(move |app| {

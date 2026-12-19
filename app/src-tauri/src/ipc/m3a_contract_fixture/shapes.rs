@@ -4,8 +4,8 @@
 
 use serde::{Deserialize, Serialize};
 
-/// 悬停保活硬上限（毫秒）：相对 issuedAtMs，契约常量而非线缆字段。
-pub(super) const AUTO_FIT_HARD_CAP_MS: u64 = 60_000;
+/// 单次连续悬停的暂停上限（毫秒，#214）：契约常量而非线缆字段，没有 60 秒硬上限。
+pub(super) const AUTO_FIT_HOLD_PAUSE_CAP_MS: u64 = 30_000;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -75,6 +75,15 @@ pub(super) fn failure_category_for_reason_code(reason_code: Option<&str>) -> Fai
     }
 }
 
+/// 一次连续悬停的暂停记录（#214）：精确键集，只在 held=true 时出现。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct AutoFitToastHold {
+    pub(super) started_at_ms: u64,
+    pub(super) resume_at_ms: u64,
+    pub(super) remaining_ms: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct AutoFitToastSnapshot {
@@ -95,6 +104,12 @@ pub(super) struct AutoFitToastSnapshot {
     pub(super) fitted_size: Option<FittedSize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) failure_category: Option<FailureCategory>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) hold: Option<AutoFitToastHold>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) lifetime_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) dismissed: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -189,6 +204,56 @@ pub(super) struct OpenMainForUndoResponse {
     pub(super) toast: Option<AutoFitToastSnapshot>,
 }
 
+/// 逐卡关闭请求与响应（#214）。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct DismissAutoFitToastRequest {
+    pub(super) session_id: String,
+    pub(super) toast_id: String,
+    pub(super) undo_token: String,
+    pub(super) expected_revision: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum DismissAutoFitToastResult {
+    Dismissed,
+    AlreadyDismissed,
+    AlreadyEnded,
+    StaleState,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct DismissAutoFitToastResponse {
+    pub(super) result: DismissAutoFitToastResult,
+    pub(super) toast: Option<AutoFitToastSnapshot>,
+}
+
+/// 提示面续租请求与响应（#214）：水位两项都 ≥1，响应只有 result。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct RenewToastSurfaceLeaseRequest {
+    pub(super) session_id: String,
+    pub(super) last_toast_seq: u64,
+    pub(super) last_revision: u64,
+    pub(super) surface_epoch: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum RenewToastSurfaceLeaseResult {
+    Renewed,
+    NotNeeded,
+    StaleState,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct RenewToastSurfaceLeaseResponse {
+    pub(super) result: RenewToastSurfaceLeaseResult,
+}
+
 /// 空面报告水位：前端已观察到的最高 (toastSeq, revision)，只许同时为 0 或同时 ≥1。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -269,9 +334,10 @@ pub(super) const FORBIDDEN_FIELDS: [&str; 38] = [
 mod parse;
 
 pub(super) use parse::{
-    parse_auto_fit, parse_auto_fit_toast, parse_empty_m3a_request,
-    parse_get_auto_fit_state_response, parse_get_auto_fit_toast_state_response, parse_hold_request,
-    parse_hold_response, parse_open_main_request, parse_open_main_response,
-    parse_report_toast_surface_empty_request, parse_report_toast_surface_empty_response,
-    parse_undo_request, parse_undo_response,
+    parse_auto_fit, parse_auto_fit_toast, parse_dismiss_request, parse_dismiss_response,
+    parse_empty_m3a_request, parse_get_auto_fit_state_response,
+    parse_get_auto_fit_toast_state_response, parse_hold_request, parse_hold_response,
+    parse_open_main_request, parse_open_main_response, parse_renew_lease_request,
+    parse_renew_lease_response, parse_report_toast_surface_empty_request,
+    parse_report_toast_surface_empty_response, parse_undo_request, parse_undo_response,
 };

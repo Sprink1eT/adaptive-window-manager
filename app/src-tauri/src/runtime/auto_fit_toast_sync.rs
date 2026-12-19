@@ -23,6 +23,21 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
         self.lock_toast_service().latest()
     }
 
+    /// 同锁推进到期并读取全部重连数据，避免跨轮混合。
+    pub(crate) fn auto_fit_toast_reconnect_ipc(
+        &self,
+        requested_epoch: Option<&str>,
+    ) -> crate::ipc::auto_fit::GetAutoFitToastStateResponse {
+        let mut effects = ToastEffects::default();
+        let result = {
+            let mut service = self.lock_toast_service();
+            service.expire_if_due(now_ms(), &mut effects);
+            service.reconnect_snapshot(requested_epoch)
+        };
+        self.apply_toast_effects(&effects);
+        result
+    }
+
     /// 到期推进一拍（命令拉取与看护线程共用）：真推进才发事件并托管隐藏。
     pub(crate) fn expire_auto_fit_toast_if_due(&self) -> bool {
         let mut effects = ToastEffects::default();

@@ -11,9 +11,10 @@ import { sampleToast } from "./m3a-auto-fit-mock";
 
 afterEach(() => {
   clearMocks();
+  Reflect.deleteProperty(window, "__awmSurfaceEpoch");
 });
 
-const REQUEST = { sessionId: "session-1", lastToastSeq: 1, lastRevision: 2 };
+const REQUEST = { surfaceEpoch: "11111111111111111111111111111111", sessionId: "session-1", lastToastSeq: 1, lastRevision: 2 };
 const expiredToast = () => ({ ...sampleToast(), phase: "expired", revision: 2 });
 
 describe("TauriAutoFitToastClient.reportToastSurfaceEmpty（mockIPC）", () => {
@@ -74,13 +75,14 @@ describe("TauriAutoFitToastClient.reportToastSurfaceEmpty（mockIPC）", () => {
 
 describe("控制器接真实适配器", () => {
   async function controllerWith(reply: () => unknown) {
+    Object.defineProperty(window, "__awmSurfaceEpoch", {value:"11111111111111111111111111111111", configurable:true});
     const toast = sampleToast();
     const clock = new ManualClock(toast.issuedAtMs);
     const reports: unknown[] = [];
     const errors: string[] = [];
     mockIPC((cmd, args) => {
       if (cmd === "get_auto_fit_toast_state") {
-        return { toast };
+        return { toast, surfaceEpoch: "11111111111111111111111111111111" };
       }
       if (cmd === "report_toast_surface_empty") {
         reports.push((args as { request: unknown }).request);
@@ -108,7 +110,7 @@ describe("控制器接真实适配器", () => {
     await flush();
     h.controller.reportSurfaceEmpty();
     await flush();
-    expect(h.reports).toEqual([{ sessionId: "session-1", lastToastSeq: 1, lastRevision: 1 }]);
+    expect(h.reports).toEqual([{ surfaceEpoch: "11111111111111111111111111111111", sessionId: "session-1", lastToastSeq: 1, lastRevision: 1 }]);
     expect(h.controller.surfaceReportState().available).toBe(true);
     h.controller.dispose();
   });

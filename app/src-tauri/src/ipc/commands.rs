@@ -9,8 +9,10 @@ use serde::de::DeserializeOwned;
 use tauri::State;
 
 use super::auto_fit::{
-    require_caller, AutoFitAction, GetAutoFitStateResponse, GetAutoFitToastStateResponse,
-    OpenMainForUndoRequest, OpenMainForUndoResponse, ReportToastSurfaceEmptyRequest,
+    require_caller, AutoFitAction, DismissAutoFitToastRequest, DismissAutoFitToastResponse,
+    GetAutoFitStateResponse, GetAutoFitToastStateRequest, GetAutoFitToastStateResponse,
+    OpenMainForUndoRequest, OpenMainForUndoResponse, RenewToastSurfaceLeaseRequest,
+    RenewToastSurfaceLeaseResponse, ReportToastSurfaceEmptyRequest,
     ReportToastSurfaceEmptyResponse, SetAutoFitToastHoldRequest, SetAutoFitToastHoldResponse,
     UndoAutoFitToastRequest, UndoAutoFitToastResponse, MAIN_WINDOW_LABEL,
 };
@@ -162,12 +164,18 @@ pub fn get_auto_fit_toast_state(
         window.label(),
         AutoFitAction::GetAutoFitToastState.allowed_label(),
     )?;
-    let _request: EmptyRequest = parse_m3a_request(request)?;
-    let toast = runtime.auto_fit_toast_state_ipc();
-    if let Some(snapshot) = &toast {
+    let request: GetAutoFitToastStateRequest = parse_m3a_request(request)?;
+    request.validate()?;
+    let response = runtime.auto_fit_toast_reconnect_ipc(request.surface_epoch.as_deref());
+    if let Some(snapshot) = &response.toast {
         snapshot.validate()?;
     }
-    Ok(GetAutoFitToastStateResponse { toast })
+    if let Some(failures) = &response.retained_failures {
+        for snapshot in failures {
+            snapshot.validate()?;
+        }
+    }
+    Ok(response)
 }
 
 /// M3a 绑定撤销：仅 auto-fit-toast 可调；只撤提示绑定的那一组已提交历史，
@@ -243,12 +251,14 @@ fn 空面通知先验调用窗再校验形状与递归禁用字段() {
         );
     }
     let malformed = [
+        json!({"sessionId":"session-1", "lastToastSeq":1, "lastRevision":1}),
+        json!({"sessionId":"session-1", "lastToastSeq":1, "lastRevision":1, "surfaceEpoch":"bad"}),
         forbidden,
         json!(["session-1", 1, 1]),
-        json!({"sessionId": "", "lastToastSeq": 0, "lastRevision": 0}),
-        json!({"sessionId": "session-1", "lastToastSeq": 0, "lastRevision": 1}),
-        json!({"sessionId": "session-1", "lastToastSeq": 1, "lastRevision": 0}),
-        json!({"sessionId": "session-1", "lastToastSeq": -1, "lastRevision": 1}),
+        json!({"surfaceEpoch":"11111111111111111111111111111111", "sessionId": "", "lastToastSeq": 0, "lastRevision": 0}),
+        json!({"surfaceEpoch":"11111111111111111111111111111111", "sessionId": "session-1", "lastToastSeq": 0, "lastRevision": 1}),
+        json!({"surfaceEpoch":"11111111111111111111111111111111", "sessionId": "session-1", "lastToastSeq": 1, "lastRevision": 0}),
+        json!({"surfaceEpoch":"11111111111111111111111111111111", "sessionId": "session-1", "lastToastSeq": -1, "lastRevision": 1}),
     ];
     for value in malformed {
         let error = parse_toast_surface_empty("auto-fit-toast", value).unwrap_err();
@@ -260,7 +270,7 @@ fn 空面通知先验调用窗再校验形状与递归禁用字段() {
     for (seq, revision) in [(0, 0), (2, 3)] {
         let parsed = parse_toast_surface_empty(
             "auto-fit-toast",
-            json!({"sessionId": "session-1", "lastToastSeq": seq, "lastRevision": revision}),
+            json!({"surfaceEpoch":"11111111111111111111111111111111", "sessionId": "session-1", "lastToastSeq": seq, "lastRevision": revision}),
         )
         .unwrap();
         assert_eq!(
@@ -282,6 +292,62 @@ pub async fn report_toast_surface_empty(
     tauri::async_runtime::spawn_blocking(move || runtime.report_toast_surface_empty_ipc(&request))
         .await
         .map_err(|_| IpcError::internal())?
+}
+
+/// M3a 逐卡关闭（#214）：仅 auto-fit-toast 可调；只关展示，不碰撤销记录，
+/// 响应只回提示快照。检查顺序 ③–⑨ 在提示服务内。
+#[tauri::command]
+pub async fn dismiss_auto_fit_toast(
+    window: tauri::Window,
+    request: serde_json::Value,
+    runtime: State<'_, ProductionRuntime>,
+) -> Result<DismissAutoFitToastResponse, IpcError> {
+    require_caller(
+        window.label(),
+        AutoFitAction::DismissAutoFitToast.allowed_label(),
+    )?;
+    let request: DismissAutoFitToastRequest = parse_m3a_request(request)?;
+    request.validate()?;
+    let runtime = runtime.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let response = runtime.dismiss_auto_fit_toast_ipc(&request);
+        response.validate()?;
+        Ok(response)
+    })
+    .await
+    .map_err(|_| IpcError::internal())?
+}
+
+/// M3a 提示面租约（#214）：仅 auto-fit-toast 可调；只推迟已布防的兜底，
+/// 响应只有 result，不回带快照或时刻。
+#[tauri::command]
+pub async fn renew_toast_surface_lease(
+    window: tauri::Window,
+    request: serde_json::Value,
+    runtime: State<'_, ProductionRuntime>,
+) -> Result<RenewToastSurfaceLeaseResponse, IpcError> {
+    require_caller(
+        window.label(),
+        AutoFitAction::RenewToastSurfaceLease.allowed_label(),
+    )?;
+    let request: RenewToastSurfaceLeaseRequest = parse_m3a_request(request)?;
+    request.validate()?;
+    let runtime = runtime.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || runtime.renew_toast_surface_lease_ipc(&request))
+        .await
+        .map_err(|_| IpcError::internal())
+}
+
+#[cfg(test)]
+#[test]
+fn 关闭与续租命令返回异步任务() {
+    fn assert_async<F: std::future::Future>(
+        _: impl Fn(tauri::Window, serde_json::Value, State<'static, ProductionRuntime>) -> F,
+    ) {
+    }
+
+    assert_async(dismiss_auto_fit_toast);
+    assert_async(renew_toast_surface_lease);
 }
 
 /// M3a 打开主窗最小意图：仅 auto-fit-toast 可调；仅当前失败提示且四元组

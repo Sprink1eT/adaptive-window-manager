@@ -8,6 +8,8 @@ mod auto_fit_legacy_key;
 mod auto_fit_lifecycle;
 mod auto_fit_probe;
 mod auto_fit_toast;
+mod auto_fit_toast_dismiss;
+mod auto_fit_toast_hover_fixture;
 mod auto_fit_toast_service;
 mod demo;
 mod event_delivery;

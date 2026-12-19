@@ -71,15 +71,16 @@ describe("M3a 共享样例形状与兼容边界", () => {
     expect(parseOpenMainForUndoRequest(openMain.request)).toEqual(openMain.request);
     expect(parseOpenMainForUndoResponse(openMain.response)).toEqual(openMain.response);
     const reportEmpty = fixture.commands.report_toast_surface_empty;
-    expect(parseReportToastSurfaceEmptyRequest(reportEmpty.request)).toEqual(reportEmpty.request);
+    expect(parseReportToastSurfaceEmptyRequest({ ...(reportEmpty.request as Record<string, unknown>), surfaceEpoch: "11111111111111111111111111111111" })).toEqual({ ...(reportEmpty.request as Record<string, unknown>), surfaceEpoch: "11111111111111111111111111111111" });
     // 全 0 水位表示本会话仅见过 toast: null 初始空态，合法。
     expect(
       parseReportToastSurfaceEmptyRequest({
         sessionId: "session-1",
+        surfaceEpoch: "11111111111111111111111111111111",
         lastToastSeq: 0,
         lastRevision: 0,
       }),
-    ).toEqual({ sessionId: "session-1", lastToastSeq: 0, lastRevision: 0 });
+    ).toEqual({ sessionId: "session-1", surfaceEpoch: "11111111111111111111111111111111", lastToastSeq: 0, lastRevision: 0 });
     expect(parseReportToastSurfaceEmptyResponse(reportEmpty.response)).toEqual(
       reportEmpty.response,
     );
