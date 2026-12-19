@@ -412,3 +412,17 @@ fn 同水位新代空面报告成功旧代明确拒绝() {
         ReportToastSurfaceEmptyResult::Hidden
     );
 }
+
+#[test]
+fn 注册前查询不能领取候选代次且注册后才能领取() {
+    let mut svc = AutoFitToastService::new("session-1".into(), 1000);
+    let mut e = ToastEffects::default();
+    let token = "11111111111111111111111111111111";
+    assert_eq!(svc.reconnect_snapshot(Some(token)).surface_epoch, None);
+    assert!(svc.is_new_surface_epoch(token));
+    svc.toast_surface_created(token.into(), 2000, &mut e);
+    assert_eq!(
+        svc.reconnect_snapshot(Some(token)).surface_epoch.as_deref(),
+        Some(token)
+    );
+}
