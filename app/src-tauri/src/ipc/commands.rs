@@ -251,12 +251,14 @@ fn 空面通知先验调用窗再校验形状与递归禁用字段() {
         );
     }
     let malformed = [
+        json!({"sessionId":"session-1", "lastToastSeq":1, "lastRevision":1}),
+        json!({"sessionId":"session-1", "lastToastSeq":1, "lastRevision":1, "surfaceEpoch":"bad"}),
         forbidden,
         json!(["session-1", 1, 1]),
-        json!({"sessionId": "", "lastToastSeq": 0, "lastRevision": 0}),
-        json!({"sessionId": "session-1", "lastToastSeq": 0, "lastRevision": 1}),
-        json!({"sessionId": "session-1", "lastToastSeq": 1, "lastRevision": 0}),
-        json!({"sessionId": "session-1", "lastToastSeq": -1, "lastRevision": 1}),
+        json!({"surfaceEpoch":"11111111111111111111111111111111", "sessionId": "", "lastToastSeq": 0, "lastRevision": 0}),
+        json!({"surfaceEpoch":"11111111111111111111111111111111", "sessionId": "session-1", "lastToastSeq": 0, "lastRevision": 1}),
+        json!({"surfaceEpoch":"11111111111111111111111111111111", "sessionId": "session-1", "lastToastSeq": 1, "lastRevision": 0}),
+        json!({"surfaceEpoch":"11111111111111111111111111111111", "sessionId": "session-1", "lastToastSeq": -1, "lastRevision": 1}),
     ];
     for value in malformed {
         let error = parse_toast_surface_empty("auto-fit-toast", value).unwrap_err();
@@ -268,7 +270,7 @@ fn 空面通知先验调用窗再校验形状与递归禁用字段() {
     for (seq, revision) in [(0, 0), (2, 3)] {
         let parsed = parse_toast_surface_empty(
             "auto-fit-toast",
-            json!({"sessionId": "session-1", "lastToastSeq": seq, "lastRevision": revision}),
+            json!({"surfaceEpoch":"11111111111111111111111111111111", "sessionId": "session-1", "lastToastSeq": seq, "lastRevision": revision}),
         )
         .unwrap();
         assert_eq!(

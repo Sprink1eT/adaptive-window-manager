@@ -329,3 +329,27 @@ fn 重连及续租代次增量样例生产形状对拍() {
         );
     }
 }
+
+#[test]
+fn 空面代次样例生产请求形状对拍() {
+    use crate::ipc::auto_fit::ReportToastSurfaceEmptyRequest;
+    for case in hover_fixture()["surface_epoch_empty_cases"]
+        .as_array()
+        .unwrap()
+    {
+        let mut request =
+            serde_json::json!({"sessionId":"session-1","lastToastSeq":1,"lastRevision":2});
+        if let Some(epoch) = case.get("surfaceEpoch") {
+            request["surfaceEpoch"] = epoch.clone();
+        }
+        let parsed = serde_json::from_value::<ReportToastSurfaceEmptyRequest>(request)
+            .ok()
+            .and_then(|request| request.validate().ok());
+        assert_eq!(
+            parsed.is_some(),
+            case["result"] != "invalid_argument",
+            "{}",
+            case["name"]
+        );
+    }
+}

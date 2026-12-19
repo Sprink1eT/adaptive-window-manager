@@ -60,6 +60,7 @@ impl AutoFitToastService {
     ) {
         assert!(self.is_new_surface_epoch(&epoch), "宿主代次不能复用");
         self.surface.surface_generation += 1;
+        self.surface.pending_empty = None;
         self.surface.used_epochs.insert(epoch.clone());
         self.surface.current_epoch = Some(epoch);
         if let Some(mut timer) = self.surface.fallback {
@@ -88,6 +89,16 @@ impl AutoFitToastService {
                 .latest_id
                 .as_deref()
                 .is_none_or(|id| !self.toast_keeps_surface(&self.record(id).snapshot))
+    }
+
+    /// 投递到主线程的空面决定必须保留产生该决定时的宿主代次。
+    pub(super) fn can_hide_toast_surface_for_epoch(
+        &self,
+        watermark: ToastWatermark,
+        epoch: &str,
+    ) -> bool {
+        self.current_surface_epoch().as_deref() == Some(epoch)
+            && self.can_hide_toast_surface(watermark)
     }
 
     /// 这张卡是否仍须占着提示面：shown，或用户还没关闭的 undo_failed（#214）。
@@ -136,6 +147,7 @@ impl AutoFitToastService {
                 let response = self.report_toast_surface_empty(&request, now_ms, effects);
                 if response.result == ReportToastSurfaceEmptyResult::Hidden {
                     effects.confirmed_empty = Some(self.toast_watermark());
+                    effects.confirmed_empty_epoch = Some(request.surface_epoch.clone());
                 }
             }
         }
@@ -224,7 +236,9 @@ impl AutoFitToastService {
         effects: &mut ToastEffects,
     ) -> ReportToastSurfaceEmptyResponse {
         use ReportToastSurfaceEmptyResult::{Hidden, StaleState, StillActive};
-        if request.session_id != self.session_id {
+        if self.current_surface_epoch().as_deref() != Some(request.surface_epoch.as_str())
+            || request.session_id != self.session_id
+        {
             return ReportToastSurfaceEmptyResponse {
                 result: StaleState,
                 toast: None,
@@ -252,6 +266,7 @@ impl AutoFitToastService {
             let (last_toast_seq, last_revision) = self.toast_watermark();
             self.surface.pending_empty = Some(ReportToastSurfaceEmptyRequest {
                 session_id: request.session_id.clone(),
+                surface_epoch: request.surface_epoch.clone(),
                 last_toast_seq,
                 last_revision,
             });

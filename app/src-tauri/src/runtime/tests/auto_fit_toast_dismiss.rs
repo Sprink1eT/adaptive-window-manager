@@ -26,6 +26,7 @@ fn dismiss_req(snap: &AutoFitToastSnapshot) -> DismissAutoFitToastRequest {
 
 fn empty_req(snap: &AutoFitToastSnapshot) -> ReportToastSurfaceEmptyRequest {
     ReportToastSurfaceEmptyRequest {
+        surface_epoch: "00000000000000000000000000000001".into(),
         session_id: snap.session_id.clone(),
         last_toast_seq: snap.toast_seq,
         last_revision: snap.revision,
@@ -150,6 +151,11 @@ fn 关闭失败卡后主窗仍可重试且该卡不再阻止隐藏() {
 fn failed_service() -> (AutoFitToastService, AutoFitToastSnapshot) {
     let mut service = AutoFitToastService::new("session-1".to_owned(), 1000);
     let mut effects = ToastEffects::default();
+    service.toast_surface_created(
+        "00000000000000000000000000000001".into(),
+        1000,
+        &mut effects,
+    );
     let issued = service.issue(1, 1, None, 1000, &mut effects);
     service.accept_bound_undo(&issued.toast_id, 2000, &mut effects);
     service.finish_bound_undo(
@@ -235,6 +241,11 @@ fn 租约只推迟兜底_失联后才按最后一次续租清理() {
 fn 悬停中的卡到点后空面复核照样推进过期并可隐藏() {
     let mut service = AutoFitToastService::new("session-1".to_owned(), 1000);
     let mut effects = ToastEffects::default();
+    service.toast_surface_created(
+        "00000000000000000000000000000001".into(),
+        1000,
+        &mut effects,
+    );
     let issued = service.issue(1, 1, None, 1000, &mut effects);
     let held = service
         .set_hold(
@@ -252,6 +263,7 @@ fn 悬停中的卡到点后空面复核照样推进过期并可隐藏() {
         .unwrap();
     assert_eq!(held.expires_at_ms, Some(41_000));
     let request = ReportToastSurfaceEmptyRequest {
+        surface_epoch: "00000000000000000000000000000001".into(),
         session_id: held.session_id.clone(),
         last_toast_seq: held.toast_seq,
         last_revision: held.revision,

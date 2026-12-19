@@ -23,11 +23,18 @@ fn undo_req(snap: &crate::ipc::auto_fit::AutoFitToastSnapshot) -> UndoAutoFitToa
 }
 
 fn service() -> AutoFitToastService {
-    AutoFitToastService::new(SESSION.to_owned(), 1000)
+    let mut service = AutoFitToastService::new(SESSION.to_owned(), 1000);
+    service.toast_surface_created(
+        "00000000000000000000000000000001".into(),
+        1000,
+        &mut ToastEffects::default(),
+    );
+    service
 }
 
 fn surface_request(last_toast_seq: u64, last_revision: u64) -> ReportToastSurfaceEmptyRequest {
     ReportToastSurfaceEmptyRequest {
+        surface_epoch: "00000000000000000000000000000001".into(),
         session_id: SESSION.to_owned(),
         last_toast_seq,
         last_revision,

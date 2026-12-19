@@ -24,6 +24,7 @@ pub(crate) struct ToastEffects {
     pub emits: Vec<AutoFitToastSnapshot>,
     /// 在途报告于恢复收尾再次判为 hidden，主线程仍需复核。
     pub(super) confirmed_empty: Option<ToastWatermark>,
+    pub(super) confirmed_empty_epoch: Option<String>,
     pub(super) fallback: Option<ToastHideFallback>,
 }
 

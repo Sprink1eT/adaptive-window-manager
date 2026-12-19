@@ -346,14 +346,14 @@ fn 旧代空面暂存在换代后被复用的边界记录() {
         expected_revision: a_failure.revision,
     };
     svc.dismiss_toast(&req, 17000, &mut e);
-    // 仅证明旧请求可跨代复用；此时 A 已关闭、B 已过期，不能据此断言新宿主仍有业务内容。
-    assert_eq!(e.confirmed_empty, Some((2, 2)));
+    // 旧代的空面报告不得在新宿主上触发隐藏。
+    assert!(e.confirmed_empty.is_none());
 }
 
 #[test]
 fn 未创建宿主及重复代次不授予续租() {
     use crate::ipc::auto_fit::{RenewToastSurfaceLeaseRequest, RenewToastSurfaceLeaseResult};
-    let mut svc = service();
+    let mut svc = AutoFitToastService::new("session-1".into(), 1000);
     let a = issued(&mut svc);
     let mut e = ToastEffects::default();
     svc.accept_bound_undo(&a.toast_id, 2000, &mut e);
@@ -375,4 +375,40 @@ fn 未创建宿主及重复代次不授予续租() {
     assert_eq!(svc.fallback_deadline_for_test(), before);
     svc.toast_surface_created(epoch.into(), 4000, &mut e);
     assert!(!svc.is_new_surface_epoch(epoch));
+}
+
+#[test]
+fn 已排队隐藏在换代同水位时不得执行() {
+    let mut svc = service();
+    let a = issued(&mut svc);
+    let mut e = ToastEffects::default();
+    svc.accept_bound_undo(&a.toast_id, 2000, &mut e);
+    svc.finish_bound_undo(&a.toast_id, false, None, 3000, &mut e);
+    let old_epoch = "00000000000000000000000000000001";
+    assert!(svc.can_hide_toast_surface_for_epoch((1, 2), old_epoch));
+    svc.toast_surface_created("11111111111111111111111111111111".into(), 4000, &mut e);
+    assert!(!svc.can_hide_toast_surface_for_epoch((1, 2), old_epoch));
+    assert!(svc.can_hide_toast_surface_for_epoch((1, 2), "11111111111111111111111111111111"));
+}
+
+#[test]
+fn 同水位新代空面报告成功旧代明确拒绝() {
+    let mut svc = service();
+    let a = issued(&mut svc);
+    let mut e = ToastEffects::default();
+    svc.accept_bound_undo(&a.toast_id, 2000, &mut e);
+    svc.finish_bound_undo(&a.toast_id, false, None, 3000, &mut e);
+    let old = surface_request(1, 2);
+    svc.toast_surface_created("11111111111111111111111111111111".into(), 4000, &mut e);
+    assert_eq!(
+        svc.report_toast_surface_empty(&old, 4100, &mut e).result,
+        ReportToastSurfaceEmptyResult::StaleState
+    );
+    let mut current = old;
+    current.surface_epoch = "11111111111111111111111111111111".into();
+    assert_eq!(
+        svc.report_toast_surface_empty(&current, 4200, &mut e)
+            .result,
+        ReportToastSurfaceEmptyResult::Hidden
+    );
 }

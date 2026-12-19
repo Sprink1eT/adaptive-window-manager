@@ -328,6 +328,7 @@ fn 绑定撤销恢复期间四命令不阻塞且不误撤无关组() {
     assert_eq!(toast.phase, AutoFitToastPhase::Consumed);
     assert_eq!(toast.revision, 2);
     let empty = ReportToastSurfaceEmptyRequest {
+        surface_epoch: "00000000000000000000000000000001".into(),
         session_id: toast.session_id.clone(),
         last_toast_seq: toast.toast_seq,
         last_revision: toast.revision,

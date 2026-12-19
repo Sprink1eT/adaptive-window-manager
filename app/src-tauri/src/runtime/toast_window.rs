@@ -117,12 +117,15 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
             if let Some(timer) = effects.fallback {
                 self.schedule_toast_hide_fallback(timer);
             }
-            if let Some(watermark) = effects.confirmed_empty {
+            if let (Some(watermark), Some(epoch)) = (
+                effects.confirmed_empty,
+                effects.confirmed_empty_epoch.clone(),
+            ) {
                 // 恢复收尾可能由主线程驱动，只投递，不同步等待自己。
                 let runtime = self.clone();
                 let app = handle.clone();
                 let _ = handle.run_on_main_thread(move || {
-                    let _ = runtime.hide_if_current_on_main(&app, watermark, None);
+                    let _ = runtime.hide_if_current_on_main(&app, watermark, None, Some(&epoch));
                 });
             }
             for snapshot in &effects.emits {
@@ -141,7 +144,7 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
                 .lock_toast_service()
                 .toast_hide_fallback_due(timer, now_ms())
             {
-                let _ = runtime.hide_toast_surface(timer.watermark, Some(timer));
+                let _ = runtime.hide_toast_surface(timer.watermark, Some(timer), None);
             }
         });
     }
@@ -251,7 +254,7 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
         };
         self.apply_toast_effects(&effects);
         if response.result == ReportToastSurfaceEmptyResult::Hidden
-            && !self.hide_toast_surface(watermark, None)?
+            && !self.hide_toast_surface(watermark, None, Some(request.surface_epoch.clone()))?
         {
             response.result = ReportToastSurfaceEmptyResult::StaleState;
             response.toast = self.lock_toast_service().latest();
@@ -264,13 +267,22 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
         &self,
         watermark: ToastWatermark,
         fallback: Option<ToastHideFallback>,
+        epoch: Option<String>,
     ) -> Result<bool, IpcError> {
         let Some(handle) = self.app_handle() else {
-            return Ok(self.lock_toast_service().can_hide_toast_surface(watermark));
+            let service = self.lock_toast_service();
+            return Ok(match fallback {
+                Some(timer) => service.toast_hide_fallback_due(timer, now_ms()),
+                None => {
+                    epoch.is_some()
+                        && service.current_surface_epoch() == epoch
+                        && service.can_hide_toast_surface(watermark)
+                }
+            });
         };
         let runtime = self.clone();
         run_on_main_blocking(&handle, move |app| {
-            runtime.hide_if_current_on_main(app, watermark, fallback)
+            runtime.hide_if_current_on_main(app, watermark, fallback, epoch.as_deref())
         })
         .ok_or_else(IpcError::internal)?
     }
@@ -280,11 +292,13 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
         app: &tauri::AppHandle,
         watermark: ToastWatermark,
         fallback: Option<ToastHideFallback>,
+        epoch: Option<&str>,
     ) -> Result<bool, IpcError> {
         let service = self.lock_toast_service();
         let can_hide = match fallback {
             Some(timer) => service.toast_hide_fallback_due(timer, now_ms()),
-            None => service.can_hide_toast_surface(watermark),
+            None => epoch
+                .is_some_and(|epoch| service.can_hide_toast_surface_for_epoch(watermark, epoch)),
         };
         if !can_hide {
             return Ok(false);
