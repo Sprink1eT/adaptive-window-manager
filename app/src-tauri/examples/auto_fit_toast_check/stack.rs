@@ -16,7 +16,10 @@ use wm_win::window_snapshot::{WindowIdentity, WindowSnapshot};
 use super::receipt::{wait_outside_click, window_rect};
 use super::stack_gate::{resolve_stage, StageEvidence};
 use super::stack_layout::Probe;
-use super::stack_round::{refresh_layout, same_round, second_launch_due, shown_round};
+use super::stack_round::{
+    pair_overlaps, refresh_layout, same_round, second_launch_due, shown_round, undo_launch_live,
+    StableFirst, SECOND_LAUNCH_MAX_MS, STABLE_SAMPLES,
+};
 use super::stack_rules::{
     consecutive, growth_region, hidden_positive, returned_single, same_anchor,
     vacated_click_region, StackObservations,
@@ -25,7 +28,6 @@ use super::stack_undo::{self, UndoCheck};
 use super::{fail, foreground, is_visible, query_main, require, ui, visible_rect, within, Ctx};
 
 const POLL: Duration = Duration::from_millis(25);
-const STABLE_SAMPLES: u32 = 3;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Action {
@@ -50,6 +52,13 @@ struct Target {
     app_key: String,
     toast: AutoFitToastSnapshot,
     expiry: u64,
+}
+
+#[derive(Clone, Copy)]
+struct FirstWitness {
+    at: u64,
+    client: Rect,
+    deadline: Instant,
 }
 
 struct Scene<'a> {
@@ -100,6 +109,7 @@ pub(super) fn run(
         ctx,
         1,
         None,
+        None,
         Rect {
             x: 150,
             y: 150,
@@ -116,13 +126,24 @@ pub(super) fn run(
         single.rect
     );
     let single_probe = scene.probe(single, scale);
-    first.toast = scene.wait_for_overlap(ctx, &first, single, &single_probe);
+    let undo_witness = if action == Action::Undo {
+        let (shot, witness) = scene.wait_for_first_presentation(ctx, &first, single, &single_probe);
+        first.toast = shot;
+        Some(witness)
+    } else {
+        first.toast = scene.wait_for_timed_overlap(ctx, &first, single, &single_probe);
+        None
+    };
     first.expiry = shown_expiry(&first.toast);
+    let gate = undo_witness
+        .as_ref()
+        .map(|witness| scene.second_gate(ctx, &first, single, witness));
     println!("STAGE name=stack_second");
     let second = scene.adapt(
         ctx,
         2,
         Some(&first),
+        gate,
         Rect {
             x: 170,
             y: 170,
@@ -131,7 +152,7 @@ pub(super) fn run(
         },
     );
     scene.observe_pending(ctx);
-    scene.require_pair(&first, &second);
+    scene.require_pair(&first, &second, undo_witness.map(|witness| witness.at));
     scene.require_readback(&first);
     let double = scene.stable_host(ctx, &second, Some(single), "stack_double_surface", |rect| {
         now_ms() < first.expiry && growth_region(single.rect, rect).is_some()
@@ -302,19 +323,22 @@ impl<'a> Scene<'a> {
         ctx: &mut Ctx,
         seq: u64,
         first: Option<&Target>,
+        gate: Option<ui::TargetGate>,
         original_rect: Rect,
     ) -> Target {
         self.require_quiet(ctx);
         self.observe_pending(ctx);
-        if let Some(first) = first {
+        if let Some(gate) = &gate {
+            gate().unwrap_or_else(|code| fail(code));
+        } else if let Some(first) = first {
             let _ = self.current_shown(ctx, first);
             require(
-                second_launch_due(first.toast.issued_at_ms, now_ms())
+                second_launch_due(first.toast.issued_at_ms, now_ms(), false)
                     .unwrap_or_else(|code| fail(code)),
                 "stack_second_launch_window",
             );
         }
-        let (_, original) = ctx.create_target(original_rect);
+        let (_, original) = ctx.create_target_with_gate(original_rect, gate);
         let identity = original.identity;
         let (serial, app_key) = self.wait_candidate(ctx, identity);
         let audit = ctx.wait_outcome(serial);
@@ -566,7 +590,7 @@ impl<'a> Scene<'a> {
         );
     }
 
-    fn require_pair(&self, first: &Target, second: &Target) {
+    fn require_pair(&self, first: &Target, second: &Target, undo_witness_at: Option<u64>) {
         require(
             first.identity != second.identity
                 && first.app_key == second.app_key
@@ -577,14 +601,7 @@ impl<'a> Scene<'a> {
             "stack_target_or_toast_sequence",
         );
         require(
-            first.toast.session_id == second.toast.session_id
-                && first.toast.toast_id != second.toast.toast_id
-                && second
-                    .toast
-                    .issued_at_ms
-                    .saturating_sub(first.toast.issued_at_ms)
-                    >= 4500
-                && second.toast.issued_at_ms < first.expiry,
+            pair_overlaps(&first.toast, &second.toast, first.expiry, undo_witness_at),
             "stack_toast_pair_not_overlapping",
         );
     }
@@ -690,7 +707,7 @@ impl<'a> Scene<'a> {
         })
     }
 
-    fn wait_for_overlap(
+    fn wait_for_timed_overlap(
         &mut self,
         ctx: &Ctx,
         first: &Target,
@@ -706,11 +723,13 @@ impl<'a> Scene<'a> {
                 "stack_first_unstable",
             );
             let now = now_ms();
-            if second_launch_due(first.toast.issued_at_ms, now).unwrap_or_else(|code| fail(code)) {
+            if second_launch_due(first.toast.issued_at_ms, now, false)
+                .unwrap_or_else(|code| fail(code))
+            {
                 let remaining = first
                     .toast
                     .issued_at_ms
-                    .saturating_add(5000)
+                    .saturating_add(SECOND_LAUNCH_MAX_MS)
                     .saturating_sub(now);
                 if probe
                     .first_is_rendered(&current, Instant::now() + Duration::from_millis(remaining))
@@ -727,6 +746,117 @@ impl<'a> Scene<'a> {
             }
             std::thread::sleep(POLL);
         }
+    }
+
+    fn wait_for_first_presentation(
+        &mut self,
+        ctx: &Ctx,
+        first: &Target,
+        single: BoundWindow,
+        probe: &Probe<'_>,
+    ) -> (AutoFitToastSnapshot, FirstWitness) {
+        let now = now_ms();
+        second_launch_due(first.toast.issued_at_ms, now, true).unwrap_or_else(|code| fail(code));
+        let remaining = first
+            .toast
+            .issued_at_ms
+            .saturating_add(SECOND_LAUNCH_MAX_MS)
+            - now;
+        let deadline = Instant::now() + Duration::from_millis(remaining);
+        let mut stable = StableFirst::default();
+        while Instant::now() < deadline {
+            self.require_quiet(ctx);
+            self.observe_pending(ctx);
+            self.require_first_basis(first, single);
+            let current = self.current_shown(ctx, first);
+            let remaining = shown_expiry(&current).saturating_sub(now_ms());
+            let sample = probe.first_ready(
+                &current,
+                deadline.min(Instant::now() + Duration::from_millis(remaining)),
+            );
+            self.require_quiet(ctx);
+            self.require_first_basis(first, single);
+            let latest = self.current_shown(ctx, first);
+            let now = now_ms();
+            let matched = !refresh_layout(&current, &latest).unwrap_or_else(|code| fail(code));
+            let sample = sample.filter(|(client, _)| matched && probe.client_matches(*client));
+            if let Some((client, _)) = stable.observe(sample, latest.revision) {
+                undo_launch_live(&latest, &latest, now, now).unwrap_or_else(|code| fail(code));
+                require(Instant::now() < deadline, "stack_second_launch_window");
+                println!("OBSERVED stage=stack_first_presented stable_samples={STABLE_SAMPLES} second_launch_after_ms={}", now - latest.issued_at_ms);
+                return (
+                    latest,
+                    FirstWitness {
+                        at: now,
+                        client,
+                        deadline,
+                    },
+                );
+            }
+            std::thread::sleep(POLL);
+        }
+        super::unverified("stack_first_presentation_unverified");
+    }
+
+    fn require_first_basis(&self, first: &Target, single: BoundWindow) {
+        require(
+            self.host(single) == Some(single) && is_visible(single.hwnd),
+            "stack_first_unstable",
+        );
+        self.require_readback(first);
+    }
+
+    fn second_gate(
+        &self,
+        ctx: &Ctx,
+        first: &Target,
+        single: BoundWindow,
+        witness: &FirstWitness,
+    ) -> ui::TargetGate {
+        let first_identity = first.identity;
+        let first_adapted = first.adapted;
+        let witnessed = first.toast.clone();
+        let FirstWitness {
+            at,
+            client,
+            deadline,
+        } = *witness;
+        let lower = self.lower;
+        let focus_lost = self
+            .focus_lost
+            .clone()
+            .unwrap_or_else(|| fail("stack_focus_watch_missing"));
+        let cancelled = ctx.cancelled.clone();
+        let runtime = ctx.runtime.clone();
+        Arc::new(move || {
+            if cancelled.load(Ordering::Acquire)
+                || focus_lost.load(Ordering::Acquire)
+                || ui::verify_baseline(lower.hwnd, lower.identity).is_err()
+                || window_rect(&lower.identity) != Some(lower.rect)
+            {
+                return Err("stack_focus_or_identity_changed");
+            }
+            if !is_visible(single.hwnd)
+                || ui::owned_identity(single.hwnd) != Some(single.identity)
+                || window_rect(&single.identity) != Some(single.rect)
+                || super::stack_draw::client_rect(single.hwnd) != Some(client)
+                || visible_rect(&first_identity) != Some(first_adapted)
+            {
+                return Err("stack_first_unstable");
+            }
+            let current = runtime
+                .auto_fit_toast_state_ipc()
+                .ok_or("stack_toast_missing")?;
+            undo_launch_live(&witnessed, &current, at, now_ms())?;
+            if Instant::now() >= deadline
+                || cancelled.load(Ordering::Acquire)
+                || focus_lost.load(Ordering::Acquire)
+                || foreground() != lower.hwnd
+            {
+                return Err("stack_second_launch_not_live");
+            }
+            Ok(())
+        })
     }
 
     fn wait_for_return(

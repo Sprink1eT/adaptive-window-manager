@@ -233,7 +233,7 @@ impl Ctx {
     fn create_business_window(
         &self,
         rect: Rect,
-        permit: Option<ui::ProbePermit>,
+        permit: Option<ui::CreationPermit>,
     ) -> Result<usize, &'static str> {
         scene_dpi::primary(self.expected_dpi)?;
         self.ui.create(
@@ -258,10 +258,9 @@ impl Ctx {
                 deadline,
                 cancelled: self.cancelled.clone(),
             };
-            match self
-                .wait_seed_idle(&permit)
-                .and_then(|()| self.create_business_window(rect, Some(permit)))
-            {
+            match self.wait_seed_idle(&permit).and_then(|()| {
+                self.create_business_window(rect, Some(ui::CreationPermit::First(permit)))
+            }) {
                 Ok(probe) => {
                     // 所有业务写入均在首个探针创建之后，包括播种落库。
                     self.preparation.as_mut().unwrap().start_probe();
@@ -286,15 +285,24 @@ impl Ctx {
     }
 
     fn create_target(&mut self, rect: Rect) -> (usize, WindowSnapshot) {
+        self.create_target_with_gate(rect, None)
+    }
+
+    fn create_target_with_gate(
+        &mut self,
+        rect: Rect,
+        gate: Option<ui::TargetGate>,
+    ) -> (usize, WindowSnapshot) {
         let preparation = self
             .preparation
             .as_ref()
             .unwrap_or_else(|| fail("probe_input_baseline_missing"));
         let hwnd = if let Some(deadline) = preparation.deadline() {
+            require(gate.is_none(), "stack_entry_not_prepared");
             self.create_first_probe(rect, deadline)
         } else {
             self.require_quiet();
-            self.create_business_window(rect, None)
+            self.create_business_window(rect, gate.clone().map(ui::CreationPermit::Stack))
                 .unwrap_or_else(|code| fail(code))
         };
         let expected = ui::owned_identity(hwnd).unwrap_or_else(|| fail("target_hidden_identity"));
@@ -303,7 +311,7 @@ impl Ctx {
         let baseline = foreground();
         let original = self
             .ui
-            .show(hwnd, expected, self.expected_dpi)
+            .show_with_gate(hwnd, expected, self.expected_dpi, gate)
             .unwrap_or_else(|code| fail(code));
         let after = foreground();
         if after != baseline {

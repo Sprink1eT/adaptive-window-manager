@@ -51,7 +51,7 @@ pub(super) struct Arm {
 }
 
 impl Probe<'_> {
-    fn client(&self) -> Option<Rect> {
+    pub(super) fn client(&self) -> Option<Rect> {
         let own =
             || ui::is_visible(self.hwnd) && ui::owned_identity(self.hwnd) == Some(self.identity);
         if !own() {
@@ -131,6 +131,30 @@ impl Probe<'_> {
         };
         self.query::<First>(&format!("first({token},{mark})"), deadline, None)
             .is_some_and(|value| value.token == token && value.matched)
+    }
+
+    pub(super) fn first_ready(
+        &self,
+        shot: &AutoFitToastSnapshot,
+        deadline: Instant,
+    ) -> Option<(Rect, [f64; 4])> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct FirstReady {
+            token: u64,
+            card_rect: [f64; 4],
+        }
+        let token = token();
+        let mark = serde_json::to_string(&mark(shot)).ok()?;
+        let client = self.client()?;
+        let (width, height, scale) = (client.width, client.height, self.scale);
+        let reply = self.query::<FirstReady>(
+            &format!("firstReady({token},{mark},[{width},{height},{scale}])"),
+            deadline,
+            Some(client),
+        )?;
+        (reply.token == token && cards_inside_client([reply.card_rect], client, scale))
+            .then_some((client, reply.card_rect))
     }
 
     pub(super) fn sample(
@@ -489,7 +513,7 @@ impl Layout {
     }
 }
 
-fn cards_inside_client(cards: [[f64; 4]; 2], client: Rect, scale: f64) -> bool {
+fn cards_inside_client<const N: usize>(cards: [[f64; 4]; N], client: Rect, scale: f64) -> bool {
     if !scale.is_finite() || scale <= 0.0 || client.width <= 0 || client.height <= 0 {
         return false;
     }

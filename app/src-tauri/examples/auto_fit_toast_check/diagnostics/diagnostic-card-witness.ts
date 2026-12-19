@@ -111,11 +111,18 @@ function fullyVisible(node: Element, bounds: DOMRect, viewport: Viewport): boole
     node.contains(document.elementFromPoint(...center(bounds)));
 }
 
+function animating(node: Element): boolean {
+  return node.getAnimations().some((animation) => animation.playState === "running" || animation.pending);
+}
+
+function edges({left, top, right, bottom}: DOMRect): [number, number, number, number] {
+  return [left, top, right, bottom];
+}
+
 function measure(token: number, old: DiagnosticCardMark, current: DiagnosticCardMark) {
   const nodes = cards();
   if (nodes.length !== 2) return null;
-  const animating = nodes.some((node) =>
-    node.getAnimations().some((animation) => animation.playState === "running" || animation.pending));
+  const animationRunning = nodes.some(animating);
   const [oldRect, currentRect] = nodes.map((node) => node.getBoundingClientRect());
   const button = nodes[1].querySelector("button.button--primary:enabled");
   const buttonRect = button?.getBoundingClientRect();
@@ -144,10 +151,10 @@ function measure(token: number, old: DiagnosticCardMark, current: DiagnosticCard
   const pendingHeight = !ancestorClipped && separated && rects.every((rect) => fitsWidth(rect, viewport[0])) &&
     currentRect.bottom > viewport[1] + EDGE_EPSILON;
   return {
-    token, cards: witnesses, pendingRevision, separated, pendingHeight, animating,
+    token, cards: witnesses, pendingRevision, separated, pendingHeight, animating: animationRunning,
     oldSameRound, currentSameRound, oldRevisionMatches, currentRevisionMatches, ancestorClipped,
     terminalSeen: terminal !== undefined && sameRound(terminal, old) && terminal[3] > old[3],
-    viewport, cardRects: rects.map(({left, top, right, bottom}) => [left, top, right, bottom]),
+    viewport, cardRects: rects.map(edges),
     naturalHeight, dpr: devicePixelRatio, gap,
     gapClear: separated && !nodes.some((node) => node.contains(document.elementFromPoint(...gap))),
     complete: fullyVisible(nodes[0], oldRect, viewport) && fullyVisible(nodes[1], currentRect, viewport),
@@ -171,16 +178,16 @@ let activateAfterDraw: ((generation: number) => number | null) | undefined;
 let checkArmedLayout: (() => void) | undefined;
 type PhysicalClient = readonly [number, number, number];
 
-function cardEdgesInClient(layout: NonNullable<ReturnType<typeof measure>>, client: PhysicalClient): boolean {
+function cardEdgesInClient(cardRects: number[][], dpr: number, client: PhysicalClient): boolean {
   const [width, height, scale] = client;
   if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0 ||
-      !Number.isFinite(scale) || scale <= 0 || layout.dpr !== scale) return false;
+      !Number.isFinite(scale) || scale <= 0 || dpr !== scale) return false;
   // 与 Rust 一致，只留一次 f32 相对尾差的预算，上限为 1/4096 物理像素。
   const tail = (edge: number) => Math.min(Math.max(1, Math.abs(edge)) * 2 ** -23, 1 / 4096);
   const axis = (start: number, end: number, extent: number) =>
     Number.isFinite(start) && Number.isFinite(end) && start < end &&
     start >= -tail(start) && end <= extent + tail(end);
-  return layout.cardRects.every((edges) => {
+  return cardRects.every((edges) => {
     const [left, top, right, bottom] = edges.map((edge) => edge * scale);
     return axis(left, right, width) && axis(top, bottom, height);
   });
@@ -203,7 +210,7 @@ function arm(token: number, old: DiagnosticCardMark, current: DiagnosticCardMark
   if (layout === null) return { failure: "card_count" };
   if (layout.animating || layout.pendingHeight || layout.pendingRevision || layout.cards[0][0] !== 0 || layout.cards[1][0] !== 1 ||
       !layout.complete || !layout.separated || !layout.buttonHit || !button ||
-      !client || !cardEdgesInClient(layout, client)) return { ...layout, armed: false };
+      !client || !cardEdgesInClient(layout.cardRects, layout.dpr, client)) return { ...layout, armed: false };
   const state: Receipt = { token, downMs: null, downRevision: null, downPhase: null, upMs: null, invalid: false };
   receipt = state;
   const abort = new AbortController();
@@ -212,7 +219,7 @@ function arm(token: number, old: DiagnosticCardMark, current: DiagnosticCardMark
   const livePair = () => {
     const live = measure(token, old, current);
     return live !== null && !live.animating && !live.pendingHeight && live.complete &&
-      live.separated && live.buttonHit && cardEdgesInClient(live, client) && live.cards[0][0] === 0 && live.cards[1][0] === 1 &&
+      live.separated && live.buttonHit && cardEdgesInClient(live.cardRects, live.dpr, client) && live.cards[0][0] === 0 && live.cards[1][0] === 1 &&
       nodes[1]?.querySelector("button.button--primary:enabled") === button;
   };
   checkArmedLayout = () => {
@@ -282,6 +289,18 @@ Object.defineProperty(globalThis, "__awmToastStackCheck", {
     first(token: number, expected: DiagnosticCardMark) {
       const nodes = cards();
       return { token, match: nodes.length === 1 && witness(nodes[0], expected, "shown") !== 0 };
+    },
+    firstReady(token: number, expected: DiagnosticCardMark, client: PhysicalClient) {
+      const nodes = cards();
+      if (!client || nodes.length !== 1 || witness(nodes[0], expected, "shown") === 0) return null;
+      const card = nodes[0];
+      const bounds = card.getBoundingClientRect();
+      const viewport = viewportSize();
+      const cardRect = edges(bounds);
+      if (viewport.some((extent, axis) => !(extent > 0 && Math.abs(extent * client[2] - client[axis]) <= 1)) ||
+          animating(card) || !fullyVisible(card, bounds, viewport) ||
+          !cardEdgesInClient([cardRect], devicePixelRatio, client)) return null;
+      return { token, cardRect };
     },
     measure,
     arm,

@@ -220,30 +220,116 @@ fn changed_toast_session_or_phase_cannot_reach_layout_or_invitation() {
 #[test]
 fn undo_launch_can_follow_a_stable_first_card_well_before_four_and_a_half_seconds() {
     let first = shown();
-    // 首窗已回读，且同轮首卡已完成稳定呈现。无需等到接近首卡到期。
+    let mut stable = stack_round::StableFirst::default();
+    assert_eq!(stable.observe(Some(70), first.revision), None);
+    assert_eq!(stable.observe(Some(70), first.revision), None);
+    assert_eq!(stable.observe(Some(70), first.revision), Some(70));
     assert_eq!(
-        stack_round::second_launch_due(first.issued_at_ms, 1400),
+        stack_round::second_launch_due(first.issued_at_ms, 1400, true),
         Ok(true)
     );
+    assert_eq!(
+        stack_round::undo_launch_live(&first, &first, 1400, 1410),
+        Ok(())
+    );
+    let mut second = first.clone();
+    second.toast_id = "current".into();
+    second.toast_seq += 1;
+    second.issued_at_ms = 1450;
+    let expiry = first.expires_at_ms.unwrap();
+    assert!(stack_round::pair_overlaps(
+        &first,
+        &second,
+        expiry,
+        Some(1400)
+    ));
+    assert!(!stack_round::pair_overlaps(&first, &second, expiry, None));
+    assert!(!stack_round::pair_overlaps(
+        &first,
+        &second,
+        expiry,
+        Some(1451)
+    ));
+    second.issued_at_ms = expiry;
+    assert!(!stack_round::pair_overlaps(
+        &first,
+        &second,
+        expiry,
+        Some(1400)
+    ));
+    second.issued_at_ms = 5500;
+    assert!(stack_round::pair_overlaps(&first, &second, expiry, None));
+    second.session_id = "wrong-session".into();
+    assert!(!stack_round::pair_overlaps(
+        &first,
+        &second,
+        expiry,
+        Some(1400)
+    ));
+}
+
+#[test]
+fn early_launch_needs_three_fresh_samples_and_a_live_exact_witness_at_execution() {
+    use adaptive_wm::ipc::auto_fit::AutoFitToastPhase;
+    let first = shown();
+    let mut stable = stack_round::StableFirst::default();
+    for (sample, revision) in [
+        (None, 1),
+        (Some(55), 1),
+        (Some(55), 1),
+        (None, 1),
+        (Some(55), 1),
+        (Some(56), 1),
+        (Some(56), 1),
+        (Some(56), 2),
+        (Some(56), 2),
+    ] {
+        assert_eq!(stable.observe(sample, revision), None);
+    }
+    assert_eq!(stable.observe(Some(56), 2), Some(56));
+    let mut current = first.clone();
+    current.revision += 1;
+    assert!(stack_round::undo_launch_live(&first, &current, 1400, 1401).is_err());
+    assert_eq!(
+        stack_round::undo_launch_live(&current, &current, 1400, 1401),
+        Ok(())
+    );
+    current.expires_at_ms = Some(1401);
+    assert_eq!(
+        stack_round::undo_launch_live(&current, &current, 1400, 1401),
+        Err("stack_toast_already_expired")
+    );
+    current.expires_at_ms = first.expires_at_ms;
+    assert_eq!(
+        stack_round::undo_launch_live(&first, &first, 1400, 6001),
+        Err("stack_second_launch_window")
+    );
+    assert!(stack_round::undo_launch_live(&first, &first, 1400, 1399).is_err());
+    current.revision = first.revision;
+    current.phase = AutoFitToastPhase::Expired;
+    assert!(stack_round::undo_launch_live(&first, &current, 1400, 1401).is_err());
+    current.phase = AutoFitToastPhase::Shown;
+    current.session_id = "other".into();
+    assert!(stack_round::undo_launch_live(&first, &current, 1400, 1401).is_err());
 }
 
 #[test]
 fn launch_window_uses_issuance_not_the_held_or_released_expiry() {
     let first = shown();
     assert_eq!(
-        stack_round::second_launch_due(first.issued_at_ms, 5499),
+        stack_round::second_launch_due(first.issued_at_ms, 5499, false),
         Ok(false)
     );
     assert_eq!(
-        stack_round::second_launch_due(first.issued_at_ms, 5500),
+        stack_round::second_launch_due(first.issued_at_ms, 5500, false),
         Ok(true)
     );
     assert_eq!(
-        stack_round::second_launch_due(first.issued_at_ms, 6000),
+        stack_round::second_launch_due(first.issued_at_ms, 6000, false),
         Ok(true)
     );
     assert_eq!(
-        stack_round::second_launch_due(first.issued_at_ms, 6001),
+        stack_round::second_launch_due(first.issued_at_ms, 6001, false),
         Err("stack_second_launch_window")
     );
 }

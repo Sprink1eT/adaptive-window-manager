@@ -87,6 +87,22 @@ struct Msg {
     private: u32,
 }
 
+pub(super) type TargetGate = Arc<dyn Fn() -> Result<(), &'static str> + Send + Sync>;
+
+pub(super) enum CreationPermit {
+    First(ProbePermit),
+    Stack(TargetGate),
+}
+
+impl CreationPermit {
+    fn before_create(&self) -> Result<(), &'static str> {
+        match self {
+            Self::First(permit) => permit.before_create(),
+            Self::Stack(gate) => gate(),
+        }
+    }
+}
+
 #[cfg(windows)]
 enum UiCmd {
     Create {
@@ -95,13 +111,14 @@ enum UiCmd {
         text: String,
         style: u32,
         rect: Rect,
-        permit: Option<ProbePermit>,
+        permit: Option<CreationPermit>,
         reply: Sender<Result<usize, &'static str>>,
     },
     Show {
         hwnd: usize,
         identity: WindowIdentity,
         expected_dpi: i32,
+        gate: Option<TargetGate>,
         reply: Sender<Result<WindowSnapshot, &'static str>>,
     },
     Seat {
@@ -484,6 +501,7 @@ fn show_owned_window(
     hwnd: usize,
     identity: WindowIdentity,
     expected_dpi: i32,
+    gate: Option<TargetGate>,
 ) -> Result<WindowSnapshot, &'static str> {
     if !owned {
         return Err("show_window_not_owned");
@@ -491,6 +509,9 @@ fn show_owned_window(
     let raw = HWND(hwnd as *mut c_void);
     verify_window_identity(raw, &identity).map_err(|_| "show_identity_precheck")?;
     scene_dpi::owned("before_show", hwnd, &identity, expected_dpi)?;
+    if let Some(gate) = gate {
+        gate()?;
+    }
     // SW_SHOWNA 保留原位置且不激活。紧接显示回读原始双框及 showCmd。
     unsafe { ShowWindow(raw.0, 8) };
     let snap = read_window_snapshot(raw).map_err(|_| "show_snapshot_unreadable")?;
@@ -522,7 +543,9 @@ pub(super) fn spawn_ui_thread() -> UiThread {
                     permit,
                     reply,
                 }) => {
-                    let precheck = permit.as_ref().map_or(Ok(()), ProbePermit::before_create);
+                    let precheck = permit
+                        .as_ref()
+                        .map_or(Ok(()), CreationPermit::before_create);
                     if let Err(code) = precheck {
                         let _ = reply.send(Err(code));
                         continue;
@@ -557,6 +580,7 @@ pub(super) fn spawn_ui_thread() -> UiThread {
                     hwnd,
                     identity,
                     expected_dpi,
+                    gate,
                     reply,
                 }) => {
                     let _ = reply.send(show_owned_window(
@@ -564,6 +588,7 @@ pub(super) fn spawn_ui_thread() -> UiThread {
                         hwnd,
                         identity,
                         expected_dpi,
+                        gate,
                     ));
                 }
                 Ok(UiCmd::Seat {
@@ -710,7 +735,7 @@ impl UiThread {
         text: &str,
         style: u32,
         rect: Rect,
-        permit: Option<ProbePermit>,
+        permit: Option<CreationPermit>,
     ) -> Result<usize, &'static str> {
         let (tx, rx) = channel();
         self.tx
@@ -733,12 +758,23 @@ impl UiThread {
         identity: WindowIdentity,
         expected_dpi: i32,
     ) -> Result<WindowSnapshot, &'static str> {
+        self.show_with_gate(hwnd, identity, expected_dpi, None)
+    }
+
+    pub(super) fn show_with_gate(
+        &self,
+        hwnd: usize,
+        identity: WindowIdentity,
+        expected_dpi: i32,
+        gate: Option<TargetGate>,
+    ) -> Result<WindowSnapshot, &'static str> {
         let (tx, rx) = channel();
         self.tx
             .send(UiCmd::Show {
                 hwnd,
                 identity,
                 expected_dpi,
+                gate,
                 reply: tx,
             })
             .map_err(|_| "show_request_lost")?;

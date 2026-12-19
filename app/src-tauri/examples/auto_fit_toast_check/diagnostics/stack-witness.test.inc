@@ -81,6 +81,58 @@ describe("双卡布局身份见证", () => {
   );
 });
 
+it("首卡见证要求同轮无动画且完整落在实测客户区", async () => {
+  const { bindDiagnosticCard } = await import("./diagnostic-card-witness");
+  type Mark = readonly [string, string, number, number];
+  const mark: Mark = ["single", "first", 1, 3];
+  const bridge = (globalThis as unknown as {
+    __awmToastStackCheck: {
+      firstReady(token: number, mark: Mark, client: [number, number, number]): unknown;
+    };
+  }).__awmToastStackCheck;
+  const { container, unmount } = render(
+    <div className="toast-stack"><section className="toast-card" data-phase="shown" style={{ opacity: 1 }} /></div>,
+  );
+  const card = container.querySelector(".toast-card")!;
+  bindDiagnosticCard(card, mark);
+  let animating = false;
+  let height = 50;
+  let hit: Element | null = card;
+  Object.defineProperty(card, "getAnimations", {
+    value: () => animating ? [{ playState: "running", pending: false }] : [],
+  });
+  card.getBoundingClientRect = () => new DOMRect(10, 1, 300, height);
+  const hitTest = Object.getOwnPropertyDescriptor(document, "elementFromPoint");
+  const viewport = Object.getOwnPropertyDescriptor(window, "visualViewport");
+  Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => hit });
+  Object.defineProperty(window, "visualViewport", {
+    configurable: true, value: { width: 320, height: 55, scale: 1, offsetLeft: 0, offsetTop: 0 },
+  });
+  try {
+    const sample = (expected = mark) => bridge.firstReady(21, expected, [320, 55, 1]);
+    expect(sample()).toEqual({ token: 21, cardRect: [10, 1, 310, 51] });
+    expect(sample(["wrong-session", "first", 1, 3])).toBeNull();
+    expect(sample(["single", "first", 1, 2])).toBeNull();
+    animating = true;
+    expect(sample()).toBeNull();
+    animating = false;
+    height = 54.125;
+    expect(sample()).toBeNull();
+    height = 50;
+    hit = null;
+    expect(sample()).toBeNull();
+    unmount();
+    expect(sample()).toBeNull();
+  } finally {
+    for (const [target, name, descriptor] of [
+      [document, "elementFromPoint", hitTest], [window, "visualViewport", viewport],
+    ] as const) {
+      if (descriptor) Object.defineProperty(target, name, descriptor);
+      else Reflect.deleteProperty(target, name);
+    }
+  }
+});
+
 
 describe("双卡按钮可信回执", () => {
   type Mark = readonly [string, string, number, number];
