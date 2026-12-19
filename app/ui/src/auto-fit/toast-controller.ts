@@ -66,7 +66,8 @@ export class AutoFitToastController extends ToastControllerHover {
     }
     const target = { toastId: snapshot.toastId, toastSeq: snapshot.toastSeq };
     const epoch = this.sessionEpoch;
-    const surfaceEpoch = this.surfaceEpoch;
+    // 首次认领宿主代次仍是同一宿主，只有换代才使已发出的关闭回执失效。
+    const surfaceGeneration = this.surfaceGeneration;
     dismiss
       .call(this.client, {
         sessionId: snapshot.sessionId,
@@ -76,7 +77,7 @@ export class AutoFitToastController extends ToastControllerHover {
       })
       .then(
         (response: DismissAutoFitToastResponse) => {
-          if (this.disposed || epoch !== this.sessionEpoch || surfaceEpoch !== this.surfaceEpoch) {
+          if (this.disposed || epoch !== this.sessionEpoch || surfaceGeneration !== this.surfaceGeneration) {
             return;
           }
           const incoming = response.toast;
@@ -107,7 +108,7 @@ export class AutoFitToastController extends ToastControllerHover {
           this.render();
         },
         (error: unknown) => {
-          if (this.disposed || epoch !== this.sessionEpoch || surfaceEpoch !== this.surfaceEpoch) {
+          if (this.disposed || epoch !== this.sessionEpoch || surfaceGeneration !== this.surfaceGeneration) {
             return;
           }
           if (snapshot.phase === "undo_failed") this.unconfirmedDismissed.add(snapshot.toastId);
