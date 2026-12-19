@@ -9,18 +9,18 @@ async function setup(bFirst=false, epoch?: { value: string | undefined }) {
   const clock=new ManualClock(T+1000), backend=new MockAutoFitBackend({nowMs:clock.now,schedule:clock.setTimer,initialToast:{...sampleToast(),lifetimeMs:10000}});
   const base=backend.toastClient(); let held:AutoFitToastSnapshot|undefined, terminal:AutoFitToastSnapshot|undefined;
   let response:SetAutoFitToastHoldResponse|undefined, deliver:((r:SetAutoFitToastHoldResponse)=>void)|undefined;
-  let handler:((s:AutoFitToastSnapshot)=>void)|undefined; const undos:string[]=[];
+  let handler:((s:AutoFitToastSnapshot)=>void)|undefined; const undos:string[]=[], holds:string[]=[];
   const client={...base,getToastState: epoch === undefined ? base.getToastState : async () => { const result = await base.getToastState(); return epoch.value === undefined ? { toast: result.toast } : { ...result, surfaceEpoch: epoch.value }; },onToastChanged:(h:(s:AutoFitToastSnapshot)=>void)=>{handler=h;return base.onToastChanged(s=>{
     if(s.toastId==="toast-1" && s.held) held=structuredClone(s);
     else if(bFirst && s.toastId==="toast-1" && s.phase==="superseded") terminal=structuredClone(s);
     else h(s);
-  });},setToastHold:(req:Parameters<typeof base.setToastHold>[0])=>new Promise<SetAutoFitToastHoldResponse>((resolve,reject)=>{deliver=resolve;base.setToastHold(req).then(r=>response=r,reject);}),
+  });},setToastHold:(req:Parameters<typeof base.setToastHold>[0])=>new Promise<SetAutoFitToastHoldResponse>((resolve,reject)=>{holds.push(req.toastId);deliver=resolve;base.setToastHold(req).then(r=>response=r,reject);}),
     undoToast:(req:Parameters<typeof base.undoToast>[0])=>{undos.push(req.toastId);return base.undoToast(req);}};
   const controller=new AutoFitToastController({client,now:clock.now,setTimer:clock.setTimer,fadeMs:0,onError:()=>{}});
   await controller.start(); await flush(); controller.pointerEnter(); await flush();
   expect(response?.result).toBe("held"); expect(held?.hold?.remainingMs).toBe(9000);
   const reply=()=>{deliver!(response!); handler!(held!); if(terminal) handler!(terminal);};
-  return {clock,backend,controller,reply,undos,held:()=>held!};
+  return {clock,backend,controller,reply,undos,holds,held:()=>held!};
 }
 describe("late hold counterexamples",()=>{
   for(const bFirst of [false,true]) {
@@ -170,10 +170,10 @@ it("late confirmation does not revive after remaining time ended before reentry"
   h.backend.fitNewWindow(); await flush(); h.reply(); await flush(); expect(h.controller.retainedViews()).toEqual([]); h.controller.dispose();
 });
 
-it("ambiguous multiple leave and reentry transitions never revive an expired old card", async () => {
+it("multiple leave and reentry preserve one second of remaining time", async () => {
   const h = await setup(); h.clock.advance(1000); h.controller.pointerLeave(); h.clock.advance(1000); h.controller.pointerEnter();
   h.clock.advance(1000); h.controller.pointerLeave(); h.clock.advance(7000); h.backend.fitNewWindow(); await flush(); h.reply(); await flush();
-  expect(h.controller.retainedViews()).toEqual([]); h.controller.dispose();
+  expect(h.controller.retainedViews()).toMatchObject([{ toastId: "toast-1", countdown: { expiresAtMs: T + 12000, hold: null } }]); h.controller.dispose();
 });
 
 it("two complete leave reentry cycles survive late replacement", async () => {
@@ -181,4 +181,10 @@ it("two complete leave reentry cycles survive late replacement", async () => {
   h.clock.advance(1000); h.controller.pointerLeave(); h.clock.advance(1000); h.controller.pointerEnter();
   h.clock.advance(6000); h.backend.fitNewWindow(); await flush(); h.reply(); await flush();
   expect(h.controller.retainedViews()).toMatchObject([{ toastId: "toast-1", countdown: { expiresAtMs: T + 42000, hold: { startedAtMs: T + 5000, remainingMs: 7000 } } }]); h.controller.dispose();
+});
+
+
+it("B can request hold while A reply remains pending", async () => {
+  const h = await setup(); h.clock.advance(5000); h.backend.fitNewWindow(); await flush();
+  h.controller.pointerEnter(); await flush(); expect(h.holds).toEqual(["toast-1", "toast-2"]); h.controller.dispose();
 });
