@@ -4,11 +4,11 @@
 //! 全程不请求前台、不夺输入焦点；隐藏同样走不激活的 SetWindowPos。
 //! 句柄由调用方（Tauri 窗口层）传入，本模块只做样式与显隐，不建窗。
 
-use windows::Win32::Foundation::{GetLastError, HWND};
+use windows::Win32::Foundation::{GetLastError, HWND, RECT};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetWindowLongPtrW, IsIconic, IsWindowVisible, SetWindowLongPtrW,
-    SetWindowPos, GWL_EXSTYLE, HWND_TOPMOST, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+    GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, IsIconic, IsWindowVisible,
+    SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, HWND_TOPMOST, SWP_HIDEWINDOW, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
 };
 use wm_core::frame_geometry::Rect;
 
@@ -85,4 +85,37 @@ pub fn hide_window_no_activate(hwnd_raw: isize) -> Result<(), u32> {
         )
     };
     result.map_err(|_| unsafe { GetLastError() }.0)
+}
+
+/// 由宿主先确认身份，只读自有无边框提示窗的物理矩形。
+pub fn overlay_rect(hwnd_raw: isize) -> Result<Rect, u32> {
+    let mut rect = RECT::default();
+    unsafe { GetWindowRect(hwnd_from_raw(hwnd_raw), &mut rect) }
+        .map_err(|_| unsafe { GetLastError() }.0)?;
+    Ok(Rect {
+        x: rect.left,
+        y: rect.top,
+        width: rect.right - rect.left,
+        height: rect.bottom - rect.top,
+    })
+}
+
+/// 原子移动及缩放，不改顶层顺序、可见状态或激活状态。
+pub fn position_overlay_no_activate(hwnd_raw: isize, rect: Rect) -> Result<(), u32> {
+    unsafe {
+        SetWindowPos(
+            hwnd_from_raw(hwnd_raw),
+            HWND::default(),
+            rect.x,
+            rect.y,
+            rect.width,
+            rect.height,
+            SWP_NOACTIVATE | SWP_NOZORDER,
+        )
+    }
+    .map_err(|_| unsafe { GetLastError() }.0)
+}
+
+pub fn overlay_visible(hwnd_raw: isize) -> bool {
+    unsafe { IsWindowVisible(hwnd_from_raw(hwnd_raw)).as_bool() }
 }

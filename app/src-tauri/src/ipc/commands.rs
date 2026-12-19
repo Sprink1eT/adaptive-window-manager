@@ -154,20 +154,17 @@ pub fn get_auto_fit_state(
 /// M3a 提示快照拉取：仅 auto-fit-toast 可调；回最新一轮（含墓碑）或 null。
 #[tauri::command]
 pub fn get_auto_fit_toast_state(
-    window: tauri::Window,
+    webview: tauri::Webview,
     request: serde_json::Value,
     runtime: State<'_, ProductionRuntime>,
 ) -> Result<GetAutoFitToastStateResponse, IpcError> {
-    require_caller(
-        window.label(),
-        AutoFitAction::GetAutoFitToastState.allowed_label(),
-    )?;
+    let host = runtime.require_toast_host(&webview, AutoFitAction::GetAutoFitToastState)?;
     let _request: EmptyRequest = parse_m3a_request(request)?;
-    let toast = runtime.auto_fit_toast_state_ipc();
-    if let Some(snapshot) = &toast {
+    let response = runtime.toast_state_for_document(host)?;
+    if let Some(snapshot) = &response.toast {
         snapshot.validate()?;
     }
-    Ok(GetAutoFitToastStateResponse { toast })
+    Ok(response)
 }
 
 /// M3a 绑定撤销：仅 auto-fit-toast 可调；只撤提示绑定的那一组已提交历史，
@@ -282,6 +279,24 @@ pub async fn report_toast_surface_empty(
     tauri::async_runtime::spawn_blocking(move || runtime.report_toast_surface_empty_ipc(&request))
         .await
         .map_err(|_| IpcError::internal())?
+}
+
+/// 只有当前提示 WebView 和宿主可报告真实内容高。
+#[tauri::command]
+pub async fn report_toast_surface_height(
+    webview: tauri::Webview,
+    request: Option<serde_json::Value>,
+    runtime: State<'_, ProductionRuntime>,
+) -> Result<super::toast_height::ReportToastSurfaceHeightResponse, IpcError> {
+    let host = runtime.require_toast_host(&webview, AutoFitAction::ReportToastSurfaceHeight)?;
+    let request =
+        super::toast_height::ReportToastSurfaceHeightRequest::parse(request.unwrap_or_default())?;
+    let runtime = runtime.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        runtime.report_toast_surface_height_ipc(host, request)
+    })
+    .await
+    .map_err(|_| IpcError::internal())?
 }
 
 /// M3a 打开主窗最小意图：仅 auto-fit-toast 可调；仅当前失败提示且四元组

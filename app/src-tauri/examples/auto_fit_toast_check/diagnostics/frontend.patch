@@ -1,0 +1,140 @@
+diff --git a/app/ui/src/auto-fit/ToastView.tsx b/app/ui/src/auto-fit/ToastView.tsx
+index 5a9938e..6235b21 100644
+--- a/app/ui/src/auto-fit/ToastView.tsx
++++ b/app/ui/src/auto-fit/ToastView.tsx
+@@ -13,6 +13,7 @@ import {
+   type ToastView as ToastViewState,
+ } from "./toast-controller";
+ import { measureToastStack } from "./toast-height-measure";
++import { bindDiagnosticCard } from "./diagnostic-card-witness";
+ import { FAILURE_TEXT, TOAST_TEXT, sizeReadout } from "./texts";
+ 
+ export interface ToastViewProps {
+@@ -150,13 +151,18 @@ export function ToastView({
+ function RetainedCard({ item, controller }: { item: RetainedView; controller: AutoFitToastController }) {
+   if (item.kind === "superseded") {
+     return (
+-      <section className="toast-card" data-phase="superseded" data-stacked="older">
++      <section
++        className="toast-card"
++        data-phase="superseded"
++        data-stacked="older"
++        ref={(node) => bindDiagnosticCard(node, item.diagnostic)}
++      >
+         <p className="toast-message">{TOAST_TEXT.superseded}</p>
+       </section>
+     );
+   }
+   return (
+-    <section className="toast-card" data-phase="failed" data-stacked="older">
++    <section className="toast-card" data-phase="failed" data-stacked="older" ref={(node) => bindDiagnosticCard(node, item.diagnostic)}>
+       <p className="toast-message toast-message--failure">{FAILURE_TEXT[item.category]}</p>
+       <button
+         type="button"
+@@ -184,6 +190,7 @@ function CurrentCard({
+   return (
+     <section
+       className="toast-card"
++      ref={(node) => bindDiagnosticCard(node, leaving ? undefined : shown.diagnostic)}
+       data-phase={shown.kind}
+       data-leaving={leaving ? "true" : undefined}
+       role="status"
+diff --git a/app/ui/src/auto-fit/toast-controller.ts b/app/ui/src/auto-fit/toast-controller.ts
+index cfa9077..5dfaaf2 100644
+--- a/app/ui/src/auto-fit/toast-controller.ts
++++ b/app/ui/src/auto-fit/toast-controller.ts
+@@ -20,9 +20,10 @@ import type {
+ } from "../ipc/m3a-auto-fit-shapes";
+ import type { Unsubscribe } from "../ipc/client";
+ import type { ToastHeightBaseline } from "./toast-height-reporter";
++import { diagnosticCardMark, observeDiagnosticTerminal, type DiagnosticCardMark } from "./diagnostic-card-witness";
+ 
+ /** 提示窗此刻该画的内容。 */
+-export type ToastView =
++export type ToastView = (
+   | { kind: "hidden" }
+   | { kind: "shown"; toastId: string; fittedSize: FittedSize | null; undoPending: boolean; sendFailed: boolean }
+   | { kind: "undone"; toastId: string; leaving: boolean }
+@@ -32,14 +33,15 @@ export type ToastView =
+       category: AutoFitFailureCategory;
+       openPending: boolean;
+       sendFailed: boolean;
+-    };
++    }
++) & { diagnostic?: DiagnosticCardMark };
+ 
+ /**
+  * 叠放里保留的较早提示（ADR 0011 第 3 节），旧的在前。
+  * superseded：已被新一轮取代，显示“已有新的适配”，无撤销按钮，跑完自己的截止时刻。
+  * failed：撤销失败的保留态，不会被挤掉，仍可打开适窗，到主窗口重试或放弃后收起。
+  */
+-export type RetainedView =
++export type RetainedView = (
+   | { kind: "superseded"; toastId: string }
+   | {
+       kind: "failed";
+@@ -47,7 +49,8 @@ export type RetainedView =
+       category: AutoFitFailureCategory;
+       openPending: boolean;
+       sendFailed: boolean;
+-    };
++    }
++) & { diagnostic?: DiagnosticCardMark };
+ 
+ /**
+  * 提示窗是否“全部消失”：当前一轮已收起（含退场动画结束），且叠放里没有保留的旧提示。
+@@ -63,6 +66,7 @@ export const MAX_STACKED_TOASTS = 2;
+ interface Retained {
+   snapshot: AutoFitToastSnapshot;
+   kind: "superseded" | "failed";
++  diagnosticShown?: DiagnosticCardMark;
+   cancelTimer: (() => void) | null;
+   openPending: boolean;
+   sendFailed: boolean;
+@@ -699,6 +703,9 @@ export class AutoFitToastController {
+   // ---- 后端来的快照 ----
+ 
+   applyPush(incoming: AutoFitToastSnapshot): void {
++    if (incoming.sessionId === this.high?.sessionId && incoming.sessionId !== this.retiredSessionId) {
++      observeDiagnosticTerminal(incoming);
++    }
+     if (this.updateRetained(incoming)) {
+       this.render();
+       return;
+@@ -838,6 +845,7 @@ export class AutoFitToastController {
+     }
+     const entry: Retained = {
+       snapshot: terminal ?? old,
++      diagnosticShown: diagnosticCardMark(old),
+       kind: "superseded",
+       cancelTimer: null,
+       openPending: false,
+@@ -900,10 +908,11 @@ export class AutoFitToastController {
+               kind: "failed",
+               toastId: entry.snapshot.toastId,
+               category: entry.snapshot.failureCategory,
++              diagnostic: diagnosticCardMark(entry.snapshot),
+               openPending: entry.openPending,
+               sendFailed: entry.sendFailed,
+             }
+-          : { kind: "superseded", toastId: entry.snapshot.toastId },
++          : { kind: "superseded", toastId: entry.snapshot.toastId, diagnostic: entry.diagnosticShown },
+     );
+   }
+ 
+@@ -1070,6 +1079,7 @@ export class AutoFitToastController {
+       return {
+         kind: "failed",
+         toastId: toast.toastId,
++        diagnostic: diagnosticCardMark(toast),
+         category: toast.failureCategory,
+         openPending: this.openTarget?.toastId === toast.toastId,
+         sendFailed: sendFailed("open_main"),
+@@ -1088,6 +1098,7 @@ export class AutoFitToastController {
+         fittedSize: toast.fittedSize ?? null,
+         undoPending: this.undoTarget?.toastId === toast.toastId,
+         sendFailed: sendFailed("undo"),
++        diagnostic: diagnosticCardMark(toast),
+       };
+     }
+     return { kind: "hidden" };

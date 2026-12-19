@@ -329,6 +329,12 @@ pub struct GetAutoFitStateResponse {
 #[serde(rename_all = "camelCase")]
 pub struct GetAutoFitToastStateResponse {
     pub toast: Option<AutoFitToastSnapshot>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "super::toast_height::deserialize_present_epoch"
+    )]
+    pub surface_epoch: Option<super::toast_height::SurfaceEpoch>,
 }
 
 /// 提示窗报告已观察到的空面水位，不携带窗口目标。
@@ -365,4 +371,18 @@ pub enum ReportToastSurfaceEmptyResult {
 pub struct ReportToastSurfaceEmptyResponse {
     pub result: ReportToastSurfaceEmptyResult,
     pub toast: Option<AutoFitToastSnapshot>,
+}
+
+#[cfg(test)]
+#[test]
+fn toast_height_current_pull_roundtrips_surface_epoch() {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../ui/src/ipc/fixtures/m3a-toast-height-v1.json"
+    ))
+    .unwrap();
+    for example in ["legacy", "current"] {
+        let value = &fixture["get_auto_fit_toast_state"][example];
+        let typed: GetAutoFitToastStateResponse = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(serde_json::to_value(typed).unwrap(), *value, "{example}");
+    }
 }
