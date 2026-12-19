@@ -494,3 +494,27 @@ fn 在途错会话不得触发收尾隐藏且匹配报告不能盖住新轮() {
         assert!(!svc.toast_hide_fallback_due(effects.fallback.unwrap(), 70000));
     }
 }
+
+#[test]
+fn 失败卡失联仍需独立看护而不删记录() {
+    let mut svc = service();
+    let first = issued(&mut svc);
+    let mut effects = ToastEffects::default();
+    svc.accept_bound_undo(&first.toast_id, 2000, &mut effects);
+    svc.finish_bound_undo(&first.toast_id, true, Some("window_gone"), 3000, &mut effects);
+    assert_eq!(svc.record(&first.toast_id).snapshot.phase, AutoFitToastPhase::UndoFailed);
+    assert!(svc.fallback_deadline_for_test().is_some(), "当前失败卡停止续租后应可清理提示面");
+}
+
+#[test]
+fn 旧失败卡失联仍需独立看护而不删记录() {
+    let mut svc = service();
+    let first = issued(&mut svc);
+    let mut effects = ToastEffects::default();
+    svc.accept_bound_undo(&first.toast_id, 2000, &mut effects);
+    svc.finish_bound_undo(&first.toast_id, true, Some("window_gone"), 3000, &mut effects);
+    svc.issue(2, 1, None, 4000, &mut effects);
+    svc.expire_if_due(14000, &mut effects);
+    assert_eq!(svc.record(&first.toast_id).snapshot.phase, AutoFitToastPhase::UndoFailed);
+    assert!(svc.fallback_deadline_for_test().is_some(), "旧失败卡停止续租后应可清理提示面");
+}
