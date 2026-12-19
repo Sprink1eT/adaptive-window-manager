@@ -813,3 +813,6 @@ fn program_echo_after_manual_end_and_protection_boundary() {
         "保护自然过期后下一周期恢复手动完成"
     );
 }
+
+#[path = "tests_fit_write_claim.rs"]
+mod fit_write_claim;
