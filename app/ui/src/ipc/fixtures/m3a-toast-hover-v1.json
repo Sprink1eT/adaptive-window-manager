@@ -2941,5 +2941,81 @@
       "hideAllowed": false,
       "keepsFailureRecord": true
     }
+  ],
+  "reconnect_cases": [
+    {
+      "name": "old-failure-new-current",
+      "response": {
+        "toast": {
+          "contractVersion": "1.0.0",
+          "sessionId": "session-1",
+          "toastId": "toast-2",
+          "toastSeq": 2,
+          "undoToken": "undo-token-toast-2",
+          "revision": 1,
+          "phase": "shown",
+          "held": false,
+          "issuedAtMs": 1760000011000,
+          "expiresAtMs": 1760000021000,
+          "affectedCount": 1,
+          "changedAtMs": 1760000011000,
+          "fittedSize": {
+            "width": 820,
+            "height": 640
+          }
+        },
+        "retainedFailures": [
+          {
+            "contractVersion": "1.0.0",
+            "sessionId": "session-1",
+            "toastId": "toast-1",
+            "toastSeq": 1,
+            "undoToken": "undo-token-toast-1",
+            "revision": 4,
+            "phase": "undo_failed",
+            "held": false,
+            "issuedAtMs": 1760000001000,
+            "expiresAtMs": null,
+            "affectedCount": 1,
+            "changedAtMs": 1760000007000,
+            "fittedSize": {
+              "width": 820,
+              "height": 640
+            },
+            "failureCategory": "window_closed"
+          }
+        ]
+      }
+    },
+    {
+      "name": "old-response-without-list",
+      "response": {
+        "toast": {
+          "contractVersion": "1.0.0",
+          "sessionId": "session-1",
+          "toastId": "toast-2",
+          "toastSeq": 2,
+          "undoToken": "undo-token-toast-2",
+          "revision": 1,
+          "phase": "shown",
+          "held": false,
+          "issuedAtMs": 1760000011000,
+          "expiresAtMs": 1760000021000,
+          "affectedCount": 1,
+          "changedAtMs": 1760000011000,
+          "fittedSize": {
+            "width": 820,
+            "height": 640
+          }
+        }
+      }
+    },
+    {
+      "name": "new-host-grace",
+      "existingDeadlineMs": 68000,
+      "createdAtMs": 70000,
+      "deadlineMs": 85000,
+      "onlyOnce": true
+    }
   ]
 }

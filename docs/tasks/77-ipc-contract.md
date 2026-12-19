@@ -573,6 +573,12 @@
 
 关闭最后一张卡后，前端照常在退场结束时发 `report_toast_surface_empty`，水位取关闭生效后的最新水位。旧水位的空面报告按原规则回 `stale_state`，不得隐藏新一轮。空面报告若先于关闭生效到达、得到 `still_active`，前端之后收到该卡带 `dismissed: true` 的快照（关闭响应、推送或拉取，先到者为准）且提示面仍空时，按当时最新水位补报一次；每张关闭的卡最多补报一次。上一次报告已得到 `hidden`、或提示面已有新卡时不补报。最新一轮已终态、旧失败卡仍占用时，后端暂存已对齐的空面报告。最后一项占用解除时按同会话和水位复核，原生隐藏前再核对；新一轮改变水位或新失败重新占用时，旧报告不得隐藏提示面。
 
+#### 失败卡重连快照（#214）
+
+`get_auto_fit_toast_state` 保留原 `toast` 最新轮语义，并在同一服务锁内可选附 `retainedFailures` 数组：本会话仍为 `undo_failed` 且未确认 `dismissed:true` 的失败快照，按 `toastSeq` 升序、`toastId` 唯一；使用现有脱敏快照字段，仅提示窗调用方可读。列表可包含与最新 `toast` 相同的失败卡，消费端按会话和标识去重；失败卡不恢复撤销资格，不复活已关闭或失效记录。旧响应缺列表兼容，缺席不代表关闭；迟到同步不得覆盖更新代次或已确认关闭。同步结果不得泄露跨会话记录。
+
+新宿主成功建立且确有应恢复的失败展示时，原生仅在首次建立时给一次首次同步机会，将既有截止推至 `max(原截止, now + 15000)`；不重置 65 秒。创建失败、重复 show、普通查询和旧代续租均不延长，不自动循环建窗。该 15 秒为主管依据现有心跳与租约选择的实现参数，非新增用户裁决；到期仍复核水位、宿主代次及恢复占用。
+
 #### 提示面租约 `renew_toast_surface_lease`
 
 旧卡和悬停暂停让提示面可能显示超过 65 秒。原生兜底不能再凭固定时长推断前端已空，改为前端失联才清理：
@@ -594,7 +600,7 @@
 - `undo_failed → closed`：失败提示的收尾终态。仅重试再次失败时保留 `undo_failed`（修订 +1、按最新失败刷新 `failureCategory`）；`main` 侧重试成功或放弃（`abandon_undo`）则转 `closed`。转 `closed` 时去 `failureCategory`、恢复数值截止（大于 `issuedAtMs`）、修订 +1 并发事件，`dismissed` 若已为 `true` 则保留，前端据此关闭失败提示；`closed` 之后悬停/撤销/开主窗一律只回精确终态结果，绝不复活。
 - `shown → expired`：后端时钟到达截止时刻，或用户点 × 关闭当前卡（#214，带 `dismissed: true`）。前端本地计时只负责隐藏（本地时钟判定 `now >= expiresAtMs`），不自行推进相位；点击一律以后端判定为准（第 ⑧ 步）。
 - `shown → superseded`：更新的自动适配提交使绑定组不再是最新可撤销组时（包括新一轮提示签发、或非提示路径提交了新的撤销组）。旧提示的撤销按钮此后只会得到 `superseded`。
-- 终态墓碑：`consumed`/`expired`/`superseded`/`closed` 为终态，`undo_failed` 为可收尾的保留态（只可经上条转 `closed`）；恢复路径上的 `consumed → undo_failed` 除外。后端在同会话内维护一份按 `toastId` 索引的墓碑表，保留本会话每一轮提示的终态快照至会话结束（轮数与桌面适配次数同量级）；新 `toast-2` 取代 `toast-1` 时明确把 `toast-1` 记为 `superseded` 墓碑入表，迟到请求按检查顺序第 ④ 步查到墓碑即可精确回 `superseded`/`expired`/`already_consumed`。`get_auto_fit_toast_state` 只回最新一轮供展示对账，不承担按标识查找。真正从未在本会话签发过的 `toastId`（含跨会话标识）才回 `stale_state` + `toast: null`。开关关闭、暂停、窗口关闭都不直接改变提示相位：开关/暂停只影响未来资格，绑定组失效/被消费才按上述规则推进。
+- 终态墓碑：`consumed`/`expired`/`superseded`/`closed` 为终态，`undo_failed` 为可收尾的保留态（只可经上条转 `closed`）；恢复路径上的 `consumed → undo_failed` 除外。后端在同会话内维护一份按 `toastId` 索引的墓碑表，保留本会话每一轮提示的终态快照至会话结束（轮数与桌面适配次数同量级）；新 `toast-2` 取代 `toast-1` 时明确把 `toast-1` 记为 `superseded` 墓碑入表，迟到请求按检查顺序第 ④ 步查到墓碑即可精确回 `superseded`/`expired`/`already_consumed`。`get_auto_fit_toast_state` 的 `toast` 保留最新一轮供展示对账，重连时另附可选 `retainedFailures`（见 #214 重连快照），不承担任意标识查找。真正从未在本会话签发过的 `toastId`（含跨会话标识）才回 `stale_state` + `toast: null`。开关关闭、暂停、窗口关闭都不直接改变提示相位：开关/暂停只影响未来资格，绑定组失效/被消费才按上述规则推进。
 - 并发：同一提示的重复点击靠后端单写者检查顺序收敛（先到者消费、后到者 `already_consumed`）；前端本地防抖只是体验优化，不作正确性依据。
 
 ### 消费端同步语义：本地代次/时钟不跨线，跨端版本才跨线
