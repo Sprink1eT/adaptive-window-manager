@@ -17,6 +17,23 @@ use super::{ipc_error_code, AppRuntime, StorePort};
 pub struct FirstShowWrite<'a> {
     pub visible_at: u64,
     pub eligible: &'a dyn Fn() -> bool,
+    pub claim_position: &'a dyn Fn() -> bool,
+}
+
+pub(crate) enum FirstShowClaimError {
+    Deadline,
+    Interaction,
+}
+
+impl FirstShowWrite<'_> {
+    pub(crate) fn claim_at(&self, now_ms: u64) -> Result<(), FirstShowClaimError> {
+        if !wm_core::auto_fit_policy::within_first_show_deadline(self.visible_at, now_ms) {
+            return Err(FirstShowClaimError::Deadline);
+        }
+        (self.claim_position)()
+            .then_some(())
+            .ok_or(FirstShowClaimError::Interaction)
+    }
 }
 
 /// 前台快照结论（真实实现见 `win32_backend`，测试用 Fake）。

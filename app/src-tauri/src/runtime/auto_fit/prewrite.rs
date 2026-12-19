@@ -126,15 +126,15 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
         self.auto_fit_prewrite_checked(pending, &wait, |identity| {
             (wait() == WaitInteractionState::NoInteraction
                 && self.inner.windows.mark_programmatic_identity(identity))
-            .then_some(|_: bool| {})
+            .then_some((|| true, |_: bool| {}))
         });
     }
 
-    pub(crate) fn auto_fit_prewrite_checked<F: FnOnce(bool)>(
+    pub(crate) fn auto_fit_prewrite_checked<C: Fn() -> bool, F: FnOnce(bool)>(
         &self,
         pending: PendingAutoFit<B>,
         wait: impl FnOnce() -> WaitInteractionState,
-        mark_if_idle: impl FnOnce(&B::Identity) -> Option<F>,
+        mark_if_idle: impl FnOnce(&B::Identity) -> Option<(C, F)>,
     ) {
         let serial = pending.gate.window_id.raw();
         let appeared_at_ms = pending.appeared_at_ms;
@@ -223,10 +223,10 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
     }
 
     /// 复核全过后的写入段：指纹/普通态/快照核验 → 撤销登记 → 标记 → 写 → 收尾。
-    fn auto_fit_write_approved<F: FnOnce(bool)>(
+    fn auto_fit_write_approved<C: Fn() -> bool, F: FnOnce(bool)>(
         &self,
         ctx: WriteApprovedCtx<'_, B>,
-        mark_if_idle: impl FnOnce(&B::Identity) -> Option<F>,
+        mark_if_idle: impl FnOnce(&B::Identity) -> Option<(C, F)>,
     ) {
         let skip = |reason: &str| {
             self.inner.logger.log(&format!(
@@ -276,7 +276,7 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
             return skip("undo_busy");
         };
         // 先登记撤销再标记自写。若标记期间发生暂停，撤销待决组按未写入结束。
-        let Some(finish_mark) = mark_if_idle(&identity) else {
+        let Some((claim_position, finish_mark)) = mark_if_idle(&identity) else {
             let _ = self.lock_undo().finish_fit(&token, &identity, false);
             return skip("interaction_unknown");
         };
@@ -299,6 +299,7 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
         let first_show = ctx.first_show.map(|show| FirstShowWrite {
             visible_at: show.visible_at,
             eligible: &eligible,
+            claim_position: &claim_position,
         });
         // 标记在原生复核与写入期间生效，被拒绝时丢弃以保留后续手调资格。
         let outcome = self

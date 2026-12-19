@@ -41,6 +41,11 @@ pub trait WindowWriteLogger {
     ) -> Result<(), WriteRejectReason> {
         Ok(())
     }
+
+    /// 平台入口只做轻量时间复核及一次性领取，不重复可能阻塞的完整探针。
+    fn claim_auto_fit_position(&self, _now_ms: u64) -> Result<(), WriteRejectReason> {
+        Ok(())
+    }
 }
 
 /// 一次写入尝试的日志条目：只含混淆标识与矩形，没有标题字段。
@@ -233,6 +238,22 @@ pub(crate) struct PlatformFailure {
     pub(crate) last_error: u32,
 }
 
+pub(crate) enum AutoFitPositionFailure {
+    NotAttempted(WriteRejectReason),
+    Attempted(PlatformFailure),
+}
+
+fn auto_fit_position_at(
+    logger: &dyn WindowWriteLogger,
+    now_ms: u64,
+    position: impl FnOnce() -> Result<(), PlatformFailure>,
+) -> Result<(), AutoFitPositionFailure> {
+    logger
+        .claim_auto_fit_position(now_ms)
+        .map_err(AutoFitPositionFailure::NotAttempted)?;
+    position().map_err(AutoFitPositionFailure::Attempted)
+}
+
 /// 写路径需要的平台操作面；真实实现见 `native`，测试用 fake 替身。
 /// `pub(crate)` 以便撤销恢复回归测试用同一 fake 驱动真实写入引擎。
 pub(crate) trait WriteApi {
@@ -245,6 +266,12 @@ pub(crate) trait WriteApi {
     /// 上层重读快照判定，因此本方法不返回错误（清理旧不可达失败分支）。
     fn show_restore(&self, hwnd: HWND);
     fn set_window_pos(&self, hwnd: HWND, outer: Rect) -> Result<(), PlatformFailure>;
+    fn set_auto_fit_window_pos(
+        &self,
+        hwnd: HWND,
+        outer: Rect,
+        logger: &dyn WindowWriteLogger,
+    ) -> Result<(), AutoFitPositionFailure>;
     /// 写任何东西之前按已核实身份查一次提权/UIPI（只读进程令牌，不动窗口）。
     fn check_elevation(&self, identity: &WindowIdentity) -> ElevationCheck;
 }

@@ -354,11 +354,8 @@ impl AppRuntime<super::ProductionWindowBackend, super::RealStore> {
             |_| {
                 let slot = self.inner.auto_fit.observation.lock().ok()?;
                 let mark = slot.as_ref()?.mark_if_idle(window)?;
-                Some(move |will_write| {
-                    if will_write {
-                        mark.keep();
-                    }
-                })
+                let claim = mark.position_claim();
+                Some((claim, move |_| drop(mark)))
             },
         );
     }

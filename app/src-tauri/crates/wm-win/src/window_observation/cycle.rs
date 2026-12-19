@@ -49,6 +49,7 @@ impl<A: ObservationApi> ObservationCore<A> {
             .is_some_and(|identity| identity != snapshot.identity)
         {
             // 槽位已漂移（销毁被漏收）：退役旧实例并按身份变化跳过，绝不把新窗几何记到旧实例。
+            tracked.revoke_pending_fit_marks();
             self.active.remove(&raw_hwnd(hwnd));
             return vec![skipped(
                 Some(tracked.observed()),
@@ -101,6 +102,7 @@ impl<A: ObservationApi> ObservationCore<A> {
     }
 
     pub(super) fn on_move_size_start(&mut self, hwnd: HWND, now_ms: u64) -> Vec<ObservationEvent> {
+        self.note_first_show_change(hwnd, FirstShowChange::Observed);
         let tracked = match self.tracked_cloned(hwnd) {
             Some(tracked) => tracked,
             None => return Vec::new(),
@@ -128,7 +130,6 @@ impl<A: ObservationApi> ObservationCore<A> {
                 current.last_rect = rect;
             }
         }
-        self.note_first_show_change(hwnd, FirstShowChange::Observed);
         Vec::new()
     }
 

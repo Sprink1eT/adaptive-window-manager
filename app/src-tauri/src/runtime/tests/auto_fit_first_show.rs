@@ -47,7 +47,7 @@ fn first_show_deadline_applies_after_final_mark_wait() {
             || WaitInteractionState::NoInteraction,
             |_| {
                 rig.windows.state.lock().unwrap().tick = 950 + elapsed;
-                Some(|_: bool| {})
+                Some((|| true, |_: bool| {}))
             },
         );
         assert_eq!(

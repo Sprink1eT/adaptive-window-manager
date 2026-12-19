@@ -137,12 +137,11 @@ impl<A: ObservationApi> ObservationCore<A> {
     }
 
     pub(super) fn note_first_show_change(&mut self, hwnd: HWND, change: FirstShowChange) {
-        if let Some(first) = self
-            .active
-            .get_mut(&raw_hwnd(hwnd))
-            .and_then(|tracked| tracked.first_show.as_mut())
-        {
-            first.change.get_or_insert(change);
+        if let Some(tracked) = self.active.get_mut(&raw_hwnd(hwnd)) {
+            tracked.revoke_pending_fit_marks();
+            if let Some(first) = tracked.first_show.as_mut() {
+                first.change.get_or_insert(change);
+            }
         }
     }
 

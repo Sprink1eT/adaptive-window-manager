@@ -4,6 +4,7 @@
 //! `write_with_api`，真实驱动写入引擎走完「已改动后失败」路径，
 //! 再接 `UndoHistory` 与恢复执行器（总管明令的回归链）。
 
+use super::{auto_fit_position_at, AutoFitPositionFailure};
 use super::{write_with_api, PlatformFailure, WindowWriteLogEntry, WindowWriteLogger, WriteApi};
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -85,6 +86,7 @@ pub(crate) struct Fake {
     pub(crate) cloaked: RefCell<VecDeque<bool>>,
     pub(crate) set_results: RefCell<VecDeque<Result<(), PlatformFailure>>>,
     pub(crate) elevation_results: RefCell<VecDeque<ElevationCheck>>,
+    pub(crate) auto_fit_entry_ms: std::cell::Cell<u64>,
     pub(crate) set_outers: RefCell<Vec<Rect>>,
     pub(crate) calls: RefCell<Vec<&'static str>>,
 }
@@ -151,6 +153,17 @@ impl WriteApi for Fake {
             .borrow_mut()
             .pop_front()
             .unwrap_or(ElevationCheck::Writable)
+    }
+
+    fn set_auto_fit_window_pos(
+        &self,
+        hwnd: HWND,
+        outer: Rect,
+        logger: &dyn WindowWriteLogger,
+    ) -> Result<(), AutoFitPositionFailure> {
+        auto_fit_position_at(logger, self.auto_fit_entry_ms.get(), || {
+            self.set_window_pos(hwnd, outer)
+        })
     }
 
     fn set_window_pos(&self, hwnd: HWND, outer: Rect) -> Result<(), PlatformFailure> {

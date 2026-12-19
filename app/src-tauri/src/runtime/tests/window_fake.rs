@@ -336,15 +336,17 @@ impl WindowBackend for FakeWindowBackend {
             gate.enter_restore();
         }
         if let Some(first_show) = first_show {
+            use super::super::demo_actions::FirstShowClaimError;
             let reason = if !(first_show.eligible)() {
                 Some("stale_observation_source")
-            } else if !wm_core::auto_fit_policy::within_first_show_deadline(
-                first_show.visible_at,
-                self.tick_ms(),
-            ) {
-                Some("first_show_deadline")
             } else {
-                None
+                first_show
+                    .claim_at(self.tick_ms())
+                    .err()
+                    .map(|reason| match reason {
+                        FirstShowClaimError::Deadline => "first_show_deadline",
+                        FirstShowClaimError::Interaction => "interaction_unknown",
+                    })
             };
             if let Some(reason) = reason {
                 return WriteSummary {

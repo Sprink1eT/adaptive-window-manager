@@ -128,7 +128,7 @@ fn cancellation_during_manual_cycle_keeps_only_prior_write_overlap() {
         let mut core = core_with(fake);
         let window = first_new(&core.handle_win_event(WinEventKind::Created, H1));
         if has_prior_write {
-            reserve_fit_mark(&mut core, &window).keep();
+            assert!(reserve_fit_mark(&mut core, &window).claim_position());
         }
         let cancelled = reserve_fit_mark(&mut core, &window);
         assert!(core
@@ -181,11 +181,11 @@ fn cancelled_fit_mark_preserves_other_write_protection() {
         let second = first_new(&core.handle_win_event(WinEventKind::Created, H2));
         let cancelled = reserve_fit_mark(&mut core, &first);
         if fit_also_protected {
-            reserve_fit_mark(&mut core, &first).keep();
+            assert!(reserve_fit_mark(&mut core, &first).claim_position());
         } else {
             assert!(core.mark_programmatic_write(&first));
         }
-        reserve_fit_mark(&mut core, &second).keep();
+        assert!(reserve_fit_mark(&mut core, &second).claim_position());
         cancelled.cancel();
         for hwnd in [H1, H2] {
             assert_programmatic_echo(&mut core, hwnd);
@@ -202,8 +202,8 @@ fn cancelled_fit_mark_preserves_later_in_flight_mark() {
     let cancelled = reserve_fit_mark(&mut core, &window);
     let in_flight = reserve_fit_mark(&mut core, &window);
     drop(cancelled);
+    assert!(in_flight.claim_position());
     assert_programmatic_echo(&mut core, H1);
-    in_flight.keep();
 }
 
 #[test]
@@ -216,7 +216,7 @@ fn cancelling_old_fit_mark_preserves_reused_handle_protection() {
     core.handle_win_event(WinEventKind::Destroyed, H1);
     let new = first_new(&core.handle_win_event(WinEventKind::Created, H1));
     assert_ne!(old.instance_key(), new.instance_key());
-    reserve_fit_mark(&mut core, &new).keep();
+    assert!(reserve_fit_mark(&mut core, &new).claim_position());
     drop(cancelled);
     assert_programmatic_echo(&mut core, H1);
 }
