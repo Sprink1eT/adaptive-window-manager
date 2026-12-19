@@ -251,6 +251,19 @@ export function parseGetAutoFitToastStateResponse(value: unknown): GetAutoFitToa
   const response: GetAutoFitToastStateResponse = {
     toast: raw.toast === null ? null : parseAutoFitToastSnapshot(raw.toast),
   };
+  if (Object.hasOwn(raw, "retainedFailures")) {
+    if (!Array.isArray(raw.retainedFailures)) fail("response.retainedFailures");
+    const failures = raw.retainedFailures.map(parseAutoFitToastSnapshot);
+    const ids = new Set<string>();
+    let previousSeq = 0;
+    for (const failure of failures) {
+      if (failure.phase !== "undo_failed" || failure.dismissed === true || response.toast === null ||
+          failure.sessionId !== response.toast.sessionId || failure.toastSeq > response.toast.toastSeq ||
+          failure.toastSeq <= previousSeq || ids.has(failure.toastId)) fail("response.retainedFailures");
+      ids.add(failure.toastId); previousSeq = failure.toastSeq;
+    }
+    response.retainedFailures = failures;
+  }
   // 旧后端不带此键：按 v1 沿用原布局。键存在但值非法（含 null、空串）整份响应按校验失败处理。
   if (Object.hasOwn(raw, "surfaceEpoch")) {
     response.surfaceEpoch = parseSurfaceEpoch(raw.surfaceEpoch, "response.surfaceEpoch");
@@ -354,6 +367,7 @@ export function parseReportToastSurfaceEmptyRequest(
 ): ReportToastSurfaceEmptyRequest {
   assertNoForbiddenKeys(value, "request");
   const raw = recordOf(value, "request");
+  assertExactKeys(raw, ["sessionId", "surfaceEpoch", "lastToastSeq", "lastRevision"], "request");
   const lastToastSeq = uIntOf(raw.lastToastSeq, "request.lastToastSeq");
   const lastRevision = uIntOf(raw.lastRevision, "request.lastRevision");
   if ((lastToastSeq === 0) !== (lastRevision === 0)) {
@@ -361,6 +375,7 @@ export function parseReportToastSurfaceEmptyRequest(
   }
   return {
     sessionId: nonEmpty(raw.sessionId, "request.sessionId"),
+    surfaceEpoch: parseSurfaceEpoch(raw.surfaceEpoch, "request.surfaceEpoch"),
     lastToastSeq,
     lastRevision,
   };
@@ -426,9 +441,10 @@ export function parseDismissAutoFitToastResponse(value: unknown): DismissAutoFit
 export function parseRenewToastSurfaceLeaseRequest(value: unknown): RenewToastSurfaceLeaseRequest {
   assertNoForbiddenKeys(value, "request");
   const raw = recordOf(value, "request");
-  assertExactKeys(raw, ["sessionId", "lastToastSeq", "lastRevision"], "request");
+  assertExactKeys(raw, ["sessionId", "surfaceEpoch", "lastToastSeq", "lastRevision"], "request");
   return {
     sessionId: nonEmpty(raw.sessionId, "request.sessionId"),
+    surfaceEpoch: parseSurfaceEpoch(raw.surfaceEpoch, "request.surfaceEpoch"),
     lastToastSeq: positive(raw.lastToastSeq, "request.lastToastSeq"),
     lastRevision: positive(raw.lastRevision, "request.lastRevision"),
   };

@@ -183,6 +183,7 @@ export interface OpenMainForUndoResponse {
 
 /** 空面报告水位：前端已观察到的最高 (toastSeq, revision)，只许同时为 0 或同时 ≥1。 */
 export interface ReportToastSurfaceEmptyRequest {
+  surfaceEpoch: string;
   sessionId: string;
   lastToastSeq: number;
   lastRevision: number;
@@ -202,6 +203,7 @@ export interface DismissAutoFitToastResponse {
 
 /** 提示面租约请求（#214）：水位两项都必须 ≥1。 */
 export interface RenewToastSurfaceLeaseRequest {
+  surfaceEpoch: string;
   sessionId: string;
   lastToastSeq: number;
   lastRevision: number;
@@ -217,6 +219,7 @@ export interface GetAutoFitStateResponse {
 
 export interface GetAutoFitToastStateResponse {
   toast: AutoFitToastSnapshot | null;
+  retainedFailures?: AutoFitToastSnapshot[];
   /**
    * 提示页文档代次（#244）：支持高度报告的后端才附加，缺省表示旧后端，前端不发高度。
    * 只用来拒绝旧文档的高度报告，不替代鉴权，不写日志。

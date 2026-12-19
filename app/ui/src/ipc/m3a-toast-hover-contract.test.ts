@@ -18,6 +18,7 @@ import {
   parseDismissAutoFitToastResponse,
   parseRenewToastSurfaceLeaseRequest,
   parseRenewToastSurfaceLeaseResponse,
+  parseReportToastSurfaceEmptyRequest,
   parseReportToastSurfaceEmptyResponse,
   parseSetAutoFitToastHoldRequest,
   parseSetAutoFitToastHoldResponse,
@@ -187,6 +188,7 @@ describe("#214 逐卡关闭（dismiss_cases，对拍模拟后端）", () => {
     expect(dismissed).toMatchObject({ result: "dismissed", toast: { phase: "undo_failed", dismissed: true } });
     expect((await backend.undoActions().getUndoState()).phase).toBe("retry_required");
     const report = await client.reportToastSurfaceEmpty({
+      surfaceEpoch: "11111111111111111111111111111111",
       sessionId: "session-1",
       lastToastSeq: 1,
       lastRevision: dismissed.toast!.revision,
@@ -203,7 +205,7 @@ describe("#214 逐卡关闭（dismiss_cases，对拍模拟后端）", () => {
 describe("#214 提示面租约（lease_cases）", () => {
   for (const testCase of hoverFixture.lease_cases) {
     it(testCase.name, () => {
-      const state = { sessionId: "session-1", ...testCase.state };
+      const state = { sessionId: "session-1", surfaceEpoch: "11111111111111111111111111111111", ...testCase.state };
       if (testCase.request === null) {
         // 前端不再续租：截止一到兜底照常隐藏空白提示窗。
         expect(testCase.fallbackFires).toBe(true);
@@ -234,5 +236,14 @@ describe("#214 倒计时显示（display_cases）", () => {
         expect(countdown.barFraction).toBeCloseTo(testCase.expect.barFraction, 10);
       }
     });
+  }
+});
+
+it("#214 空面报告代次样例逐条校验", () => {
+  const cases = hoverFixture.surface_epoch_empty_cases;
+  for (const item of cases) {
+    const request = { sessionId: "session-1", lastToastSeq: 1, lastRevision: 2, ...("surfaceEpoch" in item ? {surfaceEpoch:item.surfaceEpoch} : {}) };
+    if (item.result === "invalid_argument") expect(() => parseReportToastSurfaceEmptyRequest(request)).toThrow();
+    else expect(parseReportToastSurfaceEmptyRequest(request)).toEqual(request);
   }
 });

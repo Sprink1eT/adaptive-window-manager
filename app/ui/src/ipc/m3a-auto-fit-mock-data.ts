@@ -40,6 +40,7 @@ export function sampleToast(): AutoFitToastSnapshot {
 /** 续租判定的输入（#214，后端义务的参考写法，样例 lease_cases 锁定）。 */
 export interface LeaseState {
   sessionId: string;
+  surfaceEpoch: string;
   /** 最新一轮的水位 [toastSeq, revision]；本会话未签发过为 null。 */
   latest: [number, number] | null;
   /** 原生兜底截止；未布防（最新一轮仍需要提示面）为 null。 */
@@ -55,6 +56,7 @@ export function decideLease(
   const latest = state.latest;
   if (
     request.sessionId !== state.sessionId ||
+    request.surfaceEpoch !== state.surfaceEpoch ||
     latest === null ||
     request.lastToastSeq !== latest[0] ||
     request.lastRevision !== latest[1]
@@ -64,6 +66,7 @@ export function decideLease(
   if (state.fallbackDeadlineMs === null) {
     return { result: "not_needed", fallbackDeadlineMs: null };
   }
+  if (nowMs >= state.fallbackDeadlineMs) return { result: "stale_state", fallbackDeadlineMs: state.fallbackDeadlineMs };
   return {
     result: "renewed",
     fallbackDeadlineMs: Math.max(state.fallbackDeadlineMs, nowMs + TOAST_SURFACE_LEASE_GRACE_MS),

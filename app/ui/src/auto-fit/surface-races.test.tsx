@@ -48,7 +48,7 @@ function manualBackend(first: AutoFitToastSnapshot) {
     getToastState: () => {
       pullCount += 1;
       if (pullCount === 1) {
-        return Promise.resolve({ toast: first });
+        return Promise.resolve({ surfaceEpoch: "11111111111111111111111111111111", toast: first });
       }
       const next = deferred<GetAutoFitToastStateResponse>();
       pulls.push(next);
@@ -175,7 +175,7 @@ describe("在途报告期间又有新一轮", () => {
     await h.step(0, () => h.backend.answers[0].resolve({ result: "hidden", toast: expired(h.first) }));
     await h.step(0, () => h.backend.emit(expired(h.first))); // 后端随后的推送与回带相同
     await h.step(LIFETIME_MS);
-    expect(h.backend.reports).toEqual([{ sessionId: h.first.sessionId, lastToastSeq: 1, lastRevision: 1 }]);
+    expect(h.backend.reports).toEqual([{ surfaceEpoch: "11111111111111111111111111111111", sessionId: h.first.sessionId, lastToastSeq: 1, lastRevision: 1 }]);
   });
 });
 
@@ -184,7 +184,7 @@ describe("会话不合（stale_state + null）", () => {
     const h = await hostWithFirstReportInFlight();
     await h.step(0, () => h.backend.answers[0].resolve({ result: "stale_state", toast: null }));
     expect(h.backend.pulls).toHaveLength(1);
-    await h.step(0, () => h.backend.pulls[0].resolve({ toast: null }));
+    await h.step(0, () => h.backend.pulls[0].resolve({ surfaceEpoch: "11111111111111111111111111111111", toast: null }));
     expect(h.backend.reports).toHaveLength(1);
 
     const fresh = { ...nextRound(h.first, 1, h.clock.now()), sessionId: "session-2" };
@@ -192,7 +192,7 @@ describe("会话不合（stale_state + null）", () => {
     expect(h.card()).not.toBeNull();
     await h.step(LIFETIME_MS);
     await h.step(EXIT_MS); // 退场定时器在到期重渲染后才排上，须分两步推进
-    expect(h.backend.reports.at(-1)).toEqual({ sessionId: "session-2", lastToastSeq: 1, lastRevision: 1 });
+    expect(h.backend.reports.at(-1)).toEqual({ surfaceEpoch: "11111111111111111111111111111111", sessionId: "session-2", lastToastSeq: 1, lastRevision: 1 });
   });
 
   it("补拉在途时收到有效新一轮：迟到的空结果不擦掉它", async () => {
@@ -200,7 +200,7 @@ describe("会话不合（stale_state + null）", () => {
     await h.step(0, () => h.backend.answers[0].resolve({ result: "stale_state", toast: null }));
     const second = nextRound(h.first, 2, h.clock.now());
     await h.step(0, () => h.backend.emit(second));
-    await h.step(0, () => h.backend.pulls[0].resolve({ toast: null }));
+    await h.step(0, () => h.backend.pulls[0].resolve({ surfaceEpoch: "11111111111111111111111111111111", toast: null }));
     expect(h.card()).not.toBeNull();
   });
 
@@ -209,7 +209,7 @@ describe("会话不合（stale_state + null）", () => {
     const second = nextRound(h.first, 2, h.clock.now());
     await h.step(0, () => h.backend.emit(second));
     await h.step(0, () => h.backend.answers[0].resolve({ result: "stale_state", toast: null }));
-    await h.step(0, () => h.backend.pulls[0].resolve({ toast: null }));
+    await h.step(0, () => h.backend.pulls[0].resolve({ surfaceEpoch: "11111111111111111111111111111111", toast: null }));
     expect(h.card()).not.toBeNull();
   });
 
@@ -217,7 +217,7 @@ describe("会话不合（stale_state + null）", () => {
     const h = await hostWithFirstReportInFlight();
     await h.step(0, () => h.backend.answers[0].resolve({ result: "stale_state", toast: null }));
     const fresh = { ...nextRound(h.first, 1, h.clock.now()), sessionId: "session-2" };
-    await h.step(0, () => h.backend.pulls[0].resolve({ toast: fresh }));
+    await h.step(0, () => h.backend.pulls[0].resolve({ surfaceEpoch: "11111111111111111111111111111111", toast: fresh }));
     expect(h.card()).not.toBeNull();
   });
 });
@@ -242,7 +242,7 @@ describe("会话复位后旧会话的迟到响应", () => {
     await flush();
     backend.answers[0].resolve({ result: "stale_state", toast: null });
     await flush();
-    backend.pulls[0].resolve({ toast: null });
+    backend.pulls[0].resolve({ surfaceEpoch: "11111111111111111111111111111111", toast: null });
     await flush();
     expect(controller.inspect()).toMatchObject({ toast: null, pendingUndoToastId: null });
 
@@ -270,7 +270,7 @@ describe("同轮到期推进后补报（用户 12-15 决定：不加定时器，
     const answers: ReportToastSurfaceEmptyResponse[] = [];
     let emit: (toast: AutoFitToastSnapshot) => void = () => undefined;
     const client: AutoFitToastClient = {
-      getToastState: async () => ({ toast: first }),
+      getToastState: async () => ({ toast: first, surfaceEpoch: "11111111111111111111111111111111" }),
       onToastChanged: async (handler) => {
         emit = handler;
         return () => undefined;
@@ -377,7 +377,7 @@ describe("同轮到期推进后补报（用户 12-15 决定：不加定时器，
     let emit: (toast: AutoFitToastSnapshot) => void = () => undefined;
     const controller = new AutoFitToastController({
       client: {
-        getToastState: async () => ({ toast: first }),
+        getToastState: async () => ({ toast: first, surfaceEpoch: "11111111111111111111111111111111" }),
         onToastChanged: async (handler) => {
           emit = handler;
           return () => undefined;
@@ -408,7 +408,7 @@ describe("同轮到期推进后补报（用户 12-15 决定：不加定时器，
     clock.advance(6000);
     controller.reportSurfaceEmpty();
     await flush();
-    expect(reports).toEqual([{ sessionId: first.sessionId, lastToastSeq: 2, lastRevision: 2 }]);
+    expect(reports).toEqual([{ surfaceEpoch: "11111111111111111111111111111111", sessionId: first.sessionId, lastToastSeq: 2, lastRevision: 2 }]);
     controller.dispose();
   });
 });
@@ -446,7 +446,7 @@ describe("可信拉取换会话时隔离旧会话（#189 第三轮）", () => {
     h.backend.answers[0].resolve({ result: "stale_state", toast: null });
     await flush();
     const fresh = freshSession(h.first, h.clock.now());
-    h.backend.pulls[0].resolve({ toast: fresh });
+    h.backend.pulls[0].resolve({ surfaceEpoch: "11111111111111111111111111111111", toast: fresh });
     await flush();
     expect(h.controller.view()).toMatchObject({ kind: "shown", toastId: "toast-1", undoPending: false });
     expect(h.controller.inspect()).toMatchObject({ pendingUndoToastId: null, toast: { sessionId: "session-2" } });
@@ -468,7 +468,7 @@ describe("可信拉取换会话时隔离旧会话（#189 第三轮）", () => {
     h.backend.answers[0].resolve({ result: "stale_state", toast: null });
     await flush();
     const fresh = freshSession(h.first, h.clock.now());
-    h.backend.pulls[0].resolve({ toast: fresh });
+    h.backend.pulls[0].resolve({ surfaceEpoch: "11111111111111111111111111111111", toast: fresh });
     await flush();
     h.backend.undos[0].resolve({
       result: "undone",
@@ -485,7 +485,7 @@ describe("可信拉取换会话时隔离旧会话（#189 第三轮）", () => {
     h.backend.answers[0].resolve({ result: "stale_state", toast: null });
     await flush();
     // 新会话同号同修订，水位数字与旧会话已报的 (1,1) 相同。
-    h.backend.pulls[0].resolve({ toast: freshSession(h.first, h.clock.now()) });
+    h.backend.pulls[0].resolve({ surfaceEpoch: "11111111111111111111111111111111", toast: freshSession(h.first, h.clock.now()) });
     await flush();
     h.clock.advance(LIFETIME_MS);
     h.controller.reportSurfaceEmpty();
@@ -549,9 +549,9 @@ describe("对账拉取在途时收到跨会话推送（Sonnet P3）", () => {
     const fresh = freshSession(h.first, h.clock.now());
     await h.step(0, () => h.backend.emit(fresh)); // 错会话推送：按契约拒绝
     expect(h.card()).toBeNull();
-    await h.step(0, () => h.backend.pulls[0].resolve({ toast: null }));
+    await h.step(0, () => h.backend.pulls[0].resolve({ surfaceEpoch: "11111111111111111111111111111111", toast: null }));
     expect(h.backend.pulls).toHaveLength(2);
-    await h.step(0, () => h.backend.pulls[1].resolve({ toast: fresh }));
+    await h.step(0, () => h.backend.pulls[1].resolve({ surfaceEpoch: "11111111111111111111111111111111", toast: fresh }));
     expect(h.card()).not.toBeNull();
   });
 
@@ -559,8 +559,8 @@ describe("对账拉取在途时收到跨会话推送（Sonnet P3）", () => {
     const h = await hostWithFirstReportInFlight();
     await h.step(0, () => h.backend.answers[0].resolve({ result: "stale_state", toast: null }));
     await h.step(0, () => h.backend.emit(freshSession(h.first, h.clock.now())));
-    await h.step(0, () => h.backend.pulls[0].resolve({ toast: null }));
-    await h.step(0, () => h.backend.pulls[1].resolve({ toast: null }));
+    await h.step(0, () => h.backend.pulls[0].resolve({ surfaceEpoch: "11111111111111111111111111111111", toast: null }));
+    await h.step(0, () => h.backend.pulls[1].resolve({ surfaceEpoch: "11111111111111111111111111111111", toast: null }));
     await h.step(LIFETIME_MS);
     expect(h.backend.pulls).toHaveLength(2);
     expect(h.card()).toBeNull();
@@ -569,7 +569,7 @@ describe("对账拉取在途时收到跨会话推送（Sonnet P3）", () => {
   it("对账期间没有跨会话推送：空补拉后不额外拉取", async () => {
     const h = await hostWithFirstReportInFlight();
     await h.step(0, () => h.backend.answers[0].resolve({ result: "stale_state", toast: null }));
-    await h.step(0, () => h.backend.pulls[0].resolve({ toast: null }));
+    await h.step(0, () => h.backend.pulls[0].resolve({ surfaceEpoch: "11111111111111111111111111111111", toast: null }));
     expect(h.backend.pulls).toHaveLength(1);
   });
 });

@@ -149,14 +149,14 @@ describe("#244 高度报告增量样例：模拟后端的判序", () => {
 
 describe("#244 模拟后端默认是旧后端", () => {
   it("拉取不带文档代次，高度命令按未注册拒绝", async () => {
-    const backend = new MockAutoFitBackend({ schedule: null });
+    const backend = new MockAutoFitBackend({ schedule: null, legacySurfaceEpoch: true });
     const client = backend.toastClient();
     expect(await client.getToastState()).not.toHaveProperty("surfaceEpoch");
     await expect(client.reportToastSurfaceHeight?.(positive)).rejects.toMatchObject({ code: "not_implemented" });
   });
 
   it("启用后拉取带代次，按当前水位接受报告", async () => {
-    const backend = new MockAutoFitBackend({ schedule: null });
+    const backend = new MockAutoFitBackend({ schedule: null, legacySurfaceEpoch: true });
     backend.surfaceHeight.enable("0123456789abcdef0123456789abcdef");
     const client = backend.toastClient();
     const pulled = await client.getToastState();

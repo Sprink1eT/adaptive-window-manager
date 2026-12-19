@@ -311,7 +311,7 @@ describe("逐卡关闭（#214）", () => {
     expect(h.controller.view().kind).toBe("hidden");
   });
 
-  it("关闭命令失败：只在本地移除，之后不再发", async () => {
+  it("一次不明错误不阻止用户关闭后续卡", async () => {
     let sent = 0;
     const h = await setup((base) => ({
       ...base,
@@ -325,7 +325,7 @@ describe("逐卡关闭（#214）", () => {
     expect(h.errors).toContain("dismiss_auto_fit_toast");
     await step(() => h.backend.fitNewWindow(SIZE));
     await step(() => h.controller.dismissCurrent());
-    expect(sent).toBe(1);
+    expect(sent).toBe(2);
     expect(h.controller.view().kind).toBe("hidden");
   });
 });

@@ -131,7 +131,7 @@ describe("保留项 1：首次同步失败后的有限重试", () => {
     expect(stats).toMatchObject({ subscribes: 1, pulls: 1, liveListeners: 0 });
   });
 
-  it("重试等待期间来了推送：以推送为准，不再拉取", async () => {
+  it("重试等待期间来了推送：保留推送并拉取宿主代次", async () => {
     const { clock, backend } = setup({ initialToast: null });
     const { client, stats } = scripted(backend, { pull: ["fail"] });
     const { reports } = mountHost(client, clock);
@@ -142,7 +142,7 @@ describe("保留项 1：首次同步失败后的有限重试", () => {
     });
     expect(reports).toEqual([true]);
     await advance(clock, TOTAL_RETRY_MS);
-    expect(stats.pulls).toBe(1);
+    expect(stats.pulls).toBe(2);
   });
 
   it("重试拉取在途时来了新提示：迟到的旧拉取结果不覆盖新提示", async () => {

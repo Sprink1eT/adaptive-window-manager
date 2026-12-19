@@ -35,33 +35,12 @@ export interface Retained {
   /** 旧普通卡的本地倒计时（#214），沿用被取代前最后一份 shown 快照的截止与暂停。 */
   timeline: ToastTimeline | null;
   lifetimeMs: number | undefined;
+  pendingLeaveAtMs?: number;
+  localTimelineTouched?: boolean;
 }
 
-export interface ToastControllerDeps {
-  client: AutoFitToastClient;
-  /** 本地时钟（Unix 毫秒），只用来判断截止时刻是否已到，不用于判序。 */
-  now?: () => number;
-  /** 定时器，返回取消函数。 */
-  setTimer?: (callback: () => void, delayMs: number) => () => void;
-  /** “已撤销”停留时长（ADR 0010：1 秒后淡出）。 */
-  undoneHoldMs?: number;
-  /** 淡出时长；减少动画时为 0。传函数时每次淡出前现取，跟随系统设置变化。 */
-  fadeMs?: number | (() => number);
-  /** 命令失败（网络/契约错误）的报告口，不含负载内容。 */
-  onError?: (operation: string, error: unknown) => void;
-}
-
-export interface Target {
-  toastId: string;
-  toastSeq: number;
-}
-
-/** 空面报告去重用的水位。 */
-export interface SurfaceMark {
-  sessionId: string;
-  toastSeq: number;
-  revision: number;
-}
+import type { ToastControllerDeps, Target, SurfaceMark } from "./toast-controller-types";
+export type { ToastControllerDeps, Target, SurfaceMark } from "./toast-controller-types";
 
 import { sameMark, defaultTimer } from "./toast-controller-utils";
 
@@ -142,6 +121,9 @@ export abstract class ToastControllerBase {
 
   /** 用户点 × 关过的 toastId（#214）：之后同一 toastId 的推送、拉取和迟到响应都不再显示。 */
   protected closedIds = new Set<string>();
+  protected readonly endedRetained = new Map<string, number>();
+  protected readonly unconfirmedDismissed = new Set<string>();
+  protected actionVersion = 0;
   /** 关闭命令可用；首次调用失败即停用，之后 × 只在本地移除。 */
   protected dismissAvailable = true;
   /** 租约（#214）：可用标志与下一次续租的定时器。 */
@@ -204,18 +186,22 @@ export abstract class ToastControllerBase {
       }
       this.unsubscribe = unsubscribe;
     }
-    if (this.synced) {
-      // 重试等待期间已接受过推送：已有权威结果，不再拉取。
+    if (this.synced && this.surfaceEpoch !== null) {
+      // 已接受推送但尚未获取宿主代次时，仍需可信拉取。
       return;
     }
     this.pullPending = true;
     this.pushAdvancedDuringSync = false;
     const wakeAtPull = this.pushWake;
+    const sessionAtPull = this.sessionEpoch;
+    const actionAtPull = this.actionVersion;
     try {
       const response = await this.client.getToastState();
-      if (!this.disposed) {
+      if (!this.disposed && sessionAtPull === this.sessionEpoch) {
         this.adoptEpoch(response.surfaceEpoch, response.toast !== null, wakeAtPull);
         this.applyPull(response.toast);
+        if (this.pushWake === wakeAtPull && this.actionVersion === actionAtPull) this.applyReconnectFailures(response.retainedFailures);
+        this.armLease();
         this.notifyHeight();
       }
     } catch (error) {
@@ -423,6 +409,7 @@ export abstract class ToastControllerBase {
       !this.surfaceReportAvailable ||
       this.surfaceReportInFlight ||
       !this.synced ||
+      this.surfaceEpoch === null ||
       !this.hostSurfaceEmpty
     ) {
       return;
@@ -439,7 +426,7 @@ export abstract class ToastControllerBase {
     if (sameMark(mark, this.surfaceReportedMark)) {
       return;
     }
-    const sent = { sessionId: high.sessionId, lastToastSeq: high.toastSeq, lastRevision: high.revision };
+    const sent = { sessionId: high.sessionId, surfaceEpoch: this.surfaceEpoch, lastToastSeq: high.toastSeq, lastRevision: high.revision };
     const epoch = this.sessionEpoch;
     this.surfaceReportedMark = mark;
     this.surfaceReportInFlight = true;
@@ -515,6 +502,7 @@ export abstract class ToastControllerBase {
     this.reconcilePending = true;
     this.wrongSessionPushDuringReconcile = false;
     const wakeAtPull = this.pushWake;
+    const actionAtPull = this.actionVersion;
     const epochAtPull = this.surfaceEpoch;
     const sessionAtPull = this.high?.sessionId ?? null;
     return this.client.getToastState().then(
@@ -533,6 +521,8 @@ export abstract class ToastControllerBase {
               : null;
         if (pulled.toast !== null) {
           this.applyPull(pulled.toast);
+          if (this.pushWake === wakeAtPull && this.actionVersion === actionAtPull) this.applyReconnectFailures(pulled.retainedFailures);
+          this.armLease();
         } else if (retiring !== null) {
           const missedPush = this.wrongSessionPushDuringReconcile;
           this.isolateSession();
@@ -580,10 +570,14 @@ export abstract class ToastControllerBase {
     this.cancelExpiry?.();
     this.cancelExpiry = null;
     this.closedIds = new Set();
+    this.endedRetained.clear();
+    this.unconfirmedDismissed.clear();
     this.clearUndone();
     this.resetHover();
   }
 
+  protected abstract armLease(): void;
+  protected abstract applyReconnectFailures(failures: AutoFitToastSnapshot[] | undefined): void;
   abstract applyPush(incoming: AutoFitToastSnapshot): void;
   abstract applyPull(incoming: AutoFitToastSnapshot | null): void;
   protected abstract accept(incoming: AutoFitToastSnapshot): void;

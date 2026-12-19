@@ -21,7 +21,7 @@ describe("模拟后端与共享样例", () => {
   it("get_auto_fit_state / get_auto_fit_toast_state 与样例一致", async () => {
     const backend = backendAt(new ManualClock(1760000002000));
     expect(await backend.mainClient().getAutoFitState()).toEqual(fixture.commands.get_auto_fit_state.response);
-    expect(await backend.toastClient().getToastState()).toEqual(fixture.commands.get_auto_fit_toast_state.response);
+    expect(await backend.toastClient().getToastState()).toEqual({ ...(fixture.commands.get_auto_fit_toast_state.response as Record<string, unknown>), surfaceEpoch: "11111111111111111111111111111111", retainedFailures: [] });
   });
 
   it("undo_auto_fit_toast 与样例一致", async () => {
@@ -59,7 +59,7 @@ describe("模拟后端与共享样例", () => {
     const backend = backendAt(new ManualClock(1760000011000));
     const command = fixture.commands.report_toast_surface_empty;
     expect(
-      await backend.toastClient().reportToastSurfaceEmpty(parseReportToastSurfaceEmptyRequest(command.request)),
+      await backend.toastClient().reportToastSurfaceEmpty(parseReportToastSurfaceEmptyRequest({ ...(command.request as Record<string, unknown>), surfaceEpoch: "11111111111111111111111111111111" })),
     ).toEqual(command.response);
     expect(backend.surfaceHiddenCount).toBe(1);
   });
@@ -67,7 +67,7 @@ describe("模拟后端与共享样例", () => {
   it("report_toast_surface_empty 的各结果变体与样例一致", async () => {
     const variants = fixture.command_variants.report_toast_surface_empty;
     const report = (backend: MockAutoFitBackend, lastToastSeq: number, lastRevision: number, sessionId = "session-1") =>
-      backend.toastClient().reportToastSurfaceEmpty({ sessionId, lastToastSeq, lastRevision });
+      backend.toastClient().reportToastSurfaceEmpty({ surfaceEpoch: "11111111111111111111111111111111", sessionId, lastToastSeq, lastRevision });
 
     // 未到期：still_active，不隐藏。
     const early = backendAt(new ManualClock(1760000002000));

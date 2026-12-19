@@ -116,7 +116,11 @@ async function subscribe<T>(
 
 export class TauriAutoFitToastClient implements AutoFitToastClient {
   getToastState(): Promise<GetAutoFitToastStateResponse> {
-    return call("get_auto_fit_toast_state", {}, parseGetAutoFitToastStateResponse);
+    const epoch = (window as Window & { __awmSurfaceEpoch?: unknown }).__awmSurfaceEpoch;
+    return call("get_auto_fit_toast_state", typeof epoch === "string" ? { surfaceEpoch: epoch } : {}, parseGetAutoFitToastStateResponse).then((response) => {
+      if (response.surfaceEpoch !== undefined && response.surfaceEpoch !== epoch) throw invalidResponseError();
+      return response;
+    });
   }
 
   undoToast(request: UndoAutoFitToastRequest): Promise<UndoAutoFitToastResponse> {

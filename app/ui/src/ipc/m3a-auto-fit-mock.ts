@@ -180,6 +180,7 @@ export class MockAutoFitBackend extends MockAutoFitBackendBase {
     const decision = decideLease(
       {
         sessionId: this.state.sessionId,
+        surfaceEpoch: this.surfaceHeight.epoch ?? "11111111111111111111111111111111",
         latest: latest === null ? null : [latest.toastSeq, latest.revision],
         fallbackDeadlineMs: this.fallbackDeadlineMs,
       },
@@ -197,7 +198,7 @@ export class MockAutoFitBackend extends MockAutoFitBackendBase {
    * 契约检查顺序 ③~⑥（①鉴权、②形状由真实后端负责）：会话、水位精确对比、shown 到期推进、相位判定。
    */
   protected reportSurfaceEmpty(request: ReportToastSurfaceEmptyRequest): ReportToastSurfaceEmptyResponse {
-    if (request.sessionId !== this.state.sessionId) {
+    if (request.surfaceEpoch !== (this.surfaceHeight.epoch ?? "11111111111111111111111111111111") || request.sessionId !== this.state.sessionId) {
       return { result: "stale_state", toast: null };
     }
     const toast = this.latest;
@@ -398,7 +399,7 @@ export class MockAutoFitBackend extends MockAutoFitBackendBase {
   /** 没有卡占用提示面时布防 65 秒兜底。真实后端在原生端计时。 */
   protected armFallback(): void {
     const toast = this.latest;
-    if (toast === null || needsSurface(toast) || this.hasUndismissedFailure()) {
+    if (toast === null || (needsSurface(toast) && !this.hasUndismissedFailure())) {
       this.fallbackDeadlineMs = null;
     } else if (this.fallbackDeadlineMs === null) {
       this.fallbackDeadlineMs = Math.max(this.now(), toast.issuedAtMs + 65000);

@@ -39,7 +39,12 @@ export class AutoFitToastController extends ToastControllerBase {
     if (entry === undefined || entry.timeline === null) {
       return;
     }
-    const next = step(entry.timeline, this.now());
+    const at = this.now();
+    entry.localTimelineTouched = true;
+    if (step === releaseTimeline && entry.timeline.hold === null) {
+      entry.pendingLeaveAtMs = at;
+    }
+    const next = step(entry.timeline, at);
     if (next.kind === "already_held" || next.kind === "already_released") {
       return;
     }
@@ -59,6 +64,7 @@ export class AutoFitToastController extends ToastControllerBase {
     if (kind === "shown" && this.undoTarget?.toastId === toast.toastId) {
       return;
     }
+    this.actionVersion += 1;
     this.closedIds.add(toast.toastId);
     this.resetHover();
     this.render();
@@ -73,6 +79,7 @@ export class AutoFitToastController extends ToastControllerBase {
     }
     entry.cancelTimer?.();
     this.retained = this.retained.filter((item) => item !== entry);
+    this.actionVersion += 1;
     this.closedIds.add(toastId);
     this.render();
     if (entry.kind === "failed") {
@@ -84,6 +91,7 @@ export class AutoFitToastController extends ToastControllerBase {
   protected sendDismiss(snapshot: AutoFitToastSnapshot, attempt: number): void {
     const dismiss = this.client.dismissToast;
     if (dismiss === undefined || !this.dismissAvailable) {
+      if (snapshot.phase === "undo_failed") this.unconfirmedDismissed.add(snapshot.toastId);
       return;
     }
     const target = { toastId: snapshot.toastId, toastSeq: snapshot.toastSeq };
@@ -101,6 +109,10 @@ export class AutoFitToastController extends ToastControllerBase {
             return;
           }
           const incoming = response.toast;
+          if (response.result === "stale_state" && snapshot.phase === "undo_failed" &&
+              (incoming === null || incoming.toastId !== target.toastId)) {
+            this.unconfirmedDismissed.add(snapshot.toastId);
+          }
           if (incoming !== null) {
             this.noteDismissLanded(incoming);
           }
@@ -117,6 +129,8 @@ export class AutoFitToastController extends ToastControllerBase {
               (incoming.phase === "shown" || incoming.phase === "undo_failed");
             if (retry) {
               this.sendDismiss(incoming, attempt + 1);
+            } else if (response.result === "stale_state" && attempt >= 2 && snapshot.phase === "undo_failed") {
+              this.unconfirmedDismissed.add(snapshot.toastId);
             }
           }
           this.render();
@@ -125,7 +139,11 @@ export class AutoFitToastController extends ToastControllerBase {
           if (this.disposed || epoch !== this.sessionEpoch) {
             return;
           }
-          this.dismissAvailable = false;
+          if (snapshot.phase === "undo_failed") this.unconfirmedDismissed.add(snapshot.toastId);
+          if (typeof error === "object" && error !== null && "code" in error && error.code === "not_implemented" &&
+              "command" in error && error.command === "dismiss_auto_fit_toast") {
+            this.dismissAvailable = false;
+          }
           this.onError("dismiss_auto_fit_toast", error);
         },
       );
@@ -216,9 +234,36 @@ export class AutoFitToastController extends ToastControllerBase {
       );
   }
 
+  /** 重连列表只补当前可信水位前的失败卡；缺列表不推断已关闭。 */
+  protected applyReconnectFailures(failures: AutoFitToastSnapshot[] | undefined): void {
+    if (failures === undefined || this.high === null) return;
+    for (const snapshot of failures) {
+      if (snapshot.sessionId === this.high.sessionId && this.unconfirmedDismissed.has(snapshot.toastId) &&
+          (this.endedRetained.get(snapshot.toastId) ?? 0) < snapshot.revision) {
+        this.closedIds.delete(snapshot.toastId);
+        this.unconfirmedDismissed.delete(snapshot.toastId);
+      }
+      if (snapshot.sessionId !== this.high.sessionId || snapshot.toastSeq > this.high.toastSeq ||
+          snapshot.phase !== "undo_failed" || snapshot.dismissed === true || this.closedIds.has(snapshot.toastId) || (this.endedRetained.get(snapshot.toastId) ?? 0) >= snapshot.revision ||
+          snapshot.toastId === this.toast?.toastId) continue;
+      const existing = this.retained.find((entry) => entry.snapshot.toastId === snapshot.toastId);
+      if (existing !== undefined) {
+        if (existing.kind === "failed" && snapshot.revision > existing.snapshot.revision) existing.snapshot = snapshot;
+        continue;
+      }
+      this.retained.push({snapshot, kind:"failed", cancelTimer:null, openPending:false, sendFailed:false, timeline:null, lifetimeMs:undefined});
+    }
+    this.retained.sort((a,b) => a.snapshot.toastSeq - b.snapshot.toastSeq);
+    this.render();
+  }
+
   // ---- 后端来的快照 ----
 
   applyPush(incoming: AutoFitToastSnapshot): void {
+    if (this.high !== null && incoming.sessionId === this.high.sessionId && incoming.toastSeq < this.high.toastSeq &&
+        (incoming.phase === "closed" || incoming.dismissed === true)) {
+      this.endedRetained.set(incoming.toastId, Math.max(this.endedRetained.get(incoming.toastId) ?? 0, incoming.revision));
+    }
     this.noteDismissLanded(incoming);
     if (this.updateRetained(incoming)) {
       this.render();
@@ -594,6 +639,23 @@ export class AutoFitToastController extends ToastControllerBase {
             return;
           }
           this.hoverStaleCount = response.result === "stale_state" ? this.hoverStaleCount + 1 : 0;
+          const incoming = response.toast;
+          const retained = this.retained.find((item) => item.kind === "superseded" && item.snapshot.toastId === target.toastId && item.snapshot.toastSeq === target.toastSeq && item.snapshot.sessionId === toast.sessionId);
+          if (action === "hold" && response.result === "held" && incoming !== null &&
+              incoming.sessionId === toast.sessionId && incoming.toastId === target.toastId &&
+              incoming.toastSeq === target.toastSeq && incoming.undoToken === toast.undoToken &&
+              incoming.revision === toast.revision + 1 && incoming.held && incoming.hold !== undefined &&
+              incoming.expiresAtMs !== null && retained?.timeline !== null && retained !== undefined &&
+              retained.timeline.hold === null && retained.timeline.expiresAtMs === toast.expiresAtMs &&
+              !this.closedIds.has(target.toastId) &&
+              (!retained.localTimelineTouched || retained.pendingLeaveAtMs !== undefined)) {
+            const timeline = { expiresAtMs: incoming.expiresAtMs, hold: incoming.hold };
+            retained.timeline = retained.pendingLeaveAtMs === undefined
+              ? timeline
+              : releaseTimeline(timeline, retained.pendingLeaveAtMs).timeline;
+            this.armRetainedTimer(retained);
+            this.render();
+          }
           this.applyResponse(response.toast, target);
           this.pumpHover();
         },
@@ -702,6 +764,7 @@ export class AutoFitToastController extends ToastControllerBase {
       this.client.renewToastSurfaceLease !== undefined &&
       this.synced &&
       this.high !== null &&
+      this.surfaceEpoch !== null &&
       !isToastSurfaceEmpty(this.lastView, this.retainedCache);
     if (!needed) {
       this.cancelLease?.();
@@ -717,11 +780,11 @@ export class AutoFitToastController extends ToastControllerBase {
     this.cancelLease = null;
     const renew = this.client.renewToastSurfaceLease;
     const high = this.high;
-    if (this.disposed || renew === undefined || high === null || !this.leaseAvailable) {
+    if (this.disposed || renew === undefined || high === null || this.surfaceEpoch === null || !this.leaseAvailable) {
       return;
     }
     renew
-      .call(this.client, { sessionId: high.sessionId, lastToastSeq: high.toastSeq, lastRevision: high.revision })
+      .call(this.client, { sessionId: high.sessionId, surfaceEpoch: this.surfaceEpoch, lastToastSeq: high.toastSeq, lastRevision: high.revision })
       .then(
         () => undefined,
         (error: unknown) => {

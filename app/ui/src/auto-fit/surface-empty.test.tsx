@@ -109,7 +109,7 @@ describe("空面隐藏通知：何时报告", () => {
     await advance(h.clock, 9000); // ISSUED + 10000：后端推送 expired（修订 2）
     expect(h.controller.view().kind).toBe("hidden");
     await step(() => h.controller.reportSurfaceEmpty());
-    expect(h.reports).toEqual([{ sessionId: "session-1", lastToastSeq: 1, lastRevision: 2 }]);
+    expect(h.reports).toEqual([{ surfaceEpoch: "11111111111111111111111111111111", sessionId: "session-1", lastToastSeq: 1, lastRevision: 2 }]);
     expect(h.backend.surfaceHiddenCount).toBe(1);
   });
 
@@ -133,7 +133,7 @@ describe("空面隐藏通知：何时报告", () => {
     await step(() => h.controller.reportSurfaceEmpty());
     const latest = (await h.backend.toastClient().getToastState()).toast as AutoFitToastSnapshot;
     expect(h.reports).toEqual([
-      { sessionId: "session-1", lastToastSeq: latest.toastSeq, lastRevision: latest.revision },
+      { surfaceEpoch: "11111111111111111111111111111111", sessionId: "session-1", lastToastSeq: latest.toastSeq, lastRevision: latest.revision },
     ]);
     expect(h.backend.surfaceHiddenCount).toBe(1);
   });

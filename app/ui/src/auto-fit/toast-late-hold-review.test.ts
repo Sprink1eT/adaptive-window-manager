@@ -49,8 +49,8 @@ describe("ae773e4 delayed hold and dismiss reply", () => {
       expect(observed).toMatchObject({countdown:{expiresAtMs:T+40000,hold:{startedAtMs:T+1000,remainingMs:9000}}});
       expect(afterLeave).toMatchObject({countdown:{expiresAtMs:T+15000,hold:null}});
     } else {
-      expect(observed).toMatchObject({countdown:{expiresAtMs:T+10000,hold:null}});
-      expect(afterLeave).toMatchObject({countdown:{expiresAtMs:T+10000,hold:null}});
+      expect(observed).toMatchObject({countdown:{expiresAtMs:T+40000,hold:{startedAtMs:T+1000,remainingMs:9000}}});
+      expect(afterLeave).toMatchObject({countdown:{expiresAtMs:T+15000,hold:null}});
     }
     expect(controller.view()).toMatchObject({kind:"shown",toastId:"toast-2"});
     controller.dispose();

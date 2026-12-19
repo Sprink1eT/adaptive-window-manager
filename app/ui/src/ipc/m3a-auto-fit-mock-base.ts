@@ -50,6 +50,7 @@ export interface MockAutoFitBackendOptions {
   initialState?: AutoFitSnapshot;
   /** 初始提示，默认取样例 get_auto_fit_toast_state 响应；null 表示本会话未签发过。 */
   initialToast?: AutoFitToastSnapshot | null;
+  legacySurfaceEpoch?: boolean;
 }
 
 /** 模拟失败时 main 的 UndoState 里放的虚构原因码（只给主窗，提示窗看不到）。 */
@@ -92,6 +93,7 @@ export abstract class MockAutoFitBackendBase {
   protected readonly now: () => number;
   protected readonly schedule: ((callback: () => void, delayMs: number) => () => void) | null;
   protected readonly lifetimeMs: number;
+  protected readonly legacySurfaceEpoch: boolean;
   protected state: AutoFitSnapshot;
   protected latest: AutoFitToastSnapshot | null;
   /** 墓碑表：本会话每一轮提示按 toastId 索引的最新快照。 */
@@ -122,6 +124,7 @@ export abstract class MockAutoFitBackendBase {
   protected readonly openMainHandlers = new Set<() => void>();
 
   constructor(options: MockAutoFitBackendOptions = {}) {
+    this.legacySurfaceEpoch = options.legacySurfaceEpoch ?? false;
     this.now = options.nowMs ?? (() => Date.now());
     this.schedule =
       options.schedule === undefined
@@ -143,11 +146,14 @@ export abstract class MockAutoFitBackendBase {
 
   /** 提示窗视角的客户端（只含提示的 4 条命令与提示事件）。 */
   toastClient(): AutoFitToastClient {
+    const clientEpoch = this.surfaceHeight.epoch ?? (this.legacySurfaceEpoch ? null : "11111111111111111111111111111111");
     return {
       getToastState: () =>
         this.reply(() => {
-          const epoch = this.surfaceHeight.epoch;
-          return epoch === null ? { toast: this.latestCopy() } : { toast: this.latestCopy(), surfaceEpoch: epoch };
+          const activeEpoch = this.surfaceHeight.epoch ?? (this.legacySurfaceEpoch ? null : "11111111111111111111111111111111");
+          const epoch = clientEpoch === activeEpoch ? clientEpoch : null;
+          const retainedFailures = [...this.tombstones.values()].filter((toast) => toast.phase === "undo_failed" && toast.dismissed !== true).sort((a,b) => a.toastSeq - b.toastSeq).map(clone);
+          return epoch === null ? { toast: this.latestCopy() } : { toast: this.latestCopy(), surfaceEpoch: epoch, retainedFailures };
         }),
       undoToast: (request) => this.reply(() => this.undo(request)),
       setToastHold: (request) => this.reply(() => this.hold(request)),

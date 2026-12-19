@@ -36,6 +36,17 @@ describe("late hold counterexamples",()=>{
       h.controller.clickUndo(); await flush(); expect(h.undos).toEqual(["toast-2"]); h.controller.dispose();
     });
   }
+  it("leave before late hold reply releases at actual leave instant", async()=>{
+    const h=await setup(); h.clock.advance(5000); h.backend.fitNewWindow(); await flush();
+    h.clock.advance(1000); h.controller.pointerLeaveRetained("toast-1"); h.clock.advance(1000); h.reply(); await flush();
+    expect(h.controller.retainedViews()[0]).toMatchObject({countdown:{expiresAtMs:T+16000,hold:null}}); h.controller.dispose();
+  });
+  it("leave and re-enter before late reply never overwrites newer local interaction", async()=>{
+    const h=await setup(); h.clock.advance(5000);h.backend.fitNewWindow();await flush();
+    h.controller.pointerLeaveRetained("toast-1");h.controller.pointerEnterRetained("toast-1");
+    const before=h.controller.retainedViews();h.reply();await flush();
+    expect(h.controller.retainedViews()).toEqual(before);h.controller.dispose();
+  });
   it("old response and push after trusted session change do not revive old card",async()=>{
     const h=await setup(); h.controller.applyPull({...sampleToast(),sessionId:"new-session",toastId:"new-toast"}); await flush();
     h.reply(); await flush(); expect(h.controller.view()).toMatchObject({kind:"shown",toastId:"new-toast"});
