@@ -1,4 +1,4 @@
-import type { AutoFitHoldAction, AutoFitToastSnapshot } from "../ipc/m3a-auto-fit-shapes";
+import type { AutoFitHoldAction, AutoFitToastSnapshot, GetAutoFitToastStateResponse } from "../ipc/m3a-auto-fit-shapes";
 import { MAX_STACKED_TOASTS, type Retained, type Target } from "./toast-controller-base";
 import { ToastControllerView } from "./toast-controller-view";
 import { PendingHoverTiming, type HeldToastTimeline } from "./toast-hover-timing";
@@ -14,6 +14,11 @@ interface HoverRequest {
 interface RetiredHold {
   request: HoverRequest;
   entry: Retained;
+}
+
+interface HoverBeforeEpochChange {
+  request: HoverRequest;
+  readback: "idle" | "reading" | "queued" | "trailing";
 }
 
 function sameCard(a: AutoFitToastSnapshot, b: AutoFitToastSnapshot): boolean {
@@ -50,7 +55,7 @@ export abstract class ToastControllerHover extends ToastControllerView {
   private currentHover: HoverRequest | null = null;
   // 已确认的 hold 仍需要把手势计时交给旧卡，但不再占用当前命令槽。
   private confirmedCurrentHold: HoverRequest | null = null;
-  private hoverBeforeEpochChange: { request: HoverRequest; checked: boolean } | null = null;
+  private hoverBeforeEpochChange: HoverBeforeEpochChange | null = null;
   // 提示面只保留一张旧普通卡；即使旧截止已到，也只保留这一个待确认位置。
   private retiredHold: RetiredHold | null = null;
 
@@ -106,7 +111,7 @@ export abstract class ToastControllerHover extends ToastControllerView {
 
   protected clearHoverRequests(surfaceChanged = false): void {
     const old = this.currentHover ?? this.hoverBeforeEpochChange?.request;
-    this.hoverBeforeEpochChange = surfaceChanged && old != null ? { request: old, checked: false } : null;
+    this.hoverBeforeEpochChange = surfaceChanged && old != null ? { request: old, readback: "idle" } : null;
     this.currentHover = null;
     this.confirmedCurrentHold = null;
     this.retiredHold = null;
@@ -139,16 +144,34 @@ export abstract class ToastControllerHover extends ToastControllerView {
     if (this.retiredHold !== null && sameCard(this.retiredHold.request.toast, incoming)) return true;
     if (this.toast === null || !sameCard(this.toast, incoming) || this.decide(incoming) !== "accept") return false;
     const epoch = this.surfaceEpoch;
-    if (epoch !== null && !previous.checked) {
-      previous.checked = true;
-      void this.client.getToastState().then(({ toast, surfaceEpoch }) => {
-        if (this.hoverBeforeEpochChange !== previous || this.surfaceEpoch !== epoch || surfaceEpoch !== epoch ||
-            toast === null || !confirmsHover(previous.request, toast) || this.decide(toast) !== "accept") return;
+    if (epoch === null) return true;
+    if (previous.readback === "idle") this.readAmbiguousHover(previous, incoming, epoch, "reading");
+    else if (previous.readback === "reading") previous.readback = "queued";
+    return true;
+  }
+
+  private readAmbiguousHover(
+    previous: HoverBeforeEpochChange,
+    incoming: AutoFitToastSnapshot,
+    epoch: string,
+    readback: "reading" | "trailing",
+  ): void {
+    previous.readback = readback;
+    const finish = (response?: GetAutoFitToastStateResponse) => {
+      const queued = previous.readback === "queued";
+      previous.readback = "idle";
+      if (this.hoverBeforeEpochChange !== previous || this.surfaceEpoch !== epoch || this.toast === null ||
+          !sameCard(this.toast, incoming) || this.decide(incoming) !== "accept") return;
+      const toast = response?.toast;
+      if (response?.surfaceEpoch === epoch && toast != null && confirmsHover(previous.request, toast)) {
         this.settleCurrentHover(toast);
         this.accept(toast);
-      }, () => undefined);
-    }
-    return true;
+      } else if (queued) {
+        // 首次回读期间的新推送合并成一次补查，补查失败后等下一次有效推送。
+        this.readAmbiguousHover(previous, incoming, epoch, "trailing");
+      }
+    };
+    void this.client.getToastState().then(finish, () => finish());
   }
 
   /** 仅在推送通过现有判序或可信回读复核后结清，后续动作由最新指针意图决定。 */

@@ -166,12 +166,14 @@ it("an ambiguous old push with no reissued hold must verify the new epoch before
   h.authority.surfaceEpoch = nextEpoch;
   await h.controller.repullForHeight();
   h.authority.toast = held;
+  const before = h.reads.count;
   h.push(held);
   h.push(held);
   expect(h.requests).toHaveLength(1);
   await flush();
   expect(h.controller.inspect()).toMatchObject({ toast: { revision: 2 }, pendingHoverAction: "release" });
   expect(h.requests.map(({ action }) => action)).toEqual(["hold", "release"]);
+  expect(h.reads.count).toBe(before + 1);
   h.controller.dispose();
 });
 
@@ -244,13 +246,14 @@ async function setupAmbiguousHold() {
   return h;
 }
 
-it.each(["rejects", "returns the old snapshot"])("a new valid push can verify again after readback %s", async (result) => {
+it.each(["rejects", "returns the old snapshot", "omits the epoch"])("a new valid push can verify again after readback %s", async (result) => {
   const h = await setupAmbiguousHold();
   const before = h.reads.count;
   const first = h.deferRead();
   h.push(held);
   if (result === "rejects") first.reject(new Error("readback failed"));
-  else first.resolve({ surfaceEpoch: nextEpoch, toast: initial });
+  else if (result === "returns the old snapshot") first.resolve({ surfaceEpoch: nextEpoch, toast: initial });
+  else first.resolve({ toast: held });
   await flush();
   expect(h.reads.count).toBe(before + 1);
   expect(h.controller.inspect()).toMatchObject({ toast: { revision: 1 }, pendingHoverAction: "hold" });
@@ -337,3 +340,25 @@ it.each(["epoch", "dispose", "retire", "newer revision"])(
     h.controller.dispose();
   },
 );
+
+it("a late failure from the previous epoch cannot dequeue a new epoch readback", async () => {
+  const h = await setupAmbiguousHold();
+  const oldRead = h.deferRead();
+  h.push(held);
+  h.push(held);
+  const epoch = "33333333333333333333333333333333";
+  h.authority.surfaceEpoch = epoch;
+  await h.controller.repullForHeight();
+  const before = h.reads.count;
+  const currentRead = h.deferRead();
+  h.push(held);
+  oldRead.reject(new Error("obsolete readback failed"));
+  await flush();
+  expect(h.reads.count).toBe(before + 1);
+  currentRead.resolve({ surfaceEpoch: epoch, toast: held });
+  await flush();
+  expect(h.reads.count).toBe(before + 1);
+  expect(h.requests.map(({ action }) => action)).toEqual(["hold", "hold", "release"]);
+  expect(h.controller.inspect()).toMatchObject({ toast: { revision: 2 }, pendingHoverAction: "release" });
+  h.controller.dispose();
+});
