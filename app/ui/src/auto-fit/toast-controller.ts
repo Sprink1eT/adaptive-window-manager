@@ -421,6 +421,9 @@ export class AutoFitToastController extends ToastControllerBase {
   }
 
   protected accept(incoming: AutoFitToastSnapshot): void {
+    if (incoming.phase === "closed" || incoming.dismissed === true) {
+      this.endedRetained.set(incoming.toastId, Math.max(this.endedRetained.get(incoming.toastId) ?? 0, incoming.revision));
+    }
     const previous = this.toast;
     const newRound = previous === null || previous.toastId !== incoming.toastId;
     const previousVisible =
