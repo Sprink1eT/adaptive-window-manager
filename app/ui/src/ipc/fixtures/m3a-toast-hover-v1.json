@@ -102,7 +102,8 @@
       "request": {
         "sessionId": "session-1",
         "lastToastSeq": 2,
-        "lastRevision": 2
+        "lastRevision": 2,
+        "surfaceEpoch": "11111111111111111111111111111111"
       },
       "response": {
         "result": "renewed"
@@ -2336,7 +2337,8 @@
       "request": {
         "sessionId": "session-1",
         "lastToastSeq": 2,
-        "lastRevision": 2
+        "lastRevision": 2,
+        "surfaceEpoch": "11111111111111111111111111111111"
       },
       "nowMs": 1760000071000,
       "result": "renewed",
@@ -2354,7 +2356,8 @@
       "request": {
         "sessionId": "session-1",
         "lastToastSeq": 2,
-        "lastRevision": 2
+        "lastRevision": 2,
+        "surfaceEpoch": "11111111111111111111111111111111"
       },
       "nowMs": 1760000071000,
       "result": "renewed",
@@ -2372,7 +2375,8 @@
       "request": {
         "sessionId": "session-1",
         "lastToastSeq": 2,
-        "lastRevision": 2
+        "lastRevision": 2,
+        "surfaceEpoch": "11111111111111111111111111111111"
       },
       "nowMs": 1760000071000,
       "result": "not_needed",
@@ -2390,7 +2394,8 @@
       "request": {
         "sessionId": "session-1",
         "lastToastSeq": 2,
-        "lastRevision": 2
+        "lastRevision": 2,
+        "surfaceEpoch": "11111111111111111111111111111111"
       },
       "nowMs": 1760000071000,
       "result": "stale_state",
@@ -2408,7 +2413,8 @@
       "request": {
         "sessionId": "session-0",
         "lastToastSeq": 2,
-        "lastRevision": 2
+        "lastRevision": 2,
+        "surfaceEpoch": "11111111111111111111111111111111"
       },
       "nowMs": 1760000071000,
       "result": "stale_state",
@@ -2984,7 +2990,8 @@
             },
             "failureCategory": "window_closed"
           }
-        ]
+        ],
+        "surfaceEpoch": "11111111111111111111111111111111"
       }
     },
     {
@@ -3016,6 +3023,47 @@
       "createdAtMs": 70000,
       "deadlineMs": 85000,
       "onlyOnce": true
+    }
+  ],
+  "surface_epoch_lease_cases": [
+    {
+      "name": "current-generation",
+      "request": {
+        "sessionId": "session-1",
+        "surfaceEpoch": "11111111111111111111111111111111",
+        "lastToastSeq": 1,
+        "lastRevision": 3
+      },
+      "result": "renewed"
+    },
+    {
+      "name": "old-generation",
+      "request": {
+        "sessionId": "session-1",
+        "surfaceEpoch": "00000000000000000000000000000000",
+        "lastToastSeq": 1,
+        "lastRevision": 3
+      },
+      "result": "stale_state"
+    },
+    {
+      "name": "missing-generation",
+      "request": {
+        "sessionId": "session-1",
+        "lastToastSeq": 1,
+        "lastRevision": 3
+      },
+      "result": "invalid_argument"
+    },
+    {
+      "name": "malformed-generation",
+      "request": {
+        "sessionId": "session-1",
+        "surfaceEpoch": "bad",
+        "lastToastSeq": 1,
+        "lastRevision": 3
+      },
+      "result": "invalid_argument"
     }
   ]
 }
