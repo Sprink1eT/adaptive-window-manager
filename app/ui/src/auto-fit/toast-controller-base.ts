@@ -20,36 +20,16 @@ import type {
   ReportToastSurfaceEmptyResponse,
 } from "../ipc/m3a-auto-fit-shapes";
 import type { Unsubscribe } from "../ipc/client";
-import { type ToastTimeline } from "./toast-timeline";
 
 import { isToastSurfaceEmpty, type ToastView, type RetainedView } from "./toast-view-types";
 import type { ToastHeightBaseline } from "./toast-height-reporter";
 export * from "./toast-view-types";
 
-export interface Retained {
-  snapshot: AutoFitToastSnapshot;
-  kind: "superseded" | "failed";
-  cancelTimer: (() => void) | null;
-  openPending: boolean;
-  sendFailed: boolean;
-  /** 旧普通卡的本地倒计时（#214），沿用被取代前最后一份 shown 快照的截止与暂停。 */
-  timeline: ToastTimeline | null;
-  lifetimeMs: number | undefined;
-  pendingLeaveAtMs?: number;
-  localTimelineTouched?: boolean;
-}
+import type { ToastControllerDeps, Target, SurfaceMark, Retained } from "./toast-controller-types";
+export type { ToastControllerDeps, Target, SurfaceMark, Retained } from "./toast-controller-types";
 
-import type { ToastControllerDeps, Target, SurfaceMark } from "./toast-controller-types";
-export type { ToastControllerDeps, Target, SurfaceMark } from "./toast-controller-types";
-
-import { sameMark, defaultTimer } from "./toast-controller-utils";
-
-/**
- * 订阅或首次拉取失败后的重试间隔（毫秒），共 4 次、约 15 秒内用完。
- * 第一次 1 秒：后端刚以不激活方式显示窗口、前端偶发失败时，用户几乎看不出延迟；
- * 之后翻倍，总时长 15 秒，长于一条普通提示的 10 秒寿命，提示到期后再重试没有意义。
- */
-export const SYNC_RETRY_DELAYS_MS: readonly number[] = [1000, 2000, 4000, 8000];
+import { sameMark, defaultTimer, SYNC_RETRY_DELAYS_MS } from "./toast-controller-utils";
+export { SYNC_RETRY_DELAYS_MS } from "./toast-controller-utils";
 
 export abstract class ToastControllerBase {
   protected readonly client: AutoFitToastClient;
@@ -87,6 +67,8 @@ export abstract class ToastControllerBase {
   protected pointerInside = false;
   /** 在途的悬停请求（同一时刻最多一条）。 */
   protected hoverInFlight: AutoFitHoldAction | null = null;
+  protected pendingHoldToastId: string | null = null;
+  protected expiredAwaitingHold: Retained | null = null;
   /** 悬停请求连续被判 stale 的次数；到 2 次停止补发，等下一次指针事件，防止异常情况下空转。 */
   protected hoverStaleCount = 0;
   /** 用户点的命令没能发到后端（IPC 失败）：在对应那一版提示上给一句可再试的说明。 */
@@ -125,6 +107,8 @@ export abstract class ToastControllerBase {
   protected readonly olderPushes = new Map<string, AutoFitToastSnapshot>();
   protected readonly unconfirmedDismissed = new Set<string>();
   protected actionVersion = 0;
+  protected readonly dismissVersions = new Map<string, number>();
+  protected readonly acceptedUndo = new Map<string, AutoFitToastSnapshot>();
   /** 关闭命令可用；首次调用失败即停用，之后 × 只在本地移除。 */
   protected dismissAvailable = true;
   /** 租约（#214）：可用标志与下一次续租的定时器。 */
@@ -133,6 +117,7 @@ export abstract class ToastControllerBase {
 
   /** #244 本文档代次（来自受信拉取，旧后端为 null）与定向快照唤醒计数。 */
   protected surfaceEpoch: string | null = null;
+  protected surfaceGeneration = 0;
   /** 当前文档代次下是否有受信快照：拉回 null 且期间无推送时为假，此时不报高度（契约：无快照不报告）。 */
   protected epochHasSnapshot = false;
   protected pushWake = 0;
@@ -196,14 +181,21 @@ export abstract class ToastControllerBase {
     const wakeAtPull = this.pushWake;
     const sessionAtPull = this.sessionEpoch;
     const actionAtPull = this.actionVersion;
+    const tokenAtPull = this.reconcileToken;
     try {
       const response = await this.client.getToastState();
-      if (!this.disposed && sessionAtPull === this.sessionEpoch) {
+      if (!this.disposed && sessionAtPull === this.sessionEpoch && tokenAtPull === this.reconcileToken) {
         this.adoptEpoch(response.surfaceEpoch, response.toast !== null, wakeAtPull);
         this.applyPull(response.toast);
-        if (this.actionVersion === actionAtPull) this.applyReconnectFailures(response.retainedFailures);
+        this.applyReconnectFailures(response.retainedFailures, actionAtPull, true);
         this.armLease();
+        this.tryReportSurfaceEmpty();
         this.notifyHeight();
+        if (response.surfaceEpoch === undefined && this.client.hasInjectedSurfaceEpoch?.()) {
+          this.scheduleSyncRetry();
+        }
+      } else {
+        this.pullPending = false;
       }
     } catch (error) {
       this.pullPending = false;
@@ -213,7 +205,8 @@ export abstract class ToastControllerBase {
   }
 
   protected scheduleSyncRetry(): void {
-    if (this.disposed || this.synced) {
+    const awaitingEpoch = this.surfaceEpoch === null && this.client.hasInjectedSurfaceEpoch?.() === true;
+    if (this.disposed || (this.synced && !awaitingEpoch) || this.cancelSyncRetry !== null) {
       return;
     }
     const delay = SYNC_RETRY_DELAYS_MS[this.syncRetries];
@@ -238,6 +231,8 @@ export abstract class ToastControllerBase {
       entry.cancelTimer?.();
     }
     this.retained = [];
+    this.expiredAwaitingHold = null;
+    this.pendingHoldToastId = null;
     this.unsubscribe?.();
     this.unsubscribe = null;
     this.cancelExpiry?.();
@@ -294,6 +289,12 @@ export abstract class ToastControllerBase {
 
   /** 受信拉取带回文档代次；有快照，或拉取期间已接受过推送，才算这一代次下有快照。 */
   protected adoptEpoch(surfaceEpoch: string | undefined, hasSnapshot: boolean, wakeAtPull: number): void {
+    if (this.surfaceEpoch !== (surfaceEpoch ?? null)) {
+      this.surfaceGeneration += 1;
+      this.hoverInFlight = null;
+      this.pendingHoldToastId = null;
+      this.expiredAwaitingHold = null;
+    }
     if (this.surfaceEpoch !== null && this.surfaceEpoch !== (surfaceEpoch ?? null)) {
       this.surfaceReportInFlight = false;
       this.surfaceReportedMark = null;
@@ -388,10 +389,6 @@ export abstract class ToastControllerBase {
     };
   }
 
-  /** 空面隐藏通知的当前状态（测试与诊断用）。 */
-  surfaceReportState(): { available: boolean; inFlight: boolean } {
-    return { available: this.surfaceReportAvailable, inFlight: this.surfaceReportInFlight };
-  }
 
   /**
    * 提示面已全部消失（宿主在退场动画结束后调用）：带已观察的最高水位报告后端，
@@ -529,7 +526,7 @@ export abstract class ToastControllerBase {
               : null;
         if (pulled.toast !== null) {
           this.applyPull(pulled.toast);
-          if (this.actionVersion === actionAtPull) this.applyReconnectFailures(pulled.retainedFailures);
+          this.applyReconnectFailures(pulled.retainedFailures, actionAtPull, true);
           this.armLease();
         } else if (retiring !== null) {
           const missedPush = this.wrongSessionPushDuringReconcile;
@@ -573,6 +570,8 @@ export abstract class ToastControllerBase {
     this.undoTarget = null;
     this.openTarget = null;
     this.hoverInFlight = null;
+    this.expiredAwaitingHold = null;
+    this.pendingHoldToastId = null;
     this.sendFailure = null;
     this.hiddenByTimerRevision = null;
     this.cancelExpiry?.();
@@ -580,13 +579,15 @@ export abstract class ToastControllerBase {
     this.closedIds = new Set();
     this.endedRetained.clear();
     this.olderPushes.clear();
+    this.dismissVersions.clear();
+    this.acceptedUndo.clear();
     this.unconfirmedDismissed.clear();
     this.clearUndone();
     this.resetHover();
   }
 
   protected abstract armLease(): void;
-  protected abstract applyReconnectFailures(failures: AutoFitToastSnapshot[] | undefined): void;
+  protected abstract applyReconnectFailures(failures: AutoFitToastSnapshot[] | undefined, actionAtPull?: number, fromPull?: boolean): void;
   abstract applyPush(incoming: AutoFitToastSnapshot): void;
   abstract applyPull(incoming: AutoFitToastSnapshot | null): void;
   protected abstract accept(incoming: AutoFitToastSnapshot): void;

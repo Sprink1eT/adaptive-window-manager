@@ -54,6 +54,8 @@ export const AUTO_FIT_TOAST_LABEL = "auto-fit-toast";
 /** 提示窗可用的全部能力。没有任何激活/聚焦本窗的方法：不抢焦点由原生端保证，前端不得请求。 */
 export interface AutoFitToastClient {
   getToastState(): Promise<GetAutoFitToastStateResponse>;
+  /** 仅原生宿主提供注入标识时才尝试有限补拉。 */
+  hasInjectedSurfaceEpoch?(): boolean;
   undoToast(request: UndoAutoFitToastRequest): Promise<UndoAutoFitToastResponse>;
   setToastHold(request: SetAutoFitToastHoldRequest): Promise<SetAutoFitToastHoldResponse>;
   /** 只在失败提示上由用户点击触发；由原生端打开并聚焦主窗撤销处，提示窗自身不激活。 */
@@ -115,6 +117,11 @@ async function subscribe<T>(
 }
 
 export class TauriAutoFitToastClient implements AutoFitToastClient {
+  hasInjectedSurfaceEpoch(): boolean {
+    const epoch = (window as Window & { __awmSurfaceEpoch?: unknown }).__awmSurfaceEpoch;
+    return typeof epoch === "string" && /^[0-9a-f]{32}$/.test(epoch);
+  }
+
   getToastState(): Promise<GetAutoFitToastStateResponse> {
     const epoch = (window as Window & { __awmSurfaceEpoch?: unknown }).__awmSurfaceEpoch;
     return call("get_auto_fit_toast_state", typeof epoch === "string" ? { surfaceEpoch: epoch } : {}, parseGetAutoFitToastStateResponse).then((response) => {

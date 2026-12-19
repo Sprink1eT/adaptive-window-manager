@@ -1,3 +1,5 @@
+import type { AutoFitToastSnapshot } from "../ipc/m3a-auto-fit-shapes";
+import type { ToastTimeline } from "./toast-timeline";
 import type { AutoFitToastClient } from "../ipc/m3a-auto-fit-client";
 
 export interface ToastControllerDeps {
@@ -24,4 +26,17 @@ export interface SurfaceMark {
   sessionId: string;
   toastSeq: number;
   revision: number;
+}
+
+export interface Retained {
+  snapshot: AutoFitToastSnapshot;
+  kind: "superseded" | "failed";
+  cancelTimer: (() => void) | null;
+  openPending: boolean;
+  sendFailed: boolean;
+  /** 旧普通卡的本地倒计时（#214），沿用被取代前最后一份 shown 快照的截止与暂停。 */
+  timeline: ToastTimeline | null;
+  lifetimeMs: number | undefined;
+  pendingLeaveAtMs?: number;
+  localTimelineTouched?: boolean;
 }

@@ -5,6 +5,12 @@ import { TOAST_SURFACE_LEASE_INTERVAL_MAX_MS, type AutoFitToastHold, type AutoFi
 import { holdTimeline, releaseTimeline, type ToastTimeline } from "./toast-timeline";
 
 export class AutoFitToastController extends ToastControllerBase {
+  /** 空面隐藏通知的当前状态（测试与诊断用）。 */
+  surfaceReportState(): { available: boolean; inFlight: boolean } {
+    return { available: this.surfaceReportAvailable, inFlight: this.surfaceReportInFlight };
+  }
+
+
   // ---- 用户意图 ----
 
   /** 鼠标进入：请求暂停倒计时（一次最多 30 秒，重复进入不续期，#214）。 */
@@ -66,6 +72,7 @@ export class AutoFitToastController extends ToastControllerBase {
     }
     this.actionVersion += 1;
     this.closedIds.add(toast.toastId);
+    this.dismissVersions.set(toast.toastId, this.actionVersion);
     this.resetHover();
     this.render();
     this.sendDismiss(toast, 1);
@@ -81,6 +88,7 @@ export class AutoFitToastController extends ToastControllerBase {
     this.retained = this.retained.filter((item) => item !== entry);
     this.actionVersion += 1;
     this.closedIds.add(toastId);
+    this.dismissVersions.set(toastId, this.actionVersion);
     this.render();
     if (entry.kind === "failed") {
       this.sendDismiss(entry.snapshot, 1);
@@ -162,6 +170,8 @@ export class AutoFitToastController extends ToastControllerBase {
     const target = { toastId: toast.toastId, toastSeq: toast.toastSeq };
     const sentRevision = toast.revision;
     const epoch = this.sessionEpoch;
+    const surfaceEpoch = this.surfaceEpoch;
+    const surfaceGeneration = this.surfaceGeneration;
     this.undoTarget = target;
     this.sendFailure = null;
     this.render();
@@ -174,17 +184,21 @@ export class AutoFitToastController extends ToastControllerBase {
       })
       .then(
         (response) => {
-          if (this.disposed || epoch !== this.sessionEpoch) {
+          if (this.disposed || epoch !== this.sessionEpoch || surfaceEpoch !== this.surfaceEpoch || surfaceGeneration !== this.surfaceGeneration) {
             return;
           }
           this.undoTarget = null;
           if (response.result === "undone" && response.toast?.toastId === target.toastId) {
             this.markUndone(target.toastId);
           }
+          const failed = response.toast;
+          if (response.result === "undo_failed_retry_required" && failed !== null && failed.sessionId === toast.sessionId &&
+              failed.toastId === target.toastId && failed.toastSeq === target.toastSeq && failed.undoToken === toast.undoToken &&
+              failed.revision > sentRevision) this.applyReconnectFailures([failed]);
           this.applyResponse(response.toast, target);
         },
         (error: unknown) => {
-          if (this.disposed || epoch !== this.sessionEpoch) {
+          if (this.disposed || epoch !== this.sessionEpoch || surfaceEpoch !== this.surfaceEpoch || surfaceGeneration !== this.surfaceGeneration) {
             return;
           }
           this.undoTarget = null;
@@ -236,13 +250,14 @@ export class AutoFitToastController extends ToastControllerBase {
   }
 
   /** 重连列表只补当前可信水位前的失败卡；缺列表不推断已关闭。 */
-  protected applyReconnectFailures(failures: AutoFitToastSnapshot[] | undefined): void {
+  protected applyReconnectFailures(failures: AutoFitToastSnapshot[] | undefined, actionAtPull = this.actionVersion, fromPull = false): void {
     if (failures === undefined || this.high === null) return;
     for (const pulled of failures) {
+      if ((this.dismissVersions.get(pulled.toastId) ?? 0) > actionAtPull) continue;
       const newer = this.olderPushes.get(pulled.toastId);
       const snapshot = newer !== undefined && newer.sessionId === pulled.sessionId && newer.toastSeq === pulled.toastSeq &&
         newer.undoToken === pulled.undoToken && newer.revision > pulled.revision ? newer : pulled;
-      if (snapshot.sessionId === this.high.sessionId && this.unconfirmedDismissed.has(snapshot.toastId) &&
+      if (fromPull && snapshot.sessionId === this.high.sessionId && this.unconfirmedDismissed.has(snapshot.toastId) &&
           (this.endedRetained.get(snapshot.toastId) ?? 0) < snapshot.revision) {
         this.closedIds.delete(snapshot.toastId);
         this.unconfirmedDismissed.delete(snapshot.toastId);
@@ -252,7 +267,17 @@ export class AutoFitToastController extends ToastControllerBase {
           snapshot.toastId === this.toast?.toastId) continue;
       const existing = this.retained.find((entry) => entry.snapshot.toastId === snapshot.toastId);
       if (existing !== undefined) {
-        if (existing.kind === "failed" && snapshot.revision > existing.snapshot.revision) existing.snapshot = snapshot;
+        if (snapshot.sessionId === existing.snapshot.sessionId && snapshot.toastSeq === existing.snapshot.toastSeq &&
+            snapshot.undoToken === existing.snapshot.undoToken && snapshot.revision > existing.snapshot.revision) {
+          if (existing.kind === "superseded") {
+            existing.cancelTimer?.();
+            existing.cancelTimer = null;
+            existing.kind = "failed";
+            existing.timeline = null;
+          }
+          existing.snapshot = snapshot;
+          existing.sendFailed = false;
+        }
         continue;
       }
       this.retained.push({snapshot, kind:"failed", cancelTimer:null, openPending:false, sendFailed:false, timeline:null, lifetimeMs:undefined});
@@ -274,6 +299,12 @@ export class AutoFitToastController extends ToastControllerBase {
       this.endedRetained.set(incoming.toastId, Math.max(this.endedRetained.get(incoming.toastId) ?? 0, incoming.revision));
     }
     this.noteDismissLanded(incoming);
+    const accepted = this.acceptedUndo.get(incoming.toastId);
+    if (incoming.phase === "undo_failed" && !this.retained.some((item) => item.kind === "failed" && item.snapshot.toastId === incoming.toastId) &&
+        accepted !== undefined && incoming.sessionId === accepted.sessionId &&
+        incoming.toastSeq === accepted.toastSeq && incoming.undoToken === accepted.undoToken && incoming.revision > accepted.revision) {
+      this.applyReconnectFailures([incoming]);
+    }
     if (this.updateRetained(incoming)) {
       this.render();
       return;
@@ -288,6 +319,10 @@ export class AutoFitToastController extends ToastControllerBase {
       this.epochHasSnapshot = true;
     }
     if (decision === "accept") {
+      if (incoming.phase === "consumed") {
+        this.acceptedUndo.clear();
+        this.acceptedUndo.set(incoming.toastId, incoming);
+      }
       this.synced = true;
       this.accept(incoming);
       if (this.pullPending) {
@@ -404,6 +439,7 @@ export class AutoFitToastController extends ToastControllerBase {
     this.high = highWaterOf(incoming);
     this.hiddenByTimerRevision = null;
     if (newRound) {
+      this.expiredAwaitingHold = null;
       // 新一轮取代旧轮：旧轮的“已撤销”收尾与悬停意图都作废，悬停状态也不继承。
       // 旧卡片卸载时浏览器不发离开事件，继承会让新提示被错误暂停（PR #180 审查 3）；
       // 指针真在新卡片上时，下一次移动会触发进入事件，再正常保活。
@@ -473,6 +509,8 @@ export class AutoFitToastController extends ToastControllerBase {
           return;
         }
         this.retained = this.retained.filter((item) => item !== entry);
+        // 未确认的暂停不能延长展示；保留不可见证据以便核验迟到回执。
+        if (this.pendingHoldToastId === entry.snapshot.toastId) this.expiredAwaitingHold = entry;
         this.render();
       },
       Math.max(0, timeline.expiresAtMs - this.now()),
@@ -630,7 +668,9 @@ export class AutoFitToastController extends ToastControllerBase {
     const target = { toastId: toast.toastId, toastSeq: toast.toastSeq };
     const epoch = this.sessionEpoch;
     const surfaceEpoch = this.surfaceEpoch;
+    const surfaceGeneration = this.surfaceGeneration;
     this.hoverInFlight = action;
+    if (action === "hold") this.pendingHoldToastId = target.toastId;
     this.client
       .setToastHold({
         sessionId: toast.sessionId,
@@ -641,7 +681,7 @@ export class AutoFitToastController extends ToastControllerBase {
       })
       .then(
         (response) => {
-          if (epoch !== this.sessionEpoch || surfaceEpoch !== this.surfaceEpoch) {
+          if (epoch !== this.sessionEpoch || surfaceEpoch !== this.surfaceEpoch || surfaceGeneration !== this.surfaceGeneration) {
             return;
           }
           this.hoverInFlight = null;
@@ -650,7 +690,10 @@ export class AutoFitToastController extends ToastControllerBase {
           }
           this.hoverStaleCount = response.result === "stale_state" ? this.hoverStaleCount + 1 : 0;
           const incoming = response.toast;
-          const retained = this.retained.find((item) => item.kind === "superseded" && item.snapshot.toastId === target.toastId && item.snapshot.toastSeq === target.toastSeq && item.snapshot.sessionId === toast.sessionId);
+          const retained = this.retained.find((item) => item.kind === "superseded" && item.snapshot.toastId === target.toastId && item.snapshot.toastSeq === target.toastSeq && item.snapshot.sessionId === toast.sessionId)
+            ?? (this.expiredAwaitingHold?.snapshot.toastId === target.toastId ? this.expiredAwaitingHold : undefined);
+          this.pendingHoldToastId = null;
+          this.expiredAwaitingHold = null;
           if (action === "hold" && response.result === "held" && incoming !== null &&
               incoming.sessionId === toast.sessionId && incoming.toastId === target.toastId &&
               incoming.toastSeq === target.toastSeq && incoming.undoToken === toast.undoToken &&
@@ -663,17 +706,22 @@ export class AutoFitToastController extends ToastControllerBase {
             retained.timeline = retained.pendingLeaveAtMs === undefined
               ? timeline
               : releaseTimeline(timeline, retained.pendingLeaveAtMs).timeline;
-            this.armRetainedTimer(retained);
+            // 只有真实截止尚未到且未被更新卡挤出时，才恢复已确认仍有效的旧卡。
+            if (!this.retained.includes(retained) && retained.timeline.expiresAtMs > this.now() &&
+                this.retained.length === 0 && !this.closedIds.has(target.toastId)) this.retained.push(retained);
+            if (this.retained.includes(retained)) this.armRetainedTimer(retained);
             this.render();
           }
           this.applyResponse(response.toast, target);
           this.pumpHover();
         },
         (error: unknown) => {
-          if (epoch !== this.sessionEpoch || surfaceEpoch !== this.surfaceEpoch) {
+          if (epoch !== this.sessionEpoch || surfaceEpoch !== this.surfaceEpoch || surfaceGeneration !== this.surfaceGeneration) {
             return;
           }
           this.hoverInFlight = null;
+          this.pendingHoldToastId = null;
+          this.expiredAwaitingHold = null;
           // 停止补发，等下一次指针事件再试；不打扰用户。
           this.hoverStaleCount = 2;
           this.onError("set_auto_fit_toast_hold", error);
