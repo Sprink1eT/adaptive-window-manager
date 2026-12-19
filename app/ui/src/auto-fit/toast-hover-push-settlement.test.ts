@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { sampleToast, MockAutoFitBackend } from "../ipc/m3a-auto-fit-mock";
-import type { AutoFitToastSnapshot, SetAutoFitToastHoldRequest, SetAutoFitToastHoldResponse } from "../ipc/m3a-auto-fit-shapes";
+import type { AutoFitToastSnapshot, GetAutoFitToastStateResponse, SetAutoFitToastHoldRequest, SetAutoFitToastHoldResponse } from "../ipc/m3a-auto-fit-shapes";
 import { AutoFitToastController } from "./toast-controller";
 import { ManualClock, flush } from "./test-clock";
 
@@ -26,10 +26,26 @@ async function setup() {
   }[] = [];
   const errors: unknown[] = [];
   const authority = { surfaceEpoch: firstEpoch, toast: initial };
+  const reads = { count: 0, next: [] as Array<() => Promise<GetAutoFitToastStateResponse>> };
+  const deferRead = () => {
+    let resolve!: (response: GetAutoFitToastStateResponse) => void;
+    let reject!: (error: Error) => void;
+    reads.next.push(() => new Promise<GetAutoFitToastStateResponse>((fulfill, fail) => {
+      resolve = fulfill;
+      reject = fail;
+    }));
+    return {
+      resolve: (response: GetAutoFitToastStateResponse) => resolve(response),
+      reject: (error: Error) => reject(error),
+    };
+  };
   let push!: (toast: AutoFitToastSnapshot) => void;
   const client = {
     ...base,
-    getToastState: async () => ({ ...authority }),
+    getToastState: async () => {
+      reads.count++;
+      return reads.next.shift()?.() ?? { ...authority };
+    },
     onToastChanged: async (handler: typeof push) => { push = handler; return () => {}; },
     setToastHold: (request: SetAutoFitToastHoldRequest) => {
       requests.push(request);
@@ -41,7 +57,8 @@ async function setup() {
   });
   await controller.start();
   controller.pointerEnter();
-  return { controller, clock, authority, requests, replies, errors, push: (toast: AutoFitToastSnapshot) => push(toast) };
+  return { controller, clock, authority, requests, replies, errors, reads, deferRead,
+    push: (toast: AutoFitToastSnapshot) => push(toast) };
 }
 
 it.each([false, true])("a held push settles a permanently pending hold, leave before push=%s", async (intentFirst) => {
@@ -217,3 +234,106 @@ it("a released push with the wrong expiry does not settle the active release", a
   expect(h.requests.map(({ action }) => action)).toEqual(["hold", "release"]);
   h.controller.dispose();
 });
+
+async function setupAmbiguousHold() {
+  const h = await setup();
+  h.authority.surfaceEpoch = nextEpoch;
+  await h.controller.repullForHeight();
+  expect(h.requests.map(({ action }) => action)).toEqual(["hold", "hold"]);
+  h.controller.pointerLeave();
+  return h;
+}
+
+it.each(["rejects", "returns the old snapshot"])("a new valid push can verify again after readback %s", async (result) => {
+  const h = await setupAmbiguousHold();
+  const before = h.reads.count;
+  const first = h.deferRead();
+  h.push(held);
+  if (result === "rejects") first.reject(new Error("readback failed"));
+  else first.resolve({ surfaceEpoch: nextEpoch, toast: initial });
+  await flush();
+  expect(h.reads.count).toBe(before + 1);
+  expect(h.controller.inspect()).toMatchObject({ toast: { revision: 1 }, pendingHoverAction: "hold" });
+  h.authority.toast = held;
+  h.push(held);
+  await flush();
+  expect(h.reads.count).toBe(before + 2);
+  expect(h.controller.inspect()).toMatchObject({ toast: { revision: 2 }, pendingHoverAction: "release" });
+  expect(h.requests.map(({ action }) => action)).toEqual(["hold", "hold", "release"]);
+  h.controller.dispose();
+});
+
+it("pushes received during the first readback leave one trailing verification", async () => {
+  const h = await setupAmbiguousHold();
+  const before = h.reads.count;
+  const first = h.deferRead();
+  const following = h.deferRead();
+  h.push(held);
+  for (let i = 0; i < 30; i++) h.push(held);
+  expect(h.reads.count).toBe(before + 1);
+  first.resolve({ surfaceEpoch: nextEpoch, toast: initial });
+  await flush();
+  expect(h.reads.count).toBe(before + 2);
+  for (let i = 0; i < 30; i++) h.push(held);
+  expect(h.reads.count).toBe(before + 2);
+  following.resolve({ surfaceEpoch: nextEpoch, toast: held });
+  await flush();
+  h.push(held);
+  expect(h.reads.count).toBe(before + 2);
+  expect(h.requests.map(({ action }) => action)).toEqual(["hold", "hold", "release"]);
+  h.controller.dispose();
+});
+
+it("duplicate bursts cannot loop after two failed readbacks, but a later push can verify", async () => {
+  const h = await setupAmbiguousHold();
+  const before = h.reads.count;
+  const first = h.deferRead();
+  const following = h.deferRead();
+  for (let i = 0; i < 30; i++) h.push(held);
+  expect(h.reads.count).toBe(before + 1);
+  first.reject(new Error("first readback failed"));
+  await flush();
+  expect(h.reads.count).toBe(before + 2);
+  for (let i = 0; i < 30; i++) h.push(held);
+  following.reject(new Error("trailing readback failed"));
+  await flush();
+  h.clock.advance(1000);
+  await flush();
+  expect(h.reads.count).toBe(before + 2);
+  expect(h.requests).toHaveLength(2);
+  h.authority.toast = held;
+  h.push(held);
+  await flush();
+  expect(h.reads.count).toBe(before + 3);
+  expect(h.requests.map(({ action }) => action)).toEqual(["hold", "hold", "release"]);
+  h.controller.dispose();
+});
+
+it.each(["epoch", "dispose", "retire", "newer revision"])(
+  "a late readback cannot confirm or queue another read after %s", async (change) => {
+    const h = await setupAmbiguousHold();
+    const first = h.deferRead();
+    h.push(held);
+    h.push(held);
+    if (change === "epoch") {
+      h.authority.surfaceEpoch = "33333333333333333333333333333333";
+      await h.controller.repullForHeight();
+    } else if (change === "dispose") {
+      h.controller.dispose();
+    } else if (change === "retire") {
+      h.push({ ...initial, toastId: "toast-2", toastSeq: 2, undoToken: "undo-token-toast-2" });
+      h.clock.advance(9000);
+    } else {
+      h.push(released);
+    }
+    const before = h.reads.count;
+    const snapshot = h.controller.inspect().toast;
+    first.resolve({ surfaceEpoch: nextEpoch, toast: held });
+    await flush();
+    expect(h.reads.count).toBe(before);
+    expect(h.requests).toHaveLength(2);
+    expect(h.controller.inspect().toast).toEqual(snapshot);
+    if (change === "retire") expect(h.controller.retainedViews()).toEqual([]);
+    h.controller.dispose();
+  },
+);
