@@ -48,6 +48,9 @@ mod failed_rules;
 #[path = "auto_fit_toast_check/fixture_cleanup.rs"]
 mod fixture_cleanup;
 #[cfg(windows)]
+#[path = "auto_fit_toast_check/hosted_layout.rs"]
+mod hosted_layout;
+#[cfg(windows)]
 #[path = "auto_fit_toast_check/phases.rs"]
 mod phases;
 #[cfg(windows)]
@@ -888,6 +891,14 @@ fn main() {
     });
     let run = |mode| run(mode, expected_dpi);
     match args.as_slice() {
+        [flag] if flag == "--hosted-layout-preflight" => {
+            if let Err(code) = hosted_layout::preflight() {
+                eprintln!("UNVERIFIED code={code}");
+                std::process::exit(run_verdict::UNVERIFIED);
+            }
+            println!("AWM266_PREFLIGHT embedded_fixture=true embedded_witness=true");
+        }
+        [flag, scene] if flag == "--hosted-layout" => std::process::exit(hosted_layout::run(scene)),
         [flag] if flag == "--preflight" || flag == "--preflight-stack" => {
             match startup_preflight(flag == "--preflight-stack") {
                 Ok(()) => println!(

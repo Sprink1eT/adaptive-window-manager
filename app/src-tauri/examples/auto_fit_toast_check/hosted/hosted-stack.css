@@ -1,0 +1,12 @@
+/* 仅托管裁切反例，生产样式不变。 */
+body[data-hosted-clip="true"] .toast-stack {
+  min-height: 0;
+  height: 18px;
+  justify-content: flex-start;
+  overflow: clip;
+}
+
+/* 裁切反例固定卡片大小，避免 flex 收缩把裁切变成布局改写。 */
+body[data-hosted-clip="true"] .toast-card {
+  flex-shrink: 0;
+}
