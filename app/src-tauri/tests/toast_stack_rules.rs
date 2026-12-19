@@ -218,6 +218,16 @@ fn changed_toast_session_or_phase_cannot_reach_layout_or_invitation() {
 }
 
 #[test]
+fn undo_launch_can_follow_a_stable_first_card_well_before_four_and_a_half_seconds() {
+    let first = shown();
+    // 首窗已回读，且同轮首卡已完成稳定呈现。无需等到接近首卡到期。
+    assert_eq!(
+        stack_round::second_launch_due(first.issued_at_ms, 1400),
+        Ok(true)
+    );
+}
+
+#[test]
 fn launch_window_uses_issuance_not_the_held_or_released_expiry() {
     let first = shown();
     assert_eq!(
