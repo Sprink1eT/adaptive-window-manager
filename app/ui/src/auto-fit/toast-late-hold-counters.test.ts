@@ -144,3 +144,11 @@ it("a late accepted hold cannot cross a surface epoch ABA", async () => {
   h.clock.advance(5000); h.reply(); await flush();
   expect(h.controller.retainedViews()).toEqual([]); h.controller.dispose();
 });
+
+for (const bFirst of [false, true]) it(`held reply after old expiry and late replacement B first=${bFirst}`, async () => {
+  const h = await setup(bFirst); h.clock.advance(10000); await flush();
+  expect(h.controller.view().kind).toBe("hidden");
+  h.backend.fitNewWindow(); await flush(); h.reply(); await flush();
+  expect(h.controller.retainedViews()).toMatchObject([{ kind: "superseded", toastId: "toast-1", countdown: { expiresAtMs: T + 40000 } }]);
+  expect(h.controller.view()).toMatchObject({ kind: "shown", toastId: "toast-2" }); h.controller.dispose();
+});
