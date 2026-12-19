@@ -5,6 +5,12 @@ import { TOAST_SURFACE_LEASE_INTERVAL_MAX_MS, type AutoFitToastHold, type AutoFi
 import { holdTimeline, releaseTimeline, type ToastTimeline } from "./toast-timeline";
 
 export class AutoFitToastController extends ToastControllerBase {
+  /** 见 synced：只有为 true 时，视图的“不可见”才可以让宿主隐藏窗口。 */
+  isSynced(): boolean {
+    return this.synced;
+  }
+
+
   /** 空面隐藏通知的当前状态（测试与诊断用）。 */
   surfaceReportState(): { available: boolean; inFlight: boolean } {
     return { available: this.surfaceReportAvailable, inFlight: this.surfaceReportInFlight };
@@ -170,7 +176,6 @@ export class AutoFitToastController extends ToastControllerBase {
     const target = { toastId: toast.toastId, toastSeq: toast.toastSeq };
     const sentRevision = toast.revision;
     const epoch = this.sessionEpoch;
-    const surfaceEpoch = this.surfaceEpoch;
     const surfaceGeneration = this.surfaceGeneration;
     this.undoTarget = target;
     this.sendFailure = null;
@@ -184,7 +189,7 @@ export class AutoFitToastController extends ToastControllerBase {
       })
       .then(
         (response) => {
-          if (this.disposed || epoch !== this.sessionEpoch || surfaceEpoch !== this.surfaceEpoch || surfaceGeneration !== this.surfaceGeneration) {
+          if (this.disposed || epoch !== this.sessionEpoch || surfaceGeneration !== this.surfaceGeneration || this.undoTarget !== target) {
             return;
           }
           this.undoTarget = null;
@@ -198,7 +203,7 @@ export class AutoFitToastController extends ToastControllerBase {
           this.applyResponse(response.toast, target);
         },
         (error: unknown) => {
-          if (this.disposed || epoch !== this.sessionEpoch || surfaceEpoch !== this.surfaceEpoch || surfaceGeneration !== this.surfaceGeneration) {
+          if (this.disposed || epoch !== this.sessionEpoch || surfaceGeneration !== this.surfaceGeneration || this.undoTarget !== target) {
             return;
           }
           this.undoTarget = null;

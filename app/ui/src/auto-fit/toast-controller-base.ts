@@ -290,7 +290,10 @@ export abstract class ToastControllerBase {
   /** 受信拉取带回文档代次；有快照，或拉取期间已接受过推送，才算这一代次下有快照。 */
   protected adoptEpoch(surfaceEpoch: string | undefined, hasSnapshot: boolean, wakeAtPull: number): void {
     if (this.surfaceEpoch !== (surfaceEpoch ?? null)) {
-      this.surfaceGeneration += 1;
+      if (this.surfaceEpoch !== null) {
+        this.surfaceGeneration += 1;
+        this.undoTarget = null;
+      }
       this.hoverInFlight = null;
       this.pendingHoldToastId = null;
       this.expiredAwaitingHold = null;
@@ -358,10 +361,6 @@ export abstract class ToastControllerBase {
       );
   }
 
-  /** 见 synced：只有为 true 时，视图的“不可见”才可以让宿主隐藏窗口。 */
-  isSynced(): boolean {
-    return this.synced;
-  }
 
   subscribe(listener: (view: ToastView) => void): () => void {
     this.listeners.add(listener);
