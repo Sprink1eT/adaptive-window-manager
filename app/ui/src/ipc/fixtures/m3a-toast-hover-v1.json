@@ -3093,5 +3093,26 @@
       },
       "result": "invalid_argument"
     }
+  ],
+  "surface_epoch_empty_cases": [
+    {
+      "name": "current-generation",
+      "surfaceEpoch": "11111111111111111111111111111111",
+      "result": "hidden"
+    },
+    {
+      "name": "stale-generation",
+      "surfaceEpoch": "00000000000000000000000000000000",
+      "result": "stale_state"
+    },
+    {
+      "name": "missing-generation",
+      "result": "invalid_argument"
+    },
+    {
+      "name": "bad-generation",
+      "surfaceEpoch": "bad",
+      "result": "invalid_argument"
+    }
   ]
 }
