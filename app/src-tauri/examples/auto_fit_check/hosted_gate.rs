@@ -22,6 +22,7 @@ const PROPERTY: [u16; 13] = [65, 87, 77, 50, 52, 56, 84, 97, 114, 103, 101, 116,
 extern "system" {
     fn SetPropW(hwnd: *mut c_void, name: *const u16, value: *mut c_void) -> i32;
     fn GetPropW(hwnd: *mut c_void, name: *const u16) -> *mut c_void;
+    fn RemovePropW(hwnd: *mut c_void, name: *const u16) -> *mut c_void;
 }
 
 #[derive(Clone, Copy)]
@@ -44,6 +45,20 @@ impl OwnedTarget {
             hwnd,
             stamp,
         })
+    }
+
+    /// 只由自建类的同代 WM_NCDESTROY 调用。
+    pub(super) fn remove_from_own_window(self, hwnd: usize) -> bool {
+        self.hwnd == hwnd
+            && self.still_owned()
+            && unsafe { RemovePropW(hwnd as *mut c_void, PROPERTY.as_ptr()) as usize == self.stamp }
+    }
+
+    pub(super) fn verified_for(self, hwnd: usize) -> bool {
+        self.hwnd == hwnd
+            && self.still_owned()
+            && verify_window_identity(HWND(hwnd as *mut c_void), &self.identity).is_ok()
+            && self.still_owned()
     }
 
     pub(super) fn still_owned(self) -> bool {

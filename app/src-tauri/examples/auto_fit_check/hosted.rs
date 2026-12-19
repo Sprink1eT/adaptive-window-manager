@@ -18,6 +18,7 @@ use wm_win::window_snapshot::{
 
 use crate::ffi::TestWindow;
 use crate::hosted_gate::{Guard, OwnedTarget};
+use crate::ui_native::contrast::Receipt;
 use crate::{idle, Ctx};
 
 type Check<T> = Result<T, &'static str>;
@@ -79,6 +80,8 @@ struct Case<'a> {
     control: Option<Control>,
     target: Option<(TestWindow, Option<OwnedTarget>)>,
     next_stamp: usize,
+    contrast: bool,
+    receipt: Option<Receipt>,
     observer_stopped: bool,
     windows_destroyed: bool,
 }
@@ -98,16 +101,25 @@ impl Case<'_> {
     ) -> Check<WindowSnapshot> {
         require(self.target.is_none(), "multiple_candidates")?;
         let (x, y) = coordinates;
-        self.target = Some((TestWindow::create_hosted_target(x, y), None));
+        self.next_stamp = self.next_stamp.checked_add(1).ok_or("target_generation")?;
+        let window = if self.contrast {
+            require(!guarded && app.is_none(), "contrast_read_only")?;
+            TestWindow::create_contrast_target(x, y, self.next_stamp)?
+        } else {
+            TestWindow::create_hosted_target(x, y)
+        };
+        self.target = Some((window, None));
         let control = self.control();
         let last_input = control.last_input;
         let foreground = control.owner;
         let (window, binding) = self.target.as_mut().ok_or("target_binding")?;
         let hidden = snapshot(window)?;
-        self.next_stamp += 1;
-        let owned =
+        let owned = if self.contrast {
+            window.bind_contrast(hidden.identity)
+        } else {
             OwnedTarget::register(hidden.identity, window.handle().0 as usize, self.next_stamp)
-                .ok_or("target_binding")?;
+        }
+        .ok_or("target_binding")?;
         *binding = Some(owned);
         if guarded {
             require(
@@ -115,7 +127,12 @@ impl Case<'_> {
                 "target_binding",
             )?;
         }
-        require(window.show_hosted(owned.stamp), "target_show")?;
+        let shown = if self.contrast {
+            window.show_contrast()
+        } else {
+            window.show_hosted(owned.stamp)
+        };
+        require(shown, "target_show")?;
         let visible = snapshot(window)?;
         require(
             visible.identity == hidden.identity && owned.still_owned(),
@@ -129,8 +146,12 @@ impl Case<'_> {
         self.gate.close();
         self.observer_stopped &= self.ctx.rt().set_auto_fit_dev_enabled(false);
         if let Some((mut window, binding)) = self.target.take() {
-            let stamp = binding.map_or(0, |owned| owned.stamp);
-            self.windows_destroyed &= window.destroy_hosted(stamp);
+            if self.contrast {
+                self.receipt = Some(window.close_contrast(binding)?);
+            } else {
+                let stamp = binding.map_or(0, |owned| owned.stamp);
+                self.windows_destroyed &= window.destroy_hosted(stamp);
+            }
         }
         self.cleanup_result()?;
         require(self.gate.healthy(), "write_permit")
@@ -386,7 +407,7 @@ struct MoveResult {
     undo_echo: bool,
 }
 
-fn verify_default_off(case: &mut Case<'_>) -> Check<()> {
+fn verify_default_off(case: &mut Case<'_>) -> Check<WindowSnapshot> {
     let ctx = case.ctx;
     require(
         !ctx.rt().is_auto_fit_dev_enabled() && depth_is(ctx, 0),
@@ -397,7 +418,8 @@ fn verify_default_off(case: &mut Case<'_>) -> Check<()> {
     case.close_target()?;
     audit(ctx, before, 0, 0)?;
     require(case.gate.totals() == Some((0, 0)), "native_write_count")?;
-    require(depth_is(ctx, 0), "default_off_history")
+    require(depth_is(ctx, 0), "default_off_history")?;
+    Ok(before)
 }
 
 fn exercise(
@@ -466,12 +488,20 @@ fn exercise(
     })
 }
 
-fn verify(negative: bool) -> Check<MoveResult> {
+fn verify_case<T>(
+    contrast: bool,
+    exercise_case: impl FnOnce(&mut Case<'_>) -> Check<T>,
+) -> Check<T> {
     wm_win::ensure_per_monitor_v2_aware();
     require(is_current_thread_pm_v2(), "dpi_context")?;
-    std::env::set_var("ADAPTIVE_WM_ENABLE_AUTO_FIT_DEV", "1");
+    let (tag, permission) = if contrast {
+        ("hosted-contrast", "0")
+    } else {
+        ("hosted", "1")
+    };
+    std::env::set_var("ADAPTIVE_WM_ENABLE_AUTO_FIT_DEV", permission);
     let gate = Arc::new(Guard::default());
-    let ctx = Ctx::new_with("hosted", |root| {
+    let ctx = Ctx::new_with(tag, |root| {
         create_guarded_acceptance_runtime(root, std::process::id(), gate.clone())
     });
     let result = (|| {
@@ -485,11 +515,12 @@ fn verify(negative: bool) -> Check<MoveResult> {
             control: Some(Control::establish()?),
             target: None,
             next_stamp: 1,
+            contrast,
+            receipt: None,
             observer_stopped: true,
             windows_destroyed: true,
         };
-        let checked = seed(&mut case)
-            .and_then(|(record, target)| exercise(&mut case, record, target, negative));
+        let checked = exercise_case(&mut case);
         case.cleanup()?;
         checked
     })();
@@ -503,13 +534,41 @@ fn verify(negative: bool) -> Check<MoveResult> {
     }
 }
 
-pub(super) fn run(negative: bool) -> i32 {
-    if std::env::var("GITHUB_ACTIONS").as_deref() != Ok("true")
-        || std::env::var("RUNNER_ENVIRONMENT").as_deref() != Ok("github-hosted")
-    {
+fn hosted_environment() -> bool {
+    std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true")
+        && std::env::var("RUNNER_ENVIRONMENT").as_deref() == Ok("github-hosted")
+}
+
+pub(super) fn run_contrast() -> i32 {
+    if !hosted_environment() {
         return 2;
     }
-    match verify(negative) {
+    let result = verify_case(true, |case| {
+        let outer = current(verify_default_off(case)?)?.outer;
+        let receipt = case.receipt.take().ok_or("contrast_evidence")?;
+        Ok((receipt, outer))
+    });
+    match result {
+        Ok((receipt, outer)) => {
+            receipt.report(outer);
+            println!("VM184 contrast_audit disabled=true fit=0 undo=0 history=0");
+            0
+        }
+        Err(stage) => {
+            println!("VM184 contrast_unverified reason={stage}");
+            2
+        }
+    }
+}
+
+pub(super) fn run(negative: bool) -> i32 {
+    if !hosted_environment() {
+        return 2;
+    }
+    match verify_case(false, |case| {
+        let (record, target) = seed(case)?;
+        exercise(case, record, target, negative)
+    }) {
         Ok(done) => {
             let status = if done.exact { "passed" } else { "move_exact" };
             println!("VM248 {status} {} {}", done.adapt_echo, done.undo_echo);

@@ -6,6 +6,9 @@ use std::sync::mpsc::{Receiver, Sender};
 
 use super::ui_thread::{Cmd, CreateReq, WM_APP_CMD};
 
+#[path = "hosted_contrast.rs"]
+pub(super) mod contrast;
+
 /// 线程内独占状态（只在 UI 线程访问）。
 struct WorkerState {
     cmds: Receiver<Cmd>,
@@ -167,12 +170,44 @@ fn execute_command(cmd: Cmd) -> bool {
             false
         }
         Cmd::ShowHosted { hwnd, stamp, reply } => {
-            let shown = super::hosted_gate::property_matches(hwnd, stamp)
-                && unsafe {
-                    ShowWindow(hwnd as *mut c_void, 8); // SW_SHOWNA
-                    IsWindowVisible(hwnd as *mut c_void) != 0
-                };
-            let _ = reply.send(shown);
+            let _ = reply.send(show_hosted(hwnd, stamp));
+            false
+        }
+        Cmd::CreateContrast {
+            req,
+            generation,
+            reply,
+        } => {
+            let result = contrast::create(&req, generation);
+            if reply.send(result).is_err() {
+                contrast::retire_residual();
+            }
+            false
+        }
+        Cmd::BindContrast {
+            hwnd,
+            generation,
+            identity,
+            reply,
+        } => {
+            let _ = reply.send(contrast::bind(hwnd, generation, identity));
+            false
+        }
+        Cmd::ShowContrast {
+            hwnd,
+            generation,
+            reply,
+        } => {
+            let _ = reply.send(contrast::show(hwnd, generation));
+            false
+        }
+        Cmd::CloseContrast {
+            hwnd,
+            generation,
+            owned,
+            reply,
+        } => {
+            let _ = reply.send(contrast::close(hwnd, generation, owned));
             false
         }
         Cmd::DestroyHosted { hwnd, stamp, reply } => {
@@ -191,11 +226,21 @@ fn execute_command(cmd: Cmd) -> bool {
             false
         }
         Cmd::Shutdown { reply } => {
-            destroy_residual_windows();
             let _ = reply.send(());
             true
         }
     }
+}
+
+fn show_hosted(hwnd: usize, stamp: usize) -> bool {
+    let native = hwnd as *mut c_void;
+    super::hosted_gate::property_matches(hwnd, stamp)
+        && unsafe {
+            IsWindowVisible(native) == 0 && {
+                ShowWindow(native, 8); // SW_SHOWNA
+                IsWindowVisible(native) != 0
+            }
+        }
 }
 
 /// 仅在托管 VM 的准备阶段激活本线程自有的对照窗。
@@ -287,7 +332,7 @@ fn forget_window(hwnd_raw: usize) {
     });
 }
 
-fn destroy_residual_windows() {
+fn destroy_residual_windows() -> bool {
     let residual: Vec<usize> = WORKER.with(|state| {
         state
             .borrow()
@@ -295,9 +340,12 @@ fn destroy_residual_windows() {
             .map(|worker| worker.windows.clone())
             .unwrap_or_default()
     });
+    let mut cleaned = contrast::retire_residual();
     for raw in residual {
         destroy_one(raw);
+        cleaned &= unsafe { IsWindow(raw as *mut c_void) == 0 };
     }
+    cleaned
 }
 
 fn read_edges(hwnd_raw: usize) -> (i32, i32, i32, i32) {
@@ -366,13 +414,13 @@ fn create_message_window() -> Result<(*mut c_void, Vec<u16>, *mut c_void), Strin
     Ok((hwnd, class_name, instance))
 }
 
-fn message_loop() {
+fn message_loop() -> bool {
     let mut message = Msg::default();
     loop {
         let fetched =
             unsafe { GetMessageW(std::ptr::from_mut(&mut message), std::ptr::null_mut(), 0, 0) };
         if fetched <= 0 {
-            break;
+            return fetched == 0;
         }
         unsafe {
             TranslateMessage(std::ptr::addr_of!(message));
@@ -383,12 +431,15 @@ fn message_loop() {
 
 /// UI 线程主体：建消息窗与提示窗类 → 就绪 → 泵消息 → 全量清理
 /// （残留窗/消息窗/提示窗类对称注销，零残留）。
-pub(super) fn run_worker(cmds: Receiver<Cmd>, ready: Sender<Result<usize, String>>) {
+pub(super) fn run_worker(
+    cmds: Receiver<Cmd>,
+    ready: Sender<Result<usize, String>>,
+) -> (bool, Option<contrast::DeferredClass>) {
     let (msg_hwnd, class_name, instance) = match create_message_window() {
         Ok(created) => created,
         Err(error) => {
             let _ = ready.send(Err(error));
-            return;
+            return (false, None);
         }
     };
     let prompt_class = match super::prompt_win::register_prompt_class() {
@@ -399,7 +450,7 @@ pub(super) fn run_worker(cmds: Receiver<Cmd>, ready: Sender<Result<usize, String
                 UnregisterClassW(class_name.as_ptr(), instance);
             }
             let _ = ready.send(Err(error));
-            return;
+            return (false, None);
         }
     };
     WORKER.with(|state| {
@@ -409,21 +460,22 @@ pub(super) fn run_worker(cmds: Receiver<Cmd>, ready: Sender<Result<usize, String
             prompt_class,
         });
     });
-    let _ = ready.send(Ok(msg_hwnd as usize));
-    message_loop();
-    // 循环退出后在本线程全量清理：残留窗口 → 消息窗 → 注销两类。
-    destroy_residual_windows();
-    unsafe {
-        DestroyWindow(msg_hwnd);
-        UnregisterClassW(class_name.as_ptr(), instance);
-    }
+    let exited = ready.send(Ok(msg_hwnd as usize)).is_ok() && message_loop();
+    // 循环退出后在本线程全量清理：残留窗口 → 消息窗 → 注销类。
+    let residuals_gone = destroy_residual_windows();
+    let (message_gone, message_class_gone) = unsafe {
+        (
+            DestroyWindow(msg_hwnd) != 0,
+            UnregisterClassW(class_name.as_ptr(), instance) != 0,
+        )
+    };
     let prompt_class = WORKER.with(|state| {
         state
             .borrow_mut()
             .take()
             .and_then(|mut worker| worker.prompt_class.take())
     });
-    if let Some(class) = &prompt_class {
-        class.unregister();
-    }
+    let prompt_class_gone = prompt_class.is_some_and(|class| class.unregister());
+    let clean = exited && residuals_gone && message_gone && message_class_gone && prompt_class_gone;
+    (clean, contrast::defer_class_until_thread_exit())
 }

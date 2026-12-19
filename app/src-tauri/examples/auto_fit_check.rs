@@ -310,8 +310,8 @@ impl Ctx {
             runtime.shutdown();
             drop(runtime);
         }
-        ffi::shutdown_target_ui_thread();
-        let cleaned = self.guard.cleanup_now();
+        let ui_stopped = ffi::shutdown_target_ui_thread();
+        let cleaned = self.guard.cleanup_now() && ui_stopped;
         (std::mem::take(&mut self.failures), cleaned)
     }
 }
@@ -378,23 +378,15 @@ fn run_auto() -> i32 {
 
 #[cfg(windows)]
 fn main() {
-    let args: Vec<String> = std::env::args().collect();
-    let code = if args.iter().any(|a| a == "--hosted") {
-        match args
-            .iter()
-            .skip(1)
-            .map(String::as_str)
-            .collect::<Vec<_>>()
-            .as_slice()
-        {
-            ["--auto", "--hosted"] => hosted::run(false),
-            ["--auto", "--hosted", "--reject-offset"] => hosted::run(true),
-            _ => 2,
-        }
-    } else if args.iter().any(|a| a == "--manual-drag") {
-        manual::run()
-    } else {
-        run_auto()
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let code = match args
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        ["--auto", "--hosted", "--observe-contrast"] => hosted::run_contrast(),
+        _ => 2,
     };
     std::process::exit(code);
 }

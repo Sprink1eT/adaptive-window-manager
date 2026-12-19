@@ -1,0 +1,37 @@
+name: Observe self-owned target 184 once
+on:
+  push:
+    branches: ['test/184-observe-contrast-2aee887-once']
+
+permissions:
+  contents: read
+
+jobs:
+  observe:
+    if: github.repository == 'Sprink1eT/adaptive-window-manager' && github.event.repository.private == false && github.ref == 'refs/heads/test/184-observe-contrast-2aee887-once' && github.event.created && !github.event.deleted && github.run_attempt == 1
+    runs-on: windows-2025
+    timeout-minutes: 25
+    env:
+      RUSTUP_TOOLCHAIN: '1.100.1-x86_64-pc-windows-msvc'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+          ref: ${{ github.sha }}
+      - name: Build the pinned candidate without launching it
+        shell: pwsh
+        run: ./.github/acceptance/observe-184/Invoke-Contrast.ps1 -Phase Build
+      - name: Supervise the one observation case
+        timeout-minutes: 2
+        shell: pwsh
+        run: ./.github/acceptance/observe-184/Invoke-Contrast.ps1 -Phase Run
+      - name: Publish the allowlisted receipt
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: observe-184-receipt
+          path: ${{ runner.temp }}/awm-184-observe-${{ github.run_id }}.json
+          if-no-files-found: ignore
+          retention-days: 7

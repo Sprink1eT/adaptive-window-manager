@@ -173,10 +173,8 @@ impl PromptClass {
         self.name.as_ptr()
     }
 
-    pub(super) fn unregister(&self) {
-        unsafe {
-            UnregisterClassW(self.name.as_ptr(), self.instance);
-        }
+    pub(super) fn unregister(&self) -> bool {
+        unsafe { UnregisterClassW(self.name.as_ptr(), self.instance) != 0 }
     }
 }
 

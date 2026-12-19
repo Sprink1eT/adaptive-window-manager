@@ -12,6 +12,9 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
 use super::ffi::Wnd;
+use super::hosted_gate::OwnedTarget;
+use super::ui_native::contrast::{DeferredClass, Receipt};
+use wm_win::window_snapshot::WindowIdentity;
 
 /// UI 通道调用失败类别（脱敏码供焦点诊断区分通道故障与系统拒绝）。
 /// 变体名与通道阶段一一对应，`Failed` 后缀是刻意保留的对照语义。
@@ -36,7 +39,7 @@ impl UiCallError {
 
 /// 建窗请求（文本在此短暂存在，建窗后即丢弃）。
 /// `prompt_class` 为真时使用本线程已注册的自定义提示窗类（忽略 `class`），
-/// 否则使用系统类名（靶窗路径保持系统 STATIC 类一字不动）。
+/// 否则普通建窗使用请求中的系统类名；观察对照另使用 Case 注册的类。
 pub(super) struct CreateReq {
     pub(super) prompt_class: bool,
     pub(super) class: String,
@@ -89,6 +92,28 @@ pub(super) enum Cmd {
         stamp: usize,
         reply: Sender<bool>,
     },
+    CreateContrast {
+        req: CreateReq,
+        generation: usize,
+        reply: Sender<Result<usize, &'static str>>,
+    },
+    BindContrast {
+        hwnd: usize,
+        generation: usize,
+        identity: WindowIdentity,
+        reply: Sender<Option<OwnedTarget>>,
+    },
+    ShowContrast {
+        hwnd: usize,
+        generation: usize,
+        reply: Sender<bool>,
+    },
+    CloseContrast {
+        hwnd: usize,
+        generation: usize,
+        owned: Option<OwnedTarget>,
+        reply: Sender<Result<Receipt, &'static str>>,
+    },
     DestroyHosted {
         hwnd: usize,
         stamp: usize,
@@ -123,21 +148,32 @@ pub(super) fn ui_thread() -> Arc<TargetUiThread> {
 }
 
 /// 关闭全局 UI 线程：先销毁其残留窗口，再退出消息循环并 join（幂等）。
-pub(super) fn shutdown_target_ui_thread() {
+pub(super) fn shutdown_target_ui_thread() -> bool {
     let thread = {
         let mut slot = UI_THREAD.lock().expect("UI 线程槽锁中毒");
         slot.take()
     };
-    if let Some(thread) = thread {
-        thread.shutdown();
+    let Some(thread) = thread else { return true };
+    if thread.shutdown() {
+        return true;
     }
+    // Ctx 的析构仍可进行本进程内的清退重试。
+    if thread.join.lock().is_ok_and(|join| join.is_some()) {
+        let mut slot = UI_THREAD.lock().expect("UI 线程槽锁中毒");
+        if slot.is_none() {
+            *slot = Some(thread);
+        }
+    }
+    false
 }
+
+type WorkerExit = (bool, Option<DeferredClass>);
 
 /// 靶窗 UI 线程门面：同步命令 + `WM_APP` 唤醒。
 pub(super) struct TargetUiThread {
     cmds: Sender<Cmd>,
     msg_hwnd: usize,
-    join: Mutex<Option<JoinHandle<()>>>,
+    join: Mutex<Option<JoinHandle<WorkerExit>>>,
 }
 
 pub(super) const WM_APP_CMD: u32 = 0x8001;
@@ -231,6 +267,60 @@ impl TargetUiThread {
         })
     }
 
+    pub(super) fn create_contrast(
+        &self,
+        req: CreateReq,
+        generation: usize,
+    ) -> Result<Wnd, &'static str> {
+        self.call(|reply| Cmd::CreateContrast {
+            req,
+            generation,
+            reply,
+        })
+        .map_err(|e| e.code())?
+        .map(|raw| Wnd(raw as *mut c_void))
+    }
+
+    pub(super) fn bind_contrast(
+        &self,
+        hwnd: Wnd,
+        generation: usize,
+        identity: WindowIdentity,
+    ) -> Option<OwnedTarget> {
+        self.call(|reply| Cmd::BindContrast {
+            hwnd: hwnd.0 as usize,
+            generation,
+            identity,
+            reply,
+        })
+        .ok()
+        .flatten()
+    }
+
+    pub(super) fn show_contrast(&self, hwnd: Wnd, generation: usize) -> bool {
+        self.call(|reply| Cmd::ShowContrast {
+            hwnd: hwnd.0 as usize,
+            generation,
+            reply,
+        })
+        .unwrap_or(false)
+    }
+
+    pub(super) fn close_contrast(
+        &self,
+        hwnd: Wnd,
+        generation: usize,
+        owned: Option<OwnedTarget>,
+    ) -> Result<Receipt, &'static str> {
+        self.call(|reply| Cmd::CloseContrast {
+            hwnd: hwnd.0 as usize,
+            generation,
+            owned,
+            reply,
+        })
+        .map_err(|e| e.code())?
+    }
+
     pub(super) fn destroy_hosted(&self, hwnd: Wnd, stamp: usize) -> Result<bool, UiCallError> {
         self.call(|reply| Cmd::DestroyHosted {
             hwnd: hwnd.0 as usize,
@@ -252,11 +342,19 @@ impl TargetUiThread {
     }
 
     /// 同步关闭本实例（独立线程随对照窗销毁调用；全局槽关闭复用同一路径）。
-    pub(super) fn shutdown(&self) {
-        let _ = self.call(|reply| Cmd::Shutdown { reply });
+    pub(super) fn shutdown(&self) -> bool {
         let mut slot = self.join.lock().expect("UI 线程句柄锁中毒");
-        if let Some(join) = slot.take() {
-            let _ = join.join();
+        let Some(join) = slot.as_ref() else {
+            return true;
+        };
+        // 唤醒失败时，消息泵可能仍在等待。保留句柄给上层清退，拒绝报成功。
+        if self.call(|reply| Cmd::Shutdown { reply }).is_err() && !join.is_finished() {
+            return false;
         }
+        let Some(Ok((clean, deferred))) = slot.take().map(JoinHandle::join) else {
+            return false;
+        };
+        let retired = deferred.is_none_or(DeferredClass::unregister);
+        clean && retired
     }
 }

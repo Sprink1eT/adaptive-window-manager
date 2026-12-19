@@ -5,6 +5,7 @@
 
 use std::ffi::c_void;
 use std::sync::Arc;
+use wm_win::window_snapshot::WindowIdentity;
 
 use super::ui_thread::{
     new_independent_ui_thread, ui_thread, CreateReq, HitTestMode, TargetUiThread, UiCallError,
@@ -12,6 +13,7 @@ use super::ui_thread::{
 
 #[path = "hosted_target_style.rs"]
 mod hosted_target_style;
+use super::{hosted_gate::OwnedTarget, ui_native::contrast::Receipt};
 use hosted_target_style::HOSTED_TARGET_EX_STYLE;
 
 /// 不透明窗口句柄包装（仅本示例内流转自建窗句柄）。
@@ -48,6 +50,7 @@ pub struct TestWindow {
     destroyed: bool,
     /// 独立线程窗（焦点对照窗）：销毁后同步关停其独立 UI 线程，零残留。
     independent_ui: bool,
+    contrast_generation: Option<usize>,
 }
 
 impl TestWindow {
@@ -81,6 +84,57 @@ impl TestWindow {
         )
     }
 
+    pub(super) fn create_contrast_target(
+        x: i32,
+        y: i32,
+        generation: usize,
+    ) -> Result<Self, &'static str> {
+        let ui = ui_thread();
+        let hwnd = ui.create_contrast(
+            CreateReq {
+                prompt_class: false,
+                class: String::new(),
+                text: String::new(),
+                style: WS_OVERLAPPEDWINDOW,
+                ex_style: HOSTED_TARGET_EX_STYLE,
+                x,
+                y,
+                width: 520,
+                height: 360,
+            },
+            generation,
+        )?;
+        Ok(Self {
+            hwnd,
+            ui,
+            destroyed: false,
+            independent_ui: false,
+            contrast_generation: Some(generation),
+        })
+    }
+
+    pub(super) fn bind_contrast(&self, identity: WindowIdentity) -> Option<OwnedTarget> {
+        self.ui
+            .bind_contrast(self.hwnd, self.contrast_generation?, identity)
+    }
+
+    pub(super) fn show_contrast(&self) -> bool {
+        self.contrast_generation
+            .is_some_and(|generation| self.ui.show_contrast(self.hwnd, generation))
+    }
+
+    pub(super) fn close_contrast(
+        &mut self,
+        owned: Option<OwnedTarget>,
+    ) -> Result<Receipt, &'static str> {
+        let generation = self
+            .contrast_generation
+            .take()
+            .ok_or("contrast_generation")?;
+        self.destroyed = true;
+        self.ui.close_contrast(self.hwnd, generation, owned)
+    }
+
     pub(super) fn show_hosted(&self, stamp: usize) -> bool {
         self.ui.show_hosted(self.hwnd, stamp).unwrap_or(false)
     }
@@ -88,10 +142,8 @@ impl TestWindow {
     pub(super) fn destroy_hosted(&mut self, stamp: usize) -> bool {
         self.destroyed = true;
         let destroyed = self.ui.destroy_hosted(self.hwnd, stamp).unwrap_or(false);
-        if self.independent_ui {
-            self.ui.shutdown();
-        }
-        destroyed
+        let stopped = !self.independent_ui || self.ui.shutdown();
+        destroyed && stopped
     }
 
     /// 创建真正可拖动可缩放的提示窗：自定义顶层窗类标准非客户区处理，
@@ -217,6 +269,7 @@ impl TestWindow {
             ui,
             destroyed: false,
             independent_ui,
+            contrast_generation: None,
         }
     }
 
@@ -277,6 +330,10 @@ impl TestWindow {
         if self.destroyed {
             return;
         }
+        if self.contrast_generation.is_some() {
+            let _ = self.close_contrast(None);
+            return;
+        }
         // 同线程销毁；UI 线程已退出时窗口随线程消亡，直接兜底确认。
         let _ = self.ui.destroy(self.hwnd);
         if self.is_alive() {
@@ -294,6 +351,9 @@ impl TestWindow {
 
 impl Drop for TestWindow {
     fn drop(&mut self) {
+        if self.contrast_generation.is_some() {
+            let _ = self.close_contrast(None);
+        }
         if !self.destroyed {
             let _ = self.ui.destroy(self.hwnd);
             if self.is_alive() {
@@ -310,8 +370,8 @@ impl Drop for TestWindow {
 }
 
 /// 关闭全局 UI 线程（残留窗口先毁、帖子退出、注销类、join）。
-pub fn shutdown_target_ui_thread() {
-    crate::ui_thread::shutdown_target_ui_thread();
+pub fn shutdown_target_ui_thread() -> bool {
+    crate::ui_thread::shutdown_target_ui_thread()
 }
 
 /// 当前前台窗口（在 UI 线程读取，仅与自建窗句柄比对相等性）；
