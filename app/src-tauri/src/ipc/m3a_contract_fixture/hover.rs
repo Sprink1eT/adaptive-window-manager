@@ -278,3 +278,54 @@ fn hover_反例按kind两边都拒绝() {
         "镜像应拒绝：{mirror_accepted:?}；生产类型应拒绝：{production_accepted:?}"
     );
 }
+
+#[test]
+fn 重连及续租代次增量样例生产形状对拍() {
+    use crate::ipc::auto_fit::{GetAutoFitToastStateRequest, GetAutoFitToastStateResponse};
+    let doc = hover_fixture();
+    for case in doc["reconnect_cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|case| case.get("response").is_some())
+    {
+        let value = &case["response"];
+        reject_forbidden_fields(value).unwrap();
+        let response: GetAutoFitToastStateResponse = serde_json::from_value(value.clone()).unwrap();
+        if let Some(toast) = &response.toast {
+            toast.validate().unwrap();
+        }
+        if let Some(failures) = &response.retained_failures {
+            for toast in failures {
+                toast.validate().unwrap();
+            }
+        }
+        assert_eq!(serde_json::to_value(&response).unwrap(), *value);
+    }
+    for case in doc["surface_epoch_lease_cases"].as_array().unwrap() {
+        let expected = case["result"] != "invalid_argument";
+        assert_eq!(
+            production_lease_request(&case["request"]).is_ok(),
+            expected,
+            "{}",
+            case["name"]
+        );
+        assert_eq!(
+            parse_renew_lease_request(&case["request"]).is_ok(),
+            expected,
+            "{}",
+            case["name"]
+        );
+    }
+    for case in doc["surface_epoch_query_cases"].as_array().unwrap() {
+        let parsed = serde_json::from_value::<GetAutoFitToastStateRequest>(case["request"].clone())
+            .ok()
+            .and_then(|v| v.validate().ok());
+        assert_eq!(
+            parsed.is_some(),
+            case["result"] != "invalid_argument",
+            "{}",
+            case["name"]
+        );
+    }
+}

@@ -1,6 +1,6 @@
 //! 空面复核与独立兜底。这里保存承载窗状态，线缆相位仍由提示服务推进。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::ipc::auto_fit::{
     AutoFitToastPhase, AutoFitToastSnapshot, RenewToastSurfaceLeaseRequest,
@@ -20,6 +20,8 @@ pub(super) type ToastWatermark = (u64, u64);
 pub(super) struct ToastHideFallback {
     pub watermark: ToastWatermark,
     pub deadline_ms: u64,
+    pub failure_lease: bool,
+    pub surface_generation: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -34,9 +36,44 @@ pub(super) struct ToastSurface {
     blockers: HashMap<String, ToastHideBlocker>,
     fallback: Option<ToastHideFallback>,
     pending_empty: Option<ReportToastSurfaceEmptyRequest>,
+    surface_generation: u64,
+    current_epoch: Option<String>,
+    used_epochs: HashSet<String>,
 }
 
 impl AutoFitToastService {
+    /// 新宿主成功创建后换代；失败展示给予一次首次同步宽限。
+    pub(super) fn current_surface_epoch(&self) -> Option<String> {
+        self.surface.current_epoch.clone()
+    }
+
+    pub(super) fn is_new_surface_epoch(&self, epoch: &str) -> bool {
+        self.surface.surface_generation < u64::MAX && !self.surface.used_epochs.contains(epoch)
+    }
+
+    /// 新宿主成功创建后换代；失败展示给予一次首次同步宽限。
+    pub(super) fn toast_surface_created(
+        &mut self,
+        epoch: String,
+        now_ms: u64,
+        effects: &mut ToastEffects,
+    ) {
+        assert!(self.is_new_surface_epoch(&epoch), "宿主代次不能复用");
+        self.surface.surface_generation += 1;
+        self.surface.used_epochs.insert(epoch.clone());
+        self.surface.current_epoch = Some(epoch);
+        if let Some(mut timer) = self.surface.fallback {
+            timer.surface_generation = self.surface.surface_generation;
+            if timer.failure_lease {
+                timer.deadline_ms = timer
+                    .deadline_ms
+                    .max(now_ms.saturating_add(TOAST_SURFACE_LEASE_GRACE_MS));
+            }
+            self.surface.fallback = Some(timer);
+            effects.fallback = Some(timer);
+        }
+    }
+
     pub(super) fn toast_watermark(&self) -> ToastWatermark {
         self.latest_id.as_deref().map_or((0, 0), |id| {
             let snapshot = &self.record(id).snapshot;
@@ -68,7 +105,15 @@ impl AutoFitToastService {
             self.surface.pending_empty = None;
         }
         self.surface.blockers.insert(toast_id.to_owned(), blocker);
-        self.surface.fallback = None;
+        if blocker == ToastHideBlocker::Restoring
+            && !self
+                .surface
+                .blockers
+                .values()
+                .any(|b| *b == ToastHideBlocker::UndoFailed)
+        {
+            self.surface.fallback = None;
+        }
     }
 
     pub(super) fn toast_restore_pending(&self, group: Option<u64>) -> bool {
@@ -98,29 +143,78 @@ impl AutoFitToastService {
 
     pub(super) fn arm_toast_hide_fallback(&mut self, now_ms: u64, effects: &mut ToastEffects) {
         let watermark = self.toast_watermark();
-        if !self.can_hide_toast_surface(watermark) {
+        let failure_lease = self
+            .surface
+            .blockers
+            .values()
+            .any(|b| *b == ToastHideBlocker::UndoFailed);
+        if !failure_lease && !self.can_hide_toast_surface(watermark) {
             self.surface.fallback = None;
             return;
         }
-        if self
-            .surface
-            .fallback
-            .is_some_and(|timer| timer.watermark == watermark)
-        {
-            return;
-        }
+        let existing = self.surface.fallback;
+        let deadline_ms = if failure_lease {
+            existing
+                .filter(|timer| timer.failure_lease)
+                .map_or(now_ms.saturating_add(FALLBACK_DELAY_MS), |timer| {
+                    timer.deadline_ms
+                })
+        } else {
+            existing
+                .filter(|timer| !timer.failure_lease && timer.watermark == watermark)
+                .map_or(now_ms.saturating_add(FALLBACK_DELAY_MS), |timer| {
+                    timer.deadline_ms
+                })
+        };
         let timer = ToastHideFallback {
             watermark,
-            deadline_ms: now_ms.saturating_add(FALLBACK_DELAY_MS),
+            deadline_ms,
+            failure_lease,
+            surface_generation: self.surface.surface_generation,
+        };
+        if existing != Some(timer) || (deadline_ms <= now_ms && failure_lease) {
+            self.surface.fallback = Some(timer);
+            effects.fallback = Some(timer);
+        }
+    }
+
+    /// 新的失败展示从该次失败起至少保留 65 秒，不缩短其他失败的现有租约。
+    pub(super) fn arm_failed_toast_lease(&mut self, now_ms: u64, effects: &mut ToastEffects) {
+        let old_deadline = self
+            .surface
+            .fallback
+            .filter(|timer| timer.failure_lease)
+            .map_or(0, |timer| timer.deadline_ms);
+        let timer = ToastHideFallback {
+            watermark: self.toast_watermark(),
+            deadline_ms: old_deadline.max(now_ms.saturating_add(FALLBACK_DELAY_MS)),
+            failure_lease: true,
+            surface_generation: self.surface.surface_generation,
         };
         self.surface.fallback = Some(timer);
         effects.fallback = Some(timer);
     }
 
     pub(super) fn toast_hide_fallback_due(&self, timer: ToastHideFallback, now_ms: u64) -> bool {
-        self.surface.fallback == Some(timer)
-            && now_ms >= timer.deadline_ms
-            && self.can_hide_toast_surface(timer.watermark)
+        if self.surface.fallback != Some(timer)
+            || timer.surface_generation != self.surface.surface_generation
+            || now_ms < timer.deadline_ms
+            || self.toast_watermark() != timer.watermark
+        {
+            return false;
+        }
+        if !timer.failure_lease {
+            return self.can_hide_toast_surface(timer.watermark);
+        }
+        !self
+            .surface
+            .blockers
+            .values()
+            .any(|b| *b == ToastHideBlocker::Restoring)
+            && self
+                .latest_id
+                .as_deref()
+                .is_none_or(|id| self.record(id).snapshot.phase != AutoFitToastPhase::Shown)
     }
 
     pub(super) fn report_toast_surface_empty(
@@ -180,6 +274,7 @@ impl AutoFitToastService {
             self.unblock_toast_surface_hide(toast_id, now_ms, effects);
         } else {
             self.block_toast_surface_hide(toast_id, ToastHideBlocker::UndoFailed);
+            self.arm_failed_toast_lease(now_ms, effects);
         }
     }
 
@@ -208,10 +303,16 @@ impl AutoFitToastService {
     ) -> RenewToastSurfaceLeaseResponse {
         use RenewToastSurfaceLeaseResult::{NotNeeded, Renewed, StaleState};
         let watermark = (request.last_toast_seq, request.last_revision);
-        let result = if request.session_id != self.session_id || self.toast_watermark() != watermark
+        let result = if self.current_surface_epoch().as_deref()
+            != Some(request.surface_epoch.as_str())
+            || request.session_id != self.session_id
+            || self.toast_watermark() != watermark
         {
             StaleState
         } else if let Some(timer) = self.surface.fallback {
+            if now_ms >= timer.deadline_ms {
+                return RenewToastSurfaceLeaseResponse { result: StaleState };
+            }
             let deadline_ms = timer
                 .deadline_ms
                 .max(now_ms.saturating_add(TOAST_SURFACE_LEASE_GRACE_MS));
@@ -238,6 +339,8 @@ impl AutoFitToastService {
         self.surface.fallback = Some(ToastHideFallback {
             watermark,
             deadline_ms,
+            failure_lease: false,
+            surface_generation: self.surface.surface_generation,
         });
         watermark
     }

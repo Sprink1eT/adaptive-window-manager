@@ -10,11 +10,11 @@ use tauri::State;
 
 use super::auto_fit::{
     require_caller, AutoFitAction, DismissAutoFitToastRequest, DismissAutoFitToastResponse,
-    GetAutoFitStateResponse, GetAutoFitToastStateResponse, OpenMainForUndoRequest,
-    OpenMainForUndoResponse, RenewToastSurfaceLeaseRequest, RenewToastSurfaceLeaseResponse,
-    ReportToastSurfaceEmptyRequest, ReportToastSurfaceEmptyResponse, SetAutoFitToastHoldRequest,
-    SetAutoFitToastHoldResponse, UndoAutoFitToastRequest, UndoAutoFitToastResponse,
-    MAIN_WINDOW_LABEL,
+    GetAutoFitStateResponse, GetAutoFitToastStateRequest, GetAutoFitToastStateResponse,
+    OpenMainForUndoRequest, OpenMainForUndoResponse, RenewToastSurfaceLeaseRequest,
+    RenewToastSurfaceLeaseResponse, ReportToastSurfaceEmptyRequest,
+    ReportToastSurfaceEmptyResponse, SetAutoFitToastHoldRequest, SetAutoFitToastHoldResponse,
+    UndoAutoFitToastRequest, UndoAutoFitToastResponse, MAIN_WINDOW_LABEL,
 };
 use super::error::{handshake_response, IpcError};
 use super::types::{
@@ -164,12 +164,18 @@ pub fn get_auto_fit_toast_state(
         window.label(),
         AutoFitAction::GetAutoFitToastState.allowed_label(),
     )?;
-    let _request: EmptyRequest = parse_m3a_request(request)?;
-    let toast = runtime.auto_fit_toast_state_ipc();
-    if let Some(snapshot) = &toast {
+    let request: GetAutoFitToastStateRequest = parse_m3a_request(request)?;
+    request.validate()?;
+    let response = runtime.auto_fit_toast_reconnect_ipc(request.surface_epoch.as_deref());
+    if let Some(snapshot) = &response.toast {
         snapshot.validate()?;
     }
-    Ok(GetAutoFitToastStateResponse { toast })
+    if let Some(failures) = &response.retained_failures {
+        for snapshot in failures {
+            snapshot.validate()?;
+        }
+    }
+    Ok(response)
 }
 
 /// M3a 绑定撤销：仅 auto-fit-toast 可调；只撤提示绑定的那一组已提交历史，

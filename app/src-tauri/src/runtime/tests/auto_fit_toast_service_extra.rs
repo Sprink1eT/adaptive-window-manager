@@ -209,7 +209,7 @@ fn 服务层开主窗仅失败态且修订相等() {
     let active = svc.report_toast_surface_empty(&surface_request(1, 3), 2900, &mut effects);
     assert_eq!(active.result, ReportToastSurfaceEmptyResult::StillActive);
     assert_eq!(active.toast, Some(failed));
-    assert!(effects.fallback.is_none());
+    assert_eq!(effects.fallback.unwrap().deadline_ms, 67000);
     // 主窗放弃收尾 → closed；closed 后开主窗回 not_failed 绝不复活。
     svc.sync_abandoned(Some(1), 3000, &mut effects);
     let closed = svc.latest().unwrap();
@@ -356,7 +356,7 @@ fn 旧轮在途和失败都保护叠放面直到主窗收尾() {
     );
     let result = svc.report_toast_surface_empty(&surface_request(2, 2), 80000, &mut effects);
     assert_eq!(result.result, ReportToastSurfaceEmptyResult::StaleState);
-    assert!(effects.fallback.is_none());
+    assert_eq!(effects.fallback.unwrap().deadline_ms, 80000);
     assert!(!svc.can_hide_toast_surface((2, 2)));
     use super::super::super::auto_fit_toast_surface::ToastHideBlocker;
     svc.block_toast_surface_hide(&first.toast_id, ToastHideBlocker::Restoring);
@@ -364,7 +364,7 @@ fn 旧轮在途和失败都保护叠放面直到主窗收尾() {
     assert!(!svc.can_hide_toast_surface((2, 2)));
     svc.sync_retry_result(Some(1), true, Some("access_denied"), 80001, &mut effects);
     assert!(!svc.toast_restore_pending(Some(1)));
-    assert!(effects.fallback.is_none());
+    assert_eq!(effects.fallback.unwrap().deadline_ms, 145001);
     svc.sync_abandoned(Some(1), 81000, &mut effects);
     assert_eq!(
         effects.emits.last().unwrap().phase,
@@ -440,7 +440,7 @@ fn 接受推进只发一次consumed且收尾成功不重发() {
     assert_eq!(finish2.emits.len(), 1);
     assert_eq!(finish2.emits[0].phase, AutoFitToastPhase::UndoFailed);
     assert_eq!(finish2.emits[0].revision, 3);
-    assert!(finish2.fallback.is_none(), "失败常驻不调度隐藏");
+    assert_eq!(finish2.fallback.unwrap().deadline_ms, 68000);
 }
 
 #[test]
@@ -464,7 +464,7 @@ fn 慢撤销只在匹配空面报告后立即复核隐藏() {
         }
         svc.finish_bound_undo(&first.toast_id, failed, None, 5000, &mut effects);
         assert_eq!(effects.confirmed_empty, expected);
-        if !failed && !superseded {
+        if !superseded || failed {
             assert_eq!(effects.fallback.unwrap().deadline_ms, 70000);
         } else {
             assert!(effects.fallback.is_none());
@@ -501,9 +501,21 @@ fn 失败卡失联仍需独立看护而不删记录() {
     let first = issued(&mut svc);
     let mut effects = ToastEffects::default();
     svc.accept_bound_undo(&first.toast_id, 2000, &mut effects);
-    svc.finish_bound_undo(&first.toast_id, true, Some("window_gone"), 3000, &mut effects);
-    assert_eq!(svc.record(&first.toast_id).snapshot.phase, AutoFitToastPhase::UndoFailed);
-    assert!(svc.fallback_deadline_for_test().is_some(), "当前失败卡停止续租后应可清理提示面");
+    svc.finish_bound_undo(
+        &first.toast_id,
+        true,
+        Some("window_gone"),
+        3000,
+        &mut effects,
+    );
+    assert_eq!(
+        svc.record(&first.toast_id).snapshot.phase,
+        AutoFitToastPhase::UndoFailed
+    );
+    assert!(
+        svc.fallback_deadline_for_test().is_some(),
+        "当前失败卡停止续租后应可清理提示面"
+    );
 }
 
 #[test]
@@ -512,9 +524,24 @@ fn 旧失败卡失联仍需独立看护而不删记录() {
     let first = issued(&mut svc);
     let mut effects = ToastEffects::default();
     svc.accept_bound_undo(&first.toast_id, 2000, &mut effects);
-    svc.finish_bound_undo(&first.toast_id, true, Some("window_gone"), 3000, &mut effects);
+    svc.finish_bound_undo(
+        &first.toast_id,
+        true,
+        Some("window_gone"),
+        3000,
+        &mut effects,
+    );
     svc.issue(2, 1, None, 4000, &mut effects);
     svc.expire_if_due(14000, &mut effects);
-    assert_eq!(svc.record(&first.toast_id).snapshot.phase, AutoFitToastPhase::UndoFailed);
-    assert!(svc.fallback_deadline_for_test().is_some(), "旧失败卡停止续租后应可清理提示面");
+    assert_eq!(
+        svc.record(&first.toast_id).snapshot.phase,
+        AutoFitToastPhase::UndoFailed
+    );
+    assert!(
+        svc.fallback_deadline_for_test().is_some(),
+        "旧失败卡停止续租后应可清理提示面"
+    );
 }
+
+#[path = "auto_fit_toast_loss.rs"]
+mod loss;

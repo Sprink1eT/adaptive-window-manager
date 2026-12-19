@@ -237,6 +237,7 @@ pub(super) struct RenewToastSurfaceLeaseRequest {
     pub(super) session_id: String,
     pub(super) last_toast_seq: u64,
     pub(super) last_revision: u64,
+    pub(super) surface_epoch: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

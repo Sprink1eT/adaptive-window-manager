@@ -131,6 +131,11 @@ fn lease_service(state: &Value) -> AutoFitToastService {
         "changedAtMs": 1_760_000_011_000_u64,
     });
     let mut service = service_with(&before);
+    service.toast_surface_created(
+        "11111111111111111111111111111111".into(),
+        1000,
+        &mut ToastEffects::default(),
+    );
     if armed {
         service.arm_fallback_for_test(state["fallbackDeadlineMs"].as_u64().expect("deadline"));
     }

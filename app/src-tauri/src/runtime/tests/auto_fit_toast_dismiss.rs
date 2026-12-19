@@ -194,7 +194,13 @@ fn 租约只推迟兜底_失联后才按最后一次续租清理() {
     let mut service = AutoFitToastService::new("session-1".to_owned(), 1000);
     let mut effects = ToastEffects::default();
     let issued = service.issue(1, 1, None, 1000, &mut effects);
+    service.toast_surface_created(
+        "11111111111111111111111111111111".into(),
+        1000,
+        &mut effects,
+    );
     let lease = |snap: &AutoFitToastSnapshot| RenewToastSurfaceLeaseRequest {
+        surface_epoch: "11111111111111111111111111111111".into(),
         session_id: snap.session_id.clone(),
         last_toast_seq: snap.toast_seq,
         last_revision: snap.revision,

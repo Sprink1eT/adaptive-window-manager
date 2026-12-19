@@ -169,6 +169,35 @@ impl AutoFitToastService {
         self.records.get(id).map(|record| record.snapshot.clone())
     }
 
+    /// 同锁快照：最新水位与仍可展示的失败记录来自同一次读取。
+    pub(crate) fn reconnect_snapshot(
+        &self,
+        requested_epoch: Option<&str>,
+    ) -> crate::ipc::auto_fit::GetAutoFitToastStateResponse {
+        let mut retained_failures: Vec<_> = self
+            .records
+            .values()
+            .filter_map(|record| {
+                let snapshot = &record.snapshot;
+                (snapshot.phase == AutoFitToastPhase::UndoFailed
+                    && snapshot.dismissed != Some(true))
+                .then(|| snapshot.clone())
+            })
+            .collect();
+        retained_failures.sort_by_key(|snapshot| snapshot.toast_seq);
+        crate::ipc::auto_fit::GetAutoFitToastStateResponse {
+            toast: self.latest(),
+            retained_failures: Some(retained_failures),
+            surface_epoch: if requested_epoch.is_some()
+                && requested_epoch == self.current_surface_epoch().as_deref()
+            {
+                self.current_surface_epoch()
+            } else {
+                None
+            },
+        }
+    }
+
     /// 到期推进：最新 shown 且时钟达截止 → expired(+修订) 并要求托管隐藏。
     /// 返回是否真推进（前端本地计时只隐藏、不推进相位，后端才是裁决者）。
     pub(crate) fn expire_if_due(&mut self, now_ms: u64, effects: &mut ToastEffects) -> bool {
@@ -284,6 +313,7 @@ impl AutoFitToastService {
         if let Some(last) = effects.emits.last_mut() {
             *last = snapshot;
         }
+        self.arm_failed_toast_lease(now_ms, effects);
     }
 
     /// undo_failed 再失败：保留态内刷新分类并 +修订（不经 consumed）。

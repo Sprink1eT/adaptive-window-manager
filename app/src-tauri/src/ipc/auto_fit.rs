@@ -459,11 +459,16 @@ pub struct RenewToastSurfaceLeaseRequest {
     pub session_id: String,
     pub last_toast_seq: u64,
     pub last_revision: u64,
+    pub surface_epoch: String,
 }
 
 impl RenewToastSurfaceLeaseRequest {
     pub fn validate(&self) -> Result<(), IpcError> {
-        if self.session_id.is_empty() || self.last_toast_seq == 0 || self.last_revision == 0 {
+        if self.session_id.is_empty()
+            || self.last_toast_seq == 0
+            || self.last_revision == 0
+            || !valid_surface_epoch(&self.surface_epoch)
+        {
             return Err(IpcError::invalid_argument(
                 "request",
                 "invalid_request_shape",
@@ -514,11 +519,46 @@ pub struct GetAutoFitStateResponse {
     pub auto_fit_state: AutoFitSnapshot,
 }
 
+/// 查询允许旧空请求；新文档必须提交其注入代次，不得由旧文档领取新代。
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GetAutoFitToastStateRequest {
+    #[serde(default, deserialize_with = "deserialize_present")]
+    pub surface_epoch: Option<String>,
+}
+
+impl GetAutoFitToastStateRequest {
+    pub fn validate(&self) -> Result<(), IpcError> {
+        if self
+            .surface_epoch
+            .as_ref()
+            .is_some_and(|epoch| !valid_surface_epoch(epoch))
+        {
+            return Err(IpcError::invalid_argument(
+                "request",
+                "invalid_request_shape",
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn valid_surface_epoch(epoch: &str) -> bool {
+    epoch.len() == 32
+        && epoch
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 /// get_auto_fit_toast_state 响应：null = 本会话从未签发；签发过回最新一轮（含墓碑）。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GetAutoFitToastStateResponse {
     pub toast: Option<AutoFitToastSnapshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retained_failures: Option<Vec<AutoFitToastSnapshot>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface_epoch: Option<String>,
 }
 
 /// 提示窗报告已观察到的空面水位，不携带窗口目标。

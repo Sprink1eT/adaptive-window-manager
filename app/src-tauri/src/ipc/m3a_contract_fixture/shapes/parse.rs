@@ -407,8 +407,16 @@ pub(in crate::ipc::m3a_contract_fixture) fn parse_renew_lease_request(
     check_forbidden(value)?;
     let request: RenewToastSurfaceLeaseRequest =
         serde_json::from_value(value.clone()).map_err(|error| error.to_string())?;
-    if request.session_id.is_empty() || request.last_toast_seq == 0 || request.last_revision == 0 {
-        return Err("lease session/watermark".to_owned());
+    if request.session_id.is_empty()
+        || request.last_toast_seq == 0
+        || request.last_revision == 0
+        || request.surface_epoch.len() != 32
+        || !request
+            .surface_epoch
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err("lease session/watermark/epoch".to_owned());
     }
     Ok(request)
 }

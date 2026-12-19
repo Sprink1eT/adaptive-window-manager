@@ -162,8 +162,12 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
                         AutoFitToastPhase::Shown | AutoFitToastPhase::UndoFailed
                     )
             }) {
-                show_toast_window_on_main(app, &*runtime.inner.logger);
+                if !runtime.ensure_toast_host_on_main(app) {
+                    return false;
+                }
+                return show_toast_window_on_main(app, &*runtime.inner.logger);
             }
+            false
         });
     }
 
@@ -189,14 +193,45 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
         });
     }
 
+    /// 为新宿主注入本代标识；只有构建成功才启用该代及首次同步宽限。
+    fn ensure_toast_host_on_main(&self, app: &tauri::AppHandle) -> bool {
+        if app
+            .get_webview_window(AUTO_FIT_TOAST_WINDOW_LABEL)
+            .is_some()
+        {
+            return true;
+        }
+        let mut bytes = [0_u8; 16];
+        if getrandom::fill(&mut bytes).is_err() {
+            return false;
+        }
+        let epoch: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+        if !self.lock_toast_service().is_new_surface_epoch(&epoch) {
+            return false;
+        }
+        if ensure_toast_window_on_main(app, Some(&epoch)).is_none() {
+            return false;
+        }
+        let mut effects = ToastEffects::default();
+        self.lock_toast_service()
+            .toast_surface_created(epoch, now_ms(), &mut effects);
+        self.apply_toast_effects(&effects);
+        true
+    }
+
     /// 建窗（若不存在）并在主线程不激活显示；无句柄/失败记日志返回 false。
     pub(crate) fn ensure_and_show_toast_window(&self) -> bool {
         let Some(handle) = self.app_handle() else {
             return false;
         };
-        let logger: Arc<dyn RuntimeLogger> = self.inner.logger.clone();
-        run_on_main_blocking(&handle, move |app| show_toast_window_on_main(app, &*logger))
-            .unwrap_or(false)
+        let runtime = self.clone();
+        run_on_main_blocking(&handle, move |app| {
+            if !runtime.ensure_toast_host_on_main(app) {
+                return false;
+            }
+            show_toast_window_on_main(app, &*runtime.inner.logger)
+        })
+        .unwrap_or(false)
     }
 
     /// 验收示例入口（#170 Phase 2）：只托管显示提示窗，不签发任何提示状态。
@@ -285,12 +320,18 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
 }
 
 /// 主线程建窗/取窗：同 index.html，契约规定的全部窗口标志一次到位。
-fn ensure_toast_window_on_main(app: &tauri::AppHandle<tauri::Wry>) -> Option<tauri::WebviewWindow> {
+fn ensure_toast_window_on_main(
+    app: &tauri::AppHandle<tauri::Wry>,
+    epoch: Option<&str>,
+) -> Option<tauri::WebviewWindow> {
     if let Some(window) = app.get_webview_window(AUTO_FIT_TOAST_WINDOW_LABEL) {
         return Some(window);
     }
+    let epoch = epoch?;
+    let script = format!("Object.defineProperty(window, '__awmSurfaceEpoch', {{ value: '{}', writable: false, configurable: false }});", epoch);
     WebviewWindowBuilder::from_config(app, &toast_window_config())
         .ok()?
+        .initialization_script(script)
         .build()
         .ok()
 }
@@ -332,7 +373,7 @@ fn show_toast_window_on_main(
     app: &tauri::AppHandle<tauri::Wry>,
     logger: &dyn RuntimeLogger,
 ) -> bool {
-    let Some(window) = ensure_toast_window_on_main(app) else {
+    let Some(window) = ensure_toast_window_on_main(app, None) else {
         logger.log("auto fit toast window build failed");
         return false;
     };
