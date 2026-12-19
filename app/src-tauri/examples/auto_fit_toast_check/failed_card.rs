@@ -11,7 +11,8 @@ use wm_core::frame_geometry::Rect;
 use wm_win::window_snapshot::{WindowFrame, WindowIdentity};
 
 use super::failed_rules::{
-    beyond_original_expiry, failed_hit_probe, failed_round, failed_surface_ready, same_round,
+    beyond_original_expiry, delivery_observed, failed_hit_probe, failed_round,
+    failed_surface_ready, same_round,
 };
 use super::receipt::{wait_outside_click, window_rect};
 use super::stack_rules::{growth_region, same_anchor};
@@ -209,6 +210,10 @@ fn await_undo(
         match state.phase {
             AutoFitToastPhase::Shown => {}
             AutoFitToastPhase::Consumed | AutoFitToastPhase::UndoFailed => {
+                require(
+                    delivery_observed(true, false),
+                    "failed_undo_delivery_unverified",
+                );
                 println!("OBSERVED stage=failed_undo_progress same_round=true click_pair_unverified=true persistence_unverified=true");
                 ctx.require_quiet();
                 require(
@@ -364,7 +369,7 @@ fn await_open(
                 "failed_open_main_unverified",
             );
             let current = (front, window.identity);
-            if stable == Some(current) {
+            if delivery_observed(stable == Some(current), false) {
                 println!("OBSERVED stage=failed_open owned_main_visible=true foreground=true failure_kept=true");
                 return;
             }

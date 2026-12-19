@@ -50,6 +50,20 @@ pub(crate) fn beyond_original_expiry(now: u64, expiry: u64) -> bool {
     now > expiry
 }
 
+pub(crate) fn delivery_observed(effect: bool, _paired: bool) -> bool {
+    effect
+}
+
+#[cfg(test)]
+mod delivery_tests {
+    #[test]
+    fn consumed_undo_failed_and_visible_main_do_not_prove_delivery() {
+        for effect in ["consumed", "undo_failed", "main_visible"] {
+            assert!(!super::delivery_observed(true, false), "{effect}");
+        }
+    }
+}
+
 pub(crate) fn failed_surface_ready(
     former: Rect,
     current: Rect,
