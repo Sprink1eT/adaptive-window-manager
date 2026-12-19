@@ -5,12 +5,12 @@ import type { AutoFitToastSnapshot, SetAutoFitToastHoldResponse } from "../ipc/m
 import { AutoFitToastController } from "./toast-controller";
 import { ManualClock, flush } from "./test-clock";
 const T=1760000001000;
-async function setup(bFirst=false) {
+async function setup(bFirst=false, epoch?: { value: string | undefined }) {
   const clock=new ManualClock(T+1000), backend=new MockAutoFitBackend({nowMs:clock.now,schedule:clock.setTimer,initialToast:{...sampleToast(),lifetimeMs:10000}});
   const base=backend.toastClient(); let held:AutoFitToastSnapshot|undefined, terminal:AutoFitToastSnapshot|undefined;
   let response:SetAutoFitToastHoldResponse|undefined, deliver:((r:SetAutoFitToastHoldResponse)=>void)|undefined;
   let handler:((s:AutoFitToastSnapshot)=>void)|undefined; const undos:string[]=[];
-  const client={...base,onToastChanged:(h:(s:AutoFitToastSnapshot)=>void)=>{handler=h;return base.onToastChanged(s=>{
+  const client={...base,getToastState: epoch === undefined ? base.getToastState : async () => { const result = await base.getToastState(); return epoch.value === undefined ? { toast: result.toast } : { ...result, surfaceEpoch: epoch.value }; },onToastChanged:(h:(s:AutoFitToastSnapshot)=>void)=>{handler=h;return base.onToastChanged(s=>{
     if(s.toastId==="toast-1" && s.held) held=structuredClone(s);
     else if(bFirst && s.toastId==="toast-1" && s.phase==="superseded") terminal=structuredClone(s);
     else h(s);
@@ -73,4 +73,74 @@ describe("error classification",()=>{
     expect(toIpcError("Command dismiss_auto_fit_toast not found")).toEqual(toIpcError(new Error("transport unavailable")));
     expect(toIpcError("Command dismiss_auto_fit_toast not found").code).toBe("internal");
   });
+});
+
+it("accepted hold confirmed after old local deadline retains the actual unexpired timeline", async () => {
+  const h = await setup();
+  h.clock.advance(5000); h.backend.fitNewWindow(); await flush();
+  h.clock.advance(5000); h.reply(); await flush();
+  expect(h.controller.retainedViews()).toMatchObject([{ kind: "superseded", toastId: "toast-1", countdown: { expiresAtMs: T + 40000, hold: { startedAtMs: T + 1000, remainingMs: 9000 } } }]);
+  h.controller.pointerLeaveRetained("toast-1");
+  expect(h.controller.retainedViews()[0]).toMatchObject({ countdown: { expiresAtMs: T + 20000, hold: null } });
+  h.controller.dispose();
+});
+
+it("unconfirmed or truly expired late hold never restores A", async () => {
+  const h = await setup();
+  h.clock.advance(5000); h.backend.fitNewWindow(); await flush();
+  h.clock.advance(35000); h.reply(); await flush();
+  expect(h.controller.retainedViews()).toEqual([]);
+  h.controller.dispose();
+});
+
+it("late hold does not restore a card explicitly closed before its old deadline", async () => {
+  const h = await setup();
+  h.clock.advance(5000); h.backend.fitNewWindow(); await flush();
+  h.controller.dismissRetained("toast-1"); h.clock.advance(5000); h.reply(); await flush();
+  expect(h.controller.retainedViews()).toEqual([]);
+  h.controller.dispose();
+});
+
+it("late hold does not restore a card displaced by another retained card", async () => {
+  const h = await setup();
+  h.clock.advance(5000); h.backend.fitNewWindow(); await flush();
+  h.clock.advance(5000); h.backend.fitNewWindow(); await flush(); h.reply(); await flush();
+  expect(h.controller.retainedViews().some(entry => entry.toastId === "toast-1")).toBe(false);
+  h.controller.dispose();
+});
+
+it("late confirmation after old deadline respects an earlier leave instant", async () => {
+  const h = await setup();
+  h.clock.advance(5000); h.backend.fitNewWindow(); await flush();
+  h.clock.advance(1000); h.controller.pointerLeaveRetained("toast-1");
+  h.clock.advance(4000); h.reply(); await flush();
+  expect(h.controller.retainedViews()).toMatchObject([{ toastId: "toast-1", countdown: { expiresAtMs: T + 16000, hold: null } }]);
+  h.controller.dispose();
+});
+
+it("no accepted confirmation keeps the timed-out old card hidden", async () => {
+  const h = await setup();
+  h.clock.advance(5000); h.backend.fitNewWindow(); await flush();
+  h.clock.advance(5000); await flush();
+  expect(h.controller.retainedViews()).toEqual([]);
+  h.controller.dispose();
+});
+
+it("a late accepted hold is discarded after a trusted session change", async () => {
+  const h = await setup(); h.clock.advance(5000); h.backend.fitNewWindow(); await flush();
+  h.controller.applyPull({ ...sampleToast(), sessionId: "new-session", toastId: "new-toast" });
+  h.clock.advance(5000); h.reply(); await flush();
+  expect(h.controller.retainedViews()).toEqual([]);
+  expect(h.controller.view()).toMatchObject({ kind: "hidden" });
+  h.controller.dispose();
+});
+
+
+it("a late accepted hold cannot cross a surface epoch ABA", async () => {
+  const epoch: { value: string | undefined } = { value: "11111111111111111111111111111111" };
+  const h = await setup(false, epoch); h.clock.advance(5000); h.backend.fitNewWindow(); await flush();
+  epoch.value = undefined; await h.controller.repullForHeight();
+  epoch.value = "11111111111111111111111111111111"; await h.controller.repullForHeight();
+  h.clock.advance(5000); h.reply(); await flush();
+  expect(h.controller.retainedViews()).toEqual([]); h.controller.dispose();
 });

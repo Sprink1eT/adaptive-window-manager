@@ -289,6 +289,13 @@ fn 重连及续租代次增量样例生产形状对拍() {
         .iter()
         .filter(|case| case.get("response").is_some())
     {
+        let request: GetAutoFitToastStateRequest =
+            serde_json::from_value(case["request"].clone()).unwrap();
+        request.validate().unwrap();
+        assert_eq!(
+            request.surface_epoch.as_deref(),
+            case["request"]["surfaceEpoch"].as_str()
+        );
         let value = &case["response"];
         reject_forbidden_fields(value).unwrap();
         let response: GetAutoFitToastStateResponse = serde_json::from_value(value.clone()).unwrap();

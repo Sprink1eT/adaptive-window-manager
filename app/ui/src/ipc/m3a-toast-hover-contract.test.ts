@@ -14,6 +14,7 @@ import {
   TOAST_SURFACE_LEASE_GRACE_MS,
   TOAST_SURFACE_LEASE_INTERVAL_MAX_MS,
   parseAutoFitToastSnapshot,
+  parseGetAutoFitToastStateResponse,
   parseDismissAutoFitToastRequest,
   parseDismissAutoFitToastResponse,
   parseRenewToastSurfaceLeaseRequest,
@@ -245,5 +246,17 @@ it("#214 空面报告代次样例逐条校验", () => {
     const request = { sessionId: "session-1", lastToastSeq: 1, lastRevision: 2, ...("surfaceEpoch" in item ? {surfaceEpoch:item.surfaceEpoch} : {}) };
     if (item.result === "invalid_argument") expect(() => parseReportToastSurfaceEmptyRequest(request)).toThrow();
     else expect(parseReportToastSurfaceEmptyRequest(request)).toEqual(request);
+  }
+});
+
+
+it("#214 重连摘要样例与续租代次对拍", () => {
+  for (const item of hoverFixture.reconnect_cases) {
+    if (!("response" in item) || item.response === undefined) continue;
+    expect(parseGetAutoFitToastStateResponse(item.response)).toEqual(item.response);
+  }
+  for (const item of hoverFixture.surface_epoch_lease_cases) {
+    if (item.result === "invalid_argument") expect(() => parseRenewToastSurfaceLeaseRequest(item.request)).toThrow();
+    else expect(parseRenewToastSurfaceLeaseRequest(item.request)).toEqual(item.request);
   }
 });

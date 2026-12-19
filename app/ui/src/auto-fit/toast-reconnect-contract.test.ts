@@ -32,7 +32,7 @@ describe("#214 reconnect",()=>{
 });
 
 
-it("late reconnect snapshot cannot revive failure closed by newer push", async () => {
+it("closing pushed B during reconnect preserves unrelated failure A", async () => {
   const clock = new ManualClock(T + 1000);
   const backend = new MockAutoFitBackend({nowMs:clock.now,schedule:null});
   const base=backend.toastClient();
@@ -44,7 +44,7 @@ it("late reconnect snapshot cannot revive failure closed by newer push", async (
   const b={...sampleToast(),toastId:"toast-2",toastSeq:2,undoToken:"undo-token-toast-2"};push(b);await flush();
   const old={...sampleToast(),phase:"undo_failed" as const,revision:3,expiresAtMs:null,failureCategory:"window_closed" as const};
   controller.dismissCurrent();await flush();finish({toast:b,surfaceEpoch:E,retainedFailures:[old]});await start;await flush();
-  expect(controller.view().kind).toBe("hidden");expect(controller.retainedViews()).toEqual([]);controller.dispose();
+  expect(controller.view().kind).toBe("hidden");expect(controller.retainedViews()).toMatchObject([{kind:"failed",toastId:"toast-1"}]);controller.dispose();
 });
 
 it("late reconnect list cannot revive an old failure closed during pull", async () => {
@@ -126,4 +126,51 @@ it("a newer old-card failure push wins over the older reconnect list", async () 
   const controller=new AutoFitToastController({client,now:clock.now,setTimer:clock.setTimer,fadeMs:0});const start=controller.start();await flush();push(b);push({...a,revision:4,failureCategory:"moved_by_user"});
   finish({toast:b,surfaceEpoch:E,retainedFailures:[a]});await start;await flush();
   expect(controller.retainedViews()).toMatchObject([{kind:"failed",toastId:"toast-1",category:"moved_by_user"}]);controller.dispose();
+});
+
+it("closing B during reconnect does not discard unrelated retained failure A", async () => {
+  const clock = new ManualClock(T + 1000);
+  const backend = new MockAutoFitBackend({ nowMs: clock.now, schedule: null });
+  const base = backend.toastClient();
+  let finish!: (value: Awaited<ReturnType<typeof base.getToastState>>) => void;
+  let push!: (value: ReturnType<typeof sampleToast>) => void;
+  const a = { ...sampleToast(), phase: "undo_failed" as const, revision: 3, expiresAtMs: null, failureCategory: "window_closed" as const };
+  const b = { ...sampleToast(), toastId: "toast-2", toastSeq: 2, undoToken: "undo-token-toast-2" };
+  const client = { ...base, onToastChanged: async (h: typeof push) => { push = h; return () => {}; }, getToastState: () => new Promise<Awaited<ReturnType<typeof base.getToastState>>>(resolve => { finish = resolve; }) };
+  const controller = new AutoFitToastController({ client, now: clock.now, setTimer: clock.setTimer, onError: () => {} });
+  const start = controller.start(); await flush(); push(b); controller.dismissCurrent(); await flush();
+  finish({ toast: b, surfaceEpoch: E, retainedFailures: [a] }); await start; await flush();
+  expect(controller.view().kind).toBe("hidden");
+  expect(controller.retainedViews()).toMatchObject([{ kind: "failed", toastId: "toast-1" }]);
+  controller.dispose();
+});
+
+it("a pull begun before closing A cannot restore that same card", async () => {
+  const clock = new ManualClock(T + 1000);
+  const backend = new MockAutoFitBackend({ nowMs: clock.now, schedule: null });
+  const base = backend.toastClient(); let pulls = 0;
+  let finish!: (value: Awaited<ReturnType<typeof base.getToastState>>) => void;
+  const a = { ...sampleToast(), phase: "undo_failed" as const, revision: 3, expiresAtMs: null, failureCategory: "window_closed" as const };
+  const b = { ...sampleToast(), toastId: "toast-2", toastSeq: 2, undoToken: "undo-token-toast-2" };
+  const client = { ...base, getToastState: () => ++pulls === 1 ? Promise.resolve({ toast: b, surfaceEpoch: E, retainedFailures: [a] }) :
+    new Promise<Awaited<ReturnType<typeof base.getToastState>>>(resolve => { finish = resolve; }),
+    dismissToast: async () => { throw new Error("unconfirmed"); } };
+  const controller = new AutoFitToastController({ client, now: clock.now, setTimer: clock.setTimer, onError: () => {} });
+  await controller.start(); expect(controller.retainedViews()).toHaveLength(1);
+  const pending = controller.repullForHeight(); await flush(); controller.dismissRetained("toast-1"); await flush();
+  finish({ toast: b, surfaceEpoch: E, retainedFailures: [a] }); await pending; await flush();
+  expect(controller.retainedViews()).toEqual([]); controller.dispose();
+});
+
+it("a late failure from a retired session cannot recreate an old card", async () => {
+  const clock = new ManualClock(T + 1000);
+  const backend = new MockAutoFitBackend({ nowMs: clock.now, schedule: null });
+  const base = backend.toastClient(); let push!: (value: ReturnType<typeof sampleToast>) => void;
+  const a = sampleToast();
+  const client = { ...base, onToastChanged: async (h: typeof push) => { push = h; return () => {}; }, getToastState: async () => ({ toast: a, surfaceEpoch: E }) };
+  const controller = new AutoFitToastController({ client, now: clock.now, setTimer: clock.setTimer, onError: () => {} });
+  await controller.start(); push({ ...a, phase: "consumed", revision: 2 });
+  controller.applyPull({ ...a, sessionId: "session-new", toastId: "new-toast" });
+  push({ ...a, phase: "undo_failed", revision: 3, expiresAtMs: null, failureCategory: "window_closed" });
+  expect(controller.retainedViews()).toEqual([]); expect(controller.view()).toMatchObject({ toastId: "new-toast" }); controller.dispose();
 });

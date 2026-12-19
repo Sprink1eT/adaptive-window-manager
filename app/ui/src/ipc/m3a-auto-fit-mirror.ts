@@ -65,6 +65,8 @@ export interface M3aHoverFixture {
     fallbackDeadlineAfterMs: number | null;
     fallbackFires?: boolean;
   }>;
+  reconnect_cases: Array<{ name: string; request?: unknown; response?: unknown }>;
+  surface_epoch_lease_cases: Array<{ name: string; request: unknown; result: string }>;
   surface_epoch_empty_cases: Array<{ name: string; surfaceEpoch?: string; result: string }>;
   display_cases: Array<{
     name: string;
