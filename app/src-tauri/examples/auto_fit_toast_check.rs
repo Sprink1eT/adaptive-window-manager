@@ -660,6 +660,7 @@ fn startup_preflight(require_stack_diagnostics: bool) -> Result<(), &'static str
                         [
                             stack_layout::ASSET_MARKER,
                             stack_layout::PRESENTATION_MARKER,
+                            "armSingle",
                         ]
                         .iter()
                         .all(|marker| {
@@ -682,7 +683,10 @@ fn startup_preflight(require_stack_diagnostics: bool) -> Result<(), &'static str
 #[cfg(windows)]
 fn run(mode: Option<receipt::Mode>, expected_dpi: i32) -> i32 {
     std::panic::set_hook(Box::new(|_| eprintln!("UNVERIFIED code=unexpected_panic")));
-    if let Err(code) = startup_preflight(matches!(mode, Some(receipt::Mode::Stack(_)))) {
+    if let Err(code) = startup_preflight(matches!(
+        mode,
+        Some(receipt::Mode::Stack(_) | receipt::Mode::FailedCard { .. })
+    )) {
         eprintln!("UNVERIFIED code={code}");
         return run_verdict::UNVERIFIED;
     }

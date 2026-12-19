@@ -329,6 +329,67 @@ impl Probe<'_> {
         )
     }
 
+    pub(super) fn arm_single(
+        &self,
+        current: &AutoFitToastSnapshot,
+        opening: bool,
+        deadline: Instant,
+    ) -> Option<Arm> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Single {
+            token: u64,
+            button_point: [f64; 2],
+        }
+        let token = token();
+        let client = self.client()?;
+        let mark = serde_json::to_string(&mark(current)).ok()?;
+        let role = if opening { "failed" } else { "shown" };
+        let remaining = deadline.checked_duration_since(Instant::now())?;
+        let (width, height, scale) = (client.width, client.height, self.scale);
+        let call = format!(
+            "armSingle({token},{mark},{role:?},{},[{width},{height},{scale}])",
+            millis(remaining),
+        );
+        let reply: Single = self.query(&call, deadline, Some(client))?;
+        (reply.token == token && self.hit(client, reply.button_point) == Some(self.hwnd))
+            .then_some(Arm { token, client })
+    }
+
+    pub(super) fn single_receipt(
+        &self,
+        token: u64,
+        deadline: Instant,
+        expected: &AutoFitToastSnapshot,
+    ) -> Option<(stack_gate::Receipt, Option<f64>)> {
+        // 正确抬起时 DOM 已按布防的客户区核验。后续产品消费可先调整宿主尺寸。
+        let click: Click = self.query(&format!("read({token})"), deadline, None)?;
+        let revision_ok = if expected.phase == AutoFitToastPhase::UndoFailed {
+            click.down_revision == Some(expected.revision)
+        } else {
+            click
+                .down_revision
+                .is_some_and(|revision| revision >= expected.revision)
+        };
+        Some((
+            stack_gate::Receipt {
+                token: click.token,
+                down_ms: click.down_ms,
+                down_revision: click.down_revision,
+                down_shown: revision_ok
+                    && click.down_phase.as_deref()
+                        == Some(if expected.phase == AutoFitToastPhase::UndoFailed {
+                            "failed"
+                        } else {
+                            "shown"
+                        }),
+                up_ms: click.up_ms.filter(|_| click.dispatched == Some(true)),
+                invalid: click.invalid,
+            },
+            click.dispatch_after_draw_ms,
+        ))
+    }
+
     pub(super) fn receipt(
         &self,
         token: u64,
@@ -340,7 +401,7 @@ impl Probe<'_> {
             token: result.token,
             down_ms: result.down_ms,
             down_revision: result.down_revision,
-            down_shown: result.down_phase == Some(AutoFitToastPhase::Shown),
+            down_shown: result.down_phase.as_deref() == Some("shown"),
             up_ms: result.up_ms,
             invalid: result.invalid,
         })
@@ -542,9 +603,11 @@ struct Click {
     token: u64,
     down_ms: Option<f64>,
     down_revision: Option<u64>,
-    down_phase: Option<AutoFitToastPhase>,
+    down_phase: Option<String>,
     up_ms: Option<f64>,
     invalid: bool,
+    dispatched: Option<bool>,
+    dispatch_after_draw_ms: Option<f64>,
 }
 
 #[cfg(test)]

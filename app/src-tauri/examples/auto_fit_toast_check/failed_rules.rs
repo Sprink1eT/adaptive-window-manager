@@ -50,18 +50,17 @@ pub(crate) fn beyond_original_expiry(now: u64, expiry: u64) -> bool {
     now > expiry
 }
 
-pub(crate) fn delivery_observed(effect: bool, _paired: bool) -> bool {
-    effect
+pub(crate) fn delivery_observed(effect: bool, paired: bool) -> bool {
+    effect && paired
 }
 
-#[cfg(test)]
-mod delivery_tests {
-    #[test]
-    fn consumed_undo_failed_and_visible_main_do_not_prove_delivery() {
-        for effect in ["consumed", "undo_failed", "main_visible"] {
-            assert!(!super::delivery_observed(true, false), "{effect}");
-        }
-    }
+pub(crate) fn dispatch_before_focus<T: Ord>(
+    dispatch_bound: Option<T>,
+    focus_loss: Option<T>,
+) -> bool {
+    dispatch_bound
+        .zip(focus_loss)
+        .is_some_and(|(dispatch, loss)| dispatch <= loss)
 }
 
 pub(crate) fn failed_surface_ready(
@@ -73,4 +72,22 @@ pub(crate) fn failed_surface_ready(
         return Err("failed_host_shrink_unverified");
     }
     Ok(current.height < former.height)
+}
+
+#[cfg(test)]
+mod delivery_tests {
+    #[test]
+    fn consumed_undo_failed_and_visible_main_do_not_prove_delivery() {
+        for effect in ["consumed", "undo_failed", "main_visible"] {
+            assert!(!super::delivery_observed(true, false), "{effect}");
+        }
+    }
+
+    #[test]
+    fn main_activation_must_follow_proven_dispatch() {
+        assert!(super::dispatch_before_focus(Some(10), Some(11)));
+        assert!(!super::dispatch_before_focus(Some(10), Some(9)));
+        assert!(!super::dispatch_before_focus::<u32>(None, Some(11)));
+        assert!(!super::dispatch_before_focus(Some(10), None));
+    }
 }

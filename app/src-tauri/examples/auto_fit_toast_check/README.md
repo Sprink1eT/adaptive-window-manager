@@ -13,8 +13,8 @@
 | `--start-legacy` | 保留原三阶段诊断。它直接调用运行时验证绑定撤销和打开主窗路径。真实点击这些按钮另需现场的独立证据。 |
 | `--start-stack` | 点按一次就位后等待提示。约 4.5 秒后出现第二轮提示。记录单卡、同宽同底的双卡、原卡到期后缩回单卡，以及更新卡自然到期后的隐藏与正高回读。 |
 | `--start-stack --allow-vacated-click` | 只在另行授权点按时使用。按上一行就位。缩回单卡后，等实际腾空区显示「按这里」，在字上按下、抬起一次，调用期间保持在对照窗。抬起后继续静候自然隐藏。 |
-| `--start-failed-card` | 后台记录 `STAGE name=failed_undo_authorized`，且真实「撤销」按钮可见时点按一次，然后等待下一条提示。自动核对失败卡超过原期限仍在、同宽同底及正高。 |
-| 失败卡可选参数 `--allow-outside-click`、`--allow-open-main` | 两项分别授权。卡外等待 `STAGE name=outside_click` 和实际腾空区的「按这里」。打开适窗等待 `STAGE name=failed_open_authorized` 和失败卡里的真实按钮。各点按一次，主窗出现即停手。 |
+| `--start-failed-card` | 对照窗画出「现在点提示卡内的『撤销』」，且真实撤销按钮可见时点按一次，然后等待下一条提示。自动核对失败卡超过原期限仍在、同宽同底及正高。 |
+| 失败卡可选参数 `--allow-outside-click`、`--allow-open-main` | 两项分别授权。卡外等待 `STAGE name=outside_click` 和实际腾空区的「按这里」。打开适窗等待对照窗画出「现在点失败卡内的『打开适窗』」和失败卡里的真实按钮。各点按一次，主窗出现即停手。 |
 | `--start-cleanup-probe` | 仅在另行授权后复测清理。创建两个隐藏、无焦点的自有空白 WebView，共用本轮隔离目录。无需就位或点按。核对 `webview_retirement` 和 `cleanup`，本轮只提供清理证据。 |
 
 单卡两个场景分别记录结果。125% 和 150% 各需另行现场执行。宿主内卡缝、首报迟到和唤醒、滚动限高、集成 #262 后的复测仍需现场安排。结果及未验项回填 [#258](https://github.com/Sprink1eT/adaptive-window-manager/pull/258)。本夹具在 #266 准备阶段只接受静态、编译及独立纯替身检查。
@@ -68,7 +68,7 @@ WebView2 子项可能在枚举后自行消失，或在清空后又被写入。�
 | 场次 | 程序可自动判定的效果 | 现场点击证据 |
 | --- | --- | --- |
 | `--start-stack --allow-undo` | `stack_growth` 及双卡回读；`undo_progress` 确认同轮消费；`undo_restored` 记录第二靶窗可见框、外框和 `showCmd` 恢复；`stack_current_undo` 记录第一窗与下层对照窗保持。撤销深度须从 2 降到 1。 | 两张卡重叠且 `STAGE name=undo_click` 已就绪时，点当前卡的「撤销」。现场登记点击，后台登记消费与恢复。 |
-| `--start-failed-card --allow-open-main` | `failed_undo_progress` 记录观察到动作进展；`failed_state` 记录同轮关闭失败、待重试及无新到期；`failed_persistent` 记录越过原截止且同宽同底、仍可见、稳定正高；`failed_hit_probe` 须同时命中卡内宿主和卡外对照窗；`failed_open` 记录主窗可见且前台、失败态保持。 | 等 `failed_undo_authorized` 点真实「撤销」，再等 `failed_open_authorized` 点真实「打开适窗」。如另获卡外授权，再附加 `--allow-outside-click`，凭 `outside_receipt` 单独登记下层窗回执。 |
+| `--start-failed-card --allow-open-main` | `failed_undo_delivery` 与 `failed_open_delivery` 分别记录同代绘制后正确按钮可信按抬和派发；`failed_state` 记录同轮关闭失败、待重试及无新到期；`failed_persistent` 记录越过原截止且同宽同底、仍可见、稳定正高；`failed_hit_probe` 须同时命中卡内宿主和卡外对照窗；`failed_undo_effect`、`failed_open_effect`、`failed_focus` 和 `cleanup` 分开记录。主窗接续前台时，必须读回同一条失败记录。 | 以对照窗实际画出的两次提示为准，各点对应的真实按钮一次。如另获卡外授权，再附加 `--allow-outside-click`，凭 `outside_receipt` 单独登记下层窗回执。 |
 | 每场收尾 | `post_shutdown_height_log_snapshot` 和干净退场。高度日志作为本轮合计，分别登记快照稳定、有效结果数量、内部错误及敏感键命中。 | 卡片实际呈现由现场登记，动画及使用体验另约。 |
 
 现场场次禁止通过 IPC 直调替代按钮点按。已有 `--start-stack` 可单独检验自然到期后的收缩、隐藏和正高度。已有 `--start-legacy` 提供直接调用的机械诊断，其判据涵盖绑定撤销与打开主窗，跨期限持久、撤销双框和高度仍从上表的程序回读取证。若要求完全无人点按地证明失败卡整条证据链，需为现有失败卡阶段扩展独立驱动与授权入口，本轮保留现行机械路径。
@@ -82,7 +82,7 @@ $diag = 'app/src-tauri/examples/auto_fit_toast_check/diagnostics'
 git apply --check "$diag/frontend.patch"
 git apply "$diag/frontend.patch"
 Copy-Item "$diag/diagnostic-card-witness.ts" app/ui/src/auto-fit/
-Get-Content "$diag/stack-witness.test.inc" -Raw |
+Get-Content "$diag/stack-witness.test.inc", "$diag/failed-witness.test.inc" -Raw |
     Add-Content app/ui/src/auto-fit/toast-height.test.tsx -Encoding utf8
 Set-Location app
 npm ci

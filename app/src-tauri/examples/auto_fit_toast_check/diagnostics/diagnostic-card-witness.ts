@@ -2,7 +2,7 @@
 import { measureToastStack } from "./toast-height-measure";
 type SnapshotMark = { sessionId: string; toastId: string; toastSeq: number; revision: number };
 export type DiagnosticCardMark = readonly [string, string, number, number];
-type Role = "shown" | "superseded";
+type Role = "shown" | "superseded" | "failed";
 type Bound = { mark: DiagnosticCardMark; alias: number };
 
 const rendered = new WeakMap<Element, Bound>();
@@ -167,9 +167,11 @@ type Receipt = {
   token: number;
   downMs: number | null;
   downRevision: number | null;
-  downPhase: "shown" | null;
+  downPhase: "shown" | "failed" | null;
   upMs: number | null;
   invalid: boolean;
+  dispatched?: boolean;
+  dispatchAfterDrawMs?: number;
 };
 let receipt: Receipt | undefined;
 let listeners: AbortController | undefined;
@@ -199,11 +201,7 @@ export function markDiagnosticPresentation(token: number): number | null {
 }
 
 function arm(token: number, old: DiagnosticCardMark, current: DiagnosticCardMark, limitMs: number, client: PhysicalClient) {
-  listeners?.abort();
-  receipt = undefined;
-  presentedAt = null;
-  activateAfterDraw = undefined;
-  checkArmedLayout = undefined;
+  resetReceipt();
   const nodes = cards();
   const layout = measure(token, old, current);
   const button = nodes[1]?.querySelector("button.button--primary:enabled");
@@ -211,17 +209,31 @@ function arm(token: number, old: DiagnosticCardMark, current: DiagnosticCardMark
   if (layout.animating || layout.pendingHeight || layout.pendingRevision || layout.cards[0][0] !== 0 || layout.cards[1][0] !== 1 ||
       !layout.complete || !layout.separated || !layout.buttonHit || !button ||
       !client || !cardEdgesInClient(layout.cardRects, layout.dpr, client)) return { ...layout, armed: false };
-  const state: Receipt = { token, downMs: null, downRevision: null, downPhase: null, upMs: null, invalid: false };
-  receipt = state;
-  const abort = new AbortController();
-  listeners = abort;
-  const armedAt = performance.now();
   const livePair = () => {
     const live = measure(token, old, current);
     return live !== null && !live.animating && !live.pendingHeight && live.complete &&
       live.separated && live.buttonHit && cardEdgesInClient(live.cardRects, live.dpr, client) && live.cards[0][0] === 0 && live.cards[1][0] === 1 &&
       nodes[1]?.querySelector("button.button--primary:enabled") === button;
   };
+  installReceipt(token, current, "shown", limitMs, nodes[1], button, livePair);
+  return { ...layout, armed: true };
+}
+
+function resetReceipt() {
+  listeners?.abort();
+  receipt = undefined;
+  presentedAt = null;
+  activateAfterDraw = undefined;
+  checkArmedLayout = undefined;
+}
+
+function installReceipt(token: number, current: DiagnosticCardMark, role: "shown" | "failed",
+  limitMs: number, card: Element, button: Element, livePair: () => boolean, trustedClick = false) {
+  const state: Receipt = { token, downMs: null, downRevision: null, downPhase: null, upMs: null, invalid: false };
+  receipt = state;
+  const abort = new AbortController();
+  listeners = abort;
+  const armedAt = performance.now();
   checkArmedLayout = () => {
     if (!state.invalid && state.upMs === null && !livePair()) state.invalid = true;
   };
@@ -237,15 +249,15 @@ function arm(token: number, old: DiagnosticCardMark, current: DiagnosticCardMark
   };
   let pointer: number | undefined;
   const accept = (event: PointerEvent, down: boolean) => {
-    const mark = rendered.get(nodes[1])?.mark;
-    const phase = nodes[1].getAttribute("data-phase");
+    const mark = rendered.get(card)?.mark;
+    const phase = card.getAttribute("data-phase");
     const elapsed = event.timeStamp - armedAt;
     const target = event.target;
     // 悬停回包可以在按下前或按抬之间推进修订，旧布防不能拒绝同一张仍在显示的卡。
     if (state.invalid || presentedAt === null || !(event.timeStamp > presentedAt) ||
         !livePair() ||
-        mark === undefined || !sameRound(mark, current) || phase !== "shown" ||
-        (down && mark[3] < current[3]) || !button.isConnected || !nodes[1].contains(button) ||
+        mark === undefined || !sameRound(mark, current) || phase !== role ||
+        (role === "failed" ? mark[3] !== current[3] : down && mark[3] < current[3]) || !button.isConnected || !card.contains(button) ||
         !event.isTrusted || event.pointerType !== "mouse" || !event.isPrimary ||
         event.button !== 0 || event.buttons !== (down ? 1 : 0) ||
         !(target instanceof Node && button.contains(target)) ||
@@ -279,7 +291,45 @@ function arm(token: number, old: DiagnosticCardMark, current: DiagnosticCardMark
   document.addEventListener("pointercancel", (event) => {
     if (event.isTrusted && pointer !== undefined && event.pointerId === pointer) state.invalid = true;
   }, options);
-  return { ...layout, armed: true };
+  if (trustedClick) document.addEventListener("click", (event) => {
+    if (!event.isTrusted || !hitsCard(event.target)) return;
+    const elapsed = event.timeStamp - armedAt;
+    if (state.invalid || presentedAt === null || state.upMs === null || state.dispatched || !livePair() ||
+        !(elapsed >= state.upMs && elapsed < limitMs) || event.button !== 0 ||
+        !(event.target instanceof Node && button.contains(event.target)) ||
+        !button.contains(document.elementFromPoint(event.clientX, event.clientY))) {
+      state.invalid = true;
+      return;
+    }
+    state.dispatched = true;
+    state.dispatchAfterDrawMs = event.timeStamp - presentedAt;
+  }, options);
+}
+
+function armSingle(token: number, current: DiagnosticCardMark, role: "shown" | "failed",
+  limitMs: number, client: PhysicalClient) {
+  resetReceipt();
+  const [card, ...others] = cards();
+  if (!card || others.length !== 0 || !client || witness(card, current, role) === 0) return null;
+  const selector = role === "shown" ? "button.button--primary:enabled" : "button.button--secondary:enabled";
+  const button = card.querySelector(selector);
+  if (!button || card.querySelectorAll(selector).length !== 1) return null;
+  const live = () => {
+    const nodes = cards();
+    const mark = rendered.get(card)?.mark;
+    if (nodes.length !== 1 || nodes[0] !== card || !mark || !sameRound(mark, current) ||
+        mark[3] < current[3] || (role === "failed" && mark[3] !== current[3]) ||
+        card.getAttribute("data-phase") !== role || card.querySelector(selector) !== button || animating(card)) return false;
+    const viewport = viewportSize();
+    const bounds = card.getBoundingClientRect();
+    const buttonBounds = button.getBoundingClientRect();
+    return viewport.every((extent, axis) => extent > 0 && Math.abs(extent * client[2] - client[axis]) <= 1) &&
+      fullyVisible(card, bounds, viewport) && fullyVisible(button, buttonBounds, viewport) &&
+      cardEdgesInClient([edges(bounds), edges(buttonBounds)], devicePixelRatio, client);
+  };
+  if (!live()) return null;
+  installReceipt(token, current, role, limitMs, card, button, live, true);
+  return { token, buttonPoint: center(button.getBoundingClientRect()) };
 }
 
 Object.defineProperty(globalThis, "__awmToastStackCheck", {
@@ -304,6 +354,7 @@ Object.defineProperty(globalThis, "__awmToastStackCheck", {
     },
     measure,
     arm,
+    armSingle,
     markDiagnosticPresentation,
     read(token: number) {
       if (receipt?.token !== token) return null;

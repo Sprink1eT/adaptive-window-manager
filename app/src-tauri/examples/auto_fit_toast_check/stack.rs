@@ -530,6 +530,7 @@ impl<'a> Scene<'a> {
             .unwrap_or_else(|| super::unverified("stack_focus_watch_missing"));
         let request = super::stack_draw::Request {
             token,
+            caption: "双卡就绪 · 请点当前提示卡的「撤销」",
             hwnd: self.lower.hwnd,
             lower: self.lower.identity,
             lower_rect: self.lower.rect,

@@ -51,6 +51,7 @@ extern "system" {
 #[derive(Clone)]
 pub(super) struct Request {
     pub(super) token: u64,
+    pub(super) caption: &'static str,
     pub(super) hwnd: usize,
     pub(super) lower: WindowIdentity,
     pub(super) lower_rect: Rect,
@@ -103,7 +104,7 @@ impl Request {
         if !(self.live() && disjoint(region, self.host_rect)) {
             return None;
         }
-        let caption = "双卡就绪 · 请点当前提示卡的「撤销」";
+        let caption = self.caption;
         let child = ui::create_stack_hint(self.hwnd, self.token, region, caption)?;
         let cue = Cue {
             gate: super::stack_invitation::CueGate::new(self.token),
@@ -134,6 +135,10 @@ pub(super) struct Cue {
 }
 
 impl Cue {
+    pub(super) fn binding(&self) -> (usize, usize, u64) {
+        (self.child, self.request.hwnd, self.request.token)
+    }
+
     pub(super) fn child(&self) -> usize {
         self.child
     }

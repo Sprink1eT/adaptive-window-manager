@@ -134,6 +134,7 @@ enum UiCmd {
         hwnd: usize,
         identity: WindowIdentity,
         lost: Arc<AtomicBool>,
+        trace: Option<Arc<super::stack_focus::FocusTrace>>,
         ready: Sender<bool>,
     },
     Prompt {
@@ -141,6 +142,13 @@ enum UiCmd {
         identity: WindowIdentity,
         prompt: Prompt,
         ready: Sender<bool>,
+    },
+    RetireStackCue {
+        child: usize,
+        parent: usize,
+        token: u64,
+        deadline: Instant,
+        reply: Sender<bool>,
     },
     DrawStackCue {
         request: super::stack_draw::Request,
@@ -178,7 +186,6 @@ pub(super) enum Prompt {
     Preparing,
     Wait,
     Undo,
-    OpenMain,
 }
 
 fn set_prompt(hwnd: usize, prompt: Prompt) -> bool {
@@ -188,7 +195,6 @@ fn set_prompt(hwnd: usize, prompt: Prompt) -> bool {
         Prompt::Preparing => "正在建立静默基线 · 请停手",
         Prompt::Wait => "请等待下一条提示",
         Prompt::Undo => "现在点提示卡内的「撤销」",
-        Prompt::OpenMain => "现在点失败卡内的「打开适窗」",
     };
     unsafe { SetWindowTextW(hwnd as *mut c_void, wide(caption).as_ptr()) != 0 }
 }
@@ -618,11 +624,12 @@ pub(super) fn spawn_ui_thread() -> UiThread {
                     hwnd,
                     identity,
                     lost,
+                    trace,
                     ready,
                 }) => {
                     let ok = owned.contains(&hwnd)
                         && verify_baseline(hwnd, identity).is_ok()
-                        && super::stack_focus::install(hwnd, lost);
+                        && super::stack_focus::install(hwnd, lost, trace);
                     let _ = ready.send(ok);
                 }
                 Ok(UiCmd::Prompt {
@@ -636,6 +643,19 @@ pub(super) fn spawn_ui_thread() -> UiThread {
                         && is_visible(hwnd)
                         && set_prompt(hwnd, prompt);
                     let _ = ready.send(ok);
+                }
+                Ok(UiCmd::RetireStackCue {
+                    child,
+                    parent,
+                    token,
+                    deadline,
+                    reply,
+                }) => {
+                    let retired = Instant::now() < deadline
+                        && owned.contains(&parent)
+                        && same_stack_hint(child, parent, token)
+                        && unsafe { DestroyWindow(child as *mut _) } != 0;
+                    let _ = reply.send(retired);
                 }
                 Ok(UiCmd::DrawStackCue { request, reply }) => {
                     // 使用当前线程持有的对照窗，过期排队请求在画字之前即作废。
@@ -816,6 +836,15 @@ impl UiThread {
         hwnd: usize,
         identity: WindowIdentity,
     ) -> Option<Arc<AtomicBool>> {
+        self.watch_focus_with_trace(hwnd, identity, None)
+    }
+
+    pub(super) fn watch_focus_with_trace(
+        &self,
+        hwnd: usize,
+        identity: WindowIdentity,
+        trace: Option<Arc<super::stack_focus::FocusTrace>>,
+    ) -> Option<Arc<AtomicBool>> {
         let lost = Arc::new(AtomicBool::new(false));
         let (ready, reply) = channel();
         self.tx
@@ -823,6 +852,7 @@ impl UiThread {
                 hwnd,
                 identity,
                 lost: lost.clone(),
+                trace,
                 ready,
             })
             .ok()?;
@@ -841,6 +871,23 @@ impl UiThread {
             ready: tx,
         });
         rx.recv_timeout(Duration::from_secs(2)).unwrap_or(false)
+    }
+
+    pub(super) fn retire_stack_cue(&self, cue: &super::stack_draw::Cue, deadline: Instant) -> bool {
+        let (child, parent, token) = cue.binding();
+        let (reply, done) = channel();
+        self.tx
+            .send(UiCmd::RetireStackCue {
+                child,
+                parent,
+                token,
+                deadline,
+                reply,
+            })
+            .is_ok()
+            && deadline
+                .checked_duration_since(Instant::now())
+                .is_some_and(|left| done.recv_timeout(left) == Ok(true))
     }
 
     pub(super) fn draw_stack_cue(
