@@ -2951,6 +2951,7 @@
   "reconnect_cases": [
     {
       "name": "old-failure-new-current",
+      "request": { "surfaceEpoch": "11111111111111111111111111111111" },
       "response": {
         "toast": {
           "contractVersion": "1.0.0",
@@ -2996,6 +2997,7 @@
     },
     {
       "name": "old-response-without-list",
+      "request": {},
       "response": {
         "toast": {
           "contractVersion": "1.0.0",

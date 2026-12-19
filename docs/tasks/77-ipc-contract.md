@@ -422,14 +422,14 @@
 | 命令 | 请求 | 响应 | 语义要点 |
 | --- | --- | --- | --- |
 | `get_auto_fit_state` | `{}` | `{ autoFitState: AutoFitSnapshot }` | 仅 `main`；后端以框架调用方标签鉴权后回读当前快照 |
-| `get_auto_fit_toast_state` | `{}` | `{ toast: AutoFitToastSnapshot \| null, surfaceEpoch?: string }` | `null` = 本会话从未签发过提示；签发过则返回最新一轮（含终态墓碑），前端据此对账而非猜测 |
+| `get_auto_fit_toast_state` | `{ surfaceEpoch?: string }` | `{ toast: AutoFitToastSnapshot \| null, retainedFailures?: AutoFitToastSnapshot[], surfaceEpoch?: string }` | `null` = 本会话从未签发过提示；签发过则返回最新一轮（含终态墓碑），前端据此对账而非猜测 |
 | `undo_auto_fit_toast` | `{ sessionId, toastId, undoToken, expectedRevision }`（期望值） | `{ result, toast }`，形状见下 | 绑定式撤销：只允许撤销该提示绑定的那一组已提交历史；任何不合都不撤销其他操作。响应**不回传完整 `UndoState`**（见下） |
 | `set_auto_fit_toast_hold` | `{ sessionId, toastId, undoToken, expectedRevision, action: "hold" \| "release" }` | `{ result, toast }`，见悬停一节 | 仅 `auto-fit-toast`：鼠标进入/离开的悬停暂停 |
 | `dismiss_auto_fit_toast` | `{ sessionId, toastId, undoToken, expectedRevision }` | `{ result, toast }`，见 #214 一节 | 仅 `auto-fit-toast`：用户点 × 关闭一张当前卡或失败卡 |
-| `renew_toast_surface_lease` | `{ sessionId, lastToastSeq, lastRevision }` | `{ result }`，见 #214 一节 | 仅 `auto-fit-toast`：提示面仍有卡时续租，推迟原生兜底 |
+| `renew_toast_surface_lease` | `{ sessionId, surfaceEpoch, lastToastSeq, lastRevision }` | `{ result }`，见 #214 一节 | 仅 `auto-fit-toast`：提示面仍有卡时续租，推迟原生兜底 |
 | `open_main_for_undo` | `{ sessionId, toastId, undoToken, expectedRevision }` | `{ result, toast }`，见开主窗一节 | 仅 `auto-fit-toast`：仅当前失败提示可请求原生打开并聚焦主窗撤销处 |
 | `report_toast_surface_height` | `{ sessionId, surfaceEpoch, lastToastSeq, lastRevision, layoutSeq, contentHeight }` | `{ result }` | 仅当前提示页报告非空卡片栈高度，不授予窗口控制权 |
-| `report_toast_surface_empty` | `{ sessionId, lastToastSeq, lastRevision }`（已观察水位） | `{ result, toast }`，见空面隐藏一节 | 仅 `auto-fit-toast`：提示面已空时通知后端以不激活方式隐藏空面；请求不含任何窗口标签或目标字段 |
+| `report_toast_surface_empty` | `{ sessionId, surfaceEpoch, lastToastSeq, lastRevision }`（已观察水位） | `{ result, toast }`，见空面隐藏一节 | 仅 `auto-fit-toast`：提示面已空时通知后端以不激活方式隐藏空面；请求不含任何窗口标签或目标字段 |
 
 `undo_auto_fit_toast` 响应：`result ∈ undone \| undo_failed_retry_required \| already_consumed \| expired \| superseded \| stale_state \| busy`；`toast` 为该提示处置后的快照（`null` 只允许配 `stale_state`，即会话不存在或该轮提示在本会话未知时、不泄露跨会话快照）。**响应不携带 `undoState`**：完整 `UndoState`（含 `lastFailure.windowId` 与原始 `reasonCode`）只允许出现在 `main` 的 v1 通道（`get_undo_state`/`undo_last`/`retry_undo`/`abandon_undo` 与 `ipc://undo-state-changed`，既有形状一字不动），该全局事件**绝不得投递或暴露给 `auto-fit-toast` 提示窗**（运行时隔离留 #170 落实，见上文权限隔离），提示窗只收脱敏后的 `toast` 快照——双端校验器对提示快照与束缚式响应递归拒绝 `undoState`/`lastFailure`/`reasonCode`/`windowId`（样例反例锁定）。失败结果以 `toast.failureCategory` 表达（映射见下）。结果与快照相位的耦合由双端校验器强制（样例反例锁定）：
 
