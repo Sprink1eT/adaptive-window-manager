@@ -152,3 +152,26 @@ for (const bFirst of [false, true]) it(`held reply after old expiry and late rep
   expect(h.controller.retainedViews()).toMatchObject([{ kind: "superseded", toastId: "toast-1", countdown: { expiresAtMs: T + 40000 } }]);
   expect(h.controller.view()).toMatchObject({ kind: "shown", toastId: "toast-2" }); h.controller.dispose();
 });
+
+it("late replacement after old expiry preserves the actual earlier pointer leave", async () => {
+  const h = await setup(); h.clock.advance(4000); h.controller.pointerLeave();
+  h.clock.advance(6000); h.backend.fitNewWindow(); await flush(); h.reply(); await flush();
+  expect(h.controller.retainedViews()).toMatchObject([{ toastId: "toast-1", countdown: { expiresAtMs: T + 14000, hold: null } }]); h.controller.dispose();
+});
+
+it("late confirmation preserves a real leave and reentry without resetting reentry time", async () => {
+  const h = await setup(); h.clock.advance(2000); h.controller.pointerLeave(); h.clock.advance(2000); h.controller.pointerEnter();
+  h.clock.advance(6000); h.backend.fitNewWindow(); await flush(); h.reply(); await flush();
+  expect(h.controller.retainedViews()).toMatchObject([{ toastId: "toast-1", countdown: { expiresAtMs: T + 42000, hold: { startedAtMs: T + 5000, remainingMs: 7000 } } }]); h.controller.dispose();
+});
+
+it("late confirmation does not revive after remaining time ended before reentry", async () => {
+  const h = await setup(); h.clock.advance(1000); h.controller.pointerLeave(); h.clock.advance(10000); h.controller.pointerEnter();
+  h.backend.fitNewWindow(); await flush(); h.reply(); await flush(); expect(h.controller.retainedViews()).toEqual([]); h.controller.dispose();
+});
+
+it("ambiguous multiple leave and reentry transitions never revive an expired old card", async () => {
+  const h = await setup(); h.clock.advance(1000); h.controller.pointerLeave(); h.clock.advance(1000); h.controller.pointerEnter();
+  h.clock.advance(1000); h.controller.pointerLeave(); h.clock.advance(7000); h.backend.fitNewWindow(); await flush(); h.reply(); await flush();
+  expect(h.controller.retainedViews()).toEqual([]); h.controller.dispose();
+});
