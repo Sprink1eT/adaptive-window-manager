@@ -175,3 +175,10 @@ it("ambiguous multiple leave and reentry transitions never revive an expired old
   h.clock.advance(1000); h.controller.pointerLeave(); h.clock.advance(7000); h.backend.fitNewWindow(); await flush(); h.reply(); await flush();
   expect(h.controller.retainedViews()).toEqual([]); h.controller.dispose();
 });
+
+it("two complete leave reentry cycles survive late replacement", async () => {
+  const h = await setup(); h.clock.advance(1000); h.controller.pointerLeave(); h.clock.advance(1000); h.controller.pointerEnter();
+  h.clock.advance(1000); h.controller.pointerLeave(); h.clock.advance(1000); h.controller.pointerEnter();
+  h.clock.advance(6000); h.backend.fitNewWindow(); await flush(); h.reply(); await flush();
+  expect(h.controller.retainedViews()).toMatchObject([{ toastId: "toast-1", countdown: { expiresAtMs: T + 42000, hold: { startedAtMs: T + 5000, remainingMs: 7000 } } }]); h.controller.dispose();
+});
