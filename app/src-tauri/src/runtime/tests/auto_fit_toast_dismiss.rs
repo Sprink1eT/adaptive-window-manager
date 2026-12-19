@@ -46,6 +46,11 @@ fn fail_restore(rig: &super::TestRig, reason: &str) {
 #[test]
 fn 关闭当前卡后空面可隐藏且撤销记录不受影响() {
     let (runtime, rig) = build_runtime(LaunchMode::Normal, false);
+    runtime.lock_toast_service().toast_surface_created(
+        "00000000000000000000000000000001".into(),
+        1000,
+        &mut ToastEffects::default(),
+    );
     let snap = adapt(&runtime, &rig, 401);
     assert_eq!(snap.lifetime_ms, Some(AUTO_FIT_INITIAL_TIMEOUT_MS));
     // 关闭前空面报告：卡还在展示，不得隐藏。
@@ -89,6 +94,11 @@ fn 关闭当前卡后空面可隐藏且撤销记录不受影响() {
 #[test]
 fn 关闭失败卡后主窗仍可重试且该卡不再阻止隐藏() {
     let (runtime, rig) = build_runtime(LaunchMode::Normal, false);
+    runtime.lock_toast_service().toast_surface_created(
+        "00000000000000000000000000000001".into(),
+        1000,
+        &mut ToastEffects::default(),
+    );
     let snap = adapt(&runtime, &rig, 402);
     fail_restore(&rig, "window_gone");
     let failed = runtime

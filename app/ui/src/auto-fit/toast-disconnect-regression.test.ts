@@ -20,7 +20,7 @@ describe("失联失败卡清理的契约冲突", () => {
     await flush();
     expect(controller.view().kind).toBe("hidden");
     expect((await backend.toastClient().getToastState()).toast?.dismissed).not.toBe(true);
-    expect(backend.fallbackDeadlineMs).not.toBeNull();
+    expect(backend.fallbackDeadlineMs).toBe(START + 1000 + 65000);
     controller.dispose();
   });
 });

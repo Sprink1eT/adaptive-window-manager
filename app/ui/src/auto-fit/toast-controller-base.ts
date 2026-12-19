@@ -122,6 +122,7 @@ export abstract class ToastControllerBase {
   /** 用户点 × 关过的 toastId（#214）：之后同一 toastId 的推送、拉取和迟到响应都不再显示。 */
   protected closedIds = new Set<string>();
   protected readonly endedRetained = new Map<string, number>();
+  protected readonly olderPushes = new Map<string, AutoFitToastSnapshot>();
   protected readonly unconfirmedDismissed = new Set<string>();
   protected actionVersion = 0;
   /** 关闭命令可用；首次调用失败即停用，之后 × 只在本地移除。 */
@@ -200,7 +201,7 @@ export abstract class ToastControllerBase {
       if (!this.disposed && sessionAtPull === this.sessionEpoch) {
         this.adoptEpoch(response.surfaceEpoch, response.toast !== null, wakeAtPull);
         this.applyPull(response.toast);
-        if (this.pushWake === wakeAtPull && this.actionVersion === actionAtPull) this.applyReconnectFailures(response.retainedFailures);
+        if (this.actionVersion === actionAtPull) this.applyReconnectFailures(response.retainedFailures);
         this.armLease();
         this.notifyHeight();
       }
@@ -293,6 +294,13 @@ export abstract class ToastControllerBase {
 
   /** 受信拉取带回文档代次；有快照，或拉取期间已接受过推送，才算这一代次下有快照。 */
   protected adoptEpoch(surfaceEpoch: string | undefined, hasSnapshot: boolean, wakeAtPull: number): void {
+    if (this.surfaceEpoch !== null && this.surfaceEpoch !== (surfaceEpoch ?? null)) {
+      this.surfaceReportInFlight = false;
+      this.surfaceReportedMark = null;
+      this.surfaceRearmAfterInFlight = false;
+      this.cancelLease?.();
+      this.cancelLease = null;
+    }
     this.surfaceEpoch = surfaceEpoch ?? null;
     this.epochHasSnapshot = hasSnapshot || this.pushWake !== wakeAtPull;
   }
@@ -428,11 +436,12 @@ export abstract class ToastControllerBase {
     }
     const sent = { sessionId: high.sessionId, surfaceEpoch: this.surfaceEpoch, lastToastSeq: high.toastSeq, lastRevision: high.revision };
     const epoch = this.sessionEpoch;
+    const surfaceEpoch = this.surfaceEpoch;
     this.surfaceReportedMark = mark;
     this.surfaceReportInFlight = true;
     this.client.reportToastSurfaceEmpty(sent).then(
       (response) => {
-        if (this.disposed || epoch !== this.sessionEpoch) {
+        if (this.disposed || epoch !== this.sessionEpoch || surfaceEpoch !== this.surfaceEpoch) {
           return;
         }
         this.surfaceReportInFlight = false;
@@ -445,9 +454,8 @@ export abstract class ToastControllerBase {
         this.applySurfaceResponse(response, sent);
       },
       (error: unknown) => {
-        if (epoch === this.sessionEpoch) {
-          this.surfaceReportInFlight = false;
-        }
+        if (this.disposed || epoch !== this.sessionEpoch || surfaceEpoch !== this.surfaceEpoch) return;
+        this.surfaceReportInFlight = false;
         this.surfaceReportAvailable = false;
         this.onError("report_toast_surface_empty", error);
       },
@@ -521,7 +529,7 @@ export abstract class ToastControllerBase {
               : null;
         if (pulled.toast !== null) {
           this.applyPull(pulled.toast);
-          if (this.pushWake === wakeAtPull && this.actionVersion === actionAtPull) this.applyReconnectFailures(pulled.retainedFailures);
+          if (this.actionVersion === actionAtPull) this.applyReconnectFailures(pulled.retainedFailures);
           this.armLease();
         } else if (retiring !== null) {
           const missedPush = this.wrongSessionPushDuringReconcile;
@@ -571,6 +579,7 @@ export abstract class ToastControllerBase {
     this.cancelExpiry = null;
     this.closedIds = new Set();
     this.endedRetained.clear();
+    this.olderPushes.clear();
     this.unconfirmedDismissed.clear();
     this.clearUndone();
     this.resetHover();

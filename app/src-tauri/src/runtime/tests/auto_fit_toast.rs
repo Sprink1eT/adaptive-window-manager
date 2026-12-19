@@ -305,6 +305,11 @@ fn probe_no_block<T: Send + 'static>(name: &str, work: impl FnOnce() -> T + Send
 #[test]
 fn 绑定撤销恢复期间四命令不阻塞且不误撤无关组() {
     let (runtime, rig) = build_runtime(LaunchMode::Normal, false);
+    runtime.lock_toast_service().toast_surface_created(
+        "00000000000000000000000000000001".into(),
+        1000,
+        &mut crate::runtime::auto_fit_toast::ToastEffects::default(),
+    );
     let snap = adapt(&runtime, &rig, 401);
     let gate = RestoreGate::new();
     rig.windows.state.lock().unwrap().restore_gate = Some(gate.clone());

@@ -96,6 +96,7 @@ export class AutoFitToastController extends ToastControllerBase {
     }
     const target = { toastId: snapshot.toastId, toastSeq: snapshot.toastSeq };
     const epoch = this.sessionEpoch;
+    const surfaceEpoch = this.surfaceEpoch;
     dismiss
       .call(this.client, {
         sessionId: snapshot.sessionId,
@@ -105,7 +106,7 @@ export class AutoFitToastController extends ToastControllerBase {
       })
       .then(
         (response: DismissAutoFitToastResponse) => {
-          if (this.disposed || epoch !== this.sessionEpoch) {
+          if (this.disposed || epoch !== this.sessionEpoch || surfaceEpoch !== this.surfaceEpoch) {
             return;
           }
           const incoming = response.toast;
@@ -136,7 +137,7 @@ export class AutoFitToastController extends ToastControllerBase {
           this.render();
         },
         (error: unknown) => {
-          if (this.disposed || epoch !== this.sessionEpoch) {
+          if (this.disposed || epoch !== this.sessionEpoch || surfaceEpoch !== this.surfaceEpoch) {
             return;
           }
           if (snapshot.phase === "undo_failed") this.unconfirmedDismissed.add(snapshot.toastId);
@@ -237,7 +238,10 @@ export class AutoFitToastController extends ToastControllerBase {
   /** 重连列表只补当前可信水位前的失败卡；缺列表不推断已关闭。 */
   protected applyReconnectFailures(failures: AutoFitToastSnapshot[] | undefined): void {
     if (failures === undefined || this.high === null) return;
-    for (const snapshot of failures) {
+    for (const pulled of failures) {
+      const newer = this.olderPushes.get(pulled.toastId);
+      const snapshot = newer !== undefined && newer.sessionId === pulled.sessionId && newer.toastSeq === pulled.toastSeq &&
+        newer.undoToken === pulled.undoToken && newer.revision > pulled.revision ? newer : pulled;
       if (snapshot.sessionId === this.high.sessionId && this.unconfirmedDismissed.has(snapshot.toastId) &&
           (this.endedRetained.get(snapshot.toastId) ?? 0) < snapshot.revision) {
         this.closedIds.delete(snapshot.toastId);
@@ -260,6 +264,11 @@ export class AutoFitToastController extends ToastControllerBase {
   // ---- 后端来的快照 ----
 
   applyPush(incoming: AutoFitToastSnapshot): void {
+    if (this.high !== null && incoming.sessionId === this.high.sessionId && incoming.toastSeq < this.high.toastSeq &&
+        (incoming.phase === "undo_failed" || incoming.phase === "closed" || incoming.dismissed === true)) {
+      const previous = this.olderPushes.get(incoming.toastId);
+      if (previous === undefined || incoming.revision > previous.revision) this.olderPushes.set(incoming.toastId, incoming);
+    }
     if (this.high !== null && incoming.sessionId === this.high.sessionId && incoming.toastSeq < this.high.toastSeq &&
         (incoming.phase === "closed" || incoming.dismissed === true)) {
       this.endedRetained.set(incoming.toastId, Math.max(this.endedRetained.get(incoming.toastId) ?? 0, incoming.revision));
@@ -620,6 +629,7 @@ export class AutoFitToastController extends ToastControllerBase {
     }
     const target = { toastId: toast.toastId, toastSeq: toast.toastSeq };
     const epoch = this.sessionEpoch;
+    const surfaceEpoch = this.surfaceEpoch;
     this.hoverInFlight = action;
     this.client
       .setToastHold({
@@ -631,7 +641,7 @@ export class AutoFitToastController extends ToastControllerBase {
       })
       .then(
         (response) => {
-          if (epoch !== this.sessionEpoch) {
+          if (epoch !== this.sessionEpoch || surfaceEpoch !== this.surfaceEpoch) {
             return;
           }
           this.hoverInFlight = null;
@@ -660,7 +670,7 @@ export class AutoFitToastController extends ToastControllerBase {
           this.pumpHover();
         },
         (error: unknown) => {
-          if (epoch !== this.sessionEpoch) {
+          if (epoch !== this.sessionEpoch || surfaceEpoch !== this.surfaceEpoch) {
             return;
           }
           this.hoverInFlight = null;
@@ -783,11 +793,14 @@ export class AutoFitToastController extends ToastControllerBase {
     if (this.disposed || renew === undefined || high === null || this.surfaceEpoch === null || !this.leaseAvailable) {
       return;
     }
+    const surfaceEpoch = this.surfaceEpoch;
+    const sessionEpoch = this.sessionEpoch;
     renew
       .call(this.client, { sessionId: high.sessionId, surfaceEpoch: this.surfaceEpoch, lastToastSeq: high.toastSeq, lastRevision: high.revision })
       .then(
         () => undefined,
         (error: unknown) => {
+          if (this.disposed || surfaceEpoch !== this.surfaceEpoch || sessionEpoch !== this.sessionEpoch) return;
           // 首次失败即停用、不重试：旧卡可能被原生兜底提前收走，属于可接受的降级。
           this.leaseAvailable = false;
           this.cancelLease?.();

@@ -363,6 +363,9 @@ export class MockAutoFitBackend extends MockAutoFitBackendBase {
       this.pendingEmpty = null;
     }
     this.advance(toast, { phase: "undo_failed", held: false, expiresAtMs: null, failureCategory: category });
+    if (toast.dismissed !== true) {
+      this.fallbackDeadlineMs = Math.max(this.fallbackDeadlineMs ?? 0, this.now() + 65000);
+    }
     this.setUndoState({
       canUndo: false,
       phase: "retry_required",
