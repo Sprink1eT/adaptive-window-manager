@@ -163,3 +163,59 @@ fn first_show_of_long_hidden_create_uses_show_time_but_keeps_pause_watermark() {
     assert!(runtime.toggle_pause());
     assert!(discover(211).is_none(), "首显不能绕过 CREATE 的恢复水位");
 }
+
+#[test]
+fn revoked_after_mark_cancels_undo_and_attempted_failure_keeps_it() {
+    use std::cell::Cell;
+    for authorized in [false, true] {
+        let (runtime, rig) = build_runtime(LaunchMode::Normal, false);
+        seed_record(&*rig.store, "mon_main");
+        arm(&rig);
+        assert!(runtime.set_auto_fit_dev_enabled(true));
+        let mut pending = discover(&runtime, 207).unwrap();
+        pending.first_show = Some(crate::runtime::auto_fit::discover::FirstShowFit {
+            visible_at: 950,
+            rect: rect(50, 50, 400, 300),
+        });
+        {
+            let mut state = rig.windows.state.lock().unwrap();
+            state.write_summary.counts_as_affected = true;
+            state.write_summary.outcome_kind = "failed_after_write".to_owned();
+            state.write_summary.reason_code = "readback_failed".to_owned();
+        }
+        let finished = Cell::new(None);
+        let claims = Cell::new(0);
+        runtime.auto_fit_prewrite_checked(
+            pending,
+            || WaitInteractionState::NoInteraction,
+            |_| {
+                Some((
+                    || {
+                        claims.set(claims.get() + 1);
+                        authorized
+                    },
+                    |affected| finished.set(Some(affected)),
+                ))
+            },
+        );
+        assert_eq!(claims.get(), 1);
+        assert_eq!(finished.get(), Some(authorized));
+        assert_eq!(
+            runtime.undo_state_ipc().unwrap().history_depth,
+            u32::from(authorized)
+        );
+        assert_eq!(
+            rig.windows
+                .state
+                .lock()
+                .unwrap()
+                .write_no_restore_calls
+                .len(),
+            usize::from(authorized)
+        );
+        if !authorized {
+            assert!(rig.logger.contains("interaction_unknown"));
+            assert_eq!(runtime.undo_state_ipc().unwrap().active_item_count, 0);
+        }
+    }
+}
