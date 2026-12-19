@@ -37,7 +37,5 @@ export interface Retained {
   /** 旧普通卡的本地倒计时（#214），沿用被取代前最后一份 shown 快照的截止与暂停。 */
   timeline: ToastTimeline | null;
   lifetimeMs: number | undefined;
-  pendingLeaveAtMs?: number;
-  pendingReenterAtMs?: number;
-  localTimelineTouched?: boolean;
+  pointerInside?: boolean;
 }

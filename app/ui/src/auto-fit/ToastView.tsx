@@ -282,8 +282,8 @@ function CurrentCard({
       data-leaving={leaving ? "true" : undefined}
       role="status"
       aria-live="polite"
-      onPointerEnter={() => controller.pointerEnter()}
-      onPointerLeave={() => controller.pointerLeave()}
+      onPointerEnter={() => controller.pointerEnter(shown.toastId)}
+      onPointerLeave={() => controller.pointerLeave(shown.toastId)}
     >
       {shown.kind === "shown" && (
         <>

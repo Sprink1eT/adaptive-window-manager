@@ -63,16 +63,6 @@ export abstract class ToastControllerBase {
   protected undone: { toastId: string; leaving: boolean; done: boolean } | null = null;
   protected cancelUndone: (() => void) | null = null;
 
-  /** 指针是否在卡片上。悬停意图由它与快照的 held 推出：在上且未保活 → hold；不在且已保活 → release。 */
-  protected pointerInside = false;
-  /** 在途的悬停请求（同一时刻最多一条）。 */
-  protected hoverInFlight: AutoFitHoldAction | null = null;
-  protected pendingHoldToastId: string | null = null;
-  protected pendingHoldLeaveAt: number | undefined;
-  protected pendingHoldReenterAt: number | undefined;
-  protected expiredAwaitingHold: Retained | null = null;
-  /** 悬停请求连续被判 stale 的次数；到 2 次停止补发，等下一次指针事件，防止异常情况下空转。 */
-  protected hoverStaleCount = 0;
   /** 用户点的命令没能发到后端（IPC 失败）：在对应那一版提示上给一句可再试的说明。 */
   protected sendFailure: { toastId: string; revision: number; command: "undo" | "open_main" } | null = null;
 
@@ -233,8 +223,7 @@ export abstract class ToastControllerBase {
       entry.cancelTimer?.();
     }
     this.retained = [];
-    this.expiredAwaitingHold = null;
-    this.pendingHoldToastId = null;
+    this.clearHoverRequests();
     this.unsubscribe?.();
     this.unsubscribe = null;
     this.cancelExpiry?.();
@@ -296,9 +285,7 @@ export abstract class ToastControllerBase {
         this.surfaceGeneration += 1;
         this.undoTarget = null;
       }
-      this.hoverInFlight = null;
-      this.pendingHoldToastId = null;
-      this.expiredAwaitingHold = null;
+      this.clearHoverRequests();
     }
     if (this.surfaceEpoch !== null && this.surfaceEpoch !== (surfaceEpoch ?? null)) {
       this.surfaceReportInFlight = false;
@@ -386,7 +373,7 @@ export abstract class ToastControllerBase {
       toast: this.toast,
       pendingUndoToastId: this.undoTarget?.toastId ?? null,
       pendingOpenMainToastId: this.openTarget?.toastId ?? null,
-      pendingHoverAction: this.hoverInFlight,
+      pendingHoverAction: this.pendingHoverAction(),
     };
   }
 
@@ -570,9 +557,7 @@ export abstract class ToastControllerBase {
     this.surfaceLastStillActive = false;
     this.undoTarget = null;
     this.openTarget = null;
-    this.hoverInFlight = null;
-    this.expiredAwaitingHold = null;
-    this.pendingHoldToastId = null;
+    this.clearHoverRequests();
     this.sendFailure = null;
     this.hiddenByTimerRevision = null;
     this.cancelExpiry?.();
@@ -596,5 +581,7 @@ export abstract class ToastControllerBase {
   protected abstract noteDismissLanded(incoming: AutoFitToastSnapshot): void;
   protected abstract render(): void;
   protected abstract resetHover(): void;
+  protected abstract clearHoverRequests(): void;
+  protected abstract pendingHoverAction(): AutoFitHoldAction | null;
   protected abstract updateRetained(incoming: AutoFitToastSnapshot): boolean;
 }
