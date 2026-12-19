@@ -60,3 +60,18 @@ it("an accepted undo response can recover A after B even if failure push is lost
   expect(controller.retainedViews()).toMatchObject([{ kind: "failed", toastId: "toast-1" }]);
   controller.dispose();
 });
+
+it("closed A followed by B cannot be revived by a late failure push", async () => {
+  const clock = new ManualClock(T + 1000);
+  const backend = new MockAutoFitBackend({ nowMs: clock.now, schedule: null });
+  const base = backend.toastClient(); let push!: (snapshot: AutoFitToastSnapshot) => void;
+  const a = sampleToast();
+  const b = { ...a, toastId: "toast-2", toastSeq: 2, undoToken: "undo-token-toast-2" };
+  const client = { ...base, onToastChanged: async (handler: typeof push) => { push = handler; return () => {}; }, getToastState: async () => ({ toast: a, surfaceEpoch: E }) };
+  const controller = new AutoFitToastController({ client, now: clock.now, setTimer: clock.setTimer, onError: () => {} });
+  await controller.start(); push({ ...a, phase: "consumed", revision: 2 });
+  push({ ...a, phase: "closed", revision: 4 }); push(b);
+  push({ ...a, phase: "undo_failed", revision: 3, expiresAtMs: null, failureCategory: "window_closed" });
+  expect(controller.retainedViews()).toEqual([]); expect(controller.view()).toMatchObject({ toastId: "toast-2" });
+  controller.dispose();
+});
