@@ -16,7 +16,7 @@ async function setup(bFirst=false, epoch?: { value: string | undefined }, deferR
   let processRelease: (() => void) | undefined;
   let handler:((s:AutoFitToastSnapshot)=>void)|undefined; const undos:string[]=[], holds:string[]=[];
   const client={...base,getToastState: epoch === undefined ? base.getToastState : async () => { const result = await base.getToastState(); return epoch.value === undefined ? { toast: result.toast } : { ...result, surfaceEpoch: epoch.value }; },onToastChanged:(h:(s:AutoFitToastSnapshot)=>void)=>{handler=h;return base.onToastChanged(s=>{
-    if(s.toastId==="toast-1" && s.held) held=structuredClone(s);
+    if(s.held) { if(s.toastId==="toast-1") held=structuredClone(s); }
     else if(bFirst && s.toastId==="toast-1" && s.phase==="superseded") terminal=structuredClone(s);
     else h(s);
   });},setToastHold:(req: SetAutoFitToastHoldRequest) => new Promise<SetAutoFitToastHoldResponse>((deliver, reject) => {
@@ -268,7 +268,7 @@ it("A's late response cannot settle B's hold or change B's pending leave", async
 it("A's early held push transfers its pause even if the command reply never returns", async () => {
   const h = await setup();
   h.pushHeld();
-  expect(h.controller.inspect()).toMatchObject({ toast: { toastId: "toast-1", held: true }, pendingHoverAction: "hold" });
+  expect(h.controller.inspect()).toMatchObject({ toast: { toastId: "toast-1", held: true }, pendingHoverAction: null });
   h.clock.advance(5000);
   h.backend.fitNewWindow();
   await flush();

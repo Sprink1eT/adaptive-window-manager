@@ -4,7 +4,7 @@ import type { AutoFitToastSnapshot, SetAutoFitToastHoldRequest, SetAutoFitToastH
 import { AutoFitToastController } from "./toast-controller";
 import { ManualClock, flush } from "./test-clock";
 
-const initial = { ...sampleToast(), lifetimeMs: 10000 };
+const initial: AutoFitToastSnapshot = { ...sampleToast(), lifetimeMs: 10000 };
 const T = initial.issuedAtMs;
 const firstEpoch = "11111111111111111111111111111111";
 const nextEpoch = "22222222222222222222222222222222";
@@ -126,11 +126,13 @@ it("an ambiguous held push after an epoch change needs a same-epoch readback", a
   await h.controller.repullForHeight();
   expect(h.requests.map(({ action }) => action)).toEqual(["hold", "hold"]);
   h.controller.pointerLeave();
+  h.authority.surfaceEpoch = "33333333333333333333333333333333";
+  h.authority.toast = held;
   h.push(held);
   await flush();
-  expect(h.controller.inspect().pendingHoverAction).toBe("hold");
+  expect(h.controller.inspect()).toMatchObject({ toast: { revision: 1 }, pendingHoverAction: "hold" });
   expect(h.requests).toHaveLength(2);
-  h.authority.toast = held;
+  h.authority.surfaceEpoch = nextEpoch;
   await h.controller.repullForHeight();
   expect(h.controller.inspect().pendingHoverAction).toBe("release");
   expect(h.requests.map(({ action }) => action)).toEqual(["hold", "hold", "release"]);
@@ -138,5 +140,80 @@ it("an ambiguous held push after an epoch change needs a same-epoch readback", a
   await flush();
   expect(h.controller.inspect().pendingHoverAction).toBe("release");
   expect(h.requests).toHaveLength(3);
+  h.controller.dispose();
+});
+
+it("an ambiguous old push with no reissued hold must verify the new epoch before releasing", async () => {
+  const h = await setup();
+  h.controller.pointerLeave();
+  h.authority.surfaceEpoch = nextEpoch;
+  await h.controller.repullForHeight();
+  h.authority.toast = held;
+  h.push(held);
+  h.push(held);
+  expect(h.requests).toHaveLength(1);
+  await flush();
+  expect(h.controller.inspect()).toMatchObject({ toast: { revision: 2 }, pendingHoverAction: "release" });
+  expect(h.requests.map(({ action }) => action)).toEqual(["hold", "release"]);
+  h.controller.dispose();
+});
+
+it("old-epoch push cannot restore a retired card that reissued the same hold", async () => {
+  const h = await setup();
+  h.authority.surfaceEpoch = nextEpoch;
+  await h.controller.repullForHeight();
+  h.push({ ...initial, toastId: "toast-2", toastSeq: 2, undoToken: "undo-token-toast-2" });
+  h.clock.advance(9000);
+  h.push(held);
+  await flush();
+  expect(h.controller.retainedViews()).toEqual([]);
+  h.replies[0].resolve({ result: "held", toast: held });
+  await flush();
+  expect(h.controller.retainedViews()).toEqual([]);
+  h.replies[1].resolve({ result: "held", toast: held });
+  await flush();
+  expect(h.controller.retainedViews()).toMatchObject([{ toastId: "toast-1", countdown: { expiresAtMs: T + 40000 } }]);
+  h.controller.dispose();
+});
+
+it.each(["success", "rejection"])("late release %s leaves the new hold in flight", async (outcome) => {
+  const h = await setup();
+  h.push(held);
+  h.clock.advance(1000);
+  h.controller.pointerLeave();
+  h.controller.pointerEnter();
+  h.push(released);
+  if (outcome === "success") h.replies[1].resolve({ result: "released", toast: released });
+  else h.replies[1].reject(new Error("late release failure"));
+  await flush();
+  expect(h.controller.inspect()).toMatchObject({ toast: { revision: 3 }, pendingHoverAction: "hold" });
+  expect(h.requests.map(({ action }) => action)).toEqual(["hold", "release", "hold"]);
+  expect(h.errors).toEqual([]);
+  h.controller.dispose();
+});
+
+it("a release push after the pause cap uses the original expiry", async () => {
+  const h = await setup();
+  h.push(held);
+  h.clock.advance(31000);
+  h.controller.pointerLeave();
+  h.controller.pointerEnter();
+  h.push({ ...released, changedAtMs: T + 32000, expiresAtMs: T + 40000 });
+  expect(h.controller.inspect()).toMatchObject({
+    toast: { revision: 3, expiresAtMs: T + 40000 }, pendingHoverAction: "hold",
+  });
+  expect(h.requests.map(({ action }) => action)).toEqual(["hold", "release", "hold"]);
+  h.controller.dispose();
+});
+
+it("a released push with the wrong expiry does not settle the active release", async () => {
+  const h = await setup();
+  h.push(held);
+  h.clock.advance(1000);
+  h.controller.pointerLeave();
+  h.controller.pointerEnter();
+  h.push({ ...released, expiresAtMs: T + 12000 });
+  expect(h.controller.inspect().pendingHoverAction).toBe("release");
+  expect(h.requests.map(({ action }) => action)).toEqual(["hold", "release"]);
   h.controller.dispose();
 });

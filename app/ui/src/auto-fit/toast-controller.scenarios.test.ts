@@ -118,12 +118,12 @@ const NOT_TOAST_WINDOW: Record<string, string> = {
 
 /**
  * 与参考状态机有意不同、逐步列出的字段（其余字段照常对拍）。
- * 生产控制器同一时刻只留一条在途的悬停请求：鼠标在 hold 在途时离开，等 hold 响应回来再发 release，
+ * 生产控制器当前卡的悬停请求串行：这条轨迹没有 held 推送，离开时 hold 仍在途，
  * 所以那一步“在途动作”仍是 hold；最终状态（释放、修订号 3、照常显示）与参考一致。
  */
 const KEY_DEVIATIONS: Record<string, { step: number; key: string; reason: string }[]> = {
   "hover-pause-race-out-of-order-responses": [
-    { step: 4, key: "pendingHoverAction", reason: "悬停请求串行：release 等 hold 响应后再发" },
+    { step: 4, key: "pendingHoverAction", reason: "悬停请求串行：收到匹配状态前继续等待 hold" },
   ],
 };
 

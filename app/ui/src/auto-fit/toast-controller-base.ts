@@ -285,7 +285,7 @@ export abstract class ToastControllerBase {
         this.surfaceGeneration += 1;
         this.undoTarget = null;
       }
-      this.clearHoverRequests();
+      this.clearHoverRequests(true);
     }
     if (this.surfaceEpoch !== null && this.surfaceEpoch !== (surfaceEpoch ?? null)) {
       this.surfaceReportInFlight = false;
@@ -581,7 +581,7 @@ export abstract class ToastControllerBase {
   protected abstract noteDismissLanded(incoming: AutoFitToastSnapshot): void;
   protected abstract render(): void;
   protected abstract resetHover(): void;
-  protected abstract clearHoverRequests(): void;
+  protected abstract clearHoverRequests(surfaceChanged?: boolean): void;
   protected abstract pendingHoverAction(): AutoFitHoldAction | null;
   protected abstract updateRetained(incoming: AutoFitToastSnapshot): boolean;
 }

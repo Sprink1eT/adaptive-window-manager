@@ -251,6 +251,7 @@ export class AutoFitToastController extends ToastControllerHover {
   // ---- 后端来的快照 ----
 
   applyPush(incoming: AutoFitToastSnapshot): void {
+    if (this.deferAmbiguousHoverPush(incoming)) return;
     if (this.high !== null && incoming.sessionId === this.high.sessionId && incoming.toastSeq < this.high.toastSeq &&
         (incoming.phase === "undo_failed" || incoming.phase === "closed" || incoming.dismissed === true)) {
       const previous = this.olderPushes.get(incoming.toastId);
@@ -282,6 +283,7 @@ export class AutoFitToastController extends ToastControllerHover {
       this.epochHasSnapshot = true;
     }
     if (decision === "accept") {
+      this.settleCurrentHover(incoming);
       if (incoming.phase === "consumed") {
         this.acceptedUndo.clear();
         this.acceptedUndo.set(incoming.toastId, incoming);
@@ -364,6 +366,7 @@ export class AutoFitToastController extends ToastControllerHover {
       this.isolateSession();
     }
     if (decision === "accept" || decision === "duplicate") {
+      this.settleCurrentHover(incoming);
       this.accept(incoming);
     }
   }
