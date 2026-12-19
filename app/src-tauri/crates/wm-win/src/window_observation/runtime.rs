@@ -8,9 +8,10 @@
 //! feature 门控，本任务经主管确认不改 `Cargo.toml`，照
 //! `hotkey/native.rs` 本地声明先例仅以 `link(name = "user32")` 声明这两个
 //! API（64 位 ABI：指针宽参数与 `extern "system"` 回调签名逐项核对过）。
+use super::fit_write_mark::FitWriteState;
 use std::ffi::c_void;
 use std::sync::mpsc::{channel, Sender};
-use std::sync::{atomic::AtomicBool, Arc};
+use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
 use windows::Win32::Foundation::{GetLastError, SetLastError, ERROR_SUCCESS, HWND, LPARAM, WPARAM};
@@ -55,7 +56,7 @@ pub(super) const WM_APP_COMMAND: u32 = WM_APP + 1;
 pub(super) enum Command {
     MarkIfIdle {
         window: ObservedWindow,
-        cancelled: Arc<AtomicBool>,
+        cancelled: FitWriteState,
         reply: Sender<CommandReply>,
     },
     MarkProgrammatic {

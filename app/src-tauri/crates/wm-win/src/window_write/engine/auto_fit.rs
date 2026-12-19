@@ -5,6 +5,7 @@ use super::{
     WindowWriteLogger, WriteApi, WriteOutcome, WriteRejectReason,
 };
 use crate::window_snapshot::FrameSource;
+use crate::window_write::AutoFitPositionFailure;
 use windows::Win32::Foundation::HWND;
 use wm_core::frame_geometry::Rect;
 use wm_core::window_write::{classify_readback, ReadbackVerdict};
@@ -36,10 +37,19 @@ pub(super) fn write_once(
             reason: acceptance_denied(),
         };
     }
+    if let Err(reason) = logger.before_auto_fit_position(identity) {
+        return WriteOutcome::Rejected { reason };
+    }
     // 从发起请求开始，即使返回错误也不能据此证明原窗未动。
     let unknown = |reason| failed_after_change(true, false, reason, None);
-    if let Err(error) = api.set_window_pos(hwnd, outer) {
-        return unknown(reject_from_platform(error));
+    match api.set_auto_fit_window_pos(hwnd, outer, logger) {
+        Ok(()) => {}
+        Err(AutoFitPositionFailure::NotAttempted(reason)) => {
+            return WriteOutcome::Rejected { reason };
+        }
+        Err(AutoFitPositionFailure::Attempted(error)) => {
+            return unknown(reject_from_platform(error))
+        }
     }
     let after = match readback_after_write(api, hwnd, identity) {
         Ok(snapshot) => snapshot,

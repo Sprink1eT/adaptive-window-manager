@@ -305,3 +305,71 @@ fn verified_noop() {
         Some(target()),
     );
 }
+
+#[test]
+fn first_show_final_gate_runs_after_acceptance_and_before_position_call() {
+    use crate::window_snapshot::WindowIdentity;
+    use crate::window_write::{WindowWriteLogEntry, WindowWriteLogger, WriteRejectReason};
+    use std::cell::Cell;
+
+    struct Late(Cell<u64>);
+    impl WindowWriteLogger for Late {
+        fn record_window_write(&self, _: &WindowWriteLogEntry) {}
+        fn before_position_attempt(&self, _: &WindowIdentity) -> bool {
+            self.0.set(1251);
+            true
+        }
+        fn before_auto_fit_position(&self, _: &WindowIdentity) -> Result<(), WriteRejectReason> {
+            if wm_core::auto_fit_policy::within_first_show_deadline(1000, self.0.get()) {
+                Ok(())
+            } else {
+                Err(WriteRejectReason::FirstShowDeadline)
+            }
+        }
+    }
+
+    let before = initial();
+    let writer = Writer::with_snapshots(vec![Ok(before)]);
+    writer.roles.borrow_mut().extend([(Some(0), Some(0)); 2]);
+    let result = write_auto_fit_with_api(&writer, &before, target(), &Late(Cell::new(1249)));
+    assert_eq!(result.reason_code(), "first_show_deadline");
+    assert!(!result.counts_as_affected());
+    assert!(writer.set_outers.borrow().is_empty());
+}
+
+#[test]
+fn first_show_late_at_platform_adapter_entry_never_calls_position() {
+    use crate::window_snapshot::WindowIdentity;
+    use crate::window_write::{WindowWriteLogEntry, WindowWriteLogger, WriteRejectReason};
+    use std::cell::Cell;
+
+    struct Deadline<'a>(&'a Cell<u64>);
+    impl WindowWriteLogger for Deadline<'_> {
+        fn record_window_write(&self, _: &WindowWriteLogEntry) {}
+        fn before_auto_fit_position(&self, _: &WindowIdentity) -> Result<(), WriteRejectReason> {
+            // 初次最后门仍按 250ms 通过，进入平台适配器时已到 251ms。
+            self.0.set(1251);
+            Ok(())
+        }
+        fn claim_auto_fit_position(&self, now_ms: u64) -> Result<(), WriteRejectReason> {
+            wm_core::auto_fit_policy::within_first_show_deadline(1000, now_ms)
+                .then_some(())
+                .ok_or(WriteRejectReason::FirstShowDeadline)
+        }
+    }
+
+    let before = initial();
+    let after = sample(first(), Ok(target())).unwrap();
+    let writer = Writer::with_snapshots(vec![Ok(before), Ok(after)]);
+    writer.roles.borrow_mut().extend([(Some(0), Some(0)); 3]);
+    writer.auto_fit_entry_ms.set(1250);
+    let outcome = write_auto_fit_with_api(
+        &writer,
+        &before,
+        target(),
+        &Deadline(&writer.auto_fit_entry_ms),
+    );
+    assert_eq!(outcome.reason_code(), "first_show_deadline");
+    assert!(!outcome.counts_as_affected());
+    assert!(writer.set_outers.borrow().is_empty());
+}

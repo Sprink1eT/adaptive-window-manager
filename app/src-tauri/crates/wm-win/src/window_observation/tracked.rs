@@ -53,16 +53,13 @@ impl<A: ObservationApi> ObservationCore<A> {
             announced_new,
             hidden: false,
             hidden_create_at: None,
-            launch_wait: None,
             in_move_size: false,
             move_tainted_programmatic: false,
             move_start_rect: None,
             last_rect,
             programmatic_until_ms: 0,
             fit_write_marks: Vec::new(),
-            wait_tracking: false,
-            wait_baseline_tick: None,
-            wait_movesize_seen: false,
+            first_show: None,
         };
         let observed = tracked.observed();
         self.active.insert(raw, tracked);

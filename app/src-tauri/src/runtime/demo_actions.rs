@@ -13,6 +13,29 @@ use crate::ipc::types::{UndoPhase, UndoState};
 use super::logging::{emit_undo_state_validated, format_rect, sanitize_code};
 use super::{ipc_error_code, AppRuntime, StorePort};
 
+/// 首显专用最终写入许可，平台在 SetWindowPos 前最后核对。
+pub struct FirstShowWrite<'a> {
+    pub visible_at: u64,
+    pub eligible: &'a dyn Fn() -> bool,
+    pub claim_position: &'a dyn Fn() -> bool,
+}
+
+pub(crate) enum FirstShowClaimError {
+    Deadline,
+    Interaction,
+}
+
+impl FirstShowWrite<'_> {
+    pub(crate) fn claim_at(&self, now_ms: u64) -> Result<(), FirstShowClaimError> {
+        if !wm_core::auto_fit_policy::within_first_show_deadline(self.visible_at, now_ms) {
+            return Err(FirstShowClaimError::Deadline);
+        }
+        (self.claim_position)()
+            .then_some(())
+            .ok_or(FirstShowClaimError::Interaction)
+    }
+}
+
 /// 前台快照结论（真实实现见 `win32_backend`，测试用 Fake）。
 pub enum ForegroundRt<S> {
     Captured(S),
@@ -103,6 +126,7 @@ pub trait WindowBackend: Send + Sync {
         &self,
         _identity: &Self::Identity,
         _local_only: &[String],
+        _first_show: bool,
     ) -> Result<AutoFitProbeRt, AutoFitProbeError> {
         Err(AutoFitProbeError::unsupported())
     }
@@ -115,7 +139,12 @@ pub trait WindowBackend: Send + Sync {
         Vec::new()
     }
     /// 不还原写入：非普通态直接拒绝，正常窗不激活设矩形。
-    fn write_snapshot_no_restore(&self, _snapshot: &Self::Snapshot, _target: Rect) -> WriteSummary {
+    fn write_snapshot_no_restore(
+        &self,
+        _snapshot: &Self::Snapshot,
+        _target: Rect,
+        _first_show: Option<FirstShowWrite<'_>>,
+    ) -> WriteSummary {
         WriteSummary {
             counts_as_affected: false,
             outcome_kind: "unsupported".to_owned(),

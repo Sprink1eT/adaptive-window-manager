@@ -189,3 +189,16 @@ pub fn probe_identity_gate(
 ) -> Result<crate::window_observation::GateProbe, crate::window_observation::GateProbeFailure> {
     crate::window_observation::probe_window_gate(identity.hwnd(), identity, local_only_apps)
 }
+
+/// 首显专用写前探针，保留身份、隐私与权限门禁。
+pub fn probe_first_show_identity_gate(
+    identity: &WindowIdentity,
+    local_only_apps: &[String],
+) -> Result<crate::window_observation::GateProbe, crate::window_observation::GateProbeFailure> {
+    crate::window_observation::probe_first_show_gate(identity, local_only_apps)
+}
+
+/// 发起首显放置前复核窗口仍可见、未拖动且位置未变。
+pub fn first_show_position_safe(expected: &WindowSnapshot) -> bool {
+    crate::window_observation::first_show_position_safe(expected)
+}

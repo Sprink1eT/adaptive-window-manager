@@ -95,7 +95,8 @@ fn hidden_creation_then_first_show_is_new() {
     assert!(matches!(
         shown[0],
         ObservationEvent::NewWindowAppeared {
-            appeared_at_ms: 100_000,
+            created_at_ms: 100_000,
+            appeared_at_ms: 100_050,
             observed_at_ms: 100_050,
             ..
         }
@@ -110,14 +111,7 @@ fn hidden_creation_then_first_show_is_new() {
 
 #[test]
 fn hidden_candidate_rejects_interaction_or_identity_drift() {
-    for case in [
-        "click",
-        "drag",
-        "identity",
-        "write",
-        "app_key",
-        "unknown_input",
-    ] {
+    for case in ["drag", "identity", "write", "app_key"] {
         let fake = Fake::new();
         fake.defaults_for(H1, 10, 100, R1);
         fake.set_visible(H1, false);
@@ -125,8 +119,6 @@ fn hidden_candidate_rejects_interaction_or_identity_drift() {
         core.seed_baseline();
         core.handle_win_event(WinEventKind::Created, H1);
         match case {
-            "click" => core.api.last_input.set(Some(2_000)),
-            "unknown_input" => core.api.last_input.set(None),
             "app_key" => core.api.queue_app_key(
                 H1,
                 super::app_key_from_executable_path(r"C:\Other\Tool.exe"),
@@ -160,7 +152,7 @@ fn hidden_candidate_rejects_interaction_or_identity_drift() {
 }
 
 #[test]
-fn hidden_create_privacy_or_interaction_never_grants_retry() {
+fn hidden_create_privacy_and_first_show_drag_or_unknown_are_rejected() {
     for case in ["privacy", "drag", "unknown"] {
         let fake = Fake::new();
         fake.defaults_for(H1, 10, 100, R1);
@@ -193,17 +185,18 @@ fn hidden_create_privacy_or_interaction_never_grants_retry() {
 }
 
 #[test]
-fn invalid_snapshot_at_create_skips_then_valid_create_still_works() {
+fn invalid_snapshot_at_create_requires_destroy_before_new_eligibility() {
     let fake = Fake::new();
     fake.defaults_for(H1, 10, 100, R1);
     fake.queue(H1, Err(SnapshotError::WindowGone));
     let mut core = core_with(fake);
     let gone = core.handle_win_event(WinEventKind::Created, H1);
     assert_eq!(skip_reason(&gone), ObservationSkipReason::InvalidWindow);
-    assert!(matches!(
-        &gone[0],
-        ObservationEvent::Skipped { window: None, .. }
-    ));
+    assert_eq!(
+        skip_reason(&core.handle_win_event(WinEventKind::Created, H1)),
+        ObservationSkipReason::ExistingAtStartup
+    );
+    core.handle_win_event(WinEventKind::Destroyed, H1);
     let _window = first_new(&core.handle_win_event(WinEventKind::Created, H1));
 }
 
@@ -279,70 +272,30 @@ fn privacy_elevation_and_appkey_failures_all_skip() {
 }
 
 #[test]
-fn interaction_gates_at_create_skip_dragging_typing_and_unknown() {
-    let cases: Vec<(&str, GuiSignals, Option<u32>, ObservationSkipReason)> = vec![
+fn first_show_create_requires_known_drag_state() {
+    for (gui, reason) in [
+        (None, ObservationSkipReason::InteractionUnknown),
         (
-            "drag",
-            GuiSignals {
+            Some(GuiSignals {
                 in_move_size: true,
                 focused: false,
                 caret_visible: false,
-            },
-            Some(1_000),
+            }),
             ObservationSkipReason::UserInteractingDrag,
         ),
-        (
-            "typing",
-            GuiSignals {
-                in_move_size: false,
-                focused: true,
-                caret_visible: true,
-            },
-            Some(99_900),
-            ObservationSkipReason::UserInteractingTyping,
-        ),
-        (
-            "focused_recent_no_caret",
-            GuiSignals {
-                in_move_size: false,
-                focused: true,
-                caret_visible: false,
-            },
-            Some(99_900),
-            ObservationSkipReason::InteractionUnknown,
-        ),
-    ];
-    for (name, signals, last_input, expected) in cases {
+    ] {
         let fake = Fake::new();
         fake.defaults_for(H1, 10, 100, R1);
-        fake.last_input.set(last_input);
-        fake.queue_gui(H1, Some(signals));
+        fake.queue_gui(H1, gui);
         let mut core = core_with(fake);
         let events = core.handle_win_event(WinEventKind::Created, H1);
-        assert_eq!(skip_reason(&events), expected, "{name}");
+        assert_eq!(skip_reason(&events), reason);
     }
-    let fake = Fake::new();
-    fake.defaults_for(H1, 10, 100, R1);
-    fake.queue_gui(H1, None);
-    let mut core = core_with(fake);
-    let events = core.handle_win_event(WinEventKind::Created, H1);
-    assert_eq!(
-        skip_reason(&events),
-        ObservationSkipReason::InteractionUnknown,
-        "gui_unknown"
-    );
 }
 
 #[test]
-fn hidden_only_requires_original_permission_and_input_samples() {
-    for case in [
-        "cloaked",
-        "unknown",
-        "minimized",
-        "input_changed",
-        "missing_input",
-        "typing",
-    ] {
+fn hidden_only_requires_original_permission() {
+    for case in ["cloaked", "unknown", "minimized"] {
         let fake = Fake::new();
         fake.defaults_for(H1, 10, 100, R1);
         fake.set_visible(H1, false);
@@ -359,19 +312,6 @@ fn hidden_only_requires_original_permission_and_input_samples() {
                     R1,
                 )),
             ),
-            "input_changed" => fake.input_samples.borrow_mut().push_back(Some(999)),
-            "missing_input" => fake.input_samples.borrow_mut().push_back(None),
-            "typing" => {
-                fake.last_input.set(Some(99_999));
-                fake.queue_gui(
-                    H1,
-                    Some(GuiSignals {
-                        in_move_size: false,
-                        focused: true,
-                        caret_visible: true,
-                    }),
-                );
-            }
             _ => unreachable!(),
         }
         let mut core = core_with(fake);

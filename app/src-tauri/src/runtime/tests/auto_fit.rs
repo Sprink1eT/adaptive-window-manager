@@ -148,7 +148,8 @@ fn queued_old_source_cannot_become_new_generation() {
             950,
             960,
             FakeIdentity(7),
-            Some(APP_KEY.to_owned())
+            Some(APP_KEY.to_owned()),
+            None,
         )
         .is_none());
     assert!(discover(&runtime, 191).is_some());
@@ -579,7 +580,7 @@ fn 未变化不发射撤销事件且审计不计成功() {
 }
 
 #[test]
-fn hidden_show_keeps_create_deadline() {
+fn discovery_without_first_show_context_keeps_existing_grace_period() {
     let (runtime, rig) = build_runtime(LaunchMode::Normal, false);
     seed_record(&*rig.store, "mon_main");
     arm(&rig);
@@ -621,32 +622,5 @@ fn stale_pending_never_queries_new_observer() {
 #[path = "pause_exit.rs"]
 mod pause_exit;
 
-#[test]
-fn input_after_policy_check_cancels_pending_undo_and_write() {
-    let (runtime, rig) = build_runtime(LaunchMode::Normal, false);
-    seed_record(&*rig.store, "mon_main");
-    arm(&rig);
-    assert!(runtime.set_auto_fit_dev_enabled(true));
-    let pending = discover(&runtime, 196).unwrap();
-    let count = std::cell::Cell::new(0);
-    runtime.auto_fit_prewrite_with(pending, || {
-        count.set(count.get() + 1);
-        if count.get() == 1 {
-            WaitInteractionState::NoInteraction
-        } else {
-            WaitInteractionState::Observed
-        }
-    });
-    assert!(rig
-        .windows
-        .state
-        .lock()
-        .unwrap()
-        .write_no_restore_calls
-        .is_empty());
-    let undo = runtime.undo_state_ipc().unwrap();
-    assert_eq!(undo.history_depth, 0);
-    assert_eq!(undo.active_item_count, 0);
-    assert!(rig.windows.state.lock().unwrap().mark_calls.is_empty());
-    assert!(rig.logger.contains("interaction_unknown"));
-}
+#[path = "auto_fit_first_show.rs"]
+mod first_show;

@@ -47,6 +47,10 @@ pub enum ObservationSkipReason {
     DuplicateEvent,
     /// 出现性质不明（如未见 CREATE/SHOW 直接见位置变化或移动结束）。
     UnknownOrigin,
+    /// 已超过首显放置截止。
+    FirstShowDeadline,
+    /// 首显几何无法核实。
+    FirstShowGeometry,
     /// 窗口已无效/消失（快照报窗口已关闭）。
     InvalidWindow,
     /// 身份无法核实（快照/进程查询失败或被拒，路径与标题均不外漏）。
@@ -83,6 +87,8 @@ impl ObservationSkipReason {
             Self::ReshownExistingWindow => "reshown_existing_window",
             Self::DuplicateEvent => "duplicate_event",
             Self::UnknownOrigin => "unknown_origin",
+            Self::FirstShowDeadline => "first_show_deadline",
+            Self::FirstShowGeometry => "first_show_geometry",
             Self::InvalidWindow => "invalid_window",
             Self::IdentityUnverifiable => "identity_unverifiable",
             Self::IdentityChanged => "identity_changed",
@@ -151,7 +157,9 @@ pub enum ObservationEvent {
         work_area: Option<Rect>,
         display_state: DisplayState,
         signals: InteractionSignals,
-        /// 事件进入观察队列的单调时刻（毫秒）。
+        /// CREATE 进入观察队列的单调时刻，供暂停恢复水位复核。
+        created_at_ms: u64,
+        /// 首次可见 CREATE 或同代首个 SHOW 的系统事件时刻。
         appeared_at_ms: u64,
         /// 完成核实并产出本事件的单调时刻（毫秒）。
         observed_at_ms: u64,

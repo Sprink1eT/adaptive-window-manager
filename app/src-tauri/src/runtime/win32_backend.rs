@@ -15,19 +15,19 @@ use wm_win::hotkey::{
 use wm_win::process_privacy::PrivacyCheckVerdict;
 use wm_win::window_actions::{
     check_snapshot_elevation, check_snapshot_privacy, enumerate_monitors as win_enumerate_monitors,
-    is_current_thread_pm_v2, monotonic_ms as win_monotonic_ms, probe_identity_gate,
-    restore_snapshot as restore_window, restore_snapshot_no_restore as win_restore_no_restore,
-    snapshot_error_code, snapshot_for_identity, snapshot_foreground_window, snapshot_monitor_info,
-    snapshot_work_area, write_snapshot_rect, write_snapshot_rect_no_restore,
-    ForegroundSnapshotResult,
+    first_show_position_safe, is_current_thread_pm_v2, monotonic_ms as win_monotonic_ms,
+    probe_first_show_identity_gate, probe_identity_gate, restore_snapshot as restore_window,
+    restore_snapshot_no_restore as win_restore_no_restore, snapshot_error_code,
+    snapshot_for_identity, snapshot_foreground_window, snapshot_monitor_info, snapshot_work_area,
+    write_snapshot_rect, write_snapshot_rect_no_restore, ForegroundSnapshotResult,
 };
 use wm_win::window_restore::{RestoreOutcome, WindowRestoreLogEntry, WindowRestoreLogger};
 use wm_win::window_snapshot::{WindowFrame, WindowIdentity, WindowSnapshot};
-use wm_win::window_write::{WindowWriteLogEntry, WindowWriteLogger};
+use wm_win::window_write::{WindowWriteLogEntry, WindowWriteLogger, WriteRejectReason};
 
 use super::demo_actions::{
-    AutoFitProbeError, AutoFitProbeRt, ElevationRt, ForegroundRt, MonitorRt, PrivacyRt,
-    RestoreSummary, SnapshotInfo, WindowBackend, WriteSummary,
+    AutoFitProbeError, AutoFitProbeRt, ElevationRt, FirstShowClaimError, FirstShowWrite,
+    ForegroundRt, MonitorRt, PrivacyRt, RestoreSummary, SnapshotInfo, WindowBackend, WriteSummary,
 };
 use super::hotkeys::{
     HotkeyControl, HotkeyControlError, RebindOutcomeRt, SkippedHotkeyRt, StartupReportRt,
@@ -61,12 +61,45 @@ impl Win32WindowBackend {
 struct WriteLogAdapter<'a>(
     Arc<dyn RuntimeLogger>,
     Option<(&'a dyn AcceptanceGuard, AcceptanceWrite)>,
+    Option<(FirstShowWrite<'a>, &'a WindowSnapshot)>,
 );
 
 impl WindowWriteLogger for WriteLogAdapter<'_> {
     fn before_position_attempt(&self, identity: &WindowIdentity) -> bool {
         self.1
             .is_none_or(|(guard, operation)| guard.before_position_attempt(operation, identity))
+    }
+
+    fn before_auto_fit_position(
+        &self,
+        _identity: &WindowIdentity,
+    ) -> Result<(), WriteRejectReason> {
+        let Some((first_show, expected)) = &self.2 else {
+            return Ok(());
+        };
+        if !first_show_position_safe(expected) {
+            return Err(WriteRejectReason::FirstShowInteraction);
+        }
+        if !(first_show.eligible)() {
+            return Err(WriteRejectReason::StaleObservationSource);
+        }
+        if !wm_core::auto_fit_policy::within_first_show_deadline(
+            first_show.visible_at,
+            win_monotonic_ms(),
+        ) {
+            return Err(WriteRejectReason::FirstShowDeadline);
+        }
+        Ok(())
+    }
+
+    fn claim_auto_fit_position(&self, now_ms: u64) -> Result<(), WriteRejectReason> {
+        let Some((show, _)) = &self.2 else {
+            return Ok(());
+        };
+        show.claim_at(now_ms).map_err(|reason| match reason {
+            FirstShowClaimError::Deadline => WriteRejectReason::FirstShowDeadline,
+            FirstShowClaimError::Interaction => WriteRejectReason::FirstShowInteraction,
+        })
     }
 
     fn record_window_write(&self, entry: &WindowWriteLogEntry) {
@@ -177,7 +210,7 @@ impl WindowBackend for Win32WindowBackend {
                 actual: None,
             };
         }
-        let adapter = WriteLogAdapter(self.logger.clone(), None);
+        let adapter = WriteLogAdapter(self.logger.clone(), None, None);
         let outcome = write_snapshot_rect(snapshot, target, &adapter);
         WriteSummary {
             counts_as_affected: outcome.counts_as_affected(),
@@ -194,7 +227,7 @@ impl WindowBackend for Win32WindowBackend {
                 reason_code: "acceptance_guard".to_owned(),
             };
         }
-        let write_adapter = WriteLogAdapter(self.logger.clone(), None);
+        let write_adapter = WriteLogAdapter(self.logger.clone(), None, None);
         let restore_adapter = RestoreLogAdapter(self.logger.clone());
         let outcome: RestoreOutcome = restore_window(snapshot, &write_adapter, &restore_adapter);
         RestoreSummary {
@@ -211,8 +244,14 @@ impl WindowBackend for Win32WindowBackend {
         &self,
         identity: &Self::Identity,
         local_only: &[String],
+        first_show: bool,
     ) -> Result<AutoFitProbeRt, AutoFitProbeError> {
-        probe_identity_gate(identity, local_only)
+        let probe = if first_show {
+            probe_first_show_identity_gate(identity, local_only)
+        } else {
+            probe_identity_gate(identity, local_only)
+        };
+        probe
             .map(|probe| AutoFitProbeRt {
                 app_id: probe.app_id,
                 app_key_text: probe.app_key.map(|key| key.as_str().to_owned()),
@@ -241,12 +280,21 @@ impl WindowBackend for Win32WindowBackend {
             .collect()
     }
 
-    fn write_snapshot_no_restore(&self, snapshot: &Self::Snapshot, target: Rect) -> WriteSummary {
+    fn write_snapshot_no_restore(
+        &self,
+        snapshot: &Self::Snapshot,
+        target: Rect,
+        first_show: Option<FirstShowWrite<'_>>,
+    ) -> WriteSummary {
         let guard = self
             .acceptance_guard
             .as_deref()
             .map(|g| (g, AcceptanceWrite::Fit));
-        let adapter = WriteLogAdapter(self.logger.clone(), guard);
+        let adapter = WriteLogAdapter(
+            self.logger.clone(),
+            guard,
+            first_show.map(|show| (show, snapshot)),
+        );
         let outcome = write_snapshot_rect_no_restore(snapshot, target, &adapter);
         WriteSummary {
             counts_as_affected: outcome.counts_as_affected(),
@@ -261,7 +309,7 @@ impl WindowBackend for Win32WindowBackend {
             .acceptance_guard
             .as_deref()
             .map(|g| (g, AcceptanceWrite::Undo));
-        let write_adapter = WriteLogAdapter(self.logger.clone(), guard);
+        let write_adapter = WriteLogAdapter(self.logger.clone(), guard, None);
         let restore_adapter = RestoreLogAdapter(self.logger.clone());
         let outcome: RestoreOutcome =
             win_restore_no_restore(snapshot, &write_adapter, &restore_adapter);

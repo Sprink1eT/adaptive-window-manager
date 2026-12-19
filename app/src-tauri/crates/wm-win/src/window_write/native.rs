@@ -1,4 +1,6 @@
-use super::{PlatformFailure, WriteApi};
+use super::{
+    auto_fit_position_at, AutoFitPositionFailure, PlatformFailure, WindowWriteLogger, WriteApi,
+};
 use crate::elevation::{check_process_elevation, ElevationCheck};
 use crate::window_snapshot::{
     read_window_snapshot, verify_window_identity, SnapshotError, WindowIdentity, WindowSnapshot,
@@ -58,6 +60,17 @@ impl WriteApi for Win32Write {
     fn check_elevation(&self, identity: &WindowIdentity) -> ElevationCheck {
         // 身份已由上层复核，令牌里的 PID 可信；只读令牌，不动任何窗口。
         check_process_elevation(identity.pid())
+    }
+
+    fn set_auto_fit_window_pos(
+        &self,
+        hwnd: HWND,
+        outer: Rect,
+        logger: &dyn WindowWriteLogger,
+    ) -> Result<(), AutoFitPositionFailure> {
+        auto_fit_position_at(logger, crate::window_actions::monotonic_ms(), || {
+            self.set_window_pos(hwnd, outer)
+        })
     }
 
     fn set_window_pos(&self, hwnd: HWND, outer: Rect) -> Result<(), PlatformFailure> {
