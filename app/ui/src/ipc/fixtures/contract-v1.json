@@ -282,6 +282,7 @@
     ],
     "windowBackground": ["mica", "mica_alt", "acrylic", "solid"],
     "motionLevel": ["off", "reduced", "full"],
+    "autoFitOnboarding": ["unseen", "kept_off", "enabled"],
     "operationPhase": ["started", "running", "finishing"],
     "operationOutcome": ["succeeded", "failed", "cancelled"],
     "hotkeyApplyOutcome": ["applied", "rolled_back", "rollback_failed"],
@@ -297,6 +298,34 @@
       "hotkey_target_reserved",
       "internal"
     ]
+  },
+  "settings_compatibility": {
+    "field": "autoFitOnboarding",
+    "optional": true,
+    "missing_defaults_to": "unseen",
+    "missing_keeps_auto_fit_enabled": false,
+    "states": [
+      {
+        "autoFitOnboarding": "unseen",
+        "autoFitEnabled": false,
+        "asksOnNextOnboarding": true
+      },
+      {
+        "autoFitOnboarding": "kept_off",
+        "autoFitEnabled": false,
+        "asksOnNextOnboarding": false
+      },
+      {
+        "autoFitOnboarding": "enabled",
+        "autoFitEnabled": true,
+        "asksOnNextOnboarding": false
+      }
+    ],
+    "legacy_settings": {
+      "windowBackground": "mica",
+      "motionLevel": "full"
+    },
+    "unknown_field_policy": "old_clients_ignore_new_field_new_clients_default_missing_field"
   },
   "invalid_samples": [
     {

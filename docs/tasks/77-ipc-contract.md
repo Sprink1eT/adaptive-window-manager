@@ -157,10 +157,13 @@
 
 ### 设置
 
-`Settings` v1 只有两个字段，后续加字段走次版本加法变更：
+`Settings` v1 现有两个字段，后续加字段走次版本加法变更。新增字段必须保持可选，以便同一主版本的新前端安全读取旧后端响应：
 
 - `windowBackground`：`"mica" | "mica_alt" | "acrylic" | "solid"`，对应 Tauri `windowEffects` 的 Mica / Mica Alt(Tabbed) / Acrylic / 纯色降级（见 `docs/research/liquid-glass.md` §2.2）。
 - `motionLevel`：`"off" | "reduced" | "full"`。这是抽象档位，不带时长/曲线数值——数值与映射归前端设计规范（令牌层），契约层只传档位，避免后端写死前端美学参数。
+- `autoFitOnboarding`：可选的 `"unseen" | "kept_off" | "enabled"`。`unseen` 表示首次介绍尚未完成，`kept_off` 表示用户已完成介绍并明确保持关闭，`enabled` 表示用户已完成介绍并明确启用自动适配。自动适配是否允许运行由该枚举派生，不能再并列传一个可能矛盾的布尔值。
+
+缺少 `autoFitOnboarding` 时，新端必须按 `unseen` 解释，并保持自动适配关闭。旧端收到该未知字段时可以忽略它，新端不得把向旧端写入成功误认为已经持久化。完成一次询问后才允许写入 `kept_off` 或 `enabled`，后续启动不重复询问。共享样例中的 `settings_compatibility` 段锁定这三种状态、旧字段缺失回退和未知字段保留规则。运行时与存储接线另行提交，不能在本契约 PR 中提前改变设置命令行为。
 
 ## 事件（4 个）
 
