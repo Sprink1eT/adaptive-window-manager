@@ -19,6 +19,25 @@ describe("失败卡两次邀请的可信送达", () => {
     expect(Object.values(result).every((value) => typeof value === "boolean")).toBe(true);
     expect(result.hostIdentity).toBe(true);
   });
+  it("armSingle 失败时提供固定匿名 attempt 谓词", async () => {
+    await import("./diagnostic-card-witness");
+    const { __awmToastStackCheck } = globalThis as unknown as {
+      __awmToastStackCheck: {
+        diagnoseSingleAttempt(mark: Mark, role: Role, client: number[], hostIdentity: boolean): Record<string, unknown>;
+      };
+    };
+    const result = __awmToastStackCheck.diagnoseSingleAttempt(
+      ["failed-card-session", "current", 1, 3], "failed", [480, 83, 1.5], true,
+    );
+    expect(Object.keys(result).sort()).toEqual([
+      "animating", "buttonComplete", "cardComplete", "cardCount", "clientMatch",
+      "domHit", "hostIdentity", "nativeHit", "revision", "role", "sameRound",
+      "uniqueButton",
+    ]);
+    expect(result.cardCount).toBe("zero");
+    expect(result.nativeHit).toBe("unverified");
+    expect(result.hostIdentity).toBe(true);
+  });
   async function setup(role: Role) {
     const { bindDiagnosticCard } = await import("./diagnostic-card-witness");
     const bridge = (globalThis as unknown as {

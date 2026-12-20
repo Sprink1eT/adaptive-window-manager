@@ -58,14 +58,6 @@ pub(super) enum NativeHit {
 }
 
 impl NativeHit {
-    fn from_probe(hit: Option<bool>) -> Self {
-        match hit {
-            Some(true) => Self::Hit,
-            Some(false) => Self::Miss,
-            None => Self::Unverified,
-        }
-    }
-
     fn as_str(self) -> &'static str {
         match self {
             Self::Hit => "true",
@@ -81,18 +73,64 @@ impl std::fmt::Display for NativeHit {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CardCount {
+    Zero,
+    One,
+    Many,
+    Unverified,
+}
+
+impl CardCount {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Zero => "zero",
+            Self::One => "one",
+            Self::Many => "many",
+            Self::Unverified => "unverified",
+        }
+    }
+}
+
+impl std::fmt::Display for CardCount {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str((*self).as_str())
+    }
+}
+
 #[derive(Clone, Copy)]
-pub(super) struct SingleLayoutDiagnostic {
+pub(super) struct SingleAttemptDiagnostic {
+    pub(super) card_count: CardCount,
     pub(super) same_round: bool,
     pub(super) role: bool,
-    pub(super) revision_exact: bool,
+    pub(super) revision: bool,
+    pub(super) unique_button: bool,
     pub(super) animating: bool,
     pub(super) card_complete: bool,
     pub(super) button_complete: bool,
+    pub(super) client_match: bool,
     pub(super) dom_hit: bool,
     pub(super) native_hit: NativeHit,
     pub(super) host_identity: bool,
-    pub(super) client_matched: bool,
+}
+
+impl SingleAttemptDiagnostic {
+    fn unverified(host_identity: bool) -> Self {
+        Self {
+            card_count: CardCount::Unverified,
+            same_round: false,
+            role: false,
+            revision: false,
+            unique_button: false,
+            animating: false,
+            card_complete: false,
+            button_complete: false,
+            client_match: false,
+            dom_hit: false,
+            native_hit: NativeHit::Unverified,
+            host_identity,
+        }
+    }
 }
 
 impl Probe<'_> {
@@ -401,54 +439,72 @@ impl Probe<'_> {
             .then_some(Arm { token, client })
     }
 
-    pub(super) fn diagnose_single(
+    pub(super) fn diagnose_single_attempt(
         &self,
         current: &AutoFitToastSnapshot,
         opening: bool,
         deadline: Instant,
-    ) -> Option<SingleLayoutDiagnostic> {
+    ) -> SingleAttemptDiagnostic {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Reply {
+            card_count: String,
             same_round: bool,
             role: bool,
-            revision_exact: bool,
+            revision: bool,
+            unique_button: bool,
             animating: bool,
             card_complete: bool,
             button_complete: bool,
+            client_match: bool,
             dom_hit: bool,
             host_identity: bool,
-            client_matched: bool,
             #[serde(default)]
-            button_point: Option<[f64; 2]>,
+            native_hit: Option<String>,
         }
-        let client = self.client()?;
-        let mark = serde_json::to_string(&mark(current)).ok()?;
-        let role = if opening { "failed" } else { "shown" };
         let host_identity = ui::owned_identity(self.hwnd) == Some(self.identity);
-        let raw: Reply = self.query(
+        let Some(client) = self.client() else {
+            return SingleAttemptDiagnostic::unverified(host_identity);
+        };
+        let Ok(mark) = serde_json::to_string(&mark(current)) else {
+            return SingleAttemptDiagnostic::unverified(host_identity);
+        };
+        let role = if opening { "failed" } else { "shown" };
+        let Some(raw) = self.query::<Reply>(
             &format!(
-                "diagnoseSingle({mark},{role:?},[{},{},{}],{host_identity})",
+                "diagnoseSingleAttempt({mark},{role:?},[{},{},{}],{host_identity})",
                 client.width, client.height, self.scale,
             ),
             deadline,
             Some(client),
-        )?;
-        Some(SingleLayoutDiagnostic {
+        ) else {
+            return SingleAttemptDiagnostic::unverified(host_identity);
+        };
+        let card_count = match raw.card_count.as_str() {
+            "zero" => CardCount::Zero,
+            "one" => CardCount::One,
+            "many" => CardCount::Many,
+            _ => CardCount::Unverified,
+        };
+        let native_hit = match raw.native_hit.as_deref() {
+            Some("true") => NativeHit::Hit,
+            Some("false") => NativeHit::Miss,
+            _ => NativeHit::Unverified,
+        };
+        SingleAttemptDiagnostic {
+            card_count,
             same_round: raw.same_round,
             role: raw.role,
-            revision_exact: raw.revision_exact,
+            revision: raw.revision,
+            unique_button: raw.unique_button,
             animating: raw.animating,
             card_complete: raw.card_complete,
             button_complete: raw.button_complete,
+            client_match: raw.client_match,
             dom_hit: raw.dom_hit,
-            native_hit: NativeHit::from_probe(
-                raw.button_point
-                    .map(|point| self.hit(client, point) == Some(self.hwnd)),
-            ),
+            native_hit,
             host_identity: host_identity && raw.host_identity,
-            client_matched: raw.client_matched,
-        })
+        }
     }
 
     pub(super) fn single_receipt(
@@ -749,13 +805,20 @@ mod client_edges_tests {
 
 #[cfg(test)]
 mod native_hit_tests {
-    use super::NativeHit;
+    use super::{CardCount, NativeHit};
 
     #[test]
     fn distinguishes_a_real_miss_from_missing_native_evidence() {
-        assert_eq!(NativeHit::from_probe(Some(true)), NativeHit::Hit);
-        assert_eq!(NativeHit::from_probe(Some(false)), NativeHit::Miss);
-        assert_eq!(NativeHit::from_probe(None), NativeHit::Unverified);
+        assert_eq!(NativeHit::Hit.to_string(), "true");
+        assert_eq!(NativeHit::Miss.to_string(), "false");
         assert_eq!(NativeHit::Unverified.to_string(), "unverified");
+    }
+
+    #[test]
+    fn keeps_card_count_states_anonymous_and_explicit() {
+        assert_eq!(CardCount::Zero.to_string(), "zero");
+        assert_eq!(CardCount::One.to_string(), "one");
+        assert_eq!(CardCount::Many.to_string(), "many");
+        assert_eq!(CardCount::Unverified.to_string(), "unverified");
     }
 }

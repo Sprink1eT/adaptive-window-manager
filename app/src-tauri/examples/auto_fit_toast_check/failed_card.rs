@@ -172,26 +172,22 @@ impl<'a> Site<'a> {
             if let Some(arm) = probe.arm_single(&state, opening, deadline) {
                 break (probe, arm);
             }
-            if let Some(diagnostic) = probe.diagnose_single(&state, opening, deadline) {
-                println!(
-                    "OBSERVED stage=failed_button_layout_diagnostic role={} same_round={} revision_exact={} animating={} card_complete={} button_complete={} dom_hit={} native_hit={} host_identity={} client_matched={}",
-                    if diagnostic.role { "failed" } else { "shown" },
-                    diagnostic.same_round,
-                    diagnostic.revision_exact,
-                    diagnostic.animating,
-                    diagnostic.card_complete,
-                    diagnostic.button_complete,
-                    diagnostic.dom_hit,
-                    diagnostic.native_hit,
-                    diagnostic.host_identity,
-                    diagnostic.client_matched,
-                );
-            } else {
-                println!(
-                    "OBSERVED stage=failed_button_layout_diagnostic role={} same_round=false revision_exact=false animating=false card_complete=false button_complete=false dom_hit=false native_hit=unverified host_identity=false client_matched=false",
-                    if opening { "failed" } else { "shown" },
-                );
-            }
+            let diagnostic = probe.diagnose_single_attempt(&state, opening, deadline);
+            println!(
+                "OBSERVED stage=failed_button_layout_attempt card_count={} same_round={} role={} revision={} unique_button={} animating={} card_complete={} button_complete={} client_match={} dom_hit={} native_hit={} host_identity={}",
+                diagnostic.card_count,
+                diagnostic.same_round,
+                diagnostic.role,
+                diagnostic.revision,
+                diagnostic.unique_button,
+                diagnostic.animating,
+                diagnostic.card_complete,
+                diagnostic.button_complete,
+                diagnostic.client_match,
+                diagnostic.dom_hit,
+                diagnostic.native_hit,
+                diagnostic.host_identity,
+            );
             std::thread::sleep(POLL);
         };
         let token = arm.token;

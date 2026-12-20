@@ -191,6 +191,21 @@ export type SingleDiagnostic = {
   clientMatched: boolean;
 };
 
+export type SingleAttemptDiagnostic = {
+  cardCount: "zero" | "one" | "many";
+  sameRound: boolean;
+  role: boolean;
+  revision: boolean;
+  uniqueButton: boolean;
+  animating: boolean;
+  cardComplete: boolean;
+  buttonComplete: boolean;
+  clientMatch: boolean;
+  domHit: boolean;
+  nativeHit: "unverified";
+  hostIdentity: boolean;
+};
+
 function cardEdgesInClient(cardRects: number[][], dpr: number, client: PhysicalClient): boolean {
   const [width, height, scale] = client;
   if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0 ||
@@ -372,6 +387,42 @@ function diagnoseSingle(
   };
 }
 
+function diagnoseSingleAttempt(
+  current: DiagnosticCardMark,
+  role: "shown" | "failed",
+  client: PhysicalClient,
+  hostIdentity: boolean,
+): SingleAttemptDiagnostic {
+  const nodes = cards();
+  const node = nodes.length === 1 ? nodes[0] : undefined;
+  const mark = node === undefined ? undefined : rendered.get(node)?.mark;
+  const selector = role === "failed" ? "button.button--secondary:enabled" : "button.button--primary:enabled";
+  const buttons = node === undefined ? [] : [...node.querySelectorAll(selector)];
+  const button = buttons.length === 1 ? buttons[0] : undefined;
+  const rect = node?.getBoundingClientRect();
+  const buttonRect = button?.getBoundingClientRect();
+  const viewport = viewportSize();
+  const cardCount = nodes.length === 0 ? "zero" : nodes.length === 1 ? "one" : "many";
+  return {
+    cardCount,
+    sameRound: mark !== undefined && sameRound(mark, current),
+    role: node?.getAttribute("data-phase") === role,
+    revision: mark?.[3] === current[3],
+    uniqueButton: buttons.length === 1,
+    animating: node !== undefined && animating(node),
+    cardComplete: node !== undefined && rect !== undefined && fullyVisible(node, rect, viewport),
+    buttonComplete: node !== undefined && button !== undefined && buttonRect !== undefined &&
+      fullyVisible(button, buttonRect, viewport),
+    clientMatch: client.length === 3 && viewport.every((extent, axis) =>
+      Number.isFinite(extent) && Math.abs(extent * client[2] - client[axis]) <= 1),
+    domHit: node !== undefined && button !== undefined && buttonRect !== undefined &&
+      button.contains(document.elementFromPoint(...center(buttonRect))),
+    // The browser cannot verify the native HWND hit without inventing a result.
+    nativeHit: "unverified",
+    hostIdentity,
+  };
+}
+
 Object.defineProperty(globalThis, "__awmToastStackCheck", {
   value: {
     slots,
@@ -396,6 +447,7 @@ Object.defineProperty(globalThis, "__awmToastStackCheck", {
     arm,
     armSingle,
     diagnoseSingle,
+    diagnoseSingleAttempt,
     markDiagnosticPresentation,
     read(token: number) {
       if (receipt?.token !== token) return null;
