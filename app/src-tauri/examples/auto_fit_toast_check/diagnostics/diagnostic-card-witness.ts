@@ -158,7 +158,6 @@ function measure(token: number, old: DiagnosticCardMark, current: DiagnosticCard
     naturalHeight, dpr: devicePixelRatio, gap,
     gapClear: separated && !nodes.some((node) => node.contains(document.elementFromPoint(...gap))),
     complete: fullyVisible(nodes[0], oldRect, viewport) && fullyVisible(nodes[1], currentRect, viewport),
-    buttonPoint: buttonRect === undefined ? null : center(buttonRect),
     buttonHit: button !== null && buttonRect !== undefined && fullyVisible(button, buttonRect, viewport),
   };
 }
@@ -332,6 +331,28 @@ function armSingle(token: number, current: DiagnosticCardMark, role: "shown" | "
   return { token, buttonPoint: center(button.getBoundingClientRect()) };
 }
 
+function diagnoseSingle(current: DiagnosticCardMark, role: "shown" | "failed", client: PhysicalClient) {
+  const node = cards()[0];
+  const mark = node === undefined ? undefined : rendered.get(node)?.mark;
+  const button = node?.querySelector(role === "failed" ? "button.button--secondary:enabled" : "button.button--primary:enabled");
+  const rect = node?.getBoundingClientRect();
+  const buttonRect = button?.getBoundingClientRect();
+  const viewport = viewportSize();
+  return {
+    sameRound: mark !== undefined && sameRound(mark, current),
+    role: node?.getAttribute("data-phase") === role,
+    revisionExact: mark?.[3] === current[3],
+    animating: node === undefined || animating(node),
+    cardComplete: node !== undefined && rect !== undefined && fullyVisible(node, rect, viewport),
+    buttonComplete: node !== undefined && button !== null && buttonRect !== undefined &&
+      fullyVisible(button, buttonRect, viewport),
+    domHit: node !== undefined && button !== null && buttonRect !== undefined &&
+      button.contains(document.elementFromPoint(...center(buttonRect))),
+    clientMatched: client.length === 3 && viewport.every((extent, axis) =>
+      Number.isFinite(extent) && Math.abs(extent * client[2] - client[axis]) <= 1),
+  };
+}
+
 Object.defineProperty(globalThis, "__awmToastStackCheck", {
   value: {
     slots,
@@ -355,6 +376,7 @@ Object.defineProperty(globalThis, "__awmToastStackCheck", {
     measure,
     arm,
     armSingle,
+    diagnoseSingle,
     markDiagnosticPresentation,
     read(token: number) {
       if (receipt?.token !== token) return null;

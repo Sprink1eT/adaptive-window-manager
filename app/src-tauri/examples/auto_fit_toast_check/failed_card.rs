@@ -172,6 +172,26 @@ impl<'a> Site<'a> {
             if let Some(arm) = probe.arm_single(&state, opening, deadline) {
                 break (probe, arm);
             }
+            if let Some(diagnostic) = probe.diagnose_single(&state, opening, deadline) {
+                println!(
+                    "OBSERVED stage=failed_button_layout_diagnostic role={} same_round={} revision_exact={} animating={} card_complete={} button_complete={} dom_hit={} native_hit={} host_identity={} client_matched={}",
+                    if opening { "failed" } else { "shown" },
+                    diagnostic.same_round,
+                    diagnostic.revision_exact,
+                    diagnostic.animating,
+                    diagnostic.card_complete,
+                    diagnostic.button_complete,
+                    diagnostic.dom_hit,
+                    diagnostic.native_hit,
+                    diagnostic.host_identity,
+                    diagnostic.client_matched,
+                );
+            } else {
+                println!(
+                    "OBSERVED stage=failed_button_layout_diagnostic role={} same_round=false revision_exact=false animating=false card_complete=false button_complete=false dom_hit=false native_hit=false host_identity=false client_matched=false",
+                    if opening { "failed" } else { "shown" },
+                );
+            }
             std::thread::sleep(POLL);
         };
         let token = arm.token;

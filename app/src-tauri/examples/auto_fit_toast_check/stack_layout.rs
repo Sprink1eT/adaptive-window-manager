@@ -50,6 +50,19 @@ pub(super) struct Arm {
     pub(super) client: Rect,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct SingleLayoutDiagnostic {
+    pub(super) same_round: bool,
+    pub(super) revision_exact: bool,
+    pub(super) animating: bool,
+    pub(super) card_complete: bool,
+    pub(super) button_complete: bool,
+    pub(super) dom_hit: bool,
+    pub(super) native_hit: bool,
+    pub(super) host_identity: bool,
+    pub(super) client_matched: bool,
+}
+
 impl Probe<'_> {
     pub(super) fn client(&self) -> Option<Rect> {
         let own =
@@ -356,6 +369,47 @@ impl Probe<'_> {
             .then_some(Arm { token, client })
     }
 
+    pub(super) fn diagnose_single(
+        &self,
+        current: &AutoFitToastSnapshot,
+        opening: bool,
+        deadline: Instant,
+    ) -> Option<SingleLayoutDiagnostic> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Reply {
+            same_round: bool,
+            revision_exact: bool,
+            animating: bool,
+            card_complete: bool,
+            button_complete: bool,
+            dom_hit: bool,
+            client_matched: bool,
+        }
+        let client = self.client()?;
+        let mark = serde_json::to_string(&mark(current)).ok()?;
+        let role = if opening { "failed" } else { "shown" };
+        let raw: Reply = self.query(
+            &format!(
+                "diagnoseSingle({mark},{role:?},[{},{},{}])",
+                client.width, client.height, self.scale
+            ),
+            deadline,
+            Some(client),
+        )?;
+        Some(SingleLayoutDiagnostic {
+            same_round: raw.same_round,
+            revision_exact: raw.revision_exact,
+            animating: raw.animating,
+            card_complete: raw.card_complete,
+            button_complete: raw.button_complete,
+            dom_hit: raw.dom_hit,
+            native_hit: false,
+            host_identity: ui::owned_identity(self.hwnd) == Some(self.identity),
+            client_matched: raw.client_matched,
+        })
+    }
+
     pub(super) fn single_receipt(
         &self,
         token: u64,
@@ -493,6 +547,7 @@ enum ArmFailure {
 struct Layout {
     token: u64,
     #[serde(default)]
+    button_point: Option<[f64; 2]>,
     armed: bool,
     cards: [[u32; 2]; 2],
     pending_revision: bool,
@@ -512,7 +567,6 @@ struct Layout {
     gap: [f64; 2],
     gap_clear: bool,
     complete: bool,
-    button_point: Option<[f64; 2]>,
     button_hit: bool,
 }
 
