@@ -5,17 +5,19 @@ describe("失败卡两次邀请的可信送达", () => {
   type Role = "shown" | "failed";
 
   it("armSingle 失败原因只返回匿名布尔分项", async () => {
+    await import("./diagnostic-card-witness");
     const { __awmToastStackCheck } = globalThis as unknown as {
-      __awmToastStackCheck: { diagnoseSingle(mark: Mark, role: Role, client: number[]): Record<string, unknown> };
+      __awmToastStackCheck: { diagnoseSingle(mark: Mark, role: Role, client: number[], hostIdentity: boolean): Record<string, unknown> };
     };
     const result = __awmToastStackCheck.diagnoseSingle(
-      ["failed-card-session", "current", 1, 3], "failed", [480, 83, 1.5],
+      ["failed-card-session", "current", 1, 3], "failed", [480, 83, 1.5], true,
     );
     expect(Object.keys(result).sort()).toEqual([
       "animating", "buttonComplete", "cardComplete", "clientMatched", "domHit",
       "hostIdentity", "revisionExact", "role", "sameRound",
     ]);
     expect(Object.values(result).every((value) => typeof value === "boolean")).toBe(true);
+    expect(result.hostIdentity).toBe(true);
   });
   async function setup(role: Role) {
     const { bindDiagnosticCard } = await import("./diagnostic-card-witness");

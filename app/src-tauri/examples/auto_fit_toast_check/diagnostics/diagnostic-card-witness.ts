@@ -179,6 +179,18 @@ let activateAfterDraw: ((generation: number) => number | null) | undefined;
 let checkArmedLayout: (() => void) | undefined;
 type PhysicalClient = readonly [number, number, number];
 
+export type SingleDiagnostic = {
+  sameRound: boolean;
+  role: boolean;
+  revisionExact: boolean;
+  animating: boolean;
+  cardComplete: boolean;
+  buttonComplete: boolean;
+  domHit: boolean;
+  hostIdentity: boolean;
+  clientMatched: boolean;
+};
+
 function cardEdgesInClient(cardRects: number[][], dpr: number, client: PhysicalClient): boolean {
   const [width, height, scale] = client;
   if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0 ||
@@ -331,7 +343,12 @@ function armSingle(token: number, current: DiagnosticCardMark, role: "shown" | "
   return { token, buttonPoint: center(button.getBoundingClientRect()) };
 }
 
-function diagnoseSingle(current: DiagnosticCardMark, role: "shown" | "failed", client: PhysicalClient) {
+function diagnoseSingle(
+  current: DiagnosticCardMark,
+  role: "shown" | "failed",
+  client: PhysicalClient,
+  hostIdentity: boolean,
+): SingleDiagnostic {
   const node = cards()[0];
   const mark = node === undefined ? undefined : rendered.get(node)?.mark;
   const button = node?.querySelector(role === "failed" ? "button.button--secondary:enabled" : "button.button--primary:enabled");
@@ -348,6 +365,8 @@ function diagnoseSingle(current: DiagnosticCardMark, role: "shown" | "failed", c
       fullyVisible(button, buttonRect, viewport),
     domHit: node !== undefined && button !== null && buttonRect !== undefined &&
       button.contains(document.elementFromPoint(...center(buttonRect))),
+    // Native code supplies this anonymous ownership result after checking the HWND identity.
+    hostIdentity,
     clientMatched: client.length === 3 && viewport.every((extent, axis) =>
       Number.isFinite(extent) && Math.abs(extent * client[2] - client[axis]) <= 1),
   };

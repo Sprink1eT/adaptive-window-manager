@@ -50,15 +50,47 @@ pub(super) struct Arm {
     pub(super) client: Rect,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum NativeHit {
+    Hit,
+    Miss,
+    Unverified,
+}
+
+impl NativeHit {
+    fn from_probe(hit: Option<bool>) -> Self {
+        match hit {
+            Some(true) => Self::Hit,
+            Some(false) => Self::Miss,
+            None => Self::Unverified,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Hit => "true",
+            Self::Miss => "false",
+            Self::Unverified => "unverified",
+        }
+    }
+}
+
+impl std::fmt::Display for NativeHit {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str((*self).as_str())
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct SingleLayoutDiagnostic {
     pub(super) same_round: bool,
+    pub(super) role: bool,
     pub(super) revision_exact: bool,
     pub(super) animating: bool,
     pub(super) card_complete: bool,
     pub(super) button_complete: bool,
     pub(super) dom_hit: bool,
-    pub(super) native_hit: bool,
+    pub(super) native_hit: NativeHit,
     pub(super) host_identity: bool,
     pub(super) client_matched: bool,
 }
@@ -379,33 +411,42 @@ impl Probe<'_> {
         #[serde(rename_all = "camelCase")]
         struct Reply {
             same_round: bool,
+            role: bool,
             revision_exact: bool,
             animating: bool,
             card_complete: bool,
             button_complete: bool,
             dom_hit: bool,
+            host_identity: bool,
             client_matched: bool,
+            #[serde(default)]
+            button_point: Option<[f64; 2]>,
         }
         let client = self.client()?;
         let mark = serde_json::to_string(&mark(current)).ok()?;
         let role = if opening { "failed" } else { "shown" };
+        let host_identity = ui::owned_identity(self.hwnd) == Some(self.identity);
         let raw: Reply = self.query(
             &format!(
-                "diagnoseSingle({mark},{role:?},[{},{},{}])",
-                client.width, client.height, self.scale
+                "diagnoseSingle({mark},{role:?},[{},{},{}],{host_identity})",
+                client.width, client.height, self.scale,
             ),
             deadline,
             Some(client),
         )?;
         Some(SingleLayoutDiagnostic {
             same_round: raw.same_round,
+            role: raw.role,
             revision_exact: raw.revision_exact,
             animating: raw.animating,
             card_complete: raw.card_complete,
             button_complete: raw.button_complete,
             dom_hit: raw.dom_hit,
-            native_hit: false,
-            host_identity: ui::owned_identity(self.hwnd) == Some(self.identity),
+            native_hit: NativeHit::from_probe(
+                raw.button_point
+                    .map(|point| self.hit(client, point) == Some(self.hwnd)),
+            ),
+            host_identity: host_identity && raw.host_identity,
             client_matched: raw.client_matched,
         })
     }
@@ -703,5 +744,18 @@ mod client_edges_tests {
                 assert!(!cards_inside_client(valid, client, 1.5));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod native_hit_tests {
+    use super::NativeHit;
+
+    #[test]
+    fn distinguishes_a_real_miss_from_missing_native_evidence() {
+        assert_eq!(NativeHit::from_probe(Some(true)), NativeHit::Hit);
+        assert_eq!(NativeHit::from_probe(Some(false)), NativeHit::Miss);
+        assert_eq!(NativeHit::from_probe(None), NativeHit::Unverified);
+        assert_eq!(NativeHit::Unverified.to_string(), "unverified");
     }
 }
