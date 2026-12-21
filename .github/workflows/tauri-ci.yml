@@ -103,14 +103,3 @@ jobs:
             if ($installer.Length -eq 0) { throw "NSIS 安装包为空：$($installer.Name)" }
             Write-Host "$($installer.Name) ($($installer.Length) bytes)"
           }
-
-      # #283 临时预验，普通包先走完原检查。只允许在指定分支手动发起，不随重跑执行。
-      - name: Check isolated probe installation on hosted Windows
-        if: >-
-          github.event_name == 'workflow_dispatch' && github.run_attempt == '1' &&
-          github.repository == 'Sprink1eT/adaptive-window-manager' && github.event.repository.private == false &&
-          github.ref == 'refs/heads/codex/283-appnotification-spike' &&
-          runner.environment == 'github-hosted' && runner.os == 'Windows' && runner.arch == 'X64'
-        timeout-minutes: 10
-        shell: pwsh
-        run: ../tools/appnotification_probe/hosted-install.ps1
