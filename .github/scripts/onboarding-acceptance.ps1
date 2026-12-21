@@ -59,7 +59,15 @@ function Test-Choice([int]$Index) {
         $start.Environment['WEBVIEW2_USER_DATA_FOLDER'] = $profileDir
         $app = [Diagnostics.Process]::Start($start)
         try {
-            if ($app.SessionId -ne $session -or $app.Path -ne $binary) { throw 'process_owner_mismatch' }
+            # 刚启动时 MainModule 可能尚不可读。仅对空路径短等，任何身份不符仍立即停止。
+            for ($i = 0; $i -lt 20; $i++) {
+                $app.Refresh()
+                if ($app.HasExited -or $app.SessionId -ne $session) { throw 'process_owner_mismatch' }
+                $path = $app.Path
+                if ($path) { break }
+                Start-Sleep -Milliseconds 50
+            }
+            if ($path -ne $binary) { throw 'process_path_mismatch' }
             if ($launch -eq 1) { Test-Welcome $app $Index }
             $stable = $null
             $confirmed = $false
