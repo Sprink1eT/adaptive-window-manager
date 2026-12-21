@@ -134,24 +134,44 @@ fn check_process_with(
             };
         }
     };
-    let opened = match api.open_process(pid) {
-        Ok(opened) => opened,
-        Err(error) => return map_open_error(error),
-    };
-    let target_result = api.privilege_of_opened(&opened);
-    api.close_process(&opened);
-    match target_result {
-        Ok(target_privilege) => {
-            if is_uipi_blocked(self_privilege, target_privilege) {
-                ElevationCheck::BlockedByUipi {
-                    self_privilege,
-                    target_privilege,
-                }
-            } else {
-                ElevationCheck::Writable
+    match target_privilege(api, pid) {
+        Ok(target_privilege) if is_uipi_blocked(self_privilege, target_privilege) => {
+            ElevationCheck::BlockedByUipi {
+                self_privilege,
+                target_privilege,
             }
         }
-        Err(error) => map_token_error(error),
+        Ok(_) => ElevationCheck::Writable,
+        Err(error) => error,
+    }
+}
+
+fn target_privilege(api: &impl ElevationApi, pid: u32) -> Result<ProcessPrivilege, ElevationCheck> {
+    let opened = api.open_process(pid).map_err(map_open_error)?;
+    let result = api.privilege_of_opened(&opened);
+    api.close_process(&opened);
+    result.map_err(map_token_error)
+}
+
+/// 选择模式还要排除绝对提权，不能因适窗自身也提权而放行同级高权限窗口。
+pub(crate) fn selection_blocked(identity: &WindowIdentity) -> Option<bool> {
+    verify_window_identity(identity.hwnd(), identity).ok()?;
+    selection_blocked_with(&Win32Elevation, identity.pid(), &SELF_PRIVILEGE_CACHE)
+}
+
+fn selection_blocked_with(
+    api: &impl ElevationApi,
+    pid: u32,
+    cache: &OnceLock<ProcessPrivilege>,
+) -> Option<bool> {
+    let host = self_privilege_with(api, cache).ok()?;
+    match target_privilege(api, pid) {
+        Ok(target) => Some(
+            target.integrity >= wm_core::elevation::IntegrityLevel::HIGH
+                || is_uipi_blocked(host, target),
+        ),
+        Err(ElevationCheck::AccessDenied { .. }) => Some(true),
+        Err(_) => None,
     }
 }
 
