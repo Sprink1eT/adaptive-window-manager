@@ -33,6 +33,7 @@ pub(super) struct GateAttempt {
 pub(super) struct GateBuild {
     pub(super) app_id: wm_core::auto_fit_policy::AppId,
     pub(super) rect: Option<Rect>,
+    pub(super) dwm: bool,
     pub(super) work_area: Option<Rect>,
     pub(super) display_state: DisplayState,
     pub(super) signals: InteractionSignals,
@@ -66,6 +67,7 @@ impl<A: ObservationApi> ObservationCore<A> {
             result: Ok(GateBuild {
                 app_id,
                 rect: rect_visible(&snapshot),
+                dwm: is_dwm(&snapshot),
                 work_area: self.api.work_area(hwnd, &identity),
                 display_state: display_of(&snapshot.state),
                 signals,
@@ -79,13 +81,22 @@ impl<A: ObservationApi> ObservationCore<A> {
         hwnd: HWND,
         expected: Option<&WindowIdentity>,
     ) -> Result<(WindowIdentity, AppKey, WindowSnapshot), Box<GateAttempt>> {
-        use ObservationSkipReason as Skip;
         let snapshot = match self.api.snapshot(hwnd) {
             Ok(snapshot) => snapshot,
             Err(error) => {
                 return Err(attempt_err(None, None, map_snapshot_error(&error), None).into())
             }
         };
+        self.check_snapshot(hwnd, expected, snapshot)
+    }
+
+    pub(super) fn check_snapshot(
+        &self,
+        hwnd: HWND,
+        expected: Option<&WindowIdentity>,
+        snapshot: WindowSnapshot,
+    ) -> Result<(WindowIdentity, AppKey, WindowSnapshot), Box<GateAttempt>> {
+        use ObservationSkipReason as Skip;
         if expected.is_some_and(|want| want != &snapshot.identity) {
             return Err(
                 attempt_err(Some(snapshot.identity), None, Skip::IdentityChanged, None).into(),
@@ -291,6 +302,10 @@ pub(super) fn display_of(state: &WindowState) -> DisplayState {
         WindowState::Maximized => DisplayState::Maximized,
         WindowState::Minimized => DisplayState::Minimized,
     }
+}
+
+pub(super) fn is_dwm(snapshot: &WindowSnapshot) -> bool {
+    matches!(snapshot.frame, WindowFrame::Current(frame) if frame.source == crate::window_snapshot::FrameSource::Dwm)
 }
 
 /// 当前可见边框；最小化时取正常位置矩形（占位坐标不可用作布局，仅留上下文）。

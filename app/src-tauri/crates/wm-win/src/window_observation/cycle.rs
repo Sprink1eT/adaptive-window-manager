@@ -16,6 +16,9 @@ impl<A: ObservationApi> ObservationCore<A> {
                 mark.overlaps_move = false;
             }
             tracked.move_start_rect = None;
+            if let Some(cycle) = &mut tracked.manual {
+                cycle.clear();
+            }
             // 写入保护独立于单次手调周期，必须保留到自然过期。
         }
     }
@@ -31,7 +34,9 @@ impl<A: ObservationApi> ObservationCore<A> {
         let Some(tracked) = self.tracked_cloned(hwnd) else {
             return Vec::new();
         };
-        let snapshot = match self.api.snapshot(hwnd) {
+        let result = self.api.snapshot(hwnd);
+        self.check_sample_progress(hwnd, &tracked, result.ok());
+        let snapshot = match result {
             Ok(snapshot) => snapshot,
             Err(_) => return Vec::new(), // 窗口垂死：等 DESTROY 收敛，不以残缺几何归类。
         };
@@ -78,20 +83,39 @@ impl<A: ObservationApi> ObservationCore<A> {
         }]
     }
 
-    pub(super) fn on_move_size_start(&mut self, hwnd: HWND, now_ms: u64) -> Vec<ObservationEvent> {
+    pub(super) fn on_move_size_start(
+        &mut self,
+        hwnd: HWND,
+        now_ms: u64,
+        sample: bool,
+    ) -> Vec<ObservationEvent> {
         let tracked = match self.tracked_cloned(hwnd) {
             Some(tracked) => tracked,
             None => return Vec::new(),
         };
         // 起点必须是同一已核实实例的实时正常矩形。
-        let rect = self.api.snapshot(hwnd).ok().and_then(|snapshot| {
+        let start = self.api.snapshot(hwnd).ok();
+        let rect = start.and_then(|snapshot| {
             (tracked.identity == Some(snapshot.identity)
                 && display_of(&snapshot.state) == DisplayState::Normal)
                 .then(|| rect_visible(&snapshot))
                 .flatten()
                 .filter(|rect| valid_rect(*rect))
         });
+        let evidence = if sample && !tracked.in_move_size && rect.is_some() {
+            start.and_then(|s| self.sample_start(hwnd, &tracked, s))
+        } else {
+            None
+        };
         if let Some(current) = self.active.get_mut(&raw_hwnd(hwnd)) {
+            if let Some(start) = evidence {
+                current
+                    .manual
+                    .get_or_insert_with(Default::default)
+                    .start(start);
+            } else if let Some(cycle) = &mut current.manual {
+                cycle.clear();
+            }
             // 重复开始使来源不明，不能清掉既有程序写入污染。
             current.move_tainted_programmatic |= current.in_move_size
                 || rect.is_none()
@@ -112,7 +136,12 @@ impl<A: ObservationApi> ObservationCore<A> {
         Vec::new()
     }
 
-    pub(super) fn on_move_size_end(&mut self, hwnd: HWND, now_ms: u64) -> Vec<ObservationEvent> {
+    pub(super) fn on_move_size_end(
+        &mut self,
+        hwnd: HWND,
+        now_ms: u64,
+        sample: Option<&mut Option<super::ManualSample>>,
+    ) -> Vec<ObservationEvent> {
         let Some(tracked) = self.tracked_cloned(hwnd) else {
             return Vec::new();
         };
@@ -165,7 +194,7 @@ impl<A: ObservationApi> ObservationCore<A> {
                     current.last_rect = build.rect;
                 }
                 self.clear_move_cycle(hwnd);
-                vec![ObservationEvent::ManualMoveSizeEnded {
+                let event = ObservationEvent::ManualMoveSizeEnded {
                     identity: attempt.identity.expect("门禁通过必带已核实身份"),
                     app_key: attempt.app_key.clone(),
                     gate: make_gate(window.window_id, window.generation, build.app_id),
@@ -176,7 +205,11 @@ impl<A: ObservationApi> ObservationCore<A> {
                     display_state: build.display_state,
                     signals: build.signals,
                     ended_at_ms: now_ms,
-                }]
+                };
+                if let Some(out) = sample.filter(|_| build.dwm) {
+                    *out = self.sample_end(&tracked, &event);
+                }
+                vec![event]
             }
         }
     }
