@@ -66,9 +66,10 @@ impl ForegroundSource {
     pub(crate) fn sample_at(
         &mut self,
         expected: HWND,
+        event_thread: Option<u32>,
         policy: SelectionPolicy<'_>,
     ) -> Result<Option<Target>, ()> {
-        self.sample_with(&Windows, policy, Some(expected))
+        self.sample_with(&Windows, policy, Some(expected), event_thread)
     }
 
     pub(crate) fn tracks(&self, hwnd: HWND) -> bool {
@@ -113,7 +114,7 @@ impl ForegroundSource {
     }
 
     fn event_with(&mut self, reader: &impl Reader, policy: SelectionPolicy<'_>) -> Option<Target> {
-        self.sample_with(reader, policy, None).ok().flatten()
+        self.sample_with(reader, policy, None, None).ok().flatten()
     }
 
     fn sample_with(
@@ -121,6 +122,7 @@ impl ForegroundSource {
         reader: &impl Reader,
         policy: SelectionPolicy,
         expected: Option<HWND>,
+        event_thread: Option<u32>,
     ) -> Result<Option<Target>, ()> {
         let hwnd = reader.foreground();
         if expected.is_some_and(|outer| outer != hwnd) {
@@ -130,7 +132,12 @@ impl ForegroundSource {
             return Ok(None);
         }
         let result = self.probe(reader, hwnd, None, policy);
-        if reader.foreground() != hwnd {
+        // 旧代前台通知先于销毁通知到达时，不能把它改投同槽的另一线程。
+        if reader.foreground() != hwnd
+            || result
+                .as_ref()
+                .is_ok_and(|(id, _)| event_thread.is_some_and(|thread| !id.matches_thread(thread)))
+        {
             return Err(());
         }
         // 只有两次一致的前台读数才能证明离开。同窗暂时不可选不应解除撤回，

@@ -41,6 +41,10 @@ impl Batch {
         true
     }
 
+    pub fn last_thread(&self) -> Option<u32> {
+        self.foreground.last().map(|f| f.thread)
+    }
+
     pub fn foreground_seen(&self) -> bool {
         !self.foreground.is_empty()
     }
@@ -68,7 +72,9 @@ impl Batch {
         }
         let mut departed = false;
         for f in &self.foreground {
-            if late(f.time)
+            if f.thread == 0
+                || (f.hwnd == current && Some(f.thread) != self.last_thread())
+                || late(f.time)
                 || self.lifecycle[f.lifecycle_index..]
                     .iter()
                     .any(|&(_, hwnd, _)| hwnd == f.hwnd)
@@ -332,6 +338,19 @@ mod tests {
         // 撤回后经过排除项再返回的通知也不能合并成前台未变。
         batch.push(EVENT_SYSTEM_FOREGROUND, a, 7, 42);
         assert!(!batch.coherent(a, a, None));
+    }
+
+    #[test]
+    fn last_foreground_thread_must_be_known_and_consistent_for_the_same_slot() {
+        let a = HWND(1usize as _);
+        let h = HWND(2usize as _);
+        for thread in [0, 42] {
+            let mut batch = Batch::default();
+            batch.push(EVENT_SYSTEM_FOREGROUND, h, 3, thread);
+            assert_eq!(batch.coherent(h, a, Some(4)), thread != 0);
+            batch.push(EVENT_SYSTEM_FOREGROUND, h, 4, 43);
+            assert!(!batch.coherent(h, a, Some(5)));
+        }
     }
 
     #[test]

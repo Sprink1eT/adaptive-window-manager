@@ -143,7 +143,7 @@ fn drive(s: &mut Session, groups: &mut Groups) -> Result<Snapshot, Error> {
     let first = s
         .host
         .source
-        .sample_at(s.host.sampled, s.host.policy)
+        .sample_at(s.host.sampled, None, s.host.policy)
         .map_err(|_| Error::Interrupted)?
         .unwrap_or(Target::Unknown);
     if !events::quiet(|h| h == s.host.sampled) || unsafe { GetForegroundWindow() } != s.host.sampled
@@ -160,6 +160,7 @@ fn drive(s: &mut Session, groups: &mut Groups) -> Result<Snapshot, Error> {
     }
     const PROBE_MS: u64 = 250;
     let mut next_probe = s.host.now_ms() + PROBE_MS;
+    let mut foreground_thread = None;
     loop {
         let (round, deadline_ms) = s.host.timer.ok_or(Error::Interrupted)?;
         let wait_ms = deadline_ms.saturating_sub(s.host.now_ms()).min(64) as u32;
@@ -204,10 +205,12 @@ fn drive(s: &mut Session, groups: &mut Groups) -> Result<Snapshot, Error> {
             continue;
         }
         next_probe = s.host.now_ms() + PROBE_MS;
+        // 首次探测可能暂不可读。没有新前台时，按键和定时复查仍受上一条通知约束。
+        foreground_thread = batch.last_thread().or(foreground_thread);
         let target = s
             .host
             .source
-            .sample_at(current, s.host.policy)
+            .sample_at(current, foreground_thread, s.host.policy)
             .map_err(|_| Error::Interrupted)?;
         for old in s.host.source.take_invalidated() {
             if let Some(done) = apply(s, groups, round, Input::Lost(old)) {
