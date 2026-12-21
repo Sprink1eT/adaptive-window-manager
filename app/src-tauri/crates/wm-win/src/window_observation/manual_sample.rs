@@ -18,7 +18,7 @@ use crate::window_snapshot::{WindowSnapshot, WindowState};
 /// 只能从完整周期获得。不导出身份、原始几何或可拼装的操作号。
 pub struct ManualSample {
     instance: Arc<()>,
-    app: AppKey,
+    pub(super) app: AppKey,
     pub(super) monitor: MonitorInfo,
     pub(super) adjustment: Adjustment,
 }
@@ -42,13 +42,28 @@ impl ManualSample {
 }
 
 /// 仅显式采样的实例分配。窗口退役即换令牌，避免跨观察会话重用序号。
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub(super) struct SampleCycle {
+    pub(super) owner: Option<Arc<()>>,
     instance: Arc<()>,
     pub(super) session: Option<Arc<super::preference_session::SessionState>>,
     pub(super) enabled_at_ms: Option<u64>,
     pub(super) serial: u64,
     pub(super) pending: Option<(Start, Motion)>,
+}
+
+impl Clone for SampleCycle {
+    fn clone(&self) -> Self {
+        // 只有 active 内的正本维持会话存活，快照不能让已退役实例续命。
+        Self {
+            owner: None,
+            instance: self.instance.clone(),
+            session: self.session.clone(),
+            enabled_at_ms: self.enabled_at_ms,
+            serial: self.serial,
+            pending: self.pending.clone(),
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]

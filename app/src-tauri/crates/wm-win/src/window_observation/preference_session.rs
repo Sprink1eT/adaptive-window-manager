@@ -13,6 +13,7 @@ use wm_core::frame_geometry::Rect;
 pub(super) type SessionState = Mutex<Option<History>>;
 
 pub(super) struct History {
+    owner: Weak<()>,
     tolerance: PreferenceTolerance,
     recent: std::collections::VecDeque<ManualSample>,
     pending: Option<(Start, Motion)>,
@@ -27,7 +28,14 @@ pub struct ManualPreferenceSession(Weak<SessionState>);
 impl ManualPreferenceSession {
     /// 仅取走最近一对的历史参考，不代表当前桌面的实时状态。
     pub fn take(&self) -> Option<WeakPreference> {
-        self.0.upgrade()?.lock().ok()?.as_mut()?.result.take()
+        let state = self.0.upgrade()?;
+        let mut slot = state.lock().ok()?;
+        let history = slot.as_mut()?;
+        // 接收线程可能仍有临时强引用。只检查正本令牌，不升级它。
+        if history.owner.strong_count() == 0 {
+            return None;
+        }
+        history.result.take()
     }
 }
 
@@ -53,6 +61,9 @@ impl PendingManualSample {
         };
         let Ok(mut slot) = state.lock() else { return };
         let Some(history) = slot.as_mut() else { return };
+        if history.owner.strong_count() == 0 {
+            return;
+        }
         let Some(index) = history
             .recent
             .iter()
@@ -82,6 +93,14 @@ impl PendingManualSample {
     }
 }
 
+impl History {
+    fn clear_results(&mut self) {
+        self.recent.clear();
+        self.approved = None;
+        self.result = None;
+    }
+}
+
 impl<A: ObservationApi> ObservationCore<A> {
     pub(super) fn start_preferences(
         &mut self,
@@ -96,7 +115,9 @@ impl<A: ObservationApi> ObservationCore<A> {
             tracked.manual = None;
         }
         let tracked = self.active.get_mut(&target)?;
+        let owner = Arc::new(());
         let state = Arc::new(Mutex::new(Some(History {
+            owner: Arc::downgrade(&owner),
             tolerance,
             recent: std::collections::VecDeque::with_capacity(2),
             pending: None,
@@ -107,6 +128,7 @@ impl<A: ObservationApi> ObservationCore<A> {
         let session = ManualPreferenceSession(Arc::downgrade(&state));
         let cycle = tracked.manual.get_or_insert_with(Default::default);
         cycle.enabled_at_ms = Some(self.api.tick_ms());
+        cycle.owner = Some(owner);
         cycle.session = Some(state);
         Some(session)
     }
@@ -130,6 +152,56 @@ impl<A: ObservationApi> ObservationCore<A> {
         }
         tracked.manual = None;
         false
+    }
+
+    /// 同框通知也可能是任务栏、DPI 或屏幕变化。仅复核选中实例尚有的历史，
+    /// 复用本次 LOCATION 的快照，所有平台调用均放在锁外。
+    pub(super) fn check_idle_context(
+        &mut self,
+        hwnd: HWND,
+        tracked: &super::core::TrackedWindow,
+        snapshot: Option<crate::window_snapshot::WindowSnapshot>,
+    ) {
+        let Some(state) = tracked
+            .manual
+            .as_ref()
+            .and_then(|cycle| cycle.session.as_ref())
+        else {
+            return;
+        };
+        let has_history = match state.try_lock() {
+            Ok(slot) => slot
+                .as_ref()
+                .is_some_and(|history| !history.recent.is_empty()),
+            Err(_) => return self.reset_sampling(hwnd),
+        };
+        if !has_history {
+            return;
+        }
+        let current = snapshot.and_then(|snapshot| {
+            let identity = tracked.identity?;
+            if !super::gate::is_dwm(&snapshot)
+                || snapshot.state != crate::window_snapshot::WindowState::Normal
+            {
+                return None;
+            }
+            let (_, app, _) = self.check_snapshot(hwnd, Some(&identity), snapshot).ok()?;
+            Some((app, self.api.manual_monitor(hwnd, &identity)?))
+        });
+        let Ok(mut slot) = state.try_lock() else {
+            return self.reset_sampling(hwnd);
+        };
+        if let Some(history) = slot.as_mut() {
+            let same = current.is_some_and(|(app, monitor)| {
+                history
+                    .recent
+                    .back()
+                    .is_some_and(|sample| sample.app == app && sample.monitor == monitor)
+            });
+            if !same {
+                history.clear_results();
+            }
+        }
     }
 
     pub(super) fn update_session(
@@ -169,11 +241,7 @@ impl<A: ObservationApi> ObservationCore<A> {
             WinEventKind::LocationChanged
                 if history.pending.is_some() || (!tracked.in_move_size && events.is_empty()) => {}
             WinEventKind::Reordered | WinEventKind::Other => {}
-            _ => {
-                history.recent.clear();
-                history.approved = None;
-                history.result = None;
-            }
+            _ => history.clear_results(),
         }
         None
     }

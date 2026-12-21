@@ -342,3 +342,107 @@ fn stopping_mid_drag_clears_evidence_and_preserves_end_for_the_original_recorder
     ));
     assert!(core.tracked_cloned(H1).unwrap().manual.is_none());
 }
+
+#[test]
+fn upgraded_receiver_cannot_outlive_the_selected_window_or_a_replaced_session() {
+    for queued in [false, true] {
+        for retire in 0..4 {
+            let mut core = setup();
+            let session = enable(&mut core);
+            let first = adjust(&mut core, position(150));
+            finish(&core, first);
+            let mut latest = Some(adjust(&mut core, position(162)));
+            if !queued {
+                finish(&core, latest.take().unwrap());
+            }
+            // 模拟 finish 升级了弱引用、尚未取得互斥锁的间隙。
+            let pin = core
+                .active
+                .get(&super::core::raw_hwnd(H1))
+                .unwrap()
+                .manual
+                .as_ref()
+                .unwrap()
+                .session
+                .clone()
+                .unwrap();
+            let snapshot = core.tracked_cloned(H1).unwrap();
+            match retire {
+                0 => core.forget(&snapshot.observed()),
+                1 => {
+                    core.dispatch_timed(EVENT_OBJECT_DESTROY, H1, 0, 0, 100_100);
+                }
+                2 => drop(enable(&mut core)),
+                _ => {
+                    let _guard = pin.lock().unwrap();
+                    core.dispatch_timed(EVENT_OBJECT_LOCATIONCHANGE, H1, 0, 0, 100_100);
+                }
+            }
+            if let Some(latest) = latest {
+                finish(&core, latest);
+            }
+            assert_eq!(session.take(), None, "queued={queued}, retire={retire}");
+            drop(snapshot);
+            drop(pin);
+        }
+    }
+}
+
+#[test]
+fn same_rect_location_requires_verified_unchanged_context_for_ready_and_pending_results() {
+    for queued in [false, true] {
+        for drift in 0..7 {
+            let mut core = setup();
+            let session = enable(&mut core);
+            let earlier = adjust(&mut core, position(150));
+            finish(&core, earlier);
+            let mut latest = Some(adjust(&mut core, position(162)));
+            if !queued {
+                finish(&core, latest.take().unwrap());
+            }
+            let original = core.api.monitor.borrow().clone();
+            match drift {
+                0 => {}
+                1 => {
+                    core.api
+                        .monitor
+                        .borrow_mut()
+                        .as_mut()
+                        .unwrap()
+                        .work_area
+                        .height -= 40
+                }
+                2 => core.api.monitor.borrow_mut().as_mut().unwrap().dpi = Some(96),
+                3 => core
+                    .api
+                    .queue(H1, Err(crate::window_snapshot::SnapshotError::WindowGone)),
+                4 => {
+                    core.api.monitor.replace(None);
+                }
+                5 => {
+                    core.api.monitor.borrow_mut().as_mut().unwrap().monitor_key =
+                        crate::monitor::monitor_key_for_device("other")
+                }
+                _ => core.api.queue_privacy(
+                    H1,
+                    crate::process_privacy::PrivacyCheckVerdict::SkippedPrivacyApp,
+                ),
+            }
+            let (events, sample) =
+                core.dispatch_timed(EVENT_OBJECT_LOCATIONCHANGE, H1, 0, 0, 100_100);
+            assert!(events.is_empty() && sample.is_none());
+            if drift == 6 {
+                assert_eq!(core.api.monitor_reads.get(), 4);
+            }
+            core.api.monitor.replace(original);
+            if let Some(latest) = latest {
+                finish(&core, latest);
+            }
+            assert_eq!(
+                session.take().is_some(),
+                drift == 0,
+                "queued={queued}, drift={drift}"
+            );
+        }
+    }
+}

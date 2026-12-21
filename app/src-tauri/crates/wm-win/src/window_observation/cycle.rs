@@ -39,7 +39,12 @@ impl<A: ObservationApi> ObservationCore<A> {
         self.check_sample_progress(hwnd, &tracked, result.ok());
         let snapshot = match result {
             Ok(snapshot) => snapshot,
-            Err(_) => return Vec::new(), // 窗口垂死：等 DESTROY 收敛，不以残缺几何归类。
+            Err(_) => {
+                if !tracked.in_move_size {
+                    self.check_idle_context(hwnd, &tracked, None);
+                }
+                return Vec::new();
+            }
         };
         if tracked
             .identity
@@ -54,6 +59,9 @@ impl<A: ObservationApi> ObservationCore<A> {
         }
         let rect = rect_visible(&snapshot);
         if tracked.last_rect == rect && rect.is_some() {
+            if !tracked.in_move_size {
+                self.check_idle_context(hwnd, &tracked, Some(snapshot));
+            }
             return Vec::new();
         }
         let source = if tracked.in_move_size {
