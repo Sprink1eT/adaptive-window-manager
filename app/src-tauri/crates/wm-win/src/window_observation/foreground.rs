@@ -28,6 +28,7 @@ pub struct ForegroundSource {
     // 只用观察器的实例表与分配器。绝不跑适配门禁、枚举或输入探测。
     slots: ObservationCore<NativeObservationApi>,
     invalidated: Vec<WindowInstance>,
+    last_foreground: Option<usize>,
 }
 
 impl Default for ForegroundSource {
@@ -35,6 +36,7 @@ impl Default for ForegroundSource {
         Self {
             slots: ObservationCore::new(ObservationConfig::default(), NativeObservationApi),
             invalidated: Vec::new(),
+            last_foreground: None,
         }
     }
 }
@@ -50,9 +52,14 @@ trait Reader {
 }
 
 impl ForegroundSource {
-    /// 首窗和前台切换都只认当前实际前台，不追溯排队时的句柄，不改投 owner。
-    pub fn current(&mut self, policy: SelectionPolicy<'_>) -> Target {
-        self.current_with(&Windows, policy)
+    /// 仅供新轮首窗，采样不稳也要返回 Unknown 以便提示。
+    pub fn initial(&mut self, policy: SelectionPolicy<'_>) -> Target {
+        self.initial_with(&Windows, policy)
+    }
+
+    /// 轮内只将 Some 交给 Foreground。None 不代表离开，仍须处理失效实例。
+    pub fn foreground_event(&mut self, policy: SelectionPolicy<'_>) -> Option<Target> {
+        self.event_with(&Windows, policy)
     }
 
     /// 逐个独立回读，非前台成员也要重验。绝不把旧键改投同槽新窗。
@@ -87,24 +94,34 @@ impl ForegroundSource {
             .map(|slot| slot.observed().instance_key())
     }
 
-    fn current_with(&mut self, reader: &impl Reader, policy: SelectionPolicy<'_>) -> Target {
+    fn initial_with(&mut self, reader: &impl Reader, policy: SelectionPolicy<'_>) -> Target {
+        self.last_foreground = None;
+        self.event_with(reader, policy).unwrap_or(Target::Unknown)
+    }
+
+    fn event_with(&mut self, reader: &impl Reader, policy: SelectionPolicy<'_>) -> Option<Target> {
         let hwnd = reader.foreground();
         if hwnd.0.is_null() {
-            return Target::Unknown;
+            return None;
         }
         let result = self.probe(reader, hwnd, None, policy);
         if reader.foreground() != hwnd {
-            return Target::Unknown;
+            return None;
         }
+        // 只有两次一致的前台读数才能证明离开。同窗暂时不可选不应解除撤回，
+        // 但确认无法持续提示的全屏要立即取消，核实的新代也须交给选择器。
+        let changed = self.last_foreground.replace(raw_hwnd(hwnd)) != Some(raw_hwnd(hwnd));
         let (identity, protected) = match result {
             Ok(pair) => pair,
-            Err(reason) => return reason,
+            Err(reason) => {
+                return (changed || reason == Target::FullscreenBlocked).then_some(reason)
+            }
         };
         let id = self
             .slots
             .insert_tracked(hwnd, Some(identity), None, true, false, None)
             .instance_key();
-        target(id, protected)
+        Some(target(id, protected))
     }
 
     fn recheck_with(
@@ -147,7 +164,14 @@ impl ForegroundSource {
         let protected = verdict?;
         // cloak、owner 等不在 WINDOWPLACEMENT 里，不能只凭两份快照相同放行。
         let confirmed = reader.inspect(&first, policy);
-        if self.read(reader, hwnd)? != first || confirmed != Ok(protected) {
+        if self.read(reader, hwnd)? != first {
+            return Err(Target::Unknown);
+        }
+        // 同一窗口在复核时已无法持续提示，不能按普通资格漂移静默跳过。
+        if confirmed == Err(Target::FullscreenBlocked) {
+            return Err(Target::FullscreenBlocked);
+        }
+        if confirmed != Ok(protected) {
             return Err(Target::Unknown);
         }
         Ok((first.identity, protected))

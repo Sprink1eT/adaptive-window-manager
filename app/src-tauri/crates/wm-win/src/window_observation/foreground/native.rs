@@ -40,23 +40,45 @@ impl Reader for Windows {
         }
         let class = class_name(hwnd).ok_or(Target::Unknown)?;
         let process = query_window_process_name(hwnd, id);
-        let protected = classify(id.pid(), &class, &process, policy.local_only_apps)?;
         let api = NativeObservationApi;
-        permission(
-            api.independent_top_level(hwnd, id),
-            api.is_visible(hwnd),
-            api.is_cloaked(hwnd),
-            snapshot.state,
+        let protected = candidate(
+            classify(id.pid(), &class, &process, policy.local_only_apps),
+            || {
+                permission(
+                    api.independent_top_level(hwnd, id),
+                    api.is_visible(hwnd),
+                    api.is_cloaked(hwnd),
+                    snapshot.state,
+                )
+            },
+            || {
+                check_screen(snapshot, policy.fullscreen_hint_guaranteed, || {
+                    screen_rect(hwnd)
+                })
+            },
         )?;
-        check_screen(snapshot, policy.fullscreen_hint_guaranteed, || {
-            screen_rect(hwnd)
-        })?;
         match selection_blocked(id) {
             Some(false) => Ok(protected),
             Some(true) => Err(Target::Elevated),
             None => Err(Target::Unknown),
         }
     }
+}
+
+pub(super) fn candidate(
+    classification: Result<bool, Target>,
+    permitted: impl FnOnce() -> Result<(), Target>,
+    screen: impl FnOnce() -> Result<(), Target>,
+) -> Result<bool, Target> {
+    // 桌面、系统界面与适窗自身始终跳过。其余前台即使无法入组，
+    // 也必须先处理无法继续显示提示的真全屏，避免静默收集。
+    if matches!(classification, Err(Target::Desktop | Target::Excluded)) {
+        return classification;
+    }
+    screen()?;
+    let protected = classification?;
+    permitted()?;
+    Ok(protected)
 }
 
 fn class_name(hwnd: HWND) -> Option<String> {

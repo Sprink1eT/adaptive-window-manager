@@ -104,7 +104,7 @@ fn enter_rechecks_background_members_and_preserves_current_privacy_and_order() {
     let mut groups = Groups::new();
     let mut first = Fake::new(101);
     let mut second = Fake::new(102);
-    let one = source.current_with(&first, POLICY);
+    let one = source.initial_with(&first, POLICY);
     let round = selection
         .start(0, one, Setup::Ready, &groups)
         .changed
@@ -112,7 +112,7 @@ fn enter_rechecks_background_members_and_preserves_current_privacy_and_order() {
         .round;
     first.focus.set(hwnd(102));
     second.verdict = Ok(true);
-    let two = source.current_with(&second, POLICY);
+    let two = source.event_with(&second, POLICY).unwrap();
     assert!(matches!(two, Target::Protected(_)));
     selection.apply(round, 10, Event::Foreground(two), &mut groups);
     first.verdict = Ok(true);
@@ -126,7 +126,7 @@ fn enter_rechecks_background_members_and_preserves_current_privacy_and_order() {
     let update = selection.apply(round, 20, Event::Enter(&checks.into()), &mut groups);
     assert_eq!(update.changed.unwrap().phase, Phase::Confirmed);
     assert_eq!(groups, vec![vec![id(one), id(two)]]);
-    assert_eq!(id(source.current_with(&second, POLICY)), id(two));
+    assert_eq!(id(source.initial_with(&second, POLICY)), id(two));
 }
 
 #[test]
@@ -134,16 +134,16 @@ fn same_thread_reuse_needs_lifecycle_and_never_inherits_membership() {
     for event in [WinEventKind::Destroyed, WinEventKind::Created] {
         let mut source = ForegroundSource::default();
         let reader = Fake::new(101);
-        let one = id(source.current_with(&reader, POLICY));
+        let one = id(source.initial_with(&reader, POLICY));
         assert_eq!(source.lifecycle(event, hwnd(101), 1, 0), None);
         assert_eq!(source.lifecycle(event, hwnd(101), 0, 1), None);
         assert_eq!(
             source.lifecycle(WinEventKind::Hidden, hwnd(101), 0, 0),
             None
         );
-        assert_eq!(id(source.current_with(&reader, POLICY)), one);
+        assert_eq!(id(source.initial_with(&reader, POLICY)), one);
         assert_eq!(source.lifecycle(event, hwnd(101), 0, 0), Some(one));
-        let two = id(source.current_with(&reader, POLICY));
+        let two = id(source.initial_with(&reader, POLICY));
         assert!(two.generation > one.generation);
         assert!(source.recheck_with(&reader, one, POLICY) == Target::Unknown);
         assert_eq!(id(source.recheck_with(&reader, two, POLICY)), two);
@@ -155,7 +155,7 @@ fn replacement_before_or_during_probe_retires_old_instance() {
     for during in [false, true] {
         let mut source = ForegroundSource::default();
         let mut reader = Fake::new(101);
-        let one = id(source.current_with(&reader, POLICY));
+        let one = id(source.initial_with(&reader, POLICY));
         let mut next = snapshot(101);
         next.identity = WindowIdentity::for_test(101, 10, 20, 31);
         if during {
@@ -169,7 +169,7 @@ fn replacement_before_or_during_probe_retires_old_instance() {
         reader.after = None;
         reader.current.set(Ok(snapshot(101)));
         assert!(source.recheck_with(&reader, one, POLICY) == Target::Unknown);
-        assert_ne!(one, id(source.current_with(&reader, POLICY)));
+        assert_ne!(one, id(source.initial_with(&reader, POLICY)));
     }
 }
 
@@ -180,18 +180,18 @@ fn foreground_switch_and_frame_drift_do_not_register_a_candidate() {
     for changed in [Ok(true), Err(Target::Excluded), Err(Target::Elevated)] {
         reader.next_verdict.set(Some(Ok(false)));
         reader.verdict = changed;
-        assert!(source.current_with(&reader, POLICY) == Target::Unknown);
+        assert!(source.initial_with(&reader, POLICY) == Target::Unknown);
     }
     reader.verdict = Ok(false);
     reader.switch = true;
-    assert!(source.current_with(&reader, POLICY) == Target::Unknown);
+    assert!(source.initial_with(&reader, POLICY) == Target::Unknown);
     let mut reader = Fake::new(101);
     let mut next = snapshot(101);
     next.state = WindowState::Maximized;
     reader.after = Some(next);
-    assert!(source.current_with(&reader, POLICY) == Target::Unknown);
+    assert!(source.initial_with(&reader, POLICY) == Target::Unknown);
     reader.focus.set(hwnd(0));
-    assert!(source.current_with(&reader, POLICY) == Target::Unknown);
+    assert!(source.initial_with(&reader, POLICY) == Target::Unknown);
     assert!(source.slots.active.is_empty());
 }
 
@@ -199,7 +199,7 @@ fn foreground_switch_and_frame_drift_do_not_register_a_candidate() {
 fn transient_denial_never_issues_a_second_key_and_close_is_final() {
     let mut source = ForegroundSource::default();
     let mut reader = Fake::new(101);
-    let one = id(source.current_with(&reader, POLICY));
+    let one = id(source.initial_with(&reader, POLICY));
     for reason in [
         Target::Unknown,
         Target::Elevated,
@@ -210,12 +210,12 @@ fn transient_denial_never_issues_a_second_key_and_close_is_final() {
         assert!(source.recheck_with(&reader, one, POLICY) == reason);
     }
     reader.current.set(Err(SnapshotError::DpiContext));
-    assert!(source.current_with(&reader, POLICY) == Target::Unknown);
+    assert!(source.initial_with(&reader, POLICY) == Target::Unknown);
     reader = Fake::new(101);
-    assert_eq!(one, id(source.current_with(&reader, POLICY)));
+    assert_eq!(one, id(source.initial_with(&reader, POLICY)));
     reader.current.set(Err(SnapshotError::WindowGone));
     assert!(source.recheck_with(&reader, one, POLICY) == Target::Unknown);
-    assert_ne!(one, id(source.current_with(&Fake::new(101), POLICY)));
+    assert_ne!(one, id(source.initial_with(&Fake::new(101), POLICY)));
 }
 
 fn process(name: &str) -> ProcessNameQuery {
@@ -320,4 +320,91 @@ fn full_monitor_uses_dwm_bounds_and_distinguishes_maximized_and_offset() {
     frame.source = FrameSource::OuterFallback { dwm_hresult: -1 };
     sample.frame = WindowFrame::Current(frame);
     assert!(native::check_screen(&sample, false, || Some(screen)) == Err(Target::Unknown));
+}
+
+#[test]
+fn backspace_waits_for_a_real_foreground_departure() {
+    let mut source = ForegroundSource::default();
+    let mut selection = Selection::default();
+    let mut groups = Groups::new();
+    let one = source.initial_with(&Fake::new(101), POLICY);
+    let round = selection
+        .start(0, one, Setup::Ready, &groups)
+        .changed
+        .unwrap()
+        .round;
+    let mut deliver = |selection: &mut Selection, groups: &mut Groups, reader: &Fake, now| {
+        if let Some(target) = source.event_with(reader, POLICY) {
+            selection.apply(round, now, Event::Foreground(target), groups);
+        }
+    };
+    deliver(&mut selection, &mut groups, &Fake::new(102), 1);
+    selection.apply(round, 2, Event::Backspace, &mut groups);
+    let after_backspace = selection.snapshot();
+    let mut uncertain = Fake::new(102);
+    uncertain.verdict = Err(Target::Unknown);
+    let mut unstable = Fake::new(103);
+    unstable.switch = true;
+    let unreadable = Fake::new(102);
+    unreadable.current.set(Err(SnapshotError::DpiContext));
+    let mut denied = Fake::new(102);
+    denied.verdict = Err(Target::Excluded);
+    for transient in [uncertain, unreadable, denied, unstable, Fake::new(0)] {
+        deliver(&mut selection, &mut groups, &transient, 3);
+        deliver(&mut selection, &mut groups, &Fake::new(102), 4);
+        assert_eq!(selection.snapshot(), after_backspace);
+        assert_eq!(selection.deadline_ms(), Some(30_002));
+    }
+    let other = Fake::new(103);
+    other.current.set(Err(SnapshotError::DpiContext));
+    deliver(&mut selection, &mut groups, &other, 5);
+    assert_eq!(selection.snapshot(), after_backspace);
+    deliver(&mut selection, &mut groups, &Fake::new(102), 6);
+    assert_eq!(selection.members().len(), 2);
+    selection.apply(round, 7, Event::Backspace, &mut groups);
+    let mut shell = Fake::new(105);
+    shell.verdict = Err(Target::Excluded);
+    deliver(&mut selection, &mut groups, &shell, 8);
+    deliver(&mut selection, &mut groups, &Fake::new(102), 9);
+    assert_eq!(selection.members().len(), 2);
+    let mut blocked = Fake::new(102);
+    blocked.verdict = Err(Target::FullscreenBlocked);
+    deliver(&mut selection, &mut groups, &blocked, 10);
+    assert!(selection.snapshot().is_none());
+}
+
+#[test]
+fn fullscreen_precedes_unverified_privacy_and_permissions_except_for_shell_surfaces() {
+    let screen = RECT {
+        left: -1920,
+        top: 0,
+        right: 0,
+        bottom: 1080,
+    };
+    let pid = std::process::id().wrapping_add(1);
+    let denied = ProcessNameQuery::AccessDenied { last_error: 5 };
+    let probe = |class: &str, app: &ProcessNameQuery, independent| {
+        native::candidate(
+            native::classify(pid, class, app, &[]),
+            || native::permission(independent, true, Some(false), WindowState::Normal),
+            || native::check_screen(&snapshot(101), false, || Some(screen)),
+        )
+    };
+    assert!(probe("Progman", &denied, None) == Err(Target::Desktop));
+    assert!(probe("TaskSwitcherWnd", &denied, None) == Err(Target::Excluded));
+    assert!(probe("App", &process("shellexperiencehost.exe"), None) == Err(Target::Excluded));
+    assert!(probe("App", &denied, Some(true)) == Err(Target::FullscreenBlocked));
+    assert!(probe("App", &process("app.exe"), Some(false)) == Err(Target::FullscreenBlocked));
+    assert!(probe("App", &process("wechat.exe"), None) == Err(Target::FullscreenBlocked));
+}
+
+#[test]
+fn fullscreen_during_last_permission_check_is_still_a_cancellation() {
+    let mut source = ForegroundSource::default();
+    let mut reader = Fake::new(101);
+    let first = source.initial_with(&reader, POLICY);
+    assert!(matches!(first, Target::Ordinary(_)));
+    reader.next_verdict.set(Some(Ok(false)));
+    reader.verdict = Err(Target::FullscreenBlocked);
+    assert!(source.event_with(&reader, POLICY) == Some(Target::FullscreenBlocked));
 }
