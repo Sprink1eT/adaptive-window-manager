@@ -52,13 +52,15 @@ export function assess(plan, now = Date.now()) {
     requireFact(!rows.some(r => r.state === "running"), "存在在途工作，等待回报后重核");
     for (const r of rows) {
       if (r.state === "done") continue;
-      if (r.t.after.some(id => byId.get(id).state === "hold") || now >= time(r.t.deadline)
+      r.calls = r.state === "work" && r.t.risk === "L1" ? 2 : 1;
+      if (r.t.after.some(id => byId.get(id).state === "hold") || now + r.calls * r.t.minutes * 60000 >= time(r.t.deadline)
         || !Number.isFinite(time(r.t.deadline))) r.state = "hold";
     }
     const held = rows.filter(r => r.state === "hold").map(r => r.t.issue);
-    const next = history.length < limit && rows.find(r => ["work","review"].includes(r.state)
+    const next = rows.sort((a,b) => Number(b.state === "review") - Number(a.state === "review")).find(r => ["work","review"].includes(r.state)
       && r.t.after.every(id => byId.get(id).state === "done")
-      && now + r.t.minutes * 60000 < Math.min(end, time(r.t.deadline)));
+      && history.length + r.calls <= limit
+      && now + r.calls * r.t.minutes * 60000 < Math.min(end, time(r.t.deadline)));
     const remaining = limit - history.length;
     if (!next) return { action: rows.every(r => r.state === "done") ? "complete" : "stop",
       reason: "收尾，已完成或无可启动项", remaining, held };

@@ -49,3 +49,11 @@ test("在途并行全部计入，未收齐不重派", () => {
   assert.match(run([a,b], { tasks: [task,other], limit: 1 }).reason, /次数/);
   assert.equal(run([work,{ ...work, issue: 2 }], { tasks: [task,other] }).remaining, 2);
 });
+test("L1 开工需为独审预留次数和时间，复审优先", () => {
+  assert.equal(run([], { limit: 1 }).action, "stop");
+  assert.equal(run([], { reserveMinutes: 42 }).action, "stop");
+  const tasks = [{ ...task, deadline: "2026-01-01T10:18:00Z" }, other];
+  assert.deepEqual(run([], { tasks }).held, [1]);
+  assert.equal(run([], { tasks }).issue, 2);
+  assert.equal(run([work], { tasks: [other,task] }).phase, "review");
+});
