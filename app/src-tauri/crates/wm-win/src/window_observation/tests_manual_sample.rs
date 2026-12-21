@@ -54,6 +54,65 @@ fn move_to(core: &mut ObservationCore<Fake>, x: i32) -> ManualSample {
 }
 
 #[test]
+fn fractional_edge_resize_preserves_size_on_both_axes() {
+    let mut core = setup();
+    core.api.monitor.borrow_mut().as_mut().unwrap().dpi = Some(192);
+    core.api
+        .defaults_for(H1, 10, 100, rect_of(21, 21, 1899, 1019));
+    begin(&mut core);
+    let first = end(&mut core, rect_of(11, 11, 1909, 1029)).unwrap();
+    begin(&mut core);
+    let second = end(&mut core, rect_of(1, 1, 1919, 1039)).unwrap();
+    assert_eq!(
+        first.infer_with(&second, LIMIT),
+        Some(WeakPreference::Size {
+            width: 960,
+            height: 520
+        })
+    );
+}
+
+#[test]
+fn fractional_edge_move_on_negative_monitor_does_not_change_size() {
+    let mut core = setup();
+    let area = rect_of(-1920, -1040, 1920, 1040);
+    core.api.work_area_override.set(Some(Some(area)));
+    {
+        let mut monitor = core.api.monitor.borrow_mut();
+        let current = monitor.as_mut().unwrap();
+        current.dpi = Some(192);
+        current.work_area = area;
+    }
+    let at = |offset| rect_of(area.x + offset, area.y + offset, 1909, 1029);
+    core.api.defaults_for(H1, 10, 100, at(0));
+    begin(&mut core);
+    let first = end(&mut core, at(4)).unwrap();
+    begin(&mut core);
+    let second = end(&mut core, at(11)).unwrap();
+    assert_eq!(
+        first.infer_with(&second, LIMIT),
+        Some(WeakPreference::Position { x: 5, y: 5 })
+    );
+}
+
+#[test]
+fn fractional_conversion_rejects_physical_overflow_and_collapsed_sizes() {
+    for (dpi, rect) in [
+        (192, rect_of(2, 1, 1919, 1039)),
+        (192, rect_of(1, 2, 1919, 1039)),
+        (960, rect_of(1, 1, 1, 100)),
+        (960, rect_of(1, 1, 100, 1)),
+    ] {
+        let mut core = setup();
+        core.api.monitor.borrow_mut().as_mut().unwrap().dpi = Some(dpi);
+        core.api
+            .defaults_for(H1, 10, 100, rect_of(rect.x, rect.y, 200, 200));
+        begin(&mut core);
+        assert!(end(&mut core, rect).is_none());
+    }
+}
+
+#[test]
 fn same_tick_distinct_moves_but_no_duplicate_reverse_or_cross_session() {
     let mut core = setup();
     let first = move_to(&mut core, 150);

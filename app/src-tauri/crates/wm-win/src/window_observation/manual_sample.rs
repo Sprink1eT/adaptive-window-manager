@@ -263,19 +263,28 @@ fn logical(rect: Rect, monitor: &MonitorInfo) -> Option<GeometrySample> {
     area.y.checked_add(area.height)?;
     let relative = absolute_to_stored(rect, area, dpi)?;
     let scale = |value| scale_by_dpi(value, dpi, 96);
+    let logical_width = scale(area.width)?;
+    let logical_height = scale(area.height)?;
+    let width = scale(relative.width)?;
+    let height = scale(relative.height)?;
+    if width <= 0 || height <= 0 || width > logical_width || height > logical_height {
+        return None;
+    }
+    // 物理框已核实在工作区内。尺寸须与位置无关，避免移动被视为缩放。
+    // 偏移和尺寸分别四舍五入后可能多出一个逻辑单位，只将偏移收回到边界。
     Some(GeometrySample {
         display_state: DisplayState::Normal,
         context: WorkContext {
             work_area_id,
             dpi,
-            logical_width: scale(area.width)?,
-            logical_height: scale(area.height)?,
+            logical_width,
+            logical_height,
         },
         rect: LogicalRect {
-            x: scale(relative.offset_x)?,
-            y: scale(relative.offset_y)?,
-            width: scale(relative.width)?,
-            height: scale(relative.height)?,
+            x: scale(relative.offset_x)?.min(logical_width - width),
+            y: scale(relative.offset_y)?.min(logical_height - height),
+            width,
+            height,
         },
     })
 }
