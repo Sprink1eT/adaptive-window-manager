@@ -82,6 +82,7 @@ impl RecordingEmitter {
 /// 可注入落盘失败的内存存储（委托真实 `open_in_memory` 的完整逻辑）。
 pub(crate) struct FakeStore {
     pub inner: Mutex<Option<SettingsStore>>,
+    pub fail_settings: std::sync::atomic::AtomicBool,
     pub fail_bindings: std::sync::atomic::AtomicBool,
     pub fail_local_only: std::sync::atomic::AtomicBool,
     pub manual_puts: std::sync::atomic::AtomicUsize,
@@ -121,6 +122,7 @@ impl FakeStore {
     pub fn new() -> Self {
         Self {
             inner: Mutex::new(Some(SettingsStore::open_in_memory().expect("内存库应打开"))),
+            fail_settings: std::sync::atomic::AtomicBool::new(false),
             fail_bindings: std::sync::atomic::AtomicBool::new(false),
             fail_local_only: std::sync::atomic::AtomicBool::new(false),
             manual_puts: std::sync::atomic::AtomicUsize::new(0),
@@ -146,6 +148,9 @@ impl StorePort for FakeStore {
             .get_settings()
     }
     fn set_settings(&self, settings: AppSettings) -> Result<AppSettings, StoreError> {
+        if self.fail_settings.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(Self::err());
+        }
         self.inner
             .lock()
             .unwrap()

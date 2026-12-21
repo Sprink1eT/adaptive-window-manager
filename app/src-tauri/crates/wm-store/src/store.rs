@@ -58,8 +58,11 @@ impl SettingsStore {
 
     /// 读当前设置。无行时返回默认（`mica`/`full`，对齐 77 样例）。
     pub fn get_settings(&self) -> Result<AppSettings, StoreError> {
-        let row = self
-            .conn
+        Self::read_settings(&self.conn)
+    }
+
+    fn read_settings(conn: &Connection) -> Result<AppSettings, StoreError> {
+        let row = conn
             .query_row(
                 "SELECT window_background, motion_level, auto_fit_onboarding FROM app_settings WHERE id = 1",
                 [],
@@ -78,7 +81,7 @@ impl SettingsStore {
             motion_level: MotionLevel::from_str(&motion).ok_or(StoreError::CorruptData {
                 field: "app_settings.motion_level",
             })?,
-            auto_fit_onboarding: AutoFitOnboarding::from_str(&onboarding).ok_or(
+            auto_fit_onboarding: AutoFitOnboarding::parse(&onboarding).ok_or(
                 StoreError::CorruptData {
                     field: "app_settings.auto_fit_onboarding",
                 },
@@ -104,8 +107,15 @@ impl SettingsStore {
                 now_ms()
             ],
         )?;
+        // 首次启用依赖读回的真实选择，写入和核对必须可以一起回滚。
+        let saved = Self::read_settings(&tx)?;
+        if saved != settings {
+            return Err(StoreError::CorruptData {
+                field: "app_settings",
+            });
+        }
         tx.commit()?;
-        self.get_settings()
+        Ok(saved)
     }
 
     /// 读热键表（整表十行）：库内尚无任何行时返回默认表；

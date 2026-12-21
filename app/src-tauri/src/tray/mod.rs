@@ -545,7 +545,9 @@ fn tray_registration_confirmed(app_handle: &tauri::AppHandle<tauri::Wry>) -> boo
 pub fn spawn_tray_registration_watcher(
     app_handle: tauri::AppHandle<tauri::Wry>,
     gate: Arc<ExitGate>,
+    autostart: bool,
 ) {
+    use tauri::Manager;
     std::thread::spawn(move || {
         let mut watch = wm_core::TrayRegistrationWatch::new(wm_core::TRAY_CONFIRM_TIMEOUT);
         let started = Instant::now();
@@ -564,6 +566,11 @@ pub fn spawn_tray_registration_watcher(
             match watch.observe(started.elapsed(), registered) {
                 wm_core::TrayRegistrationState::Ready => {
                     crate::append_log("tray ready: registration confirmed");
+                    // 用户必须先能从托盘关闭适配。存储读取和启动观察都留在后台。
+                    let runtime = app_handle.state::<ProductionRuntime>();
+                    if runtime.begin_user_session(autostart) && !gate.is_exiting() {
+                        runtime.open_main_window();
+                    }
                     break;
                 }
                 wm_core::TrayRegistrationState::Failed => {

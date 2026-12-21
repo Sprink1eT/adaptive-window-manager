@@ -33,12 +33,12 @@ fn main() {
     // 启动模式只看本次命令行：验收演示绝不持久化、绝不随自启带入（IC-5）。
     let args: Vec<String> = std::env::args().collect();
     let launch_mode = runtime::parse_launch_mode(&args);
-    // M3a 授权（#170）：env 显式置 1 且非验收演示、非自启携带才授权；
-    // 授权决定托盘自动适配项是否露面，开关本身仍默认关闭（见 run_tray）。
+    // 开发授权仅影响本次会话。普通用户的选择在确认托盘就绪后读取。
+    let autostart = runtime::launch_args_have_autostart(&args);
     let auto_fit_authorized = runtime::auto_fit::auto_fit_dev_authorized(
         runtime::auto_fit::auto_fit_dev_env_enabled(),
         launch_mode == runtime::LaunchMode::AcceptanceDemo,
-        runtime::launch_args_have_autostart(&args),
+        autostart,
     );
     let start_tray = move || {
         append_log(&format!(
@@ -51,7 +51,7 @@ fn main() {
             // 这里只留下一行明确告警供真机排查（坐标可能已被系统缩放）。
             append_log("dpi pmv2 not verified; window-moving paths will fail closed");
         }
-        run_tray(launch_mode, auto_fit_authorized)
+        run_tray(launch_mode, auto_fit_authorized, autostart)
     };
 
     #[cfg(windows)]
@@ -98,7 +98,7 @@ fn should_prevent_exit(code: Option<i32>, complete: bool) -> bool {
     code.is_none() || !complete
 }
 
-fn run_tray(launch_mode: runtime::LaunchMode, auto_fit_authorized: bool) -> i32 {
+fn run_tray(launch_mode: runtime::LaunchMode, auto_fit_authorized: bool, autostart: bool) -> i32 {
     // 存储初始化与旧版一次性只读导入在建窗前完成；失败不启动半截进程。
     let local_app_data = match std::env::var_os("LOCALAPPDATA") {
         Some(value) => PathBuf::from(value),
@@ -115,7 +115,7 @@ fn run_tray(launch_mode: runtime::LaunchMode, auto_fit_authorized: bool) -> i32 
             return 1;
         }
     };
-    // M3a 授权只在启动定格（env/演示/自启三路收紧），运行中无置真入口。
+    // 开发开关仅对本次会话有效。普通用户选择等托盘确实就绪后再恢复。
     runtime.set_auto_fit_authorized(auto_fit_authorized);
     // 先起演示工作线程再注册热键：注册完成瞬间到来的按键也能入队执行。
     if launch_mode == runtime::LaunchMode::AcceptanceDemo {
@@ -194,7 +194,11 @@ fn run_tray(launch_mode: runtime::LaunchMode, auto_fit_authorized: bool) -> i32 
                     // 仅表示构建完成；真实注册待后台确认（见 tray 模块）。
                     // 后台只交出 AppHandle 与收敛门，不交图标句柄。
                     append_log("tray built; awaiting registration confirmation");
-                    tray::spawn_tray_registration_watcher(app.handle().clone(), exit_gate);
+                    tray::spawn_tray_registration_watcher(
+                        app.handle().clone(),
+                        exit_gate,
+                        autostart,
+                    );
                 }
                 Err(error) => {
                     append_log(&format!("tray init failed, exiting: {error}"));

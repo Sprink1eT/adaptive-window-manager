@@ -163,13 +163,13 @@ pub(crate) fn initialize(conn: &mut Connection) -> Result<(), StoreError> {
     let _: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
     // 已是当前版本的库，表与默认行必已随版本号在同一事务里建好
     // （见 init_tables），重复开库无需再初始化，也避免无谓写事务。
-    // v1 库走增量迁移（只加手动几何表），不重跑整库初始化，避免覆盖既有数据。
+    // 按版本递增，失败后从上一次已提交的版本继续。
     if version == 0 {
         init_tables(conn)?;
-    } else if version == 1 {
-        migrate_1_to_2(conn)?;
-        migrate_2_to_3(conn)?;
-    } else if version == 2 {
+    } else if version < 3 {
+        if version == 1 {
+            migrate_1_to_2(conn)?;
+        }
         migrate_2_to_3(conn)?;
     }
     Ok(())
@@ -184,8 +184,9 @@ fn migrate_1_to_2(conn: &mut Connection) -> Result<(), StoreError> {
         &format!("CREATE TABLE manual_geometry ({MANUAL_GEOMETRY_COLUMNS})"),
         [],
     )?;
-    // PRAGMA 不能用绑定参数，这里拼的是编译期常量（= 2），无注入面。
-    tx.execute_batch(&format!("PRAGMA user_version = {CURRENT_SCHEMA_VERSION}"))?;
+    // PRAGMA 不能用绑定参数。这里必须写 2，不能写当前版本 3，
+    // 否则 v1→v2 成功而 v2→v3 失败时会留下“版本 3 但缺列”的半迁移库。
+    tx.execute_batch("PRAGMA user_version = 2")?;
     tx.commit()?;
     Ok(())
 }
@@ -196,7 +197,7 @@ fn migrate_2_to_3(conn: &mut Connection) -> Result<(), StoreError> {
         "ALTER TABLE app_settings ADD COLUMN auto_fit_onboarding TEXT NOT NULL DEFAULT 'unseen'",
         [],
     )?;
-    tx.execute_batch(&format!("PRAGMA user_version = {CURRENT_SCHEMA_VERSION}"))?;
+    tx.execute_batch("PRAGMA user_version = 3")?;
     tx.commit()?;
     Ok(())
 }
@@ -236,7 +237,7 @@ fn init_tables(conn: &mut Connection) -> Result<(), StoreError> {
     }
     // 版本号与建表/默认行在同一事务内落盘：中途失败回滚后版本不前进，
     // 下次开库会重新初始化，不会留下“版本号已升级但表没建全”的半截库。
-    // PRAGMA 不能用绑定参数，这里拼的是编译期常量（= 2），无注入面。
+    // 新库在表和默认行准备好后，一次写入最新版本。
     tx.execute_batch(&format!("PRAGMA user_version = {CURRENT_SCHEMA_VERSION}"))?;
     tx.commit()?;
     Ok(())

@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use wm_core::hotkey::{DuplicateGroup, HotkeyCombo, ReservedConflict};
 
 /// 当前数据库 Schema 版本（`PRAGMA user_version`）。
-/// v2 新增 `manual_geometry` 表（#166），v1 库开库时无损增量迁移，不动既有表数据。
+/// v2 新增手动几何，v3 增加引导选择。旧库升级不会自动开启适配。
 pub const CURRENT_SCHEMA_VERSION: u32 = 3;
 
 /// 内置隐私（仅本地）应用：规则 6 要求微信类应用永不截图、不上云，
@@ -93,18 +93,13 @@ impl std::str::FromStr for MotionLevel {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AutoFitOnboarding {
+    #[default]
     Unseen,
     KeptOff,
     Enabled,
-}
-
-impl Default for AutoFitOnboarding {
-    fn default() -> Self {
-        Self::Unseen
-    }
 }
 
 impl AutoFitOnboarding {
@@ -115,7 +110,7 @@ impl AutoFitOnboarding {
             Self::Enabled => "enabled",
         }
     }
-    pub fn from_str(value: &str) -> Option<Self> {
+    pub(crate) fn parse(value: &str) -> Option<Self> {
         match value {
             "unseen" => Some(Self::Unseen),
             "kept_off" => Some(Self::KeptOff),

@@ -25,14 +25,16 @@ export function App({ autoFit, undo, settings: settingsClient }: AppProps) {
     }).catch(() => undefined);
     return () => { active = false; };
   }, [settingsClient]);
+  // 旧版本与新库都可能省略这个可选字段。读取失败则保留关闭状态。
+  const ask = settings && (settings.autoFitOnboarding ?? "unseen") === "unseen";
   return (
     <>
-      <main className="app-shell">
+      <main className="app-shell" inert={!!ask}>
         <h1 className="page-title">常规</h1>
         <UndoPanel actions={undo} />
         <AutoFitStatusCard client={autoFit} />
       </main>
-      {settings?.autoFitOnboarding === "unseen" && settingsClient && (
+      {ask && settingsClient && (
         <OnboardingDialog client={settingsClient} settings={settings} onComplete={setSettings} />
       )}
     </>

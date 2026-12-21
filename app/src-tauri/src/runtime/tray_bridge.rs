@@ -401,7 +401,7 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
             .unwrap_or_else(|e| e.into_inner());
         let committed = !self.shutting_down()
             && self.auto_fit_authorized()
-            && self.change_auto_fit_locked(!self.is_auto_fit_dev_enabled());
+            && self.toggle_with_preference_locked();
         if queued {
             // 在释放生命周期锁前重开新代准入，避免首个观察事件跑在计数清零之前。
             self.lock_tray_state().pending_toggles -= 1;
@@ -415,6 +415,26 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
             }
         }
         committed
+    }
+
+    fn toggle_with_preference_locked(&self) -> bool {
+        use crate::ipc::types::AutoFitOnboarding;
+        let enable = !self.is_auto_fit_dev_enabled();
+        if self.inner.auto_fit.user_session.get().is_none() {
+            return self.change_auto_fit_locked(enable);
+        }
+        let Ok(mut saved) = self.get_settings_ipc() else {
+            if !enable {
+                self.change_auto_fit_locked(false);
+            }
+            return false;
+        };
+        saved.settings.auto_fit_onboarding = if enable {
+            AutoFitOnboarding::Enabled
+        } else {
+            AutoFitOnboarding::KeptOff
+        };
+        self.save_user_switch_locked(saved.settings).is_ok()
     }
 
     /// 退出标记已经拦住新请求。不得持任何锁 join，也不重放未提交的点击。

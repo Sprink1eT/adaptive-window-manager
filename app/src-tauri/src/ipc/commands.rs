@@ -350,20 +350,30 @@ pub fn set_hotkey_bindings(
 
 /// 读取落盘设置。
 #[tauri::command]
-pub fn get_settings(
+pub async fn get_settings(
+    window: tauri::Window,
     request: serde_json::Value,
     runtime: State<'_, ProductionRuntime>,
 ) -> Result<GetSettingsResponse, IpcError> {
+    require_main_caller(&window)?;
     let _request: EmptyRequest = parse_request(request)?;
-    runtime.get_settings_ipc()
+    let runtime = runtime.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || runtime.get_settings_ipc())
+        .await
+        .map_err(|_| IpcError::internal())?
 }
 
 /// 写入整份设置并返回落盘回读值。
 #[tauri::command]
-pub fn set_settings(
+pub async fn set_settings(
+    window: tauri::Window,
     request: serde_json::Value,
     runtime: State<'_, ProductionRuntime>,
 ) -> Result<SetSettingsResponse, IpcError> {
+    require_main_caller(&window)?;
     let request: SetSettingsRequest = parse_request(request)?;
-    runtime.set_settings_ipc(&request)
+    let runtime = runtime.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || runtime.set_settings_ipc(&request))
+        .await
+        .map_err(|_| IpcError::internal())?
 }

@@ -33,15 +33,23 @@ body[data-view="toast"] {
 }
 
 .onboarding-dialog {
-  width: min(420px, calc(100vw - 48px));
+  box-sizing: border-box;
+  width: min(440px, calc(100vw - var(--space-xl)));
+  max-height: calc(100vh - var(--space-xl));
+  overflow: auto;
   padding: var(--space-xl);
   border-radius: var(--radius-card);
   background: var(--color-surface);
-  box-shadow: var(--color-floating-shadow);
+  border: var(--border-hairline) solid var(--color-divider);
+}
+
+.onboarding-dialog .card-hint, .onboarding-dialog .card-error {
+  margin-top: var(--space-sm);
 }
 
 .onboarding-actions {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: var(--space-sm);
   margin-top: var(--space-xl);

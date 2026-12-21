@@ -295,6 +295,119 @@ fn settings_roundtrip_and_initial_undo_idle() {
 }
 
 #[test]
+fn first_choice_enables_real_switch_and_tray_change_persists() {
+    use crate::ipc::types::{AutoFitOnboarding, SetSettingsRequest};
+    let (runtime, _) = super::build_runtime(super::LaunchMode::Normal, true);
+    runtime.set_auto_fit_authorized(false);
+    assert!(runtime.begin_user_session(false));
+    assert!(!runtime.is_auto_fit_dev_enabled());
+    let mut settings = runtime.get_settings_ipc().unwrap().settings;
+    settings.auto_fit_onboarding = AutoFitOnboarding::Enabled;
+    runtime
+        .set_settings_ipc(&SetSettingsRequest { settings })
+        .unwrap();
+    assert_eq!(runtime.auto_fit_tray_checked(), Some(true));
+    assert!(runtime.auto_fit_snapshot_ipc().switch_enabled);
+    assert!(runtime.commit_auto_fit_toggle(false));
+    // 重试迟到的初始化请求不能推翻托盘里刚做出的选择。
+    assert!(runtime
+        .set_settings_ipc(&SetSettingsRequest { settings })
+        .is_err());
+    assert_eq!(runtime.auto_fit_tray_checked(), Some(false));
+    assert_eq!(
+        runtime
+            .get_settings_ipc()
+            .unwrap()
+            .settings
+            .auto_fit_onboarding,
+        AutoFitOnboarding::KeptOff
+    );
+}
+
+#[test]
+fn onboarding_restores_only_explicit_choices_in_regular_sessions() {
+    use wm_store::AutoFitOnboarding::{Enabled, KeptOff, Unseen};
+    for (mode, autostart, dev, choice, ask, checked) in [
+        (LaunchMode::Normal, false, false, Unseen, true, None),
+        (LaunchMode::Normal, false, false, Enabled, false, Some(true)),
+        (
+            LaunchMode::Normal,
+            false,
+            false,
+            KeptOff,
+            false,
+            Some(false),
+        ),
+        (LaunchMode::Normal, true, false, Enabled, false, None),
+        (LaunchMode::Normal, false, true, Enabled, false, Some(false)),
+        (
+            LaunchMode::AcceptanceDemo,
+            false,
+            false,
+            Enabled,
+            false,
+            None,
+        ),
+    ] {
+        let (runtime, rig) = build_runtime(mode, true);
+        runtime.set_auto_fit_authorized(dev);
+        rig.store
+            .set_settings(AppSettings {
+                auto_fit_onboarding: choice,
+                ..AppSettings::default()
+            })
+            .unwrap();
+        assert_eq!(runtime.begin_user_session(autostart), ask);
+        assert_eq!(runtime.auto_fit_tray_checked(), checked);
+        assert!(!runtime.begin_user_session(autostart), "不得重复打开介绍");
+        assert_eq!(
+            rig.store.get_settings().unwrap().auto_fit_onboarding,
+            choice
+        );
+    }
+}
+
+#[test]
+fn onboarding_failed_save_revokes_observation_and_keeps_choice_open() {
+    use crate::ipc::types::{AutoFitOnboarding, SetSettingsRequest};
+    use std::sync::atomic::Ordering;
+    let (runtime, rig) = build_runtime(LaunchMode::Normal, true);
+    runtime.set_auto_fit_authorized(false);
+    assert!(runtime.begin_user_session(false));
+    let mut settings = runtime.get_settings_ipc().unwrap().settings;
+    settings.auto_fit_onboarding = AutoFitOnboarding::Enabled;
+    rig.store.fail_settings.store(true, Ordering::SeqCst);
+    assert!(runtime
+        .set_settings_ipc(&SetSettingsRequest { settings })
+        .is_err());
+    assert_eq!(runtime.auto_fit_tray_checked(), None);
+    assert!(!runtime.is_auto_fit_dev_enabled());
+    assert_eq!(
+        runtime
+            .get_settings_ipc()
+            .unwrap()
+            .settings
+            .auto_fit_onboarding,
+        AutoFitOnboarding::Unseen
+    );
+    rig.store.fail_settings.store(false, Ordering::SeqCst);
+    settings.auto_fit_onboarding = AutoFitOnboarding::KeptOff;
+    runtime
+        .set_settings_ipc(&SetSettingsRequest { settings })
+        .unwrap();
+    assert_eq!(runtime.auto_fit_tray_checked(), Some(false));
+    assert!(runtime.commit_auto_fit_toggle(false));
+    assert_eq!(runtime.auto_fit_tray_checked(), Some(true));
+    rig.store.fail_settings.store(true, Ordering::SeqCst);
+    assert!(!runtime.commit_auto_fit_toggle(false));
+    assert_eq!(
+        runtime.auto_fit_tray_checked(),
+        Some(false),
+        "保存失败也必须停止本次会话的写窗"
+    );
+}
+
+#[test]
 fn window_id_registry_is_opaque_monotonic_and_stable() {
     use super::super::window_ids::WindowIdRegistry;
     let mut registry = WindowIdRegistry::<FakeIdentity>::new();
