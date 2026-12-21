@@ -103,3 +103,14 @@ jobs:
             if ($installer.Length -eq 0) { throw "NSIS 安装包为空：$($installer.Name)" }
             Write-Host "$($installer.Name) ($($installer.Length) bytes)"
           }
+
+      # 仅在本任务分支手动运行一次真实 Windows 首启，普通 CI 不接触桌面。
+      - name: Verify first run on a fresh interactive Windows desktop
+        if: >-
+          github.event_name == 'workflow_dispatch' && github.run_attempt == '1' &&
+          github.repository == 'Sprink1eT/adaptive-window-manager' && github.event.repository.private == false &&
+          github.ref == 'refs/heads/codex/280-onboarding-wiring' &&
+          runner.environment == 'github-hosted' && runner.os == 'Windows' && runner.arch == 'X64'
+        timeout-minutes: 2
+        shell: pwsh
+        run: ../.github/scripts/onboarding-acceptance.ps1
