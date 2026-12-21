@@ -1,0 +1,323 @@
+use super::*;
+use crate::process_privacy::ProcessNameQuery;
+use crate::window_snapshot::{FrameBounds, FrameSource, WindowFrame, WindowPlacement, WindowState};
+use std::cell::Cell;
+use windows::Win32::Foundation::RECT;
+use wm_core::frame_geometry::{FrameMargins, Rect};
+use wm_core::selection::{Event, Groups, Phase, Selection, Setup};
+
+const POLICY: SelectionPolicy<'static> = SelectionPolicy {
+    local_only_apps: &[],
+    fullscreen_hint_guaranteed: false,
+};
+
+fn hwnd(raw: usize) -> HWND {
+    HWND(raw as *mut _)
+}
+
+fn snapshot(raw: usize) -> WindowSnapshot {
+    let rect = Rect {
+        x: -1920,
+        y: 0,
+        width: 1920,
+        height: 1080,
+    };
+    WindowSnapshot {
+        identity: WindowIdentity::for_test(raw, 10, 20, 30),
+        placement: WindowPlacement {
+            flags: 0,
+            show_cmd: 1,
+            min_pos: [0; 2],
+            max_pos: [0; 2],
+            normal_rect: [0; 4],
+        },
+        state: WindowState::Normal,
+        frame: WindowFrame::Current(FrameBounds {
+            outer: rect,
+            visible: rect,
+            source: FrameSource::Dwm,
+            margins: FrameMargins {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            },
+        }),
+    }
+}
+
+struct Fake {
+    focus: Cell<HWND>,
+    current: Cell<Result<WindowSnapshot, SnapshotError>>,
+    after: Option<WindowSnapshot>,
+    switch: bool,
+    verdict: Result<bool, Target>,
+    next_verdict: Cell<Option<Result<bool, Target>>>,
+}
+
+impl Fake {
+    fn new(raw: usize) -> Self {
+        Self {
+            focus: Cell::new(hwnd(raw)),
+            current: Cell::new(Ok(snapshot(raw))),
+            after: None,
+            switch: false,
+            verdict: Ok(false),
+            next_verdict: Cell::new(None),
+        }
+    }
+}
+
+impl Reader for Fake {
+    fn foreground(&self) -> HWND {
+        self.focus.get()
+    }
+
+    fn snapshot(&self, hwnd: HWND) -> Result<WindowSnapshot, SnapshotError> {
+        let sample = self.current.get()?;
+        assert_eq!(sample.identity.hwnd(), hwnd);
+        Ok(sample)
+    }
+
+    fn inspect(&self, _: &WindowSnapshot, _: SelectionPolicy<'_>) -> Result<bool, Target> {
+        if self.switch {
+            self.focus.set(hwnd(55));
+        }
+        if let Some(after) = self.after {
+            self.current.set(Ok(after));
+        }
+        self.next_verdict.take().unwrap_or(self.verdict)
+    }
+}
+
+fn id(target: Target) -> WindowInstance {
+    match target {
+        Target::Ordinary(id) | Target::Protected(id) => id,
+        _ => panic!("expected verified instance"),
+    }
+}
+
+#[test]
+fn enter_rechecks_background_members_and_preserves_current_privacy_and_order() {
+    let mut source = ForegroundSource::default();
+    let mut selection = Selection::default();
+    let mut groups = Groups::new();
+    let mut first = Fake::new(101);
+    let mut second = Fake::new(102);
+    let one = source.current_with(&first, POLICY);
+    let round = selection
+        .start(0, one, Setup::Ready, &groups)
+        .changed
+        .unwrap()
+        .round;
+    first.focus.set(hwnd(102));
+    second.verdict = Ok(true);
+    let two = source.current_with(&second, POLICY);
+    assert!(matches!(two, Target::Protected(_)));
+    selection.apply(round, 10, Event::Foreground(two), &mut groups);
+    first.verdict = Ok(true);
+    second.verdict = Ok(false);
+    let checks = [
+        (id(one), source.recheck_with(&first, id(one), POLICY)),
+        (id(two), source.recheck_with(&second, id(two), POLICY)),
+    ];
+    assert!(checks[0].1 == Target::Protected(id(one)));
+    assert!(checks[1].1 == Target::Ordinary(id(two)));
+    let update = selection.apply(round, 20, Event::Enter(&checks.into()), &mut groups);
+    assert_eq!(update.changed.unwrap().phase, Phase::Confirmed);
+    assert_eq!(groups, vec![vec![id(one), id(two)]]);
+    assert_eq!(id(source.current_with(&second, POLICY)), id(two));
+}
+
+#[test]
+fn same_thread_reuse_needs_lifecycle_and_never_inherits_membership() {
+    for event in [WinEventKind::Destroyed, WinEventKind::Created] {
+        let mut source = ForegroundSource::default();
+        let reader = Fake::new(101);
+        let one = id(source.current_with(&reader, POLICY));
+        assert_eq!(source.lifecycle(event, hwnd(101), 1, 0), None);
+        assert_eq!(source.lifecycle(event, hwnd(101), 0, 1), None);
+        assert_eq!(
+            source.lifecycle(WinEventKind::Hidden, hwnd(101), 0, 0),
+            None
+        );
+        assert_eq!(id(source.current_with(&reader, POLICY)), one);
+        assert_eq!(source.lifecycle(event, hwnd(101), 0, 0), Some(one));
+        let two = id(source.current_with(&reader, POLICY));
+        assert!(two.generation > one.generation);
+        assert!(source.recheck_with(&reader, one, POLICY) == Target::Unknown);
+        assert_eq!(id(source.recheck_with(&reader, two, POLICY)), two);
+    }
+}
+
+#[test]
+fn replacement_before_or_during_probe_retires_old_instance() {
+    for during in [false, true] {
+        let mut source = ForegroundSource::default();
+        let mut reader = Fake::new(101);
+        let one = id(source.current_with(&reader, POLICY));
+        let mut next = snapshot(101);
+        next.identity = WindowIdentity::for_test(101, 10, 20, 31);
+        if during {
+            reader.after = Some(next);
+        } else {
+            reader.current.set(Ok(next));
+        }
+        assert!(source.recheck_with(&reader, one, POLICY) == Target::Unknown);
+        assert_eq!(source.take_invalidated(), vec![one]);
+        assert!(source.take_invalidated().is_empty());
+        reader.after = None;
+        reader.current.set(Ok(snapshot(101)));
+        assert!(source.recheck_with(&reader, one, POLICY) == Target::Unknown);
+        assert_ne!(one, id(source.current_with(&reader, POLICY)));
+    }
+}
+
+#[test]
+fn foreground_switch_and_frame_drift_do_not_register_a_candidate() {
+    let mut source = ForegroundSource::default();
+    let mut reader = Fake::new(101);
+    for changed in [Ok(true), Err(Target::Excluded), Err(Target::Elevated)] {
+        reader.next_verdict.set(Some(Ok(false)));
+        reader.verdict = changed;
+        assert!(source.current_with(&reader, POLICY) == Target::Unknown);
+    }
+    reader.verdict = Ok(false);
+    reader.switch = true;
+    assert!(source.current_with(&reader, POLICY) == Target::Unknown);
+    let mut reader = Fake::new(101);
+    let mut next = snapshot(101);
+    next.state = WindowState::Maximized;
+    reader.after = Some(next);
+    assert!(source.current_with(&reader, POLICY) == Target::Unknown);
+    reader.focus.set(hwnd(0));
+    assert!(source.current_with(&reader, POLICY) == Target::Unknown);
+    assert!(source.slots.active.is_empty());
+}
+
+#[test]
+fn transient_denial_never_issues_a_second_key_and_close_is_final() {
+    let mut source = ForegroundSource::default();
+    let mut reader = Fake::new(101);
+    let one = id(source.current_with(&reader, POLICY));
+    for reason in [
+        Target::Unknown,
+        Target::Elevated,
+        Target::Excluded,
+        Target::FullscreenBlocked,
+    ] {
+        reader.verdict = Err(reason);
+        assert!(source.recheck_with(&reader, one, POLICY) == reason);
+    }
+    reader.current.set(Err(SnapshotError::DpiContext));
+    assert!(source.current_with(&reader, POLICY) == Target::Unknown);
+    reader = Fake::new(101);
+    assert_eq!(one, id(source.current_with(&reader, POLICY)));
+    reader.current.set(Err(SnapshotError::WindowGone));
+    assert!(source.recheck_with(&reader, one, POLICY) == Target::Unknown);
+    assert_ne!(one, id(source.current_with(&Fake::new(101), POLICY)));
+}
+
+fn process(name: &str) -> ProcessNameQuery {
+    ProcessNameQuery::Resolved {
+        executable_name: name.into(),
+    }
+}
+
+#[test]
+fn shell_surfaces_self_and_uncertain_host_are_excluded_but_explorer_folder_is_eligible() {
+    let pid = std::process::id().wrapping_add(1);
+    let app = process("app.exe");
+    let classify = |class: &str, name: &ProcessNameQuery| native::classify(pid, class, name, &[]);
+    for class in ["Progman", "WorkerW"] {
+        assert!(classify(class, &app) == Err(Target::Desktop));
+    }
+    for class in [
+        "Shell_TrayWnd",
+        "Shell_SecondaryTrayWnd",
+        "TaskSwitcherWnd",
+        "MultitaskingViewFrame",
+        "Windows.UI.Core.CoreWindow",
+        "NotificationCenter",
+    ] {
+        assert!(classify(class, &app) == Err(Target::Excluded));
+    }
+    for name in [
+        "shellexperiencehost.exe",
+        "startmenuexperiencehost.exe",
+        "explorer.exe",
+        "shellhost.exe",
+    ] {
+        assert!(classify("unknown", &process(name)) == Err(Target::Excluded));
+    }
+    assert!(classify("CabinetWClass", &process("explorer.exe")) == Ok(false));
+    assert!(classify("App", &process("applicationframehost.exe")) == Err(Target::Unknown));
+    assert!(native::classify(std::process::id(), "Hint", &app, &[]) == Err(Target::Excluded));
+    assert!(classify("", &app) == Err(Target::Unknown));
+}
+
+#[test]
+fn protected_list_and_fail_closed_privacy() {
+    let pid = std::process::id().wrapping_add(1);
+    assert!(native::classify(pid, "App", &process("wechat.exe"), &[]) == Ok(true));
+    assert!(
+        native::classify(
+            pid,
+            "App",
+            &process("app.exe"),
+            &[r"C:\Private\App.exe".into()]
+        ) == Ok(true)
+    );
+    assert!(
+        native::classify(
+            pid,
+            "App",
+            &ProcessNameQuery::AccessDenied { last_error: 5 },
+            &[]
+        ) == Err(Target::Unknown)
+    );
+}
+
+#[test]
+fn independent_visible_confirmed_not_cloaked_required() {
+    let normal = WindowState::Normal;
+    for (independent, visible, cloaked, state) in [
+        (None, true, Some(false), normal),
+        (Some(false), true, Some(false), normal),
+        (Some(true), false, Some(false), normal),
+        (Some(true), true, None, normal),
+        (Some(true), true, Some(true), normal),
+        (Some(true), true, Some(false), WindowState::Minimized),
+    ] {
+        assert!(native::permission(independent, visible, cloaked, state).is_err());
+    }
+    assert!(native::permission(Some(true), true, Some(false), normal).is_ok());
+}
+
+#[test]
+fn full_monitor_uses_dwm_bounds_and_distinguishes_maximized_and_offset() {
+    let screen = RECT {
+        left: -1920,
+        top: 0,
+        right: 0,
+        bottom: 1080,
+    };
+    let mut sample = snapshot(101);
+    assert!(
+        native::check_screen(&sample, false, || Some(screen)) == Err(Target::FullscreenBlocked)
+    );
+    assert!(native::check_screen(&sample, true, || panic!()).is_ok());
+    assert!(native::check_screen(&sample, false, || None) == Err(Target::Unknown));
+    sample.state = WindowState::Maximized;
+    assert!(native::check_screen(&sample, false, || Some(screen)).is_ok());
+    sample.state = WindowState::Normal;
+    let WindowFrame::Current(mut frame) = sample.frame else {
+        unreachable!()
+    };
+    frame.visible.x += 1;
+    sample.frame = WindowFrame::Current(frame);
+    assert!(native::check_screen(&sample, false, || Some(screen)).is_ok());
+    frame.source = FrameSource::OuterFallback { dwm_hresult: -1 };
+    sample.frame = WindowFrame::Current(frame);
+    assert!(native::check_screen(&sample, false, || Some(screen)) == Err(Target::Unknown));
+}

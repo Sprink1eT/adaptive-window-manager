@@ -302,3 +302,6 @@ fn splitmix64(mut value: u64) -> u64 {
 mod tests_app_identity;
 #[cfg(test)]
 mod tests_launch;
+
+mod foreground;
+pub use foreground::{ForegroundSource, SelectionPolicy};

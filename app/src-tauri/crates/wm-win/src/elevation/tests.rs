@@ -227,3 +227,29 @@ fn 窗口取不到进程_归进程已消失() {
     assert_eq!(check, ElevationCheck::ProcessGone);
     assert!(!check.is_elevated_block());
 }
+
+#[test]
+fn selection_rejects_high_even_when_host_is_elevated() {
+    for (host, target, expected) in [
+        (high(), high(), true),
+        (high(), medium(), false),
+        (medium(), privilege(IntegrityLevel::MEDIUM, true), true),
+    ] {
+        let fake = Fake::target_ok(target);
+        fake.self_results.replace([Ok(host)].into());
+        assert_eq!(
+            selection_blocked_with(&fake, 42, &OnceLock::new()),
+            Some(expected)
+        );
+        assert_eq!(*fake.closed_count.borrow(), 1);
+    }
+    let fake = Fake::with_self(Ok(medium()));
+    fake.open_results
+        .replace([Err(query_error("OpenProcess", ERROR_ACCESS_DENIED.0))].into());
+    assert_eq!(
+        selection_blocked_with(&fake, 42, &OnceLock::new()),
+        Some(true)
+    );
+    let failed = Fake::with_self(Err(query_error("self", 1)));
+    assert_eq!(selection_blocked_with(&failed, 42, &OnceLock::new()), None);
+}
