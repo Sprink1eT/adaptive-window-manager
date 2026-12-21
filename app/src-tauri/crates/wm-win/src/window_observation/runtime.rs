@@ -24,6 +24,11 @@ use super::{ObservationConfig, ObservationEvent, ObservedWindow, PendingFitWrite
 /// 更不得在回调内同步调用本运行时的命令方法（会与消息线程自锁）。
 pub trait ObservationSink: Send + Sync {
     fn on_observation(&self, event: &ObservationEvent);
+
+    /// 同一次分发可附带一个待核来源的样本。普通接收方保持原行为。
+    fn on_manual_sample(&self, event: &ObservationEvent, _sample: super::PendingManualSample) {
+        self.on_observation(event);
+    }
 }
 
 /// 运行时通道/启动失败：线程退出、钩子或窗口创建失败、唤醒失败、回复不匹配。
@@ -53,6 +58,11 @@ pub(super) const WM_APP_COMMAND: u32 = WM_APP + 1;
 
 /// 同步命令：在 worker 线程串行执行核心操作并经附带通道回送结果。
 pub(super) enum Command {
+    StartPreferences {
+        window: ObservedWindow,
+        tolerance: wm_core::manual_preference::PreferenceTolerance,
+        reply: Sender<CommandReply>,
+    },
     MarkIfIdle {
         window: ObservedWindow,
         cancelled: Arc<AtomicBool>,
@@ -76,6 +86,7 @@ pub(super) enum Command {
 }
 
 pub(super) enum CommandReply {
+    Preferences(Option<super::ManualPreferenceSession>),
     Marked(bool),
     WaitInteraction(WaitInteractionState),
     Shutdown,
@@ -142,6 +153,22 @@ impl WindowObservationRuntime {
         reply_rx
             .recv()
             .map_err(|_| ObservationRuntimeError::ChannelClosed)
+    }
+
+    /// 在已有观察线程显式选择一个实例。替换、退役、关闭或放下句柄后不再保留历史。
+    pub fn start_preferences(
+        &self,
+        window: ObservedWindow,
+        tolerance: wm_core::manual_preference::PreferenceTolerance,
+    ) -> Result<Option<super::ManualPreferenceSession>, ObservationRuntimeError> {
+        match self.call(|reply| Command::StartPreferences {
+            window,
+            tolerance,
+            reply,
+        })? {
+            CommandReply::Preferences(session) => Ok(session),
+            _ => Err(ObservationRuntimeError::Protocol),
+        }
     }
 
     /// 登记一次本进程程序性写入的保护窗（须在真正 `SetWindowPos` 前调用）。

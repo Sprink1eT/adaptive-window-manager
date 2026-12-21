@@ -18,9 +18,9 @@ use crate::window_snapshot::{WindowSnapshot, WindowState};
 /// 只能从完整周期获得。不导出身份、原始几何或可拼装的操作号。
 pub struct ManualSample {
     instance: Arc<()>,
-    app: AppKey,
-    monitor: MonitorInfo,
-    adjustment: Adjustment,
+    pub(super) app: AppKey,
+    pub(super) monitor: MonitorInfo,
+    pub(super) adjustment: Adjustment,
 }
 
 impl ManualSample {
@@ -42,11 +42,28 @@ impl ManualSample {
 }
 
 /// 仅显式采样的实例分配。窗口退役即换令牌，避免跨观察会话重用序号。
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub(super) struct SampleCycle {
+    pub(super) owner: Option<Arc<()>>,
     instance: Arc<()>,
-    serial: u64,
-    pending: Option<(Start, Motion)>,
+    pub(super) session: Option<Arc<super::preference_session::SessionState>>,
+    pub(super) enabled_at_ms: Option<u64>,
+    pub(super) serial: u64,
+    pub(super) pending: Option<(Start, Motion)>,
+}
+
+impl Clone for SampleCycle {
+    fn clone(&self) -> Self {
+        // 只有 active 内的正本维持会话存活，快照不能让已退役实例续命。
+        Self {
+            owner: None,
+            instance: self.instance.clone(),
+            session: self.session.clone(),
+            enabled_at_ms: self.enabled_at_ms,
+            serial: self.serial,
+            pending: self.pending.clone(),
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -79,7 +96,7 @@ impl<A: ObservationApi> ObservationCore<A> {
         hwnd: HWND,
     ) -> (Vec<ObservationEvent>, Option<ManualSample>) {
         let mut sample = None;
-        let events = self.dispatch(kind, hwnd, Some(&mut sample));
+        let events = self.dispatch(kind, hwnd, None, Some(&mut sample));
         (events, sample)
     }
 
@@ -203,7 +220,7 @@ impl<A: ObservationApi> ObservationCore<A> {
 // 左/上边缩放也会移动原点。只保留各边是否始终固定和尺寸是否始终不变，
 // 不保留轨迹。中途移动再缩放，即使最终看似单纯操作也不能学习。
 #[derive(Clone, Copy)]
-struct Motion {
+pub(super) struct Motion {
     same_size: bool,
     left: bool,
     right: bool,

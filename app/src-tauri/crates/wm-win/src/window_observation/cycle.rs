@@ -39,7 +39,12 @@ impl<A: ObservationApi> ObservationCore<A> {
         self.check_sample_progress(hwnd, &tracked, result.ok());
         let snapshot = match result {
             Ok(snapshot) => snapshot,
-            Err(_) => return Vec::new(), // 窗口垂死：等 DESTROY 收敛，不以残缺几何归类。
+            Err(_) => {
+                if !tracked.in_move_size {
+                    self.check_idle_context(hwnd, &tracked, None);
+                }
+                return Vec::new();
+            }
         };
         if tracked
             .identity
@@ -54,6 +59,9 @@ impl<A: ObservationApi> ObservationCore<A> {
         }
         let rect = rect_visible(&snapshot);
         if tracked.last_rect == rect && rect.is_some() {
+            if !tracked.in_move_size {
+                self.check_idle_context(hwnd, &tracked, Some(snapshot));
+            }
             return Vec::new();
         }
         let source = if tracked.in_move_size {
@@ -88,6 +96,7 @@ impl<A: ObservationApi> ObservationCore<A> {
         &mut self,
         hwnd: HWND,
         now_ms: u64,
+        stamp: Option<u32>,
         sample: bool,
     ) -> Vec<ObservationEvent> {
         let tracked = match self.tracked_cloned(hwnd) {
@@ -95,7 +104,7 @@ impl<A: ObservationApi> ObservationCore<A> {
             None => return Vec::new(),
         };
         // 回调可能排在保护期之后。低 32 位跨回绕时按差值还原，半圈以上无法分辨先后。
-        let started = match self.start_stamp.take() {
+        let started = match stamp {
             None => Some(now_ms),
             Some(stamp) => {
                 let age = (now_ms as u32).wrapping_sub(stamp);
@@ -114,7 +123,17 @@ impl<A: ObservationApi> ObservationCore<A> {
                 .flatten()
                 .filter(|rect| valid_rect(*rect))
         });
-        let evidence = if sample && !tracked.in_move_size && rect.is_some() {
+        // 启用前已排队的 START（含同一时钟刻度）仍可保存，不拿来学习。
+        let enabled_at = tracked
+            .manual
+            .as_ref()
+            .and_then(|cycle| cycle.enabled_at_ms);
+        let evidence = if sample
+            && started.is_some()
+            && enabled_at.is_none_or(|at| start_ms > at)
+            && !tracked.in_move_size
+            && rect.is_some()
+        {
             start.and_then(|s| self.sample_start(hwnd, &tracked, s))
         } else {
             None

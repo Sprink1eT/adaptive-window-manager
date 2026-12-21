@@ -28,6 +28,7 @@ const CHILDID_SELF: i32 = 0;
 #[derive(Clone)]
 pub(super) struct TrackedWindow {
     pub(super) window_id: WindowId,
+    pub(super) token: u64,
     pub(super) generation: u64,
     pub(super) identity: Option<WindowIdentity>,
     pub(super) app_key: Option<AppKey>,
@@ -60,7 +61,6 @@ pub struct ObservationCore<A: ObservationApi> {
     pub(super) next_serial: u64,
     pub(super) seeded: bool,
     pub(super) timer_needed: bool,
-    pub(super) start_stamp: Option<u32>,
 }
 
 impl<A: ObservationApi> ObservationCore<A> {
@@ -75,7 +75,6 @@ impl<A: ObservationApi> ObservationCore<A> {
             next_serial: 1,
             seeded: false,
             timer_needed: false,
-            start_stamp: None,
         }
     }
 
@@ -126,44 +125,40 @@ impl<A: ObservationApi> ObservationCore<A> {
         self.handle_win_event(WinEventKind::from_event_id(event_id), hwnd)
     }
 
-    pub(super) fn timed_event(
+    pub(super) fn dispatch_timed(
         &mut self,
         event: u32,
         hwnd: HWND,
         object: i32,
         child: i32,
         stamp: u32,
-    ) -> Vec<ObservationEvent> {
+    ) -> (Vec<ObservationEvent>, Option<super::PendingManualSample>) {
+        if hwnd.0.is_null() || object != OBJID_WINDOW || child != CHILDID_SELF {
+            return (Vec::new(), None);
+        }
         let kind = WinEventKind::from_event_id(event);
-        if kind == WinEventKind::MoveSizeStart {
-            // 只给本次同步分发传入系统时刻，若对象、子项或进程被过滤，仍须清除未消费的时刻。
-            self.start_stamp = Some(stamp);
-            let events = self.handle_raw_event(event, hwnd, object, child);
-            self.start_stamp = None;
-            return events;
-        }
-        if kind != WinEventKind::Created {
-            return self.handle_raw_event(event, hwnd, object, child);
-        }
-        if hwnd.0.is_null()
-            || object != OBJID_WINDOW
-            || child != CHILDID_SELF
-            || !self.matches_watched_pid_loose(hwnd)
-        {
-            return Vec::new();
-        }
-        self.on_created(hwnd, self.api.tick_ms(), Some(stamp))
+        let mut sample = None;
+        let enabled = self.sampling_enabled(hwnd);
+        let output = enabled.then_some(&mut sample);
+        let events = self.dispatch(kind, hwnd, Some(stamp), output);
+        let pending = if enabled {
+            self.update_session(hwnd, kind, &events, sample)
+        } else {
+            None
+        };
+        (events, pending)
     }
 
     /// 归一事件入口（运行时与测试共用同一状态机）。
     pub fn handle_win_event(&mut self, kind: WinEventKind, hwnd: HWND) -> Vec<ObservationEvent> {
-        self.dispatch(kind, hwnd, None)
+        self.dispatch(kind, hwnd, None, None)
     }
 
     pub(super) fn dispatch(
         &mut self,
         kind: WinEventKind,
         hwnd: HWND,
+        stamp: Option<u32>,
         sample: Option<&mut Option<super::ManualSample>>,
     ) -> Vec<ObservationEvent> {
         if hwnd.0.is_null() {
@@ -178,12 +173,14 @@ impl<A: ObservationApi> ObservationCore<A> {
         }
         let now_ms = self.api.tick_ms();
         match kind {
-            WinEventKind::Created => self.on_created(hwnd, now_ms, None),
+            WinEventKind::Created => self.on_created(hwnd, now_ms, stamp),
             WinEventKind::Destroyed => self.on_destroyed(hwnd),
             WinEventKind::Shown => self.on_shown(hwnd, now_ms),
             WinEventKind::Hidden => self.on_hidden(hwnd),
             WinEventKind::LocationChanged => self.on_location_changed(hwnd, now_ms),
-            WinEventKind::MoveSizeStart => self.on_move_size_start(hwnd, now_ms, sample.is_some()),
+            WinEventKind::MoveSizeStart => {
+                self.on_move_size_start(hwnd, now_ms, stamp, sample.is_some())
+            }
             WinEventKind::MoveSizeEnd => self.on_move_size_end(hwnd, now_ms, sample),
             WinEventKind::Reordered | WinEventKind::Other => Vec::new(),
         }

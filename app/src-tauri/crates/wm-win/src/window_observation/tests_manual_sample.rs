@@ -10,7 +10,7 @@ const LIMIT: PreferenceTolerance = PreferenceTolerance {
     position: 8,
 };
 
-fn setup() -> ObservationCore<Fake> {
+pub(super) fn setup() -> ObservationCore<Fake> {
     let fake = Fake::new();
     fake.defaults_for(H1, 10, 100, R1);
     fake.drag_target.set(H1);
@@ -24,7 +24,7 @@ fn setup() -> ObservationCore<Fake> {
     core
 }
 
-fn dragging(core: &ObservationCore<Fake>) {
+pub(super) fn dragging(core: &ObservationCore<Fake>) {
     core.api.queue_gui(
         H1,
         Some(GuiSignals {
