@@ -13,6 +13,8 @@
 - PR 按 [模板](.github/pull_request_template.md) 写明关联 Issue（部分交付用 `Refs`，全完用 `Closes`）、风险档、改动、实际模型、验证结果与未验项；用户可见变化记入 [CHANGELOG](CHANGELOG.md)“未发布”段。
 - 修错先复现并补纯逻辑回归测试；真机实测与验收清单见 [工作流](docs/process/workflow.md#真机验收)。
 
+新 L0/L1 任务按[工作流](docs/process/workflow.md)试用[证据清单](docs/process/evidence.md)，在 Issue 和 PR 沿用完成检查与审查问题编号。
+
 ## 按需触发红线
 
 - 涉及写窗、撤销、DPI/DWM、真机锁或隐私日志前，必读 [安全与真机底线](docs/process/safety-guardrails.md)（离线检查绝不触碰真实窗口或 UIA）。
