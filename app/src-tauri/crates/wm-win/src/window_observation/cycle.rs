@@ -5,7 +5,7 @@ use wm_core::frame_geometry::Rect;
 
 use super::core::{raw_hwnd, skipped, ObservationCore};
 use super::first_show::FirstShowChange;
-use super::gate::{display_of, make_gate, rect_visible};
+use super::gate::{display_of, first_show_rect, make_gate, rect_visible};
 use super::types::{ObservationApi, ObservationEvent, ObservationSkipReason};
 
 impl<A: ObservationApi> ObservationCore<A> {
@@ -37,15 +37,10 @@ impl<A: ObservationApi> ObservationCore<A> {
         let Some(tracked) = self.tracked_cloned(hwnd) else {
             return Vec::new();
         };
-        // 读快照可能跨线程等待。已经知道位置事件晚于首显或时序不明时，
-        // 先撤销尚未领取的写入，即使取样时窗口已经移回原位。
-        if let Some(first) = tracked.first_show {
-            match event_ms {
-                Some(at) if at > first.visible_at => {
-                    self.note_first_show_change(hwnd, FirstShowChange::Observed);
-                }
-                None => self.note_first_show_change(hwnd, FirstShowChange::Unknown),
-                _ => {}
+        // 快照可能跨线程等待。同刻通知也要先核实，避免写线程在此期间抢先领取。
+        if tracked.first_show.is_some() {
+            for mark in &tracked.fit_write_marks {
+                mark.state.checking_layout(true);
             }
         }
         let snapshot = match self.api.snapshot(hwnd) {
@@ -68,11 +63,20 @@ impl<A: ObservationApi> ObservationCore<A> {
             )];
         }
         let rect = rect_visible(&snapshot);
-        if tracked
-            .first_show
-            .is_some_and(|first| Some(first.rect) != rect)
-        {
-            self.note_first_show_change(hwnd, FirstShowChange::Observed);
+        if let Some(first) = tracked.first_show {
+            let trusted = snapshot.state == crate::window_snapshot::WindowState::Normal
+                && first_show_rect(&snapshot) == Some(first.rect);
+            match event_ms {
+                None => self.note_first_show_change(hwnd, FirstShowChange::Unknown),
+                Some(at) if at > first.visible_at || !trusted => {
+                    self.note_first_show_change(hwnd, FirstShowChange::Observed);
+                }
+                Some(_) => {
+                    for mark in &tracked.fit_write_marks {
+                        mark.state.checking_layout(false);
+                    }
+                }
+            }
         }
         if tracked.last_rect == rect && rect.is_some() {
             return Vec::new();

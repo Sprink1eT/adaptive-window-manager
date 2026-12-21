@@ -61,6 +61,35 @@ fn later_location_revokes_before_snapshot_can_block() {
     }
 }
 
+#[test]
+fn same_tick_layout_must_be_verified_before_claim_and_cannot_revive_a_cancelled_mark() {
+    use windows::Win32::UI::WindowsAndMessaging::EVENT_OBJECT_LOCATIONCHANGE;
+    for kind in ["moved", "minimized", "cancelled"] {
+        let fake = Fake::new();
+        fake.defaults_for(H1, 10, 100, R1);
+        let mut core = core_with(fake);
+        let window = first_new(&core.timed_event(EVENT_OBJECT_CREATE, H1, 0, 0, 99_980));
+        let pending = reserve_fit_mark(&mut core, &window);
+        let pending = std::rc::Rc::new(pending);
+        let during = pending.clone();
+        let (show, rect) = match kind {
+            "moved" => (SW_SHOWNORMAL.0, R2),
+            "minimized" => (SW_SHOWMINIMIZED.0, R1),
+            _ => (SW_SHOWNORMAL.0, R1),
+        };
+        core.api.queue(H1, Ok(snap(H1, 10, 100, show, rect)));
+        core.api.on_snapshot.set(Some(Box::new(move || {
+            assert!(!during.claim_position(), "{kind}");
+            if kind == "cancelled" {
+                during.cancel();
+            }
+        })));
+        core.timed_event(EVENT_OBJECT_LOCATIONCHANGE, H1, 0, 0, 99_980);
+        assert!(core.api.on_snapshot.take().is_none());
+        assert!(!pending.claim_position(), "{kind}");
+    }
+}
+
 fn assert_position_refused(core: &ObservationCore<Fake>, pending: &PendingFitWriteMark) {
     use crate::window_observation::types::ObservationApi;
     use crate::window_snapshot::WindowIdentity;

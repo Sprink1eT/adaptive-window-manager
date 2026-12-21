@@ -3,9 +3,11 @@ use std::sync::{
     Arc,
 };
 
-const PENDING: u8 = 0;
+// 撤销用 fetch_min 一步覆盖两种未领取状态，不回滚已发出的请求。
+const CLAIMED: u8 = 0;
 const REVOKED: u8 = 1;
-const CLAIMED: u8 = 2;
+const PENDING: u8 = 2;
+const CHECKING: u8 = 3;
 
 #[derive(Clone)]
 pub(super) struct FitWriteState(Arc<AtomicU8>);
@@ -21,10 +23,20 @@ impl FitWriteState {
             .is_ok()
     }
 
-    pub(super) fn revoke(&self) {
+    // 观察线程串行核实位置。领取不等待 DWM，取消可在核实期间生效。
+    pub(super) fn checking_layout(&self, checking: bool) {
+        let (from, to) = if checking {
+            (PENDING, CHECKING)
+        } else {
+            (CHECKING, PENDING)
+        };
         let _ = self
             .0
-            .compare_exchange(PENDING, REVOKED, Ordering::AcqRel, Ordering::Acquire);
+            .compare_exchange(from, to, Ordering::AcqRel, Ordering::Acquire);
+    }
+
+    pub(super) fn revoke(&self) {
+        self.0.fetch_min(REVOKED, Ordering::AcqRel);
     }
 }
 
