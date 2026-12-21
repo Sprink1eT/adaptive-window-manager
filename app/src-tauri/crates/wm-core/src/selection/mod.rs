@@ -45,6 +45,14 @@ pub enum Notice {
 }
 
 impl Target {
+    /// 资源申请前与最终进入时共用，拒绝首窗时不能短暂占用模式键。
+    pub fn check_first(self, groups: &Groups) -> Result<WindowInstance, Notice> {
+        let id = self.eligible(groups)?;
+        if groups.len() >= MAX_GROUPS {
+            return Err(Notice::Full);
+        }
+        Ok(id)
+    }
     fn eligible(self, groups: &Groups) -> Result<WindowInstance, Notice> {
         let id = match self {
             Self::Ordinary(id) | Self::Protected(id) => id,
@@ -139,8 +147,7 @@ impl Selection {
                 Update::default()
             };
         }
-        let check = first.eligible(groups).and_then(|id| match setup {
-            _ if groups.len() >= MAX_GROUPS => Err(Notice::Full),
+        let check = first.check_first(groups).and_then(|id| match setup {
             Setup::PartialKeys => Err(Notice::PartialKeys),
             Setup::HintFailed => Err(Notice::HintFailed),
             Setup::Ready => Ok(id),
