@@ -1,7 +1,8 @@
-# #283 一次性安装预验。仅从本分支手动调度的 GitHub 临时 VM 调用，拒绝本地运行。
+﻿# #283 一次性安装预验。仅从本分支手动调度的 GitHub 临时 VM 调用，拒绝本地运行。
 $ErrorActionPreference = 'Stop'
+$probeRoot = $PSScriptRoot
 if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or
-    $env:RUNNER_ARCH -cne 'X64' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or
+    $env:RUNNER_ARCH -cne 'X64' -or ![Environment]::Is64BitProcess -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or
     $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or $env:GITHUB_REF -cne 'refs/heads/codex/283-appnotification-spike' -or
     $env:GITHUB_REPOSITORY -cne 'Sprink1eT/adaptive-window-manager' -or
     (Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json).repository.private -ne $false) {
@@ -15,10 +16,17 @@ $il = [regex]::Match((whoami.exe /groups | Out-String), 'S-1-16-(\d+)').Groups[1
 $medium = !$admin -and $il -eq '8192' -and $session -gt 0 -and [Environment]::UserInteractive
 Write-Host "sha=$env:GITHUB_SHA image=$env:ImageVersion session=$session administrator=$admin integrity=$il"
 
-function Get-RuntimeCount {
+function Get-RuntimeSummary {
     try {
-        Import-Module Appx -UseWindowsPowerShell -WarningAction SilentlyContinue -ErrorAction Stop
-        return @(Get-AppxPackage -Name Microsoft.WindowsAppRuntime* -ErrorAction Stop).Count
+        if ($PSVersionTable.PSEdition -eq 'Core') { Import-Module Appx -UseWindowsPowerShell -WarningAction SilentlyContinue -ErrorAction Stop }
+        $packages = @(Get-AppxPackage -Name Microsoft.WindowsAppRuntime* -ErrorAction Stop)
+        # 只保留框架版本、四段包版本和架构，不输出包全名或用户信息。
+        $versions = foreach ($pkg in $packages) {
+            if ($pkg.PackageFullName -match '^Microsoft\.WindowsAppRuntime\.(\d+(?:\.\d+)?)_(\d+\.\d+\.\d+\.\d+)_(x64|x86|arm64|neutral)_') {
+                "$($Matches[1])@$($Matches[2])-$($Matches[3])"
+            } else { 'unknown' }
+        }
+        return "$($packages.Count) versions=$(@($versions | Sort-Object) -join ',')"
     }
     catch { return 'unknown' }
 }
@@ -39,14 +47,20 @@ function Assert-ProbeAbsent {
     Assert-NoProbeProcess
 }
 Assert-ProbeAbsent
-$before = Get-RuntimeCount
+$before = Get-RuntimeSummary
 Write-Host "previous_install=false runtime_packages_before=$before"
 
 # VM 不运行 WebView，禁止 Tauri 的默认引导程序安装或更新 WebView2。
 $overlay = Join-Path $env:RUNNER_TEMP 'probe283-vm.json'
 '{"bundle":{"windows":{"webviewInstallMode":{"type":"skip"}}}}' | Set-Content -LiteralPath $overlay
-& "$PSScriptRoot/build.ps1"
-npm run tauri -- build --bundles nsis --config "$PSScriptRoot/tauri.probe.json" --config $overlay --ci --no-sign -- --locked
+# npm.ps1 会重新求值调用语句，自动变量在其上下文中会丢失。只传预先核准的两个绝对路径。
+$build = Join-Path $probeRoot 'build.ps1'
+$config = Join-Path $probeRoot 'tauri.probe.json'
+foreach ($path in $build, $config, $overlay) {
+    if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw 'probe_input_missing' }
+}
+& $build
+npm.cmd run tauri -- build --bundles nsis --config $config --config $overlay --ci --no-sign -- --locked
 if ($LASTEXITCODE) { throw 'probe_bundle_failed' }
 $nsi = Get-Content -LiteralPath 'src-tauri/target/release/nsis/x64/installer.nsi'
 foreach ($line in @('!define PRODUCTNAME "AdaptiveWM-Probe283"', '!define BUNDLEID "com.sprink1et.adaptivewm.probe283"',
@@ -64,13 +78,15 @@ try {
     $setup = Start-Process $installer[0].FullName -ArgumentList '/S','/NS' -WindowStyle Hidden -Wait -PassThru
     Assert-NoProbeProcess
     if ($setup.ExitCode -ne 0 -or (Get-ItemPropertyValue $key InstallLocation).Trim('"') -ne $root -or
+        (Get-ItemPropertyValue $key UninstallString).Trim('"') -ne $uninstaller -or
         !(Test-Path -LiteralPath "$root\AdaptiveWM.exe" -PathType Leaf) -or
         !(Test-Path -LiteralPath $uninstaller -PathType Leaf)) { throw 'install_failed' }
     $files = @(Get-ChildItem -LiteralPath "$root\probe283" -Force)
     if ($files.Count -ne 4) { throw 'unexpected_file_count' }
     foreach ($file in 'appnotification-probe.exe','Microsoft.WindowsAppRuntime.dll','Microsoft.Internal.FrameworkUdk.dll','license.txt') {
         $hash = (Get-FileHash -LiteralPath "$root\probe283\$file").Hash
-        if ($hash -ne (Get-FileHash -LiteralPath "$PSScriptRoot\target\nsis\$file").Hash) { throw 'installed_hash_mismatch' }
+        $source = Join-Path $probeRoot "target\nsis\$file"
+        if ($hash -ne (Get-FileHash -LiteralPath $source).Hash) { throw 'installed_hash_mismatch' }
         Write-Host "$file sha256=$hash"
     }
     Write-Host 'installed_files=verified'
@@ -83,6 +99,15 @@ try {
         Write-Host 'registration=verified unregister_all=verified'
     } else {
         Write-Host '::warning::registration=unverified unregister_all=unverified (requires interactive medium integrity)'
+        if ($admin -and $il -eq '12288') {
+            # 无参数只调用 IsSupported，不获取管理器或写入通知注册。
+            $stderr = Join-Path $env:RUNNER_TEMP 'probe283-support.txt'
+            $load = Start-Process $exe -WindowStyle Hidden -RedirectStandardError $stderr -Wait -PassThru
+            if ($load.ExitCode -ne 1 -or (Get-Content -LiteralPath $stderr -Raw).Trim() -cne 'Error: "AppNotificationManager unsupported"') {
+                throw 'unexpected_elevated_support_result'
+            }
+            Write-Host 'is_supported=false (expected for elevated process)'
+        }
     }
 } finally {
     # 模板会探测正在运行的程序，遇到意外进程立即停止，不能交给卸载程序关闭。
@@ -92,7 +117,7 @@ try {
         if ($remove.ExitCode) { throw 'uninstall_failed' }
     }
     Assert-ProbeAbsent
-    $after = Get-RuntimeCount
+    $after = Get-RuntimeSummary
     Write-Host "nsis_cleanup=verified runtime_packages_after=$after"
-    if ("$before" -ne "$after") { throw 'runtime_package_count_changed' }
+    if ($before -ne $after) { throw 'runtime_packages_changed' }
 }

@@ -1,5 +1,6 @@
-# 仅供 #283 的 x64 探针使用。依赖只解到自己的 target，不修改用户的 NuGet 缓存。
+﻿# 仅供 #283 的 x64 探针使用。依赖只解到自己的 target，不修改用户的 NuGet 缓存。
 $ErrorActionPreference = 'Stop'
+if ($PSVersionTable.PSEdition -eq 'Desktop') { Add-Type -AssemblyName System.IO.Compression.FileSystem }
 $target = Join-Path $PSScriptRoot 'target'
 $stage = Join-Path $target 'nsis'
 $metadata = Join-Path $target 'metadata'
@@ -44,4 +45,4 @@ $arch = 'x86_64-pc-windows-msvc'
 & cargo build --manifest-path "$PSScriptRoot/Cargo.toml" --release --locked --target $arch --target-dir $target
 if ($LASTEXITCODE) { throw 'Probe build failed' }
 Copy-Item -LiteralPath "$target/$arch/release/appnotification-probe.exe" -Destination $stage -Force
-Write-Host "Probe staged in $stage"
+Write-Host 'probe_staged=true'
