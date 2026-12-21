@@ -57,6 +57,8 @@ export const STATUS_TEXT: Record<AutoFitStatus, { title: string; detail: string 
 export const STATUS_HINT = "在任务栏托盘的适窗菜单里打开、关闭或暂停。";
 
 export const UNDO_PANEL_TEXT = {
+  undoLast: "撤销上一步",
+  lastHeading: "最近一次窗口调整",
   heading: "撤销没能完成",
   body: "上一次撤销没有把窗口恢复原位。可以再试一次，或者放弃这次撤销。",
   restoringHeading: "正在撤销",
