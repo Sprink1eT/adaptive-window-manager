@@ -46,8 +46,15 @@ Windows 10.0.26300 x64。同一份已嵌入清单的诊断程序在低完整性�
 - `--register` 得到 `setting=0`、`initial_history=0`、`unregister_all=Ok(())`，退出码 0。该应用 GUID 对应的注册键已移除，SDK 生成的路径到 NotificationGUID 映射仍存在。
 - 单次 `--show` 记录显示注册成功、历史初始为空、`verified_step=0/1/2`、`removed_by_tag=true`。可以确认按 Tag 删除和同 Tag/Group 更新后的历史回读。没有取得按钮点击证据，也未保留该轮最终清理输出。进程已退出，测量锁已释放。
 
-### 静态链接版只完成离线检查
+### 静态链接版已在隔离解包目录验证用户点击
 
-复用 Tauri 的 `static_vcruntime 3.0.0`。解包探针 EXE SHA-256 为 `21A61A34684B224FF66E6FC1A5E649345FF4F9FF8B510C2223BC19E05565BEB7`。暂存目录另放测试文件后，专用包的探针目录仍只有指定四文件，哈希与输入一致。两个 EXE 和两份 DLL 的普通及延迟导入均无动态 VC++ 运行库。探针内嵌清单含两个激活类和 `asInvoker`。新版没有启动，旧版运行结果不计入新版验收。
+提交 `2ffe93d`，[用户亲点回执](https://github.com/Sprink1eT/adaptive-window-manager/issues/283#issuecomment-7905782069)。专用 NSIS SHA-256 为 `6FCAB892ACD6B145598942A87AB6A7321933E6C8E8D3A099B1A389FFBB80081C`，解包探针 EXE SHA-256 为 `21A61A34684B224FF66E6FC1A5E649345FF4F9FF8B510C2223BC19E05565BEB7`。
+
+- 复用 Tauri 的 `static_vcruntime 3.0.0`。暂存目录另放测试文件后，探针目录仍只有指定四文件，哈希与输入一致。两个 EXE 和两份 DLL 的普通及延迟导入均无动态 VC++ 运行库。探针清单含两个激活类和 `asInvoker`。
+- 普通用户下单独 `--register` 通过。另一次 `--show` 验证了按 Tag 删除、同 Tag/Group 覆盖。用户点击“测试撤销”，原进程收到 `activated=undo`，回读历史为空，注销成功并以 0 退出。进程、实例文件和测量锁均已释放。个人系统没有安装该包。
+
+### 托管机安装预验
+
+临时步骤仅用于本仓库指定分支手动触发的首次运行，验证全新 Windows x64 托管机上的专用 NSIS 静默安装和卸载。仅本步骤的打包配置跳过 WebView2 安装。它不启动产品或显示通知。记录当前用户共享 Windows App Runtime 包数量，未知或非零均不能证明无共享运行时。只有普通中完整性交互会话才尝试 `--register`。若显示 `registration=unverified`，注册和注销仍未验证。
 
 尚未在干净系统实际安装、验证 Tauri 主进程生命周期或调用真实撤销与失败处理。#283 仍未通过，#277 继续后置。
