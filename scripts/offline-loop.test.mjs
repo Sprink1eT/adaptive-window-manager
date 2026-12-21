@@ -57,3 +57,7 @@ test("L1 开工需为独审预留次数和时间，复审优先", () => {
   assert.equal(run([], { tasks }).issue, 2);
   assert.equal(run([work], { tasks: [other,task] }).phase, "review");
 });
+test("在途项到期或时间无效必须安全停", () => {
+  for (const deadline of ["2026-01-01T10:10:00Z","bad"])
+    assert.match(run([{ ...work, result:"running" }], { tasks:[{ ...task, deadline }] }).reason, /安全停止/);
+});

@@ -49,6 +49,8 @@ export function assess(plan, now = Date.now()) {
     }
     const rows = [...byId.values()];
     // 试点只建议串行启动。已有并行也要完整计次，先收齐结果。
+    requireFact(!rows.some(r => r.state === "running" && !(now < time(r.t.deadline))),
+      "在途任务已到期或截止时间无效，立即通知安全停止");
     requireFact(!rows.some(r => r.state === "running"), "存在在途工作，等待回报后重核");
     for (const r of rows) {
       if (r.state === "done") continue;
