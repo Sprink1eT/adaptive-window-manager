@@ -343,7 +343,20 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
         if !self.auto_fit_authorized() || self.shutting_down() {
             return;
         }
-        self.enqueue_tray_toggle(|state| state.pending_toggles += 1);
+        self.enqueue_tray_toggle(|state| {
+            if !state.retry_disable {
+                state.pending_toggles += 1;
+            }
+        });
+    }
+
+    pub(crate) fn request_disable_retry(&self) {
+        // 重试只消费尚未保存的关闭意图。连续点击或旧菜单迟到不能变成开启。
+        self.enqueue_tray_toggle(|state| {
+            if state.retry_disable && state.pending_toggles == 0 {
+                state.pending_toggles = 1;
+            }
+        });
     }
 
     /// 托盘暂停/恢复：恢复要推进水位，须等已准入的迁移落库（可能遇数据库忙等），

@@ -405,8 +405,16 @@ fn onboarding_failed_save_revokes_observation_and_keeps_choice_open() {
         Some(false),
         "保存失败也必须停止本次会话的写窗"
     );
+    assert!(runtime.tray_refresh_snapshot().retry_disable);
     rig.store.fail_settings.store(false, Ordering::SeqCst);
-    assert!(runtime.commit_auto_fit_toggle(false));
+    let guard = runtime.inner.auto_fit.lifecycle.lock().unwrap();
+    runtime.request_disable_retry();
+    runtime.request_disable_retry();
+    drop(guard);
+    runtime.stop_tray_toggles();
+    assert!(!runtime.tray_refresh_snapshot().retry_disable);
+    runtime.request_disable_retry();
+    runtime.stop_tray_toggles();
     assert_eq!(
         runtime.auto_fit_tray_checked(),
         Some(false),

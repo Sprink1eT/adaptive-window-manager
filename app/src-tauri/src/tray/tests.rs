@@ -341,6 +341,10 @@ fn 打开适窗派发映射与全部菜单项启用态锁定() {
         tray_dispatch_for_id(MENU_ID_AUTO_FIT),
         TrayDispatch::AutoFitToggle
     );
+    assert_eq!(
+        tray_dispatch_for_id("retry_disable_auto_fit"),
+        TrayDispatch::RetryDisable
+    );
     assert_eq!(tray_dispatch_for_id("undo_last"), TrayDispatch::UndoLast);
     assert_eq!(
         tray_dispatch_for_id("toggle_pause"),

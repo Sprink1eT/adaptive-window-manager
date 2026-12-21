@@ -437,6 +437,7 @@ pub fn register_tray_refresh_callback(
 pub(crate) enum TrayDispatch {
     /// 自动适配勾选切换（仅授权时菜单露面）。
     AutoFitToggle,
+    RetryDisable,
     /// 验收模式撤销上一步。
     UndoLast,
     /// 暂停/恢复切换。
@@ -453,6 +454,9 @@ pub(crate) enum TrayDispatch {
 pub(crate) fn tray_dispatch_for_id(event_id: &str) -> TrayDispatch {
     if event_id == MENU_ID_AUTO_FIT {
         return TrayDispatch::AutoFitToggle;
+    }
+    if event_id == menu_plan::MENU_ID_RETRY_DISABLE {
+        return TrayDispatch::RetryDisable;
     }
     match TrayMenuAction::from_id(event_id) {
         Some(TrayMenuAction::UndoLast) => TrayDispatch::UndoLast,
@@ -474,6 +478,7 @@ pub(crate) fn dispatch_tray_menu_event(
             // 写窗收尾可能正在等本线程托管提示，不能在此同步等待生命周期锁。
             runtime.request_auto_fit_toggle();
         }
+        TrayDispatch::RetryDisable => runtime.request_disable_retry(),
         TrayDispatch::UndoLast => {
             runtime.request_tray_undo();
         }
