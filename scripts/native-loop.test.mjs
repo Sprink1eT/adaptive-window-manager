@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync, rmSync, mkdirSync } from "node:fs";
+import { readdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
@@ -9,7 +9,7 @@ import { step, run } from "./native-loop.mjs";
 const now = Date.parse("2026-01-01T12:00:00Z");
 function fresh() {
   const end = "2026-01-01T13:00:00Z";
-  return { at: now, plan: { signal:"continue", limit:4, reserveMinutes:5,
+  return { at: now, plan: { otherActive:[], occupancyProof:"核对项目任务", signal:"continue", limit:4, reserveMinutes:5,
     start:"2026-01-01T11:59:00Z", end, history:[], tasks:[{
       issue:1, scope:"补合成样本", risk:"L1", owner:"a", reviewer:"b", model:"m", reviewModel:"r",
       minutes:1, deadline:end, after:[], offline:true, tree:"test", head:"a".repeat(40)
@@ -104,4 +104,30 @@ for (const cause of ["改计划","改工作树","失效回执","残留锁"]) tes
     writeFileSync(join(batch,"journal","1.busy"),"x");
     assert.throws(() => run(batch,"pulse"));
   } else assert.equal(run(batch,"result").action,"stop");
+});
+test("仓库内部目录在首次写入前拒绝", t => {
+  const {tree,batch} = fixture(t);
+  const inside = join(tree,"mistake");
+  mkdirSync(inside);
+  writeFileSync(join(inside,"plan.json"),readFileSync(join(batch,"plan.json")));
+  assert.throws(() => run(inside,"init"));
+  assert.deepEqual(readdirSync(inside),["plan.json"]);
+});
+test("启动前计入其他会话，漏证、重号、超额一律拒绝", t => {
+  const {batch,plan} = fixture(t);
+  for (const change of [{occupancyProof:""},{otherActive:[1]},{otherActive:[2,3,4]},{otherActive:[2,2]}]) {
+    writeFileSync(join(batch,"plan.json"),JSON.stringify({...plan,...change}));
+    assert.throws(() => run(batch,"init"));
+    assert.deepEqual(readdirSync(batch),["plan.json"]);
+  }
+  writeFileSync(join(batch,"plan.json"),JSON.stringify({...plan,otherActive:[2,3]}));
+  assert.equal(run(batch,"init").action,"dispatch");
+});
+test("封存保留挂起原因及未执行项", () => {
+  const s = fresh();
+  s.plan.tasks.push({...s.plan.tasks[0],issue:2,tree:"b",after:[1]});
+  const handoff = step(s,reply(start(s),"hold"),now);
+  assert.deepEqual(handoff.held,[1,2]);
+  assert.deepEqual(handoff.tasks.map(t => t.status),["held","held"]);
+  assert.equal(handoff.tasks[1].attempts,0);
 });

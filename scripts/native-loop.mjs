@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync, mkdirSync, realpathSync, existsSync } from "node:fs";
-import { join, relative, isAbsolute } from "node:path";
+import { dirname, join, relative, isAbsolute } from "node:path";
 import { randomUUID, createHash } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import { assess } from "./offline-loop.mjs";
@@ -30,11 +30,18 @@ export function step(state, input, now) {
   const { plan } = state;
   const current = plan.history.at(-1);
   const running = current?.result === "running";
-  const end = (action, reason) => {
+  const end = (action, reason, held = []) => {
     state.closed = true;
     return { action, reason, interrupt: current?.result === "running" ? current.actor : null,
       used: plan.history.length, remaining: plan.limit - plan.history.length,
-      history: plan.history, tasks: plan.tasks.map(t => ({ issue: t.issue, head: t.head, scope: t.scope })) };
+      history: plan.history, held, tasks: plan.tasks.map(t => {
+        const calls = plan.history.filter(e => e.issue === t.issue);
+        const last = calls.at(-1);
+        const done = last?.result === "pass" && (t.risk === "L0" || last.phase === "review");
+        const status = done ? "done" : held.includes(t.issue) ? "held" : last?.result === "pass" ? "review-pending" : last?.result ?? "unstarted";
+        const why = status === "held" && !calls.length ? "依赖挂起或单项时间不足" : last?.proof ?? reason;
+        return { issue: t.issue, head: t.head, scope: t.scope, status, attempts: calls.length, why };
+      }) };
   };
   requireOk(!state.closed, "已封存");
   if (input.op === "stop" || now < state.at || now >= Date.parse(plan.end) - plan.reserveMinutes * 60000)
@@ -53,7 +60,7 @@ export function step(state, input, now) {
   } else if (input.op !== "init" || plan.history.length) return end("stop", "无匹配的在途项");
 
   const next = assess(plan, now);
-  if (next.action !== "candidate") return end(next.action, next.reason);
+  if (next.action !== "candidate") return end(next.action, next.reason, next.held);
   const task = plan.tasks.find(t => t.issue === next.issue);
   const until = Math.min(Date.parse(plan.end) - plan.reserveMinutes * 60000,
     Date.parse(task.deadline), now + task.minutes * 60000);
@@ -76,14 +83,32 @@ function save(file, value) {
 export function run(folder, op) {
   const root = local(folder);
   const dir = join(root, "journal");
-  if (op === "init") mkdirSync(dir);
+  // 首次落盘前也要拒绝任务树以外的其他仓库，例如总管自己的工作树。
+  for (let p = root; ; p = dirname(p)) {
+    requireOk(!existsSync(join(p, ".git")), "记录目录不能放进仓库");
+    if (dirname(p) === p) break;
+  }
+  const initial = op === "init" ? json(join(root, "plan.json")) : null;
+  if (op === "init") {
+    const { tasks, otherActive, occupancyProof } = initial;
+    requireOk(Array.isArray(tasks) && tasks.length && Array.isArray(otherActive) && text(occupancyProof)
+      && otherActive.every(id => Number.isSafeInteger(id) && id > 0)
+      && tasks.length + otherActive.length <= 3
+      && new Set([...otherActive, ...tasks.map(t => t.issue)]).size === tasks.length + otherActive.length,
+    "并行名额未核实或 Issue 重复");
+    for (const t of tasks) {
+      const rel = relative(local(t.tree),root);
+      requireOk(isAbsolute(rel) || /^\.\.([\\/]|$)/.test(rel), "批次目录须在仓外");
+    }
+    mkdirSync(dir);
+  }
   requireOk(realpathSync(dir) === dir, "记录目录不能重定向");
   // 并发或崩溃留下的 busy 不自动删除。只有取得新序号的调用才可返回派工。
   const seq = n => join(dir, n + ".json");
   let n = 0;
   while (existsSync(seq(n))) n++;
   if ((op === "init") !== (n === 0)) throw Error("批次未启动或已存在");
-  const state = n ? json(seq(n-1)).state : { plan: json(join(root, "plan.json")), at: Date.now() };
+  const state = n ? json(seq(n-1)).state : { plan: initial, at: Date.now() };
   requireOk(!state.closed, "批次已封存");
   save(join(dir, n + ".busy"), { op });
   const { plan } = state;
