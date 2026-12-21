@@ -1,0 +1,29 @@
+# 离线 Loop 逐轮核对
+
+按[工作流](workflow.md#纯离线低风险-loop)执行。参考 [pstack 的批次巡检](https://github.com/cursor/plugins/blob/main/pstack/skills/poteto-mode/playbooks/autopilot-full.md)，仅为已授权的离线任务提示下一项。没有定时服务、自动派工、命令执行、联网或合并能力。它不能授予权限、验证证据真假、检测用户返回或中断进程。
+
+## 总管怎么用
+
+1. 先核本轮用户范围、安全边界、全局并行余量和每个 Issue 原时间盒。把清单保存在仓外本地普通文件中。下例中的时间、标识和任务都是假数据。按依赖顺序填一到三项，after 引用前面的 Issue。用实际规范化工作树路径、人员标识和模型名。minutes 填单次开发、返修或独审所需时间的保守上界。deadline 不得延长原截止时间。
+2. 每轮先查用户新指令、时间、在途任务、工作树、提交和产物，禁止仅凭 Agent 回报认定有进展。用户返回、撤销、全局异常或失去监控时，立即停派并通知在途者安全停止，把 signal 改为 returned、cancel 或 unsafe。不要等下轮。系统无法持续监控时不启动无人值守。
+3. 总管独占清单写入，在仓库根运行 `node scripts/offline-loop.mjs <清单路径>`。仅 candidate 可以进入人工范围复核。确认下一步无需联网、安装、外部写入、个人数据、真实窗口或 UIA，且不涉及禁改项。先登记 running 并扣一次，再派给指定执行者。试点只建议串行，已有并行也须逐条登记。remaining 是派出前余量。
+4. 一次调用占 history 一行，结束后原位改该行 result 并填 proof，保留已结束的行。pass 需可复核证据，L1 开发通过后进入 review，独审退回用 fail。可修复的同项失败累计两次挂起。风险不明、缺证、需裁决或实测用 hold。held 内任务及其依赖停止，独立项可继续。失联先确认旧执行者已停止，无法确认就停批，禁止直接替换。
+5. 退出 0 读 action，complete 收尾。退出 1 停派，若仅在途则等回报再查，其他情况收尾。退出 2 或意外错误也停。核验清理结果，交接各项最后提交、差异、已验、未验、阻塞和剩余次数。到期、撤销或异常后不得自行恢复。任何 GitHub 操作在循环外按原流程处理。
+
+```json
+{
+  "signal":"continue", "limit":4, "reserveMinutes":10,
+  "start":"2026-01-01T10:00:00Z", "end":"2026-01-01T11:00:00Z",
+  "tasks":[
+    {"issue":1,"tree":"a","risk":"L1","scope":"合成测试","offline":true,
+     "owner":"dev","model":"m","reviewer":"peer","reviewModel":"r","minutes":5,
+     "after":[],"deadline":"2026-01-01T11:00:00Z"}
+  ],
+  "history":[
+    {"issue":1,"actor":"dev","model":"m","phase":"work","result":"pass","proof":"提交与单测结果位置"},
+    {"issue":1,"actor":"peer","model":"r","phase":"review","result":"running"}
+  ]
+}
+```
+
+新批次 history 用空数组。合成演练运行 `node --test scripts/offline-loop.test.mjs`，覆盖预算、并行、退回、复审、提前停止和依赖挂起，不启动真实批次。
