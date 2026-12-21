@@ -27,3 +27,15 @@
 ```
 
 新批次 history 用空数组。合成演练运行 `node --test scripts/offline-loop.test.mjs`，覆盖预算、并行、退回、复审、提前停止和依赖挂起，不启动真实批次。
+
+## Codex 原生执行入口
+
+用户明确要求运行离线任务时，总管可使用 [awm-offline-loop](../../.agents/skills/awm-offline-loop/SKILL.md) 完成派发、巡检、返修和收尾。没有自动发现技能的会话按链接读取。适合把同一阶段留在一个会话里，跨会话只交接已封存记录，禁止接管在途写入者。并行会话共享三个名额，启动前核对实际占用。不得重用其他会话的工作树、批次目录或 Issue。
+
+### 启动和交接
+
+- 上面的 JSON 是格式示例。新建仓外专用目录，在 plan.json 使用实际授权时间、空 history 和本地绝对 tree。每个任务另填 head（完整 Git 提交）、验收方法与模型强度。目录和计划由总管独占，结果只进入该目录，任务仓库保持干净。首版用于只读验证和合成产物，不直接改代码。待采纳的修改在循环外按正常流程处理。
+- 根目录运行 `node scripts/native-loop.mjs 操作 批次绝对路径`。init 独占创建 journal，先记账再输出 dispatch。总管将原生任务 ID 和 ticket 留在仓外，按技能调用子 Agent；脚本不调用外部模型或 shell 命令清单。pulse 做一次本地检查，返回 wait 时继续等。每次调用最长 minutes 分钟，超过 90 秒未巡检则下次调用停止。只有当前活跃会话执行巡检和中断，不存在常驻守护进程。会话断开时脚本不能杀掉子任务，恢复时先确认停机，禁止自动续跑。
+- 每次核验后覆盖 result.json，例 `{"ticket":"当前票号","actor":"dev","model":"m","result":"fail","proof":"本批样本第 2 行缺失，对照测试失败"}`，再调用 result。返回 dispatch 时已登记下一次调用，禁止重放。任务 ID、模型和证据真实性由总管核对，文件不防恶意篡改。
+- 收到停止指令立刻中断在途者。stop 或批次目录出现 STOP 文件时，脚本在本次或下次检查封存。退出 0 查 action，complete 表示清单结束。1 表示停批，2 表示异常。终态读取 handoff.json 并补充实际停机、产物和未验情况。若工作区或记录异常无法封存，保留目录人工核对。journal 中每个序号的 busy 是独占占位，有同号 json 表示该步已提交，孤立占位禁止抢锁。
+- 运行 `node --test scripts/native-loop.test.mjs scripts/offline-loop.test.mjs` 可用本地临时仓库和合成数据检查协议。

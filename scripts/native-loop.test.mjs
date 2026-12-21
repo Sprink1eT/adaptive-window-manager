@@ -1,0 +1,107 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, writeFileSync, rmSync, mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { execFileSync } from "node:child_process";
+import { step, run } from "./native-loop.mjs";
+
+const now = Date.parse("2026-01-01T12:00:00Z");
+function fresh() {
+  const end = "2026-01-01T13:00:00Z";
+  return { at: now, plan: { signal:"continue", limit:4, reserveMinutes:5,
+    start:"2026-01-01T11:59:00Z", end, history:[], tasks:[{
+      issue:1, scope:"补合成样本", risk:"L1", owner:"a", reviewer:"b", model:"m", reviewModel:"r",
+      minutes:1, deadline:end, after:[], offline:true, tree:"test", head:"a".repeat(40)
+    }] } };
+}
+const start = s => step(s,{op:"init"},now);
+const reply = (d,result = "pass") => ({op:"result",ticket:d.ticket,actor:d.actor,model:d.model,result,proof:"样本核对"});
+
+test("先记账、巡检、退回原作者、独审到封存", () => {
+  const s = fresh(), a = start(s);
+  assert.equal(s.plan.history[0].result,"running");
+  assert.equal(step(s,{op:"pulse"},now+5).action,"wait");
+  const b = step(s,reply(a),now+6);
+  assert.equal(b.actor,"b");
+  const fix = step(s,reply(b,"fail"),now+7);
+  assert.equal(fix.actor,"a");
+  assert.notEqual(fix.ticket,a.ticket);
+  const again = step(s,reply(fix),now+8);
+  assert.equal(again.actor,"b");
+  const done = step(s,reply(again),now+9);
+  assert.equal(done.action,"complete");
+  assert.equal(done.remaining,0);
+  assert.throws(() => start(s));
+});
+test("原始回执不能重复消费，伪造、无证、用户返回、超时、时钟回退均停", () => {
+  for (const patch of [{actor:"b"},{ticket:"?"},{model:"x"},{proof:" "},{op:"stop"}]) {
+    const s = fresh(), a = start(s);
+    assert.equal(step(s,{...reply(a),...patch},now).interrupt,"a");
+  }
+  const s = fresh(), a = start(s);
+  step(s,reply(a),now);
+  assert.equal(step(s,reply(a),now).interrupt,"b");
+  for (const ms of [-1,60000,3600000]) {
+    const x = fresh();
+    start(x);
+    assert.equal(step(x,{op:"pulse"},now+ms).action,"stop");
+  }
+});
+test("失去巡检、重复失败和次数不足不续跑", () => {
+  const x = fresh();
+  x.plan.tasks[0].minutes = 5;
+  start(x);
+  assert.match(step(x,{op:"pulse"},now+91000).reason,/巡检/);
+  const s = fresh(), a = start(s), b = step(s,reply(a,"fail"),now);
+  assert.equal(step(s,reply(b,"fail"),now).action,"stop");
+  const y = fresh();
+  y.plan.limit = 1;
+  assert.equal(start(y).action,"stop");
+});
+test("挂起只阻断依赖，独立项继续", () => {
+  const s = fresh(), t = s.plan.tasks[0];
+  s.plan.tasks.push({...t,issue:2,tree:"b",after:[1]}, {...t,issue:3,tree:"c"});
+  const d = step(s,reply(start(s),"hold"),now);
+  assert.equal(d.issue,3);
+  assert.deepEqual(d.held,[1,2]);
+});
+
+function fixture(t) {
+  const dir = mkdtempSync(join(tmpdir(),"awm-loop-test-"));
+  t.after(() => rmSync(dir,{recursive:true,force:true}));
+  const tree = join(dir,"fixture"), batch = join(dir,"batch");
+  mkdirSync(tree); mkdirSync(batch);
+  const git = (...args) => execFileSync("git",args,{cwd:tree,encoding:"utf8"}).trim();
+  git("init","-q","--template=");
+  git("-c","user.name=test","-c","user.email=test@example.invalid","-c","commit.gpgsign=false",
+    "-c","core.hooksPath=" + join(dir,"unused"),"commit","--allow-empty","-qm","fixture");
+  const {plan} = fresh();
+  plan.start = new Date(Date.now()-60000).toISOString().replace(/\.\d+Z/,"Z");
+  plan.end = new Date(Date.now()+3600000).toISOString().replace(/\.\d+Z/,"Z");
+  Object.assign(plan.tasks[0],{tree,head:git("rev-parse","HEAD"),deadline:plan.end});
+  writeFileSync(join(batch,"plan.json"),JSON.stringify(plan));
+  return {batch,tree,plan};
+}
+test("真实仓外记录只初始化一次，终态不可重启", t => {
+  const {batch} = fixture(t);
+  const a = run(batch,"init");
+  assert.equal(a.action,"dispatch");
+  assert.throws(() => run(batch,"init"));
+  writeFileSync(join(batch,"result.json"),JSON.stringify(reply(a)));
+  assert.equal(run(batch,"result").phase,"review");
+  writeFileSync(join(batch,"STOP"),"");
+  assert.equal(run(batch,"pulse").interrupt,"b");
+  assert.equal(JSON.parse(readFileSync(join(batch,"handoff.json"))).action,"stop");
+  assert.throws(() => run(batch,"pulse"));
+});
+for (const cause of ["改计划","改工作树","失效回执","残留锁"]) test(cause + " 不得派新任务", t => {
+  const {batch,tree} = fixture(t);
+  run(batch,"init");
+  if (cause === "改计划") writeFileSync(join(batch,"plan.json"),"{}");
+  if (cause === "改工作树") writeFileSync(join(tree,"extra"),"x");
+  if (cause === "残留锁") {
+    writeFileSync(join(batch,"journal","1.busy"),"x");
+    assert.throws(() => run(batch,"pulse"));
+  } else assert.equal(run(batch,"result").action,"stop");
+});
