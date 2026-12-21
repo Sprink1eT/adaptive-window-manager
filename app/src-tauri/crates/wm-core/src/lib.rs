@@ -155,6 +155,9 @@ pub mod undo_history;
 /// 热键纯逻辑：解析、规范化、冲突检测与批量重绑计划。
 pub mod hotkey;
 
+/// M2 临时组选择轮次的纯逻辑。
+pub mod selection;
+
 /// 窗口写入纯决策：状态表、回读判定与重试上限。
 pub mod window_write;
 
