@@ -62,6 +62,19 @@ impl ForegroundSource {
         self.event_with(&Windows, policy)
     }
 
+    /// 独立一轮的入口及后续采样都绑定外层前台。即使两次内读一致也不能改投其他窗口。
+    pub(crate) fn sample_at(
+        &mut self,
+        expected: HWND,
+        policy: SelectionPolicy<'_>,
+    ) -> Result<Option<Target>, ()> {
+        self.sample_with(&Windows, policy, Some(expected))
+    }
+
+    pub(crate) fn tracks(&self, hwnd: HWND) -> bool {
+        self.slots.active.contains_key(&raw_hwnd(hwnd))
+    }
+
     /// 逐个独立回读，非前台成员也要重验。绝不把旧键改投同槽新窗。
     pub fn recheck(&mut self, member: WindowInstance, policy: SelectionPolicy<'_>) -> Target {
         self.recheck_with(&Windows, member, policy)
@@ -100,13 +113,25 @@ impl ForegroundSource {
     }
 
     fn event_with(&mut self, reader: &impl Reader, policy: SelectionPolicy<'_>) -> Option<Target> {
+        self.sample_with(reader, policy, None).ok().flatten()
+    }
+
+    fn sample_with(
+        &mut self,
+        reader: &impl Reader,
+        policy: SelectionPolicy,
+        expected: Option<HWND>,
+    ) -> Result<Option<Target>, ()> {
         let hwnd = reader.foreground();
+        if expected.is_some_and(|outer| outer != hwnd) {
+            return Err(());
+        }
         if hwnd.0.is_null() {
-            return None;
+            return Ok(None);
         }
         let result = self.probe(reader, hwnd, None, policy);
         if reader.foreground() != hwnd {
-            return None;
+            return Err(());
         }
         // 只有两次一致的前台读数才能证明离开。同窗暂时不可选不应解除撤回，
         // 但确认无法持续提示的全屏要立即取消，核实的新代也须交给选择器。
@@ -114,14 +139,14 @@ impl ForegroundSource {
         let (identity, protected) = match result {
             Ok(pair) => pair,
             Err(reason) => {
-                return (changed || reason == Target::FullscreenBlocked).then_some(reason)
+                return Ok((changed || reason == Target::FullscreenBlocked).then_some(reason))
             }
         };
         let id = self
             .slots
             .insert_tracked(hwnd, Some(identity), None, true, false, None)
             .instance_key();
-        Some(target(id, protected))
+        Ok(Some(target(id, protected)))
     }
 
     fn recheck_with(

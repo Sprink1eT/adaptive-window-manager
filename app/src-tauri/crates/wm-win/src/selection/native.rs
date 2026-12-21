@@ -60,7 +60,9 @@ impl SelectionHost for Host<'_> {
     }
 
     fn can_commit(&self) -> bool {
-        self.hint.visible() && events::quiet() && unsafe { GetForegroundWindow() } == self.sampled
+        self.hint.visible()
+            && events::quiet(|h| h == self.sampled || self.source.tracks(h))
+            && unsafe { GetForegroundWindow() } == self.sampled
     }
 }
 
@@ -114,15 +116,38 @@ fn worker(apps: &[String]) -> Result<Snapshot, Error> {
     drop(session);
     let unhooked = hooks.close();
     let destroyed = receiver.close();
-    if cleanup.receiver_retired || !unhooked || !hint_closed || !destroyed {
+    terminal(
+        result,
+        cleanup.update.changed,
+        !cleanup.receiver_retired && unhooked && hint_closed && destroyed,
+    )
+}
+
+fn terminal(
+    result: Result<Snapshot, Error>,
+    cancelled: Option<Snapshot>,
+    clean: bool,
+) -> Result<Snapshot, Error> {
+    if !clean {
         return Err(Error::Cleanup);
     }
-    result
+    match (result, cancelled) {
+        (Err(Error::Interrupted), Some(snapshot)) if snapshot.phase == Phase::Cancelled => {
+            Ok(snapshot)
+        }
+        _ => result,
+    }
 }
 
 fn drive(s: &mut Session, groups: &mut Groups) -> Result<Snapshot, Error> {
-    let first = s.host.source.initial(s.host.policy);
-    if !events::quiet() || unsafe { GetForegroundWindow() } != s.host.sampled {
+    let first = s
+        .host
+        .source
+        .sample_at(s.host.sampled, s.host.policy)
+        .map_err(|_| Error::Interrupted)?
+        .unwrap_or(Target::Unknown);
+    if !events::quiet(|h| h == s.host.sampled) || unsafe { GetForegroundWindow() } != s.host.sampled
+    {
         return Err(Error::Interrupted);
     }
     let started = s.start(first, groups);
@@ -149,8 +174,20 @@ fn drive(s: &mut Session, groups: &mut Groups) -> Result<Snapshot, Error> {
             return Err(Error::Interrupted);
         }
 
-        // 每批先切断旧代，绝不为队列中的旧 HWND 猜测历史身份。
-        for &(kind, hwnd) in &batch.lifecycle {
+        let current = unsafe { GetForegroundWindow() };
+        let sample = batch.foreground_seen()
+            || key.is_some()
+            || (s.host.now_ms() >= next_probe && !current.0.is_null());
+        // 先核实历史排除项及按键顺序，尚不提交前台变化。
+        let departed = sample
+            && batch.route(
+                current,
+                s.host.sampled,
+                key.map(|k| k.time),
+                |h| s.host.source.tracks(h),
+                ForegroundSource::excluded_surface,
+            )?;
+        for &(kind, hwnd, _) in &batch.lifecycle {
             if let Some(old) = s.host.source.lifecycle(kind, hwnd, 0, 0) {
                 if let Some(done) = apply(s, groups, round, Input::Lost(old)) {
                     return Ok(done);
@@ -163,33 +200,28 @@ fn drive(s: &mut Session, groups: &mut Groups) -> Result<Snapshot, Error> {
             }
         }
 
-        // 前台通知只用于唤醒。每批仅核实当前前台一次，定期复查同窗变全屏和提示中断。
-        if !batch.foreground_seen() && key.is_none() && s.host.now_ms() < next_probe {
+        if !sample {
             continue;
-        }
-        let current = unsafe { GetForegroundWindow() };
-        // 切换中可能短暂读到空句柄。没有前台事件及按键时等下次唤醒。
-        if current.0.is_null() && !batch.foreground_seen() && key.is_none() {
-            continue;
-        }
-        if !batch.coherent(current, s.host.sampled, key.map(|k| k.time)) {
-            return Err(Error::Interrupted);
         }
         next_probe = s.host.now_ms() + PROBE_MS;
-        let target = s.host.source.foreground_event(s.host.policy);
+        let target = s
+            .host
+            .source
+            .sample_at(current, s.host.policy)
+            .map_err(|_| Error::Interrupted)?;
         for old in s.host.source.take_invalidated() {
             if let Some(done) = apply(s, groups, round, Input::Lost(old)) {
                 return Ok(done);
             }
         }
         if (target.is_none() && current != s.host.sampled)
-            || !events::quiet()
+            || !events::quiet(|h| h == current || batch.includes(h) || s.host.source.tracks(h))
             || unsafe { GetForegroundWindow() } != current
         {
             return Err(Error::Interrupted);
         }
         s.host.sampled = current;
-        if let Some(t) = target {
+        for t in foreground_targets(departed, target) {
             if let Some(done) = apply(s, groups, round, Input::Foreground(t)) {
                 return Ok(done);
             }
@@ -211,6 +243,13 @@ fn drive(s: &mut Session, groups: &mut Groups) -> Result<Snapshot, Error> {
     }
 }
 
+fn foreground_targets(departed: bool, current: Option<Target>) -> impl Iterator<Item = Target> {
+    departed
+        .then_some(Target::Excluded)
+        .into_iter()
+        .chain(current)
+}
+
 fn matches_key(value: isize, vk: u16) -> bool {
     // MOD_NOREPEAT 只是注册标记，不能把携带 Alt、Ctrl 或 Shift 的消息当模式键。
     use windows::Win32::UI::Input::KeyboardAndMouse::MOD_NOREPEAT;
@@ -228,6 +267,23 @@ fn apply(s: &mut Session, groups: &mut Groups, round: u64, input: Input) -> Opti
 mod tests {
     use super::*;
     use windows::Win32::UI::Input::KeyboardAndMouse::{MOD_ALT, MOD_NOREPEAT, VK_BACK, VK_RETURN};
+
+    #[test]
+    fn review_interrupted_round_returns_shutdown_snapshot_only_after_verified_cleanup() {
+        let cancelled = Snapshot {
+            round: 1,
+            version: 2,
+            count: 0,
+            phase: Phase::Cancelled,
+        };
+        let interrupted = Err(Error::Interrupted);
+        assert_eq!(terminal(interrupted, None, true), interrupted);
+        assert_eq!(
+            terminal(interrupted, Some(cancelled), false),
+            Err(Error::Cleanup)
+        );
+        assert_eq!(terminal(interrupted, Some(cancelled), true), Ok(cancelled));
+    }
 
     #[test]
     fn hotkey_checks_virtual_key_and_rejects_modified_keys() {

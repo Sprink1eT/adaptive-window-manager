@@ -13,7 +13,7 @@ use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONULL,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClassNameW, GetDesktopWindow, GetForegroundWindow, GetShellWindow,
+    GetClassNameW, GetDesktopWindow, GetForegroundWindow, GetShellWindow, GetWindowThreadProcessId,
 };
 use wm_core::selection::Target;
 
@@ -65,6 +65,32 @@ impl Reader for Windows {
             Some(true) => Err(Target::Elevated),
             None => Err(Target::Unknown),
         }
+    }
+}
+
+impl super::ForegroundSource {
+    /// 中间前台已离开，只能用同一代不随可见性改变的系统界面分类。
+    /// 窗口后来隐藏、最小化或资格不明，都不能证明它在成为前台时应被跳过。
+    pub(crate) fn excluded_surface(hwnd: HWND, thread: u32) -> bool {
+        let mut pid = 0;
+        if thread == 0 || unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) } != thread {
+            return false;
+        }
+        let class = class_name(hwnd).unwrap_or_default();
+        let process = read_window_snapshot(hwnd)
+            .ok()
+            .filter(|snapshot| snapshot.identity.pid() == pid)
+            .map(|snapshot| query_window_process_name(hwnd, &snapshot.identity))
+            .unwrap_or(ProcessNameQuery::ProcessGone);
+        let excluded = unsafe { hwnd == GetDesktopWindow() || hwnd == GetShellWindow() }
+            || matches!(
+                classify(pid, &class, &process, &[]),
+                Err(Target::Desktop | Target::Excluded)
+            );
+        let mut after = 0;
+        excluded
+            && unsafe { GetWindowThreadProcessId(hwnd, Some(&mut after)) } == thread
+            && pid == after
     }
 }
 

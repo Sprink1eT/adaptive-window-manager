@@ -462,3 +462,23 @@ fn explorer_needs_positive_shell_or_folder_evidence() {
         assert!(explorer(class, false) == Err(Target::Unknown));
     }
 }
+
+#[test]
+fn review_expected_hwnd_rejects_two_consistent_reads_of_another_window() {
+    for started in [false, true] {
+        let mut source = ForegroundSource::default();
+        let b = hwnd(102);
+        if started {
+            source.initial_with(&Fake::new(102), POLICY);
+        }
+        // 外层两次均看到 B，源内部连续两次看到 C，异步通知尚未送达。
+        assert!(source
+            .sample_with(&Fake::new(103), POLICY, Some(b))
+            .is_err());
+        assert!(!source.slots.active.contains_key(&103));
+        assert!(source
+            .sample_with(&Fake::new(102), POLICY, Some(b))
+            .unwrap()
+            .is_some());
+    }
+}
