@@ -43,9 +43,12 @@ async function startInTauri(): Promise<void> {
     mount(<ToastHost client={new TauriAutoFitToastClient()} reportSurfaceEmpty reportSurfaceHeight />);
     return;
   }
+  // 主窗挂载就会订阅和读取业务状态，必须先通过 v1 握手。
+  try {
+    await client.handshake({ requestedContractVersion: CONTRACT_VERSION });
+  } catch {
+    mount(<p className="app-shell" role="alert">无法连接适窗后台，请重启适窗。</p>);
+    return;
+  }
   mount(<App autoFit={new TauriAutoFitMainClient()} undo={client} />);
-  // 启动握手（77 号契约）：版本不兼容只写控制台，失败不阻断渲染。
-  client.handshake({ requestedContractVersion: CONTRACT_VERSION }).catch((error: unknown) => {
-    console.error("IPC 契约握手失败", error);
-  });
 }
