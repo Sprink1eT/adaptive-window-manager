@@ -72,6 +72,34 @@ fn first_show_ignores_input_changes_with_or_without_focus() {
 }
 
 #[test]
+fn input_in_another_window_does_not_cancel_a_first_show() {
+    use super::tests::{H2, R3};
+    let fake = Fake::new();
+    fake.defaults_for(H2, 20, 200, R3);
+    fake.top.borrow_mut().push(H2);
+    let mut core = core_with(fake);
+    core.seed_baseline();
+    core.api.defaults_for(H1, 10, 100, R1);
+    let window = first_new(&core.timed_event(EVENT_OBJECT_CREATE, H1, 0, 0, 99_980));
+    core.api.tick.set(100_002);
+    core.api.last_input.set(Some(100_001));
+    core.api.queue_gui(H2, focus(true));
+    core.api.queue_gui(
+        H1,
+        Some(GuiSignals {
+            in_move_size: false,
+            focused: false,
+            caret_visible: false,
+        }),
+    );
+    assert_eq!(core.wait_interaction_state(&window), State::NoInteraction);
+    let (pending, marker) = super::PendingFitWriteMark::new();
+    assert!(core.mark_if_idle(&window, marker));
+    core.handle_win_event(WinEventKind::MoveSizeStart, H2);
+    assert!(pending.claim_position());
+}
+
+#[test]
 fn first_show_create_and_show_use_inclusive_system_event_cutoff() {
     for elapsed in [249, 250, 251] {
         for hidden in [false, true] {

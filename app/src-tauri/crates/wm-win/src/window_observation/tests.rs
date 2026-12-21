@@ -91,6 +91,7 @@ type RoleSample = (Option<u32>, Option<isize>);
 
 #[derive(Default)]
 pub(super) struct Fake {
+    pub(super) on_snapshot: Cell<Option<Box<dyn FnOnce()>>>,
     pub(super) roles: RefCell<HashMap<usize, RoleSample>>,
     pub(super) queues: RefCell<HashMap<usize, VecDeque<Result<WindowSnapshot, SnapshotError>>>>,
     pub(super) defaults: RefCell<HashMap<usize, WindowSnapshot>>,
@@ -192,6 +193,9 @@ impl ObservationApi for Fake {
     }
 
     fn snapshot(&self, hwnd: HWND) -> Result<WindowSnapshot, SnapshotError> {
+        if let Some(run) = self.on_snapshot.take() {
+            run();
+        }
         if let Some(item) = self
             .queues
             .borrow_mut()

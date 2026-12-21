@@ -37,6 +37,17 @@ impl<A: ObservationApi> ObservationCore<A> {
         let Some(tracked) = self.tracked_cloned(hwnd) else {
             return Vec::new();
         };
+        // 读快照可能跨线程等待。已经知道位置事件晚于首显或时序不明时，
+        // 先撤销尚未领取的写入，即使取样时窗口已经移回原位。
+        if let Some(first) = tracked.first_show {
+            match event_ms {
+                Some(at) if at > first.visible_at => {
+                    self.note_first_show_change(hwnd, FirstShowChange::Observed);
+                }
+                None => self.note_first_show_change(hwnd, FirstShowChange::Unknown),
+                _ => {}
+            }
+        }
         let snapshot = match self.api.snapshot(hwnd) {
             Ok(snapshot) => snapshot,
             Err(_) => {
@@ -57,18 +68,11 @@ impl<A: ObservationApi> ObservationCore<A> {
             )];
         }
         let rect = rect_visible(&snapshot);
-        if let Some(first) = tracked.first_show {
-            let change = match event_ms {
-                // 回调取样前位置可能已恢复，仍以首显后的系统变动通知为准。
-                Some(at) if at > first.visible_at || Some(first.rect) != rect => {
-                    Some(FirstShowChange::Observed)
-                }
-                None => Some(FirstShowChange::Unknown),
-                _ => None,
-            };
-            if let Some(change) = change {
-                self.note_first_show_change(hwnd, change);
-            }
+        if tracked
+            .first_show
+            .is_some_and(|first| Some(first.rect) != rect)
+        {
+            self.note_first_show_change(hwnd, FirstShowChange::Observed);
         }
         if tracked.last_rect == rect && rect.is_some() {
             return Vec::new();

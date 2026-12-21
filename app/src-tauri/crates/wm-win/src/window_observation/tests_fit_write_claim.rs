@@ -39,6 +39,28 @@ fn consumed_location_round_trip_after_mark_revokes_position_claim() {
     assert_position_refused(&core, &pending);
 }
 
+#[test]
+fn later_location_revokes_before_snapshot_can_block() {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EVENT_OBJECT_CREATE, EVENT_OBJECT_LOCATIONCHANGE,
+    };
+    for stamp in [99_990, 0] {
+        let fake = Fake::new();
+        fake.defaults_for(H1, 10, 100, R1);
+        let mut core = core_with(fake);
+        let window = first_new(&core.timed_event(EVENT_OBJECT_CREATE, H1, 0, 0, 99_980));
+        let pending = reserve_fit_mark(&mut core, &window);
+        let claim = pending.position_claim();
+        // 模拟写线程恰在观察线程读取 DWM 快照时领取，窗口已经移回原位。
+        core.api.on_snapshot.set(Some(Box::new(move || {
+            assert!(!claim(), "stamp={stamp}");
+        })));
+        core.timed_event(EVENT_OBJECT_LOCATIONCHANGE, H1, 0, 0, stamp);
+        assert!(core.api.on_snapshot.take().is_none());
+        assert_position_refused(&core, &pending);
+    }
+}
+
 fn assert_position_refused(core: &ObservationCore<Fake>, pending: &PendingFitWriteMark) {
     use crate::window_observation::types::ObservationApi;
     use crate::window_snapshot::WindowIdentity;
