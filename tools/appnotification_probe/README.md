@@ -18,6 +18,15 @@ the generated WinRT registration manifest embedded in the executable. The
 staging helper creates the files and can generate the manifest. Embedding it
 requires the Windows SDK `mt.exe` tool.
 
+The Windows CI jobs restore the Foundation NuGet package with
+`scripts/restore_windows_app_sdk_foundation.ps1` and stage the x64 runtime before
+the Tauri checks and NSIS build. To reproduce that prerequisite locally, run:
+
+```powershell
+./scripts/restore_windows_app_sdk_foundation.ps1
+./scripts/stage_windows_app_sdk_self_contained.ps1
+```
+
 ```powershell
 $manifest = (Resolve-Path tools/appnotification_probe/target/debug).Path + '\appnotification-probe.exe.manifest'
 ./scripts/stage_windows_app_sdk_self_contained.ps1 -ManifestPath $manifest
@@ -37,3 +46,4 @@ the development machine, `AppNotificationManager::Default()` still returns
 be used to determine whether the remaining requirement is the final executable
 manifest, installer registration, or an OS policy. This result is deliberately
 left as a blocking technical finding for #283.
+
