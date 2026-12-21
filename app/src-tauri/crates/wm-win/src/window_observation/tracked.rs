@@ -8,6 +8,16 @@ use super::types::ObservationApi;
 use super::{AppKey, ObservedWindow};
 use crate::window_snapshot::WindowIdentity;
 
+impl TrackedWindow {
+    pub(super) fn observed(&self) -> ObservedWindow {
+        ObservedWindow {
+            window_id: self.window_id,
+            generation: self.generation,
+            app_id: self.app_key.as_ref().map(AppKey::app_id),
+        }
+    }
+}
+
 impl<A: ObservationApi> ObservationCore<A> {
     pub(super) fn bump_generation(&mut self, raw: usize) -> u64 {
         let generation = self
@@ -54,6 +64,7 @@ impl<A: ObservationApi> ObservationCore<A> {
             hidden: false,
             hidden_create_at: None,
             launch_wait: None,
+            move_started_at_ms: 0,
             in_move_size: false,
             move_tainted_programmatic: false,
             move_start_rect: None,

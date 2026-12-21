@@ -166,6 +166,7 @@ fn paused_manual_record_and_resume() {
             Some(rect(30, 40, 700, 500)),
             DisplayState::Normal,
             GeometrySource::ManualCompleted,
+            1_000,
         );
     }
     assert_eq!(
@@ -295,6 +296,7 @@ fn pause_and_resume_during_mark_allows_next_manual_record() {
         Some(rect(30, 40, 700, 500)),
         DisplayState::Normal,
         source,
+        1_000,
     );
     assert_eq!(
         rig.store.manual_puts.load(Ordering::SeqCst) - puts_before,
@@ -405,4 +407,145 @@ fn exit_discards_queued_enable_and_waits_for_control_worker() {
     assert!(rt.shutdown_complete() && rig.store.closed.load(Ordering::SeqCst));
     assert!(!rig.logger.contains("dev switch enabled=true"));
     assert!(!rt.is_auto_fit_dev_enabled());
+}
+
+#[test]
+fn missing_mark_blocks_auto_fit_but_keeps_undo_available() {
+    let (runtime, rig) = build_runtime(LaunchMode::Normal, false);
+    seed_record(&*rig.store, "mon_main");
+    arm(&rig);
+    assert!(runtime.set_auto_fit_dev_enabled(true));
+    rig.windows.state.lock().unwrap().mark_result = false;
+    runtime.auto_fit_prewrite(
+        discover(&runtime, 1).unwrap(),
+        WaitInteractionState::NoInteraction,
+    );
+    assert!(rig
+        .windows
+        .state
+        .lock()
+        .unwrap()
+        .write_no_restore_calls
+        .is_empty());
+    let undo = runtime.undo_state_ipc().unwrap();
+    assert_eq!((undo.history_depth, undo.active_item_count), (0, 0));
+
+    rig.windows.state.lock().unwrap().mark_result = true;
+    runtime.auto_fit_prewrite(
+        discover(&runtime, 2).unwrap(),
+        WaitInteractionState::NoInteraction,
+    );
+    rig.windows.state.lock().unwrap().mark_result = false;
+    assert_eq!(runtime.execute_undo_last().unwrap().history_depth, 0);
+    let state = rig.windows.state.lock().unwrap();
+    assert_eq!(state.mark_calls, [7, 7, 7]);
+    assert_eq!(state.restore_no_restore_calls, [7]);
+}
+
+#[test]
+fn auto_undo_keeps_observer_generation_until_restore_returns() {
+    let (runtime, rig) = build_runtime(LaunchMode::Normal, false);
+    seed_record(&*rig.store, "mon_main");
+    arm(&rig);
+    assert!(runtime.set_auto_fit_dev_enabled(true));
+    runtime.auto_fit_prewrite(
+        discover(&runtime, 1).unwrap(),
+        WaitInteractionState::NoInteraction,
+    );
+    let gate = RestoreGate::new();
+    rig.windows.state.lock().unwrap().restore_gate = Some(gate.clone());
+    let worker = runtime.clone();
+    let undo = std::thread::spawn(move || worker.execute_undo_last());
+    let entered = gate.wait_entered(TIMEOUT);
+    let protected = matches!(
+        runtime.inner.auto_fit.lifecycle.try_lock(),
+        Err(std::sync::TryLockError::WouldBlock)
+    );
+    gate.release();
+    undo.join().unwrap().unwrap();
+    assert!(entered && protected);
+    assert!(runtime.set_auto_fit_dev_enabled(false));
+}
+
+#[test]
+fn failed_mark_does_not_let_undo_overlap_overwrite_manual_geometry() {
+    let (rt, rig) = build_runtime(LaunchMode::Normal, false);
+    arm(&rig);
+    rig.windows
+        .state
+        .lock()
+        .unwrap()
+        .by_identity
+        .insert(8, FakeSnapshot::new(8, "app.exe", rect(0, 0, 300, 200)));
+    assert!(rt.set_auto_fit_dev_enabled(true));
+    rt.execute_demo_fit();
+    let mut state = rig.windows.state.lock().unwrap();
+    state.tick = 5_000;
+    state.mark_result = false;
+    drop(state);
+    assert_eq!(rt.execute_undo_last().unwrap().history_depth, 0);
+    let record = |id, width| {
+        let _dispatch = rt.begin_observation(rt.auto_fit_switch().1).unwrap();
+        rt.auto_fit_on_manual_ended(
+            gate(id),
+            &FakeIdentity(id),
+            Some(APP_KEY.into()),
+            Some(rect(30, 40, width, 500)),
+            DisplayState::Normal,
+            GeometrySource::ManualCompleted,
+            4_999,
+        );
+    };
+    rig.windows.state.lock().unwrap().tick = 12_000;
+    record(7, 700);
+    assert!(rig.store.get_manual_geometry(APP_KEY).is_none());
+    record(8, 800);
+    assert_eq!(rig.store.get_manual_geometry(APP_KEY).unwrap().width, 800);
+    assert!(rt.set_auto_fit_dev_enabled(false));
+    assert!(rt.set_auto_fit_dev_enabled(true));
+    record(7, 900);
+    assert_eq!(rig.store.get_manual_geometry(APP_KEY).unwrap().width, 900);
+}
+
+#[test]
+fn long_auto_fit_does_not_let_delayed_manual_end_replace_the_seed() {
+    for finished in [2_200, 6_000] {
+        let (rt, rig) = build_runtime(LaunchMode::Normal, false);
+        seed_record(&*rig.store, "mon_main");
+        arm(&rig);
+        assert!(rt.set_auto_fit_dev_enabled(true));
+        let pending = discover(&rt, 1).unwrap();
+        let barrier = RestoreGate::new();
+        rig.windows.state.lock().unwrap().write_gate = Some(barrier.clone());
+        let worker = rt.clone();
+        let write = std::thread::spawn(move || {
+            worker.auto_fit_prewrite(pending, WaitInteractionState::NoInteraction)
+        });
+        let entered = barrier.wait_entered(TIMEOUT);
+        rig.windows.state.lock().unwrap().tick = finished;
+        barrier.release();
+        write.join().unwrap();
+        assert!(entered);
+        rig.windows.state.lock().unwrap().tick = 12_000;
+        let _dispatch = rt.begin_observation(rt.auto_fit_switch().1).unwrap();
+        for (start, expected_width) in [
+            (finished, 800),
+            (finished + 1_200, 800),
+            (finished + 1_201, 700),
+        ] {
+            rt.auto_fit_on_manual_ended(
+                gate(1),
+                &FakeIdentity(7),
+                Some(APP_KEY.into()),
+                Some(rect(30, 40, 700, 500)),
+                DisplayState::Normal,
+                GeometrySource::ManualCompleted,
+                start,
+            );
+            assert_eq!(
+                rig.store.get_manual_geometry(APP_KEY).unwrap().width,
+                expected_width
+            );
+        }
+    }
 }

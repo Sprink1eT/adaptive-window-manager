@@ -315,9 +315,9 @@ fn 手动结束写库后新窗命中_自动来源不入缓存() {
         Some(rect(30, 40, 700, 500)),
         DisplayState::Normal,
         GeometrySource::AutoFit,
+        1_000,
     );
     assert!(rig.store.get_manual_geometry(APP_KEY).is_none());
-    // 真实手动完成：写库（相对 mon_main 工作区原点）并更新策略缓存。
     runtime.auto_fit_on_manual_ended(
         gate(106),
         &FakeIdentity(7),
@@ -325,11 +325,9 @@ fn 手动结束写库后新窗命中_自动来源不入缓存() {
         Some(rect(30, 40, 700, 500)),
         DisplayState::Normal,
         GeometrySource::ManualCompleted,
+        1_000,
     );
-    let stored = rig
-        .store
-        .get_manual_geometry(APP_KEY)
-        .expect("手动几何应入快照");
+    let stored = rig.store.get_manual_geometry(APP_KEY).unwrap();
     assert_eq!(
         (
             stored.offset_x,
@@ -444,6 +442,7 @@ fn 跳过不标记自写保护_随后手拖可正常记录() {
         Some(rect(40, 50, 600, 450)),
         DisplayState::Normal,
         GeometrySource::ManualCompleted,
+        1_000,
     );
     let stored = rig
         .store
@@ -471,6 +470,7 @@ fn 离线跳过零标记_随后手拖可正常记录() {
         Some(rect(60, 70, 500, 400)),
         DisplayState::Normal,
         GeometrySource::ManualCompleted,
+        1_000,
     );
     assert!(rig.store.get_manual_geometry(APP_KEY).is_some());
 }

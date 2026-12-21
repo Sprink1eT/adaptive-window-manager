@@ -383,3 +383,116 @@ fn seed_existing_windows_are_never_reported_as_new() {
         ObservationSkipReason::ReshownExistingWindow
     );
 }
+
+#[test]
+fn completed_move_preserves_the_start_clock() {
+    let fake = Fake::new();
+    fake.defaults_for(H1, 10, 100, R1);
+    let mut core = core_with(fake);
+    first_new(&core.handle_win_event(WinEventKind::Created, H1));
+    core.api.tick.set(120_000);
+    core.handle_win_event(WinEventKind::MoveSizeStart, H1);
+    core.api.defaults_for(H1, 10, 100, R2);
+    core.api.tick.set(125_000);
+    assert!(matches!(
+        core.handle_win_event(WinEventKind::MoveSizeEnd, H1)
+            .as_slice(),
+        [ObservationEvent::ManualMoveSizeEnded {
+            started_at_ms: 120_000,
+            ended_at_ms: 125_000,
+            ..
+        }]
+    ));
+}
+
+fn timed_move(now: u64, stamp: u32, mark: Option<bool>) -> Vec<ObservationEvent> {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZESTART,
+    };
+
+    let fake = Fake::new();
+    fake.defaults_for(H1, 10, 100, R1);
+    let mut core = core_with(fake);
+    core.api.tick.set(4_000);
+    let window = first_new(&core.handle_win_event(WinEventKind::Created, H1));
+    core.api.tick.set(5_000);
+    if let Some(auto) = mark {
+        if auto {
+            let (pending, cancelled) = super::PendingFitWriteMark::new();
+            assert!(core.mark_if_idle(&window, cancelled));
+            pending.keep();
+        } else {
+            assert!(core.mark_programmatic_write(&window));
+        }
+    }
+    core.api.tick.set(now);
+    core.timed_event(EVENT_SYSTEM_MOVESIZESTART, H1, 0, 0, stamp);
+    core.api.defaults_for(H1, 10, 100, R2);
+    core.timed_event(EVENT_SYSTEM_MOVESIZEEND, H1, 0, 0, now as u32)
+}
+
+#[test]
+fn delayed_start_uses_event_clock_for_both_marks_and_runtime_cutoff() {
+    for mark in [Some(false), Some(true)] {
+        for stamp in [4_999, 6_200] {
+            assert!(
+                matches!(
+                    timed_move(7_000, stamp, mark).as_slice(),
+                    [ObservationEvent::GeometryChanged {
+                        source: wm_core::auto_fit_policy::GeometrySource::Unknown,
+                        ..
+                    }]
+                ),
+                "mark={mark:?}, stamp={stamp}"
+            );
+        }
+        assert!(matches!(
+            timed_move(7_000, 6_201, mark).as_slice(),
+            [ObservationEvent::ManualMoveSizeEnded {
+                started_at_ms: 6_201,
+                ..
+            }]
+        ));
+    }
+    assert!(matches!(
+        timed_move(7_000, 4_999, None).as_slice(),
+        [ObservationEvent::ManualMoveSizeEnded {
+            started_at_ms: 4_999,
+            ..
+        }]
+    ));
+}
+
+#[test]
+fn start_clock_wraps_and_untrusted_stamps_never_become_manual() {
+    let wrap = 1u64 << 32;
+    assert!(
+        matches!(timed_move(wrap + 30, u32::MAX - 5, None).as_slice(),
+        [ObservationEvent::ManualMoveSizeEnded { started_at_ms, .. }] if *started_at_ms == wrap - 6)
+    );
+    for (now, stamp) in [
+        (7_000, 0),
+        (7_000, 7_001),
+        (wrap + 30, 31),
+        (wrap + 30, 30 + (1u32 << 31)),
+    ] {
+        assert!(!timed_move(now, stamp, None)
+            .iter()
+            .any(|event| matches!(event, ObservationEvent::ManualMoveSizeEnded { .. })));
+    }
+}
+
+#[test]
+fn timed_start_honors_object_child_and_process_filters() {
+    use windows::Win32::UI::WindowsAndMessaging::EVENT_SYSTEM_MOVESIZESTART;
+    let fake = Fake::new();
+    fake.defaults_for(H1, 10, 100, R1);
+    let mut core = core_with(fake);
+    first_new(&core.handle_win_event(WinEventKind::Created, H1));
+    core.config.watched_process_id = 10;
+    for (object, child, pid) in [(-4, 0, 10), (0, 1, 10), (0, 0, 11)] {
+        core.api.set_pid(H1, pid);
+        core.timed_event(EVENT_SYSTEM_MOVESIZESTART, H1, object, child, 99_999);
+        assert!(!core.tracked_cloned(H1).unwrap().in_move_size);
+    }
+}

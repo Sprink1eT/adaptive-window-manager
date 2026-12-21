@@ -333,6 +333,11 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
             switch.generation += 1;
             switch.generation
         };
+        *self
+            .inner
+            .write_cutoffs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = manual::WriteCutoffs::new();
         #[cfg(windows)]
         if !self.retire_observer() {
             return false;

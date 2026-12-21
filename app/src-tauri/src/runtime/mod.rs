@@ -107,6 +107,7 @@ struct AppRuntimeInner<B: WindowBackend, S: StorePort> {
     demo_worker: Mutex<Option<std::thread::JoinHandle<()>>>,
     started: Mutex<bool>,
     restore_inflight: Mutex<()>,
+    write_cutoffs: Mutex<auto_fit::manual::WriteCutoffs<B::Identity>>,
     shutdown_requested: std::sync::atomic::AtomicBool,
     shutdown_complete: std::sync::OnceLock<()>,
 }
@@ -200,6 +201,7 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
                 demo_worker: Mutex::new(None),
                 started: Mutex::new(false),
                 restore_inflight: Mutex::new(()),
+                write_cutoffs: Mutex::new(auto_fit::manual::WriteCutoffs::new()),
                 shutdown_requested: std::sync::atomic::AtomicBool::new(false),
                 shutdown_complete: std::sync::OnceLock::new(),
             }),

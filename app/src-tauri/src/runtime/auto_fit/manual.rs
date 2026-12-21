@@ -9,6 +9,31 @@ use super::super::demo_actions::WindowBackend;
 use super::super::{store_error_kind, AppRuntime, StorePort};
 
 impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
+    /// 与手调分发共用 lifecycle，排队的结束事件只能在这里发布截止值之后写库。
+    pub(in crate::runtime) fn finish_write_protection(
+        &self,
+        identity: &B::Identity,
+        before_mark: u64,
+        marked: bool,
+    ) {
+        if !self.is_auto_fit_dev_enabled() {
+            return;
+        }
+        #[cfg(windows)]
+        let protection_ms =
+            wm_win::window_observation::ObservationConfig::default().programmatic_suppress_ms;
+        #[cfg(not(windows))]
+        let protection_ms = 1_200;
+        let end = self.inner.windows.tick_ms();
+        if !marked || end.saturating_sub(before_mark) >= protection_ms {
+            self.inner
+                .write_cutoffs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .record(identity.clone(), end.saturating_add(protection_ms));
+        }
+    }
+
     /// 手动调整结束：校验通过才写库并更新策略缓存；自动/撤销几何绝不入缓存。
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn auto_fit_on_manual_ended(
@@ -19,6 +44,7 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
         rect: Option<Rect>,
         display_state: DisplayState,
         source: GeometrySource,
+        started_at_ms: u64,
     ) {
         let serial = gate.window_id.raw();
         let skip = |reason: &str| {
@@ -36,6 +62,15 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
             GeometrySource::UndoRestore => return skip("geometry_from_undo"),
             GeometrySource::Programmatic => return skip("geometry_from_programmatic"),
             GeometrySource::Unknown => return skip("geometry_source_unknown"),
+        }
+        if self
+            .inner
+            .write_cutoffs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .overlaps(identity, started_at_ms)
+        {
+            return;
         }
         let Some(rect) = rect else {
             return skip("missing_geometry");
@@ -100,4 +135,56 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
             }
         }
     }
+}
+
+/// 只保留本代异常写入的最近截止值。容量溢出时丢弃最旧身份，保守拒绝此前已开始的周期。
+pub(in crate::runtime) struct WriteCutoffs<I> {
+    entries: std::collections::VecDeque<(I, u64)>,
+    evicted_until: Option<u64>,
+}
+
+impl<I: Eq> WriteCutoffs<I> {
+    pub(in crate::runtime) fn new() -> Self {
+        Self {
+            entries: Default::default(),
+            evicted_until: None,
+        }
+    }
+
+    fn record(&mut self, identity: I, until: u64) {
+        self.entries.retain(|(other, _)| other != &identity);
+        if self.entries.len() == 64 {
+            self.evicted_until = self.entries.pop_front().map(|(_, time)| time);
+        }
+        self.entries.push_back((identity, until));
+    }
+
+    fn overlaps(&mut self, identity: &I, start: u64) -> bool {
+        if self.evicted_until.is_some_and(|time| start <= time) {
+            return true;
+        }
+        let Some(index) = self.entries.iter().position(|(other, _)| other == identity) else {
+            return false;
+        };
+        if start <= self.entries[index].1 {
+            return true;
+        }
+        // 同一观察线程按顺序派发，每个实例同一时刻只有一个移动周期。
+        self.entries.remove(index);
+        false
+    }
+}
+
+#[test]
+fn bounded_cutoffs_cover_eviction_and_allow_later_cycles() {
+    let mut cutoffs = WriteCutoffs::new();
+    for id in 1..=65 {
+        cutoffs.record(id, id + 10);
+    }
+    assert_eq!(cutoffs.entries.len(), 64);
+    assert!(cutoffs.overlaps(&1, 11));
+    assert!(!cutoffs.overlaps(&1, 12));
+    assert!(cutoffs.overlaps(&65, 75));
+    assert!(!cutoffs.overlaps(&65, 76));
+    assert_eq!(cutoffs.entries.len(), 63);
 }

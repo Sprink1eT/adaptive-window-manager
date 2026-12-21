@@ -10,6 +10,7 @@ use super::types::{ObservationApi, ObservationEvent, ObservationSkipReason};
 impl<A: ObservationApi> ObservationCore<A> {
     pub(super) fn clear_move_cycle(&mut self, hwnd: HWND) {
         if let Some(tracked) = self.active.get_mut(&raw_hwnd(hwnd)) {
+            tracked.move_started_at_ms = 0;
             tracked.in_move_size = false;
             tracked.move_tainted_programmatic = false;
             for mark in &mut tracked.fit_write_marks {
@@ -93,6 +94,17 @@ impl<A: ObservationApi> ObservationCore<A> {
             Some(tracked) => tracked,
             None => return Vec::new(),
         };
+        // 回调可能排在保护期之后。低 32 位跨回绕时按差值还原，半圈以上无法分辨先后。
+        let started = match self.start_stamp.take() {
+            None => Some(now_ms),
+            Some(stamp) => {
+                let age = (now_ms as u32).wrapping_sub(stamp);
+                now_ms
+                    .checked_sub(u64::from(age))
+                    .filter(|_| stamp != 0 && age < (1 << 31))
+            }
+        };
+        let start_ms = started.unwrap_or_default();
         // 起点必须是同一已核实实例的实时正常矩形。
         let start = self.api.snapshot(hwnd).ok();
         let rect = start.and_then(|snapshot| {
@@ -117,13 +129,16 @@ impl<A: ObservationApi> ObservationCore<A> {
                 cycle.clear();
             }
             // 重复开始使来源不明，不能清掉既有程序写入污染。
-            current.move_tainted_programmatic |= current.in_move_size
+            current.move_tainted_programmatic |= started.is_none()
+                || current.in_move_size
                 || rect.is_none()
-                || (current.programmatic_until_ms != 0 && now_ms <= current.programmatic_until_ms);
+                || (current.programmatic_until_ms != 0
+                    && start_ms <= current.programmatic_until_ms);
             // 独立记录每个适配标记对本周期的影响；已取消的标记不再污染结束事件。
             for mark in &mut current.fit_write_marks {
-                mark.overlaps_move |= mark.suppresses(now_ms);
+                mark.overlaps_move |= mark.suppresses(start_ms);
             }
+            current.move_started_at_ms = start_ms;
             current.in_move_size = true;
             current.move_start_rect = rect;
             if rect.is_some() {
@@ -199,6 +214,7 @@ impl<A: ObservationApi> ObservationCore<A> {
                     app_key: attempt.app_key.clone(),
                     gate: make_gate(window.window_id, window.generation, build.app_id),
                     window,
+                    started_at_ms: tracked.move_started_at_ms,
                     source: GeometrySource::ManualCompleted,
                     rect: build.rect,
                     work_area: build.work_area,

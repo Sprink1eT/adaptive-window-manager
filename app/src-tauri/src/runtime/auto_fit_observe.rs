@@ -291,6 +291,7 @@ impl AppRuntime<super::ProductionWindowBackend, super::RealStore> {
                 rect,
                 display_state,
                 source,
+                started_at_ms,
                 ..
             } => {
                 self.auto_fit_on_manual_ended(
@@ -300,6 +301,7 @@ impl AppRuntime<super::ProductionWindowBackend, super::RealStore> {
                     *rect,
                     *display_state,
                     *source,
+                    *started_at_ms,
                 );
             }
             ObservationEvent::WindowDestroyed { window } => {
