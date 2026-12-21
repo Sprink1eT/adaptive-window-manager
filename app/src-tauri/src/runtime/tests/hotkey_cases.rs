@@ -405,6 +405,92 @@ fn onboarding_failed_save_revokes_observation_and_keeps_choice_open() {
         Some(false),
         "保存失败也必须停止本次会话的写窗"
     );
+    rig.store.fail_settings.store(false, Ordering::SeqCst);
+    assert!(runtime.commit_auto_fit_toggle(false));
+    assert_eq!(
+        runtime.auto_fit_tray_checked(),
+        Some(false),
+        "再点应重试保存关闭，不能意外重新开启"
+    );
+    assert_eq!(
+        rig.store.get_settings().unwrap().auto_fit_onboarding,
+        wm_store::AutoFitOnboarding::KeptOff
+    );
+}
+
+#[test]
+fn onboarding_queued_disable_and_failed_save_survive_exit() {
+    use std::sync::{atomic::Ordering, mpsc};
+    use wm_store::AutoFitOnboarding::{Enabled, KeptOff};
+    for queued in [true, false] {
+        let (runtime, rig) = build_runtime(LaunchMode::Normal, true);
+        runtime.set_auto_fit_authorized(false);
+        let path = std::env::temp_dir().join(format!(
+            "awm-280-{}-{queued}-{}.db",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        *rig.store.inner.lock().unwrap() = Some(SettingsStore::open(&path).unwrap());
+        rig.store
+            .set_settings(AppSettings {
+                auto_fit_onboarding: Enabled,
+                ..AppSettings::default()
+            })
+            .unwrap();
+        assert!(!runtime.begin_user_session(false));
+        assert_eq!(runtime.auto_fit_tray_checked(), Some(true));
+        if !queued {
+            rig.store.fail_settings.store(true, Ordering::SeqCst);
+            assert!(!runtime.commit_auto_fit_toggle(false));
+            rig.store.fail_settings.store(false, Ordering::SeqCst);
+        }
+        let guard = runtime.inner.auto_fit.lifecycle.lock().unwrap();
+        if queued {
+            runtime.request_auto_fit_toggle();
+        }
+        let (tx, rx) = mpsc::channel();
+        runtime.request_shutdown(move || tx.send(()).unwrap());
+        drop(guard);
+        rx.recv_timeout(std::time::Duration::from_secs(3)).unwrap();
+        let saved = SettingsStore::open(&path).unwrap().get_settings().unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(
+            saved.auto_fit_onboarding, KeptOff,
+            "退出不能遗失关闭意图，queued={queued}"
+        );
+    }
+}
+
+#[test]
+fn onboarding_early_open_is_deferred_and_read_failure_allows_retry() {
+    let (runtime, rig) = build_runtime(LaunchMode::Normal, true);
+    runtime.set_auto_fit_authorized(false);
+    assert!(!runtime.can_open_main_now());
+    assert!(!runtime.can_open_main_now());
+    let mut db = rig.store.inner.lock().unwrap().take().unwrap();
+    assert!(
+        runtime.begin_user_session(false),
+        "读取失败后允许用户在主窗重试"
+    );
+    assert!(runtime.finish_menu_setup());
+    assert!(!runtime.finish_menu_setup());
+    assert!(runtime.can_open_main_now());
+    assert_eq!(runtime.auto_fit_tray_checked(), None);
+    db.set_settings(AppSettings {
+        auto_fit_onboarding: wm_store::AutoFitOnboarding::Enabled,
+        ..AppSettings::default()
+    })
+    .unwrap();
+    *rig.store.inner.lock().unwrap() = Some(db);
+    runtime.read_main_settings().unwrap();
+    assert_eq!(
+        runtime.auto_fit_tray_checked(),
+        Some(false),
+        "恢复时只允许手动打开，不能由查询触发写窗"
+    );
 }
 
 #[test]

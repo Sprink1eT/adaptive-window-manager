@@ -44,6 +44,19 @@ describe("首次启动介绍", () => {
     },
   );
 
+  it("首次读取设置失败时可重试，读取成功前不提交选择", async () => {
+    const settings = new MockIpcClient();
+    vi.spyOn(settings, "getSettings").mockRejectedValueOnce(new Error("unavailable"));
+    const write = vi.spyOn(settings, "setSettings");
+    open(settings);
+    await act(flush);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "重新读取" }));
+    await act(flush);
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "保持关闭" }));
+    expect(write).not.toHaveBeenCalled();
+  });
+
   it("旧后端忽略选择或保存失败时不冒充成功，仍能选择保持关闭", async () => {
     const settings = new MockIpcClient();
     const write = vi.spyOn(settings, "setSettings")

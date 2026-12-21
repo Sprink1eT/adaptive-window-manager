@@ -380,9 +380,14 @@ pub fn apply_tray_presentation(
     presentation: &TrayPresentation,
     icons: &TrayIcons,
     auto_fit_checked: Option<bool>,
+    retry_disable: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let menu = build_tray_menu(handle, presentation, auto_fit_checked)?;
-    let tooltip = tray_tooltip(presentation, auto_fit_checked);
+    let menu = build_tray_menu(handle, presentation, auto_fit_checked, retry_disable)?;
+    let tooltip = if retry_disable {
+        "自动适配仅本次关闭，请在托盘菜单重试保存".to_owned()
+    } else {
+        tray_tooltip(presentation, auto_fit_checked)
+    };
     {
         let tray = handle
             .tray_by_id(TRAY_ID)
@@ -416,6 +421,7 @@ pub fn register_tray_refresh_callback(
                 &presentation,
                 &icons,
                 snapshot.auto_fit_checked,
+                snapshot.retry_disable,
             ) {
                 crate::append_log(&format!("tray presentation refresh failed: {error}"));
             }
@@ -478,7 +484,9 @@ pub(crate) fn dispatch_tray_menu_event(
         TrayDispatch::OpenMain => {
             // 用户主动点击：本回调已在主线程，直接建窗（若不存在）并聚焦，
             // 与失败提示 open_main_for_undo 共用同一原生开窗核心；不走退出门。
-            runtime.open_main_window_direct();
+            if runtime.can_open_main_now() {
+                runtime.open_main_window_direct();
+            }
         }
         TrayDispatch::Quit => {
             gate.request_exit(ExitTrigger::TrayMenu);
@@ -497,7 +505,7 @@ pub fn setup_tray(
     presentation: &TrayPresentation,
     auto_fit_checked: Option<bool>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let menu = build_tray_menu(app.handle(), presentation, auto_fit_checked)?;
+    let menu = build_tray_menu(app.handle(), presentation, auto_fit_checked, false)?;
     TrayIconBuilder::with_id(TRAY_ID)
         .menu(&menu)
         .tooltip(presentation.tooltip)
@@ -509,7 +517,7 @@ pub fn setup_tray(
             dispatch_tray_menu_event(&runtime, &gate, event.id().as_ref());
         })
         .build(app)?;
-    apply_tray_presentation(app.handle(), presentation, &icons, auto_fit_checked)?;
+    apply_tray_presentation(app.handle(), presentation, &icons, auto_fit_checked, false)?;
     Ok(())
 }
 
@@ -568,7 +576,9 @@ pub fn spawn_tray_registration_watcher(
                     crate::append_log("tray ready: registration confirmed");
                     // 用户必须先能从托盘关闭适配。存储读取和启动观察都留在后台。
                     let runtime = app_handle.state::<ProductionRuntime>();
-                    if runtime.begin_user_session(autostart) && !gate.is_exiting() {
+                    let welcome = runtime.begin_user_session(autostart);
+                    let requested = runtime.finish_menu_setup();
+                    if (welcome || requested) && !gate.is_exiting() {
                         runtime.open_main_window();
                     }
                     break;

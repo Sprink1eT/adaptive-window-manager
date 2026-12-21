@@ -377,7 +377,8 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
             return false;
         }
         let Ok(response) = self.get_settings_ipc() else {
-            return false;
+            // 读取暂时失败时由介绍页显示重试，不声称已经确认过。
+            return true;
         };
         let choice = response.settings.auto_fit_onboarding;
         if choice == IpcAutoFitOnboarding::Unseen {
@@ -390,6 +391,23 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
         drop(guard);
         self.refresh_user_switch();
         false
+    }
+
+    /// 启动读取失败后，主窗重试若发现已有选择，只恢复托盘入口。查询不能启动观察。
+    pub(crate) fn read_main_settings(&self) -> Result<GetSettingsResponse, IpcError> {
+        let state = &self.inner.auto_fit;
+        let guard = state.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
+        let saved = self.get_settings_ipc()?;
+        if !self.shutting_down()
+            && state.user_session.get().is_some()
+            && !self.auto_fit_authorized()
+            && saved.settings.auto_fit_onboarding != IpcAutoFitOnboarding::Unseen
+        {
+            *state.authorized.lock().unwrap_or_else(|e| e.into_inner()) = true;
+            drop(guard);
+            self.refresh_user_switch();
+        }
+        Ok(saved)
     }
 
     /// UI 只能首次确认。后续更改走原生托盘，迟到的初始化响应不能覆盖更新的选择。

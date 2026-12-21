@@ -358,7 +358,7 @@ pub async fn get_settings(
     require_main_caller(&window)?;
     let _request: EmptyRequest = parse_request(request)?;
     let runtime = runtime.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || runtime.get_settings_ipc())
+    tauri::async_runtime::spawn_blocking(move || runtime.read_main_settings())
         .await
         .map_err(|_| IpcError::internal())?
 }

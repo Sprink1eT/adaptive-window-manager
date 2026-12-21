@@ -73,6 +73,7 @@ pub(crate) fn build_tray_menu(
     handle: &tauri::AppHandle<tauri::Wry>,
     presentation: &TrayPresentation,
     auto_fit_checked: Option<bool>,
+    retry_disable: bool,
 ) -> Result<Menu<tauri::Wry>, tauri::Error> {
     let plan = tray_menu_plan(presentation, auto_fit_checked);
     let mut items: Vec<Box<dyn IsMenuItem<tauri::Wry>>> = Vec::with_capacity(plan.len());
@@ -82,7 +83,11 @@ pub(crate) fn build_tray_menu(
                 items.push(Box::new(CheckMenuItem::with_id(
                     handle,
                     MENU_ID_AUTO_FIT,
-                    LABEL_AUTO_FIT,
+                    if retry_disable {
+                        "自动适配仅本次关闭，点此重试保存"
+                    } else {
+                        LABEL_AUTO_FIT
+                    },
                     true,
                     *checked,
                     None::<&str>,

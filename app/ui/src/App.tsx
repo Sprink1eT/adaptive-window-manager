@@ -17,20 +17,33 @@ export interface AppProps {
 
 export function App({ autoFit, undo, settings: settingsClient }: AppProps) {
   const [settings, setSettings] = useState<Settings | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     if (!settingsClient) return;
     let active = true;
     void settingsClient.getSettings().then((response) => {
       if (active) setSettings(response.settings);
-    }).catch(() => undefined);
+    }).catch(() => {
+      if (active) setFailed(true);
+    });
     return () => { active = false; };
-  }, [settingsClient]);
+  }, [settingsClient, attempt]);
   // 旧版本与新库都可能省略这个可选字段。读取失败则保留关闭状态。
   const ask = settings && (settings.autoFitOnboarding ?? "unseen") === "unseen";
   return (
     <>
       <main className="app-shell" inert={!!ask}>
         <h1 className="page-title">常规</h1>
+        {failed && (
+          <div role="alert" className="card card--attention">
+            <p className="card-body">暂时无法读取自动适配设置。</p>
+            <button type="button" className="button button--secondary" onClick={() => {
+              setFailed(false);
+              setAttempt((value) => value + 1);
+            }}>重新读取</button>
+          </div>
+        )}
         <UndoPanel actions={undo} />
         <AutoFitStatusCard client={autoFit} />
       </main>
