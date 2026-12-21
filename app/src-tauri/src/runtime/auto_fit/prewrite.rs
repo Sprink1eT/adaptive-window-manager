@@ -258,6 +258,7 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
             return skip("undo_busy");
         };
         // 先登记撤销再标记自写。若标记期间发生暂停，撤销待决组按未写入结束。
+        let before_mark = self.inner.windows.tick_ms();
         let Some(finish_mark) = mark_if_idle(&identity) else {
             let _ = self.lock_undo().finish_fit(&token, &identity, false);
             return skip("interaction_unknown");
@@ -273,6 +274,7 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
             .inner
             .windows
             .write_snapshot_no_restore(&snapshot, target);
+        self.finish_write_protection(&identity, before_mark, true);
         let affected = outcome.counts_as_affected;
         let (state, bound_group, undo_finish_ok) = {
             let mut undo = self.lock_undo();

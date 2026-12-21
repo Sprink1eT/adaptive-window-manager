@@ -36,6 +36,7 @@ pub(super) struct TrackedWindow {
     pub(super) hidden: bool,
     pub(super) launch_wait: Option<super::launch::LaunchWait>,
     pub(super) hidden_create_at: Option<u64>,
+    pub(super) move_started_at_ms: u64,
     pub(super) in_move_size: bool,
     pub(super) move_tainted_programmatic: bool,
     pub(super) move_start_rect: Option<Rect>,

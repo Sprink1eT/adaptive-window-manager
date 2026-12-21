@@ -54,6 +54,7 @@ impl<A: ObservationApi> ObservationCore<A> {
             hidden: false,
             hidden_create_at: None,
             launch_wait: None,
+            move_started_at_ms: 0,
             in_move_size: false,
             move_tainted_programmatic: false,
             move_start_rect: None,

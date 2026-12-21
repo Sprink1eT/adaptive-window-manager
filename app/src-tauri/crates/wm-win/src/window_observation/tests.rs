@@ -371,3 +371,24 @@ fn seed_existing_windows_are_never_reported_as_new() {
         ObservationSkipReason::ReshownExistingWindow
     );
 }
+
+#[test]
+fn completed_move_preserves_the_start_clock() {
+    let fake = Fake::new();
+    fake.defaults_for(H1, 10, 100, R1);
+    let mut core = core_with(fake);
+    first_new(&core.handle_win_event(WinEventKind::Created, H1));
+    core.api.tick.set(120_000);
+    core.handle_win_event(WinEventKind::MoveSizeStart, H1);
+    core.api.defaults_for(H1, 10, 100, R2);
+    core.api.tick.set(125_000);
+    assert!(matches!(
+        core.handle_win_event(WinEventKind::MoveSizeEnd, H1)
+            .as_slice(),
+        [ObservationEvent::ManualMoveSizeEnded {
+            started_at_ms: 120_000,
+            ended_at_ms: 125_000,
+            ..
+        }]
+    ));
+}

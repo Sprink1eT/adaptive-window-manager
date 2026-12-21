@@ -10,6 +10,7 @@ use super::types::{ObservationApi, ObservationEvent, ObservationSkipReason};
 impl<A: ObservationApi> ObservationCore<A> {
     pub(super) fn clear_move_cycle(&mut self, hwnd: HWND) {
         if let Some(tracked) = self.active.get_mut(&raw_hwnd(hwnd)) {
+            tracked.move_started_at_ms = 0;
             tracked.in_move_size = false;
             tracked.move_tainted_programmatic = false;
             for mark in &mut tracked.fit_write_marks {
@@ -100,6 +101,7 @@ impl<A: ObservationApi> ObservationCore<A> {
             for mark in &mut current.fit_write_marks {
                 mark.overlaps_move |= mark.suppresses(now_ms);
             }
+            current.move_started_at_ms = now_ms;
             current.in_move_size = true;
             current.move_start_rect = rect;
             if rect.is_some() {
@@ -170,6 +172,7 @@ impl<A: ObservationApi> ObservationCore<A> {
                     app_key: attempt.app_key.clone(),
                     gate: make_gate(window.window_id, window.generation, build.app_id),
                     window,
+                    started_at_ms: tracked.move_started_at_ms,
                     source: GeometrySource::ManualCompleted,
                     rect: build.rect,
                     work_area: build.work_area,

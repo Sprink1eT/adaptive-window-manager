@@ -170,6 +170,8 @@ pub enum ObservationEvent {
         work_area: Option<Rect>,
         display_state: DisplayState,
         signals: InteractionSignals,
+        /// 与结束时刻同源，用于排除排队期间才完成的写入。
+        started_at_ms: u64,
         ended_at_ms: u64,
     },
     /// 几何变化及其来源归类（拖动进行中/程序性/不明）；不满足手动完成条件时

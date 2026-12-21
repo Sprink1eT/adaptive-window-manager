@@ -459,9 +459,15 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
         }
         // 无观察器、未跟踪或通信失败都可能返回 false，不能因此剥夺撤销权，
         // 也不能据此认定后续事件来源可靠。
-        let _ = self.inner.windows.mark_programmatic_identity(identity);
+        let before_mark = self.inner.windows.tick_ms();
+        let marked = self.inner.windows.mark_programmatic_identity(identity);
         // 标记可能等待观察线程，退出后不得再发出新写入。
-        (!self.shutting_down()).then(write)
+        if self.shutting_down() {
+            return None;
+        }
+        let result = write();
+        self.finish_write_protection(identity, before_mark, marked);
+        Some(result)
     }
 }
 
