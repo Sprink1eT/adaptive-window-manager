@@ -237,7 +237,6 @@ fn shell_surfaces_self_and_uncertain_host_are_excluded_but_explorer_folder_is_el
         "Shell_SecondaryTrayWnd",
         "TaskSwitcherWnd",
         "MultitaskingViewFrame",
-        "Windows.UI.Core.CoreWindow",
         "NotificationCenter",
     ] {
         assert!(classify(class, &app) == Err(Target::Excluded));
@@ -385,7 +384,10 @@ fn fullscreen_precedes_unverified_privacy_and_permissions_except_for_shell_surfa
     let denied = ProcessNameQuery::AccessDenied { last_error: 5 };
     let probe = |class: &str, app: &ProcessNameQuery, independent| {
         native::candidate(
-            native::classify(pid, class, app, &[]),
+            pid,
+            Some(class),
+            app,
+            &[],
             || native::permission(independent, true, Some(false), WindowState::Normal),
             || native::check_screen(&snapshot(101), false, || Some(screen)),
         )
@@ -407,4 +409,38 @@ fn fullscreen_during_last_permission_check_is_still_a_cancellation() {
     reader.next_verdict.set(Some(Ok(false)));
     reader.verdict = Err(Target::FullscreenBlocked);
     assert!(source.event_with(&reader, POLICY) == Some(Target::FullscreenBlocked));
+}
+
+#[test]
+fn unavailable_class_does_not_prove_shell_or_selection_eligibility() {
+    check_uncertain_class(None);
+}
+
+#[test]
+fn generic_class_does_not_prove_shell_or_selection_eligibility() {
+    check_uncertain_class(Some("Windows.UI.Core.CoreWindow"));
+}
+
+fn check_uncertain_class(class: Option<&str>) {
+    let pid = std::process::id().wrapping_add(1);
+    let probe = |owner, class, name: &str, full| {
+        native::candidate(
+            owner,
+            class,
+            &process(name),
+            &[],
+            || Ok(()),
+            || {
+                if full {
+                    Err(Target::FullscreenBlocked)
+                } else {
+                    Ok(())
+                }
+            },
+        )
+    };
+    assert!(probe(pid, class, "app.exe", true) == Err(Target::FullscreenBlocked));
+    assert!(probe(pid, class, "app.exe", false) == Err(Target::Unknown));
+    assert!(probe(pid, class, "shellexperiencehost.exe", true) == Err(Target::Excluded));
+    assert!(probe(std::process::id(), class, "app.exe", true) == Err(Target::Excluded));
 }

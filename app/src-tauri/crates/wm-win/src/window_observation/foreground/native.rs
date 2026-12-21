@@ -38,11 +38,14 @@ impl Reader for Windows {
         if unsafe { hwnd == GetDesktopWindow() || hwnd == GetShellWindow() } {
             return Err(Target::Desktop);
         }
-        let class = class_name(hwnd).ok_or(Target::Unknown)?;
+        let class = class_name(hwnd);
         let process = query_window_process_name(hwnd, id);
         let api = NativeObservationApi;
         let protected = candidate(
-            classify(id.pid(), &class, &process, policy.local_only_apps),
+            id.pid(),
+            class.as_deref(),
+            &process,
+            policy.local_only_apps,
             || {
                 permission(
                     api.independent_top_level(hwnd, id),
@@ -66,10 +69,14 @@ impl Reader for Windows {
 }
 
 pub(super) fn candidate(
-    classification: Result<bool, Target>,
+    pid: u32,
+    class: Option<&str>,
+    process: &ProcessNameQuery,
+    apps: &[String],
     permitted: impl FnOnce() -> Result<(), Target>,
     screen: impl FnOnce() -> Result<(), Target>,
 ) -> Result<bool, Target> {
+    let classification = classify(pid, class.unwrap_or_default(), process, apps);
     // 桌面、系统界面与适窗自身始终跳过。其余前台即使无法入组，
     // 也必须先处理无法继续显示提示的真全屏，避免静默收集。
     if matches!(classification, Err(Target::Desktop | Target::Excluded)) {
@@ -97,7 +104,7 @@ pub(super) fn classify(
     process: &ProcessNameQuery,
     apps: &[String],
 ) -> Result<bool, Target> {
-    if pid == 0 || class.is_empty() {
+    if pid == 0 {
         return Err(Target::Unknown);
     }
     if pid == std::process::id() {
@@ -116,7 +123,6 @@ pub(super) fn classify(
         | "taskswitcherwnd"
         | "multitaskingviewframe"
         | "xamlexplorerhostislandwindow"
-        | "windows.ui.core.corewindow"
         | "alttabwnd"
         | "alttab_view"
         | "notificationcenter"
@@ -141,6 +147,10 @@ pub(super) fn classify(
         // 共享宿主的名字不能证明实际应用的隐私状态。
         "applicationframehost.exe" => return Err(Target::Unknown),
         _ => {}
+    }
+    // 类名缺失或仅能证明是通用宿主时，既不能据此排除为系统界面，也不能入组。
+    if class.is_empty() || class == "windows.ui.core.corewindow" {
+        return Err(Target::Unknown);
     }
     match evaluate_privacy_check(process, apps) {
         PrivacyCheckVerdict::Allowed => Ok(false),
