@@ -15,7 +15,9 @@ npm run tauri -- build --bundles nsis --config ../tools/appnotification_probe/ta
 Pop-Location
 ```
 
-先用 7-Zip 在空目录解出 `AdaptiveWM-Probe283_*-setup.exe` 中的 `probe283/`，与 `tools/appnotification_probe/target/nsis/` 逐文件比对哈希。只启动解出的 `appnotification-probe.exe`。不要在已有适窗安装的电脑上运行安装器。完整安装测试应使用干净的独立 Windows 环境。
+先用 7-Zip 在空目录解出 `AdaptiveWM-Probe283_*-setup.exe` 中的 `probe283/`，核对该子目录仅有探针、两份 DLL 和 `license.txt`，与 `tools/appnotification_probe/target/nsis/` 逐文件比对哈希。用 `dumpbin /dependents` 检查每个 EXE 和 DLL 的普通及延迟导入，均不应依赖 `VCRUNTIME140.dll`。只启动解出的 `appnotification-probe.exe`。不要在已有适窗安装的电脑上运行安装器。完整安装测试应使用干净的独立 Windows 环境。
+
+同一路径禁止并发注册。`--register` 和 `--show` 在获取 SDK 身份前独占新建同目录的 `appnotification-probe.instance`，直至注销后释放。遇到已有文件或目录不可写会直接退出。Windows 在关闭句柄时自动删除本轮新建的文件。
 
 | 参数 | 观察结果 |
 | --- | --- |
@@ -36,6 +38,16 @@ Pop-Location
 
 Windows 10.0.26300 x64。同一份已嵌入清单的诊断程序在低完整性沙箱下 `IsSupported=true`，`Default()` 返回 `0x80070005`。普通用户中完整性下 `Default()` 与回调绑定成功。[SDK 获取未打包身份](https://github.com/microsoft/WindowsAppSDK/blob/v2.7.2/dev/AppNotifications/AppNotificationUtility.cpp#L43-L95)时可能以写权限打开 HKCU。仅带 Foundation 时 `Register` 以 `0xC06D007E` 退出，同一目录只补充 FrameworkUdk 之后成功注册并注销。
 
-专用 Tauri NSIS 包（4,287,887 字节）解出探针目录下四个文件，哈希与打包输入逐一相符。同机保留旧暂存文件后重建常规 NSIS（3,419,997 字节），文件清单中没有这两份 DLL、探针或旧资源目录。解包后的 `--register` 验证成功，`setting=0`、`initial_history=0`、`unregister_all=Ok(())`，退出码 0。该应用 GUID 对应的注册键已移除，SDK 生成的路径到 NotificationGUID 映射仍存在。
+### 旧版桌面记录
+
+提交 `b877067`，NSIS 解出的探针 EXE SHA-256 为 `2465AAEEE8084E4F35127A3848F2648129B5D54EA51F166BD910C9FA50F2F951`。旧版依赖 `VCRUNTIME140.dll`，仅能作为本机记录。
+
+- 专用 NSIS 包解出的探针目录四个文件与输入哈希相符。保留旧暂存文件后重建常规 NSIS，清单没有这两份 DLL、探针或旧资源目录。
+- `--register` 得到 `setting=0`、`initial_history=0`、`unregister_all=Ok(())`，退出码 0。该应用 GUID 对应的注册键已移除，SDK 生成的路径到 NotificationGUID 映射仍存在。
+- 单次 `--show` 记录显示注册成功、历史初始为空、`verified_step=0/1/2`、`removed_by_tag=true`。可以确认按 Tag 删除和同 Tag/Group 更新后的历史回读。没有取得按钮点击证据，也未保留该轮最终清理输出。进程已退出，测量锁已释放。
+
+### 静态链接版只完成离线检查
+
+复用 Tauri 的 `static_vcruntime 3.0.0`。解包探针 EXE SHA-256 为 `21A61A34684B224FF66E6FC1A5E649345FF4F9FF8B510C2223BC19E05565BEB7`。暂存目录另放测试文件后，专用包的探针目录仍只有指定四文件，哈希与输入一致。两个 EXE 和两份 DLL 的普通及延迟导入均无动态 VC++ 运行库。探针内嵌清单含两个激活类和 `asInvoker`。新版没有启动，旧版运行结果不计入新版验收。
 
 尚未在干净系统实际安装、验证 Tauri 主进程生命周期或调用真实撤销与失败处理。#283 仍未通过，#277 继续后置。

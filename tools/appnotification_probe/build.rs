@@ -1,6 +1,8 @@
 use std::{env, path::PathBuf};
 
 fn main() {
+    // 和 Tauri 主程序一致，干净系统无需另装 VC++ 运行库。
+    static_vcruntime::metabuild();
     let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let metadata = root.join("target/metadata/Microsoft.Windows.AppNotifications.winmd");
     assert!(

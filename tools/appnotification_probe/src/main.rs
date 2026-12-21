@@ -26,6 +26,18 @@ fn show_requested(args: &[std::ffi::OsString]) -> Result<Option<bool>> {
     }
 }
 
+fn acquire_instance(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    // 只创建新文件，最后一个句柄关闭时由 Windows 删除，已有文件一律不动。
+    const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .share_mode(0)
+        .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
+        .open(path)
+}
+
 fn main() -> Result<()> {
     if !AppNotificationManager::IsSupported()? {
         return Err("AppNotificationManager unsupported".into());
@@ -36,6 +48,10 @@ fn main() -> Result<()> {
         return Ok(());
     };
 
+    // 同路径共用 SDK 身份，第二个进程不能注销仍在等点击的第一个进程。
+    let path = std::env::current_exe()?.with_extension("instance");
+    let _instance = acquire_instance(&path)
+        .map_err(|error| format!("cannot acquire exclusive probe instance: {error}"))?;
     let manager = AppNotificationManager::Default()?;
     println!("manager=ok");
     let (sender, receiver) = mpsc::sync_channel(1);
@@ -159,4 +175,17 @@ fn only_a_single_explicit_show_flag_can_send() {
     assert_eq!(show_requested(&["--show".into()]).unwrap(), Some(true));
     assert!(show_requested(&["--show".into(), "--register".into()]).is_err());
     assert!(show_requested(&["----AppNotificationActivated:".into()]).is_err());
+}
+
+#[test]
+fn concurrent_registration_is_excluded_until_the_first_handle_closes() {
+    let path = std::env::current_exe()
+        .unwrap()
+        .with_extension(format!("test-instance-{}", std::process::id()));
+    let first = acquire_instance(&path).unwrap();
+    assert!(acquire_instance(&path).is_err());
+    drop(first);
+    assert!(!path.exists());
+    drop(acquire_instance(&path).unwrap());
+    assert!(!path.exists());
 }

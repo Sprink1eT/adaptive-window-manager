@@ -11,4 +11,5 @@ windows-future = "0.101"
 windows-time = "0.101"
 
 [build-dependencies]
+static_vcruntime = "=3.0.0"
 windows-bindgen = "0.104"
