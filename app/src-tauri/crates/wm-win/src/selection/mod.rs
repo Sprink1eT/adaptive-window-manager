@@ -9,6 +9,14 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use wm_core::auto_fit_policy::WindowInstance;
 use wm_core::selection::{Event, Groups, Phase, Selection, Setup, Snapshot, Target, Update};
 
+/// 选择专用的独占接收者。裸句柄或借用常驻引擎都不能保证退役。
+pub trait SelectionBackend: HotkeyBackend {
+    /// 立即永久停用接收者，移交所有注销失败的 ID 并尝试销毁接收者。
+    /// 只有已确认全部释放才返回 true。否则必须由比会话长寿的所有者
+    /// 保留接收者及 ID、上报并接管清理，即使调用来自 Drop 也不得丢失。
+    fn retire_receiver(&mut self, failed_ids: Vec<i32>) -> bool;
+}
+
 /// 平台调用均在同一线程，不得重入。所有异步回调在源头绑定会话和轮次。
 pub trait SelectionHost {
     /// 单调毫秒，绝不使用排队时刻或墙钟。
@@ -41,21 +49,24 @@ pub enum Input {
 #[must_use]
 pub struct Outcome {
     pub update: Update,
-    /// 非零表示平台未确认释放，宿主须重试清理或销毁专用消息窗口。
+    /// 曾有注销失败，专用接收者已永久停用，即使兜底清理成功也不能复用。
+    pub receiver_retired: bool,
+    /// 退役时未确认释放、已移交接收者所有者的键数。
     pub unreleased_keys: usize,
 }
 
 /// 每个会话独占一个专用消息接收者，绝不能与常驻 HotkeyEngine 共用 ID 空间。
-pub struct SelectionSession<B: HotkeyBackend, H: SelectionHost> {
+pub struct SelectionSession<B: SelectionBackend, H: SelectionHost> {
     selection: Selection,
     backend: B,
     host: H,
     next_id: i32,
     held: Vec<(i32, VIRTUAL_KEY)>,
     closed: bool,
+    retired: Option<usize>,
 }
 
-impl<B: HotkeyBackend, H: SelectionHost> SelectionSession<B, H> {
+impl<B: SelectionBackend, H: SelectionHost> SelectionSession<B, H> {
     pub fn new(backend: B, host: H) -> Self {
         Self {
             selection: Selection::default(),
@@ -64,6 +75,7 @@ impl<B: HotkeyBackend, H: SelectionHost> SelectionSession<B, H> {
             next_id: MIN_HOTKEY_ID,
             held: vec![],
             closed: false,
+            retired: None,
         }
     }
 
@@ -74,11 +86,8 @@ impl<B: HotkeyBackend, H: SelectionHost> SelectionSession<B, H> {
     fn outcome(&self, update: Update) -> Outcome {
         Outcome {
             update,
-            unreleased_keys: if self.snapshot().is_none() {
-                self.held.len()
-            } else {
-                0
-            },
+            receiver_retired: self.retired.is_some(),
+            unreleased_keys: self.retired.unwrap_or(0),
         }
     }
 
@@ -105,9 +114,20 @@ impl<B: HotkeyBackend, H: SelectionHost> SelectionSession<B, H> {
 
     fn release(&mut self) {
         self.host.stop_timer();
-        self.held
-            .retain(|&(id, _)| self.backend.unregister(id).is_err());
+        let failed_ids: Vec<_> = self
+            .held
+            .drain(..)
+            .map(|(id, _)| id)
+            .filter(|&id| self.backend.unregister(id).is_err())
+            .collect();
         self.host.release_hint();
+        if !failed_ids.is_empty() {
+            // 退役可能已销毁消息窗口，此后连 shutdown / Drop 也不能再用旧 ID 注销。
+            self.closed = true;
+            let count = failed_ids.len();
+            let released = self.backend.retire_receiver(failed_ids);
+            self.retired = Some(if released { 0 } else { count });
+        }
     }
 
     pub fn start(&mut self, first: Target, groups: &mut Groups) -> Outcome {
@@ -126,15 +146,6 @@ impl<B: HotkeyBackend, H: SelectionHost> SelectionSession<B, H> {
                 changed: None,
                 notice: Some(reason),
             });
-        }
-        if !self.held.is_empty() {
-            self.release();
-            if !self.held.is_empty() {
-                return self.outcome(Update {
-                    changed: None,
-                    notice: Some(wm_core::selection::Notice::PartialKeys),
-                });
-            }
         }
         let setup = self.setup();
         let update = self
@@ -209,20 +220,17 @@ impl<B: HotkeyBackend, H: SelectionHost> SelectionSession<B, H> {
         self.outcome(update)
     }
 
-    /// 在销毁专用消息窗口前调用。可重试平台尚未确认的注销。
+    /// 在销毁专用消息窗口前调用。已退役的接收者由其所有者独占清理。
     pub fn shutdown(&mut self, groups: &mut Groups) -> Outcome {
         self.closed = true;
         if let Some(snapshot) = self.snapshot() {
             return self.handle(snapshot.round, Input::Cancel, groups);
         }
-        if !self.held.is_empty() {
-            self.release();
-        }
         self.outcome(Update::default())
     }
 }
 
-impl<B: HotkeyBackend, H: SelectionHost> Drop for SelectionSession<B, H> {
+impl<B: SelectionBackend, H: SelectionHost> Drop for SelectionSession<B, H> {
     fn drop(&mut self) {
         if self.snapshot().is_some() || !self.held.is_empty() {
             self.release();

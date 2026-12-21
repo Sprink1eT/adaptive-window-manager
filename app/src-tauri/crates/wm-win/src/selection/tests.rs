@@ -18,12 +18,15 @@ struct Keys {
     active: HashMap<u32, i32>,
     attempts: usize,
     conflict: Option<VIRTUAL_KEY>,
-    stuck: Option<i32>,
+    stuck: Vec<i32>,
+    retired_ids: Option<Vec<i32>>,
+    fail_retirement: bool,
 }
 
 impl HotkeyBackend for &mut Keys {
     fn register(&mut self, id: i32, modifiers: u32, vk: u32) -> Result<(), u32> {
         assert_eq!(modifiers, MOD_NOREPEAT.0);
+        assert!(self.retired_ids.is_none());
         self.attempts += 1;
         if self.conflict.is_some_and(|key| u32::from(key.0) == vk) {
             return Err(1409);
@@ -33,12 +36,28 @@ impl HotkeyBackend for &mut Keys {
     }
 
     fn unregister(&mut self, id: i32) -> Result<(), u32> {
-        if self.stuck == Some(id) {
+        assert!(self.retired_ids.is_none());
+        if self.stuck.contains(&id) {
             return Err(5);
         }
         assert!(self.active.values().any(|&key| key == id));
         self.active.retain(|_, key| *key != id);
         Ok(())
+    }
+}
+
+impl SelectionBackend for &mut Keys {
+    fn retire_receiver(&mut self, failed_ids: Vec<i32>) -> bool {
+        assert_eq!(self.active.len(), failed_ids.len());
+        assert!(failed_ids
+            .iter()
+            .all(|id| self.active.values().any(|v| v == id)));
+        assert!(self.retired_ids.replace(failed_ids).is_none());
+        if self.fail_retirement {
+            return false;
+        }
+        self.active.clear();
+        true
     }
 }
 
@@ -341,23 +360,112 @@ fn loss_of_hint_timer_or_all_members_cancels_before_delivery() {
 }
 
 #[test]
-fn unregister_failure_is_reported_and_blocks_new_registration_until_retry() {
+fn unregister_failure_retires_the_receiver_before_returning() {
+    for case in ["cancel", "partial", "confirm", "first_timer", "shutdown"] {
+        let mut rig = Rig::default();
+        let mut s = rig.session();
+        let mut groups = vec![];
+        s.backend.stuck = vec![MIN_HOTKEY_ID];
+        let out = match case {
+            "partial" => {
+                s.backend.conflict = Some(VK_ESCAPE);
+                s.start(window(1), &mut groups)
+            }
+            "first_timer" => {
+                s.host.fail_timer = true;
+                s.start(window(1), &mut groups)
+            }
+            "shutdown" => {
+                start(&mut s, &mut groups);
+                s.shutdown(&mut groups)
+            }
+            "cancel" => {
+                let r = start(&mut s, &mut groups);
+                s.handle(r, Input::Cancel, &mut groups)
+            }
+            "confirm" => {
+                let r = start(&mut s, &mut groups);
+                let _ = s.handle(r, Input::Foreground(window(2)), &mut groups);
+                s.host
+                    .targets
+                    .extend([(id(1), window(1)), (id(2), window(2))]);
+                s.handle(r, press(&s, VK_RETURN), &mut groups)
+            }
+            _ => unreachable!(),
+        };
+        match case {
+            "partial" => {
+                assert_eq!(out.update.notice, Some(Notice::PartialKeys));
+                assert_eq!(out.update.changed, None);
+            }
+            "confirm" => {
+                assert_eq!(out.update.changed.unwrap().phase, Phase::Confirmed);
+                assert_eq!(groups, [vec![id(1), id(2)]]);
+            }
+            _ => assert_eq!(out.update.changed.unwrap().phase, Phase::Cancelled),
+        }
+        assert_eq!(s.backend.retired_ids, Some(vec![MIN_HOTKEY_ID]), "{case}");
+        assert!(out.receiver_retired);
+        assert_eq!(out.unreleased_keys, 0);
+        assert_clean(&s);
+        s.backend.stuck.clear();
+        assert_eq!(s.start(window(1), &mut groups).update, Update::default());
+        assert_eq!(s.backend.attempts, 3);
+        let closed = s.shutdown(&mut groups);
+        assert!(closed.receiver_retired);
+        assert_eq!(closed.unreleased_keys, 0);
+    }
+}
+
+#[test]
+fn failed_retirement_hands_all_unreleased_ids_to_owner_even_on_drop() {
+    for direct_drop in [true, false] {
+        let mut rig = Rig::default();
+        let mut s = rig.session();
+        let mut groups = vec![];
+        let r = start(&mut s, &mut groups);
+        let ids = vec![MIN_HOTKEY_ID, MIN_HOTKEY_ID + 2];
+        s.backend.stuck = ids.clone();
+        s.backend.fail_retirement = true;
+        if !direct_drop {
+            let out = s.handle(r, Input::Cancel, &mut groups);
+            assert!(out.receiver_retired);
+            assert_eq!(out.unreleased_keys, 2);
+            assert_eq!(s.backend.retired_ids.as_ref(), Some(&ids));
+            assert_eq!(s.start(window(1), &mut groups).unreleased_keys, 2);
+            assert_eq!(s.shutdown(&mut groups).unreleased_keys, 2);
+        }
+        drop(s);
+        assert_eq!(rig.keys.retired_ids, Some(ids));
+        assert_eq!(rig.keys.active.len(), 2);
+        assert_eq!(rig.host.timer, None);
+        assert_eq!(rig.host.hint, None);
+    }
+}
+
+#[test]
+fn direct_drop_retires_the_receiver_when_unregister_fails() {
     let mut rig = Rig::default();
     let mut s = rig.session();
-    let mut groups = vec![];
-    let r = start(&mut s, &mut groups);
-    s.backend.stuck = Some(MIN_HOTKEY_ID);
-    let out = s.handle(r, Input::Cancel, &mut groups);
-    assert_eq!(out.unreleased_keys, 1);
-    assert_eq!(s.backend.active.len(), 1);
-    assert_eq!(s.host.timer, None);
-    assert_eq!(s.host.hint, None);
-    let blocked = s.start(window(1), &mut groups);
-    assert_eq!(blocked.update.notice, Some(Notice::PartialKeys));
-    assert_eq!(blocked.unreleased_keys, 1);
-    assert_eq!(s.backend.attempts, 3);
-    s.backend.stuck = None;
-    assert_eq!(s.shutdown(&mut groups), Outcome::default());
+    start(&mut s, &mut vec![]);
+    s.backend.stuck = vec![MIN_HOTKEY_ID];
+    drop(s);
+    assert!(rig.keys.active.is_empty());
+    assert_eq!(rig.keys.retired_ids, Some(vec![MIN_HOTKEY_ID]));
+    assert_eq!(rig.host.timer, None);
+    assert_eq!(rig.host.hint, None);
+}
+
+#[test]
+fn first_timer_failure_cancels_and_releases_before_delivery() {
+    let mut rig = Rig::default();
+    let mut s = rig.session();
+    s.host.fail_timer = true;
+    let out = s.start(window(1), &mut vec![]);
+    assert_eq!(out.update.changed.unwrap().phase, Phase::Cancelled);
+    assert_eq!(s.host.arms, 1);
+    assert!(!out.receiver_retired);
+    assert_eq!(s.backend.retired_ids, None);
     assert_clean(&s);
 }
 
