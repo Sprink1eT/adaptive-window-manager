@@ -244,7 +244,6 @@ fn shell_surfaces_self_and_uncertain_host_are_excluded_but_explorer_folder_is_el
     for name in [
         "shellexperiencehost.exe",
         "startmenuexperiencehost.exe",
-        "explorer.exe",
         "shellhost.exe",
     ] {
         assert!(classify("unknown", &process(name)) == Err(Target::Excluded));
@@ -421,26 +420,45 @@ fn generic_class_does_not_prove_shell_or_selection_eligibility() {
     check_uncertain_class(Some("Windows.UI.Core.CoreWindow"));
 }
 
+fn probe(owner: u32, class: Option<&str>, name: &str, full: bool) -> Result<bool, Target> {
+    native::candidate(
+        owner,
+        class,
+        &process(name),
+        &[],
+        || Ok(()),
+        || {
+            if full {
+                Err(Target::FullscreenBlocked)
+            } else {
+                Ok(())
+            }
+        },
+    )
+}
+
 fn check_uncertain_class(class: Option<&str>) {
     let pid = std::process::id().wrapping_add(1);
-    let probe = |owner, class, name: &str, full| {
-        native::candidate(
-            owner,
-            class,
-            &process(name),
-            &[],
-            || Ok(()),
-            || {
-                if full {
-                    Err(Target::FullscreenBlocked)
-                } else {
-                    Ok(())
-                }
-            },
-        )
-    };
     assert!(probe(pid, class, "app.exe", true) == Err(Target::FullscreenBlocked));
     assert!(probe(pid, class, "app.exe", false) == Err(Target::Unknown));
     assert!(probe(pid, class, "shellexperiencehost.exe", true) == Err(Target::Excluded));
     assert!(probe(std::process::id(), class, "app.exe", true) == Err(Target::Excluded));
+}
+
+#[test]
+fn explorer_needs_positive_shell_or_folder_evidence() {
+    let pid = std::process::id().wrapping_add(1);
+    let explorer = |class, full| probe(pid, class, "explorer.exe", full);
+    assert!(explorer(Some("Shell_TrayWnd"), true) == Err(Target::Excluded));
+    for folder in ["CabinetWClass", "ExploreWClass"] {
+        assert!(explorer(Some(folder), false) == Ok(false));
+    }
+    for class in [
+        None,
+        Some("Windows.UI.Core.CoreWindow"),
+        Some("NewExplorerSurface"),
+    ] {
+        assert!(explorer(class, true) == Err(Target::FullscreenBlocked));
+        assert!(explorer(class, false) == Err(Target::Unknown));
+    }
 }

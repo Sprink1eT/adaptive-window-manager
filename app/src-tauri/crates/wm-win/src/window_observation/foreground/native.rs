@@ -140,9 +140,9 @@ pub(super) fn classify(
         | "searchapp.exe"
         | "textinputhost.exe"
         | "lockapp.exe" => return Err(Target::Excluded),
-        // Explorer 既托管系统界面又托管文件夹，只放行可辨认的文件夹窗口。
+        // Explorer 混合托管。无法确认是文件夹或系统界面时仍须检查真全屏。
         "explorer.exe" if !matches!(class.as_str(), "cabinetwclass" | "explorewclass") => {
-            return Err(Target::Excluded)
+            return Err(Target::Unknown)
         }
         // 共享宿主的名字不能证明实际应用的隐私状态。
         "applicationframehost.exe" => return Err(Target::Unknown),
