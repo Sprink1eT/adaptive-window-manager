@@ -31,3 +31,5 @@ config.local.toml
 .idea/
 
 gallery-out/
+app/src-tauri/resources/windows-app-sdk/
+tools/**/target/
