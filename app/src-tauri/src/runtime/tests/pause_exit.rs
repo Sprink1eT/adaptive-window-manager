@@ -406,3 +406,61 @@ fn exit_discards_queued_enable_and_waits_for_control_worker() {
     assert!(!rig.logger.contains("dev switch enabled=true"));
     assert!(!rt.is_auto_fit_dev_enabled());
 }
+
+#[test]
+fn missing_mark_blocks_auto_fit_but_keeps_undo_available() {
+    let (runtime, rig) = build_runtime(LaunchMode::Normal, false);
+    seed_record(&*rig.store, "mon_main");
+    arm(&rig);
+    assert!(runtime.set_auto_fit_dev_enabled(true));
+    rig.windows.state.lock().unwrap().mark_result = false;
+    runtime.auto_fit_prewrite(
+        discover(&runtime, 1).unwrap(),
+        WaitInteractionState::NoInteraction,
+    );
+    assert!(rig
+        .windows
+        .state
+        .lock()
+        .unwrap()
+        .write_no_restore_calls
+        .is_empty());
+    let undo = runtime.undo_state_ipc().unwrap();
+    assert_eq!((undo.history_depth, undo.active_item_count), (0, 0));
+
+    rig.windows.state.lock().unwrap().mark_result = true;
+    runtime.auto_fit_prewrite(
+        discover(&runtime, 2).unwrap(),
+        WaitInteractionState::NoInteraction,
+    );
+    rig.windows.state.lock().unwrap().mark_result = false;
+    assert_eq!(runtime.execute_undo_last().unwrap().history_depth, 0);
+    let state = rig.windows.state.lock().unwrap();
+    assert_eq!(state.mark_calls, [7, 7, 7]);
+    assert_eq!(state.restore_no_restore_calls, [7]);
+}
+
+#[test]
+fn auto_undo_keeps_observer_generation_until_restore_returns() {
+    let (runtime, rig) = build_runtime(LaunchMode::Normal, false);
+    seed_record(&*rig.store, "mon_main");
+    arm(&rig);
+    assert!(runtime.set_auto_fit_dev_enabled(true));
+    runtime.auto_fit_prewrite(
+        discover(&runtime, 1).unwrap(),
+        WaitInteractionState::NoInteraction,
+    );
+    let gate = RestoreGate::new();
+    rig.windows.state.lock().unwrap().restore_gate = Some(gate.clone());
+    let worker = runtime.clone();
+    let undo = std::thread::spawn(move || worker.execute_undo_last());
+    let entered = gate.wait_entered(TIMEOUT);
+    let protected = matches!(
+        runtime.inner.auto_fit.lifecycle.try_lock(),
+        Err(std::sync::TryLockError::WouldBlock)
+    );
+    gate.release();
+    undo.join().unwrap().unwrap();
+    assert!(entered && protected);
+    assert!(runtime.set_auto_fit_dev_enabled(false));
+}

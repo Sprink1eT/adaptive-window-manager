@@ -239,13 +239,12 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
             Some(pair) => pair,
             None => return,
         };
-        // 外部预检可能跨过退出请求；最后准入失败时取消未写入的待决组。
-        if self.shutting_down() {
+        let Some(outcome) = self.with_programmatic_write(&identity, || {
+            self.inner.windows.write_snapshot(&snapshot, target)
+        }) else {
             let _ = self.lock_undo().finish_fit(&token, &identity, false);
             return;
-        }
-        // 锁外写窗：SetWindowPos 可能阻塞，期间不持有任何运行时锁。
-        let outcome = self.inner.windows.write_snapshot(&snapshot, target);
+        };
         let state = {
             let mut undo = self.lock_undo();
             if let Err(error) = undo.finish_fit(&token, &identity, outcome.counts_as_affected) {
@@ -384,7 +383,7 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
     /// 恢复循环：取项（锁内）→ 恢复（锁外）→ 确认（锁内）→ 发事件，逐项进行。
     /// 直接返回末次 `confirm_restore` 产出的终态，避免间隙新 `Fit` 入队导致误返 `Pending`。
     /// 恢复模式由撤销服务按组记录（自动适配组不还原、含重试轮，#168 返修）；
-    /// 不还原写入前先登记自写保护，防止恢复几何被误记为手动调整。
+    /// 每次恢复和重试都按原身份登记自写保护，防止恢复几何被误记为手动调整。
     pub(super) fn run_restore_loop(
         &self,
         initial_state: UndoState,
@@ -431,18 +430,38 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
         snapshot: &B::Snapshot,
         no_restore: bool,
     ) -> Option<RestoreSummary> {
-        if no_restore && !self.shutting_down() {
-            let _ = self.inner.windows.mark_programmatic_identity(identity);
-        }
-        // 标记可能等待观察线程。每扇窗都在恢复前复核，已经发出的恢复继续回读确认。
+        self.with_programmatic_write(identity, || {
+            if no_restore {
+                self.inner.windows.restore_snapshot_no_restore(snapshot)
+            } else {
+                self.inner.windows.restore_snapshot(snapshot)
+            }
+        })
+    }
+
+    /// 普通适配和两类撤销共用。自动适配另走必须成功的 mark_if_idle。
+    fn with_programmatic_write<T>(
+        &self,
+        identity: &B::Identity,
+        write: impl FnOnce() -> T,
+    ) -> Option<T> {
+        // 标记只对当前观察器有效，写入期间不能换代。演示模式禁止启动观察，
+        // 无需等待切换。调用方已释放撤销和提示状态锁。
+        let _generation = (self.inner.mode == super::LaunchMode::Normal).then(|| {
+            self.inner
+                .auto_fit
+                .lifecycle
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+        });
         if self.shutting_down() {
             return None;
         }
-        Some(if no_restore {
-            self.inner.windows.restore_snapshot_no_restore(snapshot)
-        } else {
-            self.inner.windows.restore_snapshot(snapshot)
-        })
+        // 无观察器、未跟踪或通信失败都可能返回 false，不能因此剥夺撤销权，
+        // 也不能据此认定后续事件来源可靠。
+        let _ = self.inner.windows.mark_programmatic_identity(identity);
+        // 标记可能等待观察线程，退出后不得再发出新写入。
+        (!self.shutting_down()).then(write)
     }
 }
 
