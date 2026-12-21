@@ -229,8 +229,17 @@ fn default_entry_does_not_continue_optional_probe() {
     begin(&mut core);
     dragging(&core);
     core.handle_win_event(LocationChanged, H1);
+    // 默认入口不消费这条拖动信号，不能让它误挡结束门禁。
+    core.api.guis.borrow_mut().clear();
     assert_eq!(core.api.monitor_reads.get(), 1);
-    assert!(end(&mut core, MOVED).is_none());
+    core.api.defaults_for(H1, 10, 100, MOVED);
+    let (events, sample) = core.handle_win_event_with_sample(MoveSizeEnd, H1);
+    assert!(matches!(
+        events.as_slice(),
+        [ObservationEvent::ManualMoveSizeEnded { .. }]
+    ));
+    assert!(sample.is_none());
+    assert_eq!(core.api.monitor_reads.get(), 1);
 }
 
 #[test]
