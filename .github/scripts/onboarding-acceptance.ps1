@@ -54,7 +54,9 @@ function Test-Choice([int]$Index) {
         $start = [Diagnostics.ProcessStartInfo]::new($binary)
         $start.UseShellExecute = $false
         $start.Environment['LOCALAPPDATA'] = $dir
-        $start.Environment['WEBVIEW2_USER_DATA_FOLDER'] = Join-Path $dir "webview-$launch"
+        $profileDir = Join-Path $dir "webview-$launch"
+        if (Test-Path -LiteralPath $profileDir) { throw 'profile_reused' }
+        $start.Environment['WEBVIEW2_USER_DATA_FOLDER'] = $profileDir
         $app = [Diagnostics.Process]::Start($start)
         try {
             if ($app.SessionId -ne $session -or $app.Path -ne $binary) { throw 'process_owner_mismatch' }
@@ -66,7 +68,11 @@ function Test-Choice([int]$Index) {
                 Start-Sleep -Milliseconds 180
                 $app.Refresh()
                 if ($app.HasExited) { throw 'early_exit' }
-                if ($launch -eq 2 -and $app.MainWindowHandle -ne [IntPtr]::Zero) { throw 'unexpected_second_welcome' }
+                # tao 0.38 的 0×0 消息窗也带 WS_VISIBLE，.NET 会将它算作主窗。
+                if ($launch -eq 2 -and $app.MainWindowHandle -ne [IntPtr]::Zero) {
+                    $item = [Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)
+                    if ($item.Current.ProcessId -ne $app.Id -or $item.Current.ClassName -cne 'Tao Thread Event Target') { throw 'unexpected_restart_window' }
+                }
                 if (!(Test-Path -LiteralPath $log)) { continue }
                 $lines = Get-Content -LiteralPath $log | Select-Object -Skip $prior
                 if (@($lines | Select-String -SimpleMatch 'tray ready: registration confirmed').Count -lt 1) { continue }
@@ -84,7 +90,8 @@ function Test-Choice([int]$Index) {
                 if ($page.Current.ProcessId -ne $app.Id) { throw 'window_owner_mismatch' }
                 if (@($page.FindAll([Windows.Automation.TreeScope]::Descendants, $buttons) |
                     Where-Object { $_.Current.Name -cin $labels }).Count) { throw 'welcome_still_visible' }
-            } elseif ($app.MainWindowHandle -ne [IntPtr]::Zero) { throw 'unexpected_second_welcome' }
+                if (!(Test-Path -LiteralPath $profileDir)) { throw 'webview_positive_control_missing' }
+            } elseif (Test-Path -LiteralPath $profileDir) { throw 'unexpected_restart_webview' }
             python -I -c "import sqlite3,sys,pathlib; db=sqlite3.connect(pathlib.Path(sys.argv[1]).resolve().as_uri()+'?mode=ro',uri=True); assert db.execute('select auto_fit_onboarding from app_settings where id=1').fetchone()==(sys.argv[2],); assert db.execute('select count(*) from manual_geometry').fetchone()==(0,)" $db $choice
             if ($LASTEXITCODE) { throw 'choice_or_empty_seed_unverified' }
             Write-Host "choice=$choice launch=$launch tray=$checked stored=verified empty_seed=true"
