@@ -48,16 +48,6 @@ pub(super) struct TrackedWindow {
     pub(super) wait_movesize_seen: bool,
 }
 
-impl TrackedWindow {
-    pub(super) fn observed(&self) -> ObservedWindow {
-        ObservedWindow {
-            window_id: self.window_id,
-            generation: self.generation,
-            app_id: self.app_key.as_ref().map(AppKey::app_id),
-        }
-    }
-}
-
 /// 观察核心：单线程状态机（运行时只在消息线程调用，Fake 测试同理）。
 pub struct ObservationCore<A: ObservationApi> {
     pub(super) config: ObservationConfig,
@@ -69,6 +59,7 @@ pub struct ObservationCore<A: ObservationApi> {
     pub(super) next_serial: u64,
     pub(super) seeded: bool,
     pub(super) timer_needed: bool,
+    pub(super) start_stamp: Option<u32>,
 }
 
 impl<A: ObservationApi> ObservationCore<A> {
@@ -83,6 +74,7 @@ impl<A: ObservationApi> ObservationCore<A> {
             next_serial: 1,
             seeded: false,
             timer_needed: false,
+            start_stamp: None,
         }
     }
 
@@ -141,7 +133,15 @@ impl<A: ObservationApi> ObservationCore<A> {
         child: i32,
         stamp: u32,
     ) -> Vec<ObservationEvent> {
-        if WinEventKind::from_event_id(event) != WinEventKind::Created {
+        let kind = WinEventKind::from_event_id(event);
+        if kind == WinEventKind::MoveSizeStart {
+            // 只给本次同步分发传入系统时刻，若对象、子项或进程被过滤，仍须清除未消费的时刻。
+            self.start_stamp = Some(stamp);
+            let events = self.handle_raw_event(event, hwnd, object, child);
+            self.start_stamp = None;
+            return events;
+        }
+        if kind != WinEventKind::Created {
             return self.handle_raw_event(event, hwnd, object, child);
         }
         if hwnd.0.is_null()
