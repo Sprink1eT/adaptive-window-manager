@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <!-- Foundation 2.7.2 runtimes-framework/package.appxfragment 中探针用到的两个激活类。 -->
+  <file xmlns="urn:schemas-microsoft-com:asm.v3" name="Microsoft.WindowsAppRuntime.dll">
+    <activatableClass xmlns="urn:schemas-microsoft-com:winrt.v1" name="Microsoft.Windows.AppNotifications.AppNotificationManager" threadingModel="both"/>
+    <activatableClass xmlns="urn:schemas-microsoft-com:winrt.v1" name="Microsoft.Windows.AppNotifications.AppNotification" threadingModel="both"/>
+  </file>
+</assembly>
