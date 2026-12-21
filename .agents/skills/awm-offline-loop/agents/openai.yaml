@@ -1,0 +1,4 @@
+interface:
+  display_name: "适窗离线 Loop"
+  short_description: "通过 Codex 原生子任务执行适窗离线验证、巡检、返修和收尾"
+  default_prompt: "用 $awm-offline-loop 按本次明确授权的范围运行离线验证批次，汇总证据和未验项。"
