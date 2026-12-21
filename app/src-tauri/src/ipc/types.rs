@@ -3,6 +3,7 @@
 //! 约定：JSON 字段驼峰、枚举值蛇形；坐标一律物理像素；字段只加不改，
 //! 加字段走次版本加法变更（解析器忽略未知字段），改名或删字段必须升主版本。
 
+pub use super::settings::{AutoFitOnboarding, Settings};
 use serde::{Deserialize, Serialize};
 
 use super::error::IpcError;
@@ -461,29 +462,6 @@ pub enum MotionLevel {
     Off,
     Reduced,
     Full,
-}
-
-/// 设置 v1。后续加字段走次版本加法变更。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Settings {
-    pub window_background: WindowBackground,
-    pub motion_level: MotionLevel,
-    #[serde(default, skip_serializing_if = "is_unseen_onboarding")]
-    pub auto_fit_onboarding: AutoFitOnboarding,
-}
-
-fn is_unseen_onboarding(value: &AutoFitOnboarding) -> bool {
-    *value == AutoFitOnboarding::Unseen
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AutoFitOnboarding {
-    #[default]
-    Unseen,
-    KeptOff,
-    Enabled,
 }
 
 /// 握手请求：前端声明自己期望的契约版本。
