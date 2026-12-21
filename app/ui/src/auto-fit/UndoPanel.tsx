@@ -1,4 +1,5 @@
-// 主窗的撤销处（#171）：撤销失败、停在 retry_required 时给“重试 / 放弃”，
+// 主窗的撤销处（#171、#286）：undo_last 只撤销最新一组，不绑定某条提示。
+// 撤销失败、停在 retry_required 时给“重试 / 放弃”，
 // 走既有 v1 命令 retry_undo / abandon_undo（main 独占）。提示窗的“打开适窗”
 // 由原生端打开并聚焦主窗，这个区块放在常规页最上方，打开即可见。
 // 不显示失败窗口的标识或原因码原文（标题、路径同样不出现）。
@@ -14,10 +15,6 @@ import { useEffect, useRef, useState } from "react";
 import type { IpcError, UndoState } from "../ipc/types";
 import { UNDO_PANEL_TEXT } from "./texts";
 import type { MainUndoActions } from "./undo-actions";
-
-function isBusyError(error: unknown): boolean {
-  return typeof error === "object" && error !== null && (error as IpcError).code === "busy";
-}
 
 export function UndoPanel({ actions }: { actions: MainUndoActions }) {
   const [undoState, setUndoState] = useState<UndoState | null>(null);
@@ -51,6 +48,7 @@ export function UndoPanel({ actions }: { actions: MainUndoActions }) {
         const stop = await actions.onUndoStateChanged((event) => {
           if (mounted.current) {
             pushCount.current += 1;
+            setFailed(false);
             setUndoState(event.undoState);
           }
         });
@@ -70,7 +68,7 @@ export function UndoPanel({ actions }: { actions: MainUndoActions }) {
     };
   }, [actions]);
 
-  if (undoState === null || (undoState.phase !== "retry_required" && undoState.phase !== "restoring")) {
+  if (undoState === null || undoState.phase === "pending") {
     return null;
   }
 
@@ -94,11 +92,37 @@ export function UndoPanel({ actions }: { actions: MainUndoActions }) {
           return;
         }
         setBusy(false);
-        setFailed(!isBusyError(error));
+        if (pushCount.current === seen) {
+          const code = (error as IpcError | null)?.code;
+          if (code === "undo_empty") {
+            // 撤销历史已空，补拉失败时也不能沿用旧按钮。
+            setUndoState(null);
+          } else {
+            setFailed(code !== "busy");
+          }
+        }
         pull.current();
       },
     );
   };
+
+  if (undoState.phase === "idle") {
+    if (!undoState.canUndo || !actions.undoLast) {
+      return null;
+    }
+    const undoLast = actions.undoLast.bind(actions);
+    return (
+      <section id="undo" className="card" aria-labelledby="undo-panel-title" aria-busy={busy}>
+        <h2 id="undo-panel-title" className="card-title">{UNDO_PANEL_TEXT.lastHeading}</h2>
+        {failed && <p className="card-error">{UNDO_PANEL_TEXT.failedAction}</p>}
+        <div className="button-row">
+          <button type="button" className="button button--primary" disabled={busy} onClick={() => run(undoLast)}>
+            {UNDO_PANEL_TEXT.undoLast}
+          </button>
+        </div>
+      </section>
+    );
+  }
 
   const restoring = undoState.phase === "restoring";
   return (
