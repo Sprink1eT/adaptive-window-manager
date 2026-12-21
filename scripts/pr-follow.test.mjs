@@ -44,3 +44,8 @@ test("次数、时间和换头均使跟踪停止，进展正常时交接", async
   assert.deepEqual(await run([pending],1,20000),[1]);
   assert.deepEqual(await run([pending,{ ...snapshot(), headRefOid:"b".repeat(40) },snapshot()],3),[1,"wait","stop"]);
 });
+test("CI 运行中也须确认可合并性和审查状态", () => {
+  for (const fields of [{ mergeable:"UNKNOWN" },{ mergeStateStatus:"UNKNOWN" },{ reviewDecision:"REVIEW_REQUIRED" }])
+    assert.equal(classify({ ...pending, ...fields },sha).state,"stop");
+  assert.equal(classify({ ...pending, mergeStateStatus:"BLOCKED" },sha).state,"wait");
+});

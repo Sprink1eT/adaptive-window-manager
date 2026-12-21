@@ -39,10 +39,11 @@ export function classify(pr, sha) {
     if (["QUEUED","IN_PROGRESS","PENDING","WAITING","REQUESTED"].includes(c.status)) pending.push(name);
     else if (c.status !== "COMPLETED" || c.conclusion !== "SUCCESS") return stop(name + " 未成功 " + c.conclusion);
   }
+  if (pr.mergeable !== "MERGEABLE" || ![null,"APPROVED"].includes(pr.reviewDecision)
+    || !["CLEAN","BLOCKED","UNSTABLE","DRAFT"].includes(pr.mergeStateStatus)) return stop("合并状态待核");
   if (pending.length) return wait(pending.join(", "));
   if (pr.isDraft !== false) return stop("草稿，等待交接");
-  if (pr.mergeable !== "MERGEABLE" || pr.mergeStateStatus !== "CLEAN"
-    || ![null,"APPROVED"].includes(pr.reviewDecision)) return stop("合并状态待核");
+  if (pr.mergeStateStatus !== "CLEAN") return stop("合并状态待核");
   return { state: "handoff", reason: "转人工核验，未授权合并" };
 }
 

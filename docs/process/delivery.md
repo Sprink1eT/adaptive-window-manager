@@ -30,7 +30,7 @@ node scripts/pr-follow.mjs 309 $head 10 '2026-12-22T01:30:00+08:00'
 ```
 
 - 通过 gh 只读查询本仓库。仅在必需 CI 仍运行时每分钟复查，最多 30 次，每次查询预留 30 秒。停止用 Ctrl+C。草稿也能观察 CI，完成后仍提示草稿。无后台驻留，不重跑、不回复、不改分支。禁止在纯离线 Loop 内调用。
-- 退出 0 只表示进入人工核验。退出 1 表示有阻塞、缺证或达到跟踪边界，2 表示参数或查询异常。线程或检查超过 100 条时停止并人工核全。只核两个指定 Windows 检查及其工作流名称，合并状态非 CLEAN 保守停查，其他检查按工作流判断。不能替代证据清单的 Issue 关联核验、人工复核或合并时的 SHA 绑定。
+- 退出 0 只表示进入人工核验。退出 1 表示有阻塞、缺证或达到跟踪边界，2 表示参数或查询异常。线程或检查超过 100 条时停止并人工核全。只核两个指定 Windows 检查及其工作流名称，明确冲突、未知合并状态或缺批准立即停。CI 运行期间允许 BLOCKED、UNSTABLE 和 DRAFT 继续观察，最终交接必须 CLEAN，其他检查按工作流判断。不能替代证据清单的 Issue 关联核验、人工复核或合并时的 SHA 绑定。
 - 沿用 #306 三单试点，记录漏项、误报、重复录入及跟踪中止原因。不可用时回到原有人工核查，不能跳过门槛。合成测试用 `node --test scripts/pr-follow.test.mjs`。
 
 流程参考 [pstack 任务分流](https://github.com/cursor/plugins/tree/main/pstack)、[PR 跟踪](https://github.com/cursor/plugins/blob/main/pstack/skills/poteto-mode/playbooks/babysit.md)和[交付](https://github.com/cursor/plugins/blob/main/pstack/skills/poteto-mode/playbooks/shipping.md)。
