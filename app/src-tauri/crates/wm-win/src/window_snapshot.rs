@@ -35,6 +35,11 @@ impl WindowIdentity {
         self.owner.pid
     }
 
+    /// 核对 WinEvent 所属线程，零值不能证明窗口身份。
+    pub(crate) fn matches_thread(&self, thread: u32) -> bool {
+        thread != 0 && self.owner.tid == thread
+    }
+
     /// 仅供本 crate 内部把已核实身份接回 Win32 调用；绝不对外公开裸 HWND，
     /// 上层（app/src-tauri）只见 `WindowSnapshot` 等安全类型。
     pub(crate) fn hwnd(&self) -> HWND {

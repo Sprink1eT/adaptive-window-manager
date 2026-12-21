@@ -73,6 +73,7 @@ struct Host {
     timer: Option<(u64, u64)>,
     arms: usize,
     fail_timer: bool,
+    interrupted: bool,
 }
 
 impl SelectionHost for &mut Host {
@@ -104,6 +105,10 @@ impl SelectionHost for &mut Host {
         self.arms += 1;
         self.timer = Some((round, deadline_ms));
         !self.fail_timer
+    }
+
+    fn can_commit(&self) -> bool {
+        !self.interrupted
     }
 
     fn stop_timer(&mut self) {
@@ -501,4 +506,22 @@ fn exhaustion_rolls_back_partial_setup_without_recycling_ids() {
         assert_eq!(s.backend.attempts, 2);
         assert_clean(&s);
     }
+}
+
+#[test]
+fn lifecycle_interruption_during_enter_forbids_even_a_fully_rechecked_pair() {
+    let mut rig = Rig::default();
+    let mut s = rig.session();
+    let mut groups = vec![];
+    let round = start(&mut s, &mut groups);
+    let _ = s.handle(round, Input::Foreground(window(2)), &mut groups);
+    s.host
+        .targets
+        .extend([(id(1), window(1)), (id(2), window(2))]);
+    s.host.interrupted = true;
+    let out = s.handle(round, press(&s, VK_RETURN), &mut groups);
+    assert_eq!(s.host.checked, [id(1), id(2)]);
+    assert_eq!(out.update.changed.unwrap().phase, Phase::Cancelled);
+    assert!(groups.is_empty());
+    assert_clean(&s);
 }

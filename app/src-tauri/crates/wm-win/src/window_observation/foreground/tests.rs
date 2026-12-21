@@ -462,3 +462,41 @@ fn explorer_needs_positive_shell_or_folder_evidence() {
         assert!(explorer(class, false) == Err(Target::Unknown));
     }
 }
+
+#[test]
+fn review_expected_hwnd_rejects_two_consistent_reads_of_another_window() {
+    for started in [false, true] {
+        let mut source = ForegroundSource::default();
+        let b = hwnd(102);
+        if started {
+            source.initial_with(&Fake::new(102), POLICY);
+        }
+        // 外层两次均看到 B，源内部连续两次看到 C，异步通知尚未送达。
+        assert!(source
+            .sample_with(&Fake::new(103), POLICY, Some(b), None)
+            .is_err());
+        assert!(!source.slots.active.contains_key(&103));
+        assert!(source
+            .sample_with(&Fake::new(102), POLICY, Some(b), None)
+            .unwrap()
+            .is_some());
+    }
+}
+
+#[test]
+fn last_foreground_thread_cannot_select_an_untracked_replacement() {
+    // 已选 A，H 的前台和 Enter 已排队，但 H 换代通知尚未到达。快照线程为 20。
+    let mut source = ForegroundSource::default();
+    source.initial_with(&Fake::new(101), POLICY);
+    for thread in [19, 0] {
+        assert!(source
+            .sample_with(&Fake::new(102), POLICY, Some(hwnd(102)), Some(thread))
+            .is_err());
+        assert!(!source.tracks(hwnd(102)));
+        assert_eq!(source.last_foreground, Some(101));
+    }
+    assert!(source
+        .sample_with(&Fake::new(102), POLICY, Some(hwnd(102)), Some(20))
+        .unwrap()
+        .is_some());
+}
