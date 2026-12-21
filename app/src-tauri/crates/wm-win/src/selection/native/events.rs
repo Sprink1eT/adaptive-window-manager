@@ -185,7 +185,7 @@ pub(super) fn wait(ms: u32) -> bool {
 }
 
 // WM_HOTKEY 可插队。先取出但不执行，继续泵完通知，再交回一批做串行裁决。
-// 不向 DispatchMessage 转交热键或任意 WM_TIMER 回调。此线程只托管两个 STATIC。
+// 不向 DispatchMessage 转交热键或任意 WM_TIMER 回调。只分发提示窗绘制消息。
 pub(super) fn pump(receiver: HWND) -> Option<(Batch, Option<MSG>)> {
     let mut key = None;
     let mut msg = MSG::default();

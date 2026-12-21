@@ -2,10 +2,13 @@
 //! 仅用进程内空组目录验证建组，返回脱敏终态后即销毁，不接常驻入口。
 mod desktop;
 mod events;
+mod hint;
+pub use hint::preview_hint;
 
 use super::{Input, SelectionHost, SelectionSession};
 use crate::window_observation::{ForegroundSource, SelectionPolicy};
-use desktop::{Owned, Receiver};
+use desktop::Receiver;
+use hint::Hint;
 use std::time::Instant;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
@@ -26,7 +29,7 @@ pub enum Error {
 struct Host<'a> {
     policy: SelectionPolicy<'a>,
     source: ForegroundSource,
-    hint: Owned,
+    hint: Hint,
     clock: Instant,
     timer: Option<(u64, u64)>,
     sampled: HWND,
@@ -42,7 +45,14 @@ impl SelectionHost for Host<'_> {
     }
 
     fn show_count_and_escape_no_activate(&mut self, count: usize) -> bool {
-        self.hint.show(&format!("已选 {count}    Esc 取消"))
+        let before = unsafe { GetForegroundWindow() };
+        self.hint.show(count, || {
+            if before != self.sampled {
+                return None;
+            }
+            hint::near_first(self.source.tracked_identity(self.sampled)?)
+        }) && self.hint.visible()
+            && unsafe { GetForegroundWindow() } == before
     }
 
     fn release_hint(&mut self) {
@@ -103,7 +113,7 @@ fn worker(apps: &[String]) -> Result<Snapshot, Error> {
             fullscreen_hint_guaranteed: false,
         },
         source: ForegroundSource::default(),
-        hint: Owned::default(),
+        hint: Hint::default(),
         clock: Instant::now(),
         timer: None,
         sampled: unsafe { GetForegroundWindow() },

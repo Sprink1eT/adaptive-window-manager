@@ -72,6 +72,10 @@ impl ForegroundSource {
         self.sample_with(&Windows, policy, Some(expected), event_thread)
     }
 
+    pub(crate) fn tracked_identity(&self, hwnd: HWND) -> Option<WindowIdentity> {
+        self.slots.active.get(&raw_hwnd(hwnd))?.identity
+    }
+
     pub(crate) fn tracks(&self, hwnd: HWND) -> bool {
         self.slots.active.contains_key(&raw_hwnd(hwnd))
     }

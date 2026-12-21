@@ -1,10 +1,8 @@
 use super::Error;
 use crate::hotkey::HotkeyBackend;
 use crate::selection::SelectionBackend;
-use windows::core::{w, HSTRING};
-use windows::Win32::Foundation::{GetLastError, SetLastError, ERROR_SUCCESS, HWND, POINT, RECT};
-use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
-use windows::Win32::Graphics::Gdi::UpdateWindow;
+use windows::core::w;
+use windows::Win32::Foundation::{GetLastError, SetLastError, ERROR_SUCCESS, HWND};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS,
@@ -12,7 +10,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 #[derive(Default)]
-pub(super) struct Owned(Option<HWND>);
+pub(super) struct Owned(pub(super) Option<HWND>);
 
 impl Owned {
     pub fn live(&self) -> Option<HWND> {
@@ -31,90 +29,6 @@ impl Owned {
             }
         }
         false
-    }
-
-    pub fn show(&mut self, text: &str) -> bool {
-        let before = unsafe { GetForegroundWindow() };
-        if self.0.is_none() {
-            // STATIC 的 SS_CENTER | SS_CENTERIMAGE。无需自绘、激活或焦点控件。
-            let width = 300;
-            let left = (unsafe { GetSystemMetrics(SM_CXSCREEN) } - width) / 2;
-            self.0 = unsafe {
-                CreateWindowExW(
-                    WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
-                    w!("STATIC"),
-                    None,
-                    WS_POPUP | WS_BORDER | WINDOW_STYLE(0x201),
-                    left,
-                    24,
-                    width,
-                    48,
-                    None,
-                    None,
-                    None,
-                    None,
-                )
-            }
-            .ok();
-        }
-        let Some(hwnd) = self.live() else {
-            return false;
-        };
-        unsafe {
-            SetWindowTextW(hwnd, &HSTRING::from(text)).is_ok()
-                && SetWindowPos(
-                    hwnd,
-                    HWND_TOPMOST,
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOSIZE | SWP_NOMOVE,
-                )
-                .is_ok()
-                && UpdateWindow(hwnd).as_bool()
-                && GetForegroundWindow() == before
-                && self.visible()
-        }
-    }
-
-    pub fn visible(&self) -> bool {
-        let Some(hwnd) = self.live() else {
-            return false;
-        };
-        let mut r = RECT::default();
-        let mut cloak = 0u32;
-        let required = WS_EX_TOPMOST | WS_EX_NOACTIVATE;
-        unsafe {
-            let style = WINDOW_EX_STYLE(GetWindowLongW(hwnd, GWL_EXSTYLE) as u32);
-            if !style.contains(required)
-                || !IsWindowVisible(hwnd).as_bool()
-                || IsIconic(hwnd).as_bool()
-                || GetForegroundWindow() == hwnd
-                || GetWindowRect(hwnd, &mut r).is_err()
-                || r.right - r.left < 300
-                || r.bottom - r.top < 48
-                || DwmGetWindowAttribute(
-                    hwnd,
-                    DWMWA_CLOAKED,
-                    std::ptr::from_mut(&mut cloak).cast(),
-                    4,
-                )
-                .is_err()
-                || cloak != 0
-            {
-                return false;
-            }
-            // 只核实提示自身的命中范围，不读遮挡者信息。WindowFromPoint 会跳过静态文字。
-            let mid = (r.left + r.right) / 2;
-            [mid - 60, mid, mid + 60].into_iter().all(|x| {
-                let point = POINT {
-                    x,
-                    y: (r.top + r.bottom) / 2,
-                };
-                ChildWindowFromPointEx(GetDesktopWindow(), point, CWP_SKIPINVISIBLE) == hwnd
-            })
-        }
     }
 }
 
