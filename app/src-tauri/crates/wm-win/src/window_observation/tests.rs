@@ -105,6 +105,9 @@ pub(super) struct Fake {
     pub(super) tick: Cell<u64>,
     pub(super) last_input: Cell<Option<u32>>,
     pub(super) top: RefCell<Vec<HWND>>,
+    pub(super) monitor: RefCell<Option<crate::monitor::MonitorInfo>>,
+    pub(super) drag_target: Cell<HWND>,
+    pub(super) monitor_reads: Cell<u32>,
     pub(super) work_area_override: Cell<Option<Option<Rect>>>,
 }
 
@@ -271,6 +274,15 @@ impl ObservationApi for Fake {
         self.work_area_override
             .get()
             .unwrap_or(Some(rect_of(0, 0, 1920, 1040)))
+    }
+
+    fn is_manual_drag_target(&self, hwnd: HWND) -> bool {
+        self.gui_signals(hwnd).is_some_and(|gui| gui.in_move_size) && self.drag_target.get() == hwnd
+    }
+
+    fn manual_monitor(&self, _: HWND, _: &WindowIdentity) -> Option<crate::monitor::MonitorInfo> {
+        self.monitor_reads.set(self.monitor_reads.get() + 1);
+        self.monitor.borrow().clone()
     }
 
     fn last_input_tick(&self) -> Option<u32> {

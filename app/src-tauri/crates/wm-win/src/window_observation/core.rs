@@ -39,6 +39,7 @@ pub(super) struct TrackedWindow {
     pub(super) in_move_size: bool,
     pub(super) move_tainted_programmatic: bool,
     pub(super) move_start_rect: Option<Rect>,
+    pub(super) manual: Option<Box<super::manual_sample::SampleCycle>>,
     pub(super) last_rect: Option<Rect>,
     pub(super) programmatic_until_ms: u64,
     pub(super) fit_write_marks: Vec<FitWriteMark>,
@@ -155,11 +156,24 @@ impl<A: ObservationApi> ObservationCore<A> {
 
     /// 归一事件入口（运行时与测试共用同一状态机）。
     pub fn handle_win_event(&mut self, kind: WinEventKind, hwnd: HWND) -> Vec<ObservationEvent> {
+        self.dispatch(kind, hwnd, None)
+    }
+
+    pub(super) fn dispatch(
+        &mut self,
+        kind: WinEventKind,
+        hwnd: HWND,
+        sample: Option<&mut Option<super::ManualSample>>,
+    ) -> Vec<ObservationEvent> {
         if hwnd.0.is_null() {
             return Vec::new();
         }
         if kind != WinEventKind::Destroyed && !self.matches_watched_pid_loose(hwnd) {
+            self.reset_sampling(hwnd);
             return Vec::new();
+        }
+        if sample.is_none() || matches!(kind, WinEventKind::Hidden | WinEventKind::Shown) {
+            self.cancel_sample(hwnd);
         }
         let now_ms = self.api.tick_ms();
         match kind {
@@ -168,8 +182,8 @@ impl<A: ObservationApi> ObservationCore<A> {
             WinEventKind::Shown => self.on_shown(hwnd, now_ms),
             WinEventKind::Hidden => self.on_hidden(hwnd),
             WinEventKind::LocationChanged => self.on_location_changed(hwnd, now_ms),
-            WinEventKind::MoveSizeStart => self.on_move_size_start(hwnd, now_ms),
-            WinEventKind::MoveSizeEnd => self.on_move_size_end(hwnd, now_ms),
+            WinEventKind::MoveSizeStart => self.on_move_size_start(hwnd, now_ms, sample.is_some()),
+            WinEventKind::MoveSizeEnd => self.on_move_size_end(hwnd, now_ms, sample),
             WinEventKind::Reordered | WinEventKind::Other => Vec::new(),
         }
     }
@@ -315,6 +329,7 @@ impl<A: ObservationApi> ObservationCore<A> {
         created: Option<u32>,
     ) -> Vec<ObservationEvent> {
         if let Some(current) = self.active.get_mut(&raw_hwnd(hwnd)) {
+            current.manual = None;
             current.hidden_create_at = None;
             current.launch_wait = None;
             current.wait_tracking = false;

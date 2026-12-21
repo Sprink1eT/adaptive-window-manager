@@ -128,6 +128,19 @@ impl ObservationApi for NativeObservationApi {
         window_work_area(hwnd, identity).ok()
     }
 
+    fn is_manual_drag_target(&self, hwnd: HWND) -> bool {
+        gui_thread_info(hwnd)
+            .is_some_and(|info| info.flags.0 & GUI_INMOVESIZE.0 != 0 && info.hwndMoveSize == hwnd)
+    }
+
+    fn manual_monitor(
+        &self,
+        hwnd: HWND,
+        identity: &WindowIdentity,
+    ) -> Option<crate::monitor::MonitorInfo> {
+        crate::monitor::window_monitor_info(hwnd, identity).ok()
+    }
+
     fn last_input_tick(&self) -> Option<u32> {
         // 只读 dwTime 时间戳：绝不读任何按键/字符内容（模块硬约束）。
         let mut info = LASTINPUTINFO {
@@ -143,16 +156,7 @@ impl ObservationApi for NativeObservationApi {
     }
 
     fn gui_signals(&self, hwnd: HWND) -> Option<GuiSignals> {
-        let mut pid = 0u32;
-        let tid = unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
-        if tid == 0 {
-            return None;
-        }
-        let mut info = GUITHREADINFO {
-            cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
-            ..Default::default()
-        };
-        unsafe { GetGUIThreadInfo(tid, &mut info) }.ok()?;
+        let info = gui_thread_info(hwnd)?;
         let in_move_size = info.flags.0 & GUI_INMOVESIZE.0 != 0 || info.hwndMoveSize == hwnd;
         let focus = info.hwndFocus;
         let focused = (!focus.0.is_null()
@@ -183,6 +187,20 @@ impl ObservationApi for NativeObservationApi {
                 .collect()
         })
     }
+}
+
+fn gui_thread_info(hwnd: HWND) -> Option<GUITHREADINFO> {
+    let mut pid = 0u32;
+    let tid = unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    if tid == 0 {
+        return None;
+    }
+    let mut info = GUITHREADINFO {
+        cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    unsafe { GetGUIThreadInfo(tid, &mut info) }.ok()?;
+    Some(info)
 }
 
 /// 同一进程句柄上读完整路径与包应用身份并当场转键（仅 `app_key` 内部使用）。

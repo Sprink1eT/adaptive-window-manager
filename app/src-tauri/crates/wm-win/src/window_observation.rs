@@ -21,6 +21,7 @@ mod cycle;
 mod fit_write_mark;
 mod gate;
 mod launch;
+mod manual_sample;
 mod native;
 mod runtime;
 #[cfg(test)]
@@ -29,6 +30,8 @@ mod tests;
 mod tests_cases;
 #[cfg(test)]
 mod tests_cycle;
+#[cfg(test)]
+mod tests_manual_sample;
 #[cfg(test)]
 mod tests_probe;
 #[cfg(test)]
@@ -39,6 +42,7 @@ mod worker;
 
 pub use core::ObservationCore;
 pub use fit_write_mark::PendingFitWriteMark;
+pub use manual_sample::ManualSample;
 pub use runtime::{ObservationRuntimeError, ObservationSink, WindowObservationRuntime};
 pub use types::{
     GuiSignals, InteractionSignals, ObservationApi, ObservationEvent, ObservationSkipReason,

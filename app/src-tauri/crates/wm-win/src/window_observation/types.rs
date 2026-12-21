@@ -235,6 +235,18 @@ pub trait ObservationApi {
     fn is_cloaked(&self, hwnd: HWND) -> Option<bool>;
     /// 所在显示器工作区；身份复核或查询失败返回 `None`。
     fn work_area(&self, hwnd: HWND, identity: &WindowIdentity) -> Option<Rect>;
+    /// 显式采样必须核实拖动对象，不能只看整个 GUI 线程的拖动标志。
+    fn is_manual_drag_target(&self, _hwnd: HWND) -> bool {
+        false
+    }
+    /// 仅显式请求手调样本时调用。后端须核实 PMv2 和同一窗口身份。
+    fn manual_monitor(
+        &self,
+        _hwnd: HWND,
+        _identity: &WindowIdentity,
+    ) -> Option<crate::monitor::MonitorInfo> {
+        None
+    }
     /// 系统最后输入时间戳（`GetLastInputInfo.dwTime`，仅时间戳、仅毫秒）。
     fn last_input_tick(&self) -> Option<u32>;
     /// 单调毫秒时钟（与 `dwTime` 同源 `GetTickCount64`，低 32 位可同口径作差）。

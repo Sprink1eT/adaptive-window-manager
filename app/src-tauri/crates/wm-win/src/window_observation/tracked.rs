@@ -57,6 +57,7 @@ impl<A: ObservationApi> ObservationCore<A> {
             in_move_size: false,
             move_tainted_programmatic: false,
             move_start_rect: None,
+            manual: None,
             last_rect,
             programmatic_until_ms: 0,
             fit_write_marks: Vec::new(),
