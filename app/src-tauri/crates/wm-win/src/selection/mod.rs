@@ -2,6 +2,8 @@
 //! 前台源负责核实 Target；持有整个组目录的独占借用直到 Enter 提交。
 //! 终态交付前先清理并上报未释放键数，脱敏短提示 notice 只在原生侧消费。
 
+pub mod native;
+
 use crate::hotkey::{HotkeyBackend, MAX_HOTKEY_ID, MIN_HOTKEY_ID};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     MOD_NOREPEAT, VIRTUAL_KEY, VK_BACK, VK_ESCAPE, VK_RETURN,
@@ -30,6 +32,8 @@ pub trait SelectionHost {
     /// 取代原来的单次回调，失败也可能残留部分资源。
     fn arm_timer(&mut self, round: u64, deadline_ms: u64) -> bool;
     fn stop_timer(&mut self);
+    /// Enter 的逐窗重验期间若失去提示或窗口代次连续性，提交前必须取消。
+    fn can_commit(&self) -> bool;
 }
 
 #[derive(Clone, Copy)]
@@ -185,7 +189,11 @@ impl<B: SelectionBackend, H: SelectionHost> SelectionSession<B, H> {
                         .iter()
                         .map(|&id| (id, self.host.recheck(id)))
                         .collect();
-                    Event::Enter(&checked)
+                    if self.host.can_commit() {
+                        Event::Enter(&checked)
+                    } else {
+                        Event::Cancel
+                    }
                 }
                 Some(VK_ESCAPE) => Event::Cancel,
                 _ => return self.outcome(Update::default()),
