@@ -279,6 +279,7 @@ fn settings_roundtrip_and_initial_undo_idle() {
             settings: IpcSettings {
                 window_background: IpcBackground::Solid,
                 motion_level: IpcMotion::Off,
+                auto_fit_onboarding: crate::ipc::types::AutoFitOnboarding::Unseen,
             },
         })
         .unwrap();

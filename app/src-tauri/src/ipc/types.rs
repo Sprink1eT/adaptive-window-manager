@@ -469,6 +469,21 @@ pub enum MotionLevel {
 pub struct Settings {
     pub window_background: WindowBackground,
     pub motion_level: MotionLevel,
+    #[serde(default, skip_serializing_if = "is_unseen_onboarding")]
+    pub auto_fit_onboarding: AutoFitOnboarding,
+}
+
+fn is_unseen_onboarding(value: &AutoFitOnboarding) -> bool {
+    *value == AutoFitOnboarding::Unseen
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoFitOnboarding {
+    #[default]
+    Unseen,
+    KeptOff,
+    Enabled,
 }
 
 /// 握手请求：前端声明自己期望的契约版本。

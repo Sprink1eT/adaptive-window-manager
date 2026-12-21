@@ -94,6 +94,7 @@ CREATE TABLE IF NOT EXISTS app_settings (\
     id INTEGER PRIMARY KEY CHECK (id = 1), \
     window_background TEXT NOT NULL, \
     motion_level TEXT NOT NULL, \
+    auto_fit_onboarding TEXT NOT NULL DEFAULT 'unseen', \
     updated_at_ms INTEGER NOT NULL\
 ); \
 CREATE TABLE IF NOT EXISTS hotkey_bindings (\
@@ -167,6 +168,9 @@ pub(crate) fn initialize(conn: &mut Connection) -> Result<(), StoreError> {
         init_tables(conn)?;
     } else if version == 1 {
         migrate_1_to_2(conn)?;
+        migrate_2_to_3(conn)?;
+    } else if version == 2 {
+        migrate_2_to_3(conn)?;
     }
     Ok(())
 }
@@ -186,6 +190,17 @@ fn migrate_1_to_2(conn: &mut Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
+fn migrate_2_to_3(conn: &mut Connection) -> Result<(), StoreError> {
+    let tx = conn.transaction()?;
+    tx.execute(
+        "ALTER TABLE app_settings ADD COLUMN auto_fit_onboarding TEXT NOT NULL DEFAULT 'unseen'",
+        [],
+    )?;
+    tx.execute_batch(&format!("PRAGMA user_version = {CURRENT_SCHEMA_VERSION}"))?;
+    tx.commit()?;
+    Ok(())
+}
+
 /// 建表、写入初始默认行并置 `user_version`（同一事务，见下方 PRAGMA 处说明）。
 /// 默认行全部 `INSERT OR IGNORE`，故中途失败后重跑初始化安全。
 fn init_tables(conn: &mut Connection) -> Result<(), StoreError> {
@@ -197,8 +212,8 @@ fn init_tables(conn: &mut Connection) -> Result<(), StoreError> {
         [],
     )?;
     tx.execute(
-        "INSERT OR IGNORE INTO app_settings (id, window_background, motion_level, updated_at_ms) \
-         VALUES (1, 'mica', 'full', ?1)",
+        "INSERT OR IGNORE INTO app_settings (id, window_background, motion_level, auto_fit_onboarding, updated_at_ms) \
+         VALUES (1, 'mica', 'full', 'unseen', ?1)",
         rusqlite::params![now],
     )?;
     let defaults = default_stored_table();

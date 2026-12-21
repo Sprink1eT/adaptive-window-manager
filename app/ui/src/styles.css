@@ -24,6 +24,29 @@ body[data-view="toast"] {
   padding: var(--space-xl);
 }
 
+.onboarding-backdrop {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: color-mix(in srgb, var(--color-text) 35%, transparent);
+}
+
+.onboarding-dialog {
+  width: min(420px, calc(100vw - 48px));
+  padding: var(--space-xl);
+  border-radius: var(--radius-card);
+  background: var(--color-surface);
+  box-shadow: var(--color-floating-shadow);
+}
+
+.onboarding-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-sm);
+  margin-top: var(--space-xl);
+}
+
 .page-title {
   margin: 0;
   font-size: var(--font-size-title);

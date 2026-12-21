@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 use rusqlite::Connection;
 use wm_core::hotkey::HotkeyCombo;
 use wm_store::{
-    AppSettings, HotkeyAction, ManualGeometry, MotionLevel, SettingsStore, StoreError,
-    WindowBackground,
+    AppSettings, AutoFitOnboarding, HotkeyAction, ManualGeometry, MotionLevel, SettingsStore,
+    StoreError, WindowBackground,
 };
 
 use common::TempDir;
@@ -79,6 +79,7 @@ fn v1库升级后设置热键隐私无损可读() {
             AppSettings {
                 window_background: WindowBackground::Acrylic,
                 motion_level: MotionLevel::Reduced,
+                auto_fit_onboarding: AutoFitOnboarding::Unseen,
             }
         );
         let table = store.get_hotkey_bindings().expect("读升级后热键表");
@@ -169,11 +170,11 @@ fn 高于当前版本的库被拒绝() {
     let db_path = dir.path().join("future.db");
     {
         let conn = Connection::open(&db_path).expect("建未来版本库");
-        conn.execute_batch("PRAGMA user_version = 3; CREATE TABLE t (x INTEGER);")
+        conn.execute_batch("PRAGMA user_version = 4; CREATE TABLE t (x INTEGER);")
             .expect("写入未来版本标记");
     }
     match SettingsStore::open(&db_path) {
-        Err(StoreError::UnsupportedSchemaVersion { found }) => assert_eq!(found, 3),
+        Err(StoreError::UnsupportedSchemaVersion { found }) => assert_eq!(found, 4),
         Err(other) => panic!("应为 UnsupportedSchemaVersion，实际 {other:?}"),
         Ok(_) => panic!("未来版本库应被拒绝却成功打开"),
     }

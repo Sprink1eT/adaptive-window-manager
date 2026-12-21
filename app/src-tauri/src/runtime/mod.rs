@@ -43,8 +43,9 @@ use wm_store::StoreError;
 
 use crate::ipc::error::IpcError;
 use crate::ipc::types::{
-    GetSettingsResponse, MotionLevel as IpcMotionLevel, SetSettingsRequest, SetSettingsResponse,
-    Settings as IpcSettings, WindowBackground as IpcWindowBackground,
+    AutoFitOnboarding as IpcAutoFitOnboarding, GetSettingsResponse, MotionLevel as IpcMotionLevel,
+    SetSettingsRequest, SetSettingsResponse, Settings as IpcSettings,
+    WindowBackground as IpcWindowBackground,
 };
 use crate::runtime::demo_actions::DemoDispatcher;
 
@@ -445,6 +446,11 @@ fn store_settings_to_ipc(settings: wm_store::AppSettings) -> IpcSettings {
             wm_store::MotionLevel::Reduced => IpcMotionLevel::Reduced,
             wm_store::MotionLevel::Full => IpcMotionLevel::Full,
         },
+        auto_fit_onboarding: match settings.auto_fit_onboarding {
+            wm_store::AutoFitOnboarding::Unseen => IpcAutoFitOnboarding::Unseen,
+            wm_store::AutoFitOnboarding::KeptOff => IpcAutoFitOnboarding::KeptOff,
+            wm_store::AutoFitOnboarding::Enabled => IpcAutoFitOnboarding::Enabled,
+        },
     }
 }
 
@@ -460,6 +466,11 @@ fn ipc_settings_to_store(settings: IpcSettings) -> wm_store::AppSettings {
             IpcMotionLevel::Off => wm_store::MotionLevel::Off,
             IpcMotionLevel::Reduced => wm_store::MotionLevel::Reduced,
             IpcMotionLevel::Full => wm_store::MotionLevel::Full,
+        },
+        auto_fit_onboarding: match settings.auto_fit_onboarding {
+            IpcAutoFitOnboarding::Unseen => wm_store::AutoFitOnboarding::Unseen,
+            IpcAutoFitOnboarding::KeptOff => wm_store::AutoFitOnboarding::KeptOff,
+            IpcAutoFitOnboarding::Enabled => wm_store::AutoFitOnboarding::Enabled,
         },
     }
 }

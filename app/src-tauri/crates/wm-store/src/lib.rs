@@ -19,7 +19,8 @@ pub use manual_geometry::ManualGeometry;
 pub use schema::{default_db_path, legacy_dir, legacy_profiles_db_path, legacy_settings_path};
 pub use store::SettingsStore;
 pub use types::{
-    default_stored_table, AppSettings, HotkeyAction, ImportStatus, ImportWarning,
-    ImportWarningCode, LegacyImportReport, LegacyImportSource, LegacySourceReport, MotionLevel,
-    StoreError, StoredHotkeyTable, WindowBackground, BUILTIN_PRIVACY_APPS, CURRENT_SCHEMA_VERSION,
+    default_stored_table, AppSettings, AutoFitOnboarding, HotkeyAction, ImportStatus,
+    ImportWarning, ImportWarningCode, LegacyImportReport, LegacyImportSource, LegacySourceReport,
+    MotionLevel, StoreError, StoredHotkeyTable, WindowBackground, BUILTIN_PRIVACY_APPS,
+    CURRENT_SCHEMA_VERSION,
 };

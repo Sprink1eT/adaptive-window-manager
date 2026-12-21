@@ -152,10 +152,12 @@ export type WindowBackground = "mica" | "mica_alt" | "acrylic" | "solid";
 
 /** 动效档位。契约只传档位，时长与曲线归前端令牌，不在后端写死。 */
 export type MotionLevel = "off" | "reduced" | "full";
+export type AutoFitOnboarding = "unseen" | "kept_off" | "enabled";
 
 export interface Settings {
   windowBackground: WindowBackground;
   motionLevel: MotionLevel;
+  autoFitOnboarding?: AutoFitOnboarding;
 }
 
 export interface HandshakeRequest {

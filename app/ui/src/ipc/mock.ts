@@ -132,6 +132,14 @@ function clone<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
 }
 
+function toWireSettings(settings: Settings): Settings {
+  const wire = clone(settings);
+  if (wire.autoFitOnboarding === "unseen") {
+    delete wire.autoFitOnboarding;
+  }
+  return wire;
+}
+
 export class MockIpcClient implements IpcClient {
   private readonly delayMs: number;
   private readonly failures: Partial<Record<IpcCommandName, IpcError>>;
@@ -164,6 +172,7 @@ export class MockIpcClient implements IpcClient {
     this.settings = clone(options.settings ?? {
       windowBackground: "mica",
       motionLevel: "full",
+      autoFitOnboarding: "unseen",
     });
   }
 
@@ -361,7 +370,7 @@ export class MockIpcClient implements IpcClient {
 
   async getSettings(): Promise<GetSettingsResponse> {
     await this.gate("get_settings");
-    return { settings: clone(this.settings) };
+    return { settings: toWireSettings(this.settings) };
   }
 
   async setSettings(request: SetSettingsRequest): Promise<SetSettingsResponse> {
@@ -371,7 +380,7 @@ export class MockIpcClient implements IpcClient {
     } catch {
       throw invalidRequestError();
     }
-    return { settings: clone(this.settings) };
+    return { settings: toWireSettings(this.settings) };
   }
 
   async onWindowsChanged(

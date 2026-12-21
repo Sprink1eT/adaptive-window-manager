@@ -190,7 +190,7 @@ export function parseHotkeyBinding(value: unknown, field = "binding"): HotkeyBin
 
 export function parseSettings(value: unknown, field = "settings"): Settings {
   const raw = recordOf(value, field);
-  return {
+  const settings: Settings = {
     windowBackground: enumOf(
       raw.windowBackground,
       `${field}.windowBackground`,
@@ -198,6 +198,14 @@ export function parseSettings(value: unknown, field = "settings"): Settings {
     ),
     motionLevel: enumOf(raw.motionLevel, `${field}.motionLevel`, MOTION_LEVELS),
   };
+  if (raw.autoFitOnboarding !== undefined) {
+    settings.autoFitOnboarding = enumOf(
+      raw.autoFitOnboarding,
+      `${field}.autoFitOnboarding`,
+      ["unseen", "kept_off", "enabled"] as const,
+    );
+  }
+  return settings;
 }
 
 export function parseHandshakeRequest(value: unknown): HandshakeRequest {
