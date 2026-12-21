@@ -23,6 +23,7 @@ mod gate;
 mod launch;
 mod manual_sample;
 mod native;
+mod preference_session;
 mod runtime;
 #[cfg(test)]
 mod tests;
@@ -32,6 +33,8 @@ mod tests_cases;
 mod tests_cycle;
 #[cfg(test)]
 mod tests_manual_sample;
+#[cfg(test)]
+mod tests_preference;
 #[cfg(test)]
 mod tests_probe;
 #[cfg(test)]
@@ -43,6 +46,7 @@ mod worker;
 pub use core::ObservationCore;
 pub use fit_write_mark::PendingFitWriteMark;
 pub use manual_sample::ManualSample;
+pub use preference_session::{ManualPreferenceSession, PendingManualSample};
 pub use runtime::{ObservationRuntimeError, ObservationSink, WindowObservationRuntime};
 pub use types::{
     GuiSignals, InteractionSignals, ObservationApi, ObservationEvent, ObservationSkipReason,
@@ -127,6 +131,8 @@ impl ObservationConfig {
 /// 绝不携带原始 HWND/PID/路径/标题，日志与上层只能用它对齐同一次观察。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ObservedWindow {
+    // 观察器重开会复用序号和代次，旧引用不能选择新观察器的同号窗口。
+    token: u64,
     pub window_id: WindowId,
     /// 同一 HWND 数值槽位被销毁重建后的代次（从 1 起单调递增，跨销毁稳定）。
     pub generation: u64,

@@ -486,7 +486,7 @@ fn failed_mark_does_not_let_undo_overlap_overwrite_manual_geometry() {
     assert_eq!(rt.execute_undo_last().unwrap().history_depth, 0);
     let record = |id, width| {
         let _dispatch = rt.begin_observation(rt.auto_fit_switch().1).unwrap();
-        rt.auto_fit_on_manual_ended(
+        let verified = rt.auto_fit_on_manual_ended(
             gate(id),
             &FakeIdentity(id),
             Some(APP_KEY.into()),
@@ -495,6 +495,7 @@ fn failed_mark_does_not_let_undo_overlap_overwrite_manual_geometry() {
             GeometrySource::ManualCompleted,
             4_999,
         );
+        assert_eq!(verified.is_some(), id != 7 || width == 900);
     };
     rig.windows.state.lock().unwrap().tick = 12_000;
     record(7, 700);
@@ -533,7 +534,7 @@ fn long_auto_fit_does_not_let_delayed_manual_end_replace_the_seed() {
             (finished + 1_200, 800),
             (finished + 1_201, 700),
         ] {
-            rt.auto_fit_on_manual_ended(
+            let verified = rt.auto_fit_on_manual_ended(
                 gate(1),
                 &FakeIdentity(7),
                 Some(APP_KEY.into()),
@@ -542,6 +543,7 @@ fn long_auto_fit_does_not_let_delayed_manual_end_replace_the_seed() {
                 GeometrySource::ManualCompleted,
                 start,
             );
+            assert_eq!(verified.is_some(), start > finished + 1_200);
             assert_eq!(
                 rig.store.get_manual_geometry(APP_KEY).unwrap().width,
                 expected_width

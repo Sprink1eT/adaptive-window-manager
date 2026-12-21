@@ -11,6 +11,7 @@ use crate::window_snapshot::WindowIdentity;
 impl TrackedWindow {
     pub(super) fn observed(&self) -> ObservedWindow {
         ObservedWindow {
+            token: self.token,
             window_id: self.window_id,
             generation: self.generation,
             app_id: self.app_key.as_ref().map(AppKey::app_id),
@@ -54,7 +55,10 @@ impl<A: ObservationApi> ObservationCore<A> {
         if let Some(tracked) = self.active.get(&raw) {
             return tracked.observed();
         }
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
         let tracked = TrackedWindow {
+            token: NEXT_TOKEN.fetch_add(1, Ordering::Relaxed),
             window_id: self.allocate_serial(),
             generation: self.bump_generation(raw),
             identity,

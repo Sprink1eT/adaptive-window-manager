@@ -8,7 +8,11 @@ use super::auto_fit::{AutoFitObservationHandle, ObservationTap, OutcomeTap};
 use super::production::AcceptanceGuard;
 use super::AppRuntime;
 use std::sync::{Arc, Weak};
-use wm_win::window_observation::{ObservationConfig, ObservationSink};
+use wm_core::manual_preference::PreferenceTolerance;
+use wm_win::window_observation::{
+    ManualPreferenceSession, ObservationConfig, ObservationSink, ObservedWindow,
+    PendingManualSample,
+};
 type ObserverFactory = dyn Fn(
         ObservationConfig,
         Arc<dyn ObservationSink>,
@@ -21,6 +25,7 @@ type ObserverFactory = dyn Fn(
 pub(super) struct SourcedObservation {
     generation: u64,
     event: wm_win::window_observation::ObservationEvent,
+    sample: Option<PendingManualSample>,
 }
 
 #[cfg(windows)]
@@ -34,6 +39,24 @@ struct ObservationChannelSink {
 #[cfg(windows)]
 impl wm_win::window_observation::ObservationSink for ObservationChannelSink {
     fn on_observation(&self, event: &wm_win::window_observation::ObservationEvent) {
+        self.enqueue(event, None);
+    }
+
+    fn on_manual_sample(
+        &self,
+        event: &wm_win::window_observation::ObservationEvent,
+        sample: PendingManualSample,
+    ) {
+        self.enqueue(event, Some(sample));
+    }
+}
+
+impl ObservationChannelSink {
+    fn enqueue(
+        &self,
+        event: &wm_win::window_observation::ObservationEvent,
+        sample: Option<PendingManualSample>,
+    ) {
         let admitted = self
             .acceptance_guard
             .as_ref()
@@ -50,6 +73,7 @@ impl wm_win::window_observation::ObservationSink for ObservationChannelSink {
         let _ = tx.send(SourcedObservation {
             generation: self.generation,
             event: event.clone(),
+            sample,
         });
     }
 }
@@ -60,6 +84,22 @@ impl AppRuntime<super::ProductionWindowBackend, super::RealStore> {
     /// 显式启用开发开关并启动观察（默认关闭；验收演示模式拒绝）。
     pub fn enable_auto_fit_dev(&self) -> bool {
         self.set_auto_fit_dev_enabled(true)
+    }
+
+    /// 仅供已有观察器的本地调用方，不能启动观察。与其它同步命令一样禁止在钩子回调内调用。
+    pub fn start_manual_preferences(
+        &self,
+        window: ObservedWindow,
+        tolerance: PreferenceTolerance,
+    ) -> Option<ManualPreferenceSession> {
+        let _dispatch = self.begin_observation(self.auto_fit_switch().1)?;
+        self.inner
+            .auto_fit
+            .observation
+            .lock()
+            .ok()?
+            .as_ref()?
+            .start_preferences(window, tolerance)
     }
 
     /// 只捕获弱引用，避免运行时与安装回调形成循环。
@@ -180,7 +220,7 @@ impl AppRuntime<super::ProductionWindowBackend, super::RealStore> {
         let runtime = self.clone();
         let Ok(worker) = std::thread::Builder::new().spawn(move || {
             while let Ok(event) = rx.recv() {
-                runtime.handle_observation_event(event.generation, &event.event);
+                runtime.handle_observation_event(event.generation, &event.event, event.sample);
             }
         }) else {
             self.inner
@@ -251,6 +291,7 @@ impl AppRuntime<super::ProductionWindowBackend, super::RealStore> {
         &self,
         source_generation: u64,
         event: &wm_win::window_observation::ObservationEvent,
+        sample: Option<PendingManualSample>,
     ) {
         use wm_win::window_observation::ObservationEvent;
         let Some(dispatch) = self.begin_observation(source_generation) else {
@@ -294,7 +335,7 @@ impl AppRuntime<super::ProductionWindowBackend, super::RealStore> {
                 started_at_ms,
                 ..
             } => {
-                self.auto_fit_on_manual_ended(
+                let monitor = self.auto_fit_on_manual_ended(
                     *gate,
                     identity,
                     app_key.as_ref().map(|key| key.as_str().to_owned()),
@@ -303,6 +344,13 @@ impl AppRuntime<super::ProductionWindowBackend, super::RealStore> {
                     *source,
                     *started_at_ms,
                 );
+                if let Some(sample) = sample {
+                    sample.finish(
+                        monitor
+                            .as_ref()
+                            .and_then(|m| Some((m.monitor_key.as_str(), m.work_area, m.dpi?))),
+                    );
+                }
             }
             ObservationEvent::WindowDestroyed { window } => {
                 self.auto_fit_on_destroyed(window.instance_key());
@@ -342,6 +390,14 @@ impl AppRuntime<super::ProductionWindowBackend, super::RealStore> {
 
 #[cfg(windows)]
 impl AutoFitObservationHandle for wm_win::window_observation::WindowObservationRuntime {
+    fn start_preferences(
+        &self,
+        window: ObservedWindow,
+        tolerance: PreferenceTolerance,
+    ) -> Option<ManualPreferenceSession> {
+        self.start_preferences(window, tolerance).ok().flatten()
+    }
+
     fn shutdown(&mut self) -> Result<(), String> {
         self.shutdown().map_err(|e| e.to_string())
     }

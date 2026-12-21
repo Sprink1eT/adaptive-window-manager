@@ -5,7 +5,7 @@ use wm_core::frame_geometry::Rect;
 use wm_core::monitor_geometry::{absolute_to_stored, PlacementSkip};
 use wm_store::ManualGeometry;
 
-use super::super::demo_actions::WindowBackend;
+use super::super::demo_actions::{MonitorRt, WindowBackend};
 use super::super::{store_error_kind, AppRuntime, StorePort};
 
 impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
@@ -34,7 +34,7 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
         }
     }
 
-    /// 手动调整结束：校验通过才写库并更新策略缓存；自动/撤销几何绝不入缓存。
+    /// 返回通过来源和现场校验的显示器。保存失败不改变手调证据。
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn auto_fit_on_manual_ended(
         &self,
@@ -45,12 +45,13 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
         display_state: DisplayState,
         source: GeometrySource,
         started_at_ms: u64,
-    ) {
+    ) -> Option<MonitorRt> {
         let serial = gate.window_id.raw();
         let skip = |reason: &str| {
             self.inner.logger.log(&format!(
                 "auto_fit manual_record skipped window={serial} reason={reason}"
             ));
+            None
         };
         // 来源门先于写库：自动适配/撤销/程序性几何绝不入缓存（#168 红线）。
         match source {
@@ -70,7 +71,7 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
             .unwrap_or_else(|e| e.into_inner())
             .overlaps(identity, started_at_ms)
         {
-            return;
+            return None;
         }
         let Some(rect) = rect else {
             return skip("missing_geometry");
@@ -102,12 +103,17 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
             dpi: stored.record_dpi,
             monitor_key: monitor.monitor_key,
         };
-        if let Err(error) = self.inner.store.put_manual_geometry(&record) {
+        let saved = self.inner.store.put_manual_geometry(&record);
+        let verified = Some(MonitorRt {
+            monitor_key: record.monitor_key,
+            ..monitor
+        });
+        if let Err(error) = saved {
             self.inner.logger.log(&format!(
                 "auto_fit manual_record skipped window={serial} reason=store_failed error={}",
                 store_error_kind(&error)
             ));
-            return;
+            return verified;
         }
         let outcome = {
             let mut policy = match self.inner.auto_fit.policy.lock() {
@@ -134,6 +140,7 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
                 ));
             }
         }
+        verified
     }
 }
 

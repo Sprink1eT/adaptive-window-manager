@@ -167,6 +167,13 @@ impl AutoFitState {
 #[cfg(windows)]
 pub(crate) trait AutoFitObservationHandle: Send {
     fn shutdown(&mut self) -> Result<(), String>;
+    fn start_preferences(
+        &self,
+        _window: wm_win::window_observation::ObservedWindow,
+        _tolerance: wm_core::manual_preference::PreferenceTolerance,
+    ) -> Option<wm_win::window_observation::ManualPreferenceSession> {
+        None
+    }
     fn wait_state(
         &self,
         window: &wm_win::window_observation::ObservedWindow,

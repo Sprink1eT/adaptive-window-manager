@@ -103,10 +103,19 @@ thread_local! {
     static WORKER: std::cell::RefCell<Option<WorkerState>> = const { std::cell::RefCell::new(None) };
 }
 
-fn emit(sink: &Arc<dyn ObservationSink>, events: Vec<ObservationEvent>) {
+pub(super) fn emit(
+    sink: &Arc<dyn ObservationSink>,
+    events: Vec<ObservationEvent>,
+    mut sample: Option<super::PendingManualSample>,
+) {
     for event in &events {
         // 回调是外部代码：捕获其 panic，绝不让它穿透 FFI 边界。
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if matches!(event, ObservationEvent::ManualMoveSizeEnded { .. }) {
+                if let Some(sample) = sample.take() {
+                    return sink.on_manual_sample(event, sample);
+                }
+            }
             sink.on_observation(event);
         }));
     }
@@ -126,21 +135,21 @@ unsafe extern "system" fn win_event_proc(
         WORKER.with(|state| {
             let mut state = state.borrow_mut();
             let worker = state.as_mut()?;
-            let events =
+            let (events, sample) =
                 worker
                     .core
-                    .timed_event(event, HWND(hwnd), id_object, id_child, event_time);
+                    .dispatch_timed(event, HWND(hwnd), id_object, id_child, event_time);
             if worker.core.timer_needed && !worker.polling {
                 worker.polling = unsafe { SetTimer(worker.hwnd, LAUNCH_TIMER, POLL_MS, None) } != 0;
                 if !worker.polling {
                     worker.core.cancel_launches();
                 }
             }
-            Some((worker.sink.clone(), events))
+            Some((worker.sink.clone(), events, sample))
         })
     }));
-    if let Ok(Some((sink, events))) = collected {
-        emit(&sink, events);
+    if let Ok(Some((sink, events, sample))) = collected {
+        emit(&sink, events, sample);
     }
 }
 
@@ -164,7 +173,7 @@ unsafe extern "system" fn window_proc(
                 Some((worker.sink.clone(), events))
             });
             if let Some((sink, events)) = collected {
-                emit(&sink, events);
+                emit(&sink, events, None);
             }
         });
         return LRESULT(0);
@@ -200,6 +209,15 @@ fn execute_command(command: Command) -> bool {
             return false;
         };
         match command {
+            Command::StartPreferences {
+                window,
+                tolerance,
+                reply,
+            } => {
+                let session = worker.core.start_preferences(window, tolerance);
+                let _ = reply.send(CommandReply::Preferences(session));
+                false
+            }
             Command::MarkIfIdle {
                 window,
                 cancelled,

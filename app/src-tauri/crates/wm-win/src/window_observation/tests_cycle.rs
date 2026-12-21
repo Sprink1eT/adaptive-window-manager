@@ -345,9 +345,8 @@ fn wait_interaction_tracks_tick_advance_and_movesize() {
     );
     assert_eq!(
         core.wait_interaction_state(&super::ObservedWindow {
-            window_id: window.window_id,
             generation: 999,
-            app_id: window.app_id,
+            ..window
         }),
         WaitInteractionState::Unknown
     );

@@ -19,8 +19,8 @@ use crate::window_snapshot::{WindowSnapshot, WindowState};
 pub struct ManualSample {
     instance: Arc<()>,
     app: AppKey,
-    monitor: MonitorInfo,
-    adjustment: Adjustment,
+    pub(super) monitor: MonitorInfo,
+    pub(super) adjustment: Adjustment,
 }
 
 impl ManualSample {
@@ -45,8 +45,10 @@ impl ManualSample {
 #[derive(Clone, Default)]
 pub(super) struct SampleCycle {
     instance: Arc<()>,
-    serial: u64,
-    pending: Option<(Start, Motion)>,
+    pub(super) session: Option<Arc<super::preference_session::SessionState>>,
+    pub(super) enabled_at_ms: Option<u64>,
+    pub(super) serial: u64,
+    pub(super) pending: Option<(Start, Motion)>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -79,7 +81,7 @@ impl<A: ObservationApi> ObservationCore<A> {
         hwnd: HWND,
     ) -> (Vec<ObservationEvent>, Option<ManualSample>) {
         let mut sample = None;
-        let events = self.dispatch(kind, hwnd, Some(&mut sample));
+        let events = self.dispatch(kind, hwnd, None, Some(&mut sample));
         (events, sample)
     }
 
@@ -203,7 +205,7 @@ impl<A: ObservationApi> ObservationCore<A> {
 // 左/上边缩放也会移动原点。只保留各边是否始终固定和尺寸是否始终不变，
 // 不保留轨迹。中途移动再缩放，即使最终看似单纯操作也不能学习。
 #[derive(Clone, Copy)]
-struct Motion {
+pub(super) struct Motion {
     same_size: bool,
     left: bool,
     right: bool,
