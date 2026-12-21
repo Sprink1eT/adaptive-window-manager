@@ -74,6 +74,25 @@ describe("主窗撤销上一步", () => {
     expect(screen.getByRole("button", { name: "放弃" }).hasAttribute("disabled")).toBe(false);
   });
 
+  it.each([0, 1])("快速撤销完成后忽略双击的第二下，接受下一次独立激活（detail=%i）", async (detail) => {
+    const client = new MockIpcClient({ undoState: available });
+    const undoLast = vi.spyOn(client, "undoLast").mockImplementationOnce(async () => {
+      const undoState = { ...available, historyDepth: 1 };
+      client.pushUndoStateChanged(undoState);
+      return { undoState };
+    });
+    render(<UndoPanel actions={client} />);
+    await act(flush);
+    fireEvent.click(screen.getByRole("button", undoButton), { detail: 1 });
+    await act(flush);
+    fireEvent.click(screen.getByRole("button", undoButton), { detail: 2 });
+    await act(flush);
+    expect(undoLast).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", undoButton), { detail });
+    await act(flush);
+    expect(undoLast).toHaveBeenCalledTimes(2);
+  });
+
   it("后端告知已无记录时，即使补拉失败也不再显示撤销", async () => {
     const client = new MockIpcClient({
       undoState: available,

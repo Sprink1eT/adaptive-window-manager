@@ -116,7 +116,17 @@ export function UndoPanel({ actions }: { actions: MainUndoActions }) {
         <h2 id="undo-panel-title" className="card-title">{UNDO_PANEL_TEXT.lastHeading}</h2>
         {failed && <p className="card-error">{UNDO_PANEL_TEXT.failedAction}</p>}
         <div className="button-row">
-          <button type="button" className="button button--primary" disabled={busy} onClick={() => run(undoLast)}>
+          <button
+            type="button"
+            className="button button--primary"
+            disabled={busy}
+            onClick={(event) => {
+              // 恢复可能比双击更快，第二下不能再撤下一组。键盘激活的 detail 为 0。
+              if (event.detail <= 1) {
+                run(undoLast);
+              }
+            }}
+          >
             {UNDO_PANEL_TEXT.undoLast}
           </button>
         </div>
