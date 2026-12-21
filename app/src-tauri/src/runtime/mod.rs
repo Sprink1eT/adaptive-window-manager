@@ -43,8 +43,9 @@ use wm_store::StoreError;
 
 use crate::ipc::error::IpcError;
 use crate::ipc::types::{
-    GetSettingsResponse, MotionLevel as IpcMotionLevel, SetSettingsRequest, SetSettingsResponse,
-    Settings as IpcSettings, WindowBackground as IpcWindowBackground,
+    AutoFitOnboarding as IpcAutoFitOnboarding, GetSettingsResponse, MotionLevel as IpcMotionLevel,
+    SetSettingsRequest, SetSettingsResponse, Settings as IpcSettings,
+    WindowBackground as IpcWindowBackground,
 };
 use crate::runtime::demo_actions::DemoDispatcher;
 
@@ -365,19 +366,117 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
         })
     }
 
-    /// 整份写入设置并回读落盘值。
+    /// 只在普通交互启动时恢复已确认的选择。返回 true 才需要打开介绍页。
+    pub(crate) fn begin_user_session(&self, autostart: bool) -> bool {
+        if autostart || self.inner.mode != LaunchMode::Normal || self.auto_fit_authorized() {
+            return false;
+        }
+        let state = &self.inner.auto_fit;
+        let guard = state.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
+        if self.shutting_down() || state.user_session.set(()).is_err() {
+            return false;
+        }
+        let Ok(response) = self.get_settings_ipc() else {
+            // 读取暂时失败时由介绍页显示重试，不声称已经确认过。
+            return true;
+        };
+        let choice = response.settings.auto_fit_onboarding;
+        if choice == IpcAutoFitOnboarding::Unseen {
+            return true;
+        }
+        *state.authorized.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        if choice == IpcAutoFitOnboarding::Enabled && !self.change_auto_fit_locked(true) {
+            self.inner.logger.log("auto_fit startup unavailable");
+        }
+        drop(guard);
+        self.refresh_user_switch();
+        false
+    }
+
+    /// 启动读取失败后，主窗重试若发现已有选择，只恢复托盘入口。查询不能启动观察。
+    pub(crate) fn read_main_settings(&self) -> Result<GetSettingsResponse, IpcError> {
+        let state = &self.inner.auto_fit;
+        let guard = state.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
+        let saved = self.get_settings_ipc()?;
+        if !self.shutting_down()
+            && state.user_session.get().is_some()
+            && !self.auto_fit_authorized()
+            && saved.settings.auto_fit_onboarding != IpcAutoFitOnboarding::Unseen
+        {
+            *state.authorized.lock().unwrap_or_else(|e| e.into_inner()) = true;
+            drop(guard);
+            self.refresh_user_switch();
+        }
+        Ok(saved)
+    }
+
+    /// UI 只能首次确认。后续更改走原生托盘，迟到的初始化响应不能覆盖更新的选择。
     pub fn set_settings_ipc(
         &self,
         request: &SetSettingsRequest,
     ) -> Result<SetSettingsResponse, IpcError> {
+        let state = &self.inner.auto_fit;
+        let guard = state.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
+        if self.shutting_down() {
+            return Err(IpcError::busy("shutting_down"));
+        }
+        let previous = self.get_settings_ipc()?.settings.auto_fit_onboarding;
+        let choice = request.settings.auto_fit_onboarding;
+        if previous == choice {
+            return self.save_settings(request.settings);
+        }
+        if previous != IpcAutoFitOnboarding::Unseen || state.user_session.get().is_none() {
+            return Err(IpcError::invalid_argument(
+                "autoFitOnboarding",
+                "invalid_transition",
+            ));
+        }
+        *state.authorized.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        let result = self.save_user_switch_locked(request.settings);
+        if result.is_err() {
+            *state.authorized.lock().unwrap_or_else(|e| e.into_inner()) = false;
+        }
+        drop(guard);
+        self.refresh_user_switch();
+        result
+    }
+
+    fn refresh_user_switch(&self) {
+        // 保持关闭也使托盘入口首次可用，快照可能没有变。
+        if !self.shutting_down() && !self.sync_auto_fit_switch_state() {
+            self.refresh_tray();
+        }
+    }
+
+    fn save_settings(&self, settings: IpcSettings) -> Result<SetSettingsResponse, IpcError> {
         let readback = self
             .inner
             .store
-            .set_settings(ipc_settings_to_store(request.settings))
+            .set_settings(ipc_settings_to_store(settings))
             .map_err(|error| self.settings_failed("set_settings", &error))?;
         Ok(SetSettingsResponse {
             settings: store_settings_to_ipc(readback),
         })
+    }
+
+    /// 与观察分发共用 lifecycle。安装失败不写偏好，落盘失败则在放行任何事件前退订。
+    fn save_user_switch_locked(
+        &self,
+        settings: IpcSettings,
+    ) -> Result<SetSettingsResponse, IpcError> {
+        let enable = settings.auto_fit_onboarding == IpcAutoFitOnboarding::Enabled;
+        if enable && !self.change_auto_fit_locked(true) {
+            return Err(IpcError::internal());
+        }
+        // 用户关停时即使磁盘暂时不可写，也先停止本次会话的观察。
+        if !enable {
+            self.change_auto_fit_locked(false);
+        }
+        let result = self.save_settings(settings);
+        if enable && result.is_err() {
+            self.change_auto_fit_locked(false);
+        }
+        result
     }
 
     fn settings_failed(&self, context: &str, error: &StoreError) -> IpcError {
@@ -445,6 +544,11 @@ fn store_settings_to_ipc(settings: wm_store::AppSettings) -> IpcSettings {
             wm_store::MotionLevel::Reduced => IpcMotionLevel::Reduced,
             wm_store::MotionLevel::Full => IpcMotionLevel::Full,
         },
+        auto_fit_onboarding: match settings.auto_fit_onboarding {
+            wm_store::AutoFitOnboarding::Unseen => IpcAutoFitOnboarding::Unseen,
+            wm_store::AutoFitOnboarding::KeptOff => IpcAutoFitOnboarding::KeptOff,
+            wm_store::AutoFitOnboarding::Enabled => IpcAutoFitOnboarding::Enabled,
+        },
     }
 }
 
@@ -460,6 +564,11 @@ fn ipc_settings_to_store(settings: IpcSettings) -> wm_store::AppSettings {
             IpcMotionLevel::Off => wm_store::MotionLevel::Off,
             IpcMotionLevel::Reduced => wm_store::MotionLevel::Reduced,
             IpcMotionLevel::Full => wm_store::MotionLevel::Full,
+        },
+        auto_fit_onboarding: match settings.auto_fit_onboarding {
+            IpcAutoFitOnboarding::Unseen => wm_store::AutoFitOnboarding::Unseen,
+            IpcAutoFitOnboarding::KeptOff => wm_store::AutoFitOnboarding::KeptOff,
+            IpcAutoFitOnboarding::Enabled => wm_store::AutoFitOnboarding::Enabled,
         },
     }
 }

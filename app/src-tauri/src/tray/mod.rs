@@ -380,9 +380,14 @@ pub fn apply_tray_presentation(
     presentation: &TrayPresentation,
     icons: &TrayIcons,
     auto_fit_checked: Option<bool>,
+    retry_disable: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let menu = build_tray_menu(handle, presentation, auto_fit_checked)?;
-    let tooltip = tray_tooltip(presentation, auto_fit_checked);
+    let menu = build_tray_menu(handle, presentation, auto_fit_checked, retry_disable)?;
+    let tooltip = if retry_disable {
+        "自动适配仅本次关闭，请在托盘菜单重试保存".to_owned()
+    } else {
+        tray_tooltip(presentation, auto_fit_checked)
+    };
     {
         let tray = handle
             .tray_by_id(TRAY_ID)
@@ -416,6 +421,7 @@ pub fn register_tray_refresh_callback(
                 &presentation,
                 &icons,
                 snapshot.auto_fit_checked,
+                snapshot.retry_disable,
             ) {
                 crate::append_log(&format!("tray presentation refresh failed: {error}"));
             }
@@ -431,6 +437,7 @@ pub fn register_tray_refresh_callback(
 pub(crate) enum TrayDispatch {
     /// 自动适配勾选切换（仅授权时菜单露面）。
     AutoFitToggle,
+    RetryDisable,
     /// 验收模式撤销上一步。
     UndoLast,
     /// 暂停/恢复切换。
@@ -447,6 +454,9 @@ pub(crate) enum TrayDispatch {
 pub(crate) fn tray_dispatch_for_id(event_id: &str) -> TrayDispatch {
     if event_id == MENU_ID_AUTO_FIT {
         return TrayDispatch::AutoFitToggle;
+    }
+    if event_id == menu_plan::MENU_ID_RETRY_DISABLE {
+        return TrayDispatch::RetryDisable;
     }
     match TrayMenuAction::from_id(event_id) {
         Some(TrayMenuAction::UndoLast) => TrayDispatch::UndoLast,
@@ -468,6 +478,7 @@ pub(crate) fn dispatch_tray_menu_event(
             // 写窗收尾可能正在等本线程托管提示，不能在此同步等待生命周期锁。
             runtime.request_auto_fit_toggle();
         }
+        TrayDispatch::RetryDisable => runtime.request_disable_retry(),
         TrayDispatch::UndoLast => {
             runtime.request_tray_undo();
         }
@@ -478,7 +489,9 @@ pub(crate) fn dispatch_tray_menu_event(
         TrayDispatch::OpenMain => {
             // 用户主动点击：本回调已在主线程，直接建窗（若不存在）并聚焦，
             // 与失败提示 open_main_for_undo 共用同一原生开窗核心；不走退出门。
-            runtime.open_main_window_direct();
+            if runtime.can_open_main_now() {
+                runtime.open_main_window_direct();
+            }
         }
         TrayDispatch::Quit => {
             gate.request_exit(ExitTrigger::TrayMenu);
@@ -497,7 +510,7 @@ pub fn setup_tray(
     presentation: &TrayPresentation,
     auto_fit_checked: Option<bool>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let menu = build_tray_menu(app.handle(), presentation, auto_fit_checked)?;
+    let menu = build_tray_menu(app.handle(), presentation, auto_fit_checked, false)?;
     TrayIconBuilder::with_id(TRAY_ID)
         .menu(&menu)
         .tooltip(presentation.tooltip)
@@ -509,7 +522,7 @@ pub fn setup_tray(
             dispatch_tray_menu_event(&runtime, &gate, event.id().as_ref());
         })
         .build(app)?;
-    apply_tray_presentation(app.handle(), presentation, &icons, auto_fit_checked)?;
+    apply_tray_presentation(app.handle(), presentation, &icons, auto_fit_checked, false)?;
     Ok(())
 }
 
@@ -545,7 +558,9 @@ fn tray_registration_confirmed(app_handle: &tauri::AppHandle<tauri::Wry>) -> boo
 pub fn spawn_tray_registration_watcher(
     app_handle: tauri::AppHandle<tauri::Wry>,
     gate: Arc<ExitGate>,
+    autostart: bool,
 ) {
+    use tauri::Manager;
     std::thread::spawn(move || {
         let mut watch = wm_core::TrayRegistrationWatch::new(wm_core::TRAY_CONFIRM_TIMEOUT);
         let started = Instant::now();
@@ -564,6 +579,13 @@ pub fn spawn_tray_registration_watcher(
             match watch.observe(started.elapsed(), registered) {
                 wm_core::TrayRegistrationState::Ready => {
                     crate::append_log("tray ready: registration confirmed");
+                    // 用户必须先能从托盘关闭适配。存储读取和启动观察都留在后台。
+                    let runtime = app_handle.state::<ProductionRuntime>();
+                    let welcome = runtime.begin_user_session(autostart);
+                    let requested = runtime.finish_menu_setup();
+                    if (welcome || requested) && !gate.is_exiting() {
+                        runtime.open_main_window();
+                    }
                     break;
                 }
                 wm_core::TrayRegistrationState::Failed => {

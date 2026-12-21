@@ -80,8 +80,9 @@ pub struct AutoFitState {
     pub(super) prewrite_delay_ms: Mutex<u64>,
     /// 只读审计旁路（判定结果统计；未设置时零开销短路）。
     pub(super) outcome_tap: Mutex<Option<OutcomeTap>>,
-    /// M3a 开发授权（#170）：默认未授权，开关恒关、托盘不露面；仅生产装配
-    /// 在 env=1 且非演示/非自启时置真，前端无任何置真入口。
+    /// 仅普通交互启动在托盘就绪后允许提交首次选择，开发和验收会话不写用户开关。
+    pub(super) user_session: std::sync::OnceLock<()>,
+    /// 已明确选择的用户可以从托盘切换，实际是否观察仍由 switch 决定。
     pub(super) authorized: Mutex<bool>,
     /// M3a 提示与开关会话服务（sessionId/stateVersion/toastSeq 与墓碑同锁）。
     pub(super) toast: Mutex<super::auto_fit_toast::AutoFitToastService>,
@@ -128,6 +129,7 @@ impl AutoFitState {
             watched_pid: Mutex::new(None),
             prewrite_delay_ms: Mutex::new(0),
             outcome_tap: Mutex::new(None),
+            user_session: std::sync::OnceLock::new(),
             authorized: Mutex::new(false),
             toast: Mutex::new(super::auto_fit_toast::AutoFitToastService::new(
                 super::auto_fit_toast_ipc::next_auto_fit_session_id(),

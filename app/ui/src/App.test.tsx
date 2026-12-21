@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { MockIpcClient } from "./ipc";
 import { App } from "./App";
 import { ManualClock, flush } from "./auto-fit/test-clock";
 import { MockAutoFitBackend } from "./ipc/m3a-auto-fit-mock";
@@ -14,6 +15,67 @@ function setup(options: { unavailable?: boolean } = {}) {
 }
 
 afterEach(cleanup);
+
+describe("首次启动介绍", () => {
+  function open(settings: MockIpcClient) {
+    const backend = new MockAutoFitBackend({ schedule: null });
+    return render(<App autoFit={backend.mainClient()} undo={backend.undoActions()} settings={settings} />);
+  }
+
+  it.each([["启用自动适配", "enabled"], ["保持关闭", "kept_off"]] as const)(
+    "旧响应缺少字段时询问一次，选择%s后重开不再询问",
+    async (label, choice) => {
+      const settings = new MockIpcClient();
+      const page = open(settings);
+      await act(flush);
+      const buttons = screen.getAllByRole("button");
+      expect(buttons.map((button) => button.textContent)).toEqual(["启用自动适配", "保持关闭"]);
+      expect(document.activeElement).toBe(buttons[1]);
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: label }));
+        await flush();
+      });
+      expect((await settings.getSettings()).settings.autoFitOnboarding).toBe(choice);
+      expect(screen.queryByRole("dialog")).toBeNull();
+      page.unmount();
+      open(settings);
+      await act(flush);
+      expect(screen.queryByRole("dialog")).toBeNull();
+    },
+  );
+
+  it("首次读取设置失败时可重试，读取成功前不提交选择", async () => {
+    const settings = new MockIpcClient();
+    vi.spyOn(settings, "getSettings").mockRejectedValueOnce(new Error("unavailable"));
+    const write = vi.spyOn(settings, "setSettings");
+    open(settings);
+    await act(flush);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "重新读取" }));
+    await act(flush);
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "保持关闭" }));
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it("旧后端忽略选择或保存失败时不冒充成功，仍能选择保持关闭", async () => {
+    const settings = new MockIpcClient();
+    const write = vi.spyOn(settings, "setSettings")
+      .mockResolvedValueOnce(await settings.getSettings())
+      .mockRejectedValueOnce(new Error("failed"));
+    open(settings);
+    await act(flush);
+    for (let i = 0; i < 2; i++) {
+      fireEvent.click(screen.getByRole("button", { name: "启用自动适配" }));
+      await act(flush);
+      expect(screen.getByRole("alert")).toBeTruthy();
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "保持关闭" }));
+    }
+    fireEvent.click(screen.getByRole("button", { name: "保持关闭" }));
+    await act(flush);
+    expect(write).toHaveBeenCalledTimes(3);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+});
 
 describe("主窗口常规页", () => {
   it("显示快照里的开关实际值，托盘切换后跟着变，且没有可点的开关", async () => {

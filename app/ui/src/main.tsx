@@ -50,5 +50,6 @@ async function startInTauri(): Promise<void> {
     mount(<p className="app-shell" role="alert">无法连接适窗后台，请重启适窗。</p>);
     return;
   }
-  mount(<App autoFit={new TauriAutoFitMainClient()} undo={client} />);
+  const welcome = window.location.hash === "#welcome";
+  mount(<App autoFit={new TauriAutoFitMainClient()} undo={client} settings={welcome ? client : undefined} />);
 }

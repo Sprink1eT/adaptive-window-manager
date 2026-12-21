@@ -154,6 +154,10 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
             return;
         };
         self.spawn_toast_expiry_watcher(toast_id.to_owned(), toast_seq);
+        // 普通用户选择启用不代表同意启用旧版实验提示窗。官方通知由 #277 接线。
+        if self.inner.auto_fit.user_session.get().is_some() {
+            return;
+        }
         let runtime = self.clone();
         run_on_main_blocking(&handle, move |app| {
             let current = runtime.lock_toast_service().latest();
@@ -271,7 +275,7 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
         let Some(handle) = self.app_handle() else {
             return false;
         };
-        open_main_window_on_main(&handle, &*self.inner.logger)
+        open_main_window_on_main(&handle, &*self.inner.logger, self.main_page())
     }
 
     /// 打开并聚焦主窗（open_main_for_undo 的原生动作）：在主线程按 tauri.conf
@@ -282,8 +286,20 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
             return false;
         };
         let logger: Arc<dyn RuntimeLogger> = self.inner.logger.clone();
-        run_on_main_blocking(&handle, move |app| open_main_window_on_main(app, &*logger))
-            .unwrap_or(false)
+        let page = self.main_page();
+        run_on_main_blocking(&handle, move |app| {
+            open_main_window_on_main(app, &*logger, page)
+        })
+        .unwrap_or(false)
+    }
+
+    // 介绍页只用于普通交互会话。开发、验收和自启不应展示无法保存的选择。
+    fn main_page(&self) -> &'static str {
+        if self.inner.auto_fit.user_session.get().is_some() && !self.auto_fit_authorized() {
+            "index.html#welcome"
+        } else {
+            "index.html"
+        }
     }
 }
 
@@ -421,13 +437,14 @@ fn toast_rect_for_app(app: &tauri::AppHandle<tauri::Wry>) -> Rect {
 fn open_main_window_on_main(
     app: &tauri::AppHandle<tauri::Wry>,
     logger: &dyn RuntimeLogger,
+    page: &'static str,
 ) -> bool {
     let window = match app.get_webview_window(crate::ipc::auto_fit::MAIN_WINDOW_LABEL) {
         Some(window) => window,
         None => match WebviewWindowBuilder::new(
             app,
             crate::ipc::auto_fit::MAIN_WINDOW_LABEL,
-            WebviewUrl::App("index.html".into()),
+            WebviewUrl::App(page.into()),
         )
         .title("自适应窗口管理器")
         .inner_size(640.0, 420.0)

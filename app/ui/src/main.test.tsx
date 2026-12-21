@@ -22,6 +22,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => vi.mocked(createRoot).mock.results[0]?.value.unmount());
   document.body.replaceChildren();
+  window.history.replaceState(null, "", "/");
   vi.unstubAllEnvs();
   vi.clearAllMocks();
 });
@@ -49,7 +50,21 @@ describe("主窗启动", () => {
     expect(invoke).toHaveBeenCalledWith("get_undo_state", { request: {} });
   });
 
+  it("普通启动介绍页只在握手后读取设置并默认保持关闭", async () => {
+    window.history.replaceState(null, "", "/index.html#welcome");
+    vi.mocked(invoke).mockImplementation(async <T,>(command: string) => {
+      if (command === "ipc_handshake") return { contractVersion: "1.0.0", compatible: true } as T;
+      if (command === "get_settings") return { settings: { windowBackground: "mica", motionLevel: "full" } } as T;
+      throw new Error("unavailable");
+    });
+    await start();
+    expect(vi.mocked(invoke).mock.calls[0][0]).toBe("ipc_handshake");
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "保持关闭" }));
+    expect(vi.mocked(invoke).mock.calls.some(([command]) => command === "set_settings")).toBe(false);
+  });
+
   it.each(["不兼容", "调用失败"])("握手%s时仅显示固定提示", async (cause) => {
+    window.history.replaceState(null, "", "/index.html#welcome");
     if (cause === "不兼容") {
       vi.mocked(invoke).mockResolvedValueOnce({ contractVersion: "2.0.0", compatible: false });
     } else {

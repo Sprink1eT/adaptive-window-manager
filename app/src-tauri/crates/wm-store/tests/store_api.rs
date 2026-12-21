@@ -9,8 +9,8 @@ use rusqlite::Connection;
 use wm_core::hotkey::HotkeyCombo;
 use wm_store::{
     default_db_path, default_stored_table, legacy_dir, legacy_profiles_db_path,
-    legacy_settings_path, AppSettings, HotkeyAction, MotionLevel, SettingsStore, StoreError,
-    StoredHotkeyTable, WindowBackground,
+    legacy_settings_path, AppSettings, AutoFitOnboarding, HotkeyAction, MotionLevel, SettingsStore,
+    StoreError, StoredHotkeyTable, WindowBackground,
 };
 
 use common::{dir_entries, TempDir};
@@ -53,6 +53,7 @@ fn 新库默认值与设置往返() {
     let written = AppSettings {
         window_background: WindowBackground::Acrylic,
         motion_level: MotionLevel::Reduced,
+        auto_fit_onboarding: AutoFitOnboarding::Enabled,
     };
     assert_eq!(store.set_settings(written).expect("写设置"), written);
     drop(store);

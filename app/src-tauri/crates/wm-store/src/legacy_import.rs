@@ -110,8 +110,8 @@ impl SettingsStore {
         let now = now_ms();
         let tx = self.conn.transaction()?;
         tx.execute(
-            "INSERT INTO app_settings (id, window_background, motion_level, updated_at_ms) \
-             VALUES (1, 'mica', ?1, ?2) \
+            "INSERT INTO app_settings (id, window_background, motion_level, auto_fit_onboarding, updated_at_ms) \
+             VALUES (1, 'mica', ?1, 'unseen', ?2) \
              ON CONFLICT (id) DO UPDATE SET \
                  window_background = excluded.window_background, \
                  motion_level = excluded.motion_level, \

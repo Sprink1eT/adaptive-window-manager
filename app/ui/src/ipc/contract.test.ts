@@ -34,6 +34,7 @@ import {
   parseSetHotkeyBindingsResponse,
   parseSetSettingsRequest,
   parseSetSettingsResponse,
+  parseSettings,
   parseUndoLastResponse,
   parseUndoState,
   parseUndoStateChangedEvent,
@@ -135,6 +136,18 @@ describe("共享样例与前端契约类型", () => {
     expect(parseSetSettingsResponse(setSettings.response)).toEqual(
       setSettings.response,
     );
+  });
+
+  it("兼容无引导字段的旧响应，只接受三种选择", () => {
+    const legacy = { windowBackground: "mica", motionLevel: "full" };
+    expect(parseSettings(legacy)).toEqual(legacy);
+    for (const autoFitOnboarding of fixture.enums.autoFitOnboarding) {
+      const state = { ...legacy, autoFitOnboarding };
+      expect(parseSettings(state)).toEqual(state);
+    }
+    for (const invalid of [null, true, "on"]) {
+      expect(() => parseSettings({ ...legacy, autoFitOnboarding: invalid })).toThrow();
+    }
   });
 
   it("每个事件负载都逐字段合契约", () => {

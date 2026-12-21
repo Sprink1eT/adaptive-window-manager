@@ -6,6 +6,7 @@ use wm_core::tray::{TrayMenuAction, TrayPresentation};
 
 /// 「自动适配新窗口」勾选项 id（#170）：仅授权时露面，M1 菜单项 id 不变。
 pub const MENU_ID_AUTO_FIT: &str = "toggle_auto_fit";
+pub(crate) const MENU_ID_RETRY_DISABLE: &str = "retry_disable_auto_fit";
 /// 「自动适配新窗口」文案（勾选态由 CheckMenuItem 呈现）。
 pub const LABEL_AUTO_FIT: &str = "自动适配新窗口";
 
@@ -73,11 +74,21 @@ pub(crate) fn build_tray_menu(
     handle: &tauri::AppHandle<tauri::Wry>,
     presentation: &TrayPresentation,
     auto_fit_checked: Option<bool>,
+    retry_disable: bool,
 ) -> Result<Menu<tauri::Wry>, tauri::Error> {
     let plan = tray_menu_plan(presentation, auto_fit_checked);
     let mut items: Vec<Box<dyn IsMenuItem<tauri::Wry>>> = Vec::with_capacity(plan.len());
     for entry in &plan {
         match entry {
+            TrayMenuPlanItem::AutoFit { .. } if retry_disable => {
+                items.push(Box::new(MenuItem::with_id(
+                    handle,
+                    MENU_ID_RETRY_DISABLE,
+                    "自动适配仅本次关闭，点此重试保存",
+                    true,
+                    None::<&str>,
+                )?));
+            }
             TrayMenuPlanItem::AutoFit { checked } => {
                 items.push(Box::new(CheckMenuItem::with_id(
                     handle,

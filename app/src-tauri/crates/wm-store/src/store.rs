@@ -15,8 +15,8 @@ use wm_core::hotkey::{find_conflicts, BindingTable, HotkeyCombo, RESERVED_COMBOS
 use crate::imported::{ImportedEnvelope, ImportedProfile};
 use crate::schema::{initialize, normalize_local_only_apps, now_ms};
 use crate::types::{
-    default_stored_table, AppSettings, HotkeyAction, MotionLevel, StoreError, StoredHotkeyTable,
-    WindowBackground,
+    default_stored_table, AppSettings, AutoFitOnboarding, HotkeyAction, MotionLevel, StoreError,
+    StoredHotkeyTable, WindowBackground,
 };
 
 /// 设置存储（独立 SQLite 库）。连接在事务间复用，方法以 `&mut self` 表达写语义。
@@ -58,15 +58,18 @@ impl SettingsStore {
 
     /// 读当前设置。无行时返回默认（`mica`/`full`，对齐 77 样例）。
     pub fn get_settings(&self) -> Result<AppSettings, StoreError> {
-        let row = self
-            .conn
+        Self::read_settings(&self.conn)
+    }
+
+    fn read_settings(conn: &Connection) -> Result<AppSettings, StoreError> {
+        let row = conn
             .query_row(
-                "SELECT window_background, motion_level FROM app_settings WHERE id = 1",
+                "SELECT window_background, motion_level, auto_fit_onboarding FROM app_settings WHERE id = 1",
                 [],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)),
             )
             .optional()?;
-        let Some((background, motion)) = row else {
+        let Some((background, motion, onboarding)) = row else {
             return Ok(AppSettings::default());
         };
         Ok(AppSettings {
@@ -78,6 +81,11 @@ impl SettingsStore {
             motion_level: MotionLevel::from_str(&motion).ok_or(StoreError::CorruptData {
                 field: "app_settings.motion_level",
             })?,
+            auto_fit_onboarding: AutoFitOnboarding::parse(&onboarding).ok_or(
+                StoreError::CorruptData {
+                    field: "app_settings.auto_fit_onboarding",
+                },
+            )?,
         })
     }
 
@@ -85,20 +93,29 @@ impl SettingsStore {
     pub fn set_settings(&mut self, settings: AppSettings) -> Result<AppSettings, StoreError> {
         let tx = self.conn.transaction()?;
         tx.execute(
-            "INSERT INTO app_settings (id, window_background, motion_level, updated_at_ms) \
-             VALUES (1, ?1, ?2, ?3) \
+            "INSERT INTO app_settings (id, window_background, motion_level, auto_fit_onboarding, updated_at_ms) \
+             VALUES (1, ?1, ?2, ?3, ?4) \
              ON CONFLICT (id) DO UPDATE SET \
                  window_background = excluded.window_background, \
                  motion_level = excluded.motion_level, \
+                 auto_fit_onboarding = excluded.auto_fit_onboarding, \
                  updated_at_ms = excluded.updated_at_ms",
             params![
                 settings.window_background.as_str(),
                 settings.motion_level.as_str(),
+                settings.auto_fit_onboarding.as_str(),
                 now_ms()
             ],
         )?;
+        // 首次启用依赖读回的真实选择，写入和核对必须可以一起回滚。
+        let saved = Self::read_settings(&tx)?;
+        if saved != settings {
+            return Err(StoreError::CorruptData {
+                field: "app_settings",
+            });
+        }
         tx.commit()?;
-        self.get_settings()
+        Ok(saved)
     }
 
     /// 读热键表（整表十行）：库内尚无任何行时返回默认表；

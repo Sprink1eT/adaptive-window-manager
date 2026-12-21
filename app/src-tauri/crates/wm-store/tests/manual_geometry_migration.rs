@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 use rusqlite::Connection;
 use wm_core::hotkey::HotkeyCombo;
 use wm_store::{
-    AppSettings, HotkeyAction, ManualGeometry, MotionLevel, SettingsStore, StoreError,
-    WindowBackground,
+    AppSettings, AutoFitOnboarding, HotkeyAction, ManualGeometry, MotionLevel, SettingsStore,
+    StoreError, WindowBackground,
 };
 
 use common::TempDir;
@@ -79,6 +79,7 @@ fn v1库升级后设置热键隐私无损可读() {
             AppSettings {
                 window_background: WindowBackground::Acrylic,
                 motion_level: MotionLevel::Reduced,
+                auto_fit_onboarding: AutoFitOnboarding::Unseen,
             }
         );
         let table = store.get_hotkey_bindings().expect("读升级后热键表");
@@ -164,16 +165,79 @@ fn 迁移事务失败回滚不留半截库() {
 }
 
 #[test]
+fn v1到v3第二步失败时保留v2版本以便重试() {
+    let dir = TempDir::new("manual-migrate-v1-v3-failure");
+    let db_path = dir.path().join("adaptive-wm.db");
+    create_v1_db(&db_path);
+    {
+        let raw = Connection::open(&db_path).expect("预置新列");
+        raw.execute_batch(
+            "ALTER TABLE app_settings ADD COLUMN auto_fit_onboarding TEXT NOT NULL DEFAULT 'unseen';",
+        )
+        .expect("预置 v3 列");
+    }
+    match SettingsStore::open(&db_path) {
+        Err(StoreError::Sqlite(_)) => {}
+        Err(other) => panic!("重复 v3 列应为 Sqlite 错误，实际 {other:?}"),
+        Ok(_) => panic!("v2→v3 失败时不应成功打开"),
+    }
+    assert_eq!(user_version(&db_path), 2, "v1→v2 成功后必须保留 v2 版本");
+    Connection::open(&db_path)
+        .unwrap()
+        .execute_batch("ALTER TABLE app_settings DROP COLUMN auto_fit_onboarding;")
+        .unwrap();
+    let mut store = SettingsStore::open(&db_path).expect("从 v2 重试");
+    let mut settings = store.get_settings().unwrap();
+    assert_eq!(settings.window_background, WindowBackground::Acrylic);
+    assert_eq!(settings.motion_level, MotionLevel::Reduced);
+    assert_eq!(settings.auto_fit_onboarding, AutoFitOnboarding::Unseen);
+    assert_eq!(user_version(&db_path), 3);
+    settings.auto_fit_onboarding = AutoFitOnboarding::Enabled;
+    store.set_settings(settings).unwrap();
+    drop(store);
+    assert_eq!(
+        SettingsStore::open(&db_path)
+            .unwrap()
+            .get_settings()
+            .unwrap(),
+        settings
+    );
+}
+
+#[test]
+fn onboarding_readback_mismatch_rolls_back_before_commit() {
+    let dir = TempDir::new("onboarding-readback");
+    let db_path = dir.path().join("adaptive-wm.db");
+    let mut store = SettingsStore::open(&db_path).unwrap();
+    let original = store.get_settings().unwrap();
+    Connection::open(&db_path)
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER stale_choice AFTER UPDATE ON app_settings BEGIN
+             UPDATE app_settings SET auto_fit_onboarding = 'kept_off' WHERE id = 1;
+         END;",
+        )
+        .unwrap();
+    assert!(store
+        .set_settings(AppSettings {
+            auto_fit_onboarding: AutoFitOnboarding::Enabled,
+            ..original
+        })
+        .is_err());
+    assert_eq!(store.get_settings().unwrap(), original);
+}
+
+#[test]
 fn 高于当前版本的库被拒绝() {
     let dir = TempDir::new("manual-future-version");
     let db_path = dir.path().join("future.db");
     {
         let conn = Connection::open(&db_path).expect("建未来版本库");
-        conn.execute_batch("PRAGMA user_version = 3; CREATE TABLE t (x INTEGER);")
+        conn.execute_batch("PRAGMA user_version = 4; CREATE TABLE t (x INTEGER);")
             .expect("写入未来版本标记");
     }
     match SettingsStore::open(&db_path) {
-        Err(StoreError::UnsupportedSchemaVersion { found }) => assert_eq!(found, 3),
+        Err(StoreError::UnsupportedSchemaVersion { found }) => assert_eq!(found, 4),
         Err(other) => panic!("应为 UnsupportedSchemaVersion，实际 {other:?}"),
         Ok(_) => panic!("未来版本库应被拒绝却成功打开"),
     }

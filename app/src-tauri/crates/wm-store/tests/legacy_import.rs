@@ -7,8 +7,8 @@ use std::fs;
 
 use serde_json::Value;
 use wm_store::{
-    default_stored_table, AppSettings, HotkeyAction, ImportStatus, LegacyImportReport, MotionLevel,
-    SettingsStore, WindowBackground,
+    default_stored_table, AppSettings, AutoFitOnboarding, HotkeyAction, ImportStatus,
+    LegacyImportReport, MotionLevel, SettingsStore, WindowBackground,
 };
 
 use common::{create_legacy_profiles_db, dir_entries, load_legacy_fixture, TempDir};
@@ -238,6 +238,7 @@ fn 二次导入幂等且不覆盖已改的新版设置() {
     let changed = AppSettings {
         window_background: WindowBackground::Solid,
         motion_level: MotionLevel::Reduced,
+        auto_fit_onboarding: AutoFitOnboarding::Enabled,
     };
     store.set_settings(changed).expect("改新版设置");
 

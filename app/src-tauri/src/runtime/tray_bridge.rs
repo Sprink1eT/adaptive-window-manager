@@ -17,6 +17,7 @@ use super::{AppRuntime, LaunchMode, StorePort};
 pub struct TrayRefreshSnapshot {
     pub inputs: TrayRuntimeInputs,
     pub auto_fit_checked: Option<bool>,
+    pub retry_disable: bool,
 }
 
 /// 托盘刷新回调：收到刷新快照后负责回到主线程更新托盘呈现。
@@ -31,6 +32,10 @@ pub struct TrayState {
     resume_after_ms: Option<u64>,
     refresh: Option<Arc<dyn Fn() + Send + Sync>>,
     pending_toggles: usize,
+    // 当前会话已停，落盘尚未成功。下一次点击只能重试关闭。
+    retry_disable: bool,
+    menu_ready: bool,
+    open_on_ready: bool,
     /// 主线程已登记、后台尚未生效的暂停/恢复点击数；非零即封住新窗准入。
     pending_pause_toggles: usize,
     toggle_worker: Option<std::thread::JoinHandle<()>>,
@@ -97,7 +102,21 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
         TrayRefreshSnapshot {
             inputs: self.tray_inputs(),
             auto_fit_checked: self.auto_fit_tray_checked(),
+            retry_disable: self.lock_tray_state().retry_disable,
         }
+    }
+
+    /// 核实注册前先记下打开请求，避免抢建无介绍的主窗。
+    pub(crate) fn can_open_main_now(&self) -> bool {
+        let mut state = self.lock_tray_state();
+        state.open_on_ready = !state.menu_ready;
+        state.menu_ready
+    }
+
+    pub(crate) fn finish_menu_setup(&self) -> bool {
+        let mut state = self.lock_tray_state();
+        state.menu_ready = true;
+        std::mem::take(&mut state.open_on_ready)
     }
 
     /// 自动适配有效开关判定用（#168）：暂停只叠加关闭，绝不绕过开发开关。
@@ -324,7 +343,20 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
         if !self.auto_fit_authorized() || self.shutting_down() {
             return;
         }
-        self.enqueue_tray_toggle(|state| state.pending_toggles += 1);
+        self.enqueue_tray_toggle(|state| {
+            if !state.retry_disable {
+                state.pending_toggles += 1;
+            }
+        });
+    }
+
+    pub(crate) fn request_disable_retry(&self) {
+        // 重试只消费尚未保存的关闭意图。连续点击或旧菜单迟到不能变成开启。
+        self.enqueue_tray_toggle(|state| {
+            if state.retry_disable && state.pending_toggles == 0 {
+                state.pending_toggles = 1;
+            }
+        });
     }
 
     /// 托盘暂停/恢复：恢复要推进水位，须等已准入的迁移落库（可能遇数据库忙等），
@@ -365,9 +397,11 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
             let pause = {
                 let mut state = self.lock_tray_state();
                 let idle = state.pending_toggles == 0 && state.pending_pause_toggles == 0;
-                if idle || self.shutting_down() {
-                    state.pending_toggles = 0;
-                    state.pending_pause_toggles = 0;
+                if self.shutting_down() {
+                    // 交给退出线程辨认待关闭的开关，不在此清空。
+                    return;
+                }
+                if idle {
                     state.toggle_worker.take();
                     return;
                 }
@@ -399,10 +433,11 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
             .lifecycle
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let committed = !self.shutting_down()
-            && self.auto_fit_authorized()
-            && self.change_auto_fit_locked(!self.is_auto_fit_dev_enabled());
-        if queued {
+        let exiting = self.shutting_down();
+        let retry = self.lock_tray_state().retry_disable;
+        let committed =
+            !exiting && self.auto_fit_authorized() && self.toggle_with_preference_locked();
+        if queued && !exiting {
             // 在释放生命周期锁前重开新代准入，避免首个观察事件跑在计数清零之前。
             self.lock_tray_state().pending_toggles -= 1;
         }
@@ -410,18 +445,57 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
         if !self.shutting_down() {
             let refreshed = self.sync_auto_fit_switch_state();
             // 安装失败仍为关时无快照变化，也须复原原生勾选。退订失败已转关时不重刷。
-            if queued && !committed && !refreshed {
+            if queued && (!committed || retry) && !refreshed {
                 self.refresh_tray();
             }
         }
         committed
     }
 
-    /// 退出标记已经拦住新请求。不得持任何锁 join，也不重放未提交的点击。
+    fn toggle_with_preference_locked(&self) -> bool {
+        use crate::ipc::types::AutoFitOnboarding;
+        let enable = !self.is_auto_fit_dev_enabled();
+        if self.inner.auto_fit.user_session.get().is_none() {
+            return self.change_auto_fit_locked(enable);
+        }
+        if !enable || self.lock_tray_state().retry_disable {
+            self.change_auto_fit_locked(false);
+            return self.persist_user_disable();
+        }
+        let Ok(mut saved) = self.get_settings_ipc() else {
+            return false;
+        };
+        saved.settings.auto_fit_onboarding = AutoFitOnboarding::Enabled;
+        self.save_user_switch_locked(saved.settings).is_ok()
+    }
+
+    fn persist_user_disable(&self) -> bool {
+        let result = self.get_settings_ipc().and_then(|mut response| {
+            response.settings.auto_fit_onboarding = crate::ipc::types::AutoFitOnboarding::KeptOff;
+            self.save_settings(response.settings)
+        });
+        self.lock_tray_state().retry_disable = result.is_err();
+        result.is_ok()
+    }
+
+    /// 退出不重放开关点击。停掉控制线程后，仅补存明确的关闭意图。
     pub(super) fn stop_tray_toggles(&self) {
         let worker = self.lock_tray_state().toggle_worker.take();
         if let Some(worker) = worker {
             let _ = worker.join();
+        }
+        if self.shutting_down() && self.inner.auto_fit.user_session.get().is_some() {
+            let enabled = self.is_auto_fit_dev_enabled();
+            let mut state = self.lock_tray_state();
+            let save_off = state.retry_disable || (enabled && state.pending_toggles > 0);
+            state.pending_toggles = 0;
+            state.pending_pause_toggles = 0;
+            drop(state);
+            if save_off && !self.persist_user_disable() {
+                self.inner
+                    .logger
+                    .log("auto_fit disable preference not saved on exit");
+            }
         }
     }
 }

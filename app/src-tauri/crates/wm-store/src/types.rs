@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 use wm_core::hotkey::{DuplicateGroup, HotkeyCombo, ReservedConflict};
 
 /// 当前数据库 Schema 版本（`PRAGMA user_version`）。
-/// v2 新增 `manual_geometry` 表（#166），v1 库开库时无损增量迁移，不动既有表数据。
-pub const CURRENT_SCHEMA_VERSION: u32 = 2;
+/// v2 新增手动几何，v3 增加引导选择。旧库升级不会自动开启适配。
+pub const CURRENT_SCHEMA_VERSION: u32 = 3;
 
 /// 内置隐私（仅本地）应用：规则 6 要求微信类应用永不截图、不上云，
 /// 故读取与写入都强制保留，不可由用户列表移除。
@@ -93,12 +93,45 @@ impl std::str::FromStr for MotionLevel {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoFitOnboarding {
+    #[default]
+    Unseen,
+    KeptOff,
+    Enabled,
+}
+
+impl AutoFitOnboarding {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Unseen => "unseen",
+            Self::KeptOff => "kept_off",
+            Self::Enabled => "enabled",
+        }
+    }
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        match value {
+            "unseen" => Some(Self::Unseen),
+            "kept_off" => Some(Self::KeptOff),
+            "enabled" => Some(Self::Enabled),
+            _ => None,
+        }
+    }
+}
+
 /// 应用设置（77 契约 `Settings`）：默认 `mica` + `full`，与样例 `get_settings` 一致。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
     pub window_background: WindowBackground,
     pub motion_level: MotionLevel,
+    #[serde(default, skip_serializing_if = "is_unseen_onboarding")]
+    pub auto_fit_onboarding: AutoFitOnboarding,
+}
+
+fn is_unseen_onboarding(value: &AutoFitOnboarding) -> bool {
+    *value == AutoFitOnboarding::Unseen
 }
 
 impl Default for AppSettings {
@@ -106,6 +139,7 @@ impl Default for AppSettings {
         Self {
             window_background: WindowBackground::Mica,
             motion_level: MotionLevel::Full,
+            auto_fit_onboarding: AutoFitOnboarding::Unseen,
         }
     }
 }
