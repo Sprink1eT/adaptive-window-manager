@@ -21,10 +21,11 @@
 | [0007](0007-risk-tiers-and-trunk-dev.md) | 按风险分级审查，验证尽量在主线里做 | 已采纳，合并规则以[工作流](../process/workflow.md)为准 |
 | [0008](0008-delivery-order.md) | 提前交付新窗口适配，拆分多窗排布，每片配最小界面 | 已采纳 |
 | [0009](0009-cloud-review-and-merge.md) | 云端复核与分级合并授权 | 已被[工作流](../process/workflow.md)取代 |
-| [0010](0010-design-language.md) | v0.4 设计语言：色块为底，量的时候给读数 | 已采纳（提示窗条款拟由 0017 取代） |
-| [0011](0011-design-language-amend.md) | 修订 0010 组标签字色与提示叠放 | 已采纳（提示叠放条款拟由 0017 取代） |
+| [0010](0010-design-language.md) | v0.4 设计语言：色块为底，量的时候给读数 | 已采纳（提示窗条款已由 0017 取代） |
+| [0011](0011-design-language-amend.md) | 修订 0010 组标签字色与提示叠放 | 已采纳（提示叠放条款已由 0017 取代） |
 | [0012](0012-unattended-batch.md) | 按批次授权无人值守工作与有限代合 | 暂停，见[工作流](../process/workflow.md#真机验收) |
 | [0013](0013-selection-mode.md) | M2 临时组改为选择模式 | 已采纳 |
 | [0014](0014-static-app-icons.md) | 统一成员与适配提示的静态应用图标来源、取图与撤回 | 已采纳 |
 | [0016](0016-context-aware-window-placement.md) | 收窄 M3a，转向结合桌面与习惯的新窗口摆放 | 已采纳 |
-| [0017](0017-native-windows-toast-notifications.md) | 自动适配提示改用 Windows 官方通知渠道，废止自定义透明提示窗 | 提议 |
+| [0017](0017-native-windows-toast-notifications.md) | 自动适配提示改用 Windows 官方通知渠道，废止自定义透明提示窗 | 已采纳，实施后置 |
+| [0018](0018-placement-priorities.md) | M3a 内部收尾，成组与基础偏好并行，先手动后自动排布 | 合入后生效 |

@@ -26,7 +26,7 @@
 
 ## 参与开发
 
-先读[工作约定](AGENTS.md)和[工作流](docs/process/workflow.md)。新版的目录、命令和验收限制见 [app/README.md](app/README.md)。新窗口自动摆放是开发方向，不是公开版承诺，详见 [ADR 0016](docs/decisions/0016-context-aware-window-placement.md) 和[文档索引](docs/README.md)。
+先读[工作约定](AGENTS.md)和[工作流](docs/process/workflow.md)。新版的目录、命令和验收限制见 [app/README.md](app/README.md)。新版优先验证应用成组、个人偏好与手动多窗排布，随后验证自动摆放。M3a 仅作内部验证，详见 [ADR 0018](docs/decisions/0018-placement-priorities.md) 和[文档索引](docs/README.md)。
 
 旧版 `src/wm/` 仅维护严重问题。使用 Python 3.12 和 uv，在仓库根目录按 [Python CI](.github/workflows/ci.yml) 检查[项目清单](pyproject.toml)对应的环境和代码：
 
