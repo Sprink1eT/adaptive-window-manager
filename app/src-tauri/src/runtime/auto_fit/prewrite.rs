@@ -123,10 +123,14 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
         pending: PendingAutoFit<B>,
         wait: impl Fn() -> WaitInteractionState,
     ) {
-        self.auto_fit_prewrite_checked(pending, &wait, |identity| {
-            (wait() == WaitInteractionState::NoInteraction
-                && self.inner.windows.mark_programmatic_identity(identity))
-            .then_some((|| true, |_: bool| {}))
+        self.auto_fit_prewrite_checked(pending, &wait, |identity| match wait() {
+            WaitInteractionState::Observed => Err("user_interacting"),
+            WaitInteractionState::NoInteraction
+                if self.inner.windows.mark_programmatic_identity(identity) =>
+            {
+                Ok((|| true, |_: bool| {}))
+            }
+            _ => Err("interaction_unknown"),
         });
     }
 
@@ -134,7 +138,7 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
         &self,
         pending: PendingAutoFit<B>,
         wait: impl FnOnce() -> WaitInteractionState,
-        mark_if_idle: impl FnOnce(&B::Identity) -> Option<(C, F)>,
+        mark_if_idle: impl FnOnce(&B::Identity) -> Result<(C, F), &'static str>,
     ) {
         let serial = pending.gate.window_id.raw();
         let appeared_at_ms = pending.appeared_at_ms;
@@ -226,7 +230,7 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
     fn auto_fit_write_approved<C: Fn() -> bool, F: FnOnce(bool)>(
         &self,
         ctx: WriteApprovedCtx<'_, B>,
-        mark_if_idle: impl FnOnce(&B::Identity) -> Option<(C, F)>,
+        mark_if_idle: impl FnOnce(&B::Identity) -> Result<(C, F), &'static str>,
     ) {
         let skip = |reason: &str| {
             self.inner.logger.log(&format!(
@@ -276,9 +280,12 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
             return skip("undo_busy");
         };
         // 先登记撤销再标记自写。若标记期间发生暂停，撤销待决组按未写入结束。
-        let Some((claim_position, finish_mark)) = mark_if_idle(&identity) else {
-            let _ = self.lock_undo().finish_fit(&token, &identity, false);
-            return skip("interaction_unknown");
+        let (claim_position, finish_mark) = match mark_if_idle(&identity) {
+            Ok(mark) => mark,
+            Err(reason) => {
+                let _ = self.lock_undo().finish_fit(&token, &identity, false);
+                return skip(reason);
+            }
         };
         // 标记队列可能跨过暂停、退出或首显截止，超时的待决撤销组按未写入结束。
         let eligible = || self.eligible_since_resume(ctx.appeared_at_ms);

@@ -352,10 +352,18 @@ impl AppRuntime<super::ProductionWindowBackend, super::RealStore> {
             pending,
             || self.auto_fit_wait_state(window),
             |_| {
-                let slot = self.inner.auto_fit.observation.lock().ok()?;
-                let mark = slot.as_ref()?.mark_if_idle(window)?;
+                let slot = self
+                    .inner
+                    .auto_fit
+                    .observation
+                    .lock()
+                    .map_err(|_| "interaction_unknown")?;
+                let mark = slot
+                    .as_ref()
+                    .ok_or("interaction_unknown")?
+                    .mark_if_idle(window)?;
                 let claim = mark.position_claim();
-                Some((claim, move |_| drop(mark)))
+                Ok((claim, move |_| drop(mark)))
             },
         );
     }
@@ -376,8 +384,8 @@ impl AutoFitObservationHandle for wm_win::window_observation::WindowObservationR
     fn mark_if_idle(
         &self,
         window: &wm_win::window_observation::ObservedWindow,
-    ) -> Option<wm_win::window_observation::PendingFitWriteMark> {
-        self.mark_if_idle(window).ok().flatten()
+    ) -> Result<wm_win::window_observation::PendingFitWriteMark, &'static str> {
+        self.mark_if_idle(window)
     }
     fn mark_programmatic_identity(
         &self,

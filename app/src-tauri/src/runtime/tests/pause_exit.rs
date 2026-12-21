@@ -253,7 +253,7 @@ fn pause_and_resume_during_mark_allows_next_manual_record() {
             |identity| {
                 fake_mark.store(true, Ordering::SeqCst);
                 assert!(fake_windows.mark_programmatic_identity(identity));
-                Some((
+                Ok((
                     || true,
                     move |will_write| fake_mark.store(will_write, Ordering::SeqCst),
                 ))

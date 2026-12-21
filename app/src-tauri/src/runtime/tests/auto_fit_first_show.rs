@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn input_after_policy_check_cancels_pending_undo_and_write() {
+fn movement_after_policy_check_cancels_pending_undo_with_reason() {
     let (runtime, rig) = build_runtime(LaunchMode::Normal, false);
     seed_record(&*rig.store, "mon_main");
     arm(&rig);
@@ -27,7 +27,40 @@ fn input_after_policy_check_cancels_pending_undo_and_write() {
     assert_eq!(undo.history_depth, 0);
     assert_eq!(undo.active_item_count, 0);
     assert!(rig.windows.state.lock().unwrap().mark_calls.is_empty());
-    assert!(rig.logger.contains("interaction_unknown"));
+    assert!(rig.logger.contains("reason=user_interacting"));
+    assert!(!rig.logger.contains("interaction_unknown"));
+}
+
+#[test]
+fn final_rejection_preserves_the_observers_reason_without_writing() {
+    for reason in [
+        "first_show_geometry",
+        "first_show_move_size",
+        "first_show_layout_event",
+        "first_show_deadline",
+        "interaction_unknown",
+    ] {
+        let (runtime, rig) = build_runtime(LaunchMode::Normal, false);
+        seed_record(&*rig.store, "mon_main");
+        arm(&rig);
+        assert!(runtime.set_auto_fit_dev_enabled(true));
+        let pending = discover(&runtime, 196).unwrap();
+        runtime.auto_fit_prewrite_checked::<fn() -> bool, fn(bool)>(
+            pending,
+            || WaitInteractionState::NoInteraction,
+            |_| Err(reason),
+        );
+        assert!(rig.logger.contains(&format!("reason={reason}")));
+        assert!(rig
+            .windows
+            .state
+            .lock()
+            .unwrap()
+            .write_no_restore_calls
+            .is_empty());
+        let undo = runtime.undo_state_ipc().unwrap();
+        assert_eq!((undo.history_depth, undo.active_item_count), (0, 0));
+    }
 }
 
 #[test]
@@ -47,7 +80,7 @@ fn first_show_deadline_applies_after_final_mark_wait() {
             || WaitInteractionState::NoInteraction,
             |_| {
                 rig.windows.state.lock().unwrap().tick = 950 + elapsed;
-                Some((|| true, |_: bool| {}))
+                Ok((|| true, |_: bool| {}))
             },
         );
         assert_eq!(
@@ -189,7 +222,7 @@ fn revoked_after_mark_cancels_undo_and_attempted_failure_keeps_it() {
             pending,
             || WaitInteractionState::NoInteraction,
             |_| {
-                Some((
+                Ok((
                     || {
                         claims.set(claims.get() + 1);
                         authorized

@@ -172,8 +172,8 @@ pub(crate) trait AutoFitObservationHandle: Send {
     fn mark_if_idle(
         &self,
         _window: &wm_win::window_observation::ObservedWindow,
-    ) -> Option<wm_win::window_observation::PendingFitWriteMark> {
-        None
+    ) -> Result<wm_win::window_observation::PendingFitWriteMark, &'static str> {
+        Err("interaction_unknown")
     }
     /// 按已核实身份登记自写保护（写入/恢复路径不持有观察序列号时用）。
     fn mark_programmatic_identity(

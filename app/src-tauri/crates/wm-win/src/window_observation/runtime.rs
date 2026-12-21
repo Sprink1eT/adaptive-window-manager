@@ -78,6 +78,7 @@ pub(super) enum Command {
 
 pub(super) enum CommandReply {
     Marked(bool),
+    Fit(Result<(), super::first_show::Block>),
     WaitInteraction(WaitInteractionState),
     Shutdown,
 }
@@ -161,7 +162,7 @@ impl WindowObservationRuntime {
     pub fn mark_if_idle(
         &self,
         window: &ObservedWindow,
-    ) -> Result<Option<PendingFitWriteMark>, ObservationRuntimeError> {
+    ) -> Result<PendingFitWriteMark, &'static str> {
         let window = *window;
         // 应答失败或命令迟到时，先失效再离开；延迟处理的标记也不会生效。
         let (pending, cancelled) = PendingFitWriteMark::new();
@@ -169,9 +170,11 @@ impl WindowObservationRuntime {
             window,
             cancelled,
             reply,
-        })? {
-            CommandReply::Marked(marked) => Ok(marked.then_some(pending)),
-            _ => Err(ObservationRuntimeError::Protocol),
+        }) {
+            Ok(CommandReply::Fit(result)) => result
+                .map(|()| pending)
+                .map_err(super::first_show::Block::code),
+            _ => Err("interaction_unknown"),
         }
     }
 

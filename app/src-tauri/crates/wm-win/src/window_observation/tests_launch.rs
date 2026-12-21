@@ -94,7 +94,7 @@ fn input_in_another_window_does_not_cancel_a_first_show() {
     );
     assert_eq!(core.wait_interaction_state(&window), State::NoInteraction);
     let (pending, marker) = super::PendingFitWriteMark::new();
-    assert!(core.mark_if_idle(&window, marker));
+    core.mark_if_idle(&window, marker).unwrap();
     core.handle_win_event(WinEventKind::MoveSizeStart, H2);
     assert!(pending.claim_position());
 }
@@ -182,7 +182,14 @@ fn first_show_latches_movesize_and_geometry_changes() {
             _ => unreachable!(),
         }
         let (_pending, cancelled) = super::PendingFitWriteMark::new();
-        assert!(!core.mark_if_idle(&window, cancelled), "{case}");
+        let code = core.mark_if_idle(&window, cancelled).unwrap_err().code();
+        let expected = match case {
+            "unreported_location" => "first_show_geometry",
+            "live_drag" => "first_show_move_size",
+            "missing_snapshot" => "interaction_unknown",
+            _ => "first_show_layout_event",
+        };
+        assert_eq!(code, expected, "{case}");
         assert!(core.tracked_cloned(H1).unwrap().fit_write_marks.is_empty());
     }
 }

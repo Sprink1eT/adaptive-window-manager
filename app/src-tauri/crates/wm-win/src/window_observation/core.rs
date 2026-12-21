@@ -10,6 +10,7 @@ use windows::Win32::Foundation::HWND;
 use wm_core::auto_fit_policy::{WaitInteractionState, WindowId};
 use wm_core::frame_geometry::Rect;
 
+use super::first_show::Block;
 use super::fit_write_mark::{FitWriteMark, FitWriteState};
 use super::types::{ObservationApi, ObservationEvent, ObservationSkipReason, WinEventKind};
 use super::{AppKey, ObservationConfig, ObservedWindow};
@@ -169,12 +170,15 @@ impl<A: ObservationApi> ObservationCore<A> {
         }
     }
 
-    pub(super) fn mark_if_idle(&mut self, window: &ObservedWindow, state: FitWriteState) -> bool {
-        if !state.pending()
-            || self.wait_interaction_state(window) != WaitInteractionState::NoInteraction
-        {
-            return false;
+    pub(super) fn mark_if_idle(
+        &mut self,
+        window: &ObservedWindow,
+        state: FitWriteState,
+    ) -> Result<(), Block> {
+        if !state.pending() {
+            return Err(Block::Unknown);
         }
+        self.check_first_show(window)?;
         let now_ms = self.api.tick_ms();
         for tracked in self.active.values_mut() {
             if tracked.window_id == window.window_id && tracked.generation == window.generation {
@@ -191,10 +195,10 @@ impl<A: ObservationApi> ObservationCore<A> {
                     until_ms: now_ms.saturating_add(self.config.programmatic_suppress_ms),
                     overlaps_move: tracked.in_move_size,
                 });
-                return true;
+                return Ok(());
             }
         }
-        false
+        Err(Block::Unknown)
     }
 
     /// 自写保护：本进程即将程序性写入该窗时先登记（返回是否找到实例）。
@@ -227,10 +231,20 @@ impl<A: ObservationApi> ObservationCore<A> {
 
     /// 按原实例复查首显后拖动、位置和截止。
     pub fn wait_interaction_state(&self, window: &ObservedWindow) -> WaitInteractionState {
+        match self.check_first_show(window) {
+            Ok(()) => WaitInteractionState::NoInteraction,
+            Err(Block::LayoutEvent | Block::MoveSize | Block::Geometry) => {
+                WaitInteractionState::Observed
+            }
+            Err(Block::Unknown | Block::Deadline) => WaitInteractionState::Unknown,
+        }
+    }
+    // 首轮供策略作粗判，领写入许可时必须保留同次检查的具体拒因。
+    fn check_first_show(&self, window: &ObservedWindow) -> Result<(), Block> {
         self.active
             .iter()
             .find(|(_, tracked)| tracked.observed() == *window)
-            .map_or(WaitInteractionState::Unknown, |(&raw, tracked)| {
+            .map_or(Err(Block::Unknown), |(&raw, tracked)| {
                 self.first_show_state(HWND(raw as *mut _), tracked)
             })
     }

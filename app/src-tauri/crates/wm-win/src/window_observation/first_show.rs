@@ -4,10 +4,31 @@ use super::gate::{first_show_rect, make_gate, GateAttempt};
 use super::{ObservationApi, ObservationEvent, ObservationSkipReason as Skip};
 use crate::window_snapshot::WindowState;
 use windows::Win32::Foundation::HWND;
-use wm_core::auto_fit_policy::{DisplayState, NewWindowOrigin, WaitInteractionState};
+use wm_core::auto_fit_policy::{DisplayState, NewWindowOrigin};
 use wm_core::frame_geometry::Rect;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Block {
+    LayoutEvent,
+    MoveSize,
+    Geometry,
+    Deadline,
+    Unknown,
+}
+
+impl Block {
+    pub(super) fn code(self) -> &'static str {
+        match self {
+            Self::LayoutEvent => "first_show_layout_event",
+            Self::MoveSize => "first_show_move_size",
+            Self::Geometry => "first_show_geometry",
+            Self::Deadline => "first_show_deadline",
+            Self::Unknown => "interaction_unknown",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum FirstShowChange {
     Observed,
     Unknown,
@@ -149,40 +170,41 @@ impl<A: ObservationApi> ObservationCore<A> {
         &self,
         hwnd: HWND,
         tracked: &TrackedWindow,
-    ) -> WaitInteractionState {
-        use WaitInteractionState as State;
+    ) -> Result<(), Block> {
         let Some(first) = tracked.first_show else {
-            return State::Unknown;
+            return Err(Block::Unknown);
         };
         match first.change {
-            Some(FirstShowChange::Observed) => return State::Observed,
-            Some(FirstShowChange::Unknown) => return State::Unknown,
+            Some(FirstShowChange::Observed) => return Err(Block::LayoutEvent),
+            Some(FirstShowChange::Unknown) => return Err(Block::Unknown),
             None => {}
         }
         let Ok(snapshot) = self.api.snapshot(hwnd) else {
-            return State::Unknown;
+            return Err(Block::Unknown);
         };
         if tracked.identity != Some(snapshot.identity)
             || snapshot.state != WindowState::Normal
             || !self.api.is_visible(hwnd)
             || self.api.is_cloaked(hwnd) != Some(false)
         {
-            return State::Unknown;
+            return Err(Block::Unknown);
         }
         let Some(rect) = first_show_rect(&snapshot).filter(|rect| valid_rect(*rect)) else {
-            return State::Unknown;
+            return Err(Block::Unknown);
         };
         match self.api.gui_signals(hwnd) {
-            Some(gui) if gui.in_move_size || rect != first.rect => State::Observed,
+            Some(gui) if gui.in_move_size => Err(Block::MoveSize),
+            Some(_) if rect != first.rect => Err(Block::Geometry),
             Some(_)
                 if wm_core::auto_fit_policy::within_first_show_deadline(
                     first.visible_at,
                     self.api.tick_ms(),
                 ) =>
             {
-                State::NoInteraction
+                Ok(())
             }
-            _ => State::Unknown,
+            Some(_) => Err(Block::Deadline),
+            None => Err(Block::Unknown),
         }
     }
 }

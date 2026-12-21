@@ -177,7 +177,7 @@ fn execute_command(command: Command) -> bool {
                 reply,
             } => {
                 let marked = worker.core.mark_if_idle(&window, cancelled);
-                let _ = reply.send(CommandReply::Marked(marked));
+                let _ = reply.send(CommandReply::Fit(marked));
                 false
             }
             Command::MarkProgrammatic { window, reply } => {

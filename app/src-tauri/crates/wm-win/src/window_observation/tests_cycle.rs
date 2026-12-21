@@ -84,7 +84,7 @@ fn reserve_fit_mark(
     window: &ObservedWindow,
 ) -> PendingFitWriteMark {
     let (pending, cancelled) = PendingFitWriteMark::new();
-    assert!(core.mark_if_idle(window, cancelled));
+    core.mark_if_idle(window, cancelled).unwrap();
     pending
 }
 
@@ -229,7 +229,7 @@ fn cancelled_fit_command_cannot_mark_when_processed_late() {
     let window = first_new(&core.handle_win_event(WinEventKind::Created, H1));
     let (pending, cancelled) = PendingFitWriteMark::new();
     drop(pending);
-    assert!(!core.mark_if_idle(&window, cancelled));
+    assert!(core.mark_if_idle(&window, cancelled).is_err());
     assert!(core.tracked_cloned(H1).unwrap().fit_write_marks.is_empty());
 }
 
