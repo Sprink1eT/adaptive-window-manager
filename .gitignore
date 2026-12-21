@@ -31,5 +31,6 @@ config.local.toml
 .idea/
 
 gallery-out/
+# 旧版 #283 脚本的本地暂存目录，现行构建已不再使用。
 app/src-tauri/resources/windows-app-sdk/
-tools/**/target/
+tools/appnotification_probe/target/

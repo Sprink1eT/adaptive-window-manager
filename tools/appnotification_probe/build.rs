@@ -1,34 +1,24 @@
 use std::{env, path::PathBuf};
 
 fn main() {
-    let root = env::var_os("WINDOWS_APP_SDK_FOUNDATION_METADATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            let profile = env::var_os("USERPROFILE").expect("USERPROFILE is required");
-            PathBuf::from(profile)
-                .join(".nuget/packages/microsoft.windowsappsdk.foundation/2.7.2/metadata")
-        });
-
-    let inputs = [
-        root.join("Microsoft.Windows.AppNotifications.winmd"),
-        root.join("Microsoft.Windows.AppNotifications.Builder.winmd"),
-    ];
-    for input in &inputs {
-        assert!(
-            input.is_file(),
-            "missing Windows App SDK metadata: {}",
-            input.display()
-        );
-        println!("cargo:rerun-if-changed={}", input.display());
-    }
+    let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
+    let metadata = root.join("target/metadata/Microsoft.Windows.AppNotifications.winmd");
+    assert!(
+        metadata.is_file(),
+        "run tools/appnotification_probe/build.ps1 first"
+    );
+    println!("cargo:rerun-if-changed={}", metadata.display());
+    let manifest = root.join("probe.manifest");
+    println!("cargo:rerun-if-changed={}", manifest.display());
+    println!("cargo:rustc-link-arg=/MANIFEST:EMBED");
+    println!("cargo:rustc-link-arg=/MANIFESTINPUT:{}", manifest.display());
 
     windows_bindgen::builder()
-        .inputs(inputs)
+        .inputs([metadata])
         .input_default()
         .filter("Microsoft.Windows.AppNotifications.AppNotificationManager")
         .filter("Microsoft.Windows.AppNotifications.AppNotification")
         .filter("Microsoft.Windows.AppNotifications.AppNotificationActivatedEventArgs")
         .filter("Microsoft.Windows.AppNotifications.AppNotificationSetting")
-        .filter("Microsoft.Windows.AppNotifications.Builder.AppNotificationBuilder")
         .write();
 }

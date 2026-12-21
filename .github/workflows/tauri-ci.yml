@@ -56,12 +56,6 @@ jobs:
       - name: Set up Rust
         run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --component rustfmt,clippy --no-self-update
 
-      - name: Stage Windows App SDK Foundation runtime
-        shell: pwsh
-        run: |
-          & ../scripts/restore_windows_app_sdk_foundation.ps1
-          & ../scripts/stage_windows_app_sdk_self_contained.ps1
-
       - name: Check Rust formatting
         working-directory: app/src-tauri
         run: cargo fmt --all -- --check
@@ -97,12 +91,6 @@ jobs:
       - name: Set up Rust
         run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --no-self-update
 
-      - name: Stage Windows App SDK Foundation runtime
-        shell: pwsh
-        run: |
-          & ../scripts/restore_windows_app_sdk_foundation.ps1
-          & ../scripts/stage_windows_app_sdk_self_contained.ps1
-
       - name: Build unsigned NSIS installer
         # Tauri 的 beforeBuildCommand 在当前作业从源码重建前端。
         run: npm run tauri -- build --bundles nsis --ci --no-sign -- --locked
@@ -115,4 +103,3 @@ jobs:
             if ($installer.Length -eq 0) { throw "NSIS 安装包为空：$($installer.Name)" }
             Write-Host "$($installer.Name) ($($installer.Length) bytes)"
           }
-

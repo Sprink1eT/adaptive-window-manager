@@ -1,0 +1,9 @@
+{
+  "productName": "AdaptiveWM-Probe283",
+  "identifier": "com.sprink1et.adaptivewm.probe283",
+  "bundle": {
+    "resources": {
+      "../../tools/appnotification_probe/target/nsis": "probe283/"
+    }
+  }
+}

@@ -30,7 +30,6 @@
     "targets": ["nsis"],
     "publisher": "Sprink1eT",
     "icon": ["icons/icon.ico"],
-    "resources": ["resources/windows-app-sdk"],
     "windows": {
       "nsis": {
         "installMode": "currentUser"
