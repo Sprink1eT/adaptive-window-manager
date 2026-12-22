@@ -145,7 +145,9 @@ impl<A: ObservationApi> ObservationCore<A> {
         let Some(tracked) = self.active.get(&raw_hwnd(hwnd)) else {
             return;
         };
-        if tracked.manual.is_some() || !self.api.is_manual_drag_target(hwnd) {
+        // 此处只准备空会话。sample_start 在身份和隐私门后核实拖动目标，
+        // 同一次 START 不重复消费瞬时的 GUI 状态。
+        if tracked.manual.is_some() {
             return;
         }
         let window = tracked.observed();

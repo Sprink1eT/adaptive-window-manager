@@ -471,3 +471,26 @@ fn production_learning_publishes_only_a_verified_pair_and_retires_on_hide() {
     core.dispatch_timed(EVENT_OBJECT_HIDE, H1, 0, 0, core.api.tick.get() as u32);
     assert!(preference.for_context(app, &monitor).is_none());
 }
+
+#[test]
+fn automatic_session_without_a_verified_drag_does_not_count_a_sample() {
+    let mut core = setup();
+    core.config.learn_manual_preferences = true;
+    core.api.tick.set(core.api.tick.get() + 100);
+    core.api.drag_target.set(H2);
+    let stamp = core.api.tick.get() as u32;
+    begin(&mut core, stamp);
+    let (_, sample) = end(&mut core, position(130));
+    assert!(sample.is_none());
+    core.api.drag_target.set(H1);
+    core.api.tick.set(core.api.tick.get() + 100);
+    let first = adjust(&mut core, position(140));
+    let monitor = core.api.monitor.borrow().as_ref().unwrap().clone();
+    assert!(first
+        .finish_verified(Some((
+            &monitor.monitor_key,
+            monitor.work_area,
+            monitor.dpi.unwrap()
+        )))
+        .is_none());
+}
