@@ -280,6 +280,7 @@ pub enum SkipReason {
     CacheChanged,
     /// 该应用尚无手动几何记录。
     NoCachedGeometry,
+    NoDesktopPlacement,
     /// 手动调整尚未结束。
     ManualInteractionInProgress,
     /// 几何来自自动适配，不得入缓存。
@@ -323,6 +324,7 @@ impl SkipReason {
             Self::CandidateExpired => "candidate_expired",
             Self::CacheChanged => "cache_changed",
             Self::NoCachedGeometry => "no_cached_geometry",
+            Self::NoDesktopPlacement => "no_desktop_placement",
             Self::ManualInteractionInProgress => "manual_interaction_in_progress",
             Self::GeometryFromAutoFit => "geometry_from_auto_fit",
             Self::GeometryFromUndo => "geometry_from_undo",
@@ -355,7 +357,7 @@ pub struct Candidate {
     pub(super) window_generation: u64,
     pub(super) switch_generation: u64,
     pub(super) target_rect: Rect,
-    pub(super) cache_revision: u64,
+    pub(super) cache_revision: Option<u64>,
     pub(super) discovered_at_ms: u64,
     pub(super) deadline_ms: u64,
 }
@@ -385,7 +387,10 @@ impl Candidate {
         self.target_rect
     }
     pub const fn cache_revision(&self) -> u64 {
-        self.cache_revision
+        match self.cache_revision {
+            Some(revision) => revision,
+            None => 0,
+        }
     }
     pub const fn discovered_at_ms(&self) -> u64 {
         self.discovered_at_ms

@@ -53,24 +53,55 @@ pub struct PendingManualSample {
     serial: u64,
 }
 
+/// 弱引用证据只在对应手调会话仍有效且显示器上下文一致时可用。
+#[derive(Clone)]
+pub struct VerifiedPreference {
+    session: Weak<SessionState>,
+    serial: u64,
+    app: wm_core::auto_fit_policy::AppId,
+    monitor: crate::monitor::MonitorInfo,
+    preference: WeakPreference,
+}
+
+impl VerifiedPreference {
+    pub fn for_context(
+        &self,
+        app: wm_core::auto_fit_policy::AppId,
+        monitor: &crate::monitor::MonitorInfo,
+    ) -> Option<WeakPreference> {
+        if self.app != app || self.monitor != *monitor {
+            return None;
+        }
+        let state = self.session.upgrade()?;
+        let slot = state.lock().ok()?;
+        let history = slot.as_ref()?;
+        (history.owner.strong_count() > 0
+            && history.latest == self.serial
+            && history.approved == Some(self.serial))
+        .then_some(self.preference)
+    }
+}
+
 impl PendingManualSample {
     /// 使用运行时同一次来源检查和显示器复核。拒绝或工作区漂移时丢弃前次证据。
     pub fn finish(self, verified: Option<(&str, Rect, i32)>) {
-        let Some(state) = self.session.upgrade() else {
-            return;
-        };
-        let Ok(mut slot) = state.lock() else { return };
-        let Some(history) = slot.as_mut() else { return };
+        self.finish_verified(verified);
+    }
+
+    pub fn finish_verified(
+        self,
+        verified: Option<(&str, Rect, i32)>,
+    ) -> Option<VerifiedPreference> {
+        let state = self.session.upgrade()?;
+        let mut slot = state.lock().ok()?;
+        let history = slot.as_mut()?;
         if history.owner.strong_count() == 0 {
-            return;
+            return None;
         }
-        let Some(index) = history
+        let index = history
             .recent
             .iter()
-            .position(|s| s.adjustment.operation_id == self.serial)
-        else {
-            return;
-        };
+            .position(|s| s.adjustment.operation_id == self.serial)?;
         let monitor = &history.recent[index].monitor;
         if !verified.is_some_and(|(key, area, dpi)| {
             key == monitor.monitor_key && area == monitor.work_area && Some(dpi) == monitor.dpi
@@ -78,7 +109,7 @@ impl PendingManualSample {
             history.recent.drain(..=index);
             history.approved = None;
             history.result = None;
-            return;
+            return None;
         }
         // 更晚的手调已经开始时，旧队列只可补足前样本，不能再发布旧参考。
         if index == 1 {
@@ -90,6 +121,14 @@ impl PendingManualSample {
             }
         }
         history.approved = Some(self.serial);
+        let current = history.recent.front()?;
+        Some(VerifiedPreference {
+            session: self.session,
+            serial: self.serial,
+            app: current.adjustment.gate.app_id,
+            monitor: current.monitor.clone(),
+            preference: history.result?,
+        })
     }
 }
 
@@ -102,6 +141,34 @@ impl History {
 }
 
 impl<A: ObservationApi> ObservationCore<A> {
+    pub(super) fn arm_learning(&mut self, hwnd: HWND, kind: WinEventKind) {
+        if !self.config.learn_manual_preferences || kind != WinEventKind::MoveSizeStart {
+            return;
+        }
+        let Some(tracked) = self.active.get(&raw_hwnd(hwnd)) else {
+            return;
+        };
+        if tracked.manual.is_some() || !self.api.is_manual_drag_target(hwnd) {
+            return;
+        }
+        let window = tracked.observed();
+        self.learning_session = self.start_preferences(
+            window,
+            PreferenceTolerance {
+                size: 12,
+                position: 8,
+            },
+        );
+        if let Some(cycle) = self
+            .active
+            .get_mut(&raw_hwnd(hwnd))
+            .and_then(|t| t.manual.as_mut())
+        {
+            // START 自身明确开启采样，仍拒绝观察器启用前排队的事件。
+            cycle.enabled_at_ms = Some(self.started_at_ms);
+        }
+    }
+
     pub(super) fn start_preferences(
         &mut self,
         window: ObservedWindow,

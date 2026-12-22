@@ -60,12 +60,15 @@ pub struct ObservationCore<A: ObservationApi> {
     unverified_baseline: HashSet<usize>,
     pub(super) next_serial: u64,
     pub(super) seeded: bool,
+    pub(super) learning_session: Option<super::ManualPreferenceSession>,
+    pub(super) started_at_ms: u64,
     pub(super) timer_needed: bool,
 }
 
 impl<A: ObservationApi> ObservationCore<A> {
     /// 新建核心（尚未种子；运行时在装钩子后、泵消息前调用 `seed_baseline`）。
     pub fn new(config: ObservationConfig, api: A) -> Self {
+        let started_at_ms = api.tick_ms();
         Self {
             config,
             api,
@@ -74,6 +77,8 @@ impl<A: ObservationApi> ObservationCore<A> {
             unverified_baseline: HashSet::new(),
             next_serial: 1,
             seeded: false,
+            learning_session: None,
+            started_at_ms,
             timer_needed: false,
         }
     }
@@ -138,6 +143,7 @@ impl<A: ObservationApi> ObservationCore<A> {
         }
         let kind = WinEventKind::from_event_id(event);
         let mut sample = None;
+        self.arm_learning(hwnd, kind);
         let enabled = self.sampling_enabled(hwnd);
         let output = enabled.then_some(&mut sample);
         let events = self.dispatch(kind, hwnd, Some(stamp), output);

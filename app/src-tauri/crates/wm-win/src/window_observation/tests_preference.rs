@@ -446,3 +446,28 @@ fn same_rect_location_requires_verified_unchanged_context_for_ready_and_pending_
         }
     }
 }
+
+#[test]
+fn production_learning_publishes_only_a_verified_pair_and_retires_on_hide() {
+    let mut core = setup();
+    core.config.learn_manual_preferences = true;
+    core.api.tick.set(core.api.tick.get() + 100);
+    let first = adjust(&mut core, position(150));
+    let monitor = core.api.monitor.borrow().as_ref().unwrap().clone();
+    let verified = Some((
+        monitor.monitor_key.as_str(),
+        monitor.work_area,
+        monitor.dpi.unwrap(),
+    ));
+    assert!(first.finish_verified(verified).is_none());
+    core.api.tick.set(core.api.tick.get() + 100);
+    let second = adjust(&mut core, position(162));
+    let preference = second.finish_verified(verified).unwrap();
+    let app = core.tracked_cloned(H1).unwrap().observed().app_id.unwrap();
+    assert_eq!(
+        preference.for_context(app, &monitor),
+        Some(WeakPreference::Position { x: 108, y: 67 })
+    );
+    core.dispatch_timed(EVENT_OBJECT_HIDE, H1, 0, 0, core.api.tick.get() as u32);
+    assert!(preference.for_context(app, &monitor).is_none());
+}

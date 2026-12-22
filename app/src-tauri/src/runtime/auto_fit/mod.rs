@@ -79,6 +79,8 @@ pub struct AutoFitState {
     /// 验收等待期冲突注入延迟（毫秒，默认 0；仅验收入口可设）。
     pub(super) prewrite_delay_ms: Mutex<u64>,
     /// 只读审计旁路（判定结果统计；未设置时零开销短路）。
+    #[cfg(windows)]
+    pub(super) placement_preference: Mutex<Option<wm_win::window_observation::VerifiedPreference>>,
     pub(super) outcome_tap: Mutex<Option<OutcomeTap>>,
     /// 仅普通交互启动在托盘就绪后允许提交首次选择，开发和验收会话不写用户开关。
     pub(super) user_session: std::sync::OnceLock<()>,
@@ -128,6 +130,8 @@ impl AutoFitState {
             policy: Mutex::new(AutoFitPolicy::new(GRACE_PERIOD_MS).expect("宽限非零必可构造")),
             watched_pid: Mutex::new(None),
             prewrite_delay_ms: Mutex::new(0),
+            #[cfg(windows)]
+            placement_preference: Mutex::new(None),
             outcome_tap: Mutex::new(None),
             user_session: std::sync::OnceLock::new(),
             authorized: Mutex::new(false),
