@@ -297,6 +297,7 @@ fn location_change_sources_follow_suppression_window() {
     assert!(matches!(
         programmatic[0],
         ObservationEvent::GeometryChanged {
+            identity: Some(_),
             source: GeometrySource::Programmatic,
             ..
         }

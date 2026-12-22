@@ -32,6 +32,10 @@ impl ArrangePreview {
         self.candidates.candidates()
     }
 
+    pub fn feedback(&self) -> wm_core::layout::feedback::LayoutFeedback<'_> {
+        wm_core::layout::feedback::LayoutFeedback::new(&self.candidates)
+    }
+
     pub fn work(&self) -> Rect {
         self.monitor.work_area
     }
@@ -77,6 +81,7 @@ pub struct ArrangeOutcome {
     /// 失败后已尝试逐项恢复。保留未能恢复的原快照供撤销重试。
     pub failed: Option<ArrangeError>,
     pub affected: Vec<WindowIdentity>,
+    pub readback: Vec<wm_core::layout::Placement>,
 }
 
 trait Desktop {
@@ -217,7 +222,8 @@ fn execute(
         return Err(ArrangeError::SaveFailed);
     }
     let mut touched = Vec::new();
-    let failed = move_windows(desktop, preview, plan, &mut touched).err();
+    let mut readback = vec![];
+    let failed = move_windows(desktop, preview, plan, &mut touched, &mut readback).err();
     if failed.is_some() {
         // 先恢复最后一次尝试的窗口。其余恢复失败也须保留给正式撤销。
         let mut remaining = Vec::new();
@@ -237,6 +243,7 @@ fn execute(
     }
     Ok(ArrangeOutcome {
         failed,
+        readback,
         affected: touched
             .into_iter()
             .map(|(snapshot, _)| snapshot.identity)
@@ -249,6 +256,7 @@ fn move_windows<'a>(
     preview: &'a ArrangePreview,
     plan: &LayoutCandidate,
     touched: &mut Vec<(&'a WindowSnapshot, Option<Rect>)>,
+    readback: &mut Vec<wm_core::layout::Placement>,
 ) -> Result<(), ArrangeError> {
     for (&entry, snapshot) in preview.selected.iter().zip(&preview.snapshots) {
         let window = entry.0.window_id;
@@ -264,9 +272,23 @@ fn move_windows<'a>(
         if outcome.counts_as_affected() {
             touched.push((snapshot, outcome.actual()));
         }
-        if !matches!(outcome, WriteOutcome::Succeeded { .. }) {
+        if let WriteOutcome::Succeeded { actual, .. } = outcome {
+            readback.push(wm_core::layout::Placement {
+                window,
+                target: actual,
+            });
+        } else {
             return Err(ArrangeError::Write { window, outcome });
         }
     }
     Ok(())
+}
+
+/// 新窗适配和手动排布共享同一套只读最小尺寸核验。
+pub fn verified_minimum(
+    snapshot: &WindowSnapshot,
+    monitor: &MonitorInfo,
+    apps: &[String],
+) -> Option<Size> {
+    native::Windows::read_only(apps).minimum(snapshot, monitor)
 }

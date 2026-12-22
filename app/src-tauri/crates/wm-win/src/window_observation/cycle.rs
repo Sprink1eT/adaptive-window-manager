@@ -85,6 +85,8 @@ impl<A: ObservationApi> ObservationCore<A> {
             .and_then(|identity| self.api.work_area(hwnd, identity));
         vec![ObservationEvent::GeometryChanged {
             window: tracked.observed(),
+            identity: tracked.identity,
+            observed_at_ms: now_ms,
             source,
             rect,
             work_area,
@@ -208,6 +210,8 @@ impl<A: ObservationApi> ObservationCore<A> {
             self.clear_move_cycle(hwnd);
             return vec![ObservationEvent::GeometryChanged {
                 window,
+                identity: tracked.identity,
+                observed_at_ms: now_ms,
                 source: GeometrySource::Unknown,
                 rect,
                 work_area: None,

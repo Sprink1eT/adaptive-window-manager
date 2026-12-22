@@ -389,6 +389,8 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
         initial_state: UndoState,
         _inflight: &MutexGuard<'_, ()>,
     ) -> Result<UndoState, IpcError> {
+        #[cfg(windows)]
+        self.inner.groups.end_tracking();
         let no_restore = self.lock_undo().restore_no_restore_mode();
         let mut last_state = initial_state;
         loop {

@@ -19,9 +19,25 @@ pub enum Availability {
 pub(super) struct Service {
     worker: Mutex<Option<std::thread::JoinHandle<()>>>,
     status: Mutex<Availability>,
+    #[cfg(windows)]
+    feedback: Mutex<Option<layout::Tracking>>,
+    #[cfg(windows)]
+    report: Mutex<wm_core::layout::feedback::FeedbackReport>,
 }
 
 impl Service {
+    #[cfg(windows)]
+    pub(super) fn end_tracking(&self) {
+        self.feedback
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+    }
+    #[cfg(windows)]
+    pub(super) fn clear_feedback(&self) {
+        self.end_tracking();
+        *self.report.lock().unwrap_or_else(|e| e.into_inner()) = Default::default();
+    }
     pub(super) fn join(&self) {
         let handle = self.worker.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(handle) = handle {
@@ -100,6 +116,108 @@ mod layout {
     use wm_win::window_snapshot::{WindowIdentity, WindowSnapshot};
     use wm_win::window_write::{WindowWriteLogEntry, WindowWriteLogger};
 
+    pub(in crate::runtime) struct Tracking {
+        group: u64,
+        since: u64,
+        members: Vec<(WindowInstance, WindowIdentity)>,
+        feedback: wm_core::layout::feedback::LayoutFeedback<'static>,
+    }
+
+    impl Service {
+        pub(in crate::runtime) fn observe_layout_change(
+            &self,
+            identity: WindowIdentity,
+            rect: Option<wm_core::frame_geometry::Rect>,
+            source: wm_core::auto_fit_policy::GeometrySource,
+            observed_at_ms: u64,
+        ) {
+            use wm_core::auto_fit_policy::GeometrySource;
+            if !matches!(
+                source,
+                GeometrySource::Programmatic | GeometrySource::Unknown
+            ) {
+                return;
+            }
+            let mut slot = self.feedback.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(t) = slot.as_mut() else { return };
+            let Some((id, _)) = t.members.iter().find(|(_, other)| *other == identity) else {
+                return;
+            };
+            t.feedback
+                .observe_external_change(id.window_id, rect, source, t.since, observed_at_ms);
+        }
+    }
+
+    impl ProductionRuntime {
+        /// 仅供本地复核，按最近一次明确选择覆盖，不返回身份、窗口几何或应用名。
+        pub fn last_layout_report(&self) -> wm_core::layout::feedback::FeedbackReport {
+            *self
+                .inner
+                .groups
+                .report
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+        }
+        pub(in crate::runtime) fn expire_layout_tracking(&self) {
+            let now = self.inner.windows.tick_ms();
+            let mut slot = self
+                .inner
+                .groups
+                .feedback
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if slot
+                .as_ref()
+                .is_some_and(|t| now.saturating_sub(t.since) >= 60_000)
+            {
+                *slot = None;
+            }
+        }
+
+        pub(in crate::runtime) fn observe_layout_adjustment(
+            &self,
+            identity: WindowIdentity,
+            started: u64,
+            rect: wm_core::frame_geometry::Rect,
+        ) {
+            let latest = self.lock_undo().latest_group_id();
+            let mut slot = self
+                .inner
+                .groups
+                .feedback
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let Some(tracking) = slot.as_mut() else {
+                return;
+            };
+            if Some(tracking.group) != latest || started.saturating_sub(tracking.since) > 60_000 {
+                *slot = None;
+                return;
+            }
+            if started <= tracking.since {
+                return;
+            }
+            if let Some((id, _)) = tracking
+                .members
+                .iter()
+                .find(|(_, other)| *other == identity)
+            {
+                if tracking.feedback.observe_geometry(
+                    id.window_id,
+                    rect,
+                    wm_core::auto_fit_policy::GeometrySource::ManualCompleted,
+                ) {
+                    *self
+                        .inner
+                        .groups
+                        .report
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner()) = tracking.feedback.report();
+                }
+            }
+        }
+    }
+
     struct Guard<'a>(&'a ProductionRuntime, &'a dyn Fn() -> bool);
     impl WindowWriteLogger for Guard<'_> {
         fn before_position_attempt(&self, _: &WindowIdentity) -> bool {
@@ -124,8 +242,14 @@ mod layout {
     }
 
     impl LayoutRuntime for ProductionRuntime {
-        fn preferred_size(&self, _: &WindowSnapshot) -> Option<Size> {
-            None
+        fn preferred_size(&self, snapshot: &WindowSnapshot) -> Option<Size> {
+            if !self.auto_fit_switch().0 {
+                return None;
+            }
+            let app =
+                wm_win::window_observation::layout_app_id(snapshot, &self.local_only_apps()?)?;
+            let monitor = wm_win::window_actions::snapshot_monitor_info(snapshot).ok()?;
+            self.preferred_layout_size(app, &monitor)
         }
         fn local_only_apps(&self) -> Option<Vec<String>> {
             self.inner.store.get_local_only_apps().ok()
@@ -147,6 +271,15 @@ mod layout {
             if !stable() {
                 return "窗口已变化，已取消";
             }
+            let mut feedback = plan.feedback();
+            feedback.record_selection(index);
+            self.inner.groups.end_tracking();
+            *self
+                .inner
+                .groups
+                .report
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = feedback.report();
             let mut pending = None;
             let mut marks = vec![];
             let guard = Guard(self, stable);
@@ -195,7 +328,30 @@ mod layout {
                     return "无法完成撤销记录";
                 }
                 let state = undo.undo_state();
+                let latest = undo.latest_group_id();
                 drop(undo);
+                let tracking = result.as_ref().ok().and_then(|out| {
+                    if out.failed.is_some()
+                        || affected.is_empty()
+                        || !self.uses_desktop_placement()
+                        || !self.auto_fit_switch().0
+                        || !feedback.confirm_applied(&out.readback)
+                    {
+                        return None;
+                    }
+                    Some(Tracking {
+                        group: latest?,
+                        since: self.inner.windows.tick_ms(),
+                        members: selected.to_vec(),
+                        feedback: feedback.into_tracking()?,
+                    })
+                });
+                *self
+                    .inner
+                    .groups
+                    .feedback
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = tracking;
                 drop(_serial);
                 self.emit_undo_state(&state);
             }
