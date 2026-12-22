@@ -3,7 +3,9 @@ use super::super::preview::Preview;
 use super::*;
 use crate::arrange::{self, ArrangePreview};
 use crate::window_snapshot::{WindowIdentity, WindowSnapshot};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE, VK_SPACE};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, VIRTUAL_KEY, VK_ESCAPE, VK_SPACE,
+};
 use wm_core::auto_fit_policy::WindowId;
 use wm_core::layout::Size;
 
@@ -68,44 +70,60 @@ pub(super) fn run(
     if s.retired.is_some() {
         return Err(Error::Cleanup);
     }
-    let Some(selected) = verified_selection(s, &members) else {
-        return flash.show("只能排布可核实的普通窗口");
-    };
     let groups: Vec<Vec<_>> = g
         .active()
         .iter()
         .filter(|group| group.members.iter().any(|id| members.contains(id)))
         .map(|group| group.members.iter().map(|id| id.window_id).collect())
         .collect();
-    let stacks: Vec<_> = groups.iter().map(Vec::as_slice).collect();
-    let Some(apps) = runtime.local_only_apps() else {
-        return flash.show("无法核实应用保护设置");
-    };
-    let plan = match arrange::preview_with_preferences(&selected, &stacks, &apps, |w| {
-        runtime.preferred_size(w)
-    }) {
-        Ok(plan) => plan,
-        Err(error) => {
-            return flash.show(match error.reason_code() {
-                "partial_stack" => "请选中同组全部窗口",
-                "unknown_minimum_size" | "layout_unavailable" => "当前工作区放不下所选窗口",
-                "search_limit" => "计算超时，请减少窗口数量",
-                _ => "无法安全排布，请检查窗口状态",
-            })
-        }
-    };
-    let mut preview = Preview::default();
     let mut keys = vec![];
-    let result = choose(s, g, &plan, &mut preview, &mut keys, stop);
-    let keys_missing = !keys.is_empty() && keys.len() < 4;
+    if !register_preview_key(s, &mut keys, VK_ESCAPE) {
+        if !unregister(&mut s.backend, keys) {
+            return Err(Error::Cleanup);
+        }
+        return flash.show("预览按键被占用，已取消排布");
+    }
+    let mut preview = Preview::default();
+    let result = (|| {
+        let Some(selected) = verified_selection(s, &members) else {
+            flash.show("只能排布可核实的普通窗口")?;
+            return Ok(None);
+        };
+        let Some(apps) = runtime.local_only_apps() else {
+            flash.show("无法核实应用保护设置")?;
+            return Ok(None);
+        };
+        let stacks: Vec<_> = groups.iter().map(Vec::as_slice).collect();
+        let plan = match arrange::preview_with_preferences(&selected, &stacks, &apps, |w| {
+            runtime.preferred_size(w)
+        }) {
+            Ok(plan) => plan,
+            Err(error) => {
+                flash.show(match error.reason_code() {
+                    "partial_stack" => "请选中同组全部窗口",
+                    "unknown_minimum_size" | "layout_unavailable" => "当前工作区放不下所选窗口",
+                    "search_limit" => "计算超时，请减少窗口数量",
+                    _ => "无法安全排布，请检查窗口状态",
+                })?;
+                return Ok(None);
+            }
+        };
+        // 求解期间仅接收取消，显示预览时才占用空格。
+        if !register_preview_key(s, &mut keys, VK_SPACE) {
+            flash.show("空格键已占用，已取消排布")?;
+            return Ok(None);
+        }
+        let index = choose(s, g, &plan, &mut preview, &keys[2..], &members, stop)?;
+        Ok::<_, Error>(index.map(|index| (index, plan, selected)))
+    })();
     let closed = preview.close();
     if !unregister(&mut s.backend, keys) || !closed {
         return Err(Error::Cleanup);
     }
-    if keys_missing {
-        return flash.show("预览按键被占用，已取消排布");
-    }
-    let Some(index) = result? else { return Ok(()) };
+    let Some((index, plan, selected)) = result? else {
+        return Ok(());
+    };
+    let stacks: Vec<_> = groups.iter().map(Vec::as_slice).collect();
     if verified_selection(s, &members).as_ref() != Some(&selected) {
         return flash.show("窗口已变化，排布取消");
     }
@@ -116,12 +134,30 @@ pub(super) fn run(
     flash.show(runtime.confirm(&plan, index, &selected, &stacks, &valid))
 }
 
+fn register_preview_key(s: &mut Session, keys: &mut Vec<i32>, key: VIRTUAL_KEY) -> bool {
+    // 松开修饰键后仍能操作。
+    for modifiers in [0, 3] {
+        let id = s.next_id;
+        if id > crate::hotkey::MAX_HOTKEY_ID
+            || s.backend
+                .register(id, modifiers | u32::from(MOD_NOREPEAT), key.0.into())
+                .is_err()
+        {
+            return false;
+        }
+        keys.push(id);
+        s.next_id += 1;
+    }
+    true
+}
+
 fn choose(
     s: &mut Session,
     g: &mut Groups,
     plan: &ArrangePreview,
     preview: &mut Preview,
-    keys: &mut Vec<i32>,
+    keys: &[i32],
+    members: &[WindowInstance],
     stop: &impl Fn() -> bool,
 ) -> Result<Option<usize>, Error> {
     let vk = default_bindings()["arrange"].vk();
@@ -129,32 +165,24 @@ fn choose(
     if !held(vk) || !stable(s) || stop() {
         return Ok(None);
     }
-    // 无修饰和原组合键都只在可见预览内占用。松开修饰键后仍能取消。
-    for modifiers in [0, 3] {
-        for key in [VK_ESCAPE, VK_SPACE] {
-            let id = s.next_id;
-            if id > crate::hotkey::MAX_HOTKEY_ID
-                || s.backend
-                    .register(id, modifiers | u32::from(MOD_NOREPEAT), key.0.into())
-                    .is_err()
-            {
-                return Ok(None);
-            }
-            keys.push(id);
-            s.next_id += 1;
-        }
-    }
     let mut index = 0;
     let mut redraw = true;
     let mut since = Instant::now();
     let receiver = s.backend.window.live().ok_or(Error::Receiver)?;
     while !stop() && Instant::now() < deadline {
         if redraw {
-            let targets: Vec<_> = plan.candidates()[index]
-                .placements
+            // 求解结果按内部标识排序，预览编号须始终遵循本轮选窗顺序。
+            let placements = &plan.candidates()[index].placements;
+            let targets = members
                 .iter()
-                .map(|p| p.target)
-                .collect();
+                .map(|member| {
+                    placements
+                        .iter()
+                        .find(|p| p.window == member.window_id)
+                        .map(|p| p.target)
+                })
+                .collect::<Option<Vec<_>>>()
+                .ok_or(Error::Interrupted)?;
             if !preview.show(plan.work(), &targets, index, plan.candidates().len()) || !held(vk) {
                 return Ok(None);
             }
@@ -184,8 +212,7 @@ fn choose(
             return Ok(None);
         }
         if let Some(msg) = msg {
-            if ![keys[1], keys[3]].contains(&(msg.wParam.0 as i32))
-                || (msg.lParam.0 >> 16) != VK_SPACE.0 as isize
+            if !keys.contains(&(msg.wParam.0 as i32)) || (msg.lParam.0 >> 16) != VK_SPACE.0 as isize
             {
                 return Ok(None);
             }

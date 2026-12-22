@@ -94,6 +94,22 @@ unsafe extern "system" fn dim_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
     }
 }
 
+fn member_label(targets: &[Rect], index: usize) -> Option<String> {
+    let target = targets.get(index)?;
+    if targets[..index].contains(target) {
+        return None;
+    }
+    Some(
+        targets
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| *r == target)
+            .map(|(i, _)| (i + 1).to_string())
+            .collect::<Vec<_>>()
+            .join(" + "),
+    )
+}
+
 fn draw(dc: HDC, frame: &Frame) -> bool {
     unsafe {
         let mut area = RECT {
@@ -140,11 +156,31 @@ fn draw(dc: HDC, frame: &Frame) -> bool {
             && SetTextColor(dc, COLORREF(0x0023201f)).0 != CLR_INVALID;
         for (i, target) in frame.targets.iter().enumerate() {
             if let Some(mut r) = local_rect(frame.work, *target) {
-                ok &= FillRect(dc, &r, block) != 0;
-                let mut text: Vec<u16> =
-                    format!("{} · {} × {}", i + 1, target.width, target.height)
-                        .encode_utf16()
-                        .collect();
+                let Some(label) = member_label(&frame.targets, i) else {
+                    continue;
+                };
+                let unit = frame.dpi.clamp(96, 768) as i32;
+                let inset = ((2 * unit + 48) / 96)
+                    .min((r.right - r.left) / 4)
+                    .min((r.bottom - r.top) / 4);
+                let diameter = (24 * unit + 48) / 96;
+                let shape = CreateRoundRectRgn(
+                    r.left + inset,
+                    r.top + inset,
+                    r.right - inset,
+                    r.bottom - inset,
+                    diameter,
+                    diameter,
+                );
+                if shape.0.is_null() {
+                    ok = false;
+                    continue;
+                }
+                ok &= FillRgn(dc, shape, block).as_bool();
+                let _ = DeleteObject(shape);
+                let mut text: Vec<u16> = format!("{label} · {} × {}", target.width, target.height)
+                    .encode_utf16()
+                    .collect();
                 ok &= DrawTextW(
                     dc,
                     &mut text,
@@ -386,6 +422,19 @@ impl Drop for Preview {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stacked_members_share_one_readout_in_selection_order() {
+        let a = Rect {
+            x: 0,
+            y: 0,
+            width: 300,
+            height: 200,
+        };
+        let b = Rect { x: 300, ..a };
+        assert_eq!(member_label(&[a, b, a], 0).as_deref(), Some("1 + 3"));
+        assert_eq!(member_label(&[a, b, a], 1).as_deref(), Some("2"));
+        assert_eq!(member_label(&[a, b, a], 2), None);
+    }
     #[test]
     fn clips_physical_coordinates_on_secondary_monitor() {
         let work = Rect {
