@@ -68,7 +68,11 @@ pub(super) fn near_first(identity: WindowIdentity) -> Option<Rect> {
     placement(monitor.work_area, frame.visible, monitor.dpi?)
 }
 
+pub(super) fn set_layout(enabled: bool) {
+    LAYOUT.set(enabled);
+}
 thread_local! {
+    static LAYOUT: Cell<bool> = const {Cell::new(false)};
     static PAINT: Cell<(usize,Option<usize>)> = const {Cell::new((0,None))};
 }
 
@@ -106,9 +110,13 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
 }
 
 fn draw(dc: HDC, mut r: RECT, count: usize) -> bool {
-    let mut text: Vec<u16> = format!("已选 {count}   Enter 成组   Esc 取消")
-        .encode_utf16()
-        .collect();
+    let mut text: Vec<u16> = (if LAYOUT.get() {
+        format!("已选 {count}  长按 Ctrl+Alt+L  Esc 取消")
+    } else {
+        format!("已选 {count}   Enter 成组   Esc 取消")
+    })
+    .encode_utf16()
+    .collect();
     unsafe {
         // 窗高 64 DIP，文字约 18 DIP。黑底白字，整行放不下即退出。
         let font = CreateFontW(
