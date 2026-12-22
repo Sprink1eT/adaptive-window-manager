@@ -322,6 +322,18 @@ impl AppRuntime<super::ProductionWindowBackend, super::RealStore> {
                 ..
             } => {
                 if self.uses_desktop_placement() {
+                    if self
+                        .migrate_observed_key(
+                            source_generation,
+                            gate.window_id.raw(),
+                            *appeared_at_ms,
+                            app_key.as_ref().map(|key| key.as_str()),
+                            app_key.as_ref().and_then(|key| key.legacy_path_key()),
+                        )
+                        .is_none()
+                    {
+                        return;
+                    }
                     let input = placement::NewWindow {
                         identity,
                         gate: *gate,
