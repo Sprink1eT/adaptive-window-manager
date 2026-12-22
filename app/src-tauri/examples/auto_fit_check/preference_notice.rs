@@ -2,6 +2,15 @@
 use super::{Check, GeometrySource, Guard, ObservationSkipReason, Ordering};
 use wm_win::window_observation::{AcceptanceInput, WinEventKind};
 
+pub(super) fn start_observer<T>(
+    prepare: impl FnOnce() -> Check<T>,
+    enable: impl FnOnce() -> bool,
+) -> Check<T> {
+    // 初始化窗必须在观察前销毁，避免把夹具自身的启动通知混入靶窗发现。
+    let ready = prepare()?;
+    enable().then_some(ready).ok_or("enable")
+}
+
 fn skip_code(reason: ObservationSkipReason, target: bool) -> &'static str {
     match reason {
         ObservationSkipReason::PermissionDenied if target => "permission_denied_target",
@@ -353,28 +362,40 @@ mod tests {
 
     #[test]
     fn helper_creation_precedes_observation_and_unknown_input_still_stops() {
-        let guard = Guard::default();
-        let watching = std::cell::Cell::new(false);
-        let permission = AcceptanceInput {
-            kind: WinEventKind::Created,
-            skipped: Some(ObservationSkipReason::PermissionDenied),
-            started_at_ms: None,
-            hidden_create: None,
-            is_target: &|_, _| unreachable!(),
-        };
-        let create_helper = || {
-            if watching.get() {
-                guard.check_input(&permission, None, false);
-            }
-        };
-        super::super::start_observer(create_helper, || {
-            watching.set(true);
-            true
-        })
-        .unwrap();
-        assert_eq!(guard.status(), Ok(()));
-        create_helper();
-        assert_eq!(guard.status(), Err("permission_denied_hidden_create"));
+        for (reason, code) in [
+            (
+                ObservationSkipReason::PermissionDenied,
+                "permission_denied_hidden_create",
+            ),
+            (
+                ObservationSkipReason::IdentityUnverifiable,
+                "identity_unverifiable",
+            ),
+        ] {
+            let guard = Guard::default();
+            let watching = std::cell::Cell::new(false);
+            let input = AcceptanceInput {
+                kind: WinEventKind::Created,
+                skipped: Some(reason),
+                started_at_ms: None,
+                hidden_create: None,
+                is_target: &|_, _| unreachable!(),
+            };
+            let create_helper = || {
+                if watching.get() {
+                    guard.check_input(&input, None, false);
+                }
+                Ok(())
+            };
+            start_observer(create_helper, || {
+                watching.set(true);
+                true
+            })
+            .unwrap();
+            assert_eq!(guard.status(), Ok(()));
+            create_helper().unwrap();
+            assert_eq!(guard.status(), Err(code));
+        }
     }
 
     #[test]
@@ -398,6 +419,20 @@ mod tests {
                 assert_eq!(guard.status(), expected);
             }
         }
+    }
+
+    #[test]
+    fn failed_hidden_window_cleanup_does_not_start_observation() {
+        let enabled = std::cell::Cell::new(false);
+        let result = start_observer(
+            || Err::<(), _>("warmup_cleanup"),
+            || {
+                enabled.set(true);
+                true
+            },
+        );
+        assert!(!enabled.get());
+        assert!(matches!(result, Err("warmup_cleanup")));
     }
 
     #[test]

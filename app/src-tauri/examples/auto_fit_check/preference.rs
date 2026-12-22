@@ -419,11 +419,16 @@ fn observe(ctx: &Ctx, guard: &Guard, blank: &TestWindow, owner: OwnedTarget) -> 
     .exercise(visible)
 }
 
-fn start_observer<T>(ui: impl FnOnce() -> T, enable: impl FnOnce() -> bool) -> Check<T> {
-    // 先等命令消息窗就绪，避免将夹具自身的启动通知混入靶窗发现。
-    let ready = ui();
-    require(enable(), "enable")?;
-    Ok(ready)
+fn prepare_ui() -> Check<Arc<crate::ui_thread::TargetUiThread>> {
+    let ui = crate::ui_thread::ui_thread();
+    let mut blank = TestWindow::create_preference_target(ui.clone(), "");
+    let owner = snapshot(&blank)
+        .ok()
+        .and_then(|s| OwnedTarget::register(s.identity, blank.handle().0 as usize, 1));
+    let closed = blank.destroy_hosted(owner.map_or(0, |o| o.stamp));
+    println!("CLEANUP warmup={closed}");
+    require(closed, "warmup_cleanup")?;
+    Ok(ui)
 }
 
 fn check(ctx: &Ctx, guard: &Guard) -> Check<()> {
@@ -431,11 +436,11 @@ fn check(ctx: &Ctx, guard: &Guard) -> Check<()> {
         !ctx.rt().is_auto_fit_dev_enabled() && depth_is(ctx, 0),
         "default_off",
     )?;
-    let ui = start_observer(crate::ui_thread::ui_thread, || ctx.enable_dev())?;
-    let mut blank = TestWindow::create_preference_target(ui);
+    let ui = notice::start_observer(prepare_ui, || ctx.enable_dev())?;
+    let mut blank = TestWindow::create_preference_target(ui, "请等 1/2 提示后再拖动。");
     let result = (|| {
         let hidden = snapshot(&blank)?;
-        let owner = OwnedTarget::register(hidden.identity, blank.handle().0 as usize, 1)
+        let owner = OwnedTarget::register(hidden.identity, blank.handle().0 as usize, 2)
             .ok_or("register")?;
         guard.target.set(owner).map_err(|_| "multiple_targets")?;
         observe(ctx, guard, &blank, owner)
