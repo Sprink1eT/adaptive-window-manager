@@ -157,8 +157,23 @@ impl<K: Eq + Clone, S: Clone> UndoService<K, S> {
         affected: bool,
         no_restore: bool,
     ) -> Result<(), HistoryError> {
-        if affected {
-            self.history.commit(token, std::slice::from_ref(identity))?;
+        let affected = if affected {
+            std::slice::from_ref(identity)
+        } else {
+            &[]
+        };
+        self.finish_batch(token, affected, no_restore)
+    }
+
+    /// 已核实回滚的成员不再入栈，剩余成员必须能用一次撤销恢复。
+    pub(crate) fn finish_batch(
+        &mut self,
+        token: &Token,
+        affected: &[K],
+        no_restore: bool,
+    ) -> Result<(), HistoryError> {
+        if !affected.is_empty() {
+            self.history.commit(token, affected)?;
             self.group_modes.push_back(no_restore);
             self.next_group_seq = self.next_group_seq.saturating_add(1);
             self.group_ids.push_back(self.next_group_seq);
@@ -299,4 +314,24 @@ fn map_phase(kind: UndoPhaseKind) -> UndoPhase {
 
 fn count(value: usize) -> u32 {
     u32::try_from(value).unwrap_or(u32::MAX)
+}
+
+#[test]
+fn batch_undo_tracks_only_members_still_affected() {
+    let mut service = UndoService::new();
+    let token = service.begin().unwrap();
+    for id in 1..=3 {
+        service.record(&token, id, id * 10).unwrap();
+    }
+    service.finish_batch(&token, &[1, 3], true).unwrap();
+    assert_eq!(service.undo_state().history_depth, 1);
+    service.begin_undo().unwrap();
+    assert!(service.restore_no_restore_mode());
+    let mut items = vec![];
+    while let Some(item) = service.next_restore_item().unwrap() {
+        items.push(item);
+        service.confirm_restore(&item.0, true, None).unwrap();
+    }
+    items.sort();
+    assert_eq!(items, [(1, 10), (3, 30)]);
 }
