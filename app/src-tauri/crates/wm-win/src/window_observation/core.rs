@@ -228,7 +228,7 @@ impl<A: ObservationApi> ObservationCore<A> {
         let until = now_ms.saturating_add(self.config.programmatic_suppress_ms);
         for tracked in self.active.values_mut() {
             if tracked.window_id == window.window_id && tracked.generation == window.generation {
-                apply_programmatic_mark(tracked, until);
+                tracked.apply_programmatic_mark(until);
                 return true;
             }
         }
@@ -242,7 +242,7 @@ impl<A: ObservationApi> ObservationCore<A> {
         let until = now_ms.saturating_add(self.config.programmatic_suppress_ms);
         for tracked in self.active.values_mut() {
             if tracked.identity == Some(*identity) {
-                apply_programmatic_mark(tracked, until);
+                tracked.apply_programmatic_mark(until);
                 return true;
             }
         }
@@ -578,16 +578,6 @@ impl<A: ObservationApi> ObservationCore<A> {
                 vec![skipped(window, reason)]
             }
         }
-    }
-}
-
-/// 自写保护标记的统一落点：保护窗内几何变化归程序性，与手动周期重叠整轮作废。
-fn apply_programmatic_mark(tracked: &mut TrackedWindow, until_ms: u64) {
-    tracked.hidden_create_at = None;
-    tracked.launch_wait = None;
-    tracked.programmatic_until_ms = until_ms;
-    if tracked.in_move_size {
-        tracked.move_tainted_programmatic = true;
     }
 }
 
