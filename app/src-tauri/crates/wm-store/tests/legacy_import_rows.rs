@@ -214,3 +214,91 @@ fn score为非有限值时安全处理() {
         Some(1.5)
     );
 }
+
+fn import_invalid_utf8(bad_insert: &str, warning_code: &str) {
+    let root = TempDir::new("legacy-invalid-utf8");
+    let path = root.path().join("profiles.db");
+    {
+        let conn = Connection::open(&path).expect("建旧库");
+        conn.execute_batch(
+            "CREATE TABLE profiles (process_name TEXT, class_name TEXT, title_rule TEXT,
+                res_w INTEGER, res_h INTEGER, dpi INTEGER, source TEXT, width INTEGER,
+                height INTEGER, anchor TEXT, score REAL, updated_at REAL);
+             CREATE TABLE envelopes (app_id TEXT PRIMARY KEY, tiers_json TEXT,
+                height_rule TEXT, source TEXT, min_width INTEGER, min_height INTEGER,
+                saturation_width INTEGER, aspect_ratio REAL, dpi INTEGER, updated_at REAL);
+             INSERT INTO profiles VALUES
+                ('a.exe','主窗口','',2560,1440,120,'auto',1280,860,'keep',1.0,10.0),
+                ('z.exe','编辑器','',2560,1440,120,'manual',1024,768,'left',NULL,11.0);
+             INSERT INTO envelopes VALUES
+                ('a.exe','[]','aspect','measured',400,300,NULL,NULL,120,10.0),
+                ('z.exe','[]','free','preset',500,350,NULL,NULL,144,11.0);",
+        )
+        .expect("写正常邻行");
+        conn.execute_batch(bad_insert).expect("写非法 UTF-8 行");
+    }
+
+    let mut store = SettingsStore::open_in_memory().expect("开新库");
+    let report = store
+        .import_legacy_if_needed(root.path())
+        .expect("坏行不阻断导入")
+        .profiles_db;
+    assert_eq!(report.status, ImportStatus::Imported);
+    assert_eq!(report.imported_count, 4);
+    assert_eq!(report.warnings.len(), 1);
+    assert_eq!(report.warnings[0].code.as_str(), warning_code);
+    let profiles = store.list_imported_profiles().expect("读回配置");
+    let envelopes = store.list_imported_envelopes().expect("读回包络");
+    assert_eq!(profiles.len(), 2);
+    assert_eq!(envelopes.len(), 2);
+    assert_eq!(
+        (
+            &*profiles[0].process_name,
+            &*profiles[0].class_name,
+            profiles[0].width
+        ),
+        ("a.exe", "主窗口", 1280)
+    );
+    assert_eq!(
+        (
+            &*profiles[1].process_name,
+            &*profiles[1].class_name,
+            profiles[1].width
+        ),
+        ("z.exe", "编辑器", 1024)
+    );
+    assert_eq!(
+        (
+            &*envelopes[0].app_id,
+            &*envelopes[0].tiers_json,
+            envelopes[0].dpi
+        ),
+        ("a.exe", "[]", 120)
+    );
+    assert_eq!(
+        (
+            &*envelopes[1].app_id,
+            &*envelopes[1].tiers_json,
+            envelopes[1].dpi
+        ),
+        ("z.exe", "[]", 144)
+    );
+}
+
+#[test]
+fn 非法utf8旧配置记警告且保留正常邻行() {
+    import_invalid_utf8(
+        "INSERT INTO profiles VALUES
+            ('m.exe',CAST(x'80' AS TEXT),'',2560,1440,120,'auto',1280,860,'keep',1.0,10.0);",
+        "invalid_profile_row",
+    );
+}
+
+#[test]
+fn 非法utf8旧包络记警告且保留正常邻行() {
+    import_invalid_utf8(
+        "INSERT INTO envelopes VALUES
+            ('m.exe',CAST(x'80' AS TEXT),'aspect','measured',400,300,NULL,NULL,120,10.0);",
+        "invalid_envelope_row",
+    );
+}

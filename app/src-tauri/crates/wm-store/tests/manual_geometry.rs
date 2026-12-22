@@ -365,3 +365,28 @@ fn 损坏行逐条拒绝不崩溃且不影响有效记录() {
     }
     assert_eq!(reopened.list_manual_geometry(), vec![valid]);
 }
+
+#[test]
+fn 非法utf8手动几何跳过且保留前后有效记录() {
+    let dir = TempDir::new("manual-invalid-utf8");
+    let db_path = dir.path().join("adaptive-wm.db");
+    let before = sample("app-a");
+    let after = sample("app-z");
+    {
+        let mut store = SettingsStore::open(&db_path).expect("开库");
+        store
+            .put_manual_geometry(&before)
+            .expect("写前一条有效记录");
+        store.put_manual_geometry(&after).expect("写后一条有效记录");
+    }
+    Connection::open(&db_path)
+        .expect("打开合成库")
+        .execute_batch(
+            "INSERT INTO manual_geometry VALUES
+                ('app-m',0,0,800,600,96,CAST(x'80' AS TEXT)),
+                ('app-n',0,0,CAST(x'80' AS TEXT),600,96,'monitor-x');",
+        )
+        .expect("写入含非法 UTF-8 的文本列与数值列");
+    let reopened = SettingsStore::open(&db_path).expect("坏行不阻断重开");
+    assert_eq!(reopened.list_manual_geometry(), vec![before, after]);
+}
