@@ -2,6 +2,7 @@
 // 撤销失败时在最上方给撤销处（重试 / 放弃）。完整设置页与开关写入留到 M5。
 import { useEffect, useState } from "react";
 import { AutoFitStatusCard } from "./auto-fit/AutoFitStatusCard";
+import { GroupsCard } from "./GroupsCard";
 import { UndoPanel } from "./auto-fit/UndoPanel";
 import type { MainUndoActions } from "./auto-fit/undo-actions";
 import { OnboardingDialog } from "./OnboardingDialog";
@@ -46,6 +47,7 @@ export function App({ autoFit, undo, settings: settingsClient }: AppProps) {
         )}
         <UndoPanel actions={undo} />
         <AutoFitStatusCard client={autoFit} />
+        <GroupsCard />
       </main>
       {ask && settingsClient && (
         <OnboardingDialog client={settingsClient} settings={settings} onComplete={setSettings} />

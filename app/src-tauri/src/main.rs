@@ -163,6 +163,7 @@ fn run_tray(launch_mode: runtime::LaunchMode, auto_fit_authorized: bool, autosta
         .invoke_handler(tauri::generate_handler![
             ipc::commands::ipc_handshake,
             ipc::commands::list_windows,
+            ipc::commands::group_availability,
             ipc::commands::get_undo_state,
             ipc::commands::undo_last,
             ipc::commands::retry_undo,

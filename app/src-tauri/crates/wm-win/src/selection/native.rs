@@ -2,7 +2,7 @@
 mod resident;
 mod tabs;
 mod targets;
-pub use resident::run_selection_check;
+pub use resident::{run_groups, run_selection_check};
 mod desktop;
 mod events;
 mod hint;
