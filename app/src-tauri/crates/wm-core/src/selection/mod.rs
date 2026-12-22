@@ -1,6 +1,6 @@
-//! ADR 0013 / #209：单个后端会话的选择轮次。只裁决成员资格和顺序。
+//! ADR 0013 / #209：单个后端会话的选择轮次。维护成员资格、顺序和活动组。
 //! 调用方在同一串行区传入当下的单调毫秒、已核实的实例和完整的活动组。
-//! 组投影、前台回读、通知与资源由接线层负责，成员身份绝不能放进选态通知。
+//! 前台回读、通知与资源由接线层负责，成员身份绝不能放进选态通知。
 
 use crate::auto_fit_policy::WindowInstance;
 use std::collections::HashMap;
@@ -8,8 +8,10 @@ use std::collections::HashMap;
 const TIMEOUT_MS: u64 = 30_000;
 const MAX_GROUPS: usize = 4;
 
-/// 进程内按创建顺序排列的各组成员。禁止用标签的单组视图判断归属。
-pub type Groups = Vec<Vec<WindowInstance>>;
+mod groups;
+pub use groups::{
+    Change, Group, GroupError, GroupId, GroupRevision, GroupSession, Groups, Recheck,
+};
 
 /// 普通及受保护均要求存活、身份、权限与保护状态已核实。未核实不得降为普通。
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -48,7 +50,7 @@ impl Target {
     /// 资源申请前与最终进入时共用，拒绝首窗时不能短暂占用模式键。
     pub fn check_first(self, groups: &Groups) -> Result<WindowInstance, Notice> {
         let id = self.eligible(groups)?;
-        if groups.len() >= MAX_GROUPS {
+        if groups.active().len() >= MAX_GROUPS {
             return Err(Notice::Full);
         }
         Ok(id)
@@ -62,7 +64,7 @@ impl Target {
             Self::Elevated => return Err(Notice::Elevated),
             Self::FullscreenBlocked => return Err(Notice::FullscreenBlocked),
         };
-        if groups.iter().any(|g| g.contains(&id)) {
+        if groups.active().iter().any(|g| g.members.contains(&id)) {
             return Err(Notice::Owned);
         }
         Ok(id)
@@ -71,10 +73,10 @@ impl Target {
 
 pub enum Event<'a> {
     Foreground(Target),
-    Lost(WindowInstance),
     Backspace,
     /// 同一提交点的逐实例重验。缺失、身份不符或无法核实均剔除。
-    Enter(&'a HashMap<WindowInstance, Target>),
+    /// 第二项只取自最终前台回读，无法核实时传 None。
+    Enter(&'a HashMap<WindowInstance, Target>, Option<WindowInstance>),
     /// Esc、提示中断或可处理异常统一退出。
     Cancel,
     Timer {
@@ -228,7 +230,6 @@ impl Selection {
                     _ => {}
                 }
             }
-            Event::Lost(id) => r.members.retain(|&member| member != id),
             Event::Backspace => {
                 // 连续撤回其他成员也不能解除仍在前台的实例的抑制。
                 if r.members.pop() == r.foreground {
@@ -236,14 +237,14 @@ impl Selection {
                 }
                 r.deadline_ms = now.saturating_add(TIMEOUT_MS);
             }
-            Event::Enter(checked) => {
+            Event::Enter(checked, foreground) => {
                 r.members.retain(|id| {
                     checked
                         .get(id)
                         .is_some_and(|target| target.eligible(groups) == Ok(*id))
                 });
                 if r.members.len() >= 2 {
-                    if groups.len() >= MAX_GROUPS {
+                    if groups.active().len() >= MAX_GROUPS {
                         notice = Some(Notice::Full);
                     } else {
                         // 独占借用覆盖重验与占位，不交出可被重复提交的建组计划。
@@ -251,7 +252,12 @@ impl Selection {
                         snapshot.phase = Phase::Confirmed;
                         snapshot.count = r.members.len();
                         snapshot.version += 1;
-                        groups.push(std::mem::take(&mut r.members));
+                        if groups
+                            .confirm(std::mem::take(&mut r.members), foreground)
+                            .is_err()
+                        {
+                            return self.cancel();
+                        }
                         self.active = None;
                         return Update {
                             changed: Some(snapshot),
@@ -262,6 +268,32 @@ impl Selection {
             }
         }
 
+        self.update_count(notice)
+    }
+
+    /// 已确认的实例失效属于来源会话，旧轮回调和空闲期同样有效。
+    /// 先核对会话并清退已建组，再单独按当前轮的截止时间裁决选态。
+    pub fn invalidate(
+        &mut self,
+        now: u64,
+        source: &GroupSession,
+        member: WindowInstance,
+        groups: &mut Groups,
+    ) -> Result<(Update, Option<Change>), GroupError> {
+        let change = groups.invalidate(source, member)?;
+        let update = match &mut self.active {
+            None => Update::default(),
+            Some(r) if now >= r.deadline_ms => self.cancel(),
+            Some(r) => {
+                r.members.retain(|&id| id != member);
+                self.update_count(None)
+            }
+        };
+        Ok((update, change))
+    }
+
+    fn update_count(&mut self, notice: Option<Notice>) -> Update {
+        let r = self.active.as_mut().unwrap();
         let count = r.members.len();
         if count == 0 {
             return self.cancel();

@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 
 use rusqlite::params;
-use rusqlite::types::Value;
+use rusqlite::types::ValueRef;
 
 use crate::store::SettingsStore;
 use crate::types::StoreError;
@@ -137,25 +137,23 @@ impl SettingsStore {
             "SELECT app_key, offset_x, offset_y, width, height, dpi, monitor_key \
              FROM manual_geometry ORDER BY app_key",
         )?;
-        let rows = stmt
-            .query_map([], |row| {
-                (0..7)
-                    .map(|i| row.get(i))
-                    .collect::<Result<Vec<Value>, _>>()
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        drop(stmt);
+        let mut rows = stmt.query([])?;
+        let mut loaded = HashMap::new();
+        while let Some(row) = rows.next()? {
+            // 先借用 SQLite 原始值，避免在坏行校验之前对非法 UTF-8 执行有损或 panic 的转换。
+            let values = (0..7)
+                .map(|i| row.get_ref(i))
+                .collect::<Result<Vec<_>, _>>()?;
+            if let Ok(record) = values_to_record(&values) {
+                loaded.insert(record.app_key.clone(), record);
+            }
+        }
         let mut cache = match self.manual_cache.write() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        cache.clear();
-        for values in &rows {
-            // 单条损坏只跳过该条：其余有效记录仍可供摆放，坏行绝不当默认几何用。
-            if let Ok(record) = values_to_record(values) {
-                cache.insert(record.app_key.clone(), record);
-            }
-        }
+        // 完整读取成功才替换快照。查询失败仍返回错误。
+        *cache = loaded;
         Ok(())
     }
 
@@ -223,7 +221,7 @@ impl SettingsStore {
 }
 
 /// 把一行原始值还原成强类型记录并全字段校验；任一类型/范围不对即整行拒绝。
-fn values_to_record(values: &[Value]) -> Result<ManualGeometry, ()> {
+fn values_to_record(values: &[ValueRef<'_>]) -> Result<ManualGeometry, ()> {
     if values.len() != 7 {
         return Err(());
     }
@@ -241,17 +239,19 @@ fn values_to_record(values: &[Value]) -> Result<ManualGeometry, ()> {
 }
 
 /// SQLite 值必须是 TEXT（整数/NULL 都不接受，与旧行读取同口径）。
-fn as_text(value: &Value) -> Result<String, ()> {
+fn as_text(value: &ValueRef<'_>) -> Result<String, ()> {
     match value {
-        Value::Text(text) => Ok(text.clone()),
+        ValueRef::Text(bytes) => std::str::from_utf8(bytes)
+            .map(str::to_owned)
+            .map_err(|_| ()),
         _ => Err(()),
     }
 }
 
 /// SQLite 值必须是能收窄到 i32 的 INTEGER（REAL/TEXT/NULL 都不接受）。
-fn as_i32(value: &Value) -> Result<i32, ()> {
+fn as_i32(value: &ValueRef<'_>) -> Result<i32, ()> {
     match value {
-        Value::Integer(raw) => i32::try_from(*raw).map_err(|_| ()),
+        ValueRef::Integer(raw) => i32::try_from(*raw).map_err(|_| ()),
         _ => Err(()),
     }
 }

@@ -9,7 +9,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     MOD_NOREPEAT, VIRTUAL_KEY, VK_BACK, VK_ESCAPE, VK_RETURN,
 };
 use wm_core::auto_fit_policy::WindowInstance;
-use wm_core::selection::{Event, Groups, Phase, Selection, Setup, Snapshot, Target, Update};
+use wm_core::selection::{
+    Change, Event, GroupError, GroupSession, Groups, Phase, Selection, Setup, Snapshot, Target,
+    Update,
+};
 
 /// 选择专用的独占接收者。裸句柄或借用常驻引擎都不能保证退役。
 pub trait SelectionBackend: HotkeyBackend {
@@ -39,7 +42,6 @@ pub trait SelectionHost {
 #[derive(Clone, Copy)]
 pub enum Input {
     Foreground(Target),
-    Lost(WindowInstance),
     /// 仅专用消息窗口收到的 WM_HOTKEY 注册 ID。
     Hotkey(i32),
     Timer {
@@ -161,6 +163,23 @@ impl<B: SelectionBackend, H: SelectionHost> SelectionSession<B, H> {
         self.finish(update, groups, true)
     }
 
+    /// 生命周期源持有建立时的会话凭据。失效不依附任何选择轮次，
+    /// 即使轮次已结束，也要把组变化或退役错误交回宿主。
+    pub fn invalidate(
+        &mut self,
+        source: &GroupSession,
+        member: WindowInstance,
+        groups: &mut Groups,
+    ) -> Result<(Outcome, Option<Change>), GroupError> {
+        if self.closed {
+            return Err(GroupError::StaleState);
+        }
+        let (update, change) =
+            self.selection
+                .invalidate(self.host.now_ms(), source, member, groups)?;
+        Ok((self.finish(update, groups, false), change))
+    }
+
     /// 事件携带来源轮次；相同会话不回绕复用注册 ID，耗尽则拒绝新轮。
     pub fn handle(&mut self, round: u64, input: Input, groups: &mut Groups) -> Outcome {
         if self.snapshot().is_none_or(|s| s.round != round) {
@@ -170,7 +189,6 @@ impl<B: SelectionBackend, H: SelectionHost> SelectionSession<B, H> {
         let checked;
         let event = match input {
             Input::Foreground(target) => Event::Foreground(target),
-            Input::Lost(id) => Event::Lost(id),
             Input::Cancel => Event::Cancel,
             Input::Timer { deadline_ms } if deadline_ms == deadline => Event::Timer { deadline_ms },
             Input::Timer { .. } => return self.outcome(Update::default()),
@@ -190,7 +208,7 @@ impl<B: SelectionBackend, H: SelectionHost> SelectionSession<B, H> {
                         .map(|&id| (id, self.host.recheck(id)))
                         .collect();
                     if self.host.can_commit() {
-                        Event::Enter(&checked)
+                        Event::Enter(&checked, None)
                     } else {
                         Event::Cancel
                     }

@@ -21,23 +21,48 @@ fn combo(text: &str) -> HotkeyCombo {
 
 #[test]
 fn 路径拼法与任务书一致() {
+    #[cfg(windows)]
     let base = Path::new(r"C:\Users\example\AppData\Local");
+    #[cfg(not(windows))]
+    let base = Path::new("/home/example/.local/share");
+    let db = default_db_path(base);
+    let settings = legacy_settings_path(base);
+    let profiles = legacy_profiles_db_path(base);
+    let legacy = legacy_dir(base);
+
     assert_eq!(
-        default_db_path(base),
-        Path::new(r"C:\Users\example\AppData\Local\AdaptiveWM\adaptive-wm.db")
+        db.strip_prefix(base),
+        Ok(Path::new("AdaptiveWM/adaptive-wm.db"))
     );
     assert_eq!(
-        legacy_settings_path(base),
-        Path::new(r"C:\Users\example\AppData\Local\AdaptiveWM\settings.json")
+        settings.strip_prefix(base),
+        Ok(Path::new("AdaptiveWM/settings.json"))
     );
     assert_eq!(
-        legacy_profiles_db_path(base),
-        Path::new(r"C:\Users\example\AppData\Local\AdaptiveWM\profiles.db")
+        profiles.strip_prefix(base),
+        Ok(Path::new("AdaptiveWM/profiles.db"))
     );
-    assert_eq!(
-        legacy_dir(base),
-        Path::new(r"C:\Users\example\AppData\Local\AdaptiveWM")
-    );
+    assert_eq!(legacy.strip_prefix(base), Ok(Path::new("AdaptiveWM")));
+
+    #[cfg(windows)]
+    {
+        assert_eq!(
+            db,
+            Path::new(r"C:\Users\example\AppData\Local\AdaptiveWM\adaptive-wm.db")
+        );
+        assert_eq!(
+            settings,
+            Path::new(r"C:\Users\example\AppData\Local\AdaptiveWM\settings.json")
+        );
+        assert_eq!(
+            profiles,
+            Path::new(r"C:\Users\example\AppData\Local\AdaptiveWM\profiles.db")
+        );
+        assert_eq!(
+            legacy,
+            Path::new(r"C:\Users\example\AppData\Local\AdaptiveWM")
+        );
+    }
 }
 
 #[test]

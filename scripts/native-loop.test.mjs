@@ -68,7 +68,8 @@ test("挂起只阻断依赖，独立项继续", () => {
 });
 
 function fixture(t) {
-  const dir = mkdtempSync(join(tmpdir(),"awm-loop-test-"));
+  const root = process.env.AWM_TEST_TMPDIR || tmpdir();
+  const dir = mkdtempSync(join(root,"awm-loop-test-"));
   t.after(() => rmSync(dir,{recursive:true,force:true}));
   const tree = join(dir,"fixture"), batch = join(dir,"batch");
   mkdirSync(tree); mkdirSync(batch);

@@ -1,6 +1,6 @@
 //! 旧 `profiles`/`envelopes` 行的逐行验证（纯转换，不开连接、不落库）。
 
-use rusqlite::types::Value;
+use rusqlite::types::ValueRef;
 use rusqlite::Row;
 
 use crate::imported::{ImportedEnvelope, ImportedProfile};
@@ -17,8 +17,9 @@ const ENVELOPE_SOURCES: &[&str] = &["measured", "preset", "estimated"];
 /// 把一行旧 `profiles` 值验证成强类型记录；任一字段非法即整行拒绝。
 /// 旧 `_row_to_profile` 对未知枚举/非数值都会抛错，这里逐项显式检查后才放行。
 pub(crate) fn row_to_profile(row: &Row<'_>) -> Result<ImportedProfile, ()> {
-    let values: Vec<Value> = (0..12)
-        .map(|i| row.get(i))
+    // 借用原始值，在文本字段校验时显式处理非法 UTF-8。
+    let values: Vec<ValueRef<'_>> = (0..12)
+        .map(|i| row.get_ref(i))
         .collect::<Result<_, _>>()
         .map_err(|_| ())?;
     let texts: Vec<String> = values
@@ -29,7 +30,7 @@ pub(crate) fn row_to_profile(row: &Row<'_>) -> Result<ImportedProfile, ()> {
         .collect::<Result<_, _>>()?;
     // texts 顺序：process_name, class_name, title_rule, source, anchor。
     let score = match &values[10] {
-        Value::Null => None,
+        ValueRef::Null => None,
         other => Some(as_f64(other)?),
     };
     let updated_at = as_f64(&values[11])?;
@@ -66,18 +67,18 @@ pub(crate) fn row_to_profile(row: &Row<'_>) -> Result<ImportedProfile, ()> {
 /// 把一行旧 `envelopes` 值验证成强类型记录（`tiers_json` 结构一并验证，
 /// 因为 M4 的求解器会按旧 `_row_to_envelope` 的方式解析它）。
 pub(crate) fn row_to_envelope(row: &Row<'_>) -> Result<ImportedEnvelope, ()> {
-    let values: Vec<Value> = (0..10)
-        .map(|i| row.get(i))
+    let values: Vec<ValueRef<'_>> = (0..10)
+        .map(|i| row.get_ref(i))
         .collect::<Result<_, _>>()
         .map_err(|_| ())?;
     let tiers_json = as_text(&values[1])?;
     validate_tiers_json(&tiers_json)?;
     let saturation_width = match &values[6] {
-        Value::Null => None,
+        ValueRef::Null => None,
         other => Some(as_positive_i32(other)?),
     };
     let aspect_ratio = match &values[7] {
-        Value::Null => None,
+        ValueRef::Null => None,
         other => {
             let ratio = as_f64(other)?;
             if !ratio.is_finite() || ratio <= 0.0 {
@@ -140,26 +141,28 @@ fn validate_tiers_json(text: &str) -> Result<(), ()> {
 
 /// SQLite 值必须是 TEXT 才算文本字段（整数/NULL 都不接受，
 /// 与旧版 `str(row[...])` 之外按枚举取值失败的行语义对齐）。
-fn as_text(value: &Value) -> Result<String, ()> {
+fn as_text(value: &ValueRef<'_>) -> Result<String, ()> {
     match value {
-        Value::Text(text) => Ok(text.clone()),
+        ValueRef::Text(bytes) => std::str::from_utf8(bytes)
+            .map(str::to_owned)
+            .map_err(|_| ()),
         _ => Err(()),
     }
 }
 
 /// SQLite 值取有限浮点（INTEGER 也接受，旧库 REAL 列可能存回整数）。
-fn as_f64(value: &Value) -> Result<f64, ()> {
+fn as_f64(value: &ValueRef<'_>) -> Result<f64, ()> {
     match value {
-        Value::Integer(i) => Ok(*i as f64),
-        Value::Real(r) => Ok(*r),
+        ValueRef::Integer(i) => Ok(*i as f64),
+        ValueRef::Real(r) => Ok(*r),
         _ => Err(()),
     }
 }
 
 /// SQLite 值取正的 `i32`（尺寸/DPI 语义要求为正，溢出同样拒绝）。
-fn as_positive_i32(value: &Value) -> Result<i32, ()> {
+fn as_positive_i32(value: &ValueRef<'_>) -> Result<i32, ()> {
     let raw = match value {
-        Value::Integer(i) => *i,
+        ValueRef::Integer(i) => *i,
         _ => return Err(()),
     };
     let narrowed = i32::try_from(raw).map_err(|_| ())?;

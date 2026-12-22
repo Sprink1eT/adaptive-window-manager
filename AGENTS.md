@@ -17,6 +17,8 @@
 
 按[交付指南](docs/process/delivery.md)选择验证方法，交接前核冲突、未决审查和 CI。用户要求执行离线 Loop 时按[原生技能](.agents/skills/awm-offline-loop/SKILL.md)和[运行说明](docs/process/offline-loop.md)核对授权，遵守工作流，禁止在循环内联网跟踪。
 
+用户明确要求在活跃会话中执行云端 L0/L1 连续开发批次并交付草稿 PR 时，使用 [awm-cloud-batch](.agents/skills/awm-cloud-batch/SKILL.md)。
+
 ## 按需触发红线
 
 - 涉及写窗、撤销、DPI/DWM、真机锁或隐私日志前，必读 [安全与真机底线](docs/process/safety-guardrails.md)（离线检查绝不触碰真实窗口或 UIA）。
