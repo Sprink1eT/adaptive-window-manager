@@ -55,14 +55,10 @@ fn solve_with_budget(
 }
 
 fn collect(work: Rect, slots: &[Slot], first: Vec<Target>, budget: &mut Budget) -> CandidateSet {
-    let first_structure = structure(&first);
-    let mut result = CandidateSet {
-        candidates: vec![LayoutCandidate {
-            structure: first_structure,
-            placements: placements(work, slots, first),
-        }],
-        search_complete: true,
-    };
+    let primary = (slots.len() >= 3).then(|| primary_slot(work, slots));
+    let first_structure = structure(&first, primary);
+    let mut accepted = vec![(first_structure, first)];
+    let mut search_complete = true;
     let region = Target {
         start: [0; 2],
         size: [i64::from(work.width), i64::from(work.height)],
@@ -74,21 +70,23 @@ fn collect(work: Rect, slots: &[Slot], first: Vec<Target>, budget: &mut Budget) 
         .saturating_mul(slots.len())
         .saturating_add(slots.iter().map(|slot| slot.members.len()).sum());
     for (kind, required_slots) in [
+        (LayoutStructure::MainAndAuxiliaries, 3),
         (LayoutStructure::Horizontal, 2),
         (LayoutStructure::Vertical, 2),
-        (LayoutStructure::MainAndAuxiliaries, 3),
     ] {
         if first_structure == kind || slots.len() < required_slots {
             continue;
         }
         if budget.spend(cost).is_err() {
-            result.search_complete = false;
+            search_complete = false;
             break;
         }
         let targets = match kind {
             LayoutStructure::Horizontal => strip(region, 0, all.clone(), slots, None),
             LayoutStructure::Vertical => strip(region, 1, all.clone(), slots, None),
-            LayoutStructure::MainAndAuxiliaries => main_and_auxiliaries(work, region, slots),
+            LayoutStructure::MainAndAuxiliaries => {
+                main_and_auxiliaries(region, slots, primary.expect("至少三个槽位"))
+            }
             _ => unreachable!("只有可构造的三种结构"),
         };
         if let Some(mut targets) = targets {
@@ -97,18 +95,28 @@ fn collect(work: Rect, slots: &[Slot], first: Vec<Target>, budget: &mut Budget) 
                 .into_iter()
                 .map(|(_, target)| target)
                 .collect::<Vec<_>>();
-            if structure(&targets) == kind {
-                result.candidates.push(LayoutCandidate {
-                    structure: kind,
-                    placements: placements(work, slots, targets),
-                });
+            if structure(&targets, primary) == kind
+                && accepted
+                    .iter()
+                    .all(|(_, previous)| !same_after_rounding(previous, &targets))
+            {
+                accepted.push((kind, targets));
             }
         }
-        if result.candidates.len() == MAX_CANDIDATES {
+        if accepted.len() == MAX_CANDIDATES {
             break;
         }
     }
-    result
+    CandidateSet {
+        candidates: accepted
+            .into_iter()
+            .map(|(structure, targets)| LayoutCandidate {
+                structure,
+                placements: placements(work, slots, targets),
+            })
+            .collect(),
+        search_complete,
+    }
 }
 
 fn end(target: Target, axis: usize) -> i64 {
@@ -117,6 +125,15 @@ fn end(target: Target, axis: usize) -> i64 {
 
 fn area(target: Target) -> i64 {
     target.size[0] * target.size[1]
+}
+
+fn same_after_rounding(first: &[Target], second: &[Target]) -> bool {
+    // 边界取整一像素可能改变相交判定。逐槽的四条边都仅有这一误差时只留前一套。
+    first.iter().zip(second).all(|(&a, &b)| {
+        (0..2).all(|axis| {
+            a.start[axis].abs_diff(b.start[axis]) <= 1 && end(a, axis).abs_diff(end(b, axis)) <= 1
+        })
+    })
 }
 
 fn is_strip(targets: &[Target], axis: usize) -> bool {
@@ -137,7 +154,7 @@ fn is_strip(targets: &[Target], axis: usize) -> bool {
         .all(|pair| end(pair[0], axis) <= pair[1].start[axis])
 }
 
-fn structure(targets: &[Target]) -> LayoutStructure {
+fn structure(targets: &[Target], primary: Option<usize>) -> LayoutStructure {
     if targets.len() == 1 {
         return LayoutStructure::Single;
     }
@@ -147,14 +164,10 @@ fn structure(targets: &[Target]) -> LayoutStructure {
     if is_strip(targets, 1) {
         return LayoutStructure::Vertical;
     }
-    if targets.len() >= 3 {
-        let (index, &main) = targets
-            .iter()
-            .enumerate()
-            .max_by_key(|&(_, &target)| area(target))
-            .unwrap();
+    if let Some(index) = primary {
         let mut auxiliaries = targets.to_vec();
-        auxiliaries.remove(index);
+        // #291 首解保留自身目标。只有指定主窗确占大区才归为本次主辅结构。
+        let main = auxiliaries.remove(index);
         if auxiliaries.iter().all(|&target| area(target) < area(main))
             && (0..2).any(|axis| {
                 is_strip(&auxiliaries, 1 - axis)
@@ -272,11 +285,10 @@ fn primary_slot(work: Rect, slots: &[Slot]) -> usize {
 }
 
 fn main_and_auxiliaries(
-    work: Rect,
     region: Target,
     slots: &[Slot],
+    primary: usize,
 ) -> Option<Vec<(usize, Target)>> {
-    let primary = primary_slot(work, slots);
     let main = &slots[primary];
     let side: Vec<_> = (0..slots.len()).filter(|&index| index != primary).collect();
     // 先试左右，再试上下。副区按硬最小划分，给主区留最大的可行空间。

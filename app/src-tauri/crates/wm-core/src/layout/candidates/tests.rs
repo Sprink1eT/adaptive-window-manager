@@ -64,11 +64,11 @@ fn keeps_the_exact_first_layout_and_adds_only_different_structures() {
             .collect::<Vec<_>>(),
         [
             LayoutStructure::Horizontal,
-            LayoutStructure::Vertical,
             LayoutStructure::MainAndAuxiliaries,
+            LayoutStructure::Vertical,
         ]
     );
-    let primary = &output.candidates[2].placements;
+    let primary = &output.candidates[1].placements;
     assert!(primary[0].target.width > primary[1].target.width);
     assert!(primary[0].target.height > primary[2].target.height);
     let reordered = [selected[2], selected[1], selected[0]];
@@ -76,6 +76,73 @@ fn keeps_the_exact_first_layout_and_adds_only_different_structures() {
         output,
         solve_layout_candidates(input(&reordered, &[])).unwrap()
     );
+}
+
+#[test]
+fn touching_on_the_cross_axis_does_not_offer_a_one_pixel_copy() {
+    let selected = [window(1, rect(0, 0, 40, 1)), window(2, rect(40, 1, 40, 40))].map(|window| {
+        SelectedWindow {
+            minimum: None,
+            ..window
+        }
+    });
+    let request = LayoutInput {
+        work_area: rect(0, 0, 80, 50),
+        selected: &selected,
+        stacks: &[],
+    };
+    let output = solve_layout_candidates(request).unwrap();
+    assert_eq!(output.candidates.len(), 2);
+    assert_eq!(
+        output.candidates[0].placements,
+        solve_layout(request).unwrap()
+    );
+    assert_eq!(output.candidates[1].structure, LayoutStructure::Vertical);
+}
+
+#[test]
+fn a_different_main_window_in_the_exact_solution_does_not_hide_the_primary_template() {
+    let selected = [
+        (
+            window(1, rect(0, 0, 20, 100)),
+            Size {
+                width: 60,
+                height: 100,
+            },
+        ),
+        (
+            window(2, rect(40, 0, 60, 80)),
+            Size {
+                width: 40,
+                height: 50,
+            },
+        ),
+        (
+            window(3, rect(60, 50, 40, 50)),
+            Size {
+                width: 40,
+                height: 50,
+            },
+        ),
+    ]
+    .map(|(window, preference)| SelectedWindow {
+        preferred_size: Some(preference),
+        ..window
+    });
+    let request = LayoutInput {
+        work_area: rect(0, 0, 100, 100),
+        selected: &selected,
+        stacks: &[],
+    };
+    let output = solve_layout_candidates(request).unwrap();
+    let first = &output.candidates[0];
+    assert_eq!(first.placements, solve_layout(request).unwrap());
+    assert_eq!(first.placements[0].target.width, 60);
+    assert_eq!(first.structure, LayoutStructure::Other);
+    let preferred = &output.candidates[1];
+    assert_eq!(preferred.structure, LayoutStructure::MainAndAuxiliaries);
+    assert!(preferred.placements[1].target.width > preferred.placements[0].target.width);
+    assert!(preferred.placements[1].target.width > preferred.placements[2].target.width);
 }
 
 #[test]
