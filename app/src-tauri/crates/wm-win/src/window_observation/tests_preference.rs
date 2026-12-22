@@ -494,3 +494,27 @@ fn automatic_session_without_a_verified_drag_does_not_count_a_sample() {
         )))
         .is_none());
 }
+
+#[test]
+fn another_unverified_drag_cannot_retire_the_previous_sample() {
+    let mut core = setup();
+    core.config.learn_manual_preferences = true;
+    core.api.defaults_for(H2, 10, 100, R1);
+    first_new(&core.handle_win_event(WinEventKind::Created, H2));
+    core.api.tick.set(100_100);
+    let first = adjust(&mut core, position(150));
+    finish(&core, first);
+    core.api.tick.set(100_200);
+    let (_, unverified) = core.dispatch_timed(START, H2, 0, 0, 100_200);
+    assert!(unverified.is_none());
+    core.api.tick.set(100_300);
+    let second = adjust(&mut core, position(162));
+    let monitor = core.api.monitor.borrow().as_ref().unwrap().clone();
+    assert!(second
+        .finish_verified(Some((
+            &monitor.monitor_key,
+            monitor.work_area,
+            monitor.dpi.unwrap()
+        )))
+        .is_some());
+}

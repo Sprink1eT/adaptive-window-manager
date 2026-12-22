@@ -138,19 +138,7 @@ impl History {
 }
 
 impl<A: ObservationApi> ObservationCore<A> {
-    pub(super) fn arm_learning(&mut self, hwnd: HWND, kind: WinEventKind) {
-        if !self.config.learn_manual_preferences || kind != WinEventKind::MoveSizeStart {
-            return;
-        }
-        let Some(tracked) = self.active.get(&raw_hwnd(hwnd)) else {
-            return;
-        };
-        // 此处只准备空会话。sample_start 在身份和隐私门后核实拖动目标，
-        // 同一次 START 不重复消费瞬时的 GUI 状态。
-        if tracked.manual.is_some() {
-            return;
-        }
-        let window = tracked.observed();
+    pub(super) fn arm_learning(&mut self, window: ObservedWindow) {
         self.learning_session = self.start_preferences(
             window,
             PreferenceTolerance {
@@ -158,14 +146,6 @@ impl<A: ObservationApi> ObservationCore<A> {
                 position: 8,
             },
         );
-        if let Some(cycle) = self
-            .active
-            .get_mut(&raw_hwnd(hwnd))
-            .and_then(|t| t.manual.as_mut())
-        {
-            // START 自身明确开启采样，仍拒绝观察器启用前排队的事件。
-            cycle.enabled_at_ms = Some(self.started_at_ms);
-        }
     }
 
     pub(super) fn start_preferences(
