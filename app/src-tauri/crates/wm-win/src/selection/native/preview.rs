@@ -5,10 +5,12 @@ use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use wm_core::frame_geometry::Rect;
 
 const CLASS: PCWSTR = w!("AdaptiveWM_LayoutPreview");
+const DIM_CLASS: PCWSTR = w!("AdaptiveWM_LayoutPreviewDim");
 
 #[derive(Clone)]
 struct Frame {
@@ -17,6 +19,7 @@ struct Frame {
     candidate: usize,
     total: usize,
     painted: bool,
+    dpi: u32,
 }
 
 thread_local! {
@@ -76,6 +79,21 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
     }
 }
 
+unsafe extern "system" fn dim_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    match msg {
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            let dc = unsafe { BeginPaint(hwnd, &mut ps) };
+            let _ = unsafe { FillRect(dc, &ps.rcPaint, HBRUSH(GetStockObject(BLACK_BRUSH).0)) };
+            let _ = unsafe { EndPaint(hwnd, &ps) };
+            LRESULT(0)
+        }
+        _ => unsafe { DefWindowProcW(hwnd, msg, w, l) },
+    }
+}
+
 fn draw(dc: HDC, frame: &Frame) -> bool {
     unsafe {
         let mut area = RECT {
@@ -85,9 +103,10 @@ fn draw(dc: HDC, frame: &Frame) -> bool {
             bottom: frame.work.height,
         };
         let background = CreateSolidBrush(COLORREF(0x0019191c));
+        let transparent = HBRUSH(GetStockObject(BLACK_BRUSH).0);
         let block = CreateSolidBrush(COLORREF(0x00aeb6b9));
         let font = CreateFontW(
-            -20,
+            -((20 * frame.dpi.clamp(96, 768) as i32 + 48) / 96),
             0,
             0,
             0,
@@ -116,7 +135,7 @@ fn draw(dc: HDC, frame: &Frame) -> bool {
         }
         let old = SelectObject(dc, font);
         let mut ok = !old.0.is_null()
-            && FillRect(dc, &area, background) != 0
+            && FillRect(dc, &area, transparent) != 0
             && SetBkMode(dc, TRANSPARENT) != 0
             && SetTextColor(dc, COLORREF(0x0023201f)).0 != CLR_INVALID;
         for (i, target) in frame.targets.iter().enumerate() {
@@ -134,7 +153,7 @@ fn draw(dc: HDC, frame: &Frame) -> bool {
                 ) > 0;
             }
         }
-        area.top = (area.bottom - 52).max(0);
+        area.top = (area.bottom - ((52 * frame.dpi.clamp(96, 768) as i32 + 48) / 96)).max(0);
         ok &= FillRect(dc, &area, background) != 0;
         ok &= SetTextColor(dc, COLORREF(0x00eaf1f4)).0 != CLR_INVALID;
         let mut text: Vec<u16> = format!(
@@ -164,6 +183,8 @@ fn draw(dc: HDC, frame: &Frame) -> bool {
 #[derive(Default)]
 pub(super) struct Preview {
     window: Owned,
+    dim: Owned,
+    dim_class: Option<HINSTANCE>,
     class: Option<HINSTANCE>,
     bounds: Option<Rect>,
 }
@@ -192,25 +213,28 @@ impl Preview {
                 candidate,
                 total,
                 painted: false,
+                dpi: 96,
             })
         });
         let hwnd = match self.window.live() {
             Some(hwnd) => hwnd,
             None => match self.create(work) {
                 Some(hwnd) => hwnd,
-                None => return false,
+                None => {
+                    let _ = self.close();
+                    return false;
+                }
             },
         };
         FRAME.with(|cell| {
             if let Some(frame) = cell.borrow_mut().as_mut() {
+                frame.dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
                 frame.painted = false;
             }
         });
         let redrawn =
             unsafe { RedrawWindow(hwnd, None, None, RDW_INVALIDATE | RDW_UPDATENOW) }.as_bool();
-        redrawn
-            && FRAME.with(|cell| cell.borrow().as_ref().is_some_and(|f| f.painted))
-            && unsafe { IsWindowVisible(hwnd).as_bool() && GetForegroundWindow() != hwnd }
+        redrawn && self.visible()
     }
 
     fn create(&mut self, r: Rect) -> Option<HWND> {
@@ -226,6 +250,47 @@ impl Preview {
                 return None;
             }
             self.class = Some(instance);
+            let dim_class = WNDCLASSW {
+                lpfnWndProc: Some(dim_proc),
+                hInstance: instance,
+                lpszClassName: DIM_CLASS,
+                ..Default::default()
+            };
+            if RegisterClassW(&dim_class) == 0 {
+                return None;
+            }
+            self.dim_class = Some(instance);
+            let dim = CreateWindowExW(
+                WS_EX_NOACTIVATE
+                    | WS_EX_TOOLWINDOW
+                    | WS_EX_TOPMOST
+                    | WS_EX_TRANSPARENT
+                    | WS_EX_LAYERED,
+                DIM_CLASS,
+                None,
+                WS_POPUP,
+                r.x,
+                r.y,
+                r.width,
+                r.height,
+                None,
+                None,
+                instance,
+                None,
+            )
+            .ok()?;
+            self.dim = Owned::bind(dim).ok()?;
+            SetLayeredWindowAttributes(dim, COLORREF(0), 102, LWA_ALPHA).ok()?;
+            SetWindowPos(
+                dim,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOMOVE | SWP_SHOWWINDOW,
+            )
+            .ok()?;
             let hwnd = CreateWindowExW(
                 WS_EX_NOACTIVATE
                     | WS_EX_TOOLWINDOW
@@ -247,7 +312,7 @@ impl Preview {
             .ok()?;
             self.window = Owned::bind(hwnd).ok()?;
             self.bounds = Some(r);
-            SetLayeredWindowAttributes(hwnd, COLORREF(0), 102, LWA_ALPHA).ok()?;
+            SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_COLORKEY).ok()?;
             SetWindowPos(
                 hwnd,
                 HWND_TOPMOST,
@@ -266,12 +331,17 @@ impl Preview {
         let Some(hwnd) = self.window.live() else {
             return false;
         };
+        let Some(dim) = self.dim.live() else {
+            return false;
+        };
         let Some(bounds) = self.bounds else {
             return false;
         };
         let mut actual = RECT::default();
         (unsafe {
-            IsWindowVisible(hwnd).as_bool()
+            IsWindowVisible(dim).as_bool()
+                && !IsIconic(dim).as_bool()
+                && IsWindowVisible(hwnd).as_bool()
                 && !IsIconic(hwnd).as_bool()
                 && GetForegroundWindow() != hwnd
                 && GetWindowRect(hwnd, &mut actual).is_ok()
@@ -286,7 +356,7 @@ impl Preview {
     }
 
     pub fn close(&mut self) -> bool {
-        if !self.window.close() {
+        if !self.window.close() || !self.dim.close() {
             return false;
         }
         if let Some(instance) = self.class {
@@ -294,6 +364,12 @@ impl Preview {
                 return false;
             }
             self.class = None;
+        }
+        if let Some(instance) = self.dim_class {
+            if unsafe { UnregisterClassW(DIM_CLASS, instance) }.is_err() {
+                return false;
+            }
+            self.dim_class = None;
         }
         self.bounds = None;
         FRAME.with(|cell| *cell.borrow_mut() = None);
