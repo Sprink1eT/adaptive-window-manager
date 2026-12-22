@@ -106,13 +106,13 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
 }
 
 fn draw(dc: HDC, mut r: RECT, count: usize) -> bool {
-    let mut text: Vec<u16> = format!("已选 {count}  ·  Esc 取消")
+    let mut text: Vec<u16> = format!("已选 {count}   Enter 成组   Esc 取消")
         .encode_utf16()
         .collect();
     unsafe {
-        // 窗高 64 DIP，文字约 24 DIP。黑底白字，整行放不下即退出。
+        // 窗高 64 DIP，文字约 18 DIP。黑底白字，整行放不下即退出。
         let font = CreateFontW(
-            -(r.bottom * 3 / 8),
+            -(r.bottom * 9 / 32),
             0,
             0,
             0,

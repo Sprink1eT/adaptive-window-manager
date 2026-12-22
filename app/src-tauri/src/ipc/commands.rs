@@ -72,6 +72,16 @@ pub fn list_windows(request: serde_json::Value) -> Result<ListWindowsResponse, I
     Err(IpcError::not_implemented("list_windows"))
 }
 
+/// Only expose service health, never window identities or group contents.
+#[tauri::command]
+pub fn group_availability(
+    window: tauri::Window,
+    runtime: State<'_, ProductionRuntime>,
+) -> Result<&'static str, IpcError> {
+    require_main_caller(&window)?;
+    Ok(runtime.group_availability())
+}
+
 /// 撤销历史状态：直接映射 76 摘要与失败项。完整 UndoState 只许 main 调用。
 #[tauri::command]
 pub fn get_undo_state(

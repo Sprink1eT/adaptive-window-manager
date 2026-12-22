@@ -47,6 +47,7 @@ describe("主窗启动", () => {
     expect(screen.queryByRole("main")).toBeNull();
     await act(async () => accept());
     expect(screen.getByRole("heading", { name: "常规" })).toBeTruthy();
+    expect(invoke).toHaveBeenCalledWith("group_availability");
     expect(invoke).toHaveBeenCalledWith("get_undo_state", { request: {} });
   });
 

@@ -23,23 +23,44 @@ pub fn run_selection_check(targets: String) -> Result<(), Error> {
     let stop = Instant::now() + Duration::from_secs(100);
     std::thread::Builder::new()
         .name("selection-check".into())
-        .spawn(move || {
-            if !crate::current_thread_dpi_awareness().is_pm_v2() {
-                return Err(Error::Dpi);
-            }
-            let mut receiver = Receiver::create()?;
-            let mut hooks = events::Hooks::install()?;
-            let result = worker(&mut receiver, &targets, || Instant::now() >= stop);
-            let detached = hooks.close();
-            if !receiver.close() || !detached {
-                Err(Error::Cleanup)
-            } else {
-                result
-            }
-        })
+        .spawn(move || run_session(Some(&targets), &[], || {}, || Instant::now() >= stop))
         .map_err(|_| Error::Worker)?
         .join()
         .unwrap_or(Err(Error::Worker))
+}
+
+/// On the application's dedicated group thread only. No target whitelist is
+/// inherited from the isolated acceptance entry point.
+pub fn run_groups(
+    apps: &[String],
+    ready: impl FnOnce(),
+    stop: impl Fn() -> bool,
+) -> Result<(), Error> {
+    let _owner = ACTIVE.try_lock().map_err(|_| Error::Worker)?;
+    run_session(None, apps, ready, stop)
+}
+
+fn run_session(
+    targets: Option<&str>,
+    apps: &[String],
+    ready: impl FnOnce(),
+    stop: impl Fn() -> bool,
+) -> Result<(), Error> {
+    if !crate::current_thread_dpi_awareness().is_pm_v2() {
+        return Err(Error::Dpi);
+    }
+    let mut receiver = Receiver::create()?;
+    let mut hooks = events::Hooks::install()?;
+    let result = targets
+        .map(Targets::bind)
+        .transpose()
+        .and_then(|bound| worker(&mut receiver, bound, apps, ready, stop));
+    let detached = hooks.close();
+    if !receiver.close() || !detached {
+        Err(Error::Cleanup)
+    } else {
+        result
+    }
 }
 
 fn chords() -> [HotkeyCombo; 3] {
@@ -69,14 +90,19 @@ fn register(keys: &mut impl HotkeyBackend, active: &mut Vec<i32>) -> bool {
     true
 }
 
-fn worker(mut receiver: &mut Receiver, raw: &str, stop: impl Fn() -> bool) -> Result<(), Error> {
-    let targets = Targets::bind(raw)?;
+fn worker(
+    mut receiver: &mut Receiver,
+    targets: Option<Targets>,
+    apps: &[String],
+    ready: impl FnOnce(),
+    stop: impl Fn() -> bool,
+) -> Result<(), Error> {
     let mut keys = vec![];
     let mut notice = Flash::default();
     let result = if register(&mut receiver, &mut keys) {
         let host = Host {
             policy: SelectionPolicy {
-                local_only_apps: &[],
+                local_only_apps: apps,
                 fullscreen_hint_guaranteed: false,
             },
             source: ForegroundSource::default(),
@@ -84,7 +110,7 @@ fn worker(mut receiver: &mut Receiver, raw: &str, stop: impl Fn() -> bool) -> Re
             clock: Instant::now(),
             timer: None,
             sampled: unsafe { GetForegroundWindow() },
-            targets: Some(targets),
+            targets,
         };
         let mut session = SelectionSession::new(&mut *receiver, host);
         // 同一消息窗口上永久保留 1..=3，模式键从未使用的 4 开始，不回绕。
@@ -92,6 +118,7 @@ fn worker(mut receiver: &mut Receiver, raw: &str, stop: impl Fn() -> bool) -> Re
         let mut groups = Groups::new();
         let result = match Tabs::new() {
             Ok(mut tabs) => {
+                ready();
                 let result = drive(&mut session, &mut groups, &mut notice, &mut tabs, stop);
                 let cleanup = session.shutdown(&mut groups);
                 if !tabs.close() || cleanup.receiver_retired {
@@ -170,6 +197,7 @@ fn drive(
     let mut next = 0;
     let mut thread = None;
     let mut shown = None;
+    let mut tracking = false;
     while !stop() {
         if s.retired.is_some() || g.retired() {
             return Err(Error::Cleanup);
@@ -190,6 +218,21 @@ fn drive(
         let current = unsafe { GetForegroundWindow() };
         let collecting = s.snapshot().is_some();
         let key = msg.as_ref().and_then(|m| key_id(s, m));
+        // Without a group or an explicit start, keep no foreground identities.
+        if !collecting && g.active().is_empty() && key != Some(1) && s.host.targets.is_none() {
+            if tracking {
+                tabs.withdraw()?;
+                shown = None;
+                s.host.source = ForegroundSource::default();
+                tracking = false;
+            }
+            if s.host.sampled != current {
+                thread = None;
+            }
+            s.host.sampled = current;
+            continue;
+        }
+        tracking = true;
         let route = if batch.ambiguous_key {
             Err(Error::Interrupted)
         } else {
@@ -199,17 +242,22 @@ fn drive(
                 msg.as_ref().map(|m| m.time),
                 |h| s.host.source.tracks(h),
                 // 验收时授权域外均排除，不能为判定历史排除项读取别的用户窗口。
-                |h, _| !s.host.targets.as_ref().unwrap().contains(h),
+                |h, tid| match &s.host.targets {
+                    Some(t) => !t.contains(h),
+                    None => ForegroundSource::excluded_surface(h, tid),
+                },
             )
         };
         for &(kind, h, _) in &batch.lifecycle {
-            s.host.targets.as_mut().unwrap().revoke(h);
+            if let Some(t) = &mut s.host.targets {
+                t.revoke(h);
+            }
             if let Some(id) = s.host.source.lifecycle(kind, h, 0, 0) {
                 lost(s, g, &source, id)?;
             }
         }
         // 先于任何可能跳过同步的短路。消息时间不能证明与后续前台仍属同一次展示。
-        let authorized = s.host.targets.as_ref().unwrap().contains(current);
+        let authorized = s.host.targets.as_ref().is_none_or(|t| t.contains(current));
         if route.is_err() || !authorized {
             tabs.withdraw()?;
             shown = None;
@@ -290,7 +338,7 @@ fn drive(
             current: foreground,
             changed: batch.foreground_seen(),
             stable: events::quiet(|h| h == current || s.host.source.tracks(h)) && stable(),
-            hidden: fullscreen || !s.host.targets.as_ref().unwrap().contains(current),
+            hidden: fullscreen || !authorized,
         };
         if frame.hide() {
             tabs.withdraw()?;
@@ -371,7 +419,7 @@ impl Host<'_> {
         &mut self,
         hwnd: windows::Win32::Foundation::HWND,
     ) -> Option<WindowInstance> {
-        if !self.targets.as_ref()?.contains(hwnd) {
+        if self.targets.as_ref().is_some_and(|t| !t.contains(hwnd)) {
             return None;
         }
         let policy = SelectionPolicy {
@@ -379,9 +427,10 @@ impl Host<'_> {
             ..self.policy
         };
         let id = verified(self.source.sample_at(hwnd, None, policy).ok()?)?;
+        let identity = self.source.identity_for(id)?;
         self.targets
-            .as_ref()?
-            .accepts(self.source.identity_for(id)?)
+            .as_ref()
+            .is_none_or(|t| t.accepts(identity))
             .then_some(id)
     }
 }
@@ -395,10 +444,10 @@ impl Access for Host<'_> {
             };
             result = self.source.recheck(id, policy);
         }
-        if !self
+        if self
             .targets
             .as_ref()
-            .is_some_and(|targets| targets.contains(self.sampled))
+            .is_some_and(|t| !t.contains(self.sampled))
             || !events::quiet(|h| self.source.tracks(h))
             || unsafe { GetForegroundWindow() } != self.sampled
         {
@@ -408,7 +457,9 @@ impl Access for Host<'_> {
     }
     fn focus_and_read(&mut self, id: WindowInstance) -> Option<Option<WindowInstance>> {
         let identity = self.source.identity_for(id)?;
-        if verified(Some(self.check(id))) != Some(id) || !self.targets.as_ref()?.accepts(identity) {
+        if verified(Some(self.check(id))) != Some(id)
+            || self.targets.as_ref().is_some_and(|t| !t.accepts(identity))
+        {
             return None;
         }
         // 只有显式意图走到这里。系统可拒绝前台请求，绝不模拟输入或强制夺焦点。

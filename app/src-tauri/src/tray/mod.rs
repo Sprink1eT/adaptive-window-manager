@@ -581,6 +581,7 @@ pub fn spawn_tray_registration_watcher(
                     crate::append_log("tray ready: registration confirmed");
                     // 用户必须先能从托盘关闭适配。存储读取和启动观察都留在后台。
                     let runtime = app_handle.state::<ProductionRuntime>();
+                    runtime.start_groups();
                     let welcome = runtime.begin_user_session(autostart);
                     let requested = runtime.finish_menu_setup();
                     if (welcome || requested) && !gate.is_exiting() {

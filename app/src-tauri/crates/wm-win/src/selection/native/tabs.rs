@@ -52,7 +52,7 @@ impl Wheel {
 
 fn anchor(host: &Host, group: &Group) -> Option<Anchor> {
     let id = host.source.identity_for(group.members[0])?;
-    if !host.targets.as_ref()?.accepts(id) {
+    if host.targets.as_ref().is_some_and(|t| !t.accepts(id)) {
         return None;
     }
     let snapshot = read_window_snapshot(id.hwnd()).ok()?;

@@ -16,6 +16,7 @@ mod auto_fit_toast_surface;
 pub mod auto_fit_toast_sync;
 pub mod demo_actions;
 pub mod demo_dispatcher;
+mod groups;
 pub mod hotkey_apply;
 pub mod hotkeys;
 pub mod logging;
@@ -108,6 +109,7 @@ struct AppRuntimeInner<B: WindowBackend, S: StorePort> {
     started: Mutex<bool>,
     restore_inflight: Mutex<()>,
     write_cutoffs: Mutex<auto_fit::manual::WriteCutoffs<B::Identity>>,
+    groups: groups::Service,
     shutdown_requested: std::sync::atomic::AtomicBool,
     shutdown_complete: std::sync::OnceLock<()>,
 }
@@ -202,6 +204,7 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
                 started: Mutex::new(false),
                 restore_inflight: Mutex::new(()),
                 write_cutoffs: Mutex::new(auto_fit::manual::WriteCutoffs::new()),
+                groups: groups::Service::default(),
                 shutdown_requested: std::sync::atomic::AtomicBool::new(false),
                 shutdown_complete: std::sync::OnceLock::new(),
             }),
@@ -352,6 +355,7 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
         if let Some(handle) = worker {
             let _ = handle.join();
         }
+        self.inner.groups.join();
         self.inner.hotkeys.shutdown();
         self.inner.store.close();
     }
