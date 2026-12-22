@@ -15,8 +15,6 @@
 
 新 L0/L1 任务按[工作流](docs/process/workflow.md)试用[证据清单](docs/process/evidence.md)，在 Issue 和 PR 沿用完成检查与审查问题编号。
 
-用户明确说“适窗开工”或调用 $awm-feature-loop 时，优先于泛称 Loop 按 [awm-feature-loop](.agents/skills/awm-feature-loop/SKILL.md) 执行（未自动挂载就读该文件）。未给体验目标先等待，文档引用或评估不触发。
-
 按[交付指南](docs/process/delivery.md)选择验证方法，交接前核冲突、未决审查和 CI。用户要求执行离线 Loop 时按[原生技能](.agents/skills/awm-offline-loop/SKILL.md)和[运行说明](docs/process/offline-loop.md)核对授权，遵守工作流，禁止在循环内联网跟踪。
 
 用户明确要求在活跃会话中执行云端 L0/L1 连续开发批次并交付草稿 PR 时，使用 [awm-cloud-batch](.agents/skills/awm-cloud-batch/SKILL.md)。
