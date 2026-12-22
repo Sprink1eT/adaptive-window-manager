@@ -215,7 +215,7 @@ fn drive(
             return Err(Error::Cleanup);
         }
         let intent = if msg.is_none() {
-            tabs.input(&batch.pointer)
+            tabs.input(&batch.pointer, g)?
         } else {
             None
         };

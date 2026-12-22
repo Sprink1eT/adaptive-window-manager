@@ -2,11 +2,19 @@
 use super::{GroupError, Groups, Target, WindowInstance};
 use wm_core::selection::{Group, GroupRevision, Recheck};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Action {
+    Activate,
+    Remove,
+    Dissolve,
+}
+
 #[derive(Clone)]
 pub(super) struct Intent {
     pub revision: GroupRevision,
     pub member: WindowInstance,
-    pub remove: bool,
+    pub action: Action,
+    pub protection: Option<Vec<bool>>,
 }
 
 impl Intent {
@@ -14,7 +22,12 @@ impl Intent {
         Some(Self {
             revision: group.revision.clone(),
             member: *group.members.get(index)?,
-            remove,
+            action: if remove {
+                Action::Remove
+            } else {
+                Action::Activate
+            },
+            protection: None,
         })
     }
 
@@ -33,6 +46,7 @@ impl Intent {
 #[derive(Debug, PartialEq)]
 pub(super) enum ResultKind {
     Removed,
+    Dissolved,
     Activated,
     Mismatch,
     Denied,
@@ -58,10 +72,31 @@ pub(super) fn dispatch(
     if !group.members.contains(&id) {
         return Err(GroupError::MemberNotFound);
     }
+    if action.action == Action::Dissolve {
+        // 成员关闭、权限不明或保护状态改变时，旧确认不能解散已变化的组。
+        let Some(flags) = action.protection else {
+            return Ok(ResultKind::Denied);
+        };
+        if flags.len() != group.members.len() {
+            return Ok(ResultKind::Denied);
+        }
+        for (&member, private) in group.members.iter().zip(flags) {
+            let expected = if private {
+                Target::Protected(member)
+            } else {
+                Target::Ordinary(member)
+            };
+            if io.check(member) != expected {
+                return Ok(ResultKind::Denied);
+            }
+        }
+        groups.dissolve(&action.revision)?;
+        return Ok(ResultKind::Dissolved);
+    }
     if !matches!(io.check(id),Target::Ordinary(actual)|Target::Protected(actual) if actual==id) {
         return Ok(ResultKind::Denied);
     }
-    if action.remove {
+    if action.action == Action::Remove {
         groups.remove(&action.revision, id, Recheck::Verified)?;
         return Ok(ResultKind::Removed);
     }
@@ -203,5 +238,52 @@ mod tests {
         assert_eq!(g.active()[0].current, Some(id(2)));
         assert_eq!(g.active()[1].current, None);
         assert_eq!(g.list_version(), 3);
+    }
+
+    #[test]
+    fn only_live_unchanged_group_is_dissolved_without_activation() {
+        struct Probe(bool);
+        impl Access for Probe {
+            fn check(&mut self, id: WindowInstance) -> Target {
+                if self.0 {
+                    Target::Ordinary(id)
+                } else {
+                    Target::Unknown
+                }
+            }
+            fn focus_and_read(&mut self, _: WindowInstance) -> Option<Option<WindowInstance>> {
+                panic!("解散不申请前台")
+            }
+        }
+        let mut g = two();
+        let first = g.active()[0].clone();
+        let mut request = Intent::member(&g.active()[1], 1, true).unwrap();
+        request.action = Action::Dissolve;
+        request.protection = Some(vec![false, false]);
+        assert_eq!(
+            dispatch(&mut g, request.clone(), &mut Probe(false)),
+            Ok(ResultKind::Denied)
+        );
+        g.observe_foreground(Some(id(3))).unwrap();
+        assert_eq!(
+            dispatch(&mut g, request.clone(), &mut Probe(true)),
+            Err(GroupError::StaleState)
+        );
+        request.revision = g.active()[1].revision.clone();
+        request.protection = Some(vec![true, false]);
+        assert_eq!(
+            dispatch(&mut g, request.clone(), &mut Probe(true)),
+            Ok(ResultKind::Denied)
+        );
+        request.protection = Some(vec![false, false]);
+        assert_eq!(
+            dispatch(&mut g, request.clone(), &mut Probe(true)),
+            Ok(ResultKind::Dissolved)
+        );
+        assert_eq!(
+            dispatch(&mut g, request, &mut Probe(true)),
+            Err(GroupError::StaleState)
+        );
+        assert_eq!(g.active(), [first]);
     }
 }

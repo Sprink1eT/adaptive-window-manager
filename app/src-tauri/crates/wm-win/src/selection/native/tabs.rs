@@ -1,5 +1,6 @@
 //! 每组一个不激活的原生窗口，按组身份保留位置和输入状态，不对外序列化。
 mod layout;
+mod menu;
 mod paint;
 use super::{desktop::Owned, Error, Host, SelectionHost};
 use crate::monitor::{monotonic_ms, window_monitor_info};
@@ -14,6 +15,7 @@ use wm_core::selection::{Group, Groups, Target};
 
 pub(super) struct Tabs {
     entries: Vec<Tab>,
+    menu: Option<menu::Menu>,
     class: Class,
 }
 
@@ -25,7 +27,7 @@ struct Tab {
     bounds: Rect,
     paint: Paint,
     shown: u32,
-    menu: Option<usize>,
+    open: Option<usize>,
     wheel: Wheel,
 }
 
@@ -114,16 +116,13 @@ impl Tab {
         match msg.message {
             WM_RBUTTONDOWN => {
                 self.wheel = Wheel::default();
-                self.menu = Some(index);
+                self.open = Some(index);
             }
             WM_LBUTTONDOWN => {
                 self.wheel = Wheel::default();
-                let menu = self.menu.take();
-                if menu.is_none() || menu == Some(index) {
-                    return Intent::member(&self.group, index, menu.is_some());
-                }
+                return Intent::member(&self.group, index, false);
             }
-            WM_MOUSEWHEEL if self.menu.is_none() => {
+            WM_MOUSEWHEEL => {
                 let current = self.paint.current.unwrap_or(index);
                 self.wheel.add(
                     (msg.wParam.0 >> 16) as i16 as i32,
@@ -140,7 +139,7 @@ impl Tab {
         let hover = self.hovered();
         let changed = self.group.revision != group.revision || self.paint.private != private;
         if changed || !hover {
-            self.menu = None;
+            self.open = None;
             self.wheel = Wheel::default();
         }
         self.group = group.clone();
@@ -153,7 +152,7 @@ impl Tab {
                 .iter()
                 .position(|id| Some(*id) == group.current),
             private,
-            remove: self.menu,
+            menu: None,
             preview: self.wheel.preview,
         };
         let hwnd = self.window.live().ok_or(Error::Receiver)?;
@@ -171,18 +170,48 @@ impl Tabs {
     pub fn new() -> Result<Self, Error> {
         Ok(Self {
             entries: vec![],
+            menu: None,
             class: Class::register()?,
         })
     }
     pub fn close(&mut self) -> bool {
-        let mut ok = true;
+        let mut ok = self.close_menu();
         for tab in &mut self.entries {
             ok &= tab.window.close();
         }
         self.entries.clear();
         self.class.close() && ok
     }
-    pub fn input(&mut self, messages: &[MSG]) -> Option<Intent> {
+    fn close_menu(&mut self) -> bool {
+        self.menu.take().is_none_or(|mut menu| menu.window.close())
+    }
+    pub fn input(&mut self, messages: &[MSG], g: &Groups) -> Result<Option<Intent>, Error> {
+        if let Some(menu) = &mut self.menu {
+            if messages.is_empty() {
+                return Ok(None);
+            }
+            let (close, intent) = if messages.len() == 1 && menu.valid(g, &self.entries) {
+                menu.click(&messages[0])?
+            } else {
+                (true, None)
+            };
+            if close && !self.close_menu() {
+                return Err(Error::Cleanup);
+            }
+            return Ok(intent);
+        }
+        let intent = self.tab_input(messages);
+        if let [msg] = messages {
+            for tab in &mut self.entries {
+                if let Some(index) = tab.open.take() {
+                    self.menu = Some(menu::Menu::open(tab, index, msg.pt, &self.class)?);
+                    break;
+                }
+            }
+        }
+        Ok(intent)
+    }
+    fn tab_input(&mut self, messages: &[MSG]) -> Option<Intent> {
         if messages.is_empty() {
             for tab in &mut self.entries {
                 if tab.wheel.due != 0 && monotonic_ms() >= tab.wheel.due {
@@ -258,13 +287,21 @@ impl Tabs {
                         bounds: place.full,
                         paint: Paint::default(),
                         shown: 0,
-                        menu: None,
+                        open: None,
                         wheel: Wheel::default(),
                     }
                 };
                 tab.sync(group, private, monotonic_ms())?;
                 self.entries.push(tab);
             }
+        }
+        if self
+            .menu
+            .as_ref()
+            .is_some_and(|menu| !menu.valid(g, &self.entries))
+            && !self.close_menu()
+        {
+            return Err(Error::Cleanup);
         }
         for mut old in old {
             if !old.window.close() {

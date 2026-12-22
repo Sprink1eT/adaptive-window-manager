@@ -13,7 +13,7 @@ use wm_core::frame_geometry::Rect;
 pub(super) struct Paint {
     pub private: Vec<bool>,
     pub current: Option<usize>,
-    pub remove: Option<usize>,
+    pub menu: Option<super::menu::Page>,
     pub preview: Option<usize>,
     pub vertical: bool,
     pub line: bool,
@@ -152,7 +152,7 @@ fn draw(dc: HDC, r: RECT, p: &Paint) -> bool {
         }
         ok &= SetDCBrushColor(dc, COLORREF(0xd7dfe2)) != COLORREF(CLR_INVALID)
             && FrameRect(dc, &r, brush) != 0;
-        let n = p.private.len();
+        let n = if p.menu.is_some() { 2 } else { p.private.len() };
         let length = if p.vertical { r.bottom } else { r.right };
         for i in 0..n {
             let (lo, hi) = segment(length, i, n);
@@ -172,7 +172,12 @@ fn draw(dc: HDC, r: RECT, p: &Paint) -> bool {
                 }
             };
             let current = p.current == Some(i);
-            let removing = p.remove == Some(i);
+            let removing = p.menu.is_some_and(|page| {
+                matches!(
+                    (page, i),
+                    (super::menu::Page::Choices, 1) | (super::menu::Page::Confirm, 0)
+                )
+            });
             let (fg, bg) = if removing {
                 (PAPER, COLORREF(0x352fc6))
             } else if current {
@@ -182,7 +187,7 @@ fn draw(dc: HDC, r: RECT, p: &Paint) -> bool {
             };
             ok &= SetDCBrushColor(dc, bg) != COLORREF(CLR_INVALID)
                 && FillRect(dc, &block, brush) != 0;
-            if p.private[i] {
+            if p.menu.is_none() && p.private[i] {
                 let hatch = CreateHatchBrush(
                     HS_BDIAGONAL,
                     if current {
@@ -202,8 +207,8 @@ fn draw(dc: HDC, r: RECT, p: &Paint) -> bool {
                 ok &= SetDCBrushColor(dc, INK) != COLORREF(CLR_INVALID)
                     && FrameRect(dc, &block, brush) != 0;
             }
-            let text = if removing {
-                "移出".into()
+            let text = if let Some(page) = p.menu {
+                page.labels()[i].into()
             } else if current || p.preview == Some(i) {
                 format!("{}/{n}", i + 1)
             } else {
