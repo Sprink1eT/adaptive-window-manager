@@ -1,0 +1,4 @@
+interface:
+  display_name: "适窗开工"
+  short_description: "把你想要的一个桌面体验做成可以正常打开适窗试玩的成果"
+  default_prompt: "用 $awm-feature-loop 开工。如果我还没说这批想要什么体验，就用两句话确认后等我补充。"
