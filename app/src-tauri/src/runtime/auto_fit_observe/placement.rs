@@ -1,4 +1,6 @@
+use std::collections::VecDeque;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use wm_core::auto_fit_policy::{AppId, DisplayState, GateSnapshot, NewWindowOrigin, SkipReason};
@@ -24,13 +26,12 @@ const BUDGET_MS: u64 = 100;
 pub(super) struct DesktopPlacement {
     generation: u64,
     previous_sample: Option<DesktopGeometry>,
-    cached: Option<PreparedDesktop>,
+    history: VecDeque<(u64, Arc<PreparedDesktop>)>,
 }
 
 struct PreparedDesktop {
     geometry: DesktopGeometry,
     free: FreeSpace,
-    ready_ms: u64,
 }
 
 pub(super) struct NewWindow<'a> {
@@ -81,27 +82,37 @@ impl DesktopPlacement {
         if !enabled {
             return;
         }
+        // CREATE 可能在启动输入静默期之后才送达；短期保留此前已完成的候选。
+        let now = runtime.inner.windows.tick_ms();
+        let retention =
+            u64::from(wm_win::window_observation::ObservationConfig::default().typing_idle_ms)
+                + MAX_CACHE_AGE_MS
+                + BUDGET_MS
+                + REFRESH_MS;
+        self.history
+            .retain(|(ready, _)| now.saturating_sub(*ready) <= retention);
         let Some(geometry) = DesktopGeometry::capture_idle() else {
             self.previous_sample = None;
             return;
         };
         if self.previous_sample.as_ref() == Some(&geometry) {
-            if let Some(cached) = self
-                .cached
-                .as_mut()
-                .filter(|cache| cache.geometry == geometry)
-            {
-                cached.ready_ms = runtime.inner.windows.tick_ms();
-            } else {
-                self.cached = FreeSpace::prepare(geometry.monitor.work_area, geometry.obstacles())
-                    .map(|free| PreparedDesktop {
+            let cached = self
+                .history
+                .back()
+                .filter(|(_, cache)| cache.geometry == geometry)
+                .map(|(_, cache)| Arc::clone(cache))
+                .or_else(|| {
+                    let free =
+                        FreeSpace::prepare(geometry.monitor.work_area, geometry.obstacles())?;
+                    Some(Arc::new(PreparedDesktop {
                         geometry: geometry.clone(),
                         free,
-                        ready_ms: runtime.inner.windows.tick_ms(),
-                    });
+                    }))
+                });
+            if let Some(cache) = cached {
+                self.history
+                    .push_back((runtime.inner.windows.tick_ms(), cache));
             }
-        } else {
-            self.cached = None;
         }
         self.previous_sample = Some(geometry);
     }
@@ -137,11 +148,13 @@ impl AppRuntime<ProductionWindowBackend, RealStore> {
     ) -> Option<(PendingAutoFit<ProductionWindowBackend>, PlacementPlan<'a>)> {
         let started_ms = self.inner.windows.tick_ms();
         let selected = (|| {
-            let cache = desktop.cached.as_ref()?;
+            let cache = before_launch(&desktop.history, event.appeared_at_ms)?;
             let deadline_ms = event.observed_at_ms.checked_add(BUDGET_MS)?;
             if desktop.generation != event.source_generation
-                || cache.ready_ms >= event.appeared_at_ms
-                || started_ms.saturating_sub(cache.ready_ms) > MAX_CACHE_AGE_MS
+                || event.observed_at_ms.checked_sub(event.appeared_at_ms)?
+                    > u64::from(
+                        wm_win::window_observation::ObservationConfig::default().typing_idle_ms,
+                    ) + BUDGET_MS
                 || started_ms >= deadline_ms
                 || event.display != DisplayState::Normal
                 || event.work_area != Some(cache.geometry.monitor.work_area)
@@ -219,4 +232,19 @@ impl AppRuntime<ProductionWindowBackend, RealStore> {
             }),
         );
     }
+}
+
+/// 新鲜度相对建窗时刻判断。写入前还要重新比较除新窗外的完整桌面几何。
+fn before_launch<T>(history: &VecDeque<(u64, T)>, appeared: u64) -> Option<&T> {
+    let (ready, cache) = history.iter().rev().find(|(ready, _)| *ready < appeared)?;
+    (appeared - ready <= MAX_CACHE_AGE_MS).then_some(cache)
+}
+
+#[test]
+fn delayed_launch_keeps_only_fresh_pre_create_candidates() {
+    let history = VecDeque::from([(900, 1), (1000, 2), (1250, 3), (1900, 4)]);
+    assert_eq!(before_launch(&history, 1000), Some(&1));
+    assert_eq!(before_launch(&history, 1001), Some(&2));
+    assert_eq!(before_launch(&history, 900), None);
+    assert_eq!(before_launch(&history, 1601), None);
 }
