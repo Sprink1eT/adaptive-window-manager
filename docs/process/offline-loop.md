@@ -39,3 +39,15 @@
 - 每次核验后覆盖 result.json，例 `{"ticket":"当前票号","actor":"dev","model":"m","result":"fail","proof":"本批样本第 2 行缺失，对照测试失败"}`，再调用 result。返回 dispatch 时已登记下一次调用，禁止重放。任务 ID、模型和证据真实性由总管核对，文件不防恶意篡改。
 - 收到停止指令立刻中断在途者。stop 或批次目录出现 STOP 文件时，脚本在本次或下次检查封存。退出 0 查 action，complete 表示清单结束。1 表示停批，2 表示异常。终态读取 handoff.json 并补充实际停机、产物和未验情况。若工作区或记录异常无法封存，保留目录人工核对。journal 中每个序号的 busy 是独占占位，有同号 json 表示该步已提交，孤立占位禁止抢锁。
 - 运行 `node --test scripts/native-loop.test.mjs scripts/offline-loop.test.mjs` 可用本地临时仓库和合成数据检查协议。
+
+### 云端合成脚本测试
+
+当系统临时目录的祖先链中有 `.git`（例如云实例有 `/tmp/.git`），用 `AWM_TEST_TMPDIR` 指定合成测试的临时根目录。请选择现有可写的绝对路径，解析符号链接后从该路径到文件系统根目录都不能有 `.git`。测试会为每个用例创建并清理独立子目录。
+
+例如，确认当前 Linux 实例的 `/dev/shm` 符合这些条件后，从仓库根目录运行全部 Node 脚本测试。
+
+```bash
+AWM_TEST_TMPDIR=/dev/shm node --test scripts/*.test.mjs
+```
+
+`AWM_TEST_TMPDIR` 只由 `native-loop.test.mjs` 的合成夹具读取。正式批次记录目录仍须遵守仓外记录约束。

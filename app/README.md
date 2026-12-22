@@ -12,6 +12,22 @@
 - [wm-win](src-tauri/crates/wm-win/src/lib.rs)：Win32、DPI 和窗口操作等平台适配。
 - [wm-store](src-tauri/crates/wm-store/src/lib.rs)：SQLite 持久化和旧版数据只读导入。新库为 `adaptive-wm.db`，与旧版 `settings.json`、`profiles.db` 分开。
 
+## 云端 Linux 启动与预检
+
+在准备好云端工具链的实例中，先在用于执行离线检查的 Bash 会话里运行以下命令。激活失败、无法读取 Node 版本，或版本不等于 `24.15.0` 时立即退出。通过后在同一个会话继续运行检查。
+
+```bash
+source /workspace/adaptive-window-manager-cloud/activate.sh || exit 1
+node_version="$(node --version)" || exit 1
+if [[ "$node_version" != "v24.15.0" ]]; then
+  printf '需要 Node.js 24.15.0，实际为 %s，停止预检。\n' "$node_version" >&2
+  exit 1
+fi
+printf 'Node.js %s\n' "$node_version"
+```
+
+Node 脚本全量检查见[云端合成脚本测试](../docs/process/offline-loop.md#云端合成脚本测试)。
+
 ## 按 Windows CI 检查
 
 [Tauri Windows CI](../.github/workflows/tauri-ci.yml) 使用 Node.js 24.15.0 和 Rust 1.100.1（x86_64-pc-windows-msvc，含 rustfmt、clippy）。Rust 清单的最低版本是 1.92。以下 PowerShell 命令从仓库根目录依次执行，使用已提交的锁文件。
