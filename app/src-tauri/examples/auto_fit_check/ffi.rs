@@ -67,13 +67,11 @@ impl TestWindow {
     }
 
     /// 系统 STATIC 类不处理拖动。复用带标准非客户区的自建窗类，先隐藏再登记。
-    pub(super) fn create_preference_target(ui: Arc<TargetUiThread>, text: &str) -> Self {
-        Self::create_with(
-            ui,
-            false,
+    pub(super) fn create_preference_target() -> Self {
+        Self::create(
             true,
             "",
-            text,
+            "请等 1/2 提示后再拖动。",
             WS_OVERLAPPEDWINDOW,
             0,
             100,

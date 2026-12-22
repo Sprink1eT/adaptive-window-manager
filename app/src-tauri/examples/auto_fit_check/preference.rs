@@ -42,8 +42,8 @@ const SETUP: Duration = Duration::from_secs(5);
 #[derive(Default)]
 struct Guard {
     target: OnceLock<OwnedTarget>,
-    observed: OnceLock<(ObservedWindow, AppKey)>,
-    hidden_create: OnceLock<ObservedWindow>,
+    observed: OnceLock<ObservedWindow>,
+    app: OnceLock<AppKey>,
     after_ms: AtomicU64,
     failure: OnceLock<&'static str>,
 }
@@ -79,34 +79,18 @@ impl Guard {
 
 impl AcceptanceGuard for Guard {
     fn confirm_other(&self, input: &wm_win::window_observation::AcceptanceInput<'_>) -> bool {
-        let known = self.observed.get().map(|(window, _)| *window);
+        let known = self.observed.get().copied();
         let target = self.target.get().filter(|owner| owner.still_owned());
         let relation = target.and_then(|owner| (input.is_target)(&owner.identity, known));
         self.check_input(input, relation, known.is_some())
     }
 
     fn admit(&self, event: &ObservationEvent) -> bool {
-        let target = self.observed.get().map(|(known, _)| *known);
+        if self.status().is_err() {
+            return false;
+        }
+        let target = self.observed.get().copied();
         match event {
-            ObservationEvent::NewWindowAppeared {
-                window,
-                identity,
-                app_key: Some(app),
-                ..
-            } => {
-                if window.generation == 0
-                    || !self.owned(identity)
-                    || self
-                        .hidden_create
-                        .get()
-                        .is_some_and(|initial| initial != window)
-                {
-                    return self.reject("identity");
-                }
-                if self.observed.set((*window, app.clone())).is_err() {
-                    return self.reject("extra_candidate");
-                }
-            }
             ObservationEvent::ManualMoveSizeEnded {
                 window,
                 identity,
@@ -115,21 +99,24 @@ impl AcceptanceGuard for Guard {
                 started_at_ms,
                 ..
             } => {
-                if !self.owned(identity)
-                    || !self
-                        .observed
-                        .get()
-                        .is_some_and(|(known, key)| known == window && key == app)
-                {
+                if !self.owned(identity) || target.as_ref() != Some(window) {
                     return self.reject("other_manual_activity");
                 }
                 if !self.take_cycle(*started_at_ms) {
                     return self.reject("manual_cycle");
                 }
+                // 基线登记无应用键，只认通过同一实例、来源和轮次门禁的首次 END。
+                if self.app.get_or_init(|| app.clone()) != app {
+                    return self.reject("app_changed");
+                }
             }
             ObservationEvent::GeometryChanged { window, source, .. } => {
                 return self.observe_notice(target, Some(*window), Notice::Geometry(*source))
             }
+            ObservationEvent::Skipped {
+                window: Some(window),
+                reason: ObservationSkipReason::ReshownExistingWindow,
+            } if target.as_ref() == Some(window) => return false,
             ObservationEvent::Skipped { window, reason } => {
                 return self.observe_notice(target, *window, Notice::Skipped(*reason))
             }
@@ -204,7 +191,6 @@ struct Target<'a> {
     guard: &'a Guard,
     owner: OwnedTarget,
     window: ObservedWindow,
-    key: AppKey,
     monitor: MonitorInfo,
 }
 
@@ -257,7 +243,7 @@ impl Target<'_> {
                     require(
                         window == self.window
                             && identity == self.owner.identity
-                            && key == self.key
+                            && self.guard.app.get() == Some(&key)
                             && area == self.monitor.work_area
                             && started_at_ms > after_ms
                             && ended_at_ms >= started_at_ms,
@@ -273,8 +259,9 @@ impl Target<'_> {
 
     fn wait_processed(&self, rect: Rect, dpi: i32) -> Check<()> {
         let stored = absolute_to_stored(rect, self.monitor.work_area, dpi).ok_or("offset")?;
+        let key = self.guard.app.get().ok_or("missing_app")?.as_str();
         let expected = ManualGeometry {
-            app_key: self.key.as_str().to_owned(),
+            app_key: key.to_owned(),
             monitor_key: self.monitor.monitor_key.clone(),
             offset_x: stored.offset_x,
             offset_y: stored.offset_y,
@@ -283,13 +270,7 @@ impl Target<'_> {
             dpi,
         };
         let deadline = Instant::now() + SETUP;
-        while self
-            .ctx
-            .rt()
-            .get_auto_fit_manual_geometry(self.key.as_str())
-            .as_ref()
-            != Some(&expected)
-        {
+        while self.ctx.rt().get_auto_fit_manual_geometry(key).as_ref() != Some(&expected) {
             self.guard.status()?;
             require(Instant::now() < deadline, "manual_not_saved")?;
             std::thread::sleep(Duration::from_millis(20));
@@ -311,6 +292,10 @@ impl Target<'_> {
             .rt()
             .start_manual_preferences(self.window, TOLERANCE)
             .ok_or("session")?;
+        require(
+            session.take().is_none() && self.guard.app.get().is_none(),
+            "empty_baseline",
+        )?;
         let mut previous_ms = 0;
         for round in [Round::First, Round::Second] {
             let prompt = match round {
@@ -373,62 +358,31 @@ fn observe(ctx: &Ctx, guard: &Guard, blank: &TestWindow, owner: OwnedTarget) -> 
         "outside_work_area",
     )?;
     let deadline = Instant::now() + SETUP;
-    let (window, key) = loop {
-        let left = deadline.saturating_duration_since(Instant::now());
+    let window = loop {
         guard.status()?;
+        let left = deadline.saturating_duration_since(Instant::now());
         require(!left.is_zero(), "discovery")?;
-        match ctx
+        if let ObservationEvent::Skipped {
+            window: Some(window),
+            reason: ObservationSkipReason::ReshownExistingWindow,
+        } = ctx
             .events
             .recv_timeout(left)
             .map_err(|_| "discovery_timeout")?
         {
-            ObservationEvent::NewWindowAppeared {
-                window,
-                identity,
-                app_key: Some(key),
-                rect,
-                ..
-            } if owner.identity == identity && rect == Some(visible) => break (window, key),
-            ObservationEvent::Skipped { .. } => {}
-            _ => return Err("unexpected_candidate"),
+            if guard.observed.get() == Some(&window) {
+                break window;
+            }
         }
     };
-    let outcome = ctx
-        .outcomes
-        .recv_timeout(SETUP)
-        .map_err(|_| "outcome_timeout")?;
-    require(
-        outcome.serial == window.window_id.raw()
-            && !outcome.changed
-            && !outcome.adapted
-            && outcome.reason_code == "no_cached_geometry"
-            && ctx
-                .rt()
-                .get_auto_fit_manual_geometry(key.as_str())
-                .is_none(),
-        "empty_baseline",
-    )?;
     Target {
         ctx,
         guard,
         owner,
         window,
-        key,
         monitor,
     }
     .exercise(visible)
-}
-
-fn prepare_ui() -> Check<Arc<crate::ui_thread::TargetUiThread>> {
-    let ui = crate::ui_thread::ui_thread();
-    let mut blank = TestWindow::create_preference_target(ui.clone(), "");
-    let owner = snapshot(&blank)
-        .ok()
-        .and_then(|s| OwnedTarget::register(s.identity, blank.handle().0 as usize, 1));
-    let closed = blank.destroy_hosted(owner.map_or(0, |o| o.stamp));
-    println!("CLEANUP warmup={closed}");
-    require(closed, "warmup_cleanup")?;
-    Ok(ui)
 }
 
 fn check(ctx: &Ctx, guard: &Guard) -> Check<()> {
@@ -436,13 +390,14 @@ fn check(ctx: &Ctx, guard: &Guard) -> Check<()> {
         !ctx.rt().is_auto_fit_dev_enabled() && depth_is(ctx, 0),
         "default_off",
     )?;
-    let ui = notice::start_observer(prepare_ui, || ctx.enable_dev())?;
-    let mut blank = TestWindow::create_preference_target(ui, "请等 1/2 提示后再拖动。");
+    // 安装钩子前登记唯一的隐藏靶窗，观察器将它作为已有窗纳入基线。
+    let mut blank = TestWindow::create_preference_target();
     let result = (|| {
         let hidden = snapshot(&blank)?;
-        let owner = OwnedTarget::register(hidden.identity, blank.handle().0 as usize, 2)
+        let owner = OwnedTarget::register(hidden.identity, blank.handle().0 as usize, 1)
             .ok_or("register")?;
         guard.target.set(owner).map_err(|_| "multiple_targets")?;
+        require(ctx.enable_dev(), "enable")?;
         observe(ctx, guard, &blank, owner)
     })();
     // 停观察会同步等待观察线程退出。随后才销毁靶窗，不给目标销毁通知开例外。

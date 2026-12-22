@@ -2,15 +2,6 @@
 use super::{Check, GeometrySource, Guard, ObservationSkipReason, Ordering};
 use wm_win::window_observation::{AcceptanceInput, WinEventKind};
 
-pub(super) fn start_observer<T>(
-    prepare: impl FnOnce() -> Check<T>,
-    enable: impl FnOnce() -> bool,
-) -> Check<T> {
-    // 初始化窗必须在观察前销毁，避免把夹具自身的启动通知混入靶窗发现。
-    let ready = prepare()?;
-    enable().then_some(ready).ok_or("enable")
-}
-
 fn skip_code(reason: ObservationSkipReason, target: bool) -> &'static str {
     match reason {
         ObservationSkipReason::PermissionDenied if target => "permission_denied_target",
@@ -26,18 +17,7 @@ impl Guard {
         target: Option<bool>,
         bound: bool,
     ) -> bool {
-        use WinEventKind::{Created, MoveSizeEnd, MoveSizeStart};
-        // 只有核实的隐藏 CREATE 可等待首次显示。目标 SHOW 被拒须在旁路前锁存。
-        if !bound && input.skipped == Some(ObservationSkipReason::PermissionDenied) {
-            let pending = input.kind == Created && target.is_none() && self.target.get().is_none();
-            if pending || target == Some(true) {
-                return match (input.kind, input.hidden_create) {
-                    (Created, Some(window)) if self.hidden_create.set(window).is_ok() => false,
-                    _ if pending => self.reject("permission_denied_hidden_create"),
-                    _ => self.reject("permission_denied_target"),
-                };
-            }
-        }
+        use WinEventKind::{MoveSizeEnd, MoveSizeStart, Shown};
         let Some(target) = target else {
             return self.reject(
                 input
@@ -45,6 +25,22 @@ impl Guard {
                     .map_or("identity_unverifiable", |r| skip_code(r, false)),
             );
         };
+        if target && input.skipped == Some(ObservationSkipReason::ReshownExistingWindow) {
+            // 同一回调中已核实登记身份、线程与私有凭据，只能绑定一次。
+            return match input.seeded_show {
+                Some(window)
+                    if !bound && input.kind == Shown && self.observed.set(window).is_ok() =>
+                {
+                    false
+                }
+                _ => self.reject("invalid_seed"),
+            };
+        }
+        if target && !bound {
+            if let Some(reason) = input.skipped {
+                return self.reject(skip_code(reason, true));
+            }
+        }
         if matches!(input.kind, MoveSizeStart | MoveSizeEnd) {
             if !target {
                 return self.reject("other_manual_activity");
@@ -66,9 +62,15 @@ impl Guard {
         // 末轮结束后等待方不再取事件，直到观察线程退出仍须同步锁存异常。
         let result = match target {
             Some(known) => check_notice(known, window, notice),
-            // 隐藏建窗在首次 SHOW 前可收到有引用的权限跳过，不能据此绑定实例。
+            // 其他已核实窗口的 SHOW 不能绑定靶窗。
             None => match (window, notice) {
-                (Some(_), Notice::Skipped(ObservationSkipReason::PermissionDenied)) => Ok(()),
+                (
+                    Some(_),
+                    Notice::Skipped(
+                        ObservationSkipReason::PermissionDenied
+                        | ObservationSkipReason::ReshownExistingWindow,
+                    ),
+                ) => Ok(()),
                 (_, Notice::Skipped(reason)) => Err(skip_code(reason, false)),
                 _ => Err("unexpected_candidate"),
             },
@@ -141,7 +143,7 @@ mod tests {
             kind,
             started_at_ms,
             skipped: None,
-            hidden_create: None,
+            seeded_show: None,
             is_target: &|_, _| unreachable!(),
         };
         for kind in [MoveSizeStart, MoveSizeEnd] {
@@ -176,7 +178,7 @@ mod tests {
             kind: WinEventKind::Created,
             started_at_ms: None,
             skipped: Some(ObservationSkipReason::PermissionDenied),
-            hidden_create: None,
+            seeded_show: None,
             is_target: &|_, _| unreachable!(),
         };
         assert!(guard.check_input(&input, Some(false), true));
@@ -361,51 +363,13 @@ mod tests {
     }
 
     #[test]
-    fn helper_creation_precedes_observation_and_unknown_input_still_stops() {
-        for (reason, code) in [
-            (
-                ObservationSkipReason::PermissionDenied,
-                "permission_denied_hidden_create",
-            ),
-            (
-                ObservationSkipReason::IdentityUnverifiable,
-                "identity_unverifiable",
-            ),
-        ] {
-            let guard = Guard::default();
-            let watching = std::cell::Cell::new(false);
-            let input = AcceptanceInput {
-                kind: WinEventKind::Created,
-                skipped: Some(reason),
-                started_at_ms: None,
-                hidden_create: None,
-                is_target: &|_, _| unreachable!(),
-            };
-            let create_helper = || {
-                if watching.get() {
-                    guard.check_input(&input, None, false);
-                }
-                Ok(())
-            };
-            start_observer(create_helper, || {
-                watching.set(true);
-                true
-            })
-            .unwrap();
-            assert_eq!(guard.status(), Ok(()));
-            create_helper().unwrap();
-            assert_eq!(guard.status(), Err(code));
-        }
-    }
-
-    #[test]
     fn known_target_denial_before_binding_survives_the_tap() {
         for kind in [WinEventKind::Shown, WinEventKind::Created] {
             let input = AcceptanceInput {
                 kind,
                 skipped: Some(ObservationSkipReason::PermissionDenied),
                 started_at_ms: None,
-                hidden_create: None,
+                seeded_show: None,
                 is_target: &|_, _| unreachable!(),
             };
             for (target, expected) in [(true, Err("permission_denied_target")), (false, Ok(()))] {
@@ -422,26 +386,12 @@ mod tests {
     }
 
     #[test]
-    fn failed_hidden_window_cleanup_does_not_start_observation() {
-        let enabled = std::cell::Cell::new(false);
-        let result = start_observer(
-            || Err::<(), _>("warmup_cleanup"),
-            || {
-                enabled.set(true);
-                true
-            },
-        );
-        assert!(!enabled.get());
-        assert!(matches!(result, Err("warmup_cleanup")));
-    }
-
-    #[test]
     fn permission_denials_distinguish_unknown_and_target() {
         let input = AcceptanceInput {
             kind: WinEventKind::Shown,
             skipped: Some(ObservationSkipReason::PermissionDenied),
             started_at_ms: None,
-            hidden_create: None,
+            seeded_show: None,
             is_target: &|_, _| unreachable!(),
         };
         let guard = Guard::default();
@@ -457,5 +407,22 @@ mod tests {
             Err("permission_denied_target")
         );
         assert!(check_notice(1, Some(2), denied()).is_ok());
+    }
+
+    #[test]
+    fn prebind_show_without_a_verified_seed_cannot_identify_the_target() {
+        let input = AcceptanceInput {
+            kind: WinEventKind::Shown,
+            skipped: Some(ObservationSkipReason::ReshownExistingWindow),
+            started_at_ms: None,
+            seeded_show: None,
+            is_target: &|_, _| unreachable!(),
+        };
+        for target in [None, Some(false), Some(true)] {
+            let guard = Guard::default();
+            guard.check_input(&input, target, false);
+            assert!(guard.observed.get().is_none());
+            assert_eq!(guard.status().is_ok(), target == Some(false));
+        }
     }
 }

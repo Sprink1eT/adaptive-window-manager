@@ -11,7 +11,7 @@ use crate::window_snapshot::WindowIdentity;
 /// 当前 WinEvent 的同步凭据。只可询问是否命中已登记实例，未知不能当作其他窗。
 pub struct AcceptanceInput<'a> {
     pub kind: WinEventKind,
-    pub hidden_create: Option<ObservedWindow>,
+    pub seeded_show: Option<ObservedWindow>,
     pub skipped: Option<ObservationSkipReason>,
     // START 与 END 均复用原状态机的起点。缺失时不能作为已授权手调。
     pub started_at_ms: Option<u64>,
@@ -71,18 +71,20 @@ impl<A: ObservationApi> ObservationCore<A> {
         );
         let other = sink.confirm_other(&AcceptanceInput {
             kind,
-            hidden_create: tracked
-                .filter(|w| {
-                    kind == WinEventKind::Created
-                        && w.hidden_create_at.is_some()
-                        && w.identity.is_some_and(|id| {
-                            id.hwnd() == hwnd
-                                && id.matches_thread(thread)
-                                && id.pid() != 0
-                                && id.pid() == self.config.watched_process_id
-                        })
-                })
-                .map(|w| w.observed()),
+            // 只交付本次 SHOW 所对应的完整基线实例，不能从其他通知猜测或借用。
+            seeded_show: match events.as_slice() {
+                [ObservationEvent::Skipped {
+                    window: Some(window),
+                    reason: ObservationSkipReason::ReshownExistingWindow,
+                }] if kind == WinEventKind::Shown
+                    && tracked.is_some_and(|w| {
+                        w.known_existing && w.generation == 1 && w.observed() == *window
+                    }) =>
+                {
+                    Some(*window)
+                }
+                _ => None,
+            },
             skipped: match events.as_slice() {
                 [ObservationEvent::Skipped { reason, .. }] => Some(*reason),
                 _ => location_error,
@@ -168,44 +170,6 @@ mod tests {
         let window = first_new(&core.dispatch_timed(CREATE, H1, 0, 0, 99_990).0);
         let identity = core.tracked_cloned(H1).unwrap().identity.unwrap();
         (core, Audit(identity, window, Mutex::default()))
-    }
-
-    #[test]
-    fn only_verified_hidden_create_can_be_bound_at_first_show() {
-        struct Hidden(Mutex<Option<ObservedWindow>>);
-        impl ObservationSink for Hidden {
-            fn on_observation(&self, _: &ObservationEvent) {
-                unreachable!()
-            }
-            fn confirm_other(&self, input: &AcceptanceInput<'_>) -> bool {
-                if input.kind == WinEventKind::Created {
-                    *self.0.lock().unwrap() = input.hidden_create;
-                }
-                false
-            }
-        }
-        for thread in [0, 78, 77] {
-            let fake = Fake::new();
-            fake.defaults_for(H1, 10, 100, R1);
-            fake.set_visible(H1, false);
-            let mut core = ObservationCore::new(ObservationConfig::for_process(10), fake);
-            core.seed_baseline();
-            let sink = Hidden(Mutex::default());
-            let events = core
-                .dispatch_to_sink(&sink, CREATE, H1, (0, 0), thread, 99_990)
-                .0;
-            let [ObservationEvent::Skipped {
-                window: Some(hidden),
-                reason: ObservationSkipReason::PermissionDenied,
-            }] = events.as_slice()
-            else {
-                panic!("隐藏创建未按预期跳过")
-            };
-            assert_eq!(*sink.0.lock().unwrap(), (thread == 77).then_some(*hidden));
-            core.api.set_visible(H1, true);
-            let shown = first_new(&core.dispatch_to_sink(&sink, SHOW, H1, (0, 0), 77, 99_995).0);
-            assert_eq!(shown, *hidden);
-        }
     }
 
     #[test]
@@ -355,5 +319,98 @@ mod tests {
                 (MoveSizeStart, Some(false), Some(99_990)),
             ]
         );
+    }
+
+    #[test]
+    fn only_seeded_target_show_binds_and_both_manual_ends_sample() {
+        use crate::monitor::{monitor_key_for_device, MonitorInfo};
+        use crate::window_observation::tests::rect_of;
+        use crate::window_observation::tests_manual_sample::dragging;
+        use std::sync::OnceLock;
+        use wm_core::manual_preference::{PreferenceTolerance, WeakPreference};
+
+        struct Bind(WindowIdentity, OnceLock<ObservedWindow>);
+        impl ObservationSink for Bind {
+            fn on_observation(&self, _: &ObservationEvent) {
+                unreachable!()
+            }
+            fn confirm_other(&self, input: &AcceptanceInput<'_>) -> bool {
+                let target = (input.is_target)(&self.0, self.1.get().copied());
+                if target == Some(true) && input.kind == WinEventKind::Shown {
+                    if let Some(window) = input.seeded_show {
+                        self.1.set(window).unwrap();
+                    }
+                }
+                target == Some(false)
+            }
+        }
+        let fake = Fake::new();
+        let key = monitor_key_for_device("screen");
+        let area = rect_of(0, 0, 1920, 1040);
+        fake.monitor.replace(Some(MonitorInfo {
+            monitor_key: key.clone(),
+            work_area: area,
+            dpi: Some(96),
+        }));
+        fake.drag_target.set(H1);
+        for hwnd in [H1, H2] {
+            fake.defaults_for(hwnd, 10, 100, R1);
+            fake.set_visible(hwnd, false);
+            fake.top.borrow_mut().push(hwnd);
+        }
+        let mut core = ObservationCore::new(ObservationConfig::for_process(10), fake);
+        core.seed_baseline();
+        let owner = core.api.snapshot(H1).unwrap().identity;
+        let sink = Bind(owner, OnceLock::new());
+        for hwnd in [H2, H1] {
+            core.api.set_visible(hwnd, true);
+            let events = core
+                .dispatch_to_sink(&sink, SHOW, hwnd, (0, 0), 77, 99_990)
+                .0;
+            let [ObservationEvent::Skipped {
+                window: Some(window),
+                reason: ObservationSkipReason::ReshownExistingWindow,
+            }] = events.as_slice()
+            else {
+                panic!("不是已有窗显示");
+            };
+            assert_eq!(sink.1.get(), (hwnd == H1).then_some(window));
+        }
+        let window = *sink.1.get().unwrap();
+        assert!(window.app_id.is_none());
+        let session = core
+            .start_preferences(
+                window,
+                PreferenceTolerance {
+                    size: 0,
+                    position: 32,
+                },
+            )
+            .unwrap();
+        assert!(session.take().is_none());
+        let mut app = None;
+        for (stamp, x) in [(100_100, 115), (100_200, 130)] {
+            core.api.tick.set(stamp);
+            dragging(&core);
+            core.dispatch_to_sink(&sink, START, H1, (0, 0), 77, stamp as u32);
+            core.api
+                .defaults_for(H1, 10, 100, rect_of(x, 100, 800, 600));
+            let (events, sample) = core.dispatch_to_sink(&sink, END, H1, (0, 0), 77, stamp as u32);
+            let [ObservationEvent::ManualMoveSizeEnded {
+                window: ended,
+                app_key: Some(actual),
+                ..
+            }] = events.as_slice()
+            else {
+                panic!("无手调完成");
+            };
+            assert_eq!(*ended, window);
+            assert_eq!(app.get_or_insert_with(|| actual.clone()), actual);
+            sample.unwrap().finish(Some((&key, area, 96)));
+            assert_eq!(
+                session.take(),
+                (x == 130).then_some(WeakPreference::Position { x, y: 100 })
+            );
+        }
     }
 }

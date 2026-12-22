@@ -469,7 +469,7 @@ fn acceptance_guard_runs_before_tap_even_when_rejecting() {
             kind: wm_win::window_observation::WinEventKind::Created,
             skipped: Some(ObservationSkipReason::InvalidWindow),
             started_at_ms: None,
-            hidden_create: None,
+            seeded_show: None,
             is_target: &|_, _| unreachable!(),
         })
     );
