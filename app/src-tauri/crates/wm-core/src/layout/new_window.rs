@@ -94,6 +94,38 @@ impl FreeSpace {
         {
             return None;
         }
+        self.nearest(native, preferred)
+    }
+
+    /// 原尺寸已合适或能平移到空闲区时不缩放。仅在无法容纳时考虑经核实的尺寸。
+    pub fn select_with_size(&self, native: Rect, preferred: super::Size) -> Option<Rect> {
+        validate(native).ok()?;
+        if self
+            .areas
+            .iter()
+            .any(|&area| intersection(area, native) == Some(native))
+        {
+            return None;
+        }
+        self.nearest(native, None).or_else(|| {
+            if !preferred.valid()
+                || preferred.width > native.width
+                || preferred.height > native.height
+            {
+                return None;
+            }
+            self.nearest(
+                Rect {
+                    width: preferred.width,
+                    height: preferred.height,
+                    ..native
+                },
+                None,
+            )
+        })
+    }
+
+    fn nearest(&self, native: Rect, preferred: Option<(i32, i32)>) -> Option<Rect> {
         let distance = |rect: Rect, point: (i32, i32)| {
             u64::from(rect.x.abs_diff(point.0)) + u64::from(rect.y.abs_diff(point.1))
         };
@@ -150,5 +182,24 @@ mod tests {
             Some(rect(30, 50, 20, 20))
         );
         assert_eq!(space.select(rect(50, 0, 20, 20), Some((0, 50))), None);
+    }
+
+    #[test]
+    fn size_reference_is_only_used_when_translation_cannot_clear_obstacles() {
+        let space = FreeSpace::prepare(rect(0, 0, 100, 100), [rect(0, 0, 60, 100)]).unwrap();
+        let size = super::super::Size {
+            width: 35,
+            height: 45,
+        };
+        assert_eq!(space.select_with_size(rect(60, 0, 40, 60), size), None);
+        assert_eq!(
+            space.select_with_size(rect(45, 0, 40, 60), size),
+            Some(rect(60, 0, 40, 60))
+        );
+        assert_eq!(
+            space.select_with_size(rect(30, 0, 70, 60), size),
+            Some(rect(60, 0, 35, 45))
+        );
+        assert_eq!(space.select_with_size(rect(0, 0, 70, 30), size), None);
     }
 }

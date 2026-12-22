@@ -6,6 +6,7 @@ use std::time::Duration;
 use wm_core::auto_fit_policy::{AppId, DisplayState, GateSnapshot, NewWindowOrigin, SkipReason};
 use wm_core::frame_geometry::Rect;
 use wm_core::layout::new_window::{intersection, FreeSpace};
+use wm_core::layout::Size;
 use wm_core::manual_preference::WeakPreference;
 use wm_core::monitor_geometry::{rect_fully_inside, scale_by_dpi};
 use wm_win::monitor::MonitorInfo;
@@ -141,6 +142,19 @@ impl AppRuntime<ProductionWindowBackend, RealStore> {
             .for_context(app, monitor)
     }
 
+    pub(crate) fn preferred_layout_size(&self, app: AppId, monitor: &MonitorInfo) -> Option<Size> {
+        let WeakPreference::Size { width, height } =
+            self.manual_placement_preference(app, monitor)?
+        else {
+            return None;
+        };
+        let dpi = monitor.dpi?;
+        Some(Size {
+            width: scale_by_dpi(width, 96, dpi)?,
+            height: scale_by_dpi(height, 96, dpi)?,
+        })
+    }
+
     pub(super) fn discover_desktop_placement<'a>(
         &self,
         desktop: &'a DesktopPlacement,
@@ -172,7 +186,10 @@ impl AppRuntime<ProductionWindowBackend, RealStore> {
                 }),
                 _ => None,
             };
-            let target = cache.free.select(native, preferred)?;
+            let target = cache.free.select(native, preferred).or_else(|| {
+                let size = self.preferred_layout_size(event.gate.app_id, monitor)?;
+                cache.free.select_with_size(native, size)
+            })?;
             Some((
                 target,
                 PlacementPlan {
@@ -206,7 +223,29 @@ impl AppRuntime<ProductionWindowBackend, RealStore> {
         plan: &PlacementPlan<'_>,
         window: &ObservedWindow,
     ) {
+        let target = pending.candidate.target_rect();
+        let app = pending.gate.app_id;
         let verify = |snapshot: &WindowSnapshot| {
+            if (target.width, target.height) != (plan.native.width, plan.native.height) {
+                let Some(apps) = self.auto_fit_local_only() else {
+                    return false;
+                };
+                let Some(min) =
+                    wm_win::arrange::verified_minimum(snapshot, &plan.desktop.monitor, &apps)
+                else {
+                    return false;
+                };
+                if target.width < min.width
+                    || target.height < min.height
+                    || self.preferred_layout_size(app, &plan.desktop.monitor)
+                        != Some(Size {
+                            width: target.width,
+                            height: target.height,
+                        })
+                {
+                    return false;
+                }
+            }
             matches!(snapshot.frame, WindowFrame::Current(frame)
                 if frame.source == FrameSource::Dwm && frame.visible == plan.native)
                 && snapshot_monitor_info(snapshot)

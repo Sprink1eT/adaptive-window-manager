@@ -15,8 +15,8 @@ use crate::runtime::{AppRuntime, StorePort};
 /// 发现期通过后待写上下文（候选只能经写前复核消费一次）。
 pub(crate) struct PendingAutoFit<B: WindowBackend> {
     pub(super) source_generation: u64,
-    pub(super) candidate: wm_core::auto_fit_policy::Candidate,
-    pub(super) gate: GateSnapshot,
+    pub(in crate::runtime) candidate: wm_core::auto_fit_policy::Candidate,
+    pub(in crate::runtime) gate: GateSnapshot,
     pub(super) identity: B::Identity,
     pub(super) app_key_text: Option<String>,
     pub(super) appeared_at_ms: u64,

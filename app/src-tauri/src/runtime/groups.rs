@@ -124,8 +124,14 @@ mod layout {
     }
 
     impl LayoutRuntime for ProductionRuntime {
-        fn preferred_size(&self, _: &WindowSnapshot) -> Option<Size> {
-            None
+        fn preferred_size(&self, snapshot: &WindowSnapshot) -> Option<Size> {
+            if !self.auto_fit_switch().0 {
+                return None;
+            }
+            let app =
+                wm_win::window_observation::layout_app_id(snapshot, &self.local_only_apps()?)?;
+            let monitor = wm_win::window_actions::snapshot_monitor_info(snapshot).ok()?;
+            self.preferred_layout_size(app, &monitor)
         }
         fn local_only_apps(&self) -> Option<Vec<String>> {
             self.inner.store.get_local_only_apps().ok()

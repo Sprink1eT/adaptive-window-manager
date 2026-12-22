@@ -270,3 +270,12 @@ fn move_windows<'a>(
     }
     Ok(())
 }
+
+/// 新窗适配和手动排布共享同一套只读最小尺寸核验。
+pub fn verified_minimum(
+    snapshot: &WindowSnapshot,
+    monitor: &MonitorInfo,
+    apps: &[String],
+) -> Option<Size> {
+    native::Windows::read_only(apps).minimum(snapshot, monitor)
+}

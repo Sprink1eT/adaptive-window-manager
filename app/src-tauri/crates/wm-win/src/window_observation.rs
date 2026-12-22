@@ -319,3 +319,24 @@ mod tests_launch;
 
 mod foreground;
 pub use foreground::{ForegroundSource, SelectionPolicy};
+
+/// 显式手动排布由热键触发，不能借用新窗的“上次键盘输入距今”判据。
+/// 只复用同一份身份、顶层角色、隐私及权限核验，不开放程序路径。
+pub fn layout_app_id(
+    snapshot: &crate::window_snapshot::WindowSnapshot,
+    local_only_apps: &[String],
+) -> Option<AppId> {
+    let config = ObservationConfig {
+        local_only_apps: local_only_apps.to_vec(),
+        ..ObservationConfig::default()
+    };
+    let core = ObservationCore::new(config, native::NativeObservationApi);
+    let (_, key, _) = core
+        .check_snapshot(
+            snapshot.identity.hwnd(),
+            Some(&snapshot.identity),
+            *snapshot,
+        )
+        .ok()?;
+    Some(key.app_id())
+}
