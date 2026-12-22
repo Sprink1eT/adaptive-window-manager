@@ -142,17 +142,28 @@ pub fn validate_layout(input: LayoutInput<'_>) -> Result<(), LayoutError> {
 /// 返回唯一一套按窗口 ID 排序的方案。组内成员共享完全相同的目标矩形。
 pub fn solve_layout(input: LayoutInput<'_>) -> Result<Vec<Placement>, LayoutError> {
     let slots = prepare(input)?;
-    let work = input.work_area;
-    let unknown_minimum = slots
-        .iter()
-        .flat_map(|slot| &slot.members)
-        .filter(|member| member.minimum.is_none())
-        .map(|member| member.id)
-        .min();
-    let laid_out =
-        search::solve(work, &slots)?.ok_or(LayoutError::NoFeasibleLayout { unknown_minimum })?;
-    let mut result = Vec::with_capacity(input.selected.len());
-    for (slot, target) in slots.iter().zip(laid_out) {
+    let targets = solve_prepared(input.work_area, &slots, &mut search::Budget::default())?;
+    Ok(placements(input.work_area, &slots, targets))
+}
+
+fn solve_prepared(
+    work: Rect,
+    slots: &[Slot],
+    budget: &mut search::Budget,
+) -> Result<Vec<search::Target>, LayoutError> {
+    search::solve(work, slots, budget)?.ok_or_else(|| LayoutError::NoFeasibleLayout {
+        unknown_minimum: slots
+            .iter()
+            .flat_map(|slot| &slot.members)
+            .filter(|member| member.minimum.is_none())
+            .map(|member| member.id)
+            .min(),
+    })
+}
+
+fn placements(work: Rect, slots: &[Slot], targets: Vec<search::Target>) -> Vec<Placement> {
+    let mut result = Vec::with_capacity(slots.iter().map(|slot| slot.members.len()).sum());
+    for (slot, target) in slots.iter().zip(targets) {
         let target = Rect {
             // 搜索范围已由 work 的有效区间约束，转换回绝对坐标不会截断。
             x: (i64::from(work.x) + target.start[0]) as i32,
@@ -166,7 +177,7 @@ pub fn solve_layout(input: LayoutInput<'_>) -> Result<Vec<Placement>, LayoutErro
         }));
     }
     result.sort_unstable_by_key(|placement| placement.window);
-    Ok(result)
+    result
 }
 
 fn prepare(input: LayoutInput<'_>) -> Result<Vec<Slot>, LayoutError> {
