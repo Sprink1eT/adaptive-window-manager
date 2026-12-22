@@ -134,6 +134,14 @@ fn press(s: &Session, vk: VIRTUAL_KEY) -> Input {
     Input::Hotkey(s.backend.active[&u32::from(vk.0)])
 }
 
+fn pair(groups: &mut Groups, a: u64, b: u64) {
+    let mut selection = Selection::default();
+    selection.start(0, window(a), Setup::Ready, groups);
+    selection.apply(1, 1, Event::Foreground(window(b)), groups);
+    let checked = [(id(a), window(a)), (id(b), window(b))].into();
+    let update = selection.apply(1, 2, Event::Enter(&checked, None), groups);
+    assert_eq!(update.changed.unwrap().phase, Phase::Confirmed);
+}
 fn assert_clean(s: &Session) {
     assert_eq!(s.snapshot(), None);
     assert!(s.backend.active.is_empty());
@@ -155,7 +163,8 @@ fn start(s: &mut Session, groups: &mut Groups) -> u64 {
 fn rejected_first_and_capacity_never_attempt_setup() {
     let mut rig = Rig::default();
     let mut s = rig.session();
-    let mut groups = vec![vec![id(2), id(3)]];
+    let mut groups = Groups::new();
+    pair(&mut groups, 2, 3);
     for (first, reason) in [
         (Target::Unknown, Notice::Unknown),
         (Target::Elevated, Notice::Elevated),
@@ -167,7 +176,9 @@ fn rejected_first_and_capacity_never_attempt_setup() {
         assert_eq!(s.start(first, &mut groups).update.notice, Some(reason));
         assert_clean(&s);
     }
-    groups.extend((4..7).map(|n| vec![id(n), id(n + 10)]));
+    for n in 4..7 {
+        pair(&mut groups, n, n + 10);
+    }
     assert_eq!(
         s.start(window(1), &mut groups).update.notice,
         Some(Notice::Full)
@@ -183,7 +194,7 @@ fn partial_setup_never_opens_a_round_and_releases_every_acquired_resource() {
         let mut s = rig.session();
         s.backend.conflict = conflict;
         s.host.fail_hint = conflict.is_none();
-        let result = s.start(window(1), &mut vec![]);
+        let result = s.start(window(1), &mut Groups::new());
         let reason = if conflict.is_none() {
             Notice::HintFailed
         } else {
@@ -196,7 +207,7 @@ fn partial_setup_never_opens_a_round_and_releases_every_acquired_resource() {
         assert_clean(&s);
         s.backend.conflict = None;
         s.host.fail_hint = false;
-        assert_eq!(start(&mut s, &mut vec![]), 1);
+        assert_eq!(start(&mut s, &mut Groups::new()), 1);
     }
 }
 
@@ -204,7 +215,8 @@ fn partial_setup_never_opens_a_round_and_releases_every_acquired_resource() {
 fn backspace_renews_once_and_suppresses_the_same_foreground_until_it_leaves() {
     let mut rig = Rig::default();
     let mut s = rig.session();
-    let mut groups = vec![vec![id(3), id(4)]];
+    let mut groups = Groups::new();
+    pair(&mut groups, 3, 4);
     let r = start(&mut s, &mut groups);
     s.host.now = 5;
     assert_eq!(s.start(window(2), &mut groups), Outcome::default());
@@ -223,7 +235,7 @@ fn backspace_renews_once_and_suppresses_the_same_foreground_until_it_leaves() {
     let _ = s.handle(r, fg, &mut groups);
     assert_eq!(s.host.timer, Some((r, 30_020)));
     assert_eq!(s.host.hint, Some(2));
-    let _ = s.handle(r, Input::Lost(id(2)), &mut groups);
+    let _ = s.invalidate(&groups.session(), id(2), &mut groups).unwrap();
     assert_eq!(s.host.hint, Some(1));
     let _ = s.handle(r, press(&s, VK_BACK), &mut groups);
     assert_clean(&s);
@@ -233,13 +245,13 @@ fn backspace_renews_once_and_suppresses_the_same_foreground_until_it_leaves() {
 fn enter_rechecks_instances_ownership_and_capacity_under_the_same_borrow() {
     let mut rig = Rig::default();
     let mut s = rig.session();
-    let mut groups = vec![];
+    let mut groups = Groups::new();
     let r = start(&mut s, &mut groups);
     for n in 2..=5 {
         let _ = s.handle(r, Input::Foreground(window(n)), &mut groups);
     }
     let enter = press(&s, VK_RETURN);
-    groups.push(vec![id(3), id(8)]);
+    pair(&mut groups, 3, 8);
     s.host.targets.extend([
         (id(1), Target::Protected(id(1))),
         (
@@ -258,21 +270,23 @@ fn enter_rechecks_instances_ownership_and_capacity_under_the_same_borrow() {
     assert_eq!(s.host.hint, Some(1));
     let _ = s.handle(r, Input::Foreground(window(6)), &mut groups);
     s.host.targets.insert(id(6), window(6));
-    groups.extend((10..13).map(|n| vec![id(n), id(n + 10)]));
-    let before = groups.clone();
+    for n in 10..13 {
+        pair(&mut groups, n, n + 10);
+    }
+    let before = groups.active().to_vec();
     s.host.now = 10;
     assert_eq!(
         s.handle(r, enter, &mut groups).update.notice,
         Some(Notice::Full)
     );
-    assert_eq!(groups, before);
+    assert_eq!(groups.active(), before);
     assert_eq!(s.host.timer, Some((r, 30_000)));
     assert_eq!(s.host.hint, Some(2));
-    groups.pop();
+    groups.dissolve(&before[3].revision).unwrap();
     let end = s.handle(r, enter, &mut groups).update.changed.unwrap();
     assert_eq!(end.phase, Phase::Confirmed);
-    assert_eq!(&groups[..3], &before[..3]);
-    assert_eq!(groups[3], [id(1), id(6)]);
+    assert_eq!(&groups.active()[..3], &before[..3]);
+    assert_eq!(groups.active()[3].members, [id(1), id(6)]);
     assert_clean(&s);
     assert_eq!(s.handle(r, enter, &mut groups), Outcome::default());
 }
@@ -281,7 +295,7 @@ fn enter_rechecks_instances_ownership_and_capacity_under_the_same_borrow() {
 fn old_keys_rounds_and_obsolete_timers_cannot_expire_or_confirm_current_round() {
     let mut rig = Rig::default();
     let mut s = rig.session();
-    let mut groups = vec![];
+    let mut groups = Groups::new();
     let old = start(&mut s, &mut groups);
     let stale = press(&s, VK_RETURN);
     let _ = s.handle(old, press(&s, VK_ESCAPE), &mut groups);
@@ -323,7 +337,7 @@ fn enter_times_out_before_or_during_recheck() {
     for now in [30_000, 29_998] {
         let mut rig = Rig::default();
         let mut s = rig.session();
-        let mut groups = vec![];
+        let mut groups = Groups::new();
         let r = start(&mut s, &mut groups);
         let _ = s.handle(r, Input::Foreground(window(2)), &mut groups);
         s.host.now = now;
@@ -334,7 +348,7 @@ fn enter_times_out_before_or_during_recheck() {
         let out = s.handle(r, press(&s, VK_RETURN), &mut groups);
         assert_eq!(out.update.changed.unwrap().phase, Phase::Cancelled);
         assert_eq!(s.host.checked.len(), if now == 30_000 { 0 } else { 2 });
-        assert!(groups.is_empty());
+        assert!(groups.active().is_empty());
         assert_clean(&s);
     }
 }
@@ -344,22 +358,30 @@ fn loss_of_hint_timer_or_all_members_cancels_before_delivery() {
     for case in ["hint", "timer", "lost", "fullscreen", "exception", "enter"] {
         let mut rig = Rig::default();
         let mut s = rig.session();
-        let mut groups = vec![vec![id(3), id(4)]];
+        let mut groups = Groups::new();
+        pair(&mut groups, 3, 4);
         let r = start(&mut s, &mut groups);
         s.host.now = 1;
         s.host.fail_hint = case == "hint";
         s.host.fail_timer = case == "timer";
-        let input = match case {
-            "hint" | "timer" => Input::Foreground(window(2)),
-            "lost" => Input::Lost(id(1)),
-            "fullscreen" => Input::Foreground(Target::FullscreenBlocked),
-            "exception" => Input::Cancel,
-            "enter" => press(&s, VK_RETURN),
-            _ => unreachable!(),
+        let outcome = if case == "lost" {
+            s.invalidate(&groups.session(), id(1), &mut groups)
+                .unwrap()
+                .0
+        } else {
+            let input = match case {
+                "hint" | "timer" => Input::Foreground(window(2)),
+                "fullscreen" => Input::Foreground(Target::FullscreenBlocked),
+                "exception" => Input::Cancel,
+                "enter" => press(&s, VK_RETURN),
+                _ => unreachable!(),
+            };
+            s.handle(r, input, &mut groups)
         };
-        let end = s.handle(r, input, &mut groups).update.changed.unwrap();
+        let end = outcome.update.changed.unwrap();
         assert_eq!((end.phase, end.count), (Phase::Cancelled, 0));
-        assert_eq!(groups, [vec![id(3), id(4)]]);
+        assert_eq!(groups.active().len(), 1);
+        assert_eq!(groups.active()[0].members, [id(3), id(4)]);
         assert_clean(&s);
     }
 }
@@ -369,7 +391,7 @@ fn unregister_failure_retires_the_receiver_before_returning() {
     for case in ["cancel", "partial", "confirm", "first_timer", "shutdown"] {
         let mut rig = Rig::default();
         let mut s = rig.session();
-        let mut groups = vec![];
+        let mut groups = Groups::new();
         s.backend.stuck = vec![MIN_HOTKEY_ID];
         let out = match case {
             "partial" => {
@@ -405,7 +427,8 @@ fn unregister_failure_retires_the_receiver_before_returning() {
             }
             "confirm" => {
                 assert_eq!(out.update.changed.unwrap().phase, Phase::Confirmed);
-                assert_eq!(groups, [vec![id(1), id(2)]]);
+                assert_eq!(groups.active().len(), 1);
+                assert_eq!(groups.active()[0].members, [id(1), id(2)]);
             }
             _ => assert_eq!(out.update.changed.unwrap().phase, Phase::Cancelled),
         }
@@ -427,7 +450,7 @@ fn failed_retirement_hands_all_unreleased_ids_to_owner_even_on_drop() {
     for direct_drop in [true, false] {
         let mut rig = Rig::default();
         let mut s = rig.session();
-        let mut groups = vec![];
+        let mut groups = Groups::new();
         let r = start(&mut s, &mut groups);
         let ids = vec![MIN_HOTKEY_ID, MIN_HOTKEY_ID + 2];
         s.backend.stuck = ids.clone();
@@ -452,7 +475,7 @@ fn failed_retirement_hands_all_unreleased_ids_to_owner_even_on_drop() {
 fn direct_drop_retires_the_receiver_when_unregister_fails() {
     let mut rig = Rig::default();
     let mut s = rig.session();
-    start(&mut s, &mut vec![]);
+    start(&mut s, &mut Groups::new());
     s.backend.stuck = vec![MIN_HOTKEY_ID];
     drop(s);
     assert!(rig.keys.active.is_empty());
@@ -466,7 +489,7 @@ fn first_timer_failure_cancels_and_releases_before_delivery() {
     let mut rig = Rig::default();
     let mut s = rig.session();
     s.host.fail_timer = true;
-    let out = s.start(window(1), &mut vec![]);
+    let out = s.start(window(1), &mut Groups::new());
     assert_eq!(out.update.changed.unwrap().phase, Phase::Cancelled);
     assert_eq!(s.host.arms, 1);
     assert!(!out.receiver_retired);
@@ -479,7 +502,7 @@ fn explicit_shutdown_and_drop_release_live_resources() {
     for explicit in [true, false] {
         let mut rig = Rig::default();
         let mut s = rig.session();
-        let mut groups = vec![];
+        let mut groups = Groups::new();
         start(&mut s, &mut groups);
         if explicit {
             let end = s.shutdown(&mut groups).update.changed.unwrap();
@@ -500,7 +523,7 @@ fn exhaustion_rolls_back_partial_setup_without_recycling_ids() {
     let mut s = rig.session();
     s.next_id = MAX_HOTKEY_ID - 1;
     for _ in 0..2 {
-        let out = s.start(window(1), &mut vec![]);
+        let out = s.start(window(1), &mut Groups::new());
         assert_eq!(out.update.notice, Some(Notice::PartialKeys));
         assert_eq!(out.update.changed, None);
         assert_eq!(s.backend.attempts, 2);
@@ -512,7 +535,7 @@ fn exhaustion_rolls_back_partial_setup_without_recycling_ids() {
 fn lifecycle_interruption_during_enter_forbids_even_a_fully_rechecked_pair() {
     let mut rig = Rig::default();
     let mut s = rig.session();
-    let mut groups = vec![];
+    let mut groups = Groups::new();
     let round = start(&mut s, &mut groups);
     let _ = s.handle(round, Input::Foreground(window(2)), &mut groups);
     s.host
@@ -522,6 +545,55 @@ fn lifecycle_interruption_during_enter_forbids_even_a_fully_rechecked_pair() {
     let out = s.handle(round, press(&s, VK_RETURN), &mut groups);
     assert_eq!(s.host.checked, [id(1), id(2)]);
     assert_eq!(out.update.changed.unwrap().phase, Phase::Cancelled);
-    assert!(groups.is_empty());
+    assert!(groups.active().is_empty());
+    assert_clean(&s);
+}
+
+#[test]
+fn confirmed_loss_without_selection_still_retires_existing_group() {
+    let mut groups = Groups::new();
+    let mut rig = Rig::default();
+    let mut s = rig.session();
+    pair(&mut groups, 2, 3);
+    let (out, change) = s.invalidate(&groups.session(), id(2), &mut groups).unwrap();
+    assert_eq!(out, Outcome::default());
+    assert!(matches!(change, Some(Change::Dissolved(_))));
+    assert!(groups.active().is_empty());
+}
+
+#[test]
+fn confirmed_loss_from_previous_round_still_retires_existing_group() {
+    let mut groups = Groups::new();
+    let source = groups.session();
+    let mut rig = Rig::default();
+    let mut s = rig.session();
+    pair(&mut groups, 2, 3);
+    let old = start(&mut s, &mut groups);
+    let _ = s.handle(old, Input::Cancel, &mut groups);
+    let current = start(&mut s, &mut groups);
+    let (_, change) = s.invalidate(&source, id(2), &mut groups).unwrap();
+    assert!(matches!(change, Some(Change::Dissolved(_))));
+    assert_eq!(s.snapshot().unwrap().round, current);
+    assert!(groups.active().is_empty());
+}
+
+#[test]
+fn foreign_loss_cannot_clear_members_or_expire_the_current_round() {
+    let stale = Groups::new().session();
+    let mut groups = Groups::new();
+    let mut rig = Rig::default();
+    let mut s = rig.session();
+    pair(&mut groups, 2, 3);
+    let round = start(&mut s, &mut groups);
+    s.host.now = 30_000;
+    for n in [1, 2] {
+        let result = s.invalidate(&stale, id(n), &mut groups);
+        assert_eq!(result, Err(GroupError::StaleState));
+    }
+    assert_eq!(s.snapshot().unwrap().round, round);
+    assert_eq!(groups.list_version(), 1);
+    let (out, change) = s.invalidate(&groups.session(), id(2), &mut groups).unwrap();
+    assert_eq!(out.update.changed.unwrap().phase, Phase::Cancelled);
+    assert!(matches!(change, Some(Change::Dissolved(_))));
     assert_clean(&s);
 }

@@ -123,9 +123,16 @@ fn enter_rechecks_background_members_and_preserves_current_privacy_and_order() {
     ];
     assert!(checks[0].1 == Target::Protected(id(one)));
     assert!(checks[1].1 == Target::Ordinary(id(two)));
-    let update = selection.apply(round, 20, Event::Enter(&checks.into()), &mut groups);
+    let update = selection.apply(
+        round,
+        20,
+        Event::Enter(&checks.into(), Some(id(two))),
+        &mut groups,
+    );
     assert_eq!(update.changed.unwrap().phase, Phase::Confirmed);
-    assert_eq!(groups, vec![vec![id(one), id(two)]]);
+    assert_eq!(groups.active().len(), 1);
+    assert_eq!(groups.active()[0].members, [id(one), id(two)]);
+    assert_eq!(groups.active()[0].current, Some(id(two)));
     assert_eq!(id(source.initial_with(&second, POLICY)), id(two));
 }
 

@@ -275,7 +275,7 @@ mod tests {
     #[test]
     fn switcher_then_actual_window_adds_in_order_and_releases_backspace_suppression() {
         use wm_core::auto_fit_policy::{WindowId, WindowInstance};
-        use wm_core::selection::{Event, Selection, Setup, Target};
+        use wm_core::selection::{Event, Groups, Selection, Setup, Target};
         let id = |n| WindowInstance {
             window_id: WindowId::new(n).unwrap(),
             generation: 1,
@@ -287,7 +287,7 @@ mod tests {
         batch.push(EVENT_SYSTEM_FOREGROUND, shell, 1, 42);
         batch.push(EVENT_SYSTEM_FOREGROUND, b, 2, 42);
         let mut selection = Selection::default();
-        let mut groups = vec![];
+        let mut groups = Groups::new();
         let round = selection
             .start(0, Target::Ordinary(id(1)), Setup::Ready, &groups)
             .changed
