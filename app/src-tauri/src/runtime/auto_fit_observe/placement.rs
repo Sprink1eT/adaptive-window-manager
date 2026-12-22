@@ -64,6 +64,7 @@ impl DesktopPlacement {
             return rx.recv().ok();
         }
         loop {
+            runtime.expire_layout_tracking();
             match rx.recv_timeout(Duration::from_millis(REFRESH_MS)) {
                 Ok(event) => return Some(event),
                 Err(RecvTimeoutError::Disconnected) => return None,

@@ -409,12 +409,7 @@ impl AppRuntime<super::ProductionWindowBackend, super::RealStore> {
             }
             ObservationEvent::WindowDestroyed { window } => {
                 // 观察器和选窗器有独立代次空间，不能只凭 HWND 将修正归给重建的窗口。
-                self.inner
-                    .groups
-                    .feedback
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .take();
+                self.inner.groups.end_tracking();
                 self.auto_fit_on_destroyed(window.instance_key());
             }
             ObservationEvent::Skipped { window, reason } => {

@@ -20,10 +20,24 @@ pub(super) struct Service {
     worker: Mutex<Option<std::thread::JoinHandle<()>>>,
     status: Mutex<Availability>,
     #[cfg(windows)]
-    pub(super) feedback: Mutex<Option<layout::Tracking>>,
+    feedback: Mutex<Option<layout::Tracking>>,
+    #[cfg(windows)]
+    report: Mutex<wm_core::layout::feedback::FeedbackReport>,
 }
 
 impl Service {
+    #[cfg(windows)]
+    pub(super) fn end_tracking(&self) {
+        self.feedback
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+    }
+    #[cfg(windows)]
+    pub(super) fn clear_feedback(&self) {
+        self.end_tracking();
+        *self.report.lock().unwrap_or_else(|e| e.into_inner()) = Default::default();
+    }
     pub(super) fn join(&self) {
         let handle = self.worker.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(handle) = handle {
@@ -110,6 +124,31 @@ mod layout {
     }
 
     impl ProductionRuntime {
+        /// 仅供本地复核，按最近一次明确选择覆盖，不返回身份、窗口几何或应用名。
+        pub fn last_layout_report(&self) -> wm_core::layout::feedback::FeedbackReport {
+            *self
+                .inner
+                .groups
+                .report
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+        }
+        pub(in crate::runtime) fn expire_layout_tracking(&self) {
+            let now = self.inner.windows.tick_ms();
+            let mut slot = self
+                .inner
+                .groups
+                .feedback
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if slot
+                .as_ref()
+                .is_some_and(|t| now.saturating_sub(t.since) >= 60_000)
+            {
+                *slot = None;
+            }
+        }
+
         pub(in crate::runtime) fn observe_layout_adjustment(
             &self,
             identity: WindowIdentity,
@@ -138,11 +177,18 @@ mod layout {
                 .iter()
                 .find(|(_, other)| *other == identity)
             {
-                tracking.feedback.observe_geometry(
+                if tracking.feedback.observe_geometry(
                     id.window_id,
                     rect,
                     wm_core::auto_fit_policy::GeometrySource::ManualCompleted,
-                );
+                ) {
+                    *self
+                        .inner
+                        .groups
+                        .report
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner()) = tracking.feedback.report();
+                }
             }
         }
     }
@@ -202,6 +248,13 @@ mod layout {
             }
             let mut feedback = plan.feedback();
             feedback.record_selection(index);
+            self.inner.groups.end_tracking();
+            *self
+                .inner
+                .groups
+                .report
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = feedback.report();
             let mut pending = None;
             let mut marks = vec![];
             let guard = Guard(self, stable);
