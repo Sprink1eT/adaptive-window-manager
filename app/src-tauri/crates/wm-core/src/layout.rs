@@ -5,6 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::auto_fit_policy::WindowId;
 use crate::frame_geometry::{self, Rect};
 
+mod search;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Size {
     pub width: i32,
@@ -77,6 +79,18 @@ pub enum LayoutError {
     UnknownMinimumSize {
         window: WindowId,
     },
+    /// 所有槽位无法同时放下。存在锁定原尺寸的窗口时，附一个稳定的相关窗口标识。
+    NoFeasibleLayout {
+        unknown_minimum: Option<WindowId>,
+    },
+    /// 本次搜索未能在确定性预算内证明最优或不可行。
+    SearchLimit,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Placement {
+    pub window: WindowId,
+    pub target: Rect,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -124,6 +138,36 @@ impl Slot {
 /// 验证输入、组选完整性和每个槽位的单独尺寸约束。
 pub fn validate_layout(input: LayoutInput<'_>) -> Result<(), LayoutError> {
     prepare(input).map(|_| ())
+}
+
+/// 返回唯一一套按窗口 ID 排序的方案。组内成员共享完全相同的目标矩形。
+pub fn solve_layout(input: LayoutInput<'_>) -> Result<Vec<Placement>, LayoutError> {
+    let slots = prepare(input)?;
+    let work = input.work_area;
+    let unknown_minimum = slots
+        .iter()
+        .flat_map(|slot| &slot.members)
+        .filter(|member| member.minimum.is_none())
+        .map(|member| member.id)
+        .min();
+    let laid_out =
+        search::solve(work, &slots)?.ok_or(LayoutError::NoFeasibleLayout { unknown_minimum })?;
+    let mut result = Vec::with_capacity(input.selected.len());
+    for (slot, target) in slots.iter().zip(laid_out) {
+        let target = Rect {
+            // 搜索范围已由 work 的有效区间约束，转换回绝对坐标不会截断。
+            x: (i64::from(work.x) + target.start[0]) as i32,
+            y: (i64::from(work.y) + target.start[1]) as i32,
+            width: target.size[0] as i32,
+            height: target.size[1] as i32,
+        };
+        result.extend(slot.members.iter().map(|member| Placement {
+            window: member.id,
+            target,
+        }));
+    }
+    result.sort_unstable_by_key(|placement| placement.window);
+    Ok(result)
 }
 
 fn prepare(input: LayoutInput<'_>) -> Result<Vec<Slot>, LayoutError> {
