@@ -6,7 +6,7 @@ use super::LayoutError;
 pub(super) const STABLE_ORIGIN: usize = 0;
 const SEARCH_BUDGET: usize = 40_000_000;
 
-pub(super) struct Budget(usize);
+pub(in crate::layout) struct Budget(usize);
 
 impl Default for Budget {
     fn default() -> Self {
@@ -15,7 +15,12 @@ impl Default for Budget {
 }
 
 impl Budget {
-    pub(super) fn spend(&mut self, amount: usize) -> Result<(), LayoutError> {
+    #[cfg(test)]
+    pub(in crate::layout) const fn limited(units: usize) -> Self {
+        Self(units)
+    }
+
+    pub(in crate::layout) fn spend(&mut self, amount: usize) -> Result<(), LayoutError> {
         self.0 = self.0.checked_sub(amount).ok_or(LayoutError::SearchLimit)?;
         Ok(())
     }

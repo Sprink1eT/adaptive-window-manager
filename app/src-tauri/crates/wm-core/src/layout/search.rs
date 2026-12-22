@@ -8,7 +8,8 @@ use super::{LayoutError, Size, Slot};
 mod network;
 mod score;
 
-use network::{Budget, Network, STABLE_ORIGIN};
+pub(super) use network::Budget;
+use network::{Network, STABLE_ORIGIN};
 use score::{Objective, Score};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -147,13 +148,16 @@ fn area_of(size: Size) -> i128 {
     i128::from(size.width) * i128::from(size.height)
 }
 
-pub(super) fn solve(area: Rect, slots: &[Slot]) -> Result<Option<Vec<Target>>, LayoutError> {
+pub(super) fn solve(
+    area: Rect,
+    slots: &[Slot],
+    budget: &mut Budget,
+) -> Result<Option<Vec<Target>>, LayoutError> {
     if slots.iter().map(|slot| area_of(slot.minimum)).sum::<i128>() > area_of(Size::of(area)) {
         return Ok(None);
     }
     let work = [i64::from(area.width), i64::from(area.height)];
-    let mut budget = Budget::default();
-    let objective = Objective::new(area, slots, &mut budget)?;
+    let objective = Objective::new(area, slots, budget)?;
     let mut pending = vec![Branch {
         orders: Vec::new(),
         size_targets: vec![None; slots.len()],
@@ -163,8 +167,7 @@ pub(super) fn solve(area: Rect, slots: &[Slot]) -> Result<Option<Vec<Target>>, L
         let exact_balance = best
             .as_ref()
             .is_some_and(|(score, _)| score.has_ideal_sizes());
-        let Some(targets) = branch.minimize(work, slots, &objective, exact_balance, &mut budget)?
-        else {
+        let Some(targets) = branch.minimize(work, slots, &objective, exact_balance, budget)? else {
             continue;
         };
         let (lower, exact, refine) = objective.score(&targets, &branch.size_targets);
