@@ -143,8 +143,8 @@ impl<A: ObservationApi> ObservationCore<A> {
         }
         let kind = WinEventKind::from_event_id(event);
         let mut sample = None;
-        self.arm_learning(hwnd, kind);
-        let enabled = self.sampling_enabled(hwnd);
+        let enabled = self.sampling_enabled(hwnd)
+            || (self.config.learn_manual_preferences && kind == WinEventKind::MoveSizeStart);
         let output = enabled.then_some(&mut sample);
         let events = self.dispatch(kind, hwnd, Some(stamp), output);
         let pending = if enabled {
