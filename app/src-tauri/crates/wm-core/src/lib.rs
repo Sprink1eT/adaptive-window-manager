@@ -81,9 +81,16 @@ mod tests {
 
     #[test]
     fn log_dir_拼在应用目录下() {
+        #[cfg(windows)]
         let base = Path::new(r"C:\Users\example\AppData\Local");
+        #[cfg(not(windows))]
+        let base = Path::new("/home/example/.local/share");
+        let path = log_dir(base);
+
+        assert_eq!(path.strip_prefix(base), Ok(Path::new("AdaptiveWM/logs")));
+        #[cfg(windows)]
         assert_eq!(
-            log_dir(base),
+            path,
             Path::new(r"C:\Users\example\AppData\Local\AdaptiveWM\logs")
         );
     }
@@ -138,11 +145,15 @@ mod tests {
 
     #[test]
     fn debug_dir_拼在应用目录下() {
+        #[cfg(windows)]
         let base = Path::new(r"D:\Data\Local");
-        assert_eq!(
-            debug_dir(base),
-            Path::new(r"D:\Data\Local\AdaptiveWM\debug")
-        );
+        #[cfg(not(windows))]
+        let base = Path::new("/home/example/.local/share");
+        let path = debug_dir(base);
+
+        assert_eq!(path.strip_prefix(base), Ok(Path::new("AdaptiveWM/debug")));
+        #[cfg(windows)]
+        assert_eq!(path, Path::new(r"D:\Data\Local\AdaptiveWM\debug"));
     }
 }
 
