@@ -9,7 +9,9 @@ const TIMEOUT_MS: u64 = 30_000;
 const MAX_GROUPS: usize = 4;
 
 mod groups;
-pub use groups::{Change, Group, GroupError, GroupId, GroupRevision, Groups, Recheck};
+pub use groups::{
+    Change, Group, GroupError, GroupId, GroupRevision, GroupSession, Groups, Recheck,
+};
 
 /// 普通及受保护均要求存活、身份、权限与保护状态已核实。未核实不得降为普通。
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -71,7 +73,6 @@ impl Target {
 
 pub enum Event<'a> {
     Foreground(Target),
-    Lost(WindowInstance),
     Backspace,
     /// 同一提交点的逐实例重验。缺失、身份不符或无法核实均剔除。
     /// 第二项只取自最终前台回读，无法核实时传 None。
@@ -229,12 +230,6 @@ impl Selection {
                     _ => {}
                 }
             }
-            Event::Lost(id) => {
-                if groups.invalidate(id).is_err() {
-                    return self.cancel();
-                }
-                r.members.retain(|&member| member != id);
-            }
             Event::Backspace => {
                 // 连续撤回其他成员也不能解除仍在前台的实例的抑制。
                 if r.members.pop() == r.foreground {
@@ -273,6 +268,32 @@ impl Selection {
             }
         }
 
+        self.update_count(notice)
+    }
+
+    /// 已确认的实例失效属于来源会话，旧轮回调和空闲期同样有效。
+    /// 先核对会话并清退已建组，再单独按当前轮的截止时间裁决选态。
+    pub fn invalidate(
+        &mut self,
+        now: u64,
+        source: &GroupSession,
+        member: WindowInstance,
+        groups: &mut Groups,
+    ) -> Result<(Update, Option<Change>), GroupError> {
+        let change = groups.invalidate(source, member)?;
+        let update = match &mut self.active {
+            None => Update::default(),
+            Some(r) if now >= r.deadline_ms => self.cancel(),
+            Some(r) => {
+                r.members.retain(|&id| id != member);
+                self.update_count(None)
+            }
+        };
+        Ok((update, change))
+    }
+
+    fn update_count(&mut self, notice: Option<Notice>) -> Update {
+        let r = self.active.as_mut().unwrap();
         let count = r.members.len();
         if count == 0 {
             return self.cancel();

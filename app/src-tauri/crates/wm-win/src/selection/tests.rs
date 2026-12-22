@@ -235,7 +235,7 @@ fn backspace_renews_once_and_suppresses_the_same_foreground_until_it_leaves() {
     let _ = s.handle(r, fg, &mut groups);
     assert_eq!(s.host.timer, Some((r, 30_020)));
     assert_eq!(s.host.hint, Some(2));
-    let _ = s.handle(r, Input::Lost(id(2)), &mut groups);
+    let _ = s.invalidate(&groups.session(), id(2), &mut groups).unwrap();
     assert_eq!(s.host.hint, Some(1));
     let _ = s.handle(r, press(&s, VK_BACK), &mut groups);
     assert_clean(&s);
@@ -364,15 +364,21 @@ fn loss_of_hint_timer_or_all_members_cancels_before_delivery() {
         s.host.now = 1;
         s.host.fail_hint = case == "hint";
         s.host.fail_timer = case == "timer";
-        let input = match case {
-            "hint" | "timer" => Input::Foreground(window(2)),
-            "lost" => Input::Lost(id(1)),
-            "fullscreen" => Input::Foreground(Target::FullscreenBlocked),
-            "exception" => Input::Cancel,
-            "enter" => press(&s, VK_RETURN),
-            _ => unreachable!(),
+        let outcome = if case == "lost" {
+            s.invalidate(&groups.session(), id(1), &mut groups)
+                .unwrap()
+                .0
+        } else {
+            let input = match case {
+                "hint" | "timer" => Input::Foreground(window(2)),
+                "fullscreen" => Input::Foreground(Target::FullscreenBlocked),
+                "exception" => Input::Cancel,
+                "enter" => press(&s, VK_RETURN),
+                _ => unreachable!(),
+            };
+            s.handle(r, input, &mut groups)
         };
-        let end = s.handle(r, input, &mut groups).update.changed.unwrap();
+        let end = outcome.update.changed.unwrap();
         assert_eq!((end.phase, end.count), (Phase::Cancelled, 0));
         assert_eq!(groups.active().len(), 1);
         assert_eq!(groups.active()[0].members, [id(3), id(4)]);
@@ -540,5 +546,54 @@ fn lifecycle_interruption_during_enter_forbids_even_a_fully_rechecked_pair() {
     assert_eq!(s.host.checked, [id(1), id(2)]);
     assert_eq!(out.update.changed.unwrap().phase, Phase::Cancelled);
     assert!(groups.active().is_empty());
+    assert_clean(&s);
+}
+
+#[test]
+fn confirmed_loss_without_selection_still_retires_existing_group() {
+    let mut groups = Groups::new();
+    let mut rig = Rig::default();
+    let mut s = rig.session();
+    pair(&mut groups, 2, 3);
+    let (out, change) = s.invalidate(&groups.session(), id(2), &mut groups).unwrap();
+    assert_eq!(out, Outcome::default());
+    assert!(matches!(change, Some(Change::Dissolved(_))));
+    assert!(groups.active().is_empty());
+}
+
+#[test]
+fn confirmed_loss_from_previous_round_still_retires_existing_group() {
+    let mut groups = Groups::new();
+    let source = groups.session();
+    let mut rig = Rig::default();
+    let mut s = rig.session();
+    pair(&mut groups, 2, 3);
+    let old = start(&mut s, &mut groups);
+    let _ = s.handle(old, Input::Cancel, &mut groups);
+    let current = start(&mut s, &mut groups);
+    let (_, change) = s.invalidate(&source, id(2), &mut groups).unwrap();
+    assert!(matches!(change, Some(Change::Dissolved(_))));
+    assert_eq!(s.snapshot().unwrap().round, current);
+    assert!(groups.active().is_empty());
+}
+
+#[test]
+fn foreign_loss_cannot_clear_members_or_expire_the_current_round() {
+    let stale = Groups::new().session();
+    let mut groups = Groups::new();
+    let mut rig = Rig::default();
+    let mut s = rig.session();
+    pair(&mut groups, 2, 3);
+    let round = start(&mut s, &mut groups);
+    s.host.now = 30_000;
+    for n in [1, 2] {
+        let result = s.invalidate(&stale, id(n), &mut groups);
+        assert_eq!(result, Err(GroupError::StaleState));
+    }
+    assert_eq!(s.snapshot().unwrap().round, round);
+    assert_eq!(groups.list_version(), 1);
+    let (out, change) = s.invalidate(&groups.session(), id(2), &mut groups).unwrap();
+    assert_eq!(out.update.changed.unwrap().phase, Phase::Cancelled);
+    assert!(matches!(change, Some(Change::Dissolved(_))));
     assert_clean(&s);
 }

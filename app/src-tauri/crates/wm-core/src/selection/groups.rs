@@ -55,8 +55,13 @@ pub enum GroupError {
     VersionExhausted,
 }
 
+/// 生命周期源接入时绑定，不能在旧回调出队后再从当前目录补取。
+#[derive(Clone)]
+pub struct GroupSession(Arc<()>);
+
 #[derive(Default)]
 pub struct Groups {
+    session: Arc<()>,
     active: Vec<Group>,
     list_version: u64,
 }
@@ -64,6 +69,10 @@ pub struct Groups {
 impl Groups {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn session(&self) -> GroupSession {
+        GroupSession(self.session.clone())
     }
 
     /// 只读，按创建顺序。不得把下标用作操作目标。
@@ -167,7 +176,14 @@ impl Groups {
     }
 
     /// 宿主送入已确认失效的精确实例，与是否正在收集新一轮无关。
-    pub fn invalidate(&mut self, member: WindowInstance) -> Result<Option<Change>, GroupError> {
+    pub fn invalidate(
+        &mut self,
+        source: &GroupSession,
+        member: WindowInstance,
+    ) -> Result<Option<Change>, GroupError> {
+        if !Arc::ptr_eq(&source.0, &self.session) {
+            return Err(GroupError::StaleState);
+        }
         let Some(index) = self.active.iter().position(|g| g.members.contains(&member)) else {
             return Ok(None);
         };
@@ -186,5 +202,26 @@ impl Groups {
         }
         group.revision.version += 1;
         Ok(Change::Removed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{auto_fit_policy::WindowId, selection::Selection};
+
+    #[test]
+    fn loss_propagates_exhaustion_without_partial_commit() {
+        let mut groups = Groups::new();
+        let id = |n| WindowInstance {
+            window_id: WindowId::new(n).unwrap(),
+            generation: 1,
+        };
+        groups.confirm(vec![id(1), id(2)], None).unwrap();
+        groups.list_version = MAX_VERSION;
+        let result = Selection::default().invalidate(0, &groups.session(), id(1), &mut groups);
+        assert_eq!(result, Err(GroupError::VersionExhausted));
+        assert_eq!(groups.list_version(), MAX_VERSION);
+        assert_eq!(groups.active()[0].members, [id(1), id(2)]);
     }
 }

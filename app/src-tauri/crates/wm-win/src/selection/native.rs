@@ -150,6 +150,7 @@ fn terminal(
 }
 
 fn drive(s: &mut Session, groups: &mut Groups) -> Result<Snapshot, Error> {
+    let source = groups.session();
     let first = s
         .host
         .source
@@ -168,6 +169,15 @@ fn drive(s: &mut Session, groups: &mut Groups) -> Result<Snapshot, Error> {
     if initial.phase != Phase::Collecting {
         return Ok(initial);
     }
+    // 独立验证工具只跑一轮，成功前始终是空目录，不应产生已有组的变化。
+    let lost = |s: &mut Session, groups: &mut Groups, old| match s.invalidate(&source, old, groups)
+    {
+        Ok((outcome, None)) => Ok(outcome
+            .update
+            .changed
+            .filter(|snap| snap.phase != Phase::Collecting)),
+        _ => Err(Error::Interrupted),
+    };
     const PROBE_MS: u64 = 250;
     let mut next_probe = s.host.now_ms() + PROBE_MS;
     let mut foreground_thread = None;
@@ -200,7 +210,7 @@ fn drive(s: &mut Session, groups: &mut Groups) -> Result<Snapshot, Error> {
             )?;
         for &(kind, hwnd, _) in &batch.lifecycle {
             if let Some(old) = s.host.source.lifecycle(kind, hwnd, 0, 0) {
-                if let Some(done) = apply(s, groups, round, Input::Lost(old)) {
+                if let Some(done) = lost(s, groups, old)? {
                     return Ok(done);
                 }
             }
@@ -223,7 +233,7 @@ fn drive(s: &mut Session, groups: &mut Groups) -> Result<Snapshot, Error> {
             .sample_at(current, foreground_thread, s.host.policy)
             .map_err(|_| Error::Interrupted)?;
         for old in s.host.source.take_invalidated() {
-            if let Some(done) = apply(s, groups, round, Input::Lost(old)) {
+            if let Some(done) = lost(s, groups, old)? {
                 return Ok(done);
             }
         }

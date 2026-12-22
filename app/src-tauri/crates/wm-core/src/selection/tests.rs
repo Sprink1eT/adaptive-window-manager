@@ -83,7 +83,12 @@ fn step(s: &mut Selection, groups: &mut Groups, data: &Value) -> Update {
         "timer" => Event::Timer {
             deadline_ms: input.as_u64().unwrap(),
         },
-        "lost" => Event::Lost(named(name)),
+        "lost" => {
+            return s
+                .invalidate(at, &groups.session(), named(name), groups)
+                .unwrap()
+                .0
+        }
         "backspace" => Event::Backspace,
         "fullscreenBlocked" => Event::Foreground(Target::FullscreenBlocked),
         "esc" | "exception" | "hintLost" | "deliveryFailed" => Event::Cancel,
@@ -388,13 +393,23 @@ fn invalidation_during_selection_does_not_reset_count_deadline_or_other_groups()
         generation: 2,
         ..id(1)
     };
-    assert_eq!(groups.invalidate(reused), Ok(None));
+    assert_eq!(groups.invalidate(&groups.session(), reused), Ok(None));
     assert_eq!(groups.list_version(), 2);
-    s.apply(snapshot.round, 30, Event::Lost(id(1)), &mut groups);
+    assert_eq!(
+        s.invalidate(30, &groups.session(), id(1), &mut groups)
+            .unwrap()
+            .1,
+        Some(Change::Removed)
+    );
     assert_eq!(groups.active()[0].members, [id(2), id(3)]);
     assert_eq!(groups.active()[0].current, None);
     assert_eq!(groups.dissolve(&a), Err(GroupError::StaleState));
-    s.apply(snapshot.round, 40, Event::Lost(id(3)), &mut groups);
+    assert!(matches!(
+        s.invalidate(40, &groups.session(), id(3), &mut groups)
+            .unwrap()
+            .1,
+        Some(Change::Dissolved(_))
+    ));
     assert_eq!(groups.active()[0].revision, b);
     assert_eq!(groups.list_version(), 4);
     assert_eq!(s.snapshot(), Some(snapshot));
@@ -441,7 +456,7 @@ fn uncertain_recheck_keeps_pair_but_confirmed_loss_returns_stale_and_tombstone()
         )))
     );
     assert!(groups.active().is_empty());
-    assert_eq!(groups.invalidate(id(1)), Ok(None));
+    assert_eq!(groups.invalidate(&groups.session(), id(1)), Ok(None));
     assert_eq!(groups.list_version(), 2);
 }
 
@@ -459,10 +474,29 @@ fn four_groups_limit_is_released_only_by_dissolution() {
         Some(Notice::Full)
     );
     assert!(matches!(
-        groups.invalidate(id(2)),
+        groups.invalidate(&groups.session(), id(2)),
         Ok(Some(Change::Dissolved(_)))
     ));
     create(&mut s, &mut groups, &[1, 3], None);
     assert_eq!(groups.active().len(), 4);
     assert_eq!(groups.list_version(), 7);
+}
+
+#[test]
+fn confirmed_loss_at_selection_deadline_still_retires_existing_group() {
+    let mut groups = Groups::new();
+    let mut s = Selection::default();
+    let key = groups.session();
+    let a = create(&mut s, &mut groups, &[1, 2], None);
+    s.start(20, target("c"), Setup::Ready, &groups);
+    let (end, change) = s.invalidate(30020, &key, id(1), &mut groups).unwrap();
+    assert_eq!(
+        change,
+        Some(Change::Dissolved(GroupRevision {
+            id: a.id,
+            version: 2
+        }))
+    );
+    assert_eq!(end.changed.unwrap().phase, Phase::Cancelled);
+    assert!(groups.active().is_empty());
 }
