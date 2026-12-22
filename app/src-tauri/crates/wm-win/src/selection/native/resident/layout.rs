@@ -3,7 +3,9 @@ use super::super::preview::Preview;
 use super::*;
 use crate::arrange::{self, ArrangePreview};
 use crate::window_snapshot::{WindowIdentity, WindowSnapshot};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE, VK_SPACE};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, VIRTUAL_KEY, VK_ESCAPE, VK_SPACE,
+};
 use wm_core::auto_fit_policy::WindowId;
 use wm_core::layout::Size;
 
@@ -75,7 +77,7 @@ pub(super) fn run(
         .map(|group| group.members.iter().map(|id| id.window_id).collect())
         .collect();
     let mut keys = vec![];
-    if !register_preview_keys(s, &mut keys) {
+    if !register_preview_key(s, &mut keys, VK_ESCAPE) {
         if !unregister(&mut s.backend, keys) {
             return Err(Error::Cleanup);
         }
@@ -106,7 +108,12 @@ pub(super) fn run(
                 return Ok(None);
             }
         };
-        let index = choose(s, g, &plan, &mut preview, &keys, &members, stop)?;
+        // 求解期间仅接收取消，显示预览时才占用空格。
+        if !register_preview_key(s, &mut keys, VK_SPACE) {
+            flash.show("空格键已占用，已取消排布")?;
+            return Ok(None);
+        }
+        let index = choose(s, g, &plan, &mut preview, &keys[2..], &members, stop)?;
         Ok::<_, Error>(index.map(|index| (index, plan, selected)))
     })();
     let closed = preview.close();
@@ -127,21 +134,19 @@ pub(super) fn run(
     flash.show(runtime.confirm(&plan, index, &selected, &stacks, &valid))
 }
 
-fn register_preview_keys(s: &mut Session, keys: &mut Vec<i32>) -> bool {
-    // 无修饰和原组合键都在计算前注册，以免漏掉求解期间的取消。松开修饰键后仍能取消。
+fn register_preview_key(s: &mut Session, keys: &mut Vec<i32>, key: VIRTUAL_KEY) -> bool {
+    // 松开修饰键后仍能操作。
     for modifiers in [0, 3] {
-        for key in [VK_ESCAPE, VK_SPACE] {
-            let id = s.next_id;
-            if id > crate::hotkey::MAX_HOTKEY_ID
-                || s.backend
-                    .register(id, modifiers | u32::from(MOD_NOREPEAT), key.0.into())
-                    .is_err()
-            {
-                return false;
-            }
-            keys.push(id);
-            s.next_id += 1;
+        let id = s.next_id;
+        if id > crate::hotkey::MAX_HOTKEY_ID
+            || s.backend
+                .register(id, modifiers | u32::from(MOD_NOREPEAT), key.0.into())
+                .is_err()
+        {
+            return false;
         }
+        keys.push(id);
+        s.next_id += 1;
     }
     true
 }
@@ -207,8 +212,7 @@ fn choose(
             return Ok(None);
         }
         if let Some(msg) = msg {
-            if ![keys[1], keys[3]].contains(&(msg.wParam.0 as i32))
-                || (msg.lParam.0 >> 16) != VK_SPACE.0 as isize
+            if !keys.contains(&(msg.wParam.0 as i32)) || (msg.lParam.0 >> 16) != VK_SPACE.0 as isize
             {
                 return Ok(None);
             }
