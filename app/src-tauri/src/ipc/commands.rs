@@ -77,7 +77,7 @@ pub fn list_windows(request: serde_json::Value) -> Result<ListWindowsResponse, I
 pub fn group_availability(
     window: tauri::Window,
     runtime: State<'_, ProductionRuntime>,
-) -> Result<&'static str, IpcError> {
+) -> Result<crate::runtime::GroupAvailability, IpcError> {
     require_main_caller(&window)?;
     Ok(runtime.group_availability())
 }
@@ -386,4 +386,18 @@ pub async fn set_settings(
     tauri::async_runtime::spawn_blocking(move || runtime.set_settings_ipc(&request))
         .await
         .map_err(|_| IpcError::internal())?
+}
+
+#[test]
+fn group_availability_contract() {
+    use crate::runtime::GroupAvailability::*;
+    let sample: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../ui/src/ipc/fixtures/group-availability-v1.json"
+    ))
+    .unwrap();
+    assert_eq!(sample["caller"], MAIN_WINDOW_LABEL);
+    assert_eq!(
+        sample["responses"],
+        serde_json::json!([Starting, Ready, Conflict, Unavailable])
+    );
 }

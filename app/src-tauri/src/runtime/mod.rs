@@ -17,6 +17,7 @@ pub mod auto_fit_toast_sync;
 pub mod demo_actions;
 pub mod demo_dispatcher;
 mod groups;
+pub use groups::Availability as GroupAvailability;
 pub mod hotkey_apply;
 pub mod hotkeys;
 pub mod logging;

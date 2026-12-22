@@ -1,0 +1,5 @@
+{
+  "command": "group_availability",
+  "caller": "main",
+  "responses": ["starting", "ready", "conflict", "unavailable"]
+}

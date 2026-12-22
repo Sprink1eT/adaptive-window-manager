@@ -64,3 +64,14 @@ CI 核对 `src-tauri/target/release/bundle/nsis/` 中存在非空的 `*-setup.ex
 ## 历史背景
 
 [任务 71：托盘空壳](../docs/tasks/71-tauri-shell.md)和[任务 73：单实例互斥](../docs/tasks/73-single-instance.md)记录早期实现与当时的隔离验收条件，不是当前功能清单，也不授权启动新版。
+
+## 临时组可用状态（IPC v1 补充）
+
+仅主窗口 `main` 在握手成功后调用 `invoke("group_availability")`，无参数。其他调用方按主窗权限检查拒绝。只返回一个 JSON 字符串，不传成员、句柄或标题。
+
+- `starting` 正在注册，稍后重读。
+- `ready` 热键与标签服务已就绪。
+- `conflict` 全局快捷键注册失败，请检查占用并重启。
+- `unavailable` 服务未启动或已停止。读取失败或未知值按不可用显示。
+
+前后端共用样例见 [group-availability-v1.json](ui/src/ipc/fixtures/group-availability-v1.json)。

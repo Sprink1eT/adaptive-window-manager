@@ -2,10 +2,23 @@
 use super::{LaunchMode, StorePort};
 use super::{Mutex, ProductionRuntime};
 
+#[derive(Clone, Copy, Default, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Availability {
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Starting,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Ready,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Conflict,
+    #[default]
+    Unavailable,
+}
+
 #[derive(Default)]
 pub(super) struct Service {
     worker: Mutex<Option<std::thread::JoinHandle<()>>>,
-    status: Mutex<Option<&'static str>>,
+    status: Mutex<Availability>,
 }
 
 impl Service {
@@ -17,19 +30,19 @@ impl Service {
     }
 
     #[cfg(windows)]
-    fn set(&self, status: &'static str) {
-        *self.status.lock().unwrap_or_else(|e| e.into_inner()) = Some(status);
+    fn set(&self, status: Availability) {
+        *self.status.lock().unwrap_or_else(|e| e.into_inner()) = status;
     }
 }
 
 impl ProductionRuntime {
-    pub fn group_availability(&self) -> &'static str {
-        self.inner
+    pub fn group_availability(&self) -> Availability {
+        *self
+            .inner
             .groups
             .status
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .unwrap_or("unavailable")
     }
 
     // Called only by the normal tray watcher, never by observation fixtures.
@@ -46,16 +59,21 @@ impl ProductionRuntime {
                 return;
             };
             let runtime = self.clone();
-            service.set("starting");
+            service.set(Availability::Starting);
             *slot = std::thread::Builder::new()
                 .name("window-groups".into())
                 .spawn(move || {
                     let service = &runtime.inner.groups;
-                    let result =
-                        run_groups(&apps, || service.set("ready"), || runtime.shutting_down());
+                    let result = run_groups(
+                        &apps,
+                        || service.set(Availability::Ready),
+                        || runtime.shutting_down(),
+                    );
                     service.set(match result {
-                        Err(Error::Rejected(wm_core::selection::Notice::PartialKeys)) => "conflict",
-                        _ => "unavailable",
+                        Err(Error::Rejected(wm_core::selection::Notice::PartialKeys)) => {
+                            Availability::Conflict
+                        }
+                        _ => Availability::Unavailable,
                     });
                     if result.is_err() {
                         crate::append_log("group service unavailable");
@@ -63,7 +81,7 @@ impl ProductionRuntime {
                 })
                 .ok();
             if slot.is_none() {
-                service.set("unavailable");
+                service.set(Availability::Unavailable);
             }
         }
     }
