@@ -14,6 +14,7 @@ const CURRENT: Rect = Rect {
 struct Fake {
     events: RefCell<Vec<(char, WindowIdentity)>>,
     partial: Cell<Option<WindowIdentity>>,
+    unknown: Cell<bool>,
     restore_failure: Cell<Option<WindowIdentity>>,
     stale: Cell<Option<WindowIdentity>>,
     saved: Cell<bool>,
@@ -72,6 +73,13 @@ impl Desktop for Fake {
         assert!(self.saved.get());
         let identity = snapshot.identity;
         self.events.borrow_mut().push(('w', identity));
+        if self.unknown.get() {
+            return WriteOutcome::FailedAfterChange {
+                stage: crate::window_write::FailedStage::AfterWrite,
+                reason: crate::window_write::WriteRejectReason::UnverifiedFramePair,
+                actual: None,
+            };
+        }
         if self.partial.get() == Some(identity) {
             WriteOutcome::Partial { actual }
         } else {
@@ -82,7 +90,7 @@ impl Desktop for Fake {
         }
     }
 
-    fn restore(&self, snapshot: &WindowSnapshot) -> RestoreOutcome {
+    fn restore(&self, snapshot: &WindowSnapshot, _: Rect) -> RestoreOutcome {
         let identity = snapshot.identity;
         self.events.borrow_mut().push(('r', identity));
         if self.restore_failure.get() == Some(identity) {
@@ -163,4 +171,20 @@ fn changed_minimum_invalidates_the_preview_before_save() {
         ArrangeError::StalePreview
     );
     assert!(desktop.events.borrow().is_empty());
+}
+
+#[test]
+fn unknown_readback_keeps_undo_without_blind_rollback() {
+    let desktop = Fake::default();
+    let selected = [selection(1), selection(2)];
+    let plan = collect(&desktop, &selected, &[], |_| None).unwrap();
+    desktop.unknown.set(true);
+    let out = execute(&desktop, &plan, 0, |_| {
+        desktop.saved.set(true);
+        true
+    })
+    .unwrap();
+    assert!(out.failed.is_some());
+    assert_eq!(out.affected, [selected[0].1]);
+    assert_eq!(*desktop.events.borrow(), [('w', selected[0].1)]);
 }

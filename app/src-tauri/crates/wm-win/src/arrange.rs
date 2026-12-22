@@ -84,7 +84,7 @@ trait Desktop {
     fn monitor(&self, snapshot: &WindowSnapshot) -> Result<MonitorInfo, ArrangeError>;
     fn minimum(&self, snapshot: &WindowSnapshot, monitor: &MonitorInfo) -> Option<Size>;
     fn write(&self, snapshot: &WindowSnapshot, target: Rect) -> WriteOutcome;
-    fn restore(&self, snapshot: &WindowSnapshot) -> RestoreOutcome;
+    fn restore(&self, snapshot: &WindowSnapshot, actual: Rect) -> RestoreOutcome;
 }
 
 /// 选择项由选择源绑定实例身份，首项所在屏为目标。组名单必须完整。
@@ -221,9 +221,15 @@ fn execute(
     if failed.is_some() {
         // 先恢复最后一次尝试的窗口。其余恢复失败也须保留给正式撤销。
         let mut remaining = Vec::new();
-        for snapshot in touched.into_iter().rev() {
-            if !matches!(desktop.restore(snapshot), RestoreOutcome::Succeeded { .. }) {
-                remaining.push(snapshot);
+        for (snapshot, actual) in touched.into_iter().rev() {
+            // 无可信回读或窗口已再次变化时，保留撤销项，避免覆盖新的手调。
+            if !actual.is_some_and(|rect| {
+                matches!(
+                    desktop.restore(snapshot, rect),
+                    RestoreOutcome::Succeeded { .. }
+                )
+            }) {
+                remaining.push((snapshot, actual));
             }
         }
         remaining.reverse();
@@ -233,7 +239,7 @@ fn execute(
         failed,
         affected: touched
             .into_iter()
-            .map(|snapshot| snapshot.identity)
+            .map(|(snapshot, _)| snapshot.identity)
             .collect(),
     })
 }
@@ -242,7 +248,7 @@ fn move_windows<'a>(
     desktop: &impl Desktop,
     preview: &'a ArrangePreview,
     plan: &LayoutCandidate,
-    touched: &mut Vec<&'a WindowSnapshot>,
+    touched: &mut Vec<(&'a WindowSnapshot, Option<Rect>)>,
 ) -> Result<(), ArrangeError> {
     for (&entry, snapshot) in preview.selected.iter().zip(&preview.snapshots) {
         let window = entry.0.window_id;
@@ -256,7 +262,7 @@ fn move_windows<'a>(
         }
         let outcome = desktop.write(snapshot, placement.target);
         if outcome.counts_as_affected() {
-            touched.push(snapshot);
+            touched.push((snapshot, outcome.actual()));
         }
         if !matches!(outcome, WriteOutcome::Succeeded { .. }) {
             return Err(ArrangeError::Write { window, outcome });

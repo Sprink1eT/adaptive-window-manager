@@ -151,8 +151,16 @@ impl Desktop for Windows<'_> {
         )
     }
 
-    fn restore(&self, snapshot: &WindowSnapshot) -> RestoreOutcome {
+    fn restore(&self, snapshot: &WindowSnapshot, actual: Rect) -> RestoreOutcome {
         let (Some(write), Some(restore)) = (self.write_logger, self.restore_logger) else {
+            return RestoreOutcome::Failed {
+                reason: RestoreFailureReason::StateMismatch,
+            };
+        };
+        let Some(current) = snapshot_for_identity(&snapshot.identity)
+            .ok()
+            .filter(|current| permitted(current, self.apps) == Some(actual))
+        else {
             return RestoreOutcome::Failed {
                 reason: RestoreFailureReason::StateMismatch,
             };
@@ -162,7 +170,7 @@ impl Desktop for Windows<'_> {
             &PositionGuard {
                 apps: self.apps,
                 logger: write,
-                expected: None,
+                expected: Some(&current),
             },
             restore,
         )
