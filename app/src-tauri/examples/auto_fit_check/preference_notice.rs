@@ -83,7 +83,7 @@ mod tests {
     fn guard_stops_even_when_no_waiter_remains() {
         let guard = super::super::Guard::default();
         assert!(!guard.observe_notice(Some(1), Some(2), Notice::Destroyed));
-        assert!(guard.healthy());
+        assert!(guard.status().is_ok());
         for (window, notice) in [
             (Some(2), Notice::Geometry(GeometrySource::ManualInProgress)),
             (Some(2), Notice::Geometry(GeometrySource::ManualCompleted)),
@@ -97,7 +97,7 @@ mod tests {
         ] {
             let guard = super::super::Guard::default();
             assert!(!guard.observe_notice(Some(1), window, notice));
-            assert!(!guard.healthy());
+            assert!(guard.status().is_err());
         }
     }
 
@@ -173,5 +173,44 @@ mod tests {
             Notice::Geometry(GeometrySource::ManualInProgress)
         )
         .is_ok());
+    }
+
+    #[test]
+    fn first_rejection_survives_late_notifications_and_write_attempts() {
+        let guard = super::super::Guard::default();
+        assert!(!guard.observe_notice(
+            None,
+            Some(1),
+            Notice::Skipped(ObservationSkipReason::PermissionDenied)
+        ));
+        assert_eq!(guard.status(), Ok(()));
+        assert!(!guard.observe_notice(
+            Some(1),
+            None,
+            Notice::Skipped(ObservationSkipReason::InvalidWindow)
+        ));
+        assert!(!guard.observe_notice(Some(1), Some(1), Notice::Destroyed));
+        assert!(!guard.reject("write_attempt"));
+        assert_eq!(guard.status(), Err("notice_unattributed"));
+    }
+
+    #[test]
+    fn guard_rejects_unknown_or_manual_notices_before_binding() {
+        for (window, notice) in [
+            (None, Notice::Skipped(ObservationSkipReason::InvalidWindow)),
+            (
+                Some(1),
+                Notice::Skipped(ObservationSkipReason::IdentityChanged),
+            ),
+            (Some(1), Notice::Geometry(GeometrySource::ManualInProgress)),
+            (
+                Some(1),
+                Notice::Skipped(ObservationSkipReason::UserInteractingDrag),
+            ),
+        ] {
+            let guard = super::super::Guard::default();
+            assert!(!guard.observe_notice(None, window, notice));
+            assert!(guard.status().is_err());
+        }
     }
 }

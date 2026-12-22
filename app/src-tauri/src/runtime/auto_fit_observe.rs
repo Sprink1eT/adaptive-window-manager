@@ -422,3 +422,42 @@ impl AutoFitObservationHandle for wm_win::window_observation::WindowObservationR
             .unwrap_or(false)
     }
 }
+
+#[test]
+fn acceptance_guard_runs_before_tap_even_when_rejecting() {
+    use std::sync::mpsc;
+    use wm_win::window_observation::{ObservationEvent, ObservationSkipReason};
+    use wm_win::window_snapshot::WindowIdentity;
+
+    struct Reject(mpsc::Sender<&'static str>);
+    impl AcceptanceGuard for Reject {
+        fn admit(&self, _: &ObservationEvent) -> bool {
+            self.0.send("guard").unwrap();
+            false
+        }
+
+        fn before_position_attempt(
+            &self,
+            _: super::production::AcceptanceWrite,
+            _: &WindowIdentity,
+        ) -> bool {
+            unreachable!()
+        }
+    }
+
+    let (log, calls) = mpsc::channel();
+    let (tx, queued) = mpsc::channel();
+    let tx = Arc::new(tx);
+    let sink = ObservationChannelSink {
+        tx: Arc::downgrade(&tx),
+        generation: 1,
+        acceptance_guard: Some(Arc::new(Reject(log.clone()))),
+        tap: Some(Arc::new(move |_| log.send("tap").unwrap())),
+    };
+    sink.on_observation(&ObservationEvent::Skipped {
+        window: None,
+        reason: ObservationSkipReason::InvalidWindow,
+    });
+    assert_eq!(calls.try_iter().collect::<Vec<_>>(), ["guard", "tap"]);
+    assert!(matches!(queued.try_recv(), Err(mpsc::TryRecvError::Empty)));
+}

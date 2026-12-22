@@ -1,7 +1,7 @@
 //! #294 真实手调验收。只在主管持锁、用户配合下运行，永不放行位置写入。
 //! 两次向右小移，每次开始拖动后稍停、再缓慢移动，松手等下一条提示。
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -44,7 +44,7 @@ struct Guard {
     target: OnceLock<OwnedTarget>,
     observed: OnceLock<(ObservedWindow, AppKey)>,
     after_ms: AtomicU64,
-    rejected: AtomicBool,
+    failure: OnceLock<&'static str>,
 }
 
 impl Guard {
@@ -68,34 +68,48 @@ impl Guard {
 
     fn observe_notice<T: Eq>(&self, target: Option<T>, window: Option<T>, notice: Notice) -> bool {
         // 末轮结束后等待方不再取事件，直到观察线程退出仍须同步锁存异常。
-        let reject = match target {
-            Some(known) => check_notice(known, window, notice).is_err(),
-            None => matches!(notice, Notice::Destroyed),
+        let result = match target {
+            Some(known) => check_notice(known, window, notice),
+            // 隐藏建窗在首次 SHOW 前可收到有引用的权限跳过，不能据此绑定实例。
+            None => match (window, notice) {
+                (None, _) => Err("notice_unattributed"),
+                (_, Notice::Skipped(ObservationSkipReason::PermissionDenied)) => Ok(()),
+                (_, Notice::Skipped(reason)) => Err(reason.reason_code()),
+                _ => Err("unexpected_candidate"),
+            },
         };
-        if reject {
-            self.rejected.store(true, Ordering::Release);
+        if let Err(reason) = result {
+            self.reject(reason);
         }
         false
     }
 
-    fn healthy(&self) -> bool {
-        !self.rejected.load(Ordering::Acquire)
+    fn reject(&self, reason: &'static str) -> bool {
+        let _ = self.failure.set(reason);
+        false
+    }
+
+    fn status(&self) -> Check<()> {
+        self.failure.get().map_or(Ok(()), |&reason| Err(reason))
     }
 }
 
 impl AcceptanceGuard for Guard {
     fn admit(&self, event: &ObservationEvent) -> bool {
         let target = self.observed.get().map(|(known, _)| *known);
-        let ok = match event {
+        match event {
             ObservationEvent::NewWindowAppeared {
                 window,
                 identity,
                 app_key: Some(app),
                 ..
             } => {
-                window.generation > 0
-                    && self.owned(identity)
-                    && self.observed.set((*window, app.clone())).is_ok()
+                if window.generation == 0 || !self.owned(identity) {
+                    return self.reject("identity");
+                }
+                if self.observed.set((*window, app.clone())).is_err() {
+                    return self.reject("extra_candidate");
+                }
             }
             ObservationEvent::ManualMoveSizeEnded {
                 window,
@@ -105,12 +119,17 @@ impl AcceptanceGuard for Guard {
                 started_at_ms,
                 ..
             } => {
-                self.owned(identity)
-                    && self
+                if !self.owned(identity)
+                    || !self
                         .observed
                         .get()
                         .is_some_and(|(known, key)| known == window && key == app)
-                    && self.take_cycle(*started_at_ms)
+                {
+                    return self.reject("other_manual_activity");
+                }
+                if !self.take_cycle(*started_at_ms) {
+                    return self.reject("manual_cycle");
+                }
             }
             ObservationEvent::GeometryChanged { window, source, .. } => {
                 return self.observe_notice(target, Some(*window), Notice::Geometry(*source))
@@ -121,17 +140,18 @@ impl AcceptanceGuard for Guard {
             ObservationEvent::WindowDestroyed { window } => {
                 return self.observe_notice(target, Some(*window), Notice::Destroyed)
             }
-            _ => false,
-        };
-        if !ok {
-            self.rejected.store(true, Ordering::Release);
+            ObservationEvent::NewWindowAppeared { .. } => {
+                return self.reject("unexpected_candidate")
+            }
+            ObservationEvent::ManualMoveSizeEnded { .. } => {
+                return self.reject("manual_incomplete")
+            }
         }
-        ok && self.healthy()
+        self.status().is_ok()
     }
 
     fn before_position_attempt(&self, _: AcceptanceWrite, _: &WindowIdentity) -> bool {
-        self.rejected.store(true, Ordering::Release);
-        false
+        self.reject("write_attempt")
     }
 }
 
@@ -194,10 +214,8 @@ struct Target<'a> {
 
 impl Target<'_> {
     fn verify(&self, rect: Rect) -> Check<()> {
-        require(
-            self.guard.healthy() && self.owner.still_owned(),
-            "ownership",
-        )?;
+        self.guard.status()?;
+        require(self.owner.still_owned(), "ownership")?;
         let snap = snapshot_for_identity(&self.owner.identity).map_err(|_| "identity")?;
         require(
             current(snap)?.visible == rect
@@ -211,25 +229,18 @@ impl Target<'_> {
         let deadline = Instant::now() + WAIT;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
-            require(
-                !left.is_zero() && self.guard.healthy(),
-                "timeout_or_rejected",
-            )?;
+            self.guard.status()?;
+            require(!left.is_zero(), "manual_timeout")?;
             match self
                 .ctx
                 .events
                 .recv_timeout(left)
                 .map_err(|_| "manual_timeout")?
             {
-                ObservationEvent::GeometryChanged { window, source, .. } => {
-                    check_notice(self.window, Some(window), Notice::Geometry(source))?
-                }
-                ObservationEvent::Skipped { window, reason } => {
-                    check_notice(self.window, window, Notice::Skipped(reason))?
-                }
-                ObservationEvent::WindowDestroyed { window } => {
-                    check_notice(self.window, Some(window), Notice::Destroyed)?
-                }
+                // Guard 先于旁路执行。此处只等待 END，避免两处分类互相覆盖。
+                ObservationEvent::GeometryChanged { .. }
+                | ObservationEvent::Skipped { .. }
+                | ObservationEvent::WindowDestroyed { .. } => {}
                 ObservationEvent::ManualMoveSizeEnded {
                     window,
                     identity,
@@ -278,10 +289,8 @@ impl Target<'_> {
             .as_ref()
             != Some(&expected)
         {
-            require(
-                Instant::now() < deadline && self.guard.healthy(),
-                "manual_not_saved",
-            )?;
+            self.guard.status()?;
+            require(Instant::now() < deadline, "manual_not_saved")?;
             std::thread::sleep(Duration::from_millis(20));
         }
         // 观察旁路早于入队，几何快照早于 sample.finish。已开状态下幂等调用只等
@@ -365,7 +374,8 @@ fn observe(ctx: &Ctx, guard: &Guard, blank: &TestWindow, owner: OwnedTarget) -> 
     let deadline = Instant::now() + SETUP;
     let (window, key) = loop {
         let left = deadline.saturating_duration_since(Instant::now());
-        require(!left.is_zero() && guard.healthy(), "discovery")?;
+        guard.status()?;
+        require(!left.is_zero(), "discovery")?;
         match ctx
             .events
             .recv_timeout(left)
@@ -428,7 +438,7 @@ fn check(ctx: &Ctx, guard: &Guard) -> Check<()> {
     println!("CLEANUP observer={stopped} target={closed}");
     require(stopped && closed, "cleanup")?;
     result?;
-    require(guard.healthy() && depth_is(ctx, 0), "write_attempt")
+    require(depth_is(ctx, 0), "write_attempt")
 }
 
 fn verify() -> Check<()> {
@@ -446,6 +456,8 @@ fn verify() -> Check<()> {
     let result = check(&ctx, &guard);
     let (_, cleaned) = ctx.finish();
     println!("CLEANUP temp={cleaned}");
+    // 停观察并完成清理后再读首因，末轮之后到达的拒绝也不能漏掉。
+    guard.status()?;
     require(cleaned, "temp_cleanup")?;
     result
 }

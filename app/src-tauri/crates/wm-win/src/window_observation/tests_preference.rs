@@ -446,3 +446,101 @@ fn same_rect_location_requires_verified_unchanged_context_for_ready_and_pending_
         }
     }
 }
+
+#[test]
+fn acceptance_untracked_slots_lose_their_origin_on_all_four_skip_paths() {
+    use super::ObservationSkipReason::{ExistingAtStartup, InvalidWindow};
+    use windows::Win32::UI::WindowsAndMessaging::{EVENT_OBJECT_CREATE, EVENT_OBJECT_SHOW};
+
+    // 未建立观察引用前，夹具登记的槽与同进程其他槽对接收方完全相同。
+    for (baseline, reason) in [(true, ExistingAtStartup), (false, InvalidWindow)] {
+        for event in [EVENT_OBJECT_CREATE, EVENT_OBJECT_SHOW] {
+            let mut core = Core::new(super::ObservationConfig::for_process(10), Fake::new());
+            for hwnd in [H1, H2] {
+                core.api.set_pid(hwnd, 10);
+                if baseline {
+                    core.api.top.borrow_mut().push(hwnd);
+                }
+            }
+            core.seed_baseline();
+            let (target, a) = core.dispatch_timed(event, H1, 0, 0, 99_990);
+            let (other, b) = core.dispatch_timed(event, H2, 0, 0, 99_990);
+            assert!(a.is_none() && b.is_none());
+            assert_eq!(
+                target,
+                [ObservationEvent::Skipped {
+                    window: None,
+                    reason
+                }]
+            );
+            assert_eq!(target, other);
+        }
+    }
+}
+
+#[test]
+fn acceptance_bound_target_keeps_its_identity_until_retirement() {
+    use super::ObservationSkipReason::InvalidWindow;
+    use crate::window_snapshot::SnapshotError;
+    use windows::Win32::UI::WindowsAndMessaging::EVENT_OBJECT_CREATE as CREATE;
+
+    let mut core = setup();
+    let _session = enable(&mut core);
+    let target = core.tracked_cloned(H1).unwrap().observed();
+    core.api.queue(H1, Err(SnapshotError::WindowGone));
+    for (hwnd, window) in [(H1, Some(target)), (H2, None)] {
+        let (events, sample) = core.dispatch_timed(CREATE, hwnd, 0, 0, 100_050);
+        assert!(sample.is_none());
+        assert_eq!(
+            events,
+            [ObservationEvent::Skipped {
+                window,
+                reason: InvalidWindow
+            }]
+        );
+    }
+    let (retired, _) = core.dispatch_timed(EVENT_OBJECT_DESTROY, H1, 0, 0, 100_060);
+    assert_eq!(
+        retired,
+        [ObservationEvent::WindowDestroyed { window: target }]
+    );
+    let next = first_new(&core.dispatch_timed(CREATE, H1, 0, 0, 100_070).0);
+    assert_ne!(target, next);
+    assert_eq!(target.app_id, next.app_id);
+    assert_eq!(target.generation + 1, next.generation);
+    assert!(core.start_preferences(target, LIMIT).is_none());
+}
+
+#[test]
+fn acceptance_other_manual_end_can_match_an_ordinary_skip_exactly() {
+    use super::ObservationSkipReason::PermissionDenied;
+    use windows::Win32::UI::WindowsAndMessaging::EVENT_OBJECT_CREATE;
+
+    let mut core = setup();
+    let _session = enable(&mut core);
+    let target = core.tracked_cloned(H1).unwrap();
+    core.api.defaults_for(H2, 10, 100, R1);
+    core.api.queue_app_key(H2, target.app_key.clone());
+    core.api.set_visible(H2, false);
+    let (ordinary, a) = core.dispatch_timed(EVENT_OBJECT_CREATE, H2, 0, 0, 100_020);
+    let other = core.tracked_cloned(H2).unwrap().observed();
+    assert_ne!(target.observed(), other);
+    assert_eq!(target.observed().app_id, other.app_id);
+    assert_eq!(
+        ordinary,
+        [ObservationEvent::Skipped {
+            window: Some(other),
+            reason: PermissionDenied
+        }]
+    );
+
+    // 未收到中间位置通知，结束门禁失败。接收方没有 START，也看不到跳过来自 END。
+    core.api.set_visible(H2, true);
+    let (start, b) = core.dispatch_timed(START, H2, 0, 0, 100_050);
+    core.api.defaults_for(H2, 10, 100, position(150));
+    core.api.set_visible(H2, false);
+    let (manual, c) = core.dispatch_timed(END, H2, 0, 0, 100_090);
+    assert!(a.is_none() && b.is_none() && c.is_none());
+    assert!(start.is_empty());
+    assert_eq!(ordinary, manual);
+}
