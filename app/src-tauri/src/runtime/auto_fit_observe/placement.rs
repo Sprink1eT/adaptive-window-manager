@@ -121,7 +121,7 @@ impl DesktopPlacement {
 }
 
 impl AppRuntime<ProductionWindowBackend, RealStore> {
-    pub(super) fn uses_desktop_placement(&self) -> bool {
+    pub(in crate::runtime) fn uses_desktop_placement(&self) -> bool {
         self.auto_fit_watched_pid().is_none()
     }
 

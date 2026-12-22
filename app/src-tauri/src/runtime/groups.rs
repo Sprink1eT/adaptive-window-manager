@@ -308,6 +308,7 @@ mod layout {
                 let tracking = result.as_ref().ok().and_then(|out| {
                     if out.failed.is_some()
                         || affected.is_empty()
+                        || !self.uses_desktop_placement()
                         || !self.auto_fit_switch().0
                         || !feedback.confirm_applied(&out.readback)
                     {
