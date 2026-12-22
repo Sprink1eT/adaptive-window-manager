@@ -32,6 +32,21 @@ fn main() {
     let dpi_report = verify_pm_v2_at_startup();
     // 启动模式只看本次命令行：验收演示绝不持久化、绝不随自启带入（IC-5）。
     let args: Vec<String> = std::env::args().collect();
+    #[cfg(windows)]
+    if args.iter().skip(1).any(|arg| arg == "--selection-check") {
+        // 显式、有界验收不启动托盘或存储。混合启动、自启、重复实例一律拒绝。
+        let ok = selection_check_requested(&args) && dpi_report.is_pm_v2_verified() && {
+            if let (Ok(Some(_guard)), Ok(targets)) = (
+                wm_win::SingleInstanceGuard::acquire(),
+                std::env::var("AWM_SELECTION_TARGETS"),
+            ) {
+                wm_win::selection::native::run_selection_check(targets).is_ok()
+            } else {
+                false
+            }
+        };
+        std::process::exit(i32::from(!ok));
+    }
     let launch_mode = runtime::parse_launch_mode(&args);
     // 开发授权仅影响本次会话。普通用户的选择在确认托盘就绪后读取。
     let autostart = runtime::launch_args_have_autostart(&args);
@@ -64,6 +79,11 @@ fn main() {
     #[cfg(not(windows))]
     let exit_code = start_tray();
     std::process::exit(exit_code);
+}
+
+#[cfg(windows)]
+fn selection_check_requested(args: &[String]) -> bool {
+    matches!(args,[_,flag] if flag=="--selection-check")
 }
 
 #[cfg(windows)]
@@ -237,6 +257,22 @@ fn run_tray(launch_mode: runtime::LaunchMode, auto_fit_authorized: bool, autosta
 
 #[cfg(all(test, windows))]
 mod tests {
+    #[test]
+    fn selection_check_requires_a_single_explicit_argument() {
+        let args = |s: &str| s.split_whitespace().map(String::from).collect::<Vec<_>>();
+        assert!(super::selection_check_requested(&args(
+            "app --selection-check"
+        )));
+        for invalid in [
+            "app",
+            "app --autostart --selection-check",
+            "app --selection-check --acceptance-demo",
+            "app --selection-check --selection-check",
+        ] {
+            assert!(!super::selection_check_requested(&args(invalid)));
+        }
+    }
+
     use super::{run_with_single_instance, should_prevent_exit};
 
     #[test]

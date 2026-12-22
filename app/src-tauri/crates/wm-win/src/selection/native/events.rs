@@ -20,6 +20,8 @@ struct Foreground {
 pub(super) struct Batch {
     pub lifecycle: Vec<(WinEventKind, HWND, u32)>,
     foreground: Vec<Foreground>,
+    pub pointer: Vec<MSG>,
+    pub ambiguous_key: bool,
 }
 
 impl Batch {
@@ -188,18 +190,24 @@ pub(super) fn wait(ms: u32) -> bool {
 // 不向 DispatchMessage 转交热键或任意 WM_TIMER 回调。只分发提示窗绘制消息。
 pub(super) fn pump(receiver: HWND) -> Option<(Batch, Option<MSG>)> {
     let mut key = None;
+    let mut pointer = vec![];
+    let mut ambiguous = false;
     let mut msg = MSG::default();
     for _ in 0..LIMIT {
         if !unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
-            return (!BROKEN.get()).then(|| (PENDING.take(), key));
+            let mut batch = PENDING.take();
+            batch.pointer = pointer;
+            batch.ambiguous_key = ambiguous;
+            return (!BROKEN.get()).then_some((batch, key));
         }
         match msg.message {
             WM_QUIT | WM_CLOSE => return None,
             WM_HOTKEY if msg.hwnd == receiver => {
                 if key.replace(msg).is_some() {
-                    return None;
+                    ambiguous = true;
                 }
             }
+            WM_MOUSEWHEEL | WM_LBUTTONDOWN | WM_RBUTTONDOWN => pointer.push(msg),
             WM_PAINT | WM_ERASEBKGND => unsafe {
                 DispatchMessageW(&msg);
             },
@@ -221,6 +229,14 @@ pub(super) fn quiet(involved: impl Fn(HWND) -> bool) -> bool {
     !BROKEN.get() && PENDING.with(|q| !q.borrow().interrupts(involved))
 }
 
+// 主动切换会带来预期的前台通知，回读仍必须拒绝同时到达的代次变化。
+pub(super) fn continuous(involved: impl Fn(HWND) -> bool) -> bool {
+    let mut msg = MSG::default();
+    unsafe {
+        let _ = PeekMessageW(&mut msg, None, WM_CLOSE, WM_CLOSE, PM_NOREMOVE);
+    }
+    !BROKEN.get() && PENDING.with(|q| !q.borrow().lifecycle.iter().any(|&(_, h, _)| involved(h)))
+}
 #[cfg(test)]
 mod tests {
     use super::*;

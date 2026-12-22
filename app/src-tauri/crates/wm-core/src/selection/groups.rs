@@ -64,6 +64,7 @@ pub struct Groups {
     session: Arc<()>,
     active: Vec<Group>,
     list_version: u64,
+    retired: bool,
 }
 
 impl Groups {
@@ -84,9 +85,15 @@ impl Groups {
         self.list_version
     }
 
+    /// 包括 Enter 提交时的耗尽。宿主必须在交付终态后销毁目录和所有绑定。
+    pub fn retired(&self) -> bool {
+        self.retired
+    }
+
     fn advance(&mut self) -> Result<(), GroupError> {
         // 每个组的版本始终不超过目录版本，每次提交每组最多前进一步。
         if self.list_version >= MAX_VERSION {
+            self.retired = true;
             return Err(GroupError::VersionExhausted);
         }
         self.list_version += 1;
@@ -223,5 +230,30 @@ mod tests {
         assert_eq!(result, Err(GroupError::VersionExhausted));
         assert_eq!(groups.list_version(), MAX_VERSION);
         assert_eq!(groups.active()[0].members, [id(1), id(2)]);
+    }
+
+    #[test]
+    fn exhausted_enter_must_retire_session_not_restart_it() {
+        use crate::selection::{Event, Phase, Setup, Target};
+        let mut groups = Groups::new();
+        let id = |n| WindowInstance {
+            window_id: WindowId::new(n).unwrap(),
+            generation: 1,
+        };
+        groups.confirm(vec![id(3), id(4)], Some(id(4))).unwrap();
+        let old = groups.active().to_vec();
+        groups.list_version = MAX_VERSION;
+        let mut s = Selection::default();
+        let a = Target::Ordinary(id(1));
+        let b = Target::Protected(id(2));
+        s.start(0, a, Setup::Ready, &groups);
+        s.apply(1, 1, Event::Foreground(b), &mut groups);
+        let checked = [(id(1), a), (id(2), b)].into();
+        let update = s.apply(1, 2, Event::Enter(&checked, Some(id(2))), &mut groups);
+        assert_eq!(update.changed.unwrap().phase, Phase::Cancelled);
+        assert_eq!(groups.active(), old);
+        assert_eq!(groups.list_version(), MAX_VERSION);
+        assert!(groups.retired());
+        assert!(s.start(3, a, Setup::Ready, &groups).changed.is_none());
     }
 }
