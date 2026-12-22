@@ -66,6 +66,21 @@ impl TestWindow {
         )
     }
 
+    /// 系统 STATIC 类不处理拖动。复用带标准非客户区的自建窗类，先隐藏再登记。
+    pub(super) fn create_preference_target() -> Self {
+        Self::create(
+            true,
+            "",
+            "请等 1/2 提示后再拖动。",
+            WS_OVERLAPPEDWINDOW,
+            0,
+            100,
+            100,
+            520,
+            360,
+        )
+    }
+
     /// 托管靶窗先隐藏，核实身份并登记后才显现。
     pub(super) fn create_hosted_target(x: i32, y: i32) -> Self {
         Self::create(

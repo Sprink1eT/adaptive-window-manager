@@ -89,6 +89,11 @@ pub(super) enum Cmd {
         stamp: usize,
         reply: Sender<bool>,
     },
+    PreferenceStep {
+        owner: super::hosted_gate::OwnedTarget,
+        prompt: &'static str,
+        reply: Sender<bool>,
+    },
     DestroyHosted {
         hwnd: usize,
         stamp: usize,
@@ -229,6 +234,19 @@ impl TargetUiThread {
             stamp,
             reply,
         })
+    }
+
+    pub(super) fn preference_step(
+        &self,
+        owner: super::hosted_gate::OwnedTarget,
+        prompt: &'static str,
+    ) -> bool {
+        self.call(|reply| Cmd::PreferenceStep {
+            owner,
+            prompt,
+            reply,
+        })
+        .unwrap_or(false)
     }
 
     pub(super) fn destroy_hosted(&self, hwnd: Wnd, stamp: usize) -> Result<bool, UiCallError> {

@@ -71,6 +71,13 @@ extern "system" {
         param: *mut c_void,
     ) -> *mut c_void;
     fn DestroyWindow(hwnd: *mut c_void) -> i32;
+    fn SetWindowTextW(hwnd: *mut c_void, text: *const u16) -> i32;
+    fn RedrawWindow(
+        hwnd: *mut c_void,
+        rect: *const RectEdges,
+        region: *mut c_void,
+        flags: u32,
+    ) -> i32;
     fn IsWindow(hwnd: *mut c_void) -> i32;
     fn IsWindowVisible(hwnd: *mut c_void) -> i32;
     fn ShowWindow(hwnd: *mut c_void, cmd: i32) -> i32;
@@ -173,6 +180,34 @@ fn execute_command(cmd: Cmd) -> bool {
                     IsWindowVisible(hwnd as *mut c_void) != 0
                 };
             let _ = reply.send(shown);
+            false
+        }
+        Cmd::PreferenceStep {
+            owner,
+            prompt,
+            reply,
+        } => {
+            use windows::Win32::Foundation::HWND;
+            use wm_win::window_snapshot::verify_window_identity;
+            // 在建窗线程再次核实身份与私有实例凭据，沿用提示窗的 WM_PAINT。
+            let hwnd = HWND(owner.hwnd as *mut c_void);
+            let owned = WORKER.with(|state| {
+                state
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|worker| worker.windows.contains(&owner.hwnd))
+            });
+            let updated = owned
+                && owner.still_owned()
+                && verify_window_identity(hwnd, &owner.identity).is_ok()
+                && owner.still_owned()
+                && unsafe { SetWindowTextW(hwnd.0, wide(prompt).as_ptr()) != 0 }
+                && owner.still_owned()
+                && unsafe {
+                    // RDW_INVALIDATE | RDW_UPDATENOW
+                    RedrawWindow(hwnd.0, std::ptr::null(), std::ptr::null_mut(), 0x101) != 0
+                };
+            let _ = reply.send(updated);
             false
         }
         Cmd::DestroyHosted { hwnd, stamp, reply } => {

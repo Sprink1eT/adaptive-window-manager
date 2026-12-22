@@ -160,15 +160,15 @@ impl Drop for Case<'_> {
     }
 }
 
-fn require(condition: bool, stage: &'static str) -> Check<()> {
+pub(super) fn require(condition: bool, stage: &'static str) -> Check<()> {
     condition.then_some(()).ok_or(stage)
 }
 
-fn snapshot(window: &TestWindow) -> Check<WindowSnapshot> {
+pub(super) fn snapshot(window: &TestWindow) -> Check<WindowSnapshot> {
     read_window_snapshot(HWND(window.handle().0)).map_err(|_| "snapshot")
 }
 
-fn current(snapshot: WindowSnapshot) -> Check<FrameBounds> {
+pub(super) fn current(snapshot: WindowSnapshot) -> Check<FrameBounds> {
     match snapshot.frame {
         WindowFrame::Current(frame)
             if snapshot.state == WindowState::Normal && frame.source == FrameSource::Dwm =>
@@ -280,7 +280,7 @@ fn stable(control: &Control, expected: WindowSnapshot) -> Check<()> {
     }
 }
 
-fn depth_is(ctx: &Ctx, depth: u32) -> bool {
+pub(super) fn depth_is(ctx: &Ctx, depth: u32) -> bool {
     ctx.rt()
         .undo_state_ipc()
         .is_ok_and(|state| state.history_depth == depth && state.can_undo == (depth != 0))

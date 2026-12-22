@@ -27,7 +27,7 @@ extern "system" {
 #[derive(Clone, Copy)]
 pub(super) struct OwnedTarget {
     pub(super) identity: WindowIdentity,
-    hwnd: usize,
+    pub(super) hwnd: usize,
     pub(super) stamp: usize,
 }
 

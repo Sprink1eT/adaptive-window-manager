@@ -3,6 +3,7 @@
 //! 仅以只读审计旁路（观察事件/判定结果）统计结果，不另建镜像状态机；
 //! 仅观察本进程自建靶窗（`idProcess` = 本进程），隔离临时库，绝不注入输入。
 //!
+//! `--manual-preference` 仅在主管持有真机锁、已明确约定两次手拖时运行。
 //! 模式：`--auto` 全自动机械验收（见 `phases`）；`--manual-drag` 人工拖动配合。
 #![cfg_attr(not(windows), allow(dead_code))]
 
@@ -33,6 +34,9 @@ mod manual;
 #[cfg(windows)]
 #[path = "auto_fit_check/phases.rs"]
 mod phases;
+#[cfg(windows)]
+#[path = "auto_fit_check/preference.rs"]
+mod preference;
 #[cfg(windows)]
 #[path = "auto_fit_check/prompt_win.rs"]
 mod prompt_win;
@@ -92,7 +96,8 @@ impl TempRootGuard {
             "AdaptiveWM-auto-fit-check-{tag}-{}",
             std::process::id()
         ));
-        std::fs::create_dir_all(&path).expect("创建隔离临时根失败");
+        // 旧进程遗留的同名目录不属于本轮，禁止导入或删除其中的数据。
+        std::fs::create_dir(&path).expect("创建独占临时根失败");
         Self { path }
     }
 
@@ -101,16 +106,24 @@ impl TempRootGuard {
     }
 
     /// 显式删除并核验不存在（主路径收尾用，删除失败即失败项）。
-    pub(crate) fn cleanup_now(&self) -> bool {
+    pub(crate) fn cleanup_now(&mut self) -> bool {
         let _ = std::fs::remove_dir_all(&self.path);
-        !self.path.exists()
+        if matches!(self.path.try_exists(), Ok(false)) {
+            // 不在 Drop 中再次删除可能被他人重建的同名目录。
+            self.path.clear();
+            true
+        } else {
+            false
+        }
     }
 }
 
 #[cfg(windows)]
 impl Drop for TempRootGuard {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.path);
+        if !self.path.as_os_str().is_empty() {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
     }
 }
 
@@ -379,22 +392,19 @@ fn run_auto() -> i32 {
 #[cfg(windows)]
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let code = if args.iter().any(|a| a == "--hosted") {
-        match args
-            .iter()
-            .skip(1)
-            .map(String::as_str)
-            .collect::<Vec<_>>()
-            .as_slice()
-        {
-            ["--auto", "--hosted"] => hosted::run(false),
-            ["--auto", "--hosted", "--reject-offset"] => hosted::run(true),
-            _ => 2,
-        }
-    } else if args.iter().any(|a| a == "--manual-drag") {
-        manual::run()
-    } else {
-        run_auto()
+    let code = match args
+        .iter()
+        .skip(1)
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        ["--manual-preference"] => preference::run(),
+        ["--auto", "--hosted"] => hosted::run(false),
+        ["--auto", "--hosted", "--reject-offset"] => hosted::run(true),
+        ["--manual-drag"] => manual::run(),
+        [] | ["--auto"] => run_auto(),
+        _ => 2,
     };
     std::process::exit(code);
 }
