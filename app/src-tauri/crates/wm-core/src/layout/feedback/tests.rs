@@ -180,3 +180,24 @@ fn tracking_outlives_preview_but_cannot_confirm_a_second_choice() {
     assert_eq!(tracking.report().corrections.movement_px, 2);
     assert_eq!(tracking.report().selection.unwrap().candidate_index, 0);
 }
+
+#[test]
+fn unrelated_changes_and_echoes_do_not_mask_a_later_external_move() {
+    let set = candidates();
+    let placements = &set.candidates()[0].placements;
+    let mut feedback = LayoutFeedback::new(&set);
+    assert!(feedback.record_selection(0));
+    assert!(feedback.confirm_applied(placements));
+    let mut f = feedback.into_tracking().unwrap();
+    let Placement { window, target, .. } = placements[0];
+    assert!(!f.observe_geometry(id(999), target, GeometrySource::Unknown));
+    assert!(!f.observe_geometry(window, target, GeometrySource::Programmatic));
+    let mut r = target;
+    r.x += 5;
+    assert!(f.observe_geometry(window, r, GeometrySource::ManualCompleted));
+    r.x += 100;
+    assert!(!f.observe_geometry(window, r, GeometrySource::Programmatic));
+    r.x += 5;
+    assert!(!f.observe_geometry(window, r, GeometrySource::ManualCompleted));
+    assert_eq!(f.report().corrections.movement_px, 5);
+}

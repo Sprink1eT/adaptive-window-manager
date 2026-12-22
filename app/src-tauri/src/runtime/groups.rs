@@ -123,6 +123,34 @@ mod layout {
         feedback: wm_core::layout::feedback::LayoutFeedback<'static>,
     }
 
+    impl Service {
+        pub(in crate::runtime) fn observe_layout_change(
+            &self,
+            identity: WindowIdentity,
+            rect: Option<wm_core::frame_geometry::Rect>,
+            source: wm_core::auto_fit_policy::GeometrySource,
+        ) {
+            use wm_core::auto_fit_policy::GeometrySource;
+            if !matches!(
+                source,
+                GeometrySource::Programmatic | GeometrySource::Unknown
+            ) {
+                return;
+            }
+            let mut slot = self.feedback.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(t) = slot.as_mut() else { return };
+            let Some((id, _)) = t.members.iter().find(|(_, other)| *other == identity) else {
+                return;
+            };
+            // 排布本身的延迟回声与基线相同，不会打断手调统计。
+            if let Some(rect) = rect {
+                t.feedback.observe_geometry(id.window_id, rect, source);
+            } else {
+                *slot = None;
+            }
+        }
+    }
+
     impl ProductionRuntime {
         /// 仅供本地复核，按最近一次明确选择覆盖，不返回身份、窗口几何或应用名。
         pub fn last_layout_report(&self) -> wm_core::layout::feedback::FeedbackReport {
