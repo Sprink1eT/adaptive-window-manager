@@ -190,7 +190,7 @@ impl<B: SelectionBackend, H: SelectionHost> SelectionSession<B, H> {
                         .map(|&id| (id, self.host.recheck(id)))
                         .collect();
                     if self.host.can_commit() {
-                        Event::Enter(&checked)
+                        Event::Enter(&checked, None)
                     } else {
                         Event::Cancel
                     }

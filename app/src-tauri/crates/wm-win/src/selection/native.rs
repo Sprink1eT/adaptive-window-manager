@@ -119,7 +119,7 @@ fn worker(apps: &[String]) -> Result<Snapshot, Error> {
         sampled: unsafe { GetForegroundWindow() },
     };
     let mut session = SelectionSession::new(&mut receiver, host);
-    let mut groups = vec![];
+    let mut groups = Groups::new();
     let result = drive(&mut session, &mut groups);
     let cleanup = session.shutdown(&mut groups);
     let hint_closed = session.host.hint.close();
