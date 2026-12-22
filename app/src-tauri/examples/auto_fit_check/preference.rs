@@ -25,6 +25,10 @@ use crate::hosted::{current, depth_is, require, snapshot};
 use crate::hosted_gate::OwnedTarget;
 use crate::{idle, Ctx};
 
+#[path = "preference_notice.rs"]
+mod notice;
+use notice::{check_notice, Notice};
+
 type Check<T> = Result<T, &'static str>;
 
 // 仅为人工操作保留余量，非产品参数。单位为 96 DPI 下的逻辑像素。
@@ -97,6 +101,13 @@ impl AcceptanceGuard for Guard {
             }
             // 旁路仍收到原始事件，其他通知无需进入运行时执行任何动作。
             ObservationEvent::GeometryChanged { .. } | ObservationEvent::Skipped { .. } => {
+                return false
+            }
+            ObservationEvent::WindowDestroyed { window }
+                if self.observed.get().is_some_and(|(known, _)| {
+                    check_notice(*known, Some(*window), Notice::Destroyed).is_ok()
+                }) =>
+            {
                 return false
             }
             _ => false,
@@ -199,15 +210,15 @@ impl Target<'_> {
                 .recv_timeout(left)
                 .map_err(|_| "manual_timeout")?
             {
-                ObservationEvent::GeometryChanged {
-                    window,
-                    source: GeometrySource::ManualInProgress,
-                    ..
-                } if window == self.window => {}
-                ObservationEvent::Skipped {
-                    window: Some(window),
-                    reason: ObservationSkipReason::DuplicateEvent,
-                } if window == self.window => {}
+                ObservationEvent::GeometryChanged { window, source, .. } => {
+                    check_notice(self.window, Some(window), Notice::Geometry(source))?
+                }
+                ObservationEvent::Skipped { window, reason } => {
+                    check_notice(self.window, window, Notice::Skipped(reason))?
+                }
+                ObservationEvent::WindowDestroyed { window } => {
+                    check_notice(self.window, Some(window), Notice::Destroyed)?
+                }
                 ObservationEvent::ManualMoveSizeEnded {
                     window,
                     identity,
@@ -231,7 +242,8 @@ impl Target<'_> {
                     )?;
                     return Ok((rect, ended_at_ms));
                 }
-                _ => return Err("unexpected_event"),
+                ObservationEvent::NewWindowAppeared { .. } => return Err("extra_candidate"),
+                ObservationEvent::ManualMoveSizeEnded { .. } => return Err("manual_incomplete"),
             }
         }
     }
