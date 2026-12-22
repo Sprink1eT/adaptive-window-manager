@@ -49,6 +49,9 @@ pub enum Notice {
 impl Target {
     /// 资源申请前与最终进入时共用，拒绝首窗时不能短暂占用模式键。
     pub fn check_first(self, groups: &Groups) -> Result<WindowInstance, Notice> {
+        if groups.retired() {
+            return Err(Notice::Unknown);
+        }
         let id = self.eligible(groups)?;
         if groups.active().len() >= MAX_GROUPS {
             return Err(Notice::Full);

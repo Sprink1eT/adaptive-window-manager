@@ -10,12 +10,40 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 #[derive(Default)]
-pub(super) struct Owned(pub(super) Option<HWND>);
+pub(super) struct Owned(Option<HWND>, usize);
+const GENERATION: windows::core::PCWSTR = w!("AdaptiveWM.Selection.Owner");
+
+fn same_owner(thread: u32, current: u32, expected: usize, actual: usize) -> bool {
+    thread == current && current != 0 && expected != 0 && actual == expected
+}
 
 impl Owned {
+    /// 仅在创建后立即绑定。销毁后即使同线程同句柄也不会继承原代次。
+    pub fn bind(hwnd: HWND) -> Result<Self, Error> {
+        use windows::Win32::Foundation::HANDLE;
+        static NEXT: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
+        let mark = NEXT.lock().ok().and_then(|mut n| {
+            *n = n.checked_add(1)?;
+            Some(*n)
+        });
+        if let Some(mark) = mark {
+            if unsafe { SetPropW(hwnd, GENERATION, HANDLE(mark as _)) }.is_ok() {
+                return Ok(Self(Some(hwnd), mark));
+            }
+        }
+        let _ = unsafe { DestroyWindow(hwnd) };
+        Err(Error::Receiver)
+    }
+
     pub fn live(&self) -> Option<HWND> {
-        self.0
-            .filter(|&hwnd| unsafe { GetWindowThreadProcessId(hwnd, None) == GetCurrentThreadId() })
+        self.0.filter(|&hwnd| unsafe {
+            same_owner(
+                GetWindowThreadProcessId(hwnd, None),
+                GetCurrentThreadId(),
+                self.1,
+                GetPropW(hwnd, GENERATION).0 as usize,
+            )
+        })
     }
 
     pub fn close(&mut self) -> bool {
@@ -63,7 +91,7 @@ impl Receiver {
         }
         .map_err(|_| Error::Receiver)?;
         Ok(Self {
-            window: Owned(Some(hwnd)),
+            window: Owned::bind(hwnd)?,
             failed: vec![],
         })
     }
@@ -106,5 +134,17 @@ impl SelectionBackend for &mut Receiver {
     fn retire_receiver(&mut self, failed_ids: Vec<i32>) -> bool {
         self.failed = failed_ids;
         self.close()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn review_same_thread_reused_slot_is_not_the_previous_owned_window() {
+        assert!(same_owner(9, 9, 4, 4));
+        assert!(!same_owner(9, 9, 4, 5));
+        assert!(!same_owner(9, 9, 4, 0));
+        assert!(!same_owner(8, 9, 4, 4));
     }
 }

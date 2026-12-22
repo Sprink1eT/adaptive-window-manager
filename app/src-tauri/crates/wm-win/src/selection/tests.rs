@@ -74,6 +74,7 @@ struct Host {
     arms: usize,
     fail_timer: bool,
     interrupted: bool,
+    foreground: Option<WindowInstance>,
 }
 
 impl SelectionHost for &mut Host {
@@ -107,8 +108,12 @@ impl SelectionHost for &mut Host {
         !self.fail_timer
     }
 
-    fn can_commit(&self) -> bool {
-        !self.interrupted
+    fn commit_foreground(&mut self) -> Commit {
+        if self.interrupted {
+            Commit::Interrupted
+        } else {
+            Commit::Stable(self.foreground)
+        }
     }
 
     fn stop_timer(&mut self) {
@@ -577,23 +582,5 @@ fn confirmed_loss_from_previous_round_still_retires_existing_group() {
     assert!(groups.active().is_empty());
 }
 
-#[test]
-fn foreign_loss_cannot_clear_members_or_expire_the_current_round() {
-    let stale = Groups::new().session();
-    let mut groups = Groups::new();
-    let mut rig = Rig::default();
-    let mut s = rig.session();
-    pair(&mut groups, 2, 3);
-    let round = start(&mut s, &mut groups);
-    s.host.now = 30_000;
-    for n in [1, 2] {
-        let result = s.invalidate(&stale, id(n), &mut groups);
-        assert_eq!(result, Err(GroupError::StaleState));
-    }
-    assert_eq!(s.snapshot().unwrap().round, round);
-    assert_eq!(groups.list_version(), 1);
-    let (out, change) = s.invalidate(&groups.session(), id(2), &mut groups).unwrap();
-    assert_eq!(out.update.changed.unwrap().phase, Phase::Cancelled);
-    assert!(matches!(change, Some(Change::Dissolved(_))));
-    assert_clean(&s);
-}
+#[path = "resident_tests.rs"]
+mod resident;

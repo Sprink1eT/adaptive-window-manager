@@ -40,6 +40,10 @@ impl WindowIdentity {
         thread != 0 && self.owner.tid == thread
     }
 
+    pub(crate) fn matches_owner(&self, pid: u32, thread: u32, birth: u64) -> bool {
+        self.pid() == pid && self.matches_thread(thread) && self.process_creation_time == birth
+    }
+
     /// 仅供本 crate 内部把已核实身份接回 Win32 调用；绝不对外公开裸 HWND，
     /// 上层（app/src-tauri）只见 `WindowSnapshot` 等安全类型。
     pub(crate) fn hwnd(&self) -> HWND {
