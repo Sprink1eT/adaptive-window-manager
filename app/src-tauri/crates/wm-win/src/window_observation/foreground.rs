@@ -76,6 +76,14 @@ impl ForegroundSource {
         self.slots.active.get(&raw_hwnd(hwnd))?.identity
     }
 
+    pub(crate) fn identity_for(&self, member: WindowInstance) -> Option<WindowIdentity> {
+        self.slots
+            .active
+            .values()
+            .find(|slot| slot.observed().instance_key() == member)?
+            .identity
+    }
+
     pub(crate) fn tracks(&self, hwnd: HWND) -> bool {
         self.slots.active.contains_key(&raw_hwnd(hwnd))
     }
@@ -166,13 +174,7 @@ impl ForegroundSource {
         member: WindowInstance,
         policy: SelectionPolicy<'_>,
     ) -> Target {
-        let Some(identity) = self
-            .slots
-            .active
-            .values()
-            .find(|slot| slot.observed().instance_key() == member)
-            .and_then(|slot| slot.identity)
-        else {
+        let Some(identity) = self.identity_for(member) else {
             return Target::Unknown;
         };
         match self.probe(reader, identity.hwnd(), Some(identity), policy) {

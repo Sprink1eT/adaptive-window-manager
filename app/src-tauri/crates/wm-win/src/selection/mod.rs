@@ -2,6 +2,7 @@
 //! 前台源负责核实 Target；持有整个组目录的独占借用直到 Enter 提交。
 //! 终态交付前先清理并上报未释放键数，脱敏短提示 notice 只在原生侧消费。
 
+mod intent;
 pub mod native;
 
 use crate::hotkey::{HotkeyBackend, MAX_HOTKEY_ID, MIN_HOTKEY_ID};
@@ -36,7 +37,12 @@ pub trait SelectionHost {
     fn arm_timer(&mut self, round: u64, deadline_ms: u64) -> bool;
     fn stop_timer(&mut self);
     /// Enter 的逐窗重验期间若失去提示或窗口代次连续性，提交前必须取消。
-    fn can_commit(&self) -> bool;
+    fn commit_foreground(&mut self) -> Commit;
+}
+
+pub enum Commit {
+    Interrupted,
+    Stable(Option<WindowInstance>),
 }
 
 #[derive(Clone, Copy)]
@@ -207,10 +213,9 @@ impl<B: SelectionBackend, H: SelectionHost> SelectionSession<B, H> {
                         .iter()
                         .map(|&id| (id, self.host.recheck(id)))
                         .collect();
-                    if self.host.can_commit() {
-                        Event::Enter(&checked, None)
-                    } else {
-                        Event::Cancel
+                    match self.host.commit_foreground() {
+                        Commit::Stable(foreground) => Event::Enter(&checked, foreground),
+                        Commit::Interrupted => Event::Cancel,
                     }
                 }
                 Some(VK_ESCAPE) => Event::Cancel,

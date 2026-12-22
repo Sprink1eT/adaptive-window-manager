@@ -190,7 +190,7 @@ impl Hint {
                 None,
             )
             .ok()?;
-            self.window = Owned(Some(hwnd));
+            self.window = Owned::bind(hwnd).ok()?;
             self.bounds = Some(r);
             SetWindowPos(
                 hwnd,

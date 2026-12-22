@@ -1,5 +1,8 @@
-//! #293 独立的一轮。调用方先核验 PMv2，在非 UI 线程等待结果。
-//! 仅用进程内空组目录验证建组，返回脱敏终态后即销毁，不接常驻入口。
+//! #293 单轮验证与跨轮常驻共用同一线程资源和身份复核，均仅显式启用。
+mod resident;
+mod tabs;
+mod targets;
+pub use resident::run_selection_check;
 mod desktop;
 mod events;
 mod hint;
@@ -33,14 +36,41 @@ struct Host<'a> {
     clock: Instant,
     timer: Option<(u64, u64)>,
     sampled: HWND,
+    targets: Option<targets::Targets>,
 }
 
+impl Host<'_> {
+    fn sample(&mut self, h: HWND, thread: Option<u32>) -> Result<Option<Target>, ()> {
+        if self.targets.as_ref().is_some_and(|t| !t.contains(h)) {
+            return Ok(Some(Target::Excluded));
+        }
+        let sample = self.source.sample_at(h, thread, self.policy)?;
+        if let (Some(id), Some(targets)) = (verified(sample), &self.targets) {
+            if !self
+                .source
+                .identity_for(id)
+                .is_some_and(|id| targets.accepts(id))
+            {
+                return Err(());
+            }
+        }
+        Ok(sample)
+    }
+}
 impl SelectionHost for Host<'_> {
     fn now_ms(&self) -> u64 {
         self.clock.elapsed().as_millis() as u64
     }
 
     fn recheck(&mut self, member: WindowInstance) -> Target {
+        if self.targets.as_ref().is_some_and(|t| {
+            !self
+                .source
+                .identity_for(member)
+                .is_some_and(|id| t.accepts(id))
+        }) {
+            return Target::Unknown;
+        }
         self.source.recheck(member, self.policy)
     }
 
@@ -69,20 +99,37 @@ impl SelectionHost for Host<'_> {
         self.timer = None;
     }
 
-    fn can_commit(&self) -> bool {
-        self.hint.visible()
+    fn commit_foreground(&mut self) -> super::Commit {
+        let Ok(sample) = self.sample(self.sampled, None) else {
+            return super::Commit::Interrupted;
+        };
+        if self.hint.visible()
             && events::quiet(|h| h == self.sampled || self.source.tracks(h))
             && unsafe { GetForegroundWindow() } == self.sampled
+            && !matches!(sample, Some(Target::FullscreenBlocked))
+        {
+            super::Commit::Stable(verified(sample))
+        } else {
+            super::Commit::Interrupted
+        }
+    }
+}
+
+fn verified(target: Option<Target>) -> Option<WindowInstance> {
+    match target {
+        Some(Target::Ordinary(id) | Target::Protected(id)) => Some(id),
+        _ => None,
     }
 }
 
 type Session<'a, 'b> = SelectionSession<&'a mut Receiver, Host<'b>>;
 
+static ACTIVE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// 新线程独占消息队列、观察源与接收者。函数同步等待，不能在产品 UI 线程调用。
 /// 任何未确认清理均返回 Cleanup。只有本线程退出后才允许调用方继续。
 pub fn run_once(local_only_apps: Vec<String>) -> Result<Snapshot, Error> {
     // 即使两个调用同时到达，也不能让另一线程短暂再建一套提示和临时键。
-    static ACTIVE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _owner = ACTIVE.try_lock().map_err(|_| Error::Worker)?;
     std::thread::Builder::new()
         .name("selection".into())
@@ -117,6 +164,7 @@ fn worker(apps: &[String]) -> Result<Snapshot, Error> {
         clock: Instant::now(),
         timer: None,
         sampled: unsafe { GetForegroundWindow() },
+        targets: None,
     };
     let mut session = SelectionSession::new(&mut receiver, host);
     let mut groups = Groups::new();
@@ -191,7 +239,10 @@ fn drive(s: &mut Session, groups: &mut Groups) -> Result<Snapshot, Error> {
             return Err(Error::Interrupted);
         }
         let (batch, key) = events::pump(receiver).ok_or(Error::Interrupted)?;
-        if !s.host.hint.visible() || s.backend.window.live() != Some(receiver) {
+        if batch.ambiguous_key
+            || !s.host.hint.visible()
+            || s.backend.window.live() != Some(receiver)
+        {
             return Err(Error::Interrupted);
         }
 
