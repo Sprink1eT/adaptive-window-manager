@@ -6,7 +6,6 @@
 
 | 文件 | 内容 |
 | --- | --- |
-| [process/feature-loop.md](process/feature-loop.md) | 适窗开工：新对话开始与接续提示词 |
 | [process/workflow.md](process/workflow.md) | 从 Issue 到合并：时间盒、风险档、审查、合并与真机验收 |
 | [process/ai-roles.md](process/ai-roles.md) | 角色与职责 |
 | [process/model-tiers.md](process/model-tiers.md) | 选模型的通用原则 |
