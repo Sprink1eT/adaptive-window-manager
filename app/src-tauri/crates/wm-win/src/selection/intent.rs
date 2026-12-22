@@ -93,7 +93,20 @@ pub(super) fn dispatch(
         groups.dissolve(&action.revision)?;
         return Ok(ResultKind::Dissolved);
     }
-    if !matches!(io.check(id),Target::Ordinary(actual)|Target::Protected(actual) if actual==id) {
+    let checked = io.check(id);
+    if let Some(flags) = action.protection {
+        let index = group
+            .members
+            .iter()
+            .position(|&m| m == id)
+            .ok_or(GroupError::MemberNotFound)?;
+        if flags.len() != group.members.len()
+            || flags[index] != matches!(checked, Target::Protected(_))
+        {
+            return Ok(ResultKind::Denied);
+        }
+    }
+    if !matches!(checked,Target::Ordinary(actual)|Target::Protected(actual) if actual==id) {
         return Ok(ResultKind::Denied);
     }
     if action.action == Action::Remove {
@@ -285,5 +298,17 @@ mod tests {
             Err(GroupError::StaleState)
         );
         assert_eq!(g.active(), [first]);
+    }
+
+    #[test]
+    fn review_stale_menu_must_not_remove_after_protection_changed() {
+        let mut g = two();
+        let before = g.active().to_vec();
+        let mut action = Intent::member(&g.active()[1], 0, true).unwrap();
+        action.protection = Some(vec![false, false]);
+        let mut io = fake();
+        assert_eq!(dispatch(&mut g, action, &mut io), Ok(ResultKind::Denied));
+        assert_eq!(g.active(), before);
+        assert!(io.calls.is_empty());
     }
 }

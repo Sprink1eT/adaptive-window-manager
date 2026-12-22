@@ -156,6 +156,9 @@ fn lost(
     Ok(())
 }
 
+mod presentation;
+use presentation::Frame;
+
 fn drive(
     s: &mut Session,
     g: &mut Groups,
@@ -166,6 +169,7 @@ fn drive(
     let source = g.session();
     let mut next = 0;
     let mut thread = None;
+    let mut shown = None;
     while !stop() {
         if s.retired.is_some() || g.retired() {
             return Err(Error::Cleanup);
@@ -204,6 +208,14 @@ fn drive(
                 lost(s, g, &source, id)?;
             }
         }
+        // 先于任何可能跳过同步的短路。消息时间不能证明与后续前台仍属同一次展示。
+        let authorized = s.host.targets.as_ref().unwrap().contains(current);
+        if route.is_err() || !authorized {
+            tabs.withdraw()?;
+            shown = None;
+        } else if batch.foreground_seen() {
+            tabs.discard_input()?;
+        }
         if let Some((round, deadline_ms)) = s.host.timer {
             if !s.host.hint.visible() || route.is_err() {
                 cancel(s, g);
@@ -214,15 +226,12 @@ fn drive(
         if s.retired.is_some() {
             return Err(Error::Cleanup);
         }
-        let intent = if msg.is_none() {
-            tabs.input(&batch.pointer, g)?
-        } else {
-            None
-        };
-        if !batch.foreground_seen()
+
+        if route.is_ok()
+            && !batch.foreground_seen()
             && msg.is_none()
             && batch.pointer.is_empty()
-            && intent.is_none()
+            && !tabs.due()
             && batch.lifecycle.is_empty()
             && next > s.host.now_ms()
         {
@@ -237,15 +246,20 @@ fn drive(
         }
         thread = batch.last_thread().or(thread);
         let Ok(sample) = s.host.sample(current, thread) else {
+            tabs.withdraw()?;
+            shown = None;
             cancel(s, g);
             continue;
         };
         for old in s.host.source.take_invalidated() {
             lost(s, g, &source, old)?;
         }
+        let stable = || (unsafe { GetForegroundWindow() }) == current;
         if !events::quiet(|h| h == current || batch.includes(h) || s.host.source.tracks(h))
-            || unsafe { GetForegroundWindow() } != current
+            || !stable()
         {
+            tabs.withdraw()?;
+            shown = None;
             cancel(s, g);
             continue;
         }
@@ -271,6 +285,28 @@ fn drive(
             g.observe_foreground(foreground)
                 .map_err(|_| Error::Interrupted)?;
         }
+        let frame = Frame {
+            shown,
+            current: foreground,
+            changed: batch.foreground_seen(),
+            stable: events::quiet(|h| h == current || s.host.source.tracks(h)) && stable(),
+            hidden: fullscreen || !s.host.targets.as_ref().unwrap().contains(current),
+        };
+        if frame.hide() {
+            tabs.withdraw()?;
+            shown = None;
+        } else if !frame.accept() {
+            tabs.discard_input()?;
+        }
+        if !frame.stable {
+            cancel(s, g);
+            continue;
+        }
+        let intent = if msg.is_none() && frame.accept() {
+            tabs.input(&batch.pointer, g)?
+        } else {
+            None
+        };
         match key {
             Some(1) if !collecting && s.snapshot().is_none() => {
                 let out = s.start(sample.unwrap_or(Target::Unknown), g);
@@ -306,8 +342,16 @@ fn drive(
         if s.retired.is_some() || g.retired() {
             return Err(Error::Cleanup);
         }
-        let hide = fullscreen || !s.host.targets.as_ref().unwrap().contains(current);
-        tabs.sync(g, &mut s.host, hide)?;
+        if !frame.hide() {
+            if stable() && events::quiet(|h| h == current || s.host.source.tracks(h)) {
+                tabs.sync(g, &mut s.host)?;
+                shown = foreground;
+            }
+            if !stable() || !events::quiet(|h| h == current || s.host.source.tracks(h)) {
+                tabs.withdraw()?;
+                shown = None;
+            }
+        }
         for old in s.host.source.take_invalidated() {
             lost(s, g, &source, old)?;
         }
@@ -351,7 +395,11 @@ impl Access for Host<'_> {
             };
             result = self.source.recheck(id, policy);
         }
-        if !events::quiet(|h| self.source.tracks(h))
+        if !self
+            .targets
+            .as_ref()
+            .is_some_and(|targets| targets.contains(self.sampled))
+            || !events::quiet(|h| self.source.tracks(h))
             || unsafe { GetForegroundWindow() } != self.sampled
         {
             return Target::Unknown;
@@ -419,7 +467,7 @@ impl Flash {
             )
         }
         .map_err(|_| Error::Receiver)?;
-        self.window = Owned(Some(hwnd));
+        self.window = Owned::bind(hwnd)?;
         unsafe {
             SetWindowPos(
                 hwnd,

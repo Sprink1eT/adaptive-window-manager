@@ -48,6 +48,15 @@ impl Anchor {
         let length = (f.width / 4)
             .clamp(scale(124), scale(320))
             .max(scale(44) * count as i32);
+        // 四组共享折叠行时，居中的首组两侧各需容纳两枚标签。
+        // 预留 2 px 间隙；仍需保证每个成员都有可辨认的展开命中区。
+        let length = if self.maximized {
+            length
+                .min(w.width.saturating_sub(8) / 5)
+                .max(scale(44) * count as i32)
+        } else {
+            length
+        };
         let right = w.x.checked_add(w.width)?;
         let bottom = w.y.checked_add(w.height)?;
         let end = f.x.checked_add(f.width)?;
@@ -196,6 +205,22 @@ mod tests {
                 assert!(!occupied.iter().any(|&r| overlaps(r, p.full)));
                 occupied.push(p.full);
             }
+        }
+    }
+    #[test]
+    fn review_four_maximized_pairs_share_a_1280_px_work_area() {
+        let a = Anchor {
+            frame: anchor().work,
+            maximized: true,
+            count: 2,
+            ..anchor()
+        };
+        let mut taken = vec![];
+        for _ in 0..4 {
+            let p = a.place(&taken).expect("四组都应可达");
+            assert!(p.folded);
+            assert!(!taken.iter().any(|&other| overlaps(p.full, other)));
+            taken.push(p.full);
         }
     }
     #[test]

@@ -61,7 +61,7 @@ impl Class {
             )
         }
         .map_err(|_| Error::Receiver)?;
-        Ok(Owned(Some(hwnd)))
+        Owned::bind(hwnd)
     }
     pub fn close(&mut self) -> bool {
         if let Some(instance) = self.0 {
@@ -112,7 +112,6 @@ fn forget(hwnd: HWND) {
 }
 
 pub(super) fn present(hwnd: HWND, r: Rect, paint: &Paint) -> Result<(), Error> {
-    let before = unsafe { GetForegroundWindow() };
     VIEWS.with(|v| v.borrow_mut().insert(hwnd.0 as usize, paint.clone()));
     unsafe {
         SetWindowPos(
@@ -127,7 +126,7 @@ pub(super) fn present(hwnd: HWND, r: Rect, paint: &Paint) -> Result<(), Error> {
         .map_err(|_| Error::Receiver)?;
         if !RedrawWindow(hwnd, None, None, RDW_INVALIDATE | RDW_UPDATENOW).as_bool()
             || !painted(hwnd)
-            || GetForegroundWindow() != before
+            || GetForegroundWindow() == hwnd
         {
             return Err(Error::Receiver);
         }

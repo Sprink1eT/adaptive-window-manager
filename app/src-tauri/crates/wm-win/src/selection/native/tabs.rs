@@ -15,6 +15,7 @@ use wm_core::selection::{Group, Groups, Target};
 
 pub(super) struct Tabs {
     entries: Vec<Tab>,
+    remembered: Vec<(wm_core::selection::GroupId, Anchor, Place)>,
     menu: Option<menu::Menu>,
     class: Class,
 }
@@ -98,6 +99,11 @@ impl Tab {
         }
         layout::hit(length, along, self.group.members.len())
     }
+    fn activation(&self, index: usize) -> Option<Intent> {
+        let mut intent = Intent::member(&self.group, index, false)?;
+        intent.protection = Some(self.paint.private.clone());
+        Some(intent)
+    }
     fn input(&mut self, msg: &MSG) -> Option<Intent> {
         let hwnd = self.window.live()?;
         let (point, under) = pointer()?;
@@ -120,7 +126,7 @@ impl Tab {
             }
             WM_LBUTTONDOWN => {
                 self.wheel = Wheel::default();
-                return Intent::member(&self.group, index, false);
+                return self.activation(index);
             }
             WM_MOUSEWHEEL => {
                 let current = self.paint.current.unwrap_or(index);
@@ -135,7 +141,7 @@ impl Tab {
         }
         None
     }
-    fn sync(&mut self, group: &Group, private: Vec<bool>, now: u64) -> Result<(), Error> {
+    fn sync(&mut self, group: &Group, private: Vec<bool>) -> Result<(), Error> {
         let hover = self.hovered();
         let changed = self.group.revision != group.revision || self.paint.private != private;
         if changed || !hover {
@@ -160,7 +166,7 @@ impl Tab {
             paint::present(hwnd, bounds, &paint)?;
             self.bounds = bounds;
             self.paint = paint;
-            self.shown = now as u32;
+            self.shown = monotonic_ms() as u32;
         }
         Ok(())
     }
@@ -170,20 +176,55 @@ impl Tabs {
     pub fn new() -> Result<Self, Error> {
         Ok(Self {
             entries: vec![],
+            remembered: vec![],
             menu: None,
             class: Class::register()?,
         })
     }
     pub fn close(&mut self) -> bool {
+        let clean = self.withdraw().is_ok();
+        self.class.close() && clean
+    }
+
+    pub fn withdraw(&mut self) -> Result<(), Error> {
         let mut ok = self.close_menu();
+        // 仅记可复用的几何，不保留旧输入/窗口或成员信息。重显不因换前台而跳位。
+        if !self.entries.is_empty() {
+            self.remembered = self
+                .entries
+                .iter()
+                .map(|t| (t.group.revision.id.clone(), t.anchor, t.place))
+                .collect();
+        }
         for tab in &mut self.entries {
             ok &= tab.window.close();
         }
         self.entries.clear();
-        self.class.close() && ok
+        if ok {
+            Ok(())
+        } else {
+            Err(Error::Cleanup)
+        }
+    }
+    pub fn discard_input(&mut self) -> Result<(), Error> {
+        if !self.close_menu() {
+            return Err(Error::Cleanup);
+        }
+        let now = monotonic_ms() as u32;
+        for tab in &mut self.entries {
+            tab.shown = now;
+            tab.wheel = Wheel::default();
+            tab.open = None;
+        }
+        Ok(())
     }
     fn close_menu(&mut self) -> bool {
         self.menu.take().is_none_or(|mut menu| menu.window.close())
+    }
+    pub fn due(&self) -> bool {
+        self.entries
+            .iter()
+            .any(|tab| tab.wheel.due != 0 && monotonic_ms() >= tab.wheel.due)
     }
     pub fn input(&mut self, messages: &[MSG], g: &Groups) -> Result<Option<Intent>, Error> {
         if let Some(menu) = &mut self.menu {
@@ -217,7 +258,7 @@ impl Tabs {
                 if tab.wheel.due != 0 && monotonic_ms() >= tab.wheel.due {
                     let wheel = std::mem::take(&mut tab.wheel);
                     if let Some(index) = wheel.preview.filter(|_| tab.hovered()) {
-                        return Intent::member(&tab.group, index, false);
+                        return tab.activation(index);
                     }
                 }
             }
@@ -238,9 +279,10 @@ impl Tabs {
         }
         None
     }
-    pub fn sync(&mut self, g: &Groups, host: &mut Host, hide: bool) -> Result<(), Error> {
+    pub fn sync(&mut self, g: &Groups, host: &mut Host) -> Result<(), Error> {
         let mut old = std::mem::take(&mut self.entries);
-        if !hide {
+        {
+            let remembered = std::mem::take(&mut self.remembered);
             let mut pending = vec![];
             for group in g.active() {
                 let Some(a) = anchor(host, group) else {
@@ -256,21 +298,33 @@ impl Tabs {
                     .iter()
                     .position(|t| t.group.revision.id == group.revision.id)
                     .map(|index| old.remove(index));
-                pending.push((group, a, private, tab));
+                let cached = remembered
+                    .iter()
+                    .find(|(id, old, _)| *id == group.revision.id && *old == a)
+                    .map(|(_, _, place)| *place);
+                pending.push((group, a, private, tab, cached));
             }
             // 悬停者先锁定，已有且几何未变者其次，最后才为新建或移动后的窗口找空位。
-            pending.sort_by_key(|(_, a, _, tab)| match tab {
+            pending.sort_by_key(|(_, a, _, tab, cached)| match tab {
+                None if cached.is_some() => 1,
                 Some(t) if t.hovered() => 0,
                 Some(t) if t.anchor == *a => 1,
                 _ => 2,
             });
             let mut occupied = vec![];
-            for (group, a, private, tab) in pending {
+            for (group, a, private, tab, cached) in pending {
                 let keep = tab.as_ref().filter(|t| t.hovered() || t.anchor == a);
-                let place = keep
+                let Some(place) = keep
                     .map(|t| t.place)
+                    .or(cached)
                     .or_else(|| a.place(&occupied))
-                    .ok_or(Error::Receiver)?;
+                else {
+                    // 无合法空间只撤本组的标签和待定输入，不终止目录或影响其他组。
+                    if let Some(t) = tab {
+                        old.push(t);
+                    }
+                    continue;
+                };
                 occupied.push(place.full);
                 let mut tab = if let Some(mut t) = tab {
                     if keep_position(&t, a) {
@@ -291,7 +345,7 @@ impl Tabs {
                         wheel: Wheel::default(),
                     }
                 };
-                tab.sync(group, private, monotonic_ms())?;
+                tab.sync(group, private)?;
                 self.entries.push(tab);
             }
         }
