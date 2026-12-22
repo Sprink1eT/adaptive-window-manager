@@ -350,6 +350,13 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = manual::WriteCutoffs::new();
         #[cfg(windows)]
+        self.inner
+            .groups
+            .feedback
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        #[cfg(windows)]
         if !self.retire_observer() {
             return false;
         }

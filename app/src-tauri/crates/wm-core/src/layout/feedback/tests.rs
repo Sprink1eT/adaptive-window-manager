@@ -159,3 +159,24 @@ fn offline_comparison_can_compare_correction_cost_without_reranking() {
     assert_eq!(alternative.report().corrections.movement_px, 2);
     assert_eq!(alternative.report().corrections.resize_px, 0);
 }
+
+#[test]
+fn tracking_outlives_preview_but_cannot_confirm_a_second_choice() {
+    let (mut tracking, original) = {
+        let set = candidates();
+        let mut feedback = LayoutFeedback::new(&set);
+        let placements = &set.candidates()[0].placements;
+        assert!(feedback.record_selection(0));
+        assert!(feedback.confirm_applied(placements));
+        (feedback.into_tracking().unwrap(), placements[0])
+    };
+    assert!(!tracking.record_selection(1));
+    assert!(!tracking.confirm_applied(&[original]));
+    let moved = Rect {
+        x: original.target.x + 2,
+        ..original.target
+    };
+    assert!(tracking.observe_geometry(original.window, moved, GeometrySource::ManualCompleted));
+    assert_eq!(tracking.report().corrections.movement_px, 2);
+    assert_eq!(tracking.report().selection.unwrap().candidate_index, 0);
+}

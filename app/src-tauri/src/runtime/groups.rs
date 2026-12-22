@@ -19,6 +19,8 @@ pub enum Availability {
 pub(super) struct Service {
     worker: Mutex<Option<std::thread::JoinHandle<()>>>,
     status: Mutex<Availability>,
+    #[cfg(windows)]
+    pub(super) feedback: Mutex<Option<layout::Tracking>>,
 }
 
 impl Service {
@@ -100,6 +102,51 @@ mod layout {
     use wm_win::window_snapshot::{WindowIdentity, WindowSnapshot};
     use wm_win::window_write::{WindowWriteLogEntry, WindowWriteLogger};
 
+    pub(in crate::runtime) struct Tracking {
+        group: u64,
+        since: u64,
+        members: Vec<(WindowInstance, WindowIdentity)>,
+        feedback: wm_core::layout::feedback::LayoutFeedback<'static>,
+    }
+
+    impl ProductionRuntime {
+        pub(in crate::runtime) fn observe_layout_adjustment(
+            &self,
+            identity: WindowIdentity,
+            started: u64,
+            rect: wm_core::frame_geometry::Rect,
+        ) {
+            let latest = self.lock_undo().latest_group_id();
+            let mut slot = self
+                .inner
+                .groups
+                .feedback
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let Some(tracking) = slot.as_mut() else {
+                return;
+            };
+            if Some(tracking.group) != latest || started.saturating_sub(tracking.since) > 60_000 {
+                *slot = None;
+                return;
+            }
+            if started <= tracking.since {
+                return;
+            }
+            if let Some((id, _)) = tracking
+                .members
+                .iter()
+                .find(|(_, other)| *other == identity)
+            {
+                tracking.feedback.observe_geometry(
+                    id.window_id,
+                    rect,
+                    wm_core::auto_fit_policy::GeometrySource::ManualCompleted,
+                );
+            }
+        }
+    }
+
     struct Guard<'a>(&'a ProductionRuntime, &'a dyn Fn() -> bool);
     impl WindowWriteLogger for Guard<'_> {
         fn before_position_attempt(&self, _: &WindowIdentity) -> bool {
@@ -153,6 +200,8 @@ mod layout {
             if !stable() {
                 return "窗口已变化，已取消";
             }
+            let mut feedback = plan.feedback();
+            feedback.record_selection(index);
             let mut pending = None;
             let mut marks = vec![];
             let guard = Guard(self, stable);
@@ -201,7 +250,29 @@ mod layout {
                     return "无法完成撤销记录";
                 }
                 let state = undo.undo_state();
+                let latest = undo.latest_group_id();
                 drop(undo);
+                let tracking = result.as_ref().ok().and_then(|out| {
+                    if out.failed.is_some()
+                        || affected.is_empty()
+                        || !self.auto_fit_switch().0
+                        || !feedback.confirm_applied(&out.readback)
+                    {
+                        return None;
+                    }
+                    Some(Tracking {
+                        group: latest?,
+                        since: self.inner.windows.tick_ms(),
+                        members: selected.to_vec(),
+                        feedback: feedback.into_tracking()?,
+                    })
+                });
+                *self
+                    .inner
+                    .groups
+                    .feedback
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = tracking;
                 drop(_serial);
                 self.emit_undo_state(&state);
             }
