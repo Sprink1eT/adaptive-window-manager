@@ -18,16 +18,16 @@ impl Guard {
         bound: bool,
     ) -> bool {
         use WinEventKind::{Created, MoveSizeEnd, MoveSizeStart};
-        // 隐藏 CREATE 可早于登记，此时仅允许既有夹具门禁继续核实带引用的跳过。
-        if !bound
-            && self.target.get().is_none()
-            && input.kind == Created
-            && input.skipped == Some(ObservationSkipReason::PermissionDenied)
-        {
-            return match input.hidden_create {
-                Some(window) if self.hidden_create.set(window).is_ok() => false,
-                _ => self.reject("permission_denied_hidden_create"),
-            };
+        // 只有核实的隐藏 CREATE 可等待首次显示。目标 SHOW 被拒须在旁路前锁存。
+        if !bound && input.skipped == Some(ObservationSkipReason::PermissionDenied) {
+            let pending = input.kind == Created && target.is_none() && self.target.get().is_none();
+            if pending || target == Some(true) {
+                return match (input.kind, input.hidden_create) {
+                    (Created, Some(window)) if self.hidden_create.set(window).is_ok() => false,
+                    _ if pending => self.reject("permission_denied_hidden_create"),
+                    _ => self.reject("permission_denied_target"),
+                };
+            }
         }
         let Some(target) = target else {
             return self.reject(
@@ -375,6 +375,29 @@ mod tests {
         assert_eq!(guard.status(), Ok(()));
         create_helper();
         assert_eq!(guard.status(), Err("permission_denied_hidden_create"));
+    }
+
+    #[test]
+    fn known_target_denial_before_binding_survives_the_tap() {
+        for kind in [WinEventKind::Shown, WinEventKind::Created] {
+            let input = AcceptanceInput {
+                kind,
+                skipped: Some(ObservationSkipReason::PermissionDenied),
+                started_at_ms: None,
+                hidden_create: None,
+                is_target: &|_, _| unreachable!(),
+            };
+            for (target, expected) in [(true, Err("permission_denied_target")), (false, Ok(()))] {
+                let guard = Guard::default();
+                assert!(!guard.check_input(&input, Some(target), false));
+                assert!(!guard.observe_notice(
+                    None,
+                    Some(1),
+                    Notice::Skipped(ObservationSkipReason::PermissionDenied)
+                ));
+                assert_eq!(guard.status(), expected);
+            }
+        }
     }
 
     #[test]
