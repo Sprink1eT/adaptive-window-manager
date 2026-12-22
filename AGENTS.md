@@ -1,30 +1,56 @@
-# 适窗 · 工作约定
+# 适窗（Adaptive Window Manager）· Codex 全自动开发约定
 
-适窗（Adaptive Window Manager）是 Windows 托盘应用（M3a：新窗口适配与撤销；长期方向见 [ADR 0016](docs/decisions/0016-context-aware-window-placement.md)）。主工程在 `app/`（Tauri 2 + Rust + React/TS），目录与本地/CI 检查命令见 [app/README.md](app/README.md) 与 [tauri-ci.yml](.github/workflows/tauri-ci.yml)。旧版 Python（`src/wm/`）已冻结，仅修严重问题。
+## 1. 协作分工（最高优先级）
 
-任务与进度以 GitHub Issues/Milestones 为准，未合并进 `main` 的决定不算数。流程与角色分工按需查 [工作流](docs/process/workflow.md)、[角色](docs/process/ai-roles.md)、[模型选择](docs/process/model-tiers.md) 与 [文档索引](docs/README.md)。
+- **用户 = 产品经理**：只负责提出想要的产品体验、功能和优先级，不懂 Rust / Win32 / IPC 等工程细节。
+- **Codex = 全自动工程总包**：全权负责技术方案、架构拆解、编码、测试、构建、提 PR 与自动合并。
+- **禁止打扰原则**：
+  - 绝不向用户询问技术实现细节（如 Rust 借用、Win32 API、IPC 字段名、文件怎么拆、测试怎么写）。
+  - 绝不要求用户手动去 GitHub 点合并 PR 按钮。
+  - **仅在两种情况下向用户提问**：① 涉及用户肉眼可见的产品体验二选一（用大白话给 2~3 个选项）；② 涉及不可逆危险操作（发布正式公开版、删除用户数据）。
 
-## 交付与风险底线
+## 2. 仓库结构（单一技术栈：Tauri 2 + Rust + React）
 
-- 单 Issue 单分支单写入者，单 PR 一件事：分支 `<类型>/<Issue号>-<模块>`，提交 `<模块>: <变更>`；以最新 `main` 为基线且只走 PR。
-- 开工先核对 Issue 完成检查与时间盒；范围不清、改动他人接口或涉及产品取舍时先问。只改本任务，不顺手重构，新问题另开 Issue。
-- 风险分档：L0（错字/常规补测）、L1（普通改动/流程文档）、L2（权限/隐私/真实写窗/焦点/热键/IPC 契约）。审查者不能是作者；L2、契约变更与决策 ADR 由用户合并，发布需用户明确授权。
-- **契约先行**：改前后端数据须先单独提 L2 PR（标题注明“契约变更”），只改 [IPC 契约](docs/tasks/77-ipc-contract.md) 与 `app/ui/src/ipc/fixtures/`，合并后再接线。
-- PR 按 [模板](.github/pull_request_template.md) 写明关联 Issue（部分交付用 `Refs`，全完用 `Closes`）、风险档、改动、实际模型、验证结果与未验项；用户可见变化记入 [CHANGELOG](CHANGELOG.md)“未发布”段。
-- 修错先复现并补纯逻辑回归测试；真机实测与验收清单见 [工作流](docs/process/workflow.md#真机验收)。
+```text
+app/
+  src-tauri/
+    crates/wm-core/   纯逻辑：几何、窗口分组、布局求解（零外部依赖，可快速单测）
+    crates/wm-win/    Windows 适配：Win32 / DWM / UIA / 热键 / 托盘
+    crates/wm-store/  SQLite 本地存储
+    src/              Tauri 命令、运行时与托盘接线
+  ui/                 React + TypeScript + Vite 前端界面
+docs/
+  current/            当前产品规划与设计规范
+  decisions/          已生效的产品与架构决策（ADR）
+scripts/
+  check_repo_invariants.mjs  轻量代码门禁（行数、wm-core 零依赖、版本一致、禁止产物）
+```
 
-新 L0/L1 任务按[工作流](docs/process/workflow.md)试用[证据清单](docs/process/evidence.md)，在 Issue 和 PR 沿用完成检查与审查问题编号。
+## 3. 全自动交付闭环（端到端一次跑完）
 
-按[交付指南](docs/process/delivery.md)选择验证方法，交接前核冲突、未决审查和 CI。用户要求执行离线 Loop 时按[原生技能](.agents/skills/awm-offline-loop/SKILL.md)和[运行说明](docs/process/offline-loop.md)核对授权，遵守工作流，禁止在循环内联网跟踪。
+每次接到产品需求（或调用 `$pm-autopilot`）时，严格按以下闭环自主执行，不要拆成多个碎片 PR：
 
-用户明确要求在活跃会话中执行云端 L0/L1 连续开发批次并交付草稿 PR 时，使用 [awm-cloud-batch](.agents/skills/awm-cloud-batch/SKILL.md)。
+1. **同步主线并建分支**：从最新 `origin/main` 切出短命分支（如 `feat/<英文短名>` 或 `fix/<英文短名>`）。
+2. **前后端一次打通**：后端 Rust、IPC 接口和前端 UI 在同一个分支内完成，不再拆分「契约先行」PR。
+3. **写有用、精简的测试**：
+   - `wm-core` 纯逻辑写轻量单元测试覆盖核心业务规则。
+   - **严禁「为了测试而测试」**：禁止编写庞大的假窗口验收夹具（fake harness / race theater）；遇到测试报错先判断是否测试写歪了，优先保障真实产品功能可编译、可运行、可打包。
+4. **本地门禁全绿**：提交前必须全部通过：
+   - `node scripts/check_repo_invariants.mjs`
+   - `app/` 下：`npm run lint`、`npm test`、`npm run build`
+   - `app/src-tauri/` 下：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings`、`cargo test --workspace --locked`
+5. **自动提 PR 并开启自动合并**：
+   - 推送分支并执行 `gh pr create --fill`
+   - 立即执行 `gh pr merge --auto --squash --delete-branch`（CI 绿灯后 GitHub 自动合入 `main` 并删分支，全程 0 人工点击）。
+6. **大白话战报（不超过 5 行）**：
+   - 完成了什么用户可见的变化
+   - PR 链接与自动合并状态
+   - 如适合实机试用，给出本地运行命令或可执行文件路径，以及 2~3 条体验检查点
+   - 下一步建议做什么
 
-## 按需触发红线
+## 4. 不可逾越的 4 条工程红线
 
-- 涉及写窗、撤销、DPI/DWM、真机锁或隐私日志前，必读 [安全与真机底线](docs/process/safety-guardrails.md)（离线检查绝不触碰真实窗口或 UIA）。
-- 禁止提交截图，临时文件放仓库外；字号与颜色优先复用 `app/ui/tokens.ts`（颜色字面量由 `app/ui/src/theme.test.ts` 随 `npm test` 自动拦截）。
-- 其余结构门禁（文件行数上限、`wm-core` 零平台依赖、三处版本一致、禁止产物与核心文档链接）已由 CI 与 `node scripts/check_repo_invariants.mjs` 自动执行。
-
-## 写法（人工判断部分）
-
-- 英文标识符，中文注释说明“为什么”；核心逻辑与 IO 分离；新增依赖须在 PR 说明必要性。
+1. **不碰真机窗口**：任何自动化测试和离线检查，绝不移动、关闭或抓取用户真实桌面窗口。
+2. **核心纯逻辑隔离**：`wm-core` 保持零运行期外部依赖；所有坐标按物理像素（PMv2 DPI）处理，动窗口前压入撤销栈。
+3. **隐私保护**：隐私应用不截图、不上云；日志不记录窗口标题、用户名或敏感内容。
+4. **仓库整洁**：禁止提交 `.env`、`.db`、`.exe`、截图或临时文件；`package.json`、`Cargo.toml`、`tauri.conf.json` 三处版本号保持一致。

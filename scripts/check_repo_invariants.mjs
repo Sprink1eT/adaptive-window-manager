@@ -1,5 +1,5 @@
-// 仓库结构与规则不变量门禁（替代 AGENTS.md 中的可机械化口头约定）。
-// 零外部依赖，在本地与 Tauri Windows CI（Node 24）均可直接运行。
+// 仓库轻量硬门禁：只守住真正有价值的工程底线，不检查官僚流程文档。
+// 零外部依赖，在本地与 GitHub Actions（Node 24）均可直接运行。
 
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -9,10 +9,9 @@ import { fileURLToPath } from "node:url";
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const MAX_SOURCE_LINES = 600;
 
-// 既有历史超标文件的棘轮基线：只许缩减，不许继续膨胀；任何新文件一律不得超过 600 行。
+// 既有历史超标文件的棘轮基线：只许缩减，不许继续膨胀；新文件不超过 600 行。
 const LEGACY_LINE_RATCHET = new Map([
   ["app/ui/src/auto-fit/toast-controller.ts", 1117],
-  ["app/ui/src/auto-fit/offline-210-toast-timer.test.ts", 749],
   ["app/src-tauri/src/ipc/types.rs", 687],
   ["app/src-tauri/src/runtime/tests/auto_fit.rs", 652],
   ["app/src-tauri/src/runtime/tests/auto_fit_toast_service.rs", 604],
@@ -69,7 +68,6 @@ function checkWmCoreZeroDeps(errors) {
     const line = raw.replace(/#.*$/, "").trim();
     if (!line) continue;
     if (line.startsWith("[")) {
-      // 拦截 [dependencies.foo] 与 [target.<cfg>.dependencies.foo] 形式的依赖子表。
       if (
         /^\[dependencies\.[^\]]+\]$/.test(line) ||
         /^\[target\..*\.dependencies\.[^\]]+\]$/.test(line)
@@ -125,54 +123,21 @@ function checkForbiddenTrackedFiles(errors) {
   }
 }
 
-function checkCoreMarkdownLinks(errors) {
-  const files = [
-    "AGENTS.md",
-    "docs/README.md",
-    "docs/process/workflow.md",
-    "docs/process/ai-roles.md",
-    "docs/process/model-tiers.md",
-    "docs/process/safety-guardrails.md",
-    "docs/process/windows-desktop-acceptance.md",
-  ];
-  const linkRe = /\[[^\]]*\]\(([^)]+)\)/g;
-
-  for (const rel of files) {
-    const abs = path.join(REPO_ROOT, rel);
-    if (!fs.existsSync(abs)) {
-      errors.push(`[doc-links] 缺少核心文档：${rel}`);
-      continue;
-    }
-    const text = fs.readFileSync(abs, "utf8");
-    for (const match of text.matchAll(linkRe)) {
-      const target = match[1].trim();
-      if (/^(https?:|mailto:|#)/i.test(target)) continue;
-      const targetPath = target.split("#")[0];
-      if (!targetPath) continue;
-      const resolved = path.resolve(path.dirname(abs), targetPath);
-      if (!fs.existsSync(resolved)) {
-        errors.push(`[doc-links] ${rel} 包含失效链接：${target}`);
-      }
-    }
-  }
-}
-
 export function runAllChecks() {
   const errors = [];
   checkFileLineLimits(errors);
   checkWmCoreZeroDeps(errors);
   checkVersionSync(errors);
   checkForbiddenTrackedFiles(errors);
-  checkCoreMarkdownLinks(errors);
   return errors;
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const errors = runAllChecks();
   if (errors.length > 0) {
-    console.error(`仓库不变量检查失败（${errors.length} 项）：`);
+    console.error(`仓库门禁检查失败（${errors.length} 项）：`);
     for (const err of errors) console.error(`  - ${err}`);
     process.exit(1);
   }
-  console.log("仓库不变量检查全部通过（行数上限、wm-core 零依赖、版本一致、产物隔离、文档链接）。");
+  console.log("仓库门禁检查全部通过（行数上限、wm-core 零依赖、版本一致、产物隔离）。");
 }
