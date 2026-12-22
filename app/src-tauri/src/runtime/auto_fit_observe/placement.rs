@@ -212,6 +212,14 @@ impl AppRuntime<ProductionWindowBackend, RealStore> {
                 && snapshot_monitor_info(snapshot)
                     .is_ok_and(|monitor| monitor == plan.desktop.monitor)
                 && plan.desktop.matches(&snapshot.identity)
+                && self
+                    .inner
+                    .windows
+                    .snapshot_by_identity(&snapshot.identity)
+                    .as_ref()
+                    == Some(snapshot)
+                && self.auto_fit_wait_state(window)
+                    == wm_core::auto_fit_policy::WaitInteractionState::NoInteraction
         };
         let readback_clear = |rect: Rect| {
             rect_fully_inside(rect, plan.desktop.monitor.work_area)

@@ -551,3 +551,40 @@ fn long_auto_fit_does_not_let_delayed_manual_end_replace_the_seed() {
         }
     }
 }
+
+#[test]
+fn placement_context_changed_during_mark_cancels_without_undo_or_write() {
+    use crate::runtime::auto_fit::prewrite::PlacementCheck;
+    let (rt, rig) = build_runtime(LaunchMode::Normal, false);
+    seed_record(&*rig.store, "mon_main");
+    arm(&rig);
+    assert!(rt.set_auto_fit_dev_enabled(true));
+    let pending = discover(&rt, 1).unwrap();
+    let changed = std::cell::Cell::new(false);
+    let committed = std::cell::Cell::new(None);
+    rt.auto_fit_prewrite_inner(
+        pending,
+        || WaitInteractionState::NoInteraction,
+        |_| {
+            changed.set(true);
+            Some(|will_write| committed.set(Some(will_write)))
+        },
+        Some(PlacementCheck {
+            started_ms: 0,
+            deadline_ms: u64::MAX,
+            verify: &|_| !changed.get(),
+            readback_clear: &|_| true,
+        }),
+    );
+    assert_eq!(committed.get(), Some(false));
+    assert!(rig
+        .windows
+        .state
+        .lock()
+        .unwrap()
+        .write_no_restore_calls
+        .is_empty());
+    let undo = rt.undo_state_ipc().unwrap();
+    assert_eq!((undo.history_depth, undo.active_item_count), (0, 0));
+    assert!(rig.logger.contains("placement_context_changed"));
+}

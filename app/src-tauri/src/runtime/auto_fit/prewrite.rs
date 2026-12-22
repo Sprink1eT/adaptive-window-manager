@@ -269,9 +269,6 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
             if self.inner.windows.tick_ms() >= check.deadline_ms {
                 return skip("placement_deadline");
             }
-            if !(check.verify)(&snapshot) {
-                return skip("placement_context_changed");
-            }
         }
         // 适配尺寸按所属屏 DPI 换算逻辑像素留痕（无 DPI 整字段省略，见契约）。
         let fitted_dpi = self
@@ -293,6 +290,14 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
             let _ = self.lock_undo().finish_fit(&token, &identity, false);
             return skip("interaction_unknown");
         };
+        // 登记撤销与询问观察器均可能耗时。留到标记后再核实桌面，避免使用过时的遮挡关系。
+        if let Some(check) = &ctx.placement {
+            if self.inner.windows.tick_ms() >= check.deadline_ms || !(check.verify)(&snapshot) {
+                finish_mark(false);
+                let _ = self.lock_undo().finish_fit(&token, &identity, false);
+                return skip("placement_context_changed");
+            }
+        }
         // 标记也可能等待外部响应。最后一次准入后视作在途，退出须等其撤销收尾。
         if !self.eligible_since_resume(ctx.appeared_at_ms) {
             finish_mark(false);
