@@ -47,7 +47,16 @@ impl Objective {
         slots: &[Slot],
         budget: &mut Budget,
     ) -> Result<Self, LayoutError> {
-        budget.spend(slots.len().saturating_mul(slots.len()))?;
+        // 相对位置弧随槽位数平方增长。按一个稠密网络的尺度预留预算，
+        // 在分配网络前拦下过大的输入。
+        let count = slots.len();
+        let members = slots.iter().map(|slot| slot.members.len()).sum::<usize>();
+        budget.spend(
+            count
+                .saturating_mul(count)
+                .saturating_add(members)
+                .saturating_mul(count),
+        )?;
         let goals: Vec<_> = slots
             .iter()
             .map(|slot| {
@@ -87,7 +96,7 @@ impl Objective {
         // 两轴合计的每个代价项都以当前坐标差和工作区跨度的上界计。
         let distance_limit = 2 * (i128::from(u32::MAX) + i128::from(i32::MAX));
         let count = slots.len() as i128;
-        let members: i128 = goals.iter().map(|goal| goal.starts.len() as i128).sum();
+        let members = members as i128;
         let movement_weight = 1 + distance_limit * count * (count - 1) / 2;
         let balance_weight = movement_weight
             .checked_mul(1 + distance_limit * members)

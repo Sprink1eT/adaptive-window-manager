@@ -85,9 +85,6 @@ impl Branch {
             if exact_balance {
                 objective.require_balanced(&mut network, axis, &self.size_targets);
             }
-            if !network.hard_feasible(budget)? {
-                return Ok(None);
-            }
             objective.apply(&mut network, axis, &self.size_targets);
             let Some(potential) = network.minimize(budget)? else {
                 return Ok(None);

@@ -107,6 +107,9 @@ impl Slot {
             height: 1,
         };
         for member in &members {
+            if member.minimum.is_some_and(|minimum| !minimum.fits(area)) {
+                return Err(LayoutError::MinimumOutsideWorkArea { window: member.id });
+            }
             let size = member.minimum.unwrap_or_else(|| Size::of(member.current));
             minimum.width = minimum.width.max(size.width);
             minimum.height = minimum.height.max(size.height);
@@ -126,10 +129,6 @@ impl Slot {
                 return Err(LayoutError::UnknownMinimumSize { window: window.id });
             }
             slot.fixed = Some(fixed);
-        } else if !slot.minimum.fits(area) {
-            return Err(LayoutError::MinimumOutsideWorkArea {
-                window: slot.members[0].id,
-            });
         }
         Ok(slot)
     }

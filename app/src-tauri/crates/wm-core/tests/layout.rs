@@ -194,6 +194,17 @@ fn infeasible_known_minima_are_not_misreported_as_missing_information() {
 }
 
 #[test]
+fn oversized_stack_reports_the_member_whose_minimum_exceeds_the_work_area() {
+    let area = rect(0, 0, 10, 10);
+    let first = window(1, rect(0, 0, 6, 6), Some(size(6, 6)), None);
+    let second = window(2, first.current, Some(size(11, 2)), None);
+    assert_eq!(
+        solve(area, &[second, first], &[&[id(1), id(2)]]),
+        Err(LayoutError::MinimumOutsideWorkArea { window: id(2) })
+    );
+}
+
+#[test]
 fn three_overlapping_preferences_are_compromised_by_the_minimum_total_size_error() {
     let area = rect(0, 0, 1920, 1040);
     let selected = [
@@ -227,6 +238,46 @@ fn three_overlapping_preferences_are_compromised_by_the_minimum_total_size_error
     assert_eq!(error, 360);
     let reversed: Vec<_> = selected.iter().rev().copied().collect();
     assert_eq!(solve(area, &reversed, &[]).unwrap(), result);
+}
+
+#[test]
+fn four_conflicting_preferred_sizes_finish_within_the_deterministic_budget() {
+    let area = rect(0, 0, 1920, 1040);
+    let selected: Vec<_> = (0..4)
+        .map(|offset| {
+            window(
+                (offset + 1) as u64,
+                rect(80 * offset, 50 * offset, 850, 700),
+                Some(size(300, 250)),
+                Some(size(850, 700)),
+            )
+        })
+        .collect();
+    let result = solve(area, &selected, &[]).unwrap();
+    assert_eq!(result.len(), 4);
+    let mut size_error = 0;
+    for (index, placement) in result.iter().enumerate() {
+        let target = placement.target;
+        assert!(target.x >= 0 && target.x + target.width <= area.width);
+        assert!(target.y >= 0 && target.y + target.height <= area.height);
+        assert!(target.width >= 300 && target.height >= 250);
+        assert!(result[..index]
+            .iter()
+            .all(|previous| separated(previous.target, target)));
+        size_error += (target.width - 850).abs() + (target.height - 700).abs();
+    }
+    assert_eq!(size_error, 720);
+}
+
+#[test]
+fn oversized_search_reports_budget_instead_of_infeasibility() {
+    let selected: Vec<_> = (1..=400)
+        .map(|value| window(value, rect(0, 0, 1, 1), None, None))
+        .collect();
+    assert_eq!(
+        solve(rect(0, 0, 20, 20), &selected, &[]),
+        Err(LayoutError::SearchLimit)
+    );
 }
 
 fn small_rectangles(window: SelectedWindow) -> Vec<Rect> {
