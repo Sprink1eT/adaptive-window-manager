@@ -66,6 +66,18 @@ impl Guard {
         after != 0 && start_ms > after
     }
 
+    fn observe_notice<T: Eq>(&self, target: Option<T>, window: Option<T>, notice: Notice) -> bool {
+        // 末轮结束后等待方不再取事件，直到观察线程退出仍须同步锁存异常。
+        let reject = match target {
+            Some(known) => check_notice(known, window, notice).is_err(),
+            None => matches!(notice, Notice::Destroyed),
+        };
+        if reject {
+            self.rejected.store(true, Ordering::Release);
+        }
+        false
+    }
+
     fn healthy(&self) -> bool {
         !self.rejected.load(Ordering::Acquire)
     }
@@ -73,6 +85,7 @@ impl Guard {
 
 impl AcceptanceGuard for Guard {
     fn admit(&self, event: &ObservationEvent) -> bool {
+        let target = self.observed.get().map(|(known, _)| *known);
         let ok = match event {
             ObservationEvent::NewWindowAppeared {
                 window,
@@ -99,16 +112,14 @@ impl AcceptanceGuard for Guard {
                         .is_some_and(|(known, key)| known == window && key == app)
                     && self.take_cycle(*started_at_ms)
             }
-            // 旁路仍收到原始事件，其他通知无需进入运行时执行任何动作。
-            ObservationEvent::GeometryChanged { .. } | ObservationEvent::Skipped { .. } => {
-                return false
+            ObservationEvent::GeometryChanged { window, source, .. } => {
+                return self.observe_notice(target, Some(*window), Notice::Geometry(*source))
             }
-            ObservationEvent::WindowDestroyed { window }
-                if self.observed.get().is_some_and(|(known, _)| {
-                    check_notice(*known, Some(*window), Notice::Destroyed).is_ok()
-                }) =>
-            {
-                return false
+            ObservationEvent::Skipped { window, reason } => {
+                return self.observe_notice(target, *window, Notice::Skipped(*reason))
+            }
+            ObservationEvent::WindowDestroyed { window } => {
+                return self.observe_notice(target, Some(*window), Notice::Destroyed)
             }
             _ => false,
         };
@@ -411,6 +422,7 @@ fn check(ctx: &Ctx, guard: &Guard) -> Check<()> {
         guard.target.set(owner).map_err(|_| "multiple_targets")?;
         observe(ctx, guard, &blank, owner)
     })();
+    // 停观察会同步等待观察线程退出。随后才销毁靶窗，不给目标销毁通知开例外。
     let stopped = ctx.rt().set_auto_fit_dev_enabled(false);
     let closed = blank.destroy_hosted(guard.target.get().map_or(0, |owner| owner.stamp));
     println!("CLEANUP observer={stopped} target={closed}");

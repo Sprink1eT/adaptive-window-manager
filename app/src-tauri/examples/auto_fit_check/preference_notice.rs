@@ -20,7 +20,16 @@ pub(super) fn check_notice<T: Eq>(target: T, window: Option<T>, notice: Notice) 
         return Err(reason.reason_code());
     }
     if window != target {
-        return Ok(());
+        // 拖回原点时可能没有完成事件，不能等 END 才中止。
+        return match notice {
+            Notice::Geometry(
+                GeometrySource::ManualInProgress | GeometrySource::ManualCompleted,
+            )
+            | Notice::Skipped(ObservationSkipReason::UserInteractingDrag) => {
+                Err("other_manual_activity")
+            }
+            _ => Ok(()),
+        };
     }
     match notice {
         Notice::Skipped(ObservationSkipReason::DuplicateEvent)
@@ -57,6 +66,39 @@ mod tests {
     #[test]
     fn helper_destruction_must_not_end_target_drag() {
         assert!(check_notice(1, Some(2), Notice::Destroyed).is_ok());
+    }
+
+    #[test]
+    fn other_manual_activity_must_stop_without_an_end_event() {
+        for notice in [
+            Notice::Geometry(GeometrySource::ManualInProgress),
+            Notice::Geometry(GeometrySource::ManualCompleted),
+            Notice::Skipped(ObservationSkipReason::UserInteractingDrag),
+        ] {
+            assert!(check_notice(1, Some(2), notice).is_err());
+        }
+    }
+
+    #[test]
+    fn guard_stops_even_when_no_waiter_remains() {
+        let guard = super::super::Guard::default();
+        assert!(!guard.observe_notice(Some(1), Some(2), Notice::Destroyed));
+        assert!(guard.healthy());
+        for (window, notice) in [
+            (Some(2), Notice::Geometry(GeometrySource::ManualInProgress)),
+            (Some(2), Notice::Geometry(GeometrySource::ManualCompleted)),
+            (
+                Some(2),
+                Notice::Skipped(ObservationSkipReason::UserInteractingDrag),
+            ),
+            (None, Notice::Skipped(ObservationSkipReason::DuplicateEvent)),
+            (Some(1), Notice::Geometry(GeometrySource::Unknown)),
+            (Some(1), Notice::Destroyed),
+        ] {
+            let guard = super::super::Guard::default();
+            assert!(!guard.observe_notice(Some(1), window, notice));
+            assert!(!guard.healthy());
+        }
     }
 
     #[test]
