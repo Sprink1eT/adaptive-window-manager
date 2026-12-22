@@ -2,6 +2,14 @@
 use super::{Check, GeometrySource, Guard, ObservationSkipReason, Ordering};
 use wm_win::window_observation::{AcceptanceInput, WinEventKind};
 
+fn skip_code(reason: ObservationSkipReason, target: bool) -> &'static str {
+    match reason {
+        ObservationSkipReason::PermissionDenied if target => "permission_denied_target",
+        ObservationSkipReason::PermissionDenied => "permission_denied_unattributed",
+        _ => reason.reason_code(),
+    }
+}
+
 impl Guard {
     pub(super) fn check_input(
         &self,
@@ -18,14 +26,14 @@ impl Guard {
         {
             return match input.hidden_create {
                 Some(window) if self.hidden_create.set(window).is_ok() => false,
-                _ => self.reject("permission_denied"),
+                _ => self.reject("permission_denied_hidden_create"),
             };
         }
         let Some(target) = target else {
             return self.reject(
                 input
                     .skipped
-                    .map_or("identity_unverifiable", |r| r.reason_code()),
+                    .map_or("identity_unverifiable", |r| skip_code(r, false)),
             );
         };
         if matches!(input.kind, MoveSizeStart | MoveSizeEnd) {
@@ -34,7 +42,7 @@ impl Guard {
             }
             let after = self.after_ms.load(Ordering::Acquire);
             if !bound || after == 0 || input.started_at_ms.is_none_or(|start| start <= after) {
-                return self.reject(input.skipped.map_or("manual_cycle", |r| r.reason_code()));
+                return self.reject(input.skipped.map_or("manual_cycle", |r| skip_code(r, true)));
             }
         }
         bound && !target
@@ -52,7 +60,7 @@ impl Guard {
             // 隐藏建窗在首次 SHOW 前可收到有引用的权限跳过，不能据此绑定实例。
             None => match (window, notice) {
                 (Some(_), Notice::Skipped(ObservationSkipReason::PermissionDenied)) => Ok(()),
-                (_, Notice::Skipped(reason)) => Err(reason.reason_code()),
+                (_, Notice::Skipped(reason)) => Err(skip_code(reason, false)),
                 _ => Err("unexpected_candidate"),
             },
         };
@@ -73,7 +81,7 @@ fn check_notice<T: Eq>(target: T, window: Option<T>, notice: Notice) -> Check<()
     // 生产使用完整 ObservedWindow（含观察令牌及代次）。只忽略明确归属其他实例
     // 的旁路通知；新窗候选与手调结束不经过此分支。
     let window = window.ok_or_else(|| match notice {
-        Notice::Skipped(reason) => reason.reason_code(),
+        Notice::Skipped(reason) => skip_code(reason, false),
         _ => "notice_unattributed",
     })?;
     if let Notice::Skipped(
@@ -103,7 +111,7 @@ fn check_notice<T: Eq>(target: T, window: Option<T>, notice: Notice) -> Check<()
     match notice {
         Notice::Skipped(ObservationSkipReason::DuplicateEvent)
         | Notice::Geometry(GeometrySource::ManualInProgress) => Ok(()),
-        Notice::Skipped(reason) => Err(reason.reason_code()),
+        Notice::Skipped(reason) => Err(skip_code(reason, true)),
         Notice::Geometry(GeometrySource::Unknown) => Err("geometry_unknown"),
         Notice::Geometry(GeometrySource::Programmatic) => Err("geometry_programmatic"),
         Notice::Geometry(GeometrySource::AutoFit) => Err("geometry_fit"),
@@ -342,17 +350,54 @@ mod tests {
             assert!(guard.status().is_err());
         }
     }
+
     #[test]
-    fn unverified_prebind_permission_skip_is_fatal() {
+    fn helper_creation_precedes_observation_and_unknown_input_still_stops() {
         let guard = Guard::default();
-        let input = AcceptanceInput {
+        let watching = std::cell::Cell::new(false);
+        let permission = AcceptanceInput {
             kind: WinEventKind::Created,
             skipped: Some(ObservationSkipReason::PermissionDenied),
             started_at_ms: None,
             hidden_create: None,
             is_target: &|_, _| unreachable!(),
         };
-        assert!(!guard.check_input(&input, None, false));
-        assert_eq!(guard.status(), Err("permission_denied"));
+        let create_helper = || {
+            if watching.get() {
+                guard.check_input(&permission, None, false);
+            }
+        };
+        super::super::start_observer(create_helper, || {
+            watching.set(true);
+            true
+        })
+        .unwrap();
+        assert_eq!(guard.status(), Ok(()));
+        create_helper();
+        assert_eq!(guard.status(), Err("permission_denied_hidden_create"));
+    }
+
+    #[test]
+    fn permission_denials_distinguish_unknown_and_target() {
+        let input = AcceptanceInput {
+            kind: WinEventKind::Shown,
+            skipped: Some(ObservationSkipReason::PermissionDenied),
+            started_at_ms: None,
+            hidden_create: None,
+            is_target: &|_, _| unreachable!(),
+        };
+        let guard = Guard::default();
+        assert!(!guard.check_input(&input, None, true));
+        assert_eq!(guard.status(), Err("permission_denied_unattributed"));
+        let denied = || Notice::Skipped(ObservationSkipReason::PermissionDenied);
+        assert_eq!(
+            check_notice(1, None, denied()),
+            Err("permission_denied_unattributed")
+        );
+        assert_eq!(
+            check_notice(1, Some(1), denied()),
+            Err("permission_denied_target")
+        );
+        assert!(check_notice(1, Some(2), denied()).is_ok());
     }
 }

@@ -419,13 +419,20 @@ fn observe(ctx: &Ctx, guard: &Guard, blank: &TestWindow, owner: OwnedTarget) -> 
     .exercise(visible)
 }
 
+fn start_observer<T>(ui: impl FnOnce() -> T, enable: impl FnOnce() -> bool) -> Check<T> {
+    // 先等命令消息窗就绪，避免将夹具自身的启动通知混入靶窗发现。
+    let ready = ui();
+    require(enable(), "enable")?;
+    Ok(ready)
+}
+
 fn check(ctx: &Ctx, guard: &Guard) -> Check<()> {
     require(
         !ctx.rt().is_auto_fit_dev_enabled() && depth_is(ctx, 0),
         "default_off",
     )?;
-    require(ctx.enable_dev(), "enable")?;
-    let mut blank = TestWindow::create_preference_target();
+    let ui = start_observer(crate::ui_thread::ui_thread, || ctx.enable_dev())?;
+    let mut blank = TestWindow::create_preference_target(ui);
     let result = (|| {
         let hidden = snapshot(&blank)?;
         let owner = OwnedTarget::register(hidden.identity, blank.handle().0 as usize, 1)
