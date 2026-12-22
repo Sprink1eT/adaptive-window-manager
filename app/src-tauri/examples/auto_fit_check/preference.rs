@@ -1,7 +1,7 @@
 //! #294 真实手调验收。只在主管持锁、用户配合下运行，永不放行位置写入。
 //! 两次向右小移，每次开始拖动后稍停、再缓慢移动，松手等下一条提示。
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -39,7 +39,7 @@ const SETUP: Duration = Duration::from_secs(5);
 struct Guard {
     target: OnceLock<OwnedTarget>,
     observed: OnceLock<(ObservedWindow, AppKey)>,
-    awaiting_end: AtomicBool,
+    after_ms: AtomicU64,
     rejected: AtomicBool,
 }
 
@@ -48,6 +48,18 @@ impl Guard {
         self.target
             .get()
             .is_some_and(|target| target.identity == *identity && target.still_owned())
+    }
+
+    fn arm(&self, previous_ms: u64, prompt_ms: u64) -> u64 {
+        let after = previous_ms.max(prompt_ms);
+        self.after_ms.store(after, Ordering::Release);
+        after
+    }
+
+    fn take_cycle(&self, start_ms: u64) -> bool {
+        // 0 表示本轮未开放或已用尽。开始通知可能在提示绘制前发出、绘制后才送达。
+        let after = self.after_ms.swap(0, Ordering::AcqRel);
+        after != 0 && start_ms > after
     }
 
     fn healthy(&self) -> bool {
@@ -73,6 +85,7 @@ impl AcceptanceGuard for Guard {
                 identity,
                 app_key: Some(app),
                 source: GeometrySource::ManualCompleted,
+                started_at_ms,
                 ..
             } => {
                 self.owned(identity)
@@ -80,7 +93,7 @@ impl AcceptanceGuard for Guard {
                         .observed
                         .get()
                         .is_some_and(|(known, key)| known == window && key == app)
-                    && self.awaiting_end.swap(false, Ordering::AcqRel)
+                    && self.take_cycle(*started_at_ms)
             }
             // 旁路仍收到原始事件，其他通知无需进入运行时执行任何动作。
             ObservationEvent::GeometryChanged { .. } | ObservationEvent::Skipped { .. } => {
@@ -116,9 +129,16 @@ fn check_round(
 ) -> Check<()> {
     let position = |rect| {
         let stored = absolute_to_stored(rect, area, dpi)?;
+        // 与手调样本相同，分量分别取整时贴边偏移可能多出一个逻辑像素。
+        let scale = |v| scale_by_dpi(v, dpi, 96);
+        let width = scale(rect.width)?;
+        let height = scale(rect.height)?;
+        if width <= 0 || height <= 0 {
+            return None;
+        }
         Some((
-            scale_by_dpi(stored.offset_x, dpi, 96)?,
-            scale_by_dpi(stored.offset_y, dpi, 96)?,
+            scale(stored.offset_x)?.min(scale(area.width)?.checked_sub(width)?),
+            scale(stored.offset_y)?.min(scale(area.height)?.checked_sub(height)?),
         ))
     };
     let (old_x, old_y) = position(before).ok_or("baseline")?;
@@ -165,7 +185,7 @@ impl Target<'_> {
         )
     }
 
-    fn wait_end(&self, previous_ms: u64) -> Check<(Rect, u64)> {
+    fn wait_end(&self, after_ms: u64) -> Check<(Rect, u64)> {
         let deadline = Instant::now() + WAIT;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
@@ -205,7 +225,7 @@ impl Target<'_> {
                             && identity == self.owner.identity
                             && key == self.key
                             && area == self.monitor.work_area
-                            && started_at_ms > previous_ms
+                            && started_at_ms > after_ms
                             && ended_at_ms >= started_at_ms,
                         "manual_cycle",
                     )?;
@@ -266,16 +286,16 @@ impl Target<'_> {
                     "2/2 请再次按住本窗标题栏，缓慢向右拖约 15 像素。松手后等待自动关闭。"
                 }
             };
-            // 每次只接收一个结束事件。额外手调不能顶替下一轮或覆盖本轮结果。
-            self.guard.awaiting_end.store(true, Ordering::Release);
             require(
                 crate::ui_thread::ui_thread().preference_step(self.owner, prompt),
                 "prompt",
             )?;
+            // 建窗线程同步重绘返回后才按 WinEvent 同源时钟放行，拒绝同一刻度。
+            let after_ms = self.guard.arm(previous_ms, idle::tick_ms());
             println!("READY {prompt}");
-            let (after, end) = self.wait_end(previous_ms)?;
+            let (after, end) = self.wait_end(after_ms)?;
             require(
-                !self.guard.awaiting_end.load(Ordering::Acquire),
+                self.guard.after_ms.load(Ordering::Acquire) == 0,
                 "missing_cycle",
             )?;
             self.wait_processed(after, dpi)?;
@@ -437,6 +457,57 @@ mod tests {
     const FIRST: Rect = Rect { x: -1820, ..START };
     const SECOND: Rect = Rect { x: -1790, ..START };
     const EXPECTED: WeakPreference = WeakPreference::Position { x: 140, y: 100 };
+
+    #[test]
+    fn start_must_follow_prompt_and_previous_end() {
+        for (previous, prompt) in [(0, 100), (120, 160), (170, 160)] {
+            let guard = Guard::default();
+            let accepts = |start: u64| {
+                guard.arm(previous, prompt);
+                guard.take_cycle(start)
+            };
+            assert!(!guard.take_cycle(prompt + 1));
+            assert!(!accepts(prompt - 1));
+            assert!(!accepts(prompt));
+            assert!(!accepts(previous));
+            assert!(accepts(previous.max(prompt) + 1));
+            assert!(!guard.take_cycle(previous.max(prompt) + 2));
+        }
+    }
+
+    #[test]
+    fn high_dpi_rounding_keeps_right_and_bottom_edges_inside() {
+        let area = Rect {
+            width: 992,
+            height: 992,
+            ..AREA
+        };
+        let after = Rect {
+            x: area.x + 490,
+            y: area.y + 490,
+            width: 502,
+            height: 502,
+        };
+        let before = Rect {
+            x: after.x - 15,
+            ..after
+        };
+        let matches = |x, y| {
+            check_round(
+                Round::Second,
+                before,
+                after,
+                area,
+                144,
+                Some(WeakPreference::Position { x, y }),
+            )
+            .is_ok()
+        };
+        assert!(matches(326, 326));
+        assert!(!matches(327, 326));
+        assert!(!matches(326, 327));
+        assert!(!matches(327, 327));
+    }
 
     #[test]
     fn first_cannot_publish_and_second_must_match_its_own_logical_position() {

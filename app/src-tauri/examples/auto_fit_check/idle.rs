@@ -32,6 +32,10 @@ extern "system" {
     fn GetTickCount64() -> u64;
 }
 
+pub(super) fn tick_ms() -> u64 {
+    unsafe { GetTickCount64() }
+}
+
 /// 一次空闲等待的脱敏报告（仅毫秒与布尔，查询失败由调用方显式标示）。
 pub(super) struct IdleWaitReport {
     pub(super) satisfied: bool,
@@ -45,7 +49,7 @@ pub(super) struct IdleWaitReport {
 /// `GetTickCount64` 低 32 位对 `dwTime` 做 `wrapping_sub`，天然处理回绕。
 pub(super) fn last_input_age_ms() -> Option<u32> {
     let last = last_input_tick()?;
-    let now = unsafe { GetTickCount64() };
+    let now = tick_ms();
     Some((now as u32).wrapping_sub(last))
 }
 
