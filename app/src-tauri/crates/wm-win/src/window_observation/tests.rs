@@ -498,6 +498,17 @@ fn timed_start_honors_object_child_and_process_filters() {
 }
 
 impl<A: ObservationApi> ObservationCore<A> {
+    pub(super) fn dispatch_timed(
+        &mut self,
+        event: u32,
+        hwnd: HWND,
+        object: i32,
+        child: i32,
+        stamp: u32,
+    ) -> (Vec<ObservationEvent>, Option<super::PendingManualSample>) {
+        self.dispatch_checked(event, hwnd, object, child, stamp, &mut None)
+    }
+
     pub(super) fn timed_event(
         &mut self,
         event: u32,

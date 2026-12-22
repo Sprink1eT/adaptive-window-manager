@@ -16,7 +16,10 @@ impl Guard {
             && input.kind == Created
             && input.skipped == Some(ObservationSkipReason::PermissionDenied)
         {
-            return false;
+            return match input.hidden_create {
+                Some(window) if self.hidden_create.set(window).is_ok() => false,
+                _ => self.reject("permission_denied"),
+            };
         }
         let Some(target) = target else {
             return self.reject(
@@ -121,6 +124,7 @@ mod tests {
             kind,
             started_at_ms,
             skipped: None,
+            hidden_create: None,
             is_target: &|_, _| unreachable!(),
         };
         for kind in [MoveSizeStart, MoveSizeEnd] {
@@ -155,6 +159,7 @@ mod tests {
             kind: WinEventKind::Created,
             started_at_ms: None,
             skipped: Some(ObservationSkipReason::PermissionDenied),
+            hidden_create: None,
             is_target: &|_, _| unreachable!(),
         };
         assert!(guard.check_input(&input, Some(false), true));
@@ -336,5 +341,18 @@ mod tests {
             assert!(!guard.observe_notice(None, window, notice));
             assert!(guard.status().is_err());
         }
+    }
+    #[test]
+    fn unverified_prebind_permission_skip_is_fatal() {
+        let guard = Guard::default();
+        let input = AcceptanceInput {
+            kind: WinEventKind::Created,
+            skipped: Some(ObservationSkipReason::PermissionDenied),
+            started_at_ms: None,
+            hidden_create: None,
+            is_target: &|_, _| unreachable!(),
+        };
+        assert!(!guard.check_input(&input, None, false));
+        assert_eq!(guard.status(), Err("permission_denied"));
     }
 }

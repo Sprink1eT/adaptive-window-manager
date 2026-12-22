@@ -125,13 +125,14 @@ impl<A: ObservationApi> ObservationCore<A> {
         self.handle_win_event(WinEventKind::from_event_id(event_id), hwnd)
     }
 
-    pub(super) fn dispatch_timed(
+    pub(super) fn dispatch_checked(
         &mut self,
         event: u32,
         hwnd: HWND,
         object: i32,
         child: i32,
         stamp: u32,
+        location_error: &mut Option<ObservationSkipReason>,
     ) -> (Vec<ObservationEvent>, Option<super::PendingManualSample>) {
         if hwnd.0.is_null() || object != OBJID_WINDOW || child != CHILDID_SELF {
             return (Vec::new(), None);
@@ -140,7 +141,7 @@ impl<A: ObservationApi> ObservationCore<A> {
         let mut sample = None;
         let enabled = self.sampling_enabled(hwnd);
         let output = enabled.then_some(&mut sample);
-        let events = self.dispatch(kind, hwnd, Some(stamp), output);
+        let events = self.dispatch(kind, hwnd, Some(stamp), output, location_error);
         let pending = if enabled {
             self.update_session(hwnd, kind, &events, sample)
         } else {
@@ -149,9 +150,8 @@ impl<A: ObservationApi> ObservationCore<A> {
         (events, pending)
     }
 
-    /// 归一事件入口（运行时与测试共用同一状态机）。
     pub fn handle_win_event(&mut self, kind: WinEventKind, hwnd: HWND) -> Vec<ObservationEvent> {
-        self.dispatch(kind, hwnd, None, None)
+        self.dispatch(kind, hwnd, None, None, &mut None)
     }
 
     pub(super) fn dispatch(
@@ -160,6 +160,7 @@ impl<A: ObservationApi> ObservationCore<A> {
         hwnd: HWND,
         stamp: Option<u32>,
         sample: Option<&mut Option<super::ManualSample>>,
+        location_error: &mut Option<ObservationSkipReason>,
     ) -> Vec<ObservationEvent> {
         if hwnd.0.is_null() {
             return Vec::new();
@@ -177,7 +178,7 @@ impl<A: ObservationApi> ObservationCore<A> {
             WinEventKind::Destroyed => self.on_destroyed(hwnd),
             WinEventKind::Shown => self.on_shown(hwnd, now_ms),
             WinEventKind::Hidden => self.on_hidden(hwnd),
-            WinEventKind::LocationChanged => self.on_location_changed(hwnd, now_ms),
+            WinEventKind::LocationChanged => self.on_location_changed(hwnd, now_ms, location_error),
             WinEventKind::MoveSizeStart => {
                 self.on_move_size_start(hwnd, now_ms, stamp, sample.is_some())
             }

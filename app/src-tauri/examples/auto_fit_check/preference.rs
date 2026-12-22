@@ -43,6 +43,7 @@ const SETUP: Duration = Duration::from_secs(5);
 struct Guard {
     target: OnceLock<OwnedTarget>,
     observed: OnceLock<(ObservedWindow, AppKey)>,
+    hidden_create: OnceLock<ObservedWindow>,
     after_ms: AtomicU64,
     failure: OnceLock<&'static str>,
 }
@@ -93,7 +94,13 @@ impl AcceptanceGuard for Guard {
                 app_key: Some(app),
                 ..
             } => {
-                if window.generation == 0 || !self.owned(identity) {
+                if window.generation == 0
+                    || !self.owned(identity)
+                    || self
+                        .hidden_create
+                        .get()
+                        .is_some_and(|initial| initial != window)
+                {
                     return self.reject("identity");
                 }
                 if self.observed.set((*window, app.clone())).is_err() {

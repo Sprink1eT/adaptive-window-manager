@@ -11,6 +11,7 @@ use crate::window_snapshot::WindowIdentity;
 /// 当前 WinEvent 的同步凭据。只可询问是否命中已登记实例，未知不能当作其他窗。
 pub struct AcceptanceInput<'a> {
     pub kind: WinEventKind,
+    pub hidden_create: Option<ObservedWindow>,
     pub skipped: Option<ObservationSkipReason>,
     // START 与 END 均复用原状态机的起点。缺失时不能作为已授权手调。
     pub started_at_ms: Option<u64>,
@@ -33,13 +34,18 @@ impl<A: ObservationApi> ObservationCore<A> {
         let retired = (kind == WinEventKind::Destroyed)
             .then(|| self.active.get(&slot).map(|w| (w.identity, w.observed())))
             .flatten();
-        let (mut events, sample) = self.dispatch_timed(event, hwnd, object.0, object.1, stamp);
-        if hwnd.0.is_null()
-            || object != (0, 0)
+        let mut location_error = (kind == WinEventKind::LocationChanged)
+            .then_some(ObservationSkipReason::IdentityUnverifiable);
+        let (mut events, sample) =
+            self.dispatch_checked(event, hwnd, object.0, object.1, stamp, &mut location_error);
+        if object != (0, 0)
             || (events.is_empty()
                 && !matches!(
                     kind,
-                    WinEventKind::MoveSizeStart | WinEventKind::MoveSizeEnd
+                    WinEventKind::MoveSizeStart
+                        | WinEventKind::MoveSizeEnd
+                        | WinEventKind::LocationChanged
+                        | WinEventKind::Destroyed
                 ))
         {
             return (events, sample);
@@ -65,12 +71,27 @@ impl<A: ObservationApi> ObservationCore<A> {
         );
         let other = sink.confirm_other(&AcceptanceInput {
             kind,
+            hidden_create: tracked
+                .filter(|w| {
+                    kind == WinEventKind::Created
+                        && w.hidden_create_at.is_some()
+                        && w.identity.is_some_and(|id| {
+                            id.hwnd() == hwnd
+                                && id.matches_thread(thread)
+                                && id.pid() != 0
+                                && id.pid() == self.config.watched_process_id
+                        })
+                })
+                .map(|w| w.observed()),
             skipped: match events.as_slice() {
                 [ObservationEvent::Skipped { reason, .. }] => Some(*reason),
-                _ => None,
+                _ => location_error,
             },
             started_at_ms,
             is_target: &|target, known| {
+                if location_error.is_some() || hwnd.0.is_null() {
+                    return None;
+                }
                 let current = retired.or_else(|| tracked.map(|w| (w.identity, w.observed())));
                 let identity = match current {
                     Some((identity, _)) => identity?,
@@ -147,6 +168,44 @@ mod tests {
         let window = first_new(&core.dispatch_timed(CREATE, H1, 0, 0, 99_990).0);
         let identity = core.tracked_cloned(H1).unwrap().identity.unwrap();
         (core, Audit(identity, window, Mutex::default()))
+    }
+
+    #[test]
+    fn only_verified_hidden_create_can_be_bound_at_first_show() {
+        struct Hidden(Mutex<Option<ObservedWindow>>);
+        impl ObservationSink for Hidden {
+            fn on_observation(&self, _: &ObservationEvent) {
+                unreachable!()
+            }
+            fn confirm_other(&self, input: &AcceptanceInput<'_>) -> bool {
+                if input.kind == WinEventKind::Created {
+                    *self.0.lock().unwrap() = input.hidden_create;
+                }
+                false
+            }
+        }
+        for thread in [0, 78, 77] {
+            let fake = Fake::new();
+            fake.defaults_for(H1, 10, 100, R1);
+            fake.set_visible(H1, false);
+            let mut core = ObservationCore::new(ObservationConfig::for_process(10), fake);
+            core.seed_baseline();
+            let sink = Hidden(Mutex::default());
+            let events = core
+                .dispatch_to_sink(&sink, CREATE, H1, (0, 0), thread, 99_990)
+                .0;
+            let [ObservationEvent::Skipped {
+                window: Some(hidden),
+                reason: ObservationSkipReason::PermissionDenied,
+            }] = events.as_slice()
+            else {
+                panic!("隐藏创建未按预期跳过")
+            };
+            assert_eq!(*sink.0.lock().unwrap(), (thread == 77).then_some(*hidden));
+            core.api.set_visible(H1, true);
+            let shown = first_new(&core.dispatch_to_sink(&sink, SHOW, H1, (0, 0), 77, 99_995).0);
+            assert_eq!(shown, *hidden);
+        }
     }
 
     #[test]
@@ -241,6 +300,59 @@ mod tests {
                 (Shown, Some(true), None),
                 (Destroyed, Some(true), None),
                 (Created, None, None),
+            ]
+        );
+    }
+    #[test]
+    fn empty_location_or_destroy_requires_current_evidence() {
+        use windows::Win32::UI::WindowsAndMessaging::EVENT_OBJECT_LOCATIONCHANGE as LOCATION;
+        use WinEventKind::{Destroyed, LocationChanged};
+
+        let (mut core, audit) = setup(false);
+        core.api.defaults_for(H2, 10, 100, R1);
+        let silent = |core: &mut ObservationCore<Fake>, hwnd, event| {
+            let (events, sample) = core.dispatch_to_sink(&audit, event, hwnd, (0, 0), 77, 99_990);
+            assert!(events.is_empty() && sample.is_none());
+        };
+        silent(&mut core, H2, LOCATION);
+        silent(&mut core, H2, DESTROY);
+        first_new(&core.dispatch_timed(CREATE, H2, 0, 0, 99_990).0);
+        for hwnd in [H1, H2] {
+            core.api
+                .queue(hwnd, Err(crate::window_snapshot::SnapshotError::WindowGone));
+            // 下一次读取可成功，不能用它覆盖本次失败。
+            silent(&mut core, hwnd, LOCATION);
+            silent(&mut core, hwnd, LOCATION);
+        }
+        assert_eq!(
+            *audit.2.lock().unwrap(),
+            [
+                (LocationChanged, None, None),
+                (Destroyed, None, None),
+                (LocationChanged, None, None),
+                (LocationChanged, Some(true), None),
+                (LocationChanged, None, None),
+                (LocationChanged, Some(false), None),
+            ]
+        );
+    }
+
+    #[test]
+    fn other_is_visible_on_unpaired_and_noop_manual_events() {
+        use WinEventKind::{MoveSizeEnd, MoveSizeStart};
+        let (mut core, audit) = setup(false);
+        core.api.defaults_for(H2, 10, 100, R1);
+        first_new(&core.dispatch_timed(CREATE, H2, 0, 0, 99_990).0);
+        for event in [END, START, END, START] {
+            core.dispatch_to_sink(&audit, event, H2, (0, 0), 77, 99_990);
+        }
+        assert_eq!(
+            *audit.2.lock().unwrap(),
+            [
+                (MoveSizeEnd, Some(false), None),
+                (MoveSizeStart, Some(false), Some(99_990)),
+                (MoveSizeEnd, Some(false), None),
+                (MoveSizeStart, Some(false), Some(99_990)),
             ]
         );
     }

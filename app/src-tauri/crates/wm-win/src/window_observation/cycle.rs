@@ -31,7 +31,12 @@ impl<A: ObservationApi> ObservationCore<A> {
             .and_then(|snap| rect_visible(&snap))
     }
 
-    pub(super) fn on_location_changed(&mut self, hwnd: HWND, now_ms: u64) -> Vec<ObservationEvent> {
+    pub(super) fn on_location_changed(
+        &mut self,
+        hwnd: HWND,
+        now_ms: u64,
+        location_error: &mut Option<ObservationSkipReason>,
+    ) -> Vec<ObservationEvent> {
         let Some(tracked) = self.tracked_cloned(hwnd) else {
             return Vec::new();
         };
@@ -39,7 +44,8 @@ impl<A: ObservationApi> ObservationCore<A> {
         self.check_sample_progress(hwnd, &tracked, result.ok());
         let snapshot = match result {
             Ok(snapshot) => snapshot,
-            Err(_) => {
+            Err(error) => {
+                *location_error = Some(super::gate::map_snapshot_error(&error));
                 if !tracked.in_move_size {
                     self.check_idle_context(hwnd, &tracked, None);
                 }
@@ -57,6 +63,8 @@ impl<A: ObservationApi> ObservationCore<A> {
                 ObservationSkipReason::IdentityChanged,
             )];
         }
+        // 同框没有产品事件，验收仍须知道本次读取已核实身份。
+        *location_error = None;
         let rect = rect_visible(&snapshot);
         if tracked.last_rect == rect && rect.is_some() {
             if !tracked.in_move_size {

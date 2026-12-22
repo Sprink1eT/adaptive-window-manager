@@ -96,7 +96,7 @@ impl<A: ObservationApi> ObservationCore<A> {
         hwnd: HWND,
     ) -> (Vec<ObservationEvent>, Option<ManualSample>) {
         let mut sample = None;
-        let events = self.dispatch(kind, hwnd, None, Some(&mut sample));
+        let events = self.dispatch(kind, hwnd, None, Some(&mut sample), &mut None);
         (events, sample)
     }
 
