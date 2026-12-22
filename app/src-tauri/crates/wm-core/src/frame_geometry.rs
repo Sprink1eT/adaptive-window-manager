@@ -29,7 +29,7 @@ fn checked(value: i64) -> Result<i32, GeometryError> {
     i32::try_from(value).map_err(|_| GeometryError::Overflow)
 }
 
-fn validate(rect: Rect) -> Result<(), GeometryError> {
+pub(crate) fn validate(rect: Rect) -> Result<(), GeometryError> {
     if rect.width <= 0 || rect.height <= 0 {
         return Err(GeometryError::InvalidSize);
     }
