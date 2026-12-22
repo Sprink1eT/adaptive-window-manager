@@ -22,6 +22,11 @@ pub enum AcceptanceWrite {
 /// 仅由受限验收装配持有。回调只能拒绝观察和写入，不能改写参数或生产判定。
 pub trait AcceptanceGuard: Send + Sync {
     #[cfg(windows)]
+    fn confirm_other(&self, _: &wm_win::window_observation::AcceptanceInput<'_>) -> bool {
+        false
+    }
+
+    #[cfg(windows)]
     fn admit(&self, event: &wm_win::window_observation::ObservationEvent) -> bool;
 
     #[cfg(windows)]

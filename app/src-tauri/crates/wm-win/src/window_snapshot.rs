@@ -46,6 +46,12 @@ impl WindowIdentity {
         HWND(self.hwnd as *mut std::ffi::c_void)
     }
 
+    /// PID 可复用，验收旁路只接受同一进程生命周期的凭据。
+    pub(crate) fn same_process(&self, other: &Self) -> bool {
+        self.owner.pid == other.owner.pid
+            && self.process_creation_time == other.process_creation_time
+    }
+
     /// 供操作日志使用的匿名标识：同一会话内同一窗口稳定一致。
     ///
     /// 日志要能把同一窗口的多次操作对上，但不能写入原始 HWND/PID，

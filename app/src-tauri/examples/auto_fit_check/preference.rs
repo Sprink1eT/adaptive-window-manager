@@ -27,7 +27,7 @@ use crate::{idle, Ctx};
 
 #[path = "preference_notice.rs"]
 mod notice;
-use notice::{check_notice, Notice};
+use notice::Notice;
 
 type Check<T> = Result<T, &'static str>;
 
@@ -66,24 +66,6 @@ impl Guard {
         after != 0 && start_ms > after
     }
 
-    fn observe_notice<T: Eq>(&self, target: Option<T>, window: Option<T>, notice: Notice) -> bool {
-        // 末轮结束后等待方不再取事件，直到观察线程退出仍须同步锁存异常。
-        let result = match target {
-            Some(known) => check_notice(known, window, notice),
-            // 隐藏建窗在首次 SHOW 前可收到有引用的权限跳过，不能据此绑定实例。
-            None => match (window, notice) {
-                (None, _) => Err("notice_unattributed"),
-                (_, Notice::Skipped(ObservationSkipReason::PermissionDenied)) => Ok(()),
-                (_, Notice::Skipped(reason)) => Err(reason.reason_code()),
-                _ => Err("unexpected_candidate"),
-            },
-        };
-        if let Err(reason) = result {
-            self.reject(reason);
-        }
-        false
-    }
-
     fn reject(&self, reason: &'static str) -> bool {
         let _ = self.failure.set(reason);
         false
@@ -95,6 +77,13 @@ impl Guard {
 }
 
 impl AcceptanceGuard for Guard {
+    fn confirm_other(&self, input: &wm_win::window_observation::AcceptanceInput<'_>) -> bool {
+        let known = self.observed.get().map(|(window, _)| *window);
+        let target = self.target.get().filter(|owner| owner.still_owned());
+        let relation = target.and_then(|owner| (input.is_target)(&owner.identity, known));
+        self.check_input(input, relation, known.is_some())
+    }
+
     fn admit(&self, event: &ObservationEvent) -> bool {
         let target = self.observed.get().map(|(known, _)| *known);
         match event {
@@ -231,12 +220,17 @@ impl Target<'_> {
             let left = deadline.saturating_duration_since(Instant::now());
             self.guard.status()?;
             require(!left.is_zero(), "manual_timeout")?;
-            match self
+            // 其他窗口只发 START 时审计通道没有通知，短等后复查锁存结果。
+            let event = match self
                 .ctx
                 .events
-                .recv_timeout(left)
-                .map_err(|_| "manual_timeout")?
+                .recv_timeout(left.min(Duration::from_millis(100)))
             {
+                Ok(event) => event,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(_) => return Err("manual_timeout"),
+            };
+            match event {
                 // Guard 先于旁路执行。此处只等待 END，避免两处分类互相覆盖。
                 ObservationEvent::GeometryChanged { .. }
                 | ObservationEvent::Skipped { .. }

@@ -1,5 +1,64 @@
 //! 旁路会收到未入队的通知。这里只判断是否继续等待，绝不据此认定手调完成。
-use super::{Check, GeometrySource, ObservationSkipReason};
+use super::{Check, GeometrySource, Guard, ObservationSkipReason, Ordering};
+use wm_win::window_observation::{AcceptanceInput, WinEventKind};
+
+impl Guard {
+    pub(super) fn check_input(
+        &self,
+        input: &AcceptanceInput<'_>,
+        target: Option<bool>,
+        bound: bool,
+    ) -> bool {
+        use WinEventKind::{Created, MoveSizeEnd, MoveSizeStart};
+        // 隐藏 CREATE 可早于登记，此时仅允许既有夹具门禁继续核实带引用的跳过。
+        if !bound
+            && self.target.get().is_none()
+            && input.kind == Created
+            && input.skipped == Some(ObservationSkipReason::PermissionDenied)
+        {
+            return false;
+        }
+        let Some(target) = target else {
+            return self.reject(
+                input
+                    .skipped
+                    .map_or("identity_unverifiable", |r| r.reason_code()),
+            );
+        };
+        if matches!(input.kind, MoveSizeStart | MoveSizeEnd) {
+            if !target {
+                return self.reject("other_manual_activity");
+            }
+            let after = self.after_ms.load(Ordering::Acquire);
+            if !bound || after == 0 || input.started_at_ms.is_none_or(|start| start <= after) {
+                return self.reject(input.skipped.map_or("manual_cycle", |r| r.reason_code()));
+            }
+        }
+        bound && !target
+    }
+
+    pub(super) fn observe_notice<T: Eq>(
+        &self,
+        target: Option<T>,
+        window: Option<T>,
+        notice: Notice,
+    ) -> bool {
+        // 末轮结束后等待方不再取事件，直到观察线程退出仍须同步锁存异常。
+        let result = match target {
+            Some(known) => check_notice(known, window, notice),
+            // 隐藏建窗在首次 SHOW 前可收到有引用的权限跳过，不能据此绑定实例。
+            None => match (window, notice) {
+                (Some(_), Notice::Skipped(ObservationSkipReason::PermissionDenied)) => Ok(()),
+                (_, Notice::Skipped(reason)) => Err(reason.reason_code()),
+                _ => Err("unexpected_candidate"),
+            },
+        };
+        if let Err(reason) = result {
+            self.reject(reason);
+        }
+        false
+    }
+}
 
 pub(super) enum Notice {
     Skipped(ObservationSkipReason),
@@ -7,12 +66,16 @@ pub(super) enum Notice {
     Destroyed,
 }
 
-pub(super) fn check_notice<T: Eq>(target: T, window: Option<T>, notice: Notice) -> Check<()> {
+fn check_notice<T: Eq>(target: T, window: Option<T>, notice: Notice) -> Check<()> {
     // 生产使用完整 ObservedWindow（含观察令牌及代次）。只忽略明确归属其他实例
     // 的旁路通知；新窗候选与手调结束不经过此分支。
-    let window = window.ok_or("notice_unattributed")?;
+    let window = window.ok_or_else(|| match notice {
+        Notice::Skipped(reason) => reason.reason_code(),
+        _ => "notice_unattributed",
+    })?;
     if let Notice::Skipped(
         reason @ (ObservationSkipReason::IdentityUnverifiable
+        | ObservationSkipReason::InvalidWindow
         | ObservationSkipReason::IdentityChanged
         | ObservationSkipReason::UnverifiedProcessPath),
     ) = notice
@@ -28,6 +91,9 @@ pub(super) fn check_notice<T: Eq>(target: T, window: Option<T>, notice: Notice) 
             | Notice::Skipped(ObservationSkipReason::UserInteractingDrag) => {
                 Err("other_manual_activity")
             }
+            Notice::Geometry(GeometrySource::Programmatic) => Err("geometry_programmatic"),
+            Notice::Geometry(GeometrySource::AutoFit) => Err("geometry_fit"),
+            Notice::Geometry(GeometrySource::UndoRestore) => Err("geometry_undo"),
             _ => Ok(()),
         };
     }
@@ -47,6 +113,63 @@ pub(super) fn check_notice<T: Eq>(target: T, window: Option<T>, notice: Notice) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn source_check_requires_a_bound_and_armed_target_even_without_a_waiter() {
+        use WinEventKind::{MoveSizeEnd, MoveSizeStart};
+        let raw = |kind, started_at_ms| AcceptanceInput {
+            kind,
+            started_at_ms,
+            skipped: None,
+            is_target: &|_, _| unreachable!(),
+        };
+        for kind in [MoveSizeStart, MoveSizeEnd] {
+            for (relation, bound, stamp, reason) in [
+                (None, true, Some(101), "identity_unverifiable"),
+                (Some(false), true, Some(101), "other_manual_activity"),
+                (Some(true), false, Some(101), "manual_cycle"),
+                (Some(true), true, None, "manual_cycle"),
+                (Some(true), true, Some(100), "manual_cycle"),
+            ] {
+                let guard = Guard::default();
+                guard.arm(0, 100);
+                assert!(!guard.check_input(&raw(kind, stamp), relation, bound));
+                assert_eq!(guard.status(), Err(reason));
+            }
+        }
+        let guard = Guard::default();
+        guard.arm(0, 100);
+        for kind in [MoveSizeStart, MoveSizeEnd] {
+            assert!(!guard.check_input(&raw(kind, Some(101)), Some(true), true));
+            assert!(guard.status().is_ok());
+        }
+        assert!(guard.take_cycle(101));
+        assert!(!guard.check_input(&raw(MoveSizeStart, Some(102)), Some(true), true));
+        assert_eq!(guard.status(), Err("manual_cycle"));
+    }
+
+    #[test]
+    fn same_skip_on_other_end_is_activity_and_other_writes_are_never_ordinary() {
+        let guard = Guard::default();
+        let mut input = AcceptanceInput {
+            kind: WinEventKind::Created,
+            started_at_ms: None,
+            skipped: Some(ObservationSkipReason::PermissionDenied),
+            is_target: &|_, _| unreachable!(),
+        };
+        assert!(guard.check_input(&input, Some(false), true));
+        assert!(guard.status().is_ok());
+        input.kind = WinEventKind::MoveSizeEnd;
+        assert!(!guard.check_input(&input, Some(false), true));
+        assert_eq!(guard.status(), Err("other_manual_activity"));
+        for source in [
+            GeometrySource::Programmatic,
+            GeometrySource::AutoFit,
+            GeometrySource::UndoRestore,
+        ] {
+            assert!(check_notice(1, Some(2), Notice::Geometry(source)).is_err());
+        }
+    }
 
     #[test]
     fn helper_skip_must_not_end_target_drag() {
@@ -81,7 +204,7 @@ mod tests {
 
     #[test]
     fn guard_stops_even_when_no_waiter_remains() {
-        let guard = super::super::Guard::default();
+        let guard = Guard::default();
         assert!(!guard.observe_notice(Some(1), Some(2), Notice::Destroyed));
         assert!(guard.status().is_ok());
         for (window, notice) in [
@@ -95,7 +218,7 @@ mod tests {
             (Some(1), Notice::Geometry(GeometrySource::Unknown)),
             (Some(1), Notice::Destroyed),
         ] {
-            let guard = super::super::Guard::default();
+            let guard = Guard::default();
             assert!(!guard.observe_notice(Some(1), window, notice));
             assert!(guard.status().is_err());
         }
@@ -109,7 +232,7 @@ mod tests {
                 None,
                 Notice::Skipped(ObservationSkipReason::DuplicateEvent)
             ),
-            Err("notice_unattributed")
+            Err("duplicate_event")
         );
         assert_eq!(
             check_notice(1, Some(1), Notice::Destroyed),
@@ -149,6 +272,7 @@ mod tests {
             }
         }
         for reason in [
+            ObservationSkipReason::InvalidWindow,
             ObservationSkipReason::IdentityUnverifiable,
             ObservationSkipReason::IdentityChanged,
             ObservationSkipReason::UnverifiedProcessPath,
@@ -177,7 +301,7 @@ mod tests {
 
     #[test]
     fn first_rejection_survives_late_notifications_and_write_attempts() {
-        let guard = super::super::Guard::default();
+        let guard = Guard::default();
         assert!(!guard.observe_notice(
             None,
             Some(1),
@@ -191,7 +315,7 @@ mod tests {
         ));
         assert!(!guard.observe_notice(Some(1), Some(1), Notice::Destroyed));
         assert!(!guard.reject("write_attempt"));
-        assert_eq!(guard.status(), Err("notice_unattributed"));
+        assert_eq!(guard.status(), Err("invalid_window"));
     }
 
     #[test]
@@ -208,7 +332,7 @@ mod tests {
                 Notice::Skipped(ObservationSkipReason::UserInteractingDrag),
             ),
         ] {
-            let guard = super::super::Guard::default();
+            let guard = Guard::default();
             assert!(!guard.observe_notice(None, window, notice));
             assert!(guard.status().is_err());
         }

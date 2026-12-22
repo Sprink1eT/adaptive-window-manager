@@ -128,17 +128,21 @@ unsafe extern "system" fn win_event_proc(
     hwnd: *mut c_void,
     id_object: i32,
     id_child: i32,
-    _thread_id: u32,
+    thread_id: u32,
     event_time: u32,
 ) {
     let collected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         WORKER.with(|state| {
             let mut state = state.borrow_mut();
             let worker = state.as_mut()?;
-            let (events, sample) =
-                worker
-                    .core
-                    .dispatch_timed(event, HWND(hwnd), id_object, id_child, event_time);
+            let (events, sample) = worker.core.dispatch_to_sink(
+                &*worker.sink,
+                event,
+                HWND(hwnd),
+                (id_object, id_child),
+                thread_id,
+                event_time,
+            );
             if worker.core.timer_needed && !worker.polling {
                 worker.polling = unsafe { SetTimer(worker.hwnd, LAUNCH_TIMER, POLL_MS, None) } != 0;
                 if !worker.polling {

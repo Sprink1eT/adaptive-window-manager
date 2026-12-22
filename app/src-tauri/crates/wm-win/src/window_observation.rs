@@ -15,6 +15,7 @@
 //! 计数口径：本模块的 `WindowId` 是观察会话内单调分配的不透明序列号，
 //! 与 `wm_core::auto_fit_policy::WindowInstance` 的代次组合区分句柄回收。
 
+mod acceptance;
 mod app_identity;
 mod core;
 mod cycle;
@@ -43,6 +44,7 @@ mod tracked;
 mod types;
 mod worker;
 
+pub use acceptance::AcceptanceInput;
 pub use core::ObservationCore;
 pub use fit_write_mark::PendingFitWriteMark;
 pub use manual_sample::ManualSample;

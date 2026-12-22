@@ -23,6 +23,11 @@ use super::{ObservationConfig, ObservationEvent, ObservedWindow, PendingFitWrite
 /// 观察事件接收方（在运行时消息线程被调用）：必须快速返回、不得阻塞泵消息，
 /// 更不得在回调内同步调用本运行时的命令方法（会与消息线程自锁）。
 pub trait ObservationSink: Send + Sync {
+    /// 默认为普通观察，不请求任何额外核实。仅专用验收可排除已核实的其他实例。
+    fn confirm_other(&self, _: &super::AcceptanceInput<'_>) -> bool {
+        false
+    }
+
     fn on_observation(&self, event: &ObservationEvent);
 
     /// 同一次分发可附带一个待核来源的样本。普通接收方保持原行为。

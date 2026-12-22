@@ -38,6 +38,12 @@ struct ObservationChannelSink {
 
 #[cfg(windows)]
 impl wm_win::window_observation::ObservationSink for ObservationChannelSink {
+    fn confirm_other(&self, input: &wm_win::window_observation::AcceptanceInput<'_>) -> bool {
+        self.acceptance_guard
+            .as_ref()
+            .is_some_and(|guard| guard.confirm_other(input))
+    }
+
     fn on_observation(&self, event: &wm_win::window_observation::ObservationEvent) {
         self.enqueue(event, None);
     }
@@ -431,6 +437,10 @@ fn acceptance_guard_runs_before_tap_even_when_rejecting() {
 
     struct Reject(mpsc::Sender<&'static str>);
     impl AcceptanceGuard for Reject {
+        fn confirm_other(&self, _: &wm_win::window_observation::AcceptanceInput<'_>) -> bool {
+            self.0.send("source").unwrap();
+            false
+        }
         fn admit(&self, _: &ObservationEvent) -> bool {
             self.0.send("guard").unwrap();
             false
@@ -454,10 +464,21 @@ fn acceptance_guard_runs_before_tap_even_when_rejecting() {
         acceptance_guard: Some(Arc::new(Reject(log.clone()))),
         tap: Some(Arc::new(move |_| log.send("tap").unwrap())),
     };
+    assert!(
+        !sink.confirm_other(&wm_win::window_observation::AcceptanceInput {
+            kind: wm_win::window_observation::WinEventKind::Created,
+            skipped: Some(ObservationSkipReason::InvalidWindow),
+            started_at_ms: None,
+            is_target: &|_, _| unreachable!(),
+        })
+    );
     sink.on_observation(&ObservationEvent::Skipped {
         window: None,
         reason: ObservationSkipReason::InvalidWindow,
     });
-    assert_eq!(calls.try_iter().collect::<Vec<_>>(), ["guard", "tap"]);
+    assert_eq!(
+        calls.try_iter().collect::<Vec<_>>(),
+        ["source", "guard", "tap"]
+    );
     assert!(matches!(queued.try_recv(), Err(mpsc::TryRecvError::Empty)));
 }
