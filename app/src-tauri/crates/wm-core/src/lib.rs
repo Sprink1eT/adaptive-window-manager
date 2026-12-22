@@ -190,3 +190,6 @@ pub mod auto_fit_policy;
 
 /// 缓存几何的显示器/DPI/工作区纯换算：拔屏与混合缩放写前复核（#168）。
 pub mod monitor_geometry;
+
+/// M4a 已选窗口的一次性排布纯逻辑（#291）。
+pub mod layout;
