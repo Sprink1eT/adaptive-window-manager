@@ -15,6 +15,11 @@ impl Default for Budget {
 }
 
 impl Budget {
+    #[cfg(test)]
+    pub(in crate::layout) const fn limited(units: usize) -> Self {
+        Self(units)
+    }
+
     pub(in crate::layout) fn spend(&mut self, amount: usize) -> Result<(), LayoutError> {
         self.0 = self.0.checked_sub(amount).ok_or(LayoutError::SearchLimit)?;
         Ok(())

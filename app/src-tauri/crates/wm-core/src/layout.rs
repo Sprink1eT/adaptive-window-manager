@@ -5,7 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::auto_fit_policy::WindowId;
 use crate::frame_geometry::{self, Rect};
 
+mod candidates;
 mod search;
+
+pub use candidates::{solve_layout_candidates, CandidateSet, LayoutCandidate, LayoutStructure};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Size {
