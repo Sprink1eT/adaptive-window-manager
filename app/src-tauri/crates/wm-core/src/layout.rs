@@ -6,6 +6,7 @@ use crate::auto_fit_policy::WindowId;
 use crate::frame_geometry::{self, Rect};
 
 mod candidates;
+pub mod feedback;
 mod search;
 
 pub use candidates::{solve_layout_candidates, CandidateSet, LayoutCandidate, LayoutStructure};
