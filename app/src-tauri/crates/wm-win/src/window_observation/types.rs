@@ -180,6 +180,7 @@ pub enum ObservationEvent {
         window: ObservedWindow,
         /// 原实例身份仅用于终止已有归因，不能据此发起写入。
         identity: Option<WindowIdentity>,
+        observed_at_ms: u64,
         source: GeometrySource,
         rect: Option<Rect>,
         work_area: Option<Rect>,

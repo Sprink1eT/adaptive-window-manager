@@ -190,13 +190,25 @@ fn unrelated_changes_and_echoes_do_not_mask_a_later_external_move() {
     assert!(feedback.confirm_applied(placements));
     let mut f = feedback.into_tracking().unwrap();
     let Placement { window, target, .. } = placements[0];
-    assert!(!f.observe_geometry(id(999), target, GeometrySource::Unknown));
-    assert!(!f.observe_geometry(window, target, GeometrySource::Programmatic));
+    let intermediate = Rect {
+        x: target.x + 40,
+        ..target
+    };
+    f.observe_external_change(window, Some(intermediate), GeometrySource::Unknown, 100, 98);
+    f.observe_external_change(
+        window,
+        Some(intermediate),
+        GeometrySource::Programmatic,
+        100,
+        100,
+    );
+    f.observe_external_change(id(999), None, GeometrySource::Unknown, 100, 102);
+    f.observe_external_change(window, Some(target), GeometrySource::Programmatic, 100, 105);
     let mut r = target;
     r.x += 5;
     assert!(f.observe_geometry(window, r, GeometrySource::ManualCompleted));
     r.x += 100;
-    assert!(!f.observe_geometry(window, r, GeometrySource::Programmatic));
+    f.observe_external_change(window, Some(r), GeometrySource::Programmatic, 100, 300);
     r.x += 5;
     assert!(!f.observe_geometry(window, r, GeometrySource::ManualCompleted));
     assert_eq!(f.report().corrections.movement_px, 5);

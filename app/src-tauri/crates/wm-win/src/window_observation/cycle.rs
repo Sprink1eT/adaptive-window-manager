@@ -86,6 +86,7 @@ impl<A: ObservationApi> ObservationCore<A> {
         vec![ObservationEvent::GeometryChanged {
             window: tracked.observed(),
             identity: tracked.identity,
+            observed_at_ms: now_ms,
             source,
             rect,
             work_area,
@@ -210,6 +211,7 @@ impl<A: ObservationApi> ObservationCore<A> {
             return vec![ObservationEvent::GeometryChanged {
                 window,
                 identity: tracked.identity,
+                observed_at_ms: now_ms,
                 source: GeometrySource::Unknown,
                 rect,
                 work_area: None,

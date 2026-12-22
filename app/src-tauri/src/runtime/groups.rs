@@ -129,6 +129,7 @@ mod layout {
             identity: WindowIdentity,
             rect: Option<wm_core::frame_geometry::Rect>,
             source: wm_core::auto_fit_policy::GeometrySource,
+            observed_at_ms: u64,
         ) {
             use wm_core::auto_fit_policy::GeometrySource;
             if !matches!(
@@ -142,12 +143,8 @@ mod layout {
             let Some((id, _)) = t.members.iter().find(|(_, other)| *other == identity) else {
                 return;
             };
-            // 排布本身的延迟回声与基线相同，不会打断手调统计。
-            if let Some(rect) = rect {
-                t.feedback.observe_geometry(id.window_id, rect, source);
-            } else {
-                *slot = None;
-            }
+            t.feedback
+                .observe_external_change(id.window_id, rect, source, t.since, observed_at_ms);
         }
     }
 

@@ -123,6 +123,31 @@ impl<'a> LayoutFeedback<'a> {
         })
     }
 
+    /// 忽略排布回读前采集的中间位置。回读后失去几何证据则停止归因。
+    pub fn observe_external_change(
+        &mut self,
+        window: WindowId,
+        rect: Option<Rect>,
+        source: GeometrySource,
+        since: u64,
+        observed_at_ms: u64,
+    ) {
+        if observed_at_ms <= since
+            || !matches!(
+                source,
+                GeometrySource::Programmatic | GeometrySource::Unknown
+            )
+        {
+            return;
+        }
+        if let Some(rect) = rect {
+            self.observe_geometry(window, rect, source);
+        } else if matches!(&self.observation, Observation::Applied(windows) if windows.contains_key(&window))
+        {
+            self.finish();
+        }
+    }
+
     /// 只累计明确完成的手动变化。撤销或其他来源改动会结束本轮归因。
     pub fn observe_geometry(
         &mut self,

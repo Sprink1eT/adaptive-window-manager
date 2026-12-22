@@ -420,15 +420,19 @@ impl AppRuntime<super::ProductionWindowBackend, super::RealStore> {
                 ));
             }
             ObservationEvent::GeometryChanged {
+                observed_at_ms,
                 identity,
                 rect,
                 source,
                 ..
             } => {
                 if let Some(identity) = identity {
-                    self.inner
-                        .groups
-                        .observe_layout_change(*identity, *rect, *source);
+                    self.inner.groups.observe_layout_change(
+                        *identity,
+                        *rect,
+                        *source,
+                        *observed_at_ms,
+                    );
                 }
             }
         }
