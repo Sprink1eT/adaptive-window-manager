@@ -58,9 +58,6 @@ pub struct PendingManualSample {
 pub struct VerifiedPreference {
     session: Weak<SessionState>,
     serial: u64,
-    app: wm_core::auto_fit_policy::AppId,
-    monitor: crate::monitor::MonitorInfo,
-    preference: WeakPreference,
 }
 
 impl VerifiedPreference {
@@ -69,16 +66,19 @@ impl VerifiedPreference {
         app: wm_core::auto_fit_policy::AppId,
         monitor: &crate::monitor::MonitorInfo,
     ) -> Option<WeakPreference> {
-        if self.app != app || self.monitor != *monitor {
-            return None;
-        }
         let state = self.session.upgrade()?;
         let slot = state.lock().ok()?;
         let history = slot.as_ref()?;
-        (history.owner.strong_count() > 0
-            && history.latest == self.serial
-            && history.approved == Some(self.serial))
-        .then_some(self.preference)
+        let sample = history.recent.back()?;
+        if history.owner.strong_count() == 0
+            || history.latest != self.serial
+            || history.approved != Some(self.serial)
+            || sample.adjustment.gate.app_id != app
+            || sample.monitor != *monitor
+        {
+            return None;
+        }
+        history.result
     }
 }
 
@@ -121,13 +121,10 @@ impl PendingManualSample {
             }
         }
         history.approved = Some(self.serial);
-        let current = history.recent.front()?;
+        history.result?;
         Some(VerifiedPreference {
             session: self.session,
             serial: self.serial,
-            app: current.adjustment.gate.app_id,
-            monitor: current.monitor.clone(),
-            preference: history.result?,
         })
     }
 }
