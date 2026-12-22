@@ -127,7 +127,12 @@ impl<A: ObservationApi> ObservationCore<A> {
         let enabled_at = tracked
             .manual
             .as_ref()
-            .and_then(|cycle| cycle.enabled_at_ms);
+            .and_then(|cycle| cycle.enabled_at_ms)
+            .or_else(|| {
+                self.config
+                    .learn_manual_preferences
+                    .then_some(self.started_at_ms)
+            });
         let evidence = if sample
             && started.is_some()
             && enabled_at.is_none_or(|at| start_ms > at)
@@ -138,6 +143,10 @@ impl<A: ObservationApi> ObservationCore<A> {
         } else {
             None
         };
+        // 另一窗口的无效 START 不能清空原窗口的手调历史。这里只使用一次 GUI 核验。
+        if evidence.is_some() && self.config.learn_manual_preferences && tracked.manual.is_none() {
+            self.arm_learning(tracked.observed());
+        }
         if let Some(current) = self.active.get_mut(&raw_hwnd(hwnd)) {
             if let Some(start) = evidence {
                 current

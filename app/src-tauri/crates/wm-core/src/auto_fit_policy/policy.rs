@@ -112,6 +112,23 @@ impl AutoFitPolicy {
 
     /// 发现期判定：首次发现即登记该窗口实例，其后任何重复、过期或开关重开都不能追溯命中。
     pub fn discover_new_window(&mut self, observation: DiscoveryObservation) -> DiscoveryDecision {
+        self.discover(observation, None)
+    }
+
+    /// 桌面候选由后台准备，不借用旧手调几何缓存。
+    pub fn discover_placement(
+        &mut self,
+        observation: DiscoveryObservation,
+        target: Result<Rect, SkipReason>,
+    ) -> DiscoveryDecision {
+        self.discover(observation, Some(target))
+    }
+
+    fn discover(
+        &mut self,
+        observation: DiscoveryObservation,
+        external: Option<Result<Rect, SkipReason>>,
+    ) -> DiscoveryDecision {
         let skip = |reason| DiscoveryDecision::Skip { reason };
         let gate = observation.gate;
         self.latest_switch_generation = self
@@ -144,8 +161,16 @@ impl AutoFitPolicy {
         {
             return skip(SkipReason::CandidateExpired);
         }
-        let Some(cached) = self.cache.get(&gate.app_id) else {
-            return skip(SkipReason::NoCachedGeometry);
+        let (target_rect, cache_revision) = match external {
+            Some(Ok(rect)) if is_valid_rect(rect) => (rect, None),
+            Some(Ok(_)) => return skip(SkipReason::InvalidGeometry),
+            Some(Err(reason)) => return skip(reason),
+            None => {
+                let Some(cached) = self.cache.get(&gate.app_id) else {
+                    return skip(SkipReason::NoCachedGeometry);
+                };
+                (cached.rect, Some(cached.revision))
+            }
         };
         self.next_candidate_id = self.next_candidate_id.saturating_add(1);
         let candidate_id = self.next_candidate_id;
@@ -157,14 +182,14 @@ impl AutoFitPolicy {
             window_id: gate.window_id,
             window_generation: gate.window_generation,
             switch_generation: observation.switch_generation,
-            target_rect: cached.rect,
-            cache_revision: cached.revision,
+            target_rect,
+            cache_revision,
             discovered_at_ms: observation.observed_at_ms,
             deadline_ms,
         };
         DiscoveryDecision::Propose {
             candidate,
-            target_rect: cached.rect,
+            target_rect,
         }
     }
 
@@ -215,11 +240,13 @@ impl AutoFitPolicy {
         {
             return skip(SkipReason::CandidateExpired);
         }
+        let Some(revision) = candidate.cache_revision else {
+            return PreWriteDecision::Approved {
+                target_rect: candidate.target_rect,
+            };
+        };
         match self.cache.get(&candidate.app_id) {
-            Some(cached)
-                if cached.revision == candidate.cache_revision
-                    && cached.rect == candidate.target_rect =>
-            {
+            Some(cached) if cached.revision == revision && cached.rect == candidate.target_rect => {
                 PreWriteDecision::Approved {
                     target_rect: candidate.target_rect,
                 }
