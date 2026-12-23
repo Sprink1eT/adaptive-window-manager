@@ -69,13 +69,25 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
         app_key_text: Option<String>,
         legacy_key: Option<&str>,
     ) -> Option<PendingAutoFit<B>> {
-        self.migrate_observed_key(
-            source_generation,
-            gate.window_id.raw(),
-            times.0,
-            app_key_text.as_deref(),
-            legacy_key,
-        )?;
+        // 代次与恢复水位的资格检查和旧键落库同处迁移/水位串行锁内（见
+        // `with_eligible_since_resume`）：迟到 CREATE 不得产生迁移副作用，
+        // 暂停/恢复也不能插在检查与落库之间；该锁不归主线程获取，落库遇
+        // 数据库忙等也不拖住托盘。观察分发已持 lifecycle 锁，此处代次不会变。
+        let serial = gate.window_id.raw();
+        let migrated = if self.auto_fit_switch().1 == source_generation {
+            self.with_eligible_since_resume(times.0, || {
+                app_key_text
+                    .as_deref()
+                    .and_then(|key| self.auto_fit_copy_legacy_record(serial, key, legacy_key))
+            })
+        } else {
+            None
+        };
+        let Some(migrated) = migrated else {
+            self.audit_skip(serial, times.0, "stale_observation_source");
+            return None;
+        };
+        self.finish_legacy_adoption(serial, migrated);
         self.auto_fit_discover_from_source(
             source_generation,
             gate,
@@ -85,34 +97,5 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
             identity,
             app_key_text,
         )
-    }
-
-    pub(in crate::runtime) fn migrate_observed_key(
-        &self,
-        source_generation: u64,
-        serial: u64,
-        appeared_at_ms: u64,
-        app_key_text: Option<&str>,
-        legacy_key: Option<&str>,
-    ) -> Option<()> {
-        // 代次与恢复水位的资格检查和旧键落库同处迁移/水位串行锁内（见
-        // `with_eligible_since_resume`）：迟到 CREATE 不得产生迁移副作用，
-        // 暂停/恢复也不能插在检查与落库之间；该锁不归主线程获取，落库遇
-        // 数据库忙等也不拖住托盘。观察分发已持 lifecycle 锁，此处代次不会变。
-
-        let migrated = if self.auto_fit_switch().1 == source_generation {
-            self.with_eligible_since_resume(appeared_at_ms, || {
-                app_key_text
-                    .and_then(|key| self.auto_fit_copy_legacy_record(serial, key, legacy_key))
-            })
-        } else {
-            None
-        };
-        let Some(migrated) = migrated else {
-            self.audit_skip(serial, appeared_at_ms, "stale_observation_source");
-            return None;
-        };
-        self.finish_legacy_adoption(serial, migrated);
-        Some(())
     }
 }

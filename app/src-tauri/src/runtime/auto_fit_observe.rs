@@ -2,8 +2,6 @@
 //! 事件在工作线程串行分发到自动适配两阶段逻辑；停用只退订观察。
 //! 本模块仅 Windows 编译（`mod.rs` 门控），类型均为生产具体类型。
 
-mod placement;
-
 use wm_core::auto_fit_policy::WaitInteractionState;
 
 use super::auto_fit::{AutoFitObservationHandle, ObservationTap, OutcomeTap};
@@ -154,7 +152,6 @@ impl AppRuntime<super::ProductionWindowBackend, super::RealStore> {
         };
         let config = wm_win::window_observation::ObservationConfig {
             watched_process_id: self.auto_fit_watched_pid().unwrap_or(0),
-            learn_manual_preferences: self.uses_desktop_placement(),
             local_only_apps: local_only,
             ..wm_win::window_observation::ObservationConfig::default()
         };
@@ -222,14 +219,8 @@ impl AppRuntime<super::ProductionWindowBackend, super::RealStore> {
     ) -> bool {
         let runtime = self.clone();
         let Ok(worker) = std::thread::Builder::new().spawn(move || {
-            let mut desktop = placement::DesktopPlacement::default();
-            while let Some(event) = desktop.next_observation(&runtime, &rx) {
-                runtime.handle_observation_event(
-                    event.generation,
-                    &event.event,
-                    event.sample,
-                    &desktop,
-                );
+            while let Ok(event) = rx.recv() {
+                runtime.handle_observation_event(event.generation, &event.event, event.sample);
             }
         }) else {
             self.inner
@@ -301,7 +292,6 @@ impl AppRuntime<super::ProductionWindowBackend, super::RealStore> {
         source_generation: u64,
         event: &wm_win::window_observation::ObservationEvent,
         sample: Option<PendingManualSample>,
-        desktop: &placement::DesktopPlacement,
     ) {
         use wm_win::window_observation::ObservationEvent;
         let Some(dispatch) = self.begin_observation(source_generation) else {
@@ -316,42 +306,8 @@ impl AppRuntime<super::ProductionWindowBackend, super::RealStore> {
                 origin,
                 appeared_at_ms,
                 observed_at_ms,
-                rect,
-                work_area,
-                display_state,
                 ..
             } => {
-                if self.uses_desktop_placement() {
-                    if self
-                        .migrate_observed_key(
-                            source_generation,
-                            gate.window_id.raw(),
-                            *appeared_at_ms,
-                            app_key.as_ref().map(|key| key.as_str()),
-                            app_key.as_ref().and_then(|key| key.legacy_path_key()),
-                        )
-                        .is_none()
-                    {
-                        return;
-                    }
-                    let input = placement::NewWindow {
-                        identity,
-                        gate: *gate,
-                        origin: *origin,
-                        source_generation,
-                        appeared_at_ms: *appeared_at_ms,
-                        observed_at_ms: *observed_at_ms,
-                        native: *rect,
-                        work_area: *work_area,
-                        display: *display_state,
-                    };
-                    let pending = self.discover_desktop_placement(desktop, &input);
-                    drop(dispatch);
-                    if let Some((pending, plan)) = pending {
-                        self.write_desktop_placement(pending, &plan, window);
-                    }
-                    return;
-                }
                 // #232：包应用首次以新键出现时先迁同一进程当下路径键的旧记录。
                 let pending = self.auto_fit_discover_observed(
                     source_generation,
@@ -388,28 +344,15 @@ impl AppRuntime<super::ProductionWindowBackend, super::RealStore> {
                     *source,
                     *started_at_ms,
                 );
-                if let (Some(_), Some(actual)) = (&monitor, rect) {
-                    self.observe_layout_adjustment(*identity, *started_at_ms, *actual);
-                }
                 if let Some(sample) = sample {
-                    let preference = sample.finish_verified(
+                    sample.finish(
                         monitor
                             .as_ref()
                             .and_then(|m| Some((m.monitor_key.as_str(), m.work_area, m.dpi?))),
                     );
-                    if self.uses_desktop_placement() {
-                        *self
-                            .inner
-                            .auto_fit
-                            .placement_preference
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner()) = preference;
-                    }
                 }
             }
             ObservationEvent::WindowDestroyed { window } => {
-                // 观察器和选窗器有独立代次空间，不能只凭 HWND 将修正归给重建的窗口。
-                self.inner.groups.end_tracking();
                 self.auto_fit_on_destroyed(window.instance_key());
             }
             ObservationEvent::Skipped { window, reason } => {
@@ -419,22 +362,7 @@ impl AppRuntime<super::ProductionWindowBackend, super::RealStore> {
                     reason.reason_code()
                 ));
             }
-            ObservationEvent::GeometryChanged {
-                observed_at_ms,
-                identity,
-                rect,
-                source,
-                ..
-            } => {
-                if let Some(identity) = identity {
-                    self.inner.groups.observe_layout_change(
-                        *identity,
-                        *rect,
-                        *source,
-                        *observed_at_ms,
-                    );
-                }
-            }
+            ObservationEvent::GeometryChanged { .. } => {}
         }
     }
 
@@ -447,18 +375,16 @@ impl AppRuntime<super::ProductionWindowBackend, super::RealStore> {
         self.auto_fit_prewrite_checked(
             pending,
             || self.auto_fit_wait_state(window),
-            |_| self.mark_observed_idle(window),
+            |_| {
+                let slot = self.inner.auto_fit.observation.lock().ok()?;
+                let mark = slot.as_ref()?.mark_if_idle(window)?;
+                Some(move |will_write| {
+                    if will_write {
+                        mark.keep();
+                    }
+                })
+            },
         );
-    }
-
-    fn mark_observed_idle(&self, window: &ObservedWindow) -> Option<impl FnOnce(bool) + use<>> {
-        let slot = self.inner.auto_fit.observation.lock().ok()?;
-        let mark = slot.as_ref()?.mark_if_idle(window)?;
-        Some(move |will_write| {
-            if will_write {
-                mark.keep();
-            }
-        })
     }
 }
 

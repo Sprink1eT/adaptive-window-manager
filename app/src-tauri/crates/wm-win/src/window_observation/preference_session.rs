@@ -53,55 +53,24 @@ pub struct PendingManualSample {
     serial: u64,
 }
 
-/// 弱引用证据只在对应手调会话仍有效且显示器上下文一致时可用。
-#[derive(Clone)]
-pub struct VerifiedPreference {
-    session: Weak<SessionState>,
-    serial: u64,
-}
-
-impl VerifiedPreference {
-    pub fn for_context(
-        &self,
-        app: wm_core::auto_fit_policy::AppId,
-        monitor: &crate::monitor::MonitorInfo,
-    ) -> Option<WeakPreference> {
-        let state = self.session.upgrade()?;
-        let slot = state.lock().ok()?;
-        let history = slot.as_ref()?;
-        let sample = history.recent.back()?;
-        if history.owner.strong_count() == 0
-            || history.latest != self.serial
-            || history.approved != Some(self.serial)
-            || sample.adjustment.gate.app_id != app
-            || sample.monitor != *monitor
-        {
-            return None;
-        }
-        history.result
-    }
-}
-
 impl PendingManualSample {
     /// 使用运行时同一次来源检查和显示器复核。拒绝或工作区漂移时丢弃前次证据。
     pub fn finish(self, verified: Option<(&str, Rect, i32)>) {
-        self.finish_verified(verified);
-    }
-
-    pub fn finish_verified(
-        self,
-        verified: Option<(&str, Rect, i32)>,
-    ) -> Option<VerifiedPreference> {
-        let state = self.session.upgrade()?;
-        let mut slot = state.lock().ok()?;
-        let history = slot.as_mut()?;
+        let Some(state) = self.session.upgrade() else {
+            return;
+        };
+        let Ok(mut slot) = state.lock() else { return };
+        let Some(history) = slot.as_mut() else { return };
         if history.owner.strong_count() == 0 {
-            return None;
+            return;
         }
-        let index = history
+        let Some(index) = history
             .recent
             .iter()
-            .position(|s| s.adjustment.operation_id == self.serial)?;
+            .position(|s| s.adjustment.operation_id == self.serial)
+        else {
+            return;
+        };
         let monitor = &history.recent[index].monitor;
         if !verified.is_some_and(|(key, area, dpi)| {
             key == monitor.monitor_key && area == monitor.work_area && Some(dpi) == monitor.dpi
@@ -109,7 +78,7 @@ impl PendingManualSample {
             history.recent.drain(..=index);
             history.approved = None;
             history.result = None;
-            return None;
+            return;
         }
         // 更晚的手调已经开始时，旧队列只可补足前样本，不能再发布旧参考。
         if index == 1 {
@@ -121,11 +90,6 @@ impl PendingManualSample {
             }
         }
         history.approved = Some(self.serial);
-        history.result?;
-        Some(VerifiedPreference {
-            session: self.session,
-            serial: self.serial,
-        })
     }
 }
 
@@ -138,16 +102,6 @@ impl History {
 }
 
 impl<A: ObservationApi> ObservationCore<A> {
-    pub(super) fn arm_learning(&mut self, window: ObservedWindow) {
-        self.learning_session = self.start_preferences(
-            window,
-            PreferenceTolerance {
-                size: 12,
-                position: 8,
-            },
-        );
-    }
-
     pub(super) fn start_preferences(
         &mut self,
         window: ObservedWindow,

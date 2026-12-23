@@ -13,8 +13,6 @@ it("仅在快捷键注册成功后给出成组操作", async () => {
   expect(invoke).toHaveBeenCalledWith(sample.command);
   expect(await screen.findByText("Ctrl + Alt + G")).toBeTruthy();
   expect(screen.getByText(/右键移出窗口/)).toBeTruthy();
-  expect(screen.getByText("Ctrl + Alt + L")).toBeTruthy();
-  expect(screen.getByText(/空格换方案，松开 L 应用，Esc 取消/)).toBeTruthy();
 });
 
 it("快捷键冲突时说明如何恢复", async () => {

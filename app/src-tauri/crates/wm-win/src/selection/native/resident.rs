@@ -23,7 +23,7 @@ pub fn run_selection_check(targets: String) -> Result<(), Error> {
     let stop = Instant::now() + Duration::from_secs(100);
     std::thread::Builder::new()
         .name("selection-check".into())
-        .spawn(move || run_session(Some(&targets), &[], None, || {}, || Instant::now() >= stop))
+        .spawn(move || run_session(Some(&targets), &[], || {}, || Instant::now() >= stop))
         .map_err(|_| Error::Worker)?
         .join()
         .unwrap_or(Err(Error::Worker))
@@ -33,18 +33,16 @@ pub fn run_selection_check(targets: String) -> Result<(), Error> {
 /// inherited from the isolated acceptance entry point.
 pub fn run_groups(
     apps: &[String],
-    layout: Option<&dyn LayoutRuntime>,
     ready: impl FnOnce(),
     stop: impl Fn() -> bool,
 ) -> Result<(), Error> {
     let _owner = ACTIVE.try_lock().map_err(|_| Error::Worker)?;
-    run_session(None, apps, layout, ready, stop)
+    run_session(None, apps, ready, stop)
 }
 
 fn run_session(
     targets: Option<&str>,
     apps: &[String],
-    layout: Option<&dyn LayoutRuntime>,
     ready: impl FnOnce(),
     stop: impl Fn() -> bool,
 ) -> Result<(), Error> {
@@ -56,7 +54,7 @@ fn run_session(
     let result = targets
         .map(Targets::bind)
         .transpose()
-        .and_then(|bound| worker(&mut receiver, bound, apps, layout, ready, stop));
+        .and_then(|bound| worker(&mut receiver, bound, apps, ready, stop));
     let detached = hooks.close();
     if !receiver.close() || !detached {
         Err(Error::Cleanup)
@@ -96,7 +94,6 @@ fn worker(
     mut receiver: &mut Receiver,
     targets: Option<Targets>,
     apps: &[String],
-    layout: Option<&dyn LayoutRuntime>,
     ready: impl FnOnce(),
     stop: impl Fn() -> bool,
 ) -> Result<(), Error> {
@@ -116,27 +113,13 @@ fn worker(
             targets,
         };
         let mut session = SelectionSession::new(&mut *receiver, host);
-        session.next_id = 5;
-        let layout = layout.filter(|_| {
-            if layout::register(&mut session, &mut keys) {
-                return true;
-            }
-            // 排布热键冲突不应使已有分组功能停用。
-            let _ = notice.show("Ctrl + Alt + L 已占用，排布不可用");
-            false
-        });
+        // 同一消息窗口上永久保留 1..=3，模式键从未使用的 4 开始，不回绕。
+        session.next_id = 4;
         let mut groups = Groups::new();
         let result = match Tabs::new() {
             Ok(mut tabs) => {
                 ready();
-                let result = drive(
-                    &mut session,
-                    &mut groups,
-                    &mut notice,
-                    &mut tabs,
-                    layout,
-                    stop,
-                );
+                let result = drive(&mut session, &mut groups, &mut notice, &mut tabs, stop);
                 let cleanup = session.shutdown(&mut groups);
                 if !tabs.close() || cleanup.receiver_retired {
                     Err(Error::Cleanup)
@@ -168,12 +151,8 @@ fn worker(
 
 fn key_id(s: &Session, msg: &MSG) -> Option<i32> {
     let id = i32::try_from(msg.wParam.0).ok()?;
-    if (1..=4).contains(&id) {
-        let combo = if id == 4 {
-            default_bindings()["arrange"]
-        } else {
-            chords()[(id - 1) as usize]
-        };
+    if (1..=3).contains(&id) {
+        let combo = chords()[(id - 1) as usize];
         let expected = (isize::from(combo.modifiers())) | ((combo.vk() as isize) << 16);
         return (msg.lParam.0 & !(MOD_NOREPEAT as isize) == expected).then_some(id);
     }
@@ -204,10 +183,6 @@ fn lost(
     Ok(())
 }
 
-mod flash;
-use flash::Flash;
-mod layout;
-pub use layout::LayoutRuntime;
 mod presentation;
 use presentation::Frame;
 
@@ -216,7 +191,6 @@ fn drive(
     g: &mut Groups,
     flash: &mut Flash,
     tabs: &mut Tabs,
-    layout: Option<&dyn LayoutRuntime>,
     stop: impl Fn() -> bool,
 ) -> Result<(), Error> {
     let source = g.session();
@@ -224,9 +198,6 @@ fn drive(
     let mut thread = None;
     let mut shown = None;
     let mut tracking = false;
-    let mut arranging = false;
-    // 排布选窗不创建组，也不因已有四组而拒绝。提交时仍按真实组目录核对完整性。
-    let mut independent = Groups::new();
     while !stop() {
         if s.retired.is_some() || g.retired() {
             return Err(Error::Cleanup);
@@ -246,19 +217,9 @@ fn drive(
         flash.tick()?;
         let current = unsafe { GetForegroundWindow() };
         let collecting = s.snapshot().is_some();
-        let key = msg
-            .as_ref()
-            .and_then(|m| key_id(s, m))
-            .filter(|&k| k != 4 || layout.is_some());
-        if !collecting {
-            arranging = false;
-        }
+        let key = msg.as_ref().and_then(|m| key_id(s, m));
         // Without a group or an explicit start, keep no foreground identities.
-        if !collecting
-            && g.active().is_empty()
-            && !matches!(key, Some(1 | 4))
-            && s.host.targets.is_none()
-        {
+        if !collecting && g.active().is_empty() && key != Some(1) && s.host.targets.is_none() {
             if tracking {
                 tabs.withdraw()?;
                 shown = None;
@@ -360,11 +321,7 @@ fn drive(
         };
         if let Some(snapshot) = s.snapshot() {
             for t in super::foreground_targets(route.unwrap(), sample) {
-                let out = s.handle(
-                    snapshot.round,
-                    Input::Foreground(t),
-                    if arranging { &mut independent } else { g },
-                );
+                let out = s.handle(snapshot.round, Input::Foreground(t), g);
                 if batch.foreground_seen() {
                     flash.reason(out.update.notice)?;
                 }
@@ -399,13 +356,8 @@ fn drive(
             None
         };
         match key {
-            Some(start @ (1 | 4)) if !collecting && s.snapshot().is_none() => {
-                arranging = start == 4;
-                super::hint::set_layout(arranging);
-                let out = s.start(
-                    sample.unwrap_or(Target::Unknown),
-                    if arranging { &mut independent } else { g },
-                );
+            Some(1) if !collecting && s.snapshot().is_none() => {
+                let out = s.start(sample.unwrap_or(Target::Unknown), g);
                 flash.reason(out.update.notice)?;
                 if s.snapshot().is_some()
                     && !matches!(s.host.commit_foreground(),crate::selection::Commit::Stable(Some(id)) if Some(id)==foreground)
@@ -419,22 +371,7 @@ fn drive(
                     perform(s, g, action)?;
                 }
             }
-            Some(4) if arranging && s.snapshot().is_some_and(|r| r.can_confirm()) => {
-                tabs.withdraw()?;
-                shown = None;
-                if let Some(runtime) = layout {
-                    layout::run(s, g, runtime, flash, &stop)?;
-                }
-            }
-            Some(id) if id > 4 => {
-                if arranging
-                    && s.held.iter().any(|&(k, v)| {
-                        k == id && v == windows::Win32::UI::Input::KeyboardAndMouse::VK_RETURN
-                    })
-                {
-                    flash.show("按住 Ctrl + Alt + L 预览排布")?;
-                    continue;
-                }
+            Some(id) if id > 3 => {
                 if let Some(r) = s.snapshot() {
                     let out = s.handle(r.round, Input::Hotkey(id), g);
                     flash.reason(out.update.notice)?;
@@ -537,6 +474,74 @@ impl Access for Host<'_> {
             None
         };
         Some(read)
+    }
+}
+
+#[derive(Default)]
+struct Flash {
+    window: Owned,
+    until: Option<Instant>,
+}
+impl Flash {
+    fn reason(&mut self, reason: Option<Notice>) -> Result<(), Error> {
+        let Some(reason) = reason else { return Ok(()) };
+        self.show(match reason {
+            Notice::Full => "已达到组数上限",
+            Notice::Owned => "已在其他组",
+            Notice::PartialKeys => "选择按键已被占用",
+            Notice::HintFailed => "无法持续显示选择提示",
+            Notice::Elevated => "窗口权限不足",
+            Notice::FullscreenBlocked => "全屏时无法显示提示",
+            Notice::Unknown => "无法核实窗口身份",
+            _ => "无法选择这个窗口",
+        })
+    }
+    fn show(&mut self, text: &str) -> Result<(), Error> {
+        if !self.window.close() {
+            return Err(Error::Cleanup);
+        }
+        let msg: Vec<_> = text.encode_utf16().chain([0]).collect();
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                w!("STATIC"),
+                PCWSTR(msg.as_ptr()),
+                WS_POPUP | WS_BORDER | WINDOW_STYLE(0x201),
+                32,
+                32,
+                320,
+                48,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .map_err(|_| Error::Receiver)?;
+        self.window = Owned::bind(hwnd)?;
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOMOVE | SWP_NOSIZE,
+            )
+        }
+        .map_err(|_| Error::Receiver)?;
+        self.until = Some(Instant::now() + Duration::from_millis(1400));
+        Ok(())
+    }
+    fn tick(&mut self) -> Result<(), Error> {
+        if self.until.is_some_and(|t| Instant::now() >= t) {
+            if !self.window.close() {
+                return Err(Error::Cleanup);
+            }
+            self.until = None;
+        }
+        Ok(())
     }
 }
 
