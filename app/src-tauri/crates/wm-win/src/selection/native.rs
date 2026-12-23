@@ -1,9 +1,8 @@
 //! #293 单轮验证与跨轮常驻共用同一线程资源和身份复核，均仅显式启用。
-mod preview;
 mod resident;
 mod tabs;
 mod targets;
-pub use resident::{run_groups, run_selection_check, LayoutRuntime};
+pub use resident::{run_groups, run_selection_check};
 mod desktop;
 mod events;
 mod hint;

@@ -52,23 +52,6 @@ trait Reader {
 }
 
 impl ForegroundSource {
-    // 同一实例表保留已确认组的身份，不改写前台采样历史。
-    pub(crate) fn layout_member(
-        &mut self,
-        hwnd: HWND,
-        policy: SelectionPolicy<'_>,
-    ) -> Option<WindowInstance> {
-        let (identity, protected) = self.probe(&Windows, hwnd, None, policy).ok()?;
-        if protected {
-            return None;
-        }
-        Some(
-            self.slots
-                .insert_tracked(hwnd, Some(identity), None, true, false, None)
-                .instance_key(),
-        )
-    }
-
     /// 仅供新轮首窗，采样不稳也要返回 Unknown 以便提示。
     pub fn initial(&mut self, policy: SelectionPolicy<'_>) -> Target {
         self.initial_with(&Windows, policy)
