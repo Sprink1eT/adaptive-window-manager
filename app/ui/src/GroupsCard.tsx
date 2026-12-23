@@ -33,10 +33,13 @@ export function GroupsCard() {
       <h2 id="groups-title" className="card-title">临时窗口组</h2>
       {status === "ready" ? (
         <>
-          <p className="card-body">在第一个窗口按 <strong>Ctrl + Alt + G</strong>，再点击其他窗口或用 Alt + Tab 加选。选中至少两个窗口后，按 Enter 成组。</p>
+          <p className="card-body">按 <strong>Ctrl + Alt + G</strong>，再点击其他窗口或用 Alt + Tab 加选。选中至少两个窗口后，按 Enter 成组。</p>
           <p className="card-hint">Backspace 撤回上一个，Esc 取消。30 秒未加选或撤回会自动取消。</p>
           <p className="card-body">点击贴边标签切换窗口，右键移出窗口或解散整组。也可以在组内按 Ctrl + Alt + 句号或逗号向后或向前切换。</p>
           <p className="card-hint">最多同时保留 4 组。成组不会移动窗口，退出适窗后分组清空。</p>
+          <h3 className="card-title">智能排布</h3>
+          <p className="card-body">按 <strong>Ctrl + Alt + L</strong>，预览当前桌面上前台所在屏幕的普通窗口。最小化、最大化和受保护窗口不参与。</p>
+          <p className="card-hint">至少需要两个窗口。空格换方案，Enter 确认，Esc 取消。Ctrl + Alt + Z 撤销上一步。若排布快捷键被占用，请释放后重启适窗。</p>
         </>
       ) : (
         <p role="status" className="card-hint">{status === "starting" ? "正在准备窗口分组…"
