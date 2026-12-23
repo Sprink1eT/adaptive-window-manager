@@ -75,3 +75,9 @@ CI 核对 `src-tauri/target/release/bundle/nsis/` 中存在非空的 `*-setup.ex
 - `unavailable` 服务未启动或已停止。读取失败或未知值按不可用显示。
 
 前后端共用样例见 [group-availability-v1.json](ui/src/ipc/fixtures/group-availability-v1.json)。
+
+### 手动智能排布（Windows）
+
+正常启动适窗，无需开启自动适配。按 Ctrl + Alt + L 预览当前虚拟桌面上前台所在屏幕的普通窗口。最小化、最大化、受保护或无法核实资格的窗口不参与。已有组必须完整参与，至少需要两个窗口。空格循环切换最多三种方案，Enter 确认，Esc、失焦或超时取消。预览编号按前台优先、其余按枚举次序显示。
+
+确认前不移动窗口。应用前保存整批原始位置与显示状态，逐窗核验，失败时逆序恢复。Ctrl + Alt + Z 撤销最近一次操作，恢复失败可在常规页重试。快捷键被占用时请释放后重启适窗。

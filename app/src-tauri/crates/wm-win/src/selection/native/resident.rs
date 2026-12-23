@@ -23,7 +23,7 @@ pub fn run_selection_check(targets: String) -> Result<(), Error> {
     let stop = Instant::now() + Duration::from_secs(100);
     std::thread::Builder::new()
         .name("selection-check".into())
-        .spawn(move || run_session(Some(&targets), &[], || {}, || Instant::now() >= stop))
+        .spawn(move || run_session(Some(&targets), &[], None, || {}, || Instant::now() >= stop))
         .map_err(|_| Error::Worker)?
         .join()
         .unwrap_or(Err(Error::Worker))
@@ -33,16 +33,18 @@ pub fn run_selection_check(targets: String) -> Result<(), Error> {
 /// inherited from the isolated acceptance entry point.
 pub fn run_groups(
     apps: &[String],
+    layout: Option<&dyn LayoutRuntime>,
     ready: impl FnOnce(),
     stop: impl Fn() -> bool,
 ) -> Result<(), Error> {
     let _owner = ACTIVE.try_lock().map_err(|_| Error::Worker)?;
-    run_session(None, apps, ready, stop)
+    run_session(None, apps, layout, ready, stop)
 }
 
 fn run_session(
     targets: Option<&str>,
     apps: &[String],
+    layout: Option<&dyn LayoutRuntime>,
     ready: impl FnOnce(),
     stop: impl Fn() -> bool,
 ) -> Result<(), Error> {
@@ -54,7 +56,7 @@ fn run_session(
     let result = targets
         .map(Targets::bind)
         .transpose()
-        .and_then(|bound| worker(&mut receiver, bound, apps, ready, stop));
+        .and_then(|bound| worker(&mut receiver, bound, apps, layout, ready, stop));
     let detached = hooks.close();
     if !receiver.close() || !detached {
         Err(Error::Cleanup)
@@ -94,6 +96,7 @@ fn worker(
     mut receiver: &mut Receiver,
     targets: Option<Targets>,
     apps: &[String],
+    layout: Option<&dyn LayoutRuntime>,
     ready: impl FnOnce(),
     stop: impl Fn() -> bool,
 ) -> Result<(), Error> {
@@ -113,13 +116,27 @@ fn worker(
             targets,
         };
         let mut session = SelectionSession::new(&mut *receiver, host);
-        // 同一消息窗口上永久保留 1..=3，模式键从未使用的 4 开始，不回绕。
-        session.next_id = 4;
+        session.next_id = 6;
+        let layout = layout.filter(|_| {
+            if layout::register(&mut session.backend, &mut keys) {
+                return true;
+            }
+            // 排布热键冲突不应使已有分组功能停用。
+            let _ = notice.show("排布或撤销键已占用，排布不可用");
+            false
+        });
         let mut groups = Groups::new();
         let result = match Tabs::new() {
             Ok(mut tabs) => {
                 ready();
-                let result = drive(&mut session, &mut groups, &mut notice, &mut tabs, stop);
+                let result = drive(
+                    &mut session,
+                    &mut groups,
+                    &mut notice,
+                    &mut tabs,
+                    layout,
+                    stop,
+                );
                 let cleanup = session.shutdown(&mut groups);
                 if !tabs.close() || cleanup.receiver_retired {
                     Err(Error::Cleanup)
@@ -151,8 +168,14 @@ fn worker(
 
 fn key_id(s: &Session, msg: &MSG) -> Option<i32> {
     let id = i32::try_from(msg.wParam.0).ok()?;
-    if (1..=3).contains(&id) {
-        let combo = chords()[(id - 1) as usize];
+    if (1..=5).contains(&id) {
+        let combo = if id == 5 {
+            default_bindings()["undo"]
+        } else if id == 4 {
+            default_bindings()["arrange"]
+        } else {
+            chords()[(id - 1) as usize]
+        };
         let expected = (isize::from(combo.modifiers())) | ((combo.vk() as isize) << 16);
         return (msg.lParam.0 & !(MOD_NOREPEAT as isize) == expected).then_some(id);
     }
@@ -183,6 +206,10 @@ fn lost(
     Ok(())
 }
 
+mod flash;
+use flash::Flash;
+mod layout;
+pub use layout::LayoutRuntime;
 mod presentation;
 use presentation::Frame;
 
@@ -191,6 +218,7 @@ fn drive(
     g: &mut Groups,
     flash: &mut Flash,
     tabs: &mut Tabs,
+    layout: Option<&dyn LayoutRuntime>,
     stop: impl Fn() -> bool,
 ) -> Result<(), Error> {
     let source = g.session();
@@ -217,9 +245,16 @@ fn drive(
         flash.tick()?;
         let current = unsafe { GetForegroundWindow() };
         let collecting = s.snapshot().is_some();
-        let key = msg.as_ref().and_then(|m| key_id(s, m));
+        let key = msg
+            .as_ref()
+            .and_then(|m| key_id(s, m))
+            .filter(|&k| !(4..=5).contains(&k) || layout.is_some());
         // Without a group or an explicit start, keep no foreground identities.
-        if !collecting && g.active().is_empty() && key != Some(1) && s.host.targets.is_none() {
+        if !collecting
+            && g.active().is_empty()
+            && !matches!(key, Some(1 | 4 | 5))
+            && s.host.targets.is_none()
+        {
             if tracking {
                 tabs.withdraw()?;
                 shown = None;
@@ -255,6 +290,15 @@ fn drive(
             if let Some(id) = s.host.source.lifecycle(kind, h, 0, 0) {
                 lost(s, g, &source, id)?;
             }
+        }
+        if key == Some(5) && !batch.ambiguous_key {
+            cancel(s, g);
+            if let Some(runtime) = layout {
+                flash.show(runtime.undo())?;
+            }
+            thread = None;
+            s.host.sampled = current;
+            continue;
         }
         // 先于任何可能跳过同步的短路。消息时间不能证明与后续前台仍属同一次展示。
         let authorized = s.host.targets.as_ref().is_none_or(|t| t.contains(current));
@@ -371,7 +415,14 @@ fn drive(
                     perform(s, g, action)?;
                 }
             }
-            Some(id) if id > 3 => {
+            Some(4) if !collecting && !fullscreen => {
+                tabs.withdraw()?;
+                shown = None;
+                if let Some(runtime) = layout {
+                    layout::run(s, g, runtime, flash, &stop)?;
+                }
+            }
+            Some(id) if id > 5 => {
                 if let Some(r) = s.snapshot() {
                     let out = s.handle(r.round, Input::Hotkey(id), g);
                     flash.reason(out.update.notice)?;
@@ -477,74 +528,6 @@ impl Access for Host<'_> {
     }
 }
 
-#[derive(Default)]
-struct Flash {
-    window: Owned,
-    until: Option<Instant>,
-}
-impl Flash {
-    fn reason(&mut self, reason: Option<Notice>) -> Result<(), Error> {
-        let Some(reason) = reason else { return Ok(()) };
-        self.show(match reason {
-            Notice::Full => "已达到组数上限",
-            Notice::Owned => "已在其他组",
-            Notice::PartialKeys => "选择按键已被占用",
-            Notice::HintFailed => "无法持续显示选择提示",
-            Notice::Elevated => "窗口权限不足",
-            Notice::FullscreenBlocked => "全屏时无法显示提示",
-            Notice::Unknown => "无法核实窗口身份",
-            _ => "无法选择这个窗口",
-        })
-    }
-    fn show(&mut self, text: &str) -> Result<(), Error> {
-        if !self.window.close() {
-            return Err(Error::Cleanup);
-        }
-        let msg: Vec<_> = text.encode_utf16().chain([0]).collect();
-        let hwnd = unsafe {
-            CreateWindowExW(
-                WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
-                w!("STATIC"),
-                PCWSTR(msg.as_ptr()),
-                WS_POPUP | WS_BORDER | WINDOW_STYLE(0x201),
-                32,
-                32,
-                320,
-                48,
-                None,
-                None,
-                None,
-                None,
-            )
-        }
-        .map_err(|_| Error::Receiver)?;
-        self.window = Owned::bind(hwnd)?;
-        unsafe {
-            SetWindowPos(
-                hwnd,
-                HWND_TOPMOST,
-                0,
-                0,
-                0,
-                0,
-                SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOMOVE | SWP_NOSIZE,
-            )
-        }
-        .map_err(|_| Error::Receiver)?;
-        self.until = Some(Instant::now() + Duration::from_millis(1400));
-        Ok(())
-    }
-    fn tick(&mut self) -> Result<(), Error> {
-        if self.until.is_some_and(|t| Instant::now() >= t) {
-            if !self.window.close() {
-                return Err(Error::Cleanup);
-            }
-            self.until = None;
-        }
-        Ok(())
-    }
-}
-
 fn unregister(receiver: &mut impl HotkeyBackend, keys: Vec<i32>) -> bool {
     let mut clean = true;
     for id in keys {
@@ -564,7 +547,7 @@ mod tests {
     impl HotkeyBackend for Fake {
         fn register(&mut self, id: i32, modifiers: u32, vk: u32) -> Result<(), u32> {
             assert_eq!(modifiers, 0x4003);
-            assert_eq!(vk, [0x47, 0xbe, 0xbc][id as usize - 1]);
+            assert_eq!(vk, [0x47, 0xbe, 0xbc, 0x4c, 0x5a][id as usize - 1]);
             if id == self.fail {
                 return Err(1409);
             }
@@ -578,6 +561,18 @@ mod tests {
             }
             Ok(())
         }
+    }
+    #[test]
+    fn undo_conflict_releases_arrange_but_keeps_groups() {
+        let mut fake = Fake {
+            fail: 5,
+            ..Fake::default()
+        };
+        let mut keys = vec![];
+        assert!(register(&mut fake, &mut keys));
+        assert!(!layout::register(&mut fake, &mut keys));
+        assert_eq!(keys, [1, 2, 3]);
+        assert_eq!(fake.released, [4]);
     }
     #[test]
     fn registration_conflict_releases_only_successes_and_continues_after_failure() {

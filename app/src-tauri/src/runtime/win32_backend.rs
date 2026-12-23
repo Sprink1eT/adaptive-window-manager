@@ -65,8 +65,10 @@ struct WriteLogAdapter<'a>(
 
 impl WindowWriteLogger for WriteLogAdapter<'_> {
     fn before_position_attempt(&self, identity: &WindowIdentity) -> bool {
-        self.1
-            .is_none_or(|(guard, operation)| guard.before_position_attempt(operation, identity))
+        wm_win::arrange::interaction_idle(identity)
+            && self
+                .1
+                .is_none_or(|(guard, operation)| guard.before_position_attempt(operation, identity))
     }
 
     fn record_window_write(&self, entry: &WindowWriteLogEntry) {

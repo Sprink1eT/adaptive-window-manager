@@ -66,6 +66,7 @@ impl ProductionRuntime {
                     let service = &runtime.inner.groups;
                     let result = run_groups(
                         &apps,
+                        Some(&runtime),
                         || service.set(Availability::Ready),
                         || runtime.shutting_down(),
                     );
@@ -82,6 +83,144 @@ impl ProductionRuntime {
                 .ok();
             if slot.is_none() {
                 service.set(Availability::Unavailable);
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+mod layout {
+    use super::*;
+    use crate::runtime::demo_actions::WindowBackend;
+    use wm_core::auto_fit_policy::{WindowId, WindowInstance};
+    use wm_core::layout::Size;
+    use wm_win::arrange::{apply, ArrangePreview};
+    use wm_win::selection::native::LayoutRuntime;
+    use wm_win::window_restore::{WindowRestoreLogEntry, WindowRestoreLogger};
+    use wm_win::window_snapshot::{WindowIdentity, WindowSnapshot};
+    use wm_win::window_write::{WindowWriteLogEntry, WindowWriteLogger};
+
+    struct Guard<'a>(&'a ProductionRuntime, &'a dyn Fn() -> bool);
+    impl WindowWriteLogger for Guard<'_> {
+        fn before_position_attempt(&self, _: &WindowIdentity) -> bool {
+            (self.1)()
+        }
+        fn record_window_write(&self, e: &WindowWriteLogEntry) {
+            self.0.inner.logger.log(&format!(
+                "arrange write id={} target={:?} actual={:?} outcome={} reason={}",
+                e.window_log_id,
+                e.target,
+                e.actual,
+                e.outcome.outcome_kind(),
+                e.outcome.reason_code()
+            ));
+        }
+    }
+    impl WindowRestoreLogger for Guard<'_> {
+        fn record_window_restore(&self, e: &WindowRestoreLogEntry) {
+            self.0.inner.logger.log(&format!(
+                "arrange restore id={} target={:?} outcome={:?} reason={}",
+                e.window_log_id,
+                e.target_visible,
+                e.outcome,
+                e.outcome.reason_code()
+            ));
+        }
+    }
+
+    impl LayoutRuntime for ProductionRuntime {
+        fn undo(&self) -> &'static str {
+            match self.execute_undo_last() {
+                Ok(state) if state.phase == crate::ipc::types::UndoPhase::RetryRequired => {
+                    "部分恢复失败，请在常规页重试"
+                }
+                Ok(_) => "已撤销上一步",
+                Err(_) => "暂时无法撤销，请查看常规页",
+            }
+        }
+        fn preferred_size(&self, _: &WindowSnapshot) -> Option<Size> {
+            None
+        }
+        fn local_only_apps(&self) -> Option<Vec<String>> {
+            self.inner.store.get_local_only_apps().ok()
+        }
+        fn confirm(
+            &self,
+            plan: &ArrangePreview,
+            index: usize,
+            selected: &[(WindowInstance, WindowIdentity)],
+            stacks: &[&[WindowId]],
+            stable: &dyn Fn() -> bool,
+        ) -> &'static str {
+            let Some(apps) = self.local_only_apps() else {
+                return "无法核实保护设置，已取消";
+            };
+            let Ok(_serial) = self.inner.auto_fit.lifecycle.try_lock() else {
+                return "窗口操作忙，请稍后重试";
+            };
+            if !stable() {
+                return "窗口已变化，已取消";
+            }
+            let mut pending = None;
+            let mut marks = vec![];
+            let guard = Guard(self, stable);
+            let result = apply(
+                plan,
+                index,
+                selected,
+                stacks,
+                &apps,
+                |snapshots| {
+                    {
+                        let mut undo = self.lock_undo();
+                        let Ok(token) = undo.begin() else {
+                            return false;
+                        };
+                        for snapshot in snapshots {
+                            if undo.record(&token, snapshot.identity, *snapshot).is_err() {
+                                let _ = undo.finish_batch(&token, &[], true);
+                                return false;
+                            }
+                        }
+                        pending = Some(token);
+                    }
+                    for snapshot in snapshots {
+                        let start = self.inner.windows.tick_ms();
+                        let marked = self
+                            .inner
+                            .windows
+                            .mark_programmatic_identity(&snapshot.identity);
+                        marks.push((snapshot.identity, start, marked));
+                    }
+                    stable()
+                },
+                &guard,
+                &guard,
+            );
+            for (identity, start, marked) in marks {
+                self.finish_write_protection(&identity, start, marked);
+            }
+            if let Some(token) = pending {
+                let affected = result
+                    .as_ref()
+                    .map_or(&[][..], |out| out.affected.as_slice());
+                let mut undo = self.lock_undo();
+                if undo.finish_batch(&token, affected, true).is_err() {
+                    return "无法完成撤销记录";
+                }
+                let state = undo.undo_state();
+                drop(undo);
+                drop(_serial);
+                self.emit_undo_state(&state);
+            }
+            match result {
+                Err(_) => "无法核实排布条件，未移动窗口",
+                Ok(out) if out.failed.is_some() && !out.affected.is_empty() => {
+                    "部分恢复失败，请在适窗中撤销"
+                }
+                Ok(out) if out.failed.is_some() => "排布未完成，已恢复原位",
+                Ok(out) if out.affected.is_empty() => "窗口已在目标位置",
+                Ok(_) => "已排布，Ctrl + Alt + Z 撤销",
             }
         }
     }
