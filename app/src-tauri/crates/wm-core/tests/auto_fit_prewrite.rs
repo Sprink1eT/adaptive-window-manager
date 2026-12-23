@@ -270,29 +270,3 @@ fn prewrite_same_rect_rerecord_still_invalidates_candidate() {
         }
     );
 }
-
-#[test]
-fn desktop_candidate_uses_no_legacy_cache_and_keeps_single_use_gates() {
-    let target = rect(10, 20, 800, 600);
-    let mut policy = AutoFitPolicy::new(GRACE_MS).unwrap();
-    let gate = gate(1, NEW_WIN);
-    let DiscoveryDecision::Propose { candidate, .. } =
-        policy.discover_placement(discovery(gate), Ok(target))
-    else {
-        panic!("桌面候选不需要旧缓存");
-    };
-    let mut fresh = pre_write(gate);
-    fresh.wait_interaction = WaitInteractionState::Observed;
-    assert_eq!(
-        policy.verify_before_write(candidate, fresh),
-        PreWriteDecision::Skip {
-            reason: SkipReason::UserInteracting
-        }
-    );
-    assert_eq!(
-        policy.discover_placement(discovery(gate), Ok(target)),
-        DiscoveryDecision::Skip {
-            reason: SkipReason::DuplicateWindowEvent
-        }
-    );
-}

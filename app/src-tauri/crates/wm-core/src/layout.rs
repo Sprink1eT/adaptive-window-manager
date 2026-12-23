@@ -7,7 +7,6 @@ use crate::frame_geometry::{self, Rect};
 
 mod candidates;
 pub mod feedback;
-pub mod new_window;
 mod search;
 
 pub use candidates::{solve_layout_candidates, CandidateSet, LayoutCandidate, LayoutStructure};

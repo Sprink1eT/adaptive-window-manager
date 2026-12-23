@@ -45,8 +45,6 @@ pub mod hotkey;
 pub mod selection;
 
 #[cfg(windows)]
-pub mod arrange;
-#[cfg(windows)]
 pub mod window_actions;
 
 /// 不激活浮层窗显示/隐藏（#170 提示窗托管）：样式标记与不激活 SetWindowPos。

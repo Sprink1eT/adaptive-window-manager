@@ -18,7 +18,6 @@
 mod app_identity;
 mod core;
 mod cycle;
-pub mod desktop_placement;
 mod fit_write_mark;
 mod gate;
 mod launch;
@@ -47,7 +46,7 @@ mod worker;
 pub use core::ObservationCore;
 pub use fit_write_mark::PendingFitWriteMark;
 pub use manual_sample::ManualSample;
-pub use preference_session::{ManualPreferenceSession, PendingManualSample, VerifiedPreference};
+pub use preference_session::{ManualPreferenceSession, PendingManualSample};
 pub use runtime::{ObservationRuntimeError, ObservationSink, WindowObservationRuntime};
 pub use types::{
     GuiSignals, InteractionSignals, ObservationApi, ObservationEvent, ObservationSkipReason,
@@ -99,8 +98,6 @@ impl AppKey {
 pub struct ObservationConfig {
     /// 只观察该进程的窗口；`0` 表示全部进程。
     pub watched_process_id: u32,
-    /// 已启用自动摆放时，真实手调可开启本次观察会话内的弱偏好采样。
-    pub learn_manual_preferences: bool,
     /// 最近输入视为「可能在打字」的静默阈值（毫秒），仅与焦点/插入符信号联用。
     pub typing_idle_ms: u32,
     /// 自写保护窗口（毫秒）：`mark_programmatic_write` 后此间内的几何变化归程序性。
@@ -113,7 +110,6 @@ impl Default for ObservationConfig {
     fn default() -> Self {
         Self {
             watched_process_id: 0,
-            learn_manual_preferences: false,
             typing_idle_ms: 1_000,
             programmatic_suppress_ms: 1_200,
             local_only_apps: Vec::new(),
@@ -319,24 +315,3 @@ mod tests_launch;
 
 mod foreground;
 pub use foreground::{ForegroundSource, SelectionPolicy};
-
-/// 显式手动排布由热键触发，不能借用新窗的“上次键盘输入距今”判据。
-/// 只复用同一份身份、顶层角色、隐私及权限核验，不开放程序路径。
-pub fn layout_app_id(
-    snapshot: &crate::window_snapshot::WindowSnapshot,
-    local_only_apps: &[String],
-) -> Option<AppId> {
-    let config = ObservationConfig {
-        local_only_apps: local_only_apps.to_vec(),
-        ..ObservationConfig::default()
-    };
-    let core = ObservationCore::new(config, native::NativeObservationApi);
-    let (_, key, _) = core
-        .check_snapshot(
-            snapshot.identity.hwnd(),
-            Some(&snapshot.identity),
-            *snapshot,
-        )
-        .ok()?;
-    Some(key.app_id())
-}

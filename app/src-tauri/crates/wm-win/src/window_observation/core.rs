@@ -60,15 +60,12 @@ pub struct ObservationCore<A: ObservationApi> {
     unverified_baseline: HashSet<usize>,
     pub(super) next_serial: u64,
     pub(super) seeded: bool,
-    pub(super) learning_session: Option<super::ManualPreferenceSession>,
-    pub(super) started_at_ms: u64,
     pub(super) timer_needed: bool,
 }
 
 impl<A: ObservationApi> ObservationCore<A> {
     /// 新建核心（尚未种子；运行时在装钩子后、泵消息前调用 `seed_baseline`）。
     pub fn new(config: ObservationConfig, api: A) -> Self {
-        let started_at_ms = api.tick_ms();
         Self {
             config,
             api,
@@ -77,8 +74,6 @@ impl<A: ObservationApi> ObservationCore<A> {
             unverified_baseline: HashSet::new(),
             next_serial: 1,
             seeded: false,
-            learning_session: None,
-            started_at_ms,
             timer_needed: false,
         }
     }
@@ -143,8 +138,7 @@ impl<A: ObservationApi> ObservationCore<A> {
         }
         let kind = WinEventKind::from_event_id(event);
         let mut sample = None;
-        let enabled = self.sampling_enabled(hwnd)
-            || (self.config.learn_manual_preferences && kind == WinEventKind::MoveSizeStart);
+        let enabled = self.sampling_enabled(hwnd);
         let output = enabled.then_some(&mut sample);
         let events = self.dispatch(kind, hwnd, Some(stamp), output);
         let pending = if enabled {
@@ -228,7 +222,7 @@ impl<A: ObservationApi> ObservationCore<A> {
         let until = now_ms.saturating_add(self.config.programmatic_suppress_ms);
         for tracked in self.active.values_mut() {
             if tracked.window_id == window.window_id && tracked.generation == window.generation {
-                tracked.apply_programmatic_mark(until);
+                apply_programmatic_mark(tracked, until);
                 return true;
             }
         }
@@ -242,7 +236,7 @@ impl<A: ObservationApi> ObservationCore<A> {
         let until = now_ms.saturating_add(self.config.programmatic_suppress_ms);
         for tracked in self.active.values_mut() {
             if tracked.identity == Some(*identity) {
-                tracked.apply_programmatic_mark(until);
+                apply_programmatic_mark(tracked, until);
                 return true;
             }
         }
@@ -578,6 +572,16 @@ impl<A: ObservationApi> ObservationCore<A> {
                 vec![skipped(window, reason)]
             }
         }
+    }
+}
+
+/// 自写保护标记的统一落点：保护窗内几何变化归程序性，与手动周期重叠整轮作废。
+fn apply_programmatic_mark(tracked: &mut TrackedWindow, until_ms: u64) {
+    tracked.hidden_create_at = None;
+    tracked.launch_wait = None;
+    tracked.programmatic_until_ms = until_ms;
+    if tracked.in_move_size {
+        tracked.move_tainted_programmatic = true;
     }
 }
 

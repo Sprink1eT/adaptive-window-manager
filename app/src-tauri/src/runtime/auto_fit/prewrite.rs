@@ -126,16 +126,6 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
         wait: impl FnOnce() -> WaitInteractionState,
         mark_if_idle: impl FnOnce(&B::Identity) -> Option<F>,
     ) {
-        self.auto_fit_prewrite_inner(pending, wait, mark_if_idle, None);
-    }
-
-    pub(in crate::runtime) fn auto_fit_prewrite_inner<F: FnOnce(bool)>(
-        &self,
-        pending: PendingAutoFit<B>,
-        wait: impl FnOnce() -> WaitInteractionState,
-        mark_if_idle: impl FnOnce(&B::Identity) -> Option<F>,
-        placement: Option<PlacementCheck<'_, B>>,
-    ) {
         let serial = pending.gate.window_id.raw();
         let appeared_at_ms = pending.appeared_at_ms;
         // 等待期冲突注入（仅验收装配非零；生产恒 0，见观察生命周期）。
@@ -157,23 +147,14 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
             local_only_result.unwrap_or_default(),
             privacy_failed,
         );
-        let record_now = placement
-            .is_none()
-            .then(|| {
-                pending
-                    .app_key_text
-                    .as_deref()
-                    .and_then(|key| self.inner.store.get_manual_geometry(key))
-            })
-            .flatten();
-        let converted = if placement.is_some() {
-            Ok(pending.candidate.target_rect())
-        } else {
-            convert_record(
-                record_now.as_ref(),
-                &self.inner.windows.enumerate_monitors(),
-            )
-        };
+        let record_now = pending
+            .app_key_text
+            .as_deref()
+            .and_then(|key| self.inner.store.get_manual_geometry(key));
+        let converted = convert_record(
+            record_now.as_ref(),
+            &self.inner.windows.enumerate_monitors(),
+        );
         // 代次复核至写入结束与开关切换互斥。
         let _guard = self
             .inner
@@ -222,7 +203,6 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
                         converted,
                         probe_display,
                         discovered_fingerprint: &pending.record_fingerprint,
-                        placement,
                     },
                     mark_if_idle,
                 );
@@ -244,9 +224,7 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
             self.audit_skip(ctx.serial, ctx.appeared_at_ms, reason);
         };
         // 存储记录在发现后被改写则放弃（与策略修订双重防线）。
-        if ctx.placement.is_none()
-            && ctx.record_now.as_ref().map(fingerprint) != *ctx.discovered_fingerprint
-        {
+        if ctx.record_now.as_ref().map(fingerprint) != *ctx.discovered_fingerprint {
             return skip("cache_changed");
         }
         let target = match ctx.converted {
@@ -265,11 +243,6 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
             return skip("non_normal_state");
         }
         let identity = self.inner.windows.identity_of(&snapshot);
-        if let Some(check) = &ctx.placement {
-            if self.inner.windows.tick_ms() >= check.deadline_ms {
-                return skip("placement_deadline");
-            }
-        }
         // 适配尺寸按所属屏 DPI 换算逻辑像素留痕（无 DPI 整字段省略，见契约）。
         let fitted_dpi = self
             .inner
@@ -290,79 +263,17 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
             let _ = self.lock_undo().finish_fit(&token, &identity, false);
             return skip("interaction_unknown");
         };
-        // 登记撤销与询问观察器均可能耗时。留到标记后再核实桌面，避免使用过时的遮挡关系。
-        if let Some(check) = &ctx.placement {
-            if self.inner.windows.tick_ms() >= check.deadline_ms || !(check.verify)(&snapshot) {
-                finish_mark(false);
-                let _ = self.lock_undo().finish_fit(&token, &identity, false);
-                return skip("placement_context_changed");
-            }
-        }
         // 标记也可能等待外部响应。最后一次准入后视作在途，退出须等其撤销收尾。
         if !self.eligible_since_resume(ctx.appeared_at_ms) {
             finish_mark(false);
             let _ = self.lock_undo().finish_fit(&token, &identity, false);
             return skip("stale_observation_source");
         }
-        if ctx
-            .placement
-            .as_ref()
-            .is_some_and(|check| self.inner.windows.tick_ms() >= check.deadline_ms)
-        {
-            finish_mark(false);
-            let _ = self.lock_undo().finish_fit(&token, &identity, false);
-            return skip("placement_deadline");
-        }
-        let write_started_ms = self.inner.windows.tick_ms();
         finish_mark(true);
-        let mut outcome = self
+        let outcome = self
             .inner
             .windows
             .write_snapshot_no_restore(&snapshot, target);
-        if let Some(check) = &ctx.placement {
-            let readback_ms = self.inner.windows.tick_ms();
-            self.inner.logger.log(&format!(
-                "auto_fit placement window={} select_to_write_ms={} select_to_readback_ms={} write_to_readback_ms={}",
-                ctx.serial,
-                write_started_ms.saturating_sub(check.started_ms),
-                readback_ms.saturating_sub(check.started_ms),
-                readback_ms.saturating_sub(write_started_ms)
-            ));
-            let timeout = readback_ms >= check.deadline_ms;
-            let invalid_readback = outcome
-                .actual
-                .is_some_and(|actual| !(check.readback_clear)(actual));
-            if outcome.counts_as_affected && (timeout || invalid_readback) {
-                let restored = self.auto_fit_local_only().is_some_and(|local_only| {
-                    self.inner
-                        .windows
-                        .probe_auto_fit(&identity, &local_only)
-                        .is_ok_and(|probe| {
-                            probe.display_state == DisplayState::Normal
-                                && outcome
-                                    .actual
-                                    .is_some_and(|actual| probe.rect == Some(actual))
-                        })
-                        && self
-                            .inner
-                            .windows
-                            .restore_snapshot_no_restore(&snapshot)
-                            .succeeded
-                });
-                outcome.counts_as_affected = !restored;
-                outcome.outcome_kind = if restored { "restored" } else { "partial" }.into();
-                outcome.reason_code = match (timeout, restored) {
-                    (true, true) => "placement_timeout_restored",
-                    (true, false) => "placement_timeout_restore_unverified",
-                    (false, true) => "placement_overlap_restored",
-                    (false, false) => "placement_overlap_restore_unverified",
-                }
-                .into();
-                if restored {
-                    outcome.actual = info.pre_visible;
-                }
-            }
-        }
         self.finish_write_protection(&identity, before_mark, true);
         let affected = outcome.counts_as_affected;
         let (state, bound_group, undo_finish_ok) = {
@@ -497,12 +408,4 @@ struct WriteApprovedCtx<'a, B: WindowBackend> {
     converted: Result<Rect, &'static str>,
     probe_display: Option<DisplayState>,
     discovered_fingerprint: &'a Option<super::ManualFingerprint>,
-    placement: Option<PlacementCheck<'a, B>>,
-}
-
-pub(in crate::runtime) struct PlacementCheck<'a, B: WindowBackend> {
-    pub started_ms: u64,
-    pub deadline_ms: u64,
-    pub verify: &'a dyn Fn(&B::Snapshot) -> bool,
-    pub readback_clear: &'a dyn Fn(Rect) -> bool,
 }

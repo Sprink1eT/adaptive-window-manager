@@ -9,16 +9,6 @@ use super::{AppKey, ObservedWindow};
 use crate::window_snapshot::WindowIdentity;
 
 impl TrackedWindow {
-    /// 自写保护标记的统一落点：保护窗内几何变化归程序性，与手动周期重叠整轮作废。
-    pub(super) fn apply_programmatic_mark(&mut self, until_ms: u64) {
-        self.hidden_create_at = None;
-        self.launch_wait = None;
-        self.programmatic_until_ms = until_ms;
-        if self.in_move_size {
-            self.move_tainted_programmatic = true;
-        }
-    }
-
     pub(super) fn observed(&self) -> ObservedWindow {
         ObservedWindow {
             token: self.token,

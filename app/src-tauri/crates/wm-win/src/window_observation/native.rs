@@ -170,29 +170,23 @@ impl ObservationApi for NativeObservationApi {
     }
 
     fn top_level_windows(&self) -> Vec<HWND> {
-        top_level_windows_checked().unwrap_or_default()
+        thread_local! {
+            static COLLECTED: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+        }
+        unsafe extern "system" fn collect(hwnd: HWND, _lparam: LPARAM) -> BOOL {
+            COLLECTED.with(|list| list.borrow_mut().push(hwnd.0 as usize));
+            BOOL(1)
+        }
+        let callback: WNDENUMPROC = Some(collect);
+        COLLECTED.with(|list| list.borrow_mut().clear());
+        let _ = unsafe { EnumWindows(callback, LPARAM(0)) };
+        COLLECTED.with(|list| {
+            list.borrow_mut()
+                .drain(..)
+                .map(|raw| HWND(raw as *mut std::ffi::c_void))
+                .collect()
+        })
     }
-}
-
-pub(super) fn top_level_windows_checked() -> Option<Vec<HWND>> {
-    thread_local! {
-        static COLLECTED: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
-    }
-    unsafe extern "system" fn collect(hwnd: HWND, _lparam: LPARAM) -> BOOL {
-        COLLECTED.with(|list| list.borrow_mut().push(hwnd.0 as usize));
-        BOOL(1)
-    }
-    let callback: WNDENUMPROC = Some(collect);
-    COLLECTED.with(|list| list.borrow_mut().clear());
-    let result = unsafe { EnumWindows(callback, LPARAM(0)) };
-    COLLECTED.with(|list| {
-        let windows = list
-            .borrow_mut()
-            .drain(..)
-            .map(|raw| HWND(raw as *mut std::ffi::c_void))
-            .collect();
-        result.ok().map(|()| windows)
-    })
 }
 
 fn gui_thread_info(hwnd: HWND) -> Option<GUITHREADINFO> {

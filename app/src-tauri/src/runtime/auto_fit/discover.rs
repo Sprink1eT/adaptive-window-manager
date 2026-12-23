@@ -3,10 +3,8 @@
 use wm_core::auto_fit_policy::{
     AdjustPermission, DiscoveryDecision, DiscoveryObservation, DisplayState, ElevationState,
     GateSnapshot, IdentityState, InteractionState, ManualGeometryObservation, NewWindowOrigin,
-    PrivacyState, SkipReason, WindowId, WindowInstance, WindowValidity,
+    PrivacyState, WindowId, WindowInstance, WindowValidity,
 };
-
-use wm_core::frame_geometry::Rect;
 
 use super::{app_id_from_key_text, fingerprint, ManualFingerprint};
 use crate::runtime::demo_actions::WindowBackend;
@@ -15,8 +13,8 @@ use crate::runtime::{AppRuntime, StorePort};
 /// 发现期通过后待写上下文（候选只能经写前复核消费一次）。
 pub(crate) struct PendingAutoFit<B: WindowBackend> {
     pub(super) source_generation: u64,
-    pub(in crate::runtime) candidate: wm_core::auto_fit_policy::Candidate,
-    pub(in crate::runtime) gate: GateSnapshot,
+    pub(super) candidate: wm_core::auto_fit_policy::Candidate,
+    pub(super) gate: GateSnapshot,
     pub(super) identity: B::Identity,
     pub(super) app_key_text: Option<String>,
     pub(super) appeared_at_ms: u64,
@@ -59,28 +57,6 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
         identity: B::Identity,
         app_key_text: Option<String>,
     ) -> Option<PendingAutoFit<B>> {
-        self.auto_fit_discover_inner(
-            source_generation,
-            gate,
-            origin,
-            (appeared_at_ms, observed_at_ms),
-            identity,
-            app_key_text,
-            None,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(in crate::runtime) fn auto_fit_discover_inner(
-        &self,
-        source_generation: u64,
-        gate: GateSnapshot,
-        origin: NewWindowOrigin,
-        (appeared_at_ms, observed_at_ms): (u64, u64),
-        identity: B::Identity,
-        app_key_text: Option<String>,
-        placement: Option<Result<Rect, SkipReason>>,
-    ) -> Option<PendingAutoFit<B>> {
         let serial = gate.window_id.raw();
         let (effective, generation) = self.auto_fit_switch();
         if generation != source_generation || !self.eligible_since_resume(appeared_at_ms) {
@@ -100,10 +76,7 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
                 Ok(g) => g,
                 Err(poisoned) => poisoned.into_inner(),
             };
-            match placement {
-                Some(target) => policy.discover_placement(observation, target),
-                None => policy.discover_new_window(observation),
-            }
+            policy.discover_new_window(observation)
         };
         match decision {
             DiscoveryDecision::Skip { reason } => {

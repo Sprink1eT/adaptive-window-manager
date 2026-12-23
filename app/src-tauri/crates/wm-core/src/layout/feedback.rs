@@ -1,4 +1,4 @@
-//! #292：同一次排布比较的内存证据。只接收调用者已核实属于本轮的输入。
+//! #292：同一次排布比较的内存证据。只接收调用者已核实属于本轮的离线输入。
 //! 主动确认和手动修正独立计量，不进入布局排序或手调偏好。
 
 use std::collections::BTreeMap;
@@ -43,7 +43,7 @@ enum Observation {
 }
 
 pub struct LayoutFeedback<'a> {
-    candidates: Option<&'a CandidateSet>,
+    candidates: &'a CandidateSet,
     observation: Observation,
     report: FeedbackReport,
 }
@@ -51,7 +51,7 @@ pub struct LayoutFeedback<'a> {
 impl<'a> LayoutFeedback<'a> {
     pub fn new(candidates: &'a CandidateSet) -> Self {
         Self {
-            candidates: Some(candidates),
+            candidates,
             observation: Observation::AwaitingApplication,
             report: FeedbackReport::default(),
         }
@@ -64,10 +64,7 @@ impl<'a> LayoutFeedback<'a> {
         {
             return false;
         }
-        let Some(candidate) = self
-            .candidates
-            .and_then(|c| c.candidates().get(candidate_index))
-        else {
+        let Some(candidate) = self.candidates.candidates().get(candidate_index) else {
             return false;
         };
         self.report.selection = Some(SelectionFeedback {
@@ -82,10 +79,7 @@ impl<'a> LayoutFeedback<'a> {
         let Some(selection) = self.report.selection else {
             return false;
         };
-        let Some(candidates) = self.candidates else {
-            return false;
-        };
-        let candidate = &candidates.candidates()[selection.candidate_index];
+        let candidate = &self.candidates.candidates()[selection.candidate_index];
         if !matches!(self.observation, Observation::AwaitingApplication)
             || readback.len() != candidate.placements.len()
         {
@@ -112,40 +106,6 @@ impl<'a> LayoutFeedback<'a> {
         }
         self.observation = Observation::Applied(actual);
         true
-    }
-
-    /// 交给现场观察器时丢弃所有未选择方案，禁止再确认或更改选择。
-    pub fn into_tracking(self) -> Option<LayoutFeedback<'static>> {
-        matches!(self.observation, Observation::Applied(_)).then_some(LayoutFeedback {
-            candidates: None,
-            observation: self.observation,
-            report: self.report,
-        })
-    }
-
-    /// 忽略排布回读前采集的中间位置。回读后失去几何证据则停止归因。
-    pub fn observe_external_change(
-        &mut self,
-        window: WindowId,
-        rect: Option<Rect>,
-        source: GeometrySource,
-        since: u64,
-        observed_at_ms: u64,
-    ) {
-        if observed_at_ms <= since
-            || !matches!(
-                source,
-                GeometrySource::Programmatic | GeometrySource::Unknown
-            )
-        {
-            return;
-        }
-        if let Some(rect) = rect {
-            self.observe_geometry(window, rect, source);
-        } else if matches!(&self.observation, Observation::Applied(windows) if windows.contains_key(&window))
-        {
-            self.finish();
-        }
     }
 
     /// 只累计明确完成的手动变化。撤销或其他来源改动会结束本轮归因。
