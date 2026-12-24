@@ -64,32 +64,54 @@ def bind():
 
 def check_desktop():
     h, d, p = w.HANDLE, w.DWORD, c.c_void_p
+
     def object_name(handle):
         buf, n = c.create_unicode_buffer(128), d()
         fn = api(user, "GetUserObjectInformationW", w.BOOL, h, c.c_int, p, d, p)
         require(handle and fn(handle, 2, buf, c.sizeof(buf), c.byref(n)), "desktop")
         return buf.value
+
     desktop = api(user, "OpenInputDesktop", h, d, w.BOOL, d)(0, False, 1)
     require(desktop, "no_input_desktop")
     try:
-        require(object_name(api(user, "GetProcessWindowStation", h)()) == "WinSta0"
-                and object_name(api(user, "GetThreadDesktop", h, d)(thread)) == "Default"
-                and object_name(desktop) == "Default", "desktop")
+        require(
+            object_name(api(user, "GetProcessWindowStation", h)()) == "WinSta0"
+            and object_name(api(user, "GetThreadDesktop", h, d)(thread)) == "Default"
+            and object_name(desktop) == "Default",
+            "desktop",
+        )
     finally:
         require(api(user, "CloseDesktop", w.BOOL, h)(desktop), "close_desktop")
 
 
 def owned(hwnd, root):
     pid = w.DWORD()
-    require(hwnd and owner(hwnd, c.byref(pid)) == thread and pid.value == os.getpid()
-            and ancestor(hwnd, 2) == root, "ownership")
+    require(
+        hwnd
+        and owner(hwnd, c.byref(pid)) == thread
+        and pid.value == os.getpid()
+        and ancestor(hwnd, 2) == root,
+        "ownership",
+    )
 
 
 @contextmanager
 def fixture(panels, framed=True):
     # 自行注册的标准窗口只使用系统默认过程，避免触发第三方代码。
-    root = create(0x08000000, "AwmBlank342", None, 0x00CF0000 if framed else 0x80000000,
-                  50, 50, 600, 400, None, None, module, None)
+    root = create(
+        0x08000000,
+        "AwmBlank342",
+        None,
+        0x00CF0000 if framed else 0x80000000,
+        50,
+        50,
+        600,
+        400,
+        None,
+        None,
+        module,
+        None,
+    )
     owned(root, root)
     try:
         children = set()
@@ -109,13 +131,21 @@ def fixture(panels, framed=True):
 def observe(root, known_children):
     owned(root, root)
     frame, size, pt = w.RECT(), w.RECT(), w.POINT()
-    require(bounds(root, 9, c.byref(frame), c.sizeof(frame)) == 0
-            and client(root, c.byref(size)) and screen(root, c.byref(pt)), "bounds")
-    require(-32768 <= frame.left < frame.right <= 32767
-            and -32768 <= frame.top < frame.bottom <= 32767, "overflow")
+    require(
+        bounds(root, 9, c.byref(frame), c.sizeof(frame)) == 0
+        and client(root, c.byref(size))
+        and screen(root, c.byref(pt)),
+        "bounds",
+    )
+    require(
+        -32768 <= frame.left < frame.right <= 32767 and -32768 <= frame.top < frame.bottom <= 32767,
+        "overflow",
+    )
+
     # WM_NCHITTEST 仅发往本线程自建的根窗口；不发送键鼠事件。
     def caption(x, y):
         return hit(root, 0x84, 0, (x & 65535) | ((y & 65535) << 16)) == 2
+
     strip = caption_strip(frame.left, frame.top, frame.right, pt.y, caption)
     boxes, seen = [], set()
     child = get_window(root, 5)  # GW_CHILD
@@ -128,8 +158,11 @@ def observe(root, known_children):
         if visible(child) and klass.value.upper() == "EDIT" and style(child, -16) & 0x804 == 0x804:
             r = w.RECT()
             require(rect(child, c.byref(r)), "panel_bounds")
-            require(pt.x <= r.left < r.right <= pt.x + size.right
-                    and pt.y <= r.top < r.bottom <= pt.y + size.bottom, "outside")
+            require(
+                pt.x <= r.left < r.right <= pt.x + size.right
+                and pt.y <= r.top < r.bottom <= pt.y + size.bottom,
+                "outside",
+            )
             boxes.append((r.left - pt.x, r.top - pt.y, r.right - r.left, r.bottom - r.top))
         child = get_window(child, 2)  # GW_HWNDNEXT
     require(seen == known_children, "incomplete")
@@ -138,19 +171,34 @@ def observe(root, known_children):
 
 def run():
     bind()
+
     class WindowClass(c.Structure):
-        _fields_ = [("style", w.UINT), ("proc", c.c_void_p), ("extra", c.c_int),
-                    ("window", c.c_int), ("instance", w.HINSTANCE), ("icon", w.HANDLE),
-                    ("cursor", w.HANDLE), ("brush", w.HANDLE), ("menu", w.LPCWSTR),
-                    ("name", w.LPCWSTR)]
+        _fields_ = [
+            ("style", w.UINT),
+            ("proc", c.c_void_p),
+            ("extra", c.c_int),
+            ("window", c.c_int),
+            ("instance", w.HINSTANCE),
+            ("icon", w.HANDLE),
+            ("cursor", w.HANDLE),
+            ("brush", w.HANDLE),
+            ("menu", w.LPCWSTR),
+            ("name", w.LPCWSTR),
+        ]
+
     wc = WindowClass()
     wc.proc = c.cast(user.DefWindowProcW, c.c_void_p)
     wc.instance, wc.name = module, "AwmBlank342"
     require(api(user, "RegisterClassW", w.WORD, c.c_void_p)(c.byref(wc)), "register")
     left, right = (16, 25, 212, 210), (310, 25, 212, 210)
     correct = unknown = titles = 0
-    for panels, framed in [([left], True), ([right], True), ([left, right], True),
-                           ([], True), ([left], False)]:
+    for panels, framed in [
+        ([left], True),
+        ([right], True),
+        ([left, right], True),
+        ([], True),
+        ([left], False),
+    ]:
         with fixture(panels, framed) as (window, children):
             title, found = observe(window, children)
             require((title is not None) == framed, "caption_mismatch")
@@ -158,17 +206,25 @@ def run():
             titles += int(title is not None)
             correct += int(found is not None)
             unknown += int(found is None)
-    return dict(cases=5, title_candidate=titles, panel_candidate=correct,
-                panel_unknown=unknown, semantic_target_verified=0)
+    return dict(
+        cases=5,
+        title_candidate=titles,
+        panel_candidate=correct,
+        panel_unknown=unknown,
+        semantic_target_verified=0,
+    )
 
 
 if __name__ == "__main__":
-    allowed = (sys.platform == "win32" and c.sizeof(c.c_void_p) == 8
-               and os.getenv("RUNNER_ENVIRONMENT") == "github-hosted"
-               and os.getenv("GITHUB_REPOSITORY") == "Sprink1eT/adaptive-window-manager"
-               and os.getenv("GITHUB_HEAD_REF") == "codex/342-window-signals"
-               and os.getenv("GITHUB_EVENT_NAME") == "pull_request"
-               and os.getenv("RUNNER_TEMP"))
+    allowed = (
+        sys.platform == "win32"
+        and c.sizeof(c.c_void_p) == 8
+        and os.getenv("RUNNER_ENVIRONMENT") == "github-hosted"
+        and os.getenv("GITHUB_REPOSITORY") == "Sprink1eT/adaptive-window-manager"
+        and os.getenv("GITHUB_HEAD_REF") == "codex/342-window-signals"
+        and os.getenv("GITHUB_EVENT_NAME") == "pull_request"
+        and os.getenv("RUNNER_TEMP")
+    )
     if not allowed:
         sys.exit("not_hosted")
     lock = Path(os.environ["RUNNER_TEMP"]) / "awm-spike-measure.lock"

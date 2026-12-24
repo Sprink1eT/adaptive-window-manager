@@ -1,5 +1,7 @@
 """合成输入，离线执行时不绑定任何系统 API。"""
+
 import unittest
+
 from probe import caption_strip, unique_panel
 
 
