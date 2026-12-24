@@ -1,0 +1,44 @@
+name: Isolated web region probe 348
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize]
+    paths:
+      - tools/web_region_probe/**
+      - .github/workflows/web-region-probe-348.yml
+
+permissions:
+  contents: read
+
+jobs:
+  web-regions:
+    if: >-
+      github.repository == 'Sprink1eT/adaptive-window-manager' &&
+      github.event.repository.private == false &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.head_ref == 'agy/348-web-regions'
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Run offline pure-logic tests
+        timeout-minutes: 4
+        shell: pwsh
+        run: |
+          cargo test --manifest-path tools/web_region_probe/Cargo.toml --locked
+      - name: Verify owned WebView2 non-text structure probe
+        timeout-minutes: 3
+        shell: pwsh
+        run: |
+          Write-Host (git rev-parse HEAD)
+          Write-Host "windows-2025 $env:ImageVersion"
+          $svgPath = Join-Path $env:RUNNER_TEMP "web-region-probe-348.svg"
+          $summaryPath = Join-Path $env:RUNNER_TEMP "web-region-probe-348-summary.md"
+          cargo run --manifest-path tools/web_region_probe/Cargo.toml --locked -- --mode windows-probe --svg-out $svgPath --summary-out $summaryPath
+          if (Test-Path $summaryPath) {
+            Get-Content -Raw $summaryPath | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+          }
+          Remove-Item -Force -ErrorAction SilentlyContinue $svgPath, $summaryPath
