@@ -28,5 +28,5 @@
 | [0014](0014-static-app-icons.md) | 统一成员与适配提示的静态应用图标来源、取图与撤回 | 已采纳 |
 | [0016](0016-context-aware-window-placement.md) | 收窄 M3a，转向结合桌面与习惯的新窗口摆放 | 已采纳 |
 | [0017](0017-native-windows-toast-notifications.md) | 自动适配提示改用 Windows 官方通知渠道，废止自定义透明提示窗 | 已采纳，实施后置 |
-| [0018](0018-placement-priorities.md) | M3a 内部收尾，成组与基础偏好并行，先手动后自动排布 | 合入后生效 |
-| [0019](0019-new-window-first.md) | 周期 001 先验证同屏新窗自动摆放，调整 0018 的交付顺序 | 用户合入后生效 |
+| [0018](0018-placement-priorities.md) | M3a 内部收尾，成组与基础偏好并行 | 交付顺序已由 0019 调整 |
+| [0019](0019-new-window-first.md) | 周期 001 先验证同屏新窗自动摆放，调整 0018 的交付顺序 | 已合入 [#340](https://github.com/Sprink1eT/adaptive-window-manager/pull/340) 生效 |
