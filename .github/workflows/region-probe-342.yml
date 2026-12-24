@@ -1,0 +1,33 @@
+name: Isolated region probe 342
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize]
+    paths:
+      - tools/region_probe/**
+      - .github/workflows/region-probe-342.yml
+
+permissions:
+  contents: read
+
+jobs:
+  blank-windows:
+    if: >-
+      github.repository == 'Sprink1eT/adaptive-window-manager' &&
+      github.event.repository.private == false &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.head_ref == 'codex/342-window-signals'
+    runs-on: windows-2025
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Verify owned blank windows only
+        timeout-minutes: 1
+        shell: pwsh
+        run: |
+          Write-Host (git rev-parse HEAD)
+          Write-Host "windows-2025 $env:ImageVersion"
+          python -I -B tools/region_probe/probe.py
