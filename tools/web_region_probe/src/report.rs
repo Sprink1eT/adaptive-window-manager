@@ -208,9 +208,9 @@ impl ProbeReport {
         );
 
         md.push_str(
-            "| Scenario | Verdict | Outcome | IoU | Nodes (vis/scroll/subpanes) | Attempts | Elapsed (ms) |\n",
+            "| Scenario | Verdict | Outcome | IoU | Nodes (vis/scroll/subpanes) | DocDesc (ctrl/raw, view) | Attempts | Elapsed (ms) |\n",
         );
-        md.push_str("| --- | --- | --- | --- | --- | --- | --- |\n");
+        md.push_str("| --- | --- | --- | --- | --- | --- | --- | --- |\n");
         for sc in &self.scenarios {
             let outcome_desc = match &sc.outcome {
                 DetectionOutcome::Candidate { bounds, signals } => format!(
@@ -228,7 +228,7 @@ impl ProbeReport {
                 .iou
                 .map_or_else(|| "-".to_string(), |v| format!("{v:.3}"));
             md.push_str(&format!(
-                "| `{}` | `{}` | `{}` | {} | {} ({}/{}/{}) | {} | {} |\n",
+                "| `{}` | `{}` | `{}` | {} | {} ({}/{}/{}) | {} ({}/{}, `{}`) | {} | {} |\n",
                 sc.id.as_code(),
                 sc.verdict.as_code(),
                 outcome_desc,
@@ -237,6 +237,10 @@ impl ProbeReport {
                 sc.stats.visible_nodes,
                 sc.stats.scrollable_nodes,
                 sc.stats.scrollable_subpanes,
+                sc.stats.document_descendants,
+                sc.stats.control_view_document_descendants,
+                sc.stats.raw_view_document_descendants,
+                sc.stats.walker_view.as_code(),
                 sc.attempts,
                 sc.elapsed_ms
             ));
@@ -289,11 +293,15 @@ fn format_stats_json(stats: &TreeStats) -> String {
     }
     hist.push(']');
     format!(
-        "{{\"total_nodes\":{},\"visible_nodes\":{},\"scrollable_nodes\":{},\"scrollable_subpanes\":{},\"max_depth\":{},\"truncated\":{},\"control_type_histogram\":{}}}",
+        "{{\"total_nodes\":{},\"visible_nodes\":{},\"scrollable_nodes\":{},\"scrollable_subpanes\":{},\"document_descendants\":{},\"control_view_document_descendants\":{},\"raw_view_document_descendants\":{},\"walker_view\":{},\"max_depth\":{},\"truncated\":{},\"control_type_histogram\":{}}}",
         stats.total_nodes,
         stats.visible_nodes,
         stats.scrollable_nodes,
         stats.scrollable_subpanes,
+        stats.document_descendants,
+        stats.control_view_document_descendants,
+        stats.raw_view_document_descendants,
+        json_str(stats.walker_view.as_code()),
         stats.max_depth,
         stats.truncated,
         hist

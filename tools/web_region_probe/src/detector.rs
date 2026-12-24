@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use crate::model::{
     CandidateSignals, DetectionOutcome, Rect, SnapshotStatus, StructuralNode, TreeSnapshot,
-    TreeStats, UnknownReason,
+    TreeStats, UnknownReason, WalkerView, UIA_CONTROL_DOCUMENT,
 };
 
 /// 视口边缘容差（像素），吸收高 DPI 取整与 1px 容器边框误差。
@@ -27,6 +27,96 @@ struct RawCandidate {
     exit: usize,
     bounds: Rect,
     signals: CandidateSignals,
+}
+
+/// 统计严格位于 `Document (50030)` 节点内部的后代节点数量（不含 `Document` 自身及宿主外壳节点）。
+pub fn count_document_descendants(root: &StructuralNode) -> usize {
+    count_in_document(root, false, false)
+}
+
+/// 统计严格位于 `Document (50030)` 节点内部且具备纵向滚动能力的节点数量。
+pub fn count_document_scrollable_nodes(root: &StructuralNode) -> usize {
+    count_in_document(root, false, true)
+}
+
+fn count_in_document(node: &StructuralNode, inside_doc: bool, scrollable_only: bool) -> usize {
+    let self_count = if inside_doc && (!scrollable_only || node.vertically_scrollable) {
+        1
+    } else {
+        0
+    };
+    let child_inside = inside_doc || node.control_type == UIA_CONTROL_DOCUMENT;
+    self_count
+        + node
+            .children
+            .iter()
+            .map(|c| count_in_document(c, child_inside, scrollable_only))
+            .sum::<usize>()
+}
+
+/// 在 `ControlViewWalker` 与可选 `RawViewWalker` 快照之间选择用于检测的匿名树：
+/// - 任何一方归属校验失败都立即保留 `OwnershipUnverified`，绝不掩盖越界节点。
+/// - 若 `Control` 视图在 `Document` 下已有后代且存在可滚动节点，优先保持 `Control`。
+/// - 否则若 `Raw` 视图有效且在 `Document` 下暴露了更多后代或可滚动节点，切换到 `RawFallback`。
+pub fn select_walker_snapshot(
+    control: TreeSnapshot,
+    raw: Option<TreeSnapshot>,
+) -> (TreeSnapshot, WalkerView, usize, usize) {
+    let ctrl_doc_desc = control.root.as_ref().map_or(0, count_document_descendants);
+    let ctrl_doc_scroll = control
+        .root
+        .as_ref()
+        .map_or(0, count_document_scrollable_nodes);
+
+    if control.status == SnapshotStatus::OwnershipUnverified {
+        return (control, WalkerView::Control, ctrl_doc_desc, 0);
+    }
+
+    let Some(raw_snap) = raw else {
+        return (control, WalkerView::Control, ctrl_doc_desc, 0);
+    };
+
+    if raw_snap.status == SnapshotStatus::OwnershipUnverified {
+        return (raw_snap, WalkerView::RawFallback, ctrl_doc_desc, 0);
+    }
+
+    let raw_doc_desc = raw_snap.root.as_ref().map_or(0, count_document_descendants);
+    let raw_doc_scroll = raw_snap
+        .root
+        .as_ref()
+        .map_or(0, count_document_scrollable_nodes);
+
+    let ctrl_has_doc_scroll = ctrl_doc_desc > 0 && ctrl_doc_scroll > 0;
+    let raw_is_usable = matches!(
+        raw_snap.status,
+        SnapshotStatus::Ok | SnapshotStatus::Truncated
+    );
+    let raw_adds_doc_info = raw_doc_desc > ctrl_doc_desc || raw_doc_scroll > ctrl_doc_scroll;
+
+    if !ctrl_has_doc_scroll && raw_is_usable && raw_adds_doc_info {
+        (
+            raw_snap,
+            WalkerView::RawFallback,
+            ctrl_doc_desc,
+            raw_doc_desc,
+        )
+    } else {
+        (control, WalkerView::Control, ctrl_doc_desc, raw_doc_desc)
+    }
+}
+
+/// 组合 `Control` 与可选 `Raw` 视图快照执行检测，并补齐视图来源与文档子树计数。
+pub fn detect_from_walker_pair(
+    control: TreeSnapshot,
+    raw: Option<TreeSnapshot>,
+) -> (DetectionOutcome, TreeStats, SnapshotStatus) {
+    let (chosen, walker_view, ctrl_doc_desc, raw_doc_desc) = select_walker_snapshot(control, raw);
+    let chosen_status = chosen.status;
+    let (outcome, mut stats) = detect_from_snapshot(&chosen);
+    stats.walker_view = walker_view;
+    stats.control_view_document_descendants = ctrl_doc_desc;
+    stats.raw_view_document_descendants = raw_doc_desc;
+    (outcome, stats, chosen_status)
 }
 
 /// 根据快照状态与结构树执行检测。归属未验证、超时、空树或宿主不可用时一律直接返回未知。
@@ -92,6 +182,8 @@ pub fn detect_primary_scrollable_pane(
     );
 
     stats.control_type_histogram = histogram.into_iter().collect();
+    stats.document_descendants = count_document_descendants(root);
+    stats.control_view_document_descendants = stats.document_descendants;
 
     if stats.total_nodes == 0 {
         return (DetectionOutcome::Unknown(UnknownReason::EmptyTree), stats);

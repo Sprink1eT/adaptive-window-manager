@@ -1,13 +1,17 @@
 //! 纯离线单元测试：零真实窗口、零 UIA，仅验证非文本结构识别器、真值隔离、边界退化与对照图输出。
 
-use web_region_probe::detector::{detect_from_snapshot, detect_primary_scrollable_pane};
+use web_region_probe::detector::{
+    count_document_descendants, detect_from_snapshot, detect_from_walker_pair,
+    detect_primary_scrollable_pane,
+};
 use web_region_probe::diagram::{render_comparison_svg, DiagramPanel};
 use web_region_probe::fixtures::{
     all_scenarios, build_scenario, evaluate_scenario, is_expected_behavior, synthetic_snapshot,
-    ExpectedOutcome, ScenarioId, Verdict, UIA_CONTROL_DOCUMENT, UIA_CONTROL_GROUP, VIEWPORT,
+    ExpectedOutcome, ScenarioId, Verdict, UIA_CONTROL_DOCUMENT, UIA_CONTROL_GROUP,
+    UIA_CONTROL_PANE, UIA_CONTROL_WINDOW, VIEWPORT,
 };
 use web_region_probe::model::{
-    DetectionOutcome, Rect, SnapshotStatus, StructuralNode, TreeSnapshot, UnknownReason,
+    DetectionOutcome, Rect, SnapshotStatus, StructuralNode, TreeSnapshot, UnknownReason, WalkerView,
 };
 use web_region_probe::run_offline_simulation;
 
@@ -249,8 +253,106 @@ fn a3_svg_diagram_is_driven_strictly_by_detection_outcome_not_ground_truth() {
     assert_eq!(verdict, Verdict::Misclassified);
     assert!(iou.unwrap_or(1.0) < 0.70);
 
-    // 确认 JSON 报告明确标记 production_verified: false 且区分 offline-sim。
+    // 确认 JSON 报告明确标记 production_verified: false、offline-sim 及 R1 文档子树统计字段。
     let json = report.to_sanitized_json();
     assert!(json.contains("\"production_verified\": false"));
     assert!(json.contains("\"execution_mode\": \"offline-sim\""));
+    assert!(json.contains("\"document_descendants\":23"));
+    assert!(json.contains("\"control_view_document_descendants\":23"));
+    assert!(json.contains("\"raw_view_document_descendants\":0"));
+    assert!(json.contains("\"walker_view\":\"control\""));
+}
+
+#[test]
+fn document_descendants_ignores_native_host_chrome_and_counts_inner_subtree() {
+    // 即使外壳有多个原生节点，只要 Document (50030) 内无子节点，document_descendants 必须为 0。
+    let empty_doc_tree = StructuralNode {
+        control_type: UIA_CONTROL_WINDOW,
+        bounds: VIEWPORT,
+        is_offscreen: false,
+        vertically_scrollable: false,
+        vertical_view_size: None,
+        children: vec![StructuralNode {
+            control_type: UIA_CONTROL_PANE,
+            bounds: VIEWPORT,
+            is_offscreen: false,
+            vertically_scrollable: false,
+            vertical_view_size: None,
+            children: vec![StructuralNode {
+                control_type: UIA_CONTROL_DOCUMENT,
+                bounds: VIEWPORT,
+                is_offscreen: false,
+                vertically_scrollable: false,
+                vertical_view_size: None,
+                children: Vec::new(),
+            }],
+        }],
+    };
+    assert_eq!(count_document_descendants(&empty_doc_tree), 0);
+
+    let populated = synthetic_snapshot(ScenarioId::RightChat)
+        .root
+        .expect("synthetic root");
+    // 1 flex wrapper + 2 panes + (4 + 16) blocks = 23 个位于 Document 内部的后代节点。
+    assert_eq!(count_document_descendants(&populated), 23);
+}
+
+#[test]
+fn walker_pair_prefers_control_and_falls_back_to_raw_without_masking_ownership() {
+    let empty_doc_ctrl = TreeSnapshot {
+        viewport: VIEWPORT,
+        root: Some(StructuralNode {
+            control_type: UIA_CONTROL_WINDOW,
+            bounds: VIEWPORT,
+            is_offscreen: false,
+            vertically_scrollable: false,
+            vertical_view_size: None,
+            children: vec![StructuralNode {
+                control_type: UIA_CONTROL_DOCUMENT,
+                bounds: VIEWPORT,
+                is_offscreen: false,
+                vertically_scrollable: false,
+                vertical_view_size: None,
+                children: Vec::new(),
+            }],
+        }),
+        status: SnapshotStatus::Ok,
+        elapsed_ms: 5,
+    };
+    let populated_raw = synthetic_snapshot(ScenarioId::RightChat);
+
+    // Control 视图 Document 子树为空时，回退至 RawFallback 并如实记录两侧文档后代数。
+    let (outcome, stats, status) =
+        detect_from_walker_pair(empty_doc_ctrl.clone(), Some(populated_raw.clone()));
+    assert_eq!(status, SnapshotStatus::Ok);
+    assert_eq!(stats.walker_view, WalkerView::RawFallback);
+    assert_eq!(stats.control_view_document_descendants, 0);
+    assert_eq!(stats.raw_view_document_descendants, 23);
+    assert_eq!(stats.document_descendants, 23);
+    assert!(matches!(outcome, DetectionOutcome::Candidate { bounds, .. } if bounds.x == 320));
+
+    // Control 视图本身已有文档后代和滚动节点时，保持 Control 视图不被 Raw 覆盖。
+    let populated_ctrl = synthetic_snapshot(ScenarioId::LeftChat);
+    let (ctrl_outcome, ctrl_stats, _) =
+        detect_from_walker_pair(populated_ctrl, Some(populated_raw));
+    assert_eq!(ctrl_stats.walker_view, WalkerView::Control);
+    assert_eq!(ctrl_stats.control_view_document_descendants, 23);
+    assert_eq!(ctrl_stats.raw_view_document_descendants, 23);
+    assert!(matches!(ctrl_outcome, DetectionOutcome::Candidate { bounds, .. } if bounds.x == 0));
+
+    // 若 Raw 视图检出进程归属越界，必须直接向上传递 OwnershipUnverified，绝不静默吞掉。
+    let bad_raw = TreeSnapshot {
+        viewport: VIEWPORT,
+        root: None,
+        status: SnapshotStatus::OwnershipUnverified,
+        elapsed_ms: 2,
+    };
+    let (err_outcome, err_stats, err_status) =
+        detect_from_walker_pair(empty_doc_ctrl, Some(bad_raw));
+    assert_eq!(err_status, SnapshotStatus::OwnershipUnverified);
+    assert_eq!(err_stats.walker_view, WalkerView::RawFallback);
+    assert_eq!(
+        err_outcome,
+        DetectionOutcome::Unknown(UnknownReason::OwnershipUnverified)
+    );
 }

@@ -32,6 +32,8 @@ jobs:
       - name: Verify owned WebView2 non-text structure probe
         timeout-minutes: 3
         shell: pwsh
+        env:
+          PROBE_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           Write-Host (git rev-parse HEAD)
           Write-Host "windows-2025 $env:ImageVersion"

@@ -174,6 +174,26 @@ pub enum DetectionOutcome {
     Unknown(UnknownReason),
 }
 
+/// UIA `Document` 控件类型常量（用于区分宿主原生外壳与网页文档内部节点）。
+pub const UIA_CONTROL_DOCUMENT: i32 = 50030;
+
+/// UIA 遍历视图来源：优先 `ControlViewWalker`，仅当文档子树无有效结构时只读回退到 `RawViewWalker`。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WalkerView {
+    #[default]
+    Control,
+    RawFallback,
+}
+
+impl WalkerView {
+    pub const fn as_code(self) -> &'static str {
+        match self {
+            Self::Control => "control",
+            Self::RawFallback => "raw_fallback",
+        }
+    }
+}
+
 /// 匿名树统计：仅记录节点与类型计数，不携带任何文本或标识字符串。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TreeStats {
@@ -181,6 +201,10 @@ pub struct TreeStats {
     pub visible_nodes: usize,
     pub scrollable_nodes: usize,
     pub scrollable_subpanes: usize,
+    pub document_descendants: usize,
+    pub control_view_document_descendants: usize,
+    pub raw_view_document_descendants: usize,
+    pub walker_view: WalkerView,
     pub max_depth: usize,
     pub truncated: bool,
     pub control_type_histogram: Vec<(i32, usize)>,

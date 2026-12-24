@@ -63,7 +63,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows_core::{BOOL, HRESULT, PCWSTR};
 
-use crate::detector::detect_from_snapshot;
+use crate::detector::{
+    count_document_descendants, count_document_scrollable_nodes, detect_from_walker_pair,
+};
 use crate::fixtures::{all_scenarios, evaluate_scenario, Verdict, VIEWPORT};
 use crate::model::{
     DetectionOutcome, Rect, SnapshotStatus, StructuralNode, TreeSnapshot, TreeStats, UnknownReason,
@@ -80,7 +82,7 @@ const NAV_SETTLE_DELAY: Duration = Duration::from_millis(250);
 const UIA_QUERY_DEADLINE: Duration = Duration::from_millis(2500);
 const UIA_RETRY_INTERVAL: Duration = Duration::from_millis(350);
 const UIA_RETRY_BUDGET: Duration = Duration::from_millis(4500);
-const UIA_MAX_ATTEMPTS: usize = 6;
+const UIA_MAX_ATTEMPTS: usize = 8;
 const UIA_MAX_DEPTH: usize = 24;
 const UIA_MAX_NODES: usize = 1024;
 const ERROR_FILE_NOT_FOUND_HR: u32 = 0x8007_0002;
@@ -114,7 +116,11 @@ fn verify_hosted_guard() -> Result<HostedEnv, String> {
     let runner_image = env::var("ImageVersion")
         .ok()
         .map(|v| format!("windows-2025 {v}"));
-    let git_head = env::var("GITHUB_SHA").ok();
+    // 优先读取显式传入的 PR head commit SHA，避免 pull_request 事件下 GITHUB_SHA 指向合成 merge ref。
+    let git_head = env::var("PROBE_HEAD_SHA")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .or_else(|| env::var("GITHUB_SHA").ok());
 
     Ok(HostedEnv {
         runner_temp,
@@ -639,37 +645,40 @@ pub fn run_windows_probe() -> Result<ProbeReport, String> {
 
         pump_messages_for(NAV_SETTLE_DELAY);
 
-        // 在同一窗口中执行标准 UIA 查询；若 Chromium 惰性 AX 树尚未展开（<=3 节点），短暂重试等待展开。
+        // 在同一窗口中执行标准 UIA 查询；以 Document (50030) 内部后代数为准重试，避免被 14 个原生外壳节点误判为已展开。
         let retry_deadline = Instant::now() + UIA_RETRY_BUDGET;
         let mut attempts = 0usize;
-        let mut last_snapshot = TreeSnapshot {
+        let mut last_ctrl = TreeSnapshot {
             viewport,
             root: None,
             status: SnapshotStatus::EmptyTree,
             elapsed_ms: 0,
         };
+        let mut last_raw: Option<TreeSnapshot> = None;
 
         while attempts < UIA_MAX_ATTEMPTS {
             attempts += 1;
             if !host_window.verify_owned(current_pid) {
-                last_snapshot = TreeSnapshot {
+                last_ctrl = TreeSnapshot {
                     viewport,
                     root: None,
                     status: SnapshotStatus::OwnershipUnverified,
                     elapsed_ms: 0,
                 };
+                last_raw = None;
                 break;
             }
 
             let screen_rect = match host_window.client_screen_rect() {
                 Ok(r) if r.is_valid() => r,
                 _ => {
-                    last_snapshot = TreeSnapshot {
+                    last_ctrl = TreeSnapshot {
                         viewport,
                         root: None,
                         status: SnapshotStatus::OwnershipUnverified,
                         elapsed_ms: 0,
                     };
+                    last_raw = None;
                     break;
                 }
             };
@@ -677,30 +686,48 @@ pub fn run_windows_probe() -> Result<ProbeReport, String> {
             let owned_pids = collect_owned_pids(current_pid, browser_pid);
             max_owned_pids = max_owned_pids.max(owned_pids.len());
 
-            let snap = query_uia_tree_on_mta(host_window.hwnd, screen_rect, owned_pids);
-            let node_count = snap.root.as_ref().map_or(0, count_nodes);
-            let status = snap.status;
-            last_snapshot = snap;
+            let (ctrl_snap, raw_snap) =
+                query_uia_pair_on_mta(host_window.hwnd, screen_rect, owned_pids);
+            let ctrl_doc_desc = ctrl_snap
+                .root
+                .as_ref()
+                .map_or(0, count_document_descendants);
+            let raw_doc_desc = raw_snap
+                .as_ref()
+                .and_then(|s| s.root.as_ref())
+                .map_or(0, count_document_descendants);
+            let best_doc_desc = ctrl_doc_desc.max(raw_doc_desc);
 
-            if matches!(
-                status,
+            let abort_retry = matches!(
+                ctrl_snap.status,
                 SnapshotStatus::OwnershipUnverified | SnapshotStatus::QueryTimeout
-            ) {
-                break;
-            }
-            if node_count > 3 || Instant::now() >= retry_deadline || attempts >= UIA_MAX_ATTEMPTS {
+            ) || raw_snap.as_ref().is_some_and(|s| {
+                matches!(
+                    s.status,
+                    SnapshotStatus::OwnershipUnverified | SnapshotStatus::QueryTimeout
+                )
+            });
+
+            last_ctrl = ctrl_snap;
+            last_raw = raw_snap;
+
+            if abort_retry
+                || best_doc_desc > 0
+                || Instant::now() >= retry_deadline
+                || attempts >= UIA_MAX_ATTEMPTS
+            {
                 break;
             }
             pump_messages_for(UIA_RETRY_INTERVAL);
         }
 
-        let (outcome, stats) = detect_from_snapshot(&last_snapshot);
+        let (outcome, stats, chosen_status) = detect_from_walker_pair(last_ctrl, last_raw);
         // 核对真值严格发生在检测完成之后。
         let (verdict, iou) = evaluate_scenario(fixture.expected, &outcome);
         scenario_reports.push(ScenarioReport {
             id: fixture.id,
             expected: fixture.expected,
-            snapshot_status: last_snapshot.status,
+            snapshot_status: chosen_status,
             attempts,
             elapsed_ms: sc_start.elapsed().as_millis() as u64,
             outcome,
@@ -990,12 +1017,13 @@ fn snapshot_process_parents() -> HashMap<u32, u32> {
     map
 }
 
-/// 在独立 MTA 线程执行 UIA 树遍历，同时主 STA 线程持续泵送消息，避免 `WM_GETOBJECT` 死锁。
-fn query_uia_tree_on_mta(
+/// 在独立 MTA 线程执行 UIA 树遍历（优先 `ControlViewWalker`，文档子树为空或无可滚动节点时补充只读 `RawViewWalker`），
+/// 同时主 STA 线程持续泵送消息，避免 `WM_GETOBJECT` 死锁。
+fn query_uia_pair_on_mta(
     host_hwnd: HWND,
     client_screen: Rect,
     owned_pids: HashSet<u32>,
-) -> TreeSnapshot {
+) -> (TreeSnapshot, Option<TreeSnapshot>) {
     let start = Instant::now();
     let viewport = Rect {
         x: 0,
@@ -1004,32 +1032,36 @@ fn query_uia_tree_on_mta(
         height: client_screen.height,
     };
     let hwnd_raw = host_hwnd.0 as isize;
-    let (tx, rx) = mpsc::channel::<TreeSnapshot>();
+    let (tx, rx) = mpsc::channel::<(TreeSnapshot, Option<TreeSnapshot>)>();
 
     thread::spawn(move || {
-        let snap = run_mta_uia_walk(hwnd_raw, client_screen, &owned_pids);
-        let _ = tx.send(snap);
+        let pair = run_mta_uia_pair_walk(hwnd_raw, client_screen, &owned_pids);
+        let _ = tx.send(pair);
     });
 
-    match wait_with_pump_timeout(&rx, UIA_QUERY_DEADLINE + Duration::from_millis(250)) {
-        Ok(mut snap) => {
-            snap.elapsed_ms = start.elapsed().as_millis() as u64;
-            snap
+    // 最多可能连续执行 Control 与 Raw 两次受限遍历，因此 MTA 总等待上限按双倍查询预算加余量收敛。
+    match wait_with_pump_timeout(&rx, UIA_QUERY_DEADLINE * 2 + Duration::from_millis(300)) {
+        Ok((mut ctrl, raw)) => {
+            ctrl.elapsed_ms = start.elapsed().as_millis() as u64;
+            (ctrl, raw)
         }
-        Err(()) => TreeSnapshot {
-            viewport,
-            root: None,
-            status: SnapshotStatus::QueryTimeout,
-            elapsed_ms: start.elapsed().as_millis() as u64,
-        },
+        Err(()) => (
+            TreeSnapshot {
+                viewport,
+                root: None,
+                status: SnapshotStatus::QueryTimeout,
+                elapsed_ms: start.elapsed().as_millis() as u64,
+            },
+            None,
+        ),
     }
 }
 
-fn run_mta_uia_walk(
+fn run_mta_uia_pair_walk(
     hwnd_raw: isize,
     client_screen: Rect,
     owned_pids: &HashSet<u32>,
-) -> TreeSnapshot {
+) -> (TreeSnapshot, Option<TreeSnapshot>) {
     let viewport = Rect {
         x: 0,
         y: 0,
@@ -1037,89 +1069,155 @@ fn run_mta_uia_walk(
         height: client_screen.height,
     };
     let start = Instant::now();
-    let deadline = start + UIA_QUERY_DEADLINE;
 
     let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-    let co_inited = hr.is_ok();
-    if !co_inited {
-        return TreeSnapshot {
-            viewport,
-            root: None,
-            status: SnapshotStatus::HostUnavailable,
-            elapsed_ms: start.elapsed().as_millis() as u64,
-        };
+    if !hr.is_ok() {
+        return (
+            TreeSnapshot {
+                viewport,
+                root: None,
+                status: SnapshotStatus::HostUnavailable,
+                elapsed_ms: start.elapsed().as_millis() as u64,
+            },
+            None,
+        );
     }
 
-    let result = (|| -> TreeSnapshot {
+    let result = (|| -> (TreeSnapshot, Option<TreeSnapshot>) {
         let automation: IUIAutomation =
             match unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) } {
                 Ok(a) => a,
                 Err(_) => {
-                    return TreeSnapshot {
-                        viewport,
-                        root: None,
-                        status: SnapshotStatus::HostUnavailable,
-                        elapsed_ms: start.elapsed().as_millis() as u64,
-                    };
+                    return (
+                        TreeSnapshot {
+                            viewport,
+                            root: None,
+                            status: SnapshotStatus::HostUnavailable,
+                            elapsed_ms: start.elapsed().as_millis() as u64,
+                        },
+                        None,
+                    );
                 }
             };
-        let walker = match unsafe { automation.ControlViewWalker() } {
-            Ok(w) => w,
-            Err(_) => {
-                return TreeSnapshot {
-                    viewport,
-                    root: None,
-                    status: SnapshotStatus::HostUnavailable,
-                    elapsed_ms: start.elapsed().as_millis() as u64,
-                };
-            }
-        };
         let root_elem = match unsafe { automation.ElementFromHandle(HWND(hwnd_raw as *mut c_void)) }
         {
             Ok(e) => e,
             Err(_) => {
-                return TreeSnapshot {
-                    viewport,
-                    root: None,
-                    status: SnapshotStatus::EmptyTree,
-                    elapsed_ms: start.elapsed().as_millis() as u64,
-                };
+                return (
+                    TreeSnapshot {
+                        viewport,
+                        root: None,
+                        status: SnapshotStatus::EmptyTree,
+                        elapsed_ms: start.elapsed().as_millis() as u64,
+                    },
+                    None,
+                );
             }
         };
 
-        let mut visited = 0usize;
-        let mut truncated = false;
-        match walk_element(
-            &walker,
+        let ctrl_walker = match unsafe { automation.ControlViewWalker() } {
+            Ok(w) => w,
+            Err(_) => {
+                return (
+                    TreeSnapshot {
+                        viewport,
+                        root: None,
+                        status: SnapshotStatus::HostUnavailable,
+                        elapsed_ms: start.elapsed().as_millis() as u64,
+                    },
+                    None,
+                );
+            }
+        };
+
+        let ctrl_snap = walk_with_tree_walker(
+            &ctrl_walker,
             &root_elem,
+            viewport,
             client_screen,
             owned_pids,
-            0,
-            deadline,
-            &mut visited,
-            &mut truncated,
+        );
+
+        if matches!(
+            ctrl_snap.status,
+            SnapshotStatus::OwnershipUnverified
+                | SnapshotStatus::QueryTimeout
+                | SnapshotStatus::HostUnavailable
         ) {
-            Ok(root_node) => TreeSnapshot {
-                viewport,
-                root: Some(root_node),
-                status: if truncated {
-                    SnapshotStatus::Truncated
-                } else {
-                    SnapshotStatus::Ok
-                },
-                elapsed_ms: start.elapsed().as_millis() as u64,
-            },
-            Err(abort_status) => TreeSnapshot {
-                viewport,
-                root: None,
-                status: abort_status,
-                elapsed_ms: start.elapsed().as_millis() as u64,
-            },
+            return (ctrl_snap, None);
         }
+
+        let ctrl_doc_desc = ctrl_snap
+            .root
+            .as_ref()
+            .map_or(0, count_document_descendants);
+        let ctrl_doc_scroll = ctrl_snap
+            .root
+            .as_ref()
+            .map_or(0, count_document_scrollable_nodes);
+
+        // 若 Control 视图在 Document 下已找到可滚动节点，直接返回；否则用完全相同的非文本只读属性与归属校验补充查询 RawViewWalker。
+        if ctrl_doc_desc > 0 && ctrl_doc_scroll > 0 {
+            return (ctrl_snap, None);
+        }
+
+        let raw_snap = match unsafe { automation.RawViewWalker() } {
+            Ok(raw_walker) => Some(walk_with_tree_walker(
+                &raw_walker,
+                &root_elem,
+                viewport,
+                client_screen,
+                owned_pids,
+            )),
+            Err(_) => None,
+        };
+
+        (ctrl_snap, raw_snap)
     })();
 
     unsafe { CoUninitialize() };
     result
+}
+
+fn walk_with_tree_walker(
+    walker: &IUIAutomationTreeWalker,
+    root_elem: &IUIAutomationElement,
+    viewport: Rect,
+    client_screen: Rect,
+    owned_pids: &HashSet<u32>,
+) -> TreeSnapshot {
+    let start = Instant::now();
+    let deadline = start + UIA_QUERY_DEADLINE;
+    let mut visited = 0usize;
+    let mut truncated = false;
+
+    match walk_element(
+        walker,
+        root_elem,
+        client_screen,
+        owned_pids,
+        0,
+        deadline,
+        &mut visited,
+        &mut truncated,
+    ) {
+        Ok(root_node) => TreeSnapshot {
+            viewport,
+            root: Some(root_node),
+            status: if truncated {
+                SnapshotStatus::Truncated
+            } else {
+                SnapshotStatus::Ok
+            },
+            elapsed_ms: start.elapsed().as_millis() as u64,
+        },
+        Err(abort_status) => TreeSnapshot {
+            viewport,
+            root: None,
+            status: abort_status,
+            elapsed_ms: start.elapsed().as_millis() as u64,
+        },
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1230,10 +1328,6 @@ fn walk_element(
         vertical_view_size,
         children,
     })
-}
-
-fn count_nodes(node: &StructuralNode) -> usize {
-    1 + node.children.iter().map(count_nodes).sum::<usize>()
 }
 
 /// 等待自建 WebView2 子进程退出；若宽限期后仍占用配置目录句柄，则仅终止已证实归属的派生子进程。
