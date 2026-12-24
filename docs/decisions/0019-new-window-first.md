@@ -38,7 +38,7 @@
 | 只开一个窗口，尺寸是否已经合适 | 结合应用可验证的展示需要和用户习惯，找到一段可接受范围。位置合适不能证明内容宽度合适。 |
 | 分清习惯与试错 | [基础偏好](https://github.com/Sprink1eT/adaptive-window-manager/issues/294)分别看大小与位置。[进一步学习](https://github.com/Sprink1eT/adaptive-window-manager/issues/295)评估新信号。连续试拖、自动动作、撤销和沉默不作为满意证据。 |
 | 轮流使用，或同时对照 | [编组](https://github.com/Sprink1eT/adaptive-window-manager/issues/293)继续负责切换。[手动预览](https://github.com/Sprink1eT/adaptive-window-manager/issues/291)和[多方案比较](https://github.com/Sprink1eT/adaptive-window-manager/issues/292)保留，后续可复用同一组区域约束，明确偏好和效率的取舍。 |
-| 什么时候适窗应该出声 | 区分已合适、有建议、授权后已调整、看不准。保留原版编组便签与轻量反馈的设计方向。具体动效、通知渠道和偏好面板另行定案。 |
+| 什么时候适窗应该出声 | 区分已合适、有建议、授权后已调整、看不准。自动适配通知沿用 [0017](0017-native-windows-toast-notifications.md)，实施后置。保留原版编组便签及「一笔轻勾」「这样就好」的设计参考，具体动效和偏好面板另行验证。 |
 
 ## 依据、风险与交接
 
