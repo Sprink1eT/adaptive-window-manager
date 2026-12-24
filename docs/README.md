@@ -2,6 +2,8 @@
 
 先读仓库根目录的 [AGENTS.md](../AGENTS.md)。任务和排期看 GitHub Issues 与 Milestones，不在文档里维护。
 
+先看[产品路线与验收](current/product.md)，再按当前 Issue 查相关实现。历史任务只供回查。
+
 ## 现行规则
 
 | 文件 | 内容 |
@@ -18,9 +20,9 @@
 | [tasks/77-ipc-contract.md](tasks/77-ipc-contract.md) | 前后端 IPC 契约，改动须先提 L2 契约 PR |
 | [current/plan-v0.4-tauri.md](current/plan-v0.4-tauri.md) | 迁移到 Tauri 2 的依据、栈约定与里程碑 |
 | [decisions/0010-design-language.md](decisions/0010-design-language.md) · [0011](decisions/0011-design-language-amend.md) | 新版设计语言 |
-| [decisions/0016-context-aware-window-placement.md](decisions/0016-context-aware-window-placement.md) | 结合桌面与习惯摆放新窗口，顺序由 0018 调整 |
-| [decisions/0018-placement-priorities.md](decisions/0018-placement-priorities.md) | 成组、偏好和多窗口智能排布的交付顺序 |
-| [decisions/0019-new-window-first.md](decisions/0019-new-window-first.md) | 周期 001 的新窗协同摆放和跨应用验收，用户合入后调整 0018 的交付顺序 |
+| [decisions/0016-context-aware-window-placement.md](decisions/0016-context-aware-window-placement.md) | 结合桌面与习惯摆放新窗口，时效与预计算要求继续适用 |
+| [decisions/0018-placement-priorities.md](decisions/0018-placement-priorities.md) | 保留编组与偏好目标，先后次序见 0019 |
+| [decisions/0019-new-window-first.md](decisions/0019-new-window-first.md) | 周期 001 的新窗协同摆放和跨应用验收，已调整 0018 的交付顺序 |
 | [design/app-icon/](design/app-icon/README.md) | 应用与托盘图标 |
 | [design/v04/](design/v04/README.md) | v0.4 视觉方向的提案与原型（历史提案，以 ADR 为准） |
 

@@ -1,6 +1,6 @@
 # 适窗 · 工作约定
 
-适窗（Adaptive Window Manager）是 Windows 托盘应用（M3a：新窗口适配与撤销；长期方向见 [ADR 0016](docs/decisions/0016-context-aware-window-placement.md)）。主工程在 `app/`（Tauri 2 + Rust + React/TS），目录与本地/CI 检查命令见 [app/README.md](app/README.md) 与 [tauri-ci.yml](.github/workflows/tauri-ci.yml)。旧版 Python（`src/wm/`）已冻结，仅修严重问题。
+适窗（Adaptive Window Manager）是 Windows 托盘应用。当前先验证新窗自动协同摆放，见[产品路线与验收](docs/current/product.md)和 [ADR 0019](docs/decisions/0019-new-window-first.md)。主工程在 `app/`（Tauri 2 + Rust + React/TS），目录与本地/CI 检查命令见 [app/README.md](app/README.md) 与 [tauri-ci.yml](.github/workflows/tauri-ci.yml)。旧版 Python（`src/wm/`）已冻结，仅修严重问题。
 
 任务与进度以 GitHub Issues/Milestones 为准，未合并进 `main` 的决定不算数。流程与角色分工按需查 [工作流](docs/process/workflow.md)、[角色](docs/process/ai-roles.md)、[模型选择](docs/process/model-tiers.md) 与 [文档索引](docs/README.md)。
 
