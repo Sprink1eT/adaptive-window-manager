@@ -8,6 +8,7 @@ use crate::frame_geometry::{self, Rect};
 mod candidates;
 pub mod feedback;
 pub mod overlap;
+pub mod region_evidence;
 mod search;
 
 pub use candidates::{solve_layout_candidates, CandidateSet, LayoutCandidate, LayoutStructure};
