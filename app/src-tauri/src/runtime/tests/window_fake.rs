@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 use wm_core::frame_geometry::Rect;
 
 use super::super::demo_actions::{
-    AutoFitProbeError, AutoFitProbeRt, ElevationRt, ForegroundRt, MonitorRt, PrivacyRt,
-    RestoreSummary, SnapshotInfo, WindowBackend, WriteSummary,
+    AutoFitProbeError, AutoFitProbeRt, DesktopWindowRt, ElevationRt, ForegroundRt, MonitorRt,
+    PrivacyRt, RestoreSummary, SnapshotInfo, WindowBackend, WriteSummary,
 };
 use wm_core::auto_fit_policy::{AppId, DisplayState};
 
@@ -44,6 +44,12 @@ pub(crate) struct FakeWinState {
     pub elevation_blocked: Option<String>,
     pub work_area: Result<Rect, String>,
     pub write_summary: WriteSummary,
+    /// 为 true 时不把 `write_summary.actual == None` 自动补成目标框（用于测试缺失回读）。
+    pub preserve_none_actual: bool,
+    /// 为 true 时在 `write_snapshot_no_restore` 成功时同步回写快照与桌面列表可见框。
+    pub echo_target_on_write: bool,
+    /// 快照是否满足可信 DWM 可见框（001-A R2-A 回归注入）。
+    pub trusted_dwm_frame: bool,
     pub restore_results: BTreeMap<u64, RestoreSummary>,
     pub snapshot_calls: usize,
     pub privacy_calls: usize,
@@ -54,6 +60,9 @@ pub(crate) struct FakeWinState {
     pub probe_result: Result<AutoFitProbeRt, AutoFitProbeError>,
     pub monitors: Vec<MonitorRt>,
     pub monitor: Option<MonitorRt>,
+    pub desktop_windows: Option<Vec<DesktopWindowRt<FakeIdentity>>>,
+    /// 写后立即替换桌面列表，用于复现写后回读成功但枚举不一致的场景。
+    pub post_write_desktop_windows: Option<Vec<DesktopWindowRt<FakeIdentity>>>,
     pub tick: u64,
     pub write_no_restore_calls: Vec<(u64, Rect)>,
     pub restore_no_restore_calls: Vec<u64>,
@@ -94,6 +103,9 @@ impl Default for FakeWinState {
                 reason_code: "succeeded".to_owned(),
                 actual: None,
             },
+            preserve_none_actual: false,
+            echo_target_on_write: false,
+            trusted_dwm_frame: true,
             restore_results: BTreeMap::new(),
             snapshot_calls: 0,
             privacy_calls: 0,
@@ -131,6 +143,8 @@ impl Default for FakeWinState {
                 },
                 dpi: Some(96),
             }),
+            desktop_windows: None,
+            post_write_desktop_windows: None,
             tick: 1000,
             write_no_restore_calls: Vec::new(),
             restore_no_restore_calls: Vec::new(),
@@ -283,7 +297,7 @@ impl WindowBackend for FakeWindowBackend {
         let mut state = self.state.lock().unwrap();
         state.write_calls.push((snapshot.identity.0, target));
         let mut summary = state.write_summary.clone();
-        if summary.actual.is_none() {
+        if !state.preserve_none_actual && summary.actual.is_none() {
             summary.actual = Some(target);
         }
         summary
@@ -322,8 +336,16 @@ impl WindowBackend for FakeWindowBackend {
         self.state.lock().unwrap().monitor.clone()
     }
 
+    fn snapshot_has_trusted_dwm_frame(&self, _snapshot: &Self::Snapshot) -> bool {
+        self.state.lock().unwrap().trusted_dwm_frame
+    }
+
     fn enumerate_monitors(&self) -> Vec<MonitorRt> {
         self.state.lock().unwrap().monitors.clone()
+    }
+
+    fn enumerate_desktop_windows(&self) -> Option<Vec<DesktopWindowRt<Self::Identity>>> {
+        self.state.lock().unwrap().desktop_windows.clone()
     }
 
     fn write_snapshot_no_restore(&self, snapshot: &Self::Snapshot, target: Rect) -> WriteSummary {
@@ -336,8 +358,40 @@ impl WindowBackend for FakeWindowBackend {
             .write_no_restore_calls
             .push((snapshot.identity.0, target));
         let mut summary = state.write_summary.clone();
-        if summary.actual.is_none() {
+        if state.echo_target_on_write
+            && summary.outcome_kind == "succeeded"
+            && !state.preserve_none_actual
+        {
             summary.actual = Some(target);
+            if let Some(snap) = state.by_identity.get_mut(&snapshot.identity.0) {
+                snap.pre_visible = Some(target);
+            }
+            let monitor = state.monitor.clone();
+            if let Some(windows) = state.desktop_windows.as_mut() {
+                let mut found = false;
+                for w in windows.iter_mut() {
+                    if w.identity == snapshot.identity {
+                        w.visible_frame = target;
+                        found = true;
+                    }
+                }
+                if !found {
+                    if let Some(mon) = monitor {
+                        windows.push(DesktopWindowRt {
+                            identity: snapshot.identity,
+                            monitor_key: mon.monitor_key,
+                            work_area: mon.work_area,
+                            visible_frame: target,
+                            display_state: DisplayState::Normal,
+                        });
+                    }
+                }
+            }
+        } else if !state.preserve_none_actual && summary.actual.is_none() {
+            summary.actual = Some(target);
+        }
+        if let Some(windows) = state.post_write_desktop_windows.take() {
+            state.desktop_windows = Some(windows);
         }
         summary
     }

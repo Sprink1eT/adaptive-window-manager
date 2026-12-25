@@ -59,6 +59,7 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
 
     /// 观察到新窗：先按需迁移旧路径记录，再走发现期判定（`times` 为出现与核实时刻）。
     #[allow(clippy::too_many_arguments)]
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn auto_fit_discover_observed(
         &self,
         source_generation: u64,
@@ -69,6 +70,44 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
         app_key_text: Option<String>,
         legacy_key: Option<&str>,
     ) -> Option<PendingAutoFit<B>> {
+        self.auto_fit_discover_observed_with_state(
+            source_generation,
+            gate,
+            origin,
+            None,
+            times,
+            identity,
+            app_key_text,
+            legacy_key,
+        )
+    }
+
+    /// 带显示态快照的观察发现入口（001-A 首次摆放用于提前拦截最大化/最小化新窗）。
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn auto_fit_discover_observed_with_state(
+        &self,
+        source_generation: u64,
+        gate: GateSnapshot,
+        origin: NewWindowOrigin,
+        display_state: Option<wm_core::auto_fit_policy::DisplayState>,
+        times: (u64, u64),
+        identity: B::Identity,
+        app_key_text: Option<String>,
+        legacy_key: Option<&str>,
+    ) -> Option<PendingAutoFit<B>> {
+        // 001-A 首次摆放为互斥模式：不迁移旧路径记录，也不回退旧尺寸恢复。
+        if self.is_first_placement_enabled() {
+            return self.discover_first_placement_from_source(
+                source_generation,
+                gate,
+                origin,
+                display_state,
+                times.0,
+                times.1,
+                identity,
+                app_key_text,
+            );
+        }
         // 代次与恢复水位的资格检查和旧键落库同处迁移/水位串行锁内（见
         // `with_eligible_since_resume`）：迟到 CREATE 不得产生迁移副作用，
         // 暂停/恢复也不能插在检查与落库之间；该锁不归主线程获取，落库遇

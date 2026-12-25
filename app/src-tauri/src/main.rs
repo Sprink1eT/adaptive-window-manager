@@ -210,6 +210,7 @@ fn run_tray(launch_mode: runtime::LaunchMode, auto_fit_authorized: bool, autosta
                 icons.clone(),
                 &presentation,
                 runtime_for_setup.auto_fit_tray_checked(),
+                runtime_for_setup.first_placement_tray_checked(),
             ) {
                 Ok(()) => {
                     // 仅表示构建完成；真实注册待后台确认（见 tray 模块）。

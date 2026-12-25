@@ -6,6 +6,7 @@ use wm_core::auto_fit_policy::{
     PrivacyState, WindowId, WindowInstance, WindowValidity,
 };
 
+use super::first_placement::PendingMode;
 use super::{app_id_from_key_text, fingerprint, ManualFingerprint};
 use crate::runtime::demo_actions::WindowBackend;
 use crate::runtime::{AppRuntime, StorePort};
@@ -19,6 +20,7 @@ pub(crate) struct PendingAutoFit<B: WindowBackend> {
     pub(super) app_key_text: Option<String>,
     pub(super) appeared_at_ms: u64,
     pub(super) record_fingerprint: Option<ManualFingerprint>,
+    pub(super) mode: PendingMode<B::Identity>,
 }
 
 impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
@@ -57,6 +59,18 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
         identity: B::Identity,
         app_key_text: Option<String>,
     ) -> Option<PendingAutoFit<B>> {
+        if self.is_first_placement_enabled() {
+            return self.discover_first_placement_from_source(
+                source_generation,
+                gate,
+                origin,
+                None,
+                appeared_at_ms,
+                observed_at_ms,
+                identity,
+                app_key_text,
+            );
+        }
         let serial = gate.window_id.raw();
         let (effective, generation) = self.auto_fit_switch();
         if generation != source_generation || !self.eligible_since_resume(appeared_at_ms) {
@@ -100,6 +114,7 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
                     app_key_text,
                     appeared_at_ms,
                     record_fingerprint,
+                    mode: PendingMode::Cached,
                 })
             }
         }

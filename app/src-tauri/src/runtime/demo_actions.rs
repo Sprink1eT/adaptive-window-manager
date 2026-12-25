@@ -65,6 +65,16 @@ pub struct MonitorRt {
     pub dpi: Option<i32>,
 }
 
+/// 桌面窗口只读快照（001-A 首次摆放预计算与写前复核用，不含标题/路径）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DesktopWindowRt<I> {
+    pub identity: I,
+    pub monitor_key: String,
+    pub work_area: Rect,
+    pub visible_frame: Rect,
+    pub display_state: wm_core::auto_fit_policy::DisplayState,
+}
+
 /// 写前探针失败载体（#168 L2）：定义在 `probe_diag`，此处转发与通过材料并列。
 pub use super::probe_diag::{AutoFitInteractionDiag, AutoFitProbeError};
 
@@ -110,9 +120,17 @@ pub trait WindowBackend: Send + Sync {
     fn monitor_of_snapshot(&self, _snapshot: &Self::Snapshot) -> Option<MonitorRt> {
         None
     }
+    /// 快照是否来自可信 DWM 可见框且四边不可见边距非负（001-A 拒绝外框回退边界）。
+    fn snapshot_has_trusted_dwm_frame(&self, _snapshot: &Self::Snapshot) -> bool {
+        true
+    }
     /// 全部在线显示器信息；无法枚举返回空表。
     fn enumerate_monitors(&self) -> Vec<MonitorRt> {
         Vec::new()
+    }
+    /// 只读枚举桌面独立普通/最大化窗口；非 PMv2 或任一窗口不可核实时返回 `None`。
+    fn enumerate_desktop_windows(&self) -> Option<Vec<DesktopWindowRt<Self::Identity>>> {
+        None
     }
     /// 不还原写入：非普通态直接拒绝，正常窗不激活设矩形。
     fn write_snapshot_no_restore(&self, _snapshot: &Self::Snapshot, _target: Rect) -> WriteSummary {

@@ -11,7 +11,9 @@ use wm_core::tray::{ExitDecision, ExitTrigger};
 
 use super::icon::{derive_paused_rgba, TrayIcons};
 use super::menu_plan::{tray_menu_plan, TrayMenuPlanItem};
-use super::{tray_dispatch_for_id, tray_tooltip, TrayDispatch, MENU_ID_AUTO_FIT};
+use super::{
+    tray_dispatch_for_id, tray_tooltip, TrayDispatch, MENU_ID_AUTO_FIT, MENU_ID_FIRST_PLACEMENT,
+};
 
 /// 记录退出码与日志行的假钩子组合（收敛门测试专用替身）。
 struct GateProbe {
@@ -342,6 +344,10 @@ fn 打开适窗派发映射与全部菜单项启用态锁定() {
         TrayDispatch::AutoFitToggle
     );
     assert_eq!(
+        tray_dispatch_for_id(MENU_ID_FIRST_PLACEMENT),
+        TrayDispatch::FirstPlacementToggle
+    );
+    assert_eq!(
         tray_dispatch_for_id("retry_disable_auto_fit"),
         TrayDispatch::RetryDisable
     );
@@ -367,7 +373,7 @@ fn 打开适窗派发映射与全部菜单项启用态锁定() {
             paused: false,
             can_undo: false,
         });
-        let plan = tray_menu_plan(&presentation, checked);
+        let plan = tray_menu_plan(&presentation, checked, checked.map(|_| false));
         for entry in &plan {
             if let TrayMenuPlanItem::Base { enabled, .. } = entry {
                 assert!(*enabled, "菜单项必须启用: {entry:?}");
@@ -377,7 +383,7 @@ fn 打开适窗派发映射与全部菜单项启用态锁定() {
             .iter()
             .filter_map(|entry| match entry {
                 TrayMenuPlanItem::Base { action, .. } => Some(*action),
-                TrayMenuPlanItem::AutoFit { .. } => None,
+                TrayMenuPlanItem::AutoFit { .. } | TrayMenuPlanItem::FirstPlacement { .. } => None,
             })
             .collect();
         assert_eq!(actions.last(), Some(&TrayMenuAction::Quit));
@@ -398,7 +404,7 @@ fn 未授权菜单计划仅打开适窗与退出() {
         paused: false,
         can_undo: false,
     });
-    let plan = tray_menu_plan(&presentation, None);
+    let plan = tray_menu_plan(&presentation, None, None);
     assert_eq!(
         plan,
         vec![
@@ -415,7 +421,7 @@ fn 未授权菜单计划仅打开适窗与退出() {
         ],
         "未授权不生成任何自动适配占位项，打开适窗仍恒在退出之前"
     );
-    assert_eq!(tray_tooltip(&presentation, None), "自适应窗口管理器");
+    assert_eq!(tray_tooltip(&presentation, None, None), "自适应窗口管理器");
 }
 
 #[test]
@@ -429,9 +435,9 @@ fn 授权菜单插入勾选项且tooltip双维度可辨识() {
             can_undo,
         })
     };
-    // 顺序：撤销（验收）→ 自动适配 → 暂停/恢复 → 打开适窗 → 退出。
+    // 顺序：撤销（验收）→ 自动适配 → 首次摆放体验 → 暂停/恢复 → 打开适窗 → 退出。
     let demo = make(false, true);
-    let plan = tray_menu_plan(&demo, Some(true));
+    let plan = tray_menu_plan(&demo, Some(true), Some(false));
     assert_eq!(
         plan[0],
         TrayMenuPlanItem::Base {
@@ -441,40 +447,66 @@ fn 授权菜单插入勾选项且tooltip双维度可辨识() {
         }
     );
     assert_eq!(plan[1], TrayMenuPlanItem::AutoFit { checked: true });
-    assert!(matches!(
+    assert_eq!(
         plan[2],
+        TrayMenuPlanItem::FirstPlacement {
+            checked: false,
+            enabled: true,
+        }
+    );
+    assert!(matches!(
+        plan[3],
         TrayMenuPlanItem::Base {
             action: TrayMenuAction::TogglePause,
             ..
         }
     ));
     assert_eq!(
-        plan[3],
+        plan[4],
         TrayMenuPlanItem::Base {
             action: TrayMenuAction::OpenMain,
             label: "打开适窗",
             enabled: true,
         }
     );
+    let off_plan = tray_menu_plan(&make(false, false), Some(false), Some(false));
+    assert_eq!(
+        off_plan[1],
+        TrayMenuPlanItem::FirstPlacement {
+            checked: false,
+            enabled: false,
+        }
+    );
+    let fp_on_plan = tray_menu_plan(&make(false, false), Some(true), Some(true));
+    assert_eq!(
+        fp_on_plan[1],
+        TrayMenuPlanItem::FirstPlacement {
+            checked: true,
+            enabled: true,
+        }
+    );
     assert_eq!(MENU_ID_AUTO_FIT, "toggle_auto_fit");
+    assert_eq!(MENU_ID_FIRST_PLACEMENT, "toggle_first_placement");
     assert_eq!(
         TrayMenuAction::from_id(wm_core::tray::MENU_ID_OPEN_MAIN),
         Some(TrayMenuAction::OpenMain),
         "打开适窗 id 往返一致（分发与呈现共用同一常量）"
     );
-    // tooltip 四组合互不相同且两维度都在。
-    let on = tray_tooltip(&make(false, false), Some(true));
-    let on_paused = tray_tooltip(&make(true, false), Some(true));
-    let off = tray_tooltip(&make(false, false), Some(false));
-    let off_paused = tray_tooltip(&make(true, false), Some(false));
+    // tooltip 四组合互不相同且两维度都在，开启首次摆放时注明。
+    let on = tray_tooltip(&make(false, false), Some(true), Some(false));
+    let on_fp = tray_tooltip(&make(false, false), Some(true), Some(true));
+    let on_paused = tray_tooltip(&make(true, false), Some(true), Some(true));
+    let off = tray_tooltip(&make(false, false), Some(false), Some(false));
+    let off_paused = tray_tooltip(&make(true, false), Some(false), Some(false));
     assert_eq!(on, "自适应窗口管理器（自动适配：开）");
+    assert_eq!(on_fp, "自适应窗口管理器（自动适配：开，首次摆放体验）");
     assert_eq!(on_paused, "自适应窗口管理器（自动适配：开，已暂停）");
     assert_eq!(off, "自适应窗口管理器（自动适配：关）");
     assert_eq!(off_paused, "自适应窗口管理器（自动适配：关，已暂停）");
-    let all = [on, on_paused, off, off_paused];
+    let all = [on, on_fp, on_paused, off, off_paused];
     for i in 0..all.len() {
         for j in i + 1..all.len() {
-            assert_ne!(all[i], all[j], "四组合文案必须互不覆盖");
+            assert_ne!(all[i], all[j], "各组合文案必须互不覆盖");
         }
     }
 }

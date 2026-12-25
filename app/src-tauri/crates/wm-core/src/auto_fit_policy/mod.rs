@@ -13,6 +13,12 @@ mod policy;
 
 pub use policy::AutoFitPolicy;
 
+/// 001-A 首次摆放允许的最大发现延迟（`observed_at_ms - appeared_at_ms`），防止迟到的发现事件触发摆放。
+pub const FIRST_PLACEMENT_MAX_DISCOVERY_LAG_MS: u64 = 1_000;
+
+/// 001-A 首次摆放从发现到写前批准/执行的最大等待预算，避免窗口打开数秒后才发生晚到移动。
+pub const FIRST_PLACEMENT_MAX_WAIT_MS: u64 = 300;
+
 /// 不透明应用标识（由平台层映射，`0` 为无效占位，不得用于记录或命中）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct AppId(u64);
@@ -278,6 +284,8 @@ pub enum SkipReason {
     CandidateExpired,
     /// 发现后该应用的手动缓存已更新，候选目标作废。
     CacheChanged,
+    /// 发现后桌面/显示器拓扑已变化，首次摆放候选作废。
+    DesktopChanged,
     /// 该应用尚无手动几何记录。
     NoCachedGeometry,
     /// 手动调整尚未结束。
@@ -322,6 +330,7 @@ impl SkipReason {
             Self::InteractionUnknown => "interaction_unknown",
             Self::CandidateExpired => "candidate_expired",
             Self::CacheChanged => "cache_changed",
+            Self::DesktopChanged => "desktop_changed",
             Self::NoCachedGeometry => "no_cached_geometry",
             Self::ManualInteractionInProgress => "manual_interaction_in_progress",
             Self::GeometryFromAutoFit => "geometry_from_auto_fit",
@@ -344,6 +353,13 @@ pub enum RecordOutcome {
     Rejected { reason: SkipReason },
 }
 
+/// 候选令牌来源类别：防止手动缓存候选与首次摆放候选跨模式误用。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CandidateKind {
+    Cached { cache_revision: u64 },
+    FirstPlacement { desktop_revision: u64 },
+}
+
 /// 发现期通过后签发的一次性候选令牌：不可复制，只能按值交回签发它的策略实例复核一次；
 /// 无论批准或跳过都永久失效，外界无法伪造（字段私有且须在来源策略的待写集合登记）。
 #[derive(Debug, PartialEq, Eq)]
@@ -355,7 +371,7 @@ pub struct Candidate {
     pub(super) window_generation: u64,
     pub(super) switch_generation: u64,
     pub(super) target_rect: Rect,
-    pub(super) cache_revision: u64,
+    pub(super) kind: CandidateKind,
     pub(super) discovered_at_ms: u64,
     pub(super) deadline_ms: u64,
 }
@@ -385,7 +401,17 @@ impl Candidate {
         self.target_rect
     }
     pub const fn cache_revision(&self) -> u64 {
-        self.cache_revision
+        match self.kind {
+            CandidateKind::Cached { cache_revision } => cache_revision,
+            CandidateKind::FirstPlacement { .. } => 0,
+        }
+    }
+    /// 首次摆放候选签发时的桌面/显示器拓扑修订号；手动缓存候选返回 `None`。
+    pub const fn desktop_revision(&self) -> Option<u64> {
+        match self.kind {
+            CandidateKind::Cached { .. } => None,
+            CandidateKind::FirstPlacement { desktop_revision } => Some(desktop_revision),
+        }
     }
     pub const fn discovered_at_ms(&self) -> u64 {
         self.discovered_at_ms

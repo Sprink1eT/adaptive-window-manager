@@ -14,10 +14,13 @@ use wm_win::hotkey::{
 };
 use wm_win::process_privacy::PrivacyCheckVerdict;
 use wm_win::window_actions::{
-    check_snapshot_elevation, check_snapshot_privacy, enumerate_monitors as win_enumerate_monitors,
-    is_current_thread_pm_v2, monotonic_ms as win_monotonic_ms, probe_identity_gate,
-    restore_snapshot as restore_window, restore_snapshot_no_restore as win_restore_no_restore,
-    snapshot_error_code, snapshot_for_identity, snapshot_foreground_window, snapshot_monitor_info,
+    check_snapshot_elevation, check_snapshot_privacy,
+    enumerate_desktop_windows as win_enumerate_desktop_windows,
+    enumerate_monitors as win_enumerate_monitors, is_current_thread_pm_v2,
+    monotonic_ms as win_monotonic_ms, probe_identity_gate, restore_snapshot as restore_window,
+    restore_snapshot_no_restore as win_restore_no_restore, snapshot_error_code,
+    snapshot_for_identity, snapshot_foreground_window,
+    snapshot_has_trusted_dwm_frame as win_snapshot_has_trusted_dwm_frame, snapshot_monitor_info,
     snapshot_work_area, write_snapshot_rect, write_snapshot_rect_no_restore,
     ForegroundSnapshotResult,
 };
@@ -26,8 +29,8 @@ use wm_win::window_snapshot::{WindowFrame, WindowIdentity, WindowSnapshot};
 use wm_win::window_write::{WindowWriteLogEntry, WindowWriteLogger};
 
 use super::demo_actions::{
-    AutoFitProbeError, AutoFitProbeRt, ElevationRt, ForegroundRt, MonitorRt, PrivacyRt,
-    RestoreSummary, SnapshotInfo, WindowBackend, WriteSummary,
+    AutoFitProbeError, AutoFitProbeRt, DesktopWindowRt, ElevationRt, ForegroundRt, MonitorRt,
+    PrivacyRt, RestoreSummary, SnapshotInfo, WindowBackend, WriteSummary,
 };
 use super::hotkeys::{
     HotkeyControl, HotkeyControlError, RebindOutcomeRt, SkippedHotkeyRt, StartupReportRt,
@@ -230,6 +233,10 @@ impl WindowBackend for Win32WindowBackend {
         })
     }
 
+    fn snapshot_has_trusted_dwm_frame(&self, snapshot: &Self::Snapshot) -> bool {
+        win_snapshot_has_trusted_dwm_frame(snapshot)
+    }
+
     fn enumerate_monitors(&self) -> Vec<MonitorRt> {
         win_enumerate_monitors()
             .into_iter()
@@ -239,6 +246,21 @@ impl WindowBackend for Win32WindowBackend {
                 dpi: info.dpi,
             })
             .collect()
+    }
+
+    fn enumerate_desktop_windows(&self) -> Option<Vec<DesktopWindowRt<Self::Identity>>> {
+        win_enumerate_desktop_windows().map(|windows| {
+            windows
+                .into_iter()
+                .map(|w| DesktopWindowRt {
+                    identity: w.identity,
+                    monitor_key: w.monitor_key,
+                    work_area: w.work_area,
+                    visible_frame: w.visible_frame,
+                    display_state: w.display_state,
+                })
+                .collect()
+        })
     }
 
     fn write_snapshot_no_restore(&self, snapshot: &Self::Snapshot, target: Rect) -> WriteSummary {

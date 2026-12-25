@@ -10,8 +10,10 @@
 pub mod icon;
 mod menu_plan;
 
-pub(crate) use menu_plan::{build_tray_menu, tray_tooltip};
-pub use menu_plan::{LABEL_AUTO_FIT, MENU_ID_AUTO_FIT};
+pub(crate) use menu_plan::{build_tray_menu, tray_dispatch_for_id, tray_tooltip, TrayDispatch};
+pub use menu_plan::{
+    LABEL_AUTO_FIT, LABEL_FIRST_PLACEMENT, MENU_ID_AUTO_FIT, MENU_ID_FIRST_PLACEMENT,
+};
 
 #[cfg(test)]
 mod tests;
@@ -23,7 +25,7 @@ use std::time::{Duration, Instant};
 use tauri::tray::TrayIconBuilder;
 use wm_core::tray::{
     build_tray_presentation, ExitCoordinator, ExitDecision, ExitTrigger, TrayIconKind,
-    TrayMenuAction, TrayPresentation,
+    TrayPresentation,
 };
 
 use crate::runtime::{spawn_shutdown_task, ProductionRuntime, ShutdownReceipt, ShutdownSpawn};
@@ -380,13 +382,20 @@ pub fn apply_tray_presentation(
     presentation: &TrayPresentation,
     icons: &TrayIcons,
     auto_fit_checked: Option<bool>,
+    first_placement_checked: Option<bool>,
     retry_disable: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let menu = build_tray_menu(handle, presentation, auto_fit_checked, retry_disable)?;
+    let menu = build_tray_menu(
+        handle,
+        presentation,
+        auto_fit_checked,
+        first_placement_checked,
+        retry_disable,
+    )?;
     let tooltip = if retry_disable {
         "自动适配仅本次关闭，请在托盘菜单重试保存".to_owned()
     } else {
-        tray_tooltip(presentation, auto_fit_checked)
+        tray_tooltip(presentation, auto_fit_checked, first_placement_checked)
     };
     {
         let tray = handle
@@ -421,6 +430,7 @@ pub fn register_tray_refresh_callback(
                 &presentation,
                 &icons,
                 snapshot.auto_fit_checked,
+                snapshot.first_placement_checked,
                 snapshot.retry_disable,
             ) {
                 crate::append_log(&format!("tray presentation refresh failed: {error}"));
@@ -430,41 +440,6 @@ pub fn register_tray_refresh_callback(
             crate::append_log("tray presentation refresh dispatch failed");
         }
     });
-}
-
-/// 托盘事件派发目标（纯映射）：id 字符串到动作的唯一判定点，单测直接锁定。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum TrayDispatch {
-    /// 自动适配勾选切换（仅授权时菜单露面）。
-    AutoFitToggle,
-    RetryDisable,
-    /// 验收模式撤销上一步。
-    UndoLast,
-    /// 暂停/恢复切换。
-    TogglePause,
-    /// 打开适窗主窗口（主线程建窗并聚焦）。
-    OpenMain,
-    /// 退出（经退出收敛门）。
-    Quit,
-    /// 未知 id：忽略，绝不猜测默认动作。
-    Ignore,
-}
-
-/// 由菜单事件 id 得到派发目标：自动适配项优先于 wm-core 动作表判定。
-pub(crate) fn tray_dispatch_for_id(event_id: &str) -> TrayDispatch {
-    if event_id == MENU_ID_AUTO_FIT {
-        return TrayDispatch::AutoFitToggle;
-    }
-    if event_id == menu_plan::MENU_ID_RETRY_DISABLE {
-        return TrayDispatch::RetryDisable;
-    }
-    match TrayMenuAction::from_id(event_id) {
-        Some(TrayMenuAction::UndoLast) => TrayDispatch::UndoLast,
-        Some(TrayMenuAction::TogglePause) => TrayDispatch::TogglePause,
-        Some(TrayMenuAction::OpenMain) => TrayDispatch::OpenMain,
-        Some(TrayMenuAction::Quit) => TrayDispatch::Quit,
-        None => TrayDispatch::Ignore,
-    }
 }
 
 /// 分发托盘菜单事件：按纯映射转发到运行时或退出收敛，未知 id 忽略。
@@ -477,6 +452,9 @@ pub(crate) fn dispatch_tray_menu_event(
         TrayDispatch::AutoFitToggle => {
             // 写窗收尾可能正在等本线程托管提示，不能在此同步等待生命周期锁。
             runtime.request_auto_fit_toggle();
+        }
+        TrayDispatch::FirstPlacementToggle => {
+            runtime.request_first_placement_toggle();
         }
         TrayDispatch::RetryDisable => runtime.request_disable_retry(),
         TrayDispatch::UndoLast => {
@@ -509,8 +487,15 @@ pub fn setup_tray(
     icons: Arc<TrayIcons>,
     presentation: &TrayPresentation,
     auto_fit_checked: Option<bool>,
+    first_placement_checked: Option<bool>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let menu = build_tray_menu(app.handle(), presentation, auto_fit_checked, false)?;
+    let menu = build_tray_menu(
+        app.handle(),
+        presentation,
+        auto_fit_checked,
+        first_placement_checked,
+        false,
+    )?;
     TrayIconBuilder::with_id(TRAY_ID)
         .menu(&menu)
         .tooltip(presentation.tooltip)
@@ -522,7 +507,14 @@ pub fn setup_tray(
             dispatch_tray_menu_event(&runtime, &gate, event.id().as_ref());
         })
         .build(app)?;
-    apply_tray_presentation(app.handle(), presentation, &icons, auto_fit_checked, false)?;
+    apply_tray_presentation(
+        app.handle(),
+        presentation,
+        &icons,
+        auto_fit_checked,
+        first_placement_checked,
+        false,
+    )?;
     Ok(())
 }
 

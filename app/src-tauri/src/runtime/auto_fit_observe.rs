@@ -304,15 +304,17 @@ impl AppRuntime<super::ProductionWindowBackend, super::RealStore> {
                 app_key,
                 gate,
                 origin,
+                display_state,
                 appeared_at_ms,
                 observed_at_ms,
                 ..
             } => {
                 // #232：包应用首次以新键出现时先迁同一进程当下路径键的旧记录。
-                let pending = self.auto_fit_discover_observed(
+                let pending = self.auto_fit_discover_observed_with_state(
                     source_generation,
                     *gate,
                     *origin,
+                    Some(*display_state),
                     (*appeared_at_ms, *observed_at_ms),
                     *identity,
                     app_key.as_ref().map(|key| key.as_str().to_owned()),
@@ -323,6 +325,11 @@ impl AppRuntime<super::ProductionWindowBackend, super::RealStore> {
                     // 跳过窗口不得污染随后真实手拖的来源归类。
                     drop(dispatch);
                     self.prewrite_observed(pending, window);
+                } else if self.is_first_placement_enabled() {
+                    // 发现期跳过也意味着桌面窗口数可能已变化（如 0->1 或 1->2），
+                    // 必须在释放 lifecycle 锁后刷新预计算槽位。
+                    drop(dispatch);
+                    self.refresh_first_placement_cache();
                 }
             }
             ObservationEvent::ManualMoveSizeEnded {
@@ -351,9 +358,17 @@ impl AppRuntime<super::ProductionWindowBackend, super::RealStore> {
                             .and_then(|m| Some((m.monitor_key.as_str(), m.work_area, m.dpi?))),
                     );
                 }
+                if self.is_first_placement_enabled() {
+                    drop(dispatch);
+                    self.refresh_first_placement_cache();
+                }
             }
             ObservationEvent::WindowDestroyed { window } => {
                 self.auto_fit_on_destroyed(window.instance_key());
+                if self.is_first_placement_enabled() {
+                    drop(dispatch);
+                    self.refresh_first_placement_cache();
+                }
             }
             ObservationEvent::Skipped { window, reason } => {
                 let serial = window.map(|w| w.window_id.raw()).unwrap_or(0);
@@ -362,7 +377,16 @@ impl AppRuntime<super::ProductionWindowBackend, super::RealStore> {
                     reason.reason_code()
                 ));
             }
-            ObservationEvent::GeometryChanged { .. } => {}
+            ObservationEvent::GeometryChanged { source, .. } => {
+                if self.is_first_placement_enabled() {
+                    if *source == wm_core::auto_fit_policy::GeometrySource::ManualInProgress {
+                        self.invalidate_first_placement_cache();
+                    } else {
+                        drop(dispatch);
+                        self.refresh_first_placement_cache();
+                    }
+                }
+            }
         }
     }
 
