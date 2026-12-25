@@ -13,6 +13,12 @@ mod policy;
 
 pub use policy::AutoFitPolicy;
 
+/// 001-A 首次摆放允许的最大发现延迟（`observed_at_ms - appeared_at_ms`），防止迟到的发现事件触发摆放。
+pub const FIRST_PLACEMENT_MAX_DISCOVERY_LAG_MS: u64 = 1_000;
+
+/// 001-A 首次摆放从发现到写前批准/执行的最大等待预算，避免窗口打开数秒后才发生晚到移动。
+pub const FIRST_PLACEMENT_MAX_WAIT_MS: u64 = 300;
+
 /// 不透明应用标识（由平台层映射，`0` 为无效占位，不得用于记录或命中）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct AppId(u64);

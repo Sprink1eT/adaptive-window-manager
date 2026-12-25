@@ -5,7 +5,8 @@ use wm_core::auto_fit_policy::DisplayState;
 use wm_core::frame_geometry::{FrameMargins, Rect};
 
 use super::{
-    enumerate_desktop_windows_with, is_shell_desktop_class, DesktopWindowApi, DesktopWindowSnapshot,
+    enumerate_desktop_windows_with, is_shell_desktop_class, snapshot_has_trusted_dwm_frame,
+    DesktopWindowApi, DesktopWindowSnapshot,
 };
 use crate::monitor::{MonitorError, MonitorInfo};
 use crate::window_snapshot::{
@@ -287,4 +288,129 @@ fn shell_desktop_class_matches_expected_names() {
     assert!(is_shell_desktop_class("Shell_SecondaryTrayWnd"));
     assert!(!is_shell_desktop_class("CabinetWClass"));
     assert!(!is_shell_desktop_class(""));
+}
+
+#[test]
+fn snapshot_has_trusted_dwm_frame_accepts_only_non_negative_dwm_frame() {
+    let valid = make_snapshot(
+        1,
+        WindowState::Normal,
+        make_current_frame(rect(0, 0, 800, 600)),
+    );
+    assert!(snapshot_has_trusted_dwm_frame(&valid));
+
+    let fallback = make_snapshot(
+        1,
+        WindowState::Normal,
+        WindowFrame::Current(FrameBounds {
+            outer: rect(0, 0, 800, 600),
+            visible: rect(0, 0, 800, 600),
+            source: FrameSource::OuterFallback {
+                dwm_hresult: 0x8000_4005u32 as i32,
+            },
+            margins: FrameMargins {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            },
+        }),
+    );
+    assert!(!snapshot_has_trusted_dwm_frame(&fallback));
+
+    for margins in [
+        FrameMargins {
+            left: -1,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        },
+        FrameMargins {
+            left: 0,
+            top: -1,
+            right: 0,
+            bottom: 0,
+        },
+        FrameMargins {
+            left: 0,
+            top: 0,
+            right: -1,
+            bottom: 0,
+        },
+        FrameMargins {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: -1,
+        },
+    ] {
+        let neg = make_snapshot(
+            1,
+            WindowState::Normal,
+            WindowFrame::Current(FrameBounds {
+                outer: rect(0, 0, 800, 600),
+                visible: rect(0, 0, 800, 600),
+                source: FrameSource::Dwm,
+                margins,
+            }),
+        );
+        assert!(!snapshot_has_trusted_dwm_frame(&neg));
+    }
+
+    let minimized = make_snapshot(
+        1,
+        WindowState::Minimized,
+        WindowFrame::Minimized {
+            raw_outer_edges: [-32000, -32000, -31840, -31972],
+        },
+    );
+    assert!(!snapshot_has_trusted_dwm_frame(&minimized));
+}
+
+#[test]
+fn outer_fallback_frame_fails_closed() {
+    let mut api = FakeApi::new();
+    let mut win = base_window(1, WindowState::Normal);
+    win.snapshot = Ok(make_snapshot(
+        1,
+        WindowState::Normal,
+        WindowFrame::Current(FrameBounds {
+            outer: rect(10, 20, 816, 608),
+            visible: rect(10, 20, 816, 608),
+            source: FrameSource::OuterFallback {
+                dwm_hresult: 0x8000_4005u32 as i32,
+            },
+            margins: FrameMargins {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            },
+        }),
+    ));
+    api.insert(1, win);
+    assert_eq!(enumerate_desktop_windows_with(&api), None);
+}
+
+#[test]
+fn negative_dwm_margin_fails_closed() {
+    let mut api = FakeApi::new();
+    let mut win = base_window(1, WindowState::Normal);
+    win.snapshot = Ok(make_snapshot(
+        1,
+        WindowState::Normal,
+        WindowFrame::Current(FrameBounds {
+            outer: rect(10, 20, 800, 600),
+            visible: rect(10, 20, 800, 600),
+            source: FrameSource::Dwm,
+            margins: FrameMargins {
+                left: 8,
+                top: 0,
+                right: -1,
+                bottom: 8,
+            },
+        }),
+    ));
+    api.insert(1, win);
+    assert_eq!(enumerate_desktop_windows_with(&api), None);
 }

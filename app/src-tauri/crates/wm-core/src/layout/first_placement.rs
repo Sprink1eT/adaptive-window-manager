@@ -199,8 +199,15 @@ struct EvaluatedCandidate {
     abs_dx: u64,
 }
 
-fn candidate_key(c: &EvaluatedCandidate) -> (u128, u64, u64, i32, i32) {
-    (c.dist_sq, c.abs_dy, c.abs_dx, c.rect.y, c.rect.x)
+fn candidate_key(c: &EvaluatedCandidate) -> (u128, bool, u64, u64, i32, i32) {
+    (
+        c.dist_sq,
+        !c.separated,
+        c.abs_dy,
+        c.abs_dx,
+        c.rect.y,
+        c.rect.x,
+    )
 }
 
 fn push_unique(out: &mut Vec<Rect>, x: i64, y: i64, incoming: Rect) {
@@ -308,15 +315,7 @@ pub fn select_first_placement(
     if passing.is_empty() {
         return FirstPlacementDecision::NoMeaningfulGain;
     }
-    // 空间足够时优先自然并排（完全分离），并在满足条件的候选中取最短位移。
-    if passing.iter().any(|c| c.separated) {
-        let best = passing
-            .iter()
-            .filter(|c| c.separated)
-            .min_by_key(|c| candidate_key(c))
-            .expect("separated candidate exists");
-        return FirstPlacementDecision::MoveTo(best.rect);
-    }
+    // 统一在全部达标候选中按收益容差筛选：仅在收益接近时优先最短位移，位移相同再偏好完全分离。
     let best_freed = passing.iter().map(|c| c.freed_area).max().unwrap_or(0);
     let tolerance = (i128::from(old_area) * i128::from(SIMILAR_GAIN_TOLERANCE_PCT)) / 100;
     let best = passing
@@ -499,6 +498,34 @@ mod tests {
         assert_eq!(
             select_first_placement(&prep, r(300, 296, 500, 500)),
             FirstPlacementDecision::MoveTo(r(500, 296, 500, 500))
+        );
+    }
+
+    #[test]
+    fn near_move_within_tolerance_beats_far_side_by_side() {
+        // Codex R4 复现：左移 100px 释放 96.15%，远端并排右移 1336px 仅多释放 3.85%（<= 5%）。
+        let prep = prepare_monitor_placement(
+            r(0, 0, 2200, 1000),
+            &[snap(1, r(636, 100, 800, 800), DisplayState::Normal)],
+        )
+        .unwrap();
+        assert_eq!(
+            select_first_placement(&prep, r(100, 100, 640, 800)),
+            FirstPlacementDecision::MoveTo(r(0, 100, 640, 800))
+        );
+    }
+
+    #[test]
+    fn clearly_better_side_by_side_beats_partial_near_move() {
+        // 左移 200px 仅释放 83.33%（距并排差 16.67% > 5%），仍应选择右侧并排完全分离。
+        let prep = prepare_monitor_placement(
+            r(0, 0, 2200, 1000),
+            &[snap(1, r(600, 100, 800, 800), DisplayState::Normal)],
+        )
+        .unwrap();
+        assert_eq!(
+            select_first_placement(&prep, r(200, 100, 640, 800)),
+            FirstPlacementDecision::MoveTo(r(1400, 100, 640, 800))
         );
     }
 

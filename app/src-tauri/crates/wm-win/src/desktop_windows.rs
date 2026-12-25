@@ -16,7 +16,8 @@ use wm_core::frame_geometry::Rect;
 use crate::monitor::{window_monitor_info, MonitorError, MonitorInfo};
 use crate::window_actions::is_current_thread_pm_v2;
 use crate::window_snapshot::{
-    read_window_snapshot, SnapshotError, WindowFrame, WindowIdentity, WindowSnapshot, WindowState,
+    read_window_snapshot, FrameSource, SnapshotError, WindowFrame, WindowIdentity, WindowSnapshot,
+    WindowState,
 };
 
 /// 桌面只读可见独立顶层窗摘要（001-A 空间判断专用：无标题/无路径/无句柄暴露）。
@@ -27,6 +28,24 @@ pub struct DesktopWindowSnapshot {
     pub work_area: Rect,
     pub visible_frame: Rect,
     pub display_state: DisplayState,
+}
+
+/// 仅接受 DWM 可见框且四边不可见边距非负的快照；外框回退或异常边距一律拒绝（Fail-Closed）。
+pub fn snapshot_has_trusted_dwm_frame(snapshot: &WindowSnapshot) -> bool {
+    match snapshot.frame {
+        WindowFrame::Current(bounds) => {
+            bounds.source == FrameSource::Dwm
+                && [
+                    bounds.margins.left,
+                    bounds.margins.top,
+                    bounds.margins.right,
+                    bounds.margins.bottom,
+                ]
+                .into_iter()
+                .all(|v| v >= 0)
+        }
+        WindowFrame::Minimized { .. } => false,
+    }
 }
 
 /// 只读枚举桌面上可见、未遮蔽、未最小化的独立顶层普通窗（不含自身进程与系统壳桌面窗）。
@@ -113,6 +132,9 @@ fn enumerate_desktop_windows_with(
             WindowState::Normal => DisplayState::Normal,
             WindowState::Maximized => DisplayState::Maximized,
         };
+        if !snapshot_has_trusted_dwm_frame(&snapshot) {
+            return None;
+        }
         let visible_frame = match snapshot.frame {
             WindowFrame::Current(bounds) => bounds.visible,
             WindowFrame::Minimized { .. } => return None,

@@ -12,6 +12,7 @@ mod auto_fit_toast_service;
 mod demo;
 mod event_delivery;
 mod first_placement;
+mod first_placement_regressions;
 mod hotkey_cases;
 mod hotkey_fake;
 mod hotkey_rebind;

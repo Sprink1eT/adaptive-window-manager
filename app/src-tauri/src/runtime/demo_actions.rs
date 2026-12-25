@@ -120,6 +120,10 @@ pub trait WindowBackend: Send + Sync {
     fn monitor_of_snapshot(&self, _snapshot: &Self::Snapshot) -> Option<MonitorRt> {
         None
     }
+    /// 快照是否来自可信 DWM 可见框且四边不可见边距非负（001-A 拒绝外框回退边界）。
+    fn snapshot_has_trusted_dwm_frame(&self, _snapshot: &Self::Snapshot) -> bool {
+        true
+    }
     /// 全部在线显示器信息；无法枚举返回空表。
     fn enumerate_monitors(&self) -> Vec<MonitorRt> {
         Vec::new()

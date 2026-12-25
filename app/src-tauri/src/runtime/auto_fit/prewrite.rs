@@ -47,7 +47,7 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
     }
 
     /// 写前探针现查全套门禁并组装新门禁；隐私名单读取失败强制隐私不明（P1-1）。
-    fn auto_fit_probe_gate(
+    pub(super) fn auto_fit_probe_gate(
         &self,
         identity: &B::Identity,
         original: GateSnapshot,
@@ -124,8 +124,8 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
     pub(crate) fn auto_fit_prewrite_checked<F: FnOnce(bool)>(
         &self,
         pending: PendingAutoFit<B>,
-        wait: impl FnOnce() -> WaitInteractionState,
-        mark_if_idle: impl FnOnce(&B::Identity) -> Option<F>,
+        wait: impl Fn() -> WaitInteractionState,
+        mark_if_idle: impl Fn(&B::Identity) -> Option<F>,
     ) {
         let serial = pending.gate.window_id.raw();
         let appeared_at_ms = pending.appeared_at_ms;
@@ -220,6 +220,8 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
                 self.auto_fit_write_approved(
                     WriteApprovedCtx {
                         serial,
+                        source_generation: pending.source_generation,
+                        original_gate: pending.gate,
                         appeared_at_ms,
                         identity: &pending.identity,
                         record_now: &record_now,
@@ -228,7 +230,8 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
                         discovered_fingerprint: &pending.record_fingerprint,
                         first_placement: fp_pending,
                     },
-                    mark_if_idle,
+                    &wait,
+                    &mark_if_idle,
                 );
             }
         }
@@ -242,7 +245,8 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
     fn auto_fit_write_approved<F: FnOnce(bool)>(
         &self,
         ctx: WriteApprovedCtx<'_, B>,
-        mark_if_idle: impl FnOnce(&B::Identity) -> Option<F>,
+        wait: &impl Fn() -> WaitInteractionState,
+        mark_if_idle: &impl Fn(&B::Identity) -> Option<F>,
     ) {
         let skip = |reason: &str| {
             self.inner.logger.log(&format!(
@@ -271,6 +275,11 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
         let info = self.inner.windows.snapshot_info(&snapshot);
         if info.pre_visible.is_none() || info.show_cmd != SHOW_CMD_NORMAL {
             return skip("non_normal_state");
+        }
+        if ctx.first_placement.is_some()
+            && !self.inner.windows.snapshot_has_trusted_dwm_frame(&snapshot)
+        {
+            return skip("untrusted_frame_bounds");
         }
         let identity = self.inner.windows.identity_of(&snapshot);
         let monitor = self.inner.windows.monitor_of_snapshot(&snapshot);
@@ -312,6 +321,13 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
             let _ = self.lock_undo().finish_fit(&token, &identity, false);
             return skip("stale_observation_source");
         }
+        if let Some(fp) = ctx.first_placement {
+            if self.inner.windows.tick_ms() > fp.deadline_ms {
+                finish_mark(false);
+                let _ = self.lock_undo().finish_fit(&token, &identity, false);
+                return skip("candidate_expired");
+            }
+        }
         finish_mark(true);
         let outcome = self
             .inner
@@ -321,37 +337,31 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
         let mut outcome_kind = outcome.outcome_kind.clone();
         let mut reason_code = outcome.reason_code.clone();
         let mut affected = outcome.counts_as_affected;
-        // 001-A 写后回读复核（ADR 0020）：仅在 succeeded 且回读框存在、尺寸不变、
-        // 严格双向改善时放行；partial / 缺回读 / 越界 / 改尺寸均触发自写保护安全恢复。
+        // 001-A 写后回读复核（ADR 0020）：仅在 succeeded 且实时桌面与两窗仍满足 0020 时放行；
+        // 否则沿用原观察实例重验安全后才恢复，用户已接管时绝不再写并保留真实结果与撤销责任。
         if let Some(fp) = ctx.first_placement {
             if affected {
                 let readback_ok = outcome_kind == "succeeded"
                     && outcome.actual.is_some_and(|actual| {
-                        let size_ok = actual.width == fp.incoming_frame.width
-                            && actual.height == fp.incoming_frame.height;
-                        let improve_ok =
-                            wm_core::layout::first_placement::is_strict_bidirectional_improvement(
-                                fp.work_area,
-                                fp.existing_frame,
-                                fp.incoming_frame,
-                                actual,
-                            );
-                        size_ok && improve_ok
+                        self.verify_post_write_first_placement(fp, &identity, actual)
                     });
                 if !readback_ok {
-                    let restore_before_mark = self.inner.windows.tick_ms();
-                    let restore_marked = self.inner.windows.mark_programmatic_identity(&identity);
-                    let restore = self.inner.windows.restore_snapshot_no_restore(&snapshot);
-                    self.finish_write_protection(&identity, restore_before_mark, restore_marked);
-                    if restore.succeeded {
-                        affected = false;
-                        outcome_kind = "recovered".to_owned();
-                        reason_code = "readback_postcheck_failed".to_owned();
-                    } else {
-                        affected = true;
-                        outcome_kind = "recovery_failed".to_owned();
-                        reason_code = "readback_recovery_failed".to_owned();
-                    }
+                    let (next_affected, next_kind, next_reason) = self
+                        .recover_first_placement_if_safe(
+                            &identity,
+                            &snapshot,
+                            ctx.source_generation,
+                            ctx.appeared_at_ms,
+                            ctx.original_gate,
+                            ctx.serial,
+                            &outcome_kind,
+                            &reason_code,
+                            wait,
+                            mark_if_idle,
+                        );
+                    affected = next_affected;
+                    outcome_kind = next_kind;
+                    reason_code = next_reason;
                 }
             }
         }
@@ -396,14 +406,20 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
                 self.toast_supersede_if_stale();
             }
         }
-        let elapsed_ms = self
-            .inner
-            .windows
-            .tick_ms()
-            .saturating_sub(ctx.appeared_at_ms);
+        let now_ms = self.inner.windows.tick_ms();
+        let elapsed_ms = now_ms.saturating_sub(ctx.appeared_at_ms);
         let adapted = outcome_kind == "succeeded";
+        let fp_timing = ctx
+            .first_placement
+            .map(|fp| {
+                format!(
+                    " select_to_readback_ms={}",
+                    now_ms.saturating_sub(fp.selected_at_ms)
+                )
+            })
+            .unwrap_or_default();
         self.inner.logger.log(&format!(
-            "auto_fit window={} window_id={window_id} elapsed_ms={elapsed_ms} pre_visible={} show_cmd={} target={} actual={} outcome={} reason={} affected={affected} undo_finish_ok={undo_finish_ok} toast_issued={toast_issued}",
+            "auto_fit window={} window_id={window_id} elapsed_ms={elapsed_ms} pre_visible={} show_cmd={} target={} actual={} outcome={} reason={} affected={affected} undo_finish_ok={undo_finish_ok} toast_issued={toast_issued}{fp_timing}",
             ctx.serial,
             format_rect(info.pre_visible),
             info.show_cmd,
@@ -481,6 +497,8 @@ fn format_opt_u32(value: Option<u32>) -> String {
 /// 写批准段上下文（候选已在上层消费，此处只携带只读引用）。
 struct WriteApprovedCtx<'a, B: WindowBackend> {
     serial: u64,
+    source_generation: u64,
+    original_gate: GateSnapshot,
     appeared_at_ms: u64,
     identity: &'a B::Identity,
     record_now: &'a Option<ManualGeometry>,

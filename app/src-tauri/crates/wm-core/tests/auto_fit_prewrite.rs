@@ -7,7 +7,7 @@ use common::{
 };
 use wm_core::auto_fit_policy::{
     AutoFitPolicy, DiscoveryDecision, InteractionState, PreWriteDecision, RecordOutcome,
-    SkipReason, WaitInteractionState,
+    SkipReason, WaitInteractionState, FIRST_PLACEMENT_MAX_WAIT_MS,
 };
 
 #[test]
@@ -387,6 +387,77 @@ fn first_placement_rejects_stale_generation_wait_interaction_and_cross_mode() {
         policy.verify_first_placement_before_write(cached_cand, cached_write, Some(3)),
         PreWriteDecision::Skip {
             reason: SkipReason::ForeignOrConsumedCandidate
+        }
+    );
+}
+
+#[test]
+fn first_placement_caps_discovery_lag_and_wait_budget_without_affecting_legacy() {
+    let legacy_target = rect(10, 20, 800, 600);
+    let fp_target = rect(800, 166, 640, 660);
+    let mut policy = AutoFitPolicy::new(30_000).unwrap();
+    assert_eq!(
+        policy.record_manual_geometry(manual(gate(1, MANUAL_WIN), legacy_target)),
+        RecordOutcome::Recorded { cache_revision: 1 }
+    );
+
+    // 首次摆放：100ms 与边界 300ms 通过。
+    for (offset, wait_ms) in [(0, 100), (1, FIRST_PLACEMENT_MAX_WAIT_MS)] {
+        let DiscoveryDecision::Propose { candidate, .. } =
+            policy.discover_first_placement(discovery(gate(1, NEW_WIN + offset)), fp_target, 1)
+        else {
+            panic!("expected Propose");
+        };
+        let mut obs = pre_write(gate(1, NEW_WIN + offset));
+        obs.now_ms = OBSERVED_MS + wait_ms;
+        assert_eq!(
+            policy.verify_first_placement_before_write(candidate, obs, Some(1)),
+            PreWriteDecision::Approved {
+                target_rect: fp_target
+            }
+        );
+    }
+
+    // 首次摆放：500ms、5s、29s 及边界 +1 均过期拒绝，不继承 30_000ms 宽限。
+    for (idx, wait_ms) in [FIRST_PLACEMENT_MAX_WAIT_MS + 1, 500, 5_000, 29_000]
+        .into_iter()
+        .enumerate()
+    {
+        let win_raw = NEW_WIN + 10 + idx as u64;
+        let DiscoveryDecision::Propose { candidate, .. } =
+            policy.discover_first_placement(discovery(gate(1, win_raw)), fp_target, 1)
+        else {
+            panic!("expected Propose");
+        };
+        let mut obs = pre_write(gate(1, win_raw));
+        obs.now_ms = OBSERVED_MS + wait_ms;
+        assert_eq!(
+            policy.verify_first_placement_before_write(candidate, obs, Some(1)),
+            PreWriteDecision::Skip {
+                reason: SkipReason::CandidateExpired
+            },
+            "wait_ms={wait_ms}"
+        );
+    }
+
+    // 首次摆放：发现延迟 1_500ms (> 1_000ms) 在发现期即拒绝。
+    let mut late_discovery = discovery(gate(1, NEW_WIN + 20));
+    late_discovery.observed_at_ms = late_discovery.appeared_at_ms + 1_500;
+    assert_eq!(
+        policy.discover_first_placement(late_discovery, fp_target, 1),
+        DiscoveryDecision::Skip {
+            reason: SkipReason::CandidateExpired
+        }
+    );
+
+    // 旧版缓存模式仍沿用 30_000ms 宽限：5_000ms 后依然批准。
+    let legacy_cand = propose_fresh(&mut policy, NEW_WIN + 30);
+    let mut legacy_obs = pre_write(gate(1, NEW_WIN + 30));
+    legacy_obs.now_ms = OBSERVED_MS + 5_000;
+    assert_eq!(
+        policy.verify_before_write(legacy_cand, legacy_obs),
+        PreWriteDecision::Approved {
+            target_rect: legacy_target
         }
     );
 }

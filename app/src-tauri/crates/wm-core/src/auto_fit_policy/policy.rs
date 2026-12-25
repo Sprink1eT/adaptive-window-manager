@@ -12,6 +12,7 @@ use super::{
     DisplayState, ElevationState, GateSnapshot, GeometrySource, IdentityState, InteractionState,
     ManualGeometryObservation, NewWindowOrigin, PreWriteDecision, PreWriteObservation,
     PrivacyState, RecordOutcome, SkipReason, WaitInteractionState, WindowInstance, WindowValidity,
+    FIRST_PLACEMENT_MAX_DISCOVERY_LAG_MS, FIRST_PLACEMENT_MAX_WAIT_MS,
 };
 use crate::frame_geometry::Rect;
 
@@ -117,10 +118,21 @@ impl AutoFitPolicy {
 
     /// 发现期判定：首次发现即登记该窗口实例，其后任何重复、过期或开关重开都不能追溯命中。
     pub fn discover_new_window(&mut self, observation: DiscoveryObservation) -> DiscoveryDecision {
-        let deadline_ms = match self.validate_discovery_common(observation) {
-            Ok(deadline) => deadline,
-            Err(reason) => return DiscoveryDecision::Skip { reason },
+        if let Err(reason) = self.validate_discovery_gates(observation) {
+            return DiscoveryDecision::Skip { reason };
+        }
+        let Some(deadline_ms) = observation.appeared_at_ms.checked_add(self.grace_period_ms) else {
+            return DiscoveryDecision::Skip {
+                reason: SkipReason::CandidateExpired,
+            };
         };
+        if observation.observed_at_ms < observation.appeared_at_ms
+            || observation.observed_at_ms > deadline_ms
+        {
+            return DiscoveryDecision::Skip {
+                reason: SkipReason::CandidateExpired,
+            };
+        }
         let Some(&cached) = self.cache.get(&observation.gate.app_id) else {
             return DiscoveryDecision::Skip {
                 reason: SkipReason::NoCachedGeometry,
@@ -140,16 +152,34 @@ impl AutoFitPolicy {
         }
     }
 
-    /// 001-A 首次摆放发现期判定：复用完整发现门禁与实例去重，但不依赖手动缓存。
+    /// 001-A 首次摆放发现期判定：复用完整发现门禁与实例去重，不依赖手动缓存，并收紧发现延迟与等待预算。
     pub fn discover_first_placement(
         &mut self,
         observation: DiscoveryObservation,
         target_rect: Rect,
         desktop_revision: u64,
     ) -> DiscoveryDecision {
-        let deadline_ms = match self.validate_discovery_common(observation) {
-            Ok(deadline) => deadline,
-            Err(reason) => return DiscoveryDecision::Skip { reason },
+        if let Err(reason) = self.validate_discovery_gates(observation) {
+            return DiscoveryDecision::Skip { reason };
+        }
+        let effective_discovery_lag = self
+            .grace_period_ms
+            .min(FIRST_PLACEMENT_MAX_DISCOVERY_LAG_MS);
+        let effective_wait = self.grace_period_ms.min(FIRST_PLACEMENT_MAX_WAIT_MS);
+        if observation.observed_at_ms < observation.appeared_at_ms
+            || observation
+                .observed_at_ms
+                .saturating_sub(observation.appeared_at_ms)
+                > effective_discovery_lag
+        {
+            return DiscoveryDecision::Skip {
+                reason: SkipReason::CandidateExpired,
+            };
+        }
+        let Some(deadline_ms) = observation.observed_at_ms.checked_add(effective_wait) else {
+            return DiscoveryDecision::Skip {
+                reason: SkipReason::CandidateExpired,
+            };
         };
         if !is_valid_rect(target_rect) {
             return DiscoveryDecision::Skip {
@@ -168,10 +198,10 @@ impl AutoFitPolicy {
         }
     }
 
-    fn validate_discovery_common(
+    fn validate_discovery_gates(
         &mut self,
         observation: DiscoveryObservation,
-    ) -> Result<u64, SkipReason> {
+    ) -> Result<(), SkipReason> {
         let gate = observation.gate;
         self.latest_switch_generation = self
             .latest_switch_generation
@@ -194,16 +224,7 @@ impl AutoFitPolicy {
         if let Some(reason) = gate_skip_reason(&gate) {
             return Err(reason);
         }
-        let deadline_ms = observation
-            .appeared_at_ms
-            .checked_add(self.grace_period_ms)
-            .ok_or(SkipReason::CandidateExpired)?;
-        if observation.observed_at_ms < observation.appeared_at_ms
-            || observation.observed_at_ms > deadline_ms
-        {
-            return Err(SkipReason::CandidateExpired);
-        }
-        Ok(deadline_ms)
+        Ok(())
     }
 
     fn issue_candidate(

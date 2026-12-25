@@ -46,6 +46,10 @@ pub(crate) struct FakeWinState {
     pub write_summary: WriteSummary,
     /// 为 true 时不把 `write_summary.actual == None` 自动补成目标框（用于测试缺失回读）。
     pub preserve_none_actual: bool,
+    /// 为 true 时在 `write_snapshot_no_restore` 成功时同步回写快照与桌面列表可见框。
+    pub echo_target_on_write: bool,
+    /// 快照是否满足可信 DWM 可见框（001-A R2-A 回归注入）。
+    pub trusted_dwm_frame: bool,
     pub restore_results: BTreeMap<u64, RestoreSummary>,
     pub snapshot_calls: usize,
     pub privacy_calls: usize,
@@ -98,6 +102,8 @@ impl Default for FakeWinState {
                 actual: None,
             },
             preserve_none_actual: false,
+            echo_target_on_write: false,
+            trusted_dwm_frame: true,
             restore_results: BTreeMap::new(),
             snapshot_calls: 0,
             privacy_calls: 0,
@@ -327,6 +333,10 @@ impl WindowBackend for FakeWindowBackend {
         self.state.lock().unwrap().monitor.clone()
     }
 
+    fn snapshot_has_trusted_dwm_frame(&self, _snapshot: &Self::Snapshot) -> bool {
+        self.state.lock().unwrap().trusted_dwm_frame
+    }
+
     fn enumerate_monitors(&self) -> Vec<MonitorRt> {
         self.state.lock().unwrap().monitors.clone()
     }
@@ -345,7 +355,22 @@ impl WindowBackend for FakeWindowBackend {
             .write_no_restore_calls
             .push((snapshot.identity.0, target));
         let mut summary = state.write_summary.clone();
-        if !state.preserve_none_actual && summary.actual.is_none() {
+        if state.echo_target_on_write
+            && summary.outcome_kind == "succeeded"
+            && !state.preserve_none_actual
+        {
+            summary.actual = Some(target);
+            if let Some(snap) = state.by_identity.get_mut(&snapshot.identity.0) {
+                snap.pre_visible = Some(target);
+            }
+            if let Some(windows) = state.desktop_windows.as_mut() {
+                for w in windows.iter_mut() {
+                    if w.identity == snapshot.identity {
+                        w.visible_frame = target;
+                    }
+                }
+            }
+        } else if !state.preserve_none_actual && summary.actual.is_none() {
             summary.actual = Some(target);
         }
         summary

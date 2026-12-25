@@ -32,7 +32,9 @@ use crate::window_write::{
 #[path = "desktop_windows.rs"]
 mod desktop_windows;
 
-pub use desktop_windows::{enumerate_desktop_windows, DesktopWindowSnapshot};
+pub use desktop_windows::{
+    enumerate_desktop_windows, snapshot_has_trusted_dwm_frame, DesktopWindowSnapshot,
+};
 
 /// 前台窗口快照的结果：空、自身进程、错误都明确分开，调用方按结果 Fail-Closed。
 #[derive(Clone, Debug)]

@@ -19,8 +19,10 @@ use wm_win::window_actions::{
     enumerate_monitors as win_enumerate_monitors, is_current_thread_pm_v2,
     monotonic_ms as win_monotonic_ms, probe_identity_gate, restore_snapshot as restore_window,
     restore_snapshot_no_restore as win_restore_no_restore, snapshot_error_code,
-    snapshot_for_identity, snapshot_foreground_window, snapshot_monitor_info, snapshot_work_area,
-    write_snapshot_rect, write_snapshot_rect_no_restore, ForegroundSnapshotResult,
+    snapshot_for_identity, snapshot_foreground_window,
+    snapshot_has_trusted_dwm_frame as win_snapshot_has_trusted_dwm_frame, snapshot_monitor_info,
+    snapshot_work_area, write_snapshot_rect, write_snapshot_rect_no_restore,
+    ForegroundSnapshotResult,
 };
 use wm_win::window_restore::{RestoreOutcome, WindowRestoreLogEntry, WindowRestoreLogger};
 use wm_win::window_snapshot::{WindowFrame, WindowIdentity, WindowSnapshot};
@@ -229,6 +231,10 @@ impl WindowBackend for Win32WindowBackend {
             work_area: info.work_area,
             dpi: info.dpi,
         })
+    }
+
+    fn snapshot_has_trusted_dwm_frame(&self, snapshot: &Self::Snapshot) -> bool {
+        win_snapshot_has_trusted_dwm_frame(snapshot)
     }
 
     fn enumerate_monitors(&self) -> Vec<MonitorRt> {

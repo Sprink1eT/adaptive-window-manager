@@ -10,13 +10,15 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use wm_core::auto_fit_policy::{
-    DiscoveryDecision, DiscoveryObservation, DisplayState, GateSnapshot, NewWindowOrigin,
-    SkipReason,
+    AdjustPermission, DiscoveryDecision, DiscoveryObservation, DisplayState, ElevationState,
+    GateSnapshot, IdentityState, InteractionState, NewWindowOrigin, PrivacyState, SkipReason,
+    WaitInteractionState, WindowValidity,
 };
 use wm_core::frame_geometry::Rect;
 use wm_core::layout::first_placement::{
-    prepare_monitor_placement, select_first_placement, ExistingWindowSnapshot,
-    FirstPlacementDecision, PreparedMonitorPlacement,
+    is_strict_bidirectional_improvement, prepare_monitor_placement, rect_intersection,
+    select_first_placement, ExistingWindowSnapshot, FirstPlacementDecision,
+    PreparedMonitorPlacement,
 };
 
 use super::discover::PendingAutoFit;
@@ -44,6 +46,8 @@ pub(crate) struct FirstPlacementState {
 pub(crate) struct FirstPlacementPending<I> {
     pub(super) first_placement_generation: u64,
     pub(super) desktop_revision: u64,
+    pub(super) deadline_ms: u64,
+    pub(super) selected_at_ms: u64,
     pub(super) monitor_key: String,
     pub(super) work_area: Rect,
     pub(super) existing_identity: I,
@@ -58,25 +62,33 @@ pub(crate) enum PendingMode<I> {
     FirstPlacement(FirstPlacementPending<I>),
 }
 
-/// 从只读桌面枚举构建各显示器的预计算槽位表（无锁纯计算）。
+/// 从只读桌面枚举构建各显示器的预计算槽位表（无锁纯计算，含跨屏侵入窗口）。
 fn build_prepared_monitors<I: Clone + Send + Sync + 'static>(
     windows: Vec<DesktopWindowRt<I>>,
 ) -> HashMap<String, PreparedEntry> {
-    let mut by_monitor: HashMap<String, Vec<DesktopWindowRt<I>>> = HashMap::new();
-    for window in windows {
-        by_monitor
+    let mut monitors: HashMap<String, Option<Rect>> = HashMap::new();
+    for window in &windows {
+        monitors
             .entry(window.monitor_key.clone())
-            .or_default()
-            .push(window);
+            .and_modify(|slot| {
+                if *slot != Some(window.work_area) {
+                    *slot = None;
+                }
+            })
+            .or_insert(Some(window.work_area));
     }
     let mut prepared_map = HashMap::new();
-    for (monitor_key, list) in by_monitor {
-        let Some(work_area) = list.first().map(|w| w.work_area) else {
+    for (monitor_key, maybe_work_area) in monitors {
+        let Some(work_area) = maybe_work_area else {
             continue;
         };
-        if list.iter().any(|w| w.work_area != work_area) {
-            continue;
-        }
+        let list: Vec<&DesktopWindowRt<I>> = windows
+            .iter()
+            .filter(|w| {
+                w.monitor_key == monitor_key
+                    || rect_intersection(w.visible_frame, work_area).is_some()
+            })
+            .collect();
         let snapshots: Vec<ExistingWindowSnapshot> = list
             .iter()
             .enumerate()
@@ -238,7 +250,7 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
         count
     }
 
-    /// 写前桌面实况复核：必须确认同一显示器上除新窗外仅有原预计算的那个普通窗口且框未变。
+    /// 写前桌面实况复核：必须确认全桌面内属于该屏或侵入工作区/新窗/目标框的除新窗外仅有原窗且框未变。
     pub(super) fn verify_live_desktop_for_first_placement(
         &self,
         pending: &FirstPlacementPending<B::Identity>,
@@ -247,9 +259,13 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
         let Some(windows) = self.inner.windows.enumerate_desktop_windows() else {
             return false;
         };
-        let mut matching = windows
-            .into_iter()
-            .filter(|w| w.monitor_key == pending.monitor_key && w.identity != *incoming_identity);
+        let mut matching = windows.into_iter().filter(|w| {
+            w.identity != *incoming_identity
+                && (w.monitor_key == pending.monitor_key
+                    || rect_intersection(w.visible_frame, pending.work_area).is_some()
+                    || rect_intersection(w.visible_frame, pending.incoming_frame).is_some()
+                    || rect_intersection(w.visible_frame, pending.target_rect).is_some())
+        });
         let Some(only) = matching.next() else {
             return false;
         };
@@ -260,6 +276,151 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
             && only.display_state == DisplayState::Normal
             && only.visible_frame == pending.existing_frame
             && only.work_area == pending.work_area
+    }
+
+    /// 写后回读桌面实况复核：现查新窗、显示器与桌面列表，确认两窗与工作区仍满足 ADR 0020。
+    pub(super) fn verify_post_write_first_placement(
+        &self,
+        fp: &FirstPlacementPending<B::Identity>,
+        identity: &B::Identity,
+        actual: Rect,
+    ) -> bool {
+        let Some(post_snap) = self.inner.windows.snapshot_by_identity(identity) else {
+            return false;
+        };
+        if !self
+            .inner
+            .windows
+            .snapshot_has_trusted_dwm_frame(&post_snap)
+            || self.inner.windows.snapshot_info(&post_snap).show_cmd != SHOW_CMD_NORMAL
+        {
+            return false;
+        }
+        let Some(live_monitor) = self.inner.windows.monitor_of_snapshot(&post_snap) else {
+            return false;
+        };
+        if live_monitor.monitor_key != fp.monitor_key || live_monitor.work_area != fp.work_area {
+            return false;
+        }
+        let Some(windows) = self.inner.windows.enumerate_desktop_windows() else {
+            return false;
+        };
+        let mut matching = windows.into_iter().filter(|w| {
+            w.identity != *identity
+                && (w.monitor_key == live_monitor.monitor_key
+                    || rect_intersection(w.visible_frame, live_monitor.work_area).is_some()
+                    || rect_intersection(w.visible_frame, actual).is_some())
+        });
+        let Some(existing) = matching.next() else {
+            return false;
+        };
+        if matching.next().is_some() {
+            return false;
+        }
+        existing.identity == fp.existing_identity
+            && existing.display_state == DisplayState::Normal
+            && existing.work_area == live_monitor.work_area
+            && actual.width == fp.incoming_frame.width
+            && actual.height == fp.incoming_frame.height
+            && is_strict_bidirectional_improvement(
+                live_monitor.work_area,
+                existing.visible_frame,
+                fp.incoming_frame,
+                actual,
+            )
+    }
+
+    /// 写后未达标时的受保护安全恢复：沿用原观察实例重验授权/探针/空闲/身份后才允许恢复。
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn recover_first_placement_if_safe<F: FnOnce(bool)>(
+        &self,
+        identity: &B::Identity,
+        snapshot: &B::Snapshot,
+        source_generation: u64,
+        appeared_at_ms: u64,
+        original_gate: GateSnapshot,
+        serial: u64,
+        original_outcome_kind: &str,
+        original_reason_code: &str,
+        wait: &impl Fn() -> WaitInteractionState,
+        mark_if_idle: &impl Fn(&B::Identity) -> Option<F>,
+    ) -> (bool, String, String) {
+        let skip = |reason: &str| {
+            self.inner.logger.log(&format!(
+                "auto_fit recovery skipped window={serial} reason={reason}"
+            ));
+            if original_outcome_kind == "succeeded" {
+                (
+                    true,
+                    "unconfirmed".to_owned(),
+                    "readback_postcheck_failed".to_owned(),
+                )
+            } else {
+                (
+                    true,
+                    original_outcome_kind.to_owned(),
+                    original_reason_code.to_owned(),
+                )
+            }
+        };
+        let (effective_now, gen_now) = self.auto_fit_switch();
+        if !effective_now || gen_now != source_generation {
+            return skip("unauthorized_or_paused");
+        }
+        if !self.eligible_since_resume(appeared_at_ms) {
+            return skip("stale_observation_source");
+        }
+        let Some(local_only) = self.auto_fit_local_only() else {
+            return skip("privacy_unverifiable");
+        };
+        let (fresh_gate, probe_display) =
+            self.auto_fit_probe_gate(identity, original_gate, serial, local_only, false);
+        let probe_safe = probe_display == Some(DisplayState::Normal)
+            && fresh_gate.app_id == original_gate.app_id
+            && fresh_gate.identity == IdentityState::Verified
+            && fresh_gate.validity == WindowValidity::Valid
+            && fresh_gate.privacy == PrivacyState::NotPrivate
+            && fresh_gate.elevation == ElevationState::NotElevated
+            && fresh_gate.permission == AdjustPermission::Allowed
+            && fresh_gate.interaction == InteractionState::Idle;
+        if !probe_safe {
+            return skip("probe_not_safe");
+        }
+        if wait() != WaitInteractionState::NoInteraction {
+            return skip("user_interacting");
+        }
+        let Some(cur) = self.inner.windows.snapshot_by_identity(identity) else {
+            return skip("identity_unverifiable");
+        };
+        if self.inner.windows.identity_of(&cur) != *identity
+            || self.inner.windows.snapshot_info(&cur).show_cmd != SHOW_CMD_NORMAL
+        {
+            return skip("identity_unverifiable");
+        }
+        let restore_before_mark = self.inner.windows.tick_ms();
+        let Some(finish_restore_mark) = mark_if_idle(identity) else {
+            return skip("mark_idle_failed");
+        };
+        if !self.eligible_since_resume(appeared_at_ms) {
+            finish_restore_mark(false);
+            return skip("stale_observation_source");
+        }
+        finish_restore_mark(true);
+        let restore = self.inner.windows.restore_snapshot_no_restore(snapshot);
+        self.finish_write_protection(identity, restore_before_mark, true);
+        if restore.succeeded {
+            (
+                false,
+                "recovered".to_owned(),
+                "readback_postcheck_failed".to_owned(),
+            )
+        } else {
+            (
+                true,
+                "recovery_failed".to_owned(),
+                "readback_recovery_failed".to_owned(),
+            )
+        }
     }
 
     /// 首次摆放发现期登记与 O(1) 预计算槽位选择；跳过前也登记窗口实例杜绝二次适配。
@@ -321,6 +482,9 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
         let Some(snapshot) = self.inner.windows.snapshot_by_identity(&identity) else {
             return skip_seen("identity_unverifiable");
         };
+        if !self.inner.windows.snapshot_has_trusted_dwm_frame(&snapshot) {
+            return skip_seen("untrusted_frame_bounds");
+        }
         let info = self.inner.windows.snapshot_info(&snapshot);
         let Some(incoming_frame) = info.pre_visible else {
             return skip_seen("non_normal_state");
@@ -356,6 +520,7 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
         if entry.prepared.work_area != monitor.work_area || existing_identity == identity {
             return skip_seen("desktop_changed");
         }
+        let selected_at_ms = self.inner.windows.tick_ms();
         let target_rect = match select_first_placement(&entry.prepared, incoming_frame) {
             FirstPlacementDecision::MoveTo(rect) => rect,
             FirstPlacementDecision::AlreadyFits => return skip_seen("already_fits"),
@@ -392,25 +557,30 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
             DiscoveryDecision::Propose {
                 candidate,
                 target_rect,
-            } => Some(PendingAutoFit {
-                source_generation,
-                candidate,
-                gate,
-                identity,
-                app_key_text,
-                appeared_at_ms,
-                record_fingerprint: None,
-                mode: PendingMode::FirstPlacement(FirstPlacementPending {
-                    first_placement_generation: fp_gen,
-                    desktop_revision,
-                    monitor_key: monitor.monitor_key,
-                    work_area: monitor.work_area,
-                    existing_identity,
-                    existing_frame: entry.prepared.existing_frame,
-                    incoming_frame,
-                    target_rect,
-                }),
-            }),
+            } => {
+                let deadline_ms = candidate.deadline_ms();
+                Some(PendingAutoFit {
+                    source_generation,
+                    candidate,
+                    gate,
+                    identity,
+                    app_key_text,
+                    appeared_at_ms,
+                    record_fingerprint: None,
+                    mode: PendingMode::FirstPlacement(FirstPlacementPending {
+                        first_placement_generation: fp_gen,
+                        desktop_revision,
+                        deadline_ms,
+                        selected_at_ms,
+                        monitor_key: monitor.monitor_key,
+                        work_area: monitor.work_area,
+                        existing_identity,
+                        existing_frame: entry.prepared.existing_frame,
+                        incoming_frame,
+                        target_rect,
+                    }),
+                })
+            }
         }
     }
 }

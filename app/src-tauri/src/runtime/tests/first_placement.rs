@@ -169,12 +169,14 @@ fn 无历史记录端到端首次摆放并支持自写保护撤销() {
     else {
         panic!("A3 场景应给出 MoveTo 决策");
     };
-    rig.windows.state.lock().unwrap().write_summary.actual = Some(expected_target);
+    // 仅启用写后回显目标框，不再手填 expected_target。
+    rig.windows.state.lock().unwrap().echo_target_on_write = true;
     assert!(runtime.set_auto_fit_dev_enabled(true));
     assert!(runtime.set_first_placement_enabled(true));
     assert!(rig.store.list_manual_geometry().is_empty());
 
     let pending = discover_new(&runtime, 10, 2).expect("A3 场景应生成首次摆放候选");
+    rig.windows.state.lock().unwrap().tick = 1025;
     runtime.auto_fit_prewrite(pending, WaitInteractionState::NoInteraction);
 
     let (writes, marks) = {
@@ -187,8 +189,9 @@ fn 无历史记录端到端首次摆放并支持自写保护撤销() {
     assert_eq!(writes.len(), 1);
     let (written_id, target) = writes[0];
     assert_eq!(written_id, 2);
-    assert_eq!(target.width, INCOMING_FRAME.width);
-    assert_eq!(target.height, INCOMING_FRAME.height);
+    assert_eq!(target, expected_target);
+    assert!(rig.logger.contains("elapsed_ms=25 "));
+    assert!(rig.logger.contains("select_to_readback_ms=15"));
     assert!(is_strict_bidirectional_improvement(
         WORK_AREA,
         EXISTING_FRAME,
