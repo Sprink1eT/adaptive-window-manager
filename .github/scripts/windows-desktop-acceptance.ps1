@@ -77,7 +77,15 @@ function Invoke-Acceptance([bool] $negative, [int] $budgetMs) {
         $stage = $Matches[1]
         if ($stage -cnotin $stages) { throw 'fixture_receipt_invalid' }
         $completed = $stage -cin @('passed', 'move_exact')
+        $metrics = @()
+        foreach ($entry in ($stderr.Result -split '\r?\n')) {
+            if ($entry -cmatch '^AWM356 (before -?[0-9]{1,4} [0-9]{1,4}|writes [01] [01]|outcome (no_prepared_monitor|desktop_changed|untrusted_frame_bounds|candidate_expired|no_safe_placement|no_meaningful_gain|identity_unverifiable|stale_observation_source|already_fits|interaction_unknown|non_normal_state|user_interacting|readback_recovery_failed|readback_postcheck_failed|succeeded|other) [0-9]{1,12})$') {
+                $metrics += $Matches[1]
+            }
+        }
+        $null = $lines[0] -cmatch '^VM248 ([a-z_]{1,32}) (true|false) (true|false)$'
         return [ordered]@{
+            evidence = $metrics
             stage = $stage
             status_code = $process.ExitCode
             fit_position_attempts = if ($completed) { 1 } else { $null }
