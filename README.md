@@ -26,7 +26,7 @@
 
 ## 参与开发
 
-先读[工作约定](AGENTS.md)和[工作流](docs/process/workflow.md)。新版的目录、命令和验收限制见 [app/README.md](app/README.md)。新版先验证新窗自动协同摆放。完整的手动多方案比较后置。见[产品路线与验收](docs/current/product.md)和[文档索引](docs/README.md)。M3a 仅作内部验证。
+先读[工作约定](AGENTS.md)和[工作流](docs/process/workflow.md)。新版的目录、命令和验收限制见 [app/README.md](app/README.md)。新版优先验证单窗舒适尺寸与位置。保留两窗体验，暂缓多窗扩展。见[产品路线与验收](docs/current/product.md)和[文档索引](docs/README.md)。M3a 仅作内部验证。
 
 旧版 `src/wm/` 仅维护严重问题。使用 Python 3.12 和 uv，在仓库根目录按 [Python CI](.github/workflows/ci.yml) 检查[项目清单](pyproject.toml)对应的环境和代码：
 

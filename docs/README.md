@@ -22,6 +22,7 @@
 | [decisions/0010-design-language.md](decisions/0010-design-language.md) · [0011](decisions/0011-design-language-amend.md) | 新版设计语言 |
 | [decisions/0016-context-aware-window-placement.md](decisions/0016-context-aware-window-placement.md) | 结合桌面与习惯摆放新窗口，时效与预计算要求继续适用 |
 | [decisions/0018-placement-priorities.md](decisions/0018-placement-priorities.md) | 保留编组与偏好目标，先后次序见 0019 |
+| [decisions/0021-window-comfort.md](decisions/0021-window-comfort.md) | 单窗舒适范围与已有窗口稳定性，保留 [0020 两窗体验边界](decisions/0020-first-placement.md) |
 | [decisions/0019-new-window-first.md](decisions/0019-new-window-first.md) | 周期 001 的新窗协同摆放和跨应用验收，已调整 0018 的交付顺序 |
 | [design/app-icon/](design/app-icon/README.md) | 应用与托盘图标 |
 | [design/v04/](design/v04/README.md) | v0.4 视觉方向的提案与原型（历史提案，以 ADR 为准） |
