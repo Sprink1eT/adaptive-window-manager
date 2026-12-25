@@ -1,0 +1,46 @@
+name: Isolated input anchor probe 350
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize]
+    paths:
+      - tools/input_anchor_probe/**
+      - .github/workflows/input-anchor-probe-350.yml
+
+permissions:
+  contents: read
+
+jobs:
+  input-anchor:
+    if: >-
+      github.repository == 'Sprink1eT/adaptive-window-manager' &&
+      github.event.repository.private == false &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.head_ref == 'agy/350-input-anchor'
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Run offline pure-logic and #345 gate tests
+        timeout-minutes: 4
+        shell: pwsh
+        run: |
+          cargo test --manifest-path tools/input_anchor_probe/Cargo.toml --locked
+      - name: Verify owned WebView2 input-anchor probe
+        timeout-minutes: 4
+        shell: pwsh
+        env:
+          PROBE_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          Write-Host (git rev-parse HEAD)
+          Write-Host "windows-2025 $env:ImageVersion"
+          $svgPath = Join-Path $env:RUNNER_TEMP "input-anchor-probe-350.svg"
+          $summaryPath = Join-Path $env:RUNNER_TEMP "input-anchor-probe-350-summary.md"
+          cargo run --manifest-path tools/input_anchor_probe/Cargo.toml --locked -- --mode windows-probe --svg-out $svgPath --summary-out $summaryPath
+          if (Test-Path $summaryPath) {
+            Get-Content -Raw $summaryPath | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+          }
+          Remove-Item -Force -ErrorAction SilentlyContinue $svgPath, $summaryPath
