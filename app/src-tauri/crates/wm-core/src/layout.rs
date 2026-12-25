@@ -11,6 +11,7 @@ pub mod first_placement;
 pub mod overlap;
 pub mod region_evidence;
 mod search;
+pub mod window_comfort;
 
 pub use candidates::{solve_layout_candidates, CandidateSet, LayoutCandidate, LayoutStructure};
 
