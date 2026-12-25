@@ -37,3 +37,43 @@ jobs:
           path: ${{ runner.temp }}/awm-248-receipt.json
           if-no-files-found: error
           retention-days: 7
+
+  first-placement:
+    if: github.repository == 'Sprink1eT/adaptive-window-manager' && github.event.repository.private == false && github.ref == 'refs/heads/codex/356-first-placement-acceptance' && github.event_name == 'workflow_dispatch'
+    runs-on: windows-2025
+    timeout-minutes: 20
+    env:
+      RUSTUP_TOOLCHAIN: "1.100.1-x86_64-pc-windows-msvc"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      PRODUCT_SHA: "6479b66298a01e89fdae6db8138b662f8a1b6fac"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          ref: ${{ env.PRODUCT_SHA }}
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          path: probe
+          ref: ${{ github.sha }}
+      - name: Verify product and build the isolated example
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -ne $env:PRODUCT_SHA) { throw 'unexpected product' }
+          $example = 'app/src-tauri/examples/auto_fit_check'
+          if (!(Test-Path "probe/$example/first_hosted.rs")) { throw 'missing case' }
+          Copy-Item "probe/$example/first_hosted.rs" "$example/hosted.rs"
+          git diff --exit-code -- app/src-tauri/src app/src-tauri/crates
+          if ($LASTEXITCODE) { throw 'unexpected production changes' }
+          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --no-self-update
+          Set-Location app/src-tauri
+          cargo build --locked --example auto_fit_check --target-dir "$env:RUNNER_TEMP/awm-248-build"
+      - name: First placement on a clean Windows desktop
+        timeout-minutes: 3
+        shell: pwsh
+        run: |
+          try { & ./.github/scripts/windows-desktop-acceptance.ps1 }
+          finally {
+            $result = Get-Content "$env:RUNNER_TEMP/awm-248-receipt.json" -Raw | ConvertFrom-Json
+            $result | ConvertTo-Json -Depth 4
+          }
