@@ -61,8 +61,8 @@ jobs:
         run: |
           if ((git rev-parse HEAD) -ne $env:PRODUCT_SHA) { throw 'unexpected product' }
           $example = 'app/src-tauri/examples/auto_fit_check'
-          if (!(Test-Path "probe/$example/first_hosted.rs")) { throw 'missing case' }
-          Copy-Item "probe/$example/first_hosted.rs" "$example/hosted.rs"
+          if (!(Test-Path "probe/$example/hosted.rs")) { throw 'missing case' }
+          Copy-Item "probe/$example/hosted.rs" "$example/hosted.rs"
           git diff --exit-code -- app/src-tauri/src app/src-tauri/crates
           if ($LASTEXITCODE) { throw 'unexpected production changes' }
           rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --no-self-update

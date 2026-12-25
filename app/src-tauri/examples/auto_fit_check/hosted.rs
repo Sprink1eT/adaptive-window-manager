@@ -7,7 +7,7 @@ use adaptive_wm::runtime::production::{create_guarded_acceptance_runtime, Accept
 use windows::Win32::Foundation::HWND;
 use wm_core::auto_fit_policy::GeometrySource;
 use wm_core::frame_geometry::{outer_for_visible, Rect};
-use wm_store::ManualGeometry;
+
 use wm_win::window_actions::{
     is_current_thread_pm_v2, snapshot_for_identity, snapshot_monitor_info,
 };
@@ -26,146 +26,149 @@ const POLL: Duration = Duration::from_millis(40);
 const STABILITY: Duration = Duration::from_millis(800);
 const OBSERVATION_TIMEOUT: Duration = Duration::from_secs(8);
 
+use crate::click_open_diag::focused_foreground_control;
+use std::io::{BufRead, BufReader, Write};
+use std::os::windows::process::CommandExt;
+use std::process::{Child, ChildStdout, Command, Stdio};
+use wm_core::auto_fit_policy::DisplayState;
+use wm_core::layout::first_placement::{
+    is_strict_bidirectional_improvement, prepare_monitor_placement, select_first_placement,
+    ExistingWindowSnapshot, FirstPlacementDecision,
+};
+
+// 生产枚举会忽略本进程。窗口由同一程序的隔离子进程持有，运行时只观察该 PID。
+// 句柄只经私有管道传给父进程。测试进程退出或管道断开时由窗口所有者负责清退。
+fn own_windows() -> Check<()> {
+    wm_win::ensure_per_monitor_v2_aware();
+    require(is_current_thread_pm_v2(), "dpi_context")?;
+    let mut control = TestWindow::create_prompt_independent("", 30, 30, 480, 390);
+    require(control.focus_hosted_control(), "focus_setup")?;
+    let mut target = None;
+    println!("{}", control.handle().0 as usize);
+    std::io::stdout().flush().map_err(|_| "cleanup")?;
+    for line in std::io::stdin().lock().lines() {
+        let result = match line.map_err(|_| "cleanup")?.as_str() {
+            "create" if target.is_none() => {
+                let w = TestWindow::create_hosted_target(275, 95);
+                let h = w.handle().0 as usize;
+                target = Some(w);
+                h
+            }
+            "show" => usize::from(target.as_ref().ok_or("target_binding")?.show_hosted(2)),
+            "close" => usize::from(target.take().ok_or("target_binding")?.destroy_hosted(2)),
+            "end" if target.is_none() => {
+                require(control.destroy_hosted(1), "cleanup")?;
+                return Ok(());
+            }
+            _ => return Err("target_binding"),
+        };
+        println!("{result}");
+        std::io::stdout().flush().map_err(|_| "cleanup")?;
+    }
+    Err("cleanup")
+}
+
+struct Pair {
+    child: Child,
+    output: BufReader<ChildStdout>,
+}
+impl Drop for Pair {
+    fn drop(&mut self) {
+        self.child.stdin.take();
+        let _ = self.child.wait();
+    }
+}
+impl Pair {
+    fn spawn() -> Check<Self> {
+        let mut child = Command::new(std::env::current_exe().map_err(|_| "target_binding")?)
+            .args(["--auto", "--hosted"])
+            .env("AWM356_WINDOWS", "1")
+            .creation_flags(0x08000000)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|_| "target_binding")?;
+        let output = BufReader::new(child.stdout.take().ok_or("target_binding")?);
+        Ok(Self { child, output })
+    }
+    fn send(&mut self, cmd: &str) -> Check<()> {
+        writeln!(self.child.stdin.as_mut().ok_or("cleanup")?, "{cmd}").map_err(|_| "cleanup")
+    }
+    fn read(&mut self) -> Check<usize> {
+        let mut response = String::new();
+        self.output
+            .read_line(&mut response)
+            .map_err(|_| "target_binding")?;
+        response.trim().parse().map_err(|_| "target_binding")
+    }
+    fn owner(&mut self, stamp: usize) -> Check<(OwnedTarget, WindowSnapshot, usize)> {
+        let raw = self.read()?;
+        #[link(name = "user32")]
+        extern "system" {
+            fn GetWindowThreadProcessId(hwnd: *mut std::ffi::c_void, pid: *mut u32) -> u32;
+        }
+        let mut pid = 0;
+        let hwnd = HWND(raw as *mut std::ffi::c_void);
+        require(
+            raw != 0
+                && unsafe { GetWindowThreadProcessId(hwnd.0, &mut pid) } != 0
+                && pid == self.child.id(),
+            "target_binding",
+        )?;
+        let snap = read_window_snapshot(hwnd).map_err(|_| "snapshot")?;
+        let owner = OwnedTarget::register(snap.identity, raw, stamp).ok_or("target_binding")?;
+        require(owner.still_owned(), "target_binding")?;
+        Ok((owner, snap, raw))
+    }
+    fn close(&mut self) -> Check<()> {
+        self.send("close")?;
+        require(self.read()? == 1, "cleanup")
+    }
+}
+
 struct Control {
-    window: TestWindow,
+    raw: usize,
     original: WindowSnapshot,
     last_input: u32,
     owner: OwnedTarget,
 }
-
 impl Control {
-    fn establish() -> Check<Self> {
-        let window = TestWindow::create_prompt_independent("", 25, 25, 270, 170);
-        require(window.focus_hosted_control(), "focus_setup")?;
-        require(
-            idle::wait_real_idle(idle::REQUIRED_IDLE_MS, idle::IDLE_WAIT_TIMEOUT).satisfied,
-            "input_idle",
-        )?;
-        let original = snapshot(&window)?;
-        let last_input = idle::last_input_tick().ok_or("input_query")?;
-        let owner = OwnedTarget::register(original.identity, window.handle().0 as usize, 1)
-            .ok_or("target_binding")?;
-        let control = Self {
-            window,
-            original,
-            last_input,
-            owner,
-        };
-        control.verify()?;
-        Ok(control)
-    }
-
     fn verify(&self) -> Check<()> {
         require(
             idle::last_input_tick() == Some(self.last_input),
             "input_changed",
         )?;
-        let handle = self.window.handle();
         require(
-            self.window.foreground_hwnd().ok() == Some(handle)
-                && self.window.focus_hwnd().ok() == Some(handle),
+            focused_foreground_control(self.raw as *mut std::ffi::c_void),
             "focus_changed",
         )?;
         require(
-            self.owner.still_owned() && snapshot(&self.window)? == self.original,
+            self.owner.still_owned()
+                && snapshot_for_identity(&self.original.identity).ok() == Some(self.original),
             "control_changed",
         )
     }
 }
 
-struct Case<'a> {
-    ctx: &'a Ctx,
-    gate: &'a Guard,
-    control: Option<Control>,
-    target: Option<(TestWindow, Option<OwnedTarget>)>,
-    next_stamp: usize,
-    observer_stopped: bool,
-    windows_destroyed: bool,
-}
-
-impl Case<'_> {
-    fn control(&self) -> &Control {
-        self.control
-            .as_ref()
-            .expect("control remains live during the acceptance phases")
-    }
-
-    fn show_target(
-        &mut self,
-        coordinates: (i32, i32),
-        guarded: bool,
-        app: Option<String>,
-    ) -> Check<WindowSnapshot> {
-        require(self.target.is_none(), "multiple_candidates")?;
-        let (x, y) = coordinates;
-        self.target = Some((TestWindow::create_hosted_target(x, y), None));
-        let control = self.control();
-        let last_input = control.last_input;
-        let foreground = control.owner;
-        let (window, binding) = self.target.as_mut().ok_or("target_binding")?;
-        let hidden = snapshot(window)?;
-        self.next_stamp += 1;
-        let owned =
-            OwnedTarget::register(hidden.identity, window.handle().0 as usize, self.next_stamp)
-                .ok_or("target_binding")?;
-        *binding = Some(owned);
-        if guarded {
-            require(
-                self.gate.stage(owned, app, last_input, foreground),
-                "target_binding",
-            )?;
-        }
-        require(window.show_hosted(owned.stamp), "target_show")?;
-        let visible = snapshot(window)?;
+fn open(pair: &mut Pair, control: &Control, gate: Option<&Guard>) -> Check<WindowSnapshot> {
+    control.verify()?;
+    pair.send("create")?;
+    let (owner, hidden, _) = pair.owner(2)?;
+    if let Some(g) = gate {
         require(
-            visible.identity == hidden.identity && owned.still_owned(),
+            g.stage(owner, None, control.last_input, control.owner),
             "target_binding",
         )?;
-        Ok(visible)
     }
-
-    fn close_target(&mut self) -> Check<()> {
-        // 先撤销配额并唤醒等待准入的工作线程，再退订观察、等待正在执行的写入。
-        self.gate.close();
-        self.observer_stopped &= self.ctx.rt().set_auto_fit_dev_enabled(false);
-        if let Some((mut window, binding)) = self.target.take() {
-            let stamp = binding.map_or(0, |owned| owned.stamp);
-            self.windows_destroyed &= window.destroy_hosted(stamp);
-        }
-        self.cleanup_result()?;
-        require(self.gate.healthy(), "write_permit")
-    }
-
-    fn cleanup(&mut self) -> Check<()> {
-        let target = self.close_target();
-        if let Some(mut control) = self.control.take() {
-            self.windows_destroyed &= control.window.destroy_hosted(control.owner.stamp);
-        }
-        self.cleanup_result().and(target)
-    }
-
-    fn cleanup_result(&self) -> Check<()> {
-        match (self.observer_stopped, self.windows_destroyed) {
-            (true, true) => Ok(()),
-            (false, true) => Err("observer_shutdown"),
-            (true, false) => Err("cleanup"),
-            (false, false) => Err("observer_and_window_cleanup"),
-        }
-    }
+    pair.send("show")?;
+    require(pair.read()? == 1 && owner.still_owned(), "target_show")?;
+    let visible = snapshot_for_identity(&hidden.identity).map_err(|_| "baseline_changed")?;
+    require(visible.identity == hidden.identity, "target_binding")?;
+    Ok(visible)
 }
-
-impl Drop for Case<'_> {
-    fn drop(&mut self) {
-        let _ = self.cleanup();
-    }
-}
-
 fn require(condition: bool, stage: &'static str) -> Check<()> {
     condition.then_some(()).ok_or(stage)
-}
-
-fn snapshot(window: &TestWindow) -> Check<WindowSnapshot> {
-    read_window_snapshot(HWND(window.handle().0)).map_err(|_| "snapshot")
 }
 
 fn current(snapshot: WindowSnapshot) -> Check<FrameBounds> {
@@ -231,38 +234,6 @@ fn wait_outcome(
         }
     }
     Err("outcome_timeout")
-}
-
-fn seed(case: &mut Case<'_>) -> Check<(ManualGeometry, Rect)> {
-    let ctx = case.ctx;
-    require(ctx.enable_dev(), "enable_probe")?;
-    let baseline = case.show_target((60, 60), true, None)?;
-    let (window, app_key) = wait_bound_observation(ctx, case.control(), baseline)?;
-    wait_outcome(ctx, case.control(), window, "no_cached_geometry", false)?;
-    let monitor = snapshot_monitor_info(&baseline).map_err(|_| "monitor")?;
-    let record = ManualGeometry {
-        app_key,
-        offset_x: 100,
-        offset_y: 90,
-        width: 600,
-        height: 440,
-        dpi: monitor.dpi.ok_or("monitor_dpi")?,
-        monitor_key: monitor.monitor_key,
-    };
-    let target = Rect {
-        x: monitor.work_area.x + record.offset_x,
-        y: monitor.work_area.y + record.offset_y,
-        width: record.width,
-        height: record.height,
-    };
-    case.close_target()?;
-    audit(ctx, baseline, 0, 0)?;
-    require(case.gate.totals() == Some((0, 0)), "native_write_count")?;
-    ctx.rt()
-        .put_auto_fit_manual_geometry(&record)
-        .map_err(|_| "seed_store")?;
-    ctx.rt().seed_auto_fit_policy_from_store();
-    Ok((record, target))
 }
 
 fn stable(control: &Control, expected: WindowSnapshot) -> Check<()> {
@@ -386,74 +357,93 @@ struct MoveResult {
     undo_echo: bool,
 }
 
-fn verify_default_off(case: &mut Case<'_>) -> Check<()> {
-    let ctx = case.ctx;
-    require(
-        !ctx.rt().is_auto_fit_dev_enabled() && depth_is(ctx, 0),
-        "default_off",
-    )?;
-    let before = case.show_target((300, 225), false, None)?;
-    stable(case.control(), before)?;
-    case.close_target()?;
-    audit(ctx, before, 0, 0)?;
-    require(case.gate.totals() == Some((0, 0)), "native_write_count")?;
-    require(depth_is(ctx, 0), "default_off_history")
-}
-
 fn exercise(
-    case: &mut Case<'_>,
-    record: ManualGeometry,
-    expected: Rect,
+    pair: &mut Pair,
+    ctx: &Ctx,
+    gate: &Guard,
+    control: &Control,
     negative: bool,
 ) -> Check<MoveResult> {
-    verify_default_off(case)?;
-    let ctx = case.ctx;
-    case.control().verify()?;
-    require(ctx.enable_dev(), "enable_move")?;
-    let before = case.show_target((320, 250), true, Some(record.app_key.clone()))?;
-    let control = case.control();
-    let (window, app_key) = wait_bound_observation(ctx, control, before)?;
-    require(app_key == record.app_key, "app_identity")?;
-    // 保留一个观察队列的采样区间，让同时存在的候选在准许写入前导致关闭。
-    std::thread::sleep(POLL * 3);
-    control.verify()?;
     require(
-        case.gate.approve(window, AcceptanceWrite::Fit),
-        "write_permit",
+        !ctx.rt().is_auto_fit_dev_enabled()
+            && !ctx.rt().is_first_placement_enabled()
+            && depth_is(ctx, 0),
+        "default_off",
     )?;
-    let fit = wait_outcome(ctx, control, window, "succeeded", true);
-    require(case.gate.healthy(), "write_permit")?;
-    fit?;
+    let native = open(pair, control, None)?;
+    stable(control, native)?;
+    pair.close()?;
+    audit(ctx, native, 0, 0)?;
+    require(
+        gate.totals() == Some((0, 0)) && depth_is(ctx, 0),
+        "default_off_history",
+    )?;
+    let monitor = snapshot_monitor_info(&control.original).map_err(|_| "monitor")?;
+    let work = monitor.work_area;
+    let original = current(control.original)?.visible;
+    let incoming = current(native)?.visible;
+    let prepared = prepare_monitor_placement(
+        work,
+        &[ExistingWindowSnapshot {
+            id: 1,
+            frame: original,
+            display_state: DisplayState::Normal,
+        }],
+    )
+    .map_err(|_| "monitor")?;
+    let FirstPlacementDecision::MoveTo(expected) = select_first_placement(&prepared, incoming)
+    else {
+        return Err("move_baseline");
+    };
+    require(
+        is_strict_bidirectional_improvement(work, original, incoming, expected),
+        "move_baseline",
+    )?;
+    require(
+        ctx.enable_dev() && ctx.rt().set_first_placement_enabled(true),
+        "enable_move",
+    )?;
+    let before = open(pair, control, Some(gate))?;
+    require(current(before)?.visible == incoming, "baseline_changed")?;
+    let (window, app_key) = wait_bound_observation(ctx, control, before)?;
+    require(
+        ctx.rt().get_auto_fit_manual_geometry(&app_key).is_none(),
+        "manual_geometry",
+    )?;
+    control.verify()?;
+    require(gate.approve(window, AcceptanceWrite::Fit), "write_permit")?;
+    wait_outcome(ctx, control, window, "succeeded", true)?;
+    require(gate.healthy(), "write_permit")?;
     let moved = snapshot_for_identity(&before.identity).map_err(|_| "move_readback")?;
     let adapt_echo = echo(ctx, control, window, expected)?;
     audit(ctx, before, 1, 0)?;
-    require(case.gate.totals() == Some((1, 0)), "native_write_count")?;
+    require(gate.totals() == Some((1, 0)), "native_write_count")?;
     require(depth_is(ctx, 1), "move_history")?;
-
     control.verify()?;
     require(
         snapshot_for_identity(&moved.identity).ok() == Some(moved),
         "before_undo_changed",
     )?;
-    require(
-        case.gate.approve(window, AcceptanceWrite::Undo),
-        "write_permit",
-    )?;
-    let undo = ctx.rt().execute_auto_fit_undo_last();
-    require(case.gate.healthy(), "write_permit")?;
-    undo.map_err(|_| "undo")?;
+    require(gate.approve(window, AcceptanceWrite::Undo), "write_permit")?;
+    ctx.rt().execute_auto_fit_undo_last().map_err(|_| "undo")?;
     stable(control, before)?;
-    let undo_echo = echo(ctx, control, window, current(before)?.visible)?;
-    case.close_target()?;
-    audit(ctx, before, 2, 1)?;
-    require(case.gate.healthy(), "write_permit")?;
-    require(case.gate.totals() == Some((1, 1)), "native_write_count")?;
+    let undo_echo = echo(ctx, control, window, incoming)?;
+    require(
+        gate.healthy() && gate.totals() == Some((1, 1)),
+        "native_write_count",
+    )?;
     require(depth_is(ctx, 0), "undo_history")?;
     require(
-        ctx.rt().get_auto_fit_manual_geometry(&app_key) == Some(record),
+        ctx.rt().get_auto_fit_manual_geometry(&app_key).is_none(),
         "manual_geometry",
     )?;
-    // 只更改断言的期望值，真实写入、计数、焦点和清场均走同一路径。
+    gate.close();
+    require(
+        ctx.rt().set_auto_fit_dev_enabled(false),
+        "observer_shutdown",
+    )?;
+    pair.close()?;
+    audit(ctx, before, 2, 1)?;
     require(exact_move(before, moved, expected), "move_baseline")?;
     let checked = Rect {
         x: expected.x + i32::from(negative),
@@ -470,44 +460,41 @@ fn verify(negative: bool) -> Check<MoveResult> {
     wm_win::ensure_per_monitor_v2_aware();
     require(is_current_thread_pm_v2(), "dpi_context")?;
     std::env::set_var("ADAPTIVE_WM_ENABLE_AUTO_FIT_DEV", "1");
+    let mut pair = Pair::spawn()?;
+    let (owner, original, raw) = pair.owner(1)?;
+    require(
+        idle::wait_real_idle(idle::REQUIRED_IDLE_MS, idle::IDLE_WAIT_TIMEOUT).satisfied,
+        "input_idle",
+    )?;
+    let control = Control {
+        owner,
+        original,
+        raw,
+        last_input: idle::last_input_tick().ok_or("input_query")?,
+    };
+    control.verify()?;
     let gate = Arc::new(Guard::default());
     let ctx = Ctx::new_with("hosted", |root| {
-        create_guarded_acceptance_runtime(root, std::process::id(), gate.clone())
+        create_guarded_acceptance_runtime(root, pair.child.id(), gate.clone())
     });
-    let result = (|| {
-        require(
-            !ctx.rt().is_auto_fit_dev_enabled() && depth_is(&ctx, 0),
-            "default_off",
-        )?;
-        let mut case = Case {
-            ctx: &ctx,
-            gate: &gate,
-            control: Some(Control::establish()?),
-            target: None,
-            next_stamp: 1,
-            observer_stopped: true,
-            windows_destroyed: true,
-        };
-        let checked = seed(&mut case)
-            .and_then(|(record, target)| exercise(&mut case, record, target, negative));
-        case.cleanup()?;
-        checked
-    })();
+    let result = exercise(&mut pair, &ctx, &gate, &control, negative);
+    gate.close();
     let (_, cleaned) = ctx.finish();
-    match (result, cleaned) {
-        (result, true) => result,
-        (Err("observer_shutdown" | "observer_and_window_cleanup"), false) => {
-            Err("observer_and_window_cleanup")
-        }
-        (_, false) => Err("cleanup"),
+    require(cleaned, "cleanup")?;
+    if result.is_ok() {
+        pair.send("end")?;
+        require(pair.child.wait().is_ok_and(|s| s.success()), "cleanup")?;
     }
+    result
 }
-
 pub(super) fn run(negative: bool) -> i32 {
     if std::env::var("GITHUB_ACTIONS").as_deref() != Ok("true")
         || std::env::var("RUNNER_ENVIRONMENT").as_deref() != Ok("github-hosted")
     {
         return 2;
+    }
+    if std::env::var("AWM356_WINDOWS").as_deref() == Ok("1") {
+        return if own_windows().is_ok() { 0 } else { 2 };
     }
     match verify(negative) {
         Ok(done) => {
