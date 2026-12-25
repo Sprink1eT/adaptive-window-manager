@@ -29,6 +29,11 @@ use crate::window_write::{
     snapshot_code, write_auto_fit, write_window_rect, WindowWriteLogger, WriteOutcome,
 };
 
+#[path = "desktop_windows.rs"]
+mod desktop_windows;
+
+pub use desktop_windows::{enumerate_desktop_windows, DesktopWindowSnapshot};
+
 /// 前台窗口快照的结果：空、自身进程、错误都明确分开，调用方按结果 Fail-Closed。
 #[derive(Clone, Debug)]
 pub enum ForegroundSnapshotResult {

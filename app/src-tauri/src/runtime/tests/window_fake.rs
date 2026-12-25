@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 use wm_core::frame_geometry::Rect;
 
 use super::super::demo_actions::{
-    AutoFitProbeError, AutoFitProbeRt, ElevationRt, ForegroundRt, MonitorRt, PrivacyRt,
-    RestoreSummary, SnapshotInfo, WindowBackend, WriteSummary,
+    AutoFitProbeError, AutoFitProbeRt, DesktopWindowRt, ElevationRt, ForegroundRt, MonitorRt,
+    PrivacyRt, RestoreSummary, SnapshotInfo, WindowBackend, WriteSummary,
 };
 use wm_core::auto_fit_policy::{AppId, DisplayState};
 
@@ -44,6 +44,8 @@ pub(crate) struct FakeWinState {
     pub elevation_blocked: Option<String>,
     pub work_area: Result<Rect, String>,
     pub write_summary: WriteSummary,
+    /// 为 true 时不把 `write_summary.actual == None` 自动补成目标框（用于测试缺失回读）。
+    pub preserve_none_actual: bool,
     pub restore_results: BTreeMap<u64, RestoreSummary>,
     pub snapshot_calls: usize,
     pub privacy_calls: usize,
@@ -54,6 +56,7 @@ pub(crate) struct FakeWinState {
     pub probe_result: Result<AutoFitProbeRt, AutoFitProbeError>,
     pub monitors: Vec<MonitorRt>,
     pub monitor: Option<MonitorRt>,
+    pub desktop_windows: Option<Vec<DesktopWindowRt<FakeIdentity>>>,
     pub tick: u64,
     pub write_no_restore_calls: Vec<(u64, Rect)>,
     pub restore_no_restore_calls: Vec<u64>,
@@ -94,6 +97,7 @@ impl Default for FakeWinState {
                 reason_code: "succeeded".to_owned(),
                 actual: None,
             },
+            preserve_none_actual: false,
             restore_results: BTreeMap::new(),
             snapshot_calls: 0,
             privacy_calls: 0,
@@ -131,6 +135,7 @@ impl Default for FakeWinState {
                 },
                 dpi: Some(96),
             }),
+            desktop_windows: None,
             tick: 1000,
             write_no_restore_calls: Vec::new(),
             restore_no_restore_calls: Vec::new(),
@@ -283,7 +288,7 @@ impl WindowBackend for FakeWindowBackend {
         let mut state = self.state.lock().unwrap();
         state.write_calls.push((snapshot.identity.0, target));
         let mut summary = state.write_summary.clone();
-        if summary.actual.is_none() {
+        if !state.preserve_none_actual && summary.actual.is_none() {
             summary.actual = Some(target);
         }
         summary
@@ -326,6 +331,10 @@ impl WindowBackend for FakeWindowBackend {
         self.state.lock().unwrap().monitors.clone()
     }
 
+    fn enumerate_desktop_windows(&self) -> Option<Vec<DesktopWindowRt<Self::Identity>>> {
+        self.state.lock().unwrap().desktop_windows.clone()
+    }
+
     fn write_snapshot_no_restore(&self, snapshot: &Self::Snapshot, target: Rect) -> WriteSummary {
         let gate = self.state.lock().unwrap().write_gate.clone();
         if let Some(gate) = gate {
@@ -336,7 +345,7 @@ impl WindowBackend for FakeWindowBackend {
             .write_no_restore_calls
             .push((snapshot.identity.0, target));
         let mut summary = state.write_summary.clone();
-        if summary.actual.is_none() {
+        if !state.preserve_none_actual && summary.actual.is_none() {
             summary.actual = Some(target);
         }
         summary

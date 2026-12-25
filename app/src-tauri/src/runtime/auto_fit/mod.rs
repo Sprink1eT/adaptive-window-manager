@@ -6,6 +6,7 @@
 //! 显式启用只处理其后新窗；暂停只叠加关闭、绝不绕过开发开关。
 
 pub(super) mod discover;
+pub(super) mod first_placement;
 pub(super) mod legacy_key;
 pub(super) mod manual;
 pub(super) mod prewrite;
@@ -73,6 +74,7 @@ pub(crate) type ObservationSlot = Arc<Mutex<Option<Box<dyn AutoFitObservationHan
 /// 自动适配共享状态：开关、策略、验收装配参数与（Windows）观察/工作线程槽位。
 pub struct AutoFitState {
     pub(super) switch: Mutex<DevSwitch>,
+    pub(super) first_placement: Mutex<first_placement::FirstPlacementState>,
     pub(super) policy: Mutex<AutoFitPolicy>,
     /// 验收装配的被观察进程（`None`=全部进程，生产默认）。
     pub(super) watched_pid: Mutex<Option<u32>>,
@@ -125,6 +127,7 @@ impl AutoFitState {
                 enabled: false,
                 generation: 0,
             }),
+            first_placement: Mutex::new(first_placement::FirstPlacementState::default()),
             policy: Mutex::new(AutoFitPolicy::new(GRACE_PERIOD_MS).expect("宽限非零必可构造")),
             watched_pid: Mutex::new(None),
             prewrite_delay_ms: Mutex::new(0),
@@ -345,6 +348,9 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
             .write_cutoffs
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = manual::WriteCutoffs::new();
+        if !enabled {
+            self.reset_first_placement_locked();
+        }
         #[cfg(windows)]
         if !self.retire_observer() {
             return false;

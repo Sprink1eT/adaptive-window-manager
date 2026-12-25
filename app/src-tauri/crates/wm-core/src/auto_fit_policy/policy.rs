@@ -8,8 +8,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::{
-    AdjustPermission, AppId, Candidate, DiscoveryDecision, DiscoveryObservation, DisplayState,
-    ElevationState, GateSnapshot, GeometrySource, IdentityState, InteractionState,
+    AdjustPermission, AppId, Candidate, CandidateKind, DiscoveryDecision, DiscoveryObservation,
+    DisplayState, ElevationState, GateSnapshot, GeometrySource, IdentityState, InteractionState,
     ManualGeometryObservation, NewWindowOrigin, PreWriteDecision, PreWriteObservation,
     PrivacyState, RecordOutcome, SkipReason, WaitInteractionState, WindowInstance, WindowValidity,
 };
@@ -57,6 +57,11 @@ impl AutoFitPolicy {
     /// 读取某应用当前手动几何（只读快照，不登记窗口、不消耗候选资格）。
     pub fn cached_geometry(&self, app_id: AppId) -> Option<Rect> {
         self.cache.get(&app_id).map(|cached| cached.rect)
+    }
+
+    /// 首次发现即登记该窗口实例（即使空间筛选跳过也消费之），杜绝重复或追溯适配。
+    pub fn record_seen_window(&mut self, window: WindowInstance) -> bool {
+        self.seen_windows.insert(window)
     }
 
     /// 窗口已确认关闭后的清理：撤下该实例的发现登记并撤回其待写候选，避免长驻无界增长；
@@ -112,7 +117,61 @@ impl AutoFitPolicy {
 
     /// 发现期判定：首次发现即登记该窗口实例，其后任何重复、过期或开关重开都不能追溯命中。
     pub fn discover_new_window(&mut self, observation: DiscoveryObservation) -> DiscoveryDecision {
-        let skip = |reason| DiscoveryDecision::Skip { reason };
+        let deadline_ms = match self.validate_discovery_common(observation) {
+            Ok(deadline) => deadline,
+            Err(reason) => return DiscoveryDecision::Skip { reason },
+        };
+        let Some(&cached) = self.cache.get(&observation.gate.app_id) else {
+            return DiscoveryDecision::Skip {
+                reason: SkipReason::NoCachedGeometry,
+            };
+        };
+        let candidate = self.issue_candidate(
+            observation,
+            cached.rect,
+            CandidateKind::Cached {
+                cache_revision: cached.revision,
+            },
+            deadline_ms,
+        );
+        DiscoveryDecision::Propose {
+            candidate,
+            target_rect: cached.rect,
+        }
+    }
+
+    /// 001-A 首次摆放发现期判定：复用完整发现门禁与实例去重，但不依赖手动缓存。
+    pub fn discover_first_placement(
+        &mut self,
+        observation: DiscoveryObservation,
+        target_rect: Rect,
+        desktop_revision: u64,
+    ) -> DiscoveryDecision {
+        let deadline_ms = match self.validate_discovery_common(observation) {
+            Ok(deadline) => deadline,
+            Err(reason) => return DiscoveryDecision::Skip { reason },
+        };
+        if !is_valid_rect(target_rect) {
+            return DiscoveryDecision::Skip {
+                reason: SkipReason::InvalidGeometry,
+            };
+        }
+        let candidate = self.issue_candidate(
+            observation,
+            target_rect,
+            CandidateKind::FirstPlacement { desktop_revision },
+            deadline_ms,
+        );
+        DiscoveryDecision::Propose {
+            candidate,
+            target_rect,
+        }
+    }
+
+    fn validate_discovery_common(
+        &mut self,
+        observation: DiscoveryObservation,
+    ) -> Result<u64, SkipReason> {
         let gate = observation.gate;
         self.latest_switch_generation = self
             .latest_switch_generation
@@ -121,50 +180,55 @@ impl AutoFitPolicy {
         let instance = gate.instance();
         let first_sighting = self.seen_windows.insert(instance);
         if !observation.switch_enabled {
-            return skip(SkipReason::SwitchDisabled);
+            return Err(SkipReason::SwitchDisabled);
         }
         match observation.origin {
             NewWindowOrigin::NewlyAppeared => {}
-            NewWindowOrigin::Existing => return skip(SkipReason::ExistingWindow),
-            NewWindowOrigin::DuplicateEvent => return skip(SkipReason::DuplicateWindowEvent),
-            NewWindowOrigin::Unknown => return skip(SkipReason::UnknownWindowOrigin),
+            NewWindowOrigin::Existing => return Err(SkipReason::ExistingWindow),
+            NewWindowOrigin::DuplicateEvent => return Err(SkipReason::DuplicateWindowEvent),
+            NewWindowOrigin::Unknown => return Err(SkipReason::UnknownWindowOrigin),
         }
         if !first_sighting {
-            return skip(SkipReason::DuplicateWindowEvent);
+            return Err(SkipReason::DuplicateWindowEvent);
         }
         if let Some(reason) = gate_skip_reason(&gate) {
-            return skip(reason);
+            return Err(reason);
         }
-        let deadline_ms = match observation.appeared_at_ms.checked_add(self.grace_period_ms) {
-            Some(deadline) => deadline,
-            None => return skip(SkipReason::CandidateExpired),
-        };
+        let deadline_ms = observation
+            .appeared_at_ms
+            .checked_add(self.grace_period_ms)
+            .ok_or(SkipReason::CandidateExpired)?;
         if observation.observed_at_ms < observation.appeared_at_ms
             || observation.observed_at_ms > deadline_ms
         {
-            return skip(SkipReason::CandidateExpired);
+            return Err(SkipReason::CandidateExpired);
         }
-        let Some(cached) = self.cache.get(&gate.app_id) else {
-            return skip(SkipReason::NoCachedGeometry);
-        };
+        Ok(deadline_ms)
+    }
+
+    fn issue_candidate(
+        &mut self,
+        observation: DiscoveryObservation,
+        target_rect: Rect,
+        kind: CandidateKind,
+        deadline_ms: u64,
+    ) -> Candidate {
+        let gate = observation.gate;
         self.next_candidate_id = self.next_candidate_id.saturating_add(1);
         let candidate_id = self.next_candidate_id;
-        self.pending_candidates.insert(candidate_id, instance);
-        let candidate = Candidate {
+        self.pending_candidates
+            .insert(candidate_id, gate.instance());
+        Candidate {
             policy_instance_id: self.policy_instance_id,
             candidate_id,
             app_id: gate.app_id,
             window_id: gate.window_id,
             window_generation: gate.window_generation,
             switch_generation: observation.switch_generation,
-            target_rect: cached.rect,
-            cache_revision: cached.revision,
+            target_rect,
+            kind,
             discovered_at_ms: observation.observed_at_ms,
             deadline_ms,
-        };
-        DiscoveryDecision::Propose {
-            candidate,
-            target_rect: cached.rect,
         }
     }
 
@@ -187,38 +251,15 @@ impl AutoFitPolicy {
         {
             return skip(SkipReason::ForeignOrConsumedCandidate);
         }
-        if !observation.switch_enabled {
-            return skip(SkipReason::SwitchDisabled);
-        }
-        if observation.switch_generation != candidate.switch_generation
-            || candidate.switch_generation != self.latest_switch_generation
-        {
-            return skip(SkipReason::StaleSwitchGeneration);
-        }
-        let gate = observation.gate;
-        if gate.app_id != candidate.app_id
-            || gate.window_id != candidate.window_id
-            || gate.window_generation != candidate.window_generation
-        {
-            return skip(SkipReason::WindowIdentityChanged);
-        }
-        match observation.wait_interaction {
-            WaitInteractionState::NoInteraction => {}
-            WaitInteractionState::Observed => return skip(SkipReason::UserInteracting),
-            WaitInteractionState::Unknown => return skip(SkipReason::InteractionUnknown),
-        }
-        if let Some(reason) = gate_skip_reason(&gate) {
+        let CandidateKind::Cached { cache_revision } = candidate.kind else {
+            return skip(SkipReason::ForeignOrConsumedCandidate);
+        };
+        if let Err(reason) = self.validate_prewrite_gates(&candidate, observation) {
             return skip(reason);
-        }
-        if observation.now_ms < candidate.discovered_at_ms
-            || observation.now_ms > candidate.deadline_ms
-        {
-            return skip(SkipReason::CandidateExpired);
         }
         match self.cache.get(&candidate.app_id) {
             Some(cached)
-                if cached.revision == candidate.cache_revision
-                    && cached.rect == candidate.target_rect =>
+                if cached.revision == cache_revision && cached.rect == candidate.target_rect =>
             {
                 PreWriteDecision::Approved {
                     target_rect: candidate.target_rect,
@@ -226,6 +267,75 @@ impl AutoFitPolicy {
             }
             _ => skip(SkipReason::CacheChanged),
         }
+    }
+
+    /// 001-A 首次摆放写前二次复核：拒绝跨模式候选，并核对桌面/显示器拓扑修订号未变更。
+    pub fn verify_first_placement_before_write(
+        &mut self,
+        candidate: Candidate,
+        observation: PreWriteObservation,
+        current_desktop_revision: Option<u64>,
+    ) -> PreWriteDecision {
+        let skip = |reason| PreWriteDecision::Skip { reason };
+        self.latest_switch_generation = self
+            .latest_switch_generation
+            .max(observation.switch_generation);
+        if candidate.policy_instance_id != self.policy_instance_id
+            || self
+                .pending_candidates
+                .remove(&candidate.candidate_id)
+                .is_none()
+        {
+            return skip(SkipReason::ForeignOrConsumedCandidate);
+        }
+        let CandidateKind::FirstPlacement { desktop_revision } = candidate.kind else {
+            return skip(SkipReason::ForeignOrConsumedCandidate);
+        };
+        if let Err(reason) = self.validate_prewrite_gates(&candidate, observation) {
+            return skip(reason);
+        }
+        if current_desktop_revision != Some(desktop_revision) {
+            return skip(SkipReason::DesktopChanged);
+        }
+        PreWriteDecision::Approved {
+            target_rect: candidate.target_rect,
+        }
+    }
+
+    fn validate_prewrite_gates(
+        &self,
+        candidate: &Candidate,
+        observation: PreWriteObservation,
+    ) -> Result<(), SkipReason> {
+        if !observation.switch_enabled {
+            return Err(SkipReason::SwitchDisabled);
+        }
+        if observation.switch_generation != candidate.switch_generation
+            || candidate.switch_generation != self.latest_switch_generation
+        {
+            return Err(SkipReason::StaleSwitchGeneration);
+        }
+        let gate = observation.gate;
+        if gate.app_id != candidate.app_id
+            || gate.window_id != candidate.window_id
+            || gate.window_generation != candidate.window_generation
+        {
+            return Err(SkipReason::WindowIdentityChanged);
+        }
+        match observation.wait_interaction {
+            WaitInteractionState::NoInteraction => {}
+            WaitInteractionState::Observed => return Err(SkipReason::UserInteracting),
+            WaitInteractionState::Unknown => return Err(SkipReason::InteractionUnknown),
+        }
+        if let Some(reason) = gate_skip_reason(&gate) {
+            return Err(reason);
+        }
+        if observation.now_ms < candidate.discovered_at_ms
+            || observation.now_ms > candidate.deadline_ms
+        {
+            return Err(SkipReason::CandidateExpired);
+        }
+        Ok(())
     }
 }
 

@@ -7,6 +7,7 @@ use crate::frame_geometry::{self, Rect};
 
 mod candidates;
 pub mod feedback;
+pub mod first_placement;
 pub mod overlap;
 pub mod region_evidence;
 mod search;

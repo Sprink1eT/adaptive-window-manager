@@ -10,6 +10,7 @@ use wm_core::frame_geometry::Rect;
 use wm_store::ManualGeometry;
 
 use super::discover::PendingAutoFit;
+use super::first_placement::{FirstPlacementPending, PendingMode};
 use super::{convert_record, fingerprint, AutoFitAuditRecord, SHOW_CMD_NORMAL};
 use crate::runtime::demo_actions::WindowBackend;
 use crate::runtime::logging::{format_rect, sanitize_code};
@@ -147,14 +148,23 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
             local_only_result.unwrap_or_default(),
             privacy_failed,
         );
-        let record_now = pending
-            .app_key_text
-            .as_deref()
-            .and_then(|key| self.inner.store.get_manual_geometry(key));
-        let converted = convert_record(
-            record_now.as_ref(),
-            &self.inner.windows.enumerate_monitors(),
-        );
+        let (record_now, converted, fp_live_ok) = match &pending.mode {
+            PendingMode::Cached => {
+                let record_now = pending
+                    .app_key_text
+                    .as_deref()
+                    .and_then(|key| self.inner.store.get_manual_geometry(key));
+                let converted = convert_record(
+                    record_now.as_ref(),
+                    &self.inner.windows.enumerate_monitors(),
+                );
+                (record_now, converted, true)
+            }
+            PendingMode::FirstPlacement(fp) => {
+                let live_ok = self.verify_live_desktop_for_first_placement(fp, &pending.identity);
+                (None, Ok(fp.target_rect), live_ok)
+            }
+        };
         // 代次复核至写入结束与开关切换互斥。
         let _guard = self
             .inner
@@ -174,16 +184,29 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
                 Ok(g) => g,
                 Err(poisoned) => poisoned.into_inner(),
             };
-            policy.verify_before_write(
-                pending.candidate,
-                PreWriteObservation {
-                    gate: fresh_gate,
-                    wait_interaction,
-                    switch_enabled: effective,
-                    switch_generation: generation,
-                    now_ms: self.inner.windows.tick_ms(),
-                },
-            )
+            let obs = PreWriteObservation {
+                gate: fresh_gate,
+                wait_interaction,
+                switch_enabled: effective,
+                switch_generation: generation,
+                now_ms: self.inner.windows.tick_ms(),
+            };
+            match &pending.mode {
+                PendingMode::Cached => policy.verify_before_write(pending.candidate, obs),
+                PendingMode::FirstPlacement(fp) => {
+                    let current_rev = (fp_live_ok
+                        && self.first_placement_still_valid(
+                            fp.first_placement_generation,
+                            fp.desktop_revision,
+                        ))
+                    .then_some(fp.desktop_revision);
+                    policy.verify_first_placement_before_write(pending.candidate, obs, current_rev)
+                }
+            }
+        };
+        let fp_pending = match &pending.mode {
+            PendingMode::Cached => None,
+            PendingMode::FirstPlacement(fp) => Some(fp),
         };
         match decision {
             PreWriteDecision::Skip { reason } => {
@@ -203,10 +226,15 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
                         converted,
                         probe_display,
                         discovered_fingerprint: &pending.record_fingerprint,
+                        first_placement: fp_pending,
                     },
                     mark_if_idle,
                 );
             }
+        }
+        if fp_pending.is_some() {
+            drop(_guard);
+            self.refresh_first_placement_cache();
         }
     }
 
@@ -224,7 +252,9 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
             self.audit_skip(ctx.serial, ctx.appeared_at_ms, reason);
         };
         // 存储记录在发现后被改写则放弃（与策略修订双重防线）。
-        if ctx.record_now.as_ref().map(fingerprint) != *ctx.discovered_fingerprint {
+        if ctx.first_placement.is_none()
+            && ctx.record_now.as_ref().map(fingerprint) != *ctx.discovered_fingerprint
+        {
             return skip("cache_changed");
         }
         let target = match ctx.converted {
@@ -243,12 +273,25 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
             return skip("non_normal_state");
         }
         let identity = self.inner.windows.identity_of(&snapshot);
+        let monitor = self.inner.windows.monitor_of_snapshot(&snapshot);
+        if let Some(fp) = ctx.first_placement {
+            let monitor_ok = monitor
+                .as_ref()
+                .is_some_and(|m| m.monitor_key == fp.monitor_key && m.work_area == fp.work_area);
+            if info.pre_visible != Some(fp.incoming_frame)
+                || !monitor_ok
+                || !wm_core::layout::first_placement::is_strict_bidirectional_improvement(
+                    fp.work_area,
+                    fp.existing_frame,
+                    fp.incoming_frame,
+                    target,
+                )
+            {
+                return skip("desktop_changed");
+            }
+        }
         // 适配尺寸按所属屏 DPI 换算逻辑像素留痕（无 DPI 整字段省略，见契约）。
-        let fitted_dpi = self
-            .inner
-            .windows
-            .monitor_of_snapshot(&snapshot)
-            .and_then(|monitor| monitor.dpi);
+        let fitted_dpi = monitor.and_then(|m| m.dpi);
         if !self.eligible_since_resume(ctx.appeared_at_ms) {
             return skip("stale_observation_source");
         }
@@ -275,7 +318,43 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
             .windows
             .write_snapshot_no_restore(&snapshot, target);
         self.finish_write_protection(&identity, before_mark, true);
-        let affected = outcome.counts_as_affected;
+        let mut outcome_kind = outcome.outcome_kind.clone();
+        let mut reason_code = outcome.reason_code.clone();
+        let mut affected = outcome.counts_as_affected;
+        // 001-A 写后回读复核（ADR 0020）：仅在 succeeded 且回读框存在、尺寸不变、
+        // 严格双向改善时放行；partial / 缺回读 / 越界 / 改尺寸均触发自写保护安全恢复。
+        if let Some(fp) = ctx.first_placement {
+            if affected {
+                let readback_ok = outcome_kind == "succeeded"
+                    && outcome.actual.is_some_and(|actual| {
+                        let size_ok = actual.width == fp.incoming_frame.width
+                            && actual.height == fp.incoming_frame.height;
+                        let improve_ok =
+                            wm_core::layout::first_placement::is_strict_bidirectional_improvement(
+                                fp.work_area,
+                                fp.existing_frame,
+                                fp.incoming_frame,
+                                actual,
+                            );
+                        size_ok && improve_ok
+                    });
+                if !readback_ok {
+                    let restore_before_mark = self.inner.windows.tick_ms();
+                    let restore_marked = self.inner.windows.mark_programmatic_identity(&identity);
+                    let restore = self.inner.windows.restore_snapshot_no_restore(&snapshot);
+                    self.finish_write_protection(&identity, restore_before_mark, restore_marked);
+                    if restore.succeeded {
+                        affected = false;
+                        outcome_kind = "recovered".to_owned();
+                        reason_code = "readback_postcheck_failed".to_owned();
+                    } else {
+                        affected = true;
+                        outcome_kind = "recovery_failed".to_owned();
+                        reason_code = "readback_recovery_failed".to_owned();
+                    }
+                }
+            }
+        }
         let (state, bound_group, undo_finish_ok) = {
             let mut undo = self.lock_undo();
             let finish = undo.finish_fit_with_mode(&token, &identity, affected, true);
@@ -298,7 +377,7 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
             self.emit_undo_state(&state);
             // 写窗成功且回读确认（与审计 adapted 同口径）才签发绑定提示（#170）；
             // fittedSize 取回读物理尺寸按所属屏 DPI 换算，无 DPI 省略不猜。
-            if outcome.outcome_kind == "succeeded" {
+            if outcome_kind == "succeeded" {
                 if let Some(gid) = bound_group {
                     let physical = outcome.actual.unwrap_or(target);
                     let fitted = crate::ipc::auto_fit::logical_fitted_size(
@@ -311,7 +390,7 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
                     toast_issued = true;
                 }
             } else {
-                // 已入栈新组但未达成功口径（如 partial）：不签发新提示，
+                // 已入栈新组但未达成功口径（如 partial/recovery_failed）：不签发新提示，
                 // 旧 shown 绑定组已不再最新，及时推 superseded（锁外调用，
                 // 其内部按 undo→toast 的先后分离口径取最新组再定格）。
                 self.toast_supersede_if_stale();
@@ -322,7 +401,7 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
             .windows
             .tick_ms()
             .saturating_sub(ctx.appeared_at_ms);
-        let adapted = outcome.outcome_kind == "succeeded";
+        let adapted = outcome_kind == "succeeded";
         self.inner.logger.log(&format!(
             "auto_fit window={} window_id={window_id} elapsed_ms={elapsed_ms} pre_visible={} show_cmd={} target={} actual={} outcome={} reason={} affected={affected} undo_finish_ok={undo_finish_ok} toast_issued={toast_issued}",
             ctx.serial,
@@ -330,14 +409,14 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
             info.show_cmd,
             format_rect(Some(target)),
             format_rect(outcome.actual),
-            sanitize_code(&outcome.outcome_kind),
-            sanitize_code(&outcome.reason_code)
+            sanitize_code(&outcome_kind),
+            sanitize_code(&reason_code)
         ));
         self.emit_auto_fit_audit(AutoFitAuditRecord {
             serial: ctx.serial,
             elapsed_ms,
-            outcome_kind: outcome.outcome_kind.clone(),
-            reason_code: outcome.reason_code.clone(),
+            outcome_kind,
+            reason_code,
             changed: adapted,
             adapted,
         });
@@ -408,4 +487,5 @@ struct WriteApprovedCtx<'a, B: WindowBackend> {
     converted: Result<Rect, &'static str>,
     probe_display: Option<DisplayState>,
     discovered_fingerprint: &'a Option<super::ManualFingerprint>,
+    first_placement: Option<&'a FirstPlacementPending<B::Identity>>,
 }

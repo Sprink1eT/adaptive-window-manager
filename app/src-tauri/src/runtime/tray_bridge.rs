@@ -17,6 +17,7 @@ use super::{AppRuntime, LaunchMode, StorePort};
 pub struct TrayRefreshSnapshot {
     pub inputs: TrayRuntimeInputs,
     pub auto_fit_checked: Option<bool>,
+    pub first_placement_checked: Option<bool>,
     pub retry_disable: bool,
 }
 
@@ -32,6 +33,7 @@ pub struct TrayState {
     resume_after_ms: Option<u64>,
     refresh: Option<Arc<dyn Fn() + Send + Sync>>,
     pending_toggles: usize,
+    pending_first_placement_toggles: usize,
     // 当前会话已停，落盘尚未成功。下一次点击只能重试关闭。
     retry_disable: bool,
     menu_ready: bool,
@@ -97,11 +99,18 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
             .then(|| self.is_auto_fit_dev_enabled())
     }
 
+    /// 托盘首次摆放体验勾选态：授权才有值（会话态原始值），未授权恒 None。
+    pub fn first_placement_tray_checked(&self) -> Option<bool> {
+        self.auto_fit_authorized()
+            .then(|| self.is_first_placement_enabled())
+    }
+
     /// 组装一次托盘刷新快照（输入面 + 自动适配维度同源同刻）。
     pub fn tray_refresh_snapshot(&self) -> TrayRefreshSnapshot {
         TrayRefreshSnapshot {
             inputs: self.tray_inputs(),
             auto_fit_checked: self.auto_fit_tray_checked(),
+            first_placement_checked: self.first_placement_tray_checked(),
             retry_disable: self.lock_tray_state().retry_disable,
         }
     }
@@ -171,6 +180,7 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
             .unwrap_or_else(|e| e.into_inner());
         // 点击关或暂停后立刻封住尚未准入的写入，不让队列等待变成旧代偷跑窗口。
         state.pending_toggles == 0
+            && state.pending_first_placement_toggles == 0
             && state.pending_pause_toggles == 0
             && !state.paused
             && state.resume_after_ms.is_none_or(|end| appeared_at_ms > end)
@@ -202,6 +212,43 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
         result
     }
 
+    /// 请求撤销上一步：仅验收模式且可撤销时投递到演示工作线程。
+    ///
+    /// 只走分发器通道，绝不在调用线程（可能是主线程）执行恢复；
+    /// 工作线程未启动或已停止时投递失败并返回 `false`。
+    pub fn request_tray_undo(&self) -> bool {
+        if self.inner.mode != LaunchMode::AcceptanceDemo {
+            return false;
+        }
+        if !self.lock_undo().undo_state().can_undo {
+            return false;
+        }
+        self.inner.dispatcher.request("undo")
+    }
+
+    /// 触发已注入的托盘刷新回调（无回调时无操作）。
+    ///
+    /// 先取出回调再释放锁、最后调用：回调会投递主线程任务，若持锁
+    /// 调用可能与主线程回到运行时的路径互相等待。
+    pub(crate) fn refresh_tray(&self) {
+        let callback = {
+            let state = match self.inner.tray_state.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            state.refresh.clone()
+        };
+        if let Some(callback) = callback {
+            callback();
+        }
+    }
+}
+
+/// UI 回调只登记意图。相同的开关动作只需计数，不能按奇偶合并：一次重装可能失败。
+/// 每批由同一后台线程按顺序提交，最后一项刷新完才让下批接手。
+/// 主线程在这里只取 tray_state（不做 I/O 的叶子锁），等 lifecycle 与
+/// 迁移/水位串行锁的工作全部交给后台线程（#250、#232）。
+impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
     /// 切换暂停/恢复：先让热键后端真正切换，成功才更新内存标志。
     ///
     /// 后端先行是为了避免状态撕裂——若先改内存再调后端失败，托盘
@@ -223,6 +270,11 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
             }
             return false;
         };
+        if next {
+            self.invalidate_first_placement_cache();
+        } else if self.is_first_placement_enabled() {
+            self.refresh_first_placement_cache();
+        }
         self.inner
             .logger
             .log(&format!("tray pause toggled paused={next}"));
@@ -302,43 +354,6 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
         admission.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// 请求撤销上一步：仅验收模式且可撤销时投递到演示工作线程。
-    ///
-    /// 只走分发器通道，绝不在调用线程（可能是主线程）执行恢复；
-    /// 工作线程未启动或已停止时投递失败并返回 `false`。
-    pub fn request_tray_undo(&self) -> bool {
-        if self.inner.mode != LaunchMode::AcceptanceDemo {
-            return false;
-        }
-        if !self.lock_undo().undo_state().can_undo {
-            return false;
-        }
-        self.inner.dispatcher.request("undo")
-    }
-
-    /// 触发已注入的托盘刷新回调（无回调时无操作）。
-    ///
-    /// 先取出回调再释放锁、最后调用：回调会投递主线程任务，若持锁
-    /// 调用可能与主线程回到运行时的路径互相等待。
-    pub(crate) fn refresh_tray(&self) {
-        let callback = {
-            let state = match self.inner.tray_state.lock() {
-                Ok(guard) => guard,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            state.refresh.clone()
-        };
-        if let Some(callback) = callback {
-            callback();
-        }
-    }
-}
-
-/// UI 回调只登记意图。相同的开关动作只需计数，不能按奇偶合并：一次重装可能失败。
-/// 每批由同一后台线程按顺序提交，最后一项刷新完才让下批接手。
-/// 主线程在这里只取 tray_state（不做 I/O 的叶子锁），等 lifecycle 与
-/// 迁移/水位串行锁的工作全部交给后台线程（#250、#232）。
-impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
     pub(crate) fn request_auto_fit_toggle(&self) {
         if !self.auto_fit_authorized() || self.shutting_down() {
             return;
@@ -346,6 +361,18 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
         self.enqueue_tray_toggle(|state| {
             if !state.retry_disable {
                 state.pending_toggles += 1;
+            }
+        });
+    }
+
+    /// 托盘切换首次摆放体验（本次）：主线程只登记，后台线程预计算桌面缓存。
+    pub(crate) fn request_first_placement_toggle(&self) {
+        if !self.auto_fit_authorized() || !self.is_auto_fit_dev_enabled() || self.shutting_down() {
+            return;
+        }
+        self.enqueue_tray_toggle(|state| {
+            if !state.retry_disable {
+                state.pending_first_placement_toggles += 1;
             }
         });
     }
@@ -393,10 +420,17 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
 
     /// 暂停与开关维度可交换，先处理暂停以便尽快生效；退出后丢弃未提交的点击。
     fn drain_tray_toggles(&self) {
+        enum NextAction {
+            Pause,
+            AutoFit,
+            FirstPlacement,
+        }
         loop {
-            let pause = {
+            let next = {
                 let mut state = self.lock_tray_state();
-                let idle = state.pending_toggles == 0 && state.pending_pause_toggles == 0;
+                let idle = state.pending_toggles == 0
+                    && state.pending_first_placement_toggles == 0
+                    && state.pending_pause_toggles == 0;
                 if self.shutting_down() {
                     // 交给退出线程辨认待关闭的开关，不在此清空。
                     return;
@@ -405,15 +439,47 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
                     state.toggle_worker.take();
                     return;
                 }
-                state.pending_pause_toggles > 0
+                if state.pending_pause_toggles > 0 {
+                    NextAction::Pause
+                } else if state.pending_toggles > 0 {
+                    NextAction::AutoFit
+                } else {
+                    NextAction::FirstPlacement
+                }
             };
             // 不能持托盘锁等 lifecycle 或串行锁；写入收尾和主线程菜单仍可取得托盘快照。
-            if pause {
-                self.apply_pause_toggle(true);
-            } else {
-                self.commit_auto_fit_toggle(true);
+            match next {
+                NextAction::Pause => {
+                    self.apply_pause_toggle(true);
+                }
+                NextAction::AutoFit => {
+                    self.commit_auto_fit_toggle(true);
+                }
+                NextAction::FirstPlacement => {
+                    self.commit_first_placement_toggle(true);
+                }
             }
         }
+    }
+
+    fn commit_first_placement_toggle(&self, queued: bool) -> bool {
+        let guard = self
+            .inner
+            .auto_fit
+            .lifecycle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let exiting = self.shutting_down();
+        let next = !self.is_first_placement_enabled();
+        let committed = !exiting && self.change_first_placement_locked(next);
+        if queued && !exiting {
+            self.lock_tray_state().pending_first_placement_toggles -= 1;
+        }
+        drop(guard);
+        if !self.shutting_down() {
+            self.refresh_tray();
+        }
+        committed
     }
 }
 
@@ -489,6 +555,7 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
             let mut state = self.lock_tray_state();
             let save_off = state.retry_disable || (enabled && state.pending_toggles > 0);
             state.pending_toggles = 0;
+            state.pending_first_placement_toggles = 0;
             state.pending_pause_toggles = 0;
             drop(state);
             if save_off && !self.persist_user_disable() {

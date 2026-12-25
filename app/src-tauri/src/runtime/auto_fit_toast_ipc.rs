@@ -375,6 +375,7 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
             guard.enabled = false;
             guard.generation = guard.generation.saturating_add(1);
         }
+        self.reset_first_placement_locked();
         #[cfg(windows)]
         {
             let mut slot = match self.inner.auto_fit.observation.lock() {
