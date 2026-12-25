@@ -507,6 +507,8 @@ fn verify(negative: bool) -> Check<MoveResult> {
         create_guarded_acceptance_runtime(root, pair.child.id(), gate.clone())
     });
     let result = exercise(&mut pair, &ctx, &gate, &control, negative);
+    gate.close();
+    let _ = ctx.rt().set_auto_fit_dev_enabled(false);
     if let Some((fit, undo)) = gate.totals() {
         eprintln!("AWM356 writes {fit} {undo}");
     }

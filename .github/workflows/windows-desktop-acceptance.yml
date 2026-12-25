@@ -72,7 +72,7 @@ jobs:
         timeout-minutes: 3
         shell: pwsh
         run: |
-          try { & ./probe/.github/scripts/windows-desktop-acceptance.ps1 }
+          try { & ./probe/.github/scripts/isolated-356.ps1 }
           finally {
             $result = Get-Content "$env:RUNNER_TEMP/awm-248-receipt.json" -Raw | ConvertFrom-Json
             $result | ConvertTo-Json -Depth 4

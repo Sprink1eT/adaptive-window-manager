@@ -28,8 +28,8 @@ public static class AcceptanceDesktop {
     try {
         $threadDesktop = [AcceptanceDesktop]::GetThreadDesktop([AcceptanceDesktop]::GetCurrentThreadId())
         return [AcceptanceDesktop]::Name([AcceptanceDesktop]::GetProcessWindowStation()) -ceq 'WinSta0' -and
-            [AcceptanceDesktop]::Name($threadDesktop) -ceq 'Default' -and
-            [AcceptanceDesktop]::Name($desktop) -ceq 'Default'
+            [AcceptanceDesktop]::Name($threadDesktop) -ceq $env:AWM_TEST_DESKTOP -and
+            [AcceptanceDesktop]::Name($desktop) -ceq $env:AWM_TEST_DESKTOP
     } finally {
         $null = [AcceptanceDesktop]::CloseDesktop($desktop)
     }
