@@ -152,18 +152,21 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
         fp.monitors.clear();
     }
 
+    fn lock_fp(&self) -> std::sync::MutexGuard<'_, FirstPlacementState> {
+        self.inner
+            .auto_fit
+            .first_placement
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
     /// 首次摆放预计算与写前复核状态快照（短持叶子锁）。
     pub(super) fn first_placement_still_valid(
         &self,
         expected_generation: u64,
         expected_revision: u64,
     ) -> bool {
-        let fp = self
-            .inner
-            .auto_fit
-            .first_placement
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let fp = self.lock_fp();
         fp.enabled && fp.generation == expected_generation && fp.cache_revision == expected_revision
     }
 }
@@ -206,12 +209,7 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
         };
         let prepared_count = prepared.len();
         let fp_gen = {
-            let mut fp = self
-                .inner
-                .auto_fit
-                .first_placement
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            let mut fp = self.lock_fp();
             fp.enabled = enabled;
             fp.generation = fp.generation.saturating_add(1);
             fp.cache_revision = fp.cache_revision.saturating_add(1);
@@ -236,12 +234,7 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
             .map(build_prepared_monitors)
             .unwrap_or_default();
         let count = prepared.len();
-        let mut fp = self
-            .inner
-            .auto_fit
-            .first_placement
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut fp = self.lock_fp();
         if !fp.enabled {
             return 0;
         }
@@ -285,41 +278,56 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
         identity: &B::Identity,
         actual: Rect,
     ) -> bool {
-        let Some(post_snap) = self.inner.windows.snapshot_by_identity(identity) else {
+        let win = &self.inner.windows;
+        let Some(post_snap) = win.snapshot_by_identity(identity) else {
             return false;
         };
-        if !self
-            .inner
-            .windows
-            .snapshot_has_trusted_dwm_frame(&post_snap)
-            || self.inner.windows.snapshot_info(&post_snap).show_cmd != SHOW_CMD_NORMAL
+        let post_info = win.snapshot_info(&post_snap);
+        if !win.snapshot_has_trusted_dwm_frame(&post_snap)
+            || post_info.show_cmd != SHOW_CMD_NORMAL
+            || post_info.pre_visible != Some(actual)
         {
             return false;
         }
-        let Some(live_monitor) = self.inner.windows.monitor_of_snapshot(&post_snap) else {
+        let Some(live_monitor) = win.monitor_of_snapshot(&post_snap) else {
             return false;
         };
         if live_monitor.monitor_key != fp.monitor_key || live_monitor.work_area != fp.work_area {
             return false;
         }
-        let Some(windows) = self.inner.windows.enumerate_desktop_windows() else {
+        let Some(windows) = win.enumerate_desktop_windows() else {
             return false;
         };
-        let mut matching = windows.into_iter().filter(|w| {
-            w.identity != *identity
-                && (w.monitor_key == live_monitor.monitor_key
-                    || rect_intersection(w.visible_frame, live_monitor.work_area).is_some()
-                    || rect_intersection(w.visible_frame, actual).is_some())
-        });
-        let Some(existing) = matching.next() else {
-            return false;
-        };
-        if matching.next().is_some() {
-            return false;
+        let (mut incoming_count, mut existing) = (0usize, None);
+        for w in windows {
+            if w.identity == *identity {
+                // 写后列表必须恰有一条新窗记录，且与回读框、显示器及工作区一致。
+                if incoming_count > 0
+                    || w.display_state != DisplayState::Normal
+                    || w.monitor_key != live_monitor.monitor_key
+                    || w.work_area != live_monitor.work_area
+                    || w.visible_frame != actual
+                {
+                    return false;
+                }
+                incoming_count += 1;
+            } else if w.monitor_key == live_monitor.monitor_key
+                || rect_intersection(w.visible_frame, live_monitor.work_area).is_some()
+                || rect_intersection(w.visible_frame, actual).is_some()
+            {
+                if existing.is_some() {
+                    return false;
+                }
+                existing = Some(w);
+            }
         }
+        let Some(existing) = existing.filter(|_| incoming_count == 1) else {
+            return false;
+        };
         existing.identity == fp.existing_identity
             && existing.display_state == DisplayState::Normal
             && existing.work_area == live_monitor.work_area
+            && existing.visible_frame == fp.existing_frame
             && actual.width == fp.incoming_frame.width
             && actual.height == fp.incoming_frame.height
             && is_strict_bidirectional_improvement(
@@ -479,29 +487,25 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
                 return skip_seen("non_normal_state");
             }
         }
-        let Some(snapshot) = self.inner.windows.snapshot_by_identity(&identity) else {
+        let win = &self.inner.windows;
+        let Some(snapshot) = win.snapshot_by_identity(&identity) else {
             return skip_seen("identity_unverifiable");
         };
-        if !self.inner.windows.snapshot_has_trusted_dwm_frame(&snapshot) {
+        if !win.snapshot_has_trusted_dwm_frame(&snapshot) {
             return skip_seen("untrusted_frame_bounds");
         }
-        let info = self.inner.windows.snapshot_info(&snapshot);
+        let info = win.snapshot_info(&snapshot);
         let Some(incoming_frame) = info.pre_visible else {
             return skip_seen("non_normal_state");
         };
         if info.show_cmd != SHOW_CMD_NORMAL {
             return skip_seen("non_normal_state");
         }
-        let Some(monitor) = self.inner.windows.monitor_of_snapshot(&snapshot) else {
+        let Some(monitor) = win.monitor_of_snapshot(&snapshot) else {
             return skip_seen("monitor_unverifiable");
         };
         let (fp_gen, desktop_revision, entry) = {
-            let fp = self
-                .inner
-                .auto_fit
-                .first_placement
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            let fp = self.lock_fp();
             if !fp.enabled {
                 return skip_seen("first_placement_disabled");
             }

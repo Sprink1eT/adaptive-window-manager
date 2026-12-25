@@ -61,6 +61,8 @@ pub(crate) struct FakeWinState {
     pub monitors: Vec<MonitorRt>,
     pub monitor: Option<MonitorRt>,
     pub desktop_windows: Option<Vec<DesktopWindowRt<FakeIdentity>>>,
+    /// 写后立即替换桌面列表，用于复现写后回读成功但枚举不一致的场景。
+    pub post_write_desktop_windows: Option<Vec<DesktopWindowRt<FakeIdentity>>>,
     pub tick: u64,
     pub write_no_restore_calls: Vec<(u64, Rect)>,
     pub restore_no_restore_calls: Vec<u64>,
@@ -142,6 +144,7 @@ impl Default for FakeWinState {
                 dpi: Some(96),
             }),
             desktop_windows: None,
+            post_write_desktop_windows: None,
             tick: 1000,
             write_no_restore_calls: Vec::new(),
             restore_no_restore_calls: Vec::new(),
@@ -363,15 +366,32 @@ impl WindowBackend for FakeWindowBackend {
             if let Some(snap) = state.by_identity.get_mut(&snapshot.identity.0) {
                 snap.pre_visible = Some(target);
             }
+            let monitor = state.monitor.clone();
             if let Some(windows) = state.desktop_windows.as_mut() {
+                let mut found = false;
                 for w in windows.iter_mut() {
                     if w.identity == snapshot.identity {
                         w.visible_frame = target;
+                        found = true;
+                    }
+                }
+                if !found {
+                    if let Some(mon) = monitor {
+                        windows.push(DesktopWindowRt {
+                            identity: snapshot.identity,
+                            monitor_key: mon.monitor_key,
+                            work_area: mon.work_area,
+                            visible_frame: target,
+                            display_state: DisplayState::Normal,
+                        });
                     }
                 }
             }
         } else if !state.preserve_none_actual && summary.actual.is_none() {
             summary.actual = Some(target);
+        }
+        if let Some(windows) = state.post_write_desktop_windows.take() {
+            state.desktop_windows = Some(windows);
         }
         summary
     }

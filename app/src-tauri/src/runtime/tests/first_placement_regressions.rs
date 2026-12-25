@@ -402,3 +402,158 @@ fn r3_标记期间时钟超过候选deadline时在真实写窗前取消且零写
     assert!(!undo.can_undo);
     assert_eq!(undo.history_depth, 0);
 }
+
+#[test]
+fn r2_写后回弹且用户接管时保护生效不恢复且不误报成功() {
+    let (runtime, rig) = build_runtime(LaunchMode::Normal, true);
+    arm_left_scene(&rig);
+    {
+        let mut state = rig.windows.state.lock().unwrap();
+        // 首次回读报目标框 (800,166,640,660)，但最新快照与桌面列表仍回弹在原框。
+        state.echo_target_on_write = false;
+        state.write_summary.outcome_kind = "succeeded".to_owned();
+        state.write_summary.reason_code = "succeeded".to_owned();
+        state.write_summary.actual = Some(rect(800, 166, 640, 660));
+    }
+    assert!(runtime.set_auto_fit_dev_enabled(true));
+    assert!(runtime.set_first_placement_enabled(true));
+
+    let pending = discover_new(&runtime, 20, 2).expect("应生成首次摆放候选");
+    let wait_calls = AtomicUsize::new(0);
+    runtime.auto_fit_prewrite_checked(
+        pending,
+        || {
+            if wait_calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                WaitInteractionState::NoInteraction
+            } else {
+                WaitInteractionState::Observed
+            }
+        },
+        |_| Some(|_: bool| {}),
+    );
+
+    let state = rig.windows.state.lock().unwrap();
+    assert_eq!(state.write_no_restore_calls.len(), 1);
+    assert!(state.restore_no_restore_calls.is_empty());
+    drop(state);
+    let undo = runtime.undo_state_ipc().expect("读取撤销态");
+    assert!(undo.can_undo);
+    assert_eq!(undo.history_depth, 1);
+    assert!(rig.logger.contains("outcome=unconfirmed"));
+    assert!(rig.logger.contains("reason=readback_postcheck_failed"));
+    assert!(runtime.lock_toast_service().latest().is_none());
+}
+
+#[test]
+fn r2_写后回弹或改尺寸在空闲时安全恢复且不误报成功() {
+    let cases = [
+        ("回弹原位", INCOMING_FRAME),
+        ("改尺寸", rect(800, 166, 600, 600)),
+    ];
+    for (idx, (label, bounced_frame)) in cases.into_iter().enumerate() {
+        let (runtime, rig) = build_runtime(LaunchMode::Normal, true);
+        arm_left_scene(&rig);
+        {
+            let mut state = rig.windows.state.lock().unwrap();
+            state.echo_target_on_write = false;
+            state.write_summary.outcome_kind = "succeeded".to_owned();
+            state.write_summary.reason_code = "succeeded".to_owned();
+            state.write_summary.actual = Some(rect(800, 166, 640, 660));
+            state.post_write_desktop_windows = Some(vec![
+                win_on(
+                    1,
+                    LEFT_MON,
+                    LEFT_WORK_AREA,
+                    EXISTING_FRAME,
+                    DisplayState::Normal,
+                ),
+                win_on(
+                    2,
+                    LEFT_MON,
+                    LEFT_WORK_AREA,
+                    bounced_frame,
+                    DisplayState::Normal,
+                ),
+            ]);
+        }
+        assert!(runtime.set_auto_fit_dev_enabled(true));
+        assert!(runtime.set_first_placement_enabled(true));
+        let pending = discover_new(&runtime, 21 + idx as u64, 2).expect(label);
+        runtime.auto_fit_prewrite(pending, WaitInteractionState::NoInteraction);
+
+        assert_eq!(
+            rig.windows.state.lock().unwrap().restore_no_restore_calls,
+            vec![2],
+            "{label}应触发恢复"
+        );
+        assert!(rig.logger.contains("outcome=recovered"), "{label}");
+        assert!(
+            rig.logger.contains("reason=readback_postcheck_failed"),
+            "{label}"
+        );
+        assert!(runtime.lock_toast_service().latest().is_none(), "{label}");
+    }
+}
+
+#[test]
+fn r2_写后桌面列表缺失新窗_新窗框不符_或原窗位移均拒绝成功() {
+    let target = rect(800, 166, 640, 660);
+    let existing_ok = win_on(
+        1,
+        LEFT_MON,
+        LEFT_WORK_AREA,
+        EXISTING_FRAME,
+        DisplayState::Normal,
+    );
+    let existing_moved = win_on(
+        1,
+        LEFT_MON,
+        LEFT_WORK_AREA,
+        rect(90, 160, 880, 680),
+        DisplayState::Normal,
+    );
+    let incoming_resized = win_on(
+        2,
+        LEFT_MON,
+        LEFT_WORK_AREA,
+        rect(800, 166, 600, 600),
+        DisplayState::Normal,
+    );
+    let incoming_ok = win_on(2, LEFT_MON, LEFT_WORK_AREA, target, DisplayState::Normal);
+    let cases = [
+        ("缺失新窗", vec![existing_ok.clone()]),
+        ("新窗框不符", vec![existing_ok.clone(), incoming_resized]),
+        (
+            "新窗重复",
+            vec![existing_ok, incoming_ok.clone(), incoming_ok.clone()],
+        ),
+        ("原窗位移", vec![existing_moved, incoming_ok]),
+    ];
+    for (idx, (label, post_windows)) in cases.into_iter().enumerate() {
+        let (runtime, rig) = build_runtime(LaunchMode::Normal, true);
+        arm_left_scene(&rig);
+        {
+            let mut state = rig.windows.state.lock().unwrap();
+            // echo_target_on_write 确保 latest snapshot pre_visible == Some(target)，
+            // 随后由 post_write_desktop_windows 单独注入桌面列表不一致。
+            state.echo_target_on_write = true;
+            state.post_write_desktop_windows = Some(post_windows);
+        }
+        assert!(runtime.set_auto_fit_dev_enabled(true));
+        assert!(runtime.set_first_placement_enabled(true));
+        let pending = discover_new(&runtime, 30 + idx as u64, 2).expect(label);
+        runtime.auto_fit_prewrite(pending, WaitInteractionState::NoInteraction);
+
+        assert_eq!(
+            rig.windows.state.lock().unwrap().restore_no_restore_calls,
+            vec![2],
+            "{label}应拒绝成功并触发恢复"
+        );
+        assert!(rig.logger.contains("outcome=recovered"), "{label}");
+        assert!(
+            rig.logger.contains("reason=readback_postcheck_failed"),
+            "{label}"
+        );
+        assert!(runtime.lock_toast_service().latest().is_none(), "{label}");
+    }
+}
