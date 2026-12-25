@@ -30,3 +30,4 @@
 | [0017](0017-native-windows-toast-notifications.md) | 自动适配提示改用 Windows 官方通知渠道，废止自定义透明提示窗 | 已采纳，实施后置 |
 | [0018](0018-placement-priorities.md) | M3a 内部收尾，成组与基础偏好并行 | 交付顺序已由 0019 调整 |
 | [0019](0019-new-window-first.md) | 周期 001 先验证同屏新窗自动摆放，调整 0018 的交付顺序 | 已合入 [#340](https://github.com/Sprink1eT/adaptive-window-manager/pull/340) 生效 |
+| [0020](0020-first-placement.md) | 默认取舍、单独授权的空间体验与初步应用理解 | 用户合并后生效，仅补充 0019 第 2、3 条 |
