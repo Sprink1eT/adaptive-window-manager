@@ -44,7 +44,7 @@ impl Opening {
             Some(r) => [&r.app, &r.result, &r.comparison],
             None => [
                 "",
-                "尚无开窗结果",
+                "尚无自动开窗结果",
                 "仅自动处理已添加应用。试调可用于其他普通窗口。退出后清空撤销。",
             ],
         }
@@ -82,6 +82,6 @@ mod tests {
         );
         recent.clear();
         assert!(unknown.upgrade().is_none());
-        assert_eq!(&Opening::lines(None)[..2], ["", "尚无开窗结果"]);
+        assert_eq!(&Opening::lines(None)[..2], ["", "尚无自动开窗结果"]);
     }
 }

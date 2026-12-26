@@ -186,8 +186,8 @@ unsafe fn open() -> Result<(), &'static str> {
     button("移除", REMOVE, [166, 288, 90, 34])?;
     button("收起到托盘", TRAY, [384, 288, 134, 34])?;
     button("退出", EXIT, [526, 288, 86, 34])?;
-    label("最近开窗", 5, [28, 338, 86, 24], lead)?;
-    label("", RECENT_APP, [118, 339, 494, 24], body)?;
+    label("最近自动开窗", 5, [28, 338, 110, 24], lead)?;
+    label("", RECENT_APP, [142, 339, 470, 24], body)?;
     label("", RECENT_RESULT, [28, 364, 584, 26], lead)?;
     label("", COMPARISON, [28, 393, 584, 42], secondary)?;
     label("", 4, [28, 444, 584, 42], secondary)?;
@@ -404,10 +404,12 @@ unsafe fn receipt<'a>(hwnd: HWND, result: impl Into<feedback::Reply<'a>>) {
     // 忙碌提示不能替前一个操作消费它的目标。
     let origin = if REQUEST.get() { 0 } else { ORIGIN.take() };
     let changed = origin != 0 && origin != foreground();
-    let status = if changed {
-        format!("上一窗口   ·   {msg}")
-    } else {
-        msg.into()
+    let previous = if changed { "上一窗口   ·   " } else { "" };
+    let status = match result {
+        feedback::Reply::Adjusted(_) | feedback::Reply::Kept => {
+            format!("主动试调 · {previous}{msg}")
+        }
+        _ => format!("{previous}{msg}"),
     };
     text(hwnd, STATUS, &status);
     if feedback::show(HWND(origin as _), result).is_none() {
