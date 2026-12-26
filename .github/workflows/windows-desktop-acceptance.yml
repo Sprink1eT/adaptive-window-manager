@@ -49,25 +49,27 @@ jobs:
       - name: Build the unmodified main executable with embedded frontend
         working-directory: product/app/src-tauri
         run: cargo build --locked --release --bin AdaptiveWM --features tauri/custom-protocol
-      - name: Verify smart tray on a temporary desktop and checksum the tested files
+      - name: Checksum the unsigned build for offline review
         timeout-minutes: 3
         run: |
           $dir = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/AdaptiveWM-unsigned"
           Copy-Item product/app/src-tauri/target/release/AdaptiveWM.exe,product/app/SmartTray.cmd $dir
           if ((Get-AuthenticodeSignature "$dir/AdaptiveWM.exe").Status -ne 'NotSigned') { throw 'unexpected signature' }
-          ./.github/scripts/isolated-377.ps1
           $sums = Get-FileHash -Algorithm SHA256 -Path "$dir/AdaptiveWM.exe","$dir/SmartTray.cmd" |
             ForEach-Object { "$($_.Hash.ToLowerInvariant())  $(Split-Path $_.Path -Leaf)" }
           $sums | Set-Content -Encoding ascii "$dir/SHA256SUMS.txt"
-          Write-Host "Unsigned product $env:PRODUCT_SHA"
+          "Unsigned build only for $env:PRODUCT_SHA. Check the separate desktop acceptance step for its result." >> $env:GITHUB_STEP_SUMMARY
           $sums
-      - name: Keep only the unsigned portable files and checksums
+      - name: Save build only (see separate desktop check below)
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: AdaptiveWM-SmartTray-unsigned-${{ env.PRODUCT_SHA }}
+          name: AdaptiveWM-SmartTray-unsigned-build-only-${{ env.PRODUCT_SHA }}
           path: |
             ${{ runner.temp }}/AdaptiveWM-unsigned/AdaptiveWM.exe
             ${{ runner.temp }}/AdaptiveWM-unsigned/SmartTray.cmd
             ${{ runner.temp }}/AdaptiveWM-unsigned/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 7
+      - name: Independent desktop acceptance of the unsigned build
+        timeout-minutes: 3
+        run: ./.github/scripts/isolated-377.ps1

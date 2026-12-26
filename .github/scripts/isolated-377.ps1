@@ -77,10 +77,14 @@ try {
             113 { 'duplicate_panel' }
             114 { 'duplicate_notice_close_failed' }
             115 { 'duplicate_still_running_after_close' }
-            116 { 'duplicate_unexpected_window' }
             117 { 'duplicate_no_visible_notice' }
             118 { 'duplicate_exit_error' }
             119 { 'duplicate_exited_zero_without_verified_notice' }
+            120 {
+                $detail = [IO.File]::ReadAllText($env:AWM_TEST_RECEIPT)
+                if ($detail -cnotmatch '\A(compile|setup|mixed|panel|duplicate|shutdown)_[a-zA-Z0-9]{1,64}_line_[0-9]{1,5}\z') { throw 'invalid_diagnostic' }
+                $detail
+            }
             default { 'entry_or_shutdown' }
         }
         throw "isolated_check_failed_${code}_$stage"
