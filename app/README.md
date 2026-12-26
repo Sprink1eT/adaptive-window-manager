@@ -12,6 +12,16 @@
 - [wm-win](src-tauri/crates/wm-win/src/lib.rs)：Win32、DPI 和窗口操作等平台适配。
 - [wm-store](src-tauri/crates/wm-store/src/lib.rs)：SQLite 持久化和旧版数据只读导入。新库为 `adaptive-wm.db`，与旧版 `settings.json`、`profiles.db` 分开。
 
+## 单次只读预览（#361）
+
+这是独立的验收工具，正常启动适窗不会运行它。在 Windows 上从 `app/src-tauri` 执行 `cargo build --locked -p wm-win --example explorer_preview`。由用户主动打开 `target/debug/examples/explorer_preview.exe`。无需安装、管理员权限或托盘程序。
+
+1. 准备一扇未最大化的文件资源管理器窗口。点预览工具的“确定”，在 5 秒内切到想看的窗口并保持静止。取消则不采样。
+2. 查看两个等比例的外框。数字为物理像素，“左”和“上”相对当前屏幕工作区。预览只反映当时的尺寸、位置和缩放。没有内容布局证据，不保证调整后侧栏或列表完整。
+3. 关闭预览即退出。工具不应用建议，不保存样本，不读取标题、文件或屏幕内容。它不载入托盘数据库及其中的自定义名单，仅限经用户确认、内置隐私检查和系统外壳身份核对的资源管理器。独立进程的文件夹窗口、跨屏或多屏下越出工作区、状态不明及采样两端有变化时跳过。
+
+离线验证用 `cargo test --locked -p wm-win --example explorer_preview`，不启动窗口。验收时记录是否正常看到预览、原窗是否未变、是否愿意采用建议即可。不要回传个人桌面截图、窗口标识或文件信息。
+
 ## 云端 Linux 启动与预检
 
 在准备好云端工具链的实例中，先在用于执行离线检查的 Bash 会话里运行以下命令。激活失败、无法读取 Node 版本，或版本不等于 `24.15.0` 时立即退出。通过后在同一个会话继续运行检查。

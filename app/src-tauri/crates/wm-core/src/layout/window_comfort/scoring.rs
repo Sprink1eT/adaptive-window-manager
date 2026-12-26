@@ -307,9 +307,8 @@ pub(crate) fn evaluate_prepared(input: &ComfortInput, plan: PreparedPlan) -> Com
     };
     // 美观分不能推翻已经舒适的尺寸。仅在有明确可行的相反偏好时再作比较。
     let protect = hits_target(nearest.size) || (comfortable && !hits_target(best.size));
-    let chosen = if !verified && nearest.size != current {
-        best
-    } else if protect || best_score - nearest_score < MIN_SIZE_GAIN {
+    // 展示条件未知时也先比较就近修正。只超出工作区 1 px 不应强制切到预设比例。
+    let chosen = if protect || best_score - nearest_score < MIN_SIZE_GAIN {
         nearest
     } else {
         best
