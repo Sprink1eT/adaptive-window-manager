@@ -1,0 +1,143 @@
+.stage {
+  position: relative; overflow: hidden; isolation: isolate;
+  container-type: inline-size;
+  height: clamp(356px, 51vh, 502px);
+  background: var(--mist);
+}
+.landscape { display: block; width: 100%; height: 100%; }
+.stage > .landscape { position: absolute; inset: 0; z-index: -1; }
+.window, .origin { position: absolute; }
+.origin {
+  border-radius: 10px; border: 2px dotted var(--deep);
+  animation: fade 1s .28s both; opacity: .6;
+}
+@keyframes fade { to { opacity: 0; } }
+.window {
+  transition-property: left, top, width, height, min-width;
+  transition-duration: .58s;
+  transition-timing-function: cubic-bezier(.16,1,.3,1);
+}
+.tabs, .feedback {
+  position: absolute; bottom: calc(100% - 3px); display: flex;
+  font-size: var(--font-size-caption); height: 35px;
+}
+.tabs { left: 10px; gap: 3px; }
+.tabs button, .feedback {
+  display: flex; align-items: center; gap: 6px;
+  padding: 0 11px 3px; border-radius: 7px 7px 0 0;
+  color: var(--fg); background: var(--paper);
+  box-shadow: 0 0 0 1px var(--line), 0 -1px 5px var(--hover);
+}
+.tabs button:not([aria-pressed=true]) { background: color-mix(in srgb, var(--base) 83%, transparent); }
+.tabs button:hover, .tabs button[aria-pressed=true] { background: var(--paper); }
+.tabs button[aria-pressed=true] { height: 38px; position: relative; margin-top: -3px; font-weight: var(--font-weight-semibold); z-index: 2; }
+.tabs button[aria-pressed=true]::after {
+  content: ""; position: absolute; bottom: -1px; height: 5px; width: 100%; background: var(--paper);
+}
+.tile {
+  display: inline-grid; place-items: center; color: var(--pearl);
+  width: 17px; height: 17px; border-radius: 4px;
+  box-shadow: inset 0 1px 1px var(--frost), inset 0 -1px 1px var(--line);
+}
+.feedback {
+  right: 12px; padding: 0 8px 3px;
+  overflow: hidden; white-space: nowrap; pointer-events: none;
+  --travel: translateY(104%); --spread: 34px;
+  animation: peek 2.45s .22s both cubic-bezier(.22,.75,.22,1);
+}
+.feedback.words { --spread: 96px; }
+.feedback svg {
+  flex: none; width: 18px; height: 18px; background: var(--mint);
+  color: var(--pearl); border-radius: 5px; padding: 1px; stroke-width: 2.6;
+}
+.feedback path { stroke-dasharray: 24; animation: pen .36s .44s both; }
+.feedback b { font-weight: var(--font-weight-semibold); }
+@keyframes pen { from { stroke-dashoffset: 24; } to { stroke-dashoffset: 0; } }
+@keyframes peek {
+  0%,100% { transform: var(--travel); width: 34px; opacity: 0; }
+  13%,89% { transform: translateY(0); width: 34px; opacity: 1; }
+  26%,77% { transform: translateY(0); width: var(--spread); opacity: 1; }
+}
+.dummy {
+  position: relative; height: 100%; overflow: hidden;
+  display: flex; flex-direction: column;
+  background: var(--paper); border-radius: 9px;
+  box-shadow: 0 18px 38px -6px var(--shade), 0 5px 12px var(--shade), 0 0 0 1px var(--line);
+  font-size: var(--font-size-caption);
+}
+.bar, .photoHeading, .files div { display: flex; align-items: center; gap: 8px; }
+.bar { min-height: 34px; padding: 0 13px; }
+.bar i, .photoHeading span { margin-right: auto; }
+.bar > svg { width: 13px; margin-left: 10px; }
+.album, .notes, .files {
+  background: var(--base); flex: 1; min-height: 0;
+  margin: 0 4px 4px; border-radius: 6px; overflow: hidden;
+  padding: clamp(10px, 2cqw, 23px);
+  display: flex; flex-direction: column; gap: 1.3cqw;
+}
+.dummy strong { font-size: clamp(var(--font-size-body),2cqw,var(--font-size-title)); }
+.photoHeading { gap: 12px; }
+.photoHeading span, .files span { color: var(--quiet); }
+.photos { display: grid; grid-template-columns: repeat(3,1fr); gap: 1cqw; flex: 1; min-height: 0; }
+.photos > div { min-height: 0; display: flex; flex-direction: column; gap: 6px; }
+.photos svg { flex: 1; min-height: 0; border-radius: 5px; overflow: hidden; }
+.notes, .files { font-size: var(--font-size-readout-small); }
+.files div { border-bottom: 1px solid var(--line); padding: 4px 0; }
+.files span { margin-left: auto; }
+.files svg { color: var(--sand); }
+.flush .tabs {
+  top: calc(100% - 3px); bottom: auto;
+}
+.flush .tabs button, .flush .feedback { border-radius: 0 0 7px 7px; padding-block: 3px 0; }
+.flush .tabs button[aria-pressed=true] { margin: 0; }
+.flush .tabs button[aria-pressed=true]::after { top: -1px; }
+.flush .feedback { top: calc(100% - 3px); bottom: auto; --travel: translateY(-104%); }
+.actions, .pair { display: flex; align-items: center; gap: 10px; }
+.actions { padding: 18px 22px; justify-content: space-between; }
+.readout span { margin-left: 12px; font: var(--font-size-readout-small) var(--font-family-readout); color: var(--quiet); }
+.readout p { margin-top: 4px; }
+@container (max-width: 755px) {
+  .tabs { left: 4px; }
+  .tabs button { padding-inline: 7px; gap: 4px; }
+
+  .feedback { right: 4px; }
+}
+@container (max-width: 670px) {
+  .window { min-width: min(300px, 90%); left: 50% !important; transform: translateX(-50%); }
+  .window.fitted { min-width: min(390px, 96%); }
+
+  .origin { display: none; }
+  .tabs button { padding-inline: 5px; }
+}
+@container (max-width: 345px) {
+  .tabs button .tile { display: none; }
+}
+@container (max-width: 300px) {
+  .window { min-width: calc(100% - 10px); }
+  .tabs button { padding-inline: 3px; }
+}
+@media (max-width: 930px) {
+  .actions { padding: 14px; flex-wrap: wrap; }
+  .pair { margin-left: auto; }
+}
+@media (max-width: 610px) {
+  .stage { height: 340px; }
+  .actions { gap: 16px; }
+  .pair { width: 100%; }
+  .pair .primary { flex: 1; }
+  .readout p { font-size: var(--font-size-caption); }
+}
+@keyframes still { 0%,95% { opacity: 1; } 100% { opacity: 0; } }
+:root[data-motion=reduce] * { transition: none; animation: none; }
+:root[data-motion=reduce] .origin { display: none; }
+:root[data-motion=reduce] .feedback { animation: still 2s both; }
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important; animation: none !important; }
+  .origin { display: none; }
+  .feedback { animation: still 2s both !important; }
+}
+@media (forced-colors: active) {
+  button { border: 1px solid ButtonText; }
+  [aria-current], [aria-pressed=true], .toggle[aria-checked=true] { outline: 2px solid Highlight; }
+  .lens { background: ButtonText; backdrop-filter: none; }
+}

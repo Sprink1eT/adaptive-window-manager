@@ -12,6 +12,14 @@
 - [wm-win](src-tauri/crates/wm-win/src/lib.rs)：Win32、DPI 和窗口操作等平台适配。
 - [wm-store](src-tauri/crates/wm-store/src/lib.rs)：SQLite 持久化和旧版数据只读导入。新库为 `adaptive-wm.db`，与旧版 `settings.json`、`profiles.db` 分开。
 
+## 前端交互预览（#380）
+
+在 `app/` 下安装锁定依赖后运行 `npm run dev`，访问 [preview.html](http://localhost:1420/preview.html)。也可以在该目录运行 `npm run build:preview -- /path/to/preview.html`，换成仓库外未使用的文件名。生成的单文件可离线打开，不需要安装或运行适窗。常规构建继续使用原入口，不打包样片。
+
+- 相册演示试调和撤销，文件演示保持原样。笔记默认只允许手动试调。在应用管理中允许笔记后，选中笔记并模拟重新打开。暂停后再试，窗口应保持打开时的样子。切换贴签保留各自的状态，重开才丢弃对应旧窗口的撤销记录。收起外壳可从模拟托盘返回，刷新重置。
+- 详情控件可选「一笔轻勾」或「这样就好」。重播只展示反馈的外观，勾选贴顶后改从下边缘出现。设置中的玻璃是网页光影模拟，可关闭。背景、插画、圆角和贴顶方向仍可调整。
+- [交互界面](ui/src/preview/Shell.tsx)只读视图状态、发出操作意图。[模拟器](ui/src/preview/model.ts)使用预设目标矩形和固定显示条件，小画面为方便操作会放大示意窗。样片不执行真实算法，不保存权限，不调用 IPC，不监听桌面或键盘。正式接线前需核对[契约](../docs/tasks/77-ipc-contract.md)，由 Rust 返回判断和可撤销状态，并在执行前核验授权及窗口身份。网页中的模拟开关不具备授权效力。
+
 ## 智能托盘（#375）
 
 在 Windows 上，将 [SmartTray.cmd](SmartTray.cmd) 与本次构建的 `AdaptiveWM.exe` 放在同一目录。先退出其他适窗实例，双击 **SmartTray.cmd** 打开智能托盘。右键托盘图标选「退出」后，才能切换到普通模式。
