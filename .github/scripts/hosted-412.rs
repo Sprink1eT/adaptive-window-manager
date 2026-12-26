@@ -36,8 +36,10 @@ fn check() -> Result<(), i32> {
     if !verify() {
         return Err(122);
     }
+    // 前台有变化就停止，绝不把校准对象改成临时来到前台的其他窗口。
+    let raw = env("AWM_TEST_HWND").parse::<usize>().map_err(|_| 122)?;
     if env("AWM_TEST_CASE") == "3" {
-        return match measure::select() {
+        return match measure::stable(raw) {
             Err(reason) if reason.starts_with("隐私或保护窗口") => {
                 println!("privacy_skipped");
                 Ok(())
@@ -45,7 +47,7 @@ fn check() -> Result<(), i32> {
             _ => Err(127),
         };
     }
-    let selected = measure::select().map_err(|s| {
+    let selected = measure::stable(raw).map_err(|s| {
         if s.contains("核实窗口的显示保护") {
             130
         } else if s.contains("标题栏样式") {

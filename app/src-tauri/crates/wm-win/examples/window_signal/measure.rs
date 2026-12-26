@@ -122,7 +122,7 @@ pub fn select() -> Result<Selection, &'static str> {
     stable(target::foreground())
 }
 
-fn stable(raw: usize) -> Result<Selection, &'static str> {
+pub(super) fn stable(raw: usize) -> Result<Selection, &'static str> {
     let tick = input_tick()?;
     let first = sample(raw)?;
     thread::sleep(Duration::from_millis(120));
@@ -217,12 +217,13 @@ impl Selection {
         if sent.0 == 0 || start.elapsed() > LIMIT || result != 0 {
             return Err(UNKNOWN);
         }
-        if self != sample(self.target.raw)?
-            || self.metrics()? != seed
-            || tick != input_tick()?
+        // 已发消息后不再透出“未询问”的前置提示。
+        if sample(self.target.raw).as_ref() != Ok(&self)
+            || self.metrics() != Ok(seed)
+            || input_tick() != Ok(tick)
             || target::foreground() != self.target.raw
         {
-            return Err(STALE);
+            return Err("已询问一次，随后无法确认窗口状态仍一致，未采用回复。");
         }
         let a = seed.ptMinTrackSize;
         let b = data.ptMinTrackSize;
