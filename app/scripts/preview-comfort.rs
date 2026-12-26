@@ -1,10 +1,13 @@
-//! 独立网页的内存接口。只把模拟几何提交给现有纯逻辑，不接触应用身份和桌面。
+//! 独立网页的内存接口。只提交模拟几何和示例应用自己声明的范围，不接触真实桌面。
 use std::cell::Cell;
 use wm_core::{
     frame_geometry::Rect,
-    layout::window_comfort::{
-        evaluate_window_comfort, ComfortInput, DecisionKind, DisplayConstraints,
-        EvidenceSufficiency,
+    layout::{
+        window_comfort::{
+            evaluate_window_comfort, ComfortInput, DecisionKind, DisplayConstraints,
+            EvidenceSufficiency, SizeBand, VerifiedDisplayConstraints,
+        },
+        Size,
     },
 };
 
@@ -22,7 +25,31 @@ pub extern "C" fn recommend(
     y: i32,
     width: i32,
     height: i32,
+    supplied: i32,
+    min_w: i32,
+    min_h: i32,
+    from_w: i32,
+    from_h: i32,
+    to_w: i32,
+    to_h: i32,
 ) -> *const [i32; 5] {
+    // 缺项或冲突时不退回外框建议，避免演示“明知放不下仍然调整”。
+    let display_constraints = match supplied {
+        0 if [min_w, min_h, from_w, from_h, to_w, to_h] == [0; 6] => DisplayConstraints::Unknown,
+        1 if min_w <= from_w && min_h <= from_h => {
+            let size = |width, height| Size { width, height };
+            DisplayConstraints::Verified(VerifiedDisplayConstraints {
+                min_usable: size(min_w, min_h),
+                max_useful: None,
+                preferred_band: Some(SizeBand {
+                    min: size(from_w, from_h),
+                    max: size(to_w, to_h),
+                }),
+                coupled_options: Vec::new(),
+            })
+        }
+        _ => return std::ptr::null(),
+    };
     let Ok(result) = evaluate_window_comfort(&ComfortInput {
         work_area: Rect {
             x: 0,
@@ -38,18 +65,24 @@ pub extern "C" fn recommend(
         },
         dpi,
         app_min_size: None,
-        display_constraints: DisplayConstraints::Unknown,
+        display_constraints,
         preference: Default::default(),
     }) else {
         return std::ptr::null();
     };
-    if result.evidence != EvidenceSufficiency::InsufficientVisualOnly {
+    let supported = match result.evidence {
+        EvidenceSufficiency::InsufficientVisualOnly => supplied == 0,
+        EvidenceSufficiency::Sufficient => supplied == 1,
+        EvidenceSufficiency::Conflicting => false,
+    };
+    if !supported {
         return std::ptr::null();
     }
     let kind = match result.decision {
         DecisionKind::KeepOriginal => 1,
         DecisionKind::AdjustPositionOnly => 2,
-        DecisionKind::VisualSuggestionOnly => 3,
+        DecisionKind::VisualSuggestionOnly if supplied == 0 => 3,
+        DecisionKind::AdjustSizeAndPosition if supplied == 1 => 3,
         _ => return std::ptr::null(),
     };
     let r = result.recommended_frame;

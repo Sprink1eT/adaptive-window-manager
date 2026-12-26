@@ -31,7 +31,7 @@ export function sizeText(size: Size) {
 export function Setup({ scene: s, send }: { scene: Scene; send: Dispatch<Action> }) {
   const [expanded, expand] = useState(false);
   const { area } = s;
-  const { form, opening } = s.windows[s.active];
+  const { form, opening, layout } = s.windows[s.active];
   const screen = Object.entries(screens).find(([, preset]) =>
     preset.width === area.width && preset.height === area.height)?.[0];
   const display = (change: Partial<typeof area>) => send({ type: "display", area: { ...area, ...change } });
@@ -60,6 +60,21 @@ export function Setup({ scene: s, send }: { scene: Scene; send: Dispatch<Action>
         <Icon name="settings" size={15}/>{expanded ? "收起" : "细调"}
       </button>
     </div>
+    {layout && <div className="fileSettings">
+      <label>侧栏
+        <select value={layout.wide ? "wide" : "normal"} onChange={e =>
+          send({ type: "layout", layout: { ...layout, wide: e.target.value === "wide" } })}>
+          <option value="normal">常规</option><option value="wide">加宽</option>
+        </select>
+      </label>
+      <div role="group" aria-label="提供给算法的信息">
+        {[false, true].map(supplied =>
+          <button key={String(supplied)} aria-pressed={supplied === layout.supplied}
+            onClick={() => send({ type: "layout", layout: { ...layout, supplied } })}>
+            {supplied ? "应用提供布局" : "仅看外框"}
+          </button>)}
+      </div>
+    </div>}
     <div className={"geometry" + (expanded ? " open" : "")} id="geometry" onFocus={() => expand(true)}>
       <div>
         <Pixels name="工作区宽" value={area.width} min={640} max={7680} change={width => display({ width })}/>

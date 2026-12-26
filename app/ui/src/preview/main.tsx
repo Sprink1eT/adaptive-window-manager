@@ -6,6 +6,7 @@ import "./shell.css";
 import "./setup.css";
 import "./group.css";
 import "./stage.css";
+import "./files.css";
 import "./trip.css";
 import "./signal.css";
 import "./glass.css";

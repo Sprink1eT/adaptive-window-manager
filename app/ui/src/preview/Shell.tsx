@@ -130,19 +130,21 @@ export function Shell({ scene, send }: { scene: Scene; send: Dispatch<Action> })
         </div>
       </> : page === "apps" ? <>
         <h2>允许新窗口自动调整</h2>
-        <p>已开启 {count} 个应用。新窗口的建议宽高、工作区和缩放都与认可记录相符时，才自动调整。</p>
+        <p>已开启 {count} 个应用。建议宽高、工作区和缩放都与认可记录相符时，才自动调整。文件示例还要匹配侧栏和布局来源。</p>
         <div className="panel">{apps.map(id => {
-          const { approval, proposal } = scene.windows[id];
+          const { approval, proposal, layout } = scene.windows[id];
           const name = samples[id].title;
-          const changed = approval && proposal && !matches(approval, scene.area, proposal.frame);
+          const changed = approval && proposal && !matches(approval, scene.area, proposal.frame, layout);
           return <div className="row appRule" key={id}>
             <Tile id={id}/>
             <div>
               <strong>{name}</strong>
-              <small>{!approval?.enabled ? "仅手动试调" : scene.paused ? "已允许，当前暂停" : changed ? "待重新认可" : "已允许自动调整"}</small>
+              <small>{!proposal ? "暂无可用建议" : !approval?.enabled ? "仅手动试调" : scene.paused ? "已允许，当前暂停" : changed ? "待重新认可" : "已允许自动调整"}</small>
               {approval && <p>已认可 {sizeText(approval.size)} · 工作区 {sizeText(approval.area)} · {approval.area.scale}%</p>}
+              {approval?.layout && <p>认可条件 · {approval.layout.wide ? "加宽" : "常规"}侧栏 · {approval.layout.supplied ? "应用提供布局" : "仅看外框"}</p>}
               {!proposal ? <p>暂时无法判断，保留原样</p> : (!approval || changed) &&
                 <p>当前建议 {sizeText(proposal.frame)} · 工作区 {sizeText(scene.area)} · {scene.area.scale}%</p>}
+              {changed && layout && <p>本次条件 · {layout.wide ? "加宽" : "常规"}侧栏 · {layout.supplied ? "应用提供布局" : "仅看外框"}</p>}
               {changed && <button className="renew" aria-label={(approval.enabled ? "重新认可" : "认可并开启") + name} onClick={() => send({ type: "approve", id })}>
                 {approval.enabled ? "重新认可" : "认可并开启"}
               </button>}
@@ -193,7 +195,7 @@ export function Shell({ scene, send }: { scene: Scene; send: Dispatch<Action> })
         </div>
       </>}
       <footer>{page === "group" ? "点色块或滚轮切换，拖标题栏试贴边 · 反馈是预设示例，不读取真实窗口" :
-        "只模拟窗口外框 · 不读取或操作真实窗口，无法判断内容是否完整 · 刷新后重置"}</footer>
+        "仅文件示例可提供自身布局 · 不读取或操作真实窗口 · 刷新后重置"}</footer>
     </main>
   </div>;
 }

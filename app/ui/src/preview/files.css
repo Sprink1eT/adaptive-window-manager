@@ -1,0 +1,50 @@
+/* 小屏按内容撑开，避免说明展开后主操作落在容器裁切区。 */
+.demo:has(.fileSettings) { flex: none; }
+.fileSettings, .fileSettings label, .fileSettings div, .fileResult {
+  display: flex; align-items: center; gap: 9px;
+}
+.fileSettings { flex-wrap: wrap; gap: 12px 22px; margin-top: 10px; color: var(--quiet); }
+.fileSettings div { background: var(--hover); border-radius: 8px; padding: 3px; gap: 2px; }
+.fileSettings button { padding: 6px 11px; }
+.fileSettings button[aria-pressed=true] { color: var(--fg); background: var(--base); box-shadow: var(--lift); }
+.fileResult {
+  padding: 11px 19px; gap: 5px 20px; flex-wrap: wrap;
+  font-size: var(--font-size-readout-small); border-bottom: 1px solid var(--line);
+}
+.fileResult span { color: var(--quiet); font-variant-numeric: tabular-nums; }
+.fileResult details { margin-left: auto; }
+.fileResult summary { cursor: pointer; width: fit-content; margin-left: auto; }
+.fileResult p { margin-top: 5px; }
+.fileResult details[open] { width: 100%; }
+.fileResult details[open] summary { margin-left: 0; }
+.fileWindow {
+  position: absolute; top: 0; left: 0; width: calc(100% / var(--zoom));
+  height: calc(100% / var(--zoom)); display: grid; grid-template-rows: max-content 1fr;
+  transform: scale(var(--zoom)); transform-origin: top left; overflow: hidden;
+  background: var(--base); white-space: nowrap; font-size: var(--font-size-title);
+}
+.fileTitle {
+  display: flex; align-items: center; padding: 0 24px; gap: 18px;
+  background: var(--paper); font-weight: var(--font-weight-semibold);
+}
+.fileTitle .tile { width: 23px; height: 23px; border-radius: 6px; }
+.fileTitle svg:first-of-type { margin-left: auto; }
+.fileTitle svg { margin-left: 16px; }
+.fileBody { display: grid; grid-template-columns: var(--side) minmax(var(--minimum), 1fr); }
+.fileSide { padding: 8px 10px; background: color-mix(in srgb, var(--lake) 10%, var(--base)); }
+.fileSide > * { display: flex; align-items: center; padding: 11px 15px; gap: 12px; }
+.fileSide b { background: var(--hover); border-radius: 8px; font-weight: var(--font-weight-semibold); }
+.fileTable > div {
+  display: grid; align-items: center; grid-template-columns: var(--tracks); height: var(--row);
+  border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums;
+}
+.fileTable > div:first-child, .fileSide span { color: var(--quiet); }
+.fileTable > div:first-child { background: var(--paper); }
+.fileTable span { padding: 0 12px; display: flex; align-items: center; gap: 13px; }
+.fileTable span:first-child { padding-left: 25px; }
+.fileTable svg { color: var(--sand); }
+@container demonstration (max-width: 570px) {
+  .fileSettings { gap: 6px 12px; }
+  .fileSettings button { padding: 6px 8px; }
+  .fileResult { padding-inline: 14px; }
+}

@@ -3,6 +3,7 @@ import { Signal } from "./Signal";
 import { Icon } from "./Icon";
 import { Landscape } from "./Landscape";
 import { Setup, sizeText } from "./Setup";
+import { FileResult, FileWindow } from "./FileWindow";
 import { Content, Tile } from "./Sample";
 import { message, samples, type Action, type Feedback, type Scene } from "./model";
 import type { Frame } from "./comfort";
@@ -18,7 +19,7 @@ type StageProps = {
 export function Stage({ scene: s, dispatch, style, replay, review }: StageProps) {
   const id = s.active;
   const { area } = s;
-  const { opening, applied } = s.windows[id];
+  const { opening, applied, layout, proposal } = s.windows[id];
   const current = applied?.frame ?? opening;
   const position = (axis: "x" | "y") => applied?.kind === "move" && opening[axis] !== current[axis]
     ? opening[axis] + " → " + current[axis] : current[axis];
@@ -45,7 +46,8 @@ export function Stage({ scene: s, dispatch, style, replay, review }: StageProps)
 
   // 从设置或托盘返回不重播过去的判断。只有当次操作和显式示例会浮出反馈。
   const opened = useRef(s.serial);
-  const animated = s.serial !== opened.current && ["manual", "auto", "keep"].includes(s.result);
+  const animated = s.serial !== opened.current && ["manual", "auto", "keep"].includes(s.result)
+    && !(layout && !layout.supplied && s.result === "keep");
   const label = replay ? "这样就好" : s.result === "keep" ? "保留原样"
     : applied?.kind === "move" ? "仅移动" : s.result === "auto" ? "已调整" : "已试调";
   const feedbackKey = s.serial + "-" + replay;
@@ -66,14 +68,17 @@ export function Stage({ scene: s, dispatch, style, replay, review }: StageProps)
           <div className="frame" style={pos(current)}>
             {!detached && rail}
             <div className="window" aria-hidden="true">
-              <div className="bar"><Tile id={id}/>{samples[id].title}<i/><Icon name="min"/><Icon name="max"/><Icon name="close"/></div>
-              <Content id={id}/>
+              {layout ? <FileWindow layout={layout} zoom={(ratio || 1) * area.scale / 100}/> : <>
+                <div className="bar"><Tile id={id}/>{samples[id].title}<i/><Icon name="min"/><Icon name="max"/><Icon name="close"/></div>
+                <Content id={id}/>
+              </>}
             </div>
           </div>
         </div>
       </section>
     </div>
     {detached && rail}
+    {layout && <FileResult layout={layout} scale={area.scale} current={current} proposal={proposal}/>}
     <div className="actions">
       <div className="readout" role="status">
         <strong>{samples[id].title}</strong>
@@ -83,7 +88,7 @@ export function Stage({ scene: s, dispatch, style, replay, review }: StageProps)
       </div>
       <div className="pair">
         <button className="secondary" disabled={!applied} onClick={() => dispatch({ type: "undo" })}><Icon name="undo"/>撤销</button>
-        <button className="primary" onClick={() => dispatch({ type: "fit" })}><Icon name="fit"/>试调当前窗口</button>
+        <button className="primary" disabled={!!layout?.supplied && !proposal} onClick={() => dispatch({ type: "fit" })}><Icon name="fit"/>试调当前窗口</button>
       </div>
     </div>
   </>;

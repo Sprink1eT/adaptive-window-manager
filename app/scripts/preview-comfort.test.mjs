@@ -33,3 +33,39 @@ test("主线竖屏相邻像素输入分别计算，未授权时重开不执行�
   assert.equal(kept.result, "keep");
   assert.equal(kept.windows.album.applied, null);
 });
+
+test("文件页说明布局后只补缺口。布局变更不能沿用同宽高认可，空间不足不回退", () => {
+  const { initial, simulate } = simulator(evaluate);
+  const files = simulate(initial, { type: "switch", id: "files" });
+  const layout = (scene, wide) => simulate(scene, { type: "layout", layout: { wide, supplied: true } });
+  const original = files.windows.files.opening;
+  assert.equal(files.windows.files.proposal.kind, "keep");
+  const normal = layout(files, false);
+  assert.equal(normal.windows.files.proposal.kind, "keep");
+  assert.equal(simulate(normal, { type: "reopen" }).result, "changed");
+  const wide = layout(normal, true);
+  const resized = simulate(wide, { type: "fit" });
+  assert.deepEqual(resized.windows.files.applied.frame, { ...original, width: 1060 });
+  assert.equal(simulate(resized, { type: "fit" }).result, "keep");
+  assert.equal(simulate(resized, { type: "undo" }).windows.files.applied, null);
+  const small = simulate(wide, { type: "form", form: "小窗" });
+  assert.equal(small.windows.files.proposal.frame.width, 1124);
+  assert.equal(small.windows.files.proposal.frame.height, 592);
+  const approved = simulate(wide, { type: "approve", id: "files" });
+  assert.equal(simulate(approved, { type: "reopen" }).result, "auto");
+  const rescale = scale => simulate(approved, { type: "display", area: { ...files.area, scale } });
+  assert.equal(rescale(125).windows.files.proposal.frame.width, 1325);
+  const cramped = rescale(175);
+  assert.equal(cramped.windows.files.proposal, null);
+  for (const type of ["fit", "reopen"]) assert.equal(simulate(cramped, { type }).result, "unknown");
+});
+
+test("不完整或矛盾的展示范围，不能退回仅凭外框给建议", () => {
+  const { area, windows } = simulator(evaluate).initial;
+  const required = { width: 900, height: 450 };
+  const to = { width: 1100, height: 600 };
+  assert.equal(evaluate(area, windows.files.opening, { required, to }), null);
+  for (const width of [0, 899, 1101, Number.NaN, 2 ** 32 + 950]) {
+    assert.equal(evaluate(area, windows.files.opening, { required, from: { width, height: 500 }, to }), null);
+  }
+});
