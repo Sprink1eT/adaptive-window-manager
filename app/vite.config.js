@@ -1,5 +1,6 @@
 import { defineConfig } from "vitest/config";
 import react from "@vitejs/plugin-react";
+import { previewComfort } from "./scripts/preview-comfort.mjs";
 import { tokens } from "./ui/tokens.ts";
 import { themeCss } from "./ui/src/theme.ts";
 
@@ -18,7 +19,7 @@ const themeStyles = {
 // 前端源码统一放 ui/，构建产物交给 Tauri 作为 frontendDist（../ui/dist）。
 export default defineConfig({
   root: "ui",
-  plugins: [react(), themeStyles],
+  plugins: [react(), themeStyles, previewComfort],
   clearScreen: false,
   server: {
     port: 1420,

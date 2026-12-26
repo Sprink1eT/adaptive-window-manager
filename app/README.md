@@ -12,13 +12,20 @@
 - [wm-win](src-tauri/crates/wm-win/src/lib.rs)：Win32、DPI 和窗口操作等平台适配。
 - [wm-store](src-tauri/crates/wm-store/src/lib.rs)：SQLite 持久化和旧版数据只读导入。新库为 `adaptive-wm.db`，与旧版 `settings.json`、`profiles.db` 分开。
 
-## 前端交互预览（#380）
+## 前端交互预览（#380、#383）
 
-在 `app/` 下安装锁定依赖后运行 `npm run dev`，访问 [preview.html](http://localhost:1420/preview.html)。也可以在该目录运行 `npm run build:preview -- /path/to/preview.html`，换成仓库外未使用的文件名。生成的单文件可离线打开，不需要安装或运行适窗。常规构建继续使用原入口，不打包样片。
+拿到单文件 HTML 后，可直接用支持 WebAssembly 的现代浏览器离线打开。无需安装适窗、运行本地服务器或连接 Windows。刷新会重置全部模拟窗口和认可记录。
 
-- 相册演示试调和撤销，文件演示保持原样。笔记默认只允许手动试调。在应用管理中允许笔记后，选中笔记并模拟重新打开。暂停后再试，窗口应保持打开时的样子。切换贴签保留各自的状态，重开才丢弃对应旧窗口的撤销记录。收起外壳可从模拟托盘返回，刷新重置。
-- 详情控件可选「一笔轻勾」或「这样就好」。重播只展示反馈的外观，勾选贴顶后改从下边缘出现。设置中的玻璃是网页光影模拟，可关闭。背景、插画、圆角和贴顶方向仍可调整。
-- [交互界面](ui/src/preview/Shell.tsx)只读视图状态、发出操作意图。[模拟器](ui/src/preview/model.ts)使用预设目标矩形和固定显示条件，小画面为方便操作会放大示意窗。样片不执行真实算法，不保存权限，不调用 IPC，不监听桌面或键盘。正式接线前需核对[契约](../docs/tasks/77-ipc-contract.md)，由 Rust 返回判断和可撤销状态，并在执行前核验授权及窗口身份。网页中的模拟开关不具备授权效力。
+- 切换相册、笔记和文件贴签，点「试调当前窗口」。默认工作区下可分别看到改大小、只移动和保持原样。试调后可撤销，重复试调时保留上一次有效撤销。关闭外壳可从模拟托盘返回。
+- 可选工作区形状、缩放和初始窗口，也能点「细调」输入物理像素。左、上相对工作区。改动初始窗口只重置该窗，改工作区或缩放会重置整屏试调。切到竖屏、125%、下方横窗，即可对照 [#379](https://github.com/Sprink1eT/adaptive-window-manager/issues/379) 的例子。工作区 970 × 1860，左 62、上 1115，宽 713，高 399 时主线建议 620 × 1413，改为 400 时保持原样。
+- 「模拟重新打开」按初始外框重新判断。相册和文件带有初始模拟认可，笔记默认只允许手动试调。在「应用管理」里核对建议宽高、工作区和缩放后，可认可、停用或重新认可。条件不符就保留打开时的外框，不弹窗。每款应用只保留一组认可，不记位置。暂停不清除认可，也不阻止手动试调。网页对仅移动也核对全部条件，比智能托盘的仅移动规则更保守。
+- 标题栏可选「一笔轻勾」和「这样就好」。重播只演示反馈样式，实际判断会区分试调、移动和保持。在初始窗口中选择「贴顶」可看下沿反馈。设置中可切换深浅、减少动态效果或关闭模拟玻璃。
+
+**构建样片**时，需备好锁定的 npm 依赖、Rust 工具链及 `wasm32-unknown-unknown` 目标。在 `app/` 下运行 `npm run dev`，访问 [preview.html](http://localhost:1420/preview.html)。也可运行 `npm run build:preview -- /path/to/preview.html`，换成仓库外未使用的文件名。运行 `npm run test:preview` 可离线验证实际计算和竖屏例子。常规 `npm test` 和 `npm run build` 不需要 Wasm 目标，正式构建不包含样片。
+
+[预览专用构建脚本](scripts/preview-comfort.mjs)用 rustc 直接编译零依赖的 wm-core 和[独立入口](scripts/preview-comfort.rs)，把 Wasm 嵌入页面。[模拟器](ui/src/preview/model.ts)每次试调和符合条件的重开都调用主线 [evaluate_window_comfort](src-tauri/crates/wm-core/src/layout/window_comfort/mod.rs)。只比较外框、工作区和缩放，展示条件未知，不能推断真实应用的内容是否完整。网页不接 IPC，不监听桌面或系统键盘，不保存真实权限。
+
+[启动入口](src-tauri/src/main.rs)在 `--smart-tray` 模式下直接运行智能托盘，不启动 Tauri 前端。常规 Tauri 状态不能代表智能托盘的应用授权、暂停与撤销，正式接线前需先明确这些只读状态的来源，再依照 [IPC 契约](../docs/tasks/77-ipc-contract.md)核对授权、窗口身份及可撤销状态。
 
 ## 智能托盘（#375）
 

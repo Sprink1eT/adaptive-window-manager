@@ -2,7 +2,8 @@ import { useEffect, type Dispatch, useState, type CSSProperties } from "react";
 import { setForceReducedMotion, setThemeMode } from "../theme";
 import { Icon } from "./Icon";
 import { Stage, Tile } from "./Stage";
-import { apps, samples, type Action, type Scene, type Feedback } from "./model";
+import { sizeText } from "./Setup";
+import { apps, matches, samples, type Action, type Scene, type Feedback } from "./model";
 
 const pages = { preview: "窗口体验", apps: "应用管理", settings: "设置" };
 type Page = keyof typeof pages;
@@ -35,7 +36,6 @@ function Toggle({ name, on, change }: { name: string; on: boolean; change: () =>
 
 export function Shell({ scene, send }: { scene: Scene; send: Dispatch<Action> }) {
   const [page, go] = useState<Page>("preview");
-  const [top, setTop] = useState(false);
   const [style, setStyle] = useState<Feedback>("这样就好");
   const [theme, setTheme] = useState<keyof typeof themeNames>("跟随系统");
   const [reduce, setReduce] = useState(false);
@@ -43,7 +43,7 @@ export function Shell({ scene, send }: { scene: Scene; send: Dispatch<Action> })
   const [hidden, setHidden] = useState(false);
   const [expanded, expand] = useState(false);
   const [replay, setReplay] = useState(0);
-  const count = apps.filter(id => scene.approved[id]).length;
+  const count = apps.filter(id => scene.windows[id].approval?.enabled).length;
 
   useEffect(() => {
     setThemeMode(themeNames[theme]);
@@ -101,23 +101,39 @@ export function Shell({ scene, send }: { scene: Scene; send: Dispatch<Action> })
       {page === "preview" ? <>
         <div className="demo">
           <Stage scene={scene} dispatch={action => { setReplay(0); send(action); }}
-            top={top} style={style} replay={replay}/>
+            style={style} replay={replay} review={() => switchPage("apps")}/>
         </div>
         <div className="detail">
           <strong>标题栏反馈</strong>
           {feedback}
           <button className="replay" onClick={() => setReplay(n => n + 1)}><Icon name="replay"/>重播示例</button>
-          <label><input type="checkbox" checked={top} onChange={() => { setTop(!top); setReplay(n => n + 1); }}/>窗口贴顶</label>
+          <p>贴顶时移到下沿，窄窗只显示图标</p>
         </div>
       </> : page === "apps" ? <>
         <h2>允许新窗口自动调整</h2>
-        <p>已允许 {count} 个应用。下次打开时，只有显示条件和认可的尺寸匹配，才自动改大小。</p>
-        <div className="panel">{apps.map(id => <div className="row" key={id}>
-          <Tile id={id}/>
-          <div><strong>{samples[id].title}</strong><p>{!scene.approved[id] ? "仅手动试调" : scene.paused ? "已允许，当前暂停" : "已允许自动调整"} · {samples[id].after[2]} × {samples[id].after[3]}</p></div>
-          <button className="secondary" aria-label={"查看" + samples[id].title + "窗口"} onClick={() => { send({ type: "switch", id }); switchPage("preview"); }}>查看窗口</button>
-          <Toggle name={samples[id].title + "自动调整"} on={scene.approved[id]} change={() => send({ type: "approve", id })}/>
-        </div>)}</div>
+        <p>已开启 {count} 个应用。新窗口的建议宽高、工作区和缩放都与认可记录相符时，才自动调整。</p>
+        <div className="panel">{apps.map(id => {
+          const { approval, proposal } = scene.windows[id];
+          const name = samples[id].title;
+          const changed = approval && proposal && !matches(approval, scene.area, proposal.frame);
+          return <div className="row appRule" key={id}>
+            <Tile id={id}/>
+            <div>
+              <strong>{name}</strong>
+              <small>{!approval?.enabled ? "仅手动试调" : scene.paused ? "已允许，当前暂停" : changed ? "待重新认可" : "已允许自动调整"}</small>
+              {approval && <p>已认可 {sizeText(approval.size)} · 工作区 {sizeText(approval.area)} · {approval.area.scale}%</p>}
+              {!proposal ? <p>暂时无法判断，保留原样</p> : (!approval || changed) &&
+                <p>当前建议 {sizeText(proposal.frame)} · 工作区 {sizeText(scene.area)} · {scene.area.scale}%</p>}
+              {changed && <button className="renew" aria-label={(approval.enabled ? "重新认可" : "认可并开启") + name} onClick={() => send({ type: "approve", id })}>
+                {approval.enabled ? "重新认可" : "认可并开启"}
+              </button>}
+            </div>
+            <button className="secondary" aria-label={"查看" + name + "窗口"} onClick={() => { send({ type: "switch", id }); switchPage("preview"); }}>查看窗口</button>
+            {approval ? <Toggle name={name + "自动调整"} on={approval.enabled} change={() => send({ type: "toggle", id })}/> :
+              <button className="secondary" aria-label={"认可并开启" + name} disabled={!proposal} onClick={() => send({ type: "approve", id })}>认可并开启</button>}
+          </div>;
+        })}</div>
+        <p className="scopeHint">认可只影响以后打开的模拟窗口，不会改动当前窗口。每个应用只保留一组认可记录。</p>
       </> : <>
         <h2>外观</h2>
         <div className="panel">
@@ -148,7 +164,7 @@ export function Shell({ scene, send }: { scene: Scene; send: Dispatch<Action> })
           </div>
         </div>
       </>}
-      <footer>模拟数据 · 不读取或调整真实窗口，刷新后重置</footer>
+      <footer>只模拟窗口外框 · 不读取或操作真实窗口，无法判断内容是否完整 · 刷新后重置</footer>
     </main>
   </div>;
 }

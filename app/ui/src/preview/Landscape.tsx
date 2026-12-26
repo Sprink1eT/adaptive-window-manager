@@ -25,7 +25,7 @@ export function Landscape({ scene }: { scene: Scene }) {
   const coast = scene === "coast";
   const sunset = scene === "dusk";
   const sunX = desk ? 824 : coast ? 476 : sunset ? 400 : 620;
-  return <svg className="landscape" aria-hidden="true" viewBox="0 0 1000 480" preserveAspectRatio={desk ? "none" : "xMidYMid slice"}>
+  return <svg className="landscape" aria-hidden="true" viewBox="0 0 1000 480" preserveAspectRatio={desk ? "xMaxYMid slice" : "xMidYMid slice"}>
     <defs>
       <linearGradient id={id + "sky"} x2="0" y2="1">
         <stop stopColor={sky}/><stop offset="0.64" stopColor={horizon}/><stop offset="1" stopColor={mid}/>
