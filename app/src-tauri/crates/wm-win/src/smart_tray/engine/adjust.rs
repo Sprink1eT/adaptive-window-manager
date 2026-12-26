@@ -43,7 +43,7 @@ impl State {
         let status = if !rule.allows(&before, goal) {
             rule.skipped_resize_note(&before, goal)
         } else if goal == before.rect() {
-            format!("{}   ·   没有明显改善，暂时保留原样。", before.name)
+            "保留原样  ·  没有明显改善".to_owned()
         } else {
             match self.apply(
                 n.window,
@@ -51,7 +51,7 @@ impl State {
                 goal,
                 Some((enabled, n.appeared, n.observed)),
             )? {
-                Some(result) => format!("{}   ·   {result}", before.name),
+                Some(result) => result,
                 None => TOO_SMALL.to_owned(),
             }
         };
@@ -61,7 +61,7 @@ impl State {
         } else {
             None
         };
-        self.report_automatic(status, comparison);
+        self.report_automatic(status, comparison.map(|note| (before.name.as_str(), note)));
         Ok(())
     }
 

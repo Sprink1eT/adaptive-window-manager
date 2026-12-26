@@ -96,7 +96,7 @@ unsafe fn page(hwnd: HWND, editing: bool) {
             let _ = ShowWindow(ctrl, if on { SW_SHOW } else { SW_HIDE });
         }
     };
-    for id in (1..=5).chain(201..=OPEN) {
+    for id in (1..=super::ui::RECENT_RESULT).chain(201..=OPEN) {
         visibility(id, !editing);
     }
     visibility(super::ui::LESS_RESIZE, !editing);

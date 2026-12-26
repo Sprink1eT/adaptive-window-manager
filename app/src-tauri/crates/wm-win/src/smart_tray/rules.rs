@@ -138,7 +138,7 @@ impl Rule {
                 return "仅移动".to_owned();
             }
             let scope = if self.allows(t, r) {
-                "符合授权"
+                "授权范围内"
             } else {
                 "超出授权"
             };
@@ -156,7 +156,7 @@ impl Rule {
             format!(" {}", describe(trial))
         };
         Some(format!(
-            "最近对照  ·  起始 {w} × {h}    原建议 {}\r\n少改宽高{alternative}   ·   仅对照，不执行",
+            "尺寸参考    起始 {w} × {h}    原建议 {}\r\n少改宽高{alternative}   ·   仅对照，不执行",
             describe(goal)
         ))
     }
@@ -173,16 +173,7 @@ impl Rule {
             let [w, h] = self.size;
             format!("与已认可的 {w} × {h} 不同")
         };
-        // 面板只容两行，长程序名不能挤掉原因或操作提示。
-        let mut chars = t.name.chars();
-        let mut name: String = chars.by_ref().take(12).collect();
-        if chars.next().is_some() {
-            name.push('…');
-        }
-        format!(
-            "未调整。建议 {} × {}，{reason}。\r\n切回 {name}，可用“试调当前窗”或“添加应用”快捷键。",
-            goal.width, goal.height
-        )
+        format!("未调整  ·  建议 {} × {}，{reason}", goal.width, goal.height)
     }
 }
 
@@ -392,8 +383,8 @@ mod tests {
         let original = suggest(&t).unwrap();
         let trial = suggest_trial(&t, true).unwrap();
         for (approved, first, second) in [
-            (original, "符合授权", "超出授权"),
-            (trial, "超出授权", "符合授权"),
+            (original, "授权范围内", "超出授权"),
+            (trial, "超出授权", "授权范围内"),
         ] {
             let mut rule = Rule::approved(&t, approved);
             let note = rule.comparison(&t, original).unwrap();
@@ -504,10 +495,9 @@ mod tests {
         assert!(rule.matches(&t) && rule.allows(&t, approved) && !rule.allows(&t, goal));
         let note = rule.skipped_resize_note(&t, goal);
         assert!(note.contains("建议 835 × 575") && note.contains("已认可的 742 × 533"));
-        assert!(note.contains("试调当前窗") && note.contains('…'));
+        assert!(!note.contains(&t.name));
         assert!(!note.contains("-1099") && !note.contains(&t.key));
-        let (status, action) = note.split_once("\r\n").unwrap();
-        assert!(status.contains("未调整") && action.chars().count() <= 37);
+        assert!(note.starts_with("未调整") && !note.contains('\n'));
     }
 
     #[test]
