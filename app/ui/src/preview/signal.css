@@ -1,0 +1,99 @@
+/* 固定左侧方块的锚点，只允许文字向右展开。 */
+.signal {
+  --distance: 36px;
+  --sign-bg: var(--signGood);
+  --sign-ink: var(--signInk);
+  --open-at: calc(var(--begin) + 340ms);
+  position: absolute; width: 24px; height: 24px; border-radius: 8px;
+  background: var(--paper); color: var(--fg);
+  box-shadow: inset 0 0 0 1px var(--color-divider), var(--stripShadow);
+  white-space: nowrap; pointer-events: none;
+  animation: signalIn .295s var(--begin) cubic-bezier(.17,.72,.23,1) both;
+  transition: width .31s cubic-bezier(.2,.74,.25,1);
+}
+.signal:not([data-kind=ok]) { --sign-bg: var(--signChoice); --sign-ink: var(--signChoiceInk); }
+.signal[data-phase=show][data-full=true] {
+  animation: signalIn .295s var(--begin) cubic-bezier(.17,.72,.23,1) both,
+    signalOpen .34s var(--open-at) cubic-bezier(.2,.74,.25,1) both;
+}
+.signal[data-phase=shrink][data-full=true] {
+  animation: signalClose .31s cubic-bezier(.2,.74,.25,1) both;
+}
+.signal[data-phase=hide] { animation: signalOut .33s cubic-bezier(.52,0,.72,.35) both; }
+.signal[data-phase=hide] button { pointer-events: none; }
+.signal .signalHit { position: absolute; inset: 0; border-radius: 8px; padding: 0; }
+.signal .signalInk {
+  position: absolute; inset: 3px; display: flex; gap: 6px; justify-content: flex-start;
+  align-items: center; width: auto; padding: 0; overflow: hidden; border-radius: 4px;
+  font-size: var(--font-size-caption); font-weight: 550; line-height: 18px;
+}
+.signal button { pointer-events: auto; }
+.signal .signalHit:enabled:hover {
+  background: transparent;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--signLink) 50%, transparent);
+}
+.signal[data-noticed=true] { --open-at: 0ms; }
+.signalPen { display: grid; width: 18px; height: 18px; flex: none; place-items: center;
+  background: var(--sign-bg); color: var(--sign-ink); border-radius: 4px; }
+.signalPen path {
+  stroke-dasharray: 1 1; animation: signature .315s calc(var(--begin) + 120ms) cubic-bezier(.45,0,.36,1) both;
+}
+.signalPen path + path { animation-delay: calc(var(--begin) + 220ms); animation-duration: .15s; }
+.signalPen path:nth-child(3) { animation-delay: calc(var(--begin) + 300ms); }
+.signalWords { display: flex; align-items: center; gap: 4px; opacity: 0; flex: none; }
+.signalWords svg, .signalWords span { color: var(--signLink); }
+.signalWords span { padding-left: 9px; margin-left: 4px; border-left: 1px solid var(--line); line-height: 13px; }
+.signal[data-phase=show][data-full=true] .signalWords {
+  animation: textEnter .24s calc(var(--open-at) + 90ms) both;
+}
+.signal[data-kind=compare][data-phase=show] {
+  width: 186px; height: 32px; animation: decisionIn .24s cubic-bezier(.2,.74,.25,1) both;
+}
+.decide {
+  display: flex; gap: 3px; align-items: center; justify-content: center; height: 100%;
+  font-size: var(--font-size-caption); pointer-events: auto;
+}
+.decide span { padding: 0 8px 0 4px; margin-right: 3px; border-right: 1px solid var(--line); color: var(--quiet); }
+.decide button { padding-inline: 11px; height: 24px; border-radius: 4px; color: var(--signLink); }
+.decide .take, .decide .take:enabled:hover { color: var(--paper); background: var(--signLink); }
+.decide :focus-visible { outline-offset: 0; }
+@keyframes signalIn { from { transform: translateY(var(--distance)); opacity: 0; } 65% { opacity: 1; } }
+@keyframes signalOut { 27% { opacity: 1; } to { transform: translateY(var(--distance)); opacity: 0; } }
+@keyframes signature { from { stroke-dashoffset: 1; opacity: 0; } 15% { opacity: 1; } to { stroke-dashoffset: 0; } }
+@keyframes textEnter { from { opacity: 0; transform: translateX(4px); } to { opacity: 1; transform: none; } }
+@keyframes signalOpen { from { width: 24px; } to { width: var(--spread); } }
+@keyframes signalClose { from { width: var(--spread); } to { width: 24px; } }
+@keyframes decisionIn { from { opacity: .4; transform: scale(.86); } }
+@media (pointer: coarse) {
+  .signal[data-kind=compare][data-phase=show] { height: 50px; }
+  .decide button { height: 44px; }
+  .signal button.signalHit::before { content: ""; position: absolute; inset: -9px -6px; }
+}
+.signalAnchor { position: absolute; pointer-events: none; }
+.signalAnchor .signal { bottom: 0; }
+.signalAnchor.below .signal { bottom: auto; top: 0; --distance: -36px; }
+.exampleTools, .exampleTools label { display: flex; align-items: center; gap: 6px; }
+.exampleTools {
+  flex-wrap: wrap; color: var(--quiet); font-size: var(--font-size-readout-small);
+}
+.exampleTools select { margin-right: 4px; }
+.exampleTools button { padding: 7px 10px; gap: 4px; }
+.exampleTools small { opacity: .8; font-size: var(--stripSize); }
+.exampleTools button[aria-pressed=true] { color: var(--base); background: var(--fg); }
+.exampleTools [aria-pressed] svg { fill: currentColor; opacity: .72; }
+.groupTools .returnSize { color: var(--signLink); }
+:root[data-motion=reduce] .signal,
+:root[data-motion=reduce] .signal * { animation: none !important; transition: none !important; }
+:root[data-motion=reduce] .signal[data-full=true] { width: var(--spread); }
+:root[data-motion=reduce] .signal[data-full=true] .signalWords { opacity: 1; }
+@media (prefers-reduced-motion: reduce) {
+  .signal[data-full=true] { width: var(--spread); }
+  .signal[data-full=true] .signalWords { opacity: 1; }
+}
+@media (max-width: 600px) {
+  .exampleTools { gap: 3px; width: 100%; }
+  .exampleTools label { margin-right: auto; gap: 4px; }
+  .exampleTools select { margin: 0; padding-inline: 3px; }
+  .exampleTools small, .exampleTools [aria-pressed] svg { display: none; }
+  .exampleTools button { padding-inline: 5px; }
+}

@@ -13,6 +13,11 @@
   display: flex; align-items: center; height: 30px; gap: 8px; white-space: nowrap;
 }
 .groupTitle { background: var(--groupTitle); flex: none; }
+.shared .groupTitle { gap: 0; }
+.groupTitle .removeActive:enabled:hover { color: var(--pearl); background: var(--color-danger); }
+@container sample (max-width: 169px) {
+  .groupTitle .removeActive { display: none; }
+}
 .dragTitle, .separate .groupTitle { padding-left: 10px; }
 .dragTitle { flex: 1; cursor: grab; touch-action: none; }
 .dragTitle:active { cursor: grabbing; }
@@ -82,14 +87,11 @@
 .groupTools button { padding: 7px 11px; }
 .groupTools > div { gap: 2px; }
 .groupTools > span { margin-right: auto; }
-.groupTools > div + button { margin-left: auto; }
+.groupTools .secondary { margin-left: auto; }
 @container demonstration (max-width: 540px) {
   .groupDesktop { height: clamp(340px, 52dvh, 480px); }
   .groupTools { padding: 12px; gap: 8px; justify-content: space-between; }
   .groupTools > div { order: 1; width: 100%; }
   .groupTools > div button { flex: 1; }
   .groupTools button { padding-inline: 8px; }
-}
-@media (max-width: 510px) {
-  .groupHint { font-size: var(--font-size-caption); }
 }

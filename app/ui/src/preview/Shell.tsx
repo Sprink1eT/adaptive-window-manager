@@ -39,6 +39,7 @@ function Toggle({ name, on, change }: { name: string; on: boolean; change: () =>
 export function Shell({ scene, send }: { scene: Scene; send: Dispatch<Action> }) {
   const [page, go] = useState<Page>("group");
   const [group, setGroup] = useState(initialGroup);
+  const [intro, setIntro] = useState(true);
   const [style, setStyle] = useState<Feedback>("这样就好");
   const [theme, setTheme] = useState<keyof typeof themeNames>("跟随系统");
   const [reduce, setReduce] = useState(false);
@@ -55,11 +56,13 @@ export function Shell({ scene, send }: { scene: Scene; send: Dispatch<Action> })
 
   const status = scene.paused ? "自动调整已暂停" : count ? "已开启自动调整" : "仅手动试调";
   const hide = () => {
+    setIntro(false);
     setHidden(true);
     setReplay(0);
   };
   const switchPage = (next: Page) => {
     if (next === page) return;
+    setIntro(false);
     setReplay(0);
     go(next);
   };
@@ -95,9 +98,8 @@ export function Shell({ scene, send }: { scene: Scene; send: Dispatch<Action> })
       </div>
     </aside>
     <main>
-      <div className="headline">
+      {page !== "group" && <div className="headline">
         <h1>{pages[page]}</h1>
-        {page === "group" && <p className="groupHint">点色块或滚轮切换 · 拖标题栏试贴边</p>}
         {page === "preview" && <div className="sampleControls">
           <select aria-label="模拟应用" value={scene.active}
             onChange={e => { setReplay(0); send({ type: "switch", id: e.target.value as Scene["active"] }); }}>
@@ -107,8 +109,8 @@ export function Shell({ scene, send }: { scene: Scene; send: Dispatch<Action> })
             <Icon name="reload" size={16}/>模拟重新打开
           </button>
         </div>}
-      </div>
-      {page === "group" ? <GroupDesk group={group} change={setGroup}/> : page === "preview" ? <>
+      </div>}
+      {page === "group" ? <GroupDesk group={group} change={setGroup} intro={intro} mode={style} setMode={setStyle}/> : page === "preview" ? <>
         <div className="demo">
           <Stage scene={scene} dispatch={action => { setReplay(0); send(action); }}
             style={style} replay={replay} review={() => switchPage("apps")}/>
@@ -117,7 +119,7 @@ export function Shell({ scene, send }: { scene: Scene; send: Dispatch<Action> })
           <strong>标题栏反馈</strong>
           {feedback}
           <button className="replay" onClick={() => setReplay(n => n + 1)}><Icon name="replay"/>重播示例</button>
-          <p>贴顶时移到下沿，窄窗只显示图标</p>
+          <p>贴顶时移到下沿，窄窗反馈单独显示</p>
         </div>
       </> : page === "apps" ? <>
         <h2>允许新窗口自动调整</h2>
@@ -174,7 +176,8 @@ export function Shell({ scene, send }: { scene: Scene; send: Dispatch<Action> })
           </div>
         </div>
       </>}
-      <footer>只模拟窗口外框 · 不读取或操作真实窗口，无法判断内容是否完整 · 刷新后重置</footer>
+      <footer>{page === "group" ? "点色块或滚轮切换，拖标题栏试贴边 · 反馈是预设示例，不读取真实窗口" :
+        "只模拟窗口外框 · 不读取或操作真实窗口，无法判断内容是否完整 · 刷新后重置"}</footer>
     </main>
   </div>;
 }

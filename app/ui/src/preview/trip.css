@@ -1,0 +1,51 @@
+.trip { display: flex; flex-direction: column; min-height: 0; flex: 1; }
+.tripCaption {
+  display: flex; align-items: center; gap: 9px; padding-inline: var(--gutter);
+  height: 39px; flex: none; border-bottom: 1px solid var(--line); color: var(--quiet);
+}
+.window .tripCaption strong { color: var(--fg); font-size: var(--font-size-body); }
+.tripCaption span { margin-left: auto; font-size: var(--stripSize); }
+.tripCaption svg { fill: currentColor; opacity: .75; }
+.tripGrid { position: relative; min-height: 0; flex: 1; overflow: hidden; text-align: center; line-height: 18px; }
+.tripGrid::after {
+  content: ""; position: absolute; top: 8px; right: 4px; width: 3px; height: 59%; border-radius: 3px;
+  background: color-mix(in srgb,var(--quiet) 53%,transparent); transition: opacity .22s;
+}
+.tripPhoto {
+  position: absolute; left: var(--gutter); top: 16px; width: var(--photo); white-space: nowrap;
+  transition: transform .46s cubic-bezier(.3,0,.15,1), opacity .14s;
+}
+.tripPhoto svg {
+  display: block; width: 100%; aspect-ratio: 1.5; margin: 0 auto 6px;
+  border-radius: 4px; overflow: hidden; box-shadow: 0 1px 3px var(--shade);
+}
+.tripPhoto.swap { transition: opacity .2s .16s; }
+.tripPhoto.extra { opacity: 0; transition: opacity .16s, transform .32s; }
+.four .tripPhoto.extra { opacity: 1; transition: opacity .22s .22s, transform .33s .13s cubic-bezier(.3,0,.15,1); }
+.four .tripPhoto.swap, .four .tripGrid::after { opacity: 0; transition: opacity .13s; }
+.tripBackdrop { position: absolute; inset: 0; color: var(--quiet); pointer-events: none; }
+.tripBackdrop > div {
+  position: absolute; width: 29%; background: var(--groupPaper); border-radius: 8px;
+  box-shadow: var(--guideShadow); overflow: hidden; font-size: var(--font-size-caption);
+}
+.timerCard { bottom: 6.5%; left: 5%; height: 36%; }
+.timerCard .groupTitle { padding-left: 10px; color: var(--fg); }
+.timerCard .tile { background: var(--guidePink); }
+.timerCard strong { display: block; margin: 24px 0 10px 10px; font: 600 21px/1.25 ui-monospace,monospace; }
+.timerCard > i { display: block; height: 6px; border-radius: 4px; background: var(--line); margin: 8px 15px; width: 68%; }
+.timerCard > i:last-child { width: 40%; }
+.safeCard { right: 4%; top: 28%; height: 46%; }
+.safeCard .groupTitle { justify-content: flex-end; gap: 22px; padding-right: 12px; }
+.safeCard > svg { display: block; margin: 30px 32px 0 auto; }
+@container demonstration (max-width: 660px) {
+  .tripBackdrop { display: none; }
+}
+@container sample (max-width: 240px) {
+  .tripCaption span { display: none; }
+  .tripPhoto span { font-size: 10px; }
+  .tripCaption { justify-content: space-between; }
+}
+@container sample (max-height: 150px) {
+  .tripCaption { display: none; }
+  .tripPhoto { top: 8px; }
+}

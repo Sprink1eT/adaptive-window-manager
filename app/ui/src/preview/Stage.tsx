@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState, type CSSProperties, type Dispatch } from "react";
+import { Signal } from "./Signal";
 import { Icon } from "./Icon";
 import { Landscape } from "./Landscape";
 import { Setup, sizeText } from "./Setup";
@@ -51,12 +52,8 @@ export function Stage({ scene: s, dispatch, style, replay, review }: StageProps)
   const [finished, finish] = useState<string>();
   // 下方独立栏始终留位，提示淡出时不挪动用户正要点击的撤销按钮。
   const rail = <div className={"rail" + (detached ? " detached" : flush ? " flush" : "")}>
-    {(animated || replay > 0) && finished !== feedbackKey && <div className={"feedback" + (style === "这样就好" ? " words" : "")}
-      key={feedbackKey} aria-hidden="true" onAnimationEnd={e => {
-        if (e.target === e.currentTarget) finish(feedbackKey);
-      }}>
-      <Icon name="check" size={16}/>{style === "这样就好" && <b>{label}</b>}
-    </div>}
+    {(animated || replay > 0) && finished !== feedbackKey &&
+      <Signal key={feedbackKey} mode={style} label={label} wait={animated ? 250 : 0} done={() => finish(feedbackKey)}/>}
   </div>;
   return <>
     <div className={"experiment" + (area.height > area.width ? " portrait" : "")}>

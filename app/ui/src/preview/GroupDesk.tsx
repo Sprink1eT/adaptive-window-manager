@@ -1,17 +1,20 @@
-import { useLayoutEffect, useRef, useState, type CSSProperties, type Dispatch,
+import { useEffectEvent, useLayoutEffect, useRef, useState, type CSSProperties, type Dispatch,
   type KeyboardEvent, type PointerEvent, type SetStateAction } from "react";
 import { prefersReducedMotion } from "../theme";
+import { useExample } from "./FeedbackDemo";
+import { Backdrop, TripAlbum } from "./TripAlbum";
 import { GroupStrip } from "./GroupStrip";
 import { Icon } from "./Icon";
 import { Content, Tile, memberColor } from "./Sample";
 import type { Frame, Size } from "./comfort";
-import { apps, samples, type AppId } from "./model";
+import { apps, samples, type AppId, type Feedback } from "./model";
 import { chooseDock, clamp, type Placement } from "./strip";
 
 type Group = {
   members: AppId[];
   active: AppId;
   frame?: Frame;
+  before?: Frame;
   maximized: boolean;
   placement: Placement;
 };
@@ -21,11 +24,11 @@ export const initialGroup: Group = {
 };
 const placements = { auto: "自动", top: "上沿", left: "左侧", right: "右侧", bottom: "下沿" };
 type Flight = { id: AppId; from: Frame; to: Frame };
-type Drag = { win: Frame; x: number; y: number; resize: boolean; pointer: number };
+type Drag = { win: Frame; before?: Frame; x: number; y: number; resize: boolean; pointer: number };
 
 function center(desk: Size, small = false): Frame {
-  const width = small ? 126 : Math.round(Math.min(desk.width - 56, Math.max(488, desk.width * .653)));
-  const height = small ? 92 : Math.round(desk.height * .72);
+  const width = small ? 126 : Math.min(Math.round(desk.width * .699), 482);
+  const height = small ? 92 : Math.min(347, desk.height - 116);
   return { x: Math.round((desk.width - width) / 2), y: Math.round((desk.height - height) / 2), width, height };
 }
 
@@ -33,6 +36,14 @@ function within(desk: Size, frame: Frame): Frame {
   const width = Math.min(frame.width, desk.width);
   const height = Math.min(frame.height, desk.height);
   return { x: clamp(frame.x, 0, desk.width - width), y: clamp(frame.y, 0, desk.height - height), width, height };
+}
+
+// 只移动窗口时，已采用的列数不变。还原只撤回加宽，不撤回用户刚刚拖过的距离。
+export function translateGroup(desk: Size, win: Frame, before: Frame | undefined, dx: number, dy: number) {
+  const frame = within(desk, { ...win, x: win.x + dx, y: win.y + dy });
+  const original = before && within(desk, { ...before,
+    x: before.x + frame.x - win.x, y: before.y + frame.y - win.y });
+  return { frame, before: original };
 }
 
 // 散开时给每扇窗留出可点的标题栏。建组目标用用户最先选中的那一扇窗口。
@@ -49,7 +60,15 @@ function position({ x, y, width, height }: Frame) {
   return { left: x, top: y, width, height };
 }
 
-export function GroupDesk({ group, change }: { group: Group; change: Dispatch<SetStateAction<Group>> }) {
+type Props = {
+  group: Group;
+  change: Dispatch<SetStateAction<Group>>;
+  intro?: boolean;
+  mode?: Feedback;
+  setMode?: (mode: Feedback) => void;
+};
+
+export function GroupDesk({ group, change, mode = "这样就好", setMode, intro = false }: Props) {
   const { members, active, placement, maximized } = group;
   const [desk, measure] = useState<Size>({ width: 835, height: 529 });
   const [selection, pick] = useState<AppId[] | null>(null);
@@ -61,16 +80,27 @@ export function GroupDesk({ group, change }: { group: Group; change: Dispatch<Se
   const chosen = selection ?? [];
   const normal = group.frame && group.frame.width <= desk.width && group.frame.height <= desk.height
     ? within(desk, group.frame) : center(desk);
-  const win = maximized ? { ...desk, x: 0, y: 0 } : normal;
+  const base = maximized ? { ...desk, x: 0, y: 0 } : normal;
+  const before = !maximized && group.frame?.width === normal.width ? group.before : undefined;
   const loose = apps.find(id => !members.includes(id));
   const neighbor = loose && separate(desk, loose);
-  const dock = choosing ? "top" : chooseDock(win, desk, members.length, placement, neighbor);
+  const edge = (frame: Frame) => choosing ? "top" : chooseDock(frame, desk, members.length, placement, neighbor);
+  const example = useExample({ base, desk, before, mode, setMode, intro, album: active === "album",
+    count: members.length || apps.length, edge,
+    apply: (frame, original) => change({ ...group, frame, before: original }) });
+  const { win } = example;
+  const dock = edge(win);
 
+  const stopExample = useEffectEvent(() => example.stop());
   useLayoutEffect(() => {
     const element = desktop.current!;
+    let measured: Size | undefined;
     function resize() {
       const { clientWidth: width, clientHeight: height } = element;
-      if (width && height) measure({ width, height });
+      if (!width || !height || (measured?.width === width && measured.height === height)) return;
+      if (measured) stopExample();
+      measured = { width, height };
+      measure(measured);
     }
     resize();
     if (typeof ResizeObserver === "undefined") return;
@@ -88,6 +118,7 @@ export function GroupDesk({ group, change }: { group: Group; change: Dispatch<Se
   function transfer(items: Flight[]) {
     // 编组快捷键可在拖动途中卸载标题栏，此时原节点收不到捕获结束事件。
     drag.current = null;
+    example.stop();
     fly(prefersReducedMotion() ? [] : items);
     focusAfter.current = true;
   }
@@ -117,29 +148,34 @@ export function GroupDesk({ group, change }: { group: Group; change: Dispatch<Se
     change({ ...group, members: remaining, active: next ?? active });
   }
   function activate(id: AppId) {
+    example.stop();
     fly([]);
     change(old => old.members.includes(id) ? { ...old, active: id } : old);
   }
   function move(frame: Frame, edge = placement) {
-    change({ ...group, frame: within(desk, frame), maximized: false, placement: edge });
+    example.stop();
+    change({ ...group, frame: within(desk, frame), before: undefined, maximized: false, placement: edge });
   }
   function place(edge: Placement) {
+    example.stop();
     if (edge !== "auto" && chooseDock(win, desk, members.length, edge, neighbor) !== edge) {
       move(center(desk), edge);
     } else change({ ...group, placement: edge });
   }
   function maximize() {
+    example.stop();
     change({ ...group, maximized: !maximized });
   }
   function startDrag(e: PointerEvent<HTMLElement>, resize: boolean) {
     if (e.button || drag.current) return;
     e.currentTarget.setPointerCapture(e.pointerId);
-    let base = win;
+    example.stop();
+    let start = base;
     if (maximized) {
       const x = e.clientX - desktop.current!.getBoundingClientRect().left - normal.width / 2;
-      base = within(desk, { ...normal, x: Math.round(x), y: 0 });
+      start = within(desk, { ...normal, x: Math.round(x), y: 0 });
     }
-    drag.current = { win: base, x: e.clientX, y: e.clientY, pointer: e.pointerId, resize };
+    drag.current = { win: start, before, x: e.clientX, y: e.clientY, pointer: e.pointerId, resize };
   }
   function dragTo(e: PointerEvent) {
     const start = drag.current;
@@ -149,12 +185,13 @@ export function GroupDesk({ group, change }: { group: Group; change: Dispatch<Se
     const { x, y, width, height } = start.win;
     if (start.resize) move({ x, y, width: clamp(width + dx, 120, desk.width - x),
       height: clamp(height + dy, 84, desk.height - y) });
-    else move({ x: x + dx, y: y + dy, width, height });
+    else change({ ...group, ...translateGroup(desk, start.win, start.before, dx, dy), maximized: false });
   }
   function keys(e: KeyboardEvent) {
     const target = e.target as Element;
     if (target.closest('select, [role="menu"]')) return;
-    if (choosing && e.key === "Escape") cancel();
+    if (e.key === "Escape" && example.compare) example.cancel();
+    else if (choosing && e.key === "Escape") cancel();
     else if (choosing && e.key === "Enter" && chosen.length >= 2 && desktop.current?.contains(target)) confirm();
     else if (!choosing && e.ctrlKey && e.altKey && e.code === "KeyG") begin();
     else if (!choosing && e.ctrlKey && e.altKey && (e.code === "Period" || e.code === "Comma")) {
@@ -164,7 +201,12 @@ export function GroupDesk({ group, change }: { group: Group; change: Dispatch<Se
     e.preventDefault();
   }
 
-  return <div className="demo groupDemo" onKeyDown={keys}>
+  return <>
+    <div className="headline">
+      <h1>窗口编组</h1>
+      {choosing ? <p>按选择顺序加入，回车建组</p> : example.controls()}
+    </div>
+    <div className="demo groupDemo" onKeyDown={keys}>
     <section className="groupDesktop" aria-label="编组模拟桌面" ref={desktop} tabIndex={-1}
       onPointerDown={e => {
         if (!(e.target as Element).closest("button, .groupStrip")) e.currentTarget.focus({ preventScroll: true });
@@ -172,6 +214,7 @@ export function GroupDesk({ group, change }: { group: Group; change: Dispatch<Se
       onPointerMove={dragTo} onLostPointerCapture={e => {
         if (e.pointerId === drag.current?.pointer) drag.current = null;
       }}>
+      {!choosing && !loose && <Backdrop/>}
       {apps.filter(id => choosing || !members.includes(id)).map(id => {
         const index = chosen.indexOf(id);
         return <div key={id} className={"window separate" + (index >= 0 ? " selected" : "")}
@@ -185,17 +228,21 @@ export function GroupDesk({ group, change }: { group: Group; change: Dispatch<Se
         </div>;
       })}
       {!choosing && <>
+        {example.feedback(dock)}
         <div className={"window shared" + (maximized ? " maximized" : "")} style={position(win)}>
           <div className="groupTitle">
             <div className="dragTitle" onPointerDown={e => startDrag(e, false)} onDoubleClick={maximize}>
               <Tile id={active}/><span role="status">{samples[active].title}</span>
             </div>
             <button aria-label={maximized ? "还原组窗口" : "最大化组窗口"} onClick={maximize}><Icon name="max" size={15}/></button>
+            <button className="removeActive" aria-label={"从组中移出" + samples[active].title}
+              title="从组中移出" onClick={() => remove(active)}><Icon name="close" size={15}/></button>
           </div>
-          <Content id={active}/>
+          {active === "album" ? <TripAlbum four={example.wide} base={before?.width ?? base.width}/> : <Content id={active}/>}
           {!maximized && <span className="groupResize" onPointerDown={e => startDrag(e, true)}/>}
         </div>
-        <GroupStrip win={win} desk={desk} members={members} active={active} target={dock}
+        {/* 变更组员会使之前的滚轮下标失效，重建时同步取消预选。 */}
+        <GroupStrip key={members.join("-")} win={win} desk={desk} members={members} active={active} target={dock}
           activate={activate} remove={remove}/>
       </>}
       {flights.map(({ id, from, to }, i) => <div className="groupFlight" key={id + i}
@@ -222,8 +269,12 @@ export function GroupDesk({ group, change }: { group: Group; change: Dispatch<Se
           <button onClick={() => move(center(desk, true), "auto")}>小窗</button>
           <button onClick={maximize}>{maximized ? "还原" : "最大化"}</button>
         </div>
+        {before && <button className="returnSize" onClick={example.cancel}>
+          <Icon name="undo" size={14}/>恢复原宽
+        </button>}
         <button className="secondary" onClick={begin}><Icon name="group" size={16}/>重新编组</button>
       </>}
     </div>
-  </div>;
+  </div>
+  </>;
 }

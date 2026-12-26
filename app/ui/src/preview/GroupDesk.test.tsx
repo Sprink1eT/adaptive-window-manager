@@ -2,7 +2,7 @@ import { useState } from "react";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { setForceReducedMotion } from "../theme";
-import { GroupDesk, initialGroup } from "./GroupDesk";
+import { GroupDesk, initialGroup, translateGroup } from "./GroupDesk";
 
 vi.mock("./Landscape", () => ({ Landscape: () => null }));
 
@@ -32,12 +32,12 @@ it("滚轮累加到一格才预选，高亮即时更新，停 150ms 才换内容
   const wheel = (deltaY: number) => fireEvent.wheel(strip(), { deltaY });
   const width = (name: string) => getByLabelText("切换到" + name).style.width;
   wheel(40);
-  expect(width("相册")).toBe("54px");
+  expect(width("相册")).toBe("47px");
   wheel(60);
-  expect(width("笔记")).toBe("54px");
+  expect(width("笔记")).toBe("47px");
   act(() => vi.advanceTimersByTime(100));
   wheel(400);
-  expect(width("文件")).toBe("54px");
+  expect(width("文件")).toBe("47px");
   act(() => vi.advanceTimersByTime(149));
   expect(current()).toBe("相册");
   act(() => vi.advanceTimersByTime(1));
@@ -112,4 +112,80 @@ it("触摸收起线先展开。模拟桌面快捷键取消未提交的滚轮，�
   act(() => vi.advanceTimersByTime(300));
   expect(current()).toBe("笔记");
   expect(strip().classList.contains("collapsed")).toBe(false);
+});
+
+it("移出成员时作废尚未停稳的滚轮目标，不访问旧组的第三个色块", () => {
+  vi.useFakeTimers();
+  const { click, strip, current, container } = setup();
+  fireEvent.wheel(strip(), { deltaY: 200 });
+  click("从组中移出相册");
+  act(() => vi.advanceTimersByTime(220));
+  expect(container.querySelectorAll(".stripBlock")).toHaveLength(2);
+  expect(current()).toBe("笔记");
+});
+
+it("建议需点开才试摆，取消和切换不留预览。可采用、重播和撤销，没把握不动", () => {
+  const { click, container, getByLabelText } = setup();
+  const select = (value: string) => fireEvent.change(getByLabelText("反馈示例"), { target: { value } });
+  const width = () => (container.querySelector(".shared") as HTMLElement).style.width;
+  const open = () => click("每行多一张，点击预览");
+  const start = width();
+  select("有建议");
+  expect(width()).toBe(start);
+  open();
+  const wider = width();
+  expect(parseInt(wider)).toBeGreaterThan(parseInt(start));
+  click("还原");
+  expect(width()).toBe(start);
+  select("有建议");
+  open();
+  click("切换到笔记");
+  expect(width()).toBe(start);
+  expect(container.querySelector(".signal")).toBeNull();
+  click("切换到相册");
+  select("有建议");
+  open();
+  click("采用");
+  select("没把握");
+  expect(container.querySelector(".signal")).toBeNull();
+  expect(width()).toBe(wider);
+  select("有建议");
+  expect(width()).toBe(start);
+  open();
+  click("还原");
+  select("自动调整");
+  expect(width()).toBe(wider);
+  click("已加宽，撤销调整");
+  expect(width()).toBe(start);
+});
+
+it("自动演示中途切换成员，停止重播，不用旧计时器改新成员", () => {
+  vi.useFakeTimers();
+  const { click, container, getByLabelText } = setup();
+  setForceReducedMotion(false);
+  const frame = container.querySelector(".shared") as HTMLElement;
+  const start = frame.style.width;
+  fireEvent.change(getByLabelText("反馈示例"), { target: { value: "自动调整" } });
+  act(() => vi.advanceTimersByTime(600));
+  fireEvent.change(getByLabelText("反馈示例"), { target: { value: "有建议" } });
+  click("切换到文件");
+  act(() => vi.advanceTimersByTime(1000));
+  expect(container.querySelector(".signal")).toBeNull();
+  expect(frame.style.width).toBe(start);
+  fireEvent.change(getByLabelText("反馈示例"), { target: { value: "自动调整" } });
+  act(() => vi.advanceTimersByTime(150));
+  click("切换到相册");
+  act(() => vi.advanceTimersByTime(1000));
+  expect(frame.style.width).toBe(start);
+  expect(container.querySelector(".returnSize")).toBeNull();
+});
+
+it("加宽后只拖位置，恢复原宽时也跟随实际位移，不跟随越界的指针", () => {
+  const desk = { width: 833, height: 529 };
+  const narrow = { x: 176, y: 91, width: 482, height: 347 };
+  const wide = { ...narrow, x: 99, width: 635 };
+  expect(translateGroup(desk, wide, narrow, 48, 22)).toEqual({
+    frame: { ...wide, x: 147, y: 113 }, before: { ...narrow, x: 224, y: 113 },
+  });
+  expect(translateGroup(desk, wide, narrow, -350, -250).before).toEqual({ ...narrow, x: 77, y: 0 });
 });

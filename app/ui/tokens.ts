@@ -134,6 +134,10 @@ export const previewPalette = {
     radial-gradient(circle at 82% 74%, oklch(.78 .09 60 / .5), transparent 46%),
     radial-gradient(circle at 60% 10%, oklch(.8 .06 170 / .4), transparent 40%),
     linear-gradient(160deg, light-dark(#C3CED9,#1B222C), light-dark(#E2E6EA,#24272D) 55%, light-dark(#D8D0C2,#2C271F))`,
+  signGood: "light-dark(#19805F,#84D8BA)", signInk: "light-dark(#FFFFFF,#15362C)",
+  signChoice: "light-dark(#3973AA,#94C5F5)", signChoiceInk: "light-dark(#FFFFFF,#133856)",
+  signLink: "light-dark(#265C90,#A8D3F8)", guidePink: "light-dark(#C45B8D,#E889B1)",
+  guideShadow: "0 4px 18px rgba(0,0,0,.13), 0 0 0 1px rgba(0,0,0,.13)",
   groupTitle: "light-dark(#EEF0F2,#2A2B2F)",
   groupPaper: "light-dark(#FBFBFA,#1F2023)",
   groupShadow: "0 0 0 1px rgba(0,0,0,.18), 0 16px 38px rgba(0,0,0,.24)",
@@ -141,10 +145,22 @@ export const previewPalette = {
   stripLight: "#F4F1EA", stripDark: "#1F2023", stripSize: "11px",
 };
 
-// 样片三种虚构应用色。原型 OKLCH（浅/深 L=.62/.72、C=.14、H=195/255/85）
+// 样片三种虚构应用色。原型 OKLCH（浅/深 L=.62/.72、C=.14、H=25/255/85）
 // 在 sRGB 的值，同时用于着色与相对亮度计算，不用读取窗口或画布。
 export const previewMembers = {
-  album: { light: "#009FA0", dark: "#00BFC0" },
+  album: { light: "#CD605A", dark: "#F07F77" },
   notes: { light: "#4687D8", dark: "#65A7FA" },
   files: { light: "#AC7D00", dark: "#CC9C1F" },
+} as const;
+
+// 模拟相册中八张原创插画各自的画材色，不参与应用色与读数的判断。
+export const tripColors = {
+  lake: ["#DDC9AE", "#FFF2C7", "#B2A48C", "#879794", "#E8CB9B", "#FFEDC4", "#4A696A", "#273F48"],
+  peak: ["#92B9C9", "#DCE5E4", "#7593A2", "#FFF7E9", "#527983", "#255860", "#183F46"],
+  beacon: ["#B5D4D3", "#F7EDE1", "#528A92", "#E0EDE1", "#51675E", "#8F9F6F", "#E9CF9E", "#FFF8E8", "#C5654E", "#25454D"],
+  dawn: ["#EBBAA0", "#FFE3B9", "#C38475", "#9D6460", "#5A4C56", "#A24538", "#FFE2AE", "#CF674A", "#6B4A43", "#8E5848"],
+  wood: ["#CDD3B9", "#FFF3C5", "#9EB6A3", "#718F81", "#47665E", "#253F40", "#B0A576", "#F6D49B"],
+  bay: ["#91C1CF", "#F7EFDF", "#6797AA", "#3E8396", "#5EAAA9", "#F7EDDC", "#314455", "#D8C69D", "#656F5B"],
+  desert: ["#EDD2B1", "#FFF2CE", "#D79B72", "#EDB376", "#B8704C", "#E5A763", "#945342", "#664740"],
+  night: ["#576386", "#FBE7BB", "#8F88A0", "#404D6B", "#2A374D", "#F0C18D", "#703E3A", "#343446", "#1E293D"],
 } as const;
