@@ -4,7 +4,7 @@
 use crate::frame_geometry::Rect;
 use crate::layout::Size;
 
-use super::candidates::{CandidateSize, PreparedPlan};
+use super::candidates::{build_usable_options, closer_sizes, CandidateSize, PreparedPlan};
 use super::{
     frame_inside_work_area, logical_to_px, px_to_logical, work_area_margins, ComfortInput,
     ComfortResult, DecisionKind, DensityBias, EvidenceSufficiency, ReasonCode, SizeBand,
@@ -240,7 +240,7 @@ fn build_result(
 
 /// 执行尺寸与位置综合评估并返回结果。
 pub(crate) fn evaluate_prepared(input: &ComfortInput, plan: PreparedPlan) -> ComfortResult {
-    let (verified, nearest, active_preferred_band, candidates, usable_options) = match plan {
+    let (verified, nearest, active_preferred_band, mut candidates) = match plan {
         PreparedPlan::Conflict { reason_summary } => {
             return build_result(
                 input,
@@ -257,14 +257,7 @@ pub(crate) fn evaluate_prepared(input: &ComfortInput, plan: PreparedPlan) -> Com
             nearest,
             active_preferred_band,
             candidates,
-            usable_options,
-        } => (
-            verified,
-            nearest,
-            active_preferred_band,
-            candidates,
-            usable_options,
-        ),
+        } => (verified, nearest, active_preferred_band, candidates),
     };
     let area = Size {
         width: input.work_area.width,
@@ -311,7 +304,33 @@ pub(crate) fn evaluate_prepared(input: &ComfortInput, plan: PreparedPlan) -> Com
     let chosen = if protect || best_score - nearest_score < MIN_SIZE_GAIN {
         nearest
     } else {
-        best
+        // 先按原门槛决定是否改尺寸。只替换同分且同样符合用户偏好的结果，
+        // 复算时它自己就是最近的合法尺寸，固定档位没有更高分。
+        let closer = active_preferred_band
+            .and_then(|band| closer_sizes(input, current, best, band))
+            .into_iter()
+            .flatten()
+            .filter(|&size| {
+                size != best.size
+                    && hits_target(size) == hits_target(best.size)
+                    && score_size(size, area, input.dpi, active_preferred_band, preference)
+                        == best_score
+            })
+            .min_by_key(|s| s.width.abs_diff(current.width) + s.height.abs_diff(current.height));
+        if let Some(size) = closer {
+            // 重叠尺寸可能已被另一布局先采样。只让本次改选的档位跟随胜出组。
+            let chosen = CandidateSize { size, ..best };
+            candidates.retain(|c| c.size != size);
+            candidates.push(chosen);
+            chosen
+        } else {
+            best
+        }
+    };
+    let usable_options = if verified {
+        build_usable_options(&candidates, area, input.dpi)
+    } else {
+        Vec::new()
     };
 
     let frame = if chosen.size == nearest.size {
@@ -391,4 +410,82 @@ pub(crate) fn evaluate_prepared(input: &ComfortInput, plan: PreparedPlan) -> Com
         code,
         summary,
     )
+}
+
+#[test]
+fn preserve_one_side_only_on_a_legal_tie() {
+    use crate::layout::window_comfort::{
+        evaluate_window_comfort, CoupledSizeOption, DisplayConstraints, VerifiedDisplayConstraints,
+    };
+    let sz = |width, height| Size { width, height };
+    let rect = |x, y, width, height| Rect {
+        x,
+        y,
+        width,
+        height,
+    };
+    let layout = |min, max, label| CoupledSizeOption { min, max, label };
+    let groups = vec![
+        layout(sz(720, 800), sz(920, 960), "列表"),
+        layout(sz(1240, 700), sz(1500, 840), "多栏"),
+    ];
+    let overlap = vec![
+        layout(sz(1200, 940), sz(1360, 980), "A"),
+        layout(sz(1080, 680), sz(1480, 980), "B"),
+        layout(sz(720, 720), sz(840, 830), "C"),
+    ];
+    let band = |w, h, max| SizeBand {
+        min: sz(w, h),
+        max: sz(1360, max),
+    };
+    let current = rect(540, 80, 760, 900);
+    let short = rect(540, 80, 760, 700);
+    let tall = rect(530, 40, 760, 980);
+    let comfort = band(1200, 720, 920);
+    for (current_frame, band, coupled_options, expected, label) in [
+        // 与原建议 1280 × 820 同分，保留高度并减少扩宽。
+        (current, comfort, vec![], sz(1200, 900), None),
+        // 不能把列表的高度套给多栏。
+        (current, comfort, groups, sz(1240, 840), Some("多栏")),
+        // 1080 × 700 丢分，但沿用原建议宽度 1130 时可保留原高。
+        (short, band(1080, 680, 920), vec![], sz(1130, 700), None),
+        // A 先取样了这个尺寸，但同分修正来自 B，理由和唯一可用档位都应标 B。
+        (
+            tall,
+            band(1200, 720, 940),
+            overlap,
+            sz(1200, 940),
+            Some("B"),
+        ),
+    ] {
+        let mut input = ComfortInput {
+            work_area: rect(0, 0, 1920, 1080),
+            current_frame,
+            dpi: 96,
+            app_min_size: Some(sz(640, 400)),
+            display_constraints: DisplayConstraints::Verified(VerifiedDisplayConstraints {
+                min_usable: sz(720, 440),
+                max_useful: Some(sz(1540, 1010)),
+                preferred_band: Some(band),
+                coupled_options,
+            }),
+            preference: UserPreference::default(),
+        };
+        let result = evaluate_window_comfort(&input).unwrap();
+        assert_eq!(Size::of(result.recommended_frame), expected);
+        let mut matches = result
+            .usable_options
+            .iter()
+            .filter(|opt| opt.size == expected);
+        assert_eq!(matches.next().unwrap().coupled_label, label);
+        assert!(matches.next().is_none());
+        if let Some(label) = label {
+            assert!(result.reason_summary.contains(label));
+        }
+        input.current_frame = result.recommended_frame;
+        assert_eq!(
+            evaluate_window_comfort(&input).unwrap().decision,
+            DecisionKind::KeepOriginal
+        );
+    }
 }

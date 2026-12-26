@@ -131,6 +131,24 @@ fn build_scenarios() -> Vec<Scenario> {
             },
         },
         Scenario {
+            id: "S1B",
+            title: "1920×1080 @ 100% — 合成列表（只需补宽）",
+            note: "已核实舒适宽度为 1200–1360、高度为 720–920。1200×900 和 1280×820 同分，前者保留原高且少改 80 像素宽。",
+            input: ComfortInput {
+                work_area: rc(0, 0, 1920, 1080),
+                current_frame: rc(540, 80, 760, 900),
+                dpi: 96,
+                app_min_size: Some(sz(640, 400)),
+                display_constraints: verified(
+                    sz(720, 440),
+                    Some(sz(1540, 1010)),
+                    Some(band(1200, 720, 1360, 920)),
+                    Vec::new(),
+                ),
+                preference: UserPreference::default(),
+            },
+        },
+        Scenario {
             id: "S2",
             title: "2560×1400 @ 100% — 合成网页阅读（已在舒适区间）",
             note: "尺寸与位置均落在已核实舒适带内，应保持原样不扰动。",

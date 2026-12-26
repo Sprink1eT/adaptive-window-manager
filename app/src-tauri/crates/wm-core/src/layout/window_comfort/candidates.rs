@@ -33,8 +33,6 @@ pub(crate) enum PreparedPlan {
         active_preferred_band: Option<SizeBand>,
         /// 按尺寸去重后的可行候选列表（已排除一切违反约束的项）。
         candidates: Vec<CandidateSize>,
-        /// 供输出展示的可用范围档位。
-        usable_options: Vec<FlexibleSizeOption>,
     },
 }
 
@@ -68,6 +66,49 @@ fn intersect_band(a: SizeBand, min: Size, max: Size) -> Option<SizeBand> {
         height: a.max.height.min(max.height),
     };
     (lo.width <= hi.width && lo.height <= hi.height).then_some(SizeBand { min: lo, max: hi })
+}
+
+/// 在原来胜出的同一个舒适区间里做就近修正，宽高都不会比原建议改得更多。
+pub(super) fn closer_sizes(
+    input: &ComfortInput,
+    current: Size,
+    best: CandidateSize,
+    mut band: SizeBand,
+) -> Option<[Size; 3]> {
+    let DisplayConstraints::Verified(verified) = &input.display_constraints else {
+        return None;
+    };
+    let contains_best = |min, max| size_fits(min, best.size) && size_fits(best.size, max);
+    if !contains_best(band.min, band.max) {
+        return None;
+    }
+    if let Some(label) = best.coupled_label {
+        let group = verified
+            .coupled_options
+            .iter()
+            .find(|g| g.label == label && contains_best(g.min, g.max))?;
+        band = intersect_band(band, group.min, group.max)?;
+    }
+    if let Some(target) = input
+        .preference
+        .target_band
+        .filter(|b| contains_best(b.min, b.max))
+    {
+        band = intersect_band(band, target.min, target.max)?;
+    }
+    // 最近点可能因面积或比例丢分。另试只收回一个方向，两个端点均在同一组内。
+    let near = nearest_in(current, band);
+    Some([
+        near,
+        Size {
+            width: near.width,
+            ..best.size
+        },
+        Size {
+            height: near.height,
+            ..best.size
+        },
+    ])
 }
 
 fn lerp_i32(min: i32, max: i32, num: i64, den: i64) -> i32 {
@@ -159,7 +200,7 @@ fn validate_verified_geometry(
     Ok(())
 }
 
-fn build_usable_options(
+pub(super) fn build_usable_options(
     candidates: &[CandidateSize],
     work_area_size: Size,
     dpi: u32,
@@ -306,7 +347,6 @@ pub(crate) fn validate_and_prepare(input: &ComfortInput) -> Result<PreparedPlan,
                 },
                 active_preferred_band: None,
                 candidates,
-                usable_options: Vec::new(),
             })
         }
         DisplayConstraints::Verified(constraints) => {
@@ -389,13 +429,11 @@ pub(crate) fn validate_and_prepare(input: &ComfortInput) -> Result<PreparedPlan,
                 Ok(candidate) => candidate,
                 Err(reason_summary) => return Ok(PreparedPlan::Conflict { reason_summary }),
             };
-            let usable_options = build_usable_options(&candidates, work_area_size, input.dpi);
             Ok(PreparedPlan::Feasible {
                 verified: true,
                 nearest,
                 active_preferred_band,
                 candidates,
-                usable_options,
             })
         }
     }
