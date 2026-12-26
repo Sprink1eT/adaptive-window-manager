@@ -37,3 +37,37 @@ jobs:
           path: ${{ runner.temp }}/awm-248-receipt.json
           if-no-files-found: error
           retention-days: 7
+
+  window-try:
+    if: github.repository == 'Sprink1eT/adaptive-window-manager' && github.event.repository.private == false && github.ref == 'refs/heads/codex/364-window-try-check' && github.event_name == 'workflow_dispatch'
+    runs-on: windows-2025
+    timeout-minutes: 20
+    env:
+      RUSTUP_TOOLCHAIN: "1.100.1-x86_64-pc-windows-msvc"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      PRODUCT_SHA: "b413e2699d7e2c22b4108699d1e25bc2d816110f"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          ref: ${{ env.PRODUCT_SHA }}
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          path: probe
+          ref: ${{ github.sha }}
+      - name: Verify revisions and replace only the example entry on this runner
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -cne $env:PRODUCT_SHA -or (git -C probe rev-parse HEAD) -cne $env:GITHUB_SHA) { throw 'unexpected source' }
+          $entry = 'app/src-tauri/crates/wm-win/examples/window_try/main.rs'
+          Copy-Item 'probe/.github/scripts/hosted-364.rs' $entry
+          if ((git diff --name-only -- app) -join ',' -cne $entry) { throw 'unexpected changes' }
+          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --no-self-update
+      - name: Build the locked window trial
+        working-directory: app/src-tauri
+        run: cargo build --locked -p wm-win --example window_try --target-dir "$env:RUNNER_TEMP/awm-364-build"
+      - name: Preview, apply and undo on an isolated Windows desktop
+        timeout-minutes: 3
+        shell: pwsh
+        run: ./probe/.github/scripts/isolated-364.ps1
