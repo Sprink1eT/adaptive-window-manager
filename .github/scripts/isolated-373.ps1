@@ -1,14 +1,14 @@
-# #370 只在一次性 GitHub Windows VM 上创建临时桌面，不移动、隐藏或关闭系统已有窗口。
+# #373 只在一次性 GitHub Windows VM 上创建临时桌面，不移动、隐藏或关闭系统已有窗口。
 $ErrorActionPreference = 'Stop'
 if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:GITHUB_ACTIONS -cne 'true' -or
-    $env:GITHUB_REF -cne 'refs/heads/codex/370-smart-check' -or
+    $env:GITHUB_REF -cne 'refs/heads/codex/373-quick-check' -or
     $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or ![Environment]::UserInteractive -or
     [Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0) { throw 'not_hosted' }
 Add-Type -TypeDefinition @'
 using System;
 using System.Text;
 using System.Runtime.InteropServices;
-public static class Desktop370 {
+public static class Desktop373 {
     [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)]
     struct Startup {
         public int size; public string reserved,desktop,title;
@@ -62,17 +62,17 @@ public static class Desktop370 {
     }
 }
 '@
-$env:AWM_TEST_DESKTOP = 'AWM370' + [Guid]::NewGuid().ToString('N')
+$env:AWM_TEST_DESKTOP = 'AWM373' + [Guid]::NewGuid().ToString('N')
 $lockPath = Join-Path $env:RUNNER_TEMP 'awm-spike-measure.lock'
 $lock = [IO.File]::Open($lockPath, 'CreateNew', 'ReadWrite', 'None')
 $root = $null
 try {
-    $root = [IO.Directory]::CreateTempSubdirectory('awm-370-').FullName
+    $root = [IO.Directory]::CreateTempSubdirectory('awm-373-').FullName
     $env:AWM_TEST_RECEIPT = Join-Path $root 'receipt'
     $env:LOCALAPPDATA = $env:APPDATA = $root
-    $code = [Desktop370]::Run((Join-Path $PSHOME 'pwsh.exe'), (Join-Path $PSScriptRoot 'window-memory-370.ps1'), $env:AWM_TEST_DESKTOP)
+    $code = [Desktop373]::Run((Join-Path $PSHOME 'pwsh.exe'), (Join-Path $PSScriptRoot 'window-memory-373.ps1'), $env:AWM_TEST_DESKTOP)
     if ($code -ne 0) { throw "isolated_check_failed_$code" }
-    if ([IO.File]::ReadAllText($env:AWM_TEST_RECEIPT).TrimEnd() -cne 'AWM_370_PASS') { throw 'invalid_receipt' }
+    if ([IO.File]::ReadAllText($env:AWM_TEST_RECEIPT).TrimEnd() -cne 'AWM_373_PASS') { throw 'invalid_receipt' }
 } finally {
     try {
         if ($null -ne $root) { [IO.Directory]::Delete($root, $true) }
@@ -81,4 +81,4 @@ try {
         [IO.File]::Delete($lockPath)
     }
 }
-Write-Host 'AWM_370_PASS. Desktop restored, temporary files and lock removed.'
+Write-Host 'AWM_373_PASS. Desktop restored, temporary files and lock removed.'

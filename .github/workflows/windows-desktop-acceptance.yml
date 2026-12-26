@@ -38,14 +38,14 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  window-smart:
-    if: github.repository == 'Sprink1eT/adaptive-window-manager' && github.event.repository.private == false && github.ref == 'refs/heads/codex/370-smart-check' && github.event_name == 'workflow_dispatch'
+  window-quick:
+    if: github.repository == 'Sprink1eT/adaptive-window-manager' && github.event.repository.private == false && github.ref == 'refs/heads/codex/373-quick-check' && github.event_name == 'workflow_dispatch'
     runs-on: windows-2025
     timeout-minutes: 20
     env:
       RUSTUP_TOOLCHAIN: "1.100.1-x86_64-pc-windows-msvc"
       CARGO_PROFILE_DEV_DEBUG: "0"
-      PRODUCT_SHA: "7644ca26932a7fc555a89c8abb3b7163382d323d"
+      PRODUCT_SHA: "e309566812be0e0802d8007a806d98a7eee0f70a"
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -61,13 +61,13 @@ jobs:
         run: |
           if ((git rev-parse HEAD) -cne $env:PRODUCT_SHA -or (git -C probe rev-parse HEAD) -cne $env:GITHUB_SHA) { throw 'unexpected source' }
           $entry = 'app/src-tauri/crates/wm-win/examples/window_memory/main.rs'
-          Copy-Item 'probe/.github/scripts/hosted-370.rs' $entry
+          Copy-Item 'probe/.github/scripts/hosted-373.rs' $entry
           if ((git diff --name-only -- app) -join ',' -cne $entry) { throw 'unexpected changes' }
           rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --no-self-update
       - name: Build the locked window memory example
         working-directory: app/src-tauri
-        run: cargo build --locked -p wm-win --example window_memory --target-dir "$env:RUNNER_TEMP/awm-370-build"
-      - name: Check automatic fit, pause, one-shot fit and undo on an isolated Windows desktop
+        run: cargo build --locked -p wm-win --example window_memory --target-dir "$env:RUNNER_TEMP/awm-373-build"
+      - name: Check one-shot fit, feedback, undo and shortcut conflicts on an isolated Windows desktop
         timeout-minutes: 3
         shell: pwsh
-        run: ./probe/.github/scripts/isolated-370.ps1
+        run: ./probe/.github/scripts/isolated-373.ps1

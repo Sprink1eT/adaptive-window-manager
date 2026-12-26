@@ -2,13 +2,13 @@
 param([switch]$BlankTarget)
 $ErrorActionPreference = 'Stop'
 if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:GITHUB_ACTIONS -cne 'true' -or
-    $env:GITHUB_REF -cne 'refs/heads/codex/370-smart-check' -or
-    $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or $env:AWM_TEST_DESKTOP -cnotmatch '^AWM370[a-f0-9]{32}$') { exit 101 }
+    $env:GITHUB_REF -cne 'refs/heads/codex/373-quick-check' -or
+    $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or $env:AWM_TEST_DESKTOP -cnotmatch '^AWM373[a-f0-9]{32}$') { exit 101 }
 Add-Type -TypeDefinition @'
 using System;
 using System.Text;
 using System.Runtime.InteropServices;
-public static class Target370 {
+public static class Target373 {
     [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
     [DllImport("user32.dll")] static extern IntPtr GetProcessWindowStation();
     [DllImport("user32.dll")] static extern IntPtr GetThreadDesktop(uint tid);
@@ -51,9 +51,9 @@ public static class Target370 {
     }
 }
 '@
-if (![Target370]::Isolated($env:AWM_TEST_DESKTOP)) { exit 102 }
+if (![Target373]::Isolated($env:AWM_TEST_DESKTOP)) { exit 102 }
 if (!$BlankTarget) {
-    if (![Target370]::Medium($true)) { exit 103 }
+    if (![Target373]::Medium($true)) { exit 103 }
     # 启动器不创建任何窗口。新进程继承中完整性及私有桌面，仅通过私有管道确认其 PID。
     $start = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
     $start.UseShellExecute = $false
@@ -73,74 +73,43 @@ if (!$BlankTarget) {
         $target.Dispose()
     }
 }
-if ([Console]::ReadLine() -cne [string]$PID -or ![Target370]::Medium($false)) { exit 109 }
+if ([Console]::ReadLine() -cne [string]$PID -or ![Target373]::Medium($false)) { exit 109 }
 Add-Type -AssemblyName System.Windows.Forms
-if ([Target370]::SetThreadDpiAwarenessContext([IntPtr]::new(-4)) -eq [IntPtr]::Zero) { exit 104 }
-function New-BlankWindow([Drawing.Rectangle]$bounds) {
-    $form = [Windows.Forms.Form]::new()
+if ([Target373]::SetThreadDpiAwarenessContext([IntPtr]::new(-4)) -eq [IntPtr]::Zero) { exit 104 }
+$child = $null
+$form = [Windows.Forms.Form]::new()
+try {
     $form.StartPosition = 'Manual'
     $form.FormBorderStyle = 'Sizable'
-    $form.Bounds = $bounds
+    $form.Bounds = [Drawing.Rectangle]::new(160, 145, 360, 300)
     $form.Show()
     $form.Activate()
     [Windows.Forms.Application]::DoEvents()
-    return $form
-}
-$child = $a = $b = $c = $null
-try {
-    $a = New-BlankWindow ([Drawing.Rectangle]::new(160, 145, 360, 300))
-    $originalA = $a.Bounds
-    if ([Target370]::GetForegroundWindow() -ne $a.Handle) { exit 105 }
-    $info = [Diagnostics.ProcessStartInfo]::new("$env:RUNNER_TEMP/awm-370-build/debug/examples/window_memory.exe")
+    $original = $form.Bounds
+    if ([Target373]::GetForegroundWindow() -ne $form.Handle) { exit 105 }
+    $info = [Diagnostics.ProcessStartInfo]::new("$env:RUNNER_TEMP/awm-373-build/debug/examples/window_memory.exe")
     $info.UseShellExecute = $false
     $info.CreateNoWindow = $true
     $info.RedirectStandardOutput = $info.RedirectStandardError = $true
     $info.Environment['AWM_TEST_PID'] = [string]$PID
-    $info.Environment['AWM_TEST_HWND'] = [string]$a.Handle.ToInt64()
+    $info.Environment['AWM_TEST_HWND'] = [string]$form.Handle.ToInt64()
     $info.Environment['TEMP'] = $info.Environment['TMP'] = $env:LOCALAPPDATA
-    $signal = Join-Path $env:LOCALAPPDATA 'create-b'
-    $ready = Join-Path $env:LOCALAPPDATA 'b-ready'
-    $paused = Join-Path $env:LOCALAPPDATA 'create-c'
-    $pausedReady = Join-Path $env:LOCALAPPDATA 'c-ready'
-    $manual = Join-Path $env:LOCALAPPDATA 'manual-c'
     $child = [Diagnostics.Process]::Start($info)
     $timer = [Diagnostics.Stopwatch]::StartNew()
     while (!$child.HasExited) {
         if ($timer.Elapsed.TotalSeconds -gt 30) { exit 106 }
         [Windows.Forms.Application]::DoEvents()
-        if ($a.IsDisposed -or $a.Bounds -ne $originalA) { exit 110 }
-        # 三个自建窗起点完全相同，照搬 A 的布局不能产生任何改善。
-        if ($null -eq $b -and $timer.ElapsedMilliseconds -ge 1500 -and [IO.File]::Exists($signal)) {
-            if ([Target370]::GetForegroundWindow() -ne $a.Handle) { exit 111 }
-            $b = New-BlankWindow $originalA
-            $originalB = $b.Bounds
-            if ([Target370]::GetForegroundWindow() -ne $b.Handle -or $a.Handle -eq $b.Handle -or $originalA -ne $originalB) { exit 112 }
-            [IO.File]::WriteAllText("$ready.tmp", [string]$b.Handle.ToInt64())
-            [IO.File]::Move("$ready.tmp", $ready)
-        }
-        if ($null -eq $c -and [IO.File]::Exists($paused)) {
-            if ($null -eq $b -or $b.IsDisposed -or $b.Bounds -ne $originalB -or [Target370]::GetForegroundWindow() -ne $b.Handle) { exit 113 }
-            $c = New-BlankWindow $originalA
-            if ($c.Bounds -ne $originalA -or [Target370]::GetForegroundWindow() -ne $c.Handle) { exit 114 }
-            [IO.File]::WriteAllText("$pausedReady.tmp", [string]$c.Handle.ToInt64())
-            [IO.File]::Move("$pausedReady.tmp", $pausedReady)
-        }
-        if ($null -ne $c -and ($c.IsDisposed -or $b.IsDisposed -or $b.Bounds -ne $originalB -or
-            ($c.Bounds -ne $originalA -and ![IO.File]::Exists($manual)))) { exit 115 }
+        if ($form.IsDisposed -or [Target373]::GetForegroundWindow() -ne $form.Handle) { exit 110 }
         [Threading.Thread]::Sleep(8)
     }
     if ($child.ExitCode -ne 0) { exit $child.ExitCode }
     [Windows.Forms.Application]::DoEvents()
-    if ($a.IsDisposed -or $a.Bounds -ne $originalA -or $null -eq $b -or $b.IsDisposed -or
-        $b.Bounds -ne $originalB -or $null -eq $c -or $c.IsDisposed -or $c.Bounds -ne $originalA -or
-        [Target370]::GetForegroundWindow() -ne $c.Handle) { exit 107 }
+    if ($form.IsDisposed -or $form.Bounds -ne $original -or [Target373]::GetForegroundWindow() -ne $form.Handle) { exit 107 }
     exit 0
 } finally {
     if ($null -ne $child) {
         if (!$child.HasExited) { $child.Kill(); $null = $child.WaitForExit(5000) }
         $child.Dispose()
     }
-    if ($null -ne $c) { $c.Dispose() }
-    if ($null -ne $b) { $b.Dispose() }
-    if ($null -ne $a) { $a.Dispose() }
+    $form.Dispose()
 }
