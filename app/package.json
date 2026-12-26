@@ -9,6 +9,7 @@
     "build:preview": "node scripts/preview.mjs",
     "lint": "eslint ui/src ui/tokens.ts vite.config.js eslint.config.js",
     "test": "vitest run",
+    "test:preview": "node --test scripts/preview-comfort.test.mjs",
     "preview": "vite preview",
     "tauri": "tauri"
   },

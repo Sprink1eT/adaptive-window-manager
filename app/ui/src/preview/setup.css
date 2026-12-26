@@ -1,0 +1,48 @@
+.demo { container: demonstration / inline-size; }
+.setup { padding: 11px 18px; font-size: var(--font-size-readout-small); }
+.choices, .choices label { display: flex; align-items: center; gap: 9px; }
+.choices { gap: clamp(12px, 3cqw, 26px); }
+.choices label, .geometry label { color: var(--quiet); }
+.setup select, .setup input {
+  background: var(--base); border: 1px solid var(--line); border-radius: 6px;
+  font: inherit; color: var(--fg); padding: 6px 7px;
+  min-height: 33px; min-width: 0;
+}
+.setup select { cursor: pointer; }
+.setup :is(select,input):hover { border-color: var(--quiet); }
+.adjust { margin-left: auto; padding: 6px 8px; }
+.adjust[aria-expanded=true] { background: var(--hover); }
+.geometry { display: none; padding-top: 12px; }
+.geometry.open { display: block; }
+.geometry > div { display: grid; grid-template-columns: repeat(6,minmax(0,1fr)); gap: 10px; }
+.geometry input { display: block; margin-top: 4px; width: 100%; height: auto; cursor: text; font-family: var(--font-family-readout); }
+.geometry p { margin-top: 8px; font-size: var(--font-size-caption); }
+@container demonstration (min-width: 640px) {
+  .portrait { display: grid; grid-template-columns: minmax(0,1fr) 310px; }
+  .portrait .stage { grid-column: 1; grid-row: 1; min-height: clamp(380px, 51vh, 520px); height: auto; }
+  .portrait .setup {
+    grid-column: 2; padding: 16px 22px; display: flex; flex-direction: column; justify-content: center;
+    border-left: 1px solid var(--line);
+  }
+  .portrait .choices { display: grid; gap: 8px; }
+  .portrait .choices label { justify-content: space-between; }
+  .portrait .choices select { width: 165px; }
+  .portrait .adjust { display: none; }
+  .portrait .geometry { display: block; border-top: 1px solid var(--line); margin-top: 14px; }
+  .portrait .geometry > div { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
+@container demonstration (max-width: 700px) {
+  .setup { padding: 10px 12px; }
+  .choices { gap: 8px; }
+  .choices label { gap: 5px; }
+  .setup select { padding-inline: 4px; }
+}
+@container demonstration (max-width: 639px) {
+  .choices { display: grid; grid-template-columns: 1.5fr .85fr 1fr auto; align-items: end; }
+  .choices label { display: grid; }
+  .geometry > div { grid-template-columns: repeat(3,minmax(0,1fr)); }
+}
+@container demonstration (max-width: 460px) {
+  .choices { grid-template-columns: 1.3fr 1fr; }
+  .adjust { width: 100%; border: 1px solid var(--line); }
+}
