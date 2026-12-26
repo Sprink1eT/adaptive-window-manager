@@ -1,4 +1,4 @@
-//! 仅托管验收时替换 main。保留产品引擎与门禁，受测进程仅含两个自建普通窗。
+//! 仅托管验收时替换 main。保留产品引擎与门禁，受测进程仅含三个自建普通窗。
 #![windows_subsystem = "windows"]
 
 #[allow(dead_code)] // 体验面板里的其他命令只编译，不调用。
@@ -32,12 +32,12 @@ fn check() -> Result<(), u8> {
     let receipt = PathBuf::from(env("AWM_TEST_RECEIPT")?);
     if env("RUNNER_ENVIRONMENT")? != "github-hosted"
         || env("GITHUB_EVENT_NAME")? != "workflow_dispatch"
-        || env("GITHUB_REF")? != "refs/heads/codex/367-memory-check"
-        || !env("AWM_TEST_DESKTOP")?.starts_with("AWM367")
+        || env("GITHUB_REF")? != "refs/heads/codex/370-smart-check"
+        || !env("AWM_TEST_DESKTOP")?.starts_with("AWM370")
         || !root.is_absolute()
         || !root
             .file_name()
-            .is_some_and(|name| name.to_string_lossy().starts_with("awm-367-"))
+            .is_some_and(|name| name.to_string_lossy().starts_with("awm-370-"))
         || receipt != root.join("receipt")
         || receipt.exists()
     {
@@ -84,7 +84,7 @@ fn check() -> Result<(), u8> {
         Ok(other) => Ok(other),
     };
     let result = (|| -> Result<(), u8> {
-        if !matches!(next(15)?, Notice::State(rows,false) if rows.is_empty()) {
+        if !matches!(next(15)?, Notice::State(rows,true) if rows.is_empty()) {
             return Err(17);
         }
         c.select(raw);
@@ -92,7 +92,7 @@ fn check() -> Result<(), u8> {
             return Err(22);
         }
         c.confirm(true);
-        if !matches!(next(23)?, Notice::State(rows,true) if rows.len()==1)
+        if !matches!(next(23)?, Notice::State(rows,true) if rows.len()==1 && rows[0].2)
             || !matches!(next(23)?, Notice::Saved)
         {
             return Err(25);
@@ -102,11 +102,11 @@ fn check() -> Result<(), u8> {
             return Err(26);
         }
         fs::File::create_new(root.join("create-b")).map_err(|_| 27u8)?;
-        if !matches!(next(30)?, Notice::Applied) {
+        if !matches!(next(30)?, Notice::Applied(_)) {
             return Err(32);
         }
 
-        // B 的原始外框由创建方保存并独立复核，避免争抢自动恢复前的采样时机。
+        // B 的原始外框由创建方保存并独立复核，避免争抢自动调整前的采样时机。
         let b = fs::read_to_string(root.join("b-ready"))
             .ok()
             .and_then(|v| v.parse::<usize>().ok())
@@ -114,8 +114,8 @@ fn check() -> Result<(), u8> {
         if b == raw || !foreground(b) || sample(raw) != Some(a) {
             return Err(34);
         }
-        let (moved, visible) = sample(b).ok_or(35u8)?;
-        if moved.identity == a.0.identity || visible != a.1 {
+        let (moved, applied) = sample(b).ok_or(35u8)?;
+        if moved.identity == a.0.identity || applied == a.1 {
             return Err(36);
         }
         c.undo(b);
@@ -126,10 +126,73 @@ fn check() -> Result<(), u8> {
         if !foreground(b)
             || restored.identity != moved.identity
             || restored.placement.show_cmd != moved.placement.show_cmd
-            || visible == a.1
+            || visible != a.1
             || sample(raw) != Some(a)
         {
             return Err(44);
+        }
+        // 在 B 撤销后用它自己的原始框、工作区、DPI 重算，不以授权时 A 的框作推荐值。
+        let original = target::current(b, &root, false).map_err(|_| 46u8)?;
+        if original.snap != restored || rules::suggest(&original.layout) != Ok(applied) {
+            return Err(47);
+        }
+
+        // 暂停后新开同样的 C，等待超过新窗发现及写入时限；单次操作仍须另行触发。
+        c.enable(false);
+        let key = original.layout.key;
+        if !matches!(next(51)?,Notice::State(rows, false) if rows.len()==1 && rows[0].0==key && rows[0].2)
+        {
+            return Err(53);
+        }
+        fs::File::create_new(root.join("create-c")).map_err(|_| 54u8)?;
+        let ready = root.join("c-ready");
+        for _ in 0..100 {
+            if ready.exists() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        let third = fs::read_to_string(ready)
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .ok_or(55u8)?;
+        if third == raw
+            || third == b
+            || !foreground(third)
+            || !matches!(
+                rx.recv_timeout(Duration::from_millis(1500)),
+                Err(mpsc::RecvTimeoutError::Timeout)
+            )
+        {
+            return Err(56);
+        }
+        let initial = sample(third).ok_or(57u8)?;
+        if !foreground(third) || initial.1 != a.1 || sample(b) != Some((restored, visible)) {
+            return Err(58);
+        }
+        fs::File::create_new(root.join("manual-c")).map_err(|_| 59u8)?;
+        c.fit(third);
+        if !matches!(next(60)?, Notice::Applied(_))
+            || !foreground(third)
+            || !matches!(sample(third),Some((snap,frame)) if snap.identity==initial.0.identity && frame==applied)
+        {
+            return Err(62);
+        }
+        if !matches!(next(69)?, Notice::FitDone) {
+            return Err(71);
+        }
+        c.undo(third);
+        if !matches!(next(63)?, Notice::Undone)
+            || !foreground(third)
+            || sample(third) != Some(initial)
+            || sample(b) != Some((restored, visible))
+            || sample(raw) != Some(a)
+        {
+            return Err(65);
+        }
+        c.forget(key);
+        if !matches!(next(66)?,Notice::State(rows,false) if rows.is_empty()) {
+            return Err(68);
         }
         Ok(())
     })();
@@ -147,6 +210,6 @@ fn check() -> Result<(), u8> {
         return Err(45);
     }
     fs::File::create_new(receipt)
-        .and_then(|mut file| file.write_all(b"AWM_367_PASS\n"))
+        .and_then(|mut file| file.write_all(b"AWM_370_PASS\n"))
         .map_err(|_| 50)
 }
