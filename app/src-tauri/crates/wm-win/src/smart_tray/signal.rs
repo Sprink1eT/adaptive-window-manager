@@ -18,7 +18,7 @@ impl<'a> From<&'a str> for Reply<'a> {
 }
 
 impl<'a> Reply<'a> {
-    // 贴签短，面板保留完整说明。调整数值与失败原因在两处都显示。
+    // 切换保护先于排版。贴签空间不足时只允许简化这里选定的内容。
     pub fn caption(self, switched: bool) -> (Mark, &'a str) {
         if switched {
             return (Mark::Info, PREVIOUS);
@@ -49,6 +49,39 @@ pub enum Mark {
 }
 
 impl Mark {
+    // 每次按实际字体测整句。状态取自操作结果，不靠提示里有没有“已调整”等字判断。
+    pub fn fit<T>(self, full: &str, mut try_line: impl FnMut(&str) -> Option<T>) -> Option<T> {
+        if let Some(line) = try_line(full) {
+            return Some(line);
+        }
+        let short = match self {
+            Self::Adjusted => {
+                // 只提取本程序已确认的目标宽高。格式变化时宁可省去数字，也不猜哪组是结果。
+                if let Some((label, size)) = adjusted_size(full) {
+                    if let Some(line) = try_line(&format!("{label} · {size}"))
+                        .or_else(|| try_line(&format!("已调整 {}", size.replace(' ', ""))))
+                    {
+                        return Some(line);
+                    }
+                } else if full == "已调整位置，大小不变" {
+                    return try_line("已调整位置").or_else(|| try_line("已调整"));
+                }
+                "已调整"
+            }
+            Self::Kept => return try_line("保留原样").or_else(|| try_line("保留")),
+            Self::Undone => "已撤销",
+            // 只认已核实下限的完整回执。部分生效、未确认等信息不能据字眼推断结果。
+            Self::Info if full == "建议低于应用的尺寸下限，未调整。" => {
+                return try_line("低于下限，未调整").or_else(|| try_line("未调整"))
+            }
+            Self::Info if full == PREVIOUS => {
+                return try_line("上一窗口 · 见面板").or_else(|| try_line("见面板"))
+            }
+            Self::Info => return try_line("需核对 · 见面板").or_else(|| try_line("需核对")),
+        };
+        try_line(short)
+    }
+
     // 同 Signal.tsx 的 24 × 24 笔画坐标。保持只说明本次不动，仍需配合原因文字。
     fn ink(self, x: f32, y: f32, time: f32, scale: f32) -> f32 {
         let line = |a: f32, b: f32, c: f32, d: f32, progress: f32| {
@@ -92,44 +125,61 @@ impl Mark {
     }
 }
 
+fn adjusted_size(full: &str) -> Option<(&str, &str)> {
+    let (label, sizes) = full.split_once('·')?;
+    let (_, size) = sizes.split_once('→')?;
+    let (w, h) = size.split_once('×')?;
+    let valid = |v: &str| v.trim().parse::<i32>().is_ok_and(|n| n > 0);
+    (valid(w) && valid(h)).then_some((label.trim(), size.trim()))
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Card {
     pub bounds: Rect,
     scale: f32,
     above: bool,
-    center: f32,
 }
 
 impl Card {
     // 外侧 5 DIP 留给阴影。只在同一块画布里展开，不逐帧移动 HWND。
     pub fn new(work: [i32; 4], frame: [i32; 4], dpi: u32, text_width: i32) -> Option<Self> {
-        let [left, top, right, bottom] = work;
-        let [x, y, end, _] = frame;
-        let scale = dpi as f32 / 96.;
-        let px = |v: f32| (v * scale).round() as i32;
-        // 分别取整，175% 缩放时 (34+13) 的取整比两侧之和少一像素，会误截末字。
-        let width = text_width
-            .checked_add(px(34.) + px(13.))?
-            .max(px(72.))
-            .min(right.checked_sub(left)?);
-        let height = px(34.);
-        if width < px(72.) || bottom.checked_sub(top)? < height {
+        if !(96..=768).contains(&dpi) || text_width <= 0 {
             return None;
         }
-        let center = i32::midpoint(x, end);
-        let x = center.saturating_sub(width / 2).clamp(left, right - width);
+        let [left, top, right, bottom] = work;
+        let [x, y, end, lower] = frame;
+        let x = x.max(left);
+        let y = y.max(top);
+        let visible = end.min(right).checked_sub(x)?;
+        let room = lower.min(bottom).checked_sub(y)?;
+        if visible <= 0 || room <= 0 {
+            return None;
+        }
+        let scale = dpi as f32 / 96.;
+        let px = |v: f32| (v * scale).round() as i32;
+        let height = px(34.);
         let outside = y.checked_sub(height).filter(|&ty| ty >= top);
-        let y = outside.unwrap_or(y).clamp(top, bottom - height);
+        // 上方不横贯整扇窗。内侧多留两端给标题控件，具体位置因应用而异。
+        // 合计留白只取整一次，避免可见宽多一像素时反而放不下原来的提示。
+        let margins = if outside.is_some() {
+            (visible / 5).clamp(px(24.), px(96.))
+        } else {
+            (visible / 2).clamp(px(96.), px(288.))
+        };
+        // 175% 时两侧需分别取整。宽度不够就换整句，绝不截掉末尾的数字或否定词。
+        let width = text_width.checked_add(px(34.) + px(13.))?.max(px(72.));
+        if width > visible - margins || (outside.is_none() && room < height) {
+            return None;
+        }
         Some(Self {
             bounds: Rect {
-                x,
-                y,
+                x: x + (visible - width) / 2,
+                y: outside.unwrap_or(y),
                 width,
                 height,
             },
             scale,
             above: outside.is_some(),
-            center: (i64::from(center) - i64::from(x)) as f32 / scale,
         })
     }
 
@@ -146,7 +196,7 @@ impl Card {
         let scale = self.scale;
         let canvas = self.bounds.width as f32 / scale;
         let width = 24. + (canvas - 34.) * motion.spread;
-        let left = (self.center - width * 0.5).clamp(5., (canvas - width - 5.).max(5.));
+        let left = (canvas - width) * 0.5;
         let top = 5. + (1. - motion.visibility) * if self.above { 13. } else { -13. };
         let mask = |d: f32| (0.5 - d * scale).clamp(0., 1.);
         for (i, pixel) in pixels.iter_mut().enumerate() {
@@ -270,24 +320,62 @@ mod tests {
     }
 
     #[test]
+    fn short_receipts_preserve_the_outcome_and_only_the_final_size() {
+        let fit = |reply: Reply, switched, limit| {
+            let (mark, msg) = reply.caption(switched);
+            mark.fit(msg, |s| (s.chars().count() <= limit).then(|| s.to_owned()))
+        };
+        let adjusted = Reply::Adjusted("已按下限重算并调整  ·  980 × 695 → 783 × 686");
+        assert_eq!(fit(adjusted, false, 80).unwrap(), adjusted.text());
+        assert_eq!(
+            fit(adjusted, false, 24).unwrap(),
+            "已按下限重算并调整 · 783 × 686"
+        );
+        assert_eq!(fit(adjusted, false, 12).unwrap(), "已调整 783×686");
+        let blocked = Reply::Info("建议低于应用的尺寸下限，未调整。");
+        assert_eq!(fit(blocked, false, 8).unwrap(), "低于下限，未调整");
+        for (reply, expected) in [
+            (adjusted, "已调整"),
+            (Reply::Kept, "保留"),
+            (Reply::Undone, "已撤销"),
+            (Reply::Info("尚未确认最终位置。请核对。"), "需核对"),
+            (blocked, "未调整"),
+            (Reply::Info("无法核实应用的尺寸下限，未调整。"), "需核对"),
+        ] {
+            assert_eq!(fit(reply, false, 3).unwrap(), expected);
+            assert_eq!(fit(reply, true, 3).unwrap(), "见面板");
+            assert_eq!(fit(reply, false, 1), None);
+        }
+    }
+
+    #[test]
     fn visible_frame_anchors_the_signal_even_on_scaled_negative_screens() {
+        let work = [-2048, 0, 0, 1080];
         for dpi in [96, 120, 144, 168, 192, 216] {
-            let work = [-2048, 0, 0, 1080];
             let card = Card::new(work, [-1710, 150, -410, 720], dpi, 321).unwrap();
             let b = card.bounds;
-            assert_eq!(b.x + b.width / 2, -1060);
+            assert!((2 * b.x + b.width + 2120).abs() <= 1);
             assert_eq!(b.y + b.height, 150);
             let (left, right) = card.text_insets();
             assert_eq!(b.width - left - right, 321);
-            let top = Card::new(work, [-180, 1, 0, 750], dpi, 321).unwrap();
+
+            // 原先给 180 宽的贴顶窗口显示 321 宽的文字，提示会伸到旁边的窗口。
+            assert!(Card::new(work, [-180, 1, 0, 750], dpi, 321).is_none());
+            let w = 320 * dpi as i32 / 96;
+            let top = Card::new(work, [-w, 1, 0, 750], dpi, 95 * dpi as i32 / 96).unwrap();
             assert!(!top.above);
             assert_eq!(top.bounds.y, 1);
-            assert_eq!(top.bounds.x + top.bounds.width, 0);
+            assert!(top.bounds.width <= w / 2);
+            assert!((2 * top.bounds.x + top.bounds.width + w).abs() <= 1);
         }
-        let narrow = [0, 0, 155, 270];
-        let card = Card::new(narrow, narrow, 192, 300).unwrap();
-        assert_eq!(card.bounds.width, 155);
-        assert!(Card::new(narrow, narrow, 240, 300).is_none());
+        let fits = |w: i32| Card::new(work, [-w, 0, 0, 600], 96, 60).is_some();
+        assert!((211..=214).map(fits).is_sorted());
+        let tiny = [0, 0, 155, 270];
+        assert!(Card::new(tiny, tiny, 192, 300).is_none());
+        assert!(Card::new(work, [-400, 1, 0, 30], 96, 30).is_none());
+        // 只用工作区内可见的部分，贴顶时两端都留出空间。
+        let clipped = Card::new(work, [-301, 0, 250, 200], 96, 80).unwrap().bounds;
+        assert!(clipped.x >= -226 && clipped.x + clipped.width <= -75);
     }
 
     #[test]
@@ -312,7 +400,7 @@ mod tests {
 
     #[test]
     fn one_transparent_layer_has_distinct_marks_without_out_of_bounds_ink() {
-        let card = Card::new([0, 0, 360, 520], [170, 32, 360, 390], 120, 172).unwrap();
+        let card = Card::new([0, 0, 560, 520], [0, 32, 560, 390], 120, 172).unwrap();
         let n = (card.bounds.width * card.bounds.height) as usize;
         let mut pixels = vec![0; n];
         let text = vec![0; n];

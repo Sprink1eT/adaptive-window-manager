@@ -70,8 +70,13 @@ impl Drop for Canvas {
 }
 
 impl Canvas {
-    unsafe fn prepare(work: RECT, frame: RECT, dpi: u32, msg: &str) -> Option<(Self, Card)> {
-        let mut line: Vec<_> = msg.encode_utf16().collect();
+    unsafe fn prepare(
+        work: RECT,
+        frame: RECT,
+        dpi: u32,
+        mark: Mark,
+        msg: &str,
+    ) -> Option<(Self, Card)> {
         let mut surface = Self {
             dc: CreateCompatibleDC(None),
             font: CreateFontW(
@@ -101,12 +106,16 @@ impl Canvas {
         {
             return None;
         }
-        let mut size = SIZE::default();
-        if !GetTextExtentPoint32W(dc, &line, &mut size).as_bool() || size.cx <= 0 {
-            return None;
-        }
         let edges = |r: RECT| [r.left, r.top, r.right, r.bottom];
-        let card = Card::new(edges(work), edges(frame), dpi, size.cx)?;
+        let (mut line, card) = mark.fit(msg, |candidate| {
+            let line: Vec<_> = candidate.encode_utf16().collect();
+            let mut size = SIZE::default();
+            if !GetTextExtentPoint32W(dc, &line, &mut size).as_bool() {
+                return None;
+            }
+            let card = Card::new(edges(work), edges(frame), dpi, size.cx)?;
+            Some((line, card))
+        })?;
         let (w, h) = (card.bounds.width, card.bounds.height);
         let info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
@@ -141,7 +150,7 @@ impl Canvas {
             dc,
             &mut line,
             &mut rect,
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
         ) == 0
             || !GdiFlush().as_bool()
         {
@@ -244,19 +253,19 @@ pub unsafe fn show(origin: HWND, reply: Reply<'_>) -> Option<HWND> {
     // 写后回读期间用户可能已切窗。此时只在工作区上缘说明归属，不把旧尺寸贴在新窗口旁。
     let switched = !origin.0.is_null() && front != origin;
     let mut frame = RECT::default();
-    if switched
-        || DwmGetWindowAttribute(
+    if switched {
+        frame = info.rcWork;
+    } else {
+        DwmGetWindowAttribute(
             front,
             DWMWA_EXTENDED_FRAME_BOUNDS,
             ptr::from_mut(&mut frame).cast(),
             size_of::<RECT>() as u32,
         )
-        .is_err()
-    {
-        frame = info.rcWork;
+        .ok()?;
     }
     let (mark, caption) = reply.caption(switched);
-    let (canvas, card) = Canvas::prepare(info.rcWork, frame, dpi, caption)?;
+    let (canvas, card) = Canvas::prepare(info.rcWork, frame, dpi, mark, caption)?;
     let bounds = card.bounds;
     let mut motion = BOOL(0);
     let animate = SystemParametersInfoW(
