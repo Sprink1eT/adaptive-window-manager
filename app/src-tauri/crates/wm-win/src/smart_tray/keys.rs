@@ -1,4 +1,4 @@
-//! 主键区预设。组合解析和系统重绑复用适窗现有实现，配置只影响独立体验版。
+//! 主键区预设。组合解析和系统重绑复用适窗现有实现，配置只影响智能托盘。
 use wm_core::hotkey::{HotkeyCombo, MOD_WIN};
 pub type Profile = [HotkeyCombo; 3];
 pub const PRESETS: [[&str; 3]; 2] = [
@@ -40,14 +40,12 @@ pub use native::Shortcuts;
 #[cfg(windows)]
 mod native {
     use super::*;
+    use crate::hotkey::{HotkeyBackend, HotkeyEngine, HotkeyLogEntry, HotkeyLogger, RebindOutcome};
     use windows::Win32::{
         Foundation::{GetLastError, HWND},
         UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS},
     };
     use wm_core::hotkey::BindingTable;
-    use wm_win::hotkey::{
-        HotkeyBackend, HotkeyEngine, HotkeyLogEntry, HotkeyLogger, RebindOutcome,
-    };
     struct Backend(HWND);
     impl HotkeyBackend for Backend {
         fn register(&mut self, id: i32, modifiers: u32, vk: u32) -> Result<(), u32> {

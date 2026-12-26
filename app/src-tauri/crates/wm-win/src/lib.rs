@@ -44,6 +44,9 @@ pub mod hotkey;
 #[cfg(windows)]
 pub mod selection;
 
+#[cfg(any(windows, test))]
+pub mod smart_tray;
+
 #[cfg(windows)]
 pub mod window_actions;
 

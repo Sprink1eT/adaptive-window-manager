@@ -12,9 +12,13 @@
 - [wm-win](src-tauri/crates/wm-win/src/lib.rs)：Win32、DPI 和窗口操作等平台适配。
 - [wm-store](src-tauri/crates/wm-store/src/lib.rs)：SQLite 持久化和旧版数据只读导入。新库为 `adaptive-wm.db`，与旧版 `settings.json`、`profiles.db` 分开。
 
-## 智能托盘体验版（#372，接续 #369）
+## 智能托盘（#375）
 
-这是单独的 Windows 体验程序，与完整 Tauri 应用、单窗试用和旧版布局记忆互斥。在 `app/src-tauri` 执行 `cargo build --locked -p wm-win --example window_memory` 可构建 `target/debug/examples/window_memory.exe`。体验包里叫 `AdaptiveWindow.exe`。不用安装、管理员权限或登录自启。
+在 Windows 上，将 [SmartTray.cmd](SmartTray.cmd) 与本次构建的 `AdaptiveWM.exe` 放在同一目录。先退出其他适窗实例，双击 **SmartTray.cmd** 打开智能托盘。右键托盘图标选「退出」后，才能切换到普通模式。
+
+脚本只启动同目录的 `AdaptiveWM.exe --smart-tray`。这个参数只能单独使用，重复或混用其他参数都会拒绝启动。直接双击主程序、开机自启或验收演示仍走原流程。智能托盘与旧体验入口共用应用列表、快捷键设置和同一套窗口判断与撤销逻辑。撤销记录仅在本次运行内有效。
+
+旧入口仍可在 `app/src-tauri` 执行 `cargo build --locked -p wm-win --example window_memory` 构建。共享规则和快捷键的离线测试已移到 `cargo test --locked -p wm-win --lib smart_tray::`。
 
 ### 一次试调与自动适配
 

@@ -3,6 +3,14 @@ use super::{
     rules::{self, Rule},
     target::{self, current, foreground, Target},
 };
+use crate::{
+    window_actions::monotonic_ms,
+    window_observation::{
+        ObservationConfig, ObservationEvent, ObservationSink, ObservedWindow,
+        WindowObservationRuntime,
+    },
+    window_snapshot::WindowIdentity,
+};
 use std::{
     collections::HashMap,
     path::PathBuf,
@@ -14,14 +22,6 @@ use std::{
     thread,
 };
 use wm_core::auto_fit_policy::{DisplayState, NewWindowOrigin};
-use wm_win::{
-    window_actions::monotonic_ms,
-    window_observation::{
-        ObservationConfig, ObservationEvent, ObservationSink, ObservedWindow,
-        WindowObservationRuntime,
-    },
-    window_snapshot::WindowIdentity,
-};
 
 /// 主动试调只有一个明确的完成通知。自动判断不借用这条通道。
 pub enum Trial {

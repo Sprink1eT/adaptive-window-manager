@@ -4,6 +4,8 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+mod startup;
+use startup::Entry;
 use tauri::RunEvent;
 
 /// 前后端 IPC 契约 v1、运行时协调器与托盘接线统一从库根导入
@@ -26,27 +28,34 @@ fn verify_pm_v2_at_startup() -> wm_core::dpi::DpiInitReport {
     }
 }
 fn main() {
-    // 入口第一件事：设置并回读核验 PMv2（必须赶在任何窗口/WebView 创建之前；
+    // 智能托盘自行核验 PMv2 和持有互斥量。返回后不能再进入 Tauri 的启动流程。
+    let args: Vec<String> = std::env::args().collect();
+    match startup::entry(&args) {
+        Entry::Tauri => {}
+        #[cfg(windows)]
+        Entry::SmartTray => return wm_win::smart_tray::run(),
+        #[cfg(windows)]
+        Entry::SelectionCheck => {
+            // 显式、有界验收不启动托盘或存储。
+            let ok = verify_pm_v2_at_startup().is_pm_v2_verified() && {
+                if let (Ok(Some(_guard)), Ok(targets)) = (
+                    wm_win::SingleInstanceGuard::acquire(),
+                    std::env::var("AWM_SELECTION_TARGETS"),
+                ) {
+                    wm_win::selection::native::run_selection_check(targets).is_ok()
+                } else {
+                    false
+                }
+            };
+            std::process::exit(i32::from(!ok));
+        }
+        _ => std::process::exit(1),
+    }
+    // 设置并回读核验 PMv2（必须赶在任何窗口/WebView 创建之前；
     // 清单已声明与兼容垫片锁定同码返回，单看 HRESULT 分不出已配置/已降级，
     // 故以回读级别为准，见 wm_core::dpi 与 wm_win::dpi 的判定说明）。
     let dpi_report = verify_pm_v2_at_startup();
     // 启动模式只看本次命令行：验收演示绝不持久化、绝不随自启带入（IC-5）。
-    let args: Vec<String> = std::env::args().collect();
-    #[cfg(windows)]
-    if args.iter().skip(1).any(|arg| arg == "--selection-check") {
-        // 显式、有界验收不启动托盘或存储。混合启动、自启、重复实例一律拒绝。
-        let ok = selection_check_requested(&args) && dpi_report.is_pm_v2_verified() && {
-            if let (Ok(Some(_guard)), Ok(targets)) = (
-                wm_win::SingleInstanceGuard::acquire(),
-                std::env::var("AWM_SELECTION_TARGETS"),
-            ) {
-                wm_win::selection::native::run_selection_check(targets).is_ok()
-            } else {
-                false
-            }
-        };
-        std::process::exit(i32::from(!ok));
-    }
     let launch_mode = runtime::parse_launch_mode(&args);
     // 开发授权仅影响本次会话。普通用户的选择在确认托盘就绪后读取。
     let autostart = runtime::launch_args_have_autostart(&args);
@@ -79,11 +88,6 @@ fn main() {
     #[cfg(not(windows))]
     let exit_code = start_tray();
     std::process::exit(exit_code);
-}
-
-#[cfg(windows)]
-fn selection_check_requested(args: &[String]) -> bool {
-    matches!(args,[_,flag] if flag=="--selection-check")
 }
 
 #[cfg(windows)]
@@ -259,22 +263,6 @@ fn run_tray(launch_mode: runtime::LaunchMode, auto_fit_authorized: bool, autosta
 
 #[cfg(all(test, windows))]
 mod tests {
-    #[test]
-    fn selection_check_requires_a_single_explicit_argument() {
-        let args = |s: &str| s.split_whitespace().map(String::from).collect::<Vec<_>>();
-        assert!(super::selection_check_requested(&args(
-            "app --selection-check"
-        )));
-        for invalid in [
-            "app",
-            "app --autostart --selection-check",
-            "app --selection-check --acceptance-demo",
-            "app --selection-check --selection-check",
-        ] {
-            assert!(!super::selection_check_requested(&args(invalid)));
-        }
-    }
-
     use super::{run_with_single_instance, should_prevent_exit};
 
     #[test]

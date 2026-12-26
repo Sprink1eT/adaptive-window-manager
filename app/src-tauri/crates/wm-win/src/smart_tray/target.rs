@@ -1,5 +1,15 @@
 //! 只允许操作已经核实的当前前台窗。窗口来源由现有观察线程确定，焦点本身不代表新窗。
 use super::rules::{self, coords, Layout};
+use crate::{
+    process_privacy::{query_window_process_name, ProcessNameQuery},
+    window_actions::{
+        monotonic_ms, probe_identity_gate, snapshot_has_trusted_dwm_frame, snapshot_monitor_info,
+        write_snapshot_rect_no_restore,
+    },
+    window_observation::{memory_app_key, ObservedWindow, WindowObservationRuntime},
+    window_snapshot::{read_window_snapshot, WindowFrame, WindowIdentity, WindowSnapshot},
+    window_write::{WindowWriteLogEntry, WindowWriteLogger},
+};
 use std::{
     cell::Cell,
     path::Path,
@@ -15,16 +25,6 @@ use windows::Win32::{
     },
 };
 use wm_core::frame_geometry::Rect;
-use wm_win::{
-    process_privacy::{query_window_process_name, ProcessNameQuery},
-    window_actions::{
-        monotonic_ms, probe_identity_gate, snapshot_has_trusted_dwm_frame, snapshot_monitor_info,
-        write_snapshot_rect_no_restore,
-    },
-    window_observation::{memory_app_key, ObservedWindow, WindowObservationRuntime},
-    window_snapshot::{read_window_snapshot, WindowFrame, WindowIdentity, WindowSnapshot},
-    window_write::{WindowWriteLogEntry, WindowWriteLogger},
-};
 
 const INVALID: &str = "请切到未最大化、可调大小的普通主窗口。隐私或提权应用会跳过。";
 const STALE: &str = "窗口或显示器状态有变化，本次跳过。";
