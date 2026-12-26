@@ -1,8 +1,8 @@
 //! 只有主动试调和已授权的新窗可进入写入路径。撤销保留操作前的精确状态。
 use super::{rules, NewWindow, Notice, State, Trial, Undo};
-use crate::target::{current, foreground, Effect, Permit};
+use crate::smart_tray::target::{current, foreground, Effect, Permit};
+use crate::{window_actions::monotonic_ms, window_observation::ObservedWindow};
 use std::thread;
-use wm_win::{window_actions::monotonic_ms, window_observation::ObservedWindow};
 
 impl State {
     pub(super) fn opened(&mut self, n: NewWindow) -> Result<(), &'static str> {
@@ -78,7 +78,7 @@ impl State {
     fn apply(
         &mut self,
         instance: ObservedWindow,
-        original: crate::target::Target,
+        original: crate::smart_tray::target::Target,
         goal: wm_core::frame_geometry::Rect,
         timing: Option<(u64, u64, u64)>,
     ) -> Result<Trial, &'static str> {

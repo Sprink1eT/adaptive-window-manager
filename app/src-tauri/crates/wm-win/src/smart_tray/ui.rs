@@ -5,6 +5,7 @@ use super::{
     target::foreground,
     tray,
 };
+use crate::{ensure_and_verify_pm_v2, SingleInstanceGuard};
 use std::{
     cell::{Cell, RefCell},
     sync::mpsc::{self, Receiver},
@@ -18,7 +19,6 @@ use windows::{
         UI::{HiDpi::GetDpiForSystem, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
     },
 };
-use wm_win::{ensure_and_verify_pm_v2, SingleInstanceGuard};
 
 const LIST: i32 = 201;
 const TOGGLE: i32 = 202;

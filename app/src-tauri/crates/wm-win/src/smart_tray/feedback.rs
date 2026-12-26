@@ -1,4 +1,5 @@
 //! 只回应用户的显式操作。只绘制本程序的短句，不取外部窗口标题，不拦截点击。
+use crate::window_overlay::show_window_no_activate;
 use std::cell::{Cell, RefCell};
 use windows::{
     core::w,
@@ -10,7 +11,6 @@ use windows::{
     },
 };
 use wm_core::frame_geometry::Rect;
-use wm_win::window_overlay::show_window_no_activate;
 
 thread_local! {
     static LAST:Cell<HWND>=const{Cell::new(HWND(std::ptr::null_mut()))};

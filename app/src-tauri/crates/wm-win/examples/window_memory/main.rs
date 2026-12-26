@@ -1,25 +1,12 @@
-//! 适窗智能托盘。只对明确授权的新窗自动判断，操作期间不读取窗口内容。
+//! 旧体验入口复用主程序的智能托盘，不接受其他启动参数。
 #![cfg_attr(windows, windows_subsystem = "windows")]
-#[cfg(windows)]
-mod engine;
-#[cfg(windows)]
-mod feedback;
-#[cfg(windows)]
-mod key_page;
-#[cfg(any(windows, test))]
-mod keys;
-#[cfg(any(windows, test))]
-mod rules;
-#[cfg(windows)]
-mod target;
-#[cfg(windows)]
-mod tray;
-#[cfg(windows)]
-mod ui;
 
 #[cfg(windows)]
 fn main() {
-    ui::run()
+    if std::env::args_os().nth(1).is_some() {
+        std::process::exit(1);
+    }
+    wm_win::smart_tray::run()
 }
 
 #[cfg(not(windows))]
