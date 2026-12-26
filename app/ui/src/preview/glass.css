@@ -112,7 +112,7 @@
       .shell:not(.solid) .groupTools > div { padding: 2px; }
       .shell:not(.solid) .groupTools button { border-radius: var(--radius-pill); min-height: 33px; }
       .shell:not(.solid) .groupTools > button { min-height: 37px; }
-      .shell:not(.solid) .groupTools button:hover { background: var(--tint); backdrop-filter: var(--bend); }
+      .shell:not(.solid) .groupTools button:enabled:not(.primary):hover { background: var(--tint); backdrop-filter: var(--bend); }
       .shell:not(.solid) .groupTools select:focus-visible { border-radius: var(--radius-pill); outline-offset: 0; }
       .shell:not(.solid) .groupTools > span { color: var(--fg); }
     }

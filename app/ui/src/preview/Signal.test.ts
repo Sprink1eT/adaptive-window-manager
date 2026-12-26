@@ -24,3 +24,15 @@ it("先找能居中的一边，实在放不下才偏移，不能遮挡常驻便�
   expect(seat(narrow, { ...area, height: 300 }, "top", 3, 186, true)).toBeNull();
   expect(seat(frame, desk, "small", 3, 84, false)).toBeNull();
 });
+
+it("建议试摆沿用预先留好的下沿，变宽途中不让确认按钮突然换边", () => {
+  const area = { width: 494, height: 502 };
+  const initial = { x: 75, y: 78, width: 345, height: 347 };
+  const below = seat(initial, area, "top", 3, 186, true)?.below;
+  expect(below).toBe(true);
+  for (const width of [345, 396, 442, 454]) {
+    const win = { ...initial, x: (area.width - width) / 2, width };
+    expect(seat(win, area, "top", 3, width === 345 ? 112 : 186, width !== 345, below))
+      .toEqual({ left: 247, top: 429, below: true });
+  }
+});

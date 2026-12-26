@@ -61,7 +61,8 @@ function useFrame(target: Frame, entry: Entry, done: () => void) {
 }
 
 // 从完整宽度预留空间，伸缩过程中锚点不变。上方偏移时先看下方能否居中。
-export function seat(win: Frame, desk: Size, dock: Dock, count: number, width: number, compare: boolean) {
+export function seat(win: Frame, desk: Size, dock: Dock, count: number,
+  width: number, compare: boolean, preferBelow = false) {
   if (dock === "max" || dock === "small") return null;
   const plate = layout(dock, win, count, 0, false).plate;
   const required = compare ? 56 : 30;
@@ -76,9 +77,11 @@ export function seat(win: Frame, desk: Size, dock: Dock, count: number, width: n
     return { left: clamp(center, left, right), top: below ? bottom + 4 : win.y - 4, below };
   }
   const upper = side(false);
-  if (upper?.left === center) return upper;
+  if (!preferBelow && upper?.left === center) return upper;
   const lower = side(true);
-  if (!upper || (lower && Math.abs(lower.left - center) < Math.abs(upper.left - center))) return lower;
+  if (!upper || (lower && (preferBelow || Math.abs(lower.left - center) < Math.abs(upper.left - center)))) {
+    return lower;
+  }
   return upper;
 }
 
@@ -92,7 +95,9 @@ export function useExample({ base, desk, album, mode, setMode, before, apply, co
   const larger = widen(source, desk);
   const room = seat(source, desk, edge(source), count, 112, false);
   // 开始预览之前，先给加宽后的「还原 / 采用」留位置，避免窄屏上做了选择却退不回去。
-  const canTry = !!room && !!larger && !!seat(larger, desk, edge(larger), count, 186, true);
+  const controlsWidth = signalWidth("compare", "");
+  const targetRoom = larger && seat(larger, desk, edge(larger), count, controlsWidth, true);
+  const canTry = !!room && !!larger && !!targetRoom;
   const expanding = compare || phase === "growing";
   const wide = !!before || (expanding && canTry);
   const enter = (next: Phase) => setEntry(old => ({ phase: next, key: old.key + 1 }));
@@ -137,7 +142,10 @@ export function useExample({ base, desk, album, mode, setMode, before, apply, co
     const label = kind === "offer" ? album ? "每行多一张" : "试试宽一点"
       : kind === "auto" ? "已加宽" : compare ? album ? "3 列 → 4 列" : "预览加宽"
       : phase === "restored" ? "已还原" : "这样就好";
-    const anchor = seat(win, desk, dock, count, signalWidth(kind, label), compare);
+    // 加宽前后只要有一端需要下沿，就从给出建议起保留这一侧，避免按钮半路换边。
+    const belowForTrial = (kind === "offer" || compare) && (targetRoom?.below ||
+      seat(source, desk, edge(source), count, controlsWidth, true)?.below);
+    const anchor = seat(win, desk, dock, count, signalWidth(kind, label), compare, belowForTrial);
     if (!anchor) return null;
     const { left, top, below } = anchor;
     const act = kind === "offer" ? () => enter("compare")
