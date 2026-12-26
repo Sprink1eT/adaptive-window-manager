@@ -232,6 +232,15 @@ fn execute_command(command: Command) -> bool {
                 let _ = reply.send(CommandReply::Marked(marked));
                 false
             }
+            Command::Instance { identity, reply } => {
+                let instance = worker
+                    .core
+                    .tracked_cloned(identity.hwnd())
+                    .filter(|t| t.identity == Some(identity))
+                    .map(|t| t.observed());
+                let _ = reply.send(CommandReply::Instance(instance));
+                false
+            }
             Command::MarkByIdentity { identity, reply } => {
                 let marked = worker.core.mark_programmatic_write_by_identity(&identity);
                 let _ = reply.send(CommandReply::Marked(marked));

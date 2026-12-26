@@ -23,4 +23,13 @@ windows = { version = "0.58", features = [
 ] }
 
 [target.'cfg(windows)'.dev-dependencies]
+windows = { version = "0.58", features = ["Win32_UI_Shell"] }
+wm-store = { path = "../wm-store" }
+
+[dev-dependencies]
+serde = { version = "1", features = ["derive"] }
 serde_json = "=1.0.157"
+
+# 只读预览的几何对照也能在非 Windows 上离线验证。
+[target.'cfg(not(windows))'.dev-dependencies]
+wm-core = { path = "../wm-core" }

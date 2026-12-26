@@ -1,0 +1,332 @@
+//! 选择应用只授权判断。新窗口每次重新评估，持久化记录不能用作写窗目标。
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+use wm_core::{
+    auto_fit_policy::{FIRST_PLACEMENT_MAX_DISCOVERY_LAG_MS, FIRST_PLACEMENT_MAX_WAIT_MS},
+    frame_geometry::Rect,
+    layout::window_comfort::{
+        evaluate_window_comfort, ComfortInput, DecisionKind, DisplayConstraints,
+        EvidenceSufficiency,
+    },
+    window_write::{classify_readback, ReadbackVerdict},
+};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Layout {
+    pub key: String,
+    pub name: String,
+    pub class: String,
+    pub monitor: String,
+    pub dpi: i32,
+    pub area: [i32; 4],
+    pub frame: [i32; 4],
+}
+
+pub fn coords(r: Rect) -> [i32; 4] {
+    [r.x, r.y, r.width, r.height]
+}
+
+impl Layout {
+    pub fn rect(&self) -> Rect {
+        let [x, y, width, height] = self.frame;
+        Rect {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    pub fn valid(&self) -> bool {
+        let [x, y, w, h] = self.area;
+        let r = self.rect();
+        valid_app(&self.key, &self.name, &self.class)
+            && token(&self.monitor, "mon_", 16)
+            && (48..=768).contains(&self.dpi)
+            && w > 0
+            && h > 0
+            && r.width > 0
+            && r.height > 0
+            && r.x >= x
+            && r.y >= y
+            && i64::from(r.x) + i64::from(r.width) <= i64::from(x) + i64::from(w)
+            && i64::from(r.y) + i64::from(r.height) <= i64::from(y) + i64::from(h)
+    }
+
+    pub fn same_context(&self, other: &Self) -> bool {
+        self.key == other.key
+            && self.name == other.name
+            && self.class == other.class
+            && self.monitor == other.monitor
+            && self.area == other.area
+            && self.dpi == other.dpi
+    }
+}
+
+fn token(s: &str, prefix: &str, n: usize) -> bool {
+    s.strip_prefix(prefix)
+        .is_some_and(|v| v.len() == n && v.bytes().all(|c| c.is_ascii_hexdigit()))
+}
+
+fn valid_app(key: &str, name: &str, class: &str) -> bool {
+    let clean = |s: &str| {
+        !s.is_empty()
+            && s.len() <= 1024
+            && !s.chars().any(|c| c.is_control() || c == '/' || c == '\\')
+    };
+    token(key, "app_", 32) && clean(name) && clean(class)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Rule {
+    pub key: String,
+    pub name: String,
+    class: String,
+    pub enabled: bool,
+    // 只批准明确展示过的推荐宽高和对应显示条件。没有保存 x / y。
+    pub size: [i32; 2],
+    monitor: String,
+    area: [i32; 4],
+    dpi: i32,
+}
+
+impl Rule {
+    pub fn approved(t: &Layout, goal: Rect) -> Self {
+        Self {
+            key: t.key.clone(),
+            name: t.name.clone(),
+            class: t.class.clone(),
+            enabled: true,
+            size: [goal.width, goal.height],
+            monitor: t.monitor.clone(),
+            area: t.area,
+            dpi: t.dpi,
+        }
+    }
+    fn valid(&self) -> bool {
+        valid_app(&self.key, &self.name, &self.class)
+            && token(&self.monitor, "mon_", 16)
+            && (48..=768).contains(&self.dpi)
+            && (1..=self.area[2]).contains(&self.size[0])
+            && (1..=self.area[3]).contains(&self.size[1])
+    }
+    pub fn matches(&self, t: &Layout) -> bool {
+        self.enabled && self.key == t.key && self.name == t.name && self.class == t.class
+    }
+    pub fn allows(&self, t: &Layout, goal: Rect) -> bool {
+        self.matches(t)
+            && ((goal.width, goal.height) == (t.frame[2], t.frame[3])
+                || (self.area == t.area
+                    && self.dpi == t.dpi
+                    && self.monitor == t.monitor
+                    && self.size == [goal.width, goal.height]))
+    }
+}
+
+fn rect([x, y, width, height]: [i32; 4]) -> Rect {
+    Rect {
+        x,
+        y,
+        width,
+        height,
+    }
+}
+
+/// 纯视觉建议没有应用内容证据。授权只能决定可否执行，不能替代计算或改变评分。
+pub fn suggest(layout: &Layout) -> Result<Rect, &'static str> {
+    let error = "无法核实这扇窗的建议，保留原样。";
+    if !layout.valid() {
+        return Err(error);
+    }
+    let current = layout.rect();
+    let result = evaluate_window_comfort(&ComfortInput {
+        work_area: rect(layout.area),
+        current_frame: current,
+        dpi: layout.dpi as u32,
+        app_min_size: None,
+        display_constraints: DisplayConstraints::Unknown,
+        preference: Default::default(),
+    })
+    .map_err(|_| error)?;
+    let goal = result.recommended_frame;
+    if result.evidence != EvidenceSufficiency::InsufficientVisualOnly
+        || !matches!(
+            result.decision,
+            DecisionKind::KeepOriginal
+                | DecisionKind::AdjustPositionOnly
+                | DecisionKind::VisualSuggestionOnly
+        )
+        || !(Layout {
+            frame: coords(goal),
+            ..layout.clone()
+        })
+        .valid()
+    {
+        return Err(error);
+    }
+    Ok(
+        if result.decision == DecisionKind::KeepOriginal || !changed(current, goal) {
+            current
+        } else {
+            goal
+        },
+    )
+}
+
+pub fn changed(before: Rect, after: Rect) -> bool {
+    classify_readback(before, after) == ReadbackVerdict::BeyondTolerance
+}
+
+// 启用与恢复不追补旧事件。发现延迟和等待分开计，排队不能刷新期限。
+pub fn fresh(enabled_at: u64, appeared: u64, observed: u64, now: u64) -> bool {
+    appeared > enabled_at
+        && observed >= appeared
+        && now >= observed
+        && observed - appeared <= FIRST_PLACEMENT_MAX_DISCOVERY_LAG_MS
+        && now - observed <= FIRST_PLACEMENT_MAX_WAIT_MS
+}
+
+pub fn load(path: &Path) -> Result<Vec<Rule>, &'static str> {
+    let error = "读取本地应用列表失败。本次未开启自动调整。";
+    if !path.try_exists().map_err(|_| error)? {
+        return Ok(Vec::new());
+    }
+    if path.metadata().map_err(|_| error)?.len() > 1024 * 1024 {
+        return Err(error);
+    }
+    let layouts: Vec<Rule> =
+        serde_json::from_slice(&std::fs::read(path).map_err(|_| error)?).map_err(|_| error)?;
+    if layouts.len() > 128
+        || layouts
+            .iter()
+            .enumerate()
+            .any(|(i, r)| !r.valid() || layouts[..i].iter().any(|l| l.key == r.key))
+    {
+        return Err(error);
+    }
+    Ok(layouts)
+}
+
+pub fn save(path: &Path, layouts: &[Rule]) -> Result<(), &'static str> {
+    let error = "没有写入应用列表，请检查本机存储空间及权限。";
+    if layouts.len() > 128 {
+        return Err("已添加 128 个应用，请先移除不用的记录。");
+    }
+    let bytes = serde_json::to_vec(layouts).map_err(|_| error)?;
+    save_file(path, &bytes).map_err(|_| error)
+}
+
+pub fn save_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::{fs, io::Write};
+    fs::create_dir_all(path.parent().ok_or(std::io::ErrorKind::InvalidInput)?)?;
+    let temp = path.with_extension(format!("{}.tmp", std::process::id()));
+    let mut file = fs::File::create_new(&temp)?;
+    let result = file.write_all(bytes).and_then(|_| file.sync_all());
+    drop(file);
+    if let Err(error) = result.and_then(|_| fs::rename(&temp, path)) {
+        let _ = fs::remove_file(&temp);
+        return Err(error);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn sample() -> Layout {
+        Layout {
+            key: format!("app_{}", "1".repeat(32)),
+            name: "daily.exe".into(),
+            class: "MainWindow".into(),
+            monitor: format!("mon_{}", "0".repeat(16)),
+            area: [-1920, 0, 1920, 1040],
+            frame: [-1650, 60, 1120, 840],
+            dpi: 120,
+        }
+    }
+    #[test]
+    fn algorithm_decides_again_for_each_opening() {
+        let small = Layout {
+            frame: [-1860, 55, 360, 300],
+            ..sample()
+        };
+        let goal = suggest(&small).unwrap();
+        assert!(goal.width > 360);
+        let rule = Rule::approved(&small, goal);
+        assert!(rule.allows(&small, goal));
+        let kept = Layout {
+            frame: coords(goal),
+            ..small.clone()
+        };
+        assert_eq!(suggest(&kept), Ok(goal));
+        let corner = Layout {
+            frame: [-1917, 3, goal.width, goal.height],
+            ..small.clone()
+        };
+        let moved = suggest(&corner).unwrap();
+        assert_ne!(moved, goal);
+        assert_ne!(moved, corner.rect());
+        assert_eq!((moved.width, moved.height), (goal.width, goal.height));
+        assert!(rule.allows(&corner, moved));
+
+        let other = Layout {
+            area: [0, 0, 2560, 1400],
+            frame: [30, 60, 360, 300],
+            ..small.clone()
+        };
+        assert!(!small.same_context(&other));
+        let fresh = suggest(&other).unwrap();
+        assert_ne!(fresh.width, goal.width);
+        assert!(!rule.allows(&other, fresh));
+        assert!(!rule.allows(
+            &Layout {
+                dpi: 144,
+                ..small.clone()
+            },
+            goal
+        ));
+        assert!(!rule.matches(&Layout {
+            class: "Dialog".into(),
+            ..small.clone()
+        }));
+        assert!(!rule.matches(&Layout {
+            key: format!("app_{}", "2".repeat(32)),
+            ..small.clone()
+        }));
+        assert!(!Rule {
+            enabled: false,
+            ..rule
+        }
+        .matches(&small));
+    }
+
+    #[test]
+    fn delayed_or_previously_open_windows_are_skipped() {
+        assert!(fresh(20, 30, 60, 100));
+        assert!(!fresh(31, 30, 60, 100));
+        assert!(!fresh(20, 30, 60, 400));
+        assert!(!fresh(20, 30, 1100, 1150));
+    }
+    #[test]
+    fn replacing_and_removing_rules_changes_only_the_explicit_list() {
+        let dir = std::env::temp_dir().join(format!(
+            "awm-memory-{}-{:?}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let path = dir.join("memory.json");
+        assert!(load(&path).unwrap().is_empty());
+        let rule = Rule::approved(&sample(), suggest(&sample()).unwrap());
+        save(&path, std::slice::from_ref(&rule)).unwrap();
+        assert_eq!(load(&path).unwrap(), [rule]);
+        save(&path, &[]).unwrap();
+        assert!(load(&path).unwrap().is_empty());
+        std::fs::write(&path, b"[{}]").unwrap();
+        assert!(load(&path).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
