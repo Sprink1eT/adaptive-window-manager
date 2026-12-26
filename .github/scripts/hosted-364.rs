@@ -10,7 +10,10 @@ mod view;
 use std::{env, io::Write, path::PathBuf, process::ExitCode, thread, time::Duration};
 use trial::{ResultKind, Trial};
 use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::*};
-use wm_win::{ensure_and_verify_pm_v2, window_snapshot::read_window_snapshot, SingleInstanceGuard};
+use wm_win::{
+    current_thread_dpi_awareness, ensure_and_verify_pm_v2, window_snapshot::read_window_snapshot,
+    SingleInstanceGuard,
+};
 
 fn main() -> ExitCode {
     check().err().unwrap_or(0).into()
@@ -36,18 +39,19 @@ fn check() -> Result<(), u8> {
     let raw = env("AWM_TEST_HWND")?.parse::<usize>().map_err(|_| 10u8)?;
     let pid = env("AWM_TEST_PID")?.parse::<u32>().map_err(|_| 10u8)?;
     let hwnd = HWND(raw as _);
-    let bound = move || {
+    let owned = move || {
         let mut owner = 0;
         let h = HWND(raw as _);
         unsafe {
             raw != 0
                 && pid != 0
                 && pid != std::process::id()
-                && GetForegroundWindow() == h
                 && GetWindowThreadProcessId(h, Some(&mut owner)) != 0
                 && owner == pid
         }
     };
+    let foreground = move || unsafe { GetForegroundWindow().0 as usize == raw };
+    let bound = || foreground() && owned();
     if !ensure_and_verify_pm_v2().actual_level.is_pm_v2() || !bound() {
         return Err(11);
     }
@@ -71,25 +75,69 @@ fn check() -> Result<(), u8> {
     // 与产品一样，在后台线程进行写入；主线程继续接收指定窗口生命周期事件。
     let worker = thread::spawn(move || -> Result<(), u8> {
         let mut trial = Trial::new(target);
-        if !bound()
-            || !matches!(
-                trial.perform(&preview, raw),
-                ResultKind::Applied { exact: true }
-            )
-        {
-            return Err(21);
-        }
-        let actual = trial.original.current().ok_or(22u8)?;
-        if !bound()
-            || actual.sample.frame != preview.suggested
-            || actual.snap.placement.show_cmd != baseline.placement.show_cmd
-            || trial.applied.as_ref() != Some(&actual)
-        {
-            return Err(23);
-        }
-        if !matches!(trial.perform(&preview, raw), ResultKind::Restored) || trial.applied.is_some()
-        {
-            return Err(24);
+        for undo in [false, true] {
+            let pre = if undo { 35u8 } else { 31 };
+            if !current_thread_dpi_awareness().is_pm_v2() {
+                return Err(pre);
+            }
+            if !owned() {
+                return Err(pre + 1);
+            }
+            if !foreground() {
+                return Err(pre + 2);
+            }
+
+            // 失败码 = 应用 110 / 撤销 180 + 产品返回分类 × 10 + 外部回读分类。
+            let outcome = trial.perform(&preview, raw);
+            let kind = match outcome {
+                ResultKind::Applied { exact: true } => 0,
+                ResultKind::Applied { exact: false } => 1,
+                ResultKind::Restored => 2,
+                ResultKind::Negligible => 3,
+                ResultKind::Unchanged => 4,
+                ResultKind::Refused => 5,
+                ResultKind::Uncertain => 6,
+            };
+            let code = (if undo { 180u8 } else { 110 }) + 10 * kind;
+            if !owned() {
+                return Err(code);
+            }
+            if !foreground() {
+                return Err(code + 1);
+            }
+            let actual = trial.original.current().ok_or(code + 2)?;
+            if !foreground() {
+                return Err(code + 1);
+            }
+            if actual.snap.placement.show_cmd != baseline.placement.show_cmd {
+                return Err(code + 9);
+            }
+            let frame = actual.sample.frame;
+            let goal = if undo {
+                preview.sample.frame
+            } else {
+                preview.suggested
+            };
+            let passed = if undo {
+                matches!(outcome, ResultKind::Restored)
+                    && trial.applied.is_none()
+                    && actual.snap == baseline
+            } else {
+                matches!(outcome, ResultKind::Applied { exact: true })
+                    && trial.applied.as_ref() == Some(&actual)
+                    && frame == goal
+            };
+            if !passed {
+                let observed = match () {
+                    _ if actual.snap == baseline => 3,
+                    _ if frame == preview.suggested => 4,
+                    _ if frame == preview.sample.frame => 5,
+                    _ if frame.x == goal.x && frame.y == goal.y => 6,
+                    _ if frame.width == goal.width && frame.height == goal.height => 7,
+                    _ => 8,
+                };
+                return Err(code + observed);
+            }
         }
         Ok(())
     });
