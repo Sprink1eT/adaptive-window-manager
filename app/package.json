@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit -p tsconfig.json && vite build",
+    "build:preview": "node scripts/preview.mjs",
     "lint": "eslint ui/src ui/tokens.ts vite.config.js eslint.config.js",
     "test": "vitest run",
     "preview": "vite preview",

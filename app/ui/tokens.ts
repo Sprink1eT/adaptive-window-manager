@@ -122,3 +122,12 @@ export const tokens = {
 } as const;
 
 export type Tokens = typeof tokens;
+
+// 只用于交互样片的虚构壁纸、插画和贴签，避免给实装界面添加未定稿的令牌。
+export const previewPalette = {
+  mist: "#C8DCDF", ice: "#EDF5F2", haze: "#E4E1D8", pearl: "#FFFFFF",
+  lake: "#6AA8A8", pine: "#166467", deep: "#103F4E", spruce: "#356975",
+  sky: "#90C6DA", cloud: "#FFEBCD", sun: "#FFF8D7", sunset: "#EE956E",
+  rust: "#AE5744", violet: "#726C98", lilac: "#C1B7D8", sand: "#E4AC55",
+  ocean: "#3989BF", mint: "#299174", ink: "#152531",
+};
