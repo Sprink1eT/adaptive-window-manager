@@ -130,4 +130,21 @@ export const previewPalette = {
   sky: "#90C6DA", cloud: "#FFEBCD", sun: "#FFF8D7", sunset: "#EE956E",
   rust: "#AE5744", violet: "#726C98", lilac: "#C1B7D8", sand: "#E4AC55",
   ocean: "#3989BF", mint: "#299174", ink: "#152531",
+  groupDesk: `radial-gradient(circle at 18% 28%, oklch(.72 .09 230 / .55), transparent 42%),
+    radial-gradient(circle at 82% 74%, oklch(.78 .09 60 / .5), transparent 46%),
+    radial-gradient(circle at 60% 10%, oklch(.8 .06 170 / .4), transparent 40%),
+    linear-gradient(160deg, light-dark(#C3CED9,#1B222C), light-dark(#E2E6EA,#24272D) 55%, light-dark(#D8D0C2,#2C271F))`,
+  groupTitle: "light-dark(#EEF0F2,#2A2B2F)",
+  groupPaper: "light-dark(#FBFBFA,#1F2023)",
+  groupShadow: "0 0 0 1px rgba(0,0,0,.18), 0 16px 38px rgba(0,0,0,.24)",
+  stripShadow: "0 2px 8px rgba(0,0,0,.16)",
+  stripLight: "#F4F1EA", stripDark: "#1F2023", stripSize: "11px",
 };
+
+// 样片三种虚构应用色。原型 OKLCH（浅/深 L=.62/.72、C=.14、H=195/255/85）
+// 在 sRGB 的值，同时用于着色与相对亮度计算，不用读取窗口或画布。
+export const previewMembers = {
+  album: { light: "#009FA0", dark: "#00BFC0" },
+  notes: { light: "#4687D8", dark: "#65A7FA" },
+  files: { light: "#AC7D00", dark: "#CC9C1F" },
+} as const;

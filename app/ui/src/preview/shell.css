@@ -92,7 +92,7 @@ main {
   min-width: 0;
 }
 main > * { width: min(100%, 1100px); margin-inline: auto; }
-.headline { justify-content: space-between; margin-bottom: 18px; }
+.headline { flex-wrap: wrap; gap: 6px; justify-content: space-between; margin-bottom: 18px; }
 h1 { font-size: var(--font-size-title); letter-spacing: .02em; font-weight: var(--font-weight-semibold); }
 h2 { font-size: var(--font-size-body); margin: 18px auto 6px; }
 .reopen, .replay { font-size: var(--font-size-readout-small); padding: 7px 9px; }
@@ -114,7 +114,6 @@ h2 { font-size: var(--font-size-body); margin: 18px auto 6px; }
 .row p { margin-top: 4px; }
 .row > :is(div:not(.options),strong) { margin-right: auto; }
 .row .tile { width: 34px; height: 34px; border-radius: 8px; }
-.row .tile svg { width: 22px; height: 22px; }
 .primary, .secondary {
   padding: 9px 16px; border: 1px solid var(--line); box-shadow: 0 1px 2px var(--hover);
   border-radius: 7px; font-weight: var(--font-weight-semibold);
@@ -188,7 +187,11 @@ footer { margin-top: auto; padding-top: 16px; font-size: var(--font-size-caption
   .options button { padding-inline: 9px; }
   footer { text-align: center; }
 }
-@media (max-width: 370px) {
+@media (max-width: 410px) {
   aside { flex-wrap: wrap; }
+  nav { width: 100%; justify-content: space-between; }
+  nav button { padding-inline: 5px; }
+}
+@media (max-width: 370px) {
   .detail .options { order: -1; }
 }

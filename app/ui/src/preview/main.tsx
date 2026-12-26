@@ -4,6 +4,7 @@ import "virtual:awm-theme.css";
 import binary from "virtual:awm-preview-comfort";
 import "./shell.css";
 import "./setup.css";
+import "./group.css";
 import "./stage.css";
 import { previewPalette } from "../../tokens";
 import { loadComfort } from "./comfort";

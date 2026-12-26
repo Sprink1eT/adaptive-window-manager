@@ -1,5 +1,5 @@
 import { useReducer } from "react";
-import { act, fireEvent, render } from "@testing-library/react";
+import { fireEvent, render } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { Shell } from "./Shell";
 import { simulator } from "./model";
@@ -20,6 +20,7 @@ it("只有新判断或显式重播会触发成功动效", () => {
   const ui = render(<Example/>);
   const click = (name: string) => fireEvent.click(ui.getByText(name, { selector: "button" }));
   const sign = () => ui.container.querySelector(".feedback");
+  click("窗口体验");
   click("试调当前窗口");
   const original = sign();
   expect(original).not.toBeNull();
@@ -47,6 +48,7 @@ it("竖屏、细调和重新认可相互独立，贴顶有下沿反馈", () => {
   const click = (name: string) => fireEvent.click(ui.getByText(name, { selector: "button" }));
   const choose = (name: string, value: string) =>
     fireEvent.change(ui.getByLabelText(name, { selector: "select" }), { target: { value } });
+  click("窗口体验");
   choose("工作区", "竖屏");
   choose("缩放", "125");
   choose("初始窗口", "下方横窗");
@@ -67,23 +69,14 @@ it("竖屏、细调和重新认可相互独立，贴顶有下沿反馈", () => {
   ui.unmount();
 });
 
-it("贴签在独立条与窗沿间切换时保留键盘焦点，不从其他控件抢焦点", () => {
-  const bounds = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect")
-    .mockReturnValue(new DOMRect(0, 0, 835, 423));
+it("单窗样例独立于编组，切换不重建选择框或触发成功提示", () => {
   const ui = render(<Example/>);
-  bounds.mockRestore();
-  const width = ui.getByLabelText("窗口宽");
-  fireEvent.change(width, { target: { value: "160" } });
-  fireEvent.blur(width);
-  const notes = ui.getByTitle("笔记");
-  expect(notes.closest(".detached")).not.toBeNull();
-  notes.focus();
-  fireEvent.click(notes);
-  const attached = ui.getByTitle("笔记");
-  expect(attached.closest(".detached")).toBeNull();
-  expect(document.activeElement === attached).toBe(true);
-  act(() => width.focus());
-  fireEvent.click(ui.getByTitle("相册"));
-  expect(document.activeElement === width).toBe(true);
+  fireEvent.click(ui.getByText("窗口体验", { selector: "button" }));
+  const select = ui.getByLabelText("模拟应用");
+  select.focus();
+  fireEvent.change(select, { target: { value: "notes" } });
+  expect(document.activeElement).toBe(select);
+  expect(ui.getByRole("status").textContent).toContain("笔记");
+  expect(ui.container.querySelector(".feedback")).toBeNull();
   ui.unmount();
 });

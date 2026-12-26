@@ -1,11 +1,13 @@
 import { useEffect, type Dispatch, useState, type CSSProperties } from "react";
 import { setForceReducedMotion, setThemeMode } from "../theme";
 import { Icon } from "./Icon";
-import { Stage, Tile } from "./Stage";
+import { Stage } from "./Stage";
+import { Tile } from "./Sample";
+import { GroupDesk, initialGroup } from "./GroupDesk";
 import { sizeText } from "./Setup";
 import { apps, matches, samples, type Action, type Scene, type Feedback } from "./model";
 
-const pages = { preview: "窗口体验", apps: "应用管理", settings: "设置" };
+const pages = { group: "窗口编组", preview: "窗口体验", apps: "应用管理", settings: "设置" };
 type Page = keyof typeof pages;
 const themeNames = { "跟随系统": "system", "浅色": "light", "深色": "dark" } as const;
 const styles: Feedback[] = ["一笔轻勾", "这样就好"];
@@ -35,7 +37,8 @@ function Toggle({ name, on, change }: { name: string; on: boolean; change: () =>
 }
 
 export function Shell({ scene, send }: { scene: Scene; send: Dispatch<Action> }) {
-  const [page, go] = useState<Page>("preview");
+  const [page, go] = useState<Page>("group");
+  const [group, setGroup] = useState(initialGroup);
   const [style, setStyle] = useState<Feedback>("这样就好");
   const [theme, setTheme] = useState<keyof typeof themeNames>("跟随系统");
   const [reduce, setReduce] = useState(false);
@@ -94,11 +97,18 @@ export function Shell({ scene, send }: { scene: Scene; send: Dispatch<Action> })
     <main>
       <div className="headline">
         <h1>{pages[page]}</h1>
-        {page === "preview" && <button className="reopen" onClick={() => { setReplay(0); send({ type: "reopen" }); }}>
-          <Icon name="reload" size={16}/>模拟重新打开
-        </button>}
+        {page === "group" && <p className="groupHint">点色块或滚轮切换 · 拖标题栏试贴边</p>}
+        {page === "preview" && <div className="sampleControls">
+          <select aria-label="模拟应用" value={scene.active}
+            onChange={e => { setReplay(0); send({ type: "switch", id: e.target.value as Scene["active"] }); }}>
+            {apps.map(id => <option key={id} value={id}>{samples[id].title}</option>)}
+          </select>
+          <button className="reopen" onClick={() => { setReplay(0); send({ type: "reopen" }); }}>
+            <Icon name="reload" size={16}/>模拟重新打开
+          </button>
+        </div>}
       </div>
-      {page === "preview" ? <>
+      {page === "group" ? <GroupDesk group={group} change={setGroup}/> : page === "preview" ? <>
         <div className="demo">
           <Stage scene={scene} dispatch={action => { setReplay(0); send(action); }}
             style={style} replay={replay} review={() => switchPage("apps")}/>

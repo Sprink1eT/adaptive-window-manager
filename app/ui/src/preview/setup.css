@@ -3,12 +3,13 @@
 .choices, .choices label { display: flex; align-items: center; gap: 9px; }
 .choices { gap: clamp(12px, 3cqw, 26px); }
 .choices label, .geometry label { color: var(--quiet); }
-.setup select, .setup input {
+.setup select, .setup input, .sampleControls select, .groupTools select {
   background: var(--base); border: 1px solid var(--line); border-radius: 6px;
   font: inherit; color: var(--fg); padding: 6px 7px;
   min-height: 33px; min-width: 0;
 }
-.setup select { cursor: pointer; }
+.setup select, .sampleControls select, .groupTools select { cursor: pointer; }
+.sampleControls { display: flex; align-items: center; gap: 8px; font-size: var(--font-size-readout-small); }
 .setup :is(select,input):hover { border-color: var(--quiet); }
 .adjust { margin-left: auto; padding: 6px 8px; }
 .adjust[aria-expanded=true] { background: var(--hover); }

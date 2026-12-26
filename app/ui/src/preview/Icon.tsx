@@ -1,4 +1,5 @@
 const icons = {
+  group: "M7 3h10v4H7z M3 7h18v14H3z M12 3v4 M16 3v4",
   preview: "M3 5h18v14H3z M3 9h18 M7 7h.1",
   apps: "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
   settings: "M3 7h4m5 0h9M3 17h10m5 0h3 M12 7a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0 M18 17a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0",

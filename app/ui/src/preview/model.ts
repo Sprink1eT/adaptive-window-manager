@@ -18,9 +18,9 @@ const forms = {
 export type Form = keyof typeof forms;
 export const formNames = Object.keys(forms) as Form[];
 export const samples = {
-  album: { title: "相册", color: "ocean", form: "小窗" },
-  notes: { title: "笔记", color: "sand", form: "靠右下" },
-  files: { title: "文件", color: "mint", form: "居中" },
+  album: { title: "相册", form: "小窗" },
+  notes: { title: "笔记", form: "靠右下" },
+  files: { title: "文件", form: "居中" },
 } as const;
 export type AppId = keyof typeof samples;
 export const apps = Object.keys(samples) as AppId[];
