@@ -19,6 +19,21 @@ public static class Target412 {
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern int GetSystemMetrics(int code);
     [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr level);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h,out uint pid);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] static extern IntPtr GetDlgItem(IntPtr h,int id);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassNameW(IntPtr h,StringBuilder name,int count);
+    [DllImport("user32.dll")] static extern bool PostMessageW(IntPtr h,uint msg,IntPtr w,IntPtr l);
+    // 只核对自建程序的第一屏及正常退出，不进入任何个人选窗步骤。
+    public static bool CancelPrompt(System.Diagnostics.Process p) {
+        var h=GetForegroundWindow();
+        bool Ours(IntPtr w) => w!=IntPtr.Zero && GetWindowThreadProcessId(w,out uint pid)!=0 &&
+            pid==p.Id && !p.HasExited && IsWindowVisible(w);
+        var name=new StringBuilder(64);
+        if(!Ours(h) || GetClassNameW(h,name,64)<=0 || name.ToString()!="#32770" ||
+            !Ours(GetDlgItem(h,1)) || !Ours(GetDlgItem(h,2)) || h!=GetForegroundWindow()) return false;
+        return Ours(h) && PostMessageW(h,0x10,IntPtr.Zero,IntPtr.Zero);
+    }
     static string Name(IntPtr h) {
         var text=new StringBuilder(128);
         return GetUserObjectInformation(h,2,text,256,out _) ? text.ToString() : "";
@@ -80,6 +95,24 @@ Add-Type -AssemblyName System.Windows.Forms
 if ([Target412]::SetThreadDpiAwarenessContext([IntPtr]::new(-4)) -eq [IntPtr]::Zero) { exit 104 }
 $area = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
 if ($area.Width -lt 960 -or $area.Height -lt 650) { exit 111 }
+$local = "$env:RUNNER_TEMP/awm-412-local/AdaptiveWM-WindowCheck.exe"
+if ((Get-FileHash -Algorithm SHA256 $local).Hash -cne $env:AWM_TEST_CHECKSUM) { exit 142 }
+$start = [Diagnostics.ProcessStartInfo]::new($local)
+$start.UseShellExecute = $false
+$cancelled = $false
+$pilot = [Diagnostics.Process]::Start($start)
+try {
+    $wait = [Diagnostics.Stopwatch]::StartNew()
+    while (!$pilot.HasExited -and $wait.ElapsedMilliseconds -lt 6000) {
+        if (![Target412]::Isolated($env:AWM_TEST_DESKTOP)) { exit 143 }
+        if ([Target412]::CancelPrompt($pilot)) { $cancelled=$true;break }
+        [Threading.Thread]::Sleep(40)
+    }
+    if (!$cancelled -or !$pilot.WaitForExit(3000) -or $pilot.ExitCode -ne 0) { exit 144 }
+} finally {
+    if (!$pilot.HasExited) { $pilot.Kill(); $null=$pilot.WaitForExit(3000) }
+    $pilot.Dispose()
+}
 $control = $null
 foreach ($case in 0..3) {
 $child = $null
@@ -102,7 +135,7 @@ try {
     $original = $form.Bounds
     $handle = $form.Handle
     if (![Target412]::Isolated($env:AWM_TEST_DESKTOP) -or [Target412]::GetForegroundWindow() -ne $handle) { exit 105 }
-    $info = [Diagnostics.ProcessStartInfo]::new("$env:RUNNER_TEMP/awm-412-build/debug/examples/hosted_signal.exe")
+    $info = [Diagnostics.ProcessStartInfo]::new("$env:RUNNER_TEMP/awm-412-build/release/examples/hosted_signal.exe")
     $info.UseShellExecute = $false
     $info.CreateNoWindow = $true
     $info.RedirectStandardOutput = $info.RedirectStandardError = $true

@@ -100,4 +100,4 @@ Write-Host "AWM412 status=$code desktop_restored=1 cleanup=1 lock_ms=$($timer.El
 if ($code -ne 0) { throw "isolated_signal_failed_$code" }
 Write-Host 'AWM412 dpi outerWH visibleWH originalWH trialWH defaultWH replyWH oldCaution trialCaution'
 foreach ($row in $rows) { Write-Host "AWM412 $row" }
-Write-Host 'AWM412 plain=1 width=1 both=1 excluded=1 bounds_and_foreground_unchanged=1'
+Write-Host 'AWM412 local_prompt=1 cancel_exited=1 plain=1 width=1 both=1 excluded=1 bounds_and_foreground_unchanged=1'

@@ -2,16 +2,22 @@
 
 适用于 #412 临时分支。使用者本人明确选择目标。不给智能托盘增加权限或动作。无需安装、重新授权、退出应用或故意把窗口拉坏。正文、窗口标题、截图、UIA、剪贴板和网络都不参与核对。本机程序只把结果显示在自己的对话框，不写进终端、日志或授权文件。
 
-## 交给 Windows 本地 Codex 的部分
+## 本机直接启动
+
+如有本次已核验的内部体验件，只需在普通 Windows x64 桌面打开 `AdaptiveWM-WindowCheck.exe`。首屏按“取消”会直接结束。按“确定”才检查本机测量条件。无需安装工具链或运行托盘。内部程序未签名，遇到系统拦截时保留系统保护。仅凭首次对话框出现，不能判定本机测量已通过。
+
+如提示测量目录、排队或权限问题，请保留现场。不要新建盘符、移除别人的锁、提升权限或关闭安全保护。
+
+## 需要从源码启动时交给 Windows 本地 Codex
 
 1. 核对当前仓库、用户给出的完整提交与目标分支。独立临时工作树检出该提交，不动日常工作区。在普通权限的 Windows 桌面确认 `G:\Temp` 已存在且测量锁空闲。如有其他测量，按已有排队规则等待，不清锁、不建盘、不改权限。不在真实桌面运行 `.github` 内的托管脚本。
 2. 在独立树 `app/src-tauri` 执行下列 PowerShell 命令，构建后只启动核对入口。使用单独的临时构建路径。依赖优先用本机已有缓存。若缺少，按仓库现有构建说明处理，不替用户新装系统组件或关闭系统保护。
 
 ```powershell
 $env:CARGO_TARGET_DIR = Join-Path $env:TEMP ("awm-size-" + [guid]::NewGuid().ToString("N"))
-cargo build --locked -p wm-win --example window_signal
+cargo build --locked --release -p wm-win --example window_signal
 if ($LASTEXITCODE -eq 0) {
-    Start-Process -FilePath (Join-Path $env:CARGO_TARGET_DIR 'debug\examples\window_signal.exe') -Wait
+    Start-Process -FilePath (Join-Path $env:CARGO_TARGET_DIR 'release\examples\window_signal.exe') -Wait
 }
 ```
 

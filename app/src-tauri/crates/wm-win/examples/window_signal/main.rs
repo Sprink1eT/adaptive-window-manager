@@ -35,12 +35,15 @@ mod local {
 
     fn lock() -> Result<File, &'static str> {
         let path = Path::new(r"G:\Temp\awm-spike-measure.lock");
+        if !Path::new(r"G:\Temp").is_dir() {
+            return Err(r"未找到可用的 G:\Temp 测量目录，本次已停止。无需新建盘符或提升权限。");
+        }
         if path
             .with_extension("lock.wait")
             .try_exists()
-            .unwrap_or(true)
+            .map_err(|_| "无法核对测量队列，本次跳过。")?
         {
-            return Err("已有核对在排队，这次跳过。");
+            return Err("已有核对在排队，本次跳过。请稍后再试。");
         }
         // 独占建锁，句柄关闭只清理自己的文件。等待选择和阅读结果时不持锁。
         OpenOptions::new()
@@ -49,10 +52,15 @@ mod local {
             .share_mode(0)
             .custom_flags(0x0400_0000)
             .open(path)
-            .map_err(|_| r"测量锁正忙或 G:\Temp 不可用，本次跳过。")
+            .map_err(|e| match e.kind() {
+                std::io::ErrorKind::AlreadyExists => "已有测量在进行，请稍后再试。请勿手动删锁。",
+                _ => r"无法在 G:\Temp 取得独占测量锁，本次已停止。无需提升权限。",
+            })
     }
 
     fn once() -> Result<String, &'static str> {
+        // 先让用户自己决定是否开始。无锁时立即给出原因，不采样。
+        drop(lock()?);
         thread::sleep(Duration::from_secs(5));
         let selected = {
             let _lock = lock()?;
@@ -143,12 +151,10 @@ mod local {
             dialog(msg, MB_OK);
             return;
         }
-        if let Err(msg) = lock() {
-            dialog(msg, MB_OK);
-            return;
-        }
         let mut prompt = "请先打开要核对的普通主窗。无需改变大小。\n\n按“确定”后，3 秒内切到它，再停手 2 秒。只核对当时的前台窗口，跳过隐私窗口。不截图、不读标题和内容、不调窗、不上传。\n\n之后可自行决定是否再问一次拖动下限。".to_owned();
-        while dialog(&prompt, MB_OKCANCEL | MB_DEFBUTTON2) == IDOK {
+        let mut initial = MB_SETFOREGROUND;
+        while dialog(&prompt, MB_OKCANCEL | MB_DEFBUTTON2 | initial) == IDOK {
+            initial = MESSAGEBOX_STYLE(0);
             let answer = once().unwrap_or_else(str::to_owned);
             prompt =
                 format!("{answer}\n\n按“确定”后，3 秒内切到下一扇要核对的主窗，再停手 2 秒。\n按“取消”结束。");

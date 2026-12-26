@@ -26,8 +26,23 @@ jobs:
           $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'awm-412-build'
           Copy-Item .github/scripts/hosted-412.rs app/src-tauri/crates/wm-win/examples/hosted_signal.rs
           Set-Location app/src-tauri
-          cargo build -p wm-win --locked --example window_signal --example hosted_signal
+          cargo build -p wm-win --release --locked --example window_signal --example hosted_signal
+          if ($LASTEXITCODE) { throw 'build' }
+          $folder = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/awm-412-local"
+          $local = Join-Path $folder.FullName 'AdaptiveWM-WindowCheck.exe'
+          Copy-Item "$env:CARGO_TARGET_DIR/release/examples/window_signal.exe" $local
+          if ((Get-AuthenticodeSignature $local).Status -ne 'NotSigned') { throw 'signature' }
+          $hash = (Get-FileHash -Algorithm SHA256 $local).Hash
+          "AWM_TEST_CHECKSUM=$hash" >> $env:GITHUB_ENV
+          Write-Host "AWM412 local_sha256=$hash unsigned=1"
       - name: Check ordinary, single-axis, two-axis and privacy cases on a private desktop
         timeout-minutes: 3
         shell: pwsh
         run: ./.github/scripts/isolated-412.ps1
+      - name: Retain only the checked local entry for internal verification
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: AdaptiveWM-WindowCheck-unsigned-${{ github.sha }}
+          path: ${{ runner.temp }}/awm-412-local/AdaptiveWM-WindowCheck.exe
+          if-no-files-found: error
+          retention-days: 7
