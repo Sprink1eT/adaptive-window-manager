@@ -4330,6 +4330,7 @@ dependencies = [
 name = "wm-win"
 version = "0.4.0"
 dependencies = [
+ "serde",
  "serde_json",
  "windows 0.58.0",
  "wm-core",

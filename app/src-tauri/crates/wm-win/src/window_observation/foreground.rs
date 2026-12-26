@@ -255,3 +255,15 @@ pub fn permits_window_trial(snapshot: &WindowSnapshot, local_only_apps: &[String
         && matches!(Windows.inspect(snapshot, policy), Ok(false))
         && Windows.snapshot(snapshot.identity.hwnd()) == Ok(*snapshot)
 }
+
+/// 显式记住布局和写前检查都以程序身份成键。同名程序不能互用授权。
+pub fn memory_app_key(
+    snapshot: &WindowSnapshot,
+    local_only_apps: &[String],
+) -> Option<super::AppKey> {
+    use super::ObservationApi;
+    if !permits_window_trial(snapshot, local_only_apps) {
+        return None;
+    }
+    NativeObservationApi.app_key(snapshot.identity.hwnd(), &snapshot.identity)
+}
