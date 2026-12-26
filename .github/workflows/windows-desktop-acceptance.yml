@@ -2,38 +2,72 @@ name: Windows desktop acceptance
 
 on:
   workflow_dispatch:
+    inputs:
+      PRODUCT_SHA:
+        description: "Full SHA of codex/375-smart-tray"
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 jobs:
-  acceptance:
-    if: github.repository == 'Sprink1eT/adaptive-window-manager' && github.event.repository.private == false && github.ref == 'refs/heads/main'
+  smart-tray:
+    if: github.repository == 'Sprink1eT/adaptive-window-manager' && github.event.repository.private == false && github.ref == 'refs/heads/codex/377-smart-check' && github.event_name == 'workflow_dispatch'
     runs-on: windows-2025
-    timeout-minutes: 25
+    timeout-minutes: 35
     env:
       RUSTUP_TOOLCHAIN: "1.100.1-x86_64-pc-windows-msvc"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-
+      PRODUCT_SHA: ${{ inputs.PRODUCT_SHA }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
           ref: ${{ github.sha }}
-      - name: Set up Rust
-        run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --no-self-update
-      - name: Build the locked acceptance example
-        working-directory: app/src-tauri
-        run: cargo build --locked --example auto_fit_check --target-dir "$env:RUNNER_TEMP/awm-248-build"
-      - name: Check the native desktop, then run the negative and positive cases
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          ref: refs/heads/codex/375-smart-tray
+          path: product
+      - name: Require the reviewed product branch head before building
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+              $env:PRODUCT_SHA -cnotmatch '\A[0-9a-f]{40}\z' -or
+              (git rev-parse HEAD) -cne $env:GITHUB_SHA -or
+              (git -C product rev-parse HEAD) -cne $env:PRODUCT_SHA) { throw 'unexpected source' }
+          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --no-self-update
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24.15.0"
+          package-manager-cache: false
+      - name: Install locked frontend dependencies
+        working-directory: product/app
+        run: npm ci
+      - name: Build frontend
+        working-directory: product/app
+        run: npm run build
+      - name: Build the unmodified main executable with embedded frontend
+        working-directory: product/app/src-tauri
+        run: cargo build --locked --release --bin AdaptiveWM --features tauri/custom-protocol
+      - name: Verify smart tray on a temporary desktop and checksum the tested files
         timeout-minutes: 3
-        shell: pwsh
-        run: ./.github/scripts/windows-desktop-acceptance.ps1
-      - name: Upload the allowlisted acceptance receipt
-        if: always()
+        run: |
+          $dir = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/AdaptiveWM-unsigned"
+          Copy-Item product/app/src-tauri/target/release/AdaptiveWM.exe,product/app/SmartTray.cmd $dir
+          if ((Get-AuthenticodeSignature "$dir/AdaptiveWM.exe").Status -ne 'NotSigned') { throw 'unexpected signature' }
+          ./.github/scripts/isolated-377.ps1
+          $sums = Get-FileHash -Algorithm SHA256 -Path "$dir/AdaptiveWM.exe","$dir/SmartTray.cmd" |
+            ForEach-Object { "$($_.Hash.ToLowerInvariant())  $(Split-Path $_.Path -Leaf)" }
+          $sums | Set-Content -Encoding ascii "$dir/SHA256SUMS.txt"
+          Write-Host "Unsigned product $env:PRODUCT_SHA"
+          $sums
+      - name: Keep only the unsigned portable files and checksums
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: windows-desktop-acceptance-receipt
-          path: ${{ runner.temp }}/awm-248-receipt.json
+          name: AdaptiveWM-SmartTray-unsigned-${{ env.PRODUCT_SHA }}
+          path: |
+            ${{ runner.temp }}/AdaptiveWM-unsigned/AdaptiveWM.exe
+            ${{ runner.temp }}/AdaptiveWM-unsigned/SmartTray.cmd
+            ${{ runner.temp }}/AdaptiveWM-unsigned/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 7
