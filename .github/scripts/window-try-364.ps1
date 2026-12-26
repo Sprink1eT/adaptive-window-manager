@@ -1,4 +1,5 @@
 # 仅在外层专门创建并切入的桌面上，给普通空白靶窗和独立的验证入口各用一个进程。
+param([switch]$BlankTarget)
 $ErrorActionPreference = 'Stop'
 if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:GITHUB_ACTIONS -cne 'true' -or
     $env:GITHUB_REF -cne 'refs/heads/codex/364-window-try-check' -or
@@ -27,22 +28,22 @@ public static class Target364 {
         finally { CloseDesktop(input); }
     }
 
-    // 托管机可能默认高完整性。仅降低本进程的完整性，不触碰其他进程或修改产品的权限检查。
+    // 只有启动器可以降低自身完整性。新靶窗进程只读核验出生时已为中完整性。
     [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
     [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
     [DllImport("advapi32.dll")] static extern bool OpenProcessToken(IntPtr p,uint access,out IntPtr token);
     [DllImport("advapi32.dll")] static extern bool GetTokenInformation(IntPtr token,int kind,IntPtr buf,int size,out int used);
     [DllImport("advapi32.dll")] static extern bool SetTokenInformation(IntPtr token,int kind,IntPtr buf,int size);
     [DllImport("advapi32.dll")] static extern IntPtr GetSidSubAuthority(IntPtr sid,uint index);
-    public static bool Medium() {
+    public static bool Medium(bool launcher) {
         const int level=25, medium=8192, high=12288;
-        if(!OpenProcessToken(GetCurrentProcess(),0x88,out var token)) return false;
+        if(!OpenProcessToken(GetCurrentProcess(),launcher ? 0x88u : 0x08u,out var token)) return false;
         var label=Marshal.AllocHGlobal(128);
         try {
             if(!GetTokenInformation(token,level,label,128,out int size)) return false;
             var rid=GetSidSubAuthority(Marshal.ReadIntPtr(label),0);
             if(Marshal.ReadInt32(rid)==medium) return true;
-            if(Marshal.ReadInt32(rid)!=high) return false;
+            if(!launcher || Marshal.ReadInt32(rid)!=high) return false;
             Marshal.WriteInt32(rid,medium);
             return SetTokenInformation(token,level,label,size) && GetTokenInformation(token,level,label,128,out _)
                 && Marshal.ReadInt32(GetSidSubAuthority(Marshal.ReadIntPtr(label),0))==medium;
@@ -51,7 +52,28 @@ public static class Target364 {
 }
 '@
 if (![Target364]::Isolated($env:AWM_TEST_DESKTOP)) { exit 102 }
-if (![Target364]::Medium()) { exit 103 }
+if (!$BlankTarget) {
+    if (![Target364]::Medium($true)) { exit 103 }
+    # 启动器不创建任何窗口。新进程继承中完整性及私有桌面，仅通过私有管道确认其 PID。
+    $start = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardInput = $start.RedirectStandardOutput = $start.RedirectStandardError = $true
+    foreach ($arg in '-STA','-NoProfile','-NonInteractive','-File',$PSCommandPath,'-BlankTarget') {
+        $start.ArgumentList.Add($arg)
+    }
+    $target = [Diagnostics.Process]::Start($start)
+    try {
+        $target.StandardInput.WriteLine([string]$target.Id)
+        $target.StandardInput.Close()
+        if (!$target.WaitForExit(60000)) { exit 108 }
+        exit $target.ExitCode
+    } finally {
+        if (!$target.HasExited) { $target.Kill($true); $null = $target.WaitForExit(5000) }
+        $target.Dispose()
+    }
+}
+if ([Console]::ReadLine() -cne [string]$PID -or ![Target364]::Medium($false)) { exit 109 }
 Add-Type -AssemblyName System.Windows.Forms
 if ([Target364]::SetThreadDpiAwarenessContext([IntPtr]::new(-4)) -eq [IntPtr]::Zero) { exit 104 }
 $form = [Windows.Forms.Form]::new()
