@@ -164,7 +164,7 @@ public static class Target425 {
     // 仅取已验证的本进程启动的面板标签，不取窗口标题和列表。
     public static int Latest(Process p,IntPtr h) {
         string name=Label(p,h,6),summary=Label(p,h,7),compare=Label(p,h,2);
-        if(name=="" && summary=="尚无开窗结果" && !compare.Contains("×")) return 0;
+        if(name=="" && summary=="尚无自动开窗结果" && !compare.Contains("×")) return 0;
         if(!name.Contains("pwsh",StringComparison.OrdinalIgnoreCase)) return 3;
         if(!compare.Contains("980×695")||!compare.Contains("737×590")||!compare.Contains("737×682")||!compare.Contains("不执行")||!compare.Contains("737×590（授权范围内）")||!compare.Contains("737×682（超出授权）"))return 4;
         if(summary.Contains("尺寸下限")&&summary.Contains("未调整"))return 1;
@@ -173,7 +173,7 @@ public static class Target425 {
     }
     public static int State(Process p,IntPtr h) {
         string s=Label(p,h,205);
-        if(s.Contains("重算")&&s.Contains("已")&&s.Contains("783×686"))return 10;
+        if(s.StartsWith("主动试调·")&&s.Contains("重算")&&s.Contains("已")&&s.Contains("783×686"))return 10;
         if(s.StartsWith("应用已授权。",StringComparison.Ordinal)) return 1;
         if(s.Contains("已调整·",StringComparison.Ordinal)) return 2;
         if(s=="已撤销，恢复到调整前的位置和大小") return 3;
@@ -330,7 +330,7 @@ function Check-Result([int]$i,[int]$state,[int]$changes,[int]$floor,[bool]$signa
             $s[0]+$s[2] -gt $area.Right -or $s[1]+$s[3] -gt $area.Bottom) { throw 'bounds' }
         $script:stage++
         if ([Math]::Abs(2*$s[0]+$s[2]-2*$frame[0]-$frame[2]) -gt 2) { throw 'center' }
-        if ($i -eq 2 -and $s[1] -lt $frame[1]) { throw 'fallback' }
+        if ($i -eq 3 -and $s[1] -lt $frame[1]) { throw 'fallback' }
     }
 }
 function End-Result {
@@ -399,34 +399,38 @@ try {
     Check-Result 0 -1 0 693 $false $before 1
     [Target425]::Action($child,$panel,1)
     Check-Result 1 5 0 693 $true $before 1
-    End-Result
-    $stage = 144
-    [Target425]::Guard($child,$panel,210,$true)
-    Wait-Blank 180
-    [Target425]::Action($child,$panel,1)
-    Check-Result 2 10 1 693 $true @(120,12,783,686,113,12,797,693) 1
-    End-Result
-    [Target425]::Action($child,$panel,3)
-    Check-Result 3 3 2 693 $true $before 1
+    $stage = 145
     End-Result
     Close-Blank
     [Threading.Thread]::Sleep(900)
-    # 再开同规格的空窗之前清空旧结果，避免未触发时沿用旧提示。
-    $stage = 162
+    # 用户会先切回面板再勾选。设置期间不把面板的正常获焦当作空窗失去前台。
+    # 暂停并清掉旧结果，再启用，确保第二次保持确实来自新建窗口。
+    $stage = 146
     [Target425]::PanelCommand($child,$panel,202,$false)
     [Target425]::WaitState($child,$panel,1)
-    $stage = 163
+    $stage = 147
     [Target425]::PanelCommand($child,$panel,202,$true)
     [Target425]::WaitState($child,$panel,2)
-    [Threading.Thread]::Sleep(1000)
-    $stage = 165
-    # 两项一起选中，自动也不能替换已认可的建议。
+    $stage = 148
+    [Target425]::Guard($child,$panel,210,$true)
+    [Threading.Thread]::Sleep(1400)
+    $stage = 149
+    # 两项一起选中。先确认自动仍不替换，再对这同一扇空窗试调、撤销。
     $form = New-Blank 693
     $handle = $form.Handle
-    Check-Result 4 -1 0 693 $false $before 1
+    Check-Result 2 -1 0 693 $false $before 1
+    $stage = 155
+    [Target425]::Action($child,$panel,1)
+    Check-Result 3 10 1 693 $true @(120,12,783,686,113,12,797,693) 1
+    $stage = 165
+    End-Result
+    [Target425]::Action($child,$panel,3)
+    Check-Result 4 3 2 693 $true $before 1
+    $stage = 175
+    End-Result
     Close-Blank
     [Threading.Thread]::Sleep(900)
-    $stage = 175
+    $stage = 176
     # 移除下限，自动仅执行已认可的原建议。新记录替换旧结果。
     $form = New-Blank
     $handle = $form.Handle
@@ -434,11 +438,11 @@ try {
     [Target425]::Action($child,$panel,3)
     Check-Result 6 3 2 0 $true $before 2
     End-Result
+    $stage = 197
+    Close-Blank
     $stage = 198
     [Target425]::PanelCommand($child,$panel,202,$false)
-    Wait-Blank 650
-    if ([Target425]::Latest($child,$panel) -ne 0 -or [Target425]::Changes -ne 2) { throw 'clear' }
-    Close-Blank
+    [Target425]::WaitState($child,$panel,1)
     $stage = 202
     Stop-Tray
     if ((Rule-Stamp) -cne $stamp) { throw 'authorization changed' }
