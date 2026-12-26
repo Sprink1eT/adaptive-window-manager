@@ -1,5 +1,6 @@
 //! 消息线程只投递命令。匹配、文件和窗口操作都在一个工作线程内串行，撤销按窗口代次区分。
 use super::{
+    recent::{Opening, Recent},
     rules::{self, Rule},
     target::{self, current, foreground, Target},
 };
@@ -31,7 +32,7 @@ pub enum Trial {
 
 pub enum Notice {
     State(Vec<(String, String, bool)>, bool),
-    Automatic(String, Weak<String>),
+    Automatic(Weak<Opening>),
     Choices(Vec<String>),
     Confirm(String),
     Saved,
@@ -141,7 +142,7 @@ impl Controller {
                     layouts,
                     active: HashMap::new(),
                     undo: HashMap::new(),
-                    comparison: None,
+                    recent: Recent::default(),
                     generation,
                     watch: None,
                     tx,
@@ -234,7 +235,7 @@ struct State {
     choices: Vec<Target>,
     active: HashMap<String, u64>,
     undo: HashMap<ObservedWindow, Undo>,
-    comparison: Option<Arc<String>>,
+    recent: Recent,
     generation: Arc<AtomicU64>,
     accepted: u64,
     watch: Option<WindowObservationRuntime>,
@@ -245,15 +246,9 @@ struct State {
 }
 
 impl State {
-    fn report_automatic(&mut self, status: String, comparison: Option<String>) {
-        // 消息排队也只能读到最近一条。暂停或变更授权时，旧消息随之失效。
-        self.comparison = comparison.map(Arc::new);
-        let latest = self
-            .comparison
-            .as_ref()
-            .map(Arc::downgrade)
-            .unwrap_or_default();
-        (self.notify)(Notice::Automatic(status, latest));
+    fn report_automatic(&mut self, status: String, details: Option<(&str, String)>) {
+        let latest = self.recent.replace(status, details);
+        (self.notify)(Notice::Automatic(latest));
     }
 
     fn report(&self) {
@@ -327,7 +322,7 @@ impl State {
             .map_err(|_| "本次已停用，但未保存到磁盘。重启后请先核对应用列表，再恢复适配。")
     }
     fn refresh(&mut self) {
-        self.comparison = None;
+        self.recent.clear();
         self.active.clear();
         if !self.paused {
             let now = monotonic_ms();

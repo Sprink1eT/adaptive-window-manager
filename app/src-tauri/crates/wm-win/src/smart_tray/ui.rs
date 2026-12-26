@@ -4,6 +4,7 @@ mod options;
 use super::{
     engine::{Controller, Notice, Trial},
     feedback, key_page,
+    recent::Opening,
     target::foreground,
     tray,
 };
@@ -24,7 +25,8 @@ use windows::{
 };
 
 const COMPARISON: i32 = 2;
-const INTRO: &str = "根据工作区、缩放和窗口比例重新判断。没有明显改善时，保持原样。";
+const RECENT_APP: i32 = 6;
+pub(super) const RECENT_RESULT: i32 = 7;
 const LIST: i32 = 201;
 const TOGGLE: i32 = 202;
 const REMOVE: i32 = 203;
@@ -127,6 +129,8 @@ unsafe fn open() -> Result<(), &'static str> {
     };
     let body = font(15, 400);
     let heading = font(24, 600);
+    let lead = font(16, 600);
+    let secondary = font(14, 400);
     let child = |class: PCWSTR,
                  text: &str,
                  id: i32,
@@ -152,12 +156,18 @@ unsafe fn open() -> Result<(), &'static str> {
         SendMessageW(ctrl, WM_SETFONT, WPARAM(face.0 as usize), LPARAM(1));
         Ok(())
     };
-    let label =
-        |text: &str, id, box_, face| child(w!("STATIC"), text, id, box_, WINDOW_STYLE(0x80), face);
+    let label = |text: &str, id, box_, face| {
+        // SS_NOPREFIX 保留程序名中的 &。单行结果在窄屏优先显示开头的结论。
+        let extra = match id {
+            RECENT_APP | RECENT_RESULT => 0x4080, // SS_ENDELLIPSIS | SS_NOPREFIX
+            _ => 0x80,
+        };
+        child(w!("STATIC"), text, id, box_, WINDOW_STYLE(extra), face)
+    };
     let button = |text, id, box_| child(w!("BUTTON"), text, id, box_, WS_TABSTOP, body);
     label("新窗口智能适配", 1, [26, 20, 320, 36], heading)?;
     button("暂停全部", TOGGLE, [488, 20, 124, 36])?;
-    label(INTRO, COMPARISON, [28, 56, 584, 52], body)?;
+    label("正在读取应用列表…", STATUS, [28, 63, 584, 45], body)?;
     label("应用管理", 3, [28, 117, 100, 26], body)?;
     options::setup(child, body)?;
     button("添加应用…", ADD, [466, 108, 146, 36])?;
@@ -176,14 +186,11 @@ unsafe fn open() -> Result<(), &'static str> {
     button("移除", REMOVE, [166, 288, 90, 34])?;
     button("收起到托盘", TRAY, [384, 288, 134, 34])?;
     button("退出", EXIT, [526, 288, 86, 34])?;
-    label("正在读取应用列表…", STATUS, [28, 340, 584, 48], body)?;
-    label("", 4, [28, 392, 584, 49], body)?;
-    label(
-        "仅自动处理已添加应用。试调可用于其他普通窗口。退出后清空撤销。",
-        5,
-        [28, 446, 590, 36],
-        body,
-    )?;
+    label("最近开窗", 5, [28, 338, 86, 24], lead)?;
+    label("", RECENT_APP, [118, 339, 494, 24], body)?;
+    label("", RECENT_RESULT, [28, 364, 584, 26], lead)?;
+    label("", COMPARISON, [28, 393, 584, 42], secondary)?;
+    label("", 4, [28, 444, 584, 42], secondary)?;
     key_page::setup(hwnd, body, heading, child)?;
     let raw = hwnd.0 as usize;
     let (tx, rx) = mpsc::channel();
@@ -210,8 +217,9 @@ unsafe fn open() -> Result<(), &'static str> {
         }
     }
     CONTROL.take();
-    let _ = DeleteObject(body);
-    let _ = DeleteObject(heading);
+    for face in [body, heading, lead, secondary] {
+        let _ = DeleteObject(face);
+    }
     Ok(())
 }
 
@@ -279,8 +287,14 @@ unsafe fn refresh_buttons(hwnd: HWND) {
         },
     );
 }
+unsafe fn recent(hwnd: HWND, opening: Option<&Opening>) {
+    let [app, result, comparison] = Opening::lines(opening);
+    text(hwnd, RECENT_APP, app);
+    text(hwnd, COMPARISON, comparison);
+    text(hwnd, RECENT_RESULT, result);
+}
 unsafe fn entries(hwnd: HWND, rows: Vec<Row>, active: bool) {
-    text(hwnd, COMPARISON, INTRO);
+    recent(hwnd, None);
     ACTIVE.set(active);
     let Ok(list) = GetDlgItem(hwnd, LIST) else {
         return;
@@ -357,14 +371,7 @@ unsafe fn update(hwnd: HWND, event: Notice) {
                 },
             );
         }
-        Notice::Automatic(summary, latest) => {
-            text(hwnd, STATUS, &summary);
-            text(
-                hwnd,
-                COMPARISON,
-                latest.upgrade().as_deref().map_or(INTRO, String::as_str),
-            );
-        }
+        Notice::Automatic(latest) => recent(hwnd, latest.upgrade().as_deref()),
         Notice::FitDone(result) => {
             REQUEST.set(false);
             match result {
@@ -458,6 +465,7 @@ unsafe fn command(hwnd: HWND, id: i32) {
         EXIT if question("退出适窗并清空本次撤销记录？应用列表会保留在本机。") =>
         {
             STOPPING.set(true);
+            recent(hwnd, None);
             tray::show(hwnd);
             text(hwnd, STATUS, "正在停止…");
             send(Controller::stop);
@@ -472,7 +480,13 @@ unsafe extern "system" fn proc(hwnd: HWND, event: u32, w: WPARAM, l: LPARAM) -> 
         WM_CTLCOLORSTATIC => {
             let dc = HDC(w.0 as _);
             SetBkMode(dc, TRANSPARENT);
-            SetTextColor(dc, COLORREF(0x004b5240));
+            let ink = match GetDlgCtrlID(HWND(l.0 as _)) {
+                1 | 3 | RECENT_RESULT => 0x00191b1c,
+                COMPARISON | 4 => 0x005e666a,
+                5 => 0x00905c26,
+                _ => 0x004b5240,
+            };
+            SetTextColor(dc, COLORREF(ink));
             return LRESULT(GetStockObject(WHITE_BRUSH).0 as isize);
         }
         UPDATE => {
