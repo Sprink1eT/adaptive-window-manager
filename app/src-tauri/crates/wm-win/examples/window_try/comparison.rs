@@ -1,4 +1,4 @@
-//! 只把工作区、可见框和 DPI 交给算法。预览不保留句柄、应用标识或设备名。
+//! 只把工作区、可见框和 DPI 交给算法。对照图不保存窗口身份。
 use wm_core::frame_geometry::Rect;
 use wm_core::layout::window_comfort::{
     evaluate_window_comfort, ComfortInput, DecisionKind, DisplayConstraints, EvidenceSufficiency,
@@ -78,6 +78,27 @@ impl Comparison {
     }
 }
 
+pub fn inside(area: Rect, r: Rect) -> bool {
+    r.width > 0
+        && r.height > 0
+        && r.x >= area.x
+        && r.y >= area.y
+        && i64::from(r.x) + i64::from(r.width) <= i64::from(area.x) + i64::from(area.width)
+        && i64::from(r.y) + i64::from(r.height) <= i64::from(area.y) + i64::from(area.height)
+}
+
+pub fn meaningfully_different(before: Rect, after: Rect) -> bool {
+    use wm_core::window_write::{classify_readback, ReadbackVerdict};
+    classify_readback(before, after) == ReadbackVerdict::BeyondTolerance
+}
+
+impl Comparison {
+    pub fn actionable(&self) -> bool {
+        inside(self.sample.area, self.suggested)
+            && meaningfully_different(self.sample.frame, self.suggested)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -98,6 +119,27 @@ mod tests {
             },
             dpi: 96,
         }
+    }
+
+    #[test]
+    fn a_clamped_adjustment_only_offers_undo_if_the_writer_can_move_back() {
+        let original = sample().frame;
+        for dx in [-2, -1, 0, 1, 2] {
+            assert!(!meaningfully_different(
+                original,
+                Rect {
+                    x: original.x + dx,
+                    ..original
+                }
+            ));
+        }
+        assert!(meaningfully_different(
+            original,
+            Rect {
+                width: original.width + 3,
+                ..original
+            }
+        ));
     }
 
     #[test]
@@ -124,6 +166,7 @@ mod tests {
         );
         assert!(view.dimensions(a.frame).contains("左 -1"));
         assert_eq!(view.headline, "宽高不变，只比较位置");
+        assert!(!view.actionable());
     }
 
     #[test]
@@ -161,9 +204,11 @@ mod tests {
         };
         let first = compare(a, a).unwrap();
         assert_eq!(first.headline, "可以试试另一种尺寸");
+        assert!(first.actionable());
         a.frame = first.suggested;
         let next = compare(a, a).unwrap();
         assert_eq!(next.headline, "暂时保留原样");
         assert_eq!(next.suggested, a.frame);
+        assert!(!next.actionable());
     }
 }

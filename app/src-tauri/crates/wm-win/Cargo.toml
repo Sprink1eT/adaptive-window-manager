@@ -23,6 +23,7 @@ windows = { version = "0.58", features = [
 ] }
 
 [target.'cfg(windows)'.dev-dependencies]
+wm-store = { path = "../wm-store" }
 serde_json = "=1.0.157"
 
 # 只读预览的几何对照也能在非 Windows 上离线验证。

@@ -244,3 +244,14 @@ fn target(id: WindowInstance, protected: bool) -> Target {
         Target::Ordinary(id)
     }
 }
+
+/// 单窗试用不切换前台。按已选身份复用编组的普通窗口筛选，隐私目标一律跳过。
+pub fn permits_window_trial(snapshot: &WindowSnapshot, local_only_apps: &[String]) -> bool {
+    let policy = SelectionPolicy {
+        local_only_apps,
+        fullscreen_hint_guaranteed: false,
+    };
+    snapshot.state == crate::window_snapshot::WindowState::Normal
+        && matches!(Windows.inspect(snapshot, policy), Ok(false))
+        && Windows.snapshot(snapshot.identity.hwnd()) == Ok(*snapshot)
+}
