@@ -32,7 +32,7 @@
   position: relative; bottom: auto; height: 46px;
   border-bottom: 1px solid var(--line); background: var(--base);
 }
-.rail .signal { bottom: 7px; left: clamp(4px, 50% - 12px, 100% - 105px); }
+.rail .signal { bottom: 7px; left: 50%; }
 .rail.detached .signal { bottom: 11px; }
 .rail.flush .signal { bottom: auto; top: 7px; --distance: -36px; }
 .tile {

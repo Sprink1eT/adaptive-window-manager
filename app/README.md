@@ -12,7 +12,7 @@
 - [wm-win](src-tauri/crates/wm-win/src/lib.rs)：Win32、DPI 和窗口操作等平台适配。
 - [wm-store](src-tauri/crates/wm-store/src/lib.rs)：SQLite 持久化和旧版数据只读导入。新库为 `adaptive-wm.db`，与旧版 `settings.json`、`profiles.db` 分开。
 
-## 前端交互预览（#380、#383、#385、#388）
+## 前端交互预览（#380、#383、#385、#388、#393）
 
 拿到单文件 HTML 后，可直接用支持 WebAssembly 的现代浏览器离线打开。无需安装适窗、运行本地服务器或连接 Windows。刷新会重置全部模拟窗口和认可记录。
 
@@ -23,7 +23,11 @@
 - 在「窗口体验」单独选择相册、笔记或文件，点「试调当前窗口」。默认工作区下可分别看到改大小、只移动和保持原样。试调后可撤销，重复试调时保留上一次有效撤销。关闭外壳可从模拟托盘返回。
 - 可选工作区形状、缩放和初始窗口，也能点「细调」输入物理像素。左、上相对工作区。改动初始窗口只重置该窗，改工作区或缩放会重置整屏试调。切到竖屏、125%、下方横窗，即可对照 [#379](https://github.com/Sprink1eT/adaptive-window-manager/issues/379) 的例子。工作区 970 × 1860，左 62、上 1115，宽 713，高 399 时主线建议 620 × 1413，改为 400 时保持原样。
 - 「模拟重新打开」按初始外框重新判断。相册和文件带有初始模拟认可，笔记默认只允许手动试调。在「应用管理」里核对建议宽高、工作区和缩放后，可认可、停用或重新认可。条件不符就保留打开时的外框，不弹窗。每款应用只保留一组认可，不记位置。暂停不清除认可，也不阻止手动试调。网页对仅移动也核对全部条件，比智能托盘的仅移动规则更保守。
-- 标题栏可选「一笔轻勾」和「这样就好」。重播只演示反馈样式，实际判断会区分试调、移动和保持。在初始窗口中选择「贴顶」可看下沿反馈。设置中可切换深浅、减少动态效果或关闭模拟玻璃。
+- 标题栏可选「一笔轻勾」和「这样就好」。重播只演示反馈样式，实际判断会区分试调、移动和保持。在初始窗口中选择「贴顶」可看下沿反馈。设置中可切换深浅或减少动态效果。
+- 设置页顶部放大展示当前提示。切换「同心圆角」和「连续圆角」，再试「一笔轻勾」和「这样就好」。在「窗口编组」看实际大小。提示从探出到收回都以整扇窗的中轴为准。上沿会被标签挡住时先试下沿，仍放不下才横移或保持安静。
+- 「液态玻璃」只影响控件。底下是本页的插画与色彩，文字、提示和便签保持实色。系统要求减少透明度、增强对比或启用强制颜色时，控件使用实色。浏览器不支持连续圆角时用同心圆角，不能折射时仍可使用控件。
+
+**样片的形状与材质**　参考 Apple [形状嵌套](https://developer.apple.com/videos/play/wwdc2025/356/)和[玻璃的使用场景](https://developer.apple.com/videos/play/wwdc2025/219/)。常规提示外框 24、内块 18、间距 3，普通圆角外 8 内 5。连续圆角采用 CSS [superellipse(1.4)](https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/Values/superellipse)，外 9.8 内 6，沿对角线校正留白。这是样片选择的曲线参数。控件参考 [Liquid Glass UI 的分段切换](https://github.com/bilalgursen/liquid-glass/blob/2107a389cc0afecacc98e94c3ebb935123eea4d9/src/components/liquid-glass/glass-tabs.tsx)和 [SVG 位移示例](https://github.com/rdev/liquid-glass-react/blob/ac48eab18d1f7f444ae30002d240cae29c863a21/src/index.tsx)。[独立实现](ui/src/preview/Glass.tsx)只在控件边缘对网页背景做近似折射，无截图、WebGL 或常驻绘制循环。效果受浏览器支持限制，未复刻 Apple 原生材质或接入 Windows 桌面。
 
 **构建样片**时，需备好锁定的 npm 依赖、Rust 工具链及 `wasm32-unknown-unknown` 目标。在 `app/` 下运行 `npm run dev`，访问 [preview.html](http://localhost:1420/preview.html)。也可运行 `npm run build:preview -- /path/to/preview.html`，换成仓库外未使用的文件名。运行 `npm run test:preview` 可离线验证实际计算和竖屏例子。常规 `npm test` 和 `npm run build` 不需要 Wasm 目标，正式构建不包含样片。
 

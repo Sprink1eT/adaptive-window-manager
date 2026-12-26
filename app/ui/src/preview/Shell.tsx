@@ -1,6 +1,9 @@
 import { useEffect, type Dispatch, useState, type CSSProperties } from "react";
 import { setForceReducedMotion, setThemeMode } from "../theme";
 import { Icon } from "./Icon";
+import { Signal } from "./Signal";
+import { Landscape } from "./Landscape";
+import { GlassFilter } from "./Glass";
 import { Stage } from "./Stage";
 import { Tile } from "./Sample";
 import { GroupDesk, initialGroup } from "./GroupDesk";
@@ -10,6 +13,7 @@ import { apps, matches, samples, type Action, type Scene, type Feedback } from "
 const pages = { group: "窗口编组", preview: "窗口体验", apps: "应用管理", settings: "设置" };
 type Page = keyof typeof pages;
 const themeNames = { "跟随系统": "system", "浅色": "light", "深色": "dark" } as const;
+const corners = ["同心圆角", "连续圆角"] as const;
 const styles: Feedback[] = ["一笔轻勾", "这样就好"];
 
 function Mark() {
@@ -43,6 +47,7 @@ export function Shell({ scene, send }: { scene: Scene; send: Dispatch<Action> })
   const [style, setStyle] = useState<Feedback>("这样就好");
   const [theme, setTheme] = useState<keyof typeof themeNames>("跟随系统");
   const [reduce, setReduce] = useState(false);
+  const [corner, setCorner] = useState<typeof corners[number]>("连续圆角");
   const [glass, setGlass] = useState(true);
   const [hidden, setHidden] = useState(false);
   const [expanded, expand] = useState(false);
@@ -75,7 +80,9 @@ export function Shell({ scene, send }: { scene: Scene; send: Dispatch<Action> })
     <button className="primary" onClick={() => setHidden(false)}>重新打开适窗</button>
   </div>;
 
-  return <div className={"shell" + (expanded ? " expanded" : "") + (glass ? "" : " solid")}>
+  const smooth = corner === "连续圆角";
+  return <div className={"shell" + (expanded ? " expanded" : "") + (glass ? "" : " solid") + (smooth ? " continuous" : "")}>
+    {glass && <GlassFilter/>}
     <header>
       <Mark/><strong>适窗</strong><span>交互预览</span>
       <div className="winbuttons">
@@ -147,6 +154,15 @@ export function Shell({ scene, send }: { scene: Scene; send: Dispatch<Action> })
         })}</div>
         <p className="scopeHint">认可只影响以后打开的模拟窗口，不会改动当前窗口。每个应用只保留一组认可记录。</p>
       </> : <>
+        <div className="cornerStudy" role="group" aria-label="提示细节放大对照">
+          <Landscape scene="desk" banner/>
+          <span className="studyLabel">提示细节</span>
+          <div className="magnified" aria-hidden="true">
+            <Signal mode={style} label="这样就好"/>
+          </div>
+          <Options name="提示圆角" choices={corners} value={corner} change={setCorner}/>
+          <span className="roundFallback">此浏览器使用同心圆角</span>
+        </div>
         <h2>外观</h2>
         <div className="panel">
           <div className="row">
@@ -154,7 +170,7 @@ export function Shell({ scene, send }: { scene: Scene; send: Dispatch<Action> })
             <Options name="颜色模式" choices={Object.keys(themeNames) as (keyof typeof themeNames)[]} value={theme} change={setTheme}/>
           </div>
           <div className="row">
-            <div><strong>液态玻璃</strong><p>仅用于设置与详情控件。关闭可减少渲染开销。</p></div>
+            <div><strong>液态玻璃</strong><p>仅用于控件。便签和提示保留实色。</p></div>
             <Toggle name="液态玻璃" on={glass} change={() => setGlass(!glass)}/>
           </div>
           <div className="row">

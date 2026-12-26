@@ -153,6 +153,11 @@ export const previewMembers = {
   files: { light: "#AC7D00", dark: "#CC9C1F" },
 } as const;
 
+// SVG 透镜位移向量，R、G 通道分别对应 x、y，128 为零偏移，不参与界面着色。
+export const lensChannels = {
+  neutral: "#808000", left: "#FF8000", right: "#008000", top: "#80FF00", bottom: "#800000",
+} as const;
+
 // 模拟相册中八张原创插画各自的画材色，不参与应用色与读数的判断。
 export const tripColors = {
   lake: ["#DDC9AE", "#FFF2C7", "#B2A48C", "#879794", "#E8CB9B", "#FFEDC4", "#4A696A", "#273F48"],

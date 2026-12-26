@@ -1,4 +1,4 @@
-import { useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+import { useEffectEvent, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { prefersReducedMotion } from "../theme";
 import type { Frame, Size } from "./comfort";
 import { Icon } from "./Icon";
@@ -60,22 +60,26 @@ function useFrame(target: Frame, entry: Entry, done: () => void) {
   return animate ? painted : target;
 }
 
-// 确认方块对齐标题栏中心，向右展开。先给便签留足空间，靠近边缘时整体移到下方。
+// 从完整宽度预留空间，伸缩过程中锚点不变。上方偏移时先看下方能否居中。
 export function seat(win: Frame, desk: Size, dock: Dock, count: number, width: number, compare: boolean) {
-  const edge = layout(dock, win, count, 0, false).plate;
-  const required = compare ? 56 : 30;
-  const center = Math.round(win.x + win.width / 2) - (compare ? 93 : 12);
-  const limit = desk.width - width - 6;
-  const beside = (edgeAt: Dock) => dock === edgeAt ? edge.x + edge.width + 8 : 6;
   if (dock === "max" || dock === "small") return null;
-  if (win.y >= required && beside("top") <= limit) {
-    return { left: clamp(center, beside("top"), limit), top: win.y - 4, below: false };
-  }
+  const plate = layout(dock, win, count, 0, false).plate;
+  const required = compare ? 56 : 30;
+  const center = win.x + win.width / 2;
+  const right = desk.width - 6 - width / 2;
   const bottom = win.y + win.height;
-  if (desk.height - bottom >= required && beside("bottom") <= limit) {
-    return { left: clamp(center, beside("bottom"), limit), top: bottom + 4, below: true };
+  function side(below: boolean) {
+    if ((below ? desk.height - bottom : win.y) < required) return null;
+    const beside = dock === (below ? "bottom" : "top");
+    const left = (beside ? plate.x + plate.width + 8 : 6) + width / 2;
+    if (left > right) return null;
+    return { left: clamp(center, left, right), top: below ? bottom + 4 : win.y - 4, below };
   }
-  return null;
+  const upper = side(false);
+  if (upper?.left === center) return upper;
+  const lower = side(true);
+  if (!upper || (lower && Math.abs(lower.left - center) < Math.abs(upper.left - center))) return lower;
+  return upper;
 }
 
 export function useExample({ base, desk, album, mode, setMode, before, apply, count, edge, intro }: Props) {
@@ -153,11 +157,15 @@ export function useExample({ base, desk, album, mode, setMode, before, apply, co
           {cases.map(s => <option key={s}>{s}</option>)}
         </select>
       </label>
-      {(["一笔轻勾", "这样就好"] as const).map(style => <button key={style}
-        ref={style === mode ? replay : undefined} aria-pressed={mode === style}
-        onClick={() => start(scene, style)}>
-        <Icon name="play" size={12}/>{style}<small>{style === "一笔轻勾" ? "日常" : "初次"}</small>
-      </button>)}
+      <div className="options" role="group" aria-label="播放样式"
+        style={{ "--count": 2, "--slot": mode === "一笔轻勾" ? 0 : 1 } as CSSProperties}>
+        <div className="lens"/>
+        {(["一笔轻勾", "这样就好"] as const).map(style => <button key={style}
+          ref={style === mode ? replay : undefined} aria-pressed={mode === style}
+          onClick={() => start(scene, style)}>
+          <Icon name="play" size={12}/>{style}<small>{style === "一笔轻勾" ? "日常" : "初次"}</small>
+        </button>)}
+      </div>
       {needsSpace && scene !== "没把握" && <span>请先居中</span>}
     </div>;
   }

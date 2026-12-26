@@ -1,0 +1,134 @@
+/* 玻璃只在可操作的控件上。先画不依赖滤镜的外观，字和焦点环在折射层之上。 */
+.shell.solid { background: var(--base); }
+.lensFilter { position: absolute; pointer-events: none; }
+.options, .toggle {
+  --bend: saturate(135%) blur(2px);
+  --edge: color-mix(in srgb, var(--pearl) 65%, transparent);
+  --glow: color-mix(in srgb, var(--pearl) 25%, transparent);
+  --rim: inset 0 1px 1px var(--edge), inset 1px 0 1px var(--frost),
+    inset -1px 0 1px var(--glow), inset 0 -1px 1px var(--frost),
+    inset 0 -3px 5px var(--line), 0 1px 2px var(--shade), 0 3px 8px var(--line);
+  position: relative; isolation: isolate; flex: none; border-radius: var(--radius-pill);
+  background: var(--color-surface-2); box-shadow: inset 0 0 0 1px var(--line);
+}
+@supports (backdrop-filter: url("#rim")) {
+  .options, .toggle, .groupTools { --bend: url("#rim") saturate(145%) blur(.7px); }
+}
+.options { display: grid; grid-template-columns: repeat(var(--count),1fr); padding: 4px; }
+.options button { font-size: var(--font-size-readout-small); padding: 6px 13px; border-radius: var(--radius-pill); }
+.options button[aria-pressed=true] { font-weight: var(--font-weight-semibold); color: var(--fg); }
+.options [aria-pressed=true]:hover { background: transparent; }
+.lens {
+  position: absolute; inset: 4px auto 4px 4px; border-radius: inherit; z-index: -1;
+  pointer-events: none; width: calc((100% - 8px) / var(--count));
+  transform: translateX(calc(var(--slot) * 100%));
+  background: var(--paper); box-shadow: 0 0 0 1px var(--line);
+  transition: transform var(--bounce), scale .22s;
+}
+.toggle { width: 50px; height: 28px; }
+.toggle[aria-checked=true] { background: var(--fg); }
+.toggle .lens { width: 24px; inset: 2px auto 2px 2px; transform: translateX(0); }
+.toggle[aria-checked=true] .lens { transform: translateX(22px); }
+
+.cornerStudy {
+  position: relative; isolation: isolate; border-radius: 14px; overflow: hidden; height: 206px;
+  display: grid; place-items: center; box-shadow: inset 0 0 0 1px var(--line);
+}
+.cornerStudy .landscape { position: absolute; inset: 0; z-index: -1; }
+.cornerStudy .options { align-self: end; margin-bottom: 20px; }
+.cornerStudy .options button { min-width: 108px; height: 35px; }
+.studyLabel { position: absolute; top: 12px; left: 16px; font-size: var(--font-size-caption); color: var(--deep); }
+.magnified { position: absolute; top: 38%; left: 50%; scale: 3; }
+.magnified .signal { top: -12px; }
+.magnified::before, .magnified::after {
+  content: ""; position: absolute; height: 4px; width: .5px; translate: -50% 0;
+  background: var(--deep); box-shadow: 0 0 1px var(--edge, var(--pearl)); opacity: .68;
+}
+.magnified::before { bottom: 15px; }
+.magnified::after { top: 15px; }
+.roundFallback { display: none; }
+@supports not (corner-shape: superellipse(1.4)) {
+  .cornerStudy .options { display: none; }
+  .roundFallback {
+    display: block; align-self: end; margin-bottom: 18px; padding: 6px 12px;
+    background: var(--paper); border-radius: 8px; font-size: var(--font-size-caption);
+  }
+}
+@media (max-width: 610px) {
+  .cornerStudy { height: 188px; }
+  .magnified { scale: 2.45; }
+  .cornerStudy .options button { min-width: 95px; }
+  .options button { padding-inline: 9px; }
+  .exampleTools .options button { padding-inline: 6px; }
+}
+@media (max-width: 340px) {
+  .exampleTools .options button { padding-inline: 4px; }
+  .exampleTools label { font-size: var(--font-size-caption); }
+}
+
+/* 分段控件的底轨使用轻微着色。只让活动透镜弯折下方背景，避免模糊文字。 */
+@media not (prefers-reduced-transparency: reduce) {
+  @media not (prefers-contrast: more) {
+    @media not (forced-colors: active) {
+      .shell:not(.solid) {
+        --tint: color-mix(in srgb, var(--paper) 58%, transparent);
+        --tint-light: color-mix(in srgb, var(--paper) 22%, transparent);
+        --rail: color-mix(in srgb, var(--base) 72%, transparent);
+      }
+      .shell:not(.solid) .options {
+        background: linear-gradient(115deg, color-mix(in srgb, var(--lake) 22%, var(--base)), var(--base) 58%,
+          color-mix(in srgb, var(--sand) 16%, var(--base)));
+        box-shadow: inset 0 1px 3px var(--line), inset 0 0 0 1px var(--hover);
+      }
+      .shell:not(.solid) .lens {
+        background: radial-gradient(ellipse at 20% 0%, var(--frost), transparent 62%),
+          linear-gradient(165deg, var(--tint), var(--tint-light));
+        box-shadow: var(--rim);
+        backdrop-filter: var(--bend);
+      }
+      .shell:not(.solid) :is(.options,.toggle):active .lens { scale: 1.07 .93; }
+      .shell:not(.solid) .toggle { background: var(--line); }
+      .shell:not(.solid) .toggle[aria-checked=true] { background: linear-gradient(135deg,var(--pine),var(--mint)); }
+      .shell:not(.solid) .toggle .lens {
+        background: radial-gradient(circle at 32% 18%,var(--pearl) 8%,var(--frost) 46%,var(--ice));
+      }
+      .shell:not(.solid) .cornerStudy .options {
+        background: color-mix(in srgb, var(--base) 52%, transparent);
+        box-shadow: var(--rim); backdrop-filter: var(--bend);
+      }
+      .shell:not(.solid) .cornerStudy .lens {
+        background: linear-gradient(170deg, var(--tint), var(--tint-light));
+      }
+      .shell:not(.solid) .groupDemo { background: var(--groupDesk); }
+      .shell:not(.solid) .groupDesktop { background: transparent; }
+      .shell:not(.solid) .groupTools { padding-block: 12px 16px; gap: 10px; }
+      .shell:not(.solid) .groupTools :is(label,[role=group],.secondary,.returnSize) {
+        background: var(--rail); color: var(--fg); border-radius: var(--radius-pill);
+        box-shadow: 0 0 0 1px var(--hover),inset 0 1px 1px var(--frost),inset 0 -1px 1px var(--line),var(--lift);
+        backdrop-filter: blur(8px) saturate(140%);
+      }
+      .shell:not(.solid) .groupTools label { padding: 2px 7px 2px 14px; gap: 2px; }
+      .shell:not(.solid) .groupTools select { background: transparent; border: none; }
+      .shell:not(.solid) .groupTools > div { padding: 2px; }
+      .shell:not(.solid) .groupTools button { border-radius: var(--radius-pill); min-height: 33px; }
+      .shell:not(.solid) .groupTools > button { min-height: 37px; }
+      .shell:not(.solid) .groupTools button:hover { background: var(--tint); backdrop-filter: var(--bend); }
+      .shell:not(.solid) .groupTools select:focus-visible { border-radius: var(--radius-pill); outline-offset: 0; }
+      .shell:not(.solid) .groupTools > span { color: var(--fg); }
+    }
+  }
+}
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+  .shell, .restore { background: var(--base); }
+  .options, .secondary, .toggle { box-shadow: 0 0 0 1px var(--quiet); }
+  .options [aria-pressed=true] { outline: 1px solid currentColor; outline-offset: -1px; }
+  .signal { outline: 1px solid currentColor; }
+}
+@media (forced-colors: active) {
+  .options .lens { background: Canvas; }
+  .signalPen { outline: 1px solid ButtonText; outline-offset: -1px; }
+}
+:root[data-motion=reduce] .shell :is(.options,.toggle):active .lens { scale: none; }
+@media (prefers-reduced-motion: reduce) {
+  .shell:not(.solid) :is(.options,.toggle):active .lens { scale: none; }
+}

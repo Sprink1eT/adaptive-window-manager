@@ -18,14 +18,15 @@ function Trees({ color }: {color: string}) {
   })}</g>;
 }
 
-export function Landscape({ scene }: { scene: Scene }) {
+export function Landscape({ scene, banner = false }: { scene: Scene; banner?: boolean }) {
   const id = useId();
   const [sky, horizon, far, mid, near, land] = hues[scene].map(k => "var(--" + k + ")");
   const desk = scene === "desk";
   const coast = scene === "coast";
   const sunset = scene === "dusk";
   const sunX = desk ? 824 : coast ? 476 : sunset ? 400 : 620;
-  return <svg className="landscape" aria-hidden="true" viewBox="0 0 1000 480" preserveAspectRatio={desk ? "xMaxYMid slice" : "xMidYMid slice"}>
+  return <svg className="landscape" aria-hidden="true" viewBox={banner ? "0 95 1000 385" : "0 0 1000 480"}
+    preserveAspectRatio={banner ? "xMaxYMin slice" : desk ? "xMaxYMid slice" : "xMidYMid slice"}>
     <defs>
       <linearGradient id={id + "sky"} x2="0" y2="1">
         <stop stopColor={sky}/><stop offset="0.64" stopColor={horizon}/><stop offset="1" stopColor={mid}/>
@@ -71,7 +72,7 @@ export function Landscape({ scene }: { scene: Scene }) {
       </g>
       <path fill={land} d="M1000 386L868 431 781 451 714 480H1000Z"/>
     </>}
-    <path fill="none" stroke={near} strokeWidth={desk ? 1.5 : 4} strokeLinecap="round"
-      d="M128 116q8 -1 13 6 6 -11 19 -10 M173 90q8 -1 12 5 6 -9 16 -9 M108 82q5 -1 9 4 5 -7 10 -6"/>
+    {!banner && <path fill="none" stroke={near} strokeWidth={desk ? 1.5 : 4} strokeLinecap="round"
+      d="M128 116q8 -1 13 6 6 -11 19 -10 M173 90q8 -1 12 5 6 -9 16 -9 M108 82q5 -1 9 4 5 -7 10 -6"/>}
   </svg>;
 }

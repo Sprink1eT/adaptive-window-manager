@@ -8,6 +8,7 @@ import "./group.css";
 import "./stage.css";
 import "./trip.css";
 import "./signal.css";
+import "./glass.css";
 import { previewPalette } from "../../tokens";
 import { loadComfort } from "./comfort";
 import { simulator } from "./model";

@@ -36,6 +36,12 @@ it("只有新判断或显式重播会触发成功动效", () => {
   click("试调当前窗口");
   expect(sign()).not.toBeNull();
   click("设置");
+  expect(sign()).toBeNull();
+  expect(ui.container.querySelector("[data-sample]")).not.toBeNull();
+  click("同心圆角");
+  expect(ui.getByText("同心圆角").getAttribute("aria-pressed")).toBe("true");
+  fireEvent.click(ui.getByRole("switch", { name: "液态玻璃" }));
+  expect(ui.container.querySelector(".lensFilter")).toBeNull();
   click("窗口体验");
   expect(sign()).toBeNull();
   click("撤销");
