@@ -56,6 +56,7 @@ export function Shell({ scene, send }: { scene: Scene; send: Dispatch<Action> })
     setReplay(0);
   };
   const switchPage = (next: Page) => {
+    if (next === page) return;
     setReplay(0);
     go(next);
   };
