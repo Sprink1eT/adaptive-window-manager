@@ -1,14 +1,10 @@
-//! 尺寸评分、位置评分、舒适平台期迟滞与幂等决策。
-//!
-//! 关键不变量：
-//! - 尺寸与位置分开评估；当前尺寸已可用且收益低于 `MIN_SIZE_GAIN` 时锁定原尺寸。
-//! - 只要决定移动或缩放，目标位置固定落在该尺寸的规范舒适锚点 `ideal_position`，
-//!   因此用 `recommended_frame` 再次调用必然返回 `KeepOriginal`（零漂移、无振荡）。
+//! 尺寸与位置分开判断。先比较就近修正，再看其他可行档位是否值得改变。
+//! 同样的输入条件下把建议框再算一次，应当停在原处。
 
 use crate::frame_geometry::Rect;
 use crate::layout::Size;
 
-use super::candidates::{CandidateSize, CoupledBox, PreparedPlan};
+use super::candidates::{CandidateSize, PreparedPlan};
 use super::{
     frame_inside_work_area, logical_to_px, px_to_logical, work_area_margins, ComfortInput,
     ComfortResult, DecisionKind, DensityBias, EvidenceSufficiency, ReasonCode, SizeBand,
@@ -17,33 +13,10 @@ use super::{
 
 /// 触发改尺寸所需的最小原始舒适度收益（防止微小变化反复缩放）。
 const MIN_SIZE_GAIN: i32 = 85;
-/// 触发仅改位置所需的最小位置分数收益。
-const MIN_POSITION_GAIN: i32 = 90;
-/// 非贴边窗口触发仅改位置所需的更高收益门槛。
-const MIN_STRONG_POSITION_GAIN: i32 = 170;
-/// 触发移动所需的最小曼哈顿像素距离（逻辑 DIPs）。
+/// 主动改善位置时，忽略无需专门挪动的差距（逻辑 DIPs）。
 const MIN_MOVE_DIPS: i32 = 24;
 /// 判定为严重贴边的边缘留白阈值（逻辑 DIPs）。
 const EDGE_CRAMP_DIPS: i32 = 16;
-
-fn is_size_feasible(
-    size: Size,
-    effective_min: Size,
-    effective_max: Size,
-    valid_coupled: &[CoupledBox],
-) -> bool {
-    if size.width < effective_min.width
-        || size.height < effective_min.height
-        || size.width > effective_max.width
-        || size.height > effective_max.height
-    {
-        return false;
-    }
-    if valid_coupled.is_empty() {
-        return true;
-    }
-    valid_coupled.iter().any(|group| group.contains(size))
-}
 
 fn size_in_band(size: Size, band: SizeBand) -> bool {
     size.width >= band.min.width
@@ -100,30 +73,28 @@ fn score_size(
     let (cov_lo, cov_hi) = coverage_plateau_permille(preference.density_bias);
     let coverage_score = plateau_score(area_permille, cov_lo, cov_hi, 380, 260);
 
-    // 4. 区间对齐：已核实舒适带优先，其次用户偏好区间。
-    let band_score = if let Some(band) = active_preferred_band {
-        let mid_w = (i64::from(band.min.width) + i64::from(band.max.width)) / 2;
-        let mid_h = (i64::from(band.min.height) + i64::from(band.max.height)) / 2;
-        if size_in_band(size, band) {
-            260
-        } else {
-            let dw = (i64::from(size.width) - mid_w).abs();
-            let dh = (i64::from(size.height) - mid_h).abs();
-            let norm = (dw * 1000 / i64::from(work_area_size.width).max(1))
-                + (dh * 1000 / i64::from(work_area_size.height).max(1));
-            (260 - (norm / 3).min(260)) as i32
-        }
-    } else if let Some(target) = preference.target_band {
-        if size_in_band(size, target) {
-            180
-        } else {
-            60
-        }
+    // 两种依据独立计分。明确偏好不能覆盖硬约束，也不应因已有舒适区间而失效。
+    let comfort_score = active_preferred_band.map_or(0, |band| {
+        let dw = size
+            .width
+            .abs_diff(size.width.clamp(band.min.width, band.max.width));
+        let dh = size
+            .height
+            .abs_diff(size.height.clamp(band.min.height, band.max.height));
+        let distance = i64::from(dw) * 1000 / i64::from(work_area_size.width)
+            + i64::from(dh) * 1000 / i64::from(work_area_size.height);
+        plateau_score(distance, 0, 0, 420, 140)
+    });
+    let target_score = if preference
+        .target_band
+        .is_some_and(|band| size_in_band(size, band))
+    {
+        120
     } else {
-        160
+        0
     };
 
-    logical_score + ratio_score + coverage_score + band_score
+    logical_score + ratio_score + coverage_score + comfort_score + target_score
 }
 
 /// 某尺寸在工作区内的规范舒适位置锚点（幂等不动点）。
@@ -145,65 +116,74 @@ fn ideal_position(size: Size, work_area: Rect, preference: UserPreference) -> Re
     }
 }
 
-/// 位置舒适度纯评分（0..=1000）。
-fn score_position(frame: Rect, work_area: Rect, dpi: u32, preference: UserPreference) -> i32 {
-    let m = work_area_margins(frame, work_area);
-    let inside = m.left >= 0 && m.top >= 0 && m.right >= 0 && m.bottom >= 0;
-    let containment = if inside { 400 } else { 0 };
-
-    // 左右对称平衡（小幅偏差不扣分）。
-    let h_diff = (i64::from(m.left) - i64::from(m.right)).abs();
-    let h_score = plateau_score(
-        h_diff,
-        0,
-        i64::from(logical_to_px(32, dpi)),
-        i64::from(work_area.width.max(1) / 2),
-        250,
-    );
-
-    // 垂直视觉重心：居中或略偏上均在平台内。
-    let free_y = (i64::from(work_area.height) - i64::from(frame.height)).max(1);
-    let top_permille = (i64::from(m.top).max(0) * 1000) / free_y;
-    let (vy_lo, vy_hi) = if preference.prefer_centered_transient {
-        (430, 570)
-    } else {
-        (280, 500)
+fn choose_position(input: &ComfortInput, size: Size) -> Rect {
+    let area = input.work_area;
+    let frame = Rect {
+        width: size.width,
+        height: size.height,
+        ..input.current_frame
     };
-    let v_score = plateau_score(top_permille, vy_lo, vy_hi, 420, 200);
-
-    // 四边呼吸空间：有余量时避免死贴工作区边缘。
-    let cramp_px = logical_to_px(EDGE_CRAMP_DIPS, dpi);
-    let min_margin = m.left.min(m.top).min(m.right).min(m.bottom);
-    let free_x = i64::from(work_area.width) - i64::from(frame.width);
-    let can_breathe = free_x >= i64::from(cramp_px * 2) && free_y >= i64::from(cramp_px * 2);
-    let breath_score = if !can_breathe || min_margin >= cramp_px {
-        150
-    } else if min_margin >= 0 {
-        (min_margin * 150) / cramp_px.max(1)
-    } else {
-        0
-    };
-
-    containment + h_score + v_score + breath_score
-}
-
-fn is_edge_cramped(frame: Rect, work_area: Rect, dpi: u32) -> bool {
-    let cramp_px = logical_to_px(EDGE_CRAMP_DIPS, dpi);
-    let free_x = i64::from(work_area.width) - i64::from(frame.width);
-    let free_y = i64::from(work_area.height) - i64::from(frame.height);
-    if free_x < i64::from(cramp_px * 2) && free_y < i64::from(cramp_px * 2) {
-        return false;
+    if !frame_inside_work_area(frame, area) {
+        return Rect {
+            x: frame.x.clamp(area.x, area.x + area.width - size.width),
+            y: frame.y.clamp(area.y, area.y + area.height - size.height),
+            ..frame
+        };
     }
-    let m = work_area_margins(frame, work_area);
-    let h_cramped = free_x >= i64::from(cramp_px * 2) && (m.left < cramp_px || m.right < cramp_px);
-    let v_cramped = free_y >= i64::from(cramp_px * 2) && (m.top < cramp_px || m.bottom < cramp_px);
-    h_cramped || v_cramped
-}
 
-fn manhattan_dips(a: Rect, b: Rect, dpi: u32) -> i32 {
-    let dx = (i64::from(a.x) - i64::from(b.x)).abs() as i32;
-    let dy = (i64::from(a.y) - i64::from(b.y)).abs() as i32;
-    px_to_logical(dx.saturating_add(dy), dpi)
+    let m = work_area_margins(frame, area);
+    let edge = logical_to_px(EDGE_CRAMP_DIPS, input.dpi);
+    let min_x = m.left.min(m.right);
+    let min_y = m.top.min(m.bottom);
+    if min_x.min(min_y) <= edge {
+        // 贴边可能是有意对齐，越界刚移回的窗口也应停住。仅在两向都挤到角落、
+        // 又未对齐边界时补足留白，不因此把整扇窗口搬至中央。
+        if min_x > 0
+            && min_y > 0
+            && min_x < edge
+            && min_y < edge
+            && area.width - size.width >= edge * 2
+            && area.height - size.height >= edge * 2
+        {
+            return Rect {
+                x: frame
+                    .x
+                    .clamp(area.x + edge, area.x + area.width - size.width - edge),
+                y: frame
+                    .y
+                    .clamp(area.y + edge, area.y + area.height - size.height - edge),
+                ..frame
+            };
+        }
+        return frame;
+    }
+
+    // 单侧偏移可能是用户刻意靠左或靠右。常规窗口只需有一轴平衡，
+    // 两轴都偏离时选更短的一次平移，直接落到该轴的舒适边界。
+    let free_x = i64::from(area.width - size.width);
+    let free_y = i64::from(area.height - size.height);
+    let threshold = logical_to_px(MIN_MOVE_DIPS, input.dpi) as u32;
+    if input.preference.prefer_centered_transient {
+        let center = ideal_position(size, area, input.preference);
+        return if frame.x.abs_diff(center.x).max(frame.y.abs_diff(center.y)) >= threshold {
+            center
+        } else {
+            frame
+        };
+    }
+    let x = area.x
+        + m.left
+            .clamp((free_x * 35 / 100) as i32, (free_x * 65 / 100) as i32);
+    let y = area.y + m.top.clamp((free_y * 28 / 100) as i32, (free_y / 2) as i32);
+    let dx = x.abs_diff(frame.x);
+    let dy = y.abs_diff(frame.y);
+    if dx.min(dy) < threshold {
+        frame
+    } else if dx < dy {
+        Rect { x, ..frame }
+    } else {
+        Rect { y, ..frame }
+    }
 }
 
 fn pick_best_candidate(
@@ -260,232 +240,156 @@ fn build_result(
 
 /// 执行尺寸与位置综合评估并返回结果。
 pub(crate) fn evaluate_prepared(input: &ComfortInput, plan: PreparedPlan) -> ComfortResult {
-    match plan {
-        PreparedPlan::Conflict { reason_summary } => build_result(
-            input,
-            DecisionKind::CannotFitOrConflict,
-            EvidenceSufficiency::Conflicting,
-            input.current_frame,
-            Vec::new(),
-            ReasonCode::ConflictingConstraints,
-            reason_summary,
-        ),
-        PreparedPlan::Feasible {
-            verified,
-            effective_min,
-            effective_max,
-            active_preferred_band,
-            valid_coupled,
-            candidates,
-            usable_options,
-        } => {
-            let work_area_size = Size {
-                width: input.work_area.width,
-                height: input.work_area.height,
-            };
-            let current_size = Size {
-                width: input.current_frame.width,
-                height: input.current_frame.height,
-            };
-            let evidence = if verified {
-                EvidenceSufficiency::Sufficient
-            } else {
-                EvidenceSufficiency::InsufficientVisualOnly
-            };
-            let inside = frame_inside_work_area(input.current_frame, input.work_area);
-            let current_feasible =
-                is_size_feasible(current_size, effective_min, effective_max, &valid_coupled);
-
-            let (best_cand, best_score) = pick_best_candidate(
-                &candidates,
-                current_size,
-                work_area_size,
-                input.dpi,
-                active_preferred_band,
-                input.preference,
-            );
-            let best_rect = ideal_position(best_cand.size, input.work_area, input.preference);
-
-            // 若当前尺寸已满足全部硬约束，先评估“保持原尺寸 / 仅改位置”。
-            if current_feasible {
-                let current_score = score_size(
-                    current_size,
-                    work_area_size,
-                    input.dpi,
-                    active_preferred_band,
-                    input.preference,
-                );
-                let size_gain = best_score - current_score;
-                let in_preferred =
-                    active_preferred_band.is_some_and(|band| size_in_band(current_size, band));
-
-                // 舒适平台期迟滞：收益不够大或已在已核实舒适带内时，不改动宽高。
-                if best_cand.size == current_size
-                    || size_gain < MIN_SIZE_GAIN
-                    || (verified && in_preferred && size_gain < MIN_SIZE_GAIN * 2)
-                {
-                    let ideal_same_size =
-                        ideal_position(current_size, input.work_area, input.preference);
-                    if !inside {
-                        let (decision, code, summary) = if verified {
-                            (
-                                DecisionKind::AdjustPositionOnly,
-                                ReasonCode::ClampedIntoWorkArea,
-                                "当前尺寸可用但部分越界，保持原宽高并移回工作区内。".to_string(),
-                            )
-                        } else {
-                            (
-                                DecisionKind::AdjustPositionOnly,
-                                ReasonCode::ClampedIntoWorkArea,
-                                "当前窗口越界；展示约束未知，仅保持原宽高移回工作区内。"
-                                    .to_string(),
-                            )
-                        };
-                        return build_result(
-                            input,
-                            decision,
-                            evidence,
-                            ideal_same_size,
-                            usable_options,
-                            code,
-                            summary,
-                        );
-                    }
-
-                    let pos_now = score_position(
-                        input.current_frame,
-                        input.work_area,
-                        input.dpi,
-                        input.preference,
-                    );
-                    let pos_ideal = score_position(
-                        ideal_same_size,
-                        input.work_area,
-                        input.dpi,
-                        input.preference,
-                    );
-                    let pos_gain = pos_ideal - pos_now;
-                    let move_dips = manhattan_dips(input.current_frame, ideal_same_size, input.dpi);
-                    let cramped = is_edge_cramped(input.current_frame, input.work_area, input.dpi);
-
-                    if move_dips >= MIN_MOVE_DIPS
-                        && ((cramped && pos_gain >= MIN_POSITION_GAIN)
-                            || pos_gain >= MIN_STRONG_POSITION_GAIN)
-                    {
-                        let summary = if verified {
-                            "当前尺寸已在可用范围内，仅调整位置以改善留白与平衡。".to_string()
-                        } else {
-                            "展示约束未知；仅作视觉位置微调以避开贴边，不代表尺寸已核实舒适。"
-                                .to_string()
-                        };
-                        return build_result(
-                            input,
-                            DecisionKind::AdjustPositionOnly,
-                            evidence,
-                            ideal_same_size,
-                            usable_options,
-                            ReasonCode::PositionOnlyImproved,
-                            summary,
-                        );
-                    }
-
-                    if verified {
-                        return build_result(
-                            input,
-                            DecisionKind::KeepOriginal,
-                            EvidenceSufficiency::Sufficient,
-                            input.current_frame,
-                            usable_options,
-                            ReasonCode::AlreadyComfortable,
-                            "当前尺寸与位置已处于已核实的舒适区间，保持原样。".to_string(),
-                        );
-                    }
-                    return build_result(
-                        input,
-                        DecisionKind::KeepOriginal,
-                        EvidenceSufficiency::InsufficientVisualOnly,
-                        input.current_frame,
-                        usable_options,
-                        ReasonCode::VisualOnlyWithinUnknown,
-                        "展示约束未知，当前未作调整，也不表示已确认这样就好。".to_string(),
-                    );
-                }
-
-                // 需要调整尺寸：未知约束只给视觉建议，不宣称安全。
-                if !verified {
-                    return build_result(
-                        input,
-                        DecisionKind::VisualSuggestionOnly,
-                        EvidenceSufficiency::InsufficientVisualOnly,
-                        best_rect,
-                        usable_options,
-                        ReasonCode::VisualOnlyUnknownConstraints,
-                        "展示约束未知，仅提供视觉比例参考建议，不作为安全缩放依据。".to_string(),
-                    );
-                }
-                let label_note = best_cand
-                    .coupled_label
-                    .map_or(String::new(), |l| format!("（匹配“{}”）", l));
-                return build_result(
-                    input,
-                    DecisionKind::AdjustSizeAndPosition,
-                    EvidenceSufficiency::Sufficient,
-                    best_rect,
-                    usable_options,
-                    ReasonCode::AdjustedForComfort,
-                    format!(
-                        "已在已核实可用范围内调整尺寸与位置{}以改善留白与舒适度。",
-                        label_note
-                    ),
-                );
-            }
-
-            // 当前尺寸本身不满足硬约束（如过窄、越界或不符合任何耦合组）。
-            if !verified {
-                // 使用候选池中的最优点作为收敛目标，确保二次评估直接满足幂等性（不再跳变）。
-                return build_result(
-                    input,
-                    DecisionKind::VisualSuggestionOnly,
-                    EvidenceSufficiency::InsufficientVisualOnly,
-                    best_rect,
-                    usable_options,
-                    ReasonCode::VisualOnlyUnknownConstraints,
-                    "展示约束未知但当前尺寸超出可用边界，仅作收敛到工作区内的视觉建议。"
-                        .to_string(),
-                );
-            }
-
-            let grew = best_cand.size.width > current_size.width
-                || best_cand.size.height > current_size.height;
-            let label_note = best_cand
-                .coupled_label
-                .map_or(String::new(), |l| format!("（匹配“{}”）", l));
-            let (code, summary) = if grew {
-                (
-                    ReasonCode::ExpandedForUsability,
-                    format!(
-                        "当前尺寸不足以满足已核实的最小可用约束，已扩大到可行档位{}并重新居中。",
-                        label_note
-                    ),
-                )
-            } else {
-                (
-                    ReasonCode::AdjustedForComfort,
-                    format!(
-                        "当前尺寸超出工作区或有效上限，已收回到可行档位{}并重新摆放。",
-                        label_note
-                    ),
-                )
-            };
-            build_result(
+    let (verified, nearest, active_preferred_band, candidates, usable_options) = match plan {
+        PreparedPlan::Conflict { reason_summary } => {
+            return build_result(
                 input,
-                DecisionKind::AdjustSizeAndPosition,
-                EvidenceSufficiency::Sufficient,
-                best_rect,
-                usable_options,
-                code,
-                summary,
+                DecisionKind::CannotFitOrConflict,
+                EvidenceSufficiency::Conflicting,
+                input.current_frame,
+                Vec::new(),
+                ReasonCode::ConflictingConstraints,
+                reason_summary,
             )
         }
+        PreparedPlan::Feasible {
+            verified,
+            nearest,
+            active_preferred_band,
+            candidates,
+            usable_options,
+        } => (
+            verified,
+            nearest,
+            active_preferred_band,
+            candidates,
+            usable_options,
+        ),
+    };
+    let area = Size {
+        width: input.work_area.width,
+        height: input.work_area.height,
+    };
+    let current = Size {
+        width: input.current_frame.width,
+        height: input.current_frame.height,
+    };
+    let evidence = if verified {
+        EvidenceSufficiency::Sufficient
+    } else {
+        EvidenceSufficiency::InsufficientVisualOnly
+    };
+    let mut preference = input.preference;
+    if !verified {
+        preference.target_band = None;
     }
+    // 原样不可行时以最近合法尺寸为同分参照，复算该尺寸时不会换一个判定基准。
+    let (best, best_score) = pick_best_candidate(
+        &candidates,
+        nearest.size,
+        area,
+        input.dpi,
+        active_preferred_band,
+        preference,
+    );
+    let nearest_score = score_size(
+        nearest.size,
+        area,
+        input.dpi,
+        active_preferred_band,
+        preference,
+    );
+    let comfortable = active_preferred_band.is_some_and(|band| size_in_band(nearest.size, band));
+    let hits_target = |size| {
+        preference
+            .target_band
+            .is_some_and(|band| size_in_band(size, band))
+    };
+    // 美观分不能推翻已经舒适的尺寸。仅在有明确可行的相反偏好时再作比较。
+    let protect = hits_target(nearest.size) || (comfortable && !hits_target(best.size));
+    let chosen = if !verified && nearest.size != current {
+        best
+    } else if protect || best_score - nearest_score < MIN_SIZE_GAIN {
+        nearest
+    } else {
+        best
+    };
+
+    let frame = if chosen.size == nearest.size {
+        choose_position(input, chosen.size)
+    } else {
+        ideal_position(chosen.size, input.work_area, preference)
+    };
+    let (decision, code, summary) = if frame == input.current_frame {
+        let (code, reason) = if !verified {
+            (
+                ReasonCode::VisualOnlyWithinUnknown,
+                "展示条件未知，暂时保留原样。",
+            )
+        } else if comfortable {
+            (
+                ReasonCode::AlreadyComfortable,
+                "当前尺寸在已核实的舒适区间内，保持原样。",
+            )
+        } else {
+            (
+                ReasonCode::NoSignificantGain,
+                "当前尺寸可用，继续调整的收益有限，保持原样。",
+            )
+        };
+        (DecisionKind::KeepOriginal, code, reason.to_string())
+    } else if chosen.size == current {
+        let (code, reason) = if !frame_inside_work_area(input.current_frame, input.work_area) {
+            (
+                ReasonCode::ClampedIntoWorkArea,
+                "窗口部分越界，仅将超出的部分移回工作区，保留原宽高。",
+            )
+        } else {
+            (
+                ReasonCode::PositionOnlyImproved,
+                "保留原宽高，仅调整位置以改善留白与平衡。",
+            )
+        };
+        (DecisionKind::AdjustPositionOnly, code, reason.to_string())
+    } else if !verified {
+        (
+            DecisionKind::VisualSuggestionOnly,
+            ReasonCode::VisualOnlyUnknownConstraints,
+            "展示条件未知，仅提供视觉建议，无法确认调整后内容是否完整。".to_string(),
+        )
+    } else {
+        let label = chosen
+            .coupled_label
+            .map_or(String::new(), |l| format!("（{}）", l));
+        let (code, reason) = if nearest.size == current {
+            (
+                ReasonCode::AdjustedForComfort,
+                "在可用范围内调整尺寸，改善留白或匹配偏好",
+            )
+        } else if nearest.size.width > current.width || nearest.size.height > current.height {
+            (
+                ReasonCode::ExpandedForUsability,
+                "原尺寸不足，扩大到符合展示要求的尺寸",
+            )
+        } else {
+            (
+                ReasonCode::AdjustedForComfort,
+                "原尺寸超出可用范围，收回到符合展示要求的尺寸",
+            )
+        };
+        (
+            DecisionKind::AdjustSizeAndPosition,
+            code,
+            format!("{reason}{label}。"),
+        )
+    };
+    build_result(
+        input,
+        decision,
+        evidence,
+        frame,
+        usable_options,
+        code,
+        summary,
+    )
 }

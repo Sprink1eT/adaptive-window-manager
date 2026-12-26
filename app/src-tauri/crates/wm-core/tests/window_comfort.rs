@@ -325,6 +325,7 @@ fn unknown_constraints_always_mark_insufficient_visual_only() {
         let result = evaluate_window_comfort(&input).unwrap();
         assert_eq!(result.evidence, EvidenceSufficiency::InsufficientVisualOnly);
         assert_ne!(result.decision, DecisionKind::AdjustSizeAndPosition);
+        assert!(result.usable_options.is_empty());
         assert_idempotent(&input);
     }
 }
@@ -376,45 +377,116 @@ fn high_dpi_narrow_work_area_allows_single_tier_without_fabricating_slack() {
     assert_idempotent(&input);
 }
 
-#[test]
-fn out_of_bounds_clamps_back_preserving_size() {
-    let input = verified_input(
+fn sz(width: i32, height: i32) -> Size {
+    Size { width, height }
+}
+
+fn centered(width: i32, height: i32, preferred_band: Option<SizeBand>) -> ComfortInput {
+    verified_input(
         Rect {
-            x: 1800,
-            y: 780,
-            width: 1200,
-            height: 900,
+            x: (WQHD.width - width) / 2,
+            y: (WQHD.height - height) / 2,
+            width,
+            height,
         },
         VerifiedDisplayConstraints {
-            min_usable: Size {
-                width: 960,
-                height: 680,
-            },
-            max_useful: Some(Size {
-                width: 1800,
-                height: 1220,
-            }),
-            preferred_band: Some(SizeBand {
-                min: Size {
-                    width: 1080,
-                    height: 760,
-                },
-                max: Size {
-                    width: 1560,
-                    height: 1080,
-                },
-            }),
-            coupled_options: Vec::new(),
+            min_usable: sz(600, 400),
+            max_useful: Some(sz(1920, 1200)),
+            preferred_band,
+            coupled_options: vec![],
         },
-    );
+    )
+}
+
+#[test]
+fn verified_comfort_protects_size_but_usability_alone_is_not_comfort() {
+    let broad = SizeBand {
+        min: sz(800, 520),
+        max: sz(1800, 1100),
+    };
+    let input = centered(800, 520, Some(broad));
     let result = evaluate_window_comfort(&input).unwrap();
-    assert_eq!(result.decision, DecisionKind::AdjustPositionOnly);
-    assert_eq!(result.reason_code, ReasonCode::ClampedIntoWorkArea);
-    assert_eq!(result.recommended_frame.width, 1200);
-    assert_eq!(result.recommended_frame.height, 900);
-    assert!(result.recommended_margins.right >= 0);
-    assert!(result.recommended_margins.bottom >= 0);
+    assert_eq!(result.recommended_frame, input.current_frame);
+    assert_eq!(result.reason_code, ReasonCode::AlreadyComfortable);
+
+    let narrow = SizeBand {
+        min: sz(1500, 900),
+        max: sz(1600, 1000),
+    };
+    for band in [None, Some(narrow)] {
+        let input = centered(1400, 1000, band);
+        let result = evaluate_window_comfort(&input).unwrap();
+        assert_eq!(result.decision, DecisionKind::KeepOriginal);
+        assert_ne!(result.reason_code, ReasonCode::AlreadyComfortable);
+    }
+}
+
+#[test]
+fn small_overruns_do_not_trigger_large_rearrangements() {
+    let input = centered(1921, 1000, None);
+    let result = evaluate_window_comfort(&input).unwrap();
+    assert_eq!(
+        result.recommended_frame,
+        Rect {
+            width: 1920,
+            ..input.current_frame
+        }
+    );
     assert_idempotent(&input);
+}
+
+#[test]
+fn out_of_bounds_clamps_back_preserving_size() {
+    for (x, y) in [
+        (-1, 250),
+        (0, 250),
+        (1, 250),
+        (16, 250),
+        (17, 250),
+        (1800, 780),
+    ] {
+        let mut input = centered(1280, 900, None);
+        input.current_frame.x = x;
+        input.current_frame.y = y;
+        let result = evaluate_window_comfort(&input).unwrap();
+        if !(0..=1280).contains(&x) {
+            assert_eq!(result.decision, DecisionKind::AdjustPositionOnly);
+            assert_eq!(result.reason_code, ReasonCode::ClampedIntoWorkArea);
+        }
+        assert_eq!(
+            result.recommended_frame,
+            Rect {
+                x: x.clamp(0, 1280),
+                y: y.min(500),
+                ..input.current_frame
+            }
+        );
+        assert_idempotent(&input);
+    }
+}
+
+#[test]
+fn narrow_bands_survive_sampling_even_inside_a_coupled_group() {
+    let band = SizeBand {
+        min: sz(1400, 950),
+        max: sz(1450, 1000),
+    };
+    let mut explicit = centered(600, 500, None);
+    explicit.preference.target_band = Some(band);
+    let mut coupled = centered(600, 500, Some(band));
+    if let DisplayConstraints::Verified(v) = &mut coupled.display_constraints {
+        v.coupled_options.push(CoupledSizeOption {
+            min: v.min_usable,
+            max: v.max_useful.unwrap(),
+            label: "多栏",
+        });
+    }
+    for input in [explicit, coupled] {
+        let result = evaluate_window_comfort(&input).unwrap();
+        assert!((1400..=1450).contains(&result.recommended_frame.width));
+        assert!((950..=1000).contains(&result.recommended_frame.height));
+        assert_idempotent(&input);
+    }
 }
 
 #[test]

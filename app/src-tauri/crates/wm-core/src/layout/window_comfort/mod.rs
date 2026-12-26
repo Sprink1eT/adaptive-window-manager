@@ -93,7 +93,7 @@ pub enum DecisionKind {
     KeepOriginal,
     /// 尺寸已合适，仅移动位置以避开越界或贴边。
     AdjustPositionOnly,
-    /// 已核实约束下同时调整尺寸与位置以改善可用性或舒适度。
+    /// 已核实约束下调整尺寸，必要时一并调整位置。
     AdjustSizeAndPosition,
     /// 展示约束未知，仅给出视觉参考建议，不作为安全缩放依据。
     VisualSuggestionOnly,
@@ -127,6 +127,7 @@ pub struct WorkAreaMargins {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReasonCode {
     AlreadyComfortable,
+    NoSignificantGain,
     PositionOnlyImproved,
     ClampedIntoWorkArea,
     ExpandedForUsability,
@@ -141,6 +142,7 @@ impl ReasonCode {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::AlreadyComfortable => "already_comfortable",
+            Self::NoSignificantGain => "no_significant_gain",
             Self::PositionOnlyImproved => "position_only_improved",
             Self::ClampedIntoWorkArea => "clamped_into_work_area",
             Self::ExpandedForUsability => "expanded_for_usability",
@@ -183,7 +185,7 @@ pub struct ComfortResult {
     pub recommended_frame: Rect,
     pub original_margins: WorkAreaMargins,
     pub recommended_margins: WorkAreaMargins,
-    /// 可供用户或多窗协作选用的合理尺寸档位（已排除违反已知约束的选项）。
+    /// 仅含已核实的可用尺寸档位，展示条件未知或冲突时为空。
     pub usable_options: Vec<FlexibleSizeOption>,
     pub reason_code: ReasonCode,
     /// 面向用户的单句中文原因说明。

@@ -27,12 +27,10 @@ pub(crate) enum PreparedPlan {
     },
     Feasible {
         verified: bool,
-        effective_min: Size,
-        effective_max: Size,
+        /// 离原样最近的合规宽高，原样可用时就是原尺寸。
+        nearest: CandidateSize,
         /// 已与可行边界求交的舒适区间（用于判断当前是否已处于舒适带）。
         active_preferred_band: Option<SizeBand>,
-        /// 已核实的耦合可行框列表（空表示无耦合分组限制）。
-        valid_coupled: Vec<CoupledBox>,
         /// 按尺寸去重后的可行候选列表（已排除一切违反约束的项）。
         candidates: Vec<CandidateSize>,
         /// 供输出展示的可用范围档位。
@@ -40,20 +38,11 @@ pub(crate) enum PreparedPlan {
     },
 }
 
-/// 已经过 `[effective_min, effective_max]` 裁剪的有效耦合区间。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct CoupledBox {
-    pub min: Size,
-    pub max: Size,
-    pub label: &'static str,
-}
-
-impl CoupledBox {
-    pub fn contains(self, size: Size) -> bool {
-        size.width >= self.min.width
-            && size.width <= self.max.width
-            && size.height >= self.min.height
-            && size.height <= self.max.height
+/// 将同一组的宽高一起投影到合法范围，避免拼出不存在的组合。
+fn nearest_in(size: Size, band: SizeBand) -> Size {
+    Size {
+        width: size.width.clamp(band.min.width, band.max.width),
+        height: size.height.clamp(band.min.height, band.max.height),
     }
 }
 
@@ -195,36 +184,63 @@ fn build_usable_options(
     options
 }
 
-fn filter_coupled(
+fn sample_verified(
+    candidates: &mut Vec<CandidateSize>,
+    input: &ComfortInput,
+    current: Size,
+    limits: SizeBand,
+    preferred: Option<SizeBand>,
     coupled: &[CoupledSizeOption],
-    effective_min: Size,
-    effective_max: Size,
-) -> Result<Vec<CoupledBox>, String> {
-    let mut valid = Vec::new();
+) -> Result<CandidateSize, String> {
+    let mut projections = Vec::new();
+    let mut sample = |range: SizeBand, coupled_label| {
+        projections.push(CandidateSize {
+            size: nearest_in(current, range),
+            coupled_label,
+        });
+        sample_box(candidates, range.min, range.max, coupled_label);
+
+        // 固定采样可能整个跨过很窄的舒适带。每组单独保留区间和两者交集的代表点。
+        let clip = |band| intersect_band(band, range.min, range.max);
+        let comfort = preferred.and_then(clip);
+        let target = input.preference.target_band.and_then(clip);
+        let common = comfort
+            .zip(target)
+            .and_then(|(a, b)| intersect_band(a, b.min, b.max));
+        for band in [comfort, target, common].into_iter().flatten() {
+            let size = Size {
+                width: lerp_i32(band.min.width, band.max.width, 1, 2),
+                height: lerp_i32(band.min.height, band.max.height, 1, 2),
+            };
+            push_unique(
+                candidates,
+                CandidateSize {
+                    size,
+                    coupled_label,
+                },
+            );
+        }
+    };
+    if coupled.is_empty() {
+        sample(limits, None);
+    }
     for opt in coupled {
-        if opt.min.width > opt.max.width || opt.min.height > opt.max.height {
+        if !size_fits(opt.min, opt.max) {
             return Err(format!("耦合约束组“{}”的最小尺寸大于最大尺寸。", opt.label));
         }
-        let lo = Size {
-            width: opt.min.width.max(effective_min.width),
-            height: opt.min.height.max(effective_min.height),
-        };
-        let hi = Size {
-            width: opt.max.width.min(effective_max.width),
-            height: opt.max.height.min(effective_max.height),
-        };
-        if lo.width <= hi.width && lo.height <= hi.height {
-            valid.push(CoupledBox {
-                min: lo,
-                max: hi,
-                label: opt.label,
-            });
+        if let Some(range) = intersect_band(limits, opt.min, opt.max) {
+            sample(range, Some(opt.label));
         }
     }
-    if valid.is_empty() {
-        return Err("没有任何已核实的耦合尺寸组能同时满足工作区与最小可用约束。".to_string());
-    }
-    Ok(valid)
+    let nearest = projections
+        .into_iter()
+        .min_by_key(|cand| {
+            current.width.abs_diff(cand.size.width) + current.height.abs_diff(cand.size.height)
+        })
+        .ok_or_else(|| "没有任何已核实的耦合尺寸组能同时满足工作区与最小可用约束。".to_string())?;
+    // 只有最近一项随原样改变。推荐结果再算时，它自己就是最近项，不会引入下一跳。
+    push_unique(candidates, nearest);
+    Ok(nearest)
 }
 
 fn sample_unknown_references(
@@ -253,6 +269,10 @@ fn sample_unknown_references(
 /// 校验输入并生成内部可执行计划。
 pub(crate) fn validate_and_prepare(input: &ComfortInput) -> Result<PreparedPlan, ComfortError> {
     let work_area_size = validate_basic_inputs(input)?;
+    let current = Size {
+        width: input.current_frame.width,
+        height: input.current_frame.height,
+    };
 
     // 应用最小尺寸若本身已大于工作区，即使展示约束未知也确认为无法安全容纳。
     if let Some(app_min) = input.app_min_size {
@@ -272,15 +292,21 @@ pub(crate) fn validate_and_prepare(input: &ComfortInput) -> Result<PreparedPlan,
             });
             let mut candidates = Vec::new();
             sample_unknown_references(&mut candidates, effective_min, work_area_size);
-            let usable_options = build_usable_options(&candidates, work_area_size, input.dpi);
             Ok(PreparedPlan::Feasible {
                 verified: false,
-                effective_min,
-                effective_max: work_area_size,
+                nearest: CandidateSize {
+                    size: nearest_in(
+                        current,
+                        SizeBand {
+                            min: effective_min,
+                            max: work_area_size,
+                        },
+                    ),
+                    coupled_label: None,
+                },
                 active_preferred_band: None,
-                valid_coupled: Vec::new(),
                 candidates,
-                usable_options,
+                usable_options: Vec::new(),
             })
         }
         DisplayConstraints::Verified(constraints) => {
@@ -348,49 +374,26 @@ pub(crate) fn validate_and_prepare(input: &ComfortInput) -> Result<PreparedPlan,
                 .preferred_band
                 .and_then(|band| intersect_band(band, effective_min, effective_max));
 
-            let valid_coupled = if constraints.coupled_options.is_empty() {
-                Vec::new()
-            } else {
-                match filter_coupled(&constraints.coupled_options, effective_min, effective_max) {
-                    Ok(list) => list,
-                    Err(reason_summary) => return Ok(PreparedPlan::Conflict { reason_summary }),
-                }
-            };
-
             let mut candidates = Vec::new();
-            if !valid_coupled.is_empty() {
-                // 只在每个合法耦合框内部采样，绝不交叉组合不同组的宽高。
-                for group in &valid_coupled {
-                    sample_box(&mut candidates, group.min, group.max, Some(group.label));
-                }
-            } else if let Some(band) = active_preferred_band {
-                sample_box(&mut candidates, band.min, band.max, None);
-                // 若舒适区间之外还存在边界档位，保留最小/最大可行点作为备选范围。
-                push_unique(
-                    &mut candidates,
-                    CandidateSize {
-                        size: effective_min,
-                        coupled_label: None,
-                    },
-                );
-                push_unique(
-                    &mut candidates,
-                    CandidateSize {
-                        size: effective_max,
-                        coupled_label: None,
-                    },
-                );
-            } else {
-                sample_box(&mut candidates, effective_min, effective_max, None);
-            }
-
+            let nearest = match sample_verified(
+                &mut candidates,
+                input,
+                current,
+                SizeBand {
+                    min: effective_min,
+                    max: effective_max,
+                },
+                active_preferred_band,
+                &constraints.coupled_options,
+            ) {
+                Ok(candidate) => candidate,
+                Err(reason_summary) => return Ok(PreparedPlan::Conflict { reason_summary }),
+            };
             let usable_options = build_usable_options(&candidates, work_area_size, input.dpi);
             Ok(PreparedPlan::Feasible {
                 verified: true,
-                effective_min,
-                effective_max,
+                nearest,
                 active_preferred_band,
-                valid_coupled,
                 candidates,
                 usable_options,
             })

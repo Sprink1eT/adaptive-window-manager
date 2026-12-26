@@ -68,7 +68,7 @@ fn decision_style(kind: DecisionKind) -> (&'static str, &'static str, &'static s
     match kind {
         DecisionKind::KeepOriginal => ("保持原样", "badge-keep", "#15803d"),
         DecisionKind::AdjustPositionOnly => ("仅改位置", "badge-pos", "#0369a1"),
-        DecisionKind::AdjustSizeAndPosition => ("改尺寸与位置", "badge-both", "#4f46e5"),
+        DecisionKind::AdjustSizeAndPosition => ("调整尺寸", "badge-both", "#4f46e5"),
         DecisionKind::VisualSuggestionOnly => ("仅视觉建议", "badge-visual", "#b45309"),
         DecisionKind::CannotFitOrConflict => ("冲突/无法容纳", "badge-conflict", "#b91c1c"),
     }
@@ -285,14 +285,17 @@ fn render_svg(work_area: Rect, orig: Rect, rec: Rect, rec_stroke: &str) -> Strin
     };
     let (ox, oy, ow, oh) = map(orig);
     let (rx, ry, rw, rh) = map(rec);
+    // 原窗可能越界。按三框并集留出绘图空间，避免把越界的虚线原框裁掉。
+    let x = pad.min(ox).min(rx) - pad;
+    let y = pad.min(oy).min(ry) - pad;
+    let vw = (pad + svg_w).max(ox + ow).max(rx + rw) + pad - x;
+    let vh = (pad + svg_h).max(oy + oh).max(ry + rh) + pad - y;
     format!(
-        r##"<svg viewBox="0 0 {vw:.1} {vh:.1}" class="stage" role="img" aria-label="工作区对比图">
+        r##"<svg viewBox="{x:.1} {y:.1} {vw:.1} {vh:.1}" class="stage" role="img" aria-label="工作区对比图">
   <rect x="{pad}" y="{pad}" width="{svg_w:.1}" height="{svg_h:.1}" rx="6" fill="#f1f5f9" stroke="#94a3b8" stroke-width="1.5"/>
   <rect x="{ox:.1}" y="{oy:.1}" width="{ow:.1}" height="{oh:.1}" rx="4" fill="rgba(100,116,139,0.16)" stroke="#64748b" stroke-width="1.5" stroke-dasharray="6 4"/>
   <rect x="{rx:.1}" y="{ry:.1}" width="{rw:.1}" height="{rh:.1}" rx="4" fill="rgba(79,70,229,0.14)" stroke="{rec_stroke}" stroke-width="2.2"/>
 </svg>"##,
-        vw = svg_w + pad * 2.0,
-        vh = svg_h + pad * 2.0,
     )
 }
 
@@ -304,7 +307,9 @@ fn render_card(scenario: &Scenario, result: &ComfortResult) -> String {
     let (d_label, d_cls, rec_stroke) = decision_style(result.decision);
 
     let mut options_html = String::new();
-    if result.usable_options.is_empty() {
+    if result.evidence == EvidenceSufficiency::InsufficientVisualOnly {
+        options_html.push_str("<span class=\"muted\">尚未核实，视觉建议不计入可用尺寸</span>");
+    } else if result.usable_options.is_empty() {
         options_html.push_str("<span class=\"muted\">无可用档位</span>");
     } else {
         for opt in result.usable_options.iter().take(6) {
@@ -355,8 +360,8 @@ fn render_card(scenario: &Scenario, result: &ComfortResult) -> String {
       <dl>
         <dt>原框</dt><dd>{ow}×{oh} px（{odw}×{odh} DIP） @ ({ox}, {oy}) · 边距 L{ol} T{ot} R{or_} B{ob}</dd>
         <dt>建议</dt><dd>{rw}×{rh} px（{rdw}×{rdh} DIP） @ ({rx}, {ry}) · 边距 L{rl} T{rt} R{rr} B{rb}</dd>
-        <dt>幂等</dt><dd>{idemp_note}</dd>
-        <dt>可用范围</dt><dd class="chips">{options_html}</dd>
+        <dt>再次计算</dt><dd>{idemp_note}</dd>
+        <dt>可用尺寸</dt><dd class="chips">{options_html}</dd>
       </dl>
     </div>
   </div>
