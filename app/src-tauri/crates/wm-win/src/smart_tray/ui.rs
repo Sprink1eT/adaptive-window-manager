@@ -368,8 +368,8 @@ unsafe fn update(hwnd: HWND, event: Notice) {
         Notice::FitDone(result) => {
             REQUEST.set(false);
             match result {
-                Ok(Trial::Kept) => receipt(hwnd, "没有明显改善，暂时保留原样"),
-                Ok(Trial::Adjusted(summary)) => receipt(hwnd, &summary),
+                Ok(Trial::Kept) => receipt(hwnd, feedback::Reply::Kept),
+                Ok(Trial::Adjusted(summary)) => receipt(hwnd, feedback::Reply::Adjusted(&summary)),
                 Err(reason) => receipt(hwnd, reason),
             }
         }
@@ -379,7 +379,7 @@ unsafe fn update(hwnd: HWND, event: Notice) {
         }
         Notice::Undone => {
             REQUEST.set(false);
-            receipt(hwnd, "已撤销，恢复到调整前的位置和大小");
+            receipt(hwnd, feedback::Reply::Undone);
         }
         Notice::Problem(reason) => {
             text(hwnd, STATUS, reason);
@@ -391,7 +391,9 @@ unsafe fn update(hwnd: HWND, event: Notice) {
         }
     }
 }
-unsafe fn receipt(hwnd: HWND, msg: &str) {
+unsafe fn receipt<'a>(hwnd: HWND, result: impl Into<feedback::Reply<'a>>) {
+    let result = result.into();
+    let msg = result.text();
     // 忙碌提示不能替前一个操作消费它的目标。
     let origin = if REQUEST.get() { 0 } else { ORIGIN.take() };
     let changed = origin != 0 && origin != foreground();
@@ -401,9 +403,9 @@ unsafe fn receipt(hwnd: HWND, msg: &str) {
         msg.into()
     };
     text(hwnd, STATUS, &status);
-    if feedback::show(HWND(origin as _), msg).is_none() {
-        let msg = if changed {
-            "上一窗口的操作结果已更新，请查看适窗面板"
+    if feedback::show(HWND(origin as _), result).is_none() {
+        let msg = if changed || (origin != 0 && origin != foreground()) {
+            feedback::PREVIOUS
         } else {
             msg
         };

@@ -8,6 +8,7 @@ mod key_page;
 mod keys;
 mod minimum;
 mod rules;
+mod signal;
 #[cfg(windows)]
 mod target;
 #[cfg(windows)]
