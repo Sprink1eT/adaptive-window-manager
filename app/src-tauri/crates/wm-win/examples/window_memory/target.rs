@@ -46,6 +46,9 @@ pub fn foreground() -> usize {
 
 pub fn current(raw: usize, root: &Path, auto: bool) -> Result<Target, &'static str> {
     let hwnd = HWND(raw as _);
+    if raw != 0 && unsafe { IsZoomed(hwnd) }.as_bool() {
+        return Err("窗口已最大化，先还原为普通窗口再试。");
+    }
     let mut buf = [0_u16; 257];
     let mut gui = GUITHREADINFO {
         cbSize: size_of::<GUITHREADINFO>() as u32,

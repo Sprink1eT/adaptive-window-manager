@@ -209,18 +209,22 @@ pub fn load(path: &Path) -> Result<Vec<Rule>, &'static str> {
 }
 
 pub fn save(path: &Path, layouts: &[Rule]) -> Result<(), &'static str> {
-    use std::{fs, io::Write};
     let error = "没有写入应用列表，请检查本机存储空间及权限。";
     if layouts.len() > 128 {
         return Err("已添加 128 个应用，请先移除不用的记录。");
     }
     let bytes = serde_json::to_vec(layouts).map_err(|_| error)?;
-    fs::create_dir_all(path.parent().ok_or(error)?).map_err(|_| error)?;
+    save_file(path, &bytes).map_err(|_| error)
+}
+
+pub fn save_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::{fs, io::Write};
+    fs::create_dir_all(path.parent().ok_or(std::io::ErrorKind::InvalidInput)?)?;
     let temp = path.with_extension(format!("{}.tmp", std::process::id()));
-    let mut file = fs::File::create_new(&temp).map_err(|_| error)?;
-    let result = file.write_all(&bytes).and_then(|_| file.sync_all());
+    let mut file = fs::File::create_new(&temp)?;
+    let result = file.write_all(bytes).and_then(|_| file.sync_all());
     drop(file);
-    if result.and_then(|_| fs::rename(&temp, path)).is_err() {
+    if let Err(error) = result.and_then(|_| fs::rename(&temp, path)) {
         let _ = fs::remove_file(&temp);
         return Err(error);
     }

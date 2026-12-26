@@ -107,3 +107,29 @@ pub unsafe fn choose(hwnd: HWND, labels: &[impl AsRef<str>]) -> Option<usize> {
     let _ = PostMessageW(hwnd, WM_NULL, WPARAM(0), LPARAM(0));
     result
 }
+
+/// 仅主动操作的悬浮提示创建失败时使用，不唤起面板或切走当前应用。
+pub unsafe fn fallback(hwnd: HWND, message: &str) {
+    if !ready() {
+        return;
+    }
+    let mut title = [0u16; 64];
+    for (out, c) in title.iter_mut().zip("适窗".encode_utf16()) {
+        *out = c;
+    }
+    let mut info = [0u16; 256];
+    for (out, c) in info[..255].iter_mut().zip(message.encode_utf16()) {
+        *out = c;
+    }
+    let data = NOTIFYICONDATAW {
+        cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: hwnd,
+        uID: 1,
+        uFlags: NIF_INFO,
+        dwInfoFlags: NIIF_NOSOUND,
+        szInfoTitle: title,
+        szInfo: info,
+        ..Default::default()
+    };
+    let _ = Shell_NotifyIconW(NIM_MODIFY, &data);
+}

@@ -1,6 +1,7 @@
 //! 托盘和应用管理。只注册显式快捷操作，不监视打字。自动动作只更新面板，不弹窗或抢焦点。
 use super::{
-    engine::{Controller, Notice},
+    engine::{Controller, Notice, Trial},
+    feedback, key_page,
     target::foreground,
     tray,
 };
@@ -19,9 +20,6 @@ use windows::{
 };
 use wm_win::{ensure_and_verify_pm_v2, SingleInstanceGuard};
 
-const FIT: usize = 100;
-const ADD_KEY: usize = 101;
-const UNDO: usize = 102;
 const LIST: i32 = 201;
 const TOGGLE: i32 = 202;
 const REMOVE: i32 = 203;
@@ -30,7 +28,7 @@ const ADD: i32 = 206;
 const ITEM: i32 = 207;
 const TRAY: i32 = 208;
 type Row = (String, String, bool);
-const STATUS: i32 = 205;
+pub(super) const STATUS: i32 = 205;
 const UPDATE: u32 = WM_APP + 10;
 
 thread_local! {
@@ -40,6 +38,7 @@ thread_local! {
     static ACTIVE:Cell<bool>=const{Cell::new(false)};
     static STOPPING:Cell<bool>=const{Cell::new(false)};
     static QUESTION:Cell<bool>=const{Cell::new(false)};
+    static ORIGIN:Cell<usize>=const{Cell::new(0)};
     static REQUEST:Cell<bool>=const{Cell::new(false)};
 }
 
@@ -103,21 +102,6 @@ unsafe fn open() -> Result<(), &'static str> {
         None,
     )
     .map_err(|_| failed)?;
-    let modifiers = MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT;
-    let hotkey = |id: usize, key: VIRTUAL_KEY, label: &str| {
-        if RegisterHotKey(hwnd, id as i32, modifiers, u32::from(key.0)).is_ok() {
-            label.to_owned()
-        } else {
-            format!("{label}（占用）")
-        }
-    };
-    let fit = hotkey(FIT, VK_F7, "F7");
-    let add = hotkey(ADD_KEY, VK_F8, "F8");
-    // 无法撤销时，不允许有自动写窗或单次调整。
-    if RegisterHotKey(hwnd, UNDO as i32, modifiers, u32::from(VK_F9.0)).is_err() {
-        let _ = DestroyWindow(hwnd);
-        return Err("撤销快捷键 Ctrl + Shift + F9 已被占用，为保留撤销能力，适窗未启动。");
-    }
     let font = |size, weight| {
         CreateFontW(
             -px(size),
@@ -192,18 +176,14 @@ unsafe fn open() -> Result<(), &'static str> {
     button("收起到托盘", TRAY, [384, 288, 134, 34])?;
     button("退出", EXIT, [526, 288, 86, 34])?;
     label("正在读取应用列表…", STATUS, [28, 340, 584, 48], body)?;
+    label("", 4, [28, 392, 584, 49], body)?;
     label(
-        &format!("Ctrl + Shift    ·    {fit}  试调当前窗     {add}  添加应用     F9  撤销"),
-        4,
-        [28, 400, 584, 30],
-        body,
-    )?;
-    label(
-        "只看外框，无法确认窗内内容是否完整。退出后清空撤销，下次启动默认暂停。",
+        "仅自动处理已添加应用。试调可用于其他普通窗口。退出后清空撤销。",
         5,
-        [28, 438, 590, 40],
+        [28, 446, 590, 36],
         body,
     )?;
+    key_page::setup(hwnd, body, heading, child)?;
     let raw = hwnd.0 as usize;
     let (tx, rx) = mpsc::channel();
     RX.replace(Some(rx));
@@ -221,7 +201,7 @@ unsafe fn open() -> Result<(), &'static str> {
         match GetMessageW(&mut msg, None, 0, 0).0 {
             -1 => return Err(failed),
             0 => break,
-            _ if !IsDialogMessageW(hwnd, &msg).as_bool() => {
+            _ if msg.message == WM_HOTKEY || !IsDialogMessageW(hwnd, &msg).as_bool() => {
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
@@ -254,7 +234,7 @@ unsafe fn question(text: &str) -> bool {
     yes
 }
 
-unsafe fn text(hwnd: HWND, id: i32, msg: &str) {
+pub(super) unsafe fn text(hwnd: HWND, id: i32, msg: &str) {
     if let Ok(ctrl) = GetDlgItem(hwnd, id) {
         let _ = SetWindowTextW(ctrl, &HSTRING::from(msg));
     }
@@ -376,10 +356,21 @@ unsafe fn update(hwnd: HWND, event: Notice) {
             );
         }
         Notice::Applied(summary) | Notice::Info(summary) => text(hwnd, STATUS, &summary),
-        Notice::FitDone => REQUEST.set(false),
+        Notice::FitDone(result) => {
+            REQUEST.set(false);
+            match result {
+                Ok(Trial::Kept) => receipt(hwnd, "没有明显改善，暂时保留原样"),
+                Ok(Trial::Adjusted(summary)) => receipt(hwnd, &summary),
+                Err(reason) => receipt(hwnd, reason),
+            }
+        }
+        Notice::UndoFailed(reason) => {
+            REQUEST.set(false);
+            receipt(hwnd, reason);
+        }
         Notice::Undone => {
             REQUEST.set(false);
-            text(hwnd, STATUS, "已恢复这扇窗口。其他窗口和应用授权保持不变。");
+            receipt(hwnd, "已撤销，恢复到调整前的位置和大小");
         }
         Notice::Problem(reason) => {
             text(hwnd, STATUS, reason);
@@ -391,8 +382,37 @@ unsafe fn update(hwnd: HWND, event: Notice) {
         }
     }
 }
+unsafe fn receipt(hwnd: HWND, msg: &str) {
+    // 忙碌提示不能替前一个操作消费它的目标。
+    let origin = if REQUEST.get() { 0 } else { ORIGIN.take() };
+    let changed = origin != 0 && origin != foreground();
+    let status = if changed {
+        format!("上一窗口   ·   {msg}")
+    } else {
+        msg.into()
+    };
+    text(hwnd, STATUS, &status);
+    if feedback::show(HWND(origin as _), msg).is_none() {
+        let msg = if changed {
+            "上一窗口的操作结果已更新，请查看适窗面板"
+        } else {
+            msg
+        };
+        if GetDlgItem(hwnd, key_page::STATUS).is_ok_and(|ctrl| IsWindowVisible(ctrl).as_bool()) {
+            text(hwnd, key_page::STATUS, msg);
+        }
+        tray::fallback(hwnd, msg);
+    }
+}
+
 unsafe fn command(hwnd: HWND, id: i32) {
+    if !key_page::available() && matches!(id, ADD | ITEM | TOGGLE) {
+        tray::show(hwnd);
+        key_page::command(hwnd, key_page::OPEN);
+        return;
+    }
     match id {
+        key_page::OPEN | 300..=317 => key_page::command(hwnd, id),
         ADD => {
             REQUEST.set(true);
             send(Controller::choices);
@@ -480,16 +500,27 @@ unsafe extern "system" fn proc(hwnd: HWND, event: u32, w: WPARAM, l: LPARAM) -> 
             tray::install(hwnd);
             tray_button(hwnd);
         }
-        WM_HOTKEY if ready => {
+        WM_HOTKEY if !STOPPING.get() => {
+            let Some(action) = key_page::action(w.0 as i32, l.0 as usize) else {
+                return LRESULT(0);
+            };
+            if !ready {
+                receipt(hwnd, "上一次操作还在处理中，请稍候");
+                return LRESULT(0);
+            }
             let raw = foreground();
             if raw == 0 || raw == hwnd.0 as usize {
+                receipt(hwnd, "请先切到要操作的应用窗口");
                 return LRESULT(0);
             }
             REQUEST.set(true);
-            match w.0 {
-                ADD_KEY => send(|c| c.select(raw)),
-                UNDO => send(|c| c.undo(raw)),
-                FIT => send(|c| c.fit(raw)),
+            if matches!(action, 0 | 2) {
+                ORIGIN.set(raw);
+            }
+            match action {
+                0 => send(|c| c.fit(raw)),
+                1 => send(|c| c.select(raw)),
+                2 => send(|c| c.undo(raw)),
                 _ => REQUEST.set(false),
             }
         }
@@ -523,9 +554,7 @@ unsafe extern "system" fn proc(hwnd: HWND, event: u32, w: WPARAM, l: LPARAM) -> 
         WM_CLOSE => {}
         WM_DESTROY => {
             tray::remove(hwnd);
-            for id in [ADD_KEY, UNDO, FIT] {
-                let _ = UnregisterHotKey(hwnd, id as i32);
-            }
+            key_page::stop();
             PostQuitMessage(0);
         }
         _ => return DefWindowProcW(hwnd, event, w, l),

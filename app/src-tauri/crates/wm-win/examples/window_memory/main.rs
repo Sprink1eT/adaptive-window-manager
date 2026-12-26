@@ -2,6 +2,12 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 #[cfg(windows)]
 mod engine;
+#[cfg(windows)]
+mod feedback;
+#[cfg(windows)]
+mod key_page;
+#[cfg(any(windows, test))]
+mod keys;
 #[cfg(any(windows, test))]
 mod rules;
 #[cfg(windows)]
