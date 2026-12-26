@@ -250,3 +250,33 @@ impl Permit<'_> {
         Effect::Changed(Box::new(after))
     }
 }
+
+/// 仅响应“添加应用”，枚举结束后再逐窗检查。枚举回调不读标题，也不进行文件访问。
+pub fn choices(root: &Path) -> Vec<Target> {
+    use windows::Win32::Foundation::{BOOL, LPARAM};
+    unsafe extern "system" fn collect(hwnd: HWND, l: LPARAM) -> BOOL {
+        if IsWindowVisible(hwnd).as_bool()
+            && GetWindowLongPtrW(hwnd, GWL_STYLE) as u32 & WS_THICKFRAME.0 != 0
+        {
+            (*(l.0 as *mut Vec<usize>)).push(hwnd.0 as usize);
+        }
+        BOOL(1)
+    }
+    let mut handles = Vec::<usize>::new();
+    if unsafe {
+        EnumWindows(
+            Some(collect),
+            LPARAM(std::ptr::addr_of_mut!(handles) as isize),
+        )
+    }
+    .is_err()
+    {
+        return Vec::new();
+    }
+    let mut seen = std::collections::HashSet::new();
+    handles
+        .into_iter()
+        .filter_map(|raw| current(raw, root, false).ok())
+        .filter(|t| seen.insert((t.layout.key.clone(), t.layout.class.clone())))
+        .collect()
+}

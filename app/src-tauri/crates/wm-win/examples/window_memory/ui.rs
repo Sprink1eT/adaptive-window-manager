@@ -1,7 +1,8 @@
-//! 任务栏面板。只注册两组系统热键，不监视打字。自动动作只更新面板，不弹窗或抢焦点。
+//! 托盘和应用管理。只注册显式快捷操作，不监视打字。自动动作只更新面板，不弹窗或抢焦点。
 use super::{
     engine::{Controller, Notice},
     target::foreground,
+    tray,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -18,19 +19,24 @@ use windows::{
 };
 use wm_win::{ensure_and_verify_pm_v2, SingleInstanceGuard};
 
-const SAVE: usize = 101;
+const FIT: usize = 100;
+const ADD_KEY: usize = 101;
 const UNDO: usize = 102;
 const LIST: i32 = 201;
 const TOGGLE: i32 = 202;
 const REMOVE: i32 = 203;
-const HIDE: i32 = 204;
+const EXIT: i32 = 204;
+const ADD: i32 = 206;
+const ITEM: i32 = 207;
+const TRAY: i32 = 208;
+type Row = (String, String, bool);
 const STATUS: i32 = 205;
 const UPDATE: u32 = WM_APP + 10;
 
 thread_local! {
     static CONTROL:RefCell<Option<Controller>>=const{RefCell::new(None)};
     static RX:RefCell<Option<Receiver<Notice>>>=const{RefCell::new(None)};
-    static ROWS:RefCell<Vec<(String,String)>>=const{RefCell::new(Vec::new())};
+    static ROWS:RefCell<Vec<Row>>=const{RefCell::new(Vec::new())};
     static ACTIVE:Cell<bool>=const{Cell::new(false)};
     static STOPPING:Cell<bool>=const{Cell::new(false)};
     static QUESTION:Cell<bool>=const{Cell::new(false)};
@@ -40,26 +46,26 @@ thread_local! {
 pub fn run() {
     if let Err(reason) = unsafe { open() } {
         unsafe {
-            MessageBoxW(None, &HSTRING::from(reason), w!("适窗 · 布局记忆"), MB_OK);
+            MessageBoxW(None, &HSTRING::from(reason), w!("适窗 · 智能适配"), MB_OK);
         }
     }
 }
 
 unsafe fn open() -> Result<(), &'static str> {
-    let failed = "无法打开布局记忆面板。";
+    let failed = "无法打开智能适配面板。";
     if !ensure_and_verify_pm_v2().actual_level.is_pm_v2() {
         return Err("系统缩放无法核实。");
     }
     let _only = SingleInstanceGuard::acquire()
         .map_err(|_| failed)?
-        .ok_or("适窗已在运行，请从任务栏打开或退出其他版本。")?;
+        .ok_or("适窗已在运行，请从系统托盘打开或退出其他版本。")?;
     let instance = HINSTANCE(GetModuleHandleW(None).map_err(|_| failed)?.0);
     let wc = WNDCLASSW {
         hInstance: instance,
         lpfnWndProc: Some(proc),
         hCursor: LoadCursorW(None, IDC_ARROW).map_err(|_| failed)?,
         hbrBackground: HBRUSH(GetStockObject(WHITE_BRUSH).0),
-        lpszClassName: w!("AdaptiveWM.LayoutMemory"),
+        lpszClassName: w!("AdaptiveWM.SmartTray"),
         ..Default::default()
     };
     if RegisterClassW(&wc) == 0 {
@@ -68,7 +74,7 @@ unsafe fn open() -> Result<(), &'static str> {
     let dpi = GetDpiForSystem() as i32;
     let scale = (dpi as f64 / 96.)
         .min((GetSystemMetrics(SM_CXSCREEN) - 30) as f64 / 640.)
-        .min((GetSystemMetrics(SM_CYSCREEN) - 90) as f64 / 445.);
+        .min((GetSystemMetrics(SM_CYSCREEN) - 90) as f64 / 488.);
     if scale < 0.5 {
         return Err("屏幕工作区过小。");
     }
@@ -76,7 +82,7 @@ unsafe fn open() -> Result<(), &'static str> {
     let style = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
     let mut rect = RECT {
         right: px(640),
-        bottom: px(445),
+        bottom: px(488),
         ..Default::default()
     };
     AdjustWindowRect(&mut rect, style, false).map_err(|_| failed)?;
@@ -85,7 +91,7 @@ unsafe fn open() -> Result<(), &'static str> {
     let hwnd = CreateWindowExW(
         WINDOW_EX_STYLE::default(),
         wc.lpszClassName,
-        w!("适窗   ·   布局记忆"),
+        w!("适窗   ·   智能适配"),
         style,
         (GetSystemMetrics(SM_CXSCREEN) - width) / 2,
         (GetSystemMetrics(SM_CYSCREEN) - height) / 2,
@@ -98,11 +104,19 @@ unsafe fn open() -> Result<(), &'static str> {
     )
     .map_err(|_| failed)?;
     let modifiers = MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT;
-    if RegisterHotKey(hwnd, SAVE as i32, modifiers, u32::from(VK_F8.0)).is_err()
-        || RegisterHotKey(hwnd, UNDO as i32, modifiers, u32::from(VK_F9.0)).is_err()
-    {
+    let hotkey = |id: usize, key: VIRTUAL_KEY, label: &str| {
+        if RegisterHotKey(hwnd, id as i32, modifiers, u32::from(key.0)).is_ok() {
+            label.to_owned()
+        } else {
+            format!("{label}（占用）")
+        }
+    };
+    let fit = hotkey(FIT, VK_F7, "F7");
+    let add = hotkey(ADD_KEY, VK_F8, "F8");
+    // 无法撤销时，不允许有自动写窗或单次调整。
+    if RegisterHotKey(hwnd, UNDO as i32, modifiers, u32::from(VK_F9.0)).is_err() {
         let _ = DestroyWindow(hwnd);
-        return Err("Ctrl + Shift + F8 或 F9 已被占用，未启用布局记忆。");
+        return Err("撤销快捷键 Ctrl + Shift + F9 已被占用，为保留撤销能力，适窗未启动。");
     }
     let font = |size, weight| {
         CreateFontW(
@@ -150,57 +164,44 @@ unsafe fn open() -> Result<(), &'static str> {
         Ok(())
     };
     let label =
-        |text, id, box_, face| child(w!("STATIC"), text, id, box_, WINDOW_STYLE(0x80), face);
-    label("记住你喜欢的窗口", 1, [26, 20, 590, 40], heading)?;
+        |text: &str, id, box_, face| child(w!("STATIC"), text, id, box_, WINDOW_STYLE(0x80), face);
+    let button = |text, id, box_| child(w!("BUTTON"), text, id, box_, WS_TABSTOP, body);
+    label("新窗口智能适配", 1, [26, 20, 320, 40], heading)?;
+    button("暂停全部", TOGGLE, [488, 20, 124, 36])?;
     label(
-        "在应用窗口按  Ctrl + Shift + F8   ·   记住当前大小和位置",
+        "根据工作区、缩放和窗口比例重新判断。没有明显改善时，保持原样。",
         2,
-        [28, 72, 584, 26],
+        [28, 70, 584, 25],
         body,
     )?;
-    label(
-        "在调整后的新窗口按  Ctrl + Shift + F9   ·   撤销这扇窗的调整",
-        3,
-        [28, 102, 584, 26],
-        body,
-    )?;
-    label(
-        "只影响启用后打开的同类新窗口。退出后停止，下次启动默认暂停。",
-        4,
-        [28, 137, 584, 27],
-        body,
-    )?;
+    label("应用管理", 3, [28, 117, 120, 26], body)?;
+    button("添加应用…", ADD, [466, 108, 146, 36])?;
     child(
         w!("LISTBOX"),
         "",
         LIST,
-        [28, 174, 584, 121],
-        WS_TABSTOP | WS_BORDER | WS_VSCROLL | WINDOW_STYLE(LBS_NOINTEGRALHEIGHT as u32),
+        [28, 154, 584, 126],
+        WS_TABSTOP
+            | WS_BORDER
+            | WS_VSCROLL
+            | WINDOW_STYLE((LBS_NOINTEGRALHEIGHT | LBS_NOTIFY) as u32),
         body,
     )?;
-    label("正在读取本机布局…", STATUS, [28, 308, 584, 54], body)?;
-    child(
-        w!("BUTTON"),
-        "启用已记住的应用",
-        TOGGLE,
-        [28, 375, 195, 42],
-        WS_TABSTOP,
+    button("停用所选", ITEM, [28, 288, 130, 34])?;
+    button("移除", REMOVE, [166, 288, 90, 34])?;
+    button("收起到托盘", TRAY, [384, 288, 134, 34])?;
+    button("退出", EXIT, [526, 288, 86, 34])?;
+    label("正在读取应用列表…", STATUS, [28, 340, 584, 48], body)?;
+    label(
+        &format!("Ctrl + Shift    ·    {fit}  试调当前窗     {add}  添加应用     F9  撤销"),
+        4,
+        [28, 400, 584, 30],
         body,
     )?;
-    child(
-        w!("BUTTON"),
-        "移除选中项",
-        REMOVE,
-        [236, 375, 148, 42],
-        WS_TABSTOP,
-        body,
-    )?;
-    child(
-        w!("BUTTON"),
-        "最小化到任务栏",
-        HIDE,
-        [435, 375, 177, 42],
-        WS_TABSTOP,
+    label(
+        "只看外框，无法确认窗内内容是否完整。退出后清空撤销，下次启动默认暂停。",
+        5,
+        [28, 438, 590, 40],
         body,
     )?;
     let raw = hwnd.0 as usize;
@@ -212,6 +213,8 @@ unsafe fn open() -> Result<(), &'static str> {
         }
     })?;
     CONTROL.replace(Some(ctrl));
+    tray::install(hwnd);
+    tray_button(hwnd);
     let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
     let mut msg = MSG::default();
     loop {
@@ -244,7 +247,7 @@ unsafe fn question(text: &str) -> bool {
     let yes = MessageBoxW(
         None,
         &HSTRING::from(text),
-        w!("适窗 · 布局记忆"),
+        w!("适窗 · 智能适配"),
         MB_YESNO | MB_DEFBUTTON2 | MB_SETFOREGROUND,
     ) == IDYES;
     QUESTION.set(false);
@@ -257,13 +260,52 @@ unsafe fn text(hwnd: HWND, id: i32, msg: &str) {
     }
 }
 
-unsafe fn entries(hwnd: HWND, rows: Vec<(String, String)>, active: bool) {
+unsafe fn tray_button(hwnd: HWND) {
+    text(
+        hwnd,
+        TRAY,
+        if tray::ready() {
+            "收起到托盘"
+        } else {
+            "最小化"
+        },
+    );
+}
+unsafe fn selected(hwnd: HWND) -> Option<Row> {
+    let list = GetDlgItem(hwnd, LIST).ok()?;
+    let i = SendMessageW(list, LB_GETCURSEL, WPARAM(0), LPARAM(0)).0 as usize;
+    ROWS.with_borrow(|r| r.get(i).cloned())
+}
+unsafe fn refresh_buttons(hwnd: HWND) {
+    let row = selected(hwnd);
+    for id in [TOGGLE, ITEM, REMOVE] {
+        if let Ok(button) = GetDlgItem(hwnd, id) {
+            let ok = if id == TOGGLE {
+                !ROWS.with_borrow(Vec::is_empty)
+            } else {
+                row.is_some()
+            };
+            let _ = EnableWindow(button, ok);
+        }
+    }
+    text(
+        hwnd,
+        ITEM,
+        if row.is_some_and(|r| !r.2) {
+            "启用所选"
+        } else {
+            "停用所选"
+        },
+    );
+}
+unsafe fn entries(hwnd: HWND, rows: Vec<Row>, active: bool) {
     ACTIVE.set(active);
     let Ok(list) = GetDlgItem(hwnd, LIST) else {
         return;
     };
+    let previous = selected(hwnd).map(|r| r.0);
     SendMessageW(list, LB_RESETCONTENT, WPARAM(0), LPARAM(0));
-    for (_, label) in &rows {
+    for (_, label, _) in &rows {
         let name = HSTRING::from(label);
         SendMessageW(
             list,
@@ -272,40 +314,49 @@ unsafe fn entries(hwnd: HWND, rows: Vec<(String, String)>, active: bool) {
             LPARAM(name.as_ptr() as isize),
         );
     }
-    for id in [TOGGLE, REMOVE] {
-        if let Ok(button) = GetDlgItem(hwnd, id) {
-            let _ = EnableWindow(button, !rows.is_empty());
-        }
-    }
+    let i = rows
+        .iter()
+        .position(|r| Some(&r.0) == previous.as_ref())
+        .unwrap_or(0);
+    SendMessageW(list, LB_SETCURSEL, WPARAM(i), LPARAM(0));
     text(
         hwnd,
         TOGGLE,
         if active {
             "暂停全部"
         } else {
-            "启用已记住的应用"
+            "恢复适配"
         },
     );
-    text(
-        hwnd,
-        STATUS,
-        if rows.is_empty() {
-            "还没有记住应用。切到一个用着顺手的窗口，按 Ctrl + Shift + F8。"
-        } else if active {
-            "正在待命。新窗口与记住的布局一致时不会重复调整。"
-        } else {
-            "自动调整已暂停。启用后，列表中的应用才会自动沿用布局。"
-        },
-    );
+    let count = rows.iter().filter(|r| r.2).count();
+    let status = if rows.is_empty() {
+        "点击「添加应用」，选择一款正在使用的软件。无需手动调整大小。".into()
+    } else if !active {
+        "自动适配已暂停。恢复后只处理启用的应用，已打开的窗口保持不动。".into()
+    } else if count == 0 {
+        "所有应用已停用。选择一款应用，点击「启用所选」。".into()
+    } else {
+        format!("正在为 {count} 款应用待命。只处理新打开的普通前台窗口。")
+    };
+    text(hwnd, STATUS, &status);
     ROWS.replace(rows);
+    refresh_buttons(hwnd);
 }
-
 unsafe fn update(hwnd: HWND, event: Notice) {
     match event {
         Notice::Stopped => {
             let _ = DestroyWindow(hwnd);
         }
         _ if STOPPING.get() => {}
+        Notice::Choices(names) => {
+            let choice = if IsWindowVisible(hwnd).as_bool() {
+                tray::choose(hwnd, &names)
+            } else {
+                None
+            };
+            REQUEST.set(choice.is_some());
+            send(|c| c.choose(choice));
+        }
         Notice::Confirm(msg) => {
             let yes = question(&msg);
             REQUEST.set(yes);
@@ -317,28 +368,75 @@ unsafe fn update(hwnd: HWND, event: Notice) {
             text(
                 hwnd,
                 STATUS,
-                "已记住并启用。下次新开同类窗口时，适窗会尝试沿用这个布局。",
+                if ACTIVE.get() {
+                    "应用已授权。下次打开同类窗口，会按当时的情况重新判断。"
+                } else {
+                    "应用已添加。全局暂停中，点「恢复适配」后生效。"
+                },
             );
         }
-        Notice::Applied => text(
-            hwnd,
-            STATUS,
-            "已调整新窗口。在那扇窗口按 Ctrl + Shift + F9 可撤销。",
-        ),
+        Notice::Applied(summary) | Notice::Info(summary) => text(hwnd, STATUS, &summary),
+        Notice::FitDone => REQUEST.set(false),
         Notice::Undone => {
             REQUEST.set(false);
-            text(hwnd, STATUS, "已恢复原样。其他窗口和应用记忆保持不变。");
+            text(hwnd, STATUS, "已恢复这扇窗口。其他窗口和应用授权保持不变。");
         }
         Notice::Problem(reason) => {
             text(hwnd, STATUS, reason);
             if REQUEST.replace(false) || ROWS.with_borrow(Vec::is_empty) {
-                MessageBoxW(None, &HSTRING::from(reason), w!("适窗 · 布局记忆"), MB_OK);
+                MessageBoxW(None, &HSTRING::from(reason), w!("适窗 · 智能适配"), MB_OK);
+            } else {
+                tray::show(hwnd);
             }
         }
     }
 }
+unsafe fn command(hwnd: HWND, id: i32) {
+    match id {
+        ADD => {
+            REQUEST.set(true);
+            send(Controller::choices);
+        }
+        TRAY => {
+            let _ = ShowWindow(hwnd, if tray::ready() { SW_HIDE } else { SW_MINIMIZE });
+        }
+        TOGGLE if !ROWS.with_borrow(Vec::is_empty) => {
+            let enable = !ACTIVE.get();
+            if enable && REQUEST.get() {
+                return;
+            }
+            if !enable || question("恢复列表中已启用应用的新窗口智能适配？已停用的应用保持停用。")
+            {
+                send(|c| c.enable(enable));
+            }
+        }
+        ITEM | REMOVE => {
+            if let Some((key, label, enabled)) = selected(hwnd) {
+                if id == REMOVE {
+                    if question(&format!(
+                        "移除此应用的自动适配授权？已打开的窗口不变。\n\n{label}"
+                    )) {
+                        send(|c| c.forget(key));
+                    }
+                } else if enabled || question(&format!("重新启用此应用原有的授权？\n\n{label}"))
+                {
+                    send(|c| c.toggle(key, !enabled));
+                }
+            }
+        }
+        EXIT if question("退出适窗并清空本次撤销记录？应用列表会保留在本机。") =>
+        {
+            STOPPING.set(true);
+            tray::show(hwnd);
+            text(hwnd, STATUS, "正在停止…");
+            send(Controller::stop);
+        }
+        _ => {}
+    }
+}
 
 unsafe extern "system" fn proc(hwnd: HWND, event: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    let ready = !STOPPING.get() && !QUESTION.get() && !REQUEST.get();
     match event {
         WM_CTLCOLORSTATIC => {
             let dc = HDC(w.0 as _);
@@ -352,76 +450,82 @@ unsafe extern "system" fn proc(hwnd: HWND, event: u32, w: WPARAM, l: LPARAM) -> 
                 update(hwnd, event);
             }
         }
-        WM_HOTKEY if !STOPPING.get() && !QUESTION.get() && !REQUEST.get() => {
+        tray::CALLBACK if !QUESTION.get() && w.0 == 1 => match l.0 as u32 {
+            WM_LBUTTONUP => tray::show(hwnd),
+            WM_RBUTTONUP if STOPPING.get() => tray::show(hwnd),
+            WM_RBUTTONUP => {
+                let label = if ACTIVE.get() {
+                    "暂停全部"
+                } else {
+                    "恢复适配"
+                };
+                let labels = if ROWS.with_borrow(Vec::is_empty) {
+                    vec!["应用管理", "退出适窗"]
+                } else {
+                    vec!["应用管理", label, "退出适窗"]
+                };
+                QUESTION.set(true);
+                let picked = tray::choose(hwnd, &labels);
+                QUESTION.set(false);
+                match picked {
+                    Some(0) => tray::show(hwnd),
+                    Some(1) if labels.len() == 3 => command(hwnd, TOGGLE),
+                    Some(_) => command(hwnd, EXIT),
+                    None => {}
+                }
+            }
+            _ => {}
+        },
+        e if tray::restart(e) && !STOPPING.get() => {
+            tray::install(hwnd);
+            tray_button(hwnd);
+        }
+        WM_HOTKEY if ready => {
             let raw = foreground();
             if raw == 0 || raw == hwnd.0 as usize {
                 return LRESULT(0);
             }
+            REQUEST.set(true);
             match w.0 {
-                SAVE => {
-                    REQUEST.set(true);
-                    send(|c| c.select(raw));
-                }
-                UNDO => {
-                    REQUEST.set(true);
-                    send(|c| c.undo(raw));
-                }
-                _ => {}
+                ADD_KEY => send(|c| c.select(raw)),
+                UNDO => send(|c| c.undo(raw)),
+                FIT => send(|c| c.fit(raw)),
+                _ => REQUEST.set(false),
             }
         }
-        WM_COMMAND if !STOPPING.get() && !QUESTION.get() && !REQUEST.get() && l.0 != 0 => {
-            let id = w.0 as i32;
-            if !GetDlgItem(hwnd, id).is_ok_and(|b| b.0 as isize == l.0) {
-                return LRESULT(0);
-            }
-            match id {
-                HIDE => {
-                    let _ = ShowWindow(hwnd, SW_MINIMIZE);
+        WM_COMMAND if !STOPPING.get() && !QUESTION.get() && l.0 != 0 => {
+            let id = (w.0 & 0xffff) as i32;
+            if GetDlgItem(hwnd, id).is_ok_and(|b| b.0 as isize == l.0) {
+                if id == LIST {
+                    refresh_buttons(hwnd);
+                } else if w.0 >> 16 == 0
+                    && (ready || matches!(id, EXIT | TRAY) || (id == TOGGLE && ACTIVE.get()))
+                {
+                    command(hwnd, id);
                 }
-                TOGGLE => {
-                    let enable = !ACTIVE.get();
-                    // 点击暂停时只发送暂停，不能因双击或延迟回执反向开启。
-                    if !enable || question("允许列表中记住的应用对新窗口自动套用布局？")
-                    {
-                        send(|c| c.enable(enable));
-                    }
-                }
-                REMOVE => {
-                    if let Ok(list) = GetDlgItem(hwnd, LIST) {
-                        let i = SendMessageW(list, LB_GETCURSEL, WPARAM(0), LPARAM(0)).0 as usize;
-                        if let Some((key, name)) = ROWS.with_borrow(|r| r.get(i).cloned()) {
-                            if question(&format!("停止自动调整并从本机移除这项记忆？\n\n{name}"))
-                            {
-                                send(|c| c.forget(key));
-                            }
-                        } else {
-                            text(hwnd, STATUS, "请先从列表里选择要移除的应用。");
-                        }
-                    }
-                }
-                _ => {}
             }
         }
-        WM_CLOSE => {
-            if QUESTION.get() {
-                return LRESULT(0);
-            }
+        WM_SIZE if w.0 == SIZE_MINIMIZED as usize && tray::ready() => {
+            let _ = ShowWindow(hwnd, SW_HIDE);
+        }
+        WM_CLOSE if !QUESTION.get() => {
             if STOPPING.get() {
-                if question("仍在停止，窗口操作可能尚未完成。强制退出将失去撤销记录，确定退出吗？")
+                if question("仍在停止。强制退出将失去撤销记录，确定退出吗？")
                 {
                     let _ = DestroyWindow(hwnd);
                 }
-            } else if question(
-                "退出后停止自动调整，已记住的应用保留在本机。本次撤销记录将清空，确定退出吗？",
-            ) {
-                STOPPING.set(true);
-                text(hwnd, STATUS, "正在停止…");
-                send(Controller::stop);
+            } else if tray::ready() {
+                command(hwnd, TRAY);
+            } else {
+                command(hwnd, EXIT);
             }
         }
+        WM_CLOSE => {}
         WM_DESTROY => {
-            let _ = UnregisterHotKey(hwnd, SAVE as i32);
-            let _ = UnregisterHotKey(hwnd, UNDO as i32);
+            tray::remove(hwnd);
+            for id in [ADD_KEY, UNDO, FIT] {
+                let _ = UnregisterHotKey(hwnd, id as i32);
+            }
             PostQuitMessage(0);
         }
         _ => return DefWindowProcW(hwnd, event, w, l),

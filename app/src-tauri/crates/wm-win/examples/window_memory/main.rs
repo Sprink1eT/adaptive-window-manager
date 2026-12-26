@@ -1,4 +1,4 @@
-//! 日常布局记忆。用户选择当前窗后才允许同类新窗复用，不从拖动、沉默或推荐学习。
+//! 适窗智能托盘。只对明确授权的新窗自动判断，操作期间不读取窗口内容。
 #![cfg_attr(windows, windows_subsystem = "windows")]
 #[cfg(windows)]
 mod engine;
@@ -6,6 +6,8 @@ mod engine;
 mod rules;
 #[cfg(windows)]
 mod target;
+#[cfg(windows)]
+mod tray;
 #[cfg(windows)]
 mod ui;
 
@@ -16,6 +18,6 @@ fn main() {
 
 #[cfg(not(windows))]
 fn main() {
-    eprintln!("布局记忆需要 Windows 桌面。");
+    eprintln!("智能托盘需要 Windows 桌面。");
     std::process::exit(1);
 }

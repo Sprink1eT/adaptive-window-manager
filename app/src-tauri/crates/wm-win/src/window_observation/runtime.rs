@@ -72,6 +72,10 @@ pub(super) enum Command {
         window: ObservedWindow,
         reply: Sender<CommandReply>,
     },
+    Instance {
+        identity: crate::window_snapshot::WindowIdentity,
+        reply: Sender<CommandReply>,
+    },
     MarkByIdentity {
         identity: crate::window_snapshot::WindowIdentity,
         reply: Sender<CommandReply>,
@@ -88,6 +92,7 @@ pub(super) enum Command {
 pub(super) enum CommandReply {
     Preferences(Option<super::ManualPreferenceSession>),
     Marked(bool),
+    Instance(Option<ObservedWindow>),
     WaitInteraction(WaitInteractionState),
     Shutdown,
 }
@@ -197,6 +202,17 @@ impl WindowObservationRuntime {
             reply,
         })? {
             CommandReply::Marked(marked) => Ok(marked.then_some(pending)),
+            _ => Err(ObservationRuntimeError::Protocol),
+        }
+    }
+
+    /// 用户主动调整已有窗口时，沿用基线登记的代次。绝不为查不到的窗口补登记。
+    pub fn tracked_instance(
+        &self,
+        identity: crate::window_snapshot::WindowIdentity,
+    ) -> Result<Option<ObservedWindow>, ObservationRuntimeError> {
+        match self.call(move |reply| Command::Instance { identity, reply })? {
+            CommandReply::Instance(window) => Ok(window),
             _ => Err(ObservationRuntimeError::Protocol),
         }
     }
