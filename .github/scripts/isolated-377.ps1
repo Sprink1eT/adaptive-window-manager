@@ -71,7 +71,20 @@ try {
     $root = [IO.Directory]::CreateTempSubdirectory('awm-377-').FullName
     $env:AWM_TEST_RECEIPT = Join-Path $root 'receipt'
     $code = [Desktop377]::Run((Join-Path $PSHOME 'pwsh.exe'), (Join-Path $PSScriptRoot 'smart-tray-377.ps1'), $env:AWM_TEST_DESKTOP)
-    if ($code -ne 0) { throw "isolated_check_failed_$code" }
+    if ($code -ne 0) {
+        $stage = switch ($code) {
+            112 { 'first_instance_or_desktop_lost' }
+            113 { 'duplicate_panel' }
+            114 { 'duplicate_notice_close_failed' }
+            115 { 'duplicate_still_running_after_close' }
+            116 { 'duplicate_unexpected_window' }
+            117 { 'duplicate_no_visible_notice' }
+            118 { 'duplicate_exit_error' }
+            119 { 'duplicate_exited_zero_without_verified_notice' }
+            default { 'entry_or_shutdown' }
+        }
+        throw "isolated_check_failed_${code}_$stage"
+    }
     if ([IO.File]::ReadAllText($env:AWM_TEST_RECEIPT).TrimEnd() -cne 'AWM_377_PASS') { throw 'invalid_receipt' }
 } finally {
     try {

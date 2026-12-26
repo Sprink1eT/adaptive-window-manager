@@ -19,7 +19,9 @@ public static class SmartTray377 {
     [DllImport("user32.dll")] static extern IntPtr OpenInputDesktop(uint flags,bool inherit,uint access);
     [DllImport("user32.dll")] static extern bool CloseDesktop(IntPtr desktop);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern bool GetUserObjectInformation(IntPtr obj,int index,StringBuilder value,int len,out uint used);
-    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr FindWindowExW(IntPtr parent,IntPtr after,string cls,string title);
+    delegate bool Visit(IntPtr hwnd,IntPtr data);
+    [DllImport("user32.dll")] static extern bool EnumWindows(Visit visit,IntPtr data);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassNameW(IntPtr hwnd,StringBuilder value,int length);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd,out uint pid);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
     [DllImport("user32.dll")] static extern IntPtr GetDlgItem(IntPtr hwnd,int id);
@@ -45,16 +47,57 @@ public static class SmartTray377 {
         return true;
     }
     static bool Ours(Process p,IntPtr h) {
-        return h!=IntPtr.Zero && IsWindowVisible(h) && GetWindowThreadProcessId(h,out uint pid)!=0 && pid==p.Id && !p.HasExited;
+        return h!=IntPtr.Zero && GetWindowThreadProcessId(h,out uint pid)!=0 && pid==p.Id && !p.HasExited && IsWindowVisible(h);
+    }
+    // 系统可能有同类的隐藏对话框。只在核对自建进程后取类名，不读标题。
+    static string WindowClass(Process p,IntPtr h) {
+        if(!Ours(p,h)) return "";
+        var value=new StringBuilder(256);
+        return GetClassNameW(h,value,value.Capacity)>0 ? value.ToString() : "";
+    }
+    static (IntPtr Main,IntPtr Dialog,bool Other) Visible(Process p) {
+        IntPtr main=IntPtr.Zero, box=IntPtr.Zero;
+        bool other=false;
+        if(!EnumWindows((h,_)=>{
+            switch(WindowClass(p,h)) {
+                case panel: main=h; break;
+                case dialog: box=h; break;
+                case "": break;
+                default: other=true; break;
+            }
+            return true;
+        },IntPtr.Zero)) throw new Exception("enumeration_failed");
+        return (main,box,other);
     }
     static IntPtr WaitWindow(Process p,string cls,int control) {
         var timer=Stopwatch.StartNew();
         while(!p.HasExited && timer.ElapsedMilliseconds<6000) {
-            var h=FindWindowExW(IntPtr.Zero,IntPtr.Zero,cls,null);
+            var windows=Visible(p);
+            var h=cls==panel ? windows.Main : windows.Dialog;
             if(Ours(p,h) && Ours(p,GetDlgItem(h,control))) return h;
             Thread.Sleep(40);
         }
         return IntPtr.Zero;
+    }
+    static int CheckDuplicate(Process first,IntPtr main,Process second) {
+        var timer=Stopwatch.StartNew();
+        bool other=false, closed=false;
+        while(!second.HasExited && timer.ElapsedMilliseconds<10000) {
+            if(!Isolated() || !Ours(first,main) || !Running()) return 112;
+            var windows=Visible(second);
+            if(windows.Main!=IntPtr.Zero) return 113;
+            other|=windows.Other;
+            if(!closed && windows.Dialog!=IntPtr.Zero) {
+                // MB_OK 的按钮不作为定位条件，只给第二个进程自己的系统提示发 WM_CLOSE。
+                if(!Isolated() || WindowClass(second,windows.Dialog)!=dialog ||
+                   !PostMessageW(windows.Dialog,0x10,IntPtr.Zero,IntPtr.Zero)) return 114;
+                closed=true;
+            }
+            second.WaitForExit(40);
+        }
+        if(!second.HasExited) return closed ? 115 : other ? 116 : 117;
+        if(second.ExitCode!=0) return 118;
+        return closed ? 0 : 119;
     }
     // 只向核实过的自建窗口发 WM_COMMAND，走真实退出与确认流程。
     static bool Command(Process p,IntPtr h,int id) {
@@ -92,11 +135,8 @@ public static class SmartTray377 {
             if(!AreDpiAwarenessContextsEqual(GetWindowDpiAwarenessContext(main),(IntPtr)(-4))) return 105;
             using var second=Start(exe,flag);
             try {
-                var notice=WaitWindow(second,dialog,1);
-                if(notice==IntPtr.Zero || !Ours(first,main) ||
-                   FindWindowExW(IntPtr.Zero,IntPtr.Zero,panel,null)!=main ||
-                   FindWindowExW(IntPtr.Zero,main,panel,null)!=IntPtr.Zero) return 106;
-                if(!Command(second,notice,1) || !second.WaitForExit(5000) || second.ExitCode!=0) return 107;
+                int result=CheckDuplicate(first,main,second);
+                if(result!=0) return result;
             } finally { Cleanup(second); }
             if(!Running() || !Command(first,main,204)) return 108;
             var confirm=WaitWindow(first,dialog,6);
