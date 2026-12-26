@@ -2,13 +2,13 @@
 param([switch]$BlankTarget)
 $ErrorActionPreference = 'Stop'
 if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:GITHUB_ACTIONS -cne 'true' -or
-    $env:GITHUB_REF -cne 'refs/heads/codex/364-window-try-check' -or
-    $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or $env:AWM_TEST_DESKTOP -cnotmatch '^AWM364[a-f0-9]{32}$') { exit 101 }
+    $env:GITHUB_REF -cne 'refs/heads/codex/367-memory-check' -or
+    $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or $env:AWM_TEST_DESKTOP -cnotmatch '^AWM367[a-f0-9]{32}$') { exit 101 }
 Add-Type -TypeDefinition @'
 using System;
 using System.Text;
 using System.Runtime.InteropServices;
-public static class Target364 {
+public static class Target367 {
     [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
     [DllImport("user32.dll")] static extern IntPtr GetProcessWindowStation();
     [DllImport("user32.dll")] static extern IntPtr GetThreadDesktop(uint tid);
@@ -51,9 +51,9 @@ public static class Target364 {
     }
 }
 '@
-if (![Target364]::Isolated($env:AWM_TEST_DESKTOP)) { exit 102 }
+if (![Target367]::Isolated($env:AWM_TEST_DESKTOP)) { exit 102 }
 if (!$BlankTarget) {
-    if (![Target364]::Medium($true)) { exit 103 }
+    if (![Target367]::Medium($true)) { exit 103 }
     # 启动器不创建任何窗口。新进程继承中完整性及私有桌面，仅通过私有管道确认其 PID。
     $start = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
     $start.UseShellExecute = $false
@@ -73,39 +73,60 @@ if (!$BlankTarget) {
         $target.Dispose()
     }
 }
-if ([Console]::ReadLine() -cne [string]$PID -or ![Target364]::Medium($false)) { exit 109 }
+if ([Console]::ReadLine() -cne [string]$PID -or ![Target367]::Medium($false)) { exit 109 }
 Add-Type -AssemblyName System.Windows.Forms
-if ([Target364]::SetThreadDpiAwarenessContext([IntPtr]::new(-4)) -eq [IntPtr]::Zero) { exit 104 }
-$form = [Windows.Forms.Form]::new()
-$child = $null
-try {
+if ([Target367]::SetThreadDpiAwarenessContext([IntPtr]::new(-4)) -eq [IntPtr]::Zero) { exit 104 }
+function New-BlankWindow([Drawing.Rectangle]$bounds) {
+    $form = [Windows.Forms.Form]::new()
     $form.StartPosition = 'Manual'
     $form.FormBorderStyle = 'Sizable'
-    $form.Bounds = [Drawing.Rectangle]::new(70, 70, 360, 300)
+    $form.Bounds = $bounds
     $form.Show()
     $form.Activate()
     [Windows.Forms.Application]::DoEvents()
-    if ([Target364]::GetForegroundWindow() -ne $form.Handle) { exit 105 }
-    $info = [Diagnostics.ProcessStartInfo]::new("$env:RUNNER_TEMP/awm-364-build/debug/examples/window_try.exe")
+    return $form
+}
+$child = $a = $b = $null
+try {
+    $a = New-BlankWindow ([Drawing.Rectangle]::new(70, 70, 620, 460))
+    $originalA = $a.Bounds
+    if ([Target367]::GetForegroundWindow() -ne $a.Handle) { exit 105 }
+    $info = [Diagnostics.ProcessStartInfo]::new("$env:RUNNER_TEMP/awm-367-build/debug/examples/window_memory.exe")
     $info.UseShellExecute = $false
     $info.CreateNoWindow = $true
     $info.RedirectStandardOutput = $info.RedirectStandardError = $true
     $info.Environment['AWM_TEST_PID'] = [string]$PID
-    $info.Environment['AWM_TEST_HWND'] = [string]$form.Handle.ToInt64()
+    $info.Environment['AWM_TEST_HWND'] = [string]$a.Handle.ToInt64()
     $info.Environment['TEMP'] = $info.Environment['TMP'] = $env:LOCALAPPDATA
+    $signal = Join-Path $env:LOCALAPPDATA 'create-b'
+    $ready = Join-Path $env:LOCALAPPDATA 'b-ready'
     $child = [Diagnostics.Process]::Start($info)
     $timer = [Diagnostics.Stopwatch]::StartNew()
     while (!$child.HasExited) {
         if ($timer.Elapsed.TotalSeconds -gt 30) { exit 106 }
         [Windows.Forms.Application]::DoEvents()
+        if ($a.IsDisposed -or $a.Bounds -ne $originalA) { exit 110 }
+        # 产品已明确保存 A 后，才在同一进程创建同类但尺寸与位置不同的新前台窗。
+        if ($null -eq $b -and $timer.ElapsedMilliseconds -ge 1500 -and [IO.File]::Exists($signal)) {
+            if ([Target367]::GetForegroundWindow() -ne $a.Handle) { exit 111 }
+            $b = New-BlankWindow ([Drawing.Rectangle]::new(160, 145, 360, 300))
+            $originalB = $b.Bounds
+            if ([Target367]::GetForegroundWindow() -ne $b.Handle -or $a.Handle -eq $b.Handle -or $originalA -eq $originalB) { exit 112 }
+            [IO.File]::WriteAllText("$ready.tmp", [string]$b.Handle.ToInt64())
+            [IO.File]::Move("$ready.tmp", $ready)
+        }
         [Threading.Thread]::Sleep(8)
     }
-    if ($form.IsDisposed -or [Target364]::GetForegroundWindow() -ne $form.Handle) { exit 107 }
-    exit $child.ExitCode
+    if ($child.ExitCode -ne 0) { exit $child.ExitCode }
+    [Windows.Forms.Application]::DoEvents()
+    if ($a.IsDisposed -or $a.Bounds -ne $originalA -or $null -eq $b -or $b.IsDisposed -or
+        $b.Bounds -ne $originalB -or [Target367]::GetForegroundWindow() -ne $b.Handle) { exit 107 }
+    exit 0
 } finally {
     if ($null -ne $child) {
         if (!$child.HasExited) { $child.Kill(); $null = $child.WaitForExit(5000) }
         $child.Dispose()
     }
-    $form.Dispose()
+    if ($null -ne $b) { $b.Dispose() }
+    if ($null -ne $a) { $a.Dispose() }
 }
