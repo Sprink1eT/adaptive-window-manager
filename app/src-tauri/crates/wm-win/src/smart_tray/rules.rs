@@ -122,6 +122,29 @@ impl Rule {
                     && self.monitor == t.monitor
                     && self.size == [goal.width, goal.height]))
     }
+    // 只解释已匹配但未获准改大小的建议。换屏或缩放也会连带改变工作区，先说主要原因。
+    pub fn skipped_resize_note(&self, t: &Layout, goal: Rect) -> String {
+        let reason = if self.monitor != t.monitor {
+            "显示器与授权时不同".to_owned()
+        } else if self.dpi != t.dpi {
+            "屏幕缩放与授权时不同".to_owned()
+        } else if self.area != t.area {
+            "工作区与授权时不同".to_owned()
+        } else {
+            let [w, h] = self.size;
+            format!("与已认可的 {w} × {h} 不同")
+        };
+        // 面板只容两行，长程序名不能挤掉原因或操作提示。
+        let mut chars = t.name.chars();
+        let mut name: String = chars.by_ref().take(12).collect();
+        if chars.next().is_some() {
+            name.push('…');
+        }
+        format!(
+            "未调整。建议 {} × {}，{reason}。\r\n切回 {name}，可用“试调当前窗”或“添加应用”快捷键。",
+            goal.width, goal.height
+        )
+    }
 }
 
 fn rect([x, y, width, height]: [i32; 4]) -> Rect {
@@ -299,6 +322,51 @@ mod tests {
             ..rule
         }
         .matches(&small));
+    }
+
+    #[test]
+    fn skipped_resize_compares_the_suggestion_with_the_approved_size() {
+        // #392 的 224w 案例，固定当时两次建议，只检查状态说明，不锁定算法的打分。
+        let t = Layout {
+            area: [-1160, 80, 1160, 702],
+            frame: [-1099, 279, 810, 356],
+            dpi: 96,
+            name: "很长的名字".repeat(40),
+            ..sample()
+        };
+        let approved = rect([-951, 144, 742, 533]);
+        let goal = rect([-998, 128, 835, 575]);
+        let rule = Rule::approved(&t, approved);
+        assert!(rule.matches(&t) && rule.allows(&t, approved) && !rule.allows(&t, goal));
+        let note = rule.skipped_resize_note(&t, goal);
+        assert!(note.contains("建议 835 × 575") && note.contains("已认可的 742 × 533"));
+        assert!(note.contains("试调当前窗") && note.contains('…'));
+        assert!(!note.contains("-1099") && !note.contains(&t.key));
+        let (status, action) = note.split_once("\r\n").unwrap();
+        assert!(status.contains("未调整") && action.chars().count() <= 37);
+    }
+
+    #[test]
+    fn skipped_resize_names_the_changed_display_condition() {
+        let mut t = sample();
+        let goal = rect([-1700, 70, 1300, 800]);
+        let rule = Rule::approved(&t, goal);
+        let moved = Rect {
+            x: -1600,
+            ..t.rect()
+        };
+        let check = |layout: &Layout, reason: &str| {
+            assert!(rule.matches(layout) && !rule.allows(layout, goal));
+            assert!(rule.allows(layout, moved));
+            let note = rule.skipped_resize_note(layout, goal);
+            assert!(note.contains(reason) && !note.contains(&layout.monitor));
+        };
+        t.area[3] -= 40;
+        check(&t, "工作区");
+        t.dpi = 144;
+        check(&t, "缩放");
+        t.monitor = format!("mon_{}", "1".repeat(16));
+        check(&t, "显示器");
     }
 
     #[test]

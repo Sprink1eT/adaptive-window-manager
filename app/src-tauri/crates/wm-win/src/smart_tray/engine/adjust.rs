@@ -33,10 +33,8 @@ impl State {
         };
         let goal = rules::suggest(&original.layout)?;
         if !rule.allows(&original.layout, goal) {
-            (self.notify)(Notice::Info(format!(
-                "{}   ·   建议 {} × {}，未改动。切回该窗口，可用“试调当前窗”或“添加应用”快捷键。",
-                original.layout.name, goal.width, goal.height
-            )));
+            let note = rule.skipped_resize_note(&original.layout, goal);
+            (self.notify)(Notice::Info(note));
             return Ok(());
         }
         let name = original.layout.name.clone();
