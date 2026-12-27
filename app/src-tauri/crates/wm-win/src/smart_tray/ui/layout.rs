@@ -81,6 +81,7 @@ impl View {
             17..=21 | groups::SWITCH => self.section == groups::PAGE,
             _ if self.section == groups::PAGE => id == 1,
             1 | STATUS | 5 | RECENT_APP | RECENT_RESULT | COMPARISON | key_page::SUMMARY => true,
+            EXCEPTIONS => self.section == HOME && BROAD.get() && ACTIVE.get(),
             HEADLINE | INTRO | ALL => self.section == HOME,
             EMPTY | GUIDE => self.section == APPS && empty,
             LIST | ITEM | REMOVE | USE_TRIAL | TRIAL_HINT | SELECTED_APP => {

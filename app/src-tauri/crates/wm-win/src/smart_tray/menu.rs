@@ -39,6 +39,23 @@ pub enum Action<W> {
     Exit,
 }
 
+pub fn exceptions<W>(actions: Vec<Exception>) -> Vec<(String, Action<W>)> {
+    actions
+        .into_iter()
+        .map(|action| {
+            let verb = if action.restore {
+                "恢复适配"
+            } else {
+                "本次跳过"
+            };
+            (
+                format!("{verb}    {}", action.name),
+                Action::Exception(action),
+            )
+        })
+        .collect()
+}
+
 pub fn items<W: Copy>(
     rows: &[Row<W>],
     active: bool,
@@ -48,17 +65,7 @@ pub fn items<W: Copy>(
 ) -> Vec<(String, Action<W>)> {
     let mut menu = vec![("打开适窗".into(), Action::Manage)];
     if active && ready && broad {
-        for action in exceptions {
-            let verb = if action.restore {
-                "恢复适配"
-            } else {
-                "本次跳过"
-            };
-            menu.push((
-                format!("{verb}    {}", action.name),
-                Action::Exception(action),
-            ));
-        }
+        menu.extend(self::exceptions(exceptions));
     }
     if active && ready {
         // 不展示路径或内部键，同名程序无法让用户判断授权对象。
@@ -180,12 +187,17 @@ mod tests {
         let options = |s: &super::super::scope::Scope| s.actions(&[], |_| true);
         let shown =
             |s: &super::super::scope::Scope| items::<u32>(&[], true, true, true, options(s));
+        let home = || exceptions::<u32>(options(&scope));
+        assert_eq!(home(), shown(&scope)[1..2]);
+        assert_eq!(picked(home(), None, true), None);
+        assert_eq!(picked(home(), Some(0), false), None);
         assert_eq!(shown(&scope)[1].0, "本次跳过    alpha.exe");
         assert_eq!(picked(shown(&scope), Some(1), false), None);
-        let Some(Action::Exception(action)) = picked(shown(&scope), Some(1), true) else {
+        let Some(Action::Exception(action)) = picked(home(), Some(0), true) else {
             panic!()
         };
         assert!(scope.choose(action, &[], |_| true, 2));
+        assert_eq!(exceptions::<u32>(options(&scope)), shown(&scope)[1..2]);
         assert_eq!(shown(&scope)[1].0, "恢复适配    alpha.exe");
         for (active, ready, broad) in [
             (false, true, true),

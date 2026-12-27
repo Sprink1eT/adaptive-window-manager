@@ -85,8 +85,36 @@ pub unsafe fn remove(hwnd: HWND) {
 pub unsafe fn choose(hwnd: HWND, labels: &[impl AsRef<str>]) -> Option<usize> {
     let mut point = POINT::default();
     GetCursorPos(&mut point).ok()?;
+    choose_at(hwnd, labels, point, None)
+}
+
+// 菜单锚在按钮下沿，用键盘操作时也不追随屏幕另一端的鼠标。
+pub unsafe fn choose_below(hwnd: HWND, id: i32, labels: &[impl AsRef<str>]) -> Option<usize> {
+    let mut rect = windows::Win32::Foundation::RECT::default();
+    GetWindowRect(GetDlgItem(hwnd, id).ok()?, &mut rect).ok()?;
+    choose_at(
+        hwnd,
+        labels,
+        POINT {
+            x: rect.left,
+            y: rect.bottom,
+        },
+        Some("暂无可跳过或恢复的应用"),
+    )
+}
+
+unsafe fn choose_at(
+    hwnd: HWND,
+    labels: &[impl AsRef<str>],
+    point: POINT,
+    empty: Option<&str>,
+) -> Option<usize> {
     let menu = CreatePopupMenu().ok()?;
     let result = (|| {
+        // 空状态随菜单关闭，不覆盖首页上的试调或撤销结果。
+        if labels.is_empty() {
+            AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, &HSTRING::from(empty?)).ok()?;
+        }
         for (i, label) in labels.iter().enumerate() {
             let label = HSTRING::from(label.as_ref().replace('&', "&&"));
             AppendMenuW(menu, MF_STRING, i + 1, &label).ok()?;

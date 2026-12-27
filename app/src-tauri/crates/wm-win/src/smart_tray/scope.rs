@@ -6,7 +6,7 @@ use std::{
 };
 use wm_core::frame_geometry::Rect;
 
-/// 右键菜单绑定已核实的应用键和这次判断的版本。程序名只用于展示。
+/// 首页和托盘菜单绑定已核实的应用键和这次判断的版本。程序名只用于展示。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Exception {
     key: String,

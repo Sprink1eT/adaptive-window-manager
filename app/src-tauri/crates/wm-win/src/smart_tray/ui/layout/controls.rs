@@ -28,6 +28,12 @@ impl View {
         visit(Paragraph, INTRO, "", intro);
         visit(Button, ALL, "开启智能适配…", action);
         visit(
+            Button,
+            EXCEPTIONS,
+            "跳过或恢复…",
+            [215, action[1], 142, action[3]],
+        );
+        visit(
             Paragraph,
             17,
             "把常用窗口编成一组，点窗边标签即可切换。",
