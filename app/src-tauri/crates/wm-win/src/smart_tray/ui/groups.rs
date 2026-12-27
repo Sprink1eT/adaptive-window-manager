@@ -16,7 +16,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 
 pub(super) const PAGE: i32 = 217;
 pub(super) const SWITCH: i32 = 219;
-pub(super) const EVENT: u32 = WM_APP + 11;
+pub(super) const EVENT: u32 = WM_APP + 12;
 pub(super) const STATUS_ID: i32 = 18;
 pub(super) const CLOSED: &str = "编组未开启";
 const FAILED: &str = "未能启用编组，请检查隐私设置与快捷键。";

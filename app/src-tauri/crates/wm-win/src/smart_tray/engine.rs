@@ -2,7 +2,7 @@
 use super::{
     recent::{Opening, Recent},
     rules::{self, Rule},
-    scope::Scope,
+    scope::{Exception, Scope},
     target::{self, current, foreground, Target},
     trials::{Choice, Trials},
 };
@@ -23,6 +23,7 @@ use std::{
         Arc, Weak,
     },
     thread,
+    time::Instant,
 };
 use wm_core::auto_fit_policy::{DisplayState, NewWindowOrigin};
 
@@ -35,6 +36,8 @@ pub enum Trial {
 pub type Row = super::menu::Row<ObservedWindow>;
 
 pub enum Notice {
+    Menu(Instant, u64, Vec<Exception>),
+    ExceptionStatus(&'static str),
     State(Vec<Row>, bool, bool, bool),
     TrialQuestion(String),
     TrialStatus(&'static str),
@@ -60,6 +63,8 @@ struct NewWindow {
 }
 
 enum Message {
+    Menu(Instant, u64),
+    Exception(Exception),
     New(NewWindow),
     Gone(ObservedWindow),
     Choices,
@@ -172,7 +177,7 @@ impl Controller {
                     let automatic = matches!(event, Message::New(_));
                     if let Err(e) = state.dispatch(event) {
                         if automatic {
-                            state.report_automatic(e.into(), None);
+                            state.report_automatic(e.into(), None, None);
                         } else {
                             (state.notify)(Notice::Problem(e));
                         }
@@ -193,6 +198,13 @@ impl Controller {
         // 排队中的事件不能越过取消、暂停或重新授权。
         self.generation.fetch_add(1, Ordering::AcqRel);
         let _ = self.tx.send(msg);
+    }
+    pub fn menu(&self, at: Instant) {
+        // 只读菜单不变更授权代次，也不打断正在执行的操作。
+        let _ = self.tx.send(Message::Menu(at, self.generation()));
+    }
+    pub fn exception(&self, choice: Exception) {
+        self.send(Message::Exception(choice));
     }
     pub fn choices(&self) {
         self.send(Message::Choices);
@@ -273,8 +285,30 @@ struct State {
     pending: Option<Pending>,
 }
 
+fn public_apps(root: &std::path::Path) -> impl Fn(&str) -> bool {
+    use crate::process_privacy::{evaluate_privacy_check, PrivacyCheckVerdict, ProcessNameQuery};
+    let private = target::exclusions(root);
+    move |name| {
+        private.as_ref().is_ok_and(|apps| {
+            evaluate_privacy_check(
+                &ProcessNameQuery::Resolved {
+                    executable_name: name.to_owned(),
+                },
+                apps,
+            ) == PrivacyCheckVerdict::Allowed
+        })
+    }
+}
+
 impl State {
-    fn report_automatic(&mut self, status: String, details: Option<(&str, String)>) {
+    fn report_automatic(
+        &mut self,
+        status: String,
+        details: Option<(&str, String)>,
+        general_key: Option<&str>,
+    ) {
+        self.scope
+            .judged(general_key.zip(details.as_ref().map(|(name, _)| *name)));
         let latest = self.recent.replace(status, details);
         (self.notify)(Notice::Automatic(latest));
     }
@@ -387,6 +421,13 @@ impl State {
     fn dispatch(&mut self, msg: Message) -> Result<(), &'static str> {
         match msg {
             Message::New(n) => return self.opened(n),
+            Message::Menu(at, asked) => {
+                if asked == self.accepted && self.pending.is_none() {
+                    let actions = self.scope.actions(&self.layouts, public_apps(&self.root));
+                    (self.notify)(Notice::Menu(at, asked, actions));
+                }
+                return Ok(());
+            }
             Message::Gone(w) => {
                 self.remove_undo(w);
                 return Ok(());
@@ -398,6 +439,23 @@ impl State {
             _ => self.accepted = self.accepted.wrapping_add(1),
         }
         match msg {
+            Message::Exception(action) => {
+                let restore = action.restore;
+                let public = public_apps(&self.root);
+                let changed = self.pending.is_none()
+                    && !self.paused
+                    && self.generation.load(Ordering::Acquire) == self.accepted
+                    && self
+                        .scope
+                        .choose(action, &self.layouts, public, monotonic_ms());
+                (self.notify)(Notice::ExceptionStatus(if !changed {
+                    "最近结果或设置已变化，请重新打开托盘菜单。"
+                } else if restore {
+                    "已恢复。从这款应用的下一个新窗口开始判断。"
+                } else {
+                    "本次运行将跳过这款应用的新窗口。可在托盘菜单恢复。"
+                }));
+            }
             Message::Choices => {
                 self.choices = target::choices(&self.root);
                 if self.choices.is_empty() {

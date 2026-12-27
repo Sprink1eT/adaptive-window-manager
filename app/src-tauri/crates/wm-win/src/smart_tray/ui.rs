@@ -11,6 +11,7 @@ use super::{
     feedback, key_page,
     menu::{self, Action},
     recent::Opening,
+    scope::Exception,
     target::foreground,
     tray,
     trials::Choice,
@@ -23,6 +24,7 @@ use options::{CHECK_MINIMUM, LESS_RESIZE, TRIAL_HINT, USE_TRIAL};
 use std::{
     cell::{Cell, RefCell},
     sync::mpsc::{self, Receiver},
+    time::Instant,
 };
 use windows::{
     core::{w, HSTRING},
@@ -58,6 +60,12 @@ const ITEM: i32 = 207;
 const TRAY: i32 = 208;
 pub(super) const STATUS: i32 = 205;
 const UPDATE: u32 = WM_APP + 10;
+// 三条自定义消息同属面板，重号会使托盘单击和右键悄悄落入编组回调。
+const _: () = {
+    assert!(UPDATE >= WM_APP && tray::CALLBACK >= WM_APP && groups::EVENT >= WM_APP);
+    assert!(UPDATE < 0xc000 && tray::CALLBACK < 0xc000 && groups::EVENT < 0xc000);
+    assert!(UPDATE != tray::CALLBACK && UPDATE != groups::EVENT && tray::CALLBACK != groups::EVENT);
+};
 
 thread_local! {
     static CONTROL:RefCell<Option<Controller>>=const{RefCell::new(None)};
@@ -68,6 +76,7 @@ thread_local! {
     static ACTIVE:Cell<bool>=const{Cell::new(false)};
     static STOPPING:Cell<bool>=const{Cell::new(false)};
     static ORIGIN:Cell<usize>=const{Cell::new(0)};
+    static MENU:Cell<Option<Instant>>=const{Cell::new(None)};
     static REQUEST:Cell<bool>=const{Cell::new(false)};
 }
 
@@ -234,6 +243,19 @@ unsafe fn update(hwnd: HWND, event: Notice) {
             let _ = DestroyWindow(hwnd);
         }
         _ if STOPPING.get() => {}
+        Notice::Menu(at, asked, actions) => {
+            if MENU.get() == Some(at)
+                && at.elapsed().as_millis() < 1000
+                && !REQUEST.get()
+                && generation() == Some(asked)
+                && ACTIVE.get()
+                && BROAD.get()
+            {
+                MENU.set(None);
+                popup(hwnd, true, actions);
+            }
+        }
+        Notice::ExceptionStatus(status) => text(hwnd, STATUS, status),
         Notice::Choices(names) => {
             let choice = if IsWindowVisible(hwnd).as_bool() {
                 modal::show(Some(hwnd), || tray::choose(hwnd, &names))
@@ -338,7 +360,6 @@ unsafe fn change_scope(hwnd: HWND) {
     } else {
         ""
     };
-    let generation = || CONTROL.with_borrow(|c| c.as_ref().map(Controller::generation));
     let asked = generation();
     if question(hwnd,&format!(
         "本次运行中，为所有符合条件的新窗口开启智能适配？\n\n\
@@ -422,6 +443,29 @@ unsafe fn command(hwnd: HWND, id: i32) {
     }
 }
 
+fn generation() -> Option<u64> {
+    CONTROL.with_borrow(|c| c.as_ref().map(Controller::generation))
+}
+
+unsafe fn popup(hwnd: HWND, ready: bool, actions: Vec<Exception>) {
+    let opened = generation();
+    let items =
+        ROWS.with_borrow(|rows| menu::items(rows, ACTIVE.get(), ready, BROAD.get(), actions));
+    let labels: Vec<_> = items.iter().map(|(label, _)| label).collect();
+    let picked = modal::show(Some(hwnd), || tray::choose(hwnd, &labels));
+    match menu::picked(items, picked, opened == generation()) {
+        Some(Action::Manage) => tray::show(hwnd),
+        Some(Action::Toggle) => command(hwnd, TOGGLE),
+        Some(Action::Exit) => command(hwnd, EXIT),
+        Some(Action::Exception(action)) => send(|c| c.exception(action)),
+        Some(Action::Trial(key, id)) => {
+            REQUEST.set(true);
+            send(|c| c.use_trial(key, Choice::Offer(id)));
+        }
+        None => {}
+    }
+}
+
 unsafe extern "system" fn proc(hwnd: HWND, event: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     let ready = !STOPPING.get() && !QUESTION.get() && !REQUEST.get();
     match event {
@@ -448,24 +492,12 @@ unsafe extern "system" fn proc(hwnd: HWND, event: u32, w: WPARAM, l: LPARAM) -> 
         tray::CALLBACK if !QUESTION.get() && w.0 == 1 => match l.0 as u32 {
             WM_LBUTTONUP => tray::show(hwnd),
             WM_RBUTTONUP if STOPPING.get() => tray::show(hwnd),
-            WM_RBUTTONUP => {
-                let generation = || CONTROL.with_borrow(|c| c.as_ref().map(Controller::generation));
-                let opened = generation();
-                let items =
-                    ROWS.with_borrow(|rows| menu::items(rows, ACTIVE.get(), ready, BROAD.get()));
-                let labels: Vec<_> = items.iter().map(|(label, _)| label).collect();
-                let picked = modal::show(Some(hwnd), || tray::choose(hwnd, &labels));
-                match menu::picked(items, picked, opened == generation()) {
-                    Some(Action::Manage) => tray::show(hwnd),
-                    Some(Action::Toggle) => command(hwnd, TOGGLE),
-                    Some(Action::Exit) => command(hwnd, EXIT),
-                    Some(Action::Trial(key, id)) => {
-                        REQUEST.set(true);
-                        send(|c| c.use_trial(key, Choice::Offer(id)));
-                    }
-                    None => {}
-                }
+            WM_RBUTTONUP if ready && ACTIVE.get() && BROAD.get() => {
+                let at = Instant::now();
+                MENU.set(Some(at));
+                send(|c| c.menu(at));
             }
+            WM_RBUTTONUP => popup(hwnd, ready, Vec::new()),
             _ => {}
         },
         e if tray::restart(e) && !STOPPING.get() => {
