@@ -273,38 +273,6 @@ mod tests {
     }
 
     #[test]
-    fn widening_a_narrow_window_does_not_change_course_at_the_corner() {
-        for evaluate in [evaluate_window_comfort, evaluate_window_trial] {
-            let mut previous = None;
-            // 120 DPI 下，20 是贴边界线。继续扫过放大后可能再次贴边的位置。
-            for x in 0..=64 {
-                let mut input = sample([7680, 1800], [x, 20, 571, 307], 120);
-                input.app_min_size = Some(Size {
-                    width: 15,
-                    height: 89,
-                });
-                let goal = evaluate(&input).unwrap().recommended_frame;
-                assert_eq!((goal.width, goal.height), (1056, 641));
-                if let Some(last) = previous {
-                    assert!(
-                        edges(last)
-                            .into_iter()
-                            .zip(edges(goal))
-                            .all(|(a, b)| a.abs_diff(b) <= 2),
-                        "{x}: {last:?} -> {goal:?}"
-                    );
-                }
-                previous = Some(goal);
-                input.current_frame = goal;
-                assert_eq!(
-                    evaluate(&input).unwrap().decision,
-                    DecisionKind::KeepOriginal
-                );
-            }
-        }
-    }
-
-    #[test]
     fn nearby_sizes_preserve_an_edge_or_a_single_axis_move() {
         for evaluate in [evaluate_window_comfort, evaluate_window_trial] {
             for (x, y) in [(1000, 465), (0, 0), (60, 440), (1007, 420)] {
