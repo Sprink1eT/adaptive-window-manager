@@ -197,6 +197,46 @@ mod tests {
     }
 
     #[test]
+    fn wide_windows_cross_the_keep_boundary_without_a_large_resize() {
+        for dpi in [96, 120, 144, 192] {
+            let px = |dip| dip * dpi as i32 / 96;
+            for evaluate in [evaluate_window_comfort, evaluate_window_trial] {
+                let mut previous = None;
+                // 扫过保持边界和两组满分参考换档的位置，避免把跳变推给下一个宽度。
+                for width in px(1191)..=px(1392) {
+                    let mut input = sample(
+                        [px(1920), px(1040)],
+                        [px(314), px(235), width, px(570)],
+                        dpi,
+                    );
+                    let frame = evaluate(&input).unwrap().recommended_frame;
+                    if dpi == 96 && matches!(width, 1291 | 1292) {
+                        assert_eq!(
+                            classify_readback(input.current_frame, frame),
+                            ReadbackVerdict::WithinTolerance
+                        );
+                    }
+                    if let Some(last) = previous {
+                        assert!(
+                            edges(last)
+                                .into_iter()
+                                .zip(edges(frame))
+                                .all(|(a, b)| a.abs_diff(b) <= px(32) as u32),
+                            "{dpi} DPI, {width}: {last:?} -> {frame:?}"
+                        );
+                    }
+                    previous = Some(frame);
+                    input.current_frame = frame;
+                    assert_eq!(
+                        evaluate(&input).unwrap().decision,
+                        DecisionKind::KeepOriginal
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn nearby_sizes_preserve_an_edge_or_a_single_axis_move() {
         for evaluate in [evaluate_window_comfort, evaluate_window_trial] {
             for (x, y) in [(1000, 465), (0, 0), (60, 440), (1007, 420)] {
