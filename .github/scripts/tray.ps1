@@ -485,6 +485,15 @@ public static class Target465 {
         var current=Bounds();
         if(!current.Equals(last)) { last=current; Changes++; }
     }
+    // 回答适窗的确认框后面板可以在前台。只核对同一个进程、线程和自建空窗，不再派发操作。
+    public static int[] ChoiceFrame(Process p,IntPtr h) {
+        if(!Isolated()||!StillHome(p,h))throw Refused();
+        var fg=GetForegroundWindow();
+        if(fg!=blank && fg!=h)throw Refused();
+        Sample();
+        if(Changes!=1 || DwmGetWindowAttribute(blank,9,out var v,Marshal.SizeOf<Rect>())!=0)throw Refused();
+        return new[]{v.x,v.y,v.r-v.x,v.b-v.y,last.x,last.y,last.r-last.x,last.b-last.y};
+    }
     public static int[] Frame() {
         Sample();
         if(!Isolated() || GetForegroundWindow()!=blank ||
@@ -913,7 +922,7 @@ try {
     Assert-Hint '本次运行只放大' $true
     [Target465]::Guard($child,$panel,211,$false)
     [Target465]::Guard($child,$panel,210,$false)
-    if (([Target465]::Frame() -join ' ') -cne ($roomy -join ' ')) { throw 'moved on confirmation' }
+    if (([Target465]::ChoiceFrame($child,$panel) -join ' ') -cne ($roomy -join ' ')) { throw 'moved on confirmation' }
     Close-Blank
     [Threading.Thread]::Sleep(650)
     $stage=630
