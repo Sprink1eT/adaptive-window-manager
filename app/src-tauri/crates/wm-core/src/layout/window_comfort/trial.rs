@@ -1,29 +1,20 @@
 //! 主动试调时可选的少改宽高策略。自动开窗与添加应用仍然使用原建议。
 use super::{
+    candidates::validate_and_prepare,
     evaluate_window_comfort, frame_inside_work_area,
     scoring::{full_visual_score, ideal_position, visual_scores},
-    work_area_margins, ComfortError, ComfortInput, ComfortResult, DecisionKind, DisplayConstraints,
-    Rect, Size,
+    ComfortError, ComfortInput, ComfortResult, DecisionKind, Rect, Size,
 };
 use crate::window_write::{classify_readback, ReadbackVerdict};
 
 /// 用于主动试调和只读对照。只细化起点在工作区内、符合应用下限的改尺寸建议。
 pub fn evaluate_window_trial(input: &ComfortInput) -> Result<ComfortResult, ComfortError> {
-    let mut result = evaluate_window_comfort(input)?;
-    if result.decision == DecisionKind::VisualSuggestionOnly
-        && input.display_constraints == DisplayConstraints::Unknown
-        && input.preference == Default::default()
-    {
-        if let Some(frame) = closer_frame(input, result.recommended_frame) {
-            result.recommended_frame = frame;
-            result.recommended_margins = work_area_margins(frame, input.work_area);
-        }
-    }
-    Ok(result)
+    let plan = validate_and_prepare(input)?;
+    Ok(super::scoring::evaluate_prepared(input, plan, true))
 }
 
-// 固定另一边，各项分数不降的区间交集连续。只在旧建议与原尺寸之间找最靠近原尺寸的一点。
-fn approach(start: i32, end: i32, accepts: impl Fn(i32) -> bool) -> i32 {
+// 从已通过检查的一端向另一端收窄。即使取整使得分波动，返回的点也已通过检查。
+pub(super) fn approach(start: i32, end: i32, accepts: impl Fn(i32) -> bool) -> i32 {
     let at = |step| start + (end - start).signum() * step;
     let (mut low, mut high) = (0, (end - start).abs());
     while low < high {
@@ -37,7 +28,7 @@ fn approach(start: i32, end: i32, accepts: impl Fn(i32) -> bool) -> i32 {
     at(low)
 }
 
-fn closer_frame(input: &ComfortInput, goal: Rect) -> Option<Rect> {
+pub(super) fn closer_frame(input: &ComfortInput, goal: Rect) -> Option<Rect> {
     let current = input.current_frame;
     let area = input.work_area;
     if !frame_inside_work_area(current, area)
@@ -85,29 +76,31 @@ fn closer_frame(input: &ComfortInput, goal: Rect) -> Option<Rect> {
 }
 
 fn full_score_frame(input: &ComfortInput, goal: Rect) -> Option<Rect> {
-    let current = input.current_frame;
-    let area = input.work_area;
-    let mut size = Size::of(goal);
-    if !full_visual_score(size, input) {
+    if !full_visual_score(Size::of(goal), input) {
         return None;
     }
-    // 先尽量保住原高度，再少改宽度。两端尺寸都合法，每步都必须保住各项满分。
+    let frame = closer_full_frame(input, input.current_frame, goal);
+    if Size::of(frame) == Size::of(goal) || Size::of(frame) == Size::of(input.current_frame) {
+        return None;
+    }
+    stable_frame(input, frame)
+}
+
+// 先尽量保住原高度，再少改宽度。两端尺寸都合法，每步都必须保住各项满分。
+pub(super) fn closer_full_frame(input: &ComfortInput, current: Rect, goal: Rect) -> Rect {
+    let mut size = Size::of(goal);
     size.height = approach(size.height, current.height, |height| {
         full_visual_score(Size { height, ..size }, input)
     });
     size.width = approach(size.width, current.width, |width| {
         full_visual_score(Size { width, ..size }, input)
     });
-    if size == Size::of(goal) || size == Size::of(current) {
-        return None;
-    }
-
-    // 不越过旧建议，也不向相反方向挪。用原算法确认完整外框已经稳定。
-    let mut frame = ideal_position(size, area, input.preference);
+    // 不越过旧建议，也不向相反方向挪。
+    let mut frame = ideal_position(size, input.work_area, input.preference);
     let between = |v: i32, a: i32, b: i32| v.clamp(a.min(b), a.max(b));
     frame.x = between(frame.x, current.x, goal.x);
     frame.y = between(frame.y, current.y, goal.y);
-    stable_frame(input, frame)
+    frame
 }
 
 fn stable_frame(input: &ComfortInput, frame: Rect) -> Option<Rect> {
@@ -126,7 +119,9 @@ fn stable_frame(input: &ComfortInput, frame: Rect) -> Option<Rect> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::layout::window_comfort::{EvidenceSufficiency, VerifiedDisplayConstraints};
+    use crate::layout::window_comfort::{
+        work_area_margins, DisplayConstraints, EvidenceSufficiency, VerifiedDisplayConstraints,
+    };
 
     fn sample([width, height]: [i32; 2], [x, y, w, h]: [i32; 4], dpi: u32) -> ComfortInput {
         ComfortInput {
@@ -146,6 +141,143 @@ mod tests {
             app_min_size: None,
             display_constraints: DisplayConstraints::Unknown,
             preference: Default::default(),
+        }
+    }
+
+    fn edges(r: Rect) -> [i32; 6] {
+        [r.x, r.y, r.x + r.width, r.y + r.height, r.width, r.height]
+    }
+
+    #[test]
+    fn nearby_sizes_do_not_jump_to_a_large_window() {
+        let floor = Size {
+            width: 896,
+            height: 570,
+        };
+        for evaluate in [evaluate_window_comfort, evaluate_window_trial] {
+            for (centered, y, min) in [
+                (true, 178, None),
+                (false, 178, None),
+                (true, 235, Some(floor)),
+            ] {
+                let mut previous = None;
+                for width in 832..=960 {
+                    let x = if centered { (1920 - width) / 2 } else { 512 };
+                    let mut input = sample([1920, 1040], [x, y, width, 570], 96);
+                    input.app_min_size = min;
+                    let frame = evaluate(&input).unwrap().recommended_frame;
+                    if let Some(min) = min {
+                        assert!(min.fits(Size::of(frame)));
+                    }
+                    if let Some(last) = previous {
+                        assert!(
+                            edges(last)
+                                .into_iter()
+                                .zip(edges(frame))
+                                .all(|(a, b)| a.abs_diff(b) <= 4),
+                            "{width}: {last:?} -> {frame:?}"
+                        );
+                    }
+                    previous = Some(frame);
+                    if width == 896 || width == 897 {
+                        assert_eq!(
+                            classify_readback(input.current_frame, frame),
+                            ReadbackVerdict::WithinTolerance,
+                            "{width}: {frame:?}"
+                        );
+                    }
+                    input.current_frame = frame;
+                    assert_eq!(
+                        evaluate(&input).unwrap().decision,
+                        DecisionKind::KeepOriginal
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn nearby_sizes_preserve_an_edge_or_a_single_axis_move() {
+        for evaluate in [evaluate_window_comfort, evaluate_window_trial] {
+            for (x, y) in [(1000, 465), (0, 0), (60, 440), (1007, 420)] {
+                let mut previous = None;
+                for width in 796..=996.min(1920 - x) {
+                    let mut input = sample([1920, 1040], [x, y, width, 570], 96);
+                    let frame = evaluate(&input).unwrap().recommended_frame;
+                    if let Some(last) = previous {
+                        let limit = if width == 897 { 4 } else { 24 };
+                        assert!(
+                            edges(last)
+                                .into_iter()
+                                .zip(edges(frame))
+                                .all(|(a, b)| a.abs_diff(b) <= limit),
+                            "{x},{y} at {width}: {last:?} -> {frame:?}"
+                        );
+                    }
+                    previous = Some(frame);
+                    input.current_frame = frame;
+                    assert_eq!(
+                        evaluate(&input).unwrap().decision,
+                        DecisionKind::KeepOriginal
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn one_pixel_near_an_edge_does_not_switch_the_axis_of_a_large_move() {
+        for evaluate in [evaluate_window_comfort, evaluate_window_trial] {
+            for (a, b) in [
+                ([1006, 420, 895, 570], [1007, 420, 895, 570]),
+                ([1007, 420, 895, 570], [1007, 420, 895, 571]),
+                ([1000, 465, 878, 566], [1000, 465, 878, 567]),
+            ] {
+                let [first, next] = [a, b].map(|r| {
+                    let mut input = sample([1920, 1040], r, 96);
+                    input.current_frame = evaluate(&input).unwrap().recommended_frame;
+                    assert_eq!(
+                        evaluate(&input).unwrap().decision,
+                        DecisionKind::KeepOriginal
+                    );
+                    input.current_frame
+                });
+                assert!(
+                    edges(first)
+                        .into_iter()
+                        .zip(edges(next))
+                        .all(|(x, y)| x.abs_diff(y) <= 8),
+                    "{a:?} -> {b:?}: {first:?} -> {next:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn growing_less_does_not_move_farther() {
+        let input = sample([1410, 1410], [20, 66, 535, 172], 120);
+        let base = evaluate_window_comfort(&input).unwrap().recommended_frame;
+        let trial = evaluate_window_trial(&input).unwrap().recommended_frame;
+        assert!(trial.height < base.height);
+        assert!((20..=base.x).contains(&trial.x));
+        assert!((66..=base.y).contains(&trial.y));
+    }
+
+    #[test]
+    fn growth_keeps_small_windows_useful_and_stops_after_rounding() {
+        for evaluate in [evaluate_window_comfort, evaluate_window_trial] {
+            let small = sample([1920, 1040], [300, 200, 360, 280], 96);
+            let frame = evaluate(&small).unwrap().recommended_frame;
+            assert!(frame.width >= 720 && frame.height >= 560);
+            assert!(frame_inside_work_area(frame, small.work_area));
+
+            // 直接把走到保持区的距离翻倍会给出 680 × 347，比例取整后仍要再动一次。
+            let mut input = sample([1280, 676], [532, 1, 678, 346], 96);
+            input.current_frame = evaluate(&input).unwrap().recommended_frame;
+            assert_eq!(
+                evaluate(&input).unwrap().decision,
+                DecisionKind::KeepOriginal
+            );
         }
     }
 

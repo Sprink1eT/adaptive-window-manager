@@ -1,0 +1,159 @@
+//! 仅凭外框且有满分参考时，越接近保持区，越少继续放大。
+
+use super::super::trial::{approach, closer_full_frame};
+use super::{
+    balanced_position, choose_position, logical_to_px, score_size, CandidateSize, ComfortInput,
+    Rect, Size, FULL_VISUAL_SCORE, MIN_MOVE_DIPS, MIN_SIZE_GAIN,
+};
+use crate::window_write::READBACK_TOLERANCE_PX;
+
+// 同分时可能随一像素切换目标。只有全部满分参考都要求放大两轴，才有共同余量。
+fn growth_room(start: Size, references: &[CandidateSize]) -> i32 {
+    references
+        .iter()
+        .map(|c| (c.size.width - start.width).min(c.size.height - start.height))
+        .min()
+        .unwrap_or(0)
+        .max(0)
+}
+
+fn first_leg(start: Size, middle: Rect) -> i32 {
+    (middle.width - start.width).max(middle.height - start.height)
+}
+
+// 无论是只调位置，还是放大后的中间尺寸，复算都应使用同一条位置平衡带。
+pub(super) fn position_slack(
+    input: &ComfortInput,
+    size: Size,
+    score: i32,
+    references: &[CandidateSize],
+) -> i32 {
+    let gap = (FULL_VISUAL_SCORE - score).clamp(0, MIN_SIZE_GAIN);
+    let room = growth_room(size, references);
+    if room == 0 || gap == 0 {
+        return 0;
+    }
+    // 沿用放大时的两段路径。任一档位的第一段接近两倍共同余量时，
+    // 都应逐渐恢复原位置规则，避免在改一条边或混合增减的分界处突然换位。
+    let origin = Rect {
+        width: size.width,
+        height: size.height,
+        ..input.work_area
+    };
+    let longest = references
+        .iter()
+        .map(|c| {
+            let goal = Rect {
+                width: c.size.width,
+                height: c.size.height,
+                ..origin
+            };
+            first_leg(size, closer_full_frame(input, origin, goal))
+        })
+        .max()
+        .unwrap_or(0);
+    let available = (room.saturating_mul(2) - longest).clamp(0, room);
+    // 越接近满分，越少额外留白。计算乘积时加宽，最终余量限于物理像素范围。
+    let slack = 2 * i64::from(available) * i64::from(gap) / i64::from(MIN_SIZE_GAIN);
+    slack.min(i64::from(i32::MAX)) as i32
+}
+
+pub(super) fn ease(
+    input: &ComfortInput,
+    start: Size,
+    references: &[CandidateSize],
+    base: Rect,
+    goal: Rect,
+) -> Rect {
+    let room = growth_room(start, references);
+    if room == 0 {
+        return goal;
+    }
+
+    let area = input.work_area;
+    let current = input.current_frame;
+    let origin = Rect {
+        x: current.x.clamp(area.x, area.x + area.width - start.width),
+        y: current.y.clamp(area.y, area.y + area.height - start.height),
+        width: start.width,
+        height: start.height,
+    };
+    // 前半段共同接近少改方案，后半段才走向各自的目标。起点未满分，第一段必有长度。
+    let middle = closer_full_frame(input, origin, base);
+    let length = first_leg(start, middle);
+
+    let at = |from: Rect, to: Rect, step: i64| {
+        let n = i64::from(length);
+        let lerp = |a: i32, b: i32| {
+            let d = i64::from(b) - i64::from(a);
+            a + ((d * step + d.signum() * n / 2) / n) as i32
+        };
+        Rect {
+            x: lerp(from.x, to.x),
+            y: lerp(from.y, to.y),
+            width: lerp(from.width, to.width),
+            height: lerp(from.height, to.height),
+        }
+    };
+
+    // 外观参考不随起点变化。合法中间点复算时自己就是最近项，距满分不到一次触发量即可停住。
+    let score = |frame| {
+        score_size(
+            Size::of(frame),
+            Size::of(area),
+            input.dpi,
+            None,
+            input.preference,
+        )
+    };
+    let first = approach(length, 0, |step| {
+        FULL_VISUAL_SCORE - score(at(origin, middle, step.into())) < MIN_SIZE_GAIN
+    });
+    // 进入保持区后再走同样远。两轴共同的放大余量不足时，逐渐恢复原目标。
+    let advance = 2 * i64::from(first.max(length - room.saturating_mul(2)));
+    let mut frame = if advance <= i64::from(READBACK_TOLERANCE_PX) {
+        // 仅有读回容差内的尺寸变化时，从原位置判断是否需要平移。
+        Rect {
+            x: origin.x,
+            y: origin.y,
+            ..at(origin, middle, first.into())
+        }
+    } else if advance < i64::from(length) {
+        at(origin, middle, advance)
+    } else {
+        at(middle, goal, advance - i64::from(length))
+    };
+    if frame == goal {
+        return goal;
+    }
+    // 逻辑像素取整可能让比例分暂时回落，退回搜索时已核实的点。
+    let mut frame_score = score(frame);
+    if FULL_VISUAL_SCORE - frame_score >= MIN_SIZE_GAIN {
+        frame = at(origin, middle, first.into());
+        frame_score = score(frame);
+    }
+    let slack = position_slack(input, Size::of(frame), frame_score, references);
+    settle_position(input, frame, slack)
+}
+
+fn settle_position(input: &ComfortInput, frame: Rect, slack: i32) -> Rect {
+    // 两轴一起靠近，较近的一轴进入稳定范围即停，避免在贴角处突然换轴。
+    let near = balanced_position(frame, input.work_area);
+    let dx = near.x - frame.x;
+    let dy = near.y - frame.y;
+    let limit = (logical_to_px(MIN_MOVE_DIPS, input.dpi) - 1).saturating_add(slack);
+    let shift = (dx.abs().min(dy.abs()) - limit).max(0);
+    let frame = Rect {
+        x: frame.x + shift * dx.signum(),
+        y: frame.y + shift * dy.signum(),
+        ..frame
+    };
+    choose_position(
+        &ComfortInput {
+            current_frame: frame,
+            ..input.clone()
+        },
+        Size::of(frame),
+        slack,
+    )
+}
