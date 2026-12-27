@@ -1,28 +1,29 @@
 //! 快捷键页仅处理适窗自己的三个输入框，无键盘监听。预设先填入草稿，用户保存才切换。
 use super::{
-    keys::{self, Profile, Shortcuts, ACTIONS, PRESETS},
+    keys::{self, Profile, Shortcuts, PRESETS},
     rules,
     ui::text,
 };
-use std::{cell::RefCell, path::PathBuf};
-use windows::{
-    core::{w, PCWSTR},
-    Win32::{
-        Foundation::HWND,
-        Graphics::Gdi::HFONT,
-        UI::{Input::KeyboardAndMouse::SetFocus, WindowsAndMessaging::*},
-    },
+use std::{
+    cell::{Cell, RefCell},
+    path::PathBuf,
+};
+use windows::Win32::{
+    Foundation::HWND,
+    Graphics::Gdi::InvalidateRect,
+    UI::{Input::KeyboardAndMouse::SetFocus, WindowsAndMessaging::*},
 };
 
-const FIELDS: [i32; 3] = [310, 311, 312];
+pub(super) const FIELDS: [i32; 3] = [310, 311, 312];
 pub(super) const STATUS: i32 = 313;
-const NUMBERS: i32 = 314;
-const LETTERS: i32 = 315;
-const SAVE: i32 = 316;
-const BACK: i32 = 317;
-const SUMMARY: i32 = 4;
+pub(super) const NUMBERS: i32 = 314;
+pub(super) const LETTERS: i32 = 315;
+pub(super) const SAVE: i32 = 316;
+pub(super) const BACK: i32 = 317;
+pub(super) const SUMMARY: i32 = 4;
 pub const OPEN: i32 = 209;
 thread_local! {
+    static PRESET:Cell<Option<i32>>=const{Cell::new(None)};
     static REG:RefCell<Option<Shortcuts>>=const{RefCell::new(None)};
 }
 fn active() -> Option<Profile> {
@@ -74,9 +75,11 @@ unsafe fn fill(hwnd: HWND, profile: Profile) {
         text(hwnd, id, &label);
     }
 }
+pub(super) fn names() -> Option<[String; 3]> {
+    active().map(keys::names)
+}
 unsafe fn summary(hwnd: HWND) {
-    if let Some(profile) = active() {
-        let [fit, add, undo] = keys::names(profile);
+    if let Some([fit, add, undo]) = names() {
         text(
             hwnd,
             SUMMARY,
@@ -91,73 +94,45 @@ unsafe fn summary(hwnd: HWND) {
     }
 }
 unsafe fn page(hwnd: HWND, editing: bool) {
-    let visibility = |id, on| {
-        if let Ok(ctrl) = GetDlgItem(hwnd, id) {
-            let _ = ShowWindow(ctrl, if on { SW_SHOW } else { SW_HIDE });
-        }
-    };
-    for id in (1..=super::ui::RECENT_RESULT).chain(201..=OPEN) {
-        visibility(id, !editing);
-    }
-    visibility(super::ui::LESS_RESIZE, !editing);
-    visibility(super::ui::CHECK_MINIMUM, !editing);
-    visibility(super::ui::USE_TRIAL, !editing);
-    visibility(super::ui::TRIAL_HINT, !editing);
-    for id in 300..=BACK {
-        visibility(id, editing);
-    }
+    super::ui::switch_page(hwnd, editing);
     if let Ok(ctrl) = GetDlgItem(hwnd, if editing { FIELDS[0] } else { OPEN }) {
         let _ = SetFocus(ctrl);
     }
 }
-pub unsafe fn setup(
-    hwnd: HWND,
-    body: HFONT,
-    heading: HFONT,
-    child: impl Fn(PCWSTR, &str, i32, [i32; 4], WINDOW_STYLE, HFONT) -> Result<(), &'static str>,
-) -> Result<(), &'static str> {
-    let button = |s: &str, id, b| child(w!("BUTTON"), s, id, b, WS_TABSTOP, body);
-    let label = |s: &str, id, b| child(w!("STATIC"), s, id, b, WINDOW_STYLE(0x80), body);
-    button("快捷键…", OPEN, [364, 20, 108, 36])?;
-    child(
-        w!("STATIC"),
-        "快捷键",
-        300,
-        [26, 20, 290, 40],
-        WINDOW_STYLE(0x80),
-        heading,
-    )?;
-    button("返回应用管理", BACK, [458, 20, 154, 36])?;
-    label(
-        "选一套预设，或直接编辑下方的文字。保存后立即生效。",
-        301,
-        [28, 70, 580, 26],
-    )?;
-    button(
-        "数字行    Ctrl + Alt + 7 / 8 / 9",
-        NUMBERS,
-        [28, 107, 278, 40],
-    )?;
-    button(
-        "字母区    Ctrl + Alt + Shift + J / K / L",
-        LETTERS,
-        [316, 107, 296, 40],
-    )?;
-    for (i, id) in FIELDS.into_iter().enumerate() {
-        let y = 168 + 46 * i as i32;
-        label(ACTIONS[i], 302 + i as i32, [30, y + 5, 150, 27])?;
-        child(
-            w!("EDIT"),
-            "",
-            id,
-            [170, y, 442, 33],
-            WS_TABSTOP | WS_BORDER | WINDOW_STYLE(ES_AUTOHSCROLL as u32),
-            body,
-        )?;
+pub(super) fn selected(id: i32) -> bool {
+    PRESET.get() == Some(id)
+}
+
+// 只比对这三个输入框的草稿。切换预设或自行输入都不会注册快捷键。
+pub(super) unsafe fn edited(hwnd: HWND) {
+    let profile = draft(hwnd).ok();
+    let next = [NUMBERS, LETTERS]
+        .into_iter()
+        .zip(PRESETS)
+        .find_map(|(id, preset)| {
+            profile
+                .filter(|p| Some(*p) == keys::parse(preset).ok())
+                .map(|_| id)
+        });
+    if PRESET.replace(next) != next {
+        for id in [NUMBERS, LETTERS] {
+            if let Ok(ctrl) = GetDlgItem(hwnd, id) {
+                let _ = InvalidateRect(ctrl, None, false);
+            }
+        }
     }
-    label("请键入组合名称，如 Ctrl+Alt+7。数字取键盘上方一排。\n可检查全局占用。与应用内部快捷键或 AltGr 输入冲突时，请换另一套。",305,[28,315,584,54])?;
-    label("", STATUS, [28, 380, 584, 50])?;
-    button("保存并启用", SAVE, [450, 432, 162, 38])?;
+    text(hwnd, STATUS, draft_status(profile, active()));
+}
+
+fn draft_status(draft: Option<Profile>, live: Option<Profile>) -> &'static str {
+    match live {
+        None => "快捷键尚未启用。返回时保留草稿，保存后生效。",
+        Some(profile) if Some(profile) == draft => "当前组合已生效。",
+        Some(_) => "更改尚未保存。返回应用管理会放弃更改。",
+    }
+}
+
+pub unsafe fn setup(hwnd: HWND) {
     let mut reg = Shortcuts::new(hwnd);
     let result = read().and_then(|p| {
         fill(hwnd, p);
@@ -169,7 +144,6 @@ pub unsafe fn setup(
     if let Err(e) = result {
         text(hwnd, STATUS, &e);
     }
-    Ok(())
 }
 
 pub unsafe fn command(hwnd: HWND, id: i32) {
@@ -200,6 +174,7 @@ pub unsafe fn command(hwnd: HWND, id: i32) {
                 })
             });
             summary(hwnd);
+            super::ui::badge(hwnd);
             match result {
                 Ok(()) => {
                     page(hwnd, false);
@@ -213,5 +188,20 @@ pub unsafe fn command(hwnd: HWND, id: i32) {
             }
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_returning_to_live_shortcuts_discards_the_draft() {
+        let first = keys::parse(PRESETS[0]).ok();
+        let second = keys::parse(PRESETS[1]).ok();
+        assert!(draft_status(None, None).contains("保留草稿"));
+        assert!(draft_status(first, None).contains("保留草稿"));
+        assert!(draft_status(second, first).contains("放弃"));
+        assert!(draft_status(first, first).contains("已生效"));
     }
 }

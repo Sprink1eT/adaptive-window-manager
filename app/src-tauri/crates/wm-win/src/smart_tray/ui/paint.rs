@@ -1,0 +1,356 @@
+//! 只替换标准控件的客户区绘制。键盘、鼠标捕获、复选状态、滚动和通知都由原生控件处理。
+mod widgets;
+
+use super::{
+    layout::{fonts, view},
+    surface::{blend, inset, Box4, Color, Mark, Surface},
+    *,
+};
+use windows::Win32::{
+    Foundation::{COLORREF, SIZE},
+    UI::{
+        Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW},
+        Input::KeyboardAndMouse::{
+            GetFocus, IsWindowEnabled, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+        },
+        Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
+    },
+};
+
+#[derive(Copy, Clone)]
+struct Palette {
+    paper: Color,
+    base: Color,
+    ink: Color,
+    quiet: Color,
+    edge: Color,
+    focus: Color,
+    link: Color,
+    on: Color,
+    disabled: Color,
+    high: bool,
+}
+
+// 与 tokens.ts 的浅色外壳、贴签和墨色主按钮共用色值。
+const LIGHT: Palette = Palette {
+    paper: 0xffffff,
+    base: 0xf6f5f1,
+    ink: 0x1c1b19,
+    quiet: 0x6a665e,
+    edge: 0xe2dfd7,
+    focus: 0x3973aa,
+    link: 0x265c90,
+    on: 0xffffff,
+    disabled: 0x8a8985,
+    high: false,
+};
+
+thread_local! {
+    static THEME:Cell<Palette>=const{Cell::new(LIGHT)};
+    static HOT:Cell<(i32,isize)>=const{Cell::new((0,-1))};
+}
+
+fn bgr(rgb: u32) -> u32 {
+    rgb.swap_bytes() >> 8
+}
+
+pub(super) unsafe fn theme() {
+    let mut contrast = HIGHCONTRASTW {
+        cbSize: size_of::<HIGHCONTRASTW>() as u32,
+        ..Default::default()
+    };
+    let high = SystemParametersInfoW(
+        SPI_GETHIGHCONTRAST,
+        contrast.cbSize,
+        Some(std::ptr::from_mut(&mut contrast).cast()),
+        Default::default(),
+    )
+    .is_ok()
+        && contrast.dwFlags.contains(HCF_HIGHCONTRASTON);
+    THEME.set(if high {
+        let sys = |i| bgr(GetSysColor(i));
+        let ink = sys(COLOR_WINDOWTEXT);
+        let paper = sys(COLOR_WINDOW);
+        Palette {
+            paper,
+            base: paper,
+            ink,
+            quiet: ink,
+            edge: ink,
+            focus: sys(COLOR_HIGHLIGHT),
+            link: ink,
+            on: sys(COLOR_HIGHLIGHTTEXT),
+            disabled: sys(COLOR_GRAYTEXT),
+            high: true,
+        }
+    } else {
+        LIGHT
+    });
+}
+
+pub(super) fn outer(id: i32) -> bool {
+    matches!(
+        id,
+        0 | 1
+            | STATUS
+            | BADGE
+            | TOGGLE
+            | key_page::OPEN
+            | key_page::SUMMARY
+            | TRAY
+            | EXIT
+            | 300
+            | 301
+            | key_page::BACK
+            | key_page::STATUS
+            | key_page::SAVE
+    )
+}
+
+fn background(id: i32, p: Palette) -> Color {
+    if outer(id) {
+        p.base
+    } else {
+        p.paper
+    }
+}
+
+pub(super) unsafe fn colors(dc: HDC, ctrl: HWND) -> LRESULT {
+    let p = THEME.get();
+    let id = GetDlgCtrlID(ctrl);
+    let ink = match id {
+        5 | TRIAL_HINT => p.link,
+        COMPARISON | key_page::SUMMARY | GUIDE | COUNT | SCOPE | RECENT_APP | 301 | 305 => p.quiet,
+        _ => p.ink,
+    };
+    let bg = COLORREF(bgr(background(id, p)));
+    SetBkMode(dc, OPAQUE);
+    SetBkColor(dc, bg);
+    SetTextColor(dc, COLORREF(bgr(ink)));
+    SetDCBrushColor(dc, bg);
+    LRESULT(GetStockObject(DC_BRUSH).0 as isize)
+}
+
+pub(super) unsafe fn hook(ctrl: HWND) -> bool {
+    SetWindowSubclass(ctrl, Some(child), 1, 0).as_bool()
+}
+
+unsafe fn invalidate(hwnd: HWND, id: i32) {
+    if key_page::FIELDS.contains(&id) {
+        if let Ok(parent) = GetParent(hwnd) {
+            let _ = InvalidateRect(parent, None, false);
+        }
+    } else {
+        let _ = InvalidateRect(hwnd, None, false);
+    }
+}
+
+unsafe extern "system" fn child(
+    hwnd: HWND,
+    event: u32,
+    w: WPARAM,
+    l: LPARAM,
+    uid: usize,
+    _: usize,
+) -> LRESULT {
+    const WM_MOUSELEAVE: u32 = 0x02a3;
+    let id = GetDlgCtrlID(hwnd);
+    let edit = key_page::FIELDS.contains(&id);
+    match event {
+        WM_PAINT | WM_PRINTCLIENT if !edit => return render(hwnd, event, w, id),
+        WM_ERASEBKGND if !edit => return LRESULT(1),
+        WM_MOUSEMOVE => {
+            let hit = if id == LIST {
+                SendMessageW(hwnd, LB_ITEMFROMPOINT, WPARAM(0), l).0
+            } else {
+                0
+            };
+            if HOT.get() != (id, hit) {
+                let mut track = TRACKMOUSEEVENT {
+                    cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: hwnd,
+                    ..Default::default()
+                };
+                if TrackMouseEvent(&mut track).is_ok() {
+                    HOT.set((id, hit));
+                    invalidate(hwnd, id);
+                }
+            }
+        }
+        WM_MOUSELEAVE | WM_NCDESTROY | WM_SHOWWINDOW => {
+            if HOT.get().0 == id {
+                HOT.set((0, -1));
+                invalidate(hwnd, id);
+            }
+            if event == WM_NCDESTROY {
+                let _ = RemoveWindowSubclass(hwnd, Some(child), uid);
+            }
+        }
+        _ => {}
+    }
+    let scrolled = id == LIST
+        && matches!(
+            event,
+            WM_VSCROLL
+                | WM_MOUSEWHEEL
+                | LB_SETTOPINDEX
+                | LB_SETCURSEL
+                | LB_SETITEMHEIGHT
+                | WM_KEYDOWN
+        );
+    if (scrolled || (id == LIST && event == LB_RESETCONTENT)) && HOT.get().0 == LIST {
+        HOT.set((0, -1));
+    }
+    let result = DefSubclassProc(hwnd, event, w, l);
+    if scrolled {
+        if let Ok(parent) = GetParent(hwnd) {
+            refresh_buttons(parent);
+        }
+    }
+    // 经典主题可能直接向 DC 画出按下或焦点，等原控件完成状态转换后再刷新。
+    if matches!(event, WM_SETFOCUS | WM_KILLFOCUS | WM_ENABLE)
+        || (!edit
+            && matches!(
+                event,
+                WM_SETTEXT
+                    | BM_SETSTATE
+                    | BM_SETCHECK
+                    | WM_LBUTTONDOWN
+                    | WM_LBUTTONUP
+                    | WM_CAPTURECHANGED
+                    | WM_KEYDOWN
+                    | WM_KEYUP
+                    | WM_CHAR
+                    | LB_SETCURSEL
+                    | LB_SETTOPINDEX
+                    | WM_MOUSEWHEEL
+                    | WM_VSCROLL
+            ))
+    {
+        invalidate(hwnd, id);
+    }
+    result
+}
+
+struct Line {
+    text: Vec<u16>,
+    font: HFONT,
+    rect: Box4,
+    ink: Color,
+    align: DRAW_TEXT_FORMAT,
+}
+
+struct Page {
+    sheet: Surface,
+    lines: Vec<Line>,
+    palette: Palette,
+}
+
+impl Page {
+    fn label(&mut self, s: &str, font: HFONT, rect: Box4, ink: Color, align: DRAW_TEXT_FORMAT) {
+        self.lines.push(Line {
+            text: s.encode_utf16().collect(),
+            font,
+            rect,
+            ink,
+            align,
+        });
+    }
+
+    unsafe fn flush(&mut self, dst: HDC) {
+        let (w, h) = (self.sheet.width, self.sheet.height);
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let dc = CreateCompatibleDC(dst);
+        let bitmap = CreateCompatibleBitmap(dst, w, h);
+        let old = SelectObject(dc, bitmap);
+        let out = if old.is_invalid() { dst } else { dc };
+        let state = SaveDC(out);
+        SetDIBitsToDevice(
+            out,
+            0,
+            0,
+            w as u32,
+            h as u32,
+            0,
+            0,
+            0,
+            h as u32,
+            self.sheet.pixels.as_ptr().cast(),
+            &info,
+            DIB_RGB_COLORS,
+        );
+        SetBkMode(out, TRANSPARENT);
+        for line in &mut self.lines {
+            SelectObject(out, line.font);
+            SetTextColor(out, COLORREF(bgr(line.ink)));
+            let [x, y, width, height] = line.rect;
+            let mut rect = RECT {
+                left: x,
+                top: y,
+                right: x + width,
+                bottom: y + height,
+            };
+            DrawTextW(
+                out,
+                &mut line.text,
+                &mut rect,
+                if line.align == DT_WORDBREAK {
+                    DT_WORDBREAK | DT_NOPREFIX
+                } else {
+                    DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX | line.align
+                },
+            );
+        }
+        let _ = RestoreDC(out, state);
+        if !old.is_invalid() {
+            let _ = BitBlt(dst, 0, 0, w, h, dc, 0, 0, SRCCOPY);
+            SelectObject(dc, old);
+        }
+        let _ = DeleteDC(dc);
+        let _ = DeleteObject(bitmap);
+    }
+}
+
+pub(super) unsafe fn render(hwnd: HWND, event: u32, w: WPARAM, id: i32) -> LRESULT {
+    let mut ps = PAINTSTRUCT::default();
+    let dc = if event == WM_PAINT {
+        BeginPaint(hwnd, &mut ps)
+    } else {
+        HDC(w.0 as _)
+    };
+    let mut r = RECT::default();
+    if !dc.is_invalid() && GetClientRect(hwnd, &mut r).is_ok() && r.right > 0 && r.bottom > 0 {
+        let palette = THEME.get();
+        let mut page = Page {
+            sheet: Surface::new(r.right, r.bottom, background(id, palette)),
+            lines: Vec::new(),
+            palette,
+        };
+        if outer(id) && !palette.high {
+            let (offset, width) = view().offset(id);
+            page.sheet.wash(offset, width);
+        }
+        match id {
+            0 => page.shell(hwnd),
+            LIST => page.rows(hwnd),
+            _ => page.control(hwnd, id, dc),
+        }
+        page.flush(dc);
+    }
+    if event == WM_PAINT {
+        let _ = EndPaint(hwnd, &ps);
+    }
+    LRESULT(0)
+}
