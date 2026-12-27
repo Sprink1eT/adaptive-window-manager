@@ -1,4 +1,6 @@
 //! 下限仅用于本次缩小。双选的主动试调及用户确认的本次试调方案可以重算，原授权仍只否决。
+#[cfg(test)]
+mod bounds;
 #[cfg(windows)]
 mod native;
 #[cfg(windows)]
