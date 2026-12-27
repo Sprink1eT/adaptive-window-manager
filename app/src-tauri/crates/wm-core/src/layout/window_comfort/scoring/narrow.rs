@@ -2,8 +2,8 @@
 
 use super::{
     choose_position, ideal_position, logical_to_px, score_size, work_area_margins, CandidateSize,
-    ComfortInput, Rect, Size, EDGE_CRAMP_DIPS, MAX_HEIGHT_DIP, MAX_RATIO_MILLI, MAX_WIDTH_DIP,
-    MIN_SIZE_GAIN, MIN_WIDTH_DIP,
+    ComfortInput, Rect, Size, EDGE_CRAMP_DIPS, MAX_RATIO_MILLI, MAX_WIDTH_DIP, MIN_SIZE_GAIN,
+    MIN_WIDTH_DIP,
 };
 
 // 最小阅读宽度只作下限。最窄参考按工作区高度的 72% 计算，先去掉
