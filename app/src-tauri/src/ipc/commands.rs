@@ -42,16 +42,24 @@ where
     parse_request(request)
 }
 
-/// 撤销四命令（完整 UndoState 只许 main）：框架标签不是 main 直接拒绝，
+/// 主窗专属命令只认框架提供的标签，
 /// 且在读任何状态、解析请求之前（检查顺序 ① 先于形状与状态读取）。
 fn require_main_caller(window: &tauri::Window) -> Result<(), IpcError> {
     require_caller(window.label(), MAIN_WINDOW_LABEL)
 }
 
-/// 解析整表热键请求并做形状层校验（重复动作拒绝）；执行层不再重复形状判定。
-pub fn parse_set_hotkey_bindings_request(
+pub(super) fn parse_main_empty(caller: &str, request: serde_json::Value) -> Result<(), IpcError> {
+    require_caller(caller, MAIN_WINDOW_LABEL)?;
+    let _: EmptyRequest = parse_request(request)?;
+    Ok(())
+}
+
+/// 解析整表热键请求并做形状层校验（重复动作拒绝）。
+pub(super) fn parse_set_hotkey_bindings_request(
+    caller: &str,
     request: serde_json::Value,
 ) -> Result<SetHotkeyBindingsRequest, IpcError> {
+    require_caller(caller, MAIN_WINDOW_LABEL)?;
     let parsed: SetHotkeyBindingsRequest = parse_request(request)?;
     parsed.validate()?;
     Ok(parsed)
@@ -67,8 +75,18 @@ pub fn ipc_handshake(request: serde_json::Value) -> Result<HandshakeResponse, Ip
 
 /// 窗口列表。本任务不枚举窗口，保持未实现错误（75 接入由后续任务填充）。
 #[tauri::command]
-pub fn list_windows(request: serde_json::Value) -> Result<ListWindowsResponse, IpcError> {
-    let _request: EmptyRequest = parse_request(request)?;
+pub fn list_windows(
+    window: tauri::Window,
+    request: serde_json::Value,
+) -> Result<ListWindowsResponse, IpcError> {
+    list_windows_for(window.label(), request)
+}
+
+pub(super) fn list_windows_for(
+    caller: &str,
+    request: serde_json::Value,
+) -> Result<ListWindowsResponse, IpcError> {
+    parse_main_empty(caller, request)?;
     Err(IpcError::not_implemented("list_windows"))
 }
 
@@ -340,22 +358,30 @@ fn open_main_requires_native_success() {
 
 /// 当前已保存热键绑定表（与系统实际注册表分离）。
 #[tauri::command]
-pub fn list_hotkey_bindings(
+pub async fn list_hotkey_bindings(
+    window: tauri::Window,
     request: serde_json::Value,
     runtime: State<'_, ProductionRuntime>,
 ) -> Result<ListHotkeyBindingsResponse, IpcError> {
-    let _request: EmptyRequest = parse_request(request)?;
-    runtime.list_hotkey_bindings_ipc()
+    parse_main_empty(window.label(), request)?;
+    let runtime = runtime.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || runtime.list_hotkey_bindings_ipc())
+        .await
+        .map_err(|_| IpcError::internal())?
 }
 
 /// 整表设置热键绑定：全表校验 → 活跃子集原子重绑 → 落盘回读。
 #[tauri::command]
-pub fn set_hotkey_bindings(
+pub async fn set_hotkey_bindings(
+    window: tauri::Window,
     request: serde_json::Value,
     runtime: State<'_, ProductionRuntime>,
 ) -> Result<SetHotkeyBindingsResponse, IpcError> {
-    let request = parse_set_hotkey_bindings_request(request)?;
-    runtime.set_hotkey_bindings_ipc(&request)
+    let request = parse_set_hotkey_bindings_request(window.label(), request)?;
+    let runtime = runtime.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || runtime.set_hotkey_bindings_ipc(&request))
+        .await
+        .map_err(|_| IpcError::internal())?
 }
 
 /// 读取落盘设置。

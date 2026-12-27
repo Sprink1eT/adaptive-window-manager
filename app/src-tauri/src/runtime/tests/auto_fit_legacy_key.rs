@@ -183,7 +183,7 @@ fn stale_create_before_resume_watermark_leaves_legacy_migration_untouched() {
 const SAFETY: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// 在 FakeStore 读或写指定键处装一次性停靠点，返回（已进入通知, 放行发送端）。
-fn gate_store(
+pub(super) fn gate_store(
     slot: &std::sync::Mutex<Option<super::StoreGate>>,
     app_key: &str,
 ) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {

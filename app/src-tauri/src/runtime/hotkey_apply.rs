@@ -17,8 +17,22 @@ use super::hotkeys::{
 use super::{log_store_error, store_error_kind, AppRuntime, StorePort, WindowBackend};
 
 impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
+    /// 与退出清理共用一把锁。排队期间可能已关闭准入，取得锁后再决定。
+    fn admit_hotkey_operation(&self) -> Result<std::sync::MutexGuard<'_, ()>, IpcError> {
+        let guard = self
+            .inner
+            .hotkey_rebind
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if self.shutting_down() {
+            return Err(IpcError::busy("shutting_down"));
+        }
+        Ok(guard)
+    }
+
     /// 列出已保存的十动作表（与实际注册表分离，启动跳过不回写）。
     pub fn list_hotkey_bindings_ipc(&self) -> Result<ListHotkeyBindingsResponse, IpcError> {
+        let _guard = self.admit_hotkey_operation()?;
         let saved = self
             .inner
             .store
@@ -36,10 +50,7 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
     ) -> Result<SetHotkeyBindingsResponse, IpcError> {
         let target_saved = ipc_request_to_saved_table(request)?;
         // 串行化「读原表 → 读活跃快照 → 重绑 → 落盘 → 必要时回滚」，防并发改键交错分叉。
-        let _rebind_guard = match self.inner.hotkey_rebind.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
+        let _rebind_guard = self.admit_hotkey_operation()?;
         let prev_saved = self
             .inner
             .store
@@ -207,10 +218,7 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
 
     /// 启动注册：只注册活跃子集，单条失败跳过并匿名记日志，不回写保存表。
     pub(crate) fn register_startup_hotkeys(&self) -> Result<(), IpcError> {
-        let _rebind_guard = match self.inner.hotkey_rebind.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
+        let _rebind_guard = self.admit_hotkey_operation()?;
         let saved = self
             .inner
             .store

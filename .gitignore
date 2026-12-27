@@ -21,6 +21,7 @@ debug/
 screenshots/
 *.png
 !docs/**/*.png
+!/app/src-tauri/icons/icon.png
 
 # 密钥与本地配置
 .env

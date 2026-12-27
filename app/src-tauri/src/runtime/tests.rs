@@ -173,6 +173,7 @@ impl StorePort for FakeStore {
         &self,
         table: &StoredHotkeyTable,
     ) -> Result<StoredHotkeyTable, StoreError> {
+        StoreGate::pass(&self.put_gate, "hotkeys");
         if self.fail_bindings.load(std::sync::atomic::Ordering::SeqCst) {
             return Err(Self::err());
         }

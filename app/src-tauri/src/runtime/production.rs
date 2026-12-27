@@ -164,7 +164,7 @@ pub(super) fn assemble_runtime(
         _guard,
     ));
     #[cfg(not(windows))]
-    let windows = Arc::new(super::ProductionWindowBackend);
+    let windows = Arc::new(super::UnsupportedWindowBackend);
     let runtime = ProductionRuntime::with_parts(super::RuntimeParts {
         mode,
         store,

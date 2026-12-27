@@ -327,6 +327,13 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
 
     fn drain_runtime(&self) {
         self.stop_tray_toggles();
+        // 让已准入的重绑完成落盘或回滚，再退出消息泵和关闭存储。
+        drop(
+            self.inner
+                .hotkey_rebind
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
+        );
         // 恢复可能由命令线程执行，不能只靠 join 自动适配线程覆盖它。
         // 已请求退出后不再准入新恢复，等当前恢复确认后立即放锁，再退订、join。
         drop(

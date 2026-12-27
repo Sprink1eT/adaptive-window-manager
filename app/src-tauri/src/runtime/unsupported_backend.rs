@@ -1,5 +1,7 @@
 //! 非 Windows 占位窗口后端：所有动窗路径 Fail-Closed（本产品仅支持 Windows）。
 
+use super::demo_actions;
+
 #[cfg(not(windows))]
 pub struct UnsupportedWindowBackend;
 

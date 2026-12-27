@@ -1,5 +1,6 @@
 //! 写前探针失败的脱敏诊断载体（#168 L2）：只携带稳定码与同次交互信号的
 //! 布尔/毫秒切片，绝不携带标题、路径、按键内容或裸句柄。
+#[cfg(windows)]
 use wm_win::window_observation::GateProbeFailure;
 
 /// 同次交互信号的脱敏切片（字段仅诊断码与布尔/毫秒值）。
@@ -32,6 +33,7 @@ impl AutoFitProbeError {
     }
 }
 
+#[cfg(windows)]
 impl From<GateProbeFailure> for AutoFitProbeError {
     /// 透传同次 `interaction_signals`：诊断码与各字段均取自同一次构建留痕，
     /// 不在此或任何上层重复查询信号。

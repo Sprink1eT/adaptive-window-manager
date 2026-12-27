@@ -441,15 +441,34 @@ mod tests {
 
     #[test]
     fn 未实现命令返回类型化的未实现错误() {
-        let error = list_windows(json!({})).expect_err("应失败");
+        let error = list_windows_for("main", json!({})).expect_err("应失败");
         assert_eq!(error, IpcError::not_implemented("list_windows"));
+    }
+
+    #[test]
+    fn 窗口与快捷键只认框架的主窗标签且先于解析() {
+        let denied = IpcError::invalid_argument("caller", "unauthorized_caller");
+        for label in ["auto-fit-toast", "other", ""] {
+            for value in [json!({}), json!({"caller": "main"}), Value::Null] {
+                assert_eq!(list_windows_for(label, value.clone()).unwrap_err(), denied);
+                assert_eq!(parse_main_empty(label, value).unwrap_err(), denied);
+            }
+            for value in [json!({"bindings": []}), Value::Null] {
+                assert_eq!(
+                    parse_set_hotkey_bindings_request(label, value).unwrap_err(),
+                    denied
+                );
+            }
+        }
+        parse_main_empty("main", json!({})).unwrap();
+        parse_set_hotkey_bindings_request("main", json!({"bindings": []})).unwrap();
     }
 
     #[test]
     fn 请求形状不合时命令体内转成统一错误() {
         // 表外动作枚举值：框架若直接反序列化会回字符串，命令体必须收敛为统一错误。
         let bad = json!({ "bindings": [{ "action": "foo", "chord": "Ctrl+Alt+F" }] });
-        let error = parse_set_hotkey_bindings_request(bad).expect_err("应失败");
+        let error = parse_set_hotkey_bindings_request("main", bad).expect_err("应失败");
         assert_eq!(
             error,
             IpcError::invalid_argument("request", "invalid_request_shape")
@@ -461,7 +480,7 @@ mod tests {
                 { "action": "fit", "chord": "Ctrl+Alt+G" }
             ]
         });
-        let error = parse_set_hotkey_bindings_request(dup).expect_err("应失败");
+        let error = parse_set_hotkey_bindings_request("main", dup).expect_err("应失败");
         assert_eq!(
             error,
             IpcError::invalid_argument("bindings", "duplicate_action")
