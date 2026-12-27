@@ -13,6 +13,9 @@ if ($Preflight) {
     $env:AWM_PREFLIGHT = '1'
     $env:AWM_TEST_GROUPS = Join-Path $env:RUNNER_TEMP 'awm458/debug/examples/groups_check.exe'
     $env:AWM_TEST_STUB = Join-Path $env:RUNNER_TEMP 'EntryCheck.exe'
+} elseif ($env:AWM_TRAY_ONLY -ceq '1') {
+    $env:AWM_TEST_EXE=Join-Path $env:RUNNER_TEMP 'awm458/debug/examples/window_memory.exe'
+    if (![IO.File]::Exists($env:AWM_TEST_EXE)) { throw 'missing_entry' }
 } else {
 $env:AWM_TEST_EXE = Join-Path $env:GITHUB_WORKSPACE 'product/app/src-tauri/target/release/AdaptiveWM.exe'
 if ((Get-FileHash -Algorithm SHA256 -LiteralPath $env:AWM_TEST_EXE).Hash -cne $env:AWM_TEST_HASH) { throw 'build_changed' }
@@ -113,6 +116,11 @@ Write-Host "AWM458 status=$code desktop_restored=1 cleanup=1 lock_ms=$($timer.El
 if ($Preflight) {
     if ($code -ne 0 -or $rows.Count -ne 0) { throw "preflight_failed_$code" }
     Write-Host 'AWM458 entry_accept=6 entry_reject=7 custom_registration=1 unbind=1 reserved_rollback=1 released=1'
+    exit 0
+}
+if ($env:AWM_TRAY_ONLY -ceq '1') {
+    if ($code -ne 0 -or $rows.Count -ne 0) { throw "isolated_check_failed_$code" }
+    Write-Host 'AWM458 production_module=1 problem=1 menu=1'
     exit 0
 }
 Write-Host 'AWM458 step changes hintX hintY hintW hintH recent visibleXYWH outerXYWH units=px'

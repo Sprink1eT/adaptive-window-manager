@@ -147,12 +147,14 @@ public static class Target458 {
         Isolated() && WindowClass(p,h)==panel && Ours(p,GetDlgItem(h,213)) && !Ours(p,GetDlgItem(h,317));
     delegate bool Enumerate(IntPtr hwnd,IntPtr l);
     [DllImport("user32.dll")] static extern bool EnumThreadWindows(uint tid,Enumerate f,IntPtr l);
-    static IntPtr DialogButton(Process p,IntPtr h,int id) {
+    static IntPtr OwnedDialog(Process p,IntPtr h) {
         var tid=GetWindowThreadProcessId(h,out uint pid);
         if(!Isolated()||tid==0||pid!=p.Id||!StillHome(p,h))return IntPtr.Zero;
         IntPtr hit=IntPtr.Zero;
+        var fg=GetForegroundWindow();
+        if(WindowClass(p,fg)==dialog && GetWindowThreadProcessId(fg,out _)==tid)return fg;
         EnumThreadWindows(tid,(q,l)=>{
-            if(WindowClass(p,q)!=dialog || !Button(p,q,GetDlgItem(q,id),id))return true;
+            if(WindowClass(p,q)!=dialog)return true;
             hit=q;
             return false;
         },IntPtr.Zero);
@@ -166,15 +168,14 @@ public static class Target458 {
         IntPtr problem=IntPtr.Zero;
         do {
             if(!Isolated())return 92;
-            problem=DialogButton(p,h,1);
+            problem=OwnedDialog(p,h);
             if(problem!=IntPtr.Zero)break;
             Thread.Sleep(25);
         } while(watch.ElapsedMilliseconds<4000);
         if(problem==IntPtr.Zero) {
-            if(DialogButton(p,h,6)!=IntPtr.Zero)return 931;
             if(!StillHome(p,h))return 932;
             if(Label(p,h,205)==empty)return 933;
-            return 934;
+            return Label(p,h,205).Contains("普通主窗口",StringComparison.Ordinal)?9341:9342;
         }
         string reason=Label(p,h,205);
         if(!reason.Contains("普通主窗口",StringComparison.Ordinal))return 935;
@@ -183,7 +184,8 @@ public static class Target458 {
         var keys=GetDlgItem(h,209);
         if(!Button(p,h,keys,209)||!SignalPanel(p,h,0x111,(IntPtr)209,keys)||!StillHome(p,h))return 94;
         if(!SignalPanel(p,h,0x10,IntPtr.Zero,IntPtr.Zero)||!StillHome(p,h)||!Ours(p,problem))return 95;
-        if(!Command(p,problem,1))return 96;
+        // 不猜系统对话框内部的按钮编号。用系统关闭请求退出，核对只关闭了这一层。
+        if(OwnedDialog(p,h)!=problem || !PostMessageW(problem,0x10,IntPtr.Zero,IntPtr.Zero))return 96;
         watch.Restart();
         while(Ours(p,problem) && watch.ElapsedMilliseconds<2500)Thread.Sleep(15);
         return !Ours(p,problem) && StillHome(p,h) && SignalPanel(p,h,0,IntPtr.Zero,IntPtr.Zero) ? 0:97;
@@ -203,7 +205,7 @@ public static class Target458 {
         var watch=Stopwatch.StartNew();
         while(MenuState(p,h)!=1 && watch.ElapsedMilliseconds<4000) Thread.Sleep(25);
         if(MenuState(p,h)!=1){
-            if(DialogButton(p,h,1)!=IntPtr.Zero)return 1021;
+            if(OwnedDialog(p,h)!=IntPtr.Zero)return 1021;
             return MenuState(p,h)<0?1022:1012;
         }
         if(!SignalPanel(p,h,0x10,IntPtr.Zero,IntPtr.Zero)||MenuState(p,h)!=1)return 1013;
@@ -541,7 +543,7 @@ try {
     $path = Join-Path $root 'AdaptiveWM/smart-apps-v1.json'
     if ((Rule-Stamp) -cne 'absent') { throw 'not clean' }
     $info = Start-Info $env:AWM_TEST_EXE $root
-    $info.ArgumentList.Add('--smart-tray')
+    if ($env:AWM_TRAY_ONLY -cne '1') { $info.ArgumentList.Add('--smart-tray') }
     $child = [Diagnostics.Process]::Start($info)
     $stage = 111
     $panel = [Target458]::Panel($child)
@@ -568,6 +570,7 @@ try {
     [Target458]::Keys($child,$panel,$false)
     if ((Rule-Stamp) -cne 'absent') { throw 'unexpected permission' }
     Stop-Tray
+    if ($env:AWM_TRAY_ONLY -ceq '1') { exit 0 }
     # 原始 15 组从全新进程的空状态开始，不将预期中的问题提示当作初始提示。
     $stage = 111
     $child = [Diagnostics.Process]::Start($info)

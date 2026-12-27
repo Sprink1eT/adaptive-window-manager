@@ -52,6 +52,14 @@ jobs:
       - name: Inspect launch acceptance and hotkey registration on a disposable desktop
         timeout-minutes: 3
         run: ./.github/scripts/isolated.ps1 -Preflight
+      - name: Check the same production tray entry before compiling the shell
+        timeout-minutes: 3
+        run: |
+          $env:CARGO_PROFILE_DEV_DEBUG='0'
+          cargo build --locked --manifest-path app/src-tauri/Cargo.toml -p wm-win --example window_memory --target-dir "$env:RUNNER_TEMP/awm458"
+          if ($LASTEXITCODE -ne 0) { throw 'entry_compile' }
+          $env:AWM_TRAY_ONLY='1'
+          ./.github/scripts/isolated.ps1
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: "24.15.0"
