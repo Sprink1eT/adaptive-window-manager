@@ -1,4 +1,5 @@
 //! 托盘和应用管理。只注册显式快捷操作，不监视打字。自动动作只更新面板，不弹窗或抢焦点。
+mod modal;
 mod options;
 
 use super::{
@@ -9,6 +10,7 @@ use super::{
     tray,
 };
 use crate::{ensure_and_verify_pm_v2, SingleInstanceGuard};
+use modal::{question, QUESTION};
 use options::refresh_buttons;
 pub(super) use options::{CHECK_MINIMUM, LESS_RESIZE, TRIAL_HINT, USE_TRIAL};
 use std::{
@@ -44,15 +46,16 @@ thread_local! {
     static ROWS:RefCell<Vec<Row>>=const{RefCell::new(Vec::new())};
     static ACTIVE:Cell<bool>=const{Cell::new(false)};
     static STOPPING:Cell<bool>=const{Cell::new(false)};
-    static QUESTION:Cell<bool>=const{Cell::new(false)};
     static ORIGIN:Cell<usize>=const{Cell::new(0)};
     static REQUEST:Cell<bool>=const{Cell::new(false)};
 }
 
 pub fn run() {
     if let Err(reason) = unsafe { open() } {
+        // 启动失败时面板和快捷键可能已经存在，错误框仍会派发消息。
+        STOPPING.set(true);
         unsafe {
-            MessageBoxW(None, &HSTRING::from(reason), w!("适窗 · 智能适配"), MB_OK);
+            modal::problem(None, reason);
         }
     }
 }
@@ -234,18 +237,6 @@ fn send(action: impl FnOnce(&Controller)) {
     });
 }
 
-unsafe fn question(text: &str) -> bool {
-    QUESTION.set(true);
-    let yes = MessageBoxW(
-        None,
-        &HSTRING::from(text),
-        w!("适窗 · 智能适配"),
-        MB_YESNO | MB_DEFBUTTON2 | MB_SETFOREGROUND,
-    ) == IDYES;
-    QUESTION.set(false);
-    yes
-}
-
 pub(super) unsafe fn text(hwnd: HWND, id: i32, msg: &str) {
     if let Ok(ctrl) = GetDlgItem(hwnd, id) {
         let _ = SetWindowTextW(ctrl, &HSTRING::from(msg));
@@ -332,7 +323,7 @@ unsafe fn update(hwnd: HWND, event: Notice) {
         _ if STOPPING.get() => {}
         Notice::Choices(names) => {
             let choice = if IsWindowVisible(hwnd).as_bool() {
-                tray::choose(hwnd, &names)
+                modal::show(Some(hwnd), || tray::choose(hwnd, &names))
             } else {
                 None
             };
@@ -340,13 +331,13 @@ unsafe fn update(hwnd: HWND, event: Notice) {
             send(|c| c.choose(choice));
         }
         Notice::Confirm(msg) => {
-            let yes = question(&msg);
+            let yes = question(hwnd, &msg);
             REQUEST.set(yes);
             send(|c| c.confirm(yes));
         }
         Notice::State(rows, active, reset) => entries(hwnd, rows, active, reset),
         Notice::TrialQuestion(msg) => {
-            let yes = question(&msg);
+            let yes = question(hwnd, &msg);
             send(|c| c.confirm(yes));
         }
         Notice::TrialStatus(status) => {
@@ -384,8 +375,9 @@ unsafe fn update(hwnd: HWND, event: Notice) {
         }
         Notice::Problem(reason) => {
             text(hwnd, STATUS, reason);
-            if REQUEST.replace(false) || ROWS.with_borrow(Vec::is_empty) {
-                MessageBoxW(None, &HSTRING::from(reason), w!("适窗 · 智能适配"), MB_OK);
+            if REQUEST.get() || ROWS.with_borrow(Vec::is_empty) {
+                modal::problem(Some(hwnd), reason);
+                REQUEST.set(false);
             } else {
                 tray::show(hwnd);
             }
@@ -439,7 +431,11 @@ unsafe fn command(hwnd: HWND, id: i32) {
             if enable && REQUEST.get() {
                 return;
             }
-            if !enable || question("恢复列表中已启用应用的新窗口智能适配？已停用的应用保持停用。")
+            if !enable
+                || question(
+                    hwnd,
+                    "恢复列表中已启用应用的新窗口智能适配？已停用的应用保持停用。",
+                )
             {
                 send(|c| c.enable(enable));
             }
@@ -448,18 +444,20 @@ unsafe fn command(hwnd: HWND, id: i32) {
         ITEM | REMOVE => {
             if let Some((key, label, enabled, _)) = selected(hwnd) {
                 if id == REMOVE {
-                    if question(&format!(
-                        "移除此应用的自动适配授权？已打开的窗口不变。\n\n{label}"
-                    )) {
+                    if question(
+                        hwnd,
+                        &format!("移除此应用的自动适配授权？已打开的窗口不变。\n\n{label}"),
+                    ) {
                         send(|c| c.forget(key));
                     }
-                } else if enabled || question(&format!("重新启用此应用原有的授权？\n\n{label}"))
+                } else if enabled
+                    || question(hwnd, &format!("重新启用此应用原有的授权？\n\n{label}"))
                 {
                     send(|c| c.toggle(key, !enabled));
                 }
             }
         }
-        EXIT if question("退出适窗并清空本次撤销记录？应用列表会保留在本机。") =>
+        EXIT if question(hwnd, "退出适窗并清空本次撤销记录？应用列表会保留在本机。") =>
         {
             STOPPING.set(true);
             recent(hwnd, None);
@@ -486,9 +484,9 @@ unsafe extern "system" fn proc(hwnd: HWND, event: u32, w: WPARAM, l: LPARAM) -> 
             SetTextColor(dc, COLORREF(ink));
             return LRESULT(GetStockObject(WHITE_BRUSH).0 as isize);
         }
+        UPDATE if modal::defer_notice() => {}
         UPDATE => {
-            let next = RX.with_borrow(|r| r.as_ref()?.try_recv().ok());
-            if let Some(event) = next {
+            while let Some(event) = RX.with_borrow(|r| r.as_ref()?.try_recv().ok()) {
                 update(hwnd, event);
             }
         }
@@ -506,9 +504,7 @@ unsafe extern "system" fn proc(hwnd: HWND, event: u32, w: WPARAM, l: LPARAM) -> 
                 } else {
                     vec!["应用管理", label, "退出适窗"]
                 };
-                QUESTION.set(true);
-                let picked = tray::choose(hwnd, &labels);
-                QUESTION.set(false);
+                let picked = modal::show(Some(hwnd), || tray::choose(hwnd, &labels));
                 match picked {
                     Some(0) => tray::show(hwnd),
                     Some(1) if labels.len() == 3 => command(hwnd, TOGGLE),
@@ -522,6 +518,7 @@ unsafe extern "system" fn proc(hwnd: HWND, event: u32, w: WPARAM, l: LPARAM) -> 
             tray::install(hwnd);
             tray_button(hwnd);
         }
+        WM_HOTKEY if QUESTION.get() => {}
         WM_HOTKEY if !STOPPING.get() => {
             let Some(action) = key_page::action(w.0 as i32, l.0 as usize) else {
                 return LRESULT(0);
@@ -563,12 +560,12 @@ unsafe extern "system" fn proc(hwnd: HWND, event: u32, w: WPARAM, l: LPARAM) -> 
                 }
             }
         }
-        WM_SIZE if w.0 == SIZE_MINIMIZED as usize && tray::ready() => {
+        WM_SIZE if w.0 == SIZE_MINIMIZED as usize && !QUESTION.get() && tray::ready() => {
             let _ = ShowWindow(hwnd, SW_HIDE);
         }
         WM_CLOSE if !QUESTION.get() => {
             if STOPPING.get() {
-                if question("仍在停止。强制退出将失去撤销记录，确定退出吗？")
+                if question(hwnd, "仍在停止。强制退出将失去撤销记录，确定退出吗？")
                 {
                     let _ = DestroyWindow(hwnd);
                 }

@@ -1,0 +1,93 @@
+//! Windows 对话框和弹出菜单会自行派发消息。显示期间拒绝重入，
+//! 后台通知留在原通道内，关闭后再唤醒主循环处理。
+
+use super::{HWND, LPARAM, UPDATE, WPARAM};
+use std::cell::Cell;
+use windows::{
+    core::{w, HSTRING},
+    Win32::UI::WindowsAndMessaging::*,
+};
+
+thread_local! {
+    pub(super) static QUESTION: Cell<bool> = const { Cell::new(false) };
+    static DEFERRED: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(super) fn defer_notice() -> bool {
+    if !QUESTION.get() {
+        return false;
+    }
+    DEFERRED.set(true);
+    true
+}
+
+pub(super) fn show<T: Default>(hwnd: Option<HWND>, open: impl FnOnce() -> T) -> T {
+    present(open, || {
+        if let Some(hwnd) = hwnd {
+            unsafe {
+                let _ = PostMessageW(hwnd, UPDATE, WPARAM(0), LPARAM(0));
+            }
+        }
+    })
+}
+
+pub(super) unsafe fn question(hwnd: HWND, text: &str) -> bool {
+    // 确认框不禁用面板，保留暂停和撤回授权入口。
+    show(Some(hwnd), || {
+        MessageBoxW(
+            None,
+            &HSTRING::from(text),
+            w!("适窗 · 智能适配"),
+            MB_YESNO | MB_DEFBUTTON2 | MB_SETFOREGROUND,
+        ) == IDYES
+    })
+}
+
+pub(super) unsafe fn problem(hwnd: Option<HWND>, reason: &str) {
+    show(hwnd, || {
+        // 指定面板为所有者会使用户无法暂停，重入由 show 和消息入口统一阻止。
+        MessageBoxW(None, &HSTRING::from(reason), w!("适窗 · 智能适配"), MB_OK);
+    });
+}
+
+fn present<T: Default>(open: impl FnOnce() -> T, wake: impl FnOnce()) -> T {
+    if QUESTION.replace(true) {
+        return T::default();
+    }
+    let answer = open();
+    QUESTION.set(false);
+    if DEFERRED.take() {
+        wake();
+    }
+    answer
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nested_input_is_rejected_and_notices_wait_until_the_menu_closes() {
+        let wakes = Cell::new(0);
+        let selected = present(
+            || {
+                assert!(QUESTION.get());
+                let nested: bool = present(|| panic!("重入确认"), || panic!("提前唤醒"));
+                assert!(!nested);
+                assert!(defer_notice());
+                assert!(defer_notice());
+                assert!(QUESTION.get());
+                Some(2)
+            },
+            || {
+                assert!(!QUESTION.get());
+                wakes.set(wakes.get() + 1);
+            },
+        );
+        assert_eq!(selected, Some(2));
+        assert_eq!(wakes.get(), 1);
+        assert!(!defer_notice());
+        assert!(!present(|| false, || panic!("取消时没有待处理通知")));
+        assert!(present(|| true, || panic!("下一次操作应独立")));
+    }
+}
