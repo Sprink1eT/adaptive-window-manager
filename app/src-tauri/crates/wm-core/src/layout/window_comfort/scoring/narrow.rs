@@ -1,0 +1,97 @@
+//! 当所有参考都太宽、分数被压低时，另看极窄窗口是否还有补宽空间。
+
+use super::{
+    choose_position, ideal_position, logical_to_px, score_size, work_area_margins, CandidateSize,
+    ComfortInput, Rect, Size, EDGE_CRAMP_DIPS, MAX_HEIGHT_DIP, MAX_RATIO_MILLI, MAX_WIDTH_DIP,
+    MIN_SIZE_GAIN, MIN_WIDTH_DIP,
+};
+
+pub(super) fn widen(
+    input: &ComfortInput,
+    origin: Rect,
+    references: &[CandidateSize],
+    target: Size,
+    target_score: i32,
+    start_score: i32,
+) -> Rect {
+    let area = input.work_area;
+    let limit = logical_to_px(MIN_WIDTH_DIP, input.dpi).min(area.width / 4);
+    if origin.width >= limit
+        || references
+            .iter()
+            .any(|r| i64::from(r.size.width) * 1000 <= i64::from(r.size.height) * MAX_RATIO_MILLI)
+    {
+        return origin;
+    }
+
+    // 参考本身可能已超过有效宽度和比例的平台。只有原收益接近触发值时
+    // 才逐渐用完整参考，避免下一像素接上原有放大路径时突变。
+    let gain = i64::from((target_score - start_score).clamp(0, MIN_SIZE_GAIN));
+    let toward = |value: i32, upper: i32| {
+        let cap = value.min(upper);
+        cap + (i64::from(value - cap) * gain / i64::from(MIN_SIZE_GAIN)) as i32
+    };
+    let height = toward(target.height, logical_to_px(MAX_HEIGHT_DIP, input.dpi)).max(origin.height);
+    let bound = (i64::from(height) * MAX_RATIO_MILLI / 1000)
+        .min(i64::from(logical_to_px(MAX_WIDTH_DIP, input.dpi))) as i32;
+    let width = toward(target.width, bound);
+    if width <= limit {
+        return origin;
+    }
+
+    // 沿用小窗最后三分之一逐渐减量的做法。只补宽或放大，不能为了多看一列丢掉原有高度。
+    let length = i64::from(limit);
+    let step = (3 * i64::from(limit - origin.width)).min(length);
+    let grow = |a: i32, b: i32| a + ((i64::from(b - a) * step + length / 2) / length) as i32;
+    let width = grow(origin.width, width).max(limit);
+    let scaled = i64::from(origin.height) * i64::from(width) / i64::from(origin.width);
+    let height = grow(origin.height, height).max(scaled.min(i64::from(height)) as i32);
+    let size = Size { width, height };
+    // 宽度已经退出补宽范围。复查原门槛，确保再算时也不会切到另一档。
+    let score = score_size(size, Size::of(area), input.dpi, None, input.preference);
+    if target_score - score >= MIN_SIZE_GAIN {
+        return origin;
+    }
+    place(input, origin, size, step, length)
+}
+
+fn place(input: &ComfortInput, origin: Rect, size: Size, step: i64, length: i64) -> Rect {
+    let area = input.work_area;
+    let margins = work_area_margins(origin, area);
+    let edge = logical_to_px(EDGE_CRAMP_DIPS, input.dpi);
+    let near_x = margins.left.min(margins.right) <= edge;
+    let near_y = margins.top.min(margins.bottom) <= edge;
+    let ideal = ideal_position(size, area, input.preference);
+
+    // 用放大后的剩余空间保留原留白比例。贴边时先沿边移动，再离开边界，
+    // 避免只补宽几个像素却因为两轴都不平衡而突然挪到中央。
+    let offset = |a: i32, b: i32, span: i32| {
+        (i64::from(a) * i64::from(span) / i64::from((a + b).max(1))) as i32
+    };
+    let x = area.x + offset(margins.left, margins.right, area.width - size.width);
+    let y = area.y + offset(margins.top, margins.bottom, area.height - size.height);
+    let slide = |a: i32, b: i32, t: i64| {
+        a + ((i64::from(b) - i64::from(a)) * t.clamp(0, length) / length) as i32
+    };
+    // 横向变化占中间一半，让贴边的纵向移动与它有一段重叠，避免在角落突然换轴。
+    let y_step = if near_x {
+        2 * step
+    } else if near_y {
+        2 * step - length
+    } else {
+        step
+    };
+    let frame = Rect {
+        x: slide(x, ideal.x, 2 * step - length / 2),
+        y: slide(y, ideal.y, y_step),
+        ..ideal
+    };
+    choose_position(
+        &ComfortInput {
+            current_frame: frame,
+            ..input.clone()
+        },
+        size,
+        0,
+    )
+}

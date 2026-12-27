@@ -2,6 +2,7 @@
 //! 同样的输入条件下把建议框再算一次，应当停在原处。
 
 mod growth;
+mod narrow;
 
 use crate::frame_geometry::Rect;
 use crate::layout::Size;
@@ -52,6 +53,9 @@ fn coverage_plateau_permille(bias: DensityBias) -> (i64, i64) {
 
 const AXIS_POINTS: i32 = 130;
 const RATIO_POINTS: i32 = 220;
+const MIN_WIDTH_DIP: i32 = 520;
+const MAX_WIDTH_DIP: i32 = 1520;
+const MAX_HEIGHT_DIP: i32 = 1080;
 const MAX_RATIO_MILLI: i64 = 1950;
 const COVERAGE_POINTS: i32 = 260;
 const FULL_VISUAL_SCORE: i32 = 2 * AXIS_POINTS + RATIO_POINTS + COVERAGE_POINTS;
@@ -82,8 +86,14 @@ pub(super) fn visual_scores(
     let area_permille = (i128::from(area_px) * 1000 / i128::from(work_area_px)) as i64;
 
     // 1. 逻辑有效尺寸：避免缩成窄条或过矮，也不鼓励无意义贴满。
-    let width_score = plateau_score(lw, 520, 1520, 520, AXIS_POINTS);
-    let height_score = plateau_score(lh, 380, 1080, 420, AXIS_POINTS);
+    let width_score = plateau_score(
+        lw,
+        MIN_WIDTH_DIP.into(),
+        MAX_WIDTH_DIP.into(),
+        520,
+        AXIS_POINTS,
+    );
+    let height_score = plateau_score(lh, 380, MAX_HEIGHT_DIP.into(), 420, AXIS_POINTS);
 
     // 2. 宽容的宽高比平台（0.70..=1.95 均属舒适区，避免把所有窗口拉成同一比例）。
     let ratio_milli = (lw * 1000) / lh.max(1);
@@ -410,6 +420,15 @@ pub(crate) fn evaluate_prepared(
         if has_reference {
             frame = growth::ease(input, nearest.size, &candidates, base, frame, less_resize);
         }
+    } else if visual_only && best_score < FULL_VISUAL_SCORE {
+        frame = narrow::widen(
+            input,
+            frame,
+            &candidates,
+            best.size,
+            best_score,
+            nearest_score,
+        );
     }
     let (decision, code, summary) = if frame == input.current_frame {
         let (code, reason) = if !verified {
@@ -429,7 +448,7 @@ pub(crate) fn evaluate_prepared(
             )
         };
         (DecisionKind::KeepOriginal, code, reason.to_string())
-    } else if chosen.size == current {
+    } else if Size::of(frame) == current {
         let (code, reason) = if !frame_inside_work_area(input.current_frame, input.work_area) {
             (
                 ReasonCode::ClampedIntoWorkArea,
