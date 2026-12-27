@@ -59,6 +59,9 @@ pub(super) unsafe fn selected(hwnd: HWND) -> Option<Row> {
 }
 
 pub(super) unsafe fn refresh_buttons(hwnd: HWND) {
+    if super::REBUILDING.get() {
+        return;
+    }
     let current = selection(hwnd);
     let caption = current
         .as_ref()
