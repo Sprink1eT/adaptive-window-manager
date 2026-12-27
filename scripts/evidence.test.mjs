@@ -36,7 +36,7 @@ test("跨轮保留问题，修复须有独审和回归", () => {
     assert.ok(audit({ history: [...history, { ...close, ...change }] }).length);
 });
 const checks = ["Windows npm and Cargo checks", "Windows NSIS package check"]
-  .map(name => ({ name, status: "COMPLETED", conclusion: "SUCCESS" }));
+  .map(name => ({ name, workflowName: "Tauri Windows CI", status: "COMPLETED", conclusion: "SUCCESS" }));
 const pr = { number: 2, state: "OPEN", baseRefName: "main", body: "Refs #1",
   headRefOid: head, statusCheckRollup: checks };
 test("远端错单、换头、非 main、关单、缺项、重复、取消、在跑均提示", () => {
@@ -46,4 +46,12 @@ test("远端错单、换头、非 main、关单、缺项、重复、取消、在
     { statusCheckRollup: [checks[0], { ...checks[1], conclusion: "CANCELLED" }] },
     { statusCheckRollup: [checks[0], { ...checks[1], status: "IN_PROGRESS" }] }])
     assert.ok(remoteErrors(plan, head, { ...pr, ...change }).length);
+});
+test("同名检查必须来自 Tauri Windows CI，旧版 test 单独报告", () => {
+  for (const workflowName of [undefined, "CI"]) {
+    const statusCheckRollup = [checks[0], { ...checks[1], workflowName }];
+    assert.ok(remoteErrors(plan, head, { ...pr, statusCheckRollup }).length);
+  }
+  const legacy = { name: "test", workflowName: "CI", status: "COMPLETED", conclusion: "FAILURE" };
+  assert.deepEqual(remoteErrors(plan, head, { ...pr, statusCheckRollup: [...checks, legacy] }), []);
 });

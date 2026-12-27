@@ -25,7 +25,7 @@ description: 在活跃 Codex 会话内执行用户明确授权的适窗云端 L0
 ## 跟踪 CI 与有界修复
 
 1. 参照 `scripts/pr-follow.mjs` 的只读查询，每次先核对同一开放草稿、目标 `main` 和当前已审 SHA，再查 `mergeable`、`mergeStateStatus`、`reviewDecision` 和完整审查线程。发现冲突、基线落后、合并状态不明、未决审查或证据不全，先停机交接。
-2. 通过上述核对后，读取当前 SHA 的 `statusCheckRollup`。按原时间盒约每分钟查一次，每个 SHA 最多 30 次。`CI` 的 `test` 和 `Tauri Windows CI` 的 `Windows npm and Cargo checks`、`Windows NSIS package check` 均完成且成功才算全绿。检查尚未出现、排队或运行时，在预算内继续等待。检查取消、状态不可核实或达到上限时，按停机规则交接。
+2. 通过上述核对后，读取当前 SHA 的 `statusCheckRollup`。按原时间盒约每分钟查一次，每个 SHA 最多 30 次。两项全局必需检查 `Windows npm and Cargo checks`、`Windows NSIS package check` 必须各有且仅有一条，均来自 `Tauri Windows CI` 且完成并成功。必需检查尚未出现、排队或运行时，在预算内继续等待。重复、来源不符、取消、状态不可核实或达到上限时，按停机规则交接。冻结版 Python 的 `CI` / `test` 照常运行并报告结果，不设为全局必需。
 3. 只有日志确认是本批范围内、云端能复现或验证的编译或测试错误，才可自动修复。每轮开始前在草稿记账，整批最多两轮且沿用原时间盒。修复后重跑对应检查与全量离线门禁，通过后追加一条修复提交。交给非作者对新 SHA 复审，通过后推送同一分支、更新同一 Draft PR，并从新 SHA 重新核对 CI。第二轮后仍失败、需要 Windows 真机判断或无法归因于可修问题，立即停机交接。相同报错连续两次修复未过的熔断同时适用。
 
 ## 交接

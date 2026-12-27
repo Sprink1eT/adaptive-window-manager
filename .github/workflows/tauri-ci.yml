@@ -41,6 +41,13 @@ jobs:
       - name: Check repo invariants
         run: node ../scripts/check_repo_invariants.mjs
 
+      - name: Test repository scripts
+        working-directory: .
+        run: |
+          $tests = @(Get-ChildItem -Path 'scripts/*.test.mjs' -File)
+          if ($tests.Count -eq 0) { throw '未找到仓库脚本测试。' }
+          node --test $tests.FullName
+
       - name: Install locked npm dependencies
         run: npm ci
 

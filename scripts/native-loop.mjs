@@ -14,10 +14,11 @@ function local(path) {
   requireOk(!/^[\\/]{2}/.test(real), "禁止共享路径");
   return real;
 }
-function baseline(task, folder) {
+function baseline(task, folder, stopped) {
   const cwd = local(task.tree);
   const outside = relative(cwd, folder);
   requireOk(isAbsolute(outside) || /^\.\.([\\/]|$)/.test(outside), "批次目录须在仓外");
+  if (stopped) return cwd;
   const git = (...args) => execFileSync("git", ["--no-optional-locks", "-c", "core.fsmonitor=false",
     ...args], { cwd, encoding: "utf8", timeout: 5000, stdio: ["ignore","pipe","ignore"] }).trim();
   requireOk(!git("rev-parse", "--show-prefix") && git("rev-parse", "HEAD") === task.head &&
@@ -80,6 +81,12 @@ function save(file, value) {
   writeFileSync(file, JSON.stringify(value, null, 2), { flag: "wx" });
 }
 
+function checkTrees(tasks, root, stopped = false) {
+  requireOk(tasks.every(t => typeof t.head === "string" && /^[a-f0-9]{40}$/.test(t.head)), "提交不完整");
+  const roots = tasks.map(t => baseline(t, root, stopped));
+  requireOk(new Set(roots).size === roots.length, "工作树重复");
+}
+
 export function run(folder, op) {
   const root = local(folder);
   const dir = join(root, "journal");
@@ -88,18 +95,23 @@ export function run(folder, op) {
     requireOk(!existsSync(join(p, ".git")), "记录目录不能放进仓库");
     if (dirname(p) === p) break;
   }
-  const initial = op === "init" ? json(join(root, "plan.json")) : null;
+  const stopped = op === "stop" || existsSync(join(root, "STOP"));
+  let initial;
   if (op === "init") {
-    const { tasks, otherActive, occupancyProof } = initial;
+    // 先核验再独占创建记录。无效计划应当可以就地修正，已有记录仍不得抢锁。
+    requireOk(!existsSync(dir), "批次已存在");
+    const plan = json(join(root, "plan.json"));
+    const { tasks, otherActive, occupancyProof, history } = plan;
+    requireOk(Array.isArray(history) && history.length === 0, "须以空历史启动");
     requireOk(Array.isArray(tasks) && tasks.length && Array.isArray(otherActive) && text(occupancyProof)
       && otherActive.every(id => Number.isSafeInteger(id) && id > 0)
       && tasks.length + otherActive.length <= 3
       && new Set([...otherActive, ...tasks.map(t => t.issue)]).size === tasks.length + otherActive.length,
     "并行名额未核实或 Issue 重复");
-    for (const t of tasks) {
-      const rel = relative(local(t.tree),root);
-      requireOk(isAbsolute(rel) || /^\.\.([\\/]|$)/.test(rel), "批次目录须在仓外");
-    }
+    const next = assess(plan);
+    requireOk(next.action === "candidate", next.reason);
+    checkTrees(tasks, root, stopped);
+    initial = { plan, at: Date.now(), fingerprint: hash(JSON.stringify(plan)) };
     mkdirSync(dir);
   }
   requireOk(realpathSync(dir) === dir, "记录目录不能重定向");
@@ -108,31 +120,24 @@ export function run(folder, op) {
   let n = 0;
   while (existsSync(seq(n))) n++;
   if ((op === "init") !== (n === 0)) throw Error("批次未启动或已存在");
-  const state = n ? json(seq(n-1)).state : { plan: initial, at: Date.now() };
+  const state = n ? json(seq(n-1)).state : initial;
   requireOk(!state.closed, "批次已封存");
   save(join(dir, n + ".busy"), { op });
   const { plan } = state;
-  const original = n ? null : hash(JSON.stringify(plan));
-  if (!n) {
-    requireOk(Array.isArray(plan.history) && plan.history.length === 0, "须以空历史启动");
-    state.fingerprint = original;
-  }
   let input = { op };
   let error;
   try {
     requireOk(hash(JSON.stringify(json(join(root, "plan.json")))) === state.fingerprint, "授权清单已变");
     requireOk(Array.isArray(plan.tasks) && plan.tasks.length <= 3, "任务数异常");
-    if (op !== "stop" && !existsSync(join(root, "STOP"))) {
-      requireOk(plan.tasks.every(t => typeof t.head === "string" && /^[a-f0-9]{40}$/.test(t.head)), "提交不完整");
-      const roots = plan.tasks.map(t => baseline(t, root));
-      requireOk(new Set(roots).size === roots.length, "工作树重复");
+    if (!stopped && !existsSync(join(root, "STOP"))) {
+      if (n) checkTrees(plan.tasks, root);
       if (op === "result") input = { ...json(join(root, "result.json")), op };
     }
   } catch (e) {
     error = e.code || "清单、基线或回执异常";
     input = { op: "stop" };
   }
-  if (existsSync(join(root, "STOP"))) input = { op: "stop" };
+  if (stopped || existsSync(join(root, "STOP"))) input = { op: "stop" };
   const output = step(state, input, Date.now());
   if (error) output.reason = error;
   save(seq(n), { state, output });

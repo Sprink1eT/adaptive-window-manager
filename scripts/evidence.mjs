@@ -76,9 +76,10 @@ export function remoteErrors(plan, head, pr) {
   if (!sha(head) || pr.headRefOid !== head) errors.push("远端提交不符");
   const checks = pr.statusCheckRollup ?? [];
   for (const name of required) {
-    const matches = checks.filter(c => c.name === name);
-    if (matches.length !== 1 || matches[0].status !== "COMPLETED" || matches[0].conclusion !== "SUCCESS")
-      errors.push(name + " 缺失、重复或未成功");
+    const matches = checks.filter(c => c?.name === name);
+    if (matches.length !== 1 || matches[0].workflowName !== "Tauri Windows CI"
+        || matches[0].status !== "COMPLETED" || matches[0].conclusion !== "SUCCESS")
+      errors.push(name + " 缺失、重复、来源不符或未成功");
   }
   return errors;
 }

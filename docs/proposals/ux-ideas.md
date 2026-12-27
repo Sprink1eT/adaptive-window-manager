@@ -290,7 +290,7 @@
 ### 6. 【操作逻辑】配置库（`ProfilesPage`）JSON 导入导出与分级清理
 
 #### 解决什么痛点
-1. `ProfileStore` 底层早已完整实现并测试了 `export_json(path)` 和 `import_json(path)`（[store.py](../../src/wm/store.py#L533-L590)），但设置界面 `ProfilesPage` 完全没有提供“导入 / 导出”按钮，重装电脑或换新机时用户只能手动复制 SQLite 文件；
+1. 本提案撰写时，[旧版 `ProfileStore`](https://github.com/Sprink1eT/adaptive-window-manager/blob/c9bddd126c3144437132c33d77a881b53f13b911/src/wm/store.py#L533-L590) 提供了 `export_json(path)` 和 `import_json(path)`，当时的设置界面 `ProfilesPage` 没有“导入 / 导出”按钮，重装电脑或换新机时用户只能手动复制 SQLite 文件。
 2. 用户用久之后想重测所有自动缓存，但想**保留自己精心微调/手动 `Ctrl+Alt+S` 存下的窗口尺寸**——现在只能全表一条一条删。
 
 #### 交互草图

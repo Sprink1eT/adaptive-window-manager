@@ -58,6 +58,6 @@ node scripts/evidence.mjs live $file $reviewed
 
 ## 结果边界
 
-- start、audit 只读本地文件。live 另用已登录的 gh 读取本仓库单个 PR，核对编号、开放状态、目标 main、正文中的 Refs / Closes / Fixes #编号、头提交和两项必需检查。只取当时快照，不轮询、不推送、不触发检查、不合并。纯离线 Loop 禁用 live。
+- start、audit 只读本地文件。live 另用已登录的 gh 读取本仓库单个 PR，核对编号、开放状态、目标 main、正文中的 Refs / Closes / Fixes #编号、头提交和两项必需检查，确认两项均来自 `Tauri Windows CI`，各有且仅有一条成功记录且无其他同名记录。只取当时快照，不轮询、不推送、不触发检查、不合并。纯离线 Loop 禁用 live。
 - 退出 0 表示所查字段齐全，1 表示缺口，2 表示调用、文件或查询异常。终端表只列本地记录。清单不防删改，不会自动发现漏抄的审查、确认身份或验证证据真伪。跨机从 GitHub 重建时核对所有编号。勿录入隐私信息、窗口标题、截图或凭据。
 - 工具回归用 `node --test scripts/evidence.test.mjs`。它只测合成数据，不覆盖产品构建或 Windows 验收。

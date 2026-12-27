@@ -110,6 +110,13 @@ Node 脚本全量检查见[云端合成脚本测试](../docs/process/offline-loo
 
 [Tauri Windows CI](../.github/workflows/tauri-ci.yml) 使用 Node.js 24.15.0 和 Rust 1.100.1（x86_64-pc-windows-msvc，含 rustfmt、clippy）。Rust 清单的最低版本是 1.92。以下 PowerShell 命令从仓库根目录依次执行，使用已提交的锁文件。
 
+**仓库门禁与脚本测试**（仓库根目录）
+
+```powershell
+node scripts/check_repo_invariants.mjs
+node --test "scripts/*.test.mjs"
+```
+
 **前端**（进入 `app/`）：
 
 ```powershell

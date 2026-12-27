@@ -40,16 +40,18 @@ function walkFiles(dir, extensions, out = []) {
   return out;
 }
 
-function checkFileLineLimits(errors) {
+export function checkFileLineLimits(errors, root = REPO_ROOT) {
   const roots = [
-    { dir: path.join(REPO_ROOT, "app/ui/src"), exts: [".ts", ".tsx"] },
-    { dir: path.join(REPO_ROOT, "app/src-tauri/src"), exts: [".rs"] },
-    { dir: path.join(REPO_ROOT, "app/src-tauri/crates"), exts: [".rs"] },
+    { dir: path.join(root, "app/ui/src"), exts: [".ts", ".tsx"] },
+    { dir: path.join(root, "app/src-tauri/src"), exts: [".rs"] },
+    { dir: path.join(root, "app/src-tauri/crates"), exts: [".rs"] },
+    { dir: path.join(root, "app/src-tauri/examples"), exts: [".rs"] },
+    { dir: path.join(root, "app/src-tauri/tests"), exts: [".rs"] },
   ];
 
   for (const { dir, exts } of roots) {
     for (const file of walkFiles(dir, exts)) {
-      const rel = toPosix(path.relative(REPO_ROOT, file));
+      const rel = toPosix(path.relative(root, file));
       const content = fs.readFileSync(file, "utf8").replace(/\r?\n$/, "");
       const lines = content.length === 0 ? 0 : content.split(/\r?\n/).length;
       const limit = LEGACY_LINE_RATCHET.get(rel) ?? MAX_SOURCE_LINES;
@@ -60,29 +62,23 @@ function checkFileLineLimits(errors) {
   }
 }
 
-function checkWmCoreZeroDeps(errors) {
-  const cargoPath = path.join(REPO_ROOT, "app/src-tauri/crates/wm-core/Cargo.toml");
-  const content = fs.readFileSync(cargoPath, "utf8");
-  const lines = content.split(/\r?\n/);
-  let inDeps = false;
-  for (const raw of lines) {
-    const line = raw.replace(/#.*$/, "").trim();
+export function checkWmCoreZeroDeps(content, errors) {
+  // 合并 Cargo 的表名与点键，空表及 dev-dependencies 不引入运行或构建依赖。
+  const dependency = /^(?:build[-_])?dependencies(?:\.|\s*=(?!\s*\{\s*\}\s*(?:[,}]|$)))/;
+  const target = /^target\.(?:'[^']+'|"(?:\\.|[^"\\])+"|[\w-]+)\./;
+  let table = "";
+  for (const raw of content.split(/\r?\n/)) {
+    const line = raw.replace(/#.*$/, "").trim().replace(/\s*\.\s*/g, ".")
+      .replace(/["'](target|(?:build[-_])?dependencies)["']/g, "$1");
     if (!line) continue;
-    if (line.startsWith("[")) {
-      // 拦截 [dependencies.foo] 与 [target.<cfg>.dependencies.foo] 形式的依赖子表。
-      if (
-        /^\[dependencies\.[^\]]+\]$/.test(line) ||
-        /^\[target\..*\.dependencies\.[^\]]+\]$/.test(line)
-      ) {
-        errors.push(`[wm-core-pure] wm-core 不得引入运行期依赖子表：${line}`);
-        inDeps = false;
-        continue;
-      }
-      inDeps = line === "[dependencies]" || /^\[target\..*\.dependencies\]$/.test(line);
-      continue;
-    }
-    if (inDeps) {
-      errors.push(`[wm-core-pure] wm-core 不得引入运行期依赖：${line}`);
+    const header = line.match(/^\[\s*(.*?)\s*\]$/);
+    if (header) table = header[1];
+    const key = header ? table : table ? table + "." + line : line;
+    // [target] 下也可把整个目标声明写成内联表。
+    const inline = /^target(?:\.|\s*=)/.test(key)
+      && [...key.matchAll(/[,{]/g)].some(m => dependency.test(key.slice(m.index + 1).trimStart()));
+    if (dependency.test(key.replace(target, "")) || inline) {
+      errors.push(`[wm-core-pure] wm-core 不得引入运行或构建依赖：${raw.trim()}`);
     }
   }
 }
@@ -112,12 +108,16 @@ function checkVersionSync(errors) {
   }
 }
 
-function checkForbiddenTrackedFiles(errors) {
-  const stdout = execFileSync("git", ["-c", "core.quotePath=false", "ls-files"], {
+function trackedFiles() {
+  const stdout = execFileSync("git", ["ls-files", "-z"], {
     cwd: REPO_ROOT,
     encoding: "utf8",
   });
-  for (const rel of stdout.split(/\r?\n/).filter(Boolean)) {
+  return new Set(stdout.split("\0").filter(Boolean));
+}
+
+function checkForbiddenTrackedFiles(files, errors) {
+  for (const rel of files) {
     const base = path.basename(rel);
     if (FORBIDDEN_TRACKED_EXT.test(base) || FORBIDDEN_BASENAME.test(base)) {
       errors.push(`[forbidden-artifact] 禁止跟踪敏感或构建产物文件：${rel}`);
@@ -125,8 +125,8 @@ function checkForbiddenTrackedFiles(errors) {
   }
 }
 
-function checkCoreMarkdownLinks(errors) {
-  const files = [
+function checkCoreDocs(files, errors) {
+  const required = [
     "AGENTS.md",
     "docs/README.md",
     "docs/process/workflow.md",
@@ -135,23 +135,85 @@ function checkCoreMarkdownLinks(errors) {
     "docs/process/safety-guardrails.md",
     "docs/process/windows-desktop-acceptance.md",
   ];
-  const linkRe = /\[[^\]]*\]\(([^)]+)\)/g;
+  for (const rel of required) {
+    if (!files.has(rel)) errors.push("[doc-links] 缺少核心文档：" + rel);
+  }
+}
 
-  for (const rel of files) {
-    const abs = path.join(REPO_ROOT, rel);
-    if (!fs.existsSync(abs)) {
-      errors.push(`[doc-links] 缺少核心文档：${rel}`);
+function markdown(text) {
+  const anchors = new Set();
+  const links = [];
+  let fence, previous;
+  for (const raw of text.replace(/<!--[\s\S]*?-->/g, "").split(/\r?\n/)) {
+    const line = raw.replace(/^ {0,3}(?:> ?)+/, "");
+    const last = previous;
+    previous = "";
+    if (fence) {
+      if (fence.test(line)) fence = null;
       continue;
     }
-    const text = fs.readFileSync(abs, "utf8");
-    for (const match of text.matchAll(linkRe)) {
-      const target = match[1].trim();
-      if (/^(https?:|mailto:|#)/i.test(target)) continue;
-      const targetPath = target.split("#")[0];
-      if (!targetPath) continue;
-      const resolved = path.resolve(path.dirname(abs), targetPath);
-      if (!fs.existsSync(resolved)) {
-        errors.push(`[doc-links] ${rel} 包含失效链接：${target}`);
+    const open = line.match(/^ {0,3}(`{3,}|~{3,})/);
+    if (open) {
+      fence = new RegExp("^ {0,3}" + open[1][0] + "{" + open[1].length + ",}\\s*$");
+      continue;
+    }
+    if (/^(?: {4}|\t)/.test(line)) continue;
+
+    // GitHub 的标题锚点保留中英文，忽略标点，重名时依次加 -1、-2。
+    const heading = line.match(/^ {0,3}#{1,6}\s+(.+)/)?.[1]
+      ?? (/^ {0,3}(?:=+|-+)\s*$/.test(line) ? last : "");
+    previous = line.trim();
+    if (heading) {
+      const base = heading.replace(/\s+#+\s*$/, "").trim().toLowerCase()
+        .replace(/\[([^\]]*)\]\([^)]+\)/g, "$1").replace(/<[^>]+>/g, "")
+        .replace(/[^\p{L}\p{M}\p{N} _-]/gu, "").replace(/ /g, "-");
+      let slug = base;
+      for (let i = 1; anchors.has(slug); i++) slug = base + "-" + i;
+      anchors.add(slug);
+    }
+    const prose = line.replace(/(`+).*?\1/g, "");
+    for (const a of prose.matchAll(/<a\s+[^>]*?\b(?:name|id)=["']([^"']+)["']/gi)) anchors.add(a[1]);
+    const ref = prose.match(/^ {0,3}\[[^\]]+\]:\s*(?:<([^>]+)>|(\S+))/);
+    if (ref) links.push(ref[1] ?? ref[2]);
+    const link = /(?<!\\)\[[^\]]*\]\(\s*(?:<([^>]+)>|((?:\\.|[^\s()\\]|\([^()]*\))+))(?:\s+["'][^"']*["'])?\s*\)/g;
+    for (const m of prose.matchAll(link)) links.push(m[1] ?? m[2]);
+  }
+  return { anchors, links };
+}
+
+export function checkMarkdownLinks(files, read, errors) {
+  const docs = new Map();
+  const dirs = new Set(["."]);
+  for (const file of files) {
+    // 用 Git 路径核对大小写，目录链接也须有受版本控制的内容。
+    for (let dir = path.posix.dirname(file); !dirs.has(dir); dir = path.posix.dirname(dir)) dirs.add(dir);
+    if (/\.(?:md|markdown)$/i.test(file)) docs.set(file, markdown(read(file)));
+  }
+  for (const [rel, doc] of docs) {
+    for (const url of doc.links) {
+      if (/^(?:[a-z][\w+.-]*:|\/\/)/i.test(url)) continue;
+      const [raw, fragment = ""] = url.split("#", 2);
+      let dest, anchor;
+      try {
+        dest = decodeURIComponent(raw.split("?")[0].replace(/\\([()])/g, "$1"));
+        anchor = decodeURIComponent(fragment);
+      } catch {
+        errors.push("[doc-links] " + rel + " 链接编码无效：" + url);
+        continue;
+      }
+      const base = dest.startsWith("/") ? "." : path.posix.dirname(rel);
+      const file = dest ? path.posix.join(base, dest).replace(/\/$/, "") : rel;
+      if (dirs.has(file)) continue;
+      const lines = anchor.match(/^L(\d+)(?:-L(\d+))?$/);
+      if (!files.has(file)) {
+        errors.push("[doc-links] " + rel + " 包含失效路径：" + url);
+      } else if (lines && (!docs.has(file) || raw.includes("?plain=1"))) {
+        const text = read(file);
+        const count = text ? text.replace(/\r?\n$/, "").split(/\r?\n/).length : 0;
+        const start = Number(lines[1]), end = Number(lines[2] ?? lines[1]);
+        if (start < 1 || start > end || end > count) errors.push("[doc-links] " + rel + " 行号越界：" + url);
+      } else if (anchor && docs.has(file) && !docs.get(file).anchors.has(anchor)) {
+        errors.push("[doc-links] " + rel + " 包含失效锚点：" + url);
       }
     }
   }
@@ -160,10 +222,14 @@ function checkCoreMarkdownLinks(errors) {
 export function runAllChecks() {
   const errors = [];
   checkFileLineLimits(errors);
-  checkWmCoreZeroDeps(errors);
+  const cargoPath = path.join(REPO_ROOT, "app/src-tauri/crates/wm-core/Cargo.toml");
+  checkWmCoreZeroDeps(fs.readFileSync(cargoPath, "utf8"), errors);
   checkVersionSync(errors);
-  checkForbiddenTrackedFiles(errors);
-  checkCoreMarkdownLinks(errors);
+  const files = trackedFiles();
+  checkForbiddenTrackedFiles(files, errors);
+  for (const file of files) if (!fs.existsSync(path.join(REPO_ROOT, file))) files.delete(file);
+  checkCoreDocs(files, errors);
+  checkMarkdownLinks(files, rel => fs.readFileSync(path.join(REPO_ROOT, rel), "utf8"), errors);
   return errors;
 }
 

@@ -124,6 +124,26 @@ test("启动前计入其他会话，漏证、重号、超额一律拒绝", t => 
   writeFileSync(join(batch,"plan.json"),JSON.stringify({...plan,otherActive:[2,3]}));
   assert.equal(run(batch,"init").action,"dispatch");
 });
+test("初始计划无效不占用记录，修正后可以正常初始化", t => {
+  const {batch,plan} = fixture(t);
+  for (const change of [{history:null}, {history:[{}]}, {limit:0},
+    {tasks:[{...plan.tasks[0], head:"invalid"}]}, {tasks:[{...plan.tasks[0], head:"0".repeat(40)}]},
+    {tasks:[{...plan.tasks[0], risk:"L2"}]}]) {
+    writeFileSync(join(batch,"plan.json"),JSON.stringify({...plan,...change}));
+    assert.throws(() => run(batch,"init"));
+    assert.deepEqual(readdirSync(batch),["plan.json"]);
+  }
+  writeFileSync(join(batch,"plan.json"),JSON.stringify(plan));
+  assert.equal(run(batch,"init").action,"dispatch");
+});
+test("已有停止文件时首次启动也只封存，不派工", t => {
+  const {batch} = fixture(t);
+  writeFileSync(join(batch,"STOP"),"");
+  const result = run(batch,"init");
+  assert.equal(result.action,"stop");
+  assert.equal(result.used,0);
+  assert.throws(() => run(batch,"init"));
+});
 test("封存保留挂起原因及未执行项", () => {
   const s = fresh();
   s.plan.tasks.push({...s.plan.tasks[0],issue:2,tree:"b",after:[1]});
