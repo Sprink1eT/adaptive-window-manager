@@ -216,10 +216,20 @@ public static class Target461 {
     }
 
     // Closed test desktop, only the verified tray owned by the child we just launched.
-    // Post to its own menu loop. No global input, screenshots, or external windows.
+    // Input is confined to this disposable VM desktop after checking window, process, item and cursor.
     [DllImport("user32.dll")] static extern bool AllowSetForegroundWindow(int pid);
     [DllImport("user32.dll")] static extern int GetMenuItemCount(IntPtr m);
-    [DllImport("user32.dll")] static extern uint GetMenuState(IntPtr m,uint i,uint flags);
+    [StructLayout(LayoutKind.Sequential)] struct Pt {public int x,y;}
+    [DllImport("user32.dll")] static extern bool GetMenuItemRect(IntPtr hwnd,IntPtr menu,uint pos,out Rect r);
+    [DllImport("user32.dll")] static extern bool SetCursorPos(int x,int y);
+    [DllImport("user32.dll")] static extern bool GetCursorPos(out Pt pt);
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Pt point);
+    [DllImport("user32.dll")] static extern uint SendInput(uint n,Input[] inputs,int size);
+    [StructLayout(LayoutKind.Sequential,Size=40)] struct Input {
+        public uint type; public uint pad;
+        public int x,y,data,flags,time;
+        public UIntPtr extra;
+    }
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetMenuStringW(IntPtr m,uint i,StringBuilder s,int size,uint flags);
     public static int Quick(Process p,IntPtr h,bool offer,bool select) {
         if(!Isolated()||MenuState(p,h)!=0||!StillHome(p,h))return 1201;
@@ -245,19 +255,14 @@ public static class Target461 {
         if(offer && !(name.ToString().Contains("试调") && name.ToString().Contains("783") && name.ToString().Contains("686")))return 1208;
         if(!offer && !name.ToString().Contains("暂停"))return 1209;
         if(select) {
-            bool Move(int key,uint pos) {
-                if(!Ready()||!PostMessageW(h,0x100,(IntPtr)key,(IntPtr)1))return false;
-                watch.Restart();
-                while(watch.ElapsedMilliseconds<1200 && Ready()){
-                    uint st=GetMenuState(menu,pos,0x400);
-                    if(st!=0xffffffff && (st&0x80)!=0)return true;
-                    Thread.Sleep(15);
-                }
-                return false;
-            }
-            if(!offer || !Move(0x24,0))return 1210;
-            if(!Move(0x28,1))return 1211;
-            if(!Ready()||!PostMessageW(h,0x100,(IntPtr)0x0d,(IntPtr)1))return 1212;
+            if(!Ready()||!offer||IntPtr.Size!=8||!GetMenuItemRect(IntPtr.Zero,menu,1,out var r))return 1210;
+            var pt=new Pt {x=(r.x+r.r)/2,y=(r.y+r.b)/2};
+            if(WindowFromPoint(pt)!=popup||!Ready()||!SetCursorPos(pt.x,pt.y))return 1211;
+            Thread.Sleep(120);
+            if(!Ready()||!GetCursorPos(out var now)||pt.x!=now.x||pt.y!=now.y||
+               WindowFromPoint(now)!=popup || !GetMenuItemRect(IntPtr.Zero,menu,1,out var again) ||
+               !again.Equals(r)||!Isolated())return 1212;
+            if(SendInput(2,new[]{new Input{flags=2},new Input{flags=4}},Marshal.SizeOf<Input>())!=2)return 1215;
         } else if(!Ready()||!SignalPanel(p,h,0x1f,IntPtr.Zero,IntPtr.Zero))return 1213;
         watch.Restart();
         while(MenuState(p,h)==1 && watch.ElapsedMilliseconds<1600)Thread.Sleep(15);
