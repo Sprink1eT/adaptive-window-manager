@@ -1,3 +1,4 @@
+use super::ribbon::Edge;
 use wm_core::frame_geometry::Rect;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -12,15 +13,25 @@ pub(super) struct Anchor {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Place {
     pub full: Rect,
-    pub vertical: bool,
+    pub edge: Edge,
     pub folded: bool,
 }
 impl Place {
     pub fn rect(self, expand: bool) -> Rect {
         if self.folded && !expand {
+            let height = (self.full.height / 6).max(4);
+            // 缩起时仍贴住锚窗或屏幕，不把整段标题栏盖住。
+            let width = (height * 12).max(self.full.width / 3).min(self.full.width);
             Rect {
-                height: (self.full.height / 6).max(4),
-                ..self.full
+                x: self.full.x + (self.full.width - width) / 2,
+                y: self.full.y
+                    + if self.edge == Edge::Top {
+                        self.full.height - height
+                    } else {
+                        0
+                    },
+                width,
+                height,
             }
         } else {
             self.full
@@ -44,16 +55,13 @@ impl Anchor {
             return None;
         }
         let scale = |n| (n * dpi + 48) / 96;
-        let thick = scale(34);
-        let length = (f.width / 4)
-            .clamp(scale(124), scale(320))
-            .max(scale(44) * count as i32);
+        let thick = scale(24);
+        let minimum = scale(40 + 20 * count as i32);
+        let length = (f.width / 4).clamp(scale(100), scale(260)).max(minimum);
         // 四组共享折叠行时，居中的首组两侧各需容纳两枚标签。
         // 预留 2 px 间隙；仍需保证每个成员都有可辨认的展开命中区。
         let length = if self.maximized {
-            length
-                .min(w.width.saturating_sub(8) / 5)
-                .max(scale(44) * count as i32)
+            length.min(w.width.saturating_sub(8) / 5).max(minimum)
         } else {
             length
         };
@@ -80,7 +88,9 @@ impl Anchor {
             if outside >= w.y {
                 positions.push((
                     Rect {
-                        x: center,
+                        x: f.x
+                            .saturating_add(scale(8).min(f.width - length))
+                            .clamp(w.x, right - length),
                         y: outside,
                         width: length,
                         height: thick,
@@ -95,7 +105,7 @@ impl Anchor {
                         positions.push((
                             Rect {
                                 x,
-                                y: f.y.saturating_add(scale(16)).clamp(w.y, bottom - length),
+                                y: f.y.clamp(w.y, bottom - length),
                                 width: thick,
                                 height: length,
                             },
@@ -146,7 +156,17 @@ impl Anchor {
                 {
                     return Some(Place {
                         full: r,
-                        vertical,
+                        edge: if vertical {
+                            if r.x < f.x {
+                                Edge::Left
+                            } else {
+                                Edge::Right
+                            }
+                        } else if folded && outside < w.y {
+                            Edge::Bottom
+                        } else {
+                            Edge::Top
+                        },
                         folded,
                     });
                 }
@@ -228,10 +248,10 @@ mod tests {
         let mut a = anchor();
         a.frame.y = 0;
         let left = a.place(&[]).unwrap();
-        assert!(left.vertical && left.full.x < a.frame.x);
+        assert!(left.edge == Edge::Left && left.full.x < a.frame.x);
         a.frame.x = 0;
         let right = a.place(&[]).unwrap();
-        assert!(right.vertical && right.full.x >= a.frame.width);
+        assert!(right.edge == Edge::Right && right.full.x >= a.frame.width);
         assert_eq!(hit(160, 1, 3), None);
         let (_, end) = segment(160, 0, 3);
         assert_eq!(hit(160, end, 3), None);

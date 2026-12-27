@@ -1,5 +1,5 @@
 //! WndProc 只画本窗的脱敏投影，绝不接收或分发组操作。
-use super::{layout::segment, Error, Owned};
+use super::{layer::Settings, layout::segment, menu::Page, Error, Owned};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use windows::core::{w, PCWSTR};
@@ -9,19 +9,9 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use wm_core::frame_geometry::Rect;
 
-#[derive(Clone, Default, PartialEq, Eq)]
-pub(super) struct Paint {
-    pub private: Vec<bool>,
-    pub current: Option<usize>,
-    pub menu: Option<super::menu::Page>,
-    pub preview: Option<usize>,
-    pub vertical: bool,
-    pub line: bool,
-}
-
 const CLASS: PCWSTR = w!("AdaptiveWM_SelectionGroup");
 thread_local! {
-    static VIEWS:RefCell<HashMap<usize,Paint>>=RefCell::default();
+    static VIEWS:RefCell<HashMap<usize,(Page,usize)>>=RefCell::default();
 }
 
 pub(super) struct Class(Option<HINSTANCE>);
@@ -43,10 +33,10 @@ impl Class {
             Ok(Self(Some(instance)))
         }
     }
-    pub fn create(&self) -> Result<Owned, Error> {
+    pub fn create(&self, style: WINDOW_EX_STYLE) -> Result<Owned, Error> {
         let hwnd = unsafe {
             CreateWindowExW(
-                WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+                WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | style,
                 CLASS,
                 None,
                 WS_POPUP,
@@ -82,15 +72,15 @@ impl Drop for Class {
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match msg {
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
-        WM_PAINT => {
+        WM_PAINT if painted(hwnd) => {
             let mut ps = PAINTSTRUCT::default();
             let dc = unsafe { BeginPaint(hwnd, &mut ps) };
             let ok = std::panic::catch_unwind(|| {
                 let mut r = RECT::default();
-                let paint = VIEWS.with(|v| v.borrow().get(&(hwnd.0 as usize)).cloned());
+                let paint = VIEWS.with(|v| v.borrow().get(&(hwnd.0 as usize)).copied());
                 !dc.0.is_null()
                     && unsafe { GetClientRect(hwnd, &mut r) }.is_ok()
-                    && paint.is_some_and(|p| draw(dc, r, &p))
+                    && paint.is_some_and(|p| draw(dc, r, p))
             })
             .unwrap_or(false);
             if !unsafe { EndPaint(hwnd, &ps) }.as_bool() || !ok {
@@ -111,8 +101,8 @@ fn forget(hwnd: HWND) {
     });
 }
 
-pub(super) fn present(hwnd: HWND, r: Rect, paint: &Paint) -> Result<(), Error> {
-    VIEWS.with(|v| v.borrow_mut().insert(hwnd.0 as usize, paint.clone()));
+pub(super) fn present(hwnd: HWND, r: Rect, page: Page, index: usize) -> Result<(), Error> {
+    VIEWS.with(|v| v.borrow_mut().insert(hwnd.0 as usize, (page, index)));
     unsafe {
         SetWindowPos(
             hwnd,
@@ -137,85 +127,43 @@ pub(super) fn painted(hwnd: HWND) -> bool {
     VIEWS.with(|v| v.borrow().contains_key(&(hwnd.0 as usize)))
 }
 
-// 与 ui/tokens.ts 的浅色表面、分隔线、墨色一致，Win32 颜色以 BGR 存储。
-const INK: COLORREF = COLORREF(0x191b1c);
-const PAPER: COLORREF = COLORREF(0xffffff);
-const MUTED: COLORREF = COLORREF(0xe7edef);
-fn draw(dc: HDC, r: RECT, p: &Paint) -> bool {
+// 两行与命中使用相同的分隔带，先说明要移出的序号，解散另页确认。
+fn draw(dc: HDC, r: RECT, (page, index): (Page, usize)) -> bool {
     unsafe {
+        let high = Settings::read().contrast.is_some();
         let brush = HBRUSH(GetStockObject(DC_BRUSH).0);
-        let mut ok = SetDCBrushColor(dc, if p.line { INK } else { PAPER }) != COLORREF(CLR_INVALID)
-            && FillRect(dc, &r, brush) != 0;
-        if p.line {
-            return ok;
-        }
-        ok &= SetDCBrushColor(dc, COLORREF(0xd7dfe2)) != COLORREF(CLR_INVALID)
+        let ink = if high {
+            COLORREF(GetSysColor(COLOR_WINDOWTEXT))
+        } else {
+            COLORREF(0x23201f)
+        };
+        let paper = if high {
+            COLORREF(GetSysColor(COLOR_WINDOW))
+        } else {
+            COLORREF(0xf7fafb)
+        };
+        let mut ok =
+            SetDCBrushColor(dc, paper) != COLORREF(CLR_INVALID) && FillRect(dc, &r, brush) != 0;
+        ok &= SetDCBrushColor(dc, if high { ink } else { COLORREF(0xd7dfe2) })
+            != COLORREF(CLR_INVALID)
             && FrameRect(dc, &r, brush) != 0;
-        let n = if p.menu.is_some() { 2 } else { p.private.len() };
-        let length = if p.vertical { r.bottom } else { r.right };
-        for i in 0..n {
-            let (lo, hi) = segment(length, i, n);
-            let mut block = if p.vertical {
-                RECT {
-                    left: 3,
-                    top: lo,
-                    right: r.right - 3,
-                    bottom: hi,
-                }
-            } else {
-                RECT {
-                    left: lo,
-                    top: 3,
-                    right: hi,
-                    bottom: r.bottom - 3,
-                }
+        for (i, label) in page.labels(index).into_iter().enumerate() {
+            let (top, bottom) = segment(r.bottom, i, 2);
+            let mut block = RECT {
+                left: 3,
+                top,
+                right: r.right - 3,
+                bottom,
             };
-            let current = p.current == Some(i);
-            let removing = p.menu.is_some_and(|page| {
-                matches!(
-                    (page, i),
-                    (super::menu::Page::Choices, 1) | (super::menu::Page::Confirm, 0)
-                )
-            });
-            let (fg, bg) = if removing {
-                (PAPER, COLORREF(0x352fc6))
-            } else if current {
-                (PAPER, INK)
+            let destructive = matches!((page, i), (Page::Choices, 1) | (Page::Confirm, 0));
+            let color = if destructive && !high {
+                COLORREF(0x352fb5)
             } else {
-                (INK, MUTED)
+                ink
             };
-            ok &= SetDCBrushColor(dc, bg) != COLORREF(CLR_INVALID)
-                && FillRect(dc, &block, brush) != 0;
-            if p.menu.is_none() && p.private[i] {
-                let hatch = CreateHatchBrush(
-                    HS_BDIAGONAL,
-                    if current {
-                        COLORREF(0x555555)
-                    } else {
-                        COLORREF(0xbbbbbb)
-                    },
-                );
-                ok &= SetBkMode(dc, TRANSPARENT) != 0
-                    && !hatch.0.is_null()
-                    && FillRect(dc, &block, hatch) != 0;
-                if !hatch.0.is_null() {
-                    ok &= DeleteObject(hatch).as_bool();
-                }
-            }
-            if p.preview == Some(i) {
-                ok &= SetDCBrushColor(dc, INK) != COLORREF(CLR_INVALID)
-                    && FrameRect(dc, &block, brush) != 0;
-            }
-            let text = if let Some(page) = p.menu {
-                page.labels()[i].into()
-            } else if current || p.preview == Some(i) {
-                format!("{}/{n}", i + 1)
-            } else {
-                (i + 1).to_string()
-            };
-            let mut wide: Vec<_> = text.encode_utf16().collect();
+            let mut wide: Vec<_> = label.encode_utf16().collect();
             ok &= SetBkMode(dc, TRANSPARENT) != 0
-                && SetTextColor(dc, fg) != COLORREF(CLR_INVALID)
+                && SetTextColor(dc, color) != COLORREF(CLR_INVALID)
                 && DrawTextW(
                     dc,
                     &mut wide,
