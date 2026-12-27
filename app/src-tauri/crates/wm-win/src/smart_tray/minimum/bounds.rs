@@ -326,6 +326,21 @@ mod tests {
     }
 
     #[test]
+    fn withholding_the_width_candidate_moves_the_jump_to_the_height_report() {
+        let l = sample([2560, 1400], [0, 0, 2176, 1372], 144);
+        assert_eq!(run(&l, MARGINS, [136, 39]).with_projection(), None);
+        // 宽下限刚超过预填和明显超过预填时，都只有同一个保高解。
+        for width in [137, 138, 1094] {
+            let one = run(&l, MARGINS, [width, 39]);
+            assert_eq!(one.preferred(), None);
+            assert_eq!(one.projected.map(coords), Some([358, 0, 1843, 1372]));
+        }
+        // 若此前一直保持原框，高下限只多报一个像素，原建议就会让宽度突减 333。
+        let both = run(&l, MARGINS, [1094, 40]);
+        assert_eq!(both.original.map(coords), Some([358, 28, 1843, 1326]));
+    }
+
+    #[test]
     fn projected_placement_never_replaces_a_valid_answer_or_shrinks_an_unknown_axis() {
         let l = sample([1080, 1840], [54, 92, 973, 1656], 120);
         let one = run(&l, MARGINS, [136, 832]);
