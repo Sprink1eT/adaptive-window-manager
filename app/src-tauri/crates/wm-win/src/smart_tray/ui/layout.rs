@@ -102,27 +102,26 @@ impl View {
         }
     }
 
-    pub fn cards(self) -> [[i32; 4]; 3] {
+    // 内容只有一层白底。页内改用留白和分隔线，不给每个设置套一层容器。
+    pub fn dividers(self) -> [Option<i32>; 3] {
         let d = self.cut;
-        if self.editing {
-            [
-                [20, 82, 708, 140 - d / 4],
-                [20, 234 - d / 4, 708, 230 - d / 2],
-                [20, 476 - d * 3 / 4, 708, 68],
-            ]
-        } else if self.section != APPS {
-            [[20, 94, 708, 340 - d], [0; 4], [20, 446 - d, 708, 118]]
-        } else {
-            [
-                [20, 94, 708, 256 - d],
-                [20, 362 - d, 708, 72],
-                [20, 446 - d, 708, 118],
-            ]
+        match self.page() {
+            key_page::OPEN => [Some(220 - d / 4), Some(536 - d * 3 / 4), None],
+            groups::PAGE => [None, Some(416 - d), None],
+            _ => [
+                (self.section == APPS).then_some(338 - d),
+                Some(416 - d),
+                Some(548 - d),
+            ],
         }
     }
 
+    pub fn illustration(self) -> [i32; 4] {
+        self.content([368, 108, 348, 288 - self.cut])
+    }
+
     pub fn field(self, i: i32) -> [i32; 4] {
-        [204, 278 - self.cut / 4 + i * (58 - self.cut / 8), 504, 40]
+        [204, 278 - self.cut / 4 + i * (58 - self.cut / 8), 512, 40]
     }
 
     fn edit(self, i: i32) -> [i32; 4] {
@@ -146,7 +145,7 @@ impl View {
     }
 
     pub fn empty_center(self) -> i32 {
-        201 - self.cut / 2
+        202 - self.cut / 2
     }
 }
 
@@ -183,7 +182,7 @@ impl Kind {
 }
 
 unsafe fn set_fonts(v: View) -> [HFONT; 4] {
-    let new = [(14, 400), (22, 600), (16, 600), (13, 400)].map(|(size, weight)| {
+    let new = [(14, 400), (24, 600), (16, 600), (13, 400)].map(|(size, weight)| {
         CreateFontW(
             -v.px(size),
             0,
@@ -336,6 +335,7 @@ pub(super) unsafe fn create(instance: HINSTANCE, class: PCWSTR) -> Result<HWND, 
         None,
     )
     .map_err(|_| FAILED)?;
+    paint::backdrop(hwnd);
     place(hwnd, Some(instance))?;
     Ok(hwnd)
 }
@@ -363,6 +363,12 @@ pub(super) unsafe fn resize(hwnd: HWND, dpi: u32, rect: RECT) {
 
 pub(super) unsafe fn settings(hwnd: HWND, event: u32, w: WPARAM) {
     paint::theme();
+    if matches!(
+        event,
+        WM_SETTINGCHANGE | WM_THEMECHANGED | WM_SYSCOLORCHANGE
+    ) {
+        paint::backdrop(hwnd);
+    }
     if event == WM_DISPLAYCHANGE || (event == WM_SETTINGCHANGE && w.0 == SPI_SETWORKAREA.0 as usize)
     {
         REFIT.set(true);
@@ -424,12 +430,12 @@ pub(in crate::smart_tray) unsafe fn badge(hwnd: HWND) {
     } else if all {
         (
             "正在照看新窗口",
-            "本次运行有效。已添加的应用优先按单独授权处理。",
+            "本次运行有效，随时可暂停或撤销。\r\n已添加的应用优先按单独授权处理。",
         )
     } else {
         (
             "自动调整新窗口",
-            "一次同意，本次运行内自动调整合格新窗口的大小和位置。",
+            "只在有把握时调整，已打开的窗口不动。\r\n仅本次运行有效，随时可暂停或撤销。",
         )
     };
     text(hwnd, HEADLINE, headline);
@@ -463,12 +469,28 @@ pub(super) unsafe fn show_rows(hwnd: HWND) {
     redraw(hwnd);
 }
 
+pub(super) fn intro() -> &'static str {
+    if section() == APPS {
+        "只需为有特殊要求的应用单独设置。"
+    } else {
+        "打开新窗口时，适窗会先判断大小和位置是否合适。"
+    }
+}
+
 pub(super) unsafe fn navigate(hwnd: HWND, section: i32) {
+    // 切页只替换本面板的默认引导，保留试调、撤销与错误回执。
+    let mut buffer = [0u16; 64];
+    let n = GetDlgItemTextW(hwnd, STATUS, &mut buffer) as usize;
+    let idle = buffer[..n].iter().copied().eq(intro().encode_utf16());
+
     VIEW.set(View {
         section,
         editing: false,
         ..view()
     });
+    if idle {
+        text(hwnd, STATUS, intro());
+    }
     show_rows(hwnd);
 }
 

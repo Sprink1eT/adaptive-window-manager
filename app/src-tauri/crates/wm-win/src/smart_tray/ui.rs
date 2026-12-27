@@ -223,7 +223,7 @@ unsafe fn entries(hwnd: HWND, rows: Vec<Row>, active: bool, all: bool, reset: bo
     } else if all {
         "自动适配已暂停。仍可试调当前窗口，或撤销这扇窗的调整。".into()
     } else if rows.is_empty() {
-        "你可以先用快捷键试调当前窗口，也可以让适窗在开窗时自动判断。".into()
+        layout::intro().into()
     } else if !active {
         "自动适配已暂停。恢复后只处理启用的应用，已打开的窗口保持不动。".into()
     } else if count == 0 {

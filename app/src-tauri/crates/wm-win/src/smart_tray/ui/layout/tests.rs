@@ -44,6 +44,14 @@ fn controls_fit_all_pages_without_covering_their_neighbours() {
             v.section = section;
             v.editing = section == key_page::OPEN;
             let mut seen = Vec::new();
+            if matches!(section, HOME | groups::PAGE) {
+                let [x, y, w, h] = v.illustration();
+                seen.push((-1, x, y, x + w, y + h));
+            }
+            for y in v.dividers().into_iter().flatten() {
+                let [x, y, w, _] = v.content([32, y, 684, 1]);
+                seen.push((-2, x, y, x + w, y + v.px(1)));
+            }
             v.controls(|_, id, _, bounds| {
                 if !v.shows(id, empty) {
                     return;
