@@ -1,5 +1,5 @@
 //! WndProc 只画本窗的脱敏投影，绝不接收或分发组操作。
-use super::{layer::Settings, layout::segment, menu::Page, Error, Owned};
+use super::{layer::Settings, layout::MenuLayout, menu::Page, Error, Owned};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use windows::core::{w, PCWSTR};
@@ -7,11 +7,11 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use wm_core::frame_geometry::Rect;
 
 const CLASS: PCWSTR = w!("AdaptiveWM_SelectionGroup");
+type View = (Page, usize, MenuLayout);
 thread_local! {
-    static VIEWS:RefCell<HashMap<usize,(Page,usize)>>=RefCell::default();
+    static VIEWS:RefCell<HashMap<usize,View>>=RefCell::default();
 }
 
 pub(super) struct Class(Option<HINSTANCE>);
@@ -101,8 +101,17 @@ fn forget(hwnd: HWND) {
     });
 }
 
-pub(super) fn present(hwnd: HWND, r: Rect, page: Page, index: usize) -> Result<(), Error> {
-    VIEWS.with(|v| v.borrow_mut().insert(hwnd.0 as usize, (page, index)));
+pub(super) fn present(
+    hwnd: HWND,
+    layout: MenuLayout,
+    page: Page,
+    index: usize,
+) -> Result<(), Error> {
+    let r = layout.bounds;
+    VIEWS.with(|v| {
+        v.borrow_mut()
+            .insert(hwnd.0 as usize, (page, index, layout))
+    });
     unsafe {
         SetWindowPos(
             hwnd,
@@ -127,33 +136,84 @@ pub(super) fn painted(hwnd: HWND) -> bool {
     VIEWS.with(|v| v.borrow().contains_key(&(hwnd.0 as usize)))
 }
 
+// WM_PAINT 含提前返回和异常保护。先退选再释放，不能把创建的字体留在绘图上下文。
+struct MenuFont {
+    dc: HDC,
+    font: HFONT,
+    old: HGDIOBJ,
+}
+
+impl MenuFont {
+    fn select(dc: HDC, height: i32) -> Option<Self> {
+        unsafe {
+            let font = CreateFontW(
+                -height,
+                0,
+                0,
+                0,
+                400,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET.0.into(),
+                0,
+                0,
+                CLEARTYPE_QUALITY.0.into(),
+                0,
+                w!("Microsoft YaHei UI"),
+            );
+            if font.is_invalid() {
+                return None;
+            }
+            let old = SelectObject(dc, font);
+            if old.is_invalid() {
+                let _ = DeleteObject(font);
+                return None;
+            }
+            Some(Self { dc, font, old })
+        }
+    }
+}
+
+impl Drop for MenuFont {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = SelectObject(self.dc, self.old);
+            let _ = DeleteObject(self.font);
+        }
+    }
+}
+
 // 两行与命中使用相同的分隔带，先说明要移出的序号，解散另页确认。
-fn draw(dc: HDC, r: RECT, (page, index): (Page, usize)) -> bool {
+fn draw(dc: HDC, r: RECT, (page, index, layout): View) -> bool {
+    let Some(_font) = MenuFont::select(dc, layout.font) else {
+        return false;
+    };
     unsafe {
         let high = Settings::read().contrast.is_some();
         let brush = HBRUSH(GetStockObject(DC_BRUSH).0);
         let ink = if high {
             COLORREF(GetSysColor(COLOR_WINDOWTEXT))
         } else {
-            COLORREF(0x23201f)
+            COLORREF(0x232221)
         };
         let paper = if high {
             COLORREF(GetSysColor(COLOR_WINDOW))
         } else {
-            COLORREF(0xf7fafb)
+            COLORREF(0xfafafa)
         };
         let mut ok =
             SetDCBrushColor(dc, paper) != COLORREF(CLR_INVALID) && FillRect(dc, &r, brush) != 0;
-        ok &= SetDCBrushColor(dc, if high { ink } else { COLORREF(0xd7dfe2) })
+        ok &= SetDCBrushColor(dc, if high { ink } else { COLORREF(0xcccac9) })
             != COLORREF(CLR_INVALID)
             && FrameRect(dc, &r, brush) != 0;
         for (i, label) in page.labels(index).into_iter().enumerate() {
-            let (top, bottom) = segment(r.bottom, i, 2);
+            let row = layout.rows[i];
             let mut block = RECT {
-                left: 3,
-                top,
-                right: r.right - 3,
-                bottom,
+                left: row.x,
+                top: row.y,
+                right: row.x + row.width,
+                bottom: row.y + row.height,
             };
             let destructive = matches!((page, i), (Page::Choices, 1) | (Page::Confirm, 0));
             let color = if destructive && !high {

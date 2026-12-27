@@ -1,5 +1,7 @@
 //! 右键菜单单独持有打开时的组版本和成员。确认页不复用“解散整组”的原点击位置。
-use super::{paint, pointer, Anchor, Class, Error, Group, Groups, Intent, Owned, Rect, Tab};
+use super::{
+    layout::MenuLayout, paint, pointer, Anchor, Class, Error, Group, Groups, Intent, Owned, Tab,
+};
 use crate::{monitor::monotonic_ms, selection::intent::Action};
 use windows::Win32::Foundation::POINT;
 use windows::Win32::UI::WindowsAndMessaging::{MSG, WM_LBUTTONDOWN};
@@ -22,7 +24,7 @@ pub(super) struct Menu {
     pub window: Owned,
     binding: Intent,
     anchor: Anchor,
-    bounds: Rect,
+    layout: MenuLayout,
     page: Page,
     index: usize,
     shown: u32,
@@ -42,44 +44,22 @@ fn decide(page: Page, row: usize) -> Decision {
         _ => Decision::Close,
     }
 }
-fn row(r: Rect, p: POINT) -> Option<usize> {
-    let x = p.x.checked_sub(r.x)?;
-    let y = p.y.checked_sub(r.y)?;
-    if !(3..r.width - 3).contains(&x) {
-        return None;
-    }
-    super::layout::hit(r.height, y, 2)
-}
-fn position(a: Anchor, r: Rect, p: POINT) -> Option<Rect> {
-    let w = a.work;
-    let width = 176 * a.dpi / 96;
-    let height = 76 * a.dpi / 96;
-    if w.width < width || w.height < height {
-        return None;
-    }
-    let x =
-        p.x.saturating_sub(width / 2)
-            .clamp(w.x, w.x + w.width - width);
-    let bottom = r.y + r.height;
-    let y = if bottom <= w.y + w.height - height {
-        bottom
-    } else {
-        r.y.saturating_sub(height).max(w.y)
-    };
-    Some(Rect {
-        x,
-        y,
-        width,
-        height,
-    })
-}
 
 impl Menu {
-    pub fn open(tab: &Tab, index: usize, point: POINT, class: &Class) -> Result<Self, Error> {
+    pub fn open(
+        tab: &Tab,
+        index: usize,
+        point: POINT,
+        class: &Class,
+    ) -> Result<Option<Self>, Error> {
+        // 无处安放只是这次没有菜单。先算位置，不创建空窗，也不停止其他编组。
+        let Some(layout) = MenuLayout::at(tab.anchor, tab.place, [point.x, point.y]) else {
+            return Ok(None);
+        };
         let mut menu = Self {
             binding: Intent::member(&tab.group, index, true).ok_or(Error::Interrupted)?,
             window: class.create(Default::default())?,
-            bounds: position(tab.anchor, tab.bounds, point).ok_or(Error::Receiver)?,
+            layout,
             page: Page::Choices,
             index,
             shown: 0,
@@ -87,22 +67,27 @@ impl Menu {
             anchor: tab.anchor,
         };
         menu.show()?;
-        Ok(menu)
+        Ok(Some(menu))
     }
     fn show(&mut self) -> Result<(), Error> {
         let hwnd = self.window.live().ok_or(Error::Receiver)?;
-        paint::present(hwnd, self.bounds, self.page, self.index)?;
+        paint::present(hwnd, self.layout, self.page, self.index)?;
         self.shown = monotonic_ms() as u32;
         Ok(())
     }
+    pub fn binds(&self, group: &Group, anchor: Anchor, private: &[bool]) -> bool {
+        group.revision == self.binding.revision && anchor == self.anchor && private == self.private
+    }
+
     pub fn valid(&self, g: &Groups, tabs: &[Tab]) -> bool {
         let matches = |group: &Group| group.revision == self.binding.revision;
-        let Some(tab) = tabs.iter().find(|t| matches(&t.group)) else {
+        let Some(tab) = tabs
+            .iter()
+            .find(|t| self.binds(&t.group, t.anchor, &t.paint.private))
+        else {
             return false;
         };
         g.active().iter().any(matches)
-            && tab.anchor == self.anchor
-            && tab.paint.private == self.private
             && self.window.live().is_some_and(paint::painted)
             && pointer()
                 .is_some_and(|(_, h)| self.window.live() == Some(h) || tab.window.live() == Some(h))
@@ -117,10 +102,11 @@ impl Menu {
         {
             return Ok((true, None));
         }
-        let Some(hit) = row(self.bounds, msg.pt) else {
+        let Some(hit) = self.layout.hit(msg.pt.x, msg.pt.y) else {
             return Ok((true, None));
         };
-        if !pointer().is_some_and(|(point, at)| at == hwnd && row(self.bounds, point) == Some(hit))
+        if !pointer()
+            .is_some_and(|(point, at)| at == hwnd && self.layout.hit(point.x, point.y) == Some(hit))
         {
             return Ok((true, None));
         }

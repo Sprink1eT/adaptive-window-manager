@@ -159,7 +159,13 @@ impl Tab {
         }
         None
     }
-    fn sync(&mut self, group: &Group, private: Vec<bool>, settings: Settings) -> Result<(), Error> {
+    fn sync(
+        &mut self,
+        group: &Group,
+        private: Vec<bool>,
+        settings: Settings,
+        menu_open: bool,
+    ) -> Result<(), Error> {
         let hover = self.hovered();
         let changed = self.group.revision != group.revision || self.paint.private != private;
         if changed || !hover {
@@ -168,7 +174,7 @@ impl Tab {
         }
         let same_members = self.group.members == group.members && self.paint.private == private;
         self.group = group.clone();
-        let bounds = self.place.rect(hover);
+        let bounds = self.place.rect(hover, menu_open);
         let paint = Paint {
             current: group
                 .members
@@ -370,7 +376,7 @@ impl Tabs {
         if let [msg] = messages {
             for tab in &mut self.entries {
                 if let Some(index) = tab.open.take() {
-                    self.menu = Some(menu::Menu::open(tab, index, msg.pt, &self.class)?);
+                    self.menu = menu::Menu::open(tab, index, msg.pt, &self.class)?;
                     break;
                 }
             }
@@ -408,6 +414,7 @@ impl Tabs {
         let settings = Settings::read();
         let mut switch = self.switch.take();
         let mut old = std::mem::take(&mut self.entries);
+        let mut menu_attached = false;
         {
             let remembered = std::mem::take(&mut self.remembered);
             let mut pending = vec![];
@@ -420,7 +427,7 @@ impl Tabs {
                     .members
                     .iter()
                     .map(|&id| !matches!(host.recheck(id),Target::Ordinary(found) if found==id))
-                    .collect();
+                    .collect::<Vec<_>>();
                 let tab = old
                     .iter()
                     .position(|t| t.group.revision.id == group.revision.id)
@@ -429,18 +436,26 @@ impl Tabs {
                     .iter()
                     .find(|(id, old, _)| *id == group.revision.id && *old == a)
                     .map(|(_, _, place)| *place);
-                pending.push((group, a, private, tab, cached));
+                // 只锁住同一组、同一锚点、同一隐私状态的贴签。换屏或失效后不能带走菜单。
+                let menu_open = tab.is_some()
+                    && self
+                        .menu
+                        .as_ref()
+                        .is_some_and(|m| m.binds(group, a, &private));
+                pending.push((group, a, private, tab, cached, menu_open));
             }
             // 悬停者先锁定，已有且几何未变者其次，最后才为新建或移动后的窗口找空位。
-            pending.sort_by_key(|(_, a, _, tab, cached)| match tab {
+            pending.sort_by_key(|(_, a, _, tab, cached, menu_open)| match tab {
                 None if cached.is_some() => 1,
-                Some(t) if t.hovered() => 0,
+                Some(t) if *menu_open || t.hovered() => 0,
                 Some(t) if t.anchor == *a => 1,
                 _ => 2,
             });
             let mut occupied = vec![];
-            for (group, a, private, tab, cached) in pending {
-                let keep = tab.as_ref().filter(|t| t.hovered() || t.anchor == a);
+            for (group, a, private, tab, cached, menu_open) in pending {
+                let keep = tab
+                    .as_ref()
+                    .filter(|t| menu_open || t.hovered() || t.anchor == a);
                 let Some(place) = keep
                     .map(|t| t.place)
                     .or(cached)
@@ -485,14 +500,15 @@ impl Tabs {
                         wheel: Wheel::default(),
                     }
                 };
-                tab.sync(group, private, settings)?;
+                tab.sync(group, private, settings, menu_open)?;
+                menu_attached |= menu_open;
                 self.entries.push(tab);
             }
         }
         if self
             .menu
             .as_ref()
-            .is_some_and(|menu| !menu.valid(g, &self.entries))
+            .is_some_and(|menu| !menu_attached || !menu.valid(g, &self.entries))
             && !self.close_menu()
         {
             return Err(Error::Cleanup);
