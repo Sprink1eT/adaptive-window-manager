@@ -2,38 +2,52 @@ name: Windows desktop acceptance
 
 on:
   workflow_dispatch:
+    inputs:
+      PRODUCT_SHA:
+        description: "Reviewed product merge SHA before adding the isolated check"
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 jobs:
-  acceptance:
-    if: github.repository == 'Sprink1eT/adaptive-window-manager' && github.event.repository.private == false && github.ref == 'refs/heads/main'
+  joint-window:
+    if: github.repository == 'Sprink1eT/adaptive-window-manager' && github.event.repository.private == false && github.ref == 'refs/heads/codex/471-integration' && github.event_name == 'workflow_dispatch'
     runs-on: windows-2025
-    timeout-minutes: 25
+    timeout-minutes: 40
     env:
       RUSTUP_TOOLCHAIN: "1.100.1-x86_64-pc-windows-msvc"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-
+      PRODUCT_SHA: ${{ inputs.PRODUCT_SHA }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
           ref: ${{ github.sha }}
-      - name: Set up Rust
-        run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --no-self-update
-      - name: Build the locked acceptance example
-        working-directory: app/src-tauri
-        run: cargo build --locked --example auto_fit_check --target-dir "$env:RUNNER_TEMP/awm-248-build"
-      - name: Check the native desktop, then run the negative and positive cases
-        timeout-minutes: 3
-        shell: pwsh
-        run: ./.github/scripts/windows-desktop-acceptance.ps1
-      - name: Upload the allowlisted acceptance receipt
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+          fetch-depth: 12
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          name: windows-desktop-acceptance-receipt
-          path: ${{ runner.temp }}/awm-248-receipt.json
-          if-no-files-found: error
-          retention-days: 7
+          persist-credentials: false
+          ref: ${{ inputs.PRODUCT_SHA }}
+          path: product
+      - name: Require the reviewed product branch head before building
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+              $env:PRODUCT_SHA -cnotmatch '\A[0-9a-f]{40}\z' -or
+              (git rev-parse HEAD) -cne $env:GITHUB_SHA -or
+              (git -C product rev-parse HEAD) -cne $env:PRODUCT_SHA -or
+              (git rev-parse "${env:PRODUCT_SHA}^{tree}") -cne (git -C product rev-parse "HEAD^{tree}") -or
+              (git diff --name-only $env:PRODUCT_SHA HEAD -- ':!.github') -or
+              (git merge-base $env:PRODUCT_SHA HEAD) -cne $env:PRODUCT_SHA) { throw 'unexpected source' }
+          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --no-self-update
+      - name: Build the standalone production smart tray in the clean product checkout
+        working-directory: product/app/src-tauri
+        run: |
+          cargo build --locked --release -p wm-win --example window_memory
+          if ($LASTEXITCODE -ne 0) { throw 'tray build' }
+          if ((git rev-parse HEAD) -cne $env:PRODUCT_SHA -or (git diff --name-only HEAD -- .)) { throw 'source changed' }
+          $hash = (Get-FileHash -Algorithm SHA256 target/release/examples/window_memory.exe).Hash
+          "AWM_TEST_HASH=$hash" >> $env:GITHUB_ENV
+      - name: Verify first use, consent, natural new windows, undo, pause and native group switching
+        timeout-minutes: 3
+        run: ./.github/scripts/isolated.ps1
