@@ -43,82 +43,78 @@ impl Illustration<'_> {
         self.sheet.solid(self.rect(rect), self.px(r), ink);
     }
 
-    // 下方柔影承托不透明纸面，轮廓和窗口内部之间的半径差恰好等于内距。
-    fn window(&mut self, rect: Box4, top: Color, bottom: Color) {
-        let [x, y, w, h] = rect;
-        let panel = self.rect(rect);
-        let radius = self.px(15);
+    // 用轮廓和标题栏区分重叠窗口，不叠阴影或折射层。
+    fn window(&mut self, rect: Box4, fill: Color, accent: Color) {
+        let [x, y, w, _] = rect;
+        let stroke = self.px(1).max(1);
         self.sheet
-            .shade(self.rect([x, y + 5, w, h]), radius, self.px(17), 0.09);
-        self.sheet
-            .shade(self.rect([x, y + 2, w, h]), radius, self.px(6), 0.06);
-        self.sheet.solid(panel, radius, 0xffffff);
-        let line = self.px(1).max(1);
-        self.sheet
-            .plate(inset(panel, line), radius - line, top, bottom);
-        for i in 0..3 {
-            self.fill(
-                [x + 13 + 9 * i, y + 11, 5, 5],
-                2,
-                blend(top, 0x365e62, 0.31),
-            );
-        }
+            .frame(self.rect(rect), self.px(10), 0xc4cdce, stroke, fill);
+        self.fill([x + 11, y + 9, 8, 8], 2, accent);
+        self.fill([x + 24, y + 11, 38, 4], 2, blend(fill, 0x415258, 0.28));
+        let right = x + w;
+        self.fill([right - 42, y + 13, 7, 1], 0, 0x829295);
+        self.sheet.outline(
+            self.rect([right - 28, y + 10, 7, 7]),
+            self.px(1),
+            stroke as f32,
+            0x829295,
+        );
+        self.sheet.mark(
+            self.rect([right - 17, y + 8, 11, 11]),
+            Mark::Close,
+            0x738386,
+        );
     }
 
     fn fit(&mut self, active: bool) {
-        self.window([33, 32, 190, 124], 0xd5ece9, 0x9bcac8);
-        self.fill([43, 60, 170, 86], 6, 0x93c3c4);
-        self.window([81, 66, 217, 142], 0xffffff, 0xedf3f3);
-        self.fill([90, 92, 199, 107], 6, 0xfdfefe);
-        // 以留白和三块同系色表达可用空间，暗部只落在图示内部。
-        let tile = self.rect([99, 101, 63, 89]);
-        self.sheet.plate(tile, self.px(5), 0x64bab0, 0x247d7a);
-        let tile = self.rect([168, 101, 112, 47]);
-        self.sheet.plate(tile, self.px(5), 0x8bc7c6, 0x6eb6b1);
-        self.fill([168, 154, 112, 36], 5, 0xc2e5dd);
-        let tool = if active {
-            [168, 48, 44, 33]
-        } else {
-            [251, 167, 54, 47]
-        };
-        let [x, y, w, h] = tool;
-        let r = self.px(11);
-        let panel = self.rect(tool);
-        self.sheet
-            .shade(self.rect([x, y + 4, w, h]), r, self.px(8), 0.07);
+        self.window([33, 32, 190, 124], 0xe6eeef, 0x5a829e);
+        self.fill([43, 60, 170, 86], 5, 0xd4e2e6);
+        self.window([81, 66, 217, 142], 0xf5f7f8, 0x177467);
+        self.fill([90, 92, 199, 107], 5, 0xffffff);
+        self.fill([99, 101, 63, 89], 4, 0x3d8b82);
+        self.fill([168, 101, 112, 47], 4, 0x99c8c2);
+        self.fill([168, 154, 112, 36], 4, 0xcde5df);
         if active {
-            self.sheet.glass(panel, r, 0x097264, 0.97);
+            self.fill([168, 48, 44, 33], 6, 0x106c62);
             self.sheet
                 .mark(self.rect([178, 52, 24, 24]), Mark::Check, 0xffffff);
         } else {
-            self.sheet.glass(panel, r, 0xf6fffd, 0.63);
+            self.sheet.frame(
+                self.rect([251, 167, 54, 47]),
+                self.px(7),
+                0xa4c3bd,
+                self.px(1).max(1),
+                0xe8f4f1,
+            );
             self.sheet
                 .mark(self.rect([264, 177, 27, 27]), Mark::Expand, 0x105b57);
         }
     }
 
     fn group(&mut self) {
-        // 三个矩形与上沿的三个便签逐一对应。示意图不用真实或虚构的程序名和计数。
-        self.window([91, 28, 211, 126], 0xf7ead0, 0xe2c082);
-        self.window([34, 54, 211, 126], 0xd9e9fa, 0x9dbedb);
-        self.window([69, 87, 211, 126], 0xffffff, 0xebf3f1);
-        self.fill([78, 113, 193, 91], 6, 0xfafcfc);
-        self.fill([87, 122, 46, 73], 4, 0xe0edea);
-        self.fill([142, 122, 120, 40], 4, 0x8dcac1);
-        self.fill([142, 170, 56, 25], 4, 0xd7ebe5);
-        self.fill([206, 170, 56, 25], 4, 0xd7ebe5);
-        let r = self.px(10);
+        // 用与组签一致的成员色区分层次，示意图不表示真实应用。
+        self.window([91, 28, 211, 126], 0xf4ede0, 0x96621f);
+        self.window([34, 54, 211, 126], 0xe1eaf3, 0x436ea0);
+        self.window([69, 87, 211, 126], 0xf5f7f8, 0x177467);
+        self.fill([78, 113, 193, 91], 5, 0xffffff);
+        self.fill([87, 122, 46, 73], 4, 0xdcebe8);
+        self.fill([142, 122, 120, 40], 4, 0x8dbeb6);
+        self.fill([142, 170, 56, 25], 4, 0xd2e8e4);
+        self.fill([206, 170, 56, 25], 4, 0xd2e8e4);
+        self.sheet.frame(
+            self.rect([117, 53, 133, 34]),
+            self.px(7),
+            0xc4cdce,
+            self.px(1).max(1),
+            0xfafafa,
+        );
+        self.fill([122, 58, 26, 24], 4, 0x7092b9);
+        self.fill([152, 58, 47, 24], 4, 0x177467);
         self.sheet
-            .shade(self.rect([125, 70, 133, 34]), r, self.px(8), 0.08);
-        self.sheet
-            .glass(self.rect([125, 67, 133, 34]), r, 0xffffff, 0.73);
-        self.fill([130, 72, 26, 24], 5, 0x608ec1);
-        self.fill([160, 72, 47, 24], 5, 0x167b73);
-        self.sheet
-            .mark(self.rect([174, 74, 19, 19]), Mark::Check, 0xffffff);
-        self.fill([211, 72, 26, 24], 5, 0xc48d3a);
+            .mark(self.rect([166, 60, 19, 19]), Mark::Check, 0xffffff);
+        self.fill([203, 58, 26, 24], 4, 0xb4874f);
         for i in 0..3 {
-            self.fill([241 + i * 5, 82, 3, 3], 1, 0x496462);
+            self.fill([233 + i * 5, 68, 3, 3], 1, 0x555a5c);
         }
     }
 }

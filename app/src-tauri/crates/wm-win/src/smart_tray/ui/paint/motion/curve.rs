@@ -1,7 +1,7 @@
 //! 按经过的时间过渡，帧率和鼠标消息频率不参与位移计算。
 use std::time::Instant;
 
-use super::Light;
+use super::Feedback;
 
 struct Ease {
     from: f32,
@@ -51,9 +51,6 @@ impl Ease {
 pub struct Track {
     hover: Ease,
     pressure: Ease,
-    pointer: [Ease; 2],
-    // 位置变化只覆盖尚未消费的目标。一帧内的数百条消息只生成一次新的插值。
-    pending: Option<[f32; 2]>,
 }
 
 impl Track {
@@ -61,37 +58,23 @@ impl Track {
         Self {
             hover: Ease::new(0., now),
             pressure: Ease::new(0., now),
-            pointer: std::array::from_fn(|_| Ease::new(0.5, now)),
-            pending: None,
         }
     }
 
-    pub fn at(&self, now: Instant) -> Light {
-        Light {
+    pub fn at(&self, now: Instant) -> Feedback {
+        Feedback {
             hover: self.hover.value(now),
             pressure: self.pressure.value(now),
-            point: self.pointer.each_ref().map(|e| e.value(now)),
         }
     }
 
-    pub fn hover(&mut self, point: Option<[f32; 2]>, now: Instant) -> bool {
-        let Some(point) = point else {
-            self.pending = None;
-            return self.hover.set(0., now, 145., false);
-        };
-        if self.hover.target == 0. && !self.hover.moving(now) {
-            self.pointer = point.map(|p| Ease::new(p, now));
+    // 只响应进出。控件内移动指针不会重启计时器，也不产生新的绘制帧。
+    pub fn hover(&mut self, inside: bool, now: Instant) -> bool {
+        if inside {
+            self.hover.set(1., now, 112., false)
+        } else {
+            self.hover.set(0., now, 145., false)
         }
-        let entered = self.hover.set(1., now, 112., false);
-        if self
-            .pending
-            .unwrap_or_else(|| self.pointer.each_ref().map(|e| e.target))
-            == point
-        {
-            return entered;
-        }
-        self.pending = Some(point);
-        true
     }
 
     pub fn press(&mut self, down: bool, now: Instant) -> bool {
@@ -102,15 +85,8 @@ impl Track {
         }
     }
 
-    pub fn advance(&mut self, now: Instant) -> bool {
-        if let Some(point) = self.pending.take() {
-            for (axis, value) in self.pointer.iter_mut().zip(point) {
-                axis.set(value, now, 58., false);
-            }
-        }
-        self.hover.moving(now)
-            || self.pressure.moving(now)
-            || self.pointer.iter().any(|e| e.moving(now))
+    pub fn advance(&self, now: Instant) -> bool {
+        self.hover.moving(now) || self.pressure.moving(now)
     }
 
     pub fn idle(&self) -> bool {
@@ -132,7 +108,7 @@ impl Timeline {
         Self(Vec::new())
     }
 
-    pub fn frame(&self, id: i32, now: Instant) -> Option<Light> {
+    pub fn frame(&self, id: i32, now: Instant) -> Option<Feedback> {
         self.0.iter().find(|c| c.id == id).map(|c| c.track.at(now))
     }
 
@@ -191,27 +167,14 @@ mod tests {
     use std::time::Duration;
 
     #[test]
-    fn repeated_motion_is_coalesced_and_the_last_point_wins() {
+    fn moving_within_one_control_does_not_restart_animation() {
         let now = Instant::now();
-        let at = |ms| now + Duration::from_millis(ms);
         let mut t = Track::new(now);
-        assert!(t.hover(Some([0.2, 0.8]), now));
-        assert!(!t.hover(Some([0.2, 0.8]), at(10)));
-        for i in 0..1000 {
-            t.hover(Some([i as f32 / 1000., 0.3]), at(12));
+        assert!(t.hover(true, now));
+        for i in 1..1000 {
+            assert!(!t.hover(true, now + Duration::from_millis(i)));
         }
-        assert_eq!(t.at(at(15)).point, [0.2, 0.8]);
-        assert!(t.advance(at(16)));
-        assert!(t.at(at(45)).point[0] > 0.6);
-        assert!(!t.advance(at(116)));
-        assert_eq!(t.at(at(116)).point, [0.999, 0.3]);
-        assert_eq!(t.at(at(116)).hover, 1.);
-        assert!(!t.hover(Some([0.999, 0.3]), at(200)));
-        assert!(t.hover(None, at(201)));
-        assert!(t.advance(at(222)));
-        assert!(!t.advance(at(350)));
-        assert!(t.idle());
-        assert_eq!(t.at(at(350)).hover, 0.);
+        assert!(!t.advance(now + Duration::from_millis(113)));
     }
 
     #[test]
@@ -235,7 +198,7 @@ mod tests {
         let now = Instant::now();
         let at = |ms| now + Duration::from_millis(ms);
         let mut timeline = Timeline::empty();
-        let enter = |track: &mut Track, now| track.hover(Some([0.2, 0.5]), now);
+        let enter = |track: &mut Track, now| track.hover(true, now);
         assert!(timeline.change(1, true, now, enter));
         assert_eq!(timeline.tick(at(32)), (vec![1], true));
         assert_eq!(timeline.tick(at(130)), (vec![1], false));
@@ -244,7 +207,7 @@ mod tests {
         assert_eq!(timeline.tick(at(161)), (vec![2], true));
         assert!(!timeline.remove(2));
         assert!(timeline.frame(2, at(163)).is_none());
-        assert!(timeline.change(1, false, at(168), |t, n| t.hover(None, n)));
+        assert!(timeline.change(1, false, at(168), |t, n| t.hover(false, n)));
         assert_eq!(timeline.tick(at(330)), (vec![1], false));
         assert!(timeline.frame(1, at(331)).is_none());
         assert_eq!(timeline.tick(at(334)), (vec![], false));

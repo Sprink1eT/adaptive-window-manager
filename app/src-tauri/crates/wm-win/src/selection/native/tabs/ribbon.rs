@@ -114,7 +114,7 @@ impl Ribbon {
         (self.coverage(self.blocks[i], along, cross) >= 0.5).then_some(Hit::Member(i))
     }
 
-    /// 高光跟着实际展开量走。中途改向时，旧块收起、新块浮起都从原帧接续。
+    /// 色阶跟着实际展开量走。中途改向时，旧块收起、新块展开都从原帧接续。
     pub fn lift(&self, span: Span) -> f32 {
         if self.selected.is_none() || self.extra == 0 {
             return 0.;
@@ -122,7 +122,7 @@ impl Ribbon {
         ((span.hi - span.lo - self.normal) as f32 / self.extra as f32).clamp(0., 1.)
     }
 
-    /// 圆角只在四角求距离。亮边和命中都不扩大实际可见的矩形。
+    /// 圆角只在四角求距离。绘制和命中都不扩大实际可见的矩形。
     pub fn coverage(&self, span: Span, along: i32, cross: i32) -> f32 {
         (self.inset(span, along, cross) + 0.5).clamp(0., 1.)
     }

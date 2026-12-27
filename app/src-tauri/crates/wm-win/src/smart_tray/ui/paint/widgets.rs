@@ -15,12 +15,8 @@ fn focus(hwnd: HWND) -> bool {
 impl Page {
     pub(super) fn tag(&mut self, rect: Box4, color: Color, glyph: Mark) {
         let p = self.palette;
-        let (start, end) = if p.high {
-            (p.focus, p.focus)
-        } else {
-            (blend(color, p.paper, 0.12), color)
-        };
-        self.sheet.plate(rect, px(6), start, end);
+        let fill = if p.high { p.focus } else { color };
+        self.sheet.solid(rect, px(4), fill);
         self.sheet.mark(inset(rect, px(1)), glyph, p.on);
     }
 
@@ -56,11 +52,11 @@ impl Page {
                             p.paper
                         }
                     } else if selected && hover {
-                        0xd8ede9
+                        0xe0eeeb
                     } else if selected {
-                        0xe5f3f0
+                        0xe9f2f0
                     } else {
-                        0xf2f5f7
+                        0xf4f4f5
                     };
                     let edge = if selected && focused {
                         if p.high {
@@ -71,7 +67,7 @@ impl Page {
                     } else if p.high {
                         p.edge
                     } else if selected {
-                        0xc3ded9
+                        0xc8ded9
                     } else {
                         fill
                     };
@@ -150,7 +146,7 @@ impl Page {
         if matches!(id, HOME | APPS | groups::PAGE | key_page::OPEN) {
             return self.navigation(id, &title, pressed, hover, focus(hwnd));
         }
-        let light = motion::frame(id).filter(|_| enabled && !p.high);
+        let motion = motion::frame(id).filter(|_| enabled && !p.high);
         let check = matches!(id, LESS_RESIZE | CHECK_MINIMUM);
         let preset = matches!(id, key_page::NUMBERS | key_page::LETTERS);
         let primary =
@@ -165,7 +161,7 @@ impl Page {
         } else if primary {
             (p.on, if p.high { p.focus } else { p.link }, p.link)
         } else if selected {
-            (p.link, if p.high { p.paper } else { 0xe0f0ed }, p.focus)
+            (p.link, if p.high { p.paper } else { 0xe9f2f0 }, p.focus)
         } else if check || quiet {
             (
                 if quiet { p.quiet } else { p.ink },
@@ -179,7 +175,11 @@ impl Page {
                 p.edge,
             )
         };
-        if let Some(l) = light {
+        if let Some(l) = motion {
+            fill = l.fill(fill, primary);
+            if quiet || primary {
+                edge = fill;
+            }
             if quiet || preset || (!primary && id == ALL) {
                 let hot = if id == EXIT { 0xa72c33 } else { p.link };
                 ink = blend(ink, hot, l.hover);
@@ -199,7 +199,7 @@ impl Page {
                 fill = blend(p.paper, ink, if pressed { 0.18 } else { 0.08 });
             }
         }
-        let r = if preset { px(9) } else { px(7) };
+        let r = if preset { px(7) } else { px(5) };
         if focus(hwnd) {
             self.sheet.outline(
                 bounds,
@@ -209,33 +209,17 @@ impl Page {
             );
         }
         let plain = inset(bounds, px(3));
-        let inner = light.map_or(plain, |l| l.compressed(plain, px(1)));
+        let inner = motion.map_or(plain, |l| l.compressed(plain, px(1)));
 
-        let top = if p.high || (pressed && light.is_none()) {
-            fill
-        } else {
-            blend(fill, p.paper, if primary { 0.055 } else { 0.2 })
-        };
-        if selected && enabled && !p.high {
-            self.sheet.solid(inner, r, fill);
-            self.sheet.glass(inner, r, 0xffffff, 0.15);
-            self.sheet.outline(inner, r, view().scale as f32, p.link);
-        } else if !quiet || ((pressed || hover) && light.is_none()) || p.high {
-            self.sheet.solid(inner, r, edge);
-            self.sheet.plate(inset(inner, 1), r - 1, top, fill);
-        }
-        let offset = if let Some(l) = light {
-            if quiet {
-                self.sheet
-                    .glass_fade(inner, r, p.paper, 0.58, l.hover.max(l.pressure));
+        if !quiet || pressed || hover || motion.is_some() || p.high {
+            if fill == edge {
+                self.sheet.solid(inner, r, fill);
+            } else {
+                let line = if selected { px(1).max(1) } else { 1 };
+                self.sheet.frame(inner, r, edge, line, fill);
             }
-            self.sheet.sheen(inner, r, l, primary);
-            l.offset(px(1))
-        } else if pressed {
-            px(1)
-        } else {
-            0
-        };
+        }
+        let offset = motion.map_or(if pressed { px(1) } else { 0 }, |l| l.offset(px(1)));
         if check {
             let box_ = [px(10), (h - px(18)) / 2 + offset, px(18), px(18)];
             if SendMessageW(hwnd, BM_GETCHECK, WPARAM(0), LPARAM(0)).0 != 0 {

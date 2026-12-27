@@ -1,4 +1,4 @@
-//! 只在自己的内存画布合成预乘 BGRA。成员色取自原型的固定色板，不从外部窗口取样。
+//! 只在自己的内存画布合成预乘 BGRA。成员色沿用原型的色相，降低饱和度，不从外部窗口取样。
 use super::ribbon::{Edge, Ribbon};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,8 +18,8 @@ pub(super) struct Digits {
 }
 
 const SWATCHES: [u32; 16] = [
-    0x4687d8, 0x009e9f, 0xac7d00, 0xc95e91, 0x389d58, 0xcd605a, 0x8561c4, 0x17799b, 0xcd8947,
-    0x3968af, 0x4aa295, 0x9b5b76, 0x526995, 0xbc6476, 0x619051, 0x7f735b,
+    0x436ea0, 0x177467, 0x96621f, 0x9d4569, 0x37734a, 0xa34843, 0x7450ac, 0x226584, 0x9d5d2b,
+    0x3a629e, 0x32736a, 0x925570, 0x53648a, 0xa75166, 0x577043, 0x77654c,
 ];
 const INK: u32 = 0x141518;
 const PAPER: u32 = 0xfdfcf9;
@@ -35,7 +35,7 @@ fn ink(background: u32) -> u32 {
     }
 }
 
-/// 在预乘底色上覆盖一个实色。边缘透明度在这里合成一次，保持玻璃外角干净。
+/// 在预乘底色上覆盖一个实色。边缘透明度在这里合成一次，保持圆角干净。
 fn over(base: u32, rgb: u32, alpha: u32) -> u32 {
     if alpha == 255 {
         return OPAQUE | rgb;
@@ -45,21 +45,6 @@ fn over(base: u32, rgb: u32, alpha: u32) -> u32 {
     u32::from_le_bytes(std::array::from_fn(|i| {
         ((bg[i] as u32 * (255 - alpha) + fg[i] as u32 * alpha + 127) / 255) as u8
     }))
-}
-
-/// 圆角色块内的两道反射，左上亮、右下透出冷色暗边。中央保留原色和读数对比度。
-fn glaze(fill: u32, inset: f32, x: f32, y: f32, lift: f32) -> u32 {
-    let rim = (1.25 - inset).clamp(0., 1.);
-    let slope = (1. - inset / 3.).clamp(0., 1.);
-    let light = (1. - y * 1.3 - x * 0.4).clamp(0., 1.);
-    let reflection = (1. - (x - 0.22).abs() * 2.8).max(0.);
-    let glint = (1. - 2. * (inset - 0.9).abs()).max(0.);
-    let shine = rim * (34. + 86. * lift) * (0.3 + light)
-        + slope * (12. + lift * (64. + reflection * 66.)) * light
-        + glint * lift * (light * 125. + (x * y).powi(3) * 200.);
-    let shadow = (1. - light) * slope * (10. + 84. * lift);
-    let base = over(OPAQUE | fill, 0x13243c, shadow as u32);
-    over(base, 0xffffff, shine.min(255.) as u32) & !OPAQUE
 }
 
 pub(super) struct Surface<'a> {
@@ -87,7 +72,6 @@ impl Surface<'_> {
                 pixels[index(a, c)] = self.plate(a, c, length, thick);
             }
         }
-        let scale = thick as f32 / 24.;
         for (i, &span) in r.blocks.iter().enumerate() {
             let active = Some(i) == r.selected;
             let masked = self.private[i];
@@ -100,7 +84,12 @@ impl Surface<'_> {
             } else if masked {
                 (0xcac8c0, 0xb6b2aa)
             } else {
-                (SWATCHES[i], 0)
+                // 只混一次整块颜色。读数出现前先回到本色，保证静止和滚动时的对比度。
+                let fade = (1. - 2. * r.lift(span)).max(0.);
+                (
+                    over(OPAQUE | SWATCHES[i], 0xfafafa, (60. * fade) as u32) & !OPAQUE,
+                    0,
+                )
             };
             // 高对比度斜纹可能与字同色。为读数留净空，最窄也保留两边的保护条纹。
             let clear = if masked && active && !r.line && self.contrast.is_some() {
@@ -109,22 +98,14 @@ impl Surface<'_> {
             } else {
                 0
             };
-            let lift = r.lift(span);
-            let glass = self.contrast.is_none() && !r.line && !masked;
             for c in r.cross.lo..r.cross.hi {
                 for a in span.lo..span.hi {
                     let stripe = masked
                         && (2 * a + 1 - span.lo - span.hi).abs() >= clear
                         && (a + c) / (r.unit * 4) % 2 == 0;
-                    let mut rgb = if stripe { hatch } else { fill };
-                    let d = r.inset(span, a, c);
-                    if glass && d < scale * 3. {
-                        let x = (a - span.lo) as f32 / (span.hi - span.lo) as f32;
-                        let y = (c - r.cross.lo) as f32 / (r.cross.hi - r.cross.lo) as f32;
-                        rgb = glaze(rgb, d / scale, x, y, lift);
-                    }
+                    let rgb = if stripe { hatch } else { fill };
                     let dst = &mut pixels[index(a, c)];
-                    *dst = over(*dst, rgb, (255. * (d + 0.5).clamp(0., 1.)).round() as u32);
+                    *dst = over(*dst, rgb, (255. * r.coverage(span, a, c)).round() as u32);
                 }
             }
         }
@@ -163,7 +144,7 @@ impl Surface<'_> {
 
     fn plate(&self, a: i32, c: i32, length: i32, thick: i32) -> u32 {
         let r = self.ribbon;
-        // 贴住窗口的一边为直角，另一边有向内一像素的反光。收起线没有底板。
+        // 贴住窗口的一边为直角，外侧只留细边。收起线没有底板。
         if r.line {
             // ULW 的全透明像素会透传点击。块间的细缝也只负责悬停，不把点击漏给下方窗口。
             return 0x01000000;
@@ -191,15 +172,13 @@ impl Surface<'_> {
                 (cover * 255.) as u32,
             );
         }
-        // 只在自有玻璃边缘合成白亮线和向内的暗边，外侧抗锯齿不改变可点击的轮廓。
-        let z = depth / thick as f32;
-        let bevel = d * 24. / thick as f32;
-        let alpha = 206. - 36. * z;
-        let mut glass = over(0, 0xfafbf9, (cover * alpha) as u32);
-        let rim = (1. - (bevel - 1.5).abs()).max(0.);
-        let shade = (1. - (bevel - 0.5).abs()).max(0.);
-        glass = over(glass, 0x34434c, (cover * shade * 72.) as u32);
-        over(glass, 0xffffff, (cover * rim * 224.) as u32)
+        // 实色底板隔开桌面和色块，只有外圆角需要透明度。
+        let line = r.unit as f32 + 0.5 - d;
+        if line <= 0. {
+            return OPAQUE | 0xfafafa;
+        }
+        let fill = over(OPAQUE | 0xfafafa, 0xc9cacc, (line.min(1.) * 255.) as u32);
+        over(0, fill, (cover * 255.) as u32)
     }
 
     fn label(&self, d: &Digits, mut put: impl FnMut(i32, i32, u32)) {
