@@ -4,6 +4,7 @@ mod layout;
 mod modal;
 mod options;
 mod paint;
+mod popup;
 mod surface;
 
 use super::{
@@ -51,6 +52,7 @@ const SELECTED_APP: i32 = 214;
 const HOME: i32 = 215;
 const APPS: i32 = 216;
 const ALL: i32 = 218;
+const EXCEPTIONS: i32 = 220;
 const LIST: i32 = 201;
 const TOGGLE: i32 = 202;
 const REMOVE: i32 = 203;
@@ -76,7 +78,6 @@ thread_local! {
     static ACTIVE:Cell<bool>=const{Cell::new(false)};
     static STOPPING:Cell<bool>=const{Cell::new(false)};
     static ORIGIN:Cell<usize>=const{Cell::new(0)};
-    static MENU:Cell<Option<Instant>>=const{Cell::new(None)};
     static REQUEST:Cell<bool>=const{Cell::new(false)};
 }
 
@@ -243,16 +244,7 @@ unsafe fn update(hwnd: HWND, event: Notice) {
             let _ = DestroyWindow(hwnd);
         }
         _ if STOPPING.get() => {}
-        Notice::Menu(at, asked, actions) => {
-            if MENU.get() == Some(at)
-                && at.elapsed().as_millis() < 1000
-                && !REQUEST.get()
-                && generation() == Some(asked)
-            {
-                MENU.set(None);
-                popup(hwnd, true, actions);
-            }
-        }
+        Notice::Menu(at, asked, actions) => popup::reply(hwnd, at, asked, actions),
         Notice::ExceptionStatus(status) => text(hwnd, STATUS, status),
         Notice::Choices(names) => {
             let choice = if IsWindowVisible(hwnd).as_bool() {
@@ -376,6 +368,7 @@ unsafe fn change_scope(hwnd: HWND) {
 }
 
 unsafe fn command(hwnd: HWND, id: i32) {
+    popup::cancel_home();
     if !key_page::available() && (matches!(id, ADD | ITEM | TOGGLE) || (id == ALL && !BROAD.get()))
     {
         tray::show(hwnd);
@@ -386,6 +379,7 @@ unsafe fn command(hwnd: HWND, id: i32) {
         HOME | APPS | groups::PAGE => layout::navigate(hwnd, id),
         groups::SWITCH if layout::view().page() == groups::PAGE => groups::toggle(hwnd),
         ALL => change_scope(hwnd),
+        EXCEPTIONS if popup::at_home(hwnd) => popup::request(popup::Source::Home),
         key_page::OPEN if layout::view().editing => {}
         key_page::OPEN | 300..=317 => key_page::command(hwnd, id),
         ADD => {
@@ -451,33 +445,6 @@ fn generation() -> Option<u64> {
     CONTROL.with_borrow(|c| c.as_ref().map(Controller::generation))
 }
 
-unsafe fn popup(hwnd: HWND, ready: bool, actions: Vec<Exception>) {
-    let opened = generation();
-    let ready = ready && key_page::available();
-    let items =
-        ROWS.with_borrow(|rows| menu::items(rows, ACTIVE.get(), ready, BROAD.get(), actions));
-    let labels: Vec<_> = items.iter().map(|(label, _)| label).collect();
-    let picked = modal::show(Some(hwnd), || tray::choose(hwnd, &labels));
-    if STOPPING.get() {
-        return;
-    }
-    match menu::picked(items, picked, opened == generation()) {
-        Some(Action::Scope(enable)) if enable != BROAD.get() && !REQUEST.get() => {
-            change_scope(hwnd)
-        }
-        Some(Action::Scope(_)) => {}
-        Some(Action::Manage) => tray::show(hwnd),
-        Some(Action::Toggle) => command(hwnd, TOGGLE),
-        Some(Action::Exit) => command(hwnd, EXIT),
-        Some(Action::Exception(action)) => send(|c| c.exception(action)),
-        Some(Action::Trial(key, id)) => {
-            REQUEST.set(true);
-            send(|c| c.use_trial(key, Choice::Offer(id)));
-        }
-        None => {}
-    }
-}
-
 unsafe extern "system" fn proc(hwnd: HWND, event: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     let ready = !STOPPING.get() && !QUESTION.get() && !REQUEST.get();
     paint::motion::on_surface_event(hwnd, event, w);
@@ -505,17 +472,13 @@ unsafe extern "system" fn proc(hwnd: HWND, event: u32, w: WPARAM, l: LPARAM) -> 
         }
         tray::CALLBACK if !QUESTION.get() && w.0 == 1 => match l.0 as u32 {
             WM_LBUTTONUP => {
-                MENU.set(None);
+                popup::cancel();
                 tray::show(hwnd);
             }
             WM_RBUTTONUP if STOPPING.get() => tray::show(hwnd),
             // 先让工作线程送达此前的暂停、结束和初始列表，再为这次右键生成菜单。
-            WM_RBUTTONUP if ready => {
-                let at = Instant::now();
-                MENU.set(Some(at));
-                send(|c| c.menu(at));
-            }
-            WM_RBUTTONUP => popup(hwnd, ready, Vec::new()),
+            WM_RBUTTONUP if ready => popup::request(popup::Source::Tray),
+            WM_RBUTTONUP => popup::show(hwnd, popup::Source::Tray, false, Vec::new()),
             _ => {}
         },
         e if tray::restart(e) && !STOPPING.get() => {
@@ -569,6 +532,10 @@ unsafe extern "system" fn proc(hwnd: HWND, event: u32, w: WPARAM, l: LPARAM) -> 
                     command(hwnd, id);
                 }
             }
+        }
+        WM_ACTIVATE if w.0 & 0xffff == WA_INACTIVE as usize => {
+            popup::cancel_home();
+            return DefWindowProcW(hwnd, event, w, l);
         }
         WM_SIZE if w.0 == SIZE_RESTORED as usize => layout::restored(hwnd),
         WM_SIZE if w.0 == SIZE_MINIMIZED as usize && !QUESTION.get() && tray::ready() => {

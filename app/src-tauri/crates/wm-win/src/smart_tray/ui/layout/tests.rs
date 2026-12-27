@@ -21,6 +21,8 @@ fn only_key_page_padding_transfers_focus_to_its_own_editor() {
 
 #[test]
 fn controls_fit_all_pages_without_covering_their_neighbours() {
+    BROAD.set(true);
+    ACTIVE.set(true);
     // 可用客户区已扣除工作区边缘和标题栏。覆盖三种行数及非整数缩放。
     for (width, height, dpi) in [
         (1920, 989, 96),
@@ -43,6 +45,7 @@ fn controls_fit_all_pages_without_covering_their_neighbours() {
         ] {
             v.section = section;
             v.editing = section == key_page::OPEN;
+            assert_eq!(v.shows(EXCEPTIONS, empty), section == HOME);
             let mut seen = Vec::new();
             if matches!(section, HOME | groups::PAGE) {
                 let [x, y, w, h] = v.illustration();
@@ -77,4 +80,10 @@ fn controls_fit_all_pages_without_covering_their_neighbours() {
             });
         }
     }
+    ACTIVE.set(false);
+    assert!(!view().shows(EXCEPTIONS, false));
+    BROAD.set(false);
+    ACTIVE.set(true);
+    assert!(!view().shows(EXCEPTIONS, false));
+    ACTIVE.set(false);
 }

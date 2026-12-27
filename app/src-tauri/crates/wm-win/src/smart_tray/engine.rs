@@ -458,11 +458,11 @@ impl State {
                         .scope
                         .choose(action, &self.layouts, public, monotonic_ms());
                 (self.notify)(Notice::ExceptionStatus(if !changed {
-                    "最近结果或设置已变化，请重新打开托盘菜单。"
+                    "最近结果或设置已变化，请重新打开菜单。"
                 } else if restore {
                     "已恢复。从这款应用的下一个新窗口开始判断。"
                 } else {
-                    "本次运行将跳过这款应用的新窗口。可在托盘菜单恢复。"
+                    "本次运行将跳过这款应用的新窗口。可在首页或托盘恢复。"
                 }));
             }
             Message::Choices => {
