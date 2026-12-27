@@ -55,3 +55,8 @@ test("同名检查必须来自 Tauri Windows CI，旧版 test 单独报告", () 
   const legacy = { name: "test", workflowName: "CI", status: "COMPLETED", conclusion: "FAILURE" };
   assert.deepEqual(remoteErrors(plan, head, { ...pr, statusCheckRollup: [...checks, legacy] }), []);
 });
+test("远端核对只接受正整数 Issue，非法输入不会被当作匹配模式", () => {
+  for (const issue of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, "1", ".*", "[", null]) {
+    assert.ok(remoteErrors({ ...plan, issue }, head, pr).some(e => e.includes("关联")));
+  }
+});

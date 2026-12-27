@@ -143,11 +143,13 @@ fn chords(isolated: bool) -> Vec<HotkeyCombo> {
     keys
 }
 
-pub(super) fn register(
+// 注册失败就释放请求接收端，让等待重绑的线程立即获知服务不可用。
+pub(super) fn register<'a>(
     keys: &mut impl HotkeyBackend,
     active: &mut Vec<i32>,
     isolated: bool,
-) -> bool {
+    control: Option<GroupControl<'a>>,
+) -> Result<Option<GroupControl<'a>>, ()> {
     for (index, chord) in chords(isolated).iter().enumerate() {
         let id = index as i32 + 1;
         if keys
@@ -158,11 +160,11 @@ pub(super) fn register(
             )
             .is_err()
         {
-            return false;
+            return Err(());
         }
         active.push(id);
     }
-    true
+    Ok(control)
 }
 
 pub(super) fn key_id(s: &Session, msg: &MSG) -> Option<i32> {
@@ -214,7 +216,7 @@ mod tests {
     #[test]
     fn normal_receiver_only_reserves_the_start_gesture() {
         let mut keys = vec![];
-        assert!(register(&mut Fake::default(), &mut keys, false));
+        assert!(register(&mut Fake::default(), &mut keys, false, None).is_ok());
         assert_eq!(keys, [1]);
     }
 
@@ -293,7 +295,18 @@ mod tests {
                 ..Fake::default()
             };
             let mut keys = vec![];
-            assert_eq!(register(&mut fake, &mut keys, true), fail == 4);
+            let (tx, changes) = mpsc::channel();
+            let control = GroupControl {
+                initial: BindingTable::default(),
+                changes,
+                logger: &Log,
+                permission: &|| Some(0),
+                idle: &|| true,
+            };
+            let registered = register(&mut fake, &mut keys, true, Some(control));
+            assert_eq!(registered.is_ok(), fail == 4);
+            let request = GroupCommand::Snapshot(mpsc::channel().0);
+            assert_eq!(tx.send(request).is_ok(), fail == 4);
             assert_eq!(fake.active, (1..fail).collect::<Vec<_>>());
             assert_eq!(unregister(&mut fake, keys), fail == 1);
             assert_eq!(fake.released, fake.active);

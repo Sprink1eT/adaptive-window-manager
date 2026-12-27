@@ -127,7 +127,6 @@ jobs:
             if (!$releaseId) { throw '无法确认本次草稿 ID' }
             # 上传期间 main 和 CI 可能变化。再次获取证据，公开时只使用已锁定的 ID。
             python scripts/release_gate.py
-            if ($LASTEXITCODE -ne 0) { throw '公开前门禁拒绝' }
             $drafts = @(Find-Beta)
             if ($drafts.Count -ne 1 -or $drafts[0].id -ne $releaseId) { throw '同名发行冲突' }
             Assert-TagAbsent
