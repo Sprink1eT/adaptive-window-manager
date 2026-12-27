@@ -402,6 +402,7 @@ impl State {
             .map_err(|_| "本次已停用，但未保存到磁盘。重启后请先核对应用列表，再恢复适配。")
     }
     fn refresh(&mut self) {
+        self.paused = self.scope.effective_pause(self.paused, &self.layouts);
         self.recent.clear();
         self.active.clear();
         let now = monotonic_ms();

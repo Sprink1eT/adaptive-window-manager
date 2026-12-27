@@ -109,15 +109,10 @@ unsafe fn change(
 }
 
 // 原生按钮在捕获鼠标期间也会收到框外坐标。此时不得重新登记悬停。
-pub(super) unsafe fn inside(ctrl: HWND, id: i32, l: LPARAM) -> bool {
-    if !supports(id) {
-        return true;
-    }
+pub(super) unsafe fn inside(ctrl: HWND, l: LPARAM) -> bool {
     let mut r = RECT::default();
-    let (x, y) = (l.0 as i16 as i32, (l.0 >> 16) as i16 as i32);
     GetClientRect(ctrl, &mut r).is_ok()
-        && (0..r.right).contains(&x)
-        && (0..r.bottom).contains(&y)
+        && input::inside(l.0, r.right, r.bottom)
         && IsWindowEnabled(ctrl).as_bool()
         && IsWindowVisible(ctrl).as_bool()
 }

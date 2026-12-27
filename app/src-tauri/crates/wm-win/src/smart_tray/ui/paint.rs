@@ -201,9 +201,8 @@ unsafe extern "system" fn child(
         WM_PAINT | WM_PRINTCLIENT if !edit => return render(hwnd, event, w, id),
         WM_ERASEBKGND if !edit => return LRESULT(1),
         WM_MOUSEMOVE => {
-            if !motion::inside(hwnd, id, l) {
-                if HOT.get().0 == id {
-                    HOT.set((0, -1));
+            if !motion::inside(hwnd, l) {
+                if HOT.with(|hot| input::leave(hot, id)) {
                     motion::pointer(hwnd, id, false);
                     invalidate(hwnd, id);
                 }
@@ -221,12 +220,19 @@ unsafe extern "system" fn child(
                     hwndTrack: hwnd,
                     ..Default::default()
                 };
-                if TrackMouseEvent(&mut track).is_ok() {
-                    let (old, _) = HOT.replace((id, hit));
-                    if old != id {
-                        motion::pointer(hwnd, old, false);
-                    }
-                    invalidate(hwnd, id);
+                if HOT.get().0 == id || TrackMouseEvent(&mut track).is_ok() {
+                    HOT.with(|hot| {
+                        input::enter(hot, (id, hit), |dirty| {
+                            if dirty == id {
+                                invalidate(hwnd, id);
+                            } else if let Ok(old) =
+                                GetParent(hwnd).and_then(|p| GetDlgItem(p, dirty))
+                            {
+                                motion::pointer(old, dirty, false);
+                                invalidate(old, dirty);
+                            }
+                        })
+                    });
                 }
             }
             if HOT.get().0 == id {
@@ -239,8 +245,7 @@ unsafe extern "system" fn child(
             } else {
                 motion::remove(hwnd, id);
             }
-            if HOT.get().0 == id {
-                HOT.set((0, -1));
+            if HOT.with(|hot| input::leave(hot, id)) {
                 invalidate(hwnd, id);
             }
             if event == WM_NCDESTROY {

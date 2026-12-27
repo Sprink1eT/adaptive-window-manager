@@ -8,6 +8,10 @@ mod key_page;
 mod keys;
 mod menu;
 mod minimum;
+// 非 Windows 上也运行面板的纯输入测试，不加载原生控件。
+#[cfg(all(test, not(windows)))]
+#[path = "ui/input.rs"]
+mod panel_input;
 mod recent;
 mod rules;
 mod scope;
