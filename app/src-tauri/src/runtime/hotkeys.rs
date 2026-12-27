@@ -269,11 +269,16 @@ pub fn ipc_request_to_saved_table(
     Ok(table)
 }
 
-/// 当前模式的活跃绑定子表（普通模式为空，验收模式仅 fit/undo）。
+/// 基础运行时的启动子表。普通模式要等托盘就绪后才在组线程注册。
 pub fn active_binding_table(saved: &StoredHotkeyTable, mode: LaunchMode) -> BindingTable {
+    binding_subset(saved, &mode.active_hotkey_actions())
+}
+
+/// 仅提取当前已装配的动作。缺失或解绑时不能回落到默认键。
+pub(super) fn binding_subset(saved: &StoredHotkeyTable, actions: &[StoreAction]) -> BindingTable {
     let mut table = BTreeMap::new();
-    for action in mode.active_hotkey_actions() {
-        if let Some(combo) = saved.get(&action).and_then(|chord| *chord) {
+    for action in actions {
+        if let Some(combo) = saved.get(action).and_then(|chord| *chord) {
             table.insert(action.as_str().to_owned(), combo);
         }
     }

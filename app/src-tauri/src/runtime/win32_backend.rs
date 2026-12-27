@@ -310,7 +310,7 @@ impl WindowBackend for Win32WindowBackend {
 }
 
 /// 83a 热键日志 → 运行时匿名日志（只含动作、规范弦、阶段、结果码）。
-struct HotkeyLogAdapter(Arc<dyn RuntimeLogger>);
+pub(super) struct HotkeyLogAdapter(pub(super) Arc<dyn RuntimeLogger>);
 
 impl HotkeyLogger for HotkeyLogAdapter {
     fn record_hotkey_event(&self, entry: &HotkeyLogEntry) {
@@ -364,7 +364,7 @@ fn runtime_error_code(error: HotkeyRuntimeError) -> HotkeyControlError {
     })
 }
 
-fn convert_outcome(outcome: RebindOutcome) -> RebindOutcomeRt {
+pub(super) fn convert_outcome(outcome: RebindOutcome) -> RebindOutcomeRt {
     match outcome {
         RebindOutcome::Applied { active } => RebindOutcomeRt::Applied { active },
         RebindOutcome::RolledBack {

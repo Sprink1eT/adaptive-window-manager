@@ -31,6 +31,7 @@ pub struct TrayState {
     paused: bool,
     demo_has_hotkeys: bool,
     resume_after_ms: Option<u64>,
+    group_epoch: u64,
     refresh: Option<Arc<dyn Fn() + Send + Sync>>,
     pending_toggles: usize,
     pending_first_placement_toggles: usize,
@@ -75,17 +76,10 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
         self.lock_tray_state().refresh = Some(Arc::new(move || schedule(read.clone())));
     }
 
-    /// 当前是否存在可暂停功能：验收模式活跃热键，或已授权的自动适配（#170）。
-    ///
-    /// 普通启动未授权时恒为假，暂停菜单没有作用对象（M1 行为不变）；
-    /// 授权后自动适配本身就是可暂停功能，即使开关关闭，暂停维度仍需
-    /// 可切换可辨识（组合态 false/true），故授权即计入、不看开关值。
+    /// 组服务本身可暂停，不依赖也不授予自动适配权限。
     pub fn has_pauseable_feature(&self) -> bool {
-        if self.auto_fit_authorized() && self.inner.mode == LaunchMode::Normal {
-            return true;
-        }
-        if self.inner.mode != LaunchMode::AcceptanceDemo {
-            return false;
+        if self.inner.mode == LaunchMode::Normal {
+            return self.auto_fit_authorized() || self.inner.groups.can_pause();
         }
         match self.inner.hotkeys.active_registered() {
             Ok(active) => !active.is_empty(),
@@ -163,12 +157,20 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
                 LaunchMode::AcceptanceDemo => TrayLaunchMode::AcceptanceDemo,
             },
             has_pauseable_feature: match self.inner.mode {
-                LaunchMode::Normal => self.auto_fit_authorized(),
+                LaunchMode::Normal => self.has_pauseable_feature(),
                 LaunchMode::AcceptanceDemo => demo_has_hotkeys,
             },
             paused,
             can_undo: self.lock_undo().undo_state().can_undo,
         }
+    }
+
+    /// 不以自动适配授权、开关或读设置时的热键锁干扰选窗。
+    #[cfg(windows)]
+    pub(super) fn group_permission(&self) -> Option<u64> {
+        let state = self.lock_tray_state();
+        (!state.paused && state.pending_pause_toggles == 0 && !self.shutting_down())
+            .then_some(state.group_epoch)
     }
 
     /// CREATE 和恢复共用单调时钟。边界同毫秒无法证明先后，保守跳过。
@@ -313,6 +315,7 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
             // 暂停仍接收手调和销毁事件；恢复只接受此刻之后的 CREATE。
             if !next {
                 guard.resume_after_ms = Some(self.inner.windows.tick_ms());
+                guard.group_epoch = guard.group_epoch.wrapping_add(1);
             }
             guard.paused = next;
             if queued {

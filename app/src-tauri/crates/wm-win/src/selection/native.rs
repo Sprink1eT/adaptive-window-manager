@@ -2,7 +2,7 @@
 mod resident;
 mod tabs;
 mod targets;
-pub use resident::{run_groups, run_selection_check};
+pub use resident::{run_groups, run_selection_check, GroupCommand, GroupControl};
 mod desktop;
 mod events;
 mod hint;
@@ -30,6 +30,8 @@ pub enum Error {
 }
 
 struct Host<'a> {
+    permission: &'a dyn Fn() -> Option<u64>,
+    epoch: Option<u64>,
     policy: SelectionPolicy<'a>,
     source: ForegroundSource,
     hint: Hint,
@@ -40,6 +42,19 @@ struct Host<'a> {
 }
 
 impl Host<'_> {
+    fn allowed(&self) -> bool {
+        self.epoch.is_some() && self.epoch == (self.permission)()
+    }
+
+    fn pump_batch<T>(&mut self, pump: impl FnOnce() -> T) -> (T, bool) {
+        // 最后一次 PeekMessage 后仍可能入队旧输入。只能在泵前换代，
+        // 泵后只复核；中途恢复时下一轮仍须丢弃跨代的第一批消息。
+        let epoch = (self.permission)();
+        let previous = std::mem::replace(&mut self.epoch, epoch);
+        let batch = pump();
+        (batch, self.allowed() && previous == epoch)
+    }
+
     fn sample(&mut self, h: HWND, thread: Option<u32>) -> Result<Option<Target>, ()> {
         if self.targets.as_ref().is_some_and(|t| !t.contains(h)) {
             return Ok(Some(Target::Excluded));
@@ -75,6 +90,9 @@ impl SelectionHost for Host<'_> {
     }
 
     fn show_count_and_escape_no_activate(&mut self, count: usize) -> bool {
+        if !self.allowed() {
+            return false;
+        }
         let before = unsafe { GetForegroundWindow() };
         self.hint.show(count, || {
             if before != self.sampled {
@@ -107,6 +125,7 @@ impl SelectionHost for Host<'_> {
             && events::quiet(|h| h == self.sampled || self.source.tracks(h))
             && unsafe { GetForegroundWindow() } == self.sampled
             && !matches!(sample, Some(Target::FullscreenBlocked))
+            && self.allowed()
         {
             super::Commit::Stable(verified(sample))
         } else {
@@ -155,6 +174,8 @@ fn worker(apps: &[String]) -> Result<Snapshot, Error> {
         }
     };
     let host = Host {
+        permission: &|| Some(0),
+        epoch: Some(0),
         policy: SelectionPolicy {
             local_only_apps: apps,
             fullscreen_hint_guaranteed: false,
@@ -357,6 +378,63 @@ mod tests {
             Err(Error::Cleanup)
         );
         assert_eq!(terminal(interrupted, Some(cancelled), true), Ok(cancelled));
+    }
+
+    fn host_with_permission(permission: &dyn Fn() -> Option<u64>) -> Host<'_> {
+        Host {
+            permission,
+            epoch: permission(),
+            policy: SelectionPolicy {
+                local_only_apps: &[],
+                fullscreen_hint_guaranteed: false,
+            },
+            source: ForegroundSource::default(),
+            hint: Hint::default(),
+            clock: Instant::now(),
+            timer: None,
+            sampled: HWND::default(),
+            targets: None,
+        }
+    }
+
+    #[test]
+    fn queued_after_the_last_peek_during_pause_cannot_replay_on_resume() {
+        for initial in [Some(0), None] {
+            let epoch = std::cell::Cell::new(initial);
+            let permission = || epoch.get();
+            let mut host = host_with_permission(&permission);
+            let mut queued = None;
+            let empty = host.pump_batch(|| {
+                let drained = queued.take();
+                epoch.set(None);
+                queued = Some("paused");
+                epoch.set(Some(1));
+                drained
+            });
+            assert_eq!(empty, (None, false));
+            assert_eq!(host.pump_batch(|| queued.take()), (Some("paused"), false));
+            assert_eq!(host.pump_batch(|| Some("fresh")), (Some("fresh"), true));
+        }
+    }
+
+    #[test]
+    fn pause_during_sampling_and_fast_resume_reject_the_old_batch() {
+        let epoch = std::cell::Cell::new(Some(0));
+        let permission = || epoch.get();
+        let mut host = host_with_permission(&permission);
+        assert!(host.pump_batch(|| ()).1);
+        epoch.set(None);
+        assert!(!host.allowed());
+        epoch.set(Some(1));
+        assert!(!host.allowed());
+        assert!(!host.pump_batch(|| ()).1);
+        assert!(host.pump_batch(|| ()).1);
+        epoch.set(None);
+        assert!(!host.pump_batch(|| ()).1);
+        assert!(!host.pump_batch(|| ()).1);
+        epoch.set(Some(2));
+        assert!(!host.pump_batch(|| ()).1);
+        assert!(host.pump_batch(|| ()).1);
     }
 
     #[test]

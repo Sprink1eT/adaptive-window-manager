@@ -138,6 +138,9 @@ impl<B: HotkeyBackend> HotkeyEngine<B> {
             paused: false,
         }
     }
+    pub(crate) fn backend(&self) -> &B {
+        &self.backend
+    }
     pub fn active_registered(&self) -> &BindingTable {
         &self.active_registered
     }

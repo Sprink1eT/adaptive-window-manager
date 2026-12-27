@@ -10,9 +10,10 @@ use crate::ipc::types::{
     SetHotkeyBindingsResponse,
 };
 
+use super::groups::RebindTarget;
 use super::hotkeys::{
-    active_binding_table, ipc_request_to_saved_table, saved_table_to_ipc, store_to_ipc_action,
-    HotkeyControlError, RebindOutcomeRt,
+    active_binding_table, binding_subset, ipc_request_to_saved_table, saved_table_to_ipc,
+    store_to_ipc_action, HotkeyControlError, RebindOutcomeRt,
 };
 use super::{log_store_error, store_error_kind, AppRuntime, StorePort, WindowBackend};
 
@@ -56,21 +57,22 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
             .store
             .get_hotkey_bindings()
             .map_err(|error| self.store_failed("set_hotkey_bindings_read", &error))?;
-        let prev_active = self
-            .inner
-            .hotkeys
-            .active_registered()
+        let target = self.inner.groups.target(self.inner.hotkeys.as_ref());
+        let actions = target.actions(self.inner.mode);
+        let prev_active = target
+            .active()
             .map_err(|error| self.hotkey_control_failed("active_registered", &error))?;
-        let active_target = active_binding_table(&target_saved, self.inner.mode);
-        let outcome = self
-            .inner
-            .hotkeys
-            .rebind_atomic(&active_target)
+        let active_target = binding_subset(&target_saved, &actions);
+        let outcome = target
+            .apply(&active_target, false)
             .map_err(|error| self.hotkey_control_failed("rebind_atomic", &error))?;
         let (result, has_hotkeys) = match outcome {
-            RebindOutcomeRt::Applied { active } => {
-                self.persist_applied_bindings(&target_saved, &prev_active, !active.is_empty())
-            }
+            RebindOutcomeRt::Applied { active } => self.persist_applied_bindings(
+                &target,
+                &target_saved,
+                &prev_active,
+                !active.is_empty(),
+            ),
             RebindOutcomeRt::RolledBack {
                 failed_action,
                 failed_combo,
@@ -84,7 +86,13 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
                 failed_combo,
                 active,
             } => (
-                self.rollback_failed_response(&prev_saved, &active, &failed_action, &failed_combo),
+                self.rollback_failed_response(
+                    &actions,
+                    &prev_saved,
+                    &active,
+                    &failed_action,
+                    &failed_combo,
+                ),
                 !active.is_empty(),
             ),
         };
@@ -96,34 +104,42 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
     /// 系统已应用后落盘全表；落盘失败立刻回滚系统热键并报内部错误。
     fn persist_applied_bindings(
         &self,
+        target: &RebindTarget<'_>,
         target_saved: &StoredHotkeyTable,
         prev_active: &BindingTable,
         has_hotkeys: bool,
     ) -> (Result<SetHotkeyBindingsResponse, IpcError>, bool) {
         match self.inner.store.set_hotkey_bindings(target_saved) {
-            Ok(readback) => (
-                validate_response(SetHotkeyBindingsResponse {
-                    outcome: HotkeyApplyOutcome::Applied,
-                    bindings: saved_table_to_ipc(&readback),
-                    failed_action: None,
-                    failed_chord: None,
-                }),
-                has_hotkeys,
-            ),
+            Ok(readback) => {
+                self.inner.groups.conflict(false);
+                (
+                    validate_response(SetHotkeyBindingsResponse {
+                        outcome: HotkeyApplyOutcome::Applied,
+                        bindings: saved_table_to_ipc(&readback),
+                        failed_action: None,
+                        failed_chord: None,
+                    }),
+                    has_hotkeys,
+                )
+            }
             Err(error) => {
                 self.inner.logger.log(&format!(
                     "hotkey persist failed after system apply error={}",
                     store_error_kind(&error)
                 ));
                 // 以回滚回执为准，不能用拟写入的表推断实际注册态。
-                let restored = self.rollback_system_after_persist_failure(prev_active);
+                let restored = self.rollback_system_after_persist_failure(target, prev_active);
                 (Err(IpcError::internal()), restored)
             }
         }
     }
 
-    fn rollback_system_after_persist_failure(&self, prev_active: &BindingTable) -> bool {
-        match self.inner.hotkeys.restore_snapshot(prev_active) {
+    fn rollback_system_after_persist_failure(
+        &self,
+        target: &RebindTarget<'_>,
+        prev_active: &BindingTable,
+    ) -> bool {
+        match target.apply(prev_active, true) {
             Ok(RebindOutcomeRt::Applied { active }) => {
                 self.inner
                     .logger
@@ -135,6 +151,7 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
                 failed_combo,
                 active,
             }) => {
+                self.inner.groups.conflict(true);
                 self.inner.logger.log(&format!(
                     "hotkey system rolled back after persist failure outcome=rolled_back failed_action={failed_action} failed_chord={}",
                     failed_combo.to_config_string()
@@ -146,6 +163,7 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
                 failed_combo,
                 active,
             }) => {
+                self.inner.groups.conflict(true);
                 self.inner.logger.log(&format!(
                     "hotkey system rolled back after persist failure outcome=rollback_failed failed_action={failed_action} failed_chord={} active_count={}",
                     failed_combo.to_config_string(),
@@ -179,12 +197,13 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
     /// 回滚再失败：活跃项取实际态、非活跃项取原保存表，如实拼回读表。
     fn rollback_failed_response(
         &self,
+        active_actions: &[StoreAction],
         prev_saved: &StoredHotkeyTable,
         active: &BindingTable,
         failed_action: &str,
         failed_combo: &HotkeyCombo,
     ) -> Result<SetHotkeyBindingsResponse, IpcError> {
-        let active_actions = self.inner.mode.active_hotkey_actions();
+        self.inner.groups.conflict(true);
         let bindings = StoreAction::ALL
             .iter()
             .map(|action| {

@@ -1,20 +1,21 @@
 //! 会话线程独占接收者、前台源、目录和标签。只有验收入口持有靶窗许可和结束时间。
 use super::{
-    desktop::Owned, events, hint::Hint, matches_key, tabs::Tabs, targets::Targets, verified, Error,
-    Host, Input, Receiver, SelectionHost, SelectionPolicy, Session, ACTIVE,
+    desktop::Owned, events, hint::Hint, tabs::Tabs, targets::Targets, verified, Error, Host, Input,
+    Receiver, SelectionHost, SelectionPolicy, Session, ACTIVE,
 };
-use crate::hotkey::HotkeyBackend;
+mod keys;
 use crate::selection::{
     intent::{dispatch, Access, Intent},
     SelectionSession,
 };
 use crate::window_observation::ForegroundSource;
+use keys::{register, unregister, Cycles};
+pub use keys::{GroupCommand, GroupControl};
 
 use std::time::{Duration, Instant};
 use windows::core::{w, PCWSTR};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use wm_core::auto_fit_policy::WindowInstance;
-use wm_core::hotkey::{default_bindings, HotkeyCombo, MOD_NOREPEAT};
 use wm_core::selection::{GroupError, GroupSession, Groups, Notice, Target};
 
 /// 必须由独立的、已核验 PMv2 的验收进程调用，不读写用户设置。普通启动不调用。
@@ -23,7 +24,7 @@ pub fn run_selection_check(targets: String) -> Result<(), Error> {
     let stop = Instant::now() + Duration::from_secs(100);
     std::thread::Builder::new()
         .name("selection-check".into())
-        .spawn(move || run_session(Some(&targets), &[], || {}, || Instant::now() >= stop))
+        .spawn(move || run_session(Some(&targets), &[], None, |_| {}, || Instant::now() >= stop))
         .map_err(|_| Error::Worker)?
         .join()
         .unwrap_or(Err(Error::Worker))
@@ -33,17 +34,19 @@ pub fn run_selection_check(targets: String) -> Result<(), Error> {
 /// inherited from the isolated acceptance entry point.
 pub fn run_groups(
     apps: &[String],
-    ready: impl FnOnce(),
+    control: GroupControl<'_>,
+    ready: impl FnOnce(bool),
     stop: impl Fn() -> bool,
 ) -> Result<(), Error> {
     let _owner = ACTIVE.try_lock().map_err(|_| Error::Worker)?;
-    run_session(None, apps, ready, stop)
+    run_session(None, apps, Some(control), ready, stop)
 }
 
 fn run_session(
     targets: Option<&str>,
     apps: &[String],
-    ready: impl FnOnce(),
+    control: Option<GroupControl<'_>>,
+    ready: impl FnOnce(bool),
     stop: impl Fn() -> bool,
 ) -> Result<(), Error> {
     if !crate::current_thread_dpi_awareness().is_pm_v2() {
@@ -54,7 +57,7 @@ fn run_session(
     let result = targets
         .map(Targets::bind)
         .transpose()
-        .and_then(|bound| worker(&mut receiver, bound, apps, ready, stop));
+        .and_then(|bound| worker(&mut receiver, bound, apps, control, ready, stop));
     let detached = hooks.close();
     if !receiver.close() || !detached {
         Err(Error::Cleanup)
@@ -63,44 +66,26 @@ fn run_session(
     }
 }
 
-fn chords() -> [HotkeyCombo; 3] {
-    let defaults = default_bindings();
-    [
-        HotkeyCombo::parse_persistent("Ctrl+Alt+G").unwrap(),
-        defaults["cycle_stack"],
-        defaults["cycle_stack_back"],
-    ]
-}
-
-fn register(keys: &mut impl HotkeyBackend, active: &mut Vec<i32>) -> bool {
-    for (index, chord) in chords().iter().enumerate() {
-        let id = index as i32 + 1;
-        if keys
-            .register(
-                id,
-                chord.register_modifiers(false).into(),
-                chord.vk().into(),
-            )
-            .is_err()
-        {
-            return false;
-        }
-        active.push(id);
-    }
-    true
-}
-
 fn worker(
     mut receiver: &mut Receiver,
     targets: Option<Targets>,
     apps: &[String],
-    ready: impl FnOnce(),
+    control: Option<GroupControl<'_>>,
+    ready: impl FnOnce(bool),
     stop: impl Fn() -> bool,
 ) -> Result<(), Error> {
     let mut keys = vec![];
     let mut notice = Flash::default();
-    let result = if register(&mut receiver, &mut keys) {
+    let permission: &dyn Fn() -> Option<u64> = match &control {
+        Some(control) => control.permission,
+        None => &|| Some(0),
+    };
+    // 固定入口一经注册就可能收键，首批也要覆盖注册期间的暂停与恢复。
+    let epoch = permission();
+    let result = if register(&mut receiver, &mut keys, targets.is_some()) {
         let host = Host {
+            permission,
+            epoch,
             policy: SelectionPolicy {
                 local_only_apps: apps,
                 fullscreen_hint_guaranteed: false,
@@ -113,13 +98,22 @@ fn worker(
             targets,
         };
         let mut session = SelectionSession::new(&mut *receiver, host);
-        // 同一消息窗口上永久保留 1..=3，模式键从未使用的 4 开始，不回绕。
+        // 1 是固定入口，2、3 留给隔离验收。可配置的切换键独占另一接收者。
         session.next_id = 4;
         let mut groups = Groups::new();
         let result = match Tabs::new() {
             Ok(mut tabs) => {
-                ready();
-                let result = drive(&mut session, &mut groups, &mut notice, &mut tabs, stop);
+                let result = keys::with_cycles(control, |cycles, conflict| {
+                    ready(conflict);
+                    drive(
+                        &mut session,
+                        &mut groups,
+                        &mut notice,
+                        &mut tabs,
+                        cycles,
+                        stop,
+                    )
+                });
                 let cleanup = session.shutdown(&mut groups);
                 if !tabs.close() || cleanup.receiver_retired {
                     Err(Error::Cleanup)
@@ -147,19 +141,6 @@ fn worker(
         return Err(Error::Cleanup);
     }
     result
-}
-
-fn key_id(s: &Session, msg: &MSG) -> Option<i32> {
-    let id = i32::try_from(msg.wParam.0).ok()?;
-    if (1..=3).contains(&id) {
-        let combo = chords()[(id - 1) as usize];
-        let expected = (isize::from(combo.modifiers())) | ((combo.vk() as isize) << 16);
-        return (msg.lParam.0 & !(MOD_NOREPEAT as isize) == expected).then_some(id);
-    }
-    s.held
-        .iter()
-        .any(|&(held, vk)| held == id && matches_key(msg.lParam.0, vk.0))
-        .then_some(id)
 }
 
 fn cancel(s: &mut Session, g: &mut Groups) {
@@ -191,6 +172,7 @@ fn drive(
     g: &mut Groups,
     flash: &mut Flash,
     tabs: &mut Tabs,
+    mut cycles: Option<&mut Cycles<'_>>,
     stop: impl Fn() -> bool,
 ) -> Result<(), Error> {
     let source = g.session();
@@ -210,14 +192,39 @@ fn drive(
         if !events::wait(wait as u32) {
             return Err(Error::Observer);
         }
-        let (batch, msg) = events::pump(receiver).ok_or(Error::Observer)?;
+        let cycle_ready = cycles.as_mut().is_some_and(|keys| keys.poll());
+        let cycle_window = cycles.as_ref().map(|keys| keys.window()).transpose()?;
+        let (pumped, allowed) = s
+            .host
+            .pump_batch(|| events::pump_for(receiver, cycle_window));
+        let (batch, msg) = pumped.ok_or(Error::Observer)?;
         if stop() {
             break;
         }
-        flash.tick()?;
+        // 暂停期间仍响应设置和窗口销毁。跨越暂停/恢复的整批输入均不可重放。
         let current = unsafe { GetForegroundWindow() };
+        if !allowed {
+            cancel(s, g);
+            tabs.withdraw()?;
+            shown = None;
+            thread = None;
+            next = 0;
+            s.host.sampled = current;
+            if !flash.window.close() {
+                return Err(Error::Cleanup);
+            }
+        }
+        flash.tick()?;
         let collecting = s.snapshot().is_some();
-        let key = msg.as_ref().and_then(|m| key_id(s, m));
+        let key = msg.as_ref().filter(|_| allowed).and_then(|m| {
+            if m.hwnd == receiver {
+                keys::key_id(s, m)
+            } else if cycle_ready {
+                cycles.as_ref()?.direction(m)
+            } else {
+                None
+            }
+        });
         // Without a group or an explicit start, keep no foreground identities.
         if !collecting && g.active().is_empty() && key != Some(1) && s.host.targets.is_none() {
             if tracking {
@@ -233,7 +240,7 @@ fn drive(
             continue;
         }
         tracking = true;
-        let route = if batch.ambiguous_key {
+        let route = if !allowed || batch.ambiguous_key {
             Err(Error::Interrupted)
         } else {
             batch.route(
@@ -255,6 +262,9 @@ fn drive(
             if let Some(id) = s.host.source.lifecycle(kind, h, 0, 0) {
                 lost(s, g, &source, id)?;
             }
+        }
+        if !allowed {
+            continue;
         }
         // 先于任何可能跳过同步的短路。消息时间不能证明与后续前台仍属同一次展示。
         let authorized = s.host.targets.as_ref().is_none_or(|t| t.contains(current));
@@ -305,6 +315,7 @@ fn drive(
         let stable = || (unsafe { GetForegroundWindow() }) == current;
         if !events::quiet(|h| h == current || batch.includes(h) || s.host.source.tracks(h))
             || !stable()
+            || !s.host.allowed()
         {
             tabs.withdraw()?;
             shown = None;
@@ -321,8 +332,12 @@ fn drive(
         };
         if let Some(snapshot) = s.snapshot() {
             for t in super::foreground_targets(route.unwrap(), sample) {
+                if !s.host.allowed() {
+                    cancel(s, g);
+                    break;
+                }
                 let out = s.handle(snapshot.round, Input::Foreground(t), g);
-                if batch.foreground_seen() {
+                if batch.foreground_seen() && s.host.allowed() {
                     flash.reason(out.update.notice)?;
                 }
             }
@@ -337,7 +352,9 @@ fn drive(
             shown,
             current: foreground,
             changed: batch.foreground_seen(),
-            stable: events::quiet(|h| h == current || s.host.source.tracks(h)) && stable(),
+            stable: events::quiet(|h| h == current || s.host.source.tracks(h))
+                && stable()
+                && s.host.allowed(),
             hidden: fullscreen || !authorized,
         };
         if frame.hide() {
@@ -355,10 +372,15 @@ fn drive(
         } else {
             None
         };
+        if !s.host.allowed() {
+            continue;
+        }
         match key {
             Some(1) if !collecting && s.snapshot().is_none() => {
                 let out = s.start(sample.unwrap_or(Target::Unknown), g);
-                flash.reason(out.update.notice)?;
+                if s.host.allowed() {
+                    flash.reason(out.update.notice)?;
+                }
                 if s.snapshot().is_some()
                     && !matches!(s.host.commit_foreground(),crate::selection::Commit::Stable(Some(id)) if Some(id)==foreground)
                 {
@@ -374,7 +396,9 @@ fn drive(
             Some(id) if id > 3 => {
                 if let Some(r) = s.snapshot() {
                     let out = s.handle(r.round, Input::Hotkey(id), g);
-                    flash.reason(out.update.notice)?;
+                    if s.host.allowed() {
+                        flash.reason(out.update.notice)?;
+                    }
                 }
             }
             None => {
@@ -391,11 +415,17 @@ fn drive(
             return Err(Error::Cleanup);
         }
         if !frame.hide() {
-            if stable() && events::quiet(|h| h == current || s.host.source.tracks(h)) {
+            if s.host.allowed()
+                && stable()
+                && events::quiet(|h| h == current || s.host.source.tracks(h))
+            {
                 tabs.sync(g, &mut s.host)?;
                 shown = foreground;
             }
-            if !stable() || !events::quiet(|h| h == current || s.host.source.tracks(h)) {
+            if !s.host.allowed()
+                || !stable()
+                || !events::quiet(|h| h == current || s.host.source.tracks(h))
+            {
                 tabs.withdraw()?;
                 shown = None;
             }
@@ -450,6 +480,7 @@ impl Access for Host<'_> {
             .is_some_and(|t| !t.contains(self.sampled))
             || !events::quiet(|h| self.source.tracks(h))
             || unsafe { GetForegroundWindow() } != self.sampled
+            || !self.allowed()
         {
             return Target::Unknown;
         }
@@ -459,6 +490,7 @@ impl Access for Host<'_> {
         let identity = self.source.identity_for(id)?;
         if verified(Some(self.check(id))) != Some(id)
             || self.targets.as_ref().is_some_and(|t| !t.accepts(identity))
+            || !self.allowed()
         {
             return None;
         }
@@ -542,55 +574,5 @@ impl Flash {
             self.until = None;
         }
         Ok(())
-    }
-}
-
-fn unregister(receiver: &mut impl HotkeyBackend, keys: Vec<i32>) -> bool {
-    let mut clean = true;
-    for id in keys {
-        clean &= receiver.unregister(id).is_ok();
-    }
-    clean
-}
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[derive(Default)]
-    struct Fake {
-        fail: i32,
-        active: Vec<i32>,
-        released: Vec<i32>,
-    }
-    impl HotkeyBackend for Fake {
-        fn register(&mut self, id: i32, modifiers: u32, vk: u32) -> Result<(), u32> {
-            assert_eq!(modifiers, 0x4003);
-            assert_eq!(vk, [0x47, 0xbe, 0xbc][id as usize - 1]);
-            if id == self.fail {
-                return Err(1409);
-            }
-            self.active.push(id);
-            Ok(())
-        }
-        fn unregister(&mut self, id: i32) -> Result<(), u32> {
-            self.released.push(id);
-            if id == 1 {
-                return Err(5);
-            }
-            Ok(())
-        }
-    }
-    #[test]
-    fn registration_conflict_releases_only_successes_and_continues_after_failure() {
-        for fail in 1..=4 {
-            let mut fake = Fake {
-                fail,
-                ..Fake::default()
-            };
-            let mut keys = vec![];
-            assert_eq!(register(&mut fake, &mut keys), fail == 4);
-            assert_eq!(fake.active, (1..fail).collect::<Vec<_>>());
-            assert_eq!(unregister(&mut fake, keys), fail == 1);
-            assert_eq!(fake.released, fake.active);
-        }
     }
 }
