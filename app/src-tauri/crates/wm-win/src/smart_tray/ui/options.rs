@@ -83,7 +83,7 @@ pub(super) unsafe fn refresh_buttons(hwnd: HWND) {
     for id in [TOGGLE, ITEM, REMOVE, USE_TRIAL] {
         if let Ok(button) = GetDlgItem(hwnd, id) {
             let enabled = match id {
-                TOGGLE => !ROWS.with_borrow(Vec::is_empty),
+                TOGGLE => super::can_pause(),
                 USE_TRIAL => !hidden && choice != Choice::Unavailable,
                 _ => !hidden && row.is_some(),
             };

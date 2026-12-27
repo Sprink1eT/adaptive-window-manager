@@ -10,6 +10,7 @@ mod menu;
 mod minimum;
 mod recent;
 mod rules;
+mod scope;
 mod signal;
 #[cfg(windows)]
 mod target;

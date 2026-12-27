@@ -25,7 +25,12 @@ fn requested(enabled: bool, before: Rect, goal: Rect) -> bool {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Check {
     Veto,
+    Reported,
     RetryTrial,
+}
+
+pub(super) fn strict(before: Rect, goal: Rect) -> Option<Check> {
+    requested(true, before, goal).then_some(Check::Reported)
 }
 
 pub(super) fn policy(
@@ -66,10 +71,26 @@ fn resolve(
         minimum,
         maximum,
     } = ask()?;
+    // 普通新窗没有逐应用认可。每个缩小的方向都需要应用明确报告的下限，且保留一成余量。
+    if check == Check::Reported {
+        for (i, (old, new)) in [
+            (current_outer.width, goal_outer.width),
+            (current_outer.height, goal_outer.height),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if new < old
+                && (minimum[i] <= system[i] || i64::from(new) * 10 < i64::from(minimum[i]) * 11)
+            {
+                return Err(UNKNOWN);
+            }
+        }
+    }
     if accepts(current_outer, goal_outer, system, minimum, maximum)? {
         return Ok(Some(goal));
     }
-    if check == Check::Veto {
+    if check != Check::RetryTrial {
         return Ok(None);
     }
     // 只有高于系统预填的方向才有独立线索。未知轴沿用内核的最小正尺寸。
@@ -205,6 +226,49 @@ mod tests {
             frame: [22, 12, 980, 695],
             dpi: 96,
         }
+    }
+
+    #[test]
+    fn unlisted_windows_require_explicit_limits_and_headroom_on_each_shrinking_axis() {
+        let t = sample();
+        let start = t.rect();
+        let outer = outer_for_visible(start, MARGINS).unwrap();
+        let goal = Rect {
+            width: 885,
+            height: 670,
+            ..start
+        };
+        let attempt = |minimum| {
+            resolve(
+                &t,
+                goal,
+                strict(start, goal).unwrap(),
+                outer,
+                MARGINS,
+                || {
+                    Ok(Reply {
+                        system: SYSTEM,
+                        minimum,
+                        maximum: MAX,
+                    })
+                },
+            )
+        };
+        assert_eq!(strict(start, start), None);
+        assert_eq!(
+            strict(
+                start,
+                Rect {
+                    width: 981,
+                    ..start
+                }
+            ),
+            None
+        );
+        for reply in [SYSTEM, [480, 39], [136, 300], [860, 300], [480, 650]] {
+            assert_eq!(attempt(reply), Err(UNKNOWN));
+        }
+        assert_eq!(attempt([480, 300]), Ok(Some(goal)));
     }
 
     #[test]
