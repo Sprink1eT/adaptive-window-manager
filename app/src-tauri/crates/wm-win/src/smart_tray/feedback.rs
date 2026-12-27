@@ -40,6 +40,7 @@ unsafe fn style(mark: Mark) -> Style {
         };
         return Style {
             mark,
+            glass: false,
             paper: rgb(COLOR_WINDOW),
             edge: rgb(COLOR_WINDOWTEXT),
             text: rgb(COLOR_WINDOWTEXT),
@@ -158,13 +159,7 @@ impl Canvas {
         }
         let glyphs = std::slice::from_raw_parts(surface.bits.cast::<u32>(), len);
         surface.text = glyphs.iter().map(|&pixel| pixel as u8).collect();
-        // 按实际有墨的上下边缘居中，避开不同字体上留白的差异。
-        let top = surface.text.iter().position(|&v| v > 16)? / w as usize;
-        let bottom = surface.text.iter().rposition(|&v| v > 16)? / w as usize;
-        let offset = ((top + bottom + 1) as i32 - h).div_euclid(2);
-        surface
-            .text
-            .rotate_left(offset.rem_euclid(h) as usize * w as usize);
+        card.center_text(&mut surface.text)?;
         Some((surface, card))
     }
 }
