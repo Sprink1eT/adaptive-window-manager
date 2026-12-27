@@ -1,6 +1,9 @@
 //! 托盘和应用管理。只注册显式快捷操作，不监视打字。自动动作只更新面板，不弹窗或抢焦点。
+mod layout;
 mod modal;
 mod options;
+mod paint;
+mod surface;
 
 use super::{
     engine::{Controller, Notice, Row, Trial},
@@ -12,26 +15,32 @@ use super::{
     trials::Choice,
 };
 use crate::{ensure_and_verify_pm_v2, SingleInstanceGuard};
+pub(super) use layout::{badge, switch_page};
 use modal::{question, QUESTION};
 use options::refresh_buttons;
-pub(super) use options::{CHECK_MINIMUM, LESS_RESIZE, TRIAL_HINT, USE_TRIAL};
+use options::{CHECK_MINIMUM, LESS_RESIZE, TRIAL_HINT, USE_TRIAL};
 use std::{
     cell::{Cell, RefCell},
     sync::mpsc::{self, Receiver},
 };
 use windows::{
-    core::{w, HSTRING, PCWSTR},
+    core::{w, HSTRING},
     Win32::{
-        Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM},
+        Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM},
         Graphics::Gdi::*,
         System::LibraryLoader::GetModuleHandleW,
-        UI::{HiDpi::GetDpiForSystem, WindowsAndMessaging::*},
+        UI::WindowsAndMessaging::*,
     },
 };
 
 const COMPARISON: i32 = 2;
 const RECENT_APP: i32 = 6;
-pub(super) const RECENT_RESULT: i32 = 7;
+const RECENT_RESULT: i32 = 7;
+const BADGE: i32 = 8;
+const EMPTY: i32 = 9;
+const GUIDE: i32 = 10;
+const SCOPE: i32 = 11;
+const COUNT: i32 = 12;
 const LIST: i32 = 201;
 const TOGGLE: i32 = 202;
 const REMOVE: i32 = 203;
@@ -82,123 +91,8 @@ unsafe fn open() -> Result<(), &'static str> {
     if RegisterClassW(&wc) == 0 {
         return Err(failed);
     }
-    let dpi = GetDpiForSystem() as i32;
-    let scale = (dpi as f64 / 96.)
-        .min((GetSystemMetrics(SM_CXSCREEN) - 30) as f64 / 640.)
-        .min((GetSystemMetrics(SM_CYSCREEN) - 90) as f64 / 488.);
-    if scale < 0.5 {
-        return Err("屏幕工作区过小。");
-    }
-    let px = |n: i32| (f64::from(n) * scale).round() as i32;
-    let style = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
-    let mut rect = RECT {
-        right: px(640),
-        bottom: px(488),
-        ..Default::default()
-    };
-    AdjustWindowRect(&mut rect, style, false).map_err(|_| failed)?;
-    let width = rect.right - rect.left;
-    let height = rect.bottom - rect.top;
-    let hwnd = CreateWindowExW(
-        WINDOW_EX_STYLE::default(),
-        wc.lpszClassName,
-        w!("适窗   ·   智能适配"),
-        style,
-        (GetSystemMetrics(SM_CXSCREEN) - width) / 2,
-        (GetSystemMetrics(SM_CYSCREEN) - height) / 2,
-        width,
-        height,
-        None,
-        None,
-        instance,
-        None,
-    )
-    .map_err(|_| failed)?;
-    let font = |size, weight| {
-        CreateFontW(
-            -px(size),
-            0,
-            0,
-            0,
-            weight,
-            0,
-            0,
-            0,
-            DEFAULT_CHARSET.0.into(),
-            0,
-            0,
-            CLEARTYPE_QUALITY.0.into(),
-            0,
-            w!("Microsoft YaHei UI"),
-        )
-    };
-    let body = font(15, 400);
-    let heading = font(24, 600);
-    let lead = font(16, 600);
-    let secondary = font(14, 400);
-    let child = |class: PCWSTR,
-                 text: &str,
-                 id: i32,
-                 [x, y, w, h]: [i32; 4],
-                 extra,
-                 face: HFONT|
-     -> Result<(), &'static str> {
-        let ctrl = CreateWindowExW(
-            WINDOW_EX_STYLE::default(),
-            class,
-            &HSTRING::from(text),
-            WS_CHILD | WS_VISIBLE | extra,
-            px(x),
-            px(y),
-            px(w),
-            px(h),
-            hwnd,
-            HMENU(id as usize as _),
-            instance,
-            None,
-        )
-        .map_err(|_| failed)?;
-        SendMessageW(ctrl, WM_SETFONT, WPARAM(face.0 as usize), LPARAM(1));
-        Ok(())
-    };
-    let label = |text: &str, id, box_, face| {
-        // SS_NOPREFIX 保留程序名中的 &。单行结果在窄屏优先显示开头的结论。
-        let extra = match id {
-            RECENT_APP | RECENT_RESULT => 0x4080, // SS_ENDELLIPSIS | SS_NOPREFIX
-            _ => 0x80,
-        };
-        child(w!("STATIC"), text, id, box_, WINDOW_STYLE(extra), face)
-    };
-    let button = |text, id, box_| child(w!("BUTTON"), text, id, box_, WS_TABSTOP, body);
-    label("新窗口智能适配", 1, [26, 20, 320, 36], heading)?;
-    button("暂停全部", TOGGLE, [488, 20, 124, 36])?;
-    label("正在读取应用列表…", STATUS, [28, 63, 584, 45], body)?;
-    label("应用管理", 3, [28, 117, 100, 26], body)?;
-    options::setup(child, body)?;
-    button("添加应用…", ADD, [466, 108, 146, 36])?;
-    child(
-        w!("LISTBOX"),
-        "",
-        LIST,
-        [28, 183, 584, 82],
-        WS_TABSTOP
-            | WS_BORDER
-            | WS_VSCROLL
-            | WINDOW_STYLE((LBS_NOINTEGRALHEIGHT | LBS_NOTIFY) as u32),
-        body,
-    )?;
-    button("停用所选", ITEM, [28, 273, 130, 34])?;
-    button("移除", REMOVE, [166, 273, 90, 34])?;
-    button("用这次试调…", USE_TRIAL, [264, 273, 112, 34])?;
-    button("收起到托盘", TRAY, [384, 273, 134, 34])?;
-    button("退出", EXIT, [526, 273, 86, 34])?;
-    label("", TRIAL_HINT, [28, 311, 584, 22], secondary)?;
-    label("最近自动开窗", 5, [28, 338, 110, 24], lead)?;
-    label("", RECENT_APP, [142, 339, 470, 24], body)?;
-    label("", RECENT_RESULT, [28, 364, 584, 26], lead)?;
-    label("", COMPARISON, [28, 393, 584, 42], secondary)?;
-    label("", 4, [28, 444, 584, 42], secondary)?;
-    key_page::setup(hwnd, body, heading, child)?;
+    let hwnd = layout::create(instance, wc.lpszClassName)?;
+    key_page::setup(hwnd);
     refresh_buttons(hwnd);
     let raw = hwnd.0 as usize;
     let (tx, rx) = mpsc::channel();
@@ -225,9 +119,7 @@ unsafe fn open() -> Result<(), &'static str> {
         }
     }
     CONTROL.take();
-    for face in [body, heading, lead, secondary] {
-        let _ = DeleteObject(face);
-    }
+    layout::release();
     Ok(())
 }
 
@@ -278,6 +170,7 @@ unsafe fn entries(hwnd: HWND, rows: Vec<Row>, active: bool, reset: bool) {
         return;
     };
     let previous = selected(hwnd).map(|r| r.key);
+    let top = SendMessageW(list, LB_GETTOPINDEX, WPARAM(0), LPARAM(0));
     SendMessageW(list, LB_RESETCONTENT, WPARAM(0), LPARAM(0));
     for row in &rows {
         let name = HSTRING::from(row.label(active));
@@ -292,7 +185,10 @@ unsafe fn entries(hwnd: HWND, rows: Vec<Row>, active: bool, reset: bool) {
         .iter()
         .position(|r| Some(&r.key) == previous.as_ref())
         .unwrap_or(0);
-    SendMessageW(list, LB_SETCURSEL, WPARAM(i), LPARAM(0));
+    if !rows.is_empty() {
+        SendMessageW(list, LB_SETTOPINDEX, WPARAM(top.0 as usize), LPARAM(0));
+        SendMessageW(list, LB_SETCURSEL, WPARAM(i), LPARAM(0));
+    }
     recent(hwnd, None);
     text(
         hwnd,
@@ -305,7 +201,7 @@ unsafe fn entries(hwnd: HWND, rows: Vec<Row>, active: bool, reset: bool) {
     );
     let count = rows.iter().filter(|r| r.enabled).count();
     let status = if rows.is_empty() {
-        "点击「添加应用」，选择一款正在使用的软件。无需手动调整大小。".into()
+        "切到普通窗口，用试调快捷键先试一次。无需手动调整大小。".into()
     } else if !active {
         "自动适配已暂停。恢复后只处理启用的应用，已打开的窗口保持不动。".into()
     } else if count == 0 {
@@ -315,6 +211,7 @@ unsafe fn entries(hwnd: HWND, rows: Vec<Row>, active: bool, reset: bool) {
     };
     text(hwnd, STATUS, &status);
     ROWS.replace(rows);
+    layout::show_rows(hwnd);
     refresh_buttons(hwnd);
 }
 unsafe fn update(hwnd: HWND, event: Notice) {
@@ -475,17 +372,15 @@ unsafe fn command(hwnd: HWND, id: i32) {
 unsafe extern "system" fn proc(hwnd: HWND, event: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     let ready = !STOPPING.get() && !QUESTION.get() && !REQUEST.get();
     match event {
-        WM_CTLCOLORSTATIC => {
-            let dc = HDC(w.0 as _);
-            SetBkMode(dc, TRANSPARENT);
-            let ink = match GetDlgCtrlID(HWND(l.0 as _)) {
-                1 | 3 | RECENT_RESULT => 0x00191b1c,
-                COMPARISON | 4 => 0x005e666a,
-                5 => 0x00905c26,
-                _ => 0x004b5240,
-            };
-            SetTextColor(dc, COLORREF(ink));
-            return LRESULT(GetStockObject(WHITE_BRUSH).0 as isize);
+        WM_PAINT | WM_PRINTCLIENT => return paint::render(hwnd, event, w, 0),
+        WM_ERASEBKGND => return LRESULT(1),
+        WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT => return paint::colors(HDC(w.0 as _), HWND(l.0 as _)),
+        WM_DPICHANGED if l.0 != 0 => {
+            layout::resize(hwnd, (w.0 & 0xffff) as u32, *(l.0 as *const RECT))
+        }
+        WM_DISPLAYCHANGE | WM_SETTINGCHANGE | WM_THEMECHANGED | WM_SYSCOLORCHANGE => {
+            layout::settings(hwnd, event, w);
+            return DefWindowProcW(hwnd, event, w, l);
         }
         UPDATE if modal::defer_notice() => {}
         UPDATE => {
@@ -548,7 +443,11 @@ unsafe extern "system" fn proc(hwnd: HWND, event: u32, w: WPARAM, l: LPARAM) -> 
             let id = (w.0 & 0xffff) as i32;
             if GetDlgItem(hwnd, id).is_ok_and(|b| b.0 as isize == l.0) {
                 // 原生复选框已自行翻转。在途操作和确认框不能吞掉用户的取消。
-                if matches!(id, LESS_RESIZE | CHECK_MINIMUM) && w.0 >> 16 == 0 {
+                if key_page::FIELDS.contains(&id) {
+                    if w.0 >> 16 == EN_CHANGE as usize {
+                        key_page::edited(hwnd);
+                    }
+                } else if matches!(id, LESS_RESIZE | CHECK_MINIMUM) && w.0 >> 16 == 0 {
                     options::changed(hwnd);
                 } else if id == LIST {
                     refresh_buttons(hwnd);
