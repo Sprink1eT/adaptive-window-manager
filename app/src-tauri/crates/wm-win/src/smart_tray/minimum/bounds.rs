@@ -7,11 +7,17 @@ struct Comparison {
     original: Option<Rect>,
     pinned: Option<Rect>,
     buffered: Option<Rect>,
+    projected: Option<Rect>,
 }
 
 impl Comparison {
     fn preferred(&self) -> Option<Rect> {
         self.original.or(self.pinned).or(self.buffered)
+    }
+
+    // 只补回原本没有解的输入，原实验结果也不替换。
+    fn with_projection(&self) -> Option<Rect> {
+        self.preferred().or(self.projected)
     }
 }
 
@@ -65,13 +71,14 @@ fn compare(
         display_constraints: DisplayConstraints::Unknown,
         preference: Default::default(),
     };
-    let attempt = |floor| {
+    let mut projected = None;
+    let mut attempt = |floor| {
         let result = evaluate_window_trial(&ComfortInput {
             app_min_size: Some(floor),
             ..input.clone()
         })
         .ok()?;
-        let r = result.recommended_frame;
+        let r = place(current, goal, result.recommended_frame)?;
         if !matches!(
             result.decision,
             DecisionKind::VisualSuggestionOnly | DecisionKind::AdjustPositionOnly
@@ -96,6 +103,10 @@ fn compare(
                 }
             }
         }
+        if r != result.recommended_frame {
+            projected.get_or_insert(r);
+            return None;
+        }
         Some(r)
     };
     let pinned = attempt(fixed);
@@ -108,6 +119,7 @@ fn compare(
         original: None,
         pinned,
         buffered,
+        projected,
     })
 }
 
@@ -137,6 +149,32 @@ fn floors(current: Rect, goal: Rect, outer: Rect, reply: &Reply) -> Option<[Size
         width: widths[i],
         height: heights[i],
     }))
+}
+
+// 只平移到两端都允许的位置。尺寸由原算法决定，后面仍须复核四边和复算结果。
+fn place(current: Rect, goal: Rect, r: Rect) -> Option<Rect> {
+    let axis = |start: i32, old: i32, end: i32, target: i32, pos: i32, extent: i32| {
+        if !(old.min(target)..=old.max(target)).contains(&extent) {
+            return None;
+        }
+        let a = i64::from(start) + i64::from(old - extent);
+        let b = i64::from(end) + i64::from(target - extent);
+        let lo = i64::from(start.min(end)).max(a.min(b));
+        let hi = i64::from(start.max(end)).min(a.max(b));
+        (lo <= hi).then(|| i64::from(pos).clamp(lo, hi) as i32)
+    };
+    Some(Rect {
+        x: axis(current.x, current.width, goal.x, goal.width, r.x, r.width)?,
+        y: axis(
+            current.y,
+            current.height,
+            goal.y,
+            goal.height,
+            r.y,
+            r.height,
+        )?,
+        ..r
+    })
 }
 
 mod tests {
@@ -277,6 +315,28 @@ mod tests {
         let goal = scope::proposal(&l).unwrap();
         assert_eq!(coords(goal), [233, 39, 1453, 937]);
         // 右边将到 1687，超过原建议 1686。守住四边界限会重新跳过。
-        assert_eq!(run(&l, MARGINS, min).preferred(), None);
+        let second = run(&l, MARGINS, min);
+        assert_eq!(second.preferred(), None);
+        assert_eq!(
+            second.with_projection().map(coords),
+            Some([231, 39, 1455, 937])
+        );
+        l.frame = [0, 0, 1631, 936];
+        assert_eq!(run(&l, MARGINS, min).with_projection(), Some(l.rect()));
+    }
+
+    #[test]
+    fn projected_placement_never_replaces_a_valid_answer_or_shrinks_an_unknown_axis() {
+        let l = sample([1080, 1840], [54, 92, 973, 1656], 120);
+        let one = run(&l, MARGINS, [136, 832]);
+        assert_eq!(one.preferred(), None);
+        assert_eq!(
+            one.with_projection().map(coords),
+            Some([54, 167, 973, 1398])
+        );
+        let both = run(&l, MARGINS, [892, 832]);
+        assert_eq!(both.with_projection(), both.preferred());
+        assert_eq!(both.preferred().map(coords), Some([55, 167, 970, 1398]));
+        assert_eq!(run(&l, MARGINS, [136, 39]).with_projection(), None);
     }
 }
