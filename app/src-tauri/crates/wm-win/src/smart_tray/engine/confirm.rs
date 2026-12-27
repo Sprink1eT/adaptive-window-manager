@@ -52,20 +52,14 @@ impl State {
             (self.notify)(stale());
             return;
         };
-        let Some(sample) = self.verified_sample(&key, id) else {
+        let (Some(sample), Some(mode)) = (self.verified_sample(&key, id), self.trials.mode())
+        else {
             self.discard_sample(id);
             (self.notify)(stale());
             return;
         };
-        let [_, _, w, h] = sample.frame;
-        let question = format!(
-            "本次运行中，为 {} 的同类新窗口使用这次试调方案？\n\n\
-             只在同一显示器、工作区和缩放下，重新计算后恰好建议 {w} × {h} 才调整。尽量少改宽高，缩小前会核对应用的拖动下限。位置随新窗重算，当前窗口不动。\n\n\
-             选「恢复原授权」、暂停、关闭任一选项或退出可取消。可随时停用应用。「撤销本窗」只恢复那扇窗，不改变授权。",
-            sample.name
-        );
         self.pending = Some(Pending::Trial(key, id, self.accepted));
-        (self.notify)(Notice::TrialQuestion(question));
+        (self.notify)(Notice::TrialQuestion(mode.question(&sample)));
     }
 
     pub(super) fn confirm_trial(&mut self, key: &str, id: ObservedWindow, asked: u64, yes: bool) {
