@@ -6,6 +6,20 @@ use super::{
     MIN_SIZE_GAIN, MIN_WIDTH_DIP,
 };
 
+// 超宽屏的最窄参考（工作区 48% × 72%）仍超出有效比例时，左右多出的空间
+// 不一定要由小窗承担。以这个差额放宽平衡带，窗宽接近工作区四分之一时收回。
+// 补宽起点和建议框用各自的尺寸与分数，保证按同一规则复算还能停在原处。
+pub(super) fn position_room(input: &ComfortInput, size: Size, gain: i32) -> i32 {
+    let area = input.work_area;
+    let width = i64::from(area.width) * 48 / 100;
+    let height = i64::from(area.height) * 72 / 100;
+    let extra = width - height * MAX_RATIO_MILLI / 1000;
+    let room = extra.min(i64::from(area.width / 4 - size.width)).max(0);
+    let remaining = MIN_SIZE_GAIN - gain.clamp(0, MIN_SIZE_GAIN);
+    // 跨过原门槛前最后一分就接回原位置规则。
+    (room * i64::from((remaining - 1).max(0)) / i64::from(MIN_SIZE_GAIN - 1)) as i32
+}
+
 pub(super) fn widen(
     input: &ComfortInput,
     origin: Rect,
@@ -52,7 +66,8 @@ pub(super) fn widen(
     if target_score - score >= MIN_SIZE_GAIN {
         return origin;
     }
-    place(input, origin, size, step, length, gain)
+    let room = position_room(input, size, target_score - score);
+    place(input, origin, size, step, length, gain, room)
 }
 
 fn place(
@@ -62,6 +77,7 @@ fn place(
     step: i64,
     length: i64,
     gain: i64,
+    room: i32,
 ) -> Rect {
     let area = input.work_area;
     let margins = work_area_margins(origin, area);
@@ -96,6 +112,8 @@ fn place(
     } else {
         step
     };
+    // 起点离原门槛较远时，纵移随补宽进度走，避免一次贴边判断就切换整段行程。
+    let y_step = y_step + adjust(step - y_step);
     let frame = Rect {
         x: slide(x, ideal.x, x_step),
         y: slide(y, ideal.y, y_step),
@@ -108,5 +126,6 @@ fn place(
         },
         size,
         0,
+        room,
     )
 }

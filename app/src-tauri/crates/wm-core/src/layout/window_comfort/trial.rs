@@ -305,6 +305,45 @@ mod tests {
     }
 
     #[test]
+    fn widening_near_a_corner_can_cross_the_edge_without_a_second_move() {
+        for evaluate in [evaluate_window_comfort, evaluate_window_trial] {
+            for min in [
+                None,
+                Some(Size {
+                    width: 15,
+                    height: 89,
+                }),
+            ] {
+                for x in [21, 20, 22, 23, 2000] {
+                    let mut previous = None;
+                    // 宽 595 和 596 曾分别落到纵向平衡区和贴边区，纵坐标相差 336。
+                    for width in 540..=660 {
+                        let mut input = sample([7680, 1800], [x, 20, width, 307], 120);
+                        input.app_min_size = min;
+                        let goal = evaluate(&input).unwrap().recommended_frame;
+                        assert!(goal.width >= width.max(650) && goal.height >= 307);
+                        if let Some(last) = previous {
+                            assert!(
+                                edges(last)
+                                    .into_iter()
+                                    .zip(edges(goal))
+                                    .all(|(a, b)| a.abs_diff(b) <= 48),
+                                "x={x}, width={width}: {last:?} -> {goal:?}"
+                            );
+                        }
+                        previous = Some(goal);
+                        input.current_frame = goal;
+                        assert_eq!(
+                            evaluate(&input).unwrap().decision,
+                            DecisionKind::KeepOriginal
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn nearby_sizes_preserve_an_edge_or_a_single_axis_move() {
         for evaluate in [evaluate_window_comfort, evaluate_window_trial] {
             for (x, y) in [(1000, 465), (0, 0), (60, 440), (1007, 420)] {
