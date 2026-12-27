@@ -248,8 +248,6 @@ unsafe fn update(hwnd: HWND, event: Notice) {
                 && at.elapsed().as_millis() < 1000
                 && !REQUEST.get()
                 && generation() == Some(asked)
-                && ACTIVE.get()
-                && BROAD.get()
             {
                 MENU.set(None);
                 popup(hwnd, true, actions);
@@ -310,7 +308,8 @@ unsafe fn update(hwnd: HWND, event: Notice) {
         }
         Notice::Problem(reason) => {
             text(hwnd, STATUS, reason);
-            if REQUEST.get() || ROWS.with_borrow(Vec::is_empty) {
+            let hidden = !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool();
+            if hidden || REQUEST.get() || ROWS.with_borrow(Vec::is_empty) {
                 modal::problem(Some(hwnd), reason);
                 REQUEST.set(false);
             } else {
@@ -355,19 +354,24 @@ unsafe fn change_scope(hwnd: HWND) {
         send(|c| c.all(false));
         return;
     }
+    let ready = || !REQUEST.get() && !STOPPING.get() && key_page::available();
+    if !ready() {
+        return;
+    }
     let resume = if !ACTIVE.get() && !ROWS.with_borrow(Vec::is_empty) {
         "同时恢复列表里已启用的单独授权。"
     } else {
         ""
     };
-    let asked = generation();
-    if question(hwnd,&format!(
+    let Some(asked) = generation() else { return };
+    let prompt = format!(
         "本次运行中，为所有符合条件的新窗口开启智能适配？\n\n\
          无需逐个添加应用。只在有明显改善时自动调整大小和位置，可能放大或缩小。缩小前会向应用核对尺寸下限。只看外框，无法确认里面的内容是否完整。应用可能记住调整。\n\n\
          {resume}已添加的应用仍按单独授权处理，已停用和本次移除的应用会跳过。\n\n\
-         可用「撤销本窗」恢复，也可随时暂停或在首页关闭。已打开的窗口保持不动，退出后此次许可失效。"
-    )) && asked==generation() && !STOPPING.get() {
-        send(|c|c.all(true));
+         可用「撤销本窗」恢复，也可随时暂停或在首页、托盘结束全局适配。已打开的窗口保持不动，退出后此次许可失效。"
+    );
+    if question(hwnd, &prompt) && Some(asked) == generation() && !BROAD.get() && ready() {
+        send(|c| c.all(true));
     }
 }
 
@@ -449,11 +453,19 @@ fn generation() -> Option<u64> {
 
 unsafe fn popup(hwnd: HWND, ready: bool, actions: Vec<Exception>) {
     let opened = generation();
+    let ready = ready && key_page::available();
     let items =
         ROWS.with_borrow(|rows| menu::items(rows, ACTIVE.get(), ready, BROAD.get(), actions));
     let labels: Vec<_> = items.iter().map(|(label, _)| label).collect();
     let picked = modal::show(Some(hwnd), || tray::choose(hwnd, &labels));
+    if STOPPING.get() {
+        return;
+    }
     match menu::picked(items, picked, opened == generation()) {
+        Some(Action::Scope(enable)) if enable != BROAD.get() && !REQUEST.get() => {
+            change_scope(hwnd)
+        }
+        Some(Action::Scope(_)) => {}
         Some(Action::Manage) => tray::show(hwnd),
         Some(Action::Toggle) => command(hwnd, TOGGLE),
         Some(Action::Exit) => command(hwnd, EXIT),
@@ -490,9 +502,13 @@ unsafe extern "system" fn proc(hwnd: HWND, event: u32, w: WPARAM, l: LPARAM) -> 
             }
         }
         tray::CALLBACK if !QUESTION.get() && w.0 == 1 => match l.0 as u32 {
-            WM_LBUTTONUP => tray::show(hwnd),
+            WM_LBUTTONUP => {
+                MENU.set(None);
+                tray::show(hwnd);
+            }
             WM_RBUTTONUP if STOPPING.get() => tray::show(hwnd),
-            WM_RBUTTONUP if ready && ACTIVE.get() && BROAD.get() => {
+            // 先让工作线程送达此前的暂停、结束和初始列表，再为这次右键生成菜单。
+            WM_RBUTTONUP if ready => {
                 let at = Instant::now();
                 MENU.set(Some(at));
                 send(|c| c.menu(at));
