@@ -198,7 +198,7 @@ pub struct ComfortResult {
 /// 评估单窗当前尺寸与位置是否舒适，并给出可解释建议与可用范围。
 pub fn evaluate_window_comfort(input: &ComfortInput) -> Result<ComfortResult, ComfortError> {
     let plan = candidates::validate_and_prepare(input)?;
-    Ok(scoring::evaluate_prepared(input, plan))
+    Ok(scoring::evaluate_prepared(input, plan, false))
 }
 
 /// 物理像素折算为逻辑 DIPs（四舍五入，正数至少为 1）。

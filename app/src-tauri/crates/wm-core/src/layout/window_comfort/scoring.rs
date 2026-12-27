@@ -1,6 +1,8 @@
 //! 尺寸与位置分开判断。先比较就近修正，再看其他可行档位是否值得改变。
 //! 同样的输入条件下把建议框再算一次，应当停在原处。
 
+mod growth;
+
 use crate::frame_geometry::Rect;
 use crate::layout::Size;
 
@@ -51,6 +53,7 @@ fn coverage_plateau_permille(bias: DensityBias) -> (i64, i64) {
 const AXIS_POINTS: i32 = 130;
 const RATIO_POINTS: i32 = 220;
 const COVERAGE_POINTS: i32 = 260;
+const FULL_VISUAL_SCORE: i32 = 2 * AXIS_POINTS + RATIO_POINTS + COVERAGE_POINTS;
 
 /// 仅比较默认外观分，沿用现有整除舍入。达到满分也不能证明应用内容完整。
 pub(super) fn full_visual_score(size: Size, input: &ComfortInput) -> bool {
@@ -60,7 +63,7 @@ pub(super) fn full_visual_score(size: Size, input: &ComfortInput) -> bool {
         input.dpi,
         None,
         Default::default(),
-    ) == 2 * AXIS_POINTS + RATIO_POINTS + COVERAGE_POINTS
+    ) == FULL_VISUAL_SCORE
 }
 
 /// 有效宽、有效高、比例、覆盖率。试调逐项比较，避免一项的提高掩盖另一项的退步。
@@ -141,7 +144,20 @@ pub(super) fn ideal_position(size: Size, work_area: Rect, preference: UserPrefer
     }
 }
 
-fn choose_position(input: &ComfortInput, size: Size) -> Rect {
+fn balanced_position(frame: Rect, area: Rect) -> Rect {
+    let free_x = i64::from(area.width - frame.width);
+    let free_y = i64::from(area.height - frame.height);
+    let m = work_area_margins(frame, area);
+    Rect {
+        x: area.x
+            + m.left
+                .clamp((free_x * 35 / 100) as i32, (free_x * 65 / 100) as i32),
+        y: area.y + m.top.clamp((free_y * 28 / 100) as i32, (free_y / 2) as i32),
+        ..frame
+    }
+}
+
+fn choose_position(input: &ComfortInput, size: Size, slack: i32) -> Rect {
     let area = input.work_area;
     let frame = Rect {
         width: size.width,
@@ -185,8 +201,6 @@ fn choose_position(input: &ComfortInput, size: Size) -> Rect {
 
     // 单侧偏移可能是用户刻意靠左或靠右。常规窗口只需有一轴平衡，
     // 两轴都偏离时选更短的一次平移，直接落到该轴的舒适边界。
-    let free_x = i64::from(area.width - size.width);
-    let free_y = i64::from(area.height - size.height);
     let threshold = logical_to_px(MIN_MOVE_DIPS, input.dpi) as u32;
     if input.preference.prefer_centered_transient {
         let center = ideal_position(size, area, input.preference);
@@ -196,18 +210,22 @@ fn choose_position(input: &ComfortInput, size: Size) -> Rect {
             frame
         };
     }
-    let x = area.x
-        + m.left
-            .clamp((free_x * 35 / 100) as i32, (free_x * 65 / 100) as i32);
-    let y = area.y + m.top.clamp((free_y * 28 / 100) as i32, (free_y / 2) as i32);
+    let Rect { x, y, .. } = balanced_position(frame, area);
     let dx = x.abs_diff(frame.x);
     let dy = y.abs_diff(frame.y);
-    if dx.min(dy) < threshold {
+    // 只放宽原来的平衡带。保持原选轴，并且最多移到放宽后的边界。
+    if dx.min(dy).saturating_sub(slack as u32) < threshold {
         frame
     } else if dx < dy {
-        Rect { x, ..frame }
+        Rect {
+            x: x - (x - frame.x).signum() * slack,
+            ..frame
+        }
     } else {
-        Rect { y, ..frame }
+        Rect {
+            y: y - (y - frame.y).signum() * slack,
+            ..frame
+        }
     }
 }
 
@@ -264,7 +282,11 @@ fn build_result(
 }
 
 /// 执行尺寸与位置综合评估并返回结果。
-pub(crate) fn evaluate_prepared(input: &ComfortInput, plan: PreparedPlan) -> ComfortResult {
+pub(crate) fn evaluate_prepared(
+    input: &ComfortInput,
+    plan: PreparedPlan,
+    less_resize: bool,
+) -> ComfortResult {
     let (verified, nearest, active_preferred_band, mut candidates) = match plan {
         PreparedPlan::Conflict { reason_summary } => {
             return build_result(
@@ -358,11 +380,34 @@ pub(crate) fn evaluate_prepared(input: &ComfortInput, plan: PreparedPlan) -> Com
         Vec::new()
     };
 
-    let frame = if chosen.size == nearest.size {
-        choose_position(input, chosen.size)
+    let visual_only = !verified && input.preference == UserPreference::default();
+    // 仅看外框且起点未满分时，保留同为满分的全部参考，供尺寸和位置共同使用。
+    let has_reference =
+        visual_only && best_score == FULL_VISUAL_SCORE && nearest_score < best_score;
+    if has_reference {
+        candidates.retain(|c| full_visual_score(c.size, input));
+    }
+    let mut frame = if chosen.size == nearest.size {
+        // 不改变为满足应用下限或工作区而修正尺寸时的位置处理。
+        let slack = if has_reference && current == nearest.size {
+            growth::position_slack(input, current, nearest_score, &candidates)
+        } else {
+            0
+        };
+        choose_position(input, chosen.size, slack)
     } else {
         ideal_position(chosen.size, input.work_area, preference)
     };
+    if visual_only && chosen.size != nearest.size {
+        // 先确定各自的目标，再一起收敛。对已经减量的结果重新试调会在刚到满分时换档。
+        let base = frame;
+        if less_resize {
+            frame = super::trial::closer_frame(input, base).unwrap_or(base);
+        }
+        if has_reference {
+            frame = growth::ease(input, nearest.size, &candidates, base, frame);
+        }
+    }
     let (decision, code, summary) = if frame == input.current_frame {
         let (code, reason) = if !verified {
             (
