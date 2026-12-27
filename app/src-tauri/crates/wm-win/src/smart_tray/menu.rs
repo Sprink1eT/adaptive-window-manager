@@ -35,6 +35,7 @@ pub enum Action<W> {
     Exception(Exception),
     Trial(String, W),
     Toggle,
+    Scope(bool),
     Exit,
 }
 
@@ -78,7 +79,7 @@ pub fn items<W: Copy>(
             ));
         }
     }
-    if broad || !rows.is_empty() {
+    if (broad || !rows.is_empty()) && (active || ready) {
         let label = if active {
             "暂停适配"
         } else {
@@ -86,11 +87,24 @@ pub fn items<W: Copy>(
         };
         menu.push((label.into(), Action::Toggle));
     }
+    // 暂停期间先让用户明确恢复已有规则。空列表在结束全局适配后没有可恢复的规则。
+    if ready {
+        if broad {
+            let label = if rows.is_empty() {
+                "结束本次全局适配"
+            } else {
+                "结束本次全局适配（保留应用列表）"
+            };
+            menu.push((label.into(), Action::Scope(false)));
+        } else if active || rows.is_empty() {
+            menu.push(("开启全局智能适配…".into(), Action::Scope(true)));
+        }
+    }
     menu.push(("退出适窗".into(), Action::Exit));
     menu
 }
 
-// 菜单也会派发暂停、选项变更等消息，旧的试调选择不能越过这些操作。
+// 菜单也会派发暂停、选项变更等消息，过期的选择不能反向切换授权。
 pub fn picked<W>(
     items: Vec<(String, Action<W>)>,
     index: Option<usize>,
@@ -98,7 +112,8 @@ pub fn picked<W>(
 ) -> Option<Action<W>> {
     let (_, action) = items.into_iter().nth(index?)?;
     match action {
-        Action::Trial(..) | Action::Exception(_) if !unchanged => None,
+        Action::Manage | Action::Exit => Some(action),
+        _ if !unchanged => None,
         _ => Some(action),
     }
 }
@@ -129,7 +144,8 @@ mod tests {
         assert_eq!(snapshot[1].0, "用这次试调…    A&B.exe    783 × 686");
         assert_eq!(snapshot[2].1, Action::Trial("two".into(), 22));
         assert_eq!(snapshot[3].1, Action::Toggle);
-        assert_eq!(snapshot[4].1, Action::Exit);
+        assert_eq!(snapshot[4].1, Action::Scope(true));
+        assert_eq!(snapshot[5].1, Action::Exit);
 
         rows[0].button.choice = Choice::Offer(33);
         rows.swap(0, 1);
@@ -183,15 +199,52 @@ mod tests {
     }
 
     #[test]
+    fn tray_consent_pause_and_revoke_bind_distinct_intents() {
+        use Action::*;
+        let empty = |active, broad| items::<u32>(&[], active, true, broad, vec![]);
+        assert_eq!(picked(empty(true, false), Some(1), true), Some(Scope(true)));
+        assert_eq!(picked(empty(true, false), Some(1), false), None);
+        assert_eq!(picked(empty(true, false), None, true), None);
+        for active in [true, false] {
+            let list = empty(active, true);
+            assert_eq!(list[0].1, Manage);
+            assert_eq!(list[1].1, Toggle);
+            assert_eq!(list[2].1, Scope(false));
+            assert_eq!(list[3].1, Exit);
+            assert_eq!(picked(list, Some(2), false), None);
+            for broad in [true, false] {
+                let busy = items::<u32>(&[], active, false, broad, vec![]);
+                assert!(busy.iter().all(|(_, a)| !matches!(a, Scope(_))));
+                assert!(active || busy.iter().all(|(_, a)| *a != Toggle));
+            }
+        }
+        let rows = [row("known", "known.exe", 99)];
+        let paused = items(&rows, false, true, false, vec![]);
+        assert!(paused.iter().all(|(_, a)| !matches!(a, Scope(true))));
+        let paused_all = items(&rows, false, true, true, vec![]);
+        assert_eq!(
+            paused_all[2],
+            ("结束本次全局适配（保留应用列表）".into(), Scope(false))
+        );
+        // 从暂停的全局范围退出，空列表下可重新明确请求授权。
+        assert_eq!(empty(false, false)[1].1, Scope(true));
+    }
+
+    #[test]
     fn daily_menu_has_no_ambiguous_inactive_or_approved_actions() {
         use Action::*;
         assert_eq!(
             items::<u32>(&[], true, true, false, vec![]),
-            [("打开适窗".into(), Manage), ("退出适窗".into(), Exit)]
+            [
+                ("打开适窗".into(), Manage),
+                ("开启全局智能适配…".into(), Scope(true)),
+                ("退出适窗".into(), Exit)
+            ]
         );
         let daily = [
             ("打开适窗".into(), Manage),
             ("暂停适配".into(), Toggle),
+            ("开启全局智能适配…".into(), Scope(true)),
             ("退出适窗".into(), Exit),
         ];
         let mut rows = [row("one", "Äpp.exe", 11), row("two", "äpp.EXE", 22)];
@@ -199,7 +252,7 @@ mod tests {
         rows[1].button.choice = Choice::Unavailable;
         assert_eq!(items(&rows, true, true, false, vec![]), daily);
         rows[1].name = "other.exe".into();
-        assert_eq!(items(&rows, true, false, false, vec![]), daily);
+        assert_eq!(items(&rows, true, false, false, vec![]).len(), 3);
         let paused = items(&rows, false, true, false, vec![]);
         assert_eq!(paused.len(), 3);
         assert_eq!(paused[1], ("恢复适配".into(), Toggle));
@@ -217,9 +270,10 @@ mod tests {
     fn cancel_unknown_command_and_changed_settings_do_not_select_a_trial_or_exit() {
         let snapshot = || items(&[row("one", "app.exe", 11)], true, true, false, vec![]);
         assert_eq!(picked(snapshot(), None, true), None);
-        assert_eq!(picked(snapshot(), Some(4), true), None);
+        assert_eq!(picked(snapshot(), Some(5), true), None);
         assert_eq!(picked(snapshot(), Some(1), false), None);
-        assert_eq!(picked(snapshot(), Some(2), false), Some(Action::Toggle));
-        assert_eq!(picked(snapshot(), Some(3), false), Some(Action::Exit));
+        assert_eq!(picked(snapshot(), Some(2), false), None);
+        assert_eq!(picked(snapshot(), Some(3), false), None);
+        assert_eq!(picked(snapshot(), Some(4), false), Some(Action::Exit));
     }
 }
