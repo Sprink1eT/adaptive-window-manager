@@ -8,9 +8,16 @@ use super::{
 
 // 放大收益接近触发值时逐渐接回原位置规则，避免在门槛两边相距太远。
 // 沿用小窗最后三分之一过渡，门槛前一分就撤掉额外的保留量。
-fn preserve(delta: i64, gain: i64) -> i64 {
+fn preserve(delta: i64, gain: i64, corner: bool) -> i64 {
     let range = i64::from(MIN_SIZE_GAIN - 1);
-    delta * (3 * (range - gain)).clamp(0, range) / range
+    let t = (3 * (range - gain)).clamp(0, range);
+    if corner {
+        // 两轴都已补过角落留白时，用两端斜率为零的平滑插值，
+        // 避免快接回原摆放时又把窗口往角落拉回一截。
+        delta * t * t * (3 * range - 2 * t) / (range * range * range)
+    } else {
+        delta * t / range
+    }
 }
 
 // 超宽屏的最窄参考（工作区 48% × 72%）仍超出有效比例时，左右多出的空间
@@ -21,7 +28,9 @@ pub(super) fn position_room(input: &ComfortInput, frame: Rect, gain: i32) -> i32
     let width = i64::from(area.width) * 48 / 100;
     let height = i64::from(area.height) * 72 / 100;
     let extra = width - height * MAX_RATIO_MILLI / 1000;
-    let mut room = i64::from(area.width / 4 - frame.width);
+    let gap = i64::from(area.width / 4 - frame.width);
+    let mut room = preserve(gap.min(extra).max(0), i64::from(gain), false);
+    // 贴边留白只取决于几何位置。若再按尺寸收益扣减，刚离开下沿就可能被推向中央。
     // 刚离开左右贴边带时，纵向可以保留至多一半的上下空白。离侧边每远一像素，
     // 就少保留一像素。只在纵移时使用，横坐标不变，复算仍会得到同样的余量。
     if extra > 0 && super::frame_inside_work_area(frame, area) {
@@ -35,8 +44,7 @@ pub(super) fn position_room(input: &ComfortInput, frame: Rect, gain: i32) -> i32
             room = room.max(allowance - i64::from(distance));
         }
     }
-    let room = room.min(extra).max(0);
-    preserve(room, i64::from(gain)) as i32
+    room as i32
 }
 
 pub(super) fn widen(
@@ -111,8 +119,9 @@ fn place(
     let raw = input.current_frame;
     let origin = if Size::of(raw) == Size::of(origin) && super::frame_inside_work_area(raw, area) {
         let dx = i64::from(raw.x) - i64::from(origin.x);
+        let corner = raw.x != origin.x && raw.y != origin.y;
         Rect {
-            x: (i64::from(origin.x) + preserve(dx, gain)) as i32,
+            x: (i64::from(origin.x) + preserve(dx, gain, corner)) as i32,
             y: raw.y,
             ..origin
         }
