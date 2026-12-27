@@ -239,6 +239,40 @@ mod tests {
     }
 
     #[test]
+    fn narrow_windows_keep_reading_room_on_an_ultrawide_screen() {
+        for evaluate in [evaluate_window_comfort, evaluate_window_trial] {
+            for (x, y) in [(389, 122), (0, -456)] {
+                let mut previous = None;
+                // 扫过原来 504 到 505 的跳变和有效宽度进入平台的位置。
+                for width in 320..=1080 {
+                    let mut input = sample([5120, 1368], [x, y, width, 725], 144);
+                    input.work_area.y = -456;
+                    let frame = evaluate(&input).unwrap().recommended_frame;
+                    assert!(
+                        frame.width >= width.max(780) && frame.height >= 725,
+                        "{width}: {frame:?}"
+                    );
+                    if let Some(last) = previous {
+                        assert!(
+                            edges(last)
+                                .into_iter()
+                                .zip(edges(frame))
+                                .all(|(a, b)| a.abs_diff(b) <= 36),
+                            "{width}: {last:?} -> {frame:?}"
+                        );
+                    }
+                    previous = Some(frame);
+                    input.current_frame = frame;
+                    assert_eq!(
+                        evaluate(&input).unwrap().decision,
+                        DecisionKind::KeepOriginal
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn nearby_sizes_preserve_an_edge_or_a_single_axis_move() {
         for evaluate in [evaluate_window_comfort, evaluate_window_trial] {
             for (x, y) in [(1000, 465), (0, 0), (60, 440), (1007, 420)] {
