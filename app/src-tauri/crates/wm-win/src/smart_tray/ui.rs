@@ -5,9 +5,11 @@ mod options;
 use super::{
     engine::{Controller, Notice, Row, Trial},
     feedback, key_page,
+    menu::{self, Action},
     recent::Opening,
     target::foreground,
     tray,
+    trials::Choice,
 };
 use crate::{ensure_and_verify_pm_v2, SingleInstanceGuard};
 use modal::{question, QUESTION};
@@ -275,10 +277,10 @@ unsafe fn entries(hwnd: HWND, rows: Vec<Row>, active: bool, reset: bool) {
     let Ok(list) = GetDlgItem(hwnd, LIST) else {
         return;
     };
-    let previous = selected(hwnd).map(|r| r.0);
+    let previous = selected(hwnd).map(|r| r.key);
     SendMessageW(list, LB_RESETCONTENT, WPARAM(0), LPARAM(0));
-    for (_, label, _, _) in &rows {
-        let name = HSTRING::from(label);
+    for row in &rows {
+        let name = HSTRING::from(row.label(active));
         SendMessageW(
             list,
             LB_ADDSTRING,
@@ -288,7 +290,7 @@ unsafe fn entries(hwnd: HWND, rows: Vec<Row>, active: bool, reset: bool) {
     }
     let i = rows
         .iter()
-        .position(|r| Some(&r.0) == previous.as_ref())
+        .position(|r| Some(&r.key) == previous.as_ref())
         .unwrap_or(0);
     SendMessageW(list, LB_SETCURSEL, WPARAM(i), LPARAM(0));
     recent(hwnd, None);
@@ -301,7 +303,7 @@ unsafe fn entries(hwnd: HWND, rows: Vec<Row>, active: bool, reset: bool) {
             "恢复适配"
         },
     );
-    let count = rows.iter().filter(|r| r.2).count();
+    let count = rows.iter().filter(|r| r.enabled).count();
     let status = if rows.is_empty() {
         "点击「添加应用」，选择一款正在使用的软件。无需手动调整大小。".into()
     } else if !active {
@@ -442,18 +444,19 @@ unsafe fn command(hwnd: HWND, id: i32) {
         }
         USE_TRIAL => options::use_trial(hwnd),
         ITEM | REMOVE => {
-            if let Some((key, label, enabled, _)) = selected(hwnd) {
+            if let Some(row) = selected(hwnd) {
+                let label = row.label(ACTIVE.get());
                 if id == REMOVE {
                     if question(
                         hwnd,
                         &format!("移除此应用的自动适配授权？已打开的窗口不变。\n\n{label}"),
                     ) {
-                        send(|c| c.forget(key));
+                        send(|c| c.forget(row.key));
                     }
-                } else if enabled
+                } else if row.enabled
                     || question(hwnd, &format!("重新启用此应用原有的授权？\n\n{label}"))
                 {
-                    send(|c| c.toggle(key, !enabled));
+                    send(|c| c.toggle(row.key, !row.enabled));
                 }
             }
         }
@@ -494,21 +497,19 @@ unsafe extern "system" fn proc(hwnd: HWND, event: u32, w: WPARAM, l: LPARAM) -> 
             WM_LBUTTONUP => tray::show(hwnd),
             WM_RBUTTONUP if STOPPING.get() => tray::show(hwnd),
             WM_RBUTTONUP => {
-                let label = if ACTIVE.get() {
-                    "暂停全部"
-                } else {
-                    "恢复适配"
-                };
-                let labels = if ROWS.with_borrow(Vec::is_empty) {
-                    vec!["应用管理", "退出适窗"]
-                } else {
-                    vec!["应用管理", label, "退出适窗"]
-                };
+                let generation = || CONTROL.with_borrow(|c| c.as_ref().map(Controller::generation));
+                let opened = generation();
+                let items = ROWS.with_borrow(|rows| menu::items(rows, ACTIVE.get(), ready));
+                let labels: Vec<_> = items.iter().map(|(label, _)| label).collect();
                 let picked = modal::show(Some(hwnd), || tray::choose(hwnd, &labels));
-                match picked {
-                    Some(0) => tray::show(hwnd),
-                    Some(1) if labels.len() == 3 => command(hwnd, TOGGLE),
-                    Some(_) => command(hwnd, EXIT),
+                match menu::picked(items, picked, opened == generation()) {
+                    Some(Action::Manage) => tray::show(hwnd),
+                    Some(Action::Toggle) => command(hwnd, TOGGLE),
+                    Some(Action::Exit) => command(hwnd, EXIT),
+                    Some(Action::Trial(key, id)) => {
+                        REQUEST.set(true);
+                        send(|c| c.use_trial(key, Choice::Offer(id)));
+                    }
                     None => {}
                 }
             }

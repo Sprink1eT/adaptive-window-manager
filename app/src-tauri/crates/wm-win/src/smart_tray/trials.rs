@@ -4,19 +4,19 @@ use std::{collections::HashMap, hash::Hash};
 use wm_core::frame_geometry::Rect;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Choice {
+pub enum Choice<W> {
     Unavailable,
-    Offer,
+    Offer(W),
     Revert,
 }
 
 #[derive(Clone, Copy)]
-pub struct TrialButton {
-    pub choice: Choice,
+pub struct TrialButton<W> {
+    pub choice: Choice<W>,
     pub hint: &'static str,
 }
 
-impl TrialButton {
+impl<W> TrialButton<W> {
     pub const UNSELECTED: Self = Self {
         choice: Choice::Unavailable,
         hint: "选中应用，查看同类新窗口能否用这次试调。",
@@ -96,21 +96,21 @@ impl<W: Copy + Eq + Hash> Trials<W> {
         items.next().is_none().then_some(first)
     }
 
-    pub fn choice(&self, key: &str) -> Choice {
+    pub fn choice(&self, key: &str) -> Choice<W> {
         if self.approved.contains_key(key) {
             Choice::Revert
-        } else if self.unique(key).is_some() {
-            Choice::Offer
+        } else if let Some(id) = self.unique(key) {
+            Choice::Offer(id)
         } else {
             Choice::Unavailable
         }
     }
 
     // 按钮和提示共用同一份状态。仅在不可选时解释原因，点击后的窗口复核仍由工作线程处理。
-    pub fn button(&self, app: &Rule, paused: bool) -> TrialButton {
+    pub fn button(&self, app: &Rule, paused: bool) -> TrialButton<W> {
         let choice = self.choice(&app.key);
         let hint = match choice {
-            Choice::Offer => "点「用这次试调…」核对尺寸，确认后才用于同类新窗口。",
+            Choice::Offer(_) => "点「用这次试调…」核对尺寸，确认后才用于同类新窗口。",
             Choice::Revert => "此应用已启用这次试调，仅在本次运行中对同类新窗口生效。",
             Choice::Unavailable if !app.enabled => "此应用已停用，启用后才能为新窗口选择试调结果。",
             Choice::Unavailable if paused => "自动适配已暂停，恢复后才能为新窗口选择试调结果。",
@@ -171,7 +171,7 @@ mod tests {
         (before, app, after)
     }
 
-    fn shows(button: TrialButton, choice: Choice, reason: &str) {
+    fn shows(button: TrialButton<i32>, choice: Choice<i32>, reason: &str) {
         assert_eq!(button.choice, choice);
         assert!(button.hint.contains(reason), "{}", button.hint);
     }
@@ -198,7 +198,7 @@ mod tests {
         let mut other = app.clone();
         other.key = format!("app_{}", "2".repeat(32));
         shows(state.button(&other, false), Choice::Unavailable, "保留原样");
-        shows(state.button(&app, false), Choice::Offer, "确认后");
+        shows(state.button(&app, false), Choice::Offer(1), "确认后");
         assert!(state.discard(1));
         shows(state.button(&app, false), Choice::Unavailable, "暂无");
     }
@@ -223,15 +223,15 @@ mod tests {
         };
         assert!(!state.offer(1, &app, &before, moved.rect(), &moved));
         assert!(state.offer(1, &app, &before, goal, &after));
-        assert_eq!(state.choice(&app.key), Choice::Offer);
+        assert_eq!(state.choice(&app.key), Choice::Offer(1));
         assert!(state.approved(&app.key).is_none());
         assert!(!state.confirm(1, None, 8, 9));
-        shows(state.button(&app, false), Choice::Offer, "确认后");
+        shows(state.button(&app, false), Choice::Offer(1), "确认后");
         assert!(state.offer(2, &app, &before, goal, &after));
         shows(state.button(&app, false), Choice::Unavailable, "多扇");
         assert!(!state.confirm(1, Some(&after), 8, 9));
         assert!(state.discard(2));
-        shows(state.button(&app, false), Choice::Offer, "确认后");
+        shows(state.button(&app, false), Choice::Offer(1), "确认后");
         assert!(!state.confirm(2, Some(&after), 8, 9));
         assert!(!state.confirm(1, Some(&after), 8, 10));
         assert!(state.confirm(1, Some(&after), 8, 9));
@@ -242,6 +242,20 @@ mod tests {
         shows(state.button(&app, false), Choice::Unavailable, "暂无");
         assert!(!state.confirm(1, Some(&after), 10, 11));
         assert!(state.approved(&app.key).is_none());
+    }
+
+    #[test]
+    fn an_offer_does_not_transfer_to_a_replacement_window_with_identical_size() {
+        let (before, app, after) = example();
+        let mut state = Trials::new();
+        state.options(true, true);
+        assert!(state.offer(1, &app, &before, after.rect(), &after));
+        let picked = state.choice(&app.key);
+        assert!(state.discard(1));
+        assert!(state.offer(2, &app, &before, after.rect(), &after));
+        assert_ne!(state.choice(&app.key), picked);
+        assert!(!state.confirm(1, Some(&after), 4, 5));
+        assert_eq!(state.choice(&app.key), Choice::Offer(2));
     }
 
     #[test]

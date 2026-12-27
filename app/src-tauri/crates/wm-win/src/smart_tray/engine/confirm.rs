@@ -36,7 +36,7 @@ impl State {
             .then_some(now.layout)
     }
 
-    pub(super) fn request_trial(&mut self, key: String, choice: Choice) {
+    pub(super) fn request_trial(&mut self, key: String, choice: Choice<ObservedWindow>) {
         let stale = || Notice::TrialStatus(STALE);
         if self.pending.is_some() || self.trials.choice(&key) != choice {
             (self.notify)(stale());
@@ -48,7 +48,7 @@ impl State {
             (self.notify)(Notice::TrialStatus("已恢复原授权。已打开的窗口保持不动。"));
             return;
         }
-        let Some(id) = self.trials.unique(&key) else {
+        let Choice::Offer(id) = choice else {
             (self.notify)(stale());
             return;
         };

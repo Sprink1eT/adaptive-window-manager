@@ -3,7 +3,7 @@ use super::{
     recent::{Opening, Recent},
     rules::{self, Rule},
     target::{self, current, foreground, Target},
-    trials::{Choice, TrialButton, Trials},
+    trials::{Choice, Trials},
 };
 use crate::{
     window_actions::monotonic_ms,
@@ -31,7 +31,7 @@ pub enum Trial {
     Adjusted(String),
 }
 
-pub type Row = (String, String, bool, TrialButton);
+pub type Row = super::menu::Row<ObservedWindow>;
 
 pub enum Notice {
     State(Vec<Row>, bool, bool),
@@ -65,7 +65,7 @@ enum Message {
     Choose(Option<usize>),
     Toggle(String, bool),
     Options(bool, bool),
-    UseTrial(String, Choice),
+    UseTrial(String, Choice<ObservedWindow>),
     Touched(ObservedWindow),
     Fit(usize),
     Select(usize),
@@ -205,7 +205,10 @@ impl Controller {
     pub fn options(&self, less: bool, check: bool) {
         self.send(Message::Options(less, check));
     }
-    pub fn use_trial(&self, key: String, choice: Choice) {
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+    pub fn use_trial(&self, key: String, choice: Choice<ObservedWindow>) {
         self.send(Message::UseTrial(key, choice));
     }
     pub fn select(&self, raw: usize) {
@@ -268,28 +271,28 @@ impl State {
         (self.notify)(Notice::Automatic(latest));
     }
 
+    fn trial_size(&self, choice: Choice<ObservedWindow>) -> Option<[i32; 2]> {
+        let Choice::Offer(id) = choice else {
+            return None;
+        };
+        let [_, _, w, h] = self.undo.get(&id)?.applied.as_ref()?.layout.frame;
+        Some([w, h])
+    }
+
     fn report(&self, reset: bool) {
         let rows = self
             .layouts
             .iter()
             .map(|r| {
-                let trial = self.trials.approved(&r.key);
-                let state = if !r.enabled {
-                    "已停用"
-                } else if self.paused {
-                    "待恢复"
-                } else if trial.is_some() {
-                    "本次试调"
-                } else {
-                    "智能适配"
-                };
-                let [w, h] = trial.unwrap_or(r).size;
-                (
-                    r.key.clone(),
-                    format!("{state}       {}       已认可 {w} × {h}", r.name),
-                    r.enabled,
-                    self.trials.button(r, self.paused),
-                )
+                let button = self.trials.button(r, self.paused);
+                Row {
+                    key: r.key.clone(),
+                    approved_size: self.trials.approved(&r.key).unwrap_or(r).size,
+                    enabled: r.enabled,
+                    button,
+                    name: r.name.clone(),
+                    trial_size: self.trial_size(button.choice),
+                }
             })
             .collect();
         (self.notify)(Notice::State(rows, !self.paused, reset));

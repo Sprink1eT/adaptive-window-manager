@@ -1,0 +1,165 @@
+//! 菜单打开后可能收到窗口变更。文字和动作取自同一份快照，不能用序号回查应用列表。
+use super::trials::{Choice, TrialButton};
+use std::collections::HashMap;
+
+#[derive(Clone)]
+pub struct Row<W> {
+    pub key: String,
+    pub approved_size: [i32; 2],
+    pub enabled: bool,
+    pub button: TrialButton<W>,
+    pub name: String,
+    pub trial_size: Option<[i32; 2]>,
+}
+
+impl<W> Row<W> {
+    pub fn label(&self, active: bool) -> String {
+        let state = if !self.enabled {
+            "已停用"
+        } else if !active {
+            "待恢复"
+        } else if matches!(self.button.choice, Choice::Revert) {
+            "本次试调"
+        } else {
+            "智能适配"
+        };
+        let [w, h] = self.approved_size;
+        format!("{state}       {}       已认可 {w} × {h}", self.name)
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Action<W> {
+    Manage,
+    Trial(String, W),
+    Toggle,
+    Exit,
+}
+
+pub fn items<W: Copy>(rows: &[Row<W>], active: bool, ready: bool) -> Vec<(String, Action<W>)> {
+    let mut menu = vec![("应用管理".into(), Action::Manage)];
+    if active && ready {
+        // 不展示路径或内部键，同名程序无法让用户判断授权对象。
+        let mut names = HashMap::new();
+        for row in rows {
+            *names.entry(row.name.to_lowercase()).or_insert(0) += 1;
+        }
+        for row in rows {
+            let (Choice::Offer(id), Some([w, h])) = (row.button.choice, row.trial_size) else {
+                continue;
+            };
+            if !row.enabled || names.get(&row.name.to_lowercase()) != Some(&1) {
+                continue;
+            }
+            menu.push((
+                format!("用这次试调…    {}    {w} × {h}", row.name),
+                Action::Trial(row.key.clone(), id),
+            ));
+        }
+    }
+    if !rows.is_empty() {
+        let label = if active {
+            "暂停全部"
+        } else {
+            "恢复适配"
+        };
+        menu.push((label.into(), Action::Toggle));
+    }
+    menu.push(("退出适窗".into(), Action::Exit));
+    menu
+}
+
+// 菜单也会派发暂停、选项变更等消息，旧的试调选择不能越过这些操作。
+pub fn picked<W>(
+    items: Vec<(String, Action<W>)>,
+    index: Option<usize>,
+    unchanged: bool,
+) -> Option<Action<W>> {
+    let (_, action) = items.into_iter().nth(index?)?;
+    match action {
+        Action::Trial(..) if !unchanged => None,
+        _ => Some(action),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(key: &str, name: &str, id: u32) -> Row<u32> {
+        Row {
+            key: key.into(),
+            approved_size: [660, 500],
+            enabled: true,
+            button: TrialButton {
+                choice: Choice::Offer(id),
+                ..TrialButton::UNSELECTED
+            },
+            name: name.into(),
+            trial_size: Some([783, 686]),
+        }
+    }
+
+    #[test]
+    fn selection_binds_the_offered_window_and_app_even_if_candidates_change() {
+        let mut rows = [row("one", "A&B.exe", 11), row("two", "second.exe", 22)];
+        let snapshot = items(&rows, true, true);
+        assert!(rows[0].label(true).contains("已认可 660 × 500"));
+        assert_eq!(snapshot[1].0, "用这次试调…    A&B.exe    783 × 686");
+        assert_eq!(snapshot[2].1, Action::Trial("two".into(), 22));
+        assert_eq!(snapshot[3].1, Action::Toggle);
+        assert_eq!(snapshot[4].1, Action::Exit);
+
+        rows[0].button.choice = Choice::Offer(33);
+        rows.swap(0, 1);
+        assert_eq!(
+            items(&rows, true, true)[1].1,
+            Action::Trial("two".into(), 22)
+        );
+        assert_eq!(
+            picked(snapshot, Some(1), true),
+            Some(Action::Trial("one".into(), 11))
+        );
+    }
+
+    #[test]
+    fn daily_menu_has_no_ambiguous_inactive_or_approved_actions() {
+        use Action::*;
+        assert_eq!(
+            items::<u32>(&[], true, true),
+            [("应用管理".into(), Manage), ("退出适窗".into(), Exit)]
+        );
+        let daily = [
+            ("应用管理".into(), Manage),
+            ("暂停全部".into(), Toggle),
+            ("退出适窗".into(), Exit),
+        ];
+        let mut rows = [row("one", "Äpp.exe", 11), row("two", "äpp.EXE", 22)];
+        assert_eq!(items(&rows, true, true), daily);
+        rows[1].button.choice = Choice::Unavailable;
+        assert_eq!(items(&rows, true, true), daily);
+        rows[1].name = "other.exe".into();
+        assert_eq!(items(&rows, true, false), daily);
+        let paused = items(&rows, false, true);
+        assert_eq!(paused.len(), 3);
+        assert_eq!(paused[1], ("恢复适配".into(), Toggle));
+        rows[0].enabled = false;
+        assert_eq!(items(&rows, true, true), daily);
+        rows[0].enabled = true;
+        rows[0].button.choice = Choice::Revert;
+        assert_eq!(items(&rows, true, true), daily);
+        rows[0].button.choice = Choice::Offer(11);
+        rows[0].trial_size = None;
+        assert_eq!(items(&rows, true, true), daily);
+    }
+
+    #[test]
+    fn cancel_unknown_command_and_changed_settings_do_not_select_a_trial_or_exit() {
+        let snapshot = || items(&[row("one", "app.exe", 11)], true, true);
+        assert_eq!(picked(snapshot(), None, true), None);
+        assert_eq!(picked(snapshot(), Some(4), true), None);
+        assert_eq!(picked(snapshot(), Some(1), false), None);
+        assert_eq!(picked(snapshot(), Some(2), false), Some(Action::Toggle));
+        assert_eq!(picked(snapshot(), Some(3), false), Some(Action::Exit));
+    }
+}

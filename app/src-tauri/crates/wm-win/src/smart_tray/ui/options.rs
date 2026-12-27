@@ -53,7 +53,7 @@ pub(super) unsafe fn changed(hwnd: HWND) {
 
 pub(super) unsafe fn refresh_buttons(hwnd: HWND) {
     let row = selected(hwnd);
-    let TrialButton { choice, hint } = row.as_ref().map_or(TrialButton::UNSELECTED, |r| r.3);
+    let TrialButton { choice, hint } = row.as_ref().map_or(TrialButton::UNSELECTED, |r| r.button);
     text(hwnd, TRIAL_HINT, hint);
     for id in [TOGGLE, ITEM, REMOVE, USE_TRIAL] {
         if let Ok(button) = GetDlgItem(hwnd, id) {
@@ -68,7 +68,7 @@ pub(super) unsafe fn refresh_buttons(hwnd: HWND) {
     text(
         hwnd,
         ITEM,
-        if row.is_some_and(|r| !r.2) {
+        if row.is_some_and(|r| !r.enabled) {
             "启用所选"
         } else {
             "停用所选"
@@ -86,10 +86,10 @@ pub(super) unsafe fn refresh_buttons(hwnd: HWND) {
 }
 
 pub(super) unsafe fn use_trial(hwnd: HWND) {
-    if let Some((key, _, _, TrialButton { choice, .. })) = selected(hwnd) {
-        if choice != Choice::Unavailable {
+    if let Some(row) = selected(hwnd) {
+        if row.button.choice != Choice::Unavailable {
             REQUEST.set(true);
-            send(|c| c.use_trial(key, choice));
+            send(|c| c.use_trial(row.key, row.button.choice));
         }
     }
 }

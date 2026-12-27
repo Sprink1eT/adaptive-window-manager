@@ -6,6 +6,7 @@ mod feedback;
 #[cfg(windows)]
 mod key_page;
 mod keys;
+mod menu;
 mod minimum;
 mod recent;
 mod rules;
