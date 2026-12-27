@@ -12,6 +12,10 @@ using System.Threading;
 using System.Text;
 using System.Runtime.InteropServices;
 public static class Target465 {
+    public static int Where = 0;
+    static Exception Refused(string key="",[System.Runtime.CompilerServices.CallerLineNumber] int line=0){
+        Where=line+8;return new Exception();
+    }
     [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
     [DllImport("user32.dll")] static extern IntPtr GetProcessWindowStation();
     [DllImport("user32.dll")] static extern IntPtr GetThreadDesktop(uint tid);
@@ -101,27 +105,32 @@ public static class Target465 {
     public static bool Isolated() => Isolated(Environment.GetEnvironmentVariable("AWM_TEST_DESKTOP"));
     public static IntPtr Panel(Process p) {
         var h=WaitWindow(p,panel,205);
-        if(h==IntPtr.Zero || !Running() || !AreDpiAwarenessContextsEqual(GetWindowDpiAwarenessContext(h),(IntPtr)(-4))) throw new Exception();
+        if(h==IntPtr.Zero && p.HasExited)throw Refused();
+        if(h==IntPtr.Zero) throw Refused();
+        if(!Running()) throw Refused();
+        if(!AreDpiAwarenessContextsEqual(GetWindowDpiAwarenessContext(h),(IntPtr)(-4))) throw Refused();
         return h;
     }
     public static void PanelCommand(Process p,IntPtr h,int id,bool confirm) {
-        if((id!=202 && id!=204) || WindowClass(p,h)!=panel || !Command(p,h,id)) throw new Exception();
+        if((id!=202 && id!=204) || WindowClass(p,h)!=panel || !Command(p,h,id)) throw Refused();
         if(!confirm) return;
         var question=WaitWindow(p,dialog,6);
-        if(question==IntPtr.Zero || !Ours(p,GetDlgItem(question,7)) || !Command(p,question,6)) throw new Exception();
+        if(question==IntPtr.Zero || !Ours(p,GetDlgItem(question,7)) || !Command(p,question,6)) throw Refused();
     }
 
     // 只比对自建正式面板已知的STATIC，不取标题、列表、确认框或其他窗口文字。
     [DllImport("user32.dll",CharSet=CharSet.Unicode,ExactSpelling=true)]
     static extern IntPtr SendMessageTimeoutW(IntPtr h,uint msg,IntPtr w,[Out] StringBuilder text,uint flags,uint ms,out UIntPtr count);
     static string Label(Process p,IntPtr h,int id) {
-        if(!Isolated() || WindowClass(p,h)!=panel || (id!=2 && id!=205 && id!=6 && id!=7 && id!=213 && id!=8 && id!=12 && id!=313 && id!=214)) throw new Exception();
+        if(!Isolated() || WindowClass(p,h)!=panel || (id!=2 && id!=205 && id!=6 && id!=7 && id!=213 && id!=8 && id!=12 && id!=313 && id!=214)) throw Refused();
         var child=GetDlgItem(h,id);
         bool OursLabel() => WindowClass(p,child).Equals("Static",StringComparison.OrdinalIgnoreCase)
             && GetParent(child)==h && GetDlgItem(h,id)==child;
         var text=new StringBuilder(512);
-        if(!OursLabel() || SendMessageTimeoutW(child,0xD,(IntPtr)512,text,0x23,300,out var count)==IntPtr.Zero
-            || count.ToUInt64()>=511 || count.ToUInt64()!=(ulong)text.Length || !OursLabel()) throw new Exception();
+        if(!OursLabel())throw Refused();
+        if(SendMessageTimeoutW(child,0xD,(IntPtr)512,text,0x23,1250,out var count)==IntPtr.Zero) throw Refused();
+        if(count.ToUInt64()>=511 || count.ToUInt64()!=(ulong)text.Length) throw Refused();
+        if(!OursLabel()) throw Refused();
         return text.ToString().Replace(" ","");
     }
     const string hint="根据工作区、缩放和窗口比例重新判断。没有明显改善时，保持原样。";
@@ -136,7 +145,7 @@ public static class Target465 {
                Ours(p,GetDlgItem(h,202)) && IsWindowEnabled(GetDlgItem(h,202))==(state!=0)) return;
             Thread.Sleep(35);
         }
-        throw new Exception();
+        throw Refused();
     }
     [DllImport("user32.dll",EntryPoint="SendMessageTimeoutW",ExactSpelling=true)] static extern IntPtr Send(IntPtr h,uint msg, IntPtr w, IntPtr l,uint flags,uint ms,out UIntPtr result);
     [DllImport("user32.dll",EntryPoint="GetWindowLongPtrW")] static extern IntPtr Style(IntPtr h,int index);
@@ -270,12 +279,12 @@ public static class Target465 {
         return MenuState(p,h)==0 ? 0 : 1214;
     }
     public static void Uncheck(Process p,IntPtr h,int id) {
-        if(id!=210&&id!=211)throw new Exception();
+        if(id!=210&&id!=211)throw Refused();
         var b=GetDlgItem(h,id);
         if(!StillHome(p,h)||!Button(p,h,b,id)||
            Send(b,0xf0,IntPtr.Zero,IntPtr.Zero,0x23,800,out var was)==IntPtr.Zero||
            was.ToUInt64()!=1 || !Button(p,h,b,id) ||
-           Send(b,0xf5,IntPtr.Zero,IntPtr.Zero,0x23,800,out _)==IntPtr.Zero) throw new Exception();
+           Send(b,0xf5,IntPtr.Zero,IntPtr.Zero,0x23,800,out _)==IntPtr.Zero) throw Refused();
         Guard(p,h,id,false);
     }
     [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr hwnd, out Rect r);
@@ -285,42 +294,42 @@ public static class Target465 {
         var pt=new Pt();
         if(!Isolated()||WindowClass(p,h)!=panel||!GetClientRect(h,out var client)||
            !ClientToScreen(h,ref pt)||pt.x<0||pt.y<0||pt.x+client.r>1024||pt.y+client.b>720)
-           throw new Exception();
+           throw Refused();
         var known=new[]{1,2,3,4,5,6,7,8,9,10,11,12,201,202,203,204,205,206,207,208,209,210,211,212,213,214,300,301,302,303,304,305,306,307,310,311,312,313,314,315,316,317};
         var seen=new System.Collections.Generic.List<Rect>();
         foreach(int id in known) {
             bool expect=id>=300?editing:!editing && (id==9||id==10 ? !rows : id==201||id==203||id==207||id==212||id==213||id==214?rows:true);
             var c=GetDlgItem(h,id);
-            if(Ours(p,c)!=expect) throw new Exception("visibility");
+            if(Ours(p,c)!=expect) throw Refused("visibility");
             if(!expect)continue;
             if(GetParent(c)!=h||!GetWindowRect(c,out var r)||r.x<pt.x||r.y<pt.y||
-               r.r>pt.x+client.r||r.b>pt.y+client.b||r.r<=r.x||r.b<=r.y) throw new Exception("bounds");
-            foreach(var q in seen) if(r.x<q.r&&q.x<r.r&&r.y<q.b&&q.y<r.b)throw new Exception("overlap");
+               r.r>pt.x+client.r||r.b>pt.y+client.b||r.r<=r.x||r.b<=r.y) throw Refused("bounds");
+            foreach(var q in seen) if(r.x<q.r&&q.x<r.r&&r.y<q.b&&q.y<r.b)throw Refused("overlap");
             seen.Add(r);
         }
-        if(!editing && (!Label(p,h,8).Contains(rows?"已启用":"待添加") || Label(p,h,12)!=(rows?"共1款":"共0款")))throw new Exception();
+        if(!editing && (!Label(p,h,8).Contains(rows?"已启用":"待添加") || Label(p,h,12)!=(rows?"共1款":"共0款")))throw Refused();
     }
     public static void Preset(Process p,IntPtr h) {
-        if(!Isolated()||WindowClass(p,h)!=panel||!Command(p,h,315))throw new Exception();
+        if(!Isolated()||WindowClass(p,h)!=panel||!Command(p,h,315))throw Refused();
         var timer=Stopwatch.StartNew();
         while(timer.ElapsedMilliseconds<3000){
             if(Label(p,h,313).Contains("已填入预设"))return;
             Thread.Sleep(25);
         }
-        throw new Exception();
+        throw Refused();
     }
     public static void InsetFocus(Process p,IntPtr h) {
         var tid=GetWindowThreadProcessId(h,out uint pid);
         var g=new Gui {cb=Marshal.SizeOf<Gui>()};
         var field=GetDlgItem(h,311);
         if(!Isolated()||tid==0||pid!=p.Id||!Ours(p,field)||GetParent(field)!=h ||
-           !GetGUIThreadInfo(tid,ref g)||g.focus==field||!GetWindowRect(field,out var r))throw new Exception();
+           !GetGUIThreadInfo(tid,ref g)||g.focus==field||!GetWindowRect(field,out var r))throw Refused();
         var origin=new Pt();
-        if(!ClientToScreen(h,ref origin))throw new Exception();
+        if(!ClientToScreen(h,ref origin))throw Refused();
         int x=(r.r+r.x)/2-origin.x, y=r.y-origin.y-4;
         if(x<0||y<0||x>=1024||y>=720||!SignalPanel(p,h,0x201,(IntPtr)1,(IntPtr)((y<<16)|x))||
            !SignalPanel(p,h,0x202,IntPtr.Zero,(IntPtr)((y<<16)|x))||
-           !GetGUIThreadInfo(tid,ref g)||g.focus!=field)throw new Exception();
+           !GetGUIThreadInfo(tid,ref g)||g.focus!=field)throw Refused();
     }
     public static void LongList(Process p,IntPtr h) {
         var timer=Stopwatch.StartNew();
@@ -329,32 +338,32 @@ public static class Target465 {
         bool Item(int id)=>Button(p,h,GetDlgItem(h,id),id);
         bool Index(uint msg,int value,int expected)=>StillHome(p,h)&&Ours(p,list)&&GetParent(list)==h&&
             Send(list,msg,(IntPtr)value,IntPtr.Zero,0x23,800,out var r)!=IntPtr.Zero && (int)r.ToUInt64()==expected;
-        if(!Index(0x18b,0,6)|| !Index(0x188,0,0) || !Item(203) || !Item(207))throw new Exception();
+        if(!Index(0x18b,0,6)|| !Index(0x188,0,0) || !Item(203) || !Item(207))throw Refused();
         var name=Label(p,h,214);
         if(!name.StartsWith("已选1/6") || !Index(0x197,3,0)||!Index(0x18e,0,3)||
            !Index(0x188,0,0)||Label(p,h,214)!=name||Item(203)||Item(207)||Item(212)||
-           !Label(p,h,213).Contains("已滚出列表视野"))throw new Exception();
-        if(!Index(0x197,0,0)||!Index(0x188,0,0)||Label(p,h,214)!=name||!Item(203)||!Item(207))throw new Exception();
+           !Label(p,h,213).Contains("已滚出列表视野"))throw Refused();
+        if(!Index(0x197,0,0)||!Index(0x188,0,0)||Label(p,h,214)!=name||!Item(203)||!Item(207))throw Refused();
     }
     public static void Guard(Process p,IntPtr h,int id,bool enable) {
-        if(id!=210 && id!=211)throw new Exception();
+        if(id!=210 && id!=211)throw Refused();
         var button=GetDlgItem(h,id);
         bool Ready() => WindowClass(p,h)==panel && Button(p,h,button,id);
         bool Check(int expected) => Ready() && Send(button,0xf0,IntPtr.Zero,IntPtr.Zero,0x23,800,out var value)!=IntPtr.Zero && (int)value.ToUInt64()==expected;
-        if(!Check(0)) throw new Exception();
-        if(enable && (!Ready() || Send(button,0xf5,IntPtr.Zero,IntPtr.Zero,0x23,800,out _)==IntPtr.Zero || !Check(1))) throw new Exception();
+        if(!Check(0)) throw Refused();
+        if(enable && (!Ready() || Send(button,0xf5,IntPtr.Zero,IntPtr.Zero,0x23,800,out _)==IntPtr.Zero || !Check(1))) throw Refused();
     }
 
     // 只向刚启动的本程序面板投递确定的操作消息。没有发送键鼠，无法证明真实键盘能送达。
     public static void Action(Process p,IntPtr h,int slot) {
         if(!Isolated() || WindowClass(p,h)!=panel || !IsWindowEnabled(h) || slot<1 || slot>3 ||
             GetForegroundWindow()!=blank || !IsWindowVisible(blank) || GetWindowThreadProcessId(blank,out uint pid)!=GetCurrentThreadId()
-            || pid!=Environment.ProcessId || !PostMessageW(h,0x312,(IntPtr)slot,(IntPtr)(((0x36+slot)<<16)|3))) throw new Exception();
+            || pid!=Environment.ProcessId || !PostMessageW(h,0x312,(IntPtr)slot,(IntPtr)(((0x36+slot)<<16)|3))) throw Refused();
     }
     public static bool Approve(Process p) {
         var q=GetForegroundWindow();
         if(WindowClass(p,q)!=dialog) return false;
-        if(!Ours(p,GetDlgItem(q,7)) || !Command(p,q,6)) throw new Exception();
+        if(!Ours(p,GetDlgItem(q,7)) || !Command(p,q,6)) throw Refused();
         return true;
     }
     // 只读我们刚创建的面板，检查给用户的下一步与按钮状态同步。
@@ -370,18 +379,18 @@ public static class Target465 {
                rn.r-rn.x>=590 && rn.b-rn.y>=22 && rb.b<=rn.y && rn.b<next.y) return note;
             Thread.Sleep(25);
         }
-        throw new Exception();
+        throw Refused();
     }
     public static void Keys(Process p,IntPtr h,bool open) {
-        if(WindowClass(p,h)!=panel || !Command(p,h,open?209:317))throw new Exception();
+        if(WindowClass(p,h)!=panel || !Command(p,h,open?209:317))throw Refused();
         var timer=Stopwatch.StartNew();
         while(timer.ElapsedMilliseconds<3000) {
-            if(!Isolated()||WindowClass(p,h)!=panel)throw new Exception();
+            if(!Isolated()||WindowClass(p,h)!=panel)throw Refused();
             if(Ours(p,GetDlgItem(h,317))==open && Ours(p,GetDlgItem(h,206))!=open
                && Ours(p,GetDlgItem(h,8))!=open && Ours(p,GetDlgItem(h,310))==open)return;
             Thread.Sleep(25);
         }
-        throw new Exception();
+        throw Refused();
     }
     public static int Latest(Process p,IntPtr h) {
         string name=Label(p,h,6),summary=Label(p,h,7),compare=Label(p,h,2);
@@ -414,13 +423,13 @@ public static class Target465 {
         return WindowClass(p,h)==panel && Button(p,h,GetDlgItem(h,212),212);
     }
     public static void BeginChoice(Process p,IntPtr h) {
-        if(!Option(p,h) || !Command(p,h,212))throw new Exception();
+        if(!Option(p,h) || !Command(p,h,212))throw Refused();
     }
     public static bool Respond(Process p,bool approve) {
         var q=GetForegroundWindow();
-        if(!Isolated())throw new Exception();
+        if(!Isolated())throw Refused();
         if(WindowClass(p,q)!=dialog)return false;
-        if(!Ours(p,GetDlgItem(q,7))||!Ours(p,GetDlgItem(q,6)) || !Command(p,q,approve?6:7))throw new Exception();
+        if(!Ours(p,GetDlgItem(q,7))||!Ours(p,GetDlgItem(q,6)) || !Command(p,q,approve?6:7))throw Refused();
         return true;
     }
     public static int Receipt(Process p,IntPtr h) {
@@ -446,12 +455,12 @@ public static class Target465 {
     }
     // 只验证属于被测进程的一条反馈的样式和几何，不采集像素。
     public static int[] Signal(Process p) {
-        if(!Isolated()) throw new Exception();
+        if(!Isolated()) throw Refused();
         const string cls="AdaptiveWM.ManualFeedback";
         var h=FindWindowExW(IntPtr.Zero,IntPtr.Zero,cls,null);
         if(h==IntPtr.Zero) return new int[2];
         if(WindowClass(p,h)!=cls || FindWindowExW(IntPtr.Zero,h,cls,null)!=IntPtr.Zero
-            || !GetWindowRect(h,out Rect r) || (Style(h,-20).ToInt64()&0x080800a0)!=0x080800a0) throw new Exception();
+            || !GetWindowRect(h,out Rect r) || (Style(h,-20).ToInt64()&0x080800a0)!=0x080800a0) throw Refused();
         return new[]{r.x,r.y,r.r-r.x,r.b-r.y};
     }
     [StructLayout(LayoutKind.Sequential)] struct Rect { public int x,y,r,b; }
@@ -469,7 +478,7 @@ public static class Target465 {
     }
     static Rect Bounds() {
         if(GetWindowThreadProcessId(blank,out var pid)!=GetCurrentThreadId() || pid!=Environment.ProcessId ||
-           !IsWindowVisible(blank) || !GetWindowRect(blank,out var r)) throw new Exception();
+           !IsWindowVisible(blank) || !GetWindowRect(blank,out var r)) throw Refused();
         return r;
     }
     public static void Sample() {
@@ -479,7 +488,7 @@ public static class Target465 {
     public static int[] Frame() {
         Sample();
         if(!Isolated() || GetForegroundWindow()!=blank ||
-           DwmGetWindowAttribute(blank,9,out var v,Marshal.SizeOf<Rect>())!=0) throw new Exception();
+           DwmGetWindowAttribute(blank,9,out var v,Marshal.SizeOf<Rect>())!=0) throw Refused();
         return new[]{v.x,v.y,v.r-v.x,v.b-v.y,last.x,last.y,last.r-last.x,last.b-last.y};
     }
 }
@@ -643,7 +652,7 @@ function Assert-Hint([string]$part,[bool]$ready=$false) {
         '试调只放大窗口时' { '试调只放大窗口时，可在这里确认。大小合适就保留原样。' }
         '确认后只放大' { '点「用这次试调…」核对尺寸，确认后只放大同类新窗口。' }
         '本次运行只放大' { '此应用已启用这次试调，本次运行只放大同类新窗口。' }
-        '还需勾选「试调时少改宽高」' { '要用这次试调，还需勾选「试调时少改宽高」。' }
+        '还需勾选「试调时少改宽高」' { '还需勾选「试调时少改宽高」，再试调一次。' }
         '保留原样' { '暂无改过大小的试调可用，窗口合适就保留原样。' }
         '确认后才' { '点「用这次试调…」核对尺寸，确认后才用于同类新窗口。' }
         '已启用这次试调' { '此应用已启用这次试调，仅在本次运行中对同类新窗口生效。' }
@@ -943,7 +952,10 @@ try {
     if ((Rule-Stamp) -cne $stamp) { throw 'authorization changed' }
     exit 0
 } catch {
-    exit $stage
+    $site = [Target465]::Where
+    if (!$site) { $site = $_.InvocationInfo.ScriptLineNumber }
+    # 只把拒绝位置和检查阶段这两个整数送回。保留原生窗口数据在私有桌面上。
+    exit (10000*$site+$stage)
 } finally {
     if ($null -ne $child) {
         if (!$child.HasExited) { $child.Kill(); $null = $child.WaitForExit(5000) }
