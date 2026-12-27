@@ -117,7 +117,7 @@ pub struct FlexibleSizeOption {
     pub fits_work_area: bool,
 }
 
-/// 窗口四边相对工作区边缘的有符号留白（物理像素，负值表示越界）。
+/// 窗口四边相对工作区边缘的有符号留白（物理像素，负值表示越界，超出 i32 范围时饱和）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WorkAreaMargins {
     pub left: i32,
@@ -207,7 +207,7 @@ pub(crate) fn px_to_logical(px: i32, dpi: u32) -> i32 {
         return 0;
     }
     let scaled = (i64::from(px) * i64::from(STANDARD_DPI) + i64::from(dpi) / 2) / i64::from(dpi);
-    scaled.max(1) as i32
+    scaled.clamp(1, i64::from(i32::MAX)) as i32
 }
 
 /// 逻辑 DIPs 折算为物理像素（四舍五入，正数至少为 1）。
@@ -217,7 +217,7 @@ pub(crate) fn logical_to_px(dip: i32, dpi: u32) -> i32 {
     }
     let scaled =
         (i64::from(dip) * i64::from(dpi) + i64::from(STANDARD_DPI) / 2) / i64::from(STANDARD_DPI);
-    scaled.max(1) as i32
+    scaled.clamp(1, i64::from(i32::MAX)) as i32
 }
 
 /// 物理 `Size` 折算为逻辑 `Size`。
@@ -230,19 +230,15 @@ pub(crate) fn size_to_logical(size: Size, dpi: u32) -> Size {
 
 /// 计算矩形四边相对工作区边缘的有符号留白（负值代表越界像素数）。
 pub(crate) fn work_area_margins(frame: Rect, work_area: Rect) -> WorkAreaMargins {
-    let left = (i64::from(frame.x) - i64::from(work_area.x)) as i32;
-    let top = (i64::from(frame.y) - i64::from(work_area.y)) as i32;
-    let right = (i64::from(work_area.x) + i64::from(work_area.width)
-        - i64::from(frame.x)
-        - i64::from(frame.width)) as i32;
-    let bottom = (i64::from(work_area.y) + i64::from(work_area.height)
-        - i64::from(frame.y)
-        - i64::from(frame.height)) as i32;
+    // 两个合法矩形的边距仍可能超过 i32，算完对边后再缩窄，避免越界符号翻转。
+    let left = i64::from(frame.x) - i64::from(work_area.x);
+    let top = i64::from(frame.y) - i64::from(work_area.y);
+    let margin = |v: i64| v.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
     WorkAreaMargins {
-        left,
-        top,
-        right,
-        bottom,
+        left: margin(left),
+        top: margin(top),
+        right: margin(i64::from(work_area.width) - i64::from(frame.width) - left),
+        bottom: margin(i64::from(work_area.height) - i64::from(frame.height) - top),
     }
 }
 
@@ -250,4 +246,62 @@ pub(crate) fn work_area_margins(frame: Rect, work_area: Rect) -> WorkAreaMargins
 pub(crate) fn frame_inside_work_area(frame: Rect, work_area: Rect) -> bool {
     let m = work_area_margins(frame, work_area);
     m.left >= 0 && m.top >= 0 && m.right >= 0 && m.bottom >= 0
+}
+
+#[cfg(test)]
+mod limits {
+    use super::*;
+
+    #[test]
+    fn distant_valid_rectangles_keep_the_sign_of_each_margin() {
+        let area = Rect {
+            x: i32::MIN,
+            y: 1,
+            width: 1,
+            height: 1,
+        };
+        let frame = Rect {
+            x: 1,
+            y: i32::MIN,
+            ..area
+        };
+        assert_eq!(
+            work_area_margins(frame, area),
+            WorkAreaMargins {
+                left: i32::MAX,
+                top: i32::MIN,
+                right: i32::MIN,
+                bottom: i32::MAX,
+            }
+        );
+        let wide = Rect {
+            x: i32::MIN,
+            y: 1,
+            width: i32::MAX,
+            height: 1,
+        };
+        assert!(!frame_inside_work_area(wide, Rect { x: 1, ..area }));
+    }
+
+    #[test]
+    fn coverage_scores_scale_to_the_largest_valid_work_area() {
+        let area = Size {
+            width: i32::MAX,
+            height: i32::MAX,
+        };
+        let half = Size {
+            height: area.height / 2,
+            ..area
+        };
+        let coverage =
+            |size| scoring::visual_scores(size, area, STANDARD_DPI, DensityBias::Adaptive)[3];
+        assert_eq!(coverage(half), 260);
+        assert_eq!(coverage(area), 42);
+    }
+
+    #[test]
+    fn positive_dpi_conversions_stop_at_the_largest_size() {
+        assert_eq!(px_to_logical(i32::MAX, 1), i32::MAX);
+        assert_eq!(logical_to_px(i32::MAX, u32::MAX), i32::MAX);
+    }
 }

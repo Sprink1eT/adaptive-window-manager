@@ -76,7 +76,9 @@ pub(super) fn visual_scores(
     let lw = i64::from(px_to_logical(size.width, dpi));
     let lh = i64::from(px_to_logical(size.height, dpi));
     let work_area_px = (i64::from(work_area_size.width) * i64::from(work_area_size.height)).max(1);
-    let area_permille = (i64::from(size.width) * i64::from(size.height) * 1000) / work_area_px;
+    // 候选尺寸已裁入工作区，商最多为 1000，但面积乘千的中间值可能超过 i64。
+    let area_px = i64::from(size.width) * i64::from(size.height);
+    let area_permille = (i128::from(area_px) * 1000 / i128::from(work_area_px)) as i64;
 
     // 1. 逻辑有效尺寸：避免缩成窄条或过矮，也不鼓励无意义贴满。
     let width_score = plateau_score(lw, 520, 1520, 520, AXIS_POINTS);
