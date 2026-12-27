@@ -480,19 +480,7 @@ unsafe fn popup(hwnd: HWND, ready: bool, actions: Vec<Exception>) {
 
 unsafe extern "system" fn proc(hwnd: HWND, event: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     let ready = !STOPPING.get() && !QUESTION.get() && !REQUEST.get();
-    if matches!(
-        event,
-        WM_DESTROY
-            | WM_DPICHANGED
-            | WM_THEMECHANGED
-            | WM_SETTINGCHANGE
-            | WM_DISPLAYCHANGE
-            | WM_SYSCOLORCHANGE
-    ) || (event == WM_SHOWWINDOW && w.0 == 0)
-        || (event == WM_SIZE && w.0 == SIZE_MINIMIZED as usize)
-    {
-        paint::motion::reset(hwnd);
-    }
+    paint::motion::on_surface_event(hwnd, event, w);
     match event {
         WM_TIMER if w.0 == paint::motion::TIMER => paint::motion::tick(hwnd),
         WM_PAINT | WM_PRINTCLIENT => return paint::render(hwnd, event, w, 0),
