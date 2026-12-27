@@ -59,18 +59,6 @@ impl View {
         }
     }
 
-    pub fn origin(self, id: i32) -> [i32; 2] {
-        let mut origin = [0, 0];
-        if id != 0 {
-            self.controls(|_, ctrl, _, bounds| {
-                if ctrl == id {
-                    origin = [self.px(bounds[0]), self.px(bounds[1])];
-                }
-            });
-        }
-        origin
-    }
-
     pub fn page(self) -> i32 {
         if self.editing {
             key_page::OPEN

@@ -33,17 +33,17 @@ struct Palette {
     high: bool,
 }
 
-// 暖白正文、矿物灰底与单一墨青强调色。标题栏材质由 DWM 按系统偏好决定。
+// 标题栏材质由 DWM 按系统偏好决定。GDI 客户区用不透明浅灰底和浅色内容层。
 const LIGHT: Palette = Palette {
-    paper: 0xffffff,
-    base: 0xf1f4f4,
-    ink: 0x192729,
-    quiet: 0x556366,
-    edge: 0xd1dcdb,
+    paper: 0xfdfdfd,
+    base: 0xf3f3f3,
+    ink: 0x212223,
+    quiet: 0x585b5f,
+    edge: 0xd5d6d8,
     focus: 0x126960,
     link: 0x06655d,
     on: 0xffffff,
-    disabled: 0x798886,
+    disabled: 0x747679,
     high: false,
 };
 
@@ -201,10 +201,10 @@ unsafe extern "system" fn child(
         WM_PAINT | WM_PRINTCLIENT if !edit => return render(hwnd, event, w, id),
         WM_ERASEBKGND if !edit => return LRESULT(1),
         WM_MOUSEMOVE => {
-            let Some(position) = motion::position(hwnd, id, l) else {
+            if !motion::inside(hwnd, id, l) {
                 if HOT.get().0 == id {
                     HOT.set((0, -1));
-                    motion::pointer(hwnd, id, None);
+                    motion::pointer(hwnd, id, false);
                     invalidate(hwnd, id);
                 }
                 return DefSubclassProc(hwnd, event, w, l);
@@ -224,18 +224,18 @@ unsafe extern "system" fn child(
                 if TrackMouseEvent(&mut track).is_ok() {
                     let (old, _) = HOT.replace((id, hit));
                     if old != id {
-                        motion::pointer(hwnd, old, None);
+                        motion::pointer(hwnd, old, false);
                     }
                     invalidate(hwnd, id);
                 }
             }
             if HOT.get().0 == id {
-                motion::pointer(hwnd, id, Some(position));
+                motion::pointer(hwnd, id, true);
             }
         }
         WM_MOUSELEAVE | WM_NCDESTROY | WM_SHOWWINDOW | WM_ENABLE => {
             if event == WM_MOUSELEAVE {
-                motion::pointer(hwnd, id, None);
+                motion::pointer(hwnd, id, false);
             } else {
                 motion::remove(hwnd, id);
             }
@@ -419,9 +419,6 @@ pub(super) unsafe fn render(hwnd: HWND, event: u32, w: WPARAM, id: i32) -> LRESU
             lines: Vec::new(),
             palette,
         };
-        if outer(id) && !palette.high {
-            page.sheet.wash(view().origin(id), view().px(layout::SIDE));
-        }
         match id {
             0 => page.shell(hwnd),
             LIST => page.rows(hwnd),

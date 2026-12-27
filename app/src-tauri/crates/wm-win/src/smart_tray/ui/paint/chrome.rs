@@ -1,4 +1,4 @@
-//! 只在导航和示意图里的浮动工具表现玻璃。正文各页使用同一白底与分隔线。
+//! 浅灰导航与浅色内容分层。只在选中的导航项叠一层轻透的强调色。
 use super::*;
 
 fn px(n: i32) -> i32 {
@@ -22,18 +22,18 @@ impl Page {
             px(2),
             if p.high { p.focus } else { 0x6aaca6 },
         );
-        let edge = if p.high { p.edge } else { 0xcddedc };
+        let edge = if p.high { p.edge } else { 0xdadadd };
         s.solid(v.bounds([32, 505 - d, 108, 1]), 0, edge);
         s.frame(
             v.content([0, 8, 740, 608 - d]),
-            px(14),
-            if p.high { p.edge } else { 0xe1e9e7 },
+            px(10),
+            if p.high { p.edge } else { 0xe1e1e3 },
             1,
             p.paper,
         );
         for y in v.dividers().into_iter().flatten() {
             let [x, y, w, _] = v.content([32, y, 684, 1]);
-            s.solid([x, y, w, px(1)], 0, if p.high { p.edge } else { 0xe3eaea });
+            s.solid([x, y, w, px(1)], 0, if p.high { p.edge } else { 0xe7e7e8 });
         }
         if v.editing {
             for (i, id) in key_page::FIELDS.into_iter().enumerate() {
@@ -44,7 +44,7 @@ impl Page {
                 } else if p.high {
                     p.edge
                 } else {
-                    0xb7c7c8
+                    0xbcbec1
                 };
                 s.frame(
                     field,
@@ -71,9 +71,9 @@ impl Page {
         if v.section == APPS {
             if ROWS.with_borrow(Vec::is_empty) {
                 let y = v.empty_center();
-                let shadow = if p.high { p.edge } else { 0xabcac7 };
+                let stroke = if p.high { p.edge } else { 0xabcac7 };
                 let fill = if p.high { p.paper } else { 0xe3f1ee };
-                s.frame(v.content([340, y - 32, 56, 38]), px(8), shadow, px(1), fill);
+                s.frame(v.content([340, y - 32, 56, 38]), px(8), stroke, px(1), fill);
                 s.frame(
                     v.content([353, y - 42, 56, 38]),
                     px(8),
@@ -111,46 +111,36 @@ impl Page {
     ) {
         let p = self.palette;
         let selected = view().page() == id;
-        let light = motion::frame(id).filter(|_| !p.high);
+        let motion = motion::frame(id).filter(|_| !p.high);
         let mut ink = if selected {
             p.link
         } else if p.high {
             p.ink
         } else {
-            0x36494b
+            0x353638
         };
         let s = &mut self.sheet;
         let rect = [0, 0, s.width, s.height];
         let plain = inset(rect, px(3));
-        let inner = light.map_or(plain, |l| l.compressed(plain, px(1)));
-        let r = px(9);
-        if selected || pressed || hover || light.is_some() {
+        let inner = motion.map_or(plain, |l| l.compressed(plain, px(1)));
+        let r = px(6);
+        if selected || pressed || hover || motion.is_some() {
             if p.high {
                 s.solid(inner, r, p.focus);
                 ink = p.on;
-            } else if selected {
-                let [x, y, w, h] = inner;
-                s.shade([x, y + px(1), w, h], r, px(3), 0.12);
-                let tint = if pressed && light.is_none() {
-                    0xc5e7e1
-                } else {
-                    0xffffff
-                };
-                s.glass(
-                    inner,
-                    r,
-                    tint,
-                    if hover && light.is_none() { 0.82 } else { 0.62 },
-                );
-            } else if let Some(l) = light {
-                s.glass_fade(inner, r, p.paper, 0.68, l.hover.max(l.pressure));
-                ink = blend(ink, p.link, l.hover);
             } else {
-                s.solid(inner, r, if pressed { 0xd1e6e3 } else { 0xf6faf9 });
+                // 在均匀底色上预混即可，指针在同一个控件内滑动时不采样、不重画。
+                let feedback = motion.unwrap_or(surface::Feedback {
+                    hover: if hover { 1. } else { 0. },
+                    pressure: if pressed { 1. } else { 0. },
+                });
+                let fill = if selected {
+                    blend(p.base, p.link, 0.085)
+                } else {
+                    p.base
+                };
+                s.solid(inner, r, feedback.fill(fill, false));
             }
-        }
-        if let Some(l) = light {
-            s.sheen(inner, r, l, false);
         }
         // 焦点与当前页是两个独立状态。焦点环只描边，不覆盖下层的选中材质。
         if focused {
@@ -170,7 +160,7 @@ impl Page {
         if selected {
             s.solid([px(10), h / 2 - px(8), px(3), px(16)], px(1), ink);
         }
-        let offset = light.map_or(if pressed { px(1) } else { 0 }, |l| l.offset(px(1)));
+        let offset = motion.map_or(if pressed { px(1) } else { 0 }, |l| l.offset(px(1)));
         let y = (h - px(20)) / 2 + offset;
         let icon = [px(23), y, px(20), px(20)];
         match id {
@@ -240,7 +230,7 @@ impl Page {
                 px(6),
                 p.edge,
                 px(1),
-                if p.high { p.paper } else { 0xf6f9f8 },
+                if p.high { p.paper } else { 0xf6f6f7 },
             );
             self.label(&keys, small, rect, p.ink, DT_CENTER);
         }

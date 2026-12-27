@@ -1,8 +1,7 @@
 //! 只画面板自己的底板和图标。32 位顶向下的像素按 0xRRGGBB 排列，不读取屏幕。
 mod material;
 mod scene;
-mod sheen;
-pub(super) use sheen::Light;
+pub(super) use material::Feedback;
 
 pub(super) type Color = u32;
 pub(super) type Box4 = [i32; 4];
@@ -28,32 +27,8 @@ impl Surface {
         }
     }
 
-    // 子控件与整窗共用同一条色带，DPI 变化时仍从同一个物理像素延续。
-    pub fn wash(&mut self, [x, y]: [i32; 2], side: i32) {
-        // 导航底下的两层雾青，在高光边缘可见局部折射。正文保持暖白。
-        let stride = self.width as usize;
-        for (row, pixels) in self.pixels.chunks_exact_mut(stride).enumerate() {
-            let top = (row as i32 + y) as f32 / side as f32;
-            for (i, pixel) in pixels
-                .iter_mut()
-                .take((side - x).max(0) as usize)
-                .enumerate()
-            {
-                let col = i as i32 + x;
-                let u = col as f32 / side as f32;
-                let light = (1. - (top * 0.52 + u - 1.1).abs()).clamp(0., 1.);
-                let tint = (1. - ((u - 0.3).powi(2) + (top - 0.78).powi(2)) * 0.66).max(0.);
-                *pixel = blend(
-                    blend(0xe7efef, 0xc7e2de, tint * 0.76),
-                    0xffffff,
-                    light * 0.29,
-                );
-            }
-        }
-    }
-
     // 与窗沿贴签相同的连续圆角。中段逐行填色，只在弯角处算覆盖率。
-    pub fn plate(&mut self, [x, y, w, h]: Box4, radius: i32, start: Color, end: Color) {
+    pub fn solid(&mut self, [x, y, w, h]: Box4, radius: i32, color: Color) {
         if w <= 0 || h <= 0 {
             return;
         }
@@ -61,11 +36,6 @@ impl Surface {
         let bound = |i: i32| i.clamp(0, self.width) as usize;
         for j in y.max(0)..(y + h).min(self.height) {
             let row = &mut self.pixels[(j * self.width) as usize..][..self.width as usize];
-            let color = if start == end {
-                start
-            } else {
-                blend(start, end, (j - y) as f32 / (h - 1).max(1) as f32)
-            };
             let dy = (r - (j - y).min(y + h - j - 1)) as f32 - 0.5;
             if dy < 0. {
                 row[bound(x)..bound(x + w)].fill(color);
@@ -87,10 +57,6 @@ impl Surface {
         }
     }
 
-    pub fn solid(&mut self, rect: Box4, radius: i32, color: Color) {
-        self.plate(rect, radius, color, color);
-    }
-
     pub fn frame(&mut self, rect: Box4, radius: i32, edge: Color, thickness: i32, fill: Color) {
         self.solid(rect, radius, edge);
         self.solid(inset(rect, thickness), radius - thickness, fill);
@@ -100,6 +66,7 @@ impl Surface {
     pub fn mark(&mut self, [x, y, w, h]: Box4, glyph: Mark, color: Color) {
         let strokes: &[[f32; 4]] = match glyph {
             Mark::Check => &[[4.65, 12.5, 9.5, 17.2], [9.5, 17.2, 19.35, 6.8]],
+            Mark::Close => &[[5., 5., 19., 19.], [5., 19., 19., 5.]],
             Mark::Add => &[[4., 12., 20., 12.], [12., 4., 12., 20.]],
             Mark::Pause => &[[8., 5., 8., 19.], [16., 5., 16., 19.]],
             Mark::Play => &[[7., 4., 19., 12.], [19., 12., 7., 20.], [7., 20., 7., 4.]],
@@ -193,6 +160,7 @@ impl Surface {
 pub(super) enum Mark {
     Check,
     Add,
+    Close,
     Pause,
     Play,
     Back,
@@ -216,14 +184,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn child_backdrop_and_corner_coverage_match_on_odd_pixel_boundaries() {
-        let mut shell = Surface::new(935, 43, 0);
-        shell.wash([0, 0], 935);
-        let mut button = Surface::new(101, 43, 0);
-        button.wash([347, 0], 935);
-        for (outer, inner) in shell.pixels.chunks(935).zip(button.pixels.chunks(101)) {
-            assert_eq!(&outer[347..448], inner);
-        }
+    fn corner_coverage_matches_on_odd_pixel_boundaries() {
         let mut edge = Surface::new(101, 43, 0);
         edge.frame([0, 0, 101, 43], 11, 0xffffff, 2, 0x19805f);
         assert_eq!(edge.pixels[0], 0);

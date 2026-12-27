@@ -1,6 +1,6 @@
 //! 一个按需启动的主窗计时器。只重画仍在变化的子控件，停稳时立即退订。
 mod curve;
-use super::surface::Light;
+use super::surface::Feedback;
 use super::*;
 use curve::{Timeline, Track};
 use windows::Win32::Foundation::BOOL;
@@ -45,7 +45,7 @@ fn supports(id: i32) -> bool {
     )
 }
 
-pub(super) fn frame(id: i32) -> Option<Light> {
+pub(super) fn frame(id: i32) -> Option<Feedback> {
     TRACKS.with_borrow(|tracks| tracks.frame(id, Instant::now()))
 }
 
@@ -109,25 +109,21 @@ unsafe fn change(
 }
 
 // 原生按钮在捕获鼠标期间也会收到框外坐标。此时不得重新登记悬停。
-pub(super) unsafe fn position(ctrl: HWND, id: i32, l: LPARAM) -> Option<[f32; 2]> {
+pub(super) unsafe fn inside(ctrl: HWND, id: i32, l: LPARAM) -> bool {
     if !supports(id) {
-        return Some([0.5, 0.5]);
+        return true;
     }
     let mut r = RECT::default();
     let (x, y) = (l.0 as i16 as i32, (l.0 >> 16) as i16 as i32);
-    if GetClientRect(ctrl, &mut r).is_err()
-        || !(0..r.right).contains(&x)
-        || !(0..r.bottom).contains(&y)
-        || !IsWindowEnabled(ctrl).as_bool()
-        || !IsWindowVisible(ctrl).as_bool()
-    {
-        return None;
-    }
-    Some([x as f32 / r.right as f32, y as f32 / r.bottom as f32])
+    GetClientRect(ctrl, &mut r).is_ok()
+        && (0..r.right).contains(&x)
+        && (0..r.bottom).contains(&y)
+        && IsWindowEnabled(ctrl).as_bool()
+        && IsWindowVisible(ctrl).as_bool()
 }
 
-pub(super) unsafe fn pointer(ctrl: HWND, id: i32, point: Option<[f32; 2]>) {
-    change(ctrl, id, point.is_some(), |t, now| t.hover(point, now));
+pub(super) unsafe fn pointer(ctrl: HWND, id: i32, inside: bool) {
+    change(ctrl, id, inside, |t, now| t.hover(inside, now));
 }
 
 pub(super) unsafe fn press(ctrl: HWND, id: i32) -> bool {
