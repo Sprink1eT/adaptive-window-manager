@@ -1,5 +1,6 @@
 //! 面板只保留一条自动处理结果。消息队列持有弱引用，不能在清空后重放旧的应用或尺寸。
 use std::sync::{Arc, Weak};
+use wm_core::frame_geometry::Rect;
 
 #[derive(Default)]
 pub struct Recent(Option<Arc<Opening>>);
@@ -33,12 +34,67 @@ impl Recent {
         event
     }
 
+    // 同一程序可以同时开几扇窗，甚至先后对同一扇窗做试调。只认这笔写入的回执。
+    pub fn restored(&mut self, receipt: &Weak<Opening>, frame: Rect) -> Option<Weak<Opening>> {
+        let current = self.0.as_ref()?;
+        if !Weak::ptr_eq(&Arc::downgrade(current), receipt) {
+            return None;
+        }
+        // 部分调整或待核对的结果没有附带应用信息，恢复后也不能补显。
+        if current.app.is_empty() {
+            return Some(self.replace("已撤销自动调整，恢复到原样。".into(), None));
+        }
+        let name = current.app.clone();
+        Some(self.replace(
+            format!(
+                "已撤销自动调整  ·  恢复为 {} × {}",
+                frame.width, frame.height
+            ),
+            Some((
+                &name,
+                "已恢复打开时的位置和大小。后续新窗口仍按当前设置判断。".into(),
+            )),
+        ))
+    }
+
     pub fn clear(&mut self) {
         self.0 = None;
     }
 }
 
 impl Opening {
+    // 位置以可见框的左上角为准。只说明已核实的变化，不推断窗口里能看见什么。
+    pub fn change(before: Rect, after: Rect) -> String {
+        let axis = |a: i32, b: i32, minus, plus| {
+            format!(
+                "{} {} 像素",
+                if b < a { minus } else { plus },
+                b.abs_diff(a)
+            )
+        };
+        let movement = match (before.x != after.x, before.y != after.y) {
+            (false, false) => "左上角不变".to_owned(),
+            (x, y) => {
+                let mut moves = Vec::new();
+                if x {
+                    moves.push(axis(before.x, after.x, "左移", "右移"));
+                }
+                if y {
+                    moves.push(axis(before.y, after.y, "上移", "下移"));
+                }
+                format!("左上角{}", moves.join("、"))
+            }
+        };
+        let basis = if after.width < before.width || after.height < before.height {
+            "缩小前已核对应用下限"
+        } else if after.width > before.width || after.height > before.height {
+            "给窗口留出更多显示空间"
+        } else {
+            "只调整位置"
+        };
+        format!("{basis}，{movement}。\r\n如需恢复，切回这扇窗，使用「撤销本窗」快捷键。")
+    }
+
     pub fn lines(current: Option<&Self>) -> [&str; 3] {
         match current {
             Some(r) => [&r.app, &r.result, &r.comparison],
@@ -54,6 +110,69 @@ impl Opening {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restoring_is_bound_to_one_receipt_even_with_identical_results() {
+        let mut recent = Recent::default();
+        let mut opening = || recent.replace("已调整".into(), Some(("same.exe", "撤销本窗".into())));
+        let first = opening();
+        let held = first.upgrade().unwrap();
+        let second = opening();
+        let frame = Rect {
+            x: -360,
+            y: 10,
+            width: 300,
+            height: 430,
+        };
+        assert!(recent.restored(&first, frame).is_none());
+        assert!(recent.restored(&Weak::new(), frame).is_none());
+        let changed = recent.restored(&second, frame).unwrap();
+        assert!(second.upgrade().is_none());
+        let restored = changed.upgrade().unwrap();
+        let [name, result, note] = Opening::lines(Some(&restored));
+        assert_eq!(name, "same.exe");
+        assert!(result.contains("已撤销") && result.contains("300 × 430"));
+        assert!(!note.contains("撤销本窗"));
+        recent.clear();
+        assert!(recent.restored(&changed, frame).is_none());
+        drop(held);
+
+        let pending = recent.replace("待核对".into(), None);
+        let undone = recent.restored(&pending, frame).unwrap();
+        assert_eq!(
+            Opening::lines(undone.upgrade().as_deref()),
+            ["", "已撤销自动调整，恢复到原样。", ""]
+        );
+    }
+
+    #[test]
+    fn visible_motion_distinguishes_translation_from_resize() {
+        let start = Rect {
+            x: -300,
+            y: 5,
+            width: 240,
+            height: 320,
+        };
+        let note = |end| Opening::change(start, end);
+        assert!(note(Rect {
+            x: -320,
+            y: 80,
+            ..start
+        })
+        .contains("只调整位置，左上角左移 20 像素、下移 75 像素"));
+        assert!(note(Rect {
+            width: 580,
+            ..start
+        })
+        .contains("更多显示空间，左上角不变"));
+        assert!(note(Rect {
+            x: 5,
+            width: 180,
+            height: 480,
+            ..start
+        })
+        .contains("已核对应用下限，左上角右移 305 像素"));
+    }
 
     #[test]
     fn only_the_latest_verified_opening_can_show_an_app_and_dimensions() {

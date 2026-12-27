@@ -59,7 +59,7 @@ impl State {
                 format!("起始 {w} × {h}    本次认可 {aw} × {ah}\r\n按新窗重新判断，只在相同显示条件下使用。")
             ));
             let status = result.unwrap_or_else(str::to_owned);
-            self.report_automatic(format!("本次试调 · {status}"), details, None);
+            self.report_automatic(format!("本次试调 · {status}"), details, None, n.window);
             return Ok(());
         }
         let rule = &self.layouts[index];
@@ -85,6 +85,7 @@ impl State {
             status,
             comparison.map(|note| (before.name.as_str(), note)),
             None,
+            n.window,
         );
         Ok(())
     }
@@ -102,17 +103,22 @@ impl State {
         }
         let goal = scope::proposal(&before)?;
         let (status, detail) = if goal == before.rect() {
-            ("保留原样  ·  没有明显改善".to_owned(), "新窗口没有移动。")
+            (
+                "保留原样  ·  没有明显改善".to_owned(),
+                "按当前屏幕和窗口外框判断，暂时不用再调。".to_owned(),
+            )
         } else {
             match self.apply(instance, original, goal, Source::Smart(timing))? {
-                Some(status) => (status, "如需恢复，请切回这扇窗，使用「撤销本窗」快捷键。"),
-                None => (TOO_SMALL.into(), "新窗口没有移动。"),
+                // 全局路径只在可见框回读与目标完全相同时返回成功。
+                Some(status) => (status, super::Opening::change(before.rect(), goal)),
+                None => (TOO_SMALL.into(), "保留了打开时的大小和位置。".to_owned()),
             }
         };
         self.report_automatic(
             status,
-            Some((&before.name, detail.into())),
+            Some((&before.name, detail)),
             Some(&before.key),
+            instance,
         );
         Ok(())
     }
@@ -212,6 +218,7 @@ impl State {
         let entry = self.undo.entry(instance).or_insert(Undo {
             original,
             applied: None,
+            opening: Default::default(),
         });
         match permit.apply(&entry.original, goal, check, trial) {
             Effect::OutsideTrial(reason) => {
@@ -301,7 +308,11 @@ impl State {
         // 撤销只恢复已核实的原始快照，不询问、不替换目标。
         match permit.apply(&now, goal, None, None) {
             Effect::Changed(after, _) if *after == record.original => {
+                let restored = self.recent.restored(&record.opening, goal);
                 self.remove_undo(instance);
+                if let Some(receipt) = restored {
+                    (self.notify)(Notice::Automatic(receipt));
+                }
                 (self.notify)(Notice::Undone);
                 Ok(())
             }

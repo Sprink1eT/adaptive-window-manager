@@ -174,10 +174,13 @@ impl Controller {
                     if matches!(event, Message::Stop) {
                         break;
                     }
-                    let automatic = matches!(event, Message::New(_));
+                    let opening = match &event {
+                        Message::New(n) => Some(n.window),
+                        _ => None,
+                    };
                     if let Err(e) = state.dispatch(event) {
-                        if automatic {
-                            state.report_automatic(e.into(), None, None);
+                        if let Some(window) = opening {
+                            state.report_automatic(e.into(), None, None, window);
                         } else {
                             (state.notify)(Notice::Problem(e));
                         }
@@ -258,6 +261,7 @@ impl Drop for Controller {
 struct Undo {
     original: Target,
     applied: Option<Target>,
+    opening: Weak<Opening>,
 }
 
 enum Pending {
@@ -306,10 +310,15 @@ impl State {
         status: String,
         details: Option<(&str, String)>,
         general_key: Option<&str>,
+        window: ObservedWindow,
     ) {
         self.scope
             .judged(general_key.zip(details.as_ref().map(|(name, _)| *name)));
         let latest = self.recent.replace(status, details);
+        // 回执跟随这一笔撤销，不按名称找窗口，也不强留已被替换的历史结果。
+        if let Some(record) = self.undo.get_mut(&window) {
+            record.opening = latest.clone();
+        }
         (self.notify)(Notice::Automatic(latest));
     }
 
