@@ -184,7 +184,7 @@ impl Tab {
             return self.advance();
         }
         let selected = paint.preview.or(paint.current);
-        if !settings.animate || selected.is_none() {
+        if !settings.animate || self.place.folded || selected.is_none() {
             self.transition = None;
         } else if !first {
             self.transition = (same_members
@@ -229,18 +229,13 @@ impl Tab {
             p.preview.or(p.current),
         );
         let now = monotonic_ms();
-        let (displayed, previous, progress) = match &self.transition {
-            Some(t)
-                if now.saturating_sub(t.start) < Transition::DURATION
-                    && t.from.selected != target.selected
-                    && t.from.line == target.line =>
-            {
-                let (frame, progress) = t.frame(&target, now.saturating_sub(t.start));
-                (frame, t.from.selected, progress)
+        let displayed = match &self.transition {
+            Some(t) if now.saturating_sub(t.start) < Transition::DURATION => {
+                t.frame(&target, now.saturating_sub(t.start))
             }
             _ => {
                 self.transition = None;
-                (target, None, 1.)
+                target
             }
         };
         self.layer.as_mut().ok_or(Error::Receiver)?.present(
@@ -250,8 +245,6 @@ impl Tab {
                 ribbon: &displayed,
                 contrast: p.settings.contrast,
                 private: &p.private,
-                previous,
-                progress,
             },
             show,
         )?;
@@ -293,21 +286,25 @@ impl Tabs {
                 .active()
                 .iter()
                 .find(|g| g.revision.id == tab.group.revision.id)?;
-            (group.current.is_some()
-                && group.current != tab.group.current
-                && group.members == tab.group.members
-                && tab.displayed.selected.is_some()
-                && tab.paint.settings.animate
-                && !tab.place.folded)
-                .then(|| {
-                    (
-                        group.revision.clone(),
-                        Transition {
-                            start: monotonic_ms(),
-                            from: tab.displayed.clone(),
-                        },
-                    )
-                })
+            if group.current.is_none()
+                || group.current == tab.group.current
+                || group.members != tab.group.members
+                || tab.displayed.selected.is_none()
+                || !tab.paint.settings.animate
+                || tab.place.folded
+            {
+                return None;
+            }
+            // 滚轮预选 150ms 后提交时，原动效还未走完。不要从预选的终点重新播放。
+            let transition = if tab.displayed.selected.map(|i| group.members[i]) == group.current {
+                tab.transition.clone()?
+            } else {
+                Transition {
+                    start: monotonic_ms(),
+                    from: tab.displayed.clone(),
+                }
+            };
+            Some((group.revision.clone(), transition))
         });
         self.withdraw()?;
         self.switch = switch;
