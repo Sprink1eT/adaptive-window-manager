@@ -52,10 +52,17 @@ pub(super) fn widen(
     if target_score - score >= MIN_SIZE_GAIN {
         return origin;
     }
-    place(input, origin, size, step, length)
+    place(input, origin, size, step, length, gain)
 }
 
-fn place(input: &ComfortInput, origin: Rect, size: Size, step: i64, length: i64) -> Rect {
+fn place(
+    input: &ComfortInput,
+    origin: Rect,
+    size: Size,
+    step: i64,
+    length: i64,
+    gain: i64,
+) -> Rect {
     let area = input.work_area;
     let margins = work_area_margins(origin, area);
     let edge = logical_to_px(EDGE_CRAMP_DIPS, input.dpi);
@@ -73,16 +80,24 @@ fn place(input: &ComfortInput, origin: Rect, size: Size, step: i64, length: i64)
     let slide = |a: i32, b: i32, t: i64| {
         a + ((i64::from(b) - i64::from(a)) * t.clamp(0, length) / length) as i32
     };
-    // 横向变化占中间一半，让贴边的纵向移动与它有一段重叠，避免在角落突然换轴。
+    // 和补宽共用收益比例。越接近原放大门槛，越少偏离原来的移动进度，
+    // 否则跨过门槛时，尺寸接近的两个窗口仍可能相距很远。
+    let adjust = |delta: i64| delta * (i64::from(MIN_SIZE_GAIN) - gain) / i64::from(MIN_SIZE_GAIN);
+    // 横移仍占中间一半，起步时少走一些，逐渐追上，避免只补部分宽度却横移过远。
+    let progress = (2 * step - length / 2).clamp(0, length);
+    let x_step = progress - adjust(progress * (length - progress) / (2 * length));
+    // 只贴上下边时，等横移开始再动，但提前靠近纵向目标。
+    // 否则刚离开左右边，一边已移到纵向平衡带，另一边却还留在上下边。
     let y_step = if near_x {
         2 * step
     } else if near_y {
-        2 * step - length
+        let late = (2 * step - length).max(0);
+        late + adjust((2 * progress).min(length) - late)
     } else {
         step
     };
     let frame = Rect {
-        x: slide(x, ideal.x, 2 * step - length / 2),
+        x: slide(x, ideal.x, x_step),
         y: slide(y, ideal.y, y_step),
         ..ideal
     };
