@@ -1,4 +1,4 @@
-//! 仅凭外框且有满分参考时，越接近保持区，越少继续放大。
+//! 仅凭外框且有满分参考时，越接近保持区，越少改变宽高。
 
 use super::super::trial::{approach, closer_full_frame};
 use super::{
@@ -7,7 +7,7 @@ use super::{
 };
 use crate::window_write::READBACK_TOLERANCE_PX;
 
-// 同分时可能随一像素切换目标。只有全部满分参考都要求放大两轴，才有共同余量。
+// 同分时可能随一像素切换目标。两轴一起放大时，只用所有满分档位共有的余量。
 fn growth_room(start: Size, references: &[CandidateSize]) -> i32 {
     references
         .iter()
@@ -17,8 +17,30 @@ fn growth_room(start: Size, references: &[CandidateSize]) -> i32 {
         .max(0)
 }
 
+// 保持原宽补到比例平台的上界时，覆盖率也应够用，且所有满分参考都容得下这个高度。
+// 只借这段范围计算过渡余量，不把估算的高度当作应用展示证据或直接拿来改窗。
+fn height_room(input: &ComfortInput, start: Size, references: &[CandidateSize]) -> i32 {
+    let height = (i64::from(start.width) * 1000 / super::MAX_RATIO_MILLI) as i32;
+    if height <= start.height {
+        return 0;
+    }
+    let area = i128::from(input.work_area.width) * i128::from(input.work_area.height);
+    let width = i128::from(start.width);
+    let (coverage, _) = super::coverage_plateau_permille(input.preference.density_bias);
+    let required = area * i128::from(coverage) / (1000 * width);
+    let shortest = references.iter().map(|c| c.size.height).min().unwrap_or(0);
+    // 各边界都按像素逐渐退出。起点覆盖不足四分之一时，保留小窗原有的放大路径。
+    (height - start.height)
+        .min(shortest - height)
+        .min((i128::from(height) - required).max(0) as i32)
+        .min((i128::from(start.height) - area / (4 * width)).max(0) as i32)
+        .max(0)
+}
+
 fn first_leg(start: Size, middle: Rect) -> i32 {
-    (middle.width - start.width).max(middle.height - start.height)
+    (middle.width - start.width)
+        .abs()
+        .max(middle.height - start.height)
 }
 
 // 覆盖工作区 1/4 时，覆盖率一项仍差 88 分，尚未进入保持区。在这里撤掉额外推进，
@@ -39,12 +61,11 @@ pub(super) fn position_slack(
     references: &[CandidateSize],
 ) -> i32 {
     let gap = (FULL_VISUAL_SCORE - score).clamp(0, MIN_SIZE_GAIN);
-    let room = growth_room(size, references);
+    let room = growth_room(size, references).max(height_room(input, size, references));
     if room == 0 || gap == 0 {
         return 0;
     }
-    // 沿用放大时的两段路径。任一档位的第一段接近两倍共同余量时，
-    // 都应逐渐恢复原位置规则，避免在改一条边或混合增减的分界处突然换位。
+    // 任一档位的第一段接近两倍余量时，逐渐恢复原位置规则，避免在换档时突然换位。
     let origin = Rect {
         width: size.width,
         height: size.height,
@@ -76,7 +97,8 @@ pub(super) fn ease(
     goal: Rect,
     less_resize: bool,
 ) -> Rect {
-    let room = growth_room(start, references);
+    let joint = growth_room(start, references);
+    let room = joint.max(height_room(input, start, references));
     if room == 0 {
         return goal;
     }
@@ -93,7 +115,7 @@ pub(super) fn ease(
     let middle = closer_full_frame(input, origin, base);
     let length = first_leg(start, middle);
 
-    let at = |from: Rect, to: Rect, step: i64| {
+    let interpolate = |from: Rect, to: Rect, step: i64, length: i32| {
         let n = i64::from(length);
         let lerp = |a: i32, b: i32| {
             let d = i64::from(b) - i64::from(a);
@@ -117,14 +139,39 @@ pub(super) fn ease(
             input.preference,
         )
     };
-    let first = approach(length, 0, |step| {
-        FULL_VISUAL_SCORE - score(at(origin, middle, step.into())) < MIN_SIZE_GAIN
-    });
-    // 进入保持区后再走同样远。两轴共同的放大余量不足时，逐渐恢复原目标。
-    let mut advance = 2 * i64::from(first.max(length - room.saturating_mul(2)));
+    let enter = |target, len| {
+        approach(len, 0, |step| {
+            FULL_VISUAL_SCORE - score(interpolate(origin, target, step.into(), len)) < MIN_SIZE_GAIN
+        })
+    };
+    let first = enter(middle, length);
+    // 进入保持区后再走同样远。余量不足时，逐渐恢复原目标。
+    let steps =
+        |first: i32, len: i32, room: i32| 2 * i64::from(first.max(len - room.saturating_mul(2)));
+    let mut advance = steps(first, length, room);
+    if room > joint {
+        // 换档可能从缩宽变成加宽。各条路径按自身长度换算进度，共用足以让每条路径
+        // 停稳的最大进度，避免在换档处突然向前或退后。最多走到原来的位置。
+        for c in references {
+            if c.size == Size::of(base) {
+                continue;
+            }
+            let goal = Rect {
+                width: c.size.width,
+                height: c.size.height,
+                ..origin
+            };
+            let other = closer_full_frame(input, origin, goal);
+            let len = first_leg(start, other);
+            let progress = steps(enter(other, len), len, room);
+            advance = advance.max(progress * i64::from(length) / i64::from(len));
+        }
+        advance = advance.min(steps(first, length, joint));
+    }
     if !less_resize {
         advance = advance.max(small_window_advance(start, area, length));
     }
+    let at = |from, to, step| interpolate(from, to, step, length);
     let mut frame = if advance <= i64::from(READBACK_TOLERANCE_PX) {
         // 仅有读回容差内的尺寸变化时，从原位置判断是否需要平移。
         Rect {

@@ -52,6 +52,7 @@ fn coverage_plateau_permille(bias: DensityBias) -> (i64, i64) {
 
 const AXIS_POINTS: i32 = 130;
 const RATIO_POINTS: i32 = 220;
+const MAX_RATIO_MILLI: i64 = 1950;
 const COVERAGE_POINTS: i32 = 260;
 const FULL_VISUAL_SCORE: i32 = 2 * AXIS_POINTS + RATIO_POINTS + COVERAGE_POINTS;
 
@@ -86,7 +87,7 @@ pub(super) fn visual_scores(
 
     // 2. 宽容的宽高比平台（0.70..=1.95 均属舒适区，避免把所有窗口拉成同一比例）。
     let ratio_milli = (lw * 1000) / lh.max(1);
-    let ratio_score = plateau_score(ratio_milli, 700, 1950, 900, RATIO_POINTS);
+    let ratio_score = plateau_score(ratio_milli, 700, MAX_RATIO_MILLI, 900, RATIO_POINTS);
 
     // 3. 工作区留白与覆盖率平衡。
     let (cov_lo, cov_hi) = coverage_plateau_permille(density_bias);
