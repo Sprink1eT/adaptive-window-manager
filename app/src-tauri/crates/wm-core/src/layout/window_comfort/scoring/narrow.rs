@@ -2,9 +2,16 @@
 
 use super::{
     choose_position, ideal_position, logical_to_px, score_size, work_area_margins, CandidateSize,
-    ComfortInput, Rect, Size, EDGE_CRAMP_DIPS, MAX_HEIGHT_DIP, MAX_RATIO_MILLI, MAX_WIDTH_DIP,
+    ComfortInput, Rect, Size, MAX_HEIGHT_DIP, MAX_RATIO_MILLI, MAX_WIDTH_DIP, MIN_MOVE_DIPS,
     MIN_SIZE_GAIN, MIN_WIDTH_DIP,
 };
+
+// 放大收益接近触发值时逐渐接回原位置规则，避免在门槛两边相距太远。
+// 沿用小窗最后三分之一过渡，门槛前一分就撤掉额外的保留量。
+fn preserve(delta: i64, gain: i64) -> i64 {
+    let range = i64::from(MIN_SIZE_GAIN - 1);
+    delta * (3 * (range - gain)).clamp(0, range) / range
+}
 
 // 超宽屏的最窄参考（工作区 48% × 72%）仍超出有效比例时，左右多出的空间
 // 不一定要由小窗承担。以这个差额放宽平衡带，窗宽接近工作区四分之一时收回。
@@ -15,9 +22,7 @@ pub(super) fn position_room(input: &ComfortInput, size: Size, gain: i32) -> i32 
     let height = i64::from(area.height) * 72 / 100;
     let extra = width - height * MAX_RATIO_MILLI / 1000;
     let room = extra.min(i64::from(area.width / 4 - size.width)).max(0);
-    let remaining = MIN_SIZE_GAIN - gain.clamp(0, MIN_SIZE_GAIN);
-    // 跨过原门槛前最后一分就接回原位置规则。
-    (room * i64::from((remaining - 1).max(0)) / i64::from(MIN_SIZE_GAIN - 1)) as i32
+    preserve(room, i64::from(gain)) as i32
 }
 
 pub(super) fn widen(
@@ -80,14 +85,24 @@ fn place(
     room: i32,
 ) -> Rect {
     let area = input.work_area;
+    // 纵向沿用实际留白，横向按收益逐步接回原有摆放。避免先按原尺寸调整纵向位置，
+    // 再按新尺寸调整一次，让贴边处一像素的差异放大为整段移动。
+    let raw = input.current_frame;
+    let origin = if Size::of(raw) == Size::of(origin) && super::frame_inside_work_area(raw, area) {
+        let dx = i64::from(raw.x) - i64::from(origin.x);
+        Rect {
+            x: (i64::from(origin.x) + preserve(dx, gain)) as i32,
+            y: raw.y,
+            ..origin
+        }
+    } else {
+        origin
+    };
     let margins = work_area_margins(origin, area);
-    let edge = logical_to_px(EDGE_CRAMP_DIPS, input.dpi);
-    let near_x = margins.left.min(margins.right) <= edge;
-    let near_y = margins.top.min(margins.bottom) <= edge;
+    let minimum = logical_to_px(MIN_MOVE_DIPS, input.dpi);
     let ideal = ideal_position(size, area, input.preference);
 
-    // 用放大后的剩余空间保留原留白比例。贴边时先沿边移动，再离开边界，
-    // 避免只补宽几个像素却因为两轴都不平衡而突然挪到中央。
+    // 用放大后的剩余空间保留原留白比例。
     let offset = |a: i32, b: i32, span: i32| {
         (i64::from(a) * i64::from(span) / i64::from((a + b).max(1))) as i32
     };
@@ -102,18 +117,12 @@ fn place(
     // 横移仍占中间一半，起步时少走一些，逐渐追上，避免只补部分宽度却横移过远。
     let progress = (2 * step - length / 2).clamp(0, length);
     let x_step = progress - adjust(progress * (length - progress) / (2 * length));
-    // 只贴上下边时，等横移开始再动，但提前靠近纵向目标。
-    // 否则刚离开左右边，一边已移到纵向平衡带，另一边却还留在上下边。
-    let y_step = if near_x {
-        2 * step
-    } else if near_y {
-        let late = (2 * step - length).max(0);
-        late + adjust((2 * progress).min(length) - late)
-    } else {
-        step
-    };
-    // 起点离原门槛较远时，纵移随补宽进度走，避免一次贴边判断就切换整段行程。
-    let y_step = y_step + adjust(step - y_step);
+    // 纵移不再按是否贴边换序。若上下各留一次微移的空间已很紧，就晚些动；
+    // 有余地时逐渐提前，让横移开始时纵向已经靠近平衡区。
+    let lead = step.min(length - step) * gain / i64::from(MIN_SIZE_GAIN);
+    let span = i64::from(minimum);
+    let space = (i64::from(area.height - size.height) - 2 * span).clamp(0, span);
+    let y_step = step + lead * (2 * space - span) / span;
     let frame = Rect {
         x: slide(x, ideal.x, x_step),
         y: slide(y, ideal.y, y_step),
@@ -126,6 +135,7 @@ fn place(
         },
         size,
         0,
-        room,
+        // 只移到下一次计算已经可以停稳的位置，不用再走完微移容差。
+        room.max(minimum - 1),
     )
 }

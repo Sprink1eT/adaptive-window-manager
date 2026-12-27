@@ -344,6 +344,35 @@ mod tests {
     }
 
     #[test]
+    fn narrow_window_edge_and_movement_tolerances_do_not_stack() {
+        for evaluate in [evaluate_window_comfort, evaluate_window_trial] {
+            for (area, dpi, start, axis) in [
+                ([5120, 1440], 120, [21, 20, 646, 326], 0),
+                ([7680, 2140], 192, [32, 32, 838, 1783], 0),
+                ([7680, 2140], 192, [6701, 1613, 921, 526], 2),
+                ([6400, 1600], 240, [5241, 267, 1158, 1332], 0),
+                ([6400, 1600], 240, [5241, 267, 1158, 1332], 1),
+                ([6400, 1600], 240, [5241, 267, 1158, 1332], 2),
+                ([6400, 1600], 240, [5241, 267, 1158, 1332], 3),
+            ] {
+                let mut next = start;
+                next[axis] += 1;
+                let [a, b] = [start, next].map(|r| {
+                    let mut input = sample(area, r, dpi);
+                    input.current_frame = evaluate(&input).unwrap().recommended_frame;
+                    let again = evaluate(&input).unwrap();
+                    assert_eq!(again.decision, DecisionKind::KeepOriginal);
+                    edges(input.current_frame)
+                });
+                assert!(
+                    a.into_iter().zip(b).all(|(x, y)| x.abs_diff(y) <= 48),
+                    "{start:?} axis={axis}: {a:?} -> {b:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn nearby_sizes_preserve_an_edge_or_a_single_axis_move() {
         for evaluate in [evaluate_window_comfort, evaluate_window_trial] {
             for (x, y) in [(1000, 465), (0, 0), (60, 440), (1007, 420)] {
