@@ -55,10 +55,22 @@ unsafe fn stop(hwnd: HWND) {
     }
 }
 
-pub(in crate::smart_tray::ui) unsafe fn reset(hwnd: HWND) {
-    stop(hwnd);
-    TRACKS.take();
-    HOT.set((0, -1));
+pub(in crate::smart_tray::ui) unsafe fn on_surface_event(hwnd: HWND, event: u32, w: WPARAM) {
+    if matches!(
+        event,
+        WM_DESTROY
+            | WM_DPICHANGED
+            | WM_THEMECHANGED
+            | WM_SETTINGCHANGE
+            | WM_DISPLAYCHANGE
+            | WM_SYSCOLORCHANGE
+    ) || (event == WM_SHOWWINDOW && w.0 == 0)
+        || (event == WM_SIZE && w.0 == SIZE_MINIMIZED as usize)
+    {
+        stop(hwnd);
+        TRACKS.take();
+        HOT.set((0, -1));
+    }
 }
 
 pub(super) unsafe fn remove(ctrl: HWND, id: i32) {
