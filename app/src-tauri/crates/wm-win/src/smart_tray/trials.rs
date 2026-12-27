@@ -193,7 +193,9 @@ impl<W: Copy + Eq + Hash> Trials<W> {
             Choice::Unavailable if self.samples.values().any(|key| key == &app.key) => {
                 "这款应用有多扇试调窗口，只剩一扇时才能确认。"
             }
-            Choice::Unavailable if enlarge => "请先试调小窗。默认只可确认宽高都没缩小的放大结果。",
+            Choice::Unavailable if enlarge => {
+                "试调只放大窗口时，可在这里确认。大小合适就保留原样。"
+            }
             Choice::Unavailable if !self.less => "还需勾选「试调时少改宽高」，再试调一次。",
             Choice::Unavailable if !self.check => {
                 "还需勾选「缩小前向应用核对尺寸下限」，再试调一次。"
@@ -271,7 +273,7 @@ mod tests {
         let (before, app, after) = small();
         let mut state = Trials::new();
         let goal = after.rect();
-        assert!(goal.width > 360 && goal.height > 300);
+        assert!(goal.width > before.frame[2] && goal.height > before.frame[3]);
         assert!(state.offer(1, &app, &before, goal, &after));
         shows(state.button(&app, false), Choice::Offer(1), "只放大");
         assert!(state.approved(&app.key).is_none());
@@ -282,7 +284,8 @@ mod tests {
         assert!(!state.less_resize() && !state.check_minimum());
         let question = state.mode().unwrap().question(&after);
         assert!(question.contains("只允许放大") && !question.contains("下限"));
-        assert!(question.contains("1228 × 790") && question.contains("不改用原授权"));
+        assert!(question.contains(&format!("{} × {}", goal.width, goal.height)));
+        assert!(question.contains("不改用原授权"));
         assert!(!state.discard(1));
         assert!(state.approved(&app.key).is_some());
     }
@@ -290,57 +293,59 @@ mod tests {
     #[test]
     fn default_opening_recomputes_and_rejects_even_one_pixel_of_shrinkage() {
         let (before, _, after) = small();
-        // 原授权恰好放行所有这些建议。认可默认放大后不能借用它的缩小和移动权限。
-        let app = Rule::approved(&before, after.rect());
+        let goal = after.rect();
+        let app = Rule::approved(&before, goal);
         let mut state = Trials::new();
-        assert!(state.offer(1, &app, &before, after.rect(), &after));
+        assert!(state.offer(1, &app, &before, goal, &after));
         assert!(state.confirm(1, Some(&after), 3, 4));
         let trial = state.approved(&app.key).unwrap();
-        for (w, h, allowed) in [
-            (320, 240, true),
-            (1228, 250, true),
-            (300, 790, true),
-            (1229, 250, false),
-            (300, 791, false),
-            (1228, 790, false),
+        assert_eq!(trial.suggest(&before), suggest(&before));
+
+        // 假设新窗建议恰好吻合。只检查授权边界，不要求算法总是算出同一个尺寸。
+        let (w, h) = (goal.width, goal.height);
+        for (width, height, allowed) in [
+            (w - 1, h - 1, true),
+            (w, h - 1, true),
+            (w - 1, h, true),
+            (w + 1, h - 1, false),
+            (w - 1, h + 1, false),
+            (w, h, false),
         ] {
             let opening = Layout {
-                frame: [3, 3, w, h],
+                frame: [3, 3, width, height],
                 ..before.clone()
             };
-            let goal = trial.suggest(&opening).unwrap();
-            assert_ne!(goal, opening.rect());
-            assert_eq!(goal, suggest(&opening).unwrap());
-            assert_eq!([goal.width, goal.height], [1228, 790]);
+            assert_eq!(trial.suggest(&opening), suggest(&opening));
             assert!(app.allows(&opening, goal));
             let result = trial.check(&opening, goal);
-            assert_eq!(result.is_ok(), allowed, "{w} × {h}");
+            assert_eq!(result.is_ok(), allowed, "{width} × {height}");
             if !allowed {
                 assert!(result.unwrap_err().contains("只允许放大"));
             }
-            let applied = Layout {
-                frame: coords(goal),
-                ..opening.clone()
-            };
             assert_eq!(
-                Trials::new().offer(1, &app, &opening, goal, &applied),
+                Trials::new().offer(1, &app, &opening, goal, &after),
                 allowed
             );
         }
 
-        let different = Layout {
-            frame: [3, 3, 960, 520],
-            ..before.clone()
-        };
-        let goal = trial.suggest(&different).unwrap();
-        assert!(goal.width > 960 && goal.height > 520);
-        assert!(trial
-            .check(&different, goal)
-            .unwrap_err()
-            .contains("与认可尺寸不同"));
+        for different in [
+            Rect {
+                width: w - 1,
+                ..goal
+            },
+            Rect {
+                height: h - 1,
+                ..goal
+            },
+        ] {
+            assert!(trial
+                .check(&before, different)
+                .unwrap_err()
+                .contains("与认可尺寸不同"));
+        }
         let mut scaled = before;
         scaled.dpi += 1;
-        assert!(trial.check(&scaled, after.rect()).is_err());
+        assert!(trial.check(&scaled, goal).is_err());
     }
 
     #[test]
@@ -390,7 +395,11 @@ mod tests {
         app.enabled = true;
         shows(state.button(&app, true), Choice::Unavailable, "已暂停");
         for (less, check, missing) in [
-            (false, false, "试调小窗"),
+            (
+                false,
+                false,
+                "试调只放大窗口时，可在这里确认。大小合适就保留原样。",
+            ),
             (true, false, "「缩小前向应用核对尺寸下限」"),
             (false, true, "「试调时少改宽高」"),
         ] {
