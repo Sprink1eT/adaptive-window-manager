@@ -23,6 +23,7 @@ use crate::types::{
 /// 手动几何快照在开库时预加载到内存，热路径只读快照不查库（见 `manual_geometry` 模块）。
 pub struct SettingsStore {
     pub(crate) conn: Connection,
+    pub(crate) legacy_privacy_pending: bool,
     pub(crate) manual_cache: RwLock<crate::manual_geometry::ManualGeometryCache>,
 }
 
@@ -38,6 +39,7 @@ impl SettingsStore {
         initialize(&mut conn)?;
         let store = Self {
             conn,
+            legacy_privacy_pending: false,
             manual_cache: RwLock::new(HashMap::new()),
         };
         store.preload_manual_geometry()?;
@@ -50,6 +52,7 @@ impl SettingsStore {
         initialize(&mut conn)?;
         let store = Self {
             conn,
+            legacy_privacy_pending: false,
             manual_cache: RwLock::new(HashMap::new()),
         };
         store.preload_manual_geometry()?;
@@ -177,8 +180,17 @@ impl SettingsStore {
         self.get_hotkey_bindings()
     }
 
+    // 旧设置暂时不可读时，不能将残缺名单交给自动适配、编组，也不能用它覆盖现值。
+    fn check_privacy_ready(&self) -> Result<(), StoreError> {
+        if self.legacy_privacy_pending {
+            return Err(std::io::Error::from(std::io::ErrorKind::WouldBlock).into());
+        }
+        Ok(())
+    }
+
     /// 读隐私（仅本地）应用名单：内置微信始终置前强制保留（规则 6）。
     pub fn get_local_only_apps(&self) -> Result<Vec<String>, StoreError> {
+        self.check_privacy_ready()?;
         let mut stmt = self
             .conn
             .prepare("SELECT app_id FROM privacy_apps ORDER BY rowid")?;
@@ -192,6 +204,7 @@ impl SettingsStore {
     /// 写隐私名单：去空白/小写/保序去重后整表替换（单事务），回读返回。
     /// 即使传空列表，内置 `wechat.exe`/`weixin.exe` 仍强制保留。
     pub fn set_local_only_apps(&mut self, apps: &[String]) -> Result<Vec<String>, StoreError> {
+        self.check_privacy_ready()?;
         let normalized = normalize_local_only_apps(apps.iter().map(String::as_str));
         let tx = self.conn.transaction()?;
         tx.execute("DELETE FROM privacy_apps", [])?;

@@ -202,10 +202,12 @@ fn migrate_2_to_3(conn: &mut Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
+// 值域与历史时钟（包括时钟异常时的 0）分离。主动保存默认值也算编辑。
+pub(crate) const UNTOUCHED: i64 = -1;
+
 /// 建表、写入初始默认行并置 `user_version`（同一事务，见下方 PRAGMA 处说明）。
 /// 默认行全部 `INSERT OR IGNORE`，故中途失败后重跑初始化安全。
 fn init_tables(conn: &mut Connection) -> Result<(), StoreError> {
-    let now = now_ms();
     let tx = conn.transaction()?;
     tx.execute_batch(CREATE_TABLES_SQL)?;
     tx.execute(
@@ -215,7 +217,7 @@ fn init_tables(conn: &mut Connection) -> Result<(), StoreError> {
     tx.execute(
         "INSERT OR IGNORE INTO app_settings (id, window_background, motion_level, auto_fit_onboarding, updated_at_ms) \
          VALUES (1, 'mica', 'full', 'unseen', ?1)",
-        rusqlite::params![now],
+        rusqlite::params![UNTOUCHED],
     )?;
     let defaults = default_stored_table();
     for action in HotkeyAction::ALL {
@@ -225,7 +227,7 @@ fn init_tables(conn: &mut Connection) -> Result<(), StoreError> {
             .map(|c| c.to_config_string());
         tx.execute(
             "INSERT OR IGNORE INTO hotkey_bindings (action, chord, updated_at_ms) VALUES (?1, ?2, ?3)",
-            rusqlite::params![action.as_str(), chord, now],
+            rusqlite::params![action.as_str(), chord, UNTOUCHED],
         )?;
     }
     // 隐私名单按插入顺序（rowid）读取，初始化先写内置两项保证它们置前。

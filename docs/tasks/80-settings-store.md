@@ -82,14 +82,17 @@ pub type StoredHotkeyTable = BTreeMap<HotkeyAction, Option<wm_core::hotkey::Hotk
 - `get_local_only_apps(&self) -> Result<Vec<String>, StoreError>`、`set_local_only_apps(&mut self, apps: &[String]) -> Result<Vec<String>, StoreError>`（去空白、小写、保序去重，且内置 `wechat.exe`/`weixin.exe` 始终置前强制保留）。
 - `import_legacy_if_needed(&mut self, legacy_dir: &Path) -> Result<LegacyImportReport, StoreError>`
   - 幂等：若 `legacy_import_meta` 已有对应 source 记录，则该 source 返回 `AlreadyDone` 且不改动现有新版数据。
+  - 某个来源暂不可读会返回 `Deferred` 和 `source_unavailable`，不写该来源标记。下次启动重试，不影响另一来源。旧版本已经写入的损坏标记没有细分原因，本次不自动清除。
   - `settings.json` 映射规则：
+    - 接受普通 UTF-8 和带单个 UTF-8 BOM 的文件。该来源暂不可读时，当前会话不能使用或替换不完整的隐私名单。读完后只补充名单，不删除已有条目。
+    - 新建库以 `updated_at_ms = -1` 标明初始行。仅初始化后尚未保存的设置和热键表接受旧值，分别判断。主动保存默认值也算编辑。无法确认是否改过的历史行保持原状。
     - `motion_style == "off"` → `MotionLevel::Off`；其余有效值或缺失 → `MotionLevel::Full`。`window_background` 保持默认 `Mica`（旧版无此项）。
     - `hotkeys`：若旧 JSON 不含 `hotkey_migration_notice` 键，先执行旧版反引号默认迁移（仅 `cycle_stack` / `cycle_stack_back` 仍为 `Ctrl+Alt+\`` / `Ctrl+Alt+Shift+\`` 且目标新默认未被其他动作规范化占用时迁移）；再逐动作按 `HotkeyAction::ALL` 顺序以 `HotkeyCombo::parse_persistent` 解析并判重/判保留键 `Win+L`。单条非法/非持久化/命中 `Win+L`/与先到动作重复时记录 `ImportWarning`，尝试回退该动作默认键（若默认键也已被占则置 `None`），保证落库零冲突。
     - `local_only_apps`：合并进 `privacy_apps`，强制保留内置微信进程名。
     - 缺失 → `NotFound`（不记入失败）；JSON 损坏或顶层非对象 → 保留默认值、`CorruptedFallback`。
   - `profiles.db` 映射规则：
     - 文件不存在 → `NotFound`。
-    - 仅以 `OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX` 打开并立即执行 `PRAGMA query_only = ON`；验证旧库可读（不存在某表或库损坏不崩，返回 `CorruptedFallback` 或按可用表导入并记 warning）。
+    - 用 `SQLITE_OPEN_READ_ONLY | SQLITE_OPEN_NO_MUTEX` 和 `PRAGMA query_only = ON`，在同一只读事务内读取两表。沿用 5 秒忙锁等待。超时或中途读失败时整份旧库延后，不留下半份导入。缺表、缺列或确认损坏时仍按可用表导入并警告，均不可用时返回 `CorruptedFallback`。
     - 逐行读取 `profiles` 与 `envelopes`，合法行以 `INSERT OR IGNORE` 写入新版 `imported_profiles` / `imported_envelopes`（单事务），坏行跳过并记 warning。
     - 全程不修改旧库任何字节、不在旧目录创建任何文件。
 - `list_imported_profiles(&self) -> Result<Vec<ImportedProfile>, StoreError>`、`list_imported_envelopes(&self) -> Result<Vec<ImportedEnvelope>, StoreError>`。

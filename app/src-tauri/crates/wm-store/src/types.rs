@@ -355,7 +355,9 @@ pub enum ImportStatus {
     AlreadyDone,
     /// 旧文件不存在：不写导入标记，旧文件之后出现仍可再导入。
     NotFound,
-    /// 旧文件损坏或不可读：保留现有（新库时为默认）数据，只记标记防重复警告。
+    /// 旧来源暂时不可用：仅报告，不写完成标记。
+    Deferred,
+    /// 旧文件损坏：保留现有（新库时为默认）数据，只记标记防重复警告。
     CorruptedFallback,
 }
 
@@ -366,6 +368,7 @@ impl ImportStatus {
             Self::Imported => "imported",
             Self::AlreadyDone => "already_done",
             Self::NotFound => "not_found",
+            Self::Deferred => "deferred",
             Self::CorruptedFallback => "corrupted_fallback",
         }
     }

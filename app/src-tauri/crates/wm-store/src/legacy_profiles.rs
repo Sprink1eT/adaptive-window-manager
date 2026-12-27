@@ -9,7 +9,7 @@ use std::path::Path;
 use rusqlite::{params, Connection, OpenFlags, Transaction};
 
 use crate::imported::{ImportedEnvelope, ImportedProfile};
-use crate::legacy_import::{done_report, insert_import_meta, not_found_report};
+use crate::legacy_import::{deferred_report, done_report, insert_import_meta, not_found_report};
 use crate::legacy_rows::{row_to_envelope, row_to_profile};
 use crate::schema::now_ms;
 use crate::store::SettingsStore;
@@ -29,13 +29,17 @@ impl SettingsStore {
         if let Some(count) = self.import_meta_count(source)? {
             return Ok(done_report(source, count));
         }
-        if !path.exists() {
-            // 不缺失不记标记：旧库之后出现仍可导入（与 settings_json 同语义）。
-            return Ok(not_found_report(source));
+        match path.try_exists() {
+            Ok(false) => return Ok(not_found_report(source)),
+            Err(_) => return Ok(deferred_report(source)),
+            Ok(true) => {}
         }
         // 先把旧库全部读完并关闭连接，再开写事务：避免读旧库时占用新库事务，
         // 也保证旧连接及时释放（只读的 `-wal`/`-shm` 风险随连接关闭消失）。
-        let read = read_legacy_tables(path);
+        let Ok(read) = read_legacy_tables(path) else {
+            // 整个来源推迟，不把只读完第一张表的快照永久标成成功。
+            return Ok(deferred_report(source));
+        };
         let status = if read.any_table {
             ImportStatus::Imported
         } else {
@@ -88,32 +92,46 @@ struct LegacyTablesRead {
     any_table: bool,
 }
 
-/// 只读打开旧库并把两张表读完；打开失败统一降级为整库不可用的一条警告。
-fn read_legacy_tables(path: &Path) -> LegacyTablesRead {
-    match open_legacy_readonly(path) {
-        Ok(conn) => {
-            let profiles_read = read_profiles(&conn);
-            let envelopes_read = read_envelopes(&conn);
-            let any_table = profiles_read.available || envelopes_read.available;
-            let mut warnings = profiles_read.warnings;
-            warnings.extend(envelopes_read.warnings);
-            LegacyTablesRead {
-                profiles: profiles_read.rows,
-                envelopes: envelopes_read.rows,
-                warnings,
-                any_table,
-            }
-        }
-        Err(()) => LegacyTablesRead {
-            profiles: Vec::new(),
-            envelopes: Vec::new(),
-            warnings: vec![ImportWarning::general(ImportWarningCode::SourceUnavailable)],
-            any_table: false,
-        },
-    }
+/// 在同一个只读事务中读两张表，避免两次查询之间旧版又写入新数据。
+fn read_legacy_tables(path: &Path) -> rusqlite::Result<LegacyTablesRead> {
+    let mut conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    // 明确沿用 rusqlite 0.32 默认的五秒等待。超时后交给下次启动，不再等第二遍。
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    conn.execute_batch("PRAGMA query_only = ON")?;
+    let tx = conn.transaction()?;
+    let profiles = read_table(
+        &tx,
+        "SELECT process_name, class_name, title_rule, res_w, res_h, dpi, \
+                source, width, height, anchor, score, updated_at \
+         FROM profiles \
+         ORDER BY process_name, class_name, title_rule, res_w, res_h, dpi, source",
+        ImportWarningCode::ProfilesTableUnavailable,
+        ImportWarningCode::InvalidProfileRow,
+        row_to_profile,
+    )?;
+    let envelopes = read_table(
+        &tx,
+        "SELECT app_id, tiers_json, height_rule, source, min_width, min_height, \
+                saturation_width, aspect_ratio, dpi, updated_at \
+         FROM envelopes ORDER BY app_id",
+        ImportWarningCode::EnvelopesTableUnavailable,
+        ImportWarningCode::InvalidEnvelopeRow,
+        row_to_envelope,
+    )?;
+    tx.commit()?;
+    let mut warnings = profiles.warnings;
+    warnings.extend(envelopes.warnings);
+    Ok(LegacyTablesRead {
+        profiles: profiles.rows,
+        envelopes: envelopes.rows,
+        warnings,
+        any_table: profiles.available || envelopes.available,
+    })
 }
 
-/// 插入一行导入配置，返回真实插入行数（被 IGNORE 时为 0）。
 fn insert_imported_profile(
     tx: &Transaction<'_>,
     profile: &ImportedProfile,
@@ -165,93 +183,53 @@ fn insert_imported_envelope(
     Ok(usize::try_from(tx.changes()).unwrap_or(0))
 }
 
-/// 以只读方式打开旧库并立刻切到 `query_only`（双保险：连接标志 + 会话级只读）。
-/// 打不开返回 `Err(())` 由调用方统一降级，不把 rusqlite 错误细节带进报告。
-fn open_legacy_readonly(path: &Path) -> Result<Connection, ()> {
-    let conn = Connection::open_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(|_| ())?;
-    conn.execute_batch("PRAGMA query_only = ON")
-        .map_err(|_| ())?;
-    Ok(conn)
-}
-
-/// 一次表读取的汇合结果（行 + 警告 + 表是否可用）。
 struct TableRead<T> {
     rows: Vec<T>,
     warnings: Vec<ImportWarning>,
     available: bool,
 }
 
-/// 读旧 `profiles` 表：表不存在/不可读记整表警告；单行非法只跳该行并记一行警告。
-fn read_profiles(conn: &Connection) -> TableRead<ImportedProfile> {
-    let unavailable = TableRead {
-        rows: Vec::new(),
-        warnings: vec![ImportWarning::general(
-            ImportWarningCode::ProfilesTableUnavailable,
-        )],
-        available: false,
-    };
-    let mut stmt = match conn.prepare(
-        "SELECT process_name, class_name, title_rule, res_w, res_h, dpi, \
-                source, width, height, anchor, score, updated_at \
-         FROM profiles \
-         ORDER BY process_name, class_name, title_rule, res_w, res_h, dpi, source",
-    ) {
-        Ok(stmt) => stmt,
-        Err(_) => return unavailable,
-    };
-    let mut rows_iter = match stmt.query([]) {
-        Ok(iter) => iter,
-        Err(_) => return unavailable,
-    };
-    let mut out = TableRead {
-        rows: Vec::new(),
-        warnings: Vec::new(),
-        available: true,
-    };
-    loop {
-        match rows_iter.next() {
-            Ok(Some(row)) => match row_to_profile(row) {
-                Ok(profile) => out.rows.push(profile),
-                Err(()) => out
-                    .warnings
-                    .push(ImportWarning::general(ImportWarningCode::InvalidProfileRow)),
-            },
-            Ok(None) => break,
-            Err(_) => {
-                // 扫描中途损坏：已读行保留，余下行按一行坏行记账后停止。
-                out.warnings
-                    .push(ImportWarning::general(ImportWarningCode::InvalidProfileRow));
-                break;
-            }
-        }
-    }
-    out
+// 扫描中 BUSY、LOCKED、I/O 等必须一直传到来源入口，不可吞成坏行。
+fn corrupt_table(error: &rusqlite::Error) -> bool {
+    use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
+    matches!(
+        error.sqlite_error_code(),
+        Some(DatabaseCorrupt | NotADatabase)
+    )
 }
 
-/// 读旧 `envelopes` 表（规则同 `profiles`）。
-fn read_envelopes(conn: &Connection) -> TableRead<ImportedEnvelope> {
-    let unavailable = TableRead {
+// 仅在准备固定 SELECT 时将 SQLITE_ERROR 当成旧版缺表或缺列。
+// SQLite 能定位列名时，rusqlite 用 SqlInputError 携带同一错误码。
+fn missing_schema(error: &rusqlite::Error) -> bool {
+    match error {
+        rusqlite::Error::SqliteFailure(error, _) | rusqlite::Error::SqlInputError { error, .. } => {
+            error.extended_code == rusqlite::ffi::SQLITE_ERROR
+        }
+        _ => false,
+    }
+}
+
+fn read_table<T>(
+    conn: &Connection,
+    sql: &str,
+    missing: ImportWarningCode,
+    invalid: ImportWarningCode,
+    decode: fn(&rusqlite::Row<'_>) -> Result<T, ()>,
+) -> rusqlite::Result<TableRead<T>> {
+    let unavailable = || TableRead {
         rows: Vec::new(),
-        warnings: vec![ImportWarning::general(
-            ImportWarningCode::EnvelopesTableUnavailable,
-        )],
+        warnings: vec![ImportWarning::general(missing)],
         available: false,
     };
-    let mut stmt = match conn.prepare(
-        "SELECT app_id, tiers_json, height_rule, source, min_width, min_height, \
-                saturation_width, aspect_ratio, dpi, updated_at \
-         FROM envelopes ORDER BY app_id",
-    ) {
+    let mut stmt = match conn.prepare(sql) {
         Ok(stmt) => stmt,
-        Err(_) => return unavailable,
+        Err(error) if missing_schema(&error) || corrupt_table(&error) => return Ok(unavailable()),
+        Err(error) => return Err(error),
     };
-    let mut rows_iter = match stmt.query([]) {
-        Ok(iter) => iter,
-        Err(_) => return unavailable,
+    let mut rows = match stmt.query([]) {
+        Ok(rows) => rows,
+        Err(error) if corrupt_table(&error) => return Ok(unavailable()),
+        Err(error) => return Err(error),
     };
     let mut out = TableRead {
         rows: Vec::new(),
@@ -259,21 +237,19 @@ fn read_envelopes(conn: &Connection) -> TableRead<ImportedEnvelope> {
         available: true,
     };
     loop {
-        match rows_iter.next() {
-            Ok(Some(row)) => match row_to_envelope(row) {
-                Ok(envelope) => out.rows.push(envelope),
-                Err(()) => out.warnings.push(ImportWarning::general(
-                    ImportWarningCode::InvalidEnvelopeRow,
-                )),
+        match rows.next() {
+            Ok(Some(row)) => match decode(row) {
+                Ok(record) => out.rows.push(record),
+                Err(()) => out.warnings.push(ImportWarning::general(invalid)),
             },
             Ok(None) => break,
-            Err(_) => {
-                out.warnings.push(ImportWarning::general(
-                    ImportWarningCode::InvalidEnvelopeRow,
-                ));
+            Err(error) if corrupt_table(&error) => {
+                // 旧库扫描中途损坏，保留已读取的合法行。
+                out.warnings.push(ImportWarning::general(invalid));
                 break;
             }
+            Err(error) => return Err(error),
         }
     }
-    out
+    Ok(out)
 }

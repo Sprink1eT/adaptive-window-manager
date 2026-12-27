@@ -11,7 +11,7 @@ use rusqlite::{params, OptionalExtension, Transaction};
 use serde_json::Value;
 
 use crate::legacy_settings::{resolve_legacy_settings, ResolvedSettings};
-use crate::schema::{normalize_local_only_apps, now_ms};
+use crate::schema::{normalize_local_only_apps, now_ms, UNTOUCHED};
 use crate::store::SettingsStore;
 use crate::types::{
     HotkeyAction, ImportStatus, ImportWarning, ImportWarningCode, LegacyImportReport,
@@ -29,13 +29,14 @@ impl SettingsStore {
     /// 两来源独立成败：一个来源损坏不影响另一个导入。已有导入标记的来源
     /// 返回 `AlreadyDone` 且不改动现有新版数据；来源不存在返回 `NotFound`
     /// 且不写标记（旧文件之后出现仍可再导入）；损坏返回 `CorruptedFallback`
-    /// 并写标记，防止每次启动重复警告。旧文件只读读取，不回写、不建临时文件。
+    /// 并写标记。暂时不可用则返回 Deferred，保留下次重试机会。旧文件只读。
     pub fn import_legacy_if_needed(
         &mut self,
         legacy_dir: &Path,
     ) -> Result<LegacyImportReport, StoreError> {
         let settings_json =
             self.import_settings_json(&legacy_dir.join(LEGACY_SETTINGS_FILENAME))?;
+        self.legacy_privacy_pending = settings_json.status == ImportStatus::Deferred;
         let profiles_db = self.import_profiles_db(&legacy_dir.join(LEGACY_PROFILES_FILENAME))?;
         Ok(LegacyImportReport {
             settings_json,
@@ -55,19 +56,15 @@ impl SettingsStore {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
                 return Ok(not_found_report(source));
             }
-            Err(_) => {
-                return self
-                    .corrupted_settings_report(source, ImportWarningCode::SourceUnavailable);
-            }
+            Err(_) => return Ok(deferred_report(source)),
         };
-        let parsed: Result<Value, _> = serde_json::from_slice(&bytes);
+        let parsed: Result<Value, _> = serde_json::from_slice(without_utf8_bom(&bytes));
         let Value::Object(obj) = parsed.unwrap_or(Value::Null) else {
             // 损坏或顶层非对象：保留现值（新库即默认值），记标记不再重复尝试。
             return self.corrupted_settings_report(source, ImportWarningCode::CorruptedJson);
         };
         let resolved = resolve_legacy_settings(&obj);
-        let imported_count = resolved.bound_count();
-        self.apply_imported_settings(&resolved, source)?;
+        let imported_count = self.apply_imported_settings(&resolved, source)?;
         Ok(LegacySourceReport {
             source,
             status: ImportStatus::Imported,
@@ -98,43 +95,45 @@ impl SettingsStore {
         &mut self,
         resolved: &ResolvedSettings,
         source: LegacyImportSource,
-    ) -> Result<(), StoreError> {
-        // 隐私是“合并”不是替换：已有名单（至少含内置）加上旧名单，内置仍置前。
-        let existing = self.get_local_only_apps()?;
-        let merged_privacy = normalize_local_only_apps(
-            existing
-                .iter()
-                .map(String::as_str)
-                .chain(resolved.privacy_apps.iter().map(String::as_str)),
-        );
+    ) -> Result<usize, StoreError> {
+        // 旧来源晚于首次启动才可读时，不覆盖用户已经改过的配置。
+        // 热键有整表去重约束，不能从旧表逐项补回用户主动解绑的键。
         let now = now_ms();
         let tx = self.conn.transaction()?;
-        tx.execute(
-            "INSERT INTO app_settings (id, window_background, motion_level, auto_fit_onboarding, updated_at_ms) \
-             VALUES (1, 'mica', ?1, 'unseen', ?2) \
-             ON CONFLICT (id) DO UPDATE SET \
-                 window_background = excluded.window_background, \
-                 motion_level = excluded.motion_level, \
-                 updated_at_ms = excluded.updated_at_ms",
-            params![resolved.motion_level.as_str(), now],
+        let apply_hotkeys: bool = tx.query_row(
+            "SELECT NOT EXISTS(SELECT 1 FROM hotkey_bindings WHERE updated_at_ms <> ?1)",
+            params![UNTOUCHED],
+            |row| row.get(0),
         )?;
-        for action in HotkeyAction::ALL {
-            let chord = resolved
-                .hotkey_table
-                .get(&action)
-                .and_then(|c| *c)
-                .map(|c| c.to_config_string());
-            tx.execute(
-                "INSERT INTO hotkey_bindings (action, chord, updated_at_ms) VALUES (?1, ?2, ?3) \
-                 ON CONFLICT (action) DO UPDATE SET \
-                     chord = excluded.chord, updated_at_ms = excluded.updated_at_ms",
-                params![action.as_str(), chord, now],
-            )?;
+        let imported_count = if apply_hotkeys {
+            resolved.bound_count()
+        } else {
+            0
+        };
+        tx.execute(
+            "UPDATE app_settings SET motion_level = ?1, updated_at_ms = ?2 \
+             WHERE id = 1 AND updated_at_ms = ?3",
+            params![resolved.motion_level.as_str(), now, UNTOUCHED],
+        )?;
+        if apply_hotkeys {
+            for action in HotkeyAction::ALL {
+                let chord = resolved
+                    .hotkey_table
+                    .get(&action)
+                    .and_then(|c| *c)
+                    .map(|c| c.to_config_string());
+                tx.execute(
+                    "INSERT INTO hotkey_bindings (action, chord, updated_at_ms) VALUES (?1, ?2, ?3) \
+                     ON CONFLICT (action) DO UPDATE SET \
+                         chord = excluded.chord, updated_at_ms = excluded.updated_at_ms",
+                    params![action.as_str(), chord, now],
+                )?;
+            }
         }
-        tx.execute("DELETE FROM privacy_apps", [])?;
-        for app in &merged_privacy {
+        // 只补充旧名单，不删除新版条目。
+        for app in normalize_local_only_apps(resolved.privacy_apps.iter().map(String::as_str)) {
             tx.execute(
-                "INSERT INTO privacy_apps (app_id) VALUES (?1)",
+                "INSERT OR IGNORE INTO privacy_apps (app_id) VALUES (?1)",
                 params![app],
             )?;
         }
@@ -142,12 +141,12 @@ impl SettingsStore {
             &tx,
             source,
             ImportStatus::Imported,
-            resolved.bound_count(),
+            imported_count,
             resolved.warnings.len(),
             now,
         )?;
         tx.commit()?;
-        Ok(())
+        Ok(imported_count)
     }
 
     /// 读已有的导入标记计数；有标记即已导入过（幂等短路的判据）。
@@ -185,6 +184,20 @@ impl SettingsStore {
         )?;
         tx.commit()?;
         Ok(())
+    }
+}
+
+pub(crate) fn without_utf8_bom(bytes: &[u8]) -> &[u8] {
+    bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes)
+}
+
+/// 暂时读不到不能证明文件损坏，不写标记，也不记录文件名或错误原文。
+pub(crate) fn deferred_report(source: LegacyImportSource) -> LegacySourceReport {
+    LegacySourceReport {
+        source,
+        status: ImportStatus::Deferred,
+        imported_count: 0,
+        warnings: vec![ImportWarning::general(ImportWarningCode::SourceUnavailable)],
     }
 }
 

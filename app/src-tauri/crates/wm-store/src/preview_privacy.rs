@@ -26,11 +26,10 @@ pub fn read_preview_exclusions(root: &Path) -> Result<Vec<String>, StoreError> {
     let legacy = legacy_settings_path(root);
     if legacy.try_exists()? {
         let data = std::fs::read(legacy)?;
-        let old: Exclusions =
-            serde_json::from_slice(data.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&data))
-                .map_err(|_| StoreError::CorruptData {
-                    field: "local_only_apps",
-                })?;
+        let old: Exclusions = serde_json::from_slice(crate::legacy_import::without_utf8_bom(&data))
+            .map_err(|_| StoreError::CorruptData {
+                field: "local_only_apps",
+            })?;
         names.extend(old.local_only_apps);
     }
     Ok(schema::normalize_local_only_apps(
