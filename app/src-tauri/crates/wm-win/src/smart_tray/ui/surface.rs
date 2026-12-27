@@ -1,4 +1,5 @@
 //! 只画面板自己的底板和图标。32 位顶向下的像素按 0xRRGGBB 排列，不读取屏幕。
+mod material;
 mod scene;
 
 pub(super) type Color = u32;
@@ -38,13 +39,13 @@ impl Surface {
             {
                 let col = i as i32 + x;
                 let u = col as f32 / side as f32;
-                let a = 1. - ((u - 0.22).powi(2) + (top - 0.5).powi(2)) * 0.54;
-                let b = (1. - ((u + 0.8).powi(2) + (top - 3.).powi(2)) * 0.19).max(0.);
-                *pixel = if col == side - 1 {
-                    0xd5dedc
-                } else {
-                    blend(blend(0xf0f2ec, 0xdbeaec, a), 0xc6dfda, b)
-                };
+                let light = (1. - (top * 0.52 + u - 1.1).abs()).clamp(0., 1.);
+                let tint = (1. - ((u - 0.3).powi(2) + (top - 0.78).powi(2)) * 0.66).max(0.);
+                *pixel = blend(
+                    blend(0xe7efef, 0xc7e2de, tint * 0.76),
+                    0xffffff,
+                    light * 0.29,
+                );
             }
         }
     }
@@ -102,7 +103,40 @@ impl Surface {
             Mark::Play => &[[7., 4., 19., 12.], [19., 12., 7., 20.], [7., 20., 7., 4.]],
             Mark::Back => &[[4., 12., 20., 12.], [4., 12., 11., 5.], [4., 12., 11., 19.]],
             Mark::Clock => &[[12., 5., 12., 12.], [12., 12., 17., 15.]],
-            Mark::Down => &[[5., 9., 12., 16.], [12., 16., 19., 9.]],
+            Mark::Down => &[
+                [12., 4., 12., 14.],
+                [7., 10., 12., 15.],
+                [12., 15., 17., 10.],
+                [4., 15., 4., 19.],
+                [4., 19., 20., 19.],
+                [20., 19., 20., 15.],
+            ],
+            Mark::Exit => &[
+                [10., 4., 4., 4.],
+                [4., 4., 4., 20.],
+                [4., 20., 10., 20.],
+                [10., 12., 21., 12.],
+                [16., 7., 21., 12.],
+                [21., 12., 16., 17.],
+            ],
+            Mark::Expand => &[
+                [5., 13., 5., 19.],
+                [5., 19., 11., 19.],
+                [5., 19., 11., 13.],
+                [13., 5., 19., 5.],
+                [19., 5., 19., 11.],
+                [19., 5., 13., 11.],
+            ],
+            Mark::Fit => &[
+                [4., 9., 4., 4.],
+                [4., 4., 9., 4.],
+                [15., 4., 20., 4.],
+                [20., 4., 20., 9.],
+                [20., 15., 20., 20.],
+                [20., 20., 15., 20.],
+                [9., 20., 4., 20.],
+                [4., 20., 4., 15.],
+            ],
             Mark::Minus => &[[5., 12., 19., 12.]],
             Mark::Stack => &[
                 [3., 4., 17., 4.],
@@ -135,7 +169,7 @@ impl Surface {
         let scale = w.min(h) as f32 / 24.;
         let weight = match glyph {
             Mark::Check | Mark::Pause => 1.425,
-            _ => 1.15,
+            _ => 0.98,
         };
         for j in y.max(0)..(y + h).min(self.height) {
             for i in x.max(0)..(x + w).min(self.width) {
@@ -162,6 +196,9 @@ pub(super) enum Mark {
     Back,
     Clock,
     Down,
+    Exit,
+    Fit,
+    Expand,
     Minus,
     Window,
     Stack,

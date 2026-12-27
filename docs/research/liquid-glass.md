@@ -1,5 +1,15 @@
 # 液态玻璃与前端开源资源调研
 
+## 原生智能托盘的实现取舍（#479，2026-12-27）
+
+[原生面板](../../app/src-tauri/crates/wm-win/src/smart_tray/ui/paint/chrome.rs)把磨砂折射限在导航选中项、预设选择和图示里的浮动工具。正文、列表与输入框使用实色，焦点环独立于当前页标记。折射只采样[本次绘制的局部像素](../../app/src-tauri/crates/wm-win/src/smart_tray/ui/surface/material.rs)，不读取屏幕，也不启动动画或轮询。沿直边内缩时，内半径取外半径减内距，最小为零，使相邻圆角同心。按钮、编辑框、滚动和键盘导航仍由 Windows 原生控件处理。
+
+[标题栏](../../app/src-tauri/crates/wm-win/src/smart_tray/ui/paint.rs)保留系统边框，只向 DWM 请求主窗口背景材质。能否显示 Mica 由系统版本、透明效果和节能策略决定。旧系统拒绝该属性时保留默认标题栏。客户区是应用自己的不透明绘制，系统关闭透明效果不会抹掉其中的明暗。高对比度下关闭自绘折射，示意图改用系统色轮廓。离屏绘制能检查控件排版，无法证明 DWM 显示了哪种材质。
+
+设计依据见 Apple [Materials](https://developer.apple.com/design/human-interface-guidelines/materials)、WWDC25 [219](https://developer.apple.com/videos/play/wwdc2025/219/) 和 [356](https://developer.apple.com/videos/play/wwdc2025/356/)，以及微软 [Windows 几何与间距](https://learn.microsoft.com/windows/apps/design/signature-experiences/geometry)和 [Mica](https://learn.microsoft.com/windows/apps/design/style/mica)。核对使用了 [HIG 存档](https://github.com/rhast2ax/apple-hig-26/blob/66a272fd77fa4d550960a24aa04e02d285fb2afa/foundations/materials.md)、[219](https://github.com/edoardospina/wwdc_videos/blob/31a305d4e585faea24dd2d8675a55e53c3d098b2/all_videos/2025-219.json) 与 [356](https://github.com/edoardospina/wwdc_videos/blob/31a305d4e585faea24dd2d8675a55e53c3d098b2/all_videos/2025-356.json) 字幕和 MicrosoftDocs 的[几何](https://github.com/MicrosoftDocs/windows-dev-docs/blob/docs/hub/apps/design/signature-experiences/geometry.md)及[材质](https://github.com/MicrosoftDocs/windows-dev-docs/blob/docs/hub/apps/design/style/mica.md)原文。
+
+## 以下为前期调研
+
 - **第一部分（历史）**：2026-12-10，v0.3 Python + PySide6 时期的结论，原文保留。
 - **第二部分（现行）**：2026-12-13，v0.4 改用 Tauri 2 + React 之后的复查、候选对比和前端大任务开工前的开源评估清单。
 - **性质**：只做调研。没有安装或运行任何外部源码，没有引入依赖，没有画正式界面，也不启动 M5 / M6。

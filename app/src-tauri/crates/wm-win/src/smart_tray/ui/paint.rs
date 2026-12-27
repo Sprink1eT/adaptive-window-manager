@@ -1,4 +1,5 @@
 //! 只替换标准控件的客户区绘制。键盘、鼠标捕获、复选状态、滚动和通知都由原生控件处理。
+mod chrome;
 mod widgets;
 
 use super::{
@@ -31,17 +32,17 @@ struct Palette {
     high: bool,
 }
 
-// 与 tokens.ts 的浅色外壳、贴签和墨色主按钮共用色值。
+// 暖白正文、矿物灰底与单一墨青强调色。标题栏材质由 DWM 按系统偏好决定。
 const LIGHT: Palette = Palette {
     paper: 0xffffff,
-    base: 0xf6f5f1,
-    ink: 0x1c1b19,
-    quiet: 0x6a665e,
-    edge: 0xe2dfd7,
-    focus: 0x3973aa,
-    link: 0x265c90,
+    base: 0xf1f4f4,
+    ink: 0x192729,
+    quiet: 0x556366,
+    edge: 0xd1dcdb,
+    focus: 0x126960,
+    link: 0x06655d,
     on: 0xffffff,
-    disabled: 0x8a8985,
+    disabled: 0x798886,
     high: false,
 };
 
@@ -88,12 +89,31 @@ pub(super) unsafe fn theme() {
     });
 }
 
+pub(super) unsafe fn backdrop(hwnd: HWND) {
+    use windows::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMSBT_MAINWINDOW, DWMSBT_NONE, DWMWA_SYSTEMBACKDROP_TYPE,
+    };
+    // 只请求主窗口原生非客户区材质。旧系统不支持该属性时保留标准标题栏。
+    let material = if THEME.get().high {
+        DWMSBT_NONE
+    } else {
+        DWMSBT_MAINWINDOW
+    };
+    let _ = DwmSetWindowAttribute(
+        hwnd,
+        DWMWA_SYSTEMBACKDROP_TYPE,
+        std::ptr::from_ref(&material).cast(),
+        std::mem::size_of_val(&material) as u32,
+    );
+}
+
 pub(super) fn outer(id: i32) -> bool {
     matches!(
         id,
         0 | 1
             | 17
             | groups::PAGE
+            | groups::STATUS_ID
             | BRAND
             | HOME
             | APPS
@@ -113,7 +133,12 @@ pub(super) fn outer(id: i32) -> bool {
 }
 
 fn background(id: i32, p: Palette) -> Color {
-    if outer(id) {
+    if id == 0
+        || matches!(
+            id,
+            BRAND | HOME | APPS | key_page::OPEN | groups::PAGE | BADGE | TOGGLE | TRAY | EXIT
+        )
+    {
         p.base
     } else {
         p.paper
@@ -124,7 +149,7 @@ pub(super) unsafe fn colors(dc: HDC, ctrl: HWND) -> LRESULT {
     let p = THEME.get();
     let id = GetDlgCtrlID(ctrl);
     let ink = match id {
-        5 | TRIAL_HINT => p.link,
+        5 | 20 | TRIAL_HINT => p.link,
         19
         | INTRO
         | COMPARISON
