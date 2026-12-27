@@ -111,6 +111,7 @@ impl Page {
     ) {
         let p = self.palette;
         let selected = view().page() == id;
+        let light = motion::frame(id).filter(|_| !p.high);
         let mut ink = if selected {
             p.link
         } else if p.high {
@@ -120,20 +121,36 @@ impl Page {
         };
         let s = &mut self.sheet;
         let rect = [0, 0, s.width, s.height];
-        let inner = inset(rect, px(3));
+        let plain = inset(rect, px(3));
+        let inner = light.map_or(plain, |l| l.compressed(plain, px(1)));
         let r = px(9);
-        if selected || pressed || hover {
+        if selected || pressed || hover || light.is_some() {
             if p.high {
                 s.solid(inner, r, p.focus);
                 ink = p.on;
             } else if selected {
                 let [x, y, w, h] = inner;
                 s.shade([x, y + px(1), w, h], r, px(3), 0.12);
-                let tint = if pressed { 0xc5e7e1 } else { 0xffffff };
-                s.glass(inner, r, tint, if hover { 0.82 } else { 0.62 });
+                let tint = if pressed && light.is_none() {
+                    0xc5e7e1
+                } else {
+                    0xffffff
+                };
+                s.glass(
+                    inner,
+                    r,
+                    tint,
+                    if hover && light.is_none() { 0.82 } else { 0.62 },
+                );
+            } else if let Some(l) = light {
+                s.glass_fade(inner, r, p.paper, 0.68, l.hover.max(l.pressure));
+                ink = blend(ink, p.link, l.hover);
             } else {
                 s.solid(inner, r, if pressed { 0xd1e6e3 } else { 0xf6faf9 });
             }
+        }
+        if let Some(l) = light {
+            s.sheen(inner, r, l, false);
         }
         // 焦点与当前页是两个独立状态。焦点环只描边，不覆盖下层的选中材质。
         if focused {
@@ -153,7 +170,8 @@ impl Page {
         if selected {
             s.solid([px(10), h / 2 - px(8), px(3), px(16)], px(1), ink);
         }
-        let y = (h - px(20)) / 2 + if pressed { px(1) } else { 0 };
+        let offset = light.map_or(if pressed { px(1) } else { 0 }, |l| l.offset(px(1)));
+        let y = (h - px(20)) / 2 + offset;
         let icon = [px(23), y, px(20), px(20)];
         match id {
             groups::PAGE => s.mark(icon, Mark::Stack, ink),
@@ -169,7 +187,7 @@ impl Page {
         self.label(
             title,
             fonts()[if selected { 2 } else { 0 }],
-            [px(54), 0, px(94), h],
+            [px(54), offset, px(94), h],
             ink,
             DT_LEFT,
         );
