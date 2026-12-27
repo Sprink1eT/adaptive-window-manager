@@ -74,6 +74,7 @@ pub fn show_window_no_activate(hwnd_raw: isize, rect: Rect) -> Result<(), u32> {
     mark_window_no_activate(hwnd_raw)?;
     let hwnd = hwnd_from_raw(hwnd_raw);
     let result = unsafe {
+        SetLastError(ERROR_SUCCESS);
         SetWindowPos(
             hwnd,
             HWND_TOPMOST,
@@ -92,6 +93,7 @@ pub fn show_window_no_activate(hwnd_raw: isize, rect: Rect) -> Result<(), u32> {
 pub fn hide_window_no_activate(hwnd_raw: isize) -> Result<(), u32> {
     let hwnd = hwnd_from_raw(hwnd_raw);
     let result = unsafe {
+        SetLastError(ERROR_SUCCESS);
         SetWindowPos(
             hwnd,
             HWND_TOPMOST,

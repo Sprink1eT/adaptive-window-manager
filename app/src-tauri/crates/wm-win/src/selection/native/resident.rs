@@ -82,7 +82,8 @@ fn worker(
     };
     // 固定入口一经注册就可能收键，首批也要覆盖注册期间的暂停与恢复。
     let epoch = permission();
-    let result = if register(&mut receiver, &mut keys, targets.is_some()) {
+    let result = if let Ok(control) = register(&mut receiver, &mut keys, targets.is_some(), control)
+    {
         let host = Host {
             permission,
             epoch,
@@ -111,7 +112,7 @@ fn worker(
                         &mut notice,
                         &mut tabs,
                         cycles,
-                        stop,
+                        &stop,
                     )
                 });
                 let cleanup = session.shutdown(&mut groups);
@@ -134,8 +135,15 @@ fn worker(
     let clean = unregister(&mut receiver, keys);
     if result == Err(Error::Rejected(Notice::PartialKeys)) {
         notice.show("快捷键已占用，未启用选窗")?;
-        // 失败时已释放所有本次注册的键，不阻塞产品 UI。
-        std::thread::sleep(Duration::from_millis(1400));
+        // 只保留冲突提示，退出时无需等满显示期。
+        let until = Instant::now() + Duration::from_millis(1400);
+        while !stop() {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            std::thread::sleep(left.min(Duration::from_millis(40)));
+        }
     }
     if !notice.window.close() || !clean {
         return Err(Error::Cleanup);

@@ -28,8 +28,10 @@ impl ToastTimer {
             return Ok(());
         }
         if let Some(worker) = slot.as_ref() {
-            // 已有一条待处理就够了。到期事件也会唤醒自己，不能阻塞发送。
-            let _ = worker.wake.try_send(());
+            // 到期处理本身就会重算下一期限，唤醒槽留给并发的外部变化。
+            if worker.handle.thread().id() != std::thread::current().id() {
+                let _ = worker.wake.try_send(());
+            }
             return Ok(());
         }
         let (wake, changes) = sync_channel(1);
@@ -98,5 +100,29 @@ mod tests {
                 .unwrap();
             assert!(timer.worker.lock().unwrap().is_none());
         }
+    }
+    #[test]
+    fn tick_leaves_the_single_wakeup_slot_for_external_changes() {
+        let timer = Arc::new(ToastTimer::default());
+        let signal = timer.clone();
+        let (tx, rx) = mpsc::channel();
+        let mut sent = false;
+        timer
+            .notify(&AtomicBool::new(false), move || {
+                if !sent {
+                    sent = true;
+                    signal
+                        .notify(&AtomicBool::new(false), || unreachable!())
+                        .unwrap();
+                    let slot = signal.worker.lock().unwrap();
+                    tx.send(slot.as_ref().unwrap().wake.try_send(()).is_ok())
+                        .unwrap();
+                }
+                None
+            })
+            .unwrap();
+        let available = rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        timer.stop();
+        assert!(available);
     }
 }

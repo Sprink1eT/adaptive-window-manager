@@ -67,3 +67,17 @@ test("扫描所有跟踪的 Markdown，区分路径、标题、源文件行号�
   for (const target of ["lost.md", "#示例", "#不存在", "#L3"])
     assert.ok(errors.some(e => e.includes("other/note.MD") && e.includes(target)), target);
 });
+test("示例内的注释和行内反引号都不能吞掉后续链接", () => {
+  const text = [
+    "~~~html", "<!--", "[示例](example.md)", "~~~",
+    "[第一项](first.md)", "<!-- [草稿](draft.md) -->",
+    "```行内代码```", "[第二项](second.md)",
+    "<!--", "```", "[注释](ignored.md)", "--> [第三项](third.md)",
+    "`<!--` [第四项](fourth.md) <!-- 注释 -->",
+  ].join("\n");
+  const errors = [];
+  checkMarkdownLinks(new Set(["README.md"]), () => text, errors);
+  assert.equal(errors.length, 4, errors.join("\n"));
+  for (const path of ["first.md", "second.md", "third.md", "fourth.md"])
+    assert.ok(errors.some(error => error.includes(path)), path);
+});

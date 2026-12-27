@@ -144,8 +144,9 @@ function markdown(text) {
   const anchors = new Set();
   const links = [];
   let fence, previous;
-  for (const raw of text.replace(/<!--[\s\S]*?-->/g, "").split(/\r?\n/)) {
-    const line = raw.replace(/^ {0,3}(?:> ?)+/, "");
+  let inComment = false;
+  for (const raw of text.split(/\r?\n/)) {
+    let line = raw.replace(/^ {0,3}(?:> ?)+/, "");
     const last = previous;
     previous = "";
     if (fence) {
@@ -153,11 +154,31 @@ function markdown(text) {
       continue;
     }
     const open = line.match(/^ {0,3}(`{3,}|~{3,})/);
-    if (open) {
+    if (!inComment && open && !(open[1][0] === "`" && line.slice(open[0].length).includes("`"))) {
       fence = new RegExp("^ {0,3}" + open[1][0] + "{" + open[1].length + ",}\\s*$");
       continue;
     }
-    if (/^(?: {4}|\t)/.test(line)) continue;
+    if (!inComment && /^(?: {4}|\t)/.test(line)) continue;
+
+    // 示例里的 <!-- 是字面量，只有正文中的注释才可能延续到下一行。
+    let rest = line;
+    line = "";
+    while (rest) {
+      if (inComment) {
+        const end = rest.indexOf("-->");
+        if (end < 0) break;
+        rest = rest.slice(end + 3);
+        inComment = false;
+      }
+      const start = rest.replace(/(`+).*?\1/g, code => " ".repeat(code.length)).indexOf("<!--");
+      if (start < 0) {
+        line += rest;
+        break;
+      }
+      line += rest.slice(0, start);
+      rest = rest.slice(start + 4);
+      inComment = true;
+    }
 
     // GitHub 的标题锚点保留中英文，忽略标点，重名时依次加 -1、-2。
     const heading = line.match(/^ {0,3}#{1,6}\s+(.+)/)?.[1]

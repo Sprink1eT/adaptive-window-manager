@@ -70,7 +70,7 @@ export function inspect(plan, head, now = Date.now()) {
 
 export function remoteErrors(plan, head, pr) {
   const errors = [];
-  if (!positive(plan.pr) || pr.number !== plan.pr || pr.state !== "OPEN" || pr.baseRefName !== "main"
+  if (!positive(plan.issue) || !positive(plan.pr) || pr.number !== plan.pr || pr.state !== "OPEN" || pr.baseRefName !== "main"
       || !new RegExp("\\b(?:Refs|Closes|Fixes)\\s+#" + plan.issue + "\\b", "i").test(pr.body ?? ""))
     errors.push("PR 编号、状态、基线或 Issue 关联不符");
   if (!sha(head) || pr.headRefOid !== head) errors.push("远端提交不符");
