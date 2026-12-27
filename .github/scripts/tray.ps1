@@ -173,10 +173,10 @@ public static class Target495 {
         if(!Isolated()||MenuState(p,h)!=0||!StillHome(p,h))return 1201;
         if(blank!=IntPtr.Zero && GetForegroundWindow()==blank && !AllowSetForegroundWindow(p.Id))return 1202;
         if(home){
-            if(!VisibleHome(p,h)||!Shown(p,h)||!PostMessageW(h,0x800b,(IntPtr)1,(IntPtr)0x202))return 1221;
+            if(!VisibleHome(p,h)||!HasExceptions(p,h)||!PostMessageW(h,0x800b,(IntPtr)1,(IntPtr)0x202))return 1221;
             var limit=Stopwatch.StartNew();
             while(GetForegroundWindow()!=h && limit.ElapsedMilliseconds<1600) Thread.Sleep(20);
-            if(GetForegroundWindow()!=h||!Shown(p,h)||!Command(p,h,220))return 1222;
+            if(GetForegroundWindow()!=h||!HasExceptions(p,h)||!Command(p,h,220))return 1222;
         } else if(!PostMessageW(h,0x800b,(IntPtr)1,(IntPtr)0x205))return 1203;
         var watch=Stopwatch.StartNew();
         IntPtr popup=IntPtr.Zero;
@@ -295,9 +295,12 @@ public static class Target495 {
     public static void Unpark(Process p,IntPtr h) {
         if(!Parked(p,h)||!PostMessageW(h,0x800b,(IntPtr)1,(IntPtr)0x202))throw Refused();
     }
-    public static bool Shown(Process p,IntPtr h) {
-        if(!OurPanel(p,h)||!Ours(p,GetDlgItem(h,220)))throw Refused();
-        return IsWindowVisible(GetDlgItem(h,220));
+    public static bool HasExceptions(Process p,IntPtr h) {
+        if(!OurPanel(p,h) || !IsWindowVisible(h) || IsIconic(h))throw Refused();
+        // Ours also insists the button be visible, which is exactly the property under test.
+        var button=GetDlgItem(h,220);
+        if(button==IntPtr.Zero || GetParent(button)!=h || GetWindowThreadProcessId(button,out uint pid)==0 || pid!=p.Id)throw Refused();
+        return IsWindowVisible(button);
     }
     public static bool VisibleHome(Process p,IntPtr h) =>
         OurPanel(p,h) && IsWindowVisible(h) && !IsIconic(h) && Button(p,h,GetDlgItem(h,218),218);
@@ -470,7 +473,7 @@ try {
     $stage=111
     State '仅手动试调'
     View 218
-    if ([Target495]::Shown($child,$panel)) { throw 'scope off' }
+    if ([Target495]::HasExceptions($child,$panel)) { throw 'scope off' }
     Press 216
     View 206
     Press 209
@@ -501,7 +504,7 @@ try {
     if (![Target495]::Result($child,$panel,'已调整')) { throw 'missing result' }
     if (![Target495]::Detail($child,$panel,"左上角左移168像素、上移71像素") -or ![Target495]::Detail($child,$panel,"撤销本窗")) { throw "changed detail" }
     $stage=201
-    Wait-For { [Target495]::Shown($child,$panel) }
+    Wait-For { [Target495]::HasExceptions($child,$panel) }
     $rc=[Target495]::Quick($child,$panel,0)
     if ($rc) {exit $rc}
     Wait-For { [Target495]::Confirmation($child,$panel,'本次运行将跳过') }
@@ -532,7 +535,7 @@ try {
     $stage=116
     [Target495]::PanelCommand($child,$panel,202,$false)
     State '已暂停'
-    Wait-For { ![Target495]::Shown($child,$panel) }
+    Wait-For { ![Target495]::HasExceptions($child,$panel) }
     $form=New-Blank
     $handle=$form.Handle
     Record 7 0 $small 0
@@ -540,7 +543,7 @@ try {
     $stage=117
     [Target495]::PanelCommand($child,$panel,202,$true)
     State '智能适配中'
-    Wait-For { [Target495]::Shown($child,$panel) }
+    Wait-For { [Target495]::HasExceptions($child,$panel) }
     Tray-Choice 3
     Return-Home
     State '仅手动试调'
