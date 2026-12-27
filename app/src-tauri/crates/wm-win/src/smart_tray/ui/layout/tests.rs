@@ -1,4 +1,3 @@
-
 use super::*;
 
 #[test]
@@ -21,7 +20,7 @@ fn only_key_page_padding_transfers_focus_to_its_own_editor() {
 }
 
 #[test]
-fn controls_fit_both_pages_without_covering_their_neighbours() {
+fn controls_fit_all_pages_without_covering_their_neighbours() {
     // 可用客户区已扣除工作区边缘和标题栏。覆盖三种行数及非整数缩放。
     for (width, height, dpi) in [
         (1920, 989, 96),
@@ -37,6 +36,7 @@ fn controls_fit_both_pages_without_covering_their_neighbours() {
         assert!(w <= width && h <= height);
         for (section, empty) in [
             (HOME, false),
+            (groups::PAGE, false),
             (APPS, true),
             (APPS, false),
             (key_page::OPEN, false),

@@ -92,6 +92,8 @@ pub(super) fn outer(id: i32) -> bool {
     matches!(
         id,
         0 | 1
+            | 17
+            | groups::PAGE
             | BRAND
             | HOME
             | APPS
@@ -123,9 +125,16 @@ pub(super) unsafe fn colors(dc: HDC, ctrl: HWND) -> LRESULT {
     let id = GetDlgCtrlID(ctrl);
     let ink = match id {
         5 | TRIAL_HINT => p.link,
-        INTRO | COMPARISON | key_page::SUMMARY | GUIDE | COUNT | SCOPE | RECENT_APP | 301 | 305 => {
-            p.quiet
-        }
+        19
+        | INTRO
+        | COMPARISON
+        | key_page::SUMMARY
+        | GUIDE
+        | COUNT
+        | SCOPE
+        | RECENT_APP
+        | 301
+        | 305 => p.quiet,
         _ => p.ink,
     };
     let bg = COLORREF(bgr(background(id, p)));

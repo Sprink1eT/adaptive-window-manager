@@ -64,7 +64,7 @@ pub fn items<W: Copy>(
     }
     if broad || !rows.is_empty() {
         let label = if active {
-            "暂停全部"
+            "暂停适配"
         } else {
             "恢复适配"
         };
@@ -142,7 +142,7 @@ mod tests {
         );
         let daily = [
             ("打开适窗".into(), Manage),
-            ("暂停全部".into(), Toggle),
+            ("暂停适配".into(), Toggle),
             ("退出适窗".into(), Exit),
         ];
         let mut rows = [row("one", "Äpp.exe", 11), row("two", "äpp.EXE", 22)];

@@ -1,4 +1,5 @@
 //! 托盘和应用管理。只注册显式快捷操作，不监视打字。自动动作只更新面板，不弹窗或抢焦点。
+mod groups;
 mod layout;
 mod modal;
 mod options;
@@ -127,6 +128,7 @@ unsafe fn open() -> Result<(), &'static str> {
             _ => {}
         }
     }
+    groups::finish();
     CONTROL.take();
     layout::release();
     Ok(())
@@ -201,7 +203,7 @@ unsafe fn entries(hwnd: HWND, rows: Vec<Row>, active: bool, all: bool, reset: bo
         hwnd,
         TOGGLE,
         if active {
-            "暂停全部"
+            "暂停适配"
         } else {
             "恢复适配"
         },
@@ -356,7 +358,8 @@ unsafe fn command(hwnd: HWND, id: i32) {
         return;
     }
     match id {
-        HOME | APPS => layout::navigate(hwnd, id),
+        HOME | APPS | groups::PAGE => layout::navigate(hwnd, id),
+        groups::SWITCH if layout::view().page() == groups::PAGE => groups::toggle(hwnd),
         ALL => change_scope(hwnd),
         key_page::OPEN if layout::view().editing => {}
         key_page::OPEN | 300..=317 => key_page::command(hwnd, id),
@@ -403,9 +406,13 @@ unsafe fn command(hwnd: HWND, id: i32) {
                 }
             }
         }
-        EXIT if question(hwnd, "退出适窗并清空本次撤销记录？应用列表会保留在本机。") =>
+        EXIT if question(
+            hwnd,
+            "退出适窗并结束本次编组、清空撤销记录？应用列表会保留在本机。",
+        ) =>
         {
             STOPPING.set(true);
+            groups::stop();
             recent(hwnd, None);
             tray::show(hwnd);
             text(hwnd, STATUS, "正在停止…");
@@ -431,6 +438,7 @@ unsafe extern "system" fn proc(hwnd: HWND, event: u32, w: WPARAM, l: LPARAM) -> 
             layout::settings(hwnd, event, w);
             return DefWindowProcW(hwnd, event, w, l);
         }
+        groups::EVENT if !STOPPING.get() => groups::update(hwnd),
         UPDATE if modal::defer_notice() => {}
         UPDATE => {
             while let Some(event) = RX.with_borrow(|r| r.as_ref()?.try_recv().ok()) {
@@ -530,6 +538,7 @@ unsafe extern "system" fn proc(hwnd: HWND, event: u32, w: WPARAM, l: LPARAM) -> 
         }
         WM_CLOSE => {}
         WM_DESTROY => {
+            groups::stop();
             tray::remove(hwnd);
             key_page::stop();
             PostQuitMessage(0);

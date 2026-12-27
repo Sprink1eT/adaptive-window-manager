@@ -57,7 +57,7 @@ impl Surface {
         }
     }
 
-    pub fn scene(&mut self, [l, t, w, h]: Box4, r: i32, active: bool) {
+    pub fn scene(&mut self, [l, t, w, h]: Box4, r: i32, active: bool, groups: bool) {
         if l < 0 || t < 0 || l + w > self.width || t + h > self.height || w <= 0 || h <= 0 {
             return;
         }
@@ -185,12 +185,24 @@ impl Surface {
                 [0x417881, 0x7eaeae, 0xdaaf77][i as usize],
             );
         }
-        let ink = if active { 0x187a61 } else { 0x24545e };
+        let ink = if groups {
+            0x366b93
+        } else if active {
+            0x187a61
+        } else {
+            0x24545e
+        };
         let tag = rect(-5, -4, 53, 48);
         self.glass(tag, px(12), ink, 0.96);
         self.mark(
             inset(tag, px(8)),
-            if active { Mark::Check } else { Mark::Window },
+            if groups {
+                Mark::Stack
+            } else if active {
+                Mark::Check
+            } else {
+                Mark::Window
+            },
             0xffffff,
         );
     }

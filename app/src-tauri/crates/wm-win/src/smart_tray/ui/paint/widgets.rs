@@ -68,7 +68,7 @@ impl Page {
                 p.focus,
             );
             s.mark(inset(icon, px(1)), Mark::Clock, p.on);
-            if v.section == HOME {
+            if v.section != APPS {
                 let rect = v.content([21, 95, 706, 233 - v.cut]);
                 if p.high {
                     let [x, y, w, h] = rect;
@@ -85,7 +85,12 @@ impl Page {
                         p.ink,
                     );
                 } else {
-                    s.scene(rect, px(14), BROAD.get() && ACTIVE.get());
+                    s.scene(
+                        rect,
+                        px(14),
+                        BROAD.get() && ACTIVE.get(),
+                        v.section == groups::PAGE,
+                    );
                 }
             } else if ROWS.with_borrow(Vec::is_empty) {
                 let y = v.empty_center();
@@ -322,6 +327,7 @@ impl Page {
         let y = (h - px(20)) / 2 + if pressed { px(1) } else { 0 };
         let icon = [px(17), y, px(20), px(20)];
         match id {
+            groups::PAGE => s.mark(icon, Mark::Stack, ink),
             HOME => s.mark(icon, Mark::Window, ink),
             APPS => {
                 for i in 0..4 {
@@ -361,7 +367,7 @@ impl Page {
             key_page::SUMMARY => {
                 return self.label(&title, fonts()[3], bounds, p.ink, DT_WORDBREAK)
             }
-            STATUS | key_page::STATUS => {
+            17 | STATUS | key_page::STATUS => {
                 return self.label(&title, body, bounds, p.ink, DT_WORDBREAK)
             }
             _ => {}
@@ -370,12 +376,13 @@ impl Page {
         let enabled = IsWindowEnabled(hwnd).as_bool();
         let pressed = enabled && state & BST_PUSHED != 0;
         let hover = enabled && HOT.get().0 == id;
-        if matches!(id, HOME | APPS | key_page::OPEN) {
+        if matches!(id, HOME | APPS | groups::PAGE | key_page::OPEN) {
             return self.navigation(id, &title, pressed, hover, focus(hwnd));
         }
         let check = matches!(id, LESS_RESIZE | CHECK_MINIMUM);
         let preset = matches!(id, key_page::NUMBERS | key_page::LETTERS);
-        let primary = matches!(id, ADD | key_page::SAVE) || (id == ALL && !BROAD.get());
+        let primary =
+            matches!(id, ADD | groups::SWITCH | key_page::SAVE) || (id == ALL && !BROAD.get());
         let selected = preset && key_page::selected(id);
         let quiet = matches!(id, EXIT | TRAY | TOGGLE);
         let w = self.sheet.width;
