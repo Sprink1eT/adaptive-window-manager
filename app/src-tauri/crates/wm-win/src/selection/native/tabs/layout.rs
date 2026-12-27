@@ -17,8 +17,9 @@ pub(super) struct Place {
     pub folded: bool,
 }
 impl Place {
-    pub fn rect(self, expand: bool) -> Rect {
-        if self.folded && !expand {
+    pub fn rect(self, hovered: bool, menu_open: bool) -> Rect {
+        // 鼠标从标签移进菜单后仍要保留完整的返回路径。
+        if self.folded && !hovered && !menu_open {
             let height = (self.full.height / 6).max(4);
             // 缩起时仍贴住锚窗或屏幕，不把整段标题栏盖住。
             let width = (height * 12).max(self.full.width / 3).min(self.full.width);
@@ -176,17 +177,70 @@ impl Anchor {
     }
 }
 
-pub(super) fn segment(length: i32, index: usize, count: usize) -> (i32, i32) {
-    let n = count as i32;
-    let i = index as i32;
-    let room = length - 6 - 2 * (n - 1);
-    (3 + room * i / n + 2 * i, 3 + room * (i + 1) / n + 2 * i)
+/// 菜单和标签用同一工作区与 DPI。绘制和命中共用两行矩形，内边距与行距不可点击。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct MenuLayout {
+    pub bounds: Rect,
+    pub rows: [Rect; 2],
+    pub font: i32,
 }
-pub(super) fn hit(length: i32, point: i32, count: usize) -> Option<usize> {
-    (0..count).find(|&i| {
-        let (lo, hi) = segment(length, i, count);
-        (lo..hi).contains(&point)
-    })
+
+impl MenuLayout {
+    pub fn at(a: Anchor, place: Place, [x, y]: [i32; 2]) -> Option<Self> {
+        let w = a.work;
+        let r = place.full;
+        let px = |n| (n * a.dpi + 48) / 96;
+        let (width, height) = (px(176), px(76));
+        if width > w.width || height > w.height {
+            return None;
+        }
+        let max_x = w.x.checked_add(w.width)?.checked_sub(width)?;
+        let max_y = w.y.checked_add(w.height)?.checked_sub(height)?;
+        // 优先向窗口一侧展开，另一侧也放不下时不覆盖发起点击的标签。
+        let (x, y) = if place.edge.vertical() {
+            let left = r.x.checked_sub(width).filter(|&v| v >= w.x);
+            let right = r.x.checked_add(r.width).filter(|&v| v <= max_x);
+            let side = if place.edge == Edge::Left {
+                right.or(left)
+            } else {
+                left.or(right)
+            }?;
+            (side, y.saturating_sub(height / 2).clamp(w.y, max_y))
+        } else {
+            let below = r.y.checked_add(r.height).filter(|&v| v <= max_y);
+            let above = r.y.checked_sub(height).filter(|&v| v >= w.y);
+            (
+                x.saturating_sub(width / 2).clamp(w.x, max_x),
+                below.or(above)?,
+            )
+        };
+        let (pad, gap) = (px(3), px(2));
+        let split = (height - gap) / 2;
+        let rows = [(pad, split), (split + gap, height - pad)].map(|(top, bottom)| Rect {
+            x: pad,
+            y: top,
+            width: width - 2 * pad,
+            height: bottom - top,
+        });
+        Some(Self {
+            bounds: Rect {
+                x,
+                y,
+                width,
+                height,
+            },
+            rows,
+            font: px(14),
+        })
+    }
+
+    pub fn hit(self, x: i32, y: i32) -> Option<usize> {
+        let x = x.checked_sub(self.bounds.x)?;
+        let y = y.checked_sub(self.bounds.y)?;
+        self.rows
+            .iter()
+            .position(|r| (r.x..r.x + r.width).contains(&x) && (r.y..r.y + r.height).contains(&y))
+    }
 }
 
 #[cfg(test)]
@@ -244,17 +298,75 @@ mod tests {
         }
     }
     #[test]
-    fn side_prefers_left_then_right_and_gap_is_inert() {
+    fn menu_keeps_a_folded_tab_expanded_and_adjacent_until_close() {
+        let a = Anchor {
+            maximized: true,
+            ..anchor()
+        };
+        let p = a.place(&[]).unwrap();
+        assert_eq!(p.rect(false, false).height, 4);
+        assert_eq!(p.rect(false, true), p.rect(true, false));
+        let r = p.rect(false, true);
+        let menu = MenuLayout::at(a, p, [r.x + 10, r.y + 12]).unwrap();
+        assert_eq!(menu.bounds.y, r.y + r.height);
+        assert_eq!(r.height, 24);
+    }
+
+    #[test]
+    fn vertical_menu_touches_both_sides_at_the_clicked_height() {
         let mut a = anchor();
         a.frame.y = 0;
-        let left = a.place(&[]).unwrap();
-        assert!(left.edge == Edge::Left && left.full.x < a.frame.x);
-        a.frame.x = 0;
-        let right = a.place(&[]).unwrap();
-        assert!(right.edge == Edge::Right && right.full.x >= a.frame.width);
-        assert_eq!(hit(160, 1, 3), None);
-        let (_, end) = segment(160, 0, 3);
-        assert_eq!(hit(160, end, 3), None);
-        assert_eq!(hit(160, end + 2, 3), Some(1));
+        for (x, edge) in [(320, Edge::Left), (0, Edge::Right)] {
+            a.frame.x = x;
+            let p = a.place(&[]).unwrap();
+            assert_eq!(p.edge, edge);
+            for y in [10, p.full.height / 2, p.full.height - 10] {
+                let m = MenuLayout::at(a, p, [p.full.x + 10, y]).unwrap().bounds;
+                assert!((m.y..m.y + m.height).contains(&y));
+                assert_eq!(m.y, (y - m.height / 2).max(0));
+                if edge == Edge::Left {
+                    assert_eq!(p.full.x + p.full.width, m.x);
+                } else {
+                    assert_eq!(m.x + m.width, p.full.x);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn menu_font_padding_and_inert_gap_scale_together() {
+        for (dpi, font, pad, gap) in [(96, 14, 3, 2), (144, 21, 5, 3), (192, 28, 6, 4)] {
+            let a = Anchor { dpi, ..anchor() };
+            let p = a.place(&[]).unwrap();
+            let m = MenuLayout::at(a, p, [p.full.x, p.full.y]).unwrap();
+            let Rect { x, y, .. } = m.bounds;
+            assert_eq!(m.font, font);
+            assert_eq!(m.hit(x + pad - 1, y + pad), None);
+            assert_eq!(m.hit(x + pad, y + pad), Some(0));
+            let end = y + m.rows[0].y + m.rows[0].height;
+            for i in 0..gap {
+                assert_eq!(m.hit(x + pad, end + i), None);
+            }
+            assert_eq!(m.hit(x + pad, end + gap), Some(1));
+        }
+    }
+
+    #[test]
+    fn a_work_area_can_fit_the_tab_without_fitting_the_menu() {
+        let tiny = Rect {
+            x: -100,
+            y: 0,
+            width: 100,
+            height: 24,
+        };
+        let a = Anchor {
+            frame: tiny,
+            work: tiny,
+            maximized: true,
+            ..anchor()
+        };
+        let p = a.place(&[]).unwrap();
+        assert_eq!(MenuLayout::at(a, p, [-50, 4]), None);
+        assert_eq!(p.rect(true, false), tiny);
     }
 }
