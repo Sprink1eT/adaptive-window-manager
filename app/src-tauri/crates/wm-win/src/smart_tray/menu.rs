@@ -1,4 +1,5 @@
 //! 菜单打开后可能收到窗口变更。文字和动作取自同一份快照，不能用序号回查应用列表。
+use super::scope::Exception;
 use super::trials::{Choice, TrialButton};
 use std::collections::HashMap;
 
@@ -31,6 +32,7 @@ impl<W> Row<W> {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Action<W> {
     Manage,
+    Exception(Exception),
     Trial(String, W),
     Toggle,
     Exit,
@@ -41,8 +43,22 @@ pub fn items<W: Copy>(
     active: bool,
     ready: bool,
     broad: bool,
+    exceptions: Vec<Exception>,
 ) -> Vec<(String, Action<W>)> {
     let mut menu = vec![("打开适窗".into(), Action::Manage)];
+    if active && ready && broad {
+        for action in exceptions {
+            let verb = if action.restore {
+                "恢复适配"
+            } else {
+                "本次跳过"
+            };
+            menu.push((
+                format!("{verb}    {}", action.name),
+                Action::Exception(action),
+            ));
+        }
+    }
     if active && ready {
         // 不展示路径或内部键，同名程序无法让用户判断授权对象。
         let mut names = HashMap::new();
@@ -82,7 +98,7 @@ pub fn picked<W>(
 ) -> Option<Action<W>> {
     let (_, action) = items.into_iter().nth(index?)?;
     match action {
-        Action::Trial(..) if !unchanged => None,
+        Action::Trial(..) | Action::Exception(_) if !unchanged => None,
         _ => Some(action),
     }
 }
@@ -108,7 +124,7 @@ mod tests {
     #[test]
     fn selection_binds_the_offered_window_and_app_even_if_candidates_change() {
         let mut rows = [row("one", "A&B.exe", 11), row("two", "second.exe", 22)];
-        let snapshot = items(&rows, true, true, false);
+        let snapshot = items(&rows, true, true, false, vec![]);
         assert!(rows[0].label(true).contains("已认可 660 × 500"));
         assert_eq!(snapshot[1].0, "用这次试调…    A&B.exe    783 × 686");
         assert_eq!(snapshot[2].1, Action::Trial("two".into(), 22));
@@ -118,7 +134,7 @@ mod tests {
         rows[0].button.choice = Choice::Offer(33);
         rows.swap(0, 1);
         assert_eq!(
-            items(&rows, true, true, false)[1].1,
+            items(&rows, true, true, false, vec![])[1].1,
             Action::Trial("two".into(), 22)
         );
         assert_eq!(
@@ -129,15 +145,48 @@ mod tests {
 
     #[test]
     fn all_windows_can_pause_even_without_saved_rules() {
-        assert_eq!(items::<u32>(&[], true, true, true)[1].1, Action::Toggle);
-        assert_eq!(items::<u32>(&[], false, true, true)[1].0, "恢复适配");
+        assert_eq!(
+            items::<u32>(&[], true, true, true, vec![])[1].1,
+            Action::Toggle
+        );
+        assert_eq!(
+            items::<u32>(&[], false, true, true, vec![])[1].0,
+            "恢复适配"
+        );
+    }
+
+    #[test]
+    fn only_a_current_active_broad_menu_can_change_a_named_exception() {
+        let mut scope = super::super::scope::Scope::default();
+        scope.approved = true;
+        scope.refresh(false, 1);
+        scope.judged(Some(("first", "alpha.exe")));
+        let options = |s: &super::super::scope::Scope| s.actions(&[], |_| true);
+        let shown =
+            |s: &super::super::scope::Scope| items::<u32>(&[], true, true, true, options(s));
+        assert_eq!(shown(&scope)[1].0, "本次跳过    alpha.exe");
+        assert_eq!(picked(shown(&scope), Some(1), false), None);
+        let Some(Action::Exception(action)) = picked(shown(&scope), Some(1), true) else {
+            panic!()
+        };
+        assert!(scope.choose(action, &[], |_| true, 2));
+        assert_eq!(shown(&scope)[1].0, "恢复适配    alpha.exe");
+        for (active, ready, broad) in [
+            (false, true, true),
+            (true, false, true),
+            (true, true, false),
+        ] {
+            assert!(items::<u32>(&[], active, ready, broad, options(&scope))
+                .iter()
+                .all(|(_, a)| !matches!(a, Action::Exception(_))));
+        }
     }
 
     #[test]
     fn daily_menu_has_no_ambiguous_inactive_or_approved_actions() {
         use Action::*;
         assert_eq!(
-            items::<u32>(&[], true, true, false),
+            items::<u32>(&[], true, true, false, vec![]),
             [("打开适窗".into(), Manage), ("退出适窗".into(), Exit)]
         );
         let daily = [
@@ -146,27 +195,27 @@ mod tests {
             ("退出适窗".into(), Exit),
         ];
         let mut rows = [row("one", "Äpp.exe", 11), row("two", "äpp.EXE", 22)];
-        assert_eq!(items(&rows, true, true, false), daily);
+        assert_eq!(items(&rows, true, true, false, vec![]), daily);
         rows[1].button.choice = Choice::Unavailable;
-        assert_eq!(items(&rows, true, true, false), daily);
+        assert_eq!(items(&rows, true, true, false, vec![]), daily);
         rows[1].name = "other.exe".into();
-        assert_eq!(items(&rows, true, false, false), daily);
-        let paused = items(&rows, false, true, false);
+        assert_eq!(items(&rows, true, false, false, vec![]), daily);
+        let paused = items(&rows, false, true, false, vec![]);
         assert_eq!(paused.len(), 3);
         assert_eq!(paused[1], ("恢复适配".into(), Toggle));
         rows[0].enabled = false;
-        assert_eq!(items(&rows, true, true, false), daily);
+        assert_eq!(items(&rows, true, true, false, vec![]), daily);
         rows[0].enabled = true;
         rows[0].button.choice = Choice::Revert;
-        assert_eq!(items(&rows, true, true, false), daily);
+        assert_eq!(items(&rows, true, true, false, vec![]), daily);
         rows[0].button.choice = Choice::Offer(11);
         rows[0].trial_size = None;
-        assert_eq!(items(&rows, true, true, false), daily);
+        assert_eq!(items(&rows, true, true, false, vec![]), daily);
     }
 
     #[test]
     fn cancel_unknown_command_and_changed_settings_do_not_select_a_trial_or_exit() {
-        let snapshot = || items(&[row("one", "app.exe", 11)], true, true, false);
+        let snapshot = || items(&[row("one", "app.exe", 11)], true, true, false, vec![]);
         assert_eq!(picked(snapshot(), None, true), None);
         assert_eq!(picked(snapshot(), Some(4), true), None);
         assert_eq!(picked(snapshot(), Some(1), false), None);

@@ -57,7 +57,7 @@ pub unsafe fn install(hwnd: HWND) {
         let mut tip = [0u16; 128];
         for (slot, ch) in tip
             .iter_mut()
-            .zip("适窗  ·  左键管理应用，右键暂停或退出".encode_utf16())
+            .zip("适窗  ·  左键打开，右键跳过应用、暂停或退出".encode_utf16())
         {
             *slot = ch;
         }

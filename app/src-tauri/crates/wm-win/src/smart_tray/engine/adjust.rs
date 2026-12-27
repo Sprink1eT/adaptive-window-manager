@@ -59,7 +59,7 @@ impl State {
                 format!("起始 {w} × {h}    本次认可 {aw} × {ah}\r\n按新窗重新判断，只在相同显示条件下使用。")
             ));
             let status = result.unwrap_or_else(str::to_owned);
-            self.report_automatic(format!("本次试调 · {status}"), details);
+            self.report_automatic(format!("本次试调 · {status}"), details, None);
             return Ok(());
         }
         let rule = &self.layouts[index];
@@ -81,7 +81,11 @@ impl State {
         } else {
             None
         };
-        self.report_automatic(status, comparison.map(|note| (before.name.as_str(), note)));
+        self.report_automatic(
+            status,
+            comparison.map(|note| (before.name.as_str(), note)),
+            None,
+        );
         Ok(())
     }
 
@@ -105,7 +109,11 @@ impl State {
                 None => (TOO_SMALL.into(), "新窗口没有移动。"),
             }
         };
-        self.report_automatic(status, Some((&before.name, detail.into())));
+        self.report_automatic(
+            status,
+            Some((&before.name, detail.into())),
+            Some(&before.key),
+        );
         Ok(())
     }
 
