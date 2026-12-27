@@ -5,7 +5,9 @@ if (![Target458]::Isolated() -or $env:AWM_TEST_ROOT -cne $env:LOCALAPPDATA -or
     [IO.Path]::GetDirectoryName($env:AWM_TEST_ROOT) -ine $env:RUNNER_TEMP) { exit 49 }
 function Test-Entry([int]$number,[string]$mode,[string]$extra,[bool]$accept) {
     if (![Target458]::Isolated()) { throw 'not_isolated' }
-    $dir = Join-Path $env:AWM_TEST_ROOT ("适窗 & check ! " + $number)
+    # 单层引号下 cmd 对 /C 的处理会剥去外层引号。带 & 的路径使用 Windows 外壳或双层引号。
+    $base=if ($mode -eq 'absolute') { '适窗 check ' } else { '适窗 & check ! ' }
+    $dir = Join-Path $env:AWM_TEST_ROOT ($base + $number)
     $null = [IO.Directory]::CreateDirectory($dir)
     $entry = Join-Path $dir 'SmartTray.cmd'
     [IO.File]::Copy((Join-Path $env:GITHUB_WORKSPACE 'product/app/SmartTray.cmd'), $entry)
@@ -54,12 +56,16 @@ try {
         @('name',' "a & b"',$false),@('relative',' "普通文本"',$false),
         @('shell','example',$false),@('shell','""',$false)
     )
+    $bad = 0
     $accepted = 0
     for ($i=0;$i -lt $cases.Count;$i++) {
         $stage=600 + 10*$i
         $item=$cases[$i]
         $errorCode=Test-Entry $i $item[0] $item[1] $item[2]
-        if ($errorCode -ne 0) { exit ($stage+$errorCode) }
+        if ($errorCode -ne 0) {
+            if (!$bad) { $bad=$stage+$errorCode }
+            [IO.File]::AppendAllText((Join-Path $env:AWM_TEST_ROOT 'codes'), "$($stage+$errorCode) ")
+        }
         if ($item[2]) { $accepted++ }
     }
     $stage=70
@@ -76,6 +82,7 @@ try {
             exit 72
         }
     } finally { $proc.Dispose() }
+    if ($bad) { exit $bad }
     $stage=73
     if (@([IO.Directory]::GetFiles($env:AWM_TEST_ROOT,'started',[IO.SearchOption]::AllDirectories)).Count -ne $accepted -or
         @([IO.Directory]::GetFiles($env:AWM_TEST_ROOT,'invalid',[IO.SearchOption]::AllDirectories)).Count -ne 0) { exit 74 }

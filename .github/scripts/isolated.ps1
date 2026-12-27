@@ -89,6 +89,10 @@ try {
     $env:LOCALAPPDATA = $env:APPDATA = $root
     $code = [Desktop458]::Run((Join-Path $PSHOME 'pwsh.exe'), (Join-Path $PSScriptRoot 'tray.ps1'), $env:AWM_TEST_DESKTOP)
     $rows = @(if ([IO.File]::Exists($env:AWM_TEST_RECEIPT)) { [IO.File]::ReadAllLines($env:AWM_TEST_RECEIPT) })
+    if ($Preflight -and [IO.File]::Exists((Join-Path $root 'codes'))) {
+        $codes=[IO.File]::ReadAllText((Join-Path $root 'codes'))
+        if ($codes -cmatch '\A([67][0-9][2-5] ){1,13}\z') { Write-Host "AWM458 failed_entries=$codes" }
+    }
     if ($rows.Count -gt 15) { throw 'too_many_cases' }
     for ($i = 0; $i -lt $rows.Count; $i++) {
         if ($rows[$i] -cnotmatch "\A$i( -?[0-9]{1,6}){14}\z") { throw 'invalid_row' }
