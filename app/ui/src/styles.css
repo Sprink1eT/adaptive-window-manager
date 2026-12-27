@@ -424,12 +424,12 @@ body[data-view="toast"] .toast-stack:has(> :nth-child(2)) .toast-card {
 /* ---------- 减少动画：直接显示终值与形态，不做位移与淡入淡出 ---------- */
 
 @media (prefers-reduced-motion: reduce) {
-  .toast-card, .readout, .button, .onboarding-dialog, .status-dot {
+  .toast-card, .readout, .button, .onboarding-dialog, .status-dot[data-status] {
     animation: none;
     transition: none;
   }
 
-  .toast-card[data-leaving="true"] { transform: none; }
+  .button:active:not(:disabled), .toast-card[data-leaving="true"] { transform: none; }
 }
 
 .toast-stack[data-motion="reduce"] :is(.toast-card, .readout, .button),
@@ -438,7 +438,7 @@ body[data-view="toast"] .toast-stack:has(> :nth-child(2)) .toast-card {
   transition: none;
 }
 
-:is(.toast-stack[data-motion="reduce"], :root[data-motion="reduce"]) .toast-card[data-leaving="true"] {
+:is(.toast-stack[data-motion="reduce"], :root[data-motion="reduce"]) :is(.toast-card[data-leaving="true"], .button:active) {
   transform: none;
 }
 
@@ -484,7 +484,7 @@ body[data-view="toast"] .toast-stack:has(> :nth-child(2)) .toast-card {
   :is(.button, .demo-select, .demo-checkbox):focus-visible { outline-color: Highlight; }
 
   /* 系统高对比会清掉纯背景色圆点，保留显式描边和填充确保状态点可读。 */
-  .status-dot {
+  .status-dot[data-status] {
     forced-color-adjust: none;
     box-shadow: none;
     border: var(--border-hairline) solid CanvasText;

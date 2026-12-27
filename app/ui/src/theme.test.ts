@@ -100,6 +100,12 @@ describe("令牌与主题", () => {
     const css = readFileSync(join(SRC, "styles.css"), "utf8");
     expect(css).toContain("@media (forced-colors: active)");
     expect(css).toContain("@media (prefers-reduced-motion: reduce)");
+    // 与状态属性选择器同等优先级，避免关闭动画后仍脉动、高对比仍出现主题光晕。
+    const reduced = css.split("@media (prefers-reduced-motion: reduce)")[1].split("\n}")[0];
+    expect(reduced).toMatch(/\.status-dot\[data-status\]\s*\{\s*animation: none/);
+    expect(reduced).toContain(".button:active:not(:disabled)");
+    const forced = css.split("@media (forced-colors: active)")[1];
+    expect(forced).toMatch(/\.status-dot\[data-status\]\s*\{[^}]*box-shadow: none/);
     expect(css).not.toContain("filter: brightness");
   });
 
