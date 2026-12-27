@@ -2,7 +2,6 @@
 use super::*;
 
 const GOOD: Color = 0x0a7268;
-const PAUSED: Color = 0x8a5e2d;
 
 fn px(n: i32) -> i32 {
     view().px(n)
@@ -14,13 +13,21 @@ fn focus(hwnd: HWND) -> bool {
 
 impl Page {
     pub(super) fn tag(&mut self, rect: Box4, color: Color, glyph: Mark) {
+        self.badge_box(rect, px(6), color, glyph, false);
+    }
+
+    fn badge_box(&mut self, rect: Box4, radius: i32, color: Color, glyph: Mark, on_focus_bg: bool) {
         let p = self.palette;
-        let (start, end) = if p.high {
-            (p.focus, p.focus)
+        if p.high {
+            if on_focus_bg {
+                self.sheet.frame(rect, radius, p.on, px(1).max(1), p.focus);
+            } else {
+                self.sheet.solid(rect, radius, p.focus);
+            }
         } else {
-            (blend(color, p.paper, 0.12), color)
-        };
-        self.sheet.plate(rect, px(6), start, end);
+            self.sheet
+                .plate(rect, radius, blend(color, p.paper, 0.12), color);
+        }
         self.sheet.mark(inset(rect, px(1)), glyph, p.on);
     }
 
@@ -36,6 +43,8 @@ impl Page {
         if h <= 0 {
             return;
         }
+        let line = px(1).max(1);
+        let mut selected_visible = false;
         ROWS.with_borrow(|rows| {
             for (i, row) in rows.iter().enumerate().skip(first) {
                 let y = (i - first) as i32 * h;
@@ -43,7 +52,17 @@ impl Page {
                     break;
                 }
                 let selected = i == selection;
+                if selected {
+                    selected_visible = true;
+                }
                 let hover = HOT.get() == (LIST, i as isize);
+                if !p.high && i > first && !selected && !hover {
+                    let prev = i - 1;
+                    if prev != selection && HOT.get() != (LIST, prev as isize) {
+                        self.sheet
+                            .solid([px(13), y, (w - px(26)).max(0), line], 0, 0xedf2f2);
+                    }
+                }
                 let bounds = [0, y + px(1), w, h - px(2)];
                 let (mut ink, mut quiet) = (p.ink, p.quiet);
                 if selected || hover {
@@ -79,7 +98,7 @@ impl Page {
                         bounds,
                         px(9),
                         edge,
-                        if selected && focused { px(2) } else { 1 },
+                        if selected && focused { px(2) } else { line },
                         fill,
                     );
                 }
@@ -100,8 +119,14 @@ impl Page {
                 let center = y + h / 2;
                 let glyph_box = [px(13), center - px(10), px(20), px(20)];
                 self.tag(glyph_box, color, glyph);
-                self.label(state, small, [px(41), y, px(78), h], tint, DT_LEFT);
-                self.label(&row.name, body, [px(115), y, w - px(324), h], ink, DT_LEFT);
+                self.label(state, small, [px(41), y, px(68), h], tint, DT_LEFT);
+                self.label(
+                    &row.name,
+                    body,
+                    [px(115), y, (w - px(324)).max(0), h],
+                    ink,
+                    DT_LEFT,
+                );
                 let [width, height] = row.approved_size;
                 self.label("已认可", small, [w - px(183), y, px(50), h], quiet, DT_LEFT);
                 self.label(
@@ -113,6 +138,15 @@ impl Page {
                 );
             }
         });
+        // 选中行滚出视口时仍保留列表外框焦点环，键盘焦点不消失。
+        if focused && !selected_visible {
+            self.sheet.outline(
+                [0, 0, w, self.sheet.height],
+                px(9),
+                px(2) as f32,
+                if p.high { p.ink } else { p.focus },
+            );
+        }
     }
 
     pub(super) unsafe fn control(&mut self, hwnd: HWND, id: i32, dc: HDC) {
@@ -138,9 +172,15 @@ impl Page {
             key_page::SUMMARY => {
                 return self.label(&title, fonts()[3], bounds, p.ink, DT_WORDBREAK)
             }
-            17 | STATUS | key_page::STATUS => {
-                return self.label(&title, body, bounds, p.quiet, DT_WORDBREAK)
+            key_page::STATUS => {
+                let ink = if key_page::has_error() {
+                    p.danger
+                } else {
+                    p.quiet
+                };
+                return self.label(&title, body, bounds, ink, DT_WORDBREAK);
             }
+            17 | STATUS => return self.label(&title, body, bounds, p.quiet, DT_WORDBREAK),
             _ => {}
         }
         let state = SendMessageW(hwnd, BM_GETSTATE, WPARAM(0), LPARAM(0)).0 as u32;
@@ -153,15 +193,31 @@ impl Page {
         let light = motion::frame(id).filter(|_| enabled && !p.high);
         let check = matches!(id, LESS_RESIZE | CHECK_MINIMUM);
         let preset = matches!(id, key_page::NUMBERS | key_page::LETTERS);
-        let primary =
-            matches!(id, ADD | groups::SWITCH | key_page::SAVE) || (id == ALL && !BROAD.get());
+        let primary = matches!(id, ADD | key_page::SAVE)
+            || (id == ALL && !BROAD.get())
+            || (id == groups::SWITCH && !groups::active());
         let selected = preset && key_page::selected(id);
         let quiet = matches!(id, EXIT | TRAY | TOGGLE);
+        let danger = matches!(id, REMOVE | EXIT);
         let w = self.sheet.width;
         let h = self.sheet.height;
         let bg = background(id, p);
         let (mut ink, mut fill, mut edge) = if !enabled {
-            (p.disabled, bg, p.edge)
+            (
+                p.disabled,
+                if quiet || p.high {
+                    bg
+                } else {
+                    blend(p.paper, p.base, 0.6)
+                },
+                if p.high {
+                    p.disabled
+                } else if quiet {
+                    bg
+                } else {
+                    blend(p.edge, p.paper, 0.4)
+                },
+            )
         } else if primary {
             (p.on, if p.high { p.focus } else { p.link }, p.link)
         } else if selected {
@@ -180,9 +236,12 @@ impl Page {
             )
         };
         if let Some(l) = light {
-            if quiet || preset || (!primary && id == ALL) {
-                let hot = if id == EXIT { 0xa72c33 } else { p.link };
+            if !primary {
+                let hot = if danger { p.danger } else { p.link };
                 ink = blend(ink, hot, l.hover);
+                if !quiet && !selected {
+                    edge = blend(edge, hot, l.hover * 0.44 + l.pressure.max(0.) * 0.26);
+                }
             }
         } else if pressed || hover {
             if p.high {
@@ -193,8 +252,7 @@ impl Page {
                 fill = if pressed { 0x064f49 } else { 0x09786e };
                 edge = fill;
             } else {
-                let danger = matches!(id, REMOVE | EXIT);
-                ink = if danger { 0xa72c33 } else { p.link };
+                ink = if danger { p.danger } else { p.link };
                 edge = blend(p.paper, ink, if pressed { 0.7 } else { 0.44 });
                 fill = blend(p.paper, ink, if pressed { 0.18 } else { 0.08 });
             }
@@ -210,8 +268,8 @@ impl Page {
         }
         let plain = inset(bounds, px(3));
         let inner = light.map_or(plain, |l| l.compressed(plain, px(1)));
-
-        let top = if p.high || (pressed && light.is_none()) {
+        let line = px(1).max(1);
+        let top = if p.high || !enabled || (pressed && light.is_none()) {
             fill
         } else {
             blend(fill, p.paper, if primary { 0.055 } else { 0.2 })
@@ -222,14 +280,21 @@ impl Page {
             self.sheet.outline(inner, r, view().scale as f32, p.link);
         } else if !quiet || ((pressed || hover) && light.is_none()) || p.high {
             self.sheet.solid(inner, r, edge);
-            self.sheet.plate(inset(inner, 1), r - 1, top, fill);
+            self.sheet.plate(inset(inner, line), r - line, top, fill);
         }
         let offset = if let Some(l) = light {
             if quiet {
                 self.sheet
                     .glass_fade(inner, r, p.paper, 0.58, l.hover.max(l.pressure));
             }
-            self.sheet.sheen(inner, r, l, primary);
+            let tone = if primary {
+                Tone::Primary
+            } else if danger {
+                Tone::Danger
+            } else {
+                Tone::Light
+            };
+            self.sheet.sheen(inner, r, l, tone);
             l.offset(px(1))
         } else if pressed {
             px(1)
@@ -238,21 +303,32 @@ impl Page {
         };
         if check {
             let box_ = [px(10), (h - px(18)) / 2 + offset, px(18), px(18)];
+            let hot_high = p.high && (hover || pressed);
             if SendMessageW(hwnd, BM_GETCHECK, WPARAM(0), LPARAM(0)).0 != 0 {
-                self.tag(box_, p.link, Mark::Check);
+                self.badge_box(box_, px(5), p.link, Mark::Check, hot_high);
             } else {
-                self.sheet.frame(
-                    box_,
-                    px(5),
-                    if p.high { p.ink } else { 0x8b969e },
-                    px(1),
-                    p.paper,
-                );
+                let border = if hot_high {
+                    p.on
+                } else if p.high {
+                    p.ink
+                } else if hover || pressed {
+                    p.link
+                } else {
+                    0x8b969e
+                };
+                self.sheet.frame(box_, px(5), border, line, p.paper);
             }
             self.label(&title, body, [px(38), offset, w - px(46), h], ink, DT_LEFT);
         } else if preset {
             let (name, keys) = title.split_once("    ").unwrap_or((&title, ""));
             let mid = h / 2 + offset;
+            let sub_ink = if p.high || selected || (light.is_none() && (hover || pressed)) {
+                ink
+            } else if let Some(l) = light {
+                blend(p.quiet, ink, l.hover)
+            } else {
+                p.quiet
+            };
             self.label(
                 name,
                 lead,
@@ -264,14 +340,16 @@ impl Page {
                 keys,
                 body,
                 [px(18), mid + px(1), w - px(34), px(22)],
-                ink,
+                sub_ink,
                 DT_LEFT,
             );
             if selected {
-                self.tag(
-                    [w - px(39), mid - px(13), px(22), px(22)],
+                self.badge_box(
+                    [w - px(39), mid - px(11), px(22), px(22)],
+                    px(6),
                     p.link,
                     Mark::Check,
+                    p.high && (hover || pressed),
                 );
             }
         } else {
@@ -279,7 +357,7 @@ impl Page {
                 ADD => Some(Mark::Add),
                 key_page::SAVE => Some(Mark::Check),
                 ALL if !BROAD.get() => Some(Mark::Fit),
-                groups::SWITCH => Some(Mark::Stack),
+                groups::SWITCH if !groups::active() => Some(Mark::Stack),
                 EXIT => Some(Mark::Exit),
                 key_page::BACK => Some(Mark::Back),
                 TOGGLE => Some(if ACTIVE.get() {

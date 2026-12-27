@@ -2,7 +2,7 @@
 mod material;
 mod scene;
 mod sheen;
-pub(super) use sheen::Light;
+pub(super) use sheen::{Light, Tone};
 
 pub(super) type Color = u32;
 pub(super) type Box4 = [i32; 4];

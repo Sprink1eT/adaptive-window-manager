@@ -4,7 +4,10 @@ use super::*;
 use crate::smart_tray::keys::ACTIONS;
 use windows::{
     core::PCWSTR,
-    Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForSystem, GetDpiForWindow},
+    Win32::UI::HiDpi::{
+        AdjustWindowRectExForDpi, GetDpiForMonitor, GetDpiForSystem, GetDpiForWindow,
+        MDT_EFFECTIVE_DPI,
+    },
 };
 
 pub(super) const ROW: i32 = 40;
@@ -286,7 +289,23 @@ fn style() -> WINDOW_STYLE {
     WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN
 }
 
-unsafe fn frame(dpi: u32, suggested: Option<RECT>) -> Result<(View, [i32; 4]), &'static str> {
+// PMv2 进程中 GetDpiForSystem 返回登录期缓存值；首次建窗须读目标屏实时有效 DPI，避免动态改缩放后底部裁切。
+unsafe fn monitor_dpi(monitor: HMONITOR) -> u32 {
+    let (mut dx, mut dy) = (0, 0);
+    if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dx, &mut dy).is_ok()
+        && (96..=768).contains(&dx)
+        && dx == dy
+    {
+        dx
+    } else {
+        GetDpiForSystem().max(96)
+    }
+}
+
+unsafe fn frame(
+    dpi: Option<u32>,
+    suggested: Option<RECT>,
+) -> Result<(View, [i32; 4]), &'static str> {
     let monitor = MonitorFromRect(&suggested.unwrap_or_default(), MONITOR_DEFAULTTOPRIMARY);
     let mut info = MONITORINFO {
         cbSize: size_of::<MONITORINFO>() as u32,
@@ -295,6 +314,9 @@ unsafe fn frame(dpi: u32, suggested: Option<RECT>) -> Result<(View, [i32; 4]), &
     if !GetMonitorInfoW(monitor, &mut info).as_bool() {
         return Err(FAILED);
     }
+    let dpi = dpi
+        .filter(|&d| d > 0)
+        .unwrap_or_else(|| monitor_dpi(monitor));
     let area = info.rcWork;
     let mut edge = RECT::default();
     AdjustWindowRectExForDpi(&mut edge, style(), false, WINDOW_EX_STYLE::default(), dpi)
@@ -317,7 +339,7 @@ unsafe fn frame(dpi: u32, suggested: Option<RECT>) -> Result<(View, [i32; 4]), &
 }
 
 pub(super) unsafe fn create(instance: HINSTANCE, class: PCWSTR) -> Result<HWND, &'static str> {
-    let (v, [x, y, w, h]) = frame(GetDpiForSystem(), None)?;
+    let (v, [x, y, w, h]) = frame(None, None)?;
     VIEW.set(v);
     paint::theme();
     let hwnd = CreateWindowExW(
@@ -353,7 +375,7 @@ pub(super) unsafe fn resize(hwnd: HWND, dpi: u32, rect: RECT) {
         REFIT.set(true);
         return;
     }
-    if let Ok((v, [x, y, w, h])) = frame(dpi, Some(rect)) {
+    if let Ok((v, [x, y, w, h])) = frame(Some(dpi), Some(rect)) {
         VIEW.set(v);
         let _ = SetWindowPos(hwnd, None, x, y, w, h, SWP_NOACTIVATE | SWP_NOZORDER);
         let _ = place(hwnd, None);

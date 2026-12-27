@@ -23,17 +23,19 @@ impl Page {
             if p.high { p.focus } else { 0x6aaca6 },
         );
         let edge = if p.high { p.edge } else { 0xcddedc };
-        s.solid(v.bounds([32, 505 - d, 108, 1]), 0, edge);
+        let line = px(1).max(1);
+        let [sx, sy, sw, _] = v.bounds([32, 505 - d, 108, 1]);
+        s.solid([sx, sy, sw, line], 0, edge);
         s.frame(
             v.content([0, 8, 740, 608 - d]),
             px(14),
             if p.high { p.edge } else { 0xe1e9e7 },
-            1,
+            line,
             p.paper,
         );
         for y in v.dividers().into_iter().flatten() {
             let [x, y, w, _] = v.content([32, y, 684, 1]);
-            s.solid([x, y, w, px(1)], 0, if p.high { p.edge } else { 0xe3eaea });
+            s.solid([x, y, w, line], 0, if p.high { p.edge } else { 0xe3eaea });
         }
         if v.editing {
             for (i, id) in key_page::FIELDS.into_iter().enumerate() {
@@ -50,12 +52,16 @@ impl Page {
                     field,
                     px(7),
                     ink,
-                    if p.high && active { px(2) } else { px(1) },
+                    if p.high && active { px(2) } else { line },
                     p.paper,
                 );
-                if active {
+                if active && !p.high {
                     let [x, y, w, h] = field;
-                    s.solid([x + px(4), y + h - px(2), w - px(8), px(2)], px(1), p.focus);
+                    s.solid(
+                        [x + px(5), y + h - px(2), w - px(10), px(2)],
+                        px(1),
+                        p.focus,
+                    );
                 }
             }
             return;
@@ -73,12 +79,12 @@ impl Page {
                 let y = v.empty_center();
                 let shadow = if p.high { p.edge } else { 0xabcac7 };
                 let fill = if p.high { p.paper } else { 0xe3f1ee };
-                s.frame(v.content([340, y - 32, 56, 38]), px(8), shadow, px(1), fill);
+                s.frame(v.content([340, y - 32, 56, 38]), px(8), shadow, line, fill);
                 s.frame(
                     v.content([353, y - 42, 56, 38]),
                     px(8),
                     p.link,
-                    px(1),
+                    line,
                     p.paper,
                 );
                 s.solid(v.content([358, y - 37, 46, 6]), px(3), fill);
@@ -97,7 +103,12 @@ impl Page {
                 p.ink,
             );
         } else {
-            s.scene(rect, BROAD.get() && ACTIVE.get(), group);
+            let live = if group {
+                groups::active()
+            } else {
+                BROAD.get() && ACTIVE.get()
+            };
+            s.scene(rect, live, group);
         }
     }
 
@@ -130,7 +141,10 @@ impl Page {
                 ink = p.on;
             } else if selected {
                 let [x, y, w, h] = inner;
-                s.shade([x, y + px(1), w, h], r, px(3), 0.12);
+                let lift = light.map_or(if pressed { 0.55 } else { 1. }, |l| {
+                    1. - l.pressure.clamp(0., 1.) * 0.45
+                });
+                s.shade([x, y + px(1), w, h], r, px(3), 0.12 * lift);
                 let tint = if pressed && light.is_none() {
                     0xc5e7e1
                 } else {
@@ -150,35 +164,28 @@ impl Page {
             }
         }
         if let Some(l) = light {
-            s.sheen(inner, r, l, false);
+            s.sheen(inner, r, l, Tone::Light);
         }
-        // 焦点与当前页是两个独立状态。焦点环只描边，不覆盖下层的选中材质。
+        // 焦点与当前页是两个独立状态。与其余按钮保持同一外框间距与线宽，高对比下不紧贴内块。
         if focused {
             let mark = if p.high { p.ink } else { p.focus };
-            s.outline(
-                inset(rect, px(1)),
-                r + px(2),
-                if p.high {
-                    px(2) as f32
-                } else {
-                    1.2 * view().scale as f32
-                },
-                mark,
-            );
+            s.outline(rect, r + px(3), px(2) as f32, mark);
         }
         let h = s.height;
-        if selected {
-            s.solid([px(10), h / 2 - px(8), px(3), px(16)], px(1), ink);
-        }
         let offset = light.map_or(if pressed { px(1) } else { 0 }, |l| l.offset(px(1)));
+        if selected {
+            s.solid([px(10), h / 2 - px(8) + offset, px(3), px(16)], px(2), ink);
+        }
         let y = (h - px(20)) / 2 + offset;
         let icon = [px(23), y, px(20), px(20)];
         match id {
             groups::PAGE => s.mark(icon, Mark::Stack, ink),
             HOME => s.mark(icon, Mark::Window, ink),
             APPS => {
+                // 统一格距，避免 125% 等非整数缩放下横纵间隙出现 1 像素偏差。
+                let (ox, oy, step, cell) = (px(25), y + px(2), px(9), px(7));
                 for i in 0..4 {
-                    let rect = [px(25 + i % 2 * 9), y + px(2 + i / 2 * 9), px(7), px(7)];
+                    let rect = [ox + (i % 2) * step, oy + (i / 2) * step, cell, cell];
                     s.outline(rect, px(2), 1.35 * view().scale as f32, ink);
                 }
             }
@@ -198,7 +205,7 @@ impl Page {
         let (color, mark) = if !key_page::available() {
             (p.quiet, Mark::Minus)
         } else if !ACTIVE.get() && can_pause() {
-            (p.quiet, Mark::Pause)
+            (if p.high { p.quiet } else { PAUSED }, Mark::Pause)
         } else if BROAD.get() || ROWS.with_borrow(|rows| rows.iter().any(|r| r.enabled)) {
             (p.link, Mark::Check)
         } else {
@@ -206,7 +213,13 @@ impl Page {
         };
         let h = self.sheet.height;
         self.tag([px(24), (h - px(18)) / 2, px(18), px(18)], color, mark);
-        self.label(title, fonts()[0], [px(54), 0, px(98), h], p.ink, DT_LEFT);
+        self.label(
+            title,
+            fonts()[0],
+            [px(54), 0, self.sheet.width - px(58), h],
+            p.ink,
+            DT_LEFT,
+        );
     }
 
     pub(super) unsafe fn shortcuts(&mut self, dc: HDC) -> bool {
@@ -229,19 +242,22 @@ impl Page {
         if widest + left > w / 3 - px(8) {
             return false;
         }
+        let line = px(1).max(1);
         for (i, (action, keys)) in ["试调", "添加", "撤销"].into_iter().zip(names).enumerate()
         {
             // 对齐首尾，中间一组居中。快捷键长度变化时保持三个键帽同宽。
             let x = (w - widest - left) * i as i32 / 2;
             let rect = [x + left, (h - px(28)) / 2, widest, px(28)];
             self.label(action, fonts()[0], [x, 0, left, h], p.quiet, DT_LEFT);
-            self.sheet.frame(
-                rect,
-                px(6),
-                p.edge,
-                px(1),
-                if p.high { p.paper } else { 0xf6f9f8 },
-            );
+            if p.high {
+                self.sheet.frame(rect, px(6), p.edge, line, p.paper);
+            } else {
+                let [rx, ry, rw, rh] = rect;
+                self.sheet.solid([rx, ry + line, rw, rh], px(6), 0xd8e2e1);
+                self.sheet.solid(rect, px(6), p.edge);
+                self.sheet
+                    .plate(inset(rect, line), px(6) - line, 0xfbfdfd, 0xf2f6f5);
+            }
             self.label(&keys, small, rect, p.ink, DT_CENTER);
         }
         true

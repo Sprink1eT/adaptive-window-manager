@@ -18,7 +18,7 @@ impl Surface {
             top: y + (h - (250. * scale).round() as i32) / 2,
         };
         if groups {
-            illustration.group()
+            illustration.group(active)
         } else {
             illustration.fit(active)
         }
@@ -97,8 +97,8 @@ impl Illustration<'_> {
         }
     }
 
-    fn group(&mut self) {
-        // 三个矩形与上沿的三个便签逐一对应。示意图不用真实或虚构的程序名和计数。
+    fn group(&mut self, active: bool) {
+        // 三个矩形与上沿的三个便签逐一对应。未开启时收淡当前便签，与首页双态保持一致。
         self.window([91, 28, 211, 126], 0xf7ead0, 0xe2c082);
         self.window([34, 54, 211, 126], 0xd9e9fa, 0x9dbedb);
         self.window([69, 87, 211, 126], 0xffffff, 0xebf3f1);
@@ -112,11 +112,26 @@ impl Illustration<'_> {
             .shade(self.rect([125, 70, 133, 34]), r, self.px(8), 0.08);
         self.sheet
             .glass(self.rect([125, 67, 133, 34]), r, 0xffffff, 0.73);
-        self.fill([130, 72, 26, 24], 5, 0x608ec1);
-        self.fill([160, 72, 47, 24], 5, 0x167b73);
-        self.sheet
-            .mark(self.rect([174, 74, 19, 19]), Mark::Check, 0xffffff);
-        self.fill([211, 72, 26, 24], 5, 0xc48d3a);
+        self.fill(
+            [130, 72, 26, 24],
+            5,
+            if active { 0x608ec1 } else { 0x8eb1d4 },
+        );
+        self.fill(
+            [160, 72, 47, 24],
+            5,
+            if active { 0x167b73 } else { 0x698f8d },
+        );
+        self.sheet.mark(
+            self.rect([174, 74, 19, 19]),
+            if active { Mark::Check } else { Mark::Stack },
+            0xffffff,
+        );
+        self.fill(
+            [211, 72, 26, 24],
+            5,
+            if active { 0xc48d3a } else { 0xd4ae73 },
+        );
         for i in 0..3 {
             self.fill([241 + i * 5, 82, 3, 3], 1, 0x496462);
         }
@@ -130,16 +145,23 @@ mod tests {
     fn illustrations_fit_short_and_fractional_work_areas() {
         for (w, h) in [(174, 104), (348, 288), (435, 260), (609, 504)] {
             for groups in [false, true] {
-                let mut s = Surface::new(w + 4, h + 4, 0xffffff);
-                s.scene([2, 2, w, h], false, groups);
-                for i in 0..s.height {
-                    for j in 0..s.width {
-                        if !(2..h + 2).contains(&i) || !(2..w + 2).contains(&j) {
-                            assert_eq!(s.pixels[(i * s.width + j) as usize], 0xffffff);
+                for active in [false, true] {
+                    let mut s = Surface::new(w + 4, h + 4, 0xffffff);
+                    s.scene([2, 2, w, h], active, groups);
+                    for i in 0..s.height {
+                        for j in 0..s.width {
+                            if !(2..h + 2).contains(&i) || !(2..w + 2).contains(&j) {
+                                assert_eq!(s.pixels[(i * s.width + j) as usize], 0xffffff);
+                            }
                         }
                     }
                 }
             }
         }
+        let mut off = Surface::new(348, 288, 0xffffff);
+        let mut on = Surface::new(348, 288, 0xffffff);
+        off.scene([0, 0, 348, 288], false, true);
+        on.scene([0, 0, 348, 288], true, true);
+        assert_ne!(off.pixels, on.pixels);
     }
 }

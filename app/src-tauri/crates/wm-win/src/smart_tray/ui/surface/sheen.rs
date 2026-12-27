@@ -2,6 +2,13 @@
 use super::{material::edge, *};
 
 #[derive(Clone, Copy)]
+pub enum Tone {
+    Primary,
+    Light,
+    Danger,
+}
+
+#[derive(Clone, Copy)]
 pub struct Light {
     pub hover: f32,
     pub pressure: f32,
@@ -21,13 +28,13 @@ impl Light {
 }
 
 impl Surface {
-    pub fn sheen(&mut self, rect: Box4, radius: i32, light: Light, dark: bool) {
+    pub fn sheen(&mut self, rect: Box4, radius: i32, light: Light, tone: Tone) {
         let [x, y, w, h] = rect;
         if w <= 0 || h <= 0 {
             return;
         }
         let [u, v] = light.point;
-        let r = radius.max(1) as f32;
+        let r = (radius as f32).min(w.min(h) as f32 * 0.5).max(1.);
         let down = light.pressure.max(0.);
         let spring = (-light.pressure * 12.).clamp(0., 1.);
         let amount = light.hover.max(down).max(spring * 0.38);
@@ -52,16 +59,22 @@ impl Surface {
                 let rim = (1. - d / r).clamp(0., 1.).powi(2);
                 let glint = spot * (1. - down * 0.45) * (1. + spring * 0.36);
                 let p = &mut self.pixels[(j * self.width + i) as usize];
-                let mut color = if dark {
+                let (glow, depth, press_weight) = match tone {
                     // 把强反光留在边缘，限制深色按钮文字下方的最高亮度。
-                    blend(*p, 0x89ebdf, (0.028 + glint * 0.13).min(0.16))
-                } else {
-                    blend(*p, 0x60b5ab, 0.055 + glint * 0.16)
+                    Tone::Primary => (0x89ebdf, 0x144946, 0.46),
+                    Tone::Light => (0x60b5ab, 0x144946, 0.085),
+                    // 退出与移除按钮用暖红微光，避免红字压在青色反光上产生色相打架。
+                    Tone::Danger => (0xd97378, 0x6e1d22, 0.095),
+                };
+                let mut color = match tone {
+                    Tone::Primary => blend(*p, glow, (0.028 + glint * 0.13).min(0.16)),
+                    Tone::Light => blend(*p, glow, 0.055 + glint * 0.16),
+                    Tone::Danger => blend(*p, glow, 0.045 + glint * 0.13),
                 };
                 color = blend(
                     color,
-                    0x144946,
-                    (if dark { 0.46 } else { 0.085 }) * down + rim * (1. - facing) * 0.21,
+                    depth,
+                    press_weight * down + rim * (1. - facing) * 0.21,
                 );
                 color = blend(
                     color,
@@ -89,7 +102,7 @@ mod tests {
                     pressure: 0.,
                     point: [x, 0.5],
                 },
-                true,
+                Tone::Primary,
             );
             s.pixels
         };
@@ -115,10 +128,11 @@ mod tests {
             };
             linear(16) * 0.2126 + linear(8) * 0.7152 + linear(0) * 0.0722
         };
-        // 主按钮渐变最亮的一端、浅色预设的选中底板，光源正好在文字下面。
-        for (background, ink, dark) in [
-            (blend(0x06655d, 0xffffff, 0.055), 0xffffff, true),
-            (0xe0f0ed, 0x06655d, false),
+        // 主按钮渐变最亮的一端、浅色预设的选中底板与危险操作按钮，光源正好在文字下面。
+        for (background, ink, tone) in [
+            (blend(0x06655d, 0xffffff, 0.055), 0xffffff, Tone::Primary),
+            (0xe0f0ed, 0x06655d, Tone::Light),
+            (0xffffff, 0xa72c33, Tone::Danger),
         ] {
             for pressure in [-0.08, 0., 0.5, 1.] {
                 let mut s = Surface::new(48, 32, background);
@@ -130,12 +144,26 @@ mod tests {
                         pressure,
                         point: [0.5, 0.5],
                     },
-                    dark,
+                    tone,
                 );
                 let a = luminance(s.pixels[16 * 48 + 24]);
                 let b = luminance(ink);
                 assert!((a.max(b) + 0.05) / (a.min(b) + 0.05) >= 4.5);
             }
         }
+        // 危险态反光应偏暖红，不混入青绿主色。
+        let mut danger = Surface::new(48, 32, 0xffffff);
+        danger.sheen(
+            [0, 0, 48, 32],
+            7,
+            Light {
+                hover: 1.,
+                pressure: 0.,
+                point: [0.5, 0.5],
+            },
+            Tone::Danger,
+        );
+        let center = danger.pixels[16 * 48 + 24];
+        assert!(((center >> 16) & 255) > ((center >> 8) & 255));
     }
 }

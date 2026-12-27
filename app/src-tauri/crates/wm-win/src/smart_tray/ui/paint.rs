@@ -5,7 +5,7 @@ mod widgets;
 
 use super::{
     layout::{fonts, view},
-    surface::{blend, inset, Box4, Color, Mark, Surface},
+    surface::{blend, inset, Box4, Color, Mark, Surface, Tone},
     *,
 };
 use windows::Win32::{
@@ -19,6 +19,8 @@ use windows::Win32::{
     },
 };
 
+const PAUSED: Color = 0x8a5e2d;
+
 #[derive(Copy, Clone)]
 struct Palette {
     paper: Color,
@@ -28,6 +30,7 @@ struct Palette {
     edge: Color,
     focus: Color,
     link: Color,
+    danger: Color,
     on: Color,
     disabled: Color,
     high: bool,
@@ -42,6 +45,7 @@ const LIGHT: Palette = Palette {
     edge: 0xd1dcdb,
     focus: 0x126960,
     link: 0x06655d,
+    danger: 0xa72c33,
     on: 0xffffff,
     disabled: 0x798886,
     high: false,
@@ -82,6 +86,7 @@ pub(super) unsafe fn theme() {
             edge: ink,
             focus: sys(COLOR_HIGHLIGHT),
             link: ink,
+            danger: ink,
             on: sys(COLOR_HIGHLIGHTTEXT),
             disabled: sys(COLOR_GRAYTEXT),
             high: true,
@@ -223,8 +228,14 @@ unsafe extern "system" fn child(
                 };
                 if TrackMouseEvent(&mut track).is_ok() {
                     let (old, _) = HOT.replace((id, hit));
-                    if old != id {
-                        motion::pointer(hwnd, old, None);
+                    if old != 0 && old != id {
+                        // 快速滑过相邻控件时，新控件的 WM_MOUSEMOVE 可能早于旧控件的 WM_MOUSELEAVE。
+                        if let Ok(other) =
+                            GetParent(hwnd).and_then(|parent| GetDlgItem(parent, old))
+                        {
+                            motion::pointer(other, old, None);
+                            invalidate(other, old);
+                        }
                     }
                     invalidate(hwnd, id);
                 }

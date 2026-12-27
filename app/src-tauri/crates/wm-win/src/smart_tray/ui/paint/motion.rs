@@ -39,6 +39,10 @@ fn supports(id: i32) -> bool {
             | ADD
             | ALL
             | groups::SWITCH
+            | USE_TRIAL
+            | ITEM
+            | REMOVE
+            | key_page::BACK
             | key_page::SAVE
             | key_page::NUMBERS
             | key_page::LETTERS
@@ -108,20 +112,22 @@ unsafe fn change(
     changed
 }
 
-// 原生按钮在捕获鼠标期间也会收到框外坐标。此时不得重新登记悬停。
+// 原生控件在捕获鼠标期间也会收到框外坐标。所有子控件都须先核对客户区与可用态，避免移出后悬停粘住。
 pub(super) unsafe fn position(ctrl: HWND, id: i32, l: LPARAM) -> Option<[f32; 2]> {
-    if !supports(id) {
-        return Some([0.5, 0.5]);
-    }
     let mut r = RECT::default();
     let (x, y) = (l.0 as i16 as i32, (l.0 >> 16) as i16 as i32);
     if GetClientRect(ctrl, &mut r).is_err()
+        || r.right <= 0
+        || r.bottom <= 0
         || !(0..r.right).contains(&x)
         || !(0..r.bottom).contains(&y)
         || !IsWindowEnabled(ctrl).as_bool()
         || !IsWindowVisible(ctrl).as_bool()
     {
         return None;
+    }
+    if !supports(id) {
+        return Some([0.5, 0.5]);
     }
     Some([x as f32 / r.right as f32, y as f32 / r.bottom as f32])
 }

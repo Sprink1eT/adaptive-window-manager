@@ -3,6 +3,8 @@ use super::*;
 
 // 有符号内距与外法线。直边向内偏移后，圆角半径减去同样的内距，保持同心。
 pub(super) fn edge([x, y, w, h]: Box4, r: f32, i: i32, j: i32) -> [f32; 3] {
+    // 奇数物理像素（如 125% 缩放下的圆框）可能传入略大于半边的半径，先钳位避免角部挤扁。
+    let r = r.min(w.min(h) as f32 * 0.5).max(0.);
     let u = (i - x) as f32 + 0.5 - w as f32 * 0.5;
     let v = (j - y) as f32 + 0.5 - h as f32 * 0.5;
     let a = u.abs() - w as f32 * 0.5 + r;
@@ -19,6 +21,9 @@ pub(super) fn edge([x, y, w, h]: Box4, r: f32, i: i32, j: i32) -> [f32; 3] {
 
 impl Surface {
     pub fn shade(&mut self, rect: Box4, radius: i32, spread: i32, opacity: f32) {
+        if rect[2] <= 0 || rect[3] <= 0 || opacity <= 0. {
+            return;
+        }
         let [x, y, w, h] = inset(rect, -spread);
         for j in y.max(0)..(y + h).min(self.height) {
             for i in x.max(0)..(x + w).min(self.width) {
@@ -33,6 +38,9 @@ impl Surface {
     // 只覆盖几何边界，焦点线不抹去玻璃下的局部颜色。
     pub fn outline(&mut self, rect: Box4, radius: i32, width: f32, ink: Color) {
         let [x, y, w, h] = rect;
+        if w <= 0 || h <= 0 || width <= 0. {
+            return;
+        }
         for j in y.max(0)..(y + h).min(self.height) {
             for i in x.max(0)..(x + w).min(self.width) {
                 let d = edge(rect, radius as f32, i, j)[0];
@@ -108,5 +116,24 @@ mod tests {
         assert_eq!(s.pixels[24 * 64 + 3], before[24 * 64 + 3]);
         assert_eq!(s.pixels[24 * 64 + 32], 0xffffff);
         assert_eq!(s.pixels[4 * 64 + 4], before[4 * 64 + 4]);
+    }
+
+    #[test]
+    fn oversized_radius_stays_circular_on_odd_pixel_sizes_and_empty_shade_is_noop() {
+        // 125% 缩放下 16 DIP 图标对应 19×19 物理像素，半径 10 超过半边 9.5 时仍应保持正圆对称。
+        let mut s = Surface::new(19, 19, 0xffffff);
+        s.outline([0, 0, 19, 19], 10, 1.875, 0x06655d);
+        assert_eq!(s.pixels[9], 0x06655d);
+        assert_eq!(s.pixels[9 * 19], 0x06655d);
+        assert_eq!(s.pixels[9 * 19 + 9], 0xffffff);
+        for j in 0..19 {
+            for i in 0..19 {
+                assert_eq!(s.pixels[j * 19 + i], s.pixels[i * 19 + j]);
+                assert_eq!(s.pixels[j * 19 + i], s.pixels[j * 19 + (18 - i)]);
+            }
+        }
+        let mut empty = Surface::new(16, 16, 0xffffff);
+        empty.shade([4, 4, 0, 8], 4, 4, 0.2);
+        assert!(empty.pixels.iter().all(|&p| p == 0xffffff));
     }
 }

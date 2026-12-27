@@ -90,6 +90,10 @@ fn start(hwnd: HWND) -> Result<Session, &'static str> {
     })
 }
 
+pub(super) fn active() -> bool {
+    SESSION.with_borrow(|s| s.as_ref().is_some_and(|s| !s.stop.load(Ordering::Acquire)))
+}
+
 pub(super) fn stop() -> bool {
     SESSION.with_borrow(|s| {
         s.as_ref().is_some_and(|s| {
@@ -112,6 +116,8 @@ unsafe fn display(hwnd: HWND, status: &str, label: &str, enabled: bool) {
     if let Ok(button) = GetDlgItem(hwnd, SWITCH) {
         let _ = EnableWindow(button, enabled);
     }
+    // 同步刷新编组示意图与主按钮层次，不依赖切页重绘。
+    let _ = InvalidateRect(hwnd, None, false);
 }
 
 pub(super) unsafe fn toggle(hwnd: HWND) {

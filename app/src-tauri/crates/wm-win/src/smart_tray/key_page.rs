@@ -24,6 +24,7 @@ pub(super) const SUMMARY: i32 = 4;
 pub const OPEN: i32 = 209;
 thread_local! {
     static PRESET:Cell<Option<i32>>=const{Cell::new(None)};
+    static ERROR:Cell<bool>=const{Cell::new(false)};
     static REG:RefCell<Option<Shortcuts>>=const{RefCell::new(None)};
 }
 fn active() -> Option<Profile> {
@@ -31,6 +32,9 @@ fn active() -> Option<Profile> {
 }
 pub fn available() -> bool {
     active().is_some()
+}
+pub(super) fn has_error() -> bool {
+    ERROR.get()
 }
 pub fn action(id: i32, stamp: usize) -> Option<usize> {
     REG.with_borrow(|s| s.as_ref()?.action(id, stamp))
@@ -73,6 +77,15 @@ unsafe fn draft(hwnd: HWND) -> Result<Profile, String> {
 unsafe fn fill(hwnd: HWND, profile: Profile) {
     for (id, label) in FIELDS.into_iter().zip(keys::names(profile)) {
         text(hwnd, id, &label);
+    }
+}
+unsafe fn status(hwnd: HWND, msg: &str, error: bool) {
+    let changed = ERROR.replace(error) != error;
+    text(hwnd, STATUS, msg);
+    if changed {
+        if let Ok(ctrl) = GetDlgItem(hwnd, STATUS) {
+            let _ = InvalidateRect(ctrl, None, false);
+        }
     }
 }
 pub(super) fn names() -> Option<[String; 3]> {
@@ -128,7 +141,7 @@ pub(super) unsafe fn edited(hwnd: HWND) {
             }
         }
     }
-    text(hwnd, STATUS, draft_status(profile, active()));
+    status(hwnd, draft_status(profile, active()), false);
 }
 
 fn draft_status(draft: Option<Profile>, live: Option<Profile>) -> &'static str {
@@ -136,6 +149,14 @@ fn draft_status(draft: Option<Profile>, live: Option<Profile>) -> &'static str {
         None => "快捷键尚未启用。返回时保留草稿，保存后生效。",
         Some(profile) if Some(profile) == draft => "当前组合已生效。",
         Some(_) => "更改尚未保存。返回会放弃更改。",
+    }
+}
+
+fn preset_status(preset: Profile, live: Option<Profile>) -> &'static str {
+    if live == Some(preset) {
+        "当前组合已生效。"
+    } else {
+        "已填入预设，点击「保存并启用」后切换。"
     }
 }
 
@@ -149,7 +170,7 @@ pub unsafe fn setup(hwnd: HWND) {
     summary(hwnd);
     page(hwnd, result.is_err());
     if let Err(e) = result {
-        text(hwnd, STATUS, &e);
+        status(hwnd, &e, true);
     }
 }
 
@@ -158,7 +179,7 @@ pub unsafe fn command(hwnd: HWND, id: i32) {
         OPEN => {
             if let Some(p) = active() {
                 fill(hwnd, p);
-                text(hwnd, STATUS, "当前已生效。返回会放弃未保存的更改。");
+                status(hwnd, "当前已生效。返回会放弃未保存的更改。", false);
             }
             page(hwnd, true);
         }
@@ -166,7 +187,7 @@ pub unsafe fn command(hwnd: HWND, id: i32) {
         NUMBERS | LETTERS => {
             if let Ok(p) = keys::parse(PRESETS[usize::from(id == LETTERS)]) {
                 fill(hwnd, p);
-                text(hwnd, STATUS, "已填入预设，点击「保存并启用」后切换。");
+                status(hwnd, preset_status(p, active()), false);
             }
         }
         SAVE => {
@@ -184,6 +205,7 @@ pub unsafe fn command(hwnd: HWND, id: i32) {
             super::ui::badge(hwnd);
             match result {
                 Ok(()) => {
+                    ERROR.set(false);
                     page(hwnd, false);
                     text(
                         hwnd,
@@ -191,7 +213,7 @@ pub unsafe fn command(hwnd: HWND, id: i32) {
                         "快捷键已保存。切换到普通窗口后即可试调，无需先添加应用。",
                     );
                 }
-                Err(e) => text(hwnd, STATUS, &e),
+                Err(e) => status(hwnd, &e, true),
             }
         }
         _ => {}
@@ -210,5 +232,7 @@ mod tests {
         assert!(draft_status(first, None).contains("保留草稿"));
         assert!(draft_status(second, first).contains("放弃"));
         assert!(draft_status(first, first).contains("已生效"));
+        assert!(preset_status(first.unwrap(), first).contains("已生效"));
+        assert!(preset_status(second.unwrap(), first).contains("保存并启用"));
     }
 }
