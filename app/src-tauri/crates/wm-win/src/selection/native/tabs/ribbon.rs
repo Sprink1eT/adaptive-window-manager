@@ -41,7 +41,10 @@ pub(super) struct Ribbon {
     pub cross: Span,
     pub radius: i32,
     pub selected: Option<usize>,
-    pub center: i32,
+    /// 改向时接续上帧的小数位置，不从目标序号重起。
+    pub number: f32,
+    normal: i32,
+    extra: i32,
     pub line: bool,
     pub unit: i32,
 }
@@ -83,7 +86,9 @@ impl Ribbon {
             lo += span + gap;
         }
         Self {
-            center: selected.map_or(0, |i| blocks[i].mid()),
+            number: selected.map_or(0., |i| (i + 1) as f32),
+            normal: width,
+            extra: room - width * count as i32,
             blocks,
             edge,
             menu,
@@ -109,40 +114,56 @@ impl Ribbon {
         (self.coverage(self.blocks[i], along, cross) >= 0.5).then_some(Hit::Member(i))
     }
 
+    /// 高光跟着实际展开量走。中途改向时，旧块收起、新块浮起都从原帧接续。
+    pub fn lift(&self, span: Span) -> f32 {
+        if self.selected.is_none() || self.extra == 0 {
+            return 0.;
+        }
+        ((span.hi - span.lo - self.normal) as f32 / self.extra as f32).clamp(0., 1.)
+    }
+
     /// 圆角只在四角求距离。亮边和命中都不扩大实际可见的矩形。
     pub fn coverage(&self, span: Span, along: i32, cross: i32) -> f32 {
+        (self.inset(span, along, cross) + 0.5).clamp(0., 1.)
+    }
+    pub fn inset(&self, span: Span, along: i32, cross: i32) -> f32 {
         let r = self.radius.min((span.hi - span.lo) / 2);
         let u = (along - span.lo).min(span.hi - 1 - along);
         let v = (cross - self.cross.lo).min(self.cross.hi - 1 - cross);
         if u >= r || v >= r {
-            return 1.;
+            return u.min(v) as f32 + 0.5;
         }
         let a = (r - u) as f32 - 0.5;
         let b = (r - v) as f32 - 0.5;
-        (r as f32 + 0.5 - (a * a + b * b).sqrt()).clamp(0., 1.)
+        r as f32 - (a * a + b * b).sqrt()
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Transition {
     pub start: u64,
     pub from: Ribbon,
 }
 impl Transition {
     pub const DURATION: u64 = 220;
-    /// 中途改向以实际显示的宽度为起点。读数沿两块中心移动，不绘制两套读数。
-    pub fn frame(&self, end: &Ribbon, elapsed: u64) -> (Ribbon, f32) {
-        let step = 1.
-            - (1. - elapsed as f32 / Self::DURATION as f32)
-                .clamp(0., 1.)
-                .powi(3);
+    /// 先让新色块展开，再在块内卷动序号。滚动比色块稍晚起步，以免数字在旧块里翻完。
+    pub fn frame(&self, end: &Ribbon, elapsed: u64) -> Ribbon {
+        if elapsed >= Self::DURATION {
+            return end.clone();
+        }
+        // 短起步、平缓停下，保证首帧就是上次实际提交的画面。
+        let t = elapsed as f32 / Self::DURATION as f32;
+        let step = t * t * (6. - 8. * t + 3. * t * t);
         let mix = |a: i32, b: i32| a + ((b - a) as f32 * step).round() as i32;
         let mut frame = end.clone();
-        frame.center = mix(self.from.center, end.center);
+        let roll = (t * 1.4 - 0.4).max(0.);
+        frame.number =
+            self.from.number + (end.number - self.from.number) * roll * roll * (3. - 2. * roll);
         for (block, prev) in frame.blocks.iter_mut().zip(&self.from.blocks) {
             block.lo = mix(prev.lo, block.lo);
             block.hi = mix(prev.hi, block.hi);
         }
-        (frame, step)
+        frame
     }
 }
 
@@ -161,7 +182,7 @@ mod tests {
                 let end = strip(n - 1);
                 assert!(end.blocks[n - 1].hi - end.blocks[n - 1].lo >= 36);
                 for t in [0, 24, 65, 180, Transition::DURATION] {
-                    let (r, _) = change.frame(&end, t);
+                    let r = change.frame(&end, t);
                     let hit = |a, c| {
                         if edge.vertical() {
                             r.hit(c, a)
