@@ -64,7 +64,7 @@
         "canUndo": false,
         "phase": "retry_required",
         "historyDepth": 3,
-        "activeItemCount": 1,
+        "activeItemCount": 0,
         "failedCount": 1,
         "lastFailure": { "windowId": "win-0001", "reasonCode": "window_not_found" }
       }
@@ -199,7 +199,7 @@
         "canUndo": false,
         "phase": "retry_required",
         "historyDepth": 3,
-        "activeItemCount": 1,
+        "activeItemCount": 0,
         "failedCount": 1,
         "lastFailure": { "windowId": "win-0001", "reasonCode": "window_not_found" }
       },
@@ -369,6 +369,18 @@
         "phase": "running",
         "detailCode": "Probing Detail!",
         "changedAtMs": 1760000000000
+      }
+    },
+    {
+      "name": "undo-retry-required-with-active-items",
+      "kind": "undoState",
+      "value": {
+        "canUndo": false,
+        "phase": "retry_required",
+        "historyDepth": 3,
+        "activeItemCount": 1,
+        "failedCount": 1,
+        "lastFailure": { "windowId": "win-0001", "reasonCode": "window_not_found" }
       }
     },
     {

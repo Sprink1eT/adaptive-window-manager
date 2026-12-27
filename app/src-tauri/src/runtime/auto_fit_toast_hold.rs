@@ -99,7 +99,7 @@ impl AutoFitToastService {
         effects: &mut ToastEffects,
     ) -> SetAutoFitToastHoldResponse {
         let snapshot = self.record(toast_id).snapshot.clone();
-        let cap = snapshot.issued_at_ms + AUTO_FIT_HARD_CAP_MS;
+        let cap = snapshot.issued_at_ms.saturating_add(AUTO_FIT_HARD_CAP_MS);
         let due = now_ms >= snapshot.expires_at_ms.unwrap_or(u64::MAX);
         if due {
             return self.expire_for_hold(toast_id, now_ms, effects);
@@ -164,7 +164,7 @@ impl AutoFitToastService {
                 toast: Some(snapshot.clone()),
             };
         }
-        let new_expires = (now_ms + AUTO_FIT_RELEASE_GRACE_MS).min(cap);
+        let new_expires = now_ms.saturating_add(AUTO_FIT_RELEASE_GRACE_MS).min(cap);
         let updated = self.mutate_hold_state(toast_id, false, new_expires, now_ms, effects);
         SetAutoFitToastHoldResponse {
             result: AutoFitHoldResult::Released,

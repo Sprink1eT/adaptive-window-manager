@@ -24,6 +24,7 @@ pub mod logging;
 pub mod probe_diag;
 pub mod production;
 pub mod store_port;
+mod toast_timer;
 pub mod toast_window;
 pub mod tray_bridge;
 pub use auto_fit_toast_ipc::launch_args_have_autostart;
@@ -105,6 +106,7 @@ struct AppRuntimeInner<B: WindowBackend, S: StorePort> {
     handle_emitter: Option<Arc<AppHandleEmitter>>,
     dispatcher: Arc<DemoDispatcher>,
     auto_fit: Arc<auto_fit::AutoFitState>,
+    toast_timer: toast_timer::ToastTimer,
     tray_state: Mutex<tray_bridge::TrayState>, // 暂停标志与刷新回调同锁（见 tray_bridge）
     demo_worker: Mutex<Option<std::thread::JoinHandle<()>>>,
     started: Mutex<bool>,
@@ -200,6 +202,7 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
                 )),
                 #[cfg(not(windows))]
                 auto_fit: Arc::new(auto_fit::AutoFitState::new()),
+                toast_timer: toast_timer::ToastTimer::default(),
                 tray_state: Mutex::new(tray_bridge::TrayState::default()),
                 demo_worker: Mutex::new(None),
                 started: Mutex::new(false),
@@ -351,6 +354,7 @@ impl<B: WindowBackend, S: StorePort> AppRuntime<B, S> {
                 .unwrap_or_else(|e| e.into_inner());
             self.change_auto_fit_locked(false);
         }
+        self.inner.toast_timer.stop();
         self.stop_auto_fit_local();
         self.inner.dispatcher.stop();
         let worker = self

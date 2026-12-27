@@ -105,7 +105,7 @@ function defaultUndoState(): UndoState {
     canUndo: false,
     phase: "retry_required",
     historyDepth: 3,
-    activeItemCount: 1,
+    activeItemCount: 0,
     failedCount: 1,
     lastFailure: { windowId: "win-0001", reasonCode: "window_not_found" },
   };

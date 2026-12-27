@@ -4,7 +4,7 @@
 // 这里也不给任何元素设 autoFocus。按钮仍是普通 <button>，用户自己 Tab 过来时可用键盘操作。
 // 叠放（ADR 0011 第 3 节）：较早的提示在上、当前一轮在下；较早的普通提示只写“已有新的适配”，
 // 无按钮、不响应悬停；较早的失败提示保留“打开适窗”。只有当前一轮的卡片带 role="status"。
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import {
   isToastSurfaceEmpty,
@@ -47,6 +47,8 @@ function usePresence(
     view.kind === "hidden" &&
     exitMs > 0 &&
     lastVisible !== null &&
+    // “已撤销”由控制器负责停留和淡出，收到 hidden 时已经退场完毕。
+    lastVisible.kind !== "undone" &&
     !retained.some((item) => item.toastId === lastVisible.toastId);
 
   useEffect(() => {
@@ -69,28 +71,28 @@ function usePresence(
  * 只在数值变化时回调，空面回调 null。
  */
 function useContentHeight(
-  visible: boolean,
+  cardKeys: string,
   onContentHeight: ((height: number | null) => void) | undefined,
   measureStack: (stack: HTMLElement) => number | null,
 ) {
   const stackRef = useRef<HTMLDivElement | null>(null);
   const last = useRef<number | null | undefined>(undefined);
 
-  // 不带依赖：每次渲染后都量一次（卡片增减、失败说明出现、双卡压缩留白都会改变高度）。
-  useLayoutEffect(() => {
-    if (onContentHeight === undefined) {
-      return undefined;
-    }
+  const measure = useCallback(() => {
+    if (onContentHeight === undefined) return;
     const stack = stackRef.current;
-    const measure = () => {
-      const height = visible && stack !== null ? measureStack(stack) : null;
-      if (last.current !== height) {
-        last.current = height;
-        onContentHeight(height);
-      }
-    };
-    measure();
-    if (stack === null || typeof ResizeObserver !== "function") {
+    const height = stack === null ? null : measureStack(stack);
+    if (last.current !== height) {
+      last.current = height;
+      onContentHeight(height);
+    }
+  }, [onContentHeight, measureStack]);
+
+  // 文字或状态变化后仍立即测量，但只在实际卡片节点更换时重新观察。
+  useLayoutEffect(measure);
+  useLayoutEffect(() => {
+    const stack = stackRef.current;
+    if (!onContentHeight || stack === null || typeof ResizeObserver !== "function") {
       return undefined;
     }
     const observer = new ResizeObserver(measure);
@@ -98,7 +100,7 @@ function useContentHeight(
       observer.observe(card);
     }
     return () => observer.disconnect();
-  });
+  }, [cardKeys, measure, onContentHeight]);
 
   return stackRef;
 }
@@ -111,17 +113,16 @@ export function ToastView({
   onContentHeight,
   measureStack = measureToastStack,
 }: ToastViewProps) {
-  const subscribe = (listener: () => void) => controller.subscribe(listener);
-  const view = useSyncExternalStore(subscribe, () => controller.view());
-  const synced = useSyncExternalStore(subscribe, () => controller.isSynced());
-  const retained = useSyncExternalStore(subscribe, () => controller.retainedViews());
+  const subscribe = useCallback((listener: () => void) => controller.subscribe(listener), [controller]);
+  const { view, synced, retained } = useSyncExternalStore(subscribe, controller.snapshot);
   const { shown, exiting } = usePresence(view, retained, exitMs, setTimer);
   // 退场动画期间 shown 仍是上一帧，动画结束且没有保留的旧提示才算全部消失。
   const visible = !isToastSurfaceEmpty(shown, retained);
 
   // 只在拿到后端权威结果后报告：订阅或首次拉取失败时的“空”不是真的没有提示，
   // 不能让宿主把后端以不激活方式显示的窗口藏掉（PR #180 第二轮复审 1）。
-  const stackRef = useContentHeight(visible, onContentHeight, measureStack);
+  const cardKeys = JSON.stringify([retained.map((card) => card.toastId), shown.kind === "hidden" ? null : shown.toastId]);
+  const stackRef = useContentHeight(cardKeys, onContentHeight, measureStack);
 
   const reported = useRef<boolean | null>(null);
   useEffect(() => {
@@ -136,7 +137,7 @@ export function ToastView({
   }
 
   return (
-    <div className="toast-stack" ref={stackRef}>
+    <div className="toast-stack" ref={stackRef} data-motion={exitMs === 0 ? "reduce" : undefined}>
       {retained.map((item) => (
         <RetainedCard key={item.toastId} item={item} controller={controller} />
       ))}
@@ -188,8 +189,8 @@ function CurrentCard({
       data-leaving={leaving ? "true" : undefined}
       role="status"
       aria-live="polite"
-      onPointerEnter={() => controller.pointerEnter()}
-      onPointerLeave={() => controller.pointerLeave()}
+      onPointerEnter={leaving ? undefined : () => controller.pointerEnter()}
+      onPointerLeave={leaving ? undefined : () => controller.pointerLeave()}
     >
       {shown.kind === "shown" && (
         <>
@@ -224,7 +225,7 @@ function CurrentCard({
           <button
             type="button"
             className="button button--secondary"
-            disabled={shown.openPending}
+            disabled={exiting || shown.openPending}
             onClick={() => controller.clickOpenMain()}
           >
             {TOAST_TEXT.openMain}

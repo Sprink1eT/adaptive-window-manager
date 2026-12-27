@@ -107,7 +107,10 @@ fn validate_toast(snapshot: &AutoFitToastSnapshot) -> Result<(), String> {
     }
     match snapshot.expires_at_ms {
         Some(expires) => {
-            let cap = snapshot.issued_at_ms + AUTO_FIT_HARD_CAP_MS;
+            let cap = snapshot
+                .issued_at_ms
+                .checked_add(AUTO_FIT_HARD_CAP_MS)
+                .ok_or_else(|| "issuedAtMs bounds".to_owned())?;
             if expires <= snapshot.issued_at_ms || expires > cap {
                 return Err("expiresAtMs bounds".to_owned());
             }

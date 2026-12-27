@@ -171,7 +171,7 @@ export function parseUndoState(value: unknown, field = "undoState"): UndoState {
   if (inRetry !== (state.lastFailure !== null)) {
     fail(`${field}.lastFailure`);
   }
-  if (state.phase === "idle" && state.activeItemCount !== 0) {
+  if ((state.phase === "idle" || inRetry) && state.activeItemCount !== 0) {
     fail(`${field}.activeItemCount`);
   }
   if (state.canUndo && (state.phase !== "idle" || state.historyDepth === 0)) {

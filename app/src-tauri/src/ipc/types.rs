@@ -312,7 +312,7 @@ pub struct UndoState {
 
 impl UndoState {
     /// 相位不变量（两端校验器同源）：失败集只在 retry_required 出现，
-    /// 非 idle 不能撤销，idle 没有活跃项。
+    /// 非 idle 不能撤销，idle 和 retry_required 没有活跃项。
     #[allow(dead_code)]
     pub fn validate(&self) -> Result<(), IpcError> {
         let in_retry = self.phase == UndoPhase::RetryRequired;
@@ -328,10 +328,14 @@ impl UndoState {
                 "last_failure_phase_mismatch",
             ));
         }
-        if self.phase == UndoPhase::Idle && self.active_item_count != 0 {
+        if (self.phase == UndoPhase::Idle || in_retry) && self.active_item_count != 0 {
             return Err(IpcError::invalid_argument(
                 "activeItemCount",
-                "idle_active_items",
+                if in_retry {
+                    "retry_active_items"
+                } else {
+                    "idle_active_items"
+                },
             ));
         }
         if self.can_undo && (self.phase != UndoPhase::Idle || self.history_depth == 0) {

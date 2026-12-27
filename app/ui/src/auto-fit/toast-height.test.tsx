@@ -168,7 +168,8 @@ describe("高度专用重拉（stale_state 之后）", () => {
         return Promise.resolve(() => undefined);
       },
     };
-    const controller = new AutoFitToastController({ client, onError: () => undefined });
+    const clock = new ManualClock(ISSUED);
+    const controller = new AutoFitToastController({ client, now: clock.now, setTimer: clock.setTimer });
     return { controller, queued, push: (toast: AutoFitToastSnapshot) => push?.(toast) };
   }
 
@@ -177,6 +178,44 @@ describe("高度专用重拉（stale_state 之后）", () => {
     toastId: "toast-2",
     toastSeq: 2,
     undoToken: "undo-token-toast-2",
+  });
+
+  it("旧卡与新会话首推同名时，错会话仍触发可信补拉，连续退役的会话都不能靠推送复活", async () => {
+    const { controller, queued, push } = pulls({ toast: sampleToast(), surfaceEpoch: EPOCH });
+    await controller.start();
+    push(nextRound());
+    expect(controller.retainedViews()[0].toastId).toBe("toast-1");
+    const newer = { ...sampleToast(), sessionId: "session-2" };
+    const sync = controller.repullForHeight();
+    push(newer);
+    queued[0]({ toast: null, surfaceEpoch: NEW_EPOCH });
+    await flush();
+    expect(queued).toHaveLength(2);
+    queued[1]({ toast: newer, surfaceEpoch: NEW_EPOCH });
+    await sync;
+    expect(controller.heightBaseline()).toMatchObject({ sessionId: "session-2", lastToastSeq: 1 });
+    expect(controller.retainedViews()).toHaveLength(0);
+    const empty = controller.repullForHeight();
+    queued[2]({ toast: null, surfaceEpoch: NEW_EPOCH });
+    await empty;
+    push(sampleToast());
+    push(newer);
+    expect(controller.heightBaseline()).toBeNull();
+    controller.dispose();
+  });
+
+  it("当前轮也在保留栈时，重复推送唤醒重测，更高修订推进水位，低修订不回退", async () => {
+    const { controller, push } = pulls({ toast: sampleToast(), surfaceEpoch: EPOCH });
+    await controller.start();
+    const superseded = { ...sampleToast(), phase: "superseded" as const, revision: 2 };
+    push(superseded);
+    push(superseded);
+    expect(controller.heightBaseline()).toMatchObject({ lastRevision: 2, wake: 2 });
+    push({ ...superseded, revision: 3 });
+    push(superseded);
+    expect(controller.heightBaseline()).toMatchObject({ lastRevision: 3, wake: 3 });
+    expect(controller.retainedViews()).toHaveLength(1);
+    controller.dispose();
   });
 
   it("无更新的可信 null：新文档代次下没有快照，不拿旧会话水位去报", async () => {

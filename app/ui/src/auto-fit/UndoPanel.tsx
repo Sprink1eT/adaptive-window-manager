@@ -10,7 +10,7 @@
 //   每次命令结束后再拉一次，以后端当前状态收尾。
 // - restoring 是“正在撤销”（首次撤销与重试都可能进入），不是失败：标题与正文分开写，按钮暂不可点；
 //   后端因恢复进行中回 busy 也不算失败。
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 
 import type { IpcError, UndoState } from "../ipc/types";
 import { UNDO_PANEL_TEXT } from "./texts";
@@ -20,50 +20,50 @@ export function UndoPanel({ actions }: { actions: MainUndoActions }) {
   const [undoState, setUndoState] = useState<UndoState | null>(null);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
-  /** 收到推送的次数；结果到达时若此数已变，说明推送更新，结果作废。 */
-  const pushCount = useRef(0);
-  const mounted = useRef(true);
+  const current = useRef<{ pushCount: number; pull: () => void } | null>(null);
 
-  /** 拉取当前状态，期间没有新推送才采用。 */
-  const pull = useRef<() => void>(() => undefined);
-  pull.current = () => {
-    const seen = pushCount.current;
-    actions.getUndoState().then(
-      (state) => {
-        if (mounted.current && pushCount.current === seen) {
-          setUndoState(state);
-        }
+  useLayoutEffect(() => {
+    // 每次订阅都有独立身份。即使切回同一个客户端，旧请求也不能回写或触发补拉。
+    const source = {
+      pushCount: 0,
+      pull() {
+        const seen = source.pushCount;
+        actions.getUndoState().then(
+          (state) => {
+            if (current.current === source && source.pushCount === seen) {
+              setUndoState(state);
+            }
+          },
+          () => undefined,
+        );
       },
-      () => {
-        // 读不到撤销状态时保持现状，不猜。
-      },
-    );
-  };
-
-  useEffect(() => {
-    mounted.current = true;
+    };
+    current.current = source;
+    setUndoState(null);
+    setBusy(false);
+    setFailed(false);
     let unsubscribe: (() => void) | null = null;
     void (async () => {
       try {
         const stop = await actions.onUndoStateChanged((event) => {
-          if (mounted.current) {
-            pushCount.current += 1;
+          if (current.current === source) {
+            source.pushCount += 1;
             setFailed(false);
             setUndoState(event.undoState);
           }
         });
-        if (!mounted.current) {
+        if (current.current !== source) {
           stop();
           return;
         }
         unsubscribe = stop;
-        pull.current();
+        source.pull();
       } catch {
         // 订阅失败：不显示撤销处，不猜。
       }
     })();
     return () => {
-      mounted.current = false;
+      current.current = null;
       unsubscribe?.();
     };
   }, [actions]);
@@ -73,26 +73,28 @@ export function UndoPanel({ actions }: { actions: MainUndoActions }) {
   }
 
   const run = (operation: () => Promise<{ undoState: UndoState }>) => {
-    const seen = pushCount.current;
+    const source = current.current;
+    if (!source) return;
+    const seen = source.pushCount;
     setBusy(true);
     setFailed(false);
     operation().then(
       (response) => {
-        if (!mounted.current) {
+        if (current.current !== source) {
           return;
         }
-        if (pushCount.current === seen) {
+        if (source.pushCount === seen) {
           setUndoState(response.undoState);
         }
         setBusy(false);
-        pull.current();
+        source.pull();
       },
       (error: unknown) => {
-        if (!mounted.current) {
+        if (current.current !== source) {
           return;
         }
         setBusy(false);
-        if (pushCount.current === seen) {
+        if (source.pushCount === seen) {
           const code = (error as IpcError | null)?.code;
           if (code === "undo_empty") {
             // 撤销历史已空，补拉失败时也不能沿用旧按钮。
@@ -101,7 +103,7 @@ export function UndoPanel({ actions }: { actions: MainUndoActions }) {
             setFailed(code !== "busy");
           }
         }
-        pull.current();
+        source.pull();
       },
     );
   };

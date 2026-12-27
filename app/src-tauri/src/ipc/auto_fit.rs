@@ -151,7 +151,10 @@ impl AutoFitToastSnapshot {
         }
         match self.expires_at_ms {
             Some(expires) => {
-                let cap = self.issued_at_ms + AUTO_FIT_HARD_CAP_MS;
+                let cap = self
+                    .issued_at_ms
+                    .checked_add(AUTO_FIT_HARD_CAP_MS)
+                    .ok_or_else(|| invalid("issuedAtMs"))?;
                 if expires <= self.issued_at_ms || expires > cap {
                     return Err(invalid("expiresAtMs"));
                 }

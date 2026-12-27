@@ -20,7 +20,7 @@ use crate::ipc::auto_fit::{
 use crate::ipc::error::IpcError;
 
 use super::auto_fit_toast::ToastEffects;
-use super::auto_fit_toast_surface::{ToastHideFallback, ToastWatermark};
+use super::auto_fit_toast_surface::{ToastHideFallback, ToastTimerAction, ToastWatermark};
 use super::demo_actions::WindowBackend;
 use super::logging::{emit_auto_fit_toast_validated, now_ms, RuntimeLogger};
 use super::{AppRuntime, StorePort};
@@ -35,10 +35,6 @@ pub(crate) const TOAST_WINDOW_HEIGHT_LOGICAL: f64 = 144.0;
 const TOAST_MARGIN_LOGICAL: f64 = 12.0;
 /// 主线程投递等待上限：建窗/显隐必须在主线程完成，后台只等这一小段。
 pub(super) const MAIN_THREAD_TIMEOUT: Duration = Duration::from_secs(5);
-/// 到期看护轮询间隔（毫秒）。
-const EXPIRY_POLL_MS: u64 = 100;
-/// 到期看护最多轮询次数（覆盖 60s 硬上限并留余量）。
-const EXPIRY_MAX_POLLS: u32 = 700;
 
 /// 纯几何：按主屏工作区与缩放算提示窗物理矩形（右下角，边距 12 逻辑像素）。
 /// 缩放异常回退 1.0；窗比工作区大时夹紧到工作区左上角，不越出屏幕。
@@ -113,19 +109,26 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
             .and_then(|emitter| emitter.app_handle())
     }
 
-    /// 执行一轮提示副作用：先独立调度失联兜底，再逐条定向发射事件。
+    /// 状态变更只通知计时线程重读，不把可能已经过期的截止时刻排入队列。
     pub(crate) fn apply_toast_effects(&self, effects: &ToastEffects) {
         if let Some(handle) = self.app_handle() {
-            if let Some(timer) = effects.fallback {
-                self.schedule_toast_hide_fallback(timer);
+            if effects.fallback.is_some() || !effects.emits.is_empty() {
+                let weak = Arc::downgrade(&self.inner);
+                let tick = move || {
+                    let inner = weak.upgrade()?;
+                    Self { inner }.tick_toast_timer()
+                };
+                if self
+                    .inner
+                    .toast_timer
+                    .notify(&self.inner.shutdown_requested, tick)
+                    .is_err()
+                {
+                    self.inner.logger.log("toast timer unavailable");
+                }
             }
             if let Some(watermark) = effects.confirmed_empty {
-                // 恢复收尾可能由主线程驱动，只投递，不同步等待自己。
-                let runtime = self.clone();
-                let app = handle.clone();
-                let _ = handle.run_on_main_thread(move || {
-                    let _ = runtime.hide_if_current_on_main(&app, watermark, None);
-                });
+                self.post_toast_hide(&handle, watermark, None);
             }
             for snapshot in &effects.emits {
                 emit_auto_fit_toast_validated(&handle, snapshot, &*self.inner.logger);
@@ -133,65 +136,65 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
         }
     }
 
-    fn schedule_toast_hide_fallback(&self, timer: ToastHideFallback) {
-        let runtime = self.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(
-                timer.deadline_ms.saturating_sub(now_ms()),
-            ));
-            if runtime
-                .lock_toast_service()
-                .toast_hide_fallback_due(timer, now_ms())
-            {
-                let _ = runtime.hide_toast_surface(timer.watermark, Some(timer));
+    fn tick_toast_timer(&self) -> Option<Duration> {
+        let mut effects = ToastEffects::default();
+        let action = {
+            let mut service = self.lock_toast_service();
+            if self.shutting_down() {
+                return None;
             }
+            service.poll_toast_timer(now_ms(), &mut effects)
+        };
+        if !effects.emits.is_empty() && !self.shutting_down() {
+            self.apply_toast_effects(&effects);
+        }
+        match action {
+            ToastTimerAction::Wait(ms) => Some(Duration::from_millis(ms)),
+            ToastTimerAction::Idle => None,
+            ToastTimerAction::Hide(timer) => {
+                self.post_toast_hide(&self.app_handle()?, timer.watermark, Some(timer));
+                None
+            }
+        }
+    }
+
+    /// 恢复收尾可能来自主线程，退出清理也可能在等待计时线程。两条路径都只投递，不等 UI。
+    fn post_toast_hide(
+        &self,
+        handle: &tauri::AppHandle,
+        watermark: ToastWatermark,
+        fallback: Option<ToastHideFallback>,
+    ) {
+        let runtime = self.clone();
+        let app = handle.clone();
+        let _ = handle.run_on_main_thread(move || {
+            let _ = runtime.hide_if_current_on_main(&app, watermark, fallback);
         });
     }
 
-    /// 签发后托管：建窗（若无）+ 不激活显示 + 起到期看护线程。
+    /// 签发后托管：建窗（若无）并不激活显示。随后 apply_toast_effects 唤醒计时。
     pub(crate) fn host_issued_toast(&self, toast_id: &str, toast_seq: u64) {
         let Some(handle) = self.app_handle() else {
             return;
         };
-        self.spawn_toast_expiry_watcher(toast_id.to_owned(), toast_seq);
         // 普通用户选择启用不代表同意启用旧版实验提示窗。官方通知由 #277 接线。
         if self.inner.auto_fit.user_session.get().is_some() {
             return;
         }
         let runtime = self.clone();
+        let toast_id = toast_id.to_owned();
         run_on_main_blocking(&handle, move |app| {
             let current = runtime.lock_toast_service().latest();
             if current.is_some_and(|snapshot| {
-                snapshot.toast_seq == toast_seq
+                !runtime.shutting_down()
+                    && snapshot.toast_id == toast_id
+                    && snapshot.toast_seq == toast_seq
                     && matches!(
                         snapshot.phase,
                         AutoFitToastPhase::Shown | AutoFitToastPhase::UndoFailed
                     )
             }) {
                 show_toast_window_on_main(app, &*runtime.inner.logger);
-            }
-        });
-    }
-
-    /// 到期看护：轮询推进 shown → expired（对每次 hold/release 都按最新截止重判），
-    /// 提示被取代/转终态/会话无此轮次时自行退出，绝不空转常驻。
-    fn spawn_toast_expiry_watcher(&self, toast_id: String, toast_seq: u64) {
-        let runtime = self.clone();
-        std::thread::spawn(move || {
-            for _ in 0..EXPIRY_MAX_POLLS {
-                std::thread::sleep(Duration::from_millis(EXPIRY_POLL_MS));
-                if runtime.expire_auto_fit_toast_if_due() {
-                    break;
-                }
-                let latest = runtime.lock_toast_service().latest();
-                match latest {
-                    Some(snapshot)
-                        if snapshot.toast_id == toast_id
-                            && snapshot.toast_seq == toast_seq
-                            && snapshot.phase == crate::ipc::auto_fit::AutoFitToastPhase::Shown => {
-                    }
-                    _ => break,
-                }
             }
         });
     }
@@ -223,7 +226,7 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
         };
         self.apply_toast_effects(&effects);
         if response.result == ReportToastSurfaceEmptyResult::Hidden
-            && !self.hide_toast_surface(watermark, None)?
+            && !self.hide_toast_surface(watermark)?
         {
             response.result = ReportToastSurfaceEmptyResult::StaleState;
             response.toast = self.lock_toast_service().latest();
@@ -232,17 +235,13 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
     }
 
     /// 主线程复核与原生隐藏之间保留提示锁，新一轮无法插入两者之间。
-    fn hide_toast_surface(
-        &self,
-        watermark: ToastWatermark,
-        fallback: Option<ToastHideFallback>,
-    ) -> Result<bool, IpcError> {
+    fn hide_toast_surface(&self, watermark: ToastWatermark) -> Result<bool, IpcError> {
         let Some(handle) = self.app_handle() else {
             return Ok(self.lock_toast_service().can_hide_toast_surface(watermark));
         };
         let runtime = self.clone();
         run_on_main_blocking(&handle, move |app| {
-            runtime.hide_if_current_on_main(app, watermark, fallback)
+            runtime.hide_if_current_on_main(app, watermark, None)
         })
         .ok_or_else(IpcError::internal)?
     }
@@ -258,7 +257,7 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
             Some(timer) => service.toast_hide_fallback_due(timer, now_ms()),
             None => service.can_hide_toast_surface(watermark),
         };
-        if !can_hide {
+        if !can_hide || self.shutting_down() {
             return Ok(false);
         }
         if !hide_toast_window_on_main(app, &*self.inner.logger) {

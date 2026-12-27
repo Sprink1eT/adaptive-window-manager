@@ -139,7 +139,7 @@ impl AutoFitToastService {
             phase: AutoFitToastPhase::Shown,
             held: false,
             issued_at_ms: now_ms,
-            expires_at_ms: Some(now_ms + AUTO_FIT_INITIAL_TIMEOUT_MS),
+            expires_at_ms: Some(now_ms.saturating_add(AUTO_FIT_INITIAL_TIMEOUT_MS)),
             affected_count: affected_count.max(1),
             changed_at_ms: now_ms,
             fitted_size,
@@ -298,7 +298,12 @@ impl AutoFitToastService {
     pub(crate) fn close_failed(&mut self, toast_id: &str, now_ms: u64, effects: &mut ToastEffects) {
         self.transition(toast_id, AutoFitToastPhase::Closed, now_ms, effects);
         let record = self.records.get_mut(toast_id).expect("墓碑必存在");
-        record.snapshot.expires_at_ms = Some(record.snapshot.issued_at_ms + AUTO_FIT_HARD_CAP_MS);
+        record.snapshot.expires_at_ms = Some(
+            record
+                .snapshot
+                .issued_at_ms
+                .saturating_add(AUTO_FIT_HARD_CAP_MS),
+        );
         record.snapshot.failure_category = None;
         if let Some(last) = effects.emits.last_mut() {
             *last = record.snapshot.clone();
@@ -316,4 +321,22 @@ pub(crate) fn stale_with(snapshot: AutoFitToastSnapshot) -> UndoAutoFitToastResp
 /// 会话标识：进程内唯一（时刻 + PID + 发号器），跨会话不复用、不可比。
 pub(crate) fn new_auto_fit_session_id(now_ms: u64, process_id: u32, counter: u64) -> String {
     format!("session-{now_ms}-{process_id}-{counter}")
+}
+
+#[test]
+fn toast_deadlines_near_clock_limit_do_not_wrap() {
+    use crate::ipc::auto_fit::AutoFitHoldAction;
+
+    let mut service = AutoFitToastService::new("session".into(), 0);
+    let mut effects = ToastEffects::default();
+    let issued = u64::MAX - AUTO_FIT_HARD_CAP_MS;
+    let mut snapshot = service.issue(1, 1, None, issued, &mut effects);
+    let id = &snapshot.toast_id;
+    service.apply_hold_action(id, AutoFitHoldAction::Hold, issued, &mut effects);
+    service.apply_hold_action(id, AutoFitHoldAction::Release, u64::MAX - 1, &mut effects);
+    let released = service.latest().unwrap();
+    assert_eq!(released.expires_at_ms, Some(u64::MAX));
+    released.validate().unwrap();
+    snapshot.issued_at_ms += 1;
+    assert!(snapshot.validate().is_err());
 }

@@ -19,12 +19,6 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
 
     /// get_auto_fit_toast_state 后端读：先推进到期再回最新墓碑（null=从未签发）。
     pub fn auto_fit_toast_state_ipc(&self) -> Option<AutoFitToastSnapshot> {
-        self.expire_auto_fit_toast_if_due();
-        self.lock_toast_service().latest()
-    }
-
-    /// 到期推进一拍（命令拉取与看护线程共用）：真推进才发事件并托管隐藏。
-    pub(crate) fn expire_auto_fit_toast_if_due(&self) -> bool {
         let mut effects = ToastEffects::default();
         let advanced = {
             let mut service = self.lock_toast_service();
@@ -33,11 +27,11 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
         if advanced {
             self.apply_toast_effects(&effects);
         }
-        advanced
+        self.lock_toast_service().latest()
     }
 
     /// 签发一轮提示（自动适配写窗成功且已提交后调用）：取代旧轮、定向事件、
-    /// 不激活建窗显示并起到期看护；无句柄时事件与托管静默短路（纯逻辑仍推进）。
+    /// 不激活建窗显示并唤醒计时线程；无句柄时事件与托管静默短路（纯逻辑仍推进）。
     pub(crate) fn issue_auto_fit_toast(
         &self,
         bound_group: u64,

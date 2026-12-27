@@ -130,8 +130,6 @@ export class AutoFitToastController {
   private synced = false;
   /** 叠放里保留的较早提示，旧的在前。 */
   private retained: Retained[] = [];
-  private retainedCache: readonly RetainedView[] = [];
-  private lastSynced = false;
   private syncRetries = 0;
   private cancelSyncRetry: (() => void) | null = null;
   private pushAdvancedDuringSync = false;
@@ -180,12 +178,14 @@ export class AutoFitToastController {
   private epochHasSnapshot = false;
   private pushWake = 0;
   /** 可信拉取确认已不存在的会话：之后迟到的该会话推送或响应一律当旧数据丢弃，可信拉取再拉回它才解除。 */
-  private retiredSessionId: string | null = null;
+  private readonly retiredSessions = new Set<string>();
   private readonly heightListeners = new Set<() => void>();
   private unsubscribe: Unsubscribe | null = null;
   private disposed = false;
   private readonly listeners = new Set<(view: ToastView) => void>();
-  private lastView: ToastView = { kind: "hidden" };
+  private presentation: Readonly<{ view: ToastView; retained: readonly RetainedView[]; synced: boolean }> = {
+    view: { kind: "hidden" }, retained: [], synced: false,
+  };
 
   constructor(deps: ToastControllerDeps) {
     this.client = deps.client;
@@ -323,7 +323,7 @@ export class AutoFitToastController {
 
   /** 判序：已退役会话的推送与命令响应当旧数据丢弃。 */
   private decide(incoming: AutoFitToastSnapshot): ReturnType<typeof decideToast> {
-    if (incoming.sessionId === this.retiredSessionId) {
+    if (this.retiredSessions.has(incoming.sessionId)) {
       return "stale";
     }
     return decideToast(this.high, null, incoming, false);
@@ -343,7 +343,7 @@ export class AutoFitToastController {
 
   /** 叠放里保留的较早提示（旧的在前），引用在内容变化时才换，可直接作外部存储快照。 */
   retainedViews(): readonly RetainedView[] {
-    return this.retainedCache;
+    return this.presentation.retained;
   }
 
   /** 在保留的失败提示上点“打开适窗”：与当前一轮的同名命令相同，只是目标是那一轮。 */
@@ -400,8 +400,11 @@ export class AutoFitToastController {
   }
 
   view(): ToastView {
-    return this.lastView;
+    return this.presentation.view;
   }
+
+  /** 同一次渲染的三项状态共用一次订阅。 */
+  readonly snapshot = () => this.presentation;
 
   /** 只读的内部基线与在途意图，供共享场景测试逐步对拍；不参与渲染。 */
   inspect(): {
@@ -451,7 +454,7 @@ export class AutoFitToastController {
     ) {
       return;
     }
-    if (!isToastSurfaceEmpty(this.lastView, this.retainedCache)) {
+    if (!isToastSurfaceEmpty(this.view(), this.retainedViews())) {
       return;
     }
     const high = this.high;
@@ -476,9 +479,10 @@ export class AutoFitToastController {
         this.applySurfaceResponse(response, sent);
       },
       (error: unknown) => {
-        if (epoch === this.sessionEpoch) {
-          this.surfaceReportInFlight = false;
+        if (this.disposed || epoch !== this.sessionEpoch) {
+          return;
         }
+        this.surfaceReportInFlight = false;
         this.surfaceReportAvailable = false;
         this.onError("report_toast_surface_empty", error);
       },
@@ -551,7 +555,6 @@ export class AutoFitToastController {
         } else if (retiring !== null) {
           const missedPush = this.wrongSessionPushDuringReconcile;
           this.isolateSession();
-          this.retiredSessionId = retiring;
           this.render();
           this.notifyHeight();
           if (missedPush) {
@@ -575,6 +578,9 @@ export class AutoFitToastController {
    * 不渲染：换会话时紧接着接纳新快照，中间不出现一帧空面（不会因此误报空面）。
    */
   private isolateSession(): void {
+    if (this.high !== null) {
+      this.retiredSessions.add(this.high.sessionId);
+    }
     this.sessionEpoch += 1;
     this.toast = null;
     this.high = null;
@@ -614,7 +620,7 @@ export class AutoFitToastController {
   /** 点“撤销”：只对仍在显示、未到截止的提示发一次，在途期间不重发。 */
   clickUndo(): void {
     const toast = this.toast;
-    if (this.lastView.kind !== "shown" || toast === null || this.undoTarget !== null) {
+    if (this.view().kind !== "shown" || toast === null || this.undoTarget !== null) {
       return;
     }
     if (toast.expiresAtMs === null || this.now() >= toast.expiresAtMs) {
@@ -660,7 +666,7 @@ export class AutoFitToastController {
   /** 失败提示上点“打开适窗”：由原生端打开并聚焦主窗撤销处，提示窗本身不激活。 */
   clickOpenMain(): void {
     const toast = this.toast;
-    if (this.lastView.kind !== "failed" || toast === null || this.openTarget !== null) {
+    if (this.view().kind !== "failed" || toast === null || this.openTarget !== null) {
       return;
     }
     const target = { toastId: toast.toastId, toastSeq: toast.toastSeq };
@@ -752,10 +758,8 @@ export class AutoFitToastController {
       this.render();
       return;
     }
-    if (incoming.sessionId === this.retiredSessionId) {
-      // 可信拉取又拉回了它：会话仍在，解除退役。
-      this.retiredSessionId = null;
-    }
+    // 只有可信拉取能确认会话仍在，解除退役。
+    this.retiredSessions.delete(incoming.sessionId);
     const decision = decideToast(this.high, null, incoming, true);
     if (decision === "accept" && this.high !== null && this.high.sessionId !== incoming.sessionId) {
       // 可信拉取换会话：旧会话的在途请求、保留卡、定时器与去重水位一并作废，新会话同号 toastId 不受牵连。
@@ -785,11 +789,8 @@ export class AutoFitToastController {
   private accept(incoming: AutoFitToastSnapshot): void {
     const previous = this.toast;
     const newRound = previous === null || previous.toastId !== incoming.toastId;
-    const previousVisible =
-      previous !== null &&
-      this.lastView.kind !== "hidden" &&
-      "toastId" in this.lastView &&
-      this.lastView.toastId === previous.toastId;
+    const view = this.view();
+    const previousVisible = view.kind !== "hidden" && view.toastId === previous?.toastId;
     if (previous !== null && newRound) {
       this.retire(previous, previousVisible, null);
       this.evictFor(1);
@@ -867,18 +868,14 @@ export class AutoFitToastController {
     }
   }
 
-  /**
-   * 属于某条保留提示的快照（推送或开主窗响应）只更新那一条，不进入当前一轮的判序：
-   * 失败提示按修订前进刷新类别，转 closed（主窗重试成功或放弃）或其他相位即收起；
-   * 已取代的旧提示不再随后端变化。返回 true 表示已处理。
-   */
+  /** 仅分流同会话同轮的失败卡。已取代的卡可能仍是当前水位，推送须照常判序并唤醒测量。 */
   private updateRetained(incoming: AutoFitToastSnapshot): boolean {
-    const entry = this.retained.find((item) => item.snapshot.toastId === incoming.toastId);
+    const entry = this.retained.find(
+      ({ kind, snapshot }) => kind === "failed" && snapshot.sessionId === incoming.sessionId &&
+        snapshot.toastId === incoming.toastId && snapshot.toastSeq === incoming.toastSeq,
+    );
     if (entry === undefined) {
       return false;
-    }
-    if (entry.kind === "superseded" || incoming.sessionId !== entry.snapshot.sessionId) {
-      return true;
     }
     if (incoming.revision <= entry.snapshot.revision) {
       return true;
@@ -886,7 +883,7 @@ export class AutoFitToastController {
     if (incoming.phase === "undo_failed" && incoming.failureCategory !== undefined) {
       entry.snapshot = incoming;
       entry.sendFailed = false;
-    } else {
+    } else if (incoming.phase !== "shown") {
       this.retained = this.retained.filter((item) => item !== entry);
     }
     return true;
@@ -987,7 +984,7 @@ export class AutoFitToastController {
       this.hoverInFlight !== null ||
       toast === null ||
       toast.phase !== "shown" ||
-      this.lastView.kind !== "shown" ||
+      this.view().kind !== "shown" ||
       this.hoverStaleCount >= 2
     ) {
       return;
@@ -1101,15 +1098,17 @@ export class AutoFitToastController {
       this.resetHover();
     }
     const retained = this.computeRetained();
-    const retainedChanged = JSON.stringify(retained) !== JSON.stringify(this.retainedCache);
-    if (retainedChanged) {
-      this.retainedCache = retained;
-    }
-    if (!retainedChanged && JSON.stringify(next) === JSON.stringify(this.lastView) && this.synced === this.lastSynced) {
+    const previous = this.presentation;
+    const retainedChanged = JSON.stringify(retained) !== JSON.stringify(previous.retained);
+    const viewChanged = JSON.stringify(next) !== JSON.stringify(previous.view);
+    if (!retainedChanged && !viewChanged && this.synced === previous.synced) {
       return;
     }
-    this.lastView = next;
-    this.lastSynced = this.synced;
+    this.presentation = {
+      view: viewChanged ? next : previous.view,
+      retained: retainedChanged ? retained : previous.retained,
+      synced: this.synced,
+    };
     for (const listener of [...this.listeners]) {
       listener(next);
     }

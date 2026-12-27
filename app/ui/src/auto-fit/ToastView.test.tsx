@@ -1,9 +1,11 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { tokens } from "../../tokens";
 import { MockAutoFitBackend } from "../ipc/m3a-auto-fit-mock";
 import { ManualClock, flush } from "./test-clock";
 import { AutoFitToastController } from "./toast-controller";
+import { ToastHost } from "./ToastHost";
 import { ToastView } from "./ToastView";
 
 // 撤销提示视图（#171）：文案、隐私边界与不抢焦点。
@@ -28,6 +30,57 @@ async function setup() {
 afterEach(cleanup);
 
 describe("撤销提示视图", () => {
+  it.each([false, true])("已撤销只等待一次淡出，强制减动为 %s", async (reduce) => {
+    const clock = new ManualClock(1760000002000);
+    const backend = new MockAutoFitBackend({ nowMs: clock.now, schedule: clock.setTimer });
+    const client = backend.toastClient();
+    const report = vi.spyOn(client, "reportToastSurfaceEmpty");
+    const subscribe = vi.spyOn(client, "onToastChanged");
+    const host = (force: boolean) => (
+      <ToastHost client={client} now={clock.now} setTimer={clock.setTimer} reportSurfaceEmpty forceReducedMotion={force} />
+    );
+    const { rerender } = render(host(false));
+    await act(flush);
+    fireEvent.click(screen.getByRole("button", { name: "撤销" }));
+    await act(flush);
+    rerender(host(reduce));
+    act(() => clock.advance(tokens.motion.undoneHoldMs));
+    if (!reduce) {
+      expect(screen.getByRole("status").dataset.leaving).toBe("true");
+      expect(report).not.toHaveBeenCalled();
+      act(() => clock.advance(tokens.motion.panelMs));
+    }
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(report).toHaveBeenCalledTimes(1);
+    expect(subscribe).toHaveBeenCalledTimes(1);
+  });
+
+  it("失败提示退场时立即禁用打开按钮，稳定卡片不重建订阅或尺寸观察", async () => {
+    const clock = new ManualClock(1760000002000);
+    const backend = new MockAutoFitBackend({ nowMs: clock.now, schedule: clock.setTimer });
+    const controller = new AutoFitToastController({ client: backend.toastClient(), now: clock.now, setTimer: clock.setTimer });
+    await controller.start();
+    const subscribe = vi.spyOn(controller, "subscribe");
+    const observe = vi.fn();
+    const disconnect = vi.fn();
+    vi.stubGlobal("ResizeObserver", class { observe = observe; disconnect = disconnect; });
+    try {
+      render(<ToastView controller={controller} exitMs={220} onContentHeight={() => undefined} setTimer={clock.setTimer} />);
+      backend.setNextUndoOutcome("blocked_by_system");
+      fireEvent.click(screen.getByRole("button", { name: "撤销" }));
+      await act(flush);
+      const failed = controller.inspect().toast!;
+      act(() => controller.applyPush({ ...failed, phase: "closed", revision: failed.revision + 1 }));
+      expect(screen.getByRole("button", { name: "打开适窗" }).hasAttribute("disabled")).toBe(true);
+      expect(subscribe).toHaveBeenCalledTimes(1);
+      expect(observe).toHaveBeenCalledTimes(1);
+      act(() => clock.advance(220));
+      expect(disconnect).toHaveBeenCalledTimes(1);
+    } finally {
+      controller.dispose();
+      vi.unstubAllGlobals();
+    }
+  });
   it("显示“已适配 · W × H”与撤销按钮，不出现应用名、图标或位置，也不抢焦点", async () => {
     const { backend, visibility } = await setup();
     expect(visibility).toEqual([false]);

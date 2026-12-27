@@ -295,6 +295,7 @@ body[data-view="toast"] .toast-stack:has(> :nth-child(2)) .toast-card {
   }
 }
 
+.toast-stack[data-motion="reduce"] :is(.toast-card, .readout, .button),
 :root[data-motion="reduce"] .toast-card,
 :root[data-motion="reduce"] .readout,
 :root[data-motion="reduce"] .button {

@@ -20,6 +20,60 @@ const empty = { ...available, canUndo: false, historyDepth: 0 };
 const undoButton = { name: "撤销上一步" };
 
 describe("主窗撤销上一步", () => {
+  it("切换来源时清除在途状态，旧命令完成后不改新面板也不补拉", async () => {
+    const first = new MockIpcClient({ undoState: available });
+    const second = new MockIpcClient();
+    const pull = vi.spyOn(second, "getUndoState");
+    let finish!: () => void;
+    vi.spyOn(first, "undoLast").mockImplementation(() => new Promise((resolve) => {
+      finish = () => resolve({ undoState: empty });
+    }));
+    const { rerender } = render(<UndoPanel actions={first} />);
+    await act(flush);
+    fireEvent.click(screen.getByRole("button", undoButton));
+    rerender(<UndoPanel actions={second} />);
+    await act(flush);
+    expect(screen.getByRole("button", { name: "重试" }).hasAttribute("disabled")).toBe(false);
+    finish();
+    await act(flush);
+    expect(pull).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: "重试" })).toBeTruthy();
+  });
+
+  it("切换后才完成的旧订阅立即退订", async () => {
+    const first = new MockIpcClient({ undoState: available });
+    const second = new MockIpcClient();
+    const stop = vi.fn();
+    let finish!: () => void;
+    vi.spyOn(first, "onUndoStateChanged").mockImplementation(() => new Promise((resolve) => {
+      finish = () => resolve(stop);
+    }));
+    const { rerender } = render(<UndoPanel actions={first} />);
+    rerender(<UndoPanel actions={second} />);
+    await act(flush);
+    finish();
+    await act(flush);
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("button", undoButton)).toBeNull();
+  });
+
+  it("切换前发出的读取迟到时，不覆盖新来源的待重试状态", async () => {
+    const first = new MockIpcClient();
+    const second = new MockIpcClient();
+    let finish!: (state: UndoState) => void;
+    vi.spyOn(first, "getUndoState").mockReturnValue(new Promise((resolve) => {
+      finish = resolve;
+    }));
+    const { rerender } = render(<UndoPanel actions={first} />);
+    await act(flush);
+    rerender(<UndoPanel actions={second} />);
+    await act(flush);
+    finish(available);
+    await act(flush);
+    expect(screen.getByRole("button", { name: "重试" })).toBeTruthy();
+    expect(screen.queryByRole("button", undoButton)).toBeNull();
+  });
+
   it("没有记录或处于待决阶段时隐藏，收到可撤销状态才显示", async () => {
     const client = new MockIpcClient({ undoState: empty });
     render(<UndoPanel actions={client} />);

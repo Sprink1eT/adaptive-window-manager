@@ -4,7 +4,7 @@
 // 同步失败时视图不报告，窗口保持后端给的状态，等之后的推送再说。
 // 提示面全部消失（isToastSurfaceEmpty，退场动画已结束）时，reportSurfaceEmpty 打开则通知后端隐藏提示窗。
 // reportSurfaceHeight 打开且后端给了文档代次时，把卡片栈实际高度报给后端，让透明宿主收缩到卡片大小（#244）。
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import type { AutoFitToastClient } from "../ipc/m3a-auto-fit-client";
 import { prefersReducedMotion } from "../theme";
@@ -48,6 +48,11 @@ export function ToastHost({
 }: ToastHostProps) {
   const [controller, setController] = useState<AutoFitToastController | null>(null);
   const [reporter, setReporter] = useState<ToastHeightReporter | null>(null);
+  // 淡出开始时按最新偏好计时。切换偏好不应重建订阅或丢失“已撤销”。
+  const reduced = useRef(forceReducedMotion);
+  useLayoutEffect(() => {
+    reduced.current = forceReducedMotion;
+  }, [forceReducedMotion]);
 
   const handleVisibility = useCallback(
     (visible: boolean) => {
@@ -71,7 +76,7 @@ export function ToastHost({
       now,
       setTimer,
       undoneHoldMs: tokens.motion.undoneHoldMs,
-      fadeMs: () => exitMs(undefined),
+      fadeMs: () => exitMs(reduced.current),
     });
     const createdReporter = createHeightReporter(created, client, reportSurfaceHeight, requestFrame);
     let active = true;
