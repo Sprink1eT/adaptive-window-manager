@@ -145,17 +145,41 @@ public static class Target458 {
         Isolated() && WindowClass(p,h)==panel && Send(h,id,w,l,0x23,1000,out _)!=IntPtr.Zero;
     static bool StillHome(Process p,IntPtr h) =>
         Isolated() && WindowClass(p,h)==panel && Ours(p,GetDlgItem(h,213)) && !Ours(p,GetDlgItem(h,317));
+    delegate bool Enumerate(IntPtr hwnd,IntPtr l);
+    [DllImport("user32.dll")] static extern bool EnumThreadWindows(uint tid,Enumerate f,IntPtr l);
+    static IntPtr DialogButton(Process p,IntPtr h,int id) {
+        var tid=GetWindowThreadProcessId(h,out uint pid);
+        if(!Isolated()||tid==0||pid!=p.Id||!StillHome(p,h))return IntPtr.Zero;
+        IntPtr hit=IntPtr.Zero;
+        EnumThreadWindows(tid,(q,l)=>{
+            if(WindowClass(p,q)!=dialog || !Button(p,q,GetDlgItem(q,id),id))return true;
+            hit=q;
+            return false;
+        },IntPtr.Zero);
+        return hit;
+    }
     public static int CheckProblem(Process p,IntPtr h) {
-        if(!StillHome(p,h) || !Command(p,h,206))return 91;
+        if(!StillHome(p,h))return 91;
+        // 明确在无缩放边框的自建窗上触发拒绝。无需假设桌面上没有可添加窗口。
+        Action(p,h,2);
         var watch=Stopwatch.StartNew();
         IntPtr problem=IntPtr.Zero;
         do {
             if(!Isolated())return 92;
-            var q=FindWindowExW(IntPtr.Zero,IntPtr.Zero,dialog,null);
-            if(WindowClass(p,q)==dialog && Button(p,q,GetDlgItem(q,1),1)) {problem=q;break;}
+            problem=DialogButton(p,h,1);
+            if(problem!=IntPtr.Zero)break;
             Thread.Sleep(25);
         } while(watch.ElapsedMilliseconds<4000);
-        if(problem==IntPtr.Zero)return 93;
+        if(problem==IntPtr.Zero) {
+            if(DialogButton(p,h,6)!=IntPtr.Zero)return 931;
+            if(!StillHome(p,h))return 932;
+            if(Label(p,h,205)==empty)return 933;
+            return 934;
+        }
+        string reason=Label(p,h,205);
+        if(!reason.Contains("普通主窗口",StringComparison.Ordinal))return 935;
+        if(!SignalPanel(p,h,0x312,(IntPtr)1,(IntPtr)((0x37<<16)|3))||
+            !Ours(p,problem)||Label(p,h,205)!=reason)return 936;
         var keys=GetDlgItem(h,209);
         if(!Button(p,h,keys,209)||!SignalPanel(p,h,0x111,(IntPtr)209,keys)||!StillHome(p,h))return 94;
         if(!SignalPanel(p,h,0x10,IntPtr.Zero,IntPtr.Zero)||!StillHome(p,h)||!Ours(p,problem))return 95;
@@ -172,13 +196,16 @@ public static class Target458 {
         var tid=GetWindowThreadProcessId(h,out uint pid);
         var g=new Gui {cb=Marshal.SizeOf<Gui>()};
         if(tid==0 || pid!=p.Id || !GetGUIThreadInfo(tid,ref g))return -1;
-        return (g.flags & 4)!=0 ? (g.owner==h?1:-1) : 0;
+        return (g.flags & 0x14)!=0 ? (g.owner==h?1:-1) : 0;
     }
     public static int CheckMenu(Process p,IntPtr h) {
         if(MenuState(p,h)!=0 || !Command(p,h,206))return 1011;
         var watch=Stopwatch.StartNew();
         while(MenuState(p,h)!=1 && watch.ElapsedMilliseconds<4000) Thread.Sleep(25);
-        if(MenuState(p,h)!=1)return 1012;
+        if(MenuState(p,h)!=1){
+            if(DialogButton(p,h,1)!=IntPtr.Zero)return 1021;
+            return MenuState(p,h)<0?1022:1012;
+        }
         if(!SignalPanel(p,h,0x10,IntPtr.Zero,IntPtr.Zero)||MenuState(p,h)!=1)return 1013;
         if(!SignalPanel(p,h,0x1f,IntPtr.Zero,IntPtr.Zero))return 1014;
         watch.Restart();
@@ -358,11 +385,11 @@ if ($env:AWM_PREFLIGHT -ceq '1') {
 Add-Type -AssemblyName System.Windows.Forms
 if ([Target458]::SetThreadDpiAwarenessContext([IntPtr]::new(-4)) -eq [IntPtr]::Zero) { exit 104 }
 
-function New-Blank([int]$minHeight = 0, [int]$minWidth = 796) {
+function New-Blank([int]$minHeight = 0, [int]$minWidth = 796, [switch]$Fixed) {
     $blank = [Windows.Forms.Form]::new()
     try {
         $blank.StartPosition = 'Manual'
-        $blank.FormBorderStyle = 'Sizable'
+        $blank.FormBorderStyle = if ($Fixed) { 'FixedSingle' } else { 'Sizable' }
         $blank.Bounds = $startBounds
         if ($minHeight) { $blank.MinimumSize=[Drawing.Size]::new($minWidth, $minHeight) }
         # 与校准窗使用相同进程、窗口类和初始外框。交由系统自然产生 CREATE 和 SHOW。
@@ -520,15 +547,15 @@ try {
     $panel = [Target458]::Panel($child)
     [Target458]::WaitState($child,$panel,0)
     $stage = 90
+    $form = New-Blank -Fixed
+    $handle = $form.Handle
+    Wait-Blank 300
     $rc = [Target458]::CheckProblem($child,$panel)
     if ($rc) { exit $rc }
-    $stage = 111
-    Assert-Hint '选中应用'
+    Close-Blank
+    $stage=98
     [Target458]::Keys($child,$panel,$true)
     [Target458]::Keys($child,$panel,$false)
-    Assert-Hint '选中应用'
-    [Target458]::Guard($child,$panel,211,$false)
-    [Target458]::Guard($child,$panel,210,$false)
     $stage=1010
     $form = New-Blank
     $handle = $form.Handle
@@ -536,8 +563,22 @@ try {
     $rc = [Target458]::CheckMenu($child,$panel)
     if ($rc) { exit $rc }
     Close-Blank
+    $stage=1020
     [Target458]::Keys($child,$panel,$true)
     [Target458]::Keys($child,$panel,$false)
+    if ((Rule-Stamp) -cne 'absent') { throw 'unexpected permission' }
+    Stop-Tray
+    # 原始 15 组从全新进程的空状态开始，不将预期中的问题提示当作初始提示。
+    $stage = 111
+    $child = [Diagnostics.Process]::Start($info)
+    $panel = [Target458]::Panel($child)
+    [Target458]::WaitState($child,$panel,0)
+    Assert-Hint '选中应用'
+    [Target458]::Keys($child,$panel,$true)
+    [Target458]::Keys($child,$panel,$false)
+    Assert-Hint '选中应用'
+    [Target458]::Guard($child,$panel,211,$false)
+    [Target458]::Guard($child,$panel,210,$false)
     $stage = 112
     $form = New-Blank
     $handle = $form.Handle
