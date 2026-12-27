@@ -121,12 +121,24 @@ pub(super) fn ease(
             let d = i64::from(b) - i64::from(a);
             a + ((d * step + d.signum() * n / 2) / n) as i32
         };
-        Rect {
+        let mut frame = Rect {
             x: lerp(from.x, to.x),
             y: lerp(from.y, to.y),
             width: lerp(from.width, to.width),
             height: lerp(from.height, to.height),
+        };
+        if from == origin && to.width < from.width {
+            // 第一段要缩宽时，沿中间点的比例先多补高，尽量留住已有宽度。
+            // 不超过这段的终点高度，给右边和下边留足地方。
+            let w = i64::from(frame.width);
+            let h = i64::from(frame.height);
+            let width = i64::from(from.width).min(i64::from(to.height) * w / h);
+            frame.width = width as i32;
+            frame.height = ((width * h + w / 2) / w) as i32;
+            frame.x = frame.x.min(area.x + area.width - frame.width);
+            frame.y = frame.y.min(area.y + area.height - frame.height);
         }
+        frame
     };
 
     // 外观参考不随起点变化。合法中间点复算时自己就是最近项，距满分不到一次触发量即可停住。

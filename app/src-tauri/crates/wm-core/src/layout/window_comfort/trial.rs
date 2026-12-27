@@ -210,6 +210,8 @@ mod tests {
                         dpi,
                     );
                     let frame = evaluate(&input).unwrap().recommended_frame;
+                    // 这一段有足够高度可用，补高时不必牺牲已有宽度。
+                    assert!(frame.width >= width, "{dpi} DPI, {width}: {frame:?}");
                     if dpi == 96 && matches!(width, 1291 | 1292) {
                         assert_eq!(
                             classify_readback(input.current_frame, frame),
