@@ -14,14 +14,28 @@ fn preserve(delta: i64, gain: i64) -> i64 {
 }
 
 // 超宽屏的最窄参考（工作区 48% × 72%）仍超出有效比例时，左右多出的空间
-// 不一定要由小窗承担。以这个差额放宽平衡带，窗宽接近工作区四分之一时收回。
+// 不一定要由小窗承担。一般以这个差额放宽平衡带，窗宽接近工作区四分之一时收回。
 // 补宽起点和建议框用各自的尺寸与分数，保证按同一规则复算还能停在原处。
-pub(super) fn position_room(input: &ComfortInput, size: Size, gain: i32) -> i32 {
+pub(super) fn position_room(input: &ComfortInput, frame: Rect, gain: i32) -> i32 {
     let area = input.work_area;
     let width = i64::from(area.width) * 48 / 100;
     let height = i64::from(area.height) * 72 / 100;
     let extra = width - height * MAX_RATIO_MILLI / 1000;
-    let room = extra.min(i64::from(area.width / 4 - size.width)).max(0);
+    let mut room = i64::from(area.width / 4 - frame.width);
+    // 刚离开左右贴边带时，纵向可以保留至多一半的上下空白。离侧边每远一像素，
+    // 就少保留一像素。只在纵移时使用，横坐标不变，复算仍会得到同样的余量。
+    if extra > 0 && super::frame_inside_work_area(frame, area) {
+        let balanced = super::balanced_position(frame, area);
+        if frame.y.abs_diff(balanced.y) <= frame.x.abs_diff(balanced.x) {
+            let m = work_area_margins(frame, area);
+            let edge = logical_to_px(super::EDGE_CRAMP_DIPS, input.dpi);
+            let distance = (m.left.min(m.right) - edge).max(0);
+            let vertical = i64::from((area.height - frame.height) / 2);
+            let allowance = vertical.min(width - i64::from(frame.width)).min(extra);
+            room = room.max(allowance - i64::from(distance));
+        }
+    }
+    let room = room.min(extra).max(0);
     preserve(room, i64::from(gain)) as i32
 }
 
@@ -71,8 +85,15 @@ pub(super) fn widen(
     if target_score - score >= MIN_SIZE_GAIN {
         return origin;
     }
-    let room = position_room(input, size, target_score - score);
-    place(input, origin, size, step, length, gain, room)
+    place(
+        input,
+        origin,
+        size,
+        step,
+        length,
+        gain,
+        target_score - score,
+    )
 }
 
 fn place(
@@ -82,7 +103,7 @@ fn place(
     step: i64,
     length: i64,
     gain: i64,
-    room: i32,
+    final_gain: i32,
 ) -> Rect {
     let area = input.work_area;
     // 纵向沿用实际留白，横向按收益逐步接回原有摆放。避免先按原尺寸调整纵向位置，
@@ -136,6 +157,6 @@ fn place(
         size,
         0,
         // 只移到下一次计算已经可以停稳的位置，不用再走完微移容差。
-        room.max(minimum - 1),
+        position_room(input, frame, final_gain).max(minimum - 1),
     )
 }

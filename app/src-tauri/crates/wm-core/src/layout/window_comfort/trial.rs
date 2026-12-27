@@ -347,6 +347,7 @@ mod tests {
     fn narrow_window_edge_and_movement_tolerances_do_not_stack() {
         for evaluate in [evaluate_window_comfort, evaluate_window_trial] {
             for (area, dpi, start, axis) in [
+                ([5120, 1392], 240, [3802, 633, 1277, 719], 0),
                 ([5120, 1440], 120, [21, 20, 646, 326], 0),
                 ([7680, 2140], 192, [32, 32, 838, 1783], 0),
                 ([7680, 2140], 192, [6701, 1613, 921, 526], 2),

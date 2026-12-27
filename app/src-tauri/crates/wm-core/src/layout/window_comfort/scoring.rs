@@ -411,7 +411,7 @@ pub(crate) fn evaluate_prepared(
             0
         };
         let room = if visual_only && !has_reference && current == nearest.size {
-            narrow::position_room(input, current, best_score - nearest_score)
+            narrow::position_room(input, input.current_frame, best_score - nearest_score)
         } else {
             0
         };
