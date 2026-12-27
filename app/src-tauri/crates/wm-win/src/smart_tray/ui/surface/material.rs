@@ -1,4 +1,4 @@
-//! 只在导航当前项预混一层浅色，其他控件直接画实色，不采样桌面和下层像素。
+//! 只在导航当前项预混一层强调色，其他控件直接画实色，不采样桌面和下层像素。
 use super::*;
 
 #[derive(Clone, Copy)]
@@ -18,13 +18,16 @@ impl Feedback {
         [x, y + n, w, h]
     }
 
-    pub fn fill(self, color: Color, primary: bool) -> Color {
+    pub fn fill(self, color: Color, primary: bool, dark: bool) -> Color {
+        if dark && !primary {
+            return blend(color, 0xffffff, self.hover * 0.05 + self.pressure * 0.025);
+        }
         let hover = if primary {
             blend(color, 0xffffff, self.hover * 0.075)
         } else {
             blend(color, 0, self.hover * 0.035)
         };
-        blend(hover, 0, self.pressure * 0.075)
+        blend(hover, 0, self.pressure * if primary { 0.075 } else { 0.04 })
     }
 }
 
@@ -67,16 +70,22 @@ mod tests {
             };
             linear(16) * 0.2126 + linear(8) * 0.7152 + linear(0) * 0.0722
         };
-        for (background, ink, primary) in [(0x06655d, 0xffffff, true), (0xe9f2f0, 0x06655d, false)]
-        {
-            for pressure in [-0.08, 0., 0.5, 1.] {
-                let f = Feedback {
-                    hover: 1.,
-                    pressure,
-                };
-                let a = luminance(f.fill(background, primary));
-                let b = luminance(ink);
-                assert!((a.max(b) + 0.05) / (a.min(b) + 0.05) >= 4.5);
+        for p in [LIGHT, Palette::application(Some(0))] {
+            for (background, ink, primary) in [
+                (p.link, p.on, true),
+                (p.selected(), p.link, false),
+                (p.navigation(), p.link, false),
+                (p.base, p.quiet, false),
+                (p.paper, p.ink, false),
+                (p.paper, p.quiet, false),
+            ] {
+                for (hover, pressure) in [(0., 0.), (1., -0.08), (1., 0.), (1., 0.5), (1., 1.)] {
+                    let feedback = Feedback { hover, pressure };
+                    let a = luminance(feedback.fill(background, primary, p.dark));
+                    let b = luminance(ink);
+                    let contrast = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+                    assert!(contrast >= 4.5, "{background:x} {ink:x} {contrast}");
+                }
             }
         }
     }

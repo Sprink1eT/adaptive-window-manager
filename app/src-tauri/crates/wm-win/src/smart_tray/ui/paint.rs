@@ -5,7 +5,7 @@ mod widgets;
 
 use super::{
     layout::{fonts, view},
-    surface::{blend, inset, Box4, Color, Mark, Surface},
+    surface::{blend, inset, Box4, Color, Mark, Palette, Surface, LIGHT},
     *,
 };
 use windows::Win32::{
@@ -19,34 +19,6 @@ use windows::Win32::{
     },
 };
 
-#[derive(Copy, Clone)]
-struct Palette {
-    paper: Color,
-    base: Color,
-    ink: Color,
-    quiet: Color,
-    edge: Color,
-    focus: Color,
-    link: Color,
-    on: Color,
-    disabled: Color,
-    high: bool,
-}
-
-// 标题栏材质由 DWM 按系统偏好决定。GDI 客户区用不透明浅灰底和浅色内容层。
-const LIGHT: Palette = Palette {
-    paper: 0xfdfdfd,
-    base: 0xf3f3f3,
-    ink: 0x212223,
-    quiet: 0x585b5f,
-    edge: 0xd5d6d8,
-    focus: 0x126960,
-    link: 0x06655d,
-    on: 0xffffff,
-    disabled: 0x747679,
-    high: false,
-};
-
 thread_local! {
     static THEME:Cell<Palette>=const{Cell::new(LIGHT)};
     static HOT:Cell<(i32,isize)>=const{Cell::new((0,-1))};
@@ -54,6 +26,27 @@ thread_local! {
 
 fn bgr(rgb: u32) -> u32 {
     rgb.swap_bytes() >> 8
+}
+
+// Windows 把应用和任务栏配色分开。只在建窗和系统通知时读当前用户的应用偏好。
+unsafe fn application_theme() -> Option<u32> {
+    use windows::Win32::{
+        Foundation::ERROR_SUCCESS,
+        System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD},
+    };
+
+    let mut value = 0u32;
+    let mut size = size_of::<u32>() as u32;
+    let status = RegGetValueW(
+        HKEY_CURRENT_USER,
+        windows::core::w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"),
+        windows::core::w!("AppsUseLightTheme"),
+        RRF_RT_REG_DWORD,
+        None,
+        Some(std::ptr::from_mut(&mut value).cast()),
+        Some(&mut size),
+    );
+    (status == ERROR_SUCCESS && size == size_of::<u32>() as u32).then_some(value)
 }
 
 pub(super) unsafe fn theme() {
@@ -85,18 +78,28 @@ pub(super) unsafe fn theme() {
             on: sys(COLOR_HIGHLIGHTTEXT),
             disabled: sys(COLOR_GRAYTEXT),
             high: true,
+            dark: false,
         }
     } else {
-        LIGHT
+        Palette::application(application_theme())
     });
 }
 
 pub(super) unsafe fn backdrop(hwnd: HWND) {
     use windows::Win32::Graphics::Dwm::{
         DwmSetWindowAttribute, DWMSBT_MAINWINDOW, DWMSBT_NONE, DWMWA_SYSTEMBACKDROP_TYPE,
+        DWMWA_USE_IMMERSIVE_DARK_MODE,
     };
     // 只请求主窗口原生非客户区材质。旧系统不支持该属性时保留标准标题栏。
-    let material = if THEME.get().high {
+    let p = THEME.get();
+    let dark = windows::Win32::Foundation::BOOL::from(p.dark);
+    let _ = DwmSetWindowAttribute(
+        hwnd,
+        DWMWA_USE_IMMERSIVE_DARK_MODE,
+        std::ptr::from_ref(&dark).cast(),
+        std::mem::size_of_val(&dark) as u32,
+    );
+    let material = if p.high {
         DWMSBT_NONE
     } else {
         DWMSBT_MAINWINDOW
