@@ -8,7 +8,14 @@ on:
       - "scripts/AdaptiveWM.spec"
       - "scripts/installer.iss"
       - "scripts/build_installer.ps1"
-      - "assets/**"
+      - "scripts/assets/**"
+      - "scripts/make_app_ico.py"
+      - "scripts/export_icons.py"
+      - "src/wm/ui/app_icon.py"
+      - "pyproject.toml"
+      - "uv.lock"
+      - ".python-version"
+      - ".github/workflows/release.yml"
       - ".github/workflows/package-check.yml"
 
 # 只读权限：本工作流不推标签、不建发行，外部 Fork 的 PR 也能安全运行。
@@ -24,34 +31,17 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
 
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
           python-version: "3.12"
 
-      - name: 确保 Inno Setup 6 可用
-        shell: pwsh
-        run: |
-          # 与 release.yml、scripts/build_installer.ps1 相同的查找顺序。
-          $candidates = @(
-            (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe'),
-            (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'),
-            (Join-Path $env:ProgramFiles 'Inno Setup 6\ISCC.exe')
-          )
-          $found = $false
-          foreach ($path in $candidates) {
-            if (Test-Path -LiteralPath $path) { $found = $true; break }
-          }
-          if (-not $found -and (Get-Command iscc -ErrorAction SilentlyContinue)) { $found = $true }
-          if (-not $found) {
-            choco install innosetup -y --no-progress
-            if ($LASTEXITCODE -ne 0) { throw 'Inno Setup 安装失败。' }
-          }
-
       - name: 构建单文件版与安装包
-        run: powershell -ExecutionPolicy Bypass -File scripts\build_installer.ps1
+        run: powershell -ExecutionPolicy Bypass -File scripts\build_installer.ps1 -PortableInno
 
       - name: 校验构建产物
         shell: pwsh

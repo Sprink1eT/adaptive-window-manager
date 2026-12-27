@@ -34,7 +34,7 @@ jobs:
       contents: read
       actions: read
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
       - name: 核验手动授权、来源与同提交检查
@@ -50,7 +50,7 @@ jobs:
       actions: read
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
 
@@ -59,28 +59,8 @@ jobs:
           enable-cache: true
           python-version: "3.12"
 
-      - name: 确保 Inno Setup 6 可用
-        shell: pwsh
-        run: |
-          # 与 scripts/build_installer.ps1 相同的查找顺序：常见安装路径 → PATH。
-          $candidates = @(
-            (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe'),
-            (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'),
-            (Join-Path $env:ProgramFiles 'Inno Setup 6\ISCC.exe')
-          )
-          $found = $false
-          foreach ($path in $candidates) {
-            if (Test-Path -LiteralPath $path) { $found = $true; break }
-          }
-          if (-not $found -and (Get-Command iscc -ErrorAction SilentlyContinue)) { $found = $true }
-          if (-not $found) {
-            Write-Host '未找到 Inno Setup，使用 Chocolatey 安装。'
-            choco install innosetup -y --no-progress
-            if ($LASTEXITCODE -ne 0) { throw 'Inno Setup 安装失败。' }
-          }
-
       - name: 构建单文件版与安装包
-        run: powershell -ExecutionPolicy Bypass -File scripts\build_installer.ps1
+        run: powershell -ExecutionPolicy Bypass -File scripts\build_installer.ps1 -PortableInno
 
       - name: 校验构建产物
         shell: pwsh

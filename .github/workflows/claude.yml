@@ -1,6 +1,6 @@
 name: Claude Code
 
-# 在 issue / PR 评论里写 @claude，Claude 就会读代码、回复，必要时直接提交修改。
+# 所有者在自己新建的 Issue、评论或评审中提及 @claude。
 on:
   issue_comment:
     types: [created]
@@ -9,17 +9,23 @@ on:
   pull_request_review:
     types: [submitted]
   issues:
-    types: [opened, assigned]
+    types: [opened]
 
 jobs:
   claude:
-    # 只响应仓库所有者，避免别人在公开评论里 @claude 消耗你的额度
+    # 分派人、重跑人和正文作者可能不同，不能只看最初的 actor。
     if: |
-      github.actor == github.repository_owner && (
-        (github.event_name == 'issue_comment' && contains(github.event.comment.body, '@claude')) ||
-        (github.event_name == 'pull_request_review_comment' && contains(github.event.comment.body, '@claude')) ||
-        (github.event_name == 'pull_request_review' && contains(github.event.review.body, '@claude')) ||
-        (github.event_name == 'issues' && (contains(github.event.issue.body, '@claude') || contains(github.event.issue.title, '@claude')))
+      github.actor == github.repository_owner &&
+      github.triggering_actor == github.repository_owner && (
+        ((github.event_name == 'issue_comment' || github.event_name == 'pull_request_review_comment') &&
+          github.event.action == 'created' && github.event.comment.user.login == github.repository_owner &&
+          contains(github.event.comment.body, '@claude')) ||
+        (github.event_name == 'pull_request_review' && github.event.action == 'submitted' &&
+          github.event.review.user.login == github.repository_owner &&
+          contains(github.event.review.body, '@claude')) ||
+        (github.event_name == 'issues' && github.event.action == 'opened' &&
+          github.event.issue.user.login == github.repository_owner &&
+          (contains(github.event.issue.body, '@claude') || contains(github.event.issue.title, '@claude')))
       )
     runs-on: ubuntu-latest
     permissions:
@@ -29,11 +35,12 @@ jobs:
       id-token: write
       actions: read
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
+          persist-credentials: false
           fetch-depth: 1
 
-      - uses: anthropics/claude-code-action@v1
+      - uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           claude_args: |

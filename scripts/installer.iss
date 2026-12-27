@@ -2,6 +2,11 @@
 ; 不要直接用 ISCC 编译：请运行 scripts\build_installer.ps1，它会先确认 dist\AdaptiveWM.exe 存在，
 ; 并从 pyproject.toml 读取版本号后通过 /DMyAppVersion 传进来。
 
+; ISCC.exe 的文件版本可能为零，Ver 来自真正编译安装包的引擎。
+#if DecodeVer(Ver, 4) != RequiredInnoVersion
+  #error Inno Setup version mismatch. Run build_installer.ps1 -PortableInno.
+#endif
+
 #ifndef MyAppVersion
   #define MyAppVersion "0.0.0"
 #endif
