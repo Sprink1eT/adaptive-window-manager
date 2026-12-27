@@ -59,8 +59,14 @@ export function AutoFitStatusCard({ client }: { client: AutoFitMainClient }) {
 
   const status = autoFitStatus(snapshot, available);
   const text = STATUS_TEXT[status];
+  const cardClass =
+    status === "unavailable"
+      ? "card card--attention"
+      : status === "paused"
+        ? "card card--caution"
+        : "card";
   return (
-    <section className="card" aria-labelledby="auto-fit-status-title">
+    <section className={cardClass} aria-labelledby="auto-fit-status-title">
       <div className="status-row">
         <span className="status-dot" data-status={status} aria-hidden="true" />
         <h2 id="auto-fit-status-title" className="card-title">
@@ -68,7 +74,7 @@ export function AutoFitStatusCard({ client }: { client: AutoFitMainClient }) {
         </h2>
       </div>
       {text.detail !== "" && <p className="card-body">{text.detail}</p>}
-      <p className="card-hint">{STATUS_HINT}</p>
+      <p className="card-hint card-footer-hint">{STATUS_HINT}</p>
     </section>
   );
 }

@@ -115,9 +115,8 @@ export function UndoPanel({ actions }: { actions: MainUndoActions }) {
     const undoLast = actions.undoLast.bind(actions);
     return (
       <section id="undo" className="card" aria-labelledby="undo-panel-title" aria-busy={busy}>
-        <h2 id="undo-panel-title" className="card-title">{UNDO_PANEL_TEXT.lastHeading}</h2>
-        {failed && <p className="card-error">{UNDO_PANEL_TEXT.failedAction}</p>}
-        <div className="button-row">
+        <div className="card-header">
+          <h2 id="undo-panel-title" className="card-title">{UNDO_PANEL_TEXT.lastHeading}</h2>
           <button
             type="button"
             className="button button--primary"
@@ -132,18 +131,28 @@ export function UndoPanel({ actions }: { actions: MainUndoActions }) {
             {UNDO_PANEL_TEXT.undoLast}
           </button>
         </div>
+        {failed && <p role="alert" className="card-error">{UNDO_PANEL_TEXT.failedAction}</p>}
       </section>
     );
   }
 
   const restoring = undoState.phase === "restoring";
+  // restoring 是正常恢复过程，不用危险红框以免误导用户认为再次失败。
   return (
-    <section id="undo" className="card card--attention" aria-labelledby="undo-panel-title" aria-busy={restoring}>
-      <h2 id="undo-panel-title" className="card-title">
-        {restoring ? UNDO_PANEL_TEXT.restoringHeading : UNDO_PANEL_TEXT.heading}
-      </h2>
+    <section
+      id="undo"
+      className={restoring ? "card card--busy" : "card card--attention"}
+      aria-labelledby="undo-panel-title"
+      aria-busy={restoring}
+    >
+      <div className="status-row">
+        <span className="status-dot" data-status={restoring ? "busy" : "unavailable"} aria-hidden="true" />
+        <h2 id="undo-panel-title" className="card-title">
+          {restoring ? UNDO_PANEL_TEXT.restoringHeading : UNDO_PANEL_TEXT.heading}
+        </h2>
+      </div>
       <p className="card-body">{restoring ? UNDO_PANEL_TEXT.restoringBody : UNDO_PANEL_TEXT.body}</p>
-      {failed && !restoring && <p className="card-error">{UNDO_PANEL_TEXT.failedAction}</p>}
+      {failed && !restoring && <p role="alert" className="card-error">{UNDO_PANEL_TEXT.failedAction}</p>}
       <div className="button-row">
         <button
           type="button"

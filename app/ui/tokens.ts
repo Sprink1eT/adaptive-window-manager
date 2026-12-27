@@ -8,18 +8,36 @@ export interface ShellColors {
   surface: string;
   surface2: string;
   divider: string;
+  /** 悬停态边框与键帽描边，比常规分隔线略清晰。 */
+  dividerStrong: string;
   text: string;
   textSecondary: string;
   success: string;
+  /** 暂停或热键冲突等温和警示语义色，亮暗两套均保证 ≥ 4.5:1 对比度。 */
+  caution: string;
   danger: string;
+  /** 状态徽标与反馈卡片的克制底色，避免刺眼大色块。 */
+  successSurface: string;
+  cautionSurface: string;
+  dangerSurface: string;
+  dangerBorder: string;
+  /** 模态对话框遮罩，深浅两套独立定值，避免深色下反白发灰。 */
+  backdrop: string;
   /** 浮起层（菜单、提示、组标签）的柔和阴影。 */
   floatingShadow: string;
+  /** 叠放中被取代的较早提示所用的轻阴影，与前景主卡拉开层次。 */
+  floatingShadowSubtle: string;
   /** 读数签在该外壳上的描边：浅色无，深色加 1 px，防止墨底融进深色背景。 */
   readoutStroke: string;
   /** 墨色主按钮（ADR 0010 用户已定：主按钮用墨色）。 */
   primaryBackground: string;
+  primaryHover: string;
+  primaryPressed: string;
   primaryText: string;
   primaryStroke: string;
+  /** 次要按钮悬停与按压底色，替代滤镜提亮以免浅色发白、深色无感。 */
+  secondaryHover: string;
+  secondaryPressed: string;
 }
 
 const light: ShellColors = {
@@ -27,15 +45,27 @@ const light: ShellColors = {
   surface: "#FFFFFF",
   surface2: "#EFEDE7",
   divider: "#E2DFD7",
+  dividerStrong: "#CFCBC2",
   text: "#1C1B19",
   textSecondary: "#6A665E",
   success: "#1E7A3C",
+  caution: "#9A5B00",
   danger: "#C62F35",
+  successSurface: "#EDF7F0",
+  cautionSurface: "#FDF6E7",
+  dangerSurface: "#FDF1F1",
+  dangerBorder: "#E5B4B6",
+  backdrop: "rgba(28, 27, 25, 0.36)",
   floatingShadow: "0 6px 20px rgba(28, 27, 25, 0.14)",
+  floatingShadowSubtle: "0 2px 8px rgba(28, 27, 25, 0.08)",
   readoutStroke: "transparent",
   primaryBackground: "#1C1B19",
+  primaryHover: "#312F2C",
+  primaryPressed: "#121110",
   primaryText: "#FFFFFF",
   primaryStroke: "transparent",
+  secondaryHover: "#E6E3DB",
+  secondaryPressed: "#DDD9CF",
 };
 
 const dark: ShellColors = {
@@ -43,15 +73,27 @@ const dark: ShellColors = {
   surface: "#1C1D20",
   surface2: "#26272B",
   divider: "#33343A",
+  dividerStrong: "#464850",
   text: "#F2F1EE",
   textSecondary: "#A9A69F",
   success: "#7FD99A",
+  caution: "#F2C75C",
   danger: "#FF6B6B",
+  successSurface: "#1A2920",
+  cautionSurface: "#2B2518",
+  dangerSurface: "#2C1D1F",
+  dangerBorder: "#6E3539",
+  backdrop: "rgba(0, 0, 0, 0.62)",
   floatingShadow: "0 6px 20px rgba(0, 0, 0, 0.45)",
+  floatingShadowSubtle: "0 2px 10px rgba(0, 0, 0, 0.32)",
   readoutStroke: "#33343A",
   primaryBackground: "#1C1B19",
+  primaryHover: "#2B2C30",
+  primaryPressed: "#161719",
   primaryText: "#FFFFFF",
   primaryStroke: "#33343A",
+  secondaryHover: "#313238",
+  secondaryPressed: "#222327",
 };
 
 export const tokens = {
@@ -86,7 +128,14 @@ export const tokens = {
     semibold: "600",
     bold: "700",
   },
+  lineHeights: {
+    title: "1.28",
+    body: "1.5",
+    caption: "1.45",
+    readout: "1.35",
+  },
   spacing: {
+    xxs: "2px",
     xs: "4px",
     sm: "8px",
     md: "12px",
@@ -106,6 +155,9 @@ export const tokens = {
     focusRing: "2px",
   },
   sizes: {
+    controlHeight: "32px",
+    pageMaxWidth: "640px",
+    dialogWidth: "440px",
     toastWidth: "320px",
   },
   motion: {
@@ -114,6 +166,8 @@ export const tokens = {
     readoutInMs: 120,
     /** “已撤销”停留时长，之后淡出。 */
     undoneHoldMs: 1000,
+    /** 加载/恢复态状态点的温和呼吸周期，减动时关闭。 */
+    pulseMs: 1600,
     /** 约 4% 回弹的弹簧近似。 */
     springEasing: "cubic-bezier(0.34, 1.32, 0.64, 1)",
     standardEasing: "cubic-bezier(0.2, 0, 0, 1)",

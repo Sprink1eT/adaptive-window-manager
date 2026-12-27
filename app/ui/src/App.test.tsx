@@ -75,6 +75,29 @@ describe("首次启动介绍", () => {
     expect(write).toHaveBeenCalledTimes(3);
     expect(screen.queryByRole("dialog")).toBeNull();
   });
+
+  it("模态框锁住 Tab 循环、关联描述文本，且按 Esc 安全选择保持关闭", async () => {
+    const settings = new MockIpcClient();
+    open(settings);
+    await act(flush);
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.getAttribute("aria-describedby")).toBe("onboarding-desc");
+    const enable = screen.getByRole("button", { name: "启用自动适配" });
+    const keepClosed = screen.getByRole("button", { name: "保持关闭" });
+    expect(document.activeElement).toBe(keepClosed);
+
+    fireEvent.keyDown(document, { key: "Tab" });
+    expect(document.activeElement).toBe(enable);
+    fireEvent.keyDown(document, { key: "Tab", shiftKey: true });
+    expect(document.activeElement).toBe(keepClosed);
+
+    await act(async () => {
+      fireEvent.keyDown(document, { key: "Escape" });
+      await flush();
+    });
+    expect((await settings.getSettings()).settings.autoFitOnboarding).toBe("kept_off");
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
 });
 
 describe("主窗口常规页", () => {
@@ -91,6 +114,7 @@ describe("主窗口常规页", () => {
       await flush();
     });
     expect(screen.getByText("自动适配：已暂停")).toBeTruthy();
+    expect(screen.getByText("自动适配：已暂停").closest("section")?.className).toContain("card--caution");
 
     await act(async () => {
       backend.setSwitchEnabled(false);
@@ -103,7 +127,9 @@ describe("主窗口常规页", () => {
   it("读不到开关状态时显示“读不到”，不猜开关值", async () => {
     setup({ unavailable: true });
     await act(flush);
-    expect(screen.getByText("暂时读不到自动适配状态")).toBeTruthy();
+    const title = screen.getByText("暂时读不到自动适配状态");
+    expect(title).toBeTruthy();
+    expect(title.closest("section")?.className).toContain("card--attention");
     expect(screen.queryByText("自动适配：开")).toBeNull();
   });
 

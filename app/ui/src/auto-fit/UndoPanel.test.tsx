@@ -159,4 +159,29 @@ describe("主窗撤销上一步", () => {
     await act(flush);
     expect(screen.queryByRole("button", undoButton)).toBeNull();
   });
+
+  it("正在恢复态使用中性忙碌卡片而不是错误红框，失败待重试态才使用警示卡片", async () => {
+    const client = new MockIpcClient({
+      undoState: { ...available, canUndo: false, phase: "restoring", activeItemCount: 1 },
+    });
+    render(<UndoPanel actions={client} />);
+    await act(flush);
+    const busyCard = screen.getByText("正在撤销").closest("section");
+    expect(busyCard?.className).toContain("card--busy");
+    expect(busyCard?.className).not.toContain("card--attention");
+    expect(document.querySelector('.status-dot[data-status="busy"]')).toBeTruthy();
+
+    act(() => {
+      client.pushUndoStateChanged({
+        ...available,
+        canUndo: false,
+        phase: "retry_required",
+        failedCount: 1,
+        lastFailure: { windowId: "w", reasonCode: "state_mismatch" },
+      });
+    });
+    const attentionCard = screen.getByText("撤销没能完成").closest("section");
+    expect(attentionCard?.className).toContain("card--attention");
+    expect(document.querySelector('.status-dot[data-status="unavailable"]')).toBeTruthy();
+  });
 });

@@ -58,94 +58,106 @@ export function DemoPage() {
 
   return (
     <div className="demo-shell">
-      <h1 className="page-title">撤销提示演示（模拟数据）</h1>
-      <div className="demo-controls">
-        <button type="button" className="button button--primary" onClick={() => fit(true)}>
-          适配一个新窗口
-        </button>
-        <button type="button" className="button button--secondary" onClick={() => fit(false)}>
-          适配（不带尺寸）
-        </button>
-        <label className="demo-label">
-          下次撤销{" "}
-          <select
-            className="demo-select"
-            value={outcome}
-            onChange={(event) => {
-              const next = event.target.value as MockUndoOutcome;
-              setOutcome(next);
-              backend.setNextUndoOutcome(next);
+      <header className="page-header">
+        <h1 className="page-title">撤销提示演示（模拟数据）</h1>
+      </header>
+      <section className="card demo-toolbar" aria-label="演示控制栏">
+        <div className="demo-controls">
+          <button type="button" className="button button--primary" onClick={() => fit(true)}>
+            适配一个新窗口
+          </button>
+          <button type="button" className="button button--secondary" onClick={() => fit(false)}>
+            适配（不带尺寸）
+          </button>
+          <label className="demo-label">
+            <span>下次撤销</span>
+            <select
+              className="demo-select"
+              value={outcome}
+              onChange={(event) => {
+                const next = event.target.value as MockUndoOutcome;
+                setOutcome(next);
+                backend.setNextUndoOutcome(next);
+              }}
+            >
+              {Object.entries(OUTCOME_LABELS).map(([value, label]) => (
+                <option key={value} value={value}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+        <div className="card-divider" aria-hidden="true" />
+        <div className="demo-controls">
+          <button
+            type="button"
+            className="button button--secondary"
+            aria-pressed={switchOn}
+            onClick={() => {
+              backend.setSwitchEnabled(!switchOn);
+              setSwitchOn(!switchOn);
             }}
           >
-            {Object.entries(OUTCOME_LABELS).map(([value, label]) => (
-              <option key={value} value={value}>
-                {label}
-              </option>
-            ))}
-          </select>
-        </label>
-        <button
-          type="button"
-          className="button button--secondary"
-          onClick={() => {
-            backend.setSwitchEnabled(!switchOn);
-            setSwitchOn(!switchOn);
-          }}
-        >
-          托盘开关：{switchOn ? "开" : "关"}
-        </button>
-        <button
-          type="button"
-          className="button button--secondary"
-          onClick={() => {
-            backend.setPaused(!paused);
-            setPaused(!paused);
-          }}
-        >
-          {paused ? "恢复" : "暂停 1 小时"}
-        </button>
-        <button
-          type="button"
-          className="button button--secondary"
-          onClick={() => {
-            backend.setBusy(!busy);
-            setBusy(!busy);
-          }}
-        >
-          后台忙：{busy ? "是" : "否"}
-        </button>
-        <button
-          type="button"
-          className="button button--secondary"
-          onClick={() => {
-            backend.setUnavailable(!unavailable);
-            setUnavailable(!unavailable);
-          }}
-        >
-          读不到状态：{unavailable ? "是" : "否"}
-        </button>
-        <label className="demo-label">
-          主题{" "}
-          <select
-            className="demo-select"
-            value={theme}
-            onChange={(event) => setTheme(event.target.value as ThemeMode)}
+            托盘开关：{switchOn ? "开" : "关"}
+          </button>
+          <button
+            type="button"
+            className="button button--secondary"
+            aria-pressed={paused}
+            onClick={() => {
+              backend.setPaused(!paused);
+              setPaused(!paused);
+            }}
           >
-            <option value="system">跟随系统</option>
-            <option value="light">浅色</option>
-            <option value="dark">深色</option>
-          </select>
-        </label>
-        <label className="demo-label">
-          <input
-            type="checkbox"
-            checked={reduceMotion}
-            onChange={(event) => setReduceMotion(event.target.checked)}
-          />{" "}
-          减少动画
-        </label>
-      </div>
-      {lastFit !== "" && <p className="card-hint">{lastFit}</p>}
+            {paused ? "恢复" : "暂停 1 小时"}
+          </button>
+          <button
+            type="button"
+            className="button button--secondary"
+            aria-pressed={busy}
+            onClick={() => {
+              backend.setBusy(!busy);
+              setBusy(!busy);
+            }}
+          >
+            后台忙：{busy ? "是" : "否"}
+          </button>
+          <button
+            type="button"
+            className="button button--secondary"
+            aria-pressed={unavailable}
+            onClick={() => {
+              backend.setUnavailable(!unavailable);
+              setUnavailable(!unavailable);
+            }}
+          >
+            读不到状态：{unavailable ? "是" : "否"}
+          </button>
+          <label className="demo-label">
+            <span>主题</span>
+            <select
+              className="demo-select"
+              value={theme}
+              onChange={(event) => setTheme(event.target.value as ThemeMode)}
+            >
+              <option value="system">跟随系统</option>
+              <option value="light">浅色</option>
+              <option value="dark">深色</option>
+            </select>
+          </label>
+          <label className="demo-label demo-checkbox-label">
+            <input
+              className="demo-checkbox"
+              type="checkbox"
+              checked={reduceMotion}
+              onChange={(event) => setReduceMotion(event.target.checked)}
+            />
+            <span>减少动画</span>
+          </label>
+        </div>
+      </section>
+      {lastFit !== "" && <p className="card-hint" role="status">{lastFit}</p>}
       <div className="demo-stage">
         <div className="demo-desktop" aria-label="主屏工作区右下角（模拟）">
           <ToastHost client={toastClient} forceReducedMotion={reduceMotion} />

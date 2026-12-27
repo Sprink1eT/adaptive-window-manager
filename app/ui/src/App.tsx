@@ -35,14 +35,18 @@ export function App({ autoFit, undo, settings: settingsClient }: AppProps) {
   return (
     <>
       <main className="app-shell" inert={!!ask}>
-        <h1 className="page-title">常规</h1>
+        <header className="page-header">
+          <h1 className="page-title">常规</h1>
+        </header>
         {failed && (
           <div role="alert" className="card card--attention">
             <p className="card-body">暂时无法读取自动适配设置。</p>
-            <button type="button" className="button button--secondary" onClick={() => {
-              setFailed(false);
-              setAttempt((value) => value + 1);
-            }}>重新读取</button>
+            <div className="button-row">
+              <button type="button" className="button button--secondary" onClick={() => {
+                setFailed(false);
+                setAttempt((value) => value + 1);
+              }}>重新读取</button>
+            </div>
           </div>
         )}
         <UndoPanel actions={undo} />

@@ -32,6 +32,7 @@ export function themeCss(tokens: typeof designTokens): string {
     group("font-family", tokens.fontFamilies),
     group("font-size", tokens.fontSizes),
     group("font-weight", tokens.fontWeights),
+    group("line-height", tokens.lineHeights),
     group("space", tokens.spacing),
     group("radius", tokens.radii),
     group("border", tokens.borders),

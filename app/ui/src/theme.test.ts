@@ -21,6 +21,21 @@ function sourceFiles(dir: string): string[] {
   });
 }
 
+function relativeLuminance(hex: string): number {
+  const clean = hex.replace("#", "");
+  const [r, g, b] = [0, 2, 4].map((offset) => {
+    const channel = Number.parseInt(clean.slice(offset, offset + 2), 16) / 255;
+    return channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+function contrastRatio(fg: string, bg: string): number {
+  const l1 = relativeLuminance(fg);
+  const l2 = relativeLuminance(bg);
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
+
 describe("令牌与主题", () => {
   it("ui/src 下的产品源码没有颜色字面量", () => {
     // 注释里的 Issue 编号（如 #171）不是颜色，先去掉注释再查。
@@ -36,15 +51,56 @@ describe("令牌与主题", () => {
     expect(Object.keys(tokens.colors.dark).sort()).toEqual(Object.keys(tokens.colors.light).sort());
   });
 
-  it("生成的 CSS 覆盖浅色、深色、跟随系统与系统强调色", () => {
+  it("生成的 CSS 覆盖浅色、深色、跟随系统、行高与交互态令牌", () => {
     const css = themeCss(tokens);
     expect(css).toContain(":root {");
     expect(css).toContain(':root[data-theme="dark"]');
     expect(css).toContain(':root[data-theme="light"]');
     expect(css).toContain("prefers-color-scheme: dark");
     expect(css).toContain("AccentColor");
+    expect(css).toContain(`--line-height-body: ${tokens.lineHeights.body};`);
     expect(css).toContain(`--color-text: ${tokens.colors.light.text};`);
     expect(css).toContain(`--color-text: ${tokens.colors.dark.text};`);
+    expect(css).toContain(`--color-backdrop: ${tokens.colors.light.backdrop};`);
+    expect(css).toContain(`--color-backdrop: ${tokens.colors.dark.backdrop};`);
+    expect(css).toContain(`--color-caution: ${tokens.colors.light.caution};`);
+    expect(css).toContain(`--color-caution: ${tokens.colors.dark.caution};`);
+    expect(css).toContain(`--color-primary-hover: ${tokens.colors.light.primaryHover};`);
+    expect(css).toContain(`--color-secondary-hover: ${tokens.colors.dark.secondaryHover};`);
+  });
+
+  it("浅色与深色的正文、语义色与按钮悬停态对比度均达到 WCAG AA（≥ 4.5）", () => {
+    for (const palette of [tokens.colors.light, tokens.colors.dark]) {
+      const pairs: ReadonlyArray<[string, string]> = [
+        [palette.text, palette.background],
+        [palette.text, palette.surface],
+        [palette.text, palette.surface2],
+        [palette.text, palette.dangerSurface],
+        [palette.text, palette.cautionSurface],
+        [palette.text, palette.secondaryHover],
+        [palette.text, palette.secondaryPressed],
+        [palette.textSecondary, palette.surface],
+        [palette.success, palette.surface],
+        [palette.success, palette.successSurface],
+        [palette.caution, palette.surface],
+        [palette.caution, palette.cautionSurface],
+        [palette.danger, palette.surface],
+        [palette.danger, palette.dangerSurface],
+        [palette.primaryText, palette.primaryBackground],
+        [palette.primaryText, palette.primaryHover],
+        [palette.primaryText, palette.primaryPressed],
+      ];
+      for (const [fg, bg] of pairs) {
+        expect(contrastRatio(fg, bg)).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
+
+  it("主样式表覆盖系统高对比与减少动画，不用滤镜提亮按钮", () => {
+    const css = readFileSync(join(SRC, "styles.css"), "utf8");
+    expect(css).toContain("@media (forced-colors: active)");
+    expect(css).toContain("@media (prefers-reduced-motion: reduce)");
+    expect(css).not.toContain("filter: brightness");
   });
 
   it("切换主题只改根节点属性", () => {
