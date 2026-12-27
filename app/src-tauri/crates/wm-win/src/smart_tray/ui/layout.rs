@@ -19,6 +19,7 @@ pub(super) struct View {
 }
 
 thread_local! {
+    static REFIT:Cell<bool>=const{Cell::new(false)};
     static VIEW:Cell<View>=const{Cell::new(View{scale:1.,cut:0,editing:false})};
     static FONTS:Cell<[HFONT;4]>=const{Cell::new([HFONT(std::ptr::null_mut());4])};
 }
@@ -88,6 +89,26 @@ impl View {
         [204, 278 - self.cut / 4 + i * (58 - self.cut / 8), 504, 40]
     }
 
+    fn edit(self, i: i32) -> [i32; 4] {
+        let [x, y, w, _] = self.field(i);
+        [x + 14, y + 10, w - 28, 23]
+    }
+
+    fn padding(self, x: i32, y: i32) -> Option<i32> {
+        if !self.editing {
+            return None;
+        }
+        let contains = |[l, t, w, h]: [i32; 4]| (l..l + w).contains(&x) && (t..t + h).contains(&y);
+        key_page::FIELDS
+            .into_iter()
+            .enumerate()
+            .find_map(|(i, id)| {
+                let i = i as i32;
+                (contains(self.bounds(self.field(i))) && !contains(self.bounds(self.edit(i))))
+                    .then_some(id)
+            })
+    }
+
     pub fn empty_center(self) -> i32 {
         201 - self.cut / 2
     }
@@ -119,6 +140,7 @@ impl View {
             [60, center + 49, 628, 24],
         );
         visit(Button, USE_TRIAL, "用这次试调…", [36, 277 - d, 144, 38]);
+        visit(Label, SELECTED_APP, "", [192, 277 - d, 312, 38]);
         visit(Button, ITEM, "停用所选", [516, 277 - d, 108, 38]);
         visit(Button, REMOVE, "移除", [632, 277 - d, 80, 38]);
         visit(Label, TRIAL_HINT, "", [40, 316 - d, 668, 24]);
@@ -166,9 +188,9 @@ impl View {
         );
         visit(Label, 307, "自定义组合", [40, 242 - d / 4, 260, 32]);
         for (i, id) in key::FIELDS.into_iter().enumerate() {
-            let [x, y, w, h] = self.field(i as i32);
+            let [_, y, _, h] = self.field(i as i32);
             visit(Label, 302 + i as i32, ACTIONS[i], [44, y, 150, h]);
-            visit(Edit, id, "", [x + 14, y + 10, w - 28, 23]);
+            visit(Edit, id, "", self.edit(i as i32));
         }
         visit(
             Paragraph,
@@ -378,7 +400,19 @@ pub(super) unsafe fn create(instance: HINSTANCE, class: PCWSTR) -> Result<HWND, 
     Ok(hwnd)
 }
 
+pub(super) unsafe fn focus_field(hwnd: HWND, point: LPARAM) {
+    if let Some(id) = view().padding(point.0 as i16 as i32, (point.0 >> 16) as i16 as i32) {
+        if let Ok(edit) = GetDlgItem(hwnd, id) {
+            let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(edit);
+        }
+    }
+}
+
 pub(super) unsafe fn resize(hwnd: HWND, dpi: u32, rect: RECT) {
+    if IsIconic(hwnd).as_bool() {
+        REFIT.set(true);
+        return;
+    }
     if let Ok((v, [x, y, w, h])) = frame(dpi, Some(rect)) {
         VIEW.set(v);
         let _ = SetWindowPos(hwnd, None, x, y, w, h, SWP_NOACTIVATE | SWP_NOZORDER);
@@ -389,15 +423,24 @@ pub(super) unsafe fn resize(hwnd: HWND, dpi: u32, rect: RECT) {
 
 pub(super) unsafe fn settings(hwnd: HWND, event: u32, w: WPARAM) {
     paint::theme();
-    let mut r = RECT::default();
-    if (event == WM_DISPLAYCHANGE
-        || (event == WM_SETTINGCHANGE && w.0 == SPI_SETWORKAREA.0 as usize))
-        && !IsIconic(hwnd).as_bool()
-        && GetWindowRect(hwnd, &mut r).is_ok()
+    if event == WM_DISPLAYCHANGE || (event == WM_SETTINGCHANGE && w.0 == SPI_SETWORKAREA.0 as usize)
     {
-        resize(hwnd, GetDpiForWindow(hwnd), r);
-    } else {
-        redraw(hwnd);
+        REFIT.set(true);
+        if !IsIconic(hwnd).as_bool() {
+            restored(hwnd);
+            return;
+        }
+    }
+    redraw(hwnd);
+}
+
+// 最小化时的矩形可能在屏幕外，恢复后再取实际工作区。先消费标记，避免 SetWindowPos 的 WM_SIZE 重入。
+pub(super) unsafe fn restored(hwnd: HWND) {
+    if REFIT.replace(false) {
+        let mut r = RECT::default();
+        if GetWindowRect(hwnd, &mut r).is_ok() {
+            resize(hwnd, GetDpiForWindow(hwnd), r);
+        }
     }
 }
 
@@ -437,7 +480,7 @@ pub(super) unsafe fn show_rows(hwnd: HWND) {
     for id in [EMPTY, GUIDE] {
         visible(hwnd, id, main && empty);
     }
-    for id in [LIST, USE_TRIAL, ITEM, REMOVE, TRIAL_HINT] {
+    for id in [LIST, USE_TRIAL, ITEM, REMOVE, TRIAL_HINT, SELECTED_APP] {
         visible(hwnd, id, main && !empty);
     }
     badge(hwnd);
@@ -449,7 +492,7 @@ pub(in crate::smart_tray) unsafe fn switch_page(hwnd: HWND, editing: bool) {
     view().controls(|_, id, _, _| {
         if !matches!(
             id,
-            EMPTY | GUIDE | LIST | USE_TRIAL | ITEM | REMOVE | TRIAL_HINT
+            EMPTY | GUIDE | LIST | USE_TRIAL | ITEM | REMOVE | TRIAL_HINT | SELECTED_APP
         ) {
             visible(hwnd, id, (id >= 300) == editing);
         }
@@ -460,6 +503,25 @@ pub(in crate::smart_tray) unsafe fn switch_page(hwnd: HWND, editing: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_key_page_padding_transfers_focus_to_its_own_editor() {
+        let mut v = view();
+        assert_eq!(v.padding(300, 341), None);
+        v.editing = true;
+        assert_eq!(v.padding(300, 341), Some(311));
+        assert_eq!(v.padding(300, 350), None);
+        assert_eq!(v.padding(300, 381), None);
+        let v = View {
+            scale: 1.25,
+            cut: 80,
+            ..v
+        };
+        for i in 0..3 {
+            let [x, y, _, _] = v.bounds(v.field(i));
+            assert_eq!(v.padding(x + 5, y + 8), Some(310 + i));
+        }
+    }
 
     #[test]
     fn controls_fit_both_pages_without_covering_their_neighbours() {
@@ -482,7 +544,11 @@ mod tests {
                 v.controls(|_, id, _, bounds| {
                     if editing != (id >= 300)
                         || (!empty && matches!(id, EMPTY | GUIDE))
-                        || (empty && matches!(id, LIST | ITEM | REMOVE | USE_TRIAL | TRIAL_HINT))
+                        || (empty
+                            && matches!(
+                                id,
+                                LIST | ITEM | REMOVE | USE_TRIAL | TRIAL_HINT | SELECTED_APP
+                            ))
                     {
                         return;
                     }

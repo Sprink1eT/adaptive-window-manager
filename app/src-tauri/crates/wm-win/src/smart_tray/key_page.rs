@@ -121,15 +121,15 @@ pub(super) unsafe fn edited(hwnd: HWND) {
             }
         }
     }
-    text(
-        hwnd,
-        STATUS,
-        if profile.is_some() && profile == active() {
-            "当前组合已生效。"
-        } else {
-            "更改尚未保存。返回应用管理会放弃更改。"
-        },
-    );
+    text(hwnd, STATUS, draft_status(profile, active()));
+}
+
+fn draft_status(draft: Option<Profile>, live: Option<Profile>) -> &'static str {
+    match live {
+        None => "快捷键尚未启用。返回时保留草稿，保存后生效。",
+        Some(profile) if Some(profile) == draft => "当前组合已生效。",
+        Some(_) => "更改尚未保存。返回应用管理会放弃更改。",
+    }
 }
 
 pub unsafe fn setup(hwnd: HWND) {
@@ -188,5 +188,20 @@ pub unsafe fn command(hwnd: HWND, id: i32) {
             }
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_returning_to_live_shortcuts_discards_the_draft() {
+        let first = keys::parse(PRESETS[0]).ok();
+        let second = keys::parse(PRESETS[1]).ok();
+        assert!(draft_status(None, None).contains("保留草稿"));
+        assert!(draft_status(first, None).contains("保留草稿"));
+        assert!(draft_status(second, first).contains("放弃"));
+        assert!(draft_status(first, first).contains("已生效"));
     }
 }

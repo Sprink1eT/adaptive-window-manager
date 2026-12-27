@@ -189,7 +189,25 @@ unsafe extern "system" fn child(
         }
         _ => {}
     }
+    let scrolled = id == LIST
+        && matches!(
+            event,
+            WM_VSCROLL
+                | WM_MOUSEWHEEL
+                | LB_SETTOPINDEX
+                | LB_SETCURSEL
+                | LB_SETITEMHEIGHT
+                | WM_KEYDOWN
+        );
+    if (scrolled || (id == LIST && event == LB_RESETCONTENT)) && HOT.get().0 == LIST {
+        HOT.set((0, -1));
+    }
     let result = DefSubclassProc(hwnd, event, w, l);
+    if scrolled {
+        if let Ok(parent) = GetParent(hwnd) {
+            refresh_buttons(parent);
+        }
+    }
     // 经典主题可能直接向 DC 画出按下或焦点，等原控件完成状态转换后再刷新。
     if matches!(event, WM_SETFOCUS | WM_KILLFOCUS | WM_ENABLE)
         || (!edit

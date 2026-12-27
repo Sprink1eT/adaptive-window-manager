@@ -17,7 +17,7 @@ use super::{
 use crate::{ensure_and_verify_pm_v2, SingleInstanceGuard};
 pub(super) use layout::{badge, switch_page};
 use modal::{question, QUESTION};
-use options::refresh_buttons;
+use options::{refresh_buttons, selected, selection};
 use options::{CHECK_MINIMUM, LESS_RESIZE, TRIAL_HINT, USE_TRIAL};
 use std::{
     cell::{Cell, RefCell},
@@ -41,6 +41,7 @@ const EMPTY: i32 = 9;
 const GUIDE: i32 = 10;
 const SCOPE: i32 = 11;
 const COUNT: i32 = 12;
+const SELECTED_APP: i32 = 214;
 const LIST: i32 = 201;
 const TOGGLE: i32 = 202;
 const REMOVE: i32 = 203;
@@ -148,11 +149,6 @@ unsafe fn tray_button(hwnd: HWND) {
         },
     );
 }
-unsafe fn selected(hwnd: HWND) -> Option<Row> {
-    let list = GetDlgItem(hwnd, LIST).ok()?;
-    let i = SendMessageW(list, LB_GETCURSEL, WPARAM(0), LPARAM(0)).0 as usize;
-    ROWS.with_borrow(|r| r.get(i).cloned())
-}
 unsafe fn recent(hwnd: HWND, opening: Option<&Opening>) {
     let [app, result, comparison] = Opening::lines(opening);
     text(hwnd, RECENT_APP, app);
@@ -169,7 +165,7 @@ unsafe fn entries(hwnd: HWND, rows: Vec<Row>, active: bool, reset: bool) {
     let Ok(list) = GetDlgItem(hwnd, LIST) else {
         return;
     };
-    let previous = selected(hwnd).map(|r| r.key);
+    let previous = selection(hwnd).map(|s| s.row.key);
     let top = SendMessageW(list, LB_GETTOPINDEX, WPARAM(0), LPARAM(0));
     SendMessageW(list, LB_RESETCONTENT, WPARAM(0), LPARAM(0));
     for row in &rows {
@@ -374,6 +370,9 @@ unsafe extern "system" fn proc(hwnd: HWND, event: u32, w: WPARAM, l: LPARAM) -> 
     match event {
         WM_PAINT | WM_PRINTCLIENT => return paint::render(hwnd, event, w, 0),
         WM_ERASEBKGND => return LRESULT(1),
+        WM_LBUTTONDOWN if !STOPPING.get() && !QUESTION.get() => {
+            layout::focus_field(hwnd, l);
+        }
         WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT => return paint::colors(HDC(w.0 as _), HWND(l.0 as _)),
         WM_DPICHANGED if l.0 != 0 => {
             layout::resize(hwnd, (w.0 & 0xffff) as u32, *(l.0 as *const RECT))
@@ -460,6 +459,7 @@ unsafe extern "system" fn proc(hwnd: HWND, event: u32, w: WPARAM, l: LPARAM) -> 
                 }
             }
         }
+        WM_SIZE if w.0 == SIZE_RESTORED as usize => layout::restored(hwnd),
         WM_SIZE if w.0 == SIZE_MINIMIZED as usize && !QUESTION.get() && tray::ready() => {
             let _ = ShowWindow(hwnd, SW_HIDE);
         }
