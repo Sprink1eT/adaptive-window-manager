@@ -56,6 +56,7 @@ thread_local! {
     static CONTROL:RefCell<Option<Controller>>=const{RefCell::new(None)};
     static RX:RefCell<Option<Receiver<Notice>>>=const{RefCell::new(None)};
     static ROWS:RefCell<Vec<Row>>=const{RefCell::new(Vec::new())};
+    static REBUILDING:Cell<bool>=const{Cell::new(false)};
     static ACTIVE:Cell<bool>=const{Cell::new(false)};
     static STOPPING:Cell<bool>=const{Cell::new(false)};
     static ORIGIN:Cell<usize>=const{Cell::new(0)};
@@ -167,6 +168,8 @@ unsafe fn entries(hwnd: HWND, rows: Vec<Row>, active: bool, reset: bool) {
     };
     let previous = selection(hwnd).map(|s| s.row.key);
     let top = SendMessageW(list, LB_GETTOPINDEX, WPARAM(0), LPARAM(0));
+    // 恢复滚动位置和选中行会同步触发列表回调。等原生行与 ROWS 都换好后再刷新一次。
+    let nested = REBUILDING.replace(true);
     SendMessageW(list, LB_RESETCONTENT, WPARAM(0), LPARAM(0));
     for row in &rows {
         let name = HSTRING::from(row.label(active));
@@ -207,6 +210,7 @@ unsafe fn entries(hwnd: HWND, rows: Vec<Row>, active: bool, reset: bool) {
     };
     text(hwnd, STATUS, &status);
     ROWS.replace(rows);
+    REBUILDING.set(nested);
     layout::show_rows(hwnd);
     refresh_buttons(hwnd);
 }
