@@ -3,7 +3,7 @@ use crate::elevation::{check_process_elevation, ElevationCheck};
 use crate::window_snapshot::{
     read_window_snapshot, verify_window_identity, SnapshotError, WindowIdentity, WindowSnapshot,
 };
-use windows::Win32::Foundation::{GetLastError, SetLastError, ERROR_SUCCESS, HWND};
+use windows::Win32::Foundation::{SetLastError, ERROR_SUCCESS, HWND};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::UI::WindowsAndMessaging::{
     IsWindowVisible, SetWindowPos, ShowWindow, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER,
@@ -75,9 +75,9 @@ impl WriteApi for Win32Write {
                 SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
             )
         };
-        result.map_err(|_| PlatformFailure {
+        result.map_err(|error| PlatformFailure {
             api: "SetWindowPos",
-            last_error: unsafe { GetLastError() }.0,
+            last_error: crate::win32_error_code(error),
         })
     }
 }

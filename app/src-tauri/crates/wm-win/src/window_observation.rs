@@ -266,7 +266,8 @@ fn normalize_executable_path(raw: &str) -> Option<String> {
             other => segments.push(other.to_lowercase()),
         }
     }
-    if segments.len() < 2 {
+    // 包应用的旧键迁移也走这里。共享宿主不能代替实际应用成键。
+    if segments.len() < 2 || crate::is_shared_app_host(segments.last()?) {
         return None;
     }
     Some(segments.join("\\"))

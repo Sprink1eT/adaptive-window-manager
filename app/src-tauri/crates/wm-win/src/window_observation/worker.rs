@@ -336,7 +336,11 @@ fn create_message_window() -> Result<(HWND, Vec<u16>, HINSTANCE), u32> {
         menu_name: std::ptr::null(),
         class_name: class_ptr,
     };
-    if unsafe { RegisterClassW(&class) } == 0 {
+    let atom = unsafe {
+        SetLastError(ERROR_SUCCESS);
+        RegisterClassW(&class)
+    };
+    if atom == 0 {
         return Err(unsafe { GetLastError() }.0);
     }
     let hwnd = unsafe {
@@ -357,8 +361,8 @@ fn create_message_window() -> Result<(HWND, Vec<u16>, HINSTANCE), u32> {
     };
     match hwnd {
         Ok(hwnd) => Ok((hwnd, class_name, instance)),
-        Err(_) => {
-            let code = unsafe { GetLastError() }.0;
+        Err(error) => {
+            let code = crate::win32_error_code(error);
             let _ = unsafe { UnregisterClassW(class_ptr, instance.0) };
             Err(code)
         }

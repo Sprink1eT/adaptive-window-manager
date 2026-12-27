@@ -256,7 +256,12 @@ fn shell_surfaces_self_and_uncertain_host_are_excluded_but_explorer_folder_is_el
         assert!(classify("unknown", &process(name)) == Err(Target::Excluded));
     }
     assert!(classify("CabinetWClass", &process("explorer.exe")) == Ok(false));
-    assert!(classify("App", &process("applicationframehost.exe")) == Err(Target::Unknown));
+    for host in ["applicationframehost.exe", "wwahost.exe", "WWAHost.EXE"] {
+        assert!(classify("App", &process(host)) == Err(Target::Unknown));
+        assert!(
+            native::classify(pid, "App", &process(host), &[host.into()]) == Err(Target::Unknown)
+        );
+    }
     assert!(native::classify(std::process::id(), "Hint", &app, &[]) == Err(Target::Excluded));
     assert!(classify("", &app) == Err(Target::Unknown));
 }

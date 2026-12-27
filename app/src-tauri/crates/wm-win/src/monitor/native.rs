@@ -96,7 +96,8 @@ fn monitor_info(monitor: HMONITOR) -> Result<MonitorInfo, MonitorError> {
     };
     let ok = unsafe {
         SetLastError(ERROR_SUCCESS);
-        GetMonitorInfoW(monitor, &mut info.monitorInfo)
+        // cbSize 包括尾部的 szDevice，指针必须由整个扩展结构派生。
+        GetMonitorInfoW(monitor, std::ptr::from_mut(&mut info).cast())
     }
     .as_bool();
     if !ok {

@@ -198,7 +198,7 @@ impl<A: ObservationApi> ObservationCore<A> {
         }
         let now_ms = self.api.tick_ms();
         for tracked in self.active.values_mut() {
-            if tracked.window_id == window.window_id && tracked.generation == window.generation {
+            if tracked.matches_instance(window) {
                 tracked.hidden_create_at = None;
                 tracked.launch_wait = None;
                 tracked.fit_write_marks.retain(|mark| {
@@ -221,7 +221,7 @@ impl<A: ObservationApi> ObservationCore<A> {
         let now_ms = self.api.tick_ms();
         let until = now_ms.saturating_add(self.config.programmatic_suppress_ms);
         for tracked in self.active.values_mut() {
-            if tracked.window_id == window.window_id && tracked.generation == window.generation {
+            if tracked.matches_instance(window) {
                 apply_programmatic_mark(tracked, until);
                 return true;
             }
@@ -270,15 +270,14 @@ impl<A: ObservationApi> ObservationCore<A> {
 
     /// 清理一个实例的登记（上层确认关闭后调用；销毁事件已自动清理时为空操作）。
     pub fn forget(&mut self, window: &ObservedWindow) {
-        self.active.retain(|_, tracked| {
-            tracked.window_id != window.window_id || tracked.generation != window.generation
-        });
+        self.active
+            .retain(|_, tracked| !tracked.matches_instance(window));
     }
 
     fn find(&self, window: &ObservedWindow) -> Option<&TrackedWindow> {
-        self.active.values().find(|tracked| {
-            tracked.window_id == window.window_id && tracked.generation == window.generation
-        })
+        self.active
+            .values()
+            .find(|tracked| tracked.matches_instance(window))
     }
 
     pub(super) fn tracked_cloned(&self, hwnd: HWND) -> Option<TrackedWindow> {

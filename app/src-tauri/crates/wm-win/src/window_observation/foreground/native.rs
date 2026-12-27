@@ -170,8 +170,6 @@ pub(super) fn classify(
         "explorer.exe" if !matches!(class.as_str(), "cabinetwclass" | "explorewclass") => {
             return Err(Target::Unknown)
         }
-        // 共享宿主的名字不能证明实际应用的隐私状态。
-        "applicationframehost.exe" => return Err(Target::Unknown),
         _ => {}
     }
     // 类名缺失或仅能证明是通用宿主时，既不能据此排除为系统界面，也不能入组。

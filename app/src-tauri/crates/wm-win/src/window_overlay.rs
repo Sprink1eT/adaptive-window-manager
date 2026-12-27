@@ -4,7 +4,7 @@
 //! 全程不请求前台、不夺输入焦点；隐藏同样走不激活的 SetWindowPos。
 //! 句柄由调用方（Tauri 窗口层）传入，本模块只做样式与显隐，不建窗。
 
-use windows::Win32::Foundation::{GetLastError, HWND};
+use windows::Win32::Foundation::{GetLastError, SetLastError, ERROR_SUCCESS, HWND};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetWindowLongPtrW, IsIconic, IsWindowVisible, SetWindowLongPtrW,
     SetWindowPos, GWL_EXSTYLE, HWND_TOPMOST, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE,
@@ -35,18 +35,36 @@ fn hwnd_from_raw(raw: isize) -> HWND {
 /// 给窗口叠加 WS_EX_NOACTIVATE 样式位（幂等）；失败回 Win32 错误码供日志归类。
 pub fn mark_window_no_activate(hwnd_raw: isize) -> Result<(), u32> {
     let hwnd = hwnd_from_raw(hwnd_raw);
-    let current = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) };
-    let wanted = (current as u32) | WS_EX_NOACTIVATE_VALUE;
-    if wanted == current as u32 {
+    mark_style(
+        || unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) },
+        |style| unsafe { SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style) },
+    )
+}
+
+// 读写都可能合法返回零，每次独立清错。读取失败时不能按空样式覆盖原有位。
+fn style_call(call: impl FnOnce() -> isize) -> Result<u32, u32> {
+    unsafe { SetLastError(ERROR_SUCCESS) };
+    let value = call();
+    if value == 0 {
+        let error = unsafe { GetLastError() };
+        if error != ERROR_SUCCESS {
+            return Err(error.0);
+        }
+    }
+    Ok(value as u32)
+}
+
+fn mark_style(read: impl Fn() -> isize, write: impl FnOnce(isize) -> isize) -> Result<(), u32> {
+    let current = style_call(&read)?;
+    let wanted = current | WS_EX_NOACTIVATE_VALUE;
+    if wanted == current {
         return Ok(());
     }
-    let _previous = unsafe { SetWindowLongPtrW(hwnd, GWL_EXSTYLE, wanted as isize) };
-    let last_error = unsafe { GetLastError() }.0;
-    let applied = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) };
-    if (applied as u32) & WS_EX_NOACTIVATE_VALUE != 0 {
+    style_call(|| write(wanted as isize))?;
+    if style_call(read)? & WS_EX_NOACTIVATE_VALUE != 0 {
         Ok(())
     } else {
-        Err(last_error)
+        Err(0) // 调用本身成功但回读不符，没有可归因的系统错误码。
     }
 }
 
@@ -66,7 +84,7 @@ pub fn show_window_no_activate(hwnd_raw: isize, rect: Rect) -> Result<(), u32> {
             SWP_NOACTIVATE | SWP_SHOWWINDOW,
         )
     };
-    result.map_err(|_| unsafe { GetLastError() }.0)
+    result.map_err(crate::win32_error_code)
 }
 
 /// 不激活隐藏（SW_HIDE 语义走 SetWindowPos 的 SWP_HIDEWINDOW）：
@@ -84,5 +102,40 @@ pub fn hide_window_no_activate(hwnd_raw: isize) -> Result<(), u32> {
             SWP_HIDEWINDOW | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER,
         )
     };
-    result.map_err(|_| unsafe { GetLastError() }.0)
+    result.map_err(crate::win32_error_code)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+    use windows::Win32::Foundation::ERROR_ACCESS_DENIED;
+
+    fn failed() -> isize {
+        unsafe { SetLastError(ERROR_ACCESS_DENIED) };
+        0
+    }
+
+    #[test]
+    fn failed_style_read_never_writes_and_write_failure_is_final() {
+        assert_eq!(mark_style(failed, |_| panic!("不可写入")), Err(5));
+        let reads = Cell::new(0);
+        assert_eq!(
+            mark_style(|| reads.replace(reads.get() + 1), |_| failed()),
+            Err(5)
+        );
+        assert_eq!(reads.get(), 1);
+    }
+
+    #[test]
+    fn zero_style_ignores_old_errors_but_readback_must_confirm_the_bit() {
+        for old in [0, 0x80] {
+            let style = Cell::new(old);
+            unsafe { SetLastError(ERROR_ACCESS_DENIED) };
+            assert_eq!(mark_style(|| style.get(), |s| style.replace(s)), Ok(()));
+            assert_eq!(style.get() as u32, old as u32 | WS_EX_NOACTIVATE_VALUE);
+            assert_eq!(mark_style(|| style.get(), |_| panic!("不可重写")), Ok(()));
+        }
+        assert_eq!(mark_style(|| 0, |_| 0), Err(0));
+    }
 }

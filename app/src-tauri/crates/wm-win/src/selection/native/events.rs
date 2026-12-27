@@ -133,8 +133,15 @@ unsafe extern "system" fn notify(
 
 pub(super) struct Hooks(Vec<HWINEVENTHOOK>);
 
+fn reset_pending() {
+    PENDING.take();
+    BROKEN.set(false);
+}
+
 impl Hooks {
     pub fn install() -> Result<Self, Error> {
+        // 同线程重开时丢弃上一轮的事件与断流标记。装上首个钩子后不得再清空。
+        reset_pending();
         let mut hooks = Self(vec![]);
         for (first, last, flags) in [
             (
@@ -240,6 +247,20 @@ pub(super) fn continuous(involved: impl Fn(HWND) -> bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_session_does_not_inherit_queue_or_overflow() {
+        let h = HWND(1usize as _);
+        PENDING.with(|q| {
+            let mut b = q.borrow_mut();
+            b.push(EVENT_OBJECT_CREATE, h, 1, 42);
+            b.push(EVENT_SYSTEM_FOREGROUND, h, 2, 42);
+        });
+        BROKEN.set(true);
+        reset_pending();
+        assert!(!BROKEN.get());
+        assert!(!PENDING.take().interrupts(|_| true));
+    }
 
     impl Batch {
         fn coherent(&self, current: HWND, previous: HWND, key: Option<u32>) -> bool {

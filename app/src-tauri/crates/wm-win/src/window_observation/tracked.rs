@@ -9,6 +9,13 @@ use super::{AppKey, ObservedWindow};
 use crate::window_snapshot::WindowIdentity;
 
 impl TrackedWindow {
+    // 观察器重启可重用编号和代次。应用键可能在后续核实，不参与实例匹配。
+    pub(super) fn matches_instance(&self, window: &ObservedWindow) -> bool {
+        self.token == window.token
+            && self.window_id == window.window_id
+            && self.generation == window.generation
+    }
+
     pub(super) fn observed(&self) -> ObservedWindow {
         ObservedWindow {
             token: self.token,

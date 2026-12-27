@@ -13,7 +13,7 @@ use std::sync::mpsc::{channel, Sender};
 use std::sync::{atomic::AtomicBool, Arc};
 use std::thread::{self, JoinHandle};
 
-use windows::Win32::Foundation::{GetLastError, SetLastError, ERROR_SUCCESS, HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{SetLastError, ERROR_SUCCESS, HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 use wm_core::auto_fit_policy::WaitInteractionState;
 
@@ -143,7 +143,7 @@ impl WindowObservationRuntime {
             SetLastError(ERROR_SUCCESS);
             PostMessageW(hwnd, WM_APP_COMMAND, WPARAM(0), LPARAM(0))
         };
-        result.map_err(|_| ObservationRuntimeError::PostFailed(unsafe { GetLastError() }.0))
+        result.map_err(|error| ObservationRuntimeError::PostFailed(crate::win32_error_code(error)))
     }
 
     fn call(

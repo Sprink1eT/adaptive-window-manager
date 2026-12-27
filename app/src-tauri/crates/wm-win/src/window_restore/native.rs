@@ -8,7 +8,7 @@ use crate::window_write::{
     write_window_rect, write_window_rect_no_restore, PlatformFailure, WindowWriteLogger,
     WriteOutcome,
 };
-use windows::Win32::Foundation::{GetLastError, SetLastError, ERROR_SUCCESS, HWND};
+use windows::Win32::Foundation::{SetLastError, ERROR_SUCCESS, HWND};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::UI::WindowsAndMessaging::{
     IsWindowVisible, SetWindowPlacement, WINDOWPLACEMENT, WINDOWPLACEMENT_FLAGS,
@@ -102,9 +102,9 @@ impl RestoreApi for Win32Restore {
             SetLastError(ERROR_SUCCESS);
             SetWindowPlacement(hwnd, std::ptr::addr_of!(native))
         };
-        result.map_err(|_| PlatformFailure {
+        result.map_err(|error| PlatformFailure {
             api: "SetWindowPlacement",
-            last_error: unsafe { GetLastError() }.0,
+            last_error: crate::win32_error_code(error),
         })
     }
 }

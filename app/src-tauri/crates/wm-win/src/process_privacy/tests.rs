@@ -93,6 +93,25 @@ fn 自定义名单_大小写与写法无关() {
 }
 
 #[test]
+fn shared_host_cannot_identify_the_application_even_if_listed() {
+    for name in [
+        "applicationframehost.exe",
+        r"C:\Windows\System32\WWAHost.EXE",
+    ] {
+        for list in [vec![], apps(&[name])] {
+            assert!(matches!(
+                evaluate_privacy_check(&resolved(name), &list),
+                PrivacyCheckVerdict::RefusedUnverifiable { .. }
+            ));
+        }
+    }
+    assert_eq!(
+        evaluate_privacy_check(&resolved("mywwahost.exe"), &[]),
+        PrivacyCheckVerdict::Allowed
+    );
+}
+
+#[test]
 fn 查询失败_一律拒绝() {
     let cases: [(ProcessNameQuery, &str); 4] = [
         (ProcessNameQuery::ProcessGone, "process_gone"),

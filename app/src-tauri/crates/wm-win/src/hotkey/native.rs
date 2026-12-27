@@ -32,26 +32,20 @@ struct Win32HotkeyBackend {
 
 impl HotkeyBackend for Win32HotkeyBackend {
     fn register(&mut self, id: i32, modifiers: u32, vk: u32) -> Result<(), u32> {
-        // 调用前清零线程错误，失败紧读原始码，才能可靠区分 1409（见旧版约定）。
-        let result = unsafe {
+        // 从绑定捕获的错误中还原 1409，区分热键占用与其他注册失败。
+        unsafe {
             SetLastError(ERROR_SUCCESS);
             RegisterHotKey(self.hwnd, id, HOT_KEY_MODIFIERS(modifiers), vk)
-        };
-        match result {
-            Ok(()) => Ok(()),
-            Err(_) => Err(unsafe { GetLastError() }.0),
         }
+        .map_err(crate::win32_error_code)
     }
 
     fn unregister(&mut self, id: i32) -> Result<(), u32> {
-        let result = unsafe {
+        unsafe {
             SetLastError(ERROR_SUCCESS);
             UnregisterHotKey(self.hwnd, id)
-        };
-        match result {
-            Ok(()) => Ok(()),
-            Err(_) => Err(unsafe { GetLastError() }.0),
         }
+        .map_err(crate::win32_error_code)
     }
 }
 
@@ -236,7 +230,11 @@ pub(super) fn run_worker(
         menu_name: std::ptr::null(),
         class_name: class_ptr,
     };
-    if unsafe { RegisterClassW(&class) } == 0 {
+    let atom = unsafe {
+        SetLastError(ERROR_SUCCESS);
+        RegisterClassW(&class)
+    };
+    if atom == 0 {
         let _ = ready.send(Err(unsafe { GetLastError() }.0));
         return;
     }
@@ -258,8 +256,8 @@ pub(super) fn run_worker(
     };
     let hwnd = match hwnd {
         Ok(hwnd) => hwnd,
-        Err(_) => {
-            let code = unsafe { GetLastError() }.0;
+        Err(error) => {
+            let code = crate::win32_error_code(error);
             let _ = unsafe { UnregisterClassW(class_ptr, instance.0) };
             let _ = ready.send(Err(code));
             return;

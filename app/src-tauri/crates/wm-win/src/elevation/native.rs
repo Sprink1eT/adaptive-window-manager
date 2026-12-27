@@ -1,7 +1,7 @@
 use super::{ElevationApi, ElevationQueryError, OpenedProcess};
 use windows::core::Error;
 use windows::Win32::Foundation::{
-    CloseHandle, GetLastError, SetLastError, ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, HANDLE, HWND,
+    CloseHandle, SetLastError, ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, HANDLE, HWND,
 };
 use windows::Win32::Security::{
     GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TokenIntegrityLevel,
@@ -40,7 +40,7 @@ impl ElevationApi for Win32Elevation {
         };
         match result {
             Ok(handle) => Ok(OpenedProcess(handle.0 as usize as u64)),
-            Err(error) => Err(query_error("OpenProcess", &error)),
+            Err(error) => Err(query_error("OpenProcess", error)),
         }
     }
 
@@ -82,7 +82,7 @@ fn privilege_of_process(process: HANDLE) -> Result<ProcessPrivilege, ElevationQu
         SetLastError(ERROR_SUCCESS);
         OpenProcessToken(process, TOKEN_QUERY, &mut token)
     }
-    .map_err(|error| query_error("OpenProcessToken", &error))?;
+    .map_err(|error| query_error("OpenProcessToken", error))?;
     // 令牌句柄由守卫持有到读完两项信息，函数返回时自动关闭。
     let _guard = TokenHandle(token);
     Ok(ProcessPrivilege {
@@ -110,7 +110,7 @@ fn integrity_level(token: HANDLE) -> Result<IntegrityLevel, ElevationQueryError>
         });
     }
     let error = first.unwrap_err();
-    let code = last_error_of(&error);
+    let code = crate::win32_error_code(error);
     if code != ERROR_INSUFFICIENT_BUFFER.0 {
         return Err(ElevationQueryError {
             api: "GetTokenInformation",
@@ -138,7 +138,7 @@ fn integrity_level(token: HANDLE) -> Result<IntegrityLevel, ElevationQueryError>
             &mut returned,
         )
     }
-    .map_err(|error| query_error("GetTokenInformation", &error))?;
+    .map_err(|error| query_error("GetTokenInformation", error))?;
     last_rid(pointer, returned)
 }
 
@@ -200,28 +200,13 @@ fn ui_access(token: HANDLE) -> Result<bool, ElevationQueryError> {
             &mut returned,
         )
     }
-    .map_err(|error| query_error("GetTokenInformation", &error))?;
+    .map_err(|error| query_error("GetTokenInformation", error))?;
     Ok(value != 0)
 }
 
-fn query_error(api: &'static str, error: &Error) -> ElevationQueryError {
+fn query_error(api: &'static str, error: Error) -> ElevationQueryError {
     ElevationQueryError {
         api,
-        last_error: last_error_of(error),
-    }
-}
-
-/// 取该次调用紧后的 Win32 错误码；清零在调用前已做，残留非零码不会误判到这次失败。
-fn last_error_of(error: &Error) -> u32 {
-    let raw = unsafe { GetLastError() }.0;
-    if raw != 0 {
-        return raw;
-    }
-    // 兜底：从 HRESULT 低 16 位取 Win32 码（如 0x80070005 → 5）。
-    let hresult_code = error.code().0 as u32 & 0xffff;
-    if hresult_code != 0 {
-        hresult_code
-    } else {
-        error.code().0 as u32
+        last_error: crate::win32_error_code(error),
     }
 }

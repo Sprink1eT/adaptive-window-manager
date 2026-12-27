@@ -2,7 +2,7 @@ use super::Error;
 use crate::hotkey::HotkeyBackend;
 use crate::selection::SelectionBackend;
 use windows::core::w;
-use windows::Win32::Foundation::{GetLastError, SetLastError, ERROR_SUCCESS, HWND};
+use windows::Win32::Foundation::{SetLastError, ERROR_SUCCESS, HWND};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS,
@@ -48,15 +48,25 @@ impl Owned {
 
     pub fn close(&mut self) -> bool {
         if self.0.is_none() {
-            return true;
+            return self.1 == 0;
         }
-        if let Some(hwnd) = self.live() {
-            if unsafe { DestroyWindow(hwnd) }.is_ok() {
-                self.0 = None;
-                return true;
-            }
+        let Some(hwnd) = self.live() else {
+            return false;
+        };
+        let Ok(mark) = (unsafe { RemovePropW(hwnd, GENERATION) }) else {
+            return false;
+        };
+        self.finish_close(mark.0 as usize, || unsafe { DestroyWindow(hwnd) }.is_ok())
+    }
+
+    fn finish_close(&mut self, removed: usize, destroy: impl FnOnce() -> bool) -> bool {
+        // 标记移除后无法再验证句柄。即使毁窗失败也不重试，保留非零代次报告清理失败。
+        self.0 = None;
+        if removed != self.1 || !destroy() {
+            return false;
         }
-        false
+        self.1 = 0;
+        true
     }
 }
 
@@ -117,7 +127,8 @@ impl HotkeyBackend for &mut Receiver {
         let hwnd = self.window.live().ok_or(1400u32)?;
         unsafe {
             SetLastError(ERROR_SUCCESS);
-            RegisterHotKey(hwnd, id, HOT_KEY_MODIFIERS(modifiers), vk).map_err(|_| GetLastError().0)
+            RegisterHotKey(hwnd, id, HOT_KEY_MODIFIERS(modifiers), vk)
+                .map_err(crate::win32_error_code)
         }
     }
 
@@ -125,7 +136,7 @@ impl HotkeyBackend for &mut Receiver {
         let hwnd = self.window.live().ok_or(1400u32)?;
         unsafe {
             SetLastError(ERROR_SUCCESS);
-            UnregisterHotKey(hwnd, id).map_err(|_| GetLastError().0)
+            UnregisterHotKey(hwnd, id).map_err(crate::win32_error_code)
         }
     }
 }
@@ -146,5 +157,19 @@ mod tests {
         assert!(!same_owner(9, 9, 4, 5));
         assert!(!same_owner(9, 9, 4, 0));
         assert!(!same_owner(8, 9, 4, 4));
+    }
+
+    #[test]
+    fn removing_the_mark_retires_the_handle_even_if_destroy_fails() {
+        for (removed, success) in [(5, true), (4, false), (4, true)] {
+            let mut owned = std::mem::ManuallyDrop::new(Owned(Some(HWND(1usize as _)), 4));
+            let closed = owned.finish_close(removed, || {
+                assert_eq!(removed, 4, "标记不符禁止毁窗");
+                success
+            });
+            assert_eq!(closed, removed == 4 && success);
+            assert!(owned.0.is_none());
+            assert_eq!(owned.close(), closed);
+        }
     }
 }

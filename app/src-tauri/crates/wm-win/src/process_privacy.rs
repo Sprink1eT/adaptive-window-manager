@@ -103,6 +103,12 @@ pub fn evaluate_privacy_check(
             };
         }
     };
+    // 即使宿主本身在名单里，也不能将其当作可入组的已核实隐私应用。
+    if crate::is_shared_app_host(&executable_name) {
+        return PrivacyCheckVerdict::RefusedUnverifiable {
+            reason_code: "shared_host_unverifiable",
+        };
+    }
     let is_local_only = BUILTIN_LOCAL_ONLY_APPS
         .iter()
         .any(|builtin| *builtin == executable_name)

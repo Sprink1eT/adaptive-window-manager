@@ -5,8 +5,7 @@ use std::cell::RefCell;
 
 use windows::core::PWSTR;
 use windows::Win32::Foundation::{
-    CloseHandle, GetLastError, SetLastError, BOOL, ERROR_ACCESS_DENIED, ERROR_INSUFFICIENT_BUFFER,
-    ERROR_SUCCESS, HANDLE, HWND, LPARAM,
+    CloseHandle, SetLastError, BOOL, ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, HANDLE, HWND, LPARAM,
 };
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::System::Threading::{
@@ -264,14 +263,10 @@ fn query_full_image_name(process: HANDLE) -> Option<String> {
                 &mut size,
             )
         };
-        if result.is_ok() {
+        let Err(error) = result else {
             return Some(String::from_utf16_lossy(&buffer[..size as usize]));
-        }
-        let last_error = unsafe { GetLastError() }.0;
-        if last_error == ERROR_ACCESS_DENIED.0 {
-            return None;
-        }
-        if last_error != ERROR_INSUFFICIENT_BUFFER.0 || capacity >= 32_768 {
+        };
+        if crate::win32_error_code(error) != ERROR_INSUFFICIENT_BUFFER.0 || capacity >= 32_768 {
             return None;
         }
         capacity = capacity.saturating_mul(2).min(32_768);

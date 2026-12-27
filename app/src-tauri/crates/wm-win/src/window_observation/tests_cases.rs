@@ -61,6 +61,54 @@ fn destroy_then_recreate_same_slot_is_new_generation() {
 }
 
 #[test]
+fn stale_reference_cannot_query_mark_or_forget_a_new_observers_window() {
+    use wm_core::auto_fit_policy::{WaitInteractionState, WindowId};
+
+    let observe = || {
+        let fake = Fake::new();
+        fake.defaults_for(H1, 10, 100, R1);
+        let mut core = core_with(fake);
+        let window = first_new(&core.handle_win_event(WinEventKind::Created, H1));
+        (core, window)
+    };
+    let (_, old) = observe();
+    let (mut core, current) = observe();
+    assert_eq!(old.instance_key(), current.instance_key());
+    assert_ne!(old.token, current.token);
+    for stale in [
+        old,
+        super::ObservedWindow {
+            window_id: WindowId::new(2).unwrap(),
+            ..current
+        },
+        super::ObservedWindow {
+            generation: 2,
+            ..current
+        },
+    ] {
+        let state = core.wait_interaction_state(&stale);
+        let marked = core.mark_if_idle(&stale, Default::default());
+        let programmatic = core.mark_programmatic_write(&stale);
+        core.forget(&stale);
+        assert_eq!(
+            (state, marked, programmatic, core.active.len()),
+            (WaitInteractionState::Unknown, false, false, 1)
+        );
+    }
+    let tracked = core.tracked_cloned(H1).unwrap();
+    assert!(tracked.fit_write_marks.is_empty());
+    assert_eq!(tracked.programmatic_until_ms, 0);
+    assert_eq!(
+        core.wait_interaction_state(&current),
+        WaitInteractionState::NoInteraction
+    );
+    assert!(core.mark_if_idle(&current, Default::default()));
+    assert!(core.mark_programmatic_write(&current));
+    core.forget(&current);
+    assert!(core.active.is_empty());
+}
+
+#[test]
 fn recreated_slot_with_missed_destroy_is_detected_by_identity_recheck() {
     let fake = Fake::new();
     fake.defaults_for(H1, 10, 100, R1);

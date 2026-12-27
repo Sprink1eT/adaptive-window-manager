@@ -6,6 +6,30 @@
 #[cfg(windows)]
 mod single_instance;
 
+/// 绑定已在失败时捕获错误。只解包 Win32 来源的 HRESULT，其余保留原码（含无码的 0）。
+#[cfg(windows)]
+fn win32_error_code(error: windows::core::Error) -> u32 {
+    windows::Win32::Foundation::WIN32_ERROR::from_error(&error)
+        .map_or(error.code().0 as u32, |code| code.0)
+}
+
+#[cfg(windows)]
+#[test]
+fn captured_errors_preserve_win32_codes_and_unrelated_hresult_values() {
+    use windows::core::{Error, HRESULT};
+    for code in [5, 87, 122, 1409] {
+        let error = Error::from_hresult(HRESULT::from_win32(code));
+        assert_eq!(win32_error_code(error), code);
+    }
+    // 低位恰好是 5，也不能将其他来源的错误判成拒绝访问。
+    let other = 0x8004_0005u32;
+    assert_eq!(
+        win32_error_code(Error::from_hresult(HRESULT(other as i32))),
+        other
+    );
+    assert_eq!(win32_error_code(Error::empty()), 0);
+}
+
 /// PMv2 初始化核验与嵌入清单核对；非 Windows 平台不编译本模块（无平台依赖可替身）。
 #[cfg(windows)]
 pub mod dpi;
@@ -27,6 +51,13 @@ pub mod window_observation;
 
 #[cfg(windows)]
 pub mod process_privacy;
+
+/// 这两个共享宿主的进程名不能证明窗口对应的应用，旧授权也不能沿用。
+#[cfg(any(windows, test))]
+fn is_shared_app_host(basename: &str) -> bool {
+    basename.eq_ignore_ascii_case("applicationframehost.exe")
+        || basename.eq_ignore_ascii_case("wwahost.exe")
+}
 
 #[cfg(windows)]
 pub mod monitor;

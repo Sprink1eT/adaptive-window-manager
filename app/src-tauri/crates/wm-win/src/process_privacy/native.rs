@@ -2,7 +2,7 @@ use super::{extract_lowercase_basename, PrivacyApi, ProcessNameQuery};
 use crate::window_snapshot::{verify_window_identity, SnapshotError, WindowIdentity};
 use windows::core::PWSTR;
 use windows::Win32::Foundation::{
-    CloseHandle, GetLastError, SetLastError, ERROR_ACCESS_DENIED, ERROR_INSUFFICIENT_BUFFER,
+    CloseHandle, SetLastError, ERROR_ACCESS_DENIED, ERROR_INSUFFICIENT_BUFFER,
     ERROR_INVALID_PARAMETER, ERROR_SUCCESS, HANDLE, HWND,
 };
 use windows::Win32::System::Threading::{
@@ -40,7 +40,7 @@ fn query_basename(pid: u32) -> ProcessNameQuery {
         OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
     } {
         Ok(handle) => handle,
-        Err(_) => return map_open_error(unsafe { GetLastError() }.0),
+        Err(error) => return map_open_error(crate::win32_error_code(error)),
     };
     let _guard = ProcessHandle(handle);
     query_full_image_name(handle)
@@ -79,7 +79,7 @@ fn query_full_image_name(process: HANDLE) -> ProcessNameQuery {
                 &mut size,
             )
         };
-        if result.is_ok() {
+        let Err(error) = result else {
             let full_path = String::from_utf16_lossy(&buffer[..size as usize]);
             return match extract_lowercase_basename(&full_path) {
                 Some(executable_name) => ProcessNameQuery::Resolved { executable_name },
@@ -88,8 +88,8 @@ fn query_full_image_name(process: HANDLE) -> ProcessNameQuery {
                     last_error: 0,
                 },
             };
-        }
-        let last_error = unsafe { GetLastError() }.0;
+        };
+        let last_error = crate::win32_error_code(error);
         if last_error == ERROR_INSUFFICIENT_BUFFER.0 {
             if capacity >= 32_768 {
                 return ProcessNameQuery::QueryFailed {

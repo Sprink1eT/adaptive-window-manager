@@ -112,7 +112,12 @@ impl Rule {
             && (1..=self.area[3]).contains(&self.size[1])
     }
     pub fn matches(&self, t: &Layout) -> bool {
-        self.enabled && self.key == t.key && self.name == t.name && self.class == t.class
+        // 保留读取、移除旧记录的能力，不能让一条宿主记录使整份应用名单失效。
+        self.enabled
+            && self.key == t.key
+            && self.name == t.name
+            && self.class == t.class
+            && !crate::is_shared_app_host(&t.name)
     }
     pub fn same_display(&self, t: &Layout) -> bool {
         self.area == t.area && self.dpi == t.dpi && self.monitor == t.monitor
@@ -318,6 +323,20 @@ mod tests {
             area: [-1920, 0, 1920, 1040],
             frame: [-1650, 60, 1120, 840],
             dpi: 120,
+        }
+    }
+
+    #[test]
+    fn existing_shared_host_rule_is_readable_but_never_grants_permission() {
+        for name in ["ApplicationFrameHost.exe", "wwahost.exe"] {
+            let t = Layout {
+                name: name.into(),
+                ..sample()
+            };
+            let rule = Rule::approved(&t, t.rect());
+            assert!(rule.valid());
+            assert!(!rule.matches(&t));
+            assert!(!rule.allows(&t, t.rect()));
         }
     }
 

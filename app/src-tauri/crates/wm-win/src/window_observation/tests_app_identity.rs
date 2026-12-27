@@ -82,6 +82,25 @@ fn unpackaged_app_keeps_the_existing_path_key_byte_for_byte() {
 }
 
 #[test]
+fn shared_host_never_produces_a_path_package_or_migration_key() {
+    for image_path in [
+        r"\\?\C:\Windows\System32\ApplicationFrameHost.EXE",
+        "C:/Windows/System32/WWAHost.exe",
+    ] {
+        assert_eq!(app_key_from_executable_path(image_path), None);
+        assert_eq!(
+            app_key_from_reading(ProcessAppReading::Unpackaged { image_path }),
+            None
+        );
+        assert_eq!(
+            app_key_from_reading(packaged(NOTEPAD_AUMID, image_path)),
+            None
+        );
+    }
+    assert!(app_key_from_executable_path(r"C:\Apps\WWAHost.exe\Editor.exe").is_some());
+}
+
+#[test]
 fn malformed_or_unverifiable_package_identity_fails_closed() {
     for aumid in [
         "",

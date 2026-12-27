@@ -42,7 +42,7 @@ mod native {
     use super::*;
     use crate::hotkey::{HotkeyBackend, HotkeyEngine, HotkeyLogEntry, HotkeyLogger, RebindOutcome};
     use windows::Win32::{
-        Foundation::{GetLastError, HWND},
+        Foundation::HWND,
         UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS},
     };
     use wm_core::hotkey::BindingTable;
@@ -51,11 +51,11 @@ mod native {
         fn register(&mut self, id: i32, modifiers: u32, vk: u32) -> Result<(), u32> {
             unsafe {
                 RegisterHotKey(self.0, id, HOT_KEY_MODIFIERS(modifiers), vk)
-                    .map_err(|_| GetLastError().0)
+                    .map_err(crate::win32_error_code)
             }
         }
         fn unregister(&mut self, id: i32) -> Result<(), u32> {
-            unsafe { UnregisterHotKey(self.0, id).map_err(|_| GetLastError().0) }
+            unsafe { UnregisterHotKey(self.0, id).map_err(crate::win32_error_code) }
         }
     }
     struct Quiet;
