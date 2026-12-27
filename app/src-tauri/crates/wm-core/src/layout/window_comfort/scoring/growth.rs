@@ -21,6 +21,16 @@ fn first_leg(start: Size, middle: Rect) -> i32 {
     (middle.width - start.width).max(middle.height - start.height)
 }
 
+// 覆盖工作区 1/4 时，覆盖率一项仍差 88 分，尚未进入保持区。在这里撤掉额外推进，
+// 可沿用临界处的平滑路径。留出这段范围的后三分之一过渡，避免一步切到宽松目标。
+fn small_window_advance(start: Size, area: Rect, length: i32) -> i64 {
+    let total = i128::from(area.width) * i128::from(area.height);
+    let occupied = i128::from(start.width) * i128::from(start.height);
+    // 覆盖不超过 1/6 时走完两段。不先取整覆盖率，避免相邻一像素让进度跳一档。
+    let weight = (3 * (total - 4 * occupied)).clamp(0, total);
+    (2 * i128::from(length) * weight / total) as i64
+}
+
 // 无论是只调位置，还是放大后的中间尺寸，复算都应使用同一条位置平衡带。
 pub(super) fn position_slack(
     input: &ComfortInput,
@@ -64,6 +74,7 @@ pub(super) fn ease(
     references: &[CandidateSize],
     base: Rect,
     goal: Rect,
+    less_resize: bool,
 ) -> Rect {
     let room = growth_room(start, references);
     if room == 0 {
@@ -110,7 +121,10 @@ pub(super) fn ease(
         FULL_VISUAL_SCORE - score(at(origin, middle, step.into())) < MIN_SIZE_GAIN
     });
     // 进入保持区后再走同样远。两轴共同的放大余量不足时，逐渐恢复原目标。
-    let advance = 2 * i64::from(first.max(length - room.saturating_mul(2)));
+    let mut advance = 2 * i64::from(first.max(length - room.saturating_mul(2)));
+    if !less_resize {
+        advance = advance.max(small_window_advance(start, area, length));
+    }
     let mut frame = if advance <= i64::from(READBACK_TOLERANCE_PX) {
         // 仅有读回容差内的尺寸变化时，从原位置判断是否需要平移。
         Rect {

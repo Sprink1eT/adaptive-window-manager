@@ -407,7 +407,7 @@ pub(crate) fn evaluate_prepared(
             frame = super::trial::closer_frame(input, base).unwrap_or(base);
         }
         if has_reference {
-            frame = growth::ease(input, nearest.size, &candidates, base, frame);
+            frame = growth::ease(input, nearest.size, &candidates, base, frame, less_resize);
         }
     }
     let (decision, code, summary) = if frame == input.current_frame {

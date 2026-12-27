@@ -264,6 +264,53 @@ mod tests {
     }
 
     #[test]
+    fn small_windows_reach_the_roomier_reference_in_normal_mode() {
+        // 150% 的模拟相册需要比 618 个逻辑像素更高的窗口才能显示第二排名称。
+        for (area, start, dpi, expected) in [
+            ([1920, 1040], [780, 292, 360, 270], 96, [1228, 790]),
+            ([1536, 960], [568, 250, 400, 300], 120, [983, 729]),
+            ([2560, 1400], [1010, 378, 540, 405], 144, [1638, 1064]),
+        ] {
+            let mut input = sample(area, start, dpi);
+            let frame = evaluate_window_comfort(&input).unwrap().recommended_frame;
+            let trial = evaluate_window_trial(&input).unwrap().recommended_frame;
+            assert_eq!([frame.width, frame.height], expected);
+            assert!(trial.height < frame.height);
+            assert!(frame_inside_work_area(frame, input.work_area));
+            input.current_frame = frame;
+            assert_eq!(
+                evaluate_window_comfort(&input).unwrap().decision,
+                DecisionKind::KeepOriginal
+            );
+        }
+    }
+
+    #[test]
+    fn small_window_growth_eases_back_before_the_keep_range() {
+        // 从左上角扫过整段过渡，检查四边，避免尺寸连续但位置跳变。
+        let mut previous = None;
+        for width in 500..=800 {
+            let mut input = sample([1600, 1000], [0, 0, width, 500], 96);
+            let frame = evaluate_window_comfort(&input).unwrap().recommended_frame;
+            if let Some(last) = previous {
+                assert!(
+                    edges(last)
+                        .into_iter()
+                        .zip(edges(frame))
+                        .all(|(a, b)| a.abs_diff(b) <= 8),
+                    "{width}: {last:?} -> {frame:?}"
+                );
+            }
+            previous = Some(frame);
+            input.current_frame = frame;
+            assert_eq!(
+                evaluate_window_comfort(&input).unwrap().decision,
+                DecisionKind::KeepOriginal
+            );
+        }
+    }
+
+    #[test]
     fn growth_keeps_small_windows_useful_and_stops_after_rounding() {
         for evaluate in [evaluate_window_comfort, evaluate_window_trial] {
             let small = sample([1920, 1040], [300, 200, 360, 280], 96);
