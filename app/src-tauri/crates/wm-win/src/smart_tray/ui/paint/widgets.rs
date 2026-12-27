@@ -150,6 +150,7 @@ impl Page {
         if matches!(id, HOME | APPS | groups::PAGE | key_page::OPEN) {
             return self.navigation(id, &title, pressed, hover, focus(hwnd));
         }
+        let light = motion::frame(id).filter(|_| enabled && !p.high);
         let check = matches!(id, LESS_RESIZE | CHECK_MINIMUM);
         let preset = matches!(id, key_page::NUMBERS | key_page::LETTERS);
         let primary =
@@ -178,7 +179,12 @@ impl Page {
                 p.edge,
             )
         };
-        if pressed || hover {
+        if let Some(l) = light {
+            if quiet || preset || (!primary && id == ALL) {
+                let hot = if id == EXIT { 0xa72c33 } else { p.link };
+                ink = blend(ink, hot, l.hover);
+            }
+        } else if pressed || hover {
             if p.high {
                 ink = p.on;
                 fill = p.focus;
@@ -202,9 +208,10 @@ impl Page {
                 if p.high { p.ink } else { p.focus },
             );
         }
-        let inner = inset(bounds, px(3));
+        let plain = inset(bounds, px(3));
+        let inner = light.map_or(plain, |l| l.compressed(plain, px(1)));
 
-        let top = if p.high || pressed {
+        let top = if p.high || (pressed && light.is_none()) {
             fill
         } else {
             blend(fill, p.paper, if primary { 0.055 } else { 0.2 })
@@ -213,11 +220,22 @@ impl Page {
             self.sheet.solid(inner, r, fill);
             self.sheet.glass(inner, r, 0xffffff, 0.15);
             self.sheet.outline(inner, r, view().scale as f32, p.link);
-        } else if !quiet || pressed || hover || p.high {
+        } else if !quiet || ((pressed || hover) && light.is_none()) || p.high {
             self.sheet.solid(inner, r, edge);
             self.sheet.plate(inset(inner, 1), r - 1, top, fill);
         }
-        let offset = if pressed { px(1) } else { 0 };
+        let offset = if let Some(l) = light {
+            if quiet {
+                self.sheet
+                    .glass_fade(inner, r, p.paper, 0.58, l.hover.max(l.pressure));
+            }
+            self.sheet.sheen(inner, r, l, primary);
+            l.offset(px(1))
+        } else if pressed {
+            px(1)
+        } else {
+            0
+        };
         if check {
             let box_ = [px(10), (h - px(18)) / 2 + offset, px(18), px(18)];
             if SendMessageW(hwnd, BM_GETCHECK, WPARAM(0), LPARAM(0)).0 != 0 {

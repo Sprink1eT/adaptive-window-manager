@@ -1,5 +1,6 @@
 //! 只替换标准控件的客户区绘制。键盘、鼠标捕获、复选状态、滚动和通知都由原生控件处理。
 mod chrome;
+pub(super) mod motion;
 mod widgets;
 
 use super::{
@@ -68,6 +69,7 @@ pub(super) unsafe fn theme() {
     )
     .is_ok()
         && contrast.dwFlags.contains(HCF_HIGHCONTRASTON);
+    motion::configure(high);
     THEME.set(if high {
         let sys = |i| bgr(GetSysColor(i));
         let ink = sys(COLOR_WINDOWTEXT);
@@ -199,6 +201,14 @@ unsafe extern "system" fn child(
         WM_PAINT | WM_PRINTCLIENT if !edit => return render(hwnd, event, w, id),
         WM_ERASEBKGND if !edit => return LRESULT(1),
         WM_MOUSEMOVE => {
+            let Some(position) = motion::position(hwnd, id, l) else {
+                if HOT.get().0 == id {
+                    HOT.set((0, -1));
+                    motion::pointer(hwnd, id, None);
+                    invalidate(hwnd, id);
+                }
+                return DefSubclassProc(hwnd, event, w, l);
+            };
             let hit = if id == LIST {
                 SendMessageW(hwnd, LB_ITEMFROMPOINT, WPARAM(0), l).0
             } else {
@@ -212,12 +222,23 @@ unsafe extern "system" fn child(
                     ..Default::default()
                 };
                 if TrackMouseEvent(&mut track).is_ok() {
-                    HOT.set((id, hit));
+                    let (old, _) = HOT.replace((id, hit));
+                    if old != id {
+                        motion::pointer(hwnd, old, None);
+                    }
                     invalidate(hwnd, id);
                 }
             }
+            if HOT.get().0 == id {
+                motion::pointer(hwnd, id, Some(position));
+            }
         }
-        WM_MOUSELEAVE | WM_NCDESTROY | WM_SHOWWINDOW => {
+        WM_MOUSELEAVE | WM_NCDESTROY | WM_SHOWWINDOW | WM_ENABLE => {
+            if event == WM_MOUSELEAVE {
+                motion::pointer(hwnd, id, None);
+            } else {
+                motion::remove(hwnd, id);
+            }
             if HOT.get().0 == id {
                 HOT.set((0, -1));
                 invalidate(hwnd, id);
@@ -246,6 +267,27 @@ unsafe extern "system" fn child(
         if let Ok(parent) = GetParent(hwnd) {
             refresh_buttons(parent);
         }
+    }
+    // 原生 BUTTON 仍是按下态的唯一来源。同步收回经典主题直接画出的按压底色。
+    if matches!(
+        event,
+        BM_SETSTATE
+            | WM_LBUTTONDOWN
+            | WM_LBUTTONUP
+            | WM_CAPTURECHANGED
+            | WM_KILLFOCUS
+            | WM_KEYDOWN
+            | WM_KEYUP
+            | WM_CANCELMODE
+    ) && motion::press(hwnd, id)
+    {
+        let _ = RedrawWindow(
+            hwnd,
+            None,
+            None,
+            RDW_NOERASE | RDW_INVALIDATE | RDW_UPDATENOW,
+        );
+        return result;
     }
     // 经典主题可能直接向 DC 画出按下或焦点，等原控件完成状态转换后再刷新。
     if matches!(event, WM_SETFOCUS | WM_KILLFOCUS | WM_ENABLE)

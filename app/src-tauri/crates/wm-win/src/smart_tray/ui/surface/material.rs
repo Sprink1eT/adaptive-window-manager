@@ -2,7 +2,7 @@
 use super::*;
 
 // 有符号内距与外法线。直边向内偏移后，圆角半径减去同样的内距，保持同心。
-fn edge([x, y, w, h]: Box4, r: f32, i: i32, j: i32) -> [f32; 3] {
+pub(super) fn edge([x, y, w, h]: Box4, r: f32, i: i32, j: i32) -> [f32; 3] {
     let u = (i - x) as f32 + 0.5 - w as f32 * 0.5;
     let v = (j - y) as f32 + 0.5 - h as f32 * 0.5;
     let a = u.abs() - w as f32 * 0.5 + r;
@@ -43,6 +43,20 @@ impl Surface {
     }
 
     pub fn glass(&mut self, rect: Box4, radius: i32, tint: Color, opacity: f32) {
+        self.glass_fade(rect, radius, tint, opacity, 1.);
+    }
+
+    pub fn glass_fade(
+        &mut self,
+        rect: Box4,
+        radius: i32,
+        tint: Color,
+        opacity: f32,
+        strength: f32,
+    ) {
+        if strength <= 0. {
+            return;
+        }
         let [x, y, w, h] = rect;
         if w < 2 || h < 2 || x < 0 || y < 0 || x + w > self.width || y + h > self.height {
             return;
@@ -75,7 +89,7 @@ impl Surface {
                     (0.045 + 0.09 * light) * edge + shine * (0.4 + 0.56 * light),
                 );
                 let p = &mut self.pixels[((j + y) * self.width + x + i) as usize];
-                *p = blend(*p, color, d + 0.5);
+                *p = blend(*p, color, (d + 0.5).clamp(0., 1.) * strength);
             }
         }
     }

@@ -1,6 +1,8 @@
 //! 只画面板自己的底板和图标。32 位顶向下的像素按 0xRRGGBB 排列，不读取屏幕。
 mod material;
 mod scene;
+mod sheen;
+pub(super) use sheen::Light;
 
 pub(super) type Color = u32;
 pub(super) type Box4 = [i32; 4];
