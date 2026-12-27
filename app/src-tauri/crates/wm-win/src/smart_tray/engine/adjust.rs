@@ -1,6 +1,7 @@
 //! 只有主动试调和已授权的新窗可进入写入路径。撤销保留操作前的精确状态。
 use super::{rules, NewWindow, Notice, State, Trial, Undo};
 use crate::smart_tray::target::{current, foreground, Effect, Permit, Target};
+use crate::smart_tray::trials::ApprovedTrial;
 use crate::{window_actions::monotonic_ms, window_observation::ObservedWindow};
 use std::{sync::atomic::Ordering, thread};
 
@@ -8,7 +9,7 @@ const TOO_SMALL: &str = "建议低于应用的尺寸下限，未调整。";
 
 enum Source<'a> {
     Manual,
-    Opening((u64, u64, u64), Option<&'a rules::Rule>),
+    Opening((u64, u64, u64), Option<&'a ApprovedTrial>),
 }
 
 impl State {
@@ -46,10 +47,10 @@ impl State {
         // 明确选择后的每个分支都就此结束，即使这次无法执行也不能退回原授权。
         if let Some(trial) = self.trials.approved(&n.key).cloned() {
             let [_, _, w, h] = original.layout.frame;
-            let [aw, ah] = trial.size;
+            let [aw, ah] = trial.rule.size;
             let result = self.open_trial(n.window, original, timing, &trial);
             let details = result.is_ok().then(|| (
-                trial.name.as_str(),
+                trial.rule.name.as_str(),
                 format!("起始 {w} × {h}    本次认可 {aw} × {ah}\r\n按新窗重新判断，只在相同显示条件下使用。")
             ));
             let status = result.unwrap_or_else(str::to_owned);
@@ -84,12 +85,12 @@ impl State {
         instance: ObservedWindow,
         original: Target,
         timing: (u64, u64, u64),
-        trial: &rules::Rule,
+        trial: &ApprovedTrial,
     ) -> Result<String, &'static str> {
         let before = &original.layout;
-        let goal = rules::suggest_trial(before, true)?;
-        if !trial.matches(before) || !trial.same_display(before) {
-            return Ok(trial.skipped_resize_note(before, goal));
+        let goal = trial.suggest(before)?;
+        if !trial.rule.matches(before) || !trial.rule.same_display(before) {
+            return Ok(trial.rule.skipped_resize_note(before, goal));
         }
         if goal == before.rect() {
             return Ok("保留原样  ·  没有明显改善".into());
@@ -109,7 +110,7 @@ impl State {
         if foreground() != raw {
             return Err("前台窗口已经改变。");
         }
-        let goal = rules::suggest_trial(&original.layout, self.trials.less)?;
+        let goal = rules::suggest_trial(&original.layout, self.trials.less_resize())?;
         // 无需改窗时直接给出结论，避免为一次保持原样而安装观察器。
         if goal == original.layout.rect() {
             return Ok(Trial::Kept);
@@ -147,8 +148,8 @@ impl State {
             self.remove_undo(instance);
         }
         let check = minimum::policy(
-            self.trials.check,
-            self.trials.less,
+            self.trials.check_minimum(),
+            self.trials.less_resize(),
             timing.is_some() && trial.is_none(),
             before.rect(),
             goal,
@@ -169,12 +170,9 @@ impl State {
             applied: None,
         });
         match permit.apply(&entry.original, goal, check, trial) {
-            Effect::OutsideTrial(final_goal) => {
+            Effect::OutsideTrial(reason) => {
                 self.undo.remove(&instance);
-                Ok(Some(format!(
-                    "未调整  ·  建议 {} × {} 与认可尺寸不同",
-                    final_goal.width, final_goal.height
-                )))
+                Ok(Some(reason))
             }
             Effect::BelowMinimum => {
                 self.undo.remove(&instance);

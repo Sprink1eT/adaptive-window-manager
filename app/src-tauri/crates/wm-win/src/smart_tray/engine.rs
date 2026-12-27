@@ -287,7 +287,7 @@ impl State {
                 let button = self.trials.button(r, self.paused);
                 Row {
                     key: r.key.clone(),
-                    approved_size: self.trials.approved(&r.key).unwrap_or(r).size,
+                    approved_size: self.trials.approved(&r.key).map_or(r.size, |t| t.rule.size),
                     enabled: r.enabled,
                     button,
                     name: r.name.clone(),

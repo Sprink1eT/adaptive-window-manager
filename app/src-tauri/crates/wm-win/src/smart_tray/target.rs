@@ -2,6 +2,7 @@
 use super::{
     minimum,
     rules::{self, coords, Layout},
+    trials::ApprovedTrial,
 };
 use crate::{
     process_privacy::{query_window_process_name, ProcessNameQuery},
@@ -218,7 +219,7 @@ impl WindowWriteLogger for Gate<'_> {
 
 pub enum Effect {
     BelowMinimum,
-    OutsideTrial(Rect),
+    OutsideTrial(String),
     Skipped(&'static str),
     Uncertain,
     Pending(Box<Target>),
@@ -232,7 +233,7 @@ impl Permit<'_> {
         before: &Target,
         goal: Rect,
         check: Option<minimum::Check>,
-        trial: Option<&rules::Rule>,
+        trial: Option<&ApprovedTrial>,
     ) -> Effect {
         const SKIP: &str = "窗口或输入状态变化，未确认调整。";
         let Some(input) = input_tick() else {
@@ -256,8 +257,10 @@ impl Permit<'_> {
             goal
         };
         // 许可只过滤最终建议。下限核对可能改变两轴，不能拿已认可的宽高反向构造目标。
-        if trial.is_some_and(|rule| !rule.accepts_trial(&before.layout, goal)) {
-            return Effect::OutsideTrial(goal);
+        if let Some(trial) = trial {
+            if let Err(reason) = trial.check(&before.layout, goal) {
+                return Effect::OutsideTrial(reason);
+            }
         }
         let outcome = write_snapshot_rect_no_restore(&before.snap, goal, &gate);
         if !gate.sent.get() {
