@@ -1,5 +1,5 @@
 //! 右键菜单单独持有打开时的组版本和成员。确认页不复用“解散整组”的原点击位置。
-use super::{paint, pointer, Anchor, Class, Error, Group, Groups, Intent, Owned, Paint, Rect, Tab};
+use super::{paint, pointer, Anchor, Class, Error, Group, Groups, Intent, Owned, Rect, Tab};
 use crate::{monitor::monotonic_ms, selection::intent::Action};
 use windows::Win32::Foundation::POINT;
 use windows::Win32::UI::WindowsAndMessaging::{MSG, WM_LBUTTONDOWN};
@@ -10,10 +10,10 @@ pub(super) enum Page {
     Confirm,
 }
 impl Page {
-    pub fn labels(self) -> [&'static str; 2] {
+    pub fn labels(self, index: usize) -> [String; 2] {
         match self {
-            Self::Choices => ["移出这个窗口", "解散整组"],
-            Self::Confirm => ["确认解散整组", "取消"],
+            Self::Choices => [format!("移出第 {} 个窗口", index + 1), "解散整组".into()],
+            Self::Confirm => ["确认解散整组".into(), "取消".into()],
         }
     }
 }
@@ -24,6 +24,7 @@ pub(super) struct Menu {
     anchor: Anchor,
     bounds: Rect,
     page: Page,
+    index: usize,
     shown: u32,
     private: Vec<bool>,
 }
@@ -77,9 +78,10 @@ impl Menu {
     pub fn open(tab: &Tab, index: usize, point: POINT, class: &Class) -> Result<Self, Error> {
         let mut menu = Self {
             binding: Intent::member(&tab.group, index, true).ok_or(Error::Interrupted)?,
-            window: class.create()?,
+            window: class.create(Default::default())?,
             bounds: position(tab.anchor, tab.bounds, point).ok_or(Error::Receiver)?,
             page: Page::Choices,
+            index,
             shown: 0,
             private: tab.paint.private.clone(),
             anchor: tab.anchor,
@@ -89,12 +91,7 @@ impl Menu {
     }
     fn show(&mut self) -> Result<(), Error> {
         let hwnd = self.window.live().ok_or(Error::Receiver)?;
-        let paint = Paint {
-            menu: Some(self.page),
-            vertical: true,
-            ..Paint::default()
-        };
-        paint::present(hwnd, self.bounds, &paint)?;
+        paint::present(hwnd, self.bounds, self.page, self.index)?;
         self.shown = monotonic_ms() as u32;
         Ok(())
     }

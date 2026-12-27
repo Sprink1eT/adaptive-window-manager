@@ -1,23 +1,38 @@
 //! 每组一个不激活的原生窗口，按组身份保留位置和输入状态，不对外序列化。
+mod layer;
 mod layout;
 mod menu;
 mod paint;
+mod ribbon;
+mod surface;
 use super::{desktop::Owned, Error, Host, SelectionHost};
 use crate::monitor::{monotonic_ms, window_monitor_info};
 use crate::selection::intent::Intent;
 use crate::window_snapshot::{read_window_snapshot, FrameSource, WindowFrame, WindowState};
+use layer::{Layer, Settings};
 use layout::{Anchor, Place};
-use paint::{Class, Paint};
+use paint::Class;
+use ribbon::{Hit, Ribbon, Transition};
+use surface::Surface;
 use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use wm_core::frame_geometry::Rect;
-use wm_core::selection::{Group, Groups, Target};
+use wm_core::selection::{Group, GroupRevision, Groups, Target};
 
 pub(super) struct Tabs {
     entries: Vec<Tab>,
     remembered: Vec<(wm_core::selection::GroupId, Anchor, Place)>,
     menu: Option<menu::Menu>,
+    switch: Option<(GroupRevision, Transition)>,
     class: Class,
+}
+
+#[derive(Default, PartialEq, Eq)]
+struct Paint {
+    private: Vec<bool>,
+    current: Option<usize>,
+    preview: Option<usize>,
+    settings: Settings,
 }
 
 struct Tab {
@@ -27,6 +42,11 @@ struct Tab {
     place: Place,
     bounds: Rect,
     paint: Paint,
+    layer: Option<Layer>,
+    displayed: Ribbon,
+    last_frame: Option<Ribbon>,
+    transition: Option<Transition>,
+    drawn: u32,
     shown: u32,
     open: Option<usize>,
     wheel: Wheel,
@@ -82,22 +102,11 @@ impl Tab {
     fn hovered(&self) -> bool {
         pointer().is_some_and(|(_, hwnd)| self.window.live() == Some(hwnd))
     }
-    fn index(&self, p: POINT) -> Option<usize> {
+    fn index(&self, ribbon: &Ribbon, p: POINT) -> Option<Hit> {
         let r = self.bounds;
         let x = p.x.checked_sub(r.x)?;
         let y = p.y.checked_sub(r.y)?;
-        if self.paint.line || x < 0 || y < 0 || x >= r.width || y >= r.height {
-            return None;
-        }
-        let (length, along, cross, size) = if self.place.vertical {
-            (r.height, y, x, r.width)
-        } else {
-            (r.width, x, y, r.height)
-        };
-        if !(3..size - 3).contains(&cross) {
-            return None;
-        }
-        layout::hit(length, along, self.group.members.len())
+        ribbon.hit(x, y)
     }
     fn activation(&self, index: usize) -> Option<Intent> {
         let mut intent = Intent::member(&self.group, index, false)?;
@@ -111,24 +120,33 @@ impl Tab {
         if msg.hwnd != hwnd
             || under != hwnd
             || (msg.time.wrapping_sub(self.shown) as i32) <= 0
-            || !paint::painted(hwnd)
+            || (msg.time.wrapping_sub(self.drawn) as i32) < 0
+            || self.layer.is_none()
         {
             return None;
         }
-        let index = self.index(msg.pt)?;
-        if self.index(point) != Some(index) {
+        let hit = self.index(&self.displayed, msg.pt)?;
+        // 系统时钟可能把绘制和点击记在同一个 tick。两帧命中不一致时宁可不动作。
+        if self.index(&self.displayed, point) != Some(hit)
+            || (msg.time == self.drawn
+                && self
+                    .last_frame
+                    .as_ref()
+                    .is_some_and(|prev| self.index(prev, msg.pt) != Some(hit)))
+        {
             return None;
         }
-        match msg.message {
-            WM_RBUTTONDOWN => {
+        match (msg.message, hit) {
+            (WM_RBUTTONDOWN, Hit::Member(index))
+            | (WM_RBUTTONDOWN | WM_LBUTTONDOWN, Hit::Menu(index)) => {
                 self.wheel = Wheel::default();
                 self.open = Some(index);
             }
-            WM_LBUTTONDOWN => {
+            (WM_LBUTTONDOWN, Hit::Member(index)) => {
                 self.wheel = Wheel::default();
                 return self.activation(index);
             }
-            WM_MOUSEWHEEL => {
+            (WM_MOUSEWHEEL, Hit::Member(index)) => {
                 let current = self.paint.current.unwrap_or(index);
                 self.wheel.add(
                     (msg.wParam.0 >> 16) as i16 as i32,
@@ -141,33 +159,105 @@ impl Tab {
         }
         None
     }
-    fn sync(&mut self, group: &Group, private: Vec<bool>) -> Result<(), Error> {
+    fn sync(&mut self, group: &Group, private: Vec<bool>, settings: Settings) -> Result<(), Error> {
         let hover = self.hovered();
         let changed = self.group.revision != group.revision || self.paint.private != private;
         if changed || !hover {
             self.open = None;
             self.wheel = Wheel::default();
         }
+        let same_members = self.group.members == group.members && self.paint.private == private;
         self.group = group.clone();
         let bounds = self.place.rect(hover);
         let paint = Paint {
-            line: self.place.folded && !hover,
-            vertical: self.place.vertical,
             current: group
                 .members
                 .iter()
                 .position(|id| Some(*id) == group.current),
             private,
-            menu: None,
             preview: self.wheel.preview,
+            settings,
         };
-        let hwnd = self.window.live().ok_or(Error::Receiver)?;
-        if changed || self.bounds != bounds || self.paint != paint || !paint::painted(hwnd) {
-            paint::present(hwnd, bounds, &paint)?;
-            self.bounds = bounds;
-            self.paint = paint;
-            self.shown = monotonic_ms() as u32;
+        let first = self.layer.is_none();
+        let resized = self.bounds != bounds || self.displayed.edge != self.place.edge;
+        if !changed && !first && !resized && self.paint == paint {
+            return self.advance();
         }
+        let selected = paint.preview.or(paint.current);
+        if !settings.animate || selected.is_none() {
+            self.transition = None;
+        } else if !first {
+            self.transition = (same_members
+                && !resized
+                && self.displayed.selected.is_some()
+                && self.displayed.selected != selected)
+                .then(|| Transition {
+                    start: monotonic_ms(),
+                    from: self.displayed.clone(),
+                });
+        }
+        if first || resized {
+            self.layer = Some(Layer::new(bounds, self.place.folded && !hover)?);
+        }
+        self.bounds = bounds;
+        self.paint = paint;
+        self.render(true)?;
+        self.shown = self.drawn;
+        Ok(())
+    }
+    fn advance(&mut self) -> Result<(), Error> {
+        if self.transition.is_some() && monotonic_ms() as u32 != self.drawn {
+            self.render(false)?;
+        }
+        Ok(())
+    }
+    fn render(&mut self, show: bool) -> Result<(), Error> {
+        let hwnd = self.window.live().ok_or(Error::Receiver)?;
+        let r = self.bounds;
+        let (length, thick) = if self.place.edge.vertical() {
+            (r.height, r.width)
+        } else {
+            (r.width, r.height)
+        };
+        let p = &self.paint;
+        let target = Ribbon::new(
+            self.place.edge,
+            self.place.folded && r != self.place.full,
+            length,
+            thick,
+            p.private.len(),
+            p.preview.or(p.current),
+        );
+        let now = monotonic_ms();
+        let (displayed, previous, progress) = match &self.transition {
+            Some(t)
+                if now.saturating_sub(t.start) < Transition::DURATION
+                    && t.from.selected != target.selected
+                    && t.from.line == target.line =>
+            {
+                let (frame, progress) = t.frame(&target, now.saturating_sub(t.start));
+                (frame, t.from.selected, progress)
+            }
+            _ => {
+                self.transition = None;
+                (target, None, 1.)
+            }
+        };
+        self.layer.as_mut().ok_or(Error::Receiver)?.present(
+            hwnd,
+            r,
+            Surface {
+                ribbon: &displayed,
+                contrast: p.settings.contrast,
+                private: &p.private,
+                previous,
+                progress,
+            },
+            show,
+        )?;
+        let previous = std::mem::replace(&mut self.displayed, displayed);
+        self.last_frame = (!show).then_some(previous);
+        self.drawn = monotonic_ms() as u32;
         Ok(())
     }
 }
@@ -178,6 +268,7 @@ impl Tabs {
             entries: vec![],
             remembered: vec![],
             menu: None,
+            switch: None,
             class: Class::register()?,
         })
     }
@@ -186,7 +277,44 @@ impl Tabs {
         self.class.close() && clean
     }
 
+    pub fn animating(&self) -> bool {
+        self.entries.iter().any(|tab| tab.transition.is_some())
+    }
+    pub fn advance(&mut self) -> Result<(), Error> {
+        for tab in &mut self.entries {
+            tab.advance()?;
+        }
+        Ok(())
+    }
+    /// 切换焦点会销毁旧签。只有本次已回读的同组新版本才能短暂接续宽度，不带走旧输入和窗口。
+    pub fn after_switch(&mut self, g: &Groups) -> Result<(), Error> {
+        let switch = self.entries.iter().find_map(|tab| {
+            let group = g
+                .active()
+                .iter()
+                .find(|g| g.revision.id == tab.group.revision.id)?;
+            (group.current.is_some()
+                && group.current != tab.group.current
+                && group.members == tab.group.members
+                && tab.displayed.selected.is_some()
+                && tab.paint.settings.animate
+                && !tab.place.folded)
+                .then(|| {
+                    (
+                        group.revision.clone(),
+                        Transition {
+                            start: monotonic_ms(),
+                            from: tab.displayed.clone(),
+                        },
+                    )
+                })
+        });
+        self.withdraw()?;
+        self.switch = switch;
+        Ok(())
+    }
     pub fn withdraw(&mut self) -> Result<(), Error> {
+        self.switch = None;
         let mut ok = self.close_menu();
         // 仅记可复用的几何，不保留旧输入/窗口或成员信息。重显不因换前台而跳位。
         if !self.entries.is_empty() {
@@ -280,6 +408,8 @@ impl Tabs {
         None
     }
     pub fn sync(&mut self, g: &Groups, host: &mut Host) -> Result<(), Error> {
+        let settings = Settings::read();
+        let mut switch = self.switch.take();
         let mut old = std::mem::take(&mut self.entries);
         {
             let remembered = std::mem::take(&mut self.remembered);
@@ -334,18 +464,31 @@ impl Tabs {
                     t
                 } else {
                     Tab {
-                        window: self.class.create()?,
+                        window: self.class.create(WS_EX_LAYERED)?,
                         group: group.clone(),
                         anchor: a,
                         place,
                         bounds: place.full,
                         paint: Paint::default(),
+                        layer: None,
+                        displayed: Ribbon::default(),
+                        last_frame: None,
+                        transition: if cached == Some(place)
+                            && switch
+                                .as_ref()
+                                .is_some_and(|(stage, _)| stage == &group.revision)
+                        {
+                            switch.take().map(|(_, t)| t)
+                        } else {
+                            None
+                        },
+                        drawn: 0,
                         shown: 0,
                         open: None,
                         wheel: Wheel::default(),
                     }
                 };
-                tab.sync(group, private)?;
+                tab.sync(group, private, settings)?;
                 self.entries.push(tab);
             }
         }

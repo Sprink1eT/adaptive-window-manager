@@ -189,6 +189,7 @@ fn drive(
             .host
             .timer
             .map_or(40, |(_, end)| end.saturating_sub(s.host.now_ms()).min(40));
+        let wait = if tabs.animating() { wait.min(16) } else { wait };
         if !events::wait(wait as u32) {
             return Err(Error::Observer);
         }
@@ -293,6 +294,10 @@ fn drive(
             && batch.lifecycle.is_empty()
             && next > s.host.now_ms()
         {
+            // 动画帧只重绘本线程已有的组签。不提高外部窗口采样频率，不生成新输入。
+            if tabs.animating() && authorized && s.host.allowed() {
+                tabs.advance()?;
+            }
             continue;
         }
         next = s.host.now_ms() + 180;
@@ -426,7 +431,11 @@ fn drive(
                 || !stable()
                 || !events::quiet(|h| h == current || s.host.source.tracks(h))
             {
-                tabs.withdraw()?;
+                if s.host.allowed() && !stable() {
+                    tabs.after_switch(g)?;
+                } else {
+                    tabs.withdraw()?;
+                }
                 shown = None;
             }
         }
