@@ -57,8 +57,8 @@ body[data-view="toast"] { background: transparent; }
   display: flex;
   flex-direction: column;
   gap: var(--space-md);
-  width: min(var(--size-dialog-width), calc(100vw - var(--space-xl)));
-  max-height: calc(100vh - var(--space-xl));
+  width: min(var(--size-dialog-width), calc(100vw - 2 * var(--space-lg)));
+  max-height: calc(100vh - 2 * var(--space-lg));
   overflow: auto;
   padding: var(--space-xl);
   border-radius: var(--radius-card);
@@ -464,9 +464,13 @@ body[data-view="toast"] .toast-stack:has(> :nth-child(2)) .toast-card {
     border-color: Highlight;
   }
 
-  .button--primary,
+  /* 仍用系统配色，防止浏览器在半透明 Highlight 下再绘制与文字同色的衬底。 */
+  .onboarding-backdrop { forced-color-adjust: none; background: Canvas; }
+  .onboarding-dialog { forced-color-adjust: auto; }
+  .button--primary:not(:disabled),
   .button--primary:hover:not(:disabled),
   .button--primary:active:not(:disabled) {
+    forced-color-adjust: none;
     background: Highlight;
     border-color: Highlight;
     color: HighlightText;

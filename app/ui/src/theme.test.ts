@@ -106,6 +106,7 @@ describe("令牌与主题", () => {
     expect(reduced).toContain(".button:active:not(:disabled)");
     const forced = css.split("@media (forced-colors: active)")[1];
     expect(forced).toMatch(/\.status-dot\[data-status\]\s*\{[^}]*box-shadow: none/);
+    expect(forced).toMatch(/\.button--primary:not\(:disabled\)[^{]*\{[^}]*forced-color-adjust: none;[^}]*background: Highlight;[^}]*color: HighlightText;/);
     expect(css).not.toContain("filter: brightness");
   });
 
