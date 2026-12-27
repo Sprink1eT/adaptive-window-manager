@@ -1,9 +1,6 @@
 //! 每个可操作区域与原有 HWND 一致。行内文字分别裁切，程序名不能挤走状态或已认可的尺寸。
 use super::*;
 
-const GOOD: Color = 0x0a7268;
-const PAUSED: Color = 0x8a5e2d;
-
 fn px(n: i32) -> i32 {
     view().px(n)
 }
@@ -52,11 +49,11 @@ impl Page {
                             p.paper
                         }
                     } else if selected && hover {
-                        0xe0eeeb
+                        p.tone(0xe0eeeb, 0x2d4844)
                     } else if selected {
-                        0xe9f2f0
+                        p.selected()
                     } else {
-                        0xf4f4f5
+                        p.tone(0xf4f4f5, 0x383839)
                     };
                     let edge = if selected && focused {
                         if p.high {
@@ -67,7 +64,7 @@ impl Page {
                     } else if p.high {
                         p.edge
                     } else if selected {
-                        0xc8ded9
+                        p.tone(0xc8ded9, 0x42635f)
                     } else {
                         fill
                     };
@@ -82,11 +79,11 @@ impl Page {
                 let (state, color, glyph) = if !row.enabled {
                     ("已停用", p.quiet, Mark::Minus)
                 } else if !active {
-                    ("待恢复", PAUSED, Mark::Pause)
+                    ("待恢复", p.tone(0x8a5e2d, 0xf3bd7e), Mark::Pause)
                 } else if row.button.choice == Choice::Revert {
                     ("本次试调", p.link, Mark::Check)
                 } else {
-                    ("智能适配", GOOD, Mark::Check)
+                    ("智能适配", p.tone(0x0a7268, 0x78dece), Mark::Check)
                 };
                 let tint = if p.high {
                     ink
@@ -161,7 +158,7 @@ impl Page {
         } else if primary {
             (p.on, if p.high { p.focus } else { p.link }, p.link)
         } else if selected {
-            (p.link, if p.high { p.paper } else { 0xe9f2f0 }, p.focus)
+            (p.link, if p.high { p.paper } else { p.selected() }, p.focus)
         } else if check || quiet {
             (
                 if quiet { p.quiet } else { p.ink },
@@ -176,12 +173,16 @@ impl Page {
             )
         };
         if let Some(l) = motion {
-            fill = l.fill(fill, primary);
+            fill = l.fill(fill, primary, p.dark);
             if quiet || primary {
                 edge = fill;
             }
             if quiet || preset || (!primary && id == ALL) {
-                let hot = if id == EXIT { 0xa72c33 } else { p.link };
+                let hot = if id == EXIT {
+                    p.tone(0xa72c33, 0xffaca8)
+                } else {
+                    p.link
+                };
                 ink = blend(ink, hot, l.hover);
             }
         } else if pressed || hover {
@@ -190,11 +191,19 @@ impl Page {
                 fill = p.focus;
                 edge = p.edge;
             } else if primary {
-                fill = if pressed { 0x064f49 } else { 0x09786e };
+                fill = if pressed {
+                    p.tone(0x064f49, 0x60c8bb)
+                } else {
+                    p.tone(0x09786e, 0x89e6d7)
+                };
                 edge = fill;
             } else {
                 let danger = matches!(id, REMOVE | EXIT);
-                ink = if danger { 0xa72c33 } else { p.link };
+                ink = if danger {
+                    p.tone(0xa72c33, 0xffaca8)
+                } else {
+                    p.link
+                };
                 edge = blend(p.paper, ink, if pressed { 0.7 } else { 0.44 });
                 fill = blend(p.paper, ink, if pressed { 0.18 } else { 0.08 });
             }
@@ -228,7 +237,11 @@ impl Page {
                 self.sheet.frame(
                     box_,
                     px(5),
-                    if p.high { p.ink } else { 0x8b969e },
+                    if p.high {
+                        p.ink
+                    } else {
+                        p.tone(0x8b969e, 0x969fa5)
+                    },
                     px(1),
                     p.paper,
                 );

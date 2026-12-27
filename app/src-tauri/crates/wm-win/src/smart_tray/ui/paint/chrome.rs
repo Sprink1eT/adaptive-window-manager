@@ -1,4 +1,4 @@
-//! 浅灰导航与浅色内容分层。只在选中的导航项叠一层轻透的强调色。
+//! 中性导航与内容分层。只在选中的导航项叠一层轻透的强调色。
 use super::*;
 
 fn px(n: i32) -> i32 {
@@ -14,26 +14,50 @@ impl Page {
         s.solid(
             v.bounds([32, 31, 8, 18]),
             px(2),
-            if p.high { p.ink } else { 0x286d6b },
+            if p.high {
+                p.ink
+            } else {
+                p.tone(0x286d6b, 0x83dacc)
+            },
         );
         s.solid(v.bounds([42, 31, 10, 9]), px(2), p.ink);
         s.solid(
             v.bounds([42, 42, 10, 7]),
             px(2),
-            if p.high { p.focus } else { 0x6aaca6 },
+            if p.high {
+                p.focus
+            } else {
+                p.tone(0x6aaca6, 0x519f96)
+            },
         );
-        let edge = if p.high { p.edge } else { 0xdadadd };
+        let edge = if p.high {
+            p.edge
+        } else {
+            p.tone(0xdadadd, 0x414245)
+        };
         s.solid(v.bounds([32, 505 - d, 108, 1]), 0, edge);
         s.frame(
             v.content([0, 8, 740, 608 - d]),
             px(10),
-            if p.high { p.edge } else { 0xe1e1e3 },
+            if p.high {
+                p.edge
+            } else {
+                p.tone(0xe1e1e3, 0x404142)
+            },
             1,
             p.paper,
         );
         for y in v.dividers().into_iter().flatten() {
             let [x, y, w, _] = v.content([32, y, 684, 1]);
-            s.solid([x, y, w, px(1)], 0, if p.high { p.edge } else { 0xe7e7e8 });
+            s.solid(
+                [x, y, w, px(1)],
+                0,
+                if p.high {
+                    p.edge
+                } else {
+                    p.tone(0xe7e7e8, 0x424345)
+                },
+            );
         }
         if v.editing {
             for (i, id) in key_page::FIELDS.into_iter().enumerate() {
@@ -44,7 +68,7 @@ impl Page {
                 } else if p.high {
                     p.edge
                 } else {
-                    0xbcbec1
+                    p.tone(0xbcbec1, 0x717579)
                 };
                 s.frame(
                     field,
@@ -71,8 +95,16 @@ impl Page {
         if v.section == APPS {
             if ROWS.with_borrow(Vec::is_empty) {
                 let y = v.empty_center();
-                let stroke = if p.high { p.edge } else { 0xabcac7 };
-                let fill = if p.high { p.paper } else { 0xe3f1ee };
+                let stroke = if p.high {
+                    p.edge
+                } else {
+                    p.tone(0xabcac7, 0x50807b)
+                };
+                let fill = if p.high {
+                    p.paper
+                } else {
+                    p.tone(0xe3f1ee, 0x263f3d)
+                };
                 s.frame(v.content([340, y - 32, 56, 38]), px(8), stroke, px(1), fill);
                 s.frame(
                     v.content([353, y - 42, 56, 38]),
@@ -97,7 +129,7 @@ impl Page {
                 p.ink,
             );
         } else {
-            s.scene(rect, BROAD.get() && ACTIVE.get(), group);
+            s.scene(rect, BROAD.get() && ACTIVE.get(), group, p);
         }
     }
 
@@ -117,7 +149,7 @@ impl Page {
         } else if p.high {
             p.ink
         } else {
-            0x353638
+            p.tone(0x353638, 0xe6e7e9)
         };
         let s = &mut self.sheet;
         let rect = [0, 0, s.width, s.height];
@@ -134,12 +166,8 @@ impl Page {
                     hover: if hover { 1. } else { 0. },
                     pressure: if pressed { 1. } else { 0. },
                 });
-                let fill = if selected {
-                    blend(p.base, p.link, 0.085)
-                } else {
-                    p.base
-                };
-                s.solid(inner, r, feedback.fill(fill, false));
+                let fill = if selected { p.navigation() } else { p.base };
+                s.solid(inner, r, feedback.fill(fill, false, p.dark));
             }
         }
         // 焦点与当前页是两个独立状态。焦点环只描边，不覆盖下层的选中材质。
@@ -230,7 +258,11 @@ impl Page {
                 px(6),
                 p.edge,
                 px(1),
-                if p.high { p.paper } else { 0xf6f6f7 },
+                if p.high {
+                    p.paper
+                } else {
+                    p.tone(0xf6f6f7, 0x393a3b)
+                },
             );
             self.label(&keys, small, rect, p.ink, DT_CENTER);
         }
