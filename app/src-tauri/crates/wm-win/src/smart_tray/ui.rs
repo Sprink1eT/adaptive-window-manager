@@ -1,5 +1,6 @@
 //! 托盘和应用管理。只注册显式快捷操作，不监视打字。自动动作只更新面板，不弹窗或抢焦点。
 mod groups;
+mod input;
 mod layout;
 mod modal;
 mod options;

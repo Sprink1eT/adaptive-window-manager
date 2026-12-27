@@ -29,6 +29,11 @@ pub(super) struct Scope {
 }
 
 impl Scope {
+    // 暂停针对尚在的授权范围。停用的规则仍在列表里，恢复时仍需用户确认。
+    pub fn effective_pause(&self, paused: bool, rules: &[Rule]) -> bool {
+        paused && (self.approved || !rules.is_empty())
+    }
+
     pub fn refresh(&mut self, paused: bool, now: u64) {
         self.since = (self.approved && !paused).then_some(now);
         self.restored.clear();
@@ -189,6 +194,31 @@ mod tests {
             area: [0, 0, 1920, 1080],
             frame: [100, 100, 480, 320],
         }
+    }
+
+    #[test]
+    fn pause_expires_only_after_the_last_scope_is_gone() {
+        let mut s = Scope::default();
+        let l = sample();
+        let mut rule = Rule::approved(&l, l.rect());
+        s.approved = true;
+        assert!(s.effective_pause(true, &[]));
+        s.approved = false;
+        let paused = s.effective_pause(true, &[]);
+        assert!(!paused);
+        s.refresh(paused, 1);
+        assert!(!s.observing());
+        assert!(!s.effective_pause(paused, std::slice::from_ref(&rule)));
+        for enabled in [true, false] {
+            rule.enabled = enabled;
+            assert!(s.effective_pause(true, std::slice::from_ref(&rule)));
+        }
+        s.remove(&l.key);
+        assert!(!s.effective_pause(true, &[]));
+        s.approved = true;
+        assert!(s.effective_pause(true, &[]));
+        s.refresh(false, 2);
+        assert_eq!(s.start(&l.key, &[]), None);
     }
 
     #[test]
