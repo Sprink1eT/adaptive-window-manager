@@ -2,6 +2,7 @@
 use super::{
     recent::{Opening, Recent},
     rules::{self, Rule},
+    scope::Scope,
     target::{self, current, foreground, Target},
     trials::{Choice, Trials},
 };
@@ -34,7 +35,7 @@ pub enum Trial {
 pub type Row = super::menu::Row<ObservedWindow>;
 
 pub enum Notice {
-    State(Vec<Row>, bool, bool),
+    State(Vec<Row>, bool, bool, bool),
     TrialQuestion(String),
     TrialStatus(&'static str),
     Automatic(Weak<Opening>),
@@ -72,6 +73,7 @@ enum Message {
     Confirm(bool),
     Undo(usize),
     Enable(bool),
+    All(bool),
     Forget(String),
     Stop,
 }
@@ -147,6 +149,7 @@ impl Controller {
                     root,
                     path,
                     paused: !layouts.is_empty(),
+                    scope: Scope::default(),
                     trials: Trials::new(),
                     choices: Vec::new(),
                     layouts,
@@ -175,7 +178,8 @@ impl Controller {
                         }
                     }
                     // 撤销仍要用同一观察器核对窗口代次。最后一项撤销清退后即退订。
-                    if state.active.is_empty() && state.undo.is_empty() {
+                    if state.active.is_empty() && !state.scope.observing() && state.undo.is_empty()
+                    {
                         drop(state.watch.take());
                     }
                 }
@@ -223,6 +227,9 @@ impl Controller {
     pub fn enable(&self, yes: bool) {
         self.send(Message::Enable(yes));
     }
+    pub fn all(&self, yes: bool) {
+        self.send(Message::All(yes));
+    }
     pub fn forget(&self, key: String) {
         self.send(Message::Forget(key));
     }
@@ -251,6 +258,7 @@ struct State {
     path: PathBuf,
     layouts: Vec<Rule>,
     paused: bool,
+    scope: Scope,
     trials: Trials<ObservedWindow>,
     choices: Vec<Target>,
     active: HashMap<String, u64>,
@@ -295,7 +303,12 @@ impl State {
                 }
             })
             .collect();
-        (self.notify)(Notice::State(rows, !self.paused, reset));
+        (self.notify)(Notice::State(
+            rows,
+            !self.paused,
+            self.scope.approved,
+            reset,
+        ));
     }
 
     fn select(&mut self, t: Target) -> Result<(), &'static str> {
@@ -348,8 +361,9 @@ impl State {
     fn refresh(&mut self) {
         self.recent.clear();
         self.active.clear();
+        let now = monotonic_ms();
+        self.scope.refresh(self.paused, now);
         if !self.paused {
-            let now = monotonic_ms();
             self.active.extend(
                 self.layouts
                     .iter()
@@ -438,8 +452,23 @@ impl State {
                 self.replace(rows, &t.layout.key)?;
                 (self.notify)(Notice::Saved);
             }
+            Message::All(yes) => {
+                if yes {
+                    // 待处理的撤回、暂停或退出优先，过期的同意不能重新开始观察。
+                    if self.pending.is_some()
+                        || self.generation.load(Ordering::Acquire) != self.accepted
+                    {
+                        self.report(true);
+                        return Ok(());
+                    }
+                    self.start()?;
+                    self.paused = false;
+                }
+                self.scope.approved = yes;
+                self.refresh();
+            }
             Message::Enable(yes) => {
-                if yes && self.layouts.iter().any(|r| r.enabled) {
+                if yes && (self.scope.approved || self.layouts.iter().any(|r| r.enabled)) {
                     self.start()?;
                 }
                 if !yes {
@@ -460,6 +489,7 @@ impl State {
                 }
             }
             Message::Forget(key) => {
+                self.scope.remove(&key);
                 let mut rows = self.layouts.clone();
                 rows.retain(|r| r.key != key);
                 self.revoke(rows, &key)?;

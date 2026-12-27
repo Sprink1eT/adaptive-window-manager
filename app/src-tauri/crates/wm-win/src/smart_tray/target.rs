@@ -132,6 +132,7 @@ pub struct Permit<'a> {
     pub instance: ObservedWindow,
     pub root: &'a Path,
     pub generation: u64,
+    pub strict_display: bool,
     pub control: &'a AtomicU64,
     // 手动撤销按当前前台和写后快照判定，不要求开窗以来没有过键鼠输入。
     pub timing: Option<(u64, u64, u64)>,
@@ -244,7 +245,7 @@ impl Permit<'_> {
             before,
             sent: Cell::new(false),
             input,
-            checking: check.is_some(),
+            checking: self.strict_display || check.is_some(),
         };
         // 询问与正式写入共用同一输入时间戳，不能把查询期间的接管当成新的起点。
         let goal = if let Some(check) = check {

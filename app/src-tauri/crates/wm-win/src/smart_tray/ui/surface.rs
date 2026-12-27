@@ -1,4 +1,6 @@
 //! 只画面板自己的底板和图标。32 位顶向下的像素按 0xRRGGBB 排列，不读取屏幕。
+mod scene;
+
 pub(super) type Color = u32;
 pub(super) type Box4 = [i32; 4];
 
@@ -24,15 +26,26 @@ impl Surface {
     }
 
     // 子控件与整窗共用同一条色带，DPI 变化时仍从同一个物理像素延续。
-    pub fn wash(&mut self, offset: i32, width: i32) {
+    pub fn wash(&mut self, [x, y]: [i32; 2], side: i32) {
+        // 导航底下的两层雾青，在高光边缘可见局部折射。正文保持暖白。
         let stride = self.width as usize;
-        let (first, rest) = self.pixels.split_at_mut(stride);
-        for (i, pixel) in first.iter_mut().enumerate() {
-            let t = (i as i32 + offset) as f32 / width as f32;
-            *pixel = blend(0xdceced, 0xfbf2e5, t);
-        }
-        for row in rest.chunks_exact_mut(stride) {
-            row.copy_from_slice(first);
+        for (row, pixels) in self.pixels.chunks_exact_mut(stride).enumerate() {
+            let top = (row as i32 + y) as f32 / side as f32;
+            for (i, pixel) in pixels
+                .iter_mut()
+                .take((side - x).max(0) as usize)
+                .enumerate()
+            {
+                let col = i as i32 + x;
+                let u = col as f32 / side as f32;
+                let a = 1. - ((u - 0.22).powi(2) + (top - 0.5).powi(2)) * 0.54;
+                let b = (1. - ((u + 0.8).powi(2) + (top - 3.).powi(2)) * 0.19).max(0.);
+                *pixel = if col == side - 1 {
+                    0xd5dedc
+                } else {
+                    blend(blend(0xf0f2ec, 0xdbeaec, a), 0xc6dfda, b)
+                };
+            }
         }
     }
 
@@ -91,6 +104,23 @@ impl Surface {
             Mark::Clock => &[[12., 5., 12., 12.], [12., 12., 17., 15.]],
             Mark::Down => &[[5., 9., 12., 16.], [12., 16., 19., 9.]],
             Mark::Minus => &[[5., 12., 19., 12.]],
+            Mark::Stack => &[
+                [3., 4., 17., 4.],
+                [3., 4., 3., 15.],
+                [3., 15., 7., 15.],
+                [17., 4., 17., 8.],
+                [7., 8., 21., 8.],
+                [21., 8., 21., 20.],
+                [21., 20., 7., 20.],
+                [7., 20., 7., 8.],
+            ],
+            Mark::Window => &[
+                [3., 5., 21., 5.],
+                [21., 5., 21., 19.],
+                [21., 19., 3., 19.],
+                [3., 19., 3., 5.],
+                [3., 9., 21., 9.],
+            ],
             Mark::Keys => &[
                 [3., 5., 21., 5.],
                 [21., 5., 21., 19.],
@@ -133,6 +163,8 @@ pub(super) enum Mark {
     Clock,
     Down,
     Minus,
+    Window,
+    Stack,
     Keys,
 }
 
@@ -147,9 +179,9 @@ mod tests {
     #[test]
     fn child_backdrop_and_corner_coverage_match_on_odd_pixel_boundaries() {
         let mut shell = Surface::new(935, 43, 0);
-        shell.wash(0, 935);
+        shell.wash([0, 0], 935);
         let mut button = Surface::new(101, 43, 0);
-        button.wash(347, 935);
+        button.wash([347, 0], 935);
         for (outer, inner) in shell.pixels.chunks(935).zip(button.pixels.chunks(101)) {
             assert_eq!(&outer[347..448], inner);
         }

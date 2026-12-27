@@ -31,7 +31,10 @@ impl Page {
             if p.high { p.focus } else { 0x6aa8a8 },
         );
         for card in v.cards() {
-            let [x, y, w, h] = v.bounds(card);
+            if card[2] == 0 {
+                continue;
+            }
+            let [x, y, w, h] = v.content(card);
             if !p.high {
                 s.solid([x, y + px(3), w, h], px(15), 0xdfe4de);
             }
@@ -45,7 +48,7 @@ impl Page {
         }
         if v.editing {
             for (i, id) in key_page::FIELDS.into_iter().enumerate() {
-                let field = v.bounds(v.field(i as i32));
+                let field = v.content(v.field(i as i32));
                 let active = GetDlgItem(hwnd, id).is_ok_and(focus);
                 let color = if active || HOT.get().0 == id {
                     p.focus
@@ -57,7 +60,7 @@ impl Page {
                 s.frame(field, px(9), color, if active { px(2) } else { 1 }, p.paper);
             }
         } else {
-            let icon = v.bounds([40, 459 - v.cut, 20, 20]);
+            let icon = v.content([40, 459 - v.cut, 20, 20]);
             s.plate(
                 icon,
                 px(6),
@@ -65,20 +68,50 @@ impl Page {
                 p.focus,
             );
             s.mark(inset(icon, px(1)), Mark::Clock, p.on);
-            if ROWS.with_borrow(Vec::is_empty) {
+            if v.section != APPS {
+                let rect = v.content([21, 95, 706, 233 - v.cut]);
+                if p.high {
+                    let [x, y, w, h] = rect;
+                    s.frame(
+                        [x + w / 2 - px(90), y + h / 2 - px(55), px(180), px(110)],
+                        px(10),
+                        p.edge,
+                        px(2),
+                        p.paper,
+                    );
+                    s.mark(
+                        [x + w / 2 - px(20), y + h / 2 - px(20), px(40), px(40)],
+                        Mark::Window,
+                        p.ink,
+                    );
+                } else {
+                    s.scene(
+                        rect,
+                        px(14),
+                        BROAD.get() && ACTIVE.get(),
+                        v.section == groups::PAGE,
+                    );
+                }
+            } else if ROWS.with_borrow(Vec::is_empty) {
                 let y = v.empty_center();
                 let fill = if p.high { p.paper } else { 0xeff6fb };
                 let shadow = if p.high { p.edge } else { 0xbed4e7 };
-                s.frame(v.bounds([331, y - 31, 64, 44]), px(10), shadow, px(2), fill);
                 s.frame(
-                    v.bounds([349, y - 39, 64, 44]),
+                    v.content([331, y - 31, 64, 44]),
+                    px(10),
+                    shadow,
+                    px(2),
+                    fill,
+                );
+                s.frame(
+                    v.content([349, y - 39, 64, 44]),
                     px(10),
                     p.focus,
                     px(2),
                     p.paper,
                 );
-                s.solid(v.bounds([356, y - 32, 50, 6]), px(2), shadow);
-                self.tag(v.bounds([394, y - 14, 24, 24]), GOOD, Mark::Check);
+                s.solid(v.content([356, y - 32, 50, 6]), px(2), shadow);
+                self.tag(v.content([394, y - 14, 24, 24]), GOOD, Mark::Check);
             }
         }
     }
@@ -98,10 +131,12 @@ impl Page {
         let p = self.palette;
         let (color, mark) = if !key_page::available() {
             (PAUSED, Mark::Minus)
+        } else if !ACTIVE.get() && can_pause() {
+            (PAUSED, Mark::Pause)
+        } else if BROAD.get() {
+            (GOOD, Mark::Check)
         } else if ROWS.with_borrow(Vec::is_empty) {
             (BLUE, Mark::Add)
-        } else if !ACTIVE.get() {
-            (PAUSED, Mark::Pause)
         } else if ROWS.with_borrow(|r| r.iter().all(|row| !row.enabled)) {
             (p.quiet, Mark::Minus)
         } else {
@@ -260,6 +295,59 @@ impl Page {
         true
     }
 
+    fn navigation(&mut self, id: i32, title: &str, pressed: bool, hover: bool, focus: bool) {
+        let p = self.palette;
+        let selected = view().page() == id;
+        let mut ink = if selected || p.high { p.ink } else { 0x354544 };
+        let s = &mut self.sheet;
+        let rect = [0, 0, s.width, s.height];
+        let inner = inset(rect, px(3));
+        if focus {
+            s.frame(rect, px(11), p.focus, px(2), p.base);
+        }
+        if selected || pressed || hover {
+            if p.high {
+                s.solid(inner, px(8), p.focus);
+                ink = p.on;
+            } else {
+                let (color, t) = if pressed {
+                    (0x83aca6, 0.42)
+                } else if selected {
+                    (0xffffff, if hover { 0.81 } else { 0.57 })
+                } else {
+                    (0xffffff, 0.31)
+                };
+                s.glass(inner, px(8), color, t);
+            }
+        }
+        let h = s.height;
+        if selected {
+            s.solid([px(3), h / 2 - px(9), px(3), px(18)], px(1), ink);
+        }
+        let y = (h - px(20)) / 2 + if pressed { px(1) } else { 0 };
+        let icon = [px(17), y, px(20), px(20)];
+        match id {
+            groups::PAGE => s.mark(icon, Mark::Stack, ink),
+            HOME => s.mark(icon, Mark::Window, ink),
+            APPS => {
+                for i in 0..4 {
+                    let rect = [px(19 + i % 2 * 9), y + px(2 + i / 2 * 9), px(7), px(7)];
+                    let fill = s.pixels
+                        [((rect[1] + rect[3] / 2) * s.width + rect[0] + rect[2] / 2) as usize];
+                    s.frame(rect, px(1), ink, px(1), fill);
+                }
+            }
+            _ => s.mark(icon, Mark::Keys, ink),
+        }
+        self.label(
+            title,
+            fonts()[if selected { 2 } else { 0 }],
+            [px(49), 0, px(96), h],
+            ink,
+            DT_LEFT,
+        );
+    }
+
     pub(super) unsafe fn control(&mut self, hwnd: HWND, id: i32, dc: HDC) {
         let mut buf = [0u16; 128];
         let n = GetWindowTextW(hwnd, &mut buf) as usize;
@@ -272,13 +360,14 @@ impl Page {
         let p = self.palette;
         let bounds = [0, 0, self.sheet.width, self.sheet.height];
         match id {
+            BRAND => return self.label(&title, lead, bounds, p.ink, DT_LEFT),
             1 | 300 => return self.label(&title, fonts()[1], bounds, p.ink, DT_LEFT),
             301 => return self.label(&title, body, bounds, p.quiet, DT_LEFT),
             key_page::SUMMARY if self.shortcuts(dc) => return,
             key_page::SUMMARY => {
                 return self.label(&title, fonts()[3], bounds, p.ink, DT_WORDBREAK)
             }
-            STATUS | key_page::STATUS => {
+            17 | STATUS | key_page::STATUS => {
                 return self.label(&title, body, bounds, p.ink, DT_WORDBREAK)
             }
             _ => {}
@@ -287,11 +376,15 @@ impl Page {
         let enabled = IsWindowEnabled(hwnd).as_bool();
         let pressed = enabled && state & BST_PUSHED != 0;
         let hover = enabled && HOT.get().0 == id;
+        if matches!(id, HOME | APPS | groups::PAGE | key_page::OPEN) {
+            return self.navigation(id, &title, pressed, hover, focus(hwnd));
+        }
         let check = matches!(id, LESS_RESIZE | CHECK_MINIMUM);
         let preset = matches!(id, key_page::NUMBERS | key_page::LETTERS);
-        let primary = matches!(id, ADD | key_page::SAVE);
+        let primary =
+            matches!(id, ADD | groups::SWITCH | key_page::SAVE) || (id == ALL && !BROAD.get());
         let selected = preset && key_page::selected(id);
-        let quiet = matches!(id, EXIT | TRAY);
+        let quiet = matches!(id, EXIT | TRAY | TOGGLE);
         let w = self.sheet.width;
         let h = self.sheet.height;
         let bg = background(id, p);
@@ -346,7 +439,9 @@ impl Page {
         } else {
             blend(fill, p.paper, if primary { 0.08 } else { 0.2 })
         };
-        if !quiet || pressed || hover || p.high {
+        if primary && !p.high && enabled {
+            self.sheet.glass(inner, r, fill, 0.99);
+        } else if !quiet || pressed || hover || p.high {
             self.sheet.solid(inner, r, edge);
             self.sheet.plate(inset(inner, 1), r - 1, top, fill);
         }
@@ -393,7 +488,7 @@ impl Page {
             let icon = match id {
                 ADD => Some(Mark::Add),
                 key_page::SAVE => Some(Mark::Check),
-                key_page::OPEN => Some(Mark::Keys),
+                ALL if !BROAD.get() => Some(Mark::Play),
                 key_page::BACK => Some(Mark::Back),
                 TOGGLE => Some(if ACTIVE.get() {
                     Mark::Pause

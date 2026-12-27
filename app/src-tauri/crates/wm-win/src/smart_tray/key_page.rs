@@ -95,7 +95,14 @@ unsafe fn summary(hwnd: HWND) {
 }
 unsafe fn page(hwnd: HWND, editing: bool) {
     super::ui::switch_page(hwnd, editing);
-    if let Ok(ctrl) = GetDlgItem(hwnd, if editing { FIELDS[0] } else { OPEN }) {
+    if let Ok(ctrl) = GetDlgItem(
+        hwnd,
+        if editing {
+            FIELDS[0]
+        } else {
+            super::ui::section()
+        },
+    ) {
         let _ = SetFocus(ctrl);
     }
 }
@@ -128,7 +135,7 @@ fn draft_status(draft: Option<Profile>, live: Option<Profile>) -> &'static str {
     match live {
         None => "快捷键尚未启用。返回时保留草稿，保存后生效。",
         Some(profile) if Some(profile) == draft => "当前组合已生效。",
-        Some(_) => "更改尚未保存。返回应用管理会放弃更改。",
+        Some(_) => "更改尚未保存。返回会放弃更改。",
     }
 }
 
@@ -151,7 +158,7 @@ pub unsafe fn command(hwnd: HWND, id: i32) {
         OPEN => {
             if let Some(p) = active() {
                 fill(hwnd, p);
-                text(hwnd, STATUS, "当前已生效。返回应用管理会放弃未保存的更改。");
+                text(hwnd, STATUS, "当前已生效。返回会放弃未保存的更改。");
             }
             page(hwnd, true);
         }

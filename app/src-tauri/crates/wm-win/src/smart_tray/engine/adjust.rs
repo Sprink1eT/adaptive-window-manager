@@ -9,12 +9,14 @@ const TOO_SMALL: &str = "建议低于应用的尺寸下限，未调整。";
 
 enum Source<'a> {
     Manual,
+    Smart((u64, u64, u64)),
     Opening((u64, u64, u64), Option<&'a ApprovedTrial>),
 }
 
 impl State {
     pub(super) fn opened(&mut self, n: NewWindow) -> Result<(), &'static str> {
-        let Some(&enabled) = self.active.get(&n.key) else {
+        let general = self.scope.start(&n.key, &self.layouts);
+        let Some(enabled) = self.active.get(&n.key).copied().or(general) else {
             return Ok(());
         };
         if self.pending.is_some()
@@ -36,6 +38,10 @@ impl State {
         {
             return Ok(());
         }
+        let timing = (enabled, n.appeared, n.observed);
+        if general.is_some() {
+            return self.smart(n.window, original, timing);
+        }
         let Some(index) = self
             .layouts
             .iter()
@@ -43,7 +49,6 @@ impl State {
         else {
             return Ok(());
         };
-        let timing = (enabled, n.appeared, n.observed);
         // 明确选择后的每个分支都就此结束，即使这次无法执行也不能退回原授权。
         if let Some(trial) = self.trials.approved(&n.key).cloned() {
             let [_, _, w, h] = original.layout.frame;
@@ -77,6 +82,30 @@ impl State {
             None
         };
         self.report_automatic(status, comparison.map(|note| (before.name.as_str(), note)));
+        Ok(())
+    }
+
+    fn smart(
+        &mut self,
+        instance: ObservedWindow,
+        original: Target,
+        timing: (u64, u64, u64),
+    ) -> Result<(), &'static str> {
+        use crate::smart_tray::{minimum, scope};
+        let before = original.layout.clone();
+        if crate::is_shared_app_host(&before.name) || !minimum::display_matches(&original) {
+            return Ok(());
+        }
+        let goal = scope::proposal(&before)?;
+        let (status, detail) = if goal == before.rect() {
+            ("保留原样  ·  没有明显改善".to_owned(), "新窗口没有移动。")
+        } else {
+            match self.apply(instance, original, goal, Source::Smart(timing))? {
+                Some(status) => (status, "如需恢复，请切回这扇窗，使用「撤销本窗」快捷键。"),
+                None => (TOO_SMALL.into(), "新窗口没有移动。"),
+            }
+        };
+        self.report_automatic(status, Some((&before.name, detail.into())));
         Ok(())
     }
 
@@ -135,7 +164,9 @@ impl State {
         source: Source<'_>,
     ) -> Result<Option<String>, &'static str> {
         use crate::smart_tray::minimum;
+        let smart = matches!(source, Source::Smart(_));
         let (timing, trial) = match source {
+            Source::Smart(timing) => (Some(timing), None),
             Source::Manual => (None, None),
             Source::Opening(timing, trial) => (Some(timing), trial),
         };
@@ -147,13 +178,17 @@ impl State {
             // 旧快照不再可撤销，只有用户再次主动试调才可将手调后的当前状态作为新起点。
             self.remove_undo(instance);
         }
-        let check = minimum::policy(
-            self.trials.check_minimum(),
-            self.trials.less_resize(),
-            timing.is_some() && trial.is_none(),
-            before.rect(),
-            goal,
-        );
+        let check = if smart {
+            minimum::strict(before.rect(), goal)
+        } else {
+            minimum::policy(
+                self.trials.check_minimum(),
+                self.trials.less_resize(),
+                timing.is_some() && trial.is_none(),
+                before.rect(),
+                goal,
+            )
+        };
         let Some(runtime) = &self.watch else {
             return Err("观察尚未就绪，未调整。");
         };
@@ -163,6 +198,7 @@ impl State {
             root: &self.root,
             generation: self.accepted,
             control: &self.generation,
+            strict_display: smart,
             timing,
         };
         let entry = self.undo.entry(instance).or_insert(Undo {
@@ -250,6 +286,7 @@ impl State {
             root: &self.root,
             generation: self.accepted,
             control: &self.generation,
+            strict_display: false,
             timing: None,
         };
         let goal = record.original.layout.rect();

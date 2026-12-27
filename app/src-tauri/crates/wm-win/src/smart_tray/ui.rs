@@ -1,4 +1,5 @@
 //! 托盘和应用管理。只注册显式快捷操作，不监视打字。自动动作只更新面板，不弹窗或抢焦点。
+mod groups;
 mod layout;
 mod modal;
 mod options;
@@ -15,7 +16,7 @@ use super::{
     trials::Choice,
 };
 use crate::{ensure_and_verify_pm_v2, SingleInstanceGuard};
-pub(super) use layout::{badge, switch_page};
+pub(super) use layout::{badge, section, switch_page};
 use modal::{question, QUESTION};
 use options::{refresh_buttons, selected, selection};
 use options::{CHECK_MINIMUM, LESS_RESIZE, TRIAL_HINT, USE_TRIAL};
@@ -41,7 +42,13 @@ const EMPTY: i32 = 9;
 const GUIDE: i32 = 10;
 const SCOPE: i32 = 11;
 const COUNT: i32 = 12;
+const BRAND: i32 = 13;
+const HEADLINE: i32 = 14;
+const INTRO: i32 = 15;
 const SELECTED_APP: i32 = 214;
+const HOME: i32 = 215;
+const APPS: i32 = 216;
+const ALL: i32 = 218;
 const LIST: i32 = 201;
 const TOGGLE: i32 = 202;
 const REMOVE: i32 = 203;
@@ -57,6 +64,7 @@ thread_local! {
     static RX:RefCell<Option<Receiver<Notice>>>=const{RefCell::new(None)};
     static ROWS:RefCell<Vec<Row>>=const{RefCell::new(Vec::new())};
     static REBUILDING:Cell<bool>=const{Cell::new(false)};
+    static BROAD:Cell<bool>=const{Cell::new(false)};
     static ACTIVE:Cell<bool>=const{Cell::new(false)};
     static STOPPING:Cell<bool>=const{Cell::new(false)};
     static ORIGIN:Cell<usize>=const{Cell::new(0)};
@@ -120,6 +128,7 @@ unsafe fn open() -> Result<(), &'static str> {
             _ => {}
         }
     }
+    groups::finish();
     CONTROL.take();
     layout::release();
     Ok(())
@@ -156,13 +165,14 @@ unsafe fn recent(hwnd: HWND, opening: Option<&Opening>) {
     text(hwnd, COMPARISON, comparison);
     text(hwnd, RECENT_RESULT, result);
 }
-unsafe fn entries(hwnd: HWND, rows: Vec<Row>, active: bool, reset: bool) {
+unsafe fn entries(hwnd: HWND, rows: Vec<Row>, active: bool, all: bool, reset: bool) {
     if !reset {
         ROWS.replace(rows);
         refresh_buttons(hwnd);
         return;
     }
     ACTIVE.set(active);
+    BROAD.set(all);
     let Ok(list) = GetDlgItem(hwnd, LIST) else {
         return;
     };
@@ -193,14 +203,18 @@ unsafe fn entries(hwnd: HWND, rows: Vec<Row>, active: bool, reset: bool) {
         hwnd,
         TOGGLE,
         if active {
-            "暂停全部"
+            "暂停适配"
         } else {
             "恢复适配"
         },
     );
     let count = rows.iter().filter(|r| r.enabled).count();
-    let status = if rows.is_empty() {
-        "切到普通窗口，用试调快捷键先试一次。无需手动调整大小。".into()
+    let status = if all && active {
+        "只在新窗口打开时判断。原本合适、你已开始操作或把握不足时，保持原样。".into()
+    } else if all {
+        "自动适配已暂停。仍可试调当前窗口，或撤销这扇窗的调整。".into()
+    } else if rows.is_empty() {
+        "你可以先用快捷键试调当前窗口，也可以让适窗在开窗时自动判断。".into()
     } else if !active {
         "自动适配已暂停。恢复后只处理启用的应用，已打开的窗口保持不动。".into()
     } else if count == 0 {
@@ -234,7 +248,7 @@ unsafe fn update(hwnd: HWND, event: Notice) {
             REQUEST.set(yes);
             send(|c| c.confirm(yes));
         }
-        Notice::State(rows, active, reset) => entries(hwnd, rows, active, reset),
+        Notice::State(rows, active, all, reset) => entries(hwnd, rows, active, all, reset),
         Notice::TrialQuestion(msg) => {
             let yes = question(hwnd, &msg);
             send(|c| c.confirm(yes));
@@ -310,13 +324,44 @@ unsafe fn receipt<'a>(hwnd: HWND, result: impl Into<feedback::Reply<'a>>) {
     }
 }
 
+fn can_pause() -> bool {
+    BROAD.get() || !ROWS.with_borrow(Vec::is_empty)
+}
+
+unsafe fn change_scope(hwnd: HWND) {
+    if BROAD.get() {
+        send(|c| c.all(false));
+        return;
+    }
+    let resume = if !ACTIVE.get() && !ROWS.with_borrow(Vec::is_empty) {
+        "同时恢复列表里已启用的单独授权。"
+    } else {
+        ""
+    };
+    let generation = || CONTROL.with_borrow(|c| c.as_ref().map(Controller::generation));
+    let asked = generation();
+    if question(hwnd,&format!(
+        "本次运行中，为所有符合条件的新窗口开启智能适配？\n\n\
+         无需逐个添加应用。只在有明显改善时自动调整大小和位置，可能放大或缩小。缩小前会向应用核对尺寸下限。只看外框，无法确认里面的内容是否完整。应用可能记住调整。\n\n\
+         {resume}已添加的应用仍按单独授权处理，已停用和本次移除的应用会跳过。\n\n\
+         可用「撤销本窗」恢复，也可随时暂停或在首页关闭。已打开的窗口保持不动，退出后此次许可失效。"
+    )) && asked==generation() && !STOPPING.get() {
+        send(|c|c.all(true));
+    }
+}
+
 unsafe fn command(hwnd: HWND, id: i32) {
-    if !key_page::available() && matches!(id, ADD | ITEM | TOGGLE) {
+    if !key_page::available() && (matches!(id, ADD | ITEM | TOGGLE) || (id == ALL && !BROAD.get()))
+    {
         tray::show(hwnd);
         key_page::command(hwnd, key_page::OPEN);
         return;
     }
     match id {
+        HOME | APPS | groups::PAGE => layout::navigate(hwnd, id),
+        groups::SWITCH if layout::view().page() == groups::PAGE => groups::toggle(hwnd),
+        ALL => change_scope(hwnd),
+        key_page::OPEN if layout::view().editing => {}
         key_page::OPEN | 300..=317 => key_page::command(hwnd, id),
         ADD => {
             REQUEST.set(true);
@@ -325,7 +370,7 @@ unsafe fn command(hwnd: HWND, id: i32) {
         TRAY => {
             let _ = ShowWindow(hwnd, if tray::ready() { SW_HIDE } else { SW_MINIMIZE });
         }
-        TOGGLE if !ROWS.with_borrow(Vec::is_empty) => {
+        TOGGLE if can_pause() => {
             let enable = !ACTIVE.get();
             if enable && REQUEST.get() {
                 return;
@@ -333,7 +378,11 @@ unsafe fn command(hwnd: HWND, id: i32) {
             if !enable
                 || question(
                     hwnd,
-                    "恢复列表中已启用应用的新窗口智能适配？已停用的应用保持停用。",
+                    if BROAD.get() {
+                        "恢复对所有合格新窗口的智能适配？单独授权继续优先，已停用和本次移除的应用仍会跳过。"
+                    } else {
+                        "恢复列表中已启用应用的新窗口智能适配？已停用的应用保持停用。"
+                    },
                 )
             {
                 send(|c| c.enable(enable));
@@ -346,7 +395,7 @@ unsafe fn command(hwnd: HWND, id: i32) {
                 if id == REMOVE {
                     if question(
                         hwnd,
-                        &format!("移除此应用的自动适配授权？已打开的窗口不变。\n\n{label}"),
+                        &format!("移除此应用的自动适配授权？本次运行不再自动处理它，已打开的窗口不变。\n\n{label}"),
                     ) {
                         send(|c| c.forget(row.key));
                     }
@@ -357,9 +406,13 @@ unsafe fn command(hwnd: HWND, id: i32) {
                 }
             }
         }
-        EXIT if question(hwnd, "退出适窗并清空本次撤销记录？应用列表会保留在本机。") =>
+        EXIT if question(
+            hwnd,
+            "退出适窗并结束本次编组、清空撤销记录？应用列表会保留在本机。",
+        ) =>
         {
             STOPPING.set(true);
+            groups::stop();
             recent(hwnd, None);
             tray::show(hwnd);
             text(hwnd, STATUS, "正在停止…");
@@ -385,6 +438,7 @@ unsafe extern "system" fn proc(hwnd: HWND, event: u32, w: WPARAM, l: LPARAM) -> 
             layout::settings(hwnd, event, w);
             return DefWindowProcW(hwnd, event, w, l);
         }
+        groups::EVENT if !STOPPING.get() => groups::update(hwnd),
         UPDATE if modal::defer_notice() => {}
         UPDATE => {
             while let Some(event) = RX.with_borrow(|r| r.as_ref()?.try_recv().ok()) {
@@ -397,7 +451,8 @@ unsafe extern "system" fn proc(hwnd: HWND, event: u32, w: WPARAM, l: LPARAM) -> 
             WM_RBUTTONUP => {
                 let generation = || CONTROL.with_borrow(|c| c.as_ref().map(Controller::generation));
                 let opened = generation();
-                let items = ROWS.with_borrow(|rows| menu::items(rows, ACTIVE.get(), ready));
+                let items =
+                    ROWS.with_borrow(|rows| menu::items(rows, ACTIVE.get(), ready, BROAD.get()));
                 let labels: Vec<_> = items.iter().map(|(label, _)| label).collect();
                 let picked = modal::show(Some(hwnd), || tray::choose(hwnd, &labels));
                 match menu::picked(items, picked, opened == generation()) {
@@ -454,6 +509,8 @@ unsafe extern "system" fn proc(hwnd: HWND, event: u32, w: WPARAM, l: LPARAM) -> 
                     options::changed(hwnd);
                 } else if id == LIST {
                     refresh_buttons(hwnd);
+                } else if id == ALL && BROAD.get() && w.0 >> 16 == 0 {
+                    change_scope(hwnd);
                 } else if QUESTION.get() && !(id == TOGGLE && ACTIVE.get()) {
                     return LRESULT(0);
                 } else if w.0 >> 16 == 0
@@ -481,6 +538,7 @@ unsafe extern "system" fn proc(hwnd: HWND, event: u32, w: WPARAM, l: LPARAM) -> 
         }
         WM_CLOSE => {}
         WM_DESTROY => {
+            groups::stop();
             tray::remove(hwnd);
             key_page::stop();
             PostQuitMessage(0);

@@ -36,8 +36,13 @@ pub enum Action<W> {
     Exit,
 }
 
-pub fn items<W: Copy>(rows: &[Row<W>], active: bool, ready: bool) -> Vec<(String, Action<W>)> {
-    let mut menu = vec![("应用管理".into(), Action::Manage)];
+pub fn items<W: Copy>(
+    rows: &[Row<W>],
+    active: bool,
+    ready: bool,
+    broad: bool,
+) -> Vec<(String, Action<W>)> {
+    let mut menu = vec![("打开适窗".into(), Action::Manage)];
     if active && ready {
         // 不展示路径或内部键，同名程序无法让用户判断授权对象。
         let mut names = HashMap::new();
@@ -57,9 +62,9 @@ pub fn items<W: Copy>(rows: &[Row<W>], active: bool, ready: bool) -> Vec<(String
             ));
         }
     }
-    if !rows.is_empty() {
+    if broad || !rows.is_empty() {
         let label = if active {
-            "暂停全部"
+            "暂停适配"
         } else {
             "恢复适配"
         };
@@ -103,7 +108,7 @@ mod tests {
     #[test]
     fn selection_binds_the_offered_window_and_app_even_if_candidates_change() {
         let mut rows = [row("one", "A&B.exe", 11), row("two", "second.exe", 22)];
-        let snapshot = items(&rows, true, true);
+        let snapshot = items(&rows, true, true, false);
         assert!(rows[0].label(true).contains("已认可 660 × 500"));
         assert_eq!(snapshot[1].0, "用这次试调…    A&B.exe    783 × 686");
         assert_eq!(snapshot[2].1, Action::Trial("two".into(), 22));
@@ -113,7 +118,7 @@ mod tests {
         rows[0].button.choice = Choice::Offer(33);
         rows.swap(0, 1);
         assert_eq!(
-            items(&rows, true, true)[1].1,
+            items(&rows, true, true, false)[1].1,
             Action::Trial("two".into(), 22)
         );
         assert_eq!(
@@ -123,39 +128,45 @@ mod tests {
     }
 
     #[test]
+    fn all_windows_can_pause_even_without_saved_rules() {
+        assert_eq!(items::<u32>(&[], true, true, true)[1].1, Action::Toggle);
+        assert_eq!(items::<u32>(&[], false, true, true)[1].0, "恢复适配");
+    }
+
+    #[test]
     fn daily_menu_has_no_ambiguous_inactive_or_approved_actions() {
         use Action::*;
         assert_eq!(
-            items::<u32>(&[], true, true),
-            [("应用管理".into(), Manage), ("退出适窗".into(), Exit)]
+            items::<u32>(&[], true, true, false),
+            [("打开适窗".into(), Manage), ("退出适窗".into(), Exit)]
         );
         let daily = [
-            ("应用管理".into(), Manage),
-            ("暂停全部".into(), Toggle),
+            ("打开适窗".into(), Manage),
+            ("暂停适配".into(), Toggle),
             ("退出适窗".into(), Exit),
         ];
         let mut rows = [row("one", "Äpp.exe", 11), row("two", "äpp.EXE", 22)];
-        assert_eq!(items(&rows, true, true), daily);
+        assert_eq!(items(&rows, true, true, false), daily);
         rows[1].button.choice = Choice::Unavailable;
-        assert_eq!(items(&rows, true, true), daily);
+        assert_eq!(items(&rows, true, true, false), daily);
         rows[1].name = "other.exe".into();
-        assert_eq!(items(&rows, true, false), daily);
-        let paused = items(&rows, false, true);
+        assert_eq!(items(&rows, true, false, false), daily);
+        let paused = items(&rows, false, true, false);
         assert_eq!(paused.len(), 3);
         assert_eq!(paused[1], ("恢复适配".into(), Toggle));
         rows[0].enabled = false;
-        assert_eq!(items(&rows, true, true), daily);
+        assert_eq!(items(&rows, true, true, false), daily);
         rows[0].enabled = true;
         rows[0].button.choice = Choice::Revert;
-        assert_eq!(items(&rows, true, true), daily);
+        assert_eq!(items(&rows, true, true, false), daily);
         rows[0].button.choice = Choice::Offer(11);
         rows[0].trial_size = None;
-        assert_eq!(items(&rows, true, true), daily);
+        assert_eq!(items(&rows, true, true, false), daily);
     }
 
     #[test]
     fn cancel_unknown_command_and_changed_settings_do_not_select_a_trial_or_exit() {
-        let snapshot = || items(&[row("one", "app.exe", 11)], true, true);
+        let snapshot = || items(&[row("one", "app.exe", 11)], true, true, false);
         assert_eq!(picked(snapshot(), None, true), None);
         assert_eq!(picked(snapshot(), Some(4), true), None);
         assert_eq!(picked(snapshot(), Some(1), false), None);

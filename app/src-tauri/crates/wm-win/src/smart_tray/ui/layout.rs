@@ -1,4 +1,5 @@
 //! 控件只创建一次。换屏时复用原 HWND、选择、输入草稿和滚动位置。
+mod controls;
 use super::*;
 use crate::smart_tray::keys::ACTIONS;
 use windows::{
@@ -7,7 +8,8 @@ use windows::{
 };
 
 pub(super) const ROW: i32 = 40;
-const WIDTH: i32 = 748;
+pub(super) const SIDE: i32 = 172;
+const WIDTH: i32 = 748 + SIDE;
 const HEIGHT: i32 = 624;
 const FAILED: &str = "无法打开智能适配面板。";
 
@@ -16,11 +18,12 @@ pub(super) struct View {
     pub scale: f64,
     pub cut: i32,
     pub editing: bool,
+    pub section: i32,
 }
 
 thread_local! {
     static REFIT:Cell<bool>=const{Cell::new(false)};
-    static VIEW:Cell<View>=const{Cell::new(View{scale:1.,cut:0,editing:false})};
+    static VIEW:Cell<View>=const{Cell::new(View{scale:1.,cut:0,editing:false,section:HOME})};
     static FONTS:Cell<[HFONT;4]>=const{Cell::new([HFONT(std::ptr::null_mut());4])};
 }
 
@@ -56,16 +59,47 @@ impl View {
         }
     }
 
-    pub fn offset(self, id: i32) -> (i32, i32) {
-        let mut x = 0;
+    pub fn origin(self, id: i32) -> [i32; 2] {
+        let mut origin = [0, 0];
         if id != 0 {
             self.controls(|_, ctrl, _, bounds| {
                 if ctrl == id {
-                    x = bounds[0];
+                    origin = [self.px(bounds[0]), self.px(bounds[1])];
                 }
             });
         }
-        (self.px(x), self.px(WIDTH))
+        origin
+    }
+
+    pub fn page(self) -> i32 {
+        if self.editing {
+            key_page::OPEN
+        } else {
+            self.section
+        }
+    }
+
+    pub fn content(self, [x, y, w, h]: [i32; 4]) -> [i32; 4] {
+        self.bounds([SIDE + x, y, w, h])
+    }
+
+    pub fn shows(self, id: i32, empty: bool) -> bool {
+        match id {
+            BRAND | TOGGLE | BADGE | TRAY | EXIT | HOME | APPS | groups::PAGE | key_page::OPEN => {
+                true
+            }
+            300..=317 => self.editing,
+            _ if self.editing => false,
+            17..=21 | groups::SWITCH => self.section == groups::PAGE,
+            _ if self.section == groups::PAGE => id == 1,
+            1 | STATUS | 5 | RECENT_APP | RECENT_RESULT | COMPARISON | key_page::SUMMARY => true,
+            HEADLINE | INTRO | ALL => self.section == HOME,
+            EMPTY | GUIDE => self.section == APPS && empty,
+            LIST | ITEM | REMOVE | USE_TRIAL | TRIAL_HINT | SELECTED_APP => {
+                self.section == APPS && !empty
+            }
+            _ => self.section == APPS,
+        }
     }
 
     pub fn cards(self) -> [[i32; 4]; 3] {
@@ -76,6 +110,8 @@ impl View {
                 [20, 234 - d / 4, 708, 230 - d / 2],
                 [20, 476 - d * 3 / 4, 708, 68],
             ]
+        } else if self.section != APPS {
+            [[20, 94, 708, 340 - d], [0; 4], [20, 446 - d, 708, 118]]
         } else {
             [
                 [20, 94, 708, 256 - d],
@@ -104,110 +140,13 @@ impl View {
             .enumerate()
             .find_map(|(i, id)| {
                 let i = i as i32;
-                (contains(self.bounds(self.field(i))) && !contains(self.bounds(self.edit(i))))
+                (contains(self.content(self.field(i))) && !contains(self.content(self.edit(i))))
                     .then_some(id)
             })
     }
 
     pub fn empty_center(self) -> i32 {
         201 - self.cut / 2
-    }
-
-    fn controls(self, mut visit: impl FnMut(Kind, i32, &str, [i32; 4])) {
-        use key_page as key;
-        use Kind::*;
-        let d = self.cut;
-        let center = self.empty_center();
-        visit(Label, 1, "新窗口智能适配", [56, 14, 170, 40]);
-        visit(Label, BADGE, "正在读取", [232, 18, 128, 32]);
-        visit(Button, TOGGLE, "暂停全部", [496, 14, 116, 40]);
-        visit(Button, key::OPEN, "快捷键…", [616, 14, 112, 40]);
-        visit(Paragraph, STATUS, "正在读取应用列表…", [26, 56, 696, 38]);
-        visit(Label, COUNT, "", [126, 104, 144, 40]);
-        visit(Button, ADD, "添加应用…", [574, 104, 138, 40]);
-        visit(Label, 3, "应用管理", [40, 104, 76, 40]);
-        visit(List, LIST, "", [36, 150, 676, 120 - d]);
-        visit(
-            Centered,
-            EMPTY,
-            "还没有添加应用",
-            [136, center + 19, 476, 30],
-        );
-        visit(
-            Centered,
-            GUIDE,
-            "打开常用软件，点「添加应用」选择它。确认后只处理这款应用的新窗口。",
-            [60, center + 49, 628, 24],
-        );
-        visit(Button, USE_TRIAL, "用这次试调…", [36, 277 - d, 144, 38]);
-        visit(Label, SELECTED_APP, "", [192, 277 - d, 312, 38]);
-        visit(Button, ITEM, "停用所选", [516, 277 - d, 108, 38]);
-        visit(Button, REMOVE, "移除", [632, 277 - d, 80, 38]);
-        visit(Label, TRIAL_HINT, "", [40, 316 - d, 668, 24]);
-        visit(Check, LESS_RESIZE, "试调时少改宽高", [32, 366 - d, 264, 36]);
-        visit(
-            Check,
-            CHECK_MINIMUM,
-            "缩小前向应用核对尺寸下限",
-            [322, 366 - d, 390, 36],
-        );
-        visit(
-            Label,
-            SCOPE,
-            "两项仅本次运行有效。试调和自动缩小都可核对下限。两项都选时，试调可按下限重算。",
-            [40, 403 - d, 668, 24],
-        );
-        visit(Label, 5, "最近自动开窗", [68, 454 - d, 110, 30]);
-        visit(Label, RECENT_APP, "", [186, 454 - d, 522, 30]);
-        visit(Label, RECENT_RESULT, "", [40, 484 - d, 668, 26]);
-        visit(Paragraph, COMPARISON, "", [40, 511 - d, 668, 46]);
-        visit(Paragraph, key::SUMMARY, "", [24, 573 - d, 502, 40]);
-        visit(Button, TRAY, "收起到托盘", [530, 574 - d, 122, 38]);
-        visit(Button, EXIT, "退出", [656, 574 - d, 72, 38]);
-
-        visit(Label, 300, "快捷键", [56, 14, 260, 40]);
-        visit(Button, key::BACK, "返回应用管理", [566, 14, 162, 40]);
-        visit(
-            Label,
-            301,
-            "选择一套预设，或直接编辑组合名称。保存后立即生效。",
-            [26, 55, 696, 24],
-        );
-        visit(Label, 306, "选择预设", [40, 91, 260, 32]);
-        visit(
-            Button,
-            key::NUMBERS,
-            "数字行    Ctrl + Alt + 7 / 8 / 9",
-            [36, 126, 332, 80 - d / 4],
-        );
-        visit(
-            Button,
-            key::LETTERS,
-            "字母区    Ctrl + Alt + Shift + J / K / L",
-            [380, 126, 332, 80 - d / 4],
-        );
-        visit(Label, 307, "自定义组合", [40, 242 - d / 4, 260, 32]);
-        for (i, id) in key::FIELDS.into_iter().enumerate() {
-            let [_, y, _, h] = self.field(i as i32);
-            visit(Label, 302 + i as i32, ACTIONS[i], [44, y, 150, h]);
-            visit(Edit, id, "", self.edit(i as i32));
-        }
-        visit(
-            Paragraph,
-            305,
-            concat!(
-                "键入组合名称，如 Ctrl+Alt+7。至少用两个修饰键，数字取键盘上方一排。\r\n",
-                "保存时检查全局占用。若与应用内快捷键或 AltGr 输入冲突，请换一套组合。"
-            ),
-            [40, 488 - d * 3 / 4, 668, 46],
-        );
-        visit(Paragraph, key::STATUS, "", [24, 561 - d * 3 / 4, 524, 42]);
-        visit(
-            Button,
-            key::SAVE,
-            "保存并启用",
-            [562, 556 - d * 3 / 4, 166, 44],
-        );
     }
 }
 
@@ -321,7 +260,8 @@ unsafe fn place(hwnd: HWND, new: Option<HINSTANCE>) -> Result<(), &'static str> 
         };
         let face = match id {
             1 | 300 => title,
-            3 | EMPTY | 306 | 307 | RECENT_RESULT => lead,
+            3 | 20 | groups::STATUS_ID | EMPTY | 306 | 307 | RECENT_RESULT | BRAND => lead,
+            HEADLINE => title,
             COMPARISON | key_page::SUMMARY | TRIAL_HINT | SCOPE | GUIDE | COUNT | 305 => small,
             _ => body,
         };
@@ -448,130 +388,94 @@ unsafe fn redraw(hwnd: HWND) {
     let _ = RedrawWindow(hwnd, None, None, RDW_INVALIDATE | RDW_ALLCHILDREN);
 }
 
-pub(in crate::smart_tray) unsafe fn badge(hwnd: HWND) {
-    let state = ROWS.with_borrow(|rows| {
-        let count = rows.iter().filter(|r| r.enabled).count();
-        if !key_page::available() {
-            "快捷键未就绪".into()
-        } else if rows.is_empty() {
-            "待添加".into()
-        } else if !ACTIVE.get() {
-            "已暂停".into()
-        } else if count == 0 {
-            "全部停用".into()
-        } else {
-            format!("{count} 款已启用")
-        }
-    });
-    text(hwnd, BADGE, &state);
+pub(in crate::smart_tray) fn section() -> i32 {
+    view().section
 }
 
-unsafe fn visible(hwnd: HWND, id: i32, on: bool) {
-    if let Ok(ctrl) = GetDlgItem(hwnd, id) {
-        let _ = ShowWindow(ctrl, if on { SW_SHOW } else { SW_HIDE });
-    }
+pub(in crate::smart_tray) unsafe fn badge(hwnd: HWND) {
+    let all = BROAD.get();
+    let active = ACTIVE.get();
+    let saved = ROWS.with_borrow(|rows| rows.iter().any(|r| r.enabled));
+    let state = if !key_page::available() {
+        "快捷键未就绪"
+    } else if !active && can_pause() {
+        "已暂停"
+    } else if all {
+        "智能适配中"
+    } else if saved {
+        "仅应用列表"
+    } else {
+        "仅手动试调"
+    };
+    text(hwnd, BADGE, state);
+    text(
+        hwnd,
+        ALL,
+        if !all {
+            "开启智能适配…"
+        } else if saved {
+            "仅用应用列表"
+        } else {
+            "关闭智能适配"
+        },
+    );
+    let (headline, caption) = if all && !active {
+        ("智能适配已暂停", "恢复后，只会处理新打开的窗口。")
+    } else if all {
+        (
+            "正在照看新窗口",
+            "本次运行有效。已添加的应用优先按单独授权处理。",
+        )
+    } else {
+        (
+            "自动调整新窗口",
+            "一次同意，本次运行内自动调整合格新窗口的大小和位置。",
+        )
+    };
+    text(hwnd, HEADLINE, headline);
+    text(hwnd, INTRO, caption);
 }
 
 pub(super) unsafe fn show_rows(hwnd: HWND) {
     let count = ROWS.with_borrow(Vec::len);
-    let empty = count == 0;
     text(hwnd, COUNT, &format!("共 {count} 款"));
-    let main = !view().editing;
-    for id in [EMPTY, GUIDE] {
-        visible(hwnd, id, main && empty);
-    }
-    for id in [LIST, USE_TRIAL, ITEM, REMOVE, TRIAL_HINT, SELECTED_APP] {
-        visible(hwnd, id, main && !empty);
-    }
+    text(
+        hwnd,
+        1,
+        if section() == groups::PAGE {
+            "窗口编组"
+        } else if section() == APPS {
+            "应用管理"
+        } else {
+            "智能适配"
+        },
+    );
+    let v = view();
+    v.controls(|_, id, _, _| {
+        if let Ok(ctrl) = GetDlgItem(hwnd, id) {
+            let on = v.shows(id, count == 0);
+            if (GetWindowLongW(ctrl, GWL_STYLE) as u32 & WS_VISIBLE.0 != 0) != on {
+                let _ = ShowWindow(ctrl, if on { SW_SHOW } else { SW_HIDE });
+            }
+        }
+    });
     badge(hwnd);
     redraw(hwnd);
 }
 
-pub(in crate::smart_tray) unsafe fn switch_page(hwnd: HWND, editing: bool) {
-    VIEW.set(View { editing, ..view() });
-    view().controls(|_, id, _, _| {
-        if !matches!(
-            id,
-            EMPTY | GUIDE | LIST | USE_TRIAL | ITEM | REMOVE | TRIAL_HINT | SELECTED_APP
-        ) {
-            visible(hwnd, id, (id >= 300) == editing);
-        }
+pub(super) unsafe fn navigate(hwnd: HWND, section: i32) {
+    VIEW.set(View {
+        section,
+        editing: false,
+        ..view()
     });
     show_rows(hwnd);
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_key_page_padding_transfers_focus_to_its_own_editor() {
-        let mut v = view();
-        assert_eq!(v.padding(300, 341), None);
-        v.editing = true;
-        assert_eq!(v.padding(300, 341), Some(311));
-        assert_eq!(v.padding(300, 350), None);
-        assert_eq!(v.padding(300, 381), None);
-        let v = View {
-            scale: 1.25,
-            cut: 80,
-            ..v
-        };
-        for i in 0..3 {
-            let [x, y, _, _] = v.bounds(v.field(i));
-            assert_eq!(v.padding(x + 5, y + 8), Some(310 + i));
-        }
-    }
-
-    #[test]
-    fn controls_fit_both_pages_without_covering_their_neighbours() {
-        // 可用客户区已扣除工作区边缘和标题栏。覆盖三种行数及非整数缩放。
-        for (width, height, dpi) in [
-            (1920, 989, 96),
-            (1350, 650, 144),
-            (780, 511, 120),
-            (2540, 1288, 192),
-            (1900, 992, 168),
-            (1600, 890, 144),
-            (1000, 600, 96),
-        ] {
-            let mut v = View::fit(width, height, dpi);
-            let (w, h) = (v.px(WIDTH), v.px(HEIGHT - v.cut));
-            assert!(w <= width && h <= height);
-            for (editing, empty) in [(true, false), (false, false), (false, true)] {
-                v.editing = editing;
-                let mut seen = Vec::new();
-                v.controls(|_, id, _, bounds| {
-                    if editing != (id >= 300)
-                        || (!empty && matches!(id, EMPTY | GUIDE))
-                        || (empty
-                            && matches!(
-                                id,
-                                LIST | ITEM | REMOVE | USE_TRIAL | TRIAL_HINT | SELECTED_APP
-                            ))
-                    {
-                        return;
-                    }
-                    let [x, y, cw, ch] = v.bounds(bounds);
-                    let ch = if id == LIST {
-                        v.px(ROW) * (3 - v.cut / ROW)
-                    } else {
-                        ch
-                    };
-                    assert!(
-                        x >= 0 && y >= 0 && x + cw <= w && y + ch <= h,
-                        "{id} 超出客户区"
-                    );
-                    for &(other, left, top, right, bottom) in &seen {
-                        assert!(
-                            id != other
-                                && (x >= right || y >= bottom || left >= x + cw || top >= y + ch),
-                            "缩放 {dpi} 时，{id} 与 {other} 重叠"
-                        );
-                    }
-                    seen.push((id, x, y, x + cw, y + ch));
-                });
-            }
-        }
-    }
+pub(in crate::smart_tray) unsafe fn switch_page(hwnd: HWND, editing: bool) {
+    VIEW.set(View { editing, ..view() });
+    show_rows(hwnd);
 }
+
+#[cfg(test)]
+mod tests;
