@@ -425,42 +425,34 @@ try {
     Press 219
     Wait-For { [Target471]::Group($child,$panel,"已开启") }
     $stage=119
-    $startBounds=[Drawing.Rectangle]::new(500,230,460,400)
-    $c=$form=New-Blank
-    $handle=$form.Handle
-    Wait-Blank 350
-    $startBounds=[Drawing.Rectangle]::new(310,160,480,345)
-    $b=$form=New-Blank
-    $handle=$form.Handle
-    Wait-Blank 350
     $startBounds=[Drawing.Rectangle]::new(40,135,464,405)
     $a=$form=New-Blank
     $handle=$form.Handle
-    Wait-Blank 620
+    Wait-Blank 550
     $null=[Target471]::Selection($child,1)
     Wait-For { [Target471]::Shown($child,$true) }
     Wait-Blank 350
     $stage=120
     if (![Target471]::Shown($child,$true)) { throw 'first not selected' }
-    $form=$b
+    $startBounds=[Drawing.Rectangle]::new(310,160,480,345)
+    $b=$form=New-Blank
     $handle=$form.Handle
-    $form.Activate()
-    [Target471]::Begin($handle)
-    Wait-Blank 450
+    Wait-Blank 550
     $stage=125
     if (![Target471]::Shown($child,$true)) { throw 'second not selected' }
-    $form=$c
+    $startBounds=[Drawing.Rectangle]::new(500,230,460,400)
+    $c=$form=New-Blank
     $handle=$form.Handle
-    $form.Activate()
-    [Target471]::Begin($handle)
-    Wait-Blank 450
+    Wait-Blank 550
     $stage=126
     if (![Target471]::Shown($child,$true)) { throw 'third not selected' }
     $stage=121
     $null=[Target471]::Selection($child,5)
     Wait-Blank 350
     if ([Target471]::Shown($child,$true)) { throw 'still selecting' }
+    $stage=127
     if (![Target471]::Group($child,$panel,'已开启')) { throw 'stopped' }
+    $stage=128
     Wait-For { [Target471]::Shown($child,$false) }
     Wait-Blank 480
     $stage=122
