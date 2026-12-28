@@ -42,7 +42,7 @@ function walkFiles(dir, extensions, out = []) {
 
 export function checkFileLineLimits(errors, root = REPO_ROOT) {
   const roots = [
-    { dir: path.join(root, "app/ui/src"), exts: [".ts", ".tsx"] },
+    { dir: path.join(root, "app/ui/src"), exts: [".ts", ".tsx", ".css"] },
     { dir: path.join(root, "app/src-tauri/src"), exts: [".rs"] },
     { dir: path.join(root, "app/src-tauri/crates"), exts: [".rs"] },
     { dir: path.join(root, "app/src-tauri/examples"), exts: [".rs"] },

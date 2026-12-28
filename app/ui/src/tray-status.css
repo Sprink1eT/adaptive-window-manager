@@ -1,0 +1,27 @@
+/* 智能托盘状态页。双眼和取景框随系统前景色变化，静止时无动画。 */
+.tray-state { display: flex; align-items: center; gap: var(--space-md); }
+.tray-state svg { flex: none; fill: currentColor; }
+.tray-eyes, .tray-finder {
+  fill: none;
+  stroke: var(--color-surface);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.tray-eyes { stroke-width: 5; }
+.tray-finder { stroke-width: 2; }
+.tray-state h2 { margin: 0; font-size: var(--font-size-title); line-height: var(--line-height-title); }
+.tray-notice, .tray-kicker { color: var(--color-text-secondary); font-size: var(--font-size-caption); }
+.tray-kicker { margin-bottom: var(--space-xs); }
+@media (forced-colors: active) {
+  .tray-state svg { forced-color-adjust: none; color: CanvasText; }
+  .tray-eyes, .tray-finder { stroke: Canvas; }
+}
+
+.tray-action[aria-disabled="true"] {
+  cursor: default;
+  opacity: 0.55;
+  pointer-events: none;
+}
+@media (forced-colors: active) {
+  .tray-action[aria-disabled="true"] { border-color: GrayText; color: GrayText; opacity: 1; }
+}

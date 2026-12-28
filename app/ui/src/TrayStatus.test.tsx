@@ -48,11 +48,11 @@ it("通知先到也不能重复提交，命令完成后重新读取，迟到的�
   client.readTrayMode.mockResolvedValueOnce("paused");
   await act(async () => client.notices.refresh());
   expect(screen.getByText("自动适配已暂停")).toBeTruthy();
-  expect((screen.getByRole("button") as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.getByRole("button").getAttribute("aria-disabled")).toBe("true");
   client.readTrayMode.mockReturnValueOnce(new Promise(resolve => { stale = resolve; }));
   await act(async () => finish("settled"));
   expect(client.readTrayMode).toHaveBeenCalledTimes(3);
-  expect(screen.queryByRole("button")).toBeNull();
+  expect(screen.getByRole("button").getAttribute("aria-disabled")).toBe("true");
   await act(async () => client.notices.refresh());
   await act(async () => stale("paused"));
   expect(screen.getByText("暂停自动适配")).toBeTruthy();
@@ -96,4 +96,61 @@ it("断线重连后旧操作回执不能更新当前页面", async () => {
   expect(client.readTrayMode).toHaveBeenCalledTimes(2);
   expect(screen.queryByText("已取消恢复。")).toBeNull();
   expect(screen.queryByRole("button")).toBeNull();
+});
+
+it.each(["manual", "disabled"] as const)("读回 %s 仍显示当次冲突，后续变化清除", async (mode) => {
+  const client = source("global");
+  render(<TrayStatus client={client}/>);
+  const button = await screen.findByText("暂停自动适配");
+  client.setTrayPaused.mockResolvedValueOnce("conflict");
+  client.readTrayMode.mockResolvedValueOnce(mode);
+  await act(async () => button.click());
+  expect(screen.queryByRole("button")).toBeNull();
+  expect(screen.getByText("操作未执行，请核对当前状态。")).toBeTruthy();
+  await act(async () => client.notices.refresh());
+  expect(screen.queryByText("操作未执行，请核对当前状态。")).toBeNull();
+});
+
+it("回包后失效事件抢先读回时保留反馈，断线后清空", async () => {
+  const client = source("paused");
+  render(<TrayStatus client={client}/>);
+  const button = await screen.findByText("恢复自动适配");
+  client.setTrayPaused.mockResolvedValueOnce("cancelled");
+  let finish!: (mode: TrayMode) => void;
+  client.readTrayMode.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  await act(async () => button.click());
+  await act(async () => client.notices.refresh());
+  await act(async () => finish("global"));
+  expect(screen.getByText("已取消恢复。")).toBeTruthy();
+  act(() => client.notices.invalid());
+  expect(screen.queryByText("已取消恢复。")).toBeNull();
+});
+
+it("只读时不承诺恢复确认，切换服务后重置只读与反馈", async () => {
+  const client = source("paused");
+  client.setTrayPaused.mockRejectedValueOnce(new Error());
+  const view = render(<TrayStatus client={client}/>);
+  fireEvent.click(await screen.findByText("恢复自动适配"));
+  await screen.findByText("重新连接");
+  expect(screen.queryByText(/恢复前会/)).toBeNull();
+  view.rerender(<TrayStatus client={source("listed")}/>);
+  expect(await screen.findByText("暂停自动适配")).toBeTruthy();
+  expect(screen.queryByText(/暂时只能查看/)).toBeNull();
+});
+
+it("重新读取期间不播报按钮且保留焦点，拒绝重复操作", async () => {
+  const client = source("global");
+  render(<TrayStatus client={client}/>);
+  const button = await screen.findByText("暂停自动适配");
+  button.focus();
+  let finish!: (mode: TrayMode) => void;
+  client.readTrayMode.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  act(() => client.notices.refresh());
+  expect(document.activeElement).toBe(button);
+  expect(button.closest('[role="status"]')).toBeNull();
+  expect(button.getAttribute("aria-disabled")).toBe("true");
+  fireEvent.click(button);
+  expect(client.setTrayPaused).not.toHaveBeenCalled();
+  await act(async () => finish("paused"));
+  expect(document.activeElement).toBe(screen.getByText("恢复自动适配"));
 });

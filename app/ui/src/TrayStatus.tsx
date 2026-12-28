@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import "./tray-status.css";
 import type { TauriIpcClient, TrayMode } from "./ipc/real";
 
 const messages = {
@@ -21,6 +22,7 @@ const feedback = {
 
 export function TrayStatus({ client }: { client: Source }) {
   const [mode, setMode] = useState<TrayMode | "pending">("pending");
+  const [hasButton, setHasButton] = useState(false);
   const [attempt, retry] = useState(0);
   const [busy, setBusy] = useState(false);
   const [readOnly, setReadOnly] = useState(false);
@@ -28,10 +30,16 @@ export function TrayStatus({ client }: { client: Source }) {
   const submit = useRef<((shown: TrayMode) => void) | null>(null);
 
   useEffect(() => {
+    setMode("pending");
+    setBusy(false);
+    setReadOnly(false);
+    setNotice("");
     let active = true;
     let generation = 0;
     let writing = false;
     let blocked = false;
+    // 回包与失效通知可能乱序。将反馈留给命令之后最新的那次有效读取。
+    let pendingNotice: string | undefined;
     let trusted: TrayMode | undefined;
     let stop: (() => void) | undefined;
     const disconnect = () => {
@@ -39,6 +47,9 @@ export function TrayStatus({ client }: { client: Source }) {
       active = false;
       stop?.();
       setBusy(false);
+      setNotice("");
+      setReadOnly(false);
+      setHasButton(true);
       setMode("unavailable");
     };
     const refresh = async () => {
@@ -52,7 +63,14 @@ export function TrayStatus({ client }: { client: Source }) {
         if (active && generation === current) {
           trusted = result;
           setMode(result);
-          if (!writing) setBusy(false);
+          setHasButton(blocked || (result !== "manual" && result !== "disabled"));
+          if (!writing) {
+            setBusy(false);
+            if (pendingNotice !== undefined) {
+              setNotice(pendingNotice);
+              pendingNotice = undefined;
+            }
+          }
         }
       } catch {
         if (generation === current) disconnect();
@@ -67,12 +85,12 @@ export function TrayStatus({ client }: { client: Source }) {
       try {
         const result = await client.setTrayPaused(shown !== "paused");
         if (!active) return;
-        setNotice(feedback[result]);
+        pendingNotice = feedback[result];
       } catch {
         if (!active) return;
         blocked = true;
         setReadOnly(true);
-        setNotice("暂时只能查看，请从托盘操作。");
+        pendingNotice = "暂时只能查看，请从托盘操作。";
       }
       // 事件可能先于回包。只有命令结束后的最新读取才可解锁下一次操作。
       writing = false;
@@ -95,21 +113,20 @@ export function TrayStatus({ client }: { client: Source }) {
     };
   }, [client, attempt]);
 
-  function reconnect() {
-    setMode("pending");
-    setBusy(false);
-    setReadOnly(false);
-    setNotice("");
-    retry(n => n + 1);
+  const checking = busy || mode === "pending";
+  const reconnect = mode === "unavailable" || readOnly;
+  const resume = mode === "paused" && !readOnly;
+  function activate() {
+    if (busy || mode === "pending") return;
+    if (reconnect) retry(n => n + 1);
+    else submit.current?.(mode);
   }
-
-  const showAction = mode === "global" || mode === "listed" || mode === "paused";
   const [title, hint] = messages[mode];
   return <main className="app-shell">
     <header className="page-header">
       <h1 className="page-title">智能适配</h1>
     </header>
-    <section className="card" role="status" aria-atomic="true">
+    <section className="card">
       <div className="tray-state">
         <svg aria-hidden="true" width="54" height="54" viewBox="0 0 64 64">
           <path d="M32 15V9" stroke="currentColor" strokeWidth="3"/>
@@ -118,20 +135,18 @@ export function TrayStatus({ client }: { client: Source }) {
           <path className="tray-finder" d="M19 23h-3v4m29-4h3v4M16 43v4h3m29-4v4h-3"/>
           <path className="tray-eyes" d="M25 32v7m14-7v7"/>
         </svg>
-        <div><div className="tray-kicker">本次运行</div><h2>{title}</h2></div>
+        <div><div className="tray-kicker">本次运行</div><h2><span role="status" aria-busy={checking}>{title}</span></h2></div>
       </div>
       <p className="card-body">{hint}</p>
-      {mode !== "pending" && (showAction || mode === "unavailable" || readOnly) &&
-        <div className="button-row">
-          {mode === "unavailable" || readOnly
-            ? <button type="button" className="button button--secondary" onClick={reconnect}>重新连接</button>
-            : <button type="button" className={mode === "paused" ? "button button--primary" : "button button--secondary"}
-                disabled={busy} onClick={() => submit.current?.(mode)}>
-                {busy ? "正在核对…" : mode === "paused" ? "恢复自动适配" : "暂停自动适配"}
-              </button>}
-          {notice && <span className="tray-kicker">{notice}</span>}
-        </div>}
+      {(hasButton || notice) && <div className="button-row">
+        {hasButton && <button type="button"
+          className={`button tray-action ${resume ? "button--primary" : "button--secondary"}`}
+          aria-disabled={checking} onClick={activate}>
+          {checking ? "正在核对…" : reconnect ? "重新连接" : resume ? "恢复自动适配" : "暂停自动适配"}
+        </button>}
+        <span className="tray-notice" aria-live="polite">{notice}</span>
+      </div>}
     </section>
-    <p className="card-body">{mode === "paused" ? "恢复前会请你确认原有适配范围。" : "关闭此页后，适窗继续在托盘运行。"}</p>
+    <p className="card-body">{resume ? "恢复前会请你确认原有适配范围。" : "关闭此页后，适窗继续在托盘运行。"}</p>
   </main>;
 }

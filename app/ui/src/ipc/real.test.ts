@@ -131,3 +131,43 @@ describe("TauriIpcClient（mockIPC）", () => {
     });
   });
 });
+
+it("托盘失效事件接受 v1 次版本，区分错误负载和版本", async () => {
+  mockIPC(() => undefined, { shouldMockEvents: true });
+  const client = new TauriIpcClient();
+  const violation = vi.fn(), refresh = vi.fn(), invalid = vi.fn();
+  await client.onContractViolation(violation);
+  await client.watchTrayMode(refresh, invalid);
+  const eventName = "ipc://smart-tray-state-invalidated";
+  await emit(eventName, { contractVersion: "1.1.0" });
+  expect(refresh).toHaveBeenCalledTimes(1);
+  for (const payload of [null, 1, [], { contractVersion: "1.1.0", extra: true }]) {
+    await emit(eventName, payload);
+    expect(violation).toHaveBeenLastCalledWith({ eventName, field: "event", reasonCode: "invalid_payload" });
+  }
+  await emit(eventName, { contractVersion: "2.0.0" });
+  expect(violation).toHaveBeenLastCalledWith({
+    eventName, field: "event.contractVersion", reasonCode: "incompatible_version",
+  });
+  expect(refresh).toHaveBeenCalledTimes(1);
+  expect(invalid).toHaveBeenCalledTimes(5);
+});
+
+it("M3a 两种订阅均上报违规，丢弃负载且不进入业务回调", async () => {
+  mockIPC(() => undefined, { shouldMockEvents: true });
+  const { TauriAutoFitMainClient, TauriAutoFitToastClient, AUTO_FIT_EVENTS } = await import("./m3a-auto-fit-client");
+  const main = new TauriAutoFitMainClient(), toast = new TauriAutoFitToastClient();
+  const violation = vi.fn(), handler = vi.fn();
+  await main.onContractViolation(violation);
+  await toast.onContractViolation(violation);
+  await main.onAutoFitStateChanged(handler);
+  await toast.onToastChanged(handler);
+  for (const eventName of Object.values(AUTO_FIT_EVENTS)) {
+    await emit(eventName, { title: "禁止回显" });
+    expect(violation).toHaveBeenLastCalledWith({
+      eventName, field: expect.any(String), reasonCode: "invalid_payload",
+    });
+  }
+  expect(JSON.stringify(violation.mock.calls)).not.toContain("禁止回显");
+  expect(handler).not.toHaveBeenCalled();
+});

@@ -5,6 +5,9 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
+import { ContractEvents } from "./contract-events";
+import { ContractViolationError } from "./primitives";
+import type { ContractViolation } from "./types";
 import type { Unsubscribe } from "./client";
 import { invalidRequestError, invalidResponseError, toIpcError } from "./errors";
 import {
@@ -88,13 +91,20 @@ async function subscribe<T>(
   eventName: string,
   parse: (value: unknown) => T,
   handler: (value: T) => void,
+  onViolation: (violation: ContractViolation) => void,
 ): Promise<Unsubscribe> {
   const unlisten = await listen(eventName, (event) => {
     let parsed: T;
     try {
       parsed = parse(event.payload);
-    } catch {
-      console.warn("IPC 事件契约违规", { eventName });
+    } catch (error) {
+      // 嵌套违规路径可能包含负载自带的键，不能原样记入日志。
+      const version = error instanceof ContractViolationError && error.field === "contractVersion";
+      onViolation({
+        eventName,
+        field: version ? "event.contractVersion" : "event",
+        reasonCode: version ? "incompatible_version" : "invalid_payload",
+      });
       return;
     }
     handler(parsed);
@@ -104,7 +114,7 @@ async function subscribe<T>(
   };
 }
 
-export class TauriAutoFitToastClient implements AutoFitToastClient {
+export class TauriAutoFitToastClient extends ContractEvents implements AutoFitToastClient {
   getToastState(): Promise<GetAutoFitToastStateResponse> {
     return call("get_auto_fit_toast_state", {}, parseGetAutoFitToastStateResponse);
   }
@@ -136,16 +146,18 @@ export class TauriAutoFitToastClient implements AutoFitToastClient {
   }
 
   onToastChanged(handler: (toast: AutoFitToastSnapshot) => void): Promise<Unsubscribe> {
-    return subscribe(AUTO_FIT_EVENTS.toastChanged, parseAutoFitToastSnapshot, handler);
+    return subscribe(AUTO_FIT_EVENTS.toastChanged, parseAutoFitToastSnapshot, handler,
+      violation => this.notifyViolation(violation));
   }
 }
 
-export class TauriAutoFitMainClient implements AutoFitMainClient {
+export class TauriAutoFitMainClient extends ContractEvents implements AutoFitMainClient {
   getAutoFitState(): Promise<GetAutoFitStateResponse> {
     return call("get_auto_fit_state", {}, parseGetAutoFitStateResponse);
   }
 
   onAutoFitStateChanged(handler: (state: AutoFitSnapshot) => void): Promise<Unsubscribe> {
-    return subscribe(AUTO_FIT_EVENTS.stateChanged, parseAutoFitSnapshot, handler);
+    return subscribe(AUTO_FIT_EVENTS.stateChanged, parseAutoFitSnapshot, handler,
+      violation => this.notifyViolation(violation));
   }
 }

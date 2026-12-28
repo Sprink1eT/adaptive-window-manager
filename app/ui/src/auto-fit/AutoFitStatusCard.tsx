@@ -22,6 +22,8 @@ export function AutoFitStatusCard({ client }: { client: AutoFitMainClient }) {
   const [available, setAvailable] = useState(true);
 
   useEffect(() => {
+    setSnapshot(null);
+    setAvailable(true);
     let active = true;
     let unsubscribe: (() => void) | null = null;
     const accept = (incoming: AutoFitSnapshot, fromPull: boolean) => {
@@ -47,6 +49,9 @@ export function AutoFitStatusCard({ client }: { client: AutoFitMainClient }) {
       } catch {
         // 旧后端或命令未注册：安全降级为“读不到”，不猜开关值。
         if (active) {
+          active = false;
+          unsubscribe?.();
+          unsubscribe = null;
           setAvailable(false);
         }
       }

@@ -81,3 +81,16 @@ test("示例内的注释和行内反引号都不能吞掉后续链接", () => {
   for (const path of ["first.md", "second.md", "third.md", "fourth.md"])
     assert.ok(errors.some(error => error.includes(path)), path);
 });
+
+test("前端样式同样接受 600 行，拒绝 601 行", t => {
+  const root = mkdtempSync(join(tmpdir(), "awm-css-limits-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const folder = join(root, "app/ui/src/nested");
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, "ok.css"), "a {}\r\n".repeat(600));
+  writeFileSync(join(folder, "extra.css"), "b {}\n".repeat(601));
+  const errors = [];
+  checkFileLineLimits(errors, root);
+  assert.equal(errors.length, 1);
+  assert.match(errors[0], /extra\.css/);
+});

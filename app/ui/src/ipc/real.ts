@@ -4,6 +4,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
+import { ContractEvents } from "./contract-events";
 import type { IpcClient, Unsubscribe } from "./client";
 import { invalidResponseError, toIpcError } from "./errors";
 import { ContractViolationError, enumOf, fail, recordOf } from "./primitives";
@@ -72,6 +73,7 @@ async function subscribe<T>(
   parse: (value: unknown) => T,
   handler: (event: T) => void,
   onViolation: (violation: ContractViolation) => void,
+  options?: Parameters<typeof listen>[2],
 ): Promise<Unsubscribe> {
   const unlisten = await listen(eventName, (event) => {
     let parsed: T;
@@ -91,7 +93,7 @@ async function subscribe<T>(
       return;
     }
     handler(parsed);
-  });
+  }, options);
   return () => {
     unlisten();
   };
@@ -102,29 +104,7 @@ const pauseOutcomes = ["settled", "cancelled", "conflict", "unavailable"] as con
 export type PauseOutcome = typeof pauseOutcomes[number];
 export type TrayMode = typeof trayModes[number];
 
-export class TauriIpcClient implements IpcClient {
-  private readonly violationHandlers = new Set<
-    (violation: ContractViolation) => void
-  >();
-
-  private notifyViolation(violation: ContractViolation): void {
-    for (const handler of this.violationHandlers) {
-      try {
-        handler(violation);
-      } catch {
-        // 单个订阅者抛错不能中断其余订阅者与 Tauri 事件回调。
-      }
-    }
-  }
-
-  async onContractViolation(
-    handler: (violation: ContractViolation) => void,
-  ): Promise<Unsubscribe> {
-    this.violationHandlers.add(handler);
-    return () => {
-      this.violationHandlers.delete(handler);
-    };
-  }
+export class TauriIpcClient extends ContractEvents implements IpcClient {
   readTrayMode(): Promise<TrayMode> {
     return call("get_smart_tray_state", {}, (value) => {
       const status = recordOf(value, "response");
@@ -143,18 +123,15 @@ export class TauriIpcClient implements IpcClient {
 
   async watchTrayMode(refresh: () => void, invalid: () => void): Promise<Unsubscribe> {
     const eventName = "ipc://smart-tray-state-invalidated";
-    return listen(eventName, ({ payload }) => {
-      const version = payload && typeof payload === "object" && "contractVersion" in payload
-        ? payload.contractVersion : undefined;
-      if (version !== CONTRACT_VERSION || Object.keys(payload ?? {}).length !== 1) {
-        invalid();
-        this.notifyViolation({
-          eventName, field: version === CONTRACT_VERSION ? "event" : "event.contractVersion",
-          reasonCode: version === CONTRACT_VERSION ? "invalid_payload" : "incompatible_version",
-        });
-        return;
+    return subscribe(eventName, (payload) => {
+      const event = recordOf(payload, "event");
+      if (typeof event.contractVersion !== "string" || !isContractCompatible(event.contractVersion, CONTRACT_VERSION)) {
+        fail("event.contractVersion");
       }
-      refresh();
+      if (Object.keys(event).length !== 1) fail("event");
+    }, refresh, (violation) => {
+      invalid();
+      this.notifyViolation(violation);
     }, { target: { kind: "WebviewWindow", label: "main" } });
   }
 
