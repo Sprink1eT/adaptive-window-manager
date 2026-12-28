@@ -110,15 +110,30 @@ fn corrupt() -> StoreError {
 }
 
 fn read(conn: &Connection) -> Result<TrayMemory, StoreError> {
-    let value:Option<String>=conn.query_row(
-        "SELECT CASE WHEN length(CAST(payload AS BLOB)) <= ?1 THEN payload END FROM tray_memory WHERE id=1",
-        [MAX_BYTES], |r|r.get(0)
-    ).optional()?;
+    // 旧库没有此扩展表。只读查询不创建表，也不将损坏的表当成空名单。
+    let exists: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='tray_memory' COLLATE NOCASE)",
+        [],
+        |r| r.get(0),
+    )?;
+    if !exists {
+        return Ok(TrayMemory::default());
+    }
+    let value: Option<String> = conn
+        .query_row(
+            "SELECT CASE WHEN length(CAST(payload AS BLOB)) <= ?1 THEN payload END
+         FROM tray_memory WHERE id=1",
+            [MAX_BYTES],
+            |r| r.get(0),
+        )
+        .optional()?;
     let Some(text) = value else {
         return Ok(TrayMemory::default());
     };
     let row: Record = serde_json::from_str(&text).map_err(|_| corrupt())?;
-    if row.version != 1
+    // 只接受本版本自己生成的规范对象。Serde 还可把数组解作结构体、对象解作枚举。
+    if serde_json::to_string(&row).map_err(|_| corrupt())? != text
+        || row.version != 1
         || row.revision == 0
         || row.skipped.len() > MAX_SKIPS
         || row.skipped.iter().any(|key| !valid_key(key))
@@ -160,6 +175,12 @@ impl SettingsStore {
             skipped: next.skipped.clone(),
         })
         .map_err(|_| TrayMemoryError::InvalidChange)?;
+        // 首次明确保存才建表。和首条授权同事务，对 v1/v2 升级库及已有 v3 库一致。
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS tray_memory (
+                id INTEGER PRIMARY KEY CHECK (id = 1), payload TEXT NOT NULL
+            )",
+        )?;
         let written = tx.execute(
             "INSERT INTO tray_memory(id, payload) VALUES(1, ?1)
              ON CONFLICT(id) DO UPDATE SET payload=excluded.payload",

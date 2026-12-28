@@ -79,6 +79,14 @@ fn invalid_or_ambiguous_data_cannot_grant_access_or_drop_exceptions() {
         .query_row("SELECT payload FROM tray_memory", [], |row| row.get(0))
         .unwrap();
     let good: serde_json::Value = serde_json::from_str(&original).unwrap();
+    for malformed in [
+        r#"[1,1,"active",[]]"#,
+        r#"{"version":1,"revision":1,"grant":{"active":null},"skipped":[]}"#,
+    ] {
+        db.execute("UPDATE tray_memory SET payload=?1", [malformed])
+            .unwrap();
+        assert!(store.get_tray_memory().is_err());
+    }
     for (field, value) in [
         ("version", serde_json::json!(2)),
         ("skipped", serde_json::json!([APP, APP])),
@@ -100,10 +108,30 @@ fn rejected_commit_never_publishes_a_grant() {
     let root = common::TempDir::new("rollback");
     let path = root.path().join("test.db");
     let mut store = SettingsStore::open(&path).unwrap();
-    let off = store.get_tray_memory().unwrap();
+    let prior = store.get_tray_memory().unwrap();
+    let off = store
+        .change_tray_memory(&prior, AlwaysSkip(APP.into()))
+        .unwrap();
     Connection::open(&path).unwrap().execute_batch(
         "CREATE TRIGGER refuse BEFORE INSERT ON tray_memory BEGIN SELECT RAISE(ABORT,'test'); END;"
     ).unwrap();
     assert!(store.change_tray_memory(&off, Remember).is_err());
     assert!(store.get_tray_memory().unwrap() == off);
+}
+
+#[test]
+fn old_database_without_memory_is_off_until_confirmed() {
+    let root = common::TempDir::new("prior-version");
+    let path = root.path().join("test.db");
+    drop(SettingsStore::open(&path).unwrap());
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch("DROP TABLE IF EXISTS tray_memory")
+        .unwrap();
+    let mut store = SettingsStore::open(&path).unwrap();
+    let off = store.get_tray_memory().unwrap();
+    assert_eq!(off.grant(), TrayGrant::Off);
+    store.change_tray_memory(&off, Remember).unwrap();
+    drop(store);
+    let store = SettingsStore::open(&path).unwrap();
+    assert_eq!(store.get_tray_memory().unwrap().grant(), TrayGrant::Active);
 }

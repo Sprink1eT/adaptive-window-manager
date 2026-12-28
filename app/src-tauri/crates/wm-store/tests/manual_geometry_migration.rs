@@ -93,6 +93,11 @@ fn v1库升级后设置热键隐私无损可读() {
             store.get_local_only_apps().expect("读升级后隐私名单"),
             vec!["wechat.exe", "weixin.exe", "custom-app.exe"]
         );
+        let off = store.get_tray_memory().unwrap();
+        assert_eq!(off.grant(), wm_store::TrayGrant::Off);
+        store
+            .change_tray_memory(&off, wm_store::TrayChange::Remember)
+            .unwrap();
         assert!(store.list_manual_geometry().is_empty());
         store
             .put_manual_geometry(&sample("app-alpha-001"))
