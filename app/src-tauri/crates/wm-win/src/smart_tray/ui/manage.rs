@@ -40,8 +40,13 @@ fn validate(request: &Request) -> Result<(), &'static str> {
     if STOPPING.get() {
         return Err("unavailable");
     }
-    let busy = QUESTION.get() || REQUEST.get() || REBUILDING.get() || !key_page::available();
+    let confirm = request.action.needs_confirmation();
+    let busy =
+        QUESTION.get() || REQUEST.get() || REBUILDING.get() || (confirm && !key_page::available());
     request.valid(generation().ok_or("unavailable")?, mode(), busy)?;
+    if !confirm {
+        return Ok(());
+    }
     let current = CONTROL.with_borrow(|slot| {
         slot.as_ref()
             .is_some_and(|c| c.consent(SHOWN.get()).current())
@@ -58,15 +63,18 @@ unsafe fn confirm(hwnd: HWND, request: &mut Request) -> Result<(), &'static str>
     if request.action == Action::Resume {
         let broad = BROAD.get();
         // 独立隐藏所有者仅用于定位本次弹窗。主面板在等待期间仍可撤权。
+        // 以点击处所在屏为锚点。托盘和快捷键可召回这一扇确认框。
+        let mut point = windows::Win32::Foundation::POINT::default();
+        GetCursorPos(&mut point).map_err(|_| "unavailable")?;
         let owner = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             w!("STATIC"),
             None,
             WS_POPUP,
-            0,
-            0,
-            0,
-            0,
+            point.x,
+            point.y,
+            1,
+            1,
             None,
             None,
             None,
@@ -90,18 +98,32 @@ unsafe fn confirm(hwnd: HWND, request: &mut Request) -> Result<(), &'static str>
     Ok(())
 }
 
+// 不依赖可复用的标题或类名。只召回本次管理页的弹窗，不干扰其他原生确认。
+pub(super) unsafe fn recall(cancel: bool) {
+    let Some((owner, page)) = PROMPT.with_borrow(|slot| slot.clone()) else {
+        return;
+    };
+    let Ok(dialog) = GetWindow(owner, GW_ENABLEDPOPUP) else {
+        return;
+    };
+    if dialog != owner && GetWindow(dialog, GW_OWNER) == Ok(owner) {
+        if cancel || !page.load(Ordering::Acquire) {
+            let _ = SendMessageW(dialog, WM_CLOSE, WPARAM(0), LPARAM(0));
+        } else {
+            tray::show(dialog);
+        }
+    }
+}
+
 pub(super) unsafe fn receive(hwnd: HWND) {
-    // 页面退出时只取消自己那一个原生确认，不关闭其他对话框。
-    let prompt = PROMPT.with_borrow(|slot| slot.clone());
-    if let Some((owner, live)) = prompt {
-        if !live.load(Ordering::Acquire) {
-            if let Ok(dialog) = GetWindow(owner, GW_ENABLEDPOPUP) {
-                if dialog != owner && GetWindow(dialog, GW_OWNER) == Ok(owner) {
-                    let _ = SendMessageW(dialog, WM_CLOSE, WPARAM(0), LPARAM(0));
-                }
-            }
+    if let Some(page) = PROMPT.with_borrow(|slot| slot.as_ref().map(|(_, page)| page.clone())) {
+        if !page.load(Ordering::Acquire) {
+            recall(true);
         }
         return;
+    }
+    if !QUESTION.get() && !REBUILDING.get() {
+        drain_notices(hwnd);
     }
     let Some(mut request) = ROUTE.with_borrow(|slot| slot.as_ref()?.take()) else {
         return;

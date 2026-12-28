@@ -32,6 +32,13 @@ impl Consent {
     }
 }
 
+// WAKE 可能排在模态框补发的 UPDATE 前面。每次只借出一条，回调期间不持有队列。
+pub(super) fn drain<T>(mut next: impl FnMut() -> Option<T>, mut consume: impl FnMut(T)) {
+    while let Some(notice) = next() {
+        consume(notice);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -60,4 +67,15 @@ mod tests {
         assert!(!offered.current());
         assert!(changes.for_display(12).current());
     }
+}
+
+#[test]
+fn a_wake_ahead_of_deferred_update_consumes_the_scope_ack() {
+    let changes = Changes::default();
+    let mut shown = 0;
+    changes.invalidate(2);
+    assert!(!changes.for_display(shown).current());
+    let mut notices = [1, 2].into_iter();
+    drain(|| notices.next(), |sequence| shown = sequence);
+    assert!(changes.for_display(shown).current());
 }

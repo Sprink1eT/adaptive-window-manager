@@ -46,7 +46,9 @@ impl Page {
         }
     }
 
-    fn loading(&mut self, resources: &mut ResourceTable, loaded: bool) {
+    // 调用方在释放两张资源表的锁后，根据返回值唤醒原生确认框。
+    fn loading(&mut self, resources: &mut ResourceTable, loaded: bool) -> bool {
+        let replaced = self.live.is_some();
         self.revoke();
         let previous = resources
             .names()
@@ -59,40 +61,68 @@ impl Page {
             resources.add(Document(live.clone()));
             self.live = Some(live);
         }
+        replaced
+    }
+}
+
+// 关闭处理在创建任何管理窗口之前注册。使用原生窗口自己的资源表，
+// 以便关闭先于首次加载时也能封住本窗口，且不误伤重用 main 标签的新窗口。
+#[derive(Default)]
+struct Binding(Mutex<Page>);
+impl Resource for Binding {}
+
+impl Binding {
+    fn close_page(&self) {
+        let mut page = self.0.lock().unwrap_or_else(|err| err.into_inner());
+        page.closed = true;
+        page.revoke();
+    }
+}
+
+fn window_binding(resources: &mut ResourceTable) -> Arc<Binding> {
+    let existing = resources
+        .names()
+        .find_map(|(id, _)| resources.get::<Binding>(id).ok());
+    existing.unwrap_or_else(|| {
+        let binding = Arc::new(Binding::default());
+        resources.add_arc(binding.clone());
+        binding
+    })
+}
+
+pub(super) fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
+    if window.label() == MAIN_WINDOW_LABEL
+        && matches!(
+            event,
+            WindowEvent::Destroyed | WindowEvent::CloseRequested { .. }
+        )
+    {
+        let binding = window_binding(&mut window.resources_table());
+        binding.close_page();
+        window.state::<Reader>().page_closed();
     }
 }
 
 pub(super) fn build(
     builder: WebviewWindowBuilder<'_, tauri::Wry, tauri::AppHandle>,
 ) -> tauri::Result<()> {
-    let page = Arc::new(Mutex::new(Page::default()));
-    let loading = page.clone();
-    let window = builder
-        .on_page_load(move |window, event| {
-            if let Ok(mut page) = loading.lock() {
-                page.loading(
+    builder
+        .on_page_load(|window, event| {
+            let native = window.as_ref().window();
+            let binding = window_binding(&mut native.resources_table());
+            let wake = binding
+                .0
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .loading(
                     &mut window.resources_table(),
                     matches!(event.event(), PageLoadEvent::Finished),
                 );
-            }
-            if matches!(event.event(), PageLoadEvent::Started) {
+            if wake {
                 window.state::<Reader>().page_closed();
             }
         })
         .build()?;
-    let reader = window.state::<Reader>().inner().clone();
-    window.on_window_event(move |event| {
-        if matches!(
-            event,
-            WindowEvent::Destroyed | WindowEvent::CloseRequested { .. }
-        ) {
-            if let Ok(mut page) = page.lock() {
-                page.closed = true;
-                page.revoke();
-            }
-            reader.page_closed();
-        }
-    });
     Ok(())
 }
 
@@ -190,5 +220,35 @@ mod tests {
         assert!(!old.load(Ordering::Acquire) && new.load(Ordering::Acquire));
         page.revoke();
         assert!(!new.load(Ordering::Acquire));
+    }
+    #[test]
+    fn finished_without_started_and_early_close_revoke_only_this_window() {
+        let mut native = ResourceTable::default();
+        let mut web = ResourceTable::default();
+        let binding = window_binding(&mut native);
+        let mut page = binding.0.lock().unwrap();
+        assert!(!page.loading(&mut web, true));
+        let first = current(&web).unwrap();
+        assert!(
+            page.loading(&mut web, true),
+            "replacement must wake the native UI"
+        );
+        assert!(!first.load(Ordering::Acquire));
+        let second = current(&web).unwrap();
+        assert!(second.load(Ordering::Acquire));
+        drop(page);
+        window_binding(&mut native).close_page();
+        assert!(!second.load(Ordering::Acquire));
+        let mut other = ResourceTable::default();
+        let early = window_binding(&mut other);
+        early.close_page();
+        let mut doc = ResourceTable::default();
+        window_binding(&mut other)
+            .0
+            .lock()
+            .unwrap()
+            .loading(&mut doc, true);
+        assert!(current(&doc).is_none());
+        assert!(!Arc::ptr_eq(&binding, &early));
     }
 }

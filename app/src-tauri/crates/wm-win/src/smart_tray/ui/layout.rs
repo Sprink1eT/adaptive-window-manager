@@ -339,7 +339,11 @@ pub(super) unsafe fn create(instance: HINSTANCE, class: PCWSTR) -> Result<HWND, 
     )
     .map_err(|_| FAILED)?;
     paint::backdrop(hwnd);
-    place(hwnd, Some(instance))?;
+    if let Err(reason) = place(hwnd, Some(instance)) {
+        // 尚未交给消息循环，先销毁引用新字体的控件，字体由会话守卫释放。
+        let _ = DestroyWindow(hwnd);
+        return Err(reason);
+    }
     Ok(hwnd)
 }
 

@@ -7,6 +7,7 @@ mod modal;
 mod options;
 mod paint;
 mod popup;
+mod session;
 mod surface;
 pub use popup::run_with_status;
 
@@ -90,77 +91,13 @@ pub fn run() {
 }
 
 pub fn run_with_session(publisher: Option<crate::tray_session::Publisher>) {
-    if let Err(reason) = unsafe { open(publisher) } {
+    if let Err(reason) = unsafe { session::open(publisher) } {
         // 启动失败时面板和快捷键可能已经存在，错误框仍会派发消息。
         STOPPING.set(true);
         unsafe {
             modal::problem(None, reason);
         }
     }
-}
-
-unsafe fn open(publisher: Option<crate::tray_session::Publisher>) -> Result<(), &'static str> {
-    let failed = "无法打开智能适配面板。";
-    // 管理宿主已在 Tauri 初始化前设定进程 DPI，此处只核验新线程。
-    let level = if publisher.is_some() {
-        crate::current_thread_dpi_awareness()
-    } else {
-        ensure_and_verify_pm_v2().actual_level
-    };
-    if !level.is_pm_v2() {
-        return Err("系统缩放无法核实。");
-    }
-    let _only = SingleInstanceGuard::acquire()
-        .map_err(|_| failed)?
-        .ok_or("适窗已在运行，请从系统托盘打开或退出其他版本。")?;
-    let instance = HINSTANCE(GetModuleHandleW(None).map_err(|_| failed)?.0);
-    let wc = WNDCLASSW {
-        hInstance: instance,
-        lpfnWndProc: Some(proc),
-        hCursor: LoadCursorW(None, IDC_ARROW).map_err(|_| failed)?,
-        hbrBackground: HBRUSH(GetStockObject(WHITE_BRUSH).0),
-        lpszClassName: w!("AdaptiveWM.SmartTray"),
-        ..Default::default()
-    };
-    if RegisterClassW(&wc) == 0 {
-        return Err(failed);
-    }
-    let hwnd = layout::create(instance, wc.lpszClassName)?;
-    key_page::setup(hwnd);
-    refresh_buttons(hwnd);
-    let raw = hwnd.0 as usize;
-    let (tx, rx) = mpsc::channel();
-    RX.replace(Some(rx));
-    let route = publisher.as_ref().map(|session| session.route.clone());
-    let ctrl = Controller::new(0, move |event| {
-        if let Some(session) = &publisher {
-            session.observe(&event);
-        }
-        if tx.send(event).is_ok() {
-            let _ = PostMessageW(HWND(raw as _), UPDATE, WPARAM(0), LPARAM(0));
-        }
-    })?;
-    let _connection = route.map(|route| manage::connect(route, &ctrl, raw));
-    CONTROL.replace(Some(ctrl));
-    tray::install(hwnd);
-    tray_button(hwnd);
-    let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
-    let mut msg = MSG::default();
-    loop {
-        match GetMessageW(&mut msg, None, 0, 0).0 {
-            -1 => return Err(failed),
-            0 => break,
-            _ if msg.message == WM_HOTKEY || !IsDialogMessageW(hwnd, &msg).as_bool() => {
-                let _ = TranslateMessage(&msg);
-                DispatchMessageW(&msg);
-            }
-            _ => {}
-        }
-    }
-    groups::finish();
-    CONTROL.take();
-    layout::release();
-    Ok(())
 }
 
 fn send(action: impl FnOnce(&Controller)) {
@@ -271,6 +208,13 @@ unsafe fn entries(hwnd: HWND, rows: Vec<Row>, active: bool, all: bool, reset: bo
     layout::show_rows(hwnd);
     refresh_buttons(hwnd);
 }
+unsafe fn drain_notices(hwnd: HWND) {
+    super::resume::drain(
+        || RX.with_borrow(|r| r.as_ref()?.try_recv().ok()),
+        |event| update(hwnd, event),
+    );
+}
+
 unsafe fn update(hwnd: HWND, event: Notice) {
     match event {
         Notice::Stopped => {
@@ -293,6 +237,7 @@ unsafe fn update(hwnd: HWND, event: Notice) {
             REQUEST.set(yes);
             send(|c| c.confirm(yes));
         }
+        Notice::ScopeSeen(sequence) => SHOWN.set(sequence),
         Notice::State(rows, active, all, reset, shown) => {
             SHOWN.set(shown);
             entries(hwnd, rows, active, all, reset);
@@ -486,9 +431,10 @@ unsafe extern "system" fn proc(hwnd: HWND, event: u32, w: WPARAM, l: LPARAM) -> 
         groups::EVENT if !STOPPING.get() => groups::update(hwnd),
         manage::WAKE => manage::receive(hwnd),
         UPDATE if modal::defer_notice() => {}
-        UPDATE => {
-            while let Some(event) = RX.with_borrow(|r| r.as_ref()?.try_recv().ok()) {
-                update(hwnd, event);
+        UPDATE => drain_notices(hwnd),
+        tray::CALLBACK if QUESTION.get() && w.0 == 1 => {
+            if matches!(l.0 as u32, WM_LBUTTONUP | WM_RBUTTONUP) {
+                manage::recall(false);
             }
         }
         tray::CALLBACK if !QUESTION.get() && w.0 == 1 => match l.0 as u32 {
@@ -506,7 +452,7 @@ unsafe extern "system" fn proc(hwnd: HWND, event: u32, w: WPARAM, l: LPARAM) -> 
             tray::install(hwnd);
             tray_button(hwnd);
         }
-        WM_HOTKEY if QUESTION.get() => {}
+        WM_HOTKEY if QUESTION.get() => manage::recall(false),
         WM_HOTKEY if !STOPPING.get() => {
             let Some(action) = key_page::action(w.0 as i32, l.0 as usize) else {
                 return LRESULT(0);
@@ -574,13 +520,13 @@ unsafe extern "system" fn proc(hwnd: HWND, event: u32, w: WPARAM, l: LPARAM) -> 
                 command(hwnd, EXIT);
             }
         }
-        WM_CLOSE => {}
+        WM_CLOSE => manage::recall(true),
         WM_DESTROY => {
             manage::disconnect();
             groups::stop();
             tray::remove(hwnd);
             key_page::stop();
-            PostQuitMessage(0);
+            session::destroyed();
         }
         _ => return DefWindowProcW(hwnd, event, w, l),
     }

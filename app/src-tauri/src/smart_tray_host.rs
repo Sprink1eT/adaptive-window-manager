@@ -53,6 +53,7 @@ pub(super) fn run() {
         ipc::smart_tray::get_smart_tray_state,
     ];
     let Ok(app) = tauri::Builder::default()
+        .on_window_event(control::on_window_event)
         .invoke_handler(move |invoke| {
             if invoke.message.command() == control::COMMAND {
                 control::dispatch(invoke)

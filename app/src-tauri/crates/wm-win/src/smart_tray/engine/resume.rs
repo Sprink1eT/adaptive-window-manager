@@ -81,3 +81,43 @@ fn queued_resume_survives_unrelated_work_but_not_new_authority_or_stop() {
         assert!(!controller.consent(displayed).current());
     }
 }
+
+// 同步的是已处理指令的序号，不伪造状态变化，不清空最近结果。
+fn dispatch_scope<T>(message: Message, run: impl FnOnce(Message) -> (T, u64)) -> (T, Option<u64>) {
+    let sync = message.changes_scope();
+    let (result, accepted) = run(message);
+    (result, sync.then_some(accepted))
+}
+
+impl State {
+    pub(super) fn dispatch_and_sync(&mut self, message: Message) -> Result<(), &'static str> {
+        let (result, seen) = dispatch_scope(message, |m| (self.dispatch(m), self.accepted));
+        if let Some(sequence) = seen {
+            (self.notify)(super::Notice::ScopeSeen(sequence));
+        }
+        result
+    }
+}
+
+#[test]
+fn failed_scope_commands_and_exception_changes_acknowledge_their_sequence() {
+    let mut scope = super::Scope::default();
+    scope.approved = true;
+    scope.refresh(false, 1);
+    scope.judged(Some(("id", "test.exe")));
+    let skip = scope.actions(&[], |_| true).pop().unwrap();
+    for message in [
+        Message::Confirm(true),
+        Message::All(true),
+        Message::Toggle("test".into(), false),
+        Message::Exception(skip),
+    ] {
+        assert!(message.changes_scope());
+        let (result, seen) = dispatch_scope(message, |msg| {
+            assert!(msg.changes_scope());
+            (Err::<(), _>("failed"), 7)
+        });
+        assert_eq!(result, Err("failed"));
+        assert_eq!(seen, Some(7));
+    }
+}

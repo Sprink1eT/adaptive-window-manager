@@ -22,6 +22,12 @@ pub(crate) enum Action {
     Resume,
 }
 
+impl Action {
+    pub fn needs_confirmation(self) -> bool {
+        self == Self::Resume
+    }
+}
+
 impl Mode {
     fn action(self, pause: bool) -> Option<Action> {
         match (self, pause) {
@@ -40,14 +46,16 @@ pub(crate) struct Request {
     pub confirmed_scope: Option<bool>,
     pub generation: u64,
     live: Arc<AtomicBool>,
-    busy: Arc<AtomicBool>,
+    busy: Busy,
     connected: Arc<AtomicBool>,
     reply: mpsc::Sender<&'static str>,
 }
 
-impl Drop for Request {
+struct Busy(Arc<AtomicBool>);
+
+impl Drop for Busy {
     fn drop(&mut self) {
-        self.busy.store(false, Ordering::Release);
+        self.0.store(false, Ordering::Release);
     }
 }
 
@@ -71,8 +79,14 @@ impl Request {
         self.action != Action::Resume || self.confirmed_scope == Some(broad)
     }
 
+    // 单独持有守卫，发送前消耗它。丢弃整笔请求也会释放，且绝无第二次清位。
+    fn release(self) -> mpsc::Sender<&'static str> {
+        drop(self.busy);
+        self.reply
+    }
+
     pub fn finish(self, outcome: &'static str) {
-        let _ = self.reply.send(outcome);
+        let _ = self.release().send(outcome);
     }
 }
 
@@ -132,7 +146,7 @@ impl Reader {
             confirmed_scope: None,
             generation,
             live,
-            busy: self.busy.clone(),
+            busy: Busy(self.busy.clone()),
             connected: binding.connected.clone(),
             reply,
         });
@@ -229,5 +243,38 @@ mod tests {
         rx.recv().unwrap();
         drop(publisher);
         assert!(reply.recv().is_err());
+    }
+}
+
+#[cfg(test)]
+mod sequencing {
+    use super::*;
+    use crate::tray_session::channel;
+
+    #[test]
+    fn only_resume_needs_shortcuts_and_fresh_scope() {
+        for action in [Action::Pause, Action::Check] {
+            assert!(!action.needs_confirmation());
+        }
+        assert!(Action::Resume.needs_confirmation());
+    }
+
+    #[test]
+    fn delivery_cannot_hold_or_clear_the_next_slot() {
+        let (reader, publisher) = channel(|| {});
+        let live = Arc::new(AtomicBool::new(true));
+        publisher.route.attach(Arc::default(), || true);
+        publisher.publish(Some(Mode::Paused), false);
+        let first = reader.request_pause(true, live.clone()).unwrap();
+        let sender = publisher.route.take().unwrap().release();
+        // 在第一笔真正发送前抢占，下一笔必须已能进入。
+        let second = reader.request_pause(true, live.clone()).unwrap();
+        sender.send("settled").unwrap();
+        drop(sender);
+        assert_eq!(first.recv().unwrap(), "settled");
+        assert_eq!(reader.request_pause(true, live).unwrap_err(), "conflict");
+        drop(publisher.route.take());
+        assert!(second.recv().is_err());
+        assert!(!reader.busy.load(Ordering::Acquire));
     }
 }

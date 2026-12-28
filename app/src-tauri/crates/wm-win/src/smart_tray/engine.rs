@@ -38,6 +38,7 @@ pub type Row = super::menu::Row<ObservedWindow>;
 
 pub enum Notice {
     Menu(Instant, u64, Vec<Exception>),
+    ScopeSeen(u64),
     ExceptionStatus(&'static str),
     State(Vec<Row>, bool, bool, bool, u64),
     TrialQuestion(String),
@@ -133,7 +134,7 @@ impl Controller {
     pub fn new(
         watched_pid: u32,
         notify: impl Fn(Notice) + Send + 'static,
-    ) -> Result<Self, &'static str> {
+    ) -> Result<(Self, thread::JoinHandle<()>), &'static str> {
         let root = std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
             .filter(|p| p.is_absolute())
@@ -146,7 +147,7 @@ impl Controller {
             generation: Arc::new(AtomicU64::new(0)),
         };
         let generation = control.generation.clone();
-        thread::Builder::new()
+        let worker = thread::Builder::new()
             .spawn(move || {
                 let layouts = match rules::load(&path) {
                     Ok(rows) => rows,
@@ -184,7 +185,7 @@ impl Controller {
                         Message::New(n) => Some(n.window),
                         _ => None,
                     };
-                    if let Err(e) = state.dispatch(event) {
+                    if let Err(e) = state.dispatch_and_sync(event) {
                         if let Some(window) = opening {
                             state.report_automatic(e.into(), None, None, window);
                         } else {
@@ -201,7 +202,7 @@ impl Controller {
                 (state.notify)(Notice::Stopped);
             })
             .map_err(|_| "无法启动适窗工作线程。")?;
-        Ok(control)
+        Ok((control, worker))
     }
     fn send(&self, msg: Message) {
         // 排队中的事件不能越过取消、暂停或重新授权。
