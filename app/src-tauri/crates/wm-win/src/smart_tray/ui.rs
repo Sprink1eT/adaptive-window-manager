@@ -83,11 +83,10 @@ thread_local! {
 }
 
 pub fn run() {
-    let (_, publisher) = crate::tray_session::channel(|| {});
-    run_with_session(publisher);
+    run_with_session(None);
 }
 
-pub fn run_with_session(publisher: crate::tray_session::Publisher) {
+pub fn run_with_session(publisher: Option<crate::tray_session::Publisher>) {
     if let Err(reason) = unsafe { open(publisher) } {
         // 启动失败时面板和快捷键可能已经存在，错误框仍会派发消息。
         STOPPING.set(true);
@@ -97,7 +96,7 @@ pub fn run_with_session(publisher: crate::tray_session::Publisher) {
     }
 }
 
-unsafe fn open(publisher: crate::tray_session::Publisher) -> Result<(), &'static str> {
+unsafe fn open(publisher: Option<crate::tray_session::Publisher>) -> Result<(), &'static str> {
     let failed = "无法打开智能适配面板。";
     if !ensure_and_verify_pm_v2().actual_level.is_pm_v2() {
         return Err("系统缩放无法核实。");
@@ -124,7 +123,9 @@ unsafe fn open(publisher: crate::tray_session::Publisher) -> Result<(), &'static
     let (tx, rx) = mpsc::channel();
     RX.replace(Some(rx));
     let ctrl = Controller::new(0, move |event| {
-        publisher.observe(&event);
+        if let Some(session) = &publisher {
+            session.observe(&event);
+        }
         if tx.send(event).is_ok() {
             let _ = PostMessageW(HWND(raw as _), UPDATE, WPARAM(0), LPARAM(0));
         }
