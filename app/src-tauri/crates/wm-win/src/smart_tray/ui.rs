@@ -12,7 +12,7 @@ use super::{
     engine::{Controller, Notice, Row, Trial},
     feedback, key_page,
     menu::{self, Action},
-    recent::Opening,
+    recent::{Mode, Opening},
     scope::Exception,
     target::foreground,
     tray,
@@ -170,8 +170,22 @@ unsafe fn tray_button(hwnd: HWND) {
         },
     );
 }
+fn mode() -> Mode {
+    ROWS.with_borrow(|rows| {
+        Mode::from_state(
+            ACTIVE.get(),
+            BROAD.get(),
+            rows.iter().any(|r| r.enabled),
+            rows.is_empty(),
+        )
+    })
+}
 unsafe fn recent(hwnd: HWND, opening: Option<&Opening>) {
-    let [app, result, comparison] = Opening::lines(opening);
+    let [app, result, comparison] = if STOPPING.get() {
+        ["", "", ""]
+    } else {
+        mode().lines(opening)
+    };
     text(hwnd, RECENT_APP, app);
     text(hwnd, COMPARISON, comparison);
     text(hwnd, RECENT_RESULT, result);
@@ -209,7 +223,6 @@ unsafe fn entries(hwnd: HWND, rows: Vec<Row>, active: bool, all: bool, reset: bo
         SendMessageW(list, LB_SETTOPINDEX, WPARAM(top.0 as usize), LPARAM(0));
         SendMessageW(list, LB_SETCURSEL, WPARAM(i), LPARAM(0));
     }
-    recent(hwnd, None);
     text(
         hwnd,
         TOGGLE,
@@ -221,7 +234,7 @@ unsafe fn entries(hwnd: HWND, rows: Vec<Row>, active: bool, all: bool, reset: bo
     );
     let count = rows.iter().filter(|r| r.enabled).count();
     let status = if all && active {
-        "只在新窗口打开时判断。原本合适、你已开始操作或把握不足时，保持原样。".into()
+        "智能适配已开启。只判断新打开的窗口，已打开的窗口保持原样。".into()
     } else if all {
         "自动适配已暂停。仍可试调当前窗口，或撤销这扇窗的调整。".into()
     } else if rows.is_empty() {
@@ -231,10 +244,11 @@ unsafe fn entries(hwnd: HWND, rows: Vec<Row>, active: bool, all: bool, reset: bo
     } else if count == 0 {
         "所有应用已停用。选择一款应用，点击「启用所选」。".into()
     } else {
-        format!("正在为 {count} 款应用待命。只处理新打开的普通前台窗口。")
+        format!("正在为 {count} 款应用待命。只处理它们新打开的普通前台窗口。")
     };
     text(hwnd, STATUS, &status);
     ROWS.replace(rows);
+    recent(hwnd, None);
     REBUILDING.set(nested);
     layout::show_rows(hwnd);
     refresh_buttons(hwnd);

@@ -94,16 +94,57 @@ impl Opening {
         };
         format!("{basis}，{movement}。\r\n如需恢复，切回这扇窗，使用「撤销本窗」快捷键。")
     }
+}
 
-    pub fn lines(current: Option<&Self>) -> [&str; 3] {
-        match current {
-            Some(r) => [&r.app, &r.result, &r.comparison],
-            None => [
-                "",
-                "尚无自动开窗结果",
-                "这里只显示最近一次判断。试调和撤销结果会显示在页面上方。",
-            ],
+// 只用引擎已回报的状态。授权成功与某一扇窗口已经调整是两件事。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Mode {
+    Manual,
+    Global,
+    Listed,
+    Paused,
+    Disabled,
+}
+
+impl Mode {
+    pub fn from_state(active: bool, all: bool, enabled: bool, empty: bool) -> Self {
+        if !active && (all || !empty) {
+            Self::Paused
+        } else if all {
+            Self::Global
+        } else if enabled {
+            Self::Listed
+        } else if empty {
+            Self::Manual
+        } else {
+            Self::Disabled
         }
+    }
+
+    pub fn lines(self, current: Option<&Opening>) -> [&str; 3] {
+        if let Some(r) = current {
+            return [&r.app, &r.result, &r.comparison];
+        }
+        let (state, hint) = match self {
+            Self::Global => (
+                "已开启，正在等待新窗口",
+                "窗口本来就合适、你已开始操作或把握不足时，适窗会保持原样。",
+            ),
+            Self::Listed => (
+                "正在等待已授权应用的新窗口",
+                "只处理列表中已启用的应用。已打开的窗口保持原样。",
+            ),
+            Self::Paused => (
+                "自动适配已暂停",
+                "恢复前不会自动调整新窗口。仍可手动试调或撤销。",
+            ),
+            Self::Disabled => (
+                "列表中的应用均已停用",
+                "在应用管理中启用所选应用，即可恢复对它的自动适配。",
+            ),
+            Self::Manual => ("尚未开启自动适配", "可以先试调当前窗口，或开启智能适配。"),
+        };
+        ["", state, hint]
     }
 }
 
@@ -129,7 +170,7 @@ mod tests {
         let changed = recent.restored(&second, frame).unwrap();
         assert!(second.upgrade().is_none());
         let restored = changed.upgrade().unwrap();
-        let [name, result, note] = Opening::lines(Some(&restored));
+        let [name, result, note] = Mode::Global.lines(Some(&restored));
         assert_eq!(name, "same.exe");
         assert!(result.contains("已撤销") && result.contains("300 × 430"));
         assert!(!note.contains("撤销本窗"));
@@ -140,7 +181,7 @@ mod tests {
         let pending = recent.replace("待核对".into(), None);
         let undone = recent.restored(&pending, frame).unwrap();
         assert_eq!(
-            Opening::lines(undone.upgrade().as_deref()),
+            Mode::Global.lines(undone.upgrade().as_deref()),
             ["", "已撤销自动调整，恢复到原样。", ""]
         );
     }
@@ -188,7 +229,7 @@ mod tests {
         assert!(first.upgrade().is_none());
         {
             let current = skipped.upgrade();
-            let [name, outcome, comparison] = Opening::lines(current.as_deref());
+            let [name, outcome, comparison] = Mode::Global.lines(current.as_deref());
             assert!(name.ends_with('…') && name.chars().count() == 25);
             assert_eq!(outcome, "低于应用下限，未调整");
             assert!(comparison.contains("710 × 540"));
@@ -196,11 +237,37 @@ mod tests {
         let unknown = recent.replace("无法核实最终位置".into(), None);
         assert!(skipped.upgrade().is_none());
         assert_eq!(
-            Opening::lines(unknown.upgrade().as_deref()),
+            Mode::Global.lines(unknown.upgrade().as_deref()),
             ["", "无法核实最终位置", ""]
         );
         recent.clear();
         assert!(unknown.upgrade().is_none());
-        assert_eq!(&Opening::lines(None)[..2], ["", "尚无自动开窗结果"]);
+        assert_eq!(Mode::Global.lines(None)[1], "已开启，正在等待新窗口");
+    }
+
+    #[test]
+    fn scope_reports_waiting_only_for_enabled_new_windows() {
+        use Mode::*;
+        let mut recent = Recent::default();
+        let result = recent.replace("已调整".into(), Some(("a.exe", "可撤销本窗".into())));
+        for (active, all, enabled, empty, mode, expected) in [
+            (true, false, false, true, Manual, "尚未开启"),
+            (true, true, false, true, Global, "已开启"),
+            (true, true, true, false, Global, "已开启"),
+            (true, false, true, false, Listed, "正在等待已授权"),
+            (false, true, false, true, Paused, "自动适配已暂停"),
+            (false, false, true, false, Paused, "自动适配已暂停"),
+            (true, false, false, false, Disabled, "列表中的应用均已停用"),
+        ] {
+            let detected = Mode::from_state(active, all, enabled, empty);
+            assert_eq!(detected, mode);
+            let [_, title, hint] = detected.lines(None);
+            assert!(title.starts_with(expected));
+            assert!(title.chars().count() <= 28 && hint.chars().count() <= 38);
+            assert_eq!(
+                detected.lines(result.upgrade().as_deref()),
+                ["a.exe", "已调整", "可撤销本窗"]
+            );
+        }
     }
 }

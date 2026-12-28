@@ -403,18 +403,14 @@ pub(in crate::smart_tray) fn section() -> i32 {
 
 pub(in crate::smart_tray) unsafe fn badge(hwnd: HWND) {
     let all = BROAD.get();
-    let active = ACTIVE.get();
+    let current = mode();
     let saved = ROWS.with_borrow(|rows| rows.iter().any(|r| r.enabled));
-    let state = if !key_page::available() {
-        "快捷键未就绪"
-    } else if !active && can_pause() {
-        "已暂停"
-    } else if all {
-        "智能适配中"
-    } else if saved {
-        "仅应用列表"
-    } else {
-        "仅手动试调"
+    let state = match current {
+        _ if !key_page::available() => "快捷键未就绪",
+        Mode::Paused => "已暂停",
+        Mode::Global => "智能适配中",
+        Mode::Listed => "仅应用列表",
+        Mode::Manual | Mode::Disabled => "仅手动试调",
     };
     text(hwnd, BADGE, state);
     text(
@@ -428,18 +424,24 @@ pub(in crate::smart_tray) unsafe fn badge(hwnd: HWND) {
             "关闭智能适配"
         },
     );
-    let (headline, caption) = if all && !active {
-        ("智能适配已暂停", "恢复后，只会处理新打开的窗口。")
-    } else if all {
-        (
+    let (headline, caption) = match current {
+        Mode::Paused if !all => (
+            "应用列表已暂停",
+            "可在侧栏恢复列表适配。\r\n开启全局适配也会恢复已启用的应用。",
+        ),
+        Mode::Paused => ("智能适配已暂停", "恢复后，只会处理新打开的窗口。"),
+        Mode::Global => (
             "正在照看新窗口",
             "本次运行有效，随时可暂停或撤销。\r\n已添加的应用优先按单独授权处理。",
-        )
-    } else {
-        (
+        ),
+        Mode::Listed => (
+            "仅适配列表中的应用",
+            "开启后，适窗也会判断其他新窗口。\r\n已停用的应用仍会跳过。",
+        ),
+        Mode::Manual | Mode::Disabled => (
             "自动调整新窗口",
             "只在有把握时调整，已打开的窗口不动。\r\n仅本次运行有效，随时可暂停或撤销。",
-        )
+        ),
     };
     text(hwnd, HEADLINE, headline);
     text(hwnd, INTRO, caption);
@@ -476,7 +478,7 @@ pub(super) fn intro() -> &'static str {
     if section() == APPS {
         "只需为有特殊要求的应用单独设置。"
     } else {
-        "打开新窗口时，适窗会先判断大小和位置是否合适。"
+        "目前仅手动试调。开启智能适配后，适窗才会自动判断新窗口。"
     }
 }
 
