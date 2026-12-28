@@ -69,7 +69,7 @@ pub(super) unsafe fn resume_question(
     // 默认取消，Esc 和关闭按钮均明确表示拒绝。系统调用失败不能当成用户拒绝。
     let answer = show(Some(hwnd), || {
         MessageBoxW(
-            owner,
+            owner.as_ref(),
             &HSTRING::from(prompt),
             w!("适窗 · 智能适配"),
             MB_OKCANCEL | MB_DEFBUTTON2 | MB_SETFOREGROUND,
