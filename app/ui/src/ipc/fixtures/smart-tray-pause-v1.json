@@ -1,0 +1,27 @@
+{
+  "contract_version": "1.0.0",
+  "profile": "smart-tray-pause-v1",
+  "status": "contract_defined_not_registered",
+  "caller": "main",
+  "command": "set_smart_tray_paused",
+  "cases": [
+    { "before": "paused", "request": { "paused": false }, "interaction": "page_replaced", "response": { "outcome": "unavailable" }, "readback": "paused" },
+    { "before": "paused", "request": { "paused": false }, "interaction": "already_in_flight", "response": { "outcome": "conflict" }, "readback": "paused" },
+    { "before": "global", "request": { "paused": true }, "response": { "outcome": "settled" }, "readback": "paused" },
+    { "before": "listed", "request": { "paused": true }, "response": { "outcome": "settled" }, "readback": "paused" },
+    { "before": "paused", "request": { "paused": true }, "response": { "outcome": "settled" }, "readback": "paused" },
+    { "before": "listed", "request": { "paused": false }, "response": { "outcome": "settled" }, "readback": "listed" },
+    { "before": "paused", "request": { "paused": false }, "interaction": "confirm_global", "response": { "outcome": "settled" }, "readback": "global" },
+    { "before": "paused", "request": { "paused": false }, "interaction": "confirm_list", "response": { "outcome": "settled" }, "readback": "listed" },
+    { "before": "paused", "request": { "paused": false }, "interaction": "confirm_disabled_list", "response": { "outcome": "settled" }, "readback": "disabled" },
+    { "before": "paused", "request": { "paused": false }, "interaction": "decline", "response": { "outcome": "cancelled" }, "readback": "paused" },
+    { "before": "paused", "request": { "paused": false }, "interaction": "newer_pause", "response": { "outcome": "conflict" }, "readback": "paused" },
+    { "before": "manual", "request": { "paused": false }, "response": { "outcome": "conflict" }, "readback": "manual" },
+    { "before": "disabled", "request": { "paused": true }, "response": { "outcome": "conflict" }, "readback": "disabled" },
+    { "before": "unavailable", "request": { "paused": false }, "response": { "outcome": "unavailable" }, "readback": "unavailable" },
+    { "before": "paused", "request": { "paused": false }, "interaction": "start_failed", "response": { "outcome": "unavailable" }, "readback": "paused" },
+    { "before": "global", "request": { "paused": true }, "interaction": "resumed_before_readback", "response": { "outcome": "settled" }, "readback": "global" }
+  ],
+  "invalid_requests": [null, {}, { "paused": 1 }, { "paused": "false" }, { "paused": false, "confirmed": true }, { "paused": true, "all": true }],
+  "invalid_responses": [null, {}, { "outcome": "ok" }, { "outcome": "settled", "mode": "global" }]
+}

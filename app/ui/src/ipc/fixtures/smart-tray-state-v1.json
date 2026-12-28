@@ -1,7 +1,7 @@
 {
   "contract_version": "1.0.0",
   "profile": "smart-tray-state-v1",
-  "status": "contract_defined_not_registered",
+  "status": "registered_in_smart_tray_host",
   "caller": "main",
   "command": "get_smart_tray_state",
   "request": {},
