@@ -13,6 +13,7 @@ mod manual_geometry;
 mod preview_privacy;
 mod schema;
 mod store;
+mod tray_memory;
 mod types;
 
 pub use imported::{ImportedEnvelope, ImportedProfile};
@@ -20,6 +21,7 @@ pub use manual_geometry::ManualGeometry;
 pub use preview_privacy::read_preview_exclusions;
 pub use schema::{default_db_path, legacy_dir, legacy_profiles_db_path, legacy_settings_path};
 pub use store::SettingsStore;
+pub use tray_memory::{TrayChange, TrayGrant, TrayMemory, TrayMemoryError};
 pub use types::{
     default_stored_table, AppSettings, AutoFitOnboarding, HotkeyAction, ImportStatus,
     ImportWarning, ImportWarningCode, LegacyImportReport, LegacyImportSource, LegacySourceReport,

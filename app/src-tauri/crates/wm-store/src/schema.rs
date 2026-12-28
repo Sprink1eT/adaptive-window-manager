@@ -97,6 +97,7 @@ CREATE TABLE IF NOT EXISTS app_settings (\
     auto_fit_onboarding TEXT NOT NULL DEFAULT 'unseen', \
     updated_at_ms INTEGER NOT NULL\
 ); \
+CREATE TABLE IF NOT EXISTS tray_memory (id INTEGER PRIMARY KEY CHECK (id = 1), payload TEXT NOT NULL); \
 CREATE TABLE IF NOT EXISTS hotkey_bindings (\
     action TEXT PRIMARY KEY, \
     chord TEXT NULL, \
