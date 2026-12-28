@@ -1,0 +1,99 @@
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import { invoke } from "@tauri-apps/api/core";
+import { TauriIpcClient, type PauseOutcome, type TrayMode } from "./ipc/real";
+import { TrayStatus } from "./TrayStatus";
+import fixture from "./ipc/fixtures/smart-tray-pause-v1.json";
+
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+afterEach(() => { cleanup(); vi.clearAllMocks(); });
+
+function source(mode: TrayMode) {
+  const notices = { refresh: () => {}, invalid: () => {} };
+  return {
+    notices,
+    readTrayMode: vi.fn(async (): Promise<TrayMode> => mode),
+    setTrayPaused: vi.fn(async (): Promise<PauseOutcome> => "settled"),
+    watchTrayMode: vi.fn(async (refresh: () => void, invalid: () => void) => {
+      Object.assign(notices, { refresh, invalid });
+      return () => undefined;
+    }),
+  };
+}
+
+it("只发送目标暂停位，拒绝样例中的非法结果", async () => {
+  const api = new TauriIpcClient();
+  for (const { request, response } of fixture.cases) {
+    vi.mocked(invoke).mockResolvedValueOnce(response);
+    await expect(api.setTrayPaused(request.paused)).resolves.toBe(response.outcome);
+    expect(invoke).toHaveBeenLastCalledWith(fixture.command, { request });
+  }
+  for (const invalid of fixture.invalid_responses) {
+    vi.mocked(invoke).mockResolvedValueOnce(invalid);
+    await expect(api.setTrayPaused(true)).rejects.toBeTruthy();
+  }
+});
+
+it("通知先到也不能重复提交，命令完成后重新读取，迟到的读取不能覆盖", async () => {
+  const client = source("global");
+  let finish!: (result: PauseOutcome) => void;
+  let stale!: (mode: TrayMode) => void;
+  client.setTrayPaused.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  render(<TrayStatus client={client}/>);
+  const pause = await screen.findByText("暂停自动适配");
+  fireEvent.click(pause);
+  fireEvent.click(pause);
+  expect(client.setTrayPaused).toHaveBeenCalledTimes(1);
+  expect(client.setTrayPaused).toHaveBeenCalledWith(true);
+  client.readTrayMode.mockResolvedValueOnce("paused");
+  await act(async () => client.notices.refresh());
+  expect(screen.getByText("自动适配已暂停")).toBeTruthy();
+  expect((screen.getByRole("button") as HTMLButtonElement).disabled).toBe(true);
+  client.readTrayMode.mockReturnValueOnce(new Promise(resolve => { stale = resolve; }));
+  await act(async () => finish("settled"));
+  expect(client.readTrayMode).toHaveBeenCalledTimes(3);
+  expect(screen.queryByRole("button")).toBeNull();
+  await act(async () => client.notices.refresh());
+  await act(async () => stale("paused"));
+  expect(screen.getByText("暂停自动适配")).toBeTruthy();
+});
+
+it("全停用列表恢复后仍然停用，不用命令回执假定已开启", async () => {
+  const client = source("paused");
+  render(<TrayStatus client={client}/>);
+  const resume = await screen.findByText("恢复自动适配");
+  client.readTrayMode.mockResolvedValueOnce("disabled");
+  fireEvent.click(resume);
+  expect(await screen.findByText("列表中的应用均已停用")).toBeTruthy();
+  expect(client.setTrayPaused).toHaveBeenCalledWith(false);
+  expect(screen.queryByRole("button")).toBeNull();
+});
+
+it("旧服务缺少命令时只读，不重试，重连后才能再次操作", async () => {
+  const client = source("listed");
+  client.setTrayPaused.mockRejectedValueOnce(new Error());
+  render(<TrayStatus client={client}/>);
+  fireEvent.click(await screen.findByText("暂停自动适配"));
+  expect(await screen.findByText("暂时只能查看，请从托盘操作。")).toBeTruthy();
+  await act(async () => client.notices.refresh());
+  expect(screen.queryByText("暂停自动适配")).toBeNull();
+  fireEvent.click(screen.getByText("重新连接"));
+  expect(await screen.findByText("暂停自动适配")).toBeTruthy();
+  expect(client.setTrayPaused).toHaveBeenCalledTimes(1);
+});
+
+it("断线重连后旧操作回执不能更新当前页面", async () => {
+  let finish!: (result: PauseOutcome) => void;
+  const client = source("paused");
+  client.setTrayPaused.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  render(<TrayStatus client={client}/>);
+  fireEvent.click(await screen.findByText("恢复自动适配"));
+  act(() => client.notices.invalid());
+  client.readTrayMode.mockResolvedValue("manual");
+  fireEvent.click(screen.getByText("重新连接"));
+  await screen.findByText("自动适配未开启");
+  await act(async () => finish("cancelled"));
+  expect(client.readTrayMode).toHaveBeenCalledTimes(2);
+  expect(screen.queryByText("已取消恢复。")).toBeNull();
+  expect(screen.queryByRole("button")).toBeNull();
+});

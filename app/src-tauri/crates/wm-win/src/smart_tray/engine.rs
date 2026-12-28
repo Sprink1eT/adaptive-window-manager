@@ -78,6 +78,7 @@ enum Message {
     Select(usize),
     Confirm(bool),
     Undo(usize),
+    Manage(crate::tray_session::control::Request),
     SyncScope,
     Pause,
     Resume(Consent),
@@ -234,9 +235,6 @@ impl Controller {
     }
     pub fn options(&self, less: bool, check: bool) {
         self.send(Message::Options(less, check));
-    }
-    pub fn generation(&self) -> u64 {
-        self.generation.load(Ordering::Acquire)
     }
     pub fn use_trial(&self, key: String, choice: Choice<ObservedWindow>) {
         self.send(Message::UseTrial(key, choice));
@@ -440,6 +438,7 @@ impl State {
     fn dispatch(&mut self, msg: Message) -> Result<(), &'static str> {
         match msg {
             Message::New(n) => return self.opened(n),
+            Message::Manage(request) => return self.manage(request),
             Message::SyncScope => {
                 self.report(false);
                 return Ok(());
@@ -596,4 +595,5 @@ impl State {
 
 mod adjust;
 mod confirm;
+mod manage;
 mod resume;

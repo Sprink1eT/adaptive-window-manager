@@ -1,0 +1,233 @@
+//! 单个本地请求槽。系统消息只负责唤醒，不携带动作、地址或确认结果。
+use super::{Mode, Reader};
+use std::sync::{
+    atomic::{AtomicBool, AtomicU64, Ordering},
+    mpsc, Arc, Mutex,
+};
+
+#[derive(Clone, Default)]
+pub(crate) struct Route(Arc<Mutex<Option<Binding>>>);
+
+struct Binding {
+    generation: Arc<AtomicU64>,
+    connected: Arc<AtomicBool>,
+    wake: Box<dyn Fn() -> bool + Send>,
+    slot: Option<Request>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Action {
+    Check,
+    Pause,
+    Resume,
+}
+
+impl Mode {
+    fn action(self, pause: bool) -> Option<Action> {
+        match (self, pause) {
+            (Self::Global | Self::Listed, true) => Some(Action::Pause),
+            (Self::Paused, false) => Some(Action::Resume),
+            (Self::Manual | Self::Disabled, _) => None,
+            _ => Some(Action::Check),
+        }
+    }
+}
+
+pub(crate) struct Request {
+    pub action: Action,
+    before: Mode,
+    // 仅由原生确认框写入。paused 本身不区分全局与列表。
+    pub confirmed_scope: Option<bool>,
+    pub generation: u64,
+    live: Arc<AtomicBool>,
+    busy: Arc<AtomicBool>,
+    connected: Arc<AtomicBool>,
+    reply: mpsc::Sender<&'static str>,
+}
+
+impl Drop for Request {
+    fn drop(&mut self) {
+        self.busy.store(false, Ordering::Release);
+    }
+}
+
+impl Request {
+    #[cfg(windows)]
+    pub fn page(&self) -> Arc<AtomicBool> {
+        self.live.clone()
+    }
+
+    pub fn valid(&self, generation: u64, mode: Mode, busy: bool) -> Result<(), &'static str> {
+        if !self.live.load(Ordering::Acquire) || !self.connected.load(Ordering::Acquire) {
+            Err("unavailable")
+        } else if busy || self.before != mode || self.generation != generation {
+            Err("conflict")
+        } else {
+            Ok(())
+        }
+    }
+
+    pub fn scope_matches(&self, broad: bool) -> bool {
+        self.action != Action::Resume || self.confirmed_scope == Some(broad)
+    }
+
+    pub fn finish(self, outcome: &'static str) {
+        let _ = self.reply.send(outcome);
+    }
+}
+
+impl Route {
+    pub fn attach(&self, generation: Arc<AtomicU64>, wake: impl Fn() -> bool + Send + 'static) {
+        self.0.lock().unwrap().replace(Binding {
+            generation,
+            wake: Box::new(wake),
+            connected: Arc::new(AtomicBool::new(true)),
+            slot: None,
+        });
+    }
+
+    pub fn take(&self) -> Option<Request> {
+        self.0.lock().ok()?.as_mut()?.slot.take()
+    }
+
+    pub fn disconnect(&self) {
+        if let Some(binding) = self.0.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            binding.connected.store(false, Ordering::Release);
+        }
+    }
+}
+
+impl Reader {
+    /// 在 IPC 入口捆绑定单和代次，只把等待回执交给后台任务。
+    pub fn request_pause(
+        &self,
+        paused: bool,
+        live: Arc<AtomicBool>,
+    ) -> Result<mpsc::Receiver<&'static str>, &'static str> {
+        let (reply, result) = mpsc::channel();
+        let mut route = self.route.0.lock().map_err(|_| "unavailable")?;
+        let binding = route.as_mut().ok_or("unavailable")?;
+        if self.busy.load(Ordering::Acquire) {
+            return Err("conflict");
+        }
+        let generation = binding.generation.load(Ordering::Acquire);
+        let before = self
+            .mode
+            .lock()
+            .ok()
+            .and_then(|m| *m)
+            .ok_or("unavailable")?;
+        if !live.load(Ordering::Acquire) {
+            return Err("unavailable");
+        }
+        let action = before.action(paused).ok_or("conflict")?;
+        // 唤醒是异步投递。接收方拿到同一把锁后才能取出请求。
+        if !(binding.wake)() {
+            return Err("unavailable");
+        }
+        self.busy.store(true, Ordering::Release);
+        binding.slot = Some(Request {
+            action,
+            before,
+            confirmed_scope: None,
+            generation,
+            live,
+            busy: self.busy.clone(),
+            connected: binding.connected.clone(),
+            reply,
+        });
+        Ok(result)
+    }
+
+    pub fn page_closed(&self) {
+        if let Ok(route) = self.route.0.lock() {
+            if let Some(binding) = route.as_ref() {
+                (binding.wake)();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tray_session::channel;
+
+    #[test]
+    fn only_paused_can_prompt_and_equal_targets_are_no_ops() {
+        use Mode::*;
+        for active in [Global, Listed] {
+            assert_eq!(active.action(true), Some(Action::Pause));
+            assert_eq!(active.action(false), Some(Action::Check));
+        }
+        assert_eq!(Paused.action(true), Some(Action::Check));
+        assert_eq!(Paused.action(false), Some(Action::Resume));
+        for idle in [Manual, Disabled] {
+            assert_eq!(idle.action(true), None);
+            assert_eq!(idle.action(false), None);
+        }
+    }
+
+    #[test]
+    fn wake_is_one_shot_and_old_pages_and_changed_operations_cannot_commit() {
+        let (reader, publisher) = channel(|| {});
+        let route = &publisher.route;
+        let (tx, rx) = mpsc::channel();
+        let generation = Arc::new(AtomicU64::new(9));
+        route.attach(generation.clone(), move || tx.send(()).is_ok());
+        let live = Arc::new(AtomicBool::new(true));
+        assert_eq!(
+            reader.request_pause(false, live.clone()).unwrap_err(),
+            "unavailable"
+        );
+        publisher.publish(Some(Mode::Paused), false);
+        let reply = reader.request_pause(false, live.clone()).unwrap();
+        rx.recv().unwrap();
+        generation.store(10, Ordering::Release);
+        let mut request = route.take().unwrap();
+        assert_eq!(
+            request.valid(generation.load(Ordering::Acquire), Mode::Paused, false),
+            Err("conflict")
+        );
+        assert!(route.take().is_none());
+        assert_eq!(
+            reader.request_pause(false, live.clone()).unwrap_err(),
+            "conflict"
+        );
+        assert_eq!(request.action, Action::Resume);
+        assert!(!request.scope_matches(true));
+        request.confirmed_scope = Some(false);
+        assert!(request.scope_matches(false));
+        assert!(!request.scope_matches(true));
+        assert_eq!(request.valid(9, Mode::Paused, false), Ok(()));
+        assert_eq!(request.valid(9, Mode::Global, false), Err("conflict"));
+        assert_eq!(request.valid(9, Mode::Paused, true), Err("conflict"));
+        assert_eq!(request.valid(10, Mode::Paused, false), Err("conflict"));
+        live.store(false, Ordering::Release);
+        assert_eq!(request.valid(9, Mode::Paused, false), Err("unavailable"));
+        request.finish("unavailable");
+        assert_eq!(reply.recv().unwrap(), "unavailable");
+        assert_eq!(reader.mode(), "paused");
+    }
+
+    #[test]
+    fn failed_wake_or_disconnect_never_leaves_work_to_replay() {
+        let (reader, publisher) = channel(|| {});
+        let route = &publisher.route;
+        publisher.publish(Some(Mode::Listed), false);
+        route.attach(Arc::default(), || false);
+        let live = Arc::new(AtomicBool::new(true));
+        assert_eq!(
+            reader.request_pause(true, live.clone()).unwrap_err(),
+            "unavailable"
+        );
+        assert!(route.take().is_none());
+        route.disconnect();
+        let (tx, rx) = mpsc::channel();
+        route.attach(Arc::default(), move || tx.send(()).is_ok());
+        let reply = reader.request_pause(true, live).unwrap();
+        rx.recv().unwrap();
+        drop(publisher);
+        assert!(reply.recv().is_err());
+    }
+}

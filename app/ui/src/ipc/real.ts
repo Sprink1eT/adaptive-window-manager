@@ -98,6 +98,8 @@ async function subscribe<T>(
 }
 
 const trayModes = ["unavailable", "manual", "global", "listed", "disabled", "paused"] as const;
+const pauseOutcomes = ["settled", "cancelled", "conflict", "unavailable"] as const;
+export type PauseOutcome = typeof pauseOutcomes[number];
 export type TrayMode = typeof trayModes[number];
 
 export class TauriIpcClient implements IpcClient {
@@ -128,6 +130,14 @@ export class TauriIpcClient implements IpcClient {
       const status = recordOf(value, "response");
       if (Object.keys(status).length !== 1) fail("response");
       return enumOf(status.mode, "response.mode", trayModes);
+    });
+  }
+
+  setTrayPaused(paused: boolean): Promise<PauseOutcome> {
+    return call("set_smart_tray_paused", { paused }, (value) => {
+      const result = recordOf(value, "response");
+      if (Object.keys(result).length !== 1) fail("response");
+      return enumOf(result.outcome, "response.outcome", pauseOutcomes);
     });
   }
 

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { TauriIpcClient, TrayMode } from "./ipc/real";
 
 const messages = {
@@ -11,47 +11,99 @@ const messages = {
   paused: ["自动适配已暂停", "暂停期间不会自动调整新窗口，仍可手动试调和撤销。"],
 };
 
-type Source = Pick<TauriIpcClient, "readTrayMode" | "watchTrayMode">;
+type Source = Pick<TauriIpcClient, "readTrayMode" | "watchTrayMode" | "setTrayPaused">;
+const feedback = {
+  settled: "",
+  cancelled: "已取消恢复。",
+  conflict: "操作未执行，请核对当前状态。",
+  unavailable: "未能确认结果，请检查托盘。",
+};
 
 export function TrayStatus({ client }: { client: Source }) {
   const [mode, setMode] = useState<TrayMode | "pending">("pending");
   const [attempt, retry] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [readOnly, setReadOnly] = useState(false);
+  const [notice, setNotice] = useState("");
+  const submit = useRef<((shown: TrayMode) => void) | null>(null);
+
   useEffect(() => {
     let active = true;
     let generation = 0;
+    let writing = false;
+    let blocked = false;
+    let trusted: TrayMode | undefined;
     let stop: (() => void) | undefined;
     const disconnect = () => {
       if (!active) return;
       active = false;
       stop?.();
+      setBusy(false);
       setMode("unavailable");
     };
     const refresh = async () => {
       if (!active) return;
       const current = ++generation;
+      trusted = undefined;
       setMode("pending");
       if (!stop || document.hidden) return;
       try {
         const result = await client.readTrayMode();
-        if (active && generation === current) setMode(result);
+        if (active && generation === current) {
+          trusted = result;
+          setMode(result);
+          if (!writing) setBusy(false);
+        }
       } catch {
         if (generation === current) disconnect();
       }
     };
-    // 订阅成功前发生的通知由首次读取覆盖。任何旧请求都不得覆盖后续结果。
-    void client.watchTrayMode(refresh, disconnect).then((off) => {
+    submit.current = async (shown) => {
+      if (!active || blocked || writing || document.hidden || shown !== trusted) return;
+      if (shown !== "global" && shown !== "listed" && shown !== "paused") return;
+      writing = true;
+      setBusy(true);
+      setNotice("");
+      try {
+        const result = await client.setTrayPaused(shown !== "paused");
+        if (!active) return;
+        setNotice(feedback[result]);
+      } catch {
+        if (!active) return;
+        blocked = true;
+        setReadOnly(true);
+        setNotice("暂时只能查看，请从托盘操作。");
+      }
+      // 事件可能先于回包。只有命令结束后的最新读取才可解锁下一次操作。
+      writing = false;
+      void refresh();
+    };
+    void client.watchTrayMode(() => {
+      if (active && !writing && !blocked) setNotice("");
+      void refresh();
+    }, disconnect).then((off) => {
       if (!active) return off();
       stop = off;
       void refresh();
     }, disconnect);
     document.addEventListener("visibilitychange", refresh);
     return () => {
+      submit.current = null;
       document.removeEventListener("visibilitychange", refresh);
       if (active) stop?.();
       active = false;
     };
   }, [client, attempt]);
 
+  function reconnect() {
+    setMode("pending");
+    setBusy(false);
+    setReadOnly(false);
+    setNotice("");
+    retry(n => n + 1);
+  }
+
+  const showAction = mode === "global" || mode === "listed" || mode === "paused";
   const [title, hint] = messages[mode];
   return <main className="app-shell">
     <header className="page-header">
@@ -69,13 +121,17 @@ export function TrayStatus({ client }: { client: Source }) {
         <div><div className="tray-kicker">本次运行</div><h2>{title}</h2></div>
       </div>
       <p className="card-body">{hint}</p>
-      {mode === "unavailable" && <div className="button-row">
-        <button type="button" className="button button--secondary" onClick={() => {
-          setMode("pending");
-          retry(n => n + 1);
-        }}>重新连接</button>
-      </div>}
+      {mode !== "pending" && (showAction || mode === "unavailable" || readOnly) &&
+        <div className="button-row">
+          {mode === "unavailable" || readOnly
+            ? <button type="button" className="button button--secondary" onClick={reconnect}>重新连接</button>
+            : <button type="button" className={mode === "paused" ? "button button--primary" : "button button--secondary"}
+                disabled={busy} onClick={() => submit.current?.(mode)}>
+                {busy ? "正在核对…" : mode === "paused" ? "恢复自动适配" : "暂停自动适配"}
+              </button>}
+          {notice && <span className="tray-kicker">{notice}</span>}
+        </div>}
     </section>
-    <p className="card-body">通过托盘图标管理适配。关闭此页后，适窗继续在托盘运行。</p>
+    <p className="card-body">{mode === "paused" ? "恢复前会请你确认原有适配范围。" : "关闭此页后，适窗继续在托盘运行。"}</p>
   </main>;
 }

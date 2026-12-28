@@ -32,7 +32,7 @@ pub(super) fn show<T: Default>(hwnd: Option<HWND>, open: impl FnOnce() -> T) -> 
 }
 
 pub(super) unsafe fn toggle(hwnd: HWND) {
-    use super::{key_page, send, Controller, ACTIVE, BROAD, CONTROL, REQUEST, SHOWN, STOPPING};
+    use super::{key_page, send, Controller, ACTIVE, CONTROL, REQUEST, SHOWN, STOPPING};
 
     if ACTIVE.get() {
         send(Controller::pause);
@@ -45,12 +45,7 @@ pub(super) unsafe fn toggle(hwnd: HWND) {
             send(Controller::sync_scope);
             return;
         }
-        let prompt = if BROAD.get() {
-            "恢复对所有合格新窗口的智能适配？单独授权继续优先，已停用和本次移除的应用仍会跳过。"
-        } else {
-            "恢复列表中已启用应用的新窗口智能适配？已停用的应用保持停用。"
-        };
-        if question(hwnd, prompt)
+        if resume_question(hwnd, None) == Ok(true)
             && consent.current()
             && !STOPPING.get()
             && !ACTIVE.get()
@@ -59,6 +54,31 @@ pub(super) unsafe fn toggle(hwnd: HWND) {
         {
             send(|c| c.resume(consent));
         }
+    }
+}
+
+pub(super) unsafe fn resume_question(
+    hwnd: HWND,
+    owner: Option<HWND>,
+) -> Result<bool, &'static str> {
+    let prompt = if super::BROAD.get() {
+        "恢复对所有合格新窗口的智能适配？单独授权继续优先，已停用和本次移除的应用仍会跳过。"
+    } else {
+        "恢复列表中已启用应用的新窗口智能适配？已停用的应用保持停用。"
+    };
+    // 默认取消，Esc 和关闭按钮均明确表示拒绝。系统调用失败不能当成用户拒绝。
+    let answer = show(Some(hwnd), || {
+        MessageBoxW(
+            owner,
+            &HSTRING::from(prompt),
+            w!("适窗 · 智能适配"),
+            MB_OKCANCEL | MB_DEFBUTTON2 | MB_SETFOREGROUND,
+        )
+    });
+    match answer {
+        IDOK => Ok(true),
+        IDCANCEL => Ok(false),
+        _ => Err("unavailable"),
     }
 }
 

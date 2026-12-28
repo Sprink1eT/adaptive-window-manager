@@ -2,6 +2,7 @@
 mod groups;
 mod input;
 mod layout;
+mod manage;
 mod modal;
 mod options;
 mod paint;
@@ -130,6 +131,7 @@ unsafe fn open(publisher: Option<crate::tray_session::Publisher>) -> Result<(), 
     let raw = hwnd.0 as usize;
     let (tx, rx) = mpsc::channel();
     RX.replace(Some(rx));
+    let route = publisher.as_ref().map(|session| session.route.clone());
     let ctrl = Controller::new(0, move |event| {
         if let Some(session) = &publisher {
             session.observe(&event);
@@ -138,6 +140,7 @@ unsafe fn open(publisher: Option<crate::tray_session::Publisher>) -> Result<(), 
             let _ = PostMessageW(HWND(raw as _), UPDATE, WPARAM(0), LPARAM(0));
         }
     })?;
+    let _connection = route.map(|route| manage::connect(route, &ctrl, raw));
     CONTROL.replace(Some(ctrl));
     tray::install(hwnd);
     tray_button(hwnd);
@@ -447,6 +450,7 @@ unsafe fn command(hwnd: HWND, id: i32) {
         ) =>
         {
             STOPPING.set(true);
+            manage::disconnect();
             groups::stop();
             recent(hwnd, None);
             tray::show(hwnd);
@@ -480,6 +484,7 @@ unsafe extern "system" fn proc(hwnd: HWND, event: u32, w: WPARAM, l: LPARAM) -> 
             return DefWindowProcW(hwnd, event, w, l);
         }
         groups::EVENT if !STOPPING.get() => groups::update(hwnd),
+        manage::WAKE => manage::receive(hwnd),
         UPDATE if modal::defer_notice() => {}
         UPDATE => {
             while let Some(event) = RX.with_borrow(|r| r.as_ref()?.try_recv().ok()) {
@@ -571,6 +576,7 @@ unsafe extern "system" fn proc(hwnd: HWND, event: u32, w: WPARAM, l: LPARAM) -> 
         }
         WM_CLOSE => {}
         WM_DESTROY => {
+            manage::disconnect();
             groups::stop();
             tray::remove(hwnd);
             key_page::stop();

@@ -1,5 +1,6 @@
 //! --smart-tray 只给原有的智能托盘提供按需创建的状态页。
 //! Tauri 拥有主循环。原生 UI 线程仍独占互斥量、快捷键和引擎。
+mod control;
 use adaptive_wm::{append_log, ipc};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
@@ -13,15 +14,15 @@ fn show(handle: &AppHandle) -> tauri::Result<()> {
         window.show()?;
         return window.set_focus();
     }
-    WebviewWindowBuilder::new(
-        handle,
-        label,
-        WebviewUrl::App("index.html#smart-tray".into()),
+    control::build(
+        WebviewWindowBuilder::new(
+            handle,
+            label,
+            WebviewUrl::App("index.html#smart-tray".into()),
+        )
+        .title("适窗 · 适配状态")
+        .inner_size(476.0, 342.0),
     )
-    .title("适窗 · 适配状态")
-    .inner_size(476.0, 300.0)
-    .build()?;
-    Ok(())
 }
 
 fn serve(handle: AppHandle, publisher: wm_win::tray_session::Publisher) {
@@ -47,11 +48,18 @@ pub(super) fn run() {
         return wm_win::smart_tray::run();
     }
     // tauri.conf.json 的 main.create=false，启动不创建 WebView。
+    let read: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
+        ipc::commands::ipc_handshake,
+        ipc::smart_tray::get_smart_tray_state,
+    ];
     let Ok(app) = tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![
-            ipc::commands::ipc_handshake,
-            ipc::smart_tray::get_smart_tray_state,
-        ])
+        .invoke_handler(move |invoke| {
+            if invoke.message.command() == control::COMMAND {
+                control::dispatch(invoke)
+            } else {
+                read(invoke)
+            }
+        })
         .build(tauri::generate_context!())
     else {
         append_log("smart tray host unavailable");

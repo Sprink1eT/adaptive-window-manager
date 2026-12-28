@@ -1,6 +1,10 @@
 //! 每个引擎会话一对端点。只共享模式，不保留应用、窗口或回执。
 use std::sync::{Arc, Mutex};
 
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub(crate) mod control;
+use control::Route;
+
 // 只用引擎已回报的状态。授权成功与某一扇窗口已经调整是两件事。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
@@ -29,18 +33,30 @@ impl Mode {
     }
 }
 
-pub struct Reader(Arc<Mutex<Option<Mode>>>);
+#[derive(Clone)]
+pub struct Reader {
+    mode: Arc<Mutex<Option<Mode>>>,
+    route: Route,
+    busy: Arc<std::sync::atomic::AtomicBool>,
+}
 
 pub struct Publisher {
+    pub(crate) route: Route,
     mode: Arc<Mutex<Option<Mode>>>,
     invalidate: Box<dyn Fn() + Send>,
 }
 
 pub fn channel(invalidate: impl Fn() + Send + 'static) -> (Reader, Publisher) {
     let mode = Arc::new(Mutex::new(None));
+    let route = Route::default();
     (
-        Reader(mode.clone()),
+        Reader {
+            mode: mode.clone(),
+            route: route.clone(),
+            busy: Arc::default(),
+        },
         Publisher {
+            route,
             mode,
             invalidate: Box::new(invalidate),
         },
@@ -49,7 +65,7 @@ pub fn channel(invalidate: impl Fn() + Send + 'static) -> (Reader, Publisher) {
 
 impl Reader {
     pub fn mode(&self) -> &'static str {
-        match self.0.lock().ok().and_then(|value| *value) {
+        match self.mode.lock().ok().and_then(|value| *value) {
             Some(Mode::Manual) => "manual",
             Some(Mode::Global) => "global",
             Some(Mode::Listed) => "listed",
@@ -62,6 +78,9 @@ impl Reader {
 
 impl Publisher {
     pub(crate) fn publish(&self, next: Option<Mode>, reset: bool) {
+        if next.is_none() {
+            self.route.disconnect();
+        }
         let changed = {
             let mut value = self.mode.lock().unwrap_or_else(|e| e.into_inner());
             std::mem::replace(&mut *value, next) != next
