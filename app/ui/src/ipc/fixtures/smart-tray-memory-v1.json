@@ -28,13 +28,13 @@
   "memory": {
     "command": "set_smart_tray_memory",
     "cases": [
-      {"before":{"mode":"manual","memory":"off"},"request":{"enabled":true},"interaction":"confirmed","response":{"outcome":"settled"}},
-      {"before":{"mode":"global","memory":"off"},"request":{"enabled":true},"interaction":"confirmed","response":{"outcome":"settled"}},
-      {"before":{"mode":"global","memory":"off"},"request":{"enabled":true},"interaction":"refused","response":{"outcome":"cancelled"}},
+      {"before":{"mode":"manual","memory":"off"},"request":{"enabled":true},"interaction":"confirmed","response":{"outcome":"settled"},"readback":{"mode":"global","memory":"active"},"restart":{"mode":"global","memory":"active"}},
+      {"before":{"mode":"global","memory":"off"},"request":{"enabled":true},"interaction":"confirmed","response":{"outcome":"settled"},"invalidated":true,"readback":{"mode":"global","memory":"active"},"restart":{"mode":"global","memory":"active"}},
+      {"before":{"mode":"global","memory":"off"},"request":{"enabled":true},"interaction":"refused","response":{"outcome":"cancelled"},"readback":{"mode":"global","memory":"off"},"restart":{"mode":"manual","memory":"off"}},
       {"before":{"mode":"paused","memory":"off"},"request":{"enabled":true},"interaction":"paused","response":{"outcome":"conflict"}},
-      {"before":{"mode":"global","memory":"active"},"request":{"enabled":false},"interaction":"revoked","response":{"outcome":"settled"}},
-      {"before":{"mode":"paused","memory":"paused"},"request":{"enabled":false},"interaction":"revoked","response":{"outcome":"settled"}},
-      {"before":{"mode":"global","memory":"active"},"request":{"enabled":false},"interaction":"write_failed","response":{"outcome":"unavailable"}},
+      {"before":{"mode":"global","memory":"active"},"request":{"enabled":false},"interaction":"revoked","response":{"outcome":"settled"},"listed_rule":"enabled_this_run","readback":{"mode":"listed","memory":"off"},"restart":{"mode":"paused","memory":"off"}},
+      {"before":{"mode":"paused","memory":"paused"},"request":{"enabled":false},"interaction":"revoked","response":{"outcome":"settled"},"listed_rule":"enabled_this_run","readback":{"mode":"paused","memory":"off"},"restart":{"mode":"paused","memory":"off"}},
+      {"before":{"mode":"global","memory":"active"},"request":{"enabled":false},"interaction":"write_failed","response":{"outcome":"unavailable"},"readback":{"mode":"unavailable","memory":"unknown"}},
       {"before":{"mode":"manual","memory":"off"},"request":{"enabled":true},"interaction":"newer_choice","response":{"outcome":"conflict"}},
       {"before":{"mode":"listed","memory":"off"},"request":{"enabled":true},"interaction":"page_closed","response":{"outcome":"unavailable"}}
     ],
@@ -53,7 +53,7 @@
   "exclusions": {
     "command": "open_smart_tray_exclusions",
     "cases": [
-      {"mode":"global","interaction":"always_skip","request":{},"response":{"outcome":"excluded"}},
+      {"mode":"global","interaction":"always_skip","request":{},"response":{"outcome":"excluded"},"invalidated":true},
       {"mode":"paused","interaction":"restore","request":{},"response":{"outcome":"restored"}},
       {"mode":"manual","interaction":"no_verified_identity","request":{},"response":{"outcome":"empty"}},
       {"mode":"global","interaction":"privacy_changed","request":{},"response":{"outcome":"conflict"}},
