@@ -99,7 +99,13 @@ pub fn run_with_session(publisher: Option<crate::tray_session::Publisher>) {
 
 unsafe fn open(publisher: Option<crate::tray_session::Publisher>) -> Result<(), &'static str> {
     let failed = "无法打开智能适配面板。";
-    if !ensure_and_verify_pm_v2().actual_level.is_pm_v2() {
+    // 管理宿主已在 Tauri 初始化前设定进程 DPI，此处只核验新线程。
+    let level = if publisher.is_some() {
+        crate::current_thread_dpi_awareness()
+    } else {
+        ensure_and_verify_pm_v2().actual_level
+    };
+    if !level.is_pm_v2() {
         return Err("系统缩放无法核实。");
     }
     let _only = SingleInstanceGuard::acquire()

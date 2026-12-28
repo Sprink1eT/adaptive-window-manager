@@ -19,7 +19,7 @@ fn show(handle: &AppHandle) -> tauri::Result<()> {
         WebviewUrl::App("index.html#smart-tray".into()),
     )
     .title("适窗 · 适配状态")
-    .inner_size(640.0, 420.0)
+    .inner_size(476.0, 300.0)
     .build()?;
     Ok(())
 }
