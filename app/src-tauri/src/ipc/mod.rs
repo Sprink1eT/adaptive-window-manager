@@ -8,6 +8,7 @@ pub mod auto_fit_auth;
 pub mod commands;
 pub mod error;
 pub mod settings;
+pub mod smart_tray;
 pub mod types;
 
 #[cfg(test)]

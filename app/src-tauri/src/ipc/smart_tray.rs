@@ -1,0 +1,78 @@
+//! 管理窗口只读本会话的引擎报告，不能从旧托盘开关推断授权。
+use super::auto_fit::{require_caller, MAIN_WINDOW_LABEL};
+use super::error::{IpcError, CONTRACT_VERSION};
+use serde_json::{json, Value};
+use tauri::{Emitter, EventTarget, Manager};
+use wm_win::tray_session::{self, Publisher, Reader};
+
+const INVALIDATED: &str = "ipc://smart-tray-state-invalidated";
+
+fn invalidation() -> Value {
+    json!({ "contractVersion": CONTRACT_VERSION })
+}
+
+/// 只有同进程托管引擎时才把返回端交给 run_with_session。
+/// 读端不持有 AppHandle，停止后仍可安全读取 unavailable。
+pub fn prepare_session(app: &tauri::App) -> Publisher {
+    let handle = app.handle().clone();
+    let (reader, publisher) = tray_session::channel(move || {
+        let _ = handle.emit_to(
+            EventTarget::webview_window(MAIN_WINDOW_LABEL),
+            INVALIDATED,
+            invalidation(),
+        );
+    });
+    assert!(app.manage(reader));
+    publisher
+}
+
+fn read(caller: &str, request: Value, reader: &Reader) -> Result<Value, IpcError> {
+    require_caller(caller, MAIN_WINDOW_LABEL)?;
+    if !request.as_object().is_some_and(|obj| obj.is_empty()) {
+        return Err(IpcError::invalid_argument(
+            "request",
+            "invalid_request_shape",
+        ));
+    }
+    Ok(json!({ "mode": reader.mode() }))
+}
+
+#[tauri::command]
+pub fn get_smart_tray_state(
+    window: tauri::Window,
+    request: Value,
+    reader: tauri::State<'_, Reader>,
+) -> Result<Value, IpcError> {
+    read(window.label(), request, &reader)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_main_can_read_and_only_with_empty_object() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../ui/src/ipc/fixtures/smart-tray-state-v1.json"
+        ))
+        .unwrap();
+        let (reader, publisher) = tray_session::channel(|| panic!("no engine"));
+        drop(publisher);
+        assert_eq!(fixture["event"]["name"], INVALIDATED);
+        assert_eq!(fixture["event"]["payload"], invalidation());
+        assert_eq!(fixture["caller"], MAIN_WINDOW_LABEL);
+        assert_eq!(
+            read(MAIN_WINDOW_LABEL, fixture["request"].clone(), &reader).unwrap(),
+            fixture["cases"][0]["response"]
+        );
+        for bad in [Value::Null, json!([]), json!({"mode":"global"})] {
+            assert!(read(MAIN_WINDOW_LABEL, bad.clone(), &reader).is_err());
+            let err = read("auto-fit-toast", bad, &reader).unwrap_err();
+            assert_eq!(
+                serde_json::to_value(err).unwrap()["reason"],
+                "unauthorized_caller"
+            );
+        }
+        assert!(read("auto-fit-toast", json!({}), &reader).is_err());
+    }
+}

@@ -168,6 +168,7 @@ fn run_tray(launch_mode: runtime::LaunchMode, auto_fit_authorized: bool, autosta
             ipc::commands::ipc_handshake,
             ipc::commands::list_windows,
             ipc::commands::group_availability,
+            ipc::smart_tray::get_smart_tray_state,
             ipc::commands::get_undo_state,
             ipc::commands::undo_last,
             ipc::commands::retry_undo,
@@ -186,6 +187,8 @@ fn run_tray(launch_mode: runtime::LaunchMode, auto_fit_authorized: bool, autosta
             ipc::commands::open_main_for_undo,
         ])
         .setup(move |app| {
+            // 两个入口仍然独立，管理端没有挂接引擎，不启动第二套服务。
+            drop(ipc::smart_tray::prepare_session(app));
             // 句柄就绪后立刻注入事件发射器：此后的撤销相位变化才能发给前端。
             runtime_for_setup.set_app_handle(app.handle().clone());
             // 三路退出（菜单/注册超时/初始化失败）统一走这扇防重入收敛门：

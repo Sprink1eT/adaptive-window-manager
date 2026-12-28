@@ -78,6 +78,8 @@ pub mod selection;
 #[cfg(any(windows, test))]
 pub mod smart_tray;
 
+pub mod tray_session;
+
 #[cfg(windows)]
 pub mod window_actions;
 

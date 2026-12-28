@@ -96,31 +96,9 @@ impl Opening {
     }
 }
 
-// 只用引擎已回报的状态。授权成功与某一扇窗口已经调整是两件事。
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Mode {
-    Manual,
-    Global,
-    Listed,
-    Paused,
-    Disabled,
-}
+pub(crate) use crate::tray_session::Mode;
 
 impl Mode {
-    pub fn from_state(active: bool, all: bool, enabled: bool, empty: bool) -> Self {
-        if !active && (all || !empty) {
-            Self::Paused
-        } else if all {
-            Self::Global
-        } else if enabled {
-            Self::Listed
-        } else if empty {
-            Self::Manual
-        } else {
-            Self::Disabled
-        }
-    }
-
     pub fn lines(self, current: Option<&Opening>) -> [&str; 3] {
         if let Some(r) = current {
             return [&r.app, &r.result, &r.comparison];

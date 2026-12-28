@@ -25,4 +25,23 @@ mod trials;
 mod ui;
 
 #[cfg(windows)]
-pub use ui::run;
+pub use ui::{run, run_with_session};
+
+#[cfg(windows)]
+impl crate::tray_session::Publisher {
+    fn observe(&self, notice: &engine::Notice) {
+        match notice {
+            engine::Notice::State(rows, active, all, reset) => {
+                let mode = recent::Mode::from_state(
+                    *active,
+                    *all,
+                    rows.iter().any(|r| r.enabled),
+                    rows.is_empty(),
+                );
+                self.publish(Some(mode), *reset);
+            }
+            engine::Notice::Stopped => self.publish(None, false),
+            _ => {}
+        }
+    }
+}
