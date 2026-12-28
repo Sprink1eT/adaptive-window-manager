@@ -1,0 +1,22 @@
+{
+  "contract_version": "1.0.0",
+  "profile": "smart-tray-state-v1",
+  "status": "contract_defined_not_registered",
+  "caller": "main",
+  "command": "get_smart_tray_state",
+  "request": {},
+  "event": {
+    "name": "ipc://smart-tray-state-invalidated",
+    "payload": { "contractVersion": "1.0.0" }
+  },
+  "cases": [
+    { "source": null, "response": { "mode": "unavailable" } },
+    { "source": { "active": true, "all": false, "rows": [] }, "response": { "mode": "manual" } },
+    { "source": { "active": true, "all": true, "rows": [] }, "response": { "mode": "global" } },
+    { "source": { "active": true, "all": true, "rows": [false] }, "response": { "mode": "global" } },
+    { "source": { "active": false, "all": true, "rows": [] }, "response": { "mode": "paused" } },
+    { "source": { "active": false, "all": false, "rows": [true] }, "response": { "mode": "paused" } },
+    { "source": { "active": true, "all": false, "rows": [false, true] }, "response": { "mode": "listed" } },
+    { "source": { "active": true, "all": false, "rows": [false] }, "response": { "mode": "disabled" } }
+  ]
+}
