@@ -25,7 +25,7 @@ mod trials;
 mod ui;
 
 #[cfg(windows)]
-pub use ui::{run, run_with_session};
+pub use ui::{run, run_with_session, run_with_status};
 
 #[cfg(windows)]
 impl crate::tray_session::Publisher {

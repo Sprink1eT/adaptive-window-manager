@@ -4,6 +4,8 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+#[cfg(windows)]
+mod smart_tray_host;
 mod startup;
 use startup::Entry;
 use tauri::RunEvent;
@@ -28,12 +30,12 @@ fn verify_pm_v2_at_startup() -> wm_core::dpi::DpiInitReport {
     }
 }
 fn main() {
-    // 智能托盘自行核验 PMv2 和持有互斥量。返回后不能再进入 Tauri 的启动流程。
+    // 智能托盘使用自己的只读管理宿主，不进入普通托盘的运行时。
     let args: Vec<String> = std::env::args().collect();
     match startup::entry(&args) {
         Entry::Tauri => {}
         #[cfg(windows)]
-        Entry::SmartTray => return wm_win::smart_tray::run(),
+        Entry::SmartTray => return smart_tray_host::run(),
         #[cfg(windows)]
         Entry::SelectionCheck => {
             // 显式、有界验收不启动托盘或存储。

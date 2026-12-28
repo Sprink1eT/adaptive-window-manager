@@ -78,3 +78,51 @@ describe("主窗启动", () => {
     expect(document.body.textContent).not.toContain("raw details");
   });
 });
+
+describe("智能托盘独立管理页", () => {
+  it("主窗先握手再订阅与读取，失效后以最新读取为准，不启动旧托盘命令", async () => {
+    window.history.replaceState(null, "", "/index.html#smart-tray");
+    const fixture = (await import("./ipc/fixtures/smart-tray-state-v1.json")).default;
+    let finish!: (value: unknown) => void;
+    const first = new Promise((resolve) => { finish = resolve; });
+    const latest = fixture.cases.find(c => c.response.mode === "paused")!.response;
+    const reads = vi.fn().mockReturnValueOnce(first).mockResolvedValue(latest);
+    vi.mocked(invoke).mockImplementation(async <T,>(cmd: string) => {
+      if (cmd === "ipc_handshake") return { contractVersion: "1.0.0", compatible: true } as T;
+      return reads();
+    });
+    await start();
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(invoke).mock.calls[0][0]).toBe("ipc_handshake");
+    expect(invoke).toHaveBeenLastCalledWith(fixture.command, { request: fixture.request });
+    expect(vi.mocked(listen).mock.invocationCallOrder.at(-1)!).toBeLessThan(
+      vi.mocked(invoke).mock.invocationCallOrder[1],
+    );
+    const [name, handler, options] = vi.mocked(listen).mock.calls.at(-1)!;
+    expect(name).toBe(fixture.event.name);
+    expect(options?.target).toEqual({ kind: "WebviewWindow", label: "main" });
+    await act(async () => handler({ event: name, id: 1, payload: fixture.event.payload }));
+    expect(screen.getByText("自动适配已暂停")).toBeTruthy();
+    await act(async () => finish({ mode: "global" }));
+    expect(screen.getByText("自动适配已暂停")).toBeTruthy();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      await act(async () => handler({ event: name, id: 2, payload: { contractVersion: "bad" } }));
+      expect(screen.getByText("未连接")).toBeTruthy();
+      expect(warn).toHaveBeenCalledWith("IPC 事件契约违规", expect.objectContaining({ eventName: name }));
+      expect(reads).toHaveBeenCalledTimes(2);
+    } finally { warn.mockRestore(); }
+  });
+
+  it("未知状态不推断为开启，允许手动重试", async () => {
+    window.history.replaceState(null, "", "/index.html#smart-tray");
+    vi.mocked(invoke)
+      .mockResolvedValueOnce({ contractVersion: "1.0.0", compatible: true })
+      .mockResolvedValueOnce({ mode: "unknown" })
+      .mockResolvedValueOnce({ mode: "global" });
+    await start();
+    expect(screen.getByText("未连接")).toBeTruthy();
+    await act(async () => screen.getByRole("button", { name: "重新连接" }).click());
+    expect(screen.getByText("已开启，等待新窗口")).toBeTruthy();
+  });
+});

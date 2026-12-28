@@ -8,7 +8,15 @@ pub(super) enum Source {
 }
 
 thread_local! {
+    static STATUS_PAGE: RefCell<Option<Box<dyn Fn()>>> = const { RefCell::new(None) };
     static PENDING: Cell<Option<(Instant, Source)>> = const { Cell::new(None) };
+}
+
+/// 回调只在菜单所属的原生 UI 线程上注册和触发，独立入口没有管理页。
+pub fn run_with_status(publisher: crate::tray_session::Publisher, show: impl Fn() + 'static) {
+    STATUS_PAGE.replace(Some(Box::new(show)));
+    super::run_with_session(Some(publisher));
+    STATUS_PAGE.take();
 }
 
 pub(super) fn cancel() {
@@ -60,7 +68,9 @@ pub(super) unsafe fn show(hwnd: HWND, source: Source, ready: bool, actions: Vec<
         }
         menu::exceptions(actions)
     } else {
-        ROWS.with_borrow(|rows| menu::items(rows, ACTIVE.get(), ready, BROAD.get(), actions))
+        let items =
+            ROWS.with_borrow(|rows| menu::items(rows, ACTIVE.get(), ready, BROAD.get(), actions));
+        menu::with_status(items, STATUS_PAGE.with_borrow(Option::is_some))
     };
     let labels: Vec<_> = items.iter().map(|(label, _)| label).collect();
     let picked = modal::show(Some(hwnd), || {
@@ -79,6 +89,11 @@ pub(super) unsafe fn show(hwnd: HWND, source: Source, ready: bool, actions: Vec<
         }
         Some(Action::Scope(_)) => {}
         Some(Action::Manage) => tray::show(hwnd),
+        Some(Action::Status) => STATUS_PAGE.with_borrow(|page| {
+            if let Some(show) = page {
+                show();
+            }
+        }),
         Some(Action::Toggle) => command(hwnd, TOGGLE),
         Some(Action::Exit) => command(hwnd, EXIT),
         Some(Action::Exception(action)) => send(|c| c.exception(action)),

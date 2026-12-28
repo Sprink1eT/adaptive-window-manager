@@ -595,3 +595,21 @@ body[data-view="toast"] .toast-stack:has(> :nth-child(2)) .toast-card {
   border-style: solid;
   border-color: var(--color-accent);
 }
+
+/* 智能托盘的只读状态页。双眼和取景框随系统前景色变化，静止时无动画。 */
+.tray-state { display: flex; align-items: center; gap: var(--space-md); }
+.tray-state svg { flex: none; fill: currentColor; }
+.tray-eyes, .tray-finder {
+  fill: none;
+  stroke: var(--color-surface);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.tray-eyes { stroke-width: 5; }
+.tray-finder { stroke-width: 2; }
+.tray-state h2 { margin: 0; font-size: var(--font-size-title); line-height: var(--line-height-title); }
+.tray-kicker { color: var(--color-text-secondary); font-size: var(--font-size-caption); margin-bottom: var(--space-xs); }
+@media (forced-colors: active) {
+  .tray-state svg { forced-color-adjust: none; color: CanvasText; }
+  .tray-eyes, .tray-finder { stroke: Canvas; }
+}

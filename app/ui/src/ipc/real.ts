@@ -6,7 +6,7 @@ import { listen } from "@tauri-apps/api/event";
 
 import type { IpcClient, Unsubscribe } from "./client";
 import { invalidResponseError, toIpcError } from "./errors";
-import { ContractViolationError } from "./primitives";
+import { ContractViolationError, enumOf, fail, recordOf } from "./primitives";
 import { CONTRACT_VERSION, IPC_EVENTS } from "./types";
 import type {
   AbandonUndoResponse,
@@ -97,6 +97,9 @@ async function subscribe<T>(
   };
 }
 
+const trayModes = ["unavailable", "manual", "global", "listed", "disabled", "paused"] as const;
+export type TrayMode = typeof trayModes[number];
+
 export class TauriIpcClient implements IpcClient {
   private readonly violationHandlers = new Set<
     (violation: ContractViolation) => void
@@ -120,6 +123,31 @@ export class TauriIpcClient implements IpcClient {
       this.violationHandlers.delete(handler);
     };
   }
+  readTrayMode(): Promise<TrayMode> {
+    return call("get_smart_tray_state", {}, (value) => {
+      const status = recordOf(value, "response");
+      if (Object.keys(status).length !== 1) fail("response");
+      return enumOf(status.mode, "response.mode", trayModes);
+    });
+  }
+
+  async watchTrayMode(refresh: () => void, invalid: () => void): Promise<Unsubscribe> {
+    const eventName = "ipc://smart-tray-state-invalidated";
+    return listen(eventName, ({ payload }) => {
+      const version = payload && typeof payload === "object" && "contractVersion" in payload
+        ? payload.contractVersion : undefined;
+      if (version !== CONTRACT_VERSION || Object.keys(payload ?? {}).length !== 1) {
+        invalid();
+        this.notifyViolation({
+          eventName, field: version === CONTRACT_VERSION ? "event" : "event.contractVersion",
+          reasonCode: version === CONTRACT_VERSION ? "invalid_payload" : "incompatible_version",
+        });
+        return;
+      }
+      refresh();
+    }, { target: { kind: "WebviewWindow", label: "main" } });
+  }
+
   async handshake(request: HandshakeRequest): Promise<HandshakeResponse> {
     const response = await call("ipc_handshake", request, parseHandshakeResponse);
     if (!response.compatible || !isContractCompatible(response.contractVersion, CONTRACT_VERSION)) {

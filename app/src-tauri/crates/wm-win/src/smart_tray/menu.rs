@@ -32,6 +32,7 @@ impl<W> Row<W> {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Action<W> {
     Manage,
+    Status,
     Exception(Exception),
     Trial(String, W),
     Toggle,
@@ -111,6 +112,17 @@ pub fn items<W: Copy>(
     menu
 }
 
+// 只给持有同一引擎的宿主增加只读入口，旧示例和首页例外菜单原样保留。
+pub fn with_status<W>(
+    mut items: Vec<(String, Action<W>)>,
+    hosted: bool,
+) -> Vec<(String, Action<W>)> {
+    if hosted {
+        items.insert(1, ("查看适配状态".into(), Action::Status));
+    }
+    items
+}
+
 // 菜单也会派发暂停、选项变更等消息，过期的选择不能反向切换授权。
 pub fn picked<W>(
     items: Vec<(String, Action<W>)>,
@@ -119,7 +131,7 @@ pub fn picked<W>(
 ) -> Option<Action<W>> {
     let (_, action) = items.into_iter().nth(index?)?;
     match action {
-        Action::Manage | Action::Exit => Some(action),
+        Action::Manage | Action::Status | Action::Exit => Some(action),
         _ if !unchanged => None,
         _ => Some(action),
     }
@@ -128,6 +140,15 @@ pub fn picked<W>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn status_is_host_only_and_stays_read_only_after_a_change() {
+        let tray = || items::<u32>(&[], false, false, true, vec![]);
+        assert_eq!(with_status(tray(), false), tray());
+        let hosted = with_status(tray(), true);
+        assert_eq!(hosted[1].0, "查看适配状态");
+        assert_eq!(picked(hosted, Some(1), false), Some(Action::Status));
+    }
 
     fn row(key: &str, name: &str, id: u32) -> Row<u32> {
         Row {

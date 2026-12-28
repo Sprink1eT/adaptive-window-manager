@@ -2,7 +2,7 @@ import { StrictMode, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
 import { ToastHost } from "./auto-fit/ToastHost";
-import { CONTRACT_VERSION, MockIpcClient, createIpcClient } from "./ipc";
+import { CONTRACT_VERSION, MockIpcClient, TauriIpcClient, createIpcClient } from "./ipc";
 import {
   AUTO_FIT_TOAST_LABEL,
   TauriAutoFitMainClient,
@@ -48,6 +48,11 @@ async function startInTauri(): Promise<void> {
     await client.handshake({ requestedContractVersion: CONTRACT_VERSION });
   } catch {
     mount(<p className="app-shell" role="alert">无法连接适窗后台，请重启适窗。</p>);
+    return;
+  }
+  if (window.location.hash === "#smart-tray" && client instanceof TauriIpcClient) {
+    const { TrayStatus } = await import("./TrayStatus");
+    mount(<TrayStatus client={client} />);
     return;
   }
   const welcome = window.location.hash === "#welcome";

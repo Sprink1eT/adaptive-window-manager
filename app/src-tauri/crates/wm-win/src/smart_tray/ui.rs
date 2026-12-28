@@ -7,6 +7,7 @@ mod options;
 mod paint;
 mod popup;
 mod surface;
+pub use popup::run_with_status;
 
 use super::{
     engine::{Controller, Notice, Row, Trial},
