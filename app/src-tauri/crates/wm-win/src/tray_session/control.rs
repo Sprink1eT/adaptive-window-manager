@@ -21,17 +21,23 @@ pub(crate) enum Action {
     Pause,
     Resume,
     Grant,
+    Remember,
+    ForgetGrant,
     Revoke,
     Exceptions,
+    Exclusions,
 }
 
 impl Action {
     pub fn needs_confirmation(self) -> bool {
-        matches!(self, Self::Resume | Self::Grant)
+        matches!(self, Self::Resume | Self::Grant | Self::Remember)
     }
 
     pub fn changes_scope(self) -> bool {
-        matches!(self, Self::Pause | Self::Grant | Self::Revoke)
+        matches!(
+            self,
+            Self::Pause | Self::Grant | Self::Revoke | Self::Remember | Self::ForgetGrant
+        )
     }
 }
 
@@ -82,9 +88,18 @@ impl Request {
     }
 
     pub fn valid(&self, generation: u64, mode: Mode, busy: bool) -> Result<(), &'static str> {
+        self.current(generation)?;
+        if busy || self.before != mode {
+            return Err("conflict");
+        }
+        Ok(())
+    }
+
+    // 引擎串行执行，写库期间只有外部代次、页面和连接的存活状态会变化。
+    pub fn current(&self, generation: u64) -> Result<(), &'static str> {
         if !self.live.load(Ordering::Acquire) || !self.connected.load(Ordering::Acquire) {
             Err("unavailable")
-        } else if busy || self.before != mode || self.generation != generation {
+        } else if self.generation != generation {
             Err("conflict")
         } else {
             Ok(())
@@ -94,8 +109,9 @@ impl Request {
     pub fn scope_matches(&self, broad: bool) -> bool {
         match self.action {
             Action::Resume => self.confirmed_scope == Some(broad),
+            Action::Remember => self.confirmed_scope == Some(broad),
             Action::Grant => !broad && self.confirmed_scope == Some(false),
-            Action::Revoke | Action::Exceptions => broad,
+            Action::ForgetGrant | Action::Revoke | Action::Exceptions => broad,
             _ => true,
         }
     }
@@ -142,12 +158,32 @@ impl Reader {
         self.request(live, |mode| mode.action(paused))
     }
 
+    pub fn request_memory(
+        &self,
+        enable: bool,
+        live: Arc<AtomicBool>,
+    ) -> Result<mpsc::Receiver<&'static str>, &'static str> {
+        self.request(live, |mode| match (enable, mode) {
+            (true, Mode::Paused) => None,
+            (true, _) => Some(Action::Remember),
+            (false, Mode::Paused | Mode::Global) => Some(Action::ForgetGrant),
+            _ => None,
+        })
+    }
+
     pub fn request_global(
         &self,
         enabled: bool,
         live: Arc<AtomicBool>,
     ) -> Result<mpsc::Receiver<&'static str>, &'static str> {
         self.request(live, |mode| mode.global(enabled))
+    }
+
+    pub fn request_exclusions(
+        &self,
+        live: Arc<AtomicBool>,
+    ) -> Result<mpsc::Receiver<&'static str>, &'static str> {
+        self.request(live, |_| Some(Action::Exclusions))
     }
 
     pub fn request_exceptions(
@@ -171,16 +207,23 @@ impl Reader {
             return Err("conflict");
         }
         let generation = binding.generation.load(Ordering::Acquire);
-        let before = self
+        let (before, remembered) = self
             .mode
             .lock()
             .ok()
             .and_then(|m| *m)
             .ok_or("unavailable")?;
-        if !live.load(Ordering::Acquire) {
+        if !live.load(Ordering::Acquire)
+            || (remembered && !matches!(before, Mode::Global | Mode::Paused))
+        {
             return Err("unavailable");
         }
         let action = decide(before).ok_or("conflict")?;
+        if (remembered && matches!(action, Action::Remember | Action::Revoke | Action::Grant))
+            || (!remembered && action == Action::ForgetGrant)
+        {
+            return Err("conflict");
+        }
         // 唤醒是异步投递。接收方拿到同一把锁后才能取出请求。
         if !(binding.wake)() {
             return Err("unavailable");
@@ -212,6 +255,83 @@ impl Reader {
 mod tests {
     use super::*;
     use crate::tray_session::channel;
+
+    #[test]
+    fn exclusions_can_restore_in_every_trusted_mode_and_share_the_request_slot() {
+        let (reader, publisher) = channel(|| {});
+        let route = &publisher.route;
+        route.attach(Arc::default(), || true);
+        let live = Arc::new(AtomicBool::new(true));
+        assert_eq!(
+            reader.request_exclusions(live.clone()).unwrap_err(),
+            "unavailable"
+        );
+        publisher.publish_policy(Some((Mode::Manual, true)), false);
+        assert_eq!(
+            reader.request_exclusions(live.clone()).unwrap_err(),
+            "unavailable"
+        );
+        for mode in [
+            Mode::Manual,
+            Mode::Disabled,
+            Mode::Listed,
+            Mode::Paused,
+            Mode::Global,
+        ] {
+            publisher.publish(Some(mode), false);
+            let result = reader.request_exclusions(live.clone()).unwrap();
+            let req = route.take().unwrap();
+            assert_eq!(req.action, Action::Exclusions);
+            assert!(req.scope_matches(false));
+            assert_eq!(
+                reader.request_exclusions(live.clone()).unwrap_err(),
+                "conflict"
+            );
+            req.finish("empty");
+            assert_eq!(result.recv().unwrap(), "empty");
+        }
+    }
+
+    #[test]
+    fn remembered_permission_requires_distinct_confirmation_and_supports_paused_revocation() {
+        let (tx, rx) = mpsc::channel();
+        let (reader, publisher) = channel(move || tx.send(()).unwrap());
+        let route = &publisher.route;
+        route.attach(Arc::default(), || true);
+        let live = Arc::new(AtomicBool::new(true));
+        publisher.publish(Some(Mode::Global), false);
+        assert_eq!(reader.policy(), ("global", "off"));
+        let response = reader.request_memory(true, live.clone()).unwrap();
+        let mut req = route.take().unwrap();
+        assert!(req.action.needs_confirmation());
+        assert!(!req.scope_matches(true));
+        req.confirmed_scope = Some(true);
+        assert!(req.scope_matches(true));
+        assert!(!req.scope_matches(false));
+        req.finish("settled");
+        assert_eq!(response.recv().unwrap(), "settled");
+        publisher.publish_policy(Some((Mode::Global, true)), false);
+        assert_eq!(reader.policy(), ("global", "active"));
+        assert_eq!(rx.try_iter().count(), 2);
+        assert_eq!(
+            reader.request_global(false, live.clone()).unwrap_err(),
+            "conflict"
+        );
+        publisher.publish_policy(Some((Mode::Paused, true)), false);
+        assert_eq!(reader.policy(), ("paused", "paused"));
+        assert_eq!(
+            reader.request_memory(true, live.clone()).unwrap_err(),
+            "conflict"
+        );
+        let _reply = reader.request_memory(false, live).unwrap();
+        let req = route.take().unwrap();
+        assert_eq!(req.action, Action::ForgetGrant);
+        assert!(!req.action.needs_confirmation());
+        assert!(req.scope_matches(true));
+        assert!(!req.scope_matches(false));
+        publisher.publish(None, false);
+        assert_eq!(reader.policy(), ("unavailable", "unknown"));
+    }
 
     #[test]
     fn global_requests_cannot_resume_and_a_grant_needs_native_confirmation() {

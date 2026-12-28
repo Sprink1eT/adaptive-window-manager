@@ -14,7 +14,11 @@ impl Controller {
     }
 
     pub fn manage(&self, mut request: Request, choice: Option<Exception>) {
-        if matches!(request.action, Action::Check | Action::Exceptions) && choice.is_none() {
+        if matches!(
+            request.action,
+            Action::Check | Action::Exceptions | Action::Exclusions
+        ) && choice.is_none()
+        {
             let _ = self.tx.send(Message::Manage(request, None));
         } else {
             request.generation = request.generation.wrapping_add(1);
@@ -28,7 +32,9 @@ impl State {
         let mode = Mode::from_state(
             !self.paused,
             self.scope.approved,
-            self.layouts.iter().any(|r| r.enabled),
+            self.layouts
+                .iter()
+                .any(|r| r.enabled && !self.memory.skips(&r.key)),
             self.layouts.is_empty(),
         );
         request.valid(
@@ -45,7 +51,7 @@ impl State {
         request: Request,
         choice: Option<Exception>,
     ) -> Result<(), &'static str> {
-        if request.action == Action::Exceptions && choice.is_none() {
+        if matches!(request.action, Action::Exceptions | Action::Exclusions) && choice.is_none() {
             match self.available(&request) {
                 Ok(actions) if actions.is_empty() => request.finish("empty"),
                 Ok(actions) => (self.notify)(Notice::ManagementMenu(
@@ -65,7 +71,13 @@ impl State {
             Some(action) => self.apply_exception(&request, action),
             None => self.apply_management(&request).map(|_| "settled"),
         };
-        request.finish(outcome.unwrap_or_else(|error| error));
+        match outcome {
+            Ok(code) | Err(code @ ("conflict" | "unavailable")) => request.finish(code),
+            Err(problem) => {
+                request.finish("unavailable");
+                return Err(problem);
+            }
+        }
         Ok(())
     }
 
@@ -73,23 +85,27 @@ impl State {
         self.check(request)?;
         match request.action {
             Action::Check => return Ok(()),
-            Action::Exceptions => return Err("conflict"),
+            Action::Exceptions | Action::Exclusions => return Err("conflict"),
             Action::Grant => {
+                self.memory.ready()?;
                 self.start().map_err(|_| "unavailable")?;
                 self.check(request)?;
                 self.scope.approved = true;
             }
-            Action::Revoke => self.scope.approved = false,
-            Action::Pause => {
-                self.trials.clear();
-                self.paused = true;
+            Action::Remember => return self.remember(|g| request.current(g)),
+            Action::Revoke | Action::ForgetGrant => {
+                if self.memory.remembered() != (request.action == Action::ForgetGrant) {
+                    return Err("conflict");
+                }
+                return self.end_global();
             }
+            Action::Pause => return self.pause_all(),
             Action::Resume => {
+                self.memory.ready()?;
                 if self.scope.approved || self.layouts.iter().any(|r| r.enabled) {
                     self.start().map_err(|_| "unavailable")?;
                 }
-                self.check(request)?;
-                self.paused = false;
+                return self.restore_grant(|g| request.current(g));
             }
         }
         // refresh 同步发布新模式后才允许上层应答。
@@ -114,7 +130,19 @@ pub(super) fn visible_apps(root: &std::path::Path) -> Result<impl Fn(&str) -> bo
 impl State {
     fn available(&self, request: &Request) -> Result<Vec<Exception>, &'static str> {
         self.check(request)?;
-        let actions = self.scope.actions(&self.layouts, visible_apps(&self.root)?);
+        let actions = if request.action == Action::Exclusions {
+            self.memory.ready().map_err(|_| "unavailable")?;
+            let windows = super::target::verified_choices(&self.root)?;
+            let public = visible_apps(&self.root)?;
+            self.scope.exclusions(
+                &self.layouts,
+                &windows.iter().map(|w| &w.layout).collect::<Vec<_>>(),
+                public,
+                |key| self.memory.excluded(key),
+            )
+        } else {
+            self.scope.actions(&self.layouts, visible_apps(&self.root)?)
+        };
         self.check(request)?;
         Ok(actions)
     }
@@ -125,8 +153,21 @@ impl State {
         action: Exception,
     ) -> Result<&'static str, &'static str> {
         // 只接收原生菜单快照里的项。重读隐私名单与判断版本后才能提交。
-        if request.action != Action::Exceptions || !self.available(request)?.contains(&action) {
+        if !matches!(request.action, Action::Exceptions | Action::Exclusions)
+            || !self.available(request)?.contains(&action)
+        {
             return Err("conflict");
+        }
+        if request.action == Action::Exclusions {
+            if !action.restore && (self.paused || !self.scope.approved) {
+                return Err("conflict");
+            }
+            self.change_exclusion(&action.key, action.restore, |g| request.current(g))?;
+            return Ok(if action.restore {
+                "restored"
+            } else {
+                "excluded"
+            });
         }
         let result = if action.restore {
             "restored"
@@ -140,7 +181,11 @@ impl State {
 
     // 原生首页在仅列表暂停时允许另行确认同时恢复。管理页不复用这项隐含恢复。
     pub(super) fn change_global(&mut self, yes: bool) -> Result<(), &'static str> {
-        if yes {
+        if !yes {
+            return self.end_global();
+        }
+        self.memory.ready()?;
+        if !self.scope.approved {
             let current = |state: &Self| {
                 state.pending.is_none()
                     && state.generation.load(Ordering::Acquire) == state.accepted

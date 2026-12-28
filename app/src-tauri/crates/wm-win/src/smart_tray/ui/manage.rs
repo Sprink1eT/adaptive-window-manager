@@ -84,7 +84,9 @@ unsafe fn confirm(hwnd: HWND, request: &mut Request) -> Result<(), &'static str>
         .map_err(|_| "unavailable")?;
         PROMPT.replace(Some((owner, request.page())));
         let answer = validate(request).and_then(|_| {
-            if request.action == Action::Grant {
+            if request.action == Action::Remember {
+                modal::remember_question(hwnd, owner)
+            } else if request.action == Action::Grant {
                 modal::global_question(hwnd, Some(owner))
             } else {
                 modal::resume_question(hwnd, Some(owner))
@@ -167,7 +169,24 @@ pub(super) unsafe fn exceptions(
         request.finish("conflict");
         return;
     }
-    let items = menu::exceptions::<()>(actions);
+    let items = if request.action == Action::Exclusions {
+        actions
+            .into_iter()
+            .map(|action| {
+                let verb = if action.restore {
+                    "取消始终跳过"
+                } else {
+                    "始终跳过"
+                };
+                (
+                    format!("{verb}    {}", action.name),
+                    menu::Action::Exception(action),
+                )
+            })
+            .collect()
+    } else {
+        menu::exceptions::<()>(actions)
+    };
     let labels: Vec<_> = items.iter().map(|(label, _)| label).collect();
     MENU.replace(Some(request.page()));
     let picked = modal::show(Some(hwnd), || tray::try_choose(hwnd, &labels));

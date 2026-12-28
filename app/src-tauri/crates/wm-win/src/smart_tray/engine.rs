@@ -45,7 +45,7 @@ pub enum Notice {
     ),
     ScopeSeen(u64),
     ExceptionStatus(&'static str),
-    State(Vec<Row>, bool, bool, bool, u64),
+    State(Vec<Row>, bool, bool, bool, u64, Option<bool>),
     TrialQuestion(String),
     TrialStatus(&'static str),
     Automatic(Weak<Opening>),
@@ -138,6 +138,8 @@ pub struct Controller {
 impl Controller {
     pub fn new(
         watched_pid: u32,
+        hosted: bool,
+        hotkeys: bool,
         notify: impl Fn(Notice) + Send + 'static,
     ) -> Result<(Self, thread::JoinHandle<()>), &'static str> {
         let root = std::env::var_os("LOCALAPPDATA")
@@ -162,7 +164,9 @@ impl Controller {
                         return;
                     }
                 };
+                let memory = memory::Memory::load(&root, hosted, &layouts);
                 let mut state = State {
+                    memory,
                     root,
                     path,
                     paused: !layouts.is_empty(),
@@ -181,7 +185,7 @@ impl Controller {
                     pending: None,
                     accepted: 0,
                 };
-                state.report(true);
+                state.load_permissions(hotkeys);
                 while let Ok(event) = rx.recv() {
                     if matches!(event, Message::Stop) {
                         break;
@@ -282,6 +286,7 @@ enum Pending {
 }
 
 struct State {
+    memory: memory::Memory,
     root: PathBuf,
     path: PathBuf,
     layouts: Vec<Rule>,
@@ -337,11 +342,12 @@ impl State {
             .layouts
             .iter()
             .map(|r| {
-                let button = self.trials.button(r, self.paused);
+                let blocked = self.memory.skips(&r.key);
+                let button = self.trials.button(r, self.paused || blocked);
                 Row {
                     key: r.key.clone(),
                     approved_size: self.trials.approved(&r.key).map_or(r.size, |t| t.rule.size),
-                    enabled: r.enabled,
+                    enabled: r.enabled && !blocked,
                     button,
                     name: r.name.clone(),
                     trial_size: self.trial_size(button.choice),
@@ -354,6 +360,7 @@ impl State {
             self.scope.approved,
             reset,
             self.accepted,
+            self.memory.status(self.paused),
         ));
     }
 
@@ -386,10 +393,12 @@ impl State {
     }
 
     fn replace(&mut self, rows: Vec<Rule>, key: &str) -> Result<(), &'static str> {
+        self.memory.allow_rule(key)?;
         if !self.paused && rows.iter().any(|r| r.enabled) {
             self.start()?;
         }
         rules::save(&self.path, &rows)?;
+        self.memory.confirmed(key);
         self.trials.reset(key);
         self.layouts = rows;
         self.refresh();
@@ -414,7 +423,7 @@ impl State {
             self.active.extend(
                 self.layouts
                     .iter()
-                    .filter(|r| r.enabled)
+                    .filter(|r| r.enabled && !self.memory.skips(&r.key))
                     .map(|r| (r.key.clone(), now)),
             );
         }
@@ -529,11 +538,7 @@ impl State {
                 (self.notify)(Notice::Saved);
             }
             Message::All(yes) => self.change_global(yes)?,
-            Message::Pause => {
-                self.trials.clear();
-                self.paused = true;
-                self.refresh();
-            }
+            Message::Pause => self.pause_all()?,
             Message::Resume(consent) => self.resume(consent)?,
             Message::Toggle(key, enabled) => {
                 let mut rows = self.layouts.clone();
@@ -578,4 +583,5 @@ impl State {
 mod adjust;
 mod confirm;
 mod manage;
+mod memory;
 mod resume;
