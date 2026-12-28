@@ -31,6 +31,37 @@ pub(super) fn show<T: Default>(hwnd: Option<HWND>, open: impl FnOnce() -> T) -> 
     })
 }
 
+pub(super) unsafe fn toggle(hwnd: HWND) {
+    use super::{key_page, send, Controller, ACTIVE, BROAD, CONTROL, REQUEST, SHOWN, STOPPING};
+
+    if ACTIVE.get() {
+        send(Controller::pause);
+    } else if !REQUEST.get() {
+        let Some(consent) = CONTROL.with_borrow(|c| c.as_ref().map(|c| c.consent(SHOWN.get())))
+        else {
+            return;
+        };
+        if !consent.current() {
+            send(Controller::sync_scope);
+            return;
+        }
+        let prompt = if BROAD.get() {
+            "恢复对所有合格新窗口的智能适配？单独授权继续优先，已停用和本次移除的应用仍会跳过。"
+        } else {
+            "恢复列表中已启用应用的新窗口智能适配？已停用的应用保持停用。"
+        };
+        if question(hwnd, prompt)
+            && consent.current()
+            && !STOPPING.get()
+            && !ACTIVE.get()
+            && !REQUEST.get()
+            && key_page::available()
+        {
+            send(|c| c.resume(consent));
+        }
+    }
+}
+
 pub(super) unsafe fn question(hwnd: HWND, text: &str) -> bool {
     // 确认框不禁用面板，保留暂停和撤回授权入口。
     show(Some(hwnd), || {

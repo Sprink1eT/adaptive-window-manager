@@ -1,6 +1,7 @@
 //! 消息线程只投递命令。匹配、文件和窗口操作都在一个工作线程内串行，撤销按窗口代次区分。
 use super::{
     recent::{Opening, Recent},
+    resume::{Changes, Consent},
     rules::{self, Rule},
     scope::{Exception, Scope},
     target::{self, current, foreground, Target},
@@ -38,7 +39,7 @@ pub type Row = super::menu::Row<ObservedWindow>;
 pub enum Notice {
     Menu(Instant, u64, Vec<Exception>),
     ExceptionStatus(&'static str),
-    State(Vec<Row>, bool, bool, bool),
+    State(Vec<Row>, bool, bool, bool, u64),
     TrialQuestion(String),
     TrialStatus(&'static str),
     Automatic(Weak<Opening>),
@@ -77,7 +78,9 @@ enum Message {
     Select(usize),
     Confirm(bool),
     Undo(usize),
-    Enable(bool),
+    SyncScope,
+    Pause,
+    Resume(Consent),
     All(bool),
     Forget(String),
     Stop,
@@ -121,6 +124,7 @@ impl ObservationSink for Sink {
 }
 
 pub struct Controller {
+    changes: Changes,
     tx: Sender<Message>,
     generation: Arc<AtomicU64>,
 }
@@ -136,6 +140,7 @@ impl Controller {
         let path = root.join("AdaptiveWM").join("smart-apps-v1.json");
         let (tx, rx) = mpsc::channel();
         let control = Self {
+            changes: Changes::default(),
             tx: tx.clone(),
             generation: Arc::new(AtomicU64::new(0)),
         };
@@ -199,7 +204,13 @@ impl Controller {
     }
     fn send(&self, msg: Message) {
         // 排队中的事件不能越过取消、暂停或重新授权。
-        self.generation.fetch_add(1, Ordering::AcqRel);
+        let sequence = self
+            .generation
+            .fetch_add(1, Ordering::AcqRel)
+            .wrapping_add(1);
+        if msg.changes_scope() {
+            self.changes.invalidate(sequence);
+        }
         let _ = self.tx.send(msg);
     }
     pub fn menu(&self, at: Instant) {
@@ -238,9 +249,6 @@ impl Controller {
     }
     pub fn undo(&self, raw: usize) {
         self.send(Message::Undo(raw));
-    }
-    pub fn enable(&self, yes: bool) {
-        self.send(Message::Enable(yes));
     }
     pub fn all(&self, yes: bool) {
         self.send(Message::All(yes));
@@ -351,6 +359,7 @@ impl State {
             !self.paused,
             self.scope.approved,
             reset,
+            self.accepted,
         ));
     }
 
@@ -431,6 +440,10 @@ impl State {
     fn dispatch(&mut self, msg: Message) -> Result<(), &'static str> {
         match msg {
             Message::New(n) => return self.opened(n),
+            Message::SyncScope => {
+                self.report(false);
+                return Ok(());
+            }
             Message::Menu(at, asked) => {
                 if asked == self.accepted && self.pending.is_none() {
                     let actions = self.scope.actions(&self.layouts, public_apps(&self.root));
@@ -535,16 +548,12 @@ impl State {
                 self.scope.approved = yes;
                 self.refresh();
             }
-            Message::Enable(yes) => {
-                if yes && (self.scope.approved || self.layouts.iter().any(|r| r.enabled)) {
-                    self.start()?;
-                }
-                if !yes {
-                    self.trials.clear();
-                }
-                self.paused = !yes;
+            Message::Pause => {
+                self.trials.clear();
+                self.paused = true;
                 self.refresh();
             }
+            Message::Resume(consent) => self.resume(consent)?,
             Message::Toggle(key, enabled) => {
                 let mut rows = self.layouts.clone();
                 if let Some(row) = rows.iter_mut().find(|r| r.key == key) {
@@ -587,3 +596,4 @@ impl State {
 
 mod adjust;
 mod confirm;
+mod resume;

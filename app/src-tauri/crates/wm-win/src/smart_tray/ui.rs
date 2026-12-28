@@ -77,6 +77,7 @@ thread_local! {
     static ROWS:RefCell<Vec<Row>>=const{RefCell::new(Vec::new())};
     static REBUILDING:Cell<bool>=const{Cell::new(false)};
     static BROAD:Cell<bool>=const{Cell::new(false)};
+    static SHOWN:Cell<u64>=const{Cell::new(0)};
     static ACTIVE:Cell<bool>=const{Cell::new(false)};
     static STOPPING:Cell<bool>=const{Cell::new(false)};
     static ORIGIN:Cell<usize>=const{Cell::new(0)};
@@ -289,7 +290,10 @@ unsafe fn update(hwnd: HWND, event: Notice) {
             REQUEST.set(yes);
             send(|c| c.confirm(yes));
         }
-        Notice::State(rows, active, all, reset) => entries(hwnd, rows, active, all, reset),
+        Notice::State(rows, active, all, reset, shown) => {
+            SHOWN.set(shown);
+            entries(hwnd, rows, active, all, reset);
+        }
         Notice::TrialQuestion(msg) => {
             let yes = question(hwnd, &msg);
             send(|c| c.confirm(yes));
@@ -418,24 +422,7 @@ unsafe fn command(hwnd: HWND, id: i32) {
         TRAY => {
             let _ = ShowWindow(hwnd, if tray::ready() { SW_HIDE } else { SW_MINIMIZE });
         }
-        TOGGLE if can_pause() => {
-            let enable = !ACTIVE.get();
-            if enable && REQUEST.get() {
-                return;
-            }
-            if !enable
-                || question(
-                    hwnd,
-                    if BROAD.get() {
-                        "恢复对所有合格新窗口的智能适配？单独授权继续优先，已停用和本次移除的应用仍会跳过。"
-                    } else {
-                        "恢复列表中已启用应用的新窗口智能适配？已停用的应用保持停用。"
-                    },
-                )
-            {
-                send(|c| c.enable(enable));
-            }
-        }
+        TOGGLE if can_pause() => modal::toggle(hwnd),
         USE_TRIAL => options::use_trial(hwnd),
         ITEM | REMOVE => {
             if let Some(row) = selected(hwnd) {

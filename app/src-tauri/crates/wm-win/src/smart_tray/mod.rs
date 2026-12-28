@@ -13,6 +13,7 @@ mod minimum;
 #[path = "ui/input.rs"]
 mod panel_input;
 mod recent;
+mod resume;
 mod rules;
 mod scope;
 mod signal;
@@ -31,7 +32,7 @@ pub use ui::{run, run_with_session, run_with_status};
 impl crate::tray_session::Publisher {
     fn observe(&self, notice: &engine::Notice) {
         match notice {
-            engine::Notice::State(rows, active, all, reset) => {
+            engine::Notice::State(rows, active, all, reset, _) => {
                 let mode = recent::Mode::from_state(
                     *active,
                     *all,
