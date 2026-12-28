@@ -38,6 +38,11 @@ pub type Row = super::menu::Row<ObservedWindow>;
 
 pub enum Notice {
     Menu(Instant, u64, Vec<Exception>),
+    ManagementMenu(
+        crate::tray_session::control::Request,
+        Vec<Exception>,
+        Instant,
+    ),
     ScopeSeen(u64),
     ExceptionStatus(&'static str),
     State(Vec<Row>, bool, bool, bool, u64),
@@ -79,7 +84,7 @@ enum Message {
     Select(usize),
     Confirm(bool),
     Undo(usize),
-    Manage(crate::tray_session::control::Request),
+    Manage(crate::tray_session::control::Request, Option<Exception>),
     SyncScope,
     Pause,
     Resume(Consent),
@@ -297,18 +302,8 @@ struct State {
 }
 
 fn public_apps(root: &std::path::Path) -> impl Fn(&str) -> bool {
-    use crate::process_privacy::{evaluate_privacy_check, PrivacyCheckVerdict, ProcessNameQuery};
-    let private = target::exclusions(root);
-    move |name| {
-        private.as_ref().is_ok_and(|apps| {
-            evaluate_privacy_check(
-                &ProcessNameQuery::Resolved {
-                    executable_name: name.to_owned(),
-                },
-                apps,
-            ) == PrivacyCheckVerdict::Allowed
-        })
-    }
+    let allowed = manage::visible_apps(root);
+    move |name| allowed.as_ref().is_ok_and(|check| check(name))
 }
 
 impl State {
@@ -439,7 +434,7 @@ impl State {
     fn dispatch(&mut self, msg: Message) -> Result<(), &'static str> {
         match msg {
             Message::New(n) => return self.opened(n),
-            Message::Manage(request) => return self.manage(request),
+            Message::Manage(request, choice) => return self.manage(request, choice),
             Message::SyncScope => {
                 self.report(false);
                 return Ok(());
@@ -533,21 +528,7 @@ impl State {
                 self.replace(rows, &t.layout.key)?;
                 (self.notify)(Notice::Saved);
             }
-            Message::All(yes) => {
-                if yes {
-                    // 待处理的撤回、暂停或退出优先，过期的同意不能重新开始观察。
-                    if self.pending.is_some()
-                        || self.generation.load(Ordering::Acquire) != self.accepted
-                    {
-                        self.report(true);
-                        return Ok(());
-                    }
-                    self.start()?;
-                    self.paused = false;
-                }
-                self.scope.approved = yes;
-                self.refresh();
-            }
+            Message::All(yes) => self.change_global(yes)?,
             Message::Pause => {
                 self.trials.clear();
                 self.paused = true;

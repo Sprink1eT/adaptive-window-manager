@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { TauriIpcClient, type PauseOutcome, type TrayMode } from "./ipc/real";
 import { TrayStatus } from "./TrayStatus";
+import scope from "./ipc/fixtures/smart-tray-scope-v1.json";
 import fixture from "./ipc/fixtures/smart-tray-pause-v1.json";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -13,6 +14,8 @@ function source(mode: TrayMode) {
   return {
     notices,
     readTrayMode: vi.fn(async (): Promise<TrayMode> => mode),
+    setTrayGlobal: vi.fn(async (): Promise<PauseOutcome> => "settled"),
+    openTrayExceptions: vi.fn(async (): Promise<"skipped"> => "skipped"),
     setTrayPaused: vi.fn(async (): Promise<PauseOutcome> => "settled"),
     watchTrayMode: vi.fn(async (refresh: () => void, invalid: () => void) => {
       Object.assign(notices, { refresh, invalid });
@@ -66,7 +69,8 @@ it("全停用列表恢复后仍然停用，不用命令回执假定已开启", a
   fireEvent.click(resume);
   expect(await screen.findByText("列表中的应用均已停用")).toBeTruthy();
   expect(client.setTrayPaused).toHaveBeenCalledWith(false);
-  expect(screen.queryByRole("button")).toBeNull();
+  expect(screen.queryByText("恢复自动适配")).toBeNull();
+  expect(screen.getByText("开启全局适配")).toBeTruthy();
 });
 
 it("旧服务缺少命令时只读，不重试，重连后才能再次操作", async () => {
@@ -95,7 +99,8 @@ it("断线重连后旧操作回执不能更新当前页面", async () => {
   await act(async () => finish("cancelled"));
   expect(client.readTrayMode).toHaveBeenCalledTimes(2);
   expect(screen.queryByText("已取消恢复。")).toBeNull();
-  expect(screen.queryByRole("button")).toBeNull();
+  expect(screen.queryByText("恢复自动适配")).toBeNull();
+  expect(screen.getByText("开启全局适配")).toBeTruthy();
 });
 
 it.each(["manual", "disabled"] as const)("读回 %s 仍显示当次冲突，后续变化清除", async (mode) => {
@@ -105,7 +110,8 @@ it.each(["manual", "disabled"] as const)("读回 %s 仍显示当次冲突，后�
   client.setTrayPaused.mockResolvedValueOnce("conflict");
   client.readTrayMode.mockResolvedValueOnce(mode);
   await act(async () => button.click());
-  expect(screen.queryByRole("button")).toBeNull();
+  expect(screen.queryByText("暂停自动适配")).toBeNull();
+  expect(screen.getByText("开启全局适配")).toBeTruthy();
   expect(screen.getByText("操作未执行，请核对当前状态。")).toBeTruthy();
   await act(async () => client.notices.refresh());
   expect(screen.queryByText("操作未执行，请核对当前状态。")).toBeNull();
@@ -153,4 +159,72 @@ it("重新读取期间不播报按钮且保留焦点，拒绝重复操作", asyn
   expect(client.setTrayPaused).not.toHaveBeenCalled();
   await act(async () => finish("paused"));
   expect(document.activeElement).toBe(screen.getByText("恢复自动适配"));
+});
+
+it("全局许可和例外仅发指定字段，回执不互用", async () => {
+  const api = new TauriIpcClient();
+  for (const group of [scope.global, scope.exceptions]) {
+    const run = (request: object) => "enabled" in request
+      ? api.setTrayGlobal(Boolean(request.enabled)) : api.openTrayExceptions();
+    for (const { request, response } of group.cases) {
+      vi.mocked(invoke).mockResolvedValueOnce(response);
+      expect(await run(request)).toBe(response.outcome);
+      expect(invoke).toHaveBeenLastCalledWith(group.command, { request });
+    }
+    for (const invalid of group.invalid_responses) {
+      vi.mocked(invoke).mockResolvedValueOnce(invalid);
+      await expect(run(group.cases[0].request)).rejects.toBeTruthy();
+    }
+  }
+});
+
+it("例外不改变全局，结束全局后仍按真实列表展示", async () => {
+  const client = source("global");
+  render(<TrayStatus client={client}/>);
+  fireEvent.click(await screen.findByText("应用例外"));
+  expect(await screen.findByText("本次运行将跳过这款应用。")).toBeTruthy();
+  expect(client.openTrayExceptions).toHaveBeenCalledWith();
+  client.readTrayMode.mockResolvedValueOnce("listed");
+  fireEvent.click(screen.getByText("结束全局适配"));
+  expect(await screen.findByText("仅适配指定应用")).toBeTruthy();
+  expect(client.setTrayGlobal).toHaveBeenCalledWith(false);
+  expect(screen.queryByText("应用例外")).toBeNull();
+});
+
+it("拒绝开启不误报，确认期间不重复提交", async () => {
+  const client = source("manual");
+  client.setTrayGlobal.mockResolvedValueOnce("cancelled");
+  render(<TrayStatus client={client}/>);
+  const start = await screen.findByText("开启全局适配");
+  fireEvent.click(start);
+  fireEvent.click(start);
+  expect(await screen.findByText("已取消。")).toBeTruthy();
+  expect(client.setTrayGlobal).toHaveBeenCalledTimes(1);
+  expect(client.setTrayGlobal).toHaveBeenCalledWith(true);
+  expect(screen.getByText("自动适配未开启")).toBeTruthy();
+});
+
+it("命令和回读期间禁用其他操作，例外按钮焦点及本轮反馈不因失效通知丢失", async () => {
+  const client = source("global");
+  render(<TrayStatus client={client}/>);
+  const exceptions = await screen.findByText("应用例外");
+  exceptions.focus();
+  const end = screen.getByText("结束全局适配");
+  let finish!: (mode: TrayMode) => void;
+  client.readTrayMode.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  await act(async () => { exceptions.click(); end.click(); });
+  expect(document.activeElement).toBe(exceptions);
+  expect(screen.queryByText("应用例外")).toBeNull();
+  expect(screen.getByRole("button")).toBe(exceptions);
+  fireEvent.click(exceptions);
+  expect(client.openTrayExceptions).toHaveBeenCalledTimes(1);
+  expect(client.setTrayGlobal).not.toHaveBeenCalled();
+  await act(async () => client.notices.refresh());
+  await act(async () => finish("manual"));
+  expect(document.activeElement).toBe(screen.getByText("应用例外"));
+  expect(screen.getByText("本次运行将跳过这款应用。")).toBeTruthy();
+  client.readTrayMode.mockResolvedValueOnce("paused");
+  await act(async () => client.notices.refresh());
+  expect(screen.queryByText("应用例外")).toBeNull();
+  expect(screen.getByRole("button").textContent).toBe("恢复自动适配");
 });

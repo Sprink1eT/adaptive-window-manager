@@ -15,7 +15,33 @@ use tauri::{
 };
 use wm_win::tray_session::Reader;
 
-pub(super) const COMMAND: &str = "set_smart_tray_paused";
+const PAUSE: &str = "set_smart_tray_paused";
+const GLOBAL: &str = "set_smart_tray_global";
+const EXCEPTIONS: &str = "open_smart_tray_exceptions";
+
+pub(super) fn handles(command: &str) -> bool {
+    matches!(command, PAUSE | GLOBAL | EXCEPTIONS)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Request {
+    Pause(bool),
+    Global(bool),
+    Exceptions,
+}
+
+impl Request {
+    // 即便后台误用其他通道的回执，也不把内部字符串、应用名称或名单带到网页。
+    fn response(self, outcome: &str) -> Value {
+        let safe = match (self, outcome) {
+            (_, "cancelled" | "conflict" | "unavailable")
+            | (Self::Pause(_) | Self::Global(_), "settled")
+            | (Self::Exceptions, "skipped" | "restored" | "empty") => outcome,
+            _ => "unavailable",
+        };
+        json!({ "outcome": safe })
+    }
+}
 
 struct Document(Arc<AtomicBool>);
 impl Resource for Document {}
@@ -126,7 +152,7 @@ pub(super) fn build(
     Ok(())
 }
 
-fn parse(caller: &str, body: &InvokeBody) -> Result<bool, IpcError> {
+fn parse(caller: &str, command: &str, body: &InvokeBody) -> Result<Request, IpcError> {
     require_caller(caller, MAIN_WINDOW_LABEL)?;
     let invalid = || IpcError::invalid_argument("request", "invalid_request_shape");
     let InvokeBody::Json(value) = body else {
@@ -136,19 +162,32 @@ fn parse(caller: &str, body: &InvokeBody) -> Result<bool, IpcError> {
         .as_object()
         .filter(|m| m.len() == 1)
         .ok_or_else(invalid)?;
-    object
+    let request = object
         .get("request")
         .and_then(Value::as_object)
-        .filter(|m| m.len() == 1)
-        .and_then(|m| m.get("paused"))
-        .and_then(Value::as_bool)
-        .ok_or_else(invalid)
+        .ok_or_else(invalid)?;
+    let flag = |key: &str| {
+        request
+            .get(key)
+            .and_then(Value::as_bool)
+            .ok_or_else(invalid)
+    };
+    match (command, request.len()) {
+        (PAUSE, 1) => flag("paused").map(Request::Pause),
+        (GLOBAL, 1) => flag("enabled").map(Request::Global),
+        (EXCEPTIONS, 0) => Ok(Request::Exceptions),
+        _ => Err(invalid()),
+    }
 }
 
 // 在 invoke 入口同步鉴权和占位，不在消息线程等待原生确认或引擎回包。
 pub(super) fn dispatch(invoke: Invoke<tauri::Wry>) -> bool {
     let view = invoke.message.webview_ref();
-    let paused = match parse(view.label(), invoke.message.payload()) {
+    let request = match parse(
+        view.label(),
+        invoke.message.command(),
+        invoke.message.payload(),
+    ) {
         Ok(value) => value,
         Err(error) => {
             invoke.resolver.reject(error);
@@ -159,10 +198,16 @@ pub(super) fn dispatch(invoke: Invoke<tauri::Wry>) -> bool {
         invoke.resolver.resolve(json!({"outcome":"unavailable"}));
         return true;
     };
-    let reply = match view.state::<Reader>().request_pause(paused, live) {
+    let reader = view.state::<Reader>();
+    let submitted = match request {
+        Request::Pause(paused) => reader.request_pause(paused, live),
+        Request::Global(enabled) => reader.request_global(enabled, live),
+        Request::Exceptions => reader.request_exceptions(live),
+    };
+    let reply = match submitted {
         Ok(reply) => reply,
         Err(outcome) => {
-            invoke.resolver.resolve(json!({"outcome":outcome}));
+            invoke.resolver.resolve(request.response(outcome));
             return true;
         }
     };
@@ -171,7 +216,7 @@ pub(super) fn dispatch(invoke: Invoke<tauri::Wry>) -> bool {
             tauri::async_runtime::spawn_blocking(move || reply.recv().unwrap_or("unavailable"))
                 .await
                 .unwrap_or("unavailable");
-        Ok(json!({"outcome":outcome}))
+        Ok(request.response(outcome))
     });
     true
 }
@@ -186,24 +231,76 @@ mod tests {
             "../../../ui/src/ipc/fixtures/smart-tray-pause-v1.json"
         ))
         .unwrap();
-        assert_eq!(fixtures["command"], COMMAND);
+        assert_eq!(fixtures["command"], PAUSE);
         let body = |v: &Value| InvokeBody::Json(json!({"request":v}));
         for case in fixtures["cases"].as_array().unwrap() {
             let req = &case["request"];
             assert_eq!(
-                parse("main", &body(req)).unwrap(),
-                req["paused"].as_bool().unwrap()
+                parse("main", PAUSE, &body(req)).unwrap(),
+                Request::Pause(req["paused"].as_bool().unwrap())
             );
         }
         for req in fixtures["invalid_requests"].as_array().unwrap() {
-            assert!(parse("main", &body(req)).is_err());
-            let error = parse("auto-fit-toast", &body(req)).unwrap_err();
+            assert!(parse("main", PAUSE, &body(req)).is_err());
+            let error = parse("auto-fit-toast", PAUSE, &body(req)).unwrap_err();
             assert_eq!(
                 serde_json::to_value(error).unwrap()["reason"],
                 "unauthorized_caller"
             );
         }
-        assert!(parse("main", &InvokeBody::Raw(vec![])).is_err());
+        assert!(parse("main", PAUSE, &InvokeBody::Raw(vec![])).is_err());
+    }
+
+    #[test]
+    fn scope_commands_share_the_caller_boundary_but_not_payloads_or_receipts() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../ui/src/ipc/fixtures/smart-tray-scope-v1.json"
+        ))
+        .unwrap();
+        assert_eq!(fixture["caller"], MAIN_WINDOW_LABEL);
+        assert!(handles(PAUSE));
+        assert!(!handles("get_smart_tray_state"));
+        for (key, command) in [("global", GLOBAL), ("exceptions", EXCEPTIONS)] {
+            let spec = &fixture[key];
+            assert!(handles(command));
+            assert_eq!(spec["command"], command);
+            let body = |v: &Value| InvokeBody::Json(json!({"request":v}));
+            for case in spec["cases"].as_array().unwrap() {
+                let req = &case["request"];
+                let parsed = parse("main", command, &body(req)).unwrap();
+                let expected = if command == GLOBAL {
+                    Request::Global(req["enabled"].as_bool().unwrap())
+                } else {
+                    Request::Exceptions
+                };
+                assert_eq!(parsed, expected);
+                let response = &case["response"];
+                assert_eq!(
+                    parsed.response(response["outcome"].as_str().unwrap()),
+                    *response
+                );
+                for bad in spec["invalid_responses"].as_array().unwrap() {
+                    assert_ne!(parsed.response(bad["outcome"].as_str().unwrap()), *bad);
+                }
+                assert_eq!(
+                    parsed.response("internal"),
+                    json!({"outcome":"unavailable"})
+                );
+                assert!(parse("auto-fit-toast", command, &body(req)).is_err());
+            }
+            for req in spec["invalid_requests"].as_array().unwrap() {
+                assert!(parse("main", command, &body(req)).is_err());
+                let err = parse("auto-fit-toast", command, &body(req)).unwrap_err();
+                assert_eq!(
+                    serde_json::to_value(err).unwrap()["reason"],
+                    "unauthorized_caller"
+                );
+            }
+            assert!(parse("main", command, &InvokeBody::Raw(vec![])).is_err());
+            assert!(parse("main", command, &body(&json!({"paused":true}))).is_err());
+            let extra = json!({"request":spec["cases"][0]["request"],"key":"unexpected"});
+            assert!(parse("main", command, &InvokeBody::Json(extra)).is_err());
+        }
     }
 
     #[test]

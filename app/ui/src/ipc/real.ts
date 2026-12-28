@@ -101,6 +101,8 @@ async function subscribe<T>(
 
 const trayModes = ["unavailable", "manual", "global", "listed", "disabled", "paused"] as const;
 const pauseOutcomes = ["settled", "cancelled", "conflict", "unavailable"] as const;
+const exceptionOutcomes = ["skipped", "restored", "empty", "cancelled", "conflict", "unavailable"] as const;
+export type ExceptionOutcome = typeof exceptionOutcomes[number];
 export type PauseOutcome = typeof pauseOutcomes[number];
 export type TrayMode = typeof trayModes[number];
 
@@ -114,10 +116,22 @@ export class TauriIpcClient extends ContractEvents implements IpcClient {
   }
 
   setTrayPaused(paused: boolean): Promise<PauseOutcome> {
-    return call("set_smart_tray_paused", { paused }, (value) => {
+    return this.trayAction("set_smart_tray_paused", { paused }, pauseOutcomes);
+  }
+
+  setTrayGlobal(enabled: boolean): Promise<PauseOutcome> {
+    return this.trayAction("set_smart_tray_global", { enabled }, pauseOutcomes);
+  }
+
+  openTrayExceptions(): Promise<ExceptionOutcome> {
+    return this.trayAction("open_smart_tray_exceptions", {}, exceptionOutcomes);
+  }
+
+  private trayAction<T extends string>(command: string, request: Record<string, boolean>, outcomes: readonly T[]): Promise<T> {
+    return call(command, request, (value) => {
       const result = recordOf(value, "response");
       if (Object.keys(result).length !== 1) fail("response");
-      return enumOf(result.outcome, "response.outcome", pauseOutcomes);
+      return enumOf(result.outcome, "response.outcome", outcomes);
     });
   }
 

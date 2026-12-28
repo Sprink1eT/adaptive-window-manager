@@ -135,6 +135,11 @@ impl Scope {
         if !self.actions(rules, public).contains(&action) {
             return false;
         }
+        self.apply_verified(action, now);
+        true
+    }
+
+    pub(super) fn apply_verified(&mut self, action: Exception, now: u64) {
         if action.restore {
             self.skipped.remove(&action.key);
             self.restored.insert(action.key, now);
@@ -142,7 +147,6 @@ impl Scope {
             self.skipped.insert(action.key, action.name);
         }
         self.revision = self.revision.wrapping_add(1);
-        true
     }
 
     pub fn observing(&self) -> bool {

@@ -55,7 +55,7 @@ pub(super) fn run() {
     let Ok(app) = tauri::Builder::default()
         .on_window_event(control::on_window_event)
         .invoke_handler(move |invoke| {
-            if invoke.message.command() == control::COMMAND {
+            if control::handles(invoke.message.command()) {
                 control::dispatch(invoke)
             } else {
                 read(invoke)

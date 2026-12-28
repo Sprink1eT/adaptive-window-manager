@@ -10,6 +10,7 @@ pub(super) const WAKE: u32 = WM_APP + 13;
 const _: () = assert!(WAKE != UPDATE && WAKE != tray::CALLBACK && WAKE != groups::EVENT);
 
 thread_local! {
+    static MENU: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
     static PROMPT: RefCell<Option<(HWND, Arc<AtomicBool>)>> = const { RefCell::new(None) };
     static ROUTE: RefCell<Option<Route>> = const { RefCell::new(None) };
 }
@@ -60,7 +61,7 @@ fn validate(request: &Request) -> Result<(), &'static str> {
 
 unsafe fn confirm(hwnd: HWND, request: &mut Request) -> Result<(), &'static str> {
     validate(request)?;
-    if request.action == Action::Resume {
+    if request.action.needs_confirmation() {
         let broad = BROAD.get();
         // 独立隐藏所有者仅用于定位本次弹窗。主面板在等待期间仍可撤权。
         // 以点击处所在屏为锚点。托盘和快捷键可召回这一扇确认框。
@@ -82,7 +83,13 @@ unsafe fn confirm(hwnd: HWND, request: &mut Request) -> Result<(), &'static str>
         )
         .map_err(|_| "unavailable")?;
         PROMPT.replace(Some((owner, request.page())));
-        let answer = validate(request).and_then(|_| modal::resume_question(hwnd, Some(owner)));
+        let answer = validate(request).and_then(|_| {
+            if request.action == Action::Grant {
+                modal::global_question(hwnd, Some(owner))
+            } else {
+                modal::resume_question(hwnd, Some(owner))
+            }
+        });
         PROMPT.take();
         let _ = DestroyWindow(owner);
         let answer = answer?;
@@ -100,6 +107,12 @@ unsafe fn confirm(hwnd: HWND, request: &mut Request) -> Result<(), &'static str>
 
 // 不依赖可复用的标题或类名。只召回本次管理页的弹窗，不干扰其他原生确认。
 pub(super) unsafe fn recall(cancel: bool) {
+    if let Some(page) = MENU.with_borrow(|slot| slot.clone()) {
+        if cancel || !page.load(Ordering::Acquire) {
+            let _ = EndMenu();
+        }
+        return;
+    }
     let Some((owner, page)) = PROMPT.with_borrow(|slot| slot.clone()) else {
         return;
     };
@@ -116,6 +129,10 @@ pub(super) unsafe fn recall(cancel: bool) {
 }
 
 pub(super) unsafe fn receive(hwnd: HWND) {
+    if MENU.with_borrow(Option::is_some) {
+        recall(false);
+        return;
+    }
     if let Some(page) = PROMPT.with_borrow(|slot| slot.as_ref().map(|(_, page)| page.clone())) {
         if !page.load(Ordering::Acquire) {
             recall(true);
@@ -130,7 +147,44 @@ pub(super) unsafe fn receive(hwnd: HWND) {
     };
     // 跨原生确认不持有控制器、路由锁或 RefCell 借用。
     match confirm(hwnd, &mut request) {
-        Ok(()) => send(|c| c.manage(request)),
+        Ok(()) => send(|c| c.manage(request, None)),
         Err(outcome) => request.finish(outcome),
+    }
+}
+
+// 只在原生线程显示名称。过期菜单不能把项目序号套到更新后的名单上。
+pub(super) unsafe fn exceptions(
+    hwnd: HWND,
+    request: Request,
+    actions: Vec<Exception>,
+    at: Instant,
+) {
+    if let Err(error) = validate(&request) {
+        request.finish(error);
+        return;
+    }
+    if at.elapsed().as_millis() >= 1000 {
+        request.finish("conflict");
+        return;
+    }
+    let items = menu::exceptions::<()>(actions);
+    let labels: Vec<_> = items.iter().map(|(label, _)| label).collect();
+    MENU.replace(Some(request.page()));
+    let picked = modal::show(Some(hwnd), || tray::try_choose(hwnd, &labels));
+    MENU.take();
+    if let Err(error) = validate(&request) {
+        request.finish(error);
+        return;
+    }
+    match picked {
+        None => request.finish("unavailable"),
+        Some(None) => request.finish("cancelled"),
+        Some(Some(index)) => {
+            if let Some((_, menu::Action::Exception(action))) = items.into_iter().nth(index) {
+                send(|c| c.manage(request, Some(action)));
+            } else {
+                request.finish("conflict");
+            }
+        }
     }
 }

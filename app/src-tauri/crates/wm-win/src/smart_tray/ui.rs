@@ -221,6 +221,9 @@ unsafe fn update(hwnd: HWND, event: Notice) {
             let _ = DestroyWindow(hwnd);
         }
         _ if STOPPING.get() => {}
+        Notice::ManagementMenu(request, actions, at) => {
+            manage::exceptions(hwnd, request, actions, at)
+        }
         Notice::Menu(at, asked, actions) => popup::reply(hwnd, at, asked, actions),
         Notice::ExceptionStatus(status) => text(hwnd, STATUS, status),
         Notice::Choices(names) => {
@@ -331,19 +334,12 @@ unsafe fn change_scope(hwnd: HWND) {
     if !ready() {
         return;
     }
-    let resume = if !ACTIVE.get() && !ROWS.with_borrow(Vec::is_empty) {
-        "同时恢复列表里已启用的单独授权。"
-    } else {
-        ""
-    };
     let Some(asked) = generation() else { return };
-    let prompt = format!(
-        "本次运行中，为所有符合条件的新窗口开启智能适配？\n\n\
-         无需逐个添加应用。只在有明显改善时自动调整大小和位置，可能放大或缩小。缩小前会向应用核对尺寸下限。只看外框，无法确认里面的内容是否完整。应用可能记住调整。\n\n\
-         {resume}已添加的应用仍按单独授权处理，已停用和本次移除的应用会跳过。\n\n\
-         可用「撤销本窗」恢复，也可随时暂停或在首页、托盘结束全局适配。已打开的窗口保持不动，退出后此次许可失效。"
-    );
-    if question(hwnd, &prompt) && Some(asked) == generation() && !BROAD.get() && ready() {
+    if modal::global_question(hwnd, None) == Ok(true)
+        && Some(asked) == generation()
+        && !BROAD.get()
+        && ready()
+    {
         send(|c| c.all(true));
     }
 }

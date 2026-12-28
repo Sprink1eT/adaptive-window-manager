@@ -66,6 +66,28 @@ pub(super) unsafe fn resume_question(
     } else {
         "恢复列表中已启用应用的新窗口智能适配？已停用的应用保持停用。"
     };
+    confirm(hwnd, owner, prompt)
+}
+
+pub(super) unsafe fn global_question(
+    hwnd: HWND,
+    owner: Option<HWND>,
+) -> Result<bool, &'static str> {
+    let resume = if !super::ACTIVE.get() && !super::ROWS.with_borrow(Vec::is_empty) {
+        "同时恢复列表里已启用的单独授权。"
+    } else {
+        ""
+    };
+    let prompt = format!(
+        "本次运行中，为所有符合条件的新窗口开启智能适配？\n\n\
+         无需逐个添加应用。只在有明显改善时自动调整大小和位置，可能放大或缩小。缩小前会向应用核对尺寸下限。只看外框，无法确认里面的内容是否完整。应用可能记住调整。\n\n\
+         {resume}已添加的应用仍按单独授权处理，已停用、本次移除和本次跳过的应用继续跳过。\n\n\
+         可用「撤销本窗」恢复，也可随时暂停或在首页、托盘结束全局适配。已打开的窗口保持不动，退出后此次许可失效。"
+    );
+    confirm(hwnd, owner, &prompt)
+}
+
+unsafe fn confirm(hwnd: HWND, owner: Option<HWND>, prompt: &str) -> Result<bool, &'static str> {
     // 默认取消，Esc 和关闭按钮均明确表示拒绝。系统调用失败不能当成用户拒绝。
     let answer = show(Some(hwnd), || {
         MessageBoxW(

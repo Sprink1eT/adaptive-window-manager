@@ -20,15 +20,31 @@ pub(crate) enum Action {
     Check,
     Pause,
     Resume,
+    Grant,
+    Revoke,
+    Exceptions,
 }
 
 impl Action {
     pub fn needs_confirmation(self) -> bool {
-        self == Self::Resume
+        matches!(self, Self::Resume | Self::Grant)
+    }
+
+    pub fn changes_scope(self) -> bool {
+        matches!(self, Self::Pause | Self::Grant | Self::Revoke)
     }
 }
 
 impl Mode {
+    fn global(self, enable: bool) -> Option<Action> {
+        match (self, enable) {
+            (Self::Paused, _) => None,
+            (Self::Global, false) => Some(Action::Revoke),
+            (Self::Global, true) | (_, false) => Some(Action::Check),
+            (_, true) => Some(Action::Grant),
+        }
+    }
+
     fn action(self, pause: bool) -> Option<Action> {
         match (self, pause) {
             (Self::Global | Self::Listed, true) => Some(Action::Pause),
@@ -76,7 +92,12 @@ impl Request {
     }
 
     pub fn scope_matches(&self, broad: bool) -> bool {
-        self.action != Action::Resume || self.confirmed_scope == Some(broad)
+        match self.action {
+            Action::Resume => self.confirmed_scope == Some(broad),
+            Action::Grant => !broad && self.confirmed_scope == Some(false),
+            Action::Revoke | Action::Exceptions => broad,
+            _ => true,
+        }
     }
 
     // 单独持有守卫，发送前消耗它。丢弃整笔请求也会释放，且绝无第二次清位。
@@ -118,6 +139,31 @@ impl Reader {
         paused: bool,
         live: Arc<AtomicBool>,
     ) -> Result<mpsc::Receiver<&'static str>, &'static str> {
+        self.request(live, |mode| mode.action(paused))
+    }
+
+    pub fn request_global(
+        &self,
+        enabled: bool,
+        live: Arc<AtomicBool>,
+    ) -> Result<mpsc::Receiver<&'static str>, &'static str> {
+        self.request(live, |mode| mode.global(enabled))
+    }
+
+    pub fn request_exceptions(
+        &self,
+        live: Arc<AtomicBool>,
+    ) -> Result<mpsc::Receiver<&'static str>, &'static str> {
+        self.request(live, |mode| {
+            (mode == Mode::Global).then_some(Action::Exceptions)
+        })
+    }
+
+    fn request(
+        &self,
+        live: Arc<AtomicBool>,
+        decide: impl FnOnce(Mode) -> Option<Action>,
+    ) -> Result<mpsc::Receiver<&'static str>, &'static str> {
         let (reply, result) = mpsc::channel();
         let mut route = self.route.0.lock().map_err(|_| "unavailable")?;
         let binding = route.as_mut().ok_or("unavailable")?;
@@ -134,7 +180,7 @@ impl Reader {
         if !live.load(Ordering::Acquire) {
             return Err("unavailable");
         }
-        let action = before.action(paused).ok_or("conflict")?;
+        let action = decide(before).ok_or("conflict")?;
         // 唤醒是异步投递。接收方拿到同一把锁后才能取出请求。
         if !(binding.wake)() {
             return Err("unavailable");
@@ -166,6 +212,76 @@ impl Reader {
 mod tests {
     use super::*;
     use crate::tray_session::channel;
+
+    #[test]
+    fn global_requests_cannot_resume_and_a_grant_needs_native_confirmation() {
+        use Mode::*;
+        let (reader, publisher) = channel(|| {});
+        let route = &publisher.route;
+        route.attach(Arc::default(), || true);
+        let live = Arc::new(AtomicBool::new(true));
+        for mode in [Manual, Listed, Disabled] {
+            publisher.publish(Some(mode), false);
+            assert_eq!(mode.global(false), Some(Action::Check));
+            let result = reader.request_global(true, live.clone()).unwrap();
+            let mut request = route.take().unwrap();
+            assert_eq!(request.action, Action::Grant);
+            assert!(request.action.changes_scope());
+            assert!(!request.scope_matches(false));
+            request.confirmed_scope = Some(false);
+            assert!(request.scope_matches(false));
+            assert!(!request.scope_matches(true));
+            assert_eq!(request.valid(1, mode, false), Err("conflict"));
+            request.finish("conflict");
+            assert_eq!(result.recv().unwrap(), "conflict");
+        }
+        publisher.publish(Some(Paused), false);
+        for enable in [false, true] {
+            assert_eq!(
+                reader.request_global(enable, live.clone()).unwrap_err(),
+                "conflict"
+            );
+        }
+        assert!(route.take().is_none());
+        assert_eq!(Global.global(true), Some(Action::Check));
+        assert_eq!(Global.global(false), Some(Action::Revoke));
+        assert!(Action::Revoke.changes_scope());
+    }
+
+    #[test]
+    fn exceptions_share_one_slot_and_only_apply_to_a_live_global_session() {
+        use Mode::*;
+        let (reader, publisher) = channel(|| {});
+        let route = &publisher.route;
+        route.attach(Arc::default(), || true);
+        let live = Arc::new(AtomicBool::new(true));
+        for mode in [Manual, Listed, Disabled, Paused] {
+            publisher.publish(Some(mode), false);
+            assert_eq!(
+                reader.request_exceptions(live.clone()).unwrap_err(),
+                "conflict"
+            );
+        }
+        publisher.publish(Some(Global), false);
+        let result = reader.request_exceptions(live.clone()).unwrap();
+        assert_eq!(
+            reader.request_pause(true, live.clone()).unwrap_err(),
+            "conflict"
+        );
+        assert_eq!(
+            reader.request_global(false, live.clone()).unwrap_err(),
+            "conflict"
+        );
+        let request = route.take().unwrap();
+        assert_eq!(request.action, Action::Exceptions);
+        assert!(!request.scope_matches(false));
+        assert_eq!(request.valid(0, Global, false), Ok(()));
+        live.store(false, Ordering::Release);
+        assert_eq!(request.valid(0, Global, false), Err("unavailable"));
+        request.finish("unavailable");
+        assert_eq!(result.recv().unwrap(), "unavailable");
+        assert_eq!(reader.mode(), "global");
+    }
 
     #[test]
     fn only_paused_can_prompt_and_equal_targets_are_no_ops() {
@@ -252,11 +368,17 @@ mod sequencing {
     use crate::tray_session::channel;
 
     #[test]
-    fn only_resume_needs_shortcuts_and_fresh_scope() {
-        for action in [Action::Pause, Action::Check] {
+    fn only_grant_and_resume_need_shortcuts_and_fresh_scope() {
+        for action in [
+            Action::Pause,
+            Action::Check,
+            Action::Revoke,
+            Action::Exceptions,
+        ] {
             assert!(!action.needs_confirmation());
         }
         assert!(Action::Resume.needs_confirmation());
+        assert!(Action::Grant.needs_confirmation());
     }
 
     #[test]

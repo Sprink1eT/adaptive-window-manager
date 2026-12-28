@@ -83,6 +83,11 @@ pub unsafe fn remove(hwnd: HWND) {
 }
 
 pub unsafe fn choose(hwnd: HWND, labels: &[impl AsRef<str>]) -> Option<usize> {
+    try_choose(hwnd, labels).flatten()
+}
+
+// 外层 None 表示无法构建菜单，内层 None 表示未选择任何项。
+pub unsafe fn try_choose(hwnd: HWND, labels: &[impl AsRef<str>]) -> Option<Option<usize>> {
     let mut point = POINT::default();
     GetCursorPos(&mut point).ok()?;
     choose_at(hwnd, labels, point, None)
@@ -101,6 +106,7 @@ pub unsafe fn choose_below(hwnd: HWND, id: i32, labels: &[impl AsRef<str>]) -> O
         },
         Some("暂无可跳过或恢复的应用"),
     )
+    .flatten()
 }
 
 unsafe fn choose_at(
@@ -108,7 +114,7 @@ unsafe fn choose_at(
     labels: &[impl AsRef<str>],
     point: POINT,
     empty: Option<&str>,
-) -> Option<usize> {
+) -> Option<Option<usize>> {
     let menu = CreatePopupMenu().ok()?;
     let result = (|| {
         // 空状态随菜单关闭，不覆盖首页上的试调或撤销结果。
@@ -129,7 +135,7 @@ unsafe fn choose_at(
             hwnd,
             None,
         );
-        (command.0 as usize).checked_sub(1)
+        Some((command.0 as usize).checked_sub(1))
     })();
     let _ = DestroyMenu(menu);
     let _ = PostMessageW(hwnd, WM_NULL, WPARAM(0), LPARAM(0));

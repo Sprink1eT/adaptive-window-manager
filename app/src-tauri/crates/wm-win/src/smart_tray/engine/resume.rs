@@ -17,8 +17,8 @@ impl Controller {
 
 impl Message {
     pub(super) fn changes_scope(&self) -> bool {
-        if let Self::Manage(request) = self {
-            return request.action == crate::tray_session::control::Action::Pause;
+        if let Self::Manage(request, choice) = self {
+            return request.action.changes_scope() || choice.is_some();
         }
         matches!(
             self,

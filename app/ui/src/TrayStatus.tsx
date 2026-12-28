@@ -5,29 +5,41 @@ import type { TauriIpcClient, TrayMode } from "./ipc/real";
 const messages = {
   pending: ["正在读取", "正在核对本次运行的适配范围。"],
   unavailable: ["未连接", "暂时无法读取后台状态，请重新连接。"],
-  manual: ["自动适配未开启", "可以手动试调当前窗口。新窗口不会自动调整。"],
-  global: ["已开启，等待新窗口", "仅评估符合条件的新窗口。已经打开的窗口和已排除的应用保持原样。"],
+  manual: ["自动适配未开启", "可以手动试调当前窗口。开启后，仅在有明显改善时调整合格的新窗口。"],
+  global: ["已开启，等待新窗口", "只在有明显改善时调整合格的新窗口。已有窗口和跳过的应用保持原样。"],
   listed: ["仅适配指定应用", "只评估列表中已启用应用的新窗口。"],
   disabled: ["列表中的应用均已停用", "可在应用管理中重新启用需要适配的应用。"],
   paused: ["自动适配已暂停", "暂停期间不会自动调整新窗口，仍可手动试调和撤销。"],
 };
 
-type Source = Pick<TauriIpcClient, "readTrayMode" | "watchTrayMode" | "setTrayPaused">;
+type Action = "pause" | "global" | "exceptions";
+type Source = Pick<TauriIpcClient, "readTrayMode" | "watchTrayMode" | "setTrayPaused" | "setTrayGlobal" | "openTrayExceptions">;
 const feedback = {
   settled: "",
-  cancelled: "已取消恢复。",
+  cancelled: "已取消。",
+  skipped: "本次运行将跳过这款应用。",
+  restored: "从这款应用的下一个新窗口开始评估。",
+  empty: "暂无可跳过或恢复的应用。",
   conflict: "操作未执行，请核对当前状态。",
   unavailable: "未能确认结果，请检查托盘。",
 };
 
+type Control = Action | "reconnect";
+function controlsFor(mode: TrayMode, blocked: boolean): Control[] {
+  if (blocked || mode === "unavailable") return ["reconnect"];
+  if (mode === "global") return ["pause", "exceptions", "global"];
+  if (mode === "listed") return ["global", "pause"];
+  return mode === "paused" ? ["pause"] : ["global"];
+}
+
 export function TrayStatus({ client }: { client: Source }) {
   const [mode, setMode] = useState<TrayMode | "pending">("pending");
-  const [hasButton, setHasButton] = useState(false);
+  const [controls, setControls] = useState<Control[]>([]);
   const [attempt, retry] = useState(0);
   const [busy, setBusy] = useState(false);
   const [readOnly, setReadOnly] = useState(false);
   const [notice, setNotice] = useState("");
-  const submit = useRef<((shown: TrayMode) => void) | null>(null);
+  const submit = useRef<((shown: TrayMode, action: Action) => void) | null>(null);
 
   useEffect(() => {
     setMode("pending");
@@ -49,13 +61,16 @@ export function TrayStatus({ client }: { client: Source }) {
       setBusy(false);
       setNotice("");
       setReadOnly(false);
-      setHasButton(true);
+      setControls(["reconnect"]);
       setMode("unavailable");
     };
     const refresh = async () => {
       if (!active) return;
       const current = ++generation;
       trusted = undefined;
+      // 未知期间只保留一个不可执行的占位按钮，优先复用焦点所在节点。
+      const focused = document.activeElement?.getAttribute("data-tray-control");
+      setControls(previous => previous.length ? [previous.find(item => item === focused) ?? previous[0]] : []);
       setMode("pending");
       if (!stop || document.hidden) return;
       try {
@@ -63,7 +78,7 @@ export function TrayStatus({ client }: { client: Source }) {
         if (active && generation === current) {
           trusted = result;
           setMode(result);
-          setHasButton(blocked || (result !== "manual" && result !== "disabled"));
+          setControls(controlsFor(result, blocked));
           if (!writing) {
             setBusy(false);
             if (pendingNotice !== undefined) {
@@ -76,16 +91,19 @@ export function TrayStatus({ client }: { client: Source }) {
         if (generation === current) disconnect();
       }
     };
-    submit.current = async (shown) => {
+    submit.current = async (shown, action) => {
       if (!active || blocked || writing || document.hidden || shown !== trusted) return;
-      if (shown !== "global" && shown !== "listed" && shown !== "paused") return;
+      if (!controlsFor(shown, blocked).includes(action)) return;
       writing = true;
       setBusy(true);
       setNotice("");
       try {
-        const result = await client.setTrayPaused(shown !== "paused");
+        const result = action === "exceptions" ? await client.openTrayExceptions()
+          : action === "global" ? await client.setTrayGlobal(shown !== "global")
+          : await client.setTrayPaused(shown !== "paused");
         if (!active) return;
-        pendingNotice = feedback[result];
+        pendingNotice = action === "pause" && result === "cancelled" && shown === "paused"
+          ? "已取消恢复。" : feedback[result];
       } catch {
         if (!active) return;
         blocked = true;
@@ -114,12 +132,17 @@ export function TrayStatus({ client }: { client: Source }) {
   }, [client, attempt]);
 
   const checking = busy || mode === "pending";
-  const reconnect = mode === "unavailable" || readOnly;
   const resume = mode === "paused" && !readOnly;
-  function activate() {
+  const labels: Record<Control, string> = {
+    reconnect: "重新连接",
+    pause: resume ? "恢复自动适配" : "暂停自动适配",
+    global: mode === "global" ? "结束全局适配" : "开启全局适配",
+    exceptions: "应用例外",
+  };
+  function activate(control: Control) {
     if (busy || mode === "pending") return;
-    if (reconnect) retry(n => n + 1);
-    else submit.current?.(mode);
+    if (control === "reconnect") retry(n => n + 1);
+    else submit.current?.(mode, control);
   }
   const [title, hint] = messages[mode];
   return <main className="app-shell">
@@ -138,15 +161,22 @@ export function TrayStatus({ client }: { client: Source }) {
         <div><div className="tray-kicker">本次运行</div><h2><span role="status" aria-busy={checking}>{title}</span></h2></div>
       </div>
       <p className="card-body">{hint}</p>
-      {(hasButton || notice) && <div className="button-row">
-        {hasButton && <button type="button"
-          className={`button tray-action ${resume ? "button--primary" : "button--secondary"}`}
-          aria-disabled={checking} onClick={activate}>
-          {checking ? "正在核对…" : reconnect ? "重新连接" : resume ? "恢复自动适配" : "暂停自动适配"}
-        </button>}
-        <span className="tray-notice" aria-live="polite">{notice}</span>
-      </div>}
+      <div className="button-row">
+        {controls.map(control => {
+          const primary = control === "pause" ? resume : control === "global" && mode !== "global" && mode !== "pending";
+          return <button key={control} data-tray-control={control} type="button"
+            className={`button tray-action ${primary ? "button--primary" : "button--secondary"}`}
+            aria-disabled={checking} onClick={() => activate(control)}>
+            {mode === "pending" ? "正在核对…" : labels[control]}
+          </button>;
+        })}
+      </div>
+      <span className="tray-notice" aria-live="polite">{busy && mode !== "pending" ? "正在核对…" : notice}</span>
     </section>
-    <p className="card-body">{resume ? "恢复前会请你确认原有适配范围。" : "关闭此页后，适窗继续在托盘运行。"}</p>
+    <p className="card-body">{mode === "unavailable" || mode === "pending" || readOnly
+      ? "关闭此页后，适窗继续在托盘运行。"
+      : resume ? "恢复前会请你确认原有适配范围。"
+      : mode === "global" ? "结束全局适配后，已单独启用的应用仍会自动适配。"
+      : "全局授权仅本次运行有效。已停用的应用仍会跳过。"}</p>
   </main>;
 }

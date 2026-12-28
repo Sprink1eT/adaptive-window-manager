@@ -1,4 +1,4 @@
-use super::{Arc, AtomicU64, Controller, Message, Ordering, State};
+use super::{Arc, AtomicU64, Controller, Exception, Message, Notice, Ordering, State};
 use crate::tray_session::{
     control::{Action, Request},
     Mode,
@@ -13,12 +13,12 @@ impl Controller {
         self.generation.clone()
     }
 
-    pub fn manage(&self, mut request: Request) {
-        if request.action == Action::Check {
-            let _ = self.tx.send(Message::Manage(request));
+    pub fn manage(&self, mut request: Request, choice: Option<Exception>) {
+        if matches!(request.action, Action::Check | Action::Exceptions) && choice.is_none() {
+            let _ = self.tx.send(Message::Manage(request, None));
         } else {
             request.generation = request.generation.wrapping_add(1);
-            self.send(Message::Manage(request));
+            self.send(Message::Manage(request, choice));
         }
     }
 }
@@ -40,13 +40,32 @@ impl State {
         )
     }
 
-    pub(super) fn manage(&mut self, request: Request) -> Result<(), &'static str> {
+    pub(super) fn manage(
+        &mut self,
+        request: Request,
+        choice: Option<Exception>,
+    ) -> Result<(), &'static str> {
+        if request.action == Action::Exceptions && choice.is_none() {
+            match self.available(&request) {
+                Ok(actions) if actions.is_empty() => request.finish("empty"),
+                Ok(actions) => (self.notify)(Notice::ManagementMenu(
+                    request,
+                    actions,
+                    std::time::Instant::now(),
+                )),
+                Err(error) => request.finish(error),
+            }
+            return Ok(());
+        }
         // 空操作不占代次，不清理回执。其余消息与 Controller::send 一一对应。
         if request.action != Action::Check {
             self.accepted = self.accepted.wrapping_add(1);
         }
-        let outcome = self.apply_management(&request);
-        request.finish(outcome.err().unwrap_or("settled"));
+        let outcome = match choice {
+            Some(action) => self.apply_exception(&request, action),
+            None => self.apply_management(&request).map(|_| "settled"),
+        };
+        request.finish(outcome.unwrap_or_else(|error| error));
         Ok(())
     }
 
@@ -54,6 +73,13 @@ impl State {
         self.check(request)?;
         match request.action {
             Action::Check => return Ok(()),
+            Action::Exceptions => return Err("conflict"),
+            Action::Grant => {
+                self.start().map_err(|_| "unavailable")?;
+                self.check(request)?;
+                self.scope.approved = true;
+            }
+            Action::Revoke => self.scope.approved = false,
             Action::Pause => {
                 self.trials.clear();
                 self.paused = true;
@@ -67,6 +93,70 @@ impl State {
             }
         }
         // refresh 同步发布新模式后才允许上层应答。
+        self.refresh();
+        Ok(())
+    }
+}
+
+pub(super) fn visible_apps(root: &std::path::Path) -> Result<impl Fn(&str) -> bool, &'static str> {
+    use crate::process_privacy::{evaluate_privacy_check, PrivacyCheckVerdict, ProcessNameQuery};
+    let private = super::target::exclusions(root).map_err(|_| "unavailable")?;
+    Ok(move |name: &str| {
+        evaluate_privacy_check(
+            &ProcessNameQuery::Resolved {
+                executable_name: name.to_owned(),
+            },
+            &private,
+        ) == PrivacyCheckVerdict::Allowed
+    })
+}
+
+impl State {
+    fn available(&self, request: &Request) -> Result<Vec<Exception>, &'static str> {
+        self.check(request)?;
+        let actions = self.scope.actions(&self.layouts, visible_apps(&self.root)?);
+        self.check(request)?;
+        Ok(actions)
+    }
+
+    fn apply_exception(
+        &mut self,
+        request: &Request,
+        action: Exception,
+    ) -> Result<&'static str, &'static str> {
+        // 只接收原生菜单快照里的项。重读隐私名单与判断版本后才能提交。
+        if request.action != Action::Exceptions || !self.available(request)?.contains(&action) {
+            return Err("conflict");
+        }
+        let result = if action.restore {
+            "restored"
+        } else {
+            "skipped"
+        };
+        self.check(request)?;
+        self.scope.apply_verified(action, super::monotonic_ms());
+        Ok(result)
+    }
+
+    // 原生首页在仅列表暂停时允许另行确认同时恢复。管理页不复用这项隐含恢复。
+    pub(super) fn change_global(&mut self, yes: bool) -> Result<(), &'static str> {
+        if yes {
+            let current = |state: &Self| {
+                state.pending.is_none()
+                    && state.generation.load(Ordering::Acquire) == state.accepted
+            };
+            if !current(self) {
+                self.report(true);
+                return Ok(());
+            }
+            self.start()?;
+            if !current(self) {
+                self.report(true);
+                return Ok(());
+            }
+            self.paused = false;
+        }
+        self.scope.approved = yes;
         self.refresh();
         Ok(())
     }
