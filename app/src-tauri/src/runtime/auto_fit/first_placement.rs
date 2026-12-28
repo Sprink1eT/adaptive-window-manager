@@ -5,6 +5,8 @@
 //! - 不递增 `switch.generation`（避免使运行中的观察器失效），而用自有 `generation` 与 `cache_revision`；
 //! - 绝不持有 `first_placement` 锁调用 `enumerate_desktop_windows()`、`refresh_tray()` 或获取 `lifecycle`。
 
+mod refresh;
+
 use std::any::Any;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -222,25 +224,15 @@ impl<B: WindowBackend + 'static, S: StorePort + 'static> AppRuntime<B, S> {
         true
     }
 
-    /// 在锁外枚举桌面并预计算，再短持叶子锁替换缓存（若已关闭则放弃写入）。
+    /// 锁外预计算，只向同一代且未失效的缓存发布。
     pub(crate) fn refresh_first_placement_cache(&self) -> usize {
-        if !self.is_first_placement_enabled() {
-            return 0;
-        }
-        let prepared = self
-            .inner
-            .windows
-            .enumerate_desktop_windows()
-            .map(build_prepared_monitors)
-            .unwrap_or_default();
-        let count = prepared.len();
-        let mut fp = self.lock_fp();
-        if !fp.enabled {
-            return 0;
-        }
-        fp.cache_revision = fp.cache_revision.saturating_add(1);
-        fp.monitors = prepared;
-        count
+        refresh::refresh_cache(&self.inner.auto_fit.first_placement, || {
+            self.inner
+                .windows
+                .enumerate_desktop_windows()
+                .map(build_prepared_monitors)
+                .unwrap_or_default()
+        })
     }
 
     /// 写前桌面实况复核：必须确认全桌面内属于该屏或侵入工作区/新窗/目标框的除新窗外仅有原窗且框未变。

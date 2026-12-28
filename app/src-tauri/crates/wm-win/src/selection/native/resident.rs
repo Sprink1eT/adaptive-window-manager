@@ -3,6 +3,7 @@ use super::{
     desktop::Owned, events, hint::Hint, tabs::Tabs, targets::Targets, verified, Error, Host, Input,
     Receiver, SelectionHost, SelectionPolicy, Session, ACTIVE,
 };
+mod finish;
 mod keys;
 use crate::selection::{
     intent::{dispatch, Access, Intent},
@@ -133,22 +134,7 @@ fn worker(
         Err(Error::Rejected(Notice::PartialKeys))
     };
     let clean = unregister(&mut receiver, keys);
-    if result == Err(Error::Rejected(Notice::PartialKeys)) {
-        notice.show("快捷键已占用，未启用选窗")?;
-        // 只保留冲突提示，退出时无需等满显示期。
-        let until = Instant::now() + Duration::from_millis(1400);
-        while !stop() {
-            let left = until.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                break;
-            }
-            std::thread::sleep(left.min(Duration::from_millis(40)));
-        }
-    }
-    if !notice.window.close() || !clean {
-        return Err(Error::Cleanup);
-    }
-    result
+    finish::worker(result, clean, &mut notice, stop)
 }
 
 fn cancel(s: &mut Session, g: &mut Groups) {
@@ -580,6 +566,10 @@ impl Flash {
             )
         }
         .map_err(|_| Error::Receiver)?;
+        // 冲突退出路径不再泵消息，先同步绘制静态提示再开始计时。
+        unsafe { windows::Win32::Graphics::Gdi::UpdateWindow(hwnd) }
+            .ok()
+            .map_err(|_| Error::Receiver)?;
         self.until = Some(Instant::now() + Duration::from_millis(1400));
         Ok(())
     }

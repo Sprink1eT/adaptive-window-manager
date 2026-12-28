@@ -366,10 +366,11 @@ pub(super) unsafe fn resize(hwnd: HWND, dpi: u32, rect: RECT) {
 
 pub(super) unsafe fn settings(hwnd: HWND, event: u32, w: WPARAM) {
     paint::theme();
-    if matches!(
+    let theme_changed = matches!(
         event,
         WM_SETTINGCHANGE | WM_THEMECHANGED | WM_SYSCOLORCHANGE
-    ) {
+    );
+    if theme_changed {
         paint::backdrop(hwnd);
     }
     if event == WM_DISPLAYCHANGE || (event == WM_SETTINGCHANGE && w.0 == SPI_SETWORKAREA.0 as usize)
@@ -377,10 +378,22 @@ pub(super) unsafe fn settings(hwnd: HWND, event: u32, w: WPARAM) {
         REFIT.set(true);
         if !IsIconic(hwnd).as_bool() {
             restored(hwnd);
-            return;
+            if !theme_changed {
+                return;
+            }
         }
     }
-    redraw(hwnd);
+    if theme_changed {
+        // 原生 EDIT 的背景和非客户区也要刷新，包括同时调整工作区的设置消息。
+        let _ = RedrawWindow(
+            hwnd,
+            None,
+            None,
+            RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_ERASE | RDW_FRAME,
+        );
+    } else {
+        redraw(hwnd);
+    }
 }
 
 // 最小化时的矩形可能在屏幕外，恢复后再取实际工作区。先消费标记，避免 SetWindowPos 的 WM_SIZE 重入。
