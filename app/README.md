@@ -34,11 +34,16 @@
 
 [预览专用构建脚本](scripts/preview-comfort.mjs)用 rustc 直接编译零依赖的 wm-core 和[独立入口](scripts/preview-comfort.rs)，把 Wasm 嵌入页面。[模拟器](ui/src/preview/model.ts)每次试调和符合条件的重开都调用主线 [evaluate_window_comfort](src-tauri/crates/wm-core/src/layout/window_comfort/mod.rs)。默认只比较外框、工作区和缩放。仅当文件示例选择「应用提供布局」时，才将[示例自身的排版规则](ui/src/preview/model.ts)折算成物理像素。四列、六行是本例的可用下限，名称列额外留白和十到十二行是本例的设计偏好。未使用 Windows 文件资源管理器的数据，无法据此判断真实应用。网页不接 IPC，不监听桌面或系统键盘，不保存真实权限。
 
-[启动入口](src-tauri/src/main.rs)在 `--smart-tray` 模式下直接运行智能托盘，不启动 Tauri 前端。常规 Tauri 状态不能代表智能托盘的应用授权、暂停与撤销，正式接线前需先明确这些只读状态的来源，再依照 [IPC 契约](../docs/tasks/77-ipc-contract.md)核对授权、窗口身份及可撤销状态。
-
 ## 智能托盘（#375）
 
-在 Windows 上，将 [SmartTray.cmd](SmartTray.cmd) 与本次构建的 `AdaptiveWM.exe` 放在同一目录。先退出其他适窗实例，双击 **SmartTray.cmd** 打开智能托盘。右键托盘图标选「退出」后，才能切换到普通模式。
+按本文开头的验收限制，在 Windows 上将 [SmartTray.cmd](SmartTray.cmd) 与本次构建的 `AdaptiveWM.exe` 放在同一目录。先退出其他适窗实例，双击 **SmartTray.cmd** 打开智能托盘。切换到普通模式前，右键托盘图标选「退出适窗」。
+
+右键托盘图标时，两个[菜单入口](src-tauri/crates/wm-win/src/smart_tray/ui/popup.rs)连接同一个智能托盘服务。
+
+- 「查看适配状态」按需打开 [Tauri 管理页](ui/src/TrayStatus.tsx)，可查看状态、开启或结束本次全局适配、暂停或恢复、管理本次应用例外。关闭页面后服务继续运行。
+- 「打开适窗」显示原生面板，可查看最近一次判断、试调和撤销。下文的「首页」指这个面板。
+
+[智能托盘宿主](src-tauri/src/smart_tray_host.rs)启动时不创建管理页。若启动时回退到独立原生模式，菜单不提供「查看适配状态」。普通模式的「常规」页和网页样片都不能用来核对智能托盘的授权状态。
 
 这个脚本供资源管理器直接双击。它只接受可核实的无参数启动，显式空参数也会被拒绝。已有命令行和其他批处理可能复用解释器，无法核对本次参数，请直接运行 `AdaptiveWM.exe --smart-tray`。
 
