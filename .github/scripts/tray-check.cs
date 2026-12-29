@@ -348,7 +348,7 @@ static class Check {
         if(args[2]=="icons"){
             foreach(string id in new[]{"A","B","C"})File.Copy(Path.Combine(root,"Probe"+id+".exe"),Path.Combine(run,"AwmProbe"+id+".exe"));
         }else foreach(string id in new[]{"A","B"})File.Copy(Path.Combine(root,"Check.exe"),Path.Combine(run,"AwmProbe"+id+".exe"));
-        if(args[2]=="icons")Icons();else if(args[2]=="boot"||args[2]=="secondboot")Boot();else if(args[2]=="broken")BrokenWeb();else if(args[2]=="busykey")BusyKey();else if(args[2]=="except")ExceptionPage();else if(args[2]=="hotkeys")KeyPage();else if(args[2]=="homeundo")HomeUndo();else if(args[2]=="groups")Groups();else if(args[2]=="last")Last();else if(args[2]=="memory")Memory();else if(args[2]=="conflict")Conflict();else if(args[2]=="shell")Shell();else if(args[2]=="standalone")Standalone();else if(args[2]=="recent")Recent();else Management(args[2]);
+        if(args[2]=="fixkey"||args[2]=="fixpause")HomeRepair(args[2]=="fixpause");else if(args[2]=="icons")Icons();else if(args[2]=="boot"||args[2]=="secondboot")Boot();else if(args[2]=="broken")BrokenWeb();else if(args[2]=="busykey")BusyKey();else if(args[2]=="except")ExceptionPage();else if(args[2]=="hotkeys")KeyPage();else if(args[2]=="homeundo")HomeUndo();else if(args[2]=="groups")Groups();else if(args[2]=="last")Last();else if(args[2]=="memory")Memory();else if(args[2]=="conflict")Conflict();else if(args[2]=="shell")Shell();else if(args[2]=="standalone")Standalone();else if(args[2]=="recent")Recent();else Management(args[2]);
         Need(children.All(p=>p.HasExited)&&!Instance(),"residue");
         return missing==0?0:2;
     }
@@ -711,6 +711,62 @@ static class Check {
             Exit();
         } finally {Environment.SetEnvironmentVariable("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER",null);}
     }
+    static void HomeRepair(bool paused) {
+        string path=Path.Combine(run,@"local\AdaptiveWM\tray-hotkeys-v1.json");
+        string state=paused?"自动适配已暂停":"自动适配未开启";
+        phase="initial-unarmed";
+        if(paused){
+            Start();Page("自动适配未开启");Click("自动适配");Consent(true);Exit();
+        }
+        var digits="[\"Ctrl+Alt+7\",\"Ctrl+Alt+8\",\"Ctrl+Alt+9\"]";
+        File.WriteAllText(path,digits);
+        Need(Free(7,74)&&Free(7,75)&&Free(7,76)&&Free(3,56)&&Free(3,57),"free-preset");
+        Need(RegisterHotKey(Z,786,3,55),"real-conflict");
+        try {
+            phase="unavailable-keys";bool native=false;var shown=new HashSet<H>();
+            OnVisible monitor=delegate(H t,uint e,H w,int obj,int child,uint tid,uint time) {
+                if(app==null||obj!=0||child!=0||w==Z||!Owned(w))return;
+                shown.Add(w);if(Class(w)=="AdaptiveWM.SmartTray"||Class(w)=="#32770")native=true;
+            };
+            H hook=SetWinEventHook(0x8002,0x8002,Z,monitor,0,0,0);Need(hook!=Z,"start-watch");
+            try {
+                Start(true);Page(state);See("快捷键未启用，可能被占用或配置无效。"); See("设置快捷键");
+                Application.DoEvents();Thread.Sleep(300);Application.DoEvents();
+                Need(shown.Contains(page)&&!shown.Contains(panel)&&!native&&!IsWindowVisible(panel)&&One("#32770")==Z,"managed-only");
+                Need(File.ReadAllText(path)==digits&&Free(3,56)&&Free(3,57)&&Free(7,74),"unapproved-rebind");
+                Need(Find("恢复自动适配",true)==null&&Find("仅本次开启",true)==null&&Find("重启后继续",true)==null,"no-early-enable");
+                Pass("occupied digit opened managed repair, no native flash, no silent shortcut change or resume");
+                if(paused){
+                    Click("自动适配");See("撤回全局授权");See("设置快捷键");
+                    Need(Find("恢复自动适配",true)==null,"no-resume-before-repair");
+                    Click("首页");See("设置快捷键");
+                }
+                phase="open-repair";Click("设置快捷键");See("尚无生效的快捷键。");
+                Preset("数字行");KeysAre("Ctrl+Alt+7","Ctrl+Alt+8","Ctrl+Alt+9");
+                Click("保存并启用");See("组合被占用或系统拒绝，未更改。");
+                Need(File.ReadAllText(path)==digits&&Free(3,56)&&Free(3,57)&&Free(7,74),"rejected-partial");
+                Pass("failed digit save left disk and other registrations unchanged");
+                phase="alternate-repair";Preset("字母区");KeysAre("Ctrl+Alt+Shift+J","Ctrl+Alt+Shift+K","Ctrl+Alt+Shift+L");
+                Click("保存并启用");See("已保存并启用。");
+                Need(!Free(7,74)&&!Free(7,75)&&!Free(7,76)&&File.ReadAllText(path)!=digits,"registered-letters");
+                Click("首页");See(state);See(paused?"恢复自动适配":"仅本次开启");
+                Application.DoEvents();
+                Need(!native&&!IsWindowVisible(panel)&&Find("设置快捷键",true)==null&&One("#32770")==Z,"no-stale-banner");
+                Pass("explicit letter preset working, repair cleared, grant unchanged");
+            }finally{Need(UnhookWinEvent(hook),"remove-watch");GC.KeepAlive(monitor);}
+        }finally{Need(UnregisterHotKey(Z,786),"release-conflict");}
+        Exit();Need(Free(7,74)&&Free(7,75)&&Free(7,76)&&Free(3,55),"repair-residue");
+        phase="restart-repaired";Start(true);Page(state);See(paused?"恢复自动适配":"仅本次开启");
+        Need(!IsWindowVisible(panel)&&One("#32770")==Z&&Find("设置快捷键",true)==null,"normal-restart");
+        Need(!Free(7,74)&&!Free(7,75)&&!Free(7,76),"restarted-letters");
+        if(paused){
+            Click("自动适配");See("撤回全局授权");Click("撤回全局授权");See("自动适配未开启");
+            Pass("previous durable permission remained paused across repair and restart, revoke succeeded");
+        }else Pass("manual state retained after restart with repaired letters");
+        Exit();Need(Free(7,74)&&Free(7,75)&&Free(7,76)&&Free(3,55),"final-residue");
+        Pass("test keys, digits and repaired letters released");
+    }
+
     static void BusyKey(){
         phase="occupied-hotkey";
         Need(RegisterHotKey(Z,555,7,117),"reserve-f6");

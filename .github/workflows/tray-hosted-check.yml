@@ -19,7 +19,84 @@ jobs:
       - name: Verify interactive session and shell
         shell: pwsh
         run: ./.github/scripts/tray-preflight.ps1
-      - name: Owned shell layout measurement
-        timeout-minutes: 3
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          ref: ${{ matrix.sha }}
+          path: product
+      - name: Confirm pinned product
         shell: pwsh
+        run: |
+          if ((git -C product rev-parse HEAD) -cne '${{ matrix.sha }}') { throw 'Unexpected commit' }
+          Write-Output 'TRAY-CHECK pr=${{ matrix.pr }} sha=${{ matrix.sha }}'
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        id: product
+        with:
+          path: build-tray
+          key: hosted-tray-555-win-1.100.1-${{ matrix.sha }}
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        if: steps.product.outputs.cache-hit != 'true'
+        with:
+          node-version: '24.15.0'
+          package-manager-cache: false
+      - name: Build production executable without installer
+        if: steps.product.outputs.cache-hit != 'true'
+        shell: pwsh
+        working-directory: product/app
+        env:
+          RUSTUP_TOOLCHAIN: 1.100.1-x86_64-pc-windows-msvc
+        run: |
+          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --no-self-update
+          if ($LASTEXITCODE) { throw 'toolchain' }
+          npm ci
+          if ($LASTEXITCODE) { throw 'dependencies' }
+          npm run tauri -- build --no-bundle --ci --no-sign -- --locked
+          if ($LASTEXITCODE) { throw 'production build' }
+          $dir = New-Item -ItemType Directory -Path ../../build-tray
+          Copy-Item src-tauri/target/release/AdaptiveWM.exe $dir
+          if ('${{ matrix.pr }}' -eq '549') {
+            cargo build --manifest-path src-tauri/Cargo.toml --locked --release -p wm-win --example window_memory
+            if ($LASTEXITCODE) { throw 'standalone example' }
+            Copy-Item src-tauri/target/release/examples/window_memory.exe $dir
+            (Get-FileHash "$dir/window_memory.exe" -Algorithm SHA256).Hash | Set-Content "$dir/standalone-sha256"
+          }
+          (Get-FileHash "$dir/AdaptiveWM.exe" -Algorithm SHA256).Hash | Set-Content "$dir/sha256"
+      - name: Identify executable
+        shell: pwsh
+        run: |
+          $actual = (Get-FileHash build-tray/AdaptiveWM.exe -Algorithm SHA256).Hash
+          if ($actual -cne (Get-Content build-tray/sha256)) { throw 'executable changed' }
+          Write-Output "TRAY-CHECK executable=$actual"
+      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        if: steps.product.outputs.cache-hit != 'true'
+        with:
+          path: build-tray
+          key: hosted-tray-555-win-1.100.1-${{ matrix.sha }}
+      - name: Verify tray interactions and cleanup
+        timeout-minutes: 5
+        shell: pwsh
+        env:
+          TRAY_CASE: ${{ matrix.pr }}
         run: ./.github/scripts/tray-run.ps1
+      - name: Collect only the verified portable program and its launcher
+        shell: pwsh
+        run: |
+          $expected = Get-Content build-tray/sha256
+          if ((Get-FileHash build-tray/AdaptiveWM.exe -Algorithm SHA256).Hash -cne $expected) { throw 'Binary changed' }
+          $trial = New-Item -ItemType Directory -Path portable
+          Copy-Item build-tray/AdaptiveWM.exe $trial
+          Copy-Item product/app/SmartTray.cmd $trial
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: Shichuang-Windows-x64-${{ matrix.pr }}
+          path: |
+            portable/AdaptiveWM.exe
+            portable/SmartTray.cmd
+          if-no-files-found: error
+          retention-days: 7
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - pr: '587'
+            sha: 3bea3309e28f74a9273ddf262006db76f767dabc
