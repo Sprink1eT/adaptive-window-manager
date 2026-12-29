@@ -112,13 +112,24 @@ pub fn items<W: Copy>(
     menu
 }
 
-// 只给持有同一引擎的宿主增加只读入口，旧示例和首页例外菜单原样保留。
+// 左键和右键的「打开适窗」共用入口。停止期间只允许找回原生面板完成退出。
+pub fn open_default(page: Option<&dyn Fn()>, stopping: bool, panel: impl FnOnce()) {
+    match page {
+        Some(open) if !stopping => open(),
+        _ => panel(),
+    }
+}
+
+// 主程序把原生工具保留为固定的备用入口，管理页不可用时仍能从右键菜单找回。
 pub fn with_status<W>(
     mut items: Vec<(String, Action<W>)>,
     hosted: bool,
 ) -> Vec<(String, Action<W>)> {
     if hosted {
-        items.insert(1, ("查看适配状态".into(), Action::Status));
+        if let Some((_, entry @ Action::Manage)) = items.first_mut() {
+            *entry = Action::Status;
+            items.insert(1, ("试调和快捷键（原生面板）".into(), Action::Manage));
+        }
     }
     items
 }
@@ -142,12 +153,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn status_is_host_only_and_stays_read_only_after_a_change() {
-        let tray = || items::<u32>(&[], false, false, true, vec![]);
+    fn open_uses_the_shared_page_only_when_the_host_can_accept_it() {
+        let page = std::cell::Cell::new(false);
+        let open = || page.set(true);
+        let mut panel = false;
+        open_default(Some(&open), false, || panel = true);
+        assert!(page.take() && !panel);
+        open_default(None, false, || panel = true);
+        assert!(panel);
+        panel = false;
+        open_default(Some(&open), true, || panel = true);
+        assert!(panel && !page.get());
+    }
+
+    #[test]
+    fn hosted_default_opens_the_page_and_keeps_native_tools_available() {
+        let tray = || items::<u32>(&[], false, true, false, vec![]);
         assert_eq!(with_status(tray(), false), tray());
-        let hosted = with_status(tray(), true);
-        assert_eq!(hosted[1].0, "查看适配状态");
-        assert_eq!(picked(hosted, Some(1), false), Some(Action::Status));
+        let hosted = || with_status(tray(), true);
+        assert_eq!(hosted()[0], ("打开适窗".into(), Action::Status));
+        assert_eq!(
+            hosted()[1],
+            ("试调和快捷键（原生面板）".into(), Action::Manage)
+        );
+        assert_eq!(&hosted()[2..], &tray()[1..]);
+        assert_eq!(picked(hosted(), Some(0), false), Some(Action::Status));
+        assert_eq!(picked(hosted(), Some(1), false), Some(Action::Manage));
+        assert_eq!(picked(hosted(), Some(2), false), None);
     }
 
     fn row(key: &str, name: &str, id: u32) -> Row<u32> {

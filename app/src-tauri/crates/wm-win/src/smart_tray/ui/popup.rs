@@ -23,6 +23,13 @@ pub(super) fn cancel() {
     PENDING.set(None);
 }
 
+pub(super) unsafe fn open(hwnd: HWND) {
+    cancel();
+    STATUS_PAGE.with_borrow(|page| {
+        menu::open_default(page.as_deref(), STOPPING.get(), || tray::show(hwnd))
+    });
+}
+
 pub(super) fn cancel_home() {
     if matches!(PENDING.get(), Some((_, Source::Home))) {
         cancel();
@@ -89,11 +96,7 @@ pub(super) unsafe fn show(hwnd: HWND, source: Source, ready: bool, actions: Vec<
         }
         Some(Action::Scope(_)) => {}
         Some(Action::Manage) => tray::show(hwnd),
-        Some(Action::Status) => STATUS_PAGE.with_borrow(|page| {
-            if let Some(show) = page {
-                show();
-            }
-        }),
+        Some(Action::Status) => open(hwnd),
         Some(Action::Toggle) => command(hwnd, TOGGLE),
         Some(Action::Exit) => command(hwnd, EXIT),
         Some(Action::Exception(action)) => send(|c| c.exception(action)),

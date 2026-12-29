@@ -434,10 +434,7 @@ unsafe extern "system" fn proc(hwnd: HWND, event: u32, w: WPARAM, l: LPARAM) -> 
             }
         }
         tray::CALLBACK if !QUESTION.get() && w.0 == 1 => match l.0 as u32 {
-            WM_LBUTTONUP => {
-                popup::cancel();
-                tray::show(hwnd);
-            }
+            WM_LBUTTONUP => popup::open(hwnd),
             WM_RBUTTONUP if STOPPING.get() => tray::show(hwnd),
             // 先让工作线程送达此前的暂停、结束和初始列表，再为这次右键生成菜单。
             WM_RBUTTONUP if ready => popup::request(popup::Source::Tray),
