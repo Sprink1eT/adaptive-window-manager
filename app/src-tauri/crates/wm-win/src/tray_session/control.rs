@@ -1,4 +1,5 @@
 //! 单个本地请求槽。系统消息只负责唤醒，不携带动作、地址或确认结果。
+pub(crate) mod exceptions;
 pub(crate) mod groups;
 use super::{Mode, Reader};
 use groups::GroupState;
@@ -15,6 +16,7 @@ struct Binding {
     connected: Arc<AtomicBool>,
     wake: Box<dyn Fn() -> bool + Send>,
     slot: Option<Request>,
+    reading: Arc<AtomicBool>,
     groups: Option<(GroupState, u32)>,
 }
 
@@ -27,6 +29,7 @@ pub(crate) enum Action {
     Remember,
     ForgetGrant,
     Revoke,
+    ExceptionActions,
     Exceptions,
     Exclusions,
     Groups { enabled: bool, revision: u32 },
@@ -74,7 +77,12 @@ pub(crate) struct Request {
     live: Arc<AtomicBool>,
     busy: Busy,
     connected: Arc<AtomicBool>,
-    reply: mpsc::Sender<&'static str>,
+    reply: Reply,
+}
+
+enum Reply {
+    Outcome(mpsc::Sender<&'static str>),
+    Actions(mpsc::Sender<exceptions::ExceptionActions>),
 }
 
 struct Busy(Arc<AtomicBool>);
@@ -121,13 +129,16 @@ impl Request {
     }
 
     // 单独持有守卫，发送前消耗它。丢弃整笔请求也会释放，且绝无第二次清位。
-    fn release(self) -> mpsc::Sender<&'static str> {
+    fn release(self) -> Reply {
         drop(self.busy);
         self.reply
     }
 
     pub fn finish(self, outcome: &'static str) {
-        let _ = self.release().send(outcome);
+        // 读请求被拒绝时断开发送端，宿主只回报不可核实。
+        if let Reply::Outcome(reply) = self.release() {
+            let _ = reply.send(outcome);
+        }
     }
 }
 
@@ -138,6 +149,7 @@ impl Route {
             wake: Box::new(wake),
             connected: Arc::new(AtomicBool::new(true)),
             slot: None,
+            reading: Arc::default(),
             groups: Some((GroupState::Off, 1)),
         });
     }
@@ -205,6 +217,15 @@ impl Reader {
         live: Arc<AtomicBool>,
         decide: impl FnOnce(Mode) -> Option<Action>,
     ) -> Result<mpsc::Receiver<&'static str>, &'static str> {
+        self.submit(live, decide, Reply::Outcome)
+    }
+
+    fn submit<T>(
+        &self,
+        live: Arc<AtomicBool>,
+        decide: impl FnOnce(Mode) -> Option<Action>,
+        wrap: impl FnOnce(mpsc::Sender<T>) -> Reply,
+    ) -> Result<mpsc::Receiver<T>, &'static str> {
         let (reply, result) = mpsc::channel();
         let mut route = self.route.0.lock().map_err(|_| "unavailable")?;
         let binding = route.as_mut().ok_or("unavailable")?;
@@ -229,20 +250,29 @@ impl Reader {
         {
             return Err("conflict");
         }
+        // 只读核对最多一笔，不能占用授权或暂停的锁。尚未取走的读取让位给新操作。
+        let busy = if action == Action::ExceptionActions {
+            if binding.reading.load(Ordering::Acquire) {
+                return Err("conflict");
+            }
+            binding.reading.clone()
+        } else {
+            self.busy.clone()
+        };
         // 唤醒是异步投递。接收方拿到同一把锁后才能取出请求。
         if !(binding.wake)() {
             return Err("unavailable");
         }
-        self.busy.store(true, Ordering::Release);
+        busy.store(true, Ordering::Release);
         binding.slot = Some(Request {
             action,
             before,
             confirmed_scope: None,
             generation,
             live,
-            busy: Busy(self.busy.clone()),
+            busy: Busy(busy),
             connected: binding.connected.clone(),
-            reply,
+            reply: wrap(reply),
         });
         Ok(result)
     }
@@ -513,7 +543,9 @@ mod sequencing {
         publisher.route.attach(Arc::default(), || true);
         publisher.publish(Some(Mode::Paused), false);
         let first = reader.request_pause(true, live.clone()).unwrap();
-        let sender = publisher.route.take().unwrap().release();
+        let Reply::Outcome(sender) = publisher.route.take().unwrap().release() else {
+            panic!("expected control reply")
+        };
         // 在第一笔真正发送前抢占，下一笔必须已能进入。
         let second = reader.request_pause(true, live.clone()).unwrap();
         sender.send("settled").unwrap();

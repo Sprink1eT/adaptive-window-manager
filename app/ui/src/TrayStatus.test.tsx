@@ -29,6 +29,7 @@ function source(mode: TrayMode, memory: TrayPolicy["memory"] = "off") {
     notices, nextMode,
     readTrayGroups: vi.fn(async (): Promise<TrayGroups | null> => ({ state: "off", revision: 1 })),
     setTrayGroups: vi.fn<TauriIpcClient["setTrayGroups"]>(async () => "accepted" as const),
+    readTrayExceptionActions: vi.fn<TauriIpcClient["readTrayExceptionActions"]>(async () => null),
     readTrayRecent: vi.fn(async (): Promise<TrayRecent | null> => null),
     readTrayPolicy: vi.fn(async (): Promise<TrayPolicy | null> => ({ mode: await nextMode(), memory })),
     setTrayMemory: vi.fn(async (): Promise<PauseOutcome> => "settled"),
@@ -506,4 +507,52 @@ it("编组只在可见时读取，受理不等于开启，旧回包不能重新�
   expect(client.setTrayPaused).not.toHaveBeenCalled();
   expect(client.setTrayGlobal).not.toHaveBeenCalled();
   expect(client.watchTrayMode).toHaveBeenCalledTimes(1);
+});
+
+it("例外摘要只接受成对的匿名状态，旧端明确缺命令时保留原菜单", async () => {
+  const data = (await import("./ipc/fixtures/smart-tray-exception-actions-v1.json")).default;
+  const api = new TauriIpcClient();
+  for (const { response } of data.cases) {
+    vi.mocked(invoke).mockResolvedValueOnce(response);
+    await expect(api.readTrayExceptionActions()).resolves.toEqual(response);
+    expect(invoke).toHaveBeenLastCalledWith(data.command, { request: {} });
+  }
+  for (const invalid of data.invalid_responses) {
+    vi.mocked(invoke).mockResolvedValueOnce(invalid);
+    await expect(api.readTrayExceptionActions()).rejects.toBeTruthy();
+  }
+  vi.mocked(invoke).mockRejectedValueOnce(`Command ${data.command} not found`);
+  await expect(api.readTrayExceptionActions()).resolves.toBeNull();
+});
+
+it("只在主动进入或核对时读，失效和切页后的迟到摘要不复活，暂停不受影响", async () => {
+  const client = source("global");
+  const add = { temporary: "add", persistent: "unavailable" } as const;
+  let stale!: (value: typeof add) => void;
+  const read = client.readTrayExceptionActions.mockResolvedValueOnce(add)
+    .mockReturnValueOnce(new Promise(resolve => { stale = resolve; }));
+  render(<TrayStatus client={client}/>);
+  await screen.findByText("本次例外");
+  expect(read).not.toHaveBeenCalled();
+  const open = screen.getByRole("button", { name: "自动适配" });
+  fireEvent.click(open);
+  await screen.findByText("本次可添加例外。");
+  expect(screen.getByText("暂时无法核对长期例外。")).toBeTruthy();
+  await act(async () => client.notices.refresh());
+  expect(read).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByText("核对可用操作"));
+  await act(async () => client.notices.refresh());
+  await act(async () => stale(add));
+  expect(screen.getByText("本次例外请重新核对。")).toBeTruthy();
+  expect(read).toHaveBeenCalledTimes(2);
+  read.mockReturnValueOnce(new Promise(resolve => { stale = resolve; }));
+  fireEvent.click(screen.getByText("核对可用操作"));
+  fireEvent.click(screen.getByRole("button", { name: "首页" }));
+  fireEvent.click(open);
+  await act(async () => stale(add));
+  expect(screen.getAllByText("旧版本请在菜单中核对。")).toHaveLength(2);
+  fireEvent.click(screen.getByText("长期例外"));
+  await screen.findByText("已设为始终跳过，重启后仍有效。");
+  expect(client.openTrayExclusions).toHaveBeenCalledTimes(1);
+  expect(read).toHaveBeenCalledTimes(4);
 });

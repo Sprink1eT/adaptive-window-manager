@@ -15,7 +15,7 @@ const messages = {
 
 type Action = "pause" | "global" | "exceptions" | "memory" | "exclusions";
 type Source = Pick<TauriIpcClient, "readTrayGroups" | "setTrayGroups" | "readTrayRecent" | "readTrayMode" | "watchTrayMode" | "readTrayPolicy" | "setTrayPaused"
-  | "setTrayGlobal" | "openTrayExceptions" | "setTrayMemory" | "openTrayExclusions">;
+  | "setTrayGlobal" | "readTrayExceptionActions" | "openTrayExceptions" | "setTrayMemory" | "openTrayExclusions">;
 type Shown = { client: Source; attempt: number; mode: TrayMode; memory: TrayPolicy["memory"] | "legacy" };
 const feedback = {
   settled: "",
@@ -201,12 +201,12 @@ export function TrayStatus({ client }: { client: Source }) {
     else submit.current?.(policy, control);
   }
   const [kicker, title, hint] = describe(policy, readOnly);
-  function button(control: Control) {
+  function button(control: Control, label = labels[control]) {
     if (!controls.includes(control)) return null;
     return <button key={control} type="button" className="tray-action" data-tray-control={control}
       aria-disabled={checking} onClick={() => activate(control)}>
       {mode !== "pending" && control === "pause" && <TrayIcon name={resume ? "play" : "pause"} size={16}/>}
-      {mode === "pending" ? "正在核对…" : labels[control]}
+      {mode === "pending" ? "正在核对…" : label}
     </button>;
   }
   return <TrayManagement
@@ -220,6 +220,7 @@ export function TrayStatus({ client }: { client: Source }) {
       status: button("reconnect") ?? button("pause"),
       global: button("global"), memory: button("memory"),
       exceptions: button("exceptions"), exclusions: button("exclusions"),
+      persistent: button("exclusions", mode === "global" ? "长期例外" : undefined),
     }}
   />;
 }

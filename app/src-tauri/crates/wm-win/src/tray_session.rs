@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex};
 
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
 pub(crate) mod control;
+pub use control::exceptions::ExceptionActions;
 use control::Route;
 mod assessment;
 #[cfg(any(windows, test))]

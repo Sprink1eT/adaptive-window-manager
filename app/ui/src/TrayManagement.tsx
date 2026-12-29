@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { GroupTarget, TauriIpcClient, TrayGroups, TrayMode, TrayRecent } from "./ipc/real";
 import { setThemeMode, type ThemeMode } from "./theme";
 import { TrayIcon, TrayMark, type TraySymbol } from "./TrayIcon";
+import { useExceptionCheck } from "./useExceptionCheck";
 import "./tray-status.css";
 
 const pages = { home: "首页", fit: "自动适配", groups: "窗口编组", keys: "快捷键", settings: "设置" };
@@ -108,7 +109,7 @@ const recentLabels = {
 };
 
 type PageSource = {
-  client: Pick<TauriIpcClient, "readTrayRecent" | "readTrayGroups">;
+  client: Pick<TauriIpcClient, "readTrayRecent" | "readTrayGroups" | "readTrayExceptionActions">;
   policy: { mode: TrayMode; memory: string } | null;
 };
 
@@ -163,31 +164,33 @@ interface ManagementProps {
   remembered: boolean;
   checking: boolean;
   notice: string;
-  actions: Record<"status" | "global" | "memory" | "exceptions" | "exclusions", ReactNode>;
+  actions: Record<"status" | "global" | "memory" | "exceptions" | "exclusions" | "persistent", ReactNode>;
 }
 
-function FitOptions({ mode, remembered, actions }: Pick<ManagementProps, "mode" | "remembered" | "actions">) {
+function FitOptions({ mode, remembered, actions, check }: Pick<ManagementProps, "mode" | "remembered" | "actions">
+  & { check: ReturnType<typeof useExceptionCheck> }) {
   const endHint = mode === "paused" ? "撤回后，单独启用的应用仍会暂停。" : "撤回后，本次已启用的单独规则仍有效。";
   return <>
-    {(actions.global || actions.memory) && <section>
+    {(actions.persistent || actions.exceptions || mode === "pending") && <section className="tray-fit-rows">
+      <div className="tray-exception-head">
+        <h2>应用例外</h2>
+        <button className="tray-action" type="button" aria-disabled={check.disabled}
+          onClick={check.read}>核对可用操作</button>
+      </div>
+      <div aria-live="polite" aria-busy={check.pending}>
+        <Row icon="except" name="仅本次运行" detail={check.temporary}>{actions.exceptions}</Row>
+        <Row icon="except" name="重启后仍有效" detail={check.persistent}>{actions.persistent}</Row>
+      </div>
+    </section>}
+    {(actions.global || actions.memory) && <section className="tray-fit-rows">
       <h2>全局授权</h2>
       {actions.global && <Row icon="fit" name="本次全局适配"
-        detail={mode === "global" ? "结束后，本次已启用的单独规则仍有效。" : "只调整合格新窗口的大小和位置，退出适窗后结束。"}>
+        detail={mode === "global" ? "结束后，本次单独授权仍有效。" : "只调整合格的新窗口，退出适窗后结束。"}>
         {actions.global}
       </Row>}
       {actions.memory && <Row icon="power" name="长期全局适配"
-        detail={remembered ? endHint : "单独确认后，重启适窗会保留授权和暂停状态。"}>
+        detail={remembered ? endHint : "单独确认后，重启仍保留授权和暂停。"}>
         {actions.memory}
-      </Row>}
-    </section>}
-    {(actions.exceptions || actions.exclusions) && <section>
-      <h2>应用例外</h2>
-      {actions.exceptions && <Row icon="except" name="临时跳过" detail="按名称跳过或恢复。退出适窗后失效。">
-        {actions.exceptions}
-      </Row>}
-      {actions.exclusions && <Row icon="except" name="长期跳过"
-        detail={mode === "global" ? "按名称添加或移除。重启后仍有效。" : "移除后仍遵守原有授权和暂停状态。"}>
-        {actions.exclusions}
       </Row>}
     </section>}
     <section>
@@ -203,7 +206,10 @@ export function TrayManagement({ source, groups, mode, title, hint, scope, remem
   const [page, setPage] = useState<Page>("home");
   const main = useRef<HTMLElement>(null);
   const home = page === "home";
+  const check = useExceptionCheck(source.client, source.policy, checking || !actions.persistent);
   function open(next: Page, focusContent = true) {
+    if (next === "fit") check.read();
+    else check.clear();
     setPage(next);
     if (main.current) {
       main.current.scrollTop = 0;
@@ -247,7 +253,7 @@ export function TrayManagement({ source, groups, mode, title, hint, scope, remem
               <TrayIcon name="next" size={16}/>
             </button>
           </section>
-        </> : <FitOptions mode={mode} remembered={remembered} actions={actions}/>}
+        </> : <FitOptions mode={mode} remembered={remembered} actions={actions} check={check}/>}
       </> : page === "settings" ? <Settings/> : page === "groups"
         ? <GroupPage source={source} groups={groups}/> : <KeyGuide/>}
     </main>

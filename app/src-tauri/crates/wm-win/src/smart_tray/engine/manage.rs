@@ -1,7 +1,7 @@
 use super::{Arc, AtomicU64, Controller, Exception, Message, Notice, Ordering, State};
 use crate::tray_session::{
     control::{Action, Request},
-    Mode,
+    ExceptionActions, Mode,
 };
 
 impl Controller {
@@ -16,7 +16,7 @@ impl Controller {
     pub fn manage(&self, mut request: Request, choice: Option<Exception>) {
         if matches!(
             request.action,
-            Action::Check | Action::Exceptions | Action::Exclusions
+            Action::Check | Action::ExceptionActions | Action::Exceptions | Action::Exclusions
         ) && choice.is_none()
         {
             let _ = self.tx.send(Message::Manage(request, None));
@@ -51,6 +51,11 @@ impl State {
         request: Request,
         choice: Option<Exception>,
     ) -> Result<(), &'static str> {
+        if request.action == Action::ExceptionActions {
+            let actions = self.exception_actions(&request).unwrap_or_default();
+            request.finish_actions(actions);
+            return Ok(());
+        }
         if matches!(request.action, Action::Exceptions | Action::Exclusions) && choice.is_none() {
             match self.available(&request) {
                 Ok(actions) if actions.is_empty() => request.finish("empty"),
@@ -85,9 +90,10 @@ impl State {
         self.check(request)?;
         match request.action {
             Action::Check => return Ok(()),
-            Action::Exceptions | Action::Exclusions | Action::Groups { .. } => {
-                return Err("conflict")
-            }
+            Action::ExceptionActions
+            | Action::Exceptions
+            | Action::Exclusions
+            | Action::Groups { .. } => return Err("conflict"),
             Action::Grant => {
                 self.memory.ready()?;
                 self.start().map_err(|_| "unavailable")?;
@@ -130,18 +136,33 @@ pub(super) fn visible_apps(root: &std::path::Path) -> Result<impl Fn(&str) -> bo
 }
 
 impl State {
+    fn long_exceptions(&self) -> Result<Vec<Exception>, &'static str> {
+        self.memory.ready().map_err(|_| "unavailable")?;
+        let windows = super::target::verified_choices(&self.root)?;
+        let public = visible_apps(&self.root)?;
+        Ok(self.scope.exclusions(
+            &self.layouts,
+            &windows.iter().map(|w| &w.layout).collect::<Vec<_>>(),
+            public,
+            |key| self.memory.excluded(key),
+        ))
+    }
+
+    // 在引擎线程按两份菜单的原规则各算一次。只读，不保留能直接执行的选项。
+    fn exception_actions(&self, request: &Request) -> Result<ExceptionActions, &'static str> {
+        self.check(request)?;
+        let persistent = self.long_exceptions().ok();
+        let public = visible_apps(&self.root)?;
+        self.check(request)?;
+        Ok(self
+            .scope
+            .summary(&self.layouts, public, persistent.as_deref()))
+    }
+
     fn available(&self, request: &Request) -> Result<Vec<Exception>, &'static str> {
         self.check(request)?;
         let actions = if request.action == Action::Exclusions {
-            self.memory.ready().map_err(|_| "unavailable")?;
-            let windows = super::target::verified_choices(&self.root)?;
-            let public = visible_apps(&self.root)?;
-            self.scope.exclusions(
-                &self.layouts,
-                &windows.iter().map(|w| &w.layout).collect::<Vec<_>>(),
-                public,
-                |key| self.memory.excluded(key),
-            )
+            self.long_exceptions()?
         } else {
             self.scope.actions(&self.layouts, visible_apps(&self.root)?)
         };

@@ -144,6 +144,22 @@ impl Scope {
         out
     }
 
+    pub(super) fn summary(
+        &self,
+        rules: &[Rule],
+        public: impl Fn(&str) -> bool,
+        persistent: Option<&[Exception]>,
+    ) -> crate::tray_session::ExceptionActions {
+        let temporary = self.observing().then(|| self.actions(rules, public));
+        fn kinds(items: &[Exception]) -> impl Iterator<Item = bool> + '_ {
+            items.iter().map(|action| action.restore)
+        }
+        crate::tray_session::ExceptionActions::summarize(
+            temporary.as_deref().map(kinds),
+            persistent.map(kinds),
+        )
+    }
+
     // 磁盘只存稳定键。恢复必须从当前窗口重新取得名称，不能使用旧规则或历史结果代替。
     pub(super) fn exclusions(
         &self,
@@ -335,6 +351,33 @@ mod tests {
         assert!(actions[0].restore);
         scope.refresh(false, 4);
         assert_eq!(scope.start(&app.key, &[]), None);
+    }
+
+    #[test]
+    fn summary_tracks_visible_menu_actions_without_changing_the_original_choice() {
+        let app = sample();
+        let mut s = Scope::default();
+        let read = |scope: &Scope, available: bool, stored: bool| {
+            let menu = scope.exclusions(&[], &[&app], |_| true, |_| stored);
+            serde_json::to_value(scope.summary(&[], |_| true, available.then_some(&menu))).unwrap()
+        };
+        let pair = |t: &str, p: &str| serde_json::json!({"temporary":t,"persistent":p});
+        assert_eq!(read(&s, true, true), pair("inactive", "restore"));
+        s.approved = true;
+        s.refresh(false, 1);
+        assert_eq!(read(&s, true, false), pair("none", "none"));
+        s.judged(Some((&app.key, &app.name)));
+        let choice = s.actions(&[], |_| true).pop().unwrap();
+        assert_eq!(read(&s, true, false), pair("add", "add"));
+        assert_eq!(read(&s, false, false), pair("add", "unavailable"));
+        assert!(s.choose(choice, &[], |_| true, 2));
+        assert_eq!(read(&s, true, false), pair("restore", "add"));
+        s.judged(Some(("other", "other.exe")));
+        assert_eq!(read(&s, true, false), pair("both", "none"));
+        let hidden = s.summary(&[], |_| false, Some(&[]));
+        assert_eq!(serde_json::to_value(hidden).unwrap(), pair("none", "none"));
+        s.refresh(true, 3);
+        assert_eq!(read(&s, true, false), pair("inactive", "none"));
     }
 
     #[test]

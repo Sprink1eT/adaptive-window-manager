@@ -113,6 +113,12 @@ export type TrayPolicy = {
   memory: "off" | "active" | "paused" | "unknown";
 };
 
+const exceptionOptions = ["add", "restore", "both", "none", "unavailable"] as const;
+export type TrayExceptionActions = {
+  temporary: typeof exceptionOptions[number] | "inactive";
+  persistent: typeof exceptionOptions[number];
+};
+
 const groupStates = ["off", "starting", "on", "stopping", "conflict", "failed", "unavailable"] as const;
 export type TrayGroups = { state: typeof groupStates[number]; revision: number | null };
 export type GroupTarget = { enabled: boolean; revision: number };
@@ -191,6 +197,16 @@ export class TauriIpcClient extends ContractEvents implements IpcClient {
 
   setTrayMemory(enabled: boolean): Promise<PauseOutcome> {
     return this.trayAction("set_smart_tray_memory", { enabled }, pauseOutcomes);
+  }
+
+  readTrayExceptionActions(): Promise<TrayExceptionActions | null> {
+    return this.optionalTray("get_smart_tray_exception_actions", null, value => {
+      const temporary = enumOf(value.temporary, "response.temporary", [...exceptionOptions, "inactive"] as const);
+      const persistent = enumOf(value.persistent, "response.persistent", exceptionOptions);
+      if ((temporary === "unavailable" && persistent !== "unavailable")
+        || (temporary === "inactive" && (persistent === "add" || persistent === "both"))) fail("response.persistent");
+      return { temporary, persistent };
+    });
   }
 
   openTrayExclusions(): Promise<ExclusionOutcome> {
