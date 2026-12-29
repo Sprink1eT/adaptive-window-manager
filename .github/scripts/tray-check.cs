@@ -1,0 +1,346 @@
+// 只在 GitHub 托管的临时交互桌面运行。只定位对应进程的窗口，输出不包含名称或几何。
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using System.Windows.Automation;
+using System.Windows.Forms;
+using H = System.IntPtr;
+using E = System.Windows.Automation.AutomationElement;
+
+static class Check {
+    const string user = "user32.dll";
+    static readonly H Z = H.Zero;
+    static readonly List<Process> children = new List<Process>();
+    static readonly Stopwatch clock = Stopwatch.StartNew();
+    static H panel, page;
+    static string root, target, run;
+    static Process app;
+    static string phase = "startup";
+    static int missing;
+    delegate bool Visit(H w, H l);
+    [StructLayout(LayoutKind.Sequential)] struct Box { public int x, y, r, b; }
+    [StructLayout(LayoutKind.Sequential)] struct Icon { public int size; public H window; public uint id; public Guid guid; }
+    [DllImport("shell32.dll")] static extern int Shell_NotifyIconGetRect(ref Icon id, out Box r);
+    [DllImport(user)] static extern bool EnumWindows(Visit v,H p);
+    [DllImport(user)] static extern bool EnumChildWindows(H w,Visit v,H p);
+    [DllImport(user)] static extern int GetWindowThreadProcessId(H w,out int pid);
+    [DllImport(user)] static extern H GetDlgItem(H w,int id);
+    [DllImport(user)] static extern H GetForegroundWindow();
+    [DllImport(user)] static extern bool IsWindowVisible(H w);
+    [DllImport(user)] static extern bool IsWindowEnabled(H w);
+    [DllImport(user)] static extern bool IsZoomed(H w);
+    [DllImport(user)] static extern bool IsIconic(H w);
+    [DllImport(user)] static extern bool ShowWindowAsync(H w,int cmd);
+    [DllImport(user)] static extern bool GetWindowRect(H w,out Box b);
+    [DllImport(user)] static extern bool RegisterHotKey(H w,int id,uint mods,uint vk);
+    [DllImport(user)] static extern bool UnregisterHotKey(H w,int id);
+    [DllImport(user,CharSet=CharSet.Unicode)] static extern int GetClassName(H w,StringBuilder s,int n);
+    [DllImport(user,CharSet=CharSet.Unicode)] static extern H SendMessageTimeout(H w,uint msg,H p,StringBuilder s,uint flags,uint ms,out H r);
+    [DllImport(user,CharSet=CharSet.Unicode)] static extern H SendMessageTimeout(H w,uint msg,H p,H l,uint flags,uint ms,out H r);
+    [DllImport(user)] static extern bool PostMessage(H w,uint msg,H p,H l);
+    [DllImport(user)] static extern int GetMenuItemCount(H h);
+    [DllImport(user,CharSet=CharSet.Unicode)] static extern int GetMenuString(H h,uint pos,StringBuilder s,int n,uint f);
+    [DllImport(user)] static extern uint GetMenuState(H h,uint pos,uint f);
+    [DllImport(user)] static extern bool SetProcessDPIAware();
+
+    static void Need(bool ok,string tag) { if(!ok) throw new InvalidOperationException("test-"+tag); }
+    static void Pass(string tag) { Console.WriteLine("TRAY-CHECK PASS "+tag); }
+    static void Skip(string tag) { ++missing;Console.WriteLine("TRAY-CHECK UNTESTED "+tag); }
+    static bool Until(Func<bool> test,int ms) {
+        var t=Stopwatch.StartNew();
+        do { if(test()) return true;Thread.Sleep(60); } while(t.ElapsedMilliseconds<ms && clock.Elapsed.TotalSeconds<105);
+        return false;
+    }
+    static void Wait(string tag,Func<bool> test,int ms=5000) { Need(Until(test,ms),tag); }
+    static int Pid(H h) { int id;GetWindowThreadProcessId(h,out id);return id; }
+    static bool Owned(H h) { return h!=Z && !app.HasExited && Pid(h)==app.Id; }
+    static string Class(H h) { var b=new StringBuilder(120);GetClassName(h,b,120);return b.ToString(); }
+    static List<H> Windows(int pid,H parent) {
+        var list=new List<H>();Visit v=delegate(H h,H p){if(Pid(h)==pid)list.Add(h);return true;};
+        if(parent==Z)EnumWindows(v,Z);else EnumChildWindows(parent,v,Z);return list;
+    }
+    static H One(string name) {
+        return Windows(app.Id,Z).Where(h=>Class(h)==name && (name=="AdaptiveWM.SmartTray"||IsWindowVisible(h))).SingleOrDefault();
+    }
+    static string Read(H h) {
+        if(!Owned(h))return "";
+        var b=new StringBuilder(384);H r;
+        return SendMessageTimeout(h,13,(H)b.Capacity,b,2,350,out r)==Z?"":b.ToString();
+    }
+    static string Label(int id) { return Read(GetDlgItem(panel,id)); }
+    static void Post(H w,uint msg,int p=0,int l=0) {
+        Need(Owned(w)&&PostMessage(w,msg,(H)p,(H)l),"target");
+    }
+    static H Send(H w,uint m,int p=0) {
+        H r=Z;Need(Owned(w)&&SendMessageTimeout(w,m,(H)p,Z,2,700,out r)!=Z,"menu-control");return r;
+    }
+    static void Native(H h,int id) {
+        H b=GetDlgItem(h,id);Need(Owned(b)&&IsWindowEnabled(b)&&IsWindowVisible(b)&&Class(b).ToLowerInvariant()=="button","button");
+        Post(b,0xf5);
+    }
+    static H Dialog(string text) {
+        H d=Z;Wait("dialog",()=> (d=One("#32770"))!=Z &&
+            Windows(app.Id,d).Where(h=>Class(h).ToLowerInvariant()=="static").Any(h=>Read(h).Contains(text)));
+        return d;
+    }
+    static void Answer(string text,int id) {
+        H d=Dialog(text);Native(d,id);Wait("dismiss",()=>!Owned(d)||!IsWindowVisible(d));
+    }
+    static bool IconPresent() {
+        var id=new Icon{size=Marshal.SizeOf(typeof(Icon)),window=panel,id=1};Box b;
+        return Shell_NotifyIconGetRect(ref id,out b)>=0&&b.r>b.x&&b.b>b.y;
+    }
+    static void KeysFree() {
+        for(int i=0;i<3;i++) Need(RegisterHotKey(Z,555+i,7,(uint)(117+i))&&UnregisterHotKey(Z,555+i),"key-held");
+    }
+    static Process Launch(string file,string args) {
+        var start=new ProcessStartInfo(file,args){UseShellExecute=false,WorkingDirectory=run};
+        var vars=start.EnvironmentVariables;
+        vars["LOCALAPPDATA"]=Path.Combine(run,"local");vars["APPDATA"]=Path.Combine(run,"roaming");
+        vars["TEMP"]=vars["TMP"]=Path.Combine(run,"temp");
+        vars["WEBVIEW2_USER_DATA_FOLDER"]=Path.Combine(run,"wv");
+        vars["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"]="--force-renderer-accessibility";
+        var p=Process.Start(start);children.Add(p);
+        Need(!p.HasExited&&p.SessionId==Process.GetCurrentProcess().SessionId&&
+            String.Equals(p.MainModule.FileName,file,StringComparison.OrdinalIgnoreCase),"process");
+        return p;
+    }
+    static bool Instance() {
+        Mutex m;if(!Mutex.TryOpenExisting(@"Local\AdaptiveWindowManager_SingleInstance",out m))return false;m.Dispose();return true;
+    }
+    static void Start(bool conflict=false) {
+        Need(!Instance()&&Process.GetProcessesByName("AdaptiveWM").Length==0,"already-running");
+        if(!conflict) KeysFree();
+        panel=page=Z;
+        app=Launch(target,"--smart-tray");
+        Wait("panel",()=>!app.HasExited&&(panel=One("AdaptiveWM.SmartTray"))!=Z&&Instance()&&GetDlgItem(panel,208)!=Z,12000);
+        if(conflict)return;
+        Wait("keys",()=>Label(4).Contains("F6")&&Label(4).Contains("F8"));
+        Wait("registered",()=>Label(208)=="收起到托盘"&&Label(8)!=""&&Label(8)!="正在读取");
+        Need(Owned(panel),"panel-owner");
+    }
+    // 向已核实的产品菜单投递选项，和通知区图标的实测分开记录。
+    static void Menu(string name,bool callback=true) {
+        if(callback)Post(panel,0x800b,1,0x205);
+        H m=Z;Wait("popup",()=> (m=One("#32768"))!=Z);
+        H menu=Send(m,0x1e1);int count=GetMenuItemCount(menu);
+        Need(count>0&&count<30,"menu-count");
+        int pos=-1;
+        for(int i=0;i<count;i++){
+            var b=new StringBuilder(170);GetMenuString(menu,(uint)i,b,b.Capacity,0x400);
+            if(b.ToString().Equals(name,StringComparison.OrdinalIgnoreCase)){Need(pos<0,"ambiguous-item");pos=i;}
+        }
+        Need(pos>=0&&(GetMenuState(menu,(uint)pos,0x400)&3)==0,"item-missing");
+        Need(Send(m,0x1e1)==menu,"snapshot");Send(m,0x1e5,pos);
+        Need((GetMenuState(menu,(uint)pos,0x400)&0x80)!=0&&Send(m,0x1e1)==menu,"selection");
+        Post(m,0x1ed,pos);Post(m,0x1ef,pos);
+        Wait("menu-close",()=>!Owned(m)||!IsWindowVisible(m));
+    }
+    static H Web() {
+        return Windows(app.Id,Z).Where(h=>h!=panel&&IsWindowVisible(h)&&
+            (Class(h)=="Window Class"||Windows(app.Id,h).Any(c=>Class(c)=="WRY_WEBVIEW"))).SingleOrDefault();
+    }
+    static E Find(string name,bool button) {
+        if(!Owned(page))return null;
+        try{
+            E e=E.FromHandle(page);if(e.Current.ProcessId!=app.Id)return null;
+            Condition c=new PropertyCondition(E.NameProperty,name);
+            if(button)c=new AndCondition(c,new PropertyCondition(E.ControlTypeProperty,ControlType.Button));
+            var x=e.FindFirst(TreeScope.Descendants,c);
+            if(x!=null&&!x.Current.IsOffscreen)return x;
+            if(!button){
+                var doc=e.FindFirst(TreeScope.Descendants,new PropertyCondition(E.ControlTypeProperty,ControlType.Document));
+                object pat;
+                if(doc!=null&&doc.TryGetCurrentPattern(TextPattern.Pattern,out pat)&&
+                   ((TextPattern)pat).DocumentRange.GetText(1600).Contains(name))return doc;
+            }
+        }catch(ElementNotAvailableException){}catch(COMException){}
+        return null;
+    }
+    static void See(string name) { Wait("page-status",()=>Find(name,false)!=null,9500); }
+    static void Click(string name) {
+        E item=null;Wait("page-control",()=> (item=Find(name,true))!=null&&item.Current.IsEnabled);
+        Need(Web()==page&&Owned(page),"page-owner");
+        ((InvokePattern)item.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
+    }
+    static void Page(string text) {
+        Wait("webview",()=> (page=Web())!=Z&&!IsIconic(page),13000);
+        See(text);Need(Directory.Exists(Path.Combine(run,"wv"))&&Web()==page,"webview-identity");
+    }
+    static void Exit() {
+        Menu("退出适窗");Answer("退出适窗并结束",6);
+        Wait("shutdown",()=>app.HasExited,7000);
+        Need(app.ExitCode==0,"exit-code");
+        Wait("cleanup",()=>!IconPresent()&&!Instance()&&Pid(panel)==0);
+        KeysFree();Pass("clean-exit + icon + mutex + test keys");
+    }
+
+    class Blank {
+        public string name;
+        Process proc; H h;Box initial;
+        public Blank(string which,bool before) {
+            name="AwmProbe"+which+".exe";
+            proc=Launch(Path.Combine(run,name),"blank");
+            Wait("blank-window",()=> (h=Windows(proc.Id,Z).SingleOrDefault(x=>Class(x).StartsWith("WindowsForms10.Window")&&IsWindowVisible(x)))!=Z);
+            if(before)Thread.Sleep(250);
+            initial=ReadBox();
+        }
+        public Box ReadBox(){
+            Box r=new Box();
+            Need(!proc.HasExited&&Pid(h)==proc.Id&&GetWindowRect(h,out r)&&IsWindowVisible(h)&&!IsIconic(h)&&!IsZoomed(h),"blank-owner");
+            return r;
+        }
+        public void Same(){Need(initial.Equals(ReadBox()),"unexpected-move");}
+        public void Normalize(){
+            ShowWindowAsync(h,3);Wait("maximize",()=>IsZoomed(h));Thread.Sleep(180);
+            ShowWindowAsync(h,9);Wait("restore",()=>!IsZoomed(h)&&!IsIconic(h));Thread.Sleep(260);initial=ReadBox();
+        }
+        public void Close(){ReadBox();Need(PostMessage(h,16,Z,Z)&&proc.WaitForExit(3500)&&proc.ExitCode==0,"blank-exit");}
+        public void Evaluated(){
+            Wait("expected-evaluation",()=> Label(6).IndexOf(name,StringComparison.OrdinalIgnoreCase)>=0&&
+                new[]{"已调整","保留","未调整"}.Any(x=>Label(7).Contains(x)),6500);
+            ReadBox();
+        }
+    }
+    static void ExpectSkip(string which) {
+        string a=Label(6),b=Label(7);var f=new Blank(which,false);
+        for(int i=0;i<36;i++){
+            f.Same();Need(Label(6)==a&&Label(7)==b,"unexpected-evaluation");Thread.Sleep(50);
+        }
+        f.Close();
+    }
+    static void Open543(string state) {
+        Start();Menu("查看适配状态");Page(state);
+        Need(File.Exists(Path.Combine(run,@"local\AdaptiveWM\adaptive-wm.db")),"isolated-db");
+    }
+    static void Consent(bool persist){
+        Click(persist?"重启后继续":"仅本次开启");
+        Answer(persist?"记住全局适配授权":"本次运行中，为所有符合条件",1);
+        See("已开启，等待新窗口");See(persist?"全局适配 · 重启后继续":"全局适配 · 仅本次");
+        Wait("native-active",()=>Label(8)=="智能适配中");
+    }
+    static void Memory() {
+        phase="durable";
+        Open543("自动适配未开启");
+        var old=new Blank("A",true);Consent(true);old.Same();Exit();
+        phase="reopen";
+        Open543("已开启，等待新窗口");See("全局适配 · 重启后继续");old.Same();
+        Need(Label(6).IndexOf(old.name,StringComparison.OrdinalIgnoreCase)<0,"old-record");
+        var a=new Blank("A",false);a.Evaluated();old.Same();Pass("543.2 durable consent; old A untouched; new A evaluated");
+        phase="permanent-skip";
+        Click("始终跳过");Menu("始终跳过    "+a.name,false);See("已设为始终跳过，重启后仍有效。");a.Close();
+        phase="session-skip";
+        var b=new Blank("B",false);b.Evaluated();Click("本次例外");Menu("本次跳过    "+b.name,false);
+        See("本次运行将跳过这款应用。");b.Close();
+        ExpectSkip("A");ExpectSkip("B");old.Same();Exit();
+        phase="split-restart";
+        Open543("已开启，等待新窗口");old.Same();ExpectSkip("A");
+        b=new Blank("B",false);b.Evaluated();b.Close();Pass("543.3 both skipped then A skipped B evaluated");
+        phase="pause";
+        Click("暂停自动适配");See("自动适配已暂停");Wait("pause",()=>Label(8)=="已暂停");Exit();
+        Open543("自动适配已暂停");See("全局适配 · 重启后仍暂停");old.Same();
+        Click("恢复自动适配");Answer("恢复全局智能适配",2);See("已取消。");See("自动适配已暂停");Need(Label(8)=="已暂停","resume");
+        Pass("543.4 pause persisted; cancel stayed paused");
+        phase="revoke";
+        Click("撤回全局授权");See("自动适配未开启");Exit();
+        Open543("自动适配未开启");Consent(false);ExpectSkip("A");old.Same();
+        Pass("543.4 revoked while paused; restart off; A still excluded");
+        phase="remove-exclusion";old.Normalize();Click("始终跳过");
+        Menu("取消始终跳过    "+old.name,false);See("已移除长期例外，其他限制仍有效。");old.Same();
+        a=new Blank("A",false);a.Evaluated();old.Same();a.Close();old.Close();Pass("543.4 restore only affects new A");Exit();
+    }
+    static void Conflict() {
+        phase="conflict-setup";Open543("自动适配未开启");Consent(true);Exit();
+        phase="conflict-restart";
+        Need(RegisterHotKey(Z,555,7,117),"conflict-key");
+        try {
+            Start(true);Answer("快捷键未就绪，已暂停长期适配",1);
+            Wait("suspended",()=>Label(8)=="已暂停"||Label(8)=="快捷键未就绪");
+        } finally { Need(UnregisterHotKey(Z,555),"test-key-release"); }
+        Exit();Open543("自动适配已暂停");See("全局适配 · 重启后仍暂停");
+        Click("撤回全局授权");See("自动适配未开启");Exit();
+        Pass("543.5 conflict forces persisted pause after key released");
+    }
+    static int Run(string[] args) {
+        root=Path.GetFullPath(args[0]);target=Path.GetFullPath(args[1]);run=Path.Combine(root,args[2]);
+        Need(Environment.UserInteractive&&Process.GetCurrentProcess().SessionId>0&&
+             Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT")=="github-hosted"&&!Directory.Exists(run),"host");
+        Directory.CreateDirectory(run);
+        foreach(string name in new[]{"temp","wv","roaming",@"local\AdaptiveWM"})Directory.CreateDirectory(Path.Combine(run,name));
+        File.WriteAllText(Path.Combine(run,@"local\AdaptiveWM\tray-hotkeys-v1.json"),
+            "[\"Ctrl+Alt+Shift+F6\",\"Ctrl+Alt+Shift+F7\",\"Ctrl+Alt+Shift+F8\"]");
+        foreach(string id in new[]{"A","B"})File.Copy(Path.Combine(root,"Check.exe"),Path.Combine(run,"AwmProbe"+id+".exe"));
+        if(args[2]=="memory")Memory();else if(args[2]=="conflict")Conflict();else Shell();
+        Need(children.All(p=>p.HasExited)&&!Instance(),"residue");
+        return missing==0?0:2;
+    }
+    [STAThread]
+    static int Main(string[] args) {
+        SetProcessDPIAware();
+        if(args.Length==1&&args[0]=="blank"){
+            using(var f=new Form{Text="",Width=486,Height=360,StartPosition=FormStartPosition.Manual,Left=22,Top=48}){
+                var timer=new System.Windows.Forms.Timer{Interval=110000};timer.Tick+=(o,e)=>f.Close();timer.Start();
+                Application.Run(f);
+            }
+            return 0;
+        }
+        try {return Run(args);}
+        catch(Exception e){
+            Console.WriteLine("TRAY-CHECK STOP "+phase+" "+(e.Message.StartsWith("test-")?e.Message:e.GetType().Name));return 1;
+        } finally {
+            foreach(var p in children)try{if(!p.HasExited){p.Kill();p.WaitForExit(2500);}}catch{}
+        }
+    }
+    [DllImport(user,CharSet=CharSet.Unicode)] static extern H FindWindow(string type,string title);
+    static E TrayIcon() {
+        H shell=FindWindow("Shell_TrayWnd",null);if(shell==Z)return null;
+        int explorer=Pid(shell);
+        if(Process.GetProcessById(explorer).ProcessName.ToLowerInvariant()!="explorer")return null;
+        foreach(var cls in new[]{"Shell_TrayWnd","NotifyIconOverflowWindow","TopLevelWindowForOverflowXamlIsland"}){
+            H host=FindWindow(cls,null);if(host==Z||Pid(host)!=explorer||!IsWindowVisible(host))continue;
+            var e=E.FromHandle(host).FindFirst(TreeScope.Descendants,
+                new PropertyCondition(E.NameProperty,"适窗  ·  左键打开，右键可找到原生面板或退出"));
+            if(e!=null&&!e.Current.IsOffscreen&&e.Current.ProcessId==explorer)return e;
+        }
+        return null;
+    }
+    static bool Invoke(E icon){
+        object pat;if(icon==null||!icon.TryGetCurrentPattern(InvokePattern.Pattern,out pat))return false;
+        ((InvokePattern)pat).Invoke();return true;
+    }
+    static void Shell(){
+        phase="shell-start";Start();
+        Need(Web()==Z&&IsWindowVisible(panel),"starting-surface");
+        Native(panel,208);Wait("hidden",()=>!IsWindowVisible(panel));
+        Wait("registered-icon",IconPresent);
+        phase="notification-area";
+        E icon=null;Until(()=> (icon=TrayIcon())!=null,1800);
+        if(icon==null){
+            var shell=FindWindow("Shell_TrayWnd",null);Need(shell!=Z,"no-shell");
+            var area=E.FromHandle(shell);
+            foreach(string id in new[]{"SystemTrayIcon","SystemTrayChevron","SystemTrayOverflowButton","1502"}){
+                var more=area.FindFirst(TreeScope.Descendants,new PropertyCondition(E.AutomationIdProperty,id));
+                if(more!=null&&more.Current.Name.StartsWith("Show hidden icons")&&Invoke(more))break;
+            }
+            Until(()=> (icon=TrayIcon())!=null,1900);
+        }
+        if(icon!=null)Pass("549 shell exposed exact notification label");else Skip("549 shell label not found");
+        bool invoked=Invoke(icon);
+        bool real=invoked&&Until(()=>Web()!=Z,8000);
+        if(real)Pass("549 Explorer accessible icon opened manager");
+        else {Skip("549 left notification-area invocation");if(Web()==Z)Post(panel,0x800b,1,0x202);}
+        phase="first-foreground";Page("自动适配未开启");
+        if(real&&GetForegroundWindow()==page)Pass("549 initial foreground");else Skip("549 foreground from actual icon");
+        Pass("549 real page ungranted");
+        H first=page;Menu("打开适窗");Page("自动适配未开启");Need(first==page,"duplicate");
+        Menu("试调和快捷键（原生面板）");Wait("fallback",()=>IsWindowVisible(panel)&&!IsIconic(panel));
+        Pass("549 menu callback and visible fallback");
+        Skip("549 physical hover, right notification-area action and host failure not proven");
+        Exit();
+    }
+}

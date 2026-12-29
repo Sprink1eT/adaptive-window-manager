@@ -61,6 +61,12 @@ jobs:
           $actual = (Get-FileHash build-tray/AdaptiveWM.exe -Algorithm SHA256).Hash
           if ($actual -cne (Get-Content build-tray/sha256)) { throw 'executable changed' }
           Write-Output "TRAY-CHECK executable=$actual"
+      - name: Verify tray interactions and cleanup
+        timeout-minutes: 5
+        shell: pwsh
+        env:
+          TRAY_CASE: ${{ matrix.pr }}
+        run: ./.github/scripts/tray-run.ps1
     strategy:
       fail-fast: false
       matrix:
