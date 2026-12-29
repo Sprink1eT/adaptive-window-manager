@@ -88,3 +88,14 @@ test("无效标识和前置项的原文不进日志", () => {
   assert.ok(errors.length);
   assert.ok(errors.every(error => !error.includes(secret)));
 });
+
+test("关联号不能只出现在注释、引用或代码示例中", () => {
+  for (const body of ["<!-- Refs #1 -->", "`Refs #1`", "~~~\nRefs #1\n~~~", "```\nRefs #1\n```", "> Refs #1"]) {
+    assert.ok(remoteErrors(plan, head, { ...pr, body }).length);
+  }
+});
+test("缺陷类型大小写和空格不能延长时限，长时间盒必须写明类型", () => {
+  for (const kind of ["Bug", "bug ", undefined, "other"]) {
+    assert.ok(audit({ kind, end: "2026-12-22T23:00:01Z" }).length);
+  }
+});

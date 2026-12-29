@@ -52,7 +52,7 @@ test("非草稿验收须绑定当前头，链接不能替代提交", () => {
   const trial = { ...pr, draft: false, head: { ...pr.head, sha } };
   const audit = value => reviewMetadata({ ...trial, body: pr.body + "\n独立验收：" + value }, [contract, fixture]);
   for (const value of ["", "待补", "a".repeat(40), sha.slice(1), "https://example.org/pr/1", "https://example.org/pr/1 " + "a".repeat(40)]) assert.ok(audit(value).length);
-  for (const value of ["https://example.org/pr/1 " + sha, "peer " + sha]) assert.deepEqual(audit(value), []);
+  for (const value of ["通过 peer " + sha + " https://example.org/pr/1", "通过 peer " + sha]) assert.deepEqual(audit(value), []);
   assert.deepEqual(reviewMetadata({ ...trial, draft: true }, [contract, fixture]), []);
 });
 
@@ -94,4 +94,49 @@ test("本地预检和 PR 使用相同的契约范围，接线登记允许单独�
   assert.deepEqual(reviewMetadata(pr, [contract]), []);
   assert.deepEqual(reviewMetadata({ ...pr, title: "接线登记" }, [contract, "app/main.rs"]), []);
   assert.ok(reviewMetadata(pr, [contract, "app/ui/src/ipc/fixtures/test.ts"]).length);
+});
+
+test("已合入的 #562 接线仅登记顶层状态，新增、删除或混改字段仍需单独契约", () => {
+  const files = [contract, fixture, "app/main.rs"];
+  const meta = { ...pr, title: "接线" };
+  const before = { status: "contract_defined_not_registered", caller: "main", request: {} };
+  const after = { ...before, status: "registered_in_smart_tray_host" };
+  const run = (a, b, input = meta) => reviewMetadata(input, files, [],
+    ref => JSON.stringify(ref === "HEAD" ? b : a));
+  assert.deepEqual(run(before, after), []);
+  for (const [a, b] of [[undefined, after], [before, undefined], [after, before],
+    [before, { ...after, request: { newField: 1 } }], [before, { ...after, caller: "other" }],
+    [before, { ...after, status: "other" }]]) assert.ok(run(a, b).length);
+  assert.ok(run(before, after, { ...meta, body: meta.body.replace("L2", "L1") }).length);
+  assert.ok(run(before, after, pr).length);
+});
+
+test("原生热键、前台切换、写窗与恢复入口要求 L2", () => {
+  const low = { ...pr, title: "交互", body: pr.body.replace("L2", "L1") };
+  for (const path of ["crates/wm-win/src/smart_tray/keys.rs", "crates/wm-win/src/smart_tray/tray.rs",
+    "crates/wm-win/src/window_overlay.rs", "src/runtime/win32_backend.rs", "src/runtime/hotkey_apply.rs",
+    "crates/wm-core/src/window_write.rs", "crates/wm-core/src/hotkey.rs", "tauri.conf.json"]) {
+    assert.ok(reviewMetadata(low, ["app/src-tauri/" + path]).length, path);
+  }
+});
+
+test("非草稿验收不能用裸 SHA、自审或未通过代替，允许引用独审评论", () => {
+  const sha = "d".repeat(40);
+  const trial = { ...pr, draft: false, head: { ...pr.head, sha } };
+  const audit = value => reviewMetadata({ ...trial, body: pr.body + "\n独立验收：" + value }, [contract, fixture]);
+  for (const value of [sha, "自审未通过 " + sha, "待独审 " + sha, "通过 用户 " + sha,
+    "通过 peer " + sha + " " + "a".repeat(40)]) assert.ok(audit(value).length, value);
+  assert.ok(reviewMetadata({ ...trial, body: pr.body + " GPT-6\n独立验收：通过 用户 " + sha }, [contract, fixture]).length);
+  assert.deepEqual(audit("通过 peer " + sha + " https://github.com/org/repo/pull/1#issuecomment-2"), []);
+});
+
+test("合成补测使用实际风险，不能让正文示例代替关联", () => {
+  const low = { ...pr, title: "补测", body: pr.body.replace("L2", "L0") };
+  const files = ["window_restore/tests.rs", "window_write/tests/readback.rs"]
+    .map(file => "app/src-tauri/crates/wm-win/src/" + file);
+  assert.deepEqual(reviewMetadata(low, files), []);
+  assert.ok(reviewMetadata(low, [...files, "app/src-tauri/crates/wm-win/src/window_restore/native.rs"]).length);
+  for (const code of ["~~~\nRefs #564\n~~~", "`Refs #564`", "> Refs #564"]) {
+    assert.ok(reviewMetadata({ ...pr, body: pr.body.replace("Refs #564", code) }, [contract, fixture]).length);
+  }
 });

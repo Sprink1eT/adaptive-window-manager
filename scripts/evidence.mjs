@@ -2,6 +2,8 @@ import { readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 
+import { linkedIssues } from "./check_pr.mjs";
+
 const required = ["Windows npm and Cargo checks", "Windows NSIS package check"];
 const filled = v => typeof v === "string" && !!v.trim() && !/^(待定|待补|TODO|TBD|[-?]+)$/i.test(v.trim());
 const positive = n => Number.isSafeInteger(n) && n > 0;
@@ -21,7 +23,7 @@ export function inspect(plan, head, now = Date.now()) {
     check(filled(plan[key]), "缺 " + key);
   check(["L0", "L1", "L2"].includes(plan.risk), "风险档不明");
   const start = time(plan.start), end = time(plan.end);
-  const days = plan.kind === "bug" ? 1 : 2;
+  const days = ["task", "decision", "spike", "feature"].includes(plan.kind) ? 2 : 1;
   check(start <= now && now < end && end - start <= days * 86400000,
     `时间盒无效、未开始、已过期或超过 ${days} 天`);
   check(Array.isArray(plan.requires), "须列前置条件，无则 []");
@@ -78,7 +80,7 @@ export function remoteErrors(plan, head, pr) {
   const errors = [];
   if (!positive(plan.issue) || !positive(plan.pr) || pr.number !== plan.pr || pr.state !== "OPEN" || pr.isCrossRepository !== false
       || pr.baseRefName !== "main"
-      || !new RegExp("\\b(?:Refs|Closes|Fixes)\\s+#" + plan.issue + "\\b", "i").test(pr.body ?? ""))
+      || !linkedIssues(pr.body).includes(String(plan.issue)))
     errors.push("PR 编号、状态、基线或 Issue 关联不符");
   if (!sha(head) || pr.headRefOid !== head) errors.push("远端提交不符");
   const checks = pr.statusCheckRollup ?? [];
