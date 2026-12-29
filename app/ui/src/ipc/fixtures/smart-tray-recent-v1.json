@@ -1,0 +1,33 @@
+{
+  "contract_version": "1.0.0",
+  "status": "contract_defined_not_registered",
+  "caller": "main",
+  "command": "get_smart_tray_recent",
+  "request": {},
+  "event": {
+    "name": "ipc://smart-tray-state-invalidated",
+    "payload": { "contractVersion": "1.0.0" }
+  },
+  "cases": [
+    { "source": "no_record", "response": { "outcome": "none", "recheckOriginal": false } },
+    { "source": "unchanged", "response": { "outcome": "unchanged", "recheckOriginal": false } },
+    { "source": "verified_adjustment", "response": { "outcome": "adjusted", "recheckOriginal": true } },
+    { "source": "hint_withdrawn", "response": { "outcome": "adjusted", "recheckOriginal": false } },
+    { "source": "partial_adjustment", "response": { "outcome": "unconfirmed", "recheckOriginal": false } },
+    { "source": "matching_restore", "response": { "outcome": "restored", "recheckOriginal": false } },
+    { "source": "disconnected", "response": { "outcome": "unavailable", "recheckOriginal": false } }
+  ],
+  "invalid_requests": [null, [], { "windowId": 1 }],
+  "invalid_responses": [
+    null,
+    { "outcome": "adjusted" },
+    { "outcome": "adjusted", "recheckOriginal": 1 },
+    { "outcome": "unknown", "recheckOriginal": false },
+    { "outcome": "none", "recheckOriginal": true },
+    { "outcome": "unchanged", "recheckOriginal": true },
+    { "outcome": "unconfirmed", "recheckOriginal": true },
+    { "outcome": "restored", "recheckOriginal": true },
+    { "outcome": "unavailable", "recheckOriginal": true },
+    { "outcome": "adjusted", "recheckOriginal": true, "windowId": 1 }
+  ]
+}
