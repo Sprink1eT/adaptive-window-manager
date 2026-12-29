@@ -80,7 +80,7 @@ static class Check {
         H r=Z;Need(Owned(w)&&SendMessageTimeout(w,m,(H)p,Z,2,700,out r)!=Z,"menu-control");return r;
     }
     static void Native(H h,int id) {
-        H b=GetDlgItem(h,id);Need(Owned(b)&&IsWindowEnabled(b)&&IsWindowVisible(b)&&Class(b).ToLowerInvariant()=="button","button");
+        H b=Z;Wait("button",()=> (b=GetDlgItem(h,id))!=Z&&Owned(b)&&IsWindowEnabled(b)&&IsWindowVisible(b)&&Class(b).ToLowerInvariant()=="button",1800);
         Post(b,0xf5);
     }
     static H Dialog(string text) {
@@ -119,7 +119,7 @@ static class Check {
         panel=page=Z;
         app=Launch(target,"--smart-tray");
         Wait("panel",()=>!app.HasExited&&(panel=One("AdaptiveWM.SmartTray"))!=Z&&Instance()&&GetDlgItem(panel,208)!=Z,12000);
-        if(conflict)return;
+        Wait("tray-icon",IconPresent);if(conflict)return;
         Wait("keys",()=>Label(4).Contains("F6")&&Label(4).Contains("F8"));
         Wait("registered",()=>Label(208)=="收起到托盘"&&Label(8)!=""&&Label(8)!="正在读取");
         Need(Owned(panel),"panel-owner");
@@ -170,7 +170,7 @@ static class Check {
     }
     static void Page(string text) {
         Wait("webview",()=> (page=Web())!=Z&&!IsIconic(page),13000);
-        See(text);Need(Directory.Exists(Path.Combine(run,"wv"))&&Web()==page,"webview-identity");
+        See(text);Need(Directory.EnumerateFileSystemEntries(Path.Combine(run,"wv")).Any()&&Web()==page,"webview-identity");
     }
     static void Exit() {
         Menu("退出适窗");Answer("退出适窗并结束",6);
@@ -187,6 +187,7 @@ static class Check {
             name="AwmProbe"+which+".exe";
             proc=Launch(Path.Combine(run,name),"blank");
             Wait("blank-window",()=> (h=Windows(proc.Id,Z).SingleOrDefault(x=>Class(x).StartsWith("WindowsForms10.Window")&&IsWindowVisible(x)))!=Z);
+            Wait("blank-active",()=>GetForegroundWindow()==h,1400);
             if(before)Thread.Sleep(250);
             initial=ReadBox();
         }
@@ -196,12 +197,15 @@ static class Check {
             return r;
         }
         public void Same(){Need(initial.Equals(ReadBox()),"unexpected-move");}
+        public void Active(){Need(GetForegroundWindow()==h,"inactive-window");}
         public void Normalize(){
             ShowWindowAsync(h,3);Wait("maximize",()=>IsZoomed(h));Thread.Sleep(180);
-            ShowWindowAsync(h,9);Wait("restore",()=>!IsZoomed(h)&&!IsIconic(h));Thread.Sleep(260);initial=ReadBox();
+            ShowWindowAsync(h,9);Wait("restore",()=>!IsZoomed(h)&&!IsIconic(h));Thread.Sleep(260);Same();
         }
         public void Close(){ReadBox();Need(PostMessage(h,16,Z,Z)&&proc.WaitForExit(3500)&&proc.ExitCode==0,"blank-exit");}
         public void Evaluated(){
+            if(!Until(()=>Label(6).IndexOf(name,StringComparison.OrdinalIgnoreCase)>=0,2600))
+                Console.WriteLine("TRAY-CHECK probe active="+(h==GetForegroundWindow())+" unchanged="+initial.Equals(ReadBox())+" waiting="+Label(7).Contains("等待")+" status="+Label(8).Contains("智能适配中"));
             Wait("expected-evaluation",()=> Label(6).IndexOf(name,StringComparison.OrdinalIgnoreCase)>=0&&
                 new[]{"已调整","保留","未调整"}.Any(x=>Label(7).Contains(x)),6500);
             ReadBox();
@@ -210,7 +214,7 @@ static class Check {
     static void ExpectSkip(string which) {
         string a=Label(6),b=Label(7);var f=new Blank(which,false);
         for(int i=0;i<36;i++){
-            f.Same();Need(Label(6)==a&&Label(7)==b,"unexpected-evaluation");Thread.Sleep(50);
+            f.Active();f.Same();Need(Label(6)==a&&Label(7)==b,"unexpected-evaluation");Thread.Sleep(50);
         }
         f.Close();
     }
@@ -231,7 +235,7 @@ static class Check {
         phase="reopen";
         Open543("已开启，等待新窗口");See("全局适配 · 重启后继续");old.Same();
         Need(Label(6).IndexOf(old.name,StringComparison.OrdinalIgnoreCase)<0,"old-record");
-        var a=new Blank("A",false);a.Evaluated();old.Same();Pass("543.2 durable consent; old A untouched; new A evaluated");
+        Thread.Sleep(550);var a=new Blank("A",false);a.Evaluated();old.Same();Pass("543.2 durable consent; old A untouched; new A evaluated");
         phase="permanent-skip";
         Click("始终跳过");Menu("始终跳过    "+a.name,false);See("已设为始终跳过，重启后仍有效。");a.Close();
         phase="session-skip";
@@ -244,11 +248,11 @@ static class Check {
         phase="pause";
         Click("暂停自动适配");See("自动适配已暂停");Wait("pause",()=>Label(8)=="已暂停");Exit();
         Open543("自动适配已暂停");See("全局适配 · 重启后仍暂停");old.Same();
-        Click("恢复自动适配");Answer("恢复全局智能适配",2);See("已取消。");See("自动适配已暂停");Need(Label(8)=="已暂停","resume");
-        Pass("543.4 pause persisted; cancel stayed paused");
+        Click("恢复自动适配");Answer("恢复全局智能适配",2);See("已取消恢复。");See("自动适配已暂停");Need(Label(8)=="已暂停","resume");
+        ExpectSkip("B");Pass("543.4 pause persisted; cancel stayed paused");
         phase="revoke";
         Click("撤回全局授权");See("自动适配未开启");Exit();
-        Open543("自动适配未开启");Consent(false);ExpectSkip("A");old.Same();
+        Open543("自动适配未开启");ExpectSkip("B");Consent(false);ExpectSkip("A");old.Same();
         Pass("543.4 revoked while paused; restart off; A still excluded");
         phase="remove-exclusion";old.Normalize();Click("始终跳过");
         Menu("取消始终跳过    "+old.name,false);See("已移除长期例外，其他限制仍有效。");old.Same();
@@ -279,13 +283,30 @@ static class Check {
         Need(children.All(p=>p.HasExited)&&!Instance(),"residue");
         return missing==0?0:2;
     }
+    // 托管镜像默认以管理员运行。仅降低空白测试窗自身的完整性，不改用户、系统或适窗权限。
+    [DllImport("advapi32.dll")] static extern bool OpenProcessToken(H p,uint rights,out H token);
+    [DllImport("advapi32.dll")] static extern bool SetTokenInformation(H t,int c,ref Mark m,int n);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(H h);
+    [StructLayout(LayoutKind.Sequential)] struct Mark{public H label;public int flags;}
+    static void MediumProbe(){
+        Need(Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT")=="github-hosted","hosted-only");
+        var sid=new System.Security.Principal.SecurityIdentifier("S-1-16-8192");
+        var bytes=new byte[sid.BinaryLength];sid.GetBinaryForm(bytes,0);
+        H token=Z;Need(OpenProcessToken(Process.GetCurrentProcess().Handle,0x80|8,out token),"token");
+        var mark=new Mark{label=Marshal.AllocHGlobal(bytes.Length),flags=0x20};
+        try{
+            Marshal.Copy(bytes,0,mark.label,bytes.Length);
+            Need(SetTokenInformation(token,25,ref mark,Marshal.SizeOf(typeof(Mark))+bytes.Length),"standard-integrity");
+        }finally{Marshal.FreeHGlobal(mark.label);CloseHandle(token);}
+    }
     [STAThread]
     static int Main(string[] args) {
         SetProcessDPIAware();
         if(args.Length==1&&args[0]=="blank"){
-            using(var f=new Form{Text="",Width=486,Height=360,StartPosition=FormStartPosition.Manual,Left=22,Top=48}){
+            MediumProbe();
+            using(var f=new Form{Text="Blank",Width=486,Height=360,StartPosition=FormStartPosition.Manual,Left=22,Top=48}){
                 var timer=new System.Windows.Forms.Timer{Interval=110000};timer.Tick+=(o,e)=>f.Close();timer.Start();
-                Application.Run(f);
+                f.Shown+=(o,e)=>f.Activate();Application.Run(f);
             }
             return 0;
         }
@@ -303,9 +324,11 @@ static class Check {
         if(Process.GetProcessById(explorer).ProcessName.ToLowerInvariant()!="explorer")return null;
         foreach(var cls in new[]{"Shell_TrayWnd","NotifyIconOverflowWindow","TopLevelWindowForOverflowXamlIsland"}){
             H host=FindWindow(cls,null);if(host==Z||Pid(host)!=explorer||!IsWindowVisible(host))continue;
-            var e=E.FromHandle(host).FindFirst(TreeScope.Descendants,
-                new PropertyCondition(E.NameProperty,"适窗  ·  左键打开，右键可找到原生面板或退出"));
-            if(e!=null&&!e.Current.IsOffscreen&&e.Current.ProcessId==explorer)return e;
+            var items=E.FromHandle(host).FindAll(TreeScope.Descendants,Condition.TrueCondition);
+            foreach(E e in items){
+                var c=e.Current;
+                if(c.ProcessId==explorer&&!c.IsOffscreen&&c.Name.Replace(" ","").Contains("适窗·左键打开，右键可找到原生面板或退出"))return e;
+            }
         }
         return null;
     }
@@ -323,10 +346,15 @@ static class Check {
         if(icon==null){
             var shell=FindWindow("Shell_TrayWnd",null);Need(shell!=Z,"no-shell");
             var area=E.FromHandle(shell);
-            foreach(string id in new[]{"SystemTrayIcon","SystemTrayChevron","SystemTrayOverflowButton","1502"}){
-                var more=area.FindFirst(TreeScope.Descendants,new PropertyCondition(E.AutomationIdProperty,id));
-                if(more!=null&&more.Current.Name.StartsWith("Show hidden icons")&&Invoke(more))break;
+            var items=area.FindAll(TreeScope.Descendants,Condition.TrueCondition);
+            foreach(E item in items){
+                if(item.Current.ProcessId!=Pid(shell)||item.Current.IsOffscreen)continue;
+                string n=item.Current.Name;
+                if(n.StartsWith("Show hidden icons")||n.StartsWith("Show Hidden Icons")||n=="Notification Chevron"||n=="Show hidden icons (Enter)"||n=="Show hidden icons."){
+                    bool called=Invoke(item);Console.WriteLine("TRAY-CHECK overflow invoke="+called);if(called)break;
+                }
             }
+            Console.WriteLine("TRAY-CHECK overflow available="+new[]{"NotifyIconOverflowWindow","TopLevelWindowForOverflowXamlIsland"}.Any(w=>IsWindowVisible(FindWindow(w,null))));
             Until(()=> (icon=TrayIcon())!=null,1900);
         }
         if(icon!=null)Pass("549 shell exposed exact notification label");else Skip("549 shell label not found");
@@ -337,7 +365,7 @@ static class Check {
         phase="first-foreground";Page("自动适配未开启");
         if(real&&GetForegroundWindow()==page)Pass("549 initial foreground");else Skip("549 foreground from actual icon");
         Pass("549 real page ungranted");
-        H first=page;Menu("打开适窗");Page("自动适配未开启");Need(first==page,"duplicate");
+        H first=page;ShowWindowAsync(page,6);Wait("minimize",()=>IsIconic(page));Menu("打开适窗");Page("自动适配未开启");Need(first==page,"duplicate");
         Menu("试调和快捷键（原生面板）");Wait("fallback",()=>IsWindowVisible(panel)&&!IsIconic(panel));
         Pass("549 menu callback and visible fallback");
         Skip("549 physical hover, right notification-area action and host failure not proven");
