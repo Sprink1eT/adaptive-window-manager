@@ -88,6 +88,25 @@ impl Scope {
         self.latest = Some((key.into(), name.into()));
     }
 
+    // 也允许单独授权产生的回执。全局判断或规则中已知的同名冲突不能带入菜单。
+    pub(super) fn undo_name(&self, key: &str, name: &str, rules: &[Rule]) -> bool {
+        let lower = name.to_lowercase();
+        let tag = self.known.hasher().hash_one(&lower);
+        safe_name(name)
+            && !key.is_empty()
+            && self
+                .known
+                .get(&tag)
+                .is_none_or(|k| k.as_deref() == Some(key))
+            && !rules.iter().any(|r| {
+                if r.key == key {
+                    r.name != name
+                } else {
+                    r.name.to_lowercase() == lower
+                }
+            })
+    }
+
     pub fn actions(&self, rules: &[Rule], public: impl Fn(&str) -> bool) -> Vec<Exception> {
         if !self.observing() {
             return vec![];

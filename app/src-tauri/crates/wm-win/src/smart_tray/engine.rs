@@ -1,6 +1,7 @@
 //! 消息线程只投递命令。匹配、文件和窗口操作都在一个工作线程内串行，撤销按窗口代次区分。
 use super::{
-    recent::{Opening, Recent},
+    menu::undo::{Offer, Selection},
+    recent::{Opening, Recent, UndoTicket},
     resume::{Changes, Consent},
     rules::{self, Rule},
     scope::{Exception, Scope},
@@ -35,7 +36,8 @@ pub enum Trial {
 pub type Row = super::menu::Row<ObservedWindow>;
 
 pub enum Notice {
-    Menu(Instant, u64, Vec<Exception>),
+    Menu(Instant, u64, Vec<Exception>, Option<Offer>),
+    TrayUndo(&'static str),
     ManagementMenu(
         crate::tray_session::control::Request,
         Vec<Exception>,
@@ -69,7 +71,8 @@ struct NewWindow {
 }
 
 enum Message {
-    Menu(Instant, u64),
+    Menu(Instant, u64, bool),
+    UndoLast(UndoTicket, Option<Selection>),
     Exception(Exception),
     New(NewWindow),
     Gone(ObservedWindow),
@@ -187,9 +190,9 @@ impl Controller {
         }
         let _ = self.tx.send(msg);
     }
-    pub fn menu(&self, at: Instant) {
+    pub fn menu(&self, at: Instant, tray: bool) {
         // 只读菜单不变更授权代次，也不打断正在执行的操作。
-        let _ = self.tx.send(Message::Menu(at, self.generation()));
+        let _ = self.tx.send(Message::Menu(at, self.generation(), tray));
     }
     pub fn exception(&self, choice: Exception) {
         self.send(Message::Exception(choice));
@@ -424,10 +427,11 @@ impl State {
                 self.report(false);
                 return Ok(());
             }
-            Message::Menu(at, asked) => {
+            Message::Menu(at, asked, tray) => {
                 if asked == self.accepted && self.pending.is_none() {
                     let actions = self.scope.actions(&self.layouts, public_apps(&self.root));
-                    (self.notify)(Notice::Menu(at, asked, actions));
+                    let undo = if tray { self.undo_offer() } else { None };
+                    (self.notify)(Notice::Menu(at, asked, actions, undo));
                 }
                 return Ok(());
             }
@@ -550,6 +554,13 @@ impl State {
                     self.report(false);
                 }
             }
+            Message::UndoLast(ticket, selection) => {
+                let status = match self.undo_last(ticket, selection) {
+                    Ok(()) => "已撤销上次自动调整。",
+                    Err(msg) => msg,
+                };
+                (self.notify)(Notice::TrayUndo(status));
+            }
             Message::Undo(raw) => {
                 if let Err(msg) = self.restore(raw) {
                     (self.notify)(Notice::UndoFailed(msg))
@@ -566,3 +577,4 @@ mod confirm;
 mod manage;
 mod memory;
 mod resume;
+mod tray_undo;

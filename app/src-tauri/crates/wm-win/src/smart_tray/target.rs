@@ -1,5 +1,6 @@
-//! 只允许操作已经核实的当前前台窗。窗口来源由现有观察线程确定，焦点本身不代表新窗。
+//! 自动调整和快捷键只操作已核实的前台窗。托盘撤销只允许恢复选定回执对应的同代原窗。
 use super::{
+    menu::undo::Selection,
     minimum,
     rules::{self, coords, Layout},
     trials::ApprovedTrial,
@@ -12,7 +13,7 @@ use crate::{
     },
     window_observation::{memory_app_key, ObservedWindow, WindowObservationRuntime},
     window_snapshot::{read_window_snapshot, WindowFrame, WindowIdentity, WindowSnapshot},
-    window_write::{WindowWriteLogEntry, WindowWriteLogger},
+    window_write::{WindowWriteLogEntry, WindowWriteLogger, WriteOutcome},
 };
 use std::{
     cell::Cell,
@@ -138,7 +139,7 @@ pub struct Permit<'a> {
     pub timing: Option<(u64, u64, u64)>,
 }
 
-fn input_tick() -> Option<u32> {
+pub(super) fn input_tick() -> Option<u32> {
     let mut info = LASTINPUTINFO {
         cbSize: size_of::<LASTINPUTINFO>() as u32,
         ..Default::default()
@@ -154,21 +155,29 @@ struct Gate<'a> {
     sent: Cell<bool>,
     input: u32,
     checking: bool,
+    selection: Option<Selection>,
 }
 
 impl Gate<'_> {
+    fn same_foreground(&self) -> bool {
+        match &self.selection {
+            None => foreground() == self.before.raw,
+            Some(selection) => selection.valid(foreground(), input_tick()),
+        }
+    }
+
     fn still_active(&self) -> bool {
         let p = self.permit;
         p.timing.is_none_or(|(enabled, appeared, observed)| {
             rules::fresh(enabled, appeared, observed, monotonic_ms())
         }) && input_tick() == Some(self.input)
-            && foreground() == self.before.raw
+            && self.same_foreground()
             && p.control.load(Ordering::Acquire) == p.generation
     }
 
     fn same_target(&self) -> bool {
         let p = self.permit;
-        foreground() == self.before.raw
+        self.same_foreground()
             && current(self.before.raw, p.root, p.timing.is_some()).as_ref() == Ok(self.before)
     }
 
@@ -207,7 +216,11 @@ impl WindowWriteLogger for Gate<'_> {
             }
             None
         };
-        if !self.still_active() {
+        // 观察线程登记可能阻塞。菜单动作不允许在等待期间发生的接管后继续写。
+        if self.selection.is_some()
+            && (!self.same_target() || !minimum::display_matches(self.before))
+            || !self.still_active()
+        {
             return false;
         }
         if let Some(mark) = mark {
@@ -236,6 +249,29 @@ impl Permit<'_> {
         check: Option<minimum::Check>,
         trial: Option<&ApprovedTrial>,
     ) -> Effect {
+        self.apply_guarded(before, goal, check, trial, None)
+    }
+
+    pub(super) fn restore_from_menu(
+        &self,
+        before: &Target,
+        goal: Rect,
+        selection: Selection,
+    ) -> Effect {
+        if self.timing.is_some() || !self.strict_display {
+            return Effect::Skipped(STALE);
+        }
+        self.apply_guarded(before, goal, None, None, Some(selection))
+    }
+
+    fn apply_guarded(
+        &self,
+        before: &Target,
+        goal: Rect,
+        check: Option<minimum::Check>,
+        trial: Option<&ApprovedTrial>,
+        selection: Option<Selection>,
+    ) -> Effect {
         const SKIP: &str = "窗口或输入状态变化，未确认调整。";
         let Some(input) = input_tick() else {
             return Effect::Skipped(SKIP);
@@ -246,6 +282,7 @@ impl Permit<'_> {
             sent: Cell::new(false),
             input,
             checking: self.strict_display || check.is_some(),
+            selection,
         };
         // 询问与正式写入共用同一输入时间戳，不能把查询期间的接管当成新的起点。
         let goal = if let Some(check) = check {
@@ -297,6 +334,14 @@ impl Permit<'_> {
         if after.snap.identity != before.snap.identity
             || !after.layout.same_context(&before.layout)
             || current(before.raw, self.root, false).as_ref() != Ok(&after)
+        {
+            return uncertain();
+        }
+        if gate.selection.is_some()
+            && (!matches!(outcome, WriteOutcome::Succeeded { actual, changed: true } if actual == goal)
+                || !minimum::display_matches(&after)
+                || self.runtime.tracked_instance(after.snap.identity) != Ok(Some(self.instance))
+                || !gate.still_active())
         {
             return uncertain();
         }

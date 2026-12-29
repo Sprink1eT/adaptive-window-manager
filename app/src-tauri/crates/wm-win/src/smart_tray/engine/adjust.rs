@@ -1,5 +1,5 @@
 //! 只有主动试调和已授权的新窗可进入写入路径。撤销保留操作前的精确状态。
-use super::{rules, NewWindow, Notice, State, Trial, Undo};
+use super::{rules, NewWindow, Notice, Selection, State, Trial, Undo};
 use crate::smart_tray::target::{current, foreground, Effect, Permit, Target};
 use crate::smart_tray::trials::ApprovedTrial;
 use crate::{window_actions::monotonic_ms, window_observation::ObservedWindow};
@@ -286,9 +286,9 @@ impl State {
     }
 
     pub(super) fn restore(&mut self, raw: usize) -> Result<(), &'static str> {
-        let Some(runtime) = &self.watch else {
+        if self.watch.is_none() {
             return Err("还没有可撤销的调整。");
-        };
+        }
         let now = current(raw, &self.root, false)?;
         let Some((&instance, record)) = self
             .undo
@@ -302,25 +302,41 @@ impl State {
             self.discard_sample(instance);
             return Err("窗口已变化或状态不明，未覆盖当前布局。");
         }
+        self.restore_checked(instance, now, None)?;
+        (self.notify)(Notice::Undone);
+        Ok(())
+    }
+
+    pub(super) fn restore_checked(
+        &mut self,
+        instance: ObservedWindow,
+        now: Target,
+        selection: Option<Selection>,
+    ) -> Result<(), &'static str> {
+        let runtime = self.watch.as_ref().ok_or("还没有可撤销的调整。")?;
+        let record = self.undo.get(&instance).ok_or("还没有可撤销的调整。")?;
         let permit = Permit {
             runtime,
             instance,
             root: &self.root,
             generation: self.accepted,
             control: &self.generation,
-            strict_display: false,
+            strict_display: selection.is_some(),
             timing: None,
         };
         let goal = record.original.layout.rect();
         // 撤销只恢复已核实的原始快照，不询问、不替换目标。
-        match permit.apply(&now, goal, None, None) {
+        let effect = match selection {
+            Some(selection) => permit.restore_from_menu(&now, goal, selection),
+            None => permit.apply(&now, goal, None, None),
+        };
+        match effect {
             Effect::Changed(after, _) if *after == record.original => {
                 let restored = self.recent.restored(&record.opening, goal);
                 self.remove_undo(instance);
                 if let Some(receipt) = restored {
                     (self.notify)(Notice::Automatic(receipt));
                 }
-                (self.notify)(Notice::Undone);
                 Ok(())
             }
             Effect::Skipped(_) => {

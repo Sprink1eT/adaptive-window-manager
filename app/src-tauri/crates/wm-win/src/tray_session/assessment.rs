@@ -50,6 +50,10 @@ impl Summary {
         }
     }
 
+    pub(crate) fn allows_recheck(&self) -> bool {
+        self.outcome == AutomaticOutcome::Adjusted && self.recheck.load(Ordering::Acquire)
+    }
+
     pub(crate) fn withdraw_hint(&self) -> bool {
         self.recheck.swap(false, Ordering::AcqRel)
     }

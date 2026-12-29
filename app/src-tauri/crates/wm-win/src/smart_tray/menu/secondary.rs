@@ -21,6 +21,7 @@ pub fn plan<W>(items: &[(String, Action<W>)]) -> Option<Plan> {
             Action::Exit => return None,
             Action::Manage
             | Action::Status
+            | Action::UndoLast(_)
             | Action::Exception(_)
             | Action::Toggle
             | Action::Scope(true) => direct.push(index),

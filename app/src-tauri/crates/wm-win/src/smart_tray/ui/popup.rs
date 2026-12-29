@@ -39,7 +39,7 @@ pub(super) fn cancel_home() {
 pub(super) fn request(source: Source) {
     let at = Instant::now();
     PENDING.set(Some((at, source)));
-    send(|c| c.menu(at));
+    send(|c| c.menu(at, source == Source::Tray));
 }
 
 pub(super) unsafe fn at_home(hwnd: HWND) -> bool {
@@ -52,7 +52,13 @@ pub(super) unsafe fn at_home(hwnd: HWND) -> bool {
         && GetForegroundWindow() == hwnd
 }
 
-pub(super) unsafe fn reply(hwnd: HWND, at: Instant, asked: u64, actions: Vec<Exception>) {
+pub(super) unsafe fn reply(
+    hwnd: HWND,
+    at: Instant,
+    asked: u64,
+    actions: Vec<Exception>,
+    undo: Option<menu::undo::Offer>,
+) {
     let Some((sent, source)) = PENDING.get() else {
         return;
     };
@@ -61,11 +67,17 @@ pub(super) unsafe fn reply(hwnd: HWND, at: Instant, asked: u64, actions: Vec<Exc
     }
     cancel();
     if at.elapsed().as_millis() < 1000 && !REQUEST.get() && generation() == Some(asked) {
-        show(hwnd, source, true, actions);
+        show(hwnd, source, true, actions, undo);
     }
 }
 
-pub(super) unsafe fn show(hwnd: HWND, source: Source, ready: bool, actions: Vec<Exception>) {
+pub(super) unsafe fn show(
+    hwnd: HWND,
+    source: Source,
+    ready: bool,
+    actions: Vec<Exception>,
+    undo: Option<menu::undo::Offer>,
+) {
     let opened = generation();
     let ready = ready && key_page::available();
     let home = source == Source::Home;
@@ -75,14 +87,17 @@ pub(super) unsafe fn show(hwnd: HWND, source: Source, ready: bool, actions: Vec<
         }
         menu::exceptions(actions)
     } else {
-        let items =
+        let mut items =
             ROWS.with_borrow(|rows| menu::items(rows, ACTIVE.get(), ready, BROAD.get(), actions));
+        if let Some(offer) = undo.filter(|_| ready && ACTIVE.get()) {
+            menu::undo::insert(&mut items, offer);
+        }
         menu::with_status(items, STATUS_PAGE.with_borrow(Option::is_some))
     };
     let picked = modal::show(Some(hwnd), || {
         if home {
             let labels: Vec<_> = items.iter().map(|(label, _)| label).collect();
-            tray::choose_below(hwnd, EXCEPTIONS, &labels)
+            tray::choose_below(hwnd, EXCEPTIONS, &labels).map(|i| (i, None))
         } else {
             tray::choose_tray(hwnd, &items)
         }
@@ -90,7 +105,12 @@ pub(super) unsafe fn show(hwnd: HWND, source: Source, ready: bool, actions: Vec<
     if STOPPING.get() || (home && !at_home(hwnd)) {
         return;
     }
+    let (picked, selection) = picked.unzip();
     match menu::picked(items, picked, opened == generation()) {
+        Some(Action::UndoLast(ticket)) => {
+            REQUEST.set(true);
+            send(|c| c.undo_last(ticket, selection.flatten()));
+        }
         Some(Action::Scope(enable)) if enable != BROAD.get() && !REQUEST.get() => {
             change_scope(hwnd)
         }

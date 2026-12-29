@@ -225,7 +225,12 @@ unsafe fn update(hwnd: HWND, event: Notice) {
         Notice::ManagementMenu(request, actions, at) => {
             manage::exceptions(hwnd, request, actions, at)
         }
-        Notice::Menu(at, asked, actions) => popup::reply(hwnd, at, asked, actions),
+        Notice::Menu(at, asked, actions, undo) => popup::reply(hwnd, at, asked, actions, undo),
+        Notice::TrayUndo(status) => {
+            REQUEST.set(false);
+            text(hwnd, STATUS, status);
+            tray::fallback(hwnd, status);
+        }
         Notice::ExceptionStatus(status) => text(hwnd, STATUS, status),
         Notice::Choices(names) => {
             let choice = if IsWindowVisible(hwnd).as_bool() {
@@ -441,7 +446,7 @@ unsafe extern "system" fn proc(hwnd: HWND, event: u32, w: WPARAM, l: LPARAM) -> 
             WM_RBUTTONUP if STOPPING.get() => tray::show(hwnd),
             // 先让工作线程送达此前的暂停、结束和初始列表，再为这次右键生成菜单。
             WM_RBUTTONUP if ready => popup::request(popup::Source::Tray),
-            WM_RBUTTONUP => popup::show(hwnd, popup::Source::Tray, false, Vec::new()),
+            WM_RBUTTONUP => popup::show(hwnd, popup::Source::Tray, false, Vec::new(), None),
             _ => {}
         },
         e if tray::restart(e) && !STOPPING.get() => {

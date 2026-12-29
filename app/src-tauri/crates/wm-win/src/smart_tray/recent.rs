@@ -21,7 +21,31 @@ impl Publisher {
     }
 }
 
+// 只冻结这笔自动调整的身份。菜单不延长记录的寿命，也不持有窗口句柄或目标尺寸。
+#[derive(Debug)]
+pub struct UndoTicket(Weak<Opening>);
+
+impl UndoTicket {
+    pub(super) fn matches(&self, receipt: &Weak<Opening>) -> bool {
+        Weak::ptr_eq(&self.0, receipt)
+    }
+}
+
+impl PartialEq for UndoTicket {
+    fn eq(&self, other: &Self) -> bool {
+        self.matches(&other.0)
+    }
+}
+
+impl Eq for UndoTicket {}
+
 impl Recent {
+    pub(super) fn undo_ticket(&self) -> Option<UndoTicket> {
+        let current = self.0.as_ref()?;
+        (!current.app.is_empty() && current.summary.allows_recheck())
+            .then(|| UndoTicket(Arc::downgrade(current)))
+    }
+
     pub fn replace(
         &mut self,
         outcome: AutomaticOutcome,

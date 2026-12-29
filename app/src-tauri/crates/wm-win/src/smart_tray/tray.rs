@@ -1,4 +1,8 @@
 //! 复用适窗图标和系统菜单。托盘不可用时保留普通任务栏窗口。
+use super::{
+    menu::{undo::Selection, Action},
+    target,
+};
 use std::cell::Cell;
 use windows::{
     core::{w, HSTRING},
@@ -115,16 +119,21 @@ unsafe fn choose_at(
     point: POINT,
     empty: Option<&str>,
 ) -> Option<Option<usize>> {
-    popup(hwnd, point, |menu| {
-        // 空状态随菜单关闭，不覆盖首页上的试调或撤销结果。
-        if labels.is_empty() {
-            AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, &HSTRING::from(empty?)).ok()?;
-        }
-        for (i, label) in labels.iter().enumerate() {
-            append_command(menu, i, label.as_ref())?;
-        }
-        Some(())
-    })
+    popup(
+        hwnd,
+        point,
+        |index, _| index,
+        |menu| {
+            // 空状态随菜单关闭，不覆盖首页上的试调或撤销结果。
+            if labels.is_empty() {
+                AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, &HSTRING::from(empty?)).ok()?;
+            }
+            for (i, label) in labels.iter().enumerate() {
+                append_command(menu, i, label.as_ref())?;
+            }
+            Some(())
+        },
+    )
 }
 
 unsafe fn append_command(menu: HMENU, index: usize, text: &str) -> Option<()> {
@@ -134,12 +143,21 @@ unsafe fn append_command(menu: HMENU, index: usize, text: &str) -> Option<()> {
 
 pub unsafe fn choose_tray<W>(
     hwnd: HWND,
-    items: &[(String, super::menu::Action<W>)],
-) -> Option<usize> {
+    items: &[(String, Action<W>)],
+) -> Option<(usize, Option<Selection>)> {
     let mut point = POINT::default();
     GetCursorPos(&mut point).ok()?;
     let plan = super::menu::secondary::plan(items)?;
-    popup(hwnd, point, |menu| {
+    let selected = |index: usize, opened| {
+        let selection = match items.get(index) {
+            Some((_, Action::UndoLast(_))) => {
+                Selection::capture(opened, target::foreground(), target::input_tick())
+            }
+            _ => None,
+        };
+        (index, selection)
+    };
+    popup(hwnd, point, selected, |menu| {
         for i in plan.direct {
             append_command(menu, i, &items[i].0)?;
         }
@@ -159,14 +177,16 @@ pub unsafe fn choose_tray<W>(
     .flatten()
 }
 
-unsafe fn popup(
+unsafe fn popup<T>(
     hwnd: HWND,
     point: POINT,
+    select: impl FnOnce(usize, usize) -> T,
     fill: impl FnOnce(HMENU) -> Option<()>,
-) -> Option<Option<usize>> {
+) -> Option<Option<T>> {
     let menu = CreatePopupMenu().ok()?;
     let result = fill(menu).map(|()| {
         let _ = SetForegroundWindow(hwnd);
+        let opened = target::foreground();
         let command = TrackPopupMenu(
             menu,
             TPM_RETURNCMD | TPM_RIGHTBUTTON,
@@ -176,14 +196,16 @@ unsafe fn popup(
             hwnd,
             None,
         );
-        (command.0 as usize).checked_sub(1)
+        (command.0 as usize)
+            .checked_sub(1)
+            .map(|index| select(index, opened))
     });
     let _ = DestroyMenu(menu);
     let _ = PostMessageW(hwnd, WM_NULL, WPARAM(0), LPARAM(0));
     result
 }
 
-/// 仅主动操作的悬浮提示创建失败时使用，不唤起面板或切走当前应用。
+/// 仅主动操作缺少可依附的反馈窗口时使用，不唤起面板或切走当前应用。
 pub unsafe fn fallback(hwnd: HWND, message: &str) {
     if !ready() {
         return;

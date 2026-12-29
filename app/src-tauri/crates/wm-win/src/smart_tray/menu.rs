@@ -1,9 +1,11 @@
 //! 菜单打开后可能收到窗口变更。文字和动作取自同一份快照，不能用序号回查应用列表。
+use super::recent::UndoTicket;
 use super::scope::Exception;
 use super::trials::{Choice, TrialButton};
 use std::collections::HashMap;
 
 pub(super) mod secondary;
+pub(super) mod undo;
 
 #[derive(Clone)]
 pub struct Row<W> {
@@ -35,6 +37,7 @@ impl<W> Row<W> {
 pub enum Action<W> {
     Manage,
     Status,
+    UndoLast(UndoTicket),
     Exception(Exception),
     Trial(String, W),
     Toggle,
