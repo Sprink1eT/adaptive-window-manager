@@ -3,6 +3,8 @@ use super::scope::Exception;
 use super::trials::{Choice, TrialButton};
 use std::collections::HashMap;
 
+pub(super) mod secondary;
+
 #[derive(Clone)]
 pub struct Row<W> {
     pub key: String,
