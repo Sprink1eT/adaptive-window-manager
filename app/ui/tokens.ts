@@ -11,6 +11,9 @@ export interface ShellColors {
   trayAccent: string;
   trayOnAccent: string;
   trayMark: string;
+  groupPhoto: string;
+  groupNote: string;
+  groupFile: string;
   background: string;
   surface: string;
   surface2: string;
@@ -55,6 +58,9 @@ const light: ShellColors = {
   trayAccent: "#005FB8",
   trayOnAccent: "#FFFFFF",
   trayMark: "#376BFF",
+  groupPhoto: "#3B76CB",
+  groupNote: "#875AC9",
+  groupFile: "#D89114",
   background: "#F6F5F1",
   surface: "#FFFFFF",
   surface2: "#EFEDE7",
@@ -90,6 +96,9 @@ const dark: ShellColors = {
   trayAccent: "#77C7FF",
   trayOnAccent: "#112637",
   trayMark: "#6897FF",
+  groupPhoto: "#87B8FF",
+  groupNote: "#C1A5FF",
+  groupFile: "#FFCA63",
   background: "#131416",
   surface: "#1C1D20",
   surface2: "#26272B",

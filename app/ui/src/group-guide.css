@@ -1,0 +1,126 @@
+.group-guide {
+  display: grid;
+  grid-template-columns: 1fr min(48%, 236px);
+  align-items: center;
+  gap: var(--block);
+  padding: var(--gap) var(--block);
+  margin-block: var(--space-xs);
+  background: var(--color-tray-card);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.group-guide p { text-wrap: balance; }
+.group-stage {
+  --paper: var(--color-surface);
+  position: relative;
+  isolation: isolate;
+  padding: 0 8px 8px 0;
+  font-size: var(--font-size-caption);
+}
+.group-stage [data-app="photo"] { --app: var(--color-group-photo); }
+.group-stage [data-app="note"] { --app: var(--color-group-note); }
+.group-stage [data-app="file"] { --app: var(--color-group-file); }
+.group-strip { display: flex; margin-left: var(--space-sm); gap: var(--space-xs); }
+.tray-shell .group-strip button {
+  --mix: 12%;
+  position: relative;
+  display: flex;
+  align-items: center;
+  padding-inline: 7px;
+  height: 29px;
+  border-radius: var(--radius-window) var(--radius-window) 0 0;
+  background: color-mix(in srgb, var(--app) var(--mix), var(--color-surface));
+  box-shadow: inset 0 -2px var(--app);
+}
+.tray-shell .group-strip button[aria-pressed="true"] { --mix: 23%; }
+.tray-shell .group-strip button:hover { --mix: 30%; }
+.group-strip button:focus-visible { z-index: 1; }
+.group-stage svg { color: var(--app); }
+.group-paper { fill: var(--paper); }
+.group-rule { stroke: var(--paper); }
+.group-count {
+  display: flex;
+  width: 0;
+  height: 1.4em;
+  line-height: 1.4;
+  font-weight: var(--font-weight-semibold);
+  font-variant-numeric: tabular-nums;
+  justify-content: flex-end;
+  overflow: hidden;
+  opacity: 0;
+}
+.group-count > span { display: flex; flex-direction: column; }
+.group-count > span > span { flex: none; }
+.group-strip [aria-pressed="true"] .group-count { width: calc(3ch + 8px); opacity: 1; }
+.group-strip[data-current="note"] .group-count > span { transform: translateY(-100%); }
+.group-strip[data-current="file"] .group-count > span { transform: translateY(-200%); }
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  :root:not([data-motion="reduce"]) .group-count {
+    transition: width var(--motion-panel-ms) var(--motion-standard-easing), opacity var(--motion-readout-in-ms);
+  }
+  :root:not([data-motion="reduce"]) .group-count > span {
+    transition: transform var(--motion-panel-ms) ease-in-out;
+  }
+}
+.group-window, .group-stage::before, .group-stage::after {
+  border: 1px solid color-mix(in srgb, var(--color-tray-text) 22%, transparent);
+  border-radius: 6px;
+  background: var(--color-surface);
+}
+.group-stage::before, .group-stage::after {
+  content: "";
+  position: absolute;
+  inset: 37px 0 0 8px;
+  z-index: -2;
+  background: var(--color-tray-base);
+}
+.group-stage::after { inset: 33px 4px 4px; z-index: -1; }
+.group-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--space-xxs) var(--space-sm);
+  border-bottom: 1px solid var(--line);
+}
+.group-title svg { color: var(--color-tray-muted); }
+.group-body {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  place-items: center;
+  gap: var(--space-xs);
+  padding: 6px var(--space-sm);
+  height: 42px;
+}
+.group-body svg { width: 100%; height: 30px; }
+[data-app="photo"] .group-body svg {
+  --paper: var(--color-readout-text);
+  background: color-mix(in srgb, currentColor 22%, var(--color-surface));
+  border-radius: var(--radius-control);
+}
+[data-app="photo"] .group-body svg:nth-child(2) { --app: var(--color-group-file); }
+[data-app="photo"] .group-body svg:nth-child(3) { --app: var(--color-group-note); }
+.group-lines { grid-column: 1 / -1; width: 100%; }
+.group-lines b {
+  display: block;
+  height: 4px;
+  margin-block: var(--space-xs);
+  background: var(--line);
+  border-radius: var(--radius-control);
+}
+.group-lines b:first-child { width: 32%; background: var(--app); }
+.group-lines b:last-child { width: 72%; }
+@media (max-height: 365px) {
+  .tray-shell .group-guide ~ .tray-row { padding-block: var(--space-xs); }
+  .group-body { height: 37px; padding-block: var(--space-xs); }
+  .group-body svg { height: 27px; }
+}
+@media (max-width: 405px) {
+  .group-guide { grid-template-columns: 1fr; }
+  .group-stage { width: min(100%, 204px); justify-self: center; }
+}
+@media (forced-colors: active) {
+  .tray-shell .group-strip button, .group-lines b { border: 1px solid ButtonText; }
+  .tray-shell .group-strip button[aria-pressed="true"] { border-bottom: 3px solid Highlight; }
+  .group-stage svg { color: ButtonText; forced-color-adjust: none; }
+  .group-stage { --paper: ButtonFace; }
+}

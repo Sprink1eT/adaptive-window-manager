@@ -472,6 +472,24 @@ it("校验编组状态、有效修订号和受理回执，缺命令只回退原�
   await expect(api.setTrayGroups(write.cases[0].request)).resolves.toBeNull();
 });
 
+it("编组关闭也能试点示意便签，切换不请求真实窗口或更改编组", async () => {
+  const client = source("paused");
+  render(<TrayStatus client={client}/>);
+  await screen.findByText("自动适配已暂停");
+  fireEvent.click(screen.getByRole("button", { name: "窗口编组" }));
+  const start = await screen.findByText("开启编组");
+  const photo = screen.getByRole("button", { name: /示意 · 相册/ });
+  const note = screen.getByRole("button", { name: /示意 · 笔记，第 2 个/ });
+  expect(photo.getAttribute("aria-pressed")).toBe("true");
+  fireEvent.click(note);
+  expect(photo.getAttribute("aria-pressed")).toBe("false");
+  expect(note.getAttribute("aria-pressed")).toBe("true");
+  expect(start.getAttribute("aria-disabled")).toBe("false");
+  expect(client.readTrayGroups).toHaveBeenCalledTimes(1);
+  expect(client.setTrayGroups).not.toHaveBeenCalled();
+  expect(client.setTrayPaused).not.toHaveBeenCalled();
+});
+
 it("编组只在可见时读取，受理不等于开启，旧回包不能重新启用关闭按钮", async () => {
   const client = source("paused");
   render(<TrayStatus client={client}/>);

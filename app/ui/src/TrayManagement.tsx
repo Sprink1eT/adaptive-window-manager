@@ -4,6 +4,7 @@ import { setThemeMode, type ThemeMode } from "./theme";
 import { TrayIcon, TrayMark, type TraySymbol } from "./TrayIcon";
 import { useExceptionCheck } from "./useExceptionCheck";
 import "./tray-status.css";
+import { GroupGuide } from "./GroupGuide";
 import { TrayHotkeys, type HotkeyPage, type KeyDraft } from "./TrayHotkeys";
 
 const pages = { home: "首页", fit: "自动适配", groups: "窗口编组", keys: "快捷键", settings: "设置" };
@@ -75,11 +76,11 @@ function GroupPage({ source: { client, policy }, groups }: Pick<ManagementProps,
         }}>{action}</button>}
     </div>
     {state !== "pending" && state !== "unavailable" && groups.notice && <div className="tray-notice" role="status">{groups.notice}</div>}
+    <GroupGuide/>
     {state === "on" ? <>
       <Row icon="keys" name="开始选窗" detail="回到第一个窗口，按 Ctrl + Alt + G。"/>
       <Row icon="next" name="添加与切换" detail="点击或用 Alt + Tab 加选，按 Enter 成组或 Esc 取消。点窗边便签切换，右键可移出或解散。"/>
     </> : <>
-      <Row icon="panel" name="用便签切换窗口" detail="把常用窗口编在一起，点窗边便签就能切换。"/>
       <Row icon="pause" name="独立于自动适配" detail="暂停自动适配不会结束编组。"/>
     </>}
   </>;
