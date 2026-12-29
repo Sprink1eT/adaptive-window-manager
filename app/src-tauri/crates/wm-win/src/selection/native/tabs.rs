@@ -1,8 +1,11 @@
 //! 每组一个不激活的原生窗口，按组身份保留位置和输入状态，不对外序列化。
+mod icon;
+mod images;
 mod layer;
 mod layout;
 mod menu;
 mod paint;
+mod resource;
 mod ribbon;
 mod surface;
 use super::{desktop::Owned, Error, Host, SelectionHost};
@@ -23,7 +26,7 @@ pub(super) struct Tabs {
     entries: Vec<Tab>,
     remembered: Vec<(wm_core::selection::GroupId, Anchor, Place)>,
     menu: Option<menu::Menu>,
-    switch: Option<(GroupRevision, Transition)>,
+    switch: Option<(GroupRevision, Transition, images::Images)>,
     class: Class,
 }
 
@@ -42,6 +45,7 @@ struct Tab {
     place: Place,
     bounds: Rect,
     paint: Paint,
+    images: images::Images,
     layer: Option<Layer>,
     displayed: Ribbon,
     last_frame: Option<Ribbon>,
@@ -165,6 +169,7 @@ impl Tab {
         private: Vec<bool>,
         settings: Settings,
         menu_open: bool,
+        images_changed: bool,
     ) -> Result<(), Error> {
         let hover = self.hovered();
         let changed = self.group.revision != group.revision || self.paint.private != private;
@@ -187,7 +192,11 @@ impl Tab {
         let first = self.layer.is_none();
         let resized = self.bounds != bounds || self.displayed.edge != self.place.edge;
         if !changed && !first && !resized && self.paint == paint {
-            return self.advance();
+            return if images_changed {
+                self.render(false)
+            } else {
+                self.advance()
+            };
         }
         let selected = paint.preview.or(paint.current);
         if !settings.animate || self.place.folded || selected.is_none() {
@@ -251,6 +260,7 @@ impl Tab {
                 ribbon: &displayed,
                 contrast: p.settings.contrast,
                 private: &p.private,
+                icons: &self.images.icons,
             },
             show,
         )?;
@@ -287,7 +297,7 @@ impl Tabs {
     }
     /// 切换焦点会销毁旧签。只有本次已回读的同组新版本才能短暂接续宽度，不带走旧输入和窗口。
     pub fn after_switch(&mut self, g: &Groups) -> Result<(), Error> {
-        let switch = self.entries.iter().find_map(|tab| {
+        let switch = self.entries.iter_mut().find_map(|tab| {
             let group = g
                 .active()
                 .iter()
@@ -310,7 +320,11 @@ impl Tabs {
                     from: tab.displayed.clone(),
                 }
             };
-            Some((group.revision.clone(), transition))
+            Some((
+                group.revision.clone(),
+                transition,
+                std::mem::take(&mut tab.images),
+            ))
         });
         self.withdraw()?;
         self.switch = switch;
@@ -422,7 +436,7 @@ impl Tabs {
                 let Some(a) = anchor(host, group) else {
                     continue;
                 };
-                // 临时不可核实保持遮蔽；激活与移出都要重新验权。无图标、无标题。
+                // 临时不可核实保持遮蔽；激活与移出都要重新验权。受保护成员无图标、无标题。
                 let private = group
                     .members
                     .iter()
@@ -475,6 +489,18 @@ impl Tabs {
                     t.place = place;
                     t
                 } else {
+                    let (transition, images) = if cached == Some(place)
+                        && switch
+                            .as_ref()
+                            .is_some_and(|(stage, _, _)| stage == &group.revision)
+                    {
+                        switch
+                            .take()
+                            .map(|(_, t, icons)| (Some(t), icons))
+                            .unwrap_or_default()
+                    } else {
+                        Default::default()
+                    };
                     Tab {
                         window: self.class.create(WS_EX_LAYERED)?,
                         group: group.clone(),
@@ -485,22 +511,21 @@ impl Tabs {
                         layer: None,
                         displayed: Ribbon::default(),
                         last_frame: None,
-                        transition: if cached == Some(place)
-                            && switch
-                                .as_ref()
-                                .is_some_and(|(stage, _)| stage == &group.revision)
-                        {
-                            switch.take().map(|(_, t)| t)
-                        } else {
-                            None
-                        },
+                        transition,
+                        images,
                         drawn: 0,
                         shown: 0,
                         open: None,
                         wheel: Wheel::default(),
                     }
                 };
-                tab.sync(group, private, settings, menu_open)?;
+                let side = if settings.contrast.is_some() {
+                    0
+                } else {
+                    (place.full.width.min(place.full.height) * 14 + 12) / 24
+                };
+                let updated = tab.images.sync(host, group, &private, side);
+                tab.sync(group, private, settings, menu_open, updated)?;
                 menu_attached |= menu_open;
                 self.entries.push(tab);
             }

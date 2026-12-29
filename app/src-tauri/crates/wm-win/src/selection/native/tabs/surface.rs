@@ -1,4 +1,5 @@
-//! 只在自己的内存画布合成预乘 BGRA。成员色沿用原型的色相，降低饱和度，不从外部窗口取样。
+//! 只在自己的内存画布合成预乘 BGRA。应用色仅来自已核实的静态程序图标。
+use super::icon::Icon;
 use super::ribbon::{Edge, Ribbon};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -17,10 +18,7 @@ pub(super) struct Digits {
     pub masks: Vec<u8>,
 }
 
-const SWATCHES: [u32; 16] = [
-    0x436ea0, 0x177467, 0x96621f, 0x9d4569, 0x37734a, 0xa34843, 0x7450ac, 0x226584, 0x9d5d2b,
-    0x3a629e, 0x32736a, 0x925570, 0x53648a, 0xa75166, 0x577043, 0x77654c,
-];
+const NEUTRAL: u32 = 0x657183;
 const INK: u32 = 0x141518;
 const PAPER: u32 = 0xfdfcf9;
 const OPAQUE: u32 = 0xff000000;
@@ -51,6 +49,7 @@ pub(super) struct Surface<'a> {
     pub ribbon: &'a Ribbon,
     pub contrast: Option<Contrast>,
     pub private: &'a [bool],
+    pub icons: &'a [Option<Icon>],
 }
 impl Surface<'_> {
     pub fn draw(&self, digits: &Digits, pixels: &mut [u32], width: i32, height: i32) {
@@ -75,6 +74,7 @@ impl Surface<'_> {
         for (i, &span) in r.blocks.iter().enumerate() {
             let active = Some(i) == r.selected;
             let masked = self.private[i];
+            let icon = self.icon(i);
             let (fill, hatch) = if let Some(p) = self.contrast {
                 if active {
                     (p.active, p.on_active)
@@ -83,11 +83,27 @@ impl Surface<'_> {
                 }
             } else if masked {
                 (0xcac8c0, 0xb6b2aa)
+            } else if let Some(icon) = icon {
+                let [b, g, red, _] = icon.accent.to_le_bytes();
+                let base = if b.min(g).min(red) > 210 {
+                    0x364153
+                } else {
+                    0xfafafa
+                };
+                let tint = if r.line {
+                    255
+                } else {
+                    31 + (28. * r.lift(span)) as u32
+                };
+                (over(OPAQUE | base, icon.accent, tint) & !OPAQUE, 0)
             } else {
-                // 只混一次整块颜色。读数出现前先回到本色，保证静止和滚动时的对比度。
-                let fade = (1. - 2. * r.lift(span)).max(0.);
+                // 失效、未就绪和无图标都只用中性占位，绝不沿用上一位成员的颜色。
                 (
-                    over(OPAQUE | SWATCHES[i], 0xfafafa, (60. * fade) as u32) & !OPAQUE,
+                    over(
+                        OPAQUE | NEUTRAL,
+                        0xfafafa,
+                        (145. * (1. - r.lift(span))) as u32,
+                    ) & !OPAQUE,
                     0,
                 )
             };
@@ -103,9 +119,37 @@ impl Surface<'_> {
                     let stripe = masked
                         && (2 * a + 1 - span.lo - span.hi).abs() >= clear
                         && (a + c) / (r.unit * 4) % 2 == 0;
-                    let rgb = if stripe { hatch } else { fill };
+                    let near_window = match r.edge {
+                        Edge::Top | Edge::Left => c >= r.cross.hi - r.unit,
+                        Edge::Bottom | Edge::Right => c < r.cross.lo + r.unit,
+                    };
+                    let rgb = if stripe {
+                        hatch
+                    } else if near_window {
+                        icon.map_or(fill, |icon| icon.accent)
+                    } else {
+                        fill
+                    };
                     let dst = &mut pixels[index(a, c)];
                     *dst = over(*dst, rgb, (255. * r.coverage(span, a, c)).round() as u32);
+                }
+            }
+            if let Some((icon, start, _)) = self.badge(i, digits) {
+                let top = (r.cross.lo + r.cross.hi - icon.side) / 2;
+                for y in 0..icon.side {
+                    for x in 0..icon.side {
+                        let (a, c) = if r.edge.vertical() {
+                            (start + y, top + x)
+                        } else {
+                            (start + x, top + y)
+                        };
+                        if r.inset(span, a, c) < 0.5 {
+                            continue;
+                        }
+                        let p = icon.rgba[(y * icon.side + x) as usize];
+                        let dst = &mut pixels[index(a, c)];
+                        *dst = over(*dst, p & !OPAQUE, p >> 24);
+                    }
                 }
             }
         }
@@ -140,6 +184,34 @@ impl Surface<'_> {
                 }
             }
         }
+    }
+
+    fn icon(&self, index: usize) -> Option<&Icon> {
+        if self.private[index] || self.contrast.is_some() {
+            return None;
+        }
+        self.icons.get(index)?.as_ref()
+    }
+
+    // 图标与滚动数字共享同一净空。过渡或十几扇窗挤满时，优先保留可读的序号。
+    fn badge(&self, index: usize, d: &Digits) -> Option<(&Icon, i32, i32)> {
+        let r = self.ribbon;
+        let icon = self.icon(index)?;
+        let span = r.blocks[index];
+        let width = span.hi - span.lo;
+        if r.line || width < icon.side || r.cross.hi - r.cross.lo < icon.side {
+            return None;
+        }
+        let lift = r.lift(span);
+        let total = if r.blocks.len() >= 10 { 5 } else { 3 };
+        let gap = 2 * r.unit;
+        let reserve = total * d.width + gap;
+        if lift > 0.5 && width < reserve + icon.side {
+            return None;
+        }
+        let shift = ((reserve as f32 * (lift * 2.).min(1.)).round() as i32).min(width - icon.side);
+        let start = (span.lo + span.hi - icon.side - shift) / 2;
+        Some((icon, start, icon.side + gap))
     }
 
     fn plate(&self, a: i32, c: i32, length: i32, thick: i32) -> u32 {
@@ -189,11 +261,12 @@ impl Surface<'_> {
         let columns = if count >= 10 { 4. } else { 3. } + tens;
         let width = columns * d.width as f32;
         // 只在展开超过一半的块内绘制一组读数。读数不会掠过浅缝或其他应用。
-        let Some(&span) = r.blocks.iter().find(|&&s| r.lift(s) > 0.5) else {
+        let Some((index, &span)) = r.blocks.iter().enumerate().find(|&(_, &s)| r.lift(s) > 0.5)
+        else {
             return;
         };
         let opacity = ((r.lift(span) - 0.5) * 4.).min(1.);
-        let center2 = span.lo + span.hi;
+        let center2 = span.lo + span.hi + self.badge(index, d).map_or(0, |(_, _, delta)| delta);
         let left = ((center2 as f32 - width) * 0.5 + tens * d.width as f32).round() as i32;
         let top = (r.cross.lo + r.cross.hi - d.height + 1) / 2;
         let mut cell = |column: i32, row: i32| {
@@ -244,6 +317,71 @@ impl Surface<'_> {
 mod tests {
     use super::*;
     #[test]
+    fn similar_icons_stay_upright_and_do_not_cover_digits_or_protected_members() {
+        let make = |blue: u32, white: usize| {
+            let mut rgba = vec![OPAQUE | blue; 14 * 14];
+            rgba[0] = 0;
+            rgba[white] = 0xffffffff;
+            Some(Icon {
+                side: 14,
+                accent: blue,
+                rgba,
+            })
+        };
+        let icons = [make(0x3366cc, 4 * 14 + 6), make(0x3366cd, 6 * 14 + 4), None];
+        let digits = Digits {
+            width: 6,
+            height: 14,
+            masks: vec![255; 6 * 14 * 11],
+        };
+        for edge in [Edge::Top, Edge::Bottom, Edge::Right, Edge::Left] {
+            let ribbon = Ribbon::new(edge, false, 208, 24, 3, Some(0));
+            let (w, h) = if edge.vertical() {
+                (24, 208)
+            } else {
+                (208, 24)
+            };
+            let draw = |icons: &[Option<Icon>], private: &[bool]| {
+                let mut pixels = vec![0; (w * h) as usize];
+                let surface = Surface {
+                    ribbon: &ribbon,
+                    contrast: None,
+                    private,
+                    icons,
+                };
+                surface.draw(&digits, &mut pixels, w, h);
+                pixels
+            };
+            let visible = draw(&icons, &[false; 3]);
+            let pixel = |start, x, y| {
+                let (x, y) = if edge.vertical() {
+                    (5 + x, start + y)
+                } else {
+                    (start + x, 5 + y)
+                };
+                visible[(y * w + x) as usize]
+            };
+            let first = ribbon.blocks[0].mid() - 17;
+            let second = (ribbon.blocks[1].lo + ribbon.blocks[1].hi - 14) / 2;
+            assert_eq!(pixel(first, 6, 4), 0xffffffff);
+            assert_eq!(pixel(first, 4, 6), 0xff3366cc);
+            assert_eq!(pixel(second, 6, 4), 0xff3366cd);
+            assert_eq!(pixel(second, 4, 6), 0xffffffff);
+            assert_eq!(pixel(first, 0, 0), over(OPAQUE | 0xfafafa, 0x3366cc, 59));
+            let counter = if edge.vertical() {
+                pixel(first, 6, 19)
+            } else {
+                pixel(first, 19, 6)
+            };
+            assert_eq!(counter, OPAQUE | INK);
+            assert_eq!(
+                draw(&icons, &[true, true, false]),
+                draw(&[], &[true, true, false])
+            );
+        }
+    }
+
+    #[test]
     fn interrupted_roll_uses_last_pixels_and_keeps_the_readout_inside_one_block() {
         use super::super::ribbon::Transition;
 
@@ -265,6 +403,7 @@ mod tests {
                         ribbon,
                         contrast: None,
                         private: &[false; 11],
+                        icons: &[],
                     };
                     let mut pixels = vec![0; (length * thick) as usize];
                     let (w, h) = if edge.vertical() {
@@ -318,6 +457,7 @@ mod tests {
         Surface {
             ribbon: &ribbon,
             private: &[false, true, false],
+            icons: &[],
             contrast: Some(p),
         }
         .draw(&blank, &mut pixels, 122, 24);
@@ -330,7 +470,7 @@ mod tests {
     #[test]
     fn moving_digits_stay_legible_over_swatch_and_gap() {
         assert_eq!(ink(over(0, 0xfbfaf7, 210)), INK);
-        for swatch in SWATCHES {
+        for swatch in [NEUTRAL, 0xfafafa, 0xcac8c0, 0x364153] {
             let light = |rgb: u32| {
                 let [b, g, r, _] = rgb.to_le_bytes().map(|n| {
                     let x = f64::from(n) / 255.;

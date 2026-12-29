@@ -254,3 +254,27 @@ impl Layer {
         Ok(())
     }
 }
+
+// HICON 由资源读取端持有。两次绘制都只写入本线程的定长内存画布。
+pub(super) fn rasterize(handle: HICON, side: i32) -> Option<super::icon::Icon> {
+    let mut image = Bitmap::new(side, side).ok()?;
+    let mut pass = |color| {
+        image.pixels().fill(color);
+        unsafe {
+            DrawIconEx(
+                image.dc,
+                0,
+                0,
+                handle,
+                side,
+                side,
+                0,
+                None,
+                DI_NORMAL | DI_NOMIRROR,
+            )
+            .ok()?;
+            GdiFlush().as_bool().then(|| image.pixels().to_vec())
+        }
+    };
+    super::icon::Icon::decode(side, &pass(0xff000000)?, &pass(0xffffffff)?)
+}
