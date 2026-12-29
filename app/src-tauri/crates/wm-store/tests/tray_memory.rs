@@ -135,3 +135,31 @@ fn old_database_without_memory_is_off_until_confirmed() {
     let store = SettingsStore::open(&path).unwrap();
     assert_eq!(store.get_tray_memory().unwrap().grant(), TrayGrant::Active);
 }
+
+#[test]
+fn expired_permission_rolls_back_before_commit_even_after_restart() {
+    let root = common::TempDir::new("tray-guard");
+    let path = root.path().join("test.db");
+    let open = || SettingsStore::open(&path).unwrap();
+    let mut before = open().get_tray_memory().unwrap();
+    for action in [
+        Remember,
+        AlwaysSkip(APP.into()),
+        Pause,
+        Resume,
+        Restore(APP.into()),
+    ] {
+        let saved = open()
+            .change_tray_memory_if(&before, action, || false)
+            .unwrap();
+        assert!(saved.is_none());
+        assert!(open().get_tray_memory().unwrap() == before);
+        let next = match (before.grant(), before.skips(APP)) {
+            (TrayGrant::Off, _) => Remember,
+            (TrayGrant::Active, false) => AlwaysSkip(APP.into()),
+            (TrayGrant::Active, true) => Pause,
+            (TrayGrant::Paused, _) => Resume,
+        };
+        before = open().change_tray_memory(&before, next).unwrap();
+    }
+}

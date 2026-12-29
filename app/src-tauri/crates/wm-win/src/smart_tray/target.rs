@@ -310,8 +310,17 @@ impl Permit<'_> {
     }
 }
 
-/// 仅响应“添加应用”，枚举结束后再逐窗检查。枚举回调不读标题，也不进行文件访问。
 pub fn choices(root: &Path) -> Vec<Target> {
+    let mut seen = std::collections::HashSet::new();
+    verified_choices(root)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|t| seen.insert((t.layout.key.clone(), t.layout.class.clone())))
+        .collect()
+}
+
+/// 只在主动添加应用或管理长期例外时枚举。回调不读标题，不进行文件访问。
+pub(super) fn verified_choices(root: &Path) -> Result<Vec<Target>, &'static str> {
     use windows::Win32::Foundation::{BOOL, LPARAM};
     unsafe extern "system" fn collect(hwnd: HWND, l: LPARAM) -> BOOL {
         if IsWindowVisible(hwnd).as_bool()
@@ -330,12 +339,10 @@ pub fn choices(root: &Path) -> Vec<Target> {
     }
     .is_err()
     {
-        return Vec::new();
+        return Err("unavailable");
     }
-    let mut seen = std::collections::HashSet::new();
-    handles
+    Ok(handles
         .into_iter()
         .filter_map(|raw| current(raw, root, false).ok())
-        .filter(|t| seen.insert((t.layout.key.clone(), t.layout.class.clone())))
-        .collect()
+        .collect())
 }

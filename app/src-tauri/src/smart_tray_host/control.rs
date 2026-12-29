@@ -16,18 +16,22 @@ use tauri::{
 use wm_win::tray_session::Reader;
 
 const PAUSE: &str = "set_smart_tray_paused";
+const MEMORY: &str = "set_smart_tray_memory";
 const GLOBAL: &str = "set_smart_tray_global";
+const EXCLUSIONS: &str = "open_smart_tray_exclusions";
 const EXCEPTIONS: &str = "open_smart_tray_exceptions";
 
 pub(super) fn handles(command: &str) -> bool {
-    matches!(command, PAUSE | GLOBAL | EXCEPTIONS)
+    matches!(command, PAUSE | MEMORY | GLOBAL | EXCEPTIONS | EXCLUSIONS)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Request {
     Pause(bool),
     Global(bool),
+    Memory(bool),
     Exceptions,
+    Exclusions,
 }
 
 impl Request {
@@ -35,7 +39,8 @@ impl Request {
     fn response(self, outcome: &str) -> Value {
         let safe = match (self, outcome) {
             (_, "cancelled" | "conflict" | "unavailable")
-            | (Self::Pause(_) | Self::Global(_), "settled")
+            | (Self::Pause(_) | Self::Global(_) | Self::Memory(_), "settled")
+            | (Self::Exclusions, "excluded" | "restored" | "empty")
             | (Self::Exceptions, "skipped" | "restored" | "empty") => outcome,
             _ => "unavailable",
         };
@@ -131,7 +136,7 @@ pub(super) fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
 
 pub(super) fn build(
     builder: WebviewWindowBuilder<'_, tauri::Wry, tauri::AppHandle>,
-) -> tauri::Result<()> {
+) -> tauri::Result<tauri::WebviewWindow> {
     builder
         .on_page_load(|window, event| {
             let native = window.as_ref().window();
@@ -148,8 +153,7 @@ pub(super) fn build(
                 window.state::<Reader>().page_closed();
             }
         })
-        .build()?;
-    Ok(())
+        .build()
 }
 
 fn parse(caller: &str, command: &str, body: &InvokeBody) -> Result<Request, IpcError> {
@@ -174,7 +178,9 @@ fn parse(caller: &str, command: &str, body: &InvokeBody) -> Result<Request, IpcE
     };
     match (command, request.len()) {
         (PAUSE, 1) => flag("paused").map(Request::Pause),
+        (MEMORY, 1) => flag("enabled").map(Request::Memory),
         (GLOBAL, 1) => flag("enabled").map(Request::Global),
+        (EXCLUSIONS, 0) => Ok(Request::Exclusions),
         (EXCEPTIONS, 0) => Ok(Request::Exceptions),
         _ => Err(invalid()),
     }
@@ -201,8 +207,10 @@ pub(super) fn dispatch(invoke: Invoke<tauri::Wry>) -> bool {
     let reader = view.state::<Reader>();
     let submitted = match request {
         Request::Pause(paused) => reader.request_pause(paused, live),
+        Request::Memory(enabled) => reader.request_memory(enabled, live),
         Request::Global(enabled) => reader.request_global(enabled, live),
         Request::Exceptions => reader.request_exceptions(live),
+        Request::Exclusions => reader.request_exclusions(live),
     };
     let reply = match submitted {
         Ok(reply) => reply,
@@ -260,18 +268,28 @@ mod tests {
         assert_eq!(fixture["caller"], MAIN_WINDOW_LABEL);
         assert!(handles(PAUSE));
         assert!(!handles("get_smart_tray_state"));
-        for (key, command) in [("global", GLOBAL), ("exceptions", EXCEPTIONS)] {
-            let spec = &fixture[key];
+        let persistent: Value = serde_json::from_str(include_str!(
+            "../../../ui/src/ipc/fixtures/smart-tray-memory-v1.json"
+        ))
+        .unwrap();
+        for (spec, command) in [
+            (&fixture["global"], GLOBAL),
+            (&fixture["exceptions"], EXCEPTIONS),
+            (&persistent["memory"], MEMORY),
+            (&persistent["exclusions"], EXCLUSIONS),
+        ] {
             assert!(handles(command));
             assert_eq!(spec["command"], command);
             let body = |v: &Value| InvokeBody::Json(json!({"request":v}));
             for case in spec["cases"].as_array().unwrap() {
                 let req = &case["request"];
                 let parsed = parse("main", command, &body(req)).unwrap();
-                let expected = if command == GLOBAL {
-                    Request::Global(req["enabled"].as_bool().unwrap())
-                } else {
-                    Request::Exceptions
+                let expected = match command {
+                    GLOBAL => Request::Global(req["enabled"].as_bool().unwrap()),
+                    MEMORY => Request::Memory(req["enabled"].as_bool().unwrap()),
+                    EXCEPTIONS => Request::Exceptions,
+                    EXCLUSIONS => Request::Exclusions,
+                    _ => unreachable!(),
                 };
                 assert_eq!(parsed, expected);
                 let response = &case["response"];

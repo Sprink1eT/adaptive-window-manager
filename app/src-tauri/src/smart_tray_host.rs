@@ -4,38 +4,58 @@ mod control;
 use adaptive_wm::{append_log, ipc};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
+use wm_win::smart_tray::PageActivation;
 
-fn show(handle: &AppHandle) -> tauri::Result<()> {
+fn show(handle: &AppHandle, intent: PageActivation) -> tauri::Result<()> {
     let label = ipc::auto_fit::MAIN_WINDOW_LABEL;
-    if let Some(window) = handle.get_webview_window(label) {
+    let existing = handle.get_webview_window(label);
+    let reuse = existing.is_some();
+    let window = match existing {
+        Some(window) => window,
+        None => control::build(
+            WebviewWindowBuilder::new(
+                handle,
+                label,
+                WebviewUrl::App("index.html#smart-tray".into()),
+            )
+            // 初次只显示。避免 WebView2 加载完成后自行夺回焦点。
+            .focused(false)
+            .title("适窗 · 适配状态")
+            .inner_size(476.0, 342.0),
+        )?,
+    };
+    // 持有原窗口对象，不在延迟回调里按可复用的 main 标签找新窗口。
+    handle.run_on_main_thread(move || {
+        if present(window, reuse, intent).is_err() {
+            append_log("smart tray status window unavailable");
+        }
+    })
+}
+
+fn present(window: tauri::WebviewWindow, reuse: bool, intent: PageActivation) -> tauri::Result<()> {
+    if reuse && intent.is_current() {
         if window.is_minimized()? {
             window.unminimize()?;
         }
         window.show()?;
-        return window.set_focus();
     }
-    control::build(
-        WebviewWindowBuilder::new(
-            handle,
-            label,
-            WebviewUrl::App("index.html#smart-tray".into()),
-        )
-        .title("适窗 · 适配状态")
-        .inner_size(476.0, 342.0),
-    )
+    // 新窗若已被用户最小化，不应在构建完成后再次恢复。
+    intent.request(window.hwnd()?.0 as usize);
+    Ok(())
 }
 
 fn serve(handle: AppHandle, publisher: wm_win::tray_session::Publisher) {
     let opening = Arc::new(Mutex::new(()));
     wm_win::smart_tray::run_with_status(publisher, move || {
         // WebView2 创建不能阻塞 Tauri 同步事件处理或托盘消息泵。
+        let intent = PageActivation::capture();
         let handle = handle.clone();
         let opening = opening.clone();
         let _task = tauri::async_runtime::spawn_blocking(move || {
             let Ok(_opening) = opening.try_lock() else {
                 return;
             };
-            if show(&handle).is_err() {
+            if show(&handle, intent).is_err() {
                 append_log("smart tray status window unavailable");
             }
         });
@@ -51,6 +71,7 @@ pub(super) fn run() {
     let read: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
         ipc::commands::ipc_handshake,
         ipc::smart_tray::get_smart_tray_state,
+        ipc::smart_tray::get_smart_tray_policy,
     ];
     let Ok(app) = tauri::Builder::default()
         .on_window_event(control::on_window_event)

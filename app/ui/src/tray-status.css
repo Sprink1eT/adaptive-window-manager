@@ -25,3 +25,26 @@
 @media (forced-colors: active) {
   .tray-action[aria-disabled="true"] { border-color: GrayText; color: GrayText; opacity: 1; }
 }
+
+/* 主窗按最小客户区排两行动作。窄屏或文本放大时允许自然换行与滚动。 */
+.tray-page { padding: var(--space-md) var(--space-lg); gap: var(--space-sm); }
+.tray-page .page-header { padding-bottom: var(--space-xs); }
+.tray-page .card { padding: var(--space-md); }
+.tray-page .button-row {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  margin-top: 0;
+}
+.tray-page .tray-action {
+  grid-column: span 3;
+  padding-inline: var(--space-xs);
+  line-height: var(--line-height-caption);
+  overflow-wrap: anywhere;
+}
+.tray-page [data-count="3"] .tray-action,
+.tray-page [data-count="5"] .tray-action:nth-child(-n+3) { grid-column: span 2; }
+.tray-page .tray-notice:empty { margin-top: calc(-1 * var(--space-sm)); }
+@media (max-width: 400px) {
+  .tray-page .button-row { display: flex; }
+  .tray-page .tray-action { flex: 1 1 auto; padding-inline: var(--space-sm); }
+}

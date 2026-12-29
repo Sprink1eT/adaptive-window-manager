@@ -9,7 +9,7 @@ use wm_core::frame_geometry::Rect;
 /// 首页和托盘菜单绑定已核实的应用键和这次判断的版本。程序名只用于展示。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Exception {
-    key: String,
+    pub(super) key: String,
     pub name: String,
     pub restore: bool,
     revision: u64,
@@ -26,6 +26,19 @@ pub(super) struct Scope {
     revision: u64,
     // 同名检测只留本进程的随机指纹和已脱敏的应用键，不保留程序名历史。
     known: HashMap<u64, Option<String>>,
+}
+
+fn safe_name(name: &str) -> bool {
+    let unsafe_symbol = |c: char| {
+        c.is_control()
+            || matches!(c, '/' | '\\' | ':' | '…' | '\u{200b}'..='\u{200f}'
+                | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    };
+    name.trim() == name
+        && !name.is_empty()
+        && name.chars().count() <= 24
+        && !crate::is_shared_app_host(name)
+        && !name.chars().any(unsafe_symbol)
 }
 
 impl Scope {
@@ -60,19 +73,7 @@ impl Scope {
         self.revision = self.revision.wrapping_add(1);
         self.latest = None;
         let Some((key, name)) = latest else { return };
-        let unsafe_symbol = |c: char| {
-            c.is_control()
-                || matches!(c, '/' | '\\' | ':' | '…' | '\u{200b}'..='\u{200f}'
-                | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-        };
-        if !self.observing()
-            || key.is_empty()
-            || name.trim() != name
-            || name.is_empty()
-            || name.chars().count() > 24
-            || crate::is_shared_app_host(name)
-            || name.chars().any(unsafe_symbol)
-        {
+        if !self.observing() || key.is_empty() || !safe_name(name) {
             return;
         }
         let fingerprint = self.known.hasher().hash_one(name.to_lowercase());
@@ -119,6 +120,73 @@ impl Scope {
         }
         for (key, name) in &self.skipped {
             add(key, name, true);
+        }
+        out.sort_by(|a, b| (a.restore, &a.name).cmp(&(b.restore, &b.name)));
+        out
+    }
+
+    // 磁盘只存稳定键。恢复必须从当前窗口重新取得名称，不能使用旧规则或历史结果代替。
+    pub(super) fn exclusions(
+        &self,
+        rules: &[Rule],
+        verified: &[&Layout],
+        public: impl Fn(&str) -> bool,
+        excluded: impl Fn(&str) -> bool,
+    ) -> Vec<Exception> {
+        let mut out = vec![];
+        let mut seen = HashSet::new();
+        for layout in verified {
+            let key = &layout.key;
+            let name = &layout.name;
+            // Layout::valid 已有键格式检查，持久化只接受小写。
+            if !layout.valid()
+                || key.bytes().any(|b| b.is_ascii_uppercase())
+                || !safe_name(name)
+                || !public(name)
+                || !seen.insert(key)
+            {
+                continue;
+            }
+            let restore = excluded(key);
+            if !restore
+                && (!self.observing()
+                    || self.removed.contains(key)
+                    || self
+                        .latest
+                        .as_ref()
+                        .is_none_or(|(k, n)| k != key || n != name))
+            {
+                continue;
+            }
+            let lower = name.to_lowercase();
+            let tag = self.known.hasher().hash_one(&lower);
+            if self
+                .known
+                .get(&tag)
+                .is_some_and(|k| k.as_ref() != Some(key))
+                || verified.iter().any(|w| {
+                    if &w.key == key {
+                        &w.name != name
+                    } else {
+                        w.name.to_lowercase() == lower
+                    }
+                })
+                || rules.iter().any(|r| {
+                    if &r.key == key {
+                        !restore || &r.name != name
+                    } else {
+                        r.name.to_lowercase() == lower
+                    }
+                })
+            {
+                continue;
+            }
+            out.push(Exception {
+                key: key.clone(),
+                name: name.clone(),
+                restore,
+                revision: self.revision,
+            });
         }
         out.sort_by(|a, b| (a.restore, &a.name).cmp(&(b.restore, &b.name)));
         out
@@ -198,6 +266,56 @@ mod tests {
             area: [0, 0, 1920, 1080],
             frame: [100, 100, 480, 320],
         }
+    }
+
+    #[test]
+    fn durable_add_is_recent_global_only_and_rechecks_identity_and_revision() {
+        let app = sample();
+        let mut scope = Scope {
+            approved: true,
+            ..Default::default()
+        };
+        let menu = |s: &Scope, rules: &[Rule]| s.exclusions(rules, &[&app], |_| true, |_| false);
+        scope.refresh(false, 1);
+        assert!(menu(&scope, &[]).is_empty());
+        scope.judged(Some((&app.key, &app.name)));
+        let action = menu(&scope, &[]).pop().unwrap();
+        assert!(!action.restore);
+        let mut rule = Rule::approved(&app, app.rect());
+        rule.enabled = false;
+        assert!(menu(&scope, &[rule]).is_empty());
+        scope.judged(Some((&app.key, &app.name)));
+        assert!(!menu(&scope, &[]).contains(&action));
+        scope.refresh(true, 2);
+        assert!(menu(&scope, &[]).is_empty());
+    }
+
+    #[test]
+    fn durable_restore_rechecks_windows_even_without_an_observer_and_keeps_temporary_skip() {
+        let app = sample();
+        let mut other = app.clone();
+        other.key = format!("app_{}", "2".repeat(32));
+        other.name.make_ascii_uppercase();
+        let mut scope = Scope::default();
+        let stored = |key: &str| key == app.key;
+        let menu = |s: &Scope, windows: &[&Layout]| s.exclusions(&[], windows, |_| true, stored);
+        assert!(menu(&scope, &[]).is_empty());
+        assert!(menu(&scope, &[&other]).is_empty());
+        assert!(menu(&scope, &[&app, &other]).is_empty());
+        assert!(scope.exclusions(&[], &[&app], |_| false, stored).is_empty());
+        assert_eq!(menu(&scope, &[&app, &app]).len(), 1);
+        scope.approved = true;
+        scope.refresh(false, 1);
+        scope.judged(Some((&app.key, &app.name)));
+        let temporary = scope.actions(&[], |_| true).pop().unwrap();
+        scope.apply_verified(temporary, 2);
+        scope.refresh(true, 3);
+        let rule = Rule::approved(&app, app.rect());
+        let actions = scope.exclusions(&[rule], &[&app], |_| true, stored);
+        assert_eq!(actions.len(), 1);
+        assert!(actions[0].restore);
+        scope.refresh(false, 4);
+        assert_eq!(scope.start(&app.key, &[]), None);
     }
 
     #[test]

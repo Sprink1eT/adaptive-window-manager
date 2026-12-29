@@ -1,4 +1,5 @@
 //! 面板只保留一条自动处理结果。消息队列持有弱引用，不能在清空后重放旧的应用或尺寸。
+use crate::tray_session::{AutomaticOutcome, Publisher, Summary};
 use std::sync::{Arc, Weak};
 use wm_core::frame_geometry::Rect;
 
@@ -9,10 +10,23 @@ pub struct Opening {
     app: String,
     result: String,
     comparison: String,
+    summary: Arc<Summary>,
+}
+
+impl Publisher {
+    // 在工作线程中同步提取匿名摘要，不把原生面板的应用和尺寸带进读取端。
+    pub(super) fn capture_opening(&self, opening: &Weak<Opening>) {
+        self.capture(opening.upgrade().as_ref().map(|item| &item.summary));
+    }
 }
 
 impl Recent {
-    pub fn replace(&mut self, result: String, details: Option<(&str, String)>) -> Weak<Opening> {
+    pub fn replace(
+        &mut self,
+        outcome: AutomaticOutcome,
+        result: String,
+        details: Option<(&str, String)>,
+    ) -> Weak<Opening> {
         // 只显示已核实的程序名。它单独占一行，名字再长也不能挤掉操作结果。
         let (app, comparison) = details
             .map(|(name, note)| {
@@ -28,6 +42,7 @@ impl Recent {
             app,
             result,
             comparison,
+            summary: Arc::new(Summary::new(outcome)),
         });
         let event = Arc::downgrade(&record);
         self.0 = Some(record);
@@ -42,10 +57,15 @@ impl Recent {
         }
         // 部分调整或待核对的结果没有附带应用信息，恢复后也不能补显。
         if current.app.is_empty() {
-            return Some(self.replace("已撤销自动调整，恢复到原样。".into(), None));
+            return Some(self.replace(
+                AutomaticOutcome::Restored,
+                "已撤销自动调整，恢复到原样。".into(),
+                None,
+            ));
         }
         let name = current.app.clone();
         Some(self.replace(
+            AutomaticOutcome::Restored,
             format!(
                 "已撤销自动调整  ·  恢复为 {} × {}",
                 frame.width, frame.height
@@ -63,6 +83,13 @@ impl Recent {
 }
 
 impl Opening {
+    // 只收回这一笔摘要的提示，不删除撤销快照，也不影响下一扇窗。
+    pub(super) fn withdraw_hint(receipt: &Weak<Opening>) {
+        if let Some(opening) = receipt.upgrade() {
+            opening.summary.withdraw_hint();
+        }
+    }
+
     // 位置以可见框的左上角为准。只说明已核实的变化，不推断窗口里能看见什么。
     pub fn change(before: Rect, after: Rect) -> String {
         let axis = |a: i32, b: i32, minus, plus| {
@@ -131,9 +158,80 @@ mod tests {
     use super::*;
 
     #[test]
+    fn anonymous_result_is_bound_to_the_latest_receipt_and_its_session() {
+        use crate::tray_session::{channel, AutomaticOutcome::*};
+        let (reader, publisher) = channel(|| {});
+        let (other, observer) = channel(|| {});
+        let read = || {
+            reader
+                .last_automatic()
+                .map(|r| (r.outcome, r.recheck_original))
+        };
+        let record = |recent: &mut Recent, kind| {
+            // 相同文案和应用无法分辨窗口或写入结果。
+            let item = recent.replace(
+                kind,
+                "已调整".into(),
+                Some(("same.exe", "800 × 600".into())),
+            );
+            publisher.capture_opening(&item);
+            item
+        };
+        let mut recent = Recent::default();
+        publisher.publish(Some(Mode::Global), true);
+        observer.publish(Some(Mode::Global), true);
+        assert_eq!(read(), None);
+        let first = record(&mut recent, Adjusted);
+        assert_eq!(other.last_automatic(), None);
+        let held = first.upgrade().unwrap();
+        let current = record(&mut recent, Adjusted);
+        Opening::withdraw_hint(&first);
+        assert_eq!(read(), Some((Adjusted, true)));
+        drop(held);
+        Opening::withdraw_hint(&current);
+        assert_eq!(read(), Some((Adjusted, false)));
+        let frame = Rect {
+            x: 3,
+            y: 2,
+            width: 640,
+            height: 550,
+        };
+        publisher.capture_opening(&recent.restored(&current, frame).unwrap());
+        assert_eq!(read(), Some((Restored, false)));
+        publisher.publish(Some(Mode::Global), true);
+        assert_eq!(read(), None);
+        record(&mut recent, Unchanged);
+        assert_eq!(read(), Some((Unchanged, false)));
+        recent.clear();
+        assert_eq!(read(), None);
+        record(&mut recent, Unconfirmed);
+        assert_eq!(read(), Some((Unconfirmed, false)));
+        drop(publisher);
+        assert_eq!(read(), None);
+    }
+
+    #[test]
+    fn only_a_successful_adjustment_with_a_readback_counts() {
+        use AutomaticOutcome::*;
+        let outcome = AutomaticOutcome::evaluated;
+        assert_eq!(outcome(true, None), Unchanged);
+        assert_eq!(outcome(true, Some(true)), Adjusted);
+        assert_eq!(outcome(true, Some(false)), Unconfirmed);
+        for stored in [None, Some(false), Some(true)] {
+            assert_eq!(outcome(false, stored), Unconfirmed);
+        }
+    }
+
+    #[test]
     fn restoring_is_bound_to_one_receipt_even_with_identical_results() {
         let mut recent = Recent::default();
-        let mut opening = || recent.replace("已调整".into(), Some(("same.exe", "撤销本窗".into())));
+        let mut opening = || {
+            recent.replace(
+                AutomaticOutcome::Adjusted,
+                "已调整".into(),
+                Some(("same.exe", "撤销本窗".into())),
+            )
+        };
         let first = opening();
         let held = first.upgrade().unwrap();
         let second = opening();
@@ -156,7 +254,7 @@ mod tests {
         assert!(recent.restored(&changed, frame).is_none());
         drop(held);
 
-        let pending = recent.replace("待核对".into(), None);
+        let pending = recent.replace(AutomaticOutcome::Unconfirmed, "待核对".into(), None);
         let undone = recent.restored(&pending, frame).unwrap();
         assert_eq!(
             Mode::Global.lines(undone.upgrade().as_deref()),
@@ -196,8 +294,13 @@ mod tests {
     #[test]
     fn only_the_latest_verified_opening_can_show_an_app_and_dimensions() {
         let mut recent = Recent::default();
-        let first = recent.replace("已调整".into(), Some(("a.exe", "起始 800 × 640".into())));
+        let first = recent.replace(
+            AutomaticOutcome::Adjusted,
+            "已调整".into(),
+            Some(("a.exe", "起始 800 × 640".into())),
+        );
         let skipped = recent.replace(
+            AutomaticOutcome::Unchanged,
             "低于应用下限，未调整".into(),
             Some((
                 &"很长的名字".repeat(40),
@@ -212,7 +315,11 @@ mod tests {
             assert_eq!(outcome, "低于应用下限，未调整");
             assert!(comparison.contains("710 × 540"));
         }
-        let unknown = recent.replace("无法核实最终位置".into(), None);
+        let unknown = recent.replace(
+            AutomaticOutcome::Unconfirmed,
+            "无法核实最终位置".into(),
+            None,
+        );
         assert!(skipped.upgrade().is_none());
         assert_eq!(
             Mode::Global.lines(unknown.upgrade().as_deref()),
@@ -227,7 +334,11 @@ mod tests {
     fn scope_reports_waiting_only_for_enabled_new_windows() {
         use Mode::*;
         let mut recent = Recent::default();
-        let result = recent.replace("已调整".into(), Some(("a.exe", "可撤销本窗".into())));
+        let result = recent.replace(
+            AutomaticOutcome::Adjusted,
+            "已调整".into(),
+            Some(("a.exe", "可撤销本窗".into())),
+        );
         for (active, all, enabled, empty, mode, expected) in [
             (true, false, false, true, Manual, "尚未开启"),
             (true, true, false, true, Global, "已开启"),

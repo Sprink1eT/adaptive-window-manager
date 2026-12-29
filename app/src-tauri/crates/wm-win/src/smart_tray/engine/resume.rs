@@ -39,13 +39,18 @@ impl State {
             self.report(false);
             return Ok(());
         }
+        self.memory.ready()?;
         if self.scope.approved || self.layouts.iter().any(|r| r.enabled) {
             self.start()?;
         }
         // 初始化观察器可能阻塞。此时收到的暂停、撤回或退出仍优先。
         if consent.current() {
-            self.paused = false;
-            self.refresh();
+            self.restore_grant(|_| {
+                consent
+                    .current()
+                    .then_some(())
+                    .ok_or("恢复确认已失效，仍保持暂停。")
+            })?;
         } else {
             self.report(false);
         }

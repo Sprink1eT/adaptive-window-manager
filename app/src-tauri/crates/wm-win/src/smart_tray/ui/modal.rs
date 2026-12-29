@@ -61,7 +61,9 @@ pub(super) unsafe fn resume_question(
     hwnd: HWND,
     owner: Option<HWND>,
 ) -> Result<bool, &'static str> {
-    let prompt = if super::BROAD.get() {
+    let prompt = if super::REMEMBERED.get() {
+        "恢复全局智能适配？重启适窗后也将继续。始终跳过的应用保持不动。"
+    } else if super::BROAD.get() {
         "恢复对所有合格新窗口的智能适配？单独授权继续优先，已停用和本次移除的应用仍会跳过。"
     } else {
         "恢复列表中已启用应用的新窗口智能适配？已停用的应用保持停用。"
@@ -85,6 +87,10 @@ pub(super) unsafe fn global_question(
          可用「撤销本窗」恢复，也可随时暂停或在首页、托盘结束全局适配。已打开的窗口保持不动，退出后此次许可失效。"
     );
     confirm(hwnd, owner, &prompt)
+}
+
+pub(super) unsafe fn remember_question(hwnd: HWND, owner: HWND) -> Result<bool, &'static str> {
+    confirm(hwnd,Some(owner),"记住全局适配授权？重启适窗后继续评估合格的新窗口。有明显改善时会调整大小和位置，应用可能记住变化。已打开的窗口保持不动。仅本次跳过的应用下次会重新评估。可随时暂停、撤销调整或结束全局适配。")
 }
 
 unsafe fn confirm(hwnd: HWND, owner: Option<HWND>, prompt: &str) -> Result<bool, &'static str> {

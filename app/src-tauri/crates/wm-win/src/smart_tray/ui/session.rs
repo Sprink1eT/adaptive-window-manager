@@ -81,14 +81,19 @@ pub(super) unsafe fn open(
     let (tx, rx) = mpsc::channel();
     RX.replace(Some(rx));
     let route = publisher.as_ref().map(|session| session.route.clone());
-    let (ctrl, worker) = Controller::new(0, move |event| {
-        if let Some(session) = &publisher {
-            session.observe(&event);
-        }
-        if tx.send(event).is_ok() {
-            let _ = PostMessageW(HWND(raw as _), UPDATE, WPARAM(0), LPARAM(0));
-        }
-    })?;
+    let (ctrl, worker) = Controller::new(
+        0,
+        publisher.is_some(),
+        key_page::available(),
+        move |event| {
+            if let Some(session) = &publisher {
+                session.observe(&event);
+            }
+            if tx.send(event).is_ok() {
+                let _ = PostMessageW(HWND(raw as _), UPDATE, WPARAM(0), LPARAM(0));
+            }
+        },
+    )?;
     guard.worker = Some(worker);
     let _connection = route.map(|route| manage::connect(route, &ctrl, raw));
     CONTROL.replace(Some(ctrl));

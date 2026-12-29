@@ -9,10 +9,7 @@ use super::{
 };
 use crate::{
     window_actions::monotonic_ms,
-    window_observation::{
-        ObservationConfig, ObservationEvent, ObservationSink, ObservedWindow,
-        WindowObservationRuntime,
-    },
+    window_observation::{ObservationConfig, ObservedWindow, WindowObservationRuntime},
     window_snapshot::WindowIdentity,
 };
 use std::{
@@ -26,7 +23,8 @@ use std::{
     thread,
     time::Instant,
 };
-use wm_core::auto_fit_policy::{DisplayState, NewWindowOrigin};
+
+pub(super) mod observe;
 
 /// 主动试调只有一个明确的完成通知。自动判断不借用这条通道。
 pub enum Trial {
@@ -45,7 +43,7 @@ pub enum Notice {
     ),
     ScopeSeen(u64),
     ExceptionStatus(&'static str),
-    State(Vec<Row>, bool, bool, bool, u64),
+    State(Vec<Row>, bool, bool, bool, u64, Option<bool>),
     TrialQuestion(String),
     TrialStatus(&'static str),
     Automatic(Weak<Opening>),
@@ -74,6 +72,7 @@ enum Message {
     Exception(Exception),
     New(NewWindow),
     Gone(ObservedWindow),
+    CheckHint(observe::Check),
     Choices,
     Choose(Option<usize>),
     Toggle(String, bool),
@@ -93,43 +92,6 @@ enum Message {
     Stop,
 }
 
-struct Sink(Sender<Message>);
-impl ObservationSink for Sink {
-    fn on_observation(&self, event: &ObservationEvent) {
-        match event {
-            ObservationEvent::NewWindowAppeared {
-                window,
-                identity,
-                app_key: Some(key),
-                display_state: DisplayState::Normal,
-                origin: NewWindowOrigin::NewlyAppeared,
-                rect: Some(rect),
-                work_area: Some(area),
-                appeared_at_ms,
-                observed_at_ms,
-                ..
-            } => {
-                let _ = self.0.send(Message::New(NewWindow {
-                    window: *window,
-                    identity: *identity,
-                    key: key.as_str().to_owned(),
-                    frame: rules::coords(*rect),
-                    area: rules::coords(*area),
-                    appeared: *appeared_at_ms,
-                    observed: *observed_at_ms,
-                }));
-            }
-            ObservationEvent::ManualMoveSizeEnded { window, .. } => {
-                let _ = self.0.send(Message::Touched(*window));
-            }
-            ObservationEvent::WindowDestroyed { window } => {
-                let _ = self.0.send(Message::Gone(*window));
-            }
-            _ => {}
-        }
-    }
-}
-
 pub struct Controller {
     changes: Changes,
     tx: Sender<Message>,
@@ -138,6 +100,8 @@ pub struct Controller {
 impl Controller {
     pub fn new(
         watched_pid: u32,
+        hosted: bool,
+        hotkeys: bool,
         notify: impl Fn(Notice) + Send + 'static,
     ) -> Result<(Self, thread::JoinHandle<()>), &'static str> {
         let root = std::env::var_os("LOCALAPPDATA")
@@ -162,7 +126,9 @@ impl Controller {
                         return;
                     }
                 };
+                let memory = memory::Memory::load(&root, hosted, &layouts);
                 let mut state = State {
+                    memory,
                     root,
                     path,
                     paused: !layouts.is_empty(),
@@ -181,7 +147,7 @@ impl Controller {
                     pending: None,
                     accepted: 0,
                 };
-                state.report(true);
+                state.load_permissions(hotkeys);
                 while let Ok(event) = rx.recv() {
                     if matches!(event, Message::Stop) {
                         break;
@@ -192,7 +158,7 @@ impl Controller {
                     };
                     if let Err(e) = state.dispatch_and_sync(event) {
                         if let Some(window) = opening {
-                            state.report_automatic(e.into(), None, None, window);
+                            state.report_automatic(Err(e.into()), None, None, window);
                         } else {
                             (state.notify)(Notice::Problem(e));
                         }
@@ -282,6 +248,7 @@ enum Pending {
 }
 
 struct State {
+    memory: memory::Memory,
     root: PathBuf,
     path: PathBuf,
     layouts: Vec<Rule>,
@@ -309,16 +276,23 @@ fn public_apps(root: &std::path::Path) -> impl Fn(&str) -> bool {
 impl State {
     fn report_automatic(
         &mut self,
-        status: String,
+        status: Result<String, String>,
         details: Option<(&str, String)>,
         general_key: Option<&str>,
         window: ObservedWindow,
     ) {
         self.scope
             .judged(general_key.zip(details.as_ref().map(|(name, _)| *name)));
-        let latest = self.recent.replace(status, details);
+        let record = self.undo.get_mut(&window);
+        let outcome = crate::tray_session::AutomaticOutcome::evaluated(
+            status.is_ok(),
+            record.as_ref().map(|r| r.applied.is_some()),
+        );
+        let latest = self
+            .recent
+            .replace(outcome, status.unwrap_or_else(|s| s), details);
         // 回执跟随这一笔撤销，不按名称找窗口，也不强留已被替换的历史结果。
-        if let Some(record) = self.undo.get_mut(&window) {
+        if let Some(record) = record {
             record.opening = latest.clone();
         }
         (self.notify)(Notice::Automatic(latest));
@@ -337,11 +311,12 @@ impl State {
             .layouts
             .iter()
             .map(|r| {
-                let button = self.trials.button(r, self.paused);
+                let blocked = self.memory.skips(&r.key);
+                let button = self.trials.button(r, self.paused || blocked);
                 Row {
                     key: r.key.clone(),
                     approved_size: self.trials.approved(&r.key).map_or(r.size, |t| t.rule.size),
-                    enabled: r.enabled,
+                    enabled: r.enabled && !blocked,
                     button,
                     name: r.name.clone(),
                     trial_size: self.trial_size(button.choice),
@@ -354,6 +329,7 @@ impl State {
             self.scope.approved,
             reset,
             self.accepted,
+            self.memory.status(self.paused),
         ));
     }
 
@@ -386,10 +362,12 @@ impl State {
     }
 
     fn replace(&mut self, rows: Vec<Rule>, key: &str) -> Result<(), &'static str> {
+        self.memory.allow_rule(key)?;
         if !self.paused && rows.iter().any(|r| r.enabled) {
             self.start()?;
         }
         rules::save(&self.path, &rows)?;
+        self.memory.confirmed(key);
         self.trials.reset(key);
         self.layouts = rows;
         self.refresh();
@@ -414,7 +392,7 @@ impl State {
             self.active.extend(
                 self.layouts
                     .iter()
-                    .filter(|r| r.enabled)
+                    .filter(|r| r.enabled && !self.memory.skips(&r.key))
                     .map(|r| (r.key.clone(), now)),
             );
         }
@@ -425,8 +403,14 @@ impl State {
             let mut config = ObservationConfig::for_process(self.watched_pid);
             config.local_only_apps = target::exclusions(&self.root)?;
             self.watch = Some(
-                WindowObservationRuntime::new(config, Arc::new(Sink(self.tx.clone())))
-                    .map_err(|_| "无法启动新窗口观察，未启用。")?,
+                WindowObservationRuntime::new(
+                    config,
+                    Arc::new(observe::Sink {
+                        tx: self.tx.clone(),
+                        withdrawn: AtomicU64::new(0),
+                    }),
+                )
+                .map_err(|_| "无法启动新窗口观察，未启用。")?,
             );
         }
         Ok(())
@@ -450,7 +434,12 @@ impl State {
                 self.remove_undo(w);
                 return Ok(());
             }
+            Message::CheckHint(check) => {
+                self.check_hint(check);
+                return Ok(());
+            }
             Message::Touched(w) => {
+                self.withdraw_hint(w);
                 self.discard_sample(w);
                 return Ok(());
             }
@@ -529,11 +518,7 @@ impl State {
                 (self.notify)(Notice::Saved);
             }
             Message::All(yes) => self.change_global(yes)?,
-            Message::Pause => {
-                self.trials.clear();
-                self.paused = true;
-                self.refresh();
-            }
+            Message::Pause => self.pause_all()?,
             Message::Resume(consent) => self.resume(consent)?,
             Message::Toggle(key, enabled) => {
                 let mut rows = self.layouts.clone();
@@ -578,4 +563,5 @@ impl State {
 mod adjust;
 mod confirm;
 mod manage;
+mod memory;
 mod resume;

@@ -78,6 +78,7 @@ thread_local! {
     static RX:RefCell<Option<Receiver<Notice>>>=const{RefCell::new(None)};
     static ROWS:RefCell<Vec<Row>>=const{RefCell::new(Vec::new())};
     static REBUILDING:Cell<bool>=const{Cell::new(false)};
+    static REMEMBERED:Cell<bool>=const{Cell::new(false)};
     static BROAD:Cell<bool>=const{Cell::new(false)};
     static SHOWN:Cell<u64>=const{Cell::new(0)};
     static ACTIVE:Cell<bool>=const{Cell::new(false)};
@@ -241,7 +242,8 @@ unsafe fn update(hwnd: HWND, event: Notice) {
             send(|c| c.confirm(yes));
         }
         Notice::ScopeSeen(sequence) => SHOWN.set(sequence),
-        Notice::State(rows, active, all, reset, shown) => {
+        Notice::State(rows, active, all, reset, shown, memory) => {
+            REMEMBERED.set(memory == Some(true));
             SHOWN.set(shown);
             entries(hwnd, rows, active, all, reset);
         }

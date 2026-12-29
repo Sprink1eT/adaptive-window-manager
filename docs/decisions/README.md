@@ -3,10 +3,10 @@
 产品和架构上有取舍的决定都记在这里。规则见 [开发工作流](../process/workflow.md#决策怎么记)。
 
 - 新建：复制 [0000-template.md](0000-template.md)，编号取下一个，开以“决策:”开头的 PR。
-- 生效：用户合并 PR 即生效。没合并的、只在聊天或外部文件里的结论不算数。
+- 生效：用户确定重大取舍，决策 PR 按[工作流](../process/workflow.md#完成的定义)合入主线后生效。没合并的、只在聊天或外部文件里的结论不算数。
 - 优先级：已合并的 ADR > 现行文档（`docs/current/`、`docs/process/`、IPC 契约）> 任务 > 聊天与讨论稿。
 
-流程变更用小 PR，现行分工、时间盒、合并与自动化权限见[工作流](../process/workflow.md)。0006、0007、0009 中与其冲突的流程条款留作历史记录，0012 的批次已暂停。
+流程变更用小 PR，现行分工、时间盒、合并与自动化权限见[工作流](../process/workflow.md)。早期记录中的“用户合并”等合并人条款只作历史记录。0012 的批次已暂停。
 
 ## 索引
 
@@ -21,7 +21,7 @@
 | [0007](0007-risk-tiers-and-trunk-dev.md) | 按风险分级审查，验证尽量在主线里做 | 已采纳，合并规则以[工作流](../process/workflow.md)为准 |
 | [0008](0008-delivery-order.md) | 提前交付新窗口适配，拆分多窗排布，每片配最小界面 | 已采纳 |
 | [0009](0009-cloud-review-and-merge.md) | 云端复核与分级合并授权 | 已被[工作流](../process/workflow.md)取代 |
-| [0010](0010-design-language.md) | v0.4 设计语言：色块为底，量的时候给读数 | 已采纳（提示窗条款已由 0017 取代） |
+| [0010](0010-design-language.md) | v0.4 设计语言：色块为底，量的时候给读数 | 已采纳（通知见 0017，外壳与应用辨识见 0022） |
 | [0011](0011-design-language-amend.md) | 修订 0010 组标签字色与提示叠放 | 已采纳（提示叠放条款已由 0017 取代） |
 | [0012](0012-unattended-batch.md) | 按批次授权无人值守工作与有限代合 | 暂停，见[工作流](../process/workflow.md#真机验收) |
 | [0013](0013-selection-mode.md) | M2 临时组改为选择模式 | 已采纳 |
@@ -31,4 +31,5 @@
 | [0018](0018-placement-priorities.md) | M3a 内部收尾，成组与基础偏好并行 | 交付顺序已由 0019 调整 |
 | [0019](0019-new-window-first.md) | 周期 001 先验证同屏新窗自动摆放，调整 0018 的交付顺序 | 已合入 [#340](https://github.com/Sprink1eT/adaptive-window-manager/pull/340) 生效 |
 | [0020](0020-first-placement.md) | 默认取舍、单独授权的空间体验与初步应用理解 | 已合入 [#354](https://github.com/Sprink1eT/adaptive-window-manager/pull/354)，补充 0019 第 2、3 条 |
-| [0021](0021-window-comfort.md) | 优先验证单窗舒适尺寸，保留多窗选择和已有窗口稳定性 | 用户合并后生效，保留 0020 操作边界 |
+| [0021](0021-window-comfort.md) | 优先验证单窗舒适尺寸，保留多窗选择和已有窗口稳定性 | 已采纳，保留 0020 操作边界 |
+| [0022](0022-windows-visual-language.md) | 系统底色、应用色块和简短反馈，取消液态玻璃要求 | 已采纳 |
