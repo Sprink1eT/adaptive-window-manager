@@ -333,7 +333,7 @@ static class Check {
         if(args[2]=="icons"){
             foreach(string id in new[]{"A","B","C"})File.Copy(Path.Combine(root,"Probe"+id+".exe"),Path.Combine(run,"AwmProbe"+id+".exe"));
         }else foreach(string id in new[]{"A","B"})File.Copy(Path.Combine(root,"Check.exe"),Path.Combine(run,"AwmProbe"+id+".exe"));
-        if(args[2]=="icons")Icons();else if(args[2]=="boot")Boot();else if(args[2]=="broken")BrokenWeb();else if(args[2]=="busykey")BusyKey();else if(args[2]=="except")ExceptionPage();else if(args[2]=="hotkeys")KeyPage();else if(args[2]=="homeundo")HomeUndo();else if(args[2]=="groups")Groups();else if(args[2]=="last")Last();else if(args[2]=="memory")Memory();else if(args[2]=="conflict")Conflict();else if(args[2]=="shell")Shell();else if(args[2]=="standalone")Standalone();else if(args[2]=="recent")Recent();else Management(args[2]);
+        if(args[2]=="icons")Icons();else if(args[2]=="boot"||args[2]=="secondboot")Boot();else if(args[2]=="broken")BrokenWeb();else if(args[2]=="busykey")BusyKey();else if(args[2]=="except")ExceptionPage();else if(args[2]=="hotkeys")KeyPage();else if(args[2]=="homeundo")HomeUndo();else if(args[2]=="groups")Groups();else if(args[2]=="last")Last();else if(args[2]=="memory")Memory();else if(args[2]=="conflict")Conflict();else if(args[2]=="shell")Shell();else if(args[2]=="standalone")Standalone();else if(args[2]=="recent")Recent();else Management(args[2]);
         Need(children.All(p=>p.HasExited)&&!Instance(),"residue");
         return missing==0?0:2;
     }
@@ -644,10 +644,10 @@ static class Check {
     [DllImport(user)] static extern bool UnhookWinEvent(H hook);
     static void Boot(){
         phase="boot-first";
-        bool appeared=false,managed=false;
+        bool appeared=false,managed=false;var shown=new HashSet<H>();
         OnVisible watch=delegate(H token,uint evt,H w,int obj,int child,uint tid,uint time) {
             if(app==null||obj!=0||child!=0||w==Z||!Owned(w))return;
-            if(Class(w)=="AdaptiveWM.SmartTray")appeared=true;
+            shown.Add(w);if(Class(w)=="AdaptiveWM.SmartTray")appeared=true;
             if(w==page||Class(w)=="Window Class")managed=true;
         };
         H hook=SetWinEventHook(0x8002,0x8002,Z,watch,0,0,0);
@@ -655,7 +655,11 @@ static class Check {
         try {
             Start(); Page("自动适配未开启"); See("最近一次自动评估");See("暂无评估记录");
             Application.DoEvents();Thread.Sleep(300);Application.DoEvents();
-            Need(Owned(page)&&Web()==page&&!IsWindowVisible(panel)&&!appeared&&managed,"boot-surfaces");
+            Need(Owned(page)&&Web()==page&&IsWindowVisible(page),"visible-page-identity");
+            Need(!IsWindowVisible(panel),"visible-panel");
+            Need(!appeared&&!shown.Contains(panel),"panel-show-event");
+            Need(shown.Contains(page),"missing-actual-home-show");
+            Console.WriteLine("TRAY-CHECK actual home SHOW by handle; earlier class or late-binding detector "+(managed?"matched":"missed"));
             Need(IconPresent()&&Instance()&&One("#32770")==Z,"idle-tray");
             Click("快捷键"); See("撤销本窗"); Click("首页"); See("自动适配未开启");
             Pass("boot directly to real Tauri with working keys page; no native panel SHOW or automatic grant");
@@ -664,12 +668,15 @@ static class Check {
             Need(Owned(panel)&&!IsWindowVisible(panel)&&IconPresent()&&Instance(),"hidden-service");
             Post(panel,0x800b,1,0x202);Page("自动适配未开启");See("暂无评估记录");
             H first=page;Post(panel,0x800b,1,0x202);Thread.Sleep(420);Application.DoEvents();
-            Need(Web()==first&&Owned(first)&&!IsWindowVisible(panel)&&!appeared,"single-home");
+            Need(Web()==first&&Owned(first)&&!IsWindowVisible(panel)&&!appeared&&!shown.Contains(panel),"single-home");
+            Need(shown.Contains(first),"reopened-show");
             Pass("close kept tray alive; left callback reopened and reused one page without panel");
+            phase="boot-native";
+            Menu("试调和快捷键（原生面板）");
+            Wait("explicit-panel",()=>IsWindowVisible(panel)&&IsWindowEnabled(panel));
+            Wait("positive-witness",()=>{Application.DoEvents();return appeared&&shown.Contains(panel);});
+            Pass("positive control detected intentional native SHOW after explicit menu action");
         } finally { Need(UnhookWinEvent(hook),"remove-hook");GC.KeepAlive(watch); }
-        phase="boot-native";
-        Menu("试调和快捷键（原生面板）");
-        Wait("explicit-panel",()=>IsWindowVisible(panel)&&IsWindowEnabled(panel));
         Native(panel,208);Wait("hide-backup",()=>!IsWindowVisible(panel));
         Menu("打开适窗");Page("自动适配未开启");Need(!IsWindowVisible(panel),"panel-remained");
         Pass("native backup available by explicit choice; normal reopen still goes to Tauri");
