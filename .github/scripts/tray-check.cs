@@ -38,7 +38,7 @@ static class Check {
     [DllImport(user)] static extern bool ShowWindowAsync(H w,int cmd);
     [DllImport(user)] static extern bool GetWindowRect(H w,out Box b);
     [DllImport(user)] static extern bool SetWindowPos(H w,H z,int x,int y,int width,int height,uint flags);
-    [DllImport(user)] static extern bool RegisterHotKey(H w,int id,uint mods,uint vk);
+    [DllImport(user,SetLastError=true)] static extern bool RegisterHotKey(H w,int id,uint mods,uint vk);
     [DllImport(user)] static extern bool UnregisterHotKey(H w,int id);
     [DllImport(user,CharSet=CharSet.Unicode)] static extern int GetClassName(H w,StringBuilder s,int n);
     [DllImport(user,CharSet=CharSet.Unicode)] static extern H SendMessageTimeout(H w,uint msg,H p,StringBuilder s,uint flags,uint ms,out H r);
@@ -330,7 +330,7 @@ static class Check {
         File.WriteAllText(Path.Combine(run,@"local\AdaptiveWM\tray-hotkeys-v1.json"),
             "[\"Ctrl+Alt+Shift+F6\",\"Ctrl+Alt+Shift+F7\",\"Ctrl+Alt+Shift+F8\"]");
         foreach(string id in new[]{"A","B"})File.Copy(Path.Combine(root,"Check.exe"),Path.Combine(run,"AwmProbe"+id+".exe"));
-        if(args[2]=="last")Last();else if(args[2]=="memory")Memory();else if(args[2]=="conflict")Conflict();else if(args[2]=="shell")Shell();else if(args[2]=="standalone")Standalone();else if(args[2]=="recent")Recent();else Management(args[2]);
+        if(args[2]=="groups")Groups();else if(args[2]=="last")Last();else if(args[2]=="memory")Memory();else if(args[2]=="conflict")Conflict();else if(args[2]=="shell")Shell();else if(args[2]=="standalone")Standalone();else if(args[2]=="recent")Recent();else Management(args[2]);
         Need(children.All(p=>p.HasExited)&&!Instance(),"residue");
         return missing==0?0:2;
     }
@@ -397,6 +397,46 @@ static class Check {
         string content=((TextPattern)doc.GetCurrentPattern(TextPattern.Pattern)).DocumentRange.GetText(-1);
         Need(content.Contains(expected),"missing-current-data");
         Need(content.IndexOf(absent,StringComparison.OrdinalIgnoreCase)<0,"unexpected-page-text");
+    }
+    static bool StartKeyAvailable(){
+        bool claimed=RegisterHotKey(Z,646,3,0x47);
+        if(claimed)Need(UnregisterHotKey(Z,646),"release-group-tester");
+        else Need(Marshal.GetLastWin32Error()==1409,"group-key-unknown");
+        return claimed;
+    }
+    static void GroupOff(){
+        See("编组未开启");See("开启编组");Wait("native-off",()=>Label(18)=="编组未开启");
+        Need(StartKeyAvailable(),"group-key-held");
+    }
+    static void GroupOn(){
+        See("编组已开启");See("关闭编组");See("关闭会结束本次所有编组。");See("回到第一个窗口，按 Ctrl + Alt + G。");
+        Wait("native-on",()=>Label(18).Contains("已开启")&&Label(18).Contains("Ctrl + Alt + G"));
+        Need(!StartKeyAvailable(),"group-key-free");
+    }
+    static void Groups(){
+        phase="group-page";Need(StartKeyAvailable(),"already-bound");
+        Start();Menu("打开适窗");Page("自动适配未开启");
+        Click("窗口编组");GroupOff();CheckPage("编组未开启","按 Ctrl + Alt + G");
+        phase="group-conflict";Need(RegisterHotKey(Z,646,3,0x47),"hold-start-key");
+        try{
+            Click("开启编组");See("编组快捷键被占用");See("重新开启");
+            Wait("native-conflict",()=>Label(18).Contains("占用"));
+        }finally{Need(UnregisterHotKey(Z,646),"release-held-key");}
+        phase="group-retry";Click("重新开启");GroupOn();
+        Pass("groups hotkey conflict feedback, release, explicit retry and verified readiness");
+        phase="group-navigation";Click("首页");See("自动适配未开启");Consent(false);
+        Click("暂停自动适配");See("自动适配已暂停");Click("窗口编组");GroupOn();
+        Pass("groups independent of global grant and pause, state reread on return");
+        phase="native-groups";Menu("试调和快捷键（原生面板）");Native(panel,217);
+        Native(panel,219);GroupOff();Native(panel,219);GroupOn();
+        Pass("native stop and start propagated to open management page");
+        phase="close-groups";Click("关闭编组");GroupOff();
+        Click("首页");See("自动适配已暂停");Click("窗口编组");GroupOff();
+        Pass("groups true stop and shortcut release, pause retained");
+        phase="group-exit";Click("开启编组");GroupOn();Exit();
+        Need(StartKeyAvailable(),"exit-key-residue");
+        phase="group-reopen";Start();Menu("打开适窗");Page("自动适配未开启");Click("窗口编组");GroupOff();
+        Pass("verified cleanup on exit with groups enabled and disabled on restart");Exit();
     }
     static void Last(){
         phase="management";Start();Native(panel,208);Wait("hide",()=>!IsWindowVisible(panel));
