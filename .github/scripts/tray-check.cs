@@ -115,8 +115,11 @@ static class Check {
         vars["WEBVIEW2_USER_DATA_FOLDER"]=Path.Combine(run,"wv");
         vars["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"]="--force-renderer-accessibility";
         var p=Process.Start(start);children.Add(p);
-        Need(!p.HasExited&&p.SessionId==Process.GetCurrentProcess().SessionId&&
-            String.Equals(p.MainModule.FileName,file,StringComparison.OrdinalIgnoreCase),"process");
+        Wait("process",()=>{
+            p.Refresh();if(p.HasExited||p.SessionId!=Process.GetCurrentProcess().SessionId)return false;
+            var mod=p.MainModule;
+            return mod!=null&&String.Equals(mod.FileName,file,StringComparison.OrdinalIgnoreCase);
+        },1800);
         return p;
     }
     static bool Instance() {
@@ -201,7 +204,7 @@ static class Check {
         Wait("shutdown",()=>app.HasExited,7000);
         Need(app.ExitCode==0,"exit-code");
         Wait("cleanup",()=>!IconPresent()&&!Instance()&&Pid(panel)==0);
-        KeysFree();Pass("clean-exit + icon + mutex + test keys");
+        KeysFree();Pass("clean-exit + icon + mutex + test keys");Thread.Sleep(600);
     }
 
     class Blank {
@@ -339,7 +342,7 @@ static class Check {
         }
         try {return Run(args);}
         catch(Exception e){
-            Console.WriteLine("TRAY-CHECK STOP "+phase+" "+(e.Message.StartsWith("test-")?e.Message:e.GetType().Name));return 1;
+            Console.WriteLine("TRAY-CHECK STOP "+phase+" "+(e.Message.StartsWith("test-")?e.Message:e.GetType().Name)+" "+string.Join(" ",new StackTrace(e).GetFrames().Take(5).Select(f=>f.GetMethod().Name)));return 1;
         } finally {
             foreach(var p in children)try{if(!p.HasExited){p.Kill();p.WaitForExit(2500);}}catch{}
         }
