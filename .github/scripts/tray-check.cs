@@ -330,7 +330,7 @@ static class Check {
         File.WriteAllText(Path.Combine(run,@"local\AdaptiveWM\tray-hotkeys-v1.json"),
             "[\"Ctrl+Alt+Shift+F6\",\"Ctrl+Alt+Shift+F7\",\"Ctrl+Alt+Shift+F8\"]");
         foreach(string id in new[]{"A","B"})File.Copy(Path.Combine(root,"Check.exe"),Path.Combine(run,"AwmProbe"+id+".exe"));
-        if(args[2]=="except")ExceptionPage();else if(args[2]=="hotkeys")KeyPage();else if(args[2]=="groups")Groups();else if(args[2]=="last")Last();else if(args[2]=="memory")Memory();else if(args[2]=="conflict")Conflict();else if(args[2]=="shell")Shell();else if(args[2]=="standalone")Standalone();else if(args[2]=="recent")Recent();else Management(args[2]);
+        if(args[2]=="except")ExceptionPage();else if(args[2]=="hotkeys")KeyPage();else if(args[2]=="homeundo")HomeUndo();else if(args[2]=="groups")Groups();else if(args[2]=="last")Last();else if(args[2]=="memory")Memory();else if(args[2]=="conflict")Conflict();else if(args[2]=="shell")Shell();else if(args[2]=="standalone")Standalone();else if(args[2]=="recent")Recent();else Management(args[2]);
         Need(children.All(p=>p.HasExited)&&!Instance(),"residue");
         return missing==0?0:2;
     }
@@ -562,6 +562,79 @@ static class Check {
         phase="group-reopen";Start();Menu("打开适窗");Page("自动适配未开启");Click("窗口编组");GroupOff();
         Pass("verified cleanup on exit with groups enabled and disabled on restart");Exit();
     }
+    static void SelectFromHome(string item,bool dismiss,bool close,Action beforeChoice){
+        E action=null;
+        Wait("current-home",()=> (action=Find("核对并撤销…",true))!=null&&action.Current.IsEnabled);
+        Need(Web()==page&&Owned(page),"management-owner");
+        if(!Until(()=>GetForegroundWindow()==page,850)){
+            action.SetFocus();
+            Wait("focused-home",()=>GetForegroundWindow()==page);
+        }
+        Need(Owned(page)&&Web()==page&&!IsIconic(page),"before-home-choice");
+        Click("核对并撤销…");H pop=Z;
+        Wait("named-menu",()=> (pop=One("#32768"))!=Z);
+        Need(Owned(pop)&&Web()==page&&GetForegroundWindow()==page,"page-and-popup-foreground");
+        H menu=Send(pop,0x1e1);
+        Need(IsMenu(menu)&&GetMenuItemCount(menu)==1,"one-choice");
+        var b=new StringBuilder(170);
+        GetMenuString(menu,0,b,b.Capacity,0x400);
+        Need(b.ToString().Equals(item,StringComparison.OrdinalIgnoreCase)&&(GetMenuState(menu,0,0x400)&3)==0,"undo-label");
+        if(dismiss||close){
+            if(close)Post(page,16);
+            else Post(panel,0x1f);
+            Wait("dismissed",()=>!Owned(pop)&&!IsMenu(menu));
+            if(close)Wait("closed",()=>!Owned(page)&&Web()==Z);
+            else Need(GetForegroundWindow()==page,"cancel-changed-foreground");
+            return;
+        }
+        Menu(item,false,menu,beforeChoice,false,true);
+    }
+    static void HomeUndo(){
+        phase="home-prepare";Start();
+        var old=new Blank("A",true);
+        var b=new Blank("B",true);
+        Menu("打开适窗",true,Z,null,true);Page("自动适配未开启");See("暂无评估记录");
+        Need(Find("核对并撤销…",true)==null,"no-undo");Consent(false);Thread.Sleep(480);
+        phase="home-probe";var a=new Blank("A",false);a.Evaluated();See("已调整窗口");
+        var adjusted=a.ReadBox();Need(!a.Restored(),"unchanged");old.Same();b.Same();
+        string item="撤销上次自动调整    "+a.name;
+        Menu("打开适窗",true,Z,null,false,true);Page("已调整窗口");CheckPage("已调整窗口",a.name);
+        phase="home-cancel";SelectFromHome(item,true,false,null);
+        Need(Owned(page)&&GetForegroundWindow()==page,"cancel-foreground");
+        See("已取消撤销。");Wait("home-back",()=>{var undo=Find("核对并撤销…",true);return undo!=null&&undo.Current.IsEnabled;});
+        Need(adjusted.Equals(a.ReadBox()),"cancel-moved");old.Same();b.Same();
+        Pass("home native named menu cancelled without moving either A or B; no name in WebView");
+        if(IsWindowVisible(panel)){Native(panel,208);Wait("hide",()=>!IsWindowVisible(panel));}
+        phase="home-close";SelectFromHome(item,false,true,null);
+        Thread.Sleep(350);Need(adjusted.Equals(a.ReadBox()),"closed-moved");old.Same();b.Same();
+        Menu("打开适窗",true,Z,null,false,true);Page("已调整窗口");
+        Pass("closing the management document dismissed the pending menu without a write");
+        phase="home-restore";H prior=Z;bool overA=false,overB=false;
+        SelectFromHome(item,false,false,delegate{
+            prior=GetForegroundWindow();Need(prior==page&&!a.Focused(),"background-target");
+            overA=a.Above(old);overB=a.Above(b);
+        });
+        Wait("restore-box",()=>{Need(!a.Focused(),"focus-stolen");old.Same();b.Same();return a.Restored();});
+        See("已恢复原样");CheckPage("已恢复原样",a.name);
+        Need(Find("核对并撤销…",true)==null,"replayed");
+        Need(prior==GetForegroundWindow()&&overA==a.Above(old)&&overB==a.Above(b),"foreground-or-order");
+        a.Same();old.Same();b.Same();
+        Pass("home restored exact A with readback; same-name peer and B unchanged; selection foreground and relative Z held");
+        phase="home-second";a.Close();Thread.Sleep(510);a=new Blank("A",false);a.Evaluated();
+        See("已调整窗口");Need(!a.Restored(),"no-second-adjustment");
+        Menu("打开适窗",true,Z,null,false,true);Page("已调整窗口");
+        phase="home-stale";Box moved=new Box();SelectFromHome(item,false,false,delegate{moved=a.Nudge();});
+        for(int i=0;i<22;i++){
+            Thread.Sleep(70);Need(a.ReadBox().Equals(moved),"overwrote-manual-change");old.Same();b.Same();
+        }
+        Need(One("#32770")==Z,"unexpected-modal");CheckPage("已调整窗口","已恢复原样");
+        Need(Find("核对并撤销…",true)==null,"old-target");
+        Pass("manual move invalidated open choice; no late write or false restored status");
+        phase="home-dispose";a.Close();old.Close();b.Close();
+        Click("暂停自动适配");See("自动适配已暂停");See("暂无评估记录");Need(Find("核对并撤销…",true)==null,"paused-undo");
+        Pass("pause cleared recent and suppressed undo control");Exit();
+    }
+
     static void Last(){
         phase="management";Start();Native(panel,208);Wait("hide",()=>!IsWindowVisible(panel));
         var old=new Blank("B",true);Menu("打开适窗",true,Z,null,true);
