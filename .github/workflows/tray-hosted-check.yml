@@ -74,5 +74,3 @@ jobs:
         include:
           - pr: '543'
             sha: e4bb81461d147b008cffae8165e4aae40e5ddd2d
-          - pr: '549'
-            sha: e6713a166b7af4a39dc0b9bfe9a559b3728ae00e

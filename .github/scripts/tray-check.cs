@@ -46,7 +46,10 @@ static class Check {
     [DllImport(user)] static extern int GetMenuItemCount(H h);
     [DllImport(user,CharSet=CharSet.Unicode)] static extern int GetMenuString(H h,uint pos,StringBuilder s,int n,uint f);
     [DllImport(user)] static extern uint GetMenuState(H h,uint pos,uint f);
-    [DllImport(user)] static extern bool SetProcessDPIAware();
+    [DllImport(user)] static extern bool SetProcessDpiAwarenessContext(H mode);
+    [DllImport(user)] static extern H GetWindowDpiAwarenessContext(H w);
+    [DllImport(user)] static extern int GetAwarenessFromDpiAwarenessContext(H mode);
+    [DllImport(user)] static extern bool GetWindowDisplayAffinity(H h,out uint affinity);
 
     static void Need(bool ok,string tag) { if(!ok) throw new InvalidOperationException("test-"+tag); }
     static void Pass(string tag) { Console.WriteLine("TRAY-CHECK PASS "+tag); }
@@ -80,7 +83,11 @@ static class Check {
         H r=Z;Need(Owned(w)&&SendMessageTimeout(w,m,(H)p,Z,2,700,out r)!=Z,"menu-control");return r;
     }
     static void Native(H h,int id) {
-        H b=Z;Wait("button",()=> (b=GetDlgItem(h,id))!=Z&&Owned(b)&&IsWindowEnabled(b)&&IsWindowVisible(b)&&Class(b).ToLowerInvariant()=="button",1800);
+        H b=Z;
+        if(!Until(()=> (b=GetDlgItem(h,id))!=Z&&Owned(b)&&IsWindowEnabled(b)&&IsWindowVisible(b)&&Class(b).ToLowerInvariant()=="button",1600)){
+            Console.WriteLine("TRAY-CHECK button id="+id+" exists="+(b!=Z)+" visible="+IsWindowVisible(b)+" enabled="+IsWindowEnabled(b)+" dialog="+IsWindowVisible(h)+" count="+Windows(app.Id,h).Count(x=>Class(x).ToLowerInvariant()=="button"));
+            Need(false,"button");
+        }
         Post(b,0xf5);
     }
     static H Dialog(string text) {
@@ -188,6 +195,8 @@ static class Check {
             proc=Launch(Path.Combine(run,name),"blank");
             Wait("blank-window",()=> (h=Windows(proc.Id,Z).SingleOrDefault(x=>Class(x).StartsWith("WindowsForms10.Window")&&IsWindowVisible(x)))!=Z);
             Wait("blank-active",()=>GetForegroundWindow()==h,1400);
+            uint affinity;
+            Need(GetAwarenessFromDpiAwarenessContext(GetWindowDpiAwarenessContext(h))==2&&GetWindowDisplayAffinity(h,out affinity)&&affinity==0,"probe-display");
             if(before)Thread.Sleep(250);
             initial=ReadBox();
         }
@@ -274,6 +283,7 @@ static class Check {
         root=Path.GetFullPath(args[0]);target=Path.GetFullPath(args[1]);run=Path.Combine(root,args[2]);
         Need(Environment.UserInteractive&&Process.GetCurrentProcess().SessionId>0&&
              Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT")=="github-hosted"&&!Directory.Exists(run),"host");
+        if(args[2]!="shell")MediumProbe();
         Directory.CreateDirectory(run);
         foreach(string name in new[]{"temp","wv","roaming",@"local\AdaptiveWM"})Directory.CreateDirectory(Path.Combine(run,name));
         File.WriteAllText(Path.Combine(run,@"local\AdaptiveWM\tray-hotkeys-v1.json"),
@@ -283,7 +293,7 @@ static class Check {
         Need(children.All(p=>p.HasExited)&&!Instance(),"residue");
         return missing==0?0:2;
     }
-    // 托管镜像默认以管理员运行。仅降低空白测试窗自身的完整性，不改用户、系统或适窗权限。
+    // 托管镜像默认以管理员运行。只为本次测试进程及其子进程使用中等完整性，不修改系统或账户。
     [DllImport("advapi32.dll")] static extern bool OpenProcessToken(H p,uint rights,out H token);
     [DllImport("advapi32.dll")] static extern bool SetTokenInformation(H t,int c,ref Mark m,int n);
     [DllImport("kernel32.dll")] static extern bool CloseHandle(H h);
@@ -301,9 +311,9 @@ static class Check {
     }
     [STAThread]
     static int Main(string[] args) {
-        SetProcessDPIAware();
+        Need(SetProcessDpiAwarenessContext((H)(-4)),"pmv2");
         if(args.Length==1&&args[0]=="blank"){
-            MediumProbe();
+
             using(var f=new Form{Text="Blank",Width=486,Height=360,StartPosition=FormStartPosition.Manual,Left=22,Top=48}){
                 var timer=new System.Windows.Forms.Timer{Interval=110000};timer.Tick+=(o,e)=>f.Close();timer.Start();
                 f.Shown+=(o,e)=>f.Activate();Application.Run(f);
