@@ -19,6 +19,12 @@
 
 用户明确要求在活跃会话中执行云端 L0/L1 连续开发批次并交付草稿 PR 时，使用 [awm-cloud-batch](.agents/skills/awm-cloud-batch/SKILL.md)。
 
+## 按需判断与讲解
+
+取舍用 `design-principles`，明确验收用 `project-goals`，查证或比较方案用 `empirical-research`。选所需的部分，沿用当前任务范围和[验证方法](docs/process/delivery.md)，不串行跑三套流程。改指令时见[本地预检与盲评](docs/process/decision-skills.md)。
+
+已授权且范围清楚就自主完成与验证。重要交付先讲用户能做什么、实测和未验项，再指向真实函数或检查，用一组输入讲清一个分支和能抓住错误的测试。中文解释新术语，必要时对照 C。简单修改或只要结果时省略教学。
+
 ## 按需触发红线
 
 - 涉及写窗、撤销、DPI/DWM、真机锁或隐私日志前，必读 [安全与真机底线](docs/process/safety-guardrails.md)（离线检查绝不触碰真实窗口或 UIA）。

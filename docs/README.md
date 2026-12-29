@@ -9,6 +9,7 @@
 | 文件 | 内容 |
 | --- | --- |
 | [process/workflow.md](process/workflow.md) | 从 Issue 到合并：时间盒、风险档、审查、合并与真机验收 |
+| [process/decision-skills.md](process/decision-skills.md) | 决策技能、本地预检与匿名对照 |
 | [process/ai-roles.md](process/ai-roles.md) | 角色与职责 |
 | [process/model-tiers.md](process/model-tiers.md) | 选模型的通用原则 |
 | [decisions/README.md](decisions/README.md) | 产品与架构决策（ADR）索引 |
