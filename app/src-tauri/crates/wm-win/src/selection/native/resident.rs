@@ -157,6 +157,7 @@ fn lost(
 }
 
 mod presentation;
+use events::{Arrival, PUMP_MS};
 use presentation::Frame;
 
 fn drive(
@@ -172,15 +173,15 @@ fn drive(
     let mut thread = None;
     let mut shown = None;
     let mut tracking = false;
+    let mut pending = None;
     while !stop() {
         if s.retired.is_some() || g.retired() {
             return Err(Error::Cleanup);
         }
         let receiver = s.backend.window.live().ok_or(Error::Receiver)?;
-        let wait = s
-            .host
-            .timer
-            .map_or(40, |(_, end)| end.saturating_sub(s.host.now_ms()).min(40));
+        let wait = s.host.timer.map_or(PUMP_MS, |(_, end)| {
+            end.saturating_sub(s.host.now_ms()).min(PUMP_MS)
+        });
         let wait = if tabs.animating() { wait.min(16) } else { wait };
         if !events::wait(wait as u32) {
             return Err(Error::Observer);
@@ -196,6 +197,7 @@ fn drive(
         }
         // 暂停期间仍响应设置和窗口销毁。跨越暂停/恢复的整批输入均不可重放。
         let current = unsafe { GetForegroundWindow() };
+        let expected = pending.take();
         if !allowed {
             cancel(s, g);
             tabs.withdraw()?;
@@ -233,7 +235,15 @@ fn drive(
             continue;
         }
         tracking = true;
-        let route = if !allowed || batch.ambiguous_key {
+        let arrival = batch.arrival(
+            expected,
+            s.host.timer,
+            s.host.now_ms(),
+            s.host.sampled,
+            current,
+            msg.is_some(),
+        );
+        let route = if !allowed || arrival != Arrival::Ready {
             Err(Error::Interrupted)
         } else {
             batch.route(
@@ -268,7 +278,14 @@ fn drive(
             tabs.discard_input()?;
         }
         if let Some((round, deadline_ms)) = s.host.timer {
-            if !s.host.hint.visible() || route.is_err() {
+            let visible = s.host.hint.visible();
+            if let Arrival::Wait(expect) = arrival {
+                if visible && authorized && s.host.allowed() && s.host.now_ms() < deadline_ms {
+                    pending = Some(expect);
+                    continue;
+                }
+            }
+            if !visible || route.is_err() {
                 cancel(s, g);
             } else if s.host.now_ms() >= deadline_ms {
                 let _ = s.handle(round, Input::Timer { deadline_ms }, g);

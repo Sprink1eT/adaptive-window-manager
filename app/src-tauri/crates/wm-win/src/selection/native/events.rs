@@ -7,6 +7,21 @@ use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVE
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 const LIMIT: usize = 512;
+pub(super) const PUMP_MS: u64 = 40;
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Arrival {
+    Ready,
+    Wait(Pending),
+    Interrupted,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Pending {
+    hwnd: HWND,
+    round: u64,
+    until: u64,
+}
 
 struct Foreground {
     hwnd: HWND,
@@ -25,6 +40,51 @@ pub(super) struct Batch {
 }
 
 impl Batch {
+    // 消息取完与回读前台之间可能刚好发生一次切换。只能等下一批真实通知，
+    // 不能仅凭新 HWND 采样，也不能把排在通知前的 Enter 带到下一批。
+    pub fn arrival(
+        &self,
+        pending: Option<Pending>,
+        timer: Option<(u64, u64)>,
+        now: u64,
+        previous: HWND,
+        current: HWND,
+        keyed: bool,
+    ) -> Arrival {
+        if self.ambiguous_key {
+            return Arrival::Interrupted;
+        }
+        let clean = !keyed && self.pointer.is_empty() && self.lifecycle.is_empty();
+        if let Some(p) = pending {
+            return if clean
+                && current == p.hwnd
+                && now < p.until
+                && timer.is_some_and(|(round, end)| round == p.round && now < end)
+                && matches!(&self.foreground[..], [f] if f.hwnd == current && f.thread != 0)
+            {
+                Arrival::Ready
+            } else {
+                Arrival::Interrupted
+            };
+        }
+        if let Some((round, end)) = timer {
+            if clean
+                && !self.foreground_seen()
+                && now < end
+                && previous != current
+                && !previous.0.is_null()
+                && !current.0.is_null()
+            {
+                return Arrival::Wait(Pending {
+                    hwnd: current,
+                    round,
+                    until: end.min(now.saturating_add(PUMP_MS)),
+                });
+            }
+        }
+        Arrival::Ready
+    }
+
     fn push(&mut self, event: u32, hwnd: HWND, time: u32, thread: u32) -> bool {
         if self.lifecycle.len() + self.foreground.len() >= LIMIT {
             return false;
@@ -348,6 +408,110 @@ mod tests {
             assert_eq!(selection.members(), &[id(1), id(2)]);
             selection.apply(round, now + 1, Event::Backspace, &mut groups);
         }
+    }
+
+    #[test]
+    fn empty_batch_then_one_matching_notice_preserves_selection() {
+        let b = HWND(2usize as _);
+        let c = HWND(3usize as _);
+        let empty = Batch::default();
+        let timer = Some((7, 30_000));
+        // 前台已是 C，空批本身仍不能作为证据。
+        assert!(!empty.coherent(c, b, None));
+        let Arrival::Wait(pending) = empty.arrival(None, timer, 10, b, c, false) else {
+            panic!("the empty batch would cancel before C's notification");
+        };
+        let mut next = Batch::default();
+        next.push(EVENT_SYSTEM_FOREGROUND, c, 10, 42);
+        assert_eq!(
+            next.arrival(Some(pending), timer, 13, b, c, false),
+            Arrival::Ready
+        );
+        assert_eq!(next.last_thread(), Some(42));
+        assert!(next.coherent(c, b, None));
+    }
+
+    #[test]
+    fn only_a_live_selection_and_an_empty_batch_can_wait() {
+        let b = HWND(2usize as _);
+        let c = HWND(3usize as _);
+        let null = HWND(std::ptr::null_mut());
+        let timer = Some((7, 20));
+        let mut batch = Batch::default();
+        for (clock, from, to, keyed) in [
+            (None, b, c, false),
+            (Some((7, 10)), b, c, false),
+            (timer, b, null, false),
+            (timer, null, c, false),
+            (timer, b, b, false),
+            (timer, b, c, true),
+        ] {
+            assert_eq!(
+                batch.arrival(None, clock, 10, from, to, keyed),
+                Arrival::Ready
+            );
+        }
+        assert!(!batch.coherent(c, b, Some(10)));
+        batch.pointer.push(MSG::default());
+        assert_eq!(batch.arrival(None, timer, 10, b, c, false), Arrival::Ready);
+        batch.pointer.clear();
+        batch.push(EVENT_OBJECT_DESTROY, b, 10, 42);
+        assert_eq!(batch.arrival(None, timer, 10, b, c, false), Arrival::Ready);
+    }
+
+    #[test]
+    fn waiting_never_renews_or_accepts_other_events() {
+        let b = HWND(2usize as _);
+        let c = HWND(3usize as _);
+        let timer = Some((7, 100));
+        let pending = || {
+            let empty = Batch::default();
+            let Arrival::Wait(p) = empty.arrival(None, timer, 10, b, c, false) else {
+                panic!();
+            };
+            Some(p)
+        };
+        let reject = |batch: &Batch| {
+            assert_eq!(
+                batch.arrival(pending(), timer, 12, b, c, false),
+                Arrival::Interrupted
+            );
+        };
+        reject(&Batch::default());
+        for (hwnd, tid) in [(b, 42), (c, 0), (c, 42)] {
+            let mut batch = Batch::default();
+            batch.push(EVENT_SYSTEM_FOREGROUND, hwnd, 10, tid);
+            if hwnd != c || tid == 0 {
+                reject(&batch);
+            }
+            batch.push(EVENT_SYSTEM_FOREGROUND, c, 11, 42);
+            reject(&batch);
+        }
+        let mut next = Batch::default();
+        next.push(EVENT_SYSTEM_FOREGROUND, c, 10, 42);
+        for (clock, now, current, keyed) in [
+            (None, 12, c, false),
+            (Some((8, 100)), 12, c, false),
+            (Some((7, 12)), 12, c, false),
+            (timer, 10 + PUMP_MS, c, false),
+            (timer, 12, b, false),
+            (timer, 12, c, true),
+        ] {
+            assert_eq!(
+                next.arrival(pending(), clock, now, b, current, keyed),
+                Arrival::Interrupted
+            );
+        }
+        next.ambiguous_key = true;
+        reject(&next);
+        next.ambiguous_key = false;
+        next.pointer.push(MSG::default());
+        reject(&next);
+        next.pointer.clear();
+        next.push(EVENT_OBJECT_DESTROY, c, 11, 42);
+        next.push(EVENT_OBJECT_CREATE, c, 12, 43);
+        reject(&next);
+        assert_eq!(next.lifecycle.len(), 2);
     }
 
     #[test]
