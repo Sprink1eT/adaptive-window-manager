@@ -394,6 +394,10 @@ static class Check {
         Native(panel,208);Wait("hidden",()=>!IsWindowVisible(panel));
         Wait("registered-icon",IconPresent);
         phase="notification-area";
+        ProbeShell();
+    }
+    static E AccessibleIcon(){
+
         E icon=null;Until(()=> (icon=TrayIcon())!=null,1800);
         if(icon==null){
             var shell=FindWindow("Shell_TrayWnd",null);Need(shell!=Z,"no-shell");
@@ -409,18 +413,34 @@ static class Check {
             Console.WriteLine("TRAY-CHECK overflow available="+new[]{"NotifyIconOverflowWindow","TopLevelWindowForOverflowXamlIsland"}.Any(w=>IsWindowVisible(FindWindow(w,null))));
             Until(()=> (icon=TrayIcon())!=null,1900);
         }
+        return icon;
+    }
+    static void ProbeShell(){
+        var icon=AccessibleIcon();
         if(icon!=null)Pass("549 shell exposed exact notification label");else Skip("549 shell label not found");
         bool invoked=Invoke(icon);
         bool real=invoked&&Until(()=>Web()!=Z,8000);
         if(real)Pass("549 Explorer accessible icon opened manager");
         else {Skip("549 left notification-area invocation");if(Web()==Z)Post(panel,0x800b,1,0x202);}
         phase="first-foreground";Page("自动适配未开启");
-        if(real&&GetForegroundWindow()==page)Pass("549 initial foreground");else Skip("549 foreground from actual icon");
+        if(real&&Until(()=>GetForegroundWindow()==page,2500))Pass("549 initial foreground");else Skip("549 initial foreground from Explorer");
         Pass("549 real page ungranted");
-        H first=page;ShowWindowAsync(page,6);Wait("minimize",()=>IsIconic(page));Menu("打开适窗");Page("自动适配未开启");Need(first==page,"duplicate");
+        H first=page;ShowWindowAsync(page,6);Wait("minimize",()=>IsIconic(page));
+        phase="context";
+        bool context=false;
+        if(AccessibleIcon()!=null&&IconPresent()){
+            var helper=Launch(Path.Combine(root,"Context.exe"),"");
+            context=Until(()=>One("#32768")!=Z,3800);
+            if(helper.HasExited)Console.WriteLine("TRAY-CHECK context provider exit="+helper.ExitCode);
+        }
+        if(context)Pass("549 context provided by Explorer");
+        else Skip("549 context via Explorer unavailable");
+        Menu("打开适窗",!context);Page("自动适配未开启");Need(first==page,"duplicate");
+        Pass("549 same page restored from minimized");
+        if(Until(()=>GetForegroundWindow()==page,1800))Pass("549 restored foreground");else Skip("549 restored foreground");
         Menu("试调和快捷键（原生面板）");Wait("fallback",()=>IsWindowVisible(panel)&&!IsIconic(panel));
         Pass("549 menu callback and visible fallback");
-        Skip("549 physical hover, right notification-area action and host failure not proven");
+        Console.WriteLine("TRAY-CHECK scope excludes physical mouse hover and forced host failure");
         Exit();
     }
 }

@@ -10,6 +10,17 @@ $failed = $false
 try {
     & "$framework\csc.exe" /nologo /codepage:65001 /platform:x64 /target:exe /out:$exe /r:System.Windows.Forms.dll /r:System.Drawing.dll "/r:$framework\WPF\UIAutomationClient.dll" "/r:$framework\WPF\UIAutomationTypes.dll" "/r:$framework\WPF\WindowsBase.dll" "$PSScriptRoot\tray-check.cs"
     if ($LASTEXITCODE) { throw 'Driver compilation' }
+    if ($env:TRAY_CASE -eq '549') {
+        $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+        $cmd = Join-Path $testDir 'compile.cmd'
+        @(
+            '@echo off',
+            ('call "' + $vs + '\VC\Auxiliary\Build\vcvars64.bat" >nul || exit /b 1'),
+            ('cl /utf-8 /nologo /EHsc /Fe:"' + $testDir + '\Context.exe" /Fo:"' + $testDir + '\Context.obj" "' + $PSScriptRoot + '\tray-context.cpp" ole32.lib oleaut32.lib user32.lib')
+        ) | Set-Content -Encoding ascii $cmd
+        & $cmd
+        if ($LASTEXITCODE) { throw 'UIA compilation' }
+    }
     $cases = if ($env:TRAY_CASE -eq '543') { 'memory','conflict' } elseif ($env:TRAY_CASE -eq '554') { 'page' } elseif ($env:TRAY_CASE -eq '556') { 'menu' } else { 'shell' }
     foreach ($case in $cases) {
         $gate = [IO.File]::Open($lock,'CreateNew','Write','None')
