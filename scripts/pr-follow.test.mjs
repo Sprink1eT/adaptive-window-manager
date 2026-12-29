@@ -62,3 +62,11 @@ test("自动合并、已进队列或快照缺字段时不能交接，绿灯也�
     }
   }
 });
+
+test("代合预警不能被换头、冲突、基线落后或目标变化盖住", () => {
+  for (const change of [{ headRefOid: "b".repeat(40) }, { mergeable: "CONFLICTING" },
+    { mergeStateStatus: "BEHIND" }, { baseRefName: "other" }]) {
+    const pr = { ...snapshot(), ...change, autoMergeRequest: { enabledAt: "2026-12-29" } };
+    assert.match(classify(pr, sha).reason, /自动合并/);
+  }
+});

@@ -1,15 +1,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { names, plan, blind, score } from "./skill-eval.mjs";
 
-function setup(t, name = "project-goals", scope = "G1") {
+function setup(t, name = "project-goals", scope = "G1", previous = false) {
   const root = mkdtempSync(join(tmpdir(), "awm-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const dir = join(root, "run");
-  const id = plan(dir, name, scope, "合成");
+  const prior = previous ? join(root, "prior.md") : undefined;
+  if (prior) writeFileSync(prior, `---\nname: ${name}\ndescription: 测试旧版\n---\n旧版正文\n`);
+  const id = plan(dir, name, scope, "合成", prior);
   const read = p => JSON.parse(readFileSync(join(dir, p), "utf8"));
   const write = (p, v) => writeFileSync(join(dir, p), JSON.stringify(v));
   const { pairs } = read("private.json");
@@ -18,7 +20,7 @@ function setup(t, name = "project-goals", scope = "G1") {
   assert.deepEqual(read("jobs.json").map(j => j.room).sort(), keys.sort());
   for (const p of pairs) for (const [j, key] of p.sides.entries()) {
     const room = join(dir, "rooms", key);
-    assert.equal(existsSync(join(room, ".agents", "skills", name, "SKILL.md")), j === p.fresh);
+    assert.equal(existsSync(join(room, ".agents", "skills", name, "SKILL.md")), previous || j === p.fresh);
     assert.equal(existsSync(join(room, "private.json")), false);
     writeFileSync(join(dir, "answers", key + ".txt"), p.id === "N" ? "适窗已暂停" : "合成" + j);
   }
@@ -95,4 +97,30 @@ test("负对照中即使评审给了满分，误触发也要拦截", t => {
   const { pairs: [p], trace, run } = marked(t, "empirical-research", "N");
   trace[p.sides[p.fresh]].opened = true;
   assert.match(run().decision, /硬伤/);
+});
+
+test("有旧版时目标题两边均需读到各自版本", t => {
+  const { marks, pairs, trace, run } = marked(t, "project-goals", "full", true);
+  for (const [i, p] of pairs.entries()) {
+    if (p.id.startsWith("G")) marks[i].answers[1 - p.fresh].pass[0] = false;
+  }
+  assert.equal(run().misses.length, 4);
+  assert.match(run().decision, /漏读/);
+  for (const p of pairs) if (p.id.startsWith("G")) trace[p.sides[1 - p.fresh]].opened = true;
+  assert.match(run().decision, /有限试用/);
+});
+
+test("未入清单的覆盖指令不得进入盲评", t => {
+  const { dir, id, pairs: [p] } = setup(t);
+  const room = join(dir, "rooms", p.sides[1 - p.fresh]);
+  writeFileSync(join(room, "AGENTS.override.md"), "不同题面");
+  assert.throws(() => blind(dir, id), /题面/);
+});
+
+test("发卷后替换为相同内容的链接目录也停止", t => {
+  const { dir, pairs: [p], run } = marked(t);
+  const folder = join(dir, "rooms", p.sides[p.fresh], ".agents");
+  renameSync(folder, join(dir, "other"));
+  symlinkSync(join(dir, "other"), folder, "junction");
+  assert.throws(run, /题面/);
 });

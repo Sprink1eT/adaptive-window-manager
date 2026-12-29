@@ -34,12 +34,25 @@ export function checkTap(report) {
     return Number(rows[0][1]);
   }
   const n = count("tests");
-  if (!n || count("pass") !== n || ["fail", "skipped", "cancelled", "todo"].some(k => count(k)))
+  if (!n || /^\s*1\.\.0(?:\s|$)/m.test(report) || count("pass") !== n ||
+      ["fail", "skipped", "cancelled", "todo"].some(k => count(k)))
     throw Error("脚本测试为空、跳过或未全过");
   return n;
 }
 
+export function checkFiles(tests) {
+  for (const file of ["evidence", "check_repo_invariants", "native-loop", "offline-loop", "pr-follow", "early", "skill-eval"]) {
+    if (!tests.includes(file + ".test.mjs")) throw Error("缺少测试 " + file);
+  }
+}
+
+// 不从调用者继承测试分片、用例过滤器或嵌套测试环境。Windows 环境键不区分大小写。
+export function childEnv(env) {
+  return Object.fromEntries(Object.entries(env).filter(([key]) => !/^(NODE_OPTIONS|NODE_TEST_CONTEXT)$/i.test(key)));
+}
+
 const run = (bin, ...args) => execFileSync(bin, args, {
+  env: childEnv(process.env),
   encoding: "utf8", stdio: ["ignore", "pipe", "inherit"],
 });
 const git = (...args) => run("git", ...args);
@@ -59,9 +72,7 @@ function main([base, mode, ...extra]) {
   console.log({ base, head, mode, paths: files.length, notes: classify(files, mode) });
   for (const args of layers) git("diff", "--check", ...args);
   const tests = readdirSync("scripts").filter(p => p.endsWith(".test.mjs"));
-  for (const file of ["evidence", "check_repo_invariants", "pr-follow", "early", "skill-eval"]) {
-    if (!tests.includes(file + ".test.mjs")) throw Error("缺少测试 " + file);
-  }
+  checkFiles(tests);
   console.log(run(process.execPath, "scripts/check_repo_invariants.mjs").trim());
   const report = run(process.execPath, "--test", "--test-reporter=tap", ...tests.map(f => "scripts/" + f));
   const n = checkTap(report);

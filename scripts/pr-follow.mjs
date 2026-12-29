@@ -20,13 +20,14 @@ function complete(connection) {
 export function classify(pr, sha) {
   const stop = reason => ({ state: "stop", reason });
   const wait = reason => ({ state: "wait", reason });
-  if (pr?.state !== "OPEN" || pr.baseRefName !== "main") return stop("非开放或目标不是 main");
+  if (pr?.state !== "OPEN") return stop("非开放 PR");
+  // 先提示已安排的自动操作，避免被其他阻断原因掩盖。
+  if (pr.autoMergeRequest !== null || pr.mergeQueueEntry !== null)
+    return stop("自动合并或合并队列非空或未知，交用户核对");
+  if (pr.baseRefName !== "main") return stop("目标不是 main");
   if (pr.headRefOid !== sha) return stop("提交已变，重核证据");
   if (pr.mergeable === "CONFLICTING" || pr.mergeStateStatus === "DIRTY") return stop("冲突，交原写入者");
   if (pr.mergeStateStatus === "BEHIND") return stop("基线落后，核对影响");
-  // 只接受明确的空值。漏查字段时无法排除已安排的自动操作。
-  if (pr.autoMergeRequest !== null || pr.mergeQueueEntry !== null)
-    return stop("自动合并或合并队列非空或未知，交用户核对");
   if (!complete(pr.reviewThreads)) return stop("审查线程不完整");
   if (pr.reviewThreads.nodes.some(t => t?.isResolved !== true) || pr.reviewDecision === "CHANGES_REQUESTED")
     return stop("有未决审查");

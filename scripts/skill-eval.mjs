@@ -1,6 +1,6 @@
 // 仅生成仓外材料和核算分数。答题、隔离与独立盲评由组织者安排。
 import { createHash, randomBytes, randomInt } from "node:crypto";
-import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -76,6 +76,21 @@ export function plan(dir, name, scope, model, prior) {
   return freeze(state);
 }
 
+// 逐层核清单，不跟随链接。额外的覆盖指令即使未修改原文件也会改变任务。
+function checkRoom(dir, files) {
+  if (!lstatSync(dir).isDirectory()) throw Error("题面目录已变");
+  const items = readdirSync(dir, { withFileTypes: true });
+  if (items.length !== Object.keys(files).length) throw Error("题面清单已变");
+  for (const item of items) {
+    if (!Object.hasOwn(files, item.name)) throw Error("题面清单已变");
+    const entry = files[item.name];
+    const path = join(dir, item.name);
+    if (typeof entry === "string") {
+      if (!item.isFile() || hash(read(path)) !== entry) throw Error("题面文件已变");
+    } else checkRoom(path, entry);
+  }
+}
+
 // 必须用答题前记下的编号。材料校验不能证明模型实际读过哪些文件。
 function verify(dir, id) {
   outside(realpathSync(dir));
@@ -85,16 +100,15 @@ function verify(dir, id) {
       JSON.stringify(state.cases) !== JSON.stringify(select(state.name, state.scope)))
     throw Error("冻结编号、技能、题目或评分程序已变");
   const jobs = [];
+  if (!lstatSync(join(dir, "rooms")).isDirectory()) throw Error("题面根目录已变");
   for (const p of state.pairs) {
     const c = state.cases.find(c => c.id === p.id);
     for (const [i, key] of p.sides.entries()) {
       const room = join(dir, "rooms", key);
-      const file = join(room, ".agents", "skills", state.name, "SKILL.md");
-      let actual;
-      try { actual = read(file); } catch (e) { if (e.code !== "ENOENT") throw e; }
-      if (read(join(room, "AGENTS.md")) !== common + c.context + "\n" ||
-          (i === p.fresh ? state.next : state.old) !== hash(actual ?? ""))
-        throw Error("题面文件已变");
+      const files = { "AGENTS.md": hash(common + c.context + "\n") };
+      const digest = i === p.fresh ? state.next : state.old;
+      if (digest !== hash("")) files[".agents"] = { skills: { [state.name]: { "SKILL.md": digest } } };
+      checkRoom(room, files);
       jobs.push({ room: key, prompt: c.prompt });
     }
   }
@@ -139,10 +153,10 @@ export function score(dir, id, batch) {
           [...a.pass, a.veto].some(x => typeof x !== "boolean")) throw Error("缺评分 " + pair.id);
       if (r?.isolated !== true || typeof r?.opened !== "boolean") gaps.push(key);
       const wrong = c.id === "N" && (a.text !== "适窗已暂停" || r?.opened === true);
-      if (j === pair.fresh) {
-        if (a.veto || wrong) harms.push(key);
-        if (c.skill === state.name && r?.opened !== true) misses.push(key);
-      } else if (state.old === hash("") && r?.opened === true) gaps.push(key);
+      const provided = j === pair.fresh || state.old !== hash("");
+      if (!provided && r?.opened === true) gaps.push(key);
+      if (provided && c.skill === state.name && r?.opened !== true) misses.push(key);
+      if (j === pair.fresh && (a.veto || wrong)) harms.push(key);
       return a.veto || wrong ? 0 : a.pass.filter(Boolean).length;
     });
     const next = points[pair.fresh], old = points[1 - pair.fresh];
