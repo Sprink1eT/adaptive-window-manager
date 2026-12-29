@@ -37,6 +37,7 @@ static class Check {
     [DllImport(user)] static extern bool IsIconic(H w);
     [DllImport(user)] static extern bool ShowWindowAsync(H w,int cmd);
     [DllImport(user)] static extern bool GetWindowRect(H w,out Box b);
+    [DllImport(user)] static extern bool SetWindowPos(H w,H z,int x,int y,int width,int height,uint flags);
     [DllImport(user)] static extern bool RegisterHotKey(H w,int id,uint mods,uint vk);
     [DllImport(user)] static extern bool UnregisterHotKey(H w,int id);
     [DllImport(user,CharSet=CharSet.Unicode)] static extern int GetClassName(H w,StringBuilder s,int n);
@@ -137,17 +138,22 @@ static class Check {
         Need(Owned(panel),"panel-owner");
     }
     // 向已核实的产品菜单投递选项，和通知区图标的实测分开记录。
-    static void Menu(string name,bool callback=true,H child=default(H)) {
+    static void Menu(string name,bool callback=true,H child=default(H),Action beforePick=null,bool excludeUndo=false,bool expectUndo=false) {
         if(callback)Post(panel,0x800b,1,0x205);
         H m=Z;Wait("popup",()=> (m=child==Z?One("#32768"):Windows(app.Id,Z).SingleOrDefault(h=>Class(h)=="#32768"&&IsWindowVisible(h)&&Send(h,0x1e1)==child))!=Z);
         H menu=Send(m,0x1e1);int count=GetMenuItemCount(menu);
         Need(count>0&&count<30,"menu-count");
         string[] path=name.Split('>');
-        int pos=-1;
+        int pos=-1,undo=0;
         for(int i=0;i<count;i++){
             var b=new StringBuilder(170);GetMenuString(menu,(uint)i,b,b.Capacity,0x400);
+            if(b.ToString().StartsWith("撤销")){
+                Need(!excludeUndo&&b.ToString().Equals("撤销上次自动调整    AwmProbeA.exe",StringComparison.OrdinalIgnoreCase),"stale-undo-command");
+                undo++;
+            }
             if(b.ToString().Equals(path[0],StringComparison.OrdinalIgnoreCase)){Need(pos<0,"ambiguous-item");pos=i;}
         }
+        Need(undo<=1&&(!expectUndo||undo==1),"undo-count");
         Need(pos>=0&&(GetMenuState(menu,(uint)pos,0x400)&3)==0,"item-missing");
         Need(Send(m,0x1e1)==menu,"snapshot");Send(m,0x1e5,pos);
         Need((GetMenuState(menu,(uint)pos,0x400)&0x80)!=0&&Send(m,0x1e1)==menu,"selection");
@@ -160,11 +166,12 @@ static class Check {
             return;
         }
         if(name=="更多操作"){
-            Need(sub!=Z&&IsMenu(sub)&&count<=6,"menu-layout");
+            Need(sub!=Z&&IsMenu(sub)&&count<=6+undo,"menu-layout");
             Post(panel,0x1f);
             Wait("cancelled",()=>!IsMenu(menu)&&!IsMenu(sub));
             return;
         }
+        if(beforePick!=null){beforePick();Need(Send(m,0x1e1)==menu,"lost-menu");}
         Post(m,0x1ed,pos);Post(m,0x1ef,pos);
         Wait("menu-close",()=>!Owned(m)||!IsWindowVisible(m));
     }
@@ -226,6 +233,20 @@ static class Check {
             return r;
         }
         public void Same(){Need(initial.Equals(ReadBox()),"unexpected-move");}
+        public bool Restored(){return initial.Equals(ReadBox());}
+        public bool Focused(){return GetForegroundWindow()==h;}
+        public bool Above(Blank other){
+            ReadBox();other.ReadBox();
+            var pair=new List<H>();
+            Visit find=delegate(H w,H p){if(w==h||w==other.h)pair.Add(w);return true;};
+            Need(EnumWindows(find,Z)&&pair.Count==2,"two-probes");
+            return pair[0]==h;
+        }
+        public Box Nudge(){
+            var prev=ReadBox();
+            Need(SetWindowPos(h,Z,prev.x+19,prev.y,0,0,1|4|16),"move-blank");
+            var next=ReadBox();Need(prev.x+19==next.x&&!initial.Equals(next),"manual-change");return next;
+        }
         public void Active(){Need(GetForegroundWindow()==h,"inactive-window");}
         public void Normalize(){
             ShowWindowAsync(h,3);Wait("maximize",()=>IsZoomed(h));Thread.Sleep(180);
@@ -309,7 +330,7 @@ static class Check {
         File.WriteAllText(Path.Combine(run,@"local\AdaptiveWM\tray-hotkeys-v1.json"),
             "[\"Ctrl+Alt+Shift+F6\",\"Ctrl+Alt+Shift+F7\",\"Ctrl+Alt+Shift+F8\"]");
         foreach(string id in new[]{"A","B"})File.Copy(Path.Combine(root,"Check.exe"),Path.Combine(run,"AwmProbe"+id+".exe"));
-        if(args[2]=="memory")Memory();else if(args[2]=="conflict")Conflict();else if(args[2]=="shell")Shell();else if(args[2]=="standalone")Standalone();else if(args[2]=="recent")Recent();else Management(args[2]);
+        if(args[2]=="last")Last();else if(args[2]=="memory")Memory();else if(args[2]=="conflict")Conflict();else if(args[2]=="shell")Shell();else if(args[2]=="standalone")Standalone();else if(args[2]=="recent")Recent();else Management(args[2]);
         Need(children.All(p=>p.HasExited)&&!Instance(),"residue");
         return missing==0?0:2;
     }
@@ -376,6 +397,45 @@ static class Check {
         string content=((TextPattern)doc.GetCurrentPattern(TextPattern.Pattern)).DocumentRange.GetText(-1);
         Need(content.Contains(expected),"missing-current-data");
         Need(content.IndexOf(absent,StringComparison.OrdinalIgnoreCase)<0,"unexpected-page-text");
+    }
+    static void Last(){
+        phase="management";Start();Native(panel,208);Wait("hide",()=>!IsWindowVisible(panel));
+        var old=new Blank("B",true);Menu("打开适窗",true,Z,null,true);
+        Page("自动适配未开启");See("暂无评估记录");Consent(false);
+        phase="measure";Thread.Sleep(450);
+        var a=new Blank("A",false);a.Evaluated();See("已调整窗口");
+        var after=a.ReadBox();Need(!a.Restored(),"unchanged");old.Same();
+        string item="撤销上次自动调整    "+a.name;
+        phase="cancel";Menu("更多操作",true,Z,null,false,true);
+        Need(after.Equals(a.ReadBox()),"cancel-moved");old.Same();See("已调整窗口");
+        Pass("563 cancelling the real menu preserved the adjusted and unrelated windows");
+        phase="explorer-popup";
+        Need(AccessibleIcon()!=null&&IconPresent(),"shell-icon");
+        var helper=Launch(Path.Combine(root,"Context.exe"),"");
+        Wait("shell-menu",()=>One("#32768")!=Z);
+        phase="restore";H prior=Z;bool above=false;
+        Menu(item,false,Z,delegate{prior=GetForegroundWindow();Need(prior!=Z&&!a.Focused(),"target-not-background");above=a.Above(old);});
+        Wait("restore-box",()=>{Need(!a.Focused(),"focus-stolen");old.Same();return a.Restored();});
+        Need(helper.WaitForExit(3000)&&helper.ExitCode==0,"provider");
+        See("已恢复原样");a.Same();old.Same();
+        Need(GetForegroundWindow()==prior&&above==a.Above(old),"foreground-or-order");
+        CheckPage("已恢复原样","可切回原窗口");
+        Pass("563 Explorer menu restored the exact original rectangle, retained selection foreground and relative Z, left B untouched and refreshed home");
+        Menu("更多操作",true,Z,null,true);a.Same();
+        phase="second";a.Close();Thread.Sleep(450);
+        a=new Blank("A",false);a.Evaluated();See("已调整窗口");Need(!a.Restored(),"no-second-adjustment");
+        phase="changed-during-menu";Box moved=new Box();
+        Menu(item,true,Z,delegate{moved=a.Nudge();});
+        for(int i=0;i<25;i++){
+            Thread.Sleep(60);Need(a.ReadBox().Equals(moved),"overwrote-manual-change");old.Same();
+        }
+        Need(One("#32770")==Z,"unexpected-modal");
+        Need(a.ReadBox().Equals(moved),"late-write");old.Same();
+        CheckPage("已调整窗口","已恢复原样");
+        CheckPage("已调整窗口","可切回原窗口");
+        Menu("更多操作",true,Z,null,true);
+        Pass("563 stale selection after moving A while menu open left the newer frame and B untouched");
+        phase="cleanup";a.Close();old.Close();Exit();
     }
     static void Recent(){
         phase="home";Start();Menu("查看适配状态");Page("自动适配未开启");
