@@ -1,6 +1,6 @@
 $ErrorActionPreference = 'Stop'
 if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:GITHUB_REPOSITORY -cne 'Sprink1eT/adaptive-window-manager' -or
-    $env:TRAY_CASE -notin '543','549','554','556','561','563','567','572','573') { throw 'Hosted runner only' }
+    $env:TRAY_CASE -notin '543','549','554','556','561','563','567','572','573','577') { throw 'Hosted runner only' }
 $testDir = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP ('tray-' + [guid]::NewGuid()))
 $framework = Join-Path $env:windir 'Microsoft.NET\Framework64\v4.0.30319'
 $lock = Join-Path $env:RUNNER_TEMP 'awm-spike-measure.lock'
@@ -26,7 +26,7 @@ try {
         & $cmd
         if ($LASTEXITCODE) { throw 'UIA compilation' }
     }
-    $cases = if ($env:TRAY_CASE -eq '572') { 'except' } elseif ($env:TRAY_CASE -eq '573') { 'hotkeys','except' } elseif ($env:TRAY_CASE -eq '567') { 'groups','last' } elseif ($env:TRAY_CASE -eq '563') { 'last' } elseif ($env:TRAY_CASE -eq '561') { 'recent' } elseif ($env:TRAY_CASE -eq '543') { 'memory','conflict' } elseif ($env:TRAY_CASE -eq '554') { 'page','memory' } elseif ($env:TRAY_CASE -eq '556') { 'menu' } else { 'shell','standalone' }
+    $cases = if ($env:TRAY_CASE -eq '577') { 'groups' } elseif ($env:TRAY_CASE -eq '572') { 'except' } elseif ($env:TRAY_CASE -eq '573') { 'hotkeys','except' } elseif ($env:TRAY_CASE -eq '567') { 'groups','last' } elseif ($env:TRAY_CASE -eq '563') { 'last' } elseif ($env:TRAY_CASE -eq '561') { 'recent' } elseif ($env:TRAY_CASE -eq '543') { 'memory','conflict' } elseif ($env:TRAY_CASE -eq '554') { 'page','memory' } elseif ($env:TRAY_CASE -eq '556') { 'menu' } else { 'shell','standalone' }
     foreach ($case in $cases) {
         $gate = [IO.File]::Open($lock,'CreateNew','Write','None')
         try {

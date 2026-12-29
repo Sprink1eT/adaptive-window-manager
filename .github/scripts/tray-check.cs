@@ -525,6 +525,22 @@ static class Check {
         phase="group-page";Need(StartKeyAvailable(),"already-bound");
         Start();Menu("打开适窗");Page("自动适配未开启");
         Click("窗口编组");GroupOff();CheckPage("编组未开启","按 Ctrl + Alt + G");
+        phase="group-demo";
+        var names=new[]{"示意 · 相册，第 1 个，共 3 个","示意 · 笔记，第 2 个，共 3 个","示意 · 文件，第 3 个，共 3 个"};
+        foreach (int i in new[]{1,2,0}) {
+            E opt=null;Wait("demo-button",()=> (opt=Find(names[i],true))!=null&&opt.Current.IsEnabled);
+            Need(Web()==page&&Owned(page),"demo-owner");
+            var control=(TogglePattern)opt.GetCurrentPattern(TogglePattern.Pattern);
+            Need(control.Current.ToggleState==ToggleState.Off,"demo-not-off");
+            control.Toggle();
+            Wait("selected",()=>control.Current.ToggleState==ToggleState.On);
+            Thread.Sleep(270);
+            for (int k=0;k<3;k++){
+                var b=Find(names[k],true);Need(b!=null&&((TogglePattern)b.GetCurrentPattern(TogglePattern.Pattern)).Current.ToggleState==(k==i?ToggleState.On:ToggleState.Off),"demo-selected");
+            }
+            GroupOff();
+        }
+        Pass("guide changed only the illustrated selection; real grouping and its hotkey stayed off");
         phase="group-conflict";Need(RegisterHotKey(Z,646,3,0x47),"hold-start-key");
         try{
             Click("开启编组");See("编组快捷键被占用");See("重新开启");

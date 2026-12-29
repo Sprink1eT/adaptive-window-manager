@@ -82,5 +82,5 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - pr: '573'
-            sha: 3e9ac41b04b6f6e553ffdd2783e3f362aea4fb3e
+          - pr: '577'
+            sha: 71321e37c24848ae77865d82303069ad0425d473
