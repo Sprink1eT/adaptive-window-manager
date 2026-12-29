@@ -1,0 +1,50 @@
+{
+  "contract_version": "1.0.0",
+  "status": "contract_defined_not_registered",
+  "caller": "main",
+  "read": {
+    "command": "get_smart_tray_hotkeys",
+    "cases": [
+      {"request":{},"response":{"active":["Ctrl+Alt+7","Ctrl+Alt+8","Ctrl+Alt+9"],"revision":1}},
+      {"request":{},"response":{"active":["Ctrl+Alt+Shift+J","Ctrl+Alt+Shift+K","Ctrl+Alt+Shift+L"],"revision":2}},
+      {"request":{},"response":{"active":["Alt+Shift+,","Ctrl+Shift+F11","Ctrl+Alt+M"],"revision":4294967295}},
+      {"request":{},"response":{"active":null,"revision":1}},
+      {"request":{},"response":{"active":null,"revision":null}}
+    ],
+    "invalid_requests": [null, [], {"revision":1}],
+    "invalid_responses": [
+      null, {}, {"active":null}, {"revision":1}, {"active":null,"revision":0},
+      {"active":null,"revision":4294967296}, {"active":null,"revision":1.5},
+      {"active":null,"revision":"1"}, {"active":null,"revision":1,"path":"hidden"},
+      {"active":["Ctrl+Alt+A","Ctrl+Alt+B","Ctrl+Alt+C"],"revision":null},
+      {"active":[],"revision":1}, {"active":["Ctrl+Alt+A","Ctrl+Alt+B",3],"revision":1},
+      {"active":["Ctrl+Alt+A","Ctrl+Alt+A","Ctrl+Alt+C"],"revision":1},
+      {"active":["Alt+Ctrl+A","Ctrl+Alt+B","Ctrl+Alt+C"],"revision":1},
+      {"active":["Ctrl+Alt+F12","Ctrl+Alt+B","Ctrl+Alt+C"],"revision":1}
+    ]
+  },
+  "write": {
+    "command": "set_smart_tray_hotkeys",
+    "cases": [
+      {"before":{"active":null,"revision":1},"request":{"bindings":["Alt+Ctrl+7","Ctrl+Alt+8","Ctrl+Alt+9"],"revision":1},"response":{"outcome":"settled"},"readback":{"active":["Ctrl+Alt+7","Ctrl+Alt+8","Ctrl+Alt+9"],"revision":2}},
+      {"before":{"active":["Ctrl+Alt+7","Ctrl+Alt+8","Ctrl+Alt+9"],"revision":2},"request":{"bindings":["Ctrl+Alt+7","Ctrl+Alt+8","Ctrl+Alt+9"],"revision":2},"response":{"outcome":"settled"},"readback":{"active":["Ctrl+Alt+7","Ctrl+Alt+8","Ctrl+Alt+9"],"revision":2}},
+      {"request":{"bindings":["Ctrl+Alt+7","Alt+Control+7","Ctrl+Alt+9"],"revision":2},"response":{"outcome":"invalid"}},
+      {"request":{"bindings":["","Ctrl+Alt+8","Ctrl+Alt+9"],"revision":2},"response":{"outcome":"invalid"}},
+      {"before":{"active":["Ctrl+Alt+7","Ctrl+Alt+8","Ctrl+Alt+9"],"revision":2},"request":{"bindings":["Ctrl+Alt+Shift+J","Ctrl+Alt+Shift+K","Ctrl+Alt+Shift+L"],"revision":2},"response":{"outcome":"rejected"},"readback":{"active":["Ctrl+Alt+7","Ctrl+Alt+8","Ctrl+Alt+9"],"revision":2}},
+      {"source":"storage_failure","request":{"bindings":["Ctrl+Alt+7","Ctrl+Alt+8","Ctrl+Alt+A"],"revision":2},"response":{"outcome":"failed"}},
+      {"source":"cleanup_incomplete","request":{"bindings":["Ctrl+Alt+7","Ctrl+Alt+8","Ctrl+Alt+A"],"revision":2},"response":{"outcome":"restart_required"}},
+      {"before":{"active":null,"revision":3},"request":{"bindings":["Ctrl+Alt+7","Ctrl+Alt+8","Ctrl+Alt+9"],"revision":2},"response":{"outcome":"conflict"}},
+      {"source":"page_closed","request":{"bindings":["Ctrl+Alt+7","Ctrl+Alt+8","Ctrl+Alt+9"],"revision":2},"response":{"outcome":"unavailable"}}
+    ],
+    "invalid_requests": [
+      null, [], {}, {"bindings":["a","b","c"]}, {"revision":1},
+      {"bindings":"a","revision":1}, {"bindings":["a","b"],"revision":1},
+      {"bindings":["a","b","c","d"],"revision":1}, {"bindings":["a","b",null],"revision":1},
+      {"bindings":["a","b","1234567890123456789012345678901234567890123456789012345678901234567890123456789"],"revision":1},
+      {"bindings":["a","b","c"],"revision":null}, {"bindings":["a","b","c"],"revision":0},
+      {"bindings":["a","b","c"],"revision":1.5}, {"bindings":["a","b","c"],"revision":"1"},
+      {"bindings":["a","b","c"],"revision":4294967296}, {"bindings":["a","b","c"],"revision":1,"preset":1}
+    ],
+    "invalid_responses": [null, {}, {"outcome":"accepted"}, {"outcome":"settled","revision":2}]
+  }
+}

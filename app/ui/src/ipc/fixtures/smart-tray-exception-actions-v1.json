@@ -1,0 +1,27 @@
+{
+  "contract_version": "1.0.0",
+  "status": "contract_defined_not_registered",
+  "caller": "main",
+  "command": "get_smart_tray_exception_actions",
+  "request": {},
+  "cases": [
+    {"source":"global","response":{"temporary":"add","persistent":"both"}},
+    {"source":"global","response":{"temporary":"restore","persistent":"add"}},
+    {"source":"global","response":{"temporary":"both","persistent":"restore"}},
+    {"source":"no_verified_actions","response":{"temporary":"none","persistent":"none"}},
+    {"source":"persistent_unverified","response":{"temporary":"add","persistent":"unavailable"}},
+    {"source":"paused","response":{"temporary":"inactive","persistent":"restore"}},
+    {"source":"manual","response":{"temporary":"inactive","persistent":"none"}},
+    {"source":"listed","response":{"temporary":"inactive","persistent":"unavailable"}},
+    {"source":"busy_or_disconnected","response":{"temporary":"unavailable","persistent":"unavailable"}}
+  ],
+  "invalid_requests": [null, [], {"index":1}, {"name":"example"}],
+  "invalid_responses": [
+    null, {}, {"temporary":"add"}, {"persistent":"none"},
+    {"temporary":"add","persistent":"inactive"}, {"temporary":"unknown","persistent":"none"},
+    {"temporary":"inactive","persistent":"add"}, {"temporary":"inactive","persistent":"both"},
+    {"temporary":"unavailable","persistent":"restore"}, {"temporary":"unavailable","persistent":"none"},
+    {"temporary":"add","persistent":false}, {"temporary":"none","persistent":"none","count":0},
+    {"temporary":"both","persistent":"restore","items":[]}
+  ]
+}
