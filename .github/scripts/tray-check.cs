@@ -234,6 +234,7 @@ static class Check {
         }
         public void Same(){Need(initial.Equals(ReadBox()),"unexpected-move");}
         public bool Restored(){return initial.Equals(ReadBox());}
+        public bool At(Pt point){return !proc.HasExited && Pid(h)==proc.Id && WindowFromPoint(point)==h;}
         public bool Focused(){return GetForegroundWindow()==h;}
         public bool Above(Blank other){
             ReadBox();other.ReadBox();
@@ -329,8 +330,10 @@ static class Check {
         foreach(string name in new[]{"temp","wv","roaming",@"local\AdaptiveWM"})Directory.CreateDirectory(Path.Combine(run,name));
         File.WriteAllText(Path.Combine(run,@"local\AdaptiveWM\tray-hotkeys-v1.json"),
             "[\"Ctrl+Alt+Shift+F6\",\"Ctrl+Alt+Shift+F7\",\"Ctrl+Alt+Shift+F8\"]");
-        foreach(string id in new[]{"A","B"})File.Copy(Path.Combine(root,"Check.exe"),Path.Combine(run,"AwmProbe"+id+".exe"));
-        if(args[2]=="boot")Boot();else if(args[2]=="broken")BrokenWeb();else if(args[2]=="busykey")BusyKey();else if(args[2]=="except")ExceptionPage();else if(args[2]=="hotkeys")KeyPage();else if(args[2]=="homeundo")HomeUndo();else if(args[2]=="groups")Groups();else if(args[2]=="last")Last();else if(args[2]=="memory")Memory();else if(args[2]=="conflict")Conflict();else if(args[2]=="shell")Shell();else if(args[2]=="standalone")Standalone();else if(args[2]=="recent")Recent();else Management(args[2]);
+        if(args[2]=="icons"){
+            foreach(string id in new[]{"A","B","C"})File.Copy(Path.Combine(root,"Probe"+id+".exe"),Path.Combine(run,"AwmProbe"+id+".exe"));
+        }else foreach(string id in new[]{"A","B"})File.Copy(Path.Combine(root,"Check.exe"),Path.Combine(run,"AwmProbe"+id+".exe"));
+        if(args[2]=="icons")Icons();else if(args[2]=="boot")Boot();else if(args[2]=="broken")BrokenWeb();else if(args[2]=="busykey")BusyKey();else if(args[2]=="except")ExceptionPage();else if(args[2]=="hotkeys")KeyPage();else if(args[2]=="homeundo")HomeUndo();else if(args[2]=="groups")Groups();else if(args[2]=="last")Last();else if(args[2]=="memory")Memory();else if(args[2]=="conflict")Conflict();else if(args[2]=="shell")Shell();else if(args[2]=="standalone")Standalone();else if(args[2]=="recent")Recent();else Management(args[2]);
         Need(children.All(p=>p.HasExited)&&!Instance(),"residue");
         return missing==0?0:2;
     }
@@ -355,6 +358,7 @@ static class Check {
         Need(SetProcessDpiAwarenessContext((H)(-4)),"pmv2");
         if(args.Length==1&&args[0]=="blank"){
             MediumProbe();
+            if(Environment.GetEnvironmentVariable("OWNED_GROUP_TEST")=="1")return ProbeForm();
 
             using(var f=new Form{Text="Blank",Width=486,Height=360,StartPosition=FormStartPosition.Manual,Left=22,Top=48}){
                 var timer=new System.Windows.Forms.Timer{Interval=110000};timer.Tick+=(o,e)=>f.Close();timer.Start();
@@ -695,6 +699,121 @@ static class Check {
             Pass("native conflict remains visible on startup with a real shortcut collision");
         }finally {Need(UnregisterHotKey(Z,555),"release-f6");}
         Exit();
+    }
+
+    // Only blank children identified by the harness and a confirmed group in the hosted desktop.
+    [StructLayout(LayoutKind.Sequential)]
+    struct Pt { public int x,y; public Pt(int x,int y){this.x=x;this.y=y;} }
+    [StructLayout(LayoutKind.Explicit, Size=40)]
+    struct KeyInput {
+        [FieldOffset(0)] public uint type;
+        [FieldOffset(8)] public ushort vk;
+        [FieldOffset(12)] public uint flags;
+        [FieldOffset(20)] public uint mouseFlags;
+    }
+    [DllImport(user)] static extern uint SendInput(uint n,KeyInput[] events,int bytes);
+    [DllImport(user)] static extern bool SetCursorPos(int x,int y);
+    [DllImport(user)] static extern H WindowFromPoint(Pt p);
+    [DllImport(user)] static extern H GetDC(H h);
+    [DllImport(user)] static extern int ReleaseDC(H h,H dc);
+    [DllImport("gdi32.dll")] static extern uint GetPixel(H dc,int x,int y);
+    static int ProbeForm(){
+        string n=Process.GetCurrentProcess().ProcessName;
+        int left=n=="AwmProbeA"?28:n=="AwmProbeB"?92:156;
+        using(var f=new Form{Text="Blank",Width=776,Height=378,StartPosition=FormStartPosition.Manual,Left=left,Top=136,Icon=System.Drawing.SystemIcons.Error}){
+            var timer=new System.Windows.Forms.Timer{Interval=110000};timer.Tick+=(o,e)=>f.Close();timer.Start();
+            f.Shown+=(o,e)=>f.Activate();Application.Run(f);
+        }
+        return 0;
+    }
+    static void Chord(Blank blank,params int[] codes) {
+        blank.Active();blank.Same();
+        Need(Instance()&&Owned(panel)&&!StartKeyAvailable(),"verified-hotkey-owner");
+        var events=codes.Select(v=>new KeyInput{type=1,vk=(ushort)Math.Abs(v),flags=v<0?2u:0u}).ToArray();
+        blank.Active();
+        Need(SendInput((uint)events.Length,events,40)==(uint)events.Length,"owned-stroke");
+    }
+    const string tagName="AdaptiveWM_SelectionGroup",hintName="AdaptiveWM_SelectionCount";
+    static Box Ribbon(H tag) {
+        Box r=new Box();
+        Need(Owned(tag)&&One(tagName)==tag&&GetWindowRect(tag,out r),"owned-tag");
+        Need(r.b-r.y==24&&r.r-r.x>=154&&r.r-r.x<=240,"top-tag-96dpi");
+        return r;
+    }
+    static int Middle(Box r,int selected,int which){
+        int room=r.r-r.x-28, narrow=room/4,x=r.x+3;
+        for(int i=0;i<3;i++){int width=(i==selected?room-2*narrow:narrow);if(i==which)return x+width/2;x+=width+2;}
+        throw new Exception("test-width");
+    }
+    static bool Appearance(H tag,int selected){
+        Box r=Ribbon(tag);var dc=GetDC(Z);Need(dc!=Z,"compositor");
+        try{
+            for(int n=0;n<3;n++){
+                int cx=Middle(r,selected,n)-(n==selected?10:0),cy=r.y+12;
+                int blue=0,white=0,mid=0,red=0,color=0;
+                if(WindowFromPoint(new Pt(cx,cy))!=tag || !Owned(tag))return false;
+                for(int dy=-6;dy<=6;dy++)for(int dx=-6;dx<=6;dx++){
+                    int x=cx+dx,y=cy+dy;
+                    Need(x>=r.x+3&&x<r.r-3&&y>=r.y+3&&y<r.b-3,"own-bounds");
+                    uint col=GetPixel(dc,x,y);Need(col!=0xffffffff,"composed");
+                    int a=(int)(col&255),g=(int)((col>>8)&255),b=(int)((col>>16)&255);
+                    if(b-a>70&&b-g>30)blue++;if(a-b>80)red++;
+                    if(Math.Max(a,Math.Max(g,b))-Math.Min(a,Math.Min(g,b))>55)color++;
+                    if(a>195&&b>195&&g>195){white++;if(Math.Abs(dx)<=1&&Math.Abs(dy)<=1)mid++;}
+                }
+                if(One(tagName)!=tag||!Ribbon(tag).Equals(r))return false;
+                if(n<2) {
+                    if(blue<35||white<10||red>1|| (n==0?mid<5:mid>4))return false;
+                } else if(color>6)return false;
+            }
+            return true;
+        } finally {ReleaseDC(Z,dc);}
+    }
+    static void ReadIcons(Blank active,int selected){
+        active.Active();Thread.Sleep(470);
+        H tag=One(tagName); Need(tag!=Z&&!Appearance(tag,selected),"baseline-not-yet-identified");
+        active.Active();
+    }
+    static void ChooseMember(int selected,int which,Blank current,Blank next){
+        H tag=One(tagName);Box r=Ribbon(tag);int x=Middle(r,selected,which),y=r.y+12;
+        current.Active();Need(WindowFromPoint(new Pt(x,y))==tag&&SetCursorPos(x,y),"tag-point");
+        Thread.Sleep(200);current.Active();
+        Need(Ribbon(tag).Equals(r)&&WindowFromPoint(new Pt(x,y))==tag,"tag-unchanged");
+        var click=new[]{new KeyInput{type=0,flags=0},new KeyInput{type=0,flags=0}};
+        // MOUSEINPUT.dwFlags starts at byte 20 on x64.
+        click[0].mouseFlags=2;click[1].mouseFlags=4;
+        Need(SendInput(2,click,40)==2,"own-click");
+        Wait("switched",next.Focused);next.Same();current.Same();
+        ReadIcons(next,which);
+    }
+    static void SelectExisting(Blank previous,Blank next){
+        var q=next.ReadBox();
+        Pt pt=new Pt(q.r-32,q.y+123);
+        previous.Active();Need(next.At(pt)&&SetCursorPos(pt.x,pt.y),"own-blank");
+        Thread.Sleep(110);
+        previous.Active();Need(next.At(pt)&&One(hintName)!=Z,"own-blank-still");
+        var click=new[]{new KeyInput{mouseFlags=2},new KeyInput{mouseFlags=4}};
+        Need(SendInput(2,click,40)==2,"choose-existing");
+        Wait("active-blank",next.Focused);Thread.Sleep(380);next.Active();next.Same();
+    }
+    static void Icons(){
+        phase="icons-setup";
+        Need(StartKeyAvailable(),"initial-group-key");Start();Native(panel,217);Native(panel,219);Wait("active-groups",()=>Label(18).Contains("已开启")&&!StartKeyAvailable());Native(panel,208);Wait("hide",()=>!IsWindowVisible(panel));
+        Need(!IsWindowVisible(panel)&&Instance(),"tray-only");
+        Environment.SetEnvironmentVariable("OWNED_GROUP_TEST","1");
+        phase="icons-spawn";var c=new Blank("C",true);var b=new Blank("B",true);var a=new Blank("A",true);Thread.Sleep(450);phase="icons-first";Chord(a,17,18,71,-71,-18,-17);
+        Wait("owned-hint",()=>One(hintName)!=Z);Thread.Sleep(350);a.Active();Need(One(hintName)!=Z,"hint-stable");
+        phase="icons-second";SelectExisting(a,b);Need(One(hintName)!=Z,"select-b");
+        phase="icons-third";SelectExisting(b,c);Need(One(hintName)!=Z,"select-c");
+        Chord(c,13,-13);Wait("confirmed",()=>One(hintName)==Z&&One(tagName)!=Z);
+        phase="icons-read";ReadIcons(c,2);
+        Pass("baseline confirmed real Ctrl Alt G and Enter without both app symbols");
+        phase="icons-a";ChooseMember(2,0,c,a);phase="icons-b";ChooseMember(0,1,a,b);
+        phase="icons-c";ChooseMember(1,2,b,c);a.Same();b.Same();c.Same();
+        Pass("clicked native tabs C to A to B to C; old version still lacks app symbols; geometry held");
+        phase="icons-clean";c.Close();Thread.Sleep(300);b.Close();Thread.Sleep(300);a.Close();
+        Wait("no-tags",()=>One(hintName)==Z&&One(tagName)==Z);Exit();Need(StartKeyAvailable(),"group-key-after");
+        Pass("group tag closed, group hotkey released");
     }
 
     static void Last(){
