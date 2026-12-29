@@ -408,6 +408,15 @@ static class Check {
         Wait("registered-icon",IconPresent);
         phase="notification-area";
         ProbeShell();
+        phase="second-start";
+        Start();Need(Web()==Z&&IsWindowVisible(panel),"second-launch");
+        Native(panel,208);Wait("hidden",()=>!IsWindowVisible(panel));
+        var existing=new Blank("A",true);existing.Active();
+        var icon=AccessibleIcon();Need(icon!=null&&Invoke(icon),"second-invoke");
+        Page("自动适配未开启");
+        if(Until(()=>GetForegroundWindow()==page,2000))Pass("549 second launch foreground");
+        else Skip("549 second launch foreground");
+        existing.Same();existing.Close();Exit();
     }
     static E AccessibleIcon(){
 
@@ -438,7 +447,17 @@ static class Check {
         Console.WriteLine("TRAY-CHECK first open within 2s="+(firstOpen.ElapsedMilliseconds<2000)+" original foreground="+(initial==GetForegroundWindow()));
         if(real)Pass("549 Explorer accessible icon opened manager");
         else {Skip("549 left notification-area invocation");if(Web()==Z)Post(panel,0x800b,1,0x202);}
+        bool early=false;
+        bool explorerHeld=false;
+        int explorer=Pid(FindWindow("Shell_TrayWnd",null));
+        for(int t=0;t<40;t++){
+            var front=GetForegroundWindow();
+            if(Owned(front)&&front!=panel)early=true;
+            if(Pid(front)==explorer)explorerHeld=true;
+            Thread.Sleep(50);
+        }
         phase="first-foreground";Page("自动适配未开启");
+        Console.WriteLine("TRAY-CHECK early-manager="+early+" early-explorer="+explorerHeld+" ready-in-2s="+(firstOpen.ElapsedMilliseconds<2100)+" explorer-now="+(Pid(GetForegroundWindow())==explorer)+" same-as-before="+(GetForegroundWindow()==initial));
         if(real&&Until(()=>GetForegroundWindow()==page,2500))Pass("549 initial foreground");else Skip("549 initial foreground from Explorer");
         Pass("549 real page ungranted");
         H first=page;ShowWindowAsync(page,6);Wait("minimize",()=>IsIconic(page));
