@@ -62,7 +62,6 @@ jobs:
           if ($actual -cne (Get-Content build-tray/sha256)) { throw 'executable changed' }
           Write-Output "TRAY-CHECK executable=$actual"
       - name: Verify tray interactions and cleanup
-        if: matrix.pr == '543' || matrix.pr == '549'
         timeout-minutes: 5
         shell: pwsh
         env:
@@ -74,3 +73,7 @@ jobs:
         include:
           - pr: '543'
             sha: e4bb81461d147b008cffae8165e4aae40e5ddd2d
+          - pr: '554'
+            sha: 3d18311134d26b08771f508f3636a2764f406318
+          - pr: '556'
+            sha: 4fbac5e9c827405402d9b203654766eedd20c3a8

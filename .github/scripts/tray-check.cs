@@ -44,6 +44,8 @@ static class Check {
     [DllImport(user,CharSet=CharSet.Unicode)] static extern H SendMessageTimeout(H w,uint msg,H p,H l,uint flags,uint ms,out H r);
     [DllImport(user)] static extern bool PostMessage(H w,uint msg,H p,H l);
     [DllImport(user)] static extern int GetMenuItemCount(H h);
+    [DllImport(user)] static extern H GetSubMenu(H h,int pos);
+    [DllImport(user)] static extern bool IsMenu(H m);
     [DllImport(user,CharSet=CharSet.Unicode)] static extern int GetMenuString(H h,uint pos,StringBuilder s,int n,uint f);
     [DllImport(user)] static extern uint GetMenuState(H h,uint pos,uint f);
     [DllImport(user)] static extern bool SetProcessDpiAwarenessContext(H mode);
@@ -132,19 +134,34 @@ static class Check {
         Need(Owned(panel),"panel-owner");
     }
     // 向已核实的产品菜单投递选项，和通知区图标的实测分开记录。
-    static void Menu(string name,bool callback=true) {
+    static void Menu(string name,bool callback=true,H child=default(H)) {
         if(callback)Post(panel,0x800b,1,0x205);
-        H m=Z;Wait("popup",()=> (m=One("#32768"))!=Z);
+        H m=Z;Wait("popup",()=> (m=child==Z?One("#32768"):Windows(app.Id,Z).SingleOrDefault(h=>Class(h)=="#32768"&&IsWindowVisible(h)&&Send(h,0x1e1)==child))!=Z);
         H menu=Send(m,0x1e1);int count=GetMenuItemCount(menu);
         Need(count>0&&count<30,"menu-count");
+        string[] path=name.Split('>');
         int pos=-1;
         for(int i=0;i<count;i++){
             var b=new StringBuilder(170);GetMenuString(menu,(uint)i,b,b.Capacity,0x400);
-            if(b.ToString().Equals(name,StringComparison.OrdinalIgnoreCase)){Need(pos<0,"ambiguous-item");pos=i;}
+            if(b.ToString().Equals(path[0],StringComparison.OrdinalIgnoreCase)){Need(pos<0,"ambiguous-item");pos=i;}
         }
         Need(pos>=0&&(GetMenuState(menu,(uint)pos,0x400)&3)==0,"item-missing");
         Need(Send(m,0x1e1)==menu,"snapshot");Send(m,0x1e5,pos);
         Need((GetMenuState(menu,(uint)pos,0x400)&0x80)!=0&&Send(m,0x1e1)==menu,"selection");
+        H sub=GetSubMenu(menu,pos);
+        if(path.Length==2){
+            Need(sub!=Z&&IsMenu(sub)&&count<=6,"sub-menu");
+            Post(m,0x1ed,pos);Post(m,0x1ef,pos);
+            Menu(path[1],false,sub);
+            Wait("destroyed",()=>!IsMenu(menu)&&!IsMenu(sub));
+            return;
+        }
+        if(name=="更多操作"){
+            Need(sub!=Z&&IsMenu(sub)&&count<=6,"menu-layout");
+            Post(panel,0x1f);
+            Wait("cancelled",()=>!IsMenu(menu)&&!IsMenu(sub));
+            return;
+        }
         Post(m,0x1ed,pos);Post(m,0x1ef,pos);
         Wait("menu-close",()=>!Owned(m)||!IsWindowVisible(m));
     }
@@ -272,10 +289,10 @@ static class Check {
         phase="conflict-restart";
         Need(RegisterHotKey(Z,555,7,117),"conflict-key");
         try {
-            Start(true);Answer("快捷键未就绪，已暂停长期适配",1);
+            Start(true);H problem=Dialog("快捷键未就绪，已暂停长期适配");Post(problem,16);Wait("close-notice",()=>!Owned(problem)||!IsWindowVisible(problem));
             Wait("suspended",()=>Label(8)=="已暂停"||Label(8)=="快捷键未就绪");
         } finally { Need(UnregisterHotKey(Z,555),"test-key-release"); }
-        Exit();Open543("自动适配已暂停");See("全局适配 · 重启后仍暂停");
+        phase="conflict-exit";Exit();phase="conflict-check";Open543("自动适配已暂停");See("全局适配 · 重启后仍暂停");
         Click("撤回全局授权");See("自动适配未开启");Exit();
         Pass("543.5 conflict forces persisted pause after key released");
     }
@@ -283,13 +300,12 @@ static class Check {
         root=Path.GetFullPath(args[0]);target=Path.GetFullPath(args[1]);run=Path.Combine(root,args[2]);
         Need(Environment.UserInteractive&&Process.GetCurrentProcess().SessionId>0&&
              Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT")=="github-hosted"&&!Directory.Exists(run),"host");
-        if(args[2]!="shell")MediumProbe();
         Directory.CreateDirectory(run);
         foreach(string name in new[]{"temp","wv","roaming",@"local\AdaptiveWM"})Directory.CreateDirectory(Path.Combine(run,name));
         File.WriteAllText(Path.Combine(run,@"local\AdaptiveWM\tray-hotkeys-v1.json"),
             "[\"Ctrl+Alt+Shift+F6\",\"Ctrl+Alt+Shift+F7\",\"Ctrl+Alt+Shift+F8\"]");
         foreach(string id in new[]{"A","B"})File.Copy(Path.Combine(root,"Check.exe"),Path.Combine(run,"AwmProbe"+id+".exe"));
-        if(args[2]=="memory")Memory();else if(args[2]=="conflict")Conflict();else Shell();
+        if(args[2]=="memory")Memory();else if(args[2]=="conflict")Conflict();else if(args[2]=="shell")Shell();else Management(args[2]);
         Need(children.All(p=>p.HasExited)&&!Instance(),"residue");
         return missing==0?0:2;
     }
@@ -313,6 +329,7 @@ static class Check {
     static int Main(string[] args) {
         Need(SetProcessDpiAwarenessContext((H)(-4)),"pmv2");
         if(args.Length==1&&args[0]=="blank"){
+            MediumProbe();
 
             using(var f=new Form{Text="Blank",Width=486,Height=360,StartPosition=FormStartPosition.Manual,Left=22,Top=48}){
                 var timer=new System.Windows.Forms.Timer{Interval=110000};timer.Tick+=(o,e)=>f.Close();timer.Start();
@@ -345,6 +362,31 @@ static class Check {
     static bool Invoke(E icon){
         object pat;if(icon==null||!icon.TryGetCurrentPattern(InvokePattern.Pattern,out pat))return false;
         ((InvokePattern)pat).Invoke();return true;
+    }
+    static void Management(string key){
+        phase="open-management";Start();Menu("查看适配状态");Page("自动适配未开启");
+        if(key=="page"){
+            See("常用操作");See("最近一次评估");Click("窗口编组");See("选择窗口");
+            Click("快捷键");See("撤销本窗");Click("设置");See("管理页外观");
+            Click("自动适配");See("哪些窗口会保持原样");Click("首页");See("常用操作");
+            Pass("554 real Tauri home, navigation and settings");
+        }
+        phase="grant";Click("开启全局适配");Answer("本次运行中，为所有符合条件",1);
+        See("已开启，等待新窗口");Wait("active",()=>Label(8)=="智能适配中");
+        if(key=="page"){
+            phase="pause";Click("暂停自动适配");See("自动适配已暂停");
+            Click("恢复自动适配");Answer("恢复对所有合格新窗口",2);See("已取消恢复。");
+            See("自动适配已暂停");Need(Label(8)=="已暂停","state");
+            Click("恢复自动适配");Answer("恢复对所有合格新窗口",1);See("已开启，等待新窗口");
+            Click("自动适配");See("跳过或恢复应用");
+            Click("结束全局适配");See("自动适配未开启");Pass("554 consent, pause, cancel, resume, revoke");
+        }else{
+            phase="menu-cancel";Menu("更多操作");Need(Label(8)=="智能适配中","cancel-mutated");
+            phase="nested-action";Menu("更多操作>结束本次全局适配");See("自动适配未开启");
+            Wait("ended",()=>Label(8)!="智能适配中");
+            Pass("556 real popup and submenu, cancel, destroy, end scope");
+        }
+        Exit();
     }
     static void Shell(){
         phase="shell-start";Start();

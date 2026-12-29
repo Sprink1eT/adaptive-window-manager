@@ -1,6 +1,6 @@
 $ErrorActionPreference = 'Stop'
 if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:GITHUB_REPOSITORY -cne 'Sprink1eT/adaptive-window-manager' -or
-    $env:TRAY_CASE -notin '543','549') { throw 'Hosted runner only' }
+    $env:TRAY_CASE -notin '543','549','554','556') { throw 'Hosted runner only' }
 $testDir = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP ('tray-' + [guid]::NewGuid()))
 $framework = Join-Path $env:windir 'Microsoft.NET\Framework64\v4.0.30319'
 $lock = Join-Path $env:RUNNER_TEMP 'awm-spike-measure.lock'
@@ -10,7 +10,7 @@ $failed = $false
 try {
     & "$framework\csc.exe" /nologo /codepage:65001 /platform:x64 /target:exe /out:$exe /r:System.Windows.Forms.dll /r:System.Drawing.dll "/r:$framework\WPF\UIAutomationClient.dll" "/r:$framework\WPF\UIAutomationTypes.dll" "/r:$framework\WPF\WindowsBase.dll" "$PSScriptRoot\tray-check.cs"
     if ($LASTEXITCODE) { throw 'Driver compilation' }
-    $cases = if ($env:TRAY_CASE -eq '543') { 'memory','conflict' } else { 'shell' }
+    $cases = if ($env:TRAY_CASE -eq '543') { 'memory','conflict' } elseif ($env:TRAY_CASE -eq '554') { 'page' } elseif ($env:TRAY_CASE -eq '556') { 'menu' } else { 'shell' }
     foreach ($case in $cases) {
         $gate = [IO.File]::Open($lock,'CreateNew','Write','None')
         try {
@@ -19,10 +19,18 @@ try {
             Write-Output "TRAY_RESULT $case exit=$($p.ExitCode)"
             if ($p.ExitCode -ne 0) { $failed = $true }
         } finally {
-            $gate.Dispose()
-            [IO.File]::Delete($lock)
+            try {
+                if ($p -and !$p.HasExited) { $p.WaitForExit(3000) | Out-Null }
+                if (Get-Process AdaptiveWM,AwmProbeA,AwmProbeB -ErrorAction SilentlyContinue) { throw 'Unexpected residue' }
+                for ($i=0;$i -lt 8;$i++) {
+                    $remaining = Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($testDir.FullName) }
+                    if (!$remaining) { break }
+                    Start-Sleep -Milliseconds 400
+                }
+                if ($remaining) { throw 'WebView residue' }
+                Write-Output 'TRAY-CHECK no app, fixture or isolated WebView residue'
+            } finally { $gate.Dispose(); [IO.File]::Delete($lock) }
         }
-        if (Get-Process AdaptiveWM,AwmProbeA,AwmProbeB -ErrorAction SilentlyContinue) { throw 'Unexpected residue' }
     }
 } finally {
     if ($testDir) {
