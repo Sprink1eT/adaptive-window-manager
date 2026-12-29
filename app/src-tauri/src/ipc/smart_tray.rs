@@ -42,6 +42,31 @@ fn read(caller: &str, request: Value, reader: &Reader) -> Result<Value, IpcError
     Ok(json!({ "mode": reader.mode() }))
 }
 
+fn recent(result: tray_session::RecentAutomatic) -> Value {
+    use tray_session::{AutomaticOutcome, RecentAutomatic};
+    let (outcome, recheck) = match result {
+        RecentAutomatic::Unavailable => ("unavailable", false),
+        RecentAutomatic::Empty => ("none", false),
+        RecentAutomatic::Recorded(row) => match row.outcome {
+            AutomaticOutcome::Unchanged => ("unchanged", false),
+            AutomaticOutcome::Adjusted => ("adjusted", row.recheck_original),
+            AutomaticOutcome::Unconfirmed => ("unconfirmed", false),
+            AutomaticOutcome::Restored => ("restored", false),
+        },
+    };
+    json!({"outcome":outcome,"recheckOriginal":recheck})
+}
+
+#[tauri::command]
+pub fn get_smart_tray_recent(
+    window: tauri::Window,
+    request: Value,
+    reader: tauri::State<'_, Reader>,
+) -> Result<Value, IpcError> {
+    check_read(window.label(), &request)?;
+    Ok(recent(reader.recent_automatic()))
+}
+
 #[tauri::command]
 pub fn get_smart_tray_policy(
     window: tauri::Window,
@@ -65,6 +90,37 @@ pub fn get_smart_tray_state(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recent_is_anonymous_and_only_verified_adjustments_can_suggest_a_recheck() {
+        use tray_session::{AutomaticOutcome::*, LastAutomatic, RecentAutomatic::*};
+        let sample: Value = serde_json::from_str(include_str!(
+            "../../../ui/src/ipc/fixtures/smart-tray-recent-v1.json"
+        ))
+        .unwrap();
+        let row = |outcome, recheck_original| {
+            Recorded(LastAutomatic {
+                outcome,
+                recheck_original,
+            })
+        };
+        let cases = [
+            Empty,
+            row(Unchanged, false),
+            row(Adjusted, true),
+            row(Adjusted, false),
+            row(Unconfirmed, false),
+            row(Restored, false),
+            Unavailable,
+        ];
+        for (i, value) in cases.into_iter().enumerate() {
+            assert_eq!(recent(value), sample["cases"][i]["response"]);
+        }
+        for bad in sample["invalid_requests"].as_array().unwrap() {
+            assert!(check_read("main", bad).is_err());
+        }
+        assert!(check_read("auto-fit-toast", &sample["request"]).is_err());
+    }
 
     #[test]
     fn policy_reads_do_not_accept_scope_or_identity() {

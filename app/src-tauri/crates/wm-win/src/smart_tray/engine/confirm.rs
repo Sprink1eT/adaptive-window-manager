@@ -13,8 +13,13 @@ impl State {
     }
 
     pub(super) fn withdraw_hint(&self, id: ObservedWindow) {
-        if let Some(row) = self.undo.get(&id) {
-            super::Opening::withdraw_hint(&row.opening);
+        if self
+            .undo
+            .get(&id)
+            .is_some_and(|row| super::Opening::withdraw_hint(&row.opening))
+        {
+            // 这里只通知读端重读，不重新发布可能已被替换的旧回执。
+            (self.notify)(Notice::HintWithdrawn);
         }
     }
 

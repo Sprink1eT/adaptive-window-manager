@@ -110,7 +110,7 @@ impl State {
             .as_ref()
             .is_some_and(|a| check.matches(a.layout.frame, a.layout.area))
         {
-            super::Opening::withdraw_hint(&row.opening);
+            self.withdraw_hint(check.window);
         }
     }
 }

@@ -44,6 +44,7 @@ impl crate::tray_session::Publisher {
                 self.publish_policy(memory.map(|remembered| (mode, remembered)), *reset);
             }
             engine::Notice::Automatic(opening) => self.capture_opening(opening),
+            engine::Notice::HintWithdrawn => self.invalidate_state(),
             engine::Notice::Stopped => self.publish(None, false),
             _ => {}
         }

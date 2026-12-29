@@ -1,5 +1,5 @@
-import { useRef, useState, type ReactNode } from "react";
-import type { TrayMode } from "./ipc/real";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import type { TauriIpcClient, TrayMode, TrayRecent } from "./ipc/real";
 import { setThemeMode, type ThemeMode } from "./theme";
 import { TrayIcon, TrayMark, type TraySymbol } from "./TrayIcon";
 import "./tray-status.css";
@@ -51,23 +51,65 @@ function Settings() {
   </>;
 }
 
-function Recent() {
+const recentLabels = {
+  none: ["暂无评估记录", "本次运行暂无可显示的自动评估。"],
+  unchanged: ["未调整窗口", "这次保留了原有的大小和位置。"],
+  adjusted: ["已调整窗口", "调整后已核对窗口的大小和位置。"],
+  unconfirmed: ["未能确认调整结果", "窗口可能只接受了部分调整，请以实际显示为准。"],
+  restored: ["已恢复原样", "已核对这次自动调整的撤销结果。"],
+  unavailable: ["暂时无法读取", "请从托盘检查适窗的运行状态。"],
+  legacy: ["在原生面板查看结果", panelPath],
+  pending: ["正在读取评估结果", "正在核对本次运行的记录。"],
+};
+
+type RecentSource = {
+  client: Pick<TauriIpcClient, "readTrayRecent">;
+  policy: { mode: TrayMode; memory: string } | null;
+};
+
+function Recent({ client, policy }: RecentSource) {
+  if (!policy) return <RecentCard result="pending"/>;
+  if (policy.mode === "unavailable") return <RecentCard result="unavailable"/>;
+  if (policy.memory === "legacy") return <RecentCard result="legacy"/>;
+  return <RecentRead client={client} policy={policy}/>;
+}
+
+// 一次有效状态读取对应一个独立快照。隐藏、失联或换页即卸载，结果不会解锁任何操作。
+function RecentRead({ client, policy }: RecentSource & { policy: object }) {
+  const [answer, setAnswer] = useState<{ policy: object; value: TrayRecent | null }>();
+  useEffect(() => {
+    if (document.hidden) return;
+    let current = true;
+    const accept = (value: TrayRecent | null) => {
+      if (current && !document.hidden) setAnswer({ policy, value });
+    };
+    void client.readTrayRecent().then(accept, () => accept({ outcome: "unavailable", recheckOriginal: false }));
+    return () => { current = false; };
+  }, [client, policy]);
+  const record = answer?.policy === policy ? answer.value : undefined;
+  return <RecentCard result={record === null ? "legacy" : record?.outcome ?? "pending"}
+    recheck={record?.outcome === "adjusted" && record.recheckOriginal}/>;
+}
+
+function RecentCard({ result, recheck }: { result: keyof typeof recentLabels; recheck?: boolean }) {
+  const [title, detail] = recentLabels[result];
   return <section className="tray-recent">
-    <h2><TrayIcon name="clock" size={15}/>最近一次评估</h2>
+    <h2><TrayIcon name="clock" size={15}/>最近一次自动评估</h2>
     <div className="tray-sheet">
-      <div className="tray-row">
-        <TrayIcon name="panel" size={24}/>
-        <div><strong>在原生面板查看结果</strong><p>{panelPath}</p></div>
+      <div className="tray-row" aria-live="polite" aria-busy={result === "pending"}>
+        <TrayIcon name={result === "restored" ? "undo" : result === "adjusted" ? "fit" : "panel"} size={22}/>
+        <div><strong>{title}</strong><p>{recheck ? "可切回原窗口，按「撤销本窗」核对能否恢复。" : detail}</p></div>
       </div>
-      <details>
-        <summary><TrayIcon name="undo" size={16}/>如何撤销调整<TrayIcon name="next" size={15}/></summary>
-        <p>{undoPath}</p>
-      </details>
+      {recheck && <details>
+        <summary><TrayIcon name="keys" size={16}/>查看快捷键的方法<TrayIcon name="next" size={15}/></summary>
+        <p>{panelPath}进入「快捷键」查看当前组合。</p>
+      </details>}
     </div>
   </section>;
 }
 
 interface ManagementProps {
+  recent: RecentSource;
   mode: TrayMode | "pending";
   title: string;
   hint: string;
@@ -111,7 +153,7 @@ function FitOptions({ mode, remembered, actions }: Pick<ManagementProps, "mode" 
 }
 
 // 操作由 TrayStatus 按可信快照提供。页面切换只改视图，不重新连接，不复制授权状态。
-export function TrayManagement({ mode, title, hint, scope, remembered, checking, notice, actions }: ManagementProps) {
+export function TrayManagement({ recent, mode, title, hint, scope, remembered, checking, notice, actions }: ManagementProps) {
   const [page, setPage] = useState<Page>("home");
   const main = useRef<HTMLElement>(null);
   const home = page === "home";
@@ -146,7 +188,7 @@ export function TrayManagement({ mode, title, hint, scope, remembered, checking,
         </header>
         <div className="tray-notice" aria-live="polite">{notice}</div>
         {home ? <>
-          <Recent/>
+          <Recent {...recent}/>
           <section>
             <h2>常用操作</h2>
             {(actions.exceptions || actions.exclusions) && <Row icon="except" name="应用例外"

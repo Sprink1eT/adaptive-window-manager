@@ -17,6 +17,7 @@ impl Publisher {
     // 在工作线程中同步提取匿名摘要，不把原生面板的应用和尺寸带进读取端。
     pub(super) fn capture_opening(&self, opening: &Weak<Opening>) {
         self.capture(opening.upgrade().as_ref().map(|item| &item.summary));
+        self.invalidate_state();
     }
 }
 
@@ -84,10 +85,10 @@ impl Recent {
 
 impl Opening {
     // 只收回这一笔摘要的提示，不删除撤销快照，也不影响下一扇窗。
-    pub(super) fn withdraw_hint(receipt: &Weak<Opening>) {
-        if let Some(opening) = receipt.upgrade() {
-            opening.summary.withdraw_hint();
-        }
+    pub(super) fn withdraw_hint(receipt: &Weak<Opening>) -> bool {
+        receipt
+            .upgrade()
+            .is_some_and(|opening| opening.summary.withdraw_hint())
     }
 
     // 位置以可见框的左上角为准。只说明已核实的变化，不推断窗口里能看见什么。
@@ -159,8 +160,11 @@ mod tests {
 
     #[test]
     fn anonymous_result_is_bound_to_the_latest_receipt_and_its_session() {
+        use crate::tray_session::RecentAutomatic::{Empty, Unavailable};
         use crate::tray_session::{channel, AutomaticOutcome::*};
-        let (reader, publisher) = channel(|| {});
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (reader, publisher) = channel(move || tx.send(()).unwrap());
+        assert_eq!(reader.recent_automatic(), Unavailable);
         let (other, observer) = channel(|| {});
         let read = || {
             reader
@@ -181,14 +185,18 @@ mod tests {
         publisher.publish(Some(Mode::Global), true);
         observer.publish(Some(Mode::Global), true);
         assert_eq!(read(), None);
+        assert_eq!(reader.recent_automatic(), Empty);
+        rx.try_recv().unwrap();
         let first = record(&mut recent, Adjusted);
+        rx.try_recv().unwrap();
         assert_eq!(other.last_automatic(), None);
         let held = first.upgrade().unwrap();
         let current = record(&mut recent, Adjusted);
         Opening::withdraw_hint(&first);
         assert_eq!(read(), Some((Adjusted, true)));
         drop(held);
-        Opening::withdraw_hint(&current);
+        assert!(Opening::withdraw_hint(&current));
+        assert!(!Opening::withdraw_hint(&current));
         assert_eq!(read(), Some((Adjusted, false)));
         let frame = Rect {
             x: 3,
@@ -207,6 +215,7 @@ mod tests {
         record(&mut recent, Unconfirmed);
         assert_eq!(read(), Some((Unconfirmed, false)));
         drop(publisher);
+        assert_eq!(reader.recent_automatic(), Unavailable);
         assert_eq!(read(), None);
     }
 

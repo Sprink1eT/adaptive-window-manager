@@ -47,6 +47,7 @@ pub enum Notice {
     TrialQuestion(String),
     TrialStatus(&'static str),
     Automatic(Weak<Opening>),
+    HintWithdrawn,
     Choices(Vec<String>),
     Confirm(String),
     Saved,

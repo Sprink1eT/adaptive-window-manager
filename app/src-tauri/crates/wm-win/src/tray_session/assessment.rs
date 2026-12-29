@@ -50,13 +50,13 @@ impl Summary {
         }
     }
 
-    pub(crate) fn withdraw_hint(&self) {
-        self.recheck.store(false, Ordering::Release);
+    pub(crate) fn withdraw_hint(&self) -> bool {
+        self.recheck.swap(false, Ordering::AcqRel)
     }
 }
 
 impl Publisher {
-    // 仅保留当前会话的匿名弱引用。这里不发前端事件。
+    // 模式重置也在持锁期间调用这里，通知必须等所有锁都释放后再发。
     pub(crate) fn capture(&self, summary: Option<&Arc<Summary>>) {
         if let Ok(mut slot) = self.latest.lock() {
             *slot = summary.map(Arc::downgrade).unwrap_or_default();
@@ -64,13 +64,36 @@ impl Publisher {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecentAutomatic {
+    Unavailable,
+    Empty,
+    Recorded(LastAutomatic),
+}
+
 impl Reader {
     pub fn last_automatic(&self) -> Option<LastAutomatic> {
-        if self.mode() == "unavailable" {
-            return None;
+        match self.recent_automatic() {
+            RecentAutomatic::Recorded(record) => Some(record),
+            _ => None,
         }
-        let record = self.latest.lock().ok()?.upgrade()?;
-        Some(LastAutomatic {
+    }
+
+    pub fn recent_automatic(&self) -> RecentAutomatic {
+        // 与 publish_policy 同序持锁，不能在断开或重置前后拼出“没有记录”。
+        let Ok(policy) = self.mode.lock() else {
+            return RecentAutomatic::Unavailable;
+        };
+        if Self::labels(*policy).0 == "unavailable" {
+            return RecentAutomatic::Unavailable;
+        }
+        let Ok(latest) = self.latest.lock() else {
+            return RecentAutomatic::Unavailable;
+        };
+        let Some(record) = latest.upgrade() else {
+            return RecentAutomatic::Empty;
+        };
+        RecentAutomatic::Recorded(LastAutomatic {
             outcome: record.outcome,
             recheck_original: record.recheck.load(Ordering::Acquire),
         })

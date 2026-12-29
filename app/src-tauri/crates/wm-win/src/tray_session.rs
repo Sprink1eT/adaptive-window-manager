@@ -7,7 +7,7 @@ use control::Route;
 mod assessment;
 #[cfg(any(windows, test))]
 pub(crate) use assessment::Summary;
-pub use assessment::{AutomaticOutcome, LastAutomatic};
+pub use assessment::{AutomaticOutcome, LastAutomatic, RecentAutomatic};
 
 // 只用引擎已回报的状态。授权成功与某一扇窗口已经调整是两件事。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -80,7 +80,11 @@ impl Reader {
     }
 
     pub fn policy(&self) -> (&'static str, &'static str) {
-        let Some((mode, remembered)) = self.mode.lock().ok().and_then(|v| *v) else {
+        Self::labels(self.mode.lock().ok().and_then(|v| *v))
+    }
+
+    fn labels(policy: Option<(Mode, bool)>) -> (&'static str, &'static str) {
+        let Some((mode, remembered)) = policy else {
             return ("unavailable", "unknown");
         };
         let memory = match (mode, remembered) {
@@ -117,8 +121,12 @@ impl Publisher {
             changed
         };
         if changed || reset {
-            (self.invalidate)();
+            self.invalidate_state();
         }
+    }
+
+    pub(crate) fn invalidate_state(&self) {
+        (self.invalidate)();
     }
 }
 

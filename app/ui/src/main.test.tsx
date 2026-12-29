@@ -90,6 +90,7 @@ describe("智能托盘独立管理页", () => {
     const reads = vi.fn().mockReturnValueOnce(first).mockResolvedValue(latest);
     vi.mocked(invoke).mockImplementation(async <T,>(cmd: string) => {
       if (cmd === "ipc_handshake") return { contractVersion: "1.0.0", compatible: true } as T;
+      if (cmd === "get_smart_tray_recent") return { outcome: "none", recheckOriginal: false } as T;
       return reads();
     });
     await start();

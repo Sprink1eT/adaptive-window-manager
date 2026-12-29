@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
-import { TauriIpcClient, type PauseOutcome, type TrayMode, type TrayPolicy, type ExclusionOutcome } from "./ipc/real";
+import { TauriIpcClient, type PauseOutcome, type TrayMode, type TrayRecent, type TrayPolicy, type ExclusionOutcome } from "./ipc/real";
 import { TrayStatus } from "./TrayStatus";
 import memoryFixture from "./ipc/fixtures/smart-tray-memory-v1.json";
 import scope from "./ipc/fixtures/smart-tray-scope-v1.json";
@@ -27,6 +27,7 @@ function source(mode: TrayMode, memory: TrayPolicy["memory"] = "off") {
   const notices = { refresh: () => {}, invalid: () => {} };
   return {
     notices, nextMode,
+    readTrayRecent: vi.fn(async (): Promise<TrayRecent | null> => null),
     readTrayPolicy: vi.fn(async (): Promise<TrayPolicy | null> => ({ mode: await nextMode(), memory })),
     setTrayMemory: vi.fn(async (): Promise<PauseOutcome> => "settled"),
     openTrayExclusions: vi.fn(async (): Promise<ExclusionOutcome> => "excluded"),
@@ -156,8 +157,11 @@ it("只读时不承诺恢复确认，切换服务后重置只读与反馈", asyn
   fireEvent.click(await screen.findByText("恢复自动适配"));
   await screen.findByText("重新连接");
   expect(screen.queryByText(/恢复前会/)).toBeNull();
-  view.rerender(<TrayStatus client={source("listed")}/>);
+  const next = source("listed");
+  view.rerender(<TrayStatus client={next}/>);
   expect(await screen.findByText("暂停自动适配")).toBeTruthy();
+  await screen.findByText("在原生面板查看结果");
+  expect(next.watchTrayMode.mock.invocationCallOrder[0]).toBeLessThan(next.readTrayRecent.mock.invocationCallOrder[0]);
   expect(screen.queryByText(/本次状态 · 只读/)).toBeNull();
 });
 
@@ -364,7 +368,7 @@ it("切换用途不重开订阅，不推测撤销目标或当前按键", async (
   const client = source("listed");
   render(<TrayStatus client={client}/>);
   await screen.findByText("仅适配指定应用");
-  expect(screen.getByText("在原生面板查看结果")).toBeTruthy();
+  await screen.findByText("在原生面板查看结果");
   expect(screen.queryByText("撤销调整")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "快捷键" }));
   expect(screen.getByText("撤销本窗")).toBeTruthy();
@@ -392,4 +396,46 @@ it("切页不重提正在等待原生确认的命令，拒绝后仍以后台为�
   await act(async () => finish("cancelled"));
   expect(screen.getByText("已取消。")).toBeTruthy();
   expect(screen.getByText("自动适配未开启")).toBeTruthy();
+});
+
+it("只接受约定的匿名结论，旧端缺命令才提示查看原生面板", async () => {
+  const fixture = (await import("./ipc/fixtures/smart-tray-recent-v1.json")).default;
+  const api = new TauriIpcClient();
+  for (const { response } of fixture.cases) {
+    vi.mocked(invoke).mockResolvedValueOnce(response);
+    await expect(api.readTrayRecent()).resolves.toEqual(response);
+    expect(invoke).toHaveBeenLastCalledWith(fixture.command, { request: {} });
+  }
+  for (const value of fixture.invalid_responses) {
+    vi.mocked(invoke).mockResolvedValueOnce(value);
+    await expect(api.readTrayRecent()).rejects.toBeTruthy();
+  }
+  vi.mocked(invoke).mockRejectedValueOnce("Command get_smart_tray_recent not found");
+  await expect(api.readTrayRecent()).resolves.toBeNull();
+});
+
+it("撤回提示和切页都丢弃旧结果，独立读取失败不影响暂停", async () => {
+  const client = source("global");
+  const verified = { outcome: "adjusted", recheckOriginal: true } as const;
+  let stale!: (reply: TrayRecent) => void;
+  client.readTrayRecent.mockResolvedValueOnce(verified)
+    .mockReturnValueOnce(new Promise(resolve => { stale = resolve; }))
+    .mockResolvedValueOnce({ ...verified, recheckOriginal: false });
+  render(<TrayStatus client={client}/>);
+  await screen.findByText(/核对能否恢复/);
+  await act(async () => client.notices.refresh());
+  expect(screen.queryByText(/核对能否恢复/)).toBeNull();
+  await act(async () => client.notices.refresh());
+  await act(async () => stale(verified));
+  expect(screen.getByText("已调整窗口")).toBeTruthy();
+  expect(screen.queryByText(/核对能否恢复/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "快捷键" }));
+  await act(async () => client.notices.refresh());
+  expect(client.readTrayRecent).toHaveBeenCalledTimes(3);
+  client.readTrayRecent.mockRejectedValueOnce(new Error());
+  fireEvent.click(screen.getByRole("button", { name: "首页" }));
+  await screen.findByText("暂时无法读取");
+  expect(screen.getByText("暂停自动适配").getAttribute("aria-disabled")).toBe("false");
+  expect(client.watchTrayMode).toHaveBeenCalledTimes(1);
+  expect(client.setTrayGlobal).not.toHaveBeenCalled();
 });

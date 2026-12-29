@@ -267,6 +267,7 @@ unsafe fn update(hwnd: HWND, event: Notice) {
                 },
             );
         }
+        Notice::HintWithdrawn => {}
         Notice::Automatic(latest) => recent(hwnd, latest.upgrade().as_deref()),
         Notice::FitDone(result) => {
             REQUEST.set(false);

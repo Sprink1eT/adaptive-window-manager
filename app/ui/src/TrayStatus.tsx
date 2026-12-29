@@ -14,9 +14,9 @@ const messages = {
 };
 
 type Action = "pause" | "global" | "exceptions" | "memory" | "exclusions";
-type Source = Pick<TauriIpcClient, "readTrayMode" | "watchTrayMode" | "readTrayPolicy" | "setTrayPaused"
+type Source = Pick<TauriIpcClient, "readTrayRecent" | "readTrayMode" | "watchTrayMode" | "readTrayPolicy" | "setTrayPaused"
   | "setTrayGlobal" | "openTrayExceptions" | "setTrayMemory" | "openTrayExclusions">;
-type Shown = { mode: TrayMode; memory: TrayPolicy["memory"] | "legacy" };
+type Shown = { client: Source; attempt: number; mode: TrayMode; memory: TrayPolicy["memory"] | "legacy" };
 const feedback = {
   settled: "",
   cancelled: "已取消。",
@@ -54,9 +54,10 @@ function describe(policy: Shown | null, readOnly: boolean) {
 }
 
 export function TrayStatus({ client }: { client: Source }) {
-  const [policy, setPolicy] = useState<Shown | null>(null);
+  const [latest, setPolicy] = useState<Shown | null>(null);
   const [controls, setControls] = useState<Control[]>([]);
   const [attempt, retry] = useState(0);
+  const policy = latest?.client === client && latest.attempt === attempt ? latest : null;
   const [busy, setBusy] = useState(false);
   const [readOnly, setReadOnly] = useState(false);
   const [notice, setNotice] = useState("");
@@ -84,7 +85,7 @@ export function TrayStatus({ client }: { client: Source }) {
       setNotice("");
       setReadOnly(false);
       setControls(["reconnect"]);
-      setPolicy({ mode: "unavailable", memory: "unknown" });
+      setPolicy({ client, attempt, mode: "unavailable", memory: "unknown" });
     };
     const refresh = async () => {
       if (!active) return;
@@ -99,7 +100,8 @@ export function TrayStatus({ client }: { client: Source }) {
         const snapshot = legacy ? null : await client.readTrayPolicy();
         if (!active || generation !== current) return;
         legacy = snapshot === null;
-        const result: Shown = snapshot ?? { mode: await client.readTrayMode(), memory: "legacy" };
+        const result: Shown = snapshot ? { ...snapshot, client, attempt }
+          : { client, attempt, mode: await client.readTrayMode(), memory: "legacy" };
         if (active && generation === current) {
           trusted = result;
           setPolicy(result);
@@ -190,6 +192,7 @@ export function TrayStatus({ client }: { client: Source }) {
   return <TrayManagement
     mode={mode} title={title} hint={hint} scope={kicker} checking={checking}
     notice={busy && mode !== "pending" ? "正在核对…" : notice}
+    recent={{ client, policy }}
     remembered={policy?.memory === "active" || policy?.memory === "paused"}
     actions={{
       status: button("reconnect") ?? button("pause"),
