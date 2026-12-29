@@ -9,7 +9,7 @@ const checks = ["Windows npm and Cargo checks", "Windows NSIS package check"].ma
   workflowRunName: { workflowRun: { workflow: { name: "Tauri Windows CI" } } }
 }));
 function snapshot(nodes = checks, more = false) {
-  return { state: "OPEN", isDraft: false, baseRefName: "main", headRefOid: sha,
+  return { state: "OPEN", autoMergeRequest: null, mergeQueueEntry: null, isDraft: false, baseRefName: "main", headRefOid: sha,
     mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", reviewDecision: null,
     reviewThreads: list([]), commits: { nodes: [{ commit: { oid: sha,
       statusCheckRollup: { contexts: list(nodes, more) } } }] } };
@@ -48,4 +48,17 @@ test("CI 运行中也须确认可合并性和审查状态", () => {
   for (const fields of [{ mergeable:"UNKNOWN" },{ mergeStateStatus:"UNKNOWN" },{ reviewDecision:"REVIEW_REQUIRED" }])
     assert.equal(classify({ ...pending, ...fields },sha).state,"stop");
   assert.equal(classify({ ...pending, mergeStateStatus:"BLOCKED" },sha).state,"wait");
+});
+
+test("自动合并、已进队列或快照缺字段时不能交接，绿灯也一样", () => {
+  for (const change of [
+    { autoMergeRequest: { enabledAt: "2026-12-29" } },
+    { mergeQueueEntry: { id: "queued" } },
+    { autoMergeRequest: undefined },
+    { mergeQueueEntry: undefined },
+  ]) {
+    for (const pr of [snapshot(), pending]) {
+      assert.equal(classify({ ...pr, ...change }, sha).state, "stop");
+    }
+  }
 });
