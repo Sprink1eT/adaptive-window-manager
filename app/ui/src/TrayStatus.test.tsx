@@ -9,6 +9,12 @@ import fixture from "./ipc/fixtures/smart-tray-pause-v1.json";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
 
+function onlyAction() {
+  const controls = document.querySelectorAll("[data-tray-control]");
+  expect(controls).toHaveLength(1);
+  return controls[0];
+}
+
 function source(mode: TrayMode) {
   const notices = { refresh: () => {}, invalid: () => {} };
   return {
@@ -51,11 +57,11 @@ it("通知先到也不能重复提交，命令完成后重新读取，迟到的�
   client.readTrayMode.mockResolvedValueOnce("paused");
   await act(async () => client.notices.refresh());
   expect(screen.getByText("自动适配已暂停")).toBeTruthy();
-  expect(screen.getByRole("button").getAttribute("aria-disabled")).toBe("true");
+  expect(onlyAction().getAttribute("aria-disabled")).toBe("true");
   client.readTrayMode.mockReturnValueOnce(new Promise(resolve => { stale = resolve; }));
   await act(async () => finish("settled"));
   expect(client.readTrayMode).toHaveBeenCalledTimes(3);
-  expect(screen.getByRole("button").getAttribute("aria-disabled")).toBe("true");
+  expect(onlyAction().getAttribute("aria-disabled")).toBe("true");
   await act(async () => client.notices.refresh());
   await act(async () => stale("paused"));
   expect(screen.getByText("暂停自动适配")).toBeTruthy();
@@ -185,6 +191,7 @@ it("例外不改变全局，结束全局后仍按真实列表展示", async () =
   expect(await screen.findByText("本次运行将跳过这款应用。")).toBeTruthy();
   expect(client.openTrayExceptions).toHaveBeenCalledWith();
   client.readTrayMode.mockResolvedValueOnce("listed");
+  fireEvent.click(screen.getByRole("button", { name: "自动适配" }));
   fireEvent.click(screen.getByText("结束全局适配"));
   expect(await screen.findByText("仅适配指定应用")).toBeTruthy();
   expect(client.setTrayGlobal).toHaveBeenCalledWith(false);
@@ -207,6 +214,7 @@ it("拒绝开启不误报，确认期间不重复提交", async () => {
 it("命令和回读期间禁用其他操作，例外按钮焦点及本轮反馈不因失效通知丢失", async () => {
   const client = source("global");
   render(<TrayStatus client={client}/>);
+  fireEvent.click(screen.getByRole("button", { name: "自动适配" }));
   const exceptions = await screen.findByText("应用例外");
   exceptions.focus();
   const end = screen.getByText("结束全局适配");
@@ -215,7 +223,7 @@ it("命令和回读期间禁用其他操作，例外按钮焦点及本轮反馈�
   await act(async () => { exceptions.click(); end.click(); });
   expect(document.activeElement).toBe(exceptions);
   expect(screen.queryByText("应用例外")).toBeNull();
-  expect(screen.getByRole("button")).toBe(exceptions);
+  expect(onlyAction()).toBe(exceptions);
   fireEvent.click(exceptions);
   expect(client.openTrayExceptions).toHaveBeenCalledTimes(1);
   expect(client.setTrayGlobal).not.toHaveBeenCalled();
@@ -226,5 +234,39 @@ it("命令和回读期间禁用其他操作，例外按钮焦点及本轮反馈�
   client.readTrayMode.mockResolvedValueOnce("paused");
   await act(async () => client.notices.refresh());
   expect(screen.queryByText("应用例外")).toBeNull();
-  expect(screen.getByRole("button").textContent).toBe("恢复自动适配");
+  expect(onlyAction().textContent).toBe("恢复自动适配");
+});
+
+it("切换用途不重开订阅，不推测撤销目标或当前按键", async () => {
+  const client = source("listed");
+  render(<TrayStatus client={client}/>);
+  await screen.findByText("仅适配指定应用");
+  expect(screen.getByText("在原生面板查看结果")).toBeTruthy();
+  expect(screen.queryByText("撤销调整")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "快捷键" }));
+  expect(screen.getByText("撤销本窗")).toBeTruthy();
+  expect(screen.queryByText(/Ctrl.*9/)).toBeNull();
+  await act(async () => {
+    client.readTrayMode.mockResolvedValueOnce("global");
+    client.notices.refresh();
+  });
+  fireEvent.change(screen.getByLabelText("切换页面"), { target: { value: "home" } });
+  expect(screen.getByText("应用例外")).toBeTruthy();
+  expect(client.watchTrayMode).toHaveBeenCalledTimes(1);
+  expect(client.setTrayGlobal).not.toHaveBeenCalled();
+  expect(client.setTrayPaused).not.toHaveBeenCalled();
+});
+
+it("切页不重提正在等待原生确认的命令，拒绝后仍以后台为准", async () => {
+  const client = source("manual");
+  let finish!: (value: PauseOutcome) => void;
+  client.setTrayGlobal.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  render(<TrayStatus client={client}/>);
+  fireEvent.click(await screen.findByText("开启全局适配"));
+  fireEvent.click(screen.getByRole("button", { name: "自动适配" }));
+  fireEvent.click(screen.getByText("开启全局适配"));
+  expect(client.setTrayGlobal).toHaveBeenCalledTimes(1);
+  await act(async () => finish("cancelled"));
+  expect(screen.getByText("已取消。")).toBeTruthy();
+  expect(screen.getByText("自动适配未开启")).toBeTruthy();
 });

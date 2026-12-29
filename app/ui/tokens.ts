@@ -1,9 +1,16 @@
 // 设计令牌：颜色、字号、间距、圆角、阴影与动效只在这里定义（任务 71、ADR 0010 第 3、4 节）。
 // 组件与样式表不写颜色/字号字面量，只引用 ui/src/theme.ts 由本文件生成的 CSS 变量。
-// 外壳只用暖灰与墨色；应用色（取图标主色）等图标决策落地后再加，现阶段用中性灰。
+// 智能托盘管理页按 ADR 0022 使用独立的中性底色，常规页和提示窗沿用原配色。
 
 /** 一套外壳配色（浅色或深色）。 */
 export interface ShellColors {
+  trayBase: string;
+  trayCard: string;
+  trayText: string;
+  trayMuted: string;
+  trayAccent: string;
+  trayOnAccent: string;
+  trayMark: string;
   background: string;
   surface: string;
   surface2: string;
@@ -41,6 +48,13 @@ export interface ShellColors {
 }
 
 const light: ShellColors = {
+  trayBase: "#F1F4F8",
+  trayCard: "#F9FBFD",
+  trayText: "#1C2026",
+  trayMuted: "#565F6E",
+  trayAccent: "#005FB8",
+  trayOnAccent: "#FFFFFF",
+  trayMark: "#376BFF",
   background: "#F6F5F1",
   surface: "#FFFFFF",
   surface2: "#EFEDE7",
@@ -69,6 +83,13 @@ const light: ShellColors = {
 };
 
 const dark: ShellColors = {
+  trayBase: "#22262C",
+  trayCard: "#2D3137",
+  trayText: "#F2F4F9",
+  trayMuted: "#C0C7D1",
+  trayAccent: "#77C7FF",
+  trayOnAccent: "#112637",
+  trayMark: "#6897FF",
   background: "#131416",
   surface: "#1C1D20",
   surface2: "#26272B",
@@ -118,6 +139,7 @@ export const tokens = {
   fontSizes: {
     display: "28px",
     title: "22px",
+    subtitle: "16px",
     body: "14px",
     caption: "12px",
     readoutLarge: "40px",

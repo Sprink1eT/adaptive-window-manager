@@ -1,15 +1,16 @@
 import { useEffect, useRef, useState } from "react";
-import "./tray-status.css";
+import { TrayManagement } from "./TrayManagement";
+import { TrayIcon } from "./TrayIcon";
 import type { TauriIpcClient, TrayMode } from "./ipc/real";
 
 const messages = {
   pending: ["正在读取", "正在核对本次运行的适配范围。"],
   unavailable: ["未连接", "暂时无法读取后台状态，请重新连接。"],
-  manual: ["自动适配未开启", "可以手动试调当前窗口。开启后，仅在有明显改善时调整合格的新窗口。"],
-  global: ["已开启，等待新窗口", "只在有明显改善时调整合格的新窗口。已有窗口和跳过的应用保持原样。"],
+  manual: ["自动适配未开启", "全局授权仅本次运行有效，开启前会请你确认。"],
+  global: ["已开启，等待新窗口", "仅在有明显改善时调整合格的新窗口。"],
   listed: ["仅适配指定应用", "只评估列表中已启用应用的新窗口。"],
   disabled: ["列表中的应用均已停用", "可在应用管理中重新启用需要适配的应用。"],
-  paused: ["自动适配已暂停", "暂停期间不会自动调整新窗口，仍可手动试调和撤销。"],
+  paused: ["自动适配已暂停", "暂停期间不自动调整。恢复前会请你确认原有适配范围。"],
 };
 
 type Action = "pause" | "global" | "exceptions";
@@ -145,38 +146,18 @@ export function TrayStatus({ client }: { client: Source }) {
     else submit.current?.(mode, control);
   }
   const [title, hint] = messages[mode];
-  return <main className="app-shell">
-    <header className="page-header">
-      <h1 className="page-title">智能适配</h1>
-    </header>
-    <section className="card">
-      <div className="tray-state">
-        <svg aria-hidden="true" width="54" height="54" viewBox="0 0 64 64">
-          <path d="M32 15V9" stroke="currentColor" strokeWidth="3"/>
-          <circle cx="32" cy="7" r="4"/>
-          <rect x="5" y="14" width="54" height="43" rx="18"/>
-          <path className="tray-finder" d="M19 23h-3v4m29-4h3v4M16 43v4h3m29-4v4h-3"/>
-          <path className="tray-eyes" d="M25 32v7m14-7v7"/>
-        </svg>
-        <div><div className="tray-kicker">本次运行</div><h2><span role="status" aria-busy={checking}>{title}</span></h2></div>
-      </div>
-      <p className="card-body">{hint}</p>
-      <div className="button-row">
-        {controls.map(control => {
-          const primary = control === "pause" ? resume : control === "global" && mode !== "global" && mode !== "pending";
-          return <button key={control} data-tray-control={control} type="button"
-            className={`button tray-action ${primary ? "button--primary" : "button--secondary"}`}
-            aria-disabled={checking} onClick={() => activate(control)}>
-            {mode === "pending" ? "正在核对…" : labels[control]}
-          </button>;
-        })}
-      </div>
-      <span className="tray-notice" aria-live="polite">{busy && mode !== "pending" ? "正在核对…" : notice}</span>
-    </section>
-    <p className="card-body">{mode === "unavailable" || mode === "pending" || readOnly
-      ? "关闭此页后，适窗继续在托盘运行。"
-      : resume ? "恢复前会请你确认原有适配范围。"
-      : mode === "global" ? "结束全局适配后，已单独启用的应用仍会自动适配。"
-      : "全局授权仅本次运行有效。已停用的应用仍会跳过。"}</p>
-  </main>;
+  function button(control: Control) {
+    if (!controls.includes(control)) return null;
+    return <button key={control} type="button" className="tray-action" data-tray-control={control}
+      aria-disabled={checking} onClick={() => activate(control)}>
+      {mode !== "pending" && control === "pause" && <TrayIcon name={resume ? "play" : "pause"} size={16}/>}
+      {mode === "pending" ? "正在核对…" : labels[control]}
+    </button>;
+  }
+  return <TrayManagement
+    mode={mode} title={title} hint={readOnly ? "请在托盘中核对状态。" : hint} checking={checking}
+    notice={busy && mode !== "pending" ? "正在核对…" : notice}
+    statusAction={button("reconnect") ?? button("pause")}
+    globalAction={button("global")} exceptionsAction={button("exceptions")}
+  />;
 }
