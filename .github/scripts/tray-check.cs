@@ -330,7 +330,7 @@ static class Check {
         File.WriteAllText(Path.Combine(run,@"local\AdaptiveWM\tray-hotkeys-v1.json"),
             "[\"Ctrl+Alt+Shift+F6\",\"Ctrl+Alt+Shift+F7\",\"Ctrl+Alt+Shift+F8\"]");
         foreach(string id in new[]{"A","B"})File.Copy(Path.Combine(root,"Check.exe"),Path.Combine(run,"AwmProbe"+id+".exe"));
-        if(args[2]=="groups")Groups();else if(args[2]=="last")Last();else if(args[2]=="memory")Memory();else if(args[2]=="conflict")Conflict();else if(args[2]=="shell")Shell();else if(args[2]=="standalone")Standalone();else if(args[2]=="recent")Recent();else Management(args[2]);
+        if(args[2]=="except")ExceptionPage();else if(args[2]=="groups")Groups();else if(args[2]=="last")Last();else if(args[2]=="memory")Memory();else if(args[2]=="conflict")Conflict();else if(args[2]=="shell")Shell();else if(args[2]=="standalone")Standalone();else if(args[2]=="recent")Recent();else Management(args[2]);
         Need(children.All(p=>p.HasExited)&&!Instance(),"residue");
         return missing==0?0:2;
     }
@@ -413,6 +413,39 @@ static class Check {
         Wait("native-on",()=>Label(18).Contains("已开启")&&Label(18).Contains("Ctrl + Alt + G"));
         Need(!StartKeyAvailable(),"group-key-free");
     }
+    static void ExceptionPage(){
+        phase="inactive";Start();Menu("打开适窗");Page("自动适配未开启");
+        Click("自动适配");See("全局适配开启后可用。");See("暂无可核实的长期操作。");
+        Click("首页");See("自动适配未开启");Consent(true);Thread.Sleep(480);
+        var a=new Blank("A",false);a.Evaluated();See("已调整窗口");Box current=a.ReadBox();
+        phase="visible-actions";Click("自动适配");See("本次可添加例外。");See("长期可添加例外。");
+        CheckPage("应用例外",a.name);
+        phase="temp-choice";Click("本次例外");Menu("本次跳过    "+a.name,false);
+        See("本次运行将跳过这款应用。");See("本次例外请重新核对。");
+        Click("核对可用操作");See("本次可移除例外。");CheckPage("应用例外",a.name);
+        Need(current.Equals(a.ReadBox()),"changed-existing");ExpectSkip("A");
+        phase="temp-restore";Click("本次例外");Menu("恢复适配    "+a.name,false);
+        See("已移除本次例外，其他限制仍有效。");Need(current.Equals(a.ReadBox()),"restore-replayed");
+        Pass("session skip blocked new A, restore left original untouched, no name in page");
+        phase="persist-choice";Click("核对可用操作");See("长期可添加例外。");
+        Click("长期例外");Menu("始终跳过    "+a.name,false);See("已设为始终跳过，重启后仍有效。");
+        See("长期例外请重新核对。");Click("核对可用操作");See("长期可移除例外。");
+        Need(current.Equals(a.ReadBox()),"persist-replayed");a.Close();
+        phase="new-b";Click("首页");See("已开启，等待新窗口");Thread.Sleep(450);
+        var b=new Blank("B",false);b.Evaluated();Click("本次例外");Menu("本次跳过    "+b.name,false);
+        See("本次运行将跳过这款应用。");b.Close();ExpectSkip("B");Exit();
+        phase="after-restart";Start();Menu("打开适窗");Page("已开启，等待新窗口");
+        Click("自动适配");See("暂无可核实的长期操作。");ExpectSkip("A");
+        b=new Blank("B",false);b.Evaluated();b.Close();Thread.Sleep(440);
+        Pass("no verified persistent action for closed A still blocks it after restart, temporary B expired");
+        phase="recover";var keep=new Blank("A",true);Thread.Sleep(540);keep.Same();
+        Click("核对可用操作");See("长期可移除例外。");CheckPage("应用例外",keep.name);
+        Click("长期例外");Menu("取消始终跳过    "+keep.name,false);See("已移除长期例外，其他限制仍有效。");keep.Same();
+        Thread.Sleep(440);var fresh=new Blank("A",false);fresh.Evaluated();keep.Same();
+        Pass("persistent restore affected a new A only");fresh.Close();keep.Close();Exit();
+    }
+
+
     static void Groups(){
         phase="group-page";Need(StartKeyAvailable(),"already-bound");
         Start();Menu("打开适窗");Page("自动适配未开启");
