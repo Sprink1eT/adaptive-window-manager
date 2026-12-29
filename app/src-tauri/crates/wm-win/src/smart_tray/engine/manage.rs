@@ -16,7 +16,11 @@ impl Controller {
     pub fn manage(&self, mut request: Request, choice: Option<Exception>) {
         if matches!(
             request.action,
-            Action::Check | Action::ExceptionActions | Action::Exceptions | Action::Exclusions
+            Action::Check
+                | Action::Undo { .. }
+                | Action::ExceptionActions
+                | Action::Exceptions
+                | Action::Exclusions
         ) && choice.is_none()
         {
             let _ = self.tx.send(Message::Manage(request, None));
@@ -28,7 +32,7 @@ impl Controller {
 }
 
 impl State {
-    fn check(&self, request: &Request) -> Result<(), &'static str> {
+    pub(super) fn check(&self, request: &Request) -> Result<(), &'static str> {
         let mode = Mode::from_state(
             !self.paused,
             self.scope.approved,
@@ -51,6 +55,10 @@ impl State {
         request: Request,
         choice: Option<Exception>,
     ) -> Result<(), &'static str> {
+        if matches!(request.action, Action::Undo { .. }) {
+            self.offer_management_undo(request);
+            return Ok(());
+        }
         if request.action == Action::ExceptionActions {
             let actions = self.exception_actions(&request).unwrap_or_default();
             request.finish_actions(actions);
@@ -93,6 +101,7 @@ impl State {
             Action::ExceptionActions
             | Action::Exceptions
             | Action::Exclusions
+            | Action::Undo { .. }
             | Action::Groups { .. }
             | Action::Hotkeys { .. } => return Err("conflict"),
             Action::Grant => {

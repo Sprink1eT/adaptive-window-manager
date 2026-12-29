@@ -3,6 +3,8 @@ pub(crate) mod exceptions;
 pub(crate) mod groups;
 #[cfg(any(windows, test))]
 mod hotkeys;
+#[cfg(any(windows, test))]
+pub(crate) mod undo;
 use super::{Mode, Reader};
 use groups::GroupState;
 use std::sync::{
@@ -33,6 +35,10 @@ pub(crate) enum Action {
     Remember,
     ForgetGrant,
     Revoke,
+    #[cfg(any(windows, test))]
+    Undo {
+        page: usize,
+    },
     ExceptionActions,
     Exceptions,
     Exclusions,
@@ -89,6 +95,8 @@ pub(crate) struct Request {
     live: Arc<AtomicBool>,
     busy: Busy,
     connected: Arc<AtomicBool>,
+    #[cfg(any(windows, test))]
+    undo: Option<undo::Intent>,
     reply: Reply,
 }
 
@@ -273,6 +281,12 @@ impl Reader {
         } else {
             self.busy.clone()
         };
+        #[cfg(any(windows, test))]
+        let undo = if matches!(action, Action::Undo { .. }) {
+            Some(self.undo_intent()?)
+        } else {
+            None
+        };
         // 唤醒是异步投递。接收方拿到同一把锁后才能取出请求。
         if !(binding.wake)() {
             return Err("unavailable");
@@ -286,6 +300,8 @@ impl Reader {
             live,
             busy: Busy(busy),
             connected: binding.connected.clone(),
+            #[cfg(any(windows, test))]
+            undo,
             reply: wrap(reply),
         });
         Ok(result)

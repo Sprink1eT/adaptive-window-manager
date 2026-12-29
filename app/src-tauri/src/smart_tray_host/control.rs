@@ -17,6 +17,7 @@ use wm_win::tray_session::Reader;
 
 const READ_KEYS: &str = "get_smart_tray_hotkeys";
 const SAVE_KEYS: &str = "set_smart_tray_hotkeys";
+const UNDO: &str = "open_smart_tray_undo";
 const PAUSE: &str = "set_smart_tray_paused";
 const MEMORY: &str = "set_smart_tray_memory";
 const GLOBAL: &str = "set_smart_tray_global";
@@ -31,6 +32,7 @@ pub(super) fn handles(command: &str) -> bool {
         command,
         READ_KEYS
             | SAVE_KEYS
+            | UNDO
             | PAUSE
             | MEMORY
             | GLOBAL
@@ -49,6 +51,7 @@ enum Request {
         bindings: [String; 3],
         revision: u32,
     },
+    Undo,
     Pause(bool),
     Global(bool),
     Memory(bool),
@@ -78,6 +81,7 @@ impl Request {
             (Self::ReadGroups, _) => return json!({"state":"unavailable","revision":null}),
             (Self::Groups { .. }, "accepted" | "conflict") => outcome,
             (Self::Groups { .. }, _) => "unavailable",
+            (Self::Undo, "accepted" | "empty") => outcome,
             (_, "cancelled" | "conflict" | "unavailable")
             | (Self::Pause(_) | Self::Global(_) | Self::Memory(_), "settled")
             | (Self::Exclusions, "excluded" | "restored" | "empty")
@@ -243,6 +247,7 @@ fn parse(caller: &str, command: &str, body: &InvokeBody) -> Result<Request, IpcE
                 revision: revision()?,
             })
         }
+        (UNDO, 0) => Ok(Request::Undo),
         (PAUSE, 1) => flag("paused").map(Request::Pause),
         (MEMORY, 1) => flag("enabled").map(Request::Memory),
         (GLOBAL, 1) => flag("enabled").map(Request::Global),
@@ -317,6 +322,11 @@ pub(super) fn dispatch(invoke: Invoke<tauri::Wry>) -> bool {
             return true;
         }
         Request::Groups { enabled, revision } => reader.request_groups(enabled, revision, live),
+        Request::Undo => view
+            .window()
+            .hwnd()
+            .map_err(|_| "unavailable")
+            .and_then(|page| reader.request_undo(live, page.0 as usize)),
         Request::Pause(paused) => reader.request_pause(paused, live),
         Request::Memory(enabled) => reader.request_memory(enabled, live),
         Request::Global(enabled) => reader.request_global(enabled, live),
@@ -339,6 +349,9 @@ pub(super) fn dispatch(invoke: Invoke<tauri::Wry>) -> bool {
     });
     true
 }
+
+#[cfg(test)]
+mod undo_tests;
 
 #[cfg(test)]
 mod tests {

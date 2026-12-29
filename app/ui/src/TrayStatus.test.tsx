@@ -32,6 +32,7 @@ function source(mode: TrayMode, memory: TrayPolicy["memory"] = "off") {
     readTrayGroups: vi.fn(async (): Promise<TrayGroups | null> => ({ state: "off", revision: 1 })),
     setTrayGroups: vi.fn<TauriIpcClient["setTrayGroups"]>(async () => "accepted" as const),
     readTrayExceptionActions: vi.fn<TauriIpcClient["readTrayExceptionActions"]>(async () => null),
+    openTrayUndo: vi.fn<TauriIpcClient["openTrayUndo"]>(async () => "cancelled" as const),
     readTrayRecent: vi.fn(async (): Promise<TrayRecent | null> => null),
     readTrayPolicy: vi.fn(async (): Promise<TrayPolicy | null> => ({ mode: await nextMode(), memory })),
     setTrayMemory: vi.fn(async (): Promise<PauseOutcome> => "settled"),
@@ -417,6 +418,25 @@ it("只接受约定的匿名结论，旧端缺命令才提示查看原生面板"
   }
   vi.mocked(invoke).mockRejectedValueOnce("Command get_smart_tray_recent not found");
   await expect(api.readTrayRecent()).resolves.toBeNull();
+});
+
+it("首页等待撤销读回，受理不等于恢复，旧端仍有撤销指引", async () => {
+  const client = source("listed");
+  client.readTrayRecent.mockResolvedValue({ outcome: "adjusted", recheckOriginal: true });
+  render(<TrayStatus client={client}/>);
+  const label = "核对并撤销…";
+  fireEvent.click(await screen.findByText(label));
+  await screen.findByText("已取消撤销。");
+  client.openTrayUndo.mockResolvedValueOnce("accepted").mockResolvedValueOnce(null);
+  await act(async () => fireEvent.click(screen.getByText(label)));
+  expect(screen.queryByText("已恢复原样")).toBeNull();
+  expect(screen.queryByText("已取消撤销。")).toBeNull();
+  fireEvent.click(await screen.findByText(label));
+  await screen.findByText(/右键托盘图标/);
+  expect(screen.queryByText(label)).toBeNull();
+  client.readTrayRecent.mockResolvedValue({ outcome: "restored", recheckOriginal: false });
+  act(() => client.notices.refresh());
+  await screen.findByText("已恢复原样");
 });
 
 it("撤回提示和切页都丢弃旧结果，独立读取失败不影响暂停", async () => {

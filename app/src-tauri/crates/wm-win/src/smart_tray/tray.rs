@@ -122,6 +122,7 @@ unsafe fn choose_at(
     popup(
         hwnd,
         point,
+        None,
         |index, _| index,
         |menu| {
             // 空状态随菜单关闭，不覆盖首页上的试调或撤销结果。
@@ -141,6 +142,27 @@ unsafe fn append_command(menu: HMENU, index: usize, text: &str) -> Option<()> {
     AppendMenuW(menu, MF_STRING, index + 1, &label).ok()
 }
 
+pub unsafe fn choose_undo(
+    hwnd: HWND,
+    name: &str,
+    page: usize,
+) -> Option<Option<Result<Selection, &'static str>>> {
+    let mut point = POINT::default();
+    GetCursorPos(&mut point).ok()?;
+    popup(
+        hwnd,
+        point,
+        Some(page),
+        |index, opened| {
+            if index != 0 {
+                return Err("conflict");
+            }
+            Selection::capture(opened, target::foreground(), target::input_tick()).ok_or("conflict")
+        },
+        |menu| append_command(menu, 0, &super::menu::undo::label(name)),
+    )
+}
+
 pub unsafe fn choose_tray<W>(
     hwnd: HWND,
     items: &[(String, Action<W>)],
@@ -157,7 +179,7 @@ pub unsafe fn choose_tray<W>(
         };
         (index, selection)
     };
-    popup(hwnd, point, selected, |menu| {
+    popup(hwnd, point, None, selected, |menu| {
         for i in plan.direct {
             append_command(menu, i, &items[i].0)?;
         }
@@ -180,13 +202,20 @@ pub unsafe fn choose_tray<W>(
 unsafe fn popup<T>(
     hwnd: HWND,
     point: POINT,
+    page: Option<usize>,
     select: impl FnOnce(usize, usize) -> T,
     fill: impl FnOnce(HMENU) -> Option<()>,
 ) -> Option<Option<T>> {
     let menu = CreatePopupMenu().ok()?;
-    let result = fill(menu).map(|()| {
-        let _ = SetForegroundWindow(hwnd);
+    let result = fill(menu).and_then(|()| {
+        // 首页菜单不激活它背后的原生面板，也不接管已切走的前台。
+        if page.is_none() {
+            let _ = SetForegroundWindow(hwnd);
+        }
         let opened = target::foreground();
+        if page.is_some_and(|expected| expected != opened) {
+            return None;
+        }
         let command = TrackPopupMenu(
             menu,
             TPM_RETURNCMD | TPM_RIGHTBUTTON,
@@ -196,9 +225,11 @@ unsafe fn popup<T>(
             hwnd,
             None,
         );
-        (command.0 as usize)
-            .checked_sub(1)
-            .map(|index| select(index, opened))
+        Some(
+            (command.0 as usize)
+                .checked_sub(1)
+                .map(|index| select(index, opened)),
+        )
     });
     let _ = DestroyMenu(menu);
     let _ = PostMessageW(hwnd, WM_NULL, WPARAM(0), LPARAM(0));

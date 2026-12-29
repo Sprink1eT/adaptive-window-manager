@@ -13,6 +13,22 @@ afterEach(() => {
 });
 
 describe("TauriIpcClient（mockIPC）", () => {
+  it("核对撤销只发空请求，不接受恢复声明或额外信息", async () => {
+    const fixture = (await import("./fixtures/smart-tray-undo-v1.json")).default;
+    const api = new TauriIpcClient();
+    const invoke = vi.fn();
+    mockIPC(invoke);
+    for (const { response } of fixture.cases) {
+      invoke.mockReturnValueOnce(response);
+      await expect(api.openTrayUndo()).resolves.toBe(response.outcome);
+      expect(invoke).toHaveBeenLastCalledWith(fixture.command, { request: {} });
+    }
+    for (const value of fixture.invalid_responses) {
+      invoke.mockReturnValueOnce(value);
+      await expect(api.openTrayUndo()).rejects.toBeTruthy();
+    }
+  });
+
   it("命令参数包在 request 键下发出", async () => {
     const seen: Array<{ cmd: string; args: unknown }> = [];
     mockIPC((cmd, args) => {

@@ -111,19 +111,25 @@ const recentLabels = {
 };
 
 type PageSource = {
+  undo?: { busy: boolean; open(report: (policy: object, message: string) => void): void };
   client: Pick<TauriIpcClient, "readTrayRecent" | "readTrayGroups" | "readTrayExceptionActions">;
   policy: { mode: TrayMode; memory: string } | null;
 };
 
-function Recent({ client, policy }: PageSource) {
+function Recent({ client, policy, undo }: PageSource) {
+  const [notice, announce] = useState<{ policy: object; message: string }>();
   if (!policy) return <RecentCard result="pending"/>;
   if (policy.mode === "unavailable") return <RecentCard result="unavailable"/>;
   if (policy.memory === "legacy") return <RecentCard result="legacy"/>;
-  return <RecentRead client={client} policy={policy}/>;
+  const button = undo && <button type="button" className="tray-action" disabled={undo.busy} aria-disabled={undo.busy}
+    onClick={() => undo.open((policy, message) => announce({ policy, message }))}>核对并撤销…</button>;
+  return <RecentRead client={client} policy={policy} button={button}
+    notice={notice?.policy === policy && !undo?.busy ? notice.message : ""}/>;
 }
 
-// 一次有效状态读取对应一个独立快照。隐藏、失联或换页即卸载，结果不会解锁任何操作。
-function RecentRead({ client, policy }: PageSource & { policy: object }) {
+// 一次有效状态读取对应一个独立快照。隐藏、失联或换页即卸载，恢复结果只信新读回。
+type RecentAction = { button?: ReactNode; notice?: string };
+function RecentRead({ client, policy, button, notice }: PageSource & RecentAction & { policy: object }) {
   const [answer, setAnswer] = useState<{ policy: object; value: TrayRecent | null }>();
   useEffect(() => {
     if (document.hidden) return;
@@ -136,21 +142,28 @@ function RecentRead({ client, policy }: PageSource & { policy: object }) {
   }, [client, policy]);
   const record = answer?.policy === policy ? answer.value : undefined;
   return <RecentCard result={record === null ? "legacy" : record?.outcome ?? "pending"}
-    recheck={record?.outcome === "adjusted" && record.recheckOriginal}/>;
+    button={button} notice={notice}
+    recheck={record?.outcome === "adjusted" && record.recheckOriginal
+      && (policy.mode === "global" || policy.mode === "listed")}/>;
 }
 
-function RecentCard({ result, recheck }: { result: keyof typeof recentLabels; recheck?: boolean }) {
+function RecentCard({ result, recheck, button, notice }: RecentAction & { result: keyof typeof recentLabels; recheck?: boolean }) {
   const [title, detail] = recentLabels[result];
   return <section className="tray-recent">
     <h2><TrayIcon name="clock" size={15}/>最近一次自动评估</h2>
     <div className="tray-sheet">
       <div className="tray-row" aria-live="polite" aria-busy={result === "pending"}>
         <TrayIcon name={result === "restored" ? "undo" : result === "adjusted" ? "fit" : "panel"} size={22}/>
-        <div><strong>{title}</strong><p>{recheck ? "可切回原窗口，按「撤销本窗」核对能否恢复。" : detail}</p></div>
+        <div><strong>{title}</strong><p>{recheck
+          ? (button ? "在系统菜单中确认应用后恢复。" : "右键托盘图标核对上次自动调整。")
+          : detail}</p>
+          {notice && result === "adjusted" && <p>{notice}</p>}
+        </div>
+        {recheck && button}
       </div>
       {recheck && <details>
         <summary><TrayIcon name="keys" size={16}/>查看快捷键的方法<TrayIcon name="next" size={15}/></summary>
-        <p>在管理页选择「快捷键」，查看「撤销本窗」当前的组合。</p>
+        <p>可切回原窗口，按「撤销本窗」核对能否恢复。在管理页选择「快捷键」查看组合。</p>
       </details>}
     </div>
   </section>;

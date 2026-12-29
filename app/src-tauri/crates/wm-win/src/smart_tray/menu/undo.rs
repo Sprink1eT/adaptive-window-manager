@@ -1,17 +1,15 @@
-//! 只在托盘菜单中使用。前台用于检查用户是否切走，永远不用它寻找撤销目标。
+//! 托盘菜单和首页的原生菜单共用。前台用于检查用户是否切走，永远不用它寻找撤销目标。
 use super::{Action, UndoTicket};
 use std::time::{Duration, Instant};
 
 pub type Offer = (String, UndoTicket);
 
+pub fn label(name: &str) -> String {
+    format!("撤销上次自动调整    {name}")
+}
+
 pub fn insert<W>(items: &mut Vec<(String, Action<W>)>, (name, ticket): Offer) {
-    items.insert(
-        1,
-        (
-            format!("撤销上次自动调整    {name}"),
-            Action::UndoLast(ticket),
-        ),
-    );
+    items.insert(1, (label(&name), Action::UndoLast(ticket)));
 }
 
 // 在系统菜单返回的瞬间封存输入。只可交给一次撤销，排队迟到也不重放。
@@ -19,6 +17,7 @@ pub struct Selection {
     foreground: usize,
     input: u32,
     at: Instant,
+    lease: Option<crate::tray_session::control::undo::Lease>,
 }
 
 impl Selection {
@@ -28,11 +27,19 @@ impl Selection {
             foreground: opened,
             input,
             at: Instant::now(),
+            lease: None,
         })
     }
 
+    #[cfg(windows)]
+    pub fn with_page(mut self, request: &crate::tray_session::control::Request) -> Self {
+        self.lease = Some(request.undo_lease());
+        self
+    }
+
     pub fn valid(&self, foreground: usize, input: Option<u32>) -> bool {
-        self.foreground == foreground
+        self.lease.as_ref().is_none_or(|lease| lease.valid())
+            && self.foreground == foreground
             && input == Some(self.input)
             && self.at.elapsed() < Duration::from_secs(1)
     }

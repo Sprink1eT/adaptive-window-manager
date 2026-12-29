@@ -15,10 +15,19 @@ const messages = {
 };
 
 type Action = "pause" | "global" | "exceptions" | "memory" | "exclusions";
-type Source = Pick<TauriIpcClient, "readTrayHotkeys" | "setTrayHotkeys"
+type Source = Pick<TauriIpcClient, "openTrayUndo" | "readTrayHotkeys" | "setTrayHotkeys"
   | "readTrayGroups" | "setTrayGroups" | "readTrayRecent" | "readTrayMode" | "watchTrayMode" | "readTrayPolicy" | "setTrayPaused"
   | "setTrayGlobal" | "readTrayExceptionActions" | "openTrayExceptions" | "setTrayMemory" | "openTrayExclusions">;
 type Shown = { client: Source; attempt: number; mode: TrayMode; memory: TrayPolicy["memory"] | "legacy" };
+type UndoFeedback = (policy: object, message: string) => void;
+const undoFeedback = {
+  accepted: "",
+  cancelled: "已取消撤销。",
+  empty: "暂时没有可核实的撤销项。",
+  conflict: "状态已变化，未撤销。",
+  unavailable: "暂时无法确认撤销结果，请检查原窗口。",
+};
+
 const feedback = {
   settled: "",
   cancelled: "已取消。",
@@ -64,16 +73,18 @@ export function TrayStatus({ client }: { client: Source }) {
   const [readOnly, setReadOnly] = useState(false);
   const [notice, setNotice] = useState("");
   const [groupNotice, setGroupNotice] = useState("");
+  const [missingUndo, setMissingUndo] = useState(false);
   const [missingGroups, setMissingGroups] = useState(false);
   // 即使提交时切到其他页面，旧端缺命令或系统占键未清理也必须保留到下次核对。
   const [keyWarning, warn] = useState<{ client: Source; reason: "legacy" | "restart_required" }>();
-  const submit = useRef<((shown: Shown, action: Action | GroupTarget | HotkeySubmission) => void) | null>(null);
+  const submit = useRef<((shown: Shown, action: Action | GroupTarget | HotkeySubmission | UndoFeedback) => void) | null>(null);
 
   useEffect(() => {
     setPolicy(null);
     setBusy(false);
     setGroupNotice("");
     setMissingGroups(false);
+    setMissingUndo(false);
     setReadOnly(false);
     setNotice("");
     let active = true;
@@ -120,6 +131,7 @@ export function TrayStatus({ client }: { client: Source }) {
             setNotice(result.mode === "unavailable" || legacy ? "" : pendingNotice ?? "");
             pendingNotice = undefined;
           }
+          return result;
         }
       } catch {
         if (generation === current) disconnect();
@@ -133,6 +145,17 @@ export function TrayStatus({ client }: { client: Source }) {
       setBusy(true);
       setNotice("");
       setGroupNotice("");
+      if (typeof action === "function") {
+        const result = await client.openTrayUndo().catch(() => "unavailable" as const);
+        if (!active) return;
+        if (result === null) setMissingUndo(true);
+        writing = false;
+        // 原页面的回执只对应本次回读。后到的失效通知或切页将撤下这条提示。
+        const current = shown === trusted && !document.hidden;
+        const after = await refresh();
+        if (current && after && after === trusted && result) action(after, undoFeedback[result]);
+        return;
+      }
       if (typeof action !== "string" && "target" in action) {
         const outcome = await client.setTrayHotkeys(action.target).catch(() => "unavailable" as const);
         if (!active) return;
@@ -228,7 +251,8 @@ export function TrayStatus({ client }: { client: Source }) {
     hotkeys={{ client, policy, disabled: checking, readOnly,
       warning: keyWarning?.client === client ? keyWarning.reason : undefined,
       submit: action => { if (policy) submit.current?.(policy, action); } }}
-    source={{ client, policy }}
+    source={{ client, policy, undo: !readOnly && !missingUndo && (mode === "global" || mode === "listed")
+      ? { busy, open: report => { if (policy) submit.current?.(policy, report); } } : undefined }}
     groups={{ notice: groupNotice, missing: missingGroups, disabled: checking || readOnly,
       change: target => { if (policy) submit.current?.(policy, target); } }}
     remembered={policy?.memory === "active" || policy?.memory === "paused"}

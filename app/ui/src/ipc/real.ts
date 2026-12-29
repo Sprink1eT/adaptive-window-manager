@@ -153,7 +153,7 @@ export class TauriIpcClient extends ContractEvents implements IpcClient {
   }
 
   // 只有明确缺少命令时才允许降级。异常响应和断线不能被视为旧版本。
-  private async optionalTray<T>(command: string, request: GroupTarget | HotkeyTarget | null, parse: (value: Record<string, unknown>) => T): Promise<T | null> {
+  private async optionalTray<T>(command: string, request: GroupTarget | HotkeyTarget | Record<string, never> | null, parse: (value: Record<string, unknown>) => T): Promise<T | null> {
     let raw: unknown;
     try {
       raw = await invoke(command, { request: request ?? {} });
@@ -203,6 +203,11 @@ export class TauriIpcClient extends ContractEvents implements IpcClient {
   setTrayGroups({ enabled, revision }: GroupTarget) {
     return this.optionalTray("set_smart_tray_groups", { enabled, revision }, value =>
       enumOf(value.outcome, "response.outcome", ["accepted", "conflict", "unavailable"] as const));
+  }
+
+  openTrayUndo() {
+    return this.optionalTray("open_smart_tray_undo", {}, value =>
+      enumOf(value.outcome, "response.outcome", ["accepted", "cancelled", "empty", "conflict", "unavailable"] as const));
   }
 
   readTrayRecent(): Promise<TrayRecent | null> {

@@ -38,6 +38,7 @@ pub type Row = super::menu::Row<ObservedWindow>;
 pub enum Notice {
     Menu(Instant, u64, Vec<Exception>, Option<Offer>),
     TrayUndo(&'static str),
+    ManagementUndo(crate::tray_session::control::Request, Offer),
     ManagementMenu(
         crate::tray_session::control::Request,
         Vec<Exception>,
@@ -73,6 +74,7 @@ struct NewWindow {
 enum Message {
     Menu(Instant, u64, bool),
     UndoLast(UndoTicket, Option<Selection>),
+    ManagementUndo(crate::tray_session::control::Request, UndoTicket, Selection),
     Exception(Exception),
     New(NewWindow),
     Gone(ObservedWindow),
@@ -553,6 +555,9 @@ impl State {
                 } else {
                     self.report(false);
                 }
+            }
+            Message::ManagementUndo(request, ticket, selection) => {
+                self.apply_management_undo(request, ticket, selection)
             }
             Message::UndoLast(ticket, selection) => {
                 let status = match self.undo_last(ticket, selection) {

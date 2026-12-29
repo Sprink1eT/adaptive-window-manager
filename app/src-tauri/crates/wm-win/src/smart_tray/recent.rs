@@ -26,6 +26,13 @@ impl Publisher {
 pub struct UndoTicket(Weak<Opening>);
 
 impl UndoTicket {
+    #[cfg(windows)]
+    pub(super) fn for_request(&self, request: &crate::tray_session::control::Request) -> bool {
+        self.0
+            .upgrade()
+            .is_some_and(|entry| request.matches_undo(&entry.summary))
+    }
+
     pub(super) fn matches(&self, receipt: &Weak<Opening>) -> bool {
         Weak::ptr_eq(&self.0, receipt)
     }

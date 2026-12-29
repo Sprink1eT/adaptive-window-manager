@@ -7,6 +7,20 @@ use std::{sync::atomic::Ordering, thread};
 
 const TOO_SMALL: &str = "建议低于应用的尺寸下限，未调整。";
 
+pub(super) enum RestoreError {
+    Skipped(&'static str),
+    Unconfirmed,
+}
+
+impl RestoreError {
+    pub(super) fn message(self) -> &'static str {
+        match self {
+            Self::Skipped(reason) => reason,
+            Self::Unconfirmed => "未确认完全恢复，已停止。",
+        }
+    }
+}
+
 enum Source<'a> {
     Manual,
     Smart((u64, u64, u64)),
@@ -302,7 +316,8 @@ impl State {
             self.discard_sample(instance);
             return Err("窗口已变化或状态不明，未覆盖当前布局。");
         }
-        self.restore_checked(instance, now, None)?;
+        self.restore_checked(instance, now, None)
+            .map_err(RestoreError::message)?;
         (self.notify)(Notice::Undone);
         Ok(())
     }
@@ -312,9 +327,10 @@ impl State {
         instance: ObservedWindow,
         now: Target,
         selection: Option<Selection>,
-    ) -> Result<(), &'static str> {
-        let runtime = self.watch.as_ref().ok_or("还没有可撤销的调整。")?;
-        let record = self.undo.get(&instance).ok_or("还没有可撤销的调整。")?;
+    ) -> Result<(), RestoreError> {
+        let missing = || RestoreError::Skipped("还没有可撤销的调整。");
+        let runtime = self.watch.as_ref().ok_or_else(missing)?;
+        let record = self.undo.get(&instance).ok_or_else(missing)?;
         let permit = Permit {
             runtime,
             instance,
@@ -341,11 +357,13 @@ impl State {
             }
             Effect::Skipped(_) => {
                 self.withdraw_hint(instance);
-                Err("未执行撤销。请确认当前窗口未改变，再试一次。")
+                Err(RestoreError::Skipped(
+                    "未执行撤销。请确认当前窗口未改变，再试一次。",
+                ))
             }
             _ => {
                 self.remove_undo(instance);
-                Err("未确认完全恢复，已停止。")
+                Err(RestoreError::Unconfirmed)
             }
         }
     }

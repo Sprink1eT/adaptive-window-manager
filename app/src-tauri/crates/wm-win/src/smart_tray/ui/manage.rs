@@ -256,3 +256,29 @@ pub(super) unsafe fn exceptions(
         }
     }
 }
+
+// 只有管理页仍在前台才弹出。关页和重载沿用例外菜单的撤销通道。
+pub(super) unsafe fn undo(hwnd: HWND, request: Request, (name, ticket): menu::undo::Offer) {
+    if let Err(error) = validate(&request) {
+        request.finish(error);
+        return;
+    }
+    let page = foreground();
+    if !request.can_open_undo(page) || !ticket.for_request(&request) {
+        request.finish("conflict");
+        return;
+    }
+    MENU.replace(Some(request.page()));
+    let picked = modal::show(Some(hwnd), || tray::choose_undo(hwnd, &name, page));
+    MENU.take();
+    if let Err(error) = validate(&request) {
+        request.finish(error);
+        return;
+    }
+    match picked {
+        None => request.finish("unavailable"),
+        Some(None) => request.finish("cancelled"),
+        Some(Some(Err(error))) => request.finish(error),
+        Some(Some(Ok(selection))) => send(|c| c.management_undo(request, ticket, selection)),
+    }
+}

@@ -223,6 +223,7 @@ unsafe fn update(hwnd: HWND, event: Notice) {
             let _ = DestroyWindow(hwnd);
         }
         _ if STOPPING.get() => {}
+        Notice::ManagementUndo(request, offer) => manage::undo(hwnd, request, offer),
         Notice::ManagementMenu(request, actions, at) => {
             manage::exceptions(hwnd, request, actions, at)
         }
