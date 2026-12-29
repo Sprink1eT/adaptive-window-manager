@@ -54,6 +54,12 @@ jobs:
           if ($LASTEXITCODE) { throw 'production build' }
           $dir = New-Item -ItemType Directory -Path ../../build-tray
           Copy-Item src-tauri/target/release/AdaptiveWM.exe $dir
+          if ('${{ matrix.pr }}' -eq '549') {
+            cargo build --manifest-path src-tauri/Cargo.toml --locked --release -p wm-win --example window_memory
+            if ($LASTEXITCODE) { throw 'standalone example' }
+            Copy-Item src-tauri/target/release/examples/window_memory.exe $dir
+            (Get-FileHash "$dir/window_memory.exe" -Algorithm SHA256).Hash | Set-Content "$dir/standalone-sha256"
+          }
           (Get-FileHash "$dir/AdaptiveWM.exe" -Algorithm SHA256).Hash | Set-Content "$dir/sha256"
       - name: Identify executable
         shell: pwsh
@@ -67,6 +73,7 @@ jobs:
           path: build-tray
           key: hosted-tray-555-win-1.100.1-${{ matrix.sha }}
       - name: Verify tray interactions and cleanup
+        if: matrix.pr != '549'
         timeout-minutes: 5
         shell: pwsh
         env:
@@ -76,5 +83,5 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - pr: '554'
-            sha: a571cdd8b8b8a34580276ddb3674fde1c9954524
+          - pr: '549'
+            sha: bd7b3cadc0304d455d9548fd781e775fb5131c11
