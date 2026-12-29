@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
-import { TauriIpcClient, type PauseOutcome, type TrayMode, type TrayRecent, type TrayPolicy, type ExclusionOutcome } from "./ipc/real";
+import { TauriIpcClient, type PauseOutcome, type TrayMode, type TrayRecent, type TrayGroups, type TrayPolicy, type ExclusionOutcome } from "./ipc/real";
 import { TrayStatus } from "./TrayStatus";
 import memoryFixture from "./ipc/fixtures/smart-tray-memory-v1.json";
 import scope from "./ipc/fixtures/smart-tray-scope-v1.json";
@@ -27,6 +27,8 @@ function source(mode: TrayMode, memory: TrayPolicy["memory"] = "off") {
   const notices = { refresh: () => {}, invalid: () => {} };
   return {
     notices, nextMode,
+    readTrayGroups: vi.fn(async (): Promise<TrayGroups | null> => ({ state: "off", revision: 1 })),
+    setTrayGroups: vi.fn<TauriIpcClient["setTrayGroups"]>(async () => "accepted" as const),
     readTrayRecent: vi.fn(async (): Promise<TrayRecent | null> => null),
     readTrayPolicy: vi.fn(async (): Promise<TrayPolicy | null> => ({ mode: await nextMode(), memory })),
     setTrayMemory: vi.fn(async (): Promise<PauseOutcome> => "settled"),
@@ -438,4 +440,70 @@ it("撤回提示和切页都丢弃旧结果，独立读取失败不影响暂停"
   expect(screen.getByText("暂停自动适配").getAttribute("aria-disabled")).toBe("false");
   expect(client.watchTrayMode).toHaveBeenCalledTimes(1);
   expect(client.setTrayGlobal).not.toHaveBeenCalled();
+});
+
+it("校验编组状态、有效修订号和受理回执，缺命令只回退原生入口", async () => {
+  const { read, write } = (await import("./ipc/fixtures/smart-tray-groups-v1.json")).default;
+  const api = new TauriIpcClient();
+  for (const { response } of read.cases) {
+    vi.mocked(invoke).mockResolvedValueOnce(response);
+    await expect(api.readTrayGroups()).resolves.toEqual(response);
+    expect(invoke).toHaveBeenLastCalledWith(read.command, { request: {} });
+  }
+  for (const value of read.invalid_responses) {
+    vi.mocked(invoke).mockResolvedValueOnce(value);
+    await expect(api.readTrayGroups()).rejects.toBeTruthy();
+  }
+  for (const { request, response } of write.cases) {
+    vi.mocked(invoke).mockResolvedValueOnce(response);
+    await expect(api.setTrayGroups(request)).resolves.toEqual(response.outcome);
+    expect(invoke).toHaveBeenLastCalledWith(write.command, { request });
+  }
+  for (const value of write.invalid_responses) {
+    vi.mocked(invoke).mockResolvedValueOnce(value);
+    await expect(api.setTrayGroups(write.cases[0].request)).rejects.toBeTruthy();
+  }
+  vi.mocked(invoke).mockRejectedValueOnce("Command get_smart_tray_groups not found");
+  await expect(api.readTrayGroups()).resolves.toBeNull();
+  vi.mocked(invoke).mockRejectedValueOnce("Command set_smart_tray_groups not found");
+  await expect(api.setTrayGroups(write.cases[0].request)).resolves.toBeNull();
+});
+
+it("编组只在可见时读取，受理不等于开启，旧回包不能重新启用关闭按钮", async () => {
+  const client = source("paused");
+  render(<TrayStatus client={client}/>);
+  await screen.findByText("自动适配已暂停");
+  expect(client.readTrayGroups).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "窗口编组" }));
+  const start = await screen.findByText("开启编组");
+  client.readTrayGroups.mockResolvedValueOnce({ state: "starting", revision: 2 });
+  fireEvent.click(start);
+  fireEvent.click(start);
+  await screen.findByText("正在开启…");
+  expect(client.setTrayGroups).toHaveBeenCalledTimes(1);
+  expect(client.setTrayGroups).toHaveBeenCalledWith({ enabled: true, revision: 1 });
+  expect(screen.queryByText(/Ctrl \+ Alt \+ G/)).toBeNull();
+  let stale!: (value: TrayGroups) => void;
+  client.readTrayGroups.mockReturnValueOnce(new Promise(resolve => { stale = resolve; }))
+    .mockResolvedValueOnce({ state: "on", revision: 7 })
+    .mockResolvedValueOnce({ state: "stopping", revision: 8 })
+    .mockResolvedValueOnce({ state: "conflict", revision: 11 });
+  await act(async () => client.notices.refresh());
+  await act(async () => client.notices.refresh());
+  expect(screen.getByText(/关闭会结束本次所有编组/)).toBeTruthy();
+  expect(screen.getByText(/Ctrl \+ Alt \+ G/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "关闭编组" }));
+  await screen.findByText("正在关闭…");
+  expect(client.setTrayGroups).toHaveBeenLastCalledWith({ enabled: false, revision: 7 });
+  await act(async () => stale({ state: "on", revision: 3 }));
+  expect(screen.queryByText("关闭编组")).toBeNull();
+  await act(async () => client.notices.refresh());
+  expect(screen.getByText("重新开启")).toBeTruthy();
+  client.setTrayGroups.mockResolvedValueOnce(null);
+  fireEvent.click(screen.getByText("重新开启"));
+  await screen.findByText("在原生面板管理编组");
+  expect(screen.queryByText("重新开启")).toBeNull();
+  expect(client.setTrayPaused).not.toHaveBeenCalled();
+  expect(client.setTrayGlobal).not.toHaveBeenCalled();
+  expect(client.watchTrayMode).toHaveBeenCalledTimes(1);
 });

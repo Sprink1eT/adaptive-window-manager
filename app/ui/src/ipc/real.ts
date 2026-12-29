@@ -113,6 +113,10 @@ export type TrayPolicy = {
   memory: "off" | "active" | "paused" | "unknown";
 };
 
+const groupStates = ["off", "starting", "on", "stopping", "conflict", "failed", "unavailable"] as const;
+export type TrayGroups = { state: typeof groupStates[number]; revision: number | null };
+export type GroupTarget = { enabled: boolean; revision: number };
+
 const recentOutcomes = ["none", "unchanged", "adjusted", "unconfirmed", "restored", "unavailable"] as const;
 export type TrayRecent = { outcome: typeof recentOutcomes[number]; recheckOriginal: boolean };
 
@@ -125,11 +129,11 @@ export class TauriIpcClient extends ContractEvents implements IpcClient {
     });
   }
 
-  // 仅明确未注册的新命令可降级到只读旧状态。异常响应和断线不能被视为旧版本。
-  private async optionalRead<T>(command: string, parse: (value: Record<string, unknown>) => T): Promise<T | null> {
+  // 只有明确缺少命令时才允许降级。异常响应和断线不能被视为旧版本。
+  private async optionalTray<T>(command: string, request: GroupTarget | null, parse: (value: Record<string, unknown>) => T): Promise<T | null> {
     let raw: unknown;
     try {
-      raw = await invoke(command, { request: {} });
+      raw = await invoke(command, { request: request ?? {} });
     } catch (error) {
       const parsed = toIpcError(error);
       if (error === `Command ${command} not found`
@@ -138,15 +142,35 @@ export class TauriIpcClient extends ContractEvents implements IpcClient {
     }
     try {
       const value = recordOf(raw, "response");
-      if (Object.keys(value).length !== 2) fail("response");
+      if (Object.keys(value).length !== (request ? 1 : 2)) fail("response");
       return parse(value);
     } catch {
       throw invalidResponseError();
     }
   }
 
+  readTrayGroups(): Promise<TrayGroups | null> {
+    return this.optionalTray("get_smart_tray_groups", null, value => {
+      const state = enumOf(value.state, "response.state", groupStates);
+      const revision = value.revision;
+      if (state === "unavailable") {
+        if (revision !== null) fail("response.revision");
+        return { state, revision: null };
+      }
+      if (typeof revision !== "number" || !Number.isInteger(revision) || revision < 1 || revision > 0xffffffff) {
+        fail("response.revision");
+      }
+      return { state, revision };
+    });
+  }
+
+  setTrayGroups({ enabled, revision }: GroupTarget) {
+    return this.optionalTray("set_smart_tray_groups", { enabled, revision }, value =>
+      enumOf(value.outcome, "response.outcome", ["accepted", "conflict", "unavailable"] as const));
+  }
+
   readTrayRecent(): Promise<TrayRecent | null> {
-    return this.optionalRead("get_smart_tray_recent", value => {
+    return this.optionalTray("get_smart_tray_recent", null, value => {
       const outcome = enumOf(value.outcome, "response.outcome", recentOutcomes);
       const recheckOriginal = value.recheckOriginal;
       if (typeof recheckOriginal !== "boolean" || (recheckOriginal && outcome !== "adjusted")) fail("response.recheckOriginal");
@@ -155,7 +179,7 @@ export class TauriIpcClient extends ContractEvents implements IpcClient {
   }
 
   readTrayPolicy(): Promise<TrayPolicy | null> {
-    return this.optionalRead("get_smart_tray_policy", value => {
+    return this.optionalTray("get_smart_tray_policy", null, value => {
       const mode = enumOf(value.mode, "response.mode", trayModes);
       const memory = enumOf(value.memory, "response.memory", ["off", "active", "paused", "unknown"] as const);
       if ((memory === "unknown") !== (mode === "unavailable")

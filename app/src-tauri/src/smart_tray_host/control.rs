@@ -20,9 +20,14 @@ const MEMORY: &str = "set_smart_tray_memory";
 const GLOBAL: &str = "set_smart_tray_global";
 const EXCLUSIONS: &str = "open_smart_tray_exclusions";
 const EXCEPTIONS: &str = "open_smart_tray_exceptions";
+const READ_GROUPS: &str = "get_smart_tray_groups";
+const GROUPS: &str = "set_smart_tray_groups";
 
 pub(super) fn handles(command: &str) -> bool {
-    matches!(command, PAUSE | MEMORY | GLOBAL | EXCEPTIONS | EXCLUSIONS)
+    matches!(
+        command,
+        PAUSE | MEMORY | GLOBAL | EXCEPTIONS | EXCLUSIONS | READ_GROUPS | GROUPS
+    )
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,12 +37,17 @@ enum Request {
     Memory(bool),
     Exceptions,
     Exclusions,
+    ReadGroups,
+    Groups { enabled: bool, revision: u32 },
 }
 
 impl Request {
     // 即便后台误用其他通道的回执，也不把内部字符串、应用名称或名单带到网页。
     fn response(self, outcome: &str) -> Value {
         let safe = match (self, outcome) {
+            (Self::ReadGroups, _) => return json!({"state":"unavailable","revision":null}),
+            (Self::Groups { .. }, "accepted" | "conflict") => outcome,
+            (Self::Groups { .. }, _) => "unavailable",
             (_, "cancelled" | "conflict" | "unavailable")
             | (Self::Pause(_) | Self::Global(_) | Self::Memory(_), "settled")
             | (Self::Exclusions, "excluded" | "restored" | "empty")
@@ -180,6 +190,16 @@ fn parse(caller: &str, command: &str, body: &InvokeBody) -> Result<Request, IpcE
         (PAUSE, 1) => flag("paused").map(Request::Pause),
         (MEMORY, 1) => flag("enabled").map(Request::Memory),
         (GLOBAL, 1) => flag("enabled").map(Request::Global),
+        (READ_GROUPS, 0) => Ok(Request::ReadGroups),
+        (GROUPS, 2) => Ok(Request::Groups {
+            enabled: flag("enabled")?,
+            revision: request
+                .get("revision")
+                .and_then(Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok())
+                .filter(|v| *v > 0)
+                .ok_or_else(invalid)?,
+        }),
         (EXCLUSIONS, 0) => Ok(Request::Exclusions),
         (EXCEPTIONS, 0) => Ok(Request::Exceptions),
         _ => Err(invalid()),
@@ -201,11 +221,20 @@ pub(super) fn dispatch(invoke: Invoke<tauri::Wry>) -> bool {
         }
     };
     let Some(live) = current(&view.resources_table()).filter(|v| v.load(Ordering::Acquire)) else {
-        invoke.resolver.resolve(json!({"outcome":"unavailable"}));
+        invoke.resolver.resolve(request.response("unavailable"));
         return true;
     };
     let reader = view.state::<Reader>();
     let submitted = match request {
+        Request::ReadGroups => {
+            let data = match reader.groups() {
+                Some((state, revision)) => json!({"state":state,"revision":revision}),
+                None => request.response("unavailable"),
+            };
+            invoke.resolver.resolve(data);
+            return true;
+        }
+        Request::Groups { enabled, revision } => reader.request_groups(enabled, revision, live),
         Request::Pause(paused) => reader.request_pause(paused, live),
         Request::Memory(enabled) => reader.request_memory(enabled, live),
         Request::Global(enabled) => reader.request_global(enabled, live),
@@ -232,6 +261,40 @@ pub(super) fn dispatch(invoke: Invoke<tauri::Wry>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn group_commands_require_the_main_page_and_an_exact_target() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../ui/src/ipc/fixtures/smart-tray-groups-v1.json"
+        ))
+        .unwrap();
+        for (spec, name) in [(&fixture["read"], READ_GROUPS), (&fixture["write"], GROUPS)] {
+            assert_eq!(spec["command"], name);
+            assert!(handles(name));
+            let body = |v: &Value| InvokeBody::Json(json!({"request":v}));
+            for case in spec["cases"].as_array().unwrap() {
+                let req = body(&case["request"]);
+                assert!(parse("auto-fit-toast", name, &req).is_err());
+                let parsed = parse("main", name, &req).unwrap();
+                if let Request::Groups { enabled, revision } = parsed {
+                    assert_eq!(
+                        case["request"],
+                        json!({"enabled":enabled,"revision":revision})
+                    );
+                    assert_eq!(
+                        parsed.response(case["response"]["outcome"].as_str().unwrap()),
+                        case["response"]
+                    );
+                    assert_eq!(parsed.response("settled"), json!({"outcome":"unavailable"}));
+                } else {
+                    assert_eq!(parsed, Request::ReadGroups);
+                }
+            }
+            for bad in spec["invalid_requests"].as_array().unwrap() {
+                assert!(parse("main", name, &body(bad)).is_err());
+            }
+        }
+    }
 
     #[test]
     fn pause_rejects_wrong_caller_before_payload_and_accepts_only_a_boolean() {

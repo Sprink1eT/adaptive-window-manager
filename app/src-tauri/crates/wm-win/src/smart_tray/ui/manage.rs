@@ -1,6 +1,10 @@
 //! 仅从本进程会话取请求。伪造唤醒消息或重复唤醒不能构造、改写或重复执行动作。
 use super::*;
-use crate::tray_session::control::{Action, Request, Route};
+use crate::tray_session::{
+    control::{groups::GroupState, Action, Request, Route},
+    Invalidate,
+};
+type Link = (Route, Invalidate);
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
@@ -12,7 +16,7 @@ const _: () = assert!(WAKE != UPDATE && WAKE != tray::CALLBACK && WAKE != groups
 thread_local! {
     static MENU: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
     static PROMPT: RefCell<Option<(HWND, Arc<AtomicBool>)>> = const { RefCell::new(None) };
-    static ROUTE: RefCell<Option<Route>> = const { RefCell::new(None) };
+    static ROUTE: RefCell<Option<Link>> = const { RefCell::new(None) };
 }
 
 pub(super) struct Connection;
@@ -24,17 +28,25 @@ impl Drop for Connection {
 }
 
 pub(super) fn disconnect() {
-    if let Some(route) = ROUTE.take() {
+    if let Some((route, _)) = ROUTE.take() {
         route.disconnect();
     }
 }
 
-pub(super) fn connect(route: Route, ctrl: &Controller, raw: usize) -> Connection {
-    route.attach(ctrl.counter(), move || unsafe {
+pub(super) fn connect(link: Link, ctrl: &Controller, raw: usize) -> Connection {
+    link.0.attach(ctrl.counter(), move || unsafe {
         PostMessageW(HWND(raw as _), WAKE, WPARAM(0), LPARAM(0)).is_ok()
     });
-    ROUTE.replace(Some(route));
+    ROUTE.replace(Some(link));
     Connection
+}
+
+pub(super) fn group_changed(state: GroupState) {
+    if let Some((route, invalidate)) = ROUTE.with_borrow(Clone::clone) {
+        if route.publish_group(state) {
+            invalidate();
+        }
+    }
 }
 
 fn validate(request: &Request) -> Result<(), &'static str> {
@@ -144,9 +156,26 @@ pub(super) unsafe fn receive(hwnd: HWND) {
     if !QUESTION.get() && !REBUILDING.get() {
         drain_notices(hwnd);
     }
-    let Some(mut request) = ROUTE.with_borrow(|slot| slot.as_ref()?.take()) else {
+    let Some((route, _)) = ROUTE.with_borrow(Clone::clone) else {
         return;
     };
+    let Some(mut request) = route.take() else {
+        return;
+    };
+    // 编组和原生按钮共用消息线程。核对到执行间不让出控制，不向适配引擎发命令。
+    if let Action::Groups { enabled, revision } = request.action {
+        let result = validate(&request).and_then(|_| route.group_change(enabled, revision));
+        match result {
+            Ok(change) => {
+                if change {
+                    groups::set_enabled(hwnd, enabled);
+                }
+                request.finish("accepted");
+            }
+            Err(outcome) => request.finish(outcome),
+        }
+        return;
+    }
     // 跨原生确认不持有控制器、路由锁或 RefCell 借用。
     match confirm(hwnd, &mut request) {
         Ok(()) => send(|c| c.manage(request, None)),

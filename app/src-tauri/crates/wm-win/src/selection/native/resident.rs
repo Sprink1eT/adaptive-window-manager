@@ -83,8 +83,8 @@ fn worker(
     };
     // 固定入口一经注册就可能收键，首批也要覆盖注册期间的暂停与恢复。
     let epoch = permission();
-    let result = if let Ok(control) = register(&mut receiver, &mut keys, targets.is_some(), control)
-    {
+    let registered = register(&mut receiver, &mut keys, targets.is_some(), control);
+    let result = registered.and_then(|control| {
         let host = Host {
             permission,
             epoch,
@@ -130,9 +130,7 @@ fn worker(
         } else {
             result
         }
-    } else {
-        Err(Error::Rejected(Notice::PartialKeys))
-    };
+    });
     let clean = unregister(&mut receiver, keys);
     finish::worker(result, clean, &mut notice, stop)
 }

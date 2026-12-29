@@ -1,5 +1,7 @@
 //! 单个本地请求槽。系统消息只负责唤醒，不携带动作、地址或确认结果。
+pub(crate) mod groups;
 use super::{Mode, Reader};
+use groups::GroupState;
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
     mpsc, Arc, Mutex,
@@ -13,6 +15,7 @@ struct Binding {
     connected: Arc<AtomicBool>,
     wake: Box<dyn Fn() -> bool + Send>,
     slot: Option<Request>,
+    groups: Option<(GroupState, u32)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,6 +29,7 @@ pub(crate) enum Action {
     Revoke,
     Exceptions,
     Exclusions,
+    Groups { enabled: bool, revision: u32 },
 }
 
 impl Action {
@@ -134,6 +138,7 @@ impl Route {
             wake: Box::new(wake),
             connected: Arc::new(AtomicBool::new(true)),
             slot: None,
+            groups: Some((GroupState::Off, 1)),
         });
     }
 

@@ -1,5 +1,6 @@
 //! 编组只在主动开启时使用独立会话。权限和自动适配分开，不借用试调或已保存的许可。
 use super::*;
+use crate::tray_session::control::groups::GroupState;
 use crate::{
     hotkey::{HotkeyLogEntry, HotkeyLogger},
     selection::native::{run_groups, Error, GroupControl},
@@ -28,7 +29,7 @@ impl HotkeyLogger for Quiet {
 
 enum Notice {
     Ready,
-    Ended(&'static str),
+    Ended(GroupState, &'static str),
 }
 
 struct Session {
@@ -41,12 +42,15 @@ thread_local! {
     static SESSION:RefCell<Option<Session>>=const{RefCell::new(None)};
 }
 
-fn serve(stop: Arc<AtomicBool>, notify: &impl Fn(Notice)) -> Result<(), &'static str> {
+fn serve(
+    stop: Arc<AtomicBool>,
+    notify: &impl Fn(Notice),
+) -> Result<(), (GroupState, &'static str)> {
     let root = std::env::var_os("LOCALAPPDATA")
         .map(std::path::PathBuf::from)
         .filter(|p| p.is_absolute())
-        .ok_or(FAILED)?;
-    let apps = target::exclusions(&root)?;
+        .ok_or((GroupState::Failed, FAILED))?;
+    let apps = target::exclusions(&root).map_err(|error| (GroupState::Failed, error))?;
     let stopped = || stop.load(Ordering::Acquire);
     let control = GroupControl {
         initial: Default::default(),
@@ -59,8 +63,11 @@ fn serve(stop: Arc<AtomicBool>, notify: &impl Fn(Notice)) -> Result<(), &'static
         return Ok(());
     }
     run_groups(&apps, control, |_| notify(Notice::Ready), stopped).map_err(|e| match e {
-        Error::Rejected(_) => "Ctrl + Alt + G 已被占用，编组未开启。",
-        _ => FAILED,
+        Error::Rejected(wm_core::selection::Notice::PartialKeys) => (
+            GroupState::Conflict,
+            "Ctrl + Alt + G 已被占用，编组未开启。",
+        ),
+        _ => (GroupState::Failed, FAILED),
     })
 }
 
@@ -79,8 +86,10 @@ fn start(hwnd: HWND) -> Result<Session, &'static str> {
                     }
                 }
             };
-            let result = serve(flag, &notify);
-            notify(Notice::Ended(result.err().unwrap_or(CLOSED)));
+            let (state, status) = serve(flag, &notify)
+                .err()
+                .unwrap_or((GroupState::Off, CLOSED));
+            notify(Notice::Ended(state, status));
         })
         .map_err(|_| FAILED)?;
     Ok(Session {
@@ -106,7 +115,8 @@ pub(super) fn finish() {
     }
 }
 
-unsafe fn display(hwnd: HWND, status: &str, label: &str, enabled: bool) {
+unsafe fn display(hwnd: HWND, state: GroupState, status: &str, label: &str, enabled: bool) {
+    manage::group_changed(state);
     text(hwnd, STATUS_ID, status);
     text(hwnd, SWITCH, label);
     if let Ok(button) = GetDlgItem(hwnd, SWITCH) {
@@ -115,16 +125,31 @@ unsafe fn display(hwnd: HWND, status: &str, label: &str, enabled: bool) {
 }
 
 pub(super) unsafe fn toggle(hwnd: HWND) {
-    if stop() {
-        display(hwnd, "正在结束编组…", "正在关闭", false);
+    set_enabled(hwnd, SESSION.with_borrow(Option::is_none));
+}
+
+pub(super) unsafe fn set_enabled(hwnd: HWND, enabled: bool) {
+    if !enabled {
+        if stop() {
+            display(
+                hwnd,
+                GroupState::Stopping,
+                "正在结束编组…",
+                "正在关闭",
+                false,
+            );
+        }
+        return;
+    }
+    if SESSION.with_borrow(Option::is_some) {
         return;
     }
     match start(hwnd) {
         Ok(s) => {
             SESSION.replace(Some(s));
-            display(hwnd, "正在开启…", "关闭编组", true);
+            display(hwnd, GroupState::Starting, "正在开启…", "关闭编组", true);
         }
-        Err(e) => display(hwnd, e, "开启编组", true),
+        Err(e) => display(hwnd, GroupState::Failed, e, "开启编组", true),
     }
 }
 
@@ -136,12 +161,18 @@ pub(super) unsafe fn update(hwnd: HWND) {
                 if SESSION
                     .with_borrow(|s| s.as_ref().is_some_and(|s| !s.stop.load(Ordering::Acquire)))
                 {
-                    display(hwnd, "已开启  ·  Ctrl + Alt + G 开始选窗", "关闭编组", true);
+                    display(
+                        hwnd,
+                        GroupState::On,
+                        "已开启  ·  Ctrl + Alt + G 开始选窗",
+                        "关闭编组",
+                        true,
+                    );
                 }
             }
-            Notice::Ended(status) => {
+            Notice::Ended(state, status) => {
                 finish();
-                display(hwnd, status, "开启编组", true);
+                display(hwnd, state, status, "开启编组", true);
             }
         }
     }

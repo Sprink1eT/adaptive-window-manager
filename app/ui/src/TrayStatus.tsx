@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { TrayManagement } from "./TrayManagement";
 import { TrayIcon } from "./TrayIcon";
-import type { TauriIpcClient, TrayMode, TrayPolicy } from "./ipc/real";
+import type { GroupTarget, TauriIpcClient, TrayMode, TrayPolicy } from "./ipc/real";
 
 const messages = {
   pending: ["正在读取", "正在核对本次运行的适配范围。"],
@@ -14,7 +14,7 @@ const messages = {
 };
 
 type Action = "pause" | "global" | "exceptions" | "memory" | "exclusions";
-type Source = Pick<TauriIpcClient, "readTrayRecent" | "readTrayMode" | "watchTrayMode" | "readTrayPolicy" | "setTrayPaused"
+type Source = Pick<TauriIpcClient, "readTrayGroups" | "setTrayGroups" | "readTrayRecent" | "readTrayMode" | "watchTrayMode" | "readTrayPolicy" | "setTrayPaused"
   | "setTrayGlobal" | "openTrayExceptions" | "setTrayMemory" | "openTrayExclusions">;
 type Shown = { client: Source; attempt: number; mode: TrayMode; memory: TrayPolicy["memory"] | "legacy" };
 const feedback = {
@@ -61,11 +61,15 @@ export function TrayStatus({ client }: { client: Source }) {
   const [busy, setBusy] = useState(false);
   const [readOnly, setReadOnly] = useState(false);
   const [notice, setNotice] = useState("");
-  const submit = useRef<((shown: Shown, action: Action) => void) | null>(null);
+  const [groupNotice, setGroupNotice] = useState("");
+  const [missingGroups, setMissingGroups] = useState(false);
+  const submit = useRef<((shown: Shown, action: Action | GroupTarget) => void) | null>(null);
 
   useEffect(() => {
     setPolicy(null);
     setBusy(false);
+    setGroupNotice("");
+    setMissingGroups(false);
     setReadOnly(false);
     setNotice("");
     let active = true;
@@ -83,6 +87,7 @@ export function TrayStatus({ client }: { client: Source }) {
       stop?.();
       setBusy(false);
       setNotice("");
+      setGroupNotice("");
       setReadOnly(false);
       setControls(["reconnect"]);
       setPolicy({ client, attempt, mode: "unavailable", memory: "unknown" });
@@ -118,10 +123,22 @@ export function TrayStatus({ client }: { client: Source }) {
     };
     submit.current = async (shown, action) => {
       if (!active || blocked || writing || document.hidden || shown !== trusted) return;
-      if (!controlsFor(shown, blocked).includes(action)) return;
+      if (shown.mode === "unavailable" || shown.memory === "legacy") return;
+      if (typeof action === "string" && !controlsFor(shown, blocked).includes(action)) return;
       writing = true;
       setBusy(true);
       setNotice("");
+      setGroupNotice("");
+      // 同一文档、同一操作槽。编组不改变适配授权，受理也不能当作已就绪。
+      if (typeof action !== "string") {
+        const result = await client.setTrayGroups(action).catch(() => "unavailable" as const);
+        if (!active) return;
+        if (result === null) setMissingGroups(true);
+        else if (result !== "accepted") setGroupNotice(feedback[result]);
+        writing = false;
+        void refresh();
+        return;
+      }
       try {
         const result = action === "exclusions" ? await client.openTrayExclusions()
           : action === "exceptions" ? await client.openTrayExceptions()
@@ -148,7 +165,10 @@ export function TrayStatus({ client }: { client: Source }) {
       void refresh();
     };
     void client.watchTrayMode(() => {
-      if (active && !writing) setNotice("");
+      if (active && !writing) {
+        setNotice("");
+        setGroupNotice("");
+      }
       void refresh();
     }, disconnect).then((off) => {
       if (!active) return off();
@@ -192,7 +212,9 @@ export function TrayStatus({ client }: { client: Source }) {
   return <TrayManagement
     mode={mode} title={title} hint={hint} scope={kicker} checking={checking}
     notice={busy && mode !== "pending" ? "正在核对…" : notice}
-    recent={{ client, policy }}
+    source={{ client, policy }}
+    groups={{ notice: groupNotice, missing: missingGroups, disabled: checking || readOnly,
+      change: target => { if (policy) submit.current?.(policy, target); } }}
     remembered={policy?.memory === "active" || policy?.memory === "paused"}
     actions={{
       status: button("reconnect") ?? button("pause"),

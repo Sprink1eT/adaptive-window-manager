@@ -1,4 +1,4 @@
-//! 每个引擎会话一对端点。只共享策略和匿名结论，不保留应用、窗口或原生文案。
+//! 每个引擎会话一对端点。只共享策略、编组状态和匿名结论，不保留应用、窗口或原生文案。
 use std::sync::{Arc, Mutex};
 
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
@@ -47,14 +47,16 @@ pub struct Reader {
 
 type SharedPolicy = Arc<Mutex<Option<(Mode, bool)>>>;
 
+pub(crate) type Invalidate = Arc<dyn Fn() + Send + Sync>;
+
 pub struct Publisher {
     pub(crate) route: Route,
     mode: SharedPolicy,
-    invalidate: Box<dyn Fn() + Send>,
+    pub(crate) invalidate: Invalidate,
     latest: assessment::Latest,
 }
 
-pub fn channel(invalidate: impl Fn() + Send + 'static) -> (Reader, Publisher) {
+pub fn channel(invalidate: impl Fn() + Send + Sync + 'static) -> (Reader, Publisher) {
     let mode = Arc::new(Mutex::new(None));
     let route = Route::default();
     let latest = assessment::Latest::default();
@@ -68,7 +70,7 @@ pub fn channel(invalidate: impl Fn() + Send + 'static) -> (Reader, Publisher) {
         Publisher {
             route,
             mode,
-            invalidate: Box::new(invalidate),
+            invalidate: Arc::new(invalidate),
             latest,
         },
     )

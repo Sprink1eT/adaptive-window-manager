@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import type { TauriIpcClient, TrayMode, TrayRecent } from "./ipc/real";
+import type { GroupTarget, TauriIpcClient, TrayGroups, TrayMode, TrayRecent } from "./ipc/real";
 import { setThemeMode, type ThemeMode } from "./theme";
 import { TrayIcon, TrayMark, type TraySymbol } from "./TrayIcon";
 import "./tray-status.css";
@@ -22,18 +22,63 @@ function Row({ icon, name, detail, children }: {
   </div>;
 }
 
-function NativeGuide({ page }: { page: "keys" | "groups" }) {
+function KeyGuide() {
   return <>
-    <h1>{pages[page]}</h1>
+    <h1>{pages.keys}</h1>
     <Row icon="panel" name="打开原生面板" detail={panelPath}/>
-    {page === "groups" ? <>
-      <Row icon="groups" name="本次开启编组" detail="在「窗口编组」中选「开启编组」。退出适窗后，本次编组结束。"/>
-      <Row icon="keys" name="选择窗口" detail="回到第一扇窗口，按 Ctrl + Alt + G。点击或用 Alt + Tab 加选，按 Enter 成组或 Esc 取消。"/>
-      <Row icon="next" name="切换与移出" detail="点击窗边便签切换，右键便签移出窗口或解散编组。暂停适配不会结束编组。"/>
+    <Row icon="keys" name="查看或修改快捷键" detail="在「快捷键」中选择数字行、字母区或自定义组合，点「保存并启用」。"/>
+    <Row icon="fit" name="试调当前窗" detail="先切回目标窗口，再按对应快捷键。只想试一次时，无需开启全局适配。"/>
+    <Row icon="undo" name="撤销本窗" detail={undoPath}/>
+  </>;
+}
+
+const groupLabels = {
+  off: ["编组未开启", "开启后自行选窗，退出适窗时结束。", "开启编组"],
+  starting: ["正在开启…", "正在准备选窗快捷键。", "请稍候"],
+  on: ["编组已开启", "关闭会结束本次所有编组。", "关闭编组"],
+  stopping: ["正在关闭…", "正在结束本次编组。", "请稍候"],
+  conflict: ["编组快捷键被占用", "请先释放快捷键，再重新开启。", "重新开启"],
+  failed: ["编组未能运行", "请检查隐私设置与快捷键。", "重新开启"],
+  unavailable: ["暂时无法读取", panelPath, ""],
+  legacy: ["在原生面板管理编组", panelPath + "进入「窗口编组」。", ""],
+  pending: ["正在核对…", "正在读取本次编组状态。", "请稍候"],
+};
+
+function GroupPage({ source: { client, policy }, groups }: Pick<ManagementProps, "source" | "groups">) {
+  const [reply, setReply] = useState<{ policy: object; value: TrayGroups | null }>();
+  useEffect(() => {
+    if (!policy || policy.mode === "unavailable" || policy.memory === "legacy" || groups.missing || document.hidden) return;
+    let current = true;
+    const accept = (value: TrayGroups | null) => {
+      if (current && !document.hidden) setReply({ policy, value });
+    };
+    void client.readTrayGroups().then(accept, () => accept({ state: "unavailable", revision: null }));
+    return () => { current = false; };
+  }, [client, policy, groups.missing]);
+  const result = reply?.policy === policy ? reply.value : undefined;
+  const state = !policy ? "pending" : policy.mode === "unavailable" ? "unavailable"
+    : policy.memory === "legacy" || groups.missing || result === null ? "legacy" : result?.state ?? "pending";
+  const [label, detail, action] = groupLabels[state];
+  const disabled = groups.disabled || !result?.revision || state === "starting" || state === "stopping";
+  return <>
+    <h1>{pages.groups}</h1>
+    <div className="tray-row">
+      <TrayIcon name="groups"/>
+      <div role="status" aria-busy={state === "pending"}>
+        <strong>{label}</strong><p>{detail}</p>
+      </div>
+      {action && <button className="tray-action" type="button" aria-disabled={disabled}
+        onClick={() => {
+          if (!disabled && result?.revision) groups.change({ enabled: state !== "on", revision: result.revision });
+        }}>{action}</button>}
+    </div>
+    {state !== "pending" && state !== "unavailable" && groups.notice && <div className="tray-notice" role="status">{groups.notice}</div>}
+    {state === "on" ? <>
+      <Row icon="keys" name="开始选窗" detail="回到第一个窗口，按 Ctrl + Alt + G。"/>
+      <Row icon="next" name="添加与切换" detail="点击或用 Alt + Tab 加选，按 Enter 成组或 Esc 取消。点窗边便签切换，右键可移出或解散。"/>
     </> : <>
-      <Row icon="keys" name="查看或修改快捷键" detail="在「快捷键」中选择数字行、字母区或自定义组合，点「保存并启用」。"/>
-      <Row icon="fit" name="试调当前窗" detail="先切回目标窗口，再按对应快捷键。只想试一次时，无需开启全局适配。"/>
-      <Row icon="undo" name="撤销本窗" detail={undoPath}/>
+      <Row icon="panel" name="用便签切换窗口" detail="把常用窗口编在一起，点窗边便签就能切换。"/>
+      <Row icon="pause" name="独立于自动适配" detail="暂停自动适配不会结束编组。"/>
     </>}
   </>;
 }
@@ -62,12 +107,12 @@ const recentLabels = {
   pending: ["正在读取评估结果", "正在核对本次运行的记录。"],
 };
 
-type RecentSource = {
-  client: Pick<TauriIpcClient, "readTrayRecent">;
+type PageSource = {
+  client: Pick<TauriIpcClient, "readTrayRecent" | "readTrayGroups">;
   policy: { mode: TrayMode; memory: string } | null;
 };
 
-function Recent({ client, policy }: RecentSource) {
+function Recent({ client, policy }: PageSource) {
   if (!policy) return <RecentCard result="pending"/>;
   if (policy.mode === "unavailable") return <RecentCard result="unavailable"/>;
   if (policy.memory === "legacy") return <RecentCard result="legacy"/>;
@@ -75,7 +120,7 @@ function Recent({ client, policy }: RecentSource) {
 }
 
 // 一次有效状态读取对应一个独立快照。隐藏、失联或换页即卸载，结果不会解锁任何操作。
-function RecentRead({ client, policy }: RecentSource & { policy: object }) {
+function RecentRead({ client, policy }: PageSource & { policy: object }) {
   const [answer, setAnswer] = useState<{ policy: object; value: TrayRecent | null }>();
   useEffect(() => {
     if (document.hidden) return;
@@ -109,7 +154,8 @@ function RecentCard({ result, recheck }: { result: keyof typeof recentLabels; re
 }
 
 interface ManagementProps {
-  recent: RecentSource;
+  source: PageSource;
+  groups: { disabled: boolean; missing: boolean; notice: string; change(target: GroupTarget): void };
   mode: TrayMode | "pending";
   title: string;
   hint: string;
@@ -153,7 +199,7 @@ function FitOptions({ mode, remembered, actions }: Pick<ManagementProps, "mode" 
 }
 
 // 操作由 TrayStatus 按可信快照提供。页面切换只改视图，不重新连接，不复制授权状态。
-export function TrayManagement({ recent, mode, title, hint, scope, remembered, checking, notice, actions }: ManagementProps) {
+export function TrayManagement({ source, groups, mode, title, hint, scope, remembered, checking, notice, actions }: ManagementProps) {
   const [page, setPage] = useState<Page>("home");
   const main = useRef<HTMLElement>(null);
   const home = page === "home";
@@ -188,7 +234,7 @@ export function TrayManagement({ recent, mode, title, hint, scope, remembered, c
         </header>
         <div className="tray-notice" aria-live="polite">{notice}</div>
         {home ? <>
-          <Recent {...recent}/>
+          <Recent {...source}/>
           <section>
             <h2>常用操作</h2>
             {(actions.exceptions || actions.exclusions) && <Row icon="except" name="应用例外"
@@ -202,7 +248,8 @@ export function TrayManagement({ recent, mode, title, hint, scope, remembered, c
             </button>
           </section>
         </> : <FitOptions mode={mode} remembered={remembered} actions={actions}/>}
-      </> : page === "settings" ? <Settings/> : <NativeGuide page={page}/>}
+      </> : page === "settings" ? <Settings/> : page === "groups"
+        ? <GroupPage source={source} groups={groups}/> : <KeyGuide/>}
     </main>
   </div>;
 }

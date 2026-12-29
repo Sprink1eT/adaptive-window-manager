@@ -80,7 +80,9 @@ pub(super) unsafe fn open(
     let raw = hwnd.0 as usize;
     let (tx, rx) = mpsc::channel();
     RX.replace(Some(rx));
-    let route = publisher.as_ref().map(|session| session.route.clone());
+    let route = publisher
+        .as_ref()
+        .map(|session| (session.route.clone(), session.invalidate.clone()));
     let (ctrl, worker) = Controller::new(
         0,
         publisher.is_some(),

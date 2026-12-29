@@ -149,19 +149,20 @@ pub(super) fn register<'a>(
     active: &mut Vec<i32>,
     isolated: bool,
     control: Option<GroupControl<'a>>,
-) -> Result<Option<GroupControl<'a>>, ()> {
+) -> Result<Option<GroupControl<'a>>, Error> {
     for (index, chord) in chords(isolated).iter().enumerate() {
         let id = index as i32 + 1;
-        if keys
-            .register(
-                id,
-                chord.register_modifiers(false).into(),
-                chord.vk().into(),
-            )
-            .is_err()
-        {
-            return Err(());
-        }
+        keys.register(
+            id,
+            chord.register_modifiers(false).into(),
+            chord.vk().into(),
+        )
+        .map_err(|code| match code {
+            crate::hotkey::ERROR_HOTKEY_ALREADY_REGISTERED => {
+                Error::Rejected(super::Notice::PartialKeys)
+            }
+            _ => Error::Receiver,
+        })?;
         active.push(id);
     }
     Ok(control)
@@ -192,6 +193,7 @@ mod tests {
     #[derive(Default)]
     struct Fake {
         fail: i32,
+        error: Option<u32>,
         active: Vec<i32>,
         released: Vec<i32>,
     }
@@ -200,7 +202,7 @@ mod tests {
             assert_eq!(modifiers, 0x4003);
             assert_eq!(vk, [0x47, 0xbe, 0xbc][id as usize - 1]);
             if id == self.fail {
-                return Err(1409);
+                return Err(self.error.unwrap_or(1409));
             }
             self.active.push(id);
             Ok(())
@@ -218,6 +220,15 @@ mod tests {
         let mut keys = vec![];
         assert!(register(&mut Fake::default(), &mut keys, false, None).is_ok());
         assert_eq!(keys, [1]);
+        let mut other = Fake {
+            fail: 1,
+            error: Some(1400),
+            ..Fake::default()
+        };
+        assert!(matches!(
+            register(&mut other, &mut vec![], false, None),
+            Err(Error::Receiver)
+        ));
     }
 
     struct Log;
@@ -305,6 +316,12 @@ mod tests {
             };
             let registered = register(&mut fake, &mut keys, true, Some(control));
             assert_eq!(registered.is_ok(), fail == 4);
+            if fail != 4 {
+                assert!(matches!(
+                    registered,
+                    Err(Error::Rejected(super::super::Notice::PartialKeys))
+                ));
+            }
             let request = GroupCommand::Snapshot(mpsc::channel().0);
             assert_eq!(tx.send(request).is_ok(), fail == 4);
             assert_eq!(fake.active, (1..fail).collect::<Vec<_>>());

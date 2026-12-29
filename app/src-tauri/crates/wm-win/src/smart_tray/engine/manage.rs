@@ -85,7 +85,9 @@ impl State {
         self.check(request)?;
         match request.action {
             Action::Check => return Ok(()),
-            Action::Exceptions | Action::Exclusions => return Err("conflict"),
+            Action::Exceptions | Action::Exclusions | Action::Groups { .. } => {
+                return Err("conflict")
+            }
             Action::Grant => {
                 self.memory.ready()?;
                 self.start().map_err(|_| "unavailable")?;
