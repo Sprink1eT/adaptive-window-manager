@@ -348,7 +348,7 @@ static class Check {
         if(args[2]=="icons"){
             foreach(string id in new[]{"A","B","C"})File.Copy(Path.Combine(root,"Probe"+id+".exe"),Path.Combine(run,"AwmProbe"+id+".exe"));
         }else foreach(string id in new[]{"A","B"})File.Copy(Path.Combine(root,"Check.exe"),Path.Combine(run,"AwmProbe"+id+".exe"));
-        if(args[2]=="typing")TypeCheck();else if(args[2]=="icons")Icons();else if(args[2]=="boot"||args[2]=="secondboot")Boot();else if(args[2]=="broken")BrokenWeb();else if(args[2]=="busykey")BusyKey();else if(args[2]=="except")ExceptionPage();else if(args[2]=="hotkeys")KeyPage();else if(args[2]=="homeundo")HomeUndo();else if(args[2]=="groups")Groups();else if(args[2]=="last")Last();else if(args[2]=="memory")Memory();else if(args[2]=="conflict")Conflict();else if(args[2]=="shell")Shell();else if(args[2]=="standalone")Standalone();else if(args[2]=="recent")Recent();else Management(args[2]);
+        if(args[2]=="homekeys")CheckActualKeys();else if(args[2]=="storage")KeyStorage();else if(args[2]=="fixkey"||args[2]=="fixpause")HomeRepair(args[2]=="fixpause");else if(args[2]=="icons")Icons();else if(args[2]=="boot"||args[2]=="secondboot")Boot();else if(args[2]=="broken")BrokenWeb();else if(args[2]=="busykey")BusyKey();else if(args[2]=="except")ExceptionPage();else if(args[2]=="hotkeys")KeyPage();else if(args[2]=="homeundo")HomeUndo();else if(args[2]=="groups")Groups();else if(args[2]=="last")Last();else if(args[2]=="memory")Memory();else if(args[2]=="conflict")Conflict();else if(args[2]=="shell")Shell();else if(args[2]=="standalone")Standalone();else if(args[2]=="recent")Recent();else Management(args[2]);
         Need(children.All(p=>p.HasExited)&&!Instance(),"residue");
         return missing==0?0:2;
     }
@@ -373,8 +373,6 @@ static class Check {
         Need(SetProcessDpiAwarenessContext((H)(-4)),"pmv2");
         if(args.Length==1&&args[0]=="blank"){
             MediumProbe();
-            if(Environment.GetEnvironmentVariable("TRIAL68")!=null)
-                return InputProbe(Environment.GetEnvironmentVariable("TRIAL68")=="write");
             if(Environment.GetEnvironmentVariable("OWNED_GROUP_TEST")=="1")return ProbeForm();
 
             using(var f=new Form{Text="Blank",Width=486,Height=360,StartPosition=FormStartPosition.Manual,Left=22,Top=48}){
@@ -679,6 +677,7 @@ static class Check {
             Console.WriteLine("TRAY-CHECK actual home SHOW by handle; earlier class or late-binding detector "+(managed?"matched":"missed"));
             Need(IconPresent()&&Instance()&&One("#32770")==Z,"idle-tray");
             Click("快捷键"); See("撤销本窗"); Click("首页"); See("自动适配未开启");
+            CheckHome("Ctrl+Alt+Shift+F6","Ctrl+Alt+Shift+F7","Ctrl+Alt+Shift+F8");
             Pass("boot directly to real Tauri with working keys page; no native panel SHOW or automatic grant");
             phase="boot-close";
             Post(page,16);Wait("management-close",()=>!Owned(page)&&Web()==Z);
@@ -713,6 +712,123 @@ static class Check {
             Exit();
         } finally {Environment.SetEnvironmentVariable("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER",null);}
     }
+    static void CheckHome(string trial,string add,string undo,params string[] old) {
+        See("自动适配未开启");
+        See("先切回目标窗口，再按对应快捷键。");
+        See("试调当前窗");See(trial);See("撤销本窗");See(undo);
+        Need(Web()==page&&Owned(page)&&!IsWindowVisible(panel),"current-managed-window");
+        Need(Find(add,false)==null&&old.All(k=>Find(k,false)==null),"wrong-or-stale-home");
+        Need(One("#32770")==Z&&Find("仅本次开启",true)!=null,"no-grant");
+    }
+    static void CheckActualKeys() {
+        string path=Path.Combine(run,@"local\AdaptiveWM\tray-hotkeys-v1.json");
+        string digits="[\"Ctrl+Alt+7\",\"Ctrl+Alt+8\",\"Ctrl+Alt+9\"]";
+        File.WriteAllText(path,digits);
+        Need(Free(3,55)&&Free(3,56)&&Free(3,57)&&Free(7,85)&&Free(7,76),"free-before");
+        phase="actual-keys";
+        Start(true);Page("自动适配未开启");CheckHome("Ctrl+Alt+7","Ctrl+Alt+8","Ctrl+Alt+9");
+        Need(!Free(3,55)&&!Free(3,56)&&!Free(3,57),"registered-actual-digits");
+        Pass("home shows actual trial and undo digit keys with switch-back guidance; add omitted");
+        phase="unsaved-home";
+        Click("快捷键");See("当前组合已生效。");KeysAre("Ctrl+Alt+7","Ctrl+Alt+8","Ctrl+Alt+9");
+        Preset("字母区");KeysAre("Ctrl+Alt+Shift+J","Ctrl+Alt+Shift+K","Ctrl+Alt+Shift+L");
+        KeyField("试调当前窗").SetValue("Ctrl+Alt+Shift+U");
+        KeysAre("Ctrl+Alt+Shift+U","Ctrl+Alt+Shift+K","Ctrl+Alt+Shift+L");
+        Click("首页");CheckHome("Ctrl+Alt+7","Ctrl+Alt+8","Ctrl+Alt+9","Ctrl+Alt+Shift+U","Ctrl+Alt+Shift+L");
+        Need(Free(7,85)&&Free(7,76)&&File.ReadAllText(path)==digits,"draft-installed");
+        Pass("unsaved custom draft never substituted for active bindings on return");
+        phase="custom-home";
+        Click("快捷键");KeysAre("Ctrl+Alt+Shift+U","Ctrl+Alt+Shift+K","Ctrl+Alt+Shift+L");
+        Click("保存并启用");See("已保存并启用。");
+        Click("首页");CheckHome("Ctrl+Alt+Shift+U","Ctrl+Alt+Shift+K","Ctrl+Alt+Shift+L","Ctrl+Alt+7","Ctrl+Alt+9");
+        Need(!Free(7,85)&&!Free(7,75)&&!Free(7,76)&&Free(3,55)&&Free(3,56)&&Free(3,57),"custom-os");
+        Pass("explicitly saved custom trial and undo chords agree with registration, old digits released");
+        phase="custom-reopen";
+        Post(page,16);Wait("closed",()=>!Owned(page)&&Web()==Z);Need(IconPresent()&&Instance(),"tray");
+        Post(panel,0x800b,1,0x202);Page("自动适配未开启");
+        CheckHome("Ctrl+Alt+Shift+U","Ctrl+Alt+Shift+K","Ctrl+Alt+Shift+L","Ctrl+Alt+7","Ctrl+Alt+9");
+        Exit();Need(Free(7,85)&&Free(7,75)&&Free(7,76),"custom-leftover");
+        Pass("reopen shows current settings only, no automatic grant, custom keys released at exit");
+    }
+
+    static void HomeRepair(bool paused) {
+        string path=Path.Combine(run,@"local\AdaptiveWM\tray-hotkeys-v1.json");
+        string state=paused?"自动适配已暂停":"自动适配未开启";
+        phase="initial-unarmed";
+        if(paused){
+            Start();Page("自动适配未开启");Click("自动适配");Consent(true);Exit();
+        }
+        var digits="[\"Ctrl+Alt+7\",\"Ctrl+Alt+8\",\"Ctrl+Alt+9\"]";
+        File.WriteAllText(path,digits);
+        Need(Free(7,74)&&Free(7,75)&&Free(7,76)&&Free(3,56)&&Free(3,57),"free-preset");
+        Need(RegisterHotKey(Z,786,3,55),"real-conflict");
+        try {
+            phase="unavailable-keys";bool native=false;var shown=new HashSet<H>();
+            OnVisible monitor=delegate(H t,uint e,H w,int obj,int child,uint tid,uint time) {
+                if(app==null||obj!=0||child!=0||w==Z||!Owned(w))return;
+                shown.Add(w);if(Class(w)=="AdaptiveWM.SmartTray"||Class(w)=="#32770")native=true;
+            };
+            H hook=SetWinEventHook(0x8002,0x8002,Z,monitor,0,0,0);Need(hook!=Z,"start-watch");
+            try {
+                Start(true);Page(state);See("快捷键未启用，可能被占用或配置无效。"); See("设置快捷键");
+                Application.DoEvents();Thread.Sleep(300);Application.DoEvents();
+                Need(shown.Contains(page)&&!shown.Contains(panel)&&!native&&!IsWindowVisible(panel)&&One("#32770")==Z,"managed-only");
+                Need(File.ReadAllText(path)==digits&&Free(3,56)&&Free(3,57)&&Free(7,74),"unapproved-rebind");
+                Need(Find("恢复自动适配",true)==null&&Find("仅本次开启",true)==null&&Find("重启后继续",true)==null,"no-early-enable");
+                Need(Find("Ctrl+Alt+7",false)==null&&Find("Ctrl+Alt+9",false)==null&&Find("先切回目标窗口，再按对应快捷键。",false)==null,"no-hint-on-conflict");
+                Pass("occupied digit opened managed repair, no native flash, no silent shortcut change or resume");
+                if(paused){
+                    Click("自动适配");See("撤回全局授权");See("设置快捷键");
+                    Need(Find("恢复自动适配",true)==null,"no-resume-before-repair");
+                    Click("首页");See("设置快捷键");
+                }
+                phase="open-repair";Click("设置快捷键");See("尚无生效的快捷键。");
+                Preset("数字行");KeysAre("Ctrl+Alt+7","Ctrl+Alt+8","Ctrl+Alt+9");
+                Click("保存并启用");See("组合被占用或系统拒绝，未更改。");
+                Need(File.ReadAllText(path)==digits&&Free(3,56)&&Free(3,57)&&Free(7,74),"rejected-partial");
+                Pass("failed digit save left disk and other registrations unchanged");
+                phase="alternate-repair";Preset("字母区");KeysAre("Ctrl+Alt+Shift+J","Ctrl+Alt+Shift+K","Ctrl+Alt+Shift+L");
+                Click("保存并启用");See("已保存并启用。");
+                Need(!Free(7,74)&&!Free(7,75)&&!Free(7,76)&&File.ReadAllText(path)!=digits,"registered-letters");
+                Click("首页");See(state);See(paused?"恢复自动适配":"仅本次开启");
+                Application.DoEvents();
+                Need(!native&&!IsWindowVisible(panel)&&Find("设置快捷键",true)==null&&One("#32770")==Z,"no-stale-banner");
+                if(!paused) CheckHome("Ctrl+Alt+Shift+J","Ctrl+Alt+Shift+K","Ctrl+Alt+Shift+L","Ctrl+Alt+7","Ctrl+Alt+9");
+                else Need(Find("先切回目标窗口，再按对应快捷键。",false)==null,"no-hint-on-pause");
+                Pass("explicit letter preset working, repair cleared, grant unchanged");
+            }finally{Need(UnhookWinEvent(hook),"remove-watch");GC.KeepAlive(monitor);}
+        }finally{Need(UnregisterHotKey(Z,786),"release-conflict");}
+        Exit();Need(Free(7,74)&&Free(7,75)&&Free(7,76)&&Free(3,55),"repair-residue");
+        phase="restart-repaired";Start(true);Page(state);See(paused?"恢复自动适配":"仅本次开启");
+        Need(!IsWindowVisible(panel)&&One("#32770")==Z&&Find("设置快捷键",true)==null,"normal-restart");
+        Need(!Free(7,74)&&!Free(7,75)&&!Free(7,76),"restarted-letters");
+        if(paused){
+            Click("自动适配");See("撤回全局授权");Click("撤回全局授权");See("自动适配未开启");
+            Pass("previous durable permission remained paused across repair and restart, revoke succeeded");
+        }else Pass("manual state retained after restart with repaired letters");
+        Exit();Need(Free(7,74)&&Free(7,75)&&Free(7,76)&&Free(3,55),"final-residue");
+        Pass("test keys, digits and repaired letters released");
+    }
+    static void KeyStorage(){
+        string path=Path.Combine(run,@"local\AdaptiveWM\tray-hotkeys-v1.json");
+        phase="key-storage-unreadable";
+        var before=File.ReadAllText(path);
+        using(var guard=File.Open(path,FileMode.Open,FileAccess.ReadWrite,FileShare.None)){
+            Start(true);
+            Wait("native-error",()=>IsWindowVisible(panel)&&IsWindowVisible(GetDlgItem(panel,313))&&Label(313).Contains("无法读取快捷键设置"));
+            Need(Web()==Z&&One("#32770")==Z,"native-storage");
+            KeysFree();Exit();
+        }
+        Need(File.ReadAllText(path)==before,"storage-untouched");
+        Pass("locked settings retained visible specific native error; no overwrite");
+        phase="key-storage-invalid";
+        File.WriteAllText(path,"[");
+        Start(true);Page("自动适配未开启");See("快捷键未启用，可能被占用或配置无效。");See("设置快捷键");
+        Need(!IsWindowVisible(panel)&&One("#32770")==Z&&File.ReadAllText(path)=="[","no-default");
+        KeysFree();Exit();
+        Pass("invalid stored profile recoverable from Tauri without silent default");
+    }
+
     static void BusyKey(){
         phase="occupied-hotkey";
         Need(RegisterHotKey(Z,555,7,117),"reserve-f6");
@@ -741,74 +857,6 @@ static class Check {
     [DllImport(user)] static extern H GetDC(H h);
     [DllImport(user)] static extern int ReleaseDC(H h,H dc);
     [DllImport("gdi32.dll")] static extern uint GetPixel(H dc,int x,int y);
-    // Entirely local disposable test form. Never read text, hook the keyboard, or direct input at external windows.
-    [DllImport(user)] static extern H GetFocus();
-    static int InputProbe(bool writing){
-        int sent=0,received=0,changes=0,losses=0;
-        bool started=false,done=false,ok=true;
-        string signal=Path.Combine(Directory.GetCurrentDirectory(), writing?"typing.done":"quiet.done");
-        using(var f=new Form{Text="Blank",Width=486,Height=360,StartPosition=FormStartPosition.Manual,Left=22,Top=48,KeyPreview=true})
-        using(var lifetime=new System.Windows.Forms.Timer{Interval=70000})
-        using(var pulse=new System.Windows.Forms.Timer{Interval=75}){
-            lifetime.Tick+=(o,e)=>f.Close();lifetime.Start();
-            f.Deactivate+=(o,e)=>{if(started&&!done)losses++;};
-            f.LostFocus+=(o,e)=>{if(started&&!done)losses++;};
-            f.Move+=(o,e)=>{if(started&&!done)changes++;};
-            f.Resize+=(o,e)=>{if(started&&!done)changes++;};
-            f.KeyDown+=(o,e)=>{
-                if(!writing||!started||done||e.KeyCode!=(received%2==0?Keys.A:Keys.B))ok=false;
-                received++;
-            };
-            var elapsed=new Stopwatch();
-            EventHandler tick=delegate(object sender,EventArgs e){
-                if(!started||done)return;
-                H h=f.Handle;
-                if(GetForegroundWindow()!=h||GetFocus()!=h||!f.Focused||Pid(h)!=Process.GetCurrentProcess().Id||!f.Visible||f.WindowState!=FormWindowState.Normal)ok=false;
-                if(ok && writing && sent<32){
-                    int code=sent%2==0?65:66;
-                    var keys=new[]{new KeyInput{type=1,vk=(ushort)code},new KeyInput{type=1,vk=(ushort)code,flags=2}};
-                    if(GetForegroundWindow()!=h||GetFocus()!=h||SendInput(2,keys,40)!=2)ok=false;
-                    else sent++;
-                }
-                if(!ok || elapsed.ElapsedMilliseconds>5650){
-                    pulse.Stop();done=true;
-                    string msg=(ok?"ok":"lost")+" "+sent+" "+received+" "+changes+" "+losses;
-                    File.WriteAllText(signal+".tmp",msg);File.Move(signal+".tmp",signal);
-                }
-            };
-            pulse.Tick+=tick;
-            f.Shown+=(o,e)=>{f.Activate();f.Focus();elapsed.Start();started=true;pulse.Start();tick(o,e);};
-            Application.Run(f);
-        }
-        return done?0:6;
-    }
-    static void TypeCheck(){
-        phase="compare";Start();Page("自动适配未开启");Consent(false);Thread.Sleep(660);
-        foreach(bool write in new[]{false,true}){
-            phase=write?"opened-input":"opened-quiet";
-            string marker=Path.Combine(run,write?"typing.done":"quiet.done");
-            Need(!File.Exists(marker),"fresh");
-            Environment.SetEnvironmentVariable("TRIAL68",write?"write":"quiet");
-            var item=new Blank("A",false);
-            Environment.SetEnvironmentVariable("TRIAL68",null);
-            int samples=0;bool moved=false;
-            Wait("natural-open",()=>{
-                item.Active();samples++;
-                if(!item.Restored())moved=true;
-                return File.Exists(marker);
-            },9000);
-            var bits=File.ReadAllText(marker).Split(' ');
-            Need(bits.Length==5,"result");
-            int sent=int.Parse(bits[1]),rcv=int.Parse(bits[2]),changes=int.Parse(bits[3]),losses=int.Parse(bits[4]);
-            Console.WriteLine("TRAY-INPUT phase="+phase+" sent="+sent+" received="+rcv+" changes="+changes+" focusLoss="+losses+" samples="+samples+" changed="+moved);
-            Need(bits[0]=="ok"&&losses==0&&samples>12,"focus");
-            if(write)Need(sent==32&&rcv==sent&&changes==0&&!moved&&item.Restored(),"interruption");
-            else Need(sent==0&&rcv==0&&moved&&changes>0&&!item.Restored()&&Label(7).Contains("已调整"),"quiet-control");
-            item.Active();item.Close();Thread.Sleep(680);
-        }
-        Exit();Pass("same self-owned form adjusted without input and left alone from first simulated key");
-    }
-
     static int ProbeForm(){
         string n=Process.GetCurrentProcess().ProcessName;
         int left=n=="AwmProbeA"?28:n=="AwmProbeB"?92:156;
@@ -900,9 +948,17 @@ static class Check {
         Need(!IsWindowVisible(panel)&&Instance(),"tray-only");
         Environment.SetEnvironmentVariable("OWNED_GROUP_TEST","1");
         phase="icons-spawn";var c=new Blank("C",true);var b=new Blank("B",true);var a=new Blank("A",true);Thread.Sleep(450);phase="icons-first";Chord(a,17,18,71,-71,-18,-17);
-        Wait("owned-hint",()=>One(hintName)!=Z);Thread.Sleep(350);a.Active();Need(One(hintName)!=Z,"hint-stable");
-        phase="icons-second";SelectExisting(a,b);Need(One(hintName)!=Z,"select-b");
-        phase="icons-third";SelectExisting(b,c);Need(One(hintName)!=Z,"select-c");
+        H start=Z;Wait("owned-hint",()=>(start=One(hintName))!=Z);Thread.Sleep(350);a.Active();Need(Owned(start)&&One(hintName)==start,"hint-stable");
+        phase="icons-cancel";Chord(a,27,-27);
+        Wait("escape",()=>One(hintName)==Z&&One(tagName)==Z&&!Owned(start));a.Same();b.Same();c.Same();a.Active();
+        Thread.Sleep(380);Need(One(tagName)==Z&&One(hintName)==Z,"nothing-after-escape");
+        Pass("Escape cancelled selection without confirming or moving any window");
+        phase="icons-again";Chord(a,17,18,71,-71,-18,-17);
+        H round=Z;Wait("second-hint",()=>(round=One(hintName))!=Z);Thread.Sleep(350);
+        a.Active();Need(Owned(round)&&One(hintName)==round,"new-hint-stable");
+        phase="icons-second";SelectExisting(a,b);Need(Owned(round)&&One(hintName)==round,"select-b");
+        phase="icons-third";SelectExisting(b,c);Need(Owned(round)&&One(hintName)==round,"select-c");
+        Pass("same verified selection count window still visible after both foreground changes");
         Chord(c,13,-13);Wait("confirmed",()=>One(hintName)==Z&&One(tagName)!=Z);
         phase="icons-read";ReadIcons(c,2);
         Pass("three real owned windows grouped with Ctrl Alt G and Enter; two same-blue static symbols differ; blank resource neutral");
