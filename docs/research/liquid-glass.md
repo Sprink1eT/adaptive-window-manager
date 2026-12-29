@@ -69,7 +69,7 @@
 
 ## 第二部分 · v0.4 复查（Tauri 2 + React，2026-12-13）
 
-依据：`AGENTS.md`（规则 6、10、11，v0.4 技术栈）、`docs/current/plan-v0.4-tauri.md`（§2、§5、§6）、`docs/current/design-system.md` 的 V1–V11（尤其是 V4 材质边界和 V10-D9）、`docs/tasks/70-v04-rules.md`。
+研究时参考了[迁移计划](../current/plan-v0.4-tauri.md)、[设计系统](../current/design-system.md)和[早期规则](https://github.com/Sprink1eT/adaptive-window-manager/blob/ebd16093f4bbc4d27c372c00343369ffc84bf05e/docs/tasks/70-v04-rules.md)。
 
 ### 2.1 仓库现状（main = `27f9eac`）
 

@@ -703,7 +703,7 @@ uv run python scripts/ui_gallery.py --accent "#FFB900"  # 换强调色（建议�
 
 > **状态：草案，2026-12-12 起草，待主管审查、用户审美确认。** 本部分只管 v0.4 的 Tauri 2 前端（`app/ui/`，React + TypeScript + Vite，跑在 WebView2 里）。上面第 1–15 节描述的是 v0.3 Python 版（`src/wm/ui/`），在 Python 版退役前继续有效，`tests/test_ui_design.py` 的文档一致性检查也只针对那几节，**不要删改**。
 >
-> 依据：`docs/current/plan-v0.4-tauri.md`（§2 技术栈、§5 里程碑 M5/M6、§7 分工）、`docs/archive/handoff/v0.4-astra-supervisor.md` §5（用户已确认的设计结论）、`docs/tasks/60-motion-styles.md`（舞台层分镜原型）、任务 70 分支中 AGENTS.md 规则 11（新版令牌唯一来源 `app/ui/tokens.ts`，该分支尚未合并，合并后以 main 为准）。
+> 设计依据见[迁移计划](plan-v0.4-tauri.md)、[历史交接稿第 5 节](https://github.com/Sprink1eT/adaptive-window-manager/blob/ebd16093f4bbc4d27c372c00343369ffc84bf05e/docs/archive/handoff/v0.4-astra-supervisor.md)和[动效分镜](https://github.com/Sprink1eT/adaptive-window-manager/blob/ebd16093f4bbc4d27c372c00343369ffc84bf05e/docs/archive/v0.3-python/tasks/60-motion-styles.md)。新版令牌见 [tokens.ts](../../app/ui/tokens.ts)。
 >
 > **标记约定**（每条结论后面标一个）：
 >
