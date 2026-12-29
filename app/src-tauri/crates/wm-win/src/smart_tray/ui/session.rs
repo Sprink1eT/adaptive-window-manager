@@ -75,7 +75,7 @@ pub(super) unsafe fn open(
     };
     let hwnd = layout::create(instance, wc.lpszClassName)?;
     WINDOW.set(Some(hwnd));
-    key_page::setup(hwnd, popup::hosted());
+    let key_error = key_page::setup(hwnd, popup::hosted());
     refresh_buttons(hwnd);
     let raw = hwnd.0 as usize;
     let (tx, rx) = mpsc::channel();
@@ -102,7 +102,7 @@ pub(super) unsafe fn open(
     tray::install(hwnd);
     tray_button(hwnd);
     // 锁、路由和托盘就绪后才请求首页。原生顶层窗从创建起就不可见，不先显示再隐藏。
-    if menu::start_on_home(popup::hosted(), tray::ready()) {
+    if menu::start_on_home(popup::hosted(), tray::ready(), key_error) {
         popup::open(hwnd);
     } else {
         let _ = ShowWindow(hwnd, SW_SHOWNORMAL);

@@ -46,18 +46,29 @@ fn path() -> Result<PathBuf, String> {
         .map(|p| p.join("AdaptiveWM").join("tray-hotkeys-v1.json"))
         .ok_or_else(|| "无法找到本地快捷键设置目录。".into())
 }
-fn read() -> Result<Profile, String> {
-    let path = path()?;
-    if !path.try_exists().map_err(|_| "无法读取快捷键设置。")? {
-        return keys::parse(PRESETS[0]);
+fn read() -> Result<Profile, (&'static str, String)> {
+    let path = path().map_err(|e| ("failed", e))?;
+    let failed = |_| {
+        (
+            "failed",
+            "无法读取快捷键设置，请检查本机存储空间和权限。".to_owned(),
+        )
+    };
+    if !path.try_exists().map_err(failed)? {
+        return keys::parse(PRESETS[0]).map_err(|e| ("invalid", e));
     }
-    let error = "无法读取快捷键设置，请重新选择预设并保存。";
-    if path.metadata().map_err(|_| error)?.len() > 4096 {
-        return Err(error.into());
+    let invalid = || {
+        (
+            "invalid",
+            "快捷键配置无效，请重新选择预设并保存。".to_owned(),
+        )
+    };
+    if path.metadata().map_err(failed)?.len() > 4096 {
+        return Err(invalid());
     }
-    let saved: [String; 3] =
-        serde_json::from_slice(&std::fs::read(path).map_err(|_| error)?).map_err(|_| error)?;
-    keys::parse(saved.each_ref().map(String::as_str))
+    let bytes = std::fs::read(path).map_err(failed)?;
+    let saved: [String; 3] = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+    keys::parse(saved.each_ref().map(String::as_str)).map_err(|e| ("invalid", e))
 }
 
 unsafe fn inputs(hwnd: HWND) -> [String; 3] {
@@ -143,11 +154,11 @@ fn draft_status(draft: Option<Profile>, live: Option<Profile>) -> &'static str {
     }
 }
 
-pub unsafe fn setup(hwnd: HWND, hosted: bool) {
+pub unsafe fn setup(hwnd: HWND, hosted: bool) -> Option<&'static str> {
     let mut reg = Shortcuts::new(hwnd);
     let result = read().and_then(|p| {
         fill(hwnd, p);
-        reg.apply(p, || Ok(())).map_err(|(_, e)| e)
+        reg.apply(p, || Ok(()))
     });
     REG.replace(Some(reg));
     summary(hwnd);
@@ -157,9 +168,11 @@ pub unsafe fn setup(hwnd: HWND, hosted: bool) {
     } else {
         page(hwnd, result.is_err());
     }
-    if let Err(e) = result {
+    if let Err((kind, e)) = result {
         text(hwnd, STATUS, &e);
+        return Some(kind);
     }
+    None
 }
 
 unsafe fn save(hwnd: HWND, profile: Profile) -> Result<(), (&'static str, String)> {

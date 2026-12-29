@@ -117,9 +117,9 @@ pub fn items<W: Copy>(
     menu
 }
 
-// 快捷键可从首页修复。没有托盘时仍须显示可从任务栏找回的面板。
-pub fn start_on_home(hosted: bool, tray_ready: bool) -> bool {
-    hosted && tray_ready
+// 仅完整回滚的冲突和无效配置可从首页修复。未释放占键、存储和未知错误须展示原生详情。
+pub fn start_on_home(hosted: bool, tray_ready: bool, key_error: Option<&str>) -> bool {
+    hosted && tray_ready && matches!(key_error, None | Some("invalid" | "rejected"))
 }
 
 // 左键和右键的「打开适窗」共用入口。停止期间只允许找回原生面板完成退出。
@@ -163,11 +163,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_the_host_with_a_tray_can_hide_the_native_panel() {
-        assert!(start_on_home(true, true));
-        assert!(!start_on_home(false, true));
-        assert!(!start_on_home(true, false));
-        assert!(!start_on_home(false, false));
+    fn startup_keeps_incomplete_rollback_and_storage_errors_visible() {
+        for error in [None, Some("rejected"), Some("invalid")] {
+            assert!(start_on_home(true, true, error));
+            assert!(!start_on_home(false, true, error));
+            assert!(!start_on_home(true, false, error));
+        }
+        for error in ["restart_required", "failed", "unavailable", "unknown"] {
+            assert!(!start_on_home(true, true, Some(error)));
+        }
     }
 
     #[test]
