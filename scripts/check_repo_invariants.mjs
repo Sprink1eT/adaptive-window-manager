@@ -1,4 +1,4 @@
-// 仓库结构与规则不变量门禁（替代 AGENTS.md 中的可机械化口头约定）。
+// 仓库结构与规则不变量门禁。
 // 零外部依赖，在本地与 Tauri Windows CI（Node 24）均可直接运行。
 
 import { execFileSync } from "node:child_process";
@@ -116,12 +116,60 @@ function trackedFiles() {
   return new Set(stdout.split("\0").filter(Boolean));
 }
 
-function checkForbiddenTrackedFiles(files, errors) {
+// 现有图标、设计稿与历史样片不为其它截图开放整个 docs 目录。
+const imageAssets = [
+  /^app\/src-tauri\/icons\/icon\.png$/,
+  /^docs\/design\/app-icon\/(?:preview-(?:sizes|tray-zoom)|explore\/(?:1-concepts|2-colors|3-plate|4-dots))\.png$/,
+  /^docs\/design\/v04\/round6\/ui\/frames\/m[235]-c\.png$/,
+  /^docs\/archive\/v0\.2-capability-b\/review\/38-preview\/arrange-preview-(?:1280x800|640x480)-(?:light|dark)\.png$/,
+];
+
+export function checkForbiddenTrackedFiles(files, errors) {
   for (const rel of files) {
-    const base = path.basename(rel);
-    if (FORBIDDEN_TRACKED_EXT.test(base) || FORBIDDEN_BASENAME.test(base)) {
+    const base = path.posix.basename(rel);
+    if (FORBIDDEN_TRACKED_EXT.test(base) || FORBIDDEN_BASENAME.test(base)
+      || /(?:^|\/)(?:screenshots\/|survey\/.*\.(?:csv|jsonl?|tsv|xlsx?|txt|parquet)$)/i.test(rel)
+      || (/\.(?:png|jpe?g|bmp|webp|gif|tiff?|heic|avif)$/i.test(base) && !imageAssets.some(re => re.test(rel)))) {
       errors.push(`[forbidden-artifact] 禁止跟踪敏感或构建产物文件：${rel}`);
     }
+  }
+}
+
+export function checkWebviewPermissions(files, read, errors) {
+  const prefix = "app/src-tauri/capabilities/";
+  const expected = new Map([["default", "main"], ["auto-fit-toast", "auto-fit-toast"]]);
+  for (const rel of files) {
+    // Tauri 会把目标平台配置合入主配置，单独检查主文件无法看见权限覆盖。
+    const platform = /^app\/src-tauri\/tauri(?:\.(?:windows|linux|macos|android|ios))?\.(?:conf\.json5?|toml)$/i;
+    if (platform.test(rel) && rel !== "app/src-tauri/tauri.conf.json") {
+      errors.push("[capability] 未核准的平台配置 " + rel);
+    }
+    if (!rel.toLowerCase().startsWith(prefix) || !/\.(?:json5?|toml)$/i.test(rel)) continue;
+    const id = path.posix.basename(rel, ".json");
+    if (!expected.has(id) || rel !== prefix + id + ".json") {
+      errors.push("[capability] 未核准的权限文件 " + rel);
+      continue;
+    }
+    const cap = JSON.parse(read(rel));
+    if (cap.identifier !== id || cap.windows?.length !== 1 || cap.windows[0] !== expected.get(id)
+      || cap.remote !== undefined || cap.webviews !== undefined || cap.local === false
+      || !Array.isArray(cap.permissions) || cap.permissions.length !== 2
+      || !["core:event:allow-listen", "core:event:allow-unlisten"].every(p => cap.permissions.includes(p))) {
+      errors.push("[capability] 窗口和事件权限不符 " + rel);
+    }
+    expected.delete(id);
+  }
+  for (const id of expected.keys()) errors.push("[capability] 缺少 " + id);
+  const { security } = JSON.parse(read("app/src-tauri/tauri.conf.json")).app;
+  const csp = "default-src 'self'";
+  if (security?.csp !== csp
+    || (security.devCsp !== undefined && security.devCsp !== csp)
+    || (security.capabilities !== undefined
+      && (!Array.isArray(security.capabilities) || security.capabilities.length !== 0))
+    || security.dangerousDisableAssetCspModification || security.assetProtocol?.enable
+    || ["asset-protocol", "dev-csp", "dangerous-disable-asset-csp-modification"]
+      .some(key => Object.hasOwn(security, key))) {
+    errors.push("[capability] 请核对本地内容策略与内联权限");
   }
 }
 
@@ -250,6 +298,7 @@ export function runAllChecks() {
   checkForbiddenTrackedFiles(files, errors);
   for (const file of files) if (!fs.existsSync(path.join(REPO_ROOT, file))) files.delete(file);
   checkCoreDocs(files, errors);
+  checkWebviewPermissions(files, rel => fs.readFileSync(path.join(REPO_ROOT, rel), "utf8"), errors);
   checkMarkdownLinks(files, rel => fs.readFileSync(path.join(REPO_ROOT, rel), "utf8"), errors);
   return errors;
 }
@@ -261,5 +310,5 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     for (const err of errors) console.error(`  - ${err}`);
     process.exit(1);
   }
-  console.log("仓库不变量检查全部通过（行数上限、wm-core 零依赖、版本一致、产物隔离、文档链接）。");
+  console.log("仓库不变量检查全部通过（行数上限、wm-core 零依赖、版本一致、产物隔离、窗口权限、文档链接）。");
 }

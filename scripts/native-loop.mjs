@@ -52,7 +52,8 @@ export function step(state, input, now) {
   if (running) {
     if (now >= current.until) return end("stop", "已到单次时限，立即停止并核实在途者");
     if (input.op === "pulse") return { action: "wait", issue: current.issue,
-      actor: current.actor, until: current.until, elapsed: now - current.started };
+      actor: current.actor, until: current.until, waitMs: Math.min(15000, current.until - now),
+      elapsed: now - current.started };
     if (input.op !== "result" || input.ticket !== current.ticket || input.actor !== current.actor ||
         input.model !== current.model || !["pass","fail","hold"].includes(input.result) || !text(input.proof))
       return end("stop", "回执不匹配或缺证");

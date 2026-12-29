@@ -9,7 +9,7 @@ const checks = ["Windows npm and Cargo checks", "Windows NSIS package check"].ma
   workflowRunName: { workflowRun: { workflow: { name: "Tauri Windows CI" } } }
 }));
 function snapshot(nodes = checks, more = false) {
-  return { state: "OPEN", autoMergeRequest: null, mergeQueueEntry: null, isDraft: false, baseRefName: "main", headRefOid: sha,
+  return { state: "OPEN", isCrossRepository: false, autoMergeRequest: null, mergeQueueEntry: null, isDraft: false, baseRefName: "main", headRefOid: sha,
     mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", reviewDecision: null,
     reviewThreads: list([]), commits: { nodes: [{ commit: { oid: sha,
       statusCheckRollup: { contexts: list(nodes, more) } } }] } };
@@ -69,4 +69,13 @@ test("代合预警不能被换头、冲突、基线落后或目标变化盖住",
     const pr = { ...snapshot(), ...change, autoMergeRequest: { enabledAt: "2026-12-29" } };
     assert.match(classify(pr, sha).reason, /自动合并/);
   }
+});
+
+test("跨仓、无法核实来源或头提交不完整均不交接", () => {
+  for (const isCrossRepository of [true, null, undefined]) {
+    assert.equal(classify({ ...snapshot(), isCrossRepository }, sha).state, "stop");
+  }
+  const short = snapshot();
+  short.headRefOid = short.commits.nodes[0].commit.oid = "abc";
+  assert.equal(classify(short, "abc").state, "stop");
 });

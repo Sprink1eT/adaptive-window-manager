@@ -1,0 +1,28 @@
+name: 任务
+description: 一项交付
+labels: ["type:任务"]
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: 目标与预期结果
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 完成检查与证据
+    validations:
+      required: true
+  - type: textarea
+    id: excluded
+    attributes:
+      label: 不做什么
+    validations:
+      required: true
+  - type: input
+    id: timebox
+    attributes:
+      label: 开始与截止时间（含时区）
+    validations:
+      required: true

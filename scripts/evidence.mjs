@@ -21,16 +21,21 @@ export function inspect(plan, head, now = Date.now()) {
     check(filled(plan[key]), "缺 " + key);
   check(["L0", "L1", "L2"].includes(plan.risk), "风险档不明");
   const start = time(plan.start), end = time(plan.end);
-  check(start <= now && now < end && end - start <= 172800000, "时间盒无效、未开始、已过期或超过两天");
+  const days = plan.kind === "bug" ? 1 : 2;
+  check(start <= now && now < end && end - start <= days * 86400000,
+    `时间盒无效、未开始、已过期或超过 ${days} 天`);
   check(Array.isArray(plan.requires), "须列前置条件，无则 []");
   for (const dep of plan.requires ?? [])
-    check(filled(dep.name) && dep.passed === true && filled(dep.proof), "前置未证实 " + (dep.name ?? "?"));
+    check(filled(dep.name) && dep.passed === true && filled(dep.proof), "前置未证实");
 
   const items = new Map();
   function add(item, prefix) {
     const id = item.id;
-    check(typeof id === "string" && new RegExp("^" + prefix + "[1-9][0-9]*$").test(id)
-      && !items.has(id), "编号无效或重复 " + id);
+    if (typeof id !== "string" || !new RegExp("^" + prefix + "[1-9][0-9]*$").test(id)
+        || items.has(id)) {
+      errors.push("编号无效或重复");
+      return;
+    }
     check(filled(item.expect) && filled(item.method), id + " 缺预期或验证方法");
     items.set(id, item);
   }
@@ -47,7 +52,7 @@ export function inspect(plan, head, now = Date.now()) {
       add(event, "R");
     } else {
       check(items.has(event.id) && ["pass", "fail", "pending"].includes(event.status)
-        && sha(event.sha), "无效记录 " + event.id);
+        && sha(event.sha), "无效验收记录");
     }
     last.set(event.id, event);
   }
@@ -59,8 +64,9 @@ export function inspect(plan, head, now = Date.now()) {
     else if (e?.status === "fail") state = "失败";
     else if (e?.status === "pass") {
       state = !filled(e.proof) ? "缺证据" : "有通过记录";
-      if (id.startsWith("R") && (!filled(e.reviewer) || e.reviewer.trim().toLowerCase() === plan.owner?.trim().toLowerCase()
-          || !sha(e.fix) || !filled(e.regression))) state = "缺独审、修复提交或回归证据";
+      if (!filled(e.reviewer) || !filled(plan.owner)
+          || e.reviewer.trim().toLowerCase() === plan.owner.trim().toLowerCase()) state = "缺非作者独审";
+      else if (id.startsWith("R") && (!sha(e.fix) || !filled(e.regression))) state = "缺修复提交或回归证据";
     }
     rows.push([id, item.expect, state]);
     check(state === "有通过记录", id + " " + state);
@@ -70,7 +76,8 @@ export function inspect(plan, head, now = Date.now()) {
 
 export function remoteErrors(plan, head, pr) {
   const errors = [];
-  if (!positive(plan.issue) || !positive(plan.pr) || pr.number !== plan.pr || pr.state !== "OPEN" || pr.baseRefName !== "main"
+  if (!positive(plan.issue) || !positive(plan.pr) || pr.number !== plan.pr || pr.state !== "OPEN" || pr.isCrossRepository !== false
+      || pr.baseRefName !== "main"
       || !new RegExp("\\b(?:Refs|Closes|Fixes)\\s+#" + plan.issue + "\\b", "i").test(pr.body ?? ""))
     errors.push("PR 编号、状态、基线或 Issue 关联不符");
   if (!sha(head) || pr.headRefOid !== head) errors.push("远端提交不符");
@@ -89,12 +96,12 @@ function main([mode, file, head, ...extra]) {
     throw Error("用法 start 文件 | audit 文件 SHA | live 文件 SHA");
   const plan = JSON.parse(readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
   const { errors, rows } = inspect(plan, head);
-  console.log("#" + plan.issue, plan.risk, mode, head ?? "");
-  if (rows.length) console.table(rows.map(([编号, 预期, 状态]) => ({ 编号, 预期, 状态 })));
+  console.log(positive(plan.issue) ? "#" + plan.issue : "?", mode, head ?? "");
+  if (rows.length) console.table(rows.map(([编号, , 状态]) => ({ 编号, 状态 })));
   if (mode === "live") {
     if (!positive(plan.pr)) throw Error("缺 PR 编号");
     const data = execFileSync("gh", ["pr", "view", String(plan.pr), "--repo",
-      "Sprink1eT/adaptive-window-manager", "--json", "number,state,baseRefName,body,headRefOid,statusCheckRollup"],
+      "Sprink1eT/adaptive-window-manager", "--json", "number,state,isCrossRepository,baseRefName,body,headRefOid,statusCheckRollup"],
       { encoding: "utf8", timeout: 30000, stdio: ["ignore", "pipe", "ignore"] });
     errors.push(...remoteErrors(plan, head, JSON.parse(data)));
   }
@@ -106,5 +113,5 @@ function main([mode, file, head, ...extra]) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try { main(process.argv.slice(2)); }
-  catch (e) { console.error("检查未完成", e.code ?? e.message); process.exitCode = 2; }
+  catch { console.error("检查未完成，请核对命令、输入文件和远端连接"); process.exitCode = 2; }
 }

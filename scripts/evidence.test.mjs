@@ -9,7 +9,7 @@ const plan = {
   goal: "检查", exclude: "产品", requires: [],
   start: "2026-12-21T23:00:00Z", end: "2026-12-22T12:00:00Z",
   criteria: [{ id: "A1", expect: "成功", method: "单测" }],
-  history: [{ id: "A1", sha: head, status: "pass", proof: "单测通过" }]
+  history: [{ id: "A1", sha: head, status: "pass", proof: "单测通过", reviewer: "peer" }]
 };
 const audit = changes => inspect({ ...plan, ...changes }, head, now).errors;
 test("开工不要求预填通过记录", () => {
@@ -20,12 +20,26 @@ test("开工不要求预填通过记录", () => {
     { criteria: [plan.criteria[0], plan.criteria[0]] }, { criteria: [{ id: "A1" }] }])
     assert.ok(inspect({ ...plan, ...change }, undefined, now).errors.length);
 });
+test("缺陷时间盒为一天，其它任务最多两天", () => {
+  const end = "2026-12-22T23:00:00Z";
+  assert.deepEqual(audit({ kind: "bug", end }), []);
+  assert.ok(audit({ kind: "bug", end: "2026-12-22T23:00:01Z" }).length);
+  assert.deepEqual(audit({ kind: "task", end: "2026-12-23T23:00:00Z" }), []);
+});
 test("缺证、失败、漏项、换头、未知项和后续失败", () => {
   assert.deepEqual(audit({}), []);
   assert.ok(audit({ history: [] }).length);
   for (const change of [{ proof: "" }, { status: "fail" }, { status: "pending" },
     { sha: other }, { id: "A2" }, { status: "skip" }])
     assert.ok(audit({ history: [...plan.history, { ...plan.history[0], ...change }] }).length);
+});
+test("各风险档的每项完成检查都需要非作者独审，换头不能继承", () => {
+  for (const risk of ["L0", "L1", "L2"]) {
+    assert.deepEqual(audit({ risk }), []);
+    for (const reviewer of [" Worker ", "TBD", null, undefined]) {
+      assert.ok(audit({ risk, history: [{ ...plan.history[0], reviewer }] }).length);
+    }
+  }
 });
 test("跨轮保留问题，修复须有独审和回归", () => {
   const history = [...plan.history, { id: "R1", status: "open", expect: "拒绝旧证", method: "替换头" }];
@@ -37,7 +51,7 @@ test("跨轮保留问题，修复须有独审和回归", () => {
 });
 const checks = ["Windows npm and Cargo checks", "Windows NSIS package check"]
   .map(name => ({ name, workflowName: "Tauri Windows CI", status: "COMPLETED", conclusion: "SUCCESS" }));
-const pr = { number: 2, state: "OPEN", baseRefName: "main", body: "Refs #1",
+const pr = { number: 2, state: "OPEN", isCrossRepository: false, baseRefName: "main", body: "Refs #1",
   headRefOid: head, statusCheckRollup: checks };
 test("远端错单、换头、非 main、关单、缺项、重复、取消、在跑均提示", () => {
   assert.deepEqual(remoteErrors(plan, head, pr), []);
@@ -59,4 +73,18 @@ test("远端核对只接受正整数 Issue，非法输入不会被当作匹配�
   for (const issue of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, "1", ".*", "[", null]) {
     assert.ok(remoteErrors({ ...plan, issue }, head, pr).some(e => e.includes("关联")));
   }
+});
+
+test("远端验收缺同仓证明不能通过", () => {
+  for (const isCrossRepository of [true, null, undefined]) {
+    assert.ok(remoteErrors(plan, head, { ...pr, isCrossRepository }).length);
+  }
+});
+
+test("无效标识和前置项的原文不进日志", () => {
+  const secret = "example-private-label";
+  const errors = audit({ requires: [{ name: secret }], criteria: [{ id: secret }],
+    history: [{ id: secret, status: "pass", sha: head }] });
+  assert.ok(errors.length);
+  assert.ok(errors.every(error => !error.includes(secret)));
 });

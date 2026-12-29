@@ -1,0 +1,28 @@
+name: 决策
+description: 产品或架构取舍
+labels: ["type:决策"]
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: 选项、取舍与建议
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 完成检查与证据
+    validations:
+      required: true
+  - type: textarea
+    id: excluded
+    attributes:
+      label: 不做什么
+    validations:
+      required: true
+  - type: input
+    id: timebox
+    attributes:
+      label: 开始与截止时间（含时区）
+    validations:
+      required: true

@@ -7,15 +7,17 @@ import { fileURLToPath } from "node:url";
 const contract = "docs/tasks/77-ipc-contract.md";
 const fixture = "app/ui/src/ipc/fixtures/";
 
+export const isFixture = path => path.startsWith(fixture) && path.endsWith(".json");
+
 export function classify(files, mode) {
   if (!["contract", "work"].includes(mode)) throw Error("须声明 contract 或 work");
   if (!files.length) throw Error("没有差异");
   const notes = [];
-  const inScope = p => p === contract || p.startsWith(fixture);
+  const inScope = p => p === contract || isFixture(p);
   if (mode === "contract") {
     if (files.some(p => !inScope(p))) throw Error("契约单混入其他文件，先拆分");
     if (!files.includes(contract)) throw Error("缺契约文档变更");
-    if (!files.some(p => p.startsWith(fixture))) notes.push("无样例变化，核实是否需要同步");
+    if (!files.some(isFixture)) notes.push("无样例变化，核实是否需要同步");
   } else if (files.some(inScope)) {
     // #562 接线也会更新登记状态，不能凭路径推断有跨端语义变化。
     notes.push("核对已合入契约。仅登记接线状态可继续，新增或改变字段语义须先拆契约单");
@@ -41,7 +43,7 @@ export function checkTap(report) {
 }
 
 export function checkFiles(tests) {
-  for (const file of ["evidence", "check_repo_invariants", "native-loop", "offline-loop", "pr-follow", "early", "skill-eval"]) {
+  for (const file of ["evidence", "check_repo_invariants", "native-loop", "offline-loop", "pr-follow", "early", "skill-eval", "check_pr", "check_offline"]) {
     if (!tests.includes(file + ".test.mjs")) throw Error("缺少测试 " + file);
   }
 }
@@ -59,6 +61,14 @@ const git = (...args) => run("git", ...args);
 const paths = (...args) => git(...args).split("\0").filter(Boolean);
 const diff = (...args) => paths("diff", "--no-renames", "--name-only", "-z", ...args, "--");
 
+export function runScriptChecks() {
+  const tests = readdirSync("scripts").filter(p => p.endsWith(".test.mjs"));
+  checkFiles(tests);
+  console.log(run(process.execPath, "scripts/check_repo_invariants.mjs").trim());
+  const report = run(process.execPath, "--test", "--test-reporter=tap", ...tests.map(f => "scripts/" + f));
+  return checkTap(report);
+}
+
 function main([base, mode, ...extra]) {
   if (!/^[a-f0-9]{40}$/.test(base) || !mode || extra.length || git("rev-parse", "--show-prefix").trim())
     throw Error("在仓库根运行 node scripts/early.mjs 基线完整SHA contract|work");
@@ -71,11 +81,7 @@ function main([base, mode, ...extra]) {
     ...paths("ls-files", "--others", "--exclude-standard", "-z")])];
   console.log({ base, head, mode, paths: files.length, notes: classify(files, mode) });
   for (const args of layers) git("diff", "--check", ...args);
-  const tests = readdirSync("scripts").filter(p => p.endsWith(".test.mjs"));
-  checkFiles(tests);
-  console.log(run(process.execPath, "scripts/check_repo_invariants.mjs").trim());
-  const report = run(process.execPath, "--test", "--test-reporter=tap", ...tests.map(f => "scripts/" + f));
-  const n = checkTap(report);
+  const n = runScriptChecks();
   if (git("rev-parse", "HEAD").trim() !== head) throw Error("检查中 HEAD 变化，结果作废");
   console.log("本地预检通过，脚本测试 " + n + " 项。未核产品、远端、独审或发布。");
 }

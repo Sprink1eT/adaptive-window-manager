@@ -1,9 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkFileLineLimits, checkMarkdownLinks, checkWmCoreZeroDeps } from "./check_repo_invariants.mjs";
+import { checkFileLineLimits, checkForbiddenTrackedFiles, checkMarkdownLinks, checkWebviewPermissions, checkWmCoreZeroDeps } from "./check_repo_invariants.mjs";
 
 test("示例和集成测试都接受 600 行，拒绝 601 行", t => {
   const root = mkdtempSync(join(tmpdir(), "awm-limits-"));
@@ -93,4 +93,66 @@ test("前端样式同样接受 600 行，拒绝 601 行", t => {
   checkFileLineLimits(errors, root);
   assert.equal(errors.length, 1);
   assert.match(errors[0], /extra\.css/);
+});
+
+test("截图路径、问卷及改大小写的位图不能借设计目录入库", () => {
+  const errors = [];
+  checkForbiddenTrackedFiles([
+    "docs/new.PNG", "screenshots/title.log", "data/survey/data.csv", "docs/design/app-icon/screen.jpg",
+    "app/src-tauri/icons/icon.png", "docs/design/app-icon/preview-sizes.png",
+  ], errors);
+  assert.equal(errors.length, 4);
+});
+
+test("主窗和提示窗只收听本地事件，拦截旁路权限", () => {
+  function check(change) {
+    const base = "app/src-tauri/capabilities/";
+    const cap = (identifier, label) => ({
+      identifier, windows: [label], permissions: ["core:event:allow-unlisten", "core:event:allow-listen"],
+    });
+    const main = cap("default", "main");
+    const security = { csp: "default-src 'self'" };
+    const files = {
+      [base + "default.json"]: main,
+      [base + "auto-fit-toast.json"]: cap("auto-fit-toast", "auto-fit-toast"),
+      "app/src-tauri/tauri.conf.json": { app: { security } },
+    };
+    change(main, security, files, base);
+    const errors = [];
+    checkWebviewPermissions(Object.keys(files), rel => JSON.stringify(files[rel]), errors);
+    return errors;
+  }
+  assert.deepEqual(check(() => {}), []);
+  for (const change of [
+    main => main.permissions.push("core:event:allow-emit"),
+    main => main.windows.push("*"),
+    main => main.webviews = ["*"],
+    main => main.remote = { urls: ["https://*"] },
+    (_, security) => security.csp = null,
+    (_, security) => security.capabilities = [{ permissions: ["core:default"] }],
+    (_, __, files, base) => files[base + "extra.toml"] = {},
+    (_, __, files, base) => delete files[base + "auto-fit-toast.json"],
+  ]) assert.ok(check(change).length, String(change));
+});
+
+test("平台合并配置、开发策略和别名不能扩大已审权限", () => {
+  const config = "app/src-tauri/tauri.conf.json";
+  const files = [config, ...["default", "auto-fit-toast"].map(id => "app/src-tauri/capabilities/" + id + ".json")];
+  function validate(extra, override) {
+    const errors = [];
+    checkWebviewPermissions([...files, ...extra], path => {
+      if (path !== config) return readFileSync(new URL("../" + path, import.meta.url), "utf8");
+      return JSON.stringify({ app: { security: { csp: "default-src 'self'", ...override } } });
+    }, errors);
+    return errors;
+  }
+  assert.deepEqual(validate([], {}), []);
+  for (const name of ["tauri.windows.conf.json", "Tauri.windows.toml", "tauri.conf.json5"]) {
+    assert.ok(validate(["app/src-tauri/" + name], {}).length, name);
+  }
+  for (const change of [
+    { devCsp: "default-src *" }, { "dev-csp": "default-src *" },
+    { "asset-protocol": { enable: true } }, { capabilities: {} },
+    { "dangerous-disable-asset-csp-modification": true },
+  ]) assert.ok(validate([], change).length, JSON.stringify(change));
 });

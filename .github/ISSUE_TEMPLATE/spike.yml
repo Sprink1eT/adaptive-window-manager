@@ -1,0 +1,28 @@
+name: 验证
+description: 技术风险验证
+labels: ["type:验证"]
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: 待验证的问题与对照方案
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 完成检查与证据
+    validations:
+      required: true
+  - type: textarea
+    id: excluded
+    attributes:
+      label: 不做什么
+    validations:
+      required: true
+  - type: input
+    id: timebox
+    attributes:
+      label: 开始与截止时间（含时区）
+    validations:
+      required: true

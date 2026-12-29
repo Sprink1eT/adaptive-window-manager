@@ -11,11 +11,12 @@
 
 ## 清单示例
 
-下例只展示 A1，实际须逐项抄全。将下例按实际 Issue 改写为仓外 UTF-8 JSON。时间为示例，缺陷限一天，工具只检查通用两天上限。无依赖也写空数组。有依赖时每项填 `{"name":"前置编号与条件","passed":true,"proof":"可核查的通过记录"}`。例如 #277 依赖 #283，只有探针和分项证据时填 false，不能据此开工。
+下例只展示 A1，实际须逐项抄全。将下例按实际 Issue 改写为仓外 UTF-8 JSON。缺陷填 `"kind":"bug"`，限一天。其他任务最多两天。无依赖也写空数组。有依赖时每项填 `{"name":"前置编号与条件","passed":true,"proof":"可核查的通过记录"}`。例如 #277 依赖 #283，只有探针和分项证据时填 false，不能据此开工。
 
 ```json
 {
   "issue": 305,
+  "kind": "task",
   "owner": "Codex-305",
   "worktree": "305-evidence",
   "risk": "L1",
@@ -50,7 +51,7 @@ node scripts/evidence.mjs live $file $reviewed
 
 ```json
 [
-  {"id":"A1","sha":"<核验提交>","status":"pass","proof":"<命令、结果、证据位置>"},
+  {"id":"A1","sha":"<核验提交>","status":"pass","proof":"<命令、结果、证据位置>","reviewer":"<非作者标识>"},
   {"id":"R1","status":"open","expect":"旧提交应报缺口","method":"更换头提交后检查退出码"},
   {"id":"R1","status":"pass","sha":"<核验提交>","proof":"<对应差异位置和复核结论>","fix":"<修复提交>","regression":"<回归结果>","reviewer":"<非作者标识>"}
 ]
@@ -58,6 +59,6 @@ node scripts/evidence.mjs live $file $reviewed
 
 ## 结果边界
 
-- start、audit 只读本地文件。live 另用已登录的 gh 读取本仓库单个 PR，核对编号、开放状态、目标 main、正文中的 Refs / Closes / Fixes #编号、头提交和两项必需检查，确认两项均来自 `Tauri Windows CI`，各有且仅有一条成功记录且无其他同名记录。只取当时快照，不轮询、不推送、不触发检查、不合并。纯离线 Loop 禁用 live。
+- start、audit 只读本地文件。live 另用已登录的 gh 读取本仓库单个 PR，核对编号、同仓来源、开放状态、目标 main、正文中的 Refs / Closes / Fixes #编号、头提交和两项必需检查，确认两项均来自 `Tauri Windows CI`，各有且仅有一条成功记录且无其他同名记录。只取当时快照，不轮询、不推送、不触发检查、不合并。纯离线 Loop 禁用 live。
 - 退出 0 表示所查字段齐全，1 表示缺口，2 表示调用、文件或查询异常。终端表只列本地记录。清单不防删改，不会自动发现漏抄的审查、确认身份或验证证据真伪。跨机从 GitHub 重建时核对所有编号。勿录入隐私信息、窗口标题、截图或凭据。
 - 工具回归用 `node --test scripts/evidence.test.mjs`。它只测合成数据，不覆盖产品构建或 Windows 验收。

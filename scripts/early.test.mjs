@@ -10,6 +10,7 @@ test("契约与接线分开，正常登记状态仅提示复核", () => {
   assert.match(classify([doc, fixture], "contract").join(), /风险档/);
   assert.throws(() => classify(mixed, "contract"), /拆分/);
   assert.throws(() => classify([fixture], "contract"), /文档/);
+  assert.throws(() => classify([doc, "app/ui/src/ipc/fixtures/test.ts"], "contract"), /拆分/);
   assert.match(classify(mixed, "work").join(), /接线状态/);
   assert.match(classify([".agents/skills/project-goals/SKILL.md"], "work").join(), /盲评/);
   assert.throws(() => classify([], "work"));
@@ -17,7 +18,7 @@ test("契约与接线分开，正常登记状态仅提示复核", () => {
 });
 
 test("两种执行循环的测试缺一不可", () => {
-  const files = ["evidence", "check_repo_invariants", "native-loop", "offline-loop", "pr-follow", "early", "skill-eval"]
+  const files = ["evidence", "check_repo_invariants", "native-loop", "offline-loop", "pr-follow", "early", "skill-eval", "check_pr", "check_offline"]
     .map(name => name + ".test.mjs");
   assert.doesNotThrow(() => checkFiles(files));
   for (const name of files) assert.throws(() => checkFiles(files.filter(f => f !== name)), /缺少测试/);

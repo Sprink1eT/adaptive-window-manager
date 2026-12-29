@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync, mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, realpathSync, readdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync, mkdirSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
 import { step, run } from "./native-loop.mjs";
@@ -67,8 +67,21 @@ test("挂起只阻断依赖，独立项继续", () => {
   assert.deepEqual(d.held,[1,2]);
 });
 
+function fixtureRoot() {
+  if (process.env.AWM_TEST_TMPDIR) return process.env.AWM_TEST_TMPDIR;
+  const root = realpathSync(tmpdir());
+  // 部分 Linux 云环境把 .git 挂载在临时目录上层，生产检查仍须拒绝它。
+  if (process.platform === "linux" && existsSync("/dev/shm")) {
+    for (let dir = root; ; dir = dirname(dir)) {
+      if (existsSync(join(dir, ".git"))) return "/dev/shm";
+      if (dir === dirname(dir)) break;
+    }
+  }
+  return root;
+}
+
 function fixture(t) {
-  const root = process.env.AWM_TEST_TMPDIR || tmpdir();
+  const root = fixtureRoot();
   const dir = mkdtempSync(join(root,"awm-loop-test-"));
   t.after(() => rmSync(dir,{recursive:true,force:true}));
   const tree = join(dir,"fixture"), batch = join(dir,"batch");
@@ -151,4 +164,15 @@ test("封存保留挂起原因及未执行项", () => {
   assert.deepEqual(handoff.held,[1,2]);
   assert.deepEqual(handoff.tasks.map(t => t.status),["held","held"]);
   assert.equal(handoff.tasks[1].attempts,0);
+});
+
+test("下一次等待不超过十五秒且不越过单次截止", () => {
+  const state = fresh();
+  const { until } = start(state);
+  for (const at of [now, now + 15000, now + 30000, now + 45000, until - 1]) {
+    const pulse = step(state, { op: "pulse" }, at);
+    assert.ok(pulse.waitMs > 0 && pulse.waitMs <= 15000);
+    assert.ok(at + pulse.waitMs <= until);
+  }
+  assert.equal(step(state, { op: "pulse" }, until).action, "stop");
 });

@@ -20,7 +20,10 @@ dist/
 debug/
 screenshots/
 *.png
-!docs/**/*.png
+*.jpg
+*.jpeg
+*.webp
+*.bmp
 !/app/src-tauri/icons/icon.png
 
 # 密钥与本地配置
