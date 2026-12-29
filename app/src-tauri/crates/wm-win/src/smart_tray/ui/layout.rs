@@ -442,11 +442,19 @@ pub(in crate::smart_tray) unsafe fn badge(hwnd: HWND) {
         },
     );
     let (headline, caption) = match current {
+        Mode::Paused if REMEMBERED.get() => (
+            "智能适配已暂停",
+            "重启适窗后仍暂停。确认恢复后才会处理新窗口。",
+        ),
         Mode::Paused if !all => (
             "应用列表已暂停",
             "可在侧栏恢复列表适配。\r\n开启全局适配也会恢复已启用的应用。",
         ),
         Mode::Paused => ("智能适配已暂停", "恢复后，只会处理新打开的窗口。"),
+        Mode::Global if REMEMBERED.get() => (
+            "正在照看新窗口",
+            "重启适窗后继续。暂停状态也会保留。\r\n始终跳过的应用不受影响。",
+        ),
         Mode::Global => (
             "正在照看新窗口",
             "本次运行有效，随时可暂停或撤销。\r\n已添加的应用优先按单独授权处理。",

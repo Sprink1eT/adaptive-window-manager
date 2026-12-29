@@ -3,6 +3,8 @@ use super::scope::Exception;
 use super::trials::{Choice, TrialButton};
 use std::collections::HashMap;
 
+pub(super) mod secondary;
+
 #[derive(Clone)]
 pub struct Row<W> {
     pub key: String,
@@ -99,9 +101,9 @@ pub fn items<W: Copy>(
     if ready {
         if broad {
             let label = if rows.is_empty() {
-                "结束本次全局适配"
+                "结束全局适配"
             } else {
-                "结束本次全局适配（保留应用列表）"
+                "结束全局适配（保留应用列表）"
             };
             menu.push((label.into(), Action::Scope(false)));
         } else if active || rows.is_empty() {
@@ -257,7 +259,7 @@ mod tests {
         let paused_all = items(&rows, false, true, true, vec![]);
         assert_eq!(
             paused_all[2],
-            ("结束本次全局适配（保留应用列表）".into(), Scope(false))
+            ("结束全局适配（保留应用列表）".into(), Scope(false))
         );
         // 从暂停的全局范围退出，空列表下可重新明确请求授权。
         assert_eq!(empty(false, false)[1].1, Scope(true));

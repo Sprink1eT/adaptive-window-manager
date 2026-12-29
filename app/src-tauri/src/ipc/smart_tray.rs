@@ -26,7 +26,7 @@ pub fn prepare_session(app: &tauri::App) -> Publisher {
     publisher
 }
 
-fn read(caller: &str, request: Value, reader: &Reader) -> Result<Value, IpcError> {
+fn check_read(caller: &str, request: &Value) -> Result<(), IpcError> {
     require_caller(caller, MAIN_WINDOW_LABEL)?;
     if !request.as_object().is_some_and(|obj| obj.is_empty()) {
         return Err(IpcError::invalid_argument(
@@ -34,7 +34,23 @@ fn read(caller: &str, request: Value, reader: &Reader) -> Result<Value, IpcError
             "invalid_request_shape",
         ));
     }
+    Ok(())
+}
+
+fn read(caller: &str, request: Value, reader: &Reader) -> Result<Value, IpcError> {
+    check_read(caller, &request)?;
     Ok(json!({ "mode": reader.mode() }))
+}
+
+#[tauri::command]
+pub fn get_smart_tray_policy(
+    window: tauri::Window,
+    request: Value,
+    reader: tauri::State<'_, Reader>,
+) -> Result<Value, IpcError> {
+    check_read(window.label(), &request)?;
+    let (mode, memory) = reader.policy();
+    Ok(json!({"mode":mode,"memory":memory}))
 }
 
 #[tauri::command]
@@ -49,6 +65,25 @@ pub fn get_smart_tray_state(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn policy_reads_do_not_accept_scope_or_identity() {
+        let samples: Value = serde_json::from_str(include_str!(
+            "../../../ui/src/ipc/fixtures/smart-tray-memory-v1.json"
+        ))
+        .unwrap();
+        let spec = &samples["read"];
+        for input in spec["invalid_requests"].as_array().unwrap() {
+            assert!(check_read("main", input).is_err());
+            let err = check_read("auto-fit-toast", input).unwrap_err();
+            assert_eq!(
+                serde_json::to_value(err).unwrap()["reason"],
+                "unauthorized_caller"
+            );
+        }
+        assert!(check_read("main", &json!({})).is_ok());
+        assert!(check_read("auto-fit-toast", &json!({})).is_err());
+    }
 
     #[test]
     fn only_main_can_read_and_only_with_empty_object() {

@@ -72,12 +72,12 @@ pub(super) unsafe fn show(hwnd: HWND, source: Source, ready: bool, actions: Vec<
             ROWS.with_borrow(|rows| menu::items(rows, ACTIVE.get(), ready, BROAD.get(), actions));
         menu::with_status(items, STATUS_PAGE.with_borrow(Option::is_some))
     };
-    let labels: Vec<_> = items.iter().map(|(label, _)| label).collect();
     let picked = modal::show(Some(hwnd), || {
         if home {
+            let labels: Vec<_> = items.iter().map(|(label, _)| label).collect();
             tray::choose_below(hwnd, EXCEPTIONS, &labels)
         } else {
-            tray::choose(hwnd, &labels)
+            tray::choose_tray(hwnd, &items)
         }
     });
     if STOPPING.get() || (home && !at_home(hwnd)) {

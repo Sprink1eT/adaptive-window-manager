@@ -15,6 +15,10 @@ enum Source<'a> {
 
 impl State {
     pub(super) fn opened(&mut self, n: NewWindow) -> Result<(), &'static str> {
+        // 仅限制自动路径。单独授权、试调替代和全局许可都不能覆盖始终跳过。
+        if self.memory.skips(&n.key) {
+            return Ok(());
+        }
         let general = self.scope.start(&n.key, &self.layouts);
         let Some(enabled) = self.active.get(&n.key).copied().or(general) else {
             return Ok(());

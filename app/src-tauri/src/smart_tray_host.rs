@@ -51,6 +51,7 @@ pub(super) fn run() {
     let read: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
         ipc::commands::ipc_handshake,
         ipc::smart_tray::get_smart_tray_state,
+        ipc::smart_tray::get_smart_tray_policy,
     ];
     let Ok(app) = tauri::Builder::default()
         .on_window_event(control::on_window_event)

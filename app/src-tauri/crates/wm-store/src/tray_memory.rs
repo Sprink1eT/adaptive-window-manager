@@ -160,6 +160,18 @@ impl SettingsStore {
         expected: &TrayMemory,
         change: TrayChange,
     ) -> Result<TrayMemory, TrayMemoryError> {
+        self.change_tray_memory_if(expected, change, || true)?
+            .ok_or(TrayMemoryError::InvalidChange)
+    }
+
+    /// 等待写锁时页面可能已关闭。写入并读回后，在同一事务内做最后一次核对。
+    /// 回调只读本地原子标志，不做 I/O。撤销时返回 None，连首次建表也一并回滚。
+    pub fn change_tray_memory_if(
+        &mut self,
+        expected: &TrayMemory,
+        change: TrayChange,
+        current: impl FnOnce() -> bool,
+    ) -> Result<Option<TrayMemory>, TrayMemoryError> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -189,7 +201,11 @@ impl SettingsStore {
         if written != 1 || read(&tx).map_err(TrayMemoryError::Store)? != next {
             return Err(TrayMemoryError::Store(corrupt()));
         }
+        if !current() {
+            tx.rollback()?;
+            return Ok(None);
+        }
         tx.commit()?;
-        Ok(next)
+        Ok(Some(next))
     }
 }

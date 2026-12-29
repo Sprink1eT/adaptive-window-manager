@@ -1,49 +1,69 @@
 import { useEffect, useRef, useState } from "react";
 import { TrayManagement } from "./TrayManagement";
 import { TrayIcon } from "./TrayIcon";
-import type { TauriIpcClient, TrayMode } from "./ipc/real";
+import type { TauriIpcClient, TrayMode, TrayPolicy } from "./ipc/real";
 
 const messages = {
   pending: ["正在读取", "正在核对本次运行的适配范围。"],
-  unavailable: ["未连接", "暂时无法读取后台状态，请重新连接。"],
-  manual: ["自动适配未开启", "全局授权仅本次运行有效，开启前会请你确认。"],
-  global: ["已开启，等待新窗口", "仅在有明显改善时调整合格的新窗口。"],
-  listed: ["仅适配指定应用", "只评估列表中已启用应用的新窗口。"],
-  disabled: ["列表中的应用均已停用", "可在应用管理中重新启用需要适配的应用。"],
-  paused: ["自动适配已暂停", "暂停期间不自动调整。恢复前会请你确认原有适配范围。"],
+  unavailable: ["未连接", "无法确认，请检查托盘。"],
+  manual: ["自动适配未开启", "应用可能记住新的窗口布局。"],
+  global: ["已开启，等待新窗口", "只在有明显改善时调整合格的新窗口。"],
+  listed: ["仅适配指定应用", "只评估已单独启用的应用的新窗口。"],
+  disabled: ["列表中的应用均已停用", "开启后仍会跳过已停用应用。"],
+  paused: ["自动适配已暂停", "恢复前会请你确认原有的适配范围。"],
 };
 
-type Action = "pause" | "global" | "exceptions";
-type Source = Pick<TauriIpcClient, "readTrayMode" | "watchTrayMode" | "setTrayPaused" | "setTrayGlobal" | "openTrayExceptions">;
+type Action = "pause" | "global" | "exceptions" | "memory" | "exclusions";
+type Source = Pick<TauriIpcClient, "readTrayMode" | "watchTrayMode" | "readTrayPolicy" | "setTrayPaused"
+  | "setTrayGlobal" | "openTrayExceptions" | "setTrayMemory" | "openTrayExclusions">;
+type Shown = { mode: TrayMode; memory: TrayPolicy["memory"] | "legacy" };
 const feedback = {
   settled: "",
   cancelled: "已取消。",
   skipped: "本次运行将跳过这款应用。",
-  restored: "从这款应用的下一个新窗口开始评估。",
-  empty: "暂无可跳过或恢复的应用。",
+  excluded: "已设为始终跳过，重启后仍有效。",
+  restored: "已移除本次例外，其他限制仍有效。",
+  empty: "暂无可核实的应用，已有例外仍保留。",
   conflict: "操作未执行，请核对当前状态。",
-  unavailable: "未能确认结果，请检查托盘。",
+  unavailable: "无法确认，请检查托盘。",
 };
 
 type Control = Action | "reconnect";
-function controlsFor(mode: TrayMode, blocked: boolean): Control[] {
-  if (blocked || mode === "unavailable") return ["reconnect"];
-  if (mode === "global") return ["pause", "exceptions", "global"];
-  if (mode === "listed") return ["global", "pause"];
-  return mode === "paused" ? ["pause"] : ["global"];
+function controlsFor({ mode, memory }: Shown, blocked: boolean): Control[] {
+  if (blocked || mode === "unavailable" || memory === "legacy") return ["reconnect"];
+  if (mode === "global") return memory === "off"
+    ? ["pause", "global", "memory", "exceptions", "exclusions"]
+    : ["pause", "memory", "exceptions", "exclusions"];
+  if (mode === "paused") return memory === "paused"
+    ? ["pause", "memory", "exclusions"] : ["pause", "exclusions"];
+  return mode === "listed" ? ["global", "memory", "pause", "exclusions"] : ["global", "memory", "exclusions"];
+}
+
+function describe(policy: Shown | null, readOnly: boolean) {
+  const mode = policy?.mode ?? "pending";
+  const [title, hint] = messages[mode];
+  if (!policy || mode === "unavailable") return ["智能适配", title, hint];
+  if (readOnly) return ["本次状态 · 只读", title, "无法确认，请检查托盘。"];
+  if (policy.memory === "legacy") return ["本次状态 · 只读", title, "无法确认授权期限，请检查托盘。"];
+  if (policy.memory === "paused") return ["全局适配 · 重启后仍暂停", title,
+    "确认恢复后，重启适窗也会继续适配。"];
+  if (policy.memory === "active") return ["全局适配 · 重启后继续", title, hint];
+  if (mode === "global") return ["全局适配 · 仅本次", title, hint];
+  if (mode === "paused") return ["本次运行", title, hint];
+  return ["全局适配 · 未开启", title, hint];
 }
 
 export function TrayStatus({ client }: { client: Source }) {
-  const [mode, setMode] = useState<TrayMode | "pending">("pending");
+  const [policy, setPolicy] = useState<Shown | null>(null);
   const [controls, setControls] = useState<Control[]>([]);
   const [attempt, retry] = useState(0);
   const [busy, setBusy] = useState(false);
   const [readOnly, setReadOnly] = useState(false);
   const [notice, setNotice] = useState("");
-  const submit = useRef<((shown: TrayMode, action: Action) => void) | null>(null);
+  const submit = useRef<((shown: Shown, action: Action) => void) | null>(null);
 
   useEffect(() => {
-    setMode("pending");
+    setPolicy(null);
     setBusy(false);
     setReadOnly(false);
     setNotice("");
@@ -53,7 +73,8 @@ export function TrayStatus({ client }: { client: Source }) {
     let blocked = false;
     // 回包与失效通知可能乱序。将反馈留给命令之后最新的那次有效读取。
     let pendingNotice: string | undefined;
-    let trusted: TrayMode | undefined;
+    let legacy = false;
+    let trusted: Shown | undefined;
     let stop: (() => void) | undefined;
     const disconnect = () => {
       if (!active) return;
@@ -63,7 +84,7 @@ export function TrayStatus({ client }: { client: Source }) {
       setNotice("");
       setReadOnly(false);
       setControls(["reconnect"]);
-      setMode("unavailable");
+      setPolicy({ mode: "unavailable", memory: "unknown" });
     };
     const refresh = async () => {
       if (!active) return;
@@ -72,20 +93,21 @@ export function TrayStatus({ client }: { client: Source }) {
       // 未知期间只保留一个不可执行的占位按钮，优先复用焦点所在节点。
       const focused = document.activeElement?.getAttribute("data-tray-control");
       setControls(previous => previous.length ? [previous.find(item => item === focused) ?? previous[0]] : []);
-      setMode("pending");
+      setPolicy(null);
       if (!stop || document.hidden) return;
       try {
-        const result = await client.readTrayMode();
+        const snapshot = legacy ? null : await client.readTrayPolicy();
+        if (!active || generation !== current) return;
+        legacy = snapshot === null;
+        const result: Shown = snapshot ?? { mode: await client.readTrayMode(), memory: "legacy" };
         if (active && generation === current) {
           trusted = result;
-          setMode(result);
+          setPolicy(result);
           setControls(controlsFor(result, blocked));
           if (!writing) {
             setBusy(false);
-            if (pendingNotice !== undefined) {
-              setNotice(pendingNotice);
-              pendingNotice = undefined;
-            }
+            setNotice(result.mode === "unavailable" || legacy ? "" : pendingNotice ?? "");
+            pendingNotice = undefined;
           }
         }
       } catch {
@@ -99,24 +121,32 @@ export function TrayStatus({ client }: { client: Source }) {
       setBusy(true);
       setNotice("");
       try {
-        const result = action === "exceptions" ? await client.openTrayExceptions()
-          : action === "global" ? await client.setTrayGlobal(shown !== "global")
-          : await client.setTrayPaused(shown !== "paused");
+        const result = action === "exclusions" ? await client.openTrayExclusions()
+          : action === "exceptions" ? await client.openTrayExceptions()
+          : action === "memory" ? await client.setTrayMemory(shown.memory === "off")
+          : action === "global" ? await client.setTrayGlobal(shown.mode !== "global")
+          : await client.setTrayPaused(shown.mode !== "paused");
         if (!active) return;
-        pendingNotice = action === "pause" && result === "cancelled" && shown === "paused"
-          ? "已取消恢复。" : feedback[result];
+        pendingNotice = feedback[result];
+        if (action === "pause" && result === "cancelled" && shown.mode === "paused") {
+          pendingNotice = "已取消恢复。";
+        } else if (action === "exclusions" && result === "restored") {
+          pendingNotice = "已移除长期例外，其他限制仍有效。";
+        } else if (action === "exclusions" && result === "empty") {
+          pendingNotice = "例外未变。请打开应用并退出最大化后重试。";
+        }
       } catch {
         if (!active) return;
         blocked = true;
         setReadOnly(true);
-        pendingNotice = "暂时只能查看，请从托盘操作。";
+        pendingNotice = "";
       }
       // 事件可能先于回包。只有命令结束后的最新读取才可解锁下一次操作。
       writing = false;
       void refresh();
     };
     void client.watchTrayMode(() => {
-      if (active && !writing && !blocked) setNotice("");
+      if (active && !writing) setNotice("");
       void refresh();
     }, disconnect).then((off) => {
       if (!active) return off();
@@ -132,20 +162,23 @@ export function TrayStatus({ client }: { client: Source }) {
     };
   }, [client, attempt]);
 
+  const mode = policy?.mode ?? "pending";
   const checking = busy || mode === "pending";
   const resume = mode === "paused" && !readOnly;
   const labels: Record<Control, string> = {
     reconnect: "重新连接",
     pause: resume ? "恢复自动适配" : "暂停自动适配",
-    global: mode === "global" ? "结束全局适配" : "开启全局适配",
-    exceptions: "应用例外",
+    global: mode === "global" ? "结束本次全局" : "仅本次开启",
+    memory: policy?.memory === "off" ? "重启后继续" : "撤回全局授权",
+    exceptions: "本次例外",
+    exclusions: mode === "global" ? "始终跳过" : "移除长期例外",
   };
   function activate(control: Control) {
-    if (busy || mode === "pending") return;
+    if (busy || !policy) return;
     if (control === "reconnect") retry(n => n + 1);
-    else submit.current?.(mode, control);
+    else submit.current?.(policy, control);
   }
-  const [title, hint] = messages[mode];
+  const [kicker, title, hint] = describe(policy, readOnly);
   function button(control: Control) {
     if (!controls.includes(control)) return null;
     return <button key={control} type="button" className="tray-action" data-tray-control={control}
@@ -155,9 +188,13 @@ export function TrayStatus({ client }: { client: Source }) {
     </button>;
   }
   return <TrayManagement
-    mode={mode} title={title} hint={readOnly ? "请在托盘中核对状态。" : hint} checking={checking}
+    mode={mode} title={title} hint={hint} scope={kicker} checking={checking}
     notice={busy && mode !== "pending" ? "正在核对…" : notice}
-    statusAction={button("reconnect") ?? button("pause")}
-    globalAction={button("global")} exceptionsAction={button("exceptions")}
+    remembered={policy?.memory === "active" || policy?.memory === "paused"}
+    actions={{
+      status: button("reconnect") ?? button("pause"),
+      global: button("global"), memory: button("memory"),
+      exceptions: button("exceptions"), exclusions: button("exclusions"),
+    }}
   />;
 }

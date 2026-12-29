@@ -102,9 +102,16 @@ async function subscribe<T>(
 const trayModes = ["unavailable", "manual", "global", "listed", "disabled", "paused"] as const;
 const pauseOutcomes = ["settled", "cancelled", "conflict", "unavailable"] as const;
 const exceptionOutcomes = ["skipped", "restored", "empty", "cancelled", "conflict", "unavailable"] as const;
+const exclusionOutcomes = ["excluded", "restored", "empty", "cancelled", "conflict", "unavailable"] as const;
+export type ExclusionOutcome = typeof exclusionOutcomes[number];
 export type ExceptionOutcome = typeof exceptionOutcomes[number];
 export type PauseOutcome = typeof pauseOutcomes[number];
 export type TrayMode = typeof trayModes[number];
+
+export type TrayPolicy = {
+  mode: TrayMode;
+  memory: "off" | "active" | "paused" | "unknown";
+};
 
 export class TauriIpcClient extends ContractEvents implements IpcClient {
   readTrayMode(): Promise<TrayMode> {
@@ -113,6 +120,40 @@ export class TauriIpcClient extends ContractEvents implements IpcClient {
       if (Object.keys(status).length !== 1) fail("response");
       return enumOf(status.mode, "response.mode", trayModes);
     });
+  }
+
+  // 仅明确未注册的新命令可降级到只读旧状态。异常响应和断线不能被视为旧版本。
+  async readTrayPolicy(): Promise<TrayPolicy | null> {
+    const command = "get_smart_tray_policy";
+    let raw: unknown;
+    try {
+      raw = await invoke(command, { request: {} });
+    } catch (error) {
+      const parsed = toIpcError(error);
+      if (error === `Command ${command} not found`
+        || (parsed.code === "not_implemented" && parsed.command === command)) return null;
+      throw parsed;
+    }
+    try {
+      const value = recordOf(raw, "response");
+      if (Object.keys(value).length !== 2) fail("response");
+      const mode = enumOf(value.mode, "response.mode", trayModes);
+      const memory = enumOf(value.memory, "response.memory", ["off", "active", "paused", "unknown"] as const);
+      if ((memory === "unknown") !== (mode === "unavailable")
+        || (memory === "active" && mode !== "global")
+        || (memory === "paused" && mode !== "paused")) fail("response.memory");
+      return { mode, memory };
+    } catch {
+      throw invalidResponseError();
+    }
+  }
+
+  setTrayMemory(enabled: boolean): Promise<PauseOutcome> {
+    return this.trayAction("set_smart_tray_memory", { enabled }, pauseOutcomes);
+  }
+
+  openTrayExclusions(): Promise<ExclusionOutcome> {
+    return this.trayAction("open_smart_tray_exclusions", {}, exclusionOutcomes);
   }
 
   setTrayPaused(paused: boolean): Promise<PauseOutcome> {

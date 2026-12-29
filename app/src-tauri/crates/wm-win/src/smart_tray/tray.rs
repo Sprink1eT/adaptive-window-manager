@@ -115,16 +115,57 @@ unsafe fn choose_at(
     point: POINT,
     empty: Option<&str>,
 ) -> Option<Option<usize>> {
-    let menu = CreatePopupMenu().ok()?;
-    let result = (|| {
+    popup(hwnd, point, |menu| {
         // 空状态随菜单关闭，不覆盖首页上的试调或撤销结果。
         if labels.is_empty() {
             AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, &HSTRING::from(empty?)).ok()?;
         }
         for (i, label) in labels.iter().enumerate() {
-            let label = HSTRING::from(label.as_ref().replace('&', "&&"));
-            AppendMenuW(menu, MF_STRING, i + 1, &label).ok()?;
+            append_command(menu, i, label.as_ref())?;
         }
+        Some(())
+    })
+}
+
+unsafe fn append_command(menu: HMENU, index: usize, text: &str) -> Option<()> {
+    let label = HSTRING::from(text.replace('&', "&&"));
+    AppendMenuW(menu, MF_STRING, index + 1, &label).ok()
+}
+
+pub unsafe fn choose_tray<W>(
+    hwnd: HWND,
+    items: &[(String, super::menu::Action<W>)],
+) -> Option<usize> {
+    let mut point = POINT::default();
+    GetCursorPos(&mut point).ok()?;
+    let plan = super::menu::secondary::plan(items)?;
+    popup(hwnd, point, |menu| {
+        for i in plan.direct {
+            append_command(menu, i, &items[i].0)?;
+        }
+        if !plan.more.is_empty() {
+            let child = CreatePopupMenu().ok()?;
+            // 挂接成功后由根菜单递归释放，后续添加失败也不单独销毁子菜单。
+            if AppendMenuW(menu, MF_POPUP, child.0 as usize, w!("更多操作")).is_err() {
+                let _ = DestroyMenu(child);
+                return None;
+            }
+            for i in plan.more {
+                append_command(child, i, &items[i].0)?;
+            }
+        }
+        append_command(menu, plan.exit, &items[plan.exit].0)
+    })
+    .flatten()
+}
+
+unsafe fn popup(
+    hwnd: HWND,
+    point: POINT,
+    fill: impl FnOnce(HMENU) -> Option<()>,
+) -> Option<Option<usize>> {
+    let menu = CreatePopupMenu().ok()?;
+    let result = fill(menu).map(|()| {
         let _ = SetForegroundWindow(hwnd);
         let command = TrackPopupMenu(
             menu,
@@ -135,8 +176,8 @@ unsafe fn choose_at(
             hwnd,
             None,
         );
-        Some((command.0 as usize).checked_sub(1))
-    })();
+        (command.0 as usize).checked_sub(1)
+    });
     let _ = DestroyMenu(menu);
     let _ = PostMessageW(hwnd, WM_NULL, WPARAM(0), LPARAM(0));
     result

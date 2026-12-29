@@ -39,15 +39,17 @@ impl Mode {
 
 #[derive(Clone)]
 pub struct Reader {
-    mode: Arc<Mutex<Option<Mode>>>,
+    mode: SharedPolicy,
     route: Route,
     busy: Arc<std::sync::atomic::AtomicBool>,
     latest: assessment::Latest,
 }
 
+type SharedPolicy = Arc<Mutex<Option<(Mode, bool)>>>;
+
 pub struct Publisher {
     pub(crate) route: Route,
-    mode: Arc<Mutex<Option<Mode>>>,
+    mode: SharedPolicy,
     invalidate: Box<dyn Fn() + Send>,
     latest: assessment::Latest,
 }
@@ -74,19 +76,35 @@ pub fn channel(invalidate: impl Fn() + Send + 'static) -> (Reader, Publisher) {
 
 impl Reader {
     pub fn mode(&self) -> &'static str {
-        match self.mode.lock().ok().and_then(|value| *value) {
-            Some(Mode::Manual) => "manual",
-            Some(Mode::Global) => "global",
-            Some(Mode::Listed) => "listed",
-            Some(Mode::Disabled) => "disabled",
-            Some(Mode::Paused) => "paused",
-            None => "unavailable",
-        }
+        self.policy().0
+    }
+
+    pub fn policy(&self) -> (&'static str, &'static str) {
+        let Some((mode, remembered)) = self.mode.lock().ok().and_then(|v| *v) else {
+            return ("unavailable", "unknown");
+        };
+        let memory = match (mode, remembered) {
+            (_, false) => "off",
+            (Mode::Global, true) => "active",
+            (Mode::Paused, true) => "paused",
+            _ => return ("unavailable", "unknown"),
+        };
+        let text = match mode {
+            Mode::Manual => "manual",
+            Mode::Global => "global",
+            Mode::Listed => "listed",
+            Mode::Disabled => "disabled",
+            Mode::Paused => "paused",
+        };
+        (text, memory)
     }
 }
 
 impl Publisher {
     pub(crate) fn publish(&self, next: Option<Mode>, reset: bool) {
+        self.publish_policy(next.map(|mode| (mode, false)), reset);
+    }
+    pub(crate) fn publish_policy(&self, next: Option<(Mode, bool)>, reset: bool) {
         if next.is_none() {
             self.route.disconnect();
         }
@@ -114,6 +132,35 @@ impl Drop for Publisher {
 mod tests {
     use super::*;
     use std::sync::mpsc;
+
+    #[test]
+    fn memory_and_mode_are_one_snapshot_including_disconnect() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../ui/src/ipc/fixtures/smart-tray-memory-v1.json"
+        ))
+        .unwrap();
+        let (reader, publisher) = channel(|| {});
+        for case in fixture["read"]["cases"].as_array().unwrap() {
+            let expected = &case["response"];
+            let mode = match expected["mode"].as_str().unwrap() {
+                "manual" => Some(Mode::Manual),
+                "listed" => Some(Mode::Listed),
+                "disabled" => Some(Mode::Disabled),
+                "global" => Some(Mode::Global),
+                "paused" => Some(Mode::Paused),
+                "unavailable" => None,
+                _ => unreachable!(),
+            };
+            publisher.publish_policy(mode.map(|m| (m, expected["memory"] != "off")), false);
+            let (actual, memory) = reader.policy();
+            assert_eq!(
+                serde_json::json!({"mode":actual,"memory":memory}),
+                *expected
+            );
+        }
+        publisher.publish_policy(Some((Mode::Listed, true)), true);
+        assert_eq!(reader.policy(), ("unavailable", "unknown"));
+    }
 
     #[test]
     fn session_matches_shared_cases_and_invalidates_after_publish() {

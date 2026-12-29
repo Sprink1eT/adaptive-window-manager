@@ -34,14 +34,14 @@ pub use ui::{run, run_with_session, run_with_status};
 impl crate::tray_session::Publisher {
     fn observe(&self, notice: &engine::Notice) {
         match notice {
-            engine::Notice::State(rows, active, all, reset, _) => {
+            engine::Notice::State(rows, active, all, reset, _, memory) => {
                 let mode = recent::Mode::from_state(
                     *active,
                     *all,
                     rows.iter().any(|r| r.enabled),
                     rows.is_empty(),
                 );
-                self.publish(Some(mode), *reset);
+                self.publish_policy(memory.map(|remembered| (mode, remembered)), *reset);
             }
             engine::Notice::Automatic(opening) => self.capture_opening(opening),
             engine::Notice::Stopped => self.publish(None, false),

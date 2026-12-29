@@ -85,7 +85,8 @@ describe("智能托盘独立管理页", () => {
     const fixture = (await import("./ipc/fixtures/smart-tray-state-v1.json")).default;
     let finish!: (value: unknown) => void;
     const first = new Promise((resolve) => { finish = resolve; });
-    const latest = fixture.cases.find(c => c.response.mode === "paused")!.response;
+    const policy = (await import("./ipc/fixtures/smart-tray-memory-v1.json")).default.read;
+    const latest = policy.cases.find(c => c.response.memory === "paused")!.response;
     const reads = vi.fn().mockReturnValueOnce(first).mockResolvedValue(latest);
     vi.mocked(invoke).mockImplementation(async <T,>(cmd: string) => {
       if (cmd === "ipc_handshake") return { contractVersion: "1.0.0", compatible: true } as T;
@@ -94,7 +95,7 @@ describe("智能托盘独立管理页", () => {
     await start();
     expect(invoke).toHaveBeenCalledTimes(2);
     expect(vi.mocked(invoke).mock.calls[0][0]).toBe("ipc_handshake");
-    expect(invoke).toHaveBeenLastCalledWith(fixture.command, { request: fixture.request });
+    expect(invoke).toHaveBeenLastCalledWith(policy.command, { request: {} });
     expect(vi.mocked(listen).mock.invocationCallOrder.at(-1)!).toBeLessThan(
       vi.mocked(invoke).mock.invocationCallOrder[1],
     );
@@ -103,7 +104,7 @@ describe("智能托盘独立管理页", () => {
     expect(options?.target).toEqual({ kind: "WebviewWindow", label: "main" });
     await act(async () => handler({ event: name, id: 1, payload: fixture.event.payload }));
     expect(screen.getByText("自动适配已暂停")).toBeTruthy();
-    await act(async () => finish({ mode: "global" }));
+    await act(async () => finish({ mode: "global", memory: "active" }));
     expect(screen.getByText("自动适配已暂停")).toBeTruthy();
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     try {
@@ -119,7 +120,7 @@ describe("智能托盘独立管理页", () => {
     vi.mocked(invoke)
       .mockResolvedValueOnce({ contractVersion: "1.0.0", compatible: true })
       .mockResolvedValueOnce({ mode: "unknown" })
-      .mockResolvedValueOnce({ mode: "global" });
+      .mockResolvedValueOnce({ mode: "global", memory: "off" });
     await start();
     expect(screen.getByText("未连接")).toBeTruthy();
     await act(async () => screen.getByRole("button", { name: "重新连接" }).click());

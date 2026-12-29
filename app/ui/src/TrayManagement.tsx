@@ -71,21 +71,50 @@ interface ManagementProps {
   mode: TrayMode | "pending";
   title: string;
   hint: string;
+  scope: string;
+  remembered: boolean;
   checking: boolean;
   notice: string;
-  statusAction: ReactNode;
-  globalAction: ReactNode;
-  exceptionsAction: ReactNode;
+  actions: Record<"status" | "global" | "memory" | "exceptions" | "exclusions", ReactNode>;
+}
+
+function FitOptions({ mode, remembered, actions }: Pick<ManagementProps, "mode" | "remembered" | "actions">) {
+  const endHint = mode === "paused" ? "撤回后，单独启用的应用仍会暂停。" : "撤回后，本次已启用的单独规则仍有效。";
+  return <>
+    {(actions.global || actions.memory) && <section>
+      <h2>全局授权</h2>
+      {actions.global && <Row icon="fit" name="本次全局适配"
+        detail={mode === "global" ? "结束后，本次已启用的单独规则仍有效。" : "只调整合格新窗口的大小和位置，退出适窗后结束。"}>
+        {actions.global}
+      </Row>}
+      {actions.memory && <Row icon="power" name="长期全局适配"
+        detail={remembered ? endHint : "单独确认后，重启适窗会保留授权和暂停状态。"}>
+        {actions.memory}
+      </Row>}
+    </section>}
+    {(actions.exceptions || actions.exclusions) && <section>
+      <h2>应用例外</h2>
+      {actions.exceptions && <Row icon="except" name="临时跳过" detail="按名称跳过或恢复。退出适窗后失效。">
+        {actions.exceptions}
+      </Row>}
+      {actions.exclusions && <Row icon="except" name="长期跳过"
+        detail={mode === "global" ? "按名称添加或移除。重启后仍有效。" : "移除后仍遵守原有授权和暂停状态。"}>
+        {actions.exclusions}
+      </Row>}
+    </section>}
+    <section>
+      <h2>适配范围</h2>
+      <Row icon="shield" name="哪些窗口会保持原样" detail="已有窗口、隐私应用、全屏窗口，以及无法可靠核实的窗口。"/>
+      <Row icon="panel" name="管理单独启用的应用" detail={panelPath + "进入「应用管理」。"}/>
+    </section>
+  </>;
 }
 
 // 操作由 TrayStatus 按可信快照提供。页面切换只改视图，不重新连接，不复制授权状态。
-export function TrayManagement({
-  mode, title, hint, checking, notice, statusAction, globalAction, exceptionsAction,
-}: ManagementProps) {
+export function TrayManagement({ mode, title, hint, scope, remembered, checking, notice, actions }: ManagementProps) {
   const [page, setPage] = useState<Page>("home");
   const main = useRef<HTMLElement>(null);
   const home = page === "home";
-  const known = mode !== "pending" && mode !== "unavailable";
   function open(next: Page, focusContent = true) {
     setPage(next);
     if (main.current) {
@@ -108,32 +137,29 @@ export function TrayManagement({
       {home || page === "fit" ? <>
         <header data-mode={mode} className="tray-state">
           <div>
+            {!home && <small>{scope}</small>}
             <h1><span role="status" aria-busy={checking}>{title}</span></h1>
             <p>{hint}</p>
           </div>
-          {statusAction ?? (home && globalAction)}
+          {actions.status ?? (home && (actions.global || actions.memory) &&
+            <div className="tray-actions">{actions.global}{actions.memory}</div>)}
         </header>
         <div className="tray-notice" aria-live="polite">{notice}</div>
-        {home && <Recent/>}
-        <section>
-          <h2>{home ? "常用操作" : "适配范围与例外"}</h2>
-          {!home && globalAction && <Row icon="fit" name="全局适配 · 仅本次"
-            detail={mode === "global" ? "结束后，单独启用的应用仍会自动适配。"
-              : "确认后评估所有合格的新窗口，已停用的应用仍会跳过。"}>
-            {globalAction}
-          </Row>}
-          {exceptionsAction && <Row icon="except" name="跳过或恢复应用" detail="本次有效，只影响新打开的窗口。">
-            {exceptionsAction}
-          </Row>}
-          {home ? <button className="tray-row" type="button" onClick={() => open("fit")}>
-            <TrayIcon name="fit"/>
-            <span>适配范围与例外{known && <small>{mode === "global" ? "全局适配仅本次运行有效。" : "查看授权范围和窗口保护规则。"}</small>}</span>
-            <TrayIcon name="next" size={16}/>
-          </button> : <>
-            <Row icon="shield" name="哪些窗口会保持原样" detail="已有窗口、隐私应用、全屏窗口，以及无法可靠核实的窗口。"/>
-            <Row icon="panel" name="管理单独启用的应用" detail={panelPath + "进入「应用管理」。"}/>
-          </>}
-        </section>
+        {home ? <>
+          <Recent/>
+          <section>
+            <h2>常用操作</h2>
+            {(actions.exceptions || actions.exclusions) && <Row icon="except" name="应用例外"
+              detail={mode === "global" ? "按应用名跳过或恢复。" : "移除例外不会自动开启适配。"}>
+              <div className="tray-actions">{actions.exceptions}{actions.exclusions}</div>
+            </Row>}
+            <button className="tray-row" type="button" onClick={() => open("fit")}>
+              <TrayIcon name="fit"/>
+              <span>自动适配管理<small>{scope}</small></span>
+              <TrayIcon name="next" size={16}/>
+            </button>
+          </section>
+        </> : <FitOptions mode={mode} remembered={remembered} actions={actions}/>}
       </> : page === "settings" ? <Settings/> : <NativeGuide page={page}/>}
     </main>
   </div>;
