@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import type { GroupTarget, TauriIpcClient, TrayGroups, TrayMode, TrayRecent } from "./ipc/real";
+import type { GroupTarget, TauriIpcClient, TrayGroups, TrayKeys, TrayMode, TrayRecent } from "./ipc/real";
 import { setThemeMode, type ThemeMode } from "./theme";
 import { TrayIcon, TrayMark, type TraySymbol } from "./TrayIcon";
 import { useExceptionCheck } from "./useExceptionCheck";
@@ -217,21 +217,21 @@ function FitOptions({ mode, remembered, actions, check }: Pick<ManagementProps, 
   </>;
 }
 
-// 仅在能开启或恢复适配的页面核对，保留本次策略对应的缺键标记，不复制组合或草稿。
-function useMissingKeys({ client, policy, readOnly }: HotkeyPage, visible: boolean) {
-  const [missing, setMissing] = useState<object>();
+// 首页提示和冲突修复共用一次读取。仅有效快照中的 null 代表缺键，未核实的状态为 undefined。
+function useCheckedKeys({ client, policy, readOnly }: HotkeyPage, visible: boolean) {
+  const [reply, setReply] = useState<{ policy: object; active: TrayKeys | null }>();
   const needed = visible && !readOnly && policy?.memory !== "legacy"
     && (policy?.mode === "manual" || policy?.mode === "disabled" || policy?.mode === "paused");
   useEffect(() => {
-    setMissing(undefined);
+    setReply(undefined);
     if (!needed || !policy || document.hidden) return;
     let current = true;
     void client.readTrayHotkeys().then(value => {
-      if (current && !document.hidden && value?.revision && value.active === null) setMissing(policy);
+      if (current && !document.hidden && value?.revision) setReply({ policy, active: value.active });
     }, () => { /* 读取失败不代表没有生效的组合。 */ });
     return () => { current = false; };
   }, [client, policy, needed]);
-  return needed && missing === policy;
+  return needed && reply?.policy === policy ? reply.active : undefined;
 }
 
 // 操作由 TrayStatus 按可信快照提供。页面切换只改视图，不重新连接，不复制授权状态。
@@ -240,7 +240,8 @@ export function TrayManagement({ hotkeys, source, groups, mode, title, hint, sco
   const [draft, setDraft] = useState<KeyDraft>();
   const main = useRef<HTMLElement>(null);
   const home = page === "home";
-  const missingKeys = useMissingKeys(hotkeys, home || page === "fit");
+  const keys = useCheckedKeys(hotkeys, home || page === "fit");
+  const missingKeys = keys === null;
   // 修复前不能开启或恢复，撤回长期授权和移除例外仍可用。
   const fitActions = missingKeys ? { ...actions, global: null, memory: remembered ? actions.memory : null } : actions;
   const check = useExceptionCheck(source.client, source.policy, checking || !actions.persistent);
@@ -278,6 +279,14 @@ export function TrayManagement({ hotkeys, source, groups, mode, title, hint, sco
         </header>
         <div className="tray-notice" aria-live="polite">{notice}</div>
         {home ? <>
+          {mode === "manual" && keys && !checking && !hotkeys.warning &&
+            <section className="tray-manual-keys tray-sheet" aria-label="手动快捷键">
+              <p>先切回目标窗口，再按对应快捷键。</p>
+              <dl>
+                <div><dt>试调当前窗</dt><dd><kbd>{keys[0]}</kbd></dd></div>
+                <div><dt>撤销本窗</dt><dd><kbd>{keys[2]}</kbd></dd></div>
+              </dl>
+            </section>}
           <Recent {...source}/>
           <section>
             <h2>常用操作</h2>

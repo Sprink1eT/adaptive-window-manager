@@ -1,8 +1,8 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { invoke } from "@tauri-apps/api/core";
 import { afterEach, expect, it, vi } from "vitest";
 import { TrayStatus } from "./TrayStatus";
-import { TauriIpcClient, type HotkeyOutcome, type TrayKeys } from "./ipc/real";
+import { TauriIpcClient, type HotkeyOutcome, type TrayKeys, type TrayPolicy } from "./ipc/real";
 import { read, write } from "./ipc/fixtures/smart-tray-hotkeys-v1.json";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -32,30 +32,86 @@ it("只展示实际生效的规范组合，按固定顺序整体提交并核对�
 
 const numbers = read.cases[0].response.active as TrayKeys;
 const letters = read.cases[1].response.active as TrayKeys;
+const manual: TrayPolicy = { mode: "manual", memory: "off" };
 
-function setup(active: TrayKeys | null = numbers, memory: "paused" | "off" = "off") {
+function setup(active: TrayKeys | null = numbers, policy: TrayPolicy = { mode: "paused", memory: "off" }) {
   const client = new TauriIpcClient();
   let refresh!: () => void;
-  vi.spyOn(client, "watchTrayMode").mockImplementation(async callback => {
+  let disconnect!: () => void;
+  vi.spyOn(client, "watchTrayMode").mockImplementation(async (callback, invalid) => {
     refresh = callback;
+    disconnect = invalid;
     return () => undefined;
   });
-  vi.spyOn(client, "readTrayPolicy").mockResolvedValue({ mode: "paused", memory });
+  vi.spyOn(client, "readTrayPolicy").mockResolvedValue(policy);
   const resume = vi.spyOn(client, "setTrayPaused").mockResolvedValue("settled");
   vi.spyOn(client, "readTrayRecent").mockResolvedValue(null);
   const get = vi.spyOn(client, "readTrayHotkeys").mockResolvedValue({ active, revision: 1 });
   const save = vi.spyOn(client, "setTrayHotkeys").mockResolvedValue("rejected");
   render(<TrayStatus client={client}/>);
-  return { get, save, resume, invalidate: () => act(async () => refresh()) };
+  return { get, save, resume, invalidate: () => act(async () => refresh()), disconnect: () => act(() => disconnect()) };
 }
 
 const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
 const trial = () => screen.getByRole<HTMLInputElement>("textbox", { name: "试调当前窗" });
 
+it("手动首页只显示已生效的试调与撤销键，换页时不带回草稿，保存后重新核对", async () => {
+  const { get, save } = setup(numbers, manual);
+  await screen.findByText("先切回目标窗口，再按对应快捷键。");
+  expect(screen.getByText("试调当前窗").nextElementSibling?.textContent).toBe(numbers[0]);
+  expect(screen.getByText("撤销本窗").nextElementSibling?.textContent).toBe(numbers[2]);
+  expect(screen.queryByText(numbers[1])).toBeNull();
+  expect(get).toHaveBeenCalledTimes(1);
+  click("快捷键");
+  await screen.findByText("当前组合已生效。");
+  fireEvent.change(trial(), { target: { value: "Alt+Shift+," } });
+  click("首页");
+  await screen.findByText(numbers[0]);
+  expect(screen.queryByText("Alt+Shift+,")).toBeNull();
+  expect(save).not.toHaveBeenCalled();
+  click("快捷键");
+  await screen.findByText("更改尚未保存。");
+  save.mockResolvedValueOnce("settled");
+  get.mockResolvedValue({ active: ["Alt+Shift+,", numbers[1], numbers[2]], revision: 2 });
+  click("保存并启用");
+  await screen.findByText("已保存并启用。");
+  click("首页");
+  await screen.findByText("Alt+Shift+,");
+  expect(screen.queryByText(numbers[0])).toBeNull();
+  expect(screen.getByText(numbers[2])).toBeTruthy();
+  expect(invoke).not.toHaveBeenCalled();
+});
+
+it("手动首页失效即撤下组合，迟到或失败不能恢复，缺键可修复，断连后不沿用", async () => {
+  const { get, invalidate, disconnect } = setup(numbers, manual);
+  await screen.findByText(numbers[0]);
+  let finish!: () => void;
+  get.mockImplementationOnce(() => new Promise(resolve => {
+    finish = () => resolve({ active: numbers, revision: 1 });
+  }));
+  await invalidate();
+  expect(screen.queryByText(numbers[0])).toBeNull();
+  get.mockRejectedValueOnce(new Error());
+  await invalidate();
+  await act(async () => finish());
+  expect(screen.queryByText("试调当前窗")).toBeNull();
+  expect(screen.queryByText("设置快捷键")).toBeNull();
+  get.mockResolvedValueOnce({ active: null, revision: 2 });
+  await invalidate();
+  expect(screen.getByText("设置快捷键")).toBeTruthy();
+  expect(screen.queryByText("撤销本窗")).toBeNull();
+  get.mockResolvedValueOnce({ active: letters, revision: 3 });
+  await invalidate();
+  expect(screen.getByText(letters[2])).toBeTruthy();
+  disconnect();
+  expect(screen.queryByText(letters[2])).toBeNull();
+});
+
 it("暂停中也可填预设和取消，冲突后保留输入，通知先到不会解锁在途写入", async () => {
   const { get, save, invalidate } = setup();
   await screen.findByText("自动适配已暂停");
-  expect(get).toHaveBeenCalledTimes(1);
+  await waitFor(() => expect(get).toHaveBeenCalledTimes(1));
+  expect(screen.queryByText(numbers[0])).toBeNull();
   expect(screen.queryByText("设置快捷键")).toBeNull();
   click("快捷键");
   await screen.findByText("当前组合已生效。");
@@ -82,7 +138,7 @@ it("暂停中也可填预设和取消，冲突后保留输入，通知先到不�
 });
 
 it("启动时无生效组合，从首页换键后仍须手动恢复长期适配", async () => {
-  const { get, save, resume } = setup(null, "paused");
+  const { get, save, resume } = setup(null, { mode: "paused", memory: "paused" });
   await screen.findByText("快捷键未启用，可能被占用或配置无效。");
   expect(screen.queryByText("恢复自动适配")).toBeNull();
   click("自动适配");
@@ -142,7 +198,7 @@ it("原生端已改时不能用旧草稿覆盖，明确缺写命令才回到原�
 });
 
 it("保存时切页并隐藏，读回规范名称也不掩盖释放未完成的警告", async () => {
-  const { get, save } = setup();
+  const { get, save } = setup(numbers, manual);
   click("快捷键");
   await screen.findByText("当前组合已生效。");
   fireEvent.change(trial(), { target: { value: "alt+Ctrl+Z" } });
@@ -155,7 +211,8 @@ it("保存时切页并隐藏，读回规范名称也不掩盖释放未完成的�
   get.mockResolvedValue({ active: ["Ctrl+Alt+Z", numbers[1], numbers[2]], revision: 2 });
   await act(async () => finish("restart_required"));
   hidden.mockReturnValue(false);
-  fireEvent(document, new Event("visibilitychange"));
+  await act(async () => { fireEvent(document, new Event("visibilitychange")); });
+  expect(screen.queryByText("试调当前窗")).toBeNull();
   click("快捷键");
   await screen.findByText("当前 Ctrl+Alt+Z");
   expect(screen.getByText("快捷键未完全释放，请重启适窗。")).toBeTruthy();
