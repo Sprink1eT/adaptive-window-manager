@@ -785,9 +785,7 @@ static class Check {
     }
     static void Icons(){
         phase="icons-setup";
-        Need(StartKeyAvailable(),"initial-group-key");Start();Native(panel,208);Wait("hide",()=>!IsWindowVisible(panel));Menu("打开适窗");Page("自动适配未开启");
-        Click("窗口编组");GroupOff();Click("开启编组");GroupOn();
-        Post(page,16);Wait("close-home",()=>!Owned(page)&&Web()==Z);
+        Need(StartKeyAvailable(),"initial-group-key");Start();Native(panel,217);Native(panel,219);Wait("active-groups",()=>Label(18).Contains("已开启")&&!StartKeyAvailable());Native(panel,208);Wait("hide",()=>!IsWindowVisible(panel));
         Need(!IsWindowVisible(panel)&&Instance(),"tray-only");
         Environment.SetEnvironmentVariable("OWNED_GROUP_TEST","1");
         phase="icons-first";var a=new Blank("A",true);Chord(a,17,18,71,-71,-18,-17);
