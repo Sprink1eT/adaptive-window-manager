@@ -11,6 +11,9 @@ try {
     & "$framework\csc.exe" /nologo /codepage:65001 /platform:x64 /target:exe /out:$exe /r:System.Windows.Forms.dll /r:System.Drawing.dll "/r:$framework\WPF\UIAutomationClient.dll" "/r:$framework\WPF\UIAutomationTypes.dll" "/r:$framework\WPF\WindowsBase.dll" "$PSScriptRoot\tray-check.cs"
     if ($LASTEXITCODE) { throw 'Driver compilation' }
     if ($env:TRAY_CASE -eq '549') {
+        $loaded=(Get-FileHash build-tray/window_memory.exe -Algorithm SHA256).Hash
+        if ($loaded -cne (Get-Content build-tray/standalone-sha256)) { throw 'Standalone changed' }
+        Write-Output "TRAY-CHECK standalone=$loaded"
         $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
         $cmd = Join-Path $testDir 'compile.cmd'
         @(
@@ -21,7 +24,7 @@ try {
         & $cmd
         if ($LASTEXITCODE) { throw 'UIA compilation' }
     }
-    $cases = if ($env:TRAY_CASE -eq '543') { 'memory','conflict' } elseif ($env:TRAY_CASE -eq '554') { 'page','memory' } elseif ($env:TRAY_CASE -eq '556') { 'menu' } else { 'shell' }
+    $cases = if ($env:TRAY_CASE -eq '543') { 'memory','conflict' } elseif ($env:TRAY_CASE -eq '554') { 'page','memory' } elseif ($env:TRAY_CASE -eq '556') { 'menu' } else { 'shell','standalone' }
     foreach ($case in $cases) {
         $gate = [IO.File]::Open($lock,'CreateNew','Write','None')
         try {
@@ -32,7 +35,7 @@ try {
         } finally {
             try {
                 if ($p -and !$p.HasExited) { $p.WaitForExit(3000) | Out-Null }
-                if (Get-Process AdaptiveWM,AwmProbeA,AwmProbeB -ErrorAction SilentlyContinue) { throw 'Unexpected residue' }
+                if (Get-Process AdaptiveWM,AwmProbeA,AwmProbeB,window_memory -ErrorAction SilentlyContinue) { throw 'Unexpected residue' }
                 for ($i=0;$i -lt 8;$i++) {
                     $remaining = Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($testDir.FullName) }
                     if (!$remaining) { break }

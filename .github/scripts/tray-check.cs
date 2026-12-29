@@ -129,7 +129,7 @@ static class Check {
         Wait("already-running",()=>!Instance()&&Process.GetProcessesByName("AdaptiveWM").Length==0,3500);
         if(!conflict) KeysFree();
         panel=page=Z;
-        app=Launch(target,"--smart-tray");
+        app=Launch(target,Path.GetFileName(target)=="window_memory.exe"?"":"--smart-tray");
         Wait("panel",()=>!app.HasExited&&(panel=One("AdaptiveWM.SmartTray"))!=Z&&Instance()&&GetDlgItem(panel,208)!=Z,12000);
         Wait("tray-icon",IconPresent);if(conflict)return;
         Wait("keys",()=>Label(4).Contains("F6")&&Label(4).Contains("F8"));
@@ -309,7 +309,7 @@ static class Check {
         File.WriteAllText(Path.Combine(run,@"local\AdaptiveWM\tray-hotkeys-v1.json"),
             "[\"Ctrl+Alt+Shift+F6\",\"Ctrl+Alt+Shift+F7\",\"Ctrl+Alt+Shift+F8\"]");
         foreach(string id in new[]{"A","B"})File.Copy(Path.Combine(root,"Check.exe"),Path.Combine(run,"AwmProbe"+id+".exe"));
-        if(args[2]=="memory")Memory();else if(args[2]=="conflict")Conflict();else if(args[2]=="shell")Shell();else Management(args[2]);
+        if(args[2]=="memory")Memory();else if(args[2]=="conflict")Conflict();else if(args[2]=="shell")Shell();else if(args[2]=="standalone")Standalone();else Management(args[2]);
         Need(children.All(p=>p.HasExited)&&!Instance(),"residue");
         return missing==0?0:2;
     }
@@ -392,6 +392,15 @@ static class Check {
         }
         Exit();
     }
+    static void Standalone(){
+        phase="standalone";target=Path.Combine(Path.GetDirectoryName(target),"window_memory.exe");
+        Start();Need(Web()==Z&&IsWindowVisible(panel),"no-tauri");
+        Native(panel,208);Wait("hidden",()=>!IsWindowVisible(panel));
+        Post(panel,0x800b,1,0x202);Wait("native-left",()=>IsWindowVisible(panel));
+        Native(panel,208);Wait("hidden",()=>!IsWindowVisible(panel));Menu("打开适窗");
+        Wait("native-right",()=>IsWindowVisible(panel));Need(Web()==Z,"no-webview");
+        Pass("549 standalone left callback and menu restore native panel without manager");Exit();
+    }
     static void Shell(){
         phase="shell-start";Start();
         Need(Web()==Z&&IsWindowVisible(panel),"starting-surface");
@@ -422,8 +431,11 @@ static class Check {
     static void ProbeShell(){
         var icon=AccessibleIcon();
         if(icon!=null)Pass("549 shell exposed exact notification label");else Skip("549 shell label not found");
+        var initial=GetForegroundWindow();
+        var firstOpen=Stopwatch.StartNew();
         bool invoked=Invoke(icon);
         bool real=invoked&&Until(()=>Web()!=Z,8000);
+        Console.WriteLine("TRAY-CHECK first open within 2s="+(firstOpen.ElapsedMilliseconds<2000)+" original foreground="+(initial==GetForegroundWindow()));
         if(real)Pass("549 Explorer accessible icon opened manager");
         else {Skip("549 left notification-area invocation");if(Web()==Z)Post(panel,0x800b,1,0x202);}
         phase="first-foreground";Page("自动适配未开启");
@@ -442,6 +454,28 @@ static class Check {
         Menu("打开适窗",!context);Page("自动适配未开启");Need(first==page,"duplicate");
         Pass("549 same page restored from minimized");
         if(Until(()=>GetForegroundWindow()==page,1800))Pass("549 restored foreground");else Skip("549 restored foreground");
+        phase="recall";Click("仅本次开启");var prompt=Dialog("本次运行中，为所有符合条件");
+        var away=new Blank("A",true);away.Active();
+        bool recall=Invoke(AccessibleIcon());
+        if(recall&&Until(()=>GetForegroundWindow()==prompt,2500))Pass("549 notification icon returned to original consent");
+        else {Skip("549 notification icon recall");Post(panel,0x800b,1,0x202);}
+        Need(Owned(prompt)&&Web()==first&&prompt==One("#32770"),"same-confirm");
+        Native(prompt,2);See("已取消。");See("自动适配未开启");away.Same();away.Close();
+        Pass("549 cancel did not extend consent");
+        phase="pause-recall";Consent(false);Click("暂停自动适配");See("自动适配已暂停");
+        Click("恢复自动适配");prompt=Dialog("恢复对所有合格新窗口");
+        away=new Blank("B",true);away.Active();
+        recall=Invoke(AccessibleIcon());
+        if(recall&&Until(()=>GetForegroundWindow()==prompt,2500))Pass("549 icon recalled original resume prompt");
+        else {Skip("549 resume recall from icon");Post(panel,0x800b,1,0x202);}
+        Need(Owned(prompt)&&Web()==first&&prompt==One("#32770"),"same-resume");
+        Native(prompt,2);See("已取消恢复。");See("自动适配已暂停");away.Same();away.Close();
+        Need(Label(8)=="已暂停","remains-paused");Pass("549 cancel resume stayed paused");
+        phase="close-old";Click("恢复自动适配");prompt=Dialog("恢复对所有合格新窗口");
+        Post(page,16);Wait("closed",()=>!Owned(prompt)&&!Owned(page)&&Web()==Z);
+        Need(IconPresent()&&Instance(),"resident");
+        Menu("打开适窗");Page("自动适配已暂停");Need(Label(8)=="已暂停","stale");
+        Pass("549 closing page invalidated prompt, service stayed alive and reopened paused");
         Menu("试调和快捷键（原生面板）");Wait("fallback",()=>IsWindowVisible(panel)&&!IsIconic(panel));
         Pass("549 menu callback and visible fallback");
         Console.WriteLine("TRAY-CHECK scope excludes physical mouse hover and forced host failure");

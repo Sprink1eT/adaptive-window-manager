@@ -73,7 +73,6 @@ jobs:
           path: build-tray
           key: hosted-tray-555-win-1.100.1-${{ matrix.sha }}
       - name: Verify tray interactions and cleanup
-        if: matrix.pr != '549'
         timeout-minutes: 5
         shell: pwsh
         env:
