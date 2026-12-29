@@ -78,9 +78,25 @@ jobs:
         env:
           TRAY_CASE: ${{ matrix.pr }}
         run: ./.github/scripts/tray-run.ps1
+      - name: Collect only the verified portable program and its launcher
+        shell: pwsh
+        run: |
+          $expected = Get-Content build-tray/sha256
+          if ((Get-FileHash build-tray/AdaptiveWM.exe -Algorithm SHA256).Hash -cne $expected) { throw 'Binary changed' }
+          $trial = New-Item -ItemType Directory -Path portable
+          Copy-Item build-tray/AdaptiveWM.exe $trial
+          Copy-Item product/app/SmartTray.cmd $trial
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: Shichuang-Windows-x64-${{ matrix.pr }}
+          path: |
+            portable/AdaptiveWM.exe
+            portable/SmartTray.cmd
+          if-no-files-found: error
+          retention-days: 7
     strategy:
       fail-fast: false
       matrix:
         include:
           - pr: '582'
-            sha: d3a11b66c7b1397c998bb1d6d0076e667f953877
+            sha: 2f0a61db4bc58ff45e123fbc7dfdc186aa1a6564

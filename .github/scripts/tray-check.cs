@@ -745,6 +745,7 @@ static class Check {
         for(int i=0;i<3;i++){int width=(i==selected?room-2*narrow:narrow);if(i==which)return x+width/2;x+=width+2;}
         throw new Exception("test-width");
     }
+    static string mismatch="unavailable";
     static bool Appearance(H tag,int selected){
         Box r=Ribbon(tag);var dc=GetDC(Z);Need(dc!=Z,"compositor");
         try{
@@ -755,6 +756,7 @@ static class Check {
                 for(int dy=-6;dy<=6;dy++)for(int dx=-6;dx<=6;dx++){
                     int x=cx+dx,y=cy+dy;
                     Need(x>=r.x+3&&x<r.r-3&&y>=r.y+3&&y<r.b-3,"own-bounds");
+                    if(WindowFromPoint(new Pt(x,y))!=tag)return false;
                     uint col=GetPixel(dc,x,y);Need(col!=0xffffffff,"composed");
                     int a=(int)(col&255),g=(int)((col>>8)&255),b=(int)((col>>16)&255);
                     if(b-a>70&&b-g>30)blue++;if(a-b>80)red++;
@@ -763,15 +765,17 @@ static class Check {
                 }
                 if(One(tagName)!=tag||!Ribbon(tag).Equals(r))return false;
                 if(n<2) {
-                    if(blue<35||white<10||red>1|| (n==0?mid<5:mid>4))return false;
-                } else if(color>6)return false;
+                    if(blue<35||white<10||red>1|| (n==0?mid<5:mid>4)){
+                        mismatch="symbol-"+n+(red>1?"-dynamic":blue<35?"-no-blue":white<10?"-no-ink":"-shape");return false;
+                    }
+                } else if(color>6){mismatch="neutral-color";return false;}
             }
             return true;
         } finally {ReleaseDC(Z,dc);}
     }
     static void ReadIcons(Blank active,int selected){
         active.Active();Thread.Sleep(470);
-        H tag=One(tagName); Need(tag!=Z&&!Appearance(tag,selected),"baseline-not-yet-identified");
+        try { Wait("icons",()=>{H tag=One(tagName);return tag!=Z&&Appearance(tag,selected);},5100); } catch {Console.WriteLine("TRAY-CHECK icon diagnostic "+mismatch);throw;}
         active.Active();
     }
     static void ChooseMember(int selected,int which,Blank current,Blank next){
@@ -798,7 +802,9 @@ static class Check {
     }
     static void Icons(){
         phase="icons-setup";
-        Need(StartKeyAvailable(),"initial-group-key");Start();Native(panel,217);Native(panel,219);Wait("active-groups",()=>Label(18).Contains("已开启")&&!StartKeyAvailable());Native(panel,208);Wait("hide",()=>!IsWindowVisible(panel));
+        Need(StartKeyAvailable(),"initial-group-key");Start();Page("自动适配未开启");
+        Click("窗口编组");GroupOff();Click("开启编组");GroupOn();
+        Post(page,16);Wait("close-home",()=>!Owned(page)&&Web()==Z);
         Need(!IsWindowVisible(panel)&&Instance(),"tray-only");
         Environment.SetEnvironmentVariable("OWNED_GROUP_TEST","1");
         phase="icons-spawn";var c=new Blank("C",true);var b=new Blank("B",true);var a=new Blank("A",true);Thread.Sleep(450);phase="icons-first";Chord(a,17,18,71,-71,-18,-17);
@@ -807,10 +813,10 @@ static class Check {
         phase="icons-third";SelectExisting(b,c);Need(One(hintName)!=Z,"select-c");
         Chord(c,13,-13);Wait("confirmed",()=>One(hintName)==Z&&One(tagName)!=Z);
         phase="icons-read";ReadIcons(c,2);
-        Pass("baseline confirmed real Ctrl Alt G and Enter without both app symbols");
+        Pass("three real owned windows grouped with Ctrl Alt G and Enter; two same-blue static symbols differ; blank resource neutral");
         phase="icons-a";ChooseMember(2,0,c,a);phase="icons-b";ChooseMember(0,1,a,b);
         phase="icons-c";ChooseMember(1,2,b,c);a.Same();b.Same();c.Same();
-        Pass("clicked native tabs C to A to B to C; old version still lacks app symbols; geometry held");
+        Pass("clicked native tabs C to A to B to C; selected and inactive symbols matched after settling; geometry held");
         phase="icons-clean";c.Close();Thread.Sleep(300);b.Close();Thread.Sleep(300);a.Close();
         Wait("no-tags",()=>One(hintName)==Z&&One(tagName)==Z);Exit();Need(StartKeyAvailable(),"group-key-after");
         Pass("group tag closed, group hotkey released");
