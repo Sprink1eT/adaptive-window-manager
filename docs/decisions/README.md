@@ -21,7 +21,7 @@
 | [0007](0007-risk-tiers-and-trunk-dev.md) | 按风险分级审查，验证尽量在主线里做 | 已采纳，合并规则以[工作流](../process/workflow.md)为准 |
 | [0008](0008-delivery-order.md) | 提前交付新窗口适配，拆分多窗排布，每片配最小界面 | 已采纳 |
 | [0009](0009-cloud-review-and-merge.md) | 云端复核与分级合并授权 | 已被[工作流](../process/workflow.md)取代 |
-| [0010](0010-design-language.md) | v0.4 设计语言：色块为底，量的时候给读数 | 已采纳（提示窗条款已由 0017 取代） |
+| [0010](0010-design-language.md) | v0.4 设计语言：色块为底，量的时候给读数 | 已采纳（通知见 0017，外壳与应用辨识见 0022） |
 | [0011](0011-design-language-amend.md) | 修订 0010 组标签字色与提示叠放 | 已采纳（提示叠放条款已由 0017 取代） |
 | [0012](0012-unattended-batch.md) | 按批次授权无人值守工作与有限代合 | 暂停，见[工作流](../process/workflow.md#真机验收) |
 | [0013](0013-selection-mode.md) | M2 临时组改为选择模式 | 已采纳 |
@@ -32,3 +32,4 @@
 | [0019](0019-new-window-first.md) | 周期 001 先验证同屏新窗自动摆放，调整 0018 的交付顺序 | 已合入 [#340](https://github.com/Sprink1eT/adaptive-window-manager/pull/340) 生效 |
 | [0020](0020-first-placement.md) | 默认取舍、单独授权的空间体验与初步应用理解 | 已合入 [#354](https://github.com/Sprink1eT/adaptive-window-manager/pull/354)，补充 0019 第 2、3 条 |
 | [0021](0021-window-comfort.md) | 优先验证单窗舒适尺寸，保留多窗选择和已有窗口稳定性 | 用户合并后生效，保留 0020 操作边界 |
+| [0022](0022-windows-visual-language.md) | 系统底色、应用色块和简短反馈，取消液态玻璃要求 | 用户合并后生效 |
