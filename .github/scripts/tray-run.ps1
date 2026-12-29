@@ -21,7 +21,7 @@ try {
         & $cmd
         if ($LASTEXITCODE) { throw 'UIA compilation' }
     }
-    $cases = if ($env:TRAY_CASE -eq '543') { 'memory','conflict' } elseif ($env:TRAY_CASE -eq '554') { 'page' } elseif ($env:TRAY_CASE -eq '556') { 'menu' } else { 'shell' }
+    $cases = if ($env:TRAY_CASE -eq '543') { 'memory','conflict' } elseif ($env:TRAY_CASE -eq '554') { 'page','memory' } elseif ($env:TRAY_CASE -eq '556') { 'menu' } else { 'shell' }
     foreach ($case in $cases) {
         $gate = [IO.File]::Open($lock,'CreateNew','Write','None')
         try {

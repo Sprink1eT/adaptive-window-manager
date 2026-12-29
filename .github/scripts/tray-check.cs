@@ -280,6 +280,7 @@ static class Check {
         Click("恢复自动适配");Answer("恢复全局智能适配",2);See("已取消恢复。");See("自动适配已暂停");Need(Label(8)=="已暂停","resume");
         ExpectSkip("B");Pass("543.4 pause persisted; cancel stayed paused");
         phase="revoke";
+        if(Environment.GetEnvironmentVariable("TRAY_CASE")=="554"){Click("自动适配");See("全局授权");}
         Click("撤回全局授权");See("自动适配未开启");Exit();
         Open543("自动适配未开启");ExpectSkip("B");Consent(false);ExpectSkip("A");old.Same();
         Pass("543.4 revoked while paused; restart off; A still excluded");
@@ -371,18 +372,18 @@ static class Check {
         if(key=="page"){
             See("常用操作");See("最近一次评估");Click("窗口编组");See("选择窗口");
             Click("快捷键");See("撤销本窗");Click("设置");See("管理页外观");
-            Click("自动适配");See("哪些窗口会保持原样");Click("首页");See("常用操作");
+            Click("自动适配");See("全局授权");Click("首页");See("常用操作");
             Pass("554 real Tauri home, navigation and settings");
         }
-        phase="grant";Click("开启全局适配");Answer("本次运行中，为所有符合条件",1);
+        phase="grant";Click(key=="page"?"仅本次开启":"开启全局适配");Answer("本次运行中，为所有符合条件",1);
         See("已开启，等待新窗口");Wait("active",()=>Label(8)=="智能适配中");
         if(key=="page"){
             phase="pause";Click("暂停自动适配");See("自动适配已暂停");
             Click("恢复自动适配");Answer("恢复对所有合格新窗口",2);See("已取消恢复。");
             See("自动适配已暂停");Need(Label(8)=="已暂停","state");
             Click("恢复自动适配");Answer("恢复对所有合格新窗口",1);See("已开启，等待新窗口");
-            Click("自动适配");See("跳过或恢复应用");
-            Click("结束全局适配");See("自动适配未开启");Pass("554 consent, pause, cancel, resume, revoke");
+            Click("自动适配");See("临时跳过");
+            Click("结束本次全局");See("自动适配未开启");Pass("554 consent, pause, cancel, resume, revoke");
         }else{
             phase="menu-cancel";Menu("更多操作");Need(Label(8)=="智能适配中","cancel-mutated");
             phase="nested-action";Menu("更多操作>结束本次全局适配");See("自动适配未开启");
