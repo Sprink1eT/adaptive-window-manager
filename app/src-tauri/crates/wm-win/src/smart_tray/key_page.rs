@@ -151,9 +151,9 @@ pub unsafe fn setup(hwnd: HWND, hosted: bool) {
     });
     REG.replace(Some(reg));
     summary(hwnd);
-    if hosted && result.is_ok() {
-        // 预备控件时不给隐藏的原生面板设置焦点。
-        super::ui::switch_page(hwnd, false);
+    if hosted {
+        // 保留具体错误供手动找回或管理窗失败时查看，隐藏的编辑页不接管焦点。
+        super::ui::switch_page(hwnd, result.is_err());
     } else {
         page(hwnd, result.is_err());
     }

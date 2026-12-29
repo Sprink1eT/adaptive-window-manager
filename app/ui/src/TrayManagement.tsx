@@ -217,12 +217,32 @@ function FitOptions({ mode, remembered, actions, check }: Pick<ManagementProps, 
   </>;
 }
 
+// 仅在能开启或恢复适配的页面核对，保留本次策略对应的缺键标记，不复制组合或草稿。
+function useMissingKeys({ client, policy, readOnly }: HotkeyPage, visible: boolean) {
+  const [missing, setMissing] = useState<object>();
+  const needed = visible && !readOnly && policy?.memory !== "legacy"
+    && (policy?.mode === "manual" || policy?.mode === "disabled" || policy?.mode === "paused");
+  useEffect(() => {
+    setMissing(undefined);
+    if (!needed || !policy || document.hidden) return;
+    let current = true;
+    void client.readTrayHotkeys().then(value => {
+      if (current && !document.hidden && value?.revision && value.active === null) setMissing(policy);
+    }, () => { /* 读取失败不代表没有生效的组合。 */ });
+    return () => { current = false; };
+  }, [client, policy, needed]);
+  return needed && missing === policy;
+}
+
 // 操作由 TrayStatus 按可信快照提供。页面切换只改视图，不重新连接，不复制授权状态。
 export function TrayManagement({ hotkeys, source, groups, mode, title, hint, scope, remembered, checking, notice, actions }: ManagementProps) {
   const [page, setPage] = useState<Page>("home");
   const [draft, setDraft] = useState<KeyDraft>();
   const main = useRef<HTMLElement>(null);
   const home = page === "home";
+  const missingKeys = useMissingKeys(hotkeys, home || page === "fit");
+  // 修复前不能开启或恢复，撤回长期授权和移除例外仍可用。
+  const fitActions = missingKeys ? { ...actions, global: null, memory: remembered ? actions.memory : null } : actions;
   const check = useExceptionCheck(source.client, source.policy, checking || !actions.persistent);
   function open(next: Page, focusContent = true) {
     if (next === "fit") check.read();
@@ -250,9 +270,10 @@ export function TrayManagement({ hotkeys, source, groups, mode, title, hint, sco
           <div>
             {!home && <small>{scope}</small>}
             <h1><span role="status" aria-busy={checking}>{title}</span></h1>
-            <p>{hint}</p>
+            <p aria-live="polite">{missingKeys ? "快捷键未启用，可能被占用或配置无效。" : hint}</p>
           </div>
-          {actions.status ?? (home && (actions.global || actions.memory) &&
+          {missingKeys ? <button type="button" className="tray-action" onClick={() => open("keys")}>设置快捷键</button>
+            : actions.status ?? (home && (actions.global || actions.memory) &&
             <div className="tray-actions">{actions.global}{actions.memory}</div>)}
         </header>
         <div className="tray-notice" aria-live="polite">{notice}</div>
@@ -270,7 +291,7 @@ export function TrayManagement({ hotkeys, source, groups, mode, title, hint, sco
               <TrayIcon name="next" size={16}/>
             </button>
           </section>
-        </> : <FitOptions mode={mode} remembered={remembered} actions={actions} check={check}/>}
+        </> : <FitOptions mode={mode} remembered={remembered} actions={fitActions} check={check}/>}
       </> : page === "settings" ? <Settings/> : page === "groups"
         ? <GroupPage source={source} groups={groups}/>
         : <TrayHotkeys {...hotkeys} draft={draft} edit={setDraft} guide={<KeyGuide/>}/>}

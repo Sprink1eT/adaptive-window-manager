@@ -102,7 +102,7 @@ pub(super) unsafe fn open(
     tray::install(hwnd);
     tray_button(hwnd);
     // 锁、路由和托盘就绪后才请求首页。原生顶层窗从创建起就不可见，不先显示再隐藏。
-    if menu::start_on_home(popup::hosted(), tray::ready(), key_page::available()) {
+    if menu::start_on_home(popup::hosted(), tray::ready()) {
         popup::open(hwnd);
     } else {
         let _ = ShowWindow(hwnd, SW_SHOWNORMAL);

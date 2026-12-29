@@ -83,6 +83,7 @@
   padding: var(--gap) var(--block);
   text-align: start;
 }
+.tray-state p { text-wrap: balance; }
 .tray-state::before {
   content: "";
   justify-self: center;

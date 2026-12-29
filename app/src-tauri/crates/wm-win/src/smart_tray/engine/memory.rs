@@ -114,12 +114,14 @@ impl State {
         self.scope.approved = true;
         self.paused = true;
         if grant == TrayGrant::Active {
-            let startup = if hotkeys {
-                self.start()
-            } else {
-                Err("快捷键未就绪，已暂停长期适配。")
-            };
-            if let Err(reason) = startup {
+            if !hotkeys {
+                // 首页和原生页都会说明快捷键未启用。已暂停就不另弹窗，存储失败仍须告知。
+                if let Err(problem) = self.pause_all() {
+                    (self.notify)(Notice::Problem(problem));
+                }
+                return;
+            }
+            if let Err(reason) = self.start() {
                 // 写入暂停后再发布，恢复时仍需明确告知跨启动授权。写入失败则保持封锁。
                 let problem = self.pause_all().err().unwrap_or(reason);
                 (self.notify)(Notice::Problem(problem));

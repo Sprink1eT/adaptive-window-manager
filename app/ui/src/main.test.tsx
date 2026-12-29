@@ -91,6 +91,7 @@ describe("智能托盘独立管理页", () => {
     vi.mocked(invoke).mockImplementation(async <T,>(cmd: string) => {
       if (cmd === "ipc_handshake") return { contractVersion: "1.0.0", compatible: true } as T;
       if (cmd === "get_smart_tray_recent") return { outcome: "none", recheckOriginal: false } as T;
+      if (cmd === "get_smart_tray_hotkeys") return { active: null, revision: 1 } as T;
       return reads();
     });
     await start();
@@ -107,10 +108,12 @@ describe("智能托盘独立管理页", () => {
     expect(screen.getByText("自动适配已暂停")).toBeTruthy();
     await act(async () => finish({ mode: "global", memory: "active" }));
     expect(screen.getByText("自动适配已暂停")).toBeTruthy();
+    expect(screen.getByText("设置快捷键")).toBeTruthy();
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     try {
       await act(async () => handler({ event: name, id: 2, payload: { contractVersion: "bad" } }));
       expect(screen.getByText("未连接")).toBeTruthy();
+      expect(screen.queryByText("设置快捷键")).toBeNull();
       expect(warn).toHaveBeenCalledWith("IPC 事件契约违规", expect.objectContaining({ eventName: name }));
       expect(reads).toHaveBeenCalledTimes(2);
     } finally { warn.mockRestore(); }
