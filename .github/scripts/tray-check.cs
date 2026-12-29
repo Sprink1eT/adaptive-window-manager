@@ -330,7 +330,7 @@ static class Check {
         File.WriteAllText(Path.Combine(run,@"local\AdaptiveWM\tray-hotkeys-v1.json"),
             "[\"Ctrl+Alt+Shift+F6\",\"Ctrl+Alt+Shift+F7\",\"Ctrl+Alt+Shift+F8\"]");
         foreach(string id in new[]{"A","B"})File.Copy(Path.Combine(root,"Check.exe"),Path.Combine(run,"AwmProbe"+id+".exe"));
-        if(args[2]=="except")ExceptionPage();else if(args[2]=="groups")Groups();else if(args[2]=="last")Last();else if(args[2]=="memory")Memory();else if(args[2]=="conflict")Conflict();else if(args[2]=="shell")Shell();else if(args[2]=="standalone")Standalone();else if(args[2]=="recent")Recent();else Management(args[2]);
+        if(args[2]=="except")ExceptionPage();else if(args[2]=="hotkeys")KeyPage();else if(args[2]=="groups")Groups();else if(args[2]=="last")Last();else if(args[2]=="memory")Memory();else if(args[2]=="conflict")Conflict();else if(args[2]=="shell")Shell();else if(args[2]=="standalone")Standalone();else if(args[2]=="recent")Recent();else Management(args[2]);
         Need(children.All(p=>p.HasExited)&&!Instance(),"residue");
         return missing==0?0:2;
     }
@@ -443,6 +443,70 @@ static class Check {
         Click("长期例外");Menu("取消始终跳过    "+keep.name,false);See("已移除长期例外，其他限制仍有效。");keep.Same();
         Thread.Sleep(440);var fresh=new Blank("A",false);fresh.Evaluated();keep.Same();
         Pass("persistent restore affected a new A only");fresh.Close();keep.Close();Exit();
+    }
+
+
+    static bool Free(uint mods,uint key){
+        bool yes=RegisterHotKey(Z,672,mods,key);
+        if(yes)Need(UnregisterHotKey(Z,672),"key-check-release");
+        else Need(Marshal.GetLastWin32Error()==1409,"key-check-failed");
+        return yes;
+    }
+    static ValuePattern KeyField(string name){
+        Need(Owned(page)&&page==Web(),"key-owner");
+        E d=E.FromHandle(page);Need(d.Current.ProcessId==app.Id,"key-page");
+        var f=d.FindFirst(TreeScope.Descendants,new AndCondition(new PropertyCondition(E.ControlTypeProperty,ControlType.Edit),new PropertyCondition(E.NameProperty,name)));
+        object pat;
+        if(f==null||!f.TryGetCurrentPattern(ValuePattern.Pattern,out pat))return null;
+        return (ValuePattern)pat;
+    }
+    static bool Matches(string name,string val){
+        try{var f=KeyField(name);return f!=null&&f.Current.Value==val;}catch(ElementNotAvailableException){return false;}catch(COMException){return false;}
+    }
+    static void KeysAre(string a,string b,string c){
+        Wait("editable-values",()=>Matches("试调当前窗",a)&&Matches("添加应用",b)&&Matches("撤销本窗",c));
+    }
+    static void KeyPage(){
+        string path=Path.Combine(run,@"local\AdaptiveWM\tray-hotkeys-v1.json");
+        string init=File.ReadAllText(path);
+        phase="key-page";Start();Menu("打开适窗");Page("自动适配未开启");
+        Click("快捷键");See("当前组合已生效。");KeysAre("Ctrl+Alt+Shift+F6","Ctrl+Alt+Shift+F7","Ctrl+Alt+Shift+F8");
+        Need(!Free(7,117)&&!Free(7,118)&&!Free(7,119),"initial-binding");
+        phase="key-draft";Click("数字行");KeysAre("Ctrl+Alt+7","Ctrl+Alt+8","Ctrl+Alt+9");See("更改尚未保存。");
+        Need(Free(3,55)&&Free(3,56)&&Free(3,57)&&!Free(7,119)&&File.ReadAllText(path)==init,"draft-applied");
+        Click("取消更改");KeysAre("Ctrl+Alt+Shift+F6","Ctrl+Alt+Shift+F7","Ctrl+Alt+Shift+F8");
+        Click("字母区");KeysAre("Ctrl+Alt+Shift+J","Ctrl+Alt+Shift+K","Ctrl+Alt+Shift+L");
+        Pass("read initial profile; both presets only drafted; cancel kept active profile");
+        phase="key-conflict";Need(RegisterHotKey(Z,673,7,75),"reserve-k");
+        try{
+            Click("保存并启用");See("组合被占用或系统拒绝，未更改。");
+            KeysAre("Ctrl+Alt+Shift+J","Ctrl+Alt+Shift+K","Ctrl+Alt+Shift+L");
+            Need(!Free(7,117)&&!Free(7,118)&&!Free(7,119)&&Free(7,74)&&Free(7,76)&&File.ReadAllText(path)==init,"rollback");
+        }finally{Need(UnregisterHotKey(Z,673),"release-k");}
+        phase="key-retry";Click("保存并启用");See("已保存并启用。");
+        Need(!Free(7,74)&&!Free(7,75)&&!Free(7,76)&&Label(4).Contains("Ctrl+Alt+Shift+L"),"not-applied");
+        KeysFree();string saved=File.ReadAllText(path);Need(saved.Contains("Ctrl+Alt+Shift+K"),"not-saved");
+        Pass("real key conflict reverted registration and preserved draft and disk; retry enabled new keys");
+        phase="key-custom";KeyField("试调当前窗").SetValue("Ctrl+Alt+Shift+U");
+        KeysAre("Ctrl+Alt+Shift+U","Ctrl+Alt+Shift+K","Ctrl+Alt+Shift+L");
+        Need(!Free(7,74)&&Free(7,85)&&File.ReadAllText(path)==saved,"edit-applied");
+        Click("保存并启用");See("已保存并启用。");Wait("custom-value",()=>Label(4).Contains("Ctrl+Alt+Shift+U"));
+        Need(!Free(7,85)&&Free(7,74)&&File.ReadAllText(path).Contains("Ctrl+Alt+Shift+U"),"custom");
+        Click("首页");See("自动适配未开启");Exit();Need(Free(7,85)&&Free(7,75)&&Free(7,76),"custom-residue");
+        phase="key-restart";Start(true);Wait("profile",()=>Label(4).Contains("Ctrl+Alt+Shift+U"));Menu("打开适窗");Page("自动适配未开启");
+        Click("快捷键");See("当前组合已生效。");KeysAre("Ctrl+Alt+Shift+U","Ctrl+Alt+Shift+K","Ctrl+Alt+Shift+L");
+        Need(!Free(7,85)&&!Free(7,75)&&!Free(7,76),"restart-bindings");
+        Pass("custom entry reloaded after restart; active registrations and native summary agree");
+        phase="key-stale";Click("字母区");KeysAre("Ctrl+Alt+Shift+J","Ctrl+Alt+Shift+K","Ctrl+Alt+Shift+L");
+        See("更改尚未保存。");
+        phase="key-native";Menu("试调和快捷键（原生面板）");Native(panel,209);
+        Wait("native-values",()=>Label(310)=="Ctrl+Alt+Shift+U");
+        Native(panel,314);Wait("native-preset",()=>Label(312)=="Ctrl+Alt+9");Native(panel,316);
+        Wait("native-commit",()=>Label(4).Contains("Ctrl+Alt+9"));See("当前组合已变，请核对草稿。");
+        KeysAre("Ctrl+Alt+Shift+J","Ctrl+Alt+Shift+K","Ctrl+Alt+Shift+L");
+        See("核对草稿");Click("取消更改");KeysAre("Ctrl+Alt+7","Ctrl+Alt+8","Ctrl+Alt+9");
+        Need(Free(7,85)&&Free(7,75)&&Free(7,76)&&!Free(3,55)&&!Free(3,56)&&!Free(3,57),"native-active");
+        Pass("native save preserved stale draft; cancel showed real active set; superseded keys released");Exit();Need(Free(3,55)&&Free(3,56)&&Free(3,57),"exit-registration");
     }
 
 
