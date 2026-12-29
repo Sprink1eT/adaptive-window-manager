@@ -309,7 +309,7 @@ static class Check {
         File.WriteAllText(Path.Combine(run,@"local\AdaptiveWM\tray-hotkeys-v1.json"),
             "[\"Ctrl+Alt+Shift+F6\",\"Ctrl+Alt+Shift+F7\",\"Ctrl+Alt+Shift+F8\"]");
         foreach(string id in new[]{"A","B"})File.Copy(Path.Combine(root,"Check.exe"),Path.Combine(run,"AwmProbe"+id+".exe"));
-        if(args[2]=="memory")Memory();else if(args[2]=="conflict")Conflict();else if(args[2]=="shell")Shell();else if(args[2]=="standalone")Standalone();else Management(args[2]);
+        if(args[2]=="memory")Memory();else if(args[2]=="conflict")Conflict();else if(args[2]=="shell")Shell();else if(args[2]=="standalone")Standalone();else if(args[2]=="recent")Recent();else Management(args[2]);
         Need(children.All(p=>p.HasExited)&&!Instance(),"residue");
         return missing==0?0:2;
     }
@@ -366,6 +366,39 @@ static class Check {
     static bool Invoke(E icon){
         object pat;if(icon==null||!icon.TryGetCurrentPattern(InvokePattern.Pattern,out pat))return false;
         ((InvokePattern)pat).Invoke();return true;
+    }
+    static void CheckPage(string expected,string absent) {
+        Need(Web()==page&&Owned(page),"page-owner");
+        E root=E.FromHandle(page);
+        Need(root.Current.ProcessId==app.Id,"page-pid");
+        var doc=root.FindFirst(TreeScope.Descendants,new PropertyCondition(E.ControlTypeProperty,ControlType.Document));
+        Need(doc!=null&&!doc.Current.IsOffscreen,"no-document");
+        string content=((TextPattern)doc.GetCurrentPattern(TextPattern.Pattern)).DocumentRange.GetText(-1);
+        Need(content.Contains(expected),"missing-current-data");
+        Need(content.IndexOf(absent,StringComparison.OrdinalIgnoreCase)<0,"unexpected-page-text");
+    }
+    static void Recent(){
+        phase="home";Start();Menu("查看适配状态");Page("自动适配未开启");
+        See("最近一次自动评估");See("暂无评估记录");Consent(false);See("暂无评估记录");
+        phase="new-window";Thread.Sleep(400);
+        var a=new Blank("A",false);a.Evaluated();
+        string result=Label(7);
+        bool changed=result.Contains("已调整");
+        Need(changed||result.Contains("保留")||result.Contains("未调整"),"evaluation");
+        See(changed?"已调整窗口":"未调整窗口");
+        CheckPage(changed?"已调整窗口":"未调整窗口",a.name);
+        Pass("561 live anonymous outcome agrees with native result; adjusted="+changed);
+        phase="hint-expiry";if(!changed)Skip("561 no live adjustment to verify hint expiry");if(changed)See("可切回原窗口，按「撤销本窗」核对能否恢复。");
+        a.Close();
+        if(changed){
+            See("调整后已核对窗口的大小和位置。");
+            CheckPage("调整后已核对窗口的大小和位置。","可切回原窗口");
+            Pass("561 close withdrew hint and retained historical outcome");
+        }
+        phase="navigate";Click("自动适配");See("全局授权");Click("首页");
+        See(changed?"已调整窗口":"未调整窗口");
+        phase="reset";Click("暂停自动适配");See("自动适配已暂停");See("暂无评估记录");
+        Pass("561 navigation, pause, result cleared");Exit();
     }
     static void Management(string key){
         phase="open-management";Start();Menu("查看适配状态");Page("自动适配未开启");
