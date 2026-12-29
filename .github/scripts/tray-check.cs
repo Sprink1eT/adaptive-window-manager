@@ -446,6 +446,17 @@ static class Check {
     }
 
 
+    static void Preset(string name) {
+        Need(name=="数字行"||name=="字母区","preset-name");
+        E item=null;Wait("preset-control",()=> (item=Find(name,true))!=null&&item.Current.IsEnabled);
+        Need(Web()==page&&Owned(page),"preset-owner");
+        object pat;
+        if(item.TryGetCurrentPattern(TogglePattern.Pattern,out pat)){
+            TogglePattern toggle=(TogglePattern)pat;
+            Need(toggle.Current.ToggleState==ToggleState.Off,"already-pressed");
+            toggle.Toggle();
+        }else Need(Invoke(item),"no-press-pattern");
+    }
     static bool Free(uint mods,uint key){
         bool yes=RegisterHotKey(Z,672,mods,key);
         if(yes)Need(UnregisterHotKey(Z,672),"key-check-release");
@@ -472,10 +483,10 @@ static class Check {
         phase="key-page";Start();Menu("打开适窗");Page("自动适配未开启");
         Click("快捷键");See("当前组合已生效。");KeysAre("Ctrl+Alt+Shift+F6","Ctrl+Alt+Shift+F7","Ctrl+Alt+Shift+F8");
         Need(!Free(7,117)&&!Free(7,118)&&!Free(7,119),"initial-binding");
-        phase="key-draft";Click("数字行");KeysAre("Ctrl+Alt+7","Ctrl+Alt+8","Ctrl+Alt+9");See("更改尚未保存。");
+        phase="key-draft";Preset("数字行");KeysAre("Ctrl+Alt+7","Ctrl+Alt+8","Ctrl+Alt+9");See("更改尚未保存。");
         Need(Free(3,55)&&Free(3,56)&&Free(3,57)&&!Free(7,119)&&File.ReadAllText(path)==init,"draft-applied");
-        Click("取消更改");KeysAre("Ctrl+Alt+Shift+F6","Ctrl+Alt+Shift+F7","Ctrl+Alt+Shift+F8");
-        Click("字母区");KeysAre("Ctrl+Alt+Shift+J","Ctrl+Alt+Shift+K","Ctrl+Alt+Shift+L");
+        phase="key-cancel";Click("取消更改");KeysAre("Ctrl+Alt+Shift+F6","Ctrl+Alt+Shift+F7","Ctrl+Alt+Shift+F8");
+        phase="key-letters";Preset("字母区");KeysAre("Ctrl+Alt+Shift+J","Ctrl+Alt+Shift+K","Ctrl+Alt+Shift+L");
         Pass("read initial profile; both presets only drafted; cancel kept active profile");
         phase="key-conflict";Need(RegisterHotKey(Z,673,7,75),"reserve-k");
         try{
@@ -497,14 +508,14 @@ static class Check {
         Click("快捷键");See("当前组合已生效。");KeysAre("Ctrl+Alt+Shift+U","Ctrl+Alt+Shift+K","Ctrl+Alt+Shift+L");
         Need(!Free(7,85)&&!Free(7,75)&&!Free(7,76),"restart-bindings");
         Pass("custom entry reloaded after restart; active registrations and native summary agree");
-        phase="key-stale";Click("字母区");KeysAre("Ctrl+Alt+Shift+J","Ctrl+Alt+Shift+K","Ctrl+Alt+Shift+L");
+        phase="key-stale";Preset("字母区");KeysAre("Ctrl+Alt+Shift+J","Ctrl+Alt+Shift+K","Ctrl+Alt+Shift+L");
         See("更改尚未保存。");
         phase="key-native";Menu("试调和快捷键（原生面板）");Native(panel,209);
         Wait("native-values",()=>Label(310)=="Ctrl+Alt+Shift+U");
         Native(panel,314);Wait("native-preset",()=>Label(312)=="Ctrl+Alt+9");Native(panel,316);
         Wait("native-commit",()=>Label(4).Contains("Ctrl+Alt+9"));See("当前组合已变，请核对草稿。");
         KeysAre("Ctrl+Alt+Shift+J","Ctrl+Alt+Shift+K","Ctrl+Alt+Shift+L");
-        See("核对草稿");Click("取消更改");KeysAre("Ctrl+Alt+7","Ctrl+Alt+8","Ctrl+Alt+9");
+        Wait("review-control",()=>{var b=Find("核对草稿",true);return b!=null&&b.Current.IsEnabled;});Click("取消更改");KeysAre("Ctrl+Alt+7","Ctrl+Alt+8","Ctrl+Alt+9");
         Need(Free(7,85)&&Free(7,75)&&Free(7,76)&&!Free(3,55)&&!Free(3,56)&&!Free(3,57),"native-active");
         Pass("native save preserved stale draft; cancel showed real active set; superseded keys released");Exit();Need(Free(3,55)&&Free(3,56)&&Free(3,57),"exit-registration");
     }
