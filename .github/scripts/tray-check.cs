@@ -348,7 +348,7 @@ static class Check {
         if(args[2]=="icons"){
             foreach(string id in new[]{"A","B","C"})File.Copy(Path.Combine(root,"Probe"+id+".exe"),Path.Combine(run,"AwmProbe"+id+".exe"));
         }else foreach(string id in new[]{"A","B"})File.Copy(Path.Combine(root,"Check.exe"),Path.Combine(run,"AwmProbe"+id+".exe"));
-        if(args[2]=="fixkey"||args[2]=="fixpause")HomeRepair(args[2]=="fixpause");else if(args[2]=="icons")Icons();else if(args[2]=="boot"||args[2]=="secondboot")Boot();else if(args[2]=="broken")BrokenWeb();else if(args[2]=="busykey")BusyKey();else if(args[2]=="except")ExceptionPage();else if(args[2]=="hotkeys")KeyPage();else if(args[2]=="homeundo")HomeUndo();else if(args[2]=="groups")Groups();else if(args[2]=="last")Last();else if(args[2]=="memory")Memory();else if(args[2]=="conflict")Conflict();else if(args[2]=="shell")Shell();else if(args[2]=="standalone")Standalone();else if(args[2]=="recent")Recent();else Management(args[2]);
+        if(args[2]=="storage")KeyStorage();else if(args[2]=="fixkey"||args[2]=="fixpause")HomeRepair(args[2]=="fixpause");else if(args[2]=="icons")Icons();else if(args[2]=="boot"||args[2]=="secondboot")Boot();else if(args[2]=="broken")BrokenWeb();else if(args[2]=="busykey")BusyKey();else if(args[2]=="except")ExceptionPage();else if(args[2]=="hotkeys")KeyPage();else if(args[2]=="homeundo")HomeUndo();else if(args[2]=="groups")Groups();else if(args[2]=="last")Last();else if(args[2]=="memory")Memory();else if(args[2]=="conflict")Conflict();else if(args[2]=="shell")Shell();else if(args[2]=="standalone")Standalone();else if(args[2]=="recent")Recent();else Management(args[2]);
         Need(children.All(p=>p.HasExited)&&!Instance(),"residue");
         return missing==0?0:2;
     }
@@ -765,6 +765,25 @@ static class Check {
         }else Pass("manual state retained after restart with repaired letters");
         Exit();Need(Free(7,74)&&Free(7,75)&&Free(7,76)&&Free(3,55),"final-residue");
         Pass("test keys, digits and repaired letters released");
+    }
+    static void KeyStorage(){
+        string path=Path.Combine(run,@"local\AdaptiveWM\tray-hotkeys-v1.json");
+        phase="key-storage-unreadable";
+        var before=File.ReadAllText(path);
+        using(var guard=File.Open(path,FileMode.Open,FileAccess.ReadWrite,FileShare.None)){
+            Start(true);
+            Wait("native-error",()=>IsWindowVisible(panel)&&IsWindowVisible(GetDlgItem(panel,313))&&Label(313).Contains("无法读取快捷键设置"));
+            Need(Web()==Z&&One("#32770")==Z,"native-storage");
+            KeysFree();Exit();
+        }
+        Need(File.ReadAllText(path)==before,"storage-untouched");
+        Pass("locked settings retained visible specific native error; no overwrite");
+        phase="key-storage-invalid";
+        File.WriteAllText(path,"[");
+        Start(true);Page("自动适配未开启");See("快捷键未启用，可能被占用或配置无效。");See("设置快捷键");
+        Need(!IsWindowVisible(panel)&&One("#32770")==Z&&File.ReadAllText(path)=="[","no-default");
+        KeysFree();Exit();
+        Pass("invalid stored profile recoverable from Tauri without silent default");
     }
 
     static void BusyKey(){

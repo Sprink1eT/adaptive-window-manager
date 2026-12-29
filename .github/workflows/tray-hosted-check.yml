@@ -99,4 +99,4 @@ jobs:
       matrix:
         include:
           - pr: '587'
-            sha: 3bea3309e28f74a9273ddf262006db76f767dabc
+            sha: 6811c1ad32a9229a1c8eb0be903fbbd6da36df1f

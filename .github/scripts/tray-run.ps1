@@ -59,7 +59,7 @@ try {
         & $cmd
         if ($LASTEXITCODE) { throw 'UIA compilation' }
     }
-    $cases = if ($env:TRAY_CASE -eq '587') { 'boot','broken','fixkey','fixpause','groups','icons' } elseif ($env:TRAY_CASE -eq '579') { 'homeundo','last','groups' } elseif ($env:TRAY_CASE -eq '572') { 'except' } elseif ($env:TRAY_CASE -eq '573') { 'hotkeys','except' } elseif ($env:TRAY_CASE -eq '567') { 'groups','last' } elseif ($env:TRAY_CASE -eq '563') { 'last' } elseif ($env:TRAY_CASE -eq '561') { 'recent' } elseif ($env:TRAY_CASE -eq '543') { 'memory','conflict' } elseif ($env:TRAY_CASE -eq '554') { 'page','memory' } elseif ($env:TRAY_CASE -eq '556') { 'menu' } else { 'shell','standalone' }
+    $cases = if ($env:TRAY_CASE -eq '587') { 'boot','broken','storage','fixkey','fixpause','groups','icons' } elseif ($env:TRAY_CASE -eq '579') { 'homeundo','last','groups' } elseif ($env:TRAY_CASE -eq '572') { 'except' } elseif ($env:TRAY_CASE -eq '573') { 'hotkeys','except' } elseif ($env:TRAY_CASE -eq '567') { 'groups','last' } elseif ($env:TRAY_CASE -eq '563') { 'last' } elseif ($env:TRAY_CASE -eq '561') { 'recent' } elseif ($env:TRAY_CASE -eq '543') { 'memory','conflict' } elseif ($env:TRAY_CASE -eq '554') { 'page','memory' } elseif ($env:TRAY_CASE -eq '556') { 'menu' } else { 'shell','standalone' }
     foreach ($case in $cases) {
         $gate = [IO.File]::Open($lock,'CreateNew','Write','None')
         try {
