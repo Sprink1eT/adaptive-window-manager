@@ -1,6 +1,7 @@
 //! 单个本地请求槽。系统消息只负责唤醒，不携带动作、地址或确认结果。
 pub(crate) mod exceptions;
 pub(crate) mod groups;
+mod home;
 #[cfg(any(windows, test))]
 mod hotkeys;
 #[cfg(any(windows, test))]
@@ -20,6 +21,7 @@ struct Binding {
     connected: Arc<AtomicBool>,
     wake: Box<dyn Fn() -> bool + Send>,
     slot: Option<Request>,
+    home_failed: bool,
     reading: Arc<AtomicBool>,
     groups: Option<(GroupState, u32)>,
     #[cfg(any(windows, test))]
@@ -169,6 +171,7 @@ impl Route {
             wake: Box::new(wake),
             connected: Arc::new(AtomicBool::new(true)),
             slot: None,
+            home_failed: false,
             reading: Arc::default(),
             groups: Some((GroupState::Off, 1)),
             #[cfg(any(windows, test))]

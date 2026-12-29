@@ -117,6 +117,11 @@ pub fn items<W: Copy>(
     menu
 }
 
+// 没有托盘就不能藏起唯一可找回的面板。启动时的快捷键错误须先展示原生编辑页。
+pub fn start_on_home(hosted: bool, tray_ready: bool, keys_ready: bool) -> bool {
+    hosted && tray_ready && keys_ready
+}
+
 // 左键和右键的「打开适窗」共用入口。停止期间只允许找回原生面板完成退出。
 pub fn open_default(page: Option<&dyn Fn()>, stopping: bool, panel: impl FnOnce()) {
     match page {
@@ -156,6 +161,14 @@ pub fn picked<W>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_host_starts_on_home_unless_recovery_is_needed() {
+        assert!(start_on_home(true, true, true));
+        assert!(!start_on_home(false, true, true));
+        assert!(!start_on_home(true, false, true));
+        assert!(!start_on_home(true, true, false));
+    }
 
     #[test]
     fn open_uses_the_shared_page_only_when_the_host_can_accept_it() {

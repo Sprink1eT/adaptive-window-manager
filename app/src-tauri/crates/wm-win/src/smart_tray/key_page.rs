@@ -143,7 +143,7 @@ fn draft_status(draft: Option<Profile>, live: Option<Profile>) -> &'static str {
     }
 }
 
-pub unsafe fn setup(hwnd: HWND) {
+pub unsafe fn setup(hwnd: HWND, hosted: bool) {
     let mut reg = Shortcuts::new(hwnd);
     let result = read().and_then(|p| {
         fill(hwnd, p);
@@ -151,7 +151,12 @@ pub unsafe fn setup(hwnd: HWND) {
     });
     REG.replace(Some(reg));
     summary(hwnd);
-    page(hwnd, result.is_err());
+    if hosted && result.is_ok() {
+        // 预备控件时不给隐藏的原生面板设置焦点。
+        super::ui::switch_page(hwnd, false);
+    } else {
+        page(hwnd, result.is_err());
+    }
     if let Err(e) = result {
         text(hwnd, STATUS, &e);
     }

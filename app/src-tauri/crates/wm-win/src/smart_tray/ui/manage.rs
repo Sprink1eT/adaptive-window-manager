@@ -168,6 +168,10 @@ pub(super) unsafe fn receive(hwnd: HWND) {
     let Some((route, _)) = ROUTE.with_borrow(Clone::clone) else {
         return;
     };
+    if route.take_home_failure() && !STOPPING.get() {
+        // 慢启动期间用户可能已切走。只恢复可见的控制入口，不追焦、不覆盖已有错误。
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    }
     let Some(mut request) = route.take() else {
         return;
     };

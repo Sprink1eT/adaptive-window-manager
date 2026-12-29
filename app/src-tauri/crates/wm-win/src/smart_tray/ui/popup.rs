@@ -19,6 +19,10 @@ pub fn run_with_status(publisher: crate::tray_session::Publisher, show: impl Fn(
     STATUS_PAGE.take();
 }
 
+pub(super) fn hosted() -> bool {
+    STATUS_PAGE.with_borrow(Option::is_some)
+}
+
 pub(super) fn cancel() {
     PENDING.set(None);
 }
@@ -92,7 +96,7 @@ pub(super) unsafe fn show(
         if let Some(offer) = undo.filter(|_| ready && ACTIVE.get()) {
             menu::undo::insert(&mut items, offer);
         }
-        menu::with_status(items, STATUS_PAGE.with_borrow(Option::is_some))
+        menu::with_status(items, hosted())
     };
     let picked = modal::show(Some(hwnd), || {
         if home {

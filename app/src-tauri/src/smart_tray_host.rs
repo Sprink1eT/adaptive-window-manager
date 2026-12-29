@@ -1,10 +1,17 @@
-//! --smart-tray 只给原有的智能托盘提供按需创建的状态页。
+//! --smart-tray 首次打开和从托盘唤起共用管理首页。
 //! Tauri 拥有主循环。原生 UI 线程仍独占互斥量、快捷键和引擎。
 mod control;
 use adaptive_wm::{append_log, ipc};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 use wm_win::smart_tray::PageActivation;
+
+fn fallback(handle: &AppHandle) {
+    append_log("smart tray status window unavailable");
+    handle
+        .state::<wm_win::tray_session::Reader>()
+        .home_unavailable();
+}
 
 fn show(handle: &AppHandle, intent: PageActivation) -> tauri::Result<()> {
     let label = ipc::auto_fit::MAIN_WINDOW_LABEL;
@@ -26,13 +33,18 @@ fn show(handle: &AppHandle, intent: PageActivation) -> tauri::Result<()> {
     };
     // 持有原窗口对象，不在延迟回调里按可复用的 main 标签找新窗口。
     handle.run_on_main_thread(move || {
-        if present(window, reuse, intent).is_err() {
-            append_log("smart tray status window unavailable");
+        // 主动关闭不算展示失败，不能在用户收起管理页后又弹出原生面板。
+        if !present(&window, reuse, intent).unwrap_or(false) && !control::closed(&window) {
+            fallback(window.app_handle());
         }
     })
 }
 
-fn present(window: tauri::WebviewWindow, reuse: bool, intent: PageActivation) -> tauri::Result<()> {
+fn present(
+    window: &tauri::WebviewWindow,
+    reuse: bool,
+    intent: PageActivation,
+) -> tauri::Result<bool> {
     if reuse && intent.is_current() {
         if window.is_minimized()? {
             window.unminimize()?;
@@ -41,7 +53,8 @@ fn present(window: tauri::WebviewWindow, reuse: bool, intent: PageActivation) ->
     }
     // 新窗若已被用户最小化，不应在构建完成后再次恢复。
     intent.request(window.hwnd()?.0 as usize);
-    Ok(())
+    // 窗口创建成功也可能仍不可见。用户主动最小化时保留任务栏入口即可。
+    Ok(window.is_visible()? || window.is_minimized()?)
 }
 
 fn serve(handle: AppHandle, publisher: wm_win::tray_session::Publisher) {
@@ -56,7 +69,7 @@ fn serve(handle: AppHandle, publisher: wm_win::tray_session::Publisher) {
                 return;
             };
             if show(&handle, intent).is_err() {
-                append_log("smart tray status window unavailable");
+                fallback(&handle);
             }
         });
     });
@@ -67,7 +80,12 @@ pub(super) fn run() {
     if !super::verify_pm_v2_at_startup().is_pm_v2_verified() {
         return wm_win::smart_tray::run();
     }
-    // tauri.conf.json 的 main.create=false，启动不创建 WebView。
+    // 缺失 WebView2 时直接使用独立原生入口，避免创建用户无法打开的空管理窗。
+    if tauri::webview_version().is_err() {
+        append_log("smart tray webview unavailable");
+        return wm_win::smart_tray::run();
+    }
+    // tauri.conf.json 的 main.create=false，由原生线程取得单实例锁后再请求首页。
     let read: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
         ipc::commands::ipc_handshake,
         ipc::smart_tray::get_smart_tray_state,

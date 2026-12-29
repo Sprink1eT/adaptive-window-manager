@@ -165,6 +165,11 @@ fn window_binding(resources: &mut ResourceTable) -> Arc<Binding> {
     })
 }
 
+pub(super) fn closed(window: &tauri::WebviewWindow) -> bool {
+    let binding = window_binding(&mut window.as_ref().window().resources_table());
+    binding.0.lock().is_ok_and(|page| page.closed)
+}
+
 pub(super) fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
     if window.label() == MAIN_WINDOW_LABEL
         && matches!(
@@ -352,7 +357,6 @@ pub(super) fn dispatch(invoke: Invoke<tauri::Wry>) -> bool {
 
 #[cfg(test)]
 mod undo_tests;
-
 #[cfg(test)]
 mod tests {
     use super::*;
