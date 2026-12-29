@@ -513,3 +513,55 @@ fn hidden_history_never_rearms_on_show() {
         }
     }
 }
+
+#[test]
+fn tray_recheck_hint_uses_the_original_instance_and_only_accepts_exact_write_echoes() {
+    use crate::smart_tray::withdrawn_for_test;
+    use ObservationSkipReason::{
+        IdentityUnverifiable, InvalidWindow, PrivacyApp, PrivacyUnverifiable,
+    };
+    use WinEventKind::{Created, LocationChanged, MoveSizeEnd, MoveSizeStart, Shown};
+    let fake = Fake::new();
+    fake.defaults_for(H1, 10, 100, R1);
+    let mut core = core_with(fake);
+    let window = first_new(&core.handle_win_event(Created, H1));
+    let frame = [R2.x, R2.y, R2.width, R2.height];
+    let area = [0, 0, 1920, 1040];
+    let withdrawn = |event: &ObservationEvent| withdrawn_for_test(event, frame, area);
+    assert_eq!(withdrawn(&core.handle_win_event(Shown, H1)[0]), None);
+
+    assert!(core.mark_programmatic_write(&window));
+    core.api.defaults_for(H1, 10, 100, R2);
+    let echo = &core.handle_win_event(LocationChanged, H1)[0];
+    assert_eq!(withdrawn(echo), None);
+    assert_eq!(withdrawn_for_test(echo, [0; 4], area), Some(window));
+    assert_eq!(withdrawn_for_test(echo, frame, [0; 4]), Some(window));
+
+    core.handle_win_event(MoveSizeStart, H1);
+    core.api.defaults_for(H1, 10, 100, super::tests::R3);
+    assert_eq!(
+        withdrawn(&core.handle_win_event(LocationChanged, H1)[0]),
+        Some(window)
+    );
+    // 手调和自写保护重叠时只产生 Unknown，不能等 ManualMoveSizeEnded。
+    assert_eq!(
+        withdrawn(&core.handle_win_event(MoveSizeEnd, H1)[0]),
+        Some(window)
+    );
+    // 若漏掉销毁，槽位漂移只产生 Skipped(IdentityChanged)。
+    core.api.defaults_for(H1, 10, 555, R1);
+    assert_eq!(
+        withdrawn(&core.handle_win_event(LocationChanged, H1)[0]),
+        Some(window)
+    );
+    for reason in [
+        InvalidWindow,
+        IdentityUnverifiable,
+        PrivacyApp,
+        PrivacyUnverifiable,
+    ] {
+        let skipped = |window| ObservationEvent::Skipped { window, reason };
+        assert_eq!(withdrawn(&skipped(Some(window))), Some(window));
+        assert_eq!(withdrawn(&skipped(None)), None);
+    }
+}

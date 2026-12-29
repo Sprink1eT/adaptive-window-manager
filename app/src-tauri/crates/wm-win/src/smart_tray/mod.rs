@@ -3,6 +3,8 @@
 mod engine;
 #[cfg(windows)]
 mod feedback;
+#[cfg(all(windows, test))]
+pub(crate) use engine::observe::withdrawn_for_test;
 #[cfg(windows)]
 mod key_page;
 mod keys;
