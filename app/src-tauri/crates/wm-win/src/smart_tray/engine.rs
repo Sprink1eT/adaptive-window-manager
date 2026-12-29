@@ -192,7 +192,7 @@ impl Controller {
                     };
                     if let Err(e) = state.dispatch_and_sync(event) {
                         if let Some(window) = opening {
-                            state.report_automatic(e.into(), None, None, window);
+                            state.report_automatic(Err(e.into()), None, None, window);
                         } else {
                             (state.notify)(Notice::Problem(e));
                         }
@@ -309,16 +309,23 @@ fn public_apps(root: &std::path::Path) -> impl Fn(&str) -> bool {
 impl State {
     fn report_automatic(
         &mut self,
-        status: String,
+        status: Result<String, String>,
         details: Option<(&str, String)>,
         general_key: Option<&str>,
         window: ObservedWindow,
     ) {
         self.scope
             .judged(general_key.zip(details.as_ref().map(|(name, _)| *name)));
-        let latest = self.recent.replace(status, details);
+        let record = self.undo.get_mut(&window);
+        let outcome = crate::tray_session::AutomaticOutcome::evaluated(
+            status.is_ok(),
+            record.as_ref().map(|r| r.applied.is_some()),
+        );
+        let latest = self
+            .recent
+            .replace(outcome, status.unwrap_or_else(|s| s), details);
         // 回执跟随这一笔撤销，不按名称找窗口，也不强留已被替换的历史结果。
-        if let Some(record) = self.undo.get_mut(&window) {
+        if let Some(record) = record {
             record.opening = latest.clone();
         }
         (self.notify)(Notice::Automatic(latest));
@@ -451,6 +458,7 @@ impl State {
                 return Ok(());
             }
             Message::Touched(w) => {
+                self.withdraw_hint(w);
                 self.discard_sample(w);
                 return Ok(());
             }

@@ -58,8 +58,10 @@ impl State {
                 trial.rule.name.as_str(),
                 format!("起始 {w} × {h}    本次认可 {aw} × {ah}\r\n按新窗重新判断，只在相同显示条件下使用。")
             ));
-            let status = result.unwrap_or_else(str::to_owned);
-            self.report_automatic(format!("本次试调 · {status}"), details, None, n.window);
+            let status = result
+                .map(|text| format!("本次试调 · {text}"))
+                .map_err(|text| format!("本次试调 · {text}"));
+            self.report_automatic(status, details, None, n.window);
             return Ok(());
         }
         let rule = &self.layouts[index];
@@ -82,7 +84,7 @@ impl State {
             None
         };
         self.report_automatic(
-            status,
+            Ok(status),
             comparison.map(|note| (before.name.as_str(), note)),
             None,
             n.window,
@@ -115,7 +117,7 @@ impl State {
             }
         };
         self.report_automatic(
-            status,
+            Ok(status),
             Some((&before.name, detail)),
             Some(&before.key),
             instance,
@@ -292,6 +294,7 @@ impl State {
             return Err("当前窗口没有可撤销的调整。");
         };
         if record.applied.as_ref() != Some(&now) || foreground() != raw {
+            self.withdraw_hint(instance);
             self.discard_sample(instance);
             return Err("窗口已变化或状态不明，未覆盖当前布局。");
         }
@@ -316,7 +319,10 @@ impl State {
                 (self.notify)(Notice::Undone);
                 Ok(())
             }
-            Effect::Skipped(_) => Err("未执行撤销。请确认当前窗口未改变，再试一次。"),
+            Effect::Skipped(_) => {
+                self.withdraw_hint(instance);
+                Err("未执行撤销。请确认当前窗口未改变，再试一次。")
+            }
             _ => {
                 self.remove_undo(instance);
                 Err("未确认完全恢复，已停止。")

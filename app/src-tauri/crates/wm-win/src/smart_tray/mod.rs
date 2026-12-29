@@ -41,6 +41,7 @@ impl crate::tray_session::Publisher {
                 );
                 self.publish(Some(mode), *reset);
             }
+            engine::Notice::Automatic(opening) => self.capture_opening(opening),
             engine::Notice::Stopped => self.publish(None, false),
             _ => {}
         }

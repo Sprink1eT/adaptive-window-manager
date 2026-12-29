@@ -12,7 +12,14 @@ impl State {
         }
     }
 
+    pub(super) fn withdraw_hint(&self, id: ObservedWindow) {
+        if let Some(row) = self.undo.get(&id) {
+            super::Opening::withdraw_hint(&row.opening);
+        }
+    }
+
     pub(super) fn remove_undo(&mut self, id: ObservedWindow) {
+        self.withdraw_hint(id);
         self.undo.remove(&id);
         self.discard_sample(id);
     }
