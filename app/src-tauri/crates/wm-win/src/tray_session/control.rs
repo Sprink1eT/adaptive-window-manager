@@ -1,6 +1,8 @@
 //! 单个本地请求槽。系统消息只负责唤醒，不携带动作、地址或确认结果。
 pub(crate) mod exceptions;
 pub(crate) mod groups;
+#[cfg(any(windows, test))]
+mod hotkeys;
 use super::{Mode, Reader};
 use groups::GroupState;
 use std::sync::{
@@ -18,6 +20,8 @@ struct Binding {
     slot: Option<Request>,
     reading: Arc<AtomicBool>,
     groups: Option<(GroupState, u32)>,
+    #[cfg(any(windows, test))]
+    hotkeys: Option<hotkeys::Snapshot>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,7 +36,15 @@ pub(crate) enum Action {
     ExceptionActions,
     Exceptions,
     Exclusions,
-    Groups { enabled: bool, revision: u32 },
+    Groups {
+        enabled: bool,
+        revision: u32,
+    },
+    #[cfg(any(windows, test))]
+    Hotkeys {
+        bindings: crate::smart_tray::keys::Profile,
+        revision: u32,
+    },
 }
 
 impl Action {
@@ -151,6 +163,8 @@ impl Route {
             slot: None,
             reading: Arc::default(),
             groups: Some((GroupState::Off, 1)),
+            #[cfg(any(windows, test))]
+            hotkeys: Some(hotkeys::Snapshot::default()),
         });
     }
 

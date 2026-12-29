@@ -62,6 +62,8 @@ mod native {
     impl HotkeyLogger for Quiet {
         fn record_hotkey_event(&self, _: &HotkeyLogEntry) {}
     }
+    // 面板沿用原生解释，管理页只接收稳定结果码，不能按本地化错误文案猜测是否回滚。
+    type ApplyResult = Result<(), (&'static str, String)>;
     pub struct Shortcuts {
         engine: HotkeyEngine<Backend>,
         live: Option<Profile>,
@@ -90,7 +92,10 @@ mod native {
             &mut self,
             profile: Profile,
             save: impl FnOnce() -> Result<(), String>,
-        ) -> Result<(), String> {
+        ) -> ApplyResult {
+            if self.live == Some(profile) {
+                return Ok(());
+            }
             let selected: BindingTable = profile
                 .into_iter()
                 .map(|c| (c.to_config_string(), c))
@@ -100,27 +105,37 @@ mod native {
             staged.extend(selected.clone());
             self.install(&staged)?;
             if let Err(e) = save() {
-                self.install(&old)
-                    .map_err(|_| "保存失败，临时占键未完全释放，请重启适窗。")?;
-                return Err(e);
+                self.install(&old).map_err(|_| {
+                    (
+                        "restart_required",
+                        "保存失败，临时占键未完全释放，请重启适窗。".to_owned(),
+                    )
+                })?;
+                return Err(("failed", e));
             }
             self.live = Some(profile);
-            self.install(&selected)
-                .map_err(|_| "新设置已生效，但旧组合未完全释放。请重启适窗。".into())
+            self.install(&selected).map_err(|_| {
+                (
+                    "restart_required",
+                    "新设置已生效，但旧组合未完全释放。请重启适窗。".into(),
+                )
+            })
         }
-        fn install(&mut self, table: &BindingTable) -> Result<(), String> {
+        fn install(&mut self, table: &BindingTable) -> ApplyResult {
             match self
                 .engine
                 .rebind_atomic(table, &Quiet)
-                .map_err(|e| e.to_string())?
+                .map_err(|e| ("invalid", e.to_string()))?
             {
                 RebindOutcome::Applied { .. } => Ok(()),
-                RebindOutcome::RolledBack { failed_combo, .. } => Err(format!(
-                    "{failed_combo} 已被占用或系统拒绝注册。请换一个组合。"
+                RebindOutcome::RolledBack { failed_combo, .. } => Err((
+                    "rejected",
+                    format!("{failed_combo} 已被占用或系统拒绝注册。请换一个组合。"),
                 )),
-                RebindOutcome::RollbackFailed { .. } => {
-                    Err("系统未能完全释放临时组合，请重启适窗。".into())
-                }
+                RebindOutcome::RollbackFailed { .. } => Err((
+                    "restart_required",
+                    "系统未能完全释放临时组合，请重启适窗。".into(),
+                )),
             }
         }
     }

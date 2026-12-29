@@ -27,6 +27,8 @@ function source(mode: TrayMode, memory: TrayPolicy["memory"] = "off") {
   const notices = { refresh: () => {}, invalid: () => {} };
   return {
     notices, nextMode,
+    readTrayHotkeys: vi.fn<TauriIpcClient["readTrayHotkeys"]>(async () => null),
+    setTrayHotkeys: vi.fn<TauriIpcClient["setTrayHotkeys"]>(async () => null),
     readTrayGroups: vi.fn(async (): Promise<TrayGroups | null> => ({ state: "off", revision: 1 })),
     setTrayGroups: vi.fn<TauriIpcClient["setTrayGroups"]>(async () => "accepted" as const),
     readTrayExceptionActions: vi.fn<TauriIpcClient["readTrayExceptionActions"]>(async () => null),
@@ -374,7 +376,7 @@ it("切换用途不重开订阅，不推测撤销目标或当前按键", async (
   await screen.findByText("在原生面板查看结果");
   expect(screen.queryByText("撤销调整")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "快捷键" }));
-  expect(screen.getByText("撤销本窗")).toBeTruthy();
+  expect(await screen.findByText("撤销本窗")).toBeTruthy();
   expect(screen.queryByText(/Ctrl.*9/)).toBeNull();
   await act(async () => {
     client.nextMode.mockResolvedValueOnce("global");

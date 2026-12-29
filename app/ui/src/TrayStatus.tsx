@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import type { HotkeySubmission } from "./TrayHotkeys";
 import { TrayManagement } from "./TrayManagement";
 import { TrayIcon } from "./TrayIcon";
 import type { GroupTarget, TauriIpcClient, TrayMode, TrayPolicy } from "./ipc/real";
@@ -14,7 +15,8 @@ const messages = {
 };
 
 type Action = "pause" | "global" | "exceptions" | "memory" | "exclusions";
-type Source = Pick<TauriIpcClient, "readTrayGroups" | "setTrayGroups" | "readTrayRecent" | "readTrayMode" | "watchTrayMode" | "readTrayPolicy" | "setTrayPaused"
+type Source = Pick<TauriIpcClient, "readTrayHotkeys" | "setTrayHotkeys"
+  | "readTrayGroups" | "setTrayGroups" | "readTrayRecent" | "readTrayMode" | "watchTrayMode" | "readTrayPolicy" | "setTrayPaused"
   | "setTrayGlobal" | "readTrayExceptionActions" | "openTrayExceptions" | "setTrayMemory" | "openTrayExclusions">;
 type Shown = { client: Source; attempt: number; mode: TrayMode; memory: TrayPolicy["memory"] | "legacy" };
 const feedback = {
@@ -63,7 +65,9 @@ export function TrayStatus({ client }: { client: Source }) {
   const [notice, setNotice] = useState("");
   const [groupNotice, setGroupNotice] = useState("");
   const [missingGroups, setMissingGroups] = useState(false);
-  const submit = useRef<((shown: Shown, action: Action | GroupTarget) => void) | null>(null);
+  // 即使提交时切到其他页面，旧端缺命令或系统占键未清理也必须保留到下次核对。
+  const [keyWarning, warn] = useState<{ client: Source; reason: "legacy" | "restart_required" }>();
+  const submit = useRef<((shown: Shown, action: Action | GroupTarget | HotkeySubmission) => void) | null>(null);
 
   useEffect(() => {
     setPolicy(null);
@@ -129,6 +133,15 @@ export function TrayStatus({ client }: { client: Source }) {
       setBusy(true);
       setNotice("");
       setGroupNotice("");
+      if (typeof action !== "string" && "target" in action) {
+        const outcome = await client.setTrayHotkeys(action.target).catch(() => "unavailable" as const);
+        if (!active) return;
+        if (outcome === null || outcome === "restart_required") warn({ client, reason: outcome ?? "legacy" });
+        action.receive(outcome);
+        writing = false;
+        void refresh();
+        return;
+      }
       // 同一文档、同一操作槽。编组不改变适配授权，受理也不能当作已就绪。
       if (typeof action !== "string") {
         const result = await client.setTrayGroups(action).catch(() => "unavailable" as const);
@@ -212,6 +225,9 @@ export function TrayStatus({ client }: { client: Source }) {
   return <TrayManagement
     mode={mode} title={title} hint={hint} scope={kicker} checking={checking}
     notice={busy && mode !== "pending" ? "正在核对…" : notice}
+    hotkeys={{ client, policy, disabled: checking, readOnly,
+      warning: keyWarning?.client === client ? keyWarning.reason : undefined,
+      submit: action => { if (policy) submit.current?.(policy, action); } }}
     source={{ client, policy }}
     groups={{ notice: groupNotice, missing: missingGroups, disabled: checking || readOnly,
       change: target => { if (policy) submit.current?.(policy, target); } }}

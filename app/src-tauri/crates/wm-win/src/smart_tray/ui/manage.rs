@@ -38,7 +38,16 @@ pub(super) fn connect(link: Link, ctrl: &Controller, raw: usize) -> Connection {
         PostMessageW(HWND(raw as _), WAKE, WPARAM(0), LPARAM(0)).is_ok()
     });
     ROUTE.replace(Some(link));
+    hotkeys_changed();
     Connection
+}
+
+pub(in crate::smart_tray) fn hotkeys_changed() {
+    if let Some((route, invalidate)) = ROUTE.with_borrow(Clone::clone) {
+        if route.publish_hotkeys(key_page::active()) {
+            invalidate();
+        }
+    }
 }
 
 pub(super) fn group_changed(state: GroupState) {
@@ -162,6 +171,17 @@ pub(super) unsafe fn receive(hwnd: HWND) {
     let Some(mut request) = route.take() else {
         return;
     };
+    // 和原生保存共用同一线程、同一注册器。原生面板可能在请求排队期间改过键。
+    if let Action::Hotkeys { bindings, revision } = request.action {
+        let outcome = match validate(&request).and_then(|_| route.hotkey_change(bindings, revision))
+        {
+            Ok(true) => key_page::apply_from_management(hwnd, bindings),
+            Ok(false) => "settled",
+            Err(outcome) => outcome,
+        };
+        request.finish(outcome);
+        return;
+    }
     // 编组和原生按钮共用消息线程。核对到执行间不让出控制，不向适配引擎发命令。
     if let Action::Groups { enabled, revision } = request.action {
         let result = validate(&request).and_then(|_| route.group_change(enabled, revision));

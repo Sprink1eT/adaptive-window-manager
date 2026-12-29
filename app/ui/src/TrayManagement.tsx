@@ -4,6 +4,7 @@ import { setThemeMode, type ThemeMode } from "./theme";
 import { TrayIcon, TrayMark, type TraySymbol } from "./TrayIcon";
 import { useExceptionCheck } from "./useExceptionCheck";
 import "./tray-status.css";
+import { TrayHotkeys, type HotkeyPage, type KeyDraft } from "./TrayHotkeys";
 
 const pages = { home: "首页", fit: "自动适配", groups: "窗口编组", keys: "快捷键", settings: "设置" };
 type Page = keyof typeof pages;
@@ -148,13 +149,14 @@ function RecentCard({ result, recheck }: { result: keyof typeof recentLabels; re
       </div>
       {recheck && <details>
         <summary><TrayIcon name="keys" size={16}/>查看快捷键的方法<TrayIcon name="next" size={15}/></summary>
-        <p>{panelPath}进入「快捷键」查看当前组合。</p>
+        <p>在管理页选择「快捷键」，查看「撤销本窗」当前的组合。</p>
       </details>}
     </div>
   </section>;
 }
 
 interface ManagementProps {
+  hotkeys: HotkeyPage;
   source: PageSource;
   groups: { disabled: boolean; missing: boolean; notice: string; change(target: GroupTarget): void };
   mode: TrayMode | "pending";
@@ -202,8 +204,9 @@ function FitOptions({ mode, remembered, actions, check }: Pick<ManagementProps, 
 }
 
 // 操作由 TrayStatus 按可信快照提供。页面切换只改视图，不重新连接，不复制授权状态。
-export function TrayManagement({ source, groups, mode, title, hint, scope, remembered, checking, notice, actions }: ManagementProps) {
+export function TrayManagement({ hotkeys, source, groups, mode, title, hint, scope, remembered, checking, notice, actions }: ManagementProps) {
   const [page, setPage] = useState<Page>("home");
+  const [draft, setDraft] = useState<KeyDraft>();
   const main = useRef<HTMLElement>(null);
   const home = page === "home";
   const check = useExceptionCheck(source.client, source.policy, checking || !actions.persistent);
@@ -255,7 +258,8 @@ export function TrayManagement({ source, groups, mode, title, hint, scope, remem
           </section>
         </> : <FitOptions mode={mode} remembered={remembered} actions={actions} check={check}/>}
       </> : page === "settings" ? <Settings/> : page === "groups"
-        ? <GroupPage source={source} groups={groups}/> : <KeyGuide/>}
+        ? <GroupPage source={source} groups={groups}/>
+        : <TrayHotkeys {...hotkeys} draft={draft} edit={setDraft} guide={<KeyGuide/>}/>}
     </main>
   </div>;
 }

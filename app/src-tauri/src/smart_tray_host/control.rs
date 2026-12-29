@@ -15,6 +15,8 @@ use tauri::{
 };
 use wm_win::tray_session::Reader;
 
+const READ_KEYS: &str = "get_smart_tray_hotkeys";
+const SAVE_KEYS: &str = "set_smart_tray_hotkeys";
 const PAUSE: &str = "set_smart_tray_paused";
 const MEMORY: &str = "set_smart_tray_memory";
 const GLOBAL: &str = "set_smart_tray_global";
@@ -27,12 +29,26 @@ const GROUPS: &str = "set_smart_tray_groups";
 pub(super) fn handles(command: &str) -> bool {
     matches!(
         command,
-        PAUSE | MEMORY | GLOBAL | READ_EXCEPTIONS | EXCEPTIONS | EXCLUSIONS | READ_GROUPS | GROUPS
+        READ_KEYS
+            | SAVE_KEYS
+            | PAUSE
+            | MEMORY
+            | GLOBAL
+            | READ_EXCEPTIONS
+            | EXCEPTIONS
+            | EXCLUSIONS
+            | READ_GROUPS
+            | GROUPS
     )
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 enum Request {
+    ReadKeys,
+    SaveKeys {
+        bindings: [String; 3],
+        revision: u32,
+    },
     Pause(bool),
     Global(bool),
     Memory(bool),
@@ -40,16 +56,25 @@ enum Request {
     Exceptions,
     Exclusions,
     ReadGroups,
-    Groups { enabled: bool, revision: u32 },
+    Groups {
+        enabled: bool,
+        revision: u32,
+    },
 }
 
 impl Request {
     // 即便后台误用其他通道的回执，也不把内部字符串、应用名称或名单带到网页。
-    fn response(self, outcome: &str) -> Value {
+    fn response(&self, outcome: &str) -> Value {
         let safe = match (self, outcome) {
             (Self::ExceptionActions, _) => {
                 return json!({"temporary":"unavailable","persistent":"unavailable"})
             }
+            (Self::ReadKeys, _) => return json!({"active":null,"revision":null}),
+            (
+                Self::SaveKeys { .. },
+                "settled" | "invalid" | "rejected" | "failed" | "restart_required" | "conflict",
+            ) => outcome,
+            (Self::SaveKeys { .. }, _) => "unavailable",
             (Self::ReadGroups, _) => return json!({"state":"unavailable","revision":null}),
             (Self::Groups { .. }, "accepted" | "conflict") => outcome,
             (Self::Groups { .. }, _) => "unavailable",
@@ -191,19 +216,40 @@ fn parse(caller: &str, command: &str, body: &InvokeBody) -> Result<Request, IpcE
             .and_then(Value::as_bool)
             .ok_or_else(invalid)
     };
+    let revision = || {
+        request
+            .get("revision")
+            .and_then(Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok())
+            .filter(|v| *v > 0)
+            .ok_or_else(invalid)
+    };
     match (command, request.len()) {
+        (READ_KEYS, 0) => Ok(Request::ReadKeys),
+        (SAVE_KEYS, 2) => {
+            let strings = request
+                .get("bindings")
+                .and_then(Value::as_array)
+                .filter(|a| a.len() == 3)
+                .ok_or_else(invalid)?;
+            let key = |v: &Value| {
+                v.as_str()
+                    .filter(|s| s.encode_utf16().take(79).count() <= 78)
+                    .map(str::to_owned)
+                    .ok_or_else(invalid)
+            };
+            Ok(Request::SaveKeys {
+                bindings: [key(&strings[0])?, key(&strings[1])?, key(&strings[2])?],
+                revision: revision()?,
+            })
+        }
         (PAUSE, 1) => flag("paused").map(Request::Pause),
         (MEMORY, 1) => flag("enabled").map(Request::Memory),
         (GLOBAL, 1) => flag("enabled").map(Request::Global),
         (READ_GROUPS, 0) => Ok(Request::ReadGroups),
         (GROUPS, 2) => Ok(Request::Groups {
             enabled: flag("enabled")?,
-            revision: request
-                .get("revision")
-                .and_then(Value::as_u64)
-                .and_then(|v| u32::try_from(v).ok())
-                .filter(|v| *v > 0)
-                .ok_or_else(invalid)?,
+            revision: revision()?,
         }),
         (READ_EXCEPTIONS, 0) => Ok(Request::ExceptionActions),
         (EXCLUSIONS, 0) => Ok(Request::Exclusions),
@@ -250,6 +296,18 @@ pub(super) fn dispatch(invoke: Invoke<tauri::Wry>) -> bool {
             });
             return true;
         }
+        Request::ReadKeys => {
+            let data = match reader.hotkeys() {
+                Some((active, revision)) => json!({"active":active,"revision":revision}),
+                None => request.response("unavailable"),
+            };
+            invoke.resolver.resolve(data);
+            return true;
+        }
+        Request::SaveKeys {
+            ref bindings,
+            revision,
+        } => reader.request_hotkeys(bindings.each_ref().map(String::as_str), revision, live),
         Request::ReadGroups => {
             let data = match reader.groups() {
                 Some((state, revision)) => json!({"state":state,"revision":revision}),
@@ -312,6 +370,47 @@ mod tests {
             &InvokeBody::Json(json!({"request":{},"index":1}))
         )
         .is_err());
+    }
+
+    #[test]
+    fn only_main_may_read_or_save_an_exact_hotkey_triple() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../ui/src/ipc/fixtures/smart-tray-hotkeys-v1.json"
+        ))
+        .unwrap();
+        for (spec, command) in [
+            (&fixture["read"], READ_KEYS),
+            (&fixture["write"], SAVE_KEYS),
+        ] {
+            assert_eq!(spec["command"], command);
+            assert!(handles(command));
+            let body = |v: &Value| InvokeBody::Json(json!({"request":v}));
+            for case in spec["cases"].as_array().unwrap() {
+                let input = body(&case["request"]);
+                assert!(parse("auto-fit-toast", command, &input).is_err());
+                let parsed = parse("main", command, &input).unwrap();
+                if let Request::SaveKeys {
+                    ref bindings,
+                    revision,
+                } = parsed
+                {
+                    assert_eq!(
+                        case["request"],
+                        json!({"bindings":bindings,"revision":revision})
+                    );
+                    assert_eq!(
+                        parsed.response(case["response"]["outcome"].as_str().unwrap()),
+                        case["response"]
+                    );
+                    assert_eq!(parsed.response("other"), json!({"outcome":"unavailable"}));
+                } else {
+                    assert_eq!(parsed, Request::ReadKeys);
+                }
+            }
+            for bad in spec["invalid_requests"].as_array().unwrap() {
+                assert!(parse("main", command, &body(bad)).is_err());
+            }
+        }
     }
 
     #[test]

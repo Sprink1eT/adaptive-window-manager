@@ -23,6 +23,7 @@ use super::{
 };
 use crate::{ensure_and_verify_pm_v2, SingleInstanceGuard};
 pub(super) use layout::{badge, section, switch_page};
+pub(super) use manage::hotkeys_changed;
 use modal::{question, QUESTION};
 use options::{refresh_buttons, selected, selection};
 use options::{CHECK_MINIMUM, LESS_RESIZE, TRIAL_HINT, USE_TRIAL};

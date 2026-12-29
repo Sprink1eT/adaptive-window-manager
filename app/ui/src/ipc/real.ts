@@ -119,6 +119,23 @@ export type TrayExceptionActions = {
   persistent: typeof exceptionOptions[number];
 };
 
+export type TrayKeys = [string, string, string];
+export type TrayHotkeys = { active: TrayKeys | null; revision: number | null };
+export type HotkeyTarget = { bindings: TrayKeys; revision: number };
+const hotkeyOutcomes = ["settled", "invalid", "rejected", "failed", "restart_required", "conflict", "unavailable"] as const;
+export type HotkeyOutcome = typeof hotkeyOutcomes[number];
+
+// 只接受服务实际发布的规范名称。输入别名、冲突和保留键由原生保存逻辑统一处理。
+function canonicalKeys(value: unknown): value is TrayKeys {
+  const key = /^(?:Ctrl\+Alt\+(?:Shift\+)?|(?:Ctrl|Alt)\+Shift\+)(?:[A-Z0-9,.;'=/-]|\[|\]|F(?:[1-9]|10|11))$/;
+  return Array.isArray(value) && value.length === 3 && new Set(value).size === 3 &&
+    value.every(v => typeof v === "string" && key.test(v));
+}
+
+function revisionNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 0xffffffff;
+}
+
 const groupStates = ["off", "starting", "on", "stopping", "conflict", "failed", "unavailable"] as const;
 export type TrayGroups = { state: typeof groupStates[number]; revision: number | null };
 export type GroupTarget = { enabled: boolean; revision: number };
@@ -136,7 +153,7 @@ export class TauriIpcClient extends ContractEvents implements IpcClient {
   }
 
   // 只有明确缺少命令时才允许降级。异常响应和断线不能被视为旧版本。
-  private async optionalTray<T>(command: string, request: GroupTarget | null, parse: (value: Record<string, unknown>) => T): Promise<T | null> {
+  private async optionalTray<T>(command: string, request: GroupTarget | HotkeyTarget | null, parse: (value: Record<string, unknown>) => T): Promise<T | null> {
     let raw: unknown;
     try {
       raw = await invoke(command, { request: request ?? {} });
@@ -155,6 +172,19 @@ export class TauriIpcClient extends ContractEvents implements IpcClient {
     }
   }
 
+  readTrayHotkeys(): Promise<TrayHotkeys | null> {
+    return this.optionalTray("get_smart_tray_hotkeys", null, ({ active, revision }) => {
+      if (revision === null && active === null) return { active, revision };
+      if (!revisionNumber(revision) || (active !== null && !canonicalKeys(active))) fail("response");
+      return { active, revision };
+    });
+  }
+
+  setTrayHotkeys({ bindings, revision }: HotkeyTarget) {
+    return this.optionalTray("set_smart_tray_hotkeys", { bindings, revision }, value =>
+      enumOf(value.outcome, "response.outcome", hotkeyOutcomes));
+  }
+
   readTrayGroups(): Promise<TrayGroups | null> {
     return this.optionalTray("get_smart_tray_groups", null, value => {
       const state = enumOf(value.state, "response.state", groupStates);
@@ -163,7 +193,7 @@ export class TauriIpcClient extends ContractEvents implements IpcClient {
         if (revision !== null) fail("response.revision");
         return { state, revision: null };
       }
-      if (typeof revision !== "number" || !Number.isInteger(revision) || revision < 1 || revision > 0xffffffff) {
+      if (!revisionNumber(revision)) {
         fail("response.revision");
       }
       return { state, revision };

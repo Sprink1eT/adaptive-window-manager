@@ -24,9 +24,10 @@ pub(super) const SUMMARY: i32 = 4;
 pub const OPEN: i32 = 209;
 thread_local! {
     static PRESET:Cell<Option<i32>>=const{Cell::new(None)};
+    static STALE: Cell<bool> = const { Cell::new(false) };
     static REG:RefCell<Option<Shortcuts>>=const{RefCell::new(None)};
 }
-fn active() -> Option<Profile> {
+pub(super) fn active() -> Option<Profile> {
     REG.with_borrow(|s| s.as_ref()?.active())
 }
 pub fn available() -> bool {
@@ -59,12 +60,15 @@ fn read() -> Result<Profile, String> {
     keys::parse(saved.each_ref().map(String::as_str))
 }
 
-unsafe fn draft(hwnd: HWND) -> Result<Profile, String> {
-    let fields = FIELDS.map(|id| {
+unsafe fn inputs(hwnd: HWND) -> [String; 3] {
+    FIELDS.map(|id| {
         let mut buf = [0; 80];
         let n = GetDlgItemTextW(hwnd, id, &mut buf) as usize;
         String::from_utf16_lossy(&buf[..n])
-    });
+    })
+}
+unsafe fn draft(hwnd: HWND) -> Result<Profile, String> {
+    let fields = inputs(hwnd);
     if fields.iter().any(|s| s.encode_utf16().count() >= 79) {
         return Err("快捷键输入太长。".into());
     }
@@ -143,7 +147,7 @@ pub unsafe fn setup(hwnd: HWND) {
     let mut reg = Shortcuts::new(hwnd);
     let result = read().and_then(|p| {
         fill(hwnd, p);
-        reg.apply(p, || Ok(()))
+        reg.apply(p, || Ok(())).map_err(|(_, e)| e)
     });
     REG.replace(Some(reg));
     summary(hwnd);
@@ -153,10 +157,51 @@ pub unsafe fn setup(hwnd: HWND) {
     }
 }
 
+unsafe fn save(hwnd: HWND, profile: Profile) -> Result<(), (&'static str, String)> {
+    let result = REG.with_borrow_mut(|r| {
+        r.as_mut()
+            .ok_or_else(|| ("unavailable", "快捷键尚未就绪。".to_owned()))?
+            .apply(profile, || {
+                let data =
+                    serde_json::to_vec(&keys::names(profile)).map_err(|_| "快捷键无法编码。")?;
+                rules::save_file(&path()?, &data)
+                    .map_err(|_| "保存失败，请检查本机存储空间和权限。".into())
+            })
+    });
+    // 落盘后释放旧键也可能失败，始终发布实际生效值。
+    super::ui::hotkeys_changed();
+    summary(hwnd);
+    super::ui::badge(hwnd);
+    result
+}
+
+pub(super) unsafe fn apply_from_management(hwnd: HWND, profile: Profile) -> &'static str {
+    let previous = active();
+    let fields = inputs(hwnd);
+    let dirty = fields != previous.map(keys::names).unwrap_or_default();
+    let result = save(hwnd, profile);
+    if active() != previous {
+        if dirty && fields != keys::names(profile) {
+            STALE.set(true);
+            text(
+                hwnd,
+                STATUS,
+                "当前组合已更新，未覆盖这里的草稿。请核对后保存。",
+            );
+        } else {
+            STALE.set(false);
+            fill(hwnd, profile);
+            edited(hwnd);
+        }
+    }
+    result.err().map_or("settled", |(outcome, _)| outcome)
+}
+
 pub unsafe fn command(hwnd: HWND, id: i32) {
     match id {
         OPEN => {
             if let Some(p) = active() {
+                STALE.set(false);
                 fill(hwnd, p);
                 text(hwnd, STATUS, "当前已生效。返回会放弃未保存的更改。");
             }
@@ -165,23 +210,21 @@ pub unsafe fn command(hwnd: HWND, id: i32) {
         BACK => page(hwnd, false),
         NUMBERS | LETTERS => {
             if let Ok(p) = keys::parse(PRESETS[usize::from(id == LETTERS)]) {
+                STALE.set(false);
                 fill(hwnd, p);
                 text(hwnd, STATUS, "已填入预设，点击「保存并启用」后切换。");
             }
         }
         SAVE => {
-            let result = draft(hwnd).and_then(|p| {
-                REG.with_borrow_mut(|r| {
-                    r.as_mut().ok_or("快捷键尚未就绪。")?.apply(p, || {
-                        let data =
-                            serde_json::to_vec(&keys::names(p)).map_err(|_| "快捷键无法编码。")?;
-                        rules::save_file(&path()?, &data)
-                            .map_err(|_| "保存失败，请检查本机存储空间和权限。".into())
-                    })
-                })
-            });
-            summary(hwnd);
-            super::ui::badge(hwnd);
+            if STALE.replace(false) {
+                text(
+                    hwnd,
+                    STATUS,
+                    "快捷键已在管理页更改。再次保存将用此草稿覆盖当前组合。",
+                );
+                return;
+            }
+            let result = draft(hwnd).and_then(|p| save(hwnd, p).map_err(|(_, e)| e));
             match result {
                 Ok(()) => {
                     page(hwnd, false);

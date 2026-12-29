@@ -10,7 +10,7 @@ mod feedback;
 pub(crate) use engine::observe::withdrawn_for_test;
 #[cfg(windows)]
 mod key_page;
-mod keys;
+pub(crate) mod keys;
 mod menu;
 mod minimum;
 // 非 Windows 上也运行面板的纯输入测试，不加载原生控件。
