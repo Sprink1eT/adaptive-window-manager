@@ -123,7 +123,7 @@ static class Check {
         Mutex m;if(!Mutex.TryOpenExisting(@"Local\AdaptiveWindowManager_SingleInstance",out m))return false;m.Dispose();return true;
     }
     static void Start(bool conflict=false) {
-        Need(!Instance()&&Process.GetProcessesByName("AdaptiveWM").Length==0,"already-running");
+        Wait("already-running",()=>!Instance()&&Process.GetProcessesByName("AdaptiveWM").Length==0,3500);
         if(!conflict) KeysFree();
         panel=page=Z;
         app=Launch(target,"--smart-tray");
