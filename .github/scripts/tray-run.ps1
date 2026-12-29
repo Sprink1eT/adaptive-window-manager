@@ -8,7 +8,7 @@ $exe = Join-Path $testDir 'Check.exe'
 $bin = (Resolve-Path 'build-tray/AdaptiveWM.exe').Path
 $failed = $false
 try {
-    & "$framework\csc.exe" /nologo /codepage:65001 /platform:x64 /target:exe /out:$exe /r:System.Windows.Forms.dll /r:System.Drawing.dll "/r:$framework\WPF\UIAutomationClient.dll" "/r:$framework\WPF\UIAutomationTypes.dll" "/r:$framework\WPF\WindowsBase.dll" .github/scripts/tray-check.cs
+    & "$framework\csc.exe" /nologo /codepage:65001 /platform:x64 /target:exe /out:$exe /r:System.Windows.Forms.dll /r:System.Drawing.dll "/r:$framework\WPF\UIAutomationClient.dll" "/r:$framework\WPF\UIAutomationTypes.dll" "/r:$framework\WPF\WindowsBase.dll" "$PSScriptRoot\tray-check.cs"
     if ($LASTEXITCODE) { throw 'Driver compilation' }
     $cases = if ($env:TRAY_CASE -eq '543') { 'memory','conflict' } else { 'shell' }
     foreach ($case in $cases) {
