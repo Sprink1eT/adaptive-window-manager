@@ -1,0 +1,27 @@
+{
+  "contract_version": "1.0.0",
+  "status": "contract_defined_not_registered",
+  "caller": "main",
+  "command": "open_smart_tray_undo",
+  "request": {},
+  "cases": [
+    {"source":"verified_restore","response":{"outcome":"accepted"},"readback":{"outcome":"restored","recheckOriginal":false}},
+    {"source":"selection_without_verified_restore","response":{"outcome":"accepted"},"readback":{"outcome":"adjusted","recheckOriginal":false}},
+    {"source":"dismissed","response":{"outcome":"cancelled"}},
+    {"source":"no_verified_offer","response":{"outcome":"empty"}},
+    {"source":"busy_or_paused","response":{"outcome":"conflict"}},
+    {"source":"newer_receipt_after_menu","response":{"outcome":"conflict"}},
+    {"source":"late_selection_or_changed_input","response":{"outcome":"conflict"}},
+    {"source":"page_closed","response":{"outcome":"unavailable"}},
+    {"source":"menu_failed","response":{"outcome":"unavailable"}}
+  ],
+  "invalid_requests": [
+    null, [], true, {"confirmed":true}, {"revision":1}, {"name":"example"},
+    {"windowId":1}, {"index":0}, {"ticket":"old"}, {"frame":[]}, {"time":1}
+  ],
+  "invalid_responses": [
+    null, [], {}, {"outcome":false}, {"outcome":"restored"}, {"outcome":"settled"},
+    {"outcome":"accepted","confirmed":true}, {"outcome":"empty","items":[]},
+    {"outcome":"cancelled","name":"example"}, {"outcome":"accepted","ticket":"old"}
+  ]
+}
