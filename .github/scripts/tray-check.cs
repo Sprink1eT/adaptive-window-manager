@@ -204,6 +204,21 @@ static class Check {
     }
     static void Page(string text) {
         Wait("webview",()=> (page=Web())!=Z&&!IsIconic(page),13000);
+        // Cold WebView2 may expose an HWND before UIA has a document. Pump pending
+        // accessibility events and require the actual page, status, and controls in the same HWND.
+        var age=Stopwatch.StartNew();
+        bool ready=Until(()=>{
+            Application.DoEvents();
+            Need(Owned(page)&&Web()==page&&IsWindowVisible(page),"same-visible-home");
+            return Find(text,false)!=null&&Find("窗口编组",true)!=null;
+        },17000);
+        if(!ready){
+            Need(Find("未连接",false)==null,"home-disconnected");
+            Need(Find("正在读取",false)==null,"home-still-pending");
+            Need(Find("窗口编组",true)!=null,"home-no-controls");
+            Need(false,"home-missing-expected-status");
+        }
+        Console.WriteLine("TRAY-CHECK initial view and navigation verified "+(age.ElapsedMilliseconds<9500?"within usual limit":"cold delay"));
         See(text);Need(Directory.EnumerateFileSystemEntries(Path.Combine(run,"wv")).Any()&&Web()==page,"webview-identity");
     }
     static void Exit() {
