@@ -1,0 +1,47 @@
+{
+  "contract_version": "1.0.0",
+  "status": "contract_defined_not_registered",
+  "caller": "main",
+  "read": {
+    "command": "get_smart_tray_groups",
+    "cases": [
+      {"request":{},"response":{"state":"off","revision":1}},
+      {"request":{},"response":{"state":"starting","revision":2}},
+      {"request":{},"response":{"state":"on","revision":3}},
+      {"request":{},"response":{"state":"stopping","revision":4}},
+      {"request":{},"response":{"state":"conflict","revision":7}},
+      {"request":{},"response":{"state":"failed","revision":4294967295}},
+      {"request":{},"response":{"state":"unavailable","revision":null}}
+    ],
+    "invalid_requests": [null, [], {"enabled":true}],
+    "invalid_responses": [
+      null, {"state":"off"}, {"state":"unknown","revision":1},
+      {"state":"on","revision":null}, {"state":"unavailable","revision":0},
+      {"state":"unavailable","revision":1}, {"state":"on","revision":0},
+      {"state":"off","revision":1.5}, {"state":"starting","revision":"2"},
+      {"state":"on","revision":4294967296}, {"state":"on","revision":3,"members":[]}
+    ]
+  },
+  "write": {
+    "command": "set_smart_tray_groups",
+    "cases": [
+      {"before":{"state":"off","revision":1},"request":{"enabled":true,"revision":1},"response":{"outcome":"accepted"},"readback":{"state":"starting","revision":2}},
+      {"before":{"state":"on","revision":3},"request":{"enabled":false,"revision":3},"response":{"outcome":"accepted"},"readback":{"state":"stopping","revision":4}},
+      {"before":{"state":"on","revision":3},"request":{"enabled":true,"revision":3},"response":{"outcome":"accepted"},"readback":{"state":"on","revision":3}},
+      {"before":{"state":"on","revision":7},"request":{"enabled":false,"revision":3},"response":{"outcome":"conflict"},"readback":{"state":"on","revision":7}},
+      {"before":{"state":"stopping","revision":4},"request":{"enabled":true,"revision":4},"response":{"outcome":"conflict"}},
+      {"before":{"state":"conflict","revision":7},"request":{"enabled":true,"revision":7},"response":{"outcome":"accepted"},"readback":{"state":"starting","revision":8}},
+      {"interaction":"page_closed","request":{"enabled":true,"revision":1},"response":{"outcome":"unavailable"}}
+    ],
+    "invalid_requests": [
+      null, [], {}, {"enabled":true}, {"revision":1}, {"enabled":1,"revision":1},
+      {"enabled":false,"revision":null}, {"enabled":false,"revision":0},
+      {"enabled":true,"revision":-1}, {"enabled":true,"revision":1.5},
+      {"enabled":true,"revision":"1"}, {"enabled":true,"revision":4294967296},
+      {"enabled":true,"revision":1,"windowId":1}
+    ],
+    "invalid_responses": [
+      null, {}, {"outcome":"on"}, {"outcome":"settled"}, {"outcome":"accepted","state":"on"}
+    ]
+  }
+}
