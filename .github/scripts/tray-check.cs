@@ -329,8 +329,10 @@ static class Check {
         foreach(string name in new[]{"temp","wv","roaming",@"local\AdaptiveWM"})Directory.CreateDirectory(Path.Combine(run,name));
         File.WriteAllText(Path.Combine(run,@"local\AdaptiveWM\tray-hotkeys-v1.json"),
             "[\"Ctrl+Alt+Shift+F6\",\"Ctrl+Alt+Shift+F7\",\"Ctrl+Alt+Shift+F8\"]");
-        foreach(string id in new[]{"A","B"})File.Copy(Path.Combine(root,"Check.exe"),Path.Combine(run,"AwmProbe"+id+".exe"));
-        if(args[2]=="except")ExceptionPage();else if(args[2]=="hotkeys")KeyPage();else if(args[2]=="homeundo")HomeUndo();else if(args[2]=="groups")Groups();else if(args[2]=="last")Last();else if(args[2]=="memory")Memory();else if(args[2]=="conflict")Conflict();else if(args[2]=="shell")Shell();else if(args[2]=="standalone")Standalone();else if(args[2]=="recent")Recent();else Management(args[2]);
+        if(args[2]=="icons"){
+            foreach(string id in new[]{"A","B","C"})File.Copy(Path.Combine(root,"Probe"+id+".exe"),Path.Combine(run,"AwmProbe"+id+".exe"));
+        }else foreach(string id in new[]{"A","B"})File.Copy(Path.Combine(root,"Check.exe"),Path.Combine(run,"AwmProbe"+id+".exe"));
+        if(args[2]=="icons")Icons();else if(args[2]=="boot")Boot();else if(args[2]=="broken")BrokenWeb();else if(args[2]=="busykey")BusyKey();else if(args[2]=="except")ExceptionPage();else if(args[2]=="hotkeys")KeyPage();else if(args[2]=="homeundo")HomeUndo();else if(args[2]=="groups")Groups();else if(args[2]=="last")Last();else if(args[2]=="memory")Memory();else if(args[2]=="conflict")Conflict();else if(args[2]=="shell")Shell();else if(args[2]=="standalone")Standalone();else if(args[2]=="recent")Recent();else Management(args[2]);
         Need(children.All(p=>p.HasExited)&&!Instance(),"residue");
         return missing==0?0:2;
     }
@@ -355,6 +357,7 @@ static class Check {
         Need(SetProcessDpiAwarenessContext((H)(-4)),"pmv2");
         if(args.Length==1&&args[0]=="blank"){
             MediumProbe();
+            if(Environment.GetEnvironmentVariable("OWNED_GROUP_TEST")=="1")return ProbeForm();
 
             using(var f=new Form{Text="Blank",Width=486,Height=360,StartPosition=FormStartPosition.Manual,Left=22,Top=48}){
                 var timer=new System.Windows.Forms.Timer{Interval=110000};timer.Tick+=(o,e)=>f.Close();timer.Start();
@@ -590,7 +593,7 @@ static class Check {
         Menu(item,false,menu,beforeChoice,false,true);
     }
     static void HomeUndo(){
-        phase="home-prepare";Start();
+        phase="home-prepare";Start();Page("自动适配未开启");
         var old=new Blank("A",true);
         var b=new Blank("B",true);
         Menu("打开适窗",true,Z,null,true);Page("自动适配未开启");See("暂无评估记录");
@@ -633,6 +636,173 @@ static class Check {
         phase="home-dispose";a.Close();old.Close();b.Close();
         Click("暂停自动适配");See("自动适配已暂停");See("暂无评估记录");Need(Find("核对并撤销…",true)==null,"paused-undo");
         Pass("pause cleared recent and suppressed undo control");Exit();
+    }
+
+    delegate void OnVisible(H hook,uint evt,H window,int obj,int child,uint tid,uint time);
+    [DllImport(user)] static extern H SetWinEventHook(uint min,uint max,H inst,OnVisible proc,uint pid,uint tid,uint flags);
+    [DllImport(user)] static extern bool UnhookWinEvent(H hook);
+    static void Boot(){
+        phase="boot-first";
+        bool appeared=false,managed=false;
+        OnVisible watch=delegate(H token,uint evt,H w,int obj,int child,uint tid,uint time) {
+            if(app==null||obj!=0||child!=0||w==Z||!Owned(w))return;
+            if(Class(w)=="AdaptiveWM.SmartTray")appeared=true;
+            if(w==page||Class(w)=="Window Class")managed=true;
+        };
+        H hook=SetWinEventHook(0x8002,0x8002,Z,watch,0,0,0);
+        Need(hook!=Z,"show-hook");
+        try {
+            Start(); Page("自动适配未开启"); See("最近一次自动评估");See("暂无评估记录");
+            Application.DoEvents();Thread.Sleep(300);Application.DoEvents();
+            Need(Owned(page)&&Web()==page&&!IsWindowVisible(panel)&&!appeared&&managed,"boot-surfaces");
+            Need(IconPresent()&&Instance()&&One("#32770")==Z,"idle-tray");
+            Click("快捷键"); See("撤销本窗"); Click("首页"); See("自动适配未开启");
+            Pass("boot directly to real Tauri with working keys page; no native panel SHOW or automatic grant");
+            phase="boot-close";
+            Post(page,16);Wait("management-close",()=>!Owned(page)&&Web()==Z);
+            Need(Owned(panel)&&!IsWindowVisible(panel)&&IconPresent()&&Instance(),"hidden-service");
+            Post(panel,0x800b,1,0x202);Page("自动适配未开启");See("暂无评估记录");
+            H first=page;Post(panel,0x800b,1,0x202);Thread.Sleep(420);Application.DoEvents();
+            Need(Web()==first&&Owned(first)&&!IsWindowVisible(panel)&&!appeared,"single-home");
+            Pass("close kept tray alive; left callback reopened and reused one page without panel");
+        } finally { Need(UnhookWinEvent(hook),"remove-hook");GC.KeepAlive(watch); }
+        phase="boot-native";
+        Menu("试调和快捷键（原生面板）");
+        Wait("explicit-panel",()=>IsWindowVisible(panel)&&IsWindowEnabled(panel));
+        Native(panel,208);Wait("hide-backup",()=>!IsWindowVisible(panel));
+        Menu("打开适窗");Page("自动适配未开启");Need(!IsWindowVisible(panel),"panel-remained");
+        Pass("native backup available by explicit choice; normal reopen still goes to Tauri");
+        Exit();
+    }
+    static void BrokenWeb(){
+        phase="unavailable-webview";
+        var empty=Directory.CreateDirectory(Path.Combine(run,"no-runtime")).FullName;
+        Environment.SetEnvironmentVariable("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER",empty);
+        try {
+            Start();
+            Wait("native-fallback",()=>IsWindowVisible(panel)&&IsWindowEnabled(panel)&&Web()==Z,17000);
+            Need(Owned(panel)&&IconPresent()&&One("#32770")==Z,"fallback-active");
+            Native(panel,208);Wait("hide-native",()=>!IsWindowVisible(panel));Post(panel,0x800b,1,0x202);
+            Wait("fallback-again",()=>IsWindowVisible(panel)&&IsWindowEnabled(panel)&&Web()==Z,16000);
+            Pass("unavailable WebView2 automatically recovered native controls; tray click also recoverable");
+            Exit();
+        } finally {Environment.SetEnvironmentVariable("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER",null);}
+    }
+    static void BusyKey(){
+        phase="occupied-hotkey";
+        Need(RegisterHotKey(Z,555,7,117),"reserve-f6");
+        try{
+            Start(true);
+            Wait("native-conflict",()=>IsWindowVisible(panel)&&IsWindowEnabled(panel)&&Web()==Z,9000);
+            Need(IconPresent()&&Owned(panel)&&Label(8).Contains("快捷键未就绪"),"conflict-state");
+            Pass("native conflict remains visible on startup with a real shortcut collision");
+        }finally {Need(UnregisterHotKey(Z,555),"release-f6");}
+        Exit();
+    }
+
+    // Only blank children identified by the harness and a confirmed group in the hosted desktop.
+    [StructLayout(LayoutKind.Sequential)]
+    struct Pt { public int x,y; public Pt(int x,int y){this.x=x;this.y=y;} }
+    [StructLayout(LayoutKind.Explicit, Size=40)]
+    struct KeyInput {
+        [FieldOffset(0)] public uint type;
+        [FieldOffset(8)] public ushort vk;
+        [FieldOffset(12)] public uint flags;
+        [FieldOffset(20)] public uint mouseFlags;
+    }
+    [DllImport(user)] static extern uint SendInput(uint n,KeyInput[] events,int bytes);
+    [DllImport(user)] static extern bool SetCursorPos(int x,int y);
+    [DllImport(user)] static extern H WindowFromPoint(Pt p);
+    [DllImport(user)] static extern H GetDC(H h);
+    [DllImport(user)] static extern int ReleaseDC(H h,H dc);
+    [DllImport("gdi32.dll")] static extern uint GetPixel(H dc,int x,int y);
+    static int ProbeForm(){
+        using(var f=new Form{Text="Blank",Width=822,Height=405,StartPosition=FormStartPosition.Manual,Left=72,Top=136,Icon=System.Drawing.SystemIcons.Error}){
+            var timer=new System.Windows.Forms.Timer{Interval=110000};timer.Tick+=(o,e)=>f.Close();timer.Start();
+            f.Shown+=(o,e)=>f.Activate();Application.Run(f);
+        }
+        return 0;
+    }
+    static void Chord(Blank blank,params int[] codes) {
+        blank.Active();blank.Same();
+        Need(Instance()&&Owned(panel)&&!StartKeyAvailable(),"verified-hotkey-owner");
+        var events=codes.Select(v=>new KeyInput{type=1,vk=(ushort)Math.Abs(v),flags=v<0?2u:0u}).ToArray();
+        blank.Active();
+        Need(SendInput((uint)events.Length,events,40)==(uint)events.Length,"owned-stroke");
+    }
+    const string tagName="AdaptiveWM_SelectionGroup",hintName="AdaptiveWM_SelectionCount";
+    static Box Ribbon(H tag) {
+        Box r=new Box();
+        Need(Owned(tag)&&One(tagName)==tag&&GetWindowRect(tag,out r),"owned-tag");
+        Need(r.b-r.y==24&&r.r-r.x>=154&&r.r-r.x<=240,"top-tag-96dpi");
+        return r;
+    }
+    static int Middle(Box r,int selected,int which){
+        int room=r.r-r.x-28, narrow=room/4,x=r.x+3;
+        for(int i=0;i<3;i++){int width=(i==selected?room-2*narrow:narrow);if(i==which)return x+width/2;x+=width+2;}
+        throw new Exception("test-width");
+    }
+    static bool Appearance(H tag,int selected){
+        Box r=Ribbon(tag);var dc=GetDC(Z);Need(dc!=Z,"compositor");
+        try{
+            for(int n=0;n<3;n++){
+                int cx=Middle(r,selected,n)-(n==selected?10:0),cy=r.y+12;
+                int blue=0,white=0,mid=0,red=0,color=0;
+                if(WindowFromPoint(new Pt(cx,cy))!=tag || !Owned(tag))return false;
+                for(int dy=-6;dy<=6;dy++)for(int dx=-6;dx<=6;dx++){
+                    int x=cx+dx,y=cy+dy;
+                    Need(x>=r.x+3&&x<r.r-3&&y>=r.y+3&&y<r.b-3,"own-bounds");
+                    uint col=GetPixel(dc,x,y);Need(col!=0xffffffff,"composed");
+                    int a=(int)(col&255),g=(int)((col>>8)&255),b=(int)((col>>16)&255);
+                    if(b-a>70&&b-g>30)blue++;if(a-b>80)red++;
+                    if(Math.Max(a,Math.Max(g,b))-Math.Min(a,Math.Min(g,b))>55)color++;
+                    if(a>195&&b>195&&g>195){white++;if(Math.Abs(dx)<=1&&Math.Abs(dy)<=1)mid++;}
+                }
+                if(One(tagName)!=tag||!Ribbon(tag).Equals(r))return false;
+                if(n<2) {
+                    if(blue<35||white<10||red>1|| (n==0?mid<5:mid>4))return false;
+                } else if(color>6)return false;
+            }
+            return true;
+        } finally {ReleaseDC(Z,dc);}
+    }
+    static void ReadIcons(Blank active,int selected){
+        active.Active();Thread.Sleep(470);
+        H tag=One(tagName); Need(tag!=Z&&!Appearance(tag,selected),"baseline-not-yet-identified");
+        active.Active();
+    }
+    static void ChooseMember(int selected,int which,Blank current,Blank next){
+        H tag=One(tagName);Box r=Ribbon(tag);int x=Middle(r,selected,which),y=r.y+12;
+        current.Active();Need(WindowFromPoint(new Pt(x,y))==tag&&SetCursorPos(x,y),"tag-point");
+        Thread.Sleep(200);current.Active();
+        Need(Ribbon(tag).Equals(r)&&WindowFromPoint(new Pt(x,y))==tag,"tag-unchanged");
+        var click=new[]{new KeyInput{type=0,flags=0},new KeyInput{type=0,flags=0}};
+        // MOUSEINPUT.dwFlags starts at byte 20 on x64.
+        click[0].mouseFlags=2;click[1].mouseFlags=4;
+        Need(SendInput(2,click,40)==2,"own-click");
+        Wait("switched",next.Focused);next.Same();current.Same();
+        ReadIcons(next,which);
+    }
+    static void Icons(){
+        phase="icons-setup";
+        Need(StartKeyAvailable(),"initial-group-key");Start();Native(panel,208);Wait("hide",()=>!IsWindowVisible(panel));Menu("打开适窗");Page("自动适配未开启");
+        Click("窗口编组");GroupOff();Click("开启编组");GroupOn();
+        Post(page,16);Wait("close-home",()=>!Owned(page)&&Web()==Z);
+        Need(!IsWindowVisible(panel)&&Instance(),"tray-only");
+        Environment.SetEnvironmentVariable("OWNED_GROUP_TEST","1");
+        phase="icons-first";var a=new Blank("A",true);Chord(a,17,18,71,-71,-18,-17);
+        Wait("owned-hint",()=>One(hintName)!=Z);a.Active();
+        phase="icons-second";var b=new Blank("B",true);Thread.Sleep(200);b.Active();Need(One(hintName)!=Z,"select-b");
+        phase="icons-third";var c=new Blank("C",true);Thread.Sleep(350);c.Active();Need(One(hintName)!=Z,"select-c");
+        Chord(c,13,-13);Wait("confirmed",()=>One(hintName)==Z&&One(tagName)!=Z);
+        phase="icons-read";ReadIcons(c,2);
+        Pass("baseline confirmed real Ctrl Alt G and Enter without both app symbols");
+        phase="icons-a";ChooseMember(2,0,c,a);phase="icons-b";ChooseMember(0,1,a,b);
+        phase="icons-c";ChooseMember(1,2,b,c);a.Same();b.Same();c.Same();
+        Pass("clicked native tabs C to A to B to C; old version still lacks app symbols; geometry held");
+        phase="icons-clean";c.Close();Thread.Sleep(300);b.Close();Thread.Sleep(300);a.Close();
+        Wait("no-tags",()=>One(hintName)==Z&&One(tagName)==Z);Exit();Need(StartKeyAvailable(),"group-key-after");
+        Pass("group tag closed, group hotkey released");
     }
 
     static void Last(){
