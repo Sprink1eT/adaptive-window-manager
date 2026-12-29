@@ -1,6 +1,6 @@
 # 0022 让用户一眼认出窗口，知道适窗做了什么
 
-- 状态为提议，用户合并后生效
+- 已由 [#548](https://github.com/Sprink1eT/adaptive-window-manager/pull/548) 合入生效
 - 2026-12-29，关联 [#547](https://github.com/Sprink1eT/adaptive-window-manager/issues/547)
 - 修订 [0010](0010-design-language.md) 第 1、3 节的暖灰外壳、材质与应用辨识规则。保留 [0011](0011-design-language-amend.md) 的数字与形态规则、[0014](0014-static-app-icons.md) 的图标安全边界和 [0017](0017-native-windows-toast-notifications.md) 的通知规则。
 
