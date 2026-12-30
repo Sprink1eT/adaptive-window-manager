@@ -108,14 +108,17 @@ static class Check {
     static void KeysFree() {
         for(int i=0;i<3;i++) Need(RegisterHotKey(Z,555+i,7,(uint)(117+i))&&UnregisterHotKey(Z,555+i),"key-held");
     }
-    static Process Launch(string file,string args) {
+    static ProcessStartInfo Isolated(string file,string args) {
         var start=new ProcessStartInfo(file,args){UseShellExecute=false,WorkingDirectory=run};
         var vars=start.EnvironmentVariables;
         vars["LOCALAPPDATA"]=Path.Combine(run,"local");vars["APPDATA"]=Path.Combine(run,"roaming");
         vars["TEMP"]=vars["TMP"]=Path.Combine(run,"temp");
         vars["WEBVIEW2_USER_DATA_FOLDER"]=Path.Combine(run,"wv");
         vars["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"]="--force-renderer-accessibility";
-        var p=Process.Start(start);children.Add(p);
+        return start;
+    }
+    static Process Launch(string file,string args) {
+        var p=Process.Start(Isolated(file,args));children.Add(p);
         Wait("process",()=>{
             p.Refresh();if(p.HasExited||p.SessionId!=Process.GetCurrentProcess().SessionId)return false;
             var mod=p.MainModule;
@@ -126,11 +129,11 @@ static class Check {
     static bool Instance() {
         Mutex m;if(!Mutex.TryOpenExisting(@"Local\AdaptiveWindowManager_SingleInstance",out m))return false;m.Dispose();return true;
     }
-    static void Start(bool conflict=false) {
+    static void Start(bool conflict=false,bool trial=false) {
         Wait("already-running",()=>!Instance()&&Process.GetProcessesByName("AdaptiveWM").Length==0,3500);
         if(!conflict) KeysFree();
         panel=page=Z;
-        app=Launch(target,Path.GetFileName(target)=="window_memory.exe"?"":"--smart-tray");
+        app=trial?LaunchTrial():Launch(target,Path.GetFileName(target)=="window_memory.exe"?"":"--smart-tray");
         Wait("panel",()=>!app.HasExited&&(panel=One("AdaptiveWM.SmartTray"))!=Z&&Instance()&&GetDlgItem(panel,208)!=Z,12000);
         Wait("tray-icon",IconPresent);if(conflict)return;
         Wait("keys",()=>Label(4).Contains("F6")&&Label(4).Contains("F8"));
@@ -247,6 +250,11 @@ static class Check {
             Need(!proc.HasExited&&Pid(h)==proc.Id&&GetWindowRect(h,out r)&&IsWindowVisible(h)&&!IsIconic(h)&&!IsZoomed(h),"blank-owner");
             return r;
         }
+        public Box VisibleBox(){
+            ReadBox();Box v;
+            Need(DwmGetWindowAttribute(h,9,out v,16)==0&&v.r>v.x&&v.b>v.y,"dwm-read");
+            return v;
+        }
         public void Same(){Need(initial.Equals(ReadBox()),"unexpected-move");}
         public bool Restored(){return initial.Equals(ReadBox());}
         public bool At(Pt point){return !proc.HasExited && Pid(h)==proc.Id && WindowFromPoint(point)==h;}
@@ -348,7 +356,8 @@ static class Check {
         if(args[2]=="icons"){
             foreach(string id in new[]{"A","B","C"})File.Copy(Path.Combine(root,"Probe"+id+".exe"),Path.Combine(run,"AwmProbe"+id+".exe"));
         }else foreach(string id in new[]{"A","B"})File.Copy(Path.Combine(root,"Check.exe"),Path.Combine(run,"AwmProbe"+id+".exe"));
-        if(args[2]=="homekeys")CheckActualKeys();else if(args[2]=="storage")KeyStorage();else if(args[2]=="fixkey"||args[2]=="fixpause")HomeRepair(args[2]=="fixpause");else if(args[2]=="icons")Icons();else if(args[2]=="boot"||args[2]=="secondboot")Boot();else if(args[2]=="broken")BrokenWeb();else if(args[2]=="busykey")BusyKey();else if(args[2]=="except")ExceptionPage();else if(args[2]=="hotkeys")KeyPage();else if(args[2]=="homeundo")HomeUndo();else if(args[2]=="groups")Groups();else if(args[2]=="last")Last();else if(args[2]=="memory")Memory();else if(args[2]=="conflict")Conflict();else if(args[2]=="shell")Shell();else if(args[2]=="standalone")Standalone();else if(args[2]=="recent")Recent();else Management(args[2]);
+        if(args[2]=="trial")Trial();else if(args[2]=="trialskip")TrialSkip();
+        else if(args[2]=="homekeys")CheckActualKeys();else if(args[2]=="storage")KeyStorage();else if(args[2]=="fixkey"||args[2]=="fixpause")HomeRepair(args[2]=="fixpause");else if(args[2]=="icons")Icons();else if(args[2]=="boot"||args[2]=="secondboot")Boot();else if(args[2]=="broken")BrokenWeb();else if(args[2]=="busykey")BusyKey();else if(args[2]=="except")ExceptionPage();else if(args[2]=="hotkeys")KeyPage();else if(args[2]=="homeundo")HomeUndo();else if(args[2]=="groups")Groups();else if(args[2]=="last")Last();else if(args[2]=="memory")Memory();else if(args[2]=="conflict")Conflict();else if(args[2]=="shell")Shell();else if(args[2]=="standalone")Standalone();else if(args[2]=="recent")Recent();else Management(args[2]);
         Need(children.All(p=>p.HasExited)&&!Instance(),"residue");
         return missing==0?0:2;
     }
@@ -720,6 +729,110 @@ static class Check {
         Need(Find(add,false)==null&&old.All(k=>Find(k,false)==null),"wrong-or-stale-home");
         Need(One("#32770")==Z&&Find("仅本次开启",true)!=null,"no-grant");
     }
+    [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(H hwnd,int what,out Box r,int size);
+    // Same isolated environment as the direct launch. Only the fixed adjacent product launcher is allowed.
+    static Process LaunchTrial(){
+        var path=Path.Combine(Path.GetDirectoryName(target),"TrySmartTray.cmd");
+        Need(File.Exists(path)&&Path.GetFileName(target)=="AdaptiveWM.exe","trial-launcher");
+        var start=Isolated(Path.Combine(Environment.SystemDirectory,"cmd.exe"),"/d /s /c \"\""+path+"\"\"");
+        start.CreateNoWindow=true;
+        var shell=Process.Start(start);children.Add(shell);
+        Need(shell.WaitForExit(4500)&&shell.ExitCode==0,"launcher-exit");
+        Process child=null;
+        Wait("launcher-product",()=>{
+            var found=Process.GetProcessesByName("AdaptiveWM");
+            if(found.Length!=1)return false;
+            var p=found[0];
+            if(p.HasExited||p.SessionId!=Process.GetCurrentProcess().SessionId||
+                !String.Equals(p.MainModule.FileName,target,StringComparison.OrdinalIgnoreCase))return false;
+            child=p;return true;
+        });
+        children.Add(child);return child;
+    }
+    static void OpenTrial(string status){
+        Start(true,true);Page(status);
+        Wait("identity",()=>Read(page).Contains("独立试用")&&Read(panel).Contains("独立试用")&&Owned(page)&&Owned(panel));
+        KeysFree();
+        Need(File.Exists(Path.Combine(run,@"local\AdaptiveWM\Trial\adaptive-wm.db")),"trial-file");
+    }
+    static void Stroke(Blank a,int key){
+        Need(Instance()&&Owned(panel)&&!Free(3,(uint)key),"trial-hotkey-owner");
+        var input=new[]{17,18,key,-key,-18,-17}.Select(v=>new KeyInput{type=1,vk=(ushort)Math.Abs(v),flags=v<0?2u:0u}).ToArray();
+        a.ReadBox();a.Active();
+        Need(SendInput((uint)input.Length,input,40)==(uint)input.Length,"trial-hotkey");
+    }
+    static void Trial(){
+        phase="ordinary-on";Start();Page("自动适配未开启");Click("自动适配");Consent(true);Exit();
+        string dir=Path.Combine(run,@"local\AdaptiveWM");
+        var files=new[]{"tray-hotkeys-v1.json","adaptive-wm.db"}.Select(f=>Path.Combine(dir,f)).ToDictionary(p=>p,p=>File.ReadAllBytes(p));
+        Need(!Directory.Exists(Path.Combine(dir,"Trial")),"trial-preexists");
+        phase="trial-start";Need(Free(3,55)&&Free(3,56)&&Free(3,57)&&Free(7,74)&&Free(7,75)&&Free(7,76),"keys-taken");
+        OpenTrial("自动适配未开启");
+        CheckHome("Ctrl+Alt+7","Ctrl+Alt+8","Ctrl+Alt+9","Ctrl+Alt+Shift+F6","Ctrl+Alt+Shift+F8");
+        Need(!Free(3,55)&&!Free(3,56)&&!Free(3,57),"trial-keys");
+        Post(page,16);Wait("closed",()=>!Owned(page)&&Web()==Z);
+        Need(IconPresent()&&Instance(),"tray");Post(panel,0x800b,1,0x202);Page("自动适配未开启");
+        Wait("trial-reopen",()=>Read(page).Contains("独立试用"));
+        phase="trial-manual";
+        var peer=new Blank("B",false);var a=new Blank("A",false);
+        var visible=a.VisibleBox();var other=peer.VisibleBox();
+        for(int i=0;i<36;i++){a.Active();a.Same();peer.Same();Thread.Sleep(50);}
+        Need(visible.Equals(a.VisibleBox())&&other.Equals(peer.VisibleBox()),"unexpected-new-frame");
+        Pass("Trial launcher and reopened Tauri title + native identity, default keys, new A and B unchanged despite ordinary persistent consent");
+        phase="trial-fit";Stroke(a,55);
+        Wait("trial-change",()=>{a.Active();peer.Same();return !a.Restored()&&!visible.Equals(a.VisibleBox());});
+        Thread.Sleep(450);Box after=a.ReadBox();Need(!a.Restored(),"fit-not-stable");
+        for(int i=0;i<14;i++){a.Active();peer.Same();Need(after.Equals(a.ReadBox()),"unstable");Thread.Sleep(60);}
+        phase="trial-undo";Stroke(a,57);
+        Wait("trial-restore",()=>{a.Active();peer.Same();return a.Restored()&&visible.Equals(a.VisibleBox());});
+        for(int i=0;i<16;i++){
+            Thread.Sleep(55);a.Active();a.Same();peer.Same();
+            Need(visible.Equals(a.VisibleBox())&&other.Equals(peer.VisibleBox()),"frame-mismatch");
+        }
+        a.Close();peer.Close();
+        Pass("Real Ctrl Alt 7 changed A, Ctrl Alt 9 restored outer and DWM bounds exactly for 880ms, foreground A and untouched B sampled");
+        phase="trial-change-keys";
+        Click("快捷键");See("当前组合已生效。");Preset("字母区");KeysAre("Ctrl+Alt+Shift+J","Ctrl+Alt+Shift+K","Ctrl+Alt+Shift+L");
+        Click("保存并启用");See("已保存并启用。");Click("首页");
+        CheckHome("Ctrl+Alt+Shift+J","Ctrl+Alt+Shift+K","Ctrl+Alt+Shift+L","Ctrl+Alt+7","Ctrl+Alt+9");
+        Need(!Free(7,74)&&!Free(7,75)&&!Free(7,76)&&Free(3,55)&&Free(3,56)&&Free(3,57),"trial-rebind");
+        Exit();Need(Free(7,74)&&Free(7,75)&&Free(7,76),"letters-held");
+        phase="trial-restart";OpenTrial("自动适配未开启");
+        CheckHome("Ctrl+Alt+Shift+J","Ctrl+Alt+Shift+K","Ctrl+Alt+Shift+L","Ctrl+Alt+7","Ctrl+Alt+9");
+        Need(!Free(7,74)&&!Free(7,75)&&!Free(7,76),"letters-lost");Exit();
+        Need(Free(7,74)&&Free(7,75)&&Free(7,76),"letters-still-held");
+        Need(files.All(e=>e.Value.SequenceEqual(File.ReadAllBytes(e.Key))),"ordinary-overwrite");
+        phase="ordinary-return";Start();Page("已开启，等待新窗口");
+        Need(!Read(page).Contains("独立试用")&&!Read(panel).Contains("独立试用"),"ordinary-title");
+        Need(!Free(7,117)&&!Free(7,118)&&!Free(7,119),"ordinary-keys");
+        Thread.Sleep(480);a=new Blank("A",false);a.Evaluated();Wait("ordinary-fit",()=>!a.Restored());a.Close();
+        Click("自动适配");See("撤回全局授权");Click("撤回全局授权");See("自动适配未开启");Exit();
+        Pass("Trial key edit survived trial restart; ordinary DB and keys byte-identical before return; ordinary restart recovered F6-8 and adjusted a fresh A; revoked");
+    }
+    static void TrialSkip(){
+        phase="ordinary-exception";Start();Page("自动适配未开启");Click("自动适配");Consent(true);Click("首页");Thread.Sleep(480);
+        var a=new Blank("A",false);a.Evaluated();See("已调整窗口");
+        Click("自动适配");See("长期可添加例外。");Click("长期例外");Menu("始终跳过    "+a.name,false);
+        See("已设为始终跳过，重启后仍有效。");a.Close();Exit();
+        var db=Path.Combine(run,@"local\AdaptiveWM\adaptive-wm.db");var before=File.ReadAllBytes(db);
+        phase="trial-exception";OpenTrial("自动适配未开启");Click("自动适配");Consent(true);Click("首页");Thread.Sleep(480);
+        ExpectSkip("A");var b=new Blank("B",false);b.Evaluated();See("已调整窗口");b.Close();Exit();
+        Need(Free(3,55)&&Free(3,56)&&Free(3,57),"digits-held");
+        Pass("Explicit trial consent retained ordinary permanent A exclusion while new B was adjusted");
+        phase="trial-privacy";
+        File.Copy(Path.Combine(root,"Check.exe"),Path.Combine(run,"AwmProbeC.exe"));
+        var legacy=Path.Combine(run,@"local\AdaptiveWM\settings.json");
+        Need(!File.Exists(legacy),"legacy-preexists");
+        File.WriteAllText(legacy,"{\"local_only_apps\":[\"AwmProbeB.exe\"]}");
+        OpenTrial("已开启，等待新窗口");Thread.Sleep(480);ExpectSkip("A");ExpectSkip("B");
+        var c=new Blank("C",false);c.Evaluated();Wait("privacy-control",()=>!c.Restored());c.Close();
+        Click("自动适配");See("撤回全局授权");Click("撤回全局授权");See("自动适配未开启");Exit();
+        Need(Free(3,55)&&Free(3,56)&&Free(3,57)&&before.SequenceEqual(File.ReadAllBytes(db)),"trial-overwrite");
+        phase="ordinary-after-revoke";Start();Page("已开启，等待新窗口");Thread.Sleep(480);ExpectSkip("A");
+        Click("自动适配");See("撤回全局授权");Click("撤回全局授权");See("自动适配未开启");Exit();
+        Pass("Trial restarted with own explicit grant; ordinary exclusion A and privacy B protected with C adjusted; trial revocation left ordinary consent and exclusion intact");
+    }
+
     static void CheckActualKeys() {
         string path=Path.Combine(run,@"local\AdaptiveWM\tray-hotkeys-v1.json");
         string digits="[\"Ctrl+Alt+7\",\"Ctrl+Alt+8\",\"Ctrl+Alt+9\"]";

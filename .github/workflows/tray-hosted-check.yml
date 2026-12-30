@@ -67,6 +67,7 @@ jobs:
           $actual = (Get-FileHash build-tray/AdaptiveWM.exe -Algorithm SHA256).Hash
           if ($actual -cne (Get-Content build-tray/sha256)) { throw 'executable changed' }
           Write-Output "TRAY-CHECK executable=$actual"
+          Copy-Item product/app/TrySmartTray.cmd build-tray/TrySmartTray.cmd
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
         if: steps.product.outputs.cache-hit != 'true'
         with:
@@ -86,17 +87,19 @@ jobs:
           $trial = New-Item -ItemType Directory -Path portable
           Copy-Item build-tray/AdaptiveWM.exe $trial
           Copy-Item product/app/SmartTray.cmd $trial
+          Copy-Item product/app/TrySmartTray.cmd $trial
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: Shichuang-Windows-x64-${{ matrix.pr }}
           path: |
             portable/AdaptiveWM.exe
             portable/SmartTray.cmd
+            portable/TrySmartTray.cmd
           if-no-files-found: error
           retention-days: 7
     strategy:
       fail-fast: false
       matrix:
         include:
-          - pr: '592'
-            sha: 384c0f683b02d93621c439e45da32b5ca9f5bed7
+          - pr: '596'
+            sha: 106024d2b4844c4dec5accd08f0166f3e8027e5a
