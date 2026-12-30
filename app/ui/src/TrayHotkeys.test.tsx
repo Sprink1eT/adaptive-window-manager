@@ -274,3 +274,55 @@ it("切页后丢弃迟到的撤销键，冲突或读取失败不猜组合，断�
   disconnect();
   expect(screen.queryByText(numbers[2])).toBeNull();
 });
+
+it("草稿中两项或三项等价时指出重复操作，更正后才提交，保留原组合", async () => {
+  const { get, save, invalidate } = setup();
+  click("快捷键");
+  await screen.findByText("当前组合已生效。");
+  const fields = screen.getAllByRole<HTMLInputElement>("textbox");
+  fireEvent.change(fields[1], { target: { value: " alt + Control + 7 " } });
+  expect(screen.getByText(/试调当前窗、添加应用的组合重复/)).toBeTruthy();
+  expect(screen.getByText("当前 " + numbers[1])).toBeTruthy();
+  expect(fields.map(f => f.getAttribute("aria-invalid"))).toEqual(["true", "true", null]);
+  expect(screen.getByRole("textbox", { name: "添加应用", description: /组合重复/ })).toBe(fields[1]);
+  click("保存并启用");
+  fireEvent.change(fields[2], { target: { value: numbers[0] } });
+  expect(screen.getByText(/试调当前窗、添加应用、撤销本窗的组合重复/)).toBeTruthy();
+  click("保存并启用");
+  get.mockResolvedValue({ active: numbers, revision: 2 });
+  await invalidate();
+  await screen.findByText(/当前组合已变。.*组合重复/);
+  click("核对草稿");
+  click("保存并启用");
+  expect(save).not.toHaveBeenCalled();
+  click("取消更改");
+  expect(fields.map(f => f.value)).toEqual(numbers);
+  click("字母区");
+  fireEvent.change(fields[2], { target: { value: "Shift+alt+CTRL+j" } });
+  click("首页");
+  click("快捷键");
+  await screen.findByText(/试调当前窗、撤销本窗的组合重复/);
+  click("保存并启用");
+  expect(save).not.toHaveBeenCalled();
+  fireEvent.change(screen.getByRole("textbox", { name: "撤销本窗" }), { target: { value: letters[2] } });
+  expect(screen.queryByText(/组合重复/)).toBeNull();
+  click("保存并启用");
+  expect(save).toHaveBeenCalledWith({ bindings: letters, revision: 2 });
+  await screen.findByText("组合被占用或系统拒绝，未更改。");
+});
+
+it("不把缺键、重复修饰键、未知写法和不同主键误判成草稿重复", async () => {
+  const { save } = setup(null);
+  click("快捷键");
+  await screen.findByText("尚无生效的快捷键。");
+  const fields = screen.getAllByRole("textbox");
+  for (const key of ["  ", "Alt+Ctrl+", "Ctrl+Ctrl+7", "Ctrl+Alt+ß", "Ctrl+Alt+7+8", "Ctrl+Alt+Control+7"]) {
+    for (const field of fields) fireEvent.change(field, { target: { value: key } });
+    expect(screen.queryByText(/组合重复/)).toBeNull();
+  }
+  click("数字行");
+  fireEvent.change(trial(), { target: { value: "Ctrl+Shift+8" } });
+  click("保存并启用");
+  expect(save).toHaveBeenCalledWith({ bindings: ["Ctrl+Shift+8", numbers[1], numbers[2]], revision: 1 });
+  await screen.findByText("组合被占用或系统拒绝，未更改。");
+});

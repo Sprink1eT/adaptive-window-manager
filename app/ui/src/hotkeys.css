@@ -38,6 +38,10 @@
   outline: 2px solid var(--color-tray-accent);
   outline-offset: 1px;
 }
+.key-field input[aria-invalid="true"] {
+  border-color: var(--color-caution);
+  border-bottom-width: 3px;
+}
 .key-bar .tray-actions { margin-inline-start: auto; }
 .key-bar .tray-action:last-child:not(:disabled) { color: var(--color-tray-on-accent); background: var(--color-tray-accent); }
 .key-bar .tray-action:last-child:not(:disabled):hover { background: color-mix(in srgb, var(--color-tray-accent), var(--color-tray-text) 8%); }

@@ -85,13 +85,29 @@ const feedback = {
   unavailable: "无法确认保存结果，请核对当前组合。",
   restart_required: "快捷键未完全释放，请重启适窗。",
 };
+
+// 只比较草稿中能确认等价的组合。其他写法、系统占用及最终校验仍交给原生端。
+function comparableKey(value: string) {
+  if (/[^ -~]/.test(value)) return;
+  const parts = value.toLowerCase().split("+").map(part => part.trim().replace(/^control$/, "ctrl"));
+  const modifiers = parts.filter(part => ["ctrl", "alt", "shift"].includes(part));
+  if (modifiers.length < 2 || new Set(modifiers).size !== modifiers.length || parts.length !== modifiers.length + 1) return;
+  const key = parts.find(part => !modifiers.includes(part));
+  if (key && /^(?:[a-z0-9,.;'=/-]|\[|\]|f(?:[1-9]|10|11))$/.test(key)) return parts.sort().join("+");
+}
+
 type Props = {
   active: Keys | null; draft: Keys; waiting: boolean; result?: keyof typeof feedback;
   change: (value: Keys) => void; save: () => void; stale: boolean; alert: ReactNode;
 };
 function HotkeyEditor({ active, draft, waiting, result, change, save, stale, alert }: Props) {
   const dirty = draft.some((v, i) => v !== (active?.[i] ?? ""));
-  const message = waiting ? "正在核对…" : stale ? "当前组合已变，请核对草稿。" :
+  const codes = draft.map(comparableKey);
+  const repeated = labels.filter((_, i) => codes[i] && codes.indexOf(codes[i]) !== codes.lastIndexOf(codes[i]))
+    .map(([name]) => name);
+  const duplicate = !waiting && dirty && repeated.length > 0;
+  const message = waiting ? "正在核对…" : duplicate ? repeated.join("、") + "的组合重复，请分别设置。" :
+    stale ? "当前组合已变，请核对草稿。" :
     result && result !== "restart_required" ? feedback[result] : dirty ? "更改尚未保存。" :
     !active ? "尚无生效的快捷键。" : alert ? "" : "当前组合已生效。";
   return <section className="tray-keys">
@@ -110,11 +126,13 @@ function HotkeyEditor({ active, draft, waiting, result, change, save, stale, ale
     <div className="tray-sheet">
       {labels.map(([name, hint, icon], i) => {
         const changed = draft[i] !== (active?.[i] ?? "");
+        const invalid = duplicate && repeated.includes(name);
         return <div key={name} className="key-field">
           <TrayIcon name={icon}/>
           <div><label htmlFor={"key-" + i}>{name}</label><small id={"was-" + i}>
             {changed && !waiting ? active ? "当前 " + active[i] : "尚未启用" : hint}</small></div>
-          <input id={"key-" + i} aria-describedby={"was-" + i + " key-help"}
+          <input id={"key-" + i} aria-invalid={invalid || undefined}
+            aria-describedby={"was-" + i + (invalid ? " key-status" : " key-help")}
             type="text" autoComplete="off" autoCorrect="off" spellCheck={false} maxLength={78}
             readOnly={waiting} value={draft[i]} onChange={event => {
               const next: Keys = [...draft];
@@ -125,11 +143,14 @@ function HotkeyEditor({ active, draft, waiting, result, change, save, stale, ale
       })}
     </div>
     <div className="key-bar">
-      <p role="status" data-result={waiting ? undefined : result}>{message}</p>
+      <p role="status" id="key-status" data-result={waiting ? undefined : duplicate ? "invalid" : result}>
+        {stale && duplicate && "当前组合已变。"}{message}
+      </p>
       <div className="tray-actions">
         <button type="button" className="tray-action" disabled={waiting || !dirty}
           onClick={() => change(active ?? ["", "", ""])}>取消更改</button>
-        <button type="button" className="tray-action" disabled={waiting || !dirty} onClick={save}>{stale ? "核对草稿" : "保存并启用"}</button>
+        <button type="button" className="tray-action" disabled={waiting || !dirty || (duplicate && !stale)}
+          onClick={save}>{stale ? "核对草稿" : "保存并启用"}</button>
       </div>
     </div>
   </section>;
