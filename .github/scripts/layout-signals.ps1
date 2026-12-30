@@ -26,7 +26,8 @@ try {
     $info.ArgumentList.Add($chrome)
     $info.UseShellExecute = $false
     $info.RedirectStandardOutput = $info.RedirectStandardError = $true
-    $guard = [IO.FileStream]::new($lock,'CreateNew','ReadWrite','None',1,'DeleteOnClose')
+    # Passing a string as the last argument may select FileStream's bool useAsync overload.
+    $guard = [IO.FileStream]::new($lock,'CreateNew','ReadWrite','None',1,[IO.FileOptions]::DeleteOnClose)
     $probe = [Diagnostics.Process]::Start($info)
     $stdout = $probe.StandardOutput.ReadToEndAsync()
     $null = $probe.StandardError.ReadToEndAsync()
@@ -44,13 +45,26 @@ finally {
     try {
         if ($probe) {
             if (!$probe.HasExited) { $probe.Kill(); $null = $probe.WaitForExit(2000) }
+            if (!$probe.HasExited) { throw 'Probe still running' }
             $probe.Dispose()
         }
-        if ($created) { Remove-Item -LiteralPath $root -Recurse -Force }
+        # A file may remain temporarily busy even after all browser jobs report zero processes.
+        for ($i = 0; $created -and $i -lt 6 -and (Test-Path -LiteralPath $root); $i++) {
+            if ($i) { Start-Sleep -Milliseconds 350 }
+            if ([IO.File]::GetAttributes($root) -band [IO.FileAttributes]::ReparsePoint) { throw 'Root changed' }
+            try { Remove-Item -LiteralPath $root -Recurse -Force }
+            catch { continue }
+        }
     } catch { $ok = $false }
     finally { if ($guard) { $guard.Dispose() } }
 }
-if ((Test-Path -LiteralPath $root) -or (Test-Path -LiteralPath $lock)) {
+for ($i = 0; $guard -and $i -lt 8 -and (Test-Path -LiteralPath $lock); $i++) {
+    Start-Sleep -Milliseconds 125
+}
+$rootGone = $created -and !(Test-Path -LiteralPath $root)
+$lockGone = $null -ne $guard -and !(Test-Path -LiteralPath $lock)
+Write-Output "LAYOUT598 root_removed=$rootGone lock_released=$lockGone"
+if (!$rootGone -or !$lockGone) {
     Write-Output 'LAYOUT598 cleanup=failed'
     exit 1
 }
