@@ -447,13 +447,13 @@ it("撤回提示和切页都丢弃旧结果，独立读取失败不影响暂停"
     .mockReturnValueOnce(new Promise(resolve => { stale = resolve; }))
     .mockResolvedValueOnce({ ...verified, recheckOriginal: false });
   render(<TrayStatus client={client}/>);
-  await screen.findByText(/核对能否恢复/);
+  await screen.findByText("核对并撤销…");
   await act(async () => client.notices.refresh());
-  expect(screen.queryByText(/核对能否恢复/)).toBeNull();
+  expect(screen.queryByText("核对并撤销…")).toBeNull();
   await act(async () => client.notices.refresh());
   await act(async () => stale(verified));
   expect(screen.getByText("已调整窗口")).toBeTruthy();
-  expect(screen.queryByText(/核对能否恢复/)).toBeNull();
+  expect(screen.queryByText("核对并撤销…")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "快捷键" }));
   await act(async () => client.notices.refresh());
   expect(client.readTrayRecent).toHaveBeenCalledTimes(3);

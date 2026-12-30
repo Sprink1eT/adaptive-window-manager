@@ -116,20 +116,20 @@ type PageSource = {
   policy: { mode: TrayMode; memory: string } | null;
 };
 
-function Recent({ client, policy, undo }: PageSource) {
+function Recent({ client, policy, undo, hotkeys }: PageSource & { hotkeys: HotkeyPage }) {
   const [notice, announce] = useState<{ policy: object; message: string }>();
   if (!policy) return <RecentCard result="pending"/>;
   if (policy.mode === "unavailable") return <RecentCard result="unavailable"/>;
   if (policy.memory === "legacy") return <RecentCard result="legacy"/>;
   const button = undo && <button type="button" className="tray-action" disabled={undo.busy} aria-disabled={undo.busy}
     onClick={() => undo.open((policy, message) => announce({ policy, message }))}>核对并撤销…</button>;
-  return <RecentRead client={client} policy={policy} button={button}
+  return <RecentRead client={client} policy={policy} button={button} shortcut={<UndoShortcut hotkeys={hotkeys}/>}
     notice={notice?.policy === policy && !undo?.busy ? notice.message : ""}/>;
 }
 
 // 一次有效状态读取对应一个独立快照。隐藏、失联或换页即卸载，恢复结果只信新读回。
-type RecentAction = { button?: ReactNode; notice?: string };
-function RecentRead({ client, policy, button, notice }: PageSource & RecentAction & { policy: object }) {
+type RecentAction = { button?: ReactNode; shortcut?: ReactNode; notice?: string };
+function RecentRead({ client, policy, ...action }: PageSource & RecentAction & { policy: object }) {
   const [answer, setAnswer] = useState<{ policy: object; value: TrayRecent | null }>();
   useEffect(() => {
     if (document.hidden) return;
@@ -142,12 +142,12 @@ function RecentRead({ client, policy, button, notice }: PageSource & RecentActio
   }, [client, policy]);
   const record = answer?.policy === policy ? answer.value : undefined;
   return <RecentCard result={record === null ? "legacy" : record?.outcome ?? "pending"}
-    button={button} notice={notice}
+    {...action}
     recheck={record?.outcome === "adjusted" && record.recheckOriginal
       && (policy.mode === "global" || policy.mode === "listed")}/>;
 }
 
-function RecentCard({ result, recheck, button, notice }: RecentAction & { result: keyof typeof recentLabels; recheck?: boolean }) {
+function RecentCard({ result, recheck, button, shortcut, notice }: RecentAction & { result: keyof typeof recentLabels; recheck?: boolean }) {
   const [title, detail] = recentLabels[result];
   return <section className="tray-recent">
     <h2><TrayIcon name="clock" size={15}/>最近一次自动评估</h2>
@@ -161,10 +161,7 @@ function RecentCard({ result, recheck, button, notice }: RecentAction & { result
         </div>
         {recheck && button}
       </div>
-      {recheck && <details>
-        <summary><TrayIcon name="keys" size={16}/>查看快捷键的方法<TrayIcon name="next" size={15}/></summary>
-        <p>可切回原窗口，按「撤销本窗」核对能否恢复。在管理页选择「快捷键」查看组合。</p>
-      </details>}
+      {recheck && shortcut}
     </div>
   </section>;
 }
@@ -228,8 +225,7 @@ function FitOptions({ mode, remembered, actions, check }: Pick<ManagementProps, 
 // 首页提示和冲突修复共用一次读取。仅有效快照中的 null 代表缺键，未核实的状态为 undefined。
 function useCheckedKeys({ client, policy, readOnly }: HotkeyPage, visible: boolean) {
   const [reply, setReply] = useState<{ policy: object; active: TrayKeys | null }>();
-  const needed = visible && !readOnly && policy?.memory !== "legacy"
-    && (policy?.mode === "manual" || policy?.mode === "disabled" || policy?.mode === "paused");
+  const needed = visible && !readOnly && policy?.memory !== "legacy";
   useEffect(() => {
     setReply(undefined);
     if (!needed || !policy || document.hidden) return;
@@ -242,13 +238,24 @@ function useCheckedKeys({ client, policy, readOnly }: HotkeyPage, visible: boole
   return needed && reply?.policy === policy ? reply.active : undefined;
 }
 
+// 只在能核对原窗口时挂载。未读回有效组合前保留查询路径，不推断撤销资格。
+function UndoShortcut({ hotkeys }: { hotkeys: HotkeyPage }) {
+  const keys = useCheckedKeys(hotkeys, !hotkeys.disabled && !hotkeys.warning);
+  return <div className="tray-undo-key">
+    {keys ? <><span>先切回原窗口，再按「撤销本窗」</span><kbd>{keys[2]}</kbd></>
+      : keys === null ? "「撤销本窗」未启用，可在「快捷键」页设置。"
+      : "可在「快捷键」页核对「撤销本窗」组合。"}
+  </div>;
+}
+
 // 操作由 TrayStatus 按可信快照提供。页面切换只改视图，不重新连接，不复制授权状态。
 export function TrayManagement({ hotkeys, source, groups, mode, title, hint, scope, remembered, checking, notice, actions }: ManagementProps) {
   const [page, setPage] = useState<Page>("home");
   const [draft, setDraft] = useState<KeyDraft>();
   const main = useRef<HTMLElement>(null);
   const home = page === "home";
-  const keys = useCheckedKeys(hotkeys, home || page === "fit");
+  const keys = useCheckedKeys(hotkeys, (home || page === "fit")
+    && (mode === "manual" || mode === "disabled" || mode === "paused"));
   const missingKeys = keys === null;
   // 修复前不能开启或恢复，撤回长期授权和移除例外仍可用。
   const fitActions = missingKeys ? { ...actions, global: null, memory: remembered ? actions.memory : null } : actions;
@@ -295,7 +302,7 @@ export function TrayManagement({ hotkeys, source, groups, mode, title, hint, sco
                 <div><dt>撤销本窗</dt><dd><kbd>{keys[2]}</kbd></dd></div>
               </dl>
             </section>}
-          <Recent {...source}/>
+          <Recent {...source} hotkeys={hotkeys}/>
           <section>
             <h2>常用操作</h2>
             {(actions.exceptions || actions.exclusions) && <Row icon="except" name="应用例外"

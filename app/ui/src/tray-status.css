@@ -146,7 +146,7 @@
 .tray-manual-keys dl { margin: var(--space-sm) 0 0; }
 .tray-manual-keys dl > div { flex: 1 1 max-content; }
 .tray-manual-keys dd { margin: 0; }
-.tray-manual-keys kbd {
+.tray-sheet kbd {
   display: block;
   padding: var(--space-xxs) var(--space-sm);
   font: var(--font-size-readout-small) var(--font-family-readout);
@@ -179,17 +179,21 @@
 }
 .tray-sheet .tray-row { border: 0; }
 .tray-sheet strong { font-size: var(--font-size-subtitle); font-weight: var(--font-weight-semibold); }
-.tray-sheet details {
+.tray-undo-key, .tray-sheet details {
   border-top: 1px solid var(--line);
   font-size: var(--font-size-readout-small);
 }
-.tray-sheet summary {
+.tray-undo-key, .tray-sheet summary {
   display: flex;
-  cursor: pointer;
   align-items: center;
   gap: var(--space-sm);
   padding: var(--space-sm) var(--block);
 }
+.tray-undo-key {
+  flex-wrap: wrap;
+  padding-inline-start: calc(var(--block) + var(--icon-column) + var(--gap));
+}
+.tray-sheet summary { cursor: pointer; }
 .tray-sheet summary svg:last-child { margin-left: auto; transform: rotate(90deg); }
 .tray-sheet details[open] summary svg:last-child { transform: rotate(-90deg); }
 .tray-sheet details p { padding: 0 var(--block) var(--space-sm); }
