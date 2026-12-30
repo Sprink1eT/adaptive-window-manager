@@ -12,7 +12,7 @@ using System.Windows.Forms;
 using H = System.IntPtr;
 using E = System.Windows.Automation.AutomationElement;
 
-static class Check {
+static partial class Check {
     const string user = "user32.dll";
     static readonly H Z = H.Zero;
     static readonly List<Process> children = new List<Process>();
@@ -232,7 +232,7 @@ static class Check {
         KeysFree();Pass("clean-exit + icon + mutex + test keys");Thread.Sleep(600);
     }
 
-    class Blank {
+    partial class Blank {
         public string name;
         Process proc; H h;Box initial;
         public Blank(string which,bool before) {
@@ -356,7 +356,7 @@ static class Check {
         if(args[2]=="icons"){
             foreach(string id in new[]{"A","B","C"})File.Copy(Path.Combine(root,"Probe"+id+".exe"),Path.Combine(run,"AwmProbe"+id+".exe"));
         }else foreach(string id in new[]{"A","B"})File.Copy(Path.Combine(root,"Check.exe"),Path.Combine(run,"AwmProbe"+id+".exe"));
-        if(args[2]=="trial")Trial();else if(args[2]=="trialskip")TrialSkip();
+        if(args[2]=="focus")FocusCheck();else if(args[2]=="trial")Trial();else if(args[2]=="trialskip")TrialSkip();
         else if(args[2]=="homekeys")CheckActualKeys();else if(args[2]=="storage")KeyStorage();else if(args[2]=="fixkey"||args[2]=="fixpause")HomeRepair(args[2]=="fixpause");else if(args[2]=="icons")Icons();else if(args[2]=="boot"||args[2]=="secondboot")Boot();else if(args[2]=="broken")BrokenWeb();else if(args[2]=="busykey")BusyKey();else if(args[2]=="except")ExceptionPage();else if(args[2]=="hotkeys")KeyPage();else if(args[2]=="homeundo")HomeUndo();else if(args[2]=="groups")Groups();else if(args[2]=="last")Last();else if(args[2]=="memory")Memory();else if(args[2]=="conflict")Conflict();else if(args[2]=="shell")Shell();else if(args[2]=="standalone")Standalone();else if(args[2]=="recent")Recent();else Management(args[2]);
         Need(children.All(p=>p.HasExited)&&!Instance(),"residue");
         return missing==0?0:2;
@@ -379,9 +379,11 @@ static class Check {
     }
     [STAThread]
     static int Main(string[] args) {
+        if(args.Length==1&&args[0]=="offline"){Oracle.Check();return 0;}
         Need(SetProcessDpiAwarenessContext((H)(-4)),"pmv2");
         if(args.Length==1&&args[0]=="blank"){
             MediumProbe();
+            if(Environment.GetEnvironmentVariable("TRAY_CASE")=="248")return RunProbe();
             if(Environment.GetEnvironmentVariable("OWNED_GROUP_TEST")=="1")return ProbeForm();
 
             using(var f=new Form{Text="Blank",Width=486,Height=360,StartPosition=FormStartPosition.Manual,Left=22,Top=48}){
@@ -760,7 +762,7 @@ static class Check {
     static void Stroke(Blank a,int key){
         Need(Instance()&&Owned(panel)&&!Free(3,(uint)key),"trial-hotkey-owner");
         var input=new[]{17,18,key,-key,-18,-17}.Select(v=>new KeyInput{type=1,vk=(ushort)Math.Abs(v),flags=v<0?2u:0u}).ToArray();
-        a.ReadBox();a.Active();
+        a.Inspect(true);
         Need(SendInput((uint)input.Length,input,40)==(uint)input.Length,"trial-hotkey");
     }
     static void Trial(){
@@ -965,6 +967,7 @@ static class Check {
         [FieldOffset(8)] public ushort vk;
         [FieldOffset(12)] public uint flags;
         [FieldOffset(20)] public uint mouseFlags;
+        [FieldOffset(24)] public H extra;
     }
     [DllImport(user)] static extern uint SendInput(uint n,KeyInput[] events,int bytes);
     [DllImport(user)] static extern bool SetCursorPos(int x,int y);
