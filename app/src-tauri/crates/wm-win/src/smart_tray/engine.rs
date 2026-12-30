@@ -282,7 +282,7 @@ fn public_apps(root: &std::path::Path) -> impl Fn(&str) -> bool {
 impl State {
     fn report_automatic(
         &mut self,
-        status: Result<String, String>,
+        status: Result<(String, Option<crate::tray_session::UnchangedReason>), String>,
         details: Option<(&str, String)>,
         general_key: Option<&str>,
         window: ObservedWindow,
@@ -290,13 +290,14 @@ impl State {
         self.scope
             .judged(general_key.zip(details.as_ref().map(|(name, _)| *name)));
         let record = self.undo.get_mut(&window);
+        let completed = status.is_ok();
+        let (text, reason) = status.unwrap_or_else(|error| (error, None));
         let outcome = crate::tray_session::AutomaticOutcome::evaluated(
-            status.is_ok(),
+            completed,
             record.as_ref().map(|r| r.applied.is_some()),
+            reason,
         );
-        let latest = self
-            .recent
-            .replace(outcome, status.unwrap_or_else(|s| s), details);
+        let latest = self.recent.replace(outcome, text, details);
         // 回执跟随这一笔撤销，不按名称找窗口，也不强留已被替换的历史结果。
         if let Some(record) = record {
             record.opening = latest.clone();

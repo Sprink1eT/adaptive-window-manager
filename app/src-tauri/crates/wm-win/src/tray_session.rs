@@ -8,7 +8,7 @@ use control::Route;
 mod assessment;
 #[cfg(any(windows, test))]
 pub(crate) use assessment::Summary;
-pub use assessment::{AutomaticOutcome, LastAutomatic, RecentAutomatic};
+pub use assessment::{AutomaticOutcome, LastAutomatic, RecentAutomatic, UnchangedReason};
 
 // 只用引擎已回报的状态。授权成功与某一扇窗口已经调整是两件事。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

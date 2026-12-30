@@ -143,13 +143,13 @@ function RecentRead({ client, policy, button, hotkeys, notice }:
     const accept = (value: TrayRecent | null) => {
       if (current && !document.hidden) setAnswer({ policy, value });
     };
-    void client.readTrayRecent().then(accept, () => accept({ outcome: "unavailable", recheckOriginal: false }));
+    void client.readTrayRecent(() => current && !document.hidden).then(accept, () => accept({ outcome: "unavailable", recheckOriginal: false }));
     return () => { current = false; };
   }, [client, policy]);
   const record = answer?.policy === policy ? answer.value : undefined;
   const working = policy.mode === "global" || policy.mode === "listed";
   if (working && record?.outcome === "unchanged" && !hotkeys.disabled && !hotkeys.readOnly) {
-    return <UnchangedCard hotkeys={hotkeys}/>;
+    return <UnchangedCard hotkeys={hotkeys} reason={record.reason}/>;
   }
   const recheck = working && record?.outcome === "adjusted" && record.recheckOriginal;
   return <RecentCard result={record === null ? "legacy" : record?.outcome ?? "pending"}
@@ -157,18 +157,22 @@ function RecentRead({ client, policy, button, hotkeys, notice }:
     shortcut={recheck && <UndoShortcut hotkeys={hotkeys}/>}/>;
 }
 
-function UnchangedCard({ hotkeys }: { hotkeys: HotkeyPage }) {
+type TrialInfo = { hotkeys: HotkeyPage; reason: TrayRecent["reason"] };
+
+function UnchangedCard({ hotkeys, reason }: TrialInfo) {
   const [expanded, setExpanded] = useState(false);
   return <RecentCard result="unchanged"
     button={<button type="button" className="tray-action" aria-expanded={expanded}
       onClick={() => setExpanded(!expanded)}>{expanded ? "收起说明" : "查看说明"}</button>}
-    shortcut={expanded && <TrialHelp hotkeys={hotkeys}/>}/>;
+    shortcut={expanded && <TrialHelp hotkeys={hotkeys} reason={reason}/>}/>;
 }
 
-function TrialHelp({ hotkeys }: { hotkeys: HotkeyPage }) {
+function TrialHelp({ hotkeys, reason }: TrialInfo) {
   const keys = useCheckedKeys(hotkeys, !hotkeys.warning);
   return <div className="tray-trial-help" role="status">
-    <p>已完成评估。这次可能是改善不明显，也可能是无法确认调整条件。</p>
+    <p>{reason === "same_frame" ? "建议的大小和位置与原窗口相同。"
+      : reason === "below_minimum" ? "建议尺寸低于应用允许的最小尺寸。"
+      : "已完成评估，暂时无法确认未调整的具体原因。"}</p>
     {keys ? <><span>先切回目标窗口，再按「试调当前窗」</span><kbd>{keys[0]}</kbd></>
       : keys === null ? "「试调当前窗」未启用，可在「快捷键」页设置。"
       : "可在「快捷键」页核对「试调当前窗」组合。"}

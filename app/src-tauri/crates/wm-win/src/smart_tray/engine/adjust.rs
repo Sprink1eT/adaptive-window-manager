@@ -2,6 +2,7 @@
 use super::{rules, NewWindow, Notice, Selection, State, Trial, Undo};
 use crate::smart_tray::target::{current, foreground, Effect, Permit, Target};
 use crate::smart_tray::trials::ApprovedTrial;
+use crate::tray_session::UnchangedReason::{self, BelowMinimum, SameFrame};
 use crate::{window_actions::monotonic_ms, window_observation::ObservedWindow};
 use std::{sync::atomic::Ordering, thread};
 
@@ -77,7 +78,7 @@ impl State {
                 format!("起始 {w} × {h}    本次认可 {aw} × {ah}\r\n按新窗重新判断，只在相同显示条件下使用。")
             ));
             let status = result
-                .map(|text| format!("本次试调 · {text}"))
+                .map(|(text, reason)| (format!("本次试调 · {text}"), reason))
                 .map_err(|text| format!("本次试调 · {text}"));
             self.report_automatic(status, details, None, n.window);
             return Ok(());
@@ -86,13 +87,13 @@ impl State {
         let goal = rules::suggest(&original.layout)?;
         let before = original.layout.clone();
         let status = if !rule.allows(&before, goal) {
-            rule.skipped_resize_note(&before, goal)
+            (rule.skipped_resize_note(&before, goal), None)
         } else if goal == before.rect() {
-            "保留原样  ·  没有明显改善".to_owned()
+            ("保留原样  ·  没有明显改善".to_owned(), Some(SameFrame))
         } else {
             match self.apply(n.window, original, goal, Source::Opening(timing, None))? {
-                Some(result) => result,
-                None => TOO_SMALL.to_owned(),
+                Some(result) => (result, None),
+                None => (TOO_SMALL.to_owned(), Some(BelowMinimum)),
             }
         };
         // 写前复核、写入及回读均已结束。排队中有用户操作时不再追加对照。
@@ -122,20 +123,25 @@ impl State {
             return Ok(());
         }
         let goal = scope::proposal(&before)?;
-        let (status, detail) = if goal == before.rect() {
+        let (status, detail, reason) = if goal == before.rect() {
             (
                 "保留原样  ·  没有明显改善".to_owned(),
                 "按当前屏幕和窗口外框判断，暂时不用再调。".to_owned(),
+                Some(SameFrame),
             )
         } else {
             match self.apply(instance, original, goal, Source::Smart(timing))? {
                 // 全局路径只在可见框回读与目标完全相同时返回成功。
-                Some(status) => (status, super::Opening::change(before.rect(), goal)),
-                None => (TOO_SMALL.into(), "保留了打开时的大小和位置。".to_owned()),
+                Some(status) => (status, super::Opening::change(before.rect(), goal), None),
+                None => (
+                    TOO_SMALL.into(),
+                    "保留了打开时的大小和位置。".to_owned(),
+                    Some(BelowMinimum),
+                ),
             }
         };
         self.report_automatic(
-            Ok(status),
+            Ok((status, reason)),
             Some((&before.name, detail)),
             Some(&before.key),
             instance,
@@ -149,23 +155,28 @@ impl State {
         original: Target,
         timing: (u64, u64, u64),
         trial: &ApprovedTrial,
-    ) -> Result<String, &'static str> {
+    ) -> Result<(String, Option<UnchangedReason>), &'static str> {
         let before = &original.layout;
         let goal = trial.suggest(before)?;
         if !trial.rule.matches(before) || !trial.rule.same_display(before) {
-            return Ok(trial.rule.skipped_resize_note(before, goal));
+            return Ok((trial.rule.skipped_resize_note(before, goal), None));
         }
         if goal == before.rect() {
-            return Ok("保留原样  ·  没有明显改善".into());
+            return Ok(("保留原样  ·  没有明显改善".into(), Some(SameFrame)));
         }
-        Ok(self
-            .apply(
-                instance,
-                original,
-                goal,
-                Source::Opening(timing, Some(trial)),
-            )?
-            .unwrap_or_else(|| "未调整  ·  应用下限内没有合适的建议".into()))
+        let result = self.apply(
+            instance,
+            original,
+            goal,
+            Source::Opening(timing, Some(trial)),
+        )?;
+        Ok(match result {
+            Some(status) => (status, None),
+            None => (
+                "未调整  ·  应用下限内没有合适的建议".into(),
+                Some(BelowMinimum),
+            ),
+        })
     }
 
     pub(super) fn fit(&mut self, raw: usize) -> Result<Trial, &'static str> {
@@ -189,7 +200,8 @@ impl State {
             .ok_or(TOO_SMALL)
     }
 
-    // 有效下限排除本次建议时返回 None，保留自动对照，但不留下撤销记录。
+    // 仅 Effect::BelowMinimum 返回 None。授权拦截为 Some，余量不足或未知为 Err。
+    // 调用方按分支记录匿名原因，不解析原生文案。
     fn apply(
         &mut self,
         instance: ObservedWindow,

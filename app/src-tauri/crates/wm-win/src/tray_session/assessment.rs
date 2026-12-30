@@ -6,9 +6,15 @@ use std::sync::{
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnchangedReason {
+    SameFrame,
+    BelowMinimum,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AutomaticOutcome {
     // 包括被尺寸下限和许可范围拦下，不能据此推断窗口已经合适。
-    Unchanged,
+    Unchanged(Option<UnchangedReason>),
     Adjusted,
     Unconfirmed,
     Restored,
@@ -32,9 +38,13 @@ pub(crate) struct Summary {
 impl AutomaticOutcome {
     // 只有新窗处理成功且这扇窗留下了核实的写后快照才算已调整。
     // 部分接受或待核对也可能留有快照，单看快照存在会误报成功。
-    pub(crate) fn evaluated(completed: bool, readback: Option<bool>) -> Self {
+    pub(crate) fn evaluated(
+        completed: bool,
+        readback: Option<bool>,
+        reason: Option<UnchangedReason>,
+    ) -> Self {
         match (completed, readback) {
-            (true, None) => Self::Unchanged,
+            (true, None) => Self::Unchanged(reason),
             (true, Some(true)) => Self::Adjusted,
             _ => Self::Unconfirmed,
         }

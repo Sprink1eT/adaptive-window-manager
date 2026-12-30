@@ -91,6 +91,7 @@ pub(super) fn run() {
         ipc::smart_tray::get_smart_tray_state,
         ipc::smart_tray::get_smart_tray_policy,
         ipc::smart_tray::get_smart_tray_recent,
+        ipc::smart_tray::get_smart_tray_recent_detail,
     ];
     let Ok(app) = tauri::Builder::default()
         .on_window_event(control::on_window_event)

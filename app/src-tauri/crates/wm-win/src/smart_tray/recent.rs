@@ -192,7 +192,7 @@ mod tests {
     #[test]
     fn anonymous_result_is_bound_to_the_latest_receipt_and_its_session() {
         use crate::tray_session::RecentAutomatic::{Empty, Unavailable};
-        use crate::tray_session::{channel, AutomaticOutcome::*};
+        use crate::tray_session::{channel, AutomaticOutcome::*, UnchangedReason::*};
         let (tx, rx) = std::sync::mpsc::channel();
         let (reader, publisher) = channel(move || tx.send(()).unwrap());
         assert_eq!(reader.recent_automatic(), Unavailable);
@@ -239,8 +239,13 @@ mod tests {
         assert_eq!(read(), Some((Restored, false)));
         publisher.publish(Some(Mode::Global), true);
         assert_eq!(read(), None);
-        record(&mut recent, Unchanged);
-        assert_eq!(read(), Some((Unchanged, false)));
+        // 同一模式、同一文案，仅原因改变也要更新并使首页旧读取失效。
+        while rx.try_recv().is_ok() {}
+        for reason in [Some(SameFrame), Some(BelowMinimum), None] {
+            record(&mut recent, Unchanged(reason));
+            rx.try_recv().unwrap();
+            assert_eq!(read(), Some((Unchanged(reason), false)));
+        }
         recent.clear();
         assert_eq!(read(), None);
         record(&mut recent, Unconfirmed);
@@ -254,11 +259,14 @@ mod tests {
     fn only_a_successful_adjustment_with_a_readback_counts() {
         use AutomaticOutcome::*;
         let outcome = AutomaticOutcome::evaluated;
-        assert_eq!(outcome(true, None), Unchanged);
-        assert_eq!(outcome(true, Some(true)), Adjusted);
-        assert_eq!(outcome(true, Some(false)), Unconfirmed);
-        for stored in [None, Some(false), Some(true)] {
-            assert_eq!(outcome(false, stored), Unconfirmed);
+        use crate::tray_session::UnchangedReason::*;
+        for reason in [None, Some(SameFrame), Some(BelowMinimum)] {
+            assert_eq!(outcome(true, None, reason), Unchanged(reason));
+            assert_eq!(outcome(true, Some(true), reason), Adjusted);
+            assert_eq!(outcome(true, Some(false), reason), Unconfirmed);
+            for stored in [None, Some(false), Some(true)] {
+                assert_eq!(outcome(false, stored, reason), Unconfirmed);
+            }
         }
     }
 
@@ -340,7 +348,7 @@ mod tests {
             Some(("a.exe", "起始 800 × 640".into())),
         );
         let skipped = recent.replace(
-            AutomaticOutcome::Unchanged,
+            AutomaticOutcome::Unchanged(None),
             "低于应用下限，未调整".into(),
             Some((
                 &"很长的名字".repeat(40),

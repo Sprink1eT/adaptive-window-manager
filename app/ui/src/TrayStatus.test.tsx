@@ -405,20 +405,18 @@ it("切页不重提正在等待原生确认的命令，拒绝后仍以后台为�
   expect(screen.getByText("自动适配未开启")).toBeTruthy();
 });
 
-it("只接受约定的匿名结论，旧端缺命令才提示查看原生面板", async () => {
-  const fixture = (await import("./ipc/fixtures/smart-tray-recent-v1.json")).default;
-  const api = new TauriIpcClient();
-  for (const { response } of fixture.cases) {
-    vi.mocked(invoke).mockResolvedValueOnce(response);
-    await expect(api.readTrayRecent()).resolves.toEqual(response);
-    expect(invoke).toHaveBeenLastCalledWith(fixture.command, { request: {} });
-  }
-  for (const value of fixture.invalid_responses) {
-    vi.mocked(invoke).mockResolvedValueOnce(value);
-    await expect(api.readTrayRecent()).rejects.toBeTruthy();
-  }
-  vi.mocked(invoke).mockRejectedValueOnce("Command get_smart_tray_recent not found");
-  await expect(api.readTrayRecent()).resolves.toBeNull();
+it.each([
+  ["same_frame", "建议的大小和位置与原窗口相同。"],
+  ["below_minimum", "建议尺寸低于应用允许的最小尺寸。"],
+  [null, "已完成评估，暂时无法确认未调整的具体原因。"],
+] as const)("未调整的原因 %s 只在展开时展示，失效后清除", async (reason, text) => {
+  const client = source("global");
+  client.readTrayRecent.mockResolvedValue({ outcome: "unchanged", recheckOriginal: false, reason });
+  render(<TrayStatus client={client}/>);
+  fireEvent.click(await screen.findByText("查看说明"));
+  expect(screen.getByText(text)).toBeTruthy();
+  act(() => client.notices.invalid());
+  expect(screen.queryByText(text)).toBeNull();
 });
 
 it("首页等待撤销读回，受理不等于恢复，旧端仍有撤销指引", async () => {

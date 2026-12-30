@@ -48,13 +48,40 @@ fn recent(result: tray_session::RecentAutomatic) -> Value {
         RecentAutomatic::Unavailable => ("unavailable", false),
         RecentAutomatic::Empty => ("none", false),
         RecentAutomatic::Recorded(row) => match row.outcome {
-            AutomaticOutcome::Unchanged => ("unchanged", false),
+            AutomaticOutcome::Unchanged(_) => ("unchanged", false),
             AutomaticOutcome::Adjusted => ("adjusted", row.recheck_original),
             AutomaticOutcome::Unconfirmed => ("unconfirmed", false),
             AutomaticOutcome::Restored => ("restored", false),
         },
     };
     json!({"outcome":outcome,"recheckOriginal":recheck})
+}
+
+fn recent_detail(result: tray_session::RecentAutomatic) -> Value {
+    use tray_session::{AutomaticOutcome, LastAutomatic, RecentAutomatic, UnchangedReason};
+    let reason = match result {
+        RecentAutomatic::Recorded(LastAutomatic {
+            outcome: AutomaticOutcome::Unchanged(Some(reason)),
+            ..
+        }) => Some(match reason {
+            UnchangedReason::SameFrame => "same_frame",
+            UnchangedReason::BelowMinimum => "below_minimum",
+        }),
+        _ => None,
+    };
+    let mut value = recent(result);
+    value["reason"] = json!(reason);
+    value
+}
+
+#[tauri::command]
+pub fn get_smart_tray_recent_detail(
+    window: tauri::Window,
+    request: Value,
+    reader: tauri::State<'_, Reader>,
+) -> Result<Value, IpcError> {
+    check_read(window.label(), &request)?;
+    Ok(recent_detail(reader.recent_automatic()))
 }
 
 #[tauri::command]
@@ -106,7 +133,7 @@ mod tests {
         };
         let cases = [
             Empty,
-            row(Unchanged, false),
+            row(Unchanged(None), false),
             row(Adjusted, true),
             row(Adjusted, false),
             row(Unconfirmed, false),
@@ -120,6 +147,32 @@ mod tests {
             assert!(check_read("main", bad).is_err());
         }
         assert!(check_read("auto-fit-toast", &sample["request"]).is_err());
+
+        use tray_session::UnchangedReason::*;
+        let detail: Value = serde_json::from_str(include_str!(
+            "../../../ui/src/ipc/fixtures/smart-tray-recent-detail-v1.json"
+        ))
+        .unwrap();
+        assert!(check_read("main", &detail["request"]).is_ok());
+        assert!(check_read("auto-fit-toast", &detail["request"]).is_err());
+        for bad in detail["invalid_requests"].as_array().unwrap() {
+            assert!(check_read("main", bad).is_err());
+        }
+        let with_reason =
+            [SameFrame, BelowMinimum].map(|reason| row(Unchanged(Some(reason)), false));
+        for record in with_reason {
+            assert_eq!(recent(record), sample["cases"][1]["response"]);
+        }
+        let detailed = [&cases[..1], &with_reason, &cases[1..]].concat();
+        assert_eq!(detailed.len(), detail["cases"].as_array().unwrap().len());
+        for (i, record) in detailed.into_iter().enumerate() {
+            let value = recent_detail(record);
+            assert_eq!(value, detail["cases"][i]["response"]);
+            assert!(!detail["invalid_responses"]
+                .as_array()
+                .unwrap()
+                .contains(&value));
+        }
     }
 
     #[test]

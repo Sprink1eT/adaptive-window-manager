@@ -97,7 +97,7 @@ mod tests {
         assert_ne!(recent.undo_ticket().as_ref(), Some(&ticket));
         assert!(Opening::withdraw_hint(&same_app));
         assert!(recent.undo_ticket().is_none());
-        for outcome in [Unchanged, Unconfirmed, Restored] {
+        for outcome in [Unchanged(None), Unconfirmed, Restored] {
             record(&mut recent, Adjusted);
             record(&mut recent, outcome);
             assert!(recent.undo_ticket().is_none());

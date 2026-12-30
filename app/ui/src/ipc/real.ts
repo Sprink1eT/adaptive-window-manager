@@ -141,7 +141,19 @@ export type TrayGroups = { state: typeof groupStates[number]; revision: number |
 export type GroupTarget = { enabled: boolean; revision: number };
 
 const recentOutcomes = ["none", "unchanged", "adjusted", "unconfirmed", "restored", "unavailable"] as const;
-export type TrayRecent = { outcome: typeof recentOutcomes[number]; recheckOriginal: boolean };
+const unchangedReasons = ["same_frame", "below_minimum"] as const;
+export type TrayRecent = {
+  outcome: typeof recentOutcomes[number];
+  recheckOriginal: boolean;
+  reason?: typeof unchangedReasons[number] | null;
+};
+
+function parseRecent(value: Record<string, unknown>): TrayRecent {
+  const outcome = enumOf(value.outcome, "response.outcome", recentOutcomes);
+  const recheckOriginal = value.recheckOriginal;
+  if (typeof recheckOriginal !== "boolean" || (recheckOriginal && outcome !== "adjusted")) fail("response.recheckOriginal");
+  return { outcome, recheckOriginal };
+}
 
 export class TauriIpcClient extends ContractEvents implements IpcClient {
   readTrayMode(): Promise<TrayMode> {
@@ -153,7 +165,10 @@ export class TauriIpcClient extends ContractEvents implements IpcClient {
   }
 
   // 只有明确缺少命令时才允许降级。异常响应和断线不能被视为旧版本。
-  private async optionalTray<T>(command: string, request: GroupTarget | HotkeyTarget | Record<string, never> | null, parse: (value: Record<string, unknown>) => T): Promise<T | null> {
+  private async optionalTray<T>(
+    command: string, request: GroupTarget | HotkeyTarget | Record<string, never> | null,
+    parse: (value: Record<string, unknown>) => T, fields = request ? 1 : 2,
+  ): Promise<T | null> {
     let raw: unknown;
     try {
       raw = await invoke(command, { request: request ?? {} });
@@ -165,7 +180,7 @@ export class TauriIpcClient extends ContractEvents implements IpcClient {
     }
     try {
       const value = recordOf(raw, "response");
-      if (Object.keys(value).length !== (request ? 1 : 2)) fail("response");
+      if (Object.keys(value).length !== fields) fail("response");
       return parse(value);
     } catch {
       throw invalidResponseError();
@@ -210,13 +225,15 @@ export class TauriIpcClient extends ContractEvents implements IpcClient {
       enumOf(value.outcome, "response.outcome", ["accepted", "cancelled", "empty", "conflict", "unavailable"] as const));
   }
 
-  readTrayRecent(): Promise<TrayRecent | null> {
-    return this.optionalTray("get_smart_tray_recent", null, value => {
-      const outcome = enumOf(value.outcome, "response.outcome", recentOutcomes);
-      const recheckOriginal = value.recheckOriginal;
-      if (typeof recheckOriginal !== "boolean" || (recheckOriginal && outcome !== "adjusted")) fail("response.recheckOriginal");
-      return { outcome, recheckOriginal };
-    });
+  async readTrayRecent(current = () => true): Promise<TrayRecent | null> {
+    const detail = await this.optionalTray("get_smart_tray_recent_detail", null, value => {
+      const record = parseRecent(value);
+      const reason = value.reason === null ? null : enumOf(value.reason, "response.reason", unchangedReasons);
+      if (reason !== null && record.outcome !== "unchanged") fail("response.reason");
+      return { ...record, reason };
+    }, 3);
+    if (detail !== null || !current()) return detail;
+    return this.optionalTray("get_smart_tray_recent", null, parseRecent);
   }
 
   readTrayPolicy(): Promise<TrayPolicy | null> {
