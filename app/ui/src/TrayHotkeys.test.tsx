@@ -366,3 +366,53 @@ it("编组冲突可直接核对当前组合，保留草稿，不自动保存或�
   expect(save).not.toHaveBeenCalled();
   expect(retry).not.toHaveBeenCalled();
 });
+
+const unchanged = { outcome: "unchanged", recheckOriginal: false } as const;
+
+it("未调整时按需说明，只在展开后核对试调键，不采纳草稿或提供撤销", async () => {
+  const { get, save, invalidate, recent } = setup(letters, { mode: "global", memory: "active" }, unchanged);
+  await screen.findByText("未调整窗口");
+  expect(get).not.toHaveBeenCalled();
+  click("快捷键");
+  await screen.findByText("当前组合已生效。");
+  click("数字行");
+  click("首页");
+  const button = await screen.findByRole("button", { name: "查看说明" });
+  expect(button.getAttribute("aria-expanded")).toBe("false");
+  expect(get).toHaveBeenCalledTimes(1);
+  fireEvent.click(button);
+  await screen.findByText(letters[0]);
+  expect(get).toHaveBeenCalledTimes(2);
+  expect(screen.getByText(/先切回目标窗口，再按「试调当前窗」/)).toBeTruthy();
+  expect(screen.queryByText(numbers[0])).toBeNull();
+  expect(screen.queryByText("核对并撤销…")).toBeNull();
+  click("收起说明");
+  expect(screen.queryByText(letters[0])).toBeNull();
+  expect(get).toHaveBeenCalledTimes(2);
+  recent.mockResolvedValueOnce({ outcome: "unconfirmed", recheckOriginal: false });
+  await invalidate();
+  expect(screen.queryByText("查看说明")).toBeNull();
+  expect(save).not.toHaveBeenCalled();
+});
+
+it("新评估和断线收起说明，迟到、缺键或失败不冒充当前组合", async () => {
+  const { get, invalidate, disconnect } = setup(null, { mode: "listed", memory: "off" }, unchanged);
+  await screen.findByText("未调整窗口");
+  let finish!: () => void;
+  get.mockImplementationOnce(() => new Promise(resolve => {
+    finish = () => resolve({ active: numbers, revision: 1 });
+  }));
+  click("查看说明");
+  await invalidate();
+  await screen.findByText("查看说明");
+  click("查看说明");
+  await screen.findByText(/「试调当前窗」未启用/);
+  await act(async () => finish());
+  expect(screen.queryByText(numbers[0])).toBeNull();
+  click("收起说明");
+  get.mockRejectedValueOnce(new Error());
+  click("查看说明");
+  await screen.findByText(/可在「快捷键」页核对「试调当前窗」/);
+  disconnect();
+  expect(screen.queryByText("收起说明")).toBeNull();
+});

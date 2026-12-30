@@ -180,17 +180,18 @@
 }
 .tray-sheet .tray-row { border: 0; }
 .tray-sheet strong { font-size: var(--font-size-subtitle); font-weight: var(--font-weight-semibold); }
-.tray-undo-key, .tray-sheet details {
+.tray-undo-key, .tray-trial-help, .tray-sheet details {
   border-top: 1px solid var(--line);
   font-size: var(--font-size-readout-small);
 }
-.tray-undo-key, .tray-sheet summary {
+.tray-undo-key, .tray-trial-help, .tray-sheet summary {
   display: flex;
   align-items: center;
   gap: var(--space-sm);
   padding: var(--space-sm) var(--block);
 }
-.tray-undo-key {
+.tray-trial-help p { flex-basis: 100%; margin: 0; }
+.tray-undo-key, .tray-trial-help {
   flex-wrap: wrap;
   padding-inline-start: calc(var(--block) + var(--icon-column) + var(--gap));
 }

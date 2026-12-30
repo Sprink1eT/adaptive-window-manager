@@ -128,13 +128,14 @@ function Recent({ client, policy, undo, hotkeys }: PageSource & { hotkeys: Hotke
   if (policy.memory === "legacy") return <RecentCard result="legacy"/>;
   const button = undo && <button type="button" className="tray-action" disabled={undo.busy} aria-disabled={undo.busy}
     onClick={() => undo.open((policy, message) => announce({ policy, message }))}>核对并撤销…</button>;
-  return <RecentRead client={client} policy={policy} button={button} shortcut={<UndoShortcut hotkeys={hotkeys}/>}
+  return <RecentRead client={client} policy={policy} button={button} hotkeys={hotkeys}
     notice={notice?.policy === policy && !undo?.busy ? notice.message : ""}/>;
 }
 
 // 一次有效状态读取对应一个独立快照。隐藏、失联或换页即卸载，恢复结果只信新读回。
 type RecentAction = { button?: ReactNode; shortcut?: ReactNode; notice?: string };
-function RecentRead({ client, policy, ...action }: PageSource & RecentAction & { policy: object }) {
+function RecentRead({ client, policy, button, hotkeys, notice }:
+  PageSource & { policy: object; button?: ReactNode; hotkeys: HotkeyPage; notice: string }) {
   const [answer, setAnswer] = useState<{ policy: object; value: TrayRecent | null }>();
   useEffect(() => {
     if (document.hidden) return;
@@ -146,10 +147,32 @@ function RecentRead({ client, policy, ...action }: PageSource & RecentAction & {
     return () => { current = false; };
   }, [client, policy]);
   const record = answer?.policy === policy ? answer.value : undefined;
+  const working = policy.mode === "global" || policy.mode === "listed";
+  if (working && record?.outcome === "unchanged" && !hotkeys.disabled && !hotkeys.readOnly) {
+    return <UnchangedCard hotkeys={hotkeys}/>;
+  }
+  const recheck = working && record?.outcome === "adjusted" && record.recheckOriginal;
   return <RecentCard result={record === null ? "legacy" : record?.outcome ?? "pending"}
-    {...action}
-    recheck={record?.outcome === "adjusted" && record.recheckOriginal
-      && (policy.mode === "global" || policy.mode === "listed")}/>;
+    notice={notice} recheck={recheck} button={recheck && button}
+    shortcut={recheck && <UndoShortcut hotkeys={hotkeys}/>}/>;
+}
+
+function UnchangedCard({ hotkeys }: { hotkeys: HotkeyPage }) {
+  const [expanded, setExpanded] = useState(false);
+  return <RecentCard result="unchanged"
+    button={<button type="button" className="tray-action" aria-expanded={expanded}
+      onClick={() => setExpanded(!expanded)}>{expanded ? "收起说明" : "查看说明"}</button>}
+    shortcut={expanded && <TrialHelp hotkeys={hotkeys}/>}/>;
+}
+
+function TrialHelp({ hotkeys }: { hotkeys: HotkeyPage }) {
+  const keys = useCheckedKeys(hotkeys, !hotkeys.warning);
+  return <div className="tray-trial-help" role="status">
+    <p>已完成评估。这次可能是改善不明显，也可能是无法确认调整条件。</p>
+    {keys ? <><span>先切回目标窗口，再按「试调当前窗」</span><kbd>{keys[0]}</kbd></>
+      : keys === null ? "「试调当前窗」未启用，可在「快捷键」页设置。"
+      : "可在「快捷键」页核对「试调当前窗」组合。"}
+  </div>;
 }
 
 function RecentCard({ result, recheck, button, shortcut, notice }: RecentAction & { result: keyof typeof recentLabels; recheck?: boolean }) {
@@ -164,9 +187,9 @@ function RecentCard({ result, recheck, button, shortcut, notice }: RecentAction 
           : detail}</p>
           {notice && result === "adjusted" && <p>{notice}</p>}
         </div>
-        {recheck && button}
+        {button}
       </div>
-      {recheck && shortcut}
+      {shortcut}
     </div>
   </section>;
 }
