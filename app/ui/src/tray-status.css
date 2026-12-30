@@ -190,7 +190,6 @@
   gap: var(--space-sm);
   padding: var(--space-sm) var(--block);
 }
-.tray-trial-help p { flex-basis: 100%; margin: 0; }
 .tray-undo-key, .tray-trial-help {
   flex-wrap: wrap;
   padding-inline-start: calc(var(--block) + var(--icon-column) + var(--gap));

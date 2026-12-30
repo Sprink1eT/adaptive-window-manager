@@ -429,21 +429,25 @@ it("未调整时按需说明，只在展开后核对试调键，不采纳草稿�
   await screen.findByText("当前组合已生效。");
   click("数字行");
   click("首页");
-  const button = await screen.findByRole("button", { name: "查看说明" });
+  const button = await screen.findByRole("button", { name: "如何试调" });
   expect(button.getAttribute("aria-expanded")).toBe("false");
   expect(get).toHaveBeenCalledTimes(1);
+  button.focus();
   fireEvent.click(button);
   await screen.findByText(letters[0]);
+  expect(document.activeElement).toBe(button);
   expect(get).toHaveBeenCalledTimes(2);
   expect(screen.getByText(/先切回目标窗口，再按「试调当前窗」/)).toBeTruthy();
   expect(screen.queryByText(numbers[0])).toBeNull();
   expect(screen.queryByText("核对并撤销…")).toBeNull();
   click("收起说明");
+  expect(document.activeElement).toBe(button);
   expect(screen.queryByText(letters[0])).toBeNull();
   expect(get).toHaveBeenCalledTimes(2);
   recent.mockResolvedValueOnce({ outcome: "unconfirmed", recheckOriginal: false });
   await invalidate();
-  expect(screen.queryByText("查看说明")).toBeNull();
+  expect(screen.queryByText("如何试调")).toBeNull();
+  expect(document.activeElement).toBe(screen.getByRole("main"));
   expect(save).not.toHaveBeenCalled();
 });
 
@@ -452,7 +456,7 @@ it("说明展开时仍能按原顺序进入适配管理，取消例外后返回�
   const check = vi.spyOn(client, "readTrayExceptionActions").mockResolvedValue({ temporary: "add", persistent: "none" });
   vi.spyOn(client, "openTrayExceptions").mockResolvedValue("cancelled");
   await screen.findByText("未调整窗口");
-  click("查看说明");
+  click("如何试调");
   await screen.findByText(letters[0]);
   const buttons = screen.getByRole("main").querySelectorAll("button");
   expect(Array.from(buttons, b => b.textContent)).toEqual([
@@ -464,7 +468,7 @@ it("说明展开时仍能按原顺序进入适配管理，取消例外后返回�
   click("本次例外");
   await screen.findByText("已取消。");
   click("首页");
-  await screen.findByText("查看说明");
+  await screen.findByText("如何试调");
   expect(check).toHaveBeenCalledTimes(1);
   expect(get).toHaveBeenCalledTimes(1);
   expect(save).not.toHaveBeenCalled();
@@ -477,16 +481,16 @@ it("新评估和断线收起说明，迟到、缺键或失败不冒充当前组�
   get.mockImplementationOnce(() => new Promise(resolve => {
     finish = () => resolve({ active: numbers, revision: 1 });
   }));
-  click("查看说明");
+  click("如何试调");
   await invalidate();
-  await screen.findByText("查看说明");
-  click("查看说明");
+  await screen.findByText("如何试调");
+  click("如何试调");
   await screen.findByText(/「试调当前窗」未启用/);
   await act(async () => finish());
   expect(screen.queryByText(numbers[0])).toBeNull();
   click("收起说明");
   get.mockRejectedValueOnce(new Error());
-  click("查看说明");
+  click("如何试调");
   await screen.findByText(/可在「快捷键」页核对「试调当前窗」/);
   disconnect();
   expect(screen.queryByText("收起说明")).toBeNull();

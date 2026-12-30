@@ -408,12 +408,13 @@ it("切页不重提正在等待原生确认的命令，拒绝后仍以后台为�
 it.each([
   ["same_frame", "建议的大小和位置与原窗口相同。"],
   ["below_minimum", "建议尺寸低于应用允许的最小尺寸。"],
-  [null, "已完成评估，暂时无法确认未调整的具体原因。"],
-] as const)("未调整的原因 %s 只在展开时展示，失效后清除", async (reason, text) => {
+  [null, "暂时无法确认未调整的具体原因。"],
+] as const)("未调整的原因 %s 首屏可见，展开不重复，失效后清除", async (reason, text) => {
   const client = source("global");
   client.readTrayRecent.mockResolvedValue({ outcome: "unchanged", recheckOriginal: false, reason });
   render(<TrayStatus client={client}/>);
-  fireEvent.click(await screen.findByText("查看说明"));
+  await screen.findByText(text);
+  fireEvent.click(screen.getByText("如何试调"));
   expect(screen.getByText(text)).toBeTruthy();
   act(() => client.notices.invalid());
   expect(screen.queryByText(text)).toBeNull();

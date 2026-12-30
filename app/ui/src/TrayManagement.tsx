@@ -159,28 +159,39 @@ function RecentRead({ client, policy, button, hotkeys, notice }:
 
 type TrialInfo = { hotkeys: HotkeyPage; reason: TrayRecent["reason"] };
 
-function UnchangedCard({ hotkeys, reason }: TrialInfo) {
-  const [expanded, setExpanded] = useState(false);
-  return <RecentCard result="unchanged"
-    button={<button type="button" className="tray-action" aria-expanded={expanded}
-      onClick={() => setExpanded(!expanded)}>{expanded ? "收起说明" : "查看说明"}</button>}
-    shortcut={expanded && <TrialHelp hotkeys={hotkeys} reason={reason}/>}/>;
+// 评估失效时，只有正在使用这个入口的键盘用户需要焦点落点。
+function keepTrialFocus(button: HTMLButtonElement | null) {
+  if (!button) return;
+  return () => {
+    if (!document.hidden && document.activeElement === button) {
+      button.closest("main")?.focus({ preventScroll: true });
+    }
+  };
 }
 
-function TrialHelp({ hotkeys, reason }: TrialInfo) {
+function UnchangedCard({ hotkeys, reason }: TrialInfo) {
+  const [expanded, setExpanded] = useState(false);
+  const detail = reason === "same_frame" ? "建议的大小和位置与原窗口相同。"
+    : reason === "below_minimum" ? "建议尺寸低于应用允许的最小尺寸。"
+    : "暂时无法确认未调整的具体原因。";
+  return <RecentCard result="unchanged" detail={detail}
+    button={<button ref={keepTrialFocus} type="button" className="tray-action" aria-expanded={expanded}
+      onClick={() => setExpanded(!expanded)}>{expanded ? "收起说明" : "如何试调"}</button>}
+    shortcut={expanded && <TrialHelp hotkeys={hotkeys}/>}/>;
+}
+
+function TrialHelp({ hotkeys }: { hotkeys: HotkeyPage }) {
   const keys = useCheckedKeys(hotkeys, !hotkeys.warning);
   return <div className="tray-trial-help" role="status">
-    <p>{reason === "same_frame" ? "建议的大小和位置与原窗口相同。"
-      : reason === "below_minimum" ? "建议尺寸低于应用允许的最小尺寸。"
-      : "已完成评估，暂时无法确认未调整的具体原因。"}</p>
     {keys ? <><span>先切回目标窗口，再按「试调当前窗」</span><kbd>{keys[0]}</kbd></>
       : keys === null ? "「试调当前窗」未启用，可在「快捷键」页设置。"
       : "可在「快捷键」页核对「试调当前窗」组合。"}
   </div>;
 }
 
-function RecentCard({ result, recheck, button, shortcut, notice }: RecentAction & { result: keyof typeof recentLabels; recheck?: boolean }) {
-  const [title, detail] = recentLabels[result];
+function RecentCard({ result, recheck, button, shortcut, notice, detail }:
+  RecentAction & { result: keyof typeof recentLabels; recheck?: boolean; detail?: string }) {
+  const [title, fallback] = recentLabels[result];
   return <section className="tray-recent">
     <h2><TrayIcon name="clock" size={15}/>最近一次自动评估</h2>
     <div className="tray-sheet">
@@ -188,7 +199,7 @@ function RecentCard({ result, recheck, button, shortcut, notice }: RecentAction 
         <TrayIcon name={result === "restored" ? "undo" : result === "adjusted" ? "fit" : "panel"} size={22}/>
         <div><strong>{title}</strong><p>{recheck
           ? (button ? "在系统菜单中确认应用后恢复。" : "右键托盘图标核对上次自动调整。")
-          : detail}</p>
+          : detail ?? fallback}</p>
           {notice && result === "adjusted" && <p>{notice}</p>}
         </div>
         {button}
