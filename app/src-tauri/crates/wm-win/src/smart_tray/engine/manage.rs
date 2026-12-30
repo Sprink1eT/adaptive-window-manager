@@ -150,12 +150,15 @@ impl State {
         self.memory.ready().map_err(|_| "unavailable")?;
         let windows = super::target::verified_choices(&self.root)?;
         let public = visible_apps(&self.root)?;
-        Ok(self.scope.exclusions(
+        let mut actions = self.scope.exclusions(
             &self.layouts,
             &windows.iter().map(|w| &w.layout).collect::<Vec<_>>(),
             public,
             |key| self.memory.excluded(key),
-        ))
+        );
+        // 保留同名核对，再移除普通版保护项。试用页不提供无效的「解除」。
+        actions.retain(|action| !self.memory.protected(&action.key));
+        Ok(actions)
     }
 
     // 在引擎线程按两份菜单的原规则各算一次。只读，不保留能直接执行的选项。

@@ -3,6 +3,7 @@ use super::{
     keys::{self, Profile, Shortcuts, PRESETS},
     rules,
     ui::text,
+    TrayProfile,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -23,6 +24,7 @@ pub(super) const BACK: i32 = 317;
 pub(super) const SUMMARY: i32 = 4;
 pub const OPEN: i32 = 209;
 thread_local! {
+    static TRAY_PROFILE: Cell<Option<TrayProfile>> = const { Cell::new(None) };
     static PRESET:Cell<Option<i32>>=const{Cell::new(None)};
     static STALE: Cell<bool> = const { Cell::new(false) };
     static REG:RefCell<Option<Shortcuts>>=const{RefCell::new(None)};
@@ -38,13 +40,16 @@ pub fn action(id: i32, stamp: usize) -> Option<usize> {
 }
 pub fn stop() {
     REG.take();
+    TRAY_PROFILE.take();
 }
 fn path() -> Result<PathBuf, String> {
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
-        .map(|p| p.join("AdaptiveWM").join("tray-hotkeys-v1.json"))
-        .ok_or_else(|| "无法找到本地快捷键设置目录。".into())
+        .zip(TRAY_PROFILE.get())
+        .ok_or("无法找到本地快捷键设置目录。")
+        .and_then(|(root, profile)| profile.hotkeys(&root))
+        .map_err(String::from)
 }
 fn read() -> Result<Profile, (&'static str, String)> {
     let path = path().map_err(|e| ("failed", e))?;
@@ -154,7 +159,8 @@ fn draft_status(draft: Option<Profile>, live: Option<Profile>) -> &'static str {
     }
 }
 
-pub unsafe fn setup(hwnd: HWND, hosted: bool) -> Option<&'static str> {
+pub unsafe fn setup(hwnd: HWND, hosted: bool, profile: TrayProfile) -> Option<&'static str> {
+    TRAY_PROFILE.set(Some(profile));
     let mut reg = Shortcuts::new(hwnd);
     let result = read().and_then(|p| {
         fill(hwnd, p);

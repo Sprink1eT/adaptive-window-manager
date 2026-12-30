@@ -4,7 +4,7 @@ mod control;
 use adaptive_wm::{append_log, ipc};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
-use wm_win::smart_tray::PageActivation;
+use wm_win::smart_tray::{PageActivation, TrayProfile};
 
 fn fallback(handle: &AppHandle) {
     append_log("smart tray status window unavailable");
@@ -13,7 +13,7 @@ fn fallback(handle: &AppHandle) {
         .home_unavailable();
 }
 
-fn show(handle: &AppHandle, intent: PageActivation) -> tauri::Result<()> {
+fn show(handle: &AppHandle, intent: PageActivation, profile: TrayProfile) -> tauri::Result<()> {
     let label = ipc::auto_fit::MAIN_WINDOW_LABEL;
     let existing = handle.get_webview_window(label);
     let reuse = existing.is_some();
@@ -27,7 +27,7 @@ fn show(handle: &AppHandle, intent: PageActivation) -> tauri::Result<()> {
             )
             // 初次只显示。避免 WebView2 加载完成后自行夺回焦点。
             .focused(false)
-            .title("适窗 · 适配状态")
+            .title(profile.title("适窗 · 适配状态"))
             .inner_size(476.0, 342.0),
         )?,
     };
@@ -57,9 +57,9 @@ fn present(
     Ok(window.is_visible()? || window.is_minimized()?)
 }
 
-fn serve(handle: AppHandle, publisher: wm_win::tray_session::Publisher) {
+fn serve(profile: TrayProfile, handle: AppHandle, publisher: wm_win::tray_session::Publisher) {
     let opening = Arc::new(Mutex::new(()));
-    wm_win::smart_tray::run_with_status(publisher, move || {
+    wm_win::smart_tray::run_with_status(profile, publisher, move || {
         // WebView2 创建不能阻塞 Tauri 同步事件处理或托盘消息泵。
         let intent = PageActivation::capture();
         let handle = handle.clone();
@@ -68,22 +68,22 @@ fn serve(handle: AppHandle, publisher: wm_win::tray_session::Publisher) {
             let Ok(_opening) = opening.try_lock() else {
                 return;
             };
-            if show(&handle, intent).is_err() {
+            if show(&handle, intent, profile).is_err() {
                 fallback(&handle);
             }
         });
     });
 }
 
-pub(super) fn run() {
+pub(super) fn run(profile: TrayProfile) {
     // 在 Tauri 建立任何原生窗口前设置进程 DPI。原生 UI 仍会自行回读核验。
     if !super::verify_pm_v2_at_startup().is_pm_v2_verified() {
-        return wm_win::smart_tray::run();
+        return wm_win::smart_tray::run_with_session(profile, None);
     }
     // 缺失 WebView2 时直接使用独立原生入口，避免创建用户无法打开的空管理窗。
     if tauri::webview_version().is_err() {
         append_log("smart tray webview unavailable");
-        return wm_win::smart_tray::run();
+        return wm_win::smart_tray::run_with_session(profile, None);
     }
     // tauri.conf.json 的 main.create=false，由原生线程取得单实例锁后再请求首页。
     let read: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
@@ -104,7 +104,7 @@ pub(super) fn run() {
         .build(tauri::generate_context!())
     else {
         append_log("smart tray host unavailable");
-        return wm_win::smart_tray::run();
+        return wm_win::smart_tray::run_with_session(profile, None);
     };
     let publisher = ipc::smart_tray::prepare_session(&app);
     let handle = app.handle().clone();
@@ -113,14 +113,14 @@ pub(super) fn run() {
         .spawn(move || {
             // 启动失败或异常返回也不能留下没有托盘、没有窗口的空进程。
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                serve(handle.clone(), publisher)
+                serve(profile, handle.clone(), publisher)
             }));
             handle.exit(i32::from(result.is_err()));
         })
         .is_err()
     {
         drop(app);
-        return wm_win::smart_tray::run();
+        return wm_win::smart_tray::run_with_session(profile, None);
     }
     app.run(|_, event| {
         // 允许关闭并销毁最后一个 WebView，只拦截随之发生的自动退出。

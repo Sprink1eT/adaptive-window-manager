@@ -7,6 +7,7 @@ use super::{
     scope::{Exception, Scope},
     target::{self, current, foreground, Target},
     trials::{Choice, Trials},
+    TrayProfile,
 };
 use crate::{
     window_actions::monotonic_ms,
@@ -105,6 +106,7 @@ pub struct Controller {
 }
 impl Controller {
     pub fn new(
+        profile: TrayProfile,
         watched_pid: u32,
         hosted: bool,
         hotkeys: bool,
@@ -114,7 +116,7 @@ impl Controller {
             .map(PathBuf::from)
             .filter(|p| p.is_absolute())
             .ok_or("无法定位本地设置。")?;
-        let path = root.join("AdaptiveWM").join("smart-apps-v1.json");
+        let path = profile.rules(&root)?;
         let (tx, rx) = mpsc::channel();
         let control = Self {
             changes: Changes::default(),
@@ -132,11 +134,11 @@ impl Controller {
                         return;
                     }
                 };
-                let memory = memory::Memory::load(&root, hosted, &layouts);
+                let memory = memory::Memory::load(&root, profile, hosted, &layouts);
                 let mut state = State {
                     memory,
                     root,
-                    path,
+                    profile,
                     paused: !layouts.is_empty(),
                     scope: Scope::default(),
                     trials: Trials::new(),
@@ -256,7 +258,7 @@ enum Pending {
 struct State {
     memory: memory::Memory,
     root: PathBuf,
-    path: PathBuf,
+    profile: TrayProfile,
     layouts: Vec<Rule>,
     paused: bool,
     scope: Scope,
@@ -372,7 +374,7 @@ impl State {
         if !self.paused && rows.iter().any(|r| r.enabled) {
             self.start()?;
         }
-        rules::save(&self.path, &rows)?;
+        rules::save(&self.profile.rules(&self.root)?, &rows)?;
         self.memory.confirmed(key);
         self.trials.reset(key);
         self.layouts = rows;
@@ -385,7 +387,7 @@ impl State {
         self.trials.reset(key);
         self.layouts = rows;
         self.refresh();
-        rules::save(&self.path, &self.layouts)
+        rules::save(&self.profile.rules(&self.root)?, &self.layouts)
             .map_err(|_| "本次已停用，但未保存到磁盘。重启后请先核对应用列表，再恢复适配。")
     }
     fn refresh(&mut self) {

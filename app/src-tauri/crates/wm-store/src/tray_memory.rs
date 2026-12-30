@@ -148,6 +148,21 @@ fn read(conn: &Connection) -> Result<TrayMemory, StoreError> {
     })
 }
 
+/// 只读普通配置中的长期排除，不创建、迁移或继承授权。
+pub fn read_tray_protection(root: &std::path::Path) -> Result<TrayMemory, StoreError> {
+    let path = crate::default_db_path(root);
+    if !path.try_exists()? {
+        return Ok(TrayMemory::default());
+    }
+    let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    db.busy_timeout(std::time::Duration::from_millis(100))?;
+    crate::schema::check_supported_version(&db)?;
+    Ok(TrayMemory {
+        skipped: read(&db)?.skipped,
+        ..TrayMemory::default()
+    })
+}
+
 impl SettingsStore {
     pub fn get_tray_memory(&self) -> Result<TrayMemory, StoreError> {
         read(&self.conn)

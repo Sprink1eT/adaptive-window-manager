@@ -35,7 +35,9 @@ fn main() {
     match startup::entry(&args) {
         Entry::Tauri => {}
         #[cfg(windows)]
-        Entry::SmartTray => return smart_tray_host::run(),
+        Entry::SmartTray => return smart_tray_host::run(wm_win::smart_tray::TrayProfile::Regular),
+        #[cfg(windows)]
+        Entry::TrialTray => return smart_tray_host::run(wm_win::smart_tray::TrayProfile::Trial),
         #[cfg(windows)]
         Entry::SelectionCheck => {
             // 显式、有界验收不启动托盘或存储。

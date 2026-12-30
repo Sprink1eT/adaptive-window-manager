@@ -20,6 +20,7 @@ use super::{
     target::foreground,
     tray,
     trials::Choice,
+    TrayProfile,
 };
 use crate::{ensure_and_verify_pm_v2, SingleInstanceGuard};
 pub(super) use layout::{badge, section, switch_page};
@@ -89,11 +90,11 @@ thread_local! {
 }
 
 pub fn run() {
-    run_with_session(None);
+    run_with_session(TrayProfile::Regular, None);
 }
 
-pub fn run_with_session(publisher: Option<crate::tray_session::Publisher>) {
-    if let Err(reason) = unsafe { session::open(publisher) } {
+pub fn run_with_session(profile: TrayProfile, publisher: Option<crate::tray_session::Publisher>) {
+    if let Err(reason) = unsafe { session::open(profile, publisher) } {
         // 启动失败时面板和快捷键可能已经存在，错误框仍会派发消息。
         STOPPING.set(true);
         unsafe {

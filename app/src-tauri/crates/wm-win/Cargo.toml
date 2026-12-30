@@ -12,6 +12,7 @@ windows = { version = "0.58", features = [
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Security",
+    "Win32_Storage_FileSystem",
     "Win32_System_LibraryLoader",
     "Win32_System_Registry",
     "Win32_System_Threading",
@@ -29,6 +30,7 @@ serde_json = "=1.0.157"
 
 # 预览几何、智能托盘授权规则和快捷键也能在非 Windows 上离线验证。
 [target.'cfg(not(windows))'.dev-dependencies]
+wm-store = { path = "../wm-store" }
 wm-core = { path = "../wm-core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "=1.0.157"

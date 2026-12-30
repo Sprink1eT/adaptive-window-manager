@@ -319,14 +319,18 @@ unsafe fn frame(target: Option<(u32, RECT)>) -> Result<(View, [i32; 4]), &'stati
     Ok((v, [x, y, w, h]))
 }
 
-pub(super) unsafe fn create(instance: HINSTANCE, class: PCWSTR) -> Result<HWND, &'static str> {
+pub(super) unsafe fn create(
+    instance: HINSTANCE,
+    class: PCWSTR,
+    profile: TrayProfile,
+) -> Result<HWND, &'static str> {
     let (v, [x, y, w, h]) = frame(None)?;
     VIEW.set(v);
     paint::theme();
     let hwnd = CreateWindowExW(
         WINDOW_EX_STYLE::default(),
         class,
-        w!("适窗   ·   智能适配"),
+        &HSTRING::from(profile.title("适窗   ·   智能适配")),
         style(),
         x,
         y,

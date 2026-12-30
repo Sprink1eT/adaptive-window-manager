@@ -41,6 +41,7 @@ impl Drop for Guard {
 }
 
 pub(super) unsafe fn open(
+    profile: TrayProfile,
     publisher: Option<crate::tray_session::Publisher>,
 ) -> Result<(), &'static str> {
     let failed = "无法打开智能适配面板。";
@@ -73,9 +74,9 @@ pub(super) unsafe fn open(
         class: wc.lpszClassName,
         worker: None,
     };
-    let hwnd = layout::create(instance, wc.lpszClassName)?;
+    let hwnd = layout::create(instance, wc.lpszClassName, profile)?;
     WINDOW.set(Some(hwnd));
-    let key_error = key_page::setup(hwnd, popup::hosted());
+    let key_error = key_page::setup(hwnd, popup::hosted(), profile);
     refresh_buttons(hwnd);
     let raw = hwnd.0 as usize;
     let (tx, rx) = mpsc::channel();
@@ -84,6 +85,7 @@ pub(super) unsafe fn open(
         .as_ref()
         .map(|session| (session.route.clone(), session.invalidate.clone()));
     let (ctrl, worker) = Controller::new(
+        profile,
         0,
         publisher.is_some(),
         key_page::available(),

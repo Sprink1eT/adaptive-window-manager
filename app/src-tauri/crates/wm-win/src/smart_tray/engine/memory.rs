@@ -1,7 +1,7 @@
 //! 只在现有引擎线程读写。独立示例没有跨启动授权入口，旧的一次性许可不升级。
-use super::{Notice, Ordering, Rule, State};
+use super::{Notice, Ordering, Rule, State, TrayProfile};
 use std::{collections::HashSet, path::Path};
-use wm_store::{default_db_path, SettingsStore, TrayChange, TrayGrant, TrayMemory};
+use wm_store::{SettingsStore, TrayChange, TrayGrant, TrayMemory};
 
 const UNREADABLE: &str = "无法核实本机授权，已停止自动适配。仍可手动试调和撤销。";
 const UNSAVED: &str = "自动适配已在本次运行中停止，但未能确认保存。下次启动前请检查本机授权。";
@@ -9,21 +9,23 @@ const UNSAVED: &str = "自动适配已在本次运行中停止，但未能确认
 pub(super) struct Memory {
     store: Option<SettingsStore>,
     snapshot: TrayMemory,
+    protected: TrayMemory,
     blocked: bool,
     // 旧名单重启默认暂停。只恢复全局许可时，不把原有单独规则一起放行。
     held: HashSet<String>,
 }
 
 impl Memory {
-    pub(super) fn load(root: &Path, hosted: bool, rules: &[Rule]) -> Self {
+    pub(super) fn load(root: &Path, profile: TrayProfile, hosted: bool, rules: &[Rule]) -> Self {
         let mut result = Self {
             store: None,
             snapshot: TrayMemory::default(),
+            protected: TrayMemory::default(),
             blocked: true,
             held: HashSet::new(),
         };
 
-        let Ok(store) = SettingsStore::open(&default_db_path(root)) else {
+        let Ok((store, protected)) = profile.open(root) else {
             return result;
         };
         let Ok(snapshot) = store.get_tray_memory() else {
@@ -34,6 +36,7 @@ impl Memory {
                 .held
                 .extend(rules.iter().filter(|r| r.enabled).map(|r| r.key.clone()));
         }
+        result.protected = protected;
         result.snapshot = snapshot;
         result.store = hosted.then_some(store);
         result.blocked = false;
@@ -65,12 +68,19 @@ impl Memory {
         self.snapshot.skips(key)
     }
 
+    pub(super) fn protected(&self, key: &str) -> bool {
+        self.protected.skips(key)
+    }
+
     pub(super) fn skips(&self, key: &str) -> bool {
-        self.blocked || (self.snapshot.skips(key)) || self.held.contains(key)
+        self.blocked || self.protected(key) || self.snapshot.skips(key) || self.held.contains(key)
     }
 
     pub(super) fn allow_rule(&self, key: &str) -> Result<(), &'static str> {
         self.ready()?;
+        if self.protected(key) {
+            return Err("此应用受普通版的始终跳过保护。");
+        }
         if self.snapshot.skips(key) {
             return Err("此应用已设为始终跳过。请先解除该例外。");
         }
@@ -246,11 +256,12 @@ fn hotkey_failure_persists_pause_without_starting_observer() {
         memory: Memory {
             store: Some(store),
             snapshot,
+            protected: TrayMemory::default(),
             blocked: false,
             held: HashSet::new(),
         },
         root: Default::default(),
-        path: Default::default(),
+        profile: TrayProfile::Regular,
         paused: false,
         scope: Scope::default(),
         trials: Trials::new(),

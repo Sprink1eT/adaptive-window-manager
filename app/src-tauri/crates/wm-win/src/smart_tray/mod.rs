@@ -17,6 +17,8 @@ mod minimum;
 #[cfg(all(test, not(windows)))]
 #[path = "ui/input.rs"]
 mod panel_input;
+mod profile;
+pub use profile::TrayProfile;
 mod recent;
 mod resume;
 mod rules;
