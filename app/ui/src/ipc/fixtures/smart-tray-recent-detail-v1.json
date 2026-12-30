@@ -1,0 +1,40 @@
+{
+  "contract_version": "1.0.0",
+  "status": "contract_defined_not_registered",
+  "caller": "main",
+  "command": "get_smart_tray_recent_detail",
+  "request": {},
+  "event": {
+    "name": "ipc://smart-tray-state-invalidated",
+    "payload": { "contractVersion": "1.0.0" }
+  },
+  "cases": [
+    { "source": "expired", "response": { "outcome": "none", "recheckOriginal": false, "reason": null } },
+    { "source": "proposal_equals_original", "response": { "outcome": "unchanged", "recheckOriginal": false, "reason": "same_frame" } },
+    { "source": "verified_minimum_veto", "response": { "outcome": "unchanged", "recheckOriginal": false, "reason": "below_minimum" } },
+    { "source": "outside_authorized_range", "response": { "outcome": "unchanged", "recheckOriginal": false, "reason": null } },
+    { "source": "verified_adjustment", "response": { "outcome": "adjusted", "recheckOriginal": true, "reason": null } },
+    { "source": "hint_withdrawn", "response": { "outcome": "adjusted", "recheckOriginal": false, "reason": null } },
+    { "source": "global_margin_not_met", "response": { "outcome": "unconfirmed", "recheckOriginal": false, "reason": null } },
+    { "source": "matching_restore", "response": { "outcome": "restored", "recheckOriginal": false, "reason": null } },
+    { "source": "disconnected", "response": { "outcome": "unavailable", "recheckOriginal": false, "reason": null } }
+  ],
+  "invalid_requests": [null, [], true, { "windowId": 1 }, { "reason": null }],
+  "invalid_responses": [
+    null, [], {},
+    { "outcome": "unchanged", "recheckOriginal": false },
+    { "outcome": "unchanged", "reason": null },
+    { "recheckOriginal": false, "reason": null },
+    { "outcome": "unknown", "recheckOriginal": false, "reason": null },
+    { "outcome": "adjusted", "recheckOriginal": 1, "reason": null },
+    { "outcome": "unchanged", "recheckOriginal": false, "reason": true },
+    { "outcome": "unchanged", "recheckOriginal": false, "reason": "unknown" },
+    { "outcome": "unchanged", "recheckOriginal": false, "reason": null, "windowId": 1 },
+    { "outcome": "unchanged", "recheckOriginal": true, "reason": "same_frame" },
+    { "outcome": "none", "recheckOriginal": false, "reason": "same_frame" },
+    { "outcome": "adjusted", "recheckOriginal": true, "reason": "below_minimum" },
+    { "outcome": "unconfirmed", "recheckOriginal": false, "reason": "below_minimum" },
+    { "outcome": "restored", "recheckOriginal": false, "reason": "same_frame" },
+    { "outcome": "unavailable", "recheckOriginal": false, "reason": "below_minimum" }
+  ]
+}
