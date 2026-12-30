@@ -119,7 +119,21 @@ requestAnimationFrame(() => requestAnimationFrame(() => {
         return !a.IsEmpty && !b.IsEmpty && Math.Abs(a.Top-b.Top)<2 && Math.Abs(a.Left-b.Left)>60 ? pages[0]:null;
     }
 
-    static string Signal(H h) {
+    // Independent observation. The missing or clipped button is precisely the case to keep.
+    static string Button(A page,Box view) {
+        const string unknown="unknown_offscreen_unknown";
+        try {
+            var buttons=page.FindAll(TreeScope.Descendants,new PropertyCondition(A.ControlTypeProperty,ControlType.Button));
+            if (buttons.Count!=1 || buttons[0].Current.ProcessId!=(int)child.pid) return unknown;
+            var box=buttons[0].Current.BoundingRectangle;
+            string place=box.IsEmpty || box.Width<=0 || box.Height<=0 ? "unknown" :
+                (view.Contains(box)?"inside":"outside");
+            object raw=buttons[0].GetCurrentPropertyValue(A.IsOffscreenProperty,true);
+            return place+"_offscreen_"+(raw is bool ? ((bool)raw?"yes":"no") : "unknown");
+        } catch { return unknown; }
+    }
+
+    static string Signal(H h,out string target) {
         phase="frame";
         Check(h==Locate() && outer.Equals(Read(h,false)) && frame.Equals(Read(h,true)));
         A page=Ready(h);
@@ -138,6 +152,7 @@ requestAnimationFrame(() => requestAnimationFrame(() => {
             object raw=page.GetCurrentPropertyValue(ScrollPattern.HorizontallyScrollableProperty,true);
             value=raw is bool ? ((bool)raw?"yes":"no") : "missing";
         }
+        target=Button(page,bounds);
         phase="frame";
         Check(h==Locate() && outer.Equals(Read(h,false)) && frame.Equals(Read(h,true)));
         return value;
@@ -166,17 +181,19 @@ requestAnimationFrame(() => requestAnimationFrame(() => {
         if (mode=="fit") { outer=Read(h,false); frame=Read(h,true); }
         viewH=0; // A horizontal scrollbar itself may reduce the available height.
         var watch=Stopwatch.StartNew();
-        var first=Signal(h);
+        string b1,b2;
+        var first=Signal(h,out b1);
         watch.Stop();
         long a=watch.ElapsedMilliseconds;
         Thread.Sleep(300);
         watch.Restart();
-        var second=Signal(h);
+        var second=Signal(h,out b2);
         watch.Stop();
         phase="unstable";
         Check(first==second);
         Console.WriteLine("LAYOUT598 case="+mode+" oracle=ok frame_w="+(frame.r-frame.l)+" frame_h="+(frame.b-frame.t)
             +" view_w="+viewW+" view_h="+viewH+" hscroll="+first+" repeat="+second
+            +" button="+(b1==b2?b1:"unknown_offscreen_unknown")
             +" setup_ms="+setup.ElapsedMilliseconds+" read_ms="+a+" repeat_ms="+watch.ElapsedMilliseconds);
         phase="close";
         Check(Own(h) && PostMessageW(h,0x10,H.Zero,H.Zero));
