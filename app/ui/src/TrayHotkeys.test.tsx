@@ -395,6 +395,29 @@ it("未调整时按需说明，只在展开后核对试调键，不采纳草稿�
   expect(save).not.toHaveBeenCalled();
 });
 
+it("说明展开时仍能按原顺序进入适配管理，取消例外后返回不重读试调键", async () => {
+  const { client, get, save } = setup(letters, { mode: "global", memory: "off" }, unchanged);
+  const check = vi.spyOn(client, "readTrayExceptionActions").mockResolvedValue({ temporary: "add", persistent: "none" });
+  vi.spyOn(client, "openTrayExceptions").mockResolvedValue("cancelled");
+  await screen.findByText("未调整窗口");
+  click("查看说明");
+  await screen.findByText(letters[0]);
+  const buttons = screen.getByRole("main").querySelectorAll("button");
+  expect(Array.from(buttons, b => b.textContent)).toEqual([
+    "暂停自动适配", "收起说明", "本次例外", "长期例外", expect.stringContaining("自动适配管理"),
+  ]);
+  expect(check).not.toHaveBeenCalled();
+  fireEvent.click(buttons[4]);
+  await screen.findByText("本次可添加例外。");
+  click("本次例外");
+  await screen.findByText("已取消。");
+  click("首页");
+  await screen.findByText("查看说明");
+  expect(check).toHaveBeenCalledTimes(1);
+  expect(get).toHaveBeenCalledTimes(1);
+  expect(save).not.toHaveBeenCalled();
+});
+
 it("新评估和断线收起说明，迟到、缺键或失败不冒充当前组合", async () => {
   const { get, invalidate, disconnect } = setup(null, { mode: "listed", memory: "off" }, unchanged);
   await screen.findByText("未调整窗口");

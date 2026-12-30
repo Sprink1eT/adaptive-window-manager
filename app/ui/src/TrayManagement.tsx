@@ -20,7 +20,7 @@ function Row({ icon, name, detail, children }: {
 }) {
   return <div className="tray-row">
     <TrayIcon name={icon}/>
-    <div>{name}<p>{detail}</p></div>
+    <div className="tray-row-label">{name}<p>{detail}</p></div>
     {children}
   </div>;
 }
@@ -308,7 +308,7 @@ export function TrayManagement({ hotkeys, source, groups, mode, title, hint, sco
         {pageKeys.map(item => <option key={item} value={item}>{pages[item]}</option>)}
       </select>
     </nav>
-    <main ref={main} tabIndex={-1} aria-label={pages[page]}>
+    <main ref={main} className={home ? "tray-home" : undefined} tabIndex={-1} aria-label={pages[page]}>
       {home || page === "fit" ? <>
         <header data-mode={mode} className="tray-state">
           <div>
@@ -331,7 +331,7 @@ export function TrayManagement({ hotkeys, source, groups, mode, title, hint, sco
               </dl>
             </section>}
           <Recent {...source} hotkeys={hotkeys}/>
-          <section>
+          <section className="tray-common">
             <h2>常用操作</h2>
             {(actions.exceptions || actions.exclusions) && <Row icon="except" name="应用例外"
               detail={mode === "pending" ? "正在核对可用操作…" : mode === "global"
