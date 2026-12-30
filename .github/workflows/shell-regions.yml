@@ -1,0 +1,19 @@
+name: Compare actual Explorer content at the two verified proposals
+on:
+  push:
+    branches: [codex/615-explorer-content]
+permissions:
+  contents: read
+jobs:
+  compare:
+    if: github.repository == 'Sprink1eT/adaptive-window-manager' && github.event.repository.private == false && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+    runs-on: windows-2025
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - name: Observe natural Explorer and restore each controlled comparison
+        shell: pwsh
+        run: ./.github/scripts/shell-regions.ps1
