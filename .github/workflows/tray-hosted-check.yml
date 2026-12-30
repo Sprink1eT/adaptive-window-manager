@@ -1,0 +1,68 @@
+name: Smart tray idle check
+on:
+  push:
+    branches: [codex/602-tray-idle]
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    if: github.repository == 'Sprink1eT/adaptive-window-manager' && github.event.repository.private == false && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - name: Verify interactive session and shell
+        shell: pwsh
+        run: ./.github/scripts/tray-preflight.ps1
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          ref: ${{ matrix.sha }}
+          path: product
+      - name: Confirm pinned product
+        shell: pwsh
+        run: |
+          if ((git -C product rev-parse HEAD) -cne '${{ matrix.sha }}') { throw 'Unexpected commit' }
+          Write-Output "TRAY-CHECK image=$env:ImageVersion script=$env:GITHUB_SHA issue=${{ matrix.issue }} sha=${{ matrix.sha }}"
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24.15.0'
+          package-manager-cache: false
+      - name: Build production executable without installer
+        shell: pwsh
+        working-directory: product/app
+        env:
+          RUSTUP_TOOLCHAIN: 1.100.1-x86_64-pc-windows-msvc
+        run: |
+          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --no-self-update
+          if ($LASTEXITCODE) { throw 'toolchain' }
+          npm ci
+          if ($LASTEXITCODE) { throw 'dependencies' }
+          npm run tauri -- build --no-bundle --ci --no-sign -- --locked
+          if ($LASTEXITCODE) { throw 'production build' }
+          $dir = New-Item -ItemType Directory -Path ../../build-tray
+          Copy-Item src-tauri/target/release/AdaptiveWM.exe $dir
+          (Get-FileHash "$dir/AdaptiveWM.exe" -Algorithm SHA256).Hash | Set-Content "$dir/sha256"
+      - name: Identify executable
+        shell: pwsh
+        run: |
+          $actual = (Get-FileHash build-tray/AdaptiveWM.exe -Algorithm SHA256).Hash
+          if ($actual -cne (Get-Content build-tray/sha256)) { throw 'executable changed' }
+          Write-Output "TRAY-CHECK executable=$actual"
+      - name: Verify tray interactions and cleanup
+        timeout-minutes: 2
+        shell: pwsh
+        env:
+          TRAY_CASE: ${{ matrix.issue }}
+        run: ./.github/scripts/tray-run.ps1
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - issue: '602'
+            sha: 7e6c8c894852f1eb96e43de52c3fb0d1ab53dcc7
