@@ -5,15 +5,27 @@ if (!$IsWindows -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or !$env:RUNNE
     throw 'Hosted desktop required'
 }
 $lock = Join-Path $env:RUNNER_TEMP 'awm-spike-measure.lock'
-$dir = Join-Path $env:RUNNER_TEMP ('shell601-' + [guid]::NewGuid())
+$build = Join-Path $env:RUNNER_TEMP ('shell601-' + [guid]::NewGuid())
+$null = New-Item -ItemType Directory -Path $build
+$dir = Join-Path $build 'blank'
 $exe = "$dir.exe"
-$fw = Join-Path $env:windir 'Microsoft.NET\Framework64\v4.0.30319'
-& "$fw\csc.exe" /nologo /platform:x64 /target:exe "/out:$exe" /r:Microsoft.CSharp.dll /r:System.Core.dll `
-    "/r:$fw\WPF\UIAutomationClient.dll" "/r:$fw\WPF\UIAutomationTypes.dll" "/r:$fw\WPF\WindowsBase.dll" "$PSScriptRoot\shell-regions.cs"
-if ($LASTEXITCODE) { throw 'Build failed' }
 $guard = $p = $null
 $created = $ok = $canDelete = $false
 try {
+    $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+    $cmd = Join-Path $build 'compile.cmd'
+    @(
+        '@echo off',
+        ('call "' + $vs + '\VC\Auxiliary\Build\vcvars64.bat" >nul || exit /b 1'),
+        'cd /d "%~dp0" || exit /b 1',
+        ('cl /nologo /MT /EHsc /LD "' + $PSScriptRoot + '\shell-view.cpp" uuid.lib ole32.lib shell32.lib /link /OUT:shell-view.dll')
+    ) | Set-Content -Encoding ascii $cmd
+    & $cmd
+    if ($LASTEXITCODE) { throw 'SDK helper build failed' }
+    $fw = Join-Path $env:windir 'Microsoft.NET\Framework64\v4.0.30319'
+    & "$fw\csc.exe" /nologo /platform:x64 /target:exe "/out:$exe" /r:Microsoft.CSharp.dll /r:System.Core.dll `
+        "/r:$fw\WPF\UIAutomationClient.dll" "/r:$fw\WPF\UIAutomationTypes.dll" "/r:$fw\WPF\WindowsBase.dll" "$PSScriptRoot\shell-regions.cs"
+    if ($LASTEXITCODE) { throw 'Build failed' }
     $guard = [IO.FileStream]::new($lock,'CreateNew','ReadWrite','None',1,[IO.FileOptions]::DeleteOnClose)
     $null = New-Item -ItemType Directory -Path $dir
     $created = $true
@@ -35,11 +47,14 @@ finally {
     try {
         if ($p -and !$p.HasExited) { $p.Kill(); $null = $p.WaitForExit(2000) }
         if ($created -and $canDelete) { [IO.Directory]::Delete($dir,$false) }
-        [IO.File]::Delete($exe)
+        foreach ($name in 'blank.exe','shell-view.dll','shell-view.obj','shell-view.exp','shell-view.lib','compile.cmd') {
+            [IO.File]::Delete((Join-Path $build $name))
+        }
+        [IO.Directory]::Delete($build,$false)
     } catch { $ok = $false }
     finally { if ($guard) { $guard.Dispose() } }
 }
 $lockGone = $null -ne $guard -and !(Test-Path -LiteralPath $lock)
-$removed = $created -and !(Test-Path -LiteralPath $dir) -and !(Test-Path -LiteralPath $exe)
+$removed = $created -and !(Test-Path -LiteralPath $build)
 Write-Output "SHELL601 folder_and_probe_removed=$removed lock_released=$lockGone"
 if (!$ok -or !$removed -or !$lockGone) { Write-Output 'SHELL601 incomplete'; exit 1 }

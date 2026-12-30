@@ -1,6 +1,7 @@
 // Hosted-only. A shell PID alone cannot prove that a folder belongs to this run.
 using System;
 using System.Diagnostics;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Automation;
@@ -36,11 +37,56 @@ class ShellRegions {
             IsTarget((object)browser.Document.Folder);
     }
     static Condition TypeIs(ControlType t) { return new PropertyCondition(A.ControlTypeProperty,t); }
-    static string Sample(out Box bounds,out Box list,out Box tree) {
+    [StructLayout(LayoutKind.Sequential)] struct R { public int l,t,r,b; }
+    [DllImport("user32")] static extern bool GetWindowRect(H w,out R box);
+    [DllImport("user32")] static extern bool IsChild(H owner,H child);
+    [DllImport("shell-view.dll",ExactSpelling=true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory|DllImportSearchPath.System32)]
+    static extern H ActiveView([MarshalAs(UnmanagedType.IUnknown)] object tab);
+
+    static string Scroll(A candidate) {
+        try {
+            object pattern;
+            if(candidate.TryGetCurrentPattern(ScrollPattern.Pattern,out pattern) && pattern is ScrollPattern) {
+                object raw=candidate.GetCurrentPropertyValue(ScrollPattern.HorizontallyScrollableProperty,true);
+                if(raw is bool) return (bool)raw?"yes":"no";
+            }
+        } catch {}
+        return "unknown";
+    }
+    // Separate reference. A matching rectangle alone does not prove view membership.
+    static H VerifiedView(out Box bounds) {
+        bounds=Box.Empty;
+        try {
+            H h=ActiveView((object)browser);
+            uint p; R r;
+            if(h!=H.Zero && IsChild(hwnd,h) && IsWindowVisible(h) && GetWindowThreadProcessId(h,out p)!=0 &&
+               p==pid && GetWindowRect(h,out r) && r.r>r.l && r.b>r.t) {
+                bounds=new Box(r.l,r.t,r.r-r.l,r.b-r.t);
+                return h;
+            }
+        } catch {}
+        return H.Zero;
+    }
+    static string InView(A candidate,H view) {
+        try {
+            H h=new H(candidate.Current.NativeWindowHandle);
+            if(h==view || h!=H.Zero && IsChild(view,h)) return "yes";
+            var subtree=A.FromHandle(view);
+            if(subtree.Current.ProcessId!=(int)pid || subtree.Current.NativeWindowHandle!=view.ToInt32()) return "unknown";
+            var matches=subtree.FindAll(TreeScope.Subtree,new PropertyCondition(A.ControlTypeProperty,candidate.Current.ControlType));
+            if(matches.Count<=96) {
+                foreach(A item in matches) if(Automation.Compare(candidate,item)) return "yes";
+                return "no";
+            }
+        } catch {}
+        return "unknown";
+    }
+    static string Sample(out List<Box> geometry,out H view) {
         Check(Own());
         var root=A.FromHandle(hwnd);
         Check(root.Current.ProcessId==(int)pid && root.Current.NativeWindowHandle==hwnd.ToInt32());
-        bounds=root.Current.BoundingRectangle;
+        Box bounds=root.Current.BoundingRectangle;
         var filter=new AndCondition(new PropertyCondition(A.ProcessIdProperty,(int)pid),
             new PropertyCondition(A.IsOffscreenProperty,false),
             new OrCondition(TypeIs(ControlType.List),TypeIs(ControlType.DataGrid),TypeIs(ControlType.Table),
@@ -48,8 +94,9 @@ class ShellRegions {
         var nodes=root.FindAll(TreeScope.Descendants,filter);
         Check(nodes.Count<=96 && !bounds.IsEmpty);
         int lists=0,trees=0,heads=0;
-        list=tree=Box.Empty;
-        A candidate=null;
+        Box tree=Box.Empty;
+        var candidates=new List<A>();
+        geometry=new List<Box>();
         foreach(A node in nodes) {
             var info=node.Current;
             Check(info.ProcessId==(int)pid && !info.IsOffscreen);
@@ -57,22 +104,39 @@ class ShellRegions {
             if(box.IsEmpty || box.Width<1 || box.Height<1) continue;
             if(info.ControlType==ControlType.HeaderItem) { heads++; continue; }
             if(info.ControlType==ControlType.Tree) { trees++;tree=box;continue; }
-            lists++;list=box;candidate=node;
+            lists++;geometry.Add(box);candidates.Add(node);
         }
         string report="root_w="+(int)bounds.Width+" root_h="+(int)bounds.Height+
             " lists="+lists+" trees="+trees+" header_boxes="+heads;
-        if(lists!=1) return report+" pair=unknown";
-        object pattern;
-        string scroll="unknown";
-        if(candidate.TryGetCurrentPattern(ScrollPattern.Pattern,out pattern) && pattern is ScrollPattern) {
-            object value=candidate.GetCurrentPropertyValue(ScrollPattern.HorizontallyScrollableProperty,true);
-            if(value is bool) scroll=(bool)value?"yes":"no";
+        view=H.Zero;
+        if(lists==0 || lists>4) return report+" pair=unknown";
+        var rows=new List<string>();
+        for(int i=0;i<lists;i++) {
+            Box list=geometry[i];
+            bool paired=trees==1 && (tree.Right<=list.Left || list.Right<=tree.Left) &&
+                Math.Min(tree.Bottom,list.Bottom)-Math.Max(tree.Top,list.Top)>=0.5*Math.Max(tree.Height,list.Height);
+            rows.Add("list_w="+(int)list.Width+" list_h="+(int)list.Height+" hscroll="+Scroll(candidates[i])+
+                " tree_side="+(paired?(tree.Right<=list.Left?"left":"right"):"unknown"));
         }
-        bool paired=trees==1 && (tree.Right<=list.Left || list.Right<=tree.Left) &&
-            Math.Min(tree.Bottom,list.Bottom)-Math.Max(tree.Top,list.Top)>=0.5*Math.Max(tree.Height,list.Height);
-        return report+" list_w="+(int)list.Width+" list_h="+(int)list.Height+" hscroll="+scroll+
-            (paired?" pair=side_by_side tree_w="+(int)tree.Width+" tree_h="+(int)tree.Height+
-                " tree_side="+(tree.Right<=list.Left?"left":"right"):" pair=unknown");
+        geometry.Add(bounds);geometry.Add(tree);
+        if(trees==1) report+=" tree_w="+(int)tree.Width+" tree_h="+(int)tree.Height;
+        Check(Own());
+        Box active,after;
+        view=VerifiedView(out active);
+        var labels=new List<string>();
+        if(view!=H.Zero) {
+            for(int i=0;i<lists;i++) {
+                Box list=geometry[i];
+                labels.Add(" view_box="+(active.Contains(list)?"inside":active.IntersectsWith(list)?"overlap":"outside")+
+                    " view_member="+InView(candidates[i],view));
+            }
+            if(VerifiedView(out after)!=view || active!=after) view=H.Zero;
+        }
+        geometry.Add(view==H.Zero?Box.Empty:active);
+        report+=view==H.Zero?" view=unknown":" view_w="+(int)active.Width+" view_h="+(int)active.Height;
+        for(int i=0;i<lists;i++)
+            report+="\nSHELL601 "+rows[i]+(view==H.Zero?" view_member=unknown":labels[i]);
+        return report;
     }
 
     [STAThread] static int Main() {
@@ -101,11 +165,12 @@ class ShellRegions {
             Console.WriteLine("SHELL601 pidl=matched new_window=1");
             try {
                 phase="sample";
-                Box r,l,t,r2,l2,t2;
-                string a=Sample(out r,out l,out t); Check(Own());
+                List<Box> before,after; H v1,v2;
+                string a=Sample(out before,out v1); Check(Own());
                 Thread.Sleep(400);
-                string b=Sample(out r2,out l2,out t2); Check(Own());
-                bool stable=a==b && r==r2 && l==l2 && t==t2;
+                string b=Sample(out after,out v2); Check(Own());
+                bool stable=a==b && v1==v2 && before.Count==after.Count;
+                for(int i=0;stable && i<before.Count;i++) stable=before[i]==after[i];
                 Console.WriteLine("SHELL601 "+(stable?"stable=1 "+a:"stable=0 pair=unknown"));
                 phase="close";
             } finally {
