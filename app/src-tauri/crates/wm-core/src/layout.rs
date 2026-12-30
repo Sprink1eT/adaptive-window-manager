@@ -6,6 +6,7 @@ use crate::auto_fit_policy::WindowId;
 use crate::frame_geometry::{self, Rect};
 
 mod candidates;
+pub mod content_benefit;
 pub mod feedback;
 pub mod first_placement;
 pub mod overlap;
