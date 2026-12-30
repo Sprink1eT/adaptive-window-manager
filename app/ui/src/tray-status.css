@@ -4,6 +4,7 @@
   --selected: color-mix(in srgb, var(--color-tray-text) 7%, transparent);
   --hover: color-mix(in srgb, var(--color-tray-text) 4%, transparent);
   --gap: var(--space-md);
+  --icon-column: 24px;
   --block: var(--space-lg);
   height: 100vh;
   background: var(--color-tray-base);
@@ -76,7 +77,7 @@
 
 .tray-state, .tray-shell .tray-row {
   display: grid;
-  grid-template-columns: 24px minmax(0, 1fr) auto;
+  grid-template-columns: var(--icon-column) minmax(0, 1fr) auto;
   align-items: center;
   gap: var(--gap);
   width: 100%;
@@ -192,6 +193,11 @@
 .tray-sheet summary svg:last-child { margin-left: auto; transform: rotate(90deg); }
 .tray-sheet details[open] summary svg:last-child { transform: rotate(-90deg); }
 .tray-sheet details p { padding: 0 var(--block) var(--space-sm); }
+.tray-fit-scope { margin-bottom: var(--space-xs); }
+.tray-fit-scope summary { gap: var(--gap); }
+.tray-fit-scope summary svg:first-child { width: var(--icon-column); }
+.tray-fit-scope summary + p { padding-block-start: var(--space-xs); }
+.tray-fit-scope details p { padding-inline-start: calc(var(--block) + var(--icon-column) + var(--gap)); }
 
 @media (max-width: 740px) {
   .tray-shell { grid-template-columns: 60px minmax(0, 1fr); }
@@ -200,9 +206,9 @@
   .tray-shell main { padding: var(--block); }
 }
 @media (max-height: 455px), (max-width: 600px) {
-  .tray-shell { --block: var(--space-md); --gap: var(--space-sm); }
+  .tray-shell { --block: var(--space-md); --gap: var(--space-sm); --icon-column: 20px; }
   .tray-shell main { padding-block: var(--gap); }
-  .tray-state, .tray-shell .tray-row { grid-template-columns: 20px minmax(0,1fr) auto; padding-block: var(--gap); }
+  .tray-state, .tray-shell .tray-row { padding-block: var(--gap); }
   .tray-shell .tray-recent { margin-block: var(--space-xs) var(--block); }
 }
 @media (max-width: 600px), (max-height: 365px) {
@@ -231,7 +237,7 @@
   .tray-row .tray-actions, .tray-state .tray-actions { grid-column: 2 / -1; }
 }
 @media (max-width: 365px) {
-  .tray-state, .tray-shell .tray-row { grid-template-columns: 20px minmax(0, 1fr); }
+  .tray-state, .tray-shell .tray-row { grid-template-columns: var(--icon-column) minmax(0, 1fr); }
   .tray-shell :is(.tray-row,.tray-state) :is(.tray-actions,.tray-action,select) { grid-column: 2; }
   .tray-shell button.tray-row svg:last-child { display: none; }
 }

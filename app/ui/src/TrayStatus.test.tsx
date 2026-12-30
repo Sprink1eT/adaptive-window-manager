@@ -574,9 +574,10 @@ it("只在主动进入或核对时读，失效和切页后的迟到摘要不复�
   render(<TrayStatus client={client}/>);
   await screen.findByText("本次例外");
   expect(read).not.toHaveBeenCalled();
-  const open = screen.getByRole("button", { name: "自动适配" });
-  fireEvent.click(open);
+  fireEvent.click(screen.getByRole("button", { name: "自动适配" }));
   await screen.findByText("本次可添加例外。");
+  fireEvent.click(screen.getByText("什么时候会调整窗口"));
+  expect(screen.getByText(/无法确认侧栏/).closest("details")?.open).toBe(true);
   expect(screen.getByText("暂时无法核对长期例外。")).toBeTruthy();
   await act(async () => client.notices.refresh());
   expect(read).toHaveBeenCalledTimes(1);
@@ -588,7 +589,7 @@ it("只在主动进入或核对时读，失效和切页后的迟到摘要不复�
   read.mockReturnValueOnce(new Promise(resolve => { stale = resolve; }));
   fireEvent.click(screen.getByText("核对可用操作"));
   fireEvent.click(screen.getByRole("button", { name: "首页" }));
-  fireEvent.click(open);
+  fireEvent.click(screen.getByRole("button", { name: "自动适配" }));
   await act(async () => stale(add));
   expect(screen.getAllByText("旧版本请在菜单中核对。")).toHaveLength(2);
   fireEvent.click(screen.getByText("长期例外"));

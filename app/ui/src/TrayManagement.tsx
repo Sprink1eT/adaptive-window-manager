@@ -102,7 +102,7 @@ function Settings() {
 const recentLabels = {
   none: ["暂无评估记录", "本次运行暂无可显示的自动评估。"],
   unchanged: ["未调整窗口", "这次保留了原有的大小和位置。"],
-  adjusted: ["已调整窗口", "调整后已核对窗口的大小和位置。"],
+  adjusted: ["已调整窗口", "已核对窗口外框的大小和位置。"],
   unconfirmed: ["未能确认调整结果", "窗口可能只接受了部分调整，请以实际显示为准。"],
   restored: ["已恢复原样", "已核对这次自动调整的撤销结果。"],
   unavailable: ["暂时无法读取", "请从托盘检查适窗的运行状态。"],
@@ -211,7 +211,15 @@ function FitOptions({ mode, remembered, actions, check }: Pick<ManagementProps, 
     </section>}
     <section>
       <h2>适配范围</h2>
-      <Row icon="shield" name="哪些窗口会保持原样" detail="已有窗口、隐私应用、全屏窗口，以及无法可靠核实的窗口。"/>
+      <div className="tray-sheet tray-fit-scope">
+        <Row icon="shield" name="哪些窗口会保持原样" detail="已有窗口、隐私应用、全屏窗口，以及无法可靠核实的窗口。"/>
+        <details>
+          <summary><TrayIcon name="fit" size={16}/>什么时候会调整窗口<TrayIcon name="next" size={15}/></summary>
+          <p>全局适配按窗口外框、桌面可用空间和系统缩放估算。改善明显、结果稳定时才调整。</p>
+          <p>缩小前还要核对应用给出的最小尺寸。仅凭这些信息，无法确认侧栏和文字能否完整显示。</p>
+          <p>单独启用的应用按你确认的规则处理，条件不符就保持原样。</p>
+        </details>
+      </div>
       <Row icon="panel" name="管理单独启用的应用" detail={panelPath + "进入「应用管理」。"}/>
     </section>
   </>;
