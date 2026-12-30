@@ -177,14 +177,14 @@ interface ManagementProps {
   remembered: boolean;
   checking: boolean;
   notice: string;
-  actions: Record<"status" | "global" | "memory" | "exceptions" | "exclusions" | "persistent", ReactNode>;
+  actions: Record<"status" | "global" | "memory" | "exceptions" | "exclusions", ReactNode>;
 }
 
 function FitOptions({ mode, remembered, actions, check }: Pick<ManagementProps, "mode" | "remembered" | "actions">
   & { check: ReturnType<typeof useExceptionCheck> }) {
   const endHint = mode === "paused" ? "撤回后，单独启用的应用仍会暂停。" : "撤回后，本次已启用的单独规则仍有效。";
   return <>
-    {(actions.persistent || actions.exceptions || mode === "pending") && <section className="tray-fit-rows">
+    {(actions.exclusions || actions.exceptions || mode === "pending") && <section className="tray-fit-rows">
       <div className="tray-exception-head">
         <h2>应用例外</h2>
         <button className="tray-action" type="button" aria-disabled={check.disabled}
@@ -192,7 +192,7 @@ function FitOptions({ mode, remembered, actions, check }: Pick<ManagementProps, 
       </div>
       <div aria-live="polite" aria-busy={check.pending}>
         <Row icon="except" name="仅本次运行" detail={check.temporary}>{actions.exceptions}</Row>
-        <Row icon="except" name="重启后仍有效" detail={check.persistent}>{actions.persistent}</Row>
+        <Row icon="except" name="重启后仍有效" detail={check.persistent}>{actions.exclusions}</Row>
       </div>
     </section>}
     {(actions.global || actions.memory) && <section className="tray-fit-rows">
@@ -259,7 +259,7 @@ export function TrayManagement({ hotkeys, source, groups, mode, title, hint, sco
   const missingKeys = keys === null;
   // 修复前不能开启或恢复，撤回长期授权和移除例外仍可用。
   const fitActions = missingKeys ? { ...actions, global: null, memory: remembered ? actions.memory : null } : actions;
-  const check = useExceptionCheck(source.client, source.policy, checking || !actions.persistent);
+  const check = useExceptionCheck(source.client, source.policy, checking || !actions.exclusions);
   function open(next: Page, focusContent = true) {
     if (next === "fit") check.read();
     else check.clear();
@@ -306,7 +306,9 @@ export function TrayManagement({ hotkeys, source, groups, mode, title, hint, sco
           <section>
             <h2>常用操作</h2>
             {(actions.exceptions || actions.exclusions) && <Row icon="except" name="应用例外"
-              detail={mode === "global" ? "按应用名跳过或恢复。" : "移除例外不会自动开启适配。"}>
+              detail={mode === "pending" ? "正在核对可用操作…" : mode === "global"
+                ? "在系统菜单中选择应用，只影响新窗口。退出适窗后仅保留长期例外。"
+                : "在系统菜单中移除例外，不会自动开启适配。"}>
               <div className="tray-actions">{actions.exceptions}{actions.exclusions}</div>
             </Row>}
             <button className="tray-row" type="button" onClick={() => open("fit")}>

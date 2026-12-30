@@ -85,6 +85,7 @@
   text-align: start;
 }
 .tray-state p { text-wrap: balance; }
+.tray-row:has(> .tray-actions) p { word-break: keep-all; text-wrap: balance; }
 .tray-state::before {
   content: "";
   justify-self: center;

@@ -229,7 +229,7 @@ export function TrayStatus({ client }: { client: Source }) {
     global: mode === "global" ? "结束本次全局" : "仅本次开启",
     memory: policy?.memory === "off" ? "重启后继续" : "撤回全局授权",
     exceptions: "本次例外",
-    exclusions: mode === "global" ? "始终跳过" : "移除长期例外",
+    exclusions: mode === "global" ? "长期例外" : "移除长期例外",
   };
   function activate(control: Control) {
     if (busy || !policy) return;
@@ -237,12 +237,12 @@ export function TrayStatus({ client }: { client: Source }) {
     else submit.current?.(policy, control);
   }
   const [kicker, title, hint] = describe(policy, readOnly);
-  function button(control: Control, label = labels[control]) {
+  function button(control: Control) {
     if (!controls.includes(control)) return null;
     return <button key={control} type="button" className="tray-action" data-tray-control={control}
       aria-disabled={checking} onClick={() => activate(control)}>
       {mode !== "pending" && control === "pause" && <TrayIcon name={resume ? "play" : "pause"} size={16}/>}
-      {mode === "pending" ? "正在核对…" : label}
+      {mode === "pending" ? "正在核对…" : labels[control]}
     </button>;
   }
   return <TrayManagement
@@ -260,7 +260,6 @@ export function TrayStatus({ client }: { client: Source }) {
       status: button("reconnect") ?? button("pause"),
       global: button("global"), memory: button("memory"),
       exceptions: button("exceptions"), exclusions: button("exclusions"),
-      persistent: button("exclusions", mode === "global" ? "长期例外" : undefined),
     }}
   />;
 }

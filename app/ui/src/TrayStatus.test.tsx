@@ -331,7 +331,8 @@ it("失效通知可改变许可期限，撤权写入失败只提示无法确认"
   const client = source("global");
   render(<TrayStatus client={client}/>);
   await screen.findByText("全局适配 · 仅本次");
-  fireEvent.click(screen.getByText("始终跳过"));
+  expect(screen.getByText(/系统菜单.*新窗口.*退出适窗后仅保留长期例外/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "长期例外" }));
   await screen.findByText("已设为始终跳过，重启后仍有效。");
   expect(client.openTrayExceptions).not.toHaveBeenCalled();
   client.readTrayPolicy.mockResolvedValueOnce({ mode: "global", memory: "active" });
