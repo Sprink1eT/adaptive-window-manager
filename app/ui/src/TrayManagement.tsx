@@ -40,14 +40,15 @@ const groupLabels = {
   starting: ["正在开启…", "正在准备选窗快捷键。", "请稍候"],
   on: ["编组已开启", "关闭会结束本次所有编组。", "关闭编组"],
   stopping: ["正在关闭…", "正在结束本次编组。", "请稍候"],
-  conflict: ["编组快捷键被占用", "请先释放快捷键，再重新开启。", "重新开启"],
+  conflict: ["编组快捷键被占用", "检查适窗或其他应用是否使用了 Ctrl + Alt + G。", "重新开启"],
   failed: ["编组未能运行", "请检查隐私设置与快捷键。", "重新开启"],
   unavailable: ["暂时无法读取", panelPath, ""],
   legacy: ["在原生面板管理编组", panelPath + "进入「窗口编组」。", ""],
   pending: ["正在核对…", "正在读取本次编组状态。", "请稍候"],
 };
 
-function GroupPage({ source: { client, policy }, groups }: Pick<ManagementProps, "source" | "groups">) {
+function GroupPage({ source: { client, policy }, groups, openKeys }:
+  Pick<ManagementProps, "source" | "groups"> & { openKeys(): void }) {
   const [reply, setReply] = useState<{ policy: object; value: TrayGroups | null }>();
   useEffect(() => {
     if (!policy || policy.mode === "unavailable" || policy.memory === "legacy" || groups.missing || document.hidden) return;
@@ -63,6 +64,10 @@ function GroupPage({ source: { client, policy }, groups }: Pick<ManagementProps,
     : policy.memory === "legacy" || groups.missing || result === null ? "legacy" : result?.state ?? "pending";
   const [label, detail, action] = groupLabels[state];
   const disabled = groups.disabled || !result?.revision || state === "starting" || state === "stopping";
+  const toggle = action && <button className="tray-action" type="button" aria-disabled={disabled}
+    onClick={() => {
+      if (!disabled && result?.revision) groups.change({ enabled: state !== "on", revision: result.revision });
+    }}>{action}</button>;
   return <>
     <h1>{pages.groups}</h1>
     <div className="tray-row">
@@ -70,10 +75,10 @@ function GroupPage({ source: { client, policy }, groups }: Pick<ManagementProps,
       <div role="status" aria-busy={state === "pending"}>
         <strong>{label}</strong><p>{detail}</p>
       </div>
-      {action && <button className="tray-action" type="button" aria-disabled={disabled}
-        onClick={() => {
-          if (!disabled && result?.revision) groups.change({ enabled: state !== "on", revision: result.revision });
-        }}>{action}</button>}
+      {state === "conflict" ? <div className="tray-actions">
+        <button type="button" className="tray-action" onClick={openKeys}>核对快捷键</button>
+        {toggle}
+      </div> : toggle}
     </div>
     {state !== "pending" && state !== "unavailable" && groups.notice && <div className="tray-notice" role="status">{groups.notice}</div>}
     <GroupGuide/>
@@ -319,7 +324,7 @@ export function TrayManagement({ hotkeys, source, groups, mode, title, hint, sco
           </section>
         </> : <FitOptions mode={mode} remembered={remembered} actions={fitActions} check={check}/>}
       </> : page === "settings" ? <Settings/> : page === "groups"
-        ? <GroupPage source={source} groups={groups}/>
+        ? <GroupPage source={source} groups={groups} openKeys={() => open("keys")}/>
         : <TrayHotkeys {...hotkeys} draft={draft} edit={setDraft} guide={<KeyGuide/>}/>}
     </main>
   </div>;

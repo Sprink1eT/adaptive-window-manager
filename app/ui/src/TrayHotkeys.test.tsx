@@ -51,7 +51,7 @@ function setup(active: TrayKeys | null = numbers, policy: TrayPolicy = { mode: "
   const get = vi.spyOn(client, "readTrayHotkeys").mockResolvedValue({ active, revision: 1 });
   const save = vi.spyOn(client, "setTrayHotkeys").mockResolvedValue("rejected");
   render(<TrayStatus client={client}/>);
-  return { get, save, resume, recent, invalidate: () => act(async () => refresh()), disconnect: () => act(() => disconnect()) };
+  return { client, get, save, resume, recent, invalidate: () => act(async () => refresh()), disconnect: () => act(() => disconnect()) };
 }
 
 const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
@@ -325,4 +325,44 @@ it("不把缺键、重复修饰键、未知写法和不同主键误判成草稿�
   click("保存并启用");
   expect(save).toHaveBeenCalledWith({ bindings: ["Ctrl+Shift+8", numbers[1], numbers[2]], revision: 1 });
   await screen.findByText("组合被占用或系统拒绝，未更改。");
+});
+
+it("选窗键与三项自定义组合重合时指明用途，仍允许单独保存", async () => {
+  const { save } = setup();
+  click("快捷键");
+  await screen.findByText("当前组合已生效。");
+  const fields = screen.getAllByRole("textbox");
+  for (const [i, value] of ["Ctrl+Alt+G", " ALT + g + Control ", "g+RMenu+LCtrl"].entries()) {
+    fireEvent.change(fields[i], { target: { value } });
+    const name = ["试调当前窗", "添加应用", "撤销本窗"][i];
+    const hint = screen.getByText(new RegExp(name + ".*编组选窗"));
+    expect(fields[i].getAttribute("aria-describedby")?.split(" ")).toContain(hint.id);
+    click("取消更改");
+    expect(screen.queryByText(/编组选窗/)).toBeNull();
+  }
+  for (const value of ["Ctrl+Alt+Shift+G", "Ctrl+Ctrl+G", "Ctrl+Alt+GG", "Ctrl+Alt+", "\ufeffCtrl+Alt+G"]) {
+    fireEvent.change(trial(), { target: { value } });
+    expect(screen.queryByText(/编组选窗/)).toBeNull();
+  }
+  fireEvent.change(trial(), { target: { value: "Ctrl+Alt+G" } });
+  click("保存并启用");
+  expect(save).toHaveBeenCalledWith({ bindings: ["Ctrl+Alt+G", numbers[1], numbers[2]], revision: 1 });
+  await screen.findByText("组合被占用或系统拒绝，未更改。");
+});
+
+it("编组冲突可直接核对当前组合，保留草稿，不自动保存或重试", async () => {
+  const { client, save } = setup(["Ctrl+Alt+G", numbers[1], numbers[2]]);
+  vi.spyOn(client, "readTrayGroups").mockResolvedValue({ state: "conflict", revision: 2 });
+  const retry = vi.spyOn(client, "setTrayGroups");
+  click("快捷键");
+  await screen.findByText(/试调当前窗.*编组选窗/);
+  click("字母区");
+  click("窗口编组");
+  await screen.findByText(/Ctrl \+ Alt \+ G/);
+  click("核对快捷键");
+  await screen.findByText("更改尚未保存。");
+  expect(trial().value).toBe(letters[0]);
+  expect(screen.getByText("当前 Ctrl+Alt+G")).toBeTruthy();
+  expect(save).not.toHaveBeenCalled();
+  expect(retry).not.toHaveBeenCalled();
 });

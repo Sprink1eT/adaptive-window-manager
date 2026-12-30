@@ -96,12 +96,22 @@ function comparableKey(value: string) {
   if (key && /^(?:[a-z0-9,.;'=/-]|\[|\]|f(?:[1-9]|10|11))$/.test(key)) return parts.sort().join("+");
 }
 
+// 编组选窗独占此组合。兼容原生解析的左右修饰键别名，仅提示，不参与保存校验。
+function usesGroupKey(value: string) {
+  // 与 Rust str::trim 的 Unicode 空白集合一致，不能把 BOM 当成空格忽略。
+  const parts = value.split("+").map(part => part.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, ""));
+  return parts.length === 3 && parts.some(part => /^g$/i.test(part))
+    && parts.some(part => /^[lr]?(ctrl|control)$/i.test(part))
+    && parts.some(part => /^([lr]?alt|[lr]menu)$/i.test(part));
+}
+
 type Props = {
   active: Keys | null; draft: Keys; waiting: boolean; result?: keyof typeof feedback;
   change: (value: Keys) => void; save: () => void; stale: boolean; alert: ReactNode;
 };
 function HotkeyEditor({ active, draft, waiting, result, change, save, stale, alert }: Props) {
   const dirty = draft.some((v, i) => v !== (active?.[i] ?? ""));
+  const groupKeys = labels.filter((_, i) => !waiting && usesGroupKey(draft[i])).map(([name]) => name);
   const codes = draft.map(comparableKey);
   const repeated = labels.filter((_, i) => codes[i] && codes.indexOf(codes[i]) !== codes.lastIndexOf(codes[i]))
     .map(([name]) => name);
@@ -123,6 +133,9 @@ function HotkeyEditor({ active, draft, waiting, result, change, save, stale, ale
     <p id="key-help">{result === "invalid"
       ? "从 Ctrl、Alt、Shift 选至少两个，再加字母、数字、常用标点或 F1–F11。"
       : "选择预设或直接输入组合，保存后生效。"}</p>
+    {groupKeys.length > 0 && <p id="group-key-hint" className="key-warning" role="status">
+      {groupKeys.join("、")}与编组选窗共用 Ctrl + Alt + G，无法同时启用。
+    </p>}
     <div className="tray-sheet">
       {labels.map(([name, hint, icon], i) => {
         const changed = draft[i] !== (active?.[i] ?? "");
@@ -132,7 +145,8 @@ function HotkeyEditor({ active, draft, waiting, result, change, save, stale, ale
           <div><label htmlFor={"key-" + i}>{name}</label><small id={"was-" + i}>
             {changed && !waiting ? active ? "当前 " + active[i] : "尚未启用" : hint}</small></div>
           <input id={"key-" + i} aria-invalid={invalid || undefined}
-            aria-describedby={"was-" + i + (invalid ? " key-status" : " key-help")}
+            aria-describedby={"was-" + i + (invalid ? " key-status" : " key-help") +
+              (groupKeys.includes(name) ? " group-key-hint" : "")}
             type="text" autoComplete="off" autoCorrect="off" spellCheck={false} maxLength={78}
             readOnly={waiting} value={draft[i]} onChange={event => {
               const next: Keys = [...draft];
