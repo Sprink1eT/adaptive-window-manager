@@ -130,6 +130,7 @@ it("暂停中也可填预设和取消，冲突后保留输入，通知先到不�
   let finish!: (value: HotkeyOutcome) => void;
   save.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
   click("保存并启用");
+  expect(screen.queryByText("还原")).toBeNull();
   get.mockResolvedValue({ active: letters, revision: 2 });
   await invalidate();
   click("保存并启用");
@@ -137,6 +138,55 @@ it("暂停中也可填预设和取消，冲突后保留输入，通知先到不�
   await act(async () => finish("settled"));
   await screen.findByText("已保存并启用。");
   expect(trial().value).toBe(letters[0]);
+});
+
+it("只还原指定行，保留其他输入，重算重复组合并将焦点交还输入框", async () => {
+  const { get, save } = setup();
+  click("快捷键");
+  await screen.findByText("当前组合已生效。");
+  const fields = screen.getAllByRole<HTMLInputElement>("textbox");
+  const values = () => fields.map(field => field.value);
+  const reads = get.mock.calls.length;
+  expect(screen.queryByText("还原")).toBeNull();
+  click("字母区");
+  click("还原「添加应用」的快捷键草稿");
+  expect(values()).toEqual([letters[0], numbers[1], letters[2]]);
+  expect(document.activeElement).toBe(fields[1]);
+  fireEvent.change(fields[2], { target: { value: letters[0] } });
+  expect(screen.getByText(/组合重复/)).toBeTruthy();
+  click("还原「撤销本窗」的快捷键草稿");
+  expect(screen.queryByText(/组合重复/)).toBeNull();
+  expect(values()).toEqual([letters[0], numbers[1], numbers[2]]);
+  click("还原「试调当前窗」的快捷键草稿");
+  expect(values()).toEqual(numbers);
+  expect(document.activeElement).toBe(fields[0]);
+  expect(screen.queryByText("还原")).toBeNull();
+  expect(screen.getByText("当前组合已生效。")).toBeTruthy();
+  click("保存并启用");
+  expect(get).toHaveBeenCalledTimes(reads);
+  expect(save).not.toHaveBeenCalled();
+});
+
+it("失效时撤下还原操作，重新核对后只用最新生效值", async () => {
+  const { get, invalidate, disconnect, save } = setup();
+  click("快捷键");
+  await screen.findByText("当前组合已生效。");
+  fireEvent.change(trial(), { target: { value: "Ctrl+Alt+Z" } });
+  expect(screen.getByText("还原")).toBeTruthy();
+  let finish!: () => void;
+  get.mockImplementationOnce(() => new Promise(resolve => {
+    finish = () => resolve({ active: letters, revision: 2 });
+  }));
+  await invalidate();
+  expect(screen.queryByText("还原")).toBeNull();
+  await act(async () => finish());
+  expect(screen.queryByText("还原")).toBeNull();
+  click("核对草稿");
+  click("还原「试调当前窗」的快捷键草稿");
+  expect(trial().value).toBe(letters[0]);
+  disconnect();
+  expect(screen.queryByText("还原")).toBeNull();
+  expect(save).not.toHaveBeenCalled();
 });
 
 it("启动时无生效组合，从首页换键后仍须手动恢复长期适配", async () => {
@@ -149,6 +199,7 @@ it("启动时无生效组合，从首页换键后仍须手动恢复长期适配"
   click("设置快捷键");
   await screen.findByText("尚无生效的快捷键。");
   click("字母区");
+  expect(screen.queryByText("还原")).toBeNull();
   expect(save).not.toHaveBeenCalled();
   save.mockResolvedValueOnce("settled");
   get.mockResolvedValue({ active: letters, revision: 2 });
@@ -219,6 +270,7 @@ it.each(["manual", "global"] as const)("%s 保存时切页并隐藏，读回规�
   expect(screen.queryByText(numbers[2])).toBeNull();
   click("快捷键");
   await screen.findByText("当前 Ctrl+Alt+Z");
+  expect(screen.queryByText("还原")).toBeNull();
   expect(screen.getByText("快捷键未完全释放，请重启适窗。")).toBeTruthy();
   expect(trial().value).toBe("alt+Ctrl+Z");
 });

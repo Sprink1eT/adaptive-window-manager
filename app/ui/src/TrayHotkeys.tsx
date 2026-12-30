@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { HotkeyOutcome, HotkeyTarget, TauriIpcClient, TrayHotkeys as Snapshot, TrayKeys as Keys, TrayMode } from "./ipc/real";
 import { TrayIcon } from "./TrayIcon";
 import "./hotkeys.css";
@@ -110,6 +110,12 @@ type Props = {
   change: (value: Keys) => void; save: () => void; stale: boolean; alert: ReactNode;
 };
 function HotkeyEditor({ active, draft, waiting, result, change, save, stale, alert }: Props) {
+  const inputs = useRef<(HTMLInputElement | null)[]>([]);
+  function editField(index: number, value: string) {
+    const next: Keys = [...draft];
+    next[index] = value;
+    change(next);
+  }
   const dirty = draft.some((v, i) => v !== (active?.[i] ?? ""));
   const groupKeys = labels.filter((_, i) => !waiting && usesGroupKey(draft[i])).map(([name]) => name);
   const codes = draft.map(comparableKey);
@@ -142,17 +148,23 @@ function HotkeyEditor({ active, draft, waiting, result, change, save, stale, ale
         const invalid = duplicate && repeated.includes(name);
         return <div key={name} className="key-field">
           <TrayIcon name={icon}/>
-          <div><label htmlFor={"key-" + i}>{name}</label><small id={"was-" + i}>
-            {changed && !waiting ? active ? "当前 " + active[i] : "尚未启用" : hint}</small></div>
-          <input id={"key-" + i} aria-invalid={invalid || undefined}
+          <div>
+            <div className="key-label">
+              <label htmlFor={"key-" + i}>{name}</label>
+              {changed && active && !waiting && !stale && !alert &&
+                <button type="button" aria-label={`还原「${name}」的快捷键草稿`} aria-describedby={"was-" + i}
+                  onClick={() => {
+                    editField(i, active[i]);
+                    inputs.current[i]?.focus();
+                  }}>还原</button>}
+            </div>
+            <small id={"was-" + i}>{changed && !waiting ? active ? "当前 " + active[i] : "尚未启用" : hint}</small>
+          </div>
+          <input id={"key-" + i} ref={node => { inputs.current[i] = node; }} aria-invalid={invalid || undefined}
             aria-describedby={"was-" + i + (invalid ? " key-status" : " key-help") +
               (groupKeys.includes(name) ? " group-key-hint" : "")}
             type="text" autoComplete="off" autoCorrect="off" spellCheck={false} maxLength={78}
-            readOnly={waiting} value={draft[i]} onChange={event => {
-              const next: Keys = [...draft];
-              next[i] = event.target.value;
-              change(next);
-            }}/>
+            readOnly={waiting} value={draft[i]} onChange={event => editField(i, event.target.value)}/>
         </div>;
       })}
     </div>

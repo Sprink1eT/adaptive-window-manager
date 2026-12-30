@@ -22,6 +22,22 @@
 }
 .key-field + .key-field { border-top: 1px solid var(--line); }
 .key-field svg { justify-self: center; }
+.key-label {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  column-gap: var(--space-sm);
+  min-height: 24px;
+}
+.key-label label { min-width: min(5em, 100%); }
+.tray-shell .key-label button {
+  min-height: 24px;
+  padding-inline: var(--space-xs);
+  color: var(--color-tray-accent);
+  font-size: var(--font-size-readout-small);
+  text-underline-offset: 3px;
+}
+.key-label button:is(:hover, :focus-visible) { text-decoration: underline; }
 .key-field input {
   border: 1px solid var(--line);
   border-bottom-color: var(--color-tray-muted);
