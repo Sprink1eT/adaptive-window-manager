@@ -1,0 +1,19 @@
+name: Layout signal probe
+on:
+  push:
+    branches: [codex/598-layout-signals]
+permissions:
+  contents: read
+jobs:
+  compare:
+    if: github.repository == 'Sprink1eT/adaptive-window-manager' && github.event.repository.private == false && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+    runs-on: windows-2025
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - name: Inspect three controlled local layouts in the stock browser
+        shell: pwsh
+        run: ./.github/scripts/layout-signals.ps1
