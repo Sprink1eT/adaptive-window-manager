@@ -745,6 +745,8 @@ static class Check {
             var p=found[0];
             if(p.HasExited||p.SessionId!=Process.GetCurrentProcess().SessionId||
                 !String.Equals(p.MainModule.FileName,target,StringComparison.OrdinalIgnoreCase))return false;
+            // A launcher descendant found by enumeration needs a live handle for .NET to read its eventual exit code.
+            Need(p.Handle!=Z,"product-handle");
             child=p;return true;
         });
         children.Add(child);return child;
