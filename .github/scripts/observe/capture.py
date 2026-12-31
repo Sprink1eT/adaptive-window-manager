@@ -48,6 +48,25 @@ def token(handle):
     finally:
         close(tok)
 
+def peer(handle):
+    # Firefox can launch the actual browser with reduced privileges.
+    # Verify same Windows account, no UIAccess and no upward boundary.
+    current=bind(k,"GetCurrentProcess",P)()
+    need(token(handle)<=token(current),"token")
+    def account(proc):
+        h=P()
+        need(bind(a,"OpenProcessToken",I,P,U,P)(proc,8,C.byref(h)), "user-token")
+        try:
+            buf=C.create_string_buffer(256)
+            size=U()
+            need(bind(a,"GetTokenInformation",I,P,I,P,U,P)(
+                h,1,buf,len(buf),C.byref(size)), "token-user")
+            return buf
+        finally:
+            close(h)
+    x,y=account(handle),account(current)
+    need(bind(a,"EqualSid",I,P,P)(P.from_buffer(x),P.from_buffer(y)),"account")
+
 def instance(handle):
     t=[C.c_uint64() for _ in range(4)]
     need(bind(k,"GetProcessTimes",I,P,P,P,P,P)(handle,*(C.byref(x) for x in t)), "instance")
@@ -169,7 +188,7 @@ if __name__=="__main__":
         hproc=bind(k,"OpenProcess",P,U,I,U)(0x101000,0,pid)
         need(hproc,"process")
         try:
-            need(token(hproc)==token(bind(k,"GetCurrentProcess",P)()),"token")
+            peer(hproc)
             result=sample(hproc,pid,born,stamp,source)
         finally:
             close(hproc)

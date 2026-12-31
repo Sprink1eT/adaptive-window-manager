@@ -6,11 +6,11 @@ permissions:
   contents: read
 jobs:
   observe:
-    if: github.event.created && github.run_attempt == 1 && github.ref == 'refs/heads/codex/688-blind-layout' && github.repository == 'Sprink1eT/adaptive-window-manager' && github.event.repository.private == false && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+    if: github.event.before == 'a7c5f078f279e89d4ed4d427fb2bdc07d02a5842' && github.event.forced == false && github.run_attempt == 1 && github.ref == 'refs/heads/codex/688-blind-layout' && github.repository == 'Sprink1eT/adaptive-window-manager' && github.event.repository.private == false && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
     strategy:
       fail-fast: false
       matrix:
-        series: [chrome, firefox, mixed]
+        series: [firefox]
     runs-on: windows-2025
     timeout-minutes: 5
     steps:

@@ -41,14 +41,15 @@ if (!$IsWindows -or !$env:RUNNER_TEMP -or $env:GITHUB_REPOSITORY -cne 'Sprink1eT
     $env:GITHUB_REF -cne 'refs/heads/codex/688-blind-layout' -or !(Test-InteractiveDesktop)) {
     throw 'Need an isolated hosted desktop'
 }
-$names = switch ($Series) {
-    'mixed' { @('7zFM','notepad','powershell_ise','cmake-gui','pythonw','charmap') }
-    default { $Series }
-}
+# On this image unrelated Firefox processes may already be present. Never
+# observe them. Only a newly created, single-owner job may supply a target.
+if ($Series -cne 'firefox') { throw 'Firefox replay only' }
+$existing = @(Get-Process -Name firefox -ErrorAction Ignore | ForEach-Object Id)
+'BASE688 preexisting={0}' -f $existing.Count
 function Test-Clean {
-    return !(Get-Process -Name $names -ErrorAction SilentlyContinue)
+    $other = @(Get-Process -Name firefox -ErrorAction Ignore | Where-Object { $_.Id -notin $existing })
+    return $other.Count -eq 0
 }
-if (!(Test-Clean)) { throw 'Desktop already in use' }
 $python = (Get-Command python.exe -CommandType Application)[0].Source
 $root = Join-Path $env:RUNNER_TEMP ('lab688-' + [guid]::NewGuid())
 $lock = Join-Path $env:RUNNER_TEMP 'awm-spike-measure.lock'

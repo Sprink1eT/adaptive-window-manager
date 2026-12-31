@@ -42,7 +42,8 @@ def isolated(command, root):
         need(c.token(process)==c.token(bind(k,"GetCurrentProcess",P)()),"token")
         born=c.instance(process)
         need(bind(k,"ResumeThread",U,P)(thread)==1,"resume")
-        yield process,pid,born
+        with browser(job,command[0],born) as target:
+            yield target
     finally:
         try:
             if process:
@@ -66,3 +67,50 @@ def isolated(command, root):
             for handle in (thread,process,job):
                 if handle:
                     c.close(handle)
+
+@contextmanager
+def browser(job,exe,birth):
+    # Obtain the PID from the *private* job, never from an application/process name.
+    # The launcher need not own the browser window.
+    k=c.k
+    end=time.monotonic()+8
+    handle=None
+    try:
+        while time.monotonic()<end:
+            pids=C.create_string_buffer(8+8*256)
+            need(bind(k,"QueryInformationJobObject",I,P,I,P,U,P)(job,3,pids,len(pids),None),
+                 "job-members")
+            count=U.from_buffer(pids,4).value
+            need(0<count<=256,"job-empty")
+            allowed={C.c_size_t.from_buffer(pids,8+8*i).value for i in range(count)}
+            candidates=[]
+            callback=C.WINFUNCTYPE(I,P,P)
+            @callback
+            def visit(h,_):
+                pid=c.owner(h)[0]
+                if pid in allowed and c.visible(h) and not bind(c.u,"GetWindow",P,P,U)(h,4):
+                    candidates.append(pid)
+                return 1
+            need(bind(c.u,"EnumWindows",I,callback,P)(visit,None),"enumeration")
+            if len(candidates)!=1:
+                time.sleep(.15)
+                continue
+            pid=candidates[0]
+            handle=bind(k,"OpenProcess",P,U,I,U)(0x101400,0,pid)
+            need(handle,"owner-process")
+            member=I()
+            need(bind(k,"IsProcessInJob",I,P,P,P)(handle,job,C.byref(member)) and member.value,
+                 "foreign")
+            born=c.instance(handle)
+            need(born>=birth,"generation")
+            name=C.create_unicode_buffer(32768)
+            size=U(len(name))
+            need(bind(k,"QueryFullProcessImageNameW",I,P,U,P,P)(handle,0,name,C.byref(size))
+                 and os.path.samefile(name.value,exe),"image")
+            c.peer(handle)
+            yield handle,pid,born
+            return
+        raise Problem("no-single-window")
+    finally:
+        if handle:
+            c.close(handle)

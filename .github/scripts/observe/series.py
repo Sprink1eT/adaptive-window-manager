@@ -67,7 +67,7 @@ def prepare(app,n,width,folder):
         (profile/"user.js").write_text("".join(
             'user_pref("'+key+'", '+json.dumps(value)+');\n' for key,value in prefs.items()),
             encoding="ascii")
-        return [exe,"-no-remote","-offline","-profile",str(profile),"-width",str(width),
+        return [exe,"-no-remote","-new-instance","-wait-for-browser","-offline","-profile",str(profile),"-width",str(width),
                 "-height","620"]+["about:blank"]*n
     if app=="seven":
         data=folder/"items"
@@ -128,6 +128,7 @@ def main(batch,root,binary):
             with isolated(cmd,folder) as (handle,pid,born):
                 stamp=c.await_window(handle,pid,min(deadline,time.monotonic()+8))
                 obs["frame"]=stamp[4:9]
+                obs["elevation"]=c.token(handle)
                 for source in ("win","control","raw"):
                     if time.monotonic()>deadline-1:
                         obs[source]={"error":"budget"}
