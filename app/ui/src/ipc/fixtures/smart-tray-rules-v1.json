@@ -1,0 +1,44 @@
+{
+  "contract_version": "1.0.0",
+  "status": "contract_defined_not_registered",
+  "caller": "main",
+  "command": "open_smart_tray_rules",
+  "request": {},
+  "cases": [
+    {"source":"disable_last_enabled","response":{"outcome":"disabled"},"readback":"disabled"},
+    {"source":"disable_keeps_global_skip","response":{"outcome":"disabled"},"readback":"global"},
+    {"source":"confirm_reenable","response":{"outcome":"enabled"},"readback":"listed"},
+    {"source":"confirm_held_rule","response":{"outcome":"enabled"},"readback":"global"},
+    {"source":"confirm_while_paused","response":{"outcome":"enabled"},"readback":"paused"},
+    {"source":"confirm_remove_last_without_global","response":{"outcome":"removed"},"readback":"manual"},
+    {"source":"remove_with_global_skip_until_exit","response":{"outcome":"removed"},"readback":"global"},
+    {"source":"disable_save_failed","response":{"outcome":"session_only"}},
+    {"source":"remove_save_failed","response":{"outcome":"session_only"}},
+    {"source":"menu_dismissed","response":{"outcome":"cancelled"}},
+    {"source":"decline_reenable","response":{"outcome":"cancelled"}},
+    {"source":"close_removal_prompt","response":{"outcome":"cancelled"}},
+    {"source":"manual","response":{"outcome":"empty"}},
+    {"source":"only_private_or_ambiguous_rules","response":{"outcome":"empty"}},
+    {"source":"another_operation_pending","response":{"outcome":"conflict"}},
+    {"source":"native_panel_replaced_rule_same_mode","response":{"outcome":"conflict"}},
+    {"source":"privacy_changed_after_selection","response":{"outcome":"conflict"}},
+    {"source":"pause_during_observer_start","response":{"outcome":"conflict"}},
+    {"source":"persistent_exclusion_before_reenable","response":{"outcome":"conflict"}},
+    {"source":"hotkeys_lost_before_reenable","response":{"outcome":"conflict"}},
+    {"source":"reenable_save_failed","response":{"outcome":"unavailable"}},
+    {"source":"privacy_unverifiable","response":{"outcome":"unavailable"}},
+    {"source":"menu_failed","response":{"outcome":"unavailable"}},
+    {"source":"document_replaced","response":{"outcome":"unavailable"}},
+    {"source":"disconnected","response":{"outcome":"unavailable"}}
+  ],
+  "invalid_requests": [
+    null, [], true, 0, "", {"key":"x"}, {"name":"x"}, {"path":"x"}, {"index":0},
+    {"action":"remove"}, {"enabled":true}, {"confirmed":true}, {"revision":1}, {"target":{}}
+  ],
+  "invalid_responses": [
+    null, [], {}, {"outcome":true}, {"outcome":"settled"}, {"outcome":"accepted"},
+    {"outcome":"removed","key":"x"}, {"outcome":"enabled","name":"x"},
+    {"outcome":"disabled","items":[]}, {"outcome":"empty","count":0},
+    {"outcome":"session_only","reason":"disk"}, {"outcome":"unavailable","target":{}}
+  ]
+}
