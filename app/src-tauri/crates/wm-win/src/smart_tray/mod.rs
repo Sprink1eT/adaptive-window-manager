@@ -1,6 +1,8 @@
 //! 主程序与旧体验入口共用一个智能托盘。启动时由 UI 线程核验 PMv2、持有单实例锁。
 mod activation;
 #[cfg(windows)]
+mod diag;
+#[cfg(windows)]
 pub use activation::PageActivation;
 #[cfg(windows)]
 mod engine;

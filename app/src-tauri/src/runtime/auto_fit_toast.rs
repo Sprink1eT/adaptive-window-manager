@@ -49,6 +49,9 @@ pub(crate) enum BindingCheck {
     Reject(Option<AutoFitToastSnapshot>),
 }
 
+/// 最多保留的历史终态墓碑数；`latest_id` 与 `undo_failed` 保留态永不淘汰。
+pub(crate) const MAX_RETAINED_TOAST_RECORDS: usize = 128;
+
 /// M3a 会话服务：一个后端进程生命周期内唯一（sessionId 不复用）。
 pub(crate) struct AutoFitToastService {
     pub(super) session_id: String,
@@ -154,8 +157,31 @@ impl AutoFitToastService {
             },
         );
         self.latest_id = Some(toast_id);
+        self.prune_terminal_records();
         self.arm_toast_hide_fallback(now_ms, effects);
         self.latest().expect("刚签发必有最新轮")
+    }
+
+    /// 淘汰最旧的终态墓碑，避免长期运行内存无界增长；保留最新一轮与全部 `undo_failed`。
+    fn prune_terminal_records(&mut self) {
+        if self.records.len() <= MAX_RETAINED_TOAST_RECORDS {
+            return;
+        }
+        let excess = self.records.len() - MAX_RETAINED_TOAST_RECORDS;
+        let latest_id = self.latest_id.as_deref();
+        let mut evictable: Vec<(u64, String)> = self
+            .records
+            .iter()
+            .filter(|(id, record)| {
+                Some(id.as_str()) != latest_id
+                    && record.snapshot.phase != AutoFitToastPhase::UndoFailed
+            })
+            .map(|(id, record)| (record.snapshot.toast_seq, id.clone()))
+            .collect();
+        evictable.sort_unstable_by_key(|(seq, _)| *seq);
+        for (_, id) in evictable.into_iter().take(excess) {
+            self.records.remove(&id);
+        }
     }
 
     /// 最新一轮快照（签发过含终态墓碑；从未签发为 None）。
@@ -339,4 +365,20 @@ fn toast_deadlines_near_clock_limit_do_not_wrap() {
     released.validate().unwrap();
     snapshot.issued_at_ms += 1;
     assert!(snapshot.validate().is_err());
+}
+
+#[test]
+fn tombstone_records_are_bounded_without_evicting_latest_or_failed() {
+    let mut service = AutoFitToastService::new("session".into(), 0);
+    let mut effects = ToastEffects::default();
+    let failed = service.issue(1, 1, None, 10, &mut effects);
+    service.enter_undo_failed(&failed.toast_id, Some("access_denied"), 20, &mut effects);
+    for seq in 2..=(MAX_RETAINED_TOAST_RECORDS as u64 + 20) {
+        service.issue(seq, 1, None, seq * 100, &mut effects);
+    }
+    assert!(service.records.len() <= MAX_RETAINED_TOAST_RECORDS);
+    assert!(service.records.contains_key(&failed.toast_id));
+    let latest_id = service.latest_id.as_deref().unwrap();
+    assert!(service.records.contains_key(latest_id));
+    assert!(!service.records.contains_key("toast-2"));
 }

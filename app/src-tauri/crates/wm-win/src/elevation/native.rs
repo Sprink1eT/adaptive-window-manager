@@ -1,3 +1,5 @@
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+
 use super::{ElevationApi, ElevationQueryError, OpenedProcess};
 use windows::core::Error;
 use windows::Win32::Foundation::{
@@ -14,15 +16,6 @@ use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
 use wm_core::elevation::{IntegrityLevel, ProcessPrivilege};
 
 pub(super) struct Win32Elevation;
-
-/// 令牌句柄守卫：所有打开的令牌都经它关闭，杜绝句柄泄漏。
-struct TokenHandle(HANDLE);
-
-impl Drop for TokenHandle {
-    fn drop(&mut self) {
-        let _ = unsafe { CloseHandle(self.0) };
-    }
-}
 
 impl ElevationApi for Win32Elevation {
     fn self_privilege_raw(&self) -> Result<ProcessPrivilege, ElevationQueryError> {
@@ -83,8 +76,9 @@ fn privilege_of_process(process: HANDLE) -> Result<ProcessPrivilege, ElevationQu
         OpenProcessToken(process, TOKEN_QUERY, &mut token)
     }
     .map_err(|error| query_error("OpenProcessToken", error))?;
-    // 令牌句柄由守卫持有到读完两项信息，函数返回时自动关闭。
-    let _guard = TokenHandle(token);
+    // 令牌句柄由 OwnedHandle 持有到读完两项信息，函数返回时自动关闭。
+    let _guard = unsafe { OwnedHandle::from_raw_handle(token.0) };
+    let token = HANDLE(_guard.as_raw_handle());
     Ok(ProcessPrivilege {
         integrity: integrity_level(token)?,
         ui_access: ui_access(token)?,

@@ -6,12 +6,11 @@ use super::{
     trials::ApprovedTrial,
 };
 use crate::{
-    process_privacy::{query_window_process_name, ProcessNameQuery},
     window_actions::{
         monotonic_ms, probe_identity_gate, snapshot_has_trusted_dwm_frame, snapshot_monitor_info,
         write_snapshot_rect_no_restore,
     },
-    window_observation::{memory_app_key, ObservedWindow, WindowObservationRuntime},
+    window_observation::{memory_app_key_and_name, ObservedWindow, WindowObservationRuntime},
     window_snapshot::{read_window_snapshot, WindowFrame, WindowIdentity, WindowSnapshot},
     window_write::{WindowWriteLogEntry, WindowWriteLogger, WriteOutcome},
 };
@@ -50,6 +49,15 @@ pub fn foreground() -> usize {
 }
 
 pub fn current(raw: usize, root: &Path, auto: bool) -> Result<Target, &'static str> {
+    let private = exclusions(root)?;
+    current_with_exclusions(raw, &private, auto)
+}
+
+fn current_with_exclusions(
+    raw: usize,
+    private: &[String],
+    auto: bool,
+) -> Result<Target, &'static str> {
     let hwnd = HWND(raw as _);
     if raw != 0 && unsafe { IsZoomed(hwnd) }.as_bool() {
         return Err("窗口已最大化，先还原为普通窗口再试。");
@@ -85,7 +93,6 @@ pub fn current(raw: usize, root: &Path, auto: bool) -> Result<Target, &'static s
     {
         return Err(INVALID);
     }
-    let private = exclusions(root)?;
     let snap = read_window_snapshot(hwnd).map_err(|_| INVALID)?;
     let WindowFrame::Current(bounds) = snap.frame else {
         return Err(INVALID);
@@ -93,13 +100,7 @@ pub fn current(raw: usize, root: &Path, auto: bool) -> Result<Target, &'static s
     if !snapshot_has_trusted_dwm_frame(&snap) {
         return Err(INVALID);
     }
-    let key = memory_app_key(&snap, &private).ok_or(INVALID)?;
-    let ProcessNameQuery::Resolved {
-        executable_name: name,
-    } = query_window_process_name(hwnd, &snap.identity)
-    else {
-        return Err(INVALID);
-    };
+    let (key, name) = memory_app_key_and_name(&snap, private).ok_or(INVALID)?;
     let screen = snapshot_monitor_info(&snap).map_err(|_| INVALID)?;
     let layout = Layout {
         key: key.as_str().to_owned(),
@@ -114,7 +115,7 @@ pub fn current(raw: usize, root: &Path, auto: bool) -> Result<Target, &'static s
         return Err("请让窗口完整位于同一块屏幕的工作区内。");
     }
     if auto {
-        let probe = probe_identity_gate(&snap.identity, &private).map_err(|_| STALE)?;
+        let probe = probe_identity_gate(&snap.identity, private).map_err(|_| STALE)?;
         if probe.app_key.as_ref().map(|k| k.as_str()) != Some(key.as_str())
             || probe.rect != Some(bounds.visible)
             || probe.work_area != Some(screen.work_area)
@@ -210,7 +211,23 @@ impl Gate<'_> {
 }
 
 impl WindowWriteLogger for Gate<'_> {
-    fn record_window_write(&self, _: &WindowWriteLogEntry) {}
+    fn record_window_write(&self, entry: &WindowWriteLogEntry) {
+        let format_rect = |rect: Option<Rect>| match rect {
+            Some(r) => format!("{},{},{},{}", r.x, r.y, r.width, r.height),
+            None => "none".to_owned(),
+        };
+        super::diag::log(
+            self.permit.root,
+            &format!(
+                "smart_tray write window={} target={} actual={} outcome={} reason={}",
+                entry.window_log_id,
+                format_rect(Some(entry.target)),
+                format_rect(entry.actual),
+                entry.outcome.outcome_kind(),
+                entry.outcome.reason_code()
+            ),
+        );
+    }
     fn before_position_attempt(&self, id: &WindowIdentity) -> bool {
         let p = self.permit;
         if self.sent.get()
@@ -342,13 +359,16 @@ impl Permit<'_> {
         });
         let uncertain = || early.map_or(Effect::Uncertain, Effect::Pending);
         thread::sleep(Duration::from_millis(100));
-        let Ok(after) = current(before.raw, self.root, false) else {
+        let Ok(private) = exclusions(self.root) else {
+            return uncertain();
+        };
+        let Ok(after) = current_with_exclusions(before.raw, &private, false) else {
             return uncertain();
         };
         thread::sleep(Duration::from_millis(65));
         if after.snap.identity != before.snap.identity
             || !after.layout.same_context(&before.layout)
-            || current(before.raw, self.root, false).as_ref() != Ok(&after)
+            || current_with_exclusions(before.raw, &private, false).as_ref() != Ok(&after)
         {
             return uncertain();
         }
@@ -362,7 +382,7 @@ impl Permit<'_> {
         // 不把用户在写后开始输入当成失败。
         let confirmed = gate.verify_instance(
             || {
-                current(before.raw, self.root, false).as_ref() == Ok(&after)
+                current_with_exclusions(before.raw, &private, false).as_ref() == Ok(&after)
                     && (!menu || minimum::display_matches(&after))
             },
             || {
@@ -422,8 +442,9 @@ pub(super) fn verified_choices(root: &Path) -> Result<Vec<Target>, &'static str>
     {
         return Err("unavailable");
     }
+    let private = exclusions(root)?;
     Ok(handles
         .into_iter()
-        .filter_map(|raw| current(raw, root, false).ok())
+        .filter_map(|raw| current_with_exclusions(raw, &private, false).ok())
         .collect())
 }

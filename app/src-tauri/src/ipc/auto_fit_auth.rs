@@ -67,13 +67,15 @@ pub fn logical_fitted_size(
     physical_height: i32,
     dpi: Option<i32>,
 ) -> Option<FittedSize> {
-    let dpi = dpi.filter(|value| *value > 0)? as i64;
+    let dpi = u32::try_from(dpi?).ok().filter(|value| *value > 0)?;
     if physical_width <= 0 || physical_height <= 0 {
         return None;
     }
     let to_logical = |physical: i32| -> u64 {
-        let logical = (i64::from(physical) * 96 + dpi / 2) / dpi;
-        u64::try_from(logical.max(1)).unwrap_or(1)
+        u64::try_from(wm_core::layout::window_comfort::px_to_logical(
+            physical, dpi,
+        ))
+        .unwrap_or(1)
     };
     Some(FittedSize {
         width: to_logical(physical_width),

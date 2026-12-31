@@ -8,7 +8,6 @@ use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{
     COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
 };
-use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -228,7 +227,6 @@ impl Hint {
         };
         let (count, painted) = PAINT.get();
         let mut bounds = RECT::default();
-        let mut cloak = 0u32;
         unsafe {
             ready(true, count, painted)
                 && IsWindowVisible(hwnd).as_bool()
@@ -243,14 +241,7 @@ impl Hint {
                         right: r.x + r.width,
                         bottom: r.y + r.height,
                     }
-                && DwmGetWindowAttribute(
-                    hwnd,
-                    DWMWA_CLOAKED,
-                    std::ptr::from_mut(&mut cloak).cast(),
-                    4,
-                )
-                .is_ok()
-                && cloak == 0
+                && crate::window_cloaked(hwnd) == Some(false)
         }
     }
 

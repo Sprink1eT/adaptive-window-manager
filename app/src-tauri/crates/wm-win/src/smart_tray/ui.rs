@@ -424,6 +424,13 @@ fn generation() -> Option<u64> {
 }
 
 unsafe extern "system" fn proc(hwnd: HWND, event: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        proc_inner(hwnd, event, w, l)
+    }))
+    .unwrap_or(LRESULT(0))
+}
+
+unsafe fn proc_inner(hwnd: HWND, event: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     let ready = !STOPPING.get() && !QUESTION.get() && !REQUEST.get() && !FIT_PENDING.get();
     paint::motion::on_surface_event(hwnd, event, w);
     match event {

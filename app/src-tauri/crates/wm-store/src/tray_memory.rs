@@ -1,8 +1,9 @@
 //! 智能托盘的长期选择。一次性许可、临时跳过和观察结果不进入此表。
 //! 与原有单应用规则分开，读取失败时调用方必须停止自动适配，不能按空名单继续。
 use crate::{SettingsStore, StoreError};
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
+use std::path::Path;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -146,6 +147,17 @@ fn read(conn: &Connection) -> Result<TrayMemory, StoreError> {
         grant: row.grant,
         skipped: row.skipped,
     })
+}
+
+/// 只读读取智能托盘的长期选择，绝不建库、启用 WAL 或触发迁移。
+pub fn read_tray_memory_readonly(path: &Path) -> Result<TrayMemory, StoreError> {
+    if !path.try_exists()? {
+        return Ok(TrayMemory::default());
+    }
+    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    conn.busy_timeout(std::time::Duration::from_millis(100))?;
+    crate::schema::check_supported_version(&conn)?;
+    read(&conn)
 }
 
 impl SettingsStore {

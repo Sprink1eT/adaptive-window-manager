@@ -1,6 +1,8 @@
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+
 use super::{api_error, Edges, Owner, SnapshotApi, SnapshotError, WindowPlacement};
 use windows::Win32::Foundation::{
-    CloseHandle, GetLastError, SetLastError, ERROR_SUCCESS, FILETIME, HANDLE, HWND, RECT,
+    GetLastError, SetLastError, ERROR_SUCCESS, FILETIME, HANDLE, HWND, RECT,
 };
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows::Win32::System::Threading::{
@@ -15,15 +17,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 pub(super) struct Win32;
-
-struct ProcessHandle(HANDLE);
-
-impl Drop for ProcessHandle {
-    fn drop(&mut self) {
-        // 仅管理 OpenProcess 返回的自有句柄，窗口句柄由系统及其创建线程管理。
-        let _ = unsafe { CloseHandle(self.0) };
-    }
-}
 
 fn edges(rect: RECT) -> Edges {
     [rect.left, rect.top, rect.right, rect.bottom]
@@ -66,18 +59,28 @@ impl SnapshotApi for Win32 {
     }
 
     fn process_creation_time(&self, pid: u32) -> Result<u64, SnapshotError> {
-        let process = ProcessHandle(
-            unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }
-                .map_err(|error| api_error("OpenProcess", error.code().0))?,
-        );
+        let process = unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+                .map_err(|error| api_error("OpenProcess", error.code().0))?;
+            // 仅管理 OpenProcess 返回的自有句柄，窗口句柄由系统及其创建线程管理。
+            OwnedHandle::from_raw_handle(handle.0)
+        };
         let (mut creation, mut exit, mut kernel, mut user) = (
             FILETIME::default(),
             FILETIME::default(),
             FILETIME::default(),
             FILETIME::default(),
         );
-        unsafe { GetProcessTimes(process.0, &mut creation, &mut exit, &mut kernel, &mut user) }
-            .map_err(|error| api_error("GetProcessTimes", error.code().0))?;
+        unsafe {
+            GetProcessTimes(
+                HANDLE(process.as_raw_handle()),
+                &mut creation,
+                &mut exit,
+                &mut kernel,
+                &mut user,
+            )
+        }
+        .map_err(|error| api_error("GetProcessTimes", error.code().0))?;
         Ok((u64::from(creation.dwHighDateTime) << 32) | u64::from(creation.dwLowDateTime))
     }
 

@@ -315,4 +315,7 @@ mod tests_app_identity;
 mod tests_launch;
 
 mod foreground;
-pub use foreground::{memory_app_key, permits_window_trial, ForegroundSource, SelectionPolicy};
+pub use foreground::{
+    memory_app_key, memory_app_key_and_name, permits_window_trial, ForegroundSource,
+    SelectionPolicy,
+};

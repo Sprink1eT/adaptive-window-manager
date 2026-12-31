@@ -4,7 +4,6 @@ use crate::window_snapshot::{
     read_window_snapshot, verify_window_identity, SnapshotError, WindowIdentity, WindowSnapshot,
 };
 use windows::Win32::Foundation::{SetLastError, ERROR_SUCCESS, HWND};
-use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::UI::WindowsAndMessaging::{
     IsWindowVisible, SetWindowPos, ShowWindow, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER,
     SW_RESTORE,
@@ -34,16 +33,7 @@ impl WriteApi for Win32Write {
         // cloaked 表示窗口在其它虚拟桌面或被 DWM 后台隐藏，样式上仍是可见；
         // 查不到（查询本身失败）时按未隐藏处理，身份刚复核过，后续读写
         // 失败会在结果里暴露，不因一次查询失败就误判跳过正常窗口。
-        let mut cloaked: u32 = 0;
-        let result = unsafe {
-            DwmGetWindowAttribute(
-                hwnd,
-                DWMWA_CLOAKED,
-                std::ptr::from_mut(&mut cloaked).cast(),
-                std::mem::size_of::<u32>() as u32,
-            )
-        };
-        result.is_ok() && cloaked != 0
+        crate::window_cloaked(hwnd).unwrap_or(false)
     }
 
     fn show_restore(&self, hwnd: HWND) {

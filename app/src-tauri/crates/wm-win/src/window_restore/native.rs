@@ -9,7 +9,6 @@ use crate::window_write::{
     WriteOutcome,
 };
 use windows::Win32::Foundation::{SetLastError, ERROR_SUCCESS, HWND};
-use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::UI::WindowsAndMessaging::{
     IsWindowVisible, SetWindowPlacement, WINDOWPLACEMENT, WINDOWPLACEMENT_FLAGS,
 };
@@ -40,16 +39,7 @@ impl RestoreApi for Win32Restore {
 
     fn is_cloaked(&self, hwnd: HWND) -> bool {
         // 与写入路径同一语义：查询失败按未隐藏，后续读写失败会在结果里暴露。
-        let mut cloaked: u32 = 0;
-        let result = unsafe {
-            DwmGetWindowAttribute(
-                hwnd,
-                DWMWA_CLOAKED,
-                std::ptr::from_mut(&mut cloaked).cast(),
-                std::mem::size_of::<u32>() as u32,
-            )
-        };
-        result.is_ok() && cloaked != 0
+        crate::window_cloaked(hwnd).unwrap_or(false)
     }
 
     fn write_rect(

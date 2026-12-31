@@ -23,19 +23,48 @@ impl Memory {
             held: HashSet::new(),
         };
 
-        let Ok(store) = SettingsStore::open(&default_db_path(root)) else {
+        if !hosted {
+            match wm_store::read_tray_memory_readonly(&default_db_path(root)) {
+                Ok(snapshot) => {
+                    result.snapshot = snapshot;
+                    result.blocked = false;
+                }
+                Err(error) => {
+                    super::super::diag::log(
+                        root,
+                        &format!("smart_tray memory load failed stage=readonly error={error:?}"),
+                    );
+                }
+            }
             return result;
+        }
+        let store = match SettingsStore::open(&default_db_path(root)) {
+            Ok(store) => store,
+            Err(error) => {
+                super::super::diag::log(
+                    root,
+                    &format!("smart_tray memory load failed stage=open error={error:?}"),
+                );
+                return result;
+            }
         };
-        let Ok(snapshot) = store.get_tray_memory() else {
-            return result;
+        let snapshot = match store.get_tray_memory() {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                super::super::diag::log(
+                    root,
+                    &format!("smart_tray memory load failed stage=read error={error:?}"),
+                );
+                return result;
+            }
         };
-        if hosted && snapshot.grant() != TrayGrant::Off {
+        if snapshot.grant() != TrayGrant::Off {
             result
                 .held
                 .extend(rules.iter().filter(|r| r.enabled).map(|r| r.key.clone()));
         }
         result.snapshot = snapshot;
-        result.store = hosted.then_some(store);
+        result.store = Some(store);
         result.blocked = false;
         result
     }

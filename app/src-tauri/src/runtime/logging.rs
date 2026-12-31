@@ -5,8 +5,6 @@
 //! 完整路径、原始 HWND/PID 或密钥。事件发射前先做版本与形状双校验，
 //! 违规只记匿名字段/原因、绝不发射（77 契约的发射点约定）。
 
-use std::io::Write;
-use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -36,34 +34,23 @@ pub trait UndoEventEmitter: Send + Sync {
 
 /// 写 `%LOCALAPPDATA%\AdaptiveWM\logs\adaptive-wm.log` 的生产日志器。
 pub struct FileRuntimeLogger {
-    path: Option<PathBuf>,
+    sink: Mutex<crate::LogSink>,
 }
 
 impl FileRuntimeLogger {
     pub fn new(local_app_data: &std::path::Path) -> Self {
         let mut path = wm_core::log_dir(local_app_data);
         path.push("adaptive-wm.log");
-        Self { path: Some(path) }
+        Self {
+            sink: Mutex::new(crate::LogSink::new(path)),
+        }
     }
 }
 
 impl RuntimeLogger for FileRuntimeLogger {
     fn log(&self, message: &str) {
-        let Some(path) = &self.path else { return };
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let seconds = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        if let Ok(mut file) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
-        {
-            let _ = writeln!(file, "[{seconds}] {message}");
-        }
+        let mut sink = self.sink.lock().unwrap_or_else(|e| e.into_inner());
+        sink.write_line(message);
     }
 }
 

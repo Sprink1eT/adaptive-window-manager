@@ -1,16 +1,10 @@
 //! Win32 只读后端：复用既有快照/隐私/提权/工作区模块，补应用键、
 //! 输入时间戳与 GUI 线程信号。完整路径与包应用身份只活在本文件局部变量内，
 //! 转成不透明键后丢弃。
-use std::cell::RefCell;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 
-use windows::core::PWSTR;
-use windows::Win32::Foundation::{
-    CloseHandle, SetLastError, BOOL, ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, HANDLE, HWND, LPARAM,
-};
-use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
-use windows::Win32::System::Threading::{
-    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-};
+use windows::Win32::Foundation::{SetLastError, BOOL, ERROR_SUCCESS, HANDLE, HWND, LPARAM};
+use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetAncestor, GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId,
@@ -44,15 +38,6 @@ extern "system" {
 const APPMODEL_ERROR_NO_APPLICATION: u32 = 15703;
 
 pub(super) struct NativeObservationApi;
-
-/// 进程句柄守卫：所有 `OpenProcess` 成功句柄都经它关闭，杜绝泄漏。
-struct ProcessHandle(HANDLE);
-
-impl Drop for ProcessHandle {
-    fn drop(&mut self) {
-        let _ = unsafe { CloseHandle(self.0) };
-    }
-}
 
 impl ObservationApi for NativeObservationApi {
     fn independent_top_level(&self, hwnd: HWND, identity: &WindowIdentity) -> Option<bool> {
@@ -111,16 +96,7 @@ impl ObservationApi for NativeObservationApi {
     }
 
     fn is_cloaked(&self, hwnd: HWND) -> Option<bool> {
-        let mut cloaked: u32 = 0;
-        let result = unsafe {
-            DwmGetWindowAttribute(
-                hwnd,
-                DWMWA_CLOAKED,
-                std::ptr::from_mut(&mut cloaked).cast(),
-                std::mem::size_of::<u32>() as u32,
-            )
-        };
-        result.ok().map(|()| cloaked != 0)
+        crate::window_cloaked(hwnd)
     }
 
     fn work_area(&self, hwnd: HWND, identity: &WindowIdentity) -> Option<Rect> {
@@ -169,22 +145,23 @@ impl ObservationApi for NativeObservationApi {
     }
 
     fn top_level_windows(&self) -> Vec<HWND> {
-        thread_local! {
-            static COLLECTED: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
-        }
-        unsafe extern "system" fn collect(hwnd: HWND, _lparam: LPARAM) -> BOOL {
-            COLLECTED.with(|list| list.borrow_mut().push(hwnd.0 as usize));
+        unsafe extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> BOOL {
+            let list = unsafe { &mut *(lparam.0 as *mut Vec<usize>) };
+            list.push(hwnd.0 as usize);
             BOOL(1)
         }
+        let mut raw_handles: Vec<usize> = Vec::new();
         let callback: WNDENUMPROC = Some(collect);
-        COLLECTED.with(|list| list.borrow_mut().clear());
-        let _ = unsafe { EnumWindows(callback, LPARAM(0)) };
-        COLLECTED.with(|list| {
-            list.borrow_mut()
-                .drain(..)
-                .map(|raw| HWND(raw as *mut std::ffi::c_void))
-                .collect()
-        })
+        let _ = unsafe {
+            EnumWindows(
+                callback,
+                LPARAM(std::ptr::from_mut(&mut raw_handles) as isize),
+            )
+        };
+        raw_handles
+            .into_iter()
+            .map(|raw| HWND(raw as *mut std::ffi::c_void))
+            .collect()
     }
 }
 
@@ -202,9 +179,24 @@ fn gui_thread_info(hwnd: HWND) -> Option<GUITHREADINFO> {
     Some(info)
 }
 
-/// 同一进程句柄上读完整路径与包应用身份并当场转键（仅 `app_key` 内部使用）。
+/// 在同一次 `OpenProcess` 调用内同时得出不透明应用键与小写程序名，前后各复核身份。
+pub(super) fn read_window_app_key_and_name(
+    hwnd: HWND,
+    identity: &WindowIdentity,
+) -> Option<(AppKey, String)> {
+    verify_window_identity(hwnd, identity).ok()?;
+    let pair = read_process_app_identity(identity.pid())?;
+    verify_window_identity(hwnd, identity).ok()?;
+    Some(pair)
+}
+
+/// 同一进程句柄上读完整路径与包应用身份并当场转键（仅本模块内部使用）。
 /// 包身份查询失败（除「无应用身份」外）一律失败关闭，绝不退回路径猜测。
 fn read_process_app_key(pid: u32) -> Option<AppKey> {
+    read_process_app_identity(pid).map(|(key, _)| key)
+}
+
+fn read_process_app_identity(pid: u32) -> Option<(AppKey, String)> {
     if pid == 0 {
         return None;
     }
@@ -213,8 +205,9 @@ fn read_process_app_key(pid: u32) -> Option<AppKey> {
         OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
     }
     .ok()?;
-    let _guard = ProcessHandle(handle);
-    let image_path = query_full_image_name(handle)?;
+    let _guard = unsafe { OwnedHandle::from_raw_handle(handle.0) };
+    let handle = HANDLE(_guard.as_raw_handle());
+    let image_path = crate::win32_common::query_process_image_name(handle).ok()?;
     let aumid = query_app_user_model_id(handle)?;
     let reading = match &aumid {
         Some(aumid) => ProcessAppReading::Packaged {
@@ -225,7 +218,9 @@ fn read_process_app_key(pid: u32) -> Option<AppKey> {
             image_path: &image_path,
         },
     };
-    app_key_from_reading(reading)
+    let key = app_key_from_reading(reading)?;
+    let name = crate::process_privacy::extract_lowercase_basename(&image_path)?;
+    Some((key, name))
 }
 
 /// 包应用身份：`Some(Some)` 有身份，`Some(None)` 确认没有，`None` 查询失败。
@@ -246,29 +241,5 @@ fn query_app_user_model_id(process: HANDLE) -> Option<Option<String>> {
         }
         APPMODEL_ERROR_NO_APPLICATION => Some(None),
         _ => None,
-    }
-}
-
-fn query_full_image_name(process: HANDLE) -> Option<String> {
-    let mut capacity: usize = 260;
-    loop {
-        let mut buffer = vec![0u16; capacity];
-        let mut size = capacity as u32;
-        let result = unsafe {
-            SetLastError(ERROR_SUCCESS);
-            QueryFullProcessImageNameW(
-                process,
-                PROCESS_NAME_WIN32,
-                PWSTR(buffer.as_mut_ptr()),
-                &mut size,
-            )
-        };
-        let Err(error) = result else {
-            return Some(String::from_utf16_lossy(&buffer[..size as usize]));
-        };
-        if crate::win32_error_code(error) != ERROR_INSUFFICIENT_BUFFER.0 || capacity >= 32_768 {
-            return None;
-        }
-        capacity = capacity.saturating_mul(2).min(32_768);
     }
 }

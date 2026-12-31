@@ -202,7 +202,7 @@ pub fn evaluate_window_comfort(input: &ComfortInput) -> Result<ComfortResult, Co
 }
 
 /// 物理像素折算为逻辑 DIPs（四舍五入，正数至少为 1）。
-pub(crate) fn px_to_logical(px: i32, dpi: u32) -> i32 {
+pub fn px_to_logical(px: i32, dpi: u32) -> i32 {
     if px <= 0 {
         return 0;
     }

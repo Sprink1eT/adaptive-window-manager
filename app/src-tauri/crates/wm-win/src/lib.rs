@@ -5,6 +5,24 @@
 
 #[cfg(windows)]
 mod single_instance;
+#[cfg(windows)]
+mod win32_common;
+
+/// 查询 DWM `DWMWA_CLOAKED` 状态：查询失败返回 `None`，由各调用方显式决定
+/// fail-closed 或 fail-open 策略，避免各模块重复实现且语义漂移。
+#[cfg(windows)]
+pub(crate) fn window_cloaked(hwnd: windows::Win32::Foundation::HWND) -> Option<bool> {
+    let mut cloaked: u32 = 0;
+    let result = unsafe {
+        windows::Win32::Graphics::Dwm::DwmGetWindowAttribute(
+            hwnd,
+            windows::Win32::Graphics::Dwm::DWMWA_CLOAKED,
+            std::ptr::from_mut(&mut cloaked).cast(),
+            std::mem::size_of::<u32>() as u32,
+        )
+    };
+    result.ok().map(|()| cloaked != 0)
+}
 
 /// 绑定已在失败时捕获错误。只解包 Win32 来源的 HRESULT，其余保留原码（含无码的 0）。
 #[cfg(windows)]

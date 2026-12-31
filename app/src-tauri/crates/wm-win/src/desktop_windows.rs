@@ -5,7 +5,6 @@
 //! 避免把不可读窗口误判为“桌面空闲”而错摆新窗。
 
 use windows::Win32::Foundation::{SetLastError, BOOL, ERROR_SUCCESS, HWND, LPARAM};
-use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetDesktopWindow, GetShellWindow, GetWindowThreadProcessId,
     IsWindow, IsWindowVisible,
@@ -219,16 +218,7 @@ impl DesktopWindowApi for Win32DesktopWindowApi {
     }
 
     fn is_cloaked(&self, hwnd: HWND) -> Option<bool> {
-        let mut cloaked: u32 = 0;
-        let status = unsafe {
-            DwmGetWindowAttribute(
-                hwnd,
-                DWMWA_CLOAKED,
-                std::ptr::from_mut(&mut cloaked).cast(),
-                std::mem::size_of::<u32>() as u32,
-            )
-        };
-        status.ok().map(|()| cloaked != 0)
+        crate::window_cloaked(hwnd)
     }
 
     fn is_window(&self, hwnd: HWND) -> bool {

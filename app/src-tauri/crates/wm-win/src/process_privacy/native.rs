@@ -1,24 +1,13 @@
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+
 use super::{extract_lowercase_basename, PrivacyApi, ProcessNameQuery};
 use crate::window_snapshot::{verify_window_identity, SnapshotError, WindowIdentity};
-use windows::core::PWSTR;
 use windows::Win32::Foundation::{
-    CloseHandle, SetLastError, ERROR_ACCESS_DENIED, ERROR_INSUFFICIENT_BUFFER,
-    ERROR_INVALID_PARAMETER, ERROR_SUCCESS, HANDLE, HWND,
+    SetLastError, ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, ERROR_SUCCESS, HANDLE, HWND,
 };
-use windows::Win32::System::Threading::{
-    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-};
+use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
 
 pub(super) struct Win32Privacy;
-
-/// 进程句柄守卫：所有打开的句柄都经它关闭，杜绝泄漏。
-struct ProcessHandle(HANDLE);
-
-impl Drop for ProcessHandle {
-    fn drop(&mut self) {
-        let _ = unsafe { CloseHandle(self.0) };
-    }
-}
 
 impl PrivacyApi for Win32Privacy {
     fn verify_identity(&self, hwnd: HWND, identity: &WindowIdentity) -> Result<(), SnapshotError> {
@@ -42,8 +31,8 @@ fn query_basename(pid: u32) -> ProcessNameQuery {
         Ok(handle) => handle,
         Err(error) => return map_open_error(crate::win32_error_code(error)),
     };
-    let _guard = ProcessHandle(handle);
-    query_full_image_name(handle)
+    let _guard = unsafe { OwnedHandle::from_raw_handle(handle.0) };
+    query_full_image_name(HANDLE(_guard.as_raw_handle()))
 }
 
 fn map_open_error(last_error: u32) -> ProcessNameQuery {
@@ -66,47 +55,20 @@ fn map_open_error(last_error: u32) -> ProcessNameQuery {
 /// 日志或 `Debug`；扩容上限沿用 Windows 路径常见上限量级，避免异常
 /// 超长路径时无限分配。
 fn query_full_image_name(process: HANDLE) -> ProcessNameQuery {
-    let mut capacity: usize = 260;
-    loop {
-        let mut buffer = vec![0u16; capacity];
-        let mut size = capacity as u32;
-        let result = unsafe {
-            SetLastError(ERROR_SUCCESS);
-            QueryFullProcessImageNameW(
-                process,
-                PROCESS_NAME_WIN32,
-                PWSTR(buffer.as_mut_ptr()),
-                &mut size,
-            )
-        };
-        let Err(error) = result else {
-            let full_path = String::from_utf16_lossy(&buffer[..size as usize]);
-            return match extract_lowercase_basename(&full_path) {
-                Some(executable_name) => ProcessNameQuery::Resolved { executable_name },
-                None => ProcessNameQuery::QueryFailed {
-                    api: "QueryFullProcessImageNameW",
-                    last_error: 0,
-                },
-            };
-        };
-        let last_error = crate::win32_error_code(error);
-        if last_error == ERROR_INSUFFICIENT_BUFFER.0 {
-            if capacity >= 32_768 {
-                return ProcessNameQuery::QueryFailed {
-                    api: "QueryFullProcessImageNameW",
-                    last_error,
-                };
-            }
-            capacity = capacity.saturating_mul(2).min(32_768);
-            continue;
-        }
-        return if last_error == ERROR_ACCESS_DENIED.0 {
-            ProcessNameQuery::AccessDenied { last_error }
-        } else {
-            ProcessNameQuery::QueryFailed {
+    match crate::win32_common::query_process_image_name(process) {
+        Ok(full_path) => match extract_lowercase_basename(&full_path) {
+            Some(executable_name) => ProcessNameQuery::Resolved { executable_name },
+            None => ProcessNameQuery::QueryFailed {
                 api: "QueryFullProcessImageNameW",
-                last_error,
-            }
-        };
+                last_error: 0,
+            },
+        },
+        Err(last_error) if last_error == ERROR_ACCESS_DENIED.0 => {
+            ProcessNameQuery::AccessDenied { last_error }
+        }
+        Err(last_error) => ProcessNameQuery::QueryFailed {
+            api: "QueryFullProcessImageNameW",
+            last_error,
+        },
     }
 }

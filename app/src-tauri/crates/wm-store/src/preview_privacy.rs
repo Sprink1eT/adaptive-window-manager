@@ -4,6 +4,8 @@ use rusqlite::{Connection, OpenFlags};
 use serde::Deserialize;
 use std::path::Path;
 
+const MAX_LEGACY_SETTINGS_BYTES: u64 = 1024 * 1024;
+
 #[derive(Deserialize)]
 struct Exclusions {
     #[serde(default)]
@@ -25,6 +27,11 @@ pub fn read_preview_exclusions(root: &Path) -> Result<Vec<String>, StoreError> {
     // 旧版与新版可能并存。取并集，读取失败时绝不静默当作空名单。
     let legacy = legacy_settings_path(root);
     if legacy.try_exists()? {
+        if legacy.metadata()?.len() > MAX_LEGACY_SETTINGS_BYTES {
+            return Err(StoreError::CorruptData {
+                field: "local_only_apps",
+            });
+        }
         let data = std::fs::read(legacy)?;
         let old: Exclusions = serde_json::from_slice(crate::legacy_import::without_utf8_bom(&data))
             .map_err(|_| StoreError::CorruptData {
@@ -61,7 +68,9 @@ mod tests {
         assert!(names.iter().any(|s| s == "notes.exe"));
         assert!(names.iter().any(|s| s == "browser.exe"));
         assert_eq!(std::fs::read(path).unwrap(), previous);
-        std::fs::write(settings, b"invalid").unwrap();
+        std::fs::write(&settings, b"invalid").unwrap();
+        assert!(read_preview_exclusions(&root).is_err());
+        std::fs::write(settings, vec![b' '; MAX_LEGACY_SETTINGS_BYTES as usize + 1]).unwrap();
         assert!(read_preview_exclusions(&root).is_err());
         std::fs::remove_dir_all(root).unwrap();
     }

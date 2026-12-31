@@ -267,3 +267,14 @@ pub fn memory_app_key(
     }
     NativeObservationApi.app_key(snapshot.identity.hwnd(), &snapshot.identity)
 }
+
+/// 同一次进程查询同时返回不透明应用键和小写程序名，减少重复 `OpenProcess`。
+pub fn memory_app_key_and_name(
+    snapshot: &WindowSnapshot,
+    local_only_apps: &[String],
+) -> Option<(super::AppKey, String)> {
+    if !permits_window_trial(snapshot, local_only_apps) {
+        return None;
+    }
+    super::native::read_window_app_key_and_name(snapshot.identity.hwnd(), &snapshot.identity)
+}
