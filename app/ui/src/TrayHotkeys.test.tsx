@@ -330,13 +330,53 @@ it.each(["manual", "global"] as const)("%s 保存时切页并隐藏，读回规�
   expect(trial().value).toBe("alt+Ctrl+Z");
 });
 
+it("已调整但缺核对入口时仅说明本页限制，不读取撤销键", async () => {
+  const { get } = setup(numbers, { mode: "global", memory: "active" }, { ...adjusted, recheckOriginal: false });
+  await screen.findByText("已调整窗口");
+  expect(screen.getByText("暂时无法从本页撤销。")).toBeTruthy();
+  expect(screen.queryByText("核对并撤销…")).toBeNull();
+  expect(get).not.toHaveBeenCalled();
+});
+
+it("核对入口失效时只接住该按钮上的焦点", async () => {
+  const { recent, invalidate } = setup(numbers, { mode: "global", memory: "active" }, adjusted);
+  (await screen.findByText("核对并撤销…")).focus();
+  recent.mockResolvedValueOnce({ ...adjusted, recheckOriginal: false });
+  await invalidate();
+  expect(document.activeElement).toBe(screen.getByRole("main"));
+  await invalidate();
+  await screen.findByText("核对并撤销…");
+  const other = screen.getByRole("button", { name: "快捷键" });
+  other.focus();
+  recent.mockResolvedValueOnce({ ...adjusted, recheckOriginal: false });
+  await invalidate();
+  expect(document.activeElement).toBe(other);
+});
+
+it("只读状态保留新读回的未调原因，不引导试调或撤销", async () => {
+  const { resume, recent, invalidate, get } = setup(numbers, { mode: "global", memory: "off" },
+    { outcome: "unchanged", recheckOriginal: false, reason: "below_minimum" });
+  resume.mockRejectedValueOnce(new Error());
+  await screen.findByText("如何试调");
+  click("暂停自动适配");
+  await screen.findByText("重新连接");
+  await screen.findByText("未调整窗口");
+  expect(screen.getByText("建议尺寸低于应用允许的最小尺寸。")).toBeTruthy();
+  expect(screen.queryByText("如何试调")).toBeNull();
+  recent.mockResolvedValueOnce(adjusted);
+  await invalidate();
+  expect(screen.getByText("暂时无法从本页撤销。")).toBeTruthy();
+  expect(get).not.toHaveBeenCalled();
+});
+
 it("可核对原窗时只读一次生效的撤销键，草稿不替代它，撤销或不需调整后不再查询", async () => {
   const custom = read.cases[2].response.active as TrayKeys;
   const { get, save, recent, invalidate } = setup(custom, { mode: "global", memory: "active" }, adjusted);
   const key = await screen.findByText(custom[2]);
+  expect(screen.getByText("请在系统菜单中核对并确认应用。")).toBeTruthy();
   expect(key.tagName).toBe("KBD");
   expect(key.closest("details")).toBeNull();
-  expect(screen.getByText(/先切回原窗口/)).toBeTruthy();
+  expect(screen.getByText(/也可先切回原窗口/)).toBeTruthy();
   expect(screen.getByRole("button", { name: "核对并撤销…" })).toBeTruthy();
   expect(screen.queryByText(custom[0])).toBeNull();
   expect(get).toHaveBeenCalledTimes(1);

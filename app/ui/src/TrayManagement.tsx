@@ -154,8 +154,8 @@ function Settings(props: Pick<ManagementProps, "source" | "login" | "checking">)
 
 const recentLabels = {
   none: ["暂无评估记录", "本次运行暂无可显示的自动评估。"],
-  unchanged: ["未调整窗口", "这次保留了原有的大小和位置。"],
-  adjusted: ["已调整窗口", "已核对窗口外框的大小和位置。"],
+  unchanged: ["未调整窗口", "暂时无法确认未调整的具体原因。"],
+  adjusted: ["已调整窗口", "暂时无法从本页撤销。"],
   unconfirmed: ["未能确认调整结果", "窗口可能只接受了部分调整，请以实际显示为准。"],
   restored: ["已恢复原样", "已核对这次自动调整的撤销结果。"],
   unavailable: ["暂时无法读取", "请从托盘检查适窗的运行状态。"],
@@ -174,7 +174,7 @@ function Recent({ client, policy, undo, hotkeys }: PageSource & { hotkeys: Hotke
   if (!policy) return <RecentCard result="pending"/>;
   if (policy.mode === "unavailable") return <RecentCard result="unavailable"/>;
   if (policy.memory === "legacy") return <RecentCard result="legacy"/>;
-  const button = undo && <button type="button" className="tray-action" disabled={undo.busy} aria-disabled={undo.busy}
+  const button = undo && <button ref={keepRecentFocus} type="button" className="tray-action" disabled={undo.busy} aria-disabled={undo.busy}
     onClick={() => undo.open((policy, message) => announce({ policy, message }))}>核对并撤销…</button>;
   return <RecentRead client={client} policy={policy} button={button} hotkeys={hotkeys}
     notice={notice?.policy === policy && !undo?.busy ? notice.message : ""}/>;
@@ -196,19 +196,20 @@ function RecentRead({ client, policy, button, hotkeys, notice }:
   }, [client, policy]);
   const record = answer?.policy === policy ? answer.value : undefined;
   const working = policy.mode === "global" || policy.mode === "listed";
-  if (working && record?.outcome === "unchanged" && !hotkeys.disabled && !hotkeys.readOnly) {
-    return <UnchangedCard hotkeys={hotkeys} reason={record.reason}/>;
+  if (record?.outcome === "unchanged") {
+    const canTry = working && !hotkeys.disabled && !hotkeys.readOnly;
+    return <UnchangedCard hotkeys={canTry ? hotkeys : undefined} reason={record.reason}/>;
   }
-  const recheck = working && record?.outcome === "adjusted" && record.recheckOriginal;
+  const recheck = working && !hotkeys.readOnly && record?.outcome === "adjusted" && record.recheckOriginal;
   return <RecentCard result={record === null ? "legacy" : record?.outcome ?? "pending"}
     notice={notice} recheck={recheck} button={recheck && button}
     shortcut={recheck && <UndoShortcut hotkeys={hotkeys}/>}/>;
 }
 
-type TrialInfo = { hotkeys: HotkeyPage; reason: TrayRecent["reason"] };
+type TrialInfo = { hotkeys?: HotkeyPage; reason: TrayRecent["reason"] };
 
 // 评估失效时，只有正在使用这个入口的键盘用户需要焦点落点。
-function keepTrialFocus(button: HTMLButtonElement | null) {
+function keepRecentFocus(button: HTMLButtonElement | null) {
   if (!button) return;
   return () => {
     if (!document.hidden && document.activeElement === button) {
@@ -221,11 +222,11 @@ function UnchangedCard({ hotkeys, reason }: TrialInfo) {
   const [expanded, setExpanded] = useState(false);
   const detail = reason === "same_frame" ? "建议的大小和位置与原窗口相同。"
     : reason === "below_minimum" ? "建议尺寸低于应用允许的最小尺寸。"
-    : "暂时无法确认未调整的具体原因。";
+    : undefined;
   return <RecentCard result="unchanged" detail={detail}
-    button={<button ref={keepTrialFocus} type="button" className="tray-action" aria-expanded={expanded}
+    button={hotkeys && <button ref={keepRecentFocus} type="button" className="tray-action" aria-expanded={expanded}
       onClick={() => setExpanded(!expanded)}>{expanded ? "收起说明" : "如何试调"}</button>}
-    shortcut={expanded && <TrialHelp hotkeys={hotkeys}/>}/>;
+    shortcut={hotkeys && expanded && <TrialHelp hotkeys={hotkeys}/>}/>;
 }
 
 function TrialHelp({ hotkeys }: { hotkeys: HotkeyPage }) {
@@ -246,7 +247,7 @@ function RecentCard({ result, recheck, button, shortcut, notice, detail }:
       <div className="tray-row" aria-live="polite" aria-busy={result === "pending"}>
         <TrayIcon name={result === "restored" ? "undo" : result === "adjusted" ? "fit" : "panel"} size={22}/>
         <div><strong>{title}</strong><p>{recheck
-          ? (button ? "在系统菜单中确认应用后恢复。" : "右键托盘图标核对上次自动调整。")
+          ? (button ? "请在系统菜单中核对并确认应用。" : "右键托盘图标核对上次自动调整。")
           : detail ?? fallback}</p>
           {notice && result === "adjusted" && <p>{notice}</p>}
         </div>
@@ -371,7 +372,7 @@ function useCheckedKeys({ client, policy, readOnly }: HotkeyPage, visible: boole
 function UndoShortcut({ hotkeys }: { hotkeys: HotkeyPage }) {
   const keys = useCheckedKeys(hotkeys, !hotkeys.disabled && !hotkeys.warning);
   return <div className="tray-undo-key">
-    {keys ? <><span>先切回原窗口，再按「撤销本窗」</span><kbd>{keys[2]}</kbd></>
+    {keys ? <><span>也可先切回原窗口，再按「撤销本窗」</span><kbd>{keys[2]}</kbd></>
       : keys === null ? "「撤销本窗」未启用，可在「快捷键」页设置。"
       : "可在「快捷键」页核对「撤销本窗」组合。"}
   </div>;
