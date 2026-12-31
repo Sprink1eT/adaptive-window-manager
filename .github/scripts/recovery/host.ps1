@@ -237,7 +237,7 @@ user_pref("network.proxy.ssl_port",9);
     $planned=0
     foreach ($line in $stdout.Result.Split([char]10)) {
         $safe=$line.Trim()
-        if ($safe -cmatch '^LAB (POINT|AFTER|REVISIT|FAST|ROOTS|SLOTS|DOWN|RAIL|LIGHT|CLOCK|WALK|HINT|EARLY|ROOM|BEGIN|STEP|RESTORE|AUX|COST|OBS|LOCAL|ITEM|PLAN|GOAL|SEAL|STILL|HR|EXIT|DONE) [0-9 ,-]+$' -or
+        if ($safe -cmatch '^LAB (FOUND|POINT|AFTER|REVISIT|FAST|ROOTS|SLOTS|DOWN|RAIL|LIGHT|CLOCK|WALK|HINT|EARLY|ROOM|BEGIN|STEP|RESTORE|AUX|COST|OBS|LOCAL|ITEM|PLAN|GOAL|SEAL|STILL|HR|EXIT|DONE) [0-9 ,-]+$' -or
             $safe -cmatch '^LAB STOP [a-z-]+$') {
             $safe
             if ($safe -cmatch '^LAB SEAL 0 ([0-9]+) ') { $sealed=$true;$planned=[int]$Matches[1] }

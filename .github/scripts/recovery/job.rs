@@ -130,7 +130,8 @@ impl Job {
             let mut epochs = 0;
             let mut first = 0;
             let mut previous = None;
-            while start.elapsed().as_secs() < 28 {
+            // Allow time for cold application setup as well as the fixed observation window.
+            while start.elapsed().as_secs() < 46 {
                 pause(45);
                 let all = self.windows()?;
                 // A helper popup may be visible without being a second usable
@@ -163,6 +164,7 @@ impl Job {
                     since = Instant::now();
                     epochs += 1;
                     first = start.elapsed().as_millis();
+                    println!("LAB FOUND {epochs} {first}");
                     sizes.clear();
                 }
                 let (pid, tid) = owner(h);
