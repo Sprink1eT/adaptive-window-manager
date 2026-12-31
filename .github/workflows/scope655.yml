@@ -1,0 +1,69 @@
+name: Single-rule engine startup check without user windows
+on:
+  push:
+    branches: [codex/655-single-rule-proof]
+permissions:
+  contents: read
+jobs:
+  check:
+    if: github.event.created && github.run_attempt == 1 && github.ref == 'refs/heads/codex/655-single-rule-proof' && github.repository == 'Sprink1eT/adaptive-window-manager' && github.event.repository.private == false && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+    runs-on: windows-2025
+    timeout-minutes: 12
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.1-x86_64-pc-windows-msvc
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Build and run only the isolated controller check
+        working-directory: app/src-tauri
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted') { throw 'Hosted runner only' }
+          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --no-self-update
+          if ($LASTEXITCODE) { throw 'toolchain' }
+          $messages = cargo test --locked -p wm-win --lib --no-run --message-format=json-render-diagnostics
+          if ($LASTEXITCODE) { throw 'build' }
+          $exe = @($messages | ForEach-Object { $_ | ConvertFrom-Json } |
+            Where-Object { $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'wm_win' -and $_.executable } |
+            ForEach-Object { $_.executable })
+          if ($exe.Count -ne 1) { throw 'expected one wm-win test binary' }
+          $case = 'smart_tray::engine::scope655::scoped_resume'
+          $cases = & $exe[0] --ignored --list --exact $case
+          if ($LASTEXITCODE -or $cases -cnotcontains ($case + ': test')) { throw 'missing isolated test' }
+          $lock = Join-Path $env:RUNNER_TEMP 'awm-spike-measure.lock'
+          $handle = [IO.File]::Open($lock, 'CreateNew', 'Write', 'None')
+          try {
+            $dir = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP ('scope655-' + [guid]::NewGuid()))
+            try {
+              $start = [Diagnostics.ProcessStartInfo]::new($exe[0], "--ignored --exact $case --nocapture")
+              $start.UseShellExecute = $false
+              $start.CreateNoWindow = $true
+              $start.RedirectStandardOutput = $true
+              $start.RedirectStandardError = $true
+              $start.Environment['LOCALAPPDATA'] = $dir.FullName
+              $job = [Diagnostics.Process]::Start($start)
+              $stdout = $job.StandardOutput.ReadToEndAsync()
+              $stderr = $job.StandardError.ReadToEndAsync()
+              if (!$job.WaitForExit(45000)) {
+                $job.Kill($true)
+                $null = $job.WaitForExit(5000)
+                throw 'deadline'
+              }
+              $out = $stdout.GetAwaiter().GetResult()
+              Write-Output $out
+              Write-Output ($stderr.GetAwaiter().GetResult())
+              if ($job.ExitCode -ne 0 -or $out -notmatch 'SCOPE655 worker_joined=1') { throw 'scoped check failed' }
+            } finally {
+              Remove-Item -LiteralPath $dir.FullName -Recurse -Force
+              if (Test-Path -LiteralPath $dir.FullName) { throw 'temporary root remains' }
+            }
+          } finally {
+            $handle.Dispose()
+            [IO.File]::Delete($lock)
+          }
+          if (Test-Path -LiteralPath $lock) { throw 'lock remains' }
+          Write-Output 'SCOPE655 exited=1 root_removed=1 lock_released=1'

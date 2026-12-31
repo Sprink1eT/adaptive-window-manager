@@ -316,3 +316,34 @@ mod tests_launch;
 
 mod foreground;
 pub use foreground::{memory_app_key, permits_window_trial, ForegroundSource, SelectionPolicy};
+
+// #655 临时反例。规则只知道应用，进程筛选和旧凭据失效要分别证明。
+#[cfg(test)]
+pub(crate) fn scope655_fake() -> String {
+    use tests::{first_new, skip_reason, Fake, H1, H2, R1};
+    let key = app_key_from_executable_path(r"C:\Fixture655\daily.exe").unwrap();
+    let fake = || {
+        let api = Fake::new();
+        for (handle, pid) in [(H1, 10), (H2, 11)] {
+            api.defaults_for(handle, pid, 100, R1);
+            api.queue_app_key(handle, Some(key.clone()));
+        }
+        api
+    };
+    let mut all = ObservationCore::new(ObservationConfig::for_process(0), fake());
+    for h in [H1, H2] {
+        let events = all.handle_win_event(WinEventKind::Created, h);
+        assert!(matches!(&events[0], ObservationEvent::NewWindowAppeared {
+            app_key: Some(k), .. } if k == &key));
+    }
+    let mut watch = ObservationCore::new(ObservationConfig::for_process(10), fake());
+    assert!(watch.handle_win_event(WinEventKind::Created, H2).is_empty());
+    let old = first_new(&watch.handle_win_event(WinEventKind::Created, H1));
+    watch.api.defaults_for(H1, 10, 555, R1);
+    let events = watch.handle_win_event(WinEventKind::LocationChanged, H1);
+    assert_eq!(skip_reason(&events), ObservationSkipReason::IdentityChanged);
+    let next = first_new(&watch.handle_win_event(WinEventKind::Created, H1));
+    assert_ne!(next.generation, old.generation);
+    assert!(!watch.mark_programmatic_write(&old));
+    key.as_str().to_owned()
+}

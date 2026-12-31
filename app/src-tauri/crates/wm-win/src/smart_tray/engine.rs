@@ -584,3 +584,6 @@ mod manage;
 mod memory;
 mod resume;
 mod tray_undo;
+
+#[cfg(test)]
+mod scope655;
