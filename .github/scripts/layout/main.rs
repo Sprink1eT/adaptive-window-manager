@@ -1,3 +1,4 @@
+mod bridge;
 mod desktop;
 mod events;
 mod job;
@@ -52,6 +53,7 @@ fn trial(job: &Job, exe: &str, start: Instant, mode: &str) -> Result<()> {
     let mut state = original;
     let s = original.size();
     let goals = GRID.map(|p| std::array::from_fn(|j| (s[j] * p[j] + 50) / 100));
+    let degraded = std::cell::Cell::new(false);
     let mut count = 0;
     let mut listening = None;
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<()> {
@@ -84,7 +86,27 @@ fn trial(job: &Job, exe: &str, start: Instant, mode: &str) -> Result<()> {
                 pause(180);
                 continue;
             };
-            let read = |method, keep| worker.shot(&t, state, method, keep);
+            let read = |method: u8, keep: bool| -> Result<Tree> {
+                // Only navigation unavailability can fall back. Never ignore safety errors.
+                if !degraded.get() || method == 1 || method == 3 {
+                    match worker.shot(&t, state, method, keep) {
+                        Err("navigate" | "root") if method == 0 || method == 2 => {
+                            println!("LAB FALLBACK {i} {method}");
+                            if method == 0 {
+                                degraded.set(true)
+                            }
+                        }
+                        r => return r,
+                    }
+                }
+                if method == 2 {
+                    return Ok(Tree {
+                        cut: true,
+                        ..Tree::default()
+                    });
+                }
+                worker.shot(&t, state, 1, keep)
+            };
             let reference = matches!(i, 0 | 1 | 3 | 6 | 10 | 12 | 17);
             let first_walk = reference && ((mode == "swap") ^ (i % 2 == 1));
             let mark = Instant::now();
@@ -143,7 +165,10 @@ fn trial(job: &Job, exe: &str, start: Instant, mode: &str) -> Result<()> {
                 for line in predict::freeze(&z.input, &goals) {
                     println!("{line}")
                 }
-                base.estimates(&t, &goals, s);
+                let (style, answers) = base.estimates(&t, &goals, s, original.dpi);
+                for line in bridge::predictions(&z.input, &goals, style, &answers) {
+                    println!("{line}")
+                }
                 let pass = base.kind == 0 || base == native::read(&t, state, None)?;
                 ok(pass && state == t.state()?, "query-effect")?;
                 for line in predict::predict(&z.input, &goals) {

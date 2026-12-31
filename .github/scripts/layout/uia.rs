@@ -75,7 +75,9 @@ impl Com {
     unsafe fn navigate(&self, i: usize, e: P, cache: &Com) -> Result<Option<Com>> {
         let f: unsafe extern "system" fn(P, P, P, *mut P) -> i32 = mem::transmute(self.slot(i));
         let mut p = ptr::null_mut();
-        if f(self.0, e, cache.0, &mut p) < 0 {
+        let hr = f(self.0, e, cache.0, &mut p);
+        if hr < 0 {
+            println!("LAB HR {i} {hr}");
             return Err("navigate");
         }
         Ok(if p.is_null() { None } else { Some(Com(p)) })

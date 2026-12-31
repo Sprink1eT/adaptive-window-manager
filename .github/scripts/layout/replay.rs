@@ -1,10 +1,13 @@
 //! Portable validation of immutable feature records. No dependency on a UI library.
+mod bridge;
 mod predict;
 use predict::*;
 use std::io::{self, BufRead};
 fn main() {
     let mut q = Input::default();
     let mut goals = vec![];
+    let mut style = None;
+    let mut answers: Vec<[i32; 6]> = vec![];
     for line in io::stdin().lock().lines() {
         let s = line.unwrap();
         let mut e = s.split_whitespace();
@@ -31,6 +34,14 @@ fn main() {
                         .collect(),
                 })
             }
+            "ASK" => {
+                assert_eq!(a[0], answers.len() as i32);
+                answers.push(a[3..].try_into().unwrap())
+            }
+            "METRICS" => {
+                assert!(style.is_none());
+                style = Some(a[..].try_into().unwrap())
+            }
             "GOAL" => {
                 assert_eq!(goals.len(), a[0] as usize);
                 goals.push(a[1..].try_into().unwrap())
@@ -39,7 +50,14 @@ fn main() {
         }
     }
     assert!(q.size[0] > 0 && !goals.is_empty());
-    for l in freeze(&q, &goals).into_iter().chain(predict(&q, &goals)) {
+    let mut v = freeze(&q, &goals);
+    if let Some(style) = style {
+        if answers.is_empty() {
+            answers.resize(goals.len(), [-1; 6])
+        }
+        v.extend(bridge::predictions(&q, &goals, style, &answers))
+    }
+    for l in v.into_iter().chain(predict(&q, &goals)) {
         println!("{l}")
     }
 }

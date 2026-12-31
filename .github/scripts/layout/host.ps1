@@ -51,7 +51,7 @@ try {
     $probe = "$root\layout.exe"
     $unit = "$root\unit.exe"
     & rustc --version
-    & rustc --edition=2021 --test predict.rs -D warnings -o $unit
+    & rustc --edition=2021 --test replay.rs -D warnings -o $unit
     if ($LASTEXITCODE) { throw 'Unit build' }
     & $unit
     if ($LASTEXITCODE) { throw 'Tests' }
@@ -166,7 +166,7 @@ user_pref("network.proxy.ssl_port",9);
     $steps=0
     foreach ($line in $stdout.Result.Split([char]10)) {
         $safe=$line.Trim()
-        if ($safe -cmatch '^LAB (BEGIN|STEP|RESTORE|READ|NATIVE|AUX|WIDTHS|ASK|COLD|GROUP|GOAL|PRE|VOTE|SEAL|TRACE|EXIT|DONE|EVENTS|SCENE|STATUS) [0-9 ,-]+$' -or
+        if ($safe -cmatch '^LAB (BEGIN|STEP|RESTORE|READ|NATIVE|AUX|WIDTHS|ASK|COLD|GROUP|GOAL|PRE|VOTE|SEAL|TRACE|EXIT|DONE|EVENTS|SCENE|STATUS|HR|FALLBACK|FIT|METRICS) [0-9 ,-]+$' -or
             $safe -cmatch '^LAB STOP [a-z-]+$') {
             $safe
             if ($safe.StartsWith('LAB SEAL 0 ')) { $sealed=$true }

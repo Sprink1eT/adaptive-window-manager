@@ -63,8 +63,9 @@ class Reference {
             if(k==1)lines.Add(y);
             if(k==2){
                double start=b.TranslatePoint(new Point(0,0),clip).X;
-               if(start>=clip.ActualWidth)hidden++;
-               else if(start+b.ActualWidth>clip.ActualWidth)clipped++;
+               double limit=clip.Clip.Bounds.Width;
+               if(start>=limit)hidden++;
+               else if(start+b.ActualWidth>limit)clipped++;
                else f++;
             }
             if(outer.r-outer.l==956 && outer.b-outer.t==620){
@@ -81,6 +82,9 @@ class Reference {
    };
    Action adapt=delegate{
       var w=panel.ActualWidth; var h=panel.ActualHeight;
+      // A physical child can be larger than its arranged slot. Set an explicit
+      // clipping rectangle with its own measured edge as the oracle.
+      clip.Clip=new RectangleGeometry(new Rect(0,0,Math.Max(0,Math.Floor(w-22)),35));
       bool early=scenario==0;
       bool cross=scenario==2;
       bool open=w>=(early?755:558) && (!cross || h>=407);

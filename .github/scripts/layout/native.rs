@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 #[link(name = "user32")]
 extern "system" {
     fn GetClassNameW(h: H, name: *mut u16, n: i32) -> i32;
+    fn GetSystemMetricsForDpi(i: i32, dpi: u32) -> i32;
     fn GetWindowLongW(h: H, index: i32) -> i32;
     fn GetClientRect(h: H, r: *mut Box4) -> i32;
     fn GetScrollInfo(h: H, k: i32, a: *mut [i32; 7]) -> i32;
@@ -136,24 +137,53 @@ impl Facts {
             )
         }
     }
-    pub fn estimates(&self, t: &Target, candidates: &[[i32; 2]], base: [i32; 2]) {
-        if self.kind != 1 {
-            return;
+    pub fn estimates(
+        &self,
+        t: &Target,
+        candidates: &[[i32; 2]],
+        base: [i32; 2],
+        dpi: u32,
+    ) -> ([i32; 5], Vec<[i32; 6]>) {
+        let mut data = vec![[-1; 6]; candidates.len()];
+        if self.kind == 0 {
+            return ([-1; 5], data);
         }
         let ctrl = Scalar {
             h: self.h,
             t,
             tid: self.tid,
-            k: 1,
+            k: self.kind,
             start: Instant::now(),
         };
+        if !ctrl.valid() {
+            return ([-1; 5], data);
+        }
+        let flags = unsafe { GetWindowLongW(self.h, -16) };
+        let indent = if self.kind == 2 {
+            ctrl.read(0xd4, 0, 0)
+                .map_or(-1, |x| ((x & 65535) + ((x >> 16) & 65535)) as i32)
+        } else {
+            0
+        };
+        let style = [
+            (flags >> 20) & 1,
+            (flags >> 21) & 1,
+            unsafe { GetSystemMetricsForDpi(2, dpi) },
+            unsafe { GetSystemMetricsForDpi(3, dpi) },
+            indent,
+        ];
+        if self.kind != 1 {
+            return (style, data);
+        }
         for (i, goal) in candidates.iter().enumerate() {
             let [w, h] = std::array::from_fn(|j| self.size[j] + goal[j] - base[j]);
             let [a, b] = ctrl.query(1, w, h);
             let [c, d] = ctrl.query(2, w, h);
             let [e, f] = ctrl.query(self.n, w, h);
+            data[i] = [a, b, c, d, e, f];
             println!("LAB ASK {i} {w} {h} {a} {b} {c} {d} {e} {f}");
         }
+        (style, data)
     }
 }
 fn widths(t: &Target, ctrl: &Scalar, children: &Children) -> (Vec<i32>, i32) {
