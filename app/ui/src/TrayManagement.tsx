@@ -30,7 +30,7 @@ function KeyGuide() {
     <h1>{pages.keys}</h1>
     <Row icon="panel" name="打开原生面板" detail={panelPath}/>
     <Row icon="keys" name="查看或修改快捷键" detail="在「快捷键」中选择数字行、字母区或自定义组合，点「保存并启用」。"/>
-    <Row icon="fit" name="试调当前窗" detail="先切回目标窗口，再按对应快捷键。只想试一次时，无需开启全局适配。"/>
+    <Row icon="fit" name="试调当前窗" detail="在原生面板核对试调快捷键是否已启用。"/>
     <Row icon="undo" name="撤销本窗" detail={undoPath}/>
   </>;
 }
@@ -232,7 +232,9 @@ function UnchangedCard({ hotkeys, reason }: TrialInfo) {
 function TrialHelp({ hotkeys }: { hotkeys: HotkeyPage }) {
   const keys = useCheckedKeys(hotkeys, !hotkeys.warning);
   return <div className="tray-trial-help" role="status">
-    {keys ? <><span>先切回目标窗口，再按「试调当前窗」</span><kbd>{keys[0]}</kbd></>
+    {keys ? typeof keys[0] === "string"
+      ? <><span>先切回目标窗口，再按「试调当前窗」</span><kbd>{keys[0]}</kbd></>
+      : "试调快捷键已关闭。自动适配不受影响。"
       : keys === null ? "「试调当前窗」未启用，可在「快捷键」页设置。"
       : "可在「快捷键」页核对「试调当前窗」组合。"}
   </div>;
@@ -353,19 +355,25 @@ function FitOptions({ mode, remembered, actions, check, keys, openKeys, hotkeys 
 }
 
 // 首页提示和冲突修复共用一次读取。仅有效快照中的 null 代表缺键，未核实的状态为 undefined。
-function useCheckedKeys({ client, policy, readOnly }: HotkeyPage, visible: boolean) {
-  const [reply, setReply] = useState<{ policy: object; active: TrayKeys | null }>();
+function useCheckedKeys(hotkeys: HotkeyPage, visible: boolean) {
+  return useKeyStatus(hotkeys, visible)?.active;
+}
+
+function useKeyStatus({ client, policy, readOnly }: HotkeyPage, visible: boolean) {
+  const [reply, setReply] = useState<{ policy: object; active?: TrayKeys | null; restart?: boolean }>();
   const needed = visible && !readOnly && policy?.memory !== "legacy";
   useEffect(() => {
     setReply(undefined);
     if (!needed || !policy || document.hidden) return;
     let current = true;
     void client.readTrayHotkeys().then(value => {
-      if (current && !document.hidden && value?.revision) setReply({ policy, active: value.active });
+      if (!current || document.hidden) return;
+      if (value?.revision) setReply({ policy, active: value.active });
+      else if (value?.problem === "restart_required") setReply({ policy, restart: true });
     }, () => { /* 读取失败不代表没有生效的组合。 */ });
     return () => { current = false; };
   }, [client, policy, needed]);
-  return needed && reply?.policy === policy ? reply.active : undefined;
+  return needed && reply?.policy === policy ? reply : undefined;
 }
 
 // 只在能核对原窗口时挂载。未读回有效组合前保留查询路径，不推断撤销资格。
@@ -384,11 +392,15 @@ export function TrayManagement({ hotkeys, source, login, groups, mode, title, hi
   const [draft, setDraft] = useState<KeyDraft>();
   const main = useRef<HTMLElement>(null);
   const home = page === "home";
-  const keys = useCheckedKeys(hotkeys, (home || page === "fit")
+  const keyStatus = useKeyStatus(hotkeys, (home || page === "fit")
     && (mode === "manual" || mode === "disabled" || mode === "paused"));
-  const missingKeys = keys === null;
+  const keys = keyStatus?.active;
+  const restart = keyStatus?.restart || hotkeys.warning === "restart_required";
+  const missingKeys = keys === null || (restart && (mode === "manual" || mode === "disabled" || mode === "paused"));
   // 修复前不能开启或恢复，撤回长期授权和移除例外仍可用。
-  const fitActions = missingKeys ? { ...actions, global: null, memory: remembered ? actions.memory : null } : actions;
+  const fitActions = missingKeys || restart
+    ? { ...actions, global: mode === "global" ? actions.global : null, memory: remembered ? actions.memory : null }
+    : actions;
   const check = useExceptionCheck(source.client, source.policy, checking || !actions.exclusions);
   function open(next: Page, focusContent = true) {
     if (next === "fit") check.read();
@@ -416,9 +428,10 @@ export function TrayManagement({ hotkeys, source, login, groups, mode, title, hi
           <div>
             {!home && <small>{scope}</small>}
             <h1><span role="status" aria-busy={checking}>{title}</span></h1>
-            <p aria-live="polite">{missingKeys ? "快捷键未启用，可能被占用或配置无效。" : hint}</p>
+            <p aria-live="polite">{restart ? "快捷键未完全释放，请重启适窗。"
+              : missingKeys ? "快捷键未启用，可能被占用或配置无效。" : hint}</p>
           </div>
-          {missingKeys ? <button type="button" className="tray-action" onClick={() => open("keys")}>设置快捷键</button>
+          {missingKeys ? !restart && <button type="button" className="tray-action" onClick={() => open("keys")}>设置快捷键</button>
             : actions.status ?? (home && (actions.global || actions.memory) &&
             <div className="tray-actions">{actions.global}{actions.memory}</div>)}
         </header>
@@ -428,7 +441,8 @@ export function TrayManagement({ hotkeys, source, login, groups, mode, title, hi
             <section className="tray-manual-keys tray-sheet" aria-label="手动快捷键">
               <p>先切回目标窗口，再按对应快捷键。</p>
               <dl>
-                <div><dt>试调当前窗</dt><dd><kbd>{keys[0]}</kbd></dd></div>
+                {typeof keys[0] === "string" ? <div><dt>试调当前窗</dt><dd><kbd>{keys[0]}</kbd></dd></div>
+                  : <div><dt>添加应用</dt><dd><kbd>{keys[1]}</kbd></dd></div>}
                 <div><dt>撤销本窗</dt><dd><kbd>{keys[2]}</kbd></dd></div>
               </dl>
             </section>}

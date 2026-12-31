@@ -119,8 +119,12 @@ export type TrayExceptionActions = {
   persistent: typeof exceptionOptions[number];
 };
 
-export type TrayKeys = [string, string, string];
-export type TrayHotkeys = { active: TrayKeys | null; revision: number | null };
+export type TrayKeys = [string | { disabled: true }, string, string];
+export type TrayHotkeys = {
+  active: TrayKeys | null;
+  revision: number | null;
+  problem?: "invalid" | "rejected" | "failed" | "restart_required" | "unavailable" | null;
+};
 export type HotkeyTarget = { bindings: TrayKeys; revision: number };
 const hotkeyOutcomes = ["settled", "invalid", "rejected", "failed", "restart_required", "conflict", "unavailable"] as const;
 export type HotkeyOutcome = typeof hotkeyOutcomes[number];
@@ -128,8 +132,13 @@ export type HotkeyOutcome = typeof hotkeyOutcomes[number];
 // 只接受服务实际发布的规范名称。输入别名、冲突和保留键由原生保存逻辑统一处理。
 function canonicalKeys(value: unknown): value is TrayKeys {
   const key = /^(?:Ctrl\+Alt\+(?:Shift\+)?|(?:Ctrl|Alt)\+Shift\+)(?:[A-Z0-9,.;'=/-]|\[|\]|F(?:[1-9]|10|11))$/;
-  return Array.isArray(value) && value.length === 3 && new Set(value).size === 3 &&
-    value.every(v => typeof v === "string" && key.test(v));
+  if (!Array.isArray(value) || value.length !== 3 || new Set(value).size !== 3) return false;
+  return Array.from(value).every((v, i) => {
+    if (typeof v === "string") return key.test(v);
+    if (i !== 0) return false;
+    const flag = recordOf(v, "response.active[0]");
+    return flag.disabled === true && Object.keys(flag).length === 1;
+  });
 }
 
 function revisionNumber(value: unknown): value is number {
@@ -194,15 +203,21 @@ export class TauriIpcClient extends ContractEvents implements IpcClient {
   }
 
   readTrayHotkeys(): Promise<TrayHotkeys | null> {
-    return this.optionalTray("get_smart_tray_hotkeys", null, ({ active, revision }) => {
-      if (revision === null && active === null) return { active, revision };
-      if (!revisionNumber(revision) || (active !== null && !canonicalKeys(active))) fail("response");
-      return { active, revision };
-    });
+    return this.optionalTray("get_smart_tray_hotkeys_v2", null, ({ active, revision, problem }) => {
+      if (active === null && revision === null) {
+        return { active, revision, problem: enumOf(problem, "response.problem", ["restart_required", "unavailable"] as const) };
+      }
+      if (!revisionNumber(revision)) fail("response.revision");
+      if (active === null) {
+        return { active, revision, problem: enumOf(problem, "response.problem", ["invalid", "rejected", "failed"] as const) };
+      }
+      if (!canonicalKeys(active) || problem !== null) fail("response");
+      return { active, revision, problem };
+    }, 3);
   }
 
   setTrayHotkeys({ bindings, revision }: HotkeyTarget) {
-    return this.optionalTray("set_smart_tray_hotkeys", { bindings, revision }, value =>
+    return this.optionalTray("set_smart_tray_hotkeys_v2", { bindings, revision }, value =>
       enumOf(value.outcome, "response.outcome", hotkeyOutcomes));
   }
 
