@@ -1,0 +1,189 @@
+use crate::{platform::*, Result};
+use std::{path::Path, time::Instant};
+pub struct Job {
+    handle: Owned,
+    _launcher: Owned,
+    born: u64,
+}
+pub struct Target {
+    pub h: H,
+    pub pid: u32,
+    pub tid: u32,
+    pub process: Owned,
+    pub born: u64,
+    pub job: H,
+}
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(Some(0)).collect()
+}
+impl Job {
+    pub fn new(args: &[String]) -> Result<Self> {
+        unsafe {
+            ok(
+                !args.is_empty()
+                    && Path::new(&args[0]).is_absolute()
+                    && args.iter().all(|s| !s.contains('"') && !s.ends_with('\\')),
+                "args",
+            )?;
+            let h = CreateJobObjectW(0, 0);
+            ok(h != 0, "job")?;
+            let handle = Owned(h);
+            let mut limit = [0u64; 18];
+            limit[2] = 0x2000;
+            ok(
+                SetInformationJobObject(h, 9, limit.as_ptr().cast(), 144) != 0,
+                "limit",
+            )?;
+            let mut si = [0u64; 13];
+            si[0] = 104;
+            let mut pi = Proc::default();
+            let mut cmd = wide(
+                &args
+                    .iter()
+                    .map(|s| format!("\"{s}\""))
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            );
+            ok(
+                CreateProcessW(
+                    wide(&args[0]).as_ptr(),
+                    cmd.as_mut_ptr(),
+                    0,
+                    0,
+                    0,
+                    4,
+                    0,
+                    0,
+                    si.as_mut_ptr().cast(),
+                    &mut pi,
+                ) != 0,
+                "launch",
+            )?;
+            let proc = Owned(pi.process);
+            let t = Owned(pi.thread);
+            if AssignProcessToJobObject(h, proc.0) == 0 {
+                TerminateProcess(proc.0, 1);
+                WaitForSingleObject(proc.0, 1000);
+                return Err("assign");
+            }
+            let born = birth(proc.0)?;
+            peer(proc.0)?;
+            ok(ResumeThread(t.0) == 1, "resume")?;
+            Ok(Job {
+                handle,
+                _launcher: proc,
+                born,
+            })
+        }
+    }
+    fn windows(&self) -> Result<Vec<H>> {
+        unsafe {
+            let mut buf = [0usize; 257];
+            ok(
+                QueryInformationJobObject(self.handle.0, 3, buf.as_mut_ptr().cast(), 2056, 0) != 0,
+                "members",
+            )?;
+            let n = buf[0] >> 32;
+            ok(n > 0 && n <= 256, "no-owner")?;
+            struct Scan<'a> {
+                pids: &'a [usize],
+                out: Vec<usize>,
+            }
+            unsafe extern "system" fn visit(h: H, p: H) -> i32 {
+                let s = &mut *(p as *mut Scan);
+                if s.pids.contains(&(owner(h).0 as usize))
+                    && IsWindowVisible(h) != 0
+                    && GetWindow(h, 4) == 0
+                {
+                    s.out.push(h)
+                }
+                1
+            }
+            let mut scan = Scan {
+                pids: &buf[1..=n],
+                out: vec![],
+            };
+            ok(
+                EnumWindows(visit, &mut scan as *mut Scan as usize) != 0,
+                "scan",
+            )?;
+            Ok(scan.out)
+        }
+    }
+    pub fn target(&self, exe: &str) -> Result<Target> {
+        unsafe {
+            let start = Instant::now();
+            let mut since = Instant::now();
+            let mut last = 0;
+            while start.elapsed().as_secs() < 13 {
+                pause(105);
+                let wins = self.windows()?;
+                if wins.len() != 1 {
+                    last = 0;
+                    continue;
+                }
+                let h = wins[0];
+                if h != last {
+                    last = h;
+                    since = Instant::now();
+                    continue;
+                }
+                if since.elapsed().as_millis() < 1900 {
+                    continue;
+                }
+                let (pid, tid) = owner(h);
+                let p = OpenProcess(0x101400, 0, pid);
+                ok(p != 0, "owner-process")?;
+                let process = Owned(p);
+                let born = birth(p)?;
+                let mut is_in = 0;
+                ok(
+                    born >= self.born
+                        && IsProcessInJob(p, self.handle.0, &mut is_in) != 0
+                        && is_in != 0,
+                    "foreign",
+                )?;
+                peer(p)?;
+                let mut path = [0u16; 32768];
+                let mut len = 32768;
+                ok(
+                    QueryFullProcessImageNameW(p, 0, path.as_mut_ptr(), &mut len) != 0,
+                    "image",
+                )?;
+                let actual = String::from_utf16_lossy(&path[..len as usize]);
+                ok(
+                    std::fs::canonicalize(actual).map_err(|_| "image")?
+                        == std::fs::canonicalize(exe).map_err(|_| "image")?,
+                    "wrong-image",
+                )?;
+                return Ok(Target {
+                    h,
+                    pid,
+                    tid,
+                    process,
+                    born,
+                    job: self.handle.0,
+                });
+            }
+            Err("no-single-window")
+        }
+    }
+    pub fn finish(&self) -> Result<()> {
+        unsafe {
+            ok(TerminateJobObject(self.handle.0, 0) != 0, "terminate")?;
+            let mut stats = [0u64; 6];
+            for _ in 0..60 {
+                ok(
+                    QueryInformationJobObject(self.handle.0, 1, stats.as_mut_ptr().cast(), 48, 0)
+                        != 0,
+                    "stats",
+                )?;
+                if stats[5] as u32 == 0 {
+                    return Ok(());
+                }
+                pause(40);
+            }
+            Err("leak")
+        }
+    }
+}
