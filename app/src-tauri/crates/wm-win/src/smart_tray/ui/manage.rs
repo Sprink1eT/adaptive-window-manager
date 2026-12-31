@@ -1,5 +1,5 @@
 //! 仅从本进程会话取请求。伪造唤醒消息或重复唤醒不能构造、改写或重复执行动作。
-use super::super::rule_menu::{Operation, Pick};
+use super::super::rule_menu::{Dialog, Interrupt, Operation, Pick};
 use super::*;
 use crate::tray_session::{
     control::{groups::GroupState, Action, Request, Route},
@@ -15,6 +15,7 @@ pub(super) const WAKE: u32 = WM_APP + 13;
 const _: () = assert!(WAKE != UPDATE && WAKE != tray::CALLBACK && WAKE != groups::EVENT);
 
 thread_local! {
+    static RULE: Dialog<(Box<Row>, u64)> = const { Dialog::new() };
     static MENU: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
     static PROMPT: RefCell<Option<(HWND, Arc<AtomicBool>)>> = const { RefCell::new(None) };
     static ROUTE: RefCell<Option<Link>> = const { RefCell::new(None) };
@@ -312,6 +313,65 @@ fn rule_valid(request: &Request, pick: &Pick) -> Result<(), &'static str> {
     Ok(())
 }
 
+// 普通确认仍沿用原来的防重入。规则确认中的收回动作立即生效，
+// 只有本身需要点名确认的移除和退出才等旧弹窗消失再询问。
+pub(super) unsafe fn interrupt_rule(hwnd: HWND, id: i32) -> bool {
+    if !RULE.with(Dialog::active) {
+        return false;
+    }
+    let action = match id {
+        EXIT => Interrupt::Exit,
+        TOGGLE if ACTIVE.get() => {
+            send(Controller::pause);
+            Interrupt::Revoked
+        }
+        ALL if BROAD.get() => {
+            send(|c| c.all(false));
+            Interrupt::Revoked
+        }
+        ITEM | REMOVE => {
+            let (Some(row), Some(version)) = (selected(hwnd), generation()) else {
+                return true;
+            };
+            if id == REMOVE {
+                Interrupt::Remove((Box::new(row), version))
+            } else if row.enabled {
+                send(|c| c.toggle(row.key, false));
+                Interrupt::Revoked
+            } else {
+                return true;
+            }
+        }
+        _ => return false,
+    };
+    RULE.with(|dialog| dialog.interrupt(action));
+    recall(true);
+    true
+}
+
+unsafe fn rule_dialog<T>(
+    hwnd: HWND,
+    request: Request,
+    show: impl FnOnce(&Request) -> T,
+) -> Option<(Request, T)> {
+    match RULE.with(|dialog| dialog.run(|| show(&request))) {
+        Ok(answer) => Some((request, answer)),
+        Err(action) => {
+            request.finish("conflict");
+            if !STOPPING.get() {
+                match action {
+                    Interrupt::Exit => command(hwnd, EXIT),
+                    Interrupt::Remove((row, version)) if Some(version) == generation() => {
+                        remove_rule(hwnd, *row, version)
+                    }
+                    _ => {}
+                }
+            }
+            None
+        }
+    }
+}
+
 pub(super) unsafe fn rules(hwnd: HWND, request: Request, items: Vec<Pick>, at: Instant) {
     if let Err(code) = validate(&request) {
         request.finish(code);
@@ -322,9 +382,14 @@ pub(super) unsafe fn rules(hwnd: HWND, request: Request, items: Vec<Pick>, at: I
         return;
     }
     let labels: Vec<_> = items.iter().map(Pick::label).collect();
-    MENU.replace(Some(request.page()));
-    let picked = modal::show(Some(hwnd), || tray::try_choose(hwnd, &labels));
-    MENU.take();
+    let Some((request, picked)) = rule_dialog(hwnd, request, |request| {
+        MENU.replace(Some(request.page()));
+        let picked = modal::show(Some(hwnd), || tray::try_choose(hwnd, &labels));
+        MENU.take();
+        picked
+    }) else {
+        return;
+    };
     if let Err(code) = validate(&request) {
         request.finish(code);
         return;
@@ -355,9 +420,13 @@ pub(super) unsafe fn rule_prompt(hwnd: HWND, request: Request, pick: Pick, at: I
     if at.elapsed().as_millis() >= 1000 {
         return request.finish("conflict");
     }
-    let result = rule_valid(&request, &pick)
-        .and_then(|_| with_owner(&request, |owner| modal::confirm(hwnd, Some(owner), &prompt)))
-        .and_then(|yes| rule_valid(&request, &pick).map(|_| yes));
+    let Some((request, result)) = rule_dialog(hwnd, request, |request| {
+        rule_valid(request, &pick)
+            .and_then(|_| with_owner(request, |owner| modal::confirm(hwnd, Some(owner), &prompt)))
+    }) else {
+        return;
+    };
+    let result = result.and_then(|yes| rule_valid(&request, &pick).map(|_| yes));
     match result {
         Ok(true) => send(|c| c.apply_rule(request, pick)),
         Ok(false) => request.finish("cancelled"),

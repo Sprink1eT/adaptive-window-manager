@@ -214,3 +214,72 @@ mod tests {
         assert!(visible(&scope).is_empty());
     }
 }
+
+// 只在当前规则菜单或确认框的调用栈内保存意图。Windows 模态框允许重入，
+// 退出不能嵌套弹窗，也不能被原确认框随后返回的“确定”覆盖。
+#[derive(Debug, PartialEq, Eq)]
+pub enum Interrupt<T> {
+    Revoked,
+    Exit,
+    Remove(T),
+}
+
+pub struct Dialog<T> {
+    open: std::cell::Cell<bool>,
+    pending: std::cell::Cell<Option<Interrupt<T>>>,
+}
+impl<T> Dialog<T> {
+    pub const fn new() -> Self {
+        Self {
+            open: std::cell::Cell::new(false),
+            pending: std::cell::Cell::new(None),
+        }
+    }
+    pub fn active(&self) -> bool {
+        self.open.get()
+    }
+    pub fn interrupt(&self, action: Interrupt<T>) {
+        let next = match (self.pending.take(), action) {
+            (Some(Interrupt::Exit), _) => Interrupt::Exit,
+            (_, next) => next,
+        };
+        self.pending.set(Some(next));
+    }
+    pub fn run<R>(&self, show: impl FnOnce() -> R) -> Result<R, Interrupt<T>> {
+        self.open.set(true);
+        let answer = show();
+        self.open.set(false);
+        match self.pending.take() {
+            Some(action) => Err(action),
+            None => Ok(answer),
+        }
+    }
+}
+
+#[test]
+fn exit_during_reenable_discards_late_yes_and_cannot_replay_on_reopen() {
+    let dialog = Dialog::new();
+    let result = dialog.run(|| {
+        assert!(dialog.active());
+        dialog.interrupt(Interrupt::Exit);
+        dialog.interrupt(Interrupt::Revoked);
+        true
+    });
+    assert!(!dialog.active());
+    assert_eq!(result, Err(Interrupt::Exit));
+    assert_eq!(dialog.run(|| true), Ok(true));
+    assert_eq!(
+        dialog.run(|| {
+            dialog.interrupt(Interrupt::Remove("first"));
+            true
+        }),
+        Err(Interrupt::Remove("first"))
+    );
+    assert_eq!(
+        dialog.run(|| {
+            dialog.interrupt(Interrupt::Revoked);
+            true
+        }),
+        Err(Interrupt::Revoked)
+    );
+}
