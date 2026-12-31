@@ -1,0 +1,323 @@
+// Temporary hosted experiment. No accessibility switch, DOM protocol, input, resize or desktop scan.
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using System.Windows.Automation;
+using H = System.IntPtr;
+using A = System.Windows.Automation.AutomationElement;
+using Box = System.Windows.Rect;
+
+class Probe {
+    // x64 STARTUPINFO, JOBOBJECT_EXTENDED_LIMIT_INFORMATION and BASIC_ACCOUNTING_INFORMATION.
+    [StructLayout(LayoutKind.Sequential, Size=104)] struct Startup { public uint size; }
+    [StructLayout(LayoutKind.Sequential)] struct Child { public H process, thread; public uint pid, tid; }
+    [StructLayout(LayoutKind.Explicit, Size=144)] struct Limits { [FieldOffset(16)] public uint flags; }
+    [StructLayout(LayoutKind.Explicit, Size=48)] struct Stats { [FieldOffset(40)] public uint active; }
+    [StructLayout(LayoutKind.Sequential)] struct Rect { public int l,t,r,b; }
+    [DllImport("kernel32")] static extern H CreateJobObjectW(H sa,H name);
+    [DllImport("kernel32")] static extern bool SetInformationJobObject(H job,int kind,ref Limits data,uint size);
+    [DllImport("kernel32")] static extern bool QueryInformationJobObject(H job,int kind,out Stats data,uint size,H bytes);
+    [DllImport("kernel32")] static extern bool AssignProcessToJobObject(H job,H process);
+    [DllImport("kernel32")] static extern bool TerminateProcess(H process,uint code);
+    [DllImport("kernel32")] static extern bool CloseHandle(H h);
+    [DllImport("kernel32")] static extern uint ResumeThread(H h);
+    [DllImport("kernel32")] static extern uint WaitForSingleObject(H h,uint ms);
+    [DllImport("kernel32", CharSet=CharSet.Unicode, ExactSpelling=true)]
+    static extern bool CreateProcessW(string exe,StringBuilder args,H ps,H ts,bool inherit,uint flags,
+        H env,string dir,ref Startup startup,out Child child);
+    [DllImport("user32")] static extern bool SetProcessDpiAwarenessContext(H context);
+    [DllImport("user32")] static extern uint GetWindowThreadProcessId(H h,out uint pid);
+    [DllImport("user32")] static extern bool IsWindowVisible(H h);
+    [DllImport("user32")] static extern H GetWindow(H h,uint cmd);
+    [DllImport("user32")] static extern bool GetWindowRect(H h,out Rect box);
+    [DllImport("user32")] static extern bool PostMessageW(H h,uint msg,H a,H b);
+    [DllImport("dwmapi")] static extern int DwmGetWindowAttribute(H h,uint attr,out Rect box,uint size);
+    delegate bool Visit(H h,H data);
+    [DllImport("user32")] static extern bool EnumThreadWindows(uint tid,Visit callback,H data);
+    static Child child;
+
+    [DllImport("user32")] static extern uint GetDpiForWindow(H h);
+    [StructLayout(LayoutKind.Sequential)] struct MonitorInfo { public int size; public Rect monitor, work; public uint flags; }
+    [DllImport("user32")] static extern H MonitorFromWindow(H h,uint flags);
+    [DllImport("user32",ExactSpelling=true)] static extern bool GetMonitorInfoW(H monitor,ref MonitorInfo info);
+    static Rect Work(H h) {
+        var info=new MonitorInfo{size=40};
+        Check(GetMonitorInfoW(MonitorFromWindow(h,0),ref info));
+        return info.work;
+    }
+    static string phase;
+    static void Check(bool ok) { if (!ok) throw new Exception(); }
+
+    static bool Own(H h) {
+        uint pid;
+        return h!=H.Zero && WaitForSingleObject(child.process,0)==258 &&
+            GetWindowThreadProcessId(h,out pid)==child.tid && pid==child.pid &&
+            IsWindowVisible(h) && GetWindow(h,4)==H.Zero;
+    }
+    static H Locate() {
+        H found=H.Zero;
+        int count=0;
+        EnumThreadWindows(child.tid,delegate(H h,H data) {
+            Rect r;
+            if (Own(h) && GetWindowRect(h,out r) && r.r-r.l>400 && r.b-r.t>300) { found=h; count++; }
+            return true;
+        },H.Zero);
+        return count==1?found:H.Zero;
+    }
+    static Rect Read(H h,bool dwm) {
+        Check(Own(h));
+        Rect r;
+        Check(dwm?DwmGetWindowAttribute(h,9,out r,16)==0:GetWindowRect(h,out r));
+        Check(r.l<r.r && r.t<r.b);
+        return r;
+    }
+    // Same command line except width and tab count. No DOM, control names, values,
+    // window titles or images. Blank documents cannot inject an application tab.
+    sealed class Row {
+        public int count,visible,min=Int32.MaxValue,left=Int32.MaxValue,right,occupied,buttons;
+        public int Span { get { return right-left; } }
+        public int Reserve(int edge) { return Math.Max(0,edge-right-occupied); }
+        public bool Same(Row r) {
+            return r!=null && count==r.count && visible==r.visible && min==r.min &&
+                left==r.left && right==r.right && occupied==r.occupied && buttons==r.buttons;
+        }
+    }
+
+    static Row Query(H h,Rect f) {
+        var root=A.FromHandle(h);
+        if(root.Current.ProcessId!=(int)child.pid ||
+           root.Current.NativeWindowHandle!=unchecked((int)h.ToInt64())) return null;
+        var request=new CacheRequest { TreeScope=TreeScope.Element };
+        request.Add(A.ControlTypeProperty);
+        request.Add(A.BoundingRectangleProperty);
+        request.Add(A.IsOffscreenProperty);
+        request.Add(A.ProcessIdProperty);
+        AutomationElementCollection controls;
+        using(request.Activate()) {
+            controls=root.FindAll(TreeScope.Descendants,new AndCondition(
+                new PropertyCondition(A.ProcessIdProperty,(int)child.pid),
+                new OrCondition(new PropertyCondition(A.ControlTypeProperty,ControlType.TabItem),
+                                new PropertyCondition(A.ControlTypeProperty,ControlType.Button))));
+        }
+        if(controls.Count>150) return null;
+        var row=new Row();
+        int line=0;
+        foreach(A a in controls) {
+            if(a.Cached.ProcessId!=(int)child.pid) return null;
+            if(a.Cached.ControlType!=ControlType.TabItem) continue;
+            row.count++;
+            object hidden=a.GetCachedPropertyValue(A.IsOffscreenProperty,true);
+            if(!(hidden is bool)) return null;
+            if((bool)hidden) continue;
+            Box b=a.Cached.BoundingRectangle;
+            if(b.IsEmpty || b.Width<1 || b.Height<1 || b.Left<f.l-1 || b.Right>f.r+1 ||
+               b.Top<f.t-1 || b.Bottom>f.t+84) return null;
+            int y=(int)Math.Round((b.Top+b.Bottom)/2);
+            if(row.visible>0 && Math.Abs(line-y)>3) return null;
+            line=y;
+            row.visible++;
+            row.left=Math.Min(row.left,(int)Math.Round(b.Left));
+            row.right=Math.Max(row.right,(int)Math.Round(b.Right));
+            row.min=Math.Min(row.min,(int)Math.Round(b.Width));
+        }
+        if(row.visible==0) return null;
+        // Count each occupied pixel to the right of the tab strip once, including
+        // any browser/system actions exposed on the same horizontal line.
+        bool[] used=new bool[f.r-row.right+1];
+        foreach(A a in controls) {
+            if(a.Cached.ControlType!=ControlType.Button ||
+                !object.Equals(a.GetCachedPropertyValue(A.IsOffscreenProperty,true),false)) continue;
+            Box b=a.Cached.BoundingRectangle;
+            if(b.IsEmpty || b.Top>line || b.Bottom<=line || b.Right<=row.right) continue;
+            row.buttons++;
+            int end=Math.Min(f.r,(int)Math.Ceiling(b.Right));
+            for(int px=Math.Max(row.right,(int)Math.Floor(b.Left));px<end;px++) {
+                if(used[px-row.right]) continue;
+                used[px-row.right]=true; row.occupied++;
+            }
+        }
+        return row;
+    }
+
+    sealed class Observation {
+        public Row row;
+        public int outer,width,height,edge;
+    }
+
+    static Observation Measure(H job,int width,int tabs) {
+        phase="window";
+        H h=H.Zero;
+        var timer=Stopwatch.StartNew();
+        while(timer.ElapsedMilliseconds<4500 && h==H.Zero) {
+            Thread.Sleep(100);
+            h=Locate();
+        }
+        Check(Own(h));
+        Observation result=null;
+        string failure=null;
+        try {
+            Thread.Sleep(700);
+            phase="frame";
+            Rect outer=Read(h,false),frame=Read(h,true),work=Work(h);
+            Check(GetDpiForWindow(h)==96 && frame.l>=work.l && frame.t>=work.t &&
+                  frame.r<=work.r && frame.b<=work.b);
+            phase="measure";
+            var setup=Stopwatch.StartNew();
+            int attempts=0;
+            long totalUs=0,lastUs=0;
+            Row stable=null,prev=null;
+            while(setup.ElapsedMilliseconds<3000) {
+                Check(Own(h));
+                Row sample=null;
+                var timerQuery=Stopwatch.StartNew();
+                try { sample=Query(h,frame); }
+                catch(ElementNotAvailableException) {}
+                catch(InvalidOperationException) {}
+                catch(COMException) {}
+                lastUs=timerQuery.ElapsedTicks*1000000/Stopwatch.Frequency;
+                totalUs+=lastUs;
+                attempts++;
+                if(sample!=null && sample.count==tabs && sample.Same(prev)) { stable=sample;break; }
+                prev=sample;
+                Thread.Sleep(240);
+            }
+            Check(Locate()==h && outer.Equals(Read(h,false)) && frame.Equals(Read(h,true)));
+            result=new Observation { row=stable,outer=outer.r-outer.l,width=frame.r-frame.l,
+                                     height=frame.b-frame.t,edge=frame.r };
+            Console.WriteLine("VIEW672 width="+width+" outer="+result.outer+" dwm="+result.width+
+                " height="+result.height+" dpi=96 tabs="+tabs+" exposed="+(prev==null?-1:prev.count)+
+                " stable="+(stable==null?0:1)+" visible="+(stable==null?-1:stable.visible)+
+                " min_px="+(stable==null?-1:stable.min)+" span_px="+(stable==null?-1:stable.Span)+
+                " buttons_right="+(stable==null?-1:stable.buttons)+
+                " occupied_right_px="+(stable==null?-1:stable.occupied)+
+                " attempts="+attempts+" query_us="+lastUs+" sum_query_us="+totalUs);
+        } catch { failure=phase; }
+        phase="close";
+        Check(Own(h) && PostMessageW(h,0x10,H.Zero,H.Zero));
+        phase="cleanup";
+        for(int i=0;i<40;i++) {
+            Stats stat;
+            Check(QueryInformationJobObject(job,1,out stat,48,H.Zero));
+            if(stat.active==0) {
+                if(failure!=null) { phase=failure; throw new Exception(); }
+                return result;
+            }
+            Thread.Sleep(125);
+        }
+        throw new Exception();
+    }
+
+    static Observation Run(string exe,int width,int tabs) {
+        phase="start";
+        const int x=24,y=24,height=650;
+        string root=Directory.CreateDirectory(Path.Combine(Directory.GetCurrentDirectory(),tabs+"-"+width)).FullName;
+        string arguments=@" --no-first-run --no-default-browser-check --disable-background-networking
+            --disable-background-mode --disable-default-apps --disable-extensions --disable-component-update
+            --disable-sync --disable-domain-reliability --no-pings --disable-quic --metrics-recording-only
+            --proxy-server=http://127.0.0.1:9 --host-resolver-rules=""MAP * ~NOTFOUND""
+            --window-size=".Replace("\r"," ").Replace("\n"," ")+width+","+height+" --window-position="+(x-7)+","+y;
+        var cmd=new StringBuilder("\""+exe+"\""+arguments+" --user-data-dir=\""+Path.Combine(root,"profile")+"\"");
+        for(int i=0;i<tabs;i++) cmd.Append(" about:blank");
+        // Suspend before the first instruction. Even on timeout only this fresh tree is terminated.
+        var start=new Startup {size=104};
+        var limits=new Limits {flags=0x2000};
+        H job=CreateJobObjectW(H.Zero,H.Zero);
+        Check(job!=H.Zero);
+        child=new Child();
+        try {
+            Check(SetInformationJobObject(job,9,ref limits,144));
+            Check(CreateProcessW(exe,cmd,H.Zero,H.Zero,false,4,H.Zero,root,ref start,out child));
+            if (!AssignProcessToJobObject(job,child.process)) {
+                TerminateProcess(child.process,1);
+                throw new Exception();
+            }
+            Check(ResumeThread(child.thread)==1);
+            return Measure(job,width,tabs);
+        } finally {
+            if (child.thread!=H.Zero) CloseHandle(child.thread);
+            if (child.process!=H.Zero) CloseHandle(child.process);
+            CloseHandle(job);
+        }
+    }
+
+    // Fixed before any narrow launch. A quarter less visible width is a geometry
+    // proxy, NOT a preference threshold. A control hidden offscreen also counts.
+    sealed class Test {
+        public int tabs,width,delta,outer,layout,hold;
+        public Observation wide;
+    }
+    sealed class Score {
+        int valid,miss,falseAlarm,correct,unknown;
+        public void Add(int expected,int actual) {
+            if(expected<0 || actual<0) unknown++;
+            else {
+                valid++;
+                if(expected==actual) correct++;
+                else if(actual==1) miss++;
+                else falseAlarm++;
+            }
+        }
+        public void Show(string group,string model) {
+            Console.WriteLine("VIEW672 group="+group+" model="+model+" valid="+valid+" correct="+correct+
+                " missed="+miss+" false_alarm="+falseAlarm+" unknown="+unknown);
+        }
+    }
+
+    static void Compare(string exe) {
+        var tests=new System.Collections.Generic.List<Test>();
+        foreach(int tabs in new int[]{1,4}) {
+            Observation wide=Run(exe,960,tabs);
+            Row row=wide.row;
+            foreach(int width in new int[]{840,640,720,520}) {
+                int delta=960-width;
+                int outer=delta*4>=wide.width?1:0;
+                int reserve=-1,layout=-1;
+                if(row!=null && row.visible==tabs && row.Span>0) {
+                    reserve=row.Reserve(wide.edge);
+                    layout=(delta-reserve)*4>=row.Span?1:0;
+                }
+                var t=new Test { tabs=tabs,width=width,delta=delta,wide=wide,outer=outer,layout=layout,
+                    hold=(width==720 || width==520)?1:0 };
+                Console.WriteLine("VIEW672 predict="+tests.Count+" tabs="+tabs+" target="+width+" hold="+t.hold+
+                    " reserve_px="+reserve+" outer_rule="+outer+" layout_rule="+layout);
+                tests.Add(t);
+            }
+        }
+        var scores=new Score[]{new Score(),new Score(),new Score(),new Score()};
+        // Reveal interleaved: identical target widths on sparse and dense tab strips.
+        foreach(int i in new int[]{0,4,1,5,2,6,3,7}) {
+            Test t=tests[i];
+            Observation after=Run(exe,t.width,t.tabs);
+            Row row=after.row;
+            bool match=after.height==t.wide.height && t.wide.width-after.width==t.delta &&
+                       t.wide.outer-after.outer==t.delta;
+            int loss=-1,hidden=-1,compressed=-1;
+            if(match && t.layout>=0 && row!=null) {
+                hidden=t.tabs-row.visible;
+                compressed=row.min*4<=t.wide.row.min*3?1:0;
+                loss=(hidden>0 || compressed==1)?1:0;
+            }
+            Console.WriteLine("VIEW672 reveal="+i+" match="+(match?1:0)+" hidden="+hidden+
+                " compressed="+compressed+" loss="+loss);
+            scores[t.hold*2].Add(t.outer,loss);
+            scores[t.hold*2+1].Add(t.layout,loss);
+        }
+        for(int i=0;i<4;i++) scores[i].Show(i<2?"initial":"held",i%2==0?"outer":"layout");
+    }
+
+    [MTAThread] static int Main(string[] args) {
+        phase="dpi";
+        try {
+            Check(Environment.Is64BitProcess && SetProcessDpiAwarenessContext(new H(-4)));
+            Compare(args[0]);
+            Console.WriteLine("VIEW672 exits=1");
+            return 0;
+        } catch {
+            Console.WriteLine("VIEW672 unknown_at="+phase);
+            return 1;
+        }
+    }
+}
