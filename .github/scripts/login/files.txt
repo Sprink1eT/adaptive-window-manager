@@ -1,0 +1,6 @@
+app/ui/src/TrayLogin.test.tsx
+app/ui/src/TrayManagement.tsx
+app/ui/src/TrayStatus.test.tsx
+app/ui/src/TrayStatus.tsx
+app/ui/src/ipc/real.ts
+app/ui/src/tray-status.css

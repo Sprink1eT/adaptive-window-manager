@@ -1,0 +1,65 @@
+name: Isolated smart tray integration
+on:
+  push:
+    branches: [codex/640-isolated-login-b]
+permissions:
+  contents: read
+jobs:
+  check:
+    if: github.event.created && github.run_attempt == 1 && github.ref == 'refs/heads/codex/640-isolated-login-b' && github.repository == 'Sprink1eT/adaptive-window-manager' && github.event.repository.private == false && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+    runs-on: windows-2025
+    timeout-minutes: 23
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.1-x86_64-pc-windows-msvc
+      CARGO_PROFILE_RELEASE_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          path: product
+          ref: a74882f7ea28cea5aa53d48d1ae600aae8d48638
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          path: front
+          ref: 0d08b33bfc2814678e3703e015ef787106328b5f
+          persist-credentials: false
+      - name: Combine pinned sources, redirect both registry paths to a disposable test location
+        shell: pwsh
+        run: |
+          if ((git -C product rev-parse HEAD) -cne 'a74882f7ea28cea5aa53d48d1ae600aae8d48638' -or (git -C front rev-parse HEAD) -cne '0d08b33bfc2814678e3703e015ef787106328b5f') { throw 'Unexpected head' }
+          Get-Content .github/scripts/login/files.txt | ForEach-Object {
+            if ($_ -cnotmatch '^app/ui/src/[a-zA-Z0-9/.-]+$' -or $_.Contains('..')) { throw 'Unexpected path' }
+            Copy-Item -LiteralPath "front/$_" -Destination "product/$_" -Force
+          }
+          $path = (Resolve-Path product/app/src-tauri/crates/wm-core/src/autostart.rs).Path
+          $code = [IO.File]::ReadAllText($path)
+          $prefix = 'Software\Microsoft\Windows\CurrentVersion\'
+          foreach ($pair in @(@('Run','Run'),@('Explorer\StartupApproved\Run','State'))) {
+            $old = 'r"' + $prefix + $pair[0] + '"'
+            if ($code.Split([string[]]@($old),[StringSplitOptions]::None).Length -ne 2) { throw 'Unexpected path count' }
+            $code = $code.Replace($old, ('r"Software\AWMVerification_640\' + $pair[1] + '"'))
+          }
+          if ($code.Contains($prefix)) { throw 'Registry isolation incomplete' }
+          [IO.File]::WriteAllText($path,$code)
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24.15.0'
+          package-manager-cache: false
+      - name: Build in runner only
+        working-directory: product/app
+        shell: pwsh
+        run: |
+          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --no-self-update
+          if ($LASTEXITCODE) { throw 'toolchain' }
+          npm ci
+          if ($LASTEXITCODE) { throw 'npm ci' }
+          npm run tauri -- build --no-bundle --ci --no-sign -- --locked
+          if ($LASTEXITCODE) { throw 'build' }
+      - name: Exercise settings, silent launch and tray lifetime
+        timeout-minutes: 3
+        shell: pwsh
+        run: ./.github/scripts/login/run.ps1
