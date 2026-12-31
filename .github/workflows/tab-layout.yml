@@ -1,0 +1,19 @@
+name: Measure native tab gaps in isolated Chrome windows
+on:
+  push:
+    branches: [codex/679-tab-gaps]
+permissions:
+  contents: read
+jobs:
+  compare:
+    if: github.event.created && github.run_attempt == 1 && github.ref == 'refs/heads/codex/679-tab-gaps' && github.repository == 'Sprink1eT/adaptive-window-manager' && github.event.repository.private == false && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+    runs-on: windows-2025
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - name: Check independently started windows and held-out tab density
+        shell: pwsh
+        run: ./.github/scripts/tab-layout.ps1
