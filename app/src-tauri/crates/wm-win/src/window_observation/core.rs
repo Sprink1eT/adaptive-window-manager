@@ -57,7 +57,7 @@ pub struct ObservationCore<A: ObservationApi> {
     pub(super) api: A,
     pub(super) active: HashMap<usize, TrackedWindow>,
     pub(super) generation_by_slot: HashMap<usize, u64>,
-    unverified_baseline: HashSet<usize>,
+    unverified_slots: HashSet<usize>,
     pub(super) next_serial: u64,
     pub(super) seeded: bool,
     pub(super) timer_needed: bool,
@@ -71,7 +71,7 @@ impl<A: ObservationApi> ObservationCore<A> {
             api,
             active: HashMap::new(),
             generation_by_slot: HashMap::new(),
-            unverified_baseline: HashSet::new(),
+            unverified_slots: HashSet::new(),
             next_serial: 1,
             seeded: false,
             timer_needed: false,
@@ -87,10 +87,7 @@ impl<A: ObservationApi> ObservationCore<A> {
         self.seeded = true;
         for hwnd in self.api.top_level_windows() {
             let raw = raw_hwnd(hwnd);
-            if self.active.contains_key(&raw) {
-                continue;
-            }
-            if !self.matches_watched_pid(hwnd) {
+            if self.active.contains_key(&raw) || !self.matches_watched_pid(hwnd) {
                 continue;
             }
             match self.api.snapshot(hwnd) {
@@ -104,7 +101,7 @@ impl<A: ObservationApi> ObservationCore<A> {
                     }
                 }
                 Err(_) => {
-                    self.unverified_baseline.insert(raw);
+                    self.unverified_slots.insert(raw);
                     self.note_slot_generation(raw);
                 }
             }
@@ -291,11 +288,8 @@ impl<A: ObservationApi> ObservationCore<A> {
 
     /// 宽松过滤：取不到 PID 时放行让快照裁决（刚销毁的窗口 PID 常已不可得）。
     fn matches_watched_pid_loose(&self, hwnd: HWND) -> bool {
-        if self.config.watched_process_id == 0 {
-            return true;
-        }
-        let pid = self.api.owner_pid(hwnd);
-        pid == 0 || pid == self.config.watched_process_id
+        let watched = self.config.watched_process_id;
+        watched == 0 || [0, watched].contains(&self.api.owner_pid(hwnd))
     }
 
     fn on_created(
@@ -309,7 +303,7 @@ impl<A: ObservationApi> ObservationCore<A> {
         if let Some(tracked) = self.tracked_cloned(hwnd) {
             return self.on_created_tracked(hwnd, tracked, now_ms, initial_input_tick, created);
         }
-        if self.unverified_baseline.contains(&raw) {
+        if self.unverified_slots.contains(&raw) {
             return vec![skipped(None, ObservationSkipReason::ExistingAtStartup)];
         }
         self.attempt_new_window(hwnd, now_ms, initial_input_tick, created)
@@ -383,7 +377,7 @@ impl<A: ObservationApi> ObservationCore<A> {
             };
             return vec![skipped(Some(tracked.observed()), reason)];
         }
-        if self.unverified_baseline.contains(&raw) {
+        if self.unverified_slots.contains(&raw) {
             return vec![skipped(None, ObservationSkipReason::ExistingAtStartup)];
         }
         // 未见 CREATE 的 SHOW 无法证明刚出现（可能建于钩子生效前）：登记为已有窗并跳过。
@@ -394,7 +388,12 @@ impl<A: ObservationApi> ObservationCore<A> {
                     self.insert_tracked(hwnd, Some(snapshot.identity), None, true, false, rect);
                 vec![skipped(Some(window), ObservationSkipReason::UnknownOrigin)]
             }
-            Err(error) => vec![skipped(None, super::gate::map_snapshot_error(&error))],
+            Err(error) => {
+                if error != SnapshotError::WindowGone {
+                    self.unverified_slots.insert(raw);
+                }
+                vec![skipped(None, super::gate::map_snapshot_error(&error))]
+            }
         }
     }
 
@@ -480,7 +479,7 @@ impl<A: ObservationApi> ObservationCore<A> {
 
     fn on_destroyed(&mut self, hwnd: HWND) -> Vec<ObservationEvent> {
         let raw = raw_hwnd(hwnd);
-        self.unverified_baseline.remove(&raw);
+        self.unverified_slots.remove(&raw);
         match self.active.remove(&raw) {
             Some(tracked) => vec![ObservationEvent::WindowDestroyed {
                 window: tracked.observed(),
@@ -564,6 +563,10 @@ impl<A: ObservationApi> ObservationCore<A> {
                         Some(observed)
                     }
                     None => {
+                        // 拒读不等于窗口消失。销毁前的重复通知不能重新获得调整资格。
+                        if reason != ObservationSkipReason::InvalidWindow {
+                            self.unverified_slots.insert(raw_hwnd(hwnd));
+                        }
                         self.note_slot_generation(raw_hwnd(hwnd));
                         None
                     }
