@@ -6,14 +6,14 @@ permissions:
   contents: read
 jobs:
   observe:
-    if: github.event.before == 'd33d72764983b4b30f23d0b7a13f03ad088609c2' && github.event.forced == false && github.run_attempt == 1 && github.ref == 'refs/heads/codex/693-first-open' && github.repository == 'Sprink1eT/adaptive-window-manager' && github.event.repository.private == false && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+    if: github.event.before == '5444db2a49fd4b06dd00783b3944bd4a46e96536' && github.event.forced == false && github.run_attempt == 1 && github.ref == 'refs/heads/codex/693-first-open' && github.repository == 'Sprink1eT/adaptive-window-manager' && github.event.repository.private == false && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
     runs-on: windows-2025
     timeout-minutes: 5
     strategy:
       fail-fast: false
       max-parallel: 4
       matrix:
-        series: [forms_0_534_420, forms_1_534_420, forms_3_534_420, paint_86_600_400, seven_32_472_367, note_27_514_359]
+        series: [embed_0_534_420, embed_2_534_420, embed_3_534_420, embed_4_534_420, embed_5_534_420, embed_6_534_420, embed_7_534_420, embed_8_534_420, embed_9_534_420, embed_10_534_420, embed_11_534_420, embed_12_534_420]
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
