@@ -181,6 +181,21 @@ impl Gate<'_> {
             && current(self.before.raw, p.root, p.timing.is_some()).as_ref() == Ok(self.before)
     }
 
+    fn verify_instance(&self, target: impl FnOnce() -> bool, active: impl Fn() -> bool) -> bool {
+        let p = self.permit;
+        super::write_check::verified(
+            p.instance,
+            || {
+                p.runtime
+                    .tracked_instance(self.before.snap.identity)
+                    .ok()
+                    .flatten()
+            },
+            target,
+            active,
+        )
+    }
+
     // 询问本身也会执行目标应用的消息处理。先核同一代和输入，不提早标记为写入。
     fn can_query(&self) -> bool {
         let p = self.permit;
@@ -216,11 +231,11 @@ impl WindowWriteLogger for Gate<'_> {
             }
             None
         };
-        // 观察线程登记可能阻塞。菜单动作不允许在等待期间发生的接管后继续写。
-        if self.selection.is_some()
-            && (!self.same_target() || !minimum::display_matches(self.before))
-            || !self.still_active()
-        {
+        // 所有入口均须在登记返回后重新核实，窗口自行改版也可能不改变输入时间戳。
+        if !self.verify_instance(
+            || self.same_target() && (!self.checking || minimum::display_matches(self.before)),
+            || self.still_active(),
+        ) {
             return false;
         }
         if let Some(mark) = mark {
@@ -337,12 +352,28 @@ impl Permit<'_> {
         {
             return uncertain();
         }
-        if gate.selection.is_some()
-            && (!matches!(outcome, WriteOutcome::Succeeded { actual, changed: true } if actual == goal)
-                || !minimum::display_matches(&after)
-                || self.runtime.tracked_instance(after.snap.identity) != Ok(Some(self.instance))
-                || !gate.still_active())
+        let menu = gate.selection.is_some();
+        if menu
+            && !matches!(outcome, WriteOutcome::Succeeded { actual, changed: true } if actual == goal)
         {
+            return uncertain();
+        }
+        // 菜单撤销沿用选定时的前台、输入和期限。其他入口只核实前台，
+        // 不把用户在写后开始输入当成失败。
+        let confirmed = gate.verify_instance(
+            || {
+                current(before.raw, self.root, false).as_ref() == Ok(&after)
+                    && (!menu || minimum::display_matches(&after))
+            },
+            || {
+                if menu {
+                    gate.still_active()
+                } else {
+                    gate.same_foreground()
+                }
+            },
+        );
+        if menu && !confirmed {
             return uncertain();
         }
         if !rules::changed(before.layout.rect(), after.layout.rect()) {
@@ -350,6 +381,11 @@ impl Permit<'_> {
         }
         if after.layout.rect() != goal && outcome.actual() != Some(after.layout.rect()) {
             return uncertain();
+        }
+        // 失去前台或无法核实原实例时，保留已经稳定回读的撤销凭据。
+        // 显式撤销仍要通过同代同窗检查，不追焦，不补写。
+        if !confirmed {
+            return Effect::Pending(Box::new(after));
         }
         Effect::Changed(Box::new(after), goal)
     }
