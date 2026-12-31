@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][ValidateSet('seven_a','notepad_a','chrome_a','firefox_a','cmake_a','seven_b','notepad_b','chrome_b','seven_c','notepad_c','edge_c','idle_c')][string]$Series)
+param([Parameter(Mandatory)][ValidateSet('seven_a','notepad_a','chrome_a','firefox_a','cmake_a','seven_b','notepad_b','chrome_b','seven_c','notepad_c','edge_c','idle_c','chrome_d','chrome_e','edge_d','edge_e')][string]$Series)
 $ErrorActionPreference='Stop'
 function Test-InteractiveDesktop {
     if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or -not [Environment]::UserInteractive -or
@@ -70,17 +70,27 @@ try {
     switch ($kind) {
         'chrome' {
             $exe="$env:ProgramFiles\Google\Chrome\Application\chrome.exe"
-            if ($Series -eq 'edge_c') {
+            if ($Series -in @('edge_c','edge_d','edge_e')) {
                 $exe=Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application\msedge.exe'
                 if (!(Test-Path -LiteralPath $exe)) { $exe="$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe" }
             }
             $trialSize=if ($variant) { 7 } else { 5 }
+            $pages=@('about:blank')*$trialSize
+            if ($arm -eq 'd') {
+                # Match the same empty layout without the special focus semantics of a new tab.
+                $pages=@()
+                foreach ($n in 1..$trialSize) {
+                    $path=Join-Path $root ("empty"+$n+".html")
+                    [IO.File]::WriteAllText($path,'<!doctype html><html><body></body></html>')
+                    $pages+=([Uri]::new($path)).AbsoluteUri
+                }
+            }
             $extra=@('--no-first-run','--no-default-browser-check','--disable-background-networking',
                 '--disable-background-mode','--disable-default-apps','--disable-extensions',
                 '--disable-component-update','--disable-sync','--disable-domain-reliability',
                 '--no-pings','--disable-quic','--metrics-recording-only',
                 '--proxy-server=http://127.0.0.1:9','--host-resolver-rules=MAP * ~NOTFOUND',
-                '--window-size=960,620','--window-position=8,8',"--user-data-dir=$profileDir") + @('about:blank')*$trialSize
+                '--window-size=960,620','--window-position=8,8',"--user-data-dir=$profileDir") + $pages
         }
         'firefox' {
             $exe="$env:ProgramFiles\Mozilla Firefox\firefox.exe"
@@ -154,7 +164,7 @@ user_pref("network.proxy.ssl_port",9);
     $features=@()
     foreach ($line in $stdout.Result.Split([char]10)) {
         $safe=$line.Trim()
-        if ($safe -cmatch '^LAB (BEGIN|RESTORE|FRAME|TRUTH|PANEL|OBS|EXIT|DONE) [0-9 -]+$' -or
+        if ($safe -cmatch '^LAB (BEGIN|RESTORE|FRAME|TRUTH|PANEL|FOCUS|OBS|EXIT|DONE) [0-9 -]+$' -or
             $safe -cmatch '^LAB STOP [a-z-]+$') {
             $safe
             if ($safe -cmatch '^LAB OBS( [0-9]+){7}$') { $features+=$safe.Substring(8) }

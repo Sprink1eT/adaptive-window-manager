@@ -37,7 +37,14 @@ impl Snapshot {
         check: impl Fn() -> Result<()>,
     ) -> Result<Outcome> {
         let ns = &self.tree.nodes;
+        // Only the case driver logs these exclusion codes. They never enter the predictor.
+        let diag = |code: u8| {
+            if action == 4 {
+                println!("LAB FOCUS {code}")
+            }
+        };
         if self.tree.cut || !matches!(action, 3 | 4) {
+            diag(1);
             return Ok(Outcome::default());
         }
         let visible = |i: usize| ns[i].framed(size);
@@ -47,6 +54,7 @@ impl Snapshot {
                 && ancestors(ns, i).skip(1).any(|k| ns[k].role == 50018)
         };
         if (1..ns.len()).filter(|&i| tab(i)).count() < 2 {
+            diag(2);
             return Ok(Outcome::default());
         }
         let targets: Vec<_> = (1..ns.len())
@@ -61,6 +69,7 @@ impl Snapshot {
             })
             .collect();
         if targets.is_empty() || (action == 4 && targets.len() != 1) {
+            diag(if targets.is_empty() { 3 } else { 4 });
             return Ok(Outcome::default());
         }
         let i = targets[0];
@@ -74,14 +83,28 @@ impl Snapshot {
                     && control.live(38) == Some(0)
             };
             if !safe() {
+                diag(5);
                 return Ok(Outcome::default());
             }
             if action == 4 {
-                if control.live(35) != Some(0)
-                    || control.live(27) != Some(1)
-                    || control.live(26) != Some(0)
-                {
+                if control.live(35) != Some(0) {
+                    diag(6);
                     return Ok(Outcome::default());
+                }
+                if control.live(27) != Some(1) {
+                    diag(7);
+                    return Ok(Outcome::default());
+                }
+                match control.live(26) {
+                    Some(0) => diag(0),
+                    Some(1) => {
+                        diag(8);
+                        return Ok(Outcome::default());
+                    }
+                    _ => {
+                        diag(9);
+                        return Ok(Outcome::default());
+                    }
                 }
                 check()?;
                 let ack = control.action();

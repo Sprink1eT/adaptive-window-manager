@@ -16,6 +16,8 @@ fn program(arm: &str) -> [i32; 20] {
     let seq = [1, 1, 1, 1, 2, 2, 2, 2, 1, 2, 1, 2, 1, 1, 0, 0, 2, 1, 2, 2];
     match arm {
         "a" => seq,
+        // Paired measurement diagnostic. Identical order on two inert input types.
+        "d" | "e" => [1, 2, 1, 2, 1, 1, 2, 1, 2, 1, 0, 0, 1, 2, 1, 2, 1, 1, 2, 1],
         "b" => seq.map(|x| if x == 0 { 0 } else { 3 - x }),
         _ => [2, 1, 2, 1, 2, 1, 2, 1, 2, 1, 0, 0, 1, 1, 2, 2, 2, 1, 1, 2],
     }
@@ -118,7 +120,7 @@ fn run() -> Result<()> {
     dpi()?;
     let start = Instant::now();
     let arm = std::env::args().nth(1).ok_or("arm")?;
-    ok(matches!(arm.as_str(), "a" | "b" | "c"), "arm")?;
+    ok(matches!(arm.as_str(), "a" | "b" | "c" | "d" | "e"), "arm")?;
     let args = std::env::args().skip(2).collect::<Vec<_>>();
     let job = Job::new(&args)?;
     let res = trial(&job, &args[0], start, &arm);
