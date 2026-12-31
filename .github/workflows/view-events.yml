@@ -1,0 +1,19 @@
+name: Compare local UIA event counts and control identity changes
+on:
+  push:
+    branches: [codex/647-view-events]
+permissions:
+  contents: read
+jobs:
+  compare:
+    if: github.event.created && github.run_attempt == 1 && github.ref == 'refs/heads/codex/647-view-events' && github.repository == 'Sprink1eT/adaptive-window-manager' && github.event.repository.private == false && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+    runs-on: windows-2025
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - name: Observe one controlled document in six stages
+        shell: pwsh
+        run: ./.github/scripts/view-events.ps1
