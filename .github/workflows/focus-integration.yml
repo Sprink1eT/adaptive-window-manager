@@ -1,0 +1,57 @@
+name: Verify 666 two-key tray integration
+on:
+  push:
+    branches: [codex/666-two-key-check]
+permissions:
+  contents: read
+jobs:
+  check:
+    if: github.event.created && github.run_attempt == 1 && github.ref == 'refs/heads/codex/666-two-key-check' && github.repository == 'Sprink1eT/adaptive-window-manager' && github.event.repository.private == false && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+    runs-on: windows-2025
+    timeout-minutes: 23
+    env:
+      BACKEND: '41970c40410611248e7f890da45cf0b0420f3053'
+      FRONTEND: 'e2c3a6a0fea215a7aedd7f0603045829393557ea'
+      RUSTUP_TOOLCHAIN: 1.100.1-x86_64-pc-windows-msvc
+      CARGO_PROFILE_RELEASE_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          path: product
+          ref: ${{ env.BACKEND }}
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          path: frontend
+          ref: ${{ env.FRONTEND }}
+          persist-credentials: false
+      - name: Assemble exact backend with only frontend UI sources replaced
+        shell: pwsh
+        run: |
+          if ((git -C product rev-parse HEAD) -cne $env:BACKEND -or (git -C frontend rev-parse HEAD) -cne $env:FRONTEND) { throw 'Wrong source' }
+          Copy-Item -Path frontend/app/ui/src/* -Recurse -Force -Destination product/app/ui/src
+          git diff --no-index --quiet frontend/app/ui/src product/app/ui/src
+          if ($LASTEXITCODE) { throw 'UI source mismatch' }
+          Write-Output "Assembled backend=$env:BACKEND frontend=$env:FRONTEND (app/ui/src only)"
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24.15.0'
+          package-manager-cache: false
+      - name: Build in runner only
+        working-directory: product/app
+        shell: pwsh
+        run: |
+          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --no-self-update
+          if ($LASTEXITCODE) { throw 'toolchain' }
+          npm ci
+          if ($LASTEXITCODE) { throw 'npm ci' }
+          npm run tauri -- build --no-bundle --ci --no-sign -- --locked
+          if ($LASTEXITCODE) { throw 'build' }
+      - name: Check two-key persistence and list-only scope
+        timeout-minutes: 2
+        shell: pwsh
+        run: ./.github/scripts/focus/tray-run.ps1
