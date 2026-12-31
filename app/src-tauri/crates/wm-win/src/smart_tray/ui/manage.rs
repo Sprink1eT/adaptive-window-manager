@@ -1,4 +1,5 @@
 //! 仅从本进程会话取请求。伪造唤醒消息或重复唤醒不能构造、改写或重复执行动作。
+use super::super::rule_menu::{Dialog, Interrupt, Operation, Pick};
 use super::*;
 use crate::tray_session::{
     control::{groups::GroupState, Action, Request, Route},
@@ -14,6 +15,7 @@ pub(super) const WAKE: u32 = WM_APP + 13;
 const _: () = assert!(WAKE != UPDATE && WAKE != tray::CALLBACK && WAKE != groups::EVENT);
 
 thread_local! {
+    static RULE: Dialog<(Box<Row>, u64)> = const { Dialog::new() };
     static MENU: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
     static PROMPT: RefCell<Option<(HWND, Arc<AtomicBool>)>> = const { RefCell::new(None) };
     static ROUTE: RefCell<Option<Link>> = const { RefCell::new(None) };
@@ -87,31 +89,41 @@ fn validate(request: &Request) -> Result<(), &'static str> {
     Ok(())
 }
 
+unsafe fn with_owner(
+    request: &Request,
+    show: impl FnOnce(HWND) -> Result<bool, &'static str>,
+) -> Result<bool, &'static str> {
+    // 独立隐藏所有者仅用于定位本次弹窗。主面板在等待期间仍可撤权。
+    // 以点击处所在屏为锚点。托盘和快捷键可召回这一扇确认框。
+    let mut point = windows::Win32::Foundation::POINT::default();
+    GetCursorPos(&mut point).map_err(|_| "unavailable")?;
+    let owner = CreateWindowExW(
+        WINDOW_EX_STYLE::default(),
+        w!("STATIC"),
+        None,
+        WS_POPUP,
+        point.x,
+        point.y,
+        1,
+        1,
+        None,
+        None,
+        None,
+        None,
+    )
+    .map_err(|_| "unavailable")?;
+    PROMPT.replace(Some((owner, request.page())));
+    let answer = validate(request).and_then(|_| show(owner));
+    PROMPT.take();
+    let _ = DestroyWindow(owner);
+    answer
+}
+
 unsafe fn confirm(hwnd: HWND, request: &mut Request) -> Result<(), &'static str> {
     validate(request)?;
     if request.action.needs_confirmation() {
         let broad = BROAD.get();
-        // 独立隐藏所有者仅用于定位本次弹窗。主面板在等待期间仍可撤权。
-        // 以点击处所在屏为锚点。托盘和快捷键可召回这一扇确认框。
-        let mut point = windows::Win32::Foundation::POINT::default();
-        GetCursorPos(&mut point).map_err(|_| "unavailable")?;
-        let owner = CreateWindowExW(
-            WINDOW_EX_STYLE::default(),
-            w!("STATIC"),
-            None,
-            WS_POPUP,
-            point.x,
-            point.y,
-            1,
-            1,
-            None,
-            None,
-            None,
-            None,
-        )
-        .map_err(|_| "unavailable")?;
-        PROMPT.replace(Some((owner, request.page())));
-        let answer = validate(request).and_then(|_| {
+        let answer = with_owner(request, |owner| {
             if request.action == Action::Remember {
                 modal::remember_question(hwnd, owner)
             } else if request.action == Action::Grant {
@@ -120,8 +132,6 @@ unsafe fn confirm(hwnd: HWND, request: &mut Request) -> Result<(), &'static str>
                 modal::resume_question(hwnd, Some(owner))
             }
         });
-        PROMPT.take();
-        let _ = DestroyWindow(owner);
         let answer = answer?;
         validate(request)?;
         if broad != BROAD.get() {
@@ -291,5 +301,135 @@ pub(super) unsafe fn undo(hwnd: HWND, request: Request, (name, ticket): menu::un
         Some(None) => request.finish("cancelled"),
         Some(Some(Err(error))) => request.finish(error),
         Some(Some(Ok(selection))) => send(|c| c.management_undo(request, ticket, selection)),
+    }
+}
+
+// 不能让一次旧菜单在关页、暂停或权限变化后对新名单生效。
+fn rule_valid(request: &Request, pick: &Pick) -> Result<(), &'static str> {
+    validate(request)?;
+    if pick.operation == Operation::Enable && !key_page::available() {
+        return Err("conflict");
+    }
+    Ok(())
+}
+
+// 普通确认仍沿用原来的防重入。规则确认中的收回动作立即生效，
+// 只有本身需要点名确认的移除和退出才等旧弹窗消失再询问。
+pub(super) unsafe fn interrupt_rule(hwnd: HWND, id: i32) -> bool {
+    if !RULE.with(Dialog::active) {
+        return false;
+    }
+    let action = match id {
+        EXIT => Interrupt::Exit,
+        TOGGLE if ACTIVE.get() => {
+            send(Controller::pause);
+            Interrupt::Revoked
+        }
+        ALL if BROAD.get() => {
+            send(|c| c.all(false));
+            Interrupt::Revoked
+        }
+        ITEM | REMOVE => {
+            let (Some(row), Some(version)) = (selected(hwnd), generation()) else {
+                return true;
+            };
+            if id == REMOVE {
+                Interrupt::Remove((Box::new(row), version))
+            } else if row.enabled {
+                send(|c| c.toggle(row.key, false));
+                Interrupt::Revoked
+            } else {
+                return true;
+            }
+        }
+        _ => return false,
+    };
+    RULE.with(|dialog| dialog.interrupt(action));
+    recall(true);
+    true
+}
+
+unsafe fn rule_dialog<T>(
+    hwnd: HWND,
+    request: Request,
+    show: impl FnOnce(&Request) -> T,
+) -> Option<(Request, T)> {
+    match RULE.with(|dialog| dialog.run(|| show(&request))) {
+        Ok(answer) => Some((request, answer)),
+        Err(action) => {
+            request.finish("conflict");
+            if !STOPPING.get() {
+                match action {
+                    Interrupt::Exit => command(hwnd, EXIT),
+                    Interrupt::Remove((row, version)) if Some(version) == generation() => {
+                        remove_rule(hwnd, *row, version)
+                    }
+                    _ => {}
+                }
+            }
+            None
+        }
+    }
+}
+
+pub(super) unsafe fn rules(hwnd: HWND, request: Request, items: Vec<Pick>, at: Instant) {
+    if let Err(code) = validate(&request) {
+        request.finish(code);
+        return;
+    }
+    if at.elapsed().as_millis() >= 1000 {
+        request.finish("conflict");
+        return;
+    }
+    let labels: Vec<_> = items.iter().map(Pick::label).collect();
+    let Some((request, picked)) = rule_dialog(hwnd, request, |request| {
+        MENU.replace(Some(request.page()));
+        let picked = modal::show(Some(hwnd), || tray::try_choose(hwnd, &labels));
+        MENU.take();
+        picked
+    }) else {
+        return;
+    };
+    if let Err(code) = validate(&request) {
+        request.finish(code);
+        return;
+    }
+    let pick = match picked {
+        None => return request.finish("unavailable"),
+        Some(None) => return request.finish("cancelled"),
+        Some(Some(i)) => items.into_iter().nth(i),
+    };
+    let Some(pick) = pick else {
+        return request.finish("conflict");
+    };
+    if let Err(code) = rule_valid(&request, &pick) {
+        return request.finish(code);
+    }
+    if pick.operation == Operation::Disable {
+        send(|c| c.apply_rule(request, pick));
+    } else {
+        // 引擎重新读隐私名单和目标，不能用选单的旧文案直接弹确认框。
+        send(|c| c.check_rule(request, pick));
+    }
+}
+
+pub(super) unsafe fn rule_prompt(hwnd: HWND, request: Request, pick: Pick, at: Instant) {
+    let Some(prompt) = pick.prompt() else {
+        return request.finish("conflict");
+    };
+    if at.elapsed().as_millis() >= 1000 {
+        return request.finish("conflict");
+    }
+    let Some((request, result)) = rule_dialog(hwnd, request, |request| {
+        rule_valid(request, &pick)
+            .and_then(|_| with_owner(request, |owner| modal::confirm(hwnd, Some(owner), &prompt)))
+    }) else {
+        return;
+    };
+    let result = result.and_then(|yes| rule_valid(&request, &pick).map(|_| yes));
+    match result {
+        Ok(true) => send(|c| c.apply_rule(request, pick)),
+        Ok(false) => request.finish("cancelled"),
+        Err(code) => request.finish(code),
     }
 }

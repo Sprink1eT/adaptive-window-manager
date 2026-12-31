@@ -3,6 +3,7 @@ use super::{
     menu::undo::{Offer, Selection},
     recent::{Opening, Recent, UndoTicket},
     resume::{Changes, Consent},
+    rule_menu::Pick,
     rules::{self, Rule},
     scope::{Exception, Scope},
     target::{self, current, foreground, Target},
@@ -26,6 +27,7 @@ use std::{
 };
 
 pub(super) mod observe;
+mod rule_access;
 
 /// 主动试调只有一个明确的完成通知。自动判断不借用这条通道。
 pub enum Trial {
@@ -39,6 +41,8 @@ pub enum Notice {
     Menu(Instant, u64, Vec<Exception>, Option<Offer>),
     TrayUndo(&'static str),
     ManagementUndo(crate::tray_session::control::Request, Offer),
+    RuleMenu(crate::tray_session::control::Request, Vec<Pick>, Instant),
+    RulePrompt(crate::tray_session::control::Request, Pick, Instant),
     ManagementMenu(
         crate::tray_session::control::Request,
         Vec<Exception>,
@@ -89,6 +93,8 @@ enum Message {
     Select(usize),
     Confirm(bool),
     Undo(usize),
+    CheckRule(crate::tray_session::control::Request, Pick),
+    ApplyRule(crate::tray_session::control::Request, Pick),
     Manage(crate::tray_session::control::Request, Option<Exception>),
     SyncScope,
     BindingsChanged(bool),
@@ -427,6 +433,7 @@ impl State {
     }
     fn dispatch(&mut self, msg: Message) -> Result<(), &'static str> {
         match msg {
+            Message::CheckRule(r, p) => return self.prompt_rule(r, p),
             Message::New(n) => return self.opened(n),
             Message::Manage(request, choice) => return self.manage(request, choice),
             Message::SyncScope => {
@@ -528,6 +535,7 @@ impl State {
                 self.replace(rows, &t.layout.key)?;
                 (self.notify)(Notice::Saved);
             }
+            Message::ApplyRule(r, p) => self.finish_rule(r, p),
             Message::All(yes) => self.change_global(yes)?,
             Message::BindingsChanged(failed) => self.bindings_changed(failed)?,
             Message::Pause => self.pause_all()?,

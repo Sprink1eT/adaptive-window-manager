@@ -20,6 +20,7 @@ impl Controller {
                 | Action::Undo { .. }
                 | Action::ExceptionActions
                 | Action::Exceptions
+                | Action::Rules
                 | Action::Exclusions
         ) && choice.is_none()
         {
@@ -55,6 +56,10 @@ impl State {
         request: Request,
         choice: Option<Exception>,
     ) -> Result<(), &'static str> {
+        if request.action == Action::Rules {
+            self.offer_rules(request);
+            return Ok(());
+        }
         if matches!(request.action, Action::Undo { .. }) {
             self.offer_management_undo(request);
             return Ok(());
@@ -98,7 +103,8 @@ impl State {
         self.check(request)?;
         match request.action {
             Action::Check => return Ok(()),
-            Action::ExceptionActions
+            Action::Rules
+            | Action::ExceptionActions
             | Action::Exceptions
             | Action::Exclusions
             | Action::Undo { .. }

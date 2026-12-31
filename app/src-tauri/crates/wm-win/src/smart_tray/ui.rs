@@ -226,6 +226,8 @@ unsafe fn update(hwnd: HWND, event: Notice) {
         }
         _ if STOPPING.get() => {}
         Notice::ManagementUndo(request, offer) => manage::undo(hwnd, request, offer),
+        Notice::RuleMenu(request, items, at) => manage::rules(hwnd, request, items, at),
+        Notice::RulePrompt(request, pick, at) => manage::rule_prompt(hwnd, request, pick, at),
         Notice::ManagementMenu(request, actions, at) => {
             manage::exceptions(hwnd, request, actions, at)
         }
@@ -357,6 +359,18 @@ unsafe fn change_scope(hwnd: HWND) {
     }
 }
 
+unsafe fn remove_rule(hwnd: HWND, row: Row, version: u64) {
+    let label = row.label(ACTIVE.get());
+    if question(
+        hwnd,
+        &format!("移除此应用的自动适配授权？本次运行不再自动处理它，已打开的窗口不变。\n\n{label}"),
+    ) && generation() == Some(version)
+        && !STOPPING.get()
+    {
+        send(|c| c.forget(row.key));
+    }
+}
+
 unsafe fn command(hwnd: HWND, id: i32) {
     popup::cancel_home();
     if !key_page::available()
@@ -384,16 +398,15 @@ unsafe fn command(hwnd: HWND, id: i32) {
         USE_TRIAL => options::use_trial(hwnd),
         ITEM | REMOVE => {
             if let Some(row) = selected(hwnd) {
-                let label = row.label(ACTIVE.get());
                 if id == REMOVE {
-                    if question(
-                        hwnd,
-                        &format!("移除此应用的自动适配授权？本次运行不再自动处理它，已打开的窗口不变。\n\n{label}"),
-                    ) {
-                        send(|c| c.forget(row.key));
+                    if let Some(version) = generation() {
+                        remove_rule(hwnd, row, version);
                     }
                 } else if row.enabled
-                    || question(hwnd, &format!("重新启用此应用原有的授权？\n\n{label}"))
+                    || question(
+                        hwnd,
+                        &format!("重新启用此应用原有的授权？\n\n{}", row.label(ACTIVE.get())),
+                    )
                 {
                     send(|c| c.toggle(row.key, !row.enabled));
                 }
@@ -506,6 +519,8 @@ unsafe extern "system" fn proc(hwnd: HWND, event: u32, w: WPARAM, l: LPARAM) -> 
                     options::changed(hwnd);
                 } else if id == LIST {
                     refresh_buttons(hwnd);
+                } else if w.0 >> 16 == 0 && QUESTION.get() && manage::interrupt_rule(hwnd, id) {
+                    return LRESULT(0);
                 } else if id == ALL && BROAD.get() && w.0 >> 16 == 0 {
                     change_scope(hwnd);
                 } else if QUESTION.get() && !(id == TOGGLE && ACTIVE.get()) {
