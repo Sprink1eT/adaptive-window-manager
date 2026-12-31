@@ -57,6 +57,7 @@ fn trial(job: &Job, exe: &str, start: Instant, mode: &str) -> Result<()> {
     let mut count = 0;
     let mut listening = None;
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<()> {
+        let watch = mode == "watch";
         let worker = (mode != "bare").then(|| Worker::start(t.clone()));
         let mut prev = None;
         let mut frozen = None;
@@ -73,6 +74,9 @@ fn trial(job: &Job, exe: &str, start: Instant, mode: &str) -> Result<()> {
             }
             let elapsed = at.elapsed().as_micros();
             frame(&listening, i, 0)?;
+            if watch && i > 0 {
+                uia::subscribe::take(i, 0);
+            }
             let [w, h] = state.size();
             let [x, y] = state.window();
             println!(
@@ -184,12 +188,34 @@ fn trial(job: &Job, exe: &str, start: Instant, mode: &str) -> Result<()> {
                 io::stdout().flush().map_err(|_| "log")?;
                 frozen = Some(z);
                 listening = Some(Listen::begin(t.clone())?);
+                if watch {
+                    let b = worker.shot(&t, state, 10, false)?;
+                    println!("LAB SUB 1 {}", b.us);
+                }
             }
             if let Some(ref z) = frozen {
-                z.publish(i, state.size(), &stable, &local, prev.as_ref())
+                z.publish(i, state.size(), &stable, &local, prev.as_ref());
+                if watch
+                    && !degraded.get()
+                    && matches!(i, 0 | 2 | 3 | 4 | 5 | 6 | 11 | 12 | 15 | 17)
+                {
+                    let sample = worker.shot(&t, state, 5, false)?;
+                    track::compare(i, 5, &stable, &sample);
+                    z.points(i, &stable, &sample);
+                }
             }
             prev = Some(stable);
             frame(&listening, i, 1)?;
+            if watch {
+                uia::subscribe::take(i, 1);
+            }
+        }
+        if watch {
+            let b = worker
+                .as_ref()
+                .ok_or("reader")?
+                .shot(&t, state, 11, false)?;
+            println!("LAB SUB 0 {}", b.us);
         }
         Ok(())
     }))
@@ -228,7 +254,10 @@ fn run() -> Result<()> {
     dpi()?;
     let start = Instant::now();
     let mode = std::env::args().nth(1).ok_or("mode")?;
-    ok(matches!(mode.as_str(), "base" | "swap" | "bare"), "mode")?;
+    ok(
+        matches!(mode.as_str(), "base" | "swap" | "bare" | "watch"),
+        "mode",
+    )?;
     let args = std::env::args().skip(2).collect::<Vec<_>>();
     let job = Job::new(&args)?;
     let res = trial(&job, &args[0], start, &mode);

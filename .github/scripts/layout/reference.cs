@@ -84,7 +84,7 @@ class Reference {
       var w=panel.ActualWidth; var h=panel.ActualHeight;
       // A physical child can be larger than its arranged slot. Set an explicit
       // clipping rectangle with its own measured edge as the oracle.
-      clip.Clip=new RectangleGeometry(new Rect(0,0,Math.Max(0,Math.Floor(w-22)),35));
+      clip.Clip=new System.Windows.Media.RectangleGeometry(new Rect(0,0,Math.Max(0,Math.Floor(w-(scenario==3 && w<850?143:22))),35));
       bool early=scenario==0;
       bool cross=scenario==2;
       bool open=w>=(early?755:558) && (!cross || h>=407);

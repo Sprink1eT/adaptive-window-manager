@@ -148,6 +148,26 @@ fn lookup(map: &Ids<'_>, key: &(Vec<i32>, i32), t: &Tree) -> Option<usize> {
 // Separate current visibility, ancestor bounds, expand state, and missing peers.
 // Each bitmask can be replayed without exporting the runtime ids.
 impl Frozen {
+    pub fn points(&self, frame: usize, stable: &Tree, points: &Tree) {
+        let a = stable.index();
+        let b = points.index();
+        for (g, keys) in self.cells.iter().enumerate() {
+            if !keys.iter().any(|x| x.1 == 50000) {
+                continue;
+            }
+            let mut records = vec![];
+            for key in keys {
+                let masks = lookup(&a, key, stable)
+                    .zip(lookup(&b, key, points))
+                    .filter(|&(i, j)| stable.nodes[i].equivalent(&points.nodes[j]))
+                    .and_then(|(_, j)| points.hits.get(&j))
+                    .copied()
+                    .unwrap_or([0, 0]);
+                records.push(format!("{},{}", masks[0], masks[1]));
+            }
+            println!("LAB HIT {frame} {g} {}", records.join(" "));
+        }
+    }
     pub fn publish(&self, frame: usize, s: [i32; 2], t: &Tree, local: &Tree, prior: Option<&Tree>) {
         let map = t.index();
         let partial = local.index();

@@ -221,7 +221,12 @@ impl Com {
     }
 }
 
+#[path = "points.rs"]
+mod points;
+#[path = "subscribe.rs"]
+pub mod subscribe;
 pub struct Reader {
+    lease: Option<subscribe::Lease>,
     held: Vec<(Vec<i32>, Com)>,
     one: Com,
     bulk: Com,
@@ -229,6 +234,13 @@ pub struct Reader {
     walker: Com,
     automation: Com,
     _apartment: Apartment,
+}
+impl Drop for Reader {
+    fn drop(&mut self) {
+        if let Some(l) = self.lease.take() {
+            let _ = l.close();
+        }
+    }
 }
 impl Reader {
     pub fn new() -> Result<Self> {
@@ -270,6 +282,7 @@ impl Reader {
             let controls = request(7, 18)?;
             let walker = automation.get(16)?;
             Ok(Self {
+                lease: None,
                 held: vec![],
                 one,
                 bulk,
@@ -364,6 +377,17 @@ impl Reader {
         check()?;
         let start = Instant::now();
         unsafe {
+            if method == 10 || method == 11 {
+                if method == 10 {
+                    self.lease = Some(subscribe::Lease::new(&self.automation, h, &self.one)?);
+                } else if let Some(v) = self.lease.take() {
+                    v.close()?;
+                }
+                return Ok(Tree {
+                    us: start.elapsed().as_micros(),
+                    ..Default::default()
+                });
+            }
             let cache = match method {
                 1 => &self.one,
                 2 => &self.controls,
@@ -416,6 +440,9 @@ impl Reader {
                 }
             }
             drop(all);
+            if method == 5 {
+                t.hits = self.sample(h, pid, origin, &t, &check)?;
+            }
             check()?;
             t.us = start.elapsed().as_micros();
             Ok(t)

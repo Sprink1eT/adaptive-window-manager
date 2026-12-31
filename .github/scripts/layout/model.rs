@@ -81,6 +81,8 @@ pub struct Tree {
     pub skips: usize,
     pub cut: bool,
     pub us: u128,
+    // Per-position validity and positive hit masks. Never part of equivalence.
+    pub hits: HashMap<usize, [u8; 2]>,
 }
 impl Tree {
     pub fn index(&self) -> HashMap<&[i32], usize> {
