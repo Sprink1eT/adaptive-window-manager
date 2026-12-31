@@ -124,10 +124,11 @@ fn run() -> Result<()> {
         .nth(2)
         .and_then(|s| s.parse().ok())
         .ok_or("hint")?;
-    let args = std::env::args().skip(3).collect::<Vec<_>>();
+    let image = std::env::args().nth(3).ok_or("image")?;
+    let args = std::env::args().skip(4).collect::<Vec<_>>();
     let job = Job::new(&args, [w, h])?;
     println!("LAB HINT {w} {h}");
-    let res = trial(&job, &args[0], start);
+    let res = trial(&job, &image, start);
     job.finish()?;
     println!("LAB EXIT 1 {}", start.elapsed().as_millis());
     res

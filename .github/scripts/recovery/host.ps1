@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][ValidatePattern('^(seven|note|paint|chdoc|fxdoc|eddoc|ise|config|cmake|ilview|chpdf|fxpdf|edpdf|terminal|forms|embed|swing|wpf)_[0-9]{1,3}_[0-9]{3,4}_[0-9]{3,4}$')][string]$Series)
+param([Parameter(Mandatory)][ValidatePattern('^(seven|note|paint|chdoc|fxdoc|eddoc|ise|config|cmake|ilview|chpdf|fxpdf|edpdf|terminal|code|vlc|sumatra|calc|writer|forms|embed|swing|wpf)_[0-9]{1,3}_[0-9]{3,4}_[0-9]{3,4}$')][string]$Series)
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot\check.ps1"
 $root = Join-Path $env:RUNNER_TEMP ('recovery-' + [guid]::NewGuid())
@@ -28,7 +28,8 @@ try {
     $fw="$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319"
     $sdk="$pf86\Microsoft SDKs\Windows\v10.0A\bin\NETFX 4.8 Tools"
     $oracle=$false
-    if ($kind -match 'pdf$') {
+    $image=$null
+    if ($kind -match 'pdf$' -or $kind -eq 'sumatra') {
         & rustc --edition=2021 paper.rs -D warnings -o "$root\paper.exe"
         if ($LASTEXITCODE) { throw 'Local fixture' }
         & "$root\paper.exe" "$root\demo.pdf"
@@ -74,6 +75,46 @@ user_pref("network.proxy.ssl_port",9);
                 '--no-pings','--disable-quic','--metrics-recording-only',
                 '--proxy-server=http://127.0.0.1:9','--host-resolver-rules=MAP * ~NOTFOUND',
                 "--window-size=$w,$h",'--window-position=14,14',"--user-data-dir=$profileDir",$page)
+        }
+    }
+    if ($kind -in @('code','vlc','sumatra','calc','writer')) {
+        . "$PSScriptRoot\packages.ps1"
+        $bundle=if ($kind -in @('calc','writer')) {'office'} else {$kind}
+        $dir=Get-VerifiedExtract $bundle $root
+        switch ($bundle) {
+            'code' {
+                $exe=Get-OnlyImage $dir 'Code.exe'
+                $null=New-Item -ItemType Directory -Path "$profileDir\User"
+                $null=New-Item -ItemType Directory -Path "$root\extensions"
+                $settings='{"update.mode":"none","workbench.startupEditor":"none","extensions.autoCheckUpdates":false,"extensions.autoUpdate":false,"telemetry.telemetryLevel":"off","workbench.enableExperiments":false,"window.restoreWindows":"none"}'
+                [IO.File]::WriteAllText("$profileDir\User\settings.json",$settings)
+                [IO.File]::WriteAllLines("$root\sample.txt",[string[]](@('x'*82)*$n))
+                $extra=@('--new-window','--disable-extensions','--skip-welcome','--skip-release-notes','--disable-telemetry',
+                    '--disable-background-networking','--proxy-server=http://127.0.0.1:9',
+                    "--user-data-dir=$profileDir","--extensions-dir=$root\extensions","$root\sample.txt")
+            }
+            'vlc' {
+                $exe=Get-OnlyImage $dir 'vlc.exe'
+                $null=New-Item -ItemType Directory -Path (Join-Path (Split-Path $exe) 'portable')
+                $extra=@('--ignore-config','--no-qt-privacy-ask','--no-qt-updates-notif','--no-one-instance','--no-audio')
+            }
+            'sumatra' {
+                $exe=Get-OnlyImage $dir 'SumatraPDF*.exe'
+                [IO.File]::WriteAllText("$profileDir\SumatraPDF-settings.txt","CheckForUpdates = false")
+                $extra=@('-appdata',$profileDir,'-new-window','-restrict',"$root\demo.pdf")
+            }
+            'office' {
+                $exe=Get-OnlyImage $dir 'soffice.exe'
+                $image=Get-OnlyImage $dir 'soffice.bin'
+                if ((Split-Path $image) -ine (Split-Path $exe)) { throw 'Office images' }
+                $data=Write-OfficeSample $root $kind
+                $profileUri=([uri]::new($profileDir)).AbsoluteUri
+                $user="$profileDir\user"
+                $null=New-Item -ItemType Directory -Path $user
+                $settings='<?xml version="1.0" encoding="UTF-8"?><oor:items xmlns:oor="http://openoffice.org/2001/registry"><item oor:path="/org.openoffice.Office.Jobs/Jobs/org.openoffice.Office.Jobs:Job[&apos;UpdateCheck&apos;]/Arguments"><prop oor:name="AutoCheckEnabled" oor:op="fuse"><value>false</value></prop></item></oor:items>'
+                [IO.File]::WriteAllText("$user\registrymodifications.xcu",$settings)
+                $extra=@("-env:UserInstallation=$profileUri",'--nologo','--norestore','--nodefault','--nofirststartwizard',$data)
+            }
         }
     }
     switch ($kind) {
@@ -151,9 +192,10 @@ user_pref("network.proxy.ssl_port",9);
         'ise' { $exe="$system\WindowsPowerShell\v1.0\powershell_ise.exe"; $extra=@('-NoProfile') }
     }
     if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Unavailable' }
+    if (!$image) { $image=$exe }
     $v=[Diagnostics.FileVersionInfo]::GetVersionInfo($exe)
     'BUILD693 {0}.{1}.{2}.{3}' -f $v.FileMajorPart,$v.FileMinorPart,$v.FileBuildPart,$v.FilePrivatePart
-    $name=[IO.Path]::GetFileNameWithoutExtension($exe)
+    $name=[IO.Path]::GetFileNameWithoutExtension($image)
     $prior=@(Get-Process -Name $name -ErrorAction Ignore | ForEach-Object Id)
     $info=[Diagnostics.ProcessStartInfo]::new($probe)
     $info.WorkingDirectory=$root
@@ -170,6 +212,7 @@ user_pref("network.proxy.ssl_port",9);
     foreach ($key in @('HOME','TMP','TEMP')) { $info.Environment[$key]=$root }
     $info.ArgumentList.Add([string]$w)
     $info.ArgumentList.Add([string]$h)
+    $info.ArgumentList.Add($image)
     $info.ArgumentList.Add($exe)
     foreach ($arg in $extra) { $info.ArgumentList.Add($arg) }
     if ((Test-Path "$lock.wait") -or (Test-Path ([IO.Path]::ChangeExtension($lock,'wait')))) { throw 'Queued' }

@@ -26,6 +26,7 @@ impl State {
             && self.input == b.input
             && self.fg == b.fg
             && self.focus == b.focus
+            && self.place.show == b.place.show
     }
 }
 impl Target {
@@ -81,8 +82,8 @@ impl Target {
                 ..Placement::default()
             };
             ok(
-                GetWindowPlacement(self.h, &mut pl) != 0 && pl.show == 1,
-                "not-normal",
+                GetWindowPlacement(self.h, &mut pl) != 0 && matches!(pl.show, 1 | 3),
+                "unsupported-show",
             )?;
             let (mut frame, mut outer) = ([0; 4], [0; 4]);
             ok(
@@ -121,7 +122,8 @@ impl Target {
         data[0] = 40;
         ok(unsafe { GetMonitorInfoW(s.mon, &mut data) } != 0, "monitor")?;
         let [x, y, x2, y2] = [data[5], data[6], data[7], data[8]];
-        let can_resize = unsafe { GetWindowLongW(self.h, -16) } & 0x40000 != 0;
+        // Maximized windows are inventory only. Keep showCmd unchanged.
+        let can_resize = s.place.show == 1 && unsafe { GetWindowLongW(self.h, -16) } & 0x40000 != 0;
         println!(
             "LAB ROOM {} {} {} {} {} {} {}",
             x2 - x,
@@ -222,6 +224,10 @@ impl<'a> Undo<'a> {
         if wh == pre.window() {
             return Ok(pre);
         }
+        ok(
+            pre.place.show == 1 && self.original.place.show == 1,
+            "read-only",
+        )?;
         self.dirty = true;
         self.calls += 1;
         // SWP_NOMOVE | NOZORDER | NOACTIVATE | NOOWNERZORDER. Never synthesize input.
