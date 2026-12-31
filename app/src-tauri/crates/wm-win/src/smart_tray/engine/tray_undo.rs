@@ -20,7 +20,7 @@ impl Controller {
 impl State {
     // 生成菜单和收到菜单动作时均复核。快照包括窗口身份、外框、显示器、工作区和 DPI。
     fn verified_undo(&self, ticket: &UndoTicket) -> Option<(ObservedWindow, Target)> {
-        if self.paused
+        if (self.paused && !self.hotkey_failure)
             || self.pending.is_some()
             || self.memory.status(self.paused).is_none()
             || self.generation.load(Ordering::Acquire) != self.accepted

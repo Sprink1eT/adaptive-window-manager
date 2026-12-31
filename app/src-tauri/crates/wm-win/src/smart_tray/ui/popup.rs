@@ -83,6 +83,9 @@ pub(super) unsafe fn show(
     undo: Option<menu::undo::Offer>,
 ) {
     let opened = generation();
+    let checked_undo = ready
+        && (key_page::problem() == Some("restart_required")
+            || (key_page::available() && ACTIVE.get()));
     let ready = ready && key_page::available();
     let home = source == Source::Home;
     let items = if home {
@@ -93,7 +96,7 @@ pub(super) unsafe fn show(
     } else {
         let mut items =
             ROWS.with_borrow(|rows| menu::items(rows, ACTIVE.get(), ready, BROAD.get(), actions));
-        if let Some(offer) = undo.filter(|_| ready && ACTIVE.get()) {
+        if let Some(offer) = undo.filter(|_| checked_undo) {
             menu::undo::insert(&mut items, offer);
         }
         menu::with_status(items, hosted())

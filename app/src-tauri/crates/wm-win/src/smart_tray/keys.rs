@@ -1,6 +1,9 @@
 //! 主键区预设。组合解析和系统重绑复用适窗现有实现，配置只影响智能托盘。
 use wm_core::hotkey::{HotkeyCombo, MOD_WIN};
-pub type Profile = [HotkeyCombo; 3];
+mod profile;
+pub use profile::Profile;
+#[cfg(windows)]
+pub use profile::{decode, encode};
 pub const PRESETS: [[&str; 3]; 2] = [
     ["Ctrl+Alt+7", "Ctrl+Alt+8", "Ctrl+Alt+9"],
     ["Ctrl+Alt+Shift+J", "Ctrl+Alt+Shift+K", "Ctrl+Alt+Shift+L"],
@@ -8,8 +11,12 @@ pub const PRESETS: [[&str; 3]; 2] = [
 pub const ACTIONS: [&str; 3] = ["试调当前窗", "添加应用", "撤销本窗"];
 
 pub fn parse(input: [&str; 3]) -> Result<Profile, String> {
-    let mut keys = Vec::new();
-    for (i, s) in input.iter().enumerate() {
+    parse_slots(Some(input[0]), input[1], input[2])
+}
+pub fn parse_slots(trial: Option<&str>, add: &str, undo: &str) -> Result<Profile, String> {
+    let mut keys = [None; 3];
+    for (i, slot) in [trial, Some(add), Some(undo)].into_iter().enumerate() {
+        let Some(s) = slot else { continue };
         let combo = HotkeyCombo::parse_persistent(s)
             .map_err(|_| format!("{}的写法有误，请按 Ctrl+Alt+7 这样的格式填写。", ACTIONS[i]))?;
         // 避免用单修饰键截走常用编辑操作。Windows 键、系统导航和调试器保留的 F12 不提供。
@@ -22,16 +29,19 @@ pub fn parse(input: [&str; 3]) -> Result<Profile, String> {
                 ACTIONS[i]
             ));
         }
-        if let Some(j) = keys.iter().position(|c| *c == combo) {
+        if let Some(j) = keys.iter().position(|c| *c == Some(combo)) {
             return Err(format!("{}和{}不能都用 {combo}。", ACTIONS[j], ACTIONS[i]));
         }
-        keys.push(combo);
+        keys[i] = Some(combo);
     }
-    Ok([keys[0], keys[1], keys[2]])
+    let [trial, Some(add), Some(undo)] = keys else {
+        return Err("请填写添加和撤销的组合。".into());
+    };
+    Ok(Profile { trial, add, undo })
 }
 
 pub fn names(profile: Profile) -> [String; 3] {
-    profile.map(|c| c.to_config_string())
+    profile.offline_names()
 }
 
 #[cfg(windows)]
@@ -63,10 +73,10 @@ mod native {
         fn record_hotkey_event(&self, _: &HotkeyLogEntry) {}
     }
     // 面板沿用原生解释，管理页只接收稳定结果码，不能按本地化错误文案猜测是否回滚。
-    type ApplyResult = Result<(), (&'static str, String)>;
+    use profile::ApplyResult;
     pub struct Shortcuts {
         engine: HotkeyEngine<Backend>,
-        live: Option<Profile>,
+        live: Option<profile::Live>,
     }
     impl Shortcuts {
         pub fn new(hwnd: HWND) -> Self {
@@ -76,7 +86,7 @@ mod native {
             }
         }
         pub fn active(&self) -> Option<Profile> {
-            self.live
+            self.live.as_ref().map(|live| live.profile)
         }
         pub fn action(&self, id: i32, stamp: usize) -> Option<usize> {
             let (_, combo) = self.engine.handle_hotkey_id(id, &Quiet)?;
@@ -85,7 +95,10 @@ mod native {
             {
                 return None;
             }
-            self.live?.iter().position(|&c| c == combo)
+            let queued = unsafe { windows::Win32::UI::WindowsAndMessaging::GetMessageTime() };
+            self.live
+                .as_ref()?
+                .action(combo, queued as u32, crate::monitor::monotonic_ms())
         }
         // 以组合本身作系统注册键。先增后减，换位无需解注册，失败时旧撤销键一直可用。
         pub fn apply(
@@ -93,33 +106,23 @@ mod native {
             profile: Profile,
             save: impl FnOnce() -> Result<(), String>,
         ) -> ApplyResult {
-            if self.live == Some(profile) {
+            if self.active() == Some(profile) {
                 return Ok(());
             }
-            let selected: BindingTable = profile
-                .into_iter()
-                .map(|c| (c.to_config_string(), c))
-                .collect();
             let old = self.engine.active_registered().clone();
-            let mut staged = old.clone();
-            staged.extend(selected.clone());
-            self.install(&staged)?;
-            if let Err(e) = save() {
-                self.install(&old).map_err(|_| {
-                    (
-                        "restart_required",
-                        "保存失败，临时占键未完全释放，请重启适窗。".to_owned(),
-                    )
-                })?;
-                return Err(("failed", e));
+            let result = profile::replace(&old, profile, |table| self.install(table), save);
+            match &result {
+                Ok(()) => {
+                    self.live = Some(profile::Live::commit(
+                        profile,
+                        self.live.as_ref(),
+                        crate::monitor::monotonic_ms(),
+                    ))
+                }
+                Err(("restart_required", _)) => self.live = None,
+                _ => {}
             }
-            self.live = Some(profile);
-            self.install(&selected).map_err(|_| {
-                (
-                    "restart_required",
-                    "新设置已生效，但旧组合未完全释放。请重启适窗。".into(),
-                )
-            })
+            result
         }
         fn install(&mut self, table: &BindingTable) -> ApplyResult {
             match self
@@ -153,7 +156,11 @@ mod tests {
     fn compact_defaults_and_custom_round_trip() {
         for p in PRESETS {
             let profile = parse(p).unwrap();
-            assert!(profile.iter().all(|k| k.is_compact_75_safe()));
+            assert!(profile
+                .slots()
+                .iter()
+                .flatten()
+                .all(|k| k.is_compact_75_safe()));
             assert_eq!(names(profile), p);
         }
         let old = ["Ctrl+Shift+F7", "Ctrl+Shift+F8", "Ctrl+Shift+F9"];

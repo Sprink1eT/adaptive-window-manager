@@ -91,6 +91,7 @@ enum Message {
     Undo(usize),
     Manage(crate::tray_session::control::Request, Option<Exception>),
     SyncScope,
+    BindingsChanged(bool),
     Pause,
     Resume(Consent),
     All(bool),
@@ -138,6 +139,7 @@ impl Controller {
                     root,
                     path,
                     paused: !layouts.is_empty(),
+                    hotkey_failure: false,
                     scope: Scope::default(),
                     trials: Trials::new(),
                     choices: Vec::new(),
@@ -259,6 +261,7 @@ struct State {
     path: PathBuf,
     layouts: Vec<Rule>,
     paused: bool,
+    hotkey_failure: bool,
     scope: Scope,
     trials: Trials<ObservedWindow>,
     choices: Vec<Target>,
@@ -526,6 +529,7 @@ impl State {
                 (self.notify)(Notice::Saved);
             }
             Message::All(yes) => self.change_global(yes)?,
+            Message::BindingsChanged(failed) => self.bindings_changed(failed)?,
             Message::Pause => self.pause_all()?,
             Message::Resume(consent) => self.resume(consent)?,
             Message::Toggle(key, enabled) => {

@@ -1,6 +1,9 @@
 use super::{Consent, Controller, Message, State};
 
 impl Controller {
+    pub fn bindings_changed(&self, failed: bool) {
+        self.send(Message::BindingsChanged(failed));
+    }
     pub fn pause(&self) {
         self.send(Message::Pause);
     }
@@ -24,6 +27,7 @@ impl Message {
             self,
             Self::Pause
                 | Self::Stop
+                | Self::BindingsChanged(_)
                 | Self::All(_)
                 | Self::Toggle(..)
                 | Self::Forget(_)
@@ -62,6 +66,8 @@ impl State {
 fn queued_resume_survives_unrelated_work_but_not_new_authority_or_stop() {
     for change in [
         Controller::pause as fn(&Controller),
+        |c| c.bindings_changed(false),
+        |c| c.bindings_changed(true),
         |c| c.all(false),
         |c| c.all(true),
         |c| c.toggle("app".into(), false),
@@ -124,5 +130,22 @@ fn failed_scope_commands_and_exception_changes_acknowledge_their_sequence() {
         });
         assert_eq!(result, Err("failed"));
         assert_eq!(seen, Some(7));
+    }
+}
+
+impl State {
+    // 使在途试调和恢复确认失效。正常保存不改变适配范围，也不触碰撤销回执。
+    pub(super) fn bindings_changed(&mut self, failed: bool) -> Result<(), &'static str> {
+        if failed {
+            self.hotkey_failure = true;
+            // 仅保留这一刻的核对回执，后续撤权仍会按原规则销毁。
+            let ticket = std::mem::take(&mut self.recent);
+            let paused = self.pause_all();
+            self.recent = ticket;
+            paused?;
+        } else {
+            self.report(false);
+        }
+        Ok(())
     }
 }

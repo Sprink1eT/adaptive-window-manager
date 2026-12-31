@@ -85,6 +85,8 @@ thread_local! {
     static ACTIVE:Cell<bool>=const{Cell::new(false)};
     static STOPPING:Cell<bool>=const{Cell::new(false)};
     static ORIGIN:Cell<usize>=const{Cell::new(0)};
+    // 其它通知可能提前清掉通用忙碌标记。只有本笔试调回执才能放开改键。
+    static FIT_PENDING:Cell<bool>=const{Cell::new(false)};
     static REQUEST:Cell<bool>=const{Cell::new(false)};
 }
 
@@ -193,7 +195,7 @@ unsafe fn entries(hwnd: HWND, rows: Vec<Row>, active: bool, all: bool, reset: bo
     let status = if all && active {
         "智能适配已开启。只判断新打开的窗口，已打开的窗口保持原样。".into()
     } else if all {
-        "自动适配已暂停。仍可试调当前窗口，或撤销这扇窗的调整。".into()
+        "自动适配已暂停。恢复后只判断新打开的窗口。".into()
     } else if rows.is_empty() {
         layout::intro().into()
     } else if !active {
@@ -277,6 +279,7 @@ unsafe fn update(hwnd: HWND, event: Notice) {
         Notice::HintWithdrawn => {}
         Notice::Automatic(latest) => recent(hwnd, latest.upgrade().as_deref()),
         Notice::FitDone(result) => {
+            FIT_PENDING.set(false);
             REQUEST.set(false);
             match result {
                 Ok(Trial::Kept) => receipt(hwnd, feedback::Reply::Kept),
@@ -356,7 +359,8 @@ unsafe fn change_scope(hwnd: HWND) {
 
 unsafe fn command(hwnd: HWND, id: i32) {
     popup::cancel_home();
-    if !key_page::available() && (matches!(id, ADD | ITEM | TOGGLE) || (id == ALL && !BROAD.get()))
+    if !key_page::available()
+        && (matches!(id, ADD | ITEM | TOGGLE | USE_TRIAL) || (id == ALL && !BROAD.get()))
     {
         tray::show(hwnd);
         key_page::command(hwnd, key_page::OPEN);
@@ -412,12 +416,15 @@ unsafe fn command(hwnd: HWND, id: i32) {
     }
 }
 
+pub(super) fn bindings_changed(failed: bool) {
+    send(|c| c.bindings_changed(failed));
+}
 fn generation() -> Option<u64> {
     CONTROL.with_borrow(|c| c.as_ref().map(Controller::generation))
 }
 
 unsafe extern "system" fn proc(hwnd: HWND, event: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-    let ready = !STOPPING.get() && !QUESTION.get() && !REQUEST.get();
+    let ready = !STOPPING.get() && !QUESTION.get() && !REQUEST.get() && !FIT_PENDING.get();
     paint::motion::on_surface_event(hwnd, event, w);
     match event {
         WM_TIMER if w.0 == paint::motion::TIMER => paint::motion::tick(hwnd),
@@ -455,7 +462,11 @@ unsafe extern "system" fn proc(hwnd: HWND, event: u32, w: WPARAM, l: LPARAM) -> 
             tray::install(hwnd);
             tray_button(hwnd);
         }
-        WM_HOTKEY if QUESTION.get() => manage::recall(false),
+        WM_HOTKEY if QUESTION.get() => {
+            if key_page::action(w.0 as i32, l.0 as usize).is_some() {
+                manage::recall(false);
+            }
+        }
         WM_HOTKEY if !STOPPING.get() => {
             let Some(action) = key_page::action(w.0 as i32, l.0 as usize) else {
                 return LRESULT(0);
@@ -474,7 +485,10 @@ unsafe extern "system" fn proc(hwnd: HWND, event: u32, w: WPARAM, l: LPARAM) -> 
                 ORIGIN.set(raw);
             }
             match action {
-                0 => send(|c| c.fit(raw)),
+                0 => {
+                    FIT_PENDING.set(true);
+                    send(|c| c.fit(raw));
+                }
                 1 => send(|c| c.select(raw)),
                 2 => send(|c| c.undo(raw)),
                 _ => REQUEST.set(false),

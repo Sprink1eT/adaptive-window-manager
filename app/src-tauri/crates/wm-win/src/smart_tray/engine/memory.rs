@@ -252,6 +252,7 @@ fn hotkey_failure_persists_pause_without_starting_observer() {
         root: Default::default(),
         path: Default::default(),
         paused: false,
+        hotkey_failure: false,
         scope: Scope::default(),
         trials: Trials::new(),
         choices: Vec::new(),
@@ -278,6 +279,18 @@ fn hotkey_failure_persists_pause_without_starting_observer() {
         .get_tray_memory()
         .unwrap();
     assert_eq!(saved.grant(), TrayGrant::Paused);
+    let receipt = state.recent.replace(
+        crate::tray_session::AutomaticOutcome::Adjusted,
+        String::new(),
+        Some(("test.exe", String::new())),
+    );
+    for failed in [false, true] {
+        state.bindings_changed(failed).unwrap();
+        assert!(state.paused && state.scope.approved && state.watch.is_none());
+        assert_eq!(state.hotkey_failure, failed);
+        assert!(state.recent.undo_ticket().unwrap().matches(&receipt));
+    }
     state.end_global().unwrap();
+    assert!(state.recent.undo_ticket().is_none());
     assert!(!state.scope.approved && !state.memory.remembered());
 }

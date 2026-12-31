@@ -44,7 +44,11 @@ pub(super) fn connect(link: Link, ctrl: &Controller, raw: usize) -> Connection {
 
 pub(in crate::smart_tray) fn hotkeys_changed() {
     if let Some((route, invalidate)) = ROUTE.with_borrow(Clone::clone) {
-        if route.publish_hotkeys(key_page::active()) {
+        if route.publish_hotkeys(
+            key_page::active(),
+            key_page::problem(),
+            key_page::saved_disabled(),
+        ) {
             invalidate();
         }
     }
@@ -63,8 +67,11 @@ fn validate(request: &Request) -> Result<(), &'static str> {
         return Err("unavailable");
     }
     let confirm = request.action.needs_confirmation();
-    let busy =
-        QUESTION.get() || REQUEST.get() || REBUILDING.get() || (confirm && !key_page::available());
+    let busy = QUESTION.get()
+        || REQUEST.get()
+        || FIT_PENDING.get()
+        || REBUILDING.get()
+        || (confirm && !key_page::available());
     request.valid(generation().ok_or("unavailable")?, mode(), busy)?;
     if !confirm {
         return Ok(());
