@@ -145,7 +145,7 @@ user_pref("network.proxy.ssl_port",9);
     if (!$child.WaitForExit(104000) -or !$stdout.Wait(1200)) { throw 'Deadline' }
     foreach ($line in $stdout.Result.Split([char]10)) {
         $safe=$line.Trim()
-        if ($safe -cmatch '^LAB (BEGIN|STEP|RESTORE|READ|ROLES|SCORE|TRACK|EXIT|DONE|STOP) [A-Za-z0-9 ,?-]+$') {
+        if ($safe -cmatch '^LAB (BEGIN|RANGE|STEP|RESTORE|READ|ROLES|SCORE|TRACK|EXIT|DONE|STOP) [A-Za-z0-9 ,?-]+$') {
             $safe
             if ($safe -ceq 'LAB DONE 1') { $done=$true }
             if ($safe.StartsWith('LAB RESTORE 1 ')) { $restored=$true }

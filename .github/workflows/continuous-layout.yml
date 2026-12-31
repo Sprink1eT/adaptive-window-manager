@@ -6,14 +6,14 @@ permissions:
   contents: read
 jobs:
   observe:
-    if: github.event.created && github.run_attempt == 1 && github.ref == 'refs/heads/codex/689-rust-sweep' && github.repository == 'Sprink1eT/adaptive-window-manager' && github.event.repository.private == false && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+    if: github.event.before == 'a5e6d1ee85f390281d7dd431d7c07694d6d7ffa9' && github.event.forced == false && github.run_attempt == 1 && github.ref == 'refs/heads/codex/689-rust-sweep' && github.repository == 'Sprink1eT/adaptive-window-manager' && github.event.repository.private == false && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
     runs-on: windows-2025
     timeout-minutes: 5
     strategy:
       fail-fast: false
       max-parallel: 4
       matrix:
-        series: [reference, chrome, seven, ise, notepad, firefox, cmake, idle]
+        series: [cmake]
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:

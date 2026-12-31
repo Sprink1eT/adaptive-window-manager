@@ -111,3 +111,29 @@ pub fn fake(roles: &[i32]) -> Vec<Node> {
         })
         .collect()
 }
+
+// For an unshrinkable starting width, fit an outward sweep in the
+// remaining work area without moving the test window.
+pub fn room(start: i32, after: i32, right_gap: i32) -> i32 {
+    if start != after {
+        start
+    } else {
+        start + (right_gap - 8).clamp(0, start / 3)
+    }
+}
+#[cfg(test)]
+mod range_test {
+    use super::room;
+    #[test]
+    fn clamped_start() {
+        assert_eq!(room(614, 614, 150), 756);
+    }
+    #[test]
+    fn normal_start() {
+        assert_eq!(room(812, 800, 150), 812);
+    }
+    #[test]
+    fn no_room() {
+        assert_eq!(room(700, 700, 7), 700);
+    }
+}

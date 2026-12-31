@@ -75,12 +75,43 @@ impl Worker {
     }
 }
 fn observe(w: &Worker, guard: &mut Undo, start: Instant, points: &mut Vec<Pair>) -> Result<()> {
-    let mut last = guard.original;
+    let original = guard.original;
+    let mut area = [0; 10];
+    area[0] = 40;
+    ok(
+        unsafe { GetMonitorInfoW(original.mon, &mut area) } != 0,
+        "monitor",
+    )?;
+    let [ow, oh] = original.window();
+    let test = guard.ramp(original, [ow - 12, oh])?;
+    let goal = room(
+        original.size()[0],
+        test.size()[0],
+        area[7] - original.frame[2],
+    );
+    let base = guard.ramp(test, [ow + goal - original.size()[0], oh])?;
+    let span = base.window()[0] - ow;
+    ok(
+        span >= 0 && (span == 0 || base.frame[2] <= area[7]),
+        "outside-work",
+    )?;
+    println!(
+        "LAB RANGE {} {} {} {}",
+        original.size()[0],
+        test.size()[0],
+        base.size()[0],
+        guard.calls
+    );
+    let mut last = base;
     for (i, scale) in PLAN.iter().enumerate() {
         ok(start.elapsed().as_secs() < 81, "budget")?;
-        let dims = guard.original.size();
-        let outer = guard.original.window();
-        let wanted = std::array::from_fn(|k| outer[k] - dims[k] + (dims[k] * scale[k] + 50) / 100);
+        let dims = base.size();
+        let outer = base.window();
+        let mut wanted =
+            std::array::from_fn(|k| outer[k] - dims[k] + (dims[k] * scale[k] + 50) / 100);
+        if span > 0 {
+            wanted[0] = ow + (span * (scale[0] - 46) + 27) / 54;
+        }
         let pre = guard.calls;
         last = guard.ramp(last, wanted)?;
         println!(
@@ -102,6 +133,9 @@ fn observe(w: &Worker, guard: &mut Undo, start: Instant, points: &mut Vec<Pair>)
             trees: [a, b],
             children: [c, d],
         });
+    }
+    if span > 0 {
+        guard.ramp(last, original.window())?;
     }
     Ok(())
 }

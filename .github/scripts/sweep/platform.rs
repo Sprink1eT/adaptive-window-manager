@@ -35,6 +35,7 @@ pub struct Gui {
 }
 #[link(name = "user32")]
 extern "system" {
+    pub fn GetMonitorInfoW(mon: H, info: *mut [i32; 10]) -> i32;
     pub fn SetThreadDpiAwarenessContext(ctx: isize) -> H;
     pub fn GetWindowThreadProcessId(h: H, pid: *mut u32) -> u32;
     pub fn GetWindow(h: H, kind: u32) -> H;
