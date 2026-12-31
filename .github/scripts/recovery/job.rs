@@ -125,7 +125,7 @@ impl Job {
             let mut sizes: Vec<[i32; 2]> = Vec::new();
             let mut epochs = 0;
             let mut first = 0;
-            while start.elapsed().as_secs() < 13 {
+            while start.elapsed().as_secs() < 28 {
                 pause(45);
                 let wins = self.windows()?;
                 if wins.len() != 1 {
@@ -174,7 +174,7 @@ impl Job {
                     job: self.handle.0,
                 };
                 // Record only an isolated, verified frame. Polls are not proof of all pre-show history.
-                if since.elapsed().as_millis() < 2200 {
+                if since.elapsed().as_millis() < 11_000 {
                     if let Ok(s) = target.state() {
                         sizes.push(s.size());
                     }

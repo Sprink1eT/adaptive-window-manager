@@ -70,6 +70,7 @@ impl Ids {
     ) -> Result<Input> {
         let start = Instant::now();
         let epoch = unsafe { GetTickCount64() };
+        native::rails(t, s, limit, i)?;
         let native = native::read(t, s, Some(i))?;
         let bars = native.scrollbar(t, s.dpi);
         let primary = start.elapsed().as_micros();

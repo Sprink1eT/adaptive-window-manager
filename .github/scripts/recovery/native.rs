@@ -245,3 +245,51 @@ pub fn read(t: &Target, state: State, emit: Option<usize>) -> Result<Facts> {
     }
     Ok(v)
 }
+
+// A cheap, independent hypothesis. Only a standard horizontal bar at origin,
+// whose published page equals the physical client width, can suggest a gap.
+// Row units, empty bars, ambiguity and custom tracks remain unknown.
+pub fn rails(t: &Target, s: State, limit: [i32; 2], i: usize) -> Result<[i32; 2]> {
+    let begin = Instant::now();
+    ok(t.state()? == s, "rail-before")?;
+    let children = t.children(&s)?;
+    let mut rows = Vec::new();
+    let mut gaps = Vec::new();
+    for (h, c) in children {
+        if !c.shown || !c.pos.fits(s.size()) {
+            continue;
+        }
+        if owner(h) != (t.pid, c.tid) || unsafe { GetAncestor(h, 2) } != t.h {
+            return Err("rail-owner");
+        }
+        if unsafe { GetWindowLongW(h, -16) } & 0x100000 == 0 {
+            continue;
+        }
+        let mut rect = [0; 4];
+        if unsafe { GetClientRect(h, &mut rect) } == 0 {
+            continue;
+        }
+        let [page, range, pos] = axis(h, 0);
+        if owner(h) != (t.pid, c.tid) || unsafe { GetAncestor(h, 2) } != t.h {
+            return Err("rail-race");
+        }
+        if page <= 0 || range <= 0 {
+            continue;
+        }
+        rows.push([
+            c.pos.x, c.pos.y, c.pos.w, c.pos.h, rect[2], rect[3], page, range, pos,
+        ]);
+        if pos == 0 && page == rect[2] && range > page && range - page <= limit[0] - s.size()[0] {
+            gaps.push(range - page)
+        }
+    }
+    ok(t.state()? == s, "rail-after")?;
+    let cost = begin.elapsed().as_micros();
+    rows.sort_unstable();
+    for [x, y, w, h, cw, ch, p, n, at] in rows {
+        println!("LAB RAIL {i} {x} {y} {w} {h} {cw} {ch} {p} {n} {at}");
+    }
+    let dx = if gaps.len() == 1 { gaps[0] } else { 0 };
+    println!("LAB LIGHT {i} {} {dx} {cost}", gaps.len());
+    Ok([s.size()[0] + dx, s.size()[1]])
+}
