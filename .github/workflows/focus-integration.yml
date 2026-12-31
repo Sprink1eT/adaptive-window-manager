@@ -1,0 +1,58 @@
+name: Verify 675 rule feedback
+on:
+  push:
+    branches: [codex/675-check-receipts]
+permissions:
+  contents: read
+jobs:
+  check:
+    if: github.event.created && github.run_attempt == 1 && github.ref == 'refs/heads/codex/675-check-receipts' && github.repository == 'Sprink1eT/adaptive-window-manager' && github.event.repository.private == false && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+    runs-on: windows-2025
+    timeout-minutes: 23
+    env:
+      FRONTEND: '5e337311b4557df1a39e9c0db2fb3f0bd23a2145'
+      BACKEND: 'df7836bcd825d568a1cbc6192862665d8c5df5a2'
+      RUSTUP_TOOLCHAIN: 1.100.1-x86_64-pc-windows-msvc
+      CARGO_PROFILE_RELEASE_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          path: product
+          ref: ${{ env.BACKEND }}
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          path: frontend
+          ref: ${{ env.FRONTEND }}
+          persist-credentials: false
+      - name: Verify exact pull request SHA
+        shell: pwsh
+        run: |
+          if ((git -C product rev-parse HEAD) -cne $env:BACKEND) { throw 'Wrong source' }
+          if ((git -C frontend rev-parse HEAD) -cne $env:FRONTEND) { throw 'Wrong UI source' }
+          Copy-Item -Path frontend/app/ui/src/* -Recurse -Force -Destination product/app/ui/src
+          git diff --no-index --quiet frontend/app/ui/src product/app/ui/src
+          if ($LASTEXITCODE) { throw 'UI source mismatch' }
+          Write-Output "TRAY-CHECK verified product=$env:BACKEND frontend=$env:FRONTEND"
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24.15.0'
+          package-manager-cache: false
+      - name: Build in runner only
+        working-directory: product/app
+        shell: pwsh
+        run: |
+          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --no-self-update
+          if ($LASTEXITCODE) { throw 'toolchain' }
+          npm ci
+          if ($LASTEXITCODE) { throw 'npm ci' }
+          npm run tauri -- build --no-bundle --ci --no-sign -- --locked
+          if ($LASTEXITCODE) { throw 'build' }
+      - name: Check rule feedback and confirmation
+        timeout-minutes: 2
+        shell: pwsh
+        run: ./.github/scripts/focus/tray-run.ps1
