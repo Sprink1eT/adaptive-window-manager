@@ -86,6 +86,10 @@ user_pref("network.proxy.ssl_port",9);
                 $exe=Get-OnlyImage $dir 'Code.exe'
                 $null=New-Item -ItemType Directory -Path "$profileDir\User"
                 $null=New-Item -ItemType Directory -Path "$root\extensions"
+                # Only a geometry fixture in a new disposable profile. Never an existing installation.
+                $store=New-Item -ItemType Directory -Path "$profileDir\User\globalStorage"
+                $initial=@{windowsState=@{lastActiveWindow=@{uiState=@{width=[int]$w;height=[int]$h;x=16;y=20;mode=1}};openedWindows=@()}}
+                [IO.File]::WriteAllText("$store\storage.json",($initial | ConvertTo-Json -Depth 6))
                 $settings='{"update.mode":"none","workbench.startupEditor":"none","extensions.autoCheckUpdates":false,"extensions.autoUpdate":false,"telemetry.telemetryLevel":"off","workbench.enableExperiments":false,"window.restoreWindows":"none"}'
                 [IO.File]::WriteAllText("$profileDir\User\settings.json",$settings)
                 [IO.File]::WriteAllLines("$root\sample.txt",[string[]](@('x'*82)*$n))
@@ -100,8 +104,8 @@ user_pref("network.proxy.ssl_port",9);
             }
             'sumatra' {
                 $exe=Get-OnlyImage $dir 'SumatraPDF*.exe'
-                [IO.File]::WriteAllText("$profileDir\SumatraPDF-settings.txt","CheckForUpdates = false")
-                $extra=@('-appdata',$profileDir,'-new-window','-restrict',"$root\demo.pdf")
+                [IO.File]::WriteAllLines("$profileDir\SumatraPDF-settings.txt",[string[]]@("CheckForUpdates = false","WindowPos = 16 20 $w $h"))
+                $extra=@('-appdata',$profileDir,'-restrict',"$root\demo.pdf")
             }
             'office' {
                 $exe=Get-OnlyImage $dir 'soffice.exe'
@@ -112,6 +116,10 @@ user_pref("network.proxy.ssl_port",9);
                 $user="$profileDir\user"
                 $null=New-Item -ItemType Directory -Path $user
                 $settings='<?xml version="1.0" encoding="UTF-8"?><oor:items xmlns:oor="http://openoffice.org/2001/registry"><item oor:path="/org.openoffice.Office.Jobs/Jobs/org.openoffice.Office.Jobs:Job[&apos;UpdateCheck&apos;]/Arguments"><prop oor:name="AutoCheckEnabled" oor:op="fuse"><value>false</value></prop></item></oor:items>'
+                $factory=if ($kind -eq 'calc') { 'com.sun.star.sheet.SpreadsheetDocument' } else { 'com.sun.star.text.TextDocument' }
+                $item='<item oor:path="/org.openoffice.Setup/Office/Factories/org.openoffice.Setup:Factory[&apos;'+$factory+'&apos;]"><prop oor:name="ooSetupFactoryWindowAttributes" oor:op="fuse"><value>24,52,'+$w+','+$h+';1;0,0,0,0;</value></prop></item>'
+                $settings=$settings.Replace('</oor:items>',($item+'</oor:items>'))
+                $null=[xml]$settings
                 [IO.File]::WriteAllText("$user\registrymodifications.xcu",$settings)
                 $extra=@("-env:UserInstallation=$profileUri",'--nologo','--norestore','--nodefault','--nofirststartwizard',$data)
             }
@@ -227,7 +235,7 @@ user_pref("network.proxy.ssl_port",9);
     $planned=0
     foreach ($line in $stdout.Result.Split([char]10)) {
         $safe=$line.Trim()
-        if ($safe -cmatch '^LAB (RAIL|LIGHT|CLOCK|WALK|HINT|EARLY|ROOM|BEGIN|STEP|RESTORE|AUX|COST|OBS|LOCAL|ITEM|PLAN|GOAL|SEAL|STILL|HR|EXIT|DONE) [0-9 ,-]+$' -or
+        if ($safe -cmatch '^LAB (ROOTS|SLOTS|DOWN|RAIL|LIGHT|CLOCK|WALK|HINT|EARLY|ROOM|BEGIN|STEP|RESTORE|AUX|COST|OBS|LOCAL|ITEM|PLAN|GOAL|SEAL|STILL|HR|EXIT|DONE) [0-9 ,-]+$' -or
             $safe -cmatch '^LAB STOP [a-z-]+$') {
             $safe
             if ($safe -cmatch '^LAB SEAL 0 ([0-9]+) ') { $sealed=$true;$planned=[int]$Matches[1] }

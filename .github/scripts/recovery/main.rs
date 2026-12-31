@@ -31,9 +31,29 @@ fn trial(job: &Job, exe: &str, start: Instant) -> Result<()> {
         let input = ids.capture(&t, &worker, state, limit, 0)?;
         count += 1;
         let plan = input.plan();
-        let goals = input.schedule(plan);
+        let mut goals = input.schedule(plan);
         for line in choice::report(&input) {
             println!("{line}")
+        }
+        // Driver-only stress sweep. This is always AFTER the proposed move,
+        // independent of the estimator. It cannot supply first-open data.
+        if original.place.show == 1 && unsafe { GetWindowLongW(t.h, -16) } & 0x40000 != 0 {
+            for [x, y] in [
+                [90, 100],
+                [75, 100],
+                [60, 100],
+                [54, 100],
+                [75, 74],
+                [100, 72],
+                [100, 100],
+            ] {
+                let goal = [
+                    (s[0] * x / 100).max(280).min(s[0]),
+                    (s[1] * y / 100).max(220).min(s[1]),
+                ];
+                println!("LAB DOWN {} {} {}", goals.len(), goal[0], goal[1]);
+                goals.push(goal)
+            }
         }
         ok(guard.calls == 0 && t.state()? == original, "premature")?;
         println!(

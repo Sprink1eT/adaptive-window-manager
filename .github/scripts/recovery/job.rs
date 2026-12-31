@@ -125,10 +125,31 @@ impl Job {
             let mut sizes: Vec<[i32; 2]> = Vec::new();
             let mut epochs = 0;
             let mut first = 0;
+            let mut previous = None;
             while start.elapsed().as_secs() < 28 {
                 pause(45);
-                let wins = self.windows()?;
-                if wins.len() != 1 {
+                let all = self.windows()?;
+                // A helper popup may be visible without being a second usable
+                // app frame. In a multi-window tree require exactly one normal
+                // frame and require it to be active. Do not fall back to size.
+                let wins: Vec<_> = all
+                    .iter()
+                    .copied()
+                    .filter(|&h| {
+                        let ex = GetWindowLongW(h, -20);
+                        ex & (0x80 | 0x8000000) == 0
+                    })
+                    .collect();
+                let counts = (all.len(), wins.len());
+                if previous != Some(counts) {
+                    println!("LAB ROOTS {} {}", counts.0, counts.1);
+                    previous = Some(counts)
+                }
+                if wins.len() != 1
+                    || all.len() > 1
+                        && (wins[0] != GetForegroundWindow()
+                            || GetWindowLongW(wins[0], -16) & 0xc40000 != 0xc40000)
+                {
                     last = 0;
                     continue;
                 }

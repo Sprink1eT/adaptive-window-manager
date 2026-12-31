@@ -79,6 +79,18 @@ impl Ids {
         pause(95);
         let b = w.shot(t, s)?;
         let stable = a.consistent(&b);
+        // Exact ordered structure at the same size. A matching slot by itself
+        // cannot supply an identity across a change in viewport.
+        let mut slots = Vec::new();
+        for (ix, n) in a.nodes.iter().enumerate() {
+            let anchored = ix == 0 || (n.parent < ix && slots[n.parent] == 1);
+            let repeated = b
+                .nodes
+                .get(ix)
+                .is_some_and(|m| n.parent == m.parent && n.equivalent(m));
+            slots.push(i32::from(anchored && repeated));
+        }
+        println!("LAB SLOTS {i} {}", ints(&slots));
         let key = (native.h, native.tid, native.kind);
         let same = *self.local.get_or_insert(key) == key && native == native::read(t, s, None)?;
         let mut input = Input {

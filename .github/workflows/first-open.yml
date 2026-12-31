@@ -6,14 +6,14 @@ permissions:
   contents: read
 jobs:
   observe:
-    if: github.event.before == 'f844ddfb031aedc9d05d378d3934baa8f60930b7' && github.event.forced == false && github.run_attempt == 1 && github.ref == 'refs/heads/codex/693-first-open' && github.repository == 'Sprink1eT/adaptive-window-manager' && github.event.repository.private == false && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+    if: github.event.before == 'ffb9823b42782dd0ce558358065aa4e0b254a5b2' && github.event.forced == false && github.run_attempt == 1 && github.ref == 'refs/heads/codex/693-first-open' && github.repository == 'Sprink1eT/adaptive-window-manager' && github.event.repository.private == false && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
     runs-on: windows-2025
     timeout-minutes: 5
     strategy:
       fail-fast: false
       max-parallel: 4
       matrix:
-        series: [code_19_518_415, sumatra_1_554_486, vlc_1_560_420, calc_1_594_470]
+        series: [code_24_688_491, calc_1_680_484, writer_1_680_484, sumatra_1_612_502]
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
