@@ -1,5 +1,6 @@
 //! Portable validation of immutable feature records. No dependency on a UI library.
 mod bridge;
+mod envelope;
 mod predict;
 use predict::*;
 use std::io::{self, BufRead};
@@ -57,6 +58,12 @@ fn main() {
         }
         v.extend(bridge::predictions(&q, &goals, style, &answers))
     }
+    if std::env::args().nth(1).as_deref() == Some("--adjacent") {
+        let mut expected = [q.size; 19];
+        envelope::refine(&q, &mut expected);
+        assert_eq!(&expected[10..14], &goals[10..14]);
+    }
+    v.extend(envelope::forecasts(&q, &goals));
     for l in v.into_iter().chain(predict(&q, &goals)) {
         println!("{l}")
     }

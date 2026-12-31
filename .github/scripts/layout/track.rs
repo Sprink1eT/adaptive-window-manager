@@ -230,6 +230,21 @@ pub fn compare(frame: usize, method: usize, reference: &Tree, b: &Tree) {
         b.nodes.iter().filter(|n| n.exp == 1).count()
     )
 }
+pub fn inventory(i: usize, t: &Tree, s: [i32; 2]) {
+    let mut counts = std::collections::BTreeMap::new();
+    for n in &t.nodes {
+        if !(50000..=50040).contains(&n.role) {
+            continue;
+        }
+        let c = counts.entry(n.role).or_insert([0; 3]);
+        c[0] += 1;
+        c[1] += usize::from(n.visible(s));
+        c[2] += usize::from(!n.id.is_empty() && n.visible(s));
+    }
+    for (k, [a, b, c]) in counts {
+        println!("LAB ROLE {i} {k} {a} {b} {c}")
+    }
+}
 pub fn extra(frame: usize, t: &Tree, s: [i32; 2]) {
     let mut v = [0; 9];
     for n in &t.nodes {

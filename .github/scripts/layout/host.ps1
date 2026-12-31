@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][ValidatePattern('^(seven|notepad|chrome|edge|ise|firefox|cmake|idle|reference)([0-9]{0,2})_(base|swap|bare|watch)$')][string]$Series)
+param([Parameter(Mandatory)][ValidatePattern('^(seven|notepad|chrome|edge|ise|firefox|cmake|idle|reference)([0-9]{0,2})_(base|swap|bare|watch|audit|pulse|listen|points)$')][string]$Series)
 $ErrorActionPreference='Stop'
 function Test-InteractiveDesktop {
     if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or -not [Environment]::UserInteractive -or
@@ -166,7 +166,7 @@ user_pref("network.proxy.ssl_port",9);
     $steps=0
     foreach ($line in $stdout.Result.Split([char]10)) {
         $safe=$line.Trim()
-        if ($safe -cmatch '^LAB (BEGIN|STEP|RESTORE|READ|NATIVE|AUX|WIDTHS|ASK|COLD|GROUP|GOAL|PRE|VOTE|SEAL|TRACE|EXIT|DONE|EVENTS|SCENE|STATUS|HR|FALLBACK|FIT|METRICS|UI|BIND|UNBIND|SUB|HIT) [0-9 ,-]+$' -or
+        if ($safe -cmatch '^LAB (BEGIN|STEP|RESTORE|READ|NATIVE|AUX|WIDTHS|ASK|COLD|GROUP|GOAL|PRE|VOTE|SEAL|TRACE|EXIT|DONE|EVENTS|SCENE|STATUS|HR|FALLBACK|FIT|METRICS|UI|BIND|UNBIND|SUB|HIT|BAND|ALT|LEGACY|ROLE) [0-9 ,-]+$' -or
             $safe -cmatch '^LAB STOP [a-z-]+$') {
             $safe
             if ($safe.StartsWith('LAB SEAL 0 ')) { $sealed=$true }

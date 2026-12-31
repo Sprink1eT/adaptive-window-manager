@@ -80,20 +80,35 @@ class Reference {
           f,clipped,hidden,N(field.ActualWidth),N(field.ActualHeight)));
       File.AppendAllLines("truth.dat",rows);
    };
+   bool late=false;
    Action adapt=delegate{
       var w=panel.ActualWidth; var h=panel.ActualHeight;
       // A physical child can be larger than its arranged slot. Set an explicit
       // clipping rectangle with its own measured edge as the oracle.
-      clip.Clip=new System.Windows.Media.RectangleGeometry(new Rect(0,0,Math.Max(0,Math.Floor(w-(scenario==3 && w<850?143:22))),35));
+      var limit=Math.Max(0,Math.Floor(w-(scenario==3 && w<850?143:22)));
+      // This fixture changes its clip without changing the window or element bounds.
+      if(scenario==4 && late){
+         var last=clips[clips.Count-1];
+         var end=last.TranslatePoint(new Point(0,0),clip).X+last.ActualWidth;
+         limit=Math.Min(limit,Math.Max(0,end-2));
+      }
+      clip.Clip=new System.Windows.Media.RectangleGeometry(new Rect(0,0,limit,35));
       bool early=scenario==0;
       bool cross=scenario==2;
       bool open=w>=(early?755:558) && (!cross || h>=407);
+      // Different thresholds for losing and recovering the expanded panel.
+      if(scenario==4)open=w>=(side.IsExpanded?755:850);
       bool shown=w>=(early?545:394) && (!cross || h>=325);
       side.IsExpanded=open;side.Visibility=shown?Visibility.Visible:Visibility.Collapsed;
       side.Width=open?180:46;
       timer.Stop();timer.Start();
    };
    panel.SizeChanged+=delegate{adapt();};win.Loaded+=delegate{adapt();};
+   if(scenario==4){
+      var delayed=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(6000)};
+      delayed.Tick+=delegate{delayed.Stop();late=true;adapt();};
+      win.Loaded+=delegate{delayed.Start();};
+   }
    new Application().Run(win);
  }
 }

@@ -1,5 +1,6 @@
 mod bridge;
 mod desktop;
+mod envelope;
 mod events;
 mod job;
 mod model;
@@ -52,17 +53,19 @@ fn trial(job: &Job, exe: &str, start: Instant, mode: &str) -> Result<()> {
     let original = guard.original;
     let mut state = original;
     let s = original.size();
-    let goals = GRID.map(|p| std::array::from_fn(|j| (s[j] * p[j] + 50) / 100));
+    let mut goals = GRID.map(|p| std::array::from_fn(|j| (s[j] * p[j] + 50) / 100));
     let degraded = std::cell::Cell::new(false);
     let mut count = 0;
     let mut listening = None;
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<()> {
-        let watch = mode == "watch";
+        let watch = matches!(mode, "watch" | "listen" | "pulse");
+        let points = matches!(mode, "watch" | "points" | "pulse");
         let worker = (mode != "bare").then(|| Worker::start(t.clone()));
         let mut prev = None;
         let mut frozen = None;
         let mut identity = None;
-        for (i, goal) in goals.iter().enumerate() {
+        for i in 0..goals.len() {
+            let goal = goals[i];
             ok(start.elapsed().as_secs() < 87, "budget")?;
             let at = Instant::now();
             let wh = std::array::from_fn(|k| original.window()[k] - s[k] + goal[k]);
@@ -70,7 +73,7 @@ fn trial(job: &Job, exe: &str, start: Instant, mode: &str) -> Result<()> {
             if i >= 2 {
                 state = guard.ramp(state, wh)?
             } else {
-                pause(260)
+                pause(if mode == "pulse" && i == 1 { 4300 } else { 260 })
             }
             let elapsed = at.elapsed().as_micros();
             frame(&listening, i, 0)?;
@@ -166,11 +169,17 @@ fn trial(job: &Job, exe: &str, start: Instant, mode: &str) -> Result<()> {
                     native::Facts::default()
                 };
                 let z = track::freeze(&stable, s, &base);
+                if mode == "pulse" {
+                    envelope::refine(&z.input, &mut goals);
+                }
                 for line in predict::freeze(&z.input, &goals) {
                     println!("{line}")
                 }
                 let (style, answers) = base.estimates(&t, &goals, s, original.dpi);
                 for line in bridge::predictions(&z.input, &goals, style, &answers) {
+                    println!("{line}")
+                }
+                for line in envelope::forecasts(&z.input, &goals) {
                     println!("{line}")
                 }
                 let pass = base.kind == 0 || base == native::read(&t, state, None)?;
@@ -195,9 +204,14 @@ fn trial(job: &Job, exe: &str, start: Instant, mode: &str) -> Result<()> {
             }
             if let Some(ref z) = frozen {
                 z.publish(i, state.size(), &stable, &local, prev.as_ref());
-                if watch
+                if mode == "audit" && matches!(i, 0 | 1 | 3 | 6 | 17) {
+                    track::inventory(i, &stable, state.size());
+                    worker.shot(&t, state, 30 + i as u8, false)?;
+                }
+                if points
                     && !degraded.get()
-                    && matches!(i, 0 | 2 | 3 | 4 | 5 | 6 | 11 | 12 | 15 | 17)
+                    && (matches!(i, 0 | 2 | 3 | 4 | 5 | 6 | 11 | 12 | 15 | 17)
+                        || (mode == "pulse" && i == 1))
                 {
                     let sample = worker.shot(&t, state, 5, false)?;
                     track::compare(i, 5, &stable, &sample);
@@ -255,7 +269,10 @@ fn run() -> Result<()> {
     let start = Instant::now();
     let mode = std::env::args().nth(1).ok_or("mode")?;
     ok(
-        matches!(mode.as_str(), "base" | "swap" | "bare" | "watch"),
+        matches!(
+            mode.as_str(),
+            "base" | "swap" | "bare" | "watch" | "listen" | "points" | "pulse" | "audit"
+        ),
         "mode",
     )?;
     let args = std::env::args().skip(2).collect::<Vec<_>>();

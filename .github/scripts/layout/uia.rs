@@ -221,6 +221,8 @@ impl Com {
     }
 }
 
+#[path = "legacy.rs"]
+mod legacy;
 #[path = "points.rs"]
 mod points;
 #[path = "subscribe.rs"]
@@ -377,6 +379,10 @@ impl Reader {
         check()?;
         let start = Instant::now();
         unsafe {
+            if (30..49).contains(&method) {
+                legacy::inventory(method - 30, h, pid, &check)?;
+                return Ok(Tree::default());
+            }
             if method == 10 || method == 11 {
                 if method == 10 {
                     self.lease = Some(subscribe::Lease::new(&self.automation, h, &self.one)?);

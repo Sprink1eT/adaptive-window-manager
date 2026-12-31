@@ -6,14 +6,14 @@ permissions:
   contents: read
 jobs:
   observe:
-    if: github.event.before == 'a0a0a280cc356c6bec8cf738f0b0a6e3ca9d2d6a' && github.event.forced == false && github.run_attempt == 1 && github.ref == 'refs/heads/codex/692-first-layout' && github.repository == 'Sprink1eT/adaptive-window-manager' && github.event.repository.private == false && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+    if: github.event.before == '94e94674ebfa5682008182081b665ce7e0e3d97a' && github.event.forced == false && github.run_attempt == 1 && github.ref == 'refs/heads/codex/692-first-layout' && github.repository == 'Sprink1eT/adaptive-window-manager' && github.event.repository.private == false && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
     runs-on: windows-2025
     timeout-minutes: 5
     strategy:
       fail-fast: false
       max-parallel: 4
       matrix:
-        series: [reference0_swap, reference2_swap, reference0_watch, reference1_watch, reference2_watch, reference3_watch, chrome5_watch, seven27_watch, notepad80_watch, reference0_bare, chrome5_bare, seven27_bare, notepad80_bare]
+        series: [reference4_pulse, chrome3_swap, edge2_base, firefox_audit, cmake_audit, reference0_listen, reference0_points, ise_audit]
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
