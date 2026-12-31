@@ -1,0 +1,50 @@
+{
+  "contract_version": "1.0.0",
+  "status": "contract_defined_not_registered",
+  "caller": "main",
+  "event": {
+    "name": "ipc://smart-tray-state-invalidated",
+    "payload": { "contractVersion": "1.0.0" }
+  },
+  "read": {
+    "command": "get_smart_tray_login",
+    "cases": [
+      {"source":"absent","request":{},"response":{"state":"off","revision":1}},
+      {"source":"exact_current_install","request":{},"response":{"state":"on","revision":4294967295}},
+      {"source":"legacy_entry","request":{},"response":{"state":"other","revision":null}},
+      {"source":"other_install","request":{},"response":{"state":"other","revision":null}},
+      {"source":"extra_argument","request":{},"response":{"state":"other","revision":null}},
+      {"source":"disabled_even_if_absent","request":{},"response":{"state":"blocked","revision":null}},
+      {"source":"unknown_approval","request":{},"response":{"state":"unavailable","revision":null}},
+      {"source":"revision_exhausted","request":{},"response":{"state":"unavailable","revision":null}}
+    ],
+    "invalid_requests": [null, [], {"path":"x"}],
+    "invalid_responses": [
+      {"state":"on","revision":null},
+      {"state":"off","revision":0},
+      {"state":"other","revision":1},
+      {"state":"blocked","revision":1},
+      {"state":"unavailable","revision":1},
+      {"state":"on","revision":1,"command":"x"}
+    ]
+  },
+  "write": {
+    "command": "set_smart_tray_login",
+    "cases": [
+      {"before":"off","request":{"enabled":true,"revision":1},"interaction":"confirmed","response":{"outcome":"settled"},"readback":{"state":"on","revision":2}},
+      {"before":"on","request":{"enabled":false,"revision":2},"interaction":"confirmed","response":{"outcome":"settled"},"readback":{"state":"off","revision":3}},
+      {"before":"off","request":{"enabled":true,"revision":3},"interaction":"dismissed","response":{"outcome":"cancelled"},"readback":{"state":"off","revision":4}},
+      {"before":"off","request":{"enabled":true,"revision":3},"interaction":"stale","response":{"outcome":"conflict"}},
+      {"before":"off","request":{"enabled":true,"revision":4},"interaction":"foreign_item_appeared","response":{"outcome":"conflict"},"readback":{"state":"other","revision":null}},
+      {"before":"on","request":{"enabled":false,"revision":5},"interaction":"system_disabled","response":{"outcome":"conflict"},"readback":{"state":"blocked","revision":null}},
+      {"before":"on","request":{"enabled":false,"revision":6},"interaction":"page_closed","response":{"outcome":"unavailable"}},
+      {"before":"off","request":{"enabled":true,"revision":7},"interaction":"verification_failed","response":{"outcome":"unavailable"},"readback":{"state":"on","revision":8}}
+    ],
+    "invalid_requests": [
+      null, {}, {"enabled":true}, {"enabled":1,"revision":1},
+      {"enabled":false,"revision":0}, {"enabled":true,"revision":4294967296},
+      {"enabled":true,"revision":1,"confirmed":true}, {"enabled":true,"revision":1,"command":"x"}
+    ],
+    "invalid_responses": [{"outcome":"enabled"}, {"outcome":"settled","state":"on"}]
+  }
+}
