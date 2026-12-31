@@ -34,6 +34,31 @@ pub fn names(profile: Profile) -> [String; 3] {
     profile.map(|c| c.to_config_string())
 }
 
+// 注册编号跟着组合走。撤销和试调换位时，队列中的旧消息仍能通过编号和组合校验。
+#[cfg(any(windows, test))]
+struct LiveProfile {
+    keys: Profile,
+    since: [u64; 3],
+}
+
+#[cfg(any(windows, test))]
+impl LiveProfile {
+    fn committed(previous: Option<&Self>, keys: Profile, now: u64) -> Self {
+        let since = std::array::from_fn(|i| match previous {
+            Some(old) if old.keys[i] == keys[i] => old.since[i],
+            _ => now,
+        });
+        Self { keys, since }
+    }
+
+    fn action(&self, combo: HotkeyCombo, queued: u32, now: u64) -> Option<usize> {
+        let i = self.keys.iter().position(|&key| key == combo)?;
+        // GetMessageTime 只有启动毫秒数的低 32 位。比较经过时间，同一时刻无法排序则跳过。
+        let age = (now as u32).wrapping_sub(queued);
+        (u64::from(age) < now.checked_sub(self.since[i])?).then_some(i)
+    }
+}
+
 #[cfg(windows)]
 pub use native::Shortcuts;
 
@@ -66,7 +91,7 @@ mod native {
     type ApplyResult = Result<(), (&'static str, String)>;
     pub struct Shortcuts {
         engine: HotkeyEngine<Backend>,
-        live: Option<Profile>,
+        live: Option<LiveProfile>,
     }
     impl Shortcuts {
         pub fn new(hwnd: HWND) -> Self {
@@ -76,7 +101,7 @@ mod native {
             }
         }
         pub fn active(&self) -> Option<Profile> {
-            self.live
+            self.live.as_ref().map(|p| p.keys)
         }
         pub fn action(&self, id: i32, stamp: usize) -> Option<usize> {
             let (_, combo) = self.engine.handle_hotkey_id(id, &Quiet)?;
@@ -85,7 +110,10 @@ mod native {
             {
                 return None;
             }
-            self.live?.iter().position(|&c| c == combo)
+            let queued = unsafe { windows::Win32::UI::WindowsAndMessaging::GetMessageTime() };
+            self.live
+                .as_ref()?
+                .action(combo, queued as u32, crate::monitor::monotonic_ms())
         }
         // 以组合本身作系统注册键。先增后减，换位无需解注册，失败时旧撤销键一直可用。
         pub fn apply(
@@ -93,7 +121,7 @@ mod native {
             profile: Profile,
             save: impl FnOnce() -> Result<(), String>,
         ) -> ApplyResult {
-            if self.live == Some(profile) {
+            if self.active() == Some(profile) {
                 return Ok(());
             }
             let selected: BindingTable = profile
@@ -113,7 +141,11 @@ mod native {
                 })?;
                 return Err(("failed", e));
             }
-            self.live = Some(profile);
+            self.live = Some(LiveProfile::committed(
+                self.live.as_ref(),
+                profile,
+                crate::monitor::monotonic_ms(),
+            ));
             self.install(&selected).map_err(|_| {
                 (
                     "restart_required",
@@ -149,6 +181,36 @@ mod native {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn queued_undo_cannot_turn_into_trial_after_swap() {
+        let keys = parse(PRESETS[0]).unwrap();
+        let old = LiveProfile::committed(None, keys, 90);
+        let undo = keys[2];
+        // 保存失败未提交，或重复保存原配置，仍按原职责处理。
+        assert_eq!(old.action(undo, 100, 120), Some(2));
+        let same = LiveProfile::committed(Some(&old), keys, 110);
+        assert_eq!(same.action(undo, 100, 120), Some(2));
+        let swapped = [undo, keys[1], keys[0]];
+        let live = LiveProfile::committed(Some(&old), swapped, 110);
+        assert_eq!(live.action(undo, 100, 120), None);
+        assert_eq!(live.action(undo, 110, 120), None);
+        assert_eq!(live.action(undo, 115, 120), Some(0));
+        assert_eq!(live.action(keys[1], 100, 120), Some(1));
+        let back = LiveProfile::committed(Some(&live), keys, 118);
+        assert_eq!(back.action(undo, 115, 120), None);
+    }
+
+    #[test]
+    fn message_time_wrap_does_not_revive_queued_actions() {
+        let keys = parse(PRESETS[0]).unwrap();
+        let wrap = 1_u64 << 32;
+        let live = LiveProfile::committed(None, keys, wrap - 10);
+        assert_eq!(live.action(keys[0], u32::MAX - 20, wrap + 5), None);
+        assert_eq!(live.action(keys[0], u32::MAX, wrap + 5), Some(0));
+        assert_eq!(live.action(keys[0], 2, wrap + 5), Some(0));
+        assert_eq!(live.action(keys[0], 2, wrap * 2 + 5), Some(0));
+    }
+
     #[test]
     fn compact_defaults_and_custom_round_trip() {
         for p in PRESETS {
