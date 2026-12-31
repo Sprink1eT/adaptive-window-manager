@@ -116,6 +116,7 @@ export function TrayStatus({ client }: { client: Source }) {
     let blocked = false;
     // 回包与失效通知可能乱序。将反馈留给命令之后最新的那次有效读取。
     let pendingNotice: string | undefined;
+    let rulesInterrupted = false;
     let afterRules: ((verified: Shown) => void) | undefined;
     let legacy = false;
     let trusted: Shown | undefined;
@@ -139,6 +140,7 @@ export function TrayStatus({ client }: { client: Source }) {
       const focused = document.activeElement?.getAttribute("data-tray-control");
       setControls(previous => previous.length ? [previous.find(item => item === focused) ?? previous[0]] : []);
       setPolicy(null);
+      if (document.hidden) rulesInterrupted = true;
       if (!stop || document.hidden) return;
       try {
         const snapshot = legacy ? null : await client.readTrayPolicy();
@@ -147,6 +149,7 @@ export function TrayStatus({ client }: { client: Source }) {
         const result: Shown = snapshot ? { ...snapshot, client, attempt }
           : { client, attempt, mode: await client.readTrayMode(), memory: "legacy" };
         if (active && generation === current) {
+          if (result.mode === "unavailable") rulesInterrupted = true;
           trusted = result;
           setPolicy(result);
           setControls(controlsFor(result, blocked));
@@ -184,15 +187,18 @@ export function TrayStatus({ client }: { client: Source }) {
       }
       if (typeof action === "object" && "rules" in action) {
         // 打开菜单有副作用，不能在启动或展开说明时试调用来探测能力。
+        rulesInterrupted = false;
         const result = await client.openTrayRules().catch(() => "unavailable" as const);
         if (!active) return;
         if (result === null) setMissingRules(true);
         else if (!document.hidden) {
-          // 变更通知可能先于回包。只在本页显示，未保存的警告不能被同次通知吞掉。
-          const report = shown === trusted || result === "session_only";
+          // 单条规则变更必发失效通知，可能先于回执替换快照。只认本次命令的明确结果，
+          // 不从整体模式推断单项状态。其余回执仍要求发起时的快照未失效。
+          const changed = result === "disabled" || result === "enabled" || result === "removed" || result === "session_only";
+          const report = changed || shown === trusted;
           afterRules = verified => {
             void client.readTrayRecent(() => active && verified === trusted && !document.hidden).catch(() => {});
-            if (report) action.rules(verified, ruleFeedback[result]);
+            if (report && !rulesInterrupted) action.rules(verified, ruleFeedback[result]);
           };
         }
         writing = false;
