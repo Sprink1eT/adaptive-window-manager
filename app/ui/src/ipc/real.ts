@@ -136,6 +136,12 @@ function revisionNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 0xffffffff;
 }
 
+const loginStates = ["off", "on", "blocked", "other", "unavailable"] as const;
+export type TrayLogin =
+  | { state: "on" | "off"; revision: number }
+  | { state: "blocked" | "other" | "unavailable"; revision: null };
+export type LoginTarget = { enabled: boolean; revision: number };
+
 const groupStates = ["off", "starting", "on", "stopping", "conflict", "failed", "unavailable"] as const;
 export type TrayGroups = { state: typeof groupStates[number]; revision: number | null };
 export type GroupTarget = { enabled: boolean; revision: number };
@@ -166,7 +172,7 @@ export class TauriIpcClient extends ContractEvents implements IpcClient {
 
   // 只有明确缺少命令时才允许降级。异常响应和断线不能被视为旧版本。
   private async optionalTray<T>(
-    command: string, request: GroupTarget | HotkeyTarget | Record<string, never> | null,
+    command: string, request: LoginTarget | GroupTarget | HotkeyTarget | Record<string, never> | null,
     parse: (value: Record<string, unknown>) => T, fields = request ? 1 : 2,
   ): Promise<T | null> {
     let raw: unknown;
@@ -198,6 +204,27 @@ export class TauriIpcClient extends ContractEvents implements IpcClient {
   setTrayHotkeys({ bindings, revision }: HotkeyTarget) {
     return this.optionalTray("set_smart_tray_hotkeys", { bindings, revision }, value =>
       enumOf(value.outcome, "response.outcome", hotkeyOutcomes));
+  }
+
+  readTrayLogin(): Promise<TrayLogin | null> {
+    return this.optionalTray("get_smart_tray_login", null, value => {
+      const state = enumOf(value.state, "response.state", loginStates);
+      const revision = value.revision;
+      if (state === "on" || state === "off") {
+        if (!revisionNumber(revision)) fail("response.revision");
+        return { state, revision };
+      }
+      if (revision !== null) fail("response.revision");
+      return { state, revision };
+    });
+  }
+
+  async setTrayLogin(target: LoginTarget) {
+    const request = recordOf(target, "request");
+    const { enabled, revision } = request;
+    if (Object.keys(request).length !== 2 || typeof enabled !== "boolean" || !revisionNumber(revision)) fail("request");
+    return this.optionalTray("set_smart_tray_login", { enabled, revision }, value =>
+      enumOf(value.outcome, "response.outcome", ["settled", "cancelled", "conflict", "unavailable"] as const));
   }
 
   readTrayGroups(): Promise<TrayGroups | null> {

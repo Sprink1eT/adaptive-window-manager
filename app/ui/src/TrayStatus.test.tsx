@@ -29,6 +29,7 @@ function source(mode: TrayMode, memory: TrayPolicy["memory"] = "off") {
     notices, nextMode,
     readTrayHotkeys: vi.fn<TauriIpcClient["readTrayHotkeys"]>(async () => null),
     setTrayHotkeys: vi.fn<TauriIpcClient["setTrayHotkeys"]>(async () => null),
+    readTrayLogin: vi.fn(async () => null), setTrayLogin: vi.fn(async () => null),
     readTrayGroups: vi.fn(async (): Promise<TrayGroups | null> => ({ state: "off", revision: 1 })),
     setTrayGroups: vi.fn<TauriIpcClient["setTrayGroups"]>(async () => "accepted" as const),
     readTrayExceptionActions: vi.fn<TauriIpcClient["readTrayExceptionActions"]>(async () => null),

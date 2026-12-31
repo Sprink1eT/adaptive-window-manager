@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import type { GroupTarget, TauriIpcClient, TrayGroups, TrayKeys, TrayMode, TrayRecent } from "./ipc/real";
+import type { GroupTarget, LoginTarget, TauriIpcClient, TrayLogin, TrayGroups, TrayKeys, TrayMode, TrayRecent } from "./ipc/real";
 import { applyTrayTheme, readTrayTheme } from "./tray-theme";
 import { TrayIcon, TrayMark, type TraySymbol } from "./TrayIcon";
 import { useExceptionCheck } from "./useExceptionCheck";
@@ -91,11 +91,52 @@ function GroupPage({ source: { client, policy }, groups, openKeys }:
   </>;
 }
 
-function Settings() {
+const loginDetails = {
+  on: "已设置。静默启动到托盘，自动适配授权不变。",
+  off: "未设置。可静默启动到托盘，自动适配授权不变。",
+  other: "已有旧版或其他启动项，适窗不会覆盖。",
+  blocked: "系统已禁用，请在 Windows 的「启动应用」中检查。",
+  unavailable: "无法核实登录启动状态，暂不可更改。",
+  legacy: "此版本暂不支持管理登录启动。",
+  pending: "正在核对登录启动状态…",
+};
+
+function LoginRow({ source: { client, policy }, login, checking }: Pick<ManagementProps, "source" | "login" | "checking">) {
+  const [reply, setReply] = useState<{ policy: object; value: TrayLogin | null }>();
+  const [notice, announce] = useState<{ policy: object; message: string }>();
+  useEffect(() => {
+    if (checking || !policy || policy.mode === "unavailable" || policy.memory === "legacy" || document.hidden) return;
+    let current = true;
+    const accept = (value: TrayLogin | null) => {
+      if (current && !document.hidden) setReply({ policy, value });
+    };
+    void client.readTrayLogin().then(accept, () => accept({ state: "unavailable", revision: null }));
+    return () => { current = false; };
+  }, [client, policy, checking]);
+  // 每次订阅失效都会换一份 policy，旧页、旧读回和旧回执均不得复用。
+  const result = !checking && reply?.policy === policy ? reply.value : undefined;
+  const state = checking || !policy ? "pending" : policy.mode === "unavailable" ? "unavailable"
+    : policy.memory === "legacy" || result === null ? "legacy" : result?.state ?? "pending";
+  const disabled = login.locked || !result?.revision;
+  const enabled = state === "off";
+  return <Row icon="clock" name="登录时启动适窗" detail={<span role="status" id="login-note">
+    {result && notice?.policy === policy && notice.message}{loginDetails[state]}
+    {login.locked && result?.revision && "当前只读。"}
+  </span>}>
+    <button className="tray-action tray-login" type="button" aria-describedby="login-note" aria-disabled={disabled}
+      onClick={() => {
+        if (!disabled && result?.revision) login.change({ enabled, revision: result.revision },
+          (policy, message) => announce({ policy, message }));
+      }}>{state === "pending" ? "正在核对…" : disabled ? "不可更改" : enabled ? "开启登录启动…" : "关闭登录启动…"}</button>
+  </Row>;
+}
+
+function Settings(props: Pick<ManagementProps, "source" | "login" | "checking">) {
   const initial = document.documentElement.dataset.theme ?? "system";
   const [saved, setSaved] = useState(() => readTrayTheme() === initial);
   return <>
     <h1>设置</h1>
+    <LoginRow {...props}/>
     <Row icon="settings" name="管理页外观" detail={<span role="status" id="theme-note">
       {saved ? "仅影响管理页，下次打开时沿用。" : "本页已生效，下次打开时可能无法保留。"}
     </span>}>
@@ -107,7 +148,7 @@ function Settings() {
         <option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option>
       </select>
     </Row>
-    <Row icon="power" name="关闭与退出" detail="关闭此页后，适窗继续在托盘运行。如需退出，右键托盘图标选「退出适窗」。"/>
+    <Row icon="power" name="关闭与退出" detail="关页后仍在托盘运行。右键托盘图标选「退出适窗」。"/>
   </>;
 }
 
@@ -124,7 +165,7 @@ const recentLabels = {
 
 type PageSource = {
   undo?: { busy: boolean; open(report: (policy: object, message: string) => void): void };
-  client: Pick<TauriIpcClient, "readTrayRecent" | "readTrayGroups" | "readTrayExceptionActions">;
+  client: Pick<TauriIpcClient, "readTrayLogin" | "readTrayRecent" | "readTrayGroups" | "readTrayExceptionActions">;
   policy: { mode: TrayMode; memory: string } | null;
 };
 
@@ -219,6 +260,7 @@ function RecentCard({ result, recheck, button, shortcut, notice, detail }:
 interface ManagementProps {
   hotkeys: HotkeyPage;
   source: PageSource;
+  login: { locked: boolean; change(target: LoginTarget, receive: (policy: object, message: string) => void): void };
   groups: { disabled: boolean; missing: boolean; notice: string; change(target: GroupTarget): void };
   mode: TrayMode | "pending";
   title: string;
@@ -299,7 +341,7 @@ function UndoShortcut({ hotkeys }: { hotkeys: HotkeyPage }) {
 }
 
 // 操作由 TrayStatus 按可信快照提供。页面切换只改视图，不重新连接，不复制授权状态。
-export function TrayManagement({ hotkeys, source, groups, mode, title, hint, scope, remembered, checking, notice, actions }: ManagementProps) {
+export function TrayManagement({ hotkeys, source, login, groups, mode, title, hint, scope, remembered, checking, notice, actions }: ManagementProps) {
   const [page, setPage] = useState<Page>("home");
   const [draft, setDraft] = useState<KeyDraft>();
   const main = useRef<HTMLElement>(null);
@@ -368,7 +410,7 @@ export function TrayManagement({ hotkeys, source, groups, mode, title, hint, sco
             </button>
           </section>
         </> : <FitOptions mode={mode} remembered={remembered} actions={fitActions} check={check}/>}
-      </> : page === "settings" ? <Settings/> : page === "groups"
+      </> : page === "settings" ? <Settings source={source} login={login} checking={checking}/> : page === "groups"
         ? <GroupPage source={source} groups={groups} openKeys={() => open("keys")}/>
         : <TrayHotkeys {...hotkeys} draft={draft} edit={setDraft} guide={<KeyGuide/>}/>}
     </main>

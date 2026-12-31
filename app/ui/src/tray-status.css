@@ -120,6 +120,8 @@
   max-width: 100%;
   padding: 4px 10px;
 }
+.tray-shell .tray-row :is(.tray-login, select) { min-width: 120px; }
+.tray-row:has(> .tray-login) p { word-break: keep-all; overflow-wrap: anywhere; }
 .tray-exception-head {
   display: flex;
   align-items: center;

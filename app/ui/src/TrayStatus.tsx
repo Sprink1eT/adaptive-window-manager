@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { HotkeySubmission } from "./TrayHotkeys";
 import { TrayManagement } from "./TrayManagement";
 import { TrayIcon } from "./TrayIcon";
-import type { GroupTarget, TauriIpcClient, TrayMode, TrayPolicy } from "./ipc/real";
+import type { GroupTarget, LoginTarget, TauriIpcClient, TrayMode, TrayPolicy } from "./ipc/real";
 
 const messages = {
   pending: ["正在读取", "正在核对本次运行的适配范围。"],
@@ -16,10 +16,19 @@ const messages = {
 
 type Action = "pause" | "global" | "exceptions" | "memory" | "exclusions";
 type Source = Pick<TauriIpcClient, "openTrayUndo" | "readTrayHotkeys" | "setTrayHotkeys"
+  | "readTrayLogin" | "setTrayLogin"
   | "readTrayGroups" | "setTrayGroups" | "readTrayRecent" | "readTrayMode" | "watchTrayMode" | "readTrayPolicy" | "setTrayPaused"
   | "setTrayGlobal" | "readTrayExceptionActions" | "openTrayExceptions" | "setTrayMemory" | "openTrayExclusions">;
 type Shown = { client: Source; attempt: number; mode: TrayMode; memory: TrayPolicy["memory"] | "legacy" };
-type UndoFeedback = (policy: object, message: string) => void;
+type ActionFeedback = (policy: object, message: string) => void;
+type LoginSubmission = { login: LoginTarget; receive: ActionFeedback };
+const loginFeedback = {
+  settled: "",
+  cancelled: "已取消。",
+  conflict: "状态有变化，未执行。",
+  unavailable: "操作结果未确认。",
+};
+
 const undoFeedback = {
   accepted: "",
   cancelled: "已取消撤销。",
@@ -73,11 +82,12 @@ export function TrayStatus({ client }: { client: Source }) {
   const [readOnly, setReadOnly] = useState(false);
   const [notice, setNotice] = useState("");
   const [groupNotice, setGroupNotice] = useState("");
+  const [loginLocked, lockLogin] = useState<Source>();
   const [missingUndo, setMissingUndo] = useState(false);
   const [missingGroups, setMissingGroups] = useState(false);
   // 即使提交时切到其他页面，旧端缺命令或系统占键未清理也必须保留到下次核对。
   const [keyWarning, warn] = useState<{ client: Source; reason: "legacy" | "restart_required" }>();
-  const submit = useRef<((shown: Shown, action: Action | GroupTarget | HotkeySubmission | UndoFeedback) => void) | null>(null);
+  const submit = useRef<((shown: Shown, action: Action | GroupTarget | HotkeySubmission | LoginSubmission | ActionFeedback) => void) | null>(null);
 
   useEffect(() => {
     setPolicy(null);
@@ -154,6 +164,16 @@ export function TrayStatus({ client }: { client: Source }) {
         const current = shown === trusted && !document.hidden;
         const after = await refresh();
         if (current && after && after === trusted && result) action(after, undoFeedback[result]);
+        return;
+      }
+      if (typeof action !== "string" && "login" in action) {
+        const result = await client.setTrayLogin(action.login).catch(() => null);
+        if (!active) return;
+        // 仅禁用本页异常的登录命令，仍按实际状态回读，其他管理操作不受影响。
+        if (result === null) lockLogin(client);
+        writing = false;
+        const after = await refresh();
+        if (after && after === trusted && result) action.receive(after, loginFeedback[result]);
         return;
       }
       if (typeof action !== "string" && "target" in action) {
@@ -253,6 +273,8 @@ export function TrayStatus({ client }: { client: Source }) {
       submit: action => { if (policy) submit.current?.(policy, action); } }}
     source={{ client, policy, undo: !readOnly && !missingUndo && (mode === "global" || mode === "listed")
       ? { busy, open: report => { if (policy) submit.current?.(policy, report); } } : undefined }}
+    login={{ locked: readOnly || loginLocked === client,
+      change: (login, receive) => { if (policy) submit.current?.(policy, { login, receive }); } }}
     groups={{ notice: groupNotice, missing: missingGroups, disabled: checking || readOnly,
       change: target => { if (policy) submit.current?.(policy, target); } }}
     remembered={policy?.memory === "active" || policy?.memory === "paused"}
