@@ -1,0 +1,221 @@
+mod desktop;
+mod events;
+mod job;
+mod model;
+mod native;
+mod platform;
+mod predict;
+mod track;
+mod uia;
+mod worker;
+use crate::{desktop::Undo, events::Listen, job::Job, model::Tree, platform::*, worker::Worker};
+use std::{
+    io::{self, Write},
+    sync::Arc,
+    time::Instant,
+};
+type Result<T> = std::result::Result<T, &'static str>;
+// Same sequence for every application. Each goal is frozen before any writes.
+// Include repeated shapes approached from both sides and pairs of similar area.
+const GRID: [[i32; 2]; 19] = [
+    [100, 100],
+    [100, 100],
+    [87, 100],
+    [76, 100],
+    [67, 100],
+    [55, 100],
+    [48, 100],
+    [67, 100],
+    [87, 100],
+    [100, 100],
+    [100, 79],
+    [100, 56],
+    [76, 73],
+    [67, 83],
+    [55, 100],
+    [76, 56],
+    [76, 73],
+    [100, 100],
+    [100, 100],
+];
+fn frame(n: &Option<Listen>, i: usize, k: u8) -> Result<()> {
+    if let Some(listener) = n {
+        let [a, b, c, d, e, f] = listener.take()?;
+        println!("LAB EVENTS {i} {k} {a} {b} {c} {d} {e} {f}");
+    }
+    Ok(())
+}
+fn trial(job: &Job, exe: &str, start: Instant, mode: &str) -> Result<()> {
+    let t = Arc::new(job.target(exe)?);
+    let mut guard = Undo::begin(&t)?;
+    let original = guard.original;
+    let mut state = original;
+    let s = original.size();
+    let goals = GRID.map(|p| std::array::from_fn(|j| (s[j] * p[j] + 50) / 100));
+    let mut count = 0;
+    let mut listening = None;
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<()> {
+        let worker = (mode != "bare").then(|| Worker::start(t.clone()));
+        let mut prev = None;
+        let mut frozen = None;
+        let mut identity = None;
+        for (i, goal) in goals.iter().enumerate() {
+            ok(start.elapsed().as_secs() < 87, "budget")?;
+            let at = Instant::now();
+            let wh = std::array::from_fn(|k| original.window()[k] - s[k] + goal[k]);
+            let before = guard.calls;
+            if i >= 2 {
+                state = guard.ramp(state, wh)?
+            } else {
+                pause(260)
+            }
+            let elapsed = at.elapsed().as_micros();
+            frame(&listening, i, 0)?;
+            let [w, h] = state.size();
+            let [x, y] = state.window();
+            println!(
+                "LAB STEP {i} {} {} {w} {h} {x} {y} {} {elapsed}",
+                goal[0],
+                goal[1],
+                guard.calls - before
+            );
+            count += 1;
+            let Some(ref worker) = worker else {
+                pause(180);
+                continue;
+            };
+            let read = |method, keep| worker.shot(&t, state, method, keep);
+            let reference = matches!(i, 0 | 1 | 3 | 6 | 10 | 12 | 17);
+            let first_walk = reference && ((mode == "swap") ^ (i % 2 == 1));
+            let mark = Instant::now();
+            let native = native::read(&t, state, Some(i))?;
+            let own = identity.get_or_insert((native.h, native.tid, native.kind));
+            let valid = *own == (native.h, native.tid, native.kind);
+            let local = if i > 0 {
+                read(3, false)?
+            } else {
+                Tree::default()
+            };
+            let mut walk = if first_walk {
+                Some(read(1, false)?)
+            } else {
+                None
+            };
+            let a = read(0, i == 0)?;
+            let first_us = mark.elapsed().as_micros();
+            if reference && walk.is_none() {
+                walk = Some(read(1, false)?)
+            }
+            if matches!(i, 0 | 6 | 12 | 17) {
+                let c = read(2, false)?;
+                track::compare(i, 2, &a, &c)
+            }
+            if let Some(ref g) = walk {
+                track::compare(i, 1, &a, g)
+            }
+            pause(95);
+            let b = read(0, false)?;
+            let now = mark.elapsed().as_micros();
+            let same = native == native::read(&t, state, None)?;
+            track::compare(i, 0, &a, &a);
+            track::compare(i, 4, &a, &b);
+            if i > 0 {
+                track::compare(i, 3, &a, &local)
+            }
+            let stable = a.consistent(&b);
+            println!(
+                "LAB STATUS {i} {} {} {} {} {first_us} {now} {}",
+                valid as u8,
+                same as u8,
+                stable.index().len(),
+                stable.cut as u8,
+                first_walk as u8
+            );
+            track::extra(i, &stable, state.size());
+            if i == 0 {
+                ok(guard.calls == 0 && state == original, "premature")?;
+                let base = if same {
+                    native.clone()
+                } else {
+                    native::Facts::default()
+                };
+                let z = track::freeze(&stable, s, &base);
+                for line in predict::freeze(&z.input, &goals) {
+                    println!("{line}")
+                }
+                base.estimates(&t, &goals, s);
+                let pass = base.kind == 0 || base == native::read(&t, state, None)?;
+                ok(pass && state == t.state()?, "query-effect")?;
+                for line in predict::predict(&z.input, &goals) {
+                    println!("{line}")
+                }
+                println!(
+                    "LAB SEAL {} {} {} {}",
+                    guard.calls,
+                    z.input.areas.len(),
+                    goals.len(),
+                    pass as u8
+                );
+                io::stdout().flush().map_err(|_| "log")?;
+                frozen = Some(z);
+                listening = Some(Listen::begin(t.clone())?);
+            }
+            if let Some(ref z) = frozen {
+                z.publish(i, state.size(), &stable, &local, prev.as_ref())
+            }
+            prev = Some(stable);
+            frame(&listening, i, 1)?;
+        }
+        Ok(())
+    }))
+    .unwrap_or(Err("panic"));
+    let closed = if let Some(mut l) = listening {
+        l.finish()
+    } else {
+        Ok(())
+    };
+    let restored = guard.restore();
+    println!(
+        "LAB RESTORE {} {} {} {} {}",
+        restored.is_ok() as u8,
+        guard.calls,
+        guard.changed,
+        count,
+        closed.is_ok() as u8
+    );
+    restored?;
+    closed?;
+    result?;
+    ok(count == GRID.len() && guard.changed > 0, "no-range")
+}
+fn run() -> Result<()> {
+    for (k, v) in [
+        ("RUNNER_ENVIRONMENT", "github-hosted"),
+        ("GITHUB_REPOSITORY", "Sprink1eT/adaptive-window-manager"),
+        ("GITHUB_REF", "refs/heads/codex/692-first-layout"),
+        ("GITHUB_ACTOR", "Sprink1eT"),
+        ("GITHUB_TRIGGERING_ACTOR", "Sprink1eT"),
+        ("GITHUB_RUN_ATTEMPT", "1"),
+        ("GITHUB_EVENT_NAME", "push"),
+    ] {
+        ok(std::env::var(k).as_deref() == Ok(v), "guard")?;
+    }
+    dpi()?;
+    let start = Instant::now();
+    let mode = std::env::args().nth(1).ok_or("mode")?;
+    ok(matches!(mode.as_str(), "base" | "swap" | "bare"), "mode")?;
+    let args = std::env::args().skip(2).collect::<Vec<_>>();
+    let job = Job::new(&args)?;
+    let res = trial(&job, &args[0], start, &mode);
+    job.finish()?;
+    println!("LAB EXIT 1 {}", start.elapsed().as_millis());
+    res
+}
+fn main() {
+    std::panic::set_hook(Box::new(|_| {}));
+    if let Err(e) = run() {
+        println!("LAB STOP {e}");
+        std::process::exit(3)
+    }
+    println!("LAB DONE 1");
+}
