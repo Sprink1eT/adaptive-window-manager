@@ -21,6 +21,7 @@ impl Controller {
                 | Action::Undo { .. }
                 | Action::ExceptionActions
                 | Action::Exceptions
+                | Action::Rules
                 | Action::Exclusions
         ) && choice.is_none()
         {
@@ -63,6 +64,10 @@ impl State {
             // 即使写后读回失败，页面也须重新查询。不要推断授权或改变适配代次。
             (self.notify)(Notice::LoginChanged);
             request.finish(result.err().unwrap_or("settled"));
+            return Ok(());
+        }
+        if request.action == Action::Rules {
+            self.offer_rules(request);
             return Ok(());
         }
         if matches!(request.action, Action::Undo { .. }) {
@@ -108,7 +113,8 @@ impl State {
         self.check(request)?;
         match request.action {
             Action::Check => return Ok(()),
-            Action::ExceptionActions
+            Action::Rules
+            | Action::ExceptionActions
             | Action::Login(..)
             | Action::Exceptions
             | Action::Exclusions

@@ -21,6 +21,7 @@ const READ_KEYS: &str = "get_smart_tray_hotkeys";
 const SAVE_KEYS: &str = "set_smart_tray_hotkeys";
 const READ_KEYS_V2: &str = "get_smart_tray_hotkeys_v2";
 const SAVE_KEYS_V2: &str = "set_smart_tray_hotkeys_v2";
+const RULES: &str = "open_smart_tray_rules";
 const UNDO: &str = "open_smart_tray_undo";
 const PAUSE: &str = "set_smart_tray_paused";
 const MEMORY: &str = "set_smart_tray_memory";
@@ -40,6 +41,7 @@ pub(super) fn handles(command: &str) -> bool {
             | READ_KEYS_V2
             | SAVE_KEYS_V2
             | SAVE_KEYS
+            | RULES
             | UNDO
             | PAUSE
             | MEMORY
@@ -68,6 +70,7 @@ enum Request {
         bindings: [String; 3],
         revision: u32,
     },
+    Rules,
     Undo,
     Pause(bool),
     Global(bool),
@@ -103,6 +106,7 @@ impl Request {
             }
             (Self::Groups { .. }, "accepted" | "conflict") => outcome,
             (Self::Groups { .. }, _) => "unavailable",
+            (Self::Rules, "disabled" | "enabled" | "removed" | "session_only" | "empty") => outcome,
             (Self::Undo, "accepted" | "empty") => outcome,
             (_, "cancelled" | "conflict" | "unavailable")
             | (Self::Login(..) | Self::Pause(_) | Self::Global(_) | Self::Memory(_), "settled")
@@ -290,6 +294,7 @@ fn parse(caller: &str, command: &str, body: &InvokeBody) -> Result<Request, IpcE
                 revision: revision()?,
             })
         }
+        (RULES, 0) => Ok(Request::Rules),
         (UNDO, 0) => Ok(Request::Undo),
         (PAUSE, 1) => flag("paused").map(Request::Pause),
         (MEMORY, 1) => flag("enabled").map(Request::Memory),
@@ -325,6 +330,7 @@ pub(super) fn dispatch(invoke: Invoke<tauri::Wry>) -> bool {
         return true;
     };
     let reader = view.state::<Reader>();
+    let document = live.clone();
     let submitted = match request {
         Request::ExceptionActions => {
             let Ok(reply) = reader.request_exception_actions(live.clone()) else {
@@ -390,6 +396,7 @@ pub(super) fn dispatch(invoke: Invoke<tauri::Wry>) -> bool {
             return true;
         }
         Request::Groups { enabled, revision } => reader.request_groups(enabled, revision, live),
+        Request::Rules => reader.request_rules(live),
         Request::Undo => view
             .window()
             .hwnd()
@@ -413,7 +420,11 @@ pub(super) fn dispatch(invoke: Invoke<tauri::Wry>) -> bool {
             tauri::async_runtime::spawn_blocking(move || reply.recv().unwrap_or("unavailable"))
                 .await
                 .unwrap_or("unavailable");
-        Ok(request.response(outcome))
+        Ok(request.response(if document.load(Ordering::Acquire) {
+            outcome
+        } else {
+            "unavailable"
+        }))
     });
     true
 }
@@ -421,38 +432,12 @@ pub(super) fn dispatch(invoke: Invoke<tauri::Wry>) -> bool {
 #[cfg(test)]
 mod key_tests;
 #[cfg(test)]
+mod menu_tests;
+#[cfg(test)]
 mod undo_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn exception_summary_requires_the_current_main_caller_and_empty_request() {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../ui/src/ipc/fixtures/smart-tray-exception-actions-v1.json"
-        ))
-        .unwrap();
-        assert_eq!(fixture["command"], READ_EXCEPTIONS);
-        assert!(handles(READ_EXCEPTIONS));
-        let body = |v: &Value| InvokeBody::Json(json!({"request":v}));
-        let req = body(&fixture["request"]);
-        assert!(parse("auto-fit-toast", READ_EXCEPTIONS, &req).is_err());
-        let read = parse("main", READ_EXCEPTIONS, &req).unwrap();
-        assert_eq!(read, Request::ExceptionActions);
-        assert_eq!(
-            read.response("skipped"),
-            json!({"temporary":"unavailable","persistent":"unavailable"})
-        );
-        for invalid in fixture["invalid_requests"].as_array().unwrap() {
-            assert!(parse("main", READ_EXCEPTIONS, &body(invalid)).is_err());
-        }
-        assert!(parse(
-            "main",
-            READ_EXCEPTIONS,
-            &InvokeBody::Json(json!({"request":{},"index":1}))
-        )
-        .is_err());
-    }
 
     #[test]
     fn group_commands_require_the_main_page_and_an_exact_target() {

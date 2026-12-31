@@ -19,6 +19,7 @@ mod minimum;
 mod panel_input;
 mod recent;
 mod resume;
+mod rule_menu;
 mod rules;
 mod scope;
 mod signal;

@@ -235,14 +235,14 @@ impl State {
     }
 }
 
-#[test]
-fn hotkey_failure_persists_pause_without_starting_observer() {
+#[cfg(test)]
+pub(super) fn test_state() -> State {
     use super::{Recent, Scope, Trials};
     let mut store = SettingsStore::open_in_memory().unwrap();
     let snapshot = store
         .change_tray_memory(&TrayMemory::default(), TrayChange::Remember)
         .unwrap();
-    let mut state = State {
+    State {
         memory: Memory {
             store: Some(store),
             snapshot,
@@ -267,7 +267,12 @@ fn hotkey_failure_persists_pause_without_starting_observer() {
         notify: Box::new(|_| {}),
         pending: None,
         accepted: 0,
-    };
+    }
+}
+
+#[test]
+fn hotkey_failure_persists_pause_without_starting_observer() {
+    let mut state = test_state();
     state.load_permissions(false);
     assert!(state.paused && state.scope.approved && state.watch.is_none());
     assert_eq!(state.memory.status(true), Some(true));

@@ -47,6 +47,7 @@ pub(crate) enum Action {
     ExceptionActions,
     Exceptions,
     Exclusions,
+    Rules,
     Groups {
         enabled: bool,
         revision: u32,
@@ -224,6 +225,13 @@ impl Reader {
         live: Arc<AtomicBool>,
     ) -> Result<mpsc::Receiver<&'static str>, &'static str> {
         self.request(live, |mode| mode.global(enabled))
+    }
+
+    pub fn request_rules(
+        &self,
+        live: Arc<AtomicBool>,
+    ) -> Result<mpsc::Receiver<&'static str>, &'static str> {
+        self.request(live, |_| Some(Action::Rules))
     }
 
     pub fn request_exclusions(
