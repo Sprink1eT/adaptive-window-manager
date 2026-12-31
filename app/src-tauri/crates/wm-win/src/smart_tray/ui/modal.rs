@@ -93,7 +93,11 @@ pub(super) unsafe fn remember_question(hwnd: HWND, owner: HWND) -> Result<bool, 
     confirm(hwnd,Some(owner),"记住全局适配授权？重启适窗后继续评估合格的新窗口。有明显改善时会调整大小和位置，应用可能记住变化。已打开的窗口保持不动。仅本次跳过的应用下次会重新评估。可随时暂停、撤销调整或结束全局适配。")
 }
 
-unsafe fn confirm(hwnd: HWND, owner: Option<HWND>, prompt: &str) -> Result<bool, &'static str> {
+pub(super) unsafe fn confirm(
+    hwnd: HWND,
+    owner: Option<HWND>,
+    prompt: &str,
+) -> Result<bool, &'static str> {
     // 默认取消，Esc 和关闭按钮均明确表示拒绝。系统调用失败不能当成用户拒绝。
     let answer = show(Some(hwnd), || {
         MessageBoxW(

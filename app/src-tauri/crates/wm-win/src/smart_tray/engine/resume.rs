@@ -29,6 +29,7 @@ impl Message {
                 | Self::Stop
                 | Self::BindingsChanged(_)
                 | Self::All(_)
+                | Self::ApplyRule(..)
                 | Self::Toggle(..)
                 | Self::Forget(_)
                 | Self::Confirm(true)

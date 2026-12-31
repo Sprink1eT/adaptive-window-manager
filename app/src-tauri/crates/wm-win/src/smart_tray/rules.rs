@@ -298,17 +298,31 @@ pub fn save(path: &Path, layouts: &[Rule]) -> Result<(), &'static str> {
 }
 
 pub fn save_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    save_file_if(path, bytes, || true).map(|_| ())
+}
+
+pub(super) fn save_file_if(
+    path: &Path,
+    bytes: &[u8],
+    valid: impl FnOnce() -> bool,
+) -> std::io::Result<bool> {
     use std::{fs, io::Write};
     fs::create_dir_all(path.parent().ok_or(std::io::ErrorKind::InvalidInput)?)?;
     let temp = path.with_extension(format!("{}.tmp", std::process::id()));
     let mut file = fs::File::create_new(&temp)?;
     let result = file.write_all(bytes).and_then(|_| file.sync_all());
     drop(file);
-    if let Err(error) = result.and_then(|_| fs::rename(&temp, path)) {
+    // 提交前最后核对文档、授权和代次。等待刷盘时撤销的请求不能扩大权限。
+    let saved = result.and_then(|_| {
+        if !valid() {
+            return Ok(false);
+        }
+        fs::rename(&temp, path).map(|_| true)
+    });
+    if !matches!(saved, Ok(true)) {
         let _ = fs::remove_file(&temp);
-        return Err(error);
     }
-    Ok(())
+    saved
 }
 
 #[cfg(test)]
@@ -569,6 +583,8 @@ mod tests {
         assert!(load(&path).unwrap().is_empty());
         let rule = Rule::approved(&sample(), suggest(&sample()).unwrap());
         save(&path, std::slice::from_ref(&rule)).unwrap();
+        assert!(!save_file_if(&path, b"[]", || false).unwrap());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         assert_eq!(load(&path).unwrap(), [rule]);
         save(&path, &[]).unwrap();
         assert!(load(&path).unwrap().is_empty());

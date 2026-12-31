@@ -226,6 +226,8 @@ unsafe fn update(hwnd: HWND, event: Notice) {
         }
         _ if STOPPING.get() => {}
         Notice::ManagementUndo(request, offer) => manage::undo(hwnd, request, offer),
+        Notice::RuleMenu(request, items, at) => manage::rules(hwnd, request, items, at),
+        Notice::RulePrompt(request, pick, at) => manage::rule_prompt(hwnd, request, pick, at),
         Notice::ManagementMenu(request, actions, at) => {
             manage::exceptions(hwnd, request, actions, at)
         }
