@@ -1,6 +1,6 @@
 $ErrorActionPreference = 'Stop'
 if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:GITHUB_REPOSITORY -cne 'Sprink1eT/adaptive-window-manager' -or
-    $env:GITHUB_REF -cne 'refs/heads/codex/666-two-key-check' -or
+    $env:GITHUB_REF -cne 'refs/heads/codex/666-two-key-check-b' -or
     !(Get-Process explorer -ErrorAction Ignore | Where-Object SessionId -eq ([Diagnostics.Process]::GetCurrentProcess().SessionId)) -or (Get-Process AdaptiveWM,window_memory -ErrorAction Ignore)) { throw 'Dedicated runner required' }
 $testDir = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP ('tray-' + [guid]::NewGuid()))
 $framework = Join-Path $env:windir 'Microsoft.NET\Framework64\v4.0.30319'

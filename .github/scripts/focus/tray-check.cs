@@ -179,7 +179,19 @@ static class Check {
     static void Click(string name) {
         E item=null;Wait("page-control",()=> (item=Find(name,true))!=null&&item.Current.IsEnabled);
         Need(Web()==page&&Owned(page),"page-owner");
-        ((InvokePattern)item.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
+        object invoke,toggle;
+        bool canInvoke=item.TryGetCurrentPattern(InvokePattern.Pattern,out invoke);
+        bool canToggle=item.TryGetCurrentPattern(TogglePattern.Pattern,out toggle);
+        Console.WriteLine("TRAY-CHECK UIA "+phase+" invoke="+canInvoke+" toggle="+canToggle);
+        // 字母区是 aria-pressed 预设。只切换未选中的预设，绝不为一次动作派发两次。
+        if(name=="字母区"&&canToggle){
+            var preset=(TogglePattern)toggle;
+            Need(preset.Current.ToggleState==ToggleState.Off,"letter-preset-not-off");
+            preset.Toggle();
+        }else{
+            Need(canInvoke,"no-invoke");
+            ((InvokePattern)invoke).Invoke();
+        }
     }
     static void Page(string text) {
         Wait("webview",()=> (page=Web())!=Z&&!IsIconic(page),13000);
@@ -224,8 +236,9 @@ static class Check {
         Start();Page("自动适配已暂停");Keys(0);
         Click("快捷键");See("当前组合已生效。");See("不影响自动适配");
         Pass("preseeded off read back in Tauri; only add/undo held in six tested combinations");
-        phase="save-while-off";
+        phase="letters-draft";
         Click("字母区");See("更改尚未保存。");Keys(0);
+        phase="save-while-off";
         Click("保存更改");See("已保存，试调快捷键已关闭。");
         Keys(1);
         const string saved="{\"version\":2,\"trial_disabled\":true,\"add\":\"Ctrl+Alt+Shift+K\",\"undo\":\"Ctrl+Alt+Shift+L\"}";
@@ -239,6 +252,7 @@ static class Check {
         Pass("restart: Tauri and Win32 agree trial off, add/undo held");
         phase="cancel";
         Click("首页");See("自动适配已暂停");
+        phase="cancel-resume";
         Click("恢复自动适配");Answer("恢复列表中已启用应用",2);
         See("已取消恢复。");See("自动适配已暂停");
         Need(Label(8)=="已暂停","cancel-state");
@@ -248,6 +262,7 @@ static class Check {
         See("仅适配指定应用");Wait("native-listed",()=>Label(8)=="仅应用列表");
         Need(Find("已开启，等待新窗口",false)==null,"global-status");
         Keys(1);
+        phase="pause-list";
         Click("暂停自动适配");See("自动适配已暂停");
         Wait("native-paused",()=>Label(8)=="已暂停");
         Pass("confirmed listed-only scope, then paused; no global action or real target");

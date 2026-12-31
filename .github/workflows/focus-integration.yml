@@ -1,12 +1,12 @@
 name: Verify 666 two-key tray integration
 on:
   push:
-    branches: [codex/666-two-key-check]
+    branches: [codex/666-two-key-check-b]
 permissions:
   contents: read
 jobs:
   check:
-    if: github.event.created && github.run_attempt == 1 && github.ref == 'refs/heads/codex/666-two-key-check' && github.repository == 'Sprink1eT/adaptive-window-manager' && github.event.repository.private == false && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+    if: github.event.created && github.run_attempt == 1 && github.ref == 'refs/heads/codex/666-two-key-check-b' && github.repository == 'Sprink1eT/adaptive-window-manager' && github.event.repository.private == false && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
     runs-on: windows-2025
     timeout-minutes: 23
     env:
