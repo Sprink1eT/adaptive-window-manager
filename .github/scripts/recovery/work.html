@@ -1,0 +1,57 @@
+<!doctype html><html lang="en"><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<style>
+*{box-sizing:border-box} body{margin:0;font:15px sans-serif} #bar{height:42px;padding:12px;background:#f5f6f7}
+#nav{background:#eceff3;width:150px;display:none}#wrap{display:flex}
+#area{min-width:0;flex:1} #surface{position:relative;height:190px;width:760px;background:#f0f4fa}
+button{position:absolute;width:92px;height:36px;top:24px}#a{left:12px}#b{left:124px}#c{right:0}
+#d{left:12px;top:116px}#e{left:124px;top:116px}
+#plot{display:none}
+.fit #surface,.menu #surface{width:100%}
+.hidden #area{overflow:hidden}.scroll #area{overflow:auto}
+.fixed #area{flex:0 0 362px}.fixed #surface{width:629px}
+.menu #c{display:none}
+@media(min-width:720px){.responsive #c{display:block}.trap #nav{display:block}.switch #b{display:none}}
+.nested #nav{display:block}.nested #surface{width:676px}
+.infinite #surface{width:139%}
+.canvas #surface{display:none}.canvas #plot{display:block}
+@media(max-width:680px){.fold #surface{width:100%;height:450px}.fold #c{right:auto;left:12px;top:390px}}
+</style>
+<div id="bar">Workspace</div><div id="wrap"><aside id="nav">Sections</aside>
+<main id="area"><div id="surface"><button id="a">One</button><button id="b">Two</button><button id="c">Three</button><button id="d">Four</button><button id="e">Five</button></div>
+<canvas id="plot" width="760" height="160"></canvas></main></div>
+<script>
+'use strict'
+const scenario=PLACEHOLDER
+const classes=['fit','', 'hidden','fixed scroll','menu responsive','menu','trap','switch','fold','canvas hidden','nested scroll','infinite','scroll']
+document.body.className=classes[scenario]
+const el=id=>document.getElementById(id)
+const chart=el('plot').getContext('2d')
+chart.fillRect(656,20,104,36)
+const controls=['a','b','c','d','e'].map(el)
+function read() {
+ const root=document.documentElement, area=el('area')
+ const vw=root.clientWidth,vh=root.clientHeight
+ let full=0,part=0,hidden=0,rows=new Set()
+ for(const [i,b] of controls.entries()){
+   const r=b.getBoundingClientRect(),bit=1<<i
+   if(!r.width||!r.height||getComputedStyle(b).visibility!=='visible'){hidden|=bit;continue}
+   rows.add(Math.round(r.top))
+   let l=0,t=0,right=vw,bot=vh
+   for(let p=b.parentElement;p&&p!==document.body;p=p.parentElement){
+     const cs=getComputedStyle(p),box=p.getBoundingClientRect()
+     if(cs.overflowX!=='visible'){l=Math.max(l,box.left);right=Math.min(right,box.left+p.clientWidth)}
+     if(cs.overflowY!=='visible'){t=Math.max(t,box.top);bot=Math.min(bot,box.top+p.clientHeight)}
+   }
+   if(r.left>=l&&r.top>=t&&r.right<=right&&r.bottom<=bot)full|=bit
+   else if(r.right>l&&r.left<right&&r.bottom>t&&r.top<bot)part|=bit
+ }
+ const plot=el('plot').getBoundingClientRect()
+ const canvasEnd=+(plot.width>0&&plot.right<=vw&&plot.right<=area.getBoundingClientRect().left+area.clientWidth&&plot.top+56<=vh)
+ const out=[innerWidth,innerHeight,vw,vh,root.scrollWidth-vw,root.scrollHeight-vh,area.clientWidth,area.scrollWidth-area.clientWidth,full,part,hidden,rows.size,+(el('nav').clientWidth>0),canvasEnd]
+ window.chrome.webview.postMessage(out.join(' '))
+}
+requestAnimationFrame(read)
+window.addEventListener('resize',()=>requestAnimationFrame(read))
+setInterval(read,80)
+</script></html>

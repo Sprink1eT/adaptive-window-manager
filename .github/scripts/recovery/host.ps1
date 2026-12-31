@@ -88,6 +88,32 @@ user_pref("network.proxy.ssl_port",9);
             $canvas=[Drawing.Bitmap]::new(10*$n,6*$n)
             try { $canvas.Save($extra[0],[Drawing.Imaging.ImageFormat]::Bmp) } finally { $canvas.Dispose() }
         }
+        'embed' {
+            $oracle=$true
+            $ide="$env:ProgramFiles\Microsoft Visual Studio\18\Enterprise\Common7\IDE"
+            # Use only the SDK that came with the official hosted image.
+            foreach ($component in @('Microsoft.Web.WebView2.Core','Microsoft.Web.WebView2.WinForms','WebView2Loader')) {
+                $hits=Get-ChildItem -LiteralPath $ide -Recurse -File -Filter "$component.dll" -ErrorAction Ignore
+                $chosen=$null
+                foreach ($hit in $hits) {
+                    if ($hit.VersionInfo.FileVersion -notlike '1.0.2903.4*') { continue }
+                    if ($component -eq 'WebView2Loader') {
+                        $buf=[IO.File]::ReadAllBytes($hit.FullName)
+                        $offset=[BitConverter]::ToInt32($buf,60)
+                        if ([BitConverter]::ToUInt16($buf,($offset+4)) -ne 34404) { continue }
+                    }
+                    $chosen=$hit
+                    break
+                }
+                if (!$chosen) { throw "Missing pinned x64 component $component" }
+                Copy-Item -LiteralPath $chosen.FullName -Destination "$root\$component.dll"
+            }
+            $exe="$root\embed.exe"
+            Copy-Item -LiteralPath "$PSScriptRoot\work.html" -Destination "$root\work.html"
+            & "$fw\csc.exe" /nologo /platform:x64 /target:winexe "/out:$exe" "/r:$root\Microsoft.Web.WebView2.Core.dll" "/r:$root\Microsoft.Web.WebView2.WinForms.dll" "/r:$fw\System.Windows.Forms.dll" "/r:$fw\System.Drawing.dll" "$PSScriptRoot\embed.cs"
+            if ($LASTEXITCODE) { throw 'Reference build' }
+            $extra=@($w,$h,$test)
+        }
         'config' { $exe="$sdk\SvcConfigEditor.exe" }
         'ilview' {
             $exe="$sdk\ildasm.exe"
@@ -133,7 +159,7 @@ user_pref("network.proxy.ssl_port",9);
     $planned=0
     foreach ($line in $stdout.Result.Split([char]10)) {
         $safe=$line.Trim()
-        if ($safe -cmatch '^LAB (HINT|EARLY|ROOM|BEGIN|STEP|RESTORE|AUX|COST|OBS|LOCAL|ITEM|PLAN|GOAL|SEAL|STILL|HR|EXIT|DONE) [0-9 ,-]+$' -or
+        if ($safe -cmatch '^LAB (CLOCK|WALK|HINT|EARLY|ROOM|BEGIN|STEP|RESTORE|AUX|COST|OBS|LOCAL|ITEM|PLAN|GOAL|SEAL|STILL|HR|EXIT|DONE) [0-9 ,-]+$' -or
             $safe -cmatch '^LAB STOP [a-z-]+$') {
             $safe
             if ($safe -cmatch '^LAB SEAL 0 ([0-9]+) ') { $sealed=$true;$planned=[int]$Matches[1] }
@@ -147,6 +173,19 @@ user_pref("network.proxy.ssl_port",9);
         }
     }
     $ok=$steps -eq $planned -and $steps -ge 6 -and $child.ExitCode -eq 0 -and $done -and $restored -and $exited
+    if ($oracle) {
+        $count=0
+        $truth="$root\truth.dat"
+        if (Test-Path -LiteralPath $truth -PathType Leaf) {
+            foreach($line in [IO.File]::ReadAllLines($truth)) {
+                if ($line -cmatch '^PROOF( -?[0-9]+){6,8}$') { $line;continue }
+                if ($line -cnotmatch '^ORACLE( -?[0-9]+){19}$') { throw 'Reference data' }
+                $line
+                $count++
+            }
+        }
+        if ($count -lt 3 -or $count -gt 2200) { throw 'Label count' }
+    }
 } finally {
     if ($child) {
         if (!$child.HasExited) { $child.Kill($true); $null=$child.WaitForExit(1400) }

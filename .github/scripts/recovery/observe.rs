@@ -69,6 +69,7 @@ impl Ids {
         i: usize,
     ) -> Result<Input> {
         let start = Instant::now();
+        let epoch = unsafe { GetTickCount64() };
         let native = native::read(t, s, Some(i))?;
         let bars = native.scrollbar(t, s.dpi);
         let primary = start.elapsed().as_micros();
@@ -104,6 +105,7 @@ impl Ids {
         input.local.extend(bars);
         input.local.extend(native.columns);
         let all = start.elapsed().as_micros();
+        println!("LAB CLOCK {i} {epoch} {}", unsafe { GetTickCount64() });
         println!(
             "LAB COST {i} {primary} {first} {all} {} {} {} {} {} {} {}",
             a.us,

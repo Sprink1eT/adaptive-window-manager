@@ -6,14 +6,14 @@ permissions:
   contents: read
 jobs:
   observe:
-    if: github.event.before == '4105688230ffe8c4cc6c15ffe3c101057f40d177' && github.event.forced == false && github.run_attempt == 1 && github.ref == 'refs/heads/codex/693-first-open' && github.repository == 'Sprink1eT/adaptive-window-manager' && github.event.repository.private == false && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+    if: github.event.before == 'edb8e59a03d60a8b19a2a97d6bd582ab5e966dae' && github.event.forced == false && github.run_attempt == 1 && github.ref == 'refs/heads/codex/693-first-open' && github.repository == 'Sprink1eT/adaptive-window-manager' && github.event.repository.private == false && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
     runs-on: windows-2025
     timeout-minutes: 5
     strategy:
       fail-fast: false
       max-parallel: 4
       matrix:
-        series: [seven_17_432_310, note_21_398_283, paint_84_560_396, config_1_600_448, chdoc_12_586_570, ise_1_604_460]
+        series: [embed_1_534_420, ise_1_604_460, ilview_1_594_460]
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:

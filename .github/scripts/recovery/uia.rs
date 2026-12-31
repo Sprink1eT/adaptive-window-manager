@@ -229,6 +229,9 @@ impl Com {
 
 pub struct Reader {
     bulk: Com,
+    one: Com,
+    walker: Com,
+    degraded: bool,
     automation: Com,
     _apartment: Apartment,
 }
@@ -271,6 +274,9 @@ impl Reader {
             let bulk = request(7, 17)?;
             Ok(Self {
                 bulk,
+                one: request(1, 17)?,
+                walker: automation.get(16)?,
+                degraded: false,
                 automation,
                 _apartment: apartment,
             })
@@ -287,10 +293,27 @@ impl Reader {
         check()?;
         let start = Instant::now();
         unsafe {
-            let root = self
-                .automation
-                .navigate(10, h as P, &self.bulk)?
-                .ok_or("root")?;
+            // Some providers cannot fill a whole subtree. Only a navigation
+            // failure can select the per-element cache. Never relax ownership.
+            let bulk = if self.degraded {
+                None
+            } else {
+                match self.automation.navigate(10, h as P, &self.bulk) {
+                    Ok(r) => r,
+                    Err("navigate") => None,
+                    Err(e) => return Err(e),
+                }
+            };
+            let root = if let Some(root) = bulk {
+                root
+            } else {
+                check()?;
+                self.degraded = true;
+                println!("LAB WALK 1");
+                self.automation
+                    .navigate(10, h as P, &self.one)?
+                    .ok_or("root")?
+            };
             let mut t = Tree::default();
             t.nodes
                 .push(root.read(0, pid, origin, &|_| false)?.ok_or("owner")?);
@@ -303,11 +326,33 @@ impl Reader {
                     t.cut = true;
                     continue;
                 }
-                let children = match obj.cached(LIMIT - visits) {
-                    Ok(c) => c,
-                    Err(_) => {
-                        t.cut = true;
-                        continue;
+                let children = if self.degraded {
+                    let mut children = Vec::new();
+                    let mut cursor = self.walker.navigate(10, obj.0, &self.one);
+                    loop {
+                        match cursor {
+                            Ok(Some(c)) if visits + children.len() < LIMIT => {
+                                if children.len() % 12 == 0 {
+                                    check()?
+                                }
+                                cursor = self.walker.navigate(12, c.0, &self.one);
+                                children.push(c)
+                            }
+                            Ok(None) => break,
+                            _ => {
+                                t.cut = true;
+                                break;
+                            }
+                        }
+                    }
+                    children
+                } else {
+                    match obj.cached(LIMIT - visits) {
+                        Ok(c) => c,
+                        Err(_) => {
+                            t.cut = true;
+                            continue;
+                        }
                     }
                 };
                 for child in children {

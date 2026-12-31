@@ -62,6 +62,7 @@ extern "system" {
 #[link(name = "kernel32")]
 extern "system" {
     pub fn CloseHandle(h: H) -> i32;
+    pub fn GetTickCount64() -> u64;
     pub fn GetCurrentProcess() -> H;
     pub fn CreateJobObjectW(sa: H, name: H) -> H;
     pub fn SetInformationJobObject(j: H, kind: u32, ptr: *const u8, len: u32) -> i32;
