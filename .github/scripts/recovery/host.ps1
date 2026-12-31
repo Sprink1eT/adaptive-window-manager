@@ -28,6 +28,13 @@ try {
     $fw="$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319"
     $sdk="$pf86\Microsoft SDKs\Windows\v10.0A\bin\NETFX 4.8 Tools"
     $oracle=$false
+    if ($kind -match 'pdf$') {
+        & rustc --edition=2021 paper.rs -D warnings -o "$root\paper.exe"
+        if ($LASTEXITCODE) { throw 'Local fixture' }
+        & "$root\paper.exe" "$root\demo.pdf"
+        if ($LASTEXITCODE) { throw 'Local document' }
+        $page=([uri]::new("$root\demo.pdf")).AbsoluteUri
+    }
     if ($kind -match 'doc$') {
         if ($n -gt 100) { throw 'Workload' }
         $src=@('//! A compact collection of operations.','pub enum Mode {A,B,C}','pub mod data {}','pub struct Group(pub u32);','pub trait View {}')
@@ -87,6 +94,17 @@ user_pref("network.proxy.ssl_port",9);
             $extra=@("$root\demo.bmp")
             $canvas=[Drawing.Bitmap]::new(10*$n,6*$n)
             try { $canvas.Save($extra[0],[Drawing.Imaging.ImageFormat]::Bmp) } finally { $canvas.Dispose() }
+        }
+        'terminal' {
+            $exe="$env:ProgramFiles\Git\usr\bin\mintty.exe"
+            if (!(Test-Path -LiteralPath "$env:ProgramFiles\Git\usr\bin\printf.exe")) { throw 'Console fixture' }
+            $extra=@('-d','-p','14,14','-s','60,18','-h','always','-e','/usr/bin/printf',('x'*$n))
+        }
+        'swing' {
+            $exe="$env:JAVA_HOME\bin\javaw.exe"
+            & "$env:JAVA_HOME\bin\javac.exe" -encoding UTF-8 -d $root "$PSScriptRoot\DesktopGrid.java"
+            if ($LASTEXITCODE) { throw 'Swing fixture' }
+            $extra=@('-classpath',$root,'DesktopGrid',$w,$h)
         }
         'forms' {
             $oracle=$true
@@ -180,6 +198,14 @@ user_pref("network.proxy.ssl_port",9);
         }
     }
     $ok=$steps -eq $planned -and $steps -ge 6 -and $child.ExitCode -eq 0 -and $done -and $restored -and $exited
+    if ($kind -eq 'swing') {
+        $data=[IO.File]::ReadAllLines("$root\truth.dat")
+        if ($data.Length -lt 2 -or $data.Length -gt 1200) { throw 'Swing data' }
+        foreach($row in $data) {
+            if ($row -cnotmatch '^LABEL( [0-9]+){10}$') { throw 'Swing label' }
+            $row
+        }
+    }
     if ($oracle) {
         $count=0
         $truth="$root\truth.dat"

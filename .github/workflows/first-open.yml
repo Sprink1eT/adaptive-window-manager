@@ -6,14 +6,14 @@ permissions:
   contents: read
 jobs:
   observe:
-    if: github.event.before == '5444db2a49fd4b06dd00783b3944bd4a46e96536' && github.event.forced == false && github.run_attempt == 1 && github.ref == 'refs/heads/codex/693-first-open' && github.repository == 'Sprink1eT/adaptive-window-manager' && github.event.repository.private == false && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+    if: github.event.before == '908d77c027c6ae2d51419aea28e11824e9bb6594' && github.event.forced == false && github.run_attempt == 1 && github.ref == 'refs/heads/codex/693-first-open' && github.repository == 'Sprink1eT/adaptive-window-manager' && github.event.repository.private == false && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
     runs-on: windows-2025
     timeout-minutes: 5
     strategy:
       fail-fast: false
       max-parallel: 4
       matrix:
-        series: [embed_0_534_420, embed_2_534_420, embed_3_534_420, embed_4_534_420, embed_5_534_420, embed_6_534_420, embed_7_534_420, embed_8_534_420, embed_9_534_420, embed_10_534_420, embed_11_534_420, embed_12_534_420]
+        series: [terminal_98_528_388, chpdf_1_530_530, fxpdf_1_530_530, swing_1_546_393, eddoc_12_586_570]
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
