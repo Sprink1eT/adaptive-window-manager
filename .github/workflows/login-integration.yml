@@ -1,0 +1,57 @@
+name: Isolated smart tray integration
+on:
+  push:
+    branches: [codex/640-login-keys]
+permissions:
+  contents: read
+jobs:
+  check:
+    if: github.event.created && github.run_attempt == 1 && github.ref == 'refs/heads/codex/640-login-keys' && github.repository == 'Sprink1eT/adaptive-window-manager' && github.event.repository.private == false && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+    runs-on: windows-2025
+    timeout-minutes: 23
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.1-x86_64-pc-windows-msvc
+      CARGO_PROFILE_RELEASE_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          path: product
+          ref: 66e4d2f88a0e8d50a7c76000739f9ce7874cb73d
+          persist-credentials: false
+      - name: Recheck shared command handler with isolated registry paths
+        shell: pwsh
+        run: |
+          if ((git -C product rev-parse HEAD) -cne '66e4d2f88a0e8d50a7c76000739f9ce7874cb73d') { throw 'Unexpected head' }
+          Write-Output "TRAY-CHECK candidate 66e4d2f88a0e8d50a7c76000739f9ce7874cb73d with both registry paths redirected"
+          $path = (Resolve-Path product/app/src-tauri/crates/wm-core/src/autostart.rs).Path
+          $code = [IO.File]::ReadAllText($path)
+          $prefix = 'Software\Microsoft\Windows\CurrentVersion\'
+          foreach ($pair in @(@('Run','Run'),@('Explorer\StartupApproved\Run','State'))) {
+            $old = 'r"' + $prefix + $pair[0] + '"'
+            if ($code.Split([string[]]@($old),[StringSplitOptions]::None).Length -ne 2) { throw 'Unexpected path count' }
+            $code = $code.Replace($old, ('r"Software\AWMVerification_640\' + $pair[1] + '"'))
+          }
+          if ($code.Contains($prefix)) { throw 'Registry isolation incomplete' }
+          [IO.File]::WriteAllText($path,$code)
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24.15.0'
+          package-manager-cache: false
+      - name: Build in runner only
+        working-directory: product/app
+        shell: pwsh
+        run: |
+          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --no-self-update
+          if ($LASTEXITCODE) { throw 'toolchain' }
+          npm ci
+          if ($LASTEXITCODE) { throw 'npm ci' }
+          npm run tauri -- build --no-bundle --ci --no-sign -- --locked
+          if ($LASTEXITCODE) { throw 'build' }
+      - name: Exercise settings, silent launch and tray lifetime
+        timeout-minutes: 2
+        shell: pwsh
+        run: ./.github/scripts/login/run.ps1
