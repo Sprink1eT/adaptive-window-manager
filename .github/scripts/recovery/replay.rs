@@ -1,5 +1,7 @@
 //! Offline replay accepts only one numeric starting snapshot. Reject future
 //! samples, actual destinations, host information, truth and sealed predictions.
+#[cfg(test)]
+mod after;
 mod choice;
 use choice::*;
 use std::io::{self, BufRead};
@@ -37,7 +39,7 @@ fn main() {
             _ => panic!("snapshot only"),
         }
     }
-    assert!(expected == Some(z.items.len()) && !z.local.is_empty());
+    assert!(expected == Some(z.items.len()) && !z.local.is_empty() && z.points.is_empty());
     for s in report(&z) {
         println!("{s}")
     }
@@ -163,6 +165,39 @@ mod tests {
         assert_eq!(z.plan()[0].size, [562, 300]);
         z.flow[3] = 494;
         assert_eq!(z.plan()[0].route, 0)
+    }
+    #[test]
+    fn offscreen_false_cannot_hide_a_pixel_or_an_absent_peer() {
+        let a = paired();
+        let c = a.plan()[0];
+        let mut b = paired();
+        b.size = c.size;
+        b.items[3][7] = 0;
+        b.items[1][5] = 534;
+        assert_eq!(crate::after::assess(c, &a, &b)[0], 0);
+        b.items[1][5] = 535;
+        b.points = vec![[4, 7, 0]];
+        let v = crate::after::assess(c, &a, &b);
+        assert_eq!((v[0], v[6], v[8]), (1, 1, 0));
+        b.items[2][0] = 0;
+        assert_eq!(crate::after::assess(c, &a, &b)[3], 1);
+    }
+    #[test]
+    fn native_does_not_confirm_a_parent_only_change() {
+        let mut a = base();
+        a.local = vec![
+            2, 1, 400, 190, 11, -1, 400, 10, 450, 11, 18, 0, 0, 1, 1, 17, 17, 0,
+        ];
+        let c = a.plan()[0];
+        let mut b = base();
+        b.size = c.size;
+        b.local = a.local.clone();
+        assert_eq!(crate::after::assess(c, &a, &b)[0], 0);
+        b.local[6] = 450;
+        b.local[7] = 11;
+        assert_eq!(crate::after::assess(c, &a, &b)[0], 1);
+        b.local[1] = 0;
+        assert_eq!(crate::after::assess(c, &a, &b)[0], -1);
     }
     #[test]
     fn all_targets_bounded() {

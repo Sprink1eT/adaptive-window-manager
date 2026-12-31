@@ -75,19 +75,19 @@ impl Ids {
         let native = native::read(t, s, Some(i))?;
         let bars = native.scrollbar(t, s.dpi);
         let primary = start.elapsed().as_micros();
-        let read = || match w {
-            Some(worker) => worker.shot(t, s),
+        let read = |points| match w {
+            Some(worker) => worker.shot(t, s, points),
             None => Ok(Tree {
                 cut: true,
                 ..Tree::default()
             }),
         };
-        let mut a = read()?;
+        let mut a = read(false)?;
         let first = start.elapsed().as_micros();
         if w.is_some() {
             pause(95)
         }
-        let mut b = read()?;
+        let mut b = read(i == 2)?;
         let compatible = |p: &Tree, q: &Tree| {
             p.nodes.len() == q.nodes.len()
                 && p.nodes
@@ -100,7 +100,7 @@ impl Ids {
             let counts = [a.nodes.len(), b.nodes.len()];
             pause(95);
             a = b;
-            b = read()?;
+            b = read(false)?;
             println!(
                 "LAB REVISIT {} {} {} {} {}",
                 counts[0],
@@ -151,6 +151,12 @@ impl Ids {
             ..Default::default()
         };
         self.convert(&mut input, &stable);
+        for (n, item) in stable.nodes.iter().zip(input.items.iter()) {
+            if let Some(&[samples, matched]) = b.points.get(&n.id) {
+                println!("LAB POINT {i} {} {samples} {matched}", item[0]);
+                input.points.push([item[0], samples.into(), matched.into()]);
+            }
+        }
         input.local = vec![
             native.kind,
             same as i32,

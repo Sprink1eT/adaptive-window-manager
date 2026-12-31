@@ -5,21 +5,28 @@ use std::{
     time::{Duration, Instant},
 };
 pub struct Worker {
-    send: mpsc::Sender<State>,
+    send: mpsc::Sender<(State, bool)>,
     recv: mpsc::Receiver<Result<Tree>>,
 }
 impl Worker {
     pub fn start(t: Arc<Target>) -> Self {
-        let (send, work) = mpsc::channel::<State>();
+        let (send, work) = mpsc::channel::<(State, bool)>();
         let (events, recv) = mpsc::channel();
         std::thread::spawn(move || {
             let mut reader = dpi().and_then(|_| uia::Reader::new());
-            while let Ok(base) = work.recv() {
+            while let Ok((base, points)) = work.recv() {
                 let y = match &mut reader {
-                    Ok(c) => c.read(t.h, t.pid, [base.frame[0], base.frame[1]], &t, || {
-                        t.check()?;
-                        ok(unsafe { GetForegroundWindow() } == base.fg, "foreground")
-                    }),
+                    Ok(c) => c.read(
+                        t.h,
+                        t.pid,
+                        [base.frame[0], base.frame[1]],
+                        &t,
+                        points,
+                        || {
+                            t.check()?;
+                            ok(unsafe { GetForegroundWindow() } == base.fg, "foreground")
+                        },
+                    ),
                     Err(e) => Err(*e),
                 };
                 if events.send(y).is_err() {
@@ -29,9 +36,9 @@ impl Worker {
         });
         Self { send, recv }
     }
-    pub fn shot(&self, t: &Target, base: State) -> Result<Tree> {
+    pub fn shot(&self, t: &Target, base: State, points: bool) -> Result<Tree> {
         ok(t.state()? == base, "changed")?;
-        self.send.send(base).map_err(|_| "worker")?;
+        self.send.send((base, points)).map_err(|_| "worker")?;
         let start = Instant::now();
         loop {
             let msg = self.recv.recv_timeout(Duration::from_millis(100));

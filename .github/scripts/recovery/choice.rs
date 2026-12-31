@@ -29,6 +29,7 @@ pub struct Input {
     pub local: Vec<i32>,
     pub rail: i32,
     pub fast: bool,
+    pub points: Vec<[i32; 3]>,
     pub flow: [i32; 5],
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

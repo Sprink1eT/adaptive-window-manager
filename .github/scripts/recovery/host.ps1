@@ -237,7 +237,7 @@ user_pref("network.proxy.ssl_port",9);
     $planned=0
     foreach ($line in $stdout.Result.Split([char]10)) {
         $safe=$line.Trim()
-        if ($safe -cmatch '^LAB (REVISIT|FAST|ROOTS|SLOTS|DOWN|RAIL|LIGHT|CLOCK|WALK|HINT|EARLY|ROOM|BEGIN|STEP|RESTORE|AUX|COST|OBS|LOCAL|ITEM|PLAN|GOAL|SEAL|STILL|HR|EXIT|DONE) [0-9 ,-]+$' -or
+        if ($safe -cmatch '^LAB (POINT|AFTER|REVISIT|FAST|ROOTS|SLOTS|DOWN|RAIL|LIGHT|CLOCK|WALK|HINT|EARLY|ROOM|BEGIN|STEP|RESTORE|AUX|COST|OBS|LOCAL|ITEM|PLAN|GOAL|SEAL|STILL|HR|EXIT|DONE) [0-9 ,-]+$' -or
             $safe -cmatch '^LAB STOP [a-z-]+$') {
             $safe
             if ($safe -cmatch '^LAB SEAL 0 ([0-9]+) ') { $sealed=$true;$planned=[int]$Matches[1] }
@@ -265,7 +265,8 @@ user_pref("network.proxy.ssl_port",9);
         if (Test-Path -LiteralPath $truth -PathType Leaf) {
             foreach($line in [IO.File]::ReadAllLines($truth)) {
                 if ($line -cmatch '^PROOF( -?[0-9]+){6,8}$') { $line;continue }
-                if ($line -cnotmatch '^ORACLE( -?[0-9]+){19}$') { throw 'Reference data' }
+                $pattern=if ($kind -eq 'embed') {'^ORACLE( -?[0-9]+){21}$'} else {'^ORACLE( -?[0-9]+){19}$'}
+                if ($line -cnotmatch $pattern) { throw 'Reference data' }
                 $line
                 $count++
             }

@@ -58,7 +58,7 @@ sealed class Reference : Form {
             web.NavigationCompleted += (s,e) => { Trace("PROOF","6 "+(e.IsSuccess?"1":"0")+" "+((int)e.WebErrorStatus)); };
             browser.CoreWebView2.WebMessageReceived += (s,e) => {
                 string msg=e.TryGetWebMessageAsString();
-                if (Regex.IsMatch(msg,@"\A[0-9]{1,6}( [0-9]{1,6}){13}\z")) Trace("ORACLE",msg); else Trace("PROOF","7");
+                if (Regex.IsMatch(msg,@"\A[0-9]{1,6}( [0-9]{1,6}){15}\z")) Trace("ORACLE",msg); else Trace("PROOF","7");
             };
             browser.NavigateToString(page);
         } catch(Exception e) { Trace("PROOF","2 "+e.HResult); }

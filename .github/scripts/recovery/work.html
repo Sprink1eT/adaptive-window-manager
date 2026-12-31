@@ -16,27 +16,37 @@ button{position:absolute;width:92px;height:36px;top:24px}#a{left:12px}#b{left:12
 .infinite #surface{width:139%}
 .canvas #surface{display:none}.canvas #plot{display:block}
 @media(max-width:680px){.fold #surface{width:100%;height:450px}.fold #c{right:auto;left:12px;top:390px}}
+.fresh #surface{width:817px}
+#cover{display:none}
+@media(min-width:790px){.occluded #cover{display:block;position:absolute;left:725px;top:66px;width:92px;height:36px;background:#51677c;z-index:5}}
 </style>
 <div id="bar">Workspace</div><div id="wrap"><aside id="nav">Sections</aside>
 <main id="area"><div id="surface"><button id="a">One</button><button id="b">Two</button><button id="c">Three</button><button id="d">Four</button><button id="e">Five</button></div>
 <canvas id="plot" width="760" height="160"></canvas></main></div>
-<script>
+<div id="cover" aria-hidden="true"></div><script>
 'use strict'
 const scenario=PLACEHOLDER
-const classes=['fit','', 'hidden','fixed scroll','menu responsive','menu','trap','switch','fold','canvas hidden','nested scroll','infinite','scroll']
+const classes=['fit','', 'hidden','fixed scroll','menu responsive','menu','trap','switch','fold','canvas hidden','nested scroll','infinite','scroll','fresh','fresh occluded','fresh rebind']
 document.body.className=classes[scenario]
 const el=id=>document.getElementById(id)
 const chart=el('plot').getContext('2d')
 chart.fillRect(656,20,104,36)
 const controls=['a','b','c','d','e'].map(el)
+// Deliberately allow two states with the same unnamed UIA button and
+// a different logical operation. No click is ever sent during measurement.
+function command(i){return scenario===15&&i===1&&innerWidth>=790?5:i}
+controls.forEach((b,i)=>{b.onclick=()=>command(i)})
 function read() {
  const root=document.documentElement, area=el('area')
  const vw=root.clientWidth,vh=root.clientHeight
- let full=0,part=0,hidden=0,rows=new Set()
+ let full=0,part=0,hidden=0,rows=new Set(),hit=0,original=0
  for(const [i,b] of controls.entries()){
    const r=b.getBoundingClientRect(),bit=1<<i
    if(!r.width||!r.height||getComputedStyle(b).visibility!=='visible'){hidden|=bit;continue}
    rows.add(Math.round(r.top))
+   const centre=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)
+   if(centre===b || (centre&&b.contains(centre)))hit|=bit
+   if(command(i)===i)original|=bit
    let l=0,t=0,right=vw,bot=vh
    for(let p=b.parentElement;p&&p!==document.body;p=p.parentElement){
      const cs=getComputedStyle(p),box=p.getBoundingClientRect()
@@ -48,7 +58,7 @@ function read() {
  }
  const plot=el('plot').getBoundingClientRect()
  const canvasEnd=+(plot.width>0&&plot.right<=vw&&plot.right<=area.getBoundingClientRect().left+area.clientWidth&&plot.top+56<=vh)
- const out=[innerWidth,innerHeight,vw,vh,root.scrollWidth-vw,root.scrollHeight-vh,area.clientWidth,area.scrollWidth-area.clientWidth,full,part,hidden,rows.size,+(el('nav').clientWidth>0),canvasEnd]
+ const out=[innerWidth,innerHeight,vw,vh,root.scrollWidth-vw,root.scrollHeight-vh,area.clientWidth,area.scrollWidth-area.clientWidth,full,part,hidden,rows.size,+(el('nav').clientWidth>0),canvasEnd,hit&full,original&hit&full]
  window.chrome.webview.postMessage(out.join(' '))
 }
 requestAnimationFrame(read)

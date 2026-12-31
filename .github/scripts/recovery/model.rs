@@ -80,6 +80,7 @@ pub struct Tree {
     pub skips: usize,
     pub cut: bool,
     pub us: u128,
+    pub points: HashMap<Vec<i32>, [u8; 2]>,
 }
 impl Tree {
     pub fn index(&self) -> HashMap<&[i32], usize> {

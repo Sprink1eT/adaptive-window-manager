@@ -227,6 +227,8 @@ impl Com {
     }
 }
 
+#[path = "points.rs"]
+mod points;
 pub struct Reader {
     bulk: Com,
     one: Com,
@@ -288,6 +290,7 @@ impl Reader {
         pid: u32,
         origin: [i32; 2],
         target: &Target,
+        points: bool,
         check: impl Fn() -> Result<()>,
     ) -> Result<Tree> {
         check()?;
@@ -369,6 +372,11 @@ impl Reader {
                 }
             }
             check()?;
+            if points {
+                t.points = self.sample(target, origin, &t, &check, &|p| {
+                    p == pid || peers.contains_key(&p)
+                })?;
+            }
             target.check_peers(&peers, &t.nodes)?;
             t.us = start.elapsed().as_micros();
             Ok(t)

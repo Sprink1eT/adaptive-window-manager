@@ -1,3 +1,4 @@
+mod after;
 mod choice;
 mod desktop;
 mod job;
@@ -103,6 +104,11 @@ fn trial(job: &Job, exe: &str, start: Instant, fast: bool) -> Result<()> {
             }
             if i == 2 {
                 ok(guard.calls <= 1, "multiple")?;
+                let v = after::assess(plan[0], &input, &x);
+                println!(
+                    "LAB AFTER {}",
+                    v.iter().map(i32::to_string).collect::<Vec<_>>().join(" ")
+                );
             }
             if i == 3 {
                 ok(state == original, "early-restore")?;
