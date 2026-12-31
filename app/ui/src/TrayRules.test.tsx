@@ -114,3 +114,51 @@ it("失效通知先于未保存的回执时，仍告知重启需核对", async (
   await screen.findByText(/未能保存。重启后请核对规则/);
   expect(invoke).toHaveBeenCalledTimes(1);
 });
+
+it.each([
+  ["disabled", "已停用该应用的单独适配。"],
+  ["enabled", "已重新启用该规则，仍遵守暂停和例外设置。"],
+  ["removed", "已移除规则，本次运行仍会跳过该应用。"],
+] as const)("通知早于 %s 回执，模式不变也只在回读后显示，新失效撤下", async (outcome, message) => {
+  const { read, invalidate } = await enter("paused");
+  let finish!: (result: unknown) => void;
+  vi.mocked(invoke).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  fireEvent.click(button(manage));
+  await invalidate();
+  let verify!: (policy: TrayPolicy) => void;
+  read.mockReturnValueOnce(new Promise(resolve => { verify = resolve; }));
+  await act(async () => finish({ outcome }));
+  expect(screen.queryByText(message)).toBeNull();
+  await act(async () => verify({ mode: "paused", memory: "off" }));
+  expect(screen.getByText(message)).toBeTruthy();
+  expect(screen.getByText("自动适配已暂停")).toBeTruthy();
+  await invalidate();
+  expect(screen.queryByText(message)).toBeNull();
+  expect(invoke).toHaveBeenCalledTimes(1);
+});
+
+it("命令期间失联，恢复连接后不补发成功提示", async () => {
+  const { read, invalidate } = await enter();
+  let finish!: (result: unknown) => void;
+  vi.mocked(invoke).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  fireEvent.click(button(manage));
+  read.mockRejectedValueOnce(new Error("offline"));
+  await invalidate();
+  fireEvent.click(button("重新连接"));
+  await screen.findByText("仅适配指定应用");
+  await act(async () => finish({ outcome: "disabled" }));
+  expect(screen.queryByText(/已停用该应用/)).toBeNull();
+  expect(invoke).toHaveBeenCalledTimes(1);
+});
+
+it("命令期间策略一度不可核实，回读恢复也不沿用旧提示", async () => {
+  const { read, invalidate } = await enter();
+  let finish!: (result: unknown) => void;
+  vi.mocked(invoke).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  fireEvent.click(button(manage));
+  read.mockResolvedValueOnce({ mode: "unavailable", memory: "unknown" });
+  await invalidate();
+  await act(async () => finish({ outcome: "disabled" }));
+  expect(screen.getByText("仅适配指定应用")).toBeTruthy();
+  expect(screen.queryByText(/已停用该应用/)).toBeNull();
+});
