@@ -566,35 +566,35 @@ it("例外摘要只接受成对的匿名状态，旧端明确缺命令时保留�
   await expect(api.readTrayExceptionActions()).resolves.toBeNull();
 });
 
-it("只在主动进入或核对时读，失效和切页后的迟到摘要不复活，暂停不受影响", async () => {
+it("仅点击核对才读，失效、切页和返回时均不自动枚举或显示迟到摘要", async () => {
   const client = source("global");
   const add = { temporary: "add", persistent: "unavailable" } as const;
   let stale!: (value: typeof add) => void;
-  const read = client.readTrayExceptionActions.mockResolvedValueOnce(add)
-    .mockReturnValueOnce(new Promise(resolve => { stale = resolve; }));
+  const later = () => new Promise<typeof add>(resolve => { stale = resolve; });
+  const read = client.readTrayExceptionActions.mockResolvedValueOnce(add).mockImplementation(later);
+  const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
   render(<TrayStatus client={client}/>);
   await screen.findByText("本次例外");
+  click("自动适配");
   expect(read).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "自动适配" }));
+  click("核对可用操作");
   await screen.findByText("本次可添加例外。");
   fireEvent.click(screen.getByText("什么时候会调整窗口"));
   expect(screen.getByText(/无法确认侧栏/).closest("details")?.open).toBe(true);
   expect(screen.getByText("暂时无法核对长期例外。")).toBeTruthy();
   await act(async () => client.notices.refresh());
   expect(read).toHaveBeenCalledTimes(1);
-  fireEvent.click(screen.getByText("核对可用操作"));
+  click("核对可用操作");
   await act(async () => client.notices.refresh());
   await act(async () => stale(add));
-  expect(screen.getByText("本次例外请重新核对。")).toBeTruthy();
-  expect(read).toHaveBeenCalledTimes(2);
-  read.mockReturnValueOnce(new Promise(resolve => { stale = resolve; }));
-  fireEvent.click(screen.getByText("核对可用操作"));
-  fireEvent.click(screen.getByRole("button", { name: "首页" }));
-  fireEvent.click(screen.getByRole("button", { name: "自动适配" }));
+  expect(screen.getByText("本次例外尚未核对。")).toBeTruthy();
+  click("核对可用操作");
+  click("首页");
+  click("自动适配");
   await act(async () => stale(add));
-  expect(screen.getAllByText("旧版本请在菜单中核对。")).toHaveLength(2);
-  fireEvent.click(screen.getByText("长期例外"));
+  expect(screen.getByText("本次例外尚未核对。")).toBeTruthy();
+  click("长期例外");
   await screen.findByText("已设为始终跳过，重启后仍有效。");
   expect(client.openTrayExclusions).toHaveBeenCalledTimes(1);
-  expect(read).toHaveBeenCalledTimes(4);
+  expect(read).toHaveBeenCalledTimes(3);
 });

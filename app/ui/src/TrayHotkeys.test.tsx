@@ -539,6 +539,9 @@ it("说明展开时仍能按原顺序进入适配管理，取消例外后返回�
   ]);
   expect(check).not.toHaveBeenCalled();
   fireEvent.click(buttons[4]);
+  expect(check).not.toHaveBeenCalled();
+  expect(screen.getByText("长期例外尚未核对。")).toBeTruthy();
+  click("核对可用操作");
   await screen.findByText("本次可添加例外。");
   click("本次例外");
   await screen.findByText("已取消。");
@@ -569,4 +572,28 @@ it("新评估和断线收起说明，迟到、缺键或失败不冒充当前组�
   await screen.findByText(/可在「快捷键」页核对「试调当前窗」/);
   disconnect();
   expect(screen.queryByText("收起说明")).toBeNull();
+});
+
+it("例外核对不重入，隐藏后不保留结果或重查，失联不显示旧结论", async () => {
+  const { client, disconnect } = setup(letters, { mode: "global", memory: "off" });
+  let finish!: () => void;
+  const check = vi.spyOn(client, "readTrayExceptionActions").mockResolvedValue(null)
+    .mockReturnValueOnce(new Promise(resolve => {
+      finish = () => resolve({ temporary: "add", persistent: "none" });
+    }));
+  await screen.findByText("已开启，等待新窗口");
+  click("自动适配");
+  click("核对可用操作");
+  click("核对可用操作");
+  expect(check).toHaveBeenCalledTimes(1);
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+  fireEvent(document, new Event("visibilitychange"));
+  hidden.mockReturnValue(false);
+  await act(async () => { fireEvent(document, new Event("visibilitychange")); finish(); });
+  expect(screen.getByText("本次例外尚未核对。")).toBeTruthy();
+  expect(check).toHaveBeenCalledTimes(1);
+  click("核对可用操作");
+  expect(await screen.findAllByText("旧版本请在菜单中核对。")).toHaveLength(2);
+  disconnect();
+  expect(screen.queryByText("旧版本请在菜单中核对。")).toBeNull();
 });
