@@ -82,12 +82,34 @@ impl Ids {
                 ..Tree::default()
             }),
         };
-        let a = read()?;
+        let mut a = read()?;
         let first = start.elapsed().as_micros();
         if w.is_some() {
             pause(95)
         }
-        let b = read()?;
+        let mut b = read()?;
+        let compatible = |p: &Tree, q: &Tree| {
+            p.nodes.len() == q.nodes.len()
+                && p.nodes
+                    .iter()
+                    .zip(q.nodes.iter())
+                    .all(|(n, m)| n.parent == m.parent && n.equivalent(m))
+        };
+        if i == 0 && w.is_some() && !compatible(&a, &b) {
+            let start_retry = Instant::now();
+            let counts = [a.nodes.len(), b.nodes.len()];
+            pause(95);
+            a = b;
+            b = read()?;
+            println!(
+                "LAB REVISIT {} {} {} {} {}",
+                counts[0],
+                counts[1],
+                b.nodes.len(),
+                u8::from(compatible(&a, &b)),
+                start_retry.elapsed().as_micros()
+            );
+        }
         let quick = w.is_none();
         let mut check = [-1; 5];
         if quick {
@@ -125,7 +147,7 @@ impl Ids {
             fast: quick,
             flow: check,
             limit,
-            incomplete: stable.cut || stable.skips > 0,
+            incomplete: stable.cut || stable.skips > 0 || !compatible(&a, &b),
             ..Default::default()
         };
         self.convert(&mut input, &stable);

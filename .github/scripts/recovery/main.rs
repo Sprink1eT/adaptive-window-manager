@@ -147,11 +147,15 @@ fn run() -> Result<()> {
     let image = std::env::args().nth(3).ok_or("image")?;
     let fast = match std::env::args().nth(4).as_deref() {
         Some("light") => true,
-        Some("full") => false,
+        Some("full" | "normal") => false,
         _ => return Err("channel"),
     };
     let args = std::env::args().skip(5).collect::<Vec<_>>();
-    let job = Job::new(&args, [w, h])?;
+    let job = Job::new(
+        &args,
+        [w, h],
+        std::env::args().nth(4).as_deref() == Some("normal"),
+    )?;
     println!("LAB HINT {w} {h}");
     let res = trial(&job, &image, start, fast);
     job.finish()?;

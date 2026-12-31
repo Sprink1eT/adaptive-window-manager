@@ -17,7 +17,7 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
 impl Job {
-    pub fn new(args: &[String], size: [u32; 2]) -> Result<Self> {
+    pub fn new(args: &[String], size: [u32; 2], normal: bool) -> Result<Self> {
         unsafe {
             ok(
                 !args.is_empty()
@@ -42,6 +42,10 @@ impl Job {
                 si[4] = 14 | (14 << 32);
                 si[5] = size[0] as u64 | ((size[1] as u64) << 32);
                 si[7] = 6 << 32; // STARTF_USEPOSITION | STARTF_USESIZE
+                if normal {
+                    si[7] |= 1 << 32; // STARTF_USESHOWWINDOW
+                    si[8] = 1; // SW_SHOWNORMAL on creation, no live state change
+                }
             }
             let mut pi = Proc::default();
             let mut cmd = wide(
