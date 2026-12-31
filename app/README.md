@@ -1,6 +1,6 @@
 # 适窗 · Tauri 2 开发版
 
-> **仅限构建和明确授权的隔离验收，禁止安装、裸跑和日常试用。** NSIS 安装包只供构建核对。release 可执行文件仅由获授权的验收负责人在隔离环境按对应任务清单运行。公开 Python 版下载见[仓库首页](../README.md)。
+> **仅限构建和明确授权的受控验收，禁止安装、裸跑和日常试用。** NSIS 安装包只供构建核对。release 可执行文件仅由获授权的验收负责人按对应任务清单在隔离环境或[获授权的日用桌面](../docs/process/workflow.md#用户电脑上的验收)运行。公开 Python 版下载见[仓库首页](../README.md)。
 
 工程版本 0.4.0 在 [package.json](package.json)、[Cargo.toml](src-tauri/Cargo.toml) 的 `workspace.package.version` 和 [tauri.conf.json](src-tauri/tauri.conf.json) 中保持一致，不代表发布状态。
 
