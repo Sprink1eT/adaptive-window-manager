@@ -91,7 +91,7 @@ describe("智能托盘独立管理页", () => {
     vi.mocked(invoke).mockImplementation(async <T,>(cmd: string) => {
       if (cmd === "ipc_handshake") return { contractVersion: "1.0.0", compatible: true } as T;
       if (cmd === "get_smart_tray_recent_detail") return { outcome: "none", recheckOriginal: false, reason: null } as T;
-      if (cmd === "get_smart_tray_hotkeys") return { active: null, revision: 1 } as T;
+      if (cmd === "get_smart_tray_hotkeys_v2") return { active: null, revision: 1, problem: "invalid" } as T;
       return reads();
     });
     await start();

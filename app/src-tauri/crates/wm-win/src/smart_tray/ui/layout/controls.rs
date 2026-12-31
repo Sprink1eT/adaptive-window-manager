@@ -122,6 +122,12 @@ impl View {
             [379, 128, 340, 80 - d / 4],
         );
         visit(Label, 307, "自定义组合", [32, 232 - d / 4, 260, 32]);
+        visit(
+            Check,
+            key::DISABLE,
+            "停用试调当前窗快捷键",
+            [328, 232 - d / 4, 378, 32],
+        );
         for (i, id) in key::FIELDS.into_iter().enumerate() {
             let [_, y, _, h] = self.field(i as i32);
             visit(Label, 302 + i as i32, ACTIONS[i], [32, y, 150, h]);

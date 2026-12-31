@@ -19,6 +19,8 @@ const READ_LOGIN: &str = "get_smart_tray_login";
 const LOGIN: &str = "set_smart_tray_login";
 const READ_KEYS: &str = "get_smart_tray_hotkeys";
 const SAVE_KEYS: &str = "set_smart_tray_hotkeys";
+const READ_KEYS_V2: &str = "get_smart_tray_hotkeys_v2";
+const SAVE_KEYS_V2: &str = "set_smart_tray_hotkeys_v2";
 const UNDO: &str = "open_smart_tray_undo";
 const PAUSE: &str = "set_smart_tray_paused";
 const MEMORY: &str = "set_smart_tray_memory";
@@ -35,6 +37,8 @@ pub(super) fn handles(command: &str) -> bool {
         READ_LOGIN
             | LOGIN
             | READ_KEYS
+            | READ_KEYS_V2
+            | SAVE_KEYS_V2
             | SAVE_KEYS
             | UNDO
             | PAUSE
@@ -53,6 +57,13 @@ enum Request {
     ReadLogin,
     Login(bool, u32),
     ReadKeys,
+    ReadKeysV2,
+    SaveKeysV2 {
+        trial: Option<String>,
+        add: String,
+        undo: String,
+        revision: u32,
+    },
     SaveKeys {
         bindings: [String; 3],
         revision: u32,
@@ -78,12 +89,15 @@ impl Request {
             (Self::ExceptionActions, _) => {
                 return json!({"temporary":"unavailable","persistent":"unavailable"})
             }
+            (Self::ReadKeysV2, _) => {
+                return json!({"active":null,"revision":null,"problem":"unavailable"})
+            }
             (Self::ReadKeys, _) => return json!({"active":null,"revision":null}),
             (
-                Self::SaveKeys { .. },
+                Self::SaveKeys { .. } | Self::SaveKeysV2 { .. },
                 "settled" | "invalid" | "rejected" | "failed" | "restart_required" | "conflict",
             ) => outcome,
-            (Self::SaveKeys { .. }, _) => "unavailable",
+            (Self::SaveKeys { .. } | Self::SaveKeysV2 { .. }, _) => "unavailable",
             (Self::ReadLogin | Self::ReadGroups, _) => {
                 return json!({"state":"unavailable","revision":null})
             }
@@ -245,7 +259,8 @@ fn parse(caller: &str, command: &str, body: &InvokeBody) -> Result<Request, IpcE
         (READ_LOGIN, 0) => Ok(Request::ReadLogin),
         (LOGIN, 2) => Ok(Request::Login(flag("enabled")?, revision()?)),
         (READ_KEYS, 0) => Ok(Request::ReadKeys),
-        (SAVE_KEYS, 2) => {
+        (READ_KEYS_V2, 0) => Ok(Request::ReadKeysV2),
+        (SAVE_KEYS | SAVE_KEYS_V2, 2) => {
             let strings = request
                 .get("bindings")
                 .and_then(Value::as_array)
@@ -257,6 +272,19 @@ fn parse(caller: &str, command: &str, body: &InvokeBody) -> Result<Request, IpcE
                     .map(str::to_owned)
                     .ok_or_else(invalid)
             };
+            if command == SAVE_KEYS_V2 {
+                let trial = if strings[0] == json!({"disabled":true}) {
+                    None
+                } else {
+                    Some(key(&strings[0])?)
+                };
+                return Ok(Request::SaveKeysV2 {
+                    trial,
+                    add: key(&strings[1])?,
+                    undo: key(&strings[2])?,
+                    revision: revision()?,
+                });
+            }
             Ok(Request::SaveKeys {
                 bindings: [key(&strings[0])?, key(&strings[1])?, key(&strings[2])?],
                 revision: revision()?,
@@ -331,6 +359,16 @@ pub(super) fn dispatch(invoke: Invoke<tauri::Wry>) -> bool {
             });
             return true;
         }
+        Request::ReadKeysV2 => {
+            invoke.resolver.resolve(reader.hotkeys_v2());
+            return true;
+        }
+        Request::SaveKeysV2 {
+            ref trial,
+            ref add,
+            ref undo,
+            revision,
+        } => reader.request_hotkeys_v2(trial.as_deref(), add, undo, revision, live),
         Request::ReadKeys => {
             let data = match reader.hotkeys() {
                 Some((active, revision)) => json!({"active":active,"revision":revision}),
@@ -381,6 +419,8 @@ pub(super) fn dispatch(invoke: Invoke<tauri::Wry>) -> bool {
 }
 
 #[cfg(test)]
+mod key_tests;
+#[cfg(test)]
 mod undo_tests;
 #[cfg(test)]
 mod tests {
@@ -412,47 +452,6 @@ mod tests {
             &InvokeBody::Json(json!({"request":{},"index":1}))
         )
         .is_err());
-    }
-
-    #[test]
-    fn only_main_may_read_or_save_an_exact_hotkey_triple() {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../ui/src/ipc/fixtures/smart-tray-hotkeys-v1.json"
-        ))
-        .unwrap();
-        for (spec, command) in [
-            (&fixture["read"], READ_KEYS),
-            (&fixture["write"], SAVE_KEYS),
-        ] {
-            assert_eq!(spec["command"], command);
-            assert!(handles(command));
-            let body = |v: &Value| InvokeBody::Json(json!({"request":v}));
-            for case in spec["cases"].as_array().unwrap() {
-                let input = body(&case["request"]);
-                assert!(parse("auto-fit-toast", command, &input).is_err());
-                let parsed = parse("main", command, &input).unwrap();
-                if let Request::SaveKeys {
-                    ref bindings,
-                    revision,
-                } = parsed
-                {
-                    assert_eq!(
-                        case["request"],
-                        json!({"bindings":bindings,"revision":revision})
-                    );
-                    assert_eq!(
-                        parsed.response(case["response"]["outcome"].as_str().unwrap()),
-                        case["response"]
-                    );
-                    assert_eq!(parsed.response("other"), json!({"outcome":"unavailable"}));
-                } else {
-                    assert_eq!(parsed, Request::ReadKeys);
-                }
-            }
-            for bad in spec["invalid_requests"].as_array().unwrap() {
-                assert!(parse("main", command, &body(bad)).is_err());
-            }
-        }
     }
 
     #[test]

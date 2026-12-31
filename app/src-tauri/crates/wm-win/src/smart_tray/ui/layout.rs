@@ -427,7 +427,7 @@ pub(in crate::smart_tray) unsafe fn badge(hwnd: HWND) {
         Mode::Paused => "已暂停",
         Mode::Global => "智能适配中",
         Mode::Listed => "仅应用列表",
-        Mode::Manual | Mode::Disabled => "仅手动试调",
+        Mode::Manual | Mode::Disabled => "自动适配未开启",
     };
     text(hwnd, BADGE, state);
     text(
@@ -503,7 +503,7 @@ pub(super) fn intro() -> &'static str {
     if section() == APPS {
         "只需为有特殊要求的应用单独设置。"
     } else {
-        "目前仅手动试调。开启智能适配后，适窗才会自动判断新窗口。"
+        "目前自动适配未开启。开启智能适配后，适窗才会自动判断新窗口。"
     }
 }
 

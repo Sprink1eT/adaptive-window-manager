@@ -29,6 +29,7 @@ mod tray;
 mod trials;
 #[cfg(windows)]
 mod ui;
+mod write_check;
 
 #[cfg(windows)]
 pub use ui::{run, run_with_session, run_with_status};

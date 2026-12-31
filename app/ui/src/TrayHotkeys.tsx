@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import type { HotkeyOutcome, HotkeyTarget, TauriIpcClient, TrayHotkeys as Snapshot, TrayKeys as Keys, TrayMode } from "./ipc/real";
+import type { HotkeyOutcome, HotkeyTarget, TauriIpcClient, TrayHotkeys as Snapshot, TrayKeys, TrayMode } from "./ipc/real";
 import { TrayIcon } from "./TrayIcon";
 import "./hotkeys.css";
 
@@ -12,7 +12,12 @@ export type HotkeyPage = {
   warning?: "legacy" | "restart_required";
   submit(action: HotkeySubmission): void;
 };
-export type KeyDraft = HotkeyTarget & { client: HotkeyPage["client"] };
+type Keys = [string, string, string];
+type Trial = "on" | "off" | "";
+export type KeyDraft = { client: HotkeyPage["client"]; revision: number; bindings: Keys; trial: Trial };
+function differs(keys: Keys, trial: Trial, active: Keys, state: Trial) {
+  return trial !== state || keys.some((value, i) => (i !== 0 || trial !== "off") && value !== active[i]);
+}
 type Editor = HotkeyPage & {
   draft?: KeyDraft;
   edit(value?: KeyDraft): void;
@@ -22,7 +27,7 @@ type Editor = HotkeyPage & {
 // 草稿属于编辑者，不是当前绑定。通知只使已读快照失效，不能覆盖尚未保存的输入。
 export function TrayHotkeys({ client, policy, disabled, readOnly, warning, submit, draft, edit, guide }: Editor) {
   const [reply, setReply] = useState<{ policy: object; value: Snapshot | null }>();
-  const [receipt, setReceipt] = useState<{ client: object; revision: number; result: HotkeyOutcome | null }>();
+  const [receipt, setReceipt] = useState<{ client: object; revision: number; trial: Trial; result: HotkeyOutcome | null }>();
   const legacy = policy?.memory === "legacy" || warning === "legacy";
   const offline = readOnly || policy?.mode === "unavailable";
   useEffect(() => {
@@ -32,39 +37,49 @@ export function TrayHotkeys({ client, policy, disabled, readOnly, warning, submi
     const accept = (value: Snapshot | null) => {
       if (current && !document.hidden) setReply({ policy, value });
     };
-    void client.readTrayHotkeys().then(accept, () => accept({ active: null, revision: null }));
+    void client.readTrayHotkeys().then(accept, () => accept({ active: null, revision: null, problem: "unavailable" }));
     return () => { current = false; };
   }, [client, policy, legacy, offline]);
 
   const snapshot = reply?.policy === policy ? reply.value : undefined;
-  const restart = warning === "restart_required";
+  const restart = warning === "restart_required" || snapshot?.problem === "restart_required";
   const alert = restart && <p className="key-warning" role="alert">{feedback.restart_required}</p>;
   if (legacy || snapshot === null) return <>{alert}{guide}</>;
   if (offline || snapshot?.revision === null) {
     const hint = offline ? "连接异常，请到首页重新连接。" : "暂时无法读取，请重新打开快捷键页核对。";
-    return <><h1>快捷键</h1><p role="status">{warning ? feedback[warning] : hint}</p></>;
+    return <><h1>快捷键</h1><p role="status">{restart ? feedback.restart_required : hint}</p></>;
   }
   const revision = snapshot?.revision;
-  const active = snapshot?.active ?? null;
+  const active = snapshot?.active;
+  const state: Trial = !active ? "" : typeof active[0] === "string" ? "on" : "off";
+  const current: Keys = active ? [typeof active[0] === "string" ? active[0] : "", active[1], active[2]] : ["", "", ""];
   const local = draft?.client === client ? draft : undefined;
-  const fields = local?.bindings ?? active ?? ["", "", ""];
-  const stale = !!(local && revision && local.revision !== revision && fields.some((v, i) => v !== active?.[i]));
-  const result = receipt?.client === client && revision && (revision === receipt.revision ||
+  const fields = local?.bindings ?? current;
+  const trial = local?.trial ?? state;
+  const dirty = differs(fields, trial, current, state);
+  const stale = !!(dirty && local && revision && local.revision !== revision);
+  const replyCode = receipt?.client === client && revision && (revision === receipt.revision ||
     (revision === receipt.revision + 1 && receipt.result === "settled")) ? receipt.result ?? undefined : undefined;
-  function change(bindings: Keys) {
-    if (!revision || disabled) return;
+  const result = replyCode === "settled" && state !== receipt?.trial ? "unavailable" : replyCode;
+  function change(bindings: Keys, selected?: Trial) {
+    if (!revision || disabled || restart) return;
     setReceipt(undefined);
-    edit(bindings.some((v, i) => v !== (active?.[i] ?? "")) ? { bindings, revision, client } : undefined);
+    // 其他入口关闭了试调，核对旧草稿或单改另两键不能顺带重开。
+    const choice = selected ?? (stale ? state : trial);
+    edit(differs(bindings, choice, current, state) ? { bindings, trial: choice, revision, client } : undefined);
   }
   function save() {
-    if (!revision || disabled || !local) return;
+    if (!revision || disabled || restart || !local || !dirty) return;
     if (stale) return change(local.bindings);
-    submit({ target: { bindings: local.bindings, revision }, receive: outcome => {
+    if (!trial || (trial === "on" && !fields[0].trim())) return;
+    const bindings: TrayKeys = trial === "off" ? [{ disabled: true }, fields[1], fields[2]] : fields;
+    submit({ target: { bindings, revision }, receive: outcome => {
       if (outcome === "settled") edit(undefined);
-      if (!document.hidden) setReceipt({ client, revision, result: outcome });
+      if (!document.hidden) setReceipt({ client, revision, trial, result: outcome });
     } });
   }
-  return <HotkeyEditor {...{ active, draft: fields, result, stale, change, save, alert }} waiting={disabled || !revision}/>;
+  return <HotkeyEditor {...{ current, state, trial, draft: fields, dirty, result, stale, change, save, alert }}
+    problem={snapshot?.problem} waiting={disabled || !revision}/>;
 }
 
 const presets: Keys[] = [
@@ -106,77 +121,97 @@ function usesGroupKey(value: string) {
 }
 
 type Props = {
-  active: Keys | null; draft: Keys; waiting: boolean; result?: keyof typeof feedback;
-  change: (value: Keys) => void; save: () => void; stale: boolean; alert: ReactNode;
+  current: Keys; state: Trial; trial: Trial; draft: Keys; dirty: boolean; waiting: boolean;
+  result?: keyof typeof feedback; problem?: Snapshot["problem"];
+  change: (value: Keys, choice?: Trial) => void; save: () => void; stale: boolean; alert: ReactNode;
 };
-function HotkeyEditor({ active, draft, waiting, result, change, save, stale, alert }: Props) {
+function HotkeyEditor({ current, state, trial, draft, dirty, waiting, result, change, save, stale, alert, problem }: Props) {
+  const status = useRef<HTMLParagraphElement>(null);
+  const selector = useRef<HTMLSelectElement>(null);
   const inputs = useRef<(HTMLInputElement | null)[]>([]);
   function editField(index: number, value: string) {
     const next: Keys = [...draft];
     next[index] = value;
     change(next);
   }
-  const dirty = draft.some((v, i) => v !== (active?.[i] ?? ""));
-  const groupKeys = labels.filter((_, i) => !waiting && usesGroupKey(draft[i])).map(([name]) => name);
-  const codes = draft.map(comparableKey);
+  const locked = waiting || !!alert;
+  const text = (index: number) => index === 0 && trial === "off" ? "" : draft[index];
+  const groupKeys = labels.filter((_, i) => !waiting && usesGroupKey(text(i))).map(([name]) => name);
+  const codes = labels.map((_, i) => comparableKey(text(i)));
   const repeated = labels.filter((_, i) => codes[i] && codes.indexOf(codes[i]) !== codes.lastIndexOf(codes[i]))
     .map(([name]) => name);
   const duplicate = !waiting && dirty && repeated.length > 0;
+  const incomplete = !trial || (trial === "on" && !draft[0].trim());
   const message = waiting ? "正在核对…" : duplicate ? repeated.join("、") + "的组合重复，请分别设置。" :
     stale ? "当前组合已变，请核对草稿。" :
+    result === "settled" && state === "off" ? "已保存，试调快捷键已关闭。" :
     result && result !== "restart_required" ? feedback[result] : dirty ? "更改尚未保存。" :
-    !active ? "尚无生效的快捷键。" : alert ? "" : "当前组合已生效。";
+    !state ? "尚无生效的快捷键。" : alert ? "" : "当前组合已生效。";
   return <section className="tray-keys">
     <div className="key-toolbar">
       <h1>快捷键</h1>
       <div className="tray-actions" role="group" aria-label="填入预设">
         {presets.map((keys, i) => <button type="button" className="tray-action"
-          aria-pressed={keys.every((k, j) => k === draft[j])} key={keys[0]}
-          disabled={waiting} onClick={() => change(keys)}>{i ? "字母区" : "数字行"}</button>)}
+          aria-pressed={!differs(keys, trial, draft, trial)} key={keys[0]}
+          disabled={locked} onClick={() => change(keys)}>{i ? "字母区" : "数字行"}</button>)}
       </div>
     </div>
     {alert}
     <p id="key-help">{result === "invalid"
       ? "从 Ctrl、Alt、Shift 选至少两个，再加字母、数字、常用标点或 F1–F11。"
+      : !state && !waiting ? (problem === "invalid" ? "配置损坏" : problem === "failed" ? "配置读取失败" : "快捷键被占用或注册失败")
+        + "。请明确选择试调开关并核对组合。"
       : "选择预设或直接输入组合，保存后生效。"}</p>
     {groupKeys.length > 0 && <p id="group-key-hint" className="key-warning" role="status">
       {groupKeys.join("、")}与编组选窗共用 Ctrl + Alt + G，无法同时启用。
     </p>}
     <div className="tray-sheet">
       {labels.map(([name, hint, icon], i) => {
-        const changed = draft[i] !== (active?.[i] ?? "");
+        const changed = i === 0 ? trial !== state || (trial !== "off" && draft[i] !== current[i]) : draft[i] !== current[i];
+        const off = i === 0 && trial === "off";
+        const original = i === 0 && state === "off" ? "已关闭" : current[i];
         const invalid = duplicate && repeated.includes(name);
         return <div key={name} className="key-field">
           <TrayIcon name={icon}/>
           <div>
             <div className="key-label">
               <label htmlFor={"key-" + i}>{name}</label>
-              {changed && active && !waiting && !stale && !alert &&
+              {i === 0 && <select ref={selector} aria-label="试调快捷键" value={trial} disabled={locked}
+                onChange={e => change(draft, e.target.value === "on" ? "on" : "off")}>
+                {!trial && <option value="" disabled>请选择</option>}
+                <option value="on">开启</option>
+                <option value="off">关闭</option>
+              </select>}
+              {changed && state && !locked && !stale &&
                 <button type="button" aria-label={`还原「${name}」的快捷键草稿`} aria-describedby={"was-" + i}
                   onClick={() => {
-                    editField(i, active[i]);
-                    inputs.current[i]?.focus();
+                    if (i === 0) change([current[0], draft[1], draft[2]], state);
+                    else editField(i, current[i]);
+                    if (i === 0 && (state === "off" || off)) selector.current?.focus();
+                    else inputs.current[i]?.focus();
                   }}>还原</button>}
             </div>
-            <small id={"was-" + i}>{changed && !waiting ? active ? "当前 " + active[i] : "尚未启用" : hint}</small>
+            <small id={"was-" + i}>{changed && !waiting ? state ? "当前 " + original : "尚未启用"
+              : off ? "不影响自动适配" : hint}</small>
           </div>
           <input id={"key-" + i} ref={node => { inputs.current[i] = node; }} aria-invalid={invalid || undefined}
             aria-describedby={"was-" + i + (invalid ? " key-status" : " key-help") +
               (groupKeys.includes(name) ? " group-key-hint" : "")}
             type="text" autoComplete="off" autoCorrect="off" spellCheck={false} maxLength={78}
-            readOnly={waiting} value={draft[i]} onChange={event => editField(i, event.target.value)}/>
+            disabled={off} placeholder={off ? "不注册" : !i && trial === "on" ? "请选择预设或输入" : undefined}
+            readOnly={locked} value={text(i)} onChange={event => editField(i, event.target.value)}/>
         </div>;
       })}
     </div>
     <div className="key-bar">
-      <p role="status" id="key-status" data-result={waiting ? undefined : duplicate ? "invalid" : result}>
+      <p ref={status} tabIndex={-1} role="status" id="key-status" data-result={waiting ? undefined : duplicate ? "invalid" : result}>
         {stale && duplicate && "当前组合已变。"}{message}
       </p>
       <div className="tray-actions">
-        <button type="button" className="tray-action" disabled={waiting || !dirty}
-          onClick={() => change(active ?? ["", "", ""])}>取消更改</button>
-        <button type="button" className="tray-action" disabled={waiting || !dirty || (duplicate && !stale)}
-          onClick={save}>{stale ? "核对草稿" : "保存并启用"}</button>
+        <button type="button" className="tray-action" disabled={locked || !dirty}
+          onClick={() => { status.current?.focus(); change(current, state); }}>取消更改</button>
+        <button type="button" className="tray-action" disabled={locked || !dirty || (!stale && (incomplete || duplicate))}
+          onClick={() => { status.current?.focus(); save(); }}>{stale ? "核对草稿" : trial === "off" ? "保存更改" : "保存并启用"}</button>
       </div>
     </div>
   </section>;

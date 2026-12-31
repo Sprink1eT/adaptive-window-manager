@@ -3,35 +3,13 @@ import { invoke } from "@tauri-apps/api/core";
 import { afterEach, expect, it, vi } from "vitest";
 import { TrayStatus } from "./TrayStatus";
 import { TauriIpcClient, type HotkeyOutcome, type TrayKeys, type TrayPolicy, type TrayRecent } from "./ipc/real";
-import { read, write } from "./ipc/fixtures/smart-tray-hotkeys-v1.json";
+import { read } from "./ipc/fixtures/smart-tray-hotkeys-v1.json";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.clearAllMocks(); });
 
-it("只展示实际生效的规范组合，按固定顺序整体提交并核对回执", async () => {
-  const client = new TauriIpcClient();
-  for (const { request, response } of read.cases) {
-    vi.mocked(invoke).mockResolvedValueOnce(response);
-    await expect(client.readTrayHotkeys()).resolves.toEqual(response);
-    expect(invoke).toHaveBeenLastCalledWith(read.command, { request });
-  }
-  for (const invalid of read.invalid_responses) {
-    vi.mocked(invoke).mockResolvedValueOnce(invalid);
-    await expect(client.readTrayHotkeys()).rejects.toBeTruthy();
-  }
-  for (const { request, response } of write.cases) {
-    vi.mocked(invoke).mockResolvedValueOnce(response);
-    await expect(client.setTrayHotkeys({ ...request, bindings: request.bindings as TrayKeys })).resolves.toBe(response.outcome);
-    expect(invoke).toHaveBeenLastCalledWith(write.command, { request });
-  }
-  for (const invalid of write.invalid_responses) {
-    vi.mocked(invoke).mockResolvedValueOnce(invalid);
-    await expect(client.setTrayHotkeys({ bindings: numbers, revision: 1 })).rejects.toBeTruthy();
-  }
-});
-
-const numbers = read.cases[0].response.active as TrayKeys;
-const letters = read.cases[1].response.active as TrayKeys;
+const numbers = read.cases[0].response.active as [string, string, string];
+const letters = read.cases[1].response.active as [string, string, string];
 const manual: TrayPolicy = { mode: "manual", memory: "off" };
 const adjusted = { outcome: "adjusted", recheckOriginal: true } as const;
 
@@ -48,7 +26,7 @@ function setup(active: TrayKeys | null = numbers, policy: TrayPolicy = { mode: "
   vi.spyOn(client, "readTrayPolicy").mockResolvedValue(policy);
   const resume = vi.spyOn(client, "setTrayPaused").mockResolvedValue("settled");
   const recent = vi.spyOn(client, "readTrayRecent").mockResolvedValue(initial);
-  const get = vi.spyOn(client, "readTrayHotkeys").mockResolvedValue({ active, revision: 1 });
+  const get = vi.spyOn(client, "readTrayHotkeys").mockResolvedValue({ active, revision: 1, problem: active ? null : "invalid" });
   const save = vi.spyOn(client, "setTrayHotkeys").mockResolvedValue("rejected");
   render(<TrayStatus client={client}/>);
   return { client, get, save, resume, recent, invalidate: () => act(async () => refresh()), disconnect: () => act(() => disconnect()) };
@@ -56,6 +34,61 @@ function setup(active: TrayKeys | null = numbers, policy: TrayPolicy = { mode: "
 
 const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
 const trial = () => screen.getByRole<HTMLInputElement>("textbox", { name: "试调当前窗" });
+
+it("单独适配显示当前添加键，失效、旧回复和断连均不保留旧组合", async () => {
+  const { client, get, invalidate, disconnect, save, resume } = setup(letters, { mode: "global", memory: "active" });
+  vi.spyOn(client, "readTrayExceptionActions").mockResolvedValue(null);
+  await screen.findByText("已开启，等待新窗口");
+  expect(get).not.toHaveBeenCalled();
+  click("自动适配");
+  expect(get).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText("添加或管理应用"));
+  await screen.findByText(letters[1]);
+  expect(screen.getByText(/全局适配无需逐个添加/)).toBeTruthy();
+  expect(screen.getByText(/确认后.*替换.*规则/)).toBeTruthy();
+  let late!: () => void;
+  get.mockImplementationOnce(() => new Promise(resolve => {
+    late = () => resolve({ active: letters, revision: 1, problem: null });
+  }));
+  await invalidate();
+  expect(screen.queryByText(letters[1])).toBeNull();
+  get.mockResolvedValueOnce(null);
+  await invalidate();
+  await act(async () => late());
+  expect(screen.queryByText(letters[1])).toBeNull();
+  expect(screen.getByText(/进入「应用管理」/)).toBeTruthy();
+  await invalidate();
+  await screen.findByText(letters[1]);
+  disconnect();
+  expect(screen.queryByText(letters[1])).toBeNull();
+  expect(save).not.toHaveBeenCalled();
+  expect(resume).not.toHaveBeenCalled();
+  expect(invoke).not.toHaveBeenCalled();
+});
+
+it("指定应用缺键可进设置且保留暂停入口", async () => {
+  const { client, resume, get } = setup(null, { mode: "listed", memory: "off" });
+  vi.spyOn(client, "readTrayExceptionActions").mockResolvedValue(null);
+  await screen.findByText("仅适配指定应用");
+  click("自动适配");
+  await screen.findByText("设置快捷键");
+  expect(screen.getByText("暂停自动适配")).toBeTruthy();
+  click("设置快捷键");
+  await screen.findByText("尚无生效的快捷键。");
+  expect(resume).not.toHaveBeenCalled();
+  expect(get).toHaveBeenCalledTimes(2);
+});
+
+it("暂停时只提示当前添加键和生效条件，不触发恢复或重复查询", async () => {
+  const { get, client, resume } = setup();
+  vi.spyOn(client, "readTrayExceptionActions").mockResolvedValue(null);
+  await screen.findByText("自动适配已暂停");
+  click("自动适配");
+  await screen.findByText(numbers[1]);
+  expect(screen.getByText(/恢复自动适配后才生效/)).toBeTruthy();
+  expect(get).toHaveBeenCalledTimes(1);
+  expect(resume).not.toHaveBeenCalled();
+});
 
 it("手动首页只显示已生效的试调与撤销键，换页时不带回草稿，保存后重新核对", async () => {
   const { get, save } = setup(numbers, manual);
@@ -74,7 +107,7 @@ it("手动首页只显示已生效的试调与撤销键，换页时不带回草�
   click("快捷键");
   await screen.findByText("更改尚未保存。");
   save.mockResolvedValueOnce("settled");
-  get.mockResolvedValue({ active: ["Alt+Shift+,", numbers[1], numbers[2]], revision: 2 });
+  get.mockResolvedValue({ active: ["Alt+Shift+,", numbers[1], numbers[2]], revision: 2, problem: null });
   click("保存并启用");
   await screen.findByText("已保存并启用。");
   click("首页");
@@ -89,7 +122,7 @@ it("手动首页失效即撤下组合，迟到或失败不能恢复，缺键可�
   await screen.findByText(numbers[0]);
   let finish!: () => void;
   get.mockImplementationOnce(() => new Promise(resolve => {
-    finish = () => resolve({ active: numbers, revision: 1 });
+    finish = () => resolve({ active: numbers, revision: 1, problem: null });
   }));
   await invalidate();
   expect(screen.queryByText(numbers[0])).toBeNull();
@@ -98,11 +131,11 @@ it("手动首页失效即撤下组合，迟到或失败不能恢复，缺键可�
   await act(async () => finish());
   expect(screen.queryByText("试调当前窗")).toBeNull();
   expect(screen.queryByText("设置快捷键")).toBeNull();
-  get.mockResolvedValueOnce({ active: null, revision: 2 });
+  get.mockResolvedValueOnce({ active: null, revision: 2, problem: "invalid" });
   await invalidate();
   expect(screen.getByText("设置快捷键")).toBeTruthy();
   expect(screen.queryByText("撤销本窗")).toBeNull();
-  get.mockResolvedValueOnce({ active: letters, revision: 3 });
+  get.mockResolvedValueOnce({ active: letters, revision: 3, problem: null });
   await invalidate();
   expect(screen.getByText(letters[2])).toBeTruthy();
   disconnect();
@@ -131,7 +164,7 @@ it("暂停中也可填预设和取消，冲突后保留输入，通知先到不�
   save.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
   click("保存并启用");
   expect(screen.queryByText("还原")).toBeNull();
-  get.mockResolvedValue({ active: letters, revision: 2 });
+  get.mockResolvedValue({ active: letters, revision: 2, problem: null });
   await invalidate();
   click("保存并启用");
   expect(save).toHaveBeenCalledTimes(2);
@@ -175,7 +208,7 @@ it("失效时撤下还原操作，重新核对后只用最新生效值", async (
   expect(screen.getByText("还原")).toBeTruthy();
   let finish!: () => void;
   get.mockImplementationOnce(() => new Promise(resolve => {
-    finish = () => resolve({ active: letters, revision: 2 });
+    finish = () => resolve({ active: letters, revision: 2, problem: null });
   }));
   await invalidate();
   expect(screen.queryByText("还原")).toBeNull();
@@ -199,10 +232,11 @@ it("启动时无生效组合，从首页换键后仍须手动恢复长期适配"
   click("设置快捷键");
   await screen.findByText("尚无生效的快捷键。");
   click("字母区");
+  fireEvent.change(screen.getByRole("combobox", { name: "试调快捷键" }), { target: { value: "on" } });
   expect(screen.queryByText("还原")).toBeNull();
   expect(save).not.toHaveBeenCalled();
   save.mockResolvedValueOnce("settled");
-  get.mockResolvedValue({ active: letters, revision: 2 });
+  get.mockResolvedValue({ active: letters, revision: 2, problem: null });
   click("保存并启用");
   await screen.findByText("已保存并启用。");
   click("首页");
@@ -217,11 +251,11 @@ it("首页只认本轮有效的空组合，失效、读取失败和迟到响应�
   await screen.findByText("设置快捷键");
   let finish!: () => void;
   get.mockImplementationOnce(() => new Promise(resolve => {
-    finish = () => resolve({ active: null, revision: 1 });
+    finish = () => resolve({ active: null, revision: 1, problem: "invalid" });
   }));
   await invalidate();
   expect(screen.queryByText("设置快捷键")).toBeNull();
-  get.mockResolvedValueOnce({ active: null, revision: null });
+  get.mockResolvedValueOnce({ active: null, revision: null, problem: "unavailable" });
   await invalidate();
   await act(async () => finish());
   expect(screen.queryByText("设置快捷键")).toBeNull();
@@ -235,7 +269,7 @@ it("原生端已改时不能用旧草稿覆盖，明确缺写命令才回到原�
   click("快捷键");
   await screen.findByText("当前组合已生效。");
   fireEvent.change(trial(), { target: { value: "Ctrl+Alt+Z" } });
-  get.mockResolvedValue({ active: letters, revision: 2 });
+  get.mockResolvedValue({ active: letters, revision: 2, problem: null });
   await invalidate();
   expect(trial().value).toBe("Ctrl+Alt+Z");
   click("核对草稿");
@@ -261,7 +295,7 @@ it.each(["manual", "global"] as const)("%s 保存时切页并隐藏，读回规�
   click("首页");
   const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
   fireEvent(document, new Event("visibilitychange"));
-  get.mockResolvedValue({ active: ["Ctrl+Alt+Z", numbers[1], numbers[2]], revision: 2 });
+  get.mockResolvedValue({ active: ["Ctrl+Alt+Z", numbers[1], numbers[2]], revision: 2, problem: null });
   await act(async () => finish("restart_required"));
   hidden.mockReturnValue(false);
   await act(async () => { fireEvent(document, new Event("visibilitychange")); });
@@ -275,13 +309,53 @@ it.each(["manual", "global"] as const)("%s 保存时切页并隐藏，读回规�
   expect(trial().value).toBe("alt+Ctrl+Z");
 });
 
+it("已调整但缺核对入口时仅说明本页限制，不读取撤销键", async () => {
+  const { get } = setup(numbers, { mode: "global", memory: "active" }, { ...adjusted, recheckOriginal: false });
+  await screen.findByText("已调整窗口");
+  expect(screen.getByText("暂时无法从本页撤销。")).toBeTruthy();
+  expect(screen.queryByText("核对并撤销…")).toBeNull();
+  expect(get).not.toHaveBeenCalled();
+});
+
+it("核对入口失效时只接住该按钮上的焦点", async () => {
+  const { recent, invalidate } = setup(numbers, { mode: "global", memory: "active" }, adjusted);
+  (await screen.findByText("核对并撤销…")).focus();
+  recent.mockResolvedValueOnce({ ...adjusted, recheckOriginal: false });
+  await invalidate();
+  expect(document.activeElement).toBe(screen.getByRole("main"));
+  await invalidate();
+  await screen.findByText("核对并撤销…");
+  const other = screen.getByRole("button", { name: "快捷键" });
+  other.focus();
+  recent.mockResolvedValueOnce({ ...adjusted, recheckOriginal: false });
+  await invalidate();
+  expect(document.activeElement).toBe(other);
+});
+
+it("只读状态保留新读回的未调原因，不引导试调或撤销", async () => {
+  const { resume, recent, invalidate, get } = setup(numbers, { mode: "global", memory: "off" },
+    { outcome: "unchanged", recheckOriginal: false, reason: "below_minimum" });
+  resume.mockRejectedValueOnce(new Error());
+  await screen.findByText("如何试调");
+  click("暂停自动适配");
+  await screen.findByText("重新连接");
+  await screen.findByText("未调整窗口");
+  expect(screen.getByText("建议尺寸低于应用允许的最小尺寸。")).toBeTruthy();
+  expect(screen.queryByText("如何试调")).toBeNull();
+  recent.mockResolvedValueOnce(adjusted);
+  await invalidate();
+  expect(screen.getByText("暂时无法从本页撤销。")).toBeTruthy();
+  expect(get).not.toHaveBeenCalled();
+});
+
 it("可核对原窗时只读一次生效的撤销键，草稿不替代它，撤销或不需调整后不再查询", async () => {
-  const custom = read.cases[2].response.active as TrayKeys;
+  const custom = read.cases[2].response.active as [string, string, string];
   const { get, save, recent, invalidate } = setup(custom, { mode: "global", memory: "active" }, adjusted);
   const key = await screen.findByText(custom[2]);
+  expect(screen.getByText("请在系统菜单中核对并确认应用。")).toBeTruthy();
   expect(key.tagName).toBe("KBD");
   expect(key.closest("details")).toBeNull();
-  expect(screen.getByText(/先切回原窗口/)).toBeTruthy();
+  expect(screen.getByText(/也可先切回原窗口/)).toBeTruthy();
   expect(screen.getByRole("button", { name: "核对并撤销…" })).toBeTruthy();
   expect(screen.queryByText(custom[0])).toBeNull();
   expect(get).toHaveBeenCalledTimes(1);
@@ -306,12 +380,12 @@ it("切页后丢弃迟到的撤销键，冲突或读取失败不猜组合，断�
   await screen.findByText(numbers[2]);
   let finish!: () => void;
   get.mockImplementationOnce(() => new Promise(resolve => {
-    finish = () => resolve({ active: numbers, revision: 1 });
+    finish = () => resolve({ active: numbers, revision: 1, problem: null });
   }));
   await invalidate();
   expect(screen.queryByText(numbers[2])).toBeNull();
   click("设置");
-  get.mockResolvedValueOnce({ active: null, revision: 2 });
+  get.mockResolvedValueOnce({ active: null, revision: 2, problem: "invalid" });
   click("首页");
   await screen.findByText(/「撤销本窗」未启用/);
   await act(async () => finish());
@@ -341,7 +415,7 @@ it("草稿中两项或三项等价时指出重复操作，更正后才提交，�
   fireEvent.change(fields[2], { target: { value: numbers[0] } });
   expect(screen.getByText(/试调当前窗、添加应用、撤销本窗的组合重复/)).toBeTruthy();
   click("保存并启用");
-  get.mockResolvedValue({ active: numbers, revision: 2 });
+  get.mockResolvedValue({ active: numbers, revision: 2, problem: null });
   await invalidate();
   await screen.findByText(/当前组合已变。.*组合重复/);
   click("核对草稿");
@@ -373,6 +447,7 @@ it("不把缺键、重复修饰键、未知写法和不同主键误判成草稿�
     expect(screen.queryByText(/组合重复/)).toBeNull();
   }
   click("数字行");
+  fireEvent.change(screen.getByRole("combobox", { name: "试调快捷键" }), { target: { value: "on" } });
   fireEvent.change(trial(), { target: { value: "Ctrl+Shift+8" } });
   click("保存并启用");
   expect(save).toHaveBeenCalledWith({ bindings: ["Ctrl+Shift+8", numbers[1], numbers[2]], revision: 1 });
@@ -479,7 +554,7 @@ it("新评估和断线收起说明，迟到、缺键或失败不冒充当前组�
   await screen.findByText("未调整窗口");
   let finish!: () => void;
   get.mockImplementationOnce(() => new Promise(resolve => {
-    finish = () => resolve({ active: numbers, revision: 1 });
+    finish = () => resolve({ active: numbers, revision: 1, problem: null });
   }));
   click("如何试调");
   await invalidate();

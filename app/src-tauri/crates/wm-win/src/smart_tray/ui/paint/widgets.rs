@@ -144,7 +144,7 @@ impl Page {
             return self.navigation(id, &title, pressed, hover, focus(hwnd));
         }
         let motion = motion::frame(id).filter(|_| enabled && !p.high);
-        let check = matches!(id, LESS_RESIZE | CHECK_MINIMUM);
+        let check = matches!(id, LESS_RESIZE | CHECK_MINIMUM | key_page::DISABLE);
         let preset = matches!(id, key_page::NUMBERS | key_page::LETTERS);
         let primary =
             matches!(id, ADD | groups::SWITCH | key_page::SAVE) || (id == ALL && !BROAD.get());
