@@ -57,9 +57,9 @@ fn present(
     Ok(window.is_visible()? || window.is_minimized()?)
 }
 
-fn serve(handle: AppHandle, publisher: wm_win::tray_session::Publisher) {
+fn serve(login: bool, handle: AppHandle, publisher: wm_win::tray_session::Publisher) {
     let opening = Arc::new(Mutex::new(()));
-    wm_win::smart_tray::run_with_status(publisher, move || {
+    wm_win::smart_tray::run_with_status(publisher, login, move || {
         // WebView2 创建不能阻塞 Tauri 同步事件处理或托盘消息泵。
         let intent = PageActivation::capture();
         let handle = handle.clone();
@@ -75,15 +75,20 @@ fn serve(handle: AppHandle, publisher: wm_win::tray_session::Publisher) {
     });
 }
 
-pub(super) fn run() {
+pub(super) fn run(login: bool) {
+    let standalone = || {
+        if !login {
+            wm_win::smart_tray::run();
+        }
+    };
     // 在 Tauri 建立任何原生窗口前设置进程 DPI。原生 UI 仍会自行回读核验。
     if !super::verify_pm_v2_at_startup().is_pm_v2_verified() {
-        return wm_win::smart_tray::run();
+        return standalone();
     }
     // 缺失 WebView2 时直接使用独立原生入口，避免创建用户无法打开的空管理窗。
     if tauri::webview_version().is_err() {
         append_log("smart tray webview unavailable");
-        return wm_win::smart_tray::run();
+        return standalone();
     }
     // tauri.conf.json 的 main.create=false，由原生线程取得单实例锁后再请求首页。
     let read: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
@@ -105,7 +110,7 @@ pub(super) fn run() {
         .build(tauri::generate_context!())
     else {
         append_log("smart tray host unavailable");
-        return wm_win::smart_tray::run();
+        return standalone();
     };
     let publisher = ipc::smart_tray::prepare_session(&app);
     let handle = app.handle().clone();
@@ -114,14 +119,14 @@ pub(super) fn run() {
         .spawn(move || {
             // 启动失败或异常返回也不能留下没有托盘、没有窗口的空进程。
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                serve(handle.clone(), publisher)
+                serve(login, handle.clone(), publisher)
             }));
             handle.exit(i32::from(result.is_err()));
         })
         .is_err()
     {
         drop(app);
-        return wm_win::smart_tray::run();
+        return standalone();
     }
     app.run(|_, event| {
         // 允许关闭并销毁最后一个 WebView，只拦截随之发生的自动退出。

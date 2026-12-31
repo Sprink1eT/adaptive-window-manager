@@ -13,9 +13,13 @@ thread_local! {
 }
 
 /// 回调只在菜单所属的原生 UI 线程上注册和触发，独立入口没有管理页。
-pub fn run_with_status(publisher: crate::tray_session::Publisher, show: impl Fn() + 'static) {
+pub fn run_with_status(
+    publisher: crate::tray_session::Publisher,
+    login: bool,
+    show: impl Fn() + 'static,
+) {
     STATUS_PAGE.replace(Some(Box::new(show)));
-    super::run_with_session(Some(publisher));
+    super::launch(Some(publisher), login);
     STATUS_PAGE.take();
 }
 

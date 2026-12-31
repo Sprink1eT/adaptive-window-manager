@@ -36,6 +36,8 @@ pub enum Trial {
 pub type Row = super::menu::Row<ObservedWindow>;
 
 pub enum Notice {
+    Loaded,
+    LoginChanged,
     Menu(Instant, u64, Vec<Exception>, Option<Offer>),
     TrayUndo(&'static str),
     ManagementUndo(crate::tray_session::control::Request, Offer),
@@ -154,6 +156,7 @@ impl Controller {
                     accepted: 0,
                 };
                 state.load_permissions(hotkeys);
+                (state.notify)(Notice::Loaded);
                 while let Ok(event) = rx.recv() {
                     if matches!(event, Message::Stop) {
                         break;

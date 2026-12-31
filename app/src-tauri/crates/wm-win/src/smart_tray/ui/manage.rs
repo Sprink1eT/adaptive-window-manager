@@ -82,7 +82,7 @@ fn validate(request: &Request) -> Result<(), &'static str> {
 
 unsafe fn confirm(hwnd: HWND, request: &mut Request) -> Result<(), &'static str> {
     validate(request)?;
-    if request.action.needs_confirmation() {
+    if request.action.needs_confirmation() || matches!(request.action, Action::Login(..)) {
         let broad = BROAD.get();
         // 独立隐藏所有者仅用于定位本次弹窗。主面板在等待期间仍可撤权。
         // 以点击处所在屏为锚点。托盘和快捷键可召回这一扇确认框。
@@ -105,7 +105,15 @@ unsafe fn confirm(hwnd: HWND, request: &mut Request) -> Result<(), &'static str>
         .map_err(|_| "unavailable")?;
         PROMPT.replace(Some((owner, request.page())));
         let answer = validate(request).and_then(|_| {
-            if request.action == Action::Remember {
+            if let Action::Login(enabled, _) = request.action {
+                request.before_login_confirmation(generation().ok_or("unavailable")?)?;
+                let prompt = if enabled {
+                    "开启「登录 Windows 时启动适窗」？登录后适窗会在托盘运行，保持现有适配授权不变。"
+                } else {
+                    "关闭「登录 Windows 时启动适窗」？本次运行会继续，适配授权保持不变。"
+                };
+                modal::confirm(hwnd, Some(owner), prompt)
+            } else if request.action == Action::Remember {
                 modal::remember_question(hwnd, owner)
             } else if request.action == Action::Grant {
                 modal::global_question(hwnd, Some(owner))
@@ -123,7 +131,11 @@ unsafe fn confirm(hwnd: HWND, request: &mut Request) -> Result<(), &'static str>
         if !answer {
             return Err("cancelled");
         }
-        request.confirmed_scope = Some(broad);
+        if matches!(request.action, Action::Login(..)) {
+            request.confirm_login()?;
+        } else {
+            request.confirmed_scope = Some(broad);
+        }
     }
     Ok(())
 }

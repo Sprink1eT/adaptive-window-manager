@@ -45,7 +45,7 @@ pub unsafe fn show(hwnd: HWND) {
     let _ = SetForegroundWindow(hwnd);
 }
 
-pub unsafe fn install(hwnd: HWND) {
+pub unsafe fn install(hwnd: HWND, show_failure: bool) {
     RESTART.set(RegisterWindowMessageW(w!("TaskbarCreated")));
     PRESENT.set(false);
     if let Some(icon) = icon() {
@@ -69,7 +69,7 @@ pub unsafe fn install(hwnd: HWND) {
         PRESENT.set(Shell_NotifyIconW(NIM_ADD, &data).as_bool());
         let _ = DestroyIcon(icon);
     }
-    if !ready() {
+    if show_failure && !ready() {
         show(hwnd);
     }
 }

@@ -3,7 +3,12 @@ use super::*;
 use windows::core::PCWSTR;
 
 thread_local! {
+    static STOPPED: Cell<bool> = const { Cell::new(false) };
     static WINDOW: Cell<Option<HWND>> = const { Cell::new(None) };
+}
+
+pub(super) fn stopped() {
+    STOPPED.set(true);
 }
 
 pub(super) fn destroyed() {
@@ -42,6 +47,7 @@ impl Drop for Guard {
 
 pub(super) unsafe fn open(
     publisher: Option<crate::tray_session::Publisher>,
+    login: bool,
 ) -> Result<(), &'static str> {
     let failed = "无法打开智能适配面板。";
     // 管理宿主已在 Tauri 初始化前设定进程 DPI，此处只核验新线程。
@@ -56,6 +62,10 @@ pub(super) unsafe fn open(
     let _only = SingleInstanceGuard::acquire()
         .map_err(|_| failed)?
         .ok_or("适窗已在运行，请从系统托盘打开或退出其他版本。")?;
+    if login && (!popup::hosted() || !crate::tray_session::control::login::enabled()) {
+        return Err(failed);
+    }
+    STOPPED.set(false);
     let instance = HINSTANCE(GetModuleHandleW(None).map_err(|_| failed)?.0);
     let wc = WNDCLASSW {
         hInstance: instance,
@@ -77,6 +87,14 @@ pub(super) unsafe fn open(
     WINDOW.set(Some(hwnd));
     let key_error = key_page::setup(hwnd, popup::hosted());
     refresh_buttons(hwnd);
+    // 登录必须先有可见的退出入口和可用的快捷键，才允许启动引擎。
+    if login && key_error.is_some() {
+        return Err(failed);
+    }
+    tray::install(hwnd, !login);
+    if login && !tray::ready() {
+        return Err(failed);
+    }
     let raw = hwnd.0 as usize;
     let (tx, rx) = mpsc::channel();
     RX.replace(Some(rx));
@@ -99,13 +117,14 @@ pub(super) unsafe fn open(
     guard.worker = Some(worker);
     let _connection = route.map(|route| manage::connect(route, &ctrl, raw));
     CONTROL.replace(Some(ctrl));
-    tray::install(hwnd);
     tray_button(hwnd);
     // 锁、路由和托盘就绪后才请求首页。原生顶层窗从创建起就不可见，不先显示再隐藏。
-    if menu::start_on_home(popup::hosted(), tray::ready(), key_error) {
-        popup::open(hwnd);
-    } else {
-        let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
+    if !login {
+        if menu::start_on_home(popup::hosted(), tray::ready(), key_error) {
+            popup::open(hwnd);
+        } else {
+            let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
+        }
     }
     let mut msg = MSG::default();
     loop {
@@ -120,7 +139,7 @@ pub(super) unsafe fn open(
         }
     }
     // 用户确认强制退出时保留既有行为，不等可能卡住的引擎。
-    if WINDOW.get().is_none() {
+    if WINDOW.get().is_none() && !STOPPED.get() {
         guard.worker.take();
     }
     Ok(())

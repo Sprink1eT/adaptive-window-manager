@@ -83,6 +83,7 @@ thread_local! {
     static BROAD:Cell<bool>=const{Cell::new(false)};
     static SHOWN:Cell<u64>=const{Cell::new(0)};
     static ACTIVE:Cell<bool>=const{Cell::new(false)};
+    static SILENT:Cell<bool>=const{Cell::new(false)};
     static STOPPING:Cell<bool>=const{Cell::new(false)};
     static ORIGIN:Cell<usize>=const{Cell::new(0)};
     static REQUEST:Cell<bool>=const{Cell::new(false)};
@@ -93,7 +94,15 @@ pub fn run() {
 }
 
 pub fn run_with_session(publisher: Option<crate::tray_session::Publisher>) {
-    if let Err(reason) = unsafe { session::open(publisher) } {
+    launch(publisher, false);
+}
+
+fn launch(publisher: Option<crate::tray_session::Publisher>, login: bool) {
+    SILENT.set(login);
+    if let Err(reason) = unsafe { session::open(publisher, login) } {
+        if login {
+            return;
+        }
         // 启动失败时面板和快捷键可能已经存在，错误框仍会派发消息。
         STOPPING.set(true);
         unsafe {
@@ -219,7 +228,9 @@ unsafe fn drain_notices(hwnd: HWND) {
 
 unsafe fn update(hwnd: HWND, event: Notice) {
     match event {
+        Notice::Loaded => SILENT.set(false),
         Notice::Stopped => {
+            session::stopped();
             let _ = DestroyWindow(hwnd);
         }
         _ if STOPPING.get() => {}
@@ -274,7 +285,7 @@ unsafe fn update(hwnd: HWND, event: Notice) {
                 },
             );
         }
-        Notice::HintWithdrawn => {}
+        Notice::HintWithdrawn | Notice::LoginChanged => {}
         Notice::Automatic(latest) => recent(hwnd, latest.upgrade().as_deref()),
         Notice::FitDone(result) => {
             REQUEST.set(false);
@@ -294,6 +305,12 @@ unsafe fn update(hwnd: HWND, event: Notice) {
         }
         Notice::Problem(reason) => {
             text(hwnd, STATUS, reason);
+            if SILENT.get() {
+                STOPPING.set(true);
+                manage::disconnect();
+                send(Controller::stop);
+                return;
+            }
             let hidden = !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool();
             if hidden || REQUEST.get() || ROWS.with_borrow(Vec::is_empty) {
                 modal::problem(Some(hwnd), reason);
@@ -452,7 +469,12 @@ unsafe extern "system" fn proc(hwnd: HWND, event: u32, w: WPARAM, l: LPARAM) -> 
             _ => {}
         },
         e if tray::restart(e) && !STOPPING.get() => {
-            tray::install(hwnd);
+            tray::install(hwnd, !SILENT.get());
+            if !tray::ready() && SILENT.get() {
+                STOPPING.set(true);
+                manage::disconnect();
+                send(Controller::stop);
+            }
             tray_button(hwnd);
         }
         WM_HOTKEY if QUESTION.get() => manage::recall(false),
