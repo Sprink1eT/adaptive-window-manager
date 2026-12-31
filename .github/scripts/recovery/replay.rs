@@ -13,6 +13,7 @@ fn main() {
         let t: Vec<i32> = v[3..].iter().map(|s| s.parse().unwrap()).collect();
         assert!(t.iter().all(|n| n.unsigned_abs() <= 10_000_000));
         match v[1] {
+            "LIGHT" if expected.is_none() && t.len() == 3 => z.rail = t[1],
             "OBS" if expected.is_none() && t.len() == 6 => {
                 z.size = [t[0], t[1]];
                 z.limit = [t[2], t[3]];
@@ -135,6 +136,18 @@ mod tests {
         assert_eq!(z.plan()[0].target, 2);
         z.local[1] = 0;
         assert_eq!(z.plan()[0].route, 0);
+    }
+    #[test]
+    fn independent_bar_samples_both_sides() {
+        let mut z = base();
+        z.rail = 54;
+        let seq = z.schedule(z.plan());
+        assert!(
+            seq.contains(&[553, 300]) && seq.contains(&[554, 300]) && seq.contains(&[555, 300])
+        );
+        assert_eq!(seq[2], z.size);
+        z.rail = 401;
+        assert!(!z.schedule(z.plan()).contains(&[901, 300]))
     }
     #[test]
     fn all_targets_bounded() {

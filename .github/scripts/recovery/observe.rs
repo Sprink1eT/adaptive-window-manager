@@ -70,7 +70,7 @@ impl Ids {
     ) -> Result<Input> {
         let start = Instant::now();
         let epoch = unsafe { GetTickCount64() };
-        native::rails(t, s, limit, i)?;
+        let light = native::rails(t, s, limit, i)?;
         let native = native::read(t, s, Some(i))?;
         let bars = native.scrollbar(t, s.dpi);
         let primary = start.elapsed().as_micros();
@@ -83,6 +83,7 @@ impl Ids {
         let same = *self.local.get_or_insert(key) == key && native == native::read(t, s, None)?;
         let mut input = Input {
             size: s.size(),
+            rail: light[0] - s.size()[0],
             limit,
             incomplete: stable.cut || stable.skips > 0,
             ..Default::default()

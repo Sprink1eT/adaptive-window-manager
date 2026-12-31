@@ -88,6 +88,13 @@ user_pref("network.proxy.ssl_port",9);
             $canvas=[Drawing.Bitmap]::new(10*$n,6*$n)
             try { $canvas.Save($extra[0],[Drawing.Imaging.ImageFormat]::Bmp) } finally { $canvas.Dispose() }
         }
+        'forms' {
+            $oracle=$true
+            $exe="$root\split.exe"
+            & "$fw\csc.exe" /nologo /platform:x64 /target:winexe "/out:$exe" "/r:$fw\System.Windows.Forms.dll" "/r:$fw\System.Drawing.dll" "$PSScriptRoot\split.cs"
+            if ($LASTEXITCODE) { throw 'Reference build' }
+            $extra=@($w,$h,$test)
+        }
         'embed' {
             $oracle=$true
             $ide="$env:ProgramFiles\Microsoft Visual Studio\18\Enterprise\Common7\IDE"

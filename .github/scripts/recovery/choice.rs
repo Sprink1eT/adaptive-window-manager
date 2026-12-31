@@ -27,6 +27,7 @@ pub struct Input {
     pub incomplete: bool,
     pub items: Vec<Item>,
     pub local: Vec<i32>,
+    pub rail: i32,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Candidate {
@@ -257,6 +258,14 @@ impl Input {
         ] {
             if !steps.contains(&s) {
                 steps.push(s)
+            }
+        }
+        if self.rail > 0 && self.rail <= a - w {
+            let edge = w + self.rail;
+            for x in [edge - 1, edge, (edge + 1).min(a)] {
+                if !steps.contains(&[x, h]) {
+                    steps.push([x, h])
+                }
             }
         }
         steps.extend([[u, v], self.size]);
