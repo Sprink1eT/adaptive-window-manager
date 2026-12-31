@@ -331,10 +331,7 @@ impl<A: ObservationApi> ObservationCore<A> {
                     .identity
                     .is_some_and(|identity| identity != snapshot.identity) =>
             {
-                self.active.remove(&raw_hwnd(hwnd));
-                let mut events = vec![ObservationEvent::WindowDestroyed {
-                    window: tracked.observed(),
-                }];
+                let mut events = self.on_destroyed(hwnd);
                 events.extend(self.attempt_new_window(hwnd, now_ms, initial_input_tick, created));
                 events
             }
@@ -352,10 +349,13 @@ impl<A: ObservationApi> ObservationCore<A> {
                     ObservationSkipReason::InvalidWindow,
                 )]
             }
-            Err(_) => vec![skipped(
-                Some(tracked.observed()),
-                ObservationSkipReason::IdentityUnverifiable,
-            )],
+            Err(_) => {
+                // 可能漏收了旧实例的销毁。退役旧令牌，禁止靠重复 CREATE 追认。
+                let mut events = self.on_destroyed(hwnd);
+                self.unverified_slots.insert(raw_hwnd(hwnd));
+                events.push(skipped(None, ObservationSkipReason::IdentityUnverifiable));
+                events
+            }
         }
     }
 
