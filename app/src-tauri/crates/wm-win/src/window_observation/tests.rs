@@ -509,3 +509,60 @@ impl<A: ObservationApi> ObservationCore<A> {
         self.dispatch_timed(event, hwnd, object, child, stamp).0
     }
 }
+
+#[test]
+fn denied_first_read_cannot_be_retried_until_destroyed() {
+    for first in [None, Some(WinEventKind::Created), Some(WinEventKind::Shown)] {
+        let fake = Fake::new();
+        fake.defaults_for(H1, 10, 100, R1);
+        if first.is_none() {
+            fake.top.borrow_mut().push(H1);
+        }
+        fake.queue(H1, Err(SnapshotError::AccessDenied { api: "observation" }));
+        let mut core = core_with(fake);
+        core.seed_baseline();
+        if let Some(kind) = first {
+            let denied = core.handle_win_event(kind, H1);
+            assert_eq!(
+                skip_reason(&denied),
+                ObservationSkipReason::IdentityUnverifiable
+            );
+        }
+        for kind in [WinEventKind::Created, WinEventKind::Shown] {
+            assert_eq!(
+                skip_reason(&core.handle_win_event(kind, H1)),
+                ObservationSkipReason::ExistingAtStartup
+            );
+        }
+        core.handle_win_event(WinEventKind::Destroyed, H1);
+        core.api.defaults_for(H1, 20, 200, R2);
+        first_new(&core.handle_win_event(WinEventKind::Created, H1));
+    }
+}
+
+#[test]
+fn rejected_replacement_retires_old_token_and_blocks_late_create() {
+    let fake = Fake::new();
+    fake.defaults_for(H1, 10, 100, R1);
+    let mut core = core_with(fake);
+    let old = first_new(&core.handle_win_event(WinEventKind::Created, H1));
+    // 漏掉销毁，另一进程复用了句柄，第一次 CREATE 又因保护无法读取。
+    core.api.defaults_for(H1, 10, 999, R2);
+    core.api
+        .queue(H1, Err(SnapshotError::AccessDenied { api: "observation" }));
+    let events = core.handle_win_event(WinEventKind::Created, H1);
+    assert!(
+        matches!(events.first(), Some(ObservationEvent::WindowDestroyed {window}) if *window == old)
+    );
+    assert!(!core.mark_programmatic_write(&old));
+    for kind in [WinEventKind::Shown, WinEventKind::Created] {
+        assert_eq!(
+            skip_reason(&core.handle_win_event(kind, H1)),
+            ObservationSkipReason::ExistingAtStartup
+        );
+    }
+    core.handle_win_event(WinEventKind::Destroyed, H1);
+    core.api.defaults_for(H1, 11, 1000, R1);
+    let fresh = first_new(&core.handle_win_event(WinEventKind::Created, H1));
+    assert_ne!(fresh, old);
+}

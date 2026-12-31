@@ -23,6 +23,7 @@ mod gate;
 mod launch;
 mod manual_sample;
 mod native;
+pub(crate) use native::observed_snapshot;
 mod preference_session;
 mod runtime;
 #[cfg(test)]
@@ -204,7 +205,8 @@ pub fn probe_window_gate(
         ..ObservationConfig::default()
     };
     let typing_idle_ms = config.typing_idle_ms;
-    let core = ObservationCore::new(config, native::NativeObservationApi);
+    let api = native::NativeObservationApi::for_config(&config);
+    let core = ObservationCore::new(config, api);
     let attempt = core.try_build_gate(hwnd, Some(identity), false);
     let interaction_signals = attempt.interaction_signals;
     match attempt.result {

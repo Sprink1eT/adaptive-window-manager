@@ -40,7 +40,7 @@ impl Reader for Windows {
         }
         let class = class_name(hwnd);
         let process = query_window_process_name(hwnd, id);
-        let api = NativeObservationApi;
+        let api = NativeObservationApi::default();
         let protected = candidate(
             id.pid(),
             class.as_deref(),

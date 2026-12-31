@@ -412,7 +412,8 @@ pub(super) fn run_worker(
         let _ = ready.send(Err(code));
         return;
     }
-    let mut core = ObservationCore::new(config, NativeObservationApi);
+    let api = NativeObservationApi::for_config(&config);
+    let mut core = ObservationCore::new(config, api);
     // 钩子已生效而泵未开始：种子期间系统排队的 CREATE 会在泵启动后被判为已有窗。
     core.seed_baseline();
     WORKER.with(|state| {
