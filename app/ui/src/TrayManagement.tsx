@@ -174,7 +174,7 @@ function Recent({ client, policy, undo, hotkeys }: PageSource & { hotkeys: Hotke
   if (!policy) return <RecentCard result="pending"/>;
   if (policy.mode === "unavailable") return <RecentCard result="unavailable"/>;
   if (policy.memory === "legacy") return <RecentCard result="legacy"/>;
-  const button = undo && <button ref={keepRecentFocus} type="button" className="tray-action" disabled={undo.busy} aria-disabled={undo.busy}
+  const button = undo && <button ref={keepActionFocus} type="button" className="tray-action" disabled={undo.busy} aria-disabled={undo.busy}
     onClick={() => undo.open((policy, message) => announce({ policy, message }))}>核对并撤销…</button>;
   return <RecentRead client={client} policy={policy} button={button} hotkeys={hotkeys}
     notice={notice?.policy === policy && !undo?.busy ? notice.message : ""}/>;
@@ -208,8 +208,8 @@ function RecentRead({ client, policy, button, hotkeys, notice }:
 
 type TrialInfo = { hotkeys?: HotkeyPage; reason: TrayRecent["reason"] };
 
-// 评估失效时，只有正在使用这个入口的键盘用户需要焦点落点。
-function keepRecentFocus(button: HTMLButtonElement | null) {
+// 入口消失时，只有正在使用这个入口的键盘用户需要焦点落点。
+function keepActionFocus(button: HTMLButtonElement | null) {
   if (!button) return;
   return () => {
     if (!document.hidden && document.activeElement === button) {
@@ -224,7 +224,7 @@ function UnchangedCard({ hotkeys, reason }: TrialInfo) {
     : reason === "below_minimum" ? "建议尺寸低于应用允许的最小尺寸。"
     : undefined;
   return <RecentCard result="unchanged" detail={detail}
-    button={hotkeys && <button ref={keepRecentFocus} type="button" className="tray-action" aria-expanded={expanded}
+    button={hotkeys && <button ref={keepActionFocus} type="button" className="tray-action" aria-expanded={expanded}
       onClick={() => setExpanded(!expanded)}>{expanded ? "收起说明" : "如何试调"}</button>}
     shortcut={hotkeys && expanded && <TrialHelp hotkeys={hotkeys}/>}/>;
 }
@@ -261,6 +261,7 @@ function RecentCard({ result, recheck, button, shortcut, notice, detail }:
 interface ManagementProps {
   hotkeys: HotkeyPage;
   source: PageSource;
+  rules: { missing: boolean; open(receive: (policy: object, message: string) => void): void };
   login: { locked: boolean; change(target: LoginTarget, receive: (policy: object, message: string) => void): void };
   groups: { disabled: boolean; missing: boolean; notice: string; change(target: GroupTarget): void };
   mode: TrayMode | "pending";
@@ -273,12 +274,14 @@ interface ManagementProps {
   actions: Record<"status" | "global" | "memory" | "exceptions" | "exclusions", ReactNode>;
 }
 
-type ApplicationProps = Pick<ManagementProps, "mode" | "hotkeys"> & {
+type ApplicationProps = Pick<ManagementProps, "mode" | "hotkeys" | "rules"> & {
   keys: TrayKeys | null | undefined;
   openKeys(): void;
 };
 
-function ApplicationGuide({ mode, hotkeys, keys, openKeys }: ApplicationProps) {
+function ApplicationGuide({ mode, hotkeys, keys, openKeys, rules }: ApplicationProps) {
+  const [answer, setAnswer] = useState<{ policy: object; message: string }>();
+  const [collapsed, collapse] = useState(false);
   // 全局用户按需展开，指定应用直接展示。两者都不改变暂停和撤权入口。
   const [expanded, setExpanded] = useState(false);
   const working = mode === "listed" || mode === "global";
@@ -295,22 +298,38 @@ function ApplicationGuide({ mode, hotkeys, keys, openKeys }: ApplicationProps) {
       </> : "可在「快捷键」页核对「添加应用」组合。"}
   </div>;
   const available = !hotkeys.readOnly && hotkeys.policy?.memory !== "legacy" && mode !== "unavailable";
+  const canManage = available && mode !== "manual";
+  const helpOnly = canManage && rules.missing;
+  const showSteps = helpOnly && !collapsed;
+  const steps = panelPath + "进入「应用管理」，选中应用，再点「停用所选」「启用所选」或「移除」。";
+  const message = answer?.policy === hotkeys.policy && !hotkeys.disabled ? answer?.message : "";
   return <section>
     <h2>单独适配（可选）</h2>
     <div className="tray-sheet tray-fit-scope">
-      <Row icon="panel" name="为应用单独授权" detail={mode === "pending" ? "正在核对…"
-        : available ? `${optional}确认后替换原有规则，只影响新窗口。` : "暂时无法核对，请在原生面板管理。"}/>
+      <Row icon="panel" name="单独授权" detail={mode === "pending" ? "正在核对…"
+        : available ? `${optional}添加时确认后替换原有规则，只影响新窗口。` : "暂时无法核对，请在原生面板管理。"}>
+        {canManage && <button ref={keepActionFocus} type="button" className="tray-action"
+          aria-disabled={hotkeys.disabled} aria-expanded={rules.missing ? showSteps : undefined}
+          onClick={() => {
+            if (hotkeys.disabled) return;
+            if (rules.missing) collapse(!collapsed);
+            else rules.open((policy, message) => setAnswer({ policy, message }));
+          }}>{rules.missing ? (showSteps ? "收起管理步骤" : "查看管理步骤") : "管理单独适配"}</button>}
+      </Row>
+      {showSteps ? <div role="status" className="tray-trial-help">{steps}</div>
+        : message && <div role="status" className="tray-trial-help">{message}</div>}
       {available && mode !== "global" && mode !== "pending" && guide}
-      <details onToggle={event => setExpanded(event.currentTarget.open)}>
-        <summary><TrayIcon name="keys" size={16}/>{mode === "global" ? "添加或管理应用" : "管理单独启用的应用"}<TrayIcon name="next" size={15}/></summary>
+      {(!helpOnly || mode === "global") && <details onToggle={event => setExpanded(event.currentTarget.open)}>
+        <summary><TrayIcon name="keys" size={16}/>{mode === "global"
+          ? (helpOnly ? "如何添加应用" : "添加或管理应用") : "管理单独启用的应用"}<TrayIcon name="next" size={15}/></summary>
         {available && mode === "global" && expanded && guide}
-        <p>{panelPath}进入「应用管理」。</p>
-      </details>
+        {!helpOnly && <p>{steps}</p>}
+      </details>}
     </div>
   </section>;
 }
 
-function FitOptions({ mode, remembered, actions, check, keys, openKeys, hotkeys }: ApplicationProps
+function FitOptions({ rules, mode, remembered, actions, check, keys, openKeys, hotkeys }: ApplicationProps
   & Pick<ManagementProps, "remembered" | "actions"> & { check: ReturnType<typeof useExceptionCheck> }) {
   const endHint = mode === "paused" ? "撤回后，单独启用的应用仍会暂停。" : "撤回后，本次已启用的单独规则仍有效。";
   return <>
@@ -336,7 +355,7 @@ function FitOptions({ mode, remembered, actions, check, keys, openKeys, hotkeys 
         {actions.memory}
       </Row>}
     </section>}
-    <ApplicationGuide mode={mode} hotkeys={hotkeys} keys={keys} openKeys={openKeys}/>
+    <ApplicationGuide rules={rules} mode={mode} hotkeys={hotkeys} keys={keys} openKeys={openKeys}/>
     <section>
       <h2>适配范围</h2>
       <div className="tray-sheet tray-fit-scope">
@@ -379,7 +398,7 @@ function UndoShortcut({ hotkeys }: { hotkeys: HotkeyPage }) {
 }
 
 // 操作由 TrayStatus 按可信快照提供。页面切换只改视图，不重新连接，不复制授权状态。
-export function TrayManagement({ hotkeys, source, login, groups, mode, title, hint, scope, remembered, checking, notice, actions }: ManagementProps) {
+export function TrayManagement({ hotkeys, source, rules, login, groups, mode, title, hint, scope, remembered, checking, notice, actions }: ManagementProps) {
   const [page, setPage] = useState<Page>("home");
   const [draft, setDraft] = useState<KeyDraft>();
   const main = useRef<HTMLElement>(null);
@@ -447,7 +466,7 @@ export function TrayManagement({ hotkeys, source, login, groups, mode, title, hi
               <TrayIcon name="next" size={16}/>
             </button>
           </section>
-        </> : <FitOptions mode={mode} remembered={remembered} actions={fitActions} check={check}
+        </> : <FitOptions rules={rules} mode={mode} remembered={remembered} actions={fitActions} check={check}
           keys={keys} hotkeys={hotkeys} openKeys={() => open("keys")}/>}
       </> : page === "settings" ? <Settings source={source} login={login} checking={checking}/> : page === "groups"
         ? <GroupPage source={source} groups={groups} openKeys={() => open("keys")}/>

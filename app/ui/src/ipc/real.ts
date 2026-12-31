@@ -247,6 +247,13 @@ export class TauriIpcClient extends ContractEvents implements IpcClient {
       enumOf(value.outcome, "response.outcome", ["accepted", "conflict", "unavailable"] as const));
   }
 
+  openTrayRules() {
+    return this.optionalTray("open_smart_tray_rules", {}, value =>
+      enumOf(value.outcome, "response.outcome", [
+        "disabled", "enabled", "removed", "session_only", "cancelled", "empty", "conflict", "unavailable",
+      ] as const));
+  }
+
   openTrayUndo() {
     return this.optionalTray("open_smart_tray_undo", {}, value =>
       enumOf(value.outcome, "response.outcome", ["accepted", "cancelled", "empty", "conflict", "unavailable"] as const));

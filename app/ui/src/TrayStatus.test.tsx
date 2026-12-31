@@ -33,7 +33,7 @@ function source(mode: TrayMode, memory: TrayPolicy["memory"] = "off") {
     readTrayGroups: vi.fn(async (): Promise<TrayGroups | null> => ({ state: "off", revision: 1 })),
     setTrayGroups: vi.fn<TauriIpcClient["setTrayGroups"]>(async () => "accepted" as const),
     readTrayExceptionActions: vi.fn<TauriIpcClient["readTrayExceptionActions"]>(async () => null),
-    openTrayUndo: vi.fn<TauriIpcClient["openTrayUndo"]>(async () => "cancelled" as const),
+    openTrayRules: vi.fn(async () => null), openTrayUndo: vi.fn<TauriIpcClient["openTrayUndo"]>(async () => "cancelled" as const),
     readTrayRecent: vi.fn(async (): Promise<TrayRecent | null> => null),
     readTrayPolicy: vi.fn(async (): Promise<TrayPolicy | null> => ({ mode: await nextMode(), memory })),
     setTrayMemory: vi.fn(async (): Promise<PauseOutcome> => "settled"),

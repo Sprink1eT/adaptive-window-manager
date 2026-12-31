@@ -15,7 +15,7 @@ const messages = {
 };
 
 type Action = "pause" | "global" | "exceptions" | "memory" | "exclusions";
-type Source = Pick<TauriIpcClient, "openTrayUndo" | "readTrayHotkeys" | "setTrayHotkeys"
+type Source = Pick<TauriIpcClient, "openTrayRules" | "openTrayUndo" | "readTrayHotkeys" | "setTrayHotkeys"
   | "readTrayLogin" | "setTrayLogin"
   | "readTrayGroups" | "setTrayGroups" | "readTrayRecent" | "readTrayMode" | "watchTrayMode" | "readTrayPolicy" | "setTrayPaused"
   | "setTrayGlobal" | "readTrayExceptionActions" | "openTrayExceptions" | "setTrayMemory" | "openTrayExclusions">;
@@ -27,6 +27,17 @@ const loginFeedback = {
   cancelled: "已取消。",
   conflict: "状态有变化，未执行。",
   unavailable: "操作结果未确认。",
+};
+
+const ruleFeedback = {
+  disabled: "已停用该应用的单独适配。",
+  enabled: "已重新启用该规则，仍遵守暂停和例外设置。",
+  removed: "已移除规则，本次运行仍会跳过该应用。",
+  session_only: "本次已停止适配该应用，未能保存。重启后请核对规则。",
+  cancelled: "已取消管理操作。",
+  empty: "暂时没有可核实的操作。",
+  conflict: "状态有变化，未修改规则。",
+  unavailable: "无法确认操作结果，请在原生面板核对。",
 };
 
 const undoFeedback = {
@@ -83,11 +94,12 @@ export function TrayStatus({ client }: { client: Source }) {
   const [notice, setNotice] = useState("");
   const [groupNotice, setGroupNotice] = useState("");
   const [loginLocked, lockLogin] = useState<Source>();
+  const [missingRules, setMissingRules] = useState(false);
   const [missingUndo, setMissingUndo] = useState(false);
   const [missingGroups, setMissingGroups] = useState(false);
   // 即使提交时切到其他页面，旧端缺命令或系统占键未清理也必须保留到下次核对。
   const [keyWarning, warn] = useState<{ client: Source; reason: "legacy" | "restart_required" }>();
-  const submit = useRef<((shown: Shown, action: Action | GroupTarget | HotkeySubmission | LoginSubmission | ActionFeedback) => void) | null>(null);
+  const submit = useRef<((shown: Shown, action: Action | GroupTarget | HotkeySubmission | LoginSubmission | { rules: ActionFeedback } | ActionFeedback) => void) | null>(null);
 
   useEffect(() => {
     setPolicy(null);
@@ -95,6 +107,7 @@ export function TrayStatus({ client }: { client: Source }) {
     setGroupNotice("");
     setMissingGroups(false);
     setMissingUndo(false);
+    setMissingRules(false);
     setReadOnly(false);
     setNotice("");
     let active = true;
@@ -103,6 +116,7 @@ export function TrayStatus({ client }: { client: Source }) {
     let blocked = false;
     // 回包与失效通知可能乱序。将反馈留给命令之后最新的那次有效读取。
     let pendingNotice: string | undefined;
+    let afterRules: ((verified: Shown) => void) | undefined;
     let legacy = false;
     let trusted: Shown | undefined;
     let stop: (() => void) | undefined;
@@ -140,6 +154,8 @@ export function TrayStatus({ client }: { client: Source }) {
             setBusy(false);
             setNotice(result.mode === "unavailable" || legacy ? "" : pendingNotice ?? "");
             pendingNotice = undefined;
+            if (!legacy && result.mode !== "unavailable" && !document.hidden) afterRules?.(result);
+            afterRules = undefined;
           }
           return result;
         }
@@ -164,6 +180,23 @@ export function TrayStatus({ client }: { client: Source }) {
         const current = shown === trusted && !document.hidden;
         const after = await refresh();
         if (current && after && after === trusted && result) action(after, undoFeedback[result]);
+        return;
+      }
+      if (typeof action === "object" && "rules" in action) {
+        // 打开菜单有副作用，不能在启动或展开说明时试调用来探测能力。
+        const result = await client.openTrayRules().catch(() => "unavailable" as const);
+        if (!active) return;
+        if (result === null) setMissingRules(true);
+        else if (!document.hidden) {
+          // 变更通知可能先于回包。只在本页显示，未保存的警告不能被同次通知吞掉。
+          const report = shown === trusted || result === "session_only";
+          afterRules = verified => {
+            void client.readTrayRecent(() => active && verified === trusted && !document.hidden).catch(() => {});
+            if (report) action.rules(verified, ruleFeedback[result]);
+          };
+        }
+        writing = false;
+        void refresh();
         return;
       }
       if (typeof action !== "string" && "login" in action) {
@@ -273,6 +306,9 @@ export function TrayStatus({ client }: { client: Source }) {
       submit: action => { if (policy) submit.current?.(policy, action); } }}
     source={{ client, policy, undo: !readOnly && !missingUndo && (mode === "global" || mode === "listed")
       ? { busy, open: report => { if (policy) submit.current?.(policy, report); } } : undefined }}
+    rules={{ missing: missingRules, open: rules => {
+      if (policy && !missingRules && policy.mode !== "manual") submit.current?.(policy, { rules });
+    } }}
     login={{ locked: readOnly || loginLocked === client,
       change: (login, receive) => { if (policy) submit.current?.(policy, { login, receive }); } }}
     groups={{ notice: groupNotice, missing: missingGroups, disabled: checking || readOnly,
