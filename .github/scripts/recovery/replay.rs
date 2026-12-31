@@ -13,6 +13,10 @@ fn main() {
         let t: Vec<i32> = v[3..].iter().map(|s| s.parse().unwrap()).collect();
         assert!(t.iter().all(|n| n.unsigned_abs() <= 10_000_000));
         match v[1] {
+            "FAST" if t.len() == 5 && expected.is_none() => {
+                z.fast = true;
+                z.flow = t.as_slice().try_into().unwrap()
+            }
             "LIGHT" if expected.is_none() && t.len() == 3 => z.rail = t[1],
             "OBS" if expected.is_none() && t.len() == 6 => {
                 z.size = [t[0], t[1]];
@@ -148,6 +152,17 @@ mod tests {
         assert_eq!(seq[2], z.size);
         z.rail = 401;
         assert!(!z.schedule(z.plan()).contains(&[901, 300]))
+    }
+    #[test]
+    fn rail_needs_independent_identity_and_pixel_check() {
+        let mut z = base();
+        z.rail = 62;
+        z.fast = true;
+        assert_eq!(z.plan()[0].route, 0);
+        z.flow = [557, 495, 1, 495, 557];
+        assert_eq!(z.plan()[0].size, [562, 300]);
+        z.flow[3] = 494;
+        assert_eq!(z.plan()[0].route, 0)
     }
     #[test]
     fn all_targets_bounded() {

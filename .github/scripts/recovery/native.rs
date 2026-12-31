@@ -249,7 +249,14 @@ pub fn read(t: &Target, state: State, emit: Option<usize>) -> Result<Facts> {
 // A cheap, independent hypothesis. Only a standard horizontal bar at origin,
 // whose published page equals the physical client width, can suggest a gap.
 // Row units, empty bars, ambiguity and custom tracks remain unknown.
-pub fn rails(t: &Target, s: State, limit: [i32; 2], i: usize) -> Result<[i32; 2]> {
+#[derive(Clone, Copy, PartialEq)]
+pub struct Source {
+    h: H,
+    tid: u32,
+    pub gap: i32,
+    need: i32,
+}
+pub fn rails(t: &Target, s: State, limit: [i32; 2], i: usize) -> Result<Option<Source>> {
     let begin = Instant::now();
     ok(t.state()? == s, "rail-before")?;
     let children = t.children(&s)?;
@@ -280,7 +287,12 @@ pub fn rails(t: &Target, s: State, limit: [i32; 2], i: usize) -> Result<[i32; 2]
             c.pos.x, c.pos.y, c.pos.w, c.pos.h, rect[2], rect[3], page, range, pos,
         ]);
         if pos == 0 && page == rect[2] && range > page && range - page <= limit[0] - s.size()[0] {
-            gaps.push(range - page)
+            gaps.push(Source {
+                h,
+                tid: c.tid,
+                gap: range - page,
+                need: range,
+            })
         }
     }
     ok(t.state()? == s, "rail-after")?;
@@ -289,7 +301,31 @@ pub fn rails(t: &Target, s: State, limit: [i32; 2], i: usize) -> Result<[i32; 2]
     for [x, y, w, h, cw, ch, p, n, at] in rows {
         println!("LAB RAIL {i} {x} {y} {w} {h} {cw} {ch} {p} {n} {at}");
     }
-    let dx = if gaps.len() == 1 { gaps[0] } else { 0 };
+    let dx = if gaps.len() == 1 { gaps[0].gap } else { 0 };
     println!("LAB LIGHT {i} {} {dx} {cost}", gaps.len());
-    Ok([s.size()[0] + dx, s.size()[1]])
+    Ok((dx > 0).then(|| gaps[0]))
+}
+impl Source {
+    // Follow the original child even when the bar itself has gone away.
+    pub fn witness(&self, t: &Target, s: State) -> Result<[i32; 5]> {
+        let children = t.children(&s)?;
+        let h = self.h;
+        let c = children.get(&h).ok_or("source-gone")?;
+        ok(
+            c.shown
+                && c.tid == self.tid
+                && owner(h) == (t.pid, c.tid)
+                && unsafe { GetAncestor(h, 2) } == t.h,
+            "source",
+        )?;
+        let mut rc = [0; 4];
+        ok(unsafe { GetClientRect(h, &mut rc) } != 0, "client")?;
+        let active = i32::from(unsafe { GetWindowLongW(h, -16) } & 0x100000 != 0);
+        let [page, range, _] = axis(h, 0);
+        ok(
+            owner(h) == (t.pid, c.tid) && unsafe { GetAncestor(h, 2) } == t.h && t.state()? == s,
+            "source-changed",
+        )?;
+        Ok([self.need, rc[2], active, page, range])
+    }
 }

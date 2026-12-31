@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][ValidatePattern('^(seven|note|paint|chdoc|fxdoc|eddoc|ise|config|cmake|ilview|chpdf|fxpdf|edpdf|terminal|code|vlc|sumatra|calc|writer|forms|embed|swing|wpf)_[0-9]{1,3}_[0-9]{3,4}_[0-9]{3,4}$')][string]$Series)
+param([Parameter(Mandatory)][ValidatePattern('^(light_)?(seven|note|paint|chdoc|fxdoc|eddoc|ise|config|cmake|ilview|chpdf|fxpdf|edpdf|terminal|code|vlc|sumatra|calc|writer|forms|embed|swing|wpf)_[0-9]{1,3}_[0-9]{3,4}_[0-9]{3,4}$')][string]$Series)
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot\check.ps1"
 $root = Join-Path $env:RUNNER_TEMP ('recovery-' + [guid]::NewGuid())
@@ -22,7 +22,8 @@ try {
     $profileDir = "$root\profile"
     $null = New-Item -ItemType Directory -Path $profileDir
     $extra=@()
-    $kind,$test,$w,$h=$Series.Split('_')
+    $channel=if ($Series.StartsWith('light_')) { 'light' } else { 'full' }
+    $kind,$test,$w,$h=($Series -replace '^light_','').Split('_')
     $n=[int]$test
     $pf86=[Environment]::GetEnvironmentVariable('ProgramFiles(x86)')
     $fw="$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319"
@@ -221,6 +222,7 @@ user_pref("network.proxy.ssl_port",9);
     $info.ArgumentList.Add([string]$w)
     $info.ArgumentList.Add([string]$h)
     $info.ArgumentList.Add($image)
+    $info.ArgumentList.Add($channel)
     $info.ArgumentList.Add($exe)
     foreach ($arg in $extra) { $info.ArgumentList.Add($arg) }
     if ((Test-Path "$lock.wait") -or (Test-Path ([IO.Path]::ChangeExtension($lock,'wait')))) { throw 'Queued' }
@@ -235,7 +237,7 @@ user_pref("network.proxy.ssl_port",9);
     $planned=0
     foreach ($line in $stdout.Result.Split([char]10)) {
         $safe=$line.Trim()
-        if ($safe -cmatch '^LAB (ROOTS|SLOTS|DOWN|RAIL|LIGHT|CLOCK|WALK|HINT|EARLY|ROOM|BEGIN|STEP|RESTORE|AUX|COST|OBS|LOCAL|ITEM|PLAN|GOAL|SEAL|STILL|HR|EXIT|DONE) [0-9 ,-]+$' -or
+        if ($safe -cmatch '^LAB (FAST|ROOTS|SLOTS|DOWN|RAIL|LIGHT|CLOCK|WALK|HINT|EARLY|ROOM|BEGIN|STEP|RESTORE|AUX|COST|OBS|LOCAL|ITEM|PLAN|GOAL|SEAL|STILL|HR|EXIT|DONE) [0-9 ,-]+$' -or
             $safe -cmatch '^LAB STOP [a-z-]+$') {
             $safe
             if ($safe -cmatch '^LAB SEAL 0 ([0-9]+) ') { $sealed=$true;$planned=[int]$Matches[1] }

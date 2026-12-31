@@ -28,6 +28,8 @@ pub struct Input {
     pub items: Vec<Item>,
     pub local: Vec<i32>,
     pub rail: i32,
+    pub fast: bool,
+    pub flow: [i32; 5],
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Candidate {
@@ -235,7 +237,19 @@ impl Input {
             .iter()
             .copied()
             .find(|c| c.route > 0)
-            .unwrap_or(self.keep());
+            .unwrap_or_else(|| {
+                if self.fast
+                    && self.flow[2] == 1
+                    && self.flow[0] == self.flow[4]
+                    && self.flow[1] == self.flow[3]
+                    && self.rail > 0
+                    && self.flow[0] - self.flow[1] == self.rail
+                {
+                    self.proposal(4, [self.rail, 0], 0, 0)
+                } else {
+                    self.keep()
+                }
+            });
         [choice, paths[0], paths[1], paths[2]]
     }
     pub fn schedule(&self, answers: [Candidate; 4]) -> Vec<Size> {

@@ -117,7 +117,7 @@ impl Job {
             Ok(scan.out)
         }
     }
-    pub fn target(&self, exe: &str) -> Result<Target> {
+    pub fn target(&self, exe: &str, fast: bool) -> Result<Target> {
         unsafe {
             let start = Instant::now();
             let mut since = Instant::now();
@@ -195,7 +195,7 @@ impl Job {
                     job: self.handle.0,
                 };
                 // Record only an isolated, verified frame. Polls are not proof of all pre-show history.
-                if since.elapsed().as_millis() < 11_000 {
+                if since.elapsed().as_millis() < if fast { 180 } else { 11_000 } {
                     if let Ok(s) = target.state() {
                         sizes.push(s.size());
                     }

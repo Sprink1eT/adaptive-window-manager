@@ -15,8 +15,8 @@ use std::{
 };
 type Result<T> = std::result::Result<T, &'static str>;
 
-fn trial(job: &Job, exe: &str, start: Instant) -> Result<()> {
-    let t = Arc::new(job.target(exe)?);
+fn trial(job: &Job, exe: &str, start: Instant, fast: bool) -> Result<()> {
+    let t = Arc::new(job.target(exe, fast)?);
     let mut guard = Undo::begin(&t)?;
     let original = guard.original;
     let s = original.size();
@@ -26,7 +26,7 @@ fn trial(job: &Job, exe: &str, start: Instant) -> Result<()> {
     let mut state = original;
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<()> {
         let birth = Instant::now();
-        let worker = Worker::start(t.clone());
+        let worker = (!fast).then(|| Worker::start(t.clone()));
         println!("LAB STEP 0 {} {} {} {} 0 0", s[0], s[1], s[0], s[1]);
         let input = ids.capture(&t, &worker, state, limit, 0)?;
         count += 1;
@@ -37,7 +37,7 @@ fn trial(job: &Job, exe: &str, start: Instant) -> Result<()> {
         }
         // Driver-only stress sweep. This is always AFTER the proposed move,
         // independent of the estimator. It cannot supply first-open data.
-        if original.place.show == 1 && unsafe { GetWindowLongW(t.h, -16) } & 0x40000 != 0 {
+        if !fast && original.place.show == 1 && unsafe { GetWindowLongW(t.h, -16) } & 0x40000 != 0 {
             for [x, y] in [
                 [90, 100],
                 [75, 100],
@@ -71,12 +71,12 @@ fn trial(job: &Job, exe: &str, start: Instant) -> Result<()> {
             let before = guard.calls;
             let tick = Instant::now();
             if i == 1 {
-                pause(320);
+                pause(if fast { 60 } else { 320 });
                 ok(guard.calls == 0 && t.state()? == original, "still")?;
             } else if i == 2 && !verified {
                 // Do not act on an unstable opening even in the trial. Later
                 // exploration is a separate, explicit driver-only experiment.
-                pause(320);
+                pause(if fast { 60 } else { 320 });
             } else if i <= 3 {
                 state = guard.once(state, wh)?;
             } else {
@@ -145,10 +145,15 @@ fn run() -> Result<()> {
         .and_then(|s| s.parse().ok())
         .ok_or("hint")?;
     let image = std::env::args().nth(3).ok_or("image")?;
-    let args = std::env::args().skip(4).collect::<Vec<_>>();
+    let fast = match std::env::args().nth(4).as_deref() {
+        Some("light") => true,
+        Some("full") => false,
+        _ => return Err("channel"),
+    };
+    let args = std::env::args().skip(5).collect::<Vec<_>>();
     let job = Job::new(&args, [w, h])?;
     println!("LAB HINT {w} {h}");
-    let res = trial(&job, &image, start);
+    let res = trial(&job, &image, start, fast);
     job.finish()?;
     println!("LAB EXIT 1 {}", start.elapsed().as_millis());
     res

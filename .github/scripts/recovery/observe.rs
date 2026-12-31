@@ -14,6 +14,7 @@ use std::{collections::HashMap, time::Instant};
 pub struct Ids {
     map: HashMap<Vec<i32>, i32>,
     local: Option<(H, u32, i32)>,
+    rail: Option<native::Source>,
 }
 fn ints(v: &[i32]) -> String {
     v.iter().map(i32::to_string).collect::<Vec<_>>().join(" ")
@@ -63,7 +64,7 @@ impl Ids {
     pub fn capture(
         &mut self,
         t: &Target,
-        w: &Worker,
+        w: &Option<Worker>,
         s: State,
         limit: Size,
         i: usize,
@@ -74,10 +75,35 @@ impl Ids {
         let native = native::read(t, s, Some(i))?;
         let bars = native.scrollbar(t, s.dpi);
         let primary = start.elapsed().as_micros();
-        let a = w.shot(t, s)?;
+        let read = || match w {
+            Some(worker) => worker.shot(t, s),
+            None => Ok(Tree {
+                cut: true,
+                ..Tree::default()
+            }),
+        };
+        let a = read()?;
         let first = start.elapsed().as_micros();
-        pause(95);
-        let b = w.shot(t, s)?;
+        if w.is_some() {
+            pause(95)
+        }
+        let b = read()?;
+        let quick = w.is_none();
+        let mut check = [-1; 5];
+        if quick {
+            let second = native::rails(t, s, limit, i + 100)?;
+            ok(light == second, "moving-rail")?;
+            if i == 0 {
+                self.rail = light
+            }
+            if let Some(source) = self.rail {
+                check = source.witness(t, s)?;
+                if i == 1 {
+                    ok(self.rail == light, "stale-rail")?
+                }
+            }
+            println!("LAB FAST {i} {}", ints(&check));
+        }
         let stable = a.consistent(&b);
         // Exact ordered structure at the same size. A matching slot by itself
         // cannot supply an identity across a change in viewport.
@@ -95,7 +121,9 @@ impl Ids {
         let same = *self.local.get_or_insert(key) == key && native == native::read(t, s, None)?;
         let mut input = Input {
             size: s.size(),
-            rail: light[0] - s.size()[0],
+            rail: light.map_or(0, |z| z.gap),
+            fast: quick,
+            flow: check,
             limit,
             incomplete: stable.cut || stable.skips > 0,
             ..Default::default()
