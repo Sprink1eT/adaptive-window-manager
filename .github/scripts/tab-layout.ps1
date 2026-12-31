@@ -4,7 +4,7 @@ if (!$IsWindows -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or !$env:RUNNE
     $env:GITHUB_REPOSITORY -cne 'Sprink1eT/adaptive-window-manager' -or
     $env:GITHUB_ACTOR -cne 'Sprink1eT' -or $env:GITHUB_TRIGGERING_ACTOR -cne 'Sprink1eT' -or
     $env:GITHUB_EVENT_NAME -cne 'push' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or
-    $env:GITHUB_REF -cne 'refs/heads/codex/678-tab-slack' -or ![Environment]::UserInteractive) {
+    $env:GITHUB_REF -cne 'refs/heads/codex/678-tab-slack-b' -or ![Environment]::UserInteractive) {
     throw 'Hosted desktop required'
 }
 if (!(Get-Process explorer -ErrorAction Ignore | Where-Object SessionId -eq ([Diagnostics.Process]::GetCurrentProcess().SessionId)) -or (Get-Process chrome -ErrorAction Ignore)) { throw 'Dedicated clean desktop required' }
@@ -15,7 +15,7 @@ $version = [Diagnostics.FileVersionInfo]::GetVersionInfo($chrome)
 $root = Join-Path $env:RUNNER_TEMP ('view678-' + [guid]::NewGuid())
 $lock = Join-Path $env:RUNNER_TEMP 'awm-spike-measure.lock'
 $guard = $probe = $null
-$created = $ok = $exited = $false
+$created = $ok = $exited = $cleanProcesses = $false
 try {
     $null = New-Item -ItemType Directory -Path $root
     $created = $true
@@ -52,6 +52,15 @@ finally {
             if (!$probe.HasExited) { $probe.Kill(); $null = $probe.WaitForExit(2000) }
             if (!$probe.HasExited) { throw 'Probe still running' }
             $probe.Dispose()
+            # Closing the job also terminates the child tree on measurement failure.
+            # Verify separately, even if the probe did not reach its success marker.
+            for ($i = 0; $i -lt 16; $i++) {
+                if ([Diagnostics.Process]::GetProcessesByName('chrome').Length -eq 0) {
+                    $cleanProcesses = $true
+                    break
+                }
+                Start-Sleep -Milliseconds 125
+            }
         }
         # A file may remain temporarily busy even after all browser jobs report zero processes.
         for ($i = 0; $created -and $i -lt 6 -and (Test-Path -LiteralPath $root); $i++) {
@@ -69,12 +78,13 @@ for ($i = 0; $guard -and $i -lt 8 -and (Test-Path -LiteralPath $lock); $i++) {
 $rootGone = $created -and !(Test-Path -LiteralPath $root)
 $lockGone = $null -ne $guard -and !(Test-Path -LiteralPath $lock)
 Write-Output "VIEW678 root_removed=$rootGone lock_released=$lockGone"
+Write-Output "VIEW678 probe_and_chrome_gone=$cleanProcesses"
 if (!$rootGone -or !$lockGone) {
     Write-Output 'VIEW678 cleanup=failed'
     exit 1
 }
-if (!$ok) {
-    if ($exited) { Write-Output 'VIEW678 incomplete process_cleanup=verified' }
+if (!$ok -or !$cleanProcesses) {
+    if ($cleanProcesses) { Write-Output 'VIEW678 incomplete process_cleanup=verified' }
     else { Write-Output 'VIEW678 incomplete process_cleanup=unverified' }
     exit 1
 }

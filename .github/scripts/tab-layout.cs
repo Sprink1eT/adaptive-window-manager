@@ -57,15 +57,17 @@ class Probe {
             GetWindowThreadProcessId(h,out pid)==child.tid && pid==child.pid &&
             IsWindowVisible(h) && GetWindow(h,4)==H.Zero;
     }
+    static int threadWindows,candidates,launches;
     static H Locate() {
         H found=H.Zero;
-        int count=0;
+        threadWindows=candidates=0;
         EnumThreadWindows(child.tid,delegate(H h,H data) {
+            threadWindows++;
             Rect r;
-            if (Own(h) && GetWindowRect(h,out r) && r.r-r.l>400 && r.b-r.t>300) { found=h; count++; }
+            if (Own(h) && GetWindowRect(h,out r) && r.r-r.l>400 && r.b-r.t>300) { found=h; candidates++; }
             return true;
         },H.Zero);
-        return count==1?found:H.Zero;
+        return candidates==1?found:H.Zero;
     }
     static Rect Read(H h,bool dwm) {
         Check(Own(h));
@@ -151,11 +153,19 @@ class Probe {
         phase="window";
         H h=H.Zero;
         var timer=Stopwatch.StartNew();
-        while(timer.ElapsedMilliseconds<4500 && h==H.Zero) {
+        int limit=++launches==1?12000:4500;
+        while(timer.ElapsedMilliseconds<limit && h==H.Zero) {
             Thread.Sleep(100);
             h=Locate();
         }
-        Check(Own(h));
+        if(!Own(h)) {
+            Stats stats;
+            long active=QueryInformationJobObject(job,1,out stats,48,H.Zero)?(long)stats.active:-1L;
+            Console.WriteLine("VIEW678 locate_failed="+launches+" waited_ms="+timer.ElapsedMilliseconds+
+                " process_wait="+WaitForSingleObject(child.process,0)+" job_active="+active+
+                " thread_windows="+threadWindows+" candidates="+candidates);
+            throw new Exception();
+        }
         Observation result=null;
         string failure=null;
         try {
