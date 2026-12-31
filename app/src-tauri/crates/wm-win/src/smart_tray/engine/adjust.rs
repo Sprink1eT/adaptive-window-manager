@@ -46,8 +46,13 @@ impl State {
         }
         // 新建事件可能先于应用自己的首次排版和激活，等它安定后再比对发现时的外框。
         thread::sleep(std::time::Duration::from_millis(60));
-        let raw = foreground();
-        let Ok(original) = current(raw, &self.root, true) else {
+        let hwnd = n.identity.hwnd();
+        let Some(original) = crate::smart_tray::write_check::read_opening(
+            hwnd.0 as usize,
+            foreground,
+            || crate::window_snapshot::verify_window_identity(hwnd, &n.identity).is_ok(),
+            |raw| current(raw, &self.root, true).ok(),
+        ) else {
             return Ok(());
         };
         if original.snap.identity != n.identity
