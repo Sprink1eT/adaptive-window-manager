@@ -272,8 +272,45 @@ interface ManagementProps {
   actions: Record<"status" | "global" | "memory" | "exceptions" | "exclusions", ReactNode>;
 }
 
-function FitOptions({ mode, remembered, actions, check }: Pick<ManagementProps, "mode" | "remembered" | "actions">
-  & { check: ReturnType<typeof useExceptionCheck> }) {
+type ApplicationProps = Pick<ManagementProps, "mode" | "hotkeys"> & {
+  keys: TrayKeys | null | undefined;
+  openKeys(): void;
+};
+
+function ApplicationGuide({ mode, hotkeys, keys, openKeys }: ApplicationProps) {
+  // 全局用户按需展开，指定应用直接展示。两者都不改变暂停和撤权入口。
+  const [expanded, setExpanded] = useState(false);
+  const working = mode === "listed" || mode === "global";
+  const activeKeys = useCheckedKeys(hotkeys, working && (mode === "listed" || expanded) && !hotkeys.warning);
+  const current = hotkeys.disabled || hotkeys.warning ? undefined : working ? activeKeys : keys;
+  const optional = mode === "global" ? "全局适配无需逐个添加。" : mode === "paused"
+    ? "恢复自动适配后才生效。" : "无需开启全局适配。";
+  const guide = <div className="tray-trial-help" role="status">
+    {current ? <><span>切回目标应用，按「添加应用」</span><kbd>{current[1]}</kbd></>
+      : current === null ? <>
+        「添加应用」未启用。
+        {working &&
+          <button type="button" className="tray-action" onClick={openKeys}>设置快捷键</button>}
+      </> : "可在「快捷键」页核对「添加应用」组合。"}
+  </div>;
+  const available = !hotkeys.readOnly && hotkeys.policy?.memory !== "legacy" && mode !== "unavailable";
+  return <section>
+    <h2>单独适配（可选）</h2>
+    <div className="tray-sheet tray-fit-scope">
+      <Row icon="panel" name="为应用单独授权" detail={mode === "pending" ? "正在核对…"
+        : available ? `${optional}确认后替换原有规则，只影响新窗口。` : "暂时无法核对，请在原生面板管理。"}/>
+      {available && mode !== "global" && mode !== "pending" && guide}
+      <details onToggle={event => setExpanded(event.currentTarget.open)}>
+        <summary><TrayIcon name="keys" size={16}/>{mode === "global" ? "添加或管理应用" : "管理单独启用的应用"}<TrayIcon name="next" size={15}/></summary>
+        {available && mode === "global" && expanded && guide}
+        <p>{panelPath}进入「应用管理」。</p>
+      </details>
+    </div>
+  </section>;
+}
+
+function FitOptions({ mode, remembered, actions, check, keys, openKeys, hotkeys }: ApplicationProps
+  & Pick<ManagementProps, "remembered" | "actions"> & { check: ReturnType<typeof useExceptionCheck> }) {
   const endHint = mode === "paused" ? "撤回后，单独启用的应用仍会暂停。" : "撤回后，本次已启用的单独规则仍有效。";
   return <>
     {(actions.exclusions || actions.exceptions || mode === "pending") && <section className="tray-fit-rows">
@@ -298,6 +335,7 @@ function FitOptions({ mode, remembered, actions, check }: Pick<ManagementProps, 
         {actions.memory}
       </Row>}
     </section>}
+    <ApplicationGuide mode={mode} hotkeys={hotkeys} keys={keys} openKeys={openKeys}/>
     <section>
       <h2>适配范围</h2>
       <div className="tray-sheet tray-fit-scope">
@@ -309,7 +347,6 @@ function FitOptions({ mode, remembered, actions, check }: Pick<ManagementProps, 
           <p>单独启用的应用按你确认的规则处理，条件不符就保持原样。</p>
         </details>
       </div>
-      <Row icon="panel" name="管理单独启用的应用" detail={panelPath + "进入「应用管理」。"}/>
     </section>
   </>;
 }
@@ -409,7 +446,8 @@ export function TrayManagement({ hotkeys, source, login, groups, mode, title, hi
               <TrayIcon name="next" size={16}/>
             </button>
           </section>
-        </> : <FitOptions mode={mode} remembered={remembered} actions={fitActions} check={check}/>}
+        </> : <FitOptions mode={mode} remembered={remembered} actions={fitActions} check={check}
+          keys={keys} hotkeys={hotkeys} openKeys={() => open("keys")}/>}
       </> : page === "settings" ? <Settings source={source} login={login} checking={checking}/> : page === "groups"
         ? <GroupPage source={source} groups={groups} openKeys={() => open("keys")}/>
         : <TrayHotkeys {...hotkeys} draft={draft} edit={setDraft} guide={<KeyGuide/>}/>}

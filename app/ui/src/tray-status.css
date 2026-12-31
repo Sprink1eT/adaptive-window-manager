@@ -239,7 +239,7 @@
   .tray-shell .tray-recent { margin-block: 0 var(--gap); }
   .tray-recent h2 { padding-block: var(--space-xxs); }
   .tray-home .tray-state, .tray-recent .tray-row { padding-block: var(--space-xs); }
-  .tray-trial-help { padding: var(--space-xs) var(--block); gap: var(--space-xs); }
+  .tray-recent .tray-trial-help { padding: var(--space-xs) var(--block); gap: var(--space-xs); }
   .tray-common div.tray-row { padding-block: var(--space-xs); row-gap: var(--space-xxs); }
   .tray-common .tray-row-label { display: contents; }
   .tray-common .tray-row-label p { grid-row: 2; grid-column: 1 / -1; margin: 0; }

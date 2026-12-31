@@ -57,6 +57,61 @@ function setup(active: TrayKeys | null = numbers, policy: TrayPolicy = { mode: "
 const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
 const trial = () => screen.getByRole<HTMLInputElement>("textbox", { name: "试调当前窗" });
 
+it("单独适配显示当前添加键，失效、旧回复和断连均不保留旧组合", async () => {
+  const { client, get, invalidate, disconnect, save, resume } = setup(letters, { mode: "global", memory: "active" });
+  vi.spyOn(client, "readTrayExceptionActions").mockResolvedValue(null);
+  await screen.findByText("已开启，等待新窗口");
+  expect(get).not.toHaveBeenCalled();
+  click("自动适配");
+  expect(get).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText("添加或管理应用"));
+  await screen.findByText(letters[1]);
+  expect(screen.getByText(/全局适配无需逐个添加/)).toBeTruthy();
+  expect(screen.getByText(/确认后.*替换.*规则/)).toBeTruthy();
+  let late!: () => void;
+  get.mockImplementationOnce(() => new Promise(resolve => {
+    late = () => resolve({ active: letters, revision: 1 });
+  }));
+  await invalidate();
+  expect(screen.queryByText(letters[1])).toBeNull();
+  get.mockResolvedValueOnce(null);
+  await invalidate();
+  await act(async () => late());
+  expect(screen.queryByText(letters[1])).toBeNull();
+  expect(screen.getByText(/进入「应用管理」/)).toBeTruthy();
+  await invalidate();
+  await screen.findByText(letters[1]);
+  disconnect();
+  expect(screen.queryByText(letters[1])).toBeNull();
+  expect(save).not.toHaveBeenCalled();
+  expect(resume).not.toHaveBeenCalled();
+  expect(invoke).not.toHaveBeenCalled();
+});
+
+it("指定应用缺键可进设置且保留暂停入口", async () => {
+  const { client, resume, get } = setup(null, { mode: "listed", memory: "off" });
+  vi.spyOn(client, "readTrayExceptionActions").mockResolvedValue(null);
+  await screen.findByText("仅适配指定应用");
+  click("自动适配");
+  await screen.findByText("设置快捷键");
+  expect(screen.getByText("暂停自动适配")).toBeTruthy();
+  click("设置快捷键");
+  await screen.findByText("尚无生效的快捷键。");
+  expect(resume).not.toHaveBeenCalled();
+  expect(get).toHaveBeenCalledTimes(2);
+});
+
+it("暂停时只提示当前添加键和生效条件，不触发恢复或重复查询", async () => {
+  const { get, client, resume } = setup();
+  vi.spyOn(client, "readTrayExceptionActions").mockResolvedValue(null);
+  await screen.findByText("自动适配已暂停");
+  click("自动适配");
+  await screen.findByText(numbers[1]);
+  expect(screen.getByText(/恢复自动适配后才生效/)).toBeTruthy();
+  expect(get).toHaveBeenCalledTimes(1);
+  expect(resume).not.toHaveBeenCalled();
+});
+
 it("手动首页只显示已生效的试调与撤销键，换页时不带回草稿，保存后重新核对", async () => {
   const { get, save } = setup(numbers, manual);
   await screen.findByText("先切回目标窗口，再按对应快捷键。");
