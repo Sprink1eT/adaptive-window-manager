@@ -1,0 +1,25 @@
+name: Rust activity and next action study 691
+on:
+  push:
+    branches: [codex/691-task-intent]
+permissions:
+  contents: read
+jobs:
+  observe:
+    if: github.event.created == true && github.event.forced == false && github.run_attempt == 1 && github.ref == 'refs/heads/codex/691-task-intent' && github.repository == 'Sprink1eT/adaptive-window-manager' && github.event.repository.private == false && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+    runs-on: windows-2025
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        series: [seven_a, notepad_a, chrome_a, firefox_a, cmake_a]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - name: Test, measure one private process tree, restore and verify
+        working-directory: .github/scripts/intent
+        shell: pwsh
+        run: ./host.ps1 -Series ${{ matrix.series }}
