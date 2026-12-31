@@ -1,5 +1,5 @@
 //! 只传操作类别。名称、身份和可选项目始终留在原生侧。
-use super::{mpsc, Action, Arc, AtomicBool, Reader, Reply, Request};
+use super::{mpsc, Action, Arc, AtomicBool, Mode, Reader, Reply, Request};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(
@@ -55,6 +55,22 @@ impl ExceptionActions {
 }
 
 impl Reader {
+    pub fn request_exclusions(
+        &self,
+        live: Arc<AtomicBool>,
+    ) -> Result<mpsc::Receiver<&'static str>, &'static str> {
+        self.request(live, |_| Some(Action::Exclusions))
+    }
+
+    pub fn request_exceptions(
+        &self,
+        live: Arc<AtomicBool>,
+    ) -> Result<mpsc::Receiver<&'static str>, &'static str> {
+        self.request(live, |mode| {
+            (mode == Mode::Global).then_some(Action::Exceptions)
+        })
+    }
+
     pub fn request_exception_actions(
         &self,
         live: Arc<AtomicBool>,

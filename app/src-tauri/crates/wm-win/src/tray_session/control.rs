@@ -234,22 +234,6 @@ impl Reader {
         self.request(live, |_| Some(Action::Rules))
     }
 
-    pub fn request_exclusions(
-        &self,
-        live: Arc<AtomicBool>,
-    ) -> Result<mpsc::Receiver<&'static str>, &'static str> {
-        self.request(live, |_| Some(Action::Exclusions))
-    }
-
-    pub fn request_exceptions(
-        &self,
-        live: Arc<AtomicBool>,
-    ) -> Result<mpsc::Receiver<&'static str>, &'static str> {
-        self.request(live, |mode| {
-            (mode == Mode::Global).then_some(Action::Exceptions)
-        })
-    }
-
     fn request(
         &self,
         live: Arc<AtomicBool>,
