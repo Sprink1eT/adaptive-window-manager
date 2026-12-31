@@ -6,14 +6,14 @@ permissions:
   contents: read
 jobs:
   observe:
-    if: github.event.before == '94e94674ebfa5682008182081b665ce7e0e3d97a' && github.event.forced == false && github.run_attempt == 1 && github.ref == 'refs/heads/codex/692-first-layout' && github.repository == 'Sprink1eT/adaptive-window-manager' && github.event.repository.private == false && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+    if: github.event.before == '7322fa7b3b9ca2998135fb370133a2f59209ce62' && github.event.forced == false && github.run_attempt == 1 && github.ref == 'refs/heads/codex/692-first-layout' && github.repository == 'Sprink1eT/adaptive-window-manager' && github.event.repository.private == false && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
     runs-on: windows-2025
     timeout-minutes: 5
     strategy:
       fail-fast: false
       max-parallel: 4
       matrix:
-        series: [reference4_pulse, chrome3_swap, edge2_base, firefox_audit, cmake_audit, reference0_listen, reference0_points, ise_audit]
+        series: [firefox_still]
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:

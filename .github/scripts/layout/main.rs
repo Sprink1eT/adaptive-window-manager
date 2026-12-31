@@ -54,6 +54,9 @@ fn trial(job: &Job, exe: &str, start: Instant, mode: &str) -> Result<()> {
     let mut state = original;
     let s = original.size();
     let mut goals = GRID.map(|p| std::array::from_fn(|j| (s[j] * p[j] + 50) / 100));
+    if mode == "still" {
+        goals = [s; 19];
+    }
     let degraded = std::cell::Cell::new(false);
     let mut count = 0;
     let mut listening = None;
@@ -70,7 +73,11 @@ fn trial(job: &Job, exe: &str, start: Instant, mode: &str) -> Result<()> {
             let at = Instant::now();
             let wh = std::array::from_fn(|k| original.window()[k] - s[k] + goal[k]);
             let before = guard.calls;
-            if i >= 2 {
+            if mode == "still" {
+                pause(if i < 2 { 260 } else { 630 });
+                ok(guard.calls == 0 && t.state()? == original, "still-change")?;
+                println!("LAB AT {i} {}", start.elapsed().as_millis());
+            } else if i >= 2 {
                 state = guard.ramp(state, wh)?
             } else {
                 pause(if mode == "pulse" && i == 1 { 4300 } else { 260 })
@@ -204,6 +211,9 @@ fn trial(job: &Job, exe: &str, start: Instant, mode: &str) -> Result<()> {
             }
             if let Some(ref z) = frozen {
                 z.publish(i, state.size(), &stable, &local, prev.as_ref());
+                if mode == "still" {
+                    track::inventory(i, &stable, state.size());
+                }
                 if mode == "audit" && matches!(i, 0 | 1 | 3 | 6 | 17) {
                     track::inventory(i, &stable, state.size());
                     worker.shot(&t, state, 30 + i as u8, false)?;
@@ -251,7 +261,14 @@ fn trial(job: &Job, exe: &str, start: Instant, mode: &str) -> Result<()> {
     restored?;
     closed?;
     result?;
-    ok(count == GRID.len() && guard.changed > 0, "no-range")
+    if mode == "still" {
+        ok(
+            count == GRID.len() && guard.calls == 0 && guard.changed == 0,
+            "still-change",
+        )
+    } else {
+        ok(count == GRID.len() && guard.changed > 0, "no-range")
+    }
 }
 fn run() -> Result<()> {
     for (k, v) in [
@@ -271,7 +288,7 @@ fn run() -> Result<()> {
     ok(
         matches!(
             mode.as_str(),
-            "base" | "swap" | "bare" | "watch" | "listen" | "points" | "pulse" | "audit"
+            "base" | "swap" | "bare" | "watch" | "listen" | "points" | "pulse" | "audit" | "still"
         ),
         "mode",
     )?;
