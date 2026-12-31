@@ -12,11 +12,11 @@ function detail(scope: "本次" | "长期", option?: TrayExceptionActions["tempo
     case "inactive": return "全局适配开启后可用。";
     case "none": return "暂无可核实的" + scope + "操作。";
     case "unavailable": return "暂时无法核对" + scope + "例外。";
-    default: return scope + "例外请重新核对。";
+    default: return scope + "例外尚未核对。";
   }
 }
 
-// 核对需要临时枚举合格窗口。仅用户主动进入该页或点核对时读取，普通刷新只撤下结论。
+// 核对需要临时枚举合格窗口。只有用户点击核对时才读取，切页和普通刷新只撤下结论。
 export function useExceptionCheck(
   client: Pick<TauriIpcClient, "readTrayExceptionActions">, policy: Policy | null, blocked: boolean,
 ) {

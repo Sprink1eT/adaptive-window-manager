@@ -422,8 +422,7 @@ export function TrayManagement({ hotkeys, source, rules, login, groups, mode, ti
     : actions;
   const check = useExceptionCheck(source.client, source.policy, checking || !actions.exclusions);
   function open(next: Page, focusContent = true) {
-    if (next === "fit") check.read();
-    else check.clear();
+    if (page !== next) check.clear();
     setPage(next);
     if (main.current) {
       main.current.scrollTop = 0;
