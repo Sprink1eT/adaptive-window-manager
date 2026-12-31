@@ -509,3 +509,22 @@ impl<A: ObservationApi> ObservationCore<A> {
         self.dispatch_timed(event, hwnd, object, child, stamp).0
     }
 }
+
+#[test]
+fn denied_baseline_is_not_a_new_window_when_protection_lifts() {
+    let fake = Fake::new();
+    fake.defaults_for(H1, 10, 100, R1);
+    fake.top.borrow_mut().push(H1);
+    fake.queue(H1, Err(SnapshotError::AccessDenied { api: "observation" }));
+    let mut core = core_with(fake);
+    core.seed_baseline();
+    for kind in [WinEventKind::Created, WinEventKind::Shown] {
+        assert_eq!(
+            skip_reason(&core.handle_win_event(kind, H1)),
+            ObservationSkipReason::ExistingAtStartup
+        );
+    }
+    core.handle_win_event(WinEventKind::Destroyed, H1);
+    core.api.defaults_for(H1, 20, 200, R2);
+    first_new(&core.handle_win_event(WinEventKind::Created, H1));
+}

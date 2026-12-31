@@ -79,6 +79,32 @@ impl SnapshotApi for Fake {
 }
 
 #[test]
+fn policy_denial_and_replacement_stop_before_placement() {
+    for allowed in [false, true] {
+        let fake = Fake::default();
+        // 读到摆放就会消耗哨兵，事后丢掉结果也不能通过。
+        fake.placements.replace([Err(READ_ERROR)].into());
+        let result = checked_snapshot(&fake, HANDLE, |_| {
+            if allowed {
+                fake.creation_times.replace([Ok(9876)].into());
+            }
+            allowed
+        });
+        if allowed {
+            assert_eq!(result, Err(SnapshotError::IdentityMismatch));
+        } else {
+            assert!(matches!(result, Err(SnapshotError::AccessDenied { .. })));
+        }
+        assert_eq!(fake.placements.borrow().len(), 1);
+    }
+    let fake = Fake::default();
+    assert_eq!(
+        checked_snapshot(&fake, HANDLE, |_| true),
+        read_snapshot(&fake, HANDLE)
+    );
+}
+
+#[test]
 fn verifies_match_and_rejects_replaced_owner_or_other_handle() {
     let fake = Fake::default();
     let identity = read_snapshot(&fake, HANDLE).unwrap().identity;

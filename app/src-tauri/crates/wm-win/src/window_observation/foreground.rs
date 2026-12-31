@@ -34,7 +34,10 @@ pub struct ForegroundSource {
 impl Default for ForegroundSource {
     fn default() -> Self {
         Self {
-            slots: ObservationCore::new(ObservationConfig::default(), NativeObservationApi),
+            slots: ObservationCore::new(
+                ObservationConfig::default(),
+                NativeObservationApi::default(),
+            ),
             invalidated: Vec::new(),
             last_foreground: None,
         }
@@ -253,7 +256,7 @@ pub fn permits_window_trial(snapshot: &WindowSnapshot, local_only_apps: &[String
     };
     snapshot.state == crate::window_snapshot::WindowState::Normal
         && matches!(Windows.inspect(snapshot, policy), Ok(false))
-        && Windows.snapshot(snapshot.identity.hwnd()) == Ok(*snapshot)
+        && super::observed_snapshot(snapshot.identity.hwnd(), local_only_apps) == Ok(*snapshot)
 }
 
 /// 显式记住布局和写前检查都以程序身份成键。同名程序不能互用授权。
@@ -265,5 +268,5 @@ pub fn memory_app_key(
     if !permits_window_trial(snapshot, local_only_apps) {
         return None;
     }
-    NativeObservationApi.app_key(snapshot.identity.hwnd(), &snapshot.identity)
+    NativeObservationApi::default().app_key(snapshot.identity.hwnd(), &snapshot.identity)
 }

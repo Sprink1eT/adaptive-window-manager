@@ -11,8 +11,10 @@ use crate::{
         monotonic_ms, probe_identity_gate, snapshot_has_trusted_dwm_frame, snapshot_monitor_info,
         write_snapshot_rect_no_restore,
     },
-    window_observation::{memory_app_key, ObservedWindow, WindowObservationRuntime},
-    window_snapshot::{read_window_snapshot, WindowFrame, WindowIdentity, WindowSnapshot},
+    window_observation::{
+        memory_app_key, observed_snapshot, ObservedWindow, WindowObservationRuntime,
+    },
+    window_snapshot::{WindowFrame, WindowIdentity, WindowSnapshot, WindowState},
     window_write::{WindowWriteLogEntry, WindowWriteLogger, WriteOutcome},
 };
 use std::{
@@ -51,7 +53,12 @@ pub fn foreground() -> usize {
 
 pub fn current(raw: usize, root: &Path, auto: bool) -> Result<Target, &'static str> {
     let hwnd = HWND(raw as _);
-    if raw != 0 && unsafe { IsZoomed(hwnd) }.as_bool() {
+    if raw == 0 {
+        return Err(INVALID);
+    }
+    let private = exclusions(root)?;
+    let snap = observed_snapshot(hwnd, &private).map_err(|_| INVALID)?;
+    if snap.state == WindowState::Maximized {
         return Err("窗口已最大化，先还原为普通窗口再试。");
     }
     let mut buf = [0_u16; 257];
@@ -62,8 +69,7 @@ pub fn current(raw: usize, root: &Path, auto: bool) -> Result<Target, &'static s
     let class = unsafe {
         let tid = GetWindowThreadProcessId(hwnd, None);
         let n = GetClassNameW(hwnd, &mut buf);
-        if raw == 0
-            || tid == 0
+        if tid == 0
             || n <= 0
             || n >= 256
             || !IsWindowEnabled(hwnd).as_bool()
@@ -85,8 +91,6 @@ pub fn current(raw: usize, root: &Path, auto: bool) -> Result<Target, &'static s
     {
         return Err(INVALID);
     }
-    let private = exclusions(root)?;
-    let snap = read_window_snapshot(hwnd).map_err(|_| INVALID)?;
     let WindowFrame::Current(bounds) = snap.frame else {
         return Err(INVALID);
     };
@@ -122,7 +126,7 @@ pub fn current(raw: usize, root: &Path, auto: bool) -> Result<Target, &'static s
             return Err(STALE);
         }
     }
-    if read_window_snapshot(hwnd) != Ok(snap) {
+    if observed_snapshot(hwnd, &private) != Ok(snap) {
         return Err(STALE);
     }
     Ok(Target { raw, snap, layout })
@@ -325,7 +329,8 @@ impl Permit<'_> {
             if !rules::changed(before.layout.rect(), actual) {
                 return None;
             }
-            let snap = read_window_snapshot(HWND(before.raw as _)).ok()?;
+            let private = exclusions(self.root).ok()?;
+            let snap = observed_snapshot(HWND(before.raw as _), &private).ok()?;
             let WindowFrame::Current(frame) = snap.frame else {
                 return None;
             };

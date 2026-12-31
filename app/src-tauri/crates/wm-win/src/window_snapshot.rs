@@ -155,6 +155,14 @@ pub fn read_window_snapshot(hwnd: HWND) -> Result<WindowSnapshot, SnapshotError>
     read_snapshot(&Win32, hwnd)
 }
 
+/// 仅将身份传给调用方。许可后仍绑定原身份，再开始读摆放与边框。
+pub(crate) fn read_checked_snapshot(
+    hwnd: HWND,
+    allowed: impl FnOnce(&WindowIdentity) -> bool,
+) -> Result<WindowSnapshot, SnapshotError> {
+    checked_snapshot(&Win32, hwnd, allowed)
+}
+
 /// 复核已保存的身份。成功仅代表本次观测相符，调用方仍需处理竞态和写入错误。
 pub fn verify_window_identity(hwnd: HWND, identity: &WindowIdentity) -> Result<(), SnapshotError> {
     verify_identity(&Win32, hwnd, identity)
@@ -220,6 +228,30 @@ fn read_snapshot(api: &impl SnapshotApi, hwnd: HWND) -> Result<WindowSnapshot, S
         return Err(SnapshotError::DpiContext);
     }
     let identity = observe_identity(api, hwnd, None)?;
+    sample_verified(api, hwnd, identity)
+}
+
+fn checked_snapshot(
+    api: &impl SnapshotApi,
+    hwnd: HWND,
+    allowed: impl FnOnce(&WindowIdentity) -> bool,
+) -> Result<WindowSnapshot, SnapshotError> {
+    if !api.is_pm_v2() {
+        return Err(SnapshotError::DpiContext);
+    }
+    let identity = observe_identity(api, hwnd, None)?;
+    if !allowed(&identity) {
+        return Err(SnapshotError::AccessDenied { api: "observation" });
+    }
+    verify_identity(api, hwnd, &identity)?;
+    sample_verified(api, hwnd, identity)
+}
+
+fn sample_verified(
+    api: &impl SnapshotApi,
+    hwnd: HWND,
+    identity: WindowIdentity,
+) -> Result<WindowSnapshot, SnapshotError> {
     let sample = read_placement_and_frame(api, hwnd);
     // 窗口消失或换了身份时，单看几何错误可能会掩盖原因。
     verify_identity(api, hwnd, &identity)?;

@@ -13,8 +13,8 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetAncestor, GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId,
-    IsWindowVisible, GA_ROOT, GUITHREADINFO, GUI_INMOVESIZE, WNDENUMPROC,
+    EnumWindows, GetAncestor, GetForegroundWindow, GetGUIThreadInfo, GetWindowDisplayAffinity,
+    GetWindowThreadProcessId, IsWindowVisible, GA_ROOT, GUITHREADINFO, GUI_INMOVESIZE, WNDENUMPROC,
 };
 use wm_core::frame_geometry::Rect;
 
@@ -27,7 +27,7 @@ use crate::process_privacy::{
     evaluate_privacy_check, query_window_process_name, PrivacyCheckVerdict,
 };
 use crate::window_snapshot::{
-    read_window_snapshot, verify_window_identity, SnapshotError, WindowIdentity, WindowSnapshot,
+    read_checked_snapshot, verify_window_identity, SnapshotError, WindowIdentity, WindowSnapshot,
 };
 
 // `GetTickCount64` 的 windows 绑定受未开启的 `Win32_System_SystemInfo` feature
@@ -43,7 +43,36 @@ extern "system" {
 /// `APPMODEL_ERROR_NO_APPLICATION`：进程没有包应用身份（未打包或包内辅助进程）。
 const APPMODEL_ERROR_NO_APPLICATION: u32 = 15703;
 
-pub(super) struct NativeObservationApi;
+#[derive(Default)]
+pub(super) struct NativeObservationApi {
+    local_only_apps: Vec<String>,
+}
+
+impl NativeObservationApi {
+    pub(super) fn for_config(config: &super::ObservationConfig) -> Self {
+        Self {
+            local_only_apps: config.local_only_apps.clone(),
+        }
+    }
+}
+
+/// 基线和后续事件经过同一入口。权限未知、共享宿主或显示保护不明时都不读外框。
+pub(crate) fn observed_snapshot(
+    hwnd: HWND,
+    apps: &[String],
+) -> Result<WindowSnapshot, SnapshotError> {
+    read_checked_snapshot(hwnd, |id| {
+        let process = query_window_process_name(hwnd, id);
+        let mut affinity = 0;
+        evaluate_privacy_check(&process, apps) == PrivacyCheckVerdict::Allowed
+            && matches!(
+                check_identity_elevation(hwnd, id),
+                Ok(ElevationCheck::Writable)
+            )
+            && unsafe { GetWindowDisplayAffinity(hwnd, &mut affinity) }.is_ok()
+            && affinity == 0
+    })
+}
 
 /// 进程句柄守卫：所有 `OpenProcess` 成功句柄都经它关闭，杜绝泄漏。
 struct ProcessHandle(HANDLE);
@@ -62,7 +91,7 @@ impl ObservationApi for NativeObservationApi {
     }
 
     fn snapshot(&self, hwnd: HWND) -> Result<WindowSnapshot, SnapshotError> {
-        read_window_snapshot(hwnd)
+        observed_snapshot(hwnd, &self.local_only_apps)
     }
 
     fn owner_pid(&self, hwnd: HWND) -> u32 {
