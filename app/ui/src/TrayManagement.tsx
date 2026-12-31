@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { GroupTarget, TauriIpcClient, TrayGroups, TrayKeys, TrayMode, TrayRecent } from "./ipc/real";
-import { setThemeMode, type ThemeMode } from "./theme";
+import { applyTrayTheme, readTrayTheme } from "./tray-theme";
 import { TrayIcon, TrayMark, type TraySymbol } from "./TrayIcon";
 import { useExceptionCheck } from "./useExceptionCheck";
 import "./tray-status.css";
@@ -16,7 +16,7 @@ const panelPath = "右键适窗托盘图标，选「试调和快捷键（原生�
 const undoPath = "切回要还原的窗口，按「撤销本窗」快捷键。在原生面板的「快捷键」中查看当前组合。";
 
 function Row({ icon, name, detail, children }: {
-  icon: TraySymbol; name: string; detail: string; children?: ReactNode;
+  icon: TraySymbol; name: string; detail: ReactNode; children?: ReactNode;
 }) {
   return <div className="tray-row">
     <TrayIcon name={icon}/>
@@ -92,11 +92,18 @@ function GroupPage({ source: { client, policy }, groups, openKeys }:
 }
 
 function Settings() {
+  const initial = document.documentElement.dataset.theme ?? "system";
+  const [saved, setSaved] = useState(() => readTrayTheme() === initial);
   return <>
     <h1>设置</h1>
-    <Row icon="settings" name="管理页外观" detail="仅本页生效。关闭再打开后跟随 Windows。">
-      <select aria-label="管理页外观" defaultValue={document.documentElement.dataset.theme ?? "system"}
-        onChange={event => setThemeMode(event.target.value as ThemeMode)}>
+    <Row icon="settings" name="管理页外观" detail={<span role="status" id="theme-note">
+      {saved ? "仅影响管理页，下次打开时沿用。" : "本页已生效，下次打开时可能无法保留。"}
+    </span>}>
+      <select aria-label="管理页外观" aria-describedby="theme-note" defaultValue={initial}
+        onChange={event => {
+          const mode = event.target.value;
+          if (mode === "system" || mode === "light" || mode === "dark") setSaved(applyTrayTheme(mode));
+        }}>
         <option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option>
       </select>
     </Row>

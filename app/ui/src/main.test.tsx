@@ -1,4 +1,4 @@
-import { act, screen } from "@testing-library/react";
+import { act, fireEvent, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRoot } from "react-dom/client";
 import { invoke } from "@tauri-apps/api/core";
@@ -129,5 +129,60 @@ describe("智能托盘独立管理页", () => {
     expect(screen.getByText("未连接")).toBeTruthy();
     await act(async () => screen.getByRole("button", { name: "重新连接" }).click());
     expect(screen.getByText("已开启，等待新窗口")).toBeTruthy();
+  });
+});
+
+describe("智能托盘管理页外观", () => {
+  const key = "awm.smart-tray.theme";
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    localStorage.removeItem(key);
+    delete document.documentElement.dataset.theme;
+  });
+
+  it.each([
+    ["#smart-tray", "dark", "dark"],
+    ["#smart-tray", "light", "light"],
+    ["#smart-tray", "invalid", undefined],
+    ["#welcome", "dark", undefined],
+    ["", "light", undefined],
+  ])("入口 %s 在握手前处理 %s", async (hash, saved, expected) => {
+    localStorage.setItem(key, saved);
+    window.history.replaceState(null, "", "/index.html" + hash);
+    vi.mocked(invoke).mockImplementationOnce(() => new Promise(() => {}));
+    await start();
+    expect(document.documentElement.dataset.theme).toBe(expected);
+    expect(localStorage.getItem(key)).toBe(saved);
+    expect(screen.queryByRole("main")).toBeNull();
+  });
+
+  it("无法读写时保留本页选择，恢复后可保存或清除固定主题", async () => {
+    window.history.replaceState(null, "", "/index.html#smart-tray");
+    const storage = vi.spyOn(window, "localStorage", "get").mockImplementation(() => { throw new Error(); });
+    vi.mocked(invoke).mockResolvedValueOnce({ contractVersion: "1.0.0", compatible: true })
+      .mockRejectedValue(new Error());
+    await start();
+    await act(async () => screen.getByRole("button", { name: "设置" }).click());
+    const select = screen.getByLabelText("管理页外观") as HTMLSelectElement;
+    const choose = (value: string) => fireEvent.change(select, { target: { value } });
+    const warning = /下次打开时可能无法保留/;
+    expect(select.value).toBe("system");
+    expect(screen.getByText(warning)).toBeTruthy();
+    choose("light");
+    expect(document.documentElement.dataset.theme).toBe("light");
+    expect(screen.getByText(warning)).toBeTruthy();
+    storage.mockRestore();
+    choose("dark");
+    expect(localStorage.getItem(key)).toBe("dark");
+    expect(screen.queryByText(warning)).toBeNull();
+    vi.spyOn(Storage.prototype, "removeItem").mockImplementationOnce(() => {});
+    choose("system");
+    expect(document.documentElement.dataset.theme).toBeUndefined();
+    expect(screen.getByText(warning)).toBeTruthy();
+    choose("light");
+    choose("system");
+    expect(localStorage.getItem(key)).toBeNull();
+    expect(screen.queryByText(warning)).toBeNull();
   });
 });

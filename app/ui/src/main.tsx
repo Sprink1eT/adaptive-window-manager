@@ -1,5 +1,8 @@
 import { StrictMode, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { setThemeMode } from "./theme";
+import { readTrayTheme } from "./tray-theme";
 import { App } from "./App";
 import { ToastHost } from "./auto-fit/ToastHost";
 import { CONTRACT_VERSION, MockIpcClient, TauriIpcClient, createIpcClient } from "./ipc";
@@ -31,7 +34,6 @@ if (client instanceof MockIpcClient) {
 }
 
 async function startInTauri(): Promise<void> {
-  const { getCurrentWindow } = await import("@tauri-apps/api/window");
   const current = getCurrentWindow();
   if (current.label === AUTO_FIT_TOAST_LABEL) {
     // 撤销提示窗：只用提示的 5 条命令。提示面全部消失（isToastSurfaceEmpty，退场动画结束）时
@@ -43,6 +45,9 @@ async function startInTauri(): Promise<void> {
     mount(<ToastHost client={new TauriAutoFitToastClient()} reportSurfaceEmpty reportSurfaceHeight />);
     return;
   }
+  // 在等待握手和加载管理页之前恢复外观，其他入口不读这项偏好。
+  const tray = current.label === "main" && window.location.hash === "#smart-tray" && client instanceof TauriIpcClient;
+  if (tray) setThemeMode(readTrayTheme() ?? "system");
   // 主窗挂载就会订阅和读取业务状态，必须先通过 v1 握手。
   try {
     await client.handshake({ requestedContractVersion: CONTRACT_VERSION });
@@ -50,7 +55,7 @@ async function startInTauri(): Promise<void> {
     mount(<p className="app-shell" role="alert">无法连接适窗后台，请重启适窗。</p>);
     return;
   }
-  if (window.location.hash === "#smart-tray" && client instanceof TauriIpcClient) {
+  if (tray) {
     const { TrayStatus } = await import("./TrayStatus");
     mount(<TrayStatus client={client} />);
     return;
