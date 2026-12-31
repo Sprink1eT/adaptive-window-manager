@@ -1,0 +1,177 @@
+param([Parameter(Mandatory)][ValidatePattern('^(seven|note|paint|chdoc|fxdoc|eddoc|ise|config|cmake|ilview|chpdf|fxpdf|edpdf|terminal|forms|embed|swing|wpf)_[0-9]{1,3}_[0-9]{3,4}_[0-9]{3,4}$')][string]$Series)
+$ErrorActionPreference='Stop'
+. "$PSScriptRoot\check.ps1"
+$root = Join-Path $env:RUNNER_TEMP ('recovery-' + [guid]::NewGuid())
+$lock = Join-Path $env:RUNNER_TEMP 'awm-spike-measure.lock'
+$child = $guard = $null
+$timer = [Diagnostics.Stopwatch]::new()
+$made = $ok = $done = $restored = $exited = $false
+try {
+    $null = New-Item -ItemType Directory -Path $root
+    $made = $true
+    $probe = "$root\recovery.exe"
+    $unit = "$root\unit.exe"
+    & rustc --version
+    & rustc --edition=2021 --test replay.rs -D warnings -o $unit
+    if ($LASTEXITCODE) { throw 'Unit build' }
+    & $unit
+    if ($LASTEXITCODE) { throw 'Tests' }
+    & rustc --edition=2021 main.rs -D warnings -O -o $probe
+    if ($LASTEXITCODE) { throw 'Build' }
+    $system = "$env:SystemRoot\System32"
+    $profileDir = "$root\profile"
+    $null = New-Item -ItemType Directory -Path $profileDir
+    $extra=@()
+    $kind,$test,$w,$h=$Series.Split('_')
+    $n=[int]$test
+    $pf86=[Environment]::GetEnvironmentVariable('ProgramFiles(x86)')
+    $fw="$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319"
+    $sdk="$pf86\Microsoft SDKs\Windows\v10.0A\bin\NETFX 4.8 Tools"
+    $oracle=$false
+    if ($kind -match 'doc$') {
+        if ($n -gt 100) { throw 'Workload' }
+        $src=@('//! A compact collection of operations.','pub enum Mode {A,B,C}','pub mod data {}','pub struct Group(pub u32);','pub trait View {}')
+        1..$n | ForEach-Object { $src+="pub fn item_$_() {}" }
+        [IO.File]::WriteAllLines("$root\demo.rs",[string[]]$src)
+        & rustdoc --edition=2021 -o "$root\doc" "$root\demo.rs"
+        if ($LASTEXITCODE) { throw 'Documentation' }
+        $page=([uri]::new("$root\doc\demo\index.html")).AbsoluteUri
+    }
+    if ($kind -match '^(ch|ed|fx)(doc|pdf)$') {
+        if (!$page) { throw 'Content' }
+        if ($kind.StartsWith('fx')) {
+            $exe="$env:ProgramFiles\Mozilla Firefox\firefox.exe"
+            @'
+user_pref("browser.shell.checkDefaultBrowser",false);
+user_pref("browser.aboutwelcome.enabled",false);
+user_pref("browser.startup.homepage_override.mstone","ignore");
+user_pref("browser.startup.page",0);
+user_pref("datareporting.policy.dataSubmissionEnabled",false);
+user_pref("network.proxy.type",1);
+user_pref("network.proxy.http","127.0.0.1");
+user_pref("network.proxy.http_port",9);
+user_pref("network.proxy.ssl","127.0.0.1");
+user_pref("network.proxy.ssl_port",9);
+'@ | Set-Content -LiteralPath "$profileDir\user.js" -Encoding ascii
+            $extra=@('-no-remote','-new-instance','-wait-for-browser','-offline','-profile',$profileDir,
+                '-width',$w,'-height',$h,'-left','14','-top','14',$page)
+        } else {
+            $exe="$env:ProgramFiles\Google\Chrome\Application\chrome.exe"
+            if ($kind.StartsWith('ed')) {
+                $exe="$pf86\Microsoft\Edge\Application\msedge.exe"
+                if (!(Test-Path -LiteralPath $exe)) { $exe="$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe" }
+            }
+            $extra=@('--no-first-run','--no-default-browser-check','--disable-background-networking',
+                '--disable-background-mode','--disable-default-apps','--disable-extensions',
+                '--disable-component-update','--disable-sync','--disable-domain-reliability',
+                '--no-pings','--disable-quic','--metrics-recording-only',
+                '--proxy-server=http://127.0.0.1:9','--host-resolver-rules=MAP * ~NOTFOUND',
+                "--window-size=$w,$h",'--window-position=14,14',"--user-data-dir=$profileDir",$page)
+        }
+    }
+    switch ($kind) {
+        'note' {
+            $exe="$system\notepad.exe"
+            $extra=@("$root\sample.txt")
+            $columns=if ($n -ge 50) {150} elseif ($n -ge 25) {84} else {62}
+            [IO.File]::WriteAllLines($extra[0],[string[]](@('x'*$columns)*$n))
+        }
+        'seven' {
+            $exe="$env:ProgramFiles\7-Zip\7zFM.exe"
+            $extra=@("$root\items")
+            $null=New-Item -ItemType Directory -Path $extra[0]
+            for ($j=0; $j -lt $n; $j++) { [IO.File]::WriteAllText("$root\items\item$j.txt",'') }
+        }
+        'paint' {
+            $exe="$system\mspaint.exe"
+            $extra=@("$root\demo.bmp")
+            $canvas=[Drawing.Bitmap]::new(10*$n,6*$n)
+            try { $canvas.Save($extra[0],[Drawing.Imaging.ImageFormat]::Bmp) } finally { $canvas.Dispose() }
+        }
+        'config' { $exe="$sdk\SvcConfigEditor.exe" }
+        'ilview' {
+            $exe="$sdk\ildasm.exe"
+            [IO.File]::WriteAllText("$root\demo.cs",'public sealed class Demo {public int Count;}')
+            & "$fw\csc.exe" /nologo /target:library "/out:$root\demo.dll" "$root\demo.cs"
+            if ($LASTEXITCODE) { throw 'Fixture' }
+            $extra=@("$root\demo.dll")
+        }
+        'cmake' { $exe="$env:ProgramFiles\CMake\bin\cmake-gui.exe" }
+        'ise' { $exe="$system\WindowsPowerShell\v1.0\powershell_ise.exe"; $extra=@('-NoProfile') }
+    }
+    if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Unavailable' }
+    $v=[Diagnostics.FileVersionInfo]::GetVersionInfo($exe)
+    'BUILD693 {0}.{1}.{2}.{3}' -f $v.FileMajorPart,$v.FileMinorPart,$v.FileBuildPart,$v.FilePrivatePart
+    $name=[IO.Path]::GetFileNameWithoutExtension($exe)
+    $prior=@(Get-Process -Name $name -ErrorAction Ignore | ForEach-Object Id)
+    $info=[Diagnostics.ProcessStartInfo]::new($probe)
+    $info.WorkingDirectory=$root
+    $info.UseShellExecute=$false
+    $info.RedirectStandardOutput=$info.RedirectStandardError=$true
+    $info.Environment.Clear()
+    foreach ($key in @('SystemRoot','WINDIR','SystemDrive','ComSpec','PATH','PATHEXT','ProgramFiles','ProgramFiles(x86)',
+        'CommonProgramFiles','ProgramData','USERPROFILE','LOCALAPPDATA','APPDATA','HOMEDRIVE','HOMEPATH',
+        'USERNAME','OS','PROCESSOR_ARCHITECTURE','RUNNER_ENVIRONMENT','GITHUB_REPOSITORY','GITHUB_REF',
+        'GITHUB_RUN_ATTEMPT','GITHUB_EVENT_NAME','GITHUB_ACTOR','GITHUB_TRIGGERING_ACTOR')) {
+        $value = [Environment]::GetEnvironmentVariable($key)
+        if ($value) { $info.Environment[$key]=$value }
+    }
+    foreach ($key in @('HOME','TMP','TEMP')) { $info.Environment[$key]=$root }
+    $info.ArgumentList.Add([string]$w)
+    $info.ArgumentList.Add([string]$h)
+    $info.ArgumentList.Add($exe)
+    foreach ($arg in $extra) { $info.ArgumentList.Add($arg) }
+    if ((Test-Path "$lock.wait") -or (Test-Path ([IO.Path]::ChangeExtension($lock,'wait')))) { throw 'Queued' }
+    $guard=[IO.FileStream]::new($lock,'CreateNew','ReadWrite','None',1,[IO.FileOptions]::DeleteOnClose)
+    $timer.Start()
+    $child=[Diagnostics.Process]::Start($info)
+    $stdout=$child.StandardOutput.ReadToEndAsync()
+    $null=$child.StandardError.ReadToEndAsync()
+    if (!$child.WaitForExit(104000) -or !$stdout.Wait(1200)) { throw 'Deadline' }
+    $sealed=$false
+    $steps=0
+    $planned=0
+    foreach ($line in $stdout.Result.Split([char]10)) {
+        $safe=$line.Trim()
+        if ($safe -cmatch '^LAB (HINT|EARLY|ROOM|BEGIN|STEP|RESTORE|AUX|COST|OBS|LOCAL|ITEM|PLAN|GOAL|SEAL|STILL|HR|EXIT|DONE) [0-9 ,-]+$' -or
+            $safe -cmatch '^LAB STOP [a-z-]+$') {
+            $safe
+            if ($safe -cmatch '^LAB SEAL 0 ([0-9]+) ') { $sealed=$true;$planned=[int]$Matches[1] }
+            if ($safe.StartsWith('LAB STEP ')) {
+                if ($steps -gt 0 -and !$sealed) { throw 'Missing seal' }
+                $steps++
+            }
+            if ($safe -ceq 'LAB DONE 1') { $done=$true }
+            if ($safe.StartsWith('LAB RESTORE 1 ')) { $restored=$true }
+            if ($safe.StartsWith('LAB EXIT 1 ')) { $exited=$true }
+        }
+    }
+    $ok=$steps -eq $planned -and $steps -ge 6 -and $child.ExitCode -eq 0 -and $done -and $restored -and $exited
+} finally {
+    if ($child) {
+        if (!$child.HasExited) { $child.Kill($true); $null=$child.WaitForExit(1400) }
+        $child.Dispose()
+    }
+    try {
+        $clear=$false
+        for ($i=0; $i -lt 15 -and $name; $i++) {
+            if (!(Get-Process -Name $name -ErrorAction Ignore | Where-Object { $_.Id -notin $prior })) {
+                $clear=$true
+                break
+            }
+            Start-Sleep -Milliseconds 160
+        }
+        for ($i=0; $made -and $i -lt 10 -and (Test-Path -LiteralPath $root); $i++) {
+            if ([IO.File]::GetAttributes($root) -band [IO.FileAttributes]::ReparsePoint) { break }
+            if ($i) { Start-Sleep -Milliseconds 300 }
+            try { [IO.Directory]::Delete($root,$true) } catch {}
+        }
+    } finally {
+        if ($guard) { $guard.Dispose() }
+    }
+    $empty=$made -and !(Test-Path -LiteralPath $root)
+    $released=$null -ne $guard -and !(Test-Path -LiteralPath $lock)
+    'CHECK693 processes={0} scratch={1} lock={2} elapsed_ms={3}' -f $clear,$empty,$released,$timer.ElapsedMilliseconds
+    if (!$clear -or !$empty -or !$released -or $timer.ElapsedMilliseconds -ge 120000) { $ok=$false }
+}
+if (!$ok) { throw 'Incomplete experiment' }
