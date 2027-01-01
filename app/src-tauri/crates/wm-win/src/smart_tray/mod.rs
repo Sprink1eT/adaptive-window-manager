@@ -33,7 +33,7 @@ mod ui;
 mod write_check;
 
 #[cfg(windows)]
-pub use ui::{run, run_with_session, run_with_status};
+pub use ui::{apply_system_backdrop, run, run_with_session, run_with_status};
 
 #[cfg(windows)]
 impl crate::tray_session::Publisher {

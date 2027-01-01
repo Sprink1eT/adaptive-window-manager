@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import type { HotkeyOutcome, HotkeyTarget, TauriIpcClient, TrayHotkeys as Snapshot, TrayKeys, TrayMode } from "./ipc/real";
+import { captureHotkeyEvent, formatShortcut } from "./hotkey-record";
 import { TrayIcon } from "./TrayIcon";
 import "./hotkeys.css";
 
@@ -46,7 +47,7 @@ export function TrayHotkeys({ client, policy, disabled, readOnly, warning, submi
   const alert = restart && <p className="key-warning" role="alert">{feedback.restart_required}</p>;
   if (legacy || snapshot === null) return <>{alert}{guide}</>;
   if (offline || snapshot?.revision === null) {
-    const hint = offline ? "连接异常，请到首页重新连接。" : "暂时无法读取，请重新打开快捷键页核对。";
+    const hint = offline ? "连接异常，请到首页重新连接。" : "暂时无法读取，请重新打开快捷键页查看。";
     return <><h1>快捷键</h1><p role="status">{restart ? feedback.restart_required : hint}</p></>;
   }
   const revision = snapshot?.revision;
@@ -88,7 +89,7 @@ const presets: Keys[] = [
 ];
 const labels = [
   ["试调当前窗", "无需先添加应用", "fit"],
-  ["添加应用", "确认后单独适配此应用", "panel"],
+  ["添加应用", "确认后单独适配此应用", "apps"],
   ["撤销本窗", "还原当前窗口的调整", "undo"],
 ] as const;
 const feedback = {
@@ -96,7 +97,7 @@ const feedback = {
   rejected: "组合被占用或系统拒绝，未更改。",
   invalid: "组合无效或重复，未更改。",
   failed: "未能保存，原设置未变。",
-  conflict: "设置已变化或正忙，请重新核对。",
+  conflict: "设置已变化或正忙，请重新查看。",
   unavailable: "无法确认保存结果，请核对当前组合。",
   restart_required: "快捷键未完全释放，请重启适窗。",
 };
@@ -129,12 +130,54 @@ function HotkeyEditor({ current, state, trial, draft, dirty, waiting, result, ch
   const status = useRef<HTMLParagraphElement>(null);
   const selector = useRef<HTMLSelectElement>(null);
   const inputs = useRef<(HTMLInputElement | null)[]>([]);
+  const [recording, setRecording] = useState<number | null>(null);
+  const [recordNote, setRecordNote] = useState("");
+  const locked = waiting || !!alert;
+  const activeRecord = locked || (recording === 0 && trial === "off") ? null : recording;
+
+  function stopRecord() {
+    setRecording(null);
+    setRecordNote("");
+  }
   function editField(index: number, value: string) {
     const next: Keys = [...draft];
     next[index] = value;
     change(next);
   }
-  const locked = waiting || !!alert;
+  function toggleRecord(index: number) {
+    if (locked || (index === 0 && trial === "off")) return;
+    if (activeRecord === index) {
+      stopRecord();
+      return;
+    }
+    setRecording(index);
+    setRecordNote("请按下组合键，按 Esc 取消。");
+    inputs.current[index]?.focus();
+  }
+  function onRecordKeyDown(index: number, event: ReactKeyboardEvent<HTMLInputElement>) {
+    if (activeRecord !== index) return;
+    if (event.key === "Tab") {
+      stopRecord();
+      return;
+    }
+    event.preventDefault();
+    const outcome = captureHotkeyEvent(event.nativeEvent);
+    if (outcome.kind === "cancel") {
+      stopRecord();
+      return;
+    }
+    if (outcome.kind === "modifiers") {
+      setRecordNote(outcome.preview);
+      return;
+    }
+    if (outcome.kind === "invalid") {
+      setRecordNote(outcome.reason);
+      return;
+    }
+    editField(index, outcome.combo);
+    stopRecord();
+  }
+
   const text = (index: number) => index === 0 && trial === "off" ? "" : draft[index];
   const groupKeys = labels.filter((_, i) => !waiting && usesGroupKey(text(i))).map(([name]) => name);
   const codes = labels.map((_, i) => comparableKey(text(i)));
@@ -142,18 +185,23 @@ function HotkeyEditor({ current, state, trial, draft, dirty, waiting, result, ch
     .map(([name]) => name);
   const duplicate = !waiting && dirty && repeated.length > 0;
   const incomplete = !trial || (trial === "on" && !draft[0].trim());
-  const message = waiting ? "正在核对…" : duplicate ? repeated.join("、") + "的组合重复，请分别设置。" :
-    stale ? "当前组合已变，请核对草稿。" :
-    result === "settled" && state === "off" ? "已保存，试调快捷键已关闭。" :
-    result && result !== "restart_required" ? feedback[result] : dirty ? "更改尚未保存。" :
-    !state ? "尚无生效的快捷键。" : alert ? "" : "当前组合已生效。";
+  const message = waiting ? "读取中…"
+    : activeRecord !== null && recordNote ? recordNote
+    : duplicate ? repeated.join("、") + "的组合重复，请分别设置。"
+    : stale ? "当前组合已变，请核对草稿。"
+    : result === "settled" && state === "off" ? "已保存，试调快捷键已关闭。"
+    : result && result !== "restart_required" ? feedback[result]
+    : dirty ? "更改尚未保存。"
+    : !state ? "尚无生效的快捷键。"
+    : alert ? ""
+    : "当前组合已生效。";
   return <section className="tray-keys">
     <div className="key-toolbar">
       <h1>快捷键</h1>
       <div className="tray-actions" role="group" aria-label="填入预设">
         {presets.map((keys, i) => <button type="button" className="tray-action"
           aria-pressed={!differs(keys, trial, draft, trial)} key={keys[0]}
-          disabled={locked} onClick={() => change(keys)}>{i ? "字母区" : "数字行"}</button>)}
+          disabled={locked} onClick={() => { stopRecord(); change(keys); }}>{i ? "字母区" : "数字行"}</button>)}
       </div>
     </div>
     {alert}
@@ -161,7 +209,7 @@ function HotkeyEditor({ current, state, trial, draft, dirty, waiting, result, ch
       ? "从 Ctrl、Alt、Shift 选至少两个，再加字母、数字、常用标点或 F1–F11。"
       : !state && !waiting ? (problem === "invalid" ? "配置损坏" : problem === "failed" ? "配置读取失败" : "快捷键被占用或注册失败")
         + "。请明确选择试调开关并核对组合。"
-      : "选择预设或直接输入组合，保存后生效。"}</p>
+      : "选择预设、点「录制」直接按键，或手动输入组合，保存后生效。"}</p>
     {groupKeys.length > 0 && <p id="group-key-hint" className="key-warning" role="status">
       {groupKeys.join("、")}与编组选窗共用 Ctrl + Alt + G，无法同时启用。
     </p>}
@@ -169,15 +217,16 @@ function HotkeyEditor({ current, state, trial, draft, dirty, waiting, result, ch
       {labels.map(([name, hint, icon], i) => {
         const changed = i === 0 ? trial !== state || (trial !== "off" && draft[i] !== current[i]) : draft[i] !== current[i];
         const off = i === 0 && trial === "off";
-        const original = i === 0 && state === "off" ? "已关闭" : current[i];
+        const original = i === 0 && state === "off" ? "已关闭" : formatShortcut(current[i]);
         const invalid = duplicate && repeated.includes(name);
+        const isRecording = activeRecord === i;
         return <div key={name} className="key-field">
           <TrayIcon name={icon}/>
           <div>
             <div className="key-label">
               <label htmlFor={"key-" + i}>{name}</label>
               {i === 0 && <select ref={selector} aria-label="试调快捷键" value={trial} disabled={locked}
-                onChange={e => change(draft, e.target.value === "on" ? "on" : "off")}>
+                onChange={e => { stopRecord(); change(draft, e.target.value === "on" ? "on" : "off"); }}>
                 {!trial && <option value="" disabled>请选择</option>}
                 <option value="on">开启</option>
                 <option value="off">关闭</option>
@@ -185,6 +234,7 @@ function HotkeyEditor({ current, state, trial, draft, dirty, waiting, result, ch
               {changed && state && !locked && !stale &&
                 <button type="button" aria-label={`还原「${name}」的快捷键草稿`} aria-describedby={"was-" + i}
                   onClick={() => {
+                    stopRecord();
                     if (i === 0) change([current[0], draft[1], draft[2]], state);
                     else editField(i, current[i]);
                     if (i === 0 && (state === "off" || off)) selector.current?.focus();
@@ -194,12 +244,26 @@ function HotkeyEditor({ current, state, trial, draft, dirty, waiting, result, ch
             <small id={"was-" + i}>{changed && !waiting ? state ? "当前 " + original : "尚未启用"
               : off ? "不影响自动适配" : hint}</small>
           </div>
-          <input id={"key-" + i} ref={node => { inputs.current[i] = node; }} aria-invalid={invalid || undefined}
-            aria-describedby={"was-" + i + (invalid ? " key-status" : " key-help") +
-              (groupKeys.includes(name) ? " group-key-hint" : "")}
-            type="text" autoComplete="off" autoCorrect="off" spellCheck={false} maxLength={78}
-            disabled={off} placeholder={off ? "不注册" : !i && trial === "on" ? "请选择预设或输入" : undefined}
-            readOnly={locked} value={text(i)} onChange={event => editField(i, event.target.value)}/>
+          <div className="key-input-group">
+            <input id={"key-" + i} ref={node => { inputs.current[i] = node; }} aria-invalid={invalid || undefined}
+              aria-describedby={"was-" + i + (invalid ? " key-status" : " key-help") +
+                (groupKeys.includes(name) ? " group-key-hint" : "")}
+              data-recording={isRecording || undefined}
+              type="text" autoComplete="off" autoCorrect="off" spellCheck={false} maxLength={78}
+              disabled={off}
+              placeholder={isRecording ? (recordNote || "请按下组合键…") : off ? "不注册" : !i && trial === "on" ? "请选择预设、录制或输入" : undefined}
+              readOnly={locked || isRecording}
+              value={isRecording ? "" : text(i)}
+              onKeyDown={event => onRecordKeyDown(i, event)}
+              onBlur={() => { if (isRecording) stopRecord(); }}
+              onChange={event => { if (!isRecording) editField(i, event.target.value); }}/>
+            <button type="button" className="tray-action key-record"
+              aria-label={isRecording ? `取消录制「${name}」快捷键` : `录制「${name}」快捷键`}
+              aria-pressed={isRecording}
+              disabled={locked || off}
+              onMouseDown={event => { if (isRecording) event.preventDefault(); }}
+              onClick={() => toggleRecord(i)}>{isRecording ? "取消" : "录制"}</button>
+          </div>
         </div>;
       })}
     </div>
@@ -209,9 +273,9 @@ function HotkeyEditor({ current, state, trial, draft, dirty, waiting, result, ch
       </p>
       <div className="tray-actions">
         <button type="button" className="tray-action" disabled={locked || !dirty}
-          onClick={() => { status.current?.focus(); change(current, state); }}>取消更改</button>
+          onClick={() => { stopRecord(); status.current?.focus(); change(current, state); }}>取消更改</button>
         <button type="button" className="tray-action" disabled={locked || !dirty || (!stale && (incomplete || duplicate))}
-          onClick={() => { status.current?.focus(); save(); }}>{stale ? "核对草稿" : trial === "off" ? "保存更改" : "保存并启用"}</button>
+          onClick={() => { stopRecord(); status.current?.focus(); save(); }}>{stale ? "核对草稿" : trial === "off" ? "保存更改" : "保存并启用"}</button>
       </div>
     </div>
   </section>;

@@ -5,9 +5,9 @@ import { TrayIcon } from "./TrayIcon";
 import type { GroupTarget, LoginTarget, TauriIpcClient, TrayMode, TrayPolicy } from "./ipc/real";
 
 const messages = {
-  pending: ["正在读取", "正在核对本次运行的适配范围。"],
+  pending: ["正在读取", "正在读取当前运行状态…"],
   unavailable: ["未连接", "无法确认，请检查托盘。"],
-  manual: ["自动适配未开启", "应用可能记住新的窗口布局。"],
+  manual: ["自动适配未开启", "当前不会自动调整新窗口，可先用快捷键手动试调。"],
   global: ["已开启，等待新窗口", "只在有明显改善时调整合格的新窗口。"],
   listed: ["仅适配指定应用", "只评估已单独启用的应用的新窗口。"],
   disabled: ["列表中的应用均已停用", "开启后仍会跳过已停用应用。"],
@@ -15,6 +15,7 @@ const messages = {
 };
 
 type Action = "pause" | "global" | "exceptions" | "memory" | "exclusions";
+export type NoticeTone = "info" | "success" | "caution" | "danger";
 type Source = Pick<TauriIpcClient, "openTrayRules" | "openTrayUndo" | "readTrayHotkeys" | "setTrayHotkeys"
   | "readTrayLogin" | "setTrayLogin"
   | "readTrayGroups" | "setTrayGroups" | "readTrayRecent" | "readTrayMode" | "watchTrayMode" | "readTrayPolicy" | "setTrayPaused"
@@ -35,7 +36,7 @@ const ruleFeedback = {
   removed: "已移除规则，本次运行仍会跳过该应用。",
   session_only: "本次已停止适配该应用，未能保存。重启后请核对规则。",
   cancelled: "已取消管理操作。",
-  empty: "暂时没有可核实的操作。",
+  empty: "当前没有可管理的应用规则。",
   conflict: "状态有变化，未修改规则。",
   unavailable: "无法确认操作结果，请在原生面板核对。",
 };
@@ -43,7 +44,7 @@ const ruleFeedback = {
 const undoFeedback = {
   accepted: "",
   cancelled: "已取消撤销。",
-  empty: "暂时没有可核实的撤销项。",
+  empty: "当前没有可撤销的记录。",
   conflict: "状态已变化，未撤销。",
   unavailable: "暂时无法确认撤销结果，请检查原窗口。",
 };
@@ -54,10 +55,17 @@ const feedback = {
   skipped: "本次运行将跳过这款应用。",
   excluded: "已设为始终跳过，重启后仍有效。",
   restored: "已移除本次例外，其他限制仍有效。",
-  empty: "暂无可核实的应用，已有例外仍保留。",
+  empty: "当前没有可添加或移除的应用，已有例外保持不变。",
   conflict: "操作未执行，请核对当前状态。",
   unavailable: "无法确认，请检查托盘。",
 };
+
+function toneFor(outcome: keyof typeof feedback): NoticeTone {
+  if (outcome === "skipped" || outcome === "excluded" || outcome === "restored") return "success";
+  if (outcome === "unavailable") return "danger";
+  if (outcome === "cancelled" || outcome === "empty" || outcome === "conflict") return "caution";
+  return "info";
+}
 
 type Control = Action | "reconnect";
 function controlsFor({ mode, memory }: Shown, blocked: boolean): Control[] {
@@ -91,7 +99,7 @@ export function TrayStatus({ client }: { client: Source }) {
   const policy = latest?.client === client && latest.attempt === attempt ? latest : null;
   const [busy, setBusy] = useState(false);
   const [readOnly, setReadOnly] = useState(false);
-  const [notice, setNotice] = useState("");
+  const [notice, setNotice] = useState<{ text: string; tone: NoticeTone }>({ text: "", tone: "info" });
   const [groupNotice, setGroupNotice] = useState("");
   const [loginLocked, lockLogin] = useState<Source>();
   const [missingRules, setMissingRules] = useState(false);
@@ -109,13 +117,13 @@ export function TrayStatus({ client }: { client: Source }) {
     setMissingUndo(false);
     setMissingRules(false);
     setReadOnly(false);
-    setNotice("");
+    setNotice({ text: "", tone: "info" });
     let active = true;
     let generation = 0;
     let writing = false;
     let blocked = false;
     // 回包与失效通知可能乱序。将反馈留给命令之后最新的那次有效读取。
-    let pendingNotice: string | undefined;
+    let pendingNotice: { text: string; tone: NoticeTone } | undefined;
     let rulesInterrupted = false;
     let afterRules: ((verified: Shown) => void) | undefined;
     let legacy = false;
@@ -126,7 +134,7 @@ export function TrayStatus({ client }: { client: Source }) {
       active = false;
       stop?.();
       setBusy(false);
-      setNotice("");
+      setNotice({ text: "", tone: "info" });
       setGroupNotice("");
       setReadOnly(false);
       setControls(["reconnect"]);
@@ -155,7 +163,7 @@ export function TrayStatus({ client }: { client: Source }) {
           setControls(controlsFor(result, blocked));
           if (!writing) {
             setBusy(false);
-            setNotice(result.mode === "unavailable" || legacy ? "" : pendingNotice ?? "");
+            setNotice(result.mode === "unavailable" || legacy ? { text: "", tone: "info" } : pendingNotice ?? { text: "", tone: "info" });
             pendingNotice = undefined;
             if (!legacy && result.mode !== "unavailable" && !document.hidden) afterRules?.(result);
             afterRules = undefined;
@@ -172,7 +180,7 @@ export function TrayStatus({ client }: { client: Source }) {
       if (typeof action === "string" && !controlsFor(shown, blocked).includes(action)) return;
       writing = true;
       setBusy(true);
-      setNotice("");
+      setNotice({ text: "", tone: "info" });
       setGroupNotice("");
       if (typeof action === "function") {
         const result = await client.openTrayUndo().catch(() => "unavailable" as const);
@@ -241,19 +249,20 @@ export function TrayStatus({ client }: { client: Source }) {
           : action === "global" ? await client.setTrayGlobal(shown.mode !== "global")
           : await client.setTrayPaused(shown.mode !== "paused");
         if (!active) return;
-        pendingNotice = feedback[result];
+        let text = feedback[result];
         if (action === "pause" && result === "cancelled" && shown.mode === "paused") {
-          pendingNotice = "已取消恢复。";
+          text = "已取消恢复。";
         } else if (action === "exclusions" && result === "restored") {
-          pendingNotice = "已移除长期例外，其他限制仍有效。";
+          text = "已移除长期例外，其他限制仍有效。";
         } else if (action === "exclusions" && result === "empty") {
-          pendingNotice = "例外未变。请打开应用并退出最大化后重试。";
+          text = "例外未变。请先打开目标应用窗口（非最大化状态）后再试。";
         }
+        pendingNotice = { text, tone: toneFor(result) };
       } catch {
         if (!active) return;
         blocked = true;
         setReadOnly(true);
-        pendingNotice = "";
+        pendingNotice = { text: "", tone: "info" };
       }
       // 事件可能先于回包。只有命令结束后的最新读取才可解锁下一次操作。
       writing = false;
@@ -261,7 +270,7 @@ export function TrayStatus({ client }: { client: Source }) {
     };
     void client.watchTrayMode(() => {
       if (active && !writing) {
-        setNotice("");
+        setNotice({ text: "", tone: "info" });
         setGroupNotice("");
       }
       void refresh();
@@ -287,9 +296,15 @@ export function TrayStatus({ client }: { client: Source }) {
     pause: resume ? "恢复自动适配" : "暂停自动适配",
     global: mode === "global" ? "结束本次全局" : "仅本次开启",
     memory: policy?.memory === "off" ? "重启后继续" : "撤回全局授权",
-    exceptions: "本次例外",
-    exclusions: mode === "global" ? "长期例外" : "移除长期例外",
+    exceptions: "本次例外…",
+    exclusions: mode === "global" ? "长期例外…" : "移除长期例外…",
   };
+  function variant(control: Control): string {
+    if (control === "reconnect" || control === "pause") return "tray-action tray-action--primary";
+    if (control === "global") return mode === "global" ? "tray-action tray-action--caution" : "tray-action tray-action--primary";
+    if (control === "memory" && policy?.memory !== "off") return "tray-action tray-action--caution";
+    return "tray-action";
+  }
   function activate(control: Control) {
     if (busy || !policy) return;
     if (control === "reconnect") retry(n => n + 1);
@@ -298,15 +313,16 @@ export function TrayStatus({ client }: { client: Source }) {
   const [kicker, title, hint] = describe(policy, readOnly);
   function button(control: Control) {
     if (!controls.includes(control)) return null;
-    return <button key={control} type="button" className="tray-action" data-tray-control={control}
+    return <button key={control} type="button" className={variant(control)} data-tray-control={control}
       aria-disabled={checking} onClick={() => activate(control)}>
       {mode !== "pending" && control === "pause" && <TrayIcon name={resume ? "play" : "pause"} size={16}/>}
-      {mode === "pending" ? "正在核对…" : labels[control]}
+      {mode === "pending" ? "读取中…" : labels[control]}
     </button>;
   }
   return <TrayManagement
     mode={mode} title={title} hint={hint} scope={kicker} checking={checking}
-    notice={busy && mode !== "pending" ? "正在核对…" : notice}
+    notice={busy && mode !== "pending" ? "正在处理…" : notice.text}
+    noticeTone={busy && mode !== "pending" ? "info" : notice.tone}
     hotkeys={{ client, policy, disabled: checking, readOnly,
       warning: keyWarning?.client === client ? keyWarning.reason : undefined,
       submit: action => { if (policy) submit.current?.(policy, action); } }}

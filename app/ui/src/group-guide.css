@@ -7,7 +7,7 @@
   margin-block: var(--space-xs);
   background: var(--color-tray-card);
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: var(--radius-sheet);
 }
 .group-guide p { text-wrap: balance; }
 .group-stage {
@@ -64,7 +64,7 @@
 }
 .group-window, .group-stage::before, .group-stage::after {
   border: 1px solid color-mix(in srgb, var(--color-tray-text) 22%, transparent);
-  border-radius: 6px;
+  border-radius: var(--radius-sheet);
   background: var(--color-surface);
 }
 .group-stage::before, .group-stage::after {

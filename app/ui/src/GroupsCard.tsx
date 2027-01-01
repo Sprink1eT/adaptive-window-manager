@@ -39,7 +39,7 @@ export function GroupsCard() {
     <section className={cardClass} aria-labelledby="groups-title">
       <div className="status-row">
         <span className="status-dot" data-status={status} aria-hidden="true" />
-        <h2 id="groups-title" className="card-title">临时窗口组</h2>
+        <h2 id="groups-title" className="card-title">窗口编组</h2>
       </div>
       {status === "ready" ? (
         <>
@@ -50,14 +50,14 @@ export function GroupsCard() {
             <kbd className="keycap">Backspace</kbd> 撤回上一个，<kbd className="keycap">Esc</kbd> 取消。30 秒未加选或撤回会自动取消。
           </p>
           <div className="card-divider" aria-hidden="true" />
-          <p className="card-body">点击贴边标签切换窗口，右键移出窗口或解散整组。组内切换默认使用 Ctrl + Alt + 句号或逗号。改键或解绑后，以保存的设置为准。</p>
-          <p className="card-hint">最多同时保留 4 组。成组不会移动窗口，退出适窗后分组清空。</p>
+          <p className="card-body">点击窗边便签切换窗口，右键移出窗口或解散整组。组内切换默认使用 Ctrl + Alt + 句号或逗号。改键或解绑后，以保存的设置为准。</p>
+          <p className="card-hint">最多同时保留 4 组。成组不会移动窗口，退出适窗后编组清空。</p>
         </>
       ) : (
         <p role="status" className={status === "starting" ? "card-hint" : "card-body"}>
-          {status === "starting" ? "正在准备窗口分组…"
-            : status === "conflict" ? "分组快捷键被占用。请检查 Ctrl + Alt + G 和已绑定的组内切换键，释放冲突的按键后重启适窗。"
-            : "窗口分组暂不可用，请重启适窗。"}
+          {status === "starting" ? "正在准备窗口编组…"
+            : status === "conflict" ? "编组快捷键被占用。请检查 Ctrl + Alt + G 和已绑定的组内切换键，释放冲突的按键后重启适窗。"
+            : "窗口编组暂不可用，请重启适窗。"}
         </p>
       )}
     </section>

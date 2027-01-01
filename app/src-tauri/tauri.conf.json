@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "自适应窗口管理器",
+        "title": "适窗",
         "width": 640,
         "height": 420,
         "resizable": true,

@@ -5,7 +5,9 @@ import { TrayIcon, TrayMark, type TraySymbol } from "./TrayIcon";
 import { useExceptionCheck } from "./useExceptionCheck";
 import "./tray-status.css";
 import { GroupGuide } from "./GroupGuide";
+import { formatShortcut } from "./hotkey-record";
 import { TrayHotkeys, type HotkeyPage, type KeyDraft } from "./TrayHotkeys";
+import type { NoticeTone } from "./TrayStatus";
 
 const pages = { home: "首页", fit: "自动适配", groups: "窗口编组", keys: "快捷键", settings: "设置" };
 type Page = keyof typeof pages;
@@ -44,7 +46,7 @@ const groupLabels = {
   failed: ["编组未能运行", "请检查隐私设置与快捷键。", "重新开启"],
   unavailable: ["暂时无法读取", panelPath, ""],
   legacy: ["在原生面板管理编组", panelPath + "进入「窗口编组」。", ""],
-  pending: ["正在核对…", "正在读取本次编组状态。", "请稍候"],
+  pending: ["读取中…", "正在读取本次编组状态。", "请稍候"],
 };
 
 function GroupPage({ source: { client, policy }, groups, openKeys }:
@@ -64,7 +66,8 @@ function GroupPage({ source: { client, policy }, groups, openKeys }:
     : policy.memory === "legacy" || groups.missing || result === null ? "legacy" : result?.state ?? "pending";
   const [label, detail, action] = groupLabels[state];
   const disabled = groups.disabled || !result?.revision || state === "starting" || state === "stopping";
-  const toggle = action && <button className="tray-action" type="button" aria-disabled={disabled}
+  const toggleClass = state === "on" ? "tray-action tray-action--caution" : "tray-action tray-action--primary";
+  const toggle = action && <button className={toggleClass} type="button" aria-disabled={disabled}
     onClick={() => {
       if (!disabled && result?.revision) groups.change({ enabled: state !== "on", revision: result.revision });
     }}>{action}</button>;
@@ -76,11 +79,11 @@ function GroupPage({ source: { client, policy }, groups, openKeys }:
         <strong>{label}</strong><p>{detail}</p>
       </div>
       {state === "conflict" ? <div className="tray-actions">
-        <button type="button" className="tray-action" onClick={openKeys}>核对快捷键</button>
+        <button type="button" className="tray-action" onClick={openKeys}>查看快捷键</button>
         {toggle}
       </div> : toggle}
     </div>
-    {state !== "pending" && state !== "unavailable" && groups.notice && <div className="tray-notice" role="status">{groups.notice}</div>}
+    {state !== "pending" && state !== "unavailable" && groups.notice && <div className="tray-notice" data-tone="caution" role="status">{groups.notice}</div>}
     <GroupGuide/>
     {state === "on" ? <>
       <Row icon="keys" name="开始选窗" detail="回到第一个窗口，按 Ctrl + Alt + G。"/>
@@ -96,9 +99,9 @@ const loginDetails = {
   off: "未设置。可静默启动到托盘，自动适配授权不变。",
   other: "已有旧版或其他启动项，适窗不会覆盖。",
   blocked: "系统已禁用，请在 Windows 的「启动应用」中检查。",
-  unavailable: "无法核实登录启动状态，暂不可更改。",
+  unavailable: "暂时无法读取登录启动状态，暂不可更改。",
   legacy: "此版本暂不支持管理登录启动。",
-  pending: "正在核对登录启动状态…",
+  pending: "正在读取登录启动状态…",
 };
 
 function LoginRow({ source: { client, policy }, login, checking }: Pick<ManagementProps, "source" | "login" | "checking">) {
@@ -119,15 +122,18 @@ function LoginRow({ source: { client, policy }, login, checking }: Pick<Manageme
     : policy.memory === "legacy" || result === null ? "legacy" : result?.state ?? "pending";
   const disabled = login.locked || !result?.revision;
   const enabled = state === "off";
-  return <Row icon="clock" name="登录时启动适窗" detail={<span role="status" id="login-note">
-    {result && notice?.policy === policy && notice.message}{loginDetails[state]}
-    {login.locked && result?.revision && "当前只读。"}
+  return <Row icon="startup" name="登录时启动适窗" detail={<span role="status" id="login-note">
+    {result && notice?.policy === policy && notice.message && (
+      <span className="tray-login-feedback">{notice.message}</span>
+    )}
+    <span>{loginDetails[state]}</span>
+    {login.locked && result?.revision && <span className="tray-login-feedback">当前只读。</span>}
   </span>}>
     <button className="tray-action tray-login" type="button" aria-describedby="login-note" aria-disabled={disabled}
       onClick={() => {
         if (!disabled && result?.revision) login.change({ enabled, revision: result.revision },
           (policy, message) => announce({ policy, message }));
-      }}>{state === "pending" ? "正在核对…" : disabled ? "不可更改" : enabled ? "开启登录启动…" : "关闭登录启动…"}</button>
+      }}>{state === "pending" ? "读取中…" : disabled ? "不可更改" : enabled ? "开启登录启动…" : "关闭登录启动…"}</button>
   </Row>;
 }
 
@@ -160,7 +166,7 @@ const recentLabels = {
   restored: ["已恢复原样", "已核对这次自动调整的撤销结果。"],
   unavailable: ["暂时无法读取", "请从托盘检查适窗的运行状态。"],
   legacy: ["在原生面板查看结果", panelPath],
-  pending: ["正在读取评估结果", "正在核对本次运行的记录。"],
+  pending: ["正在读取评估结果", "正在读取本次运行的记录…"],
 };
 
 type PageSource = {
@@ -175,7 +181,7 @@ function Recent({ client, policy, undo, hotkeys }: PageSource & { hotkeys: Hotke
   if (policy.mode === "unavailable") return <RecentCard result="unavailable"/>;
   if (policy.memory === "legacy") return <RecentCard result="legacy"/>;
   const button = undo && <button ref={keepActionFocus} type="button" className="tray-action" disabled={undo.busy} aria-disabled={undo.busy}
-    onClick={() => undo.open((policy, message) => announce({ policy, message }))}>核对并撤销…</button>;
+    onClick={() => undo.open((policy, message) => announce({ policy, message }))}>确认并撤销…</button>;
   return <RecentRead client={client} policy={policy} button={button} hotkeys={hotkeys}
     notice={notice?.policy === policy && !undo?.busy ? notice.message : ""}/>;
 }
@@ -233,23 +239,27 @@ function TrialHelp({ hotkeys }: { hotkeys: HotkeyPage }) {
   const keys = useCheckedKeys(hotkeys, !hotkeys.warning);
   return <div className="tray-trial-help" role="status">
     {keys ? typeof keys[0] === "string"
-      ? <><span>先切回目标窗口，再按「试调当前窗」</span><kbd>{keys[0]}</kbd></>
+      ? <><span>先切回目标窗口，再按「试调当前窗」</span><kbd>{formatShortcut(keys[0])}</kbd></>
       : "试调快捷键已关闭。自动适配不受影响。"
       : keys === null ? "「试调当前窗」未启用，可在「快捷键」页设置。"
-      : "可在「快捷键」页核对「试调当前窗」组合。"}
+      : "可在「快捷键」页查看「试调当前窗」组合。"}
   </div>;
 }
 
 function RecentCard({ result, recheck, button, shortcut, notice, detail }:
   RecentAction & { result: keyof typeof recentLabels; recheck?: boolean; detail?: string }) {
   const [title, fallback] = recentLabels[result];
+  const icon: TraySymbol = result === "restored" ? "undo"
+    : result === "adjusted" ? "fit"
+    : result === "legacy" ? "panel"
+    : "info";
   return <section className="tray-recent">
     <h2><TrayIcon name="clock" size={15}/>最近一次自动评估</h2>
     <div className="tray-sheet">
       <div className="tray-row" aria-live="polite" aria-busy={result === "pending"}>
-        <TrayIcon name={result === "restored" ? "undo" : result === "adjusted" ? "fit" : "panel"} size={22}/>
+        <TrayIcon name={icon} size={22}/>
         <div><strong>{title}</strong><p>{recheck
-          ? (button ? "请在系统菜单中核对并确认应用。" : "右键托盘图标核对上次自动调整。")
+          ? (button ? "请在系统菜单中确认应用。" : "右键托盘图标查看上次自动调整。")
           : detail ?? fallback}</p>
           {notice && result === "adjusted" && <p>{notice}</p>}
         </div>
@@ -273,6 +283,7 @@ interface ManagementProps {
   remembered: boolean;
   checking: boolean;
   notice: string;
+  noticeTone: NoticeTone;
   actions: Record<"status" | "global" | "memory" | "exceptions" | "exclusions", ReactNode>;
 }
 
@@ -292,12 +303,12 @@ function ApplicationGuide({ mode, hotkeys, keys, openKeys, rules }: ApplicationP
   const optional = mode === "global" ? "全局适配无需逐个添加。" : mode === "paused"
     ? "恢复自动适配后才生效。" : "无需开启全局适配。";
   const guide = <div className="tray-trial-help" role="status">
-    {current ? <><span>切回目标应用，按「添加应用」</span><kbd>{current[1]}</kbd></>
+    {current ? <><span>切回目标应用，按「添加应用」</span><kbd>{formatShortcut(current[1])}</kbd></>
       : current === null ? <>
         「添加应用」未启用。
         {working &&
           <button type="button" className="tray-action" onClick={openKeys}>设置快捷键</button>}
-      </> : "可在「快捷键」页核对「添加应用」组合。"}
+      </> : "可在「快捷键」页查看「添加应用」组合。"}
   </div>;
   const available = !hotkeys.readOnly && hotkeys.policy?.memory !== "legacy" && mode !== "unavailable";
   const canManage = available && mode !== "manual";
@@ -308,15 +319,15 @@ function ApplicationGuide({ mode, hotkeys, keys, openKeys, rules }: ApplicationP
   return <section>
     <h2>单独适配（可选）</h2>
     <div className="tray-sheet tray-fit-scope">
-      <Row icon="panel" name="单独授权" detail={mode === "pending" ? "正在核对…"
-        : available ? `${optional}添加时确认后替换原有规则，只影响新窗口。` : "暂时无法核对，请在原生面板管理。"}>
+      <Row icon="apps" name="单独授权" detail={mode === "pending" ? "读取中…"
+        : available ? `${optional}添加时确认后替换原有规则，只影响新窗口。` : "暂时无法读取，请在原生面板管理。"}>
         {canManage && <button ref={keepActionFocus} type="button" className="tray-action"
           aria-disabled={hotkeys.disabled} aria-expanded={rules.missing ? showSteps : undefined}
           onClick={() => {
             if (hotkeys.disabled) return;
             if (rules.missing) collapse(!collapsed);
             else rules.open((policy, message) => setAnswer({ policy, message }));
-          }}>{rules.missing ? (showSteps ? "收起管理步骤" : "查看管理步骤") : "管理单独适配"}</button>}
+          }}>{rules.missing ? (showSteps ? "收起管理步骤" : "查看管理步骤") : "管理单独适配…"}</button>}
       </Row>
       {showSteps ? <div role="status" className="tray-trial-help">{steps}</div>
         : message && <div role="status" className="tray-trial-help">{message}</div>}
@@ -339,7 +350,7 @@ function FitOptions({ rules, mode, remembered, actions, check, keys, openKeys, h
       <div className="tray-exception-head">
         <h2>应用例外</h2>
         <button className="tray-action" type="button" aria-disabled={check.disabled}
-          onClick={check.read}>核对可用操作</button>
+          onClick={check.read}>刷新可用操作</button>
       </div>
       <div aria-live="polite" aria-busy={check.pending}>
         <Row icon="except" name="仅本次运行" detail={check.temporary}>{actions.exceptions}</Row>
@@ -352,7 +363,7 @@ function FitOptions({ rules, mode, remembered, actions, check, keys, openKeys, h
         detail={mode === "global" ? "结束后，本次单独授权仍有效。" : "只调整合格的新窗口，退出适窗后结束。"}>
         {actions.global}
       </Row>}
-      {actions.memory && <Row icon="power" name="长期全局适配"
+      {actions.memory && <Row icon="persist" name="长期全局适配"
         detail={remembered ? endHint : "单独确认后，重启仍保留授权和暂停。"}>
         {actions.memory}
       </Row>}
@@ -361,7 +372,7 @@ function FitOptions({ rules, mode, remembered, actions, check, keys, openKeys, h
     <section>
       <h2>适配范围</h2>
       <div className="tray-sheet tray-fit-scope">
-        <Row icon="shield" name="哪些窗口会保持原样" detail="已有窗口、隐私应用、全屏窗口，以及无法可靠核实的窗口。"/>
+        <Row icon="shield" name="哪些窗口会保持原样" detail="已有窗口、隐私应用、全屏窗口，以及无法可靠识别的窗口。"/>
         <details>
           <summary><TrayIcon name="fit" size={16}/>什么时候会调整窗口<TrayIcon name="next" size={15}/></summary>
           <p>全局适配按窗口外框、桌面可用空间和系统缩放估算。改善明显、结果稳定时才调整。</p>
@@ -399,18 +410,19 @@ function useKeyStatus({ client, policy, readOnly }: HotkeyPage, visible: boolean
 function UndoShortcut({ hotkeys }: { hotkeys: HotkeyPage }) {
   const keys = useCheckedKeys(hotkeys, !hotkeys.disabled && !hotkeys.warning);
   return <div className="tray-undo-key">
-    {keys ? <><span>也可先切回原窗口，再按「撤销本窗」</span><kbd>{keys[2]}</kbd></>
+    {keys ? <><span>也可先切回原窗口，再按「撤销本窗」</span><kbd>{formatShortcut(keys[2])}</kbd></>
       : keys === null ? "「撤销本窗」未启用，可在「快捷键」页设置。"
-      : "可在「快捷键」页核对「撤销本窗」组合。"}
+      : "可在「快捷键」页查看「撤销本窗」组合。"}
   </div>;
 }
 
 // 操作由 TrayStatus 按可信快照提供。页面切换只改视图，不重新连接，不复制授权状态。
-export function TrayManagement({ hotkeys, source, rules, login, groups, mode, title, hint, scope, remembered, checking, notice, actions }: ManagementProps) {
+export function TrayManagement({ hotkeys, source, rules, login, groups, mode, title, hint, scope, remembered, checking, notice, noticeTone, actions }: ManagementProps) {
   const [page, setPage] = useState<Page>("home");
   const [draft, setDraft] = useState<KeyDraft>();
   const main = useRef<HTMLElement>(null);
   const home = page === "home";
+  const hasKeyDraft = draft?.client === hotkeys.client;
   const keyStatus = useKeyStatus(hotkeys, (home || page === "fit")
     && (mode === "manual" || mode === "disabled" || mode === "paused"));
   const keys = keyStatus?.active;
@@ -433,9 +445,20 @@ export function TrayManagement({ hotkeys, source, rules, login, groups, mode, ti
   return <div className="tray-shell">
     <nav aria-label="管理页">
       <div className="tray-brand"><TrayMark/><span>适窗</span></div>
-      {pageKeys.map(item => <button key={item} type="button"
-        aria-current={item === page ? "page" : undefined} aria-label={pages[item]} title={pages[item]}
-        onClick={() => open(item)}><TrayIcon name={item}/><span>{pages[item]}</span></button>)}
+      {pageKeys.map(item => {
+        const unsaved = item === "keys" && hasKeyDraft;
+        const tip = unsaved ? `${pages[item]}（有未保存更改）` : pages[item];
+        return <button key={item} type="button"
+          aria-current={item === page ? "page" : undefined}
+          aria-label={pages[item]}
+          aria-description={unsaved ? "有未保存更改" : undefined}
+          title={tip}
+          data-unsaved={unsaved || undefined}
+          onClick={() => open(item)}>
+          <TrayIcon name={item}/><span>{pages[item]}</span>
+          {unsaved && <span className="tray-nav-dot" aria-hidden="true"/>}
+        </button>;
+      })}
       <select aria-label="切换页面" value={page} onChange={event => open(event.target.value as Page, false)}>
         {pageKeys.map(item => <option key={item} value={item}>{pages[item]}</option>)}
       </select>
@@ -449,26 +472,26 @@ export function TrayManagement({ hotkeys, source, rules, login, groups, mode, ti
             <p aria-live="polite">{restart ? "快捷键未完全释放，请重启适窗。"
               : missingKeys ? "快捷键未启用，可能被占用或配置无效。" : hint}</p>
           </div>
-          {missingKeys ? !restart && <button type="button" className="tray-action" onClick={() => open("keys")}>设置快捷键</button>
+          {missingKeys ? !restart && <button type="button" className="tray-action tray-action--primary" onClick={() => open("keys")}>设置快捷键</button>
             : actions.status ?? (home && (actions.global || actions.memory) &&
             <div className="tray-actions">{actions.global}{actions.memory}</div>)}
         </header>
-        <div className="tray-notice" aria-live="polite">{notice}</div>
+        <div className="tray-notice" data-tone={noticeTone} aria-live="polite">{notice}</div>
         {home ? <>
           {mode === "manual" && keys && !checking && !hotkeys.warning &&
             <section className="tray-manual-keys tray-sheet" aria-label="手动快捷键">
               <p>先切回目标窗口，再按对应快捷键。</p>
               <dl>
-                {typeof keys[0] === "string" ? <div><dt>试调当前窗</dt><dd><kbd>{keys[0]}</kbd></dd></div>
-                  : <div><dt>添加应用</dt><dd><kbd>{keys[1]}</kbd></dd></div>}
-                <div><dt>撤销本窗</dt><dd><kbd>{keys[2]}</kbd></dd></div>
+                {typeof keys[0] === "string" ? <div><dt>试调当前窗</dt><dd><kbd>{formatShortcut(keys[0])}</kbd></dd></div>
+                  : <div><dt>添加应用</dt><dd><kbd>{formatShortcut(keys[1])}</kbd></dd></div>}
+                <div><dt>撤销本窗</dt><dd><kbd>{formatShortcut(keys[2])}</kbd></dd></div>
               </dl>
             </section>}
           <Recent {...source} hotkeys={hotkeys}/>
           <section className="tray-common">
             <h2>常用操作</h2>
             {(actions.exceptions || actions.exclusions) && <Row icon="except" name="应用例外"
-              detail={mode === "pending" ? "正在核对可用操作…" : mode === "global"
+              detail={mode === "pending" ? "正在读取可用操作…" : mode === "global"
                 ? "在系统菜单中选择应用，只影响新窗口。退出适窗后仅保留长期例外。"
                 : "在系统菜单中移除例外，不会自动开启适配。"}>
               <div className="tray-actions">{actions.exceptions}{actions.exclusions}</div>

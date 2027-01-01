@@ -21,7 +21,7 @@ it("只发送空请求，拒绝未知回执及夹带的应用信息", async () =
   }
 });
 
-const manage = "管理单独适配";
+const manage = "管理单独适配…";
 const button = (name: string) => screen.getByRole("button", { name });
 async function enter(mode: TrayPolicy["mode"] = "listed") {
   const client = new TauriIpcClient();
@@ -82,7 +82,7 @@ it("空结果、未持久化、被拒绝分别说明，不降级、不重试", a
   vi.mocked(invoke).mockResolvedValueOnce({ outcome: "empty" })
     .mockResolvedValueOnce({ outcome: "session_only" }).mockRejectedValueOnce("denied");
   fireEvent.click(button(manage));
-  await screen.findByText("暂时没有可核实的操作。");
+  await screen.findByText("当前没有可管理的应用规则。");
   fireEvent.click(button(manage));
   await screen.findByText(/未能保存。重启后请核对规则/);
   await invalidate();

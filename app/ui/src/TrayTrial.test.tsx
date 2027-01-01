@@ -75,7 +75,7 @@ const field = (name: string) => screen.getByRole<HTMLInputElement>("textbox", { 
 
 it("关闭试调只在保存后生效，另两键仍可见；草稿、预设、换页及编辑添加键不重开", async () => {
   const { get, save } = setup(start);
-  await screen.findByText("Ctrl+Alt+7");
+  await screen.findByText("Ctrl + Alt + 7");
   click("快捷键");
   await screen.findByText("当前组合已生效。");
   select("off");
@@ -85,7 +85,7 @@ it("关闭试调只在保存后生效，另两键仍可见；草稿、预设、�
   expect(trial().value).toBe("on");
   select("off");
   click("首页");
-  await screen.findByText("Ctrl+Alt+7");
+  await screen.findByText("Ctrl + Alt + 7");
   click("快捷键");
   await screen.findByText("更改尚未保存。");
   expect(save).not.toHaveBeenCalled();
@@ -94,11 +94,11 @@ it("关闭试调只在保存后生效，另两键仍可见；草稿、预设、�
   await screen.findByText("已保存，试调快捷键已关闭。");
   expect(save).toHaveBeenCalledWith(disable);
   click("首页");
-  await screen.findByText("Ctrl+Alt+8");
-  expect(screen.getByText("Ctrl+Alt+9")).toBeTruthy();
-  expect(screen.queryByText("Ctrl+Alt+7")).toBeNull();
+  await screen.findByText("Ctrl + Alt + 8");
+  expect(screen.getByText("Ctrl + Alt + 9")).toBeTruthy();
+  expect(screen.queryByText("Ctrl + Alt + 7")).toBeNull();
   click("自动适配");
-  await screen.findByText("Ctrl+Alt+8");
+  await screen.findByText("Ctrl + Alt + 8");
   click("快捷键");
   await screen.findByText("当前组合已生效。");
   click("字母区");
@@ -162,5 +162,5 @@ it("成功回执与回读不符不宣称关闭，清理未完成需重启且不�
   click("首页");
   await screen.findByText("快捷键未完全释放，请重启适窗。");
   expect(screen.queryByText("仅本次开启")).toBeNull();
-  expect(screen.queryByText("Ctrl+Alt+7")).toBeNull();
+  expect(screen.queryByText("Ctrl + Alt + 7")).toBeNull();
 });

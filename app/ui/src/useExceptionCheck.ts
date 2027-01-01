@@ -10,9 +10,9 @@ function detail(scope: "本次" | "长期", option?: TrayExceptionActions["tempo
     case "restore": return scope + "可移除例外。";
     case "both": return scope + "可添加或移除例外。";
     case "inactive": return "全局适配开启后可用。";
-    case "none": return "暂无可核实的" + scope + "操作。";
-    case "unavailable": return "暂时无法核对" + scope + "例外。";
-    default: return scope + "例外尚未核对。";
+    case "none": return "当前没有可操作的窗口。";
+    case "unavailable": return "暂时无法读取" + scope + "例外。";
+    default: return "点击「刷新可用操作」查看当前可添加或移除的例外。";
   }
 }
 
@@ -37,9 +37,9 @@ export function useExceptionCheck(
     }));
   }
   function describe(scope: "本次" | "长期") {
-    if (blocked || pending) return "正在核对…";
+    if (blocked || pending) return "正在读取…";
     const result = current?.value;
-    if (result === null) return "旧版本请在菜单中核对。";
+    if (result === null) return "旧版本请在菜单中查看。";
     if (result && result.temporary !== "unavailable"
       && (policy?.mode === "global") === (result.temporary === "inactive")) {
       return detail(scope, "unavailable");
