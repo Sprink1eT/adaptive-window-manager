@@ -28,22 +28,42 @@ describe("hotkey-record 纯逻辑", () => {
     expect(formatShortcut("已关闭")).toBe("已关闭");
   });
 
-  it("按物理 code 解析合法组合并拒绝不支持按键与少于两个修饰键", () => {
+  it("按虚拟键与布局感知语义解析合法组合，避免非 QWERTY 布局错位并拒绝非法按键", () => {
     expect(captureHotkeyEvent({ key: "Escape", code: "Escape", ctrlKey: false, altKey: false, shiftKey: false, metaKey: false }))
       .toEqual({ kind: "cancel" });
     expect(captureHotkeyEvent({ key: "Control", code: "ControlLeft", ctrlKey: true, altKey: true, shiftKey: false, metaKey: false }))
       .toEqual({ kind: "modifiers", preview: "Ctrl + Alt + …" });
-    expect(captureHotkeyEvent({ key: "k", code: "KeyK", ctrlKey: true, altKey: true, shiftKey: true, metaKey: false }))
+    expect(captureHotkeyEvent({ key: "k", code: "KeyK", keyCode: 0x4b, ctrlKey: true, altKey: true, shiftKey: true, metaKey: false }))
       .toEqual({ kind: "captured", combo: "Ctrl+Alt+Shift+K" });
-    expect(captureHotkeyEvent({ key: ",", code: "Comma", ctrlKey: true, altKey: true, shiftKey: false, metaKey: false }))
+    // 德语 QWERTZ 按 Ctrl+Alt+Z：物理 code 是 KeyY，但布局键与 Windows 虚拟键均为 Z (0x5A)
+    expect(captureHotkeyEvent({ key: "z", code: "KeyY", keyCode: 0x5a, ctrlKey: true, altKey: true, shiftKey: false, metaKey: false }))
+      .toEqual({ kind: "captured", combo: "Ctrl+Alt+Z" });
+    expect(captureHotkeyEvent({ key: "z", code: "KeyY", ctrlKey: true, altKey: true, shiftKey: false, metaKey: false }))
+      .toEqual({ kind: "captured", combo: "Ctrl+Alt+Z" });
+    // 法语 AZERTY 按 Ctrl+Alt+A：物理 code 是 KeyQ，虚拟键为 A (0x41)
+    expect(captureHotkeyEvent({ key: "a", code: "KeyQ", keyCode: 0x41, ctrlKey: true, altKey: true, shiftKey: false, metaKey: false }))
+      .toEqual({ kind: "captured", combo: "Ctrl+Alt+A" });
+    // AltGr 产生特殊字符时仍按 Windows 虚拟键（VK_Q = 0x51）匹配 RegisterHotKey
+    expect(captureHotkeyEvent({ key: "@", code: "KeyQ", keyCode: 0x51, ctrlKey: true, altKey: true, shiftKey: false, metaKey: false }))
+      .toEqual({ kind: "captured", combo: "Ctrl+Alt+Q" });
+    // Shift 改写数字行字符时识别为对应数字键
+    expect(captureHotkeyEvent({ key: "&", code: "Digit7", keyCode: 0x37, ctrlKey: true, altKey: false, shiftKey: true, metaKey: false }))
+      .toEqual({ kind: "captured", combo: "Ctrl+Shift+7" });
+    expect(captureHotkeyEvent({ key: ",", code: "Comma", keyCode: 0xbc, ctrlKey: true, altKey: true, shiftKey: false, metaKey: false }))
       .toEqual({ kind: "captured", combo: "Ctrl+Alt+," });
-    expect(captureHotkeyEvent({ key: "F11", code: "F11", ctrlKey: true, altKey: false, shiftKey: true, metaKey: false }))
+    expect(captureHotkeyEvent({ key: "F11", code: "F11", keyCode: 0x7a, ctrlKey: true, altKey: false, shiftKey: true, metaKey: false }))
       .toEqual({ kind: "captured", combo: "Ctrl+Shift+F11" });
-    expect(captureHotkeyEvent({ key: "k", code: "KeyK", ctrlKey: true, altKey: false, shiftKey: false, metaKey: false }).kind)
+    // 不支持的按键与输入法拦截
+    expect(captureHotkeyEvent({ key: "k", code: "KeyK", keyCode: 0x4b, ctrlKey: true, altKey: false, shiftKey: false, metaKey: false }).kind)
       .toBe("invalid");
-    expect(captureHotkeyEvent({ key: "F12", code: "F12", ctrlKey: true, altKey: true, shiftKey: false, metaKey: false }).kind)
+    expect(captureHotkeyEvent({ key: "F12", code: "F12", keyCode: 0x7b, ctrlKey: true, altKey: true, shiftKey: false, metaKey: false }).kind)
       .toBe("invalid");
-    expect(captureHotkeyEvent({ key: "k", code: "KeyK", ctrlKey: true, altKey: true, shiftKey: false, metaKey: true }).kind)
+    expect(captureHotkeyEvent({ key: "k", code: "KeyK", keyCode: 0x4b, ctrlKey: true, altKey: true, shiftKey: false, metaKey: true }).kind)
+      .toBe("invalid");
+    expect(captureHotkeyEvent({ key: "Process", code: "KeyK", keyCode: 0xe5, ctrlKey: true, altKey: true, shiftKey: false, metaKey: false }).kind)
+      .toBe("invalid");
+    // 无虚拟键码且 event.key 非法字符时，不得拿物理 Key* 冒充字母虚拟键
+    expect(captureHotkeyEvent({ key: "Dead", code: "KeyY", ctrlKey: true, altKey: true, shiftKey: false, metaKey: false }).kind)
       .toBe("invalid");
   });
 });
