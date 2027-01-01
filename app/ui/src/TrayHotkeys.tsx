@@ -1,8 +1,13 @@
-import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { HotkeyOutcome, HotkeyTarget, TauriIpcClient, TrayHotkeys as Snapshot, TrayKeys, TrayMode } from "./ipc/real";
-import { captureHotkeyEvent, formatShortcut } from "./hotkey-record";
 import { TrayIcon } from "./TrayIcon";
 import "./hotkeys.css";
+
+/** 统一展示层键帽格式：将 "Ctrl+Alt+7" 规整为 "Ctrl + Alt + 7"，不改原值传输。 */
+export function formatShortcut(value: string): string {
+  const parts = value.split("+").map(part => part.trim()).filter(Boolean);
+  return parts.length >= 2 ? parts.join(" + ") : value.trim();
+}
 
 export type HotkeySubmission = { target: HotkeyTarget; receive(result: HotkeyOutcome | null): void };
 export type HotkeyPage = {
@@ -130,52 +135,12 @@ function HotkeyEditor({ current, state, trial, draft, dirty, waiting, result, ch
   const status = useRef<HTMLParagraphElement>(null);
   const selector = useRef<HTMLSelectElement>(null);
   const inputs = useRef<(HTMLInputElement | null)[]>([]);
-  const [recording, setRecording] = useState<number | null>(null);
-  const [recordNote, setRecordNote] = useState("");
   const locked = waiting || !!alert;
-  const activeRecord = locked || (recording === 0 && trial === "off") ? null : recording;
 
-  function stopRecord() {
-    setRecording(null);
-    setRecordNote("");
-  }
   function editField(index: number, value: string) {
     const next: Keys = [...draft];
     next[index] = value;
     change(next);
-  }
-  function toggleRecord(index: number) {
-    if (locked || (index === 0 && trial === "off")) return;
-    if (activeRecord === index) {
-      stopRecord();
-      return;
-    }
-    setRecording(index);
-    setRecordNote("请按下组合键，按 Esc 取消。");
-    inputs.current[index]?.focus();
-  }
-  function onRecordKeyDown(index: number, event: ReactKeyboardEvent<HTMLInputElement>) {
-    if (activeRecord !== index) return;
-    if (event.key === "Tab") {
-      stopRecord();
-      return;
-    }
-    event.preventDefault();
-    const outcome = captureHotkeyEvent(event.nativeEvent);
-    if (outcome.kind === "cancel") {
-      stopRecord();
-      return;
-    }
-    if (outcome.kind === "modifiers") {
-      setRecordNote(outcome.preview);
-      return;
-    }
-    if (outcome.kind === "invalid") {
-      setRecordNote(outcome.reason);
-      return;
-    }
-    editField(index, outcome.combo);
-    stopRecord();
   }
 
   const text = (index: number) => index === 0 && trial === "off" ? "" : draft[index];
@@ -186,7 +151,6 @@ function HotkeyEditor({ current, state, trial, draft, dirty, waiting, result, ch
   const duplicate = !waiting && dirty && repeated.length > 0;
   const incomplete = !trial || (trial === "on" && !draft[0].trim());
   const message = waiting ? "读取中…"
-    : activeRecord !== null && recordNote ? recordNote
     : duplicate ? repeated.join("、") + "的组合重复，请分别设置。"
     : stale ? "当前组合已变，请核对草稿。"
     : result === "settled" && state === "off" ? "已保存，试调快捷键已关闭。"
@@ -201,7 +165,7 @@ function HotkeyEditor({ current, state, trial, draft, dirty, waiting, result, ch
       <div className="tray-actions" role="group" aria-label="填入预设">
         {presets.map((keys, i) => <button type="button" className="tray-action"
           aria-pressed={!differs(keys, trial, draft, trial)} key={keys[0]}
-          disabled={locked} onClick={() => { stopRecord(); change(keys); }}>{i ? "字母区" : "数字行"}</button>)}
+          disabled={locked} onClick={() => change(keys)}>{i ? "字母区" : "数字行"}</button>)}
       </div>
     </div>
     {alert}
@@ -209,7 +173,7 @@ function HotkeyEditor({ current, state, trial, draft, dirty, waiting, result, ch
       ? "从 Ctrl、Alt、Shift 选至少两个，再加字母、数字、常用标点或 F1–F11。"
       : !state && !waiting ? (problem === "invalid" ? "配置损坏" : problem === "failed" ? "配置读取失败" : "快捷键被占用或注册失败")
         + "。请明确选择试调开关并核对组合。"
-      : "选择预设、点「录制」直接按键，或手动输入组合，保存后生效。"}</p>
+      : "选择预设或手动输入组合，保存后生效。"}</p>
     {groupKeys.length > 0 && <p id="group-key-hint" className="key-warning" role="status">
       {groupKeys.join("、")}与编组选窗共用 Ctrl + Alt + G，无法同时启用。
     </p>}
@@ -219,14 +183,13 @@ function HotkeyEditor({ current, state, trial, draft, dirty, waiting, result, ch
         const off = i === 0 && trial === "off";
         const original = i === 0 && state === "off" ? "已关闭" : formatShortcut(current[i]);
         const invalid = duplicate && repeated.includes(name);
-        const isRecording = activeRecord === i;
         return <div key={name} className="key-field">
           <TrayIcon name={icon}/>
           <div>
             <div className="key-label">
               <label htmlFor={"key-" + i}>{name}</label>
               {i === 0 && <select ref={selector} aria-label="试调快捷键" value={trial} disabled={locked}
-                onChange={e => { stopRecord(); change(draft, e.target.value === "on" ? "on" : "off"); }}>
+                onChange={e => change(draft, e.target.value === "on" ? "on" : "off")}>
                 {!trial && <option value="" disabled>请选择</option>}
                 <option value="on">开启</option>
                 <option value="off">关闭</option>
@@ -234,7 +197,6 @@ function HotkeyEditor({ current, state, trial, draft, dirty, waiting, result, ch
               {changed && state && !locked && !stale &&
                 <button type="button" aria-label={`还原「${name}」的快捷键草稿`} aria-describedby={"was-" + i}
                   onClick={() => {
-                    stopRecord();
                     if (i === 0) change([current[0], draft[1], draft[2]], state);
                     else editField(i, current[i]);
                     if (i === 0 && (state === "off" || off)) selector.current?.focus();
@@ -244,26 +206,15 @@ function HotkeyEditor({ current, state, trial, draft, dirty, waiting, result, ch
             <small id={"was-" + i}>{changed && !waiting ? state ? "当前 " + original : "尚未启用"
               : off ? "不影响自动适配" : hint}</small>
           </div>
-          <div className="key-input-group">
-            <input id={"key-" + i} ref={node => { inputs.current[i] = node; }} aria-invalid={invalid || undefined}
-              aria-describedby={"was-" + i + (invalid ? " key-status" : " key-help") +
-                (groupKeys.includes(name) ? " group-key-hint" : "")}
-              data-recording={isRecording || undefined}
-              type="text" autoComplete="off" autoCorrect="off" spellCheck={false} maxLength={78}
-              disabled={off}
-              placeholder={isRecording ? (recordNote || "请按下组合键…") : off ? "不注册" : !i && trial === "on" ? "请选择预设、录制或输入" : undefined}
-              readOnly={locked || isRecording}
-              value={isRecording ? "" : text(i)}
-              onKeyDown={event => onRecordKeyDown(i, event)}
-              onBlur={() => { if (isRecording) stopRecord(); }}
-              onChange={event => { if (!isRecording) editField(i, event.target.value); }}/>
-            <button type="button" className="tray-action key-record"
-              aria-label={isRecording ? `取消录制「${name}」快捷键` : `录制「${name}」快捷键`}
-              aria-pressed={isRecording}
-              disabled={locked || off}
-              onMouseDown={event => { if (isRecording) event.preventDefault(); }}
-              onClick={() => toggleRecord(i)}>{isRecording ? "取消" : "录制"}</button>
-          </div>
+          <input id={"key-" + i} ref={node => { inputs.current[i] = node; }} aria-invalid={invalid || undefined}
+            aria-describedby={"was-" + i + (invalid ? " key-status" : " key-help") +
+              (groupKeys.includes(name) ? " group-key-hint" : "")}
+            type="text" autoComplete="off" autoCorrect="off" spellCheck={false} maxLength={78}
+            disabled={off}
+            placeholder={off ? "不注册" : !i && trial === "on" ? "请选择预设或输入" : undefined}
+            readOnly={locked}
+            value={text(i)}
+            onChange={event => editField(i, event.target.value)}/>
         </div>;
       })}
     </div>
@@ -273,9 +224,9 @@ function HotkeyEditor({ current, state, trial, draft, dirty, waiting, result, ch
       </p>
       <div className="tray-actions">
         <button type="button" className="tray-action" disabled={locked || !dirty}
-          onClick={() => { stopRecord(); status.current?.focus(); change(current, state); }}>取消更改</button>
+          onClick={() => { status.current?.focus(); change(current, state); }}>取消更改</button>
         <button type="button" className="tray-action" disabled={locked || !dirty || (!stale && (incomplete || duplicate))}
-          onClick={() => { stopRecord(); status.current?.focus(); save(); }}>{stale ? "核对草稿" : trial === "off" ? "保存更改" : "保存并启用"}</button>
+          onClick={() => { status.current?.focus(); save(); }}>{stale ? "核对草稿" : trial === "off" ? "保存更改" : "保存并启用"}</button>
       </div>
     </div>
   </section>;

@@ -5,8 +5,7 @@ import { TrayIcon, TrayMark, type TraySymbol } from "./TrayIcon";
 import { useExceptionCheck } from "./useExceptionCheck";
 import "./tray-status.css";
 import { GroupGuide } from "./GroupGuide";
-import { formatShortcut } from "./hotkey-record";
-import { TrayHotkeys, type HotkeyPage, type KeyDraft } from "./TrayHotkeys";
+import { formatShortcut, TrayHotkeys, type HotkeyPage, type KeyDraft } from "./TrayHotkeys";
 import type { NoticeTone } from "./TrayStatus";
 
 const pages = { home: "首页", fit: "自动适配", groups: "窗口编组", keys: "快捷键", settings: "设置" };
