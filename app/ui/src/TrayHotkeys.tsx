@@ -48,13 +48,6 @@ export function TrayHotkeys({ client, policy, disabled, readOnly, warning, submi
   }, [client, policy, legacy, offline]);
 
   const snapshot = reply?.policy === policy ? reply.value : undefined;
-  const restart = warning === "restart_required" || snapshot?.problem === "restart_required";
-  const alert = restart && <p className="key-warning" role="alert">{feedback.restart_required}</p>;
-  if (legacy || snapshot === null) return <>{alert}{guide}</>;
-  if (offline || snapshot?.revision === null) {
-    const hint = offline ? "连接异常，请到首页重新连接。" : "暂时无法读取，请重新打开快捷键页查看。";
-    return <><h1>快捷键</h1><p role="status">{restart ? feedback.restart_required : hint}</p></>;
-  }
   const revision = snapshot?.revision;
   const active = snapshot?.active;
   const state: Trial = !active ? "" : typeof active[0] === "string" ? "on" : "off";
@@ -63,6 +56,17 @@ export function TrayHotkeys({ client, policy, disabled, readOnly, warning, submi
   const fields = local?.bindings ?? current;
   const trial = local?.trial ?? state;
   const dirty = differs(fields, trial, current, state);
+  useEffect(() => {
+    if (local && (legacy || snapshot === null || (revision && !dirty))) edit(undefined);
+  }, [local, legacy, snapshot, revision, dirty, edit]);
+
+  const restart = warning === "restart_required" || snapshot?.problem === "restart_required";
+  const alert = restart && <p className="key-warning" role="alert">{feedback.restart_required}</p>;
+  if (legacy || snapshot === null) return <>{alert}{guide}</>;
+  if (offline || snapshot?.revision === null) {
+    const hint = offline ? "连接异常，请到首页重新连接。" : "暂时无法读取，请重新打开快捷键页查看。";
+    return <><h1>快捷键</h1><p role="status">{restart ? feedback.restart_required : hint}</p></>;
+  }
   const stale = !!(dirty && local && revision && local.revision !== revision);
   const replyCode = receipt?.client === client && revision && (revision === receipt.revision ||
     (revision === receipt.revision + 1 && receipt.result === "settled")) ? receipt.result ?? undefined : undefined;
@@ -80,7 +84,7 @@ export function TrayHotkeys({ client, policy, disabled, readOnly, warning, submi
     if (!trial || (trial === "on" && !fields[0].trim())) return;
     const bindings: TrayKeys = trial === "off" ? [{ disabled: true }, fields[1], fields[2]] : fields;
     submit({ target: { bindings, revision }, receive: outcome => {
-      if (outcome === "settled") edit(undefined);
+      if (outcome === "settled" || outcome === null) edit(undefined);
       if (!document.hidden) setReceipt({ client, revision, trial, result: outcome });
     } });
   }

@@ -421,7 +421,11 @@ export function TrayManagement({ hotkeys, source, rules, login, groups, mode, ti
   const [draft, setDraft] = useState<KeyDraft>();
   const main = useRef<HTMLElement>(null);
   const home = page === "home";
-  const hasKeyDraft = draft?.client === hotkeys.client;
+  const canEditKeys = !hotkeys.readOnly
+    && hotkeys.policy?.mode !== "unavailable"
+    && hotkeys.policy?.memory !== "legacy"
+    && hotkeys.warning !== "legacy";
+  const hasKeyDraft = canEditKeys && draft?.client === hotkeys.client;
   const keyStatus = useKeyStatus(hotkeys, (home || page === "fit")
     && (mode === "manual" || mode === "disabled" || mode === "paused"));
   const keys = keyStatus?.active;

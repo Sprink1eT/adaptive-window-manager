@@ -189,7 +189,8 @@
   border-color: var(--color-danger-border);
 }
 .tray-shell .tray-action--caution:hover {
-  background: color-mix(in srgb, var(--color-danger-surface), var(--color-danger) 10%);
+  background: color-mix(in srgb, var(--color-danger-surface), var(--color-danger) 4%);
+  border-color: var(--color-danger);
 }
 .tray-shell .tray-action:is([aria-disabled="true"], :disabled) {
   opacity: .58;
@@ -326,7 +327,8 @@
   .tray-mark path { fill: CanvasText; }
   .tray-state::before { border: 2px solid CanvasText; box-shadow: none; }
   .tray-nav-dot { forced-color-adjust: none; background: Highlight; }
-  .tray-notice:not(:empty) { border-color: CanvasText; background: Canvas; color: CanvasText; }
+  .tray-notice:not(:empty),
+  .tray-notice[data-tone]:not(:empty) { border-color: CanvasText; background: Canvas; color: CanvasText; }
   .tray-state > .tray-action,
   .tray-state > .tray-action:hover,
   .tray-shell .tray-action--primary,

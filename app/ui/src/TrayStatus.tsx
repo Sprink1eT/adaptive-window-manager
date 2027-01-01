@@ -302,7 +302,7 @@ export function TrayStatus({ client }: { client: Source }) {
   function variant(control: Control): string {
     if (control === "reconnect" || control === "pause") return "tray-action tray-action--primary";
     if (control === "global") return mode === "global" ? "tray-action tray-action--caution" : "tray-action tray-action--primary";
-    if (control === "memory" && policy?.memory !== "off") return "tray-action tray-action--caution";
+    if (control === "memory" && (policy?.memory === "active" || policy?.memory === "paused")) return "tray-action tray-action--caution";
     return "tray-action";
   }
   function activate(control: Control) {
