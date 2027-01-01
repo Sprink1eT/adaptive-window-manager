@@ -27,8 +27,9 @@ fn show(handle: &AppHandle, intent: PageActivation) -> tauri::Result<()> {
             )
             // 初次只显示。避免 WebView2 加载完成后自行夺回焦点。
             .focused(false)
-            .title("适窗 · 适配状态")
-            .inner_size(476.0, 342.0),
+            .title("适窗")
+            .inner_size(760.0, 540.0)
+            .min_inner_size(520.0, 400.0),
         )?,
     };
     // 持有原窗口对象，不在延迟回调里按可复用的 main 标签找新窗口。
@@ -52,7 +53,9 @@ fn present(
         window.show()?;
     }
     // 新窗若已被用户最小化，不应在构建完成后再次恢复。
-    intent.request(window.hwnd()?.0 as usize);
+    let raw_hwnd = window.hwnd()?.0 as usize;
+    wm_win::smart_tray::apply_system_backdrop(raw_hwnd);
+    intent.request(raw_hwnd);
     // 窗口创建成功也可能仍不可见。用户主动最小化时保留任务栏入口即可。
     Ok(window.is_visible()? || window.is_minimized()?)
 }

@@ -9,6 +9,7 @@ mod paint;
 mod popup;
 mod session;
 mod surface;
+pub use paint::apply_system_backdrop;
 pub use popup::run_with_status;
 
 use super::{

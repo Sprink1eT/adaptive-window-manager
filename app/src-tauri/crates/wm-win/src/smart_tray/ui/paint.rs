@@ -49,19 +49,25 @@ unsafe fn application_theme() -> Option<u32> {
     (status == ERROR_SUCCESS && size == size_of::<u32>() as u32).then_some(value)
 }
 
-pub(super) unsafe fn theme() {
+fn high_contrast_enabled() -> bool {
     let mut contrast = HIGHCONTRASTW {
         cbSize: size_of::<HIGHCONTRASTW>() as u32,
         ..Default::default()
     };
-    let high = SystemParametersInfoW(
-        SPI_GETHIGHCONTRAST,
-        contrast.cbSize,
-        Some(std::ptr::from_mut(&mut contrast).cast()),
-        Default::default(),
-    )
-    .is_ok()
-        && contrast.dwFlags.contains(HCF_HIGHCONTRASTON);
+    unsafe {
+        SystemParametersInfoW(
+            SPI_GETHIGHCONTRAST,
+            contrast.cbSize,
+            Some(std::ptr::from_mut(&mut contrast).cast()),
+            Default::default(),
+        )
+        .is_ok()
+            && contrast.dwFlags.contains(HCF_HIGHCONTRASTON)
+    }
+}
+
+pub(super) unsafe fn theme() {
+    let high = high_contrast_enabled();
     motion::configure(high);
     THEME.set(if high {
         let sys = |i| bgr(GetSysColor(i));
@@ -85,21 +91,20 @@ pub(super) unsafe fn theme() {
     });
 }
 
-pub(super) unsafe fn backdrop(hwnd: HWND) {
+unsafe fn apply_backdrop_attrs(hwnd: HWND, dark: bool, high_contrast: bool) {
     use windows::Win32::Graphics::Dwm::{
         DwmSetWindowAttribute, DWMSBT_MAINWINDOW, DWMSBT_NONE, DWMWA_SYSTEMBACKDROP_TYPE,
         DWMWA_USE_IMMERSIVE_DARK_MODE,
     };
     // 只请求主窗口原生非客户区材质。旧系统不支持该属性时保留标准标题栏。
-    let p = THEME.get();
-    let dark = windows::Win32::Foundation::BOOL::from(p.dark);
+    let dark = windows::Win32::Foundation::BOOL::from(dark);
     let _ = DwmSetWindowAttribute(
         hwnd,
         DWMWA_USE_IMMERSIVE_DARK_MODE,
         std::ptr::from_ref(&dark).cast(),
         std::mem::size_of_val(&dark) as u32,
     );
-    let material = if p.high {
+    let material = if high_contrast {
         DWMSBT_NONE
     } else {
         DWMSBT_MAINWINDOW
@@ -110,6 +115,24 @@ pub(super) unsafe fn backdrop(hwnd: HWND) {
         std::ptr::from_ref(&material).cast(),
         std::mem::size_of_val(&material) as u32,
     );
+}
+
+pub(super) unsafe fn backdrop(hwnd: HWND) {
+    let p = THEME.get();
+    apply_backdrop_attrs(hwnd, p.dark, p.high);
+}
+
+/// 按当前 Windows 应用深浅色和高对比状态，为外部宿主窗口设置非客户区暗色标题栏与云母材质。
+/// 仅作用于非客户区，不支持的系统自动保持标准标题栏。
+pub fn apply_system_backdrop(raw_hwnd: usize) {
+    if raw_hwnd == 0 {
+        return;
+    }
+    let high = high_contrast_enabled();
+    let dark = !high && unsafe { application_theme() } == Some(0);
+    unsafe {
+        apply_backdrop_attrs(HWND(raw_hwnd as *mut std::ffi::c_void), dark, high);
+    }
 }
 
 pub(super) fn outer(id: i32) -> bool {

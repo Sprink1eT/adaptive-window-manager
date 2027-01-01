@@ -125,12 +125,13 @@ it("重显只读一次，写入中失效也不得提前解锁或按 settled 翻�
   await act(async () => ack.resolve("settled"));
   expect(get).toHaveBeenCalledTimes(3);
   expect(screen.queryByText(close)).toBeNull();
-  click("正在核对…");
+  click("读取中…");
   expect(set).toHaveBeenCalledTimes(1);
   await act(async () => latest.resolve({ ...off, revision: 8 }));
   click(open);
   expect(set).toHaveBeenLastCalledWith({ enabled: true, revision: 8 });
-  await screen.findByText(/已取消。未设置/);
+  await screen.findByText("已取消。");
+  expect(screen.getByText(/未设置。/)).toBeTruthy();
 });
 
 it.each(write.cases.filter(item => item.readback))("原生确认 $interaction 后仅按回读显示", async item => {
@@ -168,7 +169,7 @@ it("无效读回不显示为未设置，异常写回后重进设置仍只读", a
   vi.mocked(invoke).mockResolvedValueOnce({ ...off, revision: null }).mockResolvedValueOnce(on)
     .mockResolvedValueOnce({ outcome: "settled", state: "off" }).mockResolvedValue(off);
   click("设置");
-  await screen.findByText(/无法核实登录/);
+  await screen.findByText(/暂时无法读取登录/);
   click("不可更改");
   expect(set).not.toHaveBeenCalled();
   await refresh();

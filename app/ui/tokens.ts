@@ -141,7 +141,7 @@ export const tokens = {
     accent: "AccentColor",
   },
   fontFamilies: {
-    ui: '"Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif',
+    ui: '"Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif',
     // JetBrains Mono 子集（约 18 KB）随应用打包另开单处理；未打包前依次退回系统等宽字体。
     readout: '"JetBrains Mono", "Cascadia Mono", Consolas, ui-monospace, monospace',
   },
@@ -150,6 +150,7 @@ export const tokens = {
     title: "22px",
     subtitle: "16px",
     body: "14px",
+    bodySmall: "13px",
     caption: "12px",
     readoutLarge: "40px",
     readoutSmall: "13px",
@@ -176,6 +177,7 @@ export const tokens = {
   },
   radii: {
     control: "4px",
+    sheet: "6px",
     window: "8px",
     block: "12px",
     card: "14px",

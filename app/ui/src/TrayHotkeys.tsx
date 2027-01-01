@@ -3,6 +3,12 @@ import type { HotkeyOutcome, HotkeyTarget, TauriIpcClient, TrayHotkeys as Snapsh
 import { TrayIcon } from "./TrayIcon";
 import "./hotkeys.css";
 
+/** 统一展示层键帽格式：将 "Ctrl+Alt+7" 规整为 "Ctrl + Alt + 7"，不改原值传输。 */
+export function formatShortcut(value: string): string {
+  const parts = value.split("+").map(part => part.trim()).filter(Boolean);
+  return parts.length >= 2 ? parts.join(" + ") : value.trim();
+}
+
 export type HotkeySubmission = { target: HotkeyTarget; receive(result: HotkeyOutcome | null): void };
 export type HotkeyPage = {
   client: Pick<TauriIpcClient, "readTrayHotkeys">;
@@ -42,13 +48,6 @@ export function TrayHotkeys({ client, policy, disabled, readOnly, warning, submi
   }, [client, policy, legacy, offline]);
 
   const snapshot = reply?.policy === policy ? reply.value : undefined;
-  const restart = warning === "restart_required" || snapshot?.problem === "restart_required";
-  const alert = restart && <p className="key-warning" role="alert">{feedback.restart_required}</p>;
-  if (legacy || snapshot === null) return <>{alert}{guide}</>;
-  if (offline || snapshot?.revision === null) {
-    const hint = offline ? "连接异常，请到首页重新连接。" : "暂时无法读取，请重新打开快捷键页核对。";
-    return <><h1>快捷键</h1><p role="status">{restart ? feedback.restart_required : hint}</p></>;
-  }
   const revision = snapshot?.revision;
   const active = snapshot?.active;
   const state: Trial = !active ? "" : typeof active[0] === "string" ? "on" : "off";
@@ -57,6 +56,17 @@ export function TrayHotkeys({ client, policy, disabled, readOnly, warning, submi
   const fields = local?.bindings ?? current;
   const trial = local?.trial ?? state;
   const dirty = differs(fields, trial, current, state);
+  useEffect(() => {
+    if (local && (legacy || snapshot === null || (revision && !dirty))) edit(undefined);
+  }, [local, legacy, snapshot, revision, dirty, edit]);
+
+  const restart = warning === "restart_required" || snapshot?.problem === "restart_required";
+  const alert = restart && <p className="key-warning" role="alert">{feedback.restart_required}</p>;
+  if (legacy || snapshot === null) return <>{alert}{guide}</>;
+  if (offline || snapshot?.revision === null) {
+    const hint = offline ? "连接异常，请到首页重新连接。" : "暂时无法读取，请重新打开快捷键页查看。";
+    return <><h1>快捷键</h1><p role="status">{restart ? feedback.restart_required : hint}</p></>;
+  }
   const stale = !!(dirty && local && revision && local.revision !== revision);
   const replyCode = receipt?.client === client && revision && (revision === receipt.revision ||
     (revision === receipt.revision + 1 && receipt.result === "settled")) ? receipt.result ?? undefined : undefined;
@@ -74,7 +84,7 @@ export function TrayHotkeys({ client, policy, disabled, readOnly, warning, submi
     if (!trial || (trial === "on" && !fields[0].trim())) return;
     const bindings: TrayKeys = trial === "off" ? [{ disabled: true }, fields[1], fields[2]] : fields;
     submit({ target: { bindings, revision }, receive: outcome => {
-      if (outcome === "settled") edit(undefined);
+      if (outcome === "settled" || outcome === null) edit(undefined);
       if (!document.hidden) setReceipt({ client, revision, trial, result: outcome });
     } });
   }
@@ -88,7 +98,7 @@ const presets: Keys[] = [
 ];
 const labels = [
   ["试调当前窗", "无需先添加应用", "fit"],
-  ["添加应用", "确认后单独适配此应用", "panel"],
+  ["添加应用", "确认后单独适配此应用", "apps"],
   ["撤销本窗", "还原当前窗口的调整", "undo"],
 ] as const;
 const feedback = {
@@ -96,7 +106,7 @@ const feedback = {
   rejected: "组合被占用或系统拒绝，未更改。",
   invalid: "组合无效或重复，未更改。",
   failed: "未能保存，原设置未变。",
-  conflict: "设置已变化或正忙，请重新核对。",
+  conflict: "设置已变化或正忙，请重新查看。",
   unavailable: "无法确认保存结果，请核对当前组合。",
   restart_required: "快捷键未完全释放，请重启适窗。",
 };
@@ -129,12 +139,14 @@ function HotkeyEditor({ current, state, trial, draft, dirty, waiting, result, ch
   const status = useRef<HTMLParagraphElement>(null);
   const selector = useRef<HTMLSelectElement>(null);
   const inputs = useRef<(HTMLInputElement | null)[]>([]);
+  const locked = waiting || !!alert;
+
   function editField(index: number, value: string) {
     const next: Keys = [...draft];
     next[index] = value;
     change(next);
   }
-  const locked = waiting || !!alert;
+
   const text = (index: number) => index === 0 && trial === "off" ? "" : draft[index];
   const groupKeys = labels.filter((_, i) => !waiting && usesGroupKey(text(i))).map(([name]) => name);
   const codes = labels.map((_, i) => comparableKey(text(i)));
@@ -142,11 +154,15 @@ function HotkeyEditor({ current, state, trial, draft, dirty, waiting, result, ch
     .map(([name]) => name);
   const duplicate = !waiting && dirty && repeated.length > 0;
   const incomplete = !trial || (trial === "on" && !draft[0].trim());
-  const message = waiting ? "正在核对…" : duplicate ? repeated.join("、") + "的组合重复，请分别设置。" :
-    stale ? "当前组合已变，请核对草稿。" :
-    result === "settled" && state === "off" ? "已保存，试调快捷键已关闭。" :
-    result && result !== "restart_required" ? feedback[result] : dirty ? "更改尚未保存。" :
-    !state ? "尚无生效的快捷键。" : alert ? "" : "当前组合已生效。";
+  const message = waiting ? "读取中…"
+    : duplicate ? repeated.join("、") + "的组合重复，请分别设置。"
+    : stale ? "当前组合已变，请核对草稿。"
+    : result === "settled" && state === "off" ? "已保存，试调快捷键已关闭。"
+    : result && result !== "restart_required" ? feedback[result]
+    : dirty ? "更改尚未保存。"
+    : !state ? "尚无生效的快捷键。"
+    : alert ? ""
+    : "当前组合已生效。";
   return <section className="tray-keys">
     <div className="key-toolbar">
       <h1>快捷键</h1>
@@ -161,7 +177,7 @@ function HotkeyEditor({ current, state, trial, draft, dirty, waiting, result, ch
       ? "从 Ctrl、Alt、Shift 选至少两个，再加字母、数字、常用标点或 F1–F11。"
       : !state && !waiting ? (problem === "invalid" ? "配置损坏" : problem === "failed" ? "配置读取失败" : "快捷键被占用或注册失败")
         + "。请明确选择试调开关并核对组合。"
-      : "选择预设或直接输入组合，保存后生效。"}</p>
+      : "选择预设或手动输入组合，保存后生效。"}</p>
     {groupKeys.length > 0 && <p id="group-key-hint" className="key-warning" role="status">
       {groupKeys.join("、")}与编组选窗共用 Ctrl + Alt + G，无法同时启用。
     </p>}
@@ -169,7 +185,7 @@ function HotkeyEditor({ current, state, trial, draft, dirty, waiting, result, ch
       {labels.map(([name, hint, icon], i) => {
         const changed = i === 0 ? trial !== state || (trial !== "off" && draft[i] !== current[i]) : draft[i] !== current[i];
         const off = i === 0 && trial === "off";
-        const original = i === 0 && state === "off" ? "已关闭" : current[i];
+        const original = i === 0 && state === "off" ? "已关闭" : formatShortcut(current[i]);
         const invalid = duplicate && repeated.includes(name);
         return <div key={name} className="key-field">
           <TrayIcon name={icon}/>
@@ -198,8 +214,11 @@ function HotkeyEditor({ current, state, trial, draft, dirty, waiting, result, ch
             aria-describedby={"was-" + i + (invalid ? " key-status" : " key-help") +
               (groupKeys.includes(name) ? " group-key-hint" : "")}
             type="text" autoComplete="off" autoCorrect="off" spellCheck={false} maxLength={78}
-            disabled={off} placeholder={off ? "不注册" : !i && trial === "on" ? "请选择预设或输入" : undefined}
-            readOnly={locked} value={text(i)} onChange={event => editField(i, event.target.value)}/>
+            disabled={off}
+            placeholder={off ? "不注册" : !i && trial === "on" ? "请选择预设或输入" : undefined}
+            readOnly={locked}
+            value={text(i)}
+            onChange={event => editField(i, event.target.value)}/>
         </div>;
       })}
     </div>
