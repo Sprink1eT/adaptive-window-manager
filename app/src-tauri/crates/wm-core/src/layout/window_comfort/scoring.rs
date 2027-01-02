@@ -170,7 +170,7 @@ fn balanced_position(frame: Rect, area: Rect) -> Rect {
     }
 }
 
-fn choose_position(input: &ComfortInput, size: Size, slack: i32) -> Rect {
+fn choose_position(input: &ComfortInput, size: Size, slack: i32, room: i32) -> Rect {
     let area = input.work_area;
     let frame = Rect {
         width: size.width,
@@ -227,7 +227,10 @@ fn choose_position(input: &ComfortInput, size: Size, slack: i32) -> Rect {
     let dx = x.abs_diff(frame.x);
     let dy = y.abs_diff(frame.y);
     // 只放宽原来的平衡带。保持原选轴，并且最多移到放宽后的边界。
-    if dx.min(dy).saturating_sub(slack as u32) < threshold {
+    // 超宽屏另有可保留的侧边空间，它与原来的微移容差取大，不叠加。
+    let within = dx.min(dy).saturating_sub(slack as u32) < threshold;
+    let slack = slack.max(room);
+    if within || dx.min(dy) <= room as u32 {
         frame
     } else if dx < dy {
         Rect {
@@ -407,7 +410,12 @@ pub(crate) fn evaluate_prepared(
         } else {
             0
         };
-        choose_position(input, chosen.size, slack)
+        let room = if visual_only && !has_reference && current == nearest.size {
+            narrow::position_room(input, input.current_frame, best_score - nearest_score)
+        } else {
+            0
+        };
+        choose_position(input, chosen.size, slack, room)
     } else {
         ideal_position(chosen.size, input.work_area, preference)
     };

@@ -273,6 +273,106 @@ mod tests {
     }
 
     #[test]
+    fn widening_a_narrow_window_does_not_change_course_at_the_corner() {
+        for evaluate in [evaluate_window_comfort, evaluate_window_trial] {
+            let mut previous = None;
+            // 120 DPI 下，20 是贴边界线。继续扫过放大后可能再次贴边的位置。
+            for x in 0..=64 {
+                let mut input = sample([7680, 1800], [x, 20, 571, 307], 120);
+                input.app_min_size = Some(Size {
+                    width: 15,
+                    height: 89,
+                });
+                let goal = evaluate(&input).unwrap().recommended_frame;
+                assert_eq!((goal.width, goal.height), (1056, 641));
+                if let Some(last) = previous {
+                    assert!(
+                        edges(last)
+                            .into_iter()
+                            .zip(edges(goal))
+                            .all(|(a, b)| a.abs_diff(b) <= 2),
+                        "{x}: {last:?} -> {goal:?}"
+                    );
+                }
+                previous = Some(goal);
+                input.current_frame = goal;
+                assert_eq!(
+                    evaluate(&input).unwrap().decision,
+                    DecisionKind::KeepOriginal
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn widening_near_a_corner_can_cross_the_edge_without_a_second_move() {
+        for evaluate in [evaluate_window_comfort, evaluate_window_trial] {
+            for min in [
+                None,
+                Some(Size {
+                    width: 15,
+                    height: 89,
+                }),
+            ] {
+                for x in [21, 20, 22, 23, 2000] {
+                    let mut previous = None;
+                    // 宽 595 和 596 曾分别落到纵向平衡区和贴边区，纵坐标相差 336。
+                    for width in 540..=660 {
+                        let mut input = sample([7680, 1800], [x, 20, width, 307], 120);
+                        input.app_min_size = min;
+                        let goal = evaluate(&input).unwrap().recommended_frame;
+                        assert!(goal.width >= width.max(650) && goal.height >= 307);
+                        if let Some(last) = previous {
+                            assert!(
+                                edges(last)
+                                    .into_iter()
+                                    .zip(edges(goal))
+                                    .all(|(a, b)| a.abs_diff(b) <= 48),
+                                "x={x}, width={width}: {last:?} -> {goal:?}"
+                            );
+                        }
+                        previous = Some(goal);
+                        input.current_frame = goal;
+                        assert_eq!(
+                            evaluate(&input).unwrap().decision,
+                            DecisionKind::KeepOriginal
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn narrow_window_edge_and_movement_tolerances_do_not_stack() {
+        for evaluate in [evaluate_window_comfort, evaluate_window_trial] {
+            for (area, dpi, start, axis) in [
+                ([5120, 1392], 240, [3802, 633, 1277, 719], 0),
+                ([5120, 1392], 240, [3802, 672, 1277, 683], 3),
+                ([5120, 1440], 120, [21, 20, 646, 326], 0),
+                ([7680, 2140], 192, [32, 32, 838, 1783], 0),
+                ([7680, 2140], 192, [6701, 1613, 921, 526], 2),
+                ([6400, 1600], 240, [5241, 267, 1158, 1332], 0),
+                ([6400, 1600], 240, [5241, 267, 1158, 1332], 1),
+                ([6400, 1600], 240, [5241, 267, 1158, 1332], 2),
+                ([6400, 1600], 240, [5241, 267, 1158, 1332], 3),
+            ] {
+                let mut next = start;
+                next[axis] += 1;
+                let [a, b] = [start, next].map(|r| {
+                    let mut input = sample(area, r, dpi);
+                    input.current_frame = evaluate(&input).unwrap().recommended_frame;
+                    let again = evaluate(&input).unwrap();
+                    assert_eq!(again.decision, DecisionKind::KeepOriginal);
+                    edges(input.current_frame)
+                });
+                let close = a.into_iter().zip(b).all(|(x, y)| x.abs_diff(y) <= 48);
+                assert!(close, "{start:?} axis={axis}: {a:?} -> {b:?}");
+            }
+        }
+    }
+
+    #[test]
     fn nearby_sizes_preserve_an_edge_or_a_single_axis_move() {
         for evaluate in [evaluate_window_comfort, evaluate_window_trial] {
             for (x, y) in [(1000, 465), (0, 0), (60, 440), (1007, 420)] {
