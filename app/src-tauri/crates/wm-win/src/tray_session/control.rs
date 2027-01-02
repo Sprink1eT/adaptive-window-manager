@@ -4,6 +4,7 @@ pub(crate) mod groups;
 mod home;
 #[cfg(any(windows, test))]
 mod hotkeys;
+pub(crate) mod login;
 #[cfg(any(windows, test))]
 pub(crate) mod undo;
 use super::{Mode, Reader};
@@ -23,6 +24,7 @@ struct Binding {
     slot: Option<Request>,
     home_failed: bool,
     reading: Arc<AtomicBool>,
+    login: login::Revisions,
     groups: Option<(GroupState, u32)>,
     #[cfg(any(windows, test))]
     hotkeys: Option<hotkeys::Snapshot>,
@@ -30,6 +32,7 @@ struct Binding {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Action {
+    Login(bool, u32),
     Check,
     Pause,
     Resume,
@@ -100,6 +103,7 @@ pub(crate) struct Request {
     connected: Arc<AtomicBool>,
     #[cfg(any(windows, test))]
     undo: Option<undo::Intent>,
+    login: Option<login::Ticket>,
     reply: Reply,
 }
 
@@ -174,6 +178,7 @@ impl Route {
             slot: None,
             home_failed: false,
             reading: Arc::default(),
+            login: login::Revisions::default(),
             groups: Some((GroupState::Off, 1)),
             #[cfg(any(windows, test))]
             hotkeys: Some(hotkeys::Snapshot::default()),
@@ -227,22 +232,6 @@ impl Reader {
         live: Arc<AtomicBool>,
     ) -> Result<mpsc::Receiver<&'static str>, &'static str> {
         self.request(live, |_| Some(Action::Rules))
-    }
-
-    pub fn request_exclusions(
-        &self,
-        live: Arc<AtomicBool>,
-    ) -> Result<mpsc::Receiver<&'static str>, &'static str> {
-        self.request(live, |_| Some(Action::Exclusions))
-    }
-
-    pub fn request_exceptions(
-        &self,
-        live: Arc<AtomicBool>,
-    ) -> Result<mpsc::Receiver<&'static str>, &'static str> {
-        self.request(live, |mode| {
-            (mode == Mode::Global).then_some(Action::Exceptions)
-        })
     }
 
     fn request(
@@ -302,9 +291,11 @@ impl Reader {
         if !(binding.wake)() {
             return Err("unavailable");
         }
+        let login = binding.login.claim(action, &live, generation)?;
         busy.store(true, Ordering::Release);
         binding.slot = Some(Request {
             action,
+            login,
             before,
             confirmed_scope: None,
             generation,

@@ -30,12 +30,14 @@ fn verify_pm_v2_at_startup() -> wm_core::dpi::DpiInitReport {
     }
 }
 fn main() {
-    // 智能托盘使用自己的只读管理宿主，不进入普通托盘的运行时。
+    // 智能托盘使用自己的管理宿主，不进入普通托盘的运行时。
     let args: Vec<String> = std::env::args().collect();
     match startup::entry(&args) {
         Entry::Tauri => {}
         #[cfg(windows)]
-        Entry::SmartTray => return smart_tray_host::run(),
+        Entry::SmartTray => return smart_tray_host::run(false),
+        #[cfg(windows)]
+        Entry::Login => return smart_tray_host::run(true),
         #[cfg(windows)]
         Entry::SelectionCheck => {
             // 显式、有界验收不启动托盘或存储。

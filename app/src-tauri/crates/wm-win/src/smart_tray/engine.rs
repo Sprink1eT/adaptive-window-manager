@@ -10,6 +10,7 @@ use super::{
     trials::{Choice, Trials},
 };
 use crate::{
+    tray_session::control::Request,
     window_actions::monotonic_ms,
     window_observation::{ObservationConfig, ObservedWindow, WindowObservationRuntime},
     window_snapshot::WindowIdentity,
@@ -38,16 +39,14 @@ pub enum Trial {
 pub type Row = super::menu::Row<ObservedWindow>;
 
 pub enum Notice {
+    Loaded,
+    LoginChanged,
     Menu(Instant, u64, Vec<Exception>, Option<Offer>),
     TrayUndo(&'static str),
-    ManagementUndo(crate::tray_session::control::Request, Offer),
-    RuleMenu(crate::tray_session::control::Request, Vec<Pick>, Instant),
-    RulePrompt(crate::tray_session::control::Request, Pick, Instant),
-    ManagementMenu(
-        crate::tray_session::control::Request,
-        Vec<Exception>,
-        Instant,
-    ),
+    ManagementUndo(Request, Offer),
+    RuleMenu(Request, Vec<Pick>, Instant),
+    RulePrompt(Request, Pick, Instant),
+    ManagementMenu(Request, Vec<Exception>, Instant),
     ScopeSeen(u64),
     ExceptionStatus(&'static str),
     State(Vec<Row>, bool, bool, bool, u64, Option<bool>),
@@ -78,7 +77,7 @@ struct NewWindow {
 enum Message {
     Menu(Instant, u64, bool),
     UndoLast(UndoTicket, Option<Selection>),
-    ManagementUndo(crate::tray_session::control::Request, UndoTicket, Selection),
+    ManagementUndo(Request, UndoTicket, Selection),
     Exception(Exception),
     New(NewWindow),
     Gone(ObservedWindow),
@@ -93,9 +92,9 @@ enum Message {
     Select(usize),
     Confirm(bool),
     Undo(usize),
-    CheckRule(crate::tray_session::control::Request, Pick),
-    ApplyRule(crate::tray_session::control::Request, Pick),
-    Manage(crate::tray_session::control::Request, Option<Exception>),
+    CheckRule(Request, Pick),
+    ApplyRule(Request, Pick),
+    Manage(Request, Option<Exception>),
     SyncScope,
     BindingsChanged(bool),
     Pause,
@@ -162,6 +161,7 @@ impl Controller {
                     accepted: 0,
                 };
                 state.load_permissions(hotkeys);
+                (state.notify)(Notice::Loaded);
                 while let Ok(event) = rx.recv() {
                     if matches!(event, Message::Stop) {
                         break;

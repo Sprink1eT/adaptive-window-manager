@@ -17,6 +17,7 @@ impl Controller {
         if matches!(
             request.action,
             Action::Check
+                | Action::Login(..)
                 | Action::Undo { .. }
                 | Action::ExceptionActions
                 | Action::Exceptions
@@ -56,6 +57,15 @@ impl State {
         request: Request,
         choice: Option<Exception>,
     ) -> Result<(), &'static str> {
+        if matches!(request.action, Action::Login(..)) {
+            let result = self
+                .check(&request)
+                .and_then(|_| request.commit_login(&self.generation));
+            // 即使写后读回失败，页面也须重新查询。不要推断授权或改变适配代次。
+            (self.notify)(Notice::LoginChanged);
+            request.finish(result.err().unwrap_or("settled"));
+            return Ok(());
+        }
         if request.action == Action::Rules {
             self.offer_rules(request);
             return Ok(());
@@ -105,6 +115,7 @@ impl State {
             Action::Check => return Ok(()),
             Action::Rules
             | Action::ExceptionActions
+            | Action::Login(..)
             | Action::Exceptions
             | Action::Exclusions
             | Action::Undo { .. }
