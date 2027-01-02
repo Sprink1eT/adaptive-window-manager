@@ -21,7 +21,6 @@ export default tseslint.config(
   {
     // 历史遗留超标文件的棘轮豁免，防止继续扩大并避免阻断既有代码；新文件一律受 600 行约束。
     files: [
-      "ui/src/auto-fit/toast-controller.ts",
       "ui/src/auto-fit/offline-210-toast-timer.test.ts",
     ],
     rules: {

@@ -11,7 +11,6 @@ const MAX_SOURCE_LINES = 600;
 
 // 既有历史超标文件的棘轮基线：只许缩减，不许继续膨胀；任何新文件一律不得超过 600 行。
 const LEGACY_LINE_RATCHET = new Map([
-  ["app/ui/src/auto-fit/toast-controller.ts", 1117],
   ["app/ui/src/auto-fit/offline-210-toast-timer.test.ts", 749],
   ["app/src-tauri/src/ipc/types.rs", 687],
   ["app/src-tauri/src/runtime/tests/auto_fit.rs", 652],
