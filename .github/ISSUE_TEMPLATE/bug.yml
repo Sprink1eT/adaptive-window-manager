@@ -1,28 +1,31 @@
-name: 缺陷
-description: 实际行为与预期不符
+name: 报告问题
+description: 提交可复现的使用障碍
 labels: ["type:缺陷"]
 body:
+  - type: markdown
+    attributes:
+      value: 请使用匿名描述和最小复现。勿上传截图、私人路径、窗口内容、访问凭据或原始日志。维护者认领前补齐范围和工期。
   - type: textarea
     id: goal
     attributes:
-      label: 复现步骤、环境、预期与实际结果
+      label: 发生了什么，原本希望怎样继续工作
     validations:
       required: true
   - type: textarea
     id: acceptance
     attributes:
-      label: 完成检查与证据
+      label: 最短复现步骤、环境和能证明修好的检查
     validations:
       required: true
   - type: textarea
     id: excluded
     attributes:
-      label: 不做什么
+      label: 本轮不做什么、依赖和相关任务
     validations:
-      required: true
+      required: false
   - type: input
     id: timebox
     attributes:
-      label: 开始与截止时间（含时区）
+      label: 执行者认领时补起止时间和时区
     validations:
-      required: true
+      required: false
