@@ -16,7 +16,7 @@
 | [0002](0002-github-issues-and-milestones.md) | 任务改用 GitHub Issues 与 Milestones 管理 | 已采纳 |
 | [0003](0003-validate-before-contract.md) | 先验证会改变接口的风险，再锁定契约 | 已采纳 |
 | [0004](0004-m2-switching-scope.md) | M2 验证临时组安全切换，入口贴在组旁 | 已采纳 |
-| [0005](0005-protected-group-members.md) | M2 用快捷键逐窗加选，受保护窗口可主动切换 | 已采纳 |
+| [0005](0005-protected-group-members.md) | M2 用快捷键逐窗加选，受保护窗口可主动切换 | 已采纳（隐私判定边界见 0024） |
 | [0006](0006-agent-roles.md) | 多代理分工、独立实施对话与工作树归档 | 已被[工作流](../process/workflow.md)取代 |
 | [0007](0007-risk-tiers-and-trunk-dev.md) | 按风险分级审查，验证尽量在主线里做 | 已采纳，合并规则以[工作流](../process/workflow.md)为准 |
 | [0008](0008-delivery-order.md) | 提前交付新窗口适配，拆分多窗排布，每片配最小界面 | 已采纳 |
@@ -33,3 +33,4 @@
 | [0020](0020-first-placement.md) | 默认取舍、单独授权的空间体验与初步应用理解 | 已合入 [#354](https://github.com/Sprink1eT/adaptive-window-manager/pull/354)，补充 0019 第 2、3 条 |
 | [0021](0021-window-comfort.md) | 优先验证单窗舒适尺寸，保留多窗选择和已有窗口稳定性 | 已采纳，保留 0020 操作边界 |
 | [0022](0022-windows-visual-language.md) | 系统底色、应用色块和简短反馈，取消液态玻璃要求 | 已采纳 |
+| [0024](0024-window-privacy-protection.md) | 按窗口保护信号自动判底，允许用户手动增减隐私名单 | 提议（用户合入 main 后生效） |
