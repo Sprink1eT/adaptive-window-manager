@@ -1,28 +1,32 @@
-name: 验证
-description: 技术风险验证
+name: 研究与验证
+description: 验证一个可能改变决策的假设
 labels: ["type:验证"]
 body:
+  - type: markdown
+    attributes:
+      value: 请使用匿名描述和最小复现。勿上传截图、私人路径、窗口内容、访问凭据或原始日志。维护者认领前补齐范围和工期。
   - type: textarea
     id: goal
     attributes:
-      label: 待验证的问题与对照方案
+      label: 要解决的用户问题、已有反例和新信号
     validations:
       required: true
   - type: textarea
     id: acceptance
     attributes:
-      label: 完成检查与证据
+      label: 基线、独立真值、样本分母、成本与停止条件
+      description: 区分直接观察、事后核实与事前预测。写清失败、未知项及何时放弃本路线。
     validations:
       required: true
   - type: textarea
     id: excluded
     attributes:
-      label: 不做什么
+      label: 本轮不做什么、依赖和相关任务
     validations:
-      required: true
+      required: false
   - type: input
     id: timebox
     attributes:
-      label: 开始与截止时间（含时区）
+      label: 执行者认领时补起止时间和时区
     validations:
-      required: true
+      required: false

@@ -5,6 +5,8 @@
 - **想使用适窗？** 下载 [Python 版 v0.3.0](https://github.com/Sprink1eT/adaptive-window-manager/releases/tag/v0.3.0)。不需要安装 Python。
 - **想参与开发？** `main` 的主工程在 [app/](app/README.md)，采用 Tauri 2、Rust 和 React。工程版本号 0.4.0 不代表已发布。新版尚未获准安装或日常试用。
 
+从[协作地图](CONTRIBUTING.md)选择方向，查看[当前进度与待验证问题](https://github.com/Sprink1eT/adaptive-window-manager/issues/237)。
+
 ## 下载与使用（Windows 公开版）
 
 在 [Releases](https://github.com/Sprink1eT/adaptive-window-manager/releases) 核对版本、通道和来源，再从对应版本的 Assets 选择：

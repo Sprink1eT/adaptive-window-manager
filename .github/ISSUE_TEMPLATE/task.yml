@@ -1,28 +1,31 @@
-name: 任务
-description: 一项交付
+name: 开发任务
+description: 交付一项可以单独验收的改善
 labels: ["type:任务"]
 body:
+  - type: markdown
+    attributes:
+      value: 请使用匿名描述和最小复现。勿上传截图、私人路径、窗口内容、访问凭据或原始日志。维护者认领前补齐范围和工期。
   - type: textarea
     id: goal
     attributes:
-      label: 目标与预期结果
+      label: 谁在什么场景需要什么结果
     validations:
       required: true
   - type: textarea
     id: acceptance
     attributes:
-      label: 完成检查与证据
+      label: 完成检查、关键反例和验证方法
     validations:
       required: true
   - type: textarea
     id: excluded
     attributes:
-      label: 不做什么
+      label: 本轮不做什么、依赖和相关任务
     validations:
-      required: true
+      required: false
   - type: input
     id: timebox
     attributes:
-      label: 开始与截止时间（含时区）
+      label: 执行者认领时补起止时间和时区
     validations:
-      required: true
+      required: false

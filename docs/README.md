@@ -2,6 +2,8 @@
 
 [产品路线与验收](current/product.md) · [工作约定](../AGENTS.md) · [离线检查](../scripts/check_offline.mjs)
 
+[协作地图](../CONTRIBUTING.md) · [0023 信息获取任务书与记录](https://github.com/Sprink1eT/adaptive-window-manager/issues/696)
+
 ## 现行规则
 
 | 文件 | 内容 |
