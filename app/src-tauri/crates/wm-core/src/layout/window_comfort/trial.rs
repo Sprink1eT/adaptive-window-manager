@@ -239,6 +239,25 @@ mod tests {
     }
 
     #[test]
+    fn ultrawide_resize_and_width_correction_meet_without_a_jump() {
+        for evaluate in [evaluate_window_comfort, evaluate_window_trial] {
+            for (width, height) in [(738, 410), (564, 957), (600, 1231), (815, 410), (776, 394)] {
+                let [a, b] = [width, width + 1].map(|w| {
+                    let mut input = sample([5120, 1368], [0, 0, w, height], 144);
+                    let frame = evaluate(&input).unwrap().recommended_frame;
+                    assert!(frame.width >= w.max(780));
+                    input.current_frame = frame;
+                    let again = evaluate(&input).unwrap();
+                    assert_eq!(again.decision, DecisionKind::KeepOriginal);
+                    edges(frame)
+                });
+                let close = a.into_iter().zip(b).all(|(x, y)| x.abs_diff(y) <= 36);
+                assert!(close, "{width}×{height}: {a:?} -> {b:?}");
+            }
+        }
+    }
+
+    #[test]
     fn narrow_windows_keep_reading_room_on_an_ultrawide_screen() {
         for evaluate in [evaluate_window_comfort, evaluate_window_trial] {
             for (x, y) in [(389, 122), (0, -456)] {

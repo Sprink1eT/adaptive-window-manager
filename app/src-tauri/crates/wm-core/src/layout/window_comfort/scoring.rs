@@ -419,16 +419,11 @@ pub(crate) fn evaluate_prepared(
         }
         if has_reference {
             frame = growth::ease(input, nearest.size, &candidates, base, frame, less_resize);
+        } else if best_score < FULL_VISUAL_SCORE {
+            frame = narrow::retain_height(input, nearest.size, frame, &candidates);
         }
     } else if visual_only && best_score < FULL_VISUAL_SCORE {
-        frame = narrow::widen(
-            input,
-            frame,
-            &candidates,
-            best.size,
-            best_score,
-            nearest_score,
-        );
+        frame = narrow::widen(input, frame, &candidates, best.size, best_score);
     }
     let (decision, code, summary) = if frame == input.current_frame {
         let (code, reason) = if !verified {
