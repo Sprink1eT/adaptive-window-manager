@@ -1,0 +1,421 @@
+{
+  "contract_version": "1.0.0",
+  "status": "contract_defined_not_registered",
+  "caller": "main",
+  "lease_timeout_ms": 30000,
+  "event": {
+    "name": "ipc://smart-tray-state-invalidated",
+    "payload": { "contractVersion": "1.0.0" }
+  },
+  "invariants": {
+    "suspends_only": ["trial", "add", "undo"],
+    "never_touches": [
+      "group_hotkey_ctrl_alt_g",
+      "legacy_mode_hotkeys",
+      "system_reserved_hotkeys",
+      "third_party_hotkeys"
+    ],
+    "forbids_global_keyboard_hook": true,
+    "writes_config_on_suspend_or_normal_restore": false,
+    "bumps_hotkey_revision_on_normal_suspend_or_restore": false,
+    "drops_queued_wm_hotkey_while_suspended": true,
+    "refreshes_live_since_on_restore": true,
+    "end_bypasses_shared_operation_slot": true,
+    "pauses_auto_fit_when_restore_drops_active": true
+  },
+  "begin": {
+    "command": "begin_smart_tray_hotkey_capture",
+    "cases": [
+      {
+        "source": "three_keys_active",
+        "before": { "active": ["Ctrl+Alt+7", "Ctrl+Alt+8", "Ctrl+Alt+9"], "revision": 1, "problem": null },
+        "request": { "revision": 1 },
+        "response": { "outcome": "active", "leaseId": 1, "expiresInMs": 30000 },
+        "readback": { "active": ["Ctrl+Alt+7", "Ctrl+Alt+8", "Ctrl+Alt+9"], "revision": 1, "problem": null }
+      },
+      {
+        "source": "trial_disabled_two_keys",
+        "before": { "active": [{ "disabled": true }, "Ctrl+Alt+8", "Ctrl+Alt+9"], "revision": 2, "problem": null },
+        "request": { "revision": 2 },
+        "response": { "outcome": "active", "leaseId": 2, "expiresInMs": 30000 },
+        "readback": { "active": [{ "disabled": true }, "Ctrl+Alt+8", "Ctrl+Alt+9"], "revision": 2, "problem": null }
+      },
+      {
+        "source": "repair_from_invalid",
+        "before": { "active": null, "revision": 1, "problem": "invalid" },
+        "request": { "revision": 1 },
+        "response": { "outcome": "active", "leaseId": 3, "expiresInMs": 30000 },
+        "readback": { "active": null, "revision": 1, "problem": "invalid" }
+      },
+      {
+        "source": "repair_from_rejected",
+        "before": { "active": null, "revision": 3, "problem": "rejected" },
+        "request": { "revision": 3 },
+        "response": { "outcome": "active", "leaseId": 4, "expiresInMs": 30000 },
+        "readback": { "active": null, "revision": 3, "problem": "rejected" }
+      },
+      {
+        "source": "repair_from_failed",
+        "before": { "active": null, "revision": 4, "problem": "failed" },
+        "request": { "revision": 4 },
+        "response": { "outcome": "active", "leaseId": 5, "expiresInMs": 30000 },
+        "readback": { "active": null, "revision": 4, "problem": "failed" }
+      },
+      {
+        "source": "max_u32_boundary",
+        "before": { "active": ["Ctrl+Alt+7", "Ctrl+Alt+8", "Ctrl+Alt+9"], "revision": 4294967295, "problem": null },
+        "request": { "revision": 4294967295 },
+        "response": { "outcome": "active", "leaseId": 4294967295, "expiresInMs": 30000 }
+      },
+      {
+        "source": "stale_revision",
+        "before": { "active": ["Ctrl+Alt+7", "Ctrl+Alt+8", "Ctrl+Alt+9"], "revision": 2, "problem": null },
+        "request": { "revision": 1 },
+        "response": { "outcome": "conflict", "leaseId": null, "expiresInMs": null }
+      },
+      {
+        "source": "already_capturing",
+        "before": { "active": ["Ctrl+Alt+7", "Ctrl+Alt+8", "Ctrl+Alt+9"], "revision": 2, "problem": null },
+        "request": { "revision": 2 },
+        "response": { "outcome": "conflict", "leaseId": null, "expiresInMs": null }
+      },
+      {
+        "source": "native_question_or_menu_open",
+        "before": { "active": ["Ctrl+Alt+7", "Ctrl+Alt+8", "Ctrl+Alt+9"], "revision": 2, "problem": null },
+        "request": { "revision": 2 },
+        "response": { "outcome": "conflict", "leaseId": null, "expiresInMs": null }
+      },
+      {
+        "source": "operation_slot_busy_or_native_saving",
+        "before": { "active": ["Ctrl+Alt+7", "Ctrl+Alt+8", "Ctrl+Alt+9"], "revision": 2, "problem": null },
+        "request": { "revision": 2 },
+        "response": { "outcome": "conflict", "leaseId": null, "expiresInMs": null }
+      },
+      {
+        "source": "unregister_failed_rolled_back",
+        "before": { "active": ["Ctrl+Alt+7", "Ctrl+Alt+8", "Ctrl+Alt+9"], "revision": 2, "problem": null },
+        "request": { "revision": 2 },
+        "response": { "outcome": "rejected", "leaseId": null, "expiresInMs": null },
+        "readback": { "active": ["Ctrl+Alt+7", "Ctrl+Alt+8", "Ctrl+Alt+9"], "revision": 2, "problem": null }
+      },
+      {
+        "source": "unregister_failed_rollback_incomplete",
+        "before": { "active": ["Ctrl+Alt+7", "Ctrl+Alt+8", "Ctrl+Alt+9"], "revision": 2, "problem": null },
+        "request": { "revision": 2 },
+        "response": { "outcome": "restart_required", "leaseId": null, "expiresInMs": null },
+        "readback": { "active": null, "revision": null, "problem": "restart_required" },
+        "invalidates": true
+      },
+      {
+        "source": "already_restart_required",
+        "before": { "active": null, "revision": null, "problem": "restart_required" },
+        "request": { "revision": 2 },
+        "response": { "outcome": "restart_required", "leaseId": null, "expiresInMs": null },
+        "readback": { "active": null, "revision": null, "problem": "restart_required" }
+      },
+      {
+        "source": "document_or_service_unavailable",
+        "request": { "revision": 2 },
+        "response": { "outcome": "unavailable", "leaseId": null, "expiresInMs": null }
+      },
+      {
+        "source": "lease_id_exhausted",
+        "request": { "revision": 2 },
+        "response": { "outcome": "unavailable", "leaseId": null, "expiresInMs": null }
+      }
+    ],
+    "invalid_requests": [
+      null,
+      [],
+      true,
+      0,
+      "",
+      {},
+      { "revision": null },
+      { "revision": true },
+      { "revision": 0 },
+      { "revision": -1 },
+      { "revision": 1.5 },
+      { "revision": "1" },
+      { "revision": 4294967296 },
+      { "revision": 1, "leaseId": 1 },
+      { "revision": 1, "slot": 0 },
+      { "revision": 1, "expiresInMs": 30000 },
+      { "revision": 1, "key": "Ctrl+Alt+7" },
+      { "revision": 1, "keyContent": "Ctrl+Alt+7" },
+      { "revision": 1, "vk": 55 }
+    ],
+    "invalid_responses": [
+      null,
+      [],
+      {},
+      { "outcome": null, "leaseId": null, "expiresInMs": null },
+      { "outcome": "active" },
+      { "outcome": "active", "leaseId": null, "expiresInMs": 30000 },
+      { "outcome": "active", "leaseId": 1, "expiresInMs": null },
+      { "outcome": "active", "leaseId": 0, "expiresInMs": 30000 },
+      { "outcome": "active", "leaseId": -1, "expiresInMs": 30000 },
+      { "outcome": "active", "leaseId": 1.5, "expiresInMs": 30000 },
+      { "outcome": "active", "leaseId": "1", "expiresInMs": 30000 },
+      { "outcome": "active", "leaseId": true, "expiresInMs": 30000 },
+      { "outcome": "active", "leaseId": 4294967296, "expiresInMs": 30000 },
+      { "outcome": "active", "leaseId": 1, "expiresInMs": 0 },
+      { "outcome": "active", "leaseId": 1, "expiresInMs": -1 },
+      { "outcome": "active", "leaseId": 1, "expiresInMs": 15000.5 },
+      { "outcome": "active", "leaseId": 1, "expiresInMs": "30000" },
+      { "outcome": "active", "leaseId": 1, "expiresInMs": 29999 },
+      { "outcome": "active", "leaseId": 1, "expiresInMs": 30001 },
+      { "outcome": "conflict", "leaseId": 1, "expiresInMs": null },
+      { "outcome": "conflict", "leaseId": null, "expiresInMs": 30000 },
+      { "outcome": "rejected", "leaseId": 1, "expiresInMs": 30000 },
+      { "outcome": "restart_required", "leaseId": 1, "expiresInMs": null },
+      { "outcome": "unavailable", "leaseId": null, "expiresInMs": 30000 },
+      { "outcome": "settled", "leaseId": null, "expiresInMs": null },
+      { "outcome": "stale", "leaseId": null, "expiresInMs": null },
+      { "outcome": "active", "leaseId": 1, "expiresInMs": 30000, "extra": true },
+      { "outcome": "active", "leaseId": 1, "expiresInMs": 30000, "keyContent": "Ctrl+Alt+7" },
+      { "outcome": "rejected", "leaseId": null, "expiresInMs": null, "error": "Win32 1409" }
+    ]
+  },
+  "end": {
+    "command": "end_smart_tray_hotkey_capture",
+    "cases": [
+      {
+        "source": "restore_three_keys",
+        "before": { "active": ["Ctrl+Alt+7", "Ctrl+Alt+8", "Ctrl+Alt+9"], "revision": 1, "problem": null },
+        "request": { "leaseId": 1 },
+        "response": { "outcome": "settled" },
+        "readback": { "active": ["Ctrl+Alt+7", "Ctrl+Alt+8", "Ctrl+Alt+9"], "revision": 1, "problem": null }
+      },
+      {
+        "source": "restore_trial_disabled_two_keys",
+        "before": { "active": [{ "disabled": true }, "Ctrl+Alt+8", "Ctrl+Alt+9"], "revision": 2, "problem": null },
+        "request": { "leaseId": 2 },
+        "response": { "outcome": "settled" },
+        "readback": { "active": [{ "disabled": true }, "Ctrl+Alt+8", "Ctrl+Alt+9"], "revision": 2, "problem": null }
+      },
+      {
+        "source": "end_from_no_active_repair_state",
+        "before": { "active": null, "revision": 1, "problem": "invalid" },
+        "request": { "leaseId": 3 },
+        "response": { "outcome": "settled" },
+        "readback": { "active": null, "revision": 1, "problem": "invalid" }
+      },
+      {
+        "source": "end_while_shared_slot_busy",
+        "before": { "active": ["Ctrl+Alt+7", "Ctrl+Alt+8", "Ctrl+Alt+9"], "revision": 2, "problem": null },
+        "request": { "leaseId": 4 },
+        "response": { "outcome": "settled" },
+        "readback": { "active": ["Ctrl+Alt+7", "Ctrl+Alt+8", "Ctrl+Alt+9"], "revision": 2, "problem": null }
+      },
+      {
+        "source": "max_u32_lease_id",
+        "request": { "leaseId": 4294967295 },
+        "response": { "outcome": "settled" }
+      },
+      {
+        "source": "duplicate_end_idempotent",
+        "request": { "leaseId": 1 },
+        "response": { "outcome": "stale" }
+      },
+      {
+        "source": "slot_switch_late_old_lease",
+        "active_lease_id": 6,
+        "request": { "leaseId": 5 },
+        "response": { "outcome": "stale" }
+      },
+      {
+        "source": "end_after_lease_timeout",
+        "request": { "leaseId": 7 },
+        "response": { "outcome": "stale" }
+      },
+      {
+        "source": "end_after_save_auto_closed",
+        "request": { "leaseId": 8 },
+        "response": { "outcome": "stale" }
+      },
+      {
+        "source": "restore_occupied_by_other_app",
+        "before": { "active": ["Ctrl+Alt+7", "Ctrl+Alt+8", "Ctrl+Alt+9"], "revision": 2, "problem": null },
+        "request": { "leaseId": 9 },
+        "response": { "outcome": "rejected" },
+        "readback": { "active": null, "revision": 3, "problem": "rejected" },
+        "pauses_auto_fit": true,
+        "invalidates": true
+      },
+      {
+        "source": "restore_cleanup_incomplete",
+        "before": { "active": ["Ctrl+Alt+7", "Ctrl+Alt+8", "Ctrl+Alt+9"], "revision": 2, "problem": null },
+        "request": { "leaseId": 10 },
+        "response": { "outcome": "restart_required" },
+        "readback": { "active": null, "revision": null, "problem": "restart_required" },
+        "pauses_auto_fit": true,
+        "invalidates": true
+      },
+      {
+        "source": "document_or_service_unavailable",
+        "request": { "leaseId": 11 },
+        "response": { "outcome": "unavailable" }
+      }
+    ],
+    "invalid_requests": [
+      null,
+      [],
+      true,
+      0,
+      "",
+      {},
+      { "leaseId": null },
+      { "leaseId": true },
+      { "leaseId": 0 },
+      { "leaseId": -1 },
+      { "leaseId": 1.5 },
+      { "leaseId": "1" },
+      { "leaseId": 4294967296 },
+      { "leaseId": 1, "revision": 1 },
+      { "leaseId": 1, "cancelled": true },
+      { "leaseId": 1, "key": "Ctrl+Alt+7" },
+      { "leaseId": 1, "keyContent": "Ctrl+Alt+7" },
+      { "leaseId": 1, "vk": 55 }
+    ],
+    "invalid_responses": [
+      null,
+      [],
+      {},
+      { "outcome": null },
+      { "outcome": 1 },
+      { "outcome": "active" },
+      { "outcome": "conflict" },
+      { "outcome": "invalid" },
+      { "outcome": "failed" },
+      { "outcome": "settled", "leaseId": 1 },
+      { "outcome": "stale", "expiresInMs": null },
+      { "outcome": "rejected", "error": "Win32 1409" },
+      { "outcome": "settled", "keyContent": "Ctrl+Alt+7" }
+    ]
+  },
+  "auto_recovery_scenarios": [
+    {
+      "source": "lease_timeout_expired",
+      "trigger": "lease_timeout_ms",
+      "leaseId": 12,
+      "late_end_response": { "outcome": "stale" },
+      "readback": { "active": ["Ctrl+Alt+7", "Ctrl+Alt+8", "Ctrl+Alt+9"], "revision": 2, "problem": null },
+      "invalidates": false
+    },
+    {
+      "source": "main_window_blurred_or_hidden",
+      "trigger": "window_blur_or_hide",
+      "leaseId": 13,
+      "late_end_response": { "outcome": "stale" },
+      "readback": { "active": ["Ctrl+Alt+7", "Ctrl+Alt+8", "Ctrl+Alt+9"], "revision": 2, "problem": null },
+      "invalidates": false
+    },
+    {
+      "source": "main_document_reloaded_or_closed",
+      "trigger": "document_reload_navigate_close_destroy",
+      "leaseId": 14,
+      "late_end_response": { "outcome": "stale" },
+      "readback": { "active": ["Ctrl+Alt+7", "Ctrl+Alt+8", "Ctrl+Alt+9"], "revision": 2, "problem": null },
+      "invalidates": false
+    },
+    {
+      "source": "webview_disconnected",
+      "trigger": "webview_disconnect",
+      "leaseId": 15,
+      "late_end_response": { "outcome": "stale" },
+      "readback": { "active": ["Ctrl+Alt+7", "Ctrl+Alt+8", "Ctrl+Alt+9"], "revision": 2, "problem": null },
+      "invalidates": false
+    },
+    {
+      "source": "service_drop_shutdown",
+      "trigger": "service_drop",
+      "leaseId": 16,
+      "late_end_response": { "outcome": "unavailable" },
+      "readback": { "active": null, "revision": null, "problem": "unavailable" },
+      "invalidates": false
+    },
+    {
+      "source": "save_hotkeys_v1_while_capturing",
+      "trigger": "set_smart_tray_hotkeys",
+      "leaseId": 17,
+      "save_request": { "bindings": ["Ctrl+Alt+8", "Ctrl+Alt+7", "Ctrl+Alt+9"], "revision": 2 },
+      "save_response": { "outcome": "settled" },
+      "late_end_response": { "outcome": "stale" },
+      "readback": { "active": ["Ctrl+Alt+8", "Ctrl+Alt+7", "Ctrl+Alt+9"], "revision": 3, "problem": null },
+      "invalidates": true
+    },
+    {
+      "source": "save_hotkeys_v2_while_capturing",
+      "trigger": "set_smart_tray_hotkeys_v2",
+      "leaseId": 18,
+      "save_request": { "bindings": [{ "disabled": true }, "Ctrl+Alt+8", "Ctrl+Alt+9"], "revision": 2 },
+      "save_response": { "outcome": "settled" },
+      "late_end_response": { "outcome": "stale" },
+      "readback": { "active": [{ "disabled": true }, "Ctrl+Alt+8", "Ctrl+Alt+9"], "revision": 3, "problem": null },
+      "invalidates": true
+    },
+    {
+      "source": "native_panel_save_while_capturing",
+      "trigger": "native_panel_save",
+      "leaseId": 19,
+      "concurrent_begin_response": { "outcome": "conflict", "leaseId": null, "expiresInMs": null },
+      "late_end_response": { "outcome": "stale" },
+      "readback": { "active": ["Ctrl+Alt+Shift+J", "Ctrl+Alt+Shift+K", "Ctrl+Alt+Shift+L"], "revision": 3, "problem": null },
+      "invalidates": true
+    },
+    {
+      "source": "native_question_or_menu_while_capturing",
+      "trigger": "native_question_or_menu",
+      "leaseId": 20,
+      "concurrent_begin_response": { "outcome": "conflict", "leaseId": null, "expiresInMs": null },
+      "late_end_response": { "outcome": "stale" },
+      "readback": { "active": ["Ctrl+Alt+7", "Ctrl+Alt+8", "Ctrl+Alt+9"], "revision": 2, "problem": null },
+      "invalidates": false
+    },
+    {
+      "source": "auto_recovery_occupied_rejected",
+      "trigger": "lease_timeout_ms",
+      "leaseId": 21,
+      "late_end_response": { "outcome": "stale" },
+      "readback": { "active": null, "revision": 3, "problem": "rejected" },
+      "pauses_auto_fit": true,
+      "invalidates": true
+    },
+    {
+      "source": "auto_recovery_cleanup_incomplete",
+      "trigger": "window_blur_or_hide",
+      "leaseId": 22,
+      "late_end_response": { "outcome": "stale" },
+      "readback": { "active": null, "revision": null, "problem": "restart_required" },
+      "pauses_auto_fit": true,
+      "invalidates": true
+    }
+  ],
+  "unauthorized": [
+    {
+      "caller": "auto-fit-toast",
+      "command": "begin_smart_tray_hotkey_capture",
+      "request": { "revision": 1 },
+      "error": { "code": "invalid_argument", "message": "请求不合契约", "field": "caller", "reason": "unauthorized_caller" }
+    },
+    {
+      "caller": "auto-fit-toast",
+      "command": "begin_smart_tray_hotkey_capture",
+      "request": { "revision": 0, "keyContent": "Ctrl+Alt+7" },
+      "error": { "code": "invalid_argument", "message": "请求不合契约", "field": "caller", "reason": "unauthorized_caller" }
+    },
+    {
+      "caller": "auto-fit-toast",
+      "command": "end_smart_tray_hotkey_capture",
+      "request": { "leaseId": 1 },
+      "error": { "code": "invalid_argument", "message": "请求不合契约", "field": "caller", "reason": "unauthorized_caller" }
+    },
+    {
+      "caller": "auto-fit-toast",
+      "command": "end_smart_tray_hotkey_capture",
+      "request": {},
+      "error": { "code": "invalid_argument", "message": "请求不合契约", "field": "caller", "reason": "unauthorized_caller" }
+    }
+  ]
+}

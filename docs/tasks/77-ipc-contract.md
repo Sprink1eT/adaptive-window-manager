@@ -777,6 +777,42 @@ Tauri 管理页只认本次 SmartTray 引擎已确认的状态，沿用 #515 的
 
 仅当两项必要键实际可用且试调明确关闭，或原三键实际可用时，才满足原生和管理页的快捷键前提。确认前后均复核快捷键状态和修订号，变更则作废旧确认。其余情况保持暂停保护，不恢复。保存本身不恢复，不扩大许可。只有单应用名单且全局许可关闭时，经原确认仅恢复名单中新窗口的评估。撤销仍须同一回执、同代身份和输入核实。
 
+### 录制期临时挂起与恢复智能托盘快捷键（#695，未注册）
+
+[#695](https://github.com/Sprink1eT/adaptive-window-manager/issues/695) 解决管理页「快捷键」直接按键录制时，按下本实例当前已注册生效的全局热键（例如互换两个动作键位）会被 Windows `RegisterHotKey` 拦截并误触发原有全局动作的问题。本节只定义录制期临时挂起与恢复本实例智能托盘热键的跨端契约，**未注册到 Rust 命令表**，不改动现有配置文件格式、键集合规则或授权范围。
+
+**入口与鉴权**　[共享样例](../../app/ui/src/ipc/fixtures/smart-tray-hotkey-capture-v1.json)（顶层状态为 `contract_defined_not_registered`）。新增一对可选命令 `begin_smart_tray_hotkey_capture` 与 `end_smart_tray_hotkey_capture`，沿用 v1 握手、仅主程序 `--smart-tray` 宿主当前可信 `main` 窗口且活动文档可调用、请求统一包在 `{ request: … }` 内、先鉴权再验形，以及 #570/#656 的订阅和失效规则。其中仅 `begin_smart_tray_hotkey_capture` 遵守共享操作槽（槽忙返回 `conflict`）；`end_smart_tray_hotkey_capture` 作为释放/清理命令**不得被共享操作槽（`self.busy`）阻断或折算为 `conflict`/`unavailable`**，须经独立释放通道进入原生 UI 线程，与保存、暂停、原生确认/菜单等动作串行收敛（先到则恢复返回 `settled`，已被并发保存或事件收口则返回 `stale`，防止并发点击「保存」或「暂停适配」导致释放饥饿与热键悬空至超时）。非 `main` 调用方（如 `auto-fit-toast`）即使请求体本身有误也先返回 `invalid_argument { field: "caller", reason: "unauthorized_caller" }`，不读业务状态、不触碰热键。严格校验精确键集合：拒绝 `null`、数组、非对象、缺项、额外字段、`0`、负数、小数、字符串、超出 `u32` 范围（`> 4294967295`）及任何按键/错误扩展字段，形状不合返回 `invalid_argument { field: "request", reason: "invalid_request_shape" }`。样例中的 `source`、`before`、`readback`、`trigger`、`active_lease_id`、`invalidates` 等核验元信息不在线缆上传输。
+
+**开始挂起**　`begin_smart_tray_hotkey_capture` 仅接受精确单键 `{ revision: u32 }`（`1..=4294967295`，须匹配当前已读快捷键独立修订号），仅返回精确三键 `{ outcome, leaseId, expiresInMs }`。允许在当前三键生效、试调已关闭两键生效、或无生效键但修订号有效（`active: null` 且 `problem` 为 `invalid` / `rejected` / `failed` 待修复态）时进入录制以协助修复；若当前已处于 `restart_required` 保护态则必须拒绝并返回 `restart_required`。
+
+| `outcome` | `leaseId` | `expiresInMs` | 原生端条件与语义 |
+| --- | --- | --- | --- |
+| `active` | `1..=4294967295`（本次服务内单调递增、不复用） | `30000`（固定正整数有界上限，毫秒，防永久挂起） | 已临时注销本实例智能托盘已注册的 2–3 槽热键，且挂起租约激活期间对 `UnregisterHotKey` 前已入队尚未派发的本实例 `WM_HOTKEY` 同样拦截丢弃；原无生效键（`invalid` / `rejected` / `failed`）时直接签发租约协助修复 |
+| `conflict` | `null` | `null` | 修订号过期、共享操作槽正忙、原生确认框（`QUESTION`）或原生菜单打开、原生面板正在保存，或已有未过期的有效录制租约（不覆盖、不静默续租） |
+| `rejected` | `null` | `null` | 临时注销本实例热键失败但已完整回滚回原绑定，未进入挂起态，原热键仍保持可用 |
+| `restart_required` | `null` | `null` | 当前已处于 `restart_required`，或注销中途失败且回滚不完整；立即转入 #656 同口径重启保护（`active: null, revision: null, problem: "restart_required"`，暂停自动适配、禁止试调与确认恢复）并通知失效 |
+| `unavailable` | `null` | `null` | 文档/连接/服务失效、状态无法核实或租约号耗尽；不推定是否已挂起 |
+
+响应须严守耦合不变量：仅 `outcome === "active"` 时 `leaseId`（`1..=4294967295` 整数）与 `expiresInMs`（固定 `30000`）同时非空；其余四种终态的 `leaseId` 与 `expiresInMs` 必须同时为 `null`。任何混用、越界或未知 `outcome` 均属非法响应。
+
+**结束恢复**　`end_smart_tray_hotkey_capture` 仅接受精确单键 `{ leaseId: u32 }`（`1..=4294967295`），仅返回精确单键 `{ outcome }`。本命令不受共享操作槽（`self.busy`）阻断，在原生 UI 线程与并发保存、暂停、原生确认/菜单串行收敛。
+
+| `outcome` | 原生端条件与语义 |
+| --- | --- |
+| `settled` | 命中当前有效租约并干净结束：原 2–3 槽热键已重注册恢复并刷新 `Live::since` 丢弃挂起前及切换间隙排队的旧 `WM_HOTKEY`，或进入录制时原本即无已注册热键而直接关闭租约 |
+| `stale` | 该 `leaseId` 已因先前 `end`、租约超时、文档/窗口事件、保存自动收口或原生确认/原生面板保存而结束（即使随后已签发新的活跃租约）；安全幂等返回，绝不误撤当前活跃的新租约（消除切槽位时旧 `blur` 迟到 `end` 与新 `begin` 的竞态） |
+| `rejected` | 命中当前租约但恢复期间原组合被外部抢占或系统拒绝，已完整清理全部残留注册，按 #656 发布新 `revision` 与 `active: null, problem: "rejected"` 并发送失效事件；因撤销等必要热键已失效，**必须同步暂停运行中的自动适配、阻止试调及新增授权/确认恢复，并保留撤销回执与托盘点名核对撤销入口**；与 `restart_required` 的区别在于保持有效 `revision`，允许用户经 `set_smart_tray_hotkeys_v2` 显式保存新组合修复（保存本身仍按 #656 不自动恢复适配） |
+| `restart_required` | 命中当前租约但恢复失败且残留清理不完整，立即转入 #656 同口径重启保护（`active: null, revision: null, problem: "restart_required"`，暂停自动适配、禁止试调与确认恢复，保留托盘点名核对撤销入口）并通知失效 |
+| `unavailable` | 文档、连接或服务不可核实，绝不推定原热键已恢复 |
+
+**硬不变量与自动恢复兜底**
+
+- **作用范围与红线**：仅挂起与恢复本实例智能托盘受 `RegisterHotKey` 管辖的 2–3 槽全局热键（试调当前窗、添加应用、撤销本窗）。**严禁**引入 `WH_KEYBOARD_LL` 或任何全局键盘钩子、后台按键监听。**绝不触碰**编组热键（`Ctrl+Alt+G`）、普通模式热键、系统保留热键（如 `Win+L`、`Ctrl+Alt+Delete`）或第三方应用热键。挂起租约激活期间对 `UnregisterHotKey` 前已入队尚未派发的本实例 `WM_HOTKEY` 一律拦截丢弃，恢复成功时刷新 `Live::since` 丢弃切换间隙排队的旧消息，形成全周期闭环。
+- **配置与只读快照**：正常挂起与恢复期间不写 `tray-hotkeys-v1.json`，不递增快捷键 `revision`，`get_smart_tray_hotkeys` 与 `get_smart_tray_hotkeys_v2` 维持当前已配置/已生效描述而不伪造 `active: null`；仅在恢复失败（`rejected` / `restart_required`）时按 #656 语义更新 `problem` 与 `revision` 并触发既有定向失效事件 `ipc://smart-tray-state-invalidated`（负载仍为 `{ contractVersion: "1.0.0" }`）。无论经 `end` 还是自动恢复路径，只要恢复失败（`rejected` 或 `restart_required`）导致 `active` 跌落为 `null`，均须立即暂停运行中的自动适配、阻止试调及新增授权/确认恢复，并保留撤销回执与托盘点名核对撤销入口。
+- **后端全路径自动恢复兜底**：不依赖前端一定调用 `end_smart_tray_hotkey_capture`。当发生以下任一事件时，后端必须主动终止当前录制租约、作废旧 `leaseId`（后续迟到 `end` 返回 `stale`）并安全收敛恢复原热键（恢复失败同走上述 `rejected` / `restart_required` 暂停保护与失效通知）：`main` 窗口或活动文档重载、导航、隐藏、失焦、关闭、销毁；WebView 断连；租约达到有界上限 `expiresInMs`（`30000` ms）到期；智能托盘服务退出（`Drop` 释放全部注册，不残留悬空热键）；以及挂起期内收到 `set_smart_tray_hotkeys` / `set_smart_tray_hotkeys_v2` 保存请求，或触发原生面板保存、原生确认框（`QUESTION`）或原生菜单时，由后端先原子收口当前录制租约再按目标执行，期间拒绝新 `begin` 返回 `conflict`。
+- **隐私与最小信息**：请求、响应、事件与错误码绝不携带用户按键内容、虚拟键码、键盘布局、系统错误文本、窗口标题或本地路径。
+- **旧端降级与验证边界**：若后端明确未注册上述命令（精确 `Command ... not found` 或命令名匹配的 `not_implemented`），管理页禁用录制入口并保留手动输入与预设方案，不得伪装成已挂起热键。本契约阶段不注册命令、不改动生产代码或权限文件，运行时接线与 Windows 真机交互验收归后续实施单。
+
 ### 应用例外可用操作（#570、#572）
 
 [共享样例](../../app/ui/src/ipc/fixtures/smart-tray-exception-actions-v1.json)。只读 `get_smart_tray_exception_actions` 接受 `{}`，从同一轮核对返回 `{ temporary, persistent }`，分别表示本次与长期例外。仅主动进入自动适配页或用户点核对时发起。普通失效通知和重显只撤下旧结果，等待主动核对，首页不枚举。
