@@ -30,7 +30,7 @@
 **`GetWindowDisplayAffinity` 的客观局限与适用前提**：
 
 - 该信号只反映目标顶层窗口是否主动调用 [`SetWindowDisplayAffinity`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowdisplayaffinity) 向 Windows 声明防捕获/防录屏；大量常规聊天、邮件、密码、网银或私密文档窗口并未调用该 API，因此返回 `WDA_NONE` 不能证明窗口内容不敏感。
-- 该 API 仅适用于有效顶层窗口并受 DWM 组合与调用方权限约束；跨更高完整性级别/UIPI、窗口瞬时销毁或句柄复用时调用会失败或失真。查询前后必须与窗口身份核验配对，任何失败一律 Fail-Closed。
+- **适用前提与分层窗口（layered）文档限制**：微软官方文档对 [`GetWindowDisplayAffinity`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getwindowdisplayaffinity) 明示“仅在目标窗口为分层窗口（layered）且 DWM 正在组合桌面时成功”（另注 `WDA_EXCLUDEFROMCAPTURE` 需 Windows 10 版本 2004 及以上）。在现代 Windows 10/11 DWM 环境下，实务上普通非分层顶层窗通常仍预期返回成功及 `WDA_NONE`（现行 [`wm-win`](../../app/src-tauri/crates/wm-win/src/window_observation/native.rs) 观察链路亦依赖该行为），但这属于**待真机实证的前提**；在取得真机实测证据并通过后续决策调整前，严禁借此文档表述放宽“查询失败一律 Fail-Closed”的底线。同时该 API 仅适用于有效顶层窗口并受调用方权限约束，跨更高完整性级别/UIPI、窗口瞬时销毁或句柄复用时调用会失败或失真；查询前后必须与窗口身份核验配对，任何失败均按不可验证处理。
 - 若未来 Windows 提供或需接入其他系统级窗口保护信号，须遵循同一三态与 Fail-Closed 模型，并另行决策验收。
 
 ### 2. 手动增减、优先级矩阵与移除硬编码微信
@@ -96,7 +96,7 @@
 - **新装用户与未声明应用**：移除硬编码 `wechat.exe` / `weixin.exe` 后，全新安装且未手动加入名单的用户，若所用聊天、邮件或金融软件未调用 `SetWindowDisplayAffinity`，自动层会将其判为“未声明普通窗”。**缓解措施**：一方面尊重应用主动向 Windows 表达的保护信号，另一方面在后续实施中提供清晰可达的手动增减隐私名单入口与说明；同时坚持默认离线且不对“未声明普通窗”预授权截图、UIA、标题、网址或预览读取，避免因未声明而默认采集敏感内容。
 - **系统明确保护不可由手动移除覆盖**：若某应用开启了 `WDA_*` 保护但用户仍希望适窗为其自动移动或缩放窗口，按本决定将被拒绝；该代价用于防止手动操作误放行受保护窗口的读取或写窗。若未来确有“仅限显式移动且零内容读取”的独立需求，须另立 ADR 单独评估与验收。
 - **共享宿主保守拦截**：将 `ApplicationFrameHost.exe`、`wwahost.exe` 等共享宿主统一判为不可验证，会使依赖这些宿主的窗口暂无法被自动适配或入组；待未来有可核实子窗口身份与安全证据后再另行决策。
-- **重新考虑条件**：若 Windows 真机验收发现 `GetWindowDisplayAffinity` 在主流版本存在广泛的跨权限失败或语义漂移，或 Windows 引入新的官方窗口保护机制，应基于真机证据另开 ADR 增补信号源或调整规则。
+- **重新考虑条件**：若 Windows 真机验收发现普通非分层顶层窗因上述分层窗口（layered）前提在目标系统版本上普遍返回查询失败、导致大面积误拦（使普通窗口长期落入不可验证态而无法正常入组、切换或适配），或发现 `GetWindowDisplayAffinity` 存在广泛的跨权限失败/语义漂移，或 Windows 引入新的官方窗口保护机制，应基于真机证据另开 ADR 增补信号源或调整降级边界，不得在代码中静默放松 Fail-Closed。
 
 ## 影响
 
@@ -104,4 +104,4 @@
 
 - [ ] **L2 契约 PR（按需）**：若前端隐私名单增删、受保护/不可验证原因码或配置迁移保守态提示需要新增或调整 IPC 字段，先单独修订 [77 号契约](../tasks/77-ipc-contract.md) 与共享样例并合入，再做前后端接线。
 - [ ] **v0.4 实施单**：移除 `wm-win`（`BUILTIN_LOCAL_ONLY_APPS`）与 `wm-store`（`BUILTIN_PRIVACY_APPS`）对 `wechat.exe` / `weixin.exe` 的硬编码强制并入；统一落地 `GetWindowDisplayAffinity` 三态与单窗实时判定；实现既有 `privacy_apps` / 旧 `local_only_apps` 保守迁移（不静默删除、不再强制注入、重试不覆盖新版编辑）及读取/解析失败 Fail-Closed；接入用户手动增减隐私名单入口；补齐离线单元测试与状态翻转撤回回归（覆盖同应用双窗、普通→受保护→普通迟到回调、共享宿主与手动移除无法覆盖系统保护）。
-- [ ] **Windows 真机验收单**：按 [Windows 桌面真机验收](../process/windows-desktop-acceptance.md) 在受控自建窗口上实测 `WDA_NONE`、`WDA_MONITOR`、`WDA_EXCLUDEFROMCAPTURE`、查询失败与动态切换撤回，核实受保护与不可验证期间禁止的数据读取与写窗次数均为零。
+- [ ] **Windows 真机验收单**：按 [Windows 桌面真机验收](../process/windows-desktop-acceptance.md) 在受控自建窗口上**同时覆盖普通非分层顶层窗与分层（layered）顶层窗**，实测 `WDA_NONE`、`WDA_MONITOR`、`WDA_EXCLUDEFROMCAPTURE`、查询失败与动态切换撤回，既证实普通非分层顶层窗路径在目标系统上可正常返回 `WDA_NONE` 并可用，又核实受保护与不可验证期间禁止的数据读取与写窗次数均为零。
