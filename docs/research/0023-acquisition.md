@@ -36,8 +36,10 @@ P2 才讨论任务偏好、尺寸选择和多窗分配。日用版安全与体�
 
 ## 接力点
 
-[结构反例 #630](https://github.com/Sprink1eT/adaptive-window-manager/issues/630)、[相同控件换页 #642](https://github.com/Sprink1eT/adaptive-window-manager/issues/642)、[事件漏报 #647](https://github.com/Sprink1eT/adaptive-window-manager/issues/647)、[历史误判 #658](https://github.com/Sprink1eT/adaptive-window-manager/issues/658)、[间隙失效 #679](https://github.com/Sprink1eT/adaptive-window-manager/issues/679) 限制了可直接复用的结论。#688–#693 分别留下覆盖、连续变化、功能区、任务、预知与首开实验。归档只表示本轮结束。
+[结构反例 #630](https://github.com/Sprink1eT/adaptive-window-manager/issues/630)、[相同控件换页 #642](https://github.com/Sprink1eT/adaptive-window-manager/issues/642)、[事件误报 #647](https://github.com/Sprink1eT/adaptive-window-manager/issues/647#issuecomment-8243396706)、[历史误判 #658](https://github.com/Sprink1eT/adaptive-window-manager/issues/658)、[间隙失效 #679](https://github.com/Sprink1eT/adaptive-window-manager/issues/679) 限制了可直接复用的结论。#688–#693 分别留下覆盖、连续变化、功能区、任务、预知与首开实验。归档只表示本轮结束。
 
-本机既有 81 次登记中 56 次取得前后帧。最近一轮 40 对共 24,342 个原非根节点，仅 21,263 个按代号、角色与祖先链配对。五组同输入同目标中三组后态分叉。表格首次查询中位约 617 ms。旧实验有一次改窗后的恢复未获回执，不补记成功。下一轮先做零写窗的分阶段成本与增量信号对照，不重跑尺寸搜索。
+本机既有 81 次登记中 56 次取得前后帧。其中 R12 的 40 对共 24,342 个原非根节点，仅 21,263 个按代号、角色与祖先链配对。五组同输入同目标中三组后态分叉。旧实验有一次改窗后的恢复未获回执，不补记成功。下一轮先做零写窗的分阶段成本与增量信号对照，不重跑尺寸搜索。
+
+复算上述基线时，在持有配套匿名记录的仓外归档 `ADR0023-20270102-audit` 中执行 `node audit.mjs`，只读核对既有汇总。R12 的 18 次表格登记各取首条成功 `READ` 的耗时，排序后取第 9 和第 10 项的平均值，约 617 ms，不含启动和等待。
 
 每轮最后在 Issue 留一条可接手的结论，写清冻结版本、样本与缺口、最快可用证据、推翻了什么、下一步或停止理由。只有改变产品取舍、发现风险或阶段结论改变时才需要给产品负责人另作简报。
